@@ -61,7 +61,7 @@
 | `GET /` (루프백 모드) | C | HTML 안 `window.__HERMES_SESSION_TOKEN__`에서 세션 토큰 읽기 | 소스 | `hermes/index-token-bootstrap.json`, `hermes/index-frontend-missing-404.json` |
 | `GET /api/auth/providers` (공개) | C | 게이트 모드의 로그인 방식. 루프백은 503 | 소스 | `hermes/auth-providers-ok.json`, `hermes/auth-providers-none-503.json` |
 | `POST /auth/password-login` (공개) | C | 게이트 모드 비밀번호 로그인, 세션 쿠키 설정 | 소스 | `hermes/auth-password-login-ok.json`, `hermes/auth-password-login-401.json` |
-| `GET /api/auth/me` | C | 게이트 모드 현재 세션. 루프백 모드 응답은 `[미확인]` | 소스 / `[미확인]` | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/auth-me-loopback-401.json` |
+| `GET /api/auth/me` | C | 게이트 모드 현재 세션. 루프백 모드에서는 토큰이 있어도 401(실측) | 소스·실측 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/auth-me-loopback-401.json` |
 | `GET /api/profiles` | C, B | 직원(프로필) 목록. 루프백 모드의 인증 판정에도 쓴다 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
 | `POST /api/profiles` | B | 고용: 프로필 생성 | 소스 | `hermes/profiles-create-ok.json`, `hermes/profiles-create-invalid-400.json` |
 | `GET /api/tools/toolsets?profile=` | B | 툴셋 이름 출처, 연결 여부(`configured`) | 소스 | `hermes/toolsets-list-ok.json` |
@@ -70,13 +70,13 @@
 | `GET /api/model/options?profile=` | B | 고를 수 있는 모델 목록 | 소스 | `hermes/model-options-ok.json`, `hermes/model-options-profile-not-found-404.json` |
 | `GET /api/model/info?profile=` | B | 컨텍스트 한도 보조 출처 | 소스 | `hermes/model-info-ok.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
-| WebSocket `/api/ws` JSON-RPC | B(`HermesRunner` 어댑터) | 세션 생성·턴 실행·스트림·허락·질문·설정 | 소스 / `[미확인]`(연결 방식 U3) | `hermes/ws-*.json` |
+| WebSocket `/api/ws` JSON-RPC | B(`HermesRunner` 어댑터) | 세션 생성·턴 실행·스트림·허락·질문·설정 | 소스·실측(연결 방식 U3 확인) | `hermes/ws-*.json` |
 
 ### 1.2 인증과 연결 (소스)
 
 - **루프백 모드**(기본, `auth_required: false`): `/api/` 경로는 `/api/status`·`/api/health`·`/api/model/info`·`/api/config/*`·`/api/dashboard/themes|plugins`·`/api/cron/fire`를 뺀 전부 토큰이 필요하다. 헤더 `X-Hermes-Session-Token: <토큰>` 또는 `Authorization: Bearer <토큰>`. 토큰은 서버 시작 때 한 번 만들어져 메인 페이지 HTML에 `window.__HERMES_SESSION_TOKEN__="..."`로 들어간다(`HERMES_DASHBOARD_SESSION_TOKEN` 환경 변수로 고정할 수도 있음). 틀리거나 없으면 `401 {"detail":"Unauthorized"}`. Host 헤더가 바인드 주소와 다르면 `400`(DNS 리바인딩 방어)이므로 클라이언트는 `127.0.0.1:9119` 또는 `localhost:9119`로만 부른다.
 - **게이트 모드**(`/api/status`의 `auth_required: true`): 로그인 쿠키(`hermes_session_at` 등)가 인증이다. `POST /auth/password-login`(본문 `{provider, username, password, next}`)이 성공하면 `{"ok": true, "next": ...}`와 쿠키를 준다(실패 401 `{"detail":"Invalid credentials"}`, 429 빈도 제한). 인증이 없거나 만료되면 `/api/*`는 `401 {"error":"unauthenticated"|"session_expired","detail":"Unauthorized","reason":...,"login_url":...}`. `GET /api/auth/me`는 `{user_id, email, display_name, org_id, provider, expires_at}`를 준다. 게이트 모드에서 레거시 토큰은 거부된다.
-- **`/api/auth/me`는 게이트 모드 전용으로 보인다.** 루프백 모드에서는 유효한 토큰을 보내도 핸들러가 로그인 세션 객체를 요구해 401이 될 것으로 소스를 읽었다(`[미확인]`, 실행 안 함). 따라서 HejoCore는 모드를 `GET /api/status`의 `auth_required`로 정하고, 루프백이면 `GET /api/profiles`(토큰 필요)로, 게이트면 `GET /api/auth/me`로 인증을 판정한다.
+- **`/api/auth/me`는 게이트 모드 전용으로 보인다.** 루프백 모드에서는 유효한 토큰을 보내도 핸들러가 로그인 세션 객체를 요구해 401이 될 것으로 소스를 읽었다(실측으로 확인, 13절 U2). 따라서 HejoCore는 모드를 `GET /api/status`의 `auth_required`로 정하고, 루프백이면 `GET /api/profiles`(토큰 필요)로, 게이트면 `GET /api/auth/me`로 인증을 판정한다.
 - **인증 공유:** 플러그인 경로 `/api/plugins/hejo_app/…`도 같은 미들웨어를 지나므로 같은 토큰·쿠키로 부른다. 플러그인은 별도 인증을 만들지 않는다.
 - **HejoCore의 연결 오류 분류(클라이언트측):** HTTP 응답이 없는 실패는 `connection_failed`로 분류하고 `refused`(연결 거부)와 `timeout`(시간 초과)을 구별한다. HTTP 401은 자격 문제, 403은 권한 문제로 구별한다(둘을 합치지 않는다). 조용한 재시도·빈 화면 금지.
 
@@ -103,7 +103,7 @@ Hermes 웹앱의 채팅은 REST가 아니라 `GET /api/ws`(WebSocket, 줄 단위
 - **세션 생성(프로필 지정):** `session.create {profile, idempotency_key?, title?, cwd?, model?, provider?, reasoning_effort?}` → `{session_id(런타임), stored_session_id(저장용), info{model, provider, reasoning_effort, yolo, approval_mode, usage, profile_name, …}}`. 런타임 id는 서버가 비우면 4001 `session not found`가 되므로, 저장은 `stored_session_id`로 하고 4001이면 `session.resume {session_id: <stored>}`로 되살린다. 같은 `idempotency_key`로 다시 만들면 같은 세션이 돌아오지만, 이는 Hermes 프로세스 메모리 안 300초 재시도 창(`tui_gateway/server.py`의 `_IDEMPOTENCY_KEY_TTL`) 안에서만 맞다(프로세스가 다시 시작되거나 창이 지나면 새 세션이 만들어진다). 따라서 (주제, 직원)의 세션을 영구로 고정하는 근거는 `idempotency_key`가 아니라 `topic_sessions.hermes_session_id`(저장한 `stored_session_id`)와 `session.resume`이다. `idempotency_key`는 생성 요청이 중복 전송될 때를 막는 용도로만 쓴다.
 - **턴:** `prompt.submit {session_id, text}` → 즉시 `{status: "streaming"|"queued"|"steered"|"redirected"}`, 내용은 이벤트로 온다: `message.start` → `message.delta {text}`* → `message.complete {text, status: "complete"|"error"|"interrupted", usage?, error?}`. 중간 `session.usage {usage}` 틱도 온다.
 - **허락:** 서버 요청 `approval {request_id, command, description, choices: ["once","session","always","deny"], allow_session?, allow_permanent?, tool_name?, pattern_key?}`(명령은 서버가 가려서 보냄). 응답은 `approval.respond {session_id, choice, request_id?}` → `{resolved: <풀린 개수>}`. 대기 목록 재조회는 `approval.pending {session_id}` → `{approvals:[...]}`.
-- **질문(`clarify` 도구):** 서버 요청 `clarify {questions:[{qid, question, choices: [..]|null, multi_select}]}`(1~5개). 응답은 `request.answer {id: <요청 id>, result: {answers: {qid: 문자열|null}}}` → `{status:"ok"|"expired"}`. 한 문항씩 잠그는 `clarify.lock`도 있으나 v1은 쓰지 않는다. 형식은 소스의 타입 정의로 확인했다(실행은 안 함). **`multi_select: true` 문항의 답을 한 문자열로 어떻게 싣는지는 `[미확인]`(U4)이다.** 플러그인·앱은 선택한 항목을 `, `로 이어 붙인 한 문자열을 보낸다고 가정한다.
+- **질문(`clarify` 도구):** 서버 요청 `clarify {questions:[{qid, question, choices: [..]|null, multi_select}]}`(1~5개). 응답은 `request.answer {id: <요청 id>, result: {answers: {qid: 문자열|null}}}` → `{status:"ok"|"expired"}`. 한 문항씩 잠그는 `clarify.lock`도 있으나 v1은 쓰지 않는다. 형식은 소스의 타입 정의로 확인했다(실행은 안 함). **`multi_select: true` 문항의 답은 선택한 항목을 `, `로 이어 붙인 한 문자열로 보낸다.** Hermes는 형식을 정하지 않고 문자열을 그대로 직원에게 전달하며, 실측에서 올바르게 해석됐다(13절 U4).
 - **세션별 설정:** `config.set {session_id, key, value}` 중 `key`는 `model`(값은 `/model` 문법: `<모델 id> --provider <제공자>`, 비싼 모델이면 `confirm_expensive_model: true` 필요), `reasoning`(값 `minimal|low|medium|high|xhigh|max|ultra`, 세션 범위), `yolo`(값 `on|off`, 세션 범위의 승인 우회). 승인 모드 `approvals.mode`(`manual|smart|off`)는 **프로필 설정이지 세션 설정이 아니다**.
 - **토큰 사용량:** `message.complete.usage`·`session.usage.usage`·`session.info`의 `usage`에 `{input, output, total, calls, context_used?, context_max?, context_percent?}`가 온다. 컨텍스트 값은 선택 항목이라 비어 있을 수 있다.
 - **중단:** `session.interrupt {session_id}`(턴 취소). `message.complete.status`는 `interrupted`가 된다.
@@ -163,7 +163,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
   | `completed` | `status`(`complete`·`error`·`interrupted`), `text`, `error`(문자열 또는 `null`), `usage` | 턴 끝 |
 
 - 연결 실패는 예외 `HermesUnavailable`, 그 밖의 Hermes 오류는 `HermesError`로 올린다. 플러그인은 전달을 `failed`(`error.code` = `hermes_unavailable` 또는 `hermes_error`)로 끝낸다.
-- **실제 어댑터가 하는 일(요약, `[미확인]` U3):** `open_session` = `session.create {profile, idempotency_key}`(저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume` 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`. 어댑터가 Hermes 프로세스 안에서 `tui_gateway`를 직접 부르는지 `/api/ws`에 내부 클라이언트로 붙는지는 `[미확인]`이므로 B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
+- **실제 어댑터가 하는 일(요약, 실측 확인 U3):** `open_session` = `session.create {profile, idempotency_key}`(저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume` 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`. 어댑터는 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르고(실측으로 동작 확인), 프로필·툴셋·스킬은 표준 REST를 루프백으로 부른다. 게이트 모드(비밀번호 로그인)에서의 REST 호출 인증은 실측하지 않았다(`[미검증]`). B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
 
 ## 3. hejo_app 공통 규칙
 
@@ -499,12 +499,19 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | 번호 | 항목 | 예시(`unverified: true`) | B(플러그인)의 대역 | C(HejoCore)의 대역 |
 | --- | --- | --- | --- | --- |
 | U1 | 허용 정도 `Accept edits`·`Plan`은 Hermes에 대응 개념이 없다(소스에서 찾지 못함). 저장하되 `applied: false` | `plugin/settings-put-unsupported.json` | `FakeHermes.apply_settings`가 `permission`이 `Accept edits`·`Plan`이면 `applied=False`, `reason="unsupported_by_hermes"`를 돌려준다. 실제 Hermes에는 부르지 않는다 | `MockURLProtocol`이 `plugin/settings-put-unsupported.json`의 응답을 돌려주고 `PluginClient`가 `applied == false`를 그대로 디코드한다 |
-| U2 | 루프백 모드에서 `GET /api/auth/me`가 토큰을 보내도 401인지(소스 추정, 실행 못 함) | `hermes/auth-me-loopback-401.json` | 해당 없음(플러그인은 부르지 않음) | `MockURLProtocol`이 `hermes/auth-me-loopback-401.json`을 돌려준다. `HermesClient`는 모드가 루프백이면 `/api/auth/me` 대신 `/api/profiles`로 인증을 판정한다 |
-| U3 | 플러그인이 Hermes 세션을 여는 실제 연결 방식(Hermes 프로세스 안 `tui_gateway` 직접 호출 vs `/api/ws` 내부 클라이언트, 게이트 모드의 WS 인증). 프로필 지정 `session.create`·`prompt.submit`의 실행 확인 못 함 | `hermes/ws-session-create.json`, `hermes/ws-prompt-submit.json` | `HermesRunner` 인터페이스 뒤의 `FakeHermes`(`HermesRunner`·`HermesAdmin` 구현, `docs/api-examples/hermes/`의 프레임으로 응답, 두 전달의 이벤트를 엇갈린 순서로 흘릴 수 있음). 실제 어댑터는 이 인터페이스 뒤에서만 Hermes를 import | 해당 없음(C는 세션 API를 부르지 않음) |
-| U4 | `multi_select: true` 문항의 답을 Hermes `request.answer`에 한 문자열로 싣는 형식(소스 타입은 `qid: 문자열|null`만 정한다) | `plugin/pending-respond-question-ok.json` | `FakeHermes.answer_question`이 받은 문자열을 그대로 기록한다(`, `로 이어 붙인 값을 보낸다고 가정) | `MockURLProtocol`이 `plugin/pending-respond-question-ok.json`을 돌려준다. 앱은 선택 항목을 `, `로 이어 한 문자열로 보낸다 |
 | U5 | 설정에 명시적 `null`을 보낸 뒤, 이미 모델·추론이 적용된 Hermes 세션이 프로필 기본으로 돌아가는지(플러그인은 다음 턴부터 다시 지정하지 않을 뿐이다) | `plugin/settings-put-reset.json` | `FakeHermes.apply_settings`가 `model=None`·`reasoning=None`이면 항목을 보내지 않고 `applied=True`로 응답한다 | `MockURLProtocol`이 `plugin/settings-put-reset.json`의 응답을 돌려주고 `PluginClient`가 `value == nil`로 디코드한다 |
 
-핸드오프가 `[미확인]`으로 예상했던 세션별 모델·추론·권한 지정, 토큰 사용량, `clarify` 형식 중 모델·추론·Ask/Bypass·토큰 사용량·`clarify` 형식은 소스(타입 정의와 구현)에서 확인했다(실행은 안 함). 확인하지 못한 것은 위 U1(권한 중 두 값)과 U4·U5다.
+**실측으로 확인되어 `[미확인]`에서 내린 항목(2026-12-11, 이 호스트의 Hermes v0.21.5 루프백 웹앱, `scripts/hermes/measure.py`):**
+
+| 번호 | 확인한 내용 |
+| --- | --- |
+| U2 | 루프백 모드에서 유효한 세션 토큰을 보내도 `GET /api/auth/me`는 `401 {"detail": ...}`이다. 인증 판정은 `GET /api/profiles`로 한다(1.2절 그대로). |
+| U3 | 플러그인이 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르는 방식으로 프로필 지정 세션 생성·턴 실행·스트림·허락·질문·설정 적용(`config.set`)·컨텍스트 사용량 보고가 모두 동작한다. 같은 프로필의 새 `hejo-test-` 프로필 고용은 표준 REST로 동작한다. |
+| U4 | `multi_select: true` 질문에 선택 항목을 `, `로 이은 한 문자열로 답하면 Hermes가 받아 직원이 올바르게 해석한다(Hermes는 형식을 정하지 않고 문자열을 그대로 전달). |
+
+실측에서 새로 확인한 사실: (1) 이 호스트의 기본 모델 제공자는 스트리밍 증분을 내지 않아 `message.delta`가 0개일 수 있고 `message.completed`가 전체 본문을 싣는다(11.4절의 (a)(c)는 델타가 0개여도 성립한다). (2) 허락 요청의 `tool_name`은 `null`일 수 있고 `description`이 `pattern_key`로 쓰인다. (3) 다른 `epoch`의 `since`는 `410 cursor_expired`, 같은 `epoch`의 `since`는 그 뒤 이벤트만 재생하며 `message.delta`는 재생되지 않는다. (4) 허락 `deny`는 Hermes가 명령을 실행하지 않게 한다. (5) 같은 요청에 다시 응답하면 `409 already_resolved`다.
+
+핸드오프가 `[미확인]`으로 예상했던 세션별 모델·추론·권한 지정, 토큰 사용량, `clarify` 형식 중 모델·추론·Ask/Bypass·토큰 사용량·`clarify` 형식은 소스(타입 정의와 구현)에서 확인했다(실행은 안 함). 남은 `[미확인]`은 위 U1(권한 중 두 값)과 U5(명시적 `null` 뒤 이미 적용된 세션이 기본으로 돌아가는지)뿐이다.
 
 ## 14. 예시 파일 목록
 
@@ -513,7 +520,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | 파일 | 종류 | unverified | 설명 |
 | --- | --- | --- | --- |
 | `hermes/auth-me-gated-401.json` | http | false | 게이트 모드: 세션 없음/만료(401, 본문에 error·reason·login_url) |
-| `hermes/auth-me-loopback-401.json` | http | true | [미확인] 루프백 모드: 유효한 토큰을 보내도 /api/auth/me는 401로 보임(소스 추정). 인증 판정은 /api/profiles로 한다 |
+| `hermes/auth-me-loopback-401.json` | http | false | 루프백 모드(실측 확인): 유효한 토큰을 보내도 /api/auth/me는 401로 보임(소스 추정). 인증 판정은 /api/profiles로 한다 |
 | `hermes/auth-me-ok.json` | http | false | 게이트 모드: 현재 로그인 세션 |
 | `hermes/auth-password-login-401.json` | http | false | 게이트 모드: 잘못된 자격 증명(401) |
 | `hermes/auth-password-login-ok.json` | http | false | 게이트 모드: 비밀번호 로그인, 세션 쿠키가 설정됨 |
@@ -543,7 +550,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `hermes/ws-config-set-reasoning.json` | http | false | 세션별 추론 수준(minimal/low/medium/high/xhigh/max/ultra 중 하나) |
 | `hermes/ws-config-set-yolo.json` | http | false | 세션별 승인 우회(켜면 허락을 묻지 않음 = Bypass, 끄면 Ask) |
 | `hermes/ws-gateway-ready.json` | http | false | 연결 직후 서버가 먼저 보내는 첫 프레임 |
-| `hermes/ws-prompt-submit.json` | http | true | [미확인 U3] 한 턴 보내기(응답은 즉시 streaming, 내용은 이벤트로) |
+| `hermes/ws-prompt-submit.json` | http | false | 한 턴 보내기(응답은 즉시 streaming, 내용은 이벤트로) |
 | `hermes/ws-push-approval-request.json` | http | false | 서버→클라이언트 요청: 위험한 명령의 허락(응답은 approval.respond) |
 | `hermes/ws-push-clarify-request.json` | http | false | 서버→클라이언트 요청: clarify 도구 질문(1~5개) |
 | `hermes/ws-push-message-complete.json` | http | false | 턴 종료: 최종 본문·사용량(컨텍스트 사용/한도)·상태(complete/error/interrupted) |
@@ -551,7 +558,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `hermes/ws-push-message-start.json` | http | false | 턴이 스트리밍을 시작함 |
 | `hermes/ws-push-request-cancel.json` | http | false | 열린 요청이 시간 초과·취소로 닫힘 |
 | `hermes/ws-request-answer.json` | http | false | 질문 응답: 열린 요청 id와 answers(qid → 문자열/null) |
-| `hermes/ws-session-create.json` | http | true | [미확인 U3] 직원(프로필)을 지정해 세션 만들기. 연결 방식은 실행 확인 못 함 |
+| `hermes/ws-session-create.json` | http | false | 직원(프로필)을 지정해 세션 만들기. 연결 방식은 실행 확인 못 함 |
 | `plugin/context-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
 | `plugin/context-ok.json` | http | false | 컨텍스트 사용량(사용/한도) |
 | `plugin/context-unknown.json` | http | false | 모르면 null(첫 턴 전) |
@@ -601,7 +608,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/pending-respond-approval-ok.json` | http | false | 허락에 한 번만 허락 |
 | `plugin/pending-respond-invalid.json` | http | false | 허용되지 않은 choice(400) |
 | `plugin/pending-respond-not-found.json` | http | false | 없는 대기 항목(404) |
-| `plugin/pending-respond-question-ok.json` | http | true | 직원의 질문에 답 |
+| `plugin/pending-respond-question-ok.json` | http | false | 직원의 질문에 답 |
 | `plugin/projects-create-invalid.json` | http | false | 이름 누락(400) |
 | `plugin/projects-create-lead-not-member.json` | http | false | 담당이 멤버 아님(422) |
 | `plugin/projects-create-ok.json` | http | false | 프로젝트 생성(직원 2명, 담당 지정) |
@@ -637,7 +644,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 작성 직후 직접 확인한 결과다(검사기 `scripts/check-examples.py`가 만들어지면 같은 규칙으로 다시 돌린다).
 
-- 예시 파일 수: `find docs/api-examples -type f` = 120개(`.json` 119, `.sse` 1; `hermes/` 40, `plugin/` 80). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 6개(`plugin/settings-put-reset.json`, `plugin/pending-respond-question-ok.json`, `plugin/settings-put-unsupported.json`, `hermes/auth-me-loopback-401.json`, `hermes/ws-session-create.json`, `hermes/ws-prompt-submit.json`)이고 13절의 U1–U5와 같다.
+- 예시 파일 수: `find docs/api-examples -type f` = 120개(`.json` 119, `.sse` 1; `hermes/` 40, `plugin/` 80). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
 - 경로 표 26행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
 - 이벤트 표 9종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 9개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.

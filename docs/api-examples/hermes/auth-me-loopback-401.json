@@ -10,6 +10,5 @@
   "status": 401,
   "response": {
     "detail": "Unauthorized"
-  },
-  "unverified": true
+  }
 }
