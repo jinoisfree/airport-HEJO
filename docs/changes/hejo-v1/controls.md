@@ -44,3 +44,54 @@
 | M1 | 메뉴 막대 | 터미널 열기/닫기 · 펫 설정… · 종료 | 창 토글, 설정 창 열기, 앱 종료 |
 
 빠짐 후보(C5–C7)는 v23 시안에 없지만 AC4 조작을 화면에서 할 수 없어서 추가한다. 위치·모양은 v23 요소 안의 문맥 메뉴로 한정한다(새 화면 영역 없음).
+
+## 정적 점검 결과 (계획 담당, 2026-12-11, 6단계 착수 전 코드 `0fc2383`)
+
+판정: **동작**(누르면 의도한 요청·상태로 이어지는 코드가 있음, 실제 클릭은 미검증) · **부분**(이어지지만 의도와 다름) · **없음**(누를 곳이나 동작이 없음).
+
+| ID | 판정 | 근거(파일) | 6단계 처리 |
+| --- | --- | --- | --- |
+| T1 | 동작 | `TerminalModel.jumpToNextAttention` → `AttentionNavigator` | 시험 |
+| T2 | 동작 | `TerminalRootView` 닫기 → `onClose` | 시험 |
+| T3 | 동작 | `reconnect()` | 시험 |
+| T4·T5 | 동작 | `changeAddress`·`login` | 시험 |
+| G1·G2·G5 | 동작 | `selectProject`·`projectRowAppeared`·`retryProjects` | 시험 |
+| G3 | 동작 | `createProject` → `insertAtEnd`·선택 | 시험 |
+| G4 | 동작(로컬) | `GatesView` 검색 토글 | 시험 |
+| C1 | 동작 | `hire(... projectID: selectedProjectID)` | 시험 |
+| C2·C3·C4 | 동작 | `setFilter`·`selectTopic`·`createTopic` | 시험 |
+| C5·C6·C7 | **없음** | 직원 카드·프로젝트 박스·탑승권 머리에 조작 없음(`CenterView`·`GatesView`) | 아래 설계 |
+| C8 | **없음** | 직원 카드에 누르는 동작 없음 | 아래 설계 |
+| H1·H2 | 동작 | `respond(to:choice:)`·`respond(to:answers:)`, 409 처리 | 시험 |
+| H3 | 동작 | `messageRowAppeared` | 시험 |
+| H4·H5 | **없음** | 활동 이벤트 없음 | 6단계 설계(도구·스킬 표시) |
+| H6·H7·H8 | **없음** | 메시지 동작 없음 | 아래 설계 |
+| I1 | **부분** | 세로 `TextField`의 `onSubmit`과 ⌘↩만 있다. Shift+Enter 줄바꿈과 IME 조합 처리는 정해져 있지 않다 | 6단계 I1 |
+| I2 | **부분** | `@`는 본문에서 해석해 미리보기만 하고, 자동완성은 없다 | 6단계 I2 |
+| I3 | 동작 | `send(text:to:)` | 시험 + `client_message_id` |
+| I4·I5 | **없음** | 정지·진행 중 전송 정책 없음 | 6단계 |
+| I6 | 동작 | `updateSettings` | 시험 + 단축키 |
+| I7 | **없음** | ＋가 `disabled(true)` | 6단계 첨부 |
+| I8 | **없음** | 히스토리 없음 | 6단계 |
+| I9 | 동작(표시만) | 컨텍스트 팝오버 | 압축 추가(아래) |
+| I10 | **부분** | 초안이 `ComposerView` 안의 `@Local` 상태라 주제를 바꾸면 유지가 보장되지 않는다 | 6단계(모델에 주제별 초안) |
+| 마이크 | 표시만 | 흐린 아이콘 | 삭제 |
+| P3 | **부분** | 현재 선택 주제와 같을 때만 보냄(2단계 E 보고) | 6단계 |
+
+## Conduit 참고 설계 (없음·부분 항목의 의도한 동작)
+
+Conduit(`cogwheel0/conduit`)에서 같은 역할을 하는 기능을 HEJO 구조(플러그인 경유, 주제·직원 단위)에 맞게 옮긴다. Hermes 근거는 이 호스트 `tui_gateway`에 있는 메서드만 쓴다.
+
+| ID | 위치 | 컨트롤 | 의도한 동작 | Conduit 대응 | 필요한 API |
+| --- | --- | --- | --- | --- | --- |
+| C5 | 직원 카드 문맥 메뉴 | 담당으로 지정 · 담당 해제 · 프로젝트에서 빼기 | `PUT/DELETE /projects/{id}/lead`, `DELETE .../members/{profile}`(진행 중이면 409 문구) | 봇 관리 | 기존 |
+| C6 | 프로젝트 박스 문맥 메뉴 | 이름 바꾸기 · 삭제(확인 창) | `PATCH`·`DELETE /projects/{id}`(진행 중 409) | 대화 이름 바꾸기·삭제 | 기존 |
+| C7 | 탑승권 머리 메뉴 | 주제 보관 · 제목 바꾸기 | `POST /topics/{id}/archive`, 제목은 **새 경로** `PATCH /topics/{id} {title}` | 대화 보관·이름 바꾸기 | 제목 바꾸기 추가 |
+| C8 | 직원 카드 클릭 | 직원 정보 팝오버: 이름·역할·상태·이 주제의 모델·추론·허용, 켜진 도구·스킬, 연결 필요 도구 | `GET /projects/{id}`(멤버), 설정 조회, **새 경로** `GET /agents/{profile}`(툴셋·스킬 이름과 켜짐, Hermes `/api/tools/toolsets`·`/api/skills` 요약) | 봇 상세·능력 표시 | 직원 조회 추가 |
+| H6 | 메시지 문맥 메뉴 | 복사 | 본문을 클립보드에 복사(요청 없음) | 메시지 복사 | 없음 |
+| H7 | 실패한 직원 답(DELAYED) 아래 | 다시 시도 | **새 경로** `POST /deliveries/{id}/retry` → 같은 사용자 메시지로 그 직원에게 새 전달 | 실패 턴 재시도 | 재시도 추가 |
+| H8 | 중지된 답 아래 | 되돌리기 요청 | 기존 hejo `ThreadTools.undo` 문구를 그 직원에게 `to:[직원]`으로 보냄("이미 바꾼 것을 먼저 목록으로 보여 주고, 확인 뒤 되돌려 줘") | 기존 hejo 중지 뒤 되돌리기 | 기존 전송 |
+| I9+ | 컨텍스트 팝오버 | 대화 압축 | **새 경로** `POST /topics/{id}/agents/{profile}/compress` → Hermes `session.compress`, 끝나면 사용량 갱신 | 컨텍스트 시트의 압축 | 압축 추가 |
+| I4+ | 정지 뒤 | "중지를 요청했어요" 표시 | 중지 이벤트까지 표시 | 기존 hejo·Conduit Stop | 6단계 interrupt |
+
+새 경로 4개(`PATCH /topics/{id}`, `GET /agents/{profile}`, `POST /deliveries/{id}/retry`, `POST /topics/{id}/agents/{profile}/compress`)는 계약에 넣고 예시(성공·오류)를 단다. 각 ID는 `ControlInventoryTests`에 동작 시험을 갖는다.
