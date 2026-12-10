@@ -206,19 +206,34 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 그림과 LICENSE는 `Resources/Pet/`에 그대로 복사한다. 내용은 바꾸지 않는다.
 - 진단용 계측 코드(`ThreeTapDiagnostics`, `HEJO_PERF_TESTING`)는 가져오지 않는다.
 
-### 3단계 — 실제 Hermes 연결과 실사용 확인 (2단계 판정 뒤 plan, 사용자 결정 2026-12-11)
+### 3단계 — 실제 Hermes 연결과 실사용 확인 (사용자 결정 2026-12-11, 2단계 판정 통과 뒤)
 
-범위: 이 컴퓨터의 관리자 계정 Hermes(기본 프로필, `127.0.0.1:9119`)에 `hejo_app`을 설치·활성화하고, 기존 `hejo` 플러그인을 비활성화(삭제 안 함)하고, 실제 API로 계약을 실측한 뒤 어긋난 곳을 고친다. 사용자가 사전 승인했으며(취침 중 위임) 계획 담당이 단계 plan을 승인한다. Hermes 본체 코드 수정 금지, `conduit_push` 건드리지 않음.
+범위: 이 컴퓨터 관리자 계정의 Hermes(기본 프로필)에 Hermes 웹앱(대시보드)을 `127.0.0.1:9119`로 띄운다. 거기에 `hejo_app`을 설치·활성화하고 기존 `hejo` 플러그인을 비활성화한다(삭제 안 함). 실제 API로 계약을 실측하고 어긋난 곳을 고친다. 사용자가 사전 승인했으며(취침 중 위임), 계획 담당이 단계 plan을 승인한다. Hermes 본체 코드 수정 금지, `conduit_push` 건드리지 않음.
 
-1. 백업: 실행 전 `$HERMES_HOME/config.yaml`과 `$HERMES_HOME/plugins/` 목록을 저장소 밖 `../hejo-logs/stage3/backup/`(권한 600·700)에 복사하고 sha256을 적는다. 비밀값이 든 파일(`.env`, 키 등)은 복사하지 않고 보고서에도 내용을 쓰지 않는다.
-2. 설치: `plugin/`을 `$HERMES_HOME/plugins/hejo_app/`에 둔다(복사 또는 심볼릭 링크, 계획에서 정함). `plugins.enabled`에 `hejo_app` 추가, 기존 `hejo` 제거(비활성화). 설정은 Hermes 설정 명령이 있으면 그것을, 없으면 YAML 최소 편집으로 바꾼다.
-3. Hermes 웹앱 재시작(사용 중인 실행 방식 그대로). 재시작 전후 `/api/status` 확인.
-4. 실측: `GET /api/plugins/hejo_app/health`, U1–U3, 프로필 지정 세션 생성·턴·허락·질문·설정 적용·컨텍스트를 임시 테스트 프로젝트로 확인(관리자 계정의 기존 세션·프로필은 바꾸지 않음. 고용 실측은 `hejo-test-` 접두 프로필 한 개만 만들고 끝나면 남겨 둠을 보고). 어긋나면 10절 계약 변경 절차(사용자 위임 승인)로 고친다.
-5. 앱 빌드·실행 준비: 로그인·키체인 허용·화면 확인은 사용자 몫이므로 수동 확인 목록으로 남긴다.
-6. 되돌리기: 백업한 `config.yaml` 복원, `plugins/hejo_app` 제거, 재시작. 플러그인 DB(`$HERMES_HOME/hejo_app/`)는 사용자 결정 전 지우지 않는다. 절차를 `impl-report.md` 3단계 절에 적는다.
-7. `AGENTS.md`의 기존 플러그인 문구를 3절 결정에 맞춘다.
+[확인 2026-12-11, 계획 담당 읽기 전용] 지금 `127.0.0.1:9119`에서 듣는 프로세스가 없다(Hermes 웹앱이 떠 있지 않음). Hermes 게이트웨이(`ai.hermes.gateway`)와 기존 hejo 쪽 서비스(launchd `io.github.hermes-hejo.hub`·`io.github.hermes-hejo.admin`)는 떠 있다. 기존 hejo의 launchd 서비스는 **이번에 건드리지 않고** 최종 보고에서 사용자 결정으로 넘긴다.
 
-멈춤: 비밀번호 입력, 계획에 없던 되돌리기 어려운 동작, Hermes 본체 수정이 필요할 때. 공개 저장소 생성·푸시는 3단계 뒤 사용자 승인.
+갈래(3단계 plan의 branches가 원본):
+
+| 갈래 | 내용 | 담당 파일 | 선행 |
+| --- | --- | --- | --- |
+| K | verdict.md S1–S9 계약 정리, `AGENTS.md` 기존 플러그인 문구(3절 결정) | `docs/api-contract.md`, `docs/api-examples`, `AGENTS.md` | 없음 |
+| P | 플러그인: S6 반영, 실측으로 드러난 어댑터·계약 어긋남 수정 | `plugin` | K |
+| Q | HejoCore: S6(명시적 `null` 인코드) 반영 | `apps/macos/HejoCore` | K |
+| R | 설치·제거 스크립트와 실측 도구 | `scripts/hermes` | P |
+
+실제 설치 절차(구현 담당이 R의 스크립트로 실행):
+1. 백업: 저장소 밖 `../hejo-logs/stage3/backup/`(권한 700)에 `$HERMES_HOME/config.yaml` 사본과 `$HERMES_HOME/plugins/` 이름 목록을 두고 sha256을 적는다. 비밀값 파일(`.env`, 키, 토큰)은 복사·출력하지 않는다.
+2. 웹앱 실행 방식: `~/.hermes/hermes-agent/` 소스에서 공식 실행 명령(대시보드·웹 서버)과 서비스 등록 방법을 찾는다. 공식 서비스 등록 명령이 있으면 그것을 쓴다. 없으면 사용자 LaunchAgent 하나를 만든다(`127.0.0.1`에만 바인드, 루프백 모드 기본값 유지, 외부 주소 바인드 금지). 등록 파일 경로와 해제 명령을 기록한다.
+3. 설치: 대상 커밋의 `plugin/`을 `git archive`로 `$HERMES_HOME/plugins/hejo_app/`에 **복사**한다(worktree를 가리키는 심볼릭 링크 금지). 플러그인 실행에 필요한 의존이 Hermes 환경에 있는지 확인하고, 없으면 멈춘다(Hermes 환경에 패키지 설치 금지).
+4. 설정: Hermes 설정 명령이 있으면 그것으로, 없으면 YAML 최소 편집으로 `plugins.enabled`에 `hejo_app`을 넣고 `hejo`를 뺀다. 편집 뒤 YAML 파싱 확인.
+5. 웹앱 시작·재시작. `/api/status`, `GET /api/plugins/hejo_app/health`(루프백 토큰은 웹앱 HTML에서 읽는다) 확인. 게이트 모드라 비밀번호가 필요하면 그 지점에서 HTTP 실측을 멈추고 사용자 목록에 넣는다.
+6. 실측(`scripts/hermes`의 실측 도구, 결과는 `../hejo-logs/stage3/measure/`): U1–U3, 프로필 지정 세션 생성·턴·스트림·허락·질문(`multi_select` 포함)·설정 적용·컨텍스트. 임시 프로젝트 하나와 `hejo-test-` 접두 프로필 하나만 쓰고(고용 실측), 관리자 계정의 기존 프로필·세션은 바꾸지 않는다. 실측에서 모델 호출 비용이 드는 턴은 최소(짧은 프롬프트 몇 번)로 한다. 어긋나면 계약(K)·플러그인(P)을 고치고 설치본을 다시 복사한다.
+7. 되돌리기 스크립트: 백업 `config.yaml` 복원, `plugins/hejo_app` 제거, 등록한 웹앱 서비스 해제, 재시작. 플러그인 DB(`$HERMES_HOME/hejo_app/`)와 실측용 프로필은 사용자 결정 전 지우지 않는다. 되돌리기는 **실행하지 않고** 작성·검토만 한다(설치 상태로 사용자에게 넘김).
+8. 앱 빌드: `swift build -c release --package-path apps/macos/HejoApp`과 실행 방법을 보고서에 적는다. 로그인·키체인·화면 확인은 사용자 몫.
+
+멈춤: 비밀번호 입력, Hermes 환경에 패키지 설치가 필요할 때, Hermes 본체 수정이 필요할 때, 기존 서비스(게이트웨이·기존 hejo 서비스)를 멈춰야 할 때, 계획에 없던 되돌리기 어려운 동작. 공개 저장소 생성·푸시는 3단계 뒤 사용자 승인.
+
+3단계 끝: C1–C7 → impl-report 3단계 절(설치 상태, 백업·되돌리기 경로, 실측 결과와 계약 변경, 남은 `[미확인]`, 사용자 대기 목록) → 커밋 → 커밋 뒤 C1–C8과 설치본 health 재확인 → result.
 
 ### 마무리(구현 담당) · 검토(계획 담당)
 
