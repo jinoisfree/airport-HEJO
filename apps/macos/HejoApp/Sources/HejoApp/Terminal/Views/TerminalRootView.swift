@@ -1,0 +1,308 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import HejoCore
+import SwiftUI
+
+/// 터미널 화면 전체: 위쪽 막대, 왼쪽 GATES, 무빙워크, 가운데, 아래 활주로, 오른쪽 채팅(시안 v23의 영역·순서).
+struct TerminalRootView: View {
+    @Bindable var model: TerminalModel
+    let onClose: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let palette = TerminalPalette.make(isDark: colorScheme == .dark)
+        ZStack(alignment: .top) {
+            GridBackground()
+            VStack(spacing: 0) {
+                TopBarView(model: model, onClose: onClose)
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(spacing: 16) {
+                        HStack(alignment: .top, spacing: 8) {
+                            GatesView(model: model).frame(width: 216)
+                            MovingWalkView(members: model.crew).frame(width: 28)
+                            CenterView(model: model).frame(minWidth: 440)
+                        }
+                        RunwayView(model: model).frame(height: 128)
+                    }
+                    .padding(.leading, 40)
+                    ConnectorWire().frame(width: 32).padding(.top, 236)
+                    ChatView(model: model).frame(width: 448)
+                }
+                .padding(.top, 16)
+                .padding(.trailing, 24)
+                .padding(.bottom, 24)
+            }
+            ConnectionGateView(model: model)
+            OverlayHost(model: model)
+        }
+        .environment(\.palette, palette)
+        .foregroundStyle(palette.ink)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+        .frame(minWidth: 1080, minHeight: 680)
+    }
+}
+
+/// 가운데 영역과 채팅 카드를 잇는 점선(시안의 `.wire`).
+private struct ConnectorWire: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 6))
+                path.addLine(to: CGPoint(x: 32, y: 6))
+            }
+            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
+            Circle().fill(palette.accent).frame(width: 10, height: 10).offset(x: -4)
+        }
+        .frame(height: 12)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: 위쪽 막대
+
+struct TopBarView: View {
+    let model: TerminalModel
+    let onClose: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Button(action: onClose) {
+                Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
+            }
+            .buttonStyle(.plain)
+            .help("터미널 닫기")
+            .accessibilityLabel("터미널 닫기")
+
+            HStack(spacing: 0) {
+                Text("HEJO").font(.system(size: 15, weight: .bold))
+                Text(".").font(.system(size: 15, weight: .bold)).foregroundStyle(palette.accent)
+                Text(" 터미널").font(.system(size: 15, weight: .bold))
+            }
+
+            crumb
+
+            Spacer(minLength: 8)
+
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                Text(TerminalFormat.clock(timeline.date))
+                    .font(.mono(15, .medium))
+                    .foregroundStyle(palette.accent)
+            }
+
+            connection
+
+            attention
+        }
+        .padding(.horizontal, 24)
+        .frame(height: 56)
+        .background(palette.background.opacity(0.88))
+        .overlay(alignment: .bottom) { Rectangle().fill(palette.line2).frame(height: 1) }
+        .background(WindowDragHandle())
+    }
+
+    /// 경로 `프로젝트 › 주제`. 아직 고른 것이 없으면 안내.
+    private var crumb: some View {
+        HStack(spacing: 8) {
+            if let project = model.selectedProject {
+                let code = TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1)
+                (Text(code + " " + project.name).fontWeight(.semibold).foregroundStyle(palette.ink))
+                if let topic = model.selectedTopic {
+                    Text("›").foregroundStyle(palette.dim)
+                    Text(topic.title).fontWeight(.semibold).foregroundStyle(palette.ink).lineLimit(1)
+                }
+            } else {
+                Text("프로젝트를 고르세요").foregroundStyle(palette.dim)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private var connection: some View {
+        let text = model.connectionText
+        return HStack(spacing: 6) {
+            Circle().fill(color(for: text.tone)).frame(width: 6, height: 6)
+            Text(text.label)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(palette.dim)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func color(for tone: ConnectionStatusText.Tone) -> Color {
+        switch tone {
+        case .ok: return palette.ok
+        case .neutral: return palette.dim
+        case .warning: return palette.accent
+        case .error: return TerminalPalette.error
+        }
+    }
+
+    private var attention: some View {
+        let count = model.attentionCount
+        return Button { model.jumpToNextAttention() } label: {
+            Text("내 답 필요 \(count)")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(count > 0 ? TerminalPalette.amberInk : palette.dim)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(count > 0 ? palette.accent : palette.room, in: Capsule())
+                .overlay(Capsule().strokeBorder(count > 0 ? .clear : palette.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
+        .help("답이 필요한 주제로 차례로 이동")
+    }
+}
+
+// MARK: 무빙워크
+
+/// 프로젝트 목록과 가운데 영역 사이의 무빙워크. 줄무늬가 흐르고 직원 색 승객이 걸어간다('동작 줄이기'에서는 멈춤).
+struct MovingWalkView: View {
+    let members: [Member]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(palette.ink.opacity(0.04))
+                if reduceMotion {
+                    belt(offset: 0, height: proxy.size.height)
+                } else {
+                    TimelineView(.animation) { timeline in
+                        let t = timeline.date.timeIntervalSinceReferenceDate
+                        belt(offset: CGFloat((t / 1.2).truncatingRemainder(dividingBy: 1)) * 12, height: proxy.size.height)
+                        passengers(time: t, height: proxy.size.height)
+                    }
+                }
+                LinearGradient(colors: [palette.background, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                LinearGradient(colors: [.clear, palette.background], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.line, lineWidth: 1.5))
+        }
+        .padding(.top, 28)
+        .accessibilityHidden(true)
+    }
+
+    private func belt(offset: CGFloat, height: CGFloat) -> some View {
+        Canvas { context, size in
+            var y = -12 + offset
+            while y < size.height {
+                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 2)), with: .color(palette.ink.opacity(0.10)))
+                y += 12
+            }
+        }
+    }
+
+    private func passengers(time: TimeInterval, height: CGFloat) -> some View {
+        let profiles = members.isEmpty ? ["mira", "atlas", "nova", "juno", "rumi"] : members.map(\.profile)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(profiles.prefix(5).enumerated()), id: \.offset) { index, profile in
+                let phase = ((time / 8) - Double(index) * 0.2).truncatingRemainder(dividingBy: 1)
+                let progress = phase < 0 ? phase + 1 : phase
+                Circle()
+                    .fill(TerminalPalette.avatar(profile))
+                    .frame(width: 12, height: 12)
+                    .overlay(Circle().strokeBorder(palette.background, lineWidth: 2))
+                    .offset(x: 8, y: -16 + CGFloat(progress) * (height + 16))
+                    .opacity(progress < 0.06 ? progress / 0.06 : (progress > 0.92 ? max(0, (1 - progress) / 0.08) : 1))
+            }
+        }
+    }
+}
+
+// MARK: 연결 안 됨·인증 필요
+
+/// 연결되지 않았을 때 화면 위에 뜨는 카드. 연결 안 됨과 인증 필요를 구별해 보여 주고 조용한 빈 화면을 만들지 않는다.
+struct ConnectionGateView: View {
+    @Bindable var model: TerminalModel
+    @Environment(\.palette) private var palette
+    @Local private var provider = ""
+    @Local private var username = ""
+    @Local private var password = ""
+    @Local private var loginError: String?
+    @Local private var busy = false
+
+    var body: some View {
+        if !model.phase.isConnected {
+            ZStack {
+                Color.black.opacity(0.45).ignoresSafeArea()
+                card.frame(width: 380).padding(24)
+                    .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+                    .foregroundStyle(palette.cardInk)
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+            }
+            .padding(.top, 56)
+        }
+    }
+
+    @ViewBuilder private var card: some View {
+        switch model.phase {
+        case .connecting:
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Hermes에 연결하는 중…").font(.system(size: 14, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity)
+        case .authRequired(let reason):
+            VStack(alignment: .leading, spacing: 12) {
+                Text("로그인이 필요해요").font(.system(size: 17, weight: .bold))
+                Text(reason == .credentialRejected
+                    ? "저장된 인증 정보를 Hermes가 거부했어요. 다시 로그인해 주세요."
+                    : "저장된 인증 정보가 없어요. 로그인해 주세요.")
+                    .font(.system(size: 13)).foregroundStyle(palette.cardSubtle)
+                if model.authProviders.isEmpty {
+                    Text("로컬 Hermes의 세션 토큰은 다시 읽어서 시도해요.").font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
+                    Button("다시 연결") { model.reconnect() }.keyboardShortcut(.defaultAction)
+                } else {
+                    loginForm
+                }
+            }
+        case .disconnected(let error):
+            VStack(alignment: .leading, spacing: 12) {
+                Text(model.connectionText.label).font(.system(size: 17, weight: .bold))
+                Text(error.description).font(.system(size: 13)).foregroundStyle(palette.cardSubtle)
+                Button("다시 연결") { model.reconnect() }.keyboardShortcut(.defaultAction)
+            }
+        case .connected:
+            EmptyView()
+        }
+    }
+
+    private var loginForm: some View {
+        let providers = model.authProviders.filter(\.supportsPassword)
+        return VStack(alignment: .leading, spacing: 8) {
+            if providers.count > 1 {
+                Picker("로그인 방식", selection: $provider) {
+                    ForEach(providers) { Text($0.displayName).tag($0.name) }
+                }
+            }
+            TextField("아이디", text: $username).textFieldStyle(.roundedBorder)
+            SecureField("비밀번호", text: $password).textFieldStyle(.roundedBorder).onSubmit(submit)
+            if let loginError { Text(loginError).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
+            Button("로그인", action: submit)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || username.isEmpty || password.isEmpty || providers.isEmpty)
+            if providers.isEmpty {
+                Text("비밀번호로 로그인할 수 있는 방식이 없어요.").font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
+            }
+        }
+    }
+
+    private func submit() {
+        let providers = model.authProviders.filter(\.supportsPassword)
+        guard let chosen = providers.first(where: { $0.name == provider }) ?? providers.first else { return }
+        busy = true
+        Task {
+            loginError = await model.login(provider: chosen.name, username: username, password: password)
+            password = ""
+            busy = false
+        }
+    }
+}

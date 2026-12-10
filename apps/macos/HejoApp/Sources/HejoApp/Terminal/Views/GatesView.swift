@@ -1,0 +1,136 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import HejoCore
+import SwiftUI
+
+/// 왼쪽 GATES: 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
+struct GatesView: View {
+    let model: TerminalModel
+    @Environment(\.palette) private var palette
+    @Local private var query = ""
+    @Local private var searching = false
+
+    private var visibleProjects: [Project] {
+        let items = model.projects.items
+        guard searching, !query.isEmpty else { return items }
+        return items.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if searching {
+                TextField("불러온 프로젝트에서 찾기", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .padding(.bottom, 6)
+            }
+            ScrollView(showsIndicators: false) {
+                LazyVStack(spacing: 8) {
+                    ForEach(visibleProjects) { project in
+                        let position = (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1
+                        GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID)
+                            .onTapGesture { model.selectProject(project.id) }
+                            .onAppear { model.projectRowAppeared(project.id) }
+                    }
+                    listFooter
+                }
+                .padding(.vertical, 4)
+                .padding(.trailing, 4)
+                .padding(.bottom, 16)
+            }
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            DashedButton(title: "＋ 새 프로젝트") { model.overlay = .newProject }
+                .padding(.top, 8)
+        }
+        .padding(.top, 0)
+    }
+
+    private var header: some View {
+        HStack {
+            Text("GATES").font(.mono(11, .medium)).tracking(1.3).foregroundStyle(palette.dim)
+            Spacer()
+            Button { searching.toggle(); if !searching { query = "" } } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.dim)
+            }
+            .buttonStyle(.plain)
+            .help("불러온 프로젝트에서 이름으로 찾기")
+        }
+        .frame(height: 28)
+        .padding(.horizontal, 4)
+    }
+
+    /// 목록 끝: 불러오는 중이거나, 실패했으면 이미 보인 내용을 두고 그 자리에 재시도.
+    @ViewBuilder private var listFooter: some View {
+        let state = model.projects
+        if let failure = state.failure {
+            RetryRow(message: "프로젝트를 불러오지 못했어요 · \(failure.error.description)", action: model.retryProjects)
+        } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(8)
+        } else if state.items.isEmpty && state.hasLoadedInitialPage {
+            Text("프로젝트가 없어요. 새 프로젝트를 만들어 보세요.")
+                .font(.system(size: 12)).foregroundStyle(palette.dim).padding(8)
+        }
+    }
+}
+
+/// 프로젝트 박스: 1줄 코드·이름·보는 중, 2줄 직원 아바타·주제 수·상태 글자판.
+struct GateBox: View {
+    let project: Project
+    let position: Int
+    let isCurrent: Bool
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        let tone = StatusTone(project.status)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(TerminalFormat.gateCode(position: position))
+                    .font(.mono(10, .bold))
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(isCurrent ? palette.accent : palette.ink.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(isCurrent ? TerminalPalette.amberInk : palette.ink)
+                Text(project.name).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                if isCurrent { Text("보는 중").font(.system(size: 10)).foregroundStyle(palette.accent) }
+            }
+            HStack(spacing: 8) {
+                HStack(spacing: -5) {
+                    ForEach(project.members.prefix(4)) { member in
+                        AvatarView(profile: member.profile, name: member.displayNameOrProfile, size: 18)
+                            .overlay(Circle().strokeBorder(palette.room, lineWidth: 2))
+                    }
+                }
+                Text("주제 \(project.topicCount)").font(.system(size: 11)).foregroundStyle(palette.dim)
+                Spacer(minLength: 0)
+                FlapTiles(
+                    cells: BoardText.statusCells(project.status.rawValue), ink: TerminalPalette.tileInk(tone),
+                    size: CGSize(width: 10, height: 16), fontSize: 9)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .overlay(alignment: .bottom) { if project.status == .boarding { RunLine() } }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .roomBox(highlighted: isCurrent)
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(project.name), 주제 \(project.topicCount), \(project.status.rawValue)")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// 이미 보인 내용 옆에 놓는 재시도 줄(자동 재시도는 하지 않는다).
+struct RetryRow: View {
+    let message: String
+    let action: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(TerminalPalette.error)
+            Text(message).font(.system(size: 11)).foregroundStyle(palette.dim).lineLimit(2)
+            Spacer(minLength: 0)
+            Button("재시도", action: action).font(.system(size: 11, weight: .semibold))
+        }
+        .padding(8)
+        .roomBox(radius: 10)
+    }
+}

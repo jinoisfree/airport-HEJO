@@ -1,0 +1,28 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import Foundation
+import HejoCore
+
+/// '내 답 필요 N' 이동 대상 하나(HOLDING·PAGING 주제).
+struct AttentionTarget: Equatable {
+    let projectID: String
+    let topicID: String
+}
+
+/// '내 답 필요' 버튼의 이동 규칙. 목록 창 없이 답이 필요한 주제로 차례로 이동하고 끝에서 처음으로 돌아온다.
+enum AttentionNavigator {
+    /// 대기 목록(오래된 것부터)에서 주제별로 처음 나온 순서의 이동 대상. 순서·개수는 `PendingBoard.topicIDsNeedingAnswer`와 같다.
+    static func targets(from board: PendingBoard) -> [AttentionTarget] {
+        board.topicIDsNeedingAnswer.compactMap { topicID in
+            board.items(forTopic: topicID).first.map { AttentionTarget(projectID: $0.projectID, topicID: topicID) }
+        }
+    }
+
+    /// 지금 보는 주제 다음 대상. 지금 주제가 목록에 없으면(또는 `nil`) 첫 번째, 마지막이면 첫 번째로 돌아간다. 목록이 비면 `nil`.
+    static func next(after currentTopicID: String?, in targets: [AttentionTarget]) -> AttentionTarget? {
+        guard !targets.isEmpty else { return nil }
+        guard let currentTopicID, let index = targets.firstIndex(where: { $0.topicID == currentTopicID }) else {
+            return targets[0]
+        }
+        return targets[(index + 1) % targets.count]
+    }
+}
