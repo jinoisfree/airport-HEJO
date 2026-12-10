@@ -310,7 +310,89 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 화면(D): 진행 중 직원 답 아래 작업 줄(아바타, 최신 활동 문구 "도구 · 이름 · 요약" 또는 "스킬 · 이름", 경과 초, 그 직원만 중지, 동작 줄이기면 반짝임 없음)과, 끝난 답 아래 접힌 "도구 N개 · 스킬 M개 사용" 목록. controls.md H4·H5.
 - 펫(E): 작업 중 자세와 말풍선 "작성 중"에 최신 활동 이름을 붙인다(기존 펫 말풍선 종류 안에서).
 
+프로젝트 작업 폴더(사용자 결정 2026-12-11):
+- 배경: 지금은 플러그인이 `session.create`에 `cwd`를 넘기지 않아 Hermes가 "작업 공간 없음"으로 대시보드 프로세스의 시작 폴더를 쓴다. LaunchAgent `app.hejo.hermes-web`에는 `WorkingDirectory`가 없어 그 폴더는 launchd 기본값(`/`)으로 보인다([추정], plist 확인). 프로젝트 데이터(이름·멤버·주제·메시지)는 원래 플러그인 DB에 저장되므로 폴더가 없어도 프로젝트는 만들어진다.
+- 결정: 모든 프로젝트는 서버 Mac의 작업 폴더를 하나 가진다. 기본은 `~/HEJO/<프로젝트 이름>`(이름을 파일 이름에 안전하게 바꾸고, 이미 있으면 ` 2`, ` 3`을 붙임)이고 플러그인이 만든다. 사용자가 다른 기존 폴더를 지정할 수 있다(존재해야 함, 홈 아래만 허용). 폴더 없는 프로젝트는 허용하지 않는다.
+- 계약(K): `Project.workspace_path str`(서버 절대 경로, `~` 펼침). `POST /projects`에 `workspace_path?`를 더한다(없으면 기본 생성). `PATCH /projects/{id}`에 `workspace_path?`를 더한다(진행 중인 직원 세션이 있으면 `409 project_busy`). **새 경로** `GET /fs/complete?path=`(서버 경로 자동완성, 홈 아래 폴더만, Hermes `complete.path` 또는 직접 나열). 오류: `400 invalid_workspace`(홈 밖·없음·폴더 아님), `409 workspace_in_use`(다른 HEJO 프로젝트가 같은 폴더 사용). 기존 프로젝트 이행: 스키마 이행 때 `workspace_path`가 없으면 기본 폴더를 만든다.
+- 플러그인(P): 모든 (주제, 직원) 세션을 `session.create {cwd: workspace_path}`로 연다. 폴더가 바뀌면 쉬고 있는 세션은 `session.cwd.set`으로 옮기고, 진행 중이면 막는다. 같은 폴더를 Hermes 프로젝트(`hermes_cli.projects_db`, 그 프로필 범위)에 이름 있는 프로젝트로 등록한다. 등록 실패는 경고만 하고 진행한다.
+- 앱(D): 새 프로젝트 창에 "작업 폴더" 칸(기본값 미리보기, 서버 자동완성)을 둔다. 프로젝트 박스 문맥 메뉴에 **Finder에서 보기**·**경로 복사**·폴더 바꾸기를 둔다. Finder에서 보기는 앱이 같은 Mac의 서버(루프백 주소)에 붙어 있을 때만 켜지고 `NSWorkspace.activateFileViewerSelecting`을 쓴다. 다른 Mac에서는 비활성과 함께 경로 복사만 안내한다. 직원 정보 팝오버(C8)에 폴더 경로를 표시한다.
+- controls.md: G6(Finder에서 보기), G7(경로 복사), G8(폴더 바꾸기), G3 확장(작업 폴더 칸).
+
 갈래(속도 우선, 선행 없음. 6단계 plan의 branches가 원본): K 계약(`docs/api-contract.md`, `docs/api-examples`, `scripts/check-examples.py`), P 플러그인(`plugin`), C HejoCore(`apps/macos/HejoCore`), D 터미널·입력창·동작 시험(`Terminal` 소스·시험), E 펫 동작 시험·P3(`Pet` 소스·시험), U AX 스모크(`scripts/ui-smoke`). 공유 파일(구현 담당만): `App/`, `Package.swift`, impl-report, handoff·verdict·controls.md(복사만). D·E는 위 HejoCore API 이름으로 먼저 작성하고, 구현 담당이 C와 합친 뒤 빌드한다.
+
+### 7단계 — 설정 창 (사용자 결정 2026-12-11, 6단계 판정 뒤)
+
+요구: Conduit 설정 창을 참고해 HEJO 설정 창을 만든다. 범위는 필수 탭(일반·연결·알림·채팅·펫·정보)과 권장 탭(직원·안전·프로젝트) 전부다. **모든 설정은 실제로 동작해야 한다**(목업 금지). 수락 기준 원본은 [controls.md](controls.md) '설정 창' 표(S*)다. 설정마다 "바꾸면 무엇이 실제로 달라지는지"를 시험으로 확인한다.
+
+근거(계획 담당, 소스 읽기): Conduit `desktop/crates/app/src/views/settings/*`(일반·알림·계정·Hermes·채팅·데이터). Hermes: `PUT /api/config?profile=`(디스크 설정에 깊게 합쳐 저장, `hermes_cli/web_routers/config_env.py`), `GET /api/config`, `POST /api/model/set {scope:"main", provider, model}`(새 세션부터 적용, `web_routers/models.py`), `approvals.mode`(기본 `smart`, `manual`·`smart`·`off`)·`approvals.timeout`(기본 300초, `config_defaults.py`), 툴셋·스킬 켜기(계약 1.4).
+
+저장 위치 원칙:
+- 앱 설정은 UserDefaults에 둔다. 비밀값 금지.
+- 직원·안전 설정은 그 Hermes 프로필 설정에 둔다. 플러그인이 프로세스 안 관리 호출로 바꾸고, Slack·Discord 같은 다른 경로에도 적용된다는 점을 화면에 적는다.
+- 프로젝트 기본 폴더는 플러그인 DB `meta`에 둔다.
+
+탭별 실제 동작:
+- **일반**:
+  - 로그인 시 열기: `SMAppService.mainApp` 등록·해제와 시스템 상태 표시. `HEJO.app`으로 실행할 때만 켜지고, 아니면 사유를 표시한다.
+  - 메뉴 막대 아이콘 보이기: 숨기면 펫 우클릭 메뉴에 설정 열기를 둔다.
+  - 터미널 열기 전역 단축키: Carbon `RegisterEventHotKey`로 등록한다. 등록에 실패하면 충돌 문구를 띄운다.
+  - 테마: `NSApp.appearance`를 시스템·라이트·다크로 바꾼다.
+  - 동작 줄이기: 시스템 따름·항상 켬.
+- **연결**:
+  - 서버 목록(이 Mac·원격 주소)과 사용 중 서버 전환. 전환하면 실제로 다시 연결한다.
+  - 상태 표시: `/api/status`, `/health`의 계약 버전, 로그인 모드, 지연.
+  - 다시 로그인, 로그아웃(그 서버의 키체인 항목 삭제), 서버 추가·삭제.
+- **알림**:
+  - `UNUserNotificationCenter` 권한을 요청하고 시스템 설정 열기를 둔다.
+  - 종류별 켜기: 허락 대기·질문·답 완료·실패. 이벤트가 오면 실제로 알림을 보낸다.
+  - 펫 말풍선과 시스템 알림 중 고르기, 소리. 앱이 앞에 있을 때는 시스템 알림 대신 앱 안 표시.
+- **채팅**:
+  - Enter로 보내기 또는 ⌘↩로 보내기. 입력창 키 처리가 실제로 바뀐다.
+  - 답하는 중 보내기 기본값: 대기·끼워 넣기.
+  - 도구·스킬 표시: 자세히·요약·끔. 작업 줄과 사용 목록 표시가 바뀐다.
+  - 메시지 버튼(복사·다시 시도) 표시.
+- **펫**: 기존 `PetSettingsWindow`의 항목을 이 탭으로 옮기고, 기존 창과 메뉴 항목 "펫 설정…"은 설정 창의 펫 탭을 연다(덧대기 금지, 옛 창 제거).
+- **직원**:
+  - 직원 목록, 직원별 기본 모델(`POST /api/model/set`), 기본 추론(프로필 설정).
+  - 툴셋·스킬 켜기·끄기, 연결이 필요한 도구 표시.
+  - 비싼 모델은 Hermes가 확인을 요구하면 확인 질문을 띄운다.
+- **안전**:
+  - 직원별 승인 모드(`approvals.mode`)와 시간 제한(`approvals.timeout`).
+  - `off`로 바꿀 때는 확인 질문을 띄우고, 다른 경로에도 적용된다는 경고를 보인다.
+- **프로젝트**:
+  - 새 프로젝트 기본 폴더 위치(기본 `~/HEJO`, 홈 아래만).
+  - 보관한 주제 보기·복원. **새 경로** `POST /topics/{id}/unarchive`.
+- **정보**:
+  - 앱·Hermes·계약 버전.
+  - 로그 폴더 열기(같은 Mac일 때만).
+  - 진단 정보 복사: 주소·계정·토큰·경로는 지운다.
+
+계약 추가(K):
+- `GET /agents/{profile}/config` → `{model:{provider,id}|null, reasoning|null, approvals:{mode, timeout}, toolsets:[{name,enabled,configured}], skills:[{name,enabled}]}`
+- `PUT /agents/{profile}/config` 부분 저장 → 같은 모양
+  - 모델은 `/api/model/set`으로, 승인·추론은 `/api/config?profile=`로 바꾼다.
+  - Hermes 확인 요구는 `409 confirmation_required {message}`로 돌려주고, 같은 본문에 `confirm: true`를 붙여 다시 보내면 적용한다.
+- `PUT /agents/{profile}/toolsets/{name} {enabled}`, `PUT /agents/{profile}/skills/{name} {enabled}`
+- `GET|PUT /settings {workspace_root}`
+- `POST /topics/{id}/unarchive`
+- 오류: `400 invalid_value`, `404 profile_not_found`, `409 confirmation_required`.
+
+검증:
+1. `SettingsEffectTests`(HejoApp 시험): controls.md S* 각 행마다 값을 바꾼 뒤 실제 효과를 단정한다. 예: 키 처리, `NSApp.appearance`, 등록 호출, 알림 게시 호출, 다시 연결 요청, 키체인 삭제. 시스템 API(SMAppService·핫키·알림 센터)는 얇은 프로토콜 뒤에 두고, 시험에서 호출 기록을 확인한다.
+2. 직원·안전·프로젝트 탭은 시험 대시보드(임시 `HERMES_HOME`) E2E로 확인한다. 바꾼 뒤 Hermes `GET /api/config?profile=`과 모델 할당을 다시 읽어 값이 실제로 바뀌었는지 단정한다. 실제 관리자 프로필은 건드리지 않는다.
+3. `scripts/ui-smoke`에 설정 창 항목을 추가한다(권한이 있을 때).
+4. 실제 Mac에서만 되는 항목은 사용자 확인 목록에 남긴다: 로그인 항목, 알림 권한 창, 전역 단축키 충돌.
+
+갈래(속도 우선, 선행 없음):
+- K 계약: `docs/api-contract.md`, `docs/api-examples`
+- P 플러그인: `plugin`
+- C HejoCore: `apps/macos/HejoCore/Sources`, `apps/macos/HejoCore/Tests`
+- S 설정 창과 앱 서비스: `apps/macos/HejoApp/Sources/HejoApp/Settings`, `apps/macos/HejoApp/Tests/HejoAppTests/Settings`
+- D 터미널 반영(채팅·알림 설정을 읽어 동작): `Terminal` 소스·시험
+- E 펫 탭 이전: `Pet` 소스·시험
+- U 스모크: `scripts/ui-smoke`
+
+공유 파일: `App/`(메뉴 항목·설정 창 열기·알림 연결), `Package.swift`, impl-report, handoff·verdict·controls.md(복사만).
 
 ### 마무리(구현 담당) · 검토(계획 담당)
 
