@@ -146,3 +146,41 @@
 11. 사용자 대기 목록: (a) 공개 저장소 `project-HEJO` 생성과 푸시 승인, (b) 앱 로그인·키체인 허용과 화면 확인(2단계 10절 AC11–AC13 목록), (c) `.private-patterns`를 두고 `bash scripts/check-private.sh --history` 다시 실행, (d) 기존 hejo launchd 서비스(`io.github.hermes-hejo.hub`·`admin`)와 기존 앱을 어떻게 할지 결정(이번엔 건드리지 않음), (e) 실측용 프로필 `hejo-test-1`·임시 프로젝트·플러그인 DB를 남길지 결정.
 12. 허용 범위 점검: 2단계의 `ls ~/.hermes/plugins` 1회(디렉터리 이름만)에 더해, 3단계 백업 스크립트 첫 판이 `config.yaml`의 `plugins:` 블록 전체(플러그인 개인 설정 값 포함)를 백업 폴더의 `plugins-block.txt`에 저장했고 구현 담당이 콘솔에 출력했다. 저장소·보고서·로그에 옮기지 않았고, 스크립트를 활성·비활성 이름만 뽑도록 고쳐 백업을 다시 만들었다(저장소 밖 600 파일). `.private-patterns`는 열람하지 않았다.
 13. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`, 3단계 최종 커밋(해시는 result). 설치본 `$HERMES_HOME/plugins/hejo_app/.installed-commit`은 `4619363`이고, 그 뒤 커밋은 문서(이 보고서)뿐이라 `plugin/` 내용은 같다.
+
+---
+
+## 4단계 (갈래 K·P·C·D·G): 다른 Mac에서 원격 접속, 5단계 (갈래 Z): 앱 패키징
+
+1. 받은 설계: [handoff.md](handoff.md) 9절 4단계·5단계, 3단계 판정 R1·R2. 위험도: 4단계 고위험(네트워크 노출·인증 경계), 5단계 일반. 속도 우선(사용자 지시): D·G·Z를 선행을 기다리지 않고 동시에 시작했다. 4단계와 5단계를 한 번에 보고한다. 기준은 3단계 통과 커밋 `d5be19c`.
+2. 구현자 판단 상태: 코드·시험·시험 대시보드 E2E·패키징 완료. **실제 호스트의 게이트 모드는 켜지 않았다(보류, 아래 7)**: 사용자 계정이 이 호스트에 설정돼 있지 않다.
+3. 작업 방식(사실대로): K(계약)·P(플러그인)·C(HejoCore)와 앱 연결(`App/AppDelegate.swift`)·검사기 수정은 구현 담당이 직접 했다(사용자 지시 "너가 직접 해라"를 3단계부터 따랐고, 4단계도 K·P·C는 직접). D·G·Z는 하위 에이전트(claude-sonnet-5-5, 추론 high)가 구현했고 구현 담당이 전체 diff·검사·E2E·앱 실행 점검을 다시 했다.
+4. 노출 방식과 근거(`hermes-agent` 소스, 읽기만):
+   - 방식 (a) 채택: `tailscale serve`(HTTPS, tailnet 전용)가 `127.0.0.1:9119`로 넘기고, **대시보드 프로세스에만** 환경 변수 `HERMES_DASHBOARD_PUBLIC_URL`로 공개 주소를 선언한다.
+   - 근거: `web_server.should_require_dashboard_auth`는 바인드가 루프백이어도 `public_url` 호스트가 비루프백이면 `auth_required`를 프로세스 전체에서 켠다. `dashboard_auth/middleware.gated_auth_middleware`에는 요청 출발지(루프백 프록시) 예외가 없고, 루프백 세션 토큰 경로(`auth_middleware`)는 게이트가 켜지면 건너뛴다. 소스 주석도 "외부 `public_url`은 로컬 리버스 프록시가 루프백 백엔드에 닿아도 게이트를 요구한다"고 적는다. 게이트가 꺼진 채 프록시되는 경로는 없다. 인증 없이 열리는 경로는 Hermes 설계의 공개 목록(`/api/status`·`/api/health`·`/api/config/defaults|schema`·`/api/model/info`·`/api/dashboard/themes|plugins`·`/api/cron/fire`(자체 JWT)와 로그인 부트스트랩·정적 파일)뿐이다. 플러그인 `/api/plugins/hejo_app/**`와 WebSocket은 세션이 필요하다.
+   - `public_url`을 config.yaml이 아니라 환경 변수로 준 이유: 같은 `HERMES_HOME`을 쓰는 다른 Hermes 프로세스(기존 hejo의 `hermes serve`)가 다시 시작될 때 게이트가 번지지 않게 하려고.
+   - 이 호스트의 Tailscale 사실: HTTPS 9119 → 로컬 9119 매핑(tailnet 전용)이 **이미 있고** 그 포트에 Funnel은 없다(`gate.sh status`로 확인). **다른 포트에는 사용자가 이전에 만든 것으로 보이는 Funnel(인터넷 공개) 설정이 있다**(443 → 로컬의 다른 서비스). 이번 작업과 무관하므로 건드리지 않았고 사용자 확인 항목에 넣는다.
+5. 변경 목록과 커밋(3단계 최종 `d5be19c` 뒤):
+
+   | 갈래 | 커밋 | 내용 |
+   | --- | --- | --- |
+   | 시작·계획 | `eff4850`, `a971358` | handoff·verdict 복사(4단계·5단계 계획) |
+   | K | `d8f5dfa contract: remote and gate-mode connection rules` | 계약 1.8절(노출 방식·공개 경로·기준 주소·로그인·세션 만료·관리 호출·서명 비밀), 예시 `hermes/status-gated.json`·`hermes/gated-session-expired-401.json`(122개) |
+   | C | `3fde22c` | `ConnectionTarget`(주소 검증: 비루프백은 https만, 경로·사용자 정보·포트 범위), `HejoConnector(target:)`, `HejoError.invalidAddress`, 시험·예시 대조 92개 |
+   | P | `160f11d` | 어댑터의 관리 호출(`_rest`)을 같은 프로세스 안에서 앱의 안쪽 ASGI 층(예외 처리 + FastAPI 비동기 종료 스택 + 라우터)으로 직접 호출. 루프백 토큰·소켓 불필요. 시험 3개 추가(149개) |
+   | 검사기 | `a93ecf8` | 예약 도메인 `example.test`를 가상 이메일 허용에 추가(시험의 사용자 정보 거부 입력 때문). 아래 12 참고 |
+   | D | `af476ea` | 연결 화면 서버 주소 입력·저장(UserDefaults 키 `hejo.connection.address`), 주소마다 키체인 항목 분리(`hermes-connection@호스트[:포트]`), `App/AppDelegate.swift` 연결, HejoCore `GateE2ETests`(환경 변수가 있을 때만 실행). 시험 172개 |
+   | G | `5942e26` | `scripts/hermes/`: `gate.sh`(hash·enable·disable·status·probe), `service.sh`(게이트 모드 plist), `rollback.sh`(R1), `deps-snapshot.sh`(R2), `e2e-gate.sh`, README |
+   | Z | `3d7edf9` | `scripts/package/`: `build-app.sh`, `make-zip.sh`, README. `.gitignore`에 `dist/`(공유 파일, `fe30615`) |
+
+6. 시험 대시보드 E2E 결과(`../hejo-logs/stage4/e2e-gate.log`, 증거 수준 3, 임시 Hermes): `scripts/hermes/e2e-gate.sh`가 임시 `HERMES_HOME`·다른 루프백 포트·시험 전용 계정·게이트 강제(`HERMES_DASHBOARD_PUBLIC_URL`)로 대시보드를 띄웠다. `auth_required=true`, 비인증 `GET /api/plugins/hejo_app/health` 401, `GET /login` 200. 이어서 HejoCore `GateE2E`: 비인증·루프백 토큰으로 플러그인 호출은 401, 틀린 비밀번호 거부(저장 안 함), 로그인 → 쿠키 저장 → 고용 → 프로젝트 → 주제 → 이벤트 구독 → 전송 → `message.created`·`message.completed` 수신 → 목록 조회까지 통과. 정리 확인: 남은 프로세스·임시 폴더·포트 없음. 로그에 비밀번호·서명 비밀·토큰 없음(grep 0). **같은 시험이 P의 프로세스 안 관리 호출(고용)이 실제 Hermes의 게이트 모드에서 동작함을 보인다.**
+7. 실제 호스트(이 컴퓨터) 상태와 사용자 몫:
+   - 이번 단계에 이 호스트에 한 일: 플러그인 `hejo_app`을 최종 커밋(`3d7edf9`)으로 다시 복사하고 서비스(`app.hejo.hermes-web`)를 재시작. R2: `hermes plugins enable/disable` 호출 전후 Hermes 환경 118개 패키지 목록이 같다(이미 활성이라 해석 단계 변화 없음. 3단계 첫 enable 때의 변화는 여전히 미확인). 루프백 health 200, 관리 호출(`/hire/templates`, `/models`) 정상. 기존 hejo launchd 서비스·게이트웨이 PID 불변.
+   - **게이트 모드는 켜지 않았다**: `config.yaml`에 `dashboard.basic_auth`가 없고 `HERMES_DASHBOARD_*` 환경 변수도 없다(키 이름·존재만 확인, 값은 읽지 않음). 계정 없이 `public_url`을 선언하면 대시보드가 기동을 거부한다(`no auth providers`). 비밀번호는 만들거나 정하지 않았다.
+   - 현재 tailnet 경로(읽기 전용 GET): `/api/plugins/hejo_app/health` 401, `/login`·`/api/status` 400(루프백 모드의 Host 검사). 토큰·데이터 노출 없음.
+   - 사용자가 할 일(`scripts/hermes/README.md`): (1) `bash scripts/hermes/gate.sh hash`로 해시 만들기(비밀번호는 직접 입력) (2) 아이디·해시 두 줄을 권한 600 파일에 적기 (3) `bash scripts/hermes/gate.sh enable --credentials-file <파일>`(서명 비밀 자동 생성·`gate.env` 600, 서비스 게이트 모드 재등록, 실패 시 자동 되돌림) (4) `bash scripts/hermes/gate.sh probe` (5) 다른 Mac 앱에서 서버 주소 입력·로그인. 되돌리기: `gate.sh disable`, `rollback.sh --yes [--restore-config]`.
+8. 되돌리기 수정(R1): `rollback.sh`는 (a) 게이트 해제 (b) `hermes plugins disable hejo_app` (c) `hermes plugins enable hejo` (d) `plugins/hejo_app` 제거 (e) 서비스 해제 순서이고, `config.yaml` 전체 복원은 `--restore-config`일 때만 한다. 가짜 `launchctl`·`HERMES_BIN`·임시 홈으로 건조 시험(호출 순서 확인)만 했고 실제 호스트에서는 실행하지 않았다.
+9. 5단계(패키징): `build-app.sh`가 `HEJO.app`(`Contents/MacOS/HejoApp`, `Info.plist`(`LSUIElement`, 번들 id 상수, macOS 14+), `Contents/Resources/HejoApp_HejoApp.bundle`)을 만들고 ad-hoc 서명한다. 리소스 번들 위치는 빌드가 만든 `resource_bundle_accessor.swift`가 `Bundle.main.resourceURL`(= `Contents/Resources`)을 먼저 찾는 것을 코드로 확인해 정했다. `make-zip.sh`가 zip과 sha256을 만든다. 검증(임시 사본, 저장소 밖): `plutil -lint` OK, `codesign --verify --deep --strict` 통과, `Bundle(url:)`로 번들·`Pet/spritesheet.webp` 로드, 앱을 `-hejo.connection.address http://127.0.0.1:1`로 실행(실제 Hermes·키체인에 닿지 않게)해 8초 뒤 프로세스 생존·펫 로딩 실패 로그 0건·종료 뒤 잔여 프로세스 없음. 공증과 GitHub Release 업로드는 하지 않았다. 맥북 설치 안내는 `scripts/package/README.md`.
+10. 시험: C2 HejoCore 92개(주소 규칙·세션 만료·예시 42개 대조, `GateE2E`는 환경 변수가 없으면 건너뜀), C4 149개, C6 172개. mutation check는 이번 단계에서 하지 않았다(주소 규칙·세션 만료는 시험이 경계값을 literal로 고정, 어댑터는 게이트 미들웨어가 모든 요청을 401로 막는 가짜 앱에서 통과해야 하는 시험으로 고정).
+11. `[미확인]`·`[미검증]`·사용자 확인: 실제 다른 Mac에서의 로그인·tailnet 접속(게이트 모드 활성화 후), 서명 비밀 고정 뒤 서버 재시작 시 세션 유지, 세션·갱신 쿠키 만료 후 앱의 로그인 화면 복귀(코드·시험은 있으나 실제 만료는 미관측), 맥북에서 Gatekeeper 첫 실행 동작, 키체인 허용 창, 기존 U1·U5. 프로세스 안 관리 호출로 바꾼 뒤 실제 호스트의 모델 목록 항목 수가 54(3단계 REST)에서 85로 달라졌다(원인 미확인: 라이브 카탈로그 차이 가능). 기존 Funnel 설정(443)에 대한 사용자 확인.
+12. 허용 범위·실수 기록: (a) 구현 담당이 `check-private.sh` 실패(`ConnectionTargetTests`의 가짜 `user:pw@example.test` 입력)를 게이트하지 않는 명령 체인에서 놓쳐 `3fde22c`에 포함해 커밋했다. 기록은 다시 쓰지 않고 검사기에 예약 도메인 `example.test` 허용(RFC 2606, 가상 값)을 더해(`a93ecf8`) C5·C8이 통과한다. (b) 조사 중 `tailscale serve status`의 호스트 이름이 구현 담당·G 하위 에이전트 터미널에 한 번씩 보였다(저장소·보고서·로그에는 쓰지 않았다). (c) `.private-patterns`는 열람하지 않았고 파일이 없어 로컬 패턴은 적용되지 않았다(공개 푸시 전 사용자가 두고 C8 재실행). (d) 3단계의 두 건(`ls ~/.hermes/plugins`, 백업 스크립트 첫 판의 `plugins:` 블록 출력)은 위 3단계 절 12항 그대로다.
+13. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`, 이 단계 최종 커밋(해시는 result). 설치본 `plugin/`은 `3d7edf9`와 같다.
