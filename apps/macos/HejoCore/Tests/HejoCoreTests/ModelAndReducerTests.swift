@@ -1,0 +1,301 @@
+import Foundation
+import Testing
+
+@testable import HejoCore
+
+// 보호하는 계약: 계약 5절(모델 모양, null 보존, 모르는 키 무시), 8절(상태 우선순위), 11절(이벤트 반영), 6절('내 답 필요 N').
+
+private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(T.self, from: Data(json.utf8))
+}
+
+private func topic(_ id: String, _ no: Int, _ status: TopicStatus, project: String = "proj_1", archived: Bool = false) -> Topic {
+    Topic(
+        id: id, projectID: project, title: "t\(no)", flightNo: no, flightCode: FlightNumber(number: no)?.fullCode ?? "",
+        status: status, archived: archived, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z")
+}
+
+private func message(_ id: String, seq: Int, text: String = "", state: MessageState = .streaming) -> Message {
+    Message(
+        id: id, topicID: "topic_1", seq: seq, authorKind: .agent, authorProfile: "atlas", deliveryID: "dlv_1",
+        text: text, state: state, createdAt: "2026-01-01T00:00:00Z")
+}
+
+@Suite("모델과 상태 규칙")
+struct ModelTests {
+    @Test("프로젝트 요약 상태: HOLDING > PAGING > DELAYED > BOARDING > DEPARTED, 주제가 없으면 OPEN(계약 8절)")
+    func projectStatusPriority() {
+        #expect(ProjectStatus.summarize([]) == .open)
+        #expect(ProjectStatus.summarize([.departed]) == .departed)
+        #expect(ProjectStatus.summarize([.departed, .boarding]) == .boarding)
+        #expect(ProjectStatus.summarize([.boarding, .delayed, .departed]) == .delayed)
+        #expect(ProjectStatus.summarize([.delayed, .paging, .boarding]) == .paging)
+        #expect(ProjectStatus.summarize([.paging, .holding, .delayed, .departed]) == .holding)
+    }
+
+    @Test("주제 필터·'내 답 필요' 상태 판정")
+    func topicFilterAndAnswerNeeded() {
+        #expect(TopicStatus.allCases.filter { TopicFilter.active.includes($0) } == [.holding, .paging, .boarding, .delayed])
+        #expect(TopicStatus.allCases.filter { TopicFilter.done.includes($0) } == [.departed])
+        #expect(TopicStatus.allCases.allSatisfy { TopicFilter.all.includes($0) })
+        #expect(TopicStatus.allCases.filter(\.needsUserAnswer) == [.holding, .paging])
+    }
+
+    @Test("상태 단어는 시안 v23과 같은 대문자 문자열이다")
+    func statusWords() {
+        #expect(TopicStatus.allCases.map(\.rawValue) == ["HOLDING", "PAGING", "BOARDING", "DEPARTED", "DELAYED"])
+        #expect(MemberStatus.allCases.map(\.rawValue) == ["HOLDING", "PAGING", "BOARDING", "DELAYED", "STANDBY"])
+        #expect(ProjectStatus.allCases.map(\.rawValue).contains("OPEN"))
+        #expect(ReasoningLevel.allCases.map(\.rawValue) == ["Low", "Medium", "High", "Max"])
+        #expect(PermissionMode.allCases.map(\.rawValue) == ["Ask", "Accept edits", "Plan", "Bypass"])
+    }
+
+    @Test("모르는 키는 무시하고, null은 키를 지우지 않고 다시 내보낸다")
+    func unknownKeysIgnoredAndNullsPreserved() throws {
+        let json = """
+        {"id":"msg_1","topic_id":"topic_1","seq":1,"author_kind":"user","author_profile":null,"delivery_id":null,
+         "text":"안녕","state":"completed","recipients":["mira"],"cleared":false,"error":null,
+         "created_at":"2026-01-01T00:00:00Z","completed_at":null,"future_field":{"x":1}}
+        """
+        let message = try decode(Message.self, json)
+        #expect(message.recipients == ["mira"] && message.authorProfile == nil)
+        let encoded = try encodedJSON(message)
+        guard case .object(let object) = encoded else { Issue.record("객체가 아니다"); return }
+        #expect(object["future_field"] == nil)
+        #expect(object["author_profile"] == .null && object["delivery_id"] == .null && object["completed_at"] == .null && object["error"] == .null)
+        #expect(object.count == 13)
+    }
+
+    @Test("허락·질문 대기는 kind로 갈라 읽고 서로의 키를 섞지 않는다")
+    func pendingKinds() throws {
+        let approval = try decode(Pending.self, """
+        {"id":"pnd_1","kind":"approval","state":"pending","project_id":"p","topic_id":"t","flight_code":"HJ001","profile":"atlas",
+         "delivery_id":"d","tool_name":null,"command":"ls","description":"x","pattern_key":null,
+         "choices":["allow_once","allow_always_topic","deny"],"created_at":"2026-01-01T00:00:00Z"}
+        """)
+        guard case .approval(let a) = approval else { Issue.record("approval이어야 한다"); return }
+        #expect(a.choices == [.allowOnce, .allowAlwaysTopic, .deny] && a.toolName == nil)
+        #expect(approval.kind == .approval && approval.topicID == "t")
+        #expect(throws: DecodingError.self) { try decode(Pending.self, "{\"kind\":\"other\"}") }
+    }
+
+    @Test("대기 응답은 종류에 맞는 키만 낸다(허락은 choice, 질문은 answers)")
+    func pendingResolutionKeys() throws {
+        let approval = PendingResolution(id: "p", kind: .approval, choice: .deny, resolvedBy: .user, resolvedAt: "2026-01-01T00:00:00Z")
+        let question = PendingResolution(id: "q", kind: .question, answers: ["q1": nil, "q2": "예"], resolvedBy: .timeout, resolvedAt: "2026-01-01T00:00:00Z")
+        guard case .object(let a) = try encodedJSON(approval), case .object(let q) = try encodedJSON(question) else { return }
+        #expect(a["answers"] == nil && a["choice"] == .string("deny"))
+        #expect(q["choice"] == nil && q["answers"] == .object(["q1": .null, "q2": .string("예")]))
+    }
+
+    @Test("허락 응답 값: allow_once·allow_always_topic은 CLEARED 대상, deny는 아님")
+    func approvalChoiceSemantics() {
+        #expect(ApprovalChoice.allowOnce.isAllowance && ApprovalChoice.allowAlwaysTopic.isAllowance)
+        #expect(!ApprovalChoice.deny.isAllowance)
+    }
+
+    @Test("설정 갱신 본문은 값을 준 항목만 싣는다(부분 저장)")
+    func settingsUpdateIsPartial() throws {
+        #expect(try encodedJSON(SettingsUpdate(permission: .acceptEdits)) == .object(["permission": .string("Accept edits")]))
+        #expect(try encodedJSON(SettingsUpdate()) == .object([:]))
+        #expect(try encodedJSON(SettingsUpdate(model: ModelRef(provider: "p", id: "m"), reasoning: .low))
+            == .object(["model": .object(["provider": .string("p"), "id": .string("m")]), "reasoning": .string("Low")]))
+    }
+
+    @Test("컨텍스트는 모르면 null이고 오류가 아니다(used/limit null 허용)")
+    func contextAllowsNulls() throws {
+        let context = try decode(AgentContext.self, """
+        {"topic_id":"t","profile":"mira","used":null,"limit":null,"percent":null,"estimated":null,"source":null,"updated_at":null}
+        """)
+        #expect(context.used == nil && context.limit == nil && context.source == nil)
+        let known = try decode(AgentContext.self, "{\"topic_id\":\"t\",\"profile\":\"a\",\"used\":10,\"limit\":100,\"percent\":10,\"estimated\":false,\"source\":\"model_info\",\"updated_at\":\"2026-01-01T00:00:00Z\"}")
+        #expect(known.source == .modelInfo && known.used == 10)
+    }
+
+    @Test("타임스탬프는 UTC ISO-8601을 Date로 바꾼다")
+    func timestampParsing() {
+        #expect(Timestamp.date(from: "2026-01-01T00:00:00Z") == Date(timeIntervalSince1970: 1_767_225_600))
+        #expect(Timestamp.date(from: "not a date") == nil)
+    }
+}
+
+@Suite("대기 집계(내 답 필요 N)")
+struct PendingBoardTests {
+    private func approval(_ id: String, topic: String) -> Pending {
+        .approval(ApprovalPending(id: id, projectID: "p", topicID: topic, flightCode: "HJ001", profile: "atlas", deliveryID: "d", command: "ls", description: "x", createdAt: "2026-01-01T00:00:00Z"))
+    }
+    private func question(_ id: String, topic: String) -> Pending {
+        .question(QuestionPending(id: id, projectID: "p", topicID: topic, flightCode: "HJ002", profile: "nova", deliveryID: "d", questions: [PendingQuestion(qid: "q1", question: "?")], createdAt: "2026-01-01T00:00:00Z"))
+    }
+
+    @Test("N은 서로 다른 주제 수이고 이동 순서는 대기 목록(오래된 것부터)의 순서다")
+    func countsDistinctTopicsInListOrder() {
+        let board = PendingBoard(items: [
+            approval("a1", topic: "t3"), question("q1", topic: "t1"), approval("a2", topic: "t3"), approval("a3", topic: "t2"),
+        ])
+        #expect(board.count == 4)
+        #expect(board.needsAnswerCount == 3)
+        #expect(board.topicIDsNeedingAnswer == ["t3", "t1", "t2"])
+        #expect(board.approvalCount == 3 && board.questionCount == 1)
+        #expect(board.items(forTopic: "t3").map(\.id) == ["a1", "a2"])
+    }
+
+    @Test("요청 이벤트로 늘고 해결 이벤트로 줄며, 같은 id는 두 번 세지 않는다")
+    func eventsAddAndRemove() throws {
+        var board = PendingBoard()
+        let requested = try HejoEvent.decode(name: "approval.requested", data: try ExampleFiles.data("plugin", "event-approval-requested.json").eventData())
+        board.apply(requested)
+        board.apply(requested)
+        #expect(board.count == 1 && board.needsAnswerCount == 1)
+        let question = try HejoEvent.decode(name: "question.requested", data: try ExampleFiles.data("plugin", "event-question-requested.json").eventData())
+        board.apply(question)
+        #expect(board.topicIDsNeedingAnswer == ["topic_example_1", "topic_example_3"])
+        board.apply(try HejoEvent.decode(name: "approval.resolved", data: try ExampleFiles.data("plugin", "event-approval-resolved.json").eventData()))
+        #expect(board.topicIDsNeedingAnswer == ["topic_example_3"])
+        board.apply(try HejoEvent.decode(name: "question.resolved", data: try ExampleFiles.data("plugin", "event-question-resolved.json").eventData()))
+        #expect(board.count == 0 && board.needsAnswerCount == 0)
+    }
+
+    @Test("GET /pending 응답에서 만든다(예시 pending-list-ok)")
+    func fromPendingList() throws {
+        let example = try ExampleFiles.load("plugin", "pending-list-ok.json")
+        let list = try JSONDecoder().decode(PendingList.self, from: JSONEncoder().encode(example.response))
+        let board = PendingBoard(list: list)
+        #expect(board.needsAnswerCount == 2 && !board.truncated)
+        #expect(board.topicIDsNeedingAnswer == ["topic_example_1", "topic_example_3"])
+    }
+}
+
+extension Data {
+    /// 이벤트 단건 예시 파일에서 `data`만 꺼낸 JSON.
+    fileprivate func eventData() throws -> Data {
+        let value = try JSONDecoder().decode(JSONValue.self, from: self)
+        return try JSONEncoder().encode(try #require(value["data"]))
+    }
+}
+
+@Suite("이벤트 → 목록 반영")
+struct EventReducerTests {
+    private func loader<T: Identifiable & Sendable>(_ items: [T], before: String? = nil, after: String? = nil, counts: TopicCounts? = nil) async -> PageLoader<T>
+    where T.ID: Sendable {
+        let loader = PageLoader<T>(configuration: PageLoaderConfiguration(pageSize: 10)) { _ in
+            Page(items: items, page: PageInfo(limit: 10, before: before, after: after), counts: counts)
+        }
+        await loader.loadInitial()
+        return loader
+    }
+
+    @Test("메시지: created는 끝에 추가, delta는 본문에 이어 붙임, completed는 전체 본문으로 교체")
+    func messageEvents() async {
+        let messages = await loader([message("m1", seq: 1, text: "이전", state: .completed)])
+        let created = message("m2", seq: 2)
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: created, deliveries: [])), topicID: "topic_1")
+        await messages.apply(.messageDelta(MessageDeltaData(topicID: "topic_1", messageID: "m2", deliveryID: "dlv_1", authorProfile: "atlas", index: 0, text: "프리뷰 ")), topicID: "topic_1")
+        await messages.apply(.messageDelta(MessageDeltaData(topicID: "topic_1", messageID: "m2", deliveryID: "dlv_1", authorProfile: "atlas", index: 1, text: "완료")), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.text) == ["이전", "프리뷰 완료"])
+
+        var done = created
+        done.text = "프리뷰 완료했어요"
+        done.state = .completed
+        let delivery = Delivery(id: "dlv_1", messageID: "m1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .done, replyMessageID: "m2")
+        await messages.apply(.messageCompleted(MessageCompletedData(topicID: "topic_1", message: done, delivery: delivery)), topicID: "topic_1")
+        let state = await messages.state
+        #expect(state.items.map(\.text) == ["이전", "프리뷰 완료했어요"])
+        #expect(state.items.last?.state == .completed)
+
+        // 다른 주제의 이벤트는 무시한다.
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_other", message: message("m9", seq: 9), deliveries: [])), topicID: "topic_1")
+        #expect(await messages.state.items.count == 2)
+    }
+
+    @Test("메시지: 아래쪽에 안 불러온 메시지가 남아 있으면 새 메시지를 끼워 넣지 않는다")
+    func messageNotInsertedWhenTailUnloaded() async {
+        let messages = await loader([message("m1", seq: 1, state: .completed)], after: "a1")
+        await messages.apply(.messageCreated(MessageCreatedData(topicID: "topic_1", message: message("m2", seq: 2), deliveries: [])), topicID: "topic_1")
+        #expect(await messages.state.items.map(\.id) == ["m1"])
+    }
+
+    @Test("주제: 새 주제는 맨 위, 상태 변경은 그 자리 교체, 보관·필터 밖은 제거, counts도 맞춘다")
+    func topicEvents() async {
+        let topics = await loader(
+            [topic("t2", 2, .boarding), topic("t1", 1, .departed)], counts: TopicCounts(all: 2, active: 1, done: 1))
+        // 새 주제(이륙 아님)
+        await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("t3", 3, .departed), previousStatus: nil, reason: .created, takeoff: false)), projectID: "proj_1")
+        var state = await topics.state
+        #expect(state.items.map(\.id) == ["t3", "t2", "t1"])
+        #expect(state.counts == TopicCounts(all: 3, active: 1, done: 2))
+        // t2가 끝남(이륙)
+        await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("t2", 2, .departed), previousStatus: .boarding, reason: .status, takeoff: true)), projectID: "proj_1")
+        state = await topics.state
+        #expect(state.items.map(\.status) == [.departed, .departed, .departed])
+        #expect(state.counts == TopicCounts(all: 3, active: 0, done: 3))
+        // 보관
+        await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("t1", 1, .departed, archived: true), previousStatus: .departed, reason: .archived, takeoff: false)), projectID: "proj_1")
+        state = await topics.state
+        #expect(state.items.map(\.id) == ["t3", "t2"])
+        #expect(state.counts == TopicCounts(all: 2, active: 0, done: 2))
+        // 다른 프로젝트는 무시
+        await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("x", 1, .boarding, project: "proj_2"), previousStatus: nil, reason: .created, takeoff: false)), projectID: "proj_1")
+        #expect(await topics.state.items.count == 2)
+    }
+
+    @Test("주제: ACTIVE 필터 목록은 DEPARTED가 된 주제를 목록에서 뺀다")
+    func topicLeavesActiveFilter() async {
+        let topics = await loader([topic("t2", 2, .boarding)], counts: TopicCounts(all: 1, active: 1, done: 0))
+        await topics.apply(.topicUpdated(TopicUpdatedData(topic: topic("t2", 2, .departed), previousStatus: .boarding, reason: .status, takeoff: true)), projectID: "proj_1", filter: .active)
+        let state = await topics.state
+        #expect(state.items.isEmpty)
+        #expect(state.counts == TopicCounts(all: 1, active: 0, done: 1))
+    }
+
+    @Test("프로젝트: agent.status가 그 직원의 상태를 바꾼다")
+    func agentStatusUpdatesMember() async {
+        let project = Project(
+            id: "proj_1", name: "n", status: .boarding, topicCount: 1,
+            members: [Member(profile: "atlas", displayName: "Atlas", status: .boarding, joinedAt: "2026-01-01T00:00:00Z")],
+            createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z")
+        let projects = await loader([project])
+        await projects.apply(.agentStatus(AgentStatusData(projectID: "proj_1", profile: "atlas", status: .standby, previous: .boarding, topicID: "topic_1")))
+        #expect(await projects.state.items.first?.members.first?.status == .standby)
+    }
+}
+
+/// 보호하는 계약: UI 코드 금지, 인증 정보는 키체인에만(로그·UserDefaults·파일 금지), 페이지 캐시는 메모리 전용(ARCHITECTURE 4절).
+@Suite("소스 위생(정적 검사)")
+struct SourceHygieneTests {
+    private static let sourcesRoot: URL = {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<3 { url.deleteLastPathComponent() }          // HejoCoreTests → Tests → HejoCore
+        return url.appendingPathComponent("Sources/HejoCore", isDirectory: true)
+    }()
+
+    private func sources() throws -> [(name: String, text: String)] {
+        let enumerator = try #require(FileManager.default.enumerator(at: Self.sourcesRoot, includingPropertiesForKeys: nil))
+        var result: [(String, String)] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            result.append((url.lastPathComponent, try String(contentsOf: url, encoding: .utf8)))
+        }
+        return result
+    }
+
+    @Test("UI 프레임워크를 import하지 않고, Security는 키체인 구현 파일에서만 import한다")
+    func noUIImports() throws {
+        let files = try sources()
+        #expect(files.count > 20, "소스를 찾지 못했다")
+        for (name, text) in files {
+            for forbidden in ["import SwiftUI", "import AppKit", "import UIKit", "import Cocoa", "import Combine"] {
+                #expect(!text.contains(forbidden), "\(name): \(forbidden)")
+            }
+            if text.contains("import Security") { #expect(name == "CredentialStore.swift", "\(name): Security import는 키체인 구현 한정") }
+        }
+    }
+
+    @Test("UserDefaults·파일 쓰기·로그 출력이 없다(인증 정보·페이지 캐시가 디스크나 로그로 새지 않는다)")
+    func noDiskOrLogSinks() throws {
+        for (name, text) in try sources() {
+            for forbidden in ["UserDefaults", ".write(to", "FileHandle", "NSLog(", "os_log", "Logger(", "print(", "debugPrint(", "dump("] {
+                #expect(!text.contains(forbidden), "\(name): \(forbidden)")
+            }
+        }
+    }
+}

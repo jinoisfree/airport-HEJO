@@ -1,0 +1,132 @@
+import Foundation
+
+/// 요청 만들기·전송·오류 분류를 한곳에 모은 내부 계층. `HermesClient`와 `PluginClient`가 쓴다.
+struct HTTPCore: Sendable {
+    /// 일반 요청 제한 시간(초).
+    static let requestTimeout: TimeInterval = 15
+    /// SSE 유휴 제한 시간(초). 서버가 `SSE_KEEPALIVE_SECONDS`(15초)마다 주석 줄을 보내므로 그 몇 배로 둔다.
+    static let streamIdleTimeout: TimeInterval = 75
+
+    let baseURL: URL
+    /// 경로 앞에 붙는 마운트 접두(플러그인은 `/api/plugins/hejo_app`, Hermes 표준 API는 빈 문자열).
+    let mountPath: String
+    let credential: HermesCredential?
+    let transport: any HTTPTransport
+
+    typealias Query = [(name: String, value: String?)]
+
+    func makeRequest(
+        method: String, path: String, query: Query = [], body: Data? = nil,
+        accept: String = "application/json", timeout: TimeInterval = HTTPCore.requestTimeout
+    ) throws -> URLRequest {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw HejoError.unexpected("잘못된 기본 주소")
+        }
+        components.percentEncodedPath = (components.percentEncodedPath.trimmingSuffix("/")) + mountPath + path
+        let items = query.compactMap { item in item.value.map { URLQueryItem(name: item.name, value: $0) } }
+        components.queryItems = items.isEmpty ? nil : items
+        guard let url = components.url else { throw HejoError.unexpected("잘못된 요청 주소") }
+
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        request.httpShouldHandleCookies = false
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        credential?.apply(to: &request)
+        return request
+    }
+
+    /// 요청을 보내고 2xx가 아니면 계약대로 분류한 `HejoError`를 던진다.
+    func execute(
+        method: String, path: String, query: Query = [], body: Data? = nil,
+        accept: String = "application/json"
+    ) async throws -> HTTPResponse {
+        let request = try makeRequest(method: method, path: path, query: query, body: body, accept: accept)
+        let response: HTTPResponse
+        do {
+            response = try await transport.send(request)
+        } catch {
+            throw HejoError.fromTransport(error)
+        }
+        guard (200..<300).contains(response.status) else {
+            throw HejoError.classify(status: response.status, body: response.body)
+        }
+        return response
+    }
+
+    func decode<T: Decodable>(_ type: T.Type, from response: HTTPResponse) throws -> T {
+        do {
+            return try JSONDecoder().decode(T.self, from: response.body)
+        } catch {
+            throw HejoError.decoding("\(T.self): \(String(describing: error))")
+        }
+    }
+
+    func getJSON<T: Decodable>(_ type: T.Type, path: String, query: Query = []) async throws -> T {
+        try decode(type, from: try await execute(method: "GET", path: path, query: query))
+    }
+
+    func sendJSON<T: Decodable, B: Encodable>(
+        _ type: T.Type, method: String, path: String, query: Query = [], body: B?
+    ) async throws -> T {
+        var data: Data?
+        if let body { data = try Self.encodeBody(body) }
+        return try decode(type, from: try await execute(method: method, path: path, query: query, body: data))
+    }
+
+    /// 본문 없는 변경 요청(DELETE, 본문 없는 POST).
+    func sendJSON<T: Decodable>(_ type: T.Type, method: String, path: String, query: Query = []) async throws -> T {
+        try decode(type, from: try await execute(method: method, path: path, query: query))
+    }
+
+    static func encodeBody<B: Encodable>(_ body: B) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        do {
+            return try encoder.encode(body)
+        } catch {
+            throw HejoError.unexpected("요청 본문을 만들지 못했다")
+        }
+    }
+
+    /// 스트림을 열고, 2xx가 아니면 본문을 모아 분류한 오류를 던진다.
+    func openStream(method: String, path: String, query: Query = []) async throws -> HTTPStream {
+        let request = try makeRequest(
+            method: method, path: path, query: query, accept: "text/event-stream",
+            timeout: HTTPCore.streamIdleTimeout)
+        let stream: HTTPStream
+        do {
+            stream = try await transport.openStream(request)
+        } catch {
+            throw HejoError.fromTransport(error)
+        }
+        guard (200..<300).contains(stream.status) else {
+            var body = Data()
+            do {
+                for try await chunk in stream.chunks { body.append(chunk) }
+            } catch {
+                throw HejoError.fromTransport(error)
+            }
+            throw HejoError.classify(status: stream.status, body: body)
+        }
+        return stream
+    }
+}
+
+extension String {
+    fileprivate func trimmingSuffix(_ suffix: Character) -> String {
+        var s = self
+        while s.last == suffix { s.removeLast() }
+        return s
+    }
+}
+
+/// 경로 조각(id·프로필 이름)을 URL 경로에 넣을 수 있게 퍼센트 인코딩한다. `/`도 인코딩한다.
+func pathSegment(_ value: String) -> String {
+    var allowed = CharacterSet.urlPathAllowed
+    allowed.remove(charactersIn: "/")
+    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+}

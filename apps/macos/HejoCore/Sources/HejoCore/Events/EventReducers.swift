@@ -1,0 +1,68 @@
+import Foundation
+
+// 이벤트를 목록 상태에 반영하는 작은 규칙들. 화면(D)이 이벤트를 받을 때마다 부른다.
+// 아직 불러오지 않은 쪽(`hasMore`)에는 끼워 넣지 않는다: 스크롤해서 가면 서버에서 받는다.
+
+extension PageLoader where Item == Message {
+    /// 메시지 이벤트를 이 주제(`topicID`)의 메시지 목록에 반영한다.
+    /// - `message.created`: 목록 끝에 추가(이미 있으면 그대로 둔다).
+    /// - `message.delta`: 그 메시지 본문에 조각을 이어 붙인다.
+    /// - `message.completed`: 전체 본문·상태로 바꾸고, 목록에 없으면 끝에 추가한다.
+    public func apply(_ event: HejoEvent, topicID: String) {
+        switch event {
+        case .messageCreated(let data) where data.topicID == topicID:
+            if !contains(id: data.message.id) { insertAtEnd(data.message) }
+        case .messageDelta(let data) where data.topicID == topicID:
+            modify(id: data.messageID) { $0.text += data.text }
+        case .messageCompleted(let data) where data.topicID == topicID:
+            insertAtEnd(data.message)
+        default:
+            break
+        }
+    }
+}
+
+extension PageLoader where Item == Topic {
+    /// `topic.updated`를 이 프로젝트(`projectID`)의 주제 목록에 반영한다.
+    /// 보관되었거나 이 목록의 필터에 맞지 않게 된 주제는 목록에서 빼고, 새 주제는 맨 위에 넣고, 있는 주제는 그 자리에서 바꾼다.
+    /// `counts`(ALL/ACTIVE/DONE)도 맞춘다.
+    public func apply(_ event: HejoEvent, projectID: String, filter: TopicFilter = .all, includeArchived: Bool = false) {
+        guard case .topicUpdated(let data) = event, data.topic.projectID == projectID else { return }
+        let topic = data.topic
+        if topic.archived && !includeArchived || !filter.includes(topic.status) {
+            remove(id: topic.id)
+        } else {
+            insertAtStart(topic)
+        }
+        updateCounts { counts in
+            func bucket(_ status: TopicStatus) -> WritableKeyPath<TopicCounts, Int> { status.isActive ? \.active : \.done }
+            switch data.reason {
+            case .created:
+                counts.all += 1
+                counts[keyPath: bucket(topic.status)] += 1
+            case .archived:
+                counts.all = max(0, counts.all - 1)
+                counts[keyPath: bucket(topic.status)] = max(0, counts[keyPath: bucket(topic.status)] - 1)
+            case .status, .responder:
+                if let previous = data.previousStatus, previous != topic.status {
+                    counts[keyPath: bucket(previous)] = max(0, counts[keyPath: bucket(previous)] - 1)
+                    counts[keyPath: bucket(topic.status)] += 1
+                }
+            }
+        }
+    }
+}
+
+extension PageLoader where Item == Project {
+    /// `agent.status`를 프로젝트 목록의 직원 상태에 반영한다.
+    /// 프로젝트 요약 상태(`status`)에는 이벤트가 없다(계약 8절). 주제가 전부 로드되지 않았을 수 있으므로
+    /// `topic.updated` 뒤에는 `PluginClient.project(id:)`로 다시 읽어 `replace(_:)`하는 것을 권한다.
+    public func apply(_ event: HejoEvent) {
+        guard case .agentStatus(let data) = event else { return }
+        modify(id: data.projectID) { project in
+            if let index = project.members.firstIndex(where: { $0.profile == data.profile }) {
+                project.members[index].status = data.status
+            }
+        }
+    }
+}

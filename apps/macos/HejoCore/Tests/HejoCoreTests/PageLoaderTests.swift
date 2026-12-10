@@ -1,0 +1,441 @@
+import Foundation
+import Testing
+
+@testable import HejoCore
+
+// 보호하는 계약: AC10 페이지 로더 + 계약 7절 페이지 계약.
+// 타이머·실제 시간·네트워크 없이 가짜 페이지 소스와 결정적 제어(게이트)로 검증한다.
+
+struct TestItem: Identifiable, Sendable, Equatable {
+    let id: Int
+}
+
+/// 표시 순서의 정수 목록 1…count를 페이지로 돌려주는 가짜 소스.
+/// 커서는 `b<번호>`(그 번호보다 위)·`a<번호>`(그 번호보다 아래) 문자열이다.
+final class FakeList: @unchecked Sendable {
+    enum Behavior {
+        case fail(HejoError)
+        case expire
+    }
+
+    private let lock = NSLock()
+    private var all: [Int]
+    private let pageSize: Int
+    private let startAtBottom: Bool
+    private var recorded: [PageRequest] = []
+    private var behaviors: [Int: Behavior] = [:]
+    private var gates: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var gatedOrdinals: Set<Int> = []
+    private var requestWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var releasedBeforeArrival: Set<Int> = []
+
+    init(count: Int, pageSize: Int, startAtBottom: Bool = false) {
+        all = Array(1...count)
+        self.pageSize = pageSize
+        self.startAtBottom = startAtBottom
+    }
+
+    var requests: [PageRequest] { lock.withLock { recorded } }
+
+    func behave(_ behavior: Behavior, onRequest ordinal: Int) { lock.withLock { behaviors[ordinal] = behavior } }
+    func gate(onRequest ordinal: Int) { lock.withLock { _ = gatedOrdinals.insert(ordinal) } }
+    func replaceAll(_ items: [Int]) { lock.withLock { all = items } }
+
+    /// `count`번째 요청이 소스에 도착할 때까지 기다린다(시간 의존 없음).
+    func waitForRequestCount(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready: Bool = lock.withLock {
+                if recorded.count >= count { return true }
+                requestWaiters.append((count, continuation))
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    /// 게이트가 걸린 요청을 풀어 준다.
+    func release(request ordinal: Int) {
+        let continuation: CheckedContinuation<Void, Never>? = lock.withLock {
+            if let c = gates.removeValue(forKey: ordinal) { return c }
+            releasedBeforeArrival.insert(ordinal)
+            return nil
+        }
+        continuation?.resume()
+    }
+
+    @Sendable func fetch(_ request: PageRequest) async throws -> Page<TestItem> {
+        let (ordinal, waiters): (Int, [CheckedContinuation<Void, Never>]) = lock.withLock {
+            recorded.append(request)
+            let ready = requestWaiters.filter { recorded.count >= $0.count }
+            requestWaiters.removeAll { recorded.count >= $0.count }
+            return (recorded.count - 1, ready.map(\.continuation))
+        }
+        waiters.forEach { $0.resume() }
+
+        let isGated = lock.withLock { gatedOrdinals.contains(ordinal) && !releasedBeforeArrival.contains(ordinal) }
+        if isGated {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.withLock { gates[ordinal] = continuation }
+            }
+        }
+        switch lock.withLock({ behaviors[ordinal] }) {
+        case .fail(let error)?: throw error
+        case .expire?: throw HejoError.cursorExpired(reason: .ttl, ServerMessage(code: "cursor_expired"))
+        case nil: break
+        }
+        return lock.withLock { page(for: request) }
+    }
+
+    private func page(for request: PageRequest) -> Page<TestItem> {
+        let size = request.limit ?? pageSize
+        var slice: ArraySlice<Int>
+        if let before = request.before, before.hasPrefix("b"), let boundary = Int(before.dropFirst()) {
+            let upper = all.firstIndex(of: boundary) ?? 0
+            slice = all[max(0, upper - size)..<upper]
+        } else if let after = request.after, after.hasPrefix("a"), let boundary = Int(after.dropFirst()) {
+            let lower = (all.firstIndex(of: boundary) ?? (all.count - 1)) + 1
+            slice = all[lower..<min(all.count, lower + size)]
+        } else if startAtBottom {
+            slice = all[max(0, all.count - size)...]
+        } else {
+            slice = all[0..<min(all.count, size)]
+        }
+        guard let first = slice.first, let last = slice.last else {
+            return Page(items: [], page: PageInfo(limit: size))
+        }
+        let hasAbove = all.first != first
+        let hasBelow = all.last != last
+        return Page(
+            items: slice.map(TestItem.init),
+            page: PageInfo(limit: size, before: hasAbove ? "b\(first)" : nil, after: hasBelow ? "a\(last)" : nil))
+    }
+}
+
+private func ids(_ state: PageLoaderState<TestItem>) -> [Int] { state.items.map(\.id) }
+
+@Suite("PageLoader(AC10)")
+struct PageLoaderTests {
+    private func makeLoader(
+        _ list: FakeList, pageSize: Int = 4, prefetch: Int = 2, cap: Int = 1000
+    ) -> PageLoader<TestItem> {
+        PageLoader(
+            configuration: PageLoaderConfiguration(pageSize: pageSize, prefetchDistance: prefetch, maxRetainedItems: cap),
+            fetch: list.fetch)
+    }
+
+    @Test("처음 한 페이지만 불러오고, 다시 부르면 요청하지 않는다")
+    func initialLoadIsOnePageAndIdempotent() async {
+        let list = FakeList(count: 20, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        await loader.loadInitial()
+        let state = await loader.state
+        #expect(list.requests == [PageRequest(limit: 4)])
+        #expect(ids(state) == [1, 2, 3, 4])
+        #expect(state.hasMoreBelow && !state.hasMoreAbove)
+        #expect(state.phase == .idle && state.failure == nil && state.hasLoadedInitialPage)
+    }
+
+    @Test("끝에서 정해진 거리 안에 들어오면 다음 페이지를 미리 요청하고, 멀면 요청하지 않는다")
+    func prefetchOnlyNearTheEnd() async {
+        let list = FakeList(count: 40, pageSize: 10)
+        let loader = makeLoader(list, pageSize: 10, prefetch: 3)
+        await loader.loadInitial()
+
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 6)   // 끝까지 남은 항목 4 > 3
+        #expect(list.requests.count == 1, "거리 밖에서는 요청하지 않는다")
+
+        await loader.viewportChanged(firstVisible: 3, lastVisible: 7)   // 남은 항목 3 <= 3
+        #expect(list.requests.count == 2)
+        #expect(list.requests[1] == PageRequest(limit: 10, after: "a10"))
+        #expect(ids(await loader.state) == Array(1...20))
+    }
+
+    @Test("요청이 진행 중일 때 같은 쪽을 다시 부르거나 보이는 범위가 다시 알려져도 중복 요청하지 않는다")
+    func noDuplicateRequestWhileInFlight() async {
+        let list = FakeList(count: 40, pageSize: 10)
+        let loader = makeLoader(list, pageSize: 10, prefetch: 3)
+        await loader.loadInitial()
+
+        list.gate(onRequest: 1)
+        let first = Task { await loader.loadBelow() }
+        await list.waitForRequestCount(2)               // 첫 요청이 소스 안에서 멈춰 있다
+        await loader.loadBelow()                         // 진행 중이므로 요청이 나가지 않는다
+        await loader.viewportChanged(firstVisible: 8, lastVisible: 10)
+        await loader.loadBelow()
+        #expect(list.requests.count == 2, "진행 중에는 같은 페이지를 다시 요청하지 않는다")
+        #expect(await loader.state.phase == .loadingBelow)
+
+        list.release(request: 1)
+        await first.value
+        #expect(list.requests.count == 2)
+        #expect(ids(await loader.state) == Array(1...20))
+    }
+
+    @Test("이미 받은 커서는 다시 요청하지 않는다(끝까지 가면 더 요청하지 않는다)")
+    func noRepeatedCursorAndStopsAtEnd() async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        await loader.loadBelow()
+        await loader.loadBelow()
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 8)
+        await loader.loadAbove()
+        #expect(list.requests == [PageRequest(limit: 4), PageRequest(limit: 4, after: "a4")])
+        let state = await loader.state
+        #expect(!state.hasMoreBelow && !state.hasMoreAbove)
+    }
+
+    @Test("서버가 겹치는 항목을 보내도 목록에 중복이 생기지 않는다")
+    func overlappingItemsAreDeduplicated() async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = PageLoader<TestItem>(
+            configuration: PageLoaderConfiguration(pageSize: 4, prefetchDistance: 2, maxRetainedItems: 100)
+        ) { request in
+            var page = try await list.fetch(request)
+            if request.after != nil { page.items.insert(TestItem(id: 4), at: 0) }   // 4가 다시 온다
+            return page
+        }
+        await loader.loadInitial()
+        await loader.loadBelow()
+        #expect(ids(await loader.state) == [1, 2, 3, 4, 5, 6, 7, 8])
+    }
+
+    @Test("보관 상한을 넘으면 화면에서 먼 쪽 페이지부터 내리고, 내린 쪽은 다시 불러올 수 있다")
+    func evictsFarthestPageFirst() async {
+        let list = FakeList(count: 40, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 0, cap: 10)
+        await loader.loadInitial()
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 2)
+        await loader.loadBelow()
+        await loader.viewportChanged(firstVisible: 5, lastVisible: 6)
+        await loader.loadBelow()                                   // 12개 > 10: 화면(5~6)에서 먼 위쪽 페이지를 내린다
+        var state = await loader.state
+        #expect(ids(state) == Array(5...12))
+        #expect(state.hasMoreAbove, "내린 위쪽은 다시 불러올 수 있어야 한다")
+        #expect(state.hasMoreBelow)
+
+        await loader.viewportChanged(firstVisible: 6, lastVisible: 7)
+        await loader.loadAbove()                                   // 위로 되돌아가면 반대쪽(아래) 끝을 내린다
+        state = await loader.state
+        #expect(ids(state) == Array(1...8))
+        #expect(state.hasMoreBelow, "내린 아래쪽도 다시 불러올 수 있어야 한다")
+        #expect(list.requests.last == PageRequest(limit: 4, before: "b5"))
+    }
+
+    @Test("보이는 페이지와 방금 불러온 페이지는 상한을 넘어도 내리지 않는다")
+    func neverEvictsTheVisiblePage() async {
+        let list = FakeList(count: 40, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 0, cap: 2)
+        await loader.loadInitial()
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 2)
+        await loader.loadBelow()
+        let state = await loader.state
+        #expect(ids(state) == Array(1...8))
+    }
+
+    @Test("cursor_expired: 보이는 내용을 지우지 않고 처음부터 다시 불러와 성공하면 교체한다")
+    func cursorExpiredReloadsWithoutClearing() async {
+        let list = FakeList(count: 20, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        let generationBefore = await loader.state.generation
+
+        list.behave(.expire, onRequest: 1)       // 다음 페이지 요청이 만료
+        list.gate(onRequest: 2)                  // 이어지는 처음부터 다시 요청을 멈춰 둔다
+        let task = Task { await loader.loadBelow() }
+        await list.waitForRequestCount(3)
+        let during = await loader.state
+        #expect(ids(during) == [1, 2, 3, 4], "다시 불러오는 동안에도 보이는 내용이 그대로")
+        #expect(during.phase == .reloading)
+
+        list.replaceAll(Array(101...120))        // 서버 내용이 바뀐 뒤 처음 페이지
+        list.release(request: 2)
+        await task.value
+        let after = await loader.state
+        #expect(ids(after) == [101, 102, 103, 104])
+        #expect(after.generation == generationBefore + 1)
+        #expect(after.failure == nil && after.phase == .idle)
+        #expect(list.requests == [
+            PageRequest(limit: 4), PageRequest(limit: 4, after: "a4"), PageRequest(limit: 4),
+        ])
+    }
+
+    @Test("cursor_expired 복구 요청도 실패하면 보이는 내용을 지키고 재시도 가능한 오류를 노출한다")
+    func cursorExpiredThenReloadFailureKeepsContent() async {
+        let list = FakeList(count: 20, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        list.behave(.expire, onRequest: 1)
+        list.behave(.fail(.connectionFailed(.timeout)), onRequest: 2)
+        await loader.loadBelow()
+        var state = await loader.state
+        #expect(ids(state) == [1, 2, 3, 4])
+        #expect(state.failure == PageLoadFailure(direction: .initial, error: .connectionFailed(.timeout)))
+        await loader.retry()
+        state = await loader.state
+        #expect(state.failure == nil && ids(state) == [1, 2, 3, 4])
+        #expect(state.generation == 2)
+    }
+
+    @Test("페이지 요청 실패: 보인 내용 유지 + 재시도 가능한 오류 상태, 자동 재시도 없음")
+    func pageFailureKeepsContentAndDoesNotRetrySilently() async {
+        let list = FakeList(count: 20, pageSize: 4)
+        let loader = makeLoader(list, prefetch: 4)
+        await loader.loadInitial()
+        list.behave(.fail(.connectionFailed(.refused)), onRequest: 1)
+
+        await loader.viewportChanged(firstVisible: 1, lastVisible: 4)
+        var state = await loader.state
+        #expect(ids(state) == [1, 2, 3, 4], "실패해도 이미 보인 내용은 그대로")
+        #expect(state.failure == PageLoadFailure(direction: .below, error: .connectionFailed(.refused)))
+        #expect(state.phase == .idle)
+        #expect(list.requests.count == 2)
+
+        await loader.viewportChanged(firstVisible: 2, lastVisible: 4)   // 스크롤이 계속돼도 조용히 다시 시도하지 않는다
+        #expect(list.requests.count == 2)
+
+        await loader.retry()                                           // 사용자가 다시 시도
+        state = await loader.state
+        #expect(list.requests.count == 3)
+        #expect(list.requests[2] == list.requests[1], "같은 커서로 다시 요청")
+        #expect(ids(state) == Array(1...8) && state.failure == nil)
+    }
+
+    @Test("처음 불러오기 실패: 빈 목록 + 오류 상태, 재시도하면 불러온다")
+    func initialFailureThenRetry() async {
+        let list = FakeList(count: 6, pageSize: 4)
+        list.behave(.fail(.unauthorized(ServerMessage())), onRequest: 0)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        var state = await loader.state
+        #expect(state.items.isEmpty && !state.hasLoadedInitialPage)
+        #expect(state.failure == PageLoadFailure(direction: .initial, error: .unauthorized(ServerMessage())))
+        await loader.retry()
+        state = await loader.state
+        #expect(ids(state) == [1, 2, 3, 4] && state.failure == nil && state.hasLoadedInitialPage)
+    }
+
+    @Test("메시지형 목록: 처음은 가장 최신(끝) 페이지이고 위로 스크롤하면 과거를 앞에 붙인다")
+    func newestFirstListLoadsAbove() async {
+        let list = FakeList(count: 40, pageSize: 10, startAtBottom: true)
+        let loader = makeLoader(list, pageSize: 10, prefetch: 2)
+        await loader.loadInitial()
+        var state = await loader.state
+        #expect(ids(state) == Array(31...40))
+        #expect(state.hasMoreAbove && !state.hasMoreBelow)
+
+        await loader.viewportChanged(firstVisible: 33, lastVisible: 40)   // 맨 위까지 남은 항목 2 <= 2
+        state = await loader.state
+        #expect(ids(state) == Array(21...40), "과거 페이지가 표시 순서대로 앞에 붙는다")
+        #expect(list.requests.last == PageRequest(limit: 10, before: "b31"))
+    }
+
+    @Test("실시간 갱신: 끝까지 불러온 쪽에만 끼워 넣고, 있는 항목은 그 자리에서 바꾼다")
+    func liveMutationsRespectUnloadedEdges() async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        #expect(await loader.insertAtEnd(TestItem(id: 99)) == false, "아래에 아직 안 불러온 항목이 있으면 끼워 넣지 않는다")
+        #expect(await loader.insertAtStart(TestItem(id: 0)) == true, "위쪽은 끝까지 불러왔으니 맨 앞에 넣는다")
+        await loader.loadBelow()
+        #expect(await loader.insertAtEnd(TestItem(id: 99)) == true)
+        #expect(ids(await loader.state) == [0, 1, 2, 3, 4, 5, 6, 7, 8, 99])
+        #expect(await loader.remove(id: 3) == true)
+        #expect(await loader.remove(id: 3) == false)
+        #expect(await loader.modify(id: 5) { _ in } == true)
+        #expect(ids(await loader.state) == [0, 1, 2, 4, 5, 6, 7, 8, 99])
+    }
+
+    @Test("상태 스트림은 현재 상태를 먼저 내고 이후 변화를 낸다")
+    func stateStreamPublishesChanges() async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = makeLoader(list)
+        var iterator = await loader.states().makeAsyncIterator()
+        let initial = await iterator.next()
+        #expect(initial?.items.isEmpty == true)
+        await loader.loadInitial()
+        var last = initial
+        while let next = await iterator.next() {
+            last = next
+            if next.phase == .idle && next.hasLoadedInitialPage { break }
+        }
+        #expect(last.map(ids) == [1, 2, 3, 4])
+    }
+
+    @Test("설정값 보정: 보관 상한은 1 이상, 미리 요청 거리는 0 이상")
+    func configurationIsSanitized() {
+        let c = PageLoaderConfiguration(pageSize: 5, prefetchDistance: -3, maxRetainedItems: 0)
+        #expect(c.prefetchDistance == 0 && c.maxRetainedItems == 1)
+        #expect(PageLoaderConfiguration.defaultMaxRetainedItems == 300)
+        #expect(PageLoaderConfiguration.defaultPrefetchDistance == 8)
+    }
+}
+
+@Suite("PageLoader × PluginClient(세 목록 연결)", .serialized)
+struct PageLoaderFactoryTests {
+    @Test("메시지 로더: 커서 없이 최신 페이지를 받고 before 커서로 과거를 이어 받는다(예시 messages-list-ok)")
+    func messagesLoaderUsesBeforeCursor() async throws {
+        let example = try ExampleFiles.load("plugin", "messages-list-ok.json")
+        let server = MockServer()
+        server.stub(example.mockOutcome())
+        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let loader = PageLoader.messages(client: client, topicID: "topic_example_5")
+        await loader.loadInitial()
+        var state = await loader.state
+        #expect(state.items.map(\.seq) == [4, 5, 6])
+        #expect(state.hasMoreAbove && !state.hasMoreBelow)
+        #expect(server.requests[0].queryItems == ["limit": String(ContractConstants.messagesLimitDefault)])
+
+        await loader.loadAbove()
+        state = await loader.state
+        #expect(server.requests[1].queryItems["before"] == "cur_example_m1")
+        #expect(server.requests[1].queryItems["after"] == nil)
+        #expect(state.items.map(\.seq) == [4, 5, 6], "같은 응답이 다시 와도 중복되지 않는다")
+    }
+
+    @Test("프로젝트·주제 로더는 after 커서로 이어 받고 필터를 쿼리에 싣는다(예시 projects/topics-list-ok)")
+    func projectAndTopicLoadersUseAfterCursor() async throws {
+        let projects = try ExampleFiles.load("plugin", "projects-list-ok.json")
+        let server = MockServer()
+        server.stub(projects.mockOutcome())
+        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let projectLoader = PageLoader.projects(client: client)
+        await projectLoader.loadInitial()
+        await projectLoader.loadBelow()
+        #expect(server.requests[0].queryItems == ["limit": String(ContractConstants.projectsLimitDefault)])
+        #expect(server.requests[1].queryItems["after"] == "cur_example_p2")
+
+        let topics = try ExampleFiles.load("plugin", "topics-list-ok.json")
+        let topicServer = MockServer()
+        topicServer.stub(topics.mockOutcome())
+        let topicClient = PluginClient(credential: .sessionToken("tok_example_1"), transport: topicServer.transport)
+        let topicLoader = PageLoader.topics(client: topicClient, projectID: "proj_example_4", filter: .active, includeArchived: true)
+        await topicLoader.loadInitial()
+        let state = await topicLoader.state
+        let query = topicServer.requests[0].queryItems
+        #expect(query["filter"] == "active" && query["include_archived"] == "true")
+        #expect(query["limit"] == String(ContractConstants.topicsLimitDefault))
+        #expect(state.counts == TopicCounts(all: 1001, active: 1, done: 1000))
+        #expect(state.items.map(\.flightNo) == [1001, 1000, 999])
+    }
+
+    @Test("서버가 cursor_expired(410)를 주면 로더가 처음부터 다시 불러온다(실제 오류 경로)")
+    func expiredCursorFromServerTriggersReload() async throws {
+        let ok = try ExampleFiles.load("plugin", "projects-list-ok.json")
+        let expired = try ExampleFiles.load("plugin", "projects-list-cursor-expired.json")
+        let server = MockServer()
+        server.stub { request in
+            request.queryItems["after"] != nil ? expired.mockOutcome() : ok.mockOutcome()
+        }
+        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let loader = PageLoader.projects(client: client)
+        await loader.loadInitial()
+        await loader.loadBelow()
+        let state = await loader.state
+        #expect(server.requests.map { $0.queryItems["after"] } == [nil, "cur_example_p2", nil])
+        #expect(state.failure == nil)
+        #expect(state.items.map(\.id) == ["proj_example_1", "proj_example_2"])
+        #expect(state.generation == 2)
+    }
+}

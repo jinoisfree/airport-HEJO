@@ -1,0 +1,412 @@
+import Foundation
+
+/// 페이지 요청. 커서는 불투명하므로 서버가 준 값을 그대로 돌려보낸다.
+/// `before`는 표시 순서상 위쪽, `after`는 아래쪽 방향이다(계약 7절. 세 목록 모두 같은 뜻).
+public struct PageRequest: Sendable, Equatable {
+    public var limit: Int?
+    public var before: String?
+    public var after: String?
+
+    public init(limit: Int? = nil, before: String? = nil, after: String? = nil) {
+        self.limit = limit
+        self.before = before
+        self.after = after
+    }
+}
+
+public struct PageLoaderConfiguration: Sendable, Equatable {
+    /// 기본: 끝에서 이 항목 수 안으로 들어오면 다음 페이지를 미리 요청한다.
+    public static let defaultPrefetchDistance = 8
+    /// 기본: 메모리에 들고 있을 항목 수 상한. 넘으면 화면에서 먼 페이지부터 내린다.
+    public static let defaultMaxRetainedItems = 300
+
+    /// 요청 `limit`(`nil`이면 서버 기본).
+    public var pageSize: Int?
+    public var prefetchDistance: Int
+    public var maxRetainedItems: Int
+
+    public init(
+        pageSize: Int? = nil,
+        prefetchDistance: Int = PageLoaderConfiguration.defaultPrefetchDistance,
+        maxRetainedItems: Int = PageLoaderConfiguration.defaultMaxRetainedItems
+    ) {
+        self.pageSize = pageSize
+        self.prefetchDistance = max(0, prefetchDistance)
+        self.maxRetainedItems = max(1, maxRetainedItems)
+    }
+}
+
+public enum PageLoadPhase: Sendable, Equatable {
+    case idle
+    /// 처음 불러오는 중(보이는 항목이 아직 없음).
+    case loadingInitial
+    /// 이미 보이는 내용을 둔 채 처음(최신)부터 다시 불러오는 중(새로 고침·커서 만료 복구).
+    case reloading
+    case loadingAbove
+    case loadingBelow
+}
+
+public enum PageLoadDirection: Sendable, Equatable {
+    /// 처음(최신)부터 불러오기.
+    case initial
+    case above
+    case below
+}
+
+/// 마지막 페이지 요청 실패. 이미 보인 내용은 그대로이고, 사용자가 `retry()`를 부를 때까지 자동으로 다시 시도하지 않는다.
+public struct PageLoadFailure: Sendable, Equatable {
+    public let direction: PageLoadDirection
+    public let error: HejoError
+}
+
+/// 화면이 읽는 로더 상태 스냅샷.
+public struct PageLoaderState<Item: Sendable>: Sendable {
+    /// 표시 순서로 이어 붙인 항목들.
+    public var items: [Item] = []
+    /// 위쪽(표시 순서상 앞)에 더 불러올 것이 있는가.
+    public var hasMoreAbove = false
+    /// 아래쪽에 더 불러올 것이 있는가.
+    public var hasMoreBelow = false
+    public var phase: PageLoadPhase = .idle
+    public var failure: PageLoadFailure?
+    /// 내용 전체가 교체될 때마다 늘어난다(처음 불러오기·새로 고침·커서 만료 복구). 스크롤 위치를 다시 잡는 신호.
+    public var generation = 0
+    /// 마지막으로 받은 `counts`(주제 목록의 `ALL/ACTIVE/DONE`).
+    public var counts: TopicCounts?
+    public var hasLoadedInitialPage = false
+}
+
+extension PageLoaderState: Equatable where Item: Equatable {}
+
+/// 목록 하나(프로젝트·프로젝트별 주제·주제별 메시지)를 점진적으로 불러오는 제네릭 로더.
+///
+/// - 처음 한 페이지를 불러오고, 보이는 범위가 끝에서 `prefetchDistance` 안으로 들어오면 다음 페이지를 미리 요청한다.
+/// - 같은 커서의 페이지는 중복 요청하지 않는다(요청은 한 번에 하나, 진행 중 호출은 무시).
+/// - 보관 항목이 `maxRetainedItems`를 넘으면 화면에서 먼 쪽 페이지부터 통째로 내린다(내린 쪽은 다시 `hasMore`가 된다).
+/// - `cursor_expired`를 받으면 이미 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 교체한다.
+/// - 페이지 요청이 실패하면 이미 보인 내용을 지키고 `failure`를 노출한다. 자동 재시도는 없다(`retry()`).
+/// - 메모리 전용이다. 디스크에 아무것도 쓰지 않는다.
+public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
+    public typealias Fetch = @Sendable (PageRequest) async throws -> Page<Item>
+
+    private struct Segment {
+        var items: [Item]
+        /// 이 페이지 응답의 `page.before`/`page.after`.
+        var before: String?
+        var after: String?
+    }
+
+    private let fetch: Fetch
+    private let configuration: PageLoaderConfiguration
+    private var segments: [Segment] = []
+    private var snapshot = PageLoaderState<Item>()
+    private var viewport: (first: Item.ID, last: Item.ID)?
+    private var requestInFlight = false
+    private var observers: [UUID: AsyncStream<PageLoaderState<Item>>.Continuation] = [:]
+
+    public init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), fetch: @escaping Fetch) {
+        self.configuration = configuration
+        self.fetch = fetch
+    }
+
+    /// 지금 상태.
+    public var state: PageLoaderState<Item> { snapshot }
+
+    /// 상태가 바뀔 때마다 최신 스냅샷을 내는 스트림(구독 즉시 현재 상태를 한 번 낸다).
+    public func states() -> AsyncStream<PageLoaderState<Item>> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<PageLoaderState<Item>>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        observers[id] = continuation
+        continuation.yield(snapshot)
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(id) }
+        }
+        return stream
+    }
+
+    private func removeObserver(_ id: UUID) { observers[id] = nil }
+
+    // MARK: 불러오기
+
+    /// 처음 한 페이지를 불러온다. 이미 불러왔으면 아무것도 하지 않는다.
+    public func loadInitial() async {
+        guard !snapshot.hasLoadedInitialPage else { return }
+        await reload()
+    }
+
+    /// 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 성공하면 교체한다.
+    public func reload() async {
+        guard !requestInFlight else { return }
+        await performReload()
+    }
+
+    /// 위쪽(표시 순서상 앞) 다음 페이지를 불러온다.
+    public func loadAbove() async {
+        guard !requestInFlight, let cursor = segments.first?.before else { return }
+        await load(direction: .above, request: PageRequest(limit: configuration.pageSize, before: cursor))
+    }
+
+    /// 아래쪽 다음 페이지를 불러온다.
+    public func loadBelow() async {
+        guard !requestInFlight, let cursor = segments.last?.after else { return }
+        await load(direction: .below, request: PageRequest(limit: configuration.pageSize, after: cursor))
+    }
+
+    /// 실패한 요청을 사용자가 다시 시도한다.
+    public func retry() async {
+        guard let failure = snapshot.failure else { return }
+        switch failure.direction {
+        case .initial: await reload()
+        case .above: await loadAbove()
+        case .below: await loadBelow()
+        }
+    }
+
+    /// 보이는 범위가 바뀌었음을 알린다(첫·마지막으로 보이는 항목의 id).
+    /// 끝에서 `prefetchDistance` 안이면 다음 페이지를 미리 요청한다. 실패 상태에서는 자동으로 요청하지 않는다.
+    public func viewportChanged(firstVisible: Item.ID, lastVisible: Item.ID) async {
+        viewport = (firstVisible, lastVisible)
+        while shouldPrefetchBelow || shouldPrefetchAbove {
+            let before = progressSignature
+            if shouldPrefetchBelow { await loadBelow() } else { await loadAbove() }
+            // 진행이 없으면(요청이 막혔거나 실패했거나 새 항목이 없음) 되풀이하지 않는다.
+            if snapshot.failure != nil || before == progressSignature { break }
+        }
+    }
+
+    private struct Progress: Equatable {
+        var count: Int
+        var firstID: Item.ID?
+        var lastID: Item.ID?
+        var generation: Int
+    }
+
+    private var progressSignature: Progress {
+        Progress(
+            count: snapshot.items.count, firstID: snapshot.items.first?.id, lastID: snapshot.items.last?.id,
+            generation: snapshot.generation)
+    }
+
+    /// 한 항목만 보이는 경우의 편의 호출.
+    public func itemAppeared(_ id: Item.ID) async {
+        await viewportChanged(firstVisible: id, lastVisible: id)
+    }
+
+    private var shouldPrefetchBelow: Bool {
+        guard snapshot.failure == nil, !requestInFlight, snapshot.hasMoreBelow, let viewport,
+              let last = index(of: viewport.last) else { return false }
+        return snapshot.items.count - 1 - last <= configuration.prefetchDistance
+    }
+
+    private var shouldPrefetchAbove: Bool {
+        guard snapshot.failure == nil, !requestInFlight, snapshot.hasMoreAbove, let viewport,
+              let first = index(of: viewport.first) else { return false }
+        return first <= configuration.prefetchDistance
+    }
+
+    private func index(of id: Item.ID) -> Int? {
+        snapshot.items.firstIndex { $0.id == id }
+    }
+
+    // MARK: 실제 요청
+
+    private func load(direction: PageLoadDirection, request: PageRequest) async {
+        requestInFlight = true
+        snapshot.failure = nil
+        snapshot.phase = direction == .above ? .loadingAbove : .loadingBelow
+        publish()
+        do {
+            let page = try await fetch(request)
+            requestInFlight = false
+            merge(page, direction: direction)
+        } catch is CancellationError {
+            requestInFlight = false
+            snapshot.phase = .idle
+            publish()
+        } catch HejoError.cursorExpired {
+            // 이미 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 교체한다.
+            await performReload()
+        } catch {
+            requestInFlight = false
+            snapshot.phase = .idle
+            snapshot.failure = PageLoadFailure(direction: direction, error: Self.hejoError(error))
+            publish()
+        }
+    }
+
+    private func performReload() async {
+        requestInFlight = true
+        snapshot.failure = nil
+        snapshot.phase = snapshot.items.isEmpty ? .loadingInitial : .reloading
+        publish()
+        do {
+            let page = try await fetch(PageRequest(limit: configuration.pageSize))
+            requestInFlight = false
+            segments = [Segment(items: Self.unique(page.items), before: page.page.before, after: page.page.after)]
+            viewport = nil
+            snapshot.generation += 1
+            snapshot.hasLoadedInitialPage = true
+            if let counts = page.counts { snapshot.counts = counts }
+            finishMerge()
+        } catch is CancellationError {
+            requestInFlight = false
+            snapshot.phase = .idle
+            publish()
+        } catch {
+            requestInFlight = false
+            snapshot.phase = .idle
+            snapshot.failure = PageLoadFailure(direction: .initial, error: Self.hejoError(error))
+            publish()
+        }
+    }
+
+    private func merge(_ page: Page<Item>, direction: PageLoadDirection) {
+        let known = Set(segments.flatMap { $0.items.map(\.id) })
+        let fresh = Self.unique(page.items).filter { !known.contains($0.id) }
+        let segment = Segment(items: fresh, before: page.page.before, after: page.page.after)
+        let justLoaded: Int
+        if direction == .above {
+            segments.insert(segment, at: 0)
+            justLoaded = 0
+        } else {
+            segments.append(segment)
+            justLoaded = segments.count - 1
+        }
+        if let counts = page.counts { snapshot.counts = counts }
+        evictIfNeeded(protecting: justLoaded)
+        finishMerge()
+    }
+
+    private static func unique(_ items: [Item]) -> [Item] {
+        var seen = Set<Item.ID>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+
+    /// 보관 상한을 넘으면 화면에서 먼 쪽 끝 페이지부터 내린다. 보이는 범위가 든 페이지는 내리지 않는다.
+    private func evictIfNeeded(protecting justLoaded: Int) {
+        func total() -> Int { segments.reduce(0) { $0 + $1.items.count } }
+        while total() > configuration.maxRetainedItems, segments.count > 1 {
+            var protectedFirst = justLoaded
+            var protectedLast = justLoaded
+            if let viewport {
+                let firstSegment = segments.firstIndex { $0.items.contains { $0.id == viewport.first } }
+                let lastSegment = segments.firstIndex { $0.items.contains { $0.id == viewport.last } }
+                if let firstSegment, let lastSegment {
+                    // 보이는 범위와 방금 불러온 페이지를 모두 지킨다(방금 불러온 것을 곧바로 내리면 스크롤이 제자리걸음을 한다).
+                    protectedFirst = min(firstSegment, lastSegment, justLoaded)
+                    protectedLast = max(firstSegment, lastSegment, justLoaded)
+                }
+            }
+            let distanceAbove = protectedFirst
+            let distanceBelow = segments.count - 1 - protectedLast
+            if distanceAbove == 0 && distanceBelow == 0 { break }
+            if distanceAbove >= distanceBelow {
+                segments.removeFirst()
+            } else {
+                segments.removeLast()
+            }
+        }
+    }
+
+    private func finishMerge() {
+        snapshot.phase = .idle
+        refreshSnapshot()
+    }
+
+    private func refreshSnapshot() {
+        snapshot.items = segments.flatMap(\.items)
+        snapshot.hasMoreAbove = segments.first?.before != nil
+        snapshot.hasMoreBelow = segments.last?.after != nil
+        publish()
+    }
+
+    private func publish() {
+        for continuation in observers.values { continuation.yield(snapshot) }
+    }
+
+    private static func hejoError(_ error: Error) -> HejoError {
+        (error as? HejoError) ?? .unexpected(String(describing: type(of: error)))
+    }
+
+    // MARK: 실시간 갱신(이벤트 반영용)
+
+    /// 이미 불러온 항목이면 그 자리에서 바꾼다. 불러온 항목이 아니면 `false`.
+    @discardableResult
+    public func replace(_ item: Item) -> Bool {
+        modify(id: item.id) { $0 = item }
+    }
+
+    /// 이미 불러온 항목을 그 자리에서 고친다. 불러온 항목이 아니면 `false`.
+    @discardableResult
+    public func modify(id: Item.ID, _ body: @Sendable (inout Item) -> Void) -> Bool {
+        for s in segments.indices {
+            if let i = segments[s].items.firstIndex(where: { $0.id == id }) {
+                body(&segments[s].items[i])
+                refreshSnapshot()
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 목록의 맨 앞(표시 순서)에 넣는다. 위쪽에 아직 안 불러온 항목이 있으면 넣지 않고 `false`
+    /// (스크롤해서 올라오면 서버에서 받는다). 이미 있으면 그 자리에서 바꾼다.
+    @discardableResult
+    public func insertAtStart(_ item: Item) -> Bool {
+        if replace(item) { return true }
+        guard !snapshot.hasMoreAbove, !segments.isEmpty else {
+            if segments.isEmpty && snapshot.hasLoadedInitialPage {
+                segments = [Segment(items: [item], before: nil, after: nil)]
+                refreshSnapshot()
+                return true
+            }
+            return false
+        }
+        segments[0].items.insert(item, at: 0)
+        refreshSnapshot()
+        return true
+    }
+
+    /// 목록의 맨 끝(표시 순서)에 넣는다. 아래쪽에 아직 안 불러온 항목이 있으면 넣지 않고 `false`.
+    @discardableResult
+    public func insertAtEnd(_ item: Item) -> Bool {
+        if replace(item) { return true }
+        guard !snapshot.hasMoreBelow, !segments.isEmpty else {
+            if segments.isEmpty && snapshot.hasLoadedInitialPage {
+                segments = [Segment(items: [item], before: nil, after: nil)]
+                refreshSnapshot()
+                return true
+            }
+            return false
+        }
+        segments[segments.count - 1].items.append(item)
+        refreshSnapshot()
+        return true
+    }
+
+    /// 불러온 항목인가.
+    public func contains(id: Item.ID) -> Bool {
+        segments.contains { $0.items.contains { $0.id == id } }
+    }
+
+    /// 마지막으로 받은 `counts`를 고친다(주제 목록이 이벤트로 개수를 맞출 때). `counts`가 없으면 아무것도 하지 않는다.
+    public func updateCounts(_ body: @Sendable (inout TopicCounts) -> Void) {
+        guard var counts = snapshot.counts else { return }
+        body(&counts)
+        snapshot.counts = counts
+        publish()
+    }
+
+    /// 불러온 항목을 지운다. 불러온 항목이 아니면 `false`.
+    @discardableResult
+    public func remove(id: Item.ID) -> Bool {
+        for s in segments.indices {
+            if let i = segments[s].items.firstIndex(where: { $0.id == id }) {
+                segments[s].items.remove(at: i)
+                refreshSnapshot()
+                return true
+            }
+        }
+        return false
+    }
+}

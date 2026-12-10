@@ -1,0 +1,237 @@
+import Foundation
+
+/// 서버가 알려 준 오류 내용(본문의 `error {code, message, details}` 또는 Hermes의 `detail`).
+public struct ServerMessage: Sendable, Equatable {
+    public var code: String?
+    public var message: String?
+    public var details: [String: JSONValue]
+
+    public init(code: String? = nil, message: String? = nil, details: [String: JSONValue] = [:]) {
+        self.code = code
+        self.message = message
+        self.details = details
+    }
+}
+
+public enum ConnectionFailure: Sendable, Equatable {
+    /// 연결 거부(서버가 떠 있지 않음).
+    case refused
+    /// 시간 초과.
+    case timeout
+    /// 그 밖의 네트워크 실패(`URLError` 코드).
+    case other(code: Int)
+}
+
+public enum NotFoundResource: Sendable, Equatable {
+    case project, topic, pending, template
+    /// Hermes에 없는 프로필.
+    case profile
+}
+
+/// 409 충돌의 구체적 이유(계약 12절).
+public enum ConflictReason: Sendable, Equatable {
+    case topicArchived
+    /// 이미 응답된 허락·질문. 처음 응답의 `resolved_by`·`resolved_at`은 `ServerMessage.details`에 있다.
+    case alreadyResolved
+    case memberBusy, projectBusy, topicBusy
+    case profileExists
+    /// 계약 표에 없는 409 코드.
+    case other
+}
+
+public enum CursorExpiredReason: String, Sendable, Equatable {
+    case ttl, epoch, retention
+}
+
+/// HejoCore가 던지는 오류. 계약 12절 표와 일치하고, 자격 문제(401)·권한 문제(403)·연결 실패를 서로 다른 케이스로 둔다.
+/// 조용한 재시도나 빈 결과로 바꾸지 않는다.
+public enum HejoError: Error, Sendable, Equatable {
+    // 연결·인증
+    /// 401: 토큰·세션이 없거나 틀림·만료(다시 로그인·토큰 다시 읽기).
+    case unauthorized(ServerMessage)
+    /// 403: 권한 없음(401과 구별).
+    case forbidden(ServerMessage)
+    /// HTTP 응답이 없는 실패(연결 거부·시간 초과 등).
+    case connectionFailed(ConnectionFailure)
+    /// 404 `Plugin not found`: `hejo_app`이 `plugins.enabled`에 없다.
+    case pluginNotEnabled
+    /// 루프백 모드의 `GET /`가 404: 웹 화면이 빌드되지 않아 세션 토큰을 얻을 수 없다.
+    case frontendNotBuilt
+    /// 메인 페이지 HTML에서 세션 토큰을 찾지 못했다.
+    case sessionTokenNotFound
+    /// 503 `no auth providers registered`: 로그인 제공자가 없다(루프백 모드).
+    case noAuthProviders
+
+    // 요청 오류
+    case invalidRequest(ServerMessage)
+    case invalidValue(ServerMessage)
+    /// 설정에 모르는 필드. 값이 유효한데 Hermes가 지원하지 않는 것은 오류가 아니라 `applied: false`다.
+    case unsupportedSetting(ServerMessage)
+    case invalidCursor(ServerMessage)
+    case notFound(NotFoundResource, ServerMessage)
+    case conflict(ConflictReason, ServerMessage)
+    /// 422: 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장되지 않았다.
+    case noRecipient(ServerMessage)
+    /// 422: 멘션·담당·설정 대상 직원이 프로젝트 멤버가 아님. 아무것도 저장되지 않았다.
+    case notAMember(profiles: [String], ServerMessage)
+    /// 410: 페이지 커서 또는 이벤트 `since` 만료. 이미 보인 내용은 두고 처음부터 다시 불러온다.
+    case cursorExpired(reason: CursorExpiredReason?, ServerMessage)
+
+    // 서버 오류
+    case hermesUnavailable(ServerMessage)
+    case hermesError(ServerMessage)
+    case databaseUnavailable(ServerMessage)
+    case internalError(ServerMessage)
+    /// 계약 표에 없는 HTTP 오류.
+    case http(status: Int, ServerMessage)
+
+    // 클라이언트 쪽
+    /// 응답은 왔지만 계약 모양이 아니다.
+    case decoding(String)
+    /// 키체인 등 인증 정보 저장소 실패(값은 담지 않는다).
+    case credentialStore(String)
+    case unexpected(String)
+
+    /// 자격 문제(401)인가.
+    public var isAuthenticationProblem: Bool {
+        if case .unauthorized = self { return true }
+        return false
+    }
+
+    /// 연결 자체가 안 되는 문제인가(응답 없음).
+    public var isConnectionProblem: Bool {
+        if case .connectionFailed = self { return true }
+        return false
+    }
+
+    /// 서버가 알려 준 내용(있으면).
+    public var serverMessage: ServerMessage? {
+        switch self {
+        case .unauthorized(let m), .forbidden(let m), .invalidRequest(let m), .invalidValue(let m),
+             .unsupportedSetting(let m), .invalidCursor(let m), .noRecipient(let m),
+             .hermesUnavailable(let m), .hermesError(let m), .databaseUnavailable(let m), .internalError(let m):
+            return m
+        case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m),
+             .cursorExpired(_, let m), .http(_, let m):
+            return m
+        default:
+            return nil
+        }
+    }
+}
+
+// MARK: - 분류
+
+extension HejoError {
+    /// 응답 본문에서 오류 내용을 뽑는다. 계약: 본문에 `error.code`(객체)가 있으면 그 코드로, 없으면 HTTP 상태와 `detail`로 분류한다.
+    static func parseMessage(from body: Data) -> ServerMessage {
+        guard !body.isEmpty, let json = try? JSONDecoder().decode(JSONValue.self, from: body) else {
+            return ServerMessage()
+        }
+        guard case .object(let object) = json else { return ServerMessage() }
+        if case .object(let error)? = object["error"] {
+            var details: [String: JSONValue] = [:]
+            if case .object(let d)? = error["details"] { details = d }
+            return ServerMessage(code: error["code"]?.stringValue, message: error["message"]?.stringValue, details: details)
+        }
+        // Hermes 본체: {"detail": ...} 또는 게이트 모드 {"error": "unauthenticated", "detail": ..., "reason": ...}
+        // 또는 {"error": "문자열"}(프런트엔드 미빌드).
+        let detail = object["detail"]?.stringValue
+        let errorString = object["error"]?.stringValue
+        var details: [String: JSONValue] = [:]
+        if let reason = object["reason"] { details["reason"] = reason }
+        if let login = object["login_url"] { details["login_url"] = login }
+        return ServerMessage(code: errorString, message: detail ?? errorString, details: details)
+    }
+
+    /// HTTP 상태와 본문을 계약 12절 표대로 분류한다(성공 상태에는 쓰지 않는다).
+    static func classify(status: Int, body: Data) -> HejoError {
+        let m = parseMessage(from: body)
+        switch m.code {
+        case "invalid_request": return .invalidRequest(m)
+        case "invalid_value": return .invalidValue(m)
+        case "unsupported_setting": return .unsupportedSetting(m)
+        case "invalid_cursor": return .invalidCursor(m)
+        case "project_not_found": return .notFound(.project, m)
+        case "topic_not_found": return .notFound(.topic, m)
+        case "pending_not_found": return .notFound(.pending, m)
+        case "template_not_found": return .notFound(.template, m)
+        case "profile_not_found": return .notFound(.profile, m)
+        case "topic_archived": return .conflict(.topicArchived, m)
+        case "already_resolved": return .conflict(.alreadyResolved, m)
+        case "member_busy": return .conflict(.memberBusy, m)
+        case "project_busy": return .conflict(.projectBusy, m)
+        case "topic_busy": return .conflict(.topicBusy, m)
+        case "profile_exists": return .conflict(.profileExists, m)
+        case "no_recipient": return .noRecipient(m)
+        case "not_a_member":
+            var profiles: [String] = []
+            if case .array(let list)? = m.details["profiles"] { profiles = list.compactMap(\.stringValue) }
+            return .notAMember(profiles: profiles, m)
+        case "cursor_expired":
+            let reason = m.details["reason"]?.stringValue.flatMap(CursorExpiredReason.init(rawValue:))
+            return .cursorExpired(reason: reason, m)
+        case "hermes_unavailable": return .hermesUnavailable(m)
+        case "hermes_error": return .hermesError(m)
+        case "db_unavailable": return .databaseUnavailable(m)
+        case "internal_error": return .internalError(m)
+        default: break
+        }
+        // 코드가 없거나 모르는 코드: HTTP 상태로 분류한다.
+        switch status {
+        case 401: return .unauthorized(m)
+        case 403: return .forbidden(m)
+        case 404 where m.message == "Plugin not found": return .pluginNotEnabled
+        case 503 where m.message == "no auth providers registered": return .noAuthProviders
+        case 409: return .conflict(.other, m)
+        case 410: return .cursorExpired(reason: nil, m)
+        default: return .http(status: status, m)
+        }
+    }
+
+    /// 전송 계층 오류(`URLError` 등)를 연결 실패로 바꾼다. 취소는 `CancellationError`로 그대로 올린다.
+    static func fromTransport(_ error: Error) -> Error {
+        if let hejo = error as? HejoError { return hejo }
+        if error is CancellationError { return error }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cancelled:
+                return CancellationError()
+            case .timedOut:
+                return HejoError.connectionFailed(.timeout)
+            case .cannotConnectToHost:
+                return HejoError.connectionFailed(.refused)
+            default:
+                return HejoError.connectionFailed(.other(code: urlError.errorCode))
+            }
+        }
+        return HejoError.unexpected(String(describing: type(of: error)))
+    }
+}
+
+extension HejoError: CustomStringConvertible {
+    /// 사람이 읽는 짧은 설명. 인증 정보나 요청 본문은 담지 않는다.
+    public var description: String {
+        switch self {
+        case .unauthorized: return "인증이 필요하거나 만료됐습니다(401)"
+        case .forbidden: return "권한이 없습니다(403)"
+        case .connectionFailed(.refused): return "Hermes에 연결할 수 없습니다(연결 거부)"
+        case .connectionFailed(.timeout): return "Hermes 응답이 없습니다(시간 초과)"
+        case .connectionFailed(.other(let code)): return "Hermes에 연결할 수 없습니다(네트워크 오류 \(code))"
+        case .pluginNotEnabled: return "hejo_app 플러그인이 켜져 있지 않습니다"
+        case .frontendNotBuilt: return "Hermes 웹 화면이 빌드되지 않아 세션 토큰을 읽을 수 없습니다"
+        case .sessionTokenNotFound: return "Hermes 페이지에서 세션 토큰을 찾지 못했습니다"
+        case .noAuthProviders: return "Hermes에 로그인 제공자가 없습니다"
+        case .invalidRequest(let m), .invalidValue(let m), .unsupportedSetting(let m), .invalidCursor(let m),
+             .noRecipient(let m), .hermesUnavailable(let m), .hermesError(let m),
+             .databaseUnavailable(let m), .internalError(let m):
+            return m.message ?? m.code ?? "오류"
+        case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m), .cursorExpired(_, let m):
+            return m.message ?? m.code ?? "오류"
+        case .http(let status, let m): return "HTTP \(status): \(m.message ?? "오류")"
+        case .decoding(let s): return "응답 해석 실패: \(s)"
+        case .credentialStore(let s): return "인증 정보 저장소 오류: \(s)"
+        case .unexpected(let s): return "예상하지 못한 오류: \(s)"
+        }
+    }
+}
