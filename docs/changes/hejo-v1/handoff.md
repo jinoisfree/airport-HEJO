@@ -223,17 +223,35 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 
 실제 설치 절차(구현 담당이 R의 스크립트로 실행):
 1. 백업: 저장소 밖 `../hejo-logs/stage3/backup/`(권한 700)에 `$HERMES_HOME/config.yaml` 사본과 `$HERMES_HOME/plugins/` 이름 목록을 두고 sha256을 적는다. 비밀값 파일(`.env`, 키, 토큰)은 복사·출력하지 않는다.
-2. 웹앱 실행 방식: `~/.hermes/hermes-agent/` 소스에서 공식 실행 명령(대시보드·웹 서버)과 서비스 등록 방법을 찾는다. 공식 서비스 등록 명령이 있으면 그것을 쓴다. 없으면 사용자 LaunchAgent 하나를 만든다(`127.0.0.1`에만 바인드, 루프백 모드 기본값 유지, 외부 주소 바인드 금지). 등록 파일 경로와 해제 명령을 기록한다.
-3. 설치: 대상 커밋의 `plugin/`을 `git archive`로 `$HERMES_HOME/plugins/hejo_app/`에 **복사**한다(worktree를 가리키는 심볼릭 링크 금지). 플러그인 실행에 필요한 의존이 Hermes 환경에 있는지 확인하고, 없으면 멈춘다(Hermes 환경에 패키지 설치 금지).
-4. 설정: Hermes 설정 명령이 있으면 그것으로, 없으면 YAML 최소 편집으로 `plugins.enabled`에 `hejo_app`을 넣고 `hejo`를 뺀다. 편집 뒤 YAML 파싱 확인.
+[사용자 확인 2026-12-11] 연결 방식은 Conduit(`cogwheel0/conduit`, 이 호스트의 기존 `conduit` 플러그인)과 같게 한다. 공개 저장소 미러에서 확인한 Conduit 방식은 다음과 같다. 플러그인 `dashboard/manifest.json`의 `api`(FastAPI `router`)가 대시보드(`hermes serve`)에 `/api/plugins/<name>/`로 마운트되고, 대시보드 세션 인증으로 보호된다. 설치는 `hermes plugins install <원본> --ref <40자 커밋> --enable`, 그 뒤 Hermes를 한 번 재시작한다. 제거는 `hermes plugins remove <name>`. HEJO도 같은 경로·인증·설치 명령을 쓴다. 차이는 둘이다. (a) Conduit 앱은 게이트웨이 API 서버(`API_SERVER_KEY`) 연결도 지원하지만 HEJO v1은 대시보드 연결만 쓴다. (b) 대화 실행은 HEJO 플러그인이 Hermes 프로세스 안에서 `tui_gateway`를 부른다(U3, 실측 대상).
+
+2. 웹앱 실행 방식: Conduit 데스크톱이 붙는 것과 같은 `hermes serve`(헤드리스 대시보드)를 `127.0.0.1:9119`로 띄운다. `hermes-agent` 소스에서 공식 서비스 등록·재시작 방법을 찾아 쓴다(`main_dashboard.py`의 관리형 서비스 처리 참고). 공식 등록이 macOS에 없으면 사용자 LaunchAgent 하나를 만든다(`127.0.0.1`만 바인드, 외부 주소 금지). 등록 파일 경로와 해제 명령을 기록한다.
+3. 설치: Conduit과 같은 공식 명령을 쓴다. `hermes plugins install file://<구현 저장소 경로> --ref <대상 커밋 40자> --enable`. 저장소 최상위가 아니라 `plugin/` 하위에 플러그인이 있어 이 명령이 하위 경로를 받지 않으면, 소스(`hermes_cli/plugins_cmd.py`)가 허용하는 다른 공식 경로를 쓴다. 공식 경로가 없을 때만 대상 커밋의 `plugin/`을 `git archive`로 `$HERMES_HOME/plugins/hejo_app/`에 복사하고 `hermes plugins enable hejo_app`으로 켠다. 이 경우 사유를 기록한다. 심볼릭 링크 금지. 설치 스캔 경고는 기록한다. 필요한 의존이 Hermes 환경에 없으면 멈춘다(패키지 설치 금지).
+4. 설정: 기존 플러그인은 `hermes plugins disable hejo`로 끈다(삭제 안 함). `config.yaml` 직접 편집은 공식 명령이 없을 때만 한다. 끝나면 `hermes plugins list`로 `hejo_app` 켜짐과 `hejo` 꺼짐을 확인한다.
 5. 웹앱 시작·재시작. `/api/status`, `GET /api/plugins/hejo_app/health`(루프백 토큰은 웹앱 HTML에서 읽는다) 확인. 게이트 모드라 비밀번호가 필요하면 그 지점에서 HTTP 실측을 멈추고 사용자 목록에 넣는다.
 6. 실측(`scripts/hermes`의 실측 도구, 결과는 `../hejo-logs/stage3/measure/`): U1–U3, 프로필 지정 세션 생성·턴·스트림·허락·질문(`multi_select` 포함)·설정 적용·컨텍스트. 임시 프로젝트 하나와 `hejo-test-` 접두 프로필 하나만 쓰고(고용 실측), 관리자 계정의 기존 프로필·세션은 바꾸지 않는다. 실측에서 모델 호출 비용이 드는 턴은 최소(짧은 프롬프트 몇 번)로 한다. 어긋나면 계약(K)·플러그인(P)을 고치고 설치본을 다시 복사한다.
-7. 되돌리기 스크립트: 백업 `config.yaml` 복원, `plugins/hejo_app` 제거, 등록한 웹앱 서비스 해제, 재시작. 플러그인 DB(`$HERMES_HOME/hejo_app/`)와 실측용 프로필은 사용자 결정 전 지우지 않는다. 되돌리기는 **실행하지 않고** 작성·검토만 한다(설치 상태로 사용자에게 넘김).
+7. 되돌리기 스크립트: `hermes plugins remove hejo_app`, `hermes plugins enable hejo`, 필요 시 백업 `config.yaml` 복원, 등록한 웹앱 서비스 해제, 재시작. 플러그인 DB(`$HERMES_HOME/hejo_app/`)와 실측용 프로필은 사용자 결정 전 지우지 않는다. 되돌리기는 **실행하지 않고** 작성·검토만 한다(설치 상태로 사용자에게 넘김).
 8. 앱 빌드: `swift build -c release --package-path apps/macos/HejoApp`과 실행 방법을 보고서에 적는다. 로그인·키체인·화면 확인은 사용자 몫.
 
 멈춤: 비밀번호 입력, Hermes 환경에 패키지 설치가 필요할 때, Hermes 본체 수정이 필요할 때, 기존 서비스(게이트웨이·기존 hejo 서비스)를 멈춰야 할 때, 계획에 없던 되돌리기 어려운 동작. 공개 저장소 생성·푸시는 3단계 뒤 사용자 승인.
 
 3단계 끝: C1–C7 → impl-report 3단계 절(설치 상태, 백업·되돌리기 경로, 실측 결과와 계약 변경, 남은 `[미확인]`, 사용자 대기 목록) → 커밋 → 커밋 뒤 C1–C8과 설치본 health 재확인 → result.
+
+### 4단계 — 다른 Mac에서 원격 접속 (사용자 결정 2026-12-11, 3단계 통과 뒤)
+
+목표: 다른 Mac의 HEJO 앱이 Tailscale 안에서 아이디·비밀번호(Hermes 게이트 모드, Conduit과 같은 방식)로 이 호스트의 HEJO에 접속한다. 폰은 범위 밖이다(이후 Slack·Discord).
+
+원칙:
+- 대시보드는 **하나**만 둔다(플러그인 DB·턴 실행 중복 금지). 비루프백 경로로 들어오는 요청은 전부 게이트 인증을 거친다. 인터넷 공개(Tailscale Funnel 등)는 금지한다.
+- 노출 방식은 `hermes-agent` 소스로 정한다. 후보 둘: (a) `tailscale serve`로 HTTPS를 받아 `127.0.0.1:9119`로 넘기고 `dashboard.public_url`을 그 주소로 둬서 게이트를 켠다, (b) Tailscale 주소에 바인드한다. **(a)에서 게이트가 꺼진 채 프록시되는 경로가 하나라도 있으면 (a)를 쓰지 않는다.** 게이트를 켜면 같은 Mac의 앱도 로그인한다(키체인에 한 번).
+- `HERMES_DASHBOARD_BASIC_AUTH_SECRET`은 Hermes가 정한 위치에 고정한다(저장소·로그·보고서에 값 금지, 파일 600).
+- 로그인 계정은 사용자의 기존 Hermes 대시보드 계정이다. 계정이 없거나 비밀번호 설정이 필요하면 그 지점에서 멈추고 사용자 몫으로 넘긴다(비밀번호 입력·생성 금지).
+
+갈래(4단계 plan의 branches가 원본): K 계약(원격·게이트 모드 연결, 앱 주소 규칙) → P 플러그인(관리 호출이 루프백 토큰 없이 게이트 모드에서도 동작: 프로세스 안 호출 등) · C HejoCore(원격 기준 주소·HTTPS·Host, 게이트 로그인 흐름 시험) → D 앱 연결 화면(원격 주소 입력, 주소는 UserDefaults·자격은 키체인) · G 설치 스크립트(게이트 모드 서비스, 3단계 판정 R1 되돌리기 수정, R2 의존성 전후 기록).
+
+검증:
+- 게이트 모드 E2E는 **임시 `HERMES_HOME`의 별도 시험 대시보드**(다른 루프백 포트, 시험 전용 계정, 게이트 강제)에서 한다. 범위: 앱 HejoCore 로그인 → 플러그인 고용·전송·이벤트. 실제 관리자 계정·비밀번호는 쓰지 않는다. 끝나면 임시 폴더와 프로세스를 지운다.
+- 실제 호스트 확인: 루프백 health, Tailscale 경로에서 비인증 401·로그인 화면 응답. 실제 원격 로그인은 사용자 확인 목록에 넣는다.
 
 ### 마무리(구현 담당) · 검토(계획 담당)
 

@@ -59,3 +59,30 @@
 | S7 | (10) | 11.1에 "`events.sse` 예시는 `retry:`·주석 줄을 생략한다(C7 형식 규칙)"를 명시 |
 | S8 | (11) | 0.3에 403 예시와 HTML 응답 예시의 성격을 명시 |
 | S9 | D 보고: 질문 `multi_select` 답 | 3단계 실측으로 확정. 그 전까지 `[미확인]`과 대역(`, ` 결합) 표시 |
+
+## 3단계 판정 (2026-12-11)
+
+- 대상: `d5be19cf0e10ea5ae9137b98c6be4fbdd831b0ec` (설치본 `plugin/` = `4619363`, 그 뒤 변경은 보고서뿐)
+- 판정: **3단계 통과. 작업 전체는 미완료**(사용자 결정으로 4단계 원격 접속 추가, 공개 푸시·사용자 확인 남음).
+- 검증 조건: 단일 모델. 3단계는 하위 에이전트 없이 구현 담당이 직접 했다(사용자 지시).
+
+### 계획 담당 재실행·확인
+
+| 확인 | 결과 |
+| --- | --- |
+| C1–C8 (HEAD = 대상, 작업 트리 0줄) | 모두 0. C2 85 tests, C4 146 passed, C6 163 tests, C7 120 examples (`/tmp/hejo-s3/`) |
+| `127.0.0.1:9119` LISTEN | 루프백만 |
+| `GET /api/status` | 200, 0.21.5, `auth_required: false` |
+| `GET /api/plugins/hejo_app/health` | 토큰 있음 200(`contract_version "1"`), 토큰 없음 401 |
+| `hermes plugins list` | `hejo_app` enabled, `hejo` disabled, `conduit_push` enabled |
+| LaunchAgent `app.hejo.hermes-web` | running |
+| 설치 커밋 | `.installed-commit` = `4619363` |
+
+### 판단
+
+- 실측 항목(U2·U3·U4, 고용, 설정 적용, 허락 거절, 질문 응답, SSE `since`)은 증거 수준 3으로 인정한다(로그 `../hejo-logs/stage3/measure/`, 직원 1명 기준). 여러 직원의 동시 답은 수준 2(가짜 Hermes)에 머문다.
+- 설치는 지시(공식 `hermes plugins install`)와 달리 `git archive` 복사 후 `hermes plugins enable`로 했다. 보완 지시가 실행 중 충돌로 적용되지 않았고, `plugin/` 하위 경로라 복사가 합리적이다. 수용한다.
+- **고칠 것(4단계로 넘김):**
+  - R1: `rollback.sh`는 백업 `config.yaml` 전체를 덮어써 설치 뒤의 다른 설정 변경을 지운다. `hermes plugins disable hejo_app` → `hermes plugins enable hejo` → `plugins/hejo_app` 제거 → 서비스 해제 순서로 바꾸고, 전체 복원은 `--restore-config` 선택 옵션으로만 둔다.
+  - R2: `hermes plugins enable`이 Hermes 쪽 의존성 해석·설치를 수행했고, 무엇이 바뀌었는지는 미확인이다. 4단계에서 같은 명령을 다시 쓸 때 전후 `pip freeze`(Hermes 환경, 읽기)를 비교해 기록한다.
+- 후속 후보(범위 밖): 어댑터를 `tui_gateway` 직접 호출에서 자기 `/api/ws` 소켓 클라이언트로 바꾸기(Conduit과 같은 공개 경로, Hermes 업데이트 내성). Slack·Discord 연동(폰).
