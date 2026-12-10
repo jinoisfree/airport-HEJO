@@ -1,0 +1,3 @@
+name: hejo_app
+version: 1.0.0
+description: "HEJO. 터미널 앱용 API: 프로젝트·주제·채팅·허락·질문·이벤트(SSE). 대시보드 API 전용 플러그인(에이전트 도구·훅 없음)."

@@ -1,0 +1,396 @@
+"""시험용 가짜 Hermes(`HermesRunner`·`HermesAdmin` 둘 다 구현, 계약 13절 U3의 대역).
+
+- 프로필·툴셋·스킬·모델 목록과 세션 생성 결과는 `docs/api-examples/hermes/`의 예시에서 읽는다.
+- 턴의 허락·질문·취소·완료·조각은 같은 폴더의 `ws-push-*` 프레임을 고쳐 만들고 **실제 어댑터가 쓰는 변환**
+  (`hejo_app.gateway_frames.FrameTranslator`)을 거쳐 `TurnEvent`가 된다. 그래서 예시 프레임과 변환이 함께 시험된다.
+- 두 전달의 스트림은 `Gate`로 엇갈린 순서로 흘릴 수 있다. 허락·질문 단계는 `respond_*`가 불릴 때까지 멈춘다.
+- 동기 메서드는 `asyncio.to_thread`에서 불리므로 스레드 안전하게 쓴다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import itertools
+import json
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from hejo_app.gateway_frames import FrameTranslator
+from hejo_app.runner import (
+    AppliedItem,
+    AppliedSettings,
+    HermesError,
+    HermesProfile,
+    HermesProfileExists,
+    HermesUnavailable,
+    ModelOption,
+    OpenedSession,
+    RunnerSettings,
+    SessionRef,
+    Skill,
+    Toolset,
+    TurnEvent,
+    TurnRequest,
+)
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "docs" / "api-examples"
+
+
+def example(name: str) -> dict[str, Any]:
+    return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+# -- 턴 스크립트 단계 ---------------------------------------------------------------------------------------------
+class Gate:
+    """열릴 때까지 한 전달의 스트림을 멈춰 두는 문(두 전달의 도착 순서를 시험이 정한다). 이벤트 루프 안에서 만든다."""
+
+    def __init__(self) -> None:
+        self._event = asyncio.Event()
+
+    def open(self) -> None:
+        self._event.set()
+
+    async def wait(self) -> None:
+        await self._event.wait()
+
+
+@dataclass
+class Delta:
+    text: str
+
+
+@dataclass
+class Wait:
+    gate: Gate
+
+
+@dataclass
+class Approval:
+    request_id: str = "req_1"
+    tool_name: str | None = "terminal"
+    command: str = "rm -rf ./build"
+    description: str = "빌드 폴더를 지우는 명령"
+    pattern_key: str | None = "terminal:rm"
+    offers: tuple[str, ...] = ("once", "session", "always", "deny")
+    cancel_reason: str | None = None  # 주면 응답을 기다리지 않고 Hermes가 그 이유로 요청을 닫는다(시간 초과 등)
+
+
+@dataclass
+class Question:
+    request_id: str = "srv_q1"
+    questions: list[dict[str, Any]] = field(default_factory=lambda: [
+        {"qid": "q1", "question": "지출 분류를 어떤 단위로 나눌까요?", "choices": ["월별", "카테고리별"], "multi_select": False}
+    ])
+    cancel_reason: str | None = None
+
+
+@dataclass
+class Cancel:
+    request_id: str
+    reason: str = "timeout"
+
+
+@dataclass
+class Usage:
+    used: int
+    limit: int | None = 200000
+
+
+@dataclass
+class Complete:
+    text: str | None = None
+    status: str = "complete"
+    error: str | None = None
+    used: int | None = None
+    limit: int | None = 200000
+
+
+@dataclass
+class Raise:
+    exc: BaseException
+
+
+class FakeHermes:
+    """`HermesRunner` + `HermesAdmin` 대역."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.unavailable = False  # True면 모든 호출이 HermesUnavailable
+        self.open_error: BaseException | None = None
+        self.active_turns = 0  # 지금 스트리밍 중인 턴 수(동시성 시험용)
+        self.max_active_turns = 0
+        self.active_by_session: dict[str, int] = {}
+        self.max_active_by_session: dict[str, int] = {}
+        self.apply_overrides: dict[str, AppliedItem] = {}
+        self._scripts: dict[str, list[list[Any]]] = {}
+        self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
+        self._early: dict[str, Any] = {}
+        self._session_counter = itertools.count(1)
+        self._rpc_counter = itertools.count(1)
+        self.sessions: dict[str, str] = {}  # hermes_session_id -> profile
+        self._frames = {
+            "approval": example("hermes/ws-push-approval-request.json")["response"],
+            "clarify": example("hermes/ws-push-clarify-request.json")["response"],
+            "delta": example("hermes/ws-push-message-delta.json")["response"],
+            "complete": example("hermes/ws-push-message-complete.json")["response"],
+            "start": example("hermes/ws-push-message-start.json")["response"],
+            "cancel": example("hermes/ws-push-request-cancel.json")["response"],
+        }
+        self._session_create = example("hermes/ws-session-create.json")["response"]["result"]
+
+        listed = example("hermes/profiles-list-ok.json")["response"]["profiles"]
+        self.profiles: dict[str, HermesProfile] = {
+            p["name"]: HermesProfile(p["name"], p["display_name"] or p["name"], p["role"], p["model"]) for p in listed
+        }
+        options = example("hermes/model-options-ok.json")["response"]
+        provider = options["providers"][0]
+        # 프로필별 모델 목록: (provider, provider_name, id, context_window, current)
+        self.models: dict[str, list[ModelOption]] = {}
+        self._model_provider = (provider["slug"], provider["name"], list(provider["models"]), options["model"])
+        # 툴셋: 이름 → configured. 예시의 web/browser 값을 쓰고, 템플릿이 쓰는 이름을 더한다(연결 필요: browser, code_execution).
+        base = {t["name"]: bool(t["configured"]) for t in example("hermes/toolsets-list-ok.json")["response"]}
+        for name in ("file", "terminal", "memory", "todo", "clarify"):
+            base.setdefault(name, True)
+        base["code_execution"] = False
+        self.toolset_configured: dict[str, bool] = base
+        self.profile_toolsets: dict[str, set[str]] = {}
+        skill_names = [s["name"] for s in example("hermes/skills-list-ok.json")["response"]] + ["arxiv"]
+        self.skill_names: list[str] = skill_names
+        self.profile_skills: dict[str, set[str]] = {}
+
+    # -- 준비 ---------------------------------------------------------------------------------------------------
+    @classmethod
+    def with_team(cls) -> "FakeHermes":
+        """계약 예시가 쓰는 직원(mira·nova·atlas)이 있는 가짜 Hermes."""
+        fake = cls()
+        fake.add_profile("mira", "Mira", "writer")
+        fake.add_profile("nova", "Nova", "researcher")
+        return fake
+
+    def add_profile(self, name: str, display_name: str, role: str | None = None) -> None:
+        self.profiles[name] = HermesProfile(name, display_name, role, "model-example-1")
+
+    def script(self, profile: str, *steps: Any) -> None:
+        """그 직원의 **다음 턴 하나**의 동작을 정한다(여러 번 부르면 턴 순서대로 쓴다). 없으면 기본 동작."""
+        self._scripts.setdefault(profile, []).append(list(steps))
+
+    def _record(self, _kind: str, **info: Any) -> None:
+        with self._lock:
+            self.calls.append((_kind, info))
+
+    def calls_of(self, name: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return [info for n, info in self.calls if n == name]
+
+    def _check_up(self) -> None:
+        if self.unavailable:
+            raise HermesUnavailable("가짜 Hermes: 연결 불가")
+
+    # -- HermesRunner -------------------------------------------------------------------------------------------
+    def list_profiles(self) -> list[HermesProfile]:
+        self._check_up()
+        return list(self.profiles.values())
+
+    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None) -> OpenedSession:
+        self._check_up()
+        if self.open_error is not None:
+            raise self.open_error
+        if profile not in self.profiles:
+            raise HermesError(f"없는 프로필: {profile}")
+        stored = f"{self._session_create['stored_session_id']}_{next(self._session_counter)}"
+        with self._lock:
+            self.sessions[stored] = profile
+        self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored)
+        return OpenedSession(hermes_session_id=stored)
+
+    async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
+        sid = request.session.hermes_session_id
+        self.active_turns += 1
+        self.max_active_turns = max(self.max_active_turns, self.active_turns)
+        self.active_by_session[sid] = self.active_by_session.get(sid, 0) + 1
+        self.max_active_by_session[sid] = max(self.max_active_by_session.get(sid, 0), self.active_by_session[sid])
+        try:
+            async for event in self._run_turn(request):
+                yield event
+        finally:
+            self.active_turns -= 1
+            self.active_by_session[sid] -= 1
+
+    async def _run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
+        self._check_up()
+        self._record(
+            "run_turn", profile=request.session.profile, session=request.session.hermes_session_id,
+            delivery_id=request.delivery_id, text=request.text, context_block=request.context_block,
+        )
+        with self._lock:
+            queue = self._scripts.get(request.session.profile)
+            steps = queue.pop(0) if queue else None
+        if steps is None:
+            steps = [Delta(f"{request.session.profile}의 답: {request.text}"), Complete()]
+        translator = FrameTranslator()
+        accumulated: list[str] = []
+        yield {"type": "started"}
+        for step in steps:
+            if isinstance(step, Wait):
+                await step.gate.wait()
+            elif isinstance(step, Delta):
+                accumulated.append(step.text)
+                for ev in translator.translate(self._event_frame("delta", {"text": step.text})):
+                    yield ev
+            elif isinstance(step, Approval):
+                frame = copy.deepcopy(self._frames["approval"])
+                frame["id"] = f"srv_{next(self._rpc_counter)}"
+                frame["params"].update(
+                    request_id=step.request_id, tool_name=step.tool_name, command=step.command,
+                    description=step.description, pattern_key=step.pattern_key, choices=list(step.offers),
+                )
+                for ev in translator.translate(frame):
+                    yield ev
+                if step.cancel_reason:
+                    for ev in translator.translate(self._cancel_frame(frame["id"], "approval", step.cancel_reason)):
+                        yield ev
+                else:
+                    await self._wait_response(step.request_id)
+            elif isinstance(step, Question):
+                frame = copy.deepcopy(self._frames["clarify"])
+                frame["id"] = step.request_id
+                frame["params"]["questions"] = step.questions
+                for ev in translator.translate(frame):
+                    yield ev
+                if step.cancel_reason:
+                    for ev in translator.translate(self._cancel_frame(step.request_id, "clarify", step.cancel_reason)):
+                        yield ev
+                else:
+                    await self._wait_response(step.request_id)
+            elif isinstance(step, Cancel):
+                frame = copy.deepcopy(self._frames["cancel"])
+                frame["params"]["payload"].update(id=step.request_id, reason=step.reason)
+                for ev in translator.translate(frame):
+                    yield ev
+                self._release(step.request_id, "cancelled")
+            elif isinstance(step, Usage):
+                for ev in [{"type": "usage", "used": step.used, "limit": step.limit}]:
+                    yield ev
+            elif isinstance(step, Complete):
+                frame = copy.deepcopy(self._frames["complete"])
+                payload = frame["params"]["payload"]
+                payload["text"] = step.text if step.text is not None else "".join(accumulated)
+                payload["status"] = step.status
+                if step.error:
+                    payload["error"] = step.error
+                usage = payload["usage"]
+                if step.used is None:
+                    payload.pop("usage")
+                else:
+                    usage["context_used"], usage["context_max"] = step.used, step.limit
+                for ev in translator.translate(frame):
+                    yield ev
+                return
+            elif isinstance(step, Raise):
+                raise step.exc
+            else:  # pragma: no cover - 시험 작성 실수
+                raise AssertionError(f"알 수 없는 단계: {step!r}")
+
+    def _cancel_frame(self, rpc_id: str, method: str, reason: str) -> dict[str, Any]:
+        frame = copy.deepcopy(self._frames["cancel"])
+        frame["params"]["payload"].update(id=rpc_id, method=method, reason=reason)
+        return frame
+
+    def _event_frame(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        frame = copy.deepcopy(self._frames[kind])
+        frame["params"]["payload"] = payload
+        return frame
+
+    async def _wait_response(self, request_id: str) -> Any:
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future = loop.create_future()
+        with self._lock:
+            if request_id in self._early:  # 응답이 요청 이벤트 처리 중에 먼저 왔다(자동 허락)
+                return self._early.pop(request_id)
+            self._waiters[request_id] = (loop, future)
+        return await future
+
+    def _release(self, request_id: str, value: Any) -> None:
+        with self._lock:
+            waiter = self._waiters.pop(request_id, None)
+            if waiter is None:
+                self._early[request_id] = value
+        if waiter:
+            loop, future = waiter
+            loop.call_soon_threadsafe(lambda: future.done() or future.set_result(value))
+
+    def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
+        self._check_up()
+        self._record("respond_approval", profile=session.profile, session=session.hermes_session_id, request_id=request_id, choice=choice)
+        self._release(request_id, choice)
+
+    def answer_question(self, session: SessionRef, request_id: str, answers: dict[str, str | None]) -> None:
+        self._check_up()
+        self._record("answer_question", profile=session.profile, session=session.hermes_session_id, request_id=request_id, answers=answers)
+        self._release(request_id, answers)
+
+    def apply_settings(self, session: SessionRef, settings: RunnerSettings) -> AppliedSettings:
+        self._check_up()
+        self._record("apply_settings", profile=session.profile, settings=settings)
+
+        def item(name: str, present: bool) -> AppliedItem | None:
+            if not present:
+                return None
+            return self.apply_overrides.get(name, AppliedItem(applied=True))
+
+        return AppliedSettings(
+            model=item("model", settings.model is not None),
+            reasoning=item("reasoning", settings.reasoning is not None),
+            yolo=item("yolo", settings.yolo is not None),
+        )
+
+    def interrupt(self, session: SessionRef) -> None:
+        self._check_up()
+        self._record("interrupt", profile=session.profile)
+
+    def list_models(self, profile: str) -> list[ModelOption]:
+        self._check_up()
+        if profile in self.models:
+            return list(self.models[profile])
+        slug, name, ids, current = self._model_provider
+        # atlas는 첫 모델의 컨텍스트 한도를 안다(계약 예시 models-ok). 나머지 직원은 모른다(null).
+        return [
+            ModelOption(slug, mid, mid, 200000 if (profile == "atlas" and i == 0) else None, name, mid == current)
+            for i, mid in enumerate(ids)
+        ]
+
+    # -- HermesAdmin --------------------------------------------------------------------------------------------
+    def create_profile(self, name: str, *, description: str | None) -> None:
+        self._check_up()
+        if name in self.profiles:
+            raise HermesProfileExists(name)
+        self._record("create_profile", name=name, description=description)
+        self.profiles[name] = HermesProfile(name, name, None, "model-example-1")
+        self.profile_toolsets[name] = set()
+        self.profile_skills[name] = set()
+
+    def list_toolsets(self, profile: str) -> list[Toolset]:
+        self._check_up()
+        enabled = self.profile_toolsets.get(profile, set())
+        return [Toolset(n, c, n in enabled) for n, c in self.toolset_configured.items()]
+
+    def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
+        self._check_up()
+        self._record("set_toolset", profile=profile, name=name, enabled=enabled)
+        bucket = self.profile_toolsets.setdefault(profile, set())
+        bucket.add(name) if enabled else bucket.discard(name)
+
+    def list_skills(self, profile: str) -> list[Skill]:
+        self._check_up()
+        enabled = self.profile_skills.get(profile, set())
+        return [Skill(n, n in enabled) for n in self.skill_names]
+
+    def set_skill(self, profile: str, name: str, enabled: bool) -> None:
+        self._check_up()
+        self._record("set_skill", profile=profile, name=name, enabled=enabled)
+        bucket = self.profile_skills.setdefault(profile, set())
+        bucket.add(name) if enabled else bucket.discard(name)

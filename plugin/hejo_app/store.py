@@ -1,0 +1,295 @@
+"""계약 10절 저장 관계: `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 시작 프로필 기준 고정), 스키마 버전 테이블.
+
+- 이름이 확정된 표(`topic_sessions`·`messages`·`deliveries`)의 컬럼 이름은 계약 그대로이고, 컬럼 추가는 자유다.
+- 이행(migration)이 실패하거나 코드보다 새 DB를 만나면 DB를 건드리지 않고 `StoreError`를 올린다(조용한 초기화 금지).
+- 모든 접근은 이벤트 루프 스레드 하나에서 일어난다고 가정하고 연결 하나를 쓴다(`check_same_thread=False` + 잠금).
+"""
+
+from __future__ import annotations
+
+import secrets
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from .clock import Clock, format_ts
+
+SCHEMA_VERSION = 1
+
+_SCHEMA_V1 = """
+CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE projects (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  lead_profile TEXT,
+  next_flight_no INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE project_members (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  role TEXT,
+  joined_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, profile)
+);
+CREATE TABLE topics (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  flight_no INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_message_at TEXT,
+  announced TEXT,
+  UNIQUE (project_id, flight_no)
+);
+CREATE TABLE topic_sessions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  hermes_session_id TEXT,
+  last_seen_seq INTEGER NOT NULL DEFAULT 0,
+  context_used INTEGER,
+  context_limit INTEGER,
+  context_percent INTEGER,
+  context_updated_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (topic_id, profile)
+);
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  author_kind TEXT NOT NULL,
+  author_profile TEXT,
+  delivery_id TEXT,
+  text TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  error_code TEXT,
+  error_message TEXT,
+  recipients TEXT,
+  cleared INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  completed_at TEXT,
+  completed_ord INTEGER,
+  UNIQUE (topic_id, seq)
+);
+CREATE TABLE deliveries (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL,
+  recipient_profile TEXT NOT NULL,
+  topic_session TEXT NOT NULL REFERENCES topic_sessions(id) ON DELETE CASCADE,
+  state TEXT NOT NULL,
+  reply_message_id TEXT,
+  error_code TEXT,
+  error_message TEXT,
+  created_at TEXT NOT NULL,
+  started_at TEXT,
+  finished_at TEXT,
+  finished_ord INTEGER
+);
+CREATE INDEX deliveries_state ON deliveries(state);
+CREATE INDEX deliveries_topic ON deliveries(topic_id);
+CREATE TABLE pending (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  delivery_id TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  hermes_request_id TEXT,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL,
+  resolution TEXT,
+  resolved_by TEXT,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX pending_state ON pending(state);
+CREATE TABLE topic_grants (
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  pattern_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (topic_id, pattern_key)
+);
+CREATE TABLE agent_settings (
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  model_provider TEXT,
+  model_id TEXT,
+  reasoning TEXT,
+  permission TEXT NOT NULL DEFAULT 'Ask',
+  apply_report TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (topic_id, profile)
+);
+CREATE TABLE agent_status (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  status TEXT NOT NULL,
+  PRIMARY KEY (project_id, profile)
+);
+CREATE TABLE hired_profiles (
+  name TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  role TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  data TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE topic_departures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  departed_at TEXT NOT NULL
+);
+"""
+
+# (버전, SQL). 새 버전은 뒤에 더한다. 이행은 한 트랜잭션이고 실패하면 되돌린다.
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1)]
+
+
+class StoreError(Exception):
+    """DB를 열 수 없거나 이행할 수 없음. API에서는 503 `db_unavailable`."""
+
+
+class Store:
+    def __init__(self, path: Path | str, clock: Clock):
+        self.path = Path(path)
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._depth = 0
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None, timeout=10)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+            self._migrate()
+        except (sqlite3.Error, OSError) as exc:
+            raise StoreError(f"플러그인 DB를 열 수 없습니다: {type(exc).__name__}") from exc
+
+    # -- 이행 ---------------------------------------------------------------------------------------------
+    def _migrate(self) -> None:
+        has_version = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+        ).fetchone()
+        current = 0
+        if has_version:
+            row = self.conn.execute("SELECT MAX(version) AS v FROM schema_version").fetchone()
+            current = int(row["v"] or 0)
+        if current > SCHEMA_VERSION:
+            raise StoreError(f"DB 스키마({current})가 이 플러그인({SCHEMA_VERSION})보다 새롭습니다. DB를 건드리지 않았습니다.")
+        for version, sql in MIGRATIONS:
+            if version <= current:
+                continue
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                for statement in _split_statements(sql):
+                    self.conn.execute(statement)
+                self.conn.execute(
+                    "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
+                    (version, format_ts(self.clock.now())),
+                )
+                if version == 1:
+                    self.conn.execute("INSERT INTO meta(key, value) VALUES ('db_epoch', ?)", (secrets.token_hex(4),))
+                    self.conn.execute("INSERT INTO meta(key, value) VALUES ('ord', '0')")
+                self.conn.execute("COMMIT")
+            except sqlite3.Error as exc:
+                self.conn.execute("ROLLBACK")
+                raise StoreError(f"스키마 이행 실패(버전 {version}): {type(exc).__name__}") from exc
+
+    # -- 기본 접근 ----------------------------------------------------------------------------------------
+    @contextmanager
+    def txn(self) -> Iterator[None]:
+        """쓰기 트랜잭션. 중첩하면 바깥 트랜잭션에 합쳐진다. 예외가 나면 전부 되돌린다."""
+        with self._lock:
+            outer = self._depth == 0
+            if outer:
+                self.conn.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield
+            except BaseException:
+                self._depth -= 1
+                if outer:
+                    self.conn.execute("ROLLBACK")
+                raise
+            else:
+                self._depth -= 1
+                if outer:
+                    self.conn.execute("COMMIT")
+
+    def all(self, sql: str, params: tuple | list = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self.conn.execute(sql, params).fetchall()
+
+    def one(self, sql: str, params: tuple | list = ()) -> sqlite3.Row | None:
+        with self._lock:
+            return self.conn.execute(sql, params).fetchone()
+
+    def run(self, sql: str, params: tuple | list = ()) -> sqlite3.Cursor:
+        with self._lock:
+            return self.conn.execute(sql, params)
+
+    def scalar(self, sql: str, params: tuple | list = (), default: Any = None) -> Any:
+        row = self.one(sql, params)
+        if row is None or row[0] is None:
+            return default
+        return row[0]
+
+    # -- 메타 ---------------------------------------------------------------------------------------------
+    @property
+    def epoch(self) -> str:
+        return str(self.scalar("SELECT value FROM meta WHERE key='db_epoch'"))
+
+    @property
+    def schema_version(self) -> int:
+        return int(self.scalar("SELECT MAX(version) FROM schema_version", default=0))
+
+    def next_ord(self) -> int:
+        """완료·종료 순서를 가리는 단조 증가 정수(초 단위 시각의 동률을 푼다). 반드시 트랜잭션 안에서 부른다."""
+        self.run("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key='ord'")
+        return int(self.scalar("SELECT value FROM meta WHERE key='ord'"))
+
+    def now_ts(self) -> str:
+        return format_ts(self.clock.now())
+
+    def check(self) -> None:
+        """DB가 열려 있고 읽을 수 있는지(`/health`)."""
+        try:
+            self.scalar("SELECT 1")
+            self.scalar("SELECT COUNT(*) FROM schema_version")
+        except sqlite3.Error as exc:
+            raise StoreError(f"DB 점검 실패: {type(exc).__name__}") from exc
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self.conn.close()
+            except sqlite3.Error:
+                pass
+
+
+def _split_statements(sql: str) -> list[str]:
+    return [s.strip() for s in sql.split(";") if s.strip()]

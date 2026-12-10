@@ -1,0 +1,115 @@
+"""플러그인 실행 환경(저장소·이벤트·엔진·서비스)을 한 덩어리로 만들고, 프로세스 안에서 하나만 둔다.
+
+- DB 위치는 **요청 범위가 아니라 프로세스 시작 시점 프로필의 홈** 기준 `$HERMES_HOME/hejo_app/hejo.db`로 고정한다(계약 1.3절).
+- 기본값(실제 Hermes 어댑터)은 첫 요청에서 지연 생성한다. 시험은 `install()`로 가짜 Hermes가 든 환경을 끼운다.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import CONTRACT_VERSION, PLUGIN_VERSION
+from .announce import Announcer
+from .clock import Clock, SystemClock
+from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
+from .engine import Engine
+from .events import EventBus
+from .hire import load_templates
+from .runner import HermesAdmin, HermesRunner
+from .service import Service
+from .store import Store
+from .views import Views
+
+DB_RELATIVE_PATH = Path("hejo_app") / "hejo.db"
+
+
+@dataclass
+class Runtime:
+    store: Store
+    bus: EventBus
+    views: Views
+    announcer: Announcer
+    engine: Engine
+    service: Service
+    runner: HermesRunner
+    admin: HermesAdmin
+    clock: Clock
+    keepalive_seconds: float = SSE_KEEPALIVE_SECONDS
+    retry_ms: int = SSE_RETRY_MS
+
+    async def shutdown(self) -> None:
+        await self.engine.shutdown()
+        self.store.close()
+
+
+def db_path_for(home: Path | str) -> Path:
+    return Path(home) / DB_RELATIVE_PATH
+
+
+def build_runtime(
+    home: Path | str,
+    runner: HermesRunner,
+    admin: HermesAdmin,
+    *,
+    clock: Clock | None = None,
+    retention: int = EVENT_RETENTION_COUNT,
+    keepalive_seconds: float = SSE_KEEPALIVE_SECONDS,
+    recover: bool = True,
+) -> Runtime:
+    """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다."""
+    clock = clock or SystemClock()
+    store = Store(db_path_for(home), clock)
+    bus = EventBus(store, retention=retention)
+    views = Views(store)
+    announcer = Announcer(store, bus, views)
+    engine = Engine(store, bus, views, runner, announcer)
+    service = Service(
+        store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
+        templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION,
+    )
+    if recover:
+        engine.recover()
+    return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, keepalive_seconds=keepalive_seconds)
+
+
+_lock = threading.Lock()
+_current: Runtime | None = None
+_factory: Callable[[], Runtime] | None = None
+
+
+def install(runtime: Runtime) -> None:
+    """이미 만든 실행 환경을 쓰게 한다(시험)."""
+    global _current
+    with _lock:
+        _current = runtime
+
+
+def configure(factory: Callable[[], Runtime] | None) -> None:
+    """첫 요청에서 실행 환경을 만들 공장을 바꾼다(시험: DB를 열 수 없는 경우 등). `None`이면 기본(실제 어댑터)."""
+    global _factory
+    with _lock:
+        _factory = factory
+
+
+def reset() -> None:
+    global _current, _factory
+    with _lock:
+        _current = None
+        _factory = None
+
+
+def get_runtime() -> Runtime:
+    """현재 실행 환경. 없으면 실제 Hermes 어댑터로 지연 생성한다(첫 요청). 실패하면 `StoreError`."""
+    global _current
+    with _lock:
+        if _current is None and _factory is not None:
+            _current = _factory()
+        if _current is None:
+            from .adapter import GatewayAdapter, process_hermes_home  # 어댑터만 Hermes를 (지연) import한다
+
+            adapter = GatewayAdapter()
+            _current = build_runtime(process_hermes_home(), adapter, adapter)
+        return _current

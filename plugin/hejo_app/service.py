@@ -1,0 +1,696 @@
+"""hejo_app 업무 로직(계약 6절). `api.py`는 HTTP를 이 서비스 호출로 바꾸기만 한다.
+
+검증 순서의 원칙: 본문 모양(400) → 대상 존재(404) → 규칙(422·409). 오류는 모두 `errors.ApiError`다.
+Hermes를 부르는 동기 호출은 `asyncio.to_thread`로 감싼다(어댑터가 자기 서버를 부르는 경우 루프 교착을 피한다).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, Callable
+
+from . import errors, pages, routing, settings as settings_mod, status
+from .announce import Announcer
+from .clock import Clock, local_date, parse_ts
+from .constants import (
+    ACTIVE_TOPIC_STATUSES,
+    MEMBERS_ADD_MAX,
+    MESSAGES_LIMIT_DEFAULT,
+    MESSAGES_LIMIT_MAX,
+    PENDING_MAX_ITEMS,
+    PROJECT_NAME_MAX_CHARS,
+    PROJECTS_LIMIT_DEFAULT,
+    PROJECTS_LIMIT_MAX,
+    SEND_TEXT_MAX_CHARS,
+    SUMMARY_OFFSET_MAX,
+    SUMMARY_OFFSET_MIN,
+    TOPIC_TITLE_MAX_CHARS,
+    TOPICS_LIMIT_DEFAULT,
+    TOPICS_LIMIT_MAX,
+)
+from .engine import Engine
+from .events import EventBus
+from .hire import RoleTemplate, valid_profile_name
+from .ids import new_id
+from .runner import HermesAdmin, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, SessionRef
+from .store import Store
+from .views import Views
+
+
+def _require_object(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise errors.invalid_request("요청 본문은 JSON 객체여야 합니다.")
+    return body
+
+
+def _only_fields(body: dict[str, Any], allowed: set[str]) -> None:
+    for key in body:
+        if key not in allowed:
+            raise errors.invalid_request(f"알 수 없는 필드입니다: {key}", key)
+
+
+def _text_field(body: dict[str, Any], key: str, max_chars: int, *, required: bool = True) -> str | None:
+    if key not in body or body[key] is None:
+        if required:
+            raise errors.invalid_request(f"{key}는 비어 있지 않은 문자열이어야 합니다.", key)
+        return None
+    value = body[key]
+    if not isinstance(value, str) or not value.strip():
+        raise errors.invalid_request(f"{key}는 비어 있지 않은 문자열이어야 합니다.", key)
+    if len(value) > max_chars:
+        raise errors.invalid_request(f"{key}는 {max_chars}자 이하여야 합니다.", key)
+    return value
+
+
+def _profile_list(body: dict[str, Any], key: str, *, minimum: int = 0, maximum: int | None = None) -> list[str]:
+    value = body.get(key)
+    if value is None:
+        value = []
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise errors.invalid_request(f"{key}는 프로필 이름 문자열의 배열이어야 합니다.", key)
+    unique: list[str] = []
+    for v in value:
+        if v not in unique:
+            unique.append(v)
+    if len(unique) < minimum or (maximum is not None and len(unique) > maximum):
+        raise errors.invalid_request(f"{key}는 {minimum}~{maximum}개여야 합니다.", key)
+    return unique
+
+
+class Service:
+    def __init__(
+        self,
+        *,
+        store: Store,
+        bus: EventBus,
+        views: Views,
+        runner: HermesRunner,
+        admin: HermesAdmin,
+        engine: Engine,
+        announcer: Announcer,
+        templates: dict[str, RoleTemplate],
+        clock: Clock,
+        plugin_version: str,
+        contract_version: str,
+    ):
+        self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
+        self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
+        self.plugin_version, self.contract_version = plugin_version, contract_version
+
+    # -- Hermes 호출 보조 ------------------------------------------------------------------------------------------
+    async def _hermes(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        except HermesUnavailable as exc:
+            raise errors.hermes_unavailable(str(exc) or "Hermes 표준 API에 연결할 수 없습니다.") from exc
+        except HermesError as exc:
+            raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
+
+    async def _profiles(self) -> dict[str, HermesProfile]:
+        return {p.name: p for p in await self._hermes(self.runner.list_profiles)}
+
+    def _now_epoch(self) -> int:
+        return int(self.clock.now().timestamp())
+
+    # -- 조회 보조 ------------------------------------------------------------------------------------------------
+    def _project_row(self, project_id: str) -> Any:
+        row = self.store.one("SELECT * FROM projects WHERE id = ?", (project_id,))
+        if row is None:
+            raise errors.project_not_found(project_id)
+        return row
+
+    def _topic_row(self, topic_id: str) -> Any:
+        row = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
+        if row is None:
+            raise errors.topic_not_found(topic_id)
+        return row
+
+    def _require_member(self, project_id: str, profile: str, message: str = "이 프로젝트의 멤버가 아닙니다.") -> None:
+        if profile not in routing.project_members(self.store, project_id):
+            raise errors.not_a_member(message, [profile])
+
+    # -- health ---------------------------------------------------------------------------------------------------
+    def health(self) -> dict[str, Any]:
+        return {
+            "plugin": "hejo_app",
+            "version": self.plugin_version,
+            "contract_version": self.contract_version,
+            "schema_version": self.store.schema_version,
+            "db_epoch": self.store.epoch,
+        }
+
+    # -- 프로젝트 ---------------------------------------------------------------------------------------------------
+    def list_projects(self, query: dict[str, str]) -> dict[str, Any]:
+        limit = pages.parse_limit(query.get("limit"), PROJECTS_LIMIT_DEFAULT, PROJECTS_LIMIT_MAX)
+        return pages.build_page(
+            self.store,
+            pages.SqlSource(self.store, "projects", "seq"),
+            pages.CursorScope("projects", ""),
+            limit=limit, before=query.get("before"), after=query.get("after"),
+            default_to_end=False, render=self.views.project, now=self._now_epoch(),
+        )
+
+    async def create_project(self, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        _only_fields(body, {"name", "description", "members", "lead"})
+        name = _text_field(body, "name", PROJECT_NAME_MAX_CHARS)
+        description = body.get("description", "")
+        if description is None:
+            description = ""
+        if not isinstance(description, str):
+            raise errors.invalid_request("description은 문자열이어야 합니다.", "description")
+        members = _profile_list(body, "members")
+        lead = body.get("lead")
+        if lead is not None and (not isinstance(lead, str) or not lead):
+            raise errors.invalid_request("lead는 프로필 이름 문자열이어야 합니다.", "lead")
+        if lead is not None and lead not in members:
+            raise errors.not_a_member("담당으로 지정한 직원이 이 프로젝트의 멤버가 아닙니다.", [lead])
+        infos = await self._resolve_members(members)
+        now = self.store.now_ts()
+        project_id = new_id("project")
+        with self.store.txn():
+            self.store.run(
+                "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
+                (project_id, name.strip(), description, lead, now, now),
+            )
+            for profile in members:
+                self._insert_member(project_id, profile, infos[profile], now)
+        return self.views.project_by_id(project_id)
+
+    async def _resolve_members(self, profiles: list[str]) -> dict[str, tuple[str, str | None]]:
+        """Hermes에 있는 프로필인지 확인하고 (표시 이름, 역할)을 돌려준다. 없으면 404 `profile_not_found`."""
+        if not profiles:
+            return {}
+        known = await self._profiles()
+        missing = [p for p in profiles if p not in known]
+        if missing:
+            raise errors.profile_not_found(missing)
+        result: dict[str, tuple[str, str | None]] = {}
+        for p in profiles:
+            hired = self.store.one("SELECT display_name, role FROM hired_profiles WHERE name = ?", (p,))
+            if hired:
+                result[p] = (hired["display_name"], hired["role"])
+            else:
+                result[p] = (known[p].display_name or p, known[p].role)
+        return result
+
+    def _insert_member(self, project_id: str, profile: str, info: tuple[str, str | None], now: str) -> None:
+        self.store.run(
+            "INSERT OR IGNORE INTO project_members(project_id, profile, display_name, role, joined_at) VALUES (?, ?, ?, ?, ?)",
+            (project_id, profile, info[0], info[1], now),
+        )
+
+    def get_project(self, project_id: str) -> dict[str, Any]:
+        return self.views.project(self._project_row(project_id))
+
+    def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
+        row = self._project_row(project_id)
+        body = _require_object(body)
+        _only_fields(body, {"name", "description"})
+        if not body:
+            raise errors.invalid_request("name, description 중 하나 이상이 필요합니다.")
+        sets: dict[str, Any] = {}
+        if "name" in body:
+            sets["name"] = _text_field(body, "name", PROJECT_NAME_MAX_CHARS).strip()
+        if "description" in body:
+            if not isinstance(body["description"], str):
+                raise errors.invalid_request("description은 문자열이어야 합니다.", "description")
+            sets["description"] = body["description"]
+        sets["updated_at"] = self.store.now_ts()
+        assignments = ", ".join(f"{k} = ?" for k in sets)
+        self.store.run(f"UPDATE projects SET {assignments} WHERE id = ?", (*sets.values(), row["id"]))
+        return self.views.project_by_id(project_id)
+
+    def _busy_counts(self, project_id: str, profile: str | None = None) -> tuple[int, int]:
+        extra, params = ("", (project_id,)) if profile is None else (" AND {col} = ?", (project_id, profile))
+        deliveries = int(self.store.scalar(
+            "SELECT COUNT(*) FROM deliveries WHERE project_id = ? AND state IN ('queued','running')" + extra.format(col="recipient_profile"),
+            params, 0))
+        pending = int(self.store.scalar(
+            "SELECT COUNT(*) FROM pending WHERE project_id = ? AND state = 'pending'" + extra.format(col="profile"), params, 0))
+        return deliveries, pending
+
+    def delete_project(self, project_id: str) -> dict[str, Any]:
+        self._project_row(project_id)
+        active, pending = self._busy_counts(project_id)
+        if active or pending:
+            raise errors.ApiError(
+                409, "project_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 삭제할 수 없습니다.",
+                {"active_deliveries": active, "pending": pending},
+            )
+        with self.store.txn():
+            self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
+        return {"id": project_id, "deleted": True}
+
+    async def add_members(self, project_id: str, body: Any) -> dict[str, Any]:
+        self._project_row(project_id)
+        body = _require_object(body)
+        _only_fields(body, {"profiles"})
+        profiles = _profile_list(body, "profiles", minimum=1, maximum=MEMBERS_ADD_MAX)
+        infos = await self._resolve_members(profiles)
+        now = self.store.now_ts()
+        with self.store.txn():
+            for profile in profiles:
+                self._insert_member(project_id, profile, infos[profile], now)
+            self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        return self.views.project_by_id(project_id)
+
+    def remove_member(self, project_id: str, profile: str) -> dict[str, Any]:
+        row = self._project_row(project_id)
+        if profile in routing.project_members(self.store, project_id):
+            active, pending = self._busy_counts(project_id, profile)
+            if active or pending:
+                raise errors.ApiError(
+                    409, "member_busy", "이 직원에게 대기 중이거나 실행 중인 전달·허락·질문이 있습니다.", {"profile": profile}
+                )
+            with self.store.txn():
+                self.store.run("DELETE FROM project_members WHERE project_id = ? AND profile = ?", (project_id, profile))
+                if row["lead_profile"] == profile:
+                    self.store.run("UPDATE projects SET lead_profile = NULL WHERE id = ?", (project_id,))  # 대체하지 않는다
+                self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
+        return self.views.project_by_id(project_id)
+
+    def set_lead(self, project_id: str, body: Any) -> dict[str, Any]:
+        self._project_row(project_id)
+        body = _require_object(body)
+        _only_fields(body, {"profile"})
+        profile = body.get("profile")
+        if not isinstance(profile, str) or not profile:
+            raise errors.invalid_request("profile은 프로필 이름 문자열이어야 합니다.", "profile")
+        self._require_member(project_id, profile, "담당으로 지정한 직원이 이 프로젝트의 멤버가 아닙니다.")
+        self.store.run("UPDATE projects SET lead_profile = ?, updated_at = ? WHERE id = ?", (profile, self.store.now_ts(), project_id))
+        return self.views.project_by_id(project_id)
+
+    def clear_lead(self, project_id: str) -> dict[str, Any]:
+        self._project_row(project_id)
+        self.store.run("UPDATE projects SET lead_profile = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
+        return self.views.project_by_id(project_id)
+
+    # -- 주제 -------------------------------------------------------------------------------------------------------
+    def list_topics(self, project_id: str, query: dict[str, str]) -> dict[str, Any]:
+        project = self._project_row(project_id)
+        limit = pages.parse_limit(query.get("limit"), TOPICS_LIMIT_DEFAULT, TOPICS_LIMIT_MAX)
+        flt = query.get("filter", "all")
+        if flt not in ("all", "active", "done"):
+            raise errors.invalid_request("filter는 all, active, done 중 하나여야 합니다.", "filter")
+        archived_raw = query.get("include_archived", "false")
+        if archived_raw not in ("true", "false"):
+            raise errors.invalid_request("include_archived는 true 또는 false여야 합니다.", "include_archived")
+        include_archived = archived_raw == "true"
+        states = status.topic_status_map(self.store, project_id)
+        rows = self.store.all("SELECT * FROM topics WHERE project_id = ? ORDER BY flight_no DESC", (project_id,))
+        live = [r for r in rows if not r["archived"]]
+        counts = {
+            "all": len(live),
+            "active": sum(1 for r in live if states[r["id"]] in ACTIVE_TOPIC_STATUSES),
+            "done": sum(1 for r in live if states[r["id"]] == "DEPARTED"),
+        }
+        selected = [
+            r for r in rows
+            if (include_archived or not r["archived"])
+            and (flt == "all" or (flt == "active") == (states[r["id"]] in ACTIVE_TOPIC_STATUSES))
+        ]
+        scope = pages.CursorScope("topics", project_id, f"{flt}:{archived_raw}")
+        result = pages.build_page(
+            self.store,
+            pages.ListSource(selected, lambda r: r["flight_no"], descending=True),
+            scope,
+            limit=limit, before=query.get("before"), after=query.get("after"), default_to_end=False,
+            render=lambda r: self.views.topic(r, project, states[r["id"]]), now=self._now_epoch(),
+        )
+        result["counts"] = counts
+        return result
+
+    def create_topic(self, project_id: str, body: Any) -> dict[str, Any]:
+        project = self._project_row(project_id)
+        body = _require_object(body)
+        _only_fields(body, {"title"})
+        title = _text_field(body, "title", TOPIC_TITLE_MAX_CHARS)
+        now = self.store.now_ts()
+        topic_id = new_id("topic")
+        with self.store.txn():
+            flight_no = int(project["next_flight_no"])
+            self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
+            self.store.run(
+                "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (topic_id, project_id, flight_no, title.strip(), now, now),
+            )
+        self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
+        return self.views.topic_by_id(topic_id)
+
+    def get_topic(self, topic_id: str) -> dict[str, Any]:
+        return self.views.topic(self._topic_row(topic_id))
+
+    def archive_topic(self, topic_id: str) -> dict[str, Any]:
+        row = self._topic_row(topic_id)
+        if not row["archived"]:
+            active = int(self.store.scalar(
+                "SELECT COUNT(*) FROM deliveries WHERE topic_id = ? AND state IN ('queued','running')", (topic_id,), 0))
+            pending = int(self.store.scalar("SELECT COUNT(*) FROM pending WHERE topic_id = ? AND state = 'pending'", (topic_id,), 0))
+            if active or pending:
+                raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
+            self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            self.announcer.topic(topic_id)
+        return self.views.topic_by_id(topic_id)
+
+    # -- 메시지 -----------------------------------------------------------------------------------------------------
+    def list_messages(self, topic_id: str, query: dict[str, str]) -> dict[str, Any]:
+        self._topic_row(topic_id)
+        limit = pages.parse_limit(query.get("limit"), MESSAGES_LIMIT_DEFAULT, MESSAGES_LIMIT_MAX)
+        return pages.build_page(
+            self.store,
+            pages.SqlSource(self.store, "messages", "seq", "topic_id = ?", (topic_id,)),
+            pages.CursorScope("messages", topic_id),
+            limit=limit, before=query.get("before"), after=query.get("after"),
+            default_to_end=True, render=self.views.message, now=self._now_epoch(),
+        )
+
+    def send_message(self, topic_id: str, body: Any) -> dict[str, Any]:
+        topic = self._topic_row(topic_id)
+        project = self._project_row(topic["project_id"])
+        body = _require_object(body)
+        _only_fields(body, {"text", "to"})
+        text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
+        to = _profile_list(body, "to") if "to" in body else []
+        if topic["archived"]:
+            raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
+        recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
+        now = self.store.now_ts()
+        message_id = new_id("message")
+        delivery_ids: list[str] = []
+        with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
+            seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
+            self.store.run(
+                "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at) "
+                "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?)",
+                (message_id, topic_id, seq, text, json.dumps(recipients), now, now),
+            )
+            for profile in recipients:
+                self.store.run(
+                    "INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
+                    (new_id("topic_session"), topic_id, profile, now),
+                )
+                session = self.store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+                delivery_id = new_id("delivery")
+                delivery_ids.append(delivery_id)
+                self.store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                    (delivery_id, message_id, topic_id, project["id"], profile, session["id"], now),
+                )
+            self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+        response = {
+            "message": self.views.message_by_id(message_id),
+            "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
+            "recipient_rule": rule,
+        }
+        self.engine.schedule_after_send(message_id, delivery_ids)  # 이벤트와 전달 실행은 응답 직후
+        return response
+
+    # -- 대기(허락·질문) ---------------------------------------------------------------------------------------------
+    def list_pending(self, query: dict[str, str]) -> dict[str, Any]:
+        kind = query.get("kind")
+        if kind is not None and kind not in ("approval", "question"):
+            raise errors.invalid_request("kind는 approval 또는 question이어야 합니다.", "kind")
+        where, params = ["state = 'pending'"], []
+        for key in ("project_id", "topic_id"):
+            if query.get(key):
+                where.append(f"{key} = ?")
+                params.append(query[key])
+        if kind:
+            where.append("kind = ?")
+            params.append(kind)
+        rows = self.store.all(
+            f"SELECT * FROM pending WHERE {' AND '.join(where)} ORDER BY created_at, seq LIMIT ?", (*params, PENDING_MAX_ITEMS + 1)
+        )
+        truncated = len(rows) > PENDING_MAX_ITEMS
+        items = [self.views.pending(r) for r in rows[:PENDING_MAX_ITEMS]]
+        return {"items": items, "count": len(items), "truncated": truncated}
+
+    async def respond_pending(self, pending_id: str, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        row = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+        if row is None:
+            raise errors.pending_not_found(pending_id)
+        if row["state"] != "pending":
+            raise errors.ApiError(
+                409, "already_resolved", "이미 응답된 요청입니다.",
+                {"resolved_by": row["resolved_by"], "resolved_at": row["resolved_at"]},
+            )
+        payload = json.loads(row["payload"])
+        if row["kind"] == "approval":
+            _only_fields(body, {"choice"})
+            choice = body.get("choice")
+            if choice not in ("allow_once", "allow_always_topic", "deny"):
+                raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
+            resolution: dict[str, Any] = {"choice": choice}
+        else:
+            _only_fields(body, {"answers"})
+            answers = body.get("answers")
+            qids = [q["qid"] for q in payload.get("questions", [])]
+            if (
+                not isinstance(answers, dict)
+                or set(answers) != set(qids)
+                or not all(v is None or isinstance(v, str) for v in answers.values())
+            ):
+                raise errors.invalid_request("answers는 모든 qid를 가진 {qid: 문자열 또는 null} 객체여야 합니다.", "answers")
+            resolution = {"answers": {qid: answers[qid] for qid in qids}}
+
+        delivery = self.store.one("SELECT * FROM deliveries WHERE id = ?", (row["delivery_id"],))
+        session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (delivery["topic_session"],))
+        ref = SessionRef(profile=row["profile"], hermes_session_id=session["hermes_session_id"])
+        now = self.store.now_ts()
+        # 먼저 `resolved`로 선점해 같은 요청의 중복 응답을 막고(두 번째는 409), 그다음 Hermes로 전달한다.
+        claimed = self.store.run(
+            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? WHERE id = ? AND state = 'pending'",
+            (json.dumps(resolution), now, pending_id),
+        )
+        if claimed.rowcount != 1:
+            current = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+            raise errors.ApiError(409, "already_resolved", "이미 응답된 요청입니다.",
+                                  {"resolved_by": current["resolved_by"], "resolved_at": current["resolved_at"]})
+        # 먼저 상태·이벤트를 확정한다: Hermes로 보내는 순간 직원의 턴이 이어질 수 있으므로 `resolved` 이벤트가 그 뒤 이벤트보다 앞서야 한다.
+        with self.store.txn():
+            if row["kind"] == "approval":
+                if resolution["choice"] in ("allow_once", "allow_always_topic") and delivery["reply_message_id"]:
+                    self.store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (delivery["reply_message_id"],))
+                key = payload.get("pattern_key") or payload.get("tool_name")
+                if resolution["choice"] == "allow_always_topic" and key:
+                    self.store.run(
+                        "INSERT OR IGNORE INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
+                        (row["topic_id"], key, now),
+                    )
+        self.engine.emit_resolved(pending_id)
+        self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
+        self.announcer.topic(row["topic_id"])
+        try:
+            if row["kind"] == "approval":
+                offers = payload.get("offers") or []
+                if resolution["choice"] == "allow_once":
+                    hermes_choice = "once"
+                elif resolution["choice"] == "deny":
+                    hermes_choice = "deny"
+                else:  # allow_always_topic: Hermes `session`(제공되지 않으면 `once`)
+                    hermes_choice = "session" if "session" in offers else "once"
+                await self._hermes(self.runner.respond_approval, ref, row["hermes_request_id"], hermes_choice)
+            else:
+                await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
+        except errors.ApiError:
+            # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
+            self.store.run(
+                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",
+                (pending_id,),
+            )
+            self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
+                          {"pending": self.views.pending_by_id(pending_id)})
+            self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
+            self.announcer.topic(row["topic_id"])
+            raise
+        out: dict[str, Any] = {"id": pending_id, "kind": row["kind"], "state": "resolved"}
+        out.update(resolution)
+        out.update({"resolved_by": "user", "resolved_at": now})
+        return out
+
+    # -- 설정·모델·컨텍스트 ------------------------------------------------------------------------------------------
+    def _agent_target(self, topic_id: str, profile: str) -> Any:
+        topic = self._topic_row(topic_id)
+        self._require_member(topic["project_id"], profile)
+        return topic
+
+    def get_settings(self, topic_id: str, profile: str) -> dict[str, Any]:
+        topic = self._agent_target(topic_id, profile)
+        return settings_mod.view(self.store, topic_id, profile, topic["created_at"])
+
+    async def put_settings(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
+        topic = self._agent_target(topic_id, profile)
+        update = settings_mod.parse_update(body)
+        if update.get("model") is not None:
+            allowed = {(m.provider, m.id) for m in await self._hermes(self.runner.list_models, profile)}
+            wanted = (update["model"]["provider"], update["model"]["id"])
+            if wanted not in allowed:
+                raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
+        settings_mod.save(self.store, topic_id, profile, update)
+        return settings_mod.view(self.store, topic_id, profile, topic["created_at"])
+
+    async def models(self, query: dict[str, str]) -> dict[str, Any]:
+        agent = query.get("agent")
+        if not agent:
+            raise errors.invalid_request("agent 쿼리가 필요합니다.", "agent")
+        if agent not in await self._profiles():
+            raise errors.profile_not_found([agent])
+        options = await self._hermes(self.runner.list_models, agent)
+        current = next(({"provider": m.provider, "id": m.id} for m in options if m.current), None)
+        return {
+            "agent": agent,
+            "current": current,
+            "models": [
+                {"provider": m.provider, "provider_name": m.provider_name or m.provider, "id": m.id,
+                 "label": m.label or m.id, "context_window": m.context_window}
+                for m in options
+            ],
+        }
+
+    async def context(self, topic_id: str, profile: str) -> dict[str, Any]:
+        """컨텍스트 사용량. 모르면 해당 값이 `null`이고 오류가 아니다. Hermes 조회 실패도 `null`로 둔다."""
+        self._agent_target(topic_id, profile)
+        session = self.store.one("SELECT * FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+        used = session["context_used"] if session else None
+        limit = session["context_limit"] if session else None
+        percent = session["context_percent"] if session else None
+        updated_at = session["context_updated_at"] if session else None
+        source = "hermes_usage" if (used is not None or limit is not None) else None
+        estimated: bool | None = False if source else None
+        if limit is None:
+            window = await self._model_window(topic_id, profile)
+            if window is not None:
+                limit = window
+                source = source or "model_info"
+        if percent is None and used is not None and limit:
+            percent = round(used * 100 / limit)
+        return {
+            "topic_id": topic_id, "profile": profile, "used": used, "limit": limit, "percent": percent,
+            "estimated": estimated, "source": source, "updated_at": updated_at,
+        }
+
+    async def _model_window(self, topic_id: str, profile: str) -> int | None:
+        try:
+            options = await self._hermes(self.runner.list_models, profile)
+        except errors.ApiError:
+            return None
+        chosen = self.store.one("SELECT model_provider, model_id FROM agent_settings WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+        for m in options:
+            if chosen and chosen["model_id"] is not None:
+                if (m.provider, m.id) == (chosen["model_provider"], chosen["model_id"]):
+                    return m.context_window
+            elif m.current:
+                return m.context_window
+        return None
+
+    # -- 고용 -------------------------------------------------------------------------------------------------------
+    async def hire_templates(self) -> dict[str, Any]:
+        toolsets = {t.name: t for t in await self._hermes(self.admin.list_toolsets, "default")}
+        return {
+            "templates": [
+                {
+                    "id": t.id, "label": t.label, "description": t.description,
+                    "toolsets": [{"name": n, "configured": bool(toolsets[n].configured) if n in toolsets else False} for n in t.toolsets],
+                    "skills": list(t.skills),
+                }
+                for t in self.templates.values()
+            ]
+        }
+
+    async def hire(self, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        _only_fields(body, {"template", "name", "display_name", "project_id"})
+        template_id = body.get("template")
+        if not isinstance(template_id, str) or not template_id:
+            raise errors.invalid_request("template은 문자열이어야 합니다.", "template")
+        name = body.get("name")
+        if not valid_profile_name(name):
+            raise errors.invalid_request("name은 소문자 영숫자로 시작하는 1~64자(영숫자, _, -)여야 합니다.", "name")
+        display_name = body.get("display_name")
+        if display_name is not None and (not isinstance(display_name, str) or not display_name.strip() or len(display_name) > 60):
+            raise errors.invalid_request("display_name은 1~60자 문자열이어야 합니다.", "display_name")
+        project_id = body.get("project_id")
+        if project_id is not None and (not isinstance(project_id, str) or not project_id):
+            raise errors.invalid_request("project_id는 문자열이어야 합니다.", "project_id")
+        template = self.templates.get(template_id)
+        if template is None:
+            raise errors.ApiError(404, "template_not_found", "역할 템플릿을 찾을 수 없습니다.", {"template": template_id})
+        if project_id is not None:
+            self._project_row(project_id)
+        if name in await self._profiles():
+            raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})
+
+        try:
+            await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description)
+        except HermesProfileExists:
+            raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
+        available = {t.name: t for t in await self._hermes(self.admin.list_toolsets, name)}
+        toolsets_enabled, toolsets_unavailable, needs_connection = [], [], []
+        for ts in template.toolsets:
+            if ts not in available:
+                toolsets_unavailable.append(ts)
+            elif not available[ts].configured:
+                needs_connection.append({"toolset": ts})  # 켜지 않고 목록으로만 알린다
+            else:
+                if not available[ts].enabled:
+                    await self._hermes(self.admin.set_toolset, name, ts, True)
+                toolsets_enabled.append(ts)
+        skills = {s.name: s for s in await self._hermes(self.admin.list_skills, name)}
+        skills_enabled, skills_unavailable = [], []
+        for sk in template.skills:
+            if sk not in skills:
+                skills_unavailable.append(sk)
+            else:
+                await self._hermes(self.admin.set_skill, name, sk, True)
+                skills_enabled.append(sk)
+        shown = display_name.strip() if display_name else name
+        now = self.store.now_ts()
+        with self.store.txn():
+            self.store.run(
+                "INSERT OR REPLACE INTO hired_profiles(name, display_name, role, created_at) VALUES (?, ?, ?, ?)",
+                (name, shown, template.id, now),
+            )
+            if project_id is not None:
+                self._insert_member(project_id, name, (shown, template.id), now)
+                self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        return {
+            "profile": {"name": name, "display_name": shown, "role": template.id},
+            "project_id": project_id,
+            "toolsets_enabled": toolsets_enabled,
+            "toolsets_unavailable": toolsets_unavailable,
+            "needs_connection": needs_connection,
+            "skills_enabled": skills_enabled,
+            "skills_unavailable": skills_unavailable,
+        }
+
+    async def _hermes_exists_aware(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        except HermesProfileExists:
+            raise
+        except HermesUnavailable as exc:
+            raise errors.hermes_unavailable(str(exc) or "Hermes 표준 API에 연결할 수 없습니다.") from exc
+        except HermesError as exc:
+            raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
+
+    # -- 요약 -------------------------------------------------------------------------------------------------------
+    def summary(self, query: dict[str, str]) -> dict[str, Any]:
+        raw = query.get("utc_offset_minutes", "0")
+        try:
+            offset = int(raw)
+        except ValueError:
+            offset = None  # type: ignore[assignment]
+        if offset is None or not (SUMMARY_OFFSET_MIN <= offset <= SUMMARY_OFFSET_MAX):
+            raise errors.invalid_request(
+                f"utc_offset_minutes는 {SUMMARY_OFFSET_MIN} 이상 {SUMMARY_OFFSET_MAX} 이하의 정수여야 합니다.", "utc_offset_minutes"
+            )
+        today = local_date(self.clock.now(), offset)
+        count = sum(
+            1 for r in self.store.all("SELECT departed_at FROM topic_departures")
+            if local_date(parse_ts(r["departed_at"]), offset) == today
+        )
+        return {"date": today, "utc_offset_minutes": offset, "departed_today": count}

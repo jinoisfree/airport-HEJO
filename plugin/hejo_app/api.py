@@ -1,0 +1,224 @@
+"""공개 라우터: 계약 4절 경로 표 26행을 `/api/plugins/hejo_app` 접두 아래에 노출한다(접두는 마운트하는 쪽이 붙인다).
+
+- 요청 본문·쿼리는 서비스가 직접 검사한다(FastAPI 422가 새어 나가지 않게 핸들러는 `Request`만 받는다).
+- 모든 오류는 `{"error": {code, message, details?}}` 한 모양이다(`HejoRoute`가 예외를 이 모양으로 바꾼다).
+- 인증은 Hermes 본체가 앞단에서 처리한다. 플러그인은 따로 만들지 않는다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from typing import Any, Awaitable, Callable
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
+
+from . import errors, runtime
+from .store import StoreError
+
+log = logging.getLogger("hejo_app")
+
+
+class HejoRoute(APIRoute):
+    """핸들러에서 난 예외를 계약 3절의 오류 본문으로 바꾼다."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            try:
+                return await original(request)
+            except errors.ApiError as exc:
+                return JSONResponse(exc.body(), status_code=exc.status)
+            except (StoreError, sqlite3.Error):
+                log.exception("플러그인 DB 오류")
+                err = errors.db_unavailable()
+                return JSONResponse(err.body(), status_code=err.status)
+            except Exception:
+                log.exception("플러그인 내부 오류")
+                return JSONResponse(
+                    {"error": {"code": "internal_error", "message": "플러그인 내부 오류가 났습니다."}}, status_code=500
+                )
+
+        return handler
+
+
+router = APIRouter(route_class=HejoRoute)
+
+
+def _svc():
+    return runtime.get_runtime().service
+
+
+async def _body(request: Request) -> Any:
+    raw = await request.body()
+    if not raw.strip():
+        raise errors.invalid_request("요청 본문이 필요합니다.")
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
+
+
+def _query(request: Request) -> dict[str, str]:
+    return dict(request.query_params)
+
+
+def _ok(data: Any, status: int = 200) -> JSONResponse:
+    return JSONResponse(data, status_code=status)
+
+
+def _p(request: Request, name: str) -> str:
+    return request.path_params[name]
+
+
+# -- health ---------------------------------------------------------------------------------------------------
+@router.get("/health", include_in_schema=False)
+async def health(request: Request) -> Response:
+    rt = runtime.get_runtime()
+    rt.store.check()
+    return _ok(rt.service.health())
+
+
+# -- 프로젝트 ---------------------------------------------------------------------------------------------------
+@router.get("/projects", include_in_schema=False)
+async def list_projects(request: Request) -> Response:
+    return _ok(_svc().list_projects(_query(request)))
+
+
+@router.post("/projects", include_in_schema=False)
+async def create_project(request: Request) -> Response:
+    return _ok(await _svc().create_project(await _body(request)), 201)
+
+
+@router.get("/projects/{project_id}", include_in_schema=False)
+async def get_project(request: Request) -> Response:
+    return _ok(_svc().get_project(_p(request, "project_id")))
+
+
+@router.patch("/projects/{project_id}", include_in_schema=False)
+async def update_project(request: Request) -> Response:
+    return _ok(_svc().update_project(_p(request, "project_id"), await _body(request)))
+
+
+@router.delete("/projects/{project_id}", include_in_schema=False)
+async def delete_project(request: Request) -> Response:
+    return _ok(_svc().delete_project(_p(request, "project_id")))
+
+
+@router.post("/projects/{project_id}/members", include_in_schema=False)
+async def add_members(request: Request) -> Response:
+    return _ok(await _svc().add_members(_p(request, "project_id"), await _body(request)))
+
+
+@router.delete("/projects/{project_id}/members/{profile}", include_in_schema=False)
+async def remove_member(request: Request) -> Response:
+    return _ok(_svc().remove_member(_p(request, "project_id"), _p(request, "profile")))
+
+
+@router.put("/projects/{project_id}/lead", include_in_schema=False)
+async def set_lead(request: Request) -> Response:
+    return _ok(_svc().set_lead(_p(request, "project_id"), await _body(request)))
+
+
+@router.delete("/projects/{project_id}/lead", include_in_schema=False)
+async def clear_lead(request: Request) -> Response:
+    return _ok(_svc().clear_lead(_p(request, "project_id")))
+
+
+# -- 주제 -------------------------------------------------------------------------------------------------------
+@router.get("/projects/{project_id}/topics", include_in_schema=False)
+async def list_topics(request: Request) -> Response:
+    return _ok(_svc().list_topics(_p(request, "project_id"), _query(request)))
+
+
+@router.post("/projects/{project_id}/topics", include_in_schema=False)
+async def create_topic(request: Request) -> Response:
+    return _ok(_svc().create_topic(_p(request, "project_id"), await _body(request)), 201)
+
+
+@router.get("/topics/{topic_id}", include_in_schema=False)
+async def get_topic(request: Request) -> Response:
+    return _ok(_svc().get_topic(_p(request, "topic_id")))
+
+
+@router.post("/topics/{topic_id}/archive", include_in_schema=False)
+async def archive_topic(request: Request) -> Response:
+    return _ok(_svc().archive_topic(_p(request, "topic_id")))
+
+
+# -- 메시지 -----------------------------------------------------------------------------------------------------
+@router.get("/topics/{topic_id}/messages", include_in_schema=False)
+async def list_messages(request: Request) -> Response:
+    return _ok(_svc().list_messages(_p(request, "topic_id"), _query(request)))
+
+
+@router.post("/topics/{topic_id}/messages", include_in_schema=False)
+async def send_message(request: Request) -> Response:
+    return _ok(_svc().send_message(_p(request, "topic_id"), await _body(request)), 201)
+
+
+# -- 대기(허락·질문) ----------------------------------------------------------------------------------------------
+@router.get("/pending", include_in_schema=False)
+async def list_pending(request: Request) -> Response:
+    return _ok(_svc().list_pending(_query(request)))
+
+
+@router.post("/pending/{pending_id}/respond", include_in_schema=False)
+async def respond_pending(request: Request) -> Response:
+    return _ok(await _svc().respond_pending(_p(request, "pending_id"), await _body(request)))
+
+
+# -- 설정·모델·컨텍스트 ---------------------------------------------------------------------------------------------
+@router.get("/topics/{topic_id}/agents/{profile}/settings", include_in_schema=False)
+async def get_settings(request: Request) -> Response:
+    return _ok(_svc().get_settings(_p(request, "topic_id"), _p(request, "profile")))
+
+
+@router.put("/topics/{topic_id}/agents/{profile}/settings", include_in_schema=False)
+async def put_settings(request: Request) -> Response:
+    return _ok(await _svc().put_settings(_p(request, "topic_id"), _p(request, "profile"), await _body(request)))
+
+
+@router.get("/models", include_in_schema=False)
+async def models(request: Request) -> Response:
+    return _ok(await _svc().models(_query(request)))
+
+
+@router.get("/topics/{topic_id}/agents/{profile}/context", include_in_schema=False)
+async def context(request: Request) -> Response:
+    return _ok(await _svc().context(_p(request, "topic_id"), _p(request, "profile")))
+
+
+# -- 고용·요약 --------------------------------------------------------------------------------------------------
+@router.get("/hire/templates", include_in_schema=False)
+async def hire_templates(request: Request) -> Response:
+    return _ok(await _svc().hire_templates())
+
+
+@router.post("/hire", include_in_schema=False)
+async def hire(request: Request) -> Response:
+    return _ok(await _svc().hire(await _body(request)), 201)
+
+
+@router.get("/summary", include_in_schema=False)
+async def summary(request: Request) -> Response:
+    return _ok(_svc().summary(_query(request)))
+
+
+# -- 이벤트(SSE) -------------------------------------------------------------------------------------------------
+@router.get("/events", include_in_schema=False)
+async def events(request: Request) -> Response:
+    rt = runtime.get_runtime()
+    since = request.query_params.get("since")
+    if since is None:
+        since = request.headers.get("last-event-id")  # since가 있으면 그것이 우선
+    since_seq = rt.bus.parse_since(since) if since is not None else None
+    return StreamingResponse(
+        rt.bus.stream(since_seq, keepalive_seconds=rt.keepalive_seconds, retry_ms=rt.retry_ms),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

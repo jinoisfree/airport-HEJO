@@ -1,0 +1,39 @@
+"""계약 3절 상수 표. 이름과 값이 계약이다(B와 C가 같은 이름·값을 쓴다). 다른 곳에서 값을 다시 정의하지 않는다."""
+
+PROJECTS_LIMIT_DEFAULT = 20
+PROJECTS_LIMIT_MAX = 50
+TOPICS_LIMIT_DEFAULT = 30
+TOPICS_LIMIT_MAX = 100
+MESSAGES_LIMIT_DEFAULT = 30
+MESSAGES_LIMIT_MAX = 100
+PAGE_MAX_BYTES = 262144
+CURSOR_TTL_SECONDS = 3600
+PENDING_MAX_ITEMS = 200
+SEND_TEXT_MAX_CHARS = 20000
+PROJECT_NAME_MAX_CHARS = 60
+TOPIC_TITLE_MAX_CHARS = 120
+CONTEXT_ATTACH_MAX_CHARS = 4000
+EVENT_RETENTION_COUNT = 5000
+SSE_KEEPALIVE_SECONDS = 15
+SSE_RETRY_MS = 3000
+
+# 그 밖의 고정 값(계약 본문에서 온 것)
+PROFILE_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"   # 3절 id/프로필 이름 규칙(Hermes 규칙)
+MEMBERS_ADD_MAX = 20                                   # 6절 members: 1~20개
+SUMMARY_OFFSET_MIN = -840
+SUMMARY_OFFSET_MAX = 840
+
+# 8절 상태 단어
+TOPIC_STATUSES = ("HOLDING", "PAGING", "BOARDING", "DELAYED", "DEPARTED")
+ACTIVE_TOPIC_STATUSES = ("HOLDING", "PAGING", "BOARDING", "DELAYED")
+AGENT_STATUSES = ("HOLDING", "PAGING", "BOARDING", "DELAYED", "STANDBY")
+# 프로젝트 요약 상태 우선순위(앞이 높음). 보관 안 된 주제가 없으면 OPEN.
+PROJECT_STATUS_PRIORITY = ("HOLDING", "PAGING", "DELAYED", "BOARDING", "DEPARTED")
+
+# 6절 설정 허용 집합
+REASONING_VALUES = ("Low", "Medium", "High", "Max")
+PERMISSION_VALUES = ("Ask", "Accept edits", "Plan", "Bypass")
+PERMISSION_DEFAULT = "Ask"
+# 1.6절: Hermes에 대응 개념이 없는 허용 정도(U1). 저장은 하되 applied=false.
+PERMISSION_UNSUPPORTED = ("Accept edits", "Plan")
+UNSUPPORTED_REASON = "unsupported_by_hermes"

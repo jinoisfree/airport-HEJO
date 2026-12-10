@@ -1,0 +1,307 @@
+"""공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
+라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
+
+보호하는 계약: 4절 경로 표(26행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
+핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from fake_hermes import Approval, Complete, Delta, Question, Usage
+from harness import (
+    MOUNT_PREFIX, REPO_ROOT, Env, async_test, make_env, mounted_app, parse_sse, shape_diff,
+)
+from hejo_app import runtime as rt_mod
+from hejo_app.constants import CURSOR_TTL_SECONDS
+from hejo_app.events import EVENT_TYPES
+from hejo_app.pages import CursorScope, encode_cursor
+from hejo_app.runtime import build_runtime
+from seed import Seeder, contract_world
+
+PLUGIN_EXAMPLES = REPO_ROOT / "docs" / "api-examples" / "plugin"
+CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
+
+# 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
+# (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
+EXCLUDED_HTTP = {"events-subscribe.json"}
+EXPECTED_HTTP_EXAMPLES = 69  # plugin/ 폴더의 http 예시 수(event-*.json 9개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_EVENT_EXAMPLES = 9
+
+
+def http_examples() -> dict[str, dict[str, Any]]:
+    result = {}
+    for path in sorted(PLUGIN_EXAMPLES.glob("*.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if "method" in data:
+            result[path.name] = data
+    return result
+
+
+# -- 경로 집합 양방향 대조 ------------------------------------------------------------------------------------------
+def contract_route_table() -> set[tuple[str, str]]:
+    """계약 0.2절 규칙으로 `### 경로 표`를 읽는다: 첫 열 백틱 경로, 둘째 열 메서드."""
+    lines = CONTRACT.read_text(encoding="utf-8").splitlines()
+    assert lines.count("### 경로 표") == 1
+    start = lines.index("### 경로 표") + 1
+    while not lines[start].startswith("|"):
+        start += 1
+    table = []
+    while start < len(lines) and lines[start].startswith("|"):
+        table.append(lines[start])
+        start += 1
+    header = [c.strip() for c in table[0].strip("|").split("|")]
+    assert header[:2] == ["경로", "메서드"]
+    rows: set[tuple[str, str]] = set()
+    for line in table[2:]:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        match = re.fullmatch(r"`([^`]+)`", cells[0])
+        assert match, f"경로 칸이 백틱 한 쌍이 아니다: {cells[0]}"
+        assert cells[1] in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+        key = (cells[1], match.group(1))
+        assert key not in rows, f"경로 표에 중복 행: {key}"
+        rows.add(key)
+    return rows
+
+
+def registered_routes() -> set[tuple[str, str]]:
+    app = mounted_app()
+    found: set[tuple[str, str]] = set()
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if path.startswith(MOUNT_PREFIX + "/"):
+            for method in route.methods or ():
+                found.add((method, path[len(MOUNT_PREFIX):]))
+    return found
+
+
+def test_registered_routes_equal_contract_route_table():
+    """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
+    table = contract_route_table()
+    registered = registered_routes()
+    assert len(table) == 26
+    assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
+    assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
+
+
+# -- 예시별 앞 상태 -----------------------------------------------------------------------------------------------
+def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
+    """예시의 `cur_example_*`는 자리표시자다. 같은 목록에서 실제로 만료된 커서를 만들어 대신 보낸다."""
+    now = int(env.clock.now().timestamp())
+    match = re.fullmatch(r"/api/plugins/hejo_app/topics/([^/]+)/messages", example_path)
+    scope = CursorScope("messages", match.group(1)) if match else CursorScope("projects", "")
+    assert match or example_path.endswith("/projects"), f"만료 커서를 만들 목록을 모른다: {example_path}"
+    if reason == "epoch":
+        return encode_cursor(scope, 1, now, "0000dead")
+    return encode_cursor(scope, 1, now - CURSOR_TTL_SECONDS - 1, env.runtime.store.epoch)
+
+
+async def _prepare(env: Env, name: str) -> None:
+    store = env.runtime.store
+    if name in ("topics-create-ok.json",):
+        store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_3'")  # 예시의 default_recipient가 null
+    elif name == "topics-archive-ok.json":
+        store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_1'")  # 예시의 default_recipient가 null
+    elif name == "messages-send-topic-archived.json":
+        store.run("UPDATE topics SET archived = 1 WHERE id = 'topic_example_1'")
+    elif name == "hire-templates-hermes-unavailable.json":
+        env.fake.unavailable = True
+    env.runtime.announcer.baseline_topic("topic_example_1")
+
+
+async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
+    """예시 하나를 새 환경에서 재생해 문제 목록(비면 통과)을 돌려준다."""
+    problems: list[str] = []
+    proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
+    if name == "health-db-unavailable.json":
+        blocked = tmp_home / "blocked_home"
+        blocked.mkdir()
+        (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
+        from fake_hermes import FakeHermes
+        from harness import TestClock
+
+        fake = FakeHermes.with_team()
+        rt_mod.configure(lambda: build_runtime(blocked, fake, fake, clock=TestClock()))
+        import httpx
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mounted_app()), base_url="http://127.0.0.1:9119") as client:
+            response = await client.request(ex["method"], ex["path"], params=ex["request"].get("query"), headers=ex["request"].get("headers"))
+        return _compare(ex, response)
+    async with make_env(tmp_home / f"env_{name}", fake=None) as env:
+        contract_world(Seeder(env.runtime), proj4=proj4)
+        await _prepare(env, name)
+        req = ex["request"]
+        query = dict(req.get("query") or {})
+        for key, value in list(query.items()):
+            if isinstance(value, str) and value.startswith("cur_example"):
+                query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
+        response = await env.request(ex["method"], ex["path"], body=req.get("body"), query=query or None, headers=req.get("headers"))
+        problems += _compare(ex, response)
+        if ex["status"] < 400 or name.startswith("messages-send"):
+            await env.idle()  # 전송 예시가 띄운 전달이 끝날 때까지(남기지 않는다)
+    return problems
+
+
+def _compare(ex: dict[str, Any], response: Any) -> list[str]:
+    problems: list[str] = []
+    if response.status_code != ex["status"]:
+        return [f"상태 코드 {response.status_code} != {ex['status']} ({response.text[:200]})"]
+    body = response.json()
+    if ex["status"] >= 400:
+        want = ex["response"]["error"]["code"]
+        got = body.get("error", {}).get("code") if isinstance(body.get("error"), dict) else None
+        if got != want:
+            problems.append(f"error.code {got!r} != {want!r}")
+        return problems
+    return shape_diff(ex["response"], body)
+
+
+@async_test
+async def test_every_http_example_replays_through_the_public_router(tmp_path):
+    """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
+    examples = http_examples()
+    assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
+    assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 1
+    targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP}
+    checked: list[str] = []
+    failures: dict[str, list[str]] = {}
+    for name, ex in targets.items():
+        problems = await replay(name, ex, tmp_path)
+        checked.append(name)
+        if problems:
+            failures[name] = problems
+        rt_mod.reset()
+    assert len(checked) == len(targets) == EXPECTED_HTTP_EXAMPLES - len(EXCLUDED_HTTP), "확인한 예시 수가 시험 대상 수와 다르다"
+    assert set(checked) == set(targets)
+    assert not failures, "\n".join(f"{n}: {p}" for n, p in failures.items())
+
+
+def test_example_folder_composition_is_known():
+    """폴더 구성(http·event·sse)이 시험이 아는 수와 같다. 새 예시가 생기면 이 시험이 먼저 알려 준다."""
+    names = sorted(p.name for p in PLUGIN_EXAMPLES.iterdir())
+    events = [n for n in names if n.startswith("event-") and n.endswith(".json")]
+    assert len(events) == EXPECTED_EVENT_EXAMPLES
+    assert [n for n in names if n.endswith(".sse")] == ["events.sse"]
+    assert len(names) == EXPECTED_HTTP_EXAMPLES + EXPECTED_EVENT_EXAMPLES + 1
+
+
+# -- events 구독 ---------------------------------------------------------------------------------------------------
+@async_test
+async def test_events_subscribe_example_request(tmp_path):
+    """`events-subscribe.json`(제외 목록의 예시): 요청을 그대로 보내면 200 `text/event-stream`이고 `since` 이후 보관 이벤트가 온다."""
+    ex = json.loads((PLUGIN_EXAMPLES / "events-subscribe.json").read_text(encoding="utf-8"))
+    async with make_env(tmp_path / "h") as env:
+        contract_world(Seeder(env.runtime))
+        async with env.stream(since=ex["request"]["query"]["since"]) as stream:
+            assert stream.status == ex["status"]
+            assert stream.response_headers["content-type"].startswith(ex["response_content_type"])
+            events = await stream.events(5)  # 시드한 보관 이벤트 101..105
+            assert [e.id for e in events[:5]] == [f"a1b2-{n}" for n in range(101, 106)]
+
+
+# -- 이벤트 9종 시나리오 ---------------------------------------------------------------------------------------------
+def _example_event(name: str) -> dict[str, Any]:
+    return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+@async_test
+async def test_sse_scenario_emits_all_nine_events_with_example_shapes(tmp_path):
+    """전송·두 직원 응답·허락·질문·주제 상태 전환을 가짜 Hermes로 돌려 events 경로의 SSE 출력을 받는다.
+
+    9종이 모두 나오고 각 `data`의 키·종류가 `event-*.json`과 같고, `id`는 `<epoch>-<seq>`로 엄격히 증가하며,
+    `since`로 다시 받으면 그 뒤 이벤트만(`message.delta` 제외) 온다.
+    """
+    async with make_env(tmp_path / "h") as env:
+        health = await env.ok(await env.get("/health"))
+        project = await env.ok(await env.post("/projects", {"name": "시나리오", "members": ["mira", "atlas"], "lead": "mira"}), 201)
+        pid = project["id"]
+        async with env.stream() as stream:
+            topic = await env.ok(await env.post(f"/projects/{pid}/topics", {"title": "프리뷰"}), 201)  # topic.updated(created)
+            tid = topic["id"]
+            env.fake.script("mira", Delta("프리뷰 "), Delta("페이지를 만들었어요."), Usage(12840), Complete(used=12840))
+            env.fake.script("atlas", Delta("먼저 확인할게요. "), Approval(request_id="req_a1"), Delta("비교했습니다."), Complete(used=9000))
+            await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "@mira @atlas 비교해줘", "to": ["mira", "atlas"]}), 201)
+
+            await stream.read_until(lambda t: "event: approval.requested" in t)
+            pending = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+            assert len(pending) == 1
+            await env.ok(await env.post(f"/pending/{pending[0]['id']}/respond", {"choice": "allow_once"}))
+            await env.idle()
+
+            env.fake.script("mira", Delta("질문이 있어요. "), Question(request_id="srv_q9"), Delta("월별로 나눴어요."), Complete())
+            await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "@mira 지출을 분류해줘", "to": ["mira"]}), 201)
+            await stream.read_until(lambda t: "event: question.requested" in t)
+            qpending = (await env.ok(await env.get("/pending", kind="question")))["items"]
+            await env.ok(await env.post(f"/pending/{qpending[0]['id']}/respond", {"answers": {"q1": "월별"}}))
+            await env.idle()
+            await stream.read_until(lambda t: t.count('"takeoff":true') >= 2)  # 두 번의 이륙(전송마다 한 번)
+            await stream.close()
+            events, _, retries = parse_sse(stream.text)
+            assert retries == ["retry: 3000"]
+
+    types_seen = {e.event for e in events}
+    assert types_seen == set(EVENT_TYPES), f"나오지 않은 이벤트: {set(EVENT_TYPES) - types_seen}"
+    seqs = [e.seq for e in events]
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), "id는 방출 순서대로 엄격히 증가해야 한다"
+    assert all(e.id == f"{health['db_epoch']}-{e.seq}" for e in events)
+
+    def pick(event_name: str, pred=lambda d: True):
+        return next(e for e in events if e.event == event_name and pred(e.data))
+
+    chosen = {
+        "message.created": pick("message.created", lambda d: d["message"]["author_kind"] == "agent"),
+        "message.delta": pick("message.delta"),
+        "approval.requested": pick("approval.requested"),
+        "approval.resolved": pick("approval.resolved"),
+        "question.requested": pick("question.requested"),
+        "question.resolved": pick("question.resolved"),
+        "message.completed": pick("message.completed", lambda d: d["context"] is not None),
+        "agent.status": pick("agent.status", lambda d: d["topic_id"] is not None),
+        "topic.updated": pick("topic.updated", lambda d: d["takeoff"]),
+    }
+    filenames = {
+        "message.created": "event-message-created.json", "message.delta": "event-message-delta.json",
+        "approval.requested": "event-approval-requested.json", "approval.resolved": "event-approval-resolved.json",
+        "question.requested": "event-question-requested.json", "question.resolved": "event-question-resolved.json",
+        "message.completed": "event-message-completed.json", "agent.status": "event-agent-status.json",
+        "topic.updated": "event-topic-updated.json",
+    }
+    assert set(filenames) == set(EVENT_TYPES)
+    for event_name, sse in chosen.items():
+        ex = _example_event(filenames[event_name])
+        assert ex["event"] == event_name
+        assert shape_diff(ex["data"], sse.data) == [], f"{event_name} data 모양이 예시와 다르다"
+
+    # 11.4 발생 순서 규칙
+    first_created = {e.data["message"]["id"]: i for i, e in enumerate(events) if e.event == "message.created"}
+    for i, e in enumerate(events):
+        if e.event == "message.delta":
+            assert first_created[e.data["message_id"]] < i, "(a) delta는 그 메시지의 created 뒤"
+        if e.event == "message.completed":
+            assert first_created[e.data["message"]["id"]] < i, "(a) completed는 created 뒤"
+    requested = {e.data["pending"]["id"]: i for i, e in enumerate(events) if e.event in ("approval.requested", "question.requested")}
+    for i, e in enumerate(events):
+        if e.event in ("approval.resolved", "question.resolved"):
+            assert requested[e.data["pending_id"]] < i, "(b) resolved는 같은 pending의 requested 뒤"
+    completed_per_delivery: dict[str, int] = {}
+    for i, e in enumerate(events):
+        if e.event == "message.completed":
+            did = e.data["delivery"]["id"]
+            completed_per_delivery[did] = completed_per_delivery.get(did, 0) + 1
+            last_delta = max((j for j, d in enumerate(events) if d.event == "message.delta" and d.data["delivery_id"] == did), default=-1)
+            assert last_delta < i, "(c) completed는 그 전달의 모든 delta 뒤"
+    assert set(completed_per_delivery.values()) == {1}, "(c) 전달당 completed는 정확히 한 번"
+    assert len(completed_per_delivery) == 3  # 첫 전송의 두 전달 + 두 번째 전송의 한 전달
+
+    # since 재연결: 그 id 뒤의 이벤트만, delta 제외
+    cut = events[len(events) // 2]
+    expected_after = [e.id for e in events if e.seq > cut.seq and e.event != "message.delta"]
+    async with make_env(tmp_path / "h", install=True) as env2:  # 같은 DB 파일을 다시 연다(저장소를 새로 연 상태)
+        async with env2.stream(since=cut.id) as replay_stream:
+            got = await replay_stream.events(len(expected_after))
+            assert [e.id for e in got][: len(expected_after)] == expected_after
+            assert all(e.seq > cut.seq for e in got)
+            assert not any(e.event == "message.delta" for e in got)
