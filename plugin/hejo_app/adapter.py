@@ -1,14 +1,14 @@
 """실제 Hermes 어댑터: `HermesRunner`·`HermesAdmin`(runner.py)을 Hermes 프로세스 안에서 구현한다.
 
-**[미확인 U3]** 이 어댑터는 실제 Hermes에서 실행해 본 적이 없다(1·2단계는 실제 Hermes를 설치·실행하지 않는다). 계약 2절의
+**실측 확인(3단계, 루프백 모드)**: 이 어댑터는 실제 Hermes v0.21.5 웹앱 안에서 세션·턴·허락·질문·설정 적용·컨텍스트가 동작함을 확인했다(계약 13절 U3). 게이트 모드의 REST 인증은 [미검증]이다. 계약 2절의
 "실제 어댑터가 하는 일"을 소스(`tui_gateway/server.py`의 `dispatch`·`Transport`, `web_server.py`의 세션 토큰)를 읽은 대로 옮긴 것이고,
 3단계 실측에서 확인·보정한다. 그래서:
 
 - Hermes 모듈 import는 **이 파일의 함수 안에서만**(지연) 한다. 이 파일을 import하는 것만으로는 Hermes가 필요 없다.
 - 세션(`session.create`·`session.resume`·`prompt.submit`·`approval.respond`·`request.answer`·`config.set`·`session.interrupt`)은
   Hermes 프로세스 안에서 `tui_gateway.server.dispatch(요청, 전송기)`를 직접 부르고, 서버가 내는 프레임은 우리 전송기가 받는다.
-  (대안인 `/api/ws` 내부 클라이언트 방식은 쓰지 않았다. 둘 중 어느 쪽이 맞는지는 [미확인]이다.)
-- 프로필·모델·툴셋·스킬은 Hermes 표준 REST API를 루프백으로 부른다(루프백 모드의 세션 토큰. 게이트 모드는 [미확인]).
+  (대안인 `/api/ws` 내부 클라이언트 방식은 쓰지 않았다.)
+- 프로필·모델·툴셋·스킬은 Hermes 표준 REST API를 루프백으로 부른다(루프백 모드의 세션 토큰. 게이트 모드는 [미검증]).
 - **(주제, 직원) 세션의 영구 고정은 `idempotency_key`가 아니라 저장한 `hermes_session_id`와 `session.resume`에 의존한다**
   (`idempotency_key`는 Hermes 메모리의 300초 재시도 창 안에서만 같은 세션을 돌려준다. 계약 1.5절).
 - 프레임 ↔ `TurnEvent` 변환은 순수 함수(`gateway_frames.py`)로 따로 시험한다.
@@ -131,7 +131,7 @@ class GatewayAdapter:
     # -- 게이트웨이(JSON-RPC) -------------------------------------------------------------------------------------
     def _gateway(self) -> Any:
         try:
-            from tui_gateway import server as gateway  # type: ignore[import-not-found]  # [미확인 U3]
+            from tui_gateway import server as gateway  # type: ignore[import-not-found]
         except ImportError as exc:
             raise HermesUnavailable("Hermes tui_gateway를 import할 수 없습니다.") from exc
         return gateway
@@ -235,7 +235,7 @@ class GatewayAdapter:
     # -- 표준 REST(루프백) ----------------------------------------------------------------------------------------
     def _connection(self) -> tuple[str, str]:
         try:
-            from hermes_cli.web_server import _SESSION_TOKEN, app  # type: ignore[import-not-found]  # [미확인 U3]
+            from hermes_cli.web_server import _SESSION_TOKEN, app  # type: ignore[import-not-found]
         except ImportError as exc:
             raise HermesUnavailable("Hermes 웹 서버를 import할 수 없습니다.") from exc
         port = getattr(app.state, "bound_port", None)

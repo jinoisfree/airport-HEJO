@@ -27,7 +27,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     settings.py hire.py       (주제, 직원) 설정 / 역할 템플릿(templates.json)과 고용
     runner.py                 HermesRunner·HermesAdmin 인터페이스(계약 2절)와 타입
     gateway_frames.py         Hermes 프레임 ↔ TurnEvent 변환(순수 함수)
-    adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — [미확인 U3]
+    adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — 3단계 실측 확인(U3)
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
   tests/                      pytest (가짜 Hermes `fake_hermes.py`, 계약 예시 시험 `test_contract_examples.py`)
@@ -58,19 +58,16 @@ uv run --directory plugin --with pytest python -m pytest -q tests
 - **받는 직원**: `to`가 멘션의 유일한 출처 → 마지막으로 답을 끝낸 현재 멤버 → 담당 → `no_recipient`. 끝난 순서는 초 단위 `completed_at` 대신 정수 `completed_ord`로 가린다.
 - **이벤트**: `message.delta`도 `<epoch>-<seq>` 번호를 쓰지만 보관·재생하지 않는다. 방출은 이벤트 루프 스레드 하나에서 한다.
 
-## [미확인] 이 폴더가 실제 Hermes에서 보장하지 않는 것 (3단계 실측 목록)
+## 3단계 실측 결과 (실제 Hermes v0.21.5 웹앱, 루프백 모드, 2026-12-11)
 
-실제 Hermes에서 돌려 본 적이 없다. 3단계(실제 설치)에서 아래를 실측하고 어긋나면 계약 변경 절차로 고친다.
-
-1. **U3 어댑터 연결 방식**: `tui_gateway.server.dispatch(요청, 전송기)`를 Hermes 프로세스 안에서 직접 부르는 방식이 맞는지(대안: `/api/ws` 내부 클라이언트).
-   `client.capabilities {server_requests:true}` 선행, `session.create {profile, idempotency_key, title}` 수용, `session.resume`(저장 id → 런타임 id), `prompt.submit`
-   응답과 프레임 도착 스레드, `approval.respond`·`request.answer`·`config.set`(+`confirm_expensive_model`)·`session.interrupt`의 응답 모양, 긴 핸들러의 응답이 전송기로만 오는지.
-2. **허락·질문 프레임**: 허락의 `request_id`와 서버 요청 RPC `id`의 대응, `request.cancel.payload.id`가 가리키는 값, 질문 `request.answer`의 `id`(RPC id) 사용.
-3. **표준 REST 루프백**: `hermes_cli.web_server._SESSION_TOKEN`·`app.state.bound_port`로 `127.0.0.1`에 부르는 방식이 루프백 모드에서 통하는지, 게이트 모드(`auth_required`)에서는 어떻게 인증할지.
-   `POST /api/profiles`의 같은 이름 오류를 `400` + 'exist' 문구로 판정하는 가정(`HermesProfileExists`).
-4. **마운트**: `plugins.enabled`에 `hejo_app` 추가만으로 `dashboard/plugin_api.py`의 `router`가 `/api/plugins/hejo_app/…`에 올라가는지,
-   `plugin.yaml`·빈 `register`가 에이전트 플러그인 로더에서 문제없는지, `entry`(`dist/index.js`) 빈 파일이 필요한지, `plugins.isolation: host`에서는 SSE가 안 되는 것(계약 1.3절).
-5. **DB 위치**: 요청 범위 `?profile=`가 `HERMES_HOME`을 바꿔도 DB가 시작 프로필 홈(`get_process_hermes_home()`)에 남는지, 그 폴더의 쓰기 권한.
-6. **컨텍스트 한도**: `/api/model/info`의 `effective_context_length`(0이면 모름)가 현재 모델 한도로 쓸 만한지. 모델별 능력 정보는 확정하지 못해 현재 모델에만 붙인다.
-7. **U1**: `Accept edits`·`Plan`은 저장하되 Hermes로 보내지 않고 `applied:false`. Hermes에 대응 개념이 생겼는지는 확인하지 못했다.
-8. **SSE 경로**: 프록시·압축이 `text/event-stream`을 버퍼링하지 않는지, `retry:`·keepalive 간격이 클라이언트와 맞는지.
+| 가정 | 결과 |
+| --- | --- |
+| 1 U3 어댑터 연결 방식(`tui_gateway.server.dispatch` 직접 호출) | 확인: 프로필 지정 세션 생성·턴·완료·`config.set`(설정 적용)·컨텍스트 보고가 동작 |
+| 2 허락·질문 프레임 | 확인: 허락 요청→`deny`→Hermes가 명령 거부, 질문 요청→응답→직원 재개, 같은 요청 재응답 `409` |
+| 3 표준 REST 루프백(프로필 고용) | 확인(루프백). 게이트 모드의 REST 인증은 [미검증] |
+| 4 마운트 | 확인: `plugins.enabled`에 `hejo_app`만 넣으면 `/api/plugins/hejo_app/…`에 마운트(`GET /health` 200) |
+| 5 DB 위치 | 확인: `$HERMES_HOME/hejo_app/hejo.db` |
+| 6 컨텍스트 한도 | 확인: `source: hermes_usage`, 사용 토큰·한도가 돌아온다 |
+| 7 U1 | 변함없음: `Accept edits`·`Plan`은 저장만 하고 `applied:false` |
+| 8 SSE | 확인: `retry:`·`id:`·`event:`·`data:`가 오고 `since` 재생은 `message.delta` 없이 그 뒤 이벤트만, 다른 `epoch`는 `410`. 이 호스트의 기본 모델 제공자는 증분을 내지 않아 `message.delta`가 0개 |
+| U5 명시적 `null` 뒤 이미 적용된 세션이 기본으로 돌아가는지 | [미확인]: 플러그인은 비운 값을 다시 지정하지 않을 뿐이다 |
