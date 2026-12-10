@@ -116,6 +116,32 @@ async def test_saved_settings_are_passed_to_hermes_before_the_next_turn(hermes_h
 
 
 @async_test
+async def test_explicit_null_resets_only_that_item_and_is_not_sent_to_hermes_again(hermes_home):
+    """계약 6절(S6): 명시적 `null`은 모델·추론을 프로필 기본으로 되돌린다. 항목을 보내지 않는 것과 다르고, `permission`은 null을 받지 않는다."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, ("atlas",))
+        url = path(tid, "atlas", "settings")
+        await env.ok(await env.put(url, {
+            "model": {"provider": "example-provider", "id": "model-example-2"}, "reasoning": "Max", "permission": "Bypass"}))
+        # 항목을 보내지 않으면 그대로, null을 보내면 그 항목만 비워진다.
+        kept = await env.ok(await env.put(url, {"permission": "Ask"}))
+        assert kept["model"]["value"] == {"provider": "example-provider", "id": "model-example-2"} and kept["reasoning"]["value"] == "Max"
+        reset = await env.ok(await env.put(url, {"reasoning": None}))
+        assert reset["reasoning"] == {"value": None, "applied": True}
+        assert reset["model"]["value"] == {"provider": "example-provider", "id": "model-example-2"}
+        both = await env.ok(await env.put(url, {"model": None, "reasoning": None}))
+        assert both["model"] == {"value": None, "applied": True} and both["reasoning"] == {"value": None, "applied": True}
+        # 비운 값은 다음 턴에 Hermes로 다시 지정하지 않는다.
+        await send(env, tid, "기본값", ["atlas"])
+        await env.idle()
+        assert fake.calls_of("apply_settings")[-1]["settings"] == RunnerSettings(model=None, reasoning=None, yolo=False)
+        # permission에는 null이 없다(되돌리려면 Ask).
+        response = await env.put(url, {"permission": None})
+        assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_value"
+
+
+@async_test
 async def test_applied_false_reported_by_hermes_is_reflected_in_the_response(hermes_home):
     fake = FakeHermes.with_team()
     fake.apply_overrides = {"reasoning": AppliedItem(applied=False, reason="모델이 지원하지 않음")}
