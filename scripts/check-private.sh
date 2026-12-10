@@ -47,7 +47,7 @@ PAT_TOKEN="${_TK_LEFT}(${_TK_PREFIXED})|${_TK_KEYWORD}"
 
 # 이메일: 후보 정규식 + 허용 목록(전체 일치, 소문자로 비교). 도메인 첫 글자는 영문(파일명 같은 이름 뒤 숫자 배율 표기 제외).
 PAT_EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
-EMAIL_ALLOW_1='^[^@]+@([a-z0-9-]+\.)*example\.(com|org|net)$'
+EMAIL_ALLOW_1='^[^@]+@([a-z0-9-]+\.)*example\.(com|org|net|test)$'  # RFC 2606 예약 도메인(가상 값)
 EMAIL_ALLOW_2='^[^@]+@users\.noreply\.github\.com$'
 EMAIL_ALLOW_3='^noreply@(github|anthropic)\.com$'
 EMAIL_ALLOW_4='^git@github\.com$'

@@ -52,6 +52,7 @@ localhost
 localhost:9119
 127.0.0.1:9119
 user@example.com
+user@example.test
 dev@sub.example.org
 12345+someone@users.noreply.github.com
 noreply@anthropic.com
