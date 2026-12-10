@@ -1,0 +1,13 @@
+{
+  "method": "GET",
+  "path": "/api/auth/providers",
+  "request": {
+    "headers": {
+      "Accept": "application/json"
+    }
+  },
+  "status": 503,
+  "response": {
+    "detail": "no auth providers registered"
+  }
+}

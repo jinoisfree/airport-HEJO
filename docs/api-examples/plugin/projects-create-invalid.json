@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "  "
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "name은 비어 있지 않은 문자열이어야 합니다.",
+      "details": {
+        "field": "name"
+      }
+    }
+  }
+}

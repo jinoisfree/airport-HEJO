@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "path": "/api/auth/me",
+  "request": {
+    "headers": {
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "user_id": "user_example_1",
+    "email": "user@example.com",
+    "display_name": "Example User",
+    "org_id": null,
+    "provider": "example-password",
+    "expires_at": 1767225600
+  }
+}

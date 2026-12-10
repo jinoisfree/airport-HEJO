@@ -1,0 +1,11 @@
+{
+  "method": "GET",
+  "path": "/",
+  "request": {
+    "headers": {
+      "Accept": "text/html"
+    }
+  },
+  "status": 200,
+  "response": "<!doctype html><html><head><script>window.__HERMES_SESSION_TOKEN__=\"tok_example_1\";window.__HERMES_DASHBOARD_EMBEDDED_CHAT__=true;window.__HERMES_BASE_PATH__=\"\";window.__HERMES_AUTH_REQUIRED__=false;window.__HERMES_INITIAL_PROFILE__=\"\";window.__HERMES_DASHBOARD_PROFILE__=\"default\";</script></head><body>…</body></html>"
+}

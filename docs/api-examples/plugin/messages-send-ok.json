@@ -1,0 +1,60 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "@mira @atlas 결과를 서로 비교해줘",
+      "to": [
+        "mira",
+        "atlas"
+      ]
+    }
+  },
+  "status": 201,
+  "response": {
+    "message": {
+      "id": "msg_example_4",
+      "topic_id": "topic_example_1",
+      "seq": 4,
+      "author_kind": "user",
+      "author_profile": null,
+      "delivery_id": null,
+      "text": "@mira @atlas 결과를 서로 비교해줘",
+      "state": "completed",
+      "recipients": [
+        "mira",
+        "atlas"
+      ],
+      "cleared": false,
+      "error": null,
+      "created_at": "2026-01-01T00:10:00Z",
+      "completed_at": "2026-01-01T00:10:00Z"
+    },
+    "deliveries": [
+      {
+        "id": "dlv_example_3",
+        "message_id": "msg_example_4",
+        "recipient_profile": "mira",
+        "topic_session_id": "tsess_example_1",
+        "state": "queued",
+        "reply_message_id": null,
+        "error": null
+      },
+      {
+        "id": "dlv_example_4",
+        "message_id": "msg_example_4",
+        "recipient_profile": "atlas",
+        "topic_session_id": "tsess_example_2",
+        "state": "queued",
+        "reply_message_id": null,
+        "error": null
+      }
+    ],
+    "recipient_rule": "mention"
+  }
+}

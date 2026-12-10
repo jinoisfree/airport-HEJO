@@ -1,0 +1,25 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/models",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "agent": "ghost"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "profile_not_found",
+      "message": "Hermes에 없는 프로필입니다.",
+      "details": {
+        "profiles": [
+          "ghost"
+        ]
+      }
+    }
+  }
+}

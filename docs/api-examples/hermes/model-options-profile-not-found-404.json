@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/model/options",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "ghost"
+    }
+  },
+  "status": 404,
+  "response": {
+    "detail": "Profile 'ghost' does not exist."
+  }
+}

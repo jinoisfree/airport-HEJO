@@ -1,0 +1,14 @@
+{
+  "method": "GET",
+  "path": "/api/profiles",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_wrong_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 401,
+  "response": {
+    "detail": "Unauthorized"
+  }
+}

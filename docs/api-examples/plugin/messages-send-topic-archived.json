@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "다시 시작하자"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_archived",
+      "message": "보관된 주제에는 메시지를 보낼 수 없습니다."
+    }
+  }
+}

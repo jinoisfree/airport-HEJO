@@ -1,0 +1,15 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/projects/proj_example_3",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "proj_example_3",
+    "deleted": true
+  }
+}

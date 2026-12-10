@@ -1,0 +1,19 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "type": "request.cancel",
+      "session_id": "sess_rt_1",
+      "payload": {
+        "id": "srv_example_2",
+        "method": "clarify",
+        "reason": "timeout"
+      }
+    }
+  }
+}

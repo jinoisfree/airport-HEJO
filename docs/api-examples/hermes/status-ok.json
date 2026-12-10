@@ -1,0 +1,30 @@
+{
+  "method": "GET",
+  "path": "/api/status",
+  "request": {
+    "headers": {
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "version": "0.21.5",
+    "release_date": "2026-01-01",
+    "gateway_running": false,
+    "gateway_state": null,
+    "active_agents": 0,
+    "active_sessions": 0,
+    "auth_required": false,
+    "auth_providers": [],
+    "auth_flows": [],
+    "profiles": [
+      "default",
+      "atlas",
+      "mira",
+      "nova"
+    ],
+    "gateway_mode": "standalone",
+    "hermes_home": "$HERMES_HOME",
+    "overall": "ok"
+  }
+}

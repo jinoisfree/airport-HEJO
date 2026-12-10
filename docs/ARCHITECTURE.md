@@ -1,0 +1,85 @@
+# HEJO. 구조 (ARCHITECTURE)
+
+이 문서는 전역 구조와 **공용/개인 칸 경계**의 원본이다. 통신 계약(HTTP·이벤트·페이지)은 [api-contract.md](api-contract.md)가 원본이다.
+
+## 1. 완성 상태
+
+사용자가 자기 컴퓨터의 Hermes에 연결된 메뉴 막대 상주 앱을 열면, 프로젝트(직원 1~다수) → 주제 → 채팅이 터미널 화면 하나에 보이고, 직원에게 지시한 일의 진행·허락 대기·질문·완료를 화면과 펫이 알려 주며, 그 모든 개인 데이터(인증 정보·대화·세션·설정)가 공개 저장소에는 한 줄도 들어가지 않은 상태다.
+
+## 2. 공항 비유 ↔ 실제 위치
+
+| 비유 | 실제 | 데이터가 사는 곳 / 화면 위치 |
+| --- | --- | --- |
+| 공항 | 사용자 컴퓨터에서 도는 Hermes 호스트(웹앱, 기본 `127.0.0.1:9119`) | Hermes 프로세스와 `$HERMES_HOME` |
+| 게이트 | 프로젝트(직원 1~다수, 담당 0~1) | 플러그인 DB `projects`·`project_members` / 화면 왼쪽 GATES |
+| 출발편 | 주제(프로젝트 안의 대화 하나, 편명 `HJ108`) | 플러그인 DB `topics` / 가운데 출발 안내판 |
+| 탑승권 | 주제 채팅의 머리(전체 편명 `flight_code`, 제목) | 화면 오른쪽 채팅 위 |
+| 이륙 | 주제의 일이 끝나 DEPARTED로 바뀜 | 이벤트 `topic.updated`(`takeoff: true`) / 화면 아래 활주로 |
+| 입국 도장(CLEARED) | 사용자가 허락한 일(`allow_once`·`allow_always_topic`) | 메시지의 `cleared` / 말풍선 위 원형 도장 |
+| 직원 | Hermes 프로필 | `$HERMES_HOME/profiles/<name>/`(Hermes 소유) |
+| 직원 고용 | Hermes 프로필 생성 + 기본 도구·스킬 지급 + 프로젝트 배치 | 플러그인 `hire` → Hermes 표준 API |
+| 관제 방송 | 허락 요청·직원 질문(내 답 필요) | 플러그인 DB `pending` / 위쪽 막대 '내 답 필요 N', 펫 말풍선 |
+
+## 3. 책임 흐름
+
+```
+펫(HejoApp/Pet) ──클릭·세 손가락 탭──▶ 터미널 창(HejoApp/Terminal, NSPanel)
+        └──────── 상태·말풍선 ◀──────┐
+HejoApp(SwiftUI·AppKit, 화면 로직) ─▶ HejoCore(모델·감지·인증·HTTP·SSE·페이지 로더)
+        │  Hermes 웹앱 인증 공유
+        ▼
+Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
+        └─ /api/plugins/hejo_app/… ─▶ hejo_app(Python)
+              store: $HERMES_HOME/hejo_app/hejo.db (SQLite, 스키마 버전 테이블)
+              routing · sessions((주제,직원)당 1) · approvals/questions · settings(모델·추론·허용)
+              pages(커서) · events(SSE since 커서) · hire(역할 템플릿)
+```
+
+- 대화 원본: 주제의 메시지 목록은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 저장 관계(`topic_sessions`·`messages`·`deliveries`)는 계약 10절.
+- 화면 캐시: HejoCore 페이지 로더가 메모리에만 들고 디스크에 쓰지 않는다.
+- 인증 정보: 키체인에만 저장한다. UserDefaults·파일·로그에 쓰지 않는다. 펫 설정은 UserDefaults에 둘 수 있지만 인증 정보는 금지다.
+- 펫과 터미널 연결: 앱 진입점(공유 파일)이 펫 컨트롤러와 터미널 창 컨트롤러를 만들어 서로 연결한다. 펫은 터미널 창의 공개 메서드(보이기·숨기기·화면 캡처·프레임)만 쓴다.
+- 플러그인은 Hermes 모듈을 얇은 어댑터에서만 지연 import하고, 나머지는 `HermesRunner` 인터페이스 뒤에서 가짜 Hermes로 시험한다(계약 2절).
+
+## 4. 칸 표
+
+공용 칸은 저장소에 들어가고, 개인 칸은 저장소에 들어가지 않는다.
+
+| 칸 | 원본 위치 | 둘 것 | 두지 않을 것 | 쓰기 주체 | 수명 |
+| --- | --- | --- | --- | --- | --- |
+| 앱 코드 (공용) | `apps/macos/HejoCore/`, `apps/macos/HejoApp/Sources/HejoApp/{Terminal,App,Pet}/` | Swift 소스, 패키지 정의, 시험, 가짜 값 픽스처 | 실제 주소·계정·토큰, 개인 경로, 실제 키체인 항목 이름(개인 식별자 포함) | 개발자(커밋) | 저장소와 같음 |
+| 플러그인 코드 (공용) | `plugin/` | Python 소스, `plugin.yaml`·`dashboard/manifest.json`, 역할 템플릿(`templates.yaml`), 시험, `uv.lock` | `$HERMES_HOME` 실제 값, 사용자 프로필 이름·세션 내용, 실제 DB | 개발자(커밋) | 저장소와 같음 |
+| 문서·시안 (공용) | `docs/`, `design-drafts/`, `README.md`, `AGENTS.md` | 구조·계약 문서, 가상 값 예시(`docs/api-examples/`), 확정 시안 | 실제 홈 경로·계정·이메일, 사설/CGNAT IP, 토큰 형태 문자열 | 개발자(커밋) | 저장소와 같음 |
+| 펫 그림 (공용, 기존 LICENSE 동봉) | `apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/` | spritesheet·approval-phone·doze·wave 그림과 그 `LICENSE`(내용 변경 없음) | 그림 밖의 개인 자료 | 개발자(커밋, E 갈래가 1회 복사) | 저장소와 같음. 라이선스는 이 폴더의 `LICENSE`를 따름 |
+| 도구와 픽스처 (공용) | `scripts/` (`check-private.sh`, `check-examples.py`, `private-allow.txt`, `fixtures/private-samples.txt`) | 검사 스크립트, 검사기 시험용 가짜 개인정보 줄 | 실제 개인정보, 허용 목록의 펫 `LICENSE` 외 경로 | 개발자(커밋) | 저장소와 같음 |
+| 앱 인증 정보 (개인, 키체인) | macOS 키체인(서비스 이름은 개인 식별자 없는 상수) | Hermes 로그인 세션·토큰 | UserDefaults·파일·로그·크래시 리포트·환경 변수 | 앱(HejoCore `CredentialStore`) | 사용자가 연결을 끊거나 키체인에서 지울 때까지 |
+| 앱 화면 페이지 캐시 (개인, 메모리만) | 앱 프로세스 메모리(HejoCore `PageLoader`) | 프로젝트·주제·메시지 페이지, 커서 | 디스크(파일·UserDefaults·SQLite), 로그의 본문 | 앱(HejoCore) | 앱 실행 동안. 보관 상한을 넘으면 화면에서 먼 페이지부터 버림 |
+| 펫 설정 (개인, UserDefaults) | 앱 UserDefaults 도메인 | 세 손가락 탭 켬/끔, 펫 위치·크기, 말풍선 표시 같은 화면 설정 | 인증 정보, Hermes 주소 속 계정, 메시지 본문 | 앱(HejoApp/Pet) | 사용자가 앱 설정을 지울 때까지 |
+| 플러그인 DB (개인, 플러그인 소유) | `$HERMES_HOME/hejo_app/hejo.db` (SQLite, 시작 프로필 기준 고정) | 프로젝트·멤버·담당·주제·편명·메시지·전달·대기·허용 기록·직원별 설정·이벤트 로그·스키마 버전 | Hermes 세션 본문의 사본(대화 원본이 아님), 인증 정보, 저장소로의 복사 | 플러그인 `hejo_app`만 | 사용자가 지울 때까지. 플러그인 갱신·제거로 지워지지 않음 |
+| Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |
+| 로컬 개인 패턴 (개인, git 무시) | 작업 폴더 최상위 또는 주 저장소 최상위의 `.private-patterns` | 이 컴퓨터에서만 의미 있는 추가 검사 패턴 | 저장소로의 커밋(`.gitignore`에 있음) | 개발자(로컬) | 로컬 파일 |
+
+경계 규칙: 개인 칸에 있는 값은 어떤 경로로도 공용 칸에 복사되지 않는다. 문서·예시·시험 픽스처는 가상 값(`$HERMES_HOME`, `127.0.0.1`, `example.com`, `user@example.com`, `tok_example_1`)만 쓴다.
+
+## 5. 설치·갱신·제거 때 보존·삭제 주체
+
+v1 범위에서는 실제 Hermes에 설치하지 않는다(설치 스크립트 없음). 아래 표는 나중에 설치할 때 누가 무엇을 보존·삭제하는지의 책임만 정한다.
+
+| 대상 | 설치 | 갱신 | 제거 |
+| --- | --- | --- | --- |
+| 앱 | 사용자가 앱을 둔다. 첫 실행에서 Hermes 주소를 감지하고 로그인하면 앱이 키체인에 저장한다 | 앱 교체. 키체인·UserDefaults는 **보존**(앱이 건드리지 않음) | 앱 삭제는 키체인·UserDefaults를 지우지 않는다. 앱의 '연결 해제'가 키체인 항목을 지우고(앱), 남은 설정은 사용자가 삭제(사용자) |
+| 플러그인 코드 | 사용자가 `$HERMES_HOME/plugins/hejo_app/`에 두고 `config.yaml`의 `plugins.enabled`에 `hejo_app`을 추가한다(사용자 플러그인은 활성화 없이는 마운트되지 않음) | 코드 폴더 교체(사용자). `$HERMES_HOME/hejo_app/`는 **보존**. 스키마 버전 테이블로 DB 이행(플러그인) | `plugins.enabled`에서 제거하고 코드 폴더를 삭제(사용자). DB `$HERMES_HOME/hejo_app/`는 **남는다**(삭제는 사용자 결정, 플러그인은 지우지 않음) |
+| 플러그인 DB | 첫 마운트 때 플러그인이 만든다 | **보존**. 이행 실패 시 원본 보존 후 오류(조용한 초기화 금지) | 사용자만 삭제 |
+| 직원(Hermes 프로필) | '고용'이 만든다(플러그인→Hermes 표준 API) | Hermes 소유 | 플러그인·앱을 지워도 **남는다**. 삭제는 Hermes에서 사용자가 한다 |
+| 펫 그림 | 저장소 파일(앱 번들에 포함) | 앱과 함께 교체 | 앱과 함께 삭제 |
+
+## 6. 공용·개인 경계와 기계 검사
+
+사람의 주의에만 맡기지 않고 `scripts/check-private.sh`가 검사한다. 걸린 곳은 `파일:줄: 종류`만 출력하고 걸린 값은 출력하지 않는다.
+
+- **일반 검사** (`bash scripts/check-private.sh`): 추적 파일과 추적 전 파일(git 무시 파일 제외) 전체를 홈 경로, 사설·CGNAT IP, 토큰 형태, 실제 이메일 패턴으로 검사한다. 종료 0이어야 한다. 검사기 시험용 픽스처 `scripts/fixtures/private-samples.txt` 한 경로는 스크립트 안 상수로 제외한다(허용 목록과 무관).
+- **`--self-test`**: 위 픽스처만 읽는다. 빈 줄과 `#` 줄을 뺀 모든 줄이 줄마다 적힌 기대 종류로 잡혀야 하고, 픽스처 안 `# clean` 구역의 정상 줄(`127.0.0.1`, `localhost`, `user@example.com`, 허용 noreply 주소)은 하나도 잡히면 안 된다. 임시 git 저장소에서 네 시나리오(픽스처를 지운 사본의 일반 검사 0, 픽스처 줄을 정상 파일에 복사하면 1, 허용 목록에 다른 경로를 넣으면 1, 지난 커밋에만 개인 줄이 있으면 `--history` 1)를 확인한다.
+- **`--history`** (공개 푸시 전 필수): `git log --all -p`의 추가된 줄 전체를 같은 패턴(`.private-patterns` 포함, 픽스처 경로·허용 경로 제외 규칙 동일)으로 검사하고 `커밋 앞 12자리:파일: 종류`만 출력한다. 패턴 설명 문구(사설 대역을 말로 설명하는 글)는 주소로 보지 않는다.
+- **무시 파일 `.private-patterns`**: 이 컴퓨터의 개인 이름·경로 같은 로컬 패턴을 한 줄에 하나씩 적는다. `.gitignore`에 들어 있어 저장소에 올라가지 않는다. 작업 폴더 최상위 → 주 저장소 최상위 순으로 찾고 없으면 경고 한 줄만 낸다. 이 파일의 내용은 어떤 출력·문서에도 옮기지 않는다.
+- **허용 목록 `scripts/private-allow.txt`**: 파일 **경로 단위** 예외이고, 허용 대상은 펫 그림의 `apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/LICENSE` 한 경로뿐이다(기존 LICENSE를 그대로 옮기기 때문). 다른 경로가 적혀 있거나 와일드카드가 있으면 일반 검사가 실패한다.
+- 계약 예시 정합은 `python3 -I scripts/check-examples.py`가 검사한다(형식은 [api-contract.md](api-contract.md) 머리).

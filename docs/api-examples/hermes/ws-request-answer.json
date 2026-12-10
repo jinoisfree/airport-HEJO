@@ -1,0 +1,30 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r6",
+      "method": "request.answer",
+      "params": {
+        "id": "srv_example_2",
+        "result": {
+          "answers": {
+            "q1": "월별"
+          }
+        }
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r6",
+    "result": {
+      "status": "ok"
+    }
+  }
+}

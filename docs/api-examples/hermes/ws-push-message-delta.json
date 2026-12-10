@@ -1,0 +1,17 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "type": "message.delta",
+      "session_id": "sess_rt_1",
+      "payload": {
+        "text": "프리뷰 페이지를 "
+      }
+    }
+  }
+}

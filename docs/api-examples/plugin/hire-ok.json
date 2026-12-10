@@ -1,0 +1,38 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/hire",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "template": "developer",
+      "name": "atlas2",
+      "display_name": "Atlas2",
+      "project_id": "proj_example_1"
+    }
+  },
+  "status": 201,
+  "response": {
+    "profile": {
+      "name": "atlas2",
+      "display_name": "Atlas2",
+      "role": "developer"
+    },
+    "project_id": "proj_example_1",
+    "toolsets_enabled": [
+      "terminal",
+      "file"
+    ],
+    "toolsets_unavailable": [],
+    "needs_connection": [
+      {
+        "toolset": "code_execution"
+      }
+    ],
+    "skills_enabled": [],
+    "skills_unavailable": []
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/summary",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "utc_offset_minutes": 9999
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "utc_offset_minutes는 -840 이상 840 이하의 정수여야 합니다.",
+      "details": {
+        "field": "utc_offset_minutes"
+      }
+    }
+  }
+}

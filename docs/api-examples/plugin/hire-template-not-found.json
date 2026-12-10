@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/hire",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "template": "pilot",
+      "name": "pilot1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "template_not_found",
+      "message": "역할 템플릿을 찾을 수 없습니다.",
+      "details": {
+        "template": "pilot"
+      }
+    }
+  }
+}

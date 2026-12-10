@@ -1,0 +1,4 @@
+# 개인정보 검사(check-private.sh)의 파일 경로 단위 허용 목록.
+# 줄마다 경로 하나. 허용되는 경로는 아래 한 줄뿐이다(와일드카드 금지, 항목 둘 이상 금지).
+# 이 경로의 파일은 2단계 갈래 E가 넣는다. 파일이 아직 없어도 항목은 유효하다.
+apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/LICENSE

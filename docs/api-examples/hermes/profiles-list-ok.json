@@ -1,0 +1,53 @@
+{
+  "method": "GET",
+  "path": "/api/profiles",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "profiles": [
+      {
+        "name": "default",
+        "path": "$HERMES_HOME",
+        "is_default": true,
+        "model": "model-example-1",
+        "provider": "example-provider",
+        "has_env": true,
+        "skill_count": 12,
+        "gateway_running": false,
+        "description": "",
+        "description_auto": false,
+        "display_name": "",
+        "bot_title": "",
+        "distribution_name": null,
+        "distribution_version": null,
+        "distribution_source": null,
+        "has_alias": false,
+        "role": null
+      },
+      {
+        "name": "atlas",
+        "path": "$HERMES_HOME/profiles/atlas",
+        "is_default": false,
+        "model": "model-example-1",
+        "provider": "example-provider",
+        "has_env": false,
+        "skill_count": 12,
+        "gateway_running": false,
+        "description": "코드를 읽고 고칩니다.",
+        "description_auto": false,
+        "display_name": "Atlas",
+        "bot_title": "",
+        "distribution_name": null,
+        "distribution_version": null,
+        "distribution_source": null,
+        "has_alias": false,
+        "role": "developer"
+      }
+    ]
+  }
+}

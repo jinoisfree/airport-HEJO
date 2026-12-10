@@ -1,0 +1,17 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/archive",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_busy",
+      "message": "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다."
+    }
+  }
+}

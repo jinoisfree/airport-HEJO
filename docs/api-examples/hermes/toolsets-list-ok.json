@@ -1,0 +1,44 @@
+{
+  "method": "GET",
+  "path": "/api/tools/toolsets",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas2"
+    }
+  },
+  "status": 200,
+  "response": [
+    {
+      "name": "web",
+      "label": "Web",
+      "description": "Web research and content extraction tools",
+      "platform": "cli",
+      "platform_label": "CLI",
+      "enabled": true,
+      "available": true,
+      "configured": true,
+      "tools": [
+        "web_extract",
+        "web_search"
+      ]
+    },
+    {
+      "name": "browser",
+      "label": "Browser",
+      "description": "Browser automation tools",
+      "platform": "cli",
+      "platform_label": "CLI",
+      "enabled": false,
+      "available": false,
+      "configured": false,
+      "tools": [
+        "browser_click",
+        "browser_navigate"
+      ]
+    }
+  ]
+}

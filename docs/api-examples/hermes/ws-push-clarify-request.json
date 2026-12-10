@@ -1,0 +1,25 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "srv_example_2",
+    "method": "clarify",
+    "params": {
+      "session_id": "sess_rt_1",
+      "questions": [
+        {
+          "qid": "q1",
+          "question": "지출 분류를 어떤 단위로 나눌까요?",
+          "choices": [
+            "월별",
+            "카테고리별"
+          ],
+          "multi_select": false
+        }
+      ]
+    }
+  }
+}

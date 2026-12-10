@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_3/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "진행 상황 알려줘"
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "no_recipient",
+      "message": "멘션도, 마지막으로 답을 끝낸 직원도, 프로젝트 담당도 없습니다."
+    }
+  }
+}

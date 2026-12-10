@@ -1,0 +1,27 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r4",
+      "method": "approval.respond",
+      "params": {
+        "session_id": "sess_rt_1",
+        "request_id": "req_example_1",
+        "choice": "once"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r4",
+    "result": {
+      "resolved": 1
+    }
+  }
+}

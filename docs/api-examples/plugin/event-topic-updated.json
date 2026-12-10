@@ -1,0 +1,30 @@
+{
+  "event": "topic.updated",
+  "id": "a1b2-109",
+  "data": {
+    "topic": {
+      "id": "topic_example_1",
+      "project_id": "proj_example_1",
+      "title": "프리뷰 페이지 띄우기",
+      "flight_no": 108,
+      "flight_code": "HJ108",
+      "status": "DEPARTED",
+      "archived": false,
+      "agents": [
+        "mira",
+        "atlas"
+      ],
+      "default_recipient": {
+        "profile": "atlas",
+        "reason": "last_responder"
+      },
+      "pending_count": 0,
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:15:00Z",
+      "last_message_at": "2026-01-01T00:10:00Z"
+    },
+    "previous_status": "BOARDING",
+    "reason": "status",
+    "takeoff": true
+  }
+}

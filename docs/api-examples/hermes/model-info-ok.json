@@ -1,0 +1,29 @@
+{
+  "method": "GET",
+  "path": "/api/model/info",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "model": "model-example-1",
+    "provider": "example-provider",
+    "auto_context_length": 200000,
+    "config_context_length": 0,
+    "effective_context_length": 200000,
+    "capabilities": {
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_reasoning": true,
+      "context_window": 200000,
+      "max_output_tokens": 8192,
+      "model_family": "example"
+    }
+  }
+}

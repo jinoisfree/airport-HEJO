@@ -1,0 +1,13 @@
+{
+  "event": "approval.resolved",
+  "id": "a1b2-104",
+  "data": {
+    "pending_id": "pnd_example_1",
+    "topic_id": "topic_example_1",
+    "profile": "atlas",
+    "delivery_id": "dlv_example_4",
+    "choice": "allow_once",
+    "resolved_by": "user",
+    "resolved_at": "2026-01-01T00:10:00Z"
+  }
+}

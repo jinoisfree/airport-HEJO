@@ -1,0 +1,26 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/atlas/settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "temperature": 0.2
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "unsupported_setting",
+      "message": "지원하지 않는 설정 항목입니다.",
+      "details": {
+        "fields": [
+          "temperature"
+        ]
+      }
+    }
+  }
+}

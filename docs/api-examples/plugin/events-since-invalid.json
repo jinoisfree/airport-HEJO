@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/events",
+  "request": {
+    "headers": {
+      "Accept": "text/event-stream",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "since": "oops"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_cursor",
+      "message": "since 형식이 올바르지 않습니다."
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "event": "message.delta",
+  "id": "a1b2-102",
+  "data": {
+    "topic_id": "topic_example_1",
+    "message_id": "msg_example_6",
+    "delivery_id": "dlv_example_4",
+    "author_profile": "atlas",
+    "index": 0,
+    "text": "프리뷰 페이지를 "
+  }
+}

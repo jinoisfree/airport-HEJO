@@ -1,0 +1,19 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "name, description 중 하나 이상이 필요합니다."
+    }
+  }
+}

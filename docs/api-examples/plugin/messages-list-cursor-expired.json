@@ -1,0 +1,24 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "limit": 3,
+      "before": "cur_example_old"
+    }
+  },
+  "status": 410,
+  "response": {
+    "error": {
+      "code": "cursor_expired",
+      "message": "커서가 만료되었습니다. 최신 페이지부터 다시 요청하세요.",
+      "details": {
+        "reason": "epoch"
+      }
+    }
+  }
+}

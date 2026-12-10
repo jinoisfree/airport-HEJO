@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_example_1/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "choice": "allow_once"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "pnd_example_1",
+    "kind": "approval",
+    "state": "resolved",
+    "choice": "allow_once",
+    "resolved_by": "user",
+    "resolved_at": "2026-01-01T00:15:00Z"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/models",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "agent": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "agent": "atlas",
+    "current": {
+      "provider": "example-provider",
+      "id": "model-example-1"
+    },
+    "models": [
+      {
+        "provider": "example-provider",
+        "provider_name": "Example Provider",
+        "id": "model-example-1",
+        "label": "model-example-1",
+        "context_window": 200000
+      },
+      {
+        "provider": "example-provider",
+        "provider_name": "Example Provider",
+        "id": "model-example-2",
+        "label": "model-example-2",
+        "context_window": null
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/atlas/context",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "topic_id": "topic_example_1",
+    "profile": "atlas",
+    "used": 12840,
+    "limit": 200000,
+    "percent": 6,
+    "estimated": false,
+    "source": "hermes_usage",
+    "updated_at": "2026-01-01T00:05:00Z"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/health",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 404,
+  "response": {
+    "detail": "Plugin not found"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/models",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "agent 쿼리가 필요합니다.",
+      "details": {
+        "field": "agent"
+      }
+    }
+  }
+}

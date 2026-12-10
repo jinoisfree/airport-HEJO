@@ -1,0 +1,30 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "블로그 연재",
+      "members": [
+        "mira"
+      ],
+      "lead": "atlas"
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "not_a_member",
+      "message": "담당으로 지정한 직원이 이 프로젝트의 멤버가 아닙니다.",
+      "details": {
+        "profiles": [
+          "atlas"
+        ]
+      }
+    }
+  }
+}

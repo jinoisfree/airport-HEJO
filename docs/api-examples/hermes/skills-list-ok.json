@@ -1,0 +1,24 @@
+{
+  "method": "GET",
+  "path": "/api/skills",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas2"
+    }
+  },
+  "status": 200,
+  "response": [
+    {
+      "name": "example-skill-1",
+      "description": "예시 스킬",
+      "category": "example",
+      "enabled": true,
+      "usage": 0,
+      "provenance": "bundled"
+    }
+  ]
+}

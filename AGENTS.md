@@ -1,0 +1,21 @@
+# AGENTS.md
+
+## 구조 요약 (원본: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), 계약: [docs/api-contract.md](docs/api-contract.md))
+
+- **공용 칸**(저장소에 들어간다): 앱 코드, 플러그인 코드, 문서·시안, 펫 그림과 그 LICENSE, 검사 도구와 픽스처. 개인 경로·계정·키·사설 주소·실제 토큰이 한 글자도 있으면 안 된다.
+- **개인 칸**(저장소에 절대 들어가지 않는다): 앱 인증 정보(macOS 키체인), 앱 화면 페이지 캐시(메모리만, 디스크 금지), 펫 설정(UserDefaults, 인증 정보 금지), 플러그인 DB(`$HERMES_HOME/hejo_app/hejo.db`), Hermes 세션·프로필(Hermes 소유, 읽기만), 로컬 개인 패턴 `.private-patterns`(git 무시).
+- 흐름: 펫/터미널(HejoApp) → HejoCore → Hermes 웹앱(표준 API + `/api/plugins/hejo_app/…`) → 플러그인 `hejo_app` → (`HermesRunner` 뒤) Hermes. 대화 원본은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션이다.
+- 계약 원본은 `docs/api-contract.md` 하나이고 `docs/api-examples/`는 그 일부다. 둘이 다르면 계약 오류다.
+
+## 작업 규칙
+
+- Hermes 본체와 이 호스트의 기존 플러그인(`hejo`, `conduit_push` 등)은 수정하지 않는다. Hermes 웹 API는 소비만 한다. 새 플러그인 id는 `hejo_app`.
+- `design-drafts/hejo-mockup-v23.html`은 확정 시안이다. 고치지 않는다. 상태 단어는 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN.
+- `docs/changes/hejo-v1/`의 `brainstorm.md`, `handoff.md`는 구현 담당이 고치지 않는다.
+- 저장소 최상위 `LICENSE` 파일은 만들지 않는다(README 라이선스 절로 밝힌다).
+- 개인정보 검사: 커밋 전에 `bash scripts/check-private.sh`(종료 0), 검사기 자체 시험 `bash scripts/check-private.sh --self-test`, 공개 푸시 전에 `bash scripts/check-private.sh --history`. 걸린 곳은 `파일:줄: 종류`만 출력되며 값은 출력되지 않는다.
+- 계약 정합 검사: `python3 -I scripts/check-examples.py`(표준 라이브러리만).
+- 계약 변경 절차: (1) 계약에 걸린 작업을 멈추고 진행 중 변경을 커밋하지 않은 채 보고한다(계약 위치, 문제, 제안 수정). (2) 계획 담당이 사용자 승인을 받는다. (3) 승인되면 `docs/api-contract.md`와 `docs/api-examples/`만 고친 `contract:` 커밋을 만들고 `check-private.sh`·`check-examples.py`를 통과시킨 뒤 영향 갈래의 시험을 다시 통과시킨다.
+- 테스트는 임시 `HERMES_HOME`에서만 돈다. 실제 `~/.hermes`, 실제 키체인, 실제 트랙패드에 의존하지 않는다.
+- `~/.hermes` 접근 허용 범위: 계약 조사 때는 `~/.hermes/hermes-agent/` 아래 소스 읽기만 허용한다. 그 밖의 `~/.hermes` 접근, `hermes` 명령 실행, Hermes 웹앱 실행은 금지다. 구현·시험 단계에서는 임시 `HERMES_HOME`만 쓴다.
+- 문서 대역 표기에는 `$HERMES_HOME`, `127.0.0.1`, `localhost`, `example.com`, `user@example.com`만 쓴다. 사설·CGNAT 대역은 '사설 대역'처럼 말로 쓴다.

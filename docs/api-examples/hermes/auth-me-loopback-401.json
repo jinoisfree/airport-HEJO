@@ -1,0 +1,15 @@
+{
+  "method": "GET",
+  "path": "/api/auth/me",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    }
+  },
+  "status": 401,
+  "response": {
+    "detail": "Unauthorized"
+  },
+  "unverified": true
+}

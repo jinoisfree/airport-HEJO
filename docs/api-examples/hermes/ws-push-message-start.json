@@ -1,0 +1,14 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "type": "message.start",
+      "session_id": "sess_rt_1"
+    }
+  }
+}

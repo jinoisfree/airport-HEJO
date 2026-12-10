@@ -1,0 +1,13 @@
+{
+  "method": "GET",
+  "path": "/",
+  "request": {
+    "headers": {
+      "Accept": "text/html"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": "Frontend not built. Run: cd web && npm run build"
+  }
+}

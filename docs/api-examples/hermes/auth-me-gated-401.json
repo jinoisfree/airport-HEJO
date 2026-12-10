@@ -1,0 +1,16 @@
+{
+  "method": "GET",
+  "path": "/api/auth/me",
+  "request": {
+    "headers": {
+      "Accept": "application/json"
+    }
+  },
+  "status": 401,
+  "response": {
+    "error": "unauthenticated",
+    "detail": "Unauthorized",
+    "reason": "no_cookie",
+    "login_url": "/login"
+  }
+}

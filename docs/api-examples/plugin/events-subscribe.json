@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/events",
+  "request": {
+    "headers": {
+      "Accept": "text/event-stream",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "since": "a1b2-100"
+    }
+  },
+  "status": 200,
+  "response": null,
+  "response_content_type": "text/event-stream",
+  "response_stream": "plugin/events.sse"
+}

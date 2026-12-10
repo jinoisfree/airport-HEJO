@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/events",
+  "request": {
+    "headers": {
+      "Accept": "text/event-stream",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "since": "a1b2-1"
+    }
+  },
+  "status": 410,
+  "response": {
+    "error": {
+      "code": "cursor_expired",
+      "message": "since가 보관 범위를 벗어났습니다. 페이지를 다시 불러온 뒤 구독하세요.",
+      "details": {
+        "reason": "retention"
+      }
+    }
+  }
+}

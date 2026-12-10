@@ -1,0 +1,30 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_3/topics",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "title": "첫 주제"
+    }
+  },
+  "status": 201,
+  "response": {
+    "id": "topic_example_9",
+    "project_id": "proj_example_3",
+    "title": "첫 주제",
+    "flight_no": 1,
+    "flight_code": "HJ001",
+    "status": "DEPARTED",
+    "archived": false,
+    "agents": [],
+    "default_recipient": null,
+    "pending_count": 0,
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:10:00Z",
+    "last_message_at": null
+  }
+}

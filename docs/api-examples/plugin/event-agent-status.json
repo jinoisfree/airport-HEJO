@@ -1,0 +1,11 @@
+{
+  "event": "agent.status",
+  "id": "a1b2-108",
+  "data": {
+    "project_id": "proj_example_1",
+    "profile": "atlas",
+    "status": "STANDBY",
+    "previous": "BOARDING",
+    "topic_id": "topic_example_1"
+  }
+}

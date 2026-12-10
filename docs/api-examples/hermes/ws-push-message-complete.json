@@ -1,0 +1,31 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "type": "message.complete",
+      "session_id": "sess_rt_1",
+      "payload": {
+        "text": "프리뷰 페이지를 띄웠습니다.",
+        "status": "complete",
+        "usage": {
+          "model": "model-example-1",
+          "input": 1200,
+          "output": 80,
+          "reasoning": 0,
+          "prompt": 1200,
+          "completion": 80,
+          "total": 1280,
+          "calls": 1,
+          "context_used": 12840,
+          "context_max": 200000,
+          "context_percent": 6
+        }
+      }
+    }
+  }
+}

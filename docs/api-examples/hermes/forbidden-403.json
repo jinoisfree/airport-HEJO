@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/files/read",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "path": "/example/outside"
+    }
+  },
+  "status": 403,
+  "response": {
+    "detail": "Path outside managed files root"
+  }
+}

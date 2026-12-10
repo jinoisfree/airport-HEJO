@@ -1,0 +1,19 @@
+{
+  "method": "WS-PUSH",
+  "path": "/api/ws",
+  "request": {},
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "type": "gateway.ready",
+      "session_id": "",
+      "payload": {
+        "skin": {},
+        "change_events": true,
+        "replay_epoch": "ep_example_1"
+      }
+    }
+  }
+}

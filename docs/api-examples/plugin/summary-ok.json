@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/summary",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "utc_offset_minutes": 0
+    }
+  },
+  "status": 200,
+  "response": {
+    "date": "2026-01-01",
+    "utc_offset_minutes": 0,
+    "departed_today": 7
+  }
+}

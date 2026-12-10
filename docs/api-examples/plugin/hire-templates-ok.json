@@ -1,0 +1,113 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/hire/templates",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "templates": [
+      {
+        "id": "researcher",
+        "label": "리서처",
+        "description": "자료를 찾고 정리합니다.",
+        "toolsets": [
+          {
+            "name": "web",
+            "configured": true
+          },
+          {
+            "name": "file",
+            "configured": true
+          },
+          {
+            "name": "browser",
+            "configured": false
+          }
+        ],
+        "skills": [
+          "example-skill-1"
+        ]
+      },
+      {
+        "id": "writer",
+        "label": "작가",
+        "description": "글을 쓰고 다듬습니다.",
+        "toolsets": [
+          {
+            "name": "file",
+            "configured": true
+          },
+          {
+            "name": "memory",
+            "configured": true
+          }
+        ],
+        "skills": []
+      },
+      {
+        "id": "developer",
+        "label": "개발자",
+        "description": "코드를 읽고 고칩니다.",
+        "toolsets": [
+          {
+            "name": "terminal",
+            "configured": true
+          },
+          {
+            "name": "file",
+            "configured": true
+          },
+          {
+            "name": "code_execution",
+            "configured": false
+          }
+        ],
+        "skills": []
+      },
+      {
+        "id": "assistant",
+        "label": "비서",
+        "description": "일정과 할 일을 챙깁니다.",
+        "toolsets": [
+          {
+            "name": "todo",
+            "configured": true
+          },
+          {
+            "name": "memory",
+            "configured": true
+          },
+          {
+            "name": "clarify",
+            "configured": true
+          }
+        ],
+        "skills": []
+      },
+      {
+        "id": "analyst",
+        "label": "분석가",
+        "description": "데이터를 분석합니다.",
+        "toolsets": [
+          {
+            "name": "code_execution",
+            "configured": true
+          },
+          {
+            "name": "file",
+            "configured": true
+          },
+          {
+            "name": "web",
+            "configured": true
+          }
+        ],
+        "skills": []
+      }
+    ]
+  }
+}

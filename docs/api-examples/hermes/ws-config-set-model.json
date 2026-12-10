@@ -1,0 +1,32 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r8",
+      "method": "config.set",
+      "params": {
+        "session_id": "sess_rt_1",
+        "key": "model",
+        "value": "model-example-2 --provider example-provider",
+        "confirm_expensive_model": true
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r8",
+    "result": {
+      "key": "model",
+      "value": "model-example-2",
+      "warning": "",
+      "confirm_required": false,
+      "scope": "session"
+    }
+  }
+}

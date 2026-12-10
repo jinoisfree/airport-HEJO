@@ -1,0 +1,48 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "랜딩 페이지 v2"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "proj_example_1",
+    "name": "랜딩 페이지 v2",
+    "description": "",
+    "lead_profile": "atlas",
+    "status": "HOLDING",
+    "topic_count": 8,
+    "members": [
+      {
+        "profile": "mira",
+        "display_name": "Mira",
+        "role": "writer",
+        "status": "BOARDING",
+        "joined_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "profile": "nova",
+        "display_name": "Nova",
+        "role": "researcher",
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "profile": "atlas",
+        "display_name": "Atlas",
+        "role": "developer",
+        "status": "HOLDING",
+        "joined_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:10:00Z"
+  }
+}

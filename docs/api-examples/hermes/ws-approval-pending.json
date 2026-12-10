@@ -1,0 +1,41 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r4a",
+      "method": "approval.pending",
+      "params": {
+        "session_id": "sess_rt_1"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r4a",
+    "result": {
+      "approvals": [
+        {
+          "request_id": "req_example_1",
+          "command": "rm -rf ./build",
+          "description": "빌드 폴더를 지우는 명령",
+          "pattern_key": "terminal:rm",
+          "choices": [
+            "once",
+            "session",
+            "always",
+            "deny"
+          ],
+          "allow_session": true,
+          "allow_permanent": true,
+          "tool_name": "terminal"
+        }
+      ]
+    }
+  }
+}

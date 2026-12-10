@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/atlas/settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "reasoning": "Extreme"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_value",
+      "message": "reasoning은 Low, Medium, High, Max 중 하나여야 합니다.",
+      "details": {
+        "field": "reasoning"
+      }
+    }
+  }
+}

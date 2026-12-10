@@ -1,0 +1,27 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_example_2/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "answers": {
+        "q1": "월별"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "pnd_example_2",
+    "kind": "question",
+    "state": "resolved",
+    "answers": {
+      "q1": "월별"
+    },
+    "resolved_by": "user",
+    "resolved_at": "2026-01-01T00:15:00Z"
+  }
+}

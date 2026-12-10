@@ -1,0 +1,82 @@
+# check-private.sh --self-test 전용 픽스처. 일반 검사와 --history는 이 파일을 건너뛴다(스크립트 상수 한 경로).
+# 형식: 줄마다 `종류|샘플`. 종류는 home-path, private-ip, token, email 중 하나.
+#       빈 줄과 `#`로 시작하는 줄은 무시한다. 샘플은 모두 명백히 가상이다.
+# 아래 모든 줄은 적힌 종류 하나로 정확히 잡혀야 한다.
+# `# clean` 구역(파일 끝 또는 다음 `# ` 구역 헤더까지)의 줄은 샘플 그대로 적고, 하나도 잡히면 안 된다.
+
+# home-path
+home-path|/Users/exampleuser/project/file.txt
+home-path|cd /Users/fakeperson/Documents/notes
+home-path|/home/exampleuser/.config/app/settings.json
+home-path|path=/home/fakeuser/work/x
+home-path|"cwd": "/Users/exampleuser/Library/Application Support/Demo/"
+
+# private-ip
+private-ip|10.1.2.3
+private-ip|server at 10.255.255.255 port 22
+private-ip|172.16.0.5
+private-ip|host=172.31.255.254
+private-ip|192.168.0.10
+private-ip|http://192.168.1.50:9119/api/status
+private-ip|100.64.1.2
+private-ip|peer 100.127.0.9.
+private-ip|addr=100.100.100.100
+
+# token
+token|ghp_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE0000
+token|export GH=gho_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE0000
+token|github_pat_EXAMPLE0000000000000000000000_FAKE
+token|sk-EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE0123456789
+token|OPENAI_KEY="sk-proj-EXAMPLE_EXAMPLE_EXAMPLE_0123456789"
+token|xoxb-000000000000-000000000000-EXAMPLEEXAMPLEEXAMPLE
+token|aws id AKIAEXAMPLEEXAMPLE12 here
+token|AIzaEXAMPLEEXAMPLEEXAMPLEEXAMPLE0123456789
+token|api_key = 0123456789abcdef0123456789abcdef
+token|{"token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+token|SESSION_SECRET=0123456789abcdef0123456789abcdef01234567
+token|Authorization: Bearer EXAMPLEEXAMPLEEXAMPLE0123456789
+token|eyJhbGciOiJFWEFNUExFIn0.eyJzdWIiOiJleGFtcGxlIn0.ZXhhbXBsZXNpZ25hdHVyZQ
+token|-----BEGIN RSA PRIVATE KEY-----
+
+# email
+email|someone@real-looking.test
+email|first.last@mail.fake-corp.test
+email|contact: jane.doe@company-example.io
+email|jane@example.com.evil.test
+email|Co-Authored-By: Nobody <nobody@fake-domain.invalid>
+
+# clean
+127.0.0.1
+0.0.0.0
+localhost
+localhost:9119
+127.0.0.1:9119
+user@example.com
+dev@sub.example.org
+12345+someone@users.noreply.github.com
+noreply@anthropic.com
+git@github.com:someone/project-HEJO.git
+8.8.8.8
+11.0.0.1
+172.15.0.1
+172.32.0.1
+100.63.0.1
+100.128.0.1
+10.0.0.1.5
+1.10.0.0.1
+v10.1.2.3
+192.168/16
+10.0
+100.64
+/Users/<name>/project
+~/.hermes
+apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/LICENSE
+/api/plugins/hejo_app/projects/proj_example_3/topics
+tok_example_1
+Pet@2x.png
+risk-assessment-framework-for-the-whole-project-0123456789
+0123456789abcdef0123456789abcdef01234567
+commit 69b5cac0123456789abcdef0123456789abcdef0
+Authorization: Bearer <token>
+X-Hermes-Session-Token: tok_example_1
+token: tok_example_1

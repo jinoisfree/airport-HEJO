@@ -1,0 +1,21 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "project_busy",
+      "message": "대기 중이거나 실행 중인 전달·허락·질문이 있어 삭제할 수 없습니다.",
+      "details": {
+        "active_deliveries": 1,
+        "pending": 1
+      }
+    }
+  }
+}

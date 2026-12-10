@@ -1,0 +1,29 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r1",
+      "method": "client.capabilities",
+      "params": {
+        "server_requests": true
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r1",
+    "result": {
+      "server_requests": [
+        "clarify",
+        "approval"
+      ],
+      "declines_not_shown": true
+    }
+  }
+}

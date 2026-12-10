@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/projects/proj_example_4/topics",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "limit": 3,
+      "after": "not_a_cursor"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_cursor",
+      "message": "커서를 해석할 수 없거나 이 목록의 커서가 아닙니다."
+    }
+  }
+}

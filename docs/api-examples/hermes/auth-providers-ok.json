@@ -1,0 +1,19 @@
+{
+  "method": "GET",
+  "path": "/api/auth/providers",
+  "request": {
+    "headers": {
+      "Accept": "application/json"
+    }
+  },
+  "status": 200,
+  "response": {
+    "providers": [
+      {
+        "name": "example-password",
+        "display_name": "Example Password",
+        "supports_password": true
+      }
+    ]
+  }
+}

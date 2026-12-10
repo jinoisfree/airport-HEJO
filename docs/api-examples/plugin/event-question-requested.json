@@ -1,0 +1,28 @@
+{
+  "event": "question.requested",
+  "id": "a1b2-105",
+  "data": {
+    "pending": {
+      "id": "pnd_example_2",
+      "kind": "question",
+      "state": "pending",
+      "project_id": "proj_example_2",
+      "topic_id": "topic_example_3",
+      "flight_code": "HJ003",
+      "profile": "nova",
+      "delivery_id": "dlv_example_6",
+      "questions": [
+        {
+          "qid": "q1",
+          "question": "지출 분류를 어떤 단위로 나눌까요?",
+          "choices": [
+            "월별",
+            "카테고리별"
+          ],
+          "multi_select": false
+        }
+      ],
+      "created_at": "2026-01-01T00:10:00Z"
+    }
+  }
+}

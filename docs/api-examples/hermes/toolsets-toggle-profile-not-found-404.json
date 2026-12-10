@@ -1,0 +1,19 @@
+{
+  "method": "PUT",
+  "path": "/api/tools/toolsets/web",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": true,
+      "profile": "ghost"
+    }
+  },
+  "status": 404,
+  "response": {
+    "detail": "Profile 'ghost' does not exist."
+  }
+}

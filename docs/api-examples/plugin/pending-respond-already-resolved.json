@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_example_3/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "choice": "deny"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "already_resolved",
+      "message": "이미 응답된 요청입니다.",
+      "details": {
+        "resolved_by": "user",
+        "resolved_at": "2026-01-01T00:15:00Z"
+      }
+    }
+  }
+}

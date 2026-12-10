@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/mira/context",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "topic_id": "topic_example_1",
+    "profile": "mira",
+    "used": null,
+    "limit": null,
+    "percent": null,
+    "estimated": null,
+    "source": null,
+    "updated_at": null
+  }
+}

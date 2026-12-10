@@ -1,0 +1,41 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "query": {
+      "token": "tok_example_1"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "r2",
+      "method": "session.create",
+      "params": {
+        "profile": "atlas",
+        "idempotency_key": "tsess_example_2",
+        "title": "HJ108"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": "r2",
+    "result": {
+      "session_id": "sess_rt_1",
+      "stored_session_id": "sess_example_1",
+      "message_count": 0,
+      "messages": [],
+      "info": {
+        "model": "model-example-1",
+        "provider": "example-provider",
+        "reasoning_effort": "",
+        "yolo": false,
+        "approval_mode": "manual",
+        "usage": null,
+        "profile_name": "atlas",
+        "running": false
+      }
+    }
+  },
+  "unverified": true
+}

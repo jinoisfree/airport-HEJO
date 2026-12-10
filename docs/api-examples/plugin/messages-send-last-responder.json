@@ -1,0 +1,46 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "방금 만든 페이지에 푸터를 추가해줘"
+    }
+  },
+  "status": 201,
+  "response": {
+    "message": {
+      "id": "msg_example_7",
+      "topic_id": "topic_example_1",
+      "seq": 7,
+      "author_kind": "user",
+      "author_profile": null,
+      "delivery_id": null,
+      "text": "방금 만든 페이지에 푸터를 추가해줘",
+      "state": "completed",
+      "recipients": [
+        "atlas"
+      ],
+      "cleared": false,
+      "error": null,
+      "created_at": "2026-01-01T00:15:00Z",
+      "completed_at": "2026-01-01T00:15:00Z"
+    },
+    "deliveries": [
+      {
+        "id": "dlv_example_5",
+        "message_id": "msg_example_7",
+        "recipient_profile": "atlas",
+        "topic_session_id": "tsess_example_2",
+        "state": "queued",
+        "reply_message_id": null,
+        "error": null
+      }
+    ],
+    "recipient_rule": "last_responder"
+  }
+}

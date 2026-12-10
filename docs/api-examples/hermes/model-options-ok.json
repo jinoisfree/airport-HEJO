@@ -1,0 +1,29 @@
+{
+  "method": "GET",
+  "path": "/api/model/options",
+  "request": {
+    "headers": {
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Accept": "application/json"
+    },
+    "query": {
+      "profile": "atlas"
+    }
+  },
+  "status": 200,
+  "response": {
+    "providers": [
+      {
+        "slug": "example-provider",
+        "name": "Example Provider",
+        "is_current": true,
+        "models": [
+          "model-example-1",
+          "model-example-2"
+        ]
+      }
+    ],
+    "model": "model-example-1",
+    "provider": "example-provider"
+  }
+}

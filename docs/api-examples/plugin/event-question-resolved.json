@@ -1,0 +1,15 @@
+{
+  "event": "question.resolved",
+  "id": "a1b2-106",
+  "data": {
+    "pending_id": "pnd_example_2",
+    "topic_id": "topic_example_3",
+    "profile": "nova",
+    "delivery_id": "dlv_example_6",
+    "answers": {
+      "q1": "월별"
+    },
+    "resolved_by": "user",
+    "resolved_at": "2026-01-01T00:10:00Z"
+  }
+}

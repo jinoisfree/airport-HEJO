@@ -1,0 +1,26 @@
+{
+  "event": "approval.requested",
+  "id": "a1b2-103",
+  "data": {
+    "pending": {
+      "id": "pnd_example_1",
+      "kind": "approval",
+      "state": "pending",
+      "project_id": "proj_example_1",
+      "topic_id": "topic_example_1",
+      "flight_code": "HJ108",
+      "profile": "atlas",
+      "delivery_id": "dlv_example_4",
+      "tool_name": "terminal",
+      "command": "rm -rf ./build",
+      "description": "빌드 폴더를 지우는 명령",
+      "pattern_key": "terminal:rm",
+      "choices": [
+        "allow_once",
+        "allow_always_topic",
+        "deny"
+      ],
+      "created_at": "2026-01-01T00:05:00Z"
+    }
+  }
+}

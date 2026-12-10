@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/health",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 503,
+  "response": {
+    "error": {
+      "code": "db_unavailable",
+      "message": "플러그인 DB를 열 수 없습니다."
+    }
+  }
+}

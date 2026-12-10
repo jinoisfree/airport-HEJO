@@ -1,0 +1,51 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_3/members",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profiles": [
+        "atlas",
+        "mira"
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "proj_example_3",
+    "name": "블로그 연재",
+    "description": "",
+    "lead_profile": "mira",
+    "status": "OPEN",
+    "topic_count": 0,
+    "members": [
+      {
+        "profile": "mira",
+        "display_name": "Mira",
+        "role": "writer",
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "profile": "nova",
+        "display_name": "Nova",
+        "role": "researcher",
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "profile": "atlas",
+        "display_name": "Atlas",
+        "role": "developer",
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:10:00Z"
+  }
+}

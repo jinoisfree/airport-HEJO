@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_missing/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "choice": "deny"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "pending_not_found",
+      "message": "대기 항목을 찾을 수 없습니다.",
+      "details": {
+        "pending_id": "pnd_missing"
+      }
+    }
+  }
+}

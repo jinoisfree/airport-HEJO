@@ -1,0 +1,29 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "@ghost 안녕",
+      "to": [
+        "ghost"
+      ]
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "not_a_member",
+      "message": "멘션한 직원이 이 프로젝트의 멤버가 아닙니다. 아무것도 저장·전달하지 않았습니다.",
+      "details": {
+        "profiles": [
+          "ghost"
+        ]
+      }
+    }
+  }
+}
