@@ -1,0 +1,786 @@
+<!doctype html>
+<!--
+  HEJO. 디자인 시안 v23 — I안(터미널 지도) 정리판: 프로젝트 → 주제 → 채팅, 무빙워크, 활주로 이륙. 정적(최종 UI 아님). 모든 이름·데이터는 가상.
+  줄맞춤 원칙: unslop by Damir Sokolovsky (https://github.com/heydamir/unslop), CC BY 4.0. Apple HIG 참고.
+-->
+<html lang="ko">
+<head><meta charset="utf-8"><title>HEJO. — 시안 v23</title><style>
+*{box-sizing:border-box}
+body{margin:0;background:#e9e9eb;color:#171717;font:13px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo",sans-serif;-webkit-font-smoothing:antialiased;word-break:keep-all}
+.page{width:1280px;margin:0 auto;padding:40px 0 64px}
+.cap{display:flex;align-items:baseline;gap:12px;margin:0 0 12px}
+.cap h2{margin:0;font-size:17px;font-weight:600;white-space:nowrap}
+.cap p{margin:0;color:#525252}
+.frame{width:1280px;height:800px;border-radius:12px;overflow:hidden;box-shadow:0 20px 48px rgba(0,0,0,.16),0 0 0 1px rgba(0,0,0,.08);margin-bottom:56px;position:relative}
+.lights{position:absolute;top:22px;left:16px;display:flex;gap:8px;z-index:9}
+.lights i{width:12px;height:12px;border-radius:50%}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.av{display:grid;place-items:center;color:#fff;font-weight:600;flex-shrink:0;line-height:1;border-radius:50%}
+.mira{background:#b86a4b}.nova{background:#3d8f82}.atlas{background:#4a78b5}.rumi{background:#8a6fb0}.juno{background:#7d8a3c}.me{background:#6b6b70}
+.mono{font-family:"SF Mono",ui-monospace,Menlo,monospace}
+
+/* ---------- 공통: 설계도 바탕(다크) ---------- */
+.bp{--ink:#dfe6f0;--line:rgba(140,170,210,.35);--line2:rgba(140,170,210,.15);--dim:#7d8ba0;--room:rgba(20,34,54,.72);--acc:#f2b01e;--ok:#4cc38a;--bg:#0c1522;
+  background:var(--bg);color:var(--ink);
+  background-image:linear-gradient(var(--line2) 1px,transparent 1px),linear-gradient(90deg,var(--line2) 1px,transparent 1px);
+  background-size:32px 32px}
+.bp.paper{--ink:#24324a;--line:rgba(36,50,74,.45);--line2:rgba(36,50,74,.07);--dim:#6b7689;--room:rgba(255,253,248,.85);--acc:#c98a00;--ok:#1f8a5b;--bg:#f3efe6}
+.bar{position:absolute;left:0;right:0;top:0;height:56px;display:flex;align-items:center;gap:16px;padding:0 24px 0 96px;border-bottom:1px solid var(--line2);background:color-mix(in srgb,var(--bg) 88%,transparent);z-index:3}
+.bar b{font-size:15px;letter-spacing:.02em}
+.bar b span{color:var(--acc)}
+.bar .t{color:var(--dim)}
+.bar .crumb{display:flex;align-items:center;gap:8px;color:var(--dim)}
+.bar .crumb strong{color:var(--ink);font-weight:600}
+.bar .clk{margin-left:auto;font:500 15px "SF Mono",Menlo,monospace;color:var(--acc)}
+.bar .need{height:30px;padding:0 12px;border-radius:15px;background:var(--acc);color:#1a1400;font-weight:600;display:flex;align-items:center}
+.bar .conn{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:12px}
+.bar .conn i{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.room{position:absolute;border:1.5px solid var(--line);border-radius:16px;background:var(--room);padding:14px 16px}
+.room.on{border-color:var(--acc);box-shadow:0 0 0 4px color-mix(in srgb,var(--acc) 10%,transparent)}
+.gn{display:flex;align-items:center;gap:8px;font-weight:600}
+.gn i{font:600 11px/1 "SF Mono",Menlo,monospace;font-style:normal;padding:4px 6px;border-radius:4px;background:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink)}
+.room.on .gn i{background:var(--acc);color:#1a1400}
+.gn small{margin-left:auto;color:var(--dim);font-weight:400;font-size:12px}
+.desks{display:flex;gap:14px;margin:14px 0 12px}
+.tok{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--dim)}
+.tok .av{width:36px;height:36px;font-size:14px;box-shadow:0 0 0 3px var(--bg),0 0 0 4.5px var(--line)}
+.tok.w .av{box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--acc)}
+.tok.k .av{box-shadow:0 0 0 3px var(--bg),0 0 0 5px var(--ok)}
+.tok .lead{font-size:10px;color:var(--acc)}
+.flights{border-top:1px dashed var(--line);padding-top:8px;display:flex;flex-direction:column;gap:4px}
+.fl{display:flex;align-items:center;gap:8px;font-size:12px}
+.fl .s{margin-left:auto;font-size:12px;font-weight:600}
+.s.w{color:var(--acc)}.s.k{color:var(--ok)}.s.d{color:var(--dim);font-weight:400}
+.hall{position:absolute;border:1.5px solid var(--line);border-radius:36px}
+.hall span{position:absolute;left:24px;top:24px;font-size:11px;color:var(--dim);letter-spacing:.08em}
+.door{position:absolute;width:2px;background:var(--line)}
+.say{position:absolute;background:var(--acc);color:#1a1400;font-size:12px;font-weight:500;padding:6px 10px;border-radius:10px 10px 10px 2px;white-space:nowrap}
+.say.k{background:var(--ok);color:#06210f}
+.lounge{position:absolute;border:1.5px dashed var(--line);border-radius:16px;padding:14px 16px;color:var(--dim)}
+.lounge b{color:var(--ink)}
+.pill{border:1px solid var(--line);border-radius:14px;padding:3px 10px;font-size:12px;display:inline-block;margin:0 4px 6px 0}
+
+/* 밝은 카드(대화) */
+.card{position:absolute;background:#f7f8fa;color:#171717;border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.35);display:flex;flex-direction:column;overflow:hidden}
+.paper .card{box-shadow:0 16px 40px rgba(60,50,30,.18),0 0 0 1px rgba(36,50,74,.12)}
+.card .sh{padding:16px 20px;border-bottom:1px solid rgba(23,23,23,.08);display:flex;align-items:center;gap:12px}
+.card .sh small{font-size:12px;font-weight:500;color:#8a5c00;display:block}
+.card .sh b{display:block;font-size:16px;margin-top:2px}
+.card .sh .ppl{margin-left:auto;display:flex}
+.card .sh .ppl .av{width:26px;height:26px;font-size:11px;box-shadow:0 0 0 2px #f7f8fa}
+.card .sh .ppl .av+.av{margin-left:-6px}
+.card .bd{flex:1;padding:12px 20px;display:flex;flex-direction:column;gap:8px;overflow:hidden}
+.bo{align-self:flex-end;max-width:72%;background:#171717;color:#fff;padding:8px 12px;border-radius:14px 14px 4px 14px;font-size:13px}
+.bi{max-width:72%;background:#fff;border:1px solid rgba(23,23,23,.08);padding:8px 12px;border-radius:14px 14px 14px 4px;font-size:13px}
+.who{font-size:11px;color:#8a8a8f;margin-top:4px;display:flex;align-items:center;gap:6px}
+.who .av{width:18px;height:18px;font-size:9px}
+.rc{align-self:flex-end;font-size:11px;color:#8a8a8f;margin-top:-4px}
+.tl{font-size:12px;color:#8a8a8f;display:flex;align-items:center;gap:6px}
+.tl code{font:12px "SF Mono",Menlo,monospace;color:#525252}
+.ap{background:#fff;border:1.5px solid #f2a900;border-radius:12px;padding:12px;max-width:82%}
+.ap pre{margin:6px 0 10px;font:12px "SF Mono",Menlo,monospace;background:#f2f2f3;padding:6px 8px;border-radius:6px}
+.bt{display:flex;gap:6px}
+.bt span{height:28px;padding:0 10px;border-radius:6px;border:1px solid rgba(23,23,23,.14);display:flex;align-items:center;font-size:12px;font-weight:500;background:#fff}
+.bt .y{background:#f2a900;border-color:transparent;color:#1a1400}
+.bt .n{color:#dc2626}
+.file{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid rgba(23,23,23,.1);background:#fff;font-size:12px;width:fit-content}
+.file small{color:#8a8a8f}
+.card .in{margin:0 16px 16px;height:44px;border-radius:22px;background:#fff;border:1px solid rgba(23,23,23,.12);display:flex;align-items:center;padding:0 6px 0 16px;color:#8a8a8f;font-size:13px;gap:8px}
+.card .in .to{margin-left:auto;display:flex;align-items:center;gap:6px;color:#525252;font-size:12px}
+.card .in .to .av{width:18px;height:18px;font-size:9px}
+.card .in .snd{width:32px;height:32px;border-radius:50%;background:#f2a900;color:#1a1400;display:grid;place-items:center;font-weight:700}
+
+/* 화면 2: 게이트 안 */
+.board{position:absolute;left:24px;top:80px;width:520px;bottom:24px;display:flex;flex-direction:column}
+.board .bh{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+.board .bh b{font-size:24px}
+.board .bh span{color:var(--dim)}
+.staff{display:flex;gap:16px;padding:12px 16px;border:1.5px solid var(--line);border-radius:14px;background:var(--room);margin-bottom:16px}
+.staff .tok{flex-direction:row;gap:10px;font-size:12px;color:var(--ink)}
+.staff .tok small{display:block;color:var(--dim);font-size:11px}
+.staff .tok .av{width:32px;height:32px;font-size:13px}
+.dep{border:1.5px solid var(--line);border-radius:14px;background:var(--room);overflow:hidden}
+.dep .hr,.dep .r{display:grid;grid-template-columns:64px 1fr 110px 96px;align-items:center;padding:0 16px}
+.dep .hr{height:36px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line2)}
+.dep .r{height:52px;border-bottom:1px solid var(--line2);font-size:14px}
+.dep .r:last-child{border-bottom:0}
+.dep .r.on{background:color-mix(in srgb,var(--acc) 10%,transparent);box-shadow:inset 3px 0 0 var(--acc)}
+.dep .r .tm{font:500 13px "SF Mono",Menlo,monospace;color:var(--dim)}
+.dep .r .wh{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.dep .r .wh .av{width:20px;height:20px;font-size:9px}
+.newf{margin-top:12px;height:44px;border:1.5px dashed var(--line);border-radius:14px;display:flex;align-items:center;justify-content:center;color:var(--dim);gap:6px}
+
+/* 화면 3: 채용 라운지 */
+.scrim{position:absolute;inset:0;background:rgba(6,10,18,.6);z-index:4}
+.hire{position:absolute;left:140px;top:96px;width:1000px;height:640px;background:#f7f8fa;color:#171717;border-radius:18px;z-index:5;display:grid;grid-template-columns:1fr 380px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.5)}
+.hire .l{padding:28px 32px;display:flex;flex-direction:column}
+.hire h3{margin:0;font-size:20px}
+.hire .l p{margin:4px 0 20px;color:#737373}
+.roles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.role{border:1px solid rgba(23,23,23,.12);border-radius:12px;padding:14px;background:#fff;display:flex;gap:12px}
+.role.on{border-color:#f2a900;box-shadow:inset 0 0 0 1px #f2a900}
+.role .ic{width:36px;height:36px;border-radius:10px;background:#f0f0f2;display:grid;place-items:center;font-weight:700;color:#525252;flex-shrink:0}
+.role b{display:block}
+.role small{color:#737373;font-size:12px}
+.hire .f{margin-top:auto;display:flex;gap:12px;align-items:flex-end}
+.fld label{display:block;font-size:12px;font-weight:600;color:#525252;margin-bottom:4px}
+.fld div{height:36px;border:1px solid rgba(23,23,23,.14);border-radius:8px;background:#fff;display:flex;align-items:center;padding:0 12px;width:200px}
+.hire .go{margin-left:auto;height:40px;padding:0 20px;border-radius:10px;background:#f2a900;color:#1a1400;font-weight:600;display:flex;align-items:center}
+.hire .r{background:#0c1522;padding:28px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;
+  background-image:linear-gradient(rgba(140,170,210,.08) 1px,transparent 1px),linear-gradient(90deg,rgba(140,170,210,.08) 1px,transparent 1px);background-size:24px 24px}
+.idc{width:300px;background:#fffdf7;border-radius:16px;overflow:hidden;box-shadow:0 16px 40px rgba(0,0,0,.45);transform:rotate(-2deg)}
+.idc .clip{height:14px;width:56px;margin:10px auto 0;border-radius:7px;background:#d9d4c7}
+.idc .tp{background:#f2a900;color:#1a1400;padding:10px 18px;margin-top:10px;display:flex;justify-content:space-between;font-weight:700;font-size:12px;letter-spacing:.04em}
+.idc .body{padding:18px;display:flex;gap:14px}
+.idc .ph{width:72px;height:88px;border-radius:10px;background:#5b8b9e;color:#fff;display:grid;place-items:center;font-size:30px;font-weight:700}
+.idc .nm b{display:block;font-size:20px;color:#171717}
+.idc .nm small{color:#737373}
+.idc .nm .gt{margin-top:8px;font:600 12px "SF Mono",Menlo,monospace;color:#8a5c00}
+.idc .eq{padding:0 18px 14px}
+.idc .eq .lb{font-size:11px;color:#8a8a8f;margin-bottom:6px}
+.idc .eq span{display:inline-block;font-size:11px;padding:2px 8px;border-radius:5px;background:#f0f0f2;color:#525252;margin:0 4px 4px 0}
+.idc .eq span.need{background:none;border:1px dashed #c4c4c8;color:#8a8a8f}
+.idc .bc{height:28px;margin:0 18px 16px;background:repeating-linear-gradient(90deg,#171717 0 2px,transparent 2px 4px,#171717 4px 5px,transparent 5px 8px)}
+.hire .r small{color:#7d8ba0;font-size:12px;text-align:center}
+
+/* ---------- v12: 한 화면에 프로젝트·주제·채팅 ---------- */
+.mini{position:absolute;left:40px;width:216px;border:1.5px solid var(--line);border-radius:14px;background:var(--room);padding:12px 14px}
+.mini .gn{font-size:13px}
+.mini .tk{display:flex;gap:6px;margin:10px 0 8px}
+.mini .tk .av{width:24px;height:24px;font-size:10px;box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--line)}
+.mini .tk .av.w{box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--acc)}
+.mini .sm{font-size:12px;color:var(--dim);display:flex;gap:8px}
+.mini .sm b{font-weight:600}
+.mini.add{border-style:dashed;color:var(--dim);display:flex;align-items:center;justify-content:center;gap:6px;height:48px;padding:0}
+.mini.lng{border-style:dashed}
+.vhall{position:absolute;left:268px;top:88px;width:20px;height:552px;border:1.5px solid var(--line);border-radius:10px}
+.hdoor{position:absolute;height:2px;background:var(--line)}
+.big{position:absolute;left:300px;top:88px;width:476px;height:552px;border:1.5px solid var(--acc);border-radius:16px;background:var(--room);padding:16px 18px;box-shadow:0 0 0 4px color-mix(in srgb,var(--acc) 10%,transparent)}
+.big .gn{font-size:15px}
+.big .gn i{background:var(--acc);color:#1a1400}
+.big .ds{color:var(--dim);font-size:12px;margin-top:2px}
+.big .desks{margin:16px 0 16px;gap:20px}
+.big .tok{flex-direction:row;gap:10px;color:var(--ink);font-size:13px;align-items:center}
+.big .tok small{display:block;color:var(--dim);font-size:11px;line-height:1.3}
+.big .tok .av{width:36px;height:36px}
+.big .tok.add .av{background:transparent;border:1.5px dashed var(--line);box-shadow:none;color:var(--dim);font-size:18px;font-weight:400}
+.lvl{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim);margin:0 0 6px;letter-spacing:.04em}
+.lvl:after{content:"";flex:1;height:1px;background:var(--line2)}
+.tb .r{display:grid;grid-template-columns:52px 1fr 92px 76px;align-items:center;height:46px;padding:0 10px;border-radius:8px;font-size:13px}
+.tb .r .tm{font:500 12px "SF Mono",Menlo,monospace;color:var(--dim)}
+.tb .r .wh{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.tb .r .wh .av{width:20px;height:20px;font-size:9px}
+.tb .r .s{text-align:right}
+.tb .r.on{background:color-mix(in srgb,var(--acc) 14%,transparent);box-shadow:inset 3px 0 0 var(--acc);font-weight:600}
+.tb .r+.r{border-top:1px solid var(--line2)}
+.tb .new{margin-top:8px;height:40px;border:1.5px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px}
+.wire{position:absolute;height:0;border-top:2px dashed var(--acc)}
+.wire:after{content:"";position:absolute;right:-5px;top:-6px;width:10px;height:10px;border-radius:50%;background:var(--acc)}
+.ann{position:absolute;left:40px;top:660px;width:736px;height:116px;border:1.5px solid var(--line);border-radius:14px;background:var(--room);padding:12px 16px}
+.ann .lvl{margin-bottom:8px}
+.ann .row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.ann .it{display:flex;gap:10px;align-items:flex-start}
+.ann .it .av{width:28px;height:28px;font-size:11px}
+.ann .it .w{font-size:11px;color:var(--dim)}
+.ann .it .q{font-size:13px;margin:1px 0 6px}
+.ann .bt span{height:24px;font-size:11px;padding:0 8px;background:transparent;color:var(--ink);border-color:var(--line)}
+.ann .bt span.y{background:var(--acc);color:#1a1400;border-color:transparent}
+.ann .bt span.n{color:#e5484d}
+.lvtag{font-size:10px;font-weight:600;letter-spacing:.06em;color:#8a5c00;background:#fff1cc;border-radius:4px;padding:2px 6px;margin-right:6px}
+
+/* ---------- v13: 무빙워크 ---------- */
+.walk{position:absolute;left:264px;top:88px;width:28px;height:552px;border-radius:14px;border:1.5px solid var(--line);overflow:hidden;background:color-mix(in srgb,var(--ink) 4%,transparent)}
+.belt{position:absolute;inset:0;background:repeating-linear-gradient(180deg,color-mix(in srgb,var(--ink) 10%,transparent) 0 2px,transparent 2px 12px);animation:belt 1.2s linear infinite}
+@keyframes belt{to{background-position:0 12px}}
+.walk:before,.walk:after{content:"";position:absolute;left:0;right:0;height:24px;z-index:1}
+.walk:before{top:0;background:linear-gradient(var(--bg),transparent)}
+.walk:after{bottom:0;background:linear-gradient(transparent,var(--bg))}
+.pax{position:absolute;left:8px;top:-16px;width:12px;height:12px;border-radius:50%;box-shadow:0 0 0 2px var(--bg);animation:walk 8s linear infinite}
+.pax:after{content:"";position:absolute;left:3px;top:13px;width:6px;height:4px;border-radius:3px 3px 0 0;background:inherit;opacity:.7}
+@keyframes walk{0%{transform:translateY(0);opacity:0}6%{opacity:1}92%{opacity:1}100%{transform:translateY(570px);opacity:0}}
+
+/* ---------- v13: 활주로 ---------- */
+.rwy{position:absolute;left:40px;top:660px;width:736px;height:116px;border:1.5px solid var(--line);border-radius:14px;background:var(--room);overflow:hidden}
+.rwy-meta{position:absolute;left:16px;right:16px;top:10px;display:flex;justify-content:space-between;font-size:11px;color:var(--dim);letter-spacing:.04em;z-index:2}
+.rwy-meta b{color:var(--acc);font:600 13px "SF Mono",Menlo,monospace}
+.strip{position:absolute;left:16px;right:16px;top:70px;height:30px;border-radius:4px;background:color-mix(in srgb,var(--ink) 9%,var(--bg))}
+.strip .cl{position:absolute;left:44px;right:44px;top:14px;height:2px;background:repeating-linear-gradient(90deg,color-mix(in srgb,var(--ink) 55%,transparent) 0 18px,transparent 18px 34px)}
+.strip .num{position:absolute;top:7px;font:700 12px/16px "SF Mono",Menlo,monospace;color:color-mix(in srgb,var(--ink) 55%,transparent)}
+.strip .num.l{left:12px;transform:rotate(90deg)}.strip .num.r{right:12px;transform:rotate(-90deg)}
+.edge{position:absolute;left:24px;right:24px;height:3px;background:radial-gradient(circle,var(--acc) 1.5px,transparent 2px) 0 0/24px 3px repeat-x;opacity:.8}
+.edge.t{top:65px}.edge.b{top:103px}
+.plane{position:absolute;left:24px;top:56px;width:76px;height:33px;z-index:3;color:var(--ink);animation:takeoff 7s cubic-bezier(.45,0,.4,1) infinite;transform-origin:70% 80%}
+.plane svg{width:76px;height:33px;fill:currentColor;display:block}
+.plane .tag{position:absolute;left:50%;bottom:32px;transform:translateX(-50%);white-space:nowrap;font-size:11px;font-weight:600;background:var(--acc);color:#1a1400;border-radius:6px;padding:2px 8px}
+@keyframes takeoff{
+  0%{transform:translate(0,0) rotate(0);opacity:0}
+  6%{opacity:1}
+  50%{transform:translate(400px,0) rotate(0);opacity:1}
+  70%{transform:translate(540px,-14px) rotate(-8deg);opacity:1}
+  85%{opacity:1}
+  100%{transform:translate(720px,-70px) rotate(-14deg);opacity:0}
+}
+@media (prefers-reduced-motion:reduce){.belt,.pax,.plane{animation:none}.pax{display:none}.plane{transform:translate(300px,0)}}
+
+/* ================= v16: 정리판 ================= */
+/* 왼쪽: 이름과 상태 점만 */
+.gates{position:absolute;left:40px;top:72px;width:216px;height:560px;display:flex;flex-direction:column}
+.gates .gh{display:flex;align-items:center;justify-content:space-between;height:28px;padding:0 4px;font:500 11px "SF Mono",Menlo,monospace;letter-spacing:.12em;color:var(--dim)}
+.gates .gh svg{width:14px;height:14px;stroke:var(--dim);fill:none;stroke-width:1.8}
+.gates .sc{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 4px 16px 0;-webkit-mask-image:linear-gradient(#000 88%,transparent);mask-image:linear-gradient(#000 88%,transparent)}
+.gates .sc::-webkit-scrollbar{width:3px}.gates .sc::-webkit-scrollbar-thumb{background:var(--line);border-radius:2px}
+.g{display:flex;align-items:center;gap:10px;height:52px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--room);flex-shrink:0}
+.g:hover{background:var(--room)}
+.g.cur{border-color:var(--acc);background:var(--room)}
+.g .code{font:600 11px "SF Mono",Menlo,monospace;color:var(--dim);width:20px}
+.g.cur .code{color:var(--acc)}
+.g .nm{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g .st{display:flex}
+.g .st .av{width:18px;height:18px;font-size:8px;box-shadow:0 0 0 2px var(--bg)}
+.g .st .av+.av{margin-left:-5px}
+.g .lamp{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.lamp.w{background:var(--acc);box-shadow:0 0 0 3px color-mix(in srgb,var(--acc) 22%,transparent)}
+.lamp.k{background:var(--ok)}
+.lamp.d{background:var(--line)}
+.gates .newp{margin-top:8px;height:40px;border:1.5px dashed var(--line);border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;flex-shrink:0}
+.walk{top:100px;height:532px}
+/* 가운데: 진행 중 위, 끝난 것은 흐리게 */
+.big{position:absolute;left:300px;top:72px;width:476px;height:560px;display:flex;flex-direction:column;border:1.5px solid var(--line);border-radius:16px;background:var(--room);padding:20px 20px 16px;box-shadow:none}
+.big .hd{display:flex;align-items:center;gap:10px}
+.big .hd .code{font:700 13px "SF Mono",Menlo,monospace;color:#1a1400;background:var(--acc);border-radius:5px;padding:3px 7px}
+.big .hd b{font-size:17px;font-weight:600}
+.big .hd .crew{margin-left:auto;display:flex;align-items:center;gap:6px}
+.crew .av{width:28px;height:28px;font-size:11px;box-shadow:0 0 0 2px var(--room),0 0 0 3.5px var(--line)}
+.crew .av.k{box-shadow:0 0 0 2px var(--room),0 0 0 3.5px var(--ok)}
+.crew .av.w{box-shadow:0 0 0 2px var(--room),0 0 0 3.5px var(--acc)}
+.crew .plus{width:28px;height:28px;border-radius:50%;border:1.5px dashed var(--line);display:grid;place-items:center;color:var(--dim)}
+.big .ds{color:var(--dim);font-size:12px;margin:6px 0 12px 46px}
+.sect{display:flex;align-items:center;gap:10px;font:500 11px "SF Mono",Menlo,monospace;letter-spacing:.14em;color:var(--dim);margin:0 0 6px}
+.sect:after{content:"";flex:1;height:1px;background:var(--line2)}
+.sect b{color:var(--ink);font-weight:600}
+.list{flex:1;min-height:0;overflow-y:auto;-webkit-mask-image:linear-gradient(#000 90%,transparent);mask-image:linear-gradient(#000 90%,transparent);padding-bottom:12px}
+.list::-webkit-scrollbar{width:3px}.list::-webkit-scrollbar-thumb{background:var(--line);border-radius:2px}
+.t{display:grid;grid-template-columns:56px 1fr 22px auto;align-items:center;gap:12px;height:52px;padding:0 12px;border-radius:10px}
+.t .fn{font:600 12px "SF Mono",Menlo,monospace;color:var(--dim)}
+.t .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t .av{width:22px;height:22px;font-size:9px}
+.t.on{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.t.on .fn{color:var(--acc)}
+.t.done{height:36px}
+.t.done .nm,.t.done .fn{color:var(--dim);font-size:13px}
+.t.done .av{opacity:.5;width:18px;height:18px}
+.t.done .stx{font:500 10px "SF Mono",Menlo,monospace;letter-spacing:.1em;color:var(--dim)}
+.flap{display:inline-flex;gap:1px}
+.flap b{min-width:12px;height:20px;border-radius:2px;background:#050608;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);display:grid;place-items:center;font:600 11px "SF Mono",Menlo,monospace;position:relative;overflow:hidden}
+.flap b:after{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(0,0,0,.6)}
+.flap.w b{color:#ffc53d}.flap.k b{color:#5fe0a0}
+.flap.flip b{animation:flip 7s infinite}
+@keyframes flip{0%,52%{transform:rotateX(0)}55%{transform:rotateX(90deg)}58%,100%{transform:rotateX(0)}}
+.addt{flex-shrink:0;height:40px;border-radius:10px;border:1.5px dashed var(--line);display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px}
+/* v17: 출발 안내판 — 고정 칸 수로 통일 */
+.dboard{flex:1;min-height:0;display:flex;flex-direction:column;background:#0a0d12;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 1px 0 rgba(255,255,255,.04);padding:12px 12px 4px;color:#e9e4d4}
+.dboard .bh{display:flex;align-items:center;gap:8px;padding:0 4px 10px;border-bottom:1px solid rgba(255,255,255,.07)}
+.dboard .bh .ti{font:700 12px "SF Mono",Menlo,monospace;letter-spacing:.24em;color:#ffc53d}
+.dboard .bh .clk2{margin-left:auto;font:600 12px "SF Mono",Menlo,monospace;color:#8a8f98;letter-spacing:.08em}
+.dboard .cols,.dboard .drow{display:grid;grid-template-columns:78px 1fr 26px 116px;align-items:center;gap:12px;padding:0 4px}
+.dboard .cols{height:26px;font:500 9px "SF Mono",Menlo,monospace;letter-spacing:.16em;color:#5d6470}
+.dboard .cols span:last-child{text-align:right}
+.dboard .drows{flex:1;min-height:0;overflow-y:auto;-webkit-mask-image:linear-gradient(#000 88%,transparent);mask-image:linear-gradient(#000 88%,transparent);padding-bottom:16px}
+.dboard .drows::-webkit-scrollbar{width:3px}.dboard .drows::-webkit-scrollbar-thumb{background:#2a2f38;border-radius:2px}
+.dboard .drow{height:40px;position:relative;border-radius:6px}
+.dboard .drow+.drow{box-shadow:0 -1px 0 rgba(255,255,255,.04)}
+.dboard .drow .nm{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e9e4d4}
+.dboard .drow .av{width:22px;height:22px;font-size:9px}
+.dboard .drow .flap{justify-content:flex-end}
+.dboard .drow.on{background:rgba(255,197,61,.08)}
+.dboard .drow.on:before{content:"";position:absolute;left:-12px;top:10px;bottom:10px;width:3px;border-radius:0 2px 2px 0;background:#ffc53d}
+.dboard .drow.past .nm{color:#6b7280}
+.dboard .drow.past .av{opacity:.45}
+.tiles{display:inline-flex;gap:1px}
+.tiles b{width:12px;height:20px;border-radius:2px;background:#151a21;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);display:grid;place-items:center;font:600 11px "SF Mono",Menlo,monospace;position:relative;overflow:hidden;color:#e9e4d4}
+.tiles b:after{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(0,0,0,.65)}
+.tiles.fl b{color:#cfd3da}
+.tiles.w b{color:#ffc53d}.tiles.k b{color:#5fe0a0}.tiles.d b{color:#5d6470}
+.tiles.flip b{animation:flip 7s infinite}
+.tiles.flip b:nth-child(2){animation-delay:.04s}.tiles.flip b:nth-child(3){animation-delay:.08s}.tiles.flip b:nth-child(4){animation-delay:.12s}.tiles.flip b:nth-child(5){animation-delay:.16s}.tiles.flip b:nth-child(6){animation-delay:.2s}.tiles.flip b:nth-child(7){animation-delay:.24s}.tiles.flip b:nth-child(8){animation-delay:.28s}
+.dboard .drow.past .tiles.fl b{color:#5d6470}
+/* v18: v15 + v17 조합 */
+.g2{flex-shrink:0;border:1.5px solid var(--line);border-radius:12px;background:var(--room);padding:10px 12px;display:flex;flex-direction:column;gap:8px;position:relative;overflow:hidden}
+.g2.cur{border-color:var(--acc)}
+.g2 .l1,.g2 .l2{display:flex;align-items:center;gap:8px}
+.g2 .code{font:700 10px "SF Mono",Menlo,monospace;padding:3px 5px;border-radius:4px;background:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink)}
+.g2.cur .code{background:var(--acc);color:#1a1400}
+.g2 .nm{flex:1;min-width:0;font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g2 .here{font-size:10px;color:var(--acc)}
+.g2 .st{display:flex}
+.g2 .st .av{width:18px;height:18px;font-size:8px;box-shadow:0 0 0 2px var(--room)}
+.g2 .st .av+.av{margin-left:-5px}
+.g2 .cnt{font-size:11px;color:var(--dim);margin-right:auto}
+.tiles.sm b{width:10px;height:16px;font-size:9px}
+.tiles.blink b{animation:blink 1.4s steps(1) infinite}
+@keyframes blink{50%{color:#151a21}}
+.runline{position:absolute;left:0;right:0;bottom:0;height:2px;overflow:hidden;background:transparent}
+.runline i{display:block;height:100%;width:35%;background:linear-gradient(90deg,transparent,#5fe0a0,transparent);animation:prog 2.4s ease-in-out infinite}
+@keyframes prog{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}
+.crewrow{display:grid;grid-template-columns:repeat(3,1fr) 36px;gap:8px;margin:0 0 14px}
+.cm{display:grid;grid-template-columns:28px 1fr;align-items:center;gap:6px 8px;padding:8px 10px;border-radius:10px;border:1px solid var(--line2);background:color-mix(in srgb,var(--ink) 3%,transparent);position:relative;overflow:hidden}
+.cm .av{width:28px;height:28px;font-size:11px}
+.cm .av.k{box-shadow:0 0 0 2px var(--room),0 0 0 3.5px var(--ok)}
+.cm .av.w{box-shadow:0 0 0 2px var(--room),0 0 0 3.5px var(--acc)}
+.cm .tx{min-width:0;line-height:1.25}
+.cm .tx b{font-size:12px;font-weight:600;display:block}
+.cm .tx small{font-size:10px;color:var(--dim)}
+.cm .tiles{margin-top:3px}
+.crewrow .plus{border-radius:10px;border:1.5px dashed var(--line);display:grid;place-items:center;color:var(--dim)}
+.dboard .bh .fl2{margin-left:auto;display:flex;gap:4px}
+.dboard .bh .fl2 span{height:22px;padding:0 8px;border-radius:5px;font:500 10px "SF Mono",Menlo,monospace;letter-spacing:.08em;color:#8a8f98;display:flex;align-items:center}
+.dboard .bh .fl2 span.on{background:#1b2028;color:#e9e4d4}
+.dboard .drow .runline{left:90px;right:140px;bottom:4px}
+/* v19: 직원 카드 간소화 + 작업 중 테두리 애니메이션 */
+@property --ang{syntax:'<angle>';initial-value:0deg;inherits:false}
+.crewrow{grid-template-columns:repeat(3,1fr) 44px;gap:8px;margin:0 0 14px}
+.cm{display:flex;align-items:center;gap:10px;height:48px;padding:0 12px;border-radius:12px;border:1.5px solid var(--line2);background:color-mix(in srgb,var(--ink) 3%,transparent);position:relative;overflow:visible}
+.cm .av{width:28px;height:28px;font-size:11px;box-shadow:none!important}
+.cm .tx b{font-size:13px;font-weight:600;display:block;line-height:1.2}
+.cm .tx small{font-size:11px;color:var(--dim)}
+.cm.wait{border-color:var(--acc)}
+.cm.run{border-color:color-mix(in srgb,var(--ok) 25%,transparent)}
+.cm.run:before{content:"";position:absolute;inset:-1.5px;border-radius:12px;padding:1.5px;
+  background:conic-gradient(from var(--ang),transparent 0 62%,color-mix(in srgb,var(--ok) 40%,transparent) 75%,var(--ok) 88%,transparent 100%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;animation:orbit 2.6s linear infinite;pointer-events:none}
+@keyframes orbit{to{--ang:360deg}}
+.crewrow .plus{height:48px;border-radius:12px}
+@media (prefers-reduced-motion:reduce){.cm.run:before{animation:none;background:var(--ok)}}
+/* v20: 비행기 — 가속(X)과 상승(Y·자세)을 나눠 자연스럽게 */
+.px{position:absolute;left:12px;top:58px;width:150px;height:48px;z-index:3;
+  animation:rollx 10s cubic-bezier(.52,0,.88,.62) infinite,pfade 10s linear infinite}
+.py{position:absolute;inset:0;transform-origin:62% 78%;animation:lift 10s infinite}
+.j2{width:150px;height:48px;display:block;overflow:visible}
+.j2 .fus{stroke:none}
+.paper .j2 .fus,.paper .j2 .wg{stroke:#24324a;stroke-width:.5}
+.j2 .wg{fill:#d6dde6}.j2 .wg2{fill:#b9c3cf}
+.j2 .eng{fill:#a7b2bf}.j2 .eng2{fill:#8794a3}.j2 .intake{fill:#3b4552}
+.j2 .fin{fill:var(--acc)}.j2 .fin2{fill:color-mix(in srgb,var(--acc) 70%,#000)}
+.j2 .win{fill:#2b3542}.j2 .door{fill:none;stroke:#9aa6b4;stroke-width:.6}
+.j2 .liv{fill:var(--acc)}
+.j2 .gear line{stroke:#7d8896;stroke-width:1.6;stroke-linecap:round}
+.j2 .gear circle{fill:#3b4552}
+.j2 .strobe{fill:#fff;animation:strobe 1.2s steps(1) infinite}
+.j2 .beacon{fill:#ff5a4f;animation:strobe 1.6s steps(1) infinite .4s}
+@keyframes strobe{0%{opacity:1}12%{opacity:0}100%{opacity:0}}
+.px .gear{animation:gear2 10s infinite;transform-box:fill-box;transform-origin:center top}
+.trail2{position:absolute;right:58%;top:31px;width:220px;height:1.5px;border-radius:1px;transform-origin:right center;
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--ink) 35%,transparent));animation:trail2 10s infinite}
+.pshadow{position:absolute;left:24px;top:44px;width:116px;height:7px;border-radius:50%;background:rgba(0,0,0,.38);filter:blur(2.5px);animation:shd 10s infinite;transform-origin:center}
+.paper .pshadow{background:rgba(36,50,74,.22)}
+.ptag{position:absolute;right:100%;top:20px;margin-right:10px;font:600 10px "SF Mono",Menlo,monospace;letter-spacing:.1em;color:var(--acc);white-space:nowrap;animation:ptag 10s infinite}
+@keyframes rollx{0%{transform:translateX(0)}86%{transform:translateX(800px)}100%{transform:translateX(800px)}}
+@keyframes pfade{0%{opacity:0}5%{opacity:1}76%{opacity:1}86%,100%{opacity:0}}
+@keyframes lift{
+  0%,47%{transform:translateY(0) rotate(0) scale(1);animation-timing-function:cubic-bezier(.3,0,.4,1)}
+  56%{transform:translateY(-5px) rotate(-8deg) scale(.98);animation-timing-function:cubic-bezier(.35,0,.5,1)}
+  86%{transform:translateY(-92px) rotate(-6deg) scale(.7)}
+  100%{transform:translateY(-92px) rotate(-6deg) scale(.7)}}
+@keyframes gear2{0%,57%{transform:scaleY(1);opacity:1}64%,100%{transform:scaleY(0);opacity:0}}
+@keyframes shd{0%,47%{transform:scale(1);opacity:1}58%{transform:translateY(0) scale(.85);opacity:.6}72%,100%{transform:scale(.4);opacity:0}}
+@keyframes trail2{0%,56%{transform:scaleX(0);opacity:0}64%{opacity:.7}86%{transform:scaleX(1);opacity:.35}100%{transform:scaleX(1);opacity:0}}
+@keyframes ptag{0%,30%{opacity:1}42%,100%{opacity:0}}
+.hold .j2{width:66px;height:21px}
+.strip .cl{animation:none}
+.edge{animation:edgeglow 3s ease-in-out infinite}
+@keyframes edgeglow{0%,100%{opacity:.55}50%{opacity:.9}}
+@media (prefers-reduced-motion:reduce){.px,.py,.px .gear,.trail2,.pshadow,.ptag,.j2 .strobe,.j2 .beacon,.edge{animation:none}.px{transform:translateX(320px)}.trail2{opacity:0}}
+/* v21: 파세오식 입력창 */
+.pc{margin:0 12px 12px;border:1px solid rgba(23,23,23,.14);border-radius:16px;background:#fff;padding:12px 10px 8px 14px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.pc .ph{font-size:13px;color:#9a9aa0;min-height:40px;line-height:1.5;display:flex}
+.pc .ph .cur{width:1.5px;height:17px;background:#171717;margin-right:1px;animation:caret 1s steps(1) infinite}
+@keyframes caret{50%{opacity:0}}
+.pc .bar2{display:flex;align-items:center;gap:2px;margin-top:6px}
+.pc .ib{height:30px;min-width:30px;padding:0 6px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:#3f3f46;font-size:13px}
+.pc .ib:hover{background:#f2f2f3}
+.pc .ib svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.pc .ib .cv{width:12px;height:12px;color:#8a8a8f}
+.pc .ib .av{width:16px;height:16px;font-size:8px}
+.pc .sp{flex:1}
+.pc .ring{width:18px;height:18px}
+.pc .ring circle{fill:none;stroke-width:2.4}
+.pc .mic{color:#8a8a8f}
+.pc .voice{width:34px;height:34px;border-radius:50%;background:#e9e9ec;display:grid;place-items:center;color:#3f3f46}
+.pc .voice svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round}
+/* v22: 파세오 입력창 — 크기·색 맞춤, 모델·추론·권한·컨텍스트 선택 */
+.pc2{--pbg:#fff;--pbd:rgba(23,23,23,.16);--pfg:#3f3f46;--pdim:#8a8a90;--phov:rgba(23,23,23,.06);--pmenu:#fff;--pvo:#e9e9ec;--ptrack:#e4e4e7;--parc:#71717a;
+  position:relative;margin:0 12px 12px;border:1px solid var(--pbd);border-radius:18px;background:var(--pbg);padding:12px 12px 8px 16px}
+.bp:not(.paper) .pc2{--pbg:#2b2d34;--pbd:#474a52;--pfg:#d4d6dc;--pdim:#8b8d94;--phov:rgba(255,255,255,.07);--pmenu:#2b2d34;--pvo:#4a4c53;--ptrack:#3d4047;--parc:#a1a3aa}
+.pc2 .ph{font-size:14px;color:var(--pdim);min-height:44px;line-height:1.5;display:flex}
+.pc2 .ph .cur{width:1.5px;height:18px;background:var(--pfg);margin:1px 1px 0 0;animation:caret 1s steps(1) infinite}
+.pc2 .row2{display:flex;align-items:center;gap:6px}
+.pc2 .ch2{height:28px;padding:0 6px;border-radius:8px;display:inline-flex;align-items:center;gap:5px;color:var(--pfg);font-size:13px;cursor:pointer;user-select:none;white-space:nowrap}
+.pc2 .ch2:hover,.pc2 .ch2.open{background:var(--phov)}
+.pc2 .ch2 svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.pc2 .ch2 .cv{width:11px;height:11px;color:var(--pdim);margin-left:1px}
+.pc2 .ch2.plus{width:28px;padding:0;justify-content:center}
+.pc2 .ch2.plus svg{width:17px;height:17px}
+.pc2 .sp{flex:1}
+.pc2 .ch2 .ic{display:inline-flex}
+.pc2 .ph{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pc2 .ring{width:16px;height:16px}
+.pc2 .ring circle{fill:none;stroke-width:2.2}
+.pc2 .ring .tr{stroke:var(--ptrack)}.pc2 .ring .ar{stroke:var(--parc)}
+.pc2 .vo{width:32px;height:32px;border-radius:50%;background:var(--pvo);display:grid;place-items:center;color:var(--pfg);cursor:pointer}
+.pc2 .vo svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
+.pmenu{position:absolute;bottom:calc(100% + 6px);min-width:210px;background:var(--pmenu);border:1px solid var(--pbd);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:6px;z-index:20;display:none}
+.pmenu.show{display:block}
+.pmenu .mh{font-size:11px;color:var(--pdim);padding:4px 8px 6px}
+.pmenu .mi{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:8px;color:var(--pfg);font-size:13px;cursor:pointer}
+.pmenu .mi:hover{background:var(--phov)}
+.pmenu .mi small{display:block;color:var(--pdim);font-size:11px;line-height:1.3}
+.pmenu .mi .ck{width:14px;margin-left:auto;color:var(--pfg);visibility:hidden}
+.pmenu .mi.sel .ck{visibility:visible}
+.pmenu .mi svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.pmenu.ctx{right:40px;min-width:220px;padding:12px}
+.pmenu.ctx .bar3{height:6px;border-radius:3px;background:var(--ptrack);overflow:hidden;margin:8px 0}
+.pmenu.ctx .bar3 i{display:block;height:100%;width:36%;background:var(--parc);border-radius:3px}
+.pmenu.ctx .kv{display:flex;justify-content:space-between;font-size:12px;color:var(--pdim);line-height:1.8}
+.pmenu.ctx .kv b{color:var(--pfg);font-weight:500}
+/* v22: 다크 테마에서는 채팅 카드도 어둡게(파세오 다크와 맞춤) */
+.bp:not(.paper) .card{background:#1f2126;color:#e4e6eb;box-shadow:0 24px 64px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.06)}
+.bp:not(.paper) .card .bd .bo{background:#3a3d46;color:#f1f2f4}
+.bp:not(.paper) .card .bd .bi{background:#2b2d34;border-color:#3a3d45;color:#e4e6eb}
+.bp:not(.paper) .card .rc,.bp:not(.paper) .card .who,.bp:not(.paper) .card .tl{color:#8b8d94}
+.bp:not(.paper) .card .tl code{color:#c3c5cb}
+.bp:not(.paper) .card .ap{background:#2b2d34;color:#e4e6eb}
+.bp:not(.paper) .card .ap .k{color:#ffc53d}
+.bp:not(.paper) .card .ap pre{background:#1b1d22;color:#e4e6eb}
+.bp:not(.paper) .card .bt span{background:#2f3239;border-color:#474a52;color:#e4e6eb}
+.bp:not(.paper) .card .bt span.y{background:#f2a900;color:#1a1400;border-color:transparent}
+.bp:not(.paper) .card .bt span.n{color:#ff7b72}
+.bp:not(.paper) .card .pass{background:#2b2d34;border-color:#3a3d45}
+.bp:not(.paper) .card .pass .rt{color:#f1f2f4}
+.bp:not(.paper) .card .pass .b{background:#302c22;border-left-color:#474a52}
+.bp:not(.paper) .card .pass .b .gno{color:#ffc53d}
+.bp:not(.paper) .card .pass:before,.bp:not(.paper) .card .pass:after{background:#1f2126;border-color:#3a3d45}
+.bp:not(.paper) .card .stamp{color:#5fe0a0;border-color:#5fe0a0}
+/* v23: 여권 입국 도장 — 글 위에 반투명으로 겹쳐 찍힘 */
+.bi.stamped{position:relative}
+.pstamp{position:absolute;right:-26px;top:-34px;width:104px;height:104px;color:#1a7a50;opacity:.72;mix-blend-mode:multiply;transform:rotate(-14deg);pointer-events:none}
+.bp:not(.paper) .card .pstamp{color:#5fe0a0;opacity:.5;mix-blend-mode:screen}
+.pstamp text{font-family:"SF Mono",Menlo,monospace;fill:currentColor;stroke:none}
+/* 활주로: 새 비행기 */
+.rwy{top:648px;height:128px}
+.rwy .rwy-meta{display:none}
+.strip{top:86px}.edge.t{top:81px}.edge.b{top:119px}
+.today{position:absolute;left:16px;top:14px;display:flex;align-items:center;gap:8px;font:500 10px "SF Mono",Menlo,monospace;letter-spacing:.12em;color:var(--dim)}
+.taxi{position:absolute;left:120px;width:360px;top:38px;height:2px;background:repeating-linear-gradient(90deg,var(--acc) 0 10px,transparent 10px 18px);opacity:.45}
+.holdline{position:absolute;left:330px;top:26px;width:3px;height:24px;background:repeating-linear-gradient(180deg,var(--acc) 0 4px,transparent 4px 7px)}
+.hold{position:absolute;top:18px;display:flex;align-items:center;gap:8px}
+.hold .jet{width:54px;height:18px}
+.hold .lb{font:600 10px "SF Mono",Menlo,monospace;letter-spacing:.08em;color:var(--dim)}
+.hold.w .lb{color:var(--acc)}
+.jet .body{fill:#eef1f5}.paper .jet .body{fill:#fff;stroke:#24324a;stroke-width:.6}
+.jet .fin{fill:var(--acc)}
+.jet .wing{fill:#cfd6df}.paper .jet .wing{fill:#dfe4ea;stroke:#24324a;stroke-width:.5}
+.jet .eng{fill:#9aa5b4}
+.jet .win{fill:#2a3442}
+.jet .stripe{fill:var(--acc)}
+.jet .gear{stroke:#9aa5b4;stroke-width:1.4}
+.plane{position:absolute;left:20px;top:66px;width:120px;height:40px;z-index:3;animation:takeoff 8s cubic-bezier(.5,0,.35,1) infinite;transform-origin:60% 70%;color:inherit}
+.plane .jet{width:120px;height:40px;display:block}
+.plane .gear{animation:gear 8s infinite}
+.plane .trail{position:absolute;right:100%;top:18px;height:2px;width:160px;margin-right:-6px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--ink) 40%,transparent));opacity:0;animation:trail 8s infinite}
+.plane .tag{position:absolute;right:100%;top:10px;margin-right:8px;font:600 10px "SF Mono",Menlo,monospace;letter-spacing:.08em;color:var(--acc);white-space:nowrap;animation:tagf 8s infinite}
+.shadow{position:absolute;left:34px;top:104px;width:92px;height:6px;border-radius:50%;background:rgba(0,0,0,.35);filter:blur(2px);animation:shadow 8s cubic-bezier(.5,0,.35,1) infinite;z-index:2}
+.paper .shadow{background:rgba(36,50,74,.25)}
+@keyframes takeoff{
+  0%{transform:translate(0,0) rotate(0);opacity:0}
+  5%{opacity:1}
+  48%{transform:translate(380px,0) rotate(0);opacity:1}
+  62%{transform:translate(500px,-8px) rotate(-7deg);opacity:1}
+  85%{opacity:1}
+  100%{transform:translate(700px,-78px) rotate(-12deg) scale(.8);opacity:0}}
+@keyframes shadow{
+  0%{transform:translateX(0) scaleX(1);opacity:0}
+  5%{opacity:1}
+  48%{transform:translateX(380px) scaleX(1);opacity:1}
+  70%{transform:translateX(540px) scaleX(.6);opacity:.3}
+  80%,100%{transform:translateX(620px) scaleX(.3);opacity:0}}
+@keyframes gear{0%,58%{opacity:1}66%,100%{opacity:0}}
+@keyframes trail{0%,55%{opacity:0}70%{opacity:.6}100%{opacity:.2}}
+@keyframes tagf{0%,40%{opacity:1}55%,100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.plane,.shadow,.plane .gear,.plane .trail,.plane .tag,.flap.flip b{animation:none}.plane{transform:translate(300px,0)}.shadow{transform:translateX(300px)}}
+/* 채팅 머리: 탑승권 간결 */
+.pass{margin:12px 12px 0;border-radius:12px;background:#fff;border:1px solid rgba(23,23,23,.1);display:grid;grid-template-columns:1fr 84px;position:relative;overflow:hidden}
+.pass .a{padding:12px 16px}
+.pass .a small{font:500 10px "SF Mono",Menlo,monospace;letter-spacing:.12em;color:#8a8a8f}
+.pass .rt{font-size:15px;font-weight:700;margin-top:4px;display:flex;align-items:center;gap:8px}
+.pass .rt i{font-style:normal;color:#f2a900;font-weight:400}
+.pass .rt span{color:#8a8a8f;font-weight:500}
+.pass .b{border-left:2px dashed rgba(23,23,23,.15);display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fffaf0}
+.pass .b .gno{font:700 18px "SF Mono",Menlo,monospace;color:#8a5c00}
+.pass .b small{font:500 9px "SF Mono",Menlo,monospace;letter-spacing:.1em;color:#8a8a8f}
+.pass:before,.pass:after{content:"";position:absolute;right:75px;width:16px;height:16px;border-radius:50%;background:#f7f8fa;border:1px solid rgba(23,23,23,.1)}
+.pass:before{top:-9px}.pass:after{bottom:-9px}
+.stamp{align-self:flex-start;margin:2px 0 2px 24px;transform:rotate(-4deg);border:2px solid #1f8a5b;color:#1f8a5b;border-radius:6px;padding:1px 8px;font:700 11px/1.5 "SF Mono",Menlo,monospace;letter-spacing:.1em;opacity:.85}
+.ap .k{font:600 10px "SF Mono",Menlo,monospace;letter-spacing:.1em;color:#8a5c00}
+</style></head>
+<body><div class="page">
+<div class="cap"><h2>I-16 · 입국 도장 (다크)</h2><p>허락한 일은 여권 입국 도장처럼 둥근 CLEARED 도장이 말풍선 글 위에 반투명으로 겹쳐 찍힘. 잉크 번짐 질감, 글자는 비쳐 보임.</p></div>
+
+<div class="frame bp ">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="bar"><b>HEJO<span>.</span> 터미널</b><span class="crumb"><strong>G1 랜딩 페이지</strong> › <strong>프리뷰 페이지 띄우기</strong></span><span class="clk">10:24</span><span class="conn"><i></i>Hermes 연결됨</span><span class="need">내 답 필요 2</span></div>
+  <div class="gates">
+    <div class="gh"><span>GATES</span><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></div>
+    <div class="sc"><div class="g2 cur"><div class="l1"><span class="code">G1</span><span class="nm">랜딩 페이지</span><span class=here>보는 중</span></div><div class="l2"><span class="st"><span class="av mira">M</span><span class="av nova">N</span><span class="av atlas">A</span></span><span class="cnt">주제 8</span><span class="tiles w sm"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G2</span><span class="nm">가계부 자동화</span></div><div class="l2"><span class="st"><span class="av juno">J</span><span class="av rumi">R</span></span><span class="cnt">주제 2</span><span class="tiles w blink sm"><b>P</b><b>A</b><b>G</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G3</span><span class="nm">방문자 분석</span></div><div class="l2"><span class="st"><span class="av rumi">R</span></span><span class="cnt">주제 1</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div><div class="g2"><div class="l1"><span class="code">G4</span><span class="nm">블로그 연재</span></div><div class="l2"><span class="st"><span class="av mira">M</span><span class="av nova">N</span></span><span class="cnt">주제 5</span><span class="tiles k sm"><b>B</b><b>O</b><b>A</b><b>R</b><b>D</b><b>I</b><b>N</b><b>G</b></span></div><span class=runline><i></i></span></div><div class="g2"><div class="l1"><span class="code">G5</span><span class="nm">세무 서류 정리</span></div><div class="l2"><span class="st"><span class="av juno">J</span></span><span class="cnt">주제 3</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div><div class="g2"><div class="l1"><span class="code">G6</span><span class="nm">앱 출시 준비</span></div><div class="l2"><span class="st"><span class="av atlas">A</span></span><span class="cnt">주제 0</span><span class="tiles d sm"><b>O</b><b>P</b><b>E</b><b>N</b><b>&nbsp;</b><b>&nbsp;</b><b>&nbsp;</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G7</span><span class="nm">고객 문의 정리</span></div><div class="l2"><span class="st"><span class="av juno">J</span><span class="av nova">N</span></span><span class="cnt">주제 4</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div></div>
+    <div class="newp">＋ 새 프로젝트</div>
+  </div>
+  <div class="walk"><div class="belt"></div>
+    <span class="pax mira" style="animation-delay:0s"></span><span class="pax atlas" style="animation-delay:-1.6s"></span><span class="pax nova" style="animation-delay:-3.2s"></span><span class="pax juno" style="animation-delay:-4.8s"></span><span class="pax rumi" style="animation-delay:-6.4s"></span>
+  </div>
+  <div class="big">
+    <div class="hd"><span class="code">G1</span><b>랜딩 페이지</b></div>
+    <div class="ds">새 랜딩 페이지의 톤과 레이아웃 · 담당 Mira</div>
+    <div class="crewrow">
+      <div class="cm run" title="작업 중"><span class="av mira">M</span><div class="tx"><b>Mira</b><small>작가 · 담당</small></div></div>
+      <div class="cm"><span class="av nova">N</span><div class="tx"><b>Nova</b><small>리서처</small></div></div>
+      <div class="cm wait" title="허락 대기"><span class="av atlas">A</span><div class="tx"><b>Atlas</b><small>개발자</small></div></div>
+      <div class="plus">＋</div>
+    </div>
+    <div class="dboard">
+      <div class="bh"><span class="ti">DEPARTURES</span><span class="fl2"><span class="on">ALL 8</span><span>ACTIVE 2</span><span>DONE 6</span></span></div>
+      <div class="cols"><span>FLIGHT</span><span>주제</span><span>CREW</span><span>STATUS</span></div>
+      <div class="drows"><div class="drow on"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>8</b></span><span class="nm">프리뷰 페이지 띄우기</span><span class="av atlas">A</span><span class="tiles w"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b></span></div><div class="drow"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>7</b></span><span class="nm">헤드라인 후보 5개</span><span class="av mira">M</span><span class="tiles k flip"><b>B</b><b>O</b><b>A</b><b>R</b><b>D</b><b>I</b><b>N</b><b>G</b></span><span class=runline><i></i></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>6</b></span><span class="nm">경쟁 사이트 레이아웃 정리</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>5</b></span><span class="nm">도메인 후보 조사</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>4</b></span><span class="nm">톤 앤 매너 기준 정리</span><span class="av mira">M</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>3</b></span><span class="nm">경쟁사 가격표 비교</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>2</b></span><span class="nm">파비콘 시안 3개</span><span class="av mira">M</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>1</b></span><span class="nm">배포 환경 점검</span><span class="av atlas">A</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div>
+    </div>
+    <div class="addt" style="margin-top:12px">＋ 새 주제</div>
+  </div>
+  <div class="wire" style="left:776px;top:308px;width:32px"></div>
+  <div class="rwy">
+    <div class="today">TODAY <span class="flap w"><b>0</b><b>7</b></span></div>
+    <div class="taxi"></div>
+    <div class="hold w" style="left:150px"><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg1)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg><span class="lb">HJ108</span></div>
+    <div class="holdline"></div>
+    <div class="hold" style="left:350px"><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg2)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg><span class="lb">HJ107</span></div>
+    <div class="strip"><i class="cl"></i><span class="num l">09</span><span class="num r">27</span></div>
+    <div class="edge t"></div><div class="edge b"></div>
+    <div class="px"><div class="pshadow"></div><span class="ptag">HJ106</span><div class="py"><span class="trail2"></span><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg3)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg></div></div>
+  </div>
+  <div class="card" style="left:808px;right:24px;top:72px;bottom:24px">
+    <div class="pass">
+      <div class="a"><small>BOARDING PASS · HJ108</small><div class="rt">랜딩 페이지 <i>→</i> 프리뷰 페이지 띄우기</div><div style="margin-top:8px;display:flex;align-items:center;gap:10px;font-size:12px;color:#8a8a8f"><span class="av atlas" style="width:20px;height:20px;font-size:9px">A</span>Atlas <span class="flap w"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b></span></div></div>
+      <div class="b"><span class="gno">G1</span><small>GATE</small></div>
+    </div>
+    <div class="bd">
+      <div class="bo">@Atlas A안으로 프리뷰 페이지 하나 만들어서 띄워줘.</div>
+      <div class="rc">Atlas에게 전달됨</div>
+      <div class="who"><span class="av atlas">A</span>Atlas · 10:22</div>
+      <div class="tl">파일 수정 · <code>src/pages/landing.tsx</code></div>
+      <div class="bi stamped">A안 색을 넣고 헤드라인 자리는 비워 뒀어요. 프리뷰를 만들려면 빌드가 필요해요.<svg class="pstamp" viewBox="0 0 100 100" aria-label="CLEARED 도장"><defs>
+<path id="sc1" d="M50,50 m-37,0 a37,37 0 1,1 74,0 a37,37 0 1,1 -74,0"/>
+<filter id="ink1" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="4" result="nz"/><feColorMatrix in="nz" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.8 1.7" result="mk"/><feComposite in="SourceGraphic" in2="mk" operator="in"/></filter></defs>
+<g filter="url(#ink1)" fill="none" stroke="currentColor">
+<circle cx="50" cy="50" r="47" stroke-width="2.6"/><circle cx="50" cy="50" r="43" stroke-width="1"/><circle cx="50" cy="50" r="28.5" stroke-width="1.3"/>
+<text font-size="7.4" font-weight="700" letter-spacing="1.6"><textPath href="#sc1" startOffset="2%">CLEARED · HEJO TERMINAL · GATE G1 ·</textPath></text>
+<path d="M38 37.5 h17 l6 -3.2 h3 l-2.6 3.2 h3.4 l2.2 -2 h1.6 l-1.2 2.6 q1.6.8 0 1.6 l1.2 2.6 h-1.6 l-2.2 -2 h-3.4 l2.6 3.2 h-3 l-6 -3.2 h-17 q-1.6 -.8 0 -1.6z" fill="currentColor" stroke="none" transform="translate(-1 -3)"/>
+<text x="50" y="55" text-anchor="middle" font-size="10.5" font-weight="800" letter-spacing="1">CLEARED</text>
+<text x="50" y="64.5" text-anchor="middle" font-size="7.5" font-weight="600" letter-spacing=".8">10 DEC · 10:21</text>
+<line x1="31" y1="68.5" x2="69" y2="68.5" stroke-width=".8"/>
+<text x="50" y="75.5" text-anchor="middle" font-size="6" font-weight="600" letter-spacing=".6" style="font-family:-apple-system,'Apple SD Gothic Neo',sans-serif">파일 쓰기 허락</text>
+</g></svg></div>
+      <div class="ap"><span class="k">CLEARANCE REQUEST</span><br><b>명령을 실행해도 될까요?</b><pre>npm run build -- --preview</pre><div class="bt"><span class="y">한 번 허락</span><span>이 주제에서 항상</span><span class="n">거절</span></div></div>
+    </div>
+    <div class="pc2">
+      <div class="ph"><span class="cur"></span>Atlas에게 메시지 · @직원, /commands, /skills</div>
+      <div class="row2">
+        <span class="ch2 plus" title="파일 첨부"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+        <span class="ch2" data-menu="model"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><span class="lbl">Opus 5.5</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="ch2" data-menu="effort"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><span class="lbl">High</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="ch2" data-menu="perm"><span class="ic"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span><span class="lbl">Ask</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="sp"></span>
+        <span class="ch2" data-menu="ctx" title="컨텍스트 36%"><svg class="ring" viewBox="0 0 20 20"><circle class="tr" cx="10" cy="10" r="7.5"/><circle class="ar" cx="10" cy="10" r="7.5" stroke-dasharray="47.1" stroke-dashoffset="30.1" transform="rotate(-90 10 10)" stroke-linecap="round"/></svg></span>
+        <span class="vo" title="음성 대화"><svg viewBox="0 0 24 24"><path d="M3 10v4M7.5 6.5v11M12 3.5v17M16.5 7.5v9M21 10.5v3"/></svg></span>
+      </div>
+      <div class="pmenu" data-for="model" style="left:44px"><div class="mh">AI 모델 · Atlas</div><div class="mi sel" data-v="Opus 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Opus 5.5<small>가장 깊게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Sonnet 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Sonnet 5.5<small>빠르고 균형</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Haiku 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Haiku 5.5<small>가볍고 빠름</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Fable 5.2"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Fable 5.2<small>긴 글·창작</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu" data-for="effort" style="left:130px"><div class="mh">추론 능력</div><div class="mi" data-v="Low"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Low<small>짧게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Medium"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Medium<small>보통</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi sel" data-v="High"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>High<small>깊게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Max"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Max<small>최대한 깊게</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu" data-for="perm" style="left:150px;min-width:250px"><div class="mh">허용 정도</div><div class="mi sel" data-v="Ask"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg><div>Ask<small>명령·파일 쓰기마다 허락 요청</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Accept edits"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><div>Accept edits<small>파일 수정은 자동, 명령은 허락</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Plan"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg><div>Plan<small>계획만 세우고 실행 안 함</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Bypass"><svg viewBox="0 0 24 24"><path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.86-3.71"/><path d="M9.31 3.65a12.25 12.25 0 0 0 1.93-1.37 1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.8 9.8 0 0 1-.08 1.26"/></svg><div>Bypass<small>허락 없이 모두 실행</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu ctx" data-for="ctx"><div class="mh" style="padding:0">컨텍스트</div><div class="bar3"><i></i></div><div class="kv"><span>사용</span><b>72K / 200K 토큰</b></div><div class="kv"><span>비율</span><b>36%</b></div><div class="kv"><span>이 주제 세션</span><b>HJ108 · Atlas</b></div></div>
+    </div>
+  </div>
+</div>
+<div class="cap"><h2>I-16 · 밝은 테마</h2><p>같은 화면을 종이 설계도 느낌으로.</p></div>
+
+<div class="frame bp paper">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="bar"><b>HEJO<span>.</span> 터미널</b><span class="crumb"><strong>G1 랜딩 페이지</strong> › <strong>프리뷰 페이지 띄우기</strong></span><span class="clk">10:24</span><span class="conn"><i></i>Hermes 연결됨</span><span class="need">내 답 필요 2</span></div>
+  <div class="gates">
+    <div class="gh"><span>GATES</span><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></div>
+    <div class="sc"><div class="g2 cur"><div class="l1"><span class="code">G1</span><span class="nm">랜딩 페이지</span><span class=here>보는 중</span></div><div class="l2"><span class="st"><span class="av mira">M</span><span class="av nova">N</span><span class="av atlas">A</span></span><span class="cnt">주제 8</span><span class="tiles w sm"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G2</span><span class="nm">가계부 자동화</span></div><div class="l2"><span class="st"><span class="av juno">J</span><span class="av rumi">R</span></span><span class="cnt">주제 2</span><span class="tiles w blink sm"><b>P</b><b>A</b><b>G</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G3</span><span class="nm">방문자 분석</span></div><div class="l2"><span class="st"><span class="av rumi">R</span></span><span class="cnt">주제 1</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div><div class="g2"><div class="l1"><span class="code">G4</span><span class="nm">블로그 연재</span></div><div class="l2"><span class="st"><span class="av mira">M</span><span class="av nova">N</span></span><span class="cnt">주제 5</span><span class="tiles k sm"><b>B</b><b>O</b><b>A</b><b>R</b><b>D</b><b>I</b><b>N</b><b>G</b></span></div><span class=runline><i></i></span></div><div class="g2"><div class="l1"><span class="code">G5</span><span class="nm">세무 서류 정리</span></div><div class="l2"><span class="st"><span class="av juno">J</span></span><span class="cnt">주제 3</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div><div class="g2"><div class="l1"><span class="code">G6</span><span class="nm">앱 출시 준비</span></div><div class="l2"><span class="st"><span class="av atlas">A</span></span><span class="cnt">주제 0</span><span class="tiles d sm"><b>O</b><b>P</b><b>E</b><b>N</b><b>&nbsp;</b><b>&nbsp;</b><b>&nbsp;</b><b>&nbsp;</b></span></div></div><div class="g2"><div class="l1"><span class="code">G7</span><span class="nm">고객 문의 정리</span></div><div class="l2"><span class="st"><span class="av juno">J</span><span class="av nova">N</span></span><span class="cnt">주제 4</span><span class="tiles d sm"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div></div>
+    <div class="newp">＋ 새 프로젝트</div>
+  </div>
+  <div class="walk"><div class="belt"></div>
+    <span class="pax mira" style="animation-delay:0s"></span><span class="pax atlas" style="animation-delay:-1.6s"></span><span class="pax nova" style="animation-delay:-3.2s"></span><span class="pax juno" style="animation-delay:-4.8s"></span><span class="pax rumi" style="animation-delay:-6.4s"></span>
+  </div>
+  <div class="big">
+    <div class="hd"><span class="code">G1</span><b>랜딩 페이지</b></div>
+    <div class="ds">새 랜딩 페이지의 톤과 레이아웃 · 담당 Mira</div>
+    <div class="crewrow">
+      <div class="cm run" title="작업 중"><span class="av mira">M</span><div class="tx"><b>Mira</b><small>작가 · 담당</small></div></div>
+      <div class="cm"><span class="av nova">N</span><div class="tx"><b>Nova</b><small>리서처</small></div></div>
+      <div class="cm wait" title="허락 대기"><span class="av atlas">A</span><div class="tx"><b>Atlas</b><small>개발자</small></div></div>
+      <div class="plus">＋</div>
+    </div>
+    <div class="dboard">
+      <div class="bh"><span class="ti">DEPARTURES</span><span class="fl2"><span class="on">ALL 8</span><span>ACTIVE 2</span><span>DONE 6</span></span></div>
+      <div class="cols"><span>FLIGHT</span><span>주제</span><span>CREW</span><span>STATUS</span></div>
+      <div class="drows"><div class="drow on"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>8</b></span><span class="nm">프리뷰 페이지 띄우기</span><span class="av atlas">A</span><span class="tiles w"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b><b>&nbsp;</b></span></div><div class="drow"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>7</b></span><span class="nm">헤드라인 후보 5개</span><span class="av mira">M</span><span class="tiles k flip"><b>B</b><b>O</b><b>A</b><b>R</b><b>D</b><b>I</b><b>N</b><b>G</b></span><span class=runline><i></i></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>6</b></span><span class="nm">경쟁 사이트 레이아웃 정리</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>5</b></span><span class="nm">도메인 후보 조사</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>4</b></span><span class="nm">톤 앤 매너 기준 정리</span><span class="av mira">M</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>3</b></span><span class="nm">경쟁사 가격표 비교</span><span class="av nova">N</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>2</b></span><span class="nm">파비콘 시안 3개</span><span class="av mira">M</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div><div class="drow past"><span class="tiles fl"><b>H</b><b>J</b><b>1</b><b>0</b><b>1</b></span><span class="nm">배포 환경 점검</span><span class="av atlas">A</span><span class="tiles d"><b>D</b><b>E</b><b>P</b><b>A</b><b>R</b><b>T</b><b>E</b><b>D</b></span></div></div>
+    </div>
+    <div class="addt" style="margin-top:12px">＋ 새 주제</div>
+  </div>
+  <div class="wire" style="left:776px;top:308px;width:32px"></div>
+  <div class="rwy">
+    <div class="today">TODAY <span class="flap w"><b>0</b><b>7</b></span></div>
+    <div class="taxi"></div>
+    <div class="hold w" style="left:150px"><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg1)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg><span class="lb">HJ108</span></div>
+    <div class="holdline"></div>
+    <div class="hold" style="left:350px"><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg2)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg><span class="lb">HJ107</span></div>
+    <div class="strip"><i class="cl"></i><span class="num l">09</span><span class="num r">27</span></div>
+    <div class="edge t"></div><div class="edge b"></div>
+    <div class="px"><div class="pshadow"></div><span class="ptag">HJ106</span><div class="py"><span class="trail2"></span><svg class="j2" viewBox="0 0 160 50"><defs><linearGradient id="fg3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#e8edf3"/><stop offset="1" stop-color="#c3ccd7"/></linearGradient></defs>
+<rect class="eng2" x="76" y="29.5" width="18" height="7" rx="3.5"/>
+<path class="wg2" d="M15 27 L2 31.5 L24 30 Z"/>
+<path class="fin" d="M15 22 L7 4 Q6.5 2 9 2 L16 2 Q18.5 2 20.5 4.5 L38 22 Z"/>
+<path class="fin2" d="M12 15 L20 15 L27 22 L15 22 Z" opacity=".35"/>
+<path class="fus" fill="url(#fg3)" d="M10 26.5 C10 21.5 15 19.5 24 19.5 L120 19.5 C135 19.5 149 22.5 157 28 C151 32.5 139 34.5 124 34.5 L24 34.5 C15 34.5 10 31.5 10 26.5 Z"/>
+<rect class="liv" x="24" y="29" width="110" height="1.7" rx=".85"/>
+<circle class="win" cx="46" cy="24.6" r="1.25"/><circle class="win" cx="51" cy="24.6" r="1.25"/><circle class="win" cx="56" cy="24.6" r="1.25"/><circle class="win" cx="61" cy="24.6" r="1.25"/><circle class="win" cx="66" cy="24.6" r="1.25"/><circle class="win" cx="71" cy="24.6" r="1.25"/><circle class="win" cx="76" cy="24.6" r="1.25"/><circle class="win" cx="81" cy="24.6" r="1.25"/><circle class="win" cx="86" cy="24.6" r="1.25"/><circle class="win" cx="91" cy="24.6" r="1.25"/><circle class="win" cx="96" cy="24.6" r="1.25"/><circle class="win" cx="101" cy="24.6" r="1.25"/><circle class="win" cx="106" cy="24.6" r="1.25"/><circle class="win" cx="111" cy="24.6" r="1.25"/><circle class="win" cx="116" cy="24.6" r="1.25"/>
+<rect class="door" x="38" y="22.2" width="3.2" height="7.4" rx="1"/><rect class="door" x="125" y="22.2" width="3.2" height="7.4" rx="1"/>
+<path class="win" d="M139 22.8 L148.5 26 L147.6 27.6 L138.3 26.6 Z"/>
+<path class="wg" d="M64 30.5 L93 30.5 L71 46.5 L61.5 46.5 Q59.5 46.5 60.5 44.5 Z"/>
+<rect class="eng" x="66" y="34" width="23" height="8.4" rx="4.2"/><ellipse class="intake" cx="88.6" cy="38.2" rx="1.6" ry="3.6"/>
+<g class="gear"><line x1="46" y1="34.5" x2="46" y2="44"/><line x1="130" y1="34.5" x2="130" y2="44"/><circle cx="46" cy="45.5" r="2.4"/><circle cx="130" cy="45.5" r="2"/></g>
+<circle class="strobe" cx="62" cy="46" r="1.4"/><circle class="beacon" cx="84" cy="34.8" r="1.1"/>
+</svg></div></div>
+  </div>
+  <div class="card" style="left:808px;right:24px;top:72px;bottom:24px">
+    <div class="pass">
+      <div class="a"><small>BOARDING PASS · HJ108</small><div class="rt">랜딩 페이지 <i>→</i> 프리뷰 페이지 띄우기</div><div style="margin-top:8px;display:flex;align-items:center;gap:10px;font-size:12px;color:#8a8a8f"><span class="av atlas" style="width:20px;height:20px;font-size:9px">A</span>Atlas <span class="flap w"><b>H</b><b>O</b><b>L</b><b>D</b><b>I</b><b>N</b><b>G</b></span></div></div>
+      <div class="b"><span class="gno">G1</span><small>GATE</small></div>
+    </div>
+    <div class="bd">
+      <div class="bo">@Atlas A안으로 프리뷰 페이지 하나 만들어서 띄워줘.</div>
+      <div class="rc">Atlas에게 전달됨</div>
+      <div class="who"><span class="av atlas">A</span>Atlas · 10:22</div>
+      <div class="tl">파일 수정 · <code>src/pages/landing.tsx</code></div>
+      <div class="bi stamped">A안 색을 넣고 헤드라인 자리는 비워 뒀어요. 프리뷰를 만들려면 빌드가 필요해요.<svg class="pstamp" viewBox="0 0 100 100" aria-label="CLEARED 도장"><defs>
+<path id="sc1" d="M50,50 m-37,0 a37,37 0 1,1 74,0 a37,37 0 1,1 -74,0"/>
+<filter id="ink1" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="1.1" numOctaves="2" seed="4" result="nz"/><feColorMatrix in="nz" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.8 1.7" result="mk"/><feComposite in="SourceGraphic" in2="mk" operator="in"/></filter></defs>
+<g filter="url(#ink1)" fill="none" stroke="currentColor">
+<circle cx="50" cy="50" r="47" stroke-width="2.6"/><circle cx="50" cy="50" r="43" stroke-width="1"/><circle cx="50" cy="50" r="28.5" stroke-width="1.3"/>
+<text font-size="7.4" font-weight="700" letter-spacing="1.6"><textPath href="#sc1" startOffset="2%">CLEARED · HEJO TERMINAL · GATE G1 ·</textPath></text>
+<path d="M38 37.5 h17 l6 -3.2 h3 l-2.6 3.2 h3.4 l2.2 -2 h1.6 l-1.2 2.6 q1.6.8 0 1.6 l1.2 2.6 h-1.6 l-2.2 -2 h-3.4 l2.6 3.2 h-3 l-6 -3.2 h-17 q-1.6 -.8 0 -1.6z" fill="currentColor" stroke="none" transform="translate(-1 -3)"/>
+<text x="50" y="55" text-anchor="middle" font-size="10.5" font-weight="800" letter-spacing="1">CLEARED</text>
+<text x="50" y="64.5" text-anchor="middle" font-size="7.5" font-weight="600" letter-spacing=".8">10 DEC · 10:21</text>
+<line x1="31" y1="68.5" x2="69" y2="68.5" stroke-width=".8"/>
+<text x="50" y="75.5" text-anchor="middle" font-size="6" font-weight="600" letter-spacing=".6" style="font-family:-apple-system,'Apple SD Gothic Neo',sans-serif">파일 쓰기 허락</text>
+</g></svg></div>
+      <div class="ap"><span class="k">CLEARANCE REQUEST</span><br><b>명령을 실행해도 될까요?</b><pre>npm run build -- --preview</pre><div class="bt"><span class="y">한 번 허락</span><span>이 주제에서 항상</span><span class="n">거절</span></div></div>
+    </div>
+    <div class="pc2">
+      <div class="ph"><span class="cur"></span>Atlas에게 메시지 · @직원, /commands, /skills</div>
+      <div class="row2">
+        <span class="ch2 plus" title="파일 첨부"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+        <span class="ch2" data-menu="model"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><span class="lbl">Opus 5.5</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="ch2" data-menu="effort"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><span class="lbl">High</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="ch2" data-menu="perm"><span class="ic"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span><span class="lbl">Ask</span><svg class="cv" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+        <span class="sp"></span>
+        <span class="ch2" data-menu="ctx" title="컨텍스트 36%"><svg class="ring" viewBox="0 0 20 20"><circle class="tr" cx="10" cy="10" r="7.5"/><circle class="ar" cx="10" cy="10" r="7.5" stroke-dasharray="47.1" stroke-dashoffset="30.1" transform="rotate(-90 10 10)" stroke-linecap="round"/></svg></span>
+        <span class="vo" title="음성 대화"><svg viewBox="0 0 24 24"><path d="M3 10v4M7.5 6.5v11M12 3.5v17M16.5 7.5v9M21 10.5v3"/></svg></span>
+      </div>
+      <div class="pmenu" data-for="model" style="left:44px"><div class="mh">AI 모델 · Atlas</div><div class="mi sel" data-v="Opus 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Opus 5.5<small>가장 깊게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Sonnet 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Sonnet 5.5<small>빠르고 균형</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Haiku 5.5"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Haiku 5.5<small>가볍고 빠름</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Fable 5.2"><svg viewBox="0 0 24 24" style="stroke-width:2"><path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3 5.3 18.7M8.4 3.3l7.2 17.4M15.6 3.3 8.4 20.7M3.3 8.4l17.4 7.2M20.7 8.4 3.3 15.6"/></svg><div>Fable 5.2<small>긴 글·창작</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu" data-for="effort" style="left:130px"><div class="mh">추론 능력</div><div class="mi" data-v="Low"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Low<small>짧게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Medium"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Medium<small>보통</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi sel" data-v="High"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>High<small>깊게 생각</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Max"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.6 6.5A3 3 0 0 0 18 5M6 5a3 3 0 0 0 .4 1.5"/></svg><div>Max<small>최대한 깊게</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu" data-for="perm" style="left:150px;min-width:250px"><div class="mh">허용 정도</div><div class="mi sel" data-v="Ask"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg><div>Ask<small>명령·파일 쓰기마다 허락 요청</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Accept edits"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><div>Accept edits<small>파일 수정은 자동, 명령은 허락</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Plan"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg><div>Plan<small>계획만 세우고 실행 안 함</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div><div class="mi" data-v="Bypass"><svg viewBox="0 0 24 24"><path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.86-3.71"/><path d="M9.31 3.65a12.25 12.25 0 0 0 1.93-1.37 1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.8 9.8 0 0 1-.08 1.26"/></svg><div>Bypass<small>허락 없이 모두 실행</small></div><svg class="ck" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg></div></div>
+      <div class="pmenu ctx" data-for="ctx"><div class="mh" style="padding:0">컨텍스트</div><div class="bar3"><i></i></div><div class="kv"><span>사용</span><b>72K / 200K 토큰</b></div><div class="kv"><span>비율</span><b>36%</b></div><div class="kv"><span>이 주제 세션</span><b>HJ108 · Atlas</b></div></div>
+    </div>
+  </div>
+</div>
+</div><script>
+document.addEventListener('click',e=>{
+  const chip=e.target.closest('.pc2 .ch2[data-menu]'), item=e.target.closest('.pmenu .mi');
+  if(item){const m=item.closest('.pmenu'),pc=m.closest('.pc2'),k=m.dataset.for,c=pc.querySelector(`.ch2[data-menu="${k}"]`);
+    m.querySelectorAll('.mi').forEach(x=>x.classList.toggle('sel',x===item));
+    c.querySelector('.lbl').textContent=item.dataset.v;
+    if(k==='perm'){c.querySelector('.ic').innerHTML=item.querySelector('svg').outerHTML;}
+    m.classList.remove('show');c.classList.remove('open');return;}
+  document.querySelectorAll('.pmenu.show').forEach(m=>{if(!chip||m.dataset.for!==chip.dataset.menu||m.closest('.pc2')!==chip.closest('.pc2')){m.classList.remove('show');}});
+  document.querySelectorAll('.ch2.open').forEach(c=>{if(c!==chip)c.classList.remove('open');});
+  if(chip){const m=chip.closest('.pc2').querySelector(`.pmenu[data-for="${chip.dataset.menu}"]`);m.classList.toggle('show');chip.classList.toggle('open',m.classList.contains('show'));}
+});
+</script></body></html>

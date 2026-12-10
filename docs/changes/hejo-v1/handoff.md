@@ -1,94 +1,109 @@
-[설계 인계: HEJO-V1 / HEJO. v1 — Hermes에 연결하는 macOS 앱과 Hermes 플러그인]
+[설계 인계: HEJO-V1 / HEJO. v1 — 터미널 UI 앱, Hermes 플러그인, 펫]
 
 ## 0. 기준
 
-- 작성 기준: `d9b68e79558c475b5f39b9e14e74efc511798aa3` (main, 디자인 시안과 결정 요약만 있음. 제품 코드 없음)
-- 구현 기준(BASE): 이 인계서 보완을 포함한 `main` 최신 커밋. 구현 세션은 시작할 때 `git rev-parse main`으로 전체 해시를 기록해 보고한다. 구현과 검토가 끝날 때까지 `main`에 다른 커밋을 넣지 않는다.
-- 작성일: 2026-12-10 · 보완: 2026-12-10 · 실행 방법: 단일 세션 또는 병렬 세션. 세션별 지시문은 [run-guide.md](run-guide.md). 계획·검토는 계획 대화 또는 run-guide의 검토 세션
-- 결정 요약: `docs/changes/hejo-v1/brainstorm.md`
+- base_commit: `189297eb24a9615a4bfe9afd8a98546721e660db` (main). 이 위에 계획 문서 변경(이 파일, `brainstorm.md`, `design-drafts/hejo-mockup-v23.html` 추가, `run-guide.md` 삭제)이 커밋되지 않은 상태로 있다.
+- 작성일: 2026-12-10 · 보완: 2026-12-10(계획 검증 BLOCKED 지적 R1–R5 반영, [plan-review.md](plan-review.md)) · 상태: 승인 대기(계획 검증 켬) · 운영 모드: 병렬개발(연합개발 + 갈래별 하위 에이전트)
+- 결정 요약: [brainstorm.md](brainstorm.md). 이전 판(순차 계획과 run-guide)은 이 판으로 대체됐다.
+- 시작 절차(구현 담당):
+  1. `git switch -c hejo/v1 main`
+  2. 계획 문서 5건을 경로 지정으로 먼저 커밋한다: `git add docs/changes/hejo-v1/handoff.md docs/changes/hejo-v1/brainstorm.md docs/changes/hejo-v1/plan-review.md design-drafts/hejo-mockup-v23.html && git rm docs/changes/hejo-v1/run-guide.md && git commit -m "docs: HEJO v1 terminal plan"`. 이 커밋 해시를 BASE로 보고한다.
+  3. 구현과 검토가 끝날 때까지 `main`에 커밋하지 않는다.
+  4. 실행은 **두 단계**다(9절). 1단계(갈래 A·S)만 하고 커밋한 뒤 멈춰 `result`로 보고한다. 2단계(갈래 B·C·D·E)는 계획 담당의 계약 검토 통과 뒤 새 plan으로 받는다.
 
 ## 1. 공식 문서
 
-| 문서 | 상태 | 만드는 단계 |
+| 문서 | 상태 | 만드는 갈래 |
 | --- | --- | --- |
-| `docs/ARCHITECTURE.md` | 단계 A에서 신설. 전역 구조·칸(공용/개인) 경계의 원본 | A |
-| `docs/api-contract.md` | 단계 A에서 신설. Hermes 웹 API 사용 범위와 HEJO. 플러그인 HTTP·이벤트 계약의 원본 | A |
-| `docs/api-examples/` | 단계 A에서 신설. 계약의 요청·응답·오류·이벤트 예시 JSON. B와 C의 시험이 같은 파일을 읽는다 | A |
-| `design-drafts/hejo-mockup-v3.html`, `-v6.html` | 임시 UI 참고용(최종 아님) | 변경 금지 |
+| `docs/ARCHITECTURE.md` | 신설. 전역 구조·칸(공용/개인) 경계 원본 | A |
+| `docs/api-contract.md` | 신설. Hermes 웹 API 사용 범위와 `hejo_app` 플러그인 HTTP·이벤트·페이지 계약 원본 | A |
+| `docs/api-examples/` | 신설. 계약의 요청·응답·오류·이벤트 예시. B와 C 시험이 같은 파일을 읽는다 | A |
+| `design-drafts/hejo-mockup-v23.html` | **확정 시안.** D·E 화면의 기준 | 변경 금지 |
+| `docs/changes/hejo-v1/plan-review.md` | 계획 검증 지적별 처분 기록 | 계획 담당 작성, 구현 담당은 시작 절차 2번에서 커밋만 |
+| `docs/changes/hejo-v1/contract-review.md` | 1단계 결과의 계약 검토 기록(9절 관문) | 계획 담당 작성, 구현 담당은 2단계 시작 때 커밋만 |
+| `design-drafts/hejo-mockup-v0~v6.html` | 과거 시안(참고 안 함) | 변경 금지 |
+| 기존 펫 원본 | 사용자 GitHub 계정의 공개 저장소 `hejo`(`gh repo view hejo`로 찾는다) @ `79eb75a04e664c893ca496bd0453e2d5f1881890`의 `app/Sources/Pet*.swift`, `GenieView.swift`, `BubbleReveal.swift`, `BubbleReply.swift`, `ThreeTap*.swift`, `SpriteAtlas.swift`, `app/Resources/Pet/` | E가 이식 |
 
-계약 원본은 `docs/api-contract.md` 하나이고, `docs/api-examples/`는 그 계약의 일부다(둘이 다르면 계약 오류). B와 C는 이 둘을 그대로 구현하며, 계약을 고쳐야 하면 구현을 멈추고 10절 절차를 따른다.
+계약 원본은 `docs/api-contract.md` 하나이고, `docs/api-examples/`는 그 일부다(둘이 다르면 계약 오류). 계약 수정은 10절 절차를 따른다.
 
 ## 2. 요구와 수락 기준
 
-구조: **프로젝트(직원 1~다수) → 주제별 채팅 → 채팅창.**
+구조: **프로젝트(직원 1~다수) → 주제 → 채팅.** 주제가 대화 단위이며 메시지에 따로 다는 답글은 없다.
 
-| AC | 수락 기준 | 주로 확인하는 단계·검사 |
+| AC | 수락 기준 (정상·실패·경계) | 갈래 · 확인 |
 | --- | --- | --- |
-| AC1 | `docs/ARCHITECTURE.md`에 완성 상태 한 문장, 공항 비유와 실제 위치 대응표, 칸 표(칸/원본 위치/둘 것/두지 않을 것/쓰기 주체/수명), 설치·갱신·제거 때 보존·삭제 주체, 공용·개인 경계와 기계 검사 방법이 있고, `AGENTS.md` 맨 위에 요약과 링크가 있다. | A · 문서 대조 |
-| AC2 | `scripts/check-private.sh`가 git 추적 파일과 추적 전 파일(무시 파일 제외, `design-drafts/` 포함) 전체를 검사해 종료 코드 0으로 끝나고, `--self-test`는 홈 경로·사설/CGNAT IP·토큰 형태·이메일 패턴 픽스처를 모두 잡아낸다. 사용자 고유 패턴은 git에서 무시하는 로컬 파일로만 추가한다. | A · C5 |
-| AC3 | 플러그인 `hejo_app`은 기존 `hejo`·`conduit_push`와 이름이 겹치지 않고, 모든 테스트는 임시 `HERMES_HOME`에서만 실행되며 실제 `~/.hermes`를 읽거나 쓰지 않는다. | B · C4 |
-| AC4 | 플러그인 API로 프로젝트(직원 1~다수) 생성·수정·삭제, 프로젝트 안 주제별 채팅 생성·보관, 직원 배치·해제와 담당 지정이 저장되고 다시 불러와도 유지된다. | B · C4 |
-| AC5 | 주제 채팅에 보낸 메시지는 @멘션된 직원에게, 멘션이 없으면 프로젝트 담당에게 전달되고, 직원마다 주제별 Hermes 세션이 하나로 고정되며 답변이 스트림 이벤트로 돌아온다(가짜 Hermes 실행기로 검증). | B · C4 |
-| AC6 | 메시지에 스레드를 달면 부모 메시지가 기록되고 같은 직원의 맥락으로 이어지며, 직원의 허락 요청이 대기 목록과 이벤트로 노출되고 허락·거절 응답이 Hermes로 전달된다. | B · C4 |
-| AC7 | 역할 템플릿(리서처·작가·개발자·비서·분석가)으로 Hermes 프로필을 만들어 기본 도구·스킬을 지급하고 지정 프로젝트에 배치한다. 연결이 필요한 도구는 연결 필요 목록으로만 표시한다(가짜 Hermes로 검증). | B · C4 |
-| AC8 | HejoCore가 Hermes 주소 자동 감지(`127.0.0.1:9119` 시도), 로그인과 키체인 저장, 상태·프로필·세션·플러그인 API 호출, SSE 스트림 해석을 제공하고 Swift Testing(모의 URLProtocol)으로 검증된다. | C · C1, C2 |
-| AC9 | HejoApp이 빌드되어 연결 → 프로젝트·주제 목록 → 채팅창(실시간 답변, 허락 버튼) → 스레드 → 직원 고용 → 할 일 목록 화면이 이어진다. 화면 로직은 HejoApp에만 있고 HejoCore에 섞이지 않아 UI를 교체할 수 있다. | D · C3, 코드 대조 |
-
-B와 C가 같은 계약을 같게 해석했는지는 AC4–AC8 공통으로 `docs/api-examples/` 예시 시험(9절 B·C)으로 확인한다.
+| AC1 | `docs/ARCHITECTURE.md`에 완성 상태 한 문장, 공항 비유↔실제 위치 대응표, 칸 표(칸/원본 위치/둘 것/두지 않을 것/쓰기 주체/수명), 설치·갱신·제거 때 보존·삭제 주체, 공용·개인 경계와 기계 검사 방법이 있다. 최소 칸: 앱 코드, 플러그인 코드, 문서·시안, 펫 그림(공용, 기존 LICENSE 동봉), 앱 인증 정보(개인·키체인), 앱 화면 페이지 캐시(개인·메모리만), 펫 설정(개인·UserDefaults, 인증 정보 금지), 플러그인 DB(개인·`$HERMES_HOME/hejo_app/`), Hermes 세션·프로필(개인·Hermes 소유). `AGENTS.md` 맨 위에 요약·링크가 있다. | A · 문서 대조 |
+| AC2 | `scripts/check-private.sh`가 추적 파일과 추적 전 파일(무시 파일 제외) 전체를 검사해 종료 0이고, `--self-test`가 홈 경로·사설/CGNAT IP·토큰 형태·이메일 픽스처를 모두 잡는다. 로컬 개인 패턴은 무시되는 `.private-patterns`로만 추가한다(작업 폴더 최상위 → 주 저장소 최상위 순, 없으면 경고 한 줄). 걸린 곳은 `파일:줄: 종류`만 출력한다. 검사 대상은 두 묶음으로 나눈다. (1) **일반 검사**: 대상 파일 전체에서 픽스처 파일 `scripts/fixtures/private-samples.txt` 한 경로를 스크립트 안 상수로 뺀다(허용 목록과 무관). (2) **`--self-test`**: 그 픽스처만 읽고, 빈 줄·`#` 줄을 뺀 모든 줄이 줄마다 적힌 기대 종류로 잡혀야 하며, 픽스처 안 `# clean` 구역의 정상 줄(`127.0.0.1`, `localhost`, `user@example.com`, 허용 noreply 주소)은 하나도 잡히면 안 된다. 이것과 별개로 저장소의 `scripts/private-allow.txt`에 **파일 경로 단위** 예외를 둘 수 있으며, 허용 대상은 펫 그림의 `LICENSE` 한 파일뿐이다. 그 밖의 경로가 적혀 있거나 와일드카드가 있으면 일반 검사가 실패한다. 시험 시나리오: 픽스처를 지운 사본에서 일반 검사 0, 픽스처 줄 하나를 정상 파일에 복사하면 일반 검사 1, 허용 목록에 다른 경로를 넣으면 1(`--self-test`가 임시 git 저장소에서 이 셋을 확인한다). | A·S · C5 |
+| AC3 | 플러그인 id `hejo_app`은 기존 `hejo`·`conduit_push`와 겹치지 않고, 모든 테스트가 임시 `HERMES_HOME`에서만 돌며 실제 `~/.hermes`를 읽거나 쓰지 않는다(접근 시 실패하는 방어 테스트 포함). | B · C4 |
+| AC4 | 프로젝트(직원 1~다수) 생성·수정·삭제, 직원 배치·해제, 담당 지정, 주제 생성·보관이 저장되고 다시 불러와도 유지된다. 주제마다 프로젝트 안 일련번호가 붙는다: API에는 정수 `flight_no`(1부터, 프로젝트 안에서 유일, 보관·삭제 뒤에도 재사용 안 함)와 전체 편명 `flight_code` = `HJ` + 최소 3자리 0채움(`HJ001`, `HJ999`, `HJ1000`, `HJ123456`)을 준다. 글자판 5칸 표시 규칙은 AC11. 담당 직원을 해제하면 담당은 비게 된다(묵시적 대체 금지). | B · C4 |
+| AC5 | 받는 직원 결정: @멘션이 있으면 멘션된 직원들(중복 제거, 멘션 순서), 없으면 그 주제에서 **마지막으로 답을 끝낸 직원**(`message.completed`가 가장 늦은 직원 메시지의 작성자, 실패·취소 답은 제외), 그것도 없으면 프로젝트 담당. 멘션한 직원이 프로젝트 멤버가 아니거나 받을 직원이 없으면 아무것도 저장·전달하지 않고 오류를 반환한다. 저장 관계는 4절: 사용자 메시지는 한 줄, 수신자마다 전달(delivery) 한 줄, 직원 답은 자기 전달을 가리키는 메시지 한 줄. 직원마다 (주제, 직원) Hermes 세션 하나로 고정되고, 답변은 스트림 이벤트(전달 id·작성 직원 포함)로 돌아온다. 다른 직원의 지난 발화를 맥락으로 붙일 때 최대 글자 수는 이름 있는 상수 하나로 둔다. 필수 시험: 두 직원 멘션 → 사용자 메시지 1·전달 2·서로 다른 세션 2, 가짜 Hermes가 두 답을 엇갈린 순서로 스트림해도 각 답의 작성 직원·전달이 맞음, 저장소를 새로 열어 다시 조회해도 같음, 다음 멘션 없는 메시지는 나중에 끝낸 직원에게 감, 같은 직원을 다시 부르면 같은 세션. | B · C4(가짜 Hermes) |
+| AC6 | 허락 요청이 대기 목록·이벤트로 노출되고, 응답 `allow_once` / `allow_always_topic` / `deny`가 Hermes로 전달된다. 이미 응답된 요청에 다시 응답하면 충돌 오류. `allow_always_topic`은 같은 주제의 같은 종류 요청을 다시 묻지 않는다. 직원의 질문(Hermes `clarify` 도구, 형식 [미확인])도 대기 항목으로 노출되고 답이 전달된다. | B · C4 |
+| AC7 | 역할 템플릿(리서처·작가·개발자·비서·분석가)으로 Hermes 프로필을 만들어 기본 도구·스킬을 지급하고 지정 프로젝트에 배치한다. 연결이 필요한 도구는 목록으로만 표시한다. | B · C4 |
+| AC8 | 입력창 설정: (주제, 직원)마다 AI 모델·추론 능력(Low/Medium/High/Max)·허용 정도(Ask/Accept edits/Plan/Bypass, 기본 Ask)를 저장하고 다음 턴에 Hermes 실행기에 전달한다. 고를 수 있는 모델 목록과 컨텍스트 사용량(사용 토큰/한도, 알 수 없으면 `null`)을 API로 준다. Hermes가 지원하지 않는 항목은 계약에 `[미확인]`, 응답에 `"applied": false`로 표시한다. | A·B·C · C4, C2 |
+| AC9 | 점진 로딩: 프로젝트 목록, 프로젝트별 주제 목록, 주제별 메시지 목록이 모두 `limit`와 불투명 커서(`before`/`after`)로 페이지를 준다. 정렬은 안정적이고 페이지 경계에서 중복·누락이 없다. 페이지 상한(항목 수·바이트)은 계약의 상수이며, 만료된 커서는 `cursor_expired` 오류를 준다. | A·B · C4 |
+| AC10 | HejoCore: Hermes 주소 자동 감지(`127.0.0.1:9119`), 로그인과 키체인 저장, 상태·프로필·플러그인 API 호출, SSE 해석, 그리고 **페이지 로더**(처음 한 페이지, 끝에서 정해진 거리 안에 들어오면 다음 페이지를 미리 요청, 같은 페이지 중복 요청 없음, 메모리 보관 상한을 넘으면 화면에서 먼 페이지부터 내림, 커서 만료 시 다시 시작)를 제공한다. Swift Testing과 모의 URLProtocol로 검증한다. UI 코드 금지. | C · C1, C2 |
+| AC11 | 터미널 화면이 v23과 같은 영역·순서로 만들어진다: 위쪽 막대(경로 프로젝트›주제, 시각, 연결 상태, '내 답 필요 N' — 누르면 HOLDING·PAGING 주제로 차례로 이동), 왼쪽 GATES(프로젝트 박스 2줄, 스크롤, 새 프로젝트), 무빙워크, 가운데(직원 카드: 작업 중이면 테두리 회전 빛·허락 대기면 호박 테두리, ＋ 고용 / 출발 안내판: 편명 5칸·상태 8칸 고정 글자판(편명 5칸 표시: `flight_no` 1–999는 `HJ001`–`HJ999`, 1000–9999는 `H1000`–`H9999`, 10000–99999는 `10000`–`99999`, 100000 이상은 `*` + 끝 4자리. 탑승권 머리와 도움말에는 항상 전체 `flight_code`), ALL·ACTIVE·DONE 필터, BOARDING 줄 초록 진행선, 스크롤, 새 주제), 아래 활주로(주제가 DEPARTED로 바뀔 때마다 그 편명을 단 비행기가 한 번 이륙, 유도로 대기 비행기, TODAY 이륙 수), 오른쪽 채팅(탑승권 머리, 허락 카드, 허락한 일은 말풍선 위 반투명 원형 CLEARED 도장, 입력창: ＋·모델·추론·허용·컨텍스트·음성 버튼 자리, 마이크 없음). 상태 단어는 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN. 세 목록은 AC10 로더로 스크롤에 맞춰 이어 불러온다. 라이트·다크와 '동작 줄이기'를 지원한다. 화면 로직은 HejoApp에만 있다. | D · C3, C6, 코드·시안 대조 |
+| AC12 | 창 동작: 앱은 Dock 아이콘 없는 상주 앱(실행 중 `NSApp.setActivationPolicy(.accessory)`)이고 메뉴 막대 아이콘이 있다. 터미널 창은 테두리 없는 `NSPanel`(포커스 빼앗지 않음), 높이 `.floating`(메뉴 막대 영역에 닿으면 그 위), `collectionBehavior`에 `.canJoinAllSpaces`·`.fullScreenAuxiliary`를 포함해 다른 앱의 전체화면 위에도 뜬다. | D · C3, 코드 대조, 실제 화면 [미검증] |
+| AC13 | 펫: 기존 `hejo` 저장소 펫을 이식한다. 그림(spritesheet·approval-phone·doze·wave)과 기존 LICENSE를 그대로 넣는다. 자세는 HejoCore 상태에서 정해진다(쉬기, 좌우 이동, 손 흔들기(보낸 직후), 점프(마우스 진입), 오류, 폰 흔들기(허락·질문 대기), 작업 중, 컴퓨터(답 대기), 8방향 따라보기(10초), 졸기(180초 무활동)). 말풍선(허락·오류·작성 중·답장 알림, 버튼으로 바로 허락·답하기). 펫 클릭과 세 손가락 탭으로 **터미널 창 전체**가 펫에서 펼쳐지고, 닫으면 펫으로 빨려 들어간다(기존 GenieView 방식). 펫 창도 AC12와 같이 전체화면 위에 뜬다. 세 손가락 탭은 설정에서 끌 수 있고, 비공개 프레임워크를 열지 못하면 조용히 꺼지며 다른 기능은 그대로 동작한다. 펫 설정 창이 있다. '동작 줄이기'에서는 움직임이 멈춘다. | E · C3, C6, 실제 화면·트랙패드 [미검증] |
 
 핵심 실패 동작:
 
-- 인증 실패·연결 실패는 이유를 구별해 드러낸다(401/403 = 자격 문제, 연결 거부·시간 초과 = 주소/서버 문제). 조용한 재시도나 빈 화면 금지.
-- 받는 직원이 프로젝트에 없거나 담당이 없으면 메시지를 보내지 않고 오류를 반환한다(묵시적 대체 금지).
-- 허락 요청은 한 번만 응답된다. 이미 응답된 요청에 다시 응답하면 충돌 오류.
-- 모든 테스트는 실제 `~/.hermes`와 실제 키체인 항목을 건드리지 않는다.
+- 인증 실패(401/403)와 연결 실패(거부·시간 초과)를 구별해 드러낸다. 조용한 재시도·빈 화면 금지.
+- 받을 직원이 없거나 멤버가 아니면 보내지 않고 오류. 허락 중복 응답은 충돌 오류.
+- 페이지 요청 실패는 이미 보인 내용을 지우지 않고 그 자리에 재시도 표시를 둔다.
+- 모든 테스트는 실제 `~/.hermes`, 실제 키체인, 실제 트랙패드에 의존하지 않는다.
 
 ## 3. 반드시 유지할 기존 계약
 
-- Hermes 본체와 이 호스트의 기존 플러그인(`hejo`, `conduit_push` 등)은 수정하지 않는다. 새 플러그인 id는 `hejo_app`.
-- Hermes 웹 API는 소비만 한다. Hermes 쪽 동작을 바꾸는 패치는 범위 밖.
-- `design-drafts/`와 `docs/changes/hejo-v1/brainstorm.md`는 수정하지 않는다.
+- Hermes 본체와 이 호스트의 기존 플러그인(`hejo`, `conduit_push` 등)은 수정하지 않는다. Hermes 웹 API는 소비만 한다.
+- 이 저장소의 `design-drafts/`, `docs/changes/hejo-v1/brainstorm.md`, `docs/changes/hejo-v1/handoff.md`는 구현 담당이 고치지 않는다.
+- 기존 `hejo` 저장소 저장소는 읽기만 한다(내려받기는 저장소 밖 임시 폴더, 작업 뒤 삭제).
 
 ## 4. 변경 후 책임 소유와 흐름
 
 ```
-HejoApp(SwiftUI, 임시 UI) ─▶ HejoCore(Swift: 모델·감지·인증·HTTP·SSE)
-        │ HTTPS/HTTP, Hermes 웹앱 인증 공유
+펫(HejoApp/Pet) ──클릭·세 손가락 탭──▶ 터미널 창(HejoApp/Terminal, NSPanel)
+        └──────── 상태·말풍선 ◀──────┐
+HejoApp(SwiftUI·AppKit, 화면 로직) ─▶ HejoCore(모델·감지·인증·HTTP·SSE·페이지 로더)
+        │  Hermes 웹앱 인증 공유
         ▼
-Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles, /api/sessions …)
-        └─ /api/plugins/hejo_app/… ─▶ 플러그인 hejo_app(Python)
-                                        ├─ store: $HERMES_HOME/hejo_app/hejo.db (SQLite)
-                                        ├─ routing: @멘션 → 해당 직원, 없으면 프로젝트 담당
-                                        ├─ sessions: (주제, 직원)마다 Hermes 세션 1개 고정
-                                        ├─ approvals: Hermes 허락 요청 중계
-                                        ├─ events: SSE로 앱에 전달
-                                        └─ hire: 역할 템플릿 → Hermes 프로필 생성
+Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
+        └─ /api/plugins/hejo_app/… ─▶ hejo_app(Python)
+              store: $HERMES_HOME/hejo_app/hejo.db (SQLite, 스키마 버전 테이블)
+              routing · sessions((주제,직원)당 1) · approvals/questions · settings(모델·추론·허용)
+              pages(커서) · events(SSE since 커서) · hire(역할 템플릿)
 ```
 
-- **대화 원본**: 주제 채팅의 메시지 목록(사용자·직원 발화, 스레드 부모)은 플러그인 DB가 원본. 각 직원의 실제 추론 맥락은 그 직원의 Hermes 세션이 원본. 둘을 `messages.session_id`로 연결한다.
-- **여러 직원 맥락**: 직원 X에게 보낼 때 X의 마지막 턴 이후 그 주제에 올라온 다른 참여자 발화를 앞에 붙여 보낸다. 붙이는 최대 글자 수는 이름 있는 상수 하나로 둔다.
-- **스레드**: 메시지에 `parent_id`를 둔다. 스레드 답글은 부모 메시지를 쓴 직원(사용자 메시지가 부모면 그 메시지를 받은 직원)에게 같은 (주제, 직원) 세션으로 전달한다.
-- **인증 정보**: 앱은 Hermes 주소·계정을 macOS 키체인에만 저장한다. UserDefaults·파일·로그에 쓰지 않는다.
+- 대화 원본: 주제의 메시지 목록은 플러그인 DB, 직원의 추론 맥락은 그 직원의 Hermes 세션. 저장 관계(이름은 A가 계약에서 확정, 관계는 이대로):
+  - `topic_sessions(topic_id, profile, hermes_session_id)`: (주제, 직원)마다 한 줄, 유일 제약.
+  - `messages(id, topic_id, seq, author_kind user|agent, author_profile, delivery_id, text, state, created_at, completed_at)`: 사용자 메시지는 수신자 수와 관계없이 한 줄(`delivery_id` 없음). 직원 답은 자기 전달을 가리킨다.
+  - `deliveries(id, message_id, recipient_profile, topic_session, state queued|running|done|failed, reply_message_id)`: 사용자 메시지의 수신자마다 한 줄. Hermes 세션과의 연결은 전달 → `topic_sessions`로만 한다.
+  - 전송 응답은 사용자 메시지와 `deliveries[]`(수신자·상태)를 함께 준다. 메시지 목록 페이지의 직원 답에는 `author_profile`·`delivery_id`가 있다.
+- 화면 캐시: HejoCore 페이지 로더가 메모리에만 들고, 디스크에 쓰지 않는다.
+- 인증 정보: 키체인에만 저장. UserDefaults·파일·로그 금지. 펫 설정은 UserDefaults 가능(인증 정보 금지).
+- 펫과 터미널 연결: 앱 진입점(공유 파일)이 펫 컨트롤러와 터미널 창 컨트롤러를 만들고 서로 연결한다. 펫은 터미널 창의 공개 메서드(보이기·숨기기·화면 캡처·프레임)만 쓴다.
 
 ## 5. 기존 경로 판정
 
-신규 저장소라 대체 경로 없음. 기존 `hejo` 플러그인·`hejo.app`은 무관하며 손대지 않는다.
+신규 저장소라 이 저장소 안의 대체 경로는 없다. 이전 판 계획 문서 `run-guide.md`는 **제거**(병렬개발 호스트 흐름으로 대체). 기존 `hejo` 저장소의 펫은 **이식**(원본 저장소는 그대로 유지). 그 밖의 기존 hejo 앱 기능은 이식하지 않는다.
 
 ## 6. 위험도와 증거 수준
 
-- 위험도: **고위험 요소 포함 일반 작업.** 인증 정보 저장, 개인정보 경계, 저장 구조 신설은 고위험 기준으로 검증한다(공통 4절). 근거: 공개 배포를 전제로 한 자격 증명·개인정보 처리.
-- 필요한 증거 수준: 단계 A·C·D는 **1**(빌드)과 시험 통과, 단계 B·C의 통신 동작은 **2**(가짜 Hermes·모의 URLProtocol 대역 통합). 실제 Hermes 대상 실행(**3**)은 이번 범위가 아니며 사용자 승인 뒤 별도로 한다. 2를 3으로 보고하지 않는다.
-- AC9의 화면 흐름은 빌드(1)와 코드 대조까지만 확인한다. 앱을 띄워 화면을 넘겨 보는 확인은 이번 범위에서 `[미검증]`으로 보고한다.
-- B와 C의 통신 동작이 서로 맞는지는 실제 연결 없이 공용 예시 JSON 시험으로만 확인한다(수준 2). 실제 앱↔플러그인 연결은 `[미검증]`이다.
-- 롤백: 신규 저장소이므로 단계별 커밋 되돌리기로 충분. 실제 Hermes에 설치하지 않으므로 호스트 롤백 없음.
+- 위험도: **고위험 요소 포함 일반 작업.** 고위험 기준 검증 대상: 인증 정보 저장, 개인정보 경계, 저장 구조 신설, 비공개 프레임워크(`MultitouchSupport`) 사용, 다른 앱 전체화면 위 창 표시.
+- 필요한 증거 수준:
+  - A·S: 1 + C5·C7, 그리고 계획 담당의 계약 검토 관문(9절 K1–K6).
+  - B·C: 2(가짜 Hermes, 모의 URLProtocol, 공용 예시 JSON). 예시 시험은 8절의 관측값 기준(실제 HTTP 처리·잡은 요청·실제 방출 SSE)을 만족해야 2로 인정한다.
+  - D·E: 1(빌드) + 순수 로직 시험(C6)과 코드·시안 대조. 화면 모양·애니메이션·전체화면 위 표시·트랙패드 세 손가락 탭은 실제 화면이 필요하므로 이번 범위에서 `[미검증]`으로 보고하고, 사용자가 실행할 수동 확인 목록(AC11·AC12·AC13 항목별)을 impl-report에 남긴다.
+  - 실제 Hermes 대상 실행(3)은 범위 밖. 2를 3으로 보고하지 않는다.
+- 롤백: 신규 저장소이므로 갈래별 커밋 되돌리기. 실제 Hermes에 설치하지 않는다.
 
 ## 7. 변경 성격
 
-신규 구현(의미 변경 해당 없음).
+신규 구현. 펫은 기존 동작을 보존하는 이식이며, 비교 방법은 원본과 같은 자세·시간표(`PetAnimationTimeline` 프레임 길이), 말풍선 종류, 여닫기 단계가 같은지 코드 대조와 로직 시험으로 확인한다.
 
 ## 8. 수락 시험
 
-수락 시험 파일은 따로 두지 않는다. 각 AC는 구현 담당이 쓰는 구현 범위 시험과 필수 검사 C1–C5로 확인하고, 계획 담당이 검토 때 AC별로 직접 대조한다. 기대값 출처는 이 인계서와 `docs/api-contract.md`.
+수락 시험 파일은 따로 두지 않는다(코드 미작성). 각 AC는 구현 범위 시험과 아래 검사로 확인하고, 계획 담당이 검토 때 AC별로 직접 대조한다. 기대값 출처는 이 인계서, `docs/api-contract.md`, v23 시안, 기존 `hejo` 저장소 원본.
 
 | 검사 | 명령(저장소 최상위에서 실행) |
 | --- | --- |
@@ -97,107 +112,117 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles, /api/sessions …)
 | C3 | `swift build --package-path apps/macos/HejoApp` |
 | C4 | `uv run --directory plugin --with pytest python -m pytest -q tests` |
 | C5 | `bash scripts/check-private.sh --self-test && bash scripts/check-private.sh` |
+| C6 | `swift test --package-path apps/macos/HejoApp` |
+| C7 | `python3 -I scripts/check-examples.py` (표준 라이브러리만) |
 
-모든 단계의 커밋은 C5를 통과해야 한다(추가한 파일에 개인정보가 없어야 함). 테스트가 만든 임시 폴더는 실행 끝에 지운다.
-
-검사 로그는 저장소 밖 `../hejo-logs/<세션>/<검사>.log`에 둔다(`<세션>`: `single`, `a`, `b`, `c`, `d`, `integrate`, `review`). 병렬 작업 폴더도 저장소와 같은 부모 폴더에 만들므로 어느 작업 폴더에서든 같은 위치를 가리킨다. 빌드 로그에는 실제 홈 경로가 찍히므로 저장소에 넣지 않고, 보고서에는 로그 경로와 종료 코드만 적는다(로그 내용을 옮겨 적지 않는다).
+- 테스트는 Swift Testing(`import Testing`, XCTest 없음)과 uv + pytest. 임시 폴더는 실행 끝에 지운다.
+- 검사 로그는 저장소 밖 `../hejo-logs/<갈래 또는 integrate>/<검사>.log`. 보고에는 경로와 종료 코드만 적는다.
+- C7(예시 정합 검사)은 `docs/api-examples/`의 모든 `.json`이 파싱되고 형식(HTTP: `method`·`path`·`request`·`status`·`response`, 이벤트: `event`·`id`·`data`)을 갖추는지, 계약의 "예시 파일 목록" 표와 실제 파일이 **양방향으로** 일치하는지, 계약의 경로 표의 경로마다 성공 예시와 오류 예시가 하나 이상인지, `plugin/events.sse`에 이벤트 9종이 계약 순서대로 있고 여러 줄 `data:`가 하나 이상인지 확인한다.
+- 공용 예시 시험은 **예시를 읽는 것만으로 통과하면 안 된다.** 공통: 확인한 예시 수가 해당 폴더의 예시 파일 수와 같지 않으면 실패(조용한 건너뜀 금지).
+  - B `plugin/tests/test_contract_examples.py`: 플러그인이 Hermes에 등록하는 **공개 라우터**를 테스트용 앱에 붙여 ASGI 테스트 클라이언트로 HTTP 요청을 실제로 보낸다(핸들러 함수 직접 호출 금지). 성공 예시마다 필요한 앞 상태를 픽스처로 만든 뒤 요청 예시를 그대로 보내 (1) 상태 코드가 같고 (2) 응답 JSON의 키 집합과 값 종류가 재귀적으로 같으며(배열은 원소마다), (3) 오류 예시는 상태 코드와 오류 `code`가 같다. 이벤트는 가짜 Hermes로 시나리오(전송·두 직원 응답·허락·질문·주제 상태 전환)를 실제로 돌려 events 경로의 SSE 출력을 받아, 9종이 모두 나오고 각 `data`의 키·종류가 예시와 같으며 `since` 커서로 다시 받으면 그 뒤 이벤트만 나오는지 확인한다.
+  - C `ContractExampleTests.swift`: 요청 예시마다 해당 클라이언트 메서드를 호출해 `MockURLProtocol`이 **잡은 실제 요청**의 메서드·경로·쿼리·JSON 본문(키 순서 무시)이 예시와 같은지 확인한다. 모의 응답으로 예시 응답을 돌려주고, 디코드된 모델을 다시 인코드한 JSON의 키·종류가 예시와 같은지 확인한다. 오류 예시는 401→자격 문제, 403→권한 문제, 409→충돌, `cursor_expired`, 받는 직원 없음, 멤버 아님, 미지원 설정이 각각 정해진 타입 오류로 던져지는지 확인한다. `events.sse`는 여러 바이트 경계(1·7·64바이트 조각, 한 번에 전체)로 나눠 `SSEParser`에 넣어도 9종이 같은 순서·같은 `id`로 나오고 여러 줄 `data:`가 `\n`으로 이어 붙는지, 타입 있는 이벤트로 디코드되는지 확인한다.
+- D·E 로직 시험 최소 항목: 상태→글자판 문자열(고정 칸 수·공백 채움), 편명 5칸 표시 경계값(`flight_no` 1, 999, 1000, 9999, 10000, 99999, 100000, 123456), 받는 직원 표시, '내 답 필요' 이동 순서, DEPARTED 전환 때 이륙 한 번, 펫 자세 결정(`PetActivity`·`PetAnimationTimeline` 원본과 같은 표), 세 손가락 탭 실패 시 꺼짐 상태.
+- B 시험 최소 항목에 `flight_code` 경계값(1→`HJ001`, 999, 1000→`HJ1000`, 보관·삭제 뒤 재사용 안 함)과 AC5 필수 시험을 포함한다.
 
 ## 9. 작업 범위와 순서
 
-단계 의존: A가 먼저, B와 C는 A에만 의존(서로 독립), D는 C에 의존한다. 한 세션이면 A → B → C → D 순서로, 여러 세션이면 A → (B ∥ C) → D → 합치기로 진행한다. 세션별 지시문은 [run-guide.md](run-guide.md)에 있다. 어느 방식이든 A가 끝나면 B·C를 시작하기 전에 계약 검토(run-guide의 규약 검토)를 통과해야 한다. 단계마다 해당 검사를 통과시킨 뒤 커밋을 하나 이상 남기고 다음으로 넘어간다. 단계별 파일 목록 밖의 파일이 필요하면 만들지 말고 보고한다.
+병렬 갈래: **있음.** 각 갈래는 담당 파일이 겹치지 않고 따로 검사할 수 있다. 공식 원본은 각 단계 plan 상태 블록의 `branches`다. 호스트는 plan에 있는 갈래마다 하위 에이전트 실행 기록을 요구하므로, 계약 검토 관문을 두기 위해 **두 단계 plan**으로 나눈다.
 
-| 단계 | 내용 | 통과할 검사 | 선행 |
-| --- | --- | --- | --- |
-| A | 기본 문서·API 계약·예시·개인정보 검사 | C5 | 없음 |
-| B | HEJO. Hermes 플러그인 | C4, C5 | A(계약 검토 통과) |
-| C | HejoCore Swift 패키지 | C1, C2, C5 | A(계약 검토 통과) |
-| D | HejoApp 임시 UI | C1, C3, C5 | C |
+**1단계 (지금 plan): 계약과 검사 도구**
 
-### A — 기본 문서·API 계약·개인정보 검사 (난이도 중)
+| 갈래 | 내용 | 담당 파일 | 선행 | 난이도 | 완료 조건 |
+| --- | --- | --- | --- | --- | --- |
+| A | 문서·계약·예시 | `.gitignore`, `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/api-contract.md`, `docs/api-examples/` | 없음 | 어려움 | AC1, 계약에 AC4–AC9 전 경로·이벤트 9종·페이지·설정·오류·저장 관계(4절)·편명 규칙 |
+| S | 개인정보 검사·예시 정합 검사 | `scripts/` | A | 보통 | AC2, C5·C7 통과(A의 결과물 대상) |
 
-파일: `.gitignore`, `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/api-contract.md`, `docs/api-examples/` 아래 예시 파일 전부, `scripts/check-private.sh`, `scripts/fixtures/private-samples.txt`
+1단계 공유 파일: 계획 문서 5건(시작 절차 2번, 내용 수정 금지), `docs/changes/hejo-v1/impl-report.md`(1단계 절), `docs/changes/hejo-v1/contract-review.md`(계획 담당 작성, 구현 담당은 커밋만).
 
-1. `docs/ARCHITECTURE.md`(15-design-guide 2절 형식): 완성 상태 한 문장, 공항 비유↔실제 위치 표, 칸 표(칸/원본 위치/둘 것/두지 않을 것/쓰기 주체/수명). 최소 칸: 앱 코드(공용), 플러그인 코드(공용), 문서·시안(공용), 앱 인증 정보(개인·키체인), 플러그인 DB(개인·`$HERMES_HOME/hejo_app/`), Hermes 세션·프로필(개인·Hermes 소유). 설치·갱신·제거 때 무엇을 누가 보존·삭제하는지, 공용/개인 경계를 `scripts/check-private.sh`로 기계 검사한다는 문장.
-2. `AGENTS.md` 맨 위: 3–5줄 요약(개인정보 금지, 계약 원본 위치, 검사 명령)과 ARCHITECTURE 링크.
-3. `docs/api-contract.md`: 로컬 Hermes 소스와 Conduit 저장소(패턴만)를 확인해 다음을 확정한다. 확인하지 못한 항목은 `[미확인]`으로 표시하고 결과 보고에 적는다.
-   - 읽기 허용 범위: Hermes 소스 폴더 `~/.hermes/hermes-agent/`의 **읽기만** 허용한다. 그 밖의 `~/.hermes` 아래(설정·인증·DB·세션·프로필·로그)는 읽지도 쓰지도 않고, `hermes` 명령이나 웹앱을 실행하지 않는다. 로컬 소스는 수정본(v0.21.5)이므로 수정본에만 있는 것으로 보이는 동작은 그렇게 표시한다. Conduit은 저장소 밖 임시 폴더(`mktemp -d`)에 받아 읽고 작업 뒤 지운다. 코드는 복사하지 않는다.
-   - 계약 문서와 예시에는 실제 경로·주소·계정 대신 `$HERMES_HOME`, `<hermes-agent 소스>`, `127.0.0.1`, `example.com` 같은 표기만 쓴다.
-   - Hermes 웹앱 인증 방식(로그인 요청·세션 쿠키/토큰·`/api/auth/me`), 상태 확인, 프로필 목록·생성, 세션 생성·메시지 전송·스트림(SSE 이벤트 형식), 허락 요청 조회·응답 경로, 툴셋·스킬 이름 목록의 출처.
-   - 플러그인이 Hermes 웹앱 아래에 HTTP 경로를 붙이는 방법과 인증 공유 방식(`/api/plugins/hejo_app/...`).
-   - 플러그인이 특정 프로필로 한 턴을 실행하는 방법(Hermes HTTP 호출 또는 내부 모듈). B는 이것을 `HermesRunner` 인터페이스 뒤에 둔다.
-   - HEJO. 플러그인 HTTP API: projects(목록·생성·수정·삭제, members 배치·해제, lead 지정), topics(프로젝트별 목록·생성·보관), messages(목록, 전송 `{text, to?: [profile], parent_id?}`), approvals(대기 목록, 응답 `{decision: allow_once|allow_always_topic|deny}`), hire(템플릿 목록, 고용), events(SSE `since` 커서). 요청·응답 JSON 예시와 오류 코드 표.
-   - 이벤트 종류와 JSON: `message.created`, `message.delta`, `message.completed`, `agent.status`, `approval.requested`, `approval.resolved`, `topic.updated`.
-   - 계약 문서에 "예시 파일 목록" 표를 두고, 각 경로·요청·오류·이벤트가 어느 예시 파일에 대응하는지 적는다.
-3-1. `docs/api-examples/`: 계약의 모든 요청 본문, 성공 응답, 대표 오류 응답(경로마다 최소 하나), 이벤트 7종의 예시를 파일 하나에 하나씩 둔다. 예시 값은 모두 가상이다.
-   - 위치: Hermes 웹 API는 `docs/api-examples/hermes/`, HEJO. 플러그인은 `docs/api-examples/plugin/`.
-   - HTTP 예시 형식: `{"method": "POST", "path": "/api/plugins/hejo_app/projects", "request": {...} 또는 null, "status": 201, "response": {...}}`. 오류 예시는 같은 형식에 4xx/5xx `status`와 오류 본문.
-   - 이벤트 예시 형식: `{"event": "message.delta", "id": "<커서>", "data": {...}}`. 그리고 여러 이벤트를 이어 붙인 실제 SSE 원문 `docs/api-examples/plugin/events.sse`(이벤트 7종 모두 포함, 여러 줄 `data:` 하나 이상 포함).
-   - 모든 `.json` 파일은 JSON으로 파싱돼야 한다. `[미확인]` 항목의 예시는 파일 안 `"unverified": true`로 표시한다.
-4. `scripts/check-private.sh`: `git ls-files --cached --others --exclude-standard` 대상(추적 파일과 아직 추가하지 않은 파일, 무시 파일 제외)을 검사한다. 그래야 커밋 전에 새 파일도 검사된다. 잡을 것: 실제 홈 경로(`/Users/<이름>`, `/home/<이름>`), 사설 IPv4(10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, 토큰 형태(`sk-`, `ghp_`, `xox[abp]-`, `AKIA`, 긴 `Bearer` 값), 이메일(허용: `users.noreply.github.com`, `example.com`/`.org`/`.net`, `noreply@anthropic.com`). 허용: `127.0.0.1`, `localhost`. 픽스처 파일은 일반 검사에서 제외하고 `--self-test`에서만 쓰며, 픽스처의 모든 줄이 잡혀야 통과.
-   - 로컬 개인 패턴: `.private-patterns`(한 줄에 패턴 하나, 빈 줄·`#` 줄 무시)가 있으면 그 줄들도 패턴으로 추가한다. 찾는 순서는 현재 작업 폴더 최상위, 없으면 주 저장소 최상위(`git rev-parse --path-format=absolute --git-common-dir`의 부모 폴더)다. 그래서 병렬 작업 폴더에서도 같은 파일이 적용된다. 둘 다 없으면 경고 한 줄을 출력하고 계속한다. `.private-patterns` 자체는 검사 대상에서 뺀다. 개인 단어는 저장소에 쓰지 않는다.
-   - 출력: 걸린 곳은 `파일:줄: 종류`만 출력하고 일치한 값은 출력하지 않는다(보고에 개인정보가 옮겨지지 않게).
-5. `.gitignore`: `.build/`, `.swiftpm/`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.DS_Store`, `.private-patterns`.
-6. `README.md`: 짧은 진입점(무엇인지, 구성, 검사 명령, 문서 링크). 라이선스는 미정이라고만 적는다.
-7. A 커밋 뒤 멈추고 보고한다. B·C는 계약 검토 통과 뒤 시작한다.
+1단계 끝: 구현 담당이 C5·C7을 실행하고 impl-report.md에 1단계 절(커밋, 결과, `[미확인]` 목록, `subagentRuns`)을 써서 커밋한 뒤 `result`로 멈춘다. B·C·D·E 파일은 만들지 않는다.
 
-### B — HEJO. Hermes 플러그인 (A 다음, 난이도 상)
+**계약 검토 관문 (계획 담당)**
 
-파일: `plugin/pyproject.toml`, `plugin/uv.lock`, `plugin/README.md`, `plugin/hejo_app/` 아래 `plugin.yaml`, `__init__.py`, `store.py`, `api.py`, `routing.py`, `sessions.py`, `threads.py`, `approvals.py`, `events.py`, `hire.py`, `templates.yaml`, `plugin/tests/` 아래 `conftest.py`, `fake_hermes.py`, `test_store.py`, `test_api.py`, `test_routing.py`, `test_threads_approvals.py`, `test_hire.py`, `test_contract_examples.py`
+- 대상: 1단계 마지막 커밋(구현 담당이 전체 해시로 보고). 담당: 이 계획 대화(계획 담당). 기록: `docs/changes/hejo-v1/contract-review.md`.
+- 통과 기준(모두 충족):
+  - K1 대상 커밋에서 C5·C7 종료 코드 0(로그·코드 확인, 필요하면 계획 담당이 다시 실행).
+  - K2 9절 A-2의 경로 전부에 메서드·경로·요청·응답·오류 코드가 있고, 예시 파일 목록 표에서 성공·오류 예시로 이어진다.
+  - K3 이벤트 9종의 `data` 구조와 순서, `since` 커서 의미가 정해져 있다.
+  - K4 페이지 상수(`limit` 기본·최대, 바이트 상한)·커서·`cursor_expired`, 상태 판정 규칙, 받는 직원 규칙(마지막으로 답을 끝낸 직원 정의 포함), 저장 관계(4절)와 전송 응답의 `deliveries[]`, 편명 `flight_no`·`flight_code` 규칙이 계약에 있다.
+  - K5 `[미확인]` 항목마다 예시 `"unverified": true`와 B·C가 둘 대역 이름이 있다.
+  - K6 실제 경로·주소·계정이 없다(C5)와 별개로, 계약이 Hermes 수정본 전용 동작을 표시했다.
+- 결과: 통과면 2단계 plan(아래 갈래)을 낸다. 미달이면 A·S 수정 항목을 적은 plan을 다시 낸다(같은 갈래 A·S).
 
-- `docs/api-contract.md`와 `docs/api-examples/`를 그대로 구현한다. 계약 문서와 예시는 수정하지 않는다.
-- `test_contract_examples.py`: `docs/api-examples/plugin/`의 모든 HTTP 예시에 대해 (1) 요청 예시를 그대로 보내 같은 `status`가 나오고 (2) 응답의 키 이름·값 종류(문자열·수·불리언·null·배열·객체)가 예시와 같은지 확인한다. 이벤트 예시는 플러그인이 내보내는 이벤트와 키·종류가 같은지 확인한다. `fake_hermes.py`의 응답은 `docs/api-examples/hermes/` 예시에서 읽는다. 예시 경로는 테스트 파일 위치 기준(`Path(__file__).resolve().parents[2] / "docs/api-examples"`)으로 찾는다. Hermes 모듈은 테스트 실행 시 import되지 않게 얇은 어댑터에서만 지연 import한다.
-- 저장: `$HERMES_HOME/hejo_app/hejo.db`. 스키마 버전 테이블을 두고 첫 실행 때 생성한다.
-- 테스트: `conftest.py`가 임시 HERMES_HOME을 만들고 끝나면 지운다. 실제 `~/.hermes` 접근 시 실패하도록 방어 테스트 하나.
-- `templates.yaml`: 리서처·작가·개발자·비서·분석가 → 기본 toolset·skill 목록, 연결 필요 항목. 이름은 계약 문서의 출처와 일치.
-- 증거 수준 2(가짜 Hermes). 실제 Hermes 설치·실행 금지.
+**2단계 (관문 통과 뒤 plan): 구현**
 
-### C — HejoCore Swift 패키지 (A 다음, B와 독립, 난이도 중)
+| 갈래 | 내용 | 담당 파일 | 선행 | 난이도 | 완료 조건 |
+| --- | --- | --- | --- | --- | --- |
+| B | `hejo_app` 플러그인 | `plugin/` | 없음(1단계 완료) | 어려움 | AC3–AC9, C4·C5·C7 |
+| C | HejoCore | `apps/macos/HejoCore/` | 없음(1단계 완료) | 보통 | AC8(모델)·AC10, C1·C2·C5 |
+| D | 터미널 화면과 창 | `apps/macos/HejoApp/Sources/HejoApp/Terminal/`, `apps/macos/HejoApp/Tests/HejoAppTests/Terminal/` | C | 어려움 | AC11·AC12, C1·C3·C6·C5 |
+| E | 펫 | `apps/macos/HejoApp/Sources/HejoApp/Pet/`, `apps/macos/HejoApp/Sources/HejoApp/Resources/`, `apps/macos/HejoApp/Tests/HejoAppTests/Pet/` | D | 어려움 | AC13, C3·C6·C5 |
 
-파일: `apps/macos/HejoCore/Package.swift`, `Sources/HejoCore/` 아래 `Models.swift`, `HermesDiscovery.swift`, `CredentialStore.swift`, `HermesClient.swift`, `PluginClient.swift`, `SSEParser.swift`, `Tests/HejoCoreTests/` 아래 `MockURLProtocol.swift`, `DiscoveryTests.swift`, `ClientTests.swift`, `SSEParserTests.swift`, `ContractExampleTests.swift`
+2단계 공유 파일(구현 담당만 수정): `apps/macos/HejoApp/Package.swift`, `apps/macos/HejoApp/Sources/HejoApp/App/`(앱 진입점·메뉴 막대·펫↔터미널 연결), `docs/changes/hejo-v1/impl-report.md`, `contract-review.md`(커밋만), `docs/api-contract.md`·`docs/api-examples/`(10절 계약 변경 절차로 사용자 승인이 난 `contract:` 커밋에서만).
 
-- `ContractExampleTests.swift`: `docs/api-examples/`의 모든 응답·오류·이벤트 예시가 HejoCore 모델로 디코드되고, 클라이언트가 만드는 요청 본문이 요청 예시와 JSON으로 같으며(키 순서 무시), `events.sse`를 `SSEParser`로 읽으면 이벤트 7종이 순서대로 나오는지 확인한다. 클라이언트 시험의 모의 응답도 이 예시에서 읽는다. 예시 경로는 `#filePath` 기준으로 저장소 최상위를 찾아 읽는다(패키지 리소스로 복사하지 않는다).
+### A·S — 문서·계약·예시와 검사 도구 (1단계)
 
-- swift-tools-version 6.0, macOS 14+, 외부 의존 없음. 테스트는 Swift Testing(`import Testing`)만 사용(XCTest 불가).
-- `CredentialStore`: Security 프레임워크 키체인. 서비스 이름은 개인 식별자 없는 상수. 테스트는 프로토콜 대역으로 하고 실제 키체인에 쓰지 않는다.
-- `HermesDiscovery`: `http://127.0.0.1:9119` 상태 확인을 짧은 제한 시간으로 시도.
-- 클라이언트는 `URLSession`을 주입받는다. 모델은 계약 문서의 JSON과 일치.
-- UI 코드 금지(SwiftUI import 금지).
+1. ARCHITECTURE·AGENTS·README·.gitignore(`.build/`, `.swiftpm/`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.DS_Store`, `.private-patterns`). README에는 라이선스 미정, 펫 그림은 별도 권리라고 적는다.
+2. `docs/api-contract.md`: 읽기 허용은 `~/.hermes/hermes-agent/` 소스뿐(그 밖의 `~/.hermes` 접근, `hermes` 명령·웹앱 실행 금지). 로컬 소스는 수정본(v0.21.5)이므로 수정본에만 있는 동작은 그렇게 표시한다. 확정할 것:
+   - Hermes: 인증(로그인·세션·`/api/auth/me`), 상태, 프로필 목록·생성, 세션 생성·메시지·스트림 형식, 허락 요청 조회·응답, `clarify` 질문 형식, 툴셋·스킬 이름 출처, 모델 목록·세션별 모델/추론/권한 지정, 토큰 사용량. 플러그인 경로 마운트(`/api/plugins/<name>/`, 사용자 플러그인은 `plugins.enabled` 필요)와 인증 공유, `?profile=` 범위가 `$HERMES_HOME`에 주는 영향(플러그인 DB 위치는 시작 프로필 기준으로 고정).
+   - 플러그인이 특정 프로필로 한 턴을 실행하는 방법(`HermesRunner` 인터페이스 뒤).
+   - `hejo_app` HTTP: projects(목록 페이지·생성·수정·삭제·members·lead), topics(프로젝트별 페이지·생성·보관, 편명, 상태), messages(주제별 페이지, 전송 `{text, to?:[profile]}`, 받는 직원 결과), pending(허락·질문 대기 목록, 응답), settings((주제,직원) 모델·추론·허용 조회·저장), models(목록), context((주제,직원) 사용량), hire(템플릿, 고용), summary(오늘 DEPARTED 수), events(SSE `since`).
+   - 페이지 계약: `limit` 기본·최대, 페이지 바이트 상한, 커서 형식(불투명), 정렬 키, `cursor_expired`.
+   - 상태 계약: 주제 상태 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED, 직원 상태 BOARDING·HOLDING·PAGING·STANDBY·DELAYED, 프로젝트 요약 상태(OPEN 포함)와 각각의 판정 규칙.
+   - 이벤트: `message.created`, `message.delta`, `message.completed`, `agent.status`, `approval.requested`, `approval.resolved`, `question.requested`, `question.resolved`, `topic.updated`(상태 전환 포함).
+   - 오류 코드 표(401/403 구별, 연결 실패, 받는 직원 없음, 멤버 아님, 중복 응답 충돌, cursor_expired, 미지원 설정).
+   - "예시 파일 목록" 표. 확인 못 한 항목은 `[미확인]`과 예시 `"unverified": true`, 그리고 B·C가 어떤 대역 뒤에 둘지 적는다.
+3. `docs/api-examples/hermes/`, `docs/api-examples/plugin/`: 모든 요청·성공 응답·경로별 대표 오류·이벤트 9종을 파일 하나에 하나씩, `plugin/events.sse`(9종 모두, 여러 줄 `data:` 포함). 값은 가상(`$HERMES_HOME`, `127.0.0.1`, `example.com`).
+   - 4절 저장 관계, AC5 받는 직원 규칙, AC4 편명 규칙을 계약 문장과 예시(`deliveries[]`가 두 개인 전송 응답 예시 포함)로 옮긴다.
+   - 경로 표와 "예시 파일 목록" 표는 C7이 읽을 수 있는 고정 형식(마크다운 표, 첫 열이 백틱으로 감싼 경로)으로 쓰고, 그 형식을 계약 머리에 적는다.
+4. 갈래 S: `scripts/check-private.sh`, `scripts/fixtures/private-samples.txt`, `scripts/private-allow.txt`(AC2), `scripts/check-examples.py`(C7, 8절). 펫 LICENSE 경로는 `apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/LICENSE`(2단계 E가 넣으므로 1단계에서는 파일이 없어도 허용 목록 항목은 유효로 본다).
 
-### D — HejoApp 임시 UI (C 다음, 난이도 중)
+### B — 플러그인 (2단계)
 
-파일: `apps/macos/HejoApp/Package.swift`, `Sources/HejoApp/` 아래 `HejoApp.swift`, `AppModel.swift`, `ConnectView.swift`, `SidebarView.swift`, `ChatView.swift`, `ThreadView.swift`, `ApprovalCard.swift`, `HireView.swift`, `InboxView.swift`
+`plugin/pyproject.toml`, `uv.lock`, `README.md`, `hejo_app/`(plugin.yaml, store, api, routing, sessions, approvals, questions, settings, pages, events, hire, templates.yaml, 어댑터), `tests/`(conftest·fake_hermes·각 기능·test_contract_examples). 저장은 `$HERMES_HOME/hejo_app/hejo.db`, 스키마 버전 테이블. Hermes 모듈은 얇은 어댑터에서만 지연 import. 가짜 Hermes 응답은 `docs/api-examples/hermes/`에서 읽는다. 실제 Hermes 설치·실행 금지.
 
-- 실행 파일 패키지. `../HejoCore`를 경로 의존으로 사용.
-- 화면: 연결(자동 감지·로그인) → 사이드바(프로젝트 › 주제) → 채팅창(실시간 답변, 허락 카드) → 스레드 패널 → 직원 고용 → 할 일 목록. 배치는 `design-drafts/hejo-mockup-v3.html`을 느슨히 따르되 최종 UI가 아님을 파일 머리에 한 줄로 적는다.
-- 상태·화면 로직은 HejoApp에만. HejoCore를 수정해야 하면 멈추고 보고.
+### C — HejoCore (2단계, B와 독립)
+
+`apps/macos/HejoCore/`: Package.swift(tools 6.0, macOS 14+, 외부 의존 없음), Models, HermesDiscovery, CredentialStore(키체인, 서비스 이름은 개인 식별자 없는 상수, 테스트는 프로토콜 대역), HermesClient, PluginClient(설정·모델·컨텍스트 포함), SSEParser, PageLoader(AC10), Tests(MockURLProtocol, ContractExampleTests 등). SwiftUI import 금지. D가 공개 API만으로 화면을 만들 수 있게 한다.
+
+### D — 터미널 화면과 창 (2단계, C 다음)
+
+- `Terminal/`: v23 영역별 SwiftUI 뷰와 화면 상태 모델, 글자판·회전 테두리·진행선·활주로 이륙·무빙워크·원형 도장·입력창 메뉴, 터미널 `NSPanel` 창 컨트롤러(AC12). 공개 메서드: 보이기·숨기기·프레임·화면 캡처(E의 여닫기 효과용).
+- 공유 파일(구현 담당): `Package.swift`(executable 타깃 HejoApp, `../HejoCore` 경로 의존, 테스트 타깃 HejoAppTests, E 단계에서 Resources 선언 추가), `App/`(진입점, `.accessory` 정책, 메뉴 막대 아이콘, 연결 화면 흐름).
+- 파일 머리에 "v23 기준, 최종 UI 확정본"과 시안 경로를 한 줄로 적는다. HejoCore를 고쳐야 하면 멈추고 보고한다.
+
+### E — 펫 (2단계, D 다음)
+
+- 원본을 저장소 밖 임시 폴더에 받아(`mktemp -d`, 작업 뒤 삭제) `Pet*.swift`, `GenieView`, `BubbleReveal`, `BubbleReply`, `ThreeTap*`, `SpriteAtlas` 등 펫에 필요한 부분만 `Pet/`로 옮겨 HejoCore 상태에 맞게 연결한다. 원본의 대화 화면·Gate·History 등 펫 밖 의존은 가져오지 않고 D의 터미널 창 공개 메서드로 바꾼다.
+- 그림과 LICENSE는 `Resources/Pet/`에 그대로 복사한다. 내용은 바꾸지 않는다.
+- 진단용 계측 코드(`ThreeTapDiagnostics`, `HEJO_PERF_TESTING`)는 가져오지 않는다.
 
 ### 마무리(구현 담당) · 검토(계획 담당)
 
-D까지 끝나면(병렬이면 합친 뒤) 마지막 세션이 최종 커밋에서 C1–C5를 모두 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 이 파일은 단일 방식에서는 단일 세션, 병렬 방식에서는 합치기 세션이 소유한다. 계획 담당(또는 run-guide의 최종 검토 세션)은 그 커밋과 증거를 읽고 AC별로 대조해 `docs/changes/hejo-v1/verdict.md`를 작성해 커밋한다. 판정이 완료이면 구현 브랜치를 `main`에 fast-forward로 반영하고, 푸시는 사용자가 화면에서 승인한다.
+2단계 모든 갈래를 같은 작업 폴더에서 합친 뒤 최종 커밋에서 C1–C7을 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 포함할 것: BASE와 브랜치, 갈래별 변경 파일과 커밋, 계약 변경 커밋, C1–C7 결과(명령·종료 코드·로그 경로), AC1–AC13별 근거 시험·파일, 도달 증거 수준, `[미확인]` 계약 항목, `[미검증]` 범위와 사용자 수동 확인 목록, `subagentRuns`. 계획 담당이 AC별로 대조해 `verdict.md`를 쓴다. 판정이 완료면 `main`에 fast-forward로 반영하고 푸시는 사용자가 화면에서 승인한다.
 
 ## 10. 가정·미확정 사항과 착수 차단
 
-- [가정] 채팅방 정보는 플러그인 저장, `@멘션` 없으면 프로젝트 담당이 답함, 스레드 포함(사용자 미응답 추천안). 바뀌면 계약 문서부터 고친다.
-- [미확정] 라이선스: LICENSE 파일을 만들지 않는다.
-- [미확정] 최종 UI: D는 임시 UI만.
-- 단계 A에서 `docs/api-contract.md`에 Hermes 쪽 핵심 경로(인증, 턴 실행, 허락)를 확인하지 못하면 해당 항목을 `[미확인]`으로 표시하고 결과 보고에 적는다. B·C는 `[미확인]` 항목을 대역 뒤에 두고 구현하되 실제 동작으로 보고하지 않는다.
-- 범위 밖 파일 변경, 계약 변경, A의 읽기 허용 범위(9절 A-3) 밖의 `~/.hermes` 접근이 필요하면 멈추고 보고한다.
+- [가정·에이전트 제안] 상태 단어 대응(HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN), 편명 형식, 다크 테마 채팅 카드. 사용자가 바꾸면 계약부터 고친다.
+- [미확인] Hermes의 세션별 모델·추론·권한 지정, 토큰 사용량, `clarify` 질문 형식. 확인 못 하면 A가 `[미확인]`으로 표시하고 B·C·D는 대역 뒤에서 구현하며 실제 동작으로 보고하지 않는다. 착수는 막지 않는다.
+- [미확정] 저장소 전체 라이선스: LICENSE 파일을 만들지 않는다. 펫 그림의 기존 LICENSE만 그 폴더에 둔다.
+- 범위 밖 파일 변경, 계약 변경, 허용 범위 밖 `~/.hermes` 접근이 필요하면 멈추고 보고한다.
 
-### 계약 변경 절차 (B·C·D 진행 중 계약 문제를 찾았을 때)
+### 계약 변경 절차 (B·C·D·E 진행 중 계약 문제를 찾았을 때)
 
-계약 변경은 `docs/api-contract.md` 또는 `docs/api-examples/`의 어떤 수정이든 해당한다.
-
-1. 문제를 찾은 세션은 계약에 걸린 작업을 멈추고, 진행 중 변경은 커밋하지 않은 채 보고한다: 계약 위치(절·예시 파일), 무엇이 모호하거나 틀렸는지, 제안하는 수정.
-2. 사용자가 수정 여부를 정한다. 병렬이면 다른 진행 세션(B 또는 C, 시작했다면 D)에도 계약 관련 작업을 멈추라고 알린다.
-3. 계약 수정은 A의 소유다. 단일 방식은 같은 세션이 사용자 승인 뒤 계약·예시만 고치는 별도 커밋을 만든다. 병렬 방식은 저장소 최상위의 `hejo/a`에서 A 지시문으로 연 세션이 고쳐 커밋한다. 커밋 메시지는 `contract:`로 시작하고 C5를 통과해야 한다.
-4. 병렬 방식에서 B·C·D 세션은 진행 중 변경을 먼저 자기 브랜치에 커밋한 뒤 `git merge --no-ff hejo/a`로 받는다. 충돌이 나면 `git merge --abort` 후 보고한다. 받은 뒤 자기 구현을 계약에 맞추고 자기 단계 검사를 다시 통과시킨다.
+1. 계약에 걸린 작업을 멈추고, 진행 중 변경은 커밋하지 않은 채 보고한다: 계약 위치, 문제, 제안 수정.
+2. 구현 담당이 `result`(판단 상태: 보류)로 계획 담당에게 올리고, 계획 담당이 사용자 승인을 받는다.
+3. 승인되면 구현 담당이 `docs/api-contract.md`·`docs/api-examples/`만 고친 `contract:` 커밋을 만들고 C5·C7을 통과시킨 뒤, 영향 갈래의 시험을 다시 통과시킨다.
 
 ## 11. 사용자 확인
 
-- 사용자가 브레인스토밍 뒤 병렬개발을 빼고 순차 구현 계획만 작성하도록 지시함. 구현은 사용자가 다른 세션에서 진행(2026-12-10).
-- 이후 사용자가 단일 세션과 병렬 세션 두 실행 방식의 지시문(run-guide.md)을 요청했고, 검토에서 나온 보완(AC 전문, Hermes 소스 읽기 범위, 구현 기준 커밋, 공용 예시 JSON, 개인정보 검사 범위, 로그 위치, 계약 검토, 계약 변경 절차)을 이 인계서에 반영하도록 지시함(2026-12-10). 이에 따라 B와 C는 서로 독립 단계가 됐다.
-- 커밋 작성자: 사용자 지시로 기존 공개 저장소와 같은 GitHub noreply 작성자를 이 저장소 로컬 설정에 적용.
+- 2026-12-10 브레인스토밍에서 v23 디자인, 멘션 규칙, 답글 제거, 허용 기본값 Ask, '내 답 필요' 이동 방식, 펫 원본·권리·세 손가락 탭 처리·별도 단계, 점진 로딩, 터미널 창 전체 여닫기, Dock 아이콘 없음을 사용자가 결정했다([brainstorm.md](brainstorm.md)).
+- 진행 방식 병렬개발, 계획 검증 켬(2026-12-10).
+- 계획 검증 1차 BLOCKED(R1–R5) 처분은 [plan-review.md](plan-review.md). 모두 수용해 계약 검토 관문·두 단계 plan, 픽스처 분리, 관측값 시험, 복수 수신자 저장 관계, 편명 표시 규칙을 반영했다(2026-12-10).
+- 커밋 작성자: 이 저장소 로컬 설정의 GitHub noreply 작성자를 그대로 쓴다.
 
 [인계 전 점검]
-- base_commit에 제품 코드가 없어 호환 문제 없음.
-- 사용자 결정 사항과 추천안 구분 완료. 미확정 2건은 착수를 막지 않는 범위로 제한함.
+- base_commit 위에 제품 코드가 없어 호환 문제 없음. 계획 문서 변경은 시작 절차 2번에서 먼저 커밋한다.
+- G1: 요구·범위·제외·AC·미확정 표시·사용자 결정 기록 있음. G2: 원본 지정(계약·시안·펫 원본 커밋), 책임·흐름 단일, 이전 판 run-guide 제거 판정. G3: AC ↔ 검사·시험(C1–C7) 연결, 관측값 기준 명시, 기대값 출처 명시, 계약 검토 관문(K1–K6), 계획 검증 보완본 재검증 대기. G4: 위험도·증거 수준·롤백·갈래·공유 파일 명시.
