@@ -228,6 +228,9 @@ struct ConnectionGateView: View {
     @Local private var password = ""
     @Local private var loginError: String?
     @Local private var busy = false
+    @Local private var address = ""
+    @Local private var addressError: String?
+    @Local private var addressLoaded = false
 
     var body: some View {
         if !model.phase.isConnected {
@@ -263,15 +266,41 @@ struct ConnectionGateView: View {
                 } else {
                     loginForm
                 }
+                addressForm
             }
         case .disconnected(let error):
             VStack(alignment: .leading, spacing: 12) {
                 Text(model.connectionText.label).font(.system(size: 17, weight: .bold))
                 Text(error.description).font(.system(size: 13)).foregroundStyle(palette.cardSubtle)
                 Button("다시 연결") { model.reconnect() }.keyboardShortcut(.defaultAction)
+                addressForm
             }
         case .connected:
             EmptyView()
+        }
+    }
+
+    /// 서버 주소 입력. 다른 Mac의 Hermes(Tailscale 안 https 주소)에 연결할 때 쓴다. 비루프백은 https만 받는다.
+    private var addressForm: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("서버 주소").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.cardSubtle)
+            HStack {
+                TextField("https://호스트:포트", text: $address).textFieldStyle(.roundedBorder).onSubmit(submitAddress)
+                Button("연결", action: submitAddress).disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let addressError { Text(addressError).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
+        }
+        .onAppear {
+            if !addressLoaded { address = model.currentAddress; addressLoaded = true }
+        }
+    }
+
+    private func submitAddress() {
+        busy = true
+        Task {
+            addressError = await model.changeAddress(address)
+            busy = false
         }
     }
 

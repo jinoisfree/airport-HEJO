@@ -10,7 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pet: PetController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let terminal = TerminalWindowController(connector: HejoConnector(credentialStore: KeychainCredentialStore()))
+        // 서버 주소는 UserDefaults, 인증 정보는 주소마다 따로 키체인에 둔다(다른 서버로 옮겨도 쿠키가 새 서버로 가지 않는다).
+        let connections = ConnectorProvider(
+            addressStore: UserDefaultsAddressStore(),
+            credentialStoreFor: { KeychainCredentialStore(account: ConnectorProvider.keychainAccount(for: $0)) })
+        let terminal = TerminalWindowController(dependencies: TerminalDependencies(connections: connections))
         self.terminal = terminal
 
         // 펫 그림을 읽지 못해도(번들 문제) 터미널과 메뉴 막대는 그대로 동작한다.

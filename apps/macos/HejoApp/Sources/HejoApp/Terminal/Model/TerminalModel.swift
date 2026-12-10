@@ -122,6 +122,23 @@ final class TerminalModel {
         }
     }
 
+    /// 서버 주소(스킴 포함). 연결 화면의 입력칸 초기값.
+    var currentAddress: String { dependencies.currentAddress() }
+
+    /// 서버 주소를 바꾸고 그 주소로 다시 연결한다. 규칙에 맞지 않으면 연결하지 않고 이유를 돌려준다(성공은 `nil`).
+    func changeAddress(_ address: String) async -> String? {
+        do {
+            let result = try await dependencies.changeAddress(address)
+            phase = .connecting
+            apply(result)
+            return nil
+        } catch let error as HejoError {
+            return error.description
+        } catch {
+            return "주소를 바꾸지 못했어요"
+        }
+    }
+
     func shutdown() {
         stopSession()
         started = false

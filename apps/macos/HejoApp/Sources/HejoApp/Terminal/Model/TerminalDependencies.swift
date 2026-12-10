@@ -9,13 +9,23 @@ struct TerminalDependencies: Sendable {
     var connect: @Sendable () async -> ConnectionResult
     /// 게이트 모드 비밀번호 로그인. 잘못된 자격이면 `HejoError.unauthorized`를 던진다.
     var login: @Sendable (_ provider: String, _ username: String, _ password: String) async throws -> ConnectionResult
+    /// 지금 서버 주소(스킴 포함). 연결 화면의 입력칸 초기값.
+    var currentAddress: @Sendable () -> String
+    /// 서버 주소를 바꾼다. 규칙에 맞지 않으면 `HejoError.invalidAddress`를 던지고 아무것도 바꾸지 않는다. 성공하면 새 주소로 연결한 결과를 돌려준다.
+    var changeAddress: @Sendable (_ address: String) async throws -> ConnectionResult
 
     init(
         connect: @escaping @Sendable () async -> ConnectionResult,
-        login: @escaping @Sendable (_ provider: String, _ username: String, _ password: String) async throws -> ConnectionResult
+        login: @escaping @Sendable (_ provider: String, _ username: String, _ password: String) async throws -> ConnectionResult,
+        currentAddress: @escaping @Sendable () -> String = { ConnectionTarget.default.baseURL.absoluteString },
+        changeAddress: @escaping @Sendable (_ address: String) async throws -> ConnectionResult = { _ in
+            throw HejoError.invalidAddress("이 구성에서는 주소를 바꿀 수 없다")
+        }
     ) {
         self.connect = connect
         self.login = login
+        self.currentAddress = currentAddress
+        self.changeAddress = changeAddress
     }
 
     init(connector: HejoConnector) {
@@ -24,5 +34,18 @@ struct TerminalDependencies: Sendable {
             login: { provider, username, password in
                 try await connector.login(provider: provider, username: username, password: password)
             })
+    }
+}
+
+extension TerminalDependencies {
+    /// 사용자가 정한 서버 주소로 연결한다. 주소·커넥터는 `ConnectorProvider`가 들고 있고 로그인 뒤에도 같은 커넥터를 쓴다.
+    init(connections: ConnectorProvider) {
+        self.init(
+            connect: { await connections.connector().connect() },
+            login: { provider, username, password in
+                try await connections.connector().login(provider: provider, username: username, password: password)
+            },
+            currentAddress: { connections.currentAddress },
+            changeAddress: { address in try await connections.change(to: address).connect() })
     }
 }
