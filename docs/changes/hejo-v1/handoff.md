@@ -253,6 +253,20 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 게이트 모드 E2E는 **임시 `HERMES_HOME`의 별도 시험 대시보드**(다른 루프백 포트, 시험 전용 계정, 게이트 강제)에서 한다. 범위: 앱 HejoCore 로그인 → 플러그인 고용·전송·이벤트. 실제 관리자 계정·비밀번호는 쓰지 않는다. 끝나면 임시 폴더와 프로세스를 지운다.
 - 실제 호스트 확인: 루프백 health, Tailscale 경로에서 비인증 401·로그인 화면 응답. 실제 원격 로그인은 사용자 확인 목록에 넣는다.
 
+### 5단계 — 맥북 설치용 앱 패키징 (사용자 결정 2026-12-11, 4단계와 동시 진행)
+
+속도 우선(사용자 지시): 4단계 갈래와 파일이 겹치지 않으므로 4단계 실행 중에 바로 시작한다. 선행 없음.
+
+| 갈래 | 내용 | 담당 파일 |
+| --- | --- | --- |
+| Z | `HEJO.app` 번들 생성·zip 스크립트와 설치 안내 | `scripts/package` |
+
+- `scripts/package/build-app.sh`: `swift build -c release --package-path apps/macos/HejoApp` → `HEJO.app/Contents/{MacOS/HejoApp, Info.plist, Resources/}`. 실행 파일 옆의 SwiftPM 리소스 번들(`HejoApp_HejoApp.bundle`)을 앱이 실제로 찾는 위치에 둔다(`Bundle.module` 탐색 경로를 코드로 확인). Info.plist에 `LSUIElement=true`, 번들 id는 개인 식별자 없는 상수, 최소 macOS 14. ad-hoc 서명(`codesign -s -`). 출력은 저장소 밖 또는 무시되는 `dist/`(`.gitignore`는 구현 담당이 공유 파일로 추가).
+- `scripts/package/make-zip.sh`: `ditto -c -k --keepParent`로 zip을 만들고 sha256을 적는다.
+- `scripts/package/README.md`: 맥북 설치 순서(Tailscale 로그인 → zip 받기 또는 소스 빌드 → 첫 실행 우클릭 → 열기 → 서버 주소와 Hermes 아이디·비밀번호 → 키체인 허용). 공증은 Apple 개발자 계정이 있을 때의 선택 단계로만 적는다.
+- 검증: 스크립트 실행 → `HEJO.app` 생성, `codesign --verify`, `plutil -lint`, 앱을 실행해 프로세스가 뜨고 리소스 번들을 찾는지(로그 또는 `--self-check` 같은 비화면 확인) 확인한 뒤 종료. C5 통과.
+- GitHub Release 업로드·공증은 사용자 결정. 하지 않는다.
+
 ### 마무리(구현 담당) · 검토(계획 담당)
 
 2단계 모든 갈래를 같은 작업 폴더에서 합친 뒤 C1–C7을 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 커밋 직후 깨끗한 작업 트리에서 C1–C8을 다시 실행해(로그 첫 줄에 `git rev-parse HEAD`) `result`에 그 해시·종료 코드·로그 경로를 적는다. 1단계 끝과 같은 규칙이다: 커밋 전 C8은 증거로 쓰지 않고, 실패하면 기록을 고쳐 쓰지 않은 채 보고한다. 포함할 것: BASE와 브랜치, 갈래별 변경 파일과 커밋, 계약 변경 커밋, C1–C8 결과(명령·종료 코드·로그 경로), AC1–AC13별 근거 시험·파일, 도달 증거 수준, `[미확인]` 계약 항목, `[미검증]` 범위와 사용자 수동 확인 목록, `subagentRuns`. 계획 담당이 AC별로 대조해 `verdict.md`를 쓴다. 판정이 완료면 `main`에 fast-forward로 반영하고 푸시는 사용자가 화면에서 승인한다.
