@@ -123,6 +123,7 @@ def test_dependencies_are_declared_for_hermes_compatible_versions():
     data = tomllib.loads((PLUGIN_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert data["project"]["requires-python"] == ">=3.11,<3.15"
     deps = " ".join(data["project"]["dependencies"])
-    assert "fastapi==0.133.1" in deps and "starlette==1.3.1" in deps and "pyyaml" in deps
+    assert "fastapi==0.133.1" in deps and "starlette==1.3.1" in deps
+    assert not any(d.lower().startswith("pyyaml") for d in deps), "Hermes 환경에는 PyYAML이 없다: 런타임 의존에 넣지 않는다"
     assert any(d.startswith("httpx") for d in data["dependency-groups"]["dev"])  # HTTP 시험용
     assert (PLUGIN_ROOT / "uv.lock").is_file()

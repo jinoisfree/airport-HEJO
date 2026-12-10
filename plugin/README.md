@@ -24,7 +24,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     pages.py  events.py       페이지·커서·바이트 상한 / 이벤트 id·보관·재생·SSE
     routing.py status.py      받는 직원·편명 / 주제·직원·프로젝트 상태 판정
     context_attach.py         다른 직원 발화를 맥락으로 붙이기(상수 CONTEXT_ATTACH_MAX_CHARS)
-    settings.py hire.py       (주제, 직원) 설정 / 역할 템플릿(templates.yaml)과 고용
+    settings.py hire.py       (주제, 직원) 설정 / 역할 템플릿(templates.json)과 고용
     runner.py                 HermesRunner·HermesAdmin 인터페이스(계약 2절)와 타입
     gateway_frames.py         Hermes 프레임 ↔ TurnEvent 변환(순수 함수)
     adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — [미확인 U3]

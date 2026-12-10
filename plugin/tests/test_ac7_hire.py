@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-import yaml
+import json
 
 from fake_hermes import FakeHermes
 from harness import REPO_ROOT, async_test, make_env
@@ -23,7 +23,7 @@ def test_five_templates_use_only_names_confirmed_in_hermes_source():
     for t in templates.values():
         assert t.toolsets and set(t.toolsets) <= KNOWN_TOOLSETS and len(set(t.toolsets)) == len(t.toolsets)
         assert set(t.skills) <= KNOWN_SKILLS
-    raw = yaml.safe_load((REPO_ROOT / "plugin" / "hejo_app" / "templates.yaml").read_text(encoding="utf-8"))
+    raw = json.loads((REPO_ROOT / "plugin" / "hejo_app" / "templates.json").read_text(encoding="utf-8"))
     assert [t["id"] for t in raw["templates"]] == list(TEMPLATE_IDS)  # 파일이 원본이다
 
 

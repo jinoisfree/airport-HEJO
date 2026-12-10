@@ -1,0 +1,61 @@
+{
+  "_comment": "역할 템플릿 5종(계약 6절 '고용', 핸드오프 AC7). 이름의 출처는 Hermes다(계약 1.4절): 툴셋 이름은 GET /api/tools/toolsets, 스킬 이름은 GET /api/skills의 name이며 Hermes v0.21.5 소스에서 확인한 것이다. 이 호스트에 없는 이름은 고용 때 toolsets_unavailable·skills_unavailable로 드러난다. 연결이 필요한 툴셋(configured: false)은 켜지 않고 needs_connection 목록으로만 알린다. 표준 라이브러리 json으로 읽는다(Hermes 환경에는 PyYAML이 없다).",
+  "templates": [
+    {
+      "id": "researcher",
+      "label": "리서처",
+      "description": "자료를 찾고 정리합니다.",
+      "toolsets": [
+        "web",
+        "file",
+        "browser"
+      ],
+      "skills": [
+        "arxiv"
+      ]
+    },
+    {
+      "id": "writer",
+      "label": "작가",
+      "description": "글을 쓰고 다듬습니다.",
+      "toolsets": [
+        "file",
+        "memory"
+      ],
+      "skills": []
+    },
+    {
+      "id": "developer",
+      "label": "개발자",
+      "description": "코드를 읽고 고칩니다.",
+      "toolsets": [
+        "terminal",
+        "file",
+        "code_execution"
+      ],
+      "skills": []
+    },
+    {
+      "id": "assistant",
+      "label": "비서",
+      "description": "일정과 할 일을 챙깁니다.",
+      "toolsets": [
+        "todo",
+        "memory",
+        "clarify"
+      ],
+      "skills": []
+    },
+    {
+      "id": "analyst",
+      "label": "분석가",
+      "description": "데이터를 분석합니다.",
+      "toolsets": [
+        "code_execution",
+        "file",
+        "web"
+      ],
+      "skills": []
+    }
+  ]
+}

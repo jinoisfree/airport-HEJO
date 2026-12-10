@@ -1,4 +1,4 @@
-"""역할 템플릿(`templates.yaml`)과 고용(계약 6절 '고용', AC7).
+"""역할 템플릿(`templates.json`)과 고용(계약 6절 '고용', AC7).
 
 절차: 이름 검사 → 템플릿·프로젝트 확인 → `HermesAdmin.create_profile` → 템플릿의 툴셋 중 `configured: true`인 것만 켜기
 (`configured: false`는 켜지 않고 `needs_connection`에 목록으로만, Hermes에 없는 이름은 `toolsets_unavailable`) →
@@ -7,12 +7,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from .constants import PROFILE_NAME_PATTERN
 
@@ -30,8 +29,8 @@ class RoleTemplate:
 
 
 def load_templates(path: Path | None = None) -> dict[str, RoleTemplate]:
-    path = path or Path(__file__).with_name("templates.yaml")
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    path = path or Path(__file__).with_name("templates.json")
+    data = json.loads(path.read_text(encoding="utf-8"))
     result: dict[str, RoleTemplate] = {}
     for item in data["templates"]:
         result[item["id"]] = RoleTemplate(
