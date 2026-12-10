@@ -26,7 +26,6 @@ git -C "$HEJO_REPO_ROOT" rev-parse "$REV" > "$DEST/.installed-commit"
 echo "설치됨: $DEST (커밋 $(cat "$DEST/.installed-commit"))"
 
 "$HERMES_BIN" plugins enable "$HEJO_PLUGIN_NAME"
-if "$HERMES_BIN" plugins list 2>/dev/null | grep -Eq "(^|[^a-z_])$HEJO_OLD_PLUGIN_NAME([^a-z_]|\$)"; then
-  "$HERMES_BIN" plugins disable "$HEJO_OLD_PLUGIN_NAME" || echo "경고: 기존 hejo 비활성화 명령이 실패했다(확인 필요)"
-fi
+# 기존 hejo는 삭제하지 않고 비활성화만 한다. 이미 꺼져 있거나 없으면 명령이 실패해도 설치는 계속한다.
+"$HERMES_BIN" plugins disable "$HEJO_OLD_PLUGIN_NAME" || echo "경고: 기존 hejo 비활성화 명령이 실패했다(이미 꺼져 있거나 없음)"
 echo "다음: bash scripts/hermes/service.sh install   (웹앱 시작·재시작)"

@@ -10,8 +10,14 @@ chmod 700 "$HEJO_BACKUP_DIR"
 cp -p "$HERMES_HOME/config.yaml" "$HEJO_BACKUP_DIR/config.yaml"
 chmod 600 "$HEJO_BACKUP_DIR/config.yaml"
 ls -1 "$HERMES_HOME/plugins" 2>/dev/null | LC_ALL=C sort > "$HEJO_BACKUP_DIR/plugins.txt" || : > "$HEJO_BACKUP_DIR/plugins.txt"
-# 활성 플러그인 블록만 따로 기록(되돌리기 검토용). config.yaml의 다른 항목은 읽어 내지 않는다.
-sed -n '/^plugins:/,/^[^ #-]/p' "$HERMES_HOME/config.yaml" | sed '$d' > "$HEJO_BACKUP_DIR/plugins-block.txt" || :
+# 플러그인 활성·비활성 이름 목록만 따로 기록한다(되돌리기 검토용). `entries:`(플러그인 개인 설정 값)는 읽어 내지 않는다.
+awk '
+  /^plugins:/ { inp = 1; next }
+  inp && /^[^ #]/ { inp = 0 }
+  inp && /^  (enabled|disabled):/ { list = $1; sub(/:.*/, "", list); print "plugins." list; collect = 1; next }
+  inp && /^  [A-Za-z_]+:/ { collect = 0 }
+  inp && collect && /^    - / { sub(/^    - /, "  "); print }
+' "$HERMES_HOME/config.yaml" > "$HEJO_BACKUP_DIR/plugins-block.txt" || :
 ( cd "$HEJO_BACKUP_DIR" && shasum -a 256 config.yaml plugins.txt plugins-block.txt > SHA256SUMS )
 chmod 600 "$HEJO_BACKUP_DIR"/*
 echo "백업 완료: $HEJO_BACKUP_DIR"
