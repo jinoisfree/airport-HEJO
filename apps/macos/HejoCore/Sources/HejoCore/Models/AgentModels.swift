@@ -67,15 +67,45 @@ public struct AgentSettings: Sendable, Equatable, Codable {
 }
 
 /// `PUT .../settings` 본문. 부분 저장이라 값을 준 항목만 전송한다(`nil`은 보내지 않는다).
+/// 모델·추론을 프로필 기본으로 되돌리려면 `clearModel`·`clearReasoning`을 켠다: 명시적 `null`을 보낸다(계약 6절).
+/// 같은 항목에 값과 `clear`를 함께 주면 `clear`가 이긴다.
 public struct SettingsUpdate: Sendable, Equatable, Codable {
     public var model: ModelRef?
     public var reasoning: ReasoningLevel?
     public var permission: PermissionMode?
+    public var clearModel: Bool
+    public var clearReasoning: Bool
 
-    public init(model: ModelRef? = nil, reasoning: ReasoningLevel? = nil, permission: PermissionMode? = nil) {
+    public init(
+        model: ModelRef? = nil,
+        reasoning: ReasoningLevel? = nil,
+        permission: PermissionMode? = nil,
+        clearModel: Bool = false,
+        clearReasoning: Bool = false
+    ) {
         self.model = model
         self.reasoning = reasoning
         self.permission = permission
+        self.clearModel = clearModel
+        self.clearReasoning = clearReasoning
+    }
+
+    enum CodingKeys: String, CodingKey { case model, reasoning, permission }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            model: try c.decodeIfPresent(ModelRef.self, forKey: .model),
+            reasoning: try c.decodeIfPresent(ReasoningLevel.self, forKey: .reasoning),
+            permission: try c.decodeIfPresent(PermissionMode.self, forKey: .permission)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if clearModel { try c.encodeNil(forKey: .model) } else { try c.encodeIfPresent(model, forKey: .model) }
+        if clearReasoning { try c.encodeNil(forKey: .reasoning) } else { try c.encodeIfPresent(reasoning, forKey: .reasoning) }
+        try c.encodeIfPresent(permission, forKey: .permission)
     }
 }
 

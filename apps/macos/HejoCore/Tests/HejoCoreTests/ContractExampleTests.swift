@@ -77,7 +77,7 @@ private func raw(_ pairs: [String: JSONValue]) -> Data { jsonObject(pairs) }
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(69개). 이벤트 단건 `event-*.json`(9)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(70개). 이벤트 단건 `event-*.json`(9)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -205,6 +205,11 @@ let pluginCases: [String: ExampleCase] = [
     "settings-put-ok.json": .plugin {
         .model(try await $0.updateSettings(
             topicID: "topic_example_1", profile: "atlas", update: SettingsUpdate(reasoning: .max, permission: .bypass)))
+    },
+    // [미확인] U5: 명시적 null(프로필 기본으로 되돌림). 요청 본문이 {"model": null, "reasoning": null}로 나가야 한다.
+    "settings-put-reset.json": .plugin {
+        .model(try await $0.updateSettings(
+            topicID: "topic_example_1", profile: "atlas", update: SettingsUpdate(clearModel: true, clearReasoning: true)))
     },
     // [미확인] U1: 유효한 값이지만 Hermes가 지원하지 않아 저장만 되고 applied == false.
     "settings-put-unsupported.json": .plugin {
@@ -424,7 +429,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 69개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 70개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -434,7 +439,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 69)
+        #expect(checked == 70)
     }
 
     @Test("hermes/ 예시 14개를 HermesClient·PluginClient로 재생")
@@ -451,12 +456,12 @@ struct ContractExampleTests {
         #expect(checked == 14)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 79: HTTP 69 + 이벤트 단건 9 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 80: HTTP 70 + 이벤트 단건 9 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 79)
+        #expect(onDisk.count == 80)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

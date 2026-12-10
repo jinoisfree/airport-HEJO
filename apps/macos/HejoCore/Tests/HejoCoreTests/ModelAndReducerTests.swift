@@ -102,6 +102,16 @@ struct ModelTests {
             == .object(["model": .object(["provider": .string("p"), "id": .string("m")]), "reasoning": .string("Low")]))
     }
 
+    @Test("명시적 null은 되돌림이다: clear 항목은 null로 보내고, 보내지 않는 항목과 구별된다(계약 6절, S6)")
+    func settingsUpdateExplicitNullResets() throws {
+        #expect(try encodedJSON(SettingsUpdate(clearModel: true)) == .object(["model": .null]))
+        #expect(try encodedJSON(SettingsUpdate(clearModel: true, clearReasoning: true))
+            == .object(["model": .null, "reasoning": .null]))
+        // clear가 값보다 우선하고, 다른 항목은 그대로 실린다.
+        #expect(try encodedJSON(SettingsUpdate(reasoning: .high, permission: .ask, clearReasoning: true))
+            == .object(["reasoning": .null, "permission": .string("Ask")]))
+    }
+
     @Test("컨텍스트는 모르면 null이고 오류가 아니다(used/limit null 허용)")
     func contextAllowsNulls() throws {
         let context = try decode(AgentContext.self, """
