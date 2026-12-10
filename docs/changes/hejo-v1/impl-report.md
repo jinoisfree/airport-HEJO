@@ -93,3 +93,56 @@
 11. 범위 밖에서 발견한 기술 부채: `Project` 게이트 번호·`Message` 허락 내용 필드 부재(HejoCore 모델·계약 확장 후보), `TerminalModel.send(topicID:)`·`respond` 결과 반환(D 개선 후보), 이벤트 스트림 자동 재연결은 D에 있음.
 12. 검증 역할이 특히 봐 줬으면 하는 곳: 위 5절의 계약 쪽 발견 11건(특히 (1) 만료 커서 예시 재생, (4)(5)(6) 규칙 해석, (9) 설정 초기화), B `test_contract_examples.py`의 제외 목록, `plugin/hejo_app/adapter.py`(U3 가정), C `ContractExampleTests`의 Hermes 응답 부분집합 비교와 제외 목록 26개, D `TerminalWindowPolicy`, E `PetController`·`ThreeTapReader`의 동적 로드 실패 경로, `App/AppDelegate.swift` 연결.
 13. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`(구현 worktree), 이 단계 최종 커밋(해시는 result).
+
+---
+
+## 3단계 (갈래 K·P·Q·R): 실제 Hermes 연결과 실사용 확인
+
+1. 받은 설계: [handoff.md](handoff.md) 9절 3단계, 위험도 고위험(실제 설정 변경·서비스 등록·인증 경계), 증거 수준: 실측 항목 3, 화면은 `[미검증]`. 기준은 2단계 통과 커밋 `d8be1cc`. 사용자가 사전 승인했다(`~/.hermes` 쓰기 허용). 브랜치 `role-workflow/4-5a6223cb`.
+2. 구현자 판단 상태: 구현·설치·실측 완료. 앱 로그인·키체인·화면은 사용자 몫.
+3. 작업 방식(사실대로): 3단계는 하위 에이전트 없이 구현 담당이 **직접** 구현·설치·실측했다(사용자 지시 "너가 직접 해라", 2026-12-11). 이 단계 갈래 K·P·Q·R의 `subagentRuns`는 없다. 갈래 K·P·Q·R은 담당 파일 구분과 커밋 구분일 뿐이다.
+4. 갈래별 변경과 커밋(2단계 최종 `d8be1cc` 뒤):
+
+   | 갈래 | 커밋 | 내용 |
+   | --- | --- | --- |
+   | 시작 | `44981c2 docs: stage 2 verdict and stage 3 plan` | handoff.md·verdict.md 복사 |
+   | K | `f7f3815 contract: stage 3 cleanup S1-S9 and reset example` | `docs/api-contract.md` S1–S9, `settings-put-reset.json` 신설, `pending-respond-question-ok.json`을 `unverified`로 표시, `AGENTS.md` 기존 플러그인 문구 |
+   | P | `24e5d5c` | 설정 되돌림(S6) 시험, 예시 수 70 |
+   | Q | `83b62ca` | `SettingsUpdate.clearModel/clearReasoning`(명시적 `null` 인코드), 시험·예시 대조 |
+   | P | `78919d4` | 역할 템플릿을 `templates.yaml` → `templates.json`으로 바꿈(Hermes 환경에 PyYAML이 없고 패키지 설치는 금지) |
+   | R | `a7d475a`, `4619363` | `scripts/hermes/`: `lib.sh`, `backup.sh`, `check-deps.sh`, `install.sh`, `service.sh`, `health.sh`, `rollback.sh`, `measure.py` |
+   | K | `6c338a4 contract: record stage 3 measurements` | U2·U3·U4 확인 반영, 예시 `unverified` 표시 정리(남은 `true`는 U1·U5 둘) |
+   | P | `20d2d36` | 어댑터 docstring·README에 실측 결과 |
+
+5. 설치 상태(이 컴퓨터, 모두 `$HOME`·`$HERMES_HOME` 기준):
+   - 플러그인: `$HERMES_HOME/plugins/hejo_app/`에 대상 커밋의 `plugin/`을 `git archive`로 **복사**(심볼릭 링크 아님, `.installed-commit`에 설치 커밋 기록). `hermes plugins enable hejo_app`으로 활성화, `hermes plugins disable hejo`로 기존 `hejo`를 `disabled`로 옮김(삭제 안 함). `conduit_push`·다른 플러그인은 그대로 `enabled`.
+   - 웹앱: 공식 서비스 등록 명령이 없어(`hermes dashboard`는 서비스 관리자·PID 파일이 없음) 사용자 LaunchAgent 하나를 만들었다. 라벨 `app.hejo.hermes-web`, 파일 `$HOME/Library/LaunchAgents/app.hejo.hermes-web.plist`, 명령 `hermes dashboard --no-open --skip-build --isolated --host 127.0.0.1 --port 9119`(루프백만, 인증 모드 기본값 유지), 로그 `$HERMES_HOME/logs/app.hejo.hermes-web.log`. 해제: `bash scripts/hermes/service.sh uninstall`(또는 `launchctl bootout gui/$(id -u)/app.hejo.hermes-web`).
+   - 확인: `GET /api/status` → 버전 0.21.5·`auth_required: false`, `GET /api/plugins/hejo_app/health` → 200(`contract_version: "1"`, `schema_version: 1`). `127.0.0.1:9119`만 LISTEN.
+   - 건드리지 않은 것: Hermes 본체 코드, `conduit_push`, 게이트웨이(`ai.hermes.gateway`), 기존 hejo launchd 서비스(`io.github.hermes-hejo.hub`·`admin`)와 그 `hermes serve`(다른 포트), 기존 프로필·세션. 설치 전후 이들의 PID는 같다.
+   - 실측으로 만든 것: 프로필 `hejo-test-1`(역할 템플릿 `assistant`, 고용 실측 1개), 임시 프로젝트 1개·주제 1개, 플러그인 DB `$HERMES_HOME/hejo_app/hejo.db`(실측 메시지·전달·이벤트 포함).
+   - 부작용(보고): `hermes plugins enable`은 Hermes 자체가 "Python 의존성 해석·설치"를 수행하고 실행 중인 게이트웨이에 플러그인 재로딩을 알렸다. 내가 패키지를 설치한 것은 아니다. 설치 전 `check-deps.sh`로 fastapi·starlette(플러그인의 런타임 의존 전부)가 이미 있음을 확인했지만, Hermes의 해석·설치 단계가 실제로 무엇을 바꿨는지는 기록·확인하지 못했다(미확인).
+6. 백업·되돌리기(저장소 밖):
+   - 백업: `../hejo-logs/stage3/backup/`(디렉터리 700, 파일 600): `config.yaml`(sha256 `4cd9fd87…8967`), `plugins.txt`(`e755cd59…a85c`, 설치 전 `plugins/` 이름 목록), `plugins-block.txt`(`396e9e6e…f801`, 활성·비활성 이름만), `SHA256SUMS`. 비밀값 파일(`.env`, 키)은 복사하지 않았다.
+   - 되돌리기 스크립트: `bash scripts/hermes/rollback.sh --yes`(웹앱 서비스 해제 → `plugins/hejo_app` 제거 → 백업 `config.yaml` 복원). **작성·검토만 했고 실행하지 않았다.** 플러그인 DB와 `hejo-test-1`은 지우지 않는다. 복원 뒤 Hermes 웹앱·게이트웨이는 사용자가 필요할 때 다시 시작한다.
+7. 실측 결과(`../hejo-logs/stage3/measure/*.jsonl`, 토큰·홈 경로는 마스킹):
+
+   | 항목 | 결과 |
+   | --- | --- |
+   | U2 `/api/auth/me`(루프백, 토큰 포함) | 401. 계약 추정과 같음 |
+   | U3 어댑터 연결 방식 | `tui_gateway.server.dispatch` 직접 호출이 동작: 세션 생성·턴("네")·`message.completed`·컨텍스트(`used 39619 / limit 1000000`, `source: hermes_usage`) |
+   | 고용 | `POST /hire`(assistant, 툴셋 todo·memory·clarify 켜짐) 201, 실제 프로필 생성 |
+   | 설정 적용 | 추론 `Low`가 실제 턴에서 `config.set`으로 적용(`applied: true`), `Plan`은 `applied:false`(U1 그대로), `null` 되돌림 저장 |
+   | 허락 | 요청 노출(`tool_name: null`, `description`이 `pattern_key`) → `deny` → Hermes가 명령을 실행하지 않음 → 재응답 409 |
+   | 질문 | 요청 노출 → 응답 → 직원 재개 → 재응답 409 |
+   | U4 `multi_select` 답 | `, `로 이은 한 문자열을 Hermes가 받고 직원이 올바르게 해석 |
+   | SSE | `retry:`·`id:`·`event:`·`data:` 확인, `id` 단조 증가, `since` 재생은 그 뒤 이벤트만(`message.delta` 재생 없음), 다른 `epoch`는 410 |
+   | `message.delta` | 0개: 이 호스트의 기본 모델 제공자가 증분을 내지 않음(`message.completed`가 전체 본문) |
+   | 요약·주제 상태 | `departed_today` 증가, 주제 DEPARTED로 전환 확인 |
+
+   수정한 것: (1) Hermes 환경에 PyYAML이 없어 플러그인이 YAML을 읽지 않도록 템플릿을 JSON으로 바꿈, (2) 계약 S1–S9와 U2–U4 확인 반영. 어긋나서 플러그인 동작을 고친 곳은 위 (1) 하나다.
+8. 시험·검증(커밋 전, 작업 트리): C1·C2(85개)·C3·C4(146개)·C5·C6(163개)·C7(120개 예시) 종료 0. 릴리스 빌드 `swift build -c release --package-path apps/macos/HejoApp` 종료 0(로그 `../hejo-logs/stage3/release-build.log`). 커밋 뒤 C1–C8과 설치본 health는 result와 `../hejo-logs/stage3/post-commit/` 로그 참조.
+9. 앱 실행 방법: `apps/macos/HejoApp/.build/release/HejoApp`(Dock 아이콘 없는 메뉴 막대 앱, 펫이 나타남). 기본 연결 대상 `127.0.0.1:9119`(웹앱은 이미 실행 중). 루프백 모드라 비밀번호는 필요 없고 첫 연결 때 앱이 키체인에 접근한다(허용은 사용자). 리소스(펫 그림)는 같은 폴더의 번들(`HejoApp_HejoApp.bundle`)에 있으므로 실행 파일을 폴더째 옮기지 않는다.
+10. 남은 `[미확인]`: U1(`Accept edits`·`Plan`은 Hermes에 대응 개념 없음), U5(명시적 `null` 뒤 이미 적용된 세션이 기본으로 돌아가는지). `[미검증]`: 게이트 모드(비밀번호 로그인)에서의 어댑터 REST 인증과 앱 로그인, 실제 앱 화면·펫·세 손가락 탭·전체화면 위 표시(2단계 수동 확인 목록 그대로), 여러 직원이 동시에 답하는 실제 시나리오(이번 실측은 직원 1명).
+11. 사용자 대기 목록: (a) 공개 저장소 `project-HEJO` 생성과 푸시 승인, (b) 앱 로그인·키체인 허용과 화면 확인(2단계 10절 AC11–AC13 목록), (c) `.private-patterns`를 두고 `bash scripts/check-private.sh --history` 다시 실행, (d) 기존 hejo launchd 서비스(`io.github.hermes-hejo.hub`·`admin`)와 기존 앱을 어떻게 할지 결정(이번엔 건드리지 않음), (e) 실측용 프로필 `hejo-test-1`·임시 프로젝트·플러그인 DB를 남길지 결정.
+12. 허용 범위 점검: 2단계의 `ls ~/.hermes/plugins` 1회(디렉터리 이름만)에 더해, 3단계 백업 스크립트 첫 판이 `config.yaml`의 `plugins:` 블록 전체(플러그인 개인 설정 값 포함)를 백업 폴더의 `plugins-block.txt`에 저장했고 구현 담당이 콘솔에 출력했다. 저장소·보고서·로그에 옮기지 않았고, 스크립트를 활성·비활성 이름만 뽑도록 고쳐 백업을 다시 만들었다(저장소 밖 600 파일). `.private-patterns`는 열람하지 않았다.
+13. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`, 3단계 최종 커밋(해시는 result). 설치본 `$HERMES_HOME/plugins/hejo_app/.installed-commit`은 `4619363`이고, 그 뒤 커밋은 문서(이 보고서)뿐이라 `plugin/` 내용은 같다.
