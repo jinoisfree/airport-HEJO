@@ -267,6 +267,51 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 검증: 스크립트 실행 → `HEJO.app` 생성, `codesign --verify`, `plutil -lint`, 앱을 실행해 프로세스가 뜨고 리소스 번들을 찾는지(로그 또는 `--self-check` 같은 비화면 확인) 확인한 뒤 종료. C5 통과.
 - GitHub Release 업로드·공증은 사용자 결정. 하지 않는다.
 
+### 6단계 — 버튼 동작 검증과 입력창 개선 (사용자 요구 2026-12-11, 4·5단계 판정 뒤)
+
+요구: (1) 화면의 모든 버튼·메뉴가 의도대로 동작하는지 확인한다. (2) 입력창은 Conduit(`cogwheel0/conduit`)과 Paseo(`getpaseo/paseo`)의 입력창 중 HEJO에 맞는 기능만 적용한다. 마이크·음성은 제외하고, 마이크 자리 표시도 없앤다. 수락 기준 원본은 [controls.md](controls.md)다.
+
+조사 근거(계획 담당, 2026-12-11): 두 저장소를 읽기 전용으로 조사했다. 이 호스트 Hermes(`tui_gateway`)에 있는 것: `session.interrupt`, `prompt.submit`(진행 중이면 steer, `queued: true`면 다음 차례), `image.attach_bytes`, `file.attach`, `image.detach`, `complete.slash`, `complete.path`, `session.compress`. 없는 것: `session.steer`, `prompt.cancel`, 큐 조회·편집, `session.context_breakdown`.
+
+입력창 기능 결정:
+
+| 채택 | 출처 | 비고 |
+| --- | --- | --- |
+| Enter 보내기 · Shift+Enter 줄바꿈 · ⌘↩ 항상 보내기 · **한글 IME 조합 중 보내지 않음** | 둘 다 | I1 |
+| @ 멤버 자동완성(팝오버 키보드 선택, 이메일 모양 제외, 토큰) | Paseo·Conduit 패턴, 대상은 직원 | I2. `to`의 유일한 출처는 그대로 |
+| 보내기↔정지 한 자리, Esc 정지, 초안 유지 | 둘 다 | I4. `session.interrupt` |
+| 진행 중 보내기: 기본 대기(다음 차례), ⌥↩ 끼워 넣기 | Conduit(Send next·Steer), Paseo(정책) | I5. 대기열 편집·취소는 Hermes에 없어 제외 |
+| `client_message_id`(UUID) 멱등 전송 | Conduit `submission_id` | 재시도 중복 방지 |
+| 첨부: ＋ 파일 선택·이미지 붙여넣기·끌어 놓기, 업로드 칩, 한도(개당 16MB, 메시지당 이미지 10), 업로드 중 보내기 비활성 | 둘 다 | I7 |
+| 칩 단축키 ⌘/ 모델 · ⌘⇧/ 추론 순환 · ⇧Tab 허용 순환, 진행 중 변경은 다음 턴 | Paseo | I6 |
+| 빈 입력 ↑ 지난 메시지 불러오기, 주제별 초안 | Paseo·Conduit | I8·I10. **메모리만**(ARCHITECTURE: 본문 디스크 금지) |
+| 컨텍스트 팝오버 | 둘 다 | I9. 압축은 제외 |
+
+제외: 음성·받아쓰기·마이크, `/` 명령(직원별 명령 체계는 다음 작업), `@` 경로 멘션(@는 직원 지정에 씀), redirect·`/btw`·백그라운드, 큐 편집, 초안 디스크 저장, 모바일·Open WebUI 전용 기능.
+
+계약 추가(K가 `docs/api-contract.md`에 쓰고, P·C는 이 문단을 기준으로 동시에 구현한다):
+- `POST /topics/{topic_id}/messages` 본문에 `client_message_id: str`(선택, 24시간 안에 같은 값이면 처음 응답을 그대로 돌려줌), `attachments: [attachment_id]`(선택), `mode: "queue" | "steer"`(기본 `queue`)를 더한다. `queue`는 그 직원의 진행 중 전달이 끝난 뒤 시작한다(`deliveries[].state = queued`). `steer`는 진행 중이면 Hermes `prompt.submit`으로 끼워 넣고, 진행 중이 아니면 `queue`와 같다.
+- `POST /topics/{topic_id}/attachments` `{name, mime, data_base64}` → `201 {id, name, mime, size, kind: "image"|"file"}`. 저장은 `$HERMES_HOME/hejo_app/attachments/`(개인 칸, 7일 뒤 정리). 오류: `413 attachment_too_large`, `400 too_many_attachments`(전송 시 이미지 10 초과), `404 attachment_not_found`. 전달 시작 때 플러그인이 수신자 세션에 `image.attach_bytes`·`file.attach`로 붙인다.
+- `POST /topics/{topic_id}/interrupt` `{profiles?: [profile]}` → `{interrupted: [delivery_id]}`. 없으면 그 주제의 진행 중 전달 전부. 끝난 전달은 `failed`(`interrupted`), 답 메시지는 `cancelled`.
+- HejoCore 공개 API 이름(D·E가 미리 씀): `PluginClient.sendMessage(topicID:text:to:clientMessageID:attachments:mode:)`, `PluginClient.uploadAttachment(topicID:name:mime:data:) -> Attachment`, `PluginClient.interrupt(topicID:profiles:)`, `enum SendMode { queue, steer }`.
+
+버튼 검증:
+1. 화면의 버튼·메뉴는 화면 모델의 이름 있는 동작(`TerminalAction`, `PetAction`)을 부르도록 정리한다.
+2. `ControlInventoryTests`(HejoApp 시험): [controls.md](controls.md)의 모든 ID마다 동작 시험이 있는지 단정한다. 각 시험은 모의 전송으로 **실제로 나간 요청**(메서드·경로·본문)과 화면 모델 상태를 확인한다. ID가 하나라도 빠지면 실패한다.
+3. AX 스모크(`scripts/ui-smoke`): 4단계의 게이트 모드 시험 대시보드(임시 `HERMES_HOME`)에 앱을 연결해 띄운다. 손쉬운 사용 API로 controls.md 중 화면에서 누를 수 있는 항목(T1, G1, G3, C1–C4, H1, I1–I4, I6, M1)을 실제로 누르고, 플러그인 DB·이벤트로 결과를 확인한다. 손쉬운 사용 권한은 사용자 몫이다. 권한이 없으면 실행하지 않고 `[미검증]`과 사용자 수동 확인 목록으로 남긴다.
+4. 빠진 조작 C5–C7(직원 담당 지정·해제·빼기, 프로젝트 이름 수정·삭제, 주제 보관)은 v23 요소 안의 문맥 메뉴로 추가한다.
+5. 펫 P3: 말풍선 바로 답하기는 그 말풍선의 주제로 보낸다(2단계 E 보고의 제한 해소).
+
+도구·스킬 사용 표시(사용자 요구 2026-12-11, 기존 `hejo` 저장소 방식 참고):
+- 참고한 원본(계획 담당이 임시 폴더로 읽고 삭제): 기존 앱 `app/Sources/TypingRow.swift`의 `WorkingControlRow`, `ConversationView.swift`의 작업 줄 구성. 방식은 이렇다. 진행 중인 직원 답 아래 한 줄에 최신 활동 문구(도구 진행 글의 둘째 줄, 없으면 "답변을 준비하고 있습니다" 또는 "답변을 작성하고 있습니다")를 반짝임으로 보여 준다. 옆에 경과 초와 원형 중지 버튼을 둔다. 중지하면 "중지를 요청했어요"로 바뀐다. 기존 앱은 게이트웨이 `display.tool_progress` 진행 글을 받아 썼다.
+- HEJO의 출처: 이 호스트의 `tui_gateway`가 세션 이벤트 `tool.start {tool_id, name, context, args?}`, `tool.complete`, `tool.generating {name}`, `thinking.delta`·`reasoning.available`을 낸다. 세션 기본 `tool_progress_mode`는 `all`이다. 전역 설정을 바꾸는 `config.set tool_progress`는 쓰지 않는다. 스킬은 이름이 `skill`로 시작하는 도구(`skill_view` 등)로 구분한다.
+- 계약 추가(K): 이벤트 `message.activity`(10번째) `{topic_id, message_id, delivery_id, author_profile, activity: {id, kind: "tool"|"skill"|"thinking", name, label, context(최대 120자) | null, state: "running"|"done"|"failed", started_at, ended_at | null}}`. 보관·재생 대상이다(delta와 다름). Message(직원 답)에 `activities: Activity[]`(최대 50개, 넘으면 오래된 것부터 버리고 `activities_truncated: true`)를 더한다. 저장은 `message_activities` 표다. `args` 원문은 저장하지 않는다. `scripts/check-examples.py`의 이벤트 수·순서 상수와 `events.sse`를 10종으로 바꾼다.
+- 어댑터(P): `tool.start`→`activity running`, `tool.complete`→`done`(오류면 `failed`), `tool.generating`→`running`(이름만), `thinking.delta`·`reasoning.available`→`thinking running`(내용은 저장하지 않음). `FakeHermes`에 도구·스킬 시나리오를 더한다.
+- 화면(D): 진행 중 직원 답 아래 작업 줄(아바타, 최신 활동 문구 "도구 · 이름 · 요약" 또는 "스킬 · 이름", 경과 초, 그 직원만 중지, 동작 줄이기면 반짝임 없음)과, 끝난 답 아래 접힌 "도구 N개 · 스킬 M개 사용" 목록. controls.md H4·H5.
+- 펫(E): 작업 중 자세와 말풍선 "작성 중"에 최신 활동 이름을 붙인다(기존 펫 말풍선 종류 안에서).
+
+갈래(속도 우선, 선행 없음. 6단계 plan의 branches가 원본): K 계약(`docs/api-contract.md`, `docs/api-examples`, `scripts/check-examples.py`), P 플러그인(`plugin`), C HejoCore(`apps/macos/HejoCore`), D 터미널·입력창·동작 시험(`Terminal` 소스·시험), E 펫 동작 시험·P3(`Pet` 소스·시험), U AX 스모크(`scripts/ui-smoke`). 공유 파일(구현 담당만): `App/`, `Package.swift`, impl-report, handoff·verdict·controls.md(복사만). D·E는 위 HejoCore API 이름으로 먼저 작성하고, 구현 담당이 C와 합친 뒤 빌드한다.
+
 ### 마무리(구현 담당) · 검토(계획 담당)
 
 2단계 모든 갈래를 같은 작업 폴더에서 합친 뒤 C1–C7을 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 커밋 직후 깨끗한 작업 트리에서 C1–C8을 다시 실행해(로그 첫 줄에 `git rev-parse HEAD`) `result`에 그 해시·종료 코드·로그 경로를 적는다. 1단계 끝과 같은 규칙이다: 커밋 전 C8은 증거로 쓰지 않고, 실패하면 기록을 고쳐 쓰지 않은 채 보고한다. 포함할 것: BASE와 브랜치, 갈래별 변경 파일과 커밋, 계약 변경 커밋, C1–C8 결과(명령·종료 코드·로그 경로), AC1–AC13별 근거 시험·파일, 도달 증거 수준, `[미확인]` 계약 항목, `[미검증]` 범위와 사용자 수동 확인 목록, `subagentRuns`. 계획 담당이 AC별로 대조해 `verdict.md`를 쓴다. 판정이 완료면 `main`에 fast-forward로 반영하고 푸시는 사용자가 화면에서 승인한다.
