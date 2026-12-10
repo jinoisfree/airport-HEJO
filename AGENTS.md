@@ -9,7 +9,7 @@
 
 ## 작업 규칙
 
-- Hermes 본체와 이 호스트의 기존 플러그인(`hejo`, `conduit_push` 등)은 수정하지 않는다. Hermes 웹 API는 소비만 한다. 새 플러그인 id는 `hejo_app`.
+- Hermes 본체 코드는 수정하지 않는다. Hermes 웹 API는 소비만 한다. 새 플러그인 id는 `hejo_app`. 이 호스트의 기존 플러그인 중 `hejo`는 `hejo_app` 설치 뒤 **비활성화만** 한다(삭제하지 않는다, 3단계). `conduit_push` 등 다른 기존 플러그인은 건드리지 않는다.
 - `design-drafts/hejo-mockup-v23.html`은 확정 시안이다. 고치지 않는다. 상태 단어는 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN.
 - `docs/changes/hejo-v1/`의 `brainstorm.md`, `handoff.md`는 구현 담당이 고치지 않는다.
 - 저장소 최상위 `LICENSE` 파일은 만들지 않는다(README 라이선스 절로 밝힌다).

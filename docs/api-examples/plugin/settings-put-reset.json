@@ -1,0 +1,34 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/atlas/settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": null,
+      "reasoning": null
+    }
+  },
+  "status": 200,
+  "response": {
+    "topic_id": "topic_example_1",
+    "profile": "atlas",
+    "model": {
+      "value": null,
+      "applied": true
+    },
+    "reasoning": {
+      "value": null,
+      "applied": true
+    },
+    "permission": {
+      "value": "Bypass",
+      "applied": true
+    },
+    "updated_at": "2026-01-01T00:20:00Z"
+  },
+  "unverified": true
+}
