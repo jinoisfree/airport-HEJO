@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>HEJO. — 디자인 시안 v0</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{
+    --amber:#F2A900; --amber-soft:#FFF4D6;
+    --side:#17191E; --side-2:#1F2229; --side-text:#C9CDD6; --side-dim:#7D8494; --side-hi:#2A2E37;
+    --bg:#FFFFFF; --bg-2:#F6F7F9; --line:#E6E8EC; --text:#1B1D22; --dim:#6B7180;
+    --blue:#2F6FEB; --green:#1F9D55; --red:#D64545;
+    --r:10px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#C9CED8;background:linear-gradient(135deg,#B9C2D3,#D9D3C7);min-height:100vh;color:var(--text);font-size:13.5px}
+  .switcher{display:flex;gap:8px;justify-content:center;padding:18px 0 14px}
+  .switcher button{border:0;background:rgba(255,255,255,.6);padding:7px 14px;border-radius:999px;font:inherit;font-weight:600;color:#333;cursor:pointer}
+  .switcher button.on{background:#17191E;color:#fff}
+  .note{text-align:center;color:#3b3f48;font-size:12px;margin-top:-6px;margin-bottom:12px}
+
+  .window{width:1280px;height:800px;margin:0 auto 40px;border-radius:12px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.3);display:flex;background:var(--bg);position:relative}
+  .lights{position:absolute;top:14px;left:16px;display:flex;gap:8px;z-index:5}
+  .lights i{width:12px;height:12px;border-radius:50%;display:block}
+  .lights i:nth-child(1){background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+
+  /* ---------- sidebar ---------- */
+  .side{width:268px;background:var(--side);color:var(--side-text);display:flex;flex-direction:column;flex-shrink:0}
+  .brand{padding:44px 16px 12px;display:flex;align-items:center;justify-content:space-between}
+  .logo{font-size:22px;font-weight:800;letter-spacing:.5px;color:#fff}
+  .logo b{color:var(--amber)}
+  .host{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--side-dim);background:var(--side-2);padding:4px 8px;border-radius:999px}
+  .dot{width:7px;height:7px;border-radius:50%;background:#3DD68C;box-shadow:0 0 0 3px rgba(61,214,140,.15)}
+  .search{margin:4px 12px 10px;background:var(--side-2);border-radius:8px;padding:7px 10px;color:var(--side-dim);font-size:12.5px}
+  .navrow{display:flex;align-items:center;gap:9px;padding:6px 16px;color:var(--side-text);font-size:13px}
+  .navrow .ic{width:18px;text-align:center;opacity:.8}
+  .navrow .badge{margin-left:auto;background:var(--amber);color:#1b1b1b;font-size:11px;font-weight:700;border-radius:999px;padding:0 7px}
+  .sec{padding:14px 16px 4px;font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--side-dim);display:flex;justify-content:space-between}
+  .chan{margin:2px 8px 6px}
+  .chan-h{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;font-weight:650;color:#E8EAF0}
+  .chan-h .caret{color:var(--side-dim);font-size:10px;width:10px}
+  .chan-h .faces{margin-left:auto;display:flex}
+  .mini{width:18px;height:18px;border-radius:5px;margin-left:-4px;border:2px solid var(--side);font-size:9px;display:grid;place-items:center;color:#fff;font-weight:700}
+  .room{display:flex;align-items:center;gap:8px;padding:5px 8px 5px 28px;border-radius:7px;color:var(--side-text);cursor:pointer}
+  .room .h{color:var(--side-dim)}
+  .room.on{background:var(--amber);color:#1b1b1b;font-weight:650}
+  .room.on .h{color:#5a4200}
+  .room.unread{color:#fff;font-weight:650}
+  .room .live{margin-left:auto;font-size:10.5px;color:var(--amber)}
+  .room.on .live{color:#5a4200}
+  .side-foot{margin-top:auto;padding:12px 14px;border-top:1px solid #262A32;display:flex;gap:8px}
+  .side-foot button{flex:1;background:var(--side-2);border:1px solid #2C313B;color:#E6E8EE;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer}
+  .side-foot button.pri{background:var(--amber);border-color:var(--amber);color:#1b1b1b}
+
+  /* ---------- main ---------- */
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .top{height:64px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 20px;gap:14px;flex-shrink:0}
+  .crumb{font-size:12px;color:var(--dim)}
+  .title{font-size:16px;font-weight:750}
+  .topic{font-size:12.5px;color:var(--dim);margin-top:2px}
+  .members{margin-left:auto;flex-shrink:0;display:flex;align-items:center;gap:10px}
+  .stack{display:flex}
+  .av{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:#fff;font-weight:750;font-size:12px;flex-shrink:0;position:relative}
+  .stack .av{margin-left:-6px;border:2px solid #fff}
+  .crown{position:absolute;top:-8px;right:-5px;font-size:11px}
+  .pill{font-size:11.5px;padding:4px 9px;border-radius:999px;background:var(--bg-2);border:1px solid var(--line);color:#3b3f48;white-space:nowrap}
+  .c1{background:#5B5BD6}.c2{background:#E5484D}.c3{background:#12A594}.c4{background:#D97706}.me{background:#30343C}
+
+  .feed{flex:1;overflow:auto;padding:14px 0 6px}
+  .day{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11.5px;padding:6px 20px}
+  .day:before,.day:after{content:"";height:1px;background:var(--line);flex:1}
+  .msg{display:flex;gap:11px;padding:8px 20px}
+  .msg:hover{background:#FAFAFB}
+  .msg .av{width:36px;height:36px;border-radius:10px;font-size:14px}
+  .who{font-weight:720}
+  .role{font-size:11px;color:var(--dim);background:var(--bg-2);border-radius:5px;padding:1px 6px;margin-left:6px}
+  .time{font-size:11px;color:var(--dim);margin-left:6px}
+  .body{line-height:1.55;margin-top:2px}
+  .mention{background:#E8EEFD;color:var(--blue);border-radius:4px;padding:0 3px;font-weight:600}
+  .tools{margin-top:7px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg-2);font-size:12.5px;max-width:560px}
+  .tools .row{display:flex;align-items:center;gap:8px;padding:7px 11px;border-top:1px solid var(--line)}
+  .tools .row:first-child{border-top:0;font-weight:650}
+  .ok{color:var(--green)} .run{color:var(--amber)}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:12px;background:#EEF0F3;padding:1px 5px;border-radius:4px}
+  .approve{margin-top:8px;border:1px solid #F3D48A;background:var(--amber-soft);border-radius:var(--r);padding:11px 13px;max-width:560px}
+  .approve .t{font-weight:700;margin-bottom:6px}
+  .approve pre{margin:0 0 10px;background:#fff;border:1px solid #F0DFAE;border-radius:8px;padding:8px 10px;font:12px "SF Mono",Menlo,monospace}
+  .btns{display:flex;gap:7px}
+  .b{border:1px solid var(--line);background:#fff;border-radius:7px;padding:6px 12px;font:inherit;font-weight:650;cursor:pointer;font-size:12.5px}
+  .b.pri{background:#17191E;color:#fff;border-color:#17191E}
+  .b.amber{background:var(--amber);border-color:var(--amber)}
+  .b.ghost{background:transparent}
+  .threadline{display:inline-flex;align-items:center;gap:8px;margin-top:7px;padding:4px 8px 4px 4px;border-radius:7px;font-size:12px;color:var(--blue);font-weight:650;cursor:pointer;border:1px solid transparent}
+  .threadline:hover,.threadline.on{border-color:var(--line);background:#fff}
+  .threadline .stack .av{width:20px;height:20px;border-radius:6px;font-size:9px}
+  .threadline span.d{color:var(--dim);font-weight:500}
+  .typing{display:inline-flex;gap:3px;vertical-align:middle;margin-left:2px}
+  .typing i{width:6px;height:6px;border-radius:50%;background:var(--amber);animation:b 1s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+  @keyframes b{0%,100%{opacity:.25}50%{opacity:1}}
+  .cursor{display:inline-block;width:7px;height:15px;background:var(--text);vertical-align:-2px;animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{opacity:0}}
+
+  .composer{margin:6px 20px 16px;border:1px solid #D5D9E0;border-radius:12px;padding:10px 12px 8px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .composer .input{min-height:38px;color:var(--text);line-height:1.5}
+  .composer .ph{color:#9AA0AC}
+  .ctools{display:flex;align-items:center;gap:6px;margin-top:6px}
+  .ctools .ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim);font-weight:700}
+  .ctools .ib:hover{background:var(--bg-2)}
+  .target{font-size:12px;color:var(--dim);margin-left:6px}
+  .send{margin-left:auto;background:var(--amber);border:0;width:34px;height:30px;border-radius:8px;font-weight:800;cursor:pointer}
+  .mention-pop{position:absolute;bottom:118px;left:300px;width:300px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 30px rgba(0,0,0,.14);padding:6px;display:none}
+
+  /* ---------- thread panel ---------- */
+  .thread{width:380px;border-left:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;background:#fff}
+  .thread .top{height:64px}
+  .thread .feed{padding-top:8px}
+  .thread .msg{padding:8px 16px}
+  .thread .msg .av{width:30px;height:30px;font-size:12px}
+  .replies{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11.5px;padding:4px 16px}
+  .replies:after{content:"";height:1px;background:var(--line);flex:1}
+  .x{margin-left:auto;color:var(--dim);font-size:18px;cursor:pointer}
+  .thread .composer{margin:6px 14px 14px}
+  .step{font-size:12px;color:var(--dim);display:flex;gap:7px;align-items:center;margin-top:4px}
+
+  /* ---------- overlays ---------- */
+  .scrim{position:absolute;inset:0;background:rgba(18,20,24,.38);display:none;align-items:center;justify-content:center;z-index:10;backdrop-filter:blur(2px)}
+  .sheet{width:760px;max-height:720px;overflow:auto;background:#fff;border-radius:14px;box-shadow:0 30px 70px rgba(0,0,0,.3)}
+  .sheet-h{padding:20px 24px 14px;border-bottom:1px solid var(--line)}
+  .sheet-h h2{margin:0;font-size:19px}
+  .sheet-h p{margin:5px 0 0;color:var(--dim)}
+  .steps{display:flex;gap:6px;margin-top:14px}
+  .steps span{font-size:11.5px;padding:4px 10px;border-radius:999px;background:var(--bg-2);color:var(--dim);font-weight:650}
+  .steps span.on{background:#17191E;color:#fff}
+  .sheet-b{padding:18px 24px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  label.f{display:block;font-size:12px;font-weight:650;color:#3b3f48;margin-bottom:5px}
+  .field{border:1px solid #D5D9E0;border-radius:8px;padding:9px 11px;color:var(--text);background:#fff}
+  .field.ph{color:#9AA0AC}
+  .h3{font-weight:750;margin:20px 0 4px;display:flex;align-items:center;gap:8px}
+  .sub{color:var(--dim);font-size:12.5px;margin-bottom:10px}
+  .kit{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .kitem{border:1px solid var(--line);border-radius:10px;padding:10px 11px;display:flex;gap:9px;align-items:flex-start;background:#fff}
+  .kitem .k-ic{width:28px;height:28px;border-radius:8px;background:var(--bg-2);display:grid;place-items:center;flex-shrink:0}
+  .kitem b{display:block;font-size:12.5px}
+  .kitem small{color:var(--dim);font-size:11.5px}
+  .chk{margin-left:auto;color:var(--green);font-weight:800}
+  .conn{display:flex;align-items:center;gap:12px;border:1px dashed #D5D9E0;border-radius:10px;padding:10px 12px;margin-bottom:8px}
+  .conn .k-ic{width:30px;height:30px;border-radius:8px;background:var(--bg-2);display:grid;place-items:center}
+  .conn .st{font-size:11.5px;color:var(--dim)}
+  .conn .b{margin-left:auto}
+  .sheet-f{padding:14px 24px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;align-items:center}
+  .sheet-f .hint{margin-right:auto;color:var(--dim);font-size:12px}
+  .portrait{display:flex;gap:10px;align-items:center}
+  .portrait .av{width:54px;height:54px;border-radius:14px;font-size:22px}
+  .seg{display:flex;border:1px solid #D5D9E0;border-radius:8px;overflow:hidden}
+  .seg span{flex:1;text-align:center;padding:8px;font-size:12.5px;border-left:1px solid #D5D9E0}
+  .seg span:first-child{border-left:0}
+  .seg span.on{background:#17191E;color:#fff;font-weight:650}
+
+  /* connect */
+  .connect{display:none;flex:1;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 20%,#2A2E37,#121418)}
+  .ccard{width:520px;background:#fff;border-radius:16px;padding:30px 32px;box-shadow:0 30px 70px rgba(0,0,0,.4)}
+  .ccard .logo{color:#17191E;font-size:34px}
+  .ccard p.lead{color:var(--dim);margin:6px 0 22px;line-height:1.5}
+  .found{display:flex;align-items:center;gap:10px;border:1px solid #BFE7CF;background:#F0FBF4;border-radius:10px;padding:10px 12px;margin-bottom:16px}
+  .found b{display:block}
+  .found small{color:var(--dim)}
+  .plug{display:flex;gap:10px;align-items:center;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:14px;background:var(--bg-2)}
+  .priv{font-size:11.5px;color:var(--dim);margin-top:16px;line-height:1.5;display:flex;gap:8px}
+</style>
+</head>
+<body>
+
+<div class="switcher">
+  <button class="on" data-v="chat">① 채널·채팅방</button>
+  <button data-v="hire">② 직원 고용</button>
+  <button data-v="connect">③ Hermes 연결</button>
+</div>
+<div class="note">HEJO. macOS 디자인 시안 v0 · 모든 이름과 내용은 가상 예시입니다</div>
+
+<div class="window" id="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="side" id="side">
+    <div class="brand">
+      <div class="logo">HEJO<b>.</b></div>
+      <div class="host"><span class="dot"></span>내 Hermes</div>
+    </div>
+    <div class="search">⌘K &nbsp;채널·채팅방·직원 검색</div>
+
+    <div class="navrow"><span class="ic">◎</span>나를 기다리는 일<span class="badge">2</span></div>
+    <div class="navrow"><span class="ic">👥</span>직원 명단</div>
+    <div class="navrow"><span class="ic">⏱</span>예약 작업</div>
+
+    <div class="sec"><span>채널 · 프로젝트</span><span>＋</span></div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▾</span>웹사이트 리뉴얼
+        <span class="faces"><span class="mini c1">A</span><span class="mini c2">M</span><span class="mini c3">N</span></span></div>
+      <div class="room on"><span class="h">#</span>디자인 방향<span class="live">● 작업 중</span></div>
+      <div class="room unread"><span class="h">#</span>배포 일정</div>
+      <div class="room"><span class="h">#</span>카피라이팅</div>
+    </div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▾</span>여행 계획
+        <span class="faces"><span class="mini c3">N</span></span></div>
+      <div class="room"><span class="h">#</span>항공·숙소</div>
+      <div class="room"><span class="h">#</span>일정표</div>
+    </div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▸</span>가계부 자동화
+        <span class="faces"><span class="mini c4">O</span><span class="mini c1">A</span></span></div>
+    </div>
+
+    <div class="side-foot">
+      <button>＋ 채널</button>
+      <button class="pri" onclick="show('hire')">직원 고용</button>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN CHAT ============ -->
+  <section class="main" id="main">
+    <div class="top">
+      <div style="flex-shrink:0;white-space:nowrap">
+        <div class="crumb">웹사이트 리뉴얼 ›</div>
+        <div class="title"># 디자인 방향</div>
+      </div>
+      <div class="topic" style="margin-top:18px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">주제: 새 랜딩 페이지의 톤과 레이아웃 결정</div>
+      <div class="members">
+        <div class="stack">
+          <div class="av c1">A<span class="crown">👑</span></div>
+          <div class="av c2">M</div>
+          <div class="av c3">N</div>
+        </div>
+        <span class="pill">담당 Atlas</span>
+        <span class="pill">📎 파일 4</span>
+      </div>
+    </div>
+
+    <div class="feed">
+      <div class="day">오늘</div>
+
+      <div class="msg">
+        <div class="av me">사</div>
+        <div>
+          <div><span class="who">사장</span><span class="time">오전 10:02</span></div>
+          <div class="body">이번 리뉴얼은 밝고 단정한 느낌으로 가고 싶어. <span class="mention">@Atlas</span> 경쟁 사이트 3곳 레이아웃 정리해주고, <span class="mention">@Mira</span> 그걸 바탕으로 색상안 두 개 뽑아줘.</div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div style="flex:1">
+          <div><span class="who">Atlas</span><span class="role">리서처 · 담당</span><span class="time">오전 10:03</span></div>
+          <div class="body">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요. 차이는 CTA 위치예요. 표로 정리해 두었습니다.</div>
+          <div class="tools">
+            <div class="row">🧰 도구 3개 실행 · 18초</div>
+            <div class="row"><span class="ok">✓</span><code>web_search</code> 랜딩 페이지 레이아웃 사례</div>
+            <div class="row"><span class="ok">✓</span><code>browser_navigate</code> 사이트 3곳 화면 확인</div>
+            <div class="row"><span class="ok">✓</span><code>write_file</code> research/layouts.md</div>
+          </div>
+          <div class="threadline on" onclick="toggleThread()">
+            <span class="stack"><span class="av me">사</span><span class="av c1">A</span></span>
+            답글 4개 <span class="d">· 마지막 답글 3분 전</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="av c2">M</div>
+        <div style="flex:1">
+          <div><span class="who">Mira</span><span class="role">디자이너</span><span class="time">오전 10:09</span></div>
+          <div class="body">색상안 미리보기를 만들려면 로컬에서 빌드를 한 번 돌려야 해요. 실행해도 될까요?</div>
+          <div class="approve">
+            <div class="t">⚠ 명령 실행 승인 요청</div>
+            <pre>npm run build -- --preview palettes</pre>
+            <div class="btns">
+              <button class="b pri">이번만 허용</button>
+              <button class="b">이 방에서 항상 허용</button>
+              <button class="b ghost">거절</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="av c3">N</div>
+        <div style="flex:1">
+          <div><span class="who">Nova</span><span class="role">작가</span><span class="time">지금</span><span class="typing" style="margin-left:8px"><i></i><i></i><i></i></span></div>
+          <div class="body">톤이 밝고 단정하다면 헤드라인도 짧은 문장이 어울려요. 후보를 먼저 세 개 드리면 — “필요한 것만, 정확하게.”<span class="cursor"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="input"><span class="ph"># 디자인 방향에 메시지 보내기 — @로 직원 지정, 없으면 담당 Atlas가 답합니다</span></div>
+      <div class="ctools">
+        <span class="ib">＋</span><span class="ib">@</span><span class="ib">/</span>
+        <span class="target">받는 사람: <b style="color:var(--text)">Atlas (담당)</b></span>
+        <button class="send">↑</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ THREAD PANEL ============ -->
+  <aside class="thread" id="thread">
+    <div class="top">
+      <div>
+        <div class="title" style="font-size:15px">스레드</div>
+        <div class="crumb"># 디자인 방향 · Atlas의 메시지</div>
+      </div>
+      <span class="x" onclick="toggleThread()">×</span>
+    </div>
+    <div class="feed">
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div>
+          <div><span class="who">Atlas</span><span class="time">오전 10:03</span></div>
+          <div class="body">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요…</div>
+        </div>
+      </div>
+      <div class="replies">답글 4개</div>
+      <div class="msg">
+        <div class="av me">사</div>
+        <div><div><span class="who">사장</span><span class="time">10:05</span></div>
+        <div class="body">CTA 위치는 어디가 전환율이 좋다고 알려져 있어?</div></div>
+      </div>
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div><div><span class="who">Atlas</span><span class="time">10:06</span></div>
+        <div class="body">공개 사례 기준으로는 첫 화면 안, 헤드라인 바로 아래가 가장 흔해요. 다만 우리 데이터는 없으니 A/B로 확인을 권해요.</div>
+        <div class="step"><span class="ok">✓</span> 출처 2개 확인</div></div>
+      </div>
+      <div class="msg">
+        <div class="av me">사</div>
+        <div><div><span class="who">사장</span><span class="time">10:08</span></div>
+        <div class="body">좋아. 그 내용 research 문서에 추가해줘.</div></div>
+      </div>
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div><div><span class="who">Atlas</span><span class="time">10:08</span></div>
+        <div class="body">추가했어요. <code>research/layouts.md</code> 마지막 절에 있습니다.</div>
+        <div class="step"><span class="ok">✓</span> <code>patch</code> 1개 파일 수정</div></div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="input"><span class="ph">스레드에 답글…</span></div>
+      <div class="ctools"><span class="ib">＋</span><span class="ib">@</span>
+        <label style="font-size:12px;color:var(--dim);display:flex;gap:5px;align-items:center"><input type="checkbox"> 채팅방에도 보내기</label>
+        <button class="send">↑</button></div>
+    </div>
+  </aside>
+
+  <!-- ============ CONNECT SCREEN ============ -->
+  <section class="connect" id="connect">
+    <div class="ccard">
+      <div class="logo">HEJO<b style="color:var(--amber)">.</b></div>
+      <p class="lead">공항(내 Hermes)에 연결하세요. HEJO.는 주소와 로그인만 알고, 대화와 직원은 모두 내 Hermes 안에 그대로 있습니다.</p>
+
+      <div class="found"><span class="dot"></span><div><b>이 Mac에서 Hermes를 찾았어요</b><small>http://127.0.0.1:9119 · Hermes Agent v0.21</small></div><button class="b" style="margin-left:auto">이 주소 사용</button></div>
+
+      <label class="f">Hermes 주소</label>
+      <div class="field" style="margin-bottom:12px">http://127.0.0.1:9119</div>
+      <div class="grid2">
+        <div><label class="f">사용자 이름</label><div class="field ph">대시보드 사용자 이름</div></div>
+        <div><label class="f">비밀번호</label><div class="field ph">••••••••</div></div>
+      </div>
+
+      <div class="plug">
+        <span style="font-size:20px">🔌</span>
+        <div><b style="font-size:13px">HEJO. 플러그인</b><div style="font-size:12px;color:var(--dim)">채널·채팅방·알림에 필요 · 아직 설치되지 않음</div></div>
+        <button class="b" style="margin-left:auto">설치 명령 복사</button>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-top:20px">
+        <button class="b amber" style="flex:1;padding:10px">연결</button>
+      </div>
+      <div class="priv"><span>🔒</span><span>로그인 정보는 이 Mac의 키체인에만 저장됩니다. HEJO.는 어떤 외부 서버로도 대화나 계정 정보를 보내지 않습니다.</span></div>
+    </div>
+  </section>
+
+  <!-- ============ HIRE SHEET ============ -->
+  <div class="scrim" id="hire">
+    <div class="sheet">
+      <div class="sheet-h">
+        <h2>직원 고용</h2>
+        <p>새 직원은 공항에 기본 배치된 도구와 스킬을 바로 받습니다. 계정 연결이 필요한 장비는 고용 후 직원이 직접 안내합니다.</p>
+        <div class="steps"><span>1 신상</span><span class="on">2 장비</span><span>3 배치</span></div>
+      </div>
+      <div class="sheet-b">
+        <div class="grid2">
+          <div class="portrait"><div class="av c4">O</div>
+            <div style="flex:1"><label class="f">이름</label><div class="field">Orbit</div></div></div>
+          <div><label class="f">역할 한 줄</label><div class="field">숫자 정리와 자동화를 맡는 회계 담당</div></div>
+        </div>
+        <div class="grid2" style="margin-top:12px">
+          <div><label class="f">두뇌(모델)</label><div class="field">기본 모델 사용 ▾</div></div>
+          <div><label class="f">성향</label><div class="seg"><span>신중</span><span class="on">균형</span><span>과감</span></div></div>
+        </div>
+
+        <div class="h3">🧳 기본 지급 장비 <span class="pill">공항 기본 배치 · 바로 사용</span></div>
+        <div class="sub">내 Hermes에 이미 있는 도구·스킬입니다. 필요 없는 것만 끄세요.</div>
+        <div class="kit">
+          <div class="kitem"><div class="k-ic">🔎</div><div><b>웹 검색</b><small>검색·페이지 읽기</small></div><span class="chk">✓</span></div>
+          <div class="kitem"><div class="k-ic">📁</div><div><b>파일</b><small>읽기·쓰기·수정</small></div><span class="chk">✓</span></div>
+          <div class="kitem"><div class="k-ic">⌨️</div><div><b>터미널</b><small>실행 전 승인</small></div><span class="chk">✓</span></div>
+          <div class="kitem"><div class="k-ic">🌐</div><div><b>브라우저</b><small>화면 조작</small></div><span class="chk">✓</span></div>
+          <div class="kitem"><div class="k-ic">🧠</div><div><b>기억</b><small>메모리·세션 검색</small></div><span class="chk">✓</span></div>
+          <div class="kitem"><div class="k-ic">📚</div><div><b>스킬 12개</b><small>문서·데이터·코딩</small></div><span class="chk">✓</span></div>
+        </div>
+
+        <div class="h3">🔑 연결이 필요한 장비 <span class="pill">AI가 연결을 안내</span></div>
+        <div class="sub">계정 정보는 내 Hermes에만 저장되며 HEJO.는 보관하지 않습니다.</div>
+        <div class="conn"><div class="k-ic">✉️</div><div><b>메일</b><div class="st">연결 안 됨</div></div><button class="b">직원에게 연결 맡기기</button></div>
+        <div class="conn"><div class="k-ic">🗂</div><div><b>코드 저장소</b><div class="st">연결 안 됨</div></div><button class="b">직원에게 연결 맡기기</button></div>
+        <div class="conn"><div class="k-ic">📅</div><div><b>캘린더</b><div class="st">다른 직원이 이미 연결함 · 공유 가능</div></div><button class="b">함께 쓰기</button></div>
+      </div>
+      <div class="sheet-f">
+        <span class="hint">고용하면 Hermes 프로필이 새로 만들어집니다</span>
+        <button class="b ghost" onclick="show('chat')">취소</button>
+        <button class="b">이전</button>
+        <button class="b amber">다음: 채널 배치</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const btns=[...document.querySelectorAll('.switcher button')];
+  function show(v){
+    btns.forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+    const c=v==='connect';
+    side.style.display=c?'none':'flex';
+    main.style.display=c?'none':'flex';
+    thread.style.display=c?'none':'flex';
+    connect.style.display=c?'flex':'none';
+    hire.style.display=v==='hire'?'flex':'none';
+  }
+  btns.forEach(b=>b.onclick=()=>show(b.dataset.v));
+  function toggleThread(){
+    const open=thread.style.display!=='none';
+    thread.style.display=open?'none':'flex';
+    document.querySelector('.threadline').classList.toggle('on',!open);
+  }
+</script>
+</body>
+</html>

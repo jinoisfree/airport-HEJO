@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>HEJO. — 디자인 시안 v1</title>
+<style>
+  :root{
+    --amber:#F2A900; --amber-2:#FFB81C; --amber-soft:#FFF6DF;
+    --paper:#F7F6F3; --card:#FFFFFF; --ink:#16181D; --dim:#727782; --faint:#A7ABB3; --line:#E9E7E2;
+    --rail:#EFEEEA; --green:#1F9D55;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:linear-gradient(160deg,#CFC8BA,#A9B4C4);color:var(--ink);font-size:13.5px}
+  .switcher{display:flex;gap:8px;justify-content:center;padding:18px 0 14px}
+  .switcher button{border:0;background:rgba(255,255,255,.55);padding:7px 14px;border-radius:999px;font:inherit;font-weight:600;color:#333;cursor:pointer}
+  .switcher button.on{background:var(--ink);color:#fff}
+  .note{text-align:center;color:#3b3f48;font-size:12px;margin:-6px 0 12px}
+
+  .window{width:1280px;height:800px;margin:0 auto 40px;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.25),0 0 0 .5px rgba(0,0,0,.25);display:flex;background:var(--paper);position:relative}
+  .lights{position:absolute;top:16px;left:18px;display:flex;gap:8px;z-index:5}
+  .lights i{width:12px;height:12px;border-radius:50%}
+  .lights i:nth-child(1){background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+
+  .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:750;font-size:12px;flex-shrink:0;position:relative}
+  .c1{background:#5B5BD6}.c2{background:#E5484D}.c3{background:#12A594}.c4{background:#D97706}
+  .ring{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--amber)}
+
+  /* ---------- left: projects + rooms ---------- */
+  .left{width:300px;background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0}
+  .left-top{padding:48px 16px 10px;display:flex;align-items:center;gap:8px}
+  .logo{font-size:21px;font-weight:850;letter-spacing:.4px}
+  .logo b{color:var(--amber)}
+  .host{margin-left:auto;font-size:11px;color:var(--dim);display:flex;gap:6px;align-items:center}
+  .dot{width:7px;height:7px;border-radius:50%;background:#2BB673}
+
+  .proj{margin:6px 12px 12px;background:var(--card);border-radius:14px;padding:12px 14px;box-shadow:0 1px 0 rgba(0,0,0,.04),0 4px 14px rgba(0,0,0,.05)}
+  .proj-k{font-size:10.5px;color:var(--faint);font-weight:700;letter-spacing:1px}
+  .proj-n{display:flex;align-items:center;gap:6px;font-size:16px;font-weight:780;margin-top:2px}
+  .proj-n .chev{margin-left:auto;color:var(--faint);font-size:12px}
+  .crew{display:flex;align-items:center;gap:6px;margin-top:10px}
+  .crew .av{width:24px;height:24px;font-size:10px;margin-right:-10px;box-shadow:0 0 0 2px #fff}
+  .crew small{margin-left:14px;color:var(--dim);font-size:11.5px}
+  .projs{display:flex;gap:6px;padding:0 12px 6px}
+  .pchip{font-size:11.5px;padding:4px 10px;border-radius:999px;background:rgba(0,0,0,.05);color:#4a4e57;white-space:nowrap}
+  .pchip.on{background:var(--ink);color:#fff}
+
+  .label{padding:12px 18px 6px;font-size:11px;font-weight:700;color:var(--faint);display:flex;justify-content:space-between;letter-spacing:.5px}
+  .rooms{padding:0 10px;overflow:auto}
+  .room{display:flex;gap:10px;padding:10px 10px;border-radius:12px;cursor:pointer;align-items:flex-start}
+  .room:hover{background:rgba(0,0,0,.035)}
+  .room.on{background:var(--card);box-shadow:0 2px 10px rgba(0,0,0,.06)}
+  .r-ic{width:34px;height:34px;border-radius:10px;background:#E3E1DB;display:grid;place-items:center;font-size:16px;flex-shrink:0}
+  .room.on .r-ic{background:var(--amber-soft)}
+  .r-main{flex:1;min-width:0}
+  .r-t{display:flex;align-items:center;gap:6px;font-weight:680}
+  .r-t time{margin-left:auto;font-size:11px;color:var(--faint);font-weight:500}
+  .r-s{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+  .st{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:5px;letter-spacing:.3px}
+  .st.live{background:var(--amber);color:#3a2a00}
+  .st.wait{background:#FDE7E7;color:#B42323}
+  .st.done{background:#E6F4EC;color:#1B7A45}
+  .unread{width:8px;height:8px;border-radius:50%;background:var(--amber);margin-top:6px}
+
+  .left-foot{margin-top:auto;padding:12px;display:flex;gap:8px;border-top:1px solid var(--line)}
+  .left-foot button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:9px;font:inherit;font-weight:650;cursor:pointer}
+  .left-foot button.pri{background:var(--ink);color:#fff;border-color:var(--ink)}
+
+  /* ---------- center ---------- */
+  .center{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+  .head{padding:22px 32px 14px;display:flex;align-items:flex-end;gap:16px;border-bottom:1px solid var(--line)}
+  .head h1{margin:0;font-size:22px;letter-spacing:-.3px}
+  .head p{margin:4px 0 0;color:var(--dim)}
+  .duty{margin-left:auto;display:flex;gap:8px}
+  .member{display:flex;align-items:center;gap:7px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 10px 4px 4px;font-size:12px}
+  .member .av{width:22px;height:22px;font-size:10px}
+  .member em{font-style:normal;color:var(--dim)}
+  .member.busy{border-color:#F4D58A;background:var(--amber-soft)}
+
+  .conv{flex:1;overflow:auto;padding:22px 32px 150px}
+  .stamp{text-align:center;font-size:11px;color:var(--faint);margin:4px 0 16px;letter-spacing:.5px}
+
+  .me-row{display:flex;justify-content:flex-end;margin:6px 0 18px}
+  .me-b{max-width:62%;background:var(--ink);color:#fff;padding:11px 15px;border-radius:18px 18px 4px 18px;line-height:1.55}
+  .me-b .to{color:var(--amber-2);font-weight:650}
+  .me-meta{text-align:right;font-size:11px;color:var(--faint);margin:-12px 2px 16px}
+
+  .ag{display:flex;gap:12px;margin:0 0 18px}
+  .ag-card{flex:1;max-width:76%;background:var(--card);border-radius:4px 18px 18px 18px;padding:12px 15px;box-shadow:0 1px 0 rgba(0,0,0,.03),0 4px 16px rgba(0,0,0,.04)}
+  .ag-h{display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:4px}
+  .ag-h b{font-size:13px}
+  .ag-h span{color:var(--faint)}
+  .ag-body{line-height:1.6}
+  .work{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .wk{font-size:11.5px;background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:3px 9px;color:#4a4e57}
+  .wk i{font-style:normal;color:var(--green);margin-right:3px}
+  .wk.more{color:var(--dim)}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:12px;background:var(--paper);padding:1px 5px;border-radius:4px}
+
+  .follow{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
+  .follow-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);cursor:pointer}
+  .follow-h b{color:var(--ink)}
+  .follow-h .line{flex:1}
+  .fq{margin:10px 0 0 6px;padding-left:12px;border-left:2px solid var(--amber)}
+  .fq .q{font-size:12.5px;color:var(--ink);font-weight:600}
+  .fq .a{font-size:12.5px;color:#454953;margin:3px 0 9px;line-height:1.5}
+  .fq .open{font-size:12px;color:#8A6400;font-weight:650;cursor:pointer}
+
+  .typing{display:inline-flex;gap:3px;margin-left:4px}
+  .typing i{width:5px;height:5px;border-radius:50%;background:var(--amber);animation:b 1s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+  @keyframes b{0%,100%{opacity:.25}50%{opacity:1}}
+  .cursor{display:inline-block;width:2px;height:15px;background:var(--ink);vertical-align:-2px;animation:bl 1s steps(2) infinite}
+  @keyframes bl{50%{opacity:0}}
+
+  /* docked bottom */
+  .dock{position:absolute;left:32px;right:32px;bottom:18px}
+  .gate{display:flex;align-items:center;gap:12px;background:var(--ink);color:#fff;border-radius:14px;padding:10px 12px 10px 14px;margin-bottom:10px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+  .gate .av{width:26px;height:26px;font-size:11px}
+  .gate .t{font-size:12.5px;line-height:1.4}
+  .gate .t small{display:block;color:#A9AEB8}
+  .gate code{background:#2A2D34;color:#F3F4F6}
+  .gate .btns{margin-left:auto;display:flex;gap:6px}
+  .gb{border:0;border-radius:9px;padding:7px 12px;font:inherit;font-weight:700;font-size:12px;cursor:pointer;background:#2A2D34;color:#fff}
+  .gb.go{background:var(--amber);color:#2a1e00}
+
+  .compose{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:18px;padding:8px 8px 8px 8px;box-shadow:0 1px 0 rgba(0,0,0,.04),0 10px 30px rgba(0,0,0,.10);border:1px solid var(--line)}
+  .who{display:flex;align-items:center;gap:6px;background:var(--paper);border-radius:12px;padding:6px 10px 6px 6px;font-size:12.5px;font-weight:650;white-space:nowrap}
+  .who .av{width:22px;height:22px;font-size:10px}
+  .who small{color:var(--faint);font-weight:500}
+  .compose .ph{flex:1;color:var(--faint)}
+  .ci{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--dim);font-size:15px}
+  .send{width:36px;height:36px;border-radius:12px;border:0;background:var(--amber);font-weight:900;font-size:15px;cursor:pointer}
+
+  /* ---------- follow-up drawer ---------- */
+  .drawer{position:absolute;top:14px;right:14px;bottom:14px;width:360px;background:var(--card);border-radius:18px;box-shadow:0 20px 60px rgba(0,0,0,.18),0 0 0 1px var(--line);display:none;flex-direction:column;z-index:6}
+  .dr-h{padding:16px 18px 12px;border-bottom:1px solid var(--line)}
+  .dr-h .k{font-size:10.5px;color:var(--faint);font-weight:700;letter-spacing:1px}
+  .dr-h .t{font-weight:750;font-size:15px;margin-top:2px;display:flex}
+  .dr-h .t span{margin-left:auto;color:var(--faint);cursor:pointer;font-weight:400}
+  .dr-src{margin-top:8px;font-size:12px;color:var(--dim);background:var(--paper);border-radius:10px;padding:8px 10px;line-height:1.45}
+  .dr-b{flex:1;overflow:auto;padding:14px 18px}
+  .dr-b .me-b{max-width:85%;font-size:13px}
+  .dr-b .ag-card{max-width:100%;box-shadow:none;border:1px solid var(--line);font-size:13px}
+  .dr-f{padding:12px}
+  .dr-f .compose{border-radius:14px;box-shadow:none}
+
+  /* ---------- hire / connect ---------- */
+  .scrim{position:absolute;inset:0;background:rgba(22,24,29,.35);display:none;align-items:center;justify-content:center;z-index:10;backdrop-filter:blur(3px)}
+  .sheet{width:780px;max-height:730px;overflow:auto;background:var(--paper);border-radius:20px;box-shadow:0 30px 70px rgba(0,0,0,.3)}
+  .badge-card{display:flex;gap:18px;align-items:center;background:var(--ink);color:#fff;border-radius:16px;padding:18px 20px;margin:20px 24px 0;position:relative;overflow:hidden}
+  .badge-card:after{content:"CREW";position:absolute;right:18px;top:12px;font-size:11px;letter-spacing:3px;color:#6b707a;font-weight:800}
+  .badge-card .av{width:64px;height:64px;font-size:26px}
+  .badge-card .nm{font-size:20px;font-weight:800}
+  .badge-card .rl{color:#A9AEB8;margin-top:2px}
+  .badge-card .meta{display:flex;gap:18px;margin-top:10px;font-size:11.5px;color:#A9AEB8}
+  .badge-card .meta b{display:block;color:#fff;font-size:12.5px}
+  .sh-b{padding:18px 24px}
+  .h3{font-weight:760;margin:6px 0 4px;display:flex;align-items:center;gap:8px}
+  .sub{color:var(--dim);font-size:12.5px;margin-bottom:10px}
+  .tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:#E6F4EC;color:#1B7A45}
+  .tag.amb{background:var(--amber-soft);color:#8A6400}
+  .kit{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:18px}
+  .kitem{background:var(--card);border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;border:1px solid var(--line)}
+  .kitem .i{font-size:17px}
+  .kitem b{display:block;font-size:12.5px}
+  .kitem small{color:var(--dim);font-size:11px}
+  .tog{margin-left:auto;width:30px;height:18px;border-radius:999px;background:var(--green);position:relative}
+  .tog:after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+  .conn{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:12px;padding:10px 12px;margin-bottom:8px;border:1px solid var(--line)}
+  .conn .i{font-size:18px}
+  .conn small{display:block;color:var(--dim);font-size:11.5px}
+  .btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:7px 12px;font:inherit;font-weight:650;font-size:12.5px;cursor:pointer;white-space:nowrap}
+  .btn.ink{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .btn.amb{background:var(--amber);border-color:var(--amber)}
+  .sh-f{padding:14px 24px 20px;display:flex;gap:8px;align-items:center}
+  .sh-f .hint{margin-right:auto;color:var(--dim);font-size:12px}
+
+  .connect{display:none;flex:1;align-items:center;justify-content:center;background:var(--paper)}
+  .board{width:560px}
+  .board .logo{font-size:44px}
+  .board .lead{color:var(--dim);line-height:1.55;margin:6px 0 22px;font-size:14px}
+  .fl{background:var(--card);border-radius:16px;border:1px solid var(--line);overflow:hidden}
+  .fl-row{display:flex;align-items:center;gap:12px;padding:13px 16px;border-top:1px solid var(--line)}
+  .fl-row:first-child{border-top:0}
+  .fl-row .k{width:92px;font-size:11px;font-weight:700;color:var(--faint);letter-spacing:.5px}
+  .fl-row .v{flex:1}
+  .fl-row .v.ph{color:var(--faint)}
+  .found{display:flex;align-items:center;gap:12px;background:#EAF6EF;border-radius:14px;padding:12px 14px;margin-bottom:12px}
+  .found small{display:block;color:var(--dim)}
+  .priv{font-size:11.5px;color:var(--dim);margin-top:14px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="switcher">
+  <button class="on" data-v="chat">① 채팅방</button>
+  <button data-v="follow">② 이어 묻기</button>
+  <button data-v="hire">③ 직원 고용</button>
+  <button data-v="connect">④ Hermes 연결</button>
+</div>
+<div class="note">HEJO. macOS 디자인 시안 v1 · 모든 이름과 내용은 가상 예시입니다</div>
+
+<div class="window">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <aside class="left" id="left">
+    <div class="left-top">
+      <div class="logo">HEJO<b>.</b></div>
+      <div class="host"><span class="dot"></span>내 Hermes</div>
+    </div>
+
+    <div class="projs">
+      <span class="pchip on">웹사이트 리뉴얼</span><span class="pchip">여행 계획</span><span class="pchip">가계부</span><span class="pchip">＋</span>
+    </div>
+
+    <div class="proj">
+      <div class="proj-k">PROJECT</div>
+      <div class="proj-n">웹사이트 리뉴얼 <span class="chev">설정</span></div>
+      <div class="crew">
+        <span class="av c1">A</span><span class="av c2">M</span><span class="av c3">N</span>
+        <small>직원 3명 배치</small>
+      </div>
+    </div>
+
+    <div class="label"><span>채팅방</span><span>＋ 새 주제</span></div>
+    <div class="rooms">
+      <div class="room on">
+        <div class="r-ic">🎨</div>
+        <div class="r-main">
+          <div class="r-t">디자인 방향 <span class="st live">진행 중</span><time>지금</time></div>
+          <div class="r-s">Nova: 헤드라인 후보를 먼저 세 개…</div>
+        </div>
+      </div>
+      <div class="room">
+        <div class="r-ic">🚀</div>
+        <div class="r-main">
+          <div class="r-t">배포 일정 <span class="st wait">승인 대기</span><time>9분</time></div>
+          <div class="r-s">Atlas: 스테이징 배포 전에 확인이…</div>
+        </div>
+        <span class="unread"></span>
+      </div>
+      <div class="room">
+        <div class="r-ic">✍️</div>
+        <div class="r-main">
+          <div class="r-t">카피라이팅 <span class="st done">완료</span><time>어제</time></div>
+          <div class="r-s">Nova: 최종본을 copy/v3.md에 저장…</div>
+        </div>
+      </div>
+      <div class="room">
+        <div class="r-ic">📊</div>
+        <div class="r-main">
+          <div class="r-t">방문자 분석<time>월</time></div>
+          <div class="r-s">아직 대화가 없습니다</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="left-foot">
+      <button>직원 명단</button>
+      <button class="pri" onclick="show('hire')">＋ 직원 고용</button>
+    </div>
+  </aside>
+
+  <section class="center" id="center">
+    <div class="head">
+      <div>
+        <h1>🎨 디자인 방향</h1>
+        <p>새 랜딩 페이지의 톤과 레이아웃 결정</p>
+      </div>
+      <div class="duty">
+        <span class="member"><span class="av c1 ring">A</span>Atlas <em>담당</em></span>
+        <span class="member"><span class="av c2">M</span>Mira <em>승인 대기</em></span>
+        <span class="member busy"><span class="av c3">N</span>Nova <em>작성 중</em></span>
+      </div>
+    </div>
+
+    <div class="conv">
+      <div class="stamp">오늘 오전 10:02</div>
+
+      <div class="me-row"><div class="me-b">이번 리뉴얼은 밝고 단정한 느낌으로 가고 싶어. <span class="to">Atlas</span>는 경쟁 사이트 3곳 레이아웃 정리, <span class="to">Mira</span>는 그걸 바탕으로 색상안 두 개.</div></div>
+
+      <div class="ag">
+        <span class="av c1">A</span>
+        <div class="ag-card">
+          <div class="ag-h"><b>Atlas</b><span>리서처 · 담당 · 10:03</span></div>
+          <div class="ag-body">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요. 차이는 행동 버튼 위치예요. 표로 정리해 두었습니다.</div>
+          <div class="work">
+            <span class="wk"><i>✓</i>웹 검색</span><span class="wk"><i>✓</i>사이트 3곳 열람</span><span class="wk"><i>✓</i>research/layouts.md 작성</span><span class="wk more">18초</span>
+          </div>
+          <div class="follow">
+            <div class="follow-h" onclick="show('follow')">↳ <b>이어진 대화 2개</b> <span class="line">· 버튼 위치, 문서 추가</span> <span>펼치기 ›</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ag">
+        <span class="av c2">M</span>
+        <div class="ag-card">
+          <div class="ag-h"><b>Mira</b><span>디자이너 · 10:09</span></div>
+          <div class="ag-body">색상안 미리보기를 만들려면 빌드를 한 번 돌려야 해요. 아래에서 허락해 주시면 바로 진행할게요.</div>
+        </div>
+      </div>
+
+      <div class="ag">
+        <span class="av c3">N</span>
+        <div class="ag-card">
+          <div class="ag-h"><b>Nova</b><span>작가 · 지금</span><span class="typing"><i></i><i></i><i></i></span></div>
+          <div class="ag-body">톤이 밝고 단정하다면 헤드라인도 짧은 문장이 어울려요. 후보를 먼저 세 개 드리면 — “필요한 것만, 정확하게.”<span class="cursor"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="dock">
+      <div class="gate">
+        <span class="av c2">M</span>
+        <div class="t"><b>Mira가 실행 허락을 기다려요</b><small><code>npm run build -- --preview palettes</code></small></div>
+        <div class="btns"><button class="gb">거절</button><button class="gb">이 방에서 항상</button><button class="gb go">이번만 허락</button></div>
+      </div>
+      <div class="compose">
+        <span class="who"><span class="av c1">A</span>Atlas <small>담당 ▾</small></span>
+        <span class="ph">무엇을 맡길까요? 이름을 부르면 그 직원이 답합니다</span>
+        <span class="ci">📎</span><span class="ci">⌘</span>
+        <button class="send">↑</button>
+      </div>
+    </div>
+
+    <!-- follow-up drawer -->
+    <div class="drawer" id="drawer">
+      <div class="dr-h">
+        <div class="k">이어진 대화</div>
+        <div class="t">Atlas의 레이아웃 정리 <span onclick="show('chat')">닫기</span></div>
+        <div class="dr-src">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요…</div>
+      </div>
+      <div class="dr-b">
+        <div class="me-row"><div class="me-b">버튼 위치는 어디가 반응이 좋다고 알려져 있어?</div></div>
+        <div class="ag"><span class="av c1">A</span><div class="ag-card"><div class="ag-h"><b>Atlas</b><span>10:06</span></div>
+          <div class="ag-body">공개 사례 기준으로는 첫 화면 안, 헤드라인 바로 아래가 가장 흔해요. 우리 데이터는 없으니 A/B 비교를 권해요.</div>
+          <div class="work"><span class="wk"><i>✓</i>출처 2개 확인</span></div></div></div>
+        <div class="me-row"><div class="me-b">좋아. 그 내용 문서에 추가해줘.</div></div>
+        <div class="ag"><span class="av c1">A</span><div class="ag-card"><div class="ag-h"><b>Atlas</b><span>10:08</span></div>
+          <div class="ag-body">추가했어요. <code>research/layouts.md</code> 마지막 절입니다.</div>
+          <div class="work"><span class="wk"><i>✓</i>파일 1개 수정</span></div></div></div>
+      </div>
+      <div class="dr-f">
+        <div class="compose"><span class="ph" style="padding-left:8px">이 이야기에 이어 묻기…</span><button class="send">↑</button></div>
+        <label style="display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--dim);margin:8px 6px 0"><input type="checkbox"> 결론을 채팅방에도 남기기</label>
+      </div>
+    </div>
+  </section>
+
+  <section class="connect" id="connect">
+    <div class="board">
+      <div class="logo">HEJO<b>.</b></div>
+      <div class="lead">내 Hermes에 연결하세요. HEJO.는 주소와 로그인만 알고,<br>직원과 대화는 모두 내 Hermes 안에 그대로 있습니다.</div>
+      <div class="found"><span class="dot"></span><div><b>이 Mac에서 Hermes를 찾았어요</b><small>127.0.0.1:9119 · Hermes Agent</small></div><button class="btn" style="margin-left:auto">이 주소 사용</button></div>
+      <div class="fl">
+        <div class="fl-row"><span class="k">주소</span><span class="v">http://127.0.0.1:9119</span></div>
+        <div class="fl-row"><span class="k">사용자 이름</span><span class="v ph">대시보드 사용자 이름</span></div>
+        <div class="fl-row"><span class="k">비밀번호</span><span class="v ph">••••••••</span></div>
+        <div class="fl-row"><span class="k">HEJO. 플러그인</span><span class="v"><span class="tag amb">설치 필요</span> <small style="color:var(--dim)">프로젝트·채팅방·알림에 필요</small></span><button class="btn">설치 명령 복사</button></div>
+      </div>
+      <button class="btn amb" style="width:100%;margin-top:16px;padding:12px;font-size:14px">연결</button>
+      <div class="priv">🔒 로그인 정보는 이 Mac의 키체인에만 저장됩니다. HEJO.는 외부 서버로 대화나 계정 정보를 보내지 않습니다.</div>
+    </div>
+  </section>
+
+  <div class="scrim" id="hire">
+    <div class="sheet">
+      <div class="badge-card">
+        <span class="av c4">O</span>
+        <div>
+          <div class="nm">Orbit</div>
+          <div class="rl">숫자 정리와 자동화를 맡는 회계 담당</div>
+          <div class="meta"><span>두뇌<b>기본 모델</b></span><span>성향<b>균형</b></span><span>배치<b>가계부</b></span></div>
+        </div>
+      </div>
+      <div class="sh-b">
+        <div class="h3">기본 지급 장비 <span class="tag">고용 즉시 사용</span></div>
+        <div class="sub">내 Hermes에 이미 있는 도구와 스킬입니다. 필요 없는 것만 끄세요.</div>
+        <div class="kit">
+          <div class="kitem"><span class="i">🔎</span><div><b>웹 검색</b><small>검색·페이지 읽기</small></div><span class="tog"></span></div>
+          <div class="kitem"><span class="i">📁</span><div><b>파일</b><small>읽기·쓰기·수정</small></div><span class="tog"></span></div>
+          <div class="kitem"><span class="i">⌨️</span><div><b>터미널</b><small>실행 전 허락</small></div><span class="tog"></span></div>
+          <div class="kitem"><span class="i">🌐</span><div><b>브라우저</b><small>화면 조작</small></div><span class="tog"></span></div>
+          <div class="kitem"><span class="i">🧠</span><div><b>기억</b><small>메모리·검색</small></div><span class="tog"></span></div>
+          <div class="kitem"><span class="i">📚</span><div><b>스킬 12개</b><small>문서·데이터</small></div><span class="tog"></span></div>
+        </div>
+        <div class="h3">연결이 필요한 장비 <span class="tag amb">직원이 연결을 안내</span></div>
+        <div class="sub">계정 정보는 내 Hermes에만 저장되며 HEJO.는 보관하지 않습니다.</div>
+        <div class="conn"><span class="i">✉️</span><div><b>메일</b><small>연결 안 됨</small></div><button class="btn" style="margin-left:auto">직원에게 맡기기</button></div>
+        <div class="conn"><span class="i">🗂</span><div><b>코드 저장소</b><small>연결 안 됨</small></div><button class="btn" style="margin-left:auto">직원에게 맡기기</button></div>
+        <div class="conn"><span class="i">📅</span><div><b>캘린더</b><small>다른 직원이 이미 연결함</small></div><button class="btn" style="margin-left:auto">함께 쓰기</button></div>
+      </div>
+      <div class="sh-f">
+        <span class="hint">고용하면 Hermes 프로필이 새로 만들어집니다</span>
+        <button class="btn" onclick="show('chat')">취소</button>
+        <button class="btn ink">고용하기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const btns=[...document.querySelectorAll('.switcher button')];
+  function show(v){
+    btns.forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+    const c=v==='connect';
+    left.style.display=c?'none':'flex';
+    center.style.display=c?'none':'flex';
+    connect.style.display=c?'flex':'none';
+    hire.style.display=v==='hire'?'flex':'none';
+    drawer.style.display=v==='follow'?'flex':'none';
+  }
+  btns.forEach(b=>b.onclick=()=>show(b.dataset.v));
+</script>
+</body>
+</html>

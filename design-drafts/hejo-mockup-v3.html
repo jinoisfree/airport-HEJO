@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>HEJO. — 디자인 시안 v3 (v0 기준)</title>
+<style>
+  :root{
+    --amber:#F2A900; --amber-soft:#FFF4D6; --amber-ink:#6B4C00;
+    --side:#17191E; --side-2:#1F2229; --side-text:#C9CDD6; --side-dim:#7D8494; --side-hi:#262A32;
+    --bg:#FFFFFF; --bg-2:#F6F7F9; --line:#E6E8EC; --text:#1B1D22; --dim:#6B7180; --faint:#9AA0AC;
+    --blue:#2F6FEB; --green:#1F9D55; --green-soft:#E8F6EE; --red:#D64545; --red-soft:#FDECEC;
+    --r:10px;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:linear-gradient(135deg,#B9C2D3,#D9D3C7);min-height:100vh;color:var(--text);font-size:13.5px}
+  .switcher{display:flex;gap:8px;justify-content:center;padding:18px 0 14px}
+  .switcher button{border:0;background:rgba(255,255,255,.6);padding:7px 14px;border-radius:999px;font:inherit;font-weight:600;color:#333;cursor:pointer}
+  .switcher button.on{background:#17191E;color:#fff}
+  .note{text-align:center;color:#3b3f48;font-size:12px;margin-top:-6px;margin-bottom:12px}
+
+  .window{width:1280px;height:800px;margin:0 auto 40px;border-radius:12px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.28),0 0 0 .5px rgba(0,0,0,.3);display:flex;background:var(--bg);position:relative}
+  .lights{position:absolute;top:14px;left:16px;display:flex;gap:8px;z-index:30}
+  .lights i{width:12px;height:12px;border-radius:50%;display:block}
+  .lights i:nth-child(1){background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+  kbd{font-family:inherit;font-size:10.5px;border-radius:4px;padding:0 5px;background:rgba(0,0,0,.07);color:var(--dim)}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:12px;background:#EEF0F3;padding:1px 5px;border-radius:4px}
+
+  /* ---------- sidebar (v0) ---------- */
+  .side{width:268px;background:var(--side);color:var(--side-text);display:flex;flex-direction:column;flex-shrink:0}
+  .brand{padding:44px 16px 12px;display:flex;align-items:center;justify-content:space-between}
+  .logo{font-size:22px;font-weight:800;letter-spacing:.5px;color:#fff}
+  .logo b{color:var(--amber)}
+  .host{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--side-dim);background:var(--side-2);padding:4px 8px;border-radius:999px}
+  .dot{width:7px;height:7px;border-radius:50%;background:#3DD68C;box-shadow:0 0 0 3px rgba(61,214,140,.15)}
+  .search{margin:4px 12px 10px;background:var(--side-2);border-radius:8px;padding:7px 10px;color:var(--side-dim);font-size:12.5px;display:flex;align-items:center}
+  .search kbd{margin-left:auto;background:#2C313B;color:var(--side-dim)}
+  .navrow{display:flex;align-items:center;gap:9px;margin:1px 8px;padding:6px 8px;border-radius:7px;color:var(--side-text);font-size:13px;cursor:pointer}
+  .navrow:hover{background:var(--side-hi)}
+  .navrow.on{background:var(--side-hi);color:#fff;font-weight:650}
+  .navrow .ic{width:18px;text-align:center;opacity:.85}
+  .navrow .badge{margin-left:auto;background:var(--red);color:#fff;font-size:11px;font-weight:700;border-radius:999px;padding:0 7px}
+  .navrow .badge.soft{background:#2C313B;color:var(--side-dim)}
+  .sec{padding:14px 16px 4px;font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--side-dim);display:flex;justify-content:space-between}
+  .chan{margin:2px 8px 6px}
+  .chan-h{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:7px;font-weight:650;color:#E8EAF0;cursor:pointer}
+  .chan-h:hover{background:var(--side-hi)}
+  .chan-h .caret{color:var(--side-dim);font-size:10px;width:10px}
+  .chan-h .faces{margin-left:auto;display:flex}
+  .mini{width:18px;height:18px;border-radius:5px;margin-left:-4px;border:2px solid var(--side);font-size:9px;display:grid;place-items:center;color:#fff;font-weight:700}
+  .room{display:flex;align-items:center;gap:8px;padding:5px 8px 5px 28px;border-radius:7px;color:var(--side-text);cursor:pointer}
+  .room:hover{background:var(--side-hi)}
+  .room .h{color:var(--side-dim)}
+  .room.on{background:var(--amber);color:#1b1b1b;font-weight:650}
+  .room.on .h{color:#5a4200}
+  .room.unread{color:#fff;font-weight:650}
+  .room .tag{margin-left:auto;font-size:10.5px;font-weight:700}
+  .room .tag.live{color:var(--amber)}
+  .room.on .tag.live{color:#5a4200}
+  .room .tag.wait{background:var(--red);color:#fff;border-radius:999px;padding:0 6px}
+  .spin{display:inline-block;width:8px;height:8px;border-radius:50%;border:2px solid currentColor;border-top-color:transparent;animation:sp .8s linear infinite;vertical-align:-1px;margin-right:4px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .addroom{padding:4px 8px 4px 28px;color:var(--side-dim);font-size:12.5px;cursor:pointer}
+  .addroom:hover{color:#fff}
+  .side-foot{margin-top:auto;padding:12px 14px;border-top:1px solid #262A32;display:flex;gap:8px}
+  .side-foot button{flex:1;background:var(--side-2);border:1px solid #2C313B;color:#E6E8EE;border-radius:8px;padding:8px;font:inherit;font-weight:600;cursor:pointer}
+  .side-foot button.pri{background:var(--amber);border-color:var(--amber);color:#1b1b1b}
+
+  /* ---------- main (v0) ---------- */
+  .main{flex:1;display:none;flex-direction:column;min-width:0}
+  .main.on{display:flex}
+  .top{height:64px;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 20px;gap:14px;flex-shrink:0}
+  .crumb{font-size:12px;color:var(--dim)}
+  .title{font-size:16px;font-weight:750}
+  .topic{font-size:12.5px;color:var(--dim);margin-top:18px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .members{margin-left:auto;display:flex;align-items:center;gap:10px;flex-shrink:0}
+  .stack{display:flex}
+  .av{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:#fff;font-weight:750;font-size:12px;flex-shrink:0;position:relative}
+  .stack .av{margin-left:-6px;border:2px solid #fff}
+  .crown{position:absolute;top:-8px;right:-5px;font-size:11px}
+  .livedot{position:absolute;right:-3px;bottom:-3px;width:10px;height:10px;border-radius:50%;background:var(--amber);border:2px solid #fff}
+  .pill{font-size:11.5px;padding:4px 9px;border-radius:999px;background:var(--bg-2);border:1px solid var(--line);color:#3b3f48;white-space:nowrap;cursor:pointer}
+  .c1{background:#5B5BD6}.c2{background:#E5484D}.c3{background:#12A594}.c4{background:#D97706}.c5{background:#8E4EC6}.me{background:#30343C}
+
+  .statusbar{display:flex;align-items:center;gap:10px;padding:7px 20px;background:var(--amber-soft);border-bottom:1px solid #F3DFA6;font-size:12.5px;flex-shrink:0}
+  .statusbar .av{width:20px;height:20px;border-radius:6px;font-size:9px}
+  .statusbar small{color:var(--amber-ink)}
+  .sbtn{margin-left:auto;border:1px solid #E9CF86;background:#fff;border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;font-weight:650;cursor:pointer}
+
+  .feed{flex:1;overflow:auto;padding:14px 0 6px}
+  .day{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11.5px;padding:6px 20px}
+  .day:before,.day:after{content:"";height:1px;background:var(--line);flex:1}
+  .msg{display:flex;gap:11px;padding:8px 20px;position:relative}
+  .msg:hover,.msg.hov{background:#FAFAFB}
+  .msg .av{width:36px;height:36px;border-radius:10px;font-size:14px}
+  .who{font-weight:720}
+  .role{font-size:11px;color:var(--dim);background:var(--bg-2);border-radius:5px;padding:1px 6px;margin-left:6px}
+  .time{font-size:11px;color:var(--dim);margin-left:6px}
+  .body{line-height:1.55;margin-top:2px}
+  .mention{background:#E8EEFD;color:var(--blue);border-radius:4px;padding:0 3px;font-weight:600}
+  .acts{position:absolute;top:-12px;right:20px;display:none;gap:1px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:2px;box-shadow:0 4px 12px rgba(0,0,0,.08);font-size:12px}
+  .msg:hover .acts,.msg.hov .acts{display:flex}
+  .acts span{padding:4px 8px;border-radius:6px;cursor:pointer;color:#3b3f48;font-weight:600}
+  .acts span:hover,.acts span.hi{background:var(--bg-2)}
+
+  .summary{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12.5px;color:var(--dim)}
+  .summary .ok{color:var(--green);font-weight:800}
+  .summary a{color:var(--blue);text-decoration:none;font-weight:600}
+  .file{display:inline-flex;align-items:center;gap:8px;margin-top:7px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12.5px;background:#fff}
+  .file small{color:var(--faint)}
+  .file a{color:var(--blue);font-weight:600;text-decoration:none;margin-left:4px}
+
+  .approve{margin-top:8px;border:1px solid #F3D48A;background:var(--amber-soft);border-radius:var(--r);padding:11px 13px;max-width:580px}
+  .approve .t{font-weight:700}
+  .approve .why{font-size:12.5px;color:#5a4a1f;margin:3px 0 8px}
+  .approve pre{margin:0 0 10px;background:#fff;border:1px solid #F0DFAE;border-radius:8px;padding:8px 10px;font:12px "SF Mono",Menlo,monospace}
+  .btns{display:flex;gap:7px;align-items:center}
+  .b{border:1px solid var(--line);background:#fff;border-radius:7px;padding:6px 12px;font:inherit;font-weight:650;cursor:pointer;font-size:12.5px;color:var(--text);white-space:nowrap}
+  .b.pri{background:#17191E;color:#fff;border-color:#17191E}
+  .b.pri kbd{background:rgba(255,255,255,.18);color:#ddd;margin-left:5px}
+  .b.amber{background:var(--amber);border-color:var(--amber)}
+  .b.ghost{background:transparent;border-color:transparent;color:var(--dim)}
+  .b.ghost kbd{margin-left:5px}
+  .threadline{display:inline-flex;align-items:center;gap:8px;margin-top:7px;padding:4px 8px 4px 4px;border-radius:7px;font-size:12px;color:var(--blue);font-weight:650;cursor:pointer;border:1px solid transparent}
+  .threadline:hover,.threadline.on{border-color:var(--line);background:#fff}
+  .threadline .stack .av{width:20px;height:20px;border-radius:6px;font-size:9px}
+  .threadline span.d{color:var(--dim);font-weight:500}
+  .typing{display:inline-flex;gap:3px;vertical-align:middle;margin-left:2px}
+  .typing i{width:6px;height:6px;border-radius:50%;background:var(--amber);animation:b 1s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+  @keyframes b{0%,100%{opacity:.25}50%{opacity:1}}
+  .cursor{display:inline-block;width:7px;height:15px;background:var(--text);vertical-align:-2px;animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{opacity:0}}
+
+  .suggest{display:flex;gap:6px;margin:4px 20px 0}
+  .sug{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;color:#3b3f48;cursor:pointer;background:#fff}
+  .sug:hover{background:var(--bg-2)}
+  .composer{margin:6px 20px 16px;border:1px solid #D5D9E0;border-radius:12px;padding:8px 12px 8px;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+  .to{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);padding-bottom:6px;border-bottom:1px solid var(--line)}
+  .rc{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:7px;padding:2px 8px 2px 2px;color:#3b3f48;font-weight:600;cursor:pointer}
+  .rc .av{width:18px;height:18px;border-radius:5px;font-size:9px}
+  .rc.on{background:#17191E;border-color:#17191E;color:#fff}
+  .rc.all{padding:2px 8px}
+  .to .hint{margin-left:auto;color:var(--faint);font-size:11.5px}
+  .composer .input{min-height:38px;color:var(--text);line-height:1.5;padding-top:8px}
+  .composer .ph{color:var(--faint)}
+  .ctools{display:flex;align-items:center;gap:6px;margin-top:4px}
+  .ctools .ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--dim);font-weight:700;cursor:pointer}
+  .ctools .ib:hover{background:var(--bg-2)}
+  .sendwrap{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--faint)}
+  .send{background:var(--amber);border:0;width:34px;height:30px;border-radius:8px;font-weight:800;cursor:pointer}
+
+  /* ---------- thread panel (v0) ---------- */
+  .thread{width:380px;border-left:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;background:#fff}
+  .thread .top{height:64px}
+  .thread .feed{padding-top:8px}
+  .thread .msg{padding:8px 16px}
+  .thread .msg .av{width:30px;height:30px;font-size:12px}
+  .replies{display:flex;align-items:center;gap:10px;color:var(--dim);font-size:11.5px;padding:4px 16px}
+  .replies:after{content:"";height:1px;background:var(--line);flex:1}
+  .x{margin-left:auto;color:var(--dim);font-size:18px;cursor:pointer}
+  .thread .composer{margin:6px 14px 14px}
+  .step{font-size:12px;color:var(--dim);display:flex;gap:7px;align-items:center;margin-top:4px}
+  .ok{color:var(--green)}
+
+  /* ---------- inbox ---------- */
+  .ibar{display:flex;gap:6px;padding:10px 20px;border-bottom:1px solid var(--line)}
+  .itab{font-size:12.5px;font-weight:650;padding:5px 11px;border-radius:7px;color:var(--dim);cursor:pointer}
+  .itab.on{background:#17191E;color:#fff}
+  .ilist{flex:1;overflow:auto}
+  .isec{font-size:11px;font-weight:700;color:var(--dim);text-transform:uppercase;letter-spacing:.7px;padding:14px 20px 6px}
+  .item{display:flex;gap:11px;padding:12px 20px;border-bottom:1px solid var(--line)}
+  .item:hover{background:#FAFAFB}
+  .item .av{width:36px;height:36px;border-radius:10px;font-size:14px}
+  .item .m{flex:1}
+  .item .where{font-size:12px;color:var(--dim)}
+  .item .t{font-weight:700;margin:2px 0 3px}
+  .item .when{font-size:11px;color:var(--dim);white-space:nowrap}
+  .lab{font-size:10.5px;font-weight:750;border-radius:5px;padding:1px 6px;margin-right:6px}
+  .lab.r{background:var(--red-soft);color:var(--red)}.lab.a{background:var(--amber-soft);color:var(--amber-ink)}.lab.g{background:var(--green-soft);color:var(--green)}
+  .choice{border:1px solid var(--line);border-radius:7px;padding:5px 10px;font-size:12.5px;cursor:pointer;background:#fff}
+  .choice:hover{border-color:#17191E}
+
+  /* ---------- overlays ---------- */
+  .scrim{position:absolute;inset:0;background:rgba(18,20,24,.38);display:none;align-items:center;justify-content:center;z-index:10;backdrop-filter:blur(2px)}
+  .sheet{width:760px;max-height:720px;overflow:auto;background:#fff;border-radius:14px;box-shadow:0 30px 70px rgba(0,0,0,.3)}
+  .sheet-h{padding:20px 24px 14px;border-bottom:1px solid var(--line)}
+  .sheet-h h2{margin:0;font-size:19px}
+  .sheet-h p{margin:5px 0 0;color:var(--dim)}
+  .sheet-b{padding:18px 24px}
+  .tpl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .tp{border:1.5px solid var(--line);border-radius:10px;padding:11px 12px;cursor:pointer;position:relative}
+  .tp:hover{border-color:#C9CDD6}
+  .tp.on{border-color:#17191E;box-shadow:0 0 0 3px rgba(23,25,30,.08)}
+  .tp .em{font-size:20px}
+  .tp b{display:block;margin-top:4px}
+  .tp small{color:var(--dim);font-size:12px}
+  .tp .chk{position:absolute;top:10px;right:10px;width:18px;height:18px;border-radius:50%;background:#17191E;color:#fff;font-size:10px;display:grid;place-items:center}
+  .tp.custom{border-style:dashed}
+  .rows{margin-top:14px;border:1px solid var(--line);border-radius:10px}
+  .hr{display:flex;align-items:center;gap:12px;padding:11px 14px;border-top:1px solid var(--line)}
+  .hr:first-child{border-top:0}
+  .hr .k{width:110px;color:var(--dim);font-weight:600;font-size:12.5px}
+  .hr .v{flex:1;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .field{border:1px solid #D5D9E0;border-radius:8px;padding:7px 10px;color:var(--text);background:#fff;min-width:200px}
+  .field.ph{color:var(--faint)}
+  .kc{font-size:12px;background:var(--bg-2);border:1px solid var(--line);border-radius:999px;padding:3px 9px}
+  .kc.need{background:var(--amber-soft);border-color:#F3D48A;color:var(--amber-ink)}
+  .sheet-f{padding:14px 24px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end;align-items:center}
+  .sheet-f .hint{margin-right:auto;color:var(--dim);font-size:12px}
+
+  /* connect / onboarding */
+  .connect{display:none;flex:1;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 20%,#2A2E37,#121418)}
+  .ccard{width:540px;background:#fff;border-radius:16px;padding:28px 32px;box-shadow:0 30px 70px rgba(0,0,0,.4)}
+  .prog{display:flex;gap:8px;margin-bottom:22px}
+  .prog div{flex:1}
+  .prog i{display:block;height:4px;border-radius:4px;background:#E4E6EA}
+  .prog .now i{background:var(--amber)}
+  .prog span{display:block;font-size:11.5px;color:var(--faint);margin-top:5px;font-weight:650}
+  .prog .now span{color:var(--text)}
+  .ccard .logo{color:#17191E;font-size:30px}
+  .ccard p.lead{color:var(--dim);margin:6px 0 18px;line-height:1.5}
+  .found{display:flex;align-items:center;gap:10px;border:1px solid #BFE7CF;background:#F0FBF4;border-radius:10px;padding:11px 12px;margin-bottom:14px}
+  .found b{display:block}
+  .found small{color:var(--dim)}
+  label.f{display:block;font-size:12px;font-weight:650;color:#3b3f48;margin-bottom:5px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .other{font-size:12.5px;color:var(--dim);margin-top:10px}
+  .other a{color:var(--blue);text-decoration:none}
+  .priv{font-size:11.5px;color:var(--dim);margin-top:16px;line-height:1.5;display:flex;gap:8px}
+</style>
+</head>
+<body>
+
+<div class="switcher">
+  <button class="on" data-v="chat">① 채널·채팅방</button>
+  <button data-v="inbox">② 할 일 모아보기</button>
+  <button data-v="hire">③ 직원 고용</button>
+  <button data-v="connect">④ 첫 실행·연결</button>
+</div>
+<div class="note">HEJO. macOS 디자인 시안 v3 · v0(Slack형) 레이아웃 기준 + 사용 편의 보강 · 모든 이름과 내용은 가상 예시입니다</div>
+
+<div class="window">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="side" id="side">
+    <div class="brand">
+      <div class="logo">HEJO<b>.</b></div>
+      <div class="host"><span class="dot"></span>내 Hermes</div>
+    </div>
+    <div class="search">🔍&nbsp; 찾기 또는 바로 시키기 <kbd>⌘K</kbd></div>
+
+    <div class="navrow" data-go="inbox"><span class="ic">📥</span>할 일 모아보기<span class="badge">2</span></div>
+    <div class="navrow" data-go="hire"><span class="ic">👥</span>직원 명단<span class="badge soft">4</span></div>
+    <div class="navrow"><span class="ic">⏱</span>예약 작업</div>
+
+    <div class="sec"><span>채널 · 프로젝트</span><span>＋</span></div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▾</span>웹사이트 리뉴얼
+        <span class="faces"><span class="mini c1">A</span><span class="mini c2">M</span><span class="mini c3">N</span></span></div>
+      <div class="room on" data-go="chat"><span class="h">#</span>디자인 방향<span class="tag live"><span class="spin"></span>작업 중</span></div>
+      <div class="room unread"><span class="h">#</span>배포 일정<span class="tag wait">허락 1</span></div>
+      <div class="room"><span class="h">#</span>카피라이팅</div>
+      <div class="addroom">＋ 채팅방 추가</div>
+    </div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▾</span>여행 계획
+        <span class="faces"><span class="mini c3">N</span></span></div>
+      <div class="room"><span class="h">#</span>항공·숙소</div>
+      <div class="room"><span class="h">#</span>일정표</div>
+    </div>
+
+    <div class="chan">
+      <div class="chan-h"><span class="caret">▸</span>가계부 자동화
+        <span class="faces"><span class="mini c4">O</span><span class="mini c1">A</span></span></div>
+    </div>
+
+    <div class="side-foot">
+      <button>＋ 채널</button>
+      <button class="pri" data-go="hire">직원 고용</button>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN CHAT ============ -->
+  <section class="main on" id="v-chat">
+    <div class="top">
+      <div style="flex-shrink:0;white-space:nowrap">
+        <div class="crumb">웹사이트 리뉴얼 ›</div>
+        <div class="title"># 디자인 방향</div>
+      </div>
+      <div class="topic">주제: 새 랜딩 페이지의 톤과 레이아웃 결정</div>
+      <div class="members">
+        <div class="stack">
+          <div class="av c1">A<span class="crown">👑</span></div>
+          <div class="av c2">M</div>
+          <div class="av c3">N<span class="livedot"></span></div>
+        </div>
+        <span class="pill">＋ 직원 초대</span>
+        <span class="pill">📎 파일 4</span>
+      </div>
+    </div>
+
+    <div class="statusbar">
+      <span class="av c3">N</span>
+      <span><b>Nova</b>가 헤드라인 후보를 쓰는 중 <small>· 12초째</small></span>
+      <button class="sbtn">멈추기</button>
+    </div>
+
+    <div class="feed">
+      <div class="day">오늘</div>
+
+      <div class="msg">
+        <div class="av me">사</div>
+        <div>
+          <div><span class="who">나</span><span class="time">오전 10:02</span></div>
+          <div class="body">이번 리뉴얼은 밝고 단정한 느낌으로 가고 싶어. <span class="mention">@Atlas</span> 경쟁 사이트 3곳 레이아웃 정리해주고, <span class="mention">@Mira</span> 그걸 바탕으로 색상안 두 개 뽑아줘.</div>
+        </div>
+      </div>
+
+      <div class="msg hov">
+        <div class="acts"><span class="hi">💬 스레드</span><span>복사</span><span>다시 하기</span><span>⋯</span></div>
+        <div class="av c1">A</div>
+        <div style="flex:1">
+          <div><span class="who">Atlas</span><span class="role">리서처 · 담당</span><span class="time">오전 10:03</span></div>
+          <div class="body">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요. 차이는 버튼 위치예요. 표로 정리해 두었습니다.</div>
+          <div class="file">📄 <b>layouts.md</b> <small>표 1개 · 방금 만듦</small><a href="#">열기</a></div>
+          <div class="summary"><span class="ok">✓</span>웹 검색 · 사이트 3곳 열람 · 파일 작성 · 18초 <a href="#">과정 보기</a></div>
+          <div class="threadline on" data-thread>
+            <span class="stack"><span class="av me">사</span><span class="av c1">A</span></span>
+            답글 4개 <span class="d">· 마지막 답글 3분 전</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="av c2">M</div>
+        <div style="flex:1">
+          <div><span class="who">Mira</span><span class="role">디자이너</span><span class="time">오전 10:09</span></div>
+          <div class="body">색상안 미리보기를 만들려면 빌드를 한 번 돌려야 해요.</div>
+          <div class="approve">
+            <div class="t">✋ 이 명령을 실행해도 될까요?</div>
+            <div class="why">미리보기 화면 2개를 만드는 빌드예요. 파일을 지우거나 외부로 보내지 않아요.</div>
+            <pre>npm run build -- --preview palettes</pre>
+            <div class="btns">
+              <button class="b pri">허락<kbd>↩</kbd></button>
+              <button class="b">이 방에서는 늘 허락</button>
+              <button class="b ghost">거절<kbd>esc</kbd></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="msg">
+        <div class="av c3">N</div>
+        <div style="flex:1">
+          <div><span class="who">Nova</span><span class="role">작가</span><span class="time">지금</span><span class="typing" style="margin-left:8px"><i></i><i></i><i></i></span></div>
+          <div class="body">톤이 밝고 단정하다면 헤드라인도 짧은 문장이 어울려요. 후보를 먼저 세 개 드리면 — “필요한 것만, 정확하게.”<span class="cursor"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="suggest"><span class="sug">지금까지 정리해줘</span><span class="sug">다음 할 일 나눠줘</span><span class="sug">결과 파일 모아줘</span></div>
+    <div class="composer">
+      <div class="to">받는 직원
+        <span class="rc on"><span class="av c1">A</span>Atlas · 담당</span>
+        <span class="rc"><span class="av c2">M</span>Mira</span>
+        <span class="rc"><span class="av c3">N</span>Nova</span>
+        <span class="rc all">모두</span>
+        <span class="hint">@이름으로도 바꿀 수 있어요</span>
+      </div>
+      <div class="input"><span class="ph"># 디자인 방향 · Atlas에게 메시지 보내기</span></div>
+      <div class="ctools">
+        <span class="ib">＋</span><span class="ib">@</span><span class="ib">/</span><span class="ib">🎙</span>
+        <div class="sendwrap"><kbd>⌘↩</kbd> 보내기<button class="send">↑</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ INBOX ============ -->
+  <section class="main" id="v-inbox">
+    <div class="top">
+      <div><div class="crumb">모든 채널</div><div class="title">📥 할 일 모아보기</div></div>
+      <div class="topic">직원이 나를 기다리는 일과 끝난 일을 여기서 바로 처리</div>
+    </div>
+    <div class="ibar"><span class="itab on">전체 4</span><span class="itab">허락·질문 2</span><span class="itab">완료 2</span></div>
+    <div class="ilist">
+      <div class="isec">지금 내 답이 필요해요</div>
+      <div class="item">
+        <div class="av c2">M</div>
+        <div class="m">
+          <div class="where"><span class="lab r">허락 필요</span>웹사이트 리뉴얼 › # 디자인 방향</div>
+          <div class="t">Mira가 빌드 명령을 실행하려고 해요</div>
+          <div style="margin-bottom:8px"><code>npm run build -- --preview palettes</code></div>
+          <div class="btns"><button class="b pri">허락</button><button class="b">이 방에서는 늘 허락</button><button class="b ghost">거절</button><button class="b ghost">채팅방에서 보기 ›</button></div>
+        </div>
+        <span class="when">3분 전</span>
+      </div>
+      <div class="item">
+        <div class="av c1">A</div>
+        <div class="m">
+          <div class="where"><span class="lab a">질문</span>웹사이트 리뉴얼 › # 배포 일정</div>
+          <div class="t">Atlas: 스테이징 배포는 언제 할까요?</div>
+          <div class="btns"><span class="choice">오늘 저녁</span><span class="choice">내일 오전</span><span class="choice">검토 끝난 뒤</span><span class="choice" style="color:var(--dim)">직접 답하기…</span></div>
+        </div>
+        <span class="when">9분 전</span>
+      </div>
+      <div class="isec">끝났어요</div>
+      <div class="item">
+        <div class="av c3">N</div>
+        <div class="m">
+          <div class="where"><span class="lab g">완료</span>웹사이트 리뉴얼 › # 카피라이팅</div>
+          <div class="t">카피 최종본을 저장했어요</div>
+          <div class="btns"><button class="b">📄 copy-v3.md 열기</button><button class="b ghost">확인함</button></div>
+        </div>
+        <span class="when">어제</span>
+      </div>
+      <div class="item">
+        <div class="av c4">O</div>
+        <div class="m">
+          <div class="where"><span class="lab g">완료</span>가계부 자동화 › # 월간 정리</div>
+          <div class="t">11월 지출 요약을 만들었어요</div>
+          <div class="btns"><button class="b">결과 보기</button><button class="b ghost">확인함</button></div>
+        </div>
+        <span class="when">어제</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ THREAD PANEL ============ -->
+  <aside class="thread" id="thread">
+    <div class="top">
+      <div>
+        <div class="title" style="font-size:15px">스레드</div>
+        <div class="crumb"># 디자인 방향 · Atlas의 메시지</div>
+      </div>
+      <span class="x" data-thread>×</span>
+    </div>
+    <div class="feed">
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div>
+          <div><span class="who">Atlas</span><span class="time">오전 10:03</span></div>
+          <div class="body">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요…</div>
+        </div>
+      </div>
+      <div class="replies">답글 4개</div>
+      <div class="msg">
+        <div class="av me">사</div>
+        <div><div><span class="who">나</span><span class="time">10:05</span></div>
+        <div class="body">버튼 위치는 어디가 반응이 좋다고 알려져 있어?</div></div>
+      </div>
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div><div><span class="who">Atlas</span><span class="time">10:06</span></div>
+        <div class="body">공개 사례 기준으로는 첫 화면 안, 헤드라인 바로 아래가 가장 흔해요. 우리 데이터가 없으니 A/B 비교를 권해요.</div>
+        <div class="step"><span class="ok">✓</span> 출처 2개 확인</div></div>
+      </div>
+      <div class="msg">
+        <div class="av me">사</div>
+        <div><div><span class="who">나</span><span class="time">10:08</span></div>
+        <div class="body">좋아. 그 내용 문서에 추가해줘.</div></div>
+      </div>
+      <div class="msg">
+        <div class="av c1">A</div>
+        <div><div><span class="who">Atlas</span><span class="time">10:08</span></div>
+        <div class="body">추가했어요. <code>layouts.md</code> 마지막 절에 있습니다.</div>
+        <div class="step"><span class="ok">✓</span> 파일 1개 수정</div></div>
+      </div>
+    </div>
+    <div class="composer">
+      <div class="input" style="padding-top:2px"><span class="ph">스레드에 답글… (Atlas가 이어서 답해요)</span></div>
+      <div class="ctools"><span class="ib">＋</span><span class="ib">@</span>
+        <label style="font-size:12px;color:var(--dim);display:flex;gap:5px;align-items:center"><input type="checkbox"> 채팅방에도 보내기</label>
+        <div class="sendwrap"><button class="send">↑</button></div></div>
+    </div>
+  </aside>
+
+  <!-- ============ CONNECT / ONBOARDING ============ -->
+  <section class="connect" id="v-connect">
+    <div class="ccard">
+      <div class="prog">
+        <div class="now"><i></i><span>1 · Hermes 연결</span></div>
+        <div><i></i><span>2 · 첫 직원</span></div>
+        <div><i></i><span>3 · 첫 채널</span></div>
+      </div>
+      <div class="logo">HEJO<b style="color:var(--amber)">.</b></div>
+      <p class="lead">내 Hermes에 연결하세요. HEJO.는 주소와 로그인만 알고,<br>직원과 대화는 모두 내 Hermes 안에 그대로 있습니다.</p>
+
+      <div class="found"><span class="dot"></span><div><b>이 Mac에서 Hermes를 찾았어요</b><small>127.0.0.1:9119 · Hermes Agent</small></div></div>
+      <div class="grid2">
+        <div><label class="f">사용자 이름</label><div class="field ph">대시보드 사용자 이름</div></div>
+        <div><label class="f">비밀번호</label><div class="field ph">••••••••</div></div>
+      </div>
+      <button class="b amber" style="width:100%;padding:11px;margin-top:16px;font-size:14px">연결하고 계속 →</button>
+      <div class="other">다른 컴퓨터의 Hermes인가요? <a href="#">주소 직접 입력</a></div>
+      <div class="priv"><span>🔒</span><span>로그인 정보는 이 Mac의 키체인에만 저장됩니다. HEJO.는 외부 서버로 대화나 계정 정보를 보내지 않습니다.</span></div>
+    </div>
+  </section>
+
+  <!-- ============ HIRE SHEET ============ -->
+  <div class="scrim" id="v-hire">
+    <div class="sheet">
+      <div class="sheet-h">
+        <h2>직원 고용</h2>
+        <p>맡길 일을 고르면 공항에 기본 배치된 도구와 스킬이 바로 지급돼요. 나중에 언제든 바꿀 수 있어요.</p>
+      </div>
+      <div class="sheet-b">
+        <div class="tpl">
+          <div class="tp on"><span class="chk">✓</span><span class="em">🔎</span><b>리서처</b><small>자료를 찾고 비교·정리</small></div>
+          <div class="tp"><span class="em">✍️</span><b>작가</b><small>글쓰기·다듬기·요약</small></div>
+          <div class="tp"><span class="em">🛠</span><b>개발자</b><small>코드 읽기·수정·실행</small></div>
+          <div class="tp"><span class="em">📅</span><b>비서</b><small>일정·메일·할 일</small></div>
+          <div class="tp"><span class="em">📊</span><b>분석가</b><small>숫자·표·보고</small></div>
+          <div class="tp custom"><span class="em">＋</span><b>직접 만들기</b><small>역할과 도구를 하나씩</small></div>
+        </div>
+        <div class="rows">
+          <div class="hr"><span class="k">이름</span><div class="v"><span class="av c5" style="width:26px;height:26px">R</span><span class="field">Rumi</span><span style="color:var(--faint);font-size:12px">추천 이름 · 바꿔도 돼요</span></div></div>
+          <div class="hr"><span class="k">바로 쓰는 장비</span><div class="v"><span class="kc">🔎 웹 검색</span><span class="kc">🌐 브라우저</span><span class="kc">📁 파일</span><span class="kc">🧠 기억</span><span class="kc">📚 조사 스킬 4개</span><a href="#" style="font-size:12px;color:var(--blue);text-decoration:none">바꾸기</a></div></div>
+          <div class="hr"><span class="k">연결이 필요한 장비</span><div class="v"><span class="kc need">✉️ 메일</span><span class="kc need">🗂 코드 저장소</span><span style="color:var(--dim);font-size:12px">고용 후 Rumi가 대화로 연결을 도와줘요</span></div></div>
+          <div class="hr"><span class="k">배치할 채널</span><div class="v"><span class="field">웹사이트 리뉴얼 ▾</span></div></div>
+        </div>
+      </div>
+      <div class="sheet-f">
+        <span class="hint">🔒 계정 정보는 내 Hermes에만 저장돼요 · 고용하면 Hermes 프로필이 만들어져요</span>
+        <button class="b ghost" data-go="chat">취소</button>
+        <button class="b amber">Rumi 고용하기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const $=id=>document.getElementById(id);
+  const btns=[...document.querySelectorAll('.switcher button')];
+  let threadOpen=true;
+  function show(v){
+    btns.forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+    const c=v==='connect';
+    $('side').style.display=c?'none':'flex';
+    $('v-chat').classList.toggle('on',v==='chat'||v==='hire');
+    $('v-inbox').classList.toggle('on',v==='inbox');
+    $('thread').style.display=(!c&&v!=='inbox'&&threadOpen)?'flex':'none';
+    $('v-connect').style.display=c?'flex':'none';
+    $('v-hire').style.display=v==='hire'?'flex':'none';
+    document.querySelectorAll('.navrow').forEach(n=>n.classList.toggle('on',n.dataset.go===v&&v==='inbox'));
+    document.querySelectorAll('.room').forEach(n=>n.classList.toggle('on',n.dataset.go==='chat'&&v!=='inbox'));
+  }
+  btns.forEach(b=>b.onclick=()=>show(b.dataset.v));
+  document.querySelectorAll('[data-go]').forEach(e=>e.addEventListener('click',()=>show(e.dataset.go)));
+  document.querySelectorAll('[data-thread]').forEach(e=>e.addEventListener('click',()=>{
+    threadOpen=!threadOpen;$('thread').style.display=threadOpen?'flex':'none';
+    document.querySelector('.threadline').classList.toggle('on',threadOpen);
+  }));
+  show(location.hash.slice(1)||'chat');
+</script>
+</body>
+</html>

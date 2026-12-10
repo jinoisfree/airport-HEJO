@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>HEJO. — 디자인 시안 v6</title>
+<style>
+  :root{
+    --amber:#F2A900; --amber-soft:#FFF6DD; --amber-ink:#7A5600;
+    --rail:#101216; --col:#181B20; --col-2:#21252C; --col-text:#B8BDC7; --col-dim:#6E7583;
+    --bg:#F3F2EF; --card:#FFFFFF; --line:#E7E5E0; --text:#17191E; --dim:#6B7180; --faint:#A0A5AE;
+    --me:#24272E; --blue:#2F6FEB; --green:#1F9D55; --red:#E5484D;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Apple SD Gothic Neo",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:linear-gradient(135deg,#BAC2D0,#D8D3CA);color:var(--text);font-size:13.5px;-webkit-font-smoothing:antialiased}
+  .switcher{display:flex;gap:8px;justify-content:center;padding:18px 0 10px}
+  .switcher button{border:0;background:rgba(255,255,255,.6);padding:7px 14px;border-radius:999px;font:inherit;font-weight:600;color:#333;cursor:pointer}
+  .switcher button.on{background:#17191E;color:#fff}
+  .note{text-align:center;color:#3b3f48;font-size:12px;margin:0 0 12px}
+
+  .window{width:1280px;height:800px;margin:0 auto 40px;border-radius:12px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.25),0 0 0 .5px rgba(0,0,0,.3);display:flex;background:var(--bg);position:relative}
+  .lights{position:absolute;top:15px;left:16px;display:flex;gap:7px;z-index:30}
+  .lights i{width:12px;height:12px;border-radius:50%}
+  .lights i:nth-child(1){background:#FF5F57}.lights i:nth-child(2){background:#FEBC2E}.lights i:nth-child(3){background:#28C840}
+  svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+  kbd{font-family:inherit;font-size:10.5px;border-radius:4px;padding:0 5px;border:1px solid currentColor;opacity:.6}
+  code{font-family:"SF Mono",Menlo,monospace;font-size:12px}
+  .av{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;font-size:12.5px;flex-shrink:0;position:relative}
+  .c1{background:#6366F1}.c2{background:#E5484D}.c3{background:#14A38B}.c4{background:#D97706}.c5{background:#9353D3}.me{background:#3A3E47}
+  .n1{color:#5458D9}.n2{color:#D93D42}.n3{color:#0F8C78}
+  .pres{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;border:2.5px solid var(--card)}
+  .pres.on{background:#3DD68C}.pres.busy{background:var(--amber)}.pres.idle{background:#C4C8CF}
+
+  /* rail */
+  .rail{width:68px;background:var(--rail);display:flex;flex-direction:column;align-items:center;padding:46px 0 14px;gap:10px;flex-shrink:0}
+  .ri{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:15px;font-weight:700;cursor:pointer;position:relative;background:#22262D;transition:border-radius .15s}
+  .ri:hover,.ri.on{border-radius:13px}
+  .ri.on:before{content:"";position:absolute;left:-13px;width:4px;height:30px;border-radius:0 4px 4px 0;background:#fff}
+  .ri.unr:after{content:"";position:absolute;left:-13px;width:4px;height:8px;border-radius:0 4px 4px 0;background:#fff}
+  .ri .bd{position:absolute;right:-3px;top:-3px;background:var(--red);color:#fff;font-size:10px;font-weight:800;border-radius:999px;min-width:17px;height:17px;display:grid;place-items:center;border:2.5px solid var(--rail)}
+  .ri.inbox{color:#C9CDD5}
+  .ri.inbox.on{background:var(--amber);color:#1A1400}
+  .rsep{width:24px;height:1.5px;background:#262A31}
+  .ri.p1{background:#4263EB}.ri.p2{background:#0CA678}.ri.p3{background:#E8590C}
+  .ri.add{background:transparent;border:1.5px dashed #343943;color:#7D8494}
+  .rail .sp{flex:1}
+
+  /* channel column */
+  .col{width:244px;background:var(--col);color:var(--col-text);display:flex;flex-direction:column;flex-shrink:0}
+  .col-h{padding:44px 16px 14px;display:flex;align-items:center;gap:8px}
+  .col-h b{color:#fff;font-size:15px}
+  .col-h .dot{margin-left:auto;width:7px;height:7px;border-radius:50%;background:#3DD68C}
+  .search{margin:0 12px 10px;background:var(--col-2);border-radius:8px;padding:7px 10px;color:var(--col-dim);font-size:12.5px;display:flex;align-items:center;gap:8px}
+  .search kbd{margin-left:auto}
+  .sec{padding:12px 18px 6px;font-size:11px;font-weight:600;color:var(--col-dim);display:flex;align-items:center}
+  .sec span{margin-left:auto;font-size:15px;cursor:pointer}
+  .rm{margin:1px 8px;padding:7px 10px;border-radius:8px;cursor:pointer;position:relative}
+  .rm:hover{background:var(--col-2)}
+  .rm.on{background:var(--col-2)}
+  .rm.on:before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:3px;border-radius:3px;background:var(--amber)}
+  .rm .t{display:flex;align-items:center;gap:6px;color:#E6E8EE;font-weight:600}
+  .rm .t .h{color:var(--col-dim);font-weight:500}
+  .rm .t time{margin-left:auto;font-size:10.5px;color:var(--col-dim);font-weight:500}
+  .rm .p{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--col-dim);margin-top:2px;padding-left:13px}
+  .rm .p span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .rm .bd{margin-left:auto;flex-shrink:0;background:var(--red);color:#fff;border-radius:999px;font-size:10px;font-weight:800;min-width:17px;text-align:center;padding:1px 5px}
+  .ring{margin-left:auto;flex-shrink:0;width:9px;height:9px;border-radius:50%;border:1.8px solid var(--amber);border-top-color:transparent;animation:sp .9s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .me-bar{margin-top:auto;display:flex;align-items:center;gap:9px;padding:10px 14px;border-top:1px solid #22262D}
+  .me-bar .av{width:28px;height:28px;font-size:11px}
+  .me-bar .pres{border-color:var(--col)}
+  .me-bar b{font-size:12.5px;color:#fff;font-weight:600}
+  .me-bar .g{margin-left:auto;color:var(--col-dim);cursor:pointer}
+
+  /* center */
+  .center{flex:1;display:none;flex-direction:column;min-width:0;position:relative}
+  .center.on{display:flex}
+  .top{height:56px;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px 0 20px;gap:12px;flex-shrink:0}
+  .tt{font-size:15px;font-weight:700;white-space:nowrap}
+  .tt .h{color:var(--faint);font-weight:500;margin-right:2px}
+  .ts{font-size:12.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .top .r{margin-left:auto;display:flex;gap:2px;flex-shrink:0}
+  .tb{height:30px;min-width:30px;padding:0 8px;border-radius:7px;display:flex;align-items:center;justify-content:center;gap:5px;color:var(--dim);font-size:12.5px;cursor:pointer;font-weight:600}
+  .tb:hover,.tb.on{background:var(--bg);color:var(--text)}
+  .pin{display:flex;align-items:center;gap:8px;background:var(--card);border-bottom:1px solid var(--line);padding:7px 20px;font-size:12.5px;color:var(--dim);flex-shrink:0}
+  .pin svg{color:var(--amber)}
+  .pin b{color:var(--text);font-weight:600}
+
+  .feed{flex:1;overflow:auto;padding:14px 24px 8px}
+  .date{text-align:center;margin:4px 0 14px}
+  .date span{background:rgba(0,0,0,.06);color:var(--dim);font-size:11.5px;font-weight:600;padding:3px 10px;border-radius:999px}
+  .row{display:flex;gap:10px;align-items:flex-end;margin-bottom:4px}
+  .row .av{width:32px;height:32px}
+  .bub{max-width:64%;background:var(--card);border-radius:16px 16px 16px 6px;padding:8px 12px 7px;box-shadow:0 1px 1px rgba(0,0,0,.05)}
+  .nm{font-weight:650;font-size:12.5px;margin-bottom:2px}
+  .tx{line-height:1.55}
+  .tm{float:right;font-size:10.5px;color:var(--faint);margin:7px 0 0 10px}
+  .mine{justify-content:flex-end}
+  .mine .bub{background:var(--me);color:#fff;border-radius:16px 16px 6px 16px}
+  .mine .tm{color:#8D939E}
+  .mention{color:var(--blue);font-weight:600}
+  .mine .mention{color:#FFC94D}
+  .quote{border-left:2px solid #6366F1;padding:2px 8px;margin:3px 0 6px;font-size:12px;color:var(--dim)}
+  .quote b{display:block;color:#5458D9;font-weight:600}
+  .file{display:flex;align-items:center;gap:10px;margin:7px 0 2px;border:1px solid var(--line);border-radius:10px;padding:7px 10px}
+  .file .fi{width:30px;height:30px;border-radius:8px;background:var(--bg);display:grid;place-items:center;color:var(--dim)}
+  .file b{display:block;font-size:12.5px;font-weight:600}
+  .file small{color:var(--faint);font-size:11px}
+  .file .o{margin-left:auto;color:var(--blue);font-weight:600;font-size:12px}
+  .done{font-size:11.5px;color:var(--faint);margin-top:6px;display:flex;align-items:center;gap:5px}
+  .done svg{width:13px;height:13px;color:var(--green)}
+  .below{margin:0 0 14px 42px;display:flex;flex-direction:column;gap:5px;max-width:calc(64% - 0px)}
+  .thr{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--blue);font-weight:600;cursor:pointer;width:max-content;padding:2px 0}
+  .thr em{font-style:normal;color:var(--faint);font-weight:500}
+  .gap{height:12px}
+  .ask{margin-top:7px;border-left:2px solid var(--amber);padding:2px 0 2px 10px;font-size:12.5px;color:var(--dim)}
+  .ask b{display:block;color:var(--text);font-weight:650;margin-bottom:2px}
+  .ask code{display:block;margin-top:6px;background:var(--bg);border-radius:6px;padding:6px 8px;color:#30343C}
+  .keys{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px}
+  .k{background:var(--card);border-radius:9px;padding:7px 8px;text-align:center;font-weight:600;font-size:12.5px;cursor:pointer;box-shadow:0 1px 1px rgba(0,0,0,.05);display:flex;align-items:center;justify-content:center;gap:6px}
+  .k:hover{background:#FAFAF9}
+  .k.go{background:var(--text);color:#fff}
+  .typing{display:inline-flex;gap:3px;margin-left:4px;vertical-align:middle}
+  .typing i{width:4px;height:4px;border-radius:50%;background:var(--amber);animation:b 1s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+  @keyframes b{0%,100%{opacity:.25}50%{opacity:1}}
+  .cursor{display:inline-block;width:2px;height:14px;background:var(--text);vertical-align:-2px;animation:bl 1s steps(2) infinite}
+  @keyframes bl{50%{opacity:0}}
+
+  .composer{display:flex;align-items:center;gap:8px;padding:6px 20px 16px}
+  .cbox{flex:1;display:flex;align-items:center;gap:4px;background:var(--card);border-radius:22px;padding:5px 6px 5px 6px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+  .to{display:inline-flex;align-items:center;gap:6px;background:var(--bg);border-radius:999px;padding:3px 10px 3px 3px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .to .av{width:22px;height:22px;font-size:9.5px}
+  .to small{color:var(--faint);font-weight:500}
+  .cbox .ph{flex:1;color:var(--faint);padding-left:6px}
+  .ib{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:var(--dim);cursor:pointer}
+  .ib:hover{background:var(--bg)}
+  .send{width:42px;height:42px;border-radius:50%;border:0;background:var(--amber);color:#1A1400;display:grid;place-items:center;cursor:pointer;flex-shrink:0}
+  .send svg{width:18px;height:18px;stroke-width:2.2}
+  .slash{position:absolute;left:20px;bottom:72px;width:340px;background:var(--card);border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.14),0 0 0 1px var(--line);padding:6px;display:none}
+  .slash.on{display:block}
+  .slash .o{display:flex;gap:12px;align-items:center;padding:7px 10px;border-radius:8px}
+  .slash .o.sel{background:var(--bg)}
+  .slash .o b{font-family:"SF Mono",Menlo,monospace;font-size:12.5px;width:54px}
+  .slash .o span{color:var(--dim);font-size:12.5px}
+
+  /* right panel */
+  .right{width:272px;background:var(--card);border-left:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0}
+  .rh{height:56px;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid var(--line);font-weight:700;gap:8px;flex-shrink:0}
+  .rh small{color:var(--faint);font-weight:500;font-size:12px}
+  .rh .x{margin-left:auto;color:var(--faint);cursor:pointer;display:grid}
+  .mg{padding:16px 18px 6px;font-size:11px;font-weight:600;color:var(--faint)}
+  .mem{display:flex;align-items:center;gap:10px;padding:6px 10px;margin:0 8px;border-radius:9px;cursor:pointer}
+  .mem:hover{background:var(--bg)}
+  .mem b{display:block;font-size:13px;font-weight:600}
+  .mem small{display:block;color:var(--dim);font-size:11.5px}
+  .mem .lead{font-size:10.5px;color:var(--amber-ink);background:var(--amber-soft);border-radius:4px;padding:0 5px;margin-left:5px;font-weight:600}
+  .mem.idle{opacity:.5}
+  .addm{margin:14px 16px;display:flex;align-items:center;justify-content:center;gap:6px;border:1px dashed #D5D2CB;border-radius:9px;padding:8px;color:var(--dim);font-weight:600;cursor:pointer}
+  .right .feed{padding:12px 14px;background:var(--bg)}
+  .right .bub{max-width:88%}
+  .right .row .av{width:26px;height:26px;font-size:10.5px}
+  .src{font-size:12.5px;color:var(--dim);padding:10px 16px;border-bottom:1px solid var(--line);line-height:1.5}
+  .src b{color:#5458D9;font-weight:600;margin-right:4px}
+  .rcomp{padding:8px 12px 12px;background:var(--bg)}
+  .rcomp .cbox{padding:9px 14px;color:var(--faint)}
+  .also{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dim);margin:8px 4px 0}
+
+  /* inbox */
+  .itabs{display:flex;gap:4px;padding:10px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+  .itab{font-size:12.5px;font-weight:600;padding:5px 11px;border-radius:7px;color:var(--dim);cursor:pointer}
+  .itab.on{background:var(--bg);color:var(--text)}
+  .itab em{font-style:normal;color:var(--faint);margin-left:3px}
+  .ilist{flex:1;overflow:auto;padding:12px 24px}
+  .isec{font-size:11.5px;font-weight:600;color:var(--faint);margin:10px 2px 8px}
+  .item{display:flex;gap:12px;background:var(--card);border-radius:12px;padding:12px 14px;margin-bottom:8px}
+  .item .m{flex:1;min-width:0}
+  .item .w{font-size:11.5px;color:var(--faint);display:flex;align-items:center;gap:6px}
+  .kd{width:6px;height:6px;border-radius:50%}
+  .kd.r{background:var(--red)}.kd.a{background:var(--amber)}.kd.g{background:var(--green)}
+  .item .t{font-weight:600;margin:3px 0 9px}
+  .item .keys{max-width:480px}
+  .item .k{background:var(--bg);box-shadow:none}
+  .item .k.go{background:var(--text)}
+  .item .k.two{grid-column:span 1}
+
+  /* hire */
+  .scrim{position:absolute;inset:0;background:rgba(14,16,20,.4);display:none;align-items:center;justify-content:center;z-index:20;backdrop-filter:blur(3px)}
+  .sheet{width:600px;background:var(--card);border-radius:16px;overflow:hidden;box-shadow:0 30px 70px rgba(0,0,0,.3)}
+  .banner{height:72px;background:linear-gradient(120deg,#4263EB,#9353D3);position:relative}
+  .banner .av{position:absolute;left:24px;bottom:-30px;width:64px;height:64px;font-size:24px;border:4px solid var(--card)}
+  .sb{padding:40px 24px 4px}
+  .sb .nm2{font-size:19px;font-weight:750}
+  .sb .rl{color:var(--dim);margin-top:2px}
+  .lbl{font-size:11.5px;font-weight:600;color:var(--faint);margin:18px 0 8px}
+  .opts{display:flex;gap:6px;flex-wrap:wrap}
+  .op{border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-weight:600;font-size:12.5px;cursor:pointer}
+  .op:hover{background:var(--bg)}
+  .op.on{background:var(--text);color:#fff;border-color:var(--text)}
+  .op.dash{border-style:dashed;color:var(--dim)}
+  .kit{font-size:13px;color:#3b3f48;line-height:1.6}
+  .kit em{font-style:normal;color:var(--faint)}
+  .need{display:inline-flex;gap:6px}
+  .need span{background:var(--amber-soft);color:var(--amber-ink);border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600}
+  .sf{display:flex;align-items:center;gap:8px;padding:14px 24px 18px;margin-top:20px;border-top:1px solid var(--line)}
+  .sf .hint{margin-right:auto;font-size:12px;color:var(--faint);display:flex;align-items:center;gap:6px}
+  .btn{border:0;background:transparent;border-radius:9px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;color:var(--dim)}
+  .btn.amb{background:var(--amber);color:#1A1400}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="inbox" viewBox="0 0 24 24"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5 5h14l2 8v6H3v-6z"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="thread" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-11.8 7L4 20l1.1-4A8 8 0 1 1 20 12z"/></symbol>
+  <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.2 3-5 6-5s5.4 1.8 6 5"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.2c2.3.2 4 1.8 4.5 4.3"/></symbol>
+  <symbol id="pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 4 3v2H6v-2l4-3z"/><path d="M12 15v6"/></symbol>
+  <symbol id="clip" viewBox="0 0 24 24"><path d="m20 11.5-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></symbol>
+  <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/></symbol>
+</svg>
+
+<div class="switcher">
+  <button class="on" data-v="chat">① 채팅방</button>
+  <button data-v="thread">② 스레드</button>
+  <button data-v="slash">③ / 명령</button>
+  <button data-v="inbox">④ 할 일</button>
+  <button data-v="hire">⑤ 직원 고용</button>
+</div>
+<div class="note">HEJO. 디자인 시안 v6 · v5 정돈판 (Slack × Discord × Telegram) · 모든 이름과 내용은 가상 예시입니다</div>
+
+<div class="window">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <nav class="rail">
+    <div class="ri inbox" data-go="inbox" title="할 일"><svg class="i"><use href="#inbox"/></svg><span class="bd">2</span></div>
+    <div class="rsep"></div>
+    <div class="ri p1 on" data-go="chat" title="웹사이트 리뉴얼">웹</div>
+    <div class="ri p2 unr" title="여행 계획">여</div>
+    <div class="ri p3" title="가계부 자동화">가</div>
+    <div class="ri add" title="새 프로젝트"><svg class="i"><use href="#plus"/></svg></div>
+    <div class="sp"></div>
+    <div class="ri" data-go="hire" title="직원 고용" style="color:#C9CDD5"><svg class="i"><use href="#user"/></svg></div>
+  </nav>
+
+  <aside class="col">
+    <div class="col-h"><b>웹사이트 리뉴얼</b><span class="dot" title="내 Hermes 연결됨"></span></div>
+    <div class="search"><svg class="i" style="width:14px;height:14px"><use href="#search"/></svg>찾기 또는 바로 시키기<kbd>⌘K</kbd></div>
+    <div class="sec">채팅방<span>＋</span></div>
+    <div class="rm on" data-go="chat">
+      <div class="t"><span class="h">#</span>디자인 방향<time>지금</time></div>
+      <div class="p"><span>Nova: 헤드라인 후보를 쓰는 중</span><i class="ring"></i></div>
+    </div>
+    <div class="rm">
+      <div class="t"><span class="h">#</span>배포 일정<time>9분</time></div>
+      <div class="p"><span>Atlas: 스테이징은 언제 할까요?</span><span class="bd">1</span></div>
+    </div>
+    <div class="rm">
+      <div class="t"><span class="h">#</span>카피라이팅<time>어제</time></div>
+      <div class="p"><span>Nova: 최종본을 저장했어요</span></div>
+    </div>
+    <div class="rm">
+      <div class="t"><span class="h">#</span>방문자 분석<time>월</time></div>
+      <div class="p"><span>아직 대화가 없어요</span></div>
+    </div>
+    <div class="me-bar">
+      <div class="av me">나<span class="pres on"></span></div><b>사장</b>
+      <span class="g"><svg class="i"><use href="#gear"/></svg></span>
+    </div>
+  </aside>
+
+  <!-- chat -->
+  <section class="center on" id="v-chat">
+    <div class="top">
+      <div class="tt"><span class="h">#</span>디자인 방향</div>
+      <div class="ts">새 랜딩 페이지의 톤과 레이아웃 결정</div>
+      <div class="r">
+        <span class="tb"><svg class="i"><use href="#search"/></svg></span>
+        <span class="tb"><svg class="i"><use href="#file"/></svg></span>
+        <span class="tb" data-panel="thread"><svg class="i"><use href="#thread"/></svg></span>
+        <span class="tb on" data-panel="members"><svg class="i"><use href="#people"/></svg>3</span>
+      </div>
+    </div>
+    <div class="pin"><svg class="i" style="width:14px;height:14px"><use href="#pin"/></svg><b>고정</b>이번 주 금요일까지 랜딩 시안 2개 확정</div>
+
+    <div class="feed">
+      <div class="date"><span>오늘</span></div>
+
+      <div class="row mine"><div class="bub"><div class="tx">이번 리뉴얼은 밝고 단정한 느낌으로 가고 싶어. <span class="mention">@Atlas</span> 경쟁 사이트 3곳 레이아웃 정리해주고, <span class="mention">@Mira</span> 그걸 바탕으로 색상안 두 개 뽑아줘.</div><span class="tm">10:02</span></div></div>
+      <div class="gap"></div>
+
+      <div class="row">
+        <div class="av c1">A</div>
+        <div class="bub">
+          <div class="nm n1">Atlas</div>
+          <div class="tx">세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요. 차이는 버튼 위치예요.</div>
+          <div class="file"><span class="fi"><svg class="i"><use href="#file"/></svg></span><div><b>layouts.md</b><small>표 1개</small></div><span class="o">열기</span></div>
+          <div class="done"><svg class="i"><use href="#check"/></svg>웹 검색 · 사이트 3곳 · 파일 작성 · 18초<span class="tm" style="margin:0 0 0 auto">10:03</span></div>
+        </div>
+      </div>
+      <div class="below"><span class="thr" data-panel="thread">답글 4개 <em>· 3분 전</em></span></div>
+
+      <div class="row">
+        <div class="av c2">M</div>
+        <div class="bub">
+          <div class="nm n2">Mira</div>
+          <div class="quote"><b>Atlas</b>세 곳 모두 상단에 큰 한 줄 문구…</div>
+          <div class="tx">이걸 바탕으로 색상안 미리보기를 만들려면 빌드를 한 번 돌려야 해요.</div>
+          <div class="ask"><b>실행해도 될까요?</b>미리보기 화면 2개를 만드는 빌드예요. 파일을 지우거나 외부로 보내지 않아요.<code>npm run build -- --preview palettes</code></div>
+          <span class="tm">10:09</span>
+        </div>
+      </div>
+      <div class="below"><div class="keys"><span class="k go">허락 <kbd>↩</kbd></span><span class="k">이 방에서는 늘 허락</span><span class="k">거절</span></div></div>
+
+      <div class="row">
+        <div class="av c3">N</div>
+        <div class="bub">
+          <div class="nm n3">Nova<span class="typing"><i></i><i></i><i></i></span></div>
+          <div class="tx">톤이 밝고 단정하다면 헤드라인도 짧은 문장이 어울려요. 첫 후보는 — “필요한 것만, 정확하게.”<span class="cursor"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="cbox">
+        <span class="to"><span class="av c1">A</span>Atlas<small>▾</small></span>
+        <span class="ph" id="ph">메시지 보내기 · @이름, / 명령</span>
+        <span class="ib"><svg class="i"><use href="#clip"/></svg></span>
+        <span class="ib"><svg class="i"><use href="#mic"/></svg></span>
+      </div>
+      <button class="send"><svg class="i"><use href="#up"/></svg></button>
+    </div>
+
+    <div class="slash" id="slash">
+      <div class="o sel"><b>/요약</b><span>이 방의 대화를 정리해요</span></div>
+      <div class="o"><b>/할일</b><span>다음 할 일을 직원별로 나눠요</span></div>
+      <div class="o"><b>/초대</b><span>다른 직원을 이 방에 불러요</span></div>
+      <div class="o"><b>/모델</b><span>담당 직원의 두뇌를 바꿔요</span></div>
+      <div class="o"><b>/멈춤</b><span>진행 중인 작업을 멈춰요</span></div>
+    </div>
+  </section>
+
+  <!-- inbox -->
+  <section class="center" id="v-inbox">
+    <div class="top"><div class="tt">할 일</div><div class="ts">모든 프로젝트에서 나를 기다리는 일</div></div>
+    <div class="itabs"><span class="itab on">전체<em>4</em></span><span class="itab">내 답 필요<em>2</em></span><span class="itab">완료<em>2</em></span></div>
+    <div class="ilist">
+      <div class="isec">내 답이 필요해요</div>
+      <div class="item"><div class="av c2">M</div><div class="m">
+        <div class="w"><span class="kd r"></span>허락 · 웹사이트 리뉴얼 › # 디자인 방향 · 3분 전</div>
+        <div class="t">Mira가 <code>npm run build</code> 실행을 기다려요</div>
+        <div class="keys"><span class="k go">허락</span><span class="k">이 방에서는 늘 허락</span><span class="k">거절</span></div></div></div>
+      <div class="item"><div class="av c1">A</div><div class="m">
+        <div class="w"><span class="kd a"></span>질문 · 웹사이트 리뉴얼 › # 배포 일정 · 9분 전</div>
+        <div class="t">스테이징 배포는 언제 할까요?</div>
+        <div class="keys"><span class="k">오늘 저녁</span><span class="k">내일 오전</span><span class="k">검토 끝난 뒤</span></div></div></div>
+      <div class="isec">끝났어요</div>
+      <div class="item"><div class="av c3">N</div><div class="m">
+        <div class="w"><span class="kd g"></span>완료 · 웹사이트 리뉴얼 › # 카피라이팅 · 어제</div>
+        <div class="t">카피 최종본을 저장했어요</div>
+        <div class="keys" style="grid-template-columns:1fr 1fr;max-width:320px"><span class="k">copy-v3.md 열기</span><span class="k">확인</span></div></div></div>
+      <div class="item"><div class="av c4">O</div><div class="m">
+        <div class="w"><span class="kd g"></span>완료 · 가계부 자동화 › # 월간 정리 · 어제</div>
+        <div class="t">11월 지출 요약을 만들었어요</div>
+        <div class="keys" style="grid-template-columns:1fr 1fr;max-width:320px"><span class="k">결과 보기</span><span class="k">확인</span></div></div></div>
+    </div>
+  </section>
+
+  <!-- members -->
+  <aside class="right" id="p-members">
+    <div class="rh">직원 <small>3명</small></div>
+    <div class="mg">작업 중</div>
+    <div class="mem"><div class="av c3">N<span class="pres busy"></span></div><div><b>Nova</b><small>헤드라인 후보 작성 중 · 12초</small></div></div>
+    <div class="mg">내 답을 기다림</div>
+    <div class="mem"><div class="av c2">M<span class="pres busy"></span></div><div><b>Mira</b><small>빌드 실행 허락 대기</small></div></div>
+    <div class="mg">대기</div>
+    <div class="mem"><div class="av c1">A<span class="pres on"></span></div><div><b>Atlas<span class="lead">담당</span></b><small>리서처</small></div></div>
+    <div class="addm"><svg class="i" style="width:14px;height:14px"><use href="#plus"/></svg>직원 초대</div>
+  </aside>
+
+  <!-- thread -->
+  <aside class="right" id="p-thread" style="display:none">
+    <div class="rh">스레드 <small># 디자인 방향</small><span class="x" data-panel="members"><svg class="i"><use href="#x"/></svg></span></div>
+    <div class="src"><b>Atlas</b>세 곳 모두 상단에 큰 한 줄 문구, 아래에 3열 카드 구성이 공통이었어요…</div>
+    <div class="feed">
+      <div class="row mine" style="margin-bottom:10px"><div class="bub"><div class="tx">버튼 위치는 어디가 반응이 좋다고 알려져 있어?</div><span class="tm">10:05</span></div></div>
+      <div class="row" style="margin-bottom:10px"><div class="av c1">A</div><div class="bub"><div class="tx">헤드라인 바로 아래가 가장 흔해요. 우리 데이터가 없으니 A/B 비교를 권해요.</div><span class="tm">10:06</span></div></div>
+      <div class="row mine" style="margin-bottom:10px"><div class="bub"><div class="tx">좋아. 문서에 추가해줘.</div><span class="tm">10:08</span></div></div>
+      <div class="row"><div class="av c1">A</div><div class="bub"><div class="tx">추가했어요. layouts.md 마지막 절이에요.</div><div class="done"><svg class="i"><use href="#check"/></svg>파일 1개 수정</div></div></div>
+    </div>
+    <div class="rcomp"><div class="cbox">답글 보내기</div><label class="also"><input type="checkbox"> 채팅방에도 보내기</label></div>
+  </aside>
+
+  <!-- hire -->
+  <div class="scrim" id="v-hire">
+    <div class="sheet">
+      <div class="banner"><div class="av c5">R</div></div>
+      <div class="sb">
+        <div class="nm2">Rumi</div>
+        <div class="rl">자료를 찾고 비교해서 정리하는 리서처</div>
+        <div class="lbl">맡길 일</div>
+        <div class="opts"><span class="op on">리서처</span><span class="op">작가</span><span class="op">개발자</span><span class="op">비서</span><span class="op">분석가</span><span class="op dash">직접 만들기</span></div>
+        <div class="lbl">바로 지급되는 장비</div>
+        <div class="kit">웹 검색 · 브라우저 · 파일 · 기억 · 조사 스킬 4개 <em>· 바꾸기</em></div>
+        <div class="lbl">연결이 필요한 장비 · 고용 후 Rumi가 대화로 도와줘요</div>
+        <div class="need"><span>메일</span><span>코드 저장소</span></div>
+        <div class="lbl">배치할 곳</div>
+        <div class="opts"><span class="op on">웹사이트 리뉴얼</span><span class="op">여행 계획</span><span class="op">가계부 자동화</span></div>
+      </div>
+      <div class="sf">
+        <span class="hint"><svg class="i" style="width:13px;height:13px"><use href="#lock"/></svg>계정 정보는 내 Hermes에만 저장돼요</span>
+        <button class="btn" data-go="chat">취소</button>
+        <button class="btn amb">고용하기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const $=id=>document.getElementById(id);
+  const btns=[...document.querySelectorAll('.switcher button')];
+  function panel(p){
+    $('p-members').style.display=p==='members'?'flex':'none';
+    $('p-thread').style.display=p==='thread'?'flex':'none';
+    document.querySelectorAll('.top .tb[data-panel]').forEach(t=>t.classList.toggle('on',t.dataset.panel===p));
+  }
+  function show(v){
+    btns.forEach(b=>b.classList.toggle('on',b.dataset.v===v));
+    const inbox=v==='inbox';
+    $('v-chat').classList.toggle('on',!inbox);
+    $('v-inbox').classList.toggle('on',inbox);
+    $('v-hire').style.display=v==='hire'?'flex':'none';
+    $('slash').classList.toggle('on',v==='slash');
+    $('ph').innerHTML=v==='slash'?'<span style="color:#17191E">/요</span>':'메시지 보내기 · @이름, / 명령';
+    panel(inbox?'none':(v==='thread'?'thread':'members'));
+    document.querySelectorAll('.rail .ri').forEach(r=>r.classList.toggle('on',(inbox&&r.classList.contains('inbox'))||(!inbox&&r.classList.contains('p1'))));
+  }
+  btns.forEach(b=>b.onclick=()=>show(b.dataset.v));
+  document.querySelectorAll('[data-go]').forEach(e=>e.addEventListener('click',()=>show(e.dataset.go)));
+  document.querySelectorAll('[data-panel]').forEach(e=>e.addEventListener('click',()=>panel(e.dataset.panel)));
+  show(location.hash.slice(1)||'chat');
+</script>
+</body>
+</html>
