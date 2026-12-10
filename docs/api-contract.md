@@ -57,11 +57,11 @@
 
 | Hermes 경로·호출 | 쓰는 쪽 | 용도 | 확인 | 예시 |
 | --- | --- | --- | --- | --- |
-| `GET /api/status` (공개, `?profile=` 선택) | C | 연결·버전·인증 방식(`auth_required`)·프로필 이름 목록 | 소스 | `hermes/status-ok.json` |
+| `GET /api/status` (공개, `?profile=` 선택) | C | 연결·버전·인증 방식(`auth_required`)·프로필 이름 목록 | 소스 | `hermes/status-ok.json`, `hermes/status-gated.json` |
 | `GET /` (루프백 모드) | C | HTML 안 `window.__HERMES_SESSION_TOKEN__`에서 세션 토큰 읽기 | 소스 | `hermes/index-token-bootstrap.json`, `hermes/index-frontend-missing-404.json` |
 | `GET /api/auth/providers` (공개) | C | 게이트 모드의 로그인 방식. 루프백은 503 | 소스 | `hermes/auth-providers-ok.json`, `hermes/auth-providers-none-503.json` |
 | `POST /auth/password-login` (공개) | C | 게이트 모드 비밀번호 로그인, 세션 쿠키 설정 | 소스 | `hermes/auth-password-login-ok.json`, `hermes/auth-password-login-401.json` |
-| `GET /api/auth/me` | C | 게이트 모드 현재 세션. 루프백 모드에서는 토큰이 있어도 401(실측) | 소스·실측 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/auth-me-loopback-401.json` |
+| `GET /api/auth/me` | C | 게이트 모드 현재 세션. 루프백 모드에서는 토큰이 있어도 401(실측) | 소스·실측 | `hermes/auth-me-ok.json`, `hermes/auth-me-gated-401.json`, `hermes/auth-me-loopback-401.json`, `hermes/gated-session-expired-401.json` |
 | `GET /api/profiles` | C, B | 직원(프로필) 목록. 루프백 모드의 인증 판정에도 쓴다 | 소스 | `hermes/profiles-list-ok.json`, `hermes/profiles-list-unauthorized-401.json` |
 | `POST /api/profiles` | B | 고용: 프로필 생성 | 소스 | `hermes/profiles-create-ok.json`, `hermes/profiles-create-invalid-400.json` |
 | `GET /api/tools/toolsets?profile=` | B | 툴셋 이름 출처, 연결 여부(`configured`) | 소스 | `hermes/toolsets-list-ok.json` |
@@ -121,6 +121,18 @@ Hermes 웹앱의 채팅은 REST가 아니라 `GET /api/ws`(WebSocket, 줄 단위
 ### 1.7 수정본 전용
 
 - **clarify 대기 상한**(수정본 전용, `tools/clarify_gateway.py`·`tools/approval_human_wait.py`): 질문 카드를 기다리는 시간에 호출별 상한을 줄 수 있게 바뀌었고, 대기 중 도구 실행 시한이 사람 응답 시간만큼 늘어난다. 영향: 질문이 `request.cancel`(`reason: "timeout"`)로 공개 Hermes보다 일찍 닫힐 수 있다. 계약은 이를 `question.resolved`의 `resolved_by: "timeout"`으로 다룬다. 기본 상한은 설정값(기본 3600초)이다.
+
+### 1.8 원격·게이트 모드 연결 (앱 규칙, 4단계)
+
+다른 Mac의 앱이 Tailscale 안에서 이 호스트의 같은 대시보드에 접속하는 규칙이다. 대시보드는 **하나**이고, 원격 접속은 같은 프로세스·같은 `hejo_app`을 쓴다(플러그인 DB·턴 실행이 둘이 되지 않는다).
+
+- **노출 방식(소스 근거):** `dashboard.public_url`(또는 환경 변수 `HERMES_DASHBOARD_PUBLIC_URL`)의 호스트가 루프백이 아니면 `should_require_dashboard_auth`가 참이 되어 `app.state.auth_required`가 **프로세스 전체**에서 켜진다. 이 게이트에는 요청 출발지(루프백 프록시) 예외가 없고, 루프백 세션 토큰 경로(`auth_middleware`)는 게이트가 켜지면 건너뛴다. 따라서 바인드는 `127.0.0.1`로 두고 `tailscale serve`(HTTPS, tailnet 전용)가 그 포트로 넘기며 `public_url`을 그 HTTPS 주소로 선언하면, 프록시를 지나는 모든 요청이 게이트를 거친다. Host 헤더는 바인드 주소 별칭과 `public_url`의 호스트만 받는다(그 밖은 `400`). **인터넷 공개(Tailscale Funnel 등)는 쓰지 않는다.**
+- **공개 경로(게이트가 켜져도 인증 없이 열림, Hermes 설계):** `/api/status`·`/api/health`·`/api/config/defaults|schema`·`/api/model/info`·`/api/dashboard/themes|plugins`·`/api/cron/fire`(자체 JWT)와 로그인 부트스트랩(`/login`, `/auth/password-login`, `/api/auth/providers` 등), 정적 파일. 그 밖의 `/api/**`(플러그인 `/api/plugins/hejo_app/**` 포함)와 WebSocket은 로그인 세션이 있어야 한다.
+- **기준 주소:** 앱은 사용자가 정한 기준 주소 하나로 모든 호출을 보낸다. 형식은 `스킴://호스트[:포트]`이고 경로·쿼리·사용자 정보는 없다. 기본값은 `http://127.0.0.1:9119`. 스킴을 생략하면 루프백 호스트(`127.0.0.1`, `localhost`, `::1`)는 `http`, 그 밖은 `https`로 본다. **루프백이 아닌 호스트는 `https`만 허용한다**(비밀번호와 세션 쿠키가 평문으로 가지 않게). 잘못된 주소는 연결을 시도하지 않고 오류로 알린다. `Host` 헤더는 URL의 호스트(·포트)이며 앱이 따로 바꾸지 않는다.
+- **로그인(게이트 모드, 같은 Mac의 앱도 마찬가지):** `GET /api/status`의 `auth_required`가 참이면 `GET /api/auth/providers`로 방식을 읽고 `POST /auth/password-login {provider, username, password, next}`를 보낸다. 성공하면 `Set-Cookie`로 세션 쿠키(`hermes_session_at`, `hermes_session_rt`, 방식 쿠키)가 오고 앱은 그 쿠키를 `Cookie` 헤더로만 보낸다. 쿠키 값은 키체인에만 저장하고 로그·UserDefaults·파일에 쓰지 않는다. 비밀번호는 저장하지 않는다. 주소는 UserDefaults에 저장해도 된다(자격 아님).
+- **세션 만료:** 접근 토큰은 짧게 만료되지만 서버가 갱신 쿠키로 요청 중에 투명하게 갱신한다. 갱신 쿠키까지 만료되거나 서버가 서명 비밀을 바꾸면 `401 {"error": "session_expired" | "unauthenticated", "detail": "Unauthorized", "reason": ..., "login_url": ...}`가 온다. 앱은 이를 자격 문제(`unauthorized`)로 구별해 저장된 쿠키를 지우고 로그인 화면을 다시 띄운다. 자동으로 비밀번호를 다시 보내지 않는다. 잘못된 비밀번호는 `401 {"detail": "Invalid credentials"}`, 빈도 제한은 `429`다.
+- **관리 호출:** 플러그인이 Hermes 표준 API(프로필·툴셋·스킬·모델)를 부를 때는 루프백 세션 토큰이 아니라 **같은 프로세스 안의 호출**을 쓴다(로그인 쿠키가 없고, 게이트 모드에서는 루프백 토큰이 거부되므로). 프로세스 밖에서는 이 경로에 도달할 수 없다.
+- **서명 비밀:** 게이트 세션을 서명하는 비밀(`HERMES_DASHBOARD_BASIC_AUTH_SECRET`)을 고정하면 서버를 다시 시작해도 세션이 유지된다. 고정하지 않으면 시작할 때마다 새로 만들어져 모든 앱이 다시 로그인해야 한다. 비밀 값은 저장소·로그·문서에 쓰지 않는다.
 
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
@@ -519,6 +531,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 | 파일 | 종류 | unverified | 설명 |
 | --- | --- | --- | --- |
+| `hermes/gated-session-expired-401.json` | http | false | 게이트 모드: 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired, login_url) |
 | `hermes/auth-me-gated-401.json` | http | false | 게이트 모드: 세션 없음/만료(401, 본문에 error·reason·login_url) |
 | `hermes/auth-me-loopback-401.json` | http | false | 루프백 모드(실측 확인): 유효한 토큰을 보내도 /api/auth/me는 401로 보임(소스 추정). 인증 판정은 /api/profiles로 한다 |
 | `hermes/auth-me-ok.json` | http | false | 게이트 모드: 현재 로그인 세션 |
@@ -538,6 +551,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `hermes/profiles-list-ok.json` | http | false | 직원(프로필) 목록 |
 | `hermes/profiles-list-unauthorized-401.json` | http | false | 루프백 모드: 토큰 없음/틀림(401) |
 | `hermes/skills-list-ok.json` | http | false | 스킬 이름의 출처(발췌) |
+| `hermes/status-gated.json` | http | false | 게이트 모드 공개 상태 점검(auth_required: true, 로그인 방식 목록) |
 | `hermes/status-ok.json` | http | false | 공개 상태 점검(발췌). 인증 방식은 auth_required로 구분 |
 | `hermes/toolsets-list-ok.json` | http | false | 툴셋 이름의 출처(발췌): 이름·연결 여부(configured)·소속 도구 |
 | `hermes/toolsets-toggle-ok.json` | http | false | 툴셋 켜기/끄기(응답 본문은 소스에서 [확인 못 함]이라 발췌하지 않음) |
@@ -644,7 +658,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 작성 직후 직접 확인한 결과다(검사기 `scripts/check-examples.py`가 만들어지면 같은 규칙으로 다시 돌린다).
 
-- 예시 파일 수: `find docs/api-examples -type f` = 120개(`.json` 119, `.sse` 1; `hermes/` 40, `plugin/` 80). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
+- 예시 파일 수: `find docs/api-examples -type f` = 122개(`.json` 121, `.sse` 1; `hermes/` 42, `plugin/` 80). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
 - 경로 표 26행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
 - 이벤트 표 9종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 9개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
