@@ -1,4 +1,5 @@
 // 메뉴 막대 아이콘과 창·펫 컨트롤러 연결(공유 파일, 구현 담당만 수정).
+// 펫은 터미널 창의 공개 메서드(보이기·숨기기·프레임·화면 캡처)와 터미널 상태 모델만 쓴다.
 import AppKit
 import HejoCore
 
@@ -6,10 +7,21 @@ import HejoCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var terminal: TerminalWindowController?
+    private var pet: PetController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let terminal = TerminalWindowController(connector: HejoConnector(credentialStore: KeychainCredentialStore()))
         self.terminal = terminal
+
+        // 펫 그림을 읽지 못해도(번들 문제) 터미널과 메뉴 막대는 그대로 동작한다.
+        do {
+            let pet = try PetController(terminal: terminal)
+            pet.show()
+            pet.startThreeTap()
+            self.pet = pet
+        } catch {
+            NSLog("펫을 시작하지 못했다: \(error)")
+        }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
@@ -17,14 +29,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let toggle = NSMenuItem(title: "터미널 열기/닫기", action: #selector(toggleTerminal), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
+        let settings = NSMenuItem(title: "펫 설정…", action: #selector(showPetSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "HEJO 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        pet?.tearDown()
+    }
+
     @objc private func toggleTerminal() {
-        guard let terminal else { return }
-        if terminal.isVisible { terminal.hide() } else { terminal.show() }
+        if let pet {
+            pet.toggleTerminal()
+        } else if let terminal {
+            if terminal.isVisible { terminal.hide() } else { terminal.show() }
+        }
+    }
+
+    @objc private func showPetSettings() {
+        pet?.showSettings()
     }
 }

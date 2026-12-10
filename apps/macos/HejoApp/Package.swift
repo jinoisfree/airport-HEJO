@@ -34,6 +34,7 @@ let package = Package(
         .executableTarget(
             name: "HejoApp",
             dependencies: [.product(name: "HejoCore", package: "HejoCore")],
+            resources: [.copy("Resources/Pet")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
