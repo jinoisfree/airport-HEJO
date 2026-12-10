@@ -61,6 +61,15 @@ public struct HejoConnector: Sendable {
         self.store = credentialStore
     }
 
+    /// 검증된 기준 주소(`ConnectionTarget`)로 만든다.
+    public init(
+        target: ConnectionTarget,
+        transport: any HTTPTransport = URLSessionTransport(),
+        credentialStore: any CredentialStore
+    ) {
+        self.init(baseURL: target.baseURL, transport: transport, credentialStore: credentialStore)
+    }
+
     public func connect() async -> ConnectionResult {
         let status: HermesStatus
         switch await HermesDiscovery(baseURL: baseURL, transport: transport).probe() {

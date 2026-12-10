@@ -86,6 +86,8 @@ public enum HejoError: Error, Sendable, Equatable {
     case http(status: Int, ServerMessage)
 
     // 클라이언트 쪽
+    /// 사용자가 입력한 기준 주소가 규칙(계약 1.8절)에 맞지 않는다. 연결은 시도하지 않았다.
+    case invalidAddress(String)
     /// 응답은 왔지만 계약 모양이 아니다.
     case decoding(String)
     /// 키체인 등 인증 정보 저장소 실패(값은 담지 않는다).
@@ -229,6 +231,7 @@ extension HejoError: CustomStringConvertible {
         case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m), .cursorExpired(_, let m):
             return m.message ?? m.code ?? "오류"
         case .http(let status, let m): return "HTTP \(status): \(m.message ?? "오류")"
+        case .invalidAddress(let s): return "주소가 올바르지 않다: \(s)"
         case .decoding(let s): return "응답 해석 실패: \(s)"
         case .credentialStore(let s): return "인증 정보 저장소 오류: \(s)"
         case .unexpected(let s): return "예상하지 못한 오류: \(s)"

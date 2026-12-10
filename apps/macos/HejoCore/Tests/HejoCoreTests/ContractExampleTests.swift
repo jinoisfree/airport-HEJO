@@ -277,9 +277,14 @@ let pluginCases: [String: ExampleCase] = [
     },
 ]
 
-/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(14개).
+/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(16개: 이 표 14 + 아래 특수 2).
 let hermesCases: [String: ExampleCase] = [
     "status-ok.json": .hermes { .model(try await $0.status()) },
+    "status-gated.json": .hermes {
+        let status = try await $0.status()
+        #expect(status.authRequired && status.authMode == .gatedLogin, "status-gated: auth_required가 참이면 게이트 로그인 모드")
+        return .model(status)
+    },
     "index-token-bootstrap.json": .hermes {
         let credential = try await $0.fetchSessionToken()
         #expect(credential == .sessionToken("tok_example_1"), "index-token-bootstrap: HTML의 토큰을 읽어야 한다")
@@ -318,6 +323,9 @@ let hermesCases: [String: ExampleCase] = [
 
 /// 플러그인 마운트가 꺼진 Hermes의 404는 PluginClient로 호출한다.
 let hermesPluginNotEnabledCase = ExampleCase.plugin(.pluginNotEnabled) { .model(try await $0.health()) }
+
+/// 계약 1.8절: 게이트 모드에서 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired)이고 자격 문제(.unauthorized)로 구별된다.
+let hermesGatedSessionExpiredCase = ExampleCase.plugin(.unauthorized) { .model(try await $0.health()) }
 
 /// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(26개).
 /// - `ws-*`(17): Hermes WebSocket JSON-RPC 프레임. 플러그인(B)이 `HermesRunner` 뒤에서 쓰고 C는 세션 API를 부르지 않는다(계약 13절 U3).
@@ -442,7 +450,7 @@ struct ContractExampleTests {
         #expect(checked == 70)
     }
 
-    @Test("hermes/ 예시 14개를 HermesClient·PluginClient로 재생")
+    @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
     func hermesHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -452,8 +460,10 @@ struct ContractExampleTests {
         }
         problems += await replay(try ExampleFiles.load("hermes", "plugin-not-enabled-404.json"), hermesPluginNotEnabledCase)
         checked += 1
+        problems += await replay(try ExampleFiles.load("hermes", "gated-session-expired-401.json"), hermesGatedSessionExpiredCase)
+        checked += 1
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 14)
+        #expect(checked == 16)
     }
 
     @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 80: HTTP 70 + 이벤트 단건 9 + events.sse 1)")
@@ -467,12 +477,12 @@ struct ContractExampleTests {
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(40 = 14 + 제외 26)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(42 = 16 + 제외 26)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
-        let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json"])
-        #expect(onDisk.count == 40)
-        #expect(tested.count == 14)
+        let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
+        #expect(onDisk.count == 42)
+        #expect(tested.count == 16)
         #expect(excludedHermesExamples.count == 26)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples) == onDisk,
