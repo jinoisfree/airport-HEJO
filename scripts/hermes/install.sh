@@ -25,7 +25,10 @@ cp -R "$STAGE/plugin" "$DEST"
 git -C "$HEJO_REPO_ROOT" rev-parse "$REV" > "$DEST/.installed-commit"
 echo "설치됨: $DEST (커밋 $(cat "$DEST/.installed-commit"))"
 
+# R2: 플러그인 켜기·끄기 앞뒤로 Hermes 환경의 패키지 목록을 기록한다(읽기 전용, 저장소 밖 stage4 폴더).
+bash "$(dirname "${BASH_SOURCE[0]}")/deps-snapshot.sh" before
 "$HERMES_BIN" plugins enable "$HEJO_PLUGIN_NAME"
 # 기존 hejo는 삭제하지 않고 비활성화만 한다. 이미 꺼져 있거나 없으면 명령이 실패해도 설치는 계속한다.
 "$HERMES_BIN" plugins disable "$HEJO_OLD_PLUGIN_NAME" || echo "경고: 기존 hejo 비활성화 명령이 실패했다(이미 꺼져 있거나 없음)"
+bash "$(dirname "${BASH_SOURCE[0]}")/deps-snapshot.sh" after
 echo "다음: bash scripts/hermes/service.sh install   (웹앱 시작·재시작)"
