@@ -1,14 +1,16 @@
 """실제 Hermes 어댑터: `HermesRunner`·`HermesAdmin`(runner.py)을 Hermes 프로세스 안에서 구현한다.
 
-**실측 확인(3단계, 루프백 모드)**: 이 어댑터는 실제 Hermes v0.21.5 웹앱 안에서 세션·턴·허락·질문·설정 적용·컨텍스트가 동작함을 확인했다(계약 13절 U3). 게이트 모드의 REST 인증은 [미검증]이다. 계약 2절의
-"실제 어댑터가 하는 일"을 소스(`tui_gateway/server.py`의 `dispatch`·`Transport`, `web_server.py`의 세션 토큰)를 읽은 대로 옮긴 것이고,
+**실측 확인(3단계, 루프백 모드)**: 이 어댑터는 실제 Hermes v0.21.5 웹앱 안에서 세션·턴·허락·질문·설정 적용·컨텍스트가 동작함을 확인했다(계약 13절 U3). 관리 호출은 4단계에서 프로세스 안 호출로 바꿨다. 계약 2절의
+"실제 어댑터가 하는 일"을 소스(`tui_gateway/server.py`의 `dispatch`·`Transport`)를 읽은 대로 옮긴 것이고,
 3단계 실측에서 확인·보정한다. 그래서:
 
 - Hermes 모듈 import는 **이 파일의 함수 안에서만**(지연) 한다. 이 파일을 import하는 것만으로는 Hermes가 필요 없다.
 - 세션(`session.create`·`session.resume`·`prompt.submit`·`approval.respond`·`request.answer`·`config.set`·`session.interrupt`)은
   Hermes 프로세스 안에서 `tui_gateway.server.dispatch(요청, 전송기)`를 직접 부르고, 서버가 내는 프레임은 우리 전송기가 받는다.
   (대안인 `/api/ws` 내부 클라이언트 방식은 쓰지 않았다.)
-- 프로필·모델·툴셋·스킬은 Hermes 표준 REST API를 루프백으로 부른다(루프백 모드의 세션 토큰. 게이트 모드는 [미검증]).
+- 프로필·모델·툴셋·스킬은 Hermes 표준 REST 핸들러를 **같은 프로세스 안에서** ASGI로 직접 부른다(소켓·세션 토큰·로그인 쿠키를
+  쓰지 않으므로 루프백 모드와 게이트 모드에서 똑같이 동작한다. 앱 미들웨어(인증 게이트·Host 검사)만 건너뛰고 라우팅·`?profile=` 범위
+  처리·핸들러는 그대로 지난다. 프로세스 밖에서는 이 경로에 도달할 수 없다. 계약 1.8절).
 - **(주제, 직원) 세션의 영구 고정은 `idempotency_key`가 아니라 저장한 `hermes_session_id`와 `session.resume`에 의존한다**
   (`idempotency_key`는 Hermes 메모리의 300초 재시도 창 안에서만 같은 세션을 돌려준다. 계약 1.5절).
 - 프레임 ↔ `TurnEvent` 변환은 순수 함수(`gateway_frames.py`)로 따로 시험한다.
@@ -21,9 +23,7 @@ import itertools
 import json
 import os
 import threading
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -46,7 +46,62 @@ from .runner import (
 )
 
 _RPC_TIMEOUT_SECONDS = 120.0
-_REST_TIMEOUT_SECONDS = 30.0
+
+
+def _inner_asgi(app: Any) -> Any:
+    """앱의 사용자 미들웨어(인증 게이트·Host 검사)를 뺀 안쪽 층: 예외 처리(앱이 등록한 핸들러 그대로) → FastAPI의 비동기
+    종료 스택(라우트가 `fastapi_middleware_astack`을 요구한다) → 라우터. FastAPI `build_middleware_stack`의 안쪽 두 층과 같다."""
+    from starlette.middleware.exceptions import ExceptionMiddleware
+
+    stack = app.router
+    try:
+        from fastapi.middleware.asyncexitstack import AsyncExitStackMiddleware
+
+        stack = AsyncExitStackMiddleware(stack)
+    except ImportError:  # 이 FastAPI 버전에는 그 층이 없다
+        pass
+    handlers = {key: value for key, value in app.exception_handlers.items() if key not in (500, Exception)}
+    return ExceptionMiddleware(stack, handlers=handlers, debug=app.debug)
+
+
+async def asgi_call(app: Any, method: str, path: str, query_string: bytes, body: bytes) -> tuple[int, bytes]:
+    """ASGI 앱을 같은 프로세스 안에서 직접 호출해 `(상태 코드, 본문)`을 돌려준다.
+
+    앱의 사용자 미들웨어(인증 게이트·Host 검사)를 지나지 않는다. 핸들러가 `request.app`을 쓰므로 `scope["app"]`을 채운다.
+    """
+    sent_request = False
+    messages: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent_request
+        if not sent_request:
+            sent_request = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    headers = [(b"host", b"127.0.0.1"), (b"accept", b"application/json")]
+    if body:
+        headers.append((b"content-type", b"application/json"))
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+        "path": path, "raw_path": path.encode(), "root_path": "", "query_string": query_string, "headers": headers,
+        "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 0), "app": app,
+    }
+    try:
+        await _inner_asgi(app)(scope, receive, send)
+    except Exception as exc:  # noqa: BLE001 - 처리되지 않은 HTTP 오류는 상태 코드로 바꾼다
+        status = getattr(exc, "status_code", None)
+        if not isinstance(status, int):
+            raise
+        detail = getattr(exc, "detail", None)
+        if detail is None and hasattr(exc, "errors"):
+            detail = "validation error"
+        return status, json.dumps({"detail": detail}, ensure_ascii=False, default=str).encode()
+    status = next((m["status"] for m in messages if m["type"] == "http.response.start"), 500)
+    return status, b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
 
 
 def process_hermes_home() -> Path:
@@ -233,38 +288,25 @@ class GatewayAdapter:
         self._rpc("session.interrupt", {"session_id": self._runtime_session(session)})
 
     # -- 표준 REST(루프백) ----------------------------------------------------------------------------------------
-    def _connection(self) -> tuple[str, str]:
+    def _rest(self, method: str, path: str, *, query: dict[str, str] | None = None, body: Any = None) -> Any:
+        """Hermes 웹 앱의 라우터를 같은 프로세스 안에서 부른다(앱 미들웨어는 지나지 않는다)."""
         try:
-            from hermes_cli.web_server import _SESSION_TOKEN, app  # type: ignore[import-not-found]
+            from hermes_cli.web_server import app  # type: ignore[import-not-found]
         except ImportError as exc:
             raise HermesUnavailable("Hermes 웹 서버를 import할 수 없습니다.") from exc
-        port = getattr(app.state, "bound_port", None)
-        if not port:
-            raise HermesUnavailable("Hermes 웹 서버 포트를 알 수 없습니다.")
-        return f"http://127.0.0.1:{port}", _SESSION_TOKEN
-
-    def _rest(self, method: str, path: str, *, query: dict[str, str] | None = None, body: Any = None) -> Any:
-        base, token = self._connection()
-        url = base + path + (("?" + urllib.parse.urlencode(query)) if query else "")
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(
-            url, data=data, method=method,
-            headers={"X-Hermes-Session-Token": token, "Accept": "application/json", "Content-Type": "application/json"},
+        data = json.dumps(body).encode() if body is not None else b""
+        status, raw = asyncio.run(
+            asgi_call(app, method, path, urllib.parse.urlencode(query or {}).encode(), data)
         )
-        try:
-            with urllib.request.urlopen(req, timeout=_REST_TIMEOUT_SECONDS) as resp:  # noqa: S310 - 루프백 고정
-                raw = resp.read()
-        except urllib.error.HTTPError as exc:
+        if status >= 400:
             detail = ""
             try:
-                detail = str(json.loads(exc.read()).get("detail", ""))
+                detail = str(json.loads(raw).get("detail", ""))
             except (ValueError, AttributeError):
                 pass
-            if exc.code == 400 and "exist" in detail.lower():
-                raise HermesProfileExists(detail) from exc
-            raise HermesError(f"{method} {path}: HTTP {exc.code} {detail}".strip()) from exc
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            raise HermesUnavailable(f"{method} {path}: {type(exc).__name__}") from exc
+            if status == 400 and "exist" in detail.lower():
+                raise HermesProfileExists(detail)
+            raise HermesError(f"{method} {path}: HTTP {status} {detail}".strip())
         return json.loads(raw) if raw else None
 
     def list_profiles(self) -> list[HermesProfile]:
