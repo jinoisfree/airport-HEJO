@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 import os
@@ -27,7 +28,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from .gateway_frames import FrameTranslator, config_set_calls
+from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload
 from .runner import (
     AppliedItem,
     AppliedSettings,
@@ -37,6 +38,7 @@ from .runner import (
     HermesUnavailable,
     ModelOption,
     OpenedSession,
+    RunnerAttachment,
     RunnerSettings,
     SessionRef,
     Skill,
@@ -226,15 +228,47 @@ class GatewayAdapter:
         return runtime_id
 
     # -- HermesRunner ---------------------------------------------------------------------------------------------
-    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None) -> OpenedSession:
+    def open_session(
+        self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None
+    ) -> OpenedSession:
         self._ensure_capabilities()
         params: dict[str, Any] = {"profile": profile, "idempotency_key": idempotency_key}
         if title:
             params["title"] = title
+        if cwd:
+            params["cwd"] = cwd  # 프로젝트 작업 폴더(존재하는 폴더만 Hermes가 작업 공간으로 인정한다)
         result = self._rpc("session.create", params)
         stored = str(result["stored_session_id"])
         self._runtime_ids[(profile, stored)] = str(result["session_id"])
         return OpenedSession(hermes_session_id=stored)
+
+    def _attach(self, runtime_id: str, attachments: tuple[RunnerAttachment, ...]) -> list[str]:
+        """첨부를 세션에 붙인다: 이미지는 `image.attach_bytes`(다음 `prompt.submit`에 실려 간다), 파일은 `file.attach`
+        (`data_url`로 바이트를 보내고, 돌아온 `ref_text`(`@file:...`)를 프롬프트 앞에 붙여야 직원이 읽는다). 바이트는 로그에 남기지 않는다."""
+        refs: list[str] = []
+        for item in attachments:
+            try:
+                raw = Path(item.path).read_bytes()
+            except OSError as exc:
+                raise HermesError(f"첨부를 읽을 수 없습니다: {type(exc).__name__}") from exc
+            encoded = base64.b64encode(raw).decode("ascii")
+            if item.kind == "image":
+                self._rpc("image.attach_bytes", {"session_id": runtime_id, "content_base64": encoded, "filename": item.name})
+            else:
+                result = self._rpc("file.attach", {
+                    "session_id": runtime_id, "name": item.name,
+                    "data_url": f"data:{item.mime or 'application/octet-stream'};base64,{encoded}",
+                })
+                ref = result.get("ref_text")
+                if isinstance(ref, str) and ref:
+                    refs.append(ref)
+        return refs
+
+    def _submit(self, runtime_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> dict[str, Any]:
+        refs = self._attach(runtime_id, attachments) if attachments else []
+        if refs:
+            text = "\n".join([*refs, text])
+        return self._rpc("prompt.submit", {"session_id": runtime_id, "text": text})
 
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         loop = asyncio.get_running_loop()
@@ -244,15 +278,15 @@ class GatewayAdapter:
         translator = FrameTranslator()
         try:
             try:
-                await asyncio.to_thread(self._rpc, "prompt.submit", {"session_id": runtime_id, "text": text})
+                await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
             except HermesError as exc:
                 if "4001" not in str(exc):
                     raise
-                # 런타임 세션이 사라짐 → 저장 id로 되살려 한 번 다시 보낸다
+                # 런타임 세션이 사라짐 → 저장 id로 되살려 한 번 다시 보낸다(첨부도 새 세션에 다시 붙인다)
                 self._sink.close_channel(runtime_id)
                 runtime_id = await asyncio.to_thread(self._runtime_session, request.session, force_resume=True)
                 queue = self._sink.open_channel(runtime_id, loop)
-                await asyncio.to_thread(self._rpc, "prompt.submit", {"session_id": runtime_id, "text": text})
+                await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
             while True:
                 frame = await queue.get()
                 for event in translator.translate(frame):
@@ -286,6 +320,25 @@ class GatewayAdapter:
 
     def interrupt(self, session: SessionRef) -> None:
         self._rpc("session.interrupt", {"session_id": self._runtime_session(session)})
+
+    def set_cwd(self, session: SessionRef, path: str) -> None:
+        """`session.cwd.set`: 쉬고 있는 세션의 작업 폴더를 옮긴다(진행 중이면 Hermes가 4009로 거절 → `HermesError`)."""
+        self._rpc("session.cwd.set", {"session_id": self._runtime_session(session), "cwd": path})
+
+    def compress(self, session: SessionRef) -> dict[str, int | None] | None:
+        """`session.compress`(진행 중인 턴이 있으면 Hermes가 4009로 거절 → `HermesError`). 결과의 `status`가 `compressed`일 때만
+        사용량(`usage`의 `context_used`·`context_max`)을 돌려준다. 압축 본문·메시지 목록은 읽지 않는다."""
+        runtime_id = self._runtime_session(session)
+        result = self._rpc("session.compress", {"session_id": runtime_id})
+        if result.get("status") != "compressed":
+            return None
+        return usage_from_payload(result.get("usage")) or {"used": None, "limit": None}
+
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None:
+        """진행 중인 턴에 끼워 넣기: 같은 `prompt.submit`을 한 번 더 보낸다. Hermes가 진행 중인 세션이면 `display.busy_input_mode`
+        설정대로 끼워 넣는다(응답 `status`: steered·redirected·queued). 진행 중인 턴의 프레임은 그 턴의 `run_turn`이 이미 받고 있다."""
+        runtime_id = self._runtime_session(session)
+        self._submit(runtime_id, text, attachments)
 
     # -- 표준 REST(루프백) ----------------------------------------------------------------------------------------
     def _rest(self, method: str, path: str, *, query: dict[str, str] | None = None, body: Any = None) -> Any:
@@ -359,3 +412,24 @@ class GatewayAdapter:
 
     def set_skill(self, profile: str, name: str, enabled: bool) -> None:
         self._rest("PUT", "/api/skills/toggle", body={"name": name, "enabled": enabled, "profile": profile})
+
+    def register_project(self, profile: str, name: str, path: str) -> None:
+        """작업 폴더를 그 프로필의 Hermes 프로젝트로 등록한다. 소스(`hermes_cli/projects_db.py`)를 읽은 대로: 프로필 홈은
+        `hermes_cli.profiles.get_profile_dir`, DB는 `$HERMES_HOME/projects.db`(요청 범위의 홈을 `set_hermes_home_override`로 이 스레드에만
+        바꿔 `connect_closing()`이 그 프로필 DB를 연다), 같은 폴더는 `find_by_primary_path`로 건너뛰고 `create_project(conn, name=, primary_path=)`."""
+        try:
+            from hermes_cli import projects_db as pdb  # type: ignore[import-not-found]
+            from hermes_cli.profiles import get_profile_dir  # type: ignore[import-not-found]
+            from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise HermesUnavailable("Hermes 프로젝트 DB를 import할 수 없습니다.") from exc
+        try:
+            token = set_hermes_home_override(get_profile_dir(profile))
+            try:
+                with pdb.connect_closing() as conn:
+                    if pdb.find_by_primary_path(conn, path) is None:
+                        pdb.create_project(conn, name=name, primary_path=path)
+            finally:
+                reset_hermes_home_override(token)
+        except Exception as exc:  # noqa: BLE001 - 등록 실패는 호출한 쪽이 경고만 남긴다
+            raise HermesError(f"Hermes 프로젝트 등록 실패: {type(exc).__name__}") from exc

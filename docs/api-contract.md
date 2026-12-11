@@ -30,8 +30,8 @@
 4. **경로 표 행.** `경로`는 플러그인 마운트 접두 `/api/plugins/hejo_app`를 뺀, `/`로 시작하는 경로이고 경로 변수는 `{이름}`으로 쓴다(쿼리 문자열 없음). `메서드`는 `GET`·`POST`·`PUT`·`PATCH`·`DELETE` 중 하나. (메서드, 경로) 쌍은 유일하다. 모든 행은 성공 예시 1개 이상, 오류 예시 1개 이상을 가진다.
 5. **예시와 행의 대응.** 행의 예시 칸에 적힌 파일은 모두 예시 파일 목록에 있어야 한다. `.json` 예시는 JSON의 `method`가 행의 메서드와 같고, `path`에서 접두 `/api/plugins/hejo_app`를 떼어 낸 값이 행의 경로(`{이름}`을 `[^/]+`로 본 정규식)와 전체 일치해야 한다. `성공 예시`의 `.json`은 `status`가 200–299, `오류 예시`의 `.json`은 400–599이고 `response.error.code`가 비어 있지 않은 문자열이다. 성공 예시 칸에는 `.sse` 파일이 올 수 있다(상태 검사 없음).
 6. **예시 파일 목록.** `파일`은 `docs/api-examples/` 기준 상대 경로(`/` 구분)다. `종류`는 `http`·`event`·`sse` 중 하나, `unverified`는 `true` 또는 `false`(소문자). 목록의 파일은 모두 실제로 존재하고, `docs/api-examples/` 아래 실제 파일(확장자 `.json`·`.sse`만 허용)은 모두 목록에 있어야 한다(양방향 일치, 중복 행 금지). 종류별 형식: `http`는 JSON에 `method`·`path`·`request`·`status`·`response` 키가 있다. `event`는 `event`·`id`·`data` 키가 있다. `sse`는 확장자가 `.sse`다. JSON의 최상위 `unverified`(없으면 `false`)가 목록의 `unverified` 칸과 같아야 한다.
-7. **이벤트 표.** `순서`는 1부터 9까지 연속이고 `이벤트`는 아래 11절의 9종이 이 순서로 한 번씩 나온다. `예시 파일`은 목록에서 종류가 `event`인 파일이고 그 JSON의 `event`가 `이벤트` 칸과 같다. `data 키`는 `, `로 이은 최상위 키 이름이고 그 JSON의 `data` 최상위 키 집합과 같다.
-8. **`plugin/events.sse`.** 표준 SSE 형식(빈 줄로 구분된 블록, 줄은 `id:`·`event:`·`data:`)이다. 블록은 정확히 9개이고 `event:` 값이 이벤트 표 순서와 같다. 각 블록의 `id:`는 이벤트 표의 같은 이벤트 JSON의 `id`와 같다. 한 블록의 `data:` 줄들(값은 `data:` 뒤 공백 한 칸을 뗀 나머지)을 `\n`으로 이어 붙인 문자열을 JSON으로 읽은 값이 그 이벤트 JSON의 `data`와 같다. `data:` 줄이 둘 이상인 블록이 하나 이상 있다.
+7. **이벤트 표.** `순서`는 1부터 10까지 연속이고 `이벤트`는 아래 11절의 10종이 이 순서로 한 번씩 나온다. `예시 파일`은 목록에서 종류가 `event`인 파일이고 그 JSON의 `event`가 `이벤트` 칸과 같다. `data 키`는 `, `로 이은 최상위 키 이름이고 그 JSON의 `data` 최상위 키 집합과 같다.
+8. **`plugin/events.sse`.** 표준 SSE 형식(빈 줄로 구분된 블록, 줄은 `id:`·`event:`·`data:`)이다. 블록은 정확히 10개이고(마지막 블록 뒤에도 빈 줄이 있어야 한다) `event:` 값이 이벤트 표 순서와 같다. 각 블록의 `id:`는 이벤트 표의 같은 이벤트 JSON의 `id`와 같다. 한 블록의 `data:` 줄들(값은 `data:` 뒤 공백 한 칸을 뗀 나머지)을 `\n`으로 이어 붙인 문자열을 JSON으로 읽은 값이 그 이벤트 JSON의 `data`와 같다. `data:` 줄이 둘 이상인 블록이 하나 이상 있다.
 9. **`.json` 모두 파싱 가능**해야 한다. 파일이 `.sse`·`.json`이 아니거나 목록에 없으면 실패한다.
 
 이 규칙 밖의 표(1절의 Hermes 사용 범위 표 등)는 검사기가 읽지 않는다. `hermes/` 예시는 예시 파일 목록에만 오르고 경로 표에는 오르지 않는다.
@@ -45,6 +45,7 @@
 - 이벤트 예시: `{ "event", "id", "data" }`, 파일 하나에 이벤트 하나.
 - 값은 모두 가상이다. 짧은 id(`proj_example_1`), 시각 `2026-01-01T00:00:00Z`류, 가짜 토큰 `tok_example_1`.
 - **커서·`since` 값은 자리표시다.** 예시의 `cur_example_*`·`since` 값은 해석되는 실제 값이 아니다. 재생 시험은 같은 목록의 실제 커서(그 예시가 말하는 상태: 만료 예시면 `ttl`·`epoch`로 만료된 커서, 잘못된 커서 예시면 해석 불가 값)로 바꿔 보낸다. 그 밖의 요청 값은 그대로 보낸다.
+- **첨부 본문 자리표시.** `plugin/attachments-upload-too-large.json`의 `data_base64`는 자리표시다. 재생 시험은 디코드 크기가 16 MiB를 넘는 실제 base64로 바꿔 보낸다.
 - **예시의 성격.** `hermes/forbidden-403.json`은 HEJO 클라이언트가 부르지 않는 경로(`/api/files/read`)로 403 분류만 보이는 참고 예시다. `hermes/index-token-bootstrap.json`의 응답은 JSON이 아닌 HTML 문자열이다(`response`가 문자열). 둘 다 재생 시험의 요청·응답 비교 대상이 아니라 분류·파싱 시험의 입력이다.
 
 ## 1. Hermes 사용 범위 (소스 확인 결과)
@@ -142,7 +143,8 @@ Hermes 웹앱의 채팅은 REST가 아니라 `GET /api/ws`(WebSocket, 줄 단위
 class HermesRunner(Protocol):
     def list_profiles(self) -> list[HermesProfile]: ...          # name, display_name, role|None, model|None
     def open_session(self, profile: str, *, idempotency_key: str,
-                     title: str | None = None) -> OpenedSession: ...   # hermes_session_id(저장용 id)
+                     title: str | None = None,
+                     cwd: str | None = None) -> OpenedSession: ...   # hermes_session_id(저장용 id). cwd = 프로젝트 작업 폴더(6단계)
     def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]: ...
     def respond_approval(self, session: SessionRef, request_id: str,
                          choice: Literal["once", "session", "always", "deny"]) -> None: ...
@@ -150,6 +152,10 @@ class HermesRunner(Protocol):
                         answers: dict[str, str | None]) -> None: ...
     def apply_settings(self, session: SessionRef, settings: RunnerSettings) -> AppliedSettings: ...
     def interrupt(self, session: SessionRef) -> None: ...
+    def set_cwd(self, session: SessionRef, path: str) -> None: ...   # 쉬고 있는 세션의 작업 폴더를 옮김(6단계)
+    def compress(self, session: SessionRef) -> dict | None: ...    # {used: int|None, limit: int|None} 또는 None(압축 결과 사용량 모름, 6단계)
+    def steer(self, session: SessionRef, text: str,
+              attachments: tuple[RunnerAttachment, ...] = ()) -> None: ...   # 진행 중 턴에 끼워 넣기(6단계)
     def list_models(self, profile: str) -> list[ModelOption]: ...   # provider, id, label, context_window|None
 
 class HermesAdmin(Protocol):                                       # 고용·템플릿용
@@ -158,9 +164,10 @@ class HermesAdmin(Protocol):                                       # 고용·템
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None: ...
     def list_skills(self, profile: str) -> list[Skill]: ...          # name
     def set_skill(self, profile: str, name: str, enabled: bool) -> None: ...
+    def register_project(self, profile: str, name: str, path: str) -> None: ...   # 작업 폴더를 Hermes 프로젝트로 등록(6단계)
 ```
 
-- `SessionRef = {profile, hermes_session_id}`. `TurnRequest = {session: SessionRef, delivery_id, text, context_block: str | None}`. `RunnerSettings = {model: {provider, id} | None, reasoning: "low"|"medium"|"high"|"max" | None, yolo: bool | None}`. `AppliedSettings`는 항목마다 `applied: bool`과 `reason`을 돌려준다.
+- `SessionRef = {profile, hermes_session_id}`. `TurnRequest = {session: SessionRef, delivery_id, text, context_block: str | None, attachments: tuple[RunnerAttachment, ...] = ()}`. `RunnerAttachment = {kind: "image"|"file", name: str, mime: str, path: str}`(`path`는 첨부 파일 경로이고 어댑터가 읽어 이미지는 `image.attach_bytes`, 파일은 `file.attach`로 Hermes에 붙인다). `RunnerSettings = {model: {provider, id} | None, reasoning: "low"|"medium"|"high"|"max" | None, yolo: bool | None}`. `AppliedSettings`는 항목마다 `applied: bool`과 `reason`을 돌려준다.
 - **`run_turn`은 전달(delivery) 하나당 하나의 독립된 비동기 이벤트 스트림**이다. 두 전달의 스트림은 서로 엇갈린 순서로 도착해도 각 이벤트는 자기 전달에 묶인다(전달 id·작성 직원은 호출한 쪽이 안다). 스트림은 `completed`로 끝난다.
 - `TurnEvent`(dict, `type`으로 구분):
 
@@ -172,16 +179,18 @@ class HermesAdmin(Protocol):                                       # 고용·템
   | `question` | `request_id`, `questions`: `[{qid, question, choices, multi_select}]` | 직원의 질문 |
   | `request_cancelled` | `request_id`, `reason`(`timeout`·`cancelled`·`interrupted`·`session_closed`) | 열린 요청이 응답 없이 닫힘 |
   | `usage` | `used`, `limit`(모르면 `null`) | 컨텍스트 사용량 |
+| `activity` | `key`(Hermes `tool_id`, 생각은 `"thinking"`), `kind`(`tool`·`skill`·`thinking`), `name`, `context`(문자열 또는 `null`), `state`(`running`·`done`·`failed`) | 도구·스킬·생각 활동의 시작·끝(6단계). `args` 원문은 싣지 않는다 |
   | `completed` | `status`(`complete`·`error`·`interrupted`), `text`, `error`(문자열 또는 `null`), `usage` | 턴 끝 |
 
+- `HermesAdmin.register_project(profile, name, path)`는 작업 폴더를 Hermes 프로젝트(그 프로필 범위의 `hermes_cli.projects_db`)에 이름 있는 프로젝트로 등록한다. 어댑터는 `connect()`로 연 DB에 `create_project(conn, name=name, primary_path=path)`를 부르고(소스를 읽어 확인, 실행은 안 함) 같은 폴더가 이미 등록돼 있으면(`find_by_primary_path`) 건너뛴다. **등록 실패는 경고만 남기고 진행한다**(프로젝트 생성·폴더 변경을 막지 않는다).
 - 연결 실패는 예외 `HermesUnavailable`, 그 밖의 Hermes 오류는 `HermesError`로 올린다. 플러그인은 전달을 `failed`(`error.code` = `hermes_unavailable` 또는 `hermes_error`)로 끝낸다.
-- **실제 어댑터가 하는 일(요약, 실측 확인 U3):** `open_session` = `session.create {profile, idempotency_key}`(저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume` 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`. 어댑터는 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르고(실측으로 동작 확인), 프로필·툴셋·스킬은 표준 REST를 루프백으로 부른다. 게이트 모드(비밀번호 로그인)에서의 REST 호출 인증은 실측하지 않았다(`[미검증]`). B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
+- **실제 어댑터가 하는 일(요약, 실측 확인 U3):** `open_session` = `session.create {profile, idempotency_key, cwd}`(`cwd`가 있을 때만 넘김, 저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume` 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`, `set_cwd` = `session.cwd.set {session_id, cwd}`, `compress` = `session.compress`(결과의 사용량을 `{used, limit}`로 돌려주고, 모르면 `None`), `steer` = `prompt.submit`(진행 중인 턴에 끼워 넣기, 첨부는 `TurnRequest.attachments`와 같은 방식으로 앞에 붙임), 활동 = `tool.start {name, context}`→`activity`(`running`, `key`는 `tool_id`), `tool.complete`→`activity`(`done`, 결과가 오류면 `failed`), `tool.generating {name}`→`activity`(`running`, `context` 없음, `key`는 `gen:<name>`이며 같은 이름의 `tool.start`가 이어지면 그것으로 합침), `thinking.delta`·`reasoning.available`→`activity`(`thinking`, `running`). 이름이 `skill`로 시작하는 도구(`skill_view` 등)는 `kind: "skill"`이다. 플러그인(engine)은 `key`를 Activity `id`에 대응시켜 같은 활동의 상태 갱신으로 합친다. 어댑터는 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르고(실측으로 동작 확인), 프로필·툴셋·스킬은 표준 REST를 루프백으로 부른다. 게이트 모드(비밀번호 로그인)에서의 REST 호출 인증은 실측하지 않았다(`[미검증]`). B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
 
 ## 3. hejo_app 공통 규칙
 
 - **마운트·인증:** 모든 경로는 `/api/plugins/hejo_app` 아래이고(이 문서의 경로 표는 접두를 뺀 값) Hermes의 인증을 그대로 쓴다. `Host`는 `127.0.0.1:9119`.
 - **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
-- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
+- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
 - **오류 본문(하나로 통일):** 플러그인이 내는 모든 오류는 아래 한 가지 모양이다. `details`는 선택이다.
 
   ```json
@@ -209,6 +218,15 @@ class HermesAdmin(Protocol):                                       # 고용·템
   | `EVENT_RETENTION_COUNT` | 5000 | 다시 받기용으로 보관하는 이벤트 수(`message.delta` 제외) |
   | `SSE_KEEPALIVE_SECONDS` | 15 | 이벤트가 없을 때 `: keepalive` 주석 줄을 보내는 간격 |
   | `SSE_RETRY_MS` | 3000 | 스트림 첫머리에 알려 주는 재연결 대기(`retry:`) |
+  | `ATTACHMENT_MAX_BYTES` | 16777216 | 첨부 하나의 디코드 크기 상한(16 MiB) |
+  | `ATTACHMENT_MAX_IMAGES` | 10 | 한 번의 전송에 붙일 수 있는 이미지(kind `image`) 수 |
+  | `ATTACHMENT_MAX_TOTAL` | 20 | 한 번의 전송에 붙일 수 있는 첨부(파일 포함) 총수 |
+  | `ATTACHMENT_RETENTION_DAYS` | 7 | 첨부 보관 기간(지나면 파일·행 정리) |
+  | `CLIENT_MESSAGE_ID_MAX_CHARS` | 64 | `client_message_id` 최대 글자 수(1자 이상) |
+  | `CLIENT_MESSAGE_RETENTION_HOURS` | 24 | 같은 `client_message_id` 재전송이 처음 응답을 돌려받는 기간 |
+  | `ACTIVITY_CONTEXT_MAX_CHARS` | 120 | Activity `context` 최대 글자 수 |
+  | `ACTIVITIES_MAX` | 50 | 한 Message가 담는 Activity 최대 수 |
+  | `FS_COMPLETE_MAX_ITEMS` | 20 | `/fs/complete`가 돌려주는 폴더 최대 수 |
 
   제한을 넘기는 이름·제목·본문은 `400 invalid_request`다.
 
@@ -222,9 +240,9 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | --- | --- | --- | --- | --- |
 | `/health` | GET | 플러그인 마운트·계약 버전·DB epoch 확인 | `plugin/health-ok.json` | `plugin/health-db-unavailable.json` |
 | `/projects` | GET | 프로젝트 목록 페이지(생성 순서 오름차순) | `plugin/projects-list-ok.json` | `plugin/projects-list-cursor-expired.json` |
-| `/projects` | POST | 프로젝트 생성(이름, 선택: 멤버·담당) | `plugin/projects-create-ok.json` | `plugin/projects-create-invalid.json`, `plugin/projects-create-lead-not-member.json` |
+| `/projects` | POST | 프로젝트 생성(이름, 선택: 멤버·담당·작업 폴더) | `plugin/projects-create-ok.json`, `plugin/projects-create-with-workspace.json` | `plugin/projects-create-invalid.json`, `plugin/projects-create-lead-not-member.json`, `plugin/projects-create-invalid-workspace.json`, `plugin/projects-create-workspace-in-use.json` |
 | `/projects/{project_id}` | GET | 프로젝트 한 건(멤버·직원 상태 포함) | `plugin/projects-get-ok.json` | `plugin/projects-get-not-found.json` |
-| `/projects/{project_id}` | PATCH | 프로젝트 이름·설명 수정 | `plugin/projects-update-ok.json` | `plugin/projects-update-invalid.json` |
+| `/projects/{project_id}` | PATCH | 프로젝트 이름·설명·작업 폴더 수정 | `plugin/projects-update-ok.json`, `plugin/projects-update-workspace-ok.json` | `plugin/projects-update-invalid.json`, `plugin/projects-update-workspace-busy.json` |
 | `/projects/{project_id}` | DELETE | 프로젝트 삭제(주제·메시지 포함, 진행 중이면 409) | `plugin/projects-delete-ok.json` | `plugin/projects-delete-busy.json` |
 | `/projects/{project_id}/members` | POST | 직원 배치(여러 명, 이미 멤버면 무시) | `plugin/members-add-ok.json` | `plugin/members-add-profile-not-found.json` |
 | `/projects/{project_id}/members/{profile}` | DELETE | 직원 해제(담당이던 직원이면 담당이 비게 됨) | `plugin/members-remove-ok.json` | `plugin/members-remove-busy.json` |
@@ -233,15 +251,22 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `/projects/{project_id}/topics` | GET | 프로젝트별 주제 페이지(편명 내림차순, 필터 all/active/done) | `plugin/topics-list-ok.json` | `plugin/topics-list-invalid-cursor.json` |
 | `/projects/{project_id}/topics` | POST | 주제 생성(편명 자동 부여) | `plugin/topics-create-ok.json`, `plugin/topics-create-hj1000.json` | `plugin/topics-create-invalid.json`, `plugin/topics-create-project-not-found.json` |
 | `/topics/{topic_id}` | GET | 주제 한 건(편명·상태·기본 받는 직원) | `plugin/topics-get-ok.json` | `plugin/topics-get-not-found.json` |
+| `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거) | `plugin/messages-list-ok.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
+| `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json` | `plugin/pending-list-invalid.json` |
 | `/pending/{pending_id}/respond` | POST | 허락(`choice`) 또는 질문(`answers`) 응답 | `plugin/pending-respond-approval-ok.json`, `plugin/pending-respond-question-ok.json` | `plugin/pending-respond-already-resolved.json`, `plugin/pending-respond-not-found.json`, `plugin/pending-respond-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | GET | (주제, 직원) 모델·추론·허용 조회 | `plugin/settings-get-ok.json` | `plugin/settings-get-topic-not-found.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | PUT | (주제, 직원) 설정 저장(부분 저장, 미지원은 applied:false) | `plugin/settings-put-ok.json`, `plugin/settings-put-reset.json`, `plugin/settings-put-unsupported.json` | `plugin/settings-put-invalid-value.json`, `plugin/settings-put-unsupported-field.json` |
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
+| `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
+| `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
+| `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
+| `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
 | `/summary` | GET | 오늘 DEPARTED 전환 수 | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
@@ -252,7 +277,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 아래 모든 필드는 항상 존재하며 값이 없으면 `null`이다(키 생략 없음).
 
 **Project**
-`id str`, `name str`, `description str`, `lead_profile str | null`, `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
+`id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `lead_profile str | null`, `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
 
 **Member**
 `profile str`, `display_name str`(Hermes 프로필의 `display_name`, 없으면 프로필 이름), `role str | null`(`researcher`·`writer`·`developer`·`assistant`·`analyst` 또는 Hermes의 `role`), `status`(직원 상태, 8절), `joined_at ts`.
@@ -261,7 +286,13 @@ class HermesAdmin(Protocol):                                       # 고용·템
 `id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수), `created_at`, `updated_at`, `last_message_at ts | null`.
 
 **Message**
-`id`, `topic_id`, `seq int`(주제 안에서 1부터 늘어나는 순번, 재사용 안 함), `author_kind`(`user` 또는 `agent`), `author_profile str | null`(직원 답이면 작성 직원), `delivery_id str | null`(직원 답이면 자기 전달), `text str`, `state`(`completed`·`streaming`·`failed`·`cancelled`), `recipients str[] | null`(사용자 메시지의 받는 직원들, 직원 답이면 `null`), `cleared bool`(그 답을 만드는 동안 사용자가 허락한 일이 있으면 `true`. CLEARED 도장용), `error {code, message} | null`, `created_at`, `completed_at ts | null`. 사용자 메시지는 수신자 수와 관계없이 한 줄이고 `state`는 항상 `completed`다. 스트리밍 중인 직원 답은 지금까지의 본문을 `text`에 담는다.
+`id`, `topic_id`, `seq int`(주제 안에서 1부터 늘어나는 순번, 재사용 안 함), `author_kind`(`user` 또는 `agent`), `author_profile str | null`(직원 답이면 작성 직원), `delivery_id str | null`(직원 답이면 자기 전달), `text str`, `state`(`completed`·`streaming`·`failed`·`cancelled`), `recipients str[] | null`(사용자 메시지의 받는 직원들, 직원 답이면 `null`), `cleared bool`(그 답을 만드는 동안 사용자가 허락한 일이 있으면 `true`. CLEARED 도장용), `error {code, message} | null`, `created_at`, `completed_at ts | null`, `activities Activity[]`(직원 답이 하는 일의 기록. 직원 답이 아니면 `[]`, 최대 `ACTIVITIES_MAX`(50)개, 시작 시각 순), `activities_truncated bool`(50개를 넘겨 오래된 것을 버렸으면 `true`). 사용자 메시지는 수신자 수와 관계없이 한 줄이고 `state`는 항상 `completed`다. 스트리밍 중인 직원 답은 지금까지의 본문을 `text`에 담는다.
+
+**Activity** (6단계)
+`id str`(플러그인이 만든 불투명 문자열, `act_` + 짧은 무작위 16진 문자열), `kind`(`tool`·`skill`·`thinking`), `name str`(도구 이름. `thinking`이면 `"thinking"`. 이름이 `skill`로 시작하면 `kind`는 `skill`), `label str`(화면용 짧은 문구. `tool`·`skill`은 `name`과 같고 `thinking`은 `"생각 중"`), `context str | null`(Hermes `context`를 공백 정리 뒤 최대 120자로 자른 값, 넘으면 119자와 `…`, 없으면 `null`), `state`(`running`·`done`·`failed`), `started_at ts`, `ended_at ts | null`. **도구 `args` 원문은 저장도 전송도 하지 않는다.** `thinking`의 내용은 저장하지 않는다.
+
+**Attachment** (6단계)
+`id str`(`att_…`), `name str`(1~255자), `mime str`, `size int`(디코드한 바이트 수), `kind`(`image`·`file`. `mime`이 `image/`로 시작하면 `image`, 아니면 `file`). 바이트 본문은 응답·이벤트·로그·Message 어디에도 넣지 않는다.
 
 **Delivery**
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
@@ -283,20 +314,37 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 **프로젝트**
 - `GET /projects?limit&before&after` → Page(`Project[]`). 정렬·커서는 7절.
-- `POST /projects` `{name, description?, members?: [profile], lead?: profile}` → `201 Project`. 멤버는 Hermes에 있는 프로필이어야 한다(`404 profile_not_found`). `lead`는 `members`에 있어야 한다(`422 not_a_member`). 이름은 비어 있으면 안 된다(`400`).
-- `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?}`(하나 이상) → `Project`. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
+- `POST /projects` `{name, description?, members?: [profile], lead?: profile, workspace_path?: str}` → `201 Project`. 멤버는 Hermes에 있는 프로필이어야 한다(`404 profile_not_found`). `lead`는 `members`에 있어야 한다(`422 not_a_member`). 이름은 비어 있으면 안 된다(`400`).
+- **작업 폴더(6단계).** 모든 프로젝트는 서버 Mac의 작업 폴더를 하나 가진다(`Project.workspace_path`). 폴더 없는 프로젝트는 허용하지 않는다. 아래의 "홈"은 **플러그인 프로세스의 `~`**다(시험에서는 임시 HOME으로 바꾼다).
+  - `workspace_path`가 없으면 기본 폴더 `~/HEJO/<안전한 이름>`을 플러그인이 만든다. 안전한 이름 = 프로젝트 이름의 `/`·`:`·제어 문자를 `-`로 바꾸고 앞뒤 공백·점을 없앤 것(비면 `project`). 그 경로가 이미 디스크에 있거나 다른 프로젝트가 쓰면 ` 2`, ` 3`을 붙인다.
+  - 값이 있으면 `~`를 펼치고 실제 경로(realpath)로 바꾼 뒤 **존재하는 폴더**이고 **홈 폴더 아래**여야 한다. 아니면 `400 invalid_workspace`(`details.reason`: `outside_home`·`not_found`·`not_a_directory`). 다른 HEJO 프로젝트가 같은 실제 경로를 쓰면 `409 workspace_in_use`(`details.project_id`). 모든 검증은 아무것도 저장·생성하기 전에 한다.
+  - 응답의 `workspace_path`는 `~`를 펼친 절대 경로다. 플러그인은 그 폴더를 Hermes 프로젝트로 등록한다(`HermesAdmin.register_project`, 실패는 경고만 하고 진행). 이 프로젝트의 모든 (주제, 직원) 세션은 `open_session(..., cwd=workspace_path)`로 연다. 프로젝트를 삭제해도 폴더는 지우지 않는다.
+- `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?, workspace_path?}`(하나 이상) → `Project`. `workspace_path`는 위와 같은 검증을 받고(자기 자신이 이미 쓰는 같은 폴더는 허용), 그 프로젝트에 `running` 전달이 있으면 `409 project_busy`. 바뀌면 쉬고 있는 (주제, 직원) 세션은 `HermesRunner.set_cwd`로 옮기고 이후 새 세션은 새 폴더로 연다. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
 - `POST /projects/{project_id}/members` `{profiles: [..]}`(1~20개) → `Project`. 이미 멤버면 무시(멱등). `DELETE /projects/{project_id}/members/{profile}` → `Project`. 그 직원에게 대기·실행 중인 전달이나 대기 중인 허락·질문이 이 프로젝트에 있으면 `409 member_busy`. 해제한 직원이 담당이었으면 담당은 **비게 된다**(다른 직원으로 대체하지 않는다). 멤버가 아니던 직원 해제는 멱등으로 성공한다.
 - `PUT /projects/{project_id}/lead` `{profile}` → `Project`(멤버만, 아니면 `422 not_a_member`). `DELETE .../lead` → 담당이 비게 된 `Project`(멱등).
 
 **주제**
 - `GET /projects/{project_id}/topics?limit&before&after&filter&include_archived` → Page(`Topic[]`) + `counts`. `filter`는 `all`(기본)·`active`(HOLDING·PAGING·BOARDING·DELAYED)·`done`(DEPARTED). `include_archived`(기본 `false`)가 `true`일 때만 보관된 주제가 나온다. `counts`는 보관되지 않은 주제 기준이고 `filter`와 무관하다(출발 안내판의 `ALL n / ACTIVE n / DONE n`).
 - `POST /projects/{project_id}/topics` `{title}` → `201 Topic`(편명 자동 부여, 9.2절). 새 주제의 상태는 `DEPARTED`(할 일이 남지 않음)이고 `topic.updated`(`reason: "created"`, `takeoff: false`)가 나간다.
+- `PATCH /topics/{topic_id}` `{title: str}` → `200 Topic`(6단계). 제목은 앞뒤 공백을 정리한 뒤 1~`TOPIC_TITLE_MAX_CHARS`(120)자(주제 만들기와 같은 규칙, 위반·모르는 필드는 `400 invalid_request`). 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`. 성공하면 `topic.updated`(`reason: "renamed"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다.
 - `GET /topics/{topic_id}` → `Topic`. `POST /topics/{topic_id}/archive` → `archived: true`인 `Topic`(멱등). 진행 중인 일이 있으면 `409 topic_busy`.
 
 **메시지**
 - `GET /topics/{topic_id}/messages?limit&before&after` → Page(`Message[]`).
-- `POST /topics/{topic_id}/messages` `{text, to?: [profile]}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`. 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
+- `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer"}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
 - 보관된 주제는 `409 topic_archived`.
+- **멱등(`client_message_id`).** 1~64자 문자열(아니면 `400 invalid_request`, `details.field`: `client_message_id`). 같은 `(topic_id, client_message_id)`가 24시간 안에 다시 오면 **처음 응답(`201`과 같은 본문)을 그대로** 돌려주고 아무것도 새로 만들지 않는다(이벤트도 새로 나가지 않는다). 24시간이 지난 뒤는 새 요청으로 본다. 처음 응답 본문은 DB 표 `client_messages`에 둔다.
+- **첨부(`attachments`).** 같은 주제에 올린 첨부 id의 배열. 없는 id이거나 다른 주제의 첨부면 `404 attachment_not_found`(`details.attachment_id`). 이미지(`kind: image`)가 `ATTACHMENT_MAX_IMAGES`(10)개를 넘거나 파일을 포함한 총수가 `ATTACHMENT_MAX_TOTAL`(20)개를 넘으면 `400 too_many_attachments`. 한 첨부를 여러 전송에 다시 써도 된다. **모든 검증(`mode`·`client_message_id`·`attachments`·받는 직원)은 아무것도 저장하기 전에 한다.** 첨부는 전달이 시작될 때 수신자 세션에 붙는다(`TurnRequest.attachments`, 2절. 이미지는 `image.attach_bytes`, 파일은 `file.attach`).
+- **`mode`.** 기본 `queue`. `queue`·`steer`가 아니면 `400 invalid_request`(`details.field`: `mode`).
+  - `queue`: 그 (주제, 수신 직원) 세션에 `running` 전달이 있으면 새 전달은 `queued`로 남았다가 앞 전달이 끝난 **뒤** 시작한다(전달 순서 보장). 진행 중이 아니면 바로 시작한다.
+  - `steer`: 그 (주제, 직원)에 `running` 전달이 있으면 `HermesRunner.steer`로 현재 턴에 끼워 넣는다(첨부가 있으면 `steer(session, text, attachments)`로 같이 붙인다). 그 전달은 만들어지자마자 `running`이고 `reply_message_id`는 **진행 중인 그 직원 답 메시지의 id**이며(새 답 메시지를 만들지 않는다) 그 답이 끝날 때 `done`(또는 `failed`)이 된다. 진행 중인 전달이 없으면 `queue`와 같이 동작한다. 판단은 수신자마다 따로 한다.
+
+**첨부 올리기** `POST /topics/{topic_id}/attachments` `{name: str(1~255자), mime: str, data_base64: str}` → `201 Attachment`(5절).
+- `size`는 디코드한 바이트 수이고 `ATTACHMENT_MAX_BYTES`(16 MiB)를 넘으면 `413 attachment_too_large`(아무것도 저장하지 않는다). base64가 깨졌거나 필드가 틀리면 `400 invalid_request`. 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`.
+- 파일은 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(개인 칸, 권한 600), 메타는 DB 표 `attachments`(10절). **7일(`ATTACHMENT_RETENTION_DAYS`)이 지난 첨부는 파일·행을 함께 정리한다**(플러그인 시작 때와 업로드 때). 첨부 바이트는 이벤트·로그·메시지에 넣지 않는다.
+
+**중단** `POST /topics/{topic_id}/interrupt` `{profiles?: [profile]}`(없거나 `null`이면 그 주제의 진행 중 전달 전부) → `200 {interrupted: [delivery_id]}`.
+- 대상은 그 주제의 `running` 전달 중 `profiles` 조건에 맞는 것이다. `queued` 전달은 **중단 대상이 아니다**(앞 전달이 끝나면 그대로 시작한다. 중단한 직원에게 대기 중이던 `queued`도 이어서 시작한다). 각 대상에 `HermesRunner.interrupt(session)`을 부르고 그 전달은 `failed`(`error.code: "interrupted"`), 답 메시지는 `cancelled`(`message.completed`로 끝남, 그때까지의 `text` 유지)가 된다. 대상이 없으면 `{interrupted: []}`(오류 아님). 없는 주제는 `404 topic_not_found`, `profiles`가 배열이 아니면 `400 invalid_request`.
 
 **대기(허락·질문)**
 - `GET /pending?project_id&topic_id&kind` → `{items: (허락|질문)[], count int, truncated bool}`. 오래된 것부터(`created_at` 오름차순), 최대 `PENDING_MAX_ITEMS`개. 넘치면 `truncated: true`. '내 답 필요 N'은 이 목록의 서로 다른 `topic_id` 수이고, 눌렀을 때 이동 순서는 이 목록의 순서다.
@@ -314,11 +362,19 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 **컨텍스트** `GET /topics/{topic_id}/agents/{profile}/context` → `{topic_id, profile, used int | null, limit int | null, percent int | null, estimated bool | null, source: "hermes_usage" | "model_info" | null, updated_at | null}`. `used`는 그 세션이 마지막으로 보고한 `context_used`, `limit`은 `context_max`, 없으면 `GET /api/model/info`의 `effective_context_length`(0이면 모름). 모르면 해당 값이 `null`이고 오류가 아니다(`200`). 첫 턴 전에는 `used`가 `null`이다.
 
+**압축** `POST /topics/{topic_id}/agents/{profile}/compress`(본문 없음 또는 `{}`) → `200 {topic_id, profile, compressed: bool, used, limit, percent, estimated, source, updated_at}`(컨텍스트 응답 모양에 `compressed`를 더한 것). 그 (주제, 직원) 세션이 없으면 `compressed: false`이고 나머지는 컨텍스트 조회와 같다. 그 세션에 `running` 전달이 있으면 `409 agent_busy`. 직원이 멤버가 아니면 `422 not_a_member`, 없는 주제는 `404 topic_not_found`. Hermes `session.compress`를 `HermesRunner.compress(session)`으로 부르고 돌려준 `{used, limit}`로 컨텍스트 값을 갱신해 응답한다(`None`이면 기존 값 그대로). Hermes 실패는 `502 hermes_error`·`503 hermes_unavailable`.
+
+**직원 정보** `GET /agents/{profile}` → `{profile, display_name, role: str | null, toolsets: [{name, configured: bool, enabled: bool}], skills: [{name, enabled: bool}]}`. 이름·표시 이름·역할은 `HermesRunner.list_profiles`, 툴셋·스킬은 `HermesAdmin.list_toolsets(profile)`·`list_skills(profile)`에서 온다. Hermes에 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`.
+
+**전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
+
 **고용**
 - `GET /hire/templates` → `{templates: [{id, label, description, toolsets: [{name, configured}], skills: [name]}]}`. `id`는 `researcher`(리서처)·`writer`(작가)·`developer`(개발자)·`assistant`(비서)·`analyst`(분석가) 다섯 개다. 템플릿의 툴셋·스킬 이름은 Hermes `GET /api/tools/toolsets`·`GET /api/skills`의 이름과 맞춘다(이름의 출처는 Hermes이고 `configured`는 그 호스트의 실제 값).
 - `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile` → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`.
 
 **요약** `GET /summary?utc_offset_minutes` → `{date, utc_offset_minutes, departed_today}`. `departed_today`는 오늘(`utc_offset_minutes` 기준 달력 날짜, 기본 0) 일어난 **이륙(주제가 DEPARTED가 아닌 상태에서 DEPARTED로 바뀐 횟수, `takeoff: true`인 `topic.updated`)** 수다. 같은 주제가 여러 번 이륙하면 그만큼 센다. 범위는 −840 이상 840 이하의 정수.
+
+**폴더 자동완성** `GET /fs/complete?path=<접두>` → `200 {path: <요청값 그대로>, items: [{name: str, path: str}], truncated: bool}`(6단계). 접두의 부모 폴더 안에서 이름이 접두의 마지막 부분으로 시작하는 **폴더만**, 이름순으로 최대 `FS_COMPLETE_MAX_ITEMS`(20)개 돌려준다(넘으면 `truncated: true`). 숨김 폴더는 접두의 마지막 부분이 `.`으로 시작할 때만 나온다. `items[].path`는 `~`를 펼친 절대 경로다. 홈 밖이면 `400 invalid_workspace`(`details.reason: "outside_home"`), 부모 폴더가 없으면 `{items: []}`(오류 아님), `path`가 없으면 `400 invalid_request`.
 
 **이벤트** `GET /events?since=<id>` → `text/event-stream`. 11절.
 
@@ -386,7 +442,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 3. **`lead`** — 프로젝트 담당(`lead_profile`).
 4. 모두 없으면 `422 no_recipient`로 **아무것도 저장·전달하지 않는다**.
 
-저장 관계: 사용자 메시지 **한 줄**(수신자 수와 무관, `delivery_id` 없음), 수신자마다 **전달 한 줄**, 직원 답은 자기 전달을 가리키는 **메시지 한 줄**(`delivery_id`)이다. 직원마다 (주제, 직원)당 Hermes 세션이 **하나**이고(`topic_sessions`의 유일 제약), 같은 직원을 다시 부르면 같은 세션을 쓴다. 두 직원을 멘션하면 세션이 서로 다른 둘이다. 답변은 스트림 이벤트(`delivery_id`·`author_profile` 포함)로 돌아오므로 두 답이 엇갈린 순서로 와도 각 답의 작성 직원·전달이 맞는다. 저장소를 새로 열어 다시 조회해도 같은 결과여야 한다. 한 메시지의 두 전달은 **동시에** 실행된다.
+저장 관계: 사용자 메시지 **한 줄**(수신자 수와 무관, `delivery_id` 없음), 수신자마다 **전달 한 줄**, 직원 답은 자기 전달을 가리키는 **메시지 한 줄**(`delivery_id`)이다. 직원마다 (주제, 직원)당 Hermes 세션이 **하나**이고(`topic_sessions`의 유일 제약), 같은 직원을 다시 부르면 같은 세션을 쓴다. 두 직원을 멘션하면 세션이 서로 다른 둘이다. 답변은 스트림 이벤트(`delivery_id`·`author_profile` 포함)로 돌아오므로 두 답이 엇갈린 순서로 와도 각 답의 작성 직원·전달이 맞는다. 저장소를 새로 열어 다시 조회해도 같은 결과여야 한다. 한 메시지의 두 전달은 **동시에** 실행된다(서로 다른 직원의 세션이므로. 같은 (주제, 직원) 세션에 이미 `running` 전달이 있으면 6절 `mode` 규칙을 따른다).
 
 `default_recipient`(`Topic`)는 위 2·3번 규칙의 지금 결과다(1번은 요청마다 다르므로 없음): 마지막으로 답을 끝낸 현재 멤버가 있으면 `{profile, reason: "last_responder"}`, 없고 담당이 있으면 `{profile, reason: "lead"}`, 둘 다 없으면 `null`. 화면의 '받는 직원 표시'는 이 값을 쓴다.
 
@@ -417,13 +473,20 @@ class HermesAdmin(Protocol):                                       # 고용·템
 **`deliveries`\*** — 사용자 메시지의 수신자마다 한 줄:
 `id`(`dlv_…`, PK), `message_id`(사용자 메시지), `recipient_profile`, `topic_session`(→ `topic_sessions.id`, API에서는 `topic_session_id`), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id`, `error_code`, `error_message`, `created_at`, `started_at`, `finished_at`. Hermes 세션과의 연결은 **전달 → `topic_sessions`**로만 한다.
 
-그 밖의 테이블(권장): `projects(id, seq, name, description, lead_profile, next_flight_no, created_at, updated_at)`, `project_members(project_id, profile, role, joined_at)`, `topics(id, project_id, seq, flight_no, title, archived, created_at, updated_at, last_message_at)` + `UNIQUE(project_id, flight_no)`, `pending(id, kind, topic_id, delivery_id, profile, hermes_request_id, payload, state, resolution, created_at, resolved_at)`, `topic_grants(topic_id, pattern_key, created_at)`, `agent_settings(topic_id, profile, model_provider, model_id, reasoning, permission, updated_at)`, `events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type, data, created_at)`, `topic_departures(id, topic_id, project_id, departed_at)`(요약용).
+그 밖의 테이블(권장): `projects(id, seq, name, description, workspace_path, lead_profile, next_flight_no, created_at, updated_at)`, `project_members(project_id, profile, role, joined_at)`, `topics(id, project_id, seq, flight_no, title, archived, created_at, updated_at, last_message_at)` + `UNIQUE(project_id, flight_no)`, `pending(id, kind, topic_id, delivery_id, profile, hermes_request_id, payload, state, resolution, created_at, resolved_at)`, `topic_grants(topic_id, pattern_key, created_at)`, `agent_settings(topic_id, profile, model_provider, model_id, reasoning, permission, updated_at)`, `events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type, data, created_at)`, `topic_departures(id, topic_id, project_id, departed_at)`(요약용).
+
+**6단계에서 더해진 표**(표 이름은 계약, 컬럼은 권장):
+- `attachments(id, topic_id, name, mime, size, kind, path, created_at)` — 첨부 메타. `path`는 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(파일 권한 600, 개인 칸). 7일이 지난 행과 파일은 플러그인 시작 때와 업로드 때 함께 지운다. 한 첨부는 여러 전송에서 다시 쓸 수 있다.
+- `message_activities(id, message_id, ord, kind, name, label, context, state, started_at, ended_at)` — 직원 답 메시지의 Activity. `ord`는 시작 순서이고 한 메시지에 최대 50개만 남기며 넘으면 오래된 것을 지우고 그 메시지의 `activities_truncated`를 참으로 한다(메시지 행에 표시 컬럼을 둔다). `args` 원문과 생각 내용은 저장하지 않는다.
+- `client_messages(topic_id, client_message_id, response, created_at)` — `UNIQUE(topic_id, client_message_id)`. `response`는 처음 응답 JSON이고 24시간이 지나면 지운다.
+
+**스키마 버전 1 → 2.** 위 세 표와 필요한 컬럼이 더해지면 `schema_version`이 `2`가 된다(`/health`의 `schema_version`). 버전 1의 기존 DB는 **데이터를 보존하며 제자리에서** 올린다(`db_epoch`는 바뀌지 않는다). 기존 메시지는 `activities: []`, `activities_truncated: false`로 읽힌다. 같은 이행에서 `projects.workspace_path`가 더해지고, **`workspace_path`가 없는 기존 프로젝트마다 6절의 기본 폴더(`~/HEJO/<안전한 이름>`)를 만들어 채운다**(버전은 그대로 2. 플러그인 시작 때 `workspace_path`가 빈 프로젝트가 있으면 같은 처리를 한다). 폴더는 개인 칸(서버 Mac의 사용자 폴더)이며 저장소에 들어가지 않는다.
 
 대화 원본은 이 DB의 메시지 목록이고, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 한 전달에서 직원 답 메시지는 전달이 `running`이 될 때 만들어지고(`messages.state = streaming`), 전달이 끝나면 `completed`·`failed`·`cancelled`(Hermes `interrupted`)로 닫힌다. 전달이 Hermes를 부르기도 전에 실패해도 직원 답 메시지는 `failed`로 만들어져 모든 전달이 답 메시지를 갖는다.
 
 ## 11. 이벤트
 
-`GET /events`(SSE)로 받는 이벤트 9종이다. 모든 `data`는 JSON 객체이고, 아래 키는 항상 존재한다.
+`GET /events`(SSE)로 받는 이벤트 10종이다. 모든 `data`는 JSON 객체이고, 아래 키는 항상 존재한다.
 
 ### 11.1 SSE 형식과 `id`·`since`
 
@@ -435,7 +498,7 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 ### 11.2 이벤트 표
 
-이 표는 이벤트 9종의 **계약 순서**이며 `plugin/events.sse`의 블록 순서와 같다. 이것은 문서·시험용 정규 순서이고, 실제 스트림에서는 아래 발생 순서 규칙에 따라 같은 종류가 여러 번 나온다.
+이 표는 이벤트 10종의 **계약 순서**이며 `plugin/events.sse`의 블록 순서와 같다. 이것은 문서·시험용 정규 순서이고, 실제 스트림에서는 아래 발생 순서 규칙에 따라 같은 종류가 여러 번 나온다.
 
 ### 이벤트 표
 
@@ -450,18 +513,20 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | 7 | message.completed | topic_id, message, delivery, context | `plugin/event-message-completed.json` |
 | 8 | agent.status | project_id, profile, status, previous, topic_id | `plugin/event-agent-status.json` |
 | 9 | topic.updated | topic, previous_status, reason, takeoff | `plugin/event-topic-updated.json` |
+| 10 | message.activity | topic_id, message_id, delivery_id, author_profile, activity | `plugin/event-message-activity.json` |
 
 ### 11.3 `data` 구조 (키 : 종류)
 
 - `message.created`: `topic_id str`, `message Message`(5절), `deliveries Delivery[]`. 사용자 메시지면 방금 만든 전달들(상태 `queued`), 직원 답 메시지면 빈 배열. 직원 답은 `state: "streaming"`, `text: ""`로 시작한다.
 - `message.delta`: `topic_id`, `message_id`, `delivery_id`, `author_profile str`, `index int`(그 메시지에서 0부터 늘어나는 조각 번호), `text str`(이번 조각만).
 - `message.completed`: `topic_id`, `message Message`(`state`가 `completed`·`failed`·`cancelled`, **전체 본문**), `delivery Delivery`(`done`·`failed`), `context {used int | null, limit int | null} | null`.
+- `message.activity`: `topic_id`, `message_id`, `delivery_id`, `author_profile str`, `activity Activity`(5절). 같은 `activity.id`의 이벤트는 같은 활동의 상태 갱신이므로 받는 쪽은 `id`로 합친다. 활동이 시작할 때(`running`)와 끝날 때(`done`·`failed`) 한 번씩 나가고, **보관·재생 대상이다**(`message.delta`와 다름).
 - `agent.status`: `project_id`, `profile`, `status`(직원 상태), `previous`(이전 직원 상태), `topic_id str | null`(원인이 된 주제). 상태가 실제로 바뀔 때만 나간다.
 - `approval.requested`: `pending Pending(허락)`.
 - `approval.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `choice`(`allow_once`·`allow_always_topic`·`deny`), `resolved_by`(`user`·`auto`·`timeout`), `resolved_at`. 시간 초과·취소로 닫히면 `choice`는 `deny`, `resolved_by`는 `timeout`.
 - `question.requested`: `pending Pending(질문)`.
 - `question.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `answers {qid: str | null}`(시간 초과면 모든 값이 `null`), `resolved_by`(`user`·`timeout`), `resolved_at`.
-- `topic.updated`: `topic Topic`(바뀐 뒤 전체), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`status`·`responder`, 해당하는 것 중 앞에 있는 것), `takeoff bool`(`previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`일 때만 `true`). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 바뀔 때 나간다.
+- `topic.updated`: `topic Topic`(바뀐 뒤 전체), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것), `takeoff bool`(`previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`일 때만 `true`). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 바뀔 때 나간다.
 
 ### 11.4 발생 순서 규칙
 
@@ -469,11 +534,13 @@ class HermesAdmin(Protocol):                                       # 고용·템
 
 1. `message.created` — 사용자 메시지(`deliveries`는 방금 만든 전달들). 응답보다 먼저 저장되고, 이벤트는 응답 직후 나간다.
 2. `topic.updated` — 주제 상태가 `BOARDING`으로 바뀌면(`reason: "status"`). 이미 `BOARDING`·`HOLDING`·`PAGING`이면 나가지 않는다.
-3. 전달마다(여러 전달은 동시 진행이라 서로 엇갈릴 수 있으나 **한 전달 안의 순서는 고정**): 전달이 `running`이 되면 `message.created`(직원 답, `streaming`) → `agent.status`(그 직원이 `BOARDING`으로 바뀔 때) → `message.delta`* (조각 순서대로) → … → `message.completed`.
+3. 전달마다(여러 전달은 동시 진행이라 서로 엇갈릴 수 있으나 **한 전달 안의 순서는 고정**): 전달이 `running`이 되면 `message.created`(직원 답, `streaming`) → `agent.status`(그 직원이 `BOARDING`으로 바뀔 때) → `message.delta`*·`message.activity`* (조각·활동이 일어난 순서대로 섞일 수 있음) → … → `message.completed`.
 4. 허락: `approval.requested` → `agent.status`(`HOLDING`) → `topic.updated`(`HOLDING`) … 응답되면 `approval.resolved`(Hermes로 전달하기 **전에** 나간다. 전달이 실패하면 대기 항목을 되돌리고 `*.requested`를 다시 낸다) → `agent.status`(다시 `BOARDING` 등) → `topic.updated`. 질문도 같은 모양(`question.requested`/`question.resolved`, 상태는 `PAGING`). 자동 허락(`resolved_by: "auto"`)은 `approval.requested` 바로 뒤에 `approval.resolved`가 오고 `HOLDING` 상태 변화는 나가지 않는다.
 5. 끝: `message.completed` → `agent.status`(`STANDBY`/`DELAYED`, 또는 다른 일이 남았으면 `BOARDING` 유지로 이벤트 없음) → `topic.updated`(`DEPARTED`면 `takeoff: true`, 실패 `DELAYED`, 또는 `responder`만 바뀜). 같은 원인으로 바뀐 `agent.status`가 `topic.updated`보다 먼저 나간다.
 6. 보장: (a) 어떤 메시지의 `message.delta`·`message.completed`는 그 메시지의 `message.created` 뒤에 온다. (b) `approval.resolved`는 같은 `pending_id`의 `approval.requested` 뒤에(질문도 같음). (c) `message.completed`는 한 전달당 정확히 한 번이고 그 전달의 모든 `message.delta` 뒤에 온다. (d) 상태 이벤트(`agent.status`, `topic.updated`)는 그 상태를 일으킨 이벤트 뒤에 온다. (e) 전달 실패(예: Hermes 연결 실패)도 `message.completed`(`failed`)로 끝난다.
 7. 주제 생성은 `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`), 보관은 `topic.updated`(`reason: "archived"`)다. 프로젝트·멤버·담당 변경에는 이벤트가 없다.
+8. **활동(6단계).** `message.activity`는 한 전달 안에서 그 직원 답의 `message.created` 뒤, `message.completed` 앞에만 온다. 활동 하나는 시작(`running`)과 끝(`done`·`failed`)으로 최대 두 번 나가고 둘은 같은 `activity.id`를 쓴다. `thinking`은 같은 답에서 생각이 처음 오면 `thinking`(`running`) 활동 하나를 만들고 다른 활동이 시작하거나 답이 끝날 때 `done`으로 닫는다(생각이 반복돼도 연속 구간당 하나). **답이 끝날 때 아직 `running`인 활동은 먼저 닫아서**(`done`, 답이 `failed`·`cancelled`면 `failed`) `message.activity`를 낸 **뒤** `message.completed`를 낸다. 그래서 `message.completed`의 `message.activities`에는 `running`이 남지 않는다.
+9. **전송 옵션과 이벤트.** 같은 `client_message_id`의 재전송(멱등 응답)은 이벤트를 새로 내지 않는다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 전달은 새 직원 답 `message.created`를 내지 않고 이미 진행 중인 그 답의 이벤트(`message.delta`·`message.activity`·`message.completed`)를 이어 쓴다. 중단(`POST /interrupt`)은 대상 전달마다 답을 `cancelled`로 닫는 `message.completed`(전달은 `failed`, `error.code: "interrupted"`)와 이어지는 `agent.status`·`topic.updated`로 알린다.
 
 ## 12. 오류 코드 표
 
@@ -490,9 +557,17 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `invalid_cursor` | 400 | 커서·`since` 형식 오류, 다른 목록의 커서, 필터 불일치 | 첫 페이지부터 다시 |
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
 | `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`) | 요청 오류 |
+| `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함 | 요청 오류(첨부 다시 올리기) |
+| `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
+| `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
 | `topic_archived` | 409 | 보관된 주제에 전송 | 충돌 |
 | `already_resolved` | 409 | 이미 응답된 허락·질문에 다시 응답(중복 응답) | 충돌(상태 새로 읽기) |
-| `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일 때문에 해제·삭제·보관 불가 | 충돌 |
+| `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
+| `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
+| `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
+| `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
+| `invalid_workspace` | 400 | 작업 폴더가 홈 밖·없음·폴더 아님(`details.reason`: `outside_home`·`not_found`·`not_a_directory`) | 요청 오류(폴더 다시 고르기) |
+| `workspace_in_use` | 409 | 다른 HEJO 프로젝트가 같은 실제 경로를 작업 폴더로 씀(`details.project_id`) | 충돌 |
 | `profile_exists` | 409 | 같은 이름의 Hermes 프로필이 이미 있음(고용) | 충돌 |
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
@@ -573,12 +648,24 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `hermes/ws-push-request-cancel.json` | http | false | 열린 요청이 시간 초과·취소로 닫힘 |
 | `hermes/ws-request-answer.json` | http | false | 질문 응답: 열린 요청 id와 answers(qid → 문자열/null) |
 | `hermes/ws-session-create.json` | http | false | 직원(프로필)을 지정해 세션 만들기. 연결 방식은 실행 확인 못 함 |
+| `plugin/agent-compress-busy.json` | http | false | 직원이 일하는 중이라 압축 불가(409) |
+| `plugin/agent-compress-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
+| `plugin/agent-compress-ok.json` | http | false | 대화 압축 후 갱신된 컨텍스트 사용량(compressed: true) |
+| `plugin/agents-get-not-found.json` | http | false | Hermes에 없는 직원(404) |
+| `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
+| `plugin/attachments-upload-invalid.json` | http | false | base64가 깨진 첨부(400) |
+| `plugin/attachments-upload-ok.json` | http | false | 이미지 첨부 올리기(Attachment 반환) |
+| `plugin/attachments-upload-too-large.json` | http | false | 디코드 16 MiB 초과(413, data_base64는 자리표시) |
 | `plugin/context-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
 | `plugin/context-ok.json` | http | false | 컨텍스트 사용량(사용/한도) |
 | `plugin/context-unknown.json` | http | false | 모르면 null(첫 턴 전) |
+| `plugin/deliveries-retry-not-found.json` | http | false | 없는 전달(404) |
+| `plugin/deliveries-retry-not-retryable.json` | http | false | 실패하지 않은 전달(409) |
+| `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-resolved.json` | event | false | 허락 요청이 응답됨 |
+| `plugin/event-message-activity.json` | event | false | 직원 답의 도구 활동이 시작됨(message.activity) |
 | `plugin/event-message-completed.json` | event | false | 직원 답이 끝남(전체 본문 포함) |
 | `plugin/event-message-created.json` | event | false | 직원 답 메시지가 시작됨(스트리밍 상태, 본문 비어 있음) |
 | `plugin/event-message-delta.json` | event | false | 답변 조각(재생되지 않는 실시간 전용 이벤트) |
@@ -588,15 +675,20 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/events-since-expired.json` | http | false | 보관 범위를 벗어난 since(410) |
 | `plugin/events-since-invalid.json` | http | false | 형식이 잘못된 since(400) |
 | `plugin/events-subscribe.json` | http | false | SSE 구독(since 이후만, 본문은 events.sse 형식) |
-| `plugin/events.sse` | sse | false | 이벤트 9종이 계약 순서대로 한 번씩, 여러 줄 `data:` 포함(표준 SSE) |
+| `plugin/events.sse` | sse | false | 이벤트 10종이 계약 순서대로 한 번씩, 여러 줄 `data:` 포함(표준 SSE) |
+| `plugin/fs-complete-invalid.json` | http | false | 홈 밖 경로(400 invalid_workspace) |
+| `plugin/fs-complete-ok.json` | http | false | 폴더 이름 자동완성(이름순, `~`는 절대 경로로 펼침) |
 | `plugin/health-db-unavailable.json` | http | false | DB를 열 수 없음(503) |
-| `plugin/health-ok.json` | http | false | 플러그인 상태·계약 버전 |
+| `plugin/health-ok.json` | http | false | 플러그인 상태·계약 버전·DB 스키마 버전(2) |
 | `plugin/hire-invalid-name.json` | http | false | 프로필 이름 규칙 위반(400) |
 | `plugin/hire-ok.json` | http | false | 개발자 고용 + 프로젝트 배치(연결 필요한 도구는 목록으로만) |
 | `plugin/hire-profile-exists.json` | http | false | 이미 있는 프로필 이름(409) |
 | `plugin/hire-template-not-found.json` | http | false | 없는 템플릿(404) |
 | `plugin/hire-templates-hermes-unavailable.json` | http | false | Hermes 표준 API를 못 부름(503) |
 | `plugin/hire-templates-ok.json` | http | false | 역할 템플릿 5종 |
+| `plugin/interrupt-none.json` | http | false | 중단할 진행 중 전달이 없음(200, 빈 배열) |
+| `plugin/interrupt-ok.json` | http | false | 진행 중인 전달 중단(200, 중단된 전달 id) |
+| `plugin/interrupt-topic-not-found.json` | http | false | 없는 주제(404) |
 | `plugin/lead-clear-ok.json` | http | false | 담당 해제(비게 됨, 대체 없음) |
 | `plugin/lead-clear-project-not-found.json` | http | false | 없는 프로젝트(404) |
 | `plugin/lead-set-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
@@ -606,13 +698,19 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/members-remove-busy.json` | http | false | 그 직원의 일이 진행 중(409) |
 | `plugin/members-remove-ok.json` | http | false | 직원 해제(담당이면 담당도 비워짐) |
 | `plugin/messages-list-cursor-expired.json` | http | false | 만료된 커서(410) |
-| `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared) |
+| `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared, 마지막 직원 답에 활동 2개: 도구 1·스킬 1) |
+| `plugin/messages-send-attachment-not-found.json` | http | false | 없는 첨부 id(404) |
+| `plugin/messages-send-invalid-mode.json` | http | false | mode가 queue·steer가 아님(400) |
 | `plugin/messages-send-invalid.json` | http | false | 본문 누락(400) |
 | `plugin/messages-send-last-responder.json` | http | false | 멘션 없음 → 마지막으로 답을 끝낸 직원 |
 | `plugin/messages-send-no-recipient.json` | http | false | 받는 직원 없음(422) |
 | `plugin/messages-send-not-a-member.json` | http | false | 멘션한 직원이 멤버 아님(422) |
 | `plugin/messages-send-ok.json` | http | false | 두 직원 멘션 → 사용자 메시지 1·전달 2 |
+| `plugin/messages-send-replay.json` | http | false | 같은 client_message_id 재전송 → 처음과 같은 201 본문 |
+| `plugin/messages-send-steer.json` | http | false | mode steer: 진행 중인 답에 끼워 넣기(전달이 바로 running, reply_message_id 채워짐) |
+| `plugin/messages-send-too-many-attachments.json` | http | false | 이미지 10개 초과(400) |
 | `plugin/messages-send-topic-archived.json` | http | false | 보관된 주제(409) |
+| `plugin/messages-send-with-attachments.json` | http | false | client_message_id·첨부 2개·mode queue로 전송 |
 | `plugin/models-agent-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/models-invalid.json` | http | false | agent 누락(400) |
 | `plugin/models-ok.json` | http | false | 직원 atlas가 고를 수 있는 모델 |
@@ -623,9 +721,12 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/pending-respond-invalid.json` | http | false | 허용되지 않은 choice(400) |
 | `plugin/pending-respond-not-found.json` | http | false | 없는 대기 항목(404) |
 | `plugin/pending-respond-question-ok.json` | http | false | 직원의 질문에 답 |
+| `plugin/projects-create-invalid-workspace.json` | http | false | 홈 밖의 작업 폴더(400 invalid_workspace) |
 | `plugin/projects-create-invalid.json` | http | false | 이름 누락(400) |
 | `plugin/projects-create-lead-not-member.json` | http | false | 담당이 멤버 아님(422) |
 | `plugin/projects-create-ok.json` | http | false | 프로젝트 생성(직원 2명, 담당 지정) |
+| `plugin/projects-create-with-workspace.json` | http | false | 작업 폴더를 지정해 프로젝트 생성(`~`가 펼쳐진 절대 경로가 돌아옴) |
+| `plugin/projects-create-workspace-in-use.json` | http | false | 다른 프로젝트가 쓰는 작업 폴더(409 workspace_in_use) |
 | `plugin/projects-delete-busy.json` | http | false | 진행 중인 일이 있어 삭제 불가(409) |
 | `plugin/projects-delete-ok.json` | http | false | 프로젝트 삭제 |
 | `plugin/projects-get-not-found.json` | http | false | 없는 프로젝트(404) |
@@ -634,6 +735,8 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/projects-list-ok.json` | http | false | 프로젝트 첫 페이지(다음 커서 있음) |
 | `plugin/projects-update-invalid.json` | http | false | 수정할 필드 없음(400) |
 | `plugin/projects-update-ok.json` | http | false | 이름 수정 |
+| `plugin/projects-update-workspace-busy.json` | http | false | 실행 중인 전달이 있어 작업 폴더 변경 불가(409 project_busy) |
+| `plugin/projects-update-workspace-ok.json` | http | false | 작업 폴더 바꾸기 |
 | `plugin/settings-get-ok.json` | http | false | (주제, 직원) 설정 조회 |
 | `plugin/settings-get-topic-not-found.json` | http | false | 없는 주제(404) |
 | `plugin/settings-put-invalid-value.json` | http | false | 허용되지 않은 값(400) |
@@ -653,13 +756,19 @@ class HermesAdmin(Protocol):                                       # 고용·템
 | `plugin/topics-get-ok.json` | http | false | 주제 한 건 |
 | `plugin/topics-list-invalid-cursor.json` | http | false | 형식이 잘못된 커서(400) |
 | `plugin/topics-list-ok.json` | http | false | 주제 첫 페이지(편명 HJ1001·HJ1000·HJ999, 다음 커서 있음) |
+| `plugin/topics-rename-archived.json` | http | false | 보관된 주제(409) |
+| `plugin/topics-rename-invalid.json` | http | false | 공백뿐인 제목(400) |
+| `plugin/topics-rename-ok.json` | http | false | 주제 제목 바꾸기 |
 
 ## 15. 자체 점검 기록
 
 작성 직후 직접 확인한 결과다(검사기 `scripts/check-examples.py`가 만들어지면 같은 규칙으로 다시 돌린다).
 
-- 예시 파일 수: `find docs/api-examples -type f` = 122개(`.json` 121, `.sse` 1; `hermes/` 42, `plugin/` 80). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
+- 예시 파일 수: `find docs/api-examples -type f` = 153개(`.json` 152, `.sse` 1; `hermes/` 42, `plugin/` 111). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
-- 경로 표 26행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
-- 이벤트 표 9종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 9개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
+- 경로 표 33행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
+- 이벤트 표 10종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 10개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
 - 개인정보 패턴: 이 계약과 예시 전체에 실제 홈 경로가 없고 숫자 IP는 `127.0.0.1`뿐이며 이메일은 `user@example.com`뿐이다.
+- **6단계 추가분(첨부·중단·활동·멱등).** 경로 2행(`POST /topics/{topic_id}/attachments`, `POST /topics/{topic_id}/interrupt`)과 전송 행 갱신, `Message`의 `activities`·`activities_truncated`(Message가 든 예시 전부에 반영), Activity·Attachment 리소스, 이벤트 10번째 `message.activity`(표·`events.sse` 10번째 블록·예시 JSON), 오류 코드 3개, `health-ok.json`의 `schema_version: 2`, 예시 13개를 더했다. `check-examples.py`는 이벤트 10종과 Message·Activity 키 모양까지 검사한다.
+- **6단계 범위 추가분.** 경로 4행(`PATCH /topics/{topic_id}`, `GET /agents/{profile}`, `POST /deliveries/{delivery_id}/retry`, `POST /topics/{topic_id}/agents/{profile}/compress`), 오류 코드 3개(`delivery_not_found`·`delivery_not_retryable`·`agent_busy`), `topic.updated`의 `reason: "renamed"`, `recipient_rule: "retry"`, `HermesRunner.compress`, 예시 11개를 더했다. `plugin/events.sse`는 마지막 블록 뒤에도 빈 줄을 둔다(빈 줄 없는 마지막 블록을 버리는 SSE 파서가 있다).
+- **6단계 프로젝트 작업 폴더.** `Project.workspace_path`(Project가 든 예시 9곳 전부에 반영), `POST·PATCH /projects`의 `workspace_path`, 경로 `GET /fs/complete`(경로 표 33행), 오류 코드 `invalid_workspace`·`workspace_in_use`, `HermesRunner.open_session(cwd)`·`set_cwd`, `HermesAdmin.register_project`, 기존 프로젝트 이행 규칙, 예시 7개를 더했다. 예시의 경로는 가짜 `/srv/example-home/…` 형식(`/Users`·`/home` 접두는 개인 경로 검사에 걸리므로 쓰지 않는다)이다.

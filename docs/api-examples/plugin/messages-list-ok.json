@@ -29,7 +29,9 @@
         "cleared": false,
         "error": null,
         "created_at": "2026-01-01T00:00:00Z",
-        "completed_at": "2026-01-01T00:00:00Z"
+        "completed_at": "2026-01-01T00:00:00Z",
+        "activities": [],
+        "activities_truncated": false
       },
       {
         "id": "msg_example_12",
@@ -44,7 +46,9 @@
         "cleared": false,
         "error": null,
         "created_at": "2026-01-01T00:00:00Z",
-        "completed_at": "2026-01-01T00:05:00Z"
+        "completed_at": "2026-01-01T00:05:00Z",
+        "activities": [],
+        "activities_truncated": false
       },
       {
         "id": "msg_example_13",
@@ -59,7 +63,30 @@
         "cleared": true,
         "error": null,
         "created_at": "2026-01-01T00:00:00Z",
-        "completed_at": "2026-01-01T00:05:00Z"
+        "completed_at": "2026-01-01T00:05:00Z",
+        "activities": [
+          {
+            "id": "act_example_3",
+            "kind": "tool",
+            "name": "web_search",
+            "label": "web_search",
+            "context": "경쟁 사이트 화면 캡처 방법",
+            "state": "done",
+            "started_at": "2026-01-01T00:01:00Z",
+            "ended_at": "2026-01-01T00:02:00Z"
+          },
+          {
+            "id": "act_example_4",
+            "kind": "skill",
+            "name": "skill_view",
+            "label": "skill_view",
+            "context": "screenshot-compare",
+            "state": "done",
+            "started_at": "2026-01-01T00:03:00Z",
+            "ended_at": "2026-01-01T00:04:00Z"
+          }
+        ],
+        "activities_truncated": false
       }
     ],
     "page": {

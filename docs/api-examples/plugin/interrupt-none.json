@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/interrupt",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 200,
+  "response": {
+    "interrupted": []
+  }
+}

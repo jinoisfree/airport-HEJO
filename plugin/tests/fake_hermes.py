@@ -28,6 +28,7 @@ from hejo_app.runner import (
     HermesUnavailable,
     ModelOption,
     OpenedSession,
+    RunnerAttachment,
     RunnerSettings,
     SessionRef,
     Skill,
@@ -113,6 +114,37 @@ class Raise:
     exc: BaseException
 
 
+@dataclass
+class ToolStart:
+    """`tool.start` 프레임. `args`는 실제 Hermes처럼 같이 오지만 플러그인은 읽지 않는다(시험이 값이 새지 않는지 본다)."""
+
+    tool_id: str
+    name: str
+    context: str | None = None
+    args: dict[str, Any] | None = None
+
+
+@dataclass
+class ToolEnd:
+    tool_id: str
+    name: str
+    error: str | None = None  # 주면 결과가 오류(`failed`)
+    args: dict[str, Any] | None = None
+
+
+@dataclass
+class ToolGenerating:
+    name: str
+
+
+@dataclass
+class Think:
+    """`thinking.delta`(기본) 또는 `reasoning.available` 프레임. 내용은 플러그인이 저장하지 않는다."""
+
+    text: str = "생각 내용 비밀"
+    kind: str = "thinking.delta"
+
+
 class FakeHermes:
     """`HermesRunner` + `HermesAdmin` 대역."""
 
@@ -126,6 +158,13 @@ class FakeHermes:
         self.active_by_session: dict[str, int] = {}
         self.max_active_by_session: dict[str, int] = {}
         self.apply_overrides: dict[str, AppliedItem] = {}
+        self.steer_error: BaseException | None = None
+        self.interrupt_error: BaseException | None = None
+        self.compress_error: BaseException | None = None
+        self.set_cwd_error: BaseException | None = None
+        self.register_error: BaseException | None = None
+        self.compress_result: dict[str, int | None] | None = {"used": 3000, "limit": 200000}  # None이면 압축 안 함
+        self._intr: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
         self._scripts: dict[str, list[list[Any]]] = {}
         self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
         self._early: dict[str, Any] = {}
@@ -195,7 +234,7 @@ class FakeHermes:
         self._check_up()
         return list(self.profiles.values())
 
-    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None) -> OpenedSession:
+    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None) -> OpenedSession:
         self._check_up()
         if self.open_error is not None:
             raise self.open_error
@@ -204,7 +243,7 @@ class FakeHermes:
         stored = f"{self._session_create['stored_session_id']}_{next(self._session_counter)}"
         with self._lock:
             self.sessions[stored] = profile
-        self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored)
+        self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored, cwd=cwd)
         return OpenedSession(hermes_session_id=stored)
 
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
@@ -225,7 +264,12 @@ class FakeHermes:
         self._record(
             "run_turn", profile=request.session.profile, session=request.session.hermes_session_id,
             delivery_id=request.delivery_id, text=request.text, context_block=request.context_block,
+            attachments=[self._describe(a) for a in request.attachments],
         )
+        sid = request.session.hermes_session_id
+        intr = asyncio.Event()
+        with self._lock:
+            self._intr[sid] = (asyncio.get_running_loop(), intr)
         with self._lock:
             queue = self._scripts.get(request.session.profile)
             steps = queue.pop(0) if queue else None
@@ -233,13 +277,70 @@ class FakeHermes:
             steps = [Delta(f"{request.session.profile}의 답: {request.text}"), Complete()]
         translator = FrameTranslator()
         accumulated: list[str] = []
-        yield {"type": "started"}
+        try:
+            yield {"type": "started"}
+            async for ev in self._steps(steps, translator, accumulated, intr):
+                yield ev
+        finally:
+            with self._lock:
+                if self._intr.get(sid, (None, None))[1] is intr:
+                    self._intr.pop(sid, None)
+
+    async def _race(self, awaitable: Any, intr: asyncio.Event) -> bool:
+        """`awaitable`을 기다리되 사용자가 중단하면(`interrupt`) 멈추고 True를 돌려준다."""
+        task = asyncio.ensure_future(awaitable)
+        stop = asyncio.ensure_future(intr.wait())
+        done, pending = await asyncio.wait({task, stop}, return_when=asyncio.FIRST_COMPLETED)
+        for other in pending:
+            other.cancel()
+        return task not in done
+
+    def _complete_events(self, translator: FrameTranslator, accumulated: list[str], step: Complete) -> list[TurnEvent]:
+        frame = copy.deepcopy(self._frames["complete"])
+        payload = frame["params"]["payload"]
+        payload["text"] = step.text if step.text is not None else "".join(accumulated)
+        payload["status"] = step.status
+        if step.error:
+            payload["error"] = step.error
+        usage = payload["usage"]
+        if step.used is None:
+            payload.pop("usage")
+        else:
+            usage["context_used"], usage["context_max"] = step.used, step.limit
+        return translator.translate(frame)
+
+    async def _steps(self, steps: list[Any], translator: FrameTranslator, accumulated: list[str], intr: asyncio.Event) -> AsyncIterator[TurnEvent]:
         for step in steps:
+            if intr.is_set():  # 중단되면 Hermes처럼 `interrupted`로 턴을 끝낸다
+                for ev in self._complete_events(translator, accumulated, Complete(status="interrupted")):
+                    yield ev
+                return
             if isinstance(step, Wait):
-                await step.gate.wait()
+                if await self._race(step.gate.wait(), intr):
+                    continue
             elif isinstance(step, Delta):
                 accumulated.append(step.text)
                 for ev in translator.translate(self._event_frame("delta", {"text": step.text})):
+                    yield ev
+            elif isinstance(step, ToolStart):
+                payload: dict[str, Any] = {"tool_id": step.tool_id, "name": step.name}
+                if step.context is not None:
+                    payload["context"] = step.context
+                if step.args is not None:
+                    payload["args"] = step.args
+                for ev in translator.translate(self._event_frame("delta", payload, "tool.start")):
+                    yield ev
+            elif isinstance(step, ToolEnd):
+                payload = {"tool_id": step.tool_id, "name": step.name, "result": {"error": step.error} if step.error else {"ok": True}}
+                if step.args is not None:
+                    payload["args"] = step.args
+                for ev in translator.translate(self._event_frame("delta", payload, "tool.complete")):
+                    yield ev
+            elif isinstance(step, ToolGenerating):
+                for ev in translator.translate(self._event_frame("delta", {"name": step.name}, "tool.generating")):
+                    yield ev
+            elif isinstance(step, Think):
+                for ev in translator.translate(self._event_frame("delta", {"text": step.text}, step.kind)):
                     yield ev
             elif isinstance(step, Approval):
                 frame = copy.deepcopy(self._frames["approval"])
@@ -254,7 +355,7 @@ class FakeHermes:
                     for ev in translator.translate(self._cancel_frame(frame["id"], "approval", step.cancel_reason)):
                         yield ev
                 else:
-                    await self._wait_response(step.request_id)
+                    await self._race(self._wait_response(step.request_id), intr)
             elif isinstance(step, Question):
                 frame = copy.deepcopy(self._frames["clarify"])
                 frame["id"] = step.request_id
@@ -265,7 +366,7 @@ class FakeHermes:
                     for ev in translator.translate(self._cancel_frame(step.request_id, "clarify", step.cancel_reason)):
                         yield ev
                 else:
-                    await self._wait_response(step.request_id)
+                    await self._race(self._wait_response(step.request_id), intr)
             elif isinstance(step, Cancel):
                 frame = copy.deepcopy(self._frames["cancel"])
                 frame["params"]["payload"].update(id=step.request_id, reason=step.reason)
@@ -276,33 +377,27 @@ class FakeHermes:
                 for ev in [{"type": "usage", "used": step.used, "limit": step.limit}]:
                     yield ev
             elif isinstance(step, Complete):
-                frame = copy.deepcopy(self._frames["complete"])
-                payload = frame["params"]["payload"]
-                payload["text"] = step.text if step.text is not None else "".join(accumulated)
-                payload["status"] = step.status
-                if step.error:
-                    payload["error"] = step.error
-                usage = payload["usage"]
-                if step.used is None:
-                    payload.pop("usage")
-                else:
-                    usage["context_used"], usage["context_max"] = step.used, step.limit
-                for ev in translator.translate(frame):
+                for ev in self._complete_events(translator, accumulated, step):
                     yield ev
                 return
             elif isinstance(step, Raise):
                 raise step.exc
             else:  # pragma: no cover - 시험 작성 실수
                 raise AssertionError(f"알 수 없는 단계: {step!r}")
+        if intr.is_set():
+            for ev in self._complete_events(translator, accumulated, Complete(status="interrupted")):
+                yield ev
 
     def _cancel_frame(self, rpc_id: str, method: str, reason: str) -> dict[str, Any]:
         frame = copy.deepcopy(self._frames["cancel"])
         frame["params"]["payload"].update(id=rpc_id, method=method, reason=reason)
         return frame
 
-    def _event_frame(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def _event_frame(self, kind: str, payload: dict[str, Any], event_type: str | None = None) -> dict[str, Any]:
         frame = copy.deepcopy(self._frames[kind])
         frame["params"]["payload"] = payload
+        if event_type is not None:
+            frame["params"]["type"] = event_type
         return frame
 
     async def _wait_response(self, request_id: str) -> Any:
@@ -348,9 +443,45 @@ class FakeHermes:
             yolo=item("yolo", settings.yolo is not None),
         )
 
+    @staticmethod
+    def _describe(item: RunnerAttachment) -> dict[str, Any]:
+        """기록용: 종류·이름·mime·파일 크기(내용은 기록하지 않는다)."""
+        path = Path(item.path)
+        return {"kind": item.kind, "name": item.name, "mime": item.mime, "size": path.stat().st_size if path.is_file() else None,
+                "path": item.path}
+
     def interrupt(self, session: SessionRef) -> None:
         self._check_up()
-        self._record("interrupt", profile=session.profile)
+        if self.interrupt_error is not None:
+            raise self.interrupt_error
+        self._record("interrupt", profile=session.profile, session=session.hermes_session_id)
+        with self._lock:
+            target = self._intr.get(session.hermes_session_id)
+        if target is not None:
+            loop, event = target
+            loop.call_soon_threadsafe(event.set)
+
+    def set_cwd(self, session: SessionRef, path: str) -> None:
+        self._check_up()
+        if self.set_cwd_error is not None:
+            raise self.set_cwd_error
+        self._record("set_cwd", profile=session.profile, session=session.hermes_session_id, path=path)
+
+    def compress(self, session: SessionRef) -> dict[str, int | None] | None:
+        self._check_up()
+        if self.compress_error is not None:
+            raise self.compress_error
+        self._record("compress", profile=session.profile, session=session.hermes_session_id)
+        return self.compress_result
+
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None:
+        self._check_up()
+        if self.steer_error is not None:
+            raise self.steer_error
+        self._record(
+            "steer", profile=session.profile, session=session.hermes_session_id, text=text,
+            attachments=[self._describe(a) for a in attachments],
+        )
 
     def list_models(self, profile: str) -> list[ModelOption]:
         self._check_up()
@@ -388,6 +519,12 @@ class FakeHermes:
         self._check_up()
         enabled = self.profile_skills.get(profile, set())
         return [Skill(n, n in enabled) for n in self.skill_names]
+
+    def register_project(self, profile: str, name: str, path: str) -> None:
+        self._check_up()
+        if self.register_error is not None:
+            raise self.register_error
+        self._record("register_project", profile=profile, name=name, path=path)
 
     def set_skill(self, profile: str, name: str, enabled: bool) -> None:
         self._check_up()

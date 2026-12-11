@@ -27,6 +27,26 @@ def usage_from_payload(usage: Any) -> dict[str, int | None] | None:
     return {"used": used, "limit": limit}
 
 
+def activity_kind(name: str) -> str:
+    """도구 이름이 `skill`로 시작하면(`skill_view` 등) 스킬, 아니면 도구(SPEC 4절)."""
+    return "skill" if name.startswith("skill") else "tool"
+
+
+def _tool_failed(payload: dict[str, Any]) -> bool:
+    """`tool.complete`가 오류 결과를 담았는지. 결과 원문은 보지 않고 오류 표시 키만 본다(`args`·결과는 저장하지 않는다)."""
+    if payload.get("error"):
+        return True
+    result = payload.get("result")
+    if isinstance(result, dict):
+        return bool(result.get("error")) or result.get("success") is False or result.get("status") == "error"
+    return False
+
+
+def _context(payload: dict[str, Any]) -> str | None:
+    value = payload.get("context")
+    return value if isinstance(value, str) and value.strip() else None
+
+
 class FrameTranslator:
     """서버가 보낸 프레임 하나를 0개 이상의 `TurnEvent`로 바꾼다.
 
@@ -80,6 +100,20 @@ class FrameTranslator:
             return [{"type": "started"}]
         if kind == "message.delta":
             return [{"type": "delta", "text": str(payload.get("text", ""))}]
+        if kind in ("tool.start", "tool.complete"):
+            name = str(payload.get("name") or "tool")
+            key = str(payload.get("tool_id") or f"anon:{name}")
+            if kind == "tool.start":
+                state, context = "running", _context(payload)
+            else:
+                state, context = ("failed" if _tool_failed(payload) else "done"), None
+            # `args`와 결과 원문은 읽지 않는다(SPEC 4절: 저장·전송하지 않는다).
+            return [{"type": "activity", "key": key, "kind": activity_kind(name), "name": name, "context": context, "state": state}]
+        if kind == "tool.generating":
+            name = str(payload.get("name") or "tool")
+            return [{"type": "activity", "key": f"gen:{name}", "kind": activity_kind(name), "name": name, "context": None, "state": "running"}]
+        if kind in ("thinking.delta", "reasoning.available"):
+            return [{"type": "activity", "key": "thinking", "kind": "thinking", "name": "thinking", "context": None, "state": "running"}]
         if kind == "request.cancel":
             rpc_id = str(payload.get("id", ""))
             return [{

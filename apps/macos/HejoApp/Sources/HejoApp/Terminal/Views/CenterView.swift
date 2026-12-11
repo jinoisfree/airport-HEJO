@@ -13,7 +13,7 @@ struct CenterView: View {
                 header(project)
                 crewRow(project)
                 DeparturesBoard(model: model)
-                DashedButton(title: "＋ 새 주제", radius: 10) { model.overlay = .newTopic }
+                DashedButton(title: "＋ 새 주제", radius: 10) { model.submit(.showOverlay(.newTopic)) }
                     .padding(.top, 12)
             } else {
                 Spacer()
@@ -50,10 +50,29 @@ struct CenterView: View {
         HStack(alignment: .top, spacing: 8) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(project.members) { member in
-                    CrewCard(member: member, isLead: member.profile == project.leadProfile)
+                    let isLead = member.profile == project.leadProfile
+                    CrewCard(member: member, isLead: isLead)
+                        .contentShape(RoundedRectangle(cornerRadius: 12))
+                        .onTapGesture { model.submit(.showAgentInfo(profile: member.profile)) }
+                        .popover(isPresented: Binding(
+                            get: { model.agentInfoPanel?.profile == member.profile },
+                            set: { if !$0 { model.submit(.dismissAgentInfo) } }), arrowEdge: .bottom
+                        ) { AgentInfoPopover(model: model) }
+                        .accessibilityAddTraits(.isButton)
+                        .contextMenu {
+                            if isLead {
+                                Button("담당 해제") { model.submit(.clearLead) }
+                            } else {
+                                Button("담당으로 지정") { model.submit(.assignLead(profile: member.profile)) }
+                            }
+                            Divider()
+                            Button("프로젝트에서 빼기…", role: .destructive) {
+                                model.submit(.showOverlay(.confirmRemoveMember(member.profile)))
+                            }
+                        }
                 }
             }
-            Button { model.overlay = .hire } label: {
+            Button { model.submit(.showOverlay(.hire)) } label: {
                 Text("＋").font(.system(size: 16)).foregroundStyle(palette.dim)
                     .frame(width: 44, height: 48)
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
@@ -149,7 +168,7 @@ struct DeparturesBoard: View {
 
     private func filterChip(_ title: String, _ count: Int?, _ filter: TopicFilter) -> some View {
         let selected = model.topicFilter == filter
-        return Button { model.setFilter(filter) } label: {
+        return Button { model.submit(.setFilter(filter)) } label: {
             Text(count.map { "\(title) \($0)" } ?? title)
                 .font(.mono(10, .medium)).tracking(0.8)
                 .foregroundStyle(selected ? TerminalPalette.boardText : Color(hex: 0x8A8F98))
@@ -178,8 +197,8 @@ struct DeparturesBoard: View {
             LazyVStack(spacing: 0) {
                 ForEach(state.items) { topic in
                     DepartureRow(topic: topic, isSelected: topic.id == model.selectedTopicID)
-                        .onTapGesture { model.selectTopic(topic.id) }
-                        .onAppear { model.topicRowAppeared(topic.id) }
+                        .onTapGesture { model.submit(.selectTopic(topic.id)) }
+                        .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                 }
                 footer(state)
             }
@@ -190,7 +209,7 @@ struct DeparturesBoard: View {
 
     @ViewBuilder private func footer(_ state: ListState<Topic>) -> some View {
         if let failure = state.failure {
-            RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)", action: model.retryTopics).padding(.top, 8)
+            RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryTopics) }.padding(.top, 8)
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(10)
         } else if state.items.isEmpty && state.hasLoadedInitialPage {
@@ -240,5 +259,56 @@ struct DepartureRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+
+/// 직원 정보 팝오버(C8): 이름·역할·상태, 이 주제의 모델·추론·허용, 켜진 도구·스킬, 연결이 필요한 도구.
+struct AgentInfoPopover: View {
+    let model: TerminalModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let summary = model.agentInfoSummary, let panel = model.agentInfoPanel {
+                Text(summary.name).font(.system(size: 14, weight: .bold))
+                Text(summary.role + " · " + summary.status).font(.system(size: 11)).foregroundStyle(.secondary)
+                Divider()
+                row("모델", summary.model)
+                row("추론", summary.reasoning)
+                row("허용", summary.permission)
+                if !summary.workspacePath.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("작업 폴더").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(summary.workspacePath).font(.mono(11)).textSelection(.enabled).lineLimit(2).truncationMode(.head)
+                    }
+                }
+                switch panel.phase {
+                case .loading:
+                    ProgressView().controlSize(.small)
+                case .failed(let message):
+                    Text(message).font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+                case .loaded:
+                    Divider()
+                    list("켜진 도구", summary.enabledToolsets)
+                    list("켜진 스킬", summary.enabledSkills)
+                    if !summary.needsConnection.isEmpty {
+                        Text("연결 필요: " + summary.needsConnection.joined(separator: ", "))
+                            .font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+                    }
+                }
+            }
+        }
+        .padding(12).frame(width: 260, alignment: .leading)
+    }
+
+    private func row(_ key: String, _ value: String) -> some View {
+        HStack { Text(key).foregroundStyle(.secondary); Spacer(); Text(value).fontWeight(.medium) }.font(.system(size: 12))
+    }
+
+    @ViewBuilder private func list(_ title: String, _ values: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(values.isEmpty ? "없음" : values.joined(separator: ", ")).font(.system(size: 12))
+        }
     }
 }

@@ -11,12 +11,39 @@ struct OverlayHost: View {
     var body: some View {
         if let overlay = model.overlay, model.phase.isConnected {
             ZStack {
-                Color(hex: 0x060A12, opacity: 0.6).ignoresSafeArea().onTapGesture { model.overlay = nil }
+                Color(hex: 0x060A12, opacity: 0.6).ignoresSafeArea().onTapGesture { model.submit(.dismissOverlay) }
                 Group {
                     switch overlay {
-                    case .newProject: NameCard(title: "새 프로젝트", prompt: "프로젝트 이름", limit: ContractConstants.projectNameMaxChars, model: model) { await model.createProject(name: $0) }
-                    case .newTopic: NameCard(title: "새 주제", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model) { await model.createTopic(title: $0) }
+                    case .newProject: NewProjectCard(model: model)
+                    case .changeWorkspace(let id):
+                        WorkspaceCard(
+                            model: model, projectName: model.projects.items.first { $0.id == id }?.name ?? "",
+                            initialPath: model.projects.items.first { $0.id == id }?.workspacePath ?? ""
+                        ) { await model.perform(.changeWorkspace(id: id, path: $0)) }
+                    case .newTopic: NameCard(title: "새 주제", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model) { await model.perform(.createTopic(title: $0)) }
                     case .hire: HireCard(model: model)
+                    case .renameProject(let id):
+                        NameCard(
+                            title: "프로젝트 이름 바꾸기", prompt: "프로젝트 이름", limit: ContractConstants.projectNameMaxChars, model: model,
+                            initialName: model.projects.items.first { $0.id == id }?.name ?? "", confirmTitle: "바꾸기"
+                        ) { await model.perform(.renameProject(id: id, name: $0)) }
+                    case .renameTopic(let id):
+                        NameCard(
+                            title: "주제 제목 바꾸기", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model,
+                            initialName: model.selectedTopic?.id == id ? (model.selectedTopic?.title ?? "") : "", confirmTitle: "바꾸기"
+                        ) { await model.perform(.renameTopic(id: id, title: $0)) }
+                    case .confirmDeleteProject(let id):
+                        ConfirmCard(
+                            title: "프로젝트 삭제",
+                            message: "'\(model.projects.items.first { $0.id == id }?.name ?? "")' 프로젝트와 그 주제·대화를 지워요. 되돌릴 수 없어요.",
+                            confirmTitle: "삭제", model: model
+                        ) { await model.perform(.deleteProject(id: id)) }
+                    case .confirmRemoveMember(let profile):
+                        ConfirmCard(
+                            title: "프로젝트에서 빼기",
+                            message: "\(model.crew.first { $0.profile == profile }?.displayNameOrProfile ?? profile) 님을 이 프로젝트에서 빼요. 직원 자체는 지워지지 않아요.",
+                            confirmTitle: "빼기", model: model
+                        ) { await model.perform(.removeMember(profile: profile)) }
                     }
                 }
                 .padding(24)
@@ -36,13 +63,16 @@ private struct NameCard: View {
     let prompt: String
     let limit: Int
     let model: TerminalModel
+    var initialName = ""
+    var confirmTitle = "만들기"
     let create: (String) async -> String?
     @Local private var name = ""
+    @Local private var seeded = false
     @Local private var failure: String?
     @Local private var busy = false
     @FocusState private var focused: Bool
 
-    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmed: String { NameRules.trimmed(name) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -52,12 +82,15 @@ private struct NameCard: View {
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
             HStack {
                 Spacer()
-                Button("취소") { model.overlay = nil }.keyboardShortcut(.cancelAction)
-                Button("만들기", action: submit).keyboardShortcut(.defaultAction)
-                    .disabled(busy || trimmed.isEmpty || trimmed.count > limit)
+                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
+                Button(confirmTitle, action: submit).keyboardShortcut(.defaultAction)
+                    .disabled(busy || !NameRules.canSubmit(name, limit: limit))
             }
         }
-        .onAppear { focused = true }
+        .onAppear {
+            if !seeded { name = initialName; seeded = true }
+            focused = true
+        }
     }
 
     private func submit() {
@@ -66,7 +99,172 @@ private struct NameCard: View {
         Task {
             failure = await create(trimmed)
             busy = false
-            if failure == nil { model.overlay = nil }
+            if failure == nil { model.submit(.dismissOverlay) }
+        }
+    }
+}
+
+/// 작업 폴더 입력칸(G3+·G8): 서버 경로를 입력하면 `GET /fs/complete`로 폴더 후보를 보여 주고, 고르면 채운다.
+private struct FolderField: View {
+    let model: TerminalModel
+    let placeholder: String
+    @Binding var text: String
+    @Local private var suggestions: [FSEntry] = []
+    @Local private var completionFailure: String?
+    @Local private var generation = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(placeholder, text: $text).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("workspace.field")
+                .onChange(of: text) { _, value in complete(value) }
+            if let completionFailure { Text(completionFailure).font(.system(size: 11)).foregroundStyle(TerminalPalette.error) }
+            ForEach(suggestions.prefix(6), id: \.path) { entry in
+                Button { text = entry.path.hasSuffix("/") ? entry.path : entry.path + "/"; suggestions = [] } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder").font(.system(size: 11))
+                        Text(entry.name).font(.system(size: 12, weight: .medium))
+                        Text(entry.path).font(.mono(10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func complete(_ value: String) {
+        generation += 1
+        let mine = generation
+        guard WorkspaceText.shouldComplete(value) else { suggestions = []; completionFailure = nil; return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard mine == generation else { return }
+            let result = await model.completeFolder(value)
+            guard mine == generation else { return }
+            switch result {
+            case .success(let completion): suggestions = completion.items; completionFailure = nil
+            case .failure(let error): suggestions = []; completionFailure = TerminalErrorText.text(error)
+            }
+        }
+    }
+}
+
+/// 새 프로젝트 카드(G3·G3+): 이름과 작업 폴더. 폴더를 비우면 기본 폴더를 미리 보여 주고 서버가 만든다.
+private struct NewProjectCard: View {
+    let model: TerminalModel
+    @Local private var name = ""
+    @Local private var folder = ""
+    @Local private var failure: String?
+    @Local private var busy = false
+    @FocusState private var focused: Bool
+
+    private var limit: Int { ContractConstants.projectNameMaxChars }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("새 프로젝트").font(.system(size: 17, weight: .bold))
+            TextField("프로젝트 이름", text: $name).textFieldStyle(.roundedBorder).focused($focused).onSubmit(submit)
+            Text("\(NameRules.trimmed(name).count) / \(limit)").font(.system(size: 11)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("작업 폴더").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                FolderField(model: model, placeholder: WorkspaceText.defaultPreview(forProjectName: name), text: $folder)
+                Text(folder.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? "비워 두면 \(WorkspaceText.defaultPreview(forProjectName: name)) 폴더를 만들어요 (서버 Mac 기준)"
+                    : "서버 Mac의 폴더예요. 홈 폴더 안의 있는 폴더여야 해요")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
+            HStack {
+                Spacer()
+                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
+                Button("만들기", action: submit).keyboardShortcut(.defaultAction)
+                    .disabled(busy || !NameRules.canSubmit(name, limit: limit))
+            }
+        }
+        .onAppear { focused = true }
+    }
+
+    private func submit() {
+        guard !busy, NameRules.canSubmit(name, limit: limit) else { return }
+        busy = true
+        let trimmed = NameRules.trimmed(name)
+        Task {
+            failure = await model.perform(.createProject(name: trimmed, workspacePath: folder))
+            busy = false
+            if failure == nil { model.submit(.dismissOverlay) }
+        }
+    }
+}
+
+/// 작업 폴더 바꾸기 카드(G8).
+private struct WorkspaceCard: View {
+    let model: TerminalModel
+    let projectName: String
+    let initialPath: String
+    let apply: (String) async -> String?
+    @Local private var path = ""
+    @Local private var seeded = false
+    @Local private var failure: String?
+    @Local private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("작업 폴더 바꾸기").font(.system(size: 17, weight: .bold))
+            Text(projectName).font(.system(size: 12)).foregroundStyle(.secondary)
+            FolderField(model: model, placeholder: "~/폴더 경로", text: $path)
+            Text("직원들이 새 대화부터 이 폴더에서 일해요. 진행 중인 일이 있으면 바꿀 수 없어요.").font(.system(size: 11)).foregroundStyle(.secondary)
+            if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
+            HStack {
+                Spacer()
+                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
+                Button("바꾸기") {
+                    guard !busy else { return }
+                    busy = true
+                    Task {
+                        failure = await apply(path)
+                        busy = false
+                        if failure == nil { model.submit(.dismissOverlay) }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || path.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .onAppear { if !seeded { path = initialPath; seeded = true } }
+    }
+}
+
+/// 되돌릴 수 없는 동작을 한 번 더 묻는 카드(프로젝트 삭제·직원 빼기). 실패하면 이유를 카드에 보이고 닫지 않는다.
+private struct ConfirmCard: View {
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let model: TerminalModel
+    let action: () async -> String?
+    @Local private var failure: String?
+    @Local private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.system(size: 17, weight: .bold))
+            Text(message).font(.system(size: 13)).foregroundStyle(.secondary)
+            if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
+            HStack {
+                Spacer()
+                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
+                Button(confirmTitle, role: .destructive) {
+                    guard !busy else { return }
+                    busy = true
+                    Task {
+                        failure = await action()
+                        busy = false
+                        if failure == nil { model.submit(.dismissOverlay) }
+                    }
+                }
+                .disabled(busy)
+            }
         }
     }
 }
@@ -125,7 +323,7 @@ private struct HireCard: View {
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
             HStack {
                 Spacer()
-                Button("취소") { model.overlay = nil }.keyboardShortcut(.cancelAction)
+                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
                 Button("고용", action: submit).keyboardShortcut(.defaultAction)
                     .disabled(busy || selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -139,7 +337,7 @@ private struct HireCard: View {
                 Text("연결이 필요한 도구: " + result.needsConnection.map(\.toolset).joined(separator: ", "))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            HStack { Spacer(); Button("닫기") { model.overlay = nil }.keyboardShortcut(.defaultAction) }
+            HStack { Spacer(); Button("닫기") { model.submit(.dismissOverlay) }.keyboardShortcut(.defaultAction) }
         }
     }
 

@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "계속 진행해줘",
+      "to": [
+        "atlas"
+      ],
+      "mode": "interrupt"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "mode는 queue 또는 steer여야 합니다.",
+      "details": {
+        "field": "mode"
+      }
+    }
+  }
+}

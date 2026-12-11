@@ -21,7 +21,7 @@ EXAMPLES = os.path.join(ROOT, EXAMPLES_REL)
 MOUNT_PREFIX = "/api/plugins/hejo_app"
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 KINDS = ("http", "event", "sse")
-# 계약 11절의 이벤트 9종(계약 순서).
+# 계약 11절의 이벤트 10종(계약 순서).
 EVENT_ORDER = (
     "message.created",
     "message.delta",
@@ -32,6 +32,7 @@ EVENT_ORDER = (
     "message.completed",
     "agent.status",
     "topic.updated",
+    "message.activity",
 )
 SSE_REL = "plugin/events.sse"
 
@@ -252,6 +253,51 @@ def check_example_shape(rel, kind, unv, data):
         fail(where, "unverified가 목록 칸(%s)과 다르다(JSON은 %s)" % (unv, actual_unv))
 
 
+ACTIVITY_KEYS = ("id", "kind", "name", "label", "context", "state", "started_at", "ended_at")
+ACTIVITY_KINDS = ("tool", "skill", "thinking")
+ACTIVITY_STATES = ("running", "done", "failed")
+
+
+def check_message_shapes(where, node):
+    """6단계: Message(5절)로 보이는 객체(`seq`와 `author_kind`가 있음)는 `activities`(Activity 배열)와
+    `activities_truncated`(bool)를 가져야 하고, `activity` 키의 객체와 `activities`의 원소는 Activity 8개 키를 가져야 한다."""
+    if isinstance(node, dict):
+        if "seq" in node and "author_kind" in node:
+            acts = node.get("activities")
+            if not isinstance(acts, list):
+                fail(where, "Message(id=%r)에 activities 배열이 없다" % node.get("id"))
+            else:
+                if len(acts) > 50:
+                    fail(where, "Message(id=%r)의 activities가 50개를 넘는다" % node.get("id"))
+                for a in acts:
+                    check_activity(where, a)
+            if not isinstance(node.get("activities_truncated"), bool):
+                fail(where, "Message(id=%r)에 activities_truncated(bool)가 없다" % node.get("id"))
+        if "activity" in node and "delivery_id" in node:
+            check_activity(where, node["activity"])
+        for v in node.values():
+            check_message_shapes(where, v)
+    elif isinstance(node, list):
+        for v in node:
+            check_message_shapes(where, v)
+
+
+def check_activity(where, a):
+    if not isinstance(a, dict) or set(a.keys()) != set(ACTIVITY_KEYS):
+        fail(where, "Activity 키 집합이 %s가 아니다" % ", ".join(ACTIVITY_KEYS))
+        return
+    if a["kind"] not in ACTIVITY_KINDS:
+        fail(where, "Activity.kind %r가 tool·skill·thinking이 아니다" % (a["kind"],))
+    if a["state"] not in ACTIVITY_STATES:
+        fail(where, "Activity.state %r가 running·done·failed가 아니다" % (a["state"],))
+    if not (isinstance(a["id"], str) and a["id"] and isinstance(a["name"], str) and isinstance(a["label"], str)):
+        fail(where, "Activity의 id·name·label이 문자열이 아니다")
+    if a["context"] is not None and not (isinstance(a["context"], str) and len(a["context"]) <= 120):
+        fail(where, "Activity.context가 null 또는 120자 이하 문자열이 아니다")
+    if not isinstance(a["started_at"], str) or not (a["ended_at"] is None or isinstance(a["ended_at"], str)):
+        fail(where, "Activity의 started_at·ended_at 형식이 맞지 않다")
+
+
 def path_regex(route):
     parts = re.split(r"(\{[^/{}]+\})", route)
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
@@ -381,7 +427,7 @@ def check_events(rows, listed, examples):
                 sorted(set(keys) - set(dd.keys())), sorted(set(dd.keys()) - set(keys))))
         event_json[r[1]] = (rel, d)
     if tuple(names) != EVENT_ORDER or len(rows) != len(EVENT_ORDER):
-        fail(where, "이벤트가 계약 11절 9종 순서와 다르다: %s" % ", ".join(names))
+        fail(where, "이벤트가 계약 11절 10종 순서와 다르다: %s" % ", ".join(names))
 
     # events.sse
     sse_where = "%s/%s" % (EXAMPLES_REL, SSE_REL)
@@ -394,6 +440,8 @@ def check_events(rows, listed, examples):
     except (OSError, UnicodeDecodeError) as exc:
         fail(sse_where, "읽을 수 없다: %s" % exc)
         return
+    if not text.endswith("\n\n"):
+        fail(sse_where, "마지막 블록 뒤에 빈 줄이 없다(빈 줄 없는 마지막 블록을 버리는 SSE 파서가 있다)")
     blocks, errs = parse_sse(text)
     for e in errs:
         fail(sse_where, e)
@@ -459,6 +507,7 @@ def main():
             checked += 1
             if rel in listed and examples[rel] is not None:
                 check_example_shape(rel, listed[rel][0], listed[rel][1], examples[rel])
+                check_message_shapes("%s/%s" % (EXAMPLES_REL, rel), examples[rel])
         elif ext == ".sse":
             if rel in listed and listed[rel][1] != "false":
                 fail("%s/%s" % (EXAMPLES_REL, rel), "sse 파일의 unverified 칸이 false가 아니다")

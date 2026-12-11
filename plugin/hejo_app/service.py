@@ -7,14 +7,25 @@ Hermes를 부르는 동기 호출은 `asyncio.to_thread`로 감싼다(어댑터�
 from __future__ import annotations
 
 import asyncio
+import base64
+import os
+import binascii
 import json
+from datetime import timedelta
 from typing import Any, Callable
 
-from . import errors, pages, routing, settings as settings_mod, status
+import logging
+
+from . import attachments as attachments_mod, errors, pages, routing, settings as settings_mod, status, workspace as workspace_mod
 from .announce import Announcer
-from .clock import Clock, local_date, parse_ts
+from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
+    ATTACHMENT_MAX_BYTES,
+    ATTACHMENT_MAX_IMAGES,
+    ATTACHMENT_MAX_TOTAL,
+    CLIENT_MESSAGE_ID_MAX_CHARS,
+    CLIENT_MESSAGE_TTL_SECONDS,
     MEMBERS_ADD_MAX,
     MESSAGES_LIMIT_DEFAULT,
     MESSAGES_LIMIT_MAX,
@@ -36,6 +47,9 @@ from .ids import new_id
 from .runner import HermesAdmin, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, SessionRef
 from .store import Store
 from .views import Views
+
+
+log = logging.getLogger("hejo_app")
 
 
 def _require_object(body: Any) -> dict[str, Any]:
@@ -153,7 +167,7 @@ class Service:
 
     async def create_project(self, body: Any) -> dict[str, Any]:
         body = _require_object(body)
-        _only_fields(body, {"name", "description", "members", "lead"})
+        _only_fields(body, {"name", "description", "members", "lead", "workspace_path"})
         name = _text_field(body, "name", PROJECT_NAME_MAX_CHARS)
         description = body.get("description", "")
         if description is None:
@@ -166,17 +180,31 @@ class Service:
             raise errors.invalid_request("lead는 프로필 이름 문자열이어야 합니다.", "lead")
         if lead is not None and lead not in members:
             raise errors.not_a_member("담당으로 지정한 직원이 이 프로젝트의 멤버가 아닙니다.", [lead])
+        requested = body.get("workspace_path")
+        workspace = workspace_mod.validate(self.store, requested) if requested is not None else None  # 아무것도 저장하기 전에 검사
         infos = await self._resolve_members(members)
+        if workspace is None:
+            workspace = workspace_mod.create_default(self.store, name.strip())  # `~/HEJO/<안전한 이름>`
         now = self.store.now_ts()
         project_id = new_id("project")
         with self.store.txn():
             self.store.run(
-                "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
-                (project_id, name.strip(), description, lead, now, now),
+                "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+                (project_id, name.strip(), description, lead, workspace, now, now),
             )
             for profile in members:
                 self._insert_member(project_id, profile, infos[profile], now)
+        await self._register_workspace(name.strip(), workspace, members)
         return self.views.project_by_id(project_id)
+
+    async def _register_workspace(self, name: str, path: str, profiles: list[str]) -> None:
+        """작업 폴더를 각 직원 프로필의 Hermes 프로젝트로 등록한다. 실패는 경고만 남기고 진행한다(내용은 로그에 쓰지 않는다)."""
+        for profile in profiles:
+            try:
+                await self._hermes(self.admin.register_project, profile, name, path)
+            except errors.ApiError as exc:
+                log.warning("Hermes 프로젝트 등록 실패(프로필 %s): %s", profile, exc.code)
 
     async def _resolve_members(self, profiles: list[str]) -> dict[str, tuple[str, str | None]]:
         """Hermes에 있는 프로필인지 확인하고 (표시 이름, 역할)을 돌려준다. 없으면 404 `profile_not_found`."""
@@ -204,12 +232,12 @@ class Service:
     def get_project(self, project_id: str) -> dict[str, Any]:
         return self.views.project(self._project_row(project_id))
 
-    def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
+    async def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)
         body = _require_object(body)
-        _only_fields(body, {"name", "description"})
+        _only_fields(body, {"name", "description", "workspace_path"})
         if not body:
-            raise errors.invalid_request("name, description 중 하나 이상이 필요합니다.")
+            raise errors.invalid_request("name, description, workspace_path 중 하나 이상이 필요합니다.")
         sets: dict[str, Any] = {}
         if "name" in body:
             sets["name"] = _text_field(body, "name", PROJECT_NAME_MAX_CHARS).strip()
@@ -217,10 +245,37 @@ class Service:
             if not isinstance(body["description"], str):
                 raise errors.invalid_request("description은 문자열이어야 합니다.", "description")
             sets["description"] = body["description"]
+        moved: str | None = None
+        if "workspace_path" in body:
+            real = workspace_mod.validate(self.store, body["workspace_path"], exclude_project=project_id)  # 자기 폴더는 허용
+            if not row["workspace_path"] or os.path.realpath(row["workspace_path"]) != real:
+                running = int(self.store.scalar(
+                    "SELECT COUNT(*) FROM deliveries WHERE project_id = ? AND state = 'running'", (project_id,), 0))
+                if running:
+                    raise errors.ApiError(409, "project_busy", "실행 중인 전달이 있어 작업 폴더를 바꿀 수 없습니다.", {"active_deliveries": running})
+                sets["workspace_path"] = moved = real
         sets["updated_at"] = self.store.now_ts()
         assignments = ", ".join(f"{k} = ?" for k in sets)
         self.store.run(f"UPDATE projects SET {assignments} WHERE id = ?", (*sets.values(), row["id"]))
+        if moved is not None:
+            await self._move_sessions(project_id, moved)
+            await self._register_workspace(sets.get("name", row["name"]), moved, list(routing.project_members(self.store, project_id)))
         return self.views.project_by_id(project_id)
+
+    async def _move_sessions(self, project_id: str, path: str) -> None:
+        """쉬고 있는 (주제, 직원) 세션을 새 폴더로 옮긴다. 옮기지 못한 세션은 다음 턴 시작 때 엔진이 다시 맞춘다."""
+        sessions = self.store.all(
+            "SELECT s.* FROM topic_sessions s JOIN topics t ON s.topic_id = t.id "
+            "WHERE t.project_id = ? AND s.hermes_session_id IS NOT NULL", (project_id,))
+        for s in sessions:
+            try:
+                await self._hermes(self.runner.set_cwd, SessionRef(profile=s["profile"], hermes_session_id=s["hermes_session_id"]), path)
+                self.store.run("UPDATE topic_sessions SET cwd = ? WHERE id = ?", (path, s["id"]))
+            except errors.ApiError as exc:
+                log.warning("세션 작업 폴더 이동 실패(프로필 %s): %s", s["profile"], exc.code)
+
+    def fs_complete(self, query: dict[str, str]) -> dict[str, Any]:
+        return workspace_mod.complete(query.get("path"))
 
     def _busy_counts(self, project_id: str, profile: str | None = None) -> tuple[int, int]:
         extra, params = ("", (project_id,)) if profile is None else (" AND {col} = ?", (project_id, profile))
@@ -239,12 +294,15 @@ class Service:
                 409, "project_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 삭제할 수 없습니다.",
                 {"active_deliveries": active, "pending": pending},
             )
+        files = [r["id"] for r in self.store.all(
+            "SELECT a.id FROM attachments a JOIN topics t ON a.topic_id = t.id WHERE t.project_id = ?", (project_id,))]
         with self.store.txn():
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
+        attachments_mod.remove_files(self.store, files)
         return {"id": project_id, "deleted": True}
 
     async def add_members(self, project_id: str, body: Any) -> dict[str, Any]:
-        self._project_row(project_id)
+        row = self._project_row(project_id)
         body = _require_object(body)
         _only_fields(body, {"profiles"})
         profiles = _profile_list(body, "profiles", minimum=1, maximum=MEMBERS_ADD_MAX)
@@ -254,6 +312,8 @@ class Service:
             for profile in profiles:
                 self._insert_member(project_id, profile, infos[profile], now)
             self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        if row["workspace_path"]:
+            await self._register_workspace(row["name"], row["workspace_path"], profiles)
         return self.views.project_by_id(project_id)
 
     def remove_member(self, project_id: str, profile: str) -> dict[str, Any]:
@@ -342,6 +402,19 @@ class Service:
     def get_topic(self, topic_id: str) -> dict[str, Any]:
         return self.views.topic(self._topic_row(topic_id))
 
+    def rename_topic(self, topic_id: str, body: Any) -> dict[str, Any]:
+        row = self._topic_row(topic_id)
+        body = _require_object(body)
+        _only_fields(body, {"title"})
+        title = _text_field(body, "title", TOPIC_TITLE_MAX_CHARS).strip()
+        if row["archived"]:
+            raise errors.ApiError(409, "topic_archived", "보관된 주제는 제목을 바꿀 수 없습니다.")
+        now = self.store.now_ts()
+        self.store.run("UPDATE topics SET title = ?, updated_at = ? WHERE id = ?", (title, now, topic_id))
+        view = self.views.topic_by_id(topic_id)
+        self.bus.emit("topic.updated", {"topic": view, "previous_status": view["status"], "reason": "renamed", "takeoff": False})
+        return view
+
     def archive_topic(self, topic_id: str) -> dict[str, Any]:
         row = self._topic_row(topic_id)
         if not row["archived"]:
@@ -366,25 +439,65 @@ class Service:
             default_to_end=True, render=self.views.message, now=self._now_epoch(),
         )
 
+    def _attachment_rows(self, topic_id: str, ids: list[str]) -> list[Any]:
+        """전송에 쓸 첨부 행들. 없는 id·다른 주제의 첨부는 404, 이미지 10개·전체 20개 초과는 400(둘 다 아무것도 저장하기 전)."""
+        rows = []
+        for attachment_id in ids:
+            row = self.store.one("SELECT * FROM attachments WHERE id = ? AND topic_id = ?", (attachment_id, topic_id))
+            if row is None:
+                raise errors.attachment_not_found(attachment_id)
+            rows.append(row)
+        images = sum(1 for r in rows if r["kind"] == "image")
+        if images > ATTACHMENT_MAX_IMAGES:
+            raise errors.too_many_attachments("image", ATTACHMENT_MAX_IMAGES, images)
+        if len(rows) > ATTACHMENT_MAX_TOTAL:
+            raise errors.too_many_attachments("total", ATTACHMENT_MAX_TOTAL, len(rows))
+        return rows
+
     def send_message(self, topic_id: str, body: Any) -> dict[str, Any]:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
-        _only_fields(body, {"text", "to"})
+        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode"})
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
+        client_message_id = body.get("client_message_id")
+        if client_message_id is not None and (
+            not isinstance(client_message_id, str) or not 1 <= len(client_message_id) <= CLIENT_MESSAGE_ID_MAX_CHARS
+        ):
+            raise errors.invalid_request(f"client_message_id는 1~{CLIENT_MESSAGE_ID_MAX_CHARS}자 문자열이어야 합니다.", "client_message_id")
+        mode = body.get("mode")
+        if mode is None:
+            mode = "queue"
+        if mode not in ("queue", "steer"):
+            raise errors.invalid_request("mode는 queue 또는 steer여야 합니다.", "mode")
+        attachment_ids = body.get("attachments")
+        if attachment_ids is None:
+            attachment_ids = []
+        if not isinstance(attachment_ids, list) or not all(isinstance(a, str) and a for a in attachment_ids):
+            raise errors.invalid_request("attachments는 첨부 id 문자열의 배열이어야 합니다.", "attachments")
+        attachment_ids = list(dict.fromkeys(attachment_ids))
+        now = self.store.now_ts()
+        cutoff = format_ts(self.clock.now() - timedelta(seconds=CLIENT_MESSAGE_TTL_SECONDS))
+        self.store.run("DELETE FROM client_messages WHERE created_at <= ?", (cutoff,))  # 24시간이 지난 멱등 키는 새 요청으로 취급
+        if client_message_id is not None:
+            saved = self.store.one(
+                "SELECT response FROM client_messages WHERE topic_id = ? AND client_message_id = ?", (topic_id, client_message_id)
+            )
+            if saved is not None:
+                return json.loads(saved["response"])  # 처음 응답 그대로. 아무것도 새로 만들지 않고 이벤트도 내지 않는다.
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
+        self._attachment_rows(topic_id, attachment_ids)
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
-        now = self.store.now_ts()
         message_id = new_id("message")
         delivery_ids: list[str] = []
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
             seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
             self.store.run(
-                "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at) "
-                "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?)",
-                (message_id, topic_id, seq, text, json.dumps(recipients), now, now),
+                "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids) "
+                "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?)",
+                (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None),
             )
             for profile in recipients:
                 self.store.run(
@@ -394,19 +507,111 @@ class Service:
                 session = self.store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
                 delivery_id = new_id("delivery")
                 delivery_ids.append(delivery_id)
-                self.store.run(
-                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
-                    (delivery_id, message_id, topic_id, project["id"], profile, session["id"], now),
-                )
+                running = None
+                if mode == "steer":  # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단)
+                    running = self.store.one(
+                        "SELECT id, reply_message_id FROM deliveries WHERE topic_session = ? AND state = 'running' "
+                        "AND steer_of IS NULL AND reply_message_id IS NOT NULL ORDER BY seq LIMIT 1",
+                        (session["id"],),
+                    )
+                if running is not None:
+                    self.store.run(
+                        "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
+                        "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+                        (delivery_id, message_id, topic_id, project["id"], profile, session["id"],
+                         running["reply_message_id"], running["id"], now, now),
+                    )
+                else:
+                    self.store.run(
+                        "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                        (delivery_id, message_id, topic_id, project["id"], profile, session["id"], now),
+                    )
             self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
-        response = {
-            "message": self.views.message_by_id(message_id),
-            "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
-            "recipient_rule": rule,
-        }
+            response = {
+                "message": self.views.message_by_id(message_id),
+                "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
+                "recipient_rule": rule,
+            }
+            if client_message_id is not None:
+                self.store.run(
+                    "INSERT INTO client_messages(topic_id, client_message_id, response, created_at) VALUES (?, ?, ?, ?)",
+                    (topic_id, client_message_id, json.dumps(response, ensure_ascii=False), now),
+                )
         self.engine.schedule_after_send(message_id, delivery_ids)  # 이벤트와 전달 실행은 응답 직후
         return response
+
+    def retry_delivery(self, delivery_id: str, body: Any) -> dict[str, Any]:
+        """실패한 전달을 같은 사용자 메시지·같은 직원으로 다시 시작한다(새 전달 한 줄, `queued`). 사용자 메시지는 새로 만들지 않는다."""
+        if body is not None:
+            _only_fields(_require_object(body), set())
+        old = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+        if old is None:
+            raise errors.delivery_not_found(delivery_id)
+        if old["state"] != "failed":
+            raise errors.delivery_not_retryable(delivery_id, old["state"])
+        topic = self._topic_row(old["topic_id"])
+        if topic["archived"]:
+            raise errors.ApiError(409, "topic_archived", "보관된 주제의 전달은 다시 시도할 수 없습니다.")
+        self._require_member(topic["project_id"], old["recipient_profile"])
+        new_id_ = new_id("delivery")
+        with self.store.txn():
+            self.store.run(
+                "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                (new_id_, old["message_id"], old["topic_id"], old["project_id"], old["recipient_profile"], old["topic_session"], self.store.now_ts()),
+            )
+        response = {
+            "message": self.views.message_by_id(old["message_id"]),
+            "deliveries": [self.views.delivery_by_id(new_id_)],
+            "recipient_rule": "retry",
+        }
+        self.engine.schedule_retry(new_id_)
+        return response
+
+    # -- 첨부·중단 --------------------------------------------------------------------------------------------------
+    def upload_attachment(self, topic_id: str, body: Any) -> dict[str, Any]:
+        topic = self._topic_row(topic_id)
+        body = _require_object(body)
+        _only_fields(body, {"name", "mime", "data_base64"})
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 255:
+            raise errors.invalid_request("name은 1~255자 문자열이어야 합니다.", "name")
+        mime = body.get("mime")
+        if not isinstance(mime, str) or not mime.strip() or len(mime) > 255:
+            raise errors.invalid_request("mime은 1~255자 문자열이어야 합니다.", "mime")
+        encoded = body.get("data_base64")
+        if not isinstance(encoded, str):
+            raise errors.invalid_request("data_base64는 문자열이어야 합니다.", "data_base64")
+        if topic["archived"]:
+            raise errors.ApiError(409, "topic_archived", "보관된 주제에는 첨부를 올릴 수 없습니다.")
+        if len(encoded) > (ATTACHMENT_MAX_BYTES // 3 + 2) * 4:
+            raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)  # 디코드하기 전에도 확실히 한도를 넘는다
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise errors.invalid_request("data_base64가 올바른 base64가 아닙니다.", "data_base64") from None
+        if len(data) > ATTACHMENT_MAX_BYTES:
+            raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)
+        if not data:
+            raise errors.invalid_request("data_base64가 비어 있습니다.", "data_base64")
+        attachments_mod.sweep(self.store)
+        kind = "image" if mime.strip().lower().startswith("image/") else "file"
+        return attachments_mod.save(self.store, topic_id, name.strip(), mime.strip(), data, kind)
+
+    async def interrupt(self, topic_id: str, body: Any) -> dict[str, Any]:
+        self._topic_row(topic_id)
+        body = {} if body is None else _require_object(body)
+        _only_fields(body, {"profiles"})
+        profiles = body.get("profiles")
+        if profiles is not None:
+            profiles = _profile_list(body, "profiles")
+        try:
+            return {"interrupted": await self.engine.interrupt(topic_id, profiles)}
+        except HermesUnavailable as exc:
+            raise errors.hermes_unavailable(str(exc) or "Hermes 표준 API에 연결할 수 없습니다.") from exc
+        except HermesError as exc:
+            raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
 
     # -- 대기(허락·질문) ---------------------------------------------------------------------------------------------
     def list_pending(self, query: dict[str, str]) -> dict[str, Any]:
@@ -586,6 +791,41 @@ class Service:
             elif m.current:
                 return m.context_window
         return None
+
+    async def agent_info(self, profile: str) -> dict[str, Any]:
+        known = await self._profiles()
+        if profile not in known:
+            raise errors.profile_not_found([profile])
+        info = known[profile]
+        hired = self.store.one("SELECT display_name, role FROM hired_profiles WHERE name = ?", (profile,))
+        toolsets = await self._hermes(self.admin.list_toolsets, profile)
+        skills = await self._hermes(self.admin.list_skills, profile)
+        return {
+            "profile": profile,
+            "display_name": hired["display_name"] if hired else (info.display_name or profile),
+            "role": hired["role"] if hired else info.role,
+            "toolsets": [{"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled)} for t in toolsets],
+            "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
+        }
+
+    async def compress(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
+        """(주제, 직원) 세션의 대화를 Hermes `session.compress`로 압축하고 컨텍스트 값을 갱신해 돌려준다."""
+        self._agent_target(topic_id, profile)
+        if body is not None:
+            _only_fields(_require_object(body), set())
+        session = self.store.one("SELECT * FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+        compressed = False
+        if session is not None and session["hermes_session_id"] is not None:
+            if self.store.one("SELECT 1 FROM deliveries WHERE topic_session = ? AND state = 'running'", (session["id"],)):
+                raise errors.agent_busy(profile)
+            ref = SessionRef(profile=profile, hermes_session_id=session["hermes_session_id"])
+            async with self.engine.session_lock(session["id"]):  # 압축하는 동안 새 전달이 시작되지 않는다
+                result = await self._hermes(self.runner.compress, ref)
+            if result is not None:
+                compressed = True
+                self.engine._store_usage(session["id"], result.get("used"), result.get("limit"))
+        ctx = await self.context(topic_id, profile)
+        return {"topic_id": ctx.pop("topic_id"), "profile": ctx.pop("profile"), "compressed": compressed, **ctx}
 
     # -- 고용 -------------------------------------------------------------------------------------------------------
     async def hire_templates(self) -> dict[str, Any]:

@@ -11,6 +11,8 @@ PREFIXES = {
     "delivery": "dlv_",
     "topic_session": "tsess_",
     "pending": "pnd_",
+    "attachment": "att_",
+    "activity": "act_",
 }
 
 

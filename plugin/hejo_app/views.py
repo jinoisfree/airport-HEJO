@@ -34,7 +34,19 @@ class Views:
             "error": error,
             "created_at": row["created_at"],
             "completed_at": row["completed_at"],
+            "activities": self.activities(row["id"]) if row["author_kind"] == "agent" else [],
+            "activities_truncated": bool(row["activities_truncated"]),
         }
+
+    def activity(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"], "kind": row["kind"], "name": row["name"], "label": row["label"], "context": row["context"],
+            "state": row["state"], "started_at": row["started_at"], "ended_at": row["ended_at"],
+        }
+
+    def activities(self, message_id: str) -> list[dict[str, Any]]:
+        """직원 답의 활동(시작 순). 저장은 `message_activities` 표다."""
+        return [self.activity(r) for r in self.store.all("SELECT * FROM message_activities WHERE message_id = ? ORDER BY ord", (message_id,))]
 
     def message_by_id(self, message_id: str) -> dict[str, Any]:
         return self.message(self.store.one("SELECT * FROM messages WHERE id = ?", (message_id,)))
@@ -140,6 +152,7 @@ class Views:
             "id": row["id"],
             "name": row["name"],
             "description": row["description"],
+            "workspace_path": row["workspace_path"] or "",
             "lead_profile": row["lead_profile"],
             "status": status.project_status(live),
             "topic_count": len(live),

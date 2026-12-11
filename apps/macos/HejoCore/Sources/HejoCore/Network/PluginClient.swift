@@ -33,16 +33,26 @@ public struct PluginClient: Sendable {
         try await core.getJSON(Page<Project>.self, path: "/projects", query: pageQuery(limit: limit, before: before, after: after))
     }
 
-    public func createProject(name: String, description: String? = nil, members: [String]? = nil, lead: String? = nil) async throws -> Project {
+    /// 프로젝트 만들기. `workspacePath`가 `nil`이면 키를 빼고 서버가 `~/HEJO/<이름>` 기본 폴더를 만든다.
+    /// 값이 있는데 홈 밖·없음·폴더 아님이면 `.invalidWorkspace`, 다른 프로젝트가 쓰면 `.conflict(.workspaceInUse, _)`.
+    public func createProject(
+        name: String, description: String? = nil, members: [String]? = nil, lead: String? = nil,
+        workspacePath: String? = nil
+    ) async throws -> Project {
         struct Body: Encodable {
             let name: String
             let description: String?
             let members: [String]?
             let lead: String?
+            let workspacePath: String?
+            enum CodingKeys: String, CodingKey {
+                case name, description, members, lead
+                case workspacePath = "workspace_path"
+            }
         }
         return try await core.sendJSON(
             Project.self, method: "POST", path: "/projects",
-            body: Body(name: name, description: description, members: members, lead: lead))
+            body: Body(name: name, description: description, members: members, lead: lead, workspacePath: workspacePath))
     }
 
     public func project(id: String) async throws -> Project {
@@ -50,14 +60,22 @@ public struct PluginClient: Sendable {
     }
 
     /// 이름·설명 수정. 서버는 하나 이상을 요구한다(둘 다 `nil`이면 서버가 `invalid_request`).
-    public func updateProject(id: String, name: String? = nil, description: String? = nil) async throws -> Project {
+    /// `workspacePath`는 작업 폴더 바꾸기다(`.invalidWorkspace`·`.conflict(.workspaceInUse, _)`, 진행 중인 전달이 있으면 `.conflict(.projectBusy, _)`).
+    public func updateProject(
+        id: String, name: String? = nil, description: String? = nil, workspacePath: String? = nil
+    ) async throws -> Project {
         struct Body: Encodable {
             let name: String?
             let description: String?
+            let workspacePath: String?
+            enum CodingKeys: String, CodingKey {
+                case name, description
+                case workspacePath = "workspace_path"
+            }
         }
         return try await core.sendJSON(
             Project.self, method: "PATCH", path: "/projects/\(pathSegment(id))",
-            body: Body(name: name, description: description))
+            body: Body(name: name, description: description, workspacePath: workspacePath))
     }
 
     public func deleteProject(id: String) async throws -> DeletedResource {
@@ -90,6 +108,14 @@ public struct PluginClient: Sendable {
             Project.self, method: "DELETE", path: "/projects/\(pathSegment(projectID))/lead")
     }
 
+    // MARK: fs
+
+    /// 작업 폴더 자동완성: 접두의 부모 폴더 안에서 이름이 접두 끝 부분으로 시작하는 폴더만(최대 20개).
+    /// 홈 밖이면 `.invalidWorkspace`, 부모 폴더가 없으면 빈 `items`.
+    public func fsComplete(path: String) async throws -> FSCompletion {
+        try await core.getJSON(FSCompletion.self, path: "/fs/complete", query: [("path", path)])
+    }
+
     // MARK: topics
 
     public func topics(
@@ -118,6 +144,13 @@ public struct PluginClient: Sendable {
             Topic.self, method: "POST", path: "/topics/\(pathSegment(id))/archive")
     }
 
+    /// 제목 바꾸기(공백 정리 뒤 1~120자). 보관된 주제는 `.conflict(.topicArchived, _)`. 성공하면 `topic.updated`(reason `renamed`)가 나간다.
+    public func renameTopic(id: String, title: String) async throws -> Topic {
+        struct Body: Encodable { let title: String }
+        return try await core.sendJSON(
+            Topic.self, method: "PATCH", path: "/topics/\(pathSegment(id))", body: Body(title: title))
+    }
+
     // MARK: messages
 
     public func messages(topicID: String, limit: Int? = nil, before: String? = nil, after: String? = nil) async throws -> Page<Message> {
@@ -126,16 +159,63 @@ public struct PluginClient: Sendable {
             query: pageQuery(limit: limit, before: before, after: after))
     }
 
-    /// 메시지 전송 `{text, to?}`. `to`가 멘션의 유일한 출처다(본문의 `@이름`은 서버가 해석하지 않는다).
+    /// 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}`(`nil`인 키는 본문에서 뺀다).
+    /// `to`가 멘션의 유일한 출처다(본문의 `@이름`은 서버가 해석하지 않는다).
     /// 받을 직원이 없으면 `.noRecipient`, 멤버가 아니면 `.notAMember`가 던져지고 아무것도 저장되지 않는다.
-    public func sendMessage(topicID: String, text: String, to: [String]? = nil) async throws -> SendResult {
+    /// `clientMessageID`(1~64자)가 같은 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
+    /// `attachments`는 `uploadAttachment`가 돌려준 id들이다. `mode` 기본은 서버의 `queue`.
+    public func sendMessage(
+        topicID: String, text: String, to: [String]? = nil, clientMessageID: String? = nil,
+        attachments: [String]? = nil, mode: SendMode? = nil
+    ) async throws -> SendResult {
         struct Body: Encodable {
             let text: String
             let to: [String]?
+            let clientMessageID: String?
+            let attachments: [String]?
+            let mode: SendMode?
+            enum CodingKeys: String, CodingKey {
+                case text, to, attachments, mode
+                case clientMessageID = "client_message_id"
+            }
         }
         return try await core.sendJSON(
             SendResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/messages",
-            body: Body(text: text, to: to))
+            body: Body(text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode))
+    }
+
+    /// 첨부 올리기. 바이트는 base64로 본문에 담아 보낸다(16 MiB 초과는 `.attachmentTooLarge`).
+    /// 돌려받은 `Attachment.id`를 `sendMessage(attachments:)`에 넘긴다. 바이트는 어디에도 기록하지 않는다.
+    public func uploadAttachment(topicID: String, name: String, mime: String, data: Data) async throws -> Attachment {
+        struct Body: Encodable {
+            let name: String
+            let mime: String
+            let dataBase64: String
+            enum CodingKeys: String, CodingKey {
+                case name, mime
+                case dataBase64 = "data_base64"
+            }
+        }
+        return try await core.sendJSON(
+            Attachment.self, method: "POST", path: "/topics/\(pathSegment(topicID))/attachments",
+            body: Body(name: name, mime: mime, dataBase64: data.base64EncodedString()))
+    }
+
+    /// 진행 중인 답 중단. `profiles`가 `nil`이면 그 주제의 진행 중 전달 전부(본문 `{}`).
+    /// 대상이 없으면 오류가 아니라 `interrupted == []`다.
+    public func interrupt(topicID: String, profiles: [String]? = nil) async throws -> InterruptResult {
+        struct Body: Encodable { let profiles: [String]? }
+        return try await core.sendJSON(
+            InterruptResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/interrupt",
+            body: Body(profiles: profiles))
+    }
+
+    /// 실패한 전달 다시 시도(본문 `{}`). 같은 사용자 메시지·같은 직원으로 새 전달 한 건이 `queued`로 생기고 `recipientRule == .retry`다.
+    /// 실패가 아닌 전달은 `.conflict(.deliveryNotRetryable, _)`, 없는 전달은 `.notFound(.delivery, _)`.
+    public func retryDelivery(id: String) async throws -> SendResult {
+        struct Body: Encodable {}
+        return try await core.sendJSON(
+            SendResult.self, method: "POST", path: "/deliveries/\(pathSegment(id))/retry", body: Body())
     }
 
     // MARK: pending
@@ -180,6 +260,19 @@ public struct PluginClient: Sendable {
 
     public func context(topicID: String, profile: String) async throws -> AgentContext {
         try await core.getJSON(AgentContext.self, path: settingsPath(topicID, profile, "context"))
+    }
+
+    /// 직원 정보(이름·역할·도구·스킬). Hermes에 없는 프로필은 `.notFound(.profile, _)`.
+    public func agentInfo(profile: String) async throws -> AgentInfo {
+        try await core.getJSON(AgentInfo.self, path: "/agents/\(pathSegment(profile))")
+    }
+
+    /// 그 (주제, 직원) 세션의 대화 압축(본문 `{}`). 진행 중인 전달이 있으면 `.conflict(.agentBusy, _)`.
+    /// 세션이 없으면 `compressed == false`. 응답의 `context`가 갱신된 사용량이다.
+    public func compress(topicID: String, profile: String) async throws -> CompressResult {
+        struct Body: Encodable {}
+        return try await core.sendJSON(
+            CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body())
     }
 
     private func settingsPath(_ topicID: String, _ profile: String, _ leaf: String) -> String {

@@ -1,0 +1,279 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import Foundation
+import HejoCore
+
+/// 터미널 화면의 이름 있는 동작. 화면의 버튼·메뉴·키는 모델의 이 동작을 부르고(`TerminalModel.perform`),
+/// 동작 시험(`ControlInventoryTests`)도 같은 이름으로 부른다. controls.md의 ID와는 `TerminalControlMap`이 잇는다.
+enum TerminalAction {
+    // T: 위쪽 막대·연결·로그인
+    case jumpToNextAttention
+    case closeTerminal
+    case reconnect
+    case changeAddress(String)
+    case login(provider: String, username: String, password: String)
+    // G: GATES
+    case selectProject(String)
+    case projectRowAppeared(String)
+    case showOverlay(TerminalOverlay)
+    case dismissOverlay
+    case createProject(name: String, workspacePath: String? = nil)
+    case setProjectSearch(active: Bool, query: String)
+    case retryProjects
+    case completeFolder(String)
+    case revealWorkspace(projectID: String)
+    case copyWorkspacePath(projectID: String)
+    case changeWorkspace(id: String, path: String)
+    // C: 가운데
+    case loadHireTemplates
+    case hire(template: String, name: String, displayName: String?)
+    case setFilter(TopicFilter)
+    case selectTopic(String)
+    case topicRowAppeared(String)
+    case retryTopics
+    case createTopic(title: String)
+    case assignLead(profile: String)
+    case clearLead
+    case removeMember(profile: String)
+    case renameProject(id: String, name: String)
+    case deleteProject(id: String)
+    case archiveTopic(id: String)
+    case renameTopic(id: String, title: String)
+    case showAgentInfo(profile: String)
+    case dismissAgentInfo
+    // H: 채팅
+    case respondApproval(Pending, ApprovalChoice)
+    case respondQuestion(Pending, answers: [String: String?])
+    case messageRowAppeared(String)
+    case retryMessages
+    case stopAgent(profile: String)
+    case toggleActivityList(messageID: String)
+    case copyMessage(messageID: String)
+    case retryDelivery(deliveryID: String)
+    case requestUndo(messageID: String)
+    // I: 입력창
+    case setDraftText(String)
+    case applyMention(Member, MentionQuery)
+    case sendDraft(SendMode)
+    case stopAll
+    case attach([PendingFile])
+    case attachURLs([URL])
+    case removeAttachment(chipID: String)
+    case historyOlder
+    case historyNewer
+    case composerTargetChanged(profile: String?)
+    case updateSettings(SettingsUpdate)
+    case cycleModel
+    case cycleReasoning
+    case cyclePermission
+    case compressContext
+
+    /// 동작의 이름(인자 없음). ID 대응표와 시험이 쓴다.
+    enum Name: String, CaseIterable, Sendable {
+        case jumpToNextAttention, closeTerminal, reconnect, changeAddress, login
+        case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
+        case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace
+        case loadHireTemplates, hire, setFilter, selectTopic, topicRowAppeared, retryTopics, createTopic
+        case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic
+        case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, retryDelivery, requestUndo, compressContext
+        case respondApproval, respondQuestion, messageRowAppeared, retryMessages, stopAgent, toggleActivityList
+        case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
+        case historyOlder, historyNewer, composerTargetChanged, updateSettings, cycleModel, cycleReasoning, cyclePermission
+    }
+
+    var name: Name {
+        switch self {
+        case .jumpToNextAttention: return .jumpToNextAttention
+        case .closeTerminal: return .closeTerminal
+        case .reconnect: return .reconnect
+        case .changeAddress: return .changeAddress
+        case .login: return .login
+        case .selectProject: return .selectProject
+        case .projectRowAppeared: return .projectRowAppeared
+        case .showOverlay: return .showOverlay
+        case .dismissOverlay: return .dismissOverlay
+        case .createProject: return .createProject
+        case .setProjectSearch: return .setProjectSearch
+        case .retryProjects: return .retryProjects
+        case .completeFolder: return .completeFolder
+        case .revealWorkspace: return .revealWorkspace
+        case .copyWorkspacePath: return .copyWorkspacePath
+        case .changeWorkspace: return .changeWorkspace
+        case .loadHireTemplates: return .loadHireTemplates
+        case .hire: return .hire
+        case .setFilter: return .setFilter
+        case .selectTopic: return .selectTopic
+        case .topicRowAppeared: return .topicRowAppeared
+        case .retryTopics: return .retryTopics
+        case .createTopic: return .createTopic
+        case .assignLead: return .assignLead
+        case .clearLead: return .clearLead
+        case .removeMember: return .removeMember
+        case .renameProject: return .renameProject
+        case .deleteProject: return .deleteProject
+        case .archiveTopic: return .archiveTopic
+        case .renameTopic: return .renameTopic
+        case .showAgentInfo: return .showAgentInfo
+        case .dismissAgentInfo: return .dismissAgentInfo
+        case .copyMessage: return .copyMessage
+        case .retryDelivery: return .retryDelivery
+        case .requestUndo: return .requestUndo
+        case .compressContext: return .compressContext
+        case .respondApproval: return .respondApproval
+        case .respondQuestion: return .respondQuestion
+        case .messageRowAppeared: return .messageRowAppeared
+        case .retryMessages: return .retryMessages
+        case .stopAgent: return .stopAgent
+        case .toggleActivityList: return .toggleActivityList
+        case .setDraftText: return .setDraftText
+        case .applyMention: return .applyMention
+        case .sendDraft: return .sendDraft
+        case .stopAll: return .stopAll
+        case .attach: return .attach
+        case .attachURLs: return .attachURLs
+        case .removeAttachment: return .removeAttachment
+        case .historyOlder: return .historyOlder
+        case .historyNewer: return .historyNewer
+        case .composerTargetChanged: return .composerTargetChanged
+        case .updateSettings: return .updateSettings
+        case .cycleModel: return .cycleModel
+        case .cycleReasoning: return .cycleReasoning
+        case .cyclePermission: return .cyclePermission
+        }
+    }
+}
+
+/// controls.md의 컨트롤 ID(T·G·C·H·I·M)와 그 컨트롤이 부르는 동작 이름의 대응.
+/// P(펫) ID는 펫 쪽(`PetAction`)이 맡는다. M1(메뉴 막대)은 `MenuBarCommand`가 맡아 동작 이름이 없다.
+enum TerminalControlMap {
+    static let actions: [String: [TerminalAction.Name]] = [
+        "T1": [.jumpToNextAttention],
+        "T2": [.closeTerminal],
+        "T3": [.reconnect],
+        "T4": [.changeAddress],
+        "T5": [.login],
+        "G1": [.selectProject],
+        "G2": [.projectRowAppeared],
+        "G3": [.showOverlay, .dismissOverlay, .createProject],
+        "G3+": [.showOverlay, .createProject, .completeFolder],
+        "G4": [.setProjectSearch],
+        "G5": [.retryProjects],
+        "G6": [.revealWorkspace],
+        "G7": [.copyWorkspacePath],
+        "G8": [.showOverlay, .changeWorkspace],
+        "C1": [.showOverlay, .loadHireTemplates, .hire],
+        "C2": [.setFilter],
+        "C3": [.selectTopic, .composerTargetChanged, .topicRowAppeared, .retryTopics],
+        "C4": [.showOverlay, .createTopic],
+        "C5": [.assignLead, .clearLead, .removeMember],
+        "C6": [.showOverlay, .renameProject, .deleteProject],
+        "C7": [.archiveTopic, .renameTopic, .showOverlay],
+        "C8": [.showAgentInfo, .dismissAgentInfo],
+        "H1": [.respondApproval],
+        "H2": [.respondQuestion],
+        "H3": [.messageRowAppeared, .retryMessages],
+        "H4": [.stopAgent],
+        "H5": [.toggleActivityList],
+        "H6": [.copyMessage],
+        "H7": [.retryDelivery],
+        "H8": [.requestUndo],
+        "I1": [.sendDraft],
+        "I2": [.setDraftText, .applyMention, .sendDraft],
+        "I3": [.sendDraft],
+        "I4": [.stopAll],
+        "I4+": [.stopAgent, .stopAll],
+        "I5": [.sendDraft],
+        "I6": [.cycleModel, .cycleReasoning, .cyclePermission, .updateSettings],
+        "I7": [.attach, .attachURLs, .removeAttachment],
+        "I8": [.historyOlder, .historyNewer],
+        "I9": [.composerTargetChanged],
+        "I9+": [.compressContext],
+        "I10": [.selectTopic, .setDraftText],
+    ]
+
+    /// 메뉴 막대(M1)는 동작 이름 대신 메뉴 항목이 눌릴 때 `MenuBarRouter`가 부르는 동작이다.
+    static let menuBar: [String: [MenuBarCommand]] = [
+        "M1": [.toggleTerminal, .showPetSettings, .quit],
+    ]
+
+    /// 이 대응표가 덮는 ID 전부.
+    static var allIDs: Set<String> { Set(actions.keys).union(menuBar.keys) }
+}
+
+extension TerminalModel {
+    /// 동작을 실행한다. 실패하면 사용자에게 보일 문구를, 성공이면 `nil`을 돌려준다.
+    /// 화면 쪽에서는 `submit(_:)`로 부르면 기다리지 않고 실행한다.
+    @discardableResult
+    func perform(_ action: TerminalAction) async -> String? {
+        switch action {
+        case .jumpToNextAttention: jumpToNextAttention()
+        case .closeTerminal: closeHandler?()
+        case .reconnect: await connectAndLoad()
+        case .changeAddress(let address): return await changeAddress(address)
+        case .login(let provider, let username, let password): return await login(provider: provider, username: username, password: password)
+        case .selectProject(let id): selectProject(id)
+        case .projectRowAppeared(let id): projectRowAppeared(id)
+        case .showOverlay(let overlay): self.overlay = overlay
+        case .dismissOverlay: overlay = nil
+        case .createProject(let name, let folder): return await createProject(name: name, workspacePath: folder)
+        case .setProjectSearch(let active, let query): setProjectSearch(active: active, query: query)
+        case .retryProjects: retryProjects()
+        case .completeFolder(let prefix):
+            if case .failure(let error) = await completeFolder(prefix) { return TerminalErrorText.text(error) }
+        case .revealWorkspace(let id): return revealWorkspace(projectID: id) ? nil : WorkspaceText.revealDisabledHelp
+        case .copyWorkspacePath(let id): return copyWorkspacePath(projectID: id) ? nil : "작업 폴더 경로를 알 수 없어요"
+        case .changeWorkspace(let id, let path): return await failureText(changeWorkspace(id: id, path: path))
+        case .loadHireTemplates:
+            if case .failure(let error) = await loadHireTemplates() { return TerminalErrorText.text(error) }
+        case .hire(let template, let name, let displayName):
+            if case .failure(let error) = await hire(template: template, name: name, displayName: displayName) { return TerminalErrorText.text(error) }
+        case .setFilter(let filter): setFilter(filter)
+        case .selectTopic(let id): selectTopic(id)
+        case .topicRowAppeared(let id): topicRowAppeared(id)
+        case .retryTopics: retryTopics()
+        case .createTopic(let title): return await createTopic(title: title)
+        case .assignLead(let profile): return await failureText(assignLead(profile: profile))
+        case .clearLead: return await failureText(clearLead())
+        case .removeMember(let profile): return await failureText(removeMember(profile: profile))
+        case .renameProject(let id, let name): return await failureText(renameProject(id: id, name: name))
+        case .deleteProject(let id): return await failureText(deleteProject(id: id))
+        case .archiveTopic(let id): return await failureText(archiveTopic(id: id))
+        case .renameTopic(let id, let title): return await failureText(renameTopic(id: id, title: title))
+        case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
+        case .dismissAgentInfo: dismissAgentInfo()
+        case .copyMessage(let id): copyMessage(id: id)
+        case .retryDelivery(let id): return await failureText(retryDelivery(deliveryID: id))
+        case .requestUndo(let id): return await failureText(requestUndo(messageID: id))
+        case .compressContext: return await failureText(compressContext())
+        case .respondApproval(let item, let choice): await respond(to: item, choice: choice)
+        case .respondQuestion(let item, let answers): await respond(to: item, answers: answers)
+        case .messageRowAppeared(let id): messageRowAppeared(id)
+        case .retryMessages: retryMessages()
+        case .stopAgent(let profile): await stopAgent(profile: profile)
+        case .toggleActivityList(let id): toggleActivityList(messageID: id)
+        case .setDraftText(let text): setDraftText(text)
+        case .applyMention(let member, let query): applyMention(member, query: query)
+        case .sendDraft(let mode): return await failureText(sendDraft(mode: mode))
+        case .stopAll: await stopAll()
+        case .attach(let files): await attach(files)
+        case .attachURLs(let urls): await attach(urls: urls)
+        case .removeAttachment(let id): removeAttachment(chipID: id)
+        case .historyOlder: historyOlder()
+        case .historyNewer: historyNewer()
+        case .composerTargetChanged(let profile): composerTargetChanged(profile: profile)
+        case .updateSettings(let update): await updateSettings(update)
+        case .cycleModel: await cycleModel()
+        case .cycleReasoning: await cycleReasoning()
+        case .cyclePermission: await cyclePermission()
+        }
+        return nil
+    }
+
+    /// 기다리지 않고 동작을 실행한다(화면의 버튼·키가 부른다).
+    func submit(_ action: TerminalAction) {
+        Task { await perform(action) }
+    }
+
+    private func failureText(_ succeeded: Bool) -> String? {
+        succeeded ? nil : (notice ?? "실행하지 못했어요")
+    }
+}

@@ -1,0 +1,43 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents/atlas",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "atlas",
+    "display_name": "Atlas",
+    "role": "developer",
+    "toolsets": [
+      {
+        "name": "web",
+        "configured": true,
+        "enabled": true
+      },
+      {
+        "name": "browser",
+        "configured": true,
+        "enabled": true
+      },
+      {
+        "name": "github",
+        "configured": false,
+        "enabled": false
+      }
+    ],
+    "skills": [
+      {
+        "name": "screenshot-compare",
+        "enabled": true
+      },
+      {
+        "name": "code-review",
+        "enabled": false
+      }
+    ]
+  }
+}

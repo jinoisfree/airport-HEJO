@@ -25,7 +25,8 @@ final class PetController: NSObject {
     let flow: PetTerminalFlow
     private let host: PetTerminalHost
     private let source: PetStateSource
-    private var actions: PetActions
+    /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다.
+    let runner: PetActionRunner
     private let genie: PetGenieWindow
     private let clock: PetTransitionClock
     private var notices = PetNoticeEngine()
@@ -58,7 +59,8 @@ final class PetController: NSObject {
 
     init(host: PetTerminalHost, source: PetStateSource, actions: PetActions, settings: PetSettings,
          atlas: SpriteAtlas, threeTap: ThreeTapController) throws {
-        self.host = host; self.source = source; self.actions = actions; self.settings = settings; self.threeTap = threeTap
+        self.host = host; self.source = source; self.settings = settings; self.threeTap = threeTap
+        runner = PetActionRunner(actions: actions, settings: settings, threeTap: threeTap)
         pet = PetView(atlas: atlas)
         panel = PetPanel(contentRect: .zero, styleMask: PetWindowPolicy.styleMask, backing: .buffered, defer: false)
         genie = PetGenieWindow()
@@ -72,8 +74,7 @@ final class PetController: NSObject {
         wire()
         applySettings()
         let screen = displays().first ?? PetDisplay.nearest(to: .zero, in: [])
-        let defaultOrigin = CGPoint(x: screen.visible.maxX - PetLayout(scale: pet.petScale).spriteSize.width - 30, y: screen.visible.minY + 25)
-        placePet(at: settings.position ?? defaultOrigin)
+        placePet(at: settings.position ?? PetLayout.defaultOrigin(visible: screen.visible, scale: pet.petScale))
         pet.animationsAllowed = screenAwake()
     }
 
@@ -102,9 +103,11 @@ final class PetController: NSObject {
         clock.replaceTick { [weak self] _ in self?.flow.tick() }
         pet.reduceMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.terminalOpenProvider = { [weak self] in self?.flow.isOpenOrOpening ?? false }
-        pet.onClick = { [weak self] in self?.toggleTerminal() }
-        pet.onBubbleOpen = { [weak self] in self?.openTerminal() }
-        pet.onBubbleAction = { [weak self] in self?.handle($0) }
+        runner.effects = makeEffects()
+        runner.bindThreeTap()
+        pet.onClick = { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
+        pet.onBubbleOpen = { [weak self] in self?.runner.dispatch(.openTerminal) }
+        pet.onBubbleAction = { [weak self] in self?.runner.dispatch(PetAction($0)) }
         pet.onDragMove = { [weak self] in self?.placePet(at: $0) }
         pet.onDragEnded = { [weak self] in self?.endPetDrag() }
         pet.onBubbleSize = { [weak self] in
@@ -115,10 +118,9 @@ final class PetController: NSObject {
         let card = BubbleReplyCard()
         card.onSubmit = { [weak self] text, target in
             guard let self else { return false }
-            return await self.actions.sendReply(topicID: target.topicID, text: text, to: target.profile.map { [$0] })
+            return await self.runner.perform(self.runner.replyAction(topicID: target.topicID, text: text, to: target.profile.map { [$0] }))
         }
         pet.installBubbleReply(card)
-        threeTap.onTap = { [weak self] in self?.threeFingerTapped() }
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
             guard let self, let p = self.placementTarget else { return }
             self.placePet(at: p.anchorOrigin)
@@ -156,11 +158,8 @@ final class PetController: NSObject {
     func toggleTerminal() { flow.toggle() }
     func openTerminal() { flow.open() }
     func closeTerminal() { flow.close() }
-    /// 세 손가락 탭: 펫이 보이고 쉬는 중이 아닐 때만 클릭과 같은 길로 간다.
-    func threeFingerTapped() {
-        guard panel.isVisible, !pet.isPaused else { return }
-        pet.onClick?()
-    }
+    /// 세 손가락 탭: 펫이 보이고 쉬는 중이 아닐 때만 터미널을 여닫는다(러너의 `gestureAllowed`).
+    func threeFingerTapped() { runner.dispatch(.toggleTerminal(.threeFingerTap)) }
 
     func tearDown() {
         for item in observers { item.center.removeObserver(item.token) }
@@ -198,19 +197,20 @@ final class PetController: NSObject {
         pet.bubbleReply?.aim(target)
     }
 
-    private func handle(_ action: PetBubbleAction) {
-        switch action {
-        case .approve(let id, let choice):
-            Task { @MainActor in _ = await actions.respond(pendingID: id, choice: choice); refresh() }
-        case .answer(let id, let qid, let choice):
-            Task { @MainActor in _ = await actions.answer(pendingID: id, qid: qid, choice: choice); refresh() }
-        case .link(let url):
-            NSWorkspace.shared.open(url)
-        case .openTerminal:
-            openTerminal()
-        case .dismiss:
-            notices.dismiss(); refresh()
-        }
+    /// 러너가 부르는 화면 쪽 부수 효과.
+    private func makeEffects() -> PetActionRunner.Effects {
+        var effects = PetActionRunner.Effects()
+        effects.toggleTerminal = { [weak self] in self?.toggleTerminal() }
+        effects.openTerminal = { [weak self] in self?.openTerminal() }
+        effects.applySettings = { [weak self] in self?.applySettings() }
+        effects.previewMotion = { [weak self] in self?.preview() }
+        effects.previewPointer = { [weak self] in self?.previewPointer() }
+        effects.movePetToDefault = { [weak self] in self?.movePetToDefault() }
+        effects.dismissBubble = { [weak self] in self?.notices.dismiss(); self?.refresh() }
+        effects.openLink = { NSWorkspace.shared.open($0) }
+        effects.refresh = { [weak self] in self?.refresh() }
+        effects.gestureAllowed = { [weak self] in self.map { $0.panel.isVisible && !$0.pet.isPaused } ?? false }
+        return effects
     }
 
     // MARK: 설정
@@ -236,18 +236,18 @@ final class PetController: NSObject {
         if settingsWindow == nil {
             let window = PetSettingsWindow(settings: settings, threeTap: threeTap)
             window.onChange = { [weak self] in self?.applySettings() }
-            window.onPreview = { [weak self] in self?.preview() }
-            window.onPreviewPointer = { [weak self] in self?.previewPointer() }
-            window.onResetPosition = { [weak self] in self?.resetPosition() }
+            window.onAction = { [weak self] in self?.runner.dispatch($0) }
             settingsWindow = window
         }
         settingsWindow?.show()
     }
 
-    func resetPosition() {
+    /// '펫 위치 초기화'(설정 창·메뉴): 저장된 자리를 지우고 기본 자리로 옮긴다.
+    func resetPosition() { runner.dispatch(.resetPosition) }
+
+    private func movePetToDefault() {
         let screen = displays().first ?? PetDisplay.nearest(to: .zero, in: [])
-        placePet(at: CGPoint(x: screen.visible.maxX - PetLayout(scale: pet.petScale).spriteSize.width - 30, y: screen.visible.minY + 25))
-        endPetDrag()
+        placePet(at: PetLayout.defaultOrigin(visible: screen.visible, scale: pet.petScale))
     }
 
     func togglePaused() {
@@ -281,7 +281,7 @@ final class PetController: NSObject {
         func item(_ title: String, _ action: @escaping () -> Void) {
             let entry = ClosureMenuItem(title: title, action: action); menu.addItem(entry)
         }
-        item(flow.isOpenOrOpening ? "터미널 닫기" : "터미널 열기") { [weak self] in self?.toggleTerminal() }
+        item(flow.isOpenOrOpening ? "터미널 닫기" : "터미널 열기") { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
         item("펫 설정…") { [weak self] in self?.showSettings() }
         item(pet.isPaused ? "펫 깨우기" : "펫 쉬게 하기") { [weak self] in self?.togglePaused() }
         item("펫 위치 초기화") { [weak self] in self?.resetPosition() }

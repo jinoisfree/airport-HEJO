@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from hejo_app.runtime import Runtime
 
@@ -19,10 +20,13 @@ class Seeder:
 
     # -- 기본 행 ------------------------------------------------------------------------------------------------
     def project(self, project_id: str, name: str, *, lead: str | None = None, next_flight_no: int = 1,
-                members: list[tuple[str, str, str | None]] = (), created_at: str = T0) -> None:
+                members: list[tuple[str, str, str | None]] = (), created_at: str = T0, workspace: str | None = None) -> None:
+        if workspace is not None:
+            os.makedirs(workspace, exist_ok=True)
         self.store.run(
-            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?)",
-            (project_id, name, lead, next_flight_no, created_at, created_at),
+            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, created_at, updated_at) "
+            "VALUES (?, ?, '', ?, ?, ?, ?, ?)",
+            (project_id, name, lead, next_flight_no, workspace, created_at, created_at),
         )
         for profile, display, role in members:
             self.store.run(
@@ -104,6 +108,29 @@ class Seeder:
             (topic_id, profile, provider, model_id, reasoning, permission, updated_at),
         )
 
+    def attachment(self, attachment_id: str, topic_id: str, name: str, mime: str, data: bytes = b"\x89PNG\r\n\x1a\n") -> None:
+        """첨부 행과 파일(권한 600)을 만든다."""
+        import os
+        from hejo_app.attachments import attachments_dir
+
+        directory = attachments_dir(self.store)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / attachment_id
+        path.write_bytes(data)
+        os.chmod(path, 0o600)
+        self.store.run(
+            "INSERT INTO attachments(id, topic_id, name, mime, size, kind, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (attachment_id, topic_id, name, mime, len(data), "image" if mime.startswith("image/") else "file", str(path), T0),
+        )
+
+    def activity(self, activity_id: str, message_id: str, kind: str, name: str, context: str | None, *,
+                 started_at: str, ended_at: str | None, state: str = "done") -> None:
+        self.store.run(
+            "INSERT INTO message_activities(id, message_id, kind, name, label, context, state, started_at, ended_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (activity_id, message_id, kind, name, name, context, state, started_at, ended_at),
+        )
+
     def events(self, first: int, last: int) -> None:
         """보관된 이벤트 표를 first..last 번호로 채우고 카운터를 맞춘다."""
         for seq in range(first, last + 1):
@@ -135,13 +162,23 @@ def contract_world(seed: Seeder, *, proj4: str = "list") -> None:
     - proj_example_3: 멤버 mira·nova, 담당 mira, 주제 없음.
     - proj_example_4: 멤버 nova, 담당 nova. `proj4="list"`면 주제 1001·1000·999·998, `"hj1000"`이면 주제 없이 다음 편명이 1000.
     """
-    seed.project("proj_example_1", "랜딩 페이지", lead="atlas", next_flight_no=109, members=TEAM)
-    seed.project("proj_example_2", "가계부 자동화", members=[("nova", "Nova", "researcher")], next_flight_no=4)
-    seed.project("proj_example_3", "블로그 연재", lead="mira", members=[("mira", "Mira", "writer"), ("nova", "Nova", "researcher")])
+    home = os.path.realpath(os.path.expanduser("~"))  # 시험에서는 임시 HOME
+    for name in ("Documents/blog", "Documents/landing", "Documents/portfolio", "Docker"):  # 작업 폴더·자동완성 예시가 쓰는 폴더
+        os.makedirs(os.path.join(home, name), exist_ok=True)
+
+    def ws(name: str) -> str:
+        return os.path.join(home, "HEJO", name)
+
+    seed.project("proj_example_1", "랜딩 페이지", lead="atlas", next_flight_no=109, members=TEAM, workspace=ws("랜딩 페이지"))
+    seed.project("proj_example_2", "가계부 자동화", members=[("nova", "Nova", "researcher")], next_flight_no=4, workspace=ws("가계부 자동화"))
+    seed.project("proj_example_3", "블로그 연재", lead="mira", members=[("mira", "Mira", "writer"), ("nova", "Nova", "researcher")],
+                 workspace=ws("블로그 연재"))
     if proj4 == "list":
-        seed.project("proj_example_4", "대형 프로젝트", lead="nova", next_flight_no=1002, members=[("nova", "Nova", "researcher")])
+        seed.project("proj_example_4", "대형 프로젝트", lead="nova", next_flight_no=1002, members=[("nova", "Nova", "researcher")],
+                     workspace=ws("대형 프로젝트"))
     else:
-        seed.project("proj_example_4", "대형 프로젝트", lead="nova", next_flight_no=1000, members=[("nova", "Nova", "researcher")])
+        seed.project("proj_example_4", "대형 프로젝트", lead="nova", next_flight_no=1000, members=[("nova", "Nova", "researcher")],
+                     workspace=ws("대형 프로젝트"))
 
     # topic_example_1 (HJ108): mira·atlas 세션, atlas가 마지막으로 답을 끝냄, atlas의 진행 중 전달 + 허락 대기
     seed.topic("topic_example_1", "proj_example_1", 108, "프리뷰 페이지 띄우기", last_message_at="2026-01-01T00:10:00Z")
@@ -182,6 +219,16 @@ def contract_world(seed: Seeder, *, proj4: str = "list") -> None:
     seed.agent_message("msg_example_13", "topic_example_5", 6, "atlas", "dlv_example_12", "화면 캡처를 저장하고 비교했습니다.", cleared=True)
     seed.delivery("dlv_example_11", "msg_example_11", "topic_example_5", "proj_example_1", "mira", "tsess_example_5a", "done", "msg_example_12")
     seed.delivery("dlv_example_12", "msg_example_11", "topic_example_5", "proj_example_1", "atlas", "tsess_example_5b", "done", "msg_example_13")
+    seed.activity("act_example_3", "msg_example_13", "tool", "web_search", "경쟁 사이트 화면 캡처 방법",
+                  started_at="2026-01-01T00:01:00Z", ended_at="2026-01-01T00:02:00Z")
+    seed.activity("act_example_4", "msg_example_13", "skill", "skill_view", "screenshot-compare",
+                  started_at="2026-01-01T00:03:00Z", ended_at="2026-01-01T00:04:00Z")
+
+    # 첨부(topic_example_1): att_example_1(이미지)·att_example_2(파일)·att_example_11..21(이미지 11개)
+    seed.attachment("att_example_1", "topic_example_1", "screenshot.png", "image/png")
+    seed.attachment("att_example_2", "topic_example_1", "report.pdf", "application/pdf", b"%PDF-1.4 example")
+    for n in range(11, 22):
+        seed.attachment(f"att_example_{n}", "topic_example_1", f"image{n}.png", "image/png")
 
     # topic_example_3 (HJ003, proj_example_2): nova의 질문 대기. 끝낸 답도 담당도 없어 받는 직원이 없다.
     seed.topic("topic_example_3", "proj_example_2", 3, "지출 분류", last_message_at="2026-01-01T00:10:00Z")

@@ -1,0 +1,53 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "방향을 바꿔서 푸터부터 확인해줘",
+      "to": [
+        "atlas"
+      ],
+      "client_message_id": "cmid_example_2",
+      "mode": "steer"
+    }
+  },
+  "status": 201,
+  "response": {
+    "message": {
+      "id": "msg_example_21",
+      "topic_id": "topic_example_1",
+      "seq": 8,
+      "author_kind": "user",
+      "author_profile": null,
+      "delivery_id": null,
+      "text": "방향을 바꿔서 푸터부터 확인해줘",
+      "state": "completed",
+      "recipients": [
+        "atlas"
+      ],
+      "cleared": false,
+      "error": null,
+      "created_at": "2026-01-01T00:20:00Z",
+      "completed_at": "2026-01-01T00:20:00Z",
+      "activities": [],
+      "activities_truncated": false
+    },
+    "deliveries": [
+      {
+        "id": "dlv_example_21",
+        "message_id": "msg_example_21",
+        "recipient_profile": "atlas",
+        "topic_session_id": "tsess_example_2",
+        "state": "running",
+        "reply_message_id": "msg_example_22",
+        "error": null
+      }
+    ],
+    "recipient_rule": "mention"
+  }
+}

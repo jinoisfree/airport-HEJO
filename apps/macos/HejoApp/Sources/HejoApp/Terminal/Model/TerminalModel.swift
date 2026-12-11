@@ -19,6 +19,30 @@ enum TerminalOverlay: Equatable {
     case newProject
     case newTopic
     case hire
+    /// GATES 프로젝트 박스 메뉴(C6): 이름 바꾸기·삭제 확인. 값은 프로젝트 id.
+    case renameProject(String)
+    case confirmDeleteProject(String)
+    /// 직원 카드 메뉴(C5): 프로젝트에서 빼기 확인. 값은 직원 프로필.
+    case confirmRemoveMember(String)
+    /// 탑승권 머리 메뉴(C7): 주제 제목 바꾸기. 값은 주제 id.
+    case renameTopic(String)
+    /// 프로젝트 박스 메뉴(G8): 작업 폴더 바꾸기. 값은 프로젝트 id.
+    case changeWorkspace(String)
+}
+
+/// 직원 정보 팝오버(C8)가 보여 줄 내용과 불러오는 상태.
+struct AgentInfoPanel: Equatable {
+    enum Phase: Equatable { case loading, loaded, failed(String) }
+    var profile: String
+    var phase: Phase = .loading
+    var info: AgentInfo?
+    var settings: AgentSettings?
+}
+
+/// GATES 검색(G4) 상태. 불러온 목록만 걸러 보이므로 요청이 나가지 않는다.
+struct ProjectSearch: Equatable {
+    var isActive = false
+    var query = ""
 }
 
 /// 터미널 주 화면의 상태 모델. HejoCore의 연결·페이지 로더·`PendingBoard`·이벤트 스트림을 소비한다.
@@ -45,6 +69,23 @@ final class TerminalModel {
     var overlay: TerminalOverlay?
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
     private(set) var fallbackTopic: Topic?
+    private(set) var projectSearch = ProjectSearch()
+    /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
+    private(set) var drafts: [String: TopicDraft] = [:]
+    /// 보내는 중(응답을 기다리는 중). 중복 전송을 막는다.
+    private(set) var isSending = false
+    /// 사용자가 중지를 요청한 직원(작업 줄이 '중지를 요청했어요'로 바뀐다). 그 직원의 답이 끝나면 지운다.
+    private(set) var stopRequested: Set<String> = []
+    /// 펼친 '도구·스킬 사용' 목록의 메시지 id.
+    private(set) var expandedActivities: Set<String> = []
+    /// 진행 중에 모델·추론·허용을 바꿨다(다음 턴부터 적용 안내).
+    private(set) var settingsChangedWhileRunning = false
+    private(set) var agentInfoPanel: AgentInfoPanel?
+    /// 이미 '다시 시도'를 요청한 실패 전달(같은 버튼을 다시 누르지 못하게 한다).
+    private(set) var retriedDeliveries: Set<String> = []
+    /// 이미 '되돌리기 요청'을 보낸 중지된 답의 메시지 id.
+    private(set) var undoRequested: Set<String> = []
+    private(set) var isCompressing = false
 
     // MARK: 내부 상태
 
@@ -61,6 +102,14 @@ final class TerminalModel {
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
+    /// 터미널 창 닫기(T2). 창 컨트롤러가 닫기 동작을 건다(없으면 아무 일도 없다).
+    @ObservationIgnored var closeHandler: (() -> Void)?
+    /// 전송마다 붙는 `client_message_id` 생성기(시험에서 바꾼다).
+    @ObservationIgnored var makeClientMessageID: @Sendable () -> String = { UUID().uuidString }
+    /// 메시지 복사(H6)가 쓰는 클립보드(시험에서 바꾼다).
+    @ObservationIgnored var clipboard: any Clipboard = SystemClipboard()
+    /// 'Finder에서 보기'(G6)가 쓰는 동작(시험에서 바꾼다).
+    @ObservationIgnored var fileRevealer: any FileRevealer = SystemFileRevealer()
 
     init(dependencies: TerminalDependencies) {
         self.dependencies = dependencies
@@ -76,6 +125,9 @@ final class TerminalModel {
     }
 
     var connectionText: ConnectionStatusText { ConnectionStatusText.make(phase: phase, stream: eventStream) }
+
+    /// 연결되어 있을 때의 플러그인 클라이언트(펫 말풍선 답하기가 그 말풍선의 주제로 보낼 때 쓴다).
+    var pluginClient: PluginClient? { clients?.plugin }
 
     /// 위쪽 막대 '내 답 필요 N'.
     var attentionCount: Int { pending.needsAnswerCount }
@@ -141,10 +193,11 @@ final class TerminalModel {
 
     func shutdown() {
         stopSession()
+        drafts = [:]
         started = false
     }
 
-    private func connectAndLoad() async {
+    func connectAndLoad() async {
         phase = .connecting
         apply(await dependencies.connect())
     }
@@ -200,6 +253,15 @@ final class TerminalModel {
         composerKey = nil
         topicsGeneration = -1
         takeoff = TakeoffTracker()
+        projectSearch = ProjectSearch()
+        stopRequested = []
+        expandedActivities = []
+        settingsChangedWhileRunning = false
+        isSending = false
+        agentInfoPanel = nil
+        retriedDeliveries = []
+        undoRequested = []
+        isCompressing = false
     }
 
     /// 대기 목록('내 답 필요')과 오늘 이륙 수를 새로 읽는다. 실패하면 안내를 띄우고 이전 값을 지키지 않고 그대로 둔다.
@@ -280,6 +342,8 @@ final class TerminalModel {
         }
         Task { await loader.loadInitial() }
         fallbackTopic = nil
+        stopRequested = []
+        settingsChangedWhileRunning = false
         if !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
                 guard let topic = try? await clients.plugin.topic(id: id) else { return }
@@ -353,22 +417,40 @@ final class TerminalModel {
 
     // MARK: 전송·응답
 
-    /// 메시지를 보낸다. 성공하면 `true`. 실패하면 `notice`에 이유가 남고 입력은 그대로 둔다.
-    func send(text: String, to recipients: [String]?) async -> Bool {
-        guard let clients, let topicID = selectedTopicID else { return false }
+    /// 메시지를 보낸다(펫 말풍선·입력창 공용). 성공하면 `true`. 실패하면 `notice`에 이유가 남고 입력은 그대로 둔다.
+    /// `topicID`가 없으면 지금 보는 주제로 보낸다. `clientMessageID`는 같은 시도의 재시도에 같은 값을 넘긴다.
+    func send(
+        text: String, to recipients: [String]?, topicID: String? = nil, mode: SendMode? = nil,
+        attachments: [String]? = nil, clientMessageID: String? = nil
+    ) async -> Bool {
+        await submit(
+            text: text, to: recipients, topicID: topicID, mode: mode, attachments: attachments,
+            clientMessageID: clientMessageID ?? makeClientMessageID()) != nil
+    }
+
+    private func submit(
+        text: String, to recipients: [String]?, topicID explicitTopicID: String?, mode: SendMode?,
+        attachments: [String]?, clientMessageID: String
+    ) async -> SendResult? {
+        guard let clients, let topicID = explicitTopicID ?? selectedTopicID else { return nil }
         notice = nil
         do {
-            let result = try await clients.plugin.sendMessage(topicID: topicID, text: text, to: recipients)
+            let result = try await clients.plugin.sendMessage(
+                topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
+                attachments: attachments, mode: mode)
             if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
-            return true
-        } catch HejoError.noRecipient {
-            notice = "받을 직원이 없어요. @직원으로 지정하거나 프로젝트 담당을 정해 주세요."
-        } catch HejoError.notAMember(let profiles, _) {
-            notice = "프로젝트 멤버가 아니에요: " + profiles.joined(separator: ", ")
+            return result
         } catch {
-            notice = "보내지 못했어요: \(describe(error))"
+            notice = Self.sendFailureText(error)
+            return nil
         }
-        return false
+    }
+
+    private static func sendFailureText(_ error: Error) -> String {
+        switch error as? HejoError {
+        case .noRecipient, .notAMember, .attachmentTooLarge, .tooManyAttachments, .notFound(.attachment, _): return TerminalErrorText.text(error)
+        default: return "보내지 못했어요: \(TerminalErrorText.text(error))"
+        }
     }
 
     func respond(to item: Pending, choice: ApprovalChoice) async {
@@ -400,10 +482,13 @@ final class TerminalModel {
     // MARK: 만들기
 
     /// 새 프로젝트. 실패 안내 문구를 돌려준다(성공이면 `nil`).
-    func createProject(name: String) async -> String? {
+    /// `workspacePath`가 비면 서버가 기본 폴더(`~/HEJO/<이름>`)를 만든다.
+    func createProject(name: String, workspacePath: String? = nil) async -> String? {
         guard let plugin = clients?.plugin else { return "연결되어 있지 않아요" }
+        guard NameRules.canSubmit(name, limit: ContractConstants.projectNameMaxChars) else { return "프로젝트 이름을 입력해 주세요" }
+        let folder = workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let project = try await plugin.createProject(name: name)
+            let project = try await plugin.createProject(name: name, workspacePath: (folder?.isEmpty ?? true) ? nil : folder)
             if await projectsLoader?.insertAtEnd(project) != true { await projectsLoader?.reload() }
             selectProject(project.id)
             return nil
@@ -470,7 +555,11 @@ final class TerminalModel {
         guard let plugin = clients?.plugin, let topicID = selectedTopicID, let profile = composer.profile else { return }
         do {
             let settings = try await plugin.updateSettings(topicID: topicID, profile: profile, update: update)
-            if composer.profile == profile { composer.settings = settings; composer.failure = nil }
+            if composer.profile == profile {
+                composer.settings = settings
+                composer.failure = nil
+                if isRunning { settingsChangedWhileRunning = true }
+            }
         } catch {
             composer.failure = "설정을 저장하지 못했어요: \(describe(error))"
         }
@@ -480,6 +569,468 @@ final class TerminalModel {
         do { return .success(try await call()) } catch let error as HejoError { return .failure(error) } catch {
             return .failure(.unexpected(String(describing: type(of: error))))
         }
+    }
+
+    // MARK: 입력창(I1–I10)
+
+    /// 지금 주제의 입력창 상태.
+    var draft: TopicDraft { selectedTopicID.flatMap { drafts[$0] } ?? TopicDraft() }
+
+    /// 입력창이 미리 보여 주는 받는 직원(본문의 @멘션 → 마지막으로 답한 직원 → 프로젝트 담당).
+    var composerRecipient: RecipientDisplay {
+        RecipientResolver.resolve(text: draft.text, members: crew, defaultRecipient: selectedTopic?.defaultRecipient)
+    }
+
+    /// 지금 주제에서 답하고 있는 직원들(스트리밍 중인 직원 답의 작성자).
+    var runningProfiles: [String] {
+        var seen: [String] = []
+        for message in messages.items where message.authorKind == .agent && message.state == .streaming {
+            if let profile = message.authorProfile, !seen.contains(profile) { seen.append(profile) }
+        }
+        return seen
+    }
+
+    /// 진행 중인 전달이 있다(보내기 자리가 정지 버튼이 된다).
+    var isRunning: Bool { messages.items.contains { $0.authorKind == .agent && $0.state == .streaming } }
+
+    /// 보낼 수 있는가: 받는 직원이 정해졌고, 본문이 있고, 업로드가 끝났고(실패한 첨부도 없고), 보관된 주제가 아니다.
+    var canSendDraft: Bool {
+        guard let topic = selectedTopic, !topic.archived, !isSending else { return false }
+        let draft = draft
+        return composerRecipient.canSend && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.hasUploading && !draft.hasFailedAttachment
+    }
+
+    /// 입력창 글을 고친다(글자 입력). 지난 메시지 보기에서 벗어나면 그 상태를 끝낸다.
+    func setDraftText(_ text: String) {
+        guard let topicID = selectedTopicID else { return }
+        let messages = messages.items
+        mutateDraft(topicID) { $0.edit(text, history: TopicDraft.history(from: messages)) }
+    }
+
+    /// 후보 직원을 골라 본문의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
+    @discardableResult
+    func applyMention(_ member: Member, query: MentionQuery) -> Int {
+        let result = query.applying(member, to: draft.text)
+        setDraftText(result.text)
+        return result.caret
+    }
+
+    /// 입력창 글로 보낸다(I1·I3·I5). 진행 중이면 `mode`로 대기(`queue`)나 끼워 넣기(`steer`), 아니면 방식을 보내지 않는다.
+    /// 성공하면 글·첨부를 비우고 전달 상태를 남긴다. 실패하면 글·첨부·`client_message_id`를 그대로 둔다(재시도가 같은 값을 쓴다).
+    @discardableResult
+    func sendDraft(mode requested: SendMode = .queue) async -> Bool {
+        guard canSendDraft, let topicID = selectedTopicID else { return false }
+        let snapshot = draft
+        let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recipients = composerRecipient.explicitRecipients
+        let ids = snapshot.uploadedAttachmentIDs
+        let attachments = ids.isEmpty ? nil : ids
+        let mode: SendMode? = isRunning ? requested : nil
+        let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)
+        let make = makeClientMessageID
+        var clientID = ""
+        mutateDraft(topicID) { clientID = $0.tracker.id(for: fingerprint, make: make) }
+        isSending = true
+        defer { isSending = false }
+        guard let result = await submit(
+            text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID)
+        else { return false }
+        mutateDraft(topicID) { draft in
+            let keepsNewText = draft.text != snapshot.text
+            let typed = draft.text
+            draft.didSend()
+            if keepsNewText { draft.text = typed }
+            draft.deliveries = result.deliveries
+            draft.deliveryMode = mode
+        }
+        return true
+    }
+
+    /// 지난 메시지를 한 칸 불러온다(빈 입력에서 ↑, I8).
+    @discardableResult
+    func historyOlder() -> Bool {
+        guard let topicID = selectedTopicID else { return false }
+        let history = TopicDraft.history(from: messages.items)
+        var moved = false
+        mutateDraft(topicID) { moved = $0.historyOlder(history) }
+        return moved
+    }
+
+    @discardableResult
+    func historyNewer() -> Bool {
+        guard let topicID = selectedTopicID else { return false }
+        let history = TopicDraft.history(from: messages.items)
+        var moved = false
+        mutateDraft(topicID) { moved = $0.historyNewer(history) }
+        return moved
+    }
+
+    /// 지금 주제의 진행 중인 전달 전부를 멈춘다(정지 버튼·Esc, I4). 글은 그대로 둔다.
+    func stopAll() async { await requestInterrupt(profiles: nil) }
+
+    /// 그 직원의 전달만 멈춘다(작업 줄 중지, H4).
+    func stopAgent(profile: String) async { await requestInterrupt(profiles: [profile]) }
+
+    private func requestInterrupt(profiles: [String]?) async {
+        guard let plugin = clients?.plugin, let topicID = selectedTopicID else { return }
+        let targets = profiles ?? runningProfiles
+        notice = nil
+        do {
+            _ = try await plugin.interrupt(topicID: topicID, profiles: profiles)
+            if selectedTopicID == topicID { stopRequested.formUnion(targets) }
+        } catch {
+            notice = "중지하지 못했어요: \(describe(error))"
+        }
+    }
+
+    func isStopRequested(_ profile: String) -> Bool { stopRequested.contains(profile) }
+
+    func toggleActivityList(messageID: String) {
+        if expandedActivities.contains(messageID) { expandedActivities.remove(messageID) } else { expandedActivities.insert(messageID) }
+    }
+
+    // MARK: 첨부(I7)
+
+    /// 읽어 둔 파일을 올린다. 한도(개당 16MB·이미지 10개·전체 20개)를 넘는 것은 올리지 않고 `notice`로 알린다.
+    /// 칩은 올리는 동안 `uploading`이고 보내기는 막힌다.
+    func attach(_ files: [PendingFile]) async {
+        guard let plugin = clients?.plugin, let topicID = selectedTopicID, selectedTopic?.archived != true else { return }
+        notice = nil
+        var accepted: [(chip: AttachmentChip, file: PendingFile)] = []
+        for file in files {
+            let existing = (drafts[topicID]?.attachments ?? [])
+            if let rejection = AttachmentRules.check(name: file.name, mime: file.mime, size: file.data.count, existing: existing) {
+                notice = rejection.text
+                continue
+            }
+            let chip = AttachmentChip(
+                id: UUID().uuidString, name: file.name, mime: file.mime, size: file.data.count,
+                kind: AttachmentRules.kind(forMime: file.mime), state: .uploading)
+            mutateDraft(topicID) { $0.attachments.append(chip) }
+            accepted.append((chip, file))
+        }
+        for (chip, file) in accepted {
+            do {
+                let uploaded = try await plugin.uploadAttachment(topicID: topicID, name: file.name, mime: file.mime, data: file.data)
+                setChipState(topicID: topicID, chipID: chip.id, .uploaded(uploaded))
+            } catch {
+                setChipState(topicID: topicID, chipID: chip.id, .failed(TerminalErrorText.text(error)))
+                notice = "\(file.name): \(TerminalErrorText.text(error))"
+            }
+        }
+    }
+
+    /// 파일 경로로 첨부한다(＋ 파일 선택·끌어 놓기·Finder에서 복사한 파일 붙여넣기). 읽기는 화면 밖에서 한다.
+    func attach(urls: [URL]) async {
+        let results = await Task.detached(priority: .userInitiated) { urls.map { AttachmentRules.read(url: $0) } }.value
+        var files: [PendingFile] = []
+        for result in results {
+            switch result {
+            case .success(let file): files.append(file)
+            case .failure(let rejection): notice = rejection.text
+            }
+        }
+        if !files.isEmpty { await attach(files) }
+    }
+
+    func removeAttachment(chipID: String) {
+        guard let topicID = selectedTopicID else { return }
+        mutateDraft(topicID) { $0.attachments.removeAll { $0.id == chipID } }
+    }
+
+    private func setChipState(topicID: String, chipID: String, _ state: AttachmentChip.State) {
+        mutateDraft(topicID) { draft in
+            if let index = draft.attachments.firstIndex(where: { $0.id == chipID }) { draft.attachments[index].state = state }
+        }
+    }
+
+    // MARK: 칩 단축키(I6)
+
+    /// ⌘/: 다음 모델. 고를 수 있는 모델이 둘 미만이면 아무것도 하지 않는다.
+    func cycleModel() async {
+        guard let list = composer.models,
+              let next = SettingsCycle.nextModel(current: composer.settings?.model.value ?? list.current, in: list.models) else { return }
+        await updateSettings(SettingsUpdate(model: next))
+    }
+
+    /// ⌘⇧/: 다음 추론 능력.
+    func cycleReasoning() async {
+        guard composer.profile != nil else { return }
+        await updateSettings(SettingsUpdate(reasoning: SettingsCycle.nextReasoning(current: composer.settings?.reasoning.value)))
+    }
+
+    /// ⇧Tab: 다음 허용 정도.
+    func cyclePermission() async {
+        guard composer.profile != nil else { return }
+        await updateSettings(SettingsUpdate(permission: SettingsCycle.nextPermission(current: composer.settings?.permission.value)))
+    }
+
+    // MARK: 입력창 상태 보관(메모리)
+
+    private func mutateDraft(_ topicID: String, _ body: (inout TopicDraft) -> Void) {
+        var draft = drafts[topicID] ?? TopicDraft()
+        body(&draft)
+        drafts[topicID] = draft.isEmpty ? nil : draft
+    }
+
+    private func updateDelivery(topicID: String, _ delivery: Delivery) {
+        guard var draft = drafts[topicID], let index = draft.deliveries.firstIndex(where: { $0.id == delivery.id }) else { return }
+        if delivery.state == .done { draft.deliveries.remove(at: index) } else { draft.deliveries[index] = delivery }
+        drafts[topicID] = draft.isEmpty ? nil : draft
+    }
+
+    private func advanceDelivery(topicID: String, deliveryID: String, to state: DeliveryState) {
+        guard var draft = drafts[topicID], let index = draft.deliveries.firstIndex(where: { $0.id == deliveryID }),
+              draft.deliveries[index].state == .queued else { return }
+        draft.deliveries[index].state = state
+        drafts[topicID] = draft
+    }
+
+    // MARK: 프로젝트·직원·주제 관리(C5–C7)와 GATES 검색(G4)
+
+    /// 불러온 프로젝트 중 검색어에 맞는 것(요청 없음).
+    var visibleProjects: [Project] {
+        let items = projects.items
+        guard projectSearch.isActive, !projectSearch.query.isEmpty else { return items }
+        return items.filter { $0.name.localizedCaseInsensitiveContains(projectSearch.query) }
+    }
+
+    /// 검색을 열고 닫는다. 닫으면 검색어를 지운다.
+    func setProjectSearch(active: Bool, query: String) {
+        projectSearch = ProjectSearch(isActive: active, query: active ? query : "")
+    }
+
+    /// 지금 프로젝트의 담당을 지정한다(C5).
+    func assignLead(profile: String) async -> Bool {
+        guard let id = selectedProjectID else { return false }
+        return await changeProject(id) { try await $0.setLead(projectID: id, profile: profile) }
+    }
+
+    /// 담당 해제(C5). 다른 직원으로 대체하지 않는다.
+    func clearLead() async -> Bool {
+        guard let id = selectedProjectID else { return false }
+        return await changeProject(id) { try await $0.clearLead(projectID: id) }
+    }
+
+    /// 직원을 프로젝트에서 뺀다(C5). 진행 중인 일이 있으면 409로 거절되고 문구가 `notice`에 남는다.
+    func removeMember(profile: String) async -> Bool {
+        guard let id = selectedProjectID else { return false }
+        return await changeProject(id) { try await $0.removeMember(projectID: id, profile: profile) }
+    }
+
+    /// 프로젝트 이름 바꾸기(C6).
+    func renameProject(id: String, name: String) async -> Bool {
+        await changeProject(id) { try await $0.updateProject(id: id, name: name) }
+    }
+
+    /// 작업 폴더 바꾸기(G8). 진행 중인 일이 있으면 409(`project_busy`) 문구, 경로가 틀리면 `invalid_workspace` 문구가 `notice`에 남는다.
+    func changeWorkspace(id: String, path: String) async -> Bool {
+        let folder = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !folder.isEmpty else {
+            notice = "작업 폴더 경로를 입력해 주세요"
+            return false
+        }
+        return await changeProject(id, busyText: "이 프로젝트에 진행 중이거나 대기 중인 일이 있어 지금은 작업 폴더를 바꿀 수 없어요.") {
+            try await $0.updateProject(id: id, workspacePath: folder)
+        }
+    }
+
+    /// 작업 폴더 경로 자동완성(G3+). 서버가 홈 안의 폴더 이름만 돌려준다.
+    func completeFolder(_ prefix: String) async -> Result<FSCompletion, HejoError> {
+        guard let plugin = clients?.plugin else { return .failure(.unexpected("연결되어 있지 않음")) }
+        do { return .success(try await plugin.fsComplete(path: prefix)) } catch { return .failure(hejoError(error)) }
+    }
+
+    /// 연결한 서버가 이 Mac 자신(루프백 주소)인가. 아니면 서버의 폴더를 Finder로 열 수 없다.
+    var isServerLocal: Bool {
+        (try? ConnectionTarget(parsing: dependencies.currentAddress()))?.isLoopback ?? false
+    }
+
+    private func workspacePath(ofProject id: String) -> String? {
+        projects.items.first { $0.id == id }.map(\.workspacePath).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Finder에서 그 프로젝트의 작업 폴더를 보여 준다(G6). 같은 Mac 서버일 때만 한다(요청 없음).
+    @discardableResult
+    func revealWorkspace(projectID: String) -> Bool {
+        guard isServerLocal, let path = workspacePath(ofProject: projectID) else { return false }
+        fileRevealer.reveal(path: path)
+        return true
+    }
+
+    /// 작업 폴더 경로를 클립보드에 복사한다(G7, 요청 없음).
+    @discardableResult
+    func copyWorkspacePath(projectID: String) -> Bool {
+        guard let path = workspacePath(ofProject: projectID) else { return false }
+        clipboard.copy(path)
+        return true
+    }
+
+    private func changeProject(_ id: String, busyText: String? = nil, _ call: (PluginClient) async throws -> Project) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        notice = nil
+        do {
+            let project = try await call(plugin)
+            await projectsLoader?.replace(project)
+            return true
+        } catch HejoError.conflict(.projectBusy, _) where busyText != nil {
+            notice = busyText
+            return false
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    /// 프로젝트 삭제(C6). 진행 중인 일이 있으면 409로 거절되고 목록은 그대로다.
+    func deleteProject(id: String) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        notice = nil
+        do {
+            _ = try await plugin.deleteProject(id: id)
+            if selectedProjectID == id { deselectProject() }
+            _ = await projectsLoader?.remove(id: id)
+            return true
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    /// 주제 보관(C7). 보관한 주제는 목록에서 빠지고, 보고 있던 주제면 선택을 푼다. 진행 중인 일이 있으면 409로 거절된다.
+    func archiveTopic(id: String) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        notice = nil
+        do {
+            _ = try await plugin.archiveTopic(id: id)
+            // 보관한 주제를 먼저 목록에서 빼고(보고 있었다면 선택도 풀고) 서버 기준으로 다시 맞춘다(카운트 포함).
+            _ = await topicsLoader?.remove(id: id)
+            if selectedTopicID == id { clearTopicSelection() }
+            await topicsLoader?.reload()
+            return true
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    /// 주제 제목 바꾸기(C7). 보관된 주제는 409로 거절되고 문구가 `notice`에 남는다.
+    func renameTopic(id: String, title: String) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        guard NameRules.canSubmit(title, limit: ContractConstants.topicTitleMaxChars) else {
+            notice = "주제 제목을 입력해 주세요"
+            return false
+        }
+        notice = nil
+        do {
+            let topic = try await plugin.renameTopic(id: id, title: NameRules.trimmed(title))
+            await topicsLoader?.replace(topic)
+            if fallbackTopic?.id == id { fallbackTopic = topic }
+            return true
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    // MARK: 직원 정보(C8)
+
+    /// 직원 카드를 눌렀다: 정보 팝오버를 열고 `GET /agents/{profile}`와 이 주제의 설정을 읽는다.
+    func showAgentInfo(profile: String) async {
+        guard let plugin = clients?.plugin else { return }
+        agentInfoPanel = AgentInfoPanel(profile: profile)
+        let topicID = selectedTopicID
+        let info = await Self.attempt { try await plugin.agentInfo(profile: profile) }
+        var settings: Result<AgentSettings, HejoError>?
+        if let topicID { settings = await Self.attempt { try await plugin.settings(topicID: topicID, profile: profile) } }
+        guard agentInfoPanel?.profile == profile else { return }
+        switch info {
+        case .success(let value):
+            agentInfoPanel?.info = value
+            agentInfoPanel?.settings = try? settings?.get()
+            agentInfoPanel?.phase = .loaded
+        case .failure(let error):
+            agentInfoPanel?.settings = try? settings?.get()
+            agentInfoPanel?.phase = .failed(TerminalErrorText.text(error))
+        }
+    }
+
+    func dismissAgentInfo() { agentInfoPanel = nil }
+
+    /// 열려 있는 직원 정보 팝오버의 글.
+    var agentInfoSummary: AgentInfoSummary? {
+        guard let panel = agentInfoPanel else { return nil }
+        return AgentInfoSummary.make(
+            member: crew.first { $0.profile == panel.profile }, info: panel.info, settings: panel.settings,
+            models: composer.profile == panel.profile ? composer.models : nil, workspacePath: selectedProject?.workspacePath ?? "")
+    }
+
+    // MARK: 메시지 동작(H6·H7·H8)
+
+    /// 메시지 본문을 클립보드에 복사한다(요청 없음).
+    func copyMessage(id: String) {
+        guard let message = messages.items.first(where: { $0.id == id }) else { return }
+        clipboard.copy(message.text)
+    }
+
+    /// 실패한 직원 답을 다시 시도한다: 같은 사용자 메시지로 그 직원에게 새 전달을 만든다. 이전 실패 답은 그대로 남는다.
+    func retryDelivery(deliveryID: String) async -> Bool {
+        guard let plugin = clients?.plugin, let topicID = selectedTopicID, !retriedDeliveries.contains(deliveryID) else { return false }
+        notice = nil
+        do {
+            let result = try await plugin.retryDelivery(id: deliveryID)
+            retriedDeliveries.insert(deliveryID)
+            mutateDraft(topicID) { draft in
+                draft.deliveries = draft.deliveries.filter { $0.id != deliveryID } + result.deliveries
+                draft.deliveryMode = .queue
+            }
+            return true
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    /// 중지된 답을 되돌려 달라고 그 직원에게 요청한다(고정 문구를 `to:[직원]`으로 보낸다).
+    func requestUndo(messageID: String) async -> Bool {
+        guard let message = messages.items.first(where: { $0.id == messageID }), message.state == .cancelled,
+              let profile = message.authorProfile, !undoRequested.contains(messageID) else { return false }
+        let sent = await send(text: UndoRequest.text, to: [profile], topicID: message.topicID, mode: isRunning ? .queue : nil)
+        if sent { undoRequested.insert(messageID) }
+        return sent
+    }
+
+    // MARK: 대화 압축(I9+)
+
+    /// 이 (주제, 직원) 세션의 대화를 압축한다. 진행 중이면 하지 않는다. 끝나면 컨텍스트 사용량을 갱신한다.
+    func compressContext() async -> Bool {
+        guard let plugin = clients?.plugin, let topicID = selectedTopicID, let profile = composer.profile, !isCompressing else { return false }
+        guard !isRunning else {
+            notice = "답하는 중에는 대화를 압축할 수 없어요."
+            return false
+        }
+        notice = nil
+        isCompressing = true
+        defer { isCompressing = false }
+        do {
+            let result = try await plugin.compress(topicID: topicID, profile: profile)
+            if composer.profile == profile, selectedTopicID == topicID { composer.context = result.context }
+            if !result.compressed { notice = "압축할 대화가 아직 없어요." }
+            return result.compressed
+        } catch {
+            notice = describe(error)
+            return false
+        }
+    }
+
+    private func deselectProject() {
+        selectedProjectID = nil
+        observers["topics"]?.cancel()
+        topicsLoader = nil
+        topicsGeneration = -1
+        topics = ListState()
+        clearTopicSelection()
     }
 
     // MARK: 이벤트 스트림
@@ -557,10 +1108,18 @@ final class TerminalModel {
             refreshProject(data.topic.projectID)
         case .agentStatus:
             await projectsLoader?.apply(event)
-        case .messageCreated, .messageDelta:
+        case .messageCreated(let data):
+            if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
+                advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
+            }
+        case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
+            if let profile = data.message.authorProfile { stopRequested.remove(profile) }
+            settingsChangedWhileRunning = false
+            updateDelivery(topicID: data.topicID, data.delivery)
             if let usage = data.context, data.topicID == selectedTopicID, composer.profile == data.message.authorProfile {
                 var context = composer.context ?? AgentContext(topicID: data.topicID, profile: data.message.authorProfile ?? "")
                 context.used = usage.used
@@ -604,6 +1163,9 @@ final class TerminalModel {
     }
 
     private func describe(_ error: Error) -> String {
-        hejoError(error).description
+        TerminalErrorText.text(hejoError(error))
     }
 }
+
+/// 펫이 연결 클라이언트를 얻는 접점(`TerminalModelPetActions`).
+extension TerminalModel: PetPluginSource {}

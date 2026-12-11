@@ -5,7 +5,6 @@ import SwiftUI
 /// 터미널 화면 전체: 위쪽 막대, 왼쪽 GATES, 무빙워크, 가운데, 아래 활주로, 오른쪽 채팅(시안 v23의 영역·순서).
 struct TerminalRootView: View {
     @Bindable var model: TerminalModel
-    let onClose: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -13,7 +12,7 @@ struct TerminalRootView: View {
         ZStack(alignment: .top) {
             GridBackground()
             VStack(spacing: 0) {
-                TopBarView(model: model, onClose: onClose)
+                TopBarView(model: model)
                 HStack(alignment: .top, spacing: 0) {
                     VStack(spacing: 16) {
                         HStack(alignment: .top, spacing: 8) {
@@ -65,12 +64,11 @@ private struct ConnectorWire: View {
 
 struct TopBarView: View {
     let model: TerminalModel
-    let onClose: () -> Void
     @Environment(\.palette) private var palette
 
     var body: some View {
         HStack(spacing: 16) {
-            Button(action: onClose) {
+            Button { model.submit(.closeTerminal) } label: {
                 Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
             }
             .buttonStyle(.plain)
@@ -143,7 +141,7 @@ struct TopBarView: View {
 
     private var attention: some View {
         let count = model.attentionCount
-        return Button { model.jumpToNextAttention() } label: {
+        return Button { model.submit(.jumpToNextAttention) } label: {
             Text("내 답 필요 \(count)")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(count > 0 ? TerminalPalette.amberInk : palette.dim)
@@ -262,7 +260,7 @@ struct ConnectionGateView: View {
                     .font(.system(size: 13)).foregroundStyle(palette.cardSubtle)
                 if model.authProviders.isEmpty {
                     Text("로컬 Hermes의 세션 토큰은 다시 읽어서 시도해요.").font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
-                    Button("다시 연결") { model.reconnect() }.keyboardShortcut(.defaultAction)
+                    Button("다시 연결") { model.submit(.reconnect) }.keyboardShortcut(.defaultAction)
                 } else {
                     loginForm
                 }
@@ -272,7 +270,7 @@ struct ConnectionGateView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(model.connectionText.label).font(.system(size: 17, weight: .bold))
                 Text(error.description).font(.system(size: 13)).foregroundStyle(palette.cardSubtle)
-                Button("다시 연결") { model.reconnect() }.keyboardShortcut(.defaultAction)
+                Button("다시 연결") { model.submit(.reconnect) }.keyboardShortcut(.defaultAction)
                 addressForm
             }
         case .connected:
@@ -299,7 +297,7 @@ struct ConnectionGateView: View {
     private func submitAddress() {
         busy = true
         Task {
-            addressError = await model.changeAddress(address)
+            addressError = await model.perform(.changeAddress(address))
             busy = false
         }
     }
@@ -329,7 +327,7 @@ struct ConnectionGateView: View {
         guard let chosen = providers.first(where: { $0.name == provider }) ?? providers.first else { return }
         busy = true
         Task {
-            loginError = await model.login(provider: chosen.name, username: username, password: password)
+            loginError = await model.perform(.login(provider: chosen.name, username: username, password: password))
             password = ""
             busy = false
         }

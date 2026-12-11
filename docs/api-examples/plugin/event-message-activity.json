@@ -1,0 +1,20 @@
+{
+  "event": "message.activity",
+  "id": "a1b2-110",
+  "data": {
+    "topic_id": "topic_example_1",
+    "message_id": "msg_example_6",
+    "delivery_id": "dlv_example_4",
+    "author_profile": "atlas",
+    "activity": {
+      "id": "act_example_1",
+      "kind": "tool",
+      "name": "web_search",
+      "label": "web_search",
+      "context": "프리뷰 페이지 비교용 레퍼런스 검색",
+      "state": "running",
+      "started_at": "2026-01-01T00:11:00Z",
+      "ended_at": null
+    }
+  }
+}

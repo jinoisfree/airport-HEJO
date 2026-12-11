@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "랜딩 페이지 복제",
+      "workspace_path": "/srv/example-home/HEJO/랜딩 페이지"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "workspace_in_use",
+      "message": "다른 프로젝트가 이미 이 작업 폴더를 쓰고 있습니다.",
+      "details": {
+        "field": "workspace_path",
+        "project_id": "proj_example_1"
+      }
+    }
+  }
+}

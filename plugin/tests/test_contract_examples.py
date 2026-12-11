@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fake_hermes import Approval, Complete, Delta, Question, Usage
+from fake_hermes import Approval, Complete, Delta, Question, ToolEnd, ToolStart, Usage
 from harness import (
     MOUNT_PREFIX, REPO_ROOT, Env, async_test, make_env, mounted_app, parse_sse, shape_diff,
 )
@@ -29,8 +29,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json"}
-EXPECTED_HTTP_EXAMPLES = 70  # plugin/ 폴더의 http 예시 수(event-*.json 9개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
-EXPECTED_EVENT_EXAMPLES = 9
+EXPECTED_HTTP_EXAMPLES = 100  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_EVENT_EXAMPLES = 10
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -83,7 +83,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 26
+    assert len(table) == 33
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -110,6 +110,25 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("UPDATE topics SET archived = 1 WHERE id = 'topic_example_1'")
     elif name == "hire-templates-hermes-unavailable.json":
         env.fake.unavailable = True
+    elif name in ("interrupt-none.json", "agent-compress-ok.json"):
+        store.run("UPDATE deliveries SET state = 'done' WHERE state = 'running' AND topic_id = 'topic_example_1'")  # 진행 중인 전달이 없는 상태
+    elif name == "topics-rename-archived.json":
+        store.run("UPDATE topics SET archived = 1 WHERE id = 'topic_example_2'")
+    elif name == "deliveries-retry-ok.json":  # 실패한 전달 dlv_example_31(사용자 메시지 msg_example_30, atlas)
+        seed = Seeder(env.runtime)
+        seed.user_message("msg_example_30", "topic_example_1", 7, "@atlas 프리뷰 페이지를 다시 확인해줘", ["atlas"])
+        seed.delivery("dlv_example_31", "msg_example_30", "topic_example_1", "proj_example_1", "atlas", "tsess_example_2", "failed",
+                      error_code="hermes_error")
+    elif name == "agents-get-ok.json":  # 예시가 보여 주는 도구·스킬 구성
+        env.fake.toolset_configured = {"web": True, "browser": True, "github": False}
+        env.fake.profile_toolsets["atlas"] = {"web", "browser"}
+        env.fake.skill_names = ["screenshot-compare", "code-review"]
+        env.fake.profile_skills["atlas"] = {"screenshot-compare"}
+    elif name == "messages-send-replay.json":
+        first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
+        sent = await env.request("POST", first["path"], body=first["request"]["body"])
+        assert sent.status_code == 201
+        env.replay_first = sent.json()  # type: ignore[attr-defined]
     env.runtime.announcer.baseline_topic("topic_example_1")
 
 
@@ -134,15 +153,35 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         contract_world(Seeder(env.runtime), proj4=proj4)
         await _prepare(env, name)
         req = ex["request"]
-        query = dict(req.get("query") or {})
+        body = _with_home(req.get("body"))
+        if name == "attachments-upload-too-large.json":  # 자리표시를 디코드 16 MiB 초과 실제 base64로 바꾼다
+            import base64
+            body = {**body, "data_base64": base64.b64encode(b"\0" * (16 * 1024 * 1024 + 1)).decode()}
+        query = _with_home(dict(req.get("query") or {}))
         for key, value in list(query.items()):
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
-        response = await env.request(ex["method"], ex["path"], body=req.get("body"), query=query or None, headers=req.get("headers"))
+        response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
         problems += _compare(ex, response)
+        if name == "messages-send-replay.json" and response.status_code == 201 and response.json() != env.replay_first:  # type: ignore[attr-defined]
+            problems.append("재전송 응답이 처음 응답과 같지 않다")
         if ex["status"] < 400 or name.startswith("messages-send"):
             await env.idle()  # 전송 예시가 띄운 전달이 끝날 때까지(남기지 않는다)
     return problems
+
+
+def _with_home(value: Any) -> Any:
+    """예시의 가짜 홈(`/srv/example-home`, 예전 표기 `/home/example`)을 시험의 임시 HOME으로 바꾼다(작업 폴더 예시)."""
+    import os
+
+    home = os.path.realpath(os.path.expanduser("~"))
+    if isinstance(value, str):
+        return value.replace("/srv/example-home", home).replace("/home/example", home)
+    if isinstance(value, dict):
+        return {k: _with_home(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_with_home(v) for v in value]
+    return value
 
 
 def _compare(ex: dict[str, Any], response: Any) -> list[str]:
@@ -202,16 +241,16 @@ async def test_events_subscribe_example_request(tmp_path):
             assert [e.id for e in events[:5]] == [f"a1b2-{n}" for n in range(101, 106)]
 
 
-# -- 이벤트 9종 시나리오 ---------------------------------------------------------------------------------------------
+# -- 이벤트 10종 시나리오 ---------------------------------------------------------------------------------------------
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
 
 
 @async_test
-async def test_sse_scenario_emits_all_nine_events_with_example_shapes(tmp_path):
+async def test_sse_scenario_emits_all_ten_events_with_example_shapes(tmp_path):
     """전송·두 직원 응답·허락·질문·주제 상태 전환을 가짜 Hermes로 돌려 events 경로의 SSE 출력을 받는다.
 
-    9종이 모두 나오고 각 `data`의 키·종류가 `event-*.json`과 같고, `id`는 `<epoch>-<seq>`로 엄격히 증가하며,
+    10종이 모두 나오고 각 `data`의 키·종류가 `event-*.json`과 같고, `id`는 `<epoch>-<seq>`로 엄격히 증가하며,
     `since`로 다시 받으면 그 뒤 이벤트만(`message.delta` 제외) 온다.
     """
     async with make_env(tmp_path / "h") as env:
@@ -221,7 +260,8 @@ async def test_sse_scenario_emits_all_nine_events_with_example_shapes(tmp_path):
         async with env.stream() as stream:
             topic = await env.ok(await env.post(f"/projects/{pid}/topics", {"title": "프리뷰"}), 201)  # topic.updated(created)
             tid = topic["id"]
-            env.fake.script("mira", Delta("프리뷰 "), Delta("페이지를 만들었어요."), Usage(12840), Complete(used=12840))
+            env.fake.script("mira", Delta("프리뷰 "), ToolStart("tool_1", "web_search", "프리뷰 페이지 비교용 레퍼런스 검색"), ToolEnd("tool_1", "web_search"),
+                            Delta("페이지를 만들었어요."), Usage(12840), Complete(used=12840))
             env.fake.script("atlas", Delta("먼저 확인할게요. "), Approval(request_id="req_a1"), Delta("비교했습니다."), Complete(used=9000))
             await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "@mira @atlas 비교해줘", "to": ["mira", "atlas"]}), 201)
 
@@ -258,16 +298,17 @@ async def test_sse_scenario_emits_all_nine_events_with_example_shapes(tmp_path):
         "approval.resolved": pick("approval.resolved"),
         "question.requested": pick("question.requested"),
         "question.resolved": pick("question.resolved"),
-        "message.completed": pick("message.completed", lambda d: d["context"] is not None),
+        "message.completed": pick("message.completed", lambda d: d["context"] is not None and not d["message"]["activities"]),
         "agent.status": pick("agent.status", lambda d: d["topic_id"] is not None),
         "topic.updated": pick("topic.updated", lambda d: d["takeoff"]),
+        "message.activity": pick("message.activity"),
     }
     filenames = {
         "message.created": "event-message-created.json", "message.delta": "event-message-delta.json",
         "approval.requested": "event-approval-requested.json", "approval.resolved": "event-approval-resolved.json",
         "question.requested": "event-question-requested.json", "question.resolved": "event-question-resolved.json",
         "message.completed": "event-message-completed.json", "agent.status": "event-agent-status.json",
-        "topic.updated": "event-topic-updated.json",
+        "topic.updated": "event-topic-updated.json", "message.activity": "event-message-activity.json",
     }
     assert set(filenames) == set(EVENT_TYPES)
     for event_name, sse in chosen.items():

@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/agents/atlas/compress",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "agent_busy",
+      "message": "직원이 일하는 중이라 대화를 압축할 수 없습니다.",
+      "details": {
+        "profile": "atlas"
+      }
+    }
+  }
+}

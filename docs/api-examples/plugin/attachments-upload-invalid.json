@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/attachments",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "screenshot.png",
+      "mime": "image/png",
+      "data_base64": "***"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "data_base64가 올바른 base64가 아닙니다.",
+      "details": {
+        "field": "data_base64"
+      }
+    }
+  }
+}

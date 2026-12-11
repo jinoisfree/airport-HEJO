@@ -7,6 +7,7 @@ extension PageLoader where Item == Message {
     /// 메시지 이벤트를 이 주제(`topicID`)의 메시지 목록에 반영한다.
     /// - `message.created`: 목록 끝에 추가(이미 있으면 그대로 둔다).
     /// - `message.delta`: 그 메시지 본문에 조각을 이어 붙인다.
+    /// - `message.activity`: 그 메시지의 활동에 id로 합친다(`ActivityMerge`, 최대 50개). 목록에 없는 메시지면 무시한다.
     /// - `message.completed`: 전체 본문·상태로 바꾸고, 목록에 없으면 끝에 추가한다.
     public func apply(_ event: HejoEvent, topicID: String) {
         switch event {
@@ -14,6 +15,8 @@ extension PageLoader where Item == Message {
             if !contains(id: data.message.id) { insertAtEnd(data.message) }
         case .messageDelta(let data) where data.topicID == topicID:
             modify(id: data.messageID) { $0.text += data.text }
+        case .messageActivity(let data) where data.topicID == topicID:
+            modify(id: data.messageID) { ActivityMerge.merging(data.activity, into: &$0) }
         case .messageCompleted(let data) where data.topicID == topicID:
             insertAtEnd(data.message)
         default:
@@ -43,7 +46,7 @@ extension PageLoader where Item == Topic {
             case .archived:
                 counts.all = max(0, counts.all - 1)
                 counts[keyPath: bucket(topic.status)] = max(0, counts[keyPath: bucket(topic.status)] - 1)
-            case .status, .responder:
+            case .status, .responder, .renamed:
                 if let previous = data.previousStatus, previous != topic.status {
                     counts[keyPath: bucket(previous)] = max(0, counts[keyPath: bucket(previous)] - 1)
                     counts[keyPath: bucket(topic.status)] += 1

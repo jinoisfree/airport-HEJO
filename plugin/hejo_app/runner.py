@@ -41,11 +41,22 @@ class SessionRef:
 
 
 @dataclass(frozen=True)
+class RunnerAttachment:
+    """전달에 붙일 첨부 하나. `path`는 플러그인 개인 칸의 파일 경로(어댑터가 읽어 Hermes에 보낸다)."""
+
+    kind: Literal["image", "file"]
+    name: str
+    mime: str
+    path: str
+
+
+@dataclass(frozen=True)
 class TurnRequest:
     session: SessionRef
     delivery_id: str
     text: str
     context_block: str | None = None
+    attachments: tuple[RunnerAttachment, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,7 @@ class Skill:
 #   started | delta{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
 #   | question{request_id, questions[{qid, question, choices, multi_select}]}
 #   | request_cancelled{request_id, reason} | usage{used, limit}
+#   | activity{key, kind: tool|skill|thinking, name, context, state: running|done|failed}
 #   | completed{status, text, error, usage}
 TurnEvent = dict[str, Any]
 
@@ -110,7 +122,9 @@ TurnEvent = dict[str, Any]
 class HermesRunner(Protocol):
     def list_profiles(self) -> list[HermesProfile]: ...
 
-    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None) -> OpenedSession: ...
+    def open_session(
+        self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None
+    ) -> OpenedSession: ...
 
     def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]: ...
 
@@ -121,6 +135,16 @@ class HermesRunner(Protocol):
     def apply_settings(self, session: SessionRef, settings: RunnerSettings) -> AppliedSettings: ...
 
     def interrupt(self, session: SessionRef) -> None: ...
+
+    def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None: ...
+
+    def set_cwd(self, session: SessionRef, path: str) -> None:
+        """쉬고 있는 세션의 작업 폴더를 옮긴다(Hermes `session.cwd.set`). 진행 중이면 Hermes가 거절한다."""
+        ...
+
+    def compress(self, session: SessionRef) -> dict[str, int | None] | None:
+        """세션 대화를 압축한다. 압축했으면 `{used, limit}`(모르면 값이 `None`), Hermes가 압축하지 않았으면(중단·잠금) `None`."""
+        ...
 
     def list_models(self, profile: str) -> list[ModelOption]: ...
 
@@ -135,6 +159,10 @@ class HermesAdmin(Protocol):
     def list_skills(self, profile: str) -> list[Skill]: ...
 
     def set_skill(self, profile: str, name: str, enabled: bool) -> None: ...
+
+    def register_project(self, profile: str, name: str, path: str) -> None:
+        """작업 폴더를 그 프로필의 Hermes 프로젝트(`hermes_cli.projects_db`)로 등록한다. 같은 폴더가 이미 있으면 건너뛴다."""
+        ...
 
 
 @dataclass

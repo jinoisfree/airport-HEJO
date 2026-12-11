@@ -1,0 +1,28 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/fs/complete",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "path": "~/Doc"
+    }
+  },
+  "status": 200,
+  "response": {
+    "path": "~/Doc",
+    "items": [
+      {
+        "name": "Docker",
+        "path": "/srv/example-home/Docker"
+      },
+      {
+        "name": "Documents",
+        "path": "/srv/example-home/Documents"
+      }
+    ],
+    "truncated": false
+  }
+}

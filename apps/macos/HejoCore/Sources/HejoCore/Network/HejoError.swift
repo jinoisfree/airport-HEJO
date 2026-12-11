@@ -24,8 +24,12 @@ public enum ConnectionFailure: Sendable, Equatable {
 
 public enum NotFoundResource: Sendable, Equatable {
     case project, topic, pending, template
+    /// 없거나 다른 주제의 첨부 id(`attachment_not_found`).
+    case attachment
     /// Hermes에 없는 프로필.
     case profile
+    /// 없는 전달 id(`delivery_not_found`).
+    case delivery
 }
 
 /// 409 충돌의 구체적 이유(계약 12절).
@@ -35,6 +39,12 @@ public enum ConflictReason: Sendable, Equatable {
     case alreadyResolved
     case memberBusy, projectBusy, topicBusy
     case profileExists
+    /// 실패(`failed`)가 아닌 전달을 다시 시도하려 했다(`delivery_not_retryable`).
+    case deliveryNotRetryable
+    /// 그 (주제, 직원)에 진행 중인 전달이 있어 압축할 수 없다(`agent_busy`).
+    case agentBusy
+    /// 다른 HEJO 프로젝트가 같은 작업 폴더를 쓴다(`workspace_in_use`, `details["project_id"]`).
+    case workspaceInUse
     /// 계약 표에 없는 409 코드.
     case other
 }
@@ -64,6 +74,8 @@ public enum HejoError: Error, Sendable, Equatable {
 
     // 요청 오류
     case invalidRequest(ServerMessage)
+    /// 400 `invalid_workspace`: 작업 폴더가 홈 밖(`outside_home`)이거나 없거나(`not_found`) 폴더가 아니다(`not_a_directory`). `details["reason"]`에 이유.
+    case invalidWorkspace(ServerMessage)
     case invalidValue(ServerMessage)
     /// 설정에 모르는 필드. 값이 유효한데 Hermes가 지원하지 않는 것은 오류가 아니라 `applied: false`다.
     case unsupportedSetting(ServerMessage)
@@ -76,6 +88,10 @@ public enum HejoError: Error, Sendable, Equatable {
     case notAMember(profiles: [String], ServerMessage)
     /// 410: 페이지 커서 또는 이벤트 `since` 만료. 이미 보인 내용은 두고 처음부터 다시 불러온다.
     case cursorExpired(reason: CursorExpiredReason?, ServerMessage)
+    /// 413 `attachment_too_large`: 첨부 하나가 16 MiB(`ContractConstants.attachmentMaxBytes`)를 넘는다. 아무것도 저장되지 않았다.
+    case attachmentTooLarge(ServerMessage)
+    /// 400 `too_many_attachments`: 이미지 10개 또는 총 20개를 넘는다(`ContractConstants.attachmentMaxImages`·`attachmentMaxTotal`). 아무것도 저장되지 않았다.
+    case tooManyAttachments(ServerMessage)
 
     // 서버 오류
     case hermesUnavailable(ServerMessage)
@@ -109,8 +125,9 @@ public enum HejoError: Error, Sendable, Equatable {
     /// 서버가 알려 준 내용(있으면).
     public var serverMessage: ServerMessage? {
         switch self {
-        case .unauthorized(let m), .forbidden(let m), .invalidRequest(let m), .invalidValue(let m),
+        case .unauthorized(let m), .forbidden(let m), .invalidRequest(let m), .invalidWorkspace(let m), .invalidValue(let m),
              .unsupportedSetting(let m), .invalidCursor(let m), .noRecipient(let m),
+             .attachmentTooLarge(let m), .tooManyAttachments(let m),
              .hermesUnavailable(let m), .hermesError(let m), .databaseUnavailable(let m), .internalError(let m):
             return m
         case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m),
@@ -151,6 +168,7 @@ extension HejoError {
         let m = parseMessage(from: body)
         switch m.code {
         case "invalid_request": return .invalidRequest(m)
+        case "invalid_workspace": return .invalidWorkspace(m)
         case "invalid_value": return .invalidValue(m)
         case "unsupported_setting": return .unsupportedSetting(m)
         case "invalid_cursor": return .invalidCursor(m)
@@ -158,6 +176,13 @@ extension HejoError {
         case "topic_not_found": return .notFound(.topic, m)
         case "pending_not_found": return .notFound(.pending, m)
         case "template_not_found": return .notFound(.template, m)
+        case "attachment_not_found": return .notFound(.attachment, m)
+        case "delivery_not_found": return .notFound(.delivery, m)
+        case "delivery_not_retryable": return .conflict(.deliveryNotRetryable, m)
+        case "agent_busy": return .conflict(.agentBusy, m)
+        case "workspace_in_use": return .conflict(.workspaceInUse, m)
+        case "attachment_too_large": return .attachmentTooLarge(m)
+        case "too_many_attachments": return .tooManyAttachments(m)
         case "profile_not_found": return .notFound(.profile, m)
         case "topic_archived": return .conflict(.topicArchived, m)
         case "already_resolved": return .conflict(.alreadyResolved, m)
@@ -224,8 +249,9 @@ extension HejoError: CustomStringConvertible {
         case .frontendNotBuilt: return "Hermes 웹 화면이 빌드되지 않아 세션 토큰을 읽을 수 없습니다"
         case .sessionTokenNotFound: return "Hermes 페이지에서 세션 토큰을 찾지 못했습니다"
         case .noAuthProviders: return "Hermes에 로그인 제공자가 없습니다"
-        case .invalidRequest(let m), .invalidValue(let m), .unsupportedSetting(let m), .invalidCursor(let m),
-             .noRecipient(let m), .hermesUnavailable(let m), .hermesError(let m),
+        case .invalidRequest(let m), .invalidWorkspace(let m), .invalidValue(let m), .unsupportedSetting(let m), .invalidCursor(let m),
+             .noRecipient(let m), .attachmentTooLarge(let m), .tooManyAttachments(let m),
+             .hermesUnavailable(let m), .hermesError(let m),
              .databaseUnavailable(let m), .internalError(let m):
             return m.message ?? m.code ?? "오류"
         case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m), .cursorExpired(_, let m):

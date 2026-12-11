@@ -208,6 +208,88 @@ public struct AgentContext: Sendable, Equatable, Codable {
     }
 }
 
+/// 직원 정보의 도구 묶음 하나. `configured == false`면 연결(키 설정)이 필요하다.
+public struct AgentToolset: Sendable, Codable, Equatable {
+    public var name: String
+    public var configured: Bool
+    public var enabled: Bool
+
+    public init(name: String, configured: Bool, enabled: Bool) {
+        self.name = name
+        self.configured = configured
+        self.enabled = enabled
+    }
+}
+
+public struct AgentSkill: Sendable, Codable, Equatable {
+    public var name: String
+    public var enabled: Bool
+
+    public init(name: String, enabled: Bool) {
+        self.name = name
+        self.enabled = enabled
+    }
+}
+
+/// `GET /agents/{profile}`: 직원 이름·역할과 도구·스킬(Hermes 프로필 기준, 주제와 무관).
+public struct AgentInfo: Sendable, Codable, Equatable {
+    public var profile: String
+    public var displayName: String
+    public var role: String?
+    public var toolsets: [AgentToolset]
+    public var skills: [AgentSkill]
+
+    public init(
+        profile: String, displayName: String, role: String? = nil,
+        toolsets: [AgentToolset] = [], skills: [AgentSkill] = []
+    ) {
+        self.profile = profile
+        self.displayName = displayName
+        self.role = role
+        self.toolsets = toolsets
+        self.skills = skills
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case profile, role, toolsets, skills
+        case displayName = "display_name"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encode(role, forKey: .role)
+        try c.encode(toolsets, forKey: .toolsets)
+        try c.encode(skills, forKey: .skills)
+    }
+}
+
+/// `POST /topics/{id}/agents/{profile}/compress`의 응답: 컨텍스트 응답 모양에 `compressed`를 더한 평평한 JSON.
+/// 세션이 없으면 `compressed == false`이고 `context`는 조회와 같다.
+public struct CompressResult: Sendable, Equatable, Codable {
+    public var compressed: Bool
+    public var context: AgentContext
+
+    public init(compressed: Bool, context: AgentContext) {
+        self.compressed = compressed
+        self.context = context
+    }
+
+    enum CodingKeys: String, CodingKey { case compressed }
+
+    public init(from decoder: Decoder) throws {
+        compressed = try decoder.container(keyedBy: CodingKeys.self).decode(Bool.self, forKey: .compressed)
+        context = try AgentContext(from: decoder)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(compressed, forKey: .compressed)
+        try context.encode(to: encoder)
+    }
+}
+
 // MARK: - 고용
 
 public struct ToolsetRef: Sendable, Equatable, Codable, Hashable {

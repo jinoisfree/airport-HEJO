@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import CONTRACT_VERSION, PLUGIN_VERSION
+from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
 from .clock import Clock, SystemClock
 from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
@@ -70,6 +71,8 @@ def build_runtime(
         store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
         templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION,
     )
+    workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
+    attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
     if recover:
         engine.recover()
     return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, keepalive_seconds=keepalive_seconds)

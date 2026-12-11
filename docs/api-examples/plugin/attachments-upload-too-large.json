@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/attachments",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "big.bin",
+      "mime": "application/octet-stream",
+      "data_base64": "AAAA(자리표시: 재생 시험은 디코드 16 MiB 초과 base64로 바꿔 보낸다)"
+    }
+  },
+  "status": 413,
+  "response": {
+    "error": {
+      "code": "attachment_too_large",
+      "message": "첨부는 16 MiB까지 올릴 수 있습니다.",
+      "details": {
+        "max_bytes": 16777216
+      }
+    }
+  }
+}

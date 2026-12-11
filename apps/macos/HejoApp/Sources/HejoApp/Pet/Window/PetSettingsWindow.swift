@@ -19,10 +19,10 @@ final class PetSettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     let resetButton = NSButton(title: "펫 위치 초기화", target: nil, action: nil)
     private let settings: PetSettings
     private let threeTap: ThreeTapController
+    /// 이름·크기처럼 창이 직접 저장한 값을 화면에 맞춘다.
     var onChange: (() -> Void)?
-    var onPreview: (() -> Void)?
-    var onPreviewPointer: (() -> Void)?
-    var onResetPosition: (() -> Void)?
+    /// 체크 3개·미리보기 2개·위치 초기화(P4)는 이름 있는 동작으로 넘긴다. 저장과 반영은 `PetActionRunner`가 한다.
+    var onAction: ((PetAction) -> Void)?
 
     init(settings: PetSettings, threeTap: ThreeTapController) {
         self.settings = settings; self.threeTap = threeTap
@@ -102,12 +102,12 @@ final class PetSettingsWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         scaleValue.stringValue = "\(Int(settings.scalePercent.rounded()))%"
         onChange?()
     }
-    @objc private func bubbleChanged() { settings.bubbleAlwaysShown = bubbleCheck.state == .on; onChange?() }
-    @objc private func bubbleReplyChanged() { settings.bubbleReplyEnabled = bubbleReplyCheck.state == .on; onChange?() }
-    @objc private func threeTapChanged() { threeTap.setEnabled(threeTapCheck.state == .on); updateThreeTap() }
-    @objc private func previewTapped() { onPreview?() }
-    @objc private func pointerTapped() { onPreviewPointer?() }
-    @objc private func resetTapped() { onResetPosition?() }
+    @objc private func bubbleChanged() { onAction?(.setBubbleAlwaysShown(bubbleCheck.state == .on)) }
+    @objc private func bubbleReplyChanged() { onAction?(.setBubbleReplyEnabled(bubbleReplyCheck.state == .on)) }
+    @objc private func threeTapChanged() { onAction?(.setThreeTapEnabled(threeTapCheck.state == .on)); updateThreeTap() }
+    @objc private func previewTapped() { onAction?(.previewMotion) }
+    @objc private func pointerTapped() { onAction?(.previewPointer) }
+    @objc private func resetTapped() { onAction?(.resetPosition) }
 
     /// 엔터로 이름을 저장한다. 규칙에 어긋나면 저장하지 않고 이유를 보여 준다.
     func controlTextDidEndEditing(_ notification: Notification) { commitName() }

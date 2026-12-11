@@ -1,4 +1,4 @@
-"""공개 라우터: 계약 4절 경로 표 26행을 `/api/plugins/hejo_app` 접두 아래에 노출한다(접두는 마운트하는 쪽이 붙인다).
+"""공개 라우터: 계약 4절 경로 표 32행을 `/api/plugins/hejo_app` 접두 아래에 노출한다(접두는 마운트하는 쪽이 붙인다).
 
 - 요청 본문·쿼리는 서비스가 직접 검사한다(FastAPI 422가 새어 나가지 않게 핸들러는 `Request`만 받는다).
 - 모든 오류는 `{"error": {code, message, details?}}` 한 모양이다(`HejoRoute`가 예외를 이 모양으로 바꾼다).
@@ -63,6 +63,14 @@ async def _body(request: Request) -> Any:
         raise errors.invalid_request("요청 본문이 올바른 JSON이 아닙니다.") from None
 
 
+async def _optional_body(request: Request) -> Any:
+    """본문이 비어 있어도 되는 요청(`interrupt`): 비면 `None`."""
+    raw = await request.body()
+    if not raw.strip():
+        return None
+    return await _body(request)
+
+
 def _query(request: Request) -> dict[str, str]:
     return dict(request.query_params)
 
@@ -101,7 +109,7 @@ async def get_project(request: Request) -> Response:
 
 @router.patch("/projects/{project_id}", include_in_schema=False)
 async def update_project(request: Request) -> Response:
-    return _ok(_svc().update_project(_p(request, "project_id"), await _body(request)))
+    return _ok(await _svc().update_project(_p(request, "project_id"), await _body(request)))
 
 
 @router.delete("/projects/{project_id}", include_in_schema=False)
@@ -145,6 +153,11 @@ async def get_topic(request: Request) -> Response:
     return _ok(_svc().get_topic(_p(request, "topic_id")))
 
 
+@router.patch("/topics/{topic_id}", include_in_schema=False)
+async def rename_topic(request: Request) -> Response:
+    return _ok(_svc().rename_topic(_p(request, "topic_id"), await _body(request)))
+
+
 @router.post("/topics/{topic_id}/archive", include_in_schema=False)
 async def archive_topic(request: Request) -> Response:
     return _ok(_svc().archive_topic(_p(request, "topic_id")))
@@ -159,6 +172,21 @@ async def list_messages(request: Request) -> Response:
 @router.post("/topics/{topic_id}/messages", include_in_schema=False)
 async def send_message(request: Request) -> Response:
     return _ok(_svc().send_message(_p(request, "topic_id"), await _body(request)), 201)
+
+
+@router.post("/deliveries/{delivery_id}/retry", include_in_schema=False)
+async def retry_delivery(request: Request) -> Response:
+    return _ok(_svc().retry_delivery(_p(request, "delivery_id"), await _optional_body(request)), 201)
+
+
+@router.post("/topics/{topic_id}/attachments", include_in_schema=False)
+async def upload_attachment(request: Request) -> Response:
+    return _ok(_svc().upload_attachment(_p(request, "topic_id"), await _body(request)), 201)
+
+
+@router.post("/topics/{topic_id}/interrupt", include_in_schema=False)
+async def interrupt(request: Request) -> Response:
+    return _ok(await _svc().interrupt(_p(request, "topic_id"), await _optional_body(request)))
 
 
 # -- 대기(허락·질문) ----------------------------------------------------------------------------------------------
@@ -188,6 +216,16 @@ async def models(request: Request) -> Response:
     return _ok(await _svc().models(_query(request)))
 
 
+@router.post("/topics/{topic_id}/agents/{profile}/compress", include_in_schema=False)
+async def compress(request: Request) -> Response:
+    return _ok(await _svc().compress(_p(request, "topic_id"), _p(request, "profile"), await _optional_body(request)))
+
+
+@router.get("/agents/{profile}", include_in_schema=False)
+async def agent_info(request: Request) -> Response:
+    return _ok(await _svc().agent_info(_p(request, "profile")))
+
+
 @router.get("/topics/{topic_id}/agents/{profile}/context", include_in_schema=False)
 async def context(request: Request) -> Response:
     return _ok(await _svc().context(_p(request, "topic_id"), _p(request, "profile")))
@@ -202,6 +240,11 @@ async def hire_templates(request: Request) -> Response:
 @router.post("/hire", include_in_schema=False)
 async def hire(request: Request) -> Response:
     return _ok(await _svc().hire(await _body(request)), 201)
+
+
+@router.get("/fs/complete", include_in_schema=False)
+async def fs_complete(request: Request) -> Response:
+    return _ok(_svc().fs_complete(_query(request)))
 
 
 @router.get("/summary", include_in_schema=False)

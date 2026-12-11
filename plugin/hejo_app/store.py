@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from .clock import Clock, format_ts
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_V1 = """
 CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL);
@@ -164,8 +164,48 @@ CREATE TABLE topic_departures (
 );
 """
 
+# 6단계(1→2): 첨부·활동·전송 멱등 키. 기존 표의 데이터는 그대로 두고(제자리 이전) 표와 컬럼만 더한다.
+_SCHEMA_V2 = """
+CREATE TABLE attachments (
+  id TEXT PRIMARY KEY,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  path TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX attachments_topic ON attachments(topic_id);
+CREATE TABLE message_activities (
+  ord INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  context TEXT,
+  state TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX message_activities_message ON message_activities(message_id);
+CREATE TABLE client_messages (
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  client_message_id TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (topic_id, client_message_id)
+);
+ALTER TABLE messages ADD COLUMN attachment_ids TEXT;
+ALTER TABLE messages ADD COLUMN activities_truncated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE deliveries ADD COLUMN steer_of TEXT;
+ALTER TABLE projects ADD COLUMN workspace_path TEXT;
+ALTER TABLE topic_sessions ADD COLUMN cwd TEXT
+"""
+
 # (버전, SQL). 새 버전은 뒤에 더한다. 이행은 한 트랜잭션이고 실패하면 되돌린다.
-MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1)]
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2)]
 
 
 class StoreError(Exception):

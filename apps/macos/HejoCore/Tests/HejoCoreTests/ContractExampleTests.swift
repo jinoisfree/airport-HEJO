@@ -28,6 +28,9 @@ enum ExpectedFailure {
     case invalidRequest
     case invalidValue
     case invalidCursor
+    case invalidWorkspace
+    case attachmentTooLarge
+    case tooManyAttachments
     case notFound(NotFoundResource)
     case hermesUnavailable
     case databaseUnavailable
@@ -40,6 +43,8 @@ enum ExpectedFailure {
         case (.unauthorized, .unauthorized), (.forbidden, .forbidden), (.noRecipient, .noRecipient),
              (.notAMember, .notAMember), (.unsupportedSetting, .unsupportedSetting),
              (.invalidRequest, .invalidRequest), (.invalidValue, .invalidValue), (.invalidCursor, .invalidCursor),
+             (.invalidWorkspace, .invalidWorkspace),
+             (.attachmentTooLarge, .attachmentTooLarge), (.tooManyAttachments, .tooManyAttachments),
              (.hermesUnavailable, .hermesUnavailable), (.databaseUnavailable, .databaseUnavailable),
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders),
              (.frontendNotBuilt, .frontendNotBuilt):
@@ -75,9 +80,15 @@ struct ExampleCase: Sendable {
 
 private func raw(_ pairs: [String: JSONValue]) -> Data { jsonObject(pairs) }
 
+/// 타입 있는 인자로는 만들 수 없는 요청(잘못된 mode·깨진 base64 등)을 예시의 요청 본문 그대로 보낸다.
+private func exampleBody(_ name: String) throws -> Data {
+    let example = try ExampleFiles.load("plugin", name)
+    return try JSONEncoder().encode(try #require(example.body))
+}
+
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(70개). 이벤트 단건 `event-*.json`(9)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(100개). 이벤트 단건 `event-*.json`(10)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -93,6 +104,26 @@ let pluginCases: [String: ExampleCase] = [
     "projects-create-lead-not-member.json": .plugin(.notAMember) {
         .model(try await $0.createProject(name: "블로그 연재", members: ["mira"], lead: "atlas"))
     },
+    // 6단계: 프로젝트 작업 폴더.
+    "projects-create-with-workspace.json": .plugin {
+        .model(try await $0.createProject(
+            name: "포트폴리오 사이트", members: ["atlas"], lead: "atlas", workspacePath: "~/Documents/portfolio"))
+    },
+    "projects-create-invalid-workspace.json": .plugin(.invalidWorkspace) {
+        .model(try await $0.createProject(name: "시스템 정리", workspacePath: "/var/example-data"))
+    },
+    "projects-create-workspace-in-use.json": .plugin(.conflict(.workspaceInUse)) {
+        .model(try await $0.createProject(name: "랜딩 페이지 복제", workspacePath: "/srv/example-home/HEJO/랜딩 페이지"))
+    },
+    "projects-update-workspace-ok.json": .plugin {
+        .model(try await $0.updateProject(id: "proj_example_3", workspacePath: "~/Documents/blog"))
+    },
+    "projects-update-workspace-busy.json": .plugin(.conflict(.projectBusy)) {
+        .model(try await $0.updateProject(id: "proj_example_1", workspacePath: "/srv/example-home/Documents/landing"))
+    },
+    "fs-complete-ok.json": .plugin { .model(try await $0.fsComplete(path: "~/Doc")) },
+    "fs-complete-invalid.json": .plugin(.invalidWorkspace) { .model(try await $0.fsComplete(path: "/var/lo")) },
+
     "projects-get-ok.json": .plugin { .model(try await $0.project(id: "proj_example_1")) },
     "projects-get-not-found.json": .plugin(.notFound(.project)) { .model(try await $0.project(id: "proj_missing")) },
     "projects-update-ok.json": .plugin {
@@ -145,6 +176,15 @@ let pluginCases: [String: ExampleCase] = [
     },
     "topics-get-ok.json": .plugin { .model(try await $0.topic(id: "topic_example_1")) },
     "topics-get-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.topic(id: "topic_missing")) },
+    "topics-rename-ok.json": .plugin {
+        .model(try await $0.renameTopic(id: "topic_example_1", title: "  프리뷰 페이지 최종 점검 "))
+    },
+    "topics-rename-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.renameTopic(id: "topic_example_1", title: "   "))
+    },
+    "topics-rename-archived.json": .plugin(.conflict(.topicArchived)) {
+        .model(try await $0.renameTopic(id: "topic_example_2", title: "새 제목"))
+    },
     "topics-archive-ok.json": .plugin { .model(try await $0.archiveTopic(id: "topic_example_2")) },
     "topics-archive-busy.json": .plugin(.conflict(.topicBusy)) {
         .model(try await $0.archiveTopic(id: "topic_example_1"))
@@ -172,6 +212,84 @@ let pluginCases: [String: ExampleCase] = [
     },
     "messages-send-invalid.json": .plugin(.invalidRequest) {
         .model(try await $0.sendMessage(topicID: "topic_example_1", text: "   "))
+    },
+
+    // 6단계: 멱등 키·첨부·전송 방식.
+    "messages-send-with-attachments.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "@atlas 첨부한 화면과 보고서를 보고 비교해줘", to: ["atlas"],
+            clientMessageID: "cmid_example_1", attachments: ["att_example_1", "att_example_2"], mode: .queue))
+    },
+    "messages-send-steer.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "방향을 바꿔서 푸터부터 확인해줘", to: ["atlas"],
+            clientMessageID: "cmid_example_2", mode: .steer))
+    },
+    "messages-send-replay.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "@atlas 첨부한 화면과 보고서를 보고 비교해줘", to: ["atlas"],
+            clientMessageID: "cmid_example_1", attachments: ["att_example_1", "att_example_2"], mode: .queue))
+    },
+    // 허용되지 않은 mode는 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "messages-send-invalid-mode.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/topics/topic_example_1/messages",
+            body: try exampleBody("messages-send-invalid-mode.json"))
+        return .verified
+    },
+    "messages-send-attachment-not-found.json": .plugin(.notFound(.attachment)) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "첨부를 보고 정리해줘", to: ["atlas"], attachments: ["att_example_missing"]))
+    },
+    "messages-send-too-many-attachments.json": .plugin(.tooManyAttachments) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "이미지를 모두 비교해줘", to: ["atlas"],
+            attachments: (11...21).map { "att_example_\($0)" }))
+    },
+    // 8바이트 PNG 머리말 `89 50 4E 47 0D 0A 1A 0A`의 base64가 예시 본문과 같다.
+    "attachments-upload-ok.json": .plugin {
+        .model(try await $0.uploadAttachment(
+            topicID: "topic_example_1", name: "screenshot.png", mime: "image/png",
+            data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])))
+    },
+    // 예시 본문의 data_base64는 자리표시이므로 원시 호출로 그대로 보낸다. 실제 16 MiB 초과 업로드는 아래 별도 시험이 다룬다.
+    "attachments-upload-too-large.json": .plugin(.attachmentTooLarge) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/topics/topic_example_1/attachments",
+            body: try exampleBody("attachments-upload-too-large.json"))
+        return .verified
+    },
+    // 깨진 base64는 `Data`로는 만들 수 없어 원시 호출로 보낸다.
+    "attachments-upload-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/topics/topic_example_1/attachments",
+            body: try exampleBody("attachments-upload-invalid.json"))
+        return .verified
+    },
+    "interrupt-ok.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1", profiles: ["atlas"])) },
+    "interrupt-none.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1")) },
+    "interrupt-topic-not-found.json": .plugin(.notFound(.topic)) {
+        .model(try await $0.interrupt(topicID: "topic_missing"))
+    },
+
+    "deliveries-retry-ok.json": .plugin { .model(try await $0.retryDelivery(id: "dlv_example_31")) },
+    "deliveries-retry-not-found.json": .plugin(.notFound(.delivery)) {
+        .model(try await $0.retryDelivery(id: "dlv_missing"))
+    },
+    "deliveries-retry-not-retryable.json": .plugin(.conflict(.deliveryNotRetryable)) {
+        .model(try await $0.retryDelivery(id: "dlv_example_4"))
+    },
+
+    "agents-get-ok.json": .plugin { .model(try await $0.agentInfo(profile: "atlas")) },
+    "agents-get-not-found.json": .plugin(.notFound(.profile)) { .model(try await $0.agentInfo(profile: "ghost")) },
+    "agent-compress-ok.json": .plugin {
+        .model(try await $0.compress(topicID: "topic_example_1", profile: "atlas"))
+    },
+    "agent-compress-busy.json": .plugin(.conflict(.agentBusy)) {
+        .model(try await $0.compress(topicID: "topic_example_1", profile: "atlas"))
+    },
+    "agent-compress-not-a-member.json": .plugin(.notAMember) {
+        .model(try await $0.compress(topicID: "topic_example_1", profile: "ghost"))
     },
 
     "pending-list-ok.json": .plugin { .model(try await $0.pending()) },
@@ -264,7 +382,7 @@ let pluginCases: [String: ExampleCase] = [
     "events-subscribe.json": .plugin {
         var received: [StreamedEvent] = []
         for try await event in try await $0.events(since: "a1b2-100") { received.append(event) }
-        #expect(received.count == 9, "events-subscribe: 스트림에서 9종이 모두 나와야 한다")
+        #expect(received.count == 10, "events-subscribe: 스트림에서 10종이 모두 나와야 한다")
         return .verified
     },
     "events-since-expired.json": .plugin(.cursorExpired(.retention)) {
@@ -342,7 +460,7 @@ let excludedHermesExamples: Set<String> = [
     "toolsets-list-ok.json", "toolsets-toggle-ok.json", "toolsets-toggle-profile-not-found-404.json",
 ]
 
-/// 이벤트 9종의 계약 순서(11.2절 이벤트 표)와 단건 예시 파일.
+/// 이벤트 10종의 계약 순서(11.2절 이벤트 표)와 단건 예시 파일.
 let eventExampleFiles: [(event: String, file: String)] = [
     ("message.created", "event-message-created.json"),
     ("message.delta", "event-message-delta.json"),
@@ -353,6 +471,7 @@ let eventExampleFiles: [(event: String, file: String)] = [
     ("message.completed", "event-message-completed.json"),
     ("agent.status", "event-agent-status.json"),
     ("topic.updated", "event-topic-updated.json"),
+    ("message.activity", "event-message-activity.json"),
 ]
 
 // MARK: - 재생 엔진
@@ -437,7 +556,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 70개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 100개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -447,7 +566,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 70)
+        #expect(checked == 100)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -466,12 +585,12 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 80: HTTP 70 + 이벤트 단건 9 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 111: HTTP 100 + 이벤트 단건 10 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 80)
+        #expect(onDisk.count == 111)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -489,7 +608,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(26행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(33행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -503,7 +622,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 26, "경로 표 행 수")
+        #expect(rows.count == 33, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {
@@ -583,9 +702,9 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 단건 예시 9개: 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 단건 예시 10개: 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
-        #expect(eventExampleFiles.count == 9)
+        #expect(eventExampleFiles.count == 10)
         var checked = 0
         for (name, file) in eventExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
@@ -596,10 +715,10 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 9)
+        #expect(checked == 10)
     }
 
-    @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 9종이 같은 순서·같은 id로 나온다")
+    @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")
     func sseExampleIsChunkingIndependent() throws {
         let sse = try ExampleFiles.data("plugin", "events.sse")
         var events: [(event: String, id: String, data: JSONValue)] = []
@@ -610,7 +729,7 @@ struct ContractExampleTests {
         // 기대값은 파서와 독립으로 만든다: 빈 줄로 블록을 나누고 `data:` 줄 값을 `\n`으로 잇는다.
         let text = String(decoding: sse, as: UTF8.self)
         let blocks = text.components(separatedBy: "\n\n").filter { !$0.isEmpty }
-        #expect(blocks.count == 9)
+        #expect(blocks.count == 10)
         var expectedRawData: [String] = []
         for block in blocks {
             let lines = block.split(separator: "\n", omittingEmptySubsequences: false)
@@ -627,7 +746,7 @@ struct ContractExampleTests {
                 messages += parser.feed(sse.subdata(in: offset..<end))
                 offset = end
             }
-            #expect(messages.count == 9, "조각 \(chunkSize)바이트: 이벤트 수")
+            #expect(messages.count == 10, "조각 \(chunkSize)바이트: 이벤트 수")
             #expect(messages.map(\.event) == events.map { Optional($0.event) }, "조각 \(chunkSize)바이트: 순서")
             #expect(messages.map(\.id) == events.map { Optional($0.id) }, "조각 \(chunkSize)바이트: id")
             #expect(messages.map(\.data) == expectedRawData, "조각 \(chunkSize)바이트: 여러 줄 data는 \\n으로 이어 붙는다")
@@ -640,7 +759,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("events.sse를 PluginClient.events로 받으면 9종이 같은 순서·id로 타입 있는 이벤트가 된다")
+    @Test("events.sse를 PluginClient.events로 받으면 10종이 같은 순서·id로 타입 있는 이벤트가 된다")
     func eventsStreamThroughClient() async throws {
         let subscribe = try ExampleFiles.load("plugin", "events-subscribe.json")
         let server = MockServer()
@@ -650,7 +769,7 @@ struct ContractExampleTests {
         var received: [StreamedEvent] = []
         for try await event in try await client.events(since: "a1b2-100") { received.append(event) }
         #expect(received.map(\.event.name) == eventExampleFiles.map(\.event))
-        #expect(received.map(\.id) == (101...109).map { "a1b2-\($0)" })
+        #expect(received.map(\.id) == (101...110).map { "a1b2-\($0)" })
         #expect(server.requests.first?.header("Accept") == "text/event-stream")
         #expect(server.requests.first?.queryItems == ["since": "a1b2-100"])
     }
@@ -668,6 +787,7 @@ func encodedPayload(_ event: HejoEvent) throws -> JSONValue {
     case .messageCompleted(let d): return try encodedJSON(d)
     case .agentStatus(let d): return try encodedJSON(d)
     case .topicUpdated(let d): return try encodedJSON(d)
+    case .messageActivity(let d): return try encodedJSON(d)
     case .unknown(let name): throw HejoError.decoding("알 수 없는 이벤트 \(name)")
     }
 }

@@ -1,0 +1,57 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "@atlas 첨부한 화면과 보고서를 보고 비교해줘",
+      "to": [
+        "atlas"
+      ],
+      "client_message_id": "cmid_example_1",
+      "attachments": [
+        "att_example_1",
+        "att_example_2"
+      ],
+      "mode": "queue"
+    }
+  },
+  "status": 201,
+  "response": {
+    "message": {
+      "id": "msg_example_20",
+      "topic_id": "topic_example_1",
+      "seq": 7,
+      "author_kind": "user",
+      "author_profile": null,
+      "delivery_id": null,
+      "text": "@atlas 첨부한 화면과 보고서를 보고 비교해줘",
+      "state": "completed",
+      "recipients": [
+        "atlas"
+      ],
+      "cleared": false,
+      "error": null,
+      "created_at": "2026-01-01T00:20:00Z",
+      "completed_at": "2026-01-01T00:20:00Z",
+      "activities": [],
+      "activities_truncated": false
+    },
+    "deliveries": [
+      {
+        "id": "dlv_example_20",
+        "message_id": "msg_example_20",
+        "recipient_profile": "atlas",
+        "topic_session_id": "tsess_example_2",
+        "state": "queued",
+        "reply_message_id": null,
+        "error": null
+      }
+    ],
+    "recipient_rule": "mention"
+  }
+}

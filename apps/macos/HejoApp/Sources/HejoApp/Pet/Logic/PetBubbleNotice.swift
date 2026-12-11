@@ -104,9 +104,12 @@ struct PetNoticeEngine {
                              id: "failure:\(project.id)", workState: .failed, actions: [.openTerminal])
         }
         let writers = Array(NSOrderedSet(array: snapshot.projects.flatMap(\.boardingMembers))).compactMap { $0 as? String }
-        let writingDetail = writers.isEmpty ? "작성 중…" : writers.joined(separator: ", ") + " 작성 중…"
+        let signals = PetSignals(snapshot)
+        var writingDetail = writers.isEmpty ? "작성 중…" : writers.joined(separator: ", ") + " 작성 중…"
+        // 최신 활동 이름(도구·스킬·생각)이 있으면 '작성 중' 줄 끝에 붙인다(새 말풍선 종류는 만들지 않는다).
+        if let activity = signals.activityName { writingDetail += " · " + activity }
         // 내가 보낸 말의 답을 기다리는 중(원본의 '입력 중')은 답장 알림보다 앞선다.
-        if PetSignals(snapshot).awaitingReply {
+        if signals.awaitingReply {
             return PetNotice(kind: .writing, headline: "답변을 생각하고 있어요", detail: writingDetail, id: "writing")
         }
         if let current { return current }

@@ -2,6 +2,25 @@
 import Foundation
 import HejoCore
 
+/// 말풍선·자세에 붙이는 최신 활동 이름 한 줄(`message.activity`의 `label`). 순수 값이라 AppKit 없이 시험한다.
+struct ActivityLine: Equatable {
+    static let maximumLength = 24
+    var kind: ActivityKind
+    var text: String
+
+    init(kind: ActivityKind, text: String) { self.kind = kind; self.text = text }
+
+    /// 직원 답의 활동 목록(시작 시각 순)에서 가장 최근에 시작한 진행 중 활동. 없으면 `nil`.
+    /// 이름은 공백을 정리하고 `maximumLength`자를 넘으면 `…`로 줄인다. `args`·`context`는 쓰지 않는다.
+    static func latest(in activities: [Activity]) -> ActivityLine? {
+        guard let running = activities.last(where: { $0.state == .running }) else { return nil }
+        let source = running.label.isEmpty ? running.name : running.label
+        let text = source.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !text.isEmpty else { return nil }
+        return ActivityLine(kind: running.kind, text: text.count > maximumLength ? String(text.prefix(maximumLength - 1)) + "…" : text)
+    }
+}
+
 /// 펫이 읽는 HejoCore 상태의 사본(터미널 모델에서 뽑는다). AppKit과 네트워크 없이 시험할 수 있다.
 struct PetSnapshot: Equatable {
     struct Project: Equatable {
@@ -38,6 +57,8 @@ struct PetSnapshot: Equatable {
     var hasStreamingMessage = false
     /// 활주로가 보여 줄 이륙(있으면).
     var takeoff: Takeoff?
+    /// 지금 주제에서 쓰는 중인 직원 답의 최신 활동(도구·스킬·생각). 진행 중(`running`)인 것만 담는다.
+    var activity: ActivityLine?
 
     /// 말풍선 배지에 쓰는 '내 답 필요 N'(답이 필요한 주제 수).
     var attentionCount: Int { Set(pending.map(\.topicID)).count }
@@ -58,6 +79,8 @@ struct PetSignals: Equatable {
     var working = false
     /// 내가 보낸 말의 답을 기다린다 → 컴퓨터 자세.
     var awaitingReply = false
+    /// 작업 중·답 대기일 때 붙이는 최신 활동 이름(말풍선 '작성 중'에 덧붙는다). 작업 중이 아니면 `nil`.
+    var activityName: String?
 
     init() {}
 
@@ -68,6 +91,7 @@ struct PetSignals: Equatable {
         working = snapshot.projects.contains { $0.status == .boarding }
         awaitingReply = snapshot.hasStreamingMessage
             || (snapshot.lastMessage?.fromUser == true && snapshot.selectedTopicStatus == .boarding)
+        if working || awaitingReply { activityName = snapshot.activity?.text }
     }
 
     /// 원본 `taskState`에 해당한다(오류면 failed, 작업 중이면 running, 아니면 idle).

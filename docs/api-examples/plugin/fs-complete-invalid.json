@@ -1,0 +1,24 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/fs/complete",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "path": "/var/lo"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_workspace",
+      "message": "홈 폴더 밖의 경로는 찾을 수 없습니다.",
+      "details": {
+        "field": "path",
+        "reason": "outside_home"
+      }
+    }
+  }
+}

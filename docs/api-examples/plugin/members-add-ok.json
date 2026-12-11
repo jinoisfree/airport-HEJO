@@ -19,6 +19,7 @@
     "id": "proj_example_3",
     "name": "블로그 연재",
     "description": "",
+    "workspace_path": "/srv/example-home/HEJO/블로그 연재",
     "lead_profile": "mira",
     "status": "OPEN",
     "topic_count": 0,

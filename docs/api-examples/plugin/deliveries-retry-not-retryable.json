@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/deliveries/dlv_example_4/retry",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "delivery_not_retryable",
+      "message": "실패한 전달만 다시 시도할 수 있습니다.",
+      "details": {
+        "delivery_id": "dlv_example_4",
+        "state": "done"
+      }
+    }
+  }
+}

@@ -160,12 +160,12 @@ async def test_subscribers_are_released_on_disconnect(hermes_home):
         await wait_for(lambda: env.runtime.bus.subscriber_count == 0)
 
 
-def test_event_bus_rejects_unknown_types_and_keeps_nine_types(tmp_path):
+def test_event_bus_rejects_unknown_types_and_keeps_ten_types(tmp_path):
     store = Store(tmp_path / "e.db", TestClock())
     bus = EventBus(store)
     with pytest.raises(ValueError):
         bus.emit("message.deleted", {})
-    assert len(EVENT_TYPES) == 9 and len(set(EVENT_TYPES)) == 9
+    assert len(EVENT_TYPES) == 10 and len(set(EVENT_TYPES)) == 10 and EVENT_TYPES[9] == "message.activity"
 
 
 # -- 발생 순서(11.4) ----------------------------------------------------------------------------------------------

@@ -1,0 +1,42 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "이미지를 모두 비교해줘",
+      "to": [
+        "atlas"
+      ],
+      "attachments": [
+        "att_example_11",
+        "att_example_12",
+        "att_example_13",
+        "att_example_14",
+        "att_example_15",
+        "att_example_16",
+        "att_example_17",
+        "att_example_18",
+        "att_example_19",
+        "att_example_20",
+        "att_example_21"
+      ]
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "too_many_attachments",
+      "message": "이미지는 한 번에 10개까지 보낼 수 있습니다.",
+      "details": {
+        "kind": "image",
+        "max": 10,
+        "count": 11
+      }
+    }
+  }
+}

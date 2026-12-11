@@ -1,0 +1,24 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "title": "   "
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "title은 공백을 뺀 1~120자의 문자열이어야 합니다.",
+      "details": {
+        "field": "title"
+      }
+    }
+  }
+}

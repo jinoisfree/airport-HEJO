@@ -11,17 +11,42 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from . import context_attach, routing, settings as settings_mod
 from .announce import Announcer
+from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
 from .ids import new_id
-from .runner import HermesError, HermesRunner, HermesUnavailable, SessionRef, TurnRequest
+from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, SessionRef, TurnRequest
 from .store import Store
 from .views import Views
 
 log = logging.getLogger("hejo_app")
+
+THINKING_LABEL = "생각 중"
+
+
+def clean_context(value: Any) -> str | None:
+    """Hermes `context`를 공백 정리 뒤 최대 120자로 자른다(넘으면 119자+`…`). 없거나 비면 `None`."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > ACTIVITY_CONTEXT_MAX_CHARS:
+        return text[: ACTIVITY_CONTEXT_MAX_CHARS - 1] + "…"
+    return text
+
+
+@dataclass
+class _ActivityState:
+    """한 전달의 활동 대응: Hermes 키(tool_id, `gen:<name>`) → 활동 id, 열린 생각 구간의 활동 id."""
+
+    keys: dict[str, str] = field(default_factory=dict)
+    thinking: str | None = None
 
 
 class Engine:
@@ -29,6 +54,10 @@ class Engine:
         self.store, self.bus, self.views, self.runner, self.announcer = store, bus, views, runner, announcer
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[str, asyncio.Lock] = {}
+        self._live: dict[str, asyncio.Event] = {}  # 전달 id → Hermes 턴이 시작되어 끼워 넣을 수 있게 됨(또는 끝남)
+        self._steer_pending: set[str] = set()  # 만들어졌지만 아직 Hermes에 끼워 넣지 않은 steer 전달
+        self._acts: dict[str, _ActivityState] = {}
+        self._plans: dict[str, context_attach.ContextPlan] = {}
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
@@ -60,7 +89,21 @@ class Engine:
     # -- 전송 직후 ----------------------------------------------------------------------------------------------
     def schedule_after_send(self, message_id: str, delivery_ids: list[str]) -> None:
         """전송 응답 직후: 사용자 `message.created`·`topic.updated` 방출, 전달들을 동시에 시작."""
+        for delivery_id in delivery_ids:  # await 없이 이어서 표시해야 그 사이에 앞 전달이 끝나도 어긋나지 않는다
+            row = self.store.one("SELECT state, steer_of FROM deliveries WHERE id = ?", (delivery_id,))
+            if row is not None and row["steer_of"] and row["state"] == "running":
+                self._steer_pending.add(delivery_id)
         self._spawn(self._after_send(message_id, delivery_ids))
+
+    def schedule_retry(self, delivery_id: str) -> None:
+        """다시 시도한 전달: 사용자 메시지 이벤트 없이 상태만 알리고 `queue` 규칙대로(잠금 순서) 시작한다."""
+        d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+        self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
+        self.announcer.topic(d["topic_id"])
+        self._spawn(self._run_delivery(delivery_id))
+
+    def session_lock(self, topic_session_id: str) -> asyncio.Lock:
+        return self._lock(topic_session_id)
 
     async def _after_send(self, message_id: str, delivery_ids: list[str]) -> None:
         try:
@@ -74,7 +117,10 @@ class Engine:
             )
             self.announcer.topic(msg["topic_id"])
             for d in deliveries:
-                self._spawn(self._run_delivery(d["id"]))
+                if d["id"] in self._steer_pending:
+                    self._spawn(self._run_steer(d["id"]))
+                else:
+                    self._spawn(self._run_delivery(d["id"]))
         except Exception:  # pragma: no cover - 방어
             log.exception("전송 후처리 실패")
 
@@ -88,6 +134,7 @@ class Engine:
             if d is None or d["state"] != "queued":
                 return
             reply = self._mark_running(d)
+            self._live_event(d["id"])
             self.bus.emit("message.created", {"topic_id": d["topic_id"], "message": self.views.message(reply), "deliveries": []})
             self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
             self.announcer.topic(d["topic_id"])
@@ -131,16 +178,27 @@ class Engine:
         user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
+        workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
 
         # 1) (주제, 직원) Hermes 세션: 저장된 id가 있으면 그것을 쓰고(영구 고정의 근거), 없을 때만 새로 연다.
         hermes_session_id = session["hermes_session_id"]
         if hermes_session_id is None:
             opened = await self._call(
-                self.runner.open_session, profile, idempotency_key=session["id"], title=routing.flight_code(topic["flight_no"])
+                self.runner.open_session, profile, idempotency_key=session["id"], title=routing.flight_code(topic["flight_no"]),
+                cwd=workspace or None,
             )
             hermes_session_id = opened.hermes_session_id
-            self.store.run("UPDATE topic_sessions SET hermes_session_id = ? WHERE id = ?", (hermes_session_id, session["id"]))
+            self.store.run("UPDATE topic_sessions SET hermes_session_id = ?, cwd = ? WHERE id = ?",
+                           (hermes_session_id, workspace or None, session["id"]))
+            session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
         ref = SessionRef(profile=profile, hermes_session_id=hermes_session_id)
+        if workspace and session["cwd"] != workspace:
+            # 폴더가 바뀌었거나(이동에 실패했거나) 이전 버전에서 연 세션: 턴을 시작하기 전에 맞춘다. 실패해도 턴은 진행한다.
+            try:
+                await self._call(self.runner.set_cwd, ref, workspace)
+                self.store.run("UPDATE topic_sessions SET cwd = ? WHERE id = ?", (workspace, session["id"]))
+            except (HermesError, HermesUnavailable) as exc:
+                log.warning("세션 작업 폴더를 맞추지 못했습니다(프로필 %s): %s", profile, type(exc).__name__)
 
         # 2) 맥락 붙이기와 설정 전달(다음 턴이 시작되기 전)
         plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
@@ -150,13 +208,24 @@ class Engine:
             settings_mod.record_apply_result(self.store, topic_id, profile, applied)
 
         # 3) 턴
-        request = TurnRequest(session=ref, delivery_id=d["id"], text=user_msg["text"], context_block=plan.block)
+        if not self._is_open(d["id"]):
+            return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
+        self._plans[d["id"]] = plan
+        request = TurnRequest(
+            session=ref, delivery_id=d["id"], text=user_msg["text"], context_block=plan.block,
+            attachments=self._runner_attachments(user_msg),
+        )
         chunks: list[str] = []
         index = 0
         stream = self.runner.run_turn(request)
         try:
             async for ev in stream:
                 kind = ev.get("type")
+                if not self._is_open(d["id"]):
+                    if kind == "completed":
+                        return  # 사용자가 먼저 중단해 이미 닫힘
+                    continue
+                self._live_event(d["id"]).set()  # 첫 이벤트가 왔다면 Hermes가 이 턴을 받았다(끼워 넣기 가능)
                 if kind == "delta":
                     text = str(ev.get("text", ""))
                     chunks.append(text)
@@ -175,6 +244,8 @@ class Engine:
                     self._on_cancelled(d, ev)
                 elif kind == "usage":
                     self._store_usage(session["id"], ev.get("used"), ev.get("limit"))
+                elif kind == "activity":
+                    self._on_activity(d, reply["id"], ev)
                 elif kind == "completed":
                     self._on_completed(d, reply, ev, "".join(chunks), plan)
                     return
@@ -184,6 +255,112 @@ class Engine:
             if aclose is not None:
                 await aclose()
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    # -- 첨부·상태 보조 -----------------------------------------------------------------------------------------
+    def _live_event(self, delivery_id: str) -> asyncio.Event:
+        return self._live.setdefault(delivery_id, asyncio.Event())
+
+    def _is_open(self, delivery_id: str) -> bool:
+        state = self.store.scalar("SELECT state FROM deliveries WHERE id = ?", (delivery_id,))
+        return state in ("queued", "running")
+
+    def _runner_attachments(self, user_msg: Any) -> tuple[RunnerAttachment, ...]:
+        """사용자 메시지에 연결된 첨부를 `HermesRunner`용으로 바꾼다. 정리되어 파일이 없는 첨부는 건너뛴다."""
+        raw = user_msg["attachment_ids"]
+        if not raw:
+            return ()
+        items: list[RunnerAttachment] = []
+        for attachment_id in json.loads(raw):
+            row = self.store.one("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+            if row is None or not Path(row["path"]).is_file():
+                continue
+            items.append(RunnerAttachment(kind=row["kind"], name=row["name"], mime=row["mime"], path=row["path"]))
+        return tuple(items)
+
+    def _context_info(self, session_id: str) -> dict[str, Any] | None:
+        session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session_id,))
+        if session["context_used"] is not None or session["context_limit"] is not None:
+            return {"used": session["context_used"], "limit": session["context_limit"]}
+        return None
+
+    # -- 활동(도구·스킬·생각) -----------------------------------------------------------------------------------
+    def _emit_activity(self, d: Any, message_id: str, row: Any) -> None:
+        self.bus.emit(
+            "message.activity",
+            {"topic_id": d["topic_id"], "message_id": message_id, "delivery_id": d["id"],
+             "author_profile": d["recipient_profile"], "activity": self.views.activity(row)},
+        )
+
+    def _create_activity(self, d: Any, message_id: str, kind: str, name: str, context: str | None, state: str) -> str:
+        now = self.store.now_ts()
+        activity_id = new_id("activity")
+        label = THINKING_LABEL if kind == "thinking" else name
+        with self.store.txn():
+            self.store.run(
+                "INSERT INTO message_activities(id, message_id, kind, name, label, context, state, started_at, ended_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (activity_id, message_id, kind, name, label, context, state, now, None if state == "running" else now),
+            )
+            excess = int(self.store.scalar("SELECT COUNT(*) FROM message_activities WHERE message_id = ?", (message_id,), 0)) - ACTIVITIES_MAX
+            if excess > 0:  # 오래된 것부터 버리고 알린다
+                self.store.run(
+                    "DELETE FROM message_activities WHERE ord IN "
+                    "(SELECT ord FROM message_activities WHERE message_id = ? ORDER BY ord LIMIT ?)",
+                    (message_id, excess),
+                )
+                self.store.run("UPDATE messages SET activities_truncated = 1 WHERE id = ?", (message_id,))
+        self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)))
+        return activity_id
+
+    def _update_activity(self, d: Any, message_id: str, activity_id: str, *, state: str | None = None, context: str | None = None) -> None:
+        """상태·맥락을 바꾸고 달라졌을 때만 이벤트를 낸다. 50개 상한으로 이미 버려진 활동이면 아무것도 하지 않는다."""
+        row = self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,))
+        if row is None:
+            return
+        sets: dict[str, Any] = {}
+        if context is not None and context != row["context"]:
+            sets["context"] = context
+        if state is not None and state != row["state"] and row["state"] == "running":
+            sets["state"] = state
+            sets["ended_at"] = self.store.now_ts()
+        if not sets:
+            return
+        self.store.run(f"UPDATE message_activities SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?", (*sets.values(), activity_id))
+        self._emit_activity(d, message_id, self.store.one("SELECT * FROM message_activities WHERE id = ?", (activity_id,)))
+
+    def _on_activity(self, d: Any, message_id: str, ev: dict[str, Any]) -> None:
+        """`TurnEvent activity`(SPEC 6절) → 활동 행과 `message.activity`. `key`(Hermes tool_id)로 같은 활동을 합친다."""
+        st = self._acts.setdefault(d["id"], _ActivityState())
+        key, kind, name = str(ev.get("key")), str(ev.get("kind")), str(ev.get("name") or "")
+        state = ev.get("state") if ev.get("state") in ("running", "done", "failed") else "running"
+        context = clean_context(ev.get("context"))
+        if kind == "thinking":
+            if state == "running" and st.thinking is None:
+                st.thinking = self._create_activity(d, message_id, "thinking", "thinking", None, "running")
+            return
+        if kind not in ("tool", "skill"):
+            return
+        if state == "running":
+            self._close_thinking(d, message_id, st)
+        activity_id = st.keys.get(key)
+        if activity_id is None and not key.startswith("gen:") and f"gen:{name}" in st.keys:
+            activity_id = st.keys.pop(f"gen:{name}")  # `tool.generating` 뒤 같은 이름의 `tool.start`·`tool.complete`는 그 활동으로 합친다
+            st.keys[key] = activity_id
+        if activity_id is None:
+            st.keys[key] = self._create_activity(d, message_id, kind, name, context, state)
+        else:
+            self._update_activity(d, message_id, activity_id, state=None if state == "running" else state, context=context)
+
+    def _close_thinking(self, d: Any, message_id: str, st: _ActivityState) -> None:
+        if st.thinking is not None:
+            activity_id, st.thinking = st.thinking, None
+            self._update_activity(d, message_id, activity_id, state="done")
+
+    def _close_activities(self, d: Any, message_id: str, *, failed: bool) -> None:
+        """답이 끝날 때 아직 `running`인 활동을 닫는다(답이 실패·취소면 `failed`). `message.completed`보다 먼저 낸다."""
+        for row in self.store.all("SELECT id FROM message_activities WHERE message_id = ? AND state = 'running' ORDER BY ord", (message_id,)):
+            self._update_activity(d, message_id, row["id"], state="failed" if failed else "done")
+        self._acts.pop(d["id"], None)
 
     # -- 허락·질문 ----------------------------------------------------------------------------------------------
     async def _on_approval(self, d: Any, ref: SessionRef, ev: dict[str, Any]) -> None:
@@ -306,16 +483,25 @@ class Engine:
         error_message: str | None,
         text: str | None,
         plan: context_attach.ContextPlan | None = None,
+        close_pending_steers: bool = False,
     ) -> None:
-        """전달을 끝낸다: 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다."""
+        """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
+
+        끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다.
+        """
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
+            return
+        if d["steer_of"]:  # 끼워 넣은 전달은 자기 답 메시지가 없다: 전달만 닫는다
+            self._close_steered(d, delivery_state, error_code, error_message, emit=True)
             return
         # 응답 없이 남은 대기 항목은 닫는다(끝난 턴에 열린 요청이 있을 수 없다).
         for row in self.store.all("SELECT * FROM pending WHERE delivery_id = ? AND state = 'pending'", (delivery_id,)):
             self.resolve_timeout(row)
         reply = self.store.one("SELECT * FROM messages WHERE id = ?", (d["reply_message_id"],))
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
+        self._close_activities(d, reply["id"], failed=message_state != "completed")
+        self._plans.pop(delivery_id, None)
         now = self.store.now_ts()
         with self.store.txn():
             ordinal = self.store.next_ord()
@@ -334,17 +520,116 @@ class Engine:
                     self.store, d["topic_id"], d["recipient_profile"], session["last_seen_seq"], d["message_id"], reply["seq"], plan
                 )
                 self.store.run("UPDATE topic_sessions SET last_seen_seq = ? WHERE id = ?", (seen, session["id"]))
-        session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
-        context = None
-        if session["context_used"] is not None or session["context_limit"] is not None:
-            context = {"used": session["context_used"], "limit": session["context_limit"]}
         self.bus.emit(
             "message.completed",
             {"topic_id": d["topic_id"], "message": self.views.message_by_id(reply["id"]),
-             "delivery": self.views.delivery_by_id(delivery_id), "context": context},
+             "delivery": self.views.delivery_by_id(delivery_id), "context": self._context_info(d["topic_session"])},
         )
+        for steered in self.store.all("SELECT * FROM deliveries WHERE steer_of = ? AND state = 'running' ORDER BY seq", (delivery_id,)):
+            if steered["id"] in self._steer_pending and not close_pending_steers:
+                continue  # 아직 Hermes에 보내지 않았다: `_run_steer`가 새 전달로 다시 시작한다
+            self._close_steered(steered, delivery_state, error_code, error_message, emit=True)
+        live = self._live.pop(delivery_id, None)
+        if live is not None:
+            live.set()  # 끼워 넣기를 기다리던 작업을 깨운다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
+
+    def _close_steered(self, d: Any, delivery_state: str, error_code: str | None, error_message: str | None, *, emit: bool) -> None:
+        """끼워 넣은 전달을 닫는다. `emit`이면 같은 답 메시지로 `message.completed`를 한 번 더 낸다(전달만 다르다)."""
+        now = self.store.now_ts()
+        with self.store.txn():
+            ordinal = self.store.next_ord()
+            changed = self.store.run(
+                "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ? "
+                "WHERE id = ? AND state = 'running'",
+                (delivery_state, error_code, error_message, now, ordinal, d["id"]),
+            ).rowcount
+        if not changed:
+            return
+        self._steer_pending.discard(d["id"])
+        if emit:
+            self.bus.emit(
+                "message.completed",
+                {"topic_id": d["topic_id"], "message": self.views.message_by_id(d["reply_message_id"]),
+                 "delivery": self.views.delivery_by_id(d["id"]), "context": self._context_info(d["topic_session"])},
+            )
+        self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
+        self.announcer.topic(d["topic_id"])
+
+    # -- 끼워 넣기(steer) ---------------------------------------------------------------------------------------
+    async def _run_steer(self, delivery_id: str) -> None:
+        """진행 중인 답에 사용자 메시지를 끼워 넣는다. 그 답이 끝나면 `_finish`가 이 전달도 같은 결과로 닫는다."""
+        try:
+            d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+            primary_id = d["steer_of"]
+            live = self._live.get(primary_id)
+            if live is not None and not live.is_set():
+                await live.wait()  # 앞 전달의 Hermes 턴이 시작될 때까지(끝나도 깨어난다)
+            d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+            if d is None or d["state"] != "running":
+                return  # 그 사이 중단됨
+            primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
+            if primary is None or primary["state"] != "running":
+                # 진행 중이던 답이 이미 끝났다: 일반 전달(queue)처럼 처음부터 시작한다.
+                self._steer_pending.discard(delivery_id)
+                self.store.run(
+                    "UPDATE deliveries SET state = 'queued', reply_message_id = NULL, started_at = NULL, steer_of = NULL WHERE id = ?",
+                    (delivery_id,),
+                )
+                await self._run_delivery(delivery_id)
+                return
+            user_msg = self.store.one("SELECT * FROM messages WHERE id = ?", (d["message_id"],))
+            session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
+            ref = SessionRef(profile=d["recipient_profile"], hermes_session_id=session["hermes_session_id"])
+            try:
+                await self._call(self.runner.steer, ref, user_msg["text"], self._runner_attachments(user_msg))
+            except (HermesUnavailable, HermesError) as exc:
+                code = "hermes_unavailable" if isinstance(exc, HermesUnavailable) else "hermes_error"
+                self._close_steered(d, "failed", code, str(exc) or "끼워 넣기에 실패했습니다.", emit=False)
+                return
+            finally:
+                self._steer_pending.discard(delivery_id)
+            primary = self.store.one("SELECT * FROM deliveries WHERE id = ?", (primary_id,))
+            d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
+            if d["state"] == "running" and primary["state"] in ("done", "failed"):
+                # 보내는 사이에 앞 답이 끝났다: 그 결과를 따라 닫는다.
+                self._close_steered(d, primary["state"], primary["error_code"], primary["error_message"], emit=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - 방어
+            log.exception("끼워 넣기 실패")
+
+    # -- 중단 ---------------------------------------------------------------------------------------------------
+    async def interrupt(self, topic_id: str, profiles: list[str] | None) -> list[str]:
+        """주제의 진행 중(`running`) 전달을 중단한다. 대기 중(`queued`) 전달은 건드리지 않는다. 중단한 전달 id를 돌려준다.
+
+        Hermes에는 세션마다 한 번 `interrupt`를 부르고, 그 세션의 진행 중 전달(끼워 넣은 것 포함)을 `failed`(`interrupted`),
+        답 메시지를 `cancelled`로 닫는다. 이어 대기하던 전달은 잠금이 풀리는 대로(Hermes 턴이 끝나면) 시작한다.
+        """
+        rows = self.store.all(
+            "SELECT * FROM deliveries WHERE topic_id = ? AND state = 'running' AND steer_of IS NULL ORDER BY seq", (topic_id,)
+        )
+        targets = [r for r in rows if profiles is None or r["recipient_profile"] in profiles]
+        interrupted: list[str] = []
+        for primary in targets:
+            session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (primary["topic_session"],))
+            if session["hermes_session_id"] is not None:
+                ref = SessionRef(profile=primary["recipient_profile"], hermes_session_id=session["hermes_session_id"])
+                await self._call(self.runner.interrupt, ref)
+            current = self.store.one("SELECT state FROM deliveries WHERE id = ?", (primary["id"],))
+            if current["state"] != "running":
+                continue  # 부르는 사이에 스스로 끝남
+            steered = [r["id"] for r in self.store.all(
+                "SELECT id FROM deliveries WHERE steer_of = ? AND state = 'running' ORDER BY seq", (primary["id"],))]
+            self._finish(
+                primary["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
+                error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
+                plan=self._plans.get(primary["id"]),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
+            )
+            interrupted.append(primary["id"])
+            interrupted.extend(steered)
+        return interrupted
 
     # -- 복구 ---------------------------------------------------------------------------------------------------
     def recover(self) -> None:

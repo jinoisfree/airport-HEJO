@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "name": "시스템 정리",
+      "workspace_path": "/var/example-data"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_workspace",
+      "message": "작업 폴더는 서버 Mac의 홈 폴더 아래에 있는 기존 폴더여야 합니다.",
+      "details": {
+        "field": "workspace_path",
+        "reason": "outside_home"
+      }
+    }
+  }
+}

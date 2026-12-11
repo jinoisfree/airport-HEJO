@@ -63,7 +63,9 @@ struct ModelTests {
         guard case .object(let object) = encoded else { Issue.record("객체가 아니다"); return }
         #expect(object["future_field"] == nil)
         #expect(object["author_profile"] == .null && object["delivery_id"] == .null && object["completed_at"] == .null && object["error"] == .null)
-        #expect(object.count == 13)
+        // 6단계: 원래 13개 키 + activities·activities_truncated(입력에 없어도 항상 나간다).
+        #expect(object.count == 15)
+        #expect(object["activities"] == .array([]) && object["activities_truncated"] == .bool(false))
     }
 
     @Test("허락·질문 대기는 kind로 갈라 읽고 서로의 키를 섞지 않는다")

@@ -1,0 +1,103 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import Foundation
+import HejoCore
+
+/// 같은 시도의 재시도가 같은 `client_message_id`를 쓰게 한다(멱등 전송).
+/// 보낼 내용(본문·받는 직원·첨부·방식)이 같으면 같은 값을, 하나라도 달라지면 새 UUID를 준다. 성공하면 비운다.
+struct SubmissionTracker: Equatable, Sendable {
+    private(set) var fingerprint: String?
+    private(set) var clientMessageID: String?
+
+    static func fingerprint(text: String, to: [String]?, attachments: [String]?, mode: SendMode?) -> String {
+        [text, (to ?? []).joined(separator: ","), (attachments ?? []).joined(separator: ","), mode?.rawValue ?? ""]
+            .joined(separator: "\u{1F}")
+    }
+
+    mutating func id(for fingerprint: String, make: () -> String) -> String {
+        if self.fingerprint == fingerprint, let clientMessageID { return clientMessageID }
+        let fresh = make()
+        self.fingerprint = fingerprint
+        clientMessageID = fresh
+        return fresh
+    }
+
+    mutating func reset() {
+        fingerprint = nil
+        clientMessageID = nil
+    }
+}
+
+/// 한 주제의 입력창 상태(I7·I8·I10). **메모리에만** 둔다: 디스크·UserDefaults·로그에 저장하지 않는다.
+struct TopicDraft: Equatable, Sendable {
+    static let historyMax = 50
+
+    var text = ""
+    var attachments: [AttachmentChip] = []
+    var tracker = SubmissionTracker()
+    /// 마지막으로 보낸 메시지의 전달들(상태 표시용). 끝난 전달은 지운다.
+    var deliveries: [Delivery] = []
+    var deliveryMode: SendMode?
+    /// 지난 메시지를 불러와 보는 중이면 끝에서부터의 위치(1 = 가장 최근). 아니면 `nil`.
+    private(set) var historyOffset: Int?
+    private var stashed = ""
+
+    var isBrowsingHistory: Bool { historyOffset != nil }
+    var hasUploading: Bool { attachments.contains { $0.isUploading } }
+    var hasFailedAttachment: Bool { attachments.contains { $0.isFailed } }
+    var uploadedAttachmentIDs: [String] { attachments.compactMap(\.uploadedID) }
+
+    /// 아무것도 담지 않았다(저장소에서 치워도 된다).
+    var isEmpty: Bool { text.isEmpty && attachments.isEmpty && deliveries.isEmpty }
+
+    /// 사용자가 글을 고쳤다. 불러온 지난 메시지에서 벗어나면 히스토리 보기를 끝낸다.
+    mutating func edit(_ newText: String, history: [String]) {
+        if let offset = historyOffset, !(history.indices.contains(history.count - offset) && history[history.count - offset] == newText) {
+            historyOffset = nil
+            stashed = ""
+        }
+        text = newText
+    }
+
+    /// 한 칸 오래된 메시지(처음이면 가장 최근). 불러올 것이 없으면 `false`.
+    mutating func historyOlder(_ history: [String]) -> Bool {
+        guard !history.isEmpty else { return false }
+        let next: Int
+        if let offset = historyOffset { next = min(offset + 1, history.count) } else { stashed = text; next = 1 }
+        historyOffset = next
+        text = history[history.count - next]
+        return true
+    }
+
+    /// 한 칸 최근 메시지. 가장 최근을 지나면 보던 글로 돌아간다.
+    mutating func historyNewer(_ history: [String]) -> Bool {
+        guard let offset = historyOffset else { return false }
+        if offset <= 1 || history.isEmpty {
+            historyOffset = nil
+            text = stashed
+            stashed = ""
+        } else {
+            historyOffset = offset - 1
+            text = history[history.count - (offset - 1)]
+        }
+        return true
+    }
+
+    /// 보내기에 성공했다. 입력·첨부를 비우고 재시도 값도 지운다.
+    mutating func didSend() {
+        text = ""
+        attachments = []
+        historyOffset = nil
+        stashed = ""
+        tracker.reset()
+    }
+
+    /// 이 주제에서 사용자가 보낸 지난 메시지(오래된 것부터, 연속 중복 제외, 최대 `historyMax`).
+    static func history(from messages: [Message]) -> [String] {
+        var result: [String] = []
+        for message in messages where message.authorKind == .user {
+            let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, result.last != text { result.append(text) }
+        }
+        return Array(result.suffix(historyMax))
+    }
+}

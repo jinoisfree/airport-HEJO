@@ -38,6 +38,10 @@ extension TerminalModel {
         snapshot.selectedTopicID = selectedTopicID
         snapshot.selectedTopicStatus = selectedTopic?.status
         snapshot.hasStreamingMessage = messages.items.contains { $0.state == .streaming }
+        // 쓰는 중인 직원 답의 최신 활동(도구·스킬·생각) 이름. `message.activity`가 합쳐진 `Message.activities`에서 읽는다.
+        if let streaming = messages.items.last(where: { $0.state == .streaming }) {
+            snapshot.activity = ActivityLine.latest(in: streaming.activities)
+        }
         if let last = messages.items.last {
             snapshot.lastMessage = PetSnapshot.Message(
                 id: last.id, topicID: last.topicID, seq: last.seq, fromUser: last.authorKind == .user,
@@ -48,11 +52,26 @@ extension TerminalModel {
     }
 }
 
-/// 터미널 모델을 쓰는 기본 동작. 모델이 주제를 가리키지 않는 답하기는 지금 선택한 주제에만 보낸다.
+/// 터미널 모델이 펫에 연결 클라이언트를 내주는 접점. 모델 안쪽(`clients`)은 Terminal 쪽이 비공개로 들고 있어서,
+/// Terminal 쪽에서 `extension TerminalModel: PetPluginSource { var pluginClient: PluginClient? { clients?.plugin } }`로 채운다.
+/// 채우기 전에는 `TerminalModelPetActions`가 이전 동작(지금 선택한 주제에만 답하기)으로 물러난다.
+@MainActor
+protocol PetPluginSource: AnyObject {
+    var pluginClient: PluginClient? { get }
+}
+
+/// 터미널 모델을 쓰는 기본 동작. 허락·질문 응답은 모델의 응답 함수(성공하면 대기 목록에서 바로 뺀다)를 쓰고,
+/// 바로 답하기는 말풍선의 주제로 `PluginClient`를 직접 불러 보낸다(터미널이 고른 주제와 무관).
 @MainActor
 final class TerminalModelPetActions: PetActions {
     private let model: TerminalModel
-    init(model: TerminalModel) { self.model = model }
+    private let plugin: @MainActor () -> PluginClient?
+
+    /// - Parameter plugin: 연결된 클라이언트를 주는 함수. 비우면 모델이 `PetPluginSource`를 따를 때 그것을 쓴다.
+    init(model: TerminalModel, plugin: (@MainActor () -> PluginClient?)? = nil) {
+        self.model = model
+        self.plugin = plugin ?? { [weak model] in (model as AnyObject?).flatMap { $0 as? PetPluginSource }?.pluginClient }
+    }
 
     func respond(pendingID: String, choice: ApprovalChoice) async -> Bool {
         guard let item = model.pending.items.first(where: { $0.id == pendingID }) else { return false }
@@ -67,8 +86,17 @@ final class TerminalModelPetActions: PetActions {
         return !model.pending.items.contains { $0.id == pendingID }
     }
 
-    func sendReply(topicID: String, text: String, to recipients: [String]?) async -> Bool {
-        guard model.selectedTopicID == topicID else { return false }
-        return await model.send(text: text, to: recipients)
+    func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool {
+        guard let client = plugin() else {
+            // 클라이언트를 얻을 수 없으면 지금 선택한 주제에만 보낸다(이전 동작).
+            guard model.selectedTopicID == topicID else { return false }
+            return await model.send(text: text, to: recipients)
+        }
+        do {
+            _ = try await client.sendMessage(topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID)
+            return true     // 목록 반영은 서버가 내는 `message.created` 이벤트가 한다
+        } catch {
+            return false
+        }
     }
 }

@@ -1,0 +1,30 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "첨부를 보고 정리해줘",
+      "to": [
+        "atlas"
+      ],
+      "attachments": [
+        "att_example_missing"
+      ]
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "attachment_not_found",
+      "message": "첨부를 찾을 수 없습니다.",
+      "details": {
+        "attachment_id": "att_example_missing"
+      }
+    }
+  }
+}

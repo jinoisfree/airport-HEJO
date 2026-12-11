@@ -29,15 +29,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
+        // 메뉴 항목의 제목·단축키·동작은 `MenuBarCommand`·`MenuBarRouter`(M1)가 한곳에서 정한다.
         let menu = NSMenu()
-        let toggle = NSMenuItem(title: "터미널 열기/닫기", action: #selector(toggleTerminal), keyEquivalent: "")
-        toggle.target = self
-        menu.addItem(toggle)
-        let settings = NSMenuItem(title: "펫 설정…", action: #selector(showPetSettings), keyEquivalent: ",")
-        settings.target = self
-        menu.addItem(settings)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "HEJO 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        for command in MenuBarCommand.allCases {
+            if command == .quit { menu.addItem(.separator()) }
+            let menuItem = NSMenuItem(title: command.title, action: #selector(menuCommand(_:)), keyEquivalent: command.keyEquivalent)
+            menuItem.target = self
+            menuItem.representedObject = command.rawValue
+            menu.addItem(menuItem)
+        }
         item.menu = menu
         statusItem = item
     }
@@ -46,15 +46,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pet?.tearDown()
     }
 
-    @objc private func toggleTerminal() {
+    private lazy var menuRouter = MenuBarRouter(
+        toggleTerminal: { [weak self] in self?.toggleTerminal() },
+        showPetSettings: { [weak self] in self?.pet?.showSettings() },
+        quit: { NSApp.terminate(nil) })
+
+    @objc private func menuCommand(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let command = MenuBarCommand(rawValue: raw) else { return }
+        menuRouter.perform(command)
+    }
+
+    private func toggleTerminal() {
         if let pet {
             pet.toggleTerminal()
         } else if let terminal {
-            if terminal.isVisible { terminal.hide() } else { terminal.show() }
+            terminal.toggle()
         }
-    }
-
-    @objc private func showPetSettings() {
-        pet?.showSettings()
     }
 }

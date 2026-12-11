@@ -114,6 +114,8 @@ public enum RecipientRule: String, Sendable, Codable {
     case mention
     case lastResponder = "last_responder"
     case lead
+    /// 실패한 전달 다시 시도(`POST /deliveries/{id}/retry`). 새 사용자 메시지는 만들어지지 않는다.
+    case retry
 }
 
 /// `Topic.default_recipient.reason`.
@@ -127,6 +129,8 @@ public enum TopicUpdateReason: String, Sendable, Codable {
     case archived
     case status
     case responder
+    /// 제목 바꾸기(`PATCH /topics/{id}`). `previous_status`는 현재 상태 그대로, `takeoff`는 `false`.
+    case renamed
 }
 
 /// 추론 능력(계약 6절 설정). 값은 대문자로 시작하는 표시 문자열이 그대로 전송 값이다.

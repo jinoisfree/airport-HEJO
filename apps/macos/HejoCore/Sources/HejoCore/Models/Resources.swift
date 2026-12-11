@@ -62,11 +62,13 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
     public var members: [Member]
     public var createdAt: String
     public var updatedAt: String
+    /// 프로젝트 작업 폴더(서버의 절대 경로, `~` 펼친 값). 키가 없는 응답은 `""`.
+    public var workspacePath: String
 
     public init(
         id: String, name: String, description: String = "", leadProfile: String? = nil,
         status: ProjectStatus, topicCount: Int, members: [Member] = [],
-        createdAt: String, updatedAt: String
+        createdAt: String, updatedAt: String, workspacePath: String = ""
     ) {
         self.id = id
         self.name = name
@@ -77,6 +79,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         self.members = members
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.workspacePath = workspacePath
     }
 
     enum CodingKeys: String, CodingKey {
@@ -85,6 +88,22 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         case topicCount = "topic_count"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case workspacePath = "workspace_path"
+    }
+
+    /// `workspace_path` 키가 없는 응답(이전 서버)은 `""`로 읽는다.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        description = try c.decode(String.self, forKey: .description)
+        leadProfile = try c.decodeIfPresent(String.self, forKey: .leadProfile)
+        status = try c.decode(ProjectStatus.self, forKey: .status)
+        topicCount = try c.decode(Int.self, forKey: .topicCount)
+        members = try c.decode([Member].self, forKey: .members)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath) ?? ""
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -98,6 +117,33 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         try c.encode(members, forKey: .members)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(workspacePath, forKey: .workspacePath)
+    }
+}
+
+/// `GET /fs/complete`의 폴더 하나(이름과 `~`를 펼친 절대 경로).
+public struct FSEntry: Sendable, Codable, Equatable {
+    public var name: String
+    public var path: String
+
+    public init(name: String, path: String) {
+        self.name = name
+        self.path = path
+    }
+}
+
+/// `GET /fs/complete?path=` 응답: 접두의 부모 폴더 안에서 이름이 접두 끝 부분으로 시작하는 폴더들(최대 20개, 이름순).
+public struct FSCompletion: Sendable, Codable, Equatable {
+    /// 요청한 값 그대로.
+    public var path: String
+    public var items: [FSEntry]
+    /// 20개를 넘어 잘렸으면 `true`.
+    public var truncated: Bool
+
+    public init(path: String, items: [FSEntry] = [], truncated: Bool = false) {
+        self.path = path
+        self.items = items
+        self.truncated = truncated
     }
 }
 
@@ -220,12 +266,17 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var error: ItemError?
     public var createdAt: String
     public var completedAt: String?
+    /// 직원 답이 한 일(도구·스킬·생각), 시작 시각 순, 최대 `ContractConstants.activitiesMax`개. 직원 답이 아니면 `[]`.
+    public var activities: [Activity]
+    /// 활동이 50개를 넘어 오래된 것을 버렸으면 `true`.
+    public var activitiesTruncated: Bool
 
     public init(
         id: String, topicID: String, seq: Int, authorKind: AuthorKind,
         authorProfile: String? = nil, deliveryID: String? = nil, text: String,
         state: MessageState, recipients: [String]? = nil, cleared: Bool = false,
-        error: ItemError? = nil, createdAt: String, completedAt: String? = nil
+        error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
+        activities: [Activity] = [], activitiesTruncated: Bool = false
     ) {
         self.id = id
         self.topicID = topicID
@@ -240,16 +291,39 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.error = error
         self.createdAt = createdAt
         self.completedAt = completedAt
+        self.activities = activities
+        self.activitiesTruncated = activitiesTruncated
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error
+        case id, seq, text, state, recipients, cleared, error, activities
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
         case deliveryID = "delivery_id"
         case createdAt = "created_at"
         case completedAt = "completed_at"
+        case activitiesTruncated = "activities_truncated"
+    }
+
+    /// `activities`·`activities_truncated` 키가 없는 응답(이전 서버)도 `[]`/`false`로 읽는다.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        topicID = try c.decode(String.self, forKey: .topicID)
+        seq = try c.decode(Int.self, forKey: .seq)
+        authorKind = try c.decode(AuthorKind.self, forKey: .authorKind)
+        authorProfile = try c.decodeIfPresent(String.self, forKey: .authorProfile)
+        deliveryID = try c.decodeIfPresent(String.self, forKey: .deliveryID)
+        text = try c.decode(String.self, forKey: .text)
+        state = try c.decode(MessageState.self, forKey: .state)
+        recipients = try c.decodeIfPresent([String].self, forKey: .recipients)
+        cleared = try c.decode(Bool.self, forKey: .cleared)
+        error = try c.decodeIfPresent(ItemError.self, forKey: .error)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)
+        activities = try c.decodeIfPresent([Activity].self, forKey: .activities) ?? []
+        activitiesTruncated = try c.decodeIfPresent(Bool.self, forKey: .activitiesTruncated) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -267,7 +341,91 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encode(error, forKey: .error)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(completedAt, forKey: .completedAt)
+        try c.encode(activities, forKey: .activities)
+        try c.encode(activitiesTruncated, forKey: .activitiesTruncated)
     }
+}
+
+// MARK: - 활동 · 첨부 · 중단
+
+public enum ActivityKind: String, Sendable, Codable, Equatable { case tool, skill, thinking }
+
+public enum ActivityState: String, Sendable, Codable, Equatable { case running, done, failed }
+
+/// 직원이 답하는 동안 한 일 하나(도구·스킬·생각). 같은 `id`의 갱신은 같은 활동이다(`ActivityMerge`).
+/// 도구 인자 원문은 없다(`context`만, 최대 `ContractConstants.activityContextMax`자).
+public struct Activity: Sendable, Codable, Equatable, Identifiable {
+    public var id: String
+    public var kind: ActivityKind
+    public var name: String
+    public var label: String
+    public var context: String?
+    public var state: ActivityState
+    public var startedAt: String
+    public var endedAt: String?
+
+    public init(
+        id: String, kind: ActivityKind, name: String, label: String, context: String? = nil,
+        state: ActivityState, startedAt: String, endedAt: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.label = label
+        self.context = context
+        self.state = state
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, name, label, context, state
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+    }
+
+    /// 모든 키를 항상 낸다(`context`·`ended_at`은 없으면 `null`).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(name, forKey: .name)
+        try c.encode(label, forKey: .label)
+        try c.encode(context, forKey: .context)
+        try c.encode(state, forKey: .state)
+        try c.encode(startedAt, forKey: .startedAt)
+        try c.encode(endedAt, forKey: .endedAt)
+    }
+}
+
+/// 전송 방식. 기본은 `queue`(앞 답이 끝난 뒤 시작), `steer`는 진행 중인 턴에 끼워 넣는다.
+public enum SendMode: String, Sendable, Codable, Equatable { case queue, steer }
+
+public enum AttachmentKind: String, Sendable, Codable, Equatable { case image, file }
+
+/// `POST /topics/{id}/attachments`의 응답. 바이트 본문은 담지 않는다.
+public struct Attachment: Sendable, Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var mime: String
+    /// 디코드한 바이트 수.
+    public var size: Int
+    public var kind: AttachmentKind
+
+    public init(id: String, name: String, mime: String, size: Int, kind: AttachmentKind) {
+        self.id = id
+        self.name = name
+        self.mime = mime
+        self.size = size
+        self.kind = kind
+    }
+}
+
+/// `POST /topics/{id}/interrupt`의 응답: 중단한 전달 id들(대상이 없으면 `[]`).
+public struct InterruptResult: Sendable, Codable, Equatable {
+    public var interrupted: [String]
+
+    public init(interrupted: [String]) { self.interrupted = interrupted }
 }
 
 public struct Delivery: Sendable, Equatable, Codable, Identifiable {

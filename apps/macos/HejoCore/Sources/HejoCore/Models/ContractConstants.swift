@@ -17,6 +17,16 @@ public enum ContractConstants {
     public static let topicTitleMaxChars = 120
     public static let sseKeepaliveSeconds = 15
     public static let sseRetryMilliseconds = 3_000
+    /// 첨부 하나의 디코드 크기 상한(16 MiB).
+    public static let attachmentMaxBytes = 16 * 1024 * 1024
+    /// 한 메시지에 붙일 수 있는 이미지 수.
+    public static let attachmentMaxImages = 10
+    /// 한 메시지에 붙일 수 있는 첨부 총수(파일 포함).
+    public static let attachmentMaxTotal = 20
+    /// 활동 `context`의 최대 글자 수(넘으면 119자 + `…`).
+    public static let activityContextMax = 120
+    /// 메시지 하나가 가지는 활동 최대 수.
+    public static let activitiesMax = 50
 
     /// 플러그인 마운트 접두(계약 1.3절).
     public static let pluginMountPath = "/api/plugins/hejo_app"

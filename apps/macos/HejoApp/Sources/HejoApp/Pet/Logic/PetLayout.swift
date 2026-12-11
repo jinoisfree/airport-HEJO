@@ -90,6 +90,11 @@ struct PetLayout {
 
     let scale: CGFloat
     var spriteSize: CGSize { CGSize(width: 192 * scale, height: 208 * scale) }
+
+    /// 저장된 위치가 없을 때의 기본 자리: 화면 보이는 영역의 오른쪽 아래(오른쪽 30, 아래 25 띄움).
+    static func defaultOrigin(visible: CGRect, scale: CGFloat) -> CGPoint {
+        CGPoint(x: visible.maxX - PetLayout(scale: scale).spriteSize.width - 30, y: visible.minY + 25)
+    }
 }
 
 /// 스프라이트가 위치 기준점이다. 말풍선은 화면 안에 머물도록 따로 움직인다(접힌 말풍선만).

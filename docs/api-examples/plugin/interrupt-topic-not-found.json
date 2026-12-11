@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_missing/interrupt",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "topic_not_found",
+      "message": "주제를 찾을 수 없습니다.",
+      "details": {
+        "topic_id": "topic_missing"
+      }
+    }
+  }
+}

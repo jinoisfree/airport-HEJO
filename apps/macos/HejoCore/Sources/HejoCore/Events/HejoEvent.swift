@@ -1,6 +1,6 @@
 import Foundation
 
-// 계약 11절 이벤트 9종의 타입 있는 `data`.
+// 계약 11절 이벤트 10종의 타입 있는 `data`.
 
 public struct MessageCreatedData: Sendable, Equatable, Codable {
     public var topicID: String
@@ -41,6 +41,31 @@ public struct MessageDeltaData: Sendable, Equatable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case index, text
+        case topicID = "topic_id"
+        case messageID = "message_id"
+        case deliveryID = "delivery_id"
+        case authorProfile = "author_profile"
+    }
+}
+
+/// `message.activity`: 직원 답 안에서 활동이 시작·끝났다. 같은 `activity.id`는 같은 활동의 상태 갱신이다.
+public struct MessageActivityData: Sendable, Equatable, Codable {
+    public var topicID: String
+    public var messageID: String
+    public var deliveryID: String
+    public var authorProfile: String
+    public var activity: Activity
+
+    public init(topicID: String, messageID: String, deliveryID: String, authorProfile: String, activity: Activity) {
+        self.topicID = topicID
+        self.messageID = messageID
+        self.deliveryID = deliveryID
+        self.authorProfile = authorProfile
+        self.activity = activity
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case activity
         case topicID = "topic_id"
         case messageID = "message_id"
         case deliveryID = "delivery_id"
@@ -234,7 +259,7 @@ public struct TopicUpdatedData: Sendable, Equatable, Codable {
     }
 }
 
-/// 이벤트 9종. 모르는 이름은 `.unknown`(스트림을 끊지 않는다).
+/// 이벤트 10종. 모르는 이름은 `.unknown`(스트림을 끊지 않는다).
 public enum HejoEvent: Sendable, Equatable {
     case messageCreated(MessageCreatedData)
     case messageDelta(MessageDeltaData)
@@ -245,6 +270,7 @@ public enum HejoEvent: Sendable, Equatable {
     case messageCompleted(MessageCompletedData)
     case agentStatus(AgentStatusData)
     case topicUpdated(TopicUpdatedData)
+    case messageActivity(MessageActivityData)
     case unknown(name: String)
 
     /// 계약 11.2절의 이벤트 이름.
@@ -259,6 +285,7 @@ public enum HejoEvent: Sendable, Equatable {
         case .messageCompleted: return "message.completed"
         case .agentStatus: return "agent.status"
         case .topicUpdated: return "topic.updated"
+        case .messageActivity: return "message.activity"
         case .unknown(let name): return name
         }
     }
@@ -277,6 +304,7 @@ public enum HejoEvent: Sendable, Equatable {
             case "message.completed": return .messageCompleted(try decoder.decode(MessageCompletedData.self, from: data))
             case "agent.status": return .agentStatus(try decoder.decode(AgentStatusData.self, from: data))
             case "topic.updated": return .topicUpdated(try decoder.decode(TopicUpdatedData.self, from: data))
+            case "message.activity": return .messageActivity(try decoder.decode(MessageActivityData.self, from: data))
             default: return .unknown(name: name)
             }
         } catch {

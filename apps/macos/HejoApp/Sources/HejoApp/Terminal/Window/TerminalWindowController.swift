@@ -46,6 +46,11 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             contentRect: initialFrame, styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
         super.init()
         configurePanel()
+        // 터미널 닫기(T2): 닫기 요청 동작이 있으면 그것을, 없으면 그냥 숨긴다.
+        model.closeHandler = { [weak self] in
+            guard let self else { return }
+            if let onCloseRequested = self.onCloseRequested { onCloseRequested() } else { self.hide() }
+        }
         panel.contentView = makeContentView()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -61,6 +66,14 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     // MARK: 공개 메서드(E의 여닫기 효과용)
+
+    /// 메뉴 막대 '터미널 열기/닫기'(M1)의 창 쪽 동작: 보이면 숨기고, 숨었으면 보인다(포커스는 빼앗지 않는다).
+    func toggle() {
+        switch TerminalToggle.next(isVisible: isVisible) {
+        case .show: show()
+        case .hide: hide()
+        }
+    }
 
     var isVisible: Bool { panel.isVisible }
 
@@ -131,10 +144,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeContentView() -> NSView {
-        let root = TerminalRootView(model: model) { [weak self] in
-            guard let self else { return }
-            if let onCloseRequested = self.onCloseRequested { onCloseRequested() } else { self.hide() }
-        }
+        let root = TerminalRootView(model: model)
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         return hosting

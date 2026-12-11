@@ -8,6 +8,7 @@ import HejoCore
 protocol PetActions: AnyObject {
     func respond(pendingID: String, choice: ApprovalChoice) async -> Bool
     func answer(pendingID: String, qid: String, choice: String) async -> Bool
-    /// `recipients`는 받는 직원 프로필들(없으면 주제의 기본 받는 직원).
-    func sendReply(topicID: String, text: String, to recipients: [String]?) async -> Bool
+    /// 말풍선의 주제(`topicID`)로 보낸다(지금 터미널이 고른 주제와 달라도). `recipients`는 받는 직원 프로필들(없으면 주제의 기본 받는 직원).
+    /// `clientMessageID`는 재전송 멱등 키(`client_message_id`).
+    func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool
 }

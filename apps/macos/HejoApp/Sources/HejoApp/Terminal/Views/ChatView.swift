@@ -99,6 +99,10 @@ struct BoardingPass: View {
         .padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("탑승권 \(topic.flightCode), \(topic.title), \(topic.status.rawValue)")
+        .contextMenu {
+            Button("제목 바꾸기…") { model.submit(.showOverlay(.renameTopic(topic.id))) }.disabled(topic.archived)
+            Button("주제 보관") { model.submit(.archiveTopic(id: topic.id)) }.disabled(topic.archived)
+        }
     }
 
     private var punch: some View {
@@ -122,9 +126,9 @@ struct MessageList: View {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     topFooter(state)
                     ForEach(state.items) { message in
-                        MessageRow(message: message, members: members, gate: gateCode)
+                        MessageRow(message: message, members: members, gate: gateCode, model: model)
                             .id(message.id)
-                            .onAppear { model.messageRowAppeared(message.id) }
+                            .onAppear { model.submit(.messageRowAppeared(message.id)) }
                     }
                     ForEach(model.pendingForSelectedTopic) { item in
                         PendingCard(item: item, members: members, model: model).id("pending-" + item.id)
@@ -156,7 +160,7 @@ struct MessageList: View {
     /// 위쪽(과거) 불러오기 상태: 실패하면 이미 보인 메시지를 두고 그 자리에 재시도.
     @ViewBuilder private func topFooter(_ state: ListState<Message>) -> some View {
         if let failure = state.failure, failure.direction != .below {
-            RetryRow(message: "대화를 불러오지 못했어요 · \(failure.error.description)", action: model.retryMessages)
+            RetryRow(message: "대화를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryMessages) }
         } else if state.phase == .loadingAbove || state.phase == .loadingInitial {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity)
         }
@@ -174,6 +178,7 @@ struct MessageRow: View {
     let message: Message
     let members: [Member]
     let gate: String
+    let model: TerminalModel
     @Environment(\.palette) private var palette
 
     private let bubbleWidth: CGFloat = 300
@@ -194,6 +199,7 @@ struct MessageRow: View {
                     UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14)
                         .fill(palette.userBubble))
                 .frame(maxWidth: bubbleWidth, alignment: .trailing)
+                .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
             if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
                 Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
             }
@@ -231,15 +237,54 @@ struct MessageRow: View {
                 }
             }
             .frame(maxWidth: bubbleWidth, alignment: .leading)
+            .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
+
+            // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5).
+            Group {
+                if message.state == .streaming {
+                    WorkLine(message: message, name: name, stopRequested: model.isStopRequested(profile)) {
+                        model.submit(.stopAgent(profile: profile))
+                    }
+                } else {
+                    ActivityListView(message: message, model: model)
+                }
+                recoveryButtons
+            }
+            .frame(maxWidth: bubbleWidth, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, message.cleared ? 24 : 0)
     }
 
+    /// 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
+    @ViewBuilder private var recoveryButtons: some View {
+        if message.state == .failed, let deliveryID = message.deliveryID {
+            let done = model.retriedDeliveries.contains(deliveryID)
+            recoveryButton(done ? "다시 시도 요청함" : "다시 시도", icon: "arrow.clockwise", disabled: done, id: "message.retry") {
+                model.submit(.retryDelivery(deliveryID: deliveryID))
+            }
+        } else if message.state == .cancelled {
+            let done = model.undoRequested.contains(message.id)
+            recoveryButton(done ? "되돌리기 요청함" : "되돌리기 요청", icon: "arrow.uturn.backward", disabled: done, id: "message.undo") {
+                model.submit(.requestUndo(messageID: message.id))
+            }
+        }
+    }
+
+    private func recoveryButton(_ title: String, icon: String, disabled: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 8).frame(height: 22)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.2), lineWidth: 1))
+        }
+        .buttonStyle(.plain).disabled(disabled).foregroundStyle(disabled ? palette.cardSubtle : palette.cardInk)
+        .accessibilityIdentifier(id)
+    }
+
     private var stateLine: String? {
         switch message.state {
         case .completed: return nil
-        case .streaming: return "작성 중…"
+        case .streaming: return nil   // 작업 줄(WorkLine)이 진행 상태를 보여 준다
         case .failed: return "답하지 못했어요" + (message.error.map { " · " + $0.message } ?? "")
         case .cancelled: return "중단됨"
         }
@@ -311,7 +356,7 @@ struct PendingCard: View {
 
     private func send(_ choice: ApprovalChoice) {
         busy = true
-        Task { await model.respond(to: item, choice: choice); busy = false }
+        Task { await model.perform(.respondApproval(item, choice)); busy = false }
     }
 
     @ViewBuilder private func questionBody(_ question: QuestionPending, name: String) -> some View {
@@ -347,26 +392,16 @@ struct PendingCard: View {
     }
 
     private func isSelected(_ entry: PendingQuestion, _ choice: String) -> Bool {
-        (answers[entry.qid] ?? "").components(separatedBy: ", ").contains(choice)
+        QuestionAnswers.isSelected(current: answers[entry.qid], choice: choice)
     }
 
-    /// 여러 개 고르기(`multi_select`)는 ", "로 이어 한 문자열로 보낸다(형식은 계약의 [미확인] 항목).
     private func toggle(_ entry: PendingQuestion, _ choice: String) {
-        var current = (answers[entry.qid] ?? "").components(separatedBy: ", ").filter { !$0.isEmpty }
-        if entry.multiSelect {
-            if let index = current.firstIndex(of: choice) { current.remove(at: index) } else { current.append(choice) }
-        } else {
-            current = [choice]
-        }
-        answers[entry.qid] = current.joined(separator: ", ")
+        answers[entry.qid] = QuestionAnswers.toggled(current: answers[entry.qid], choice: choice, multiSelect: entry.multiSelect)
     }
 
     private func submitAnswers(_ question: QuestionPending) {
-        let payload: [String: String?] = Dictionary(uniqueKeysWithValues: question.questions.map { entry in
-            let value = answers[entry.qid] ?? ""
-            return (entry.qid, value.isEmpty ? nil : value)
-        })
+        let payload = QuestionAnswers.payload(for: question, answers: answers)
         busy = true
-        Task { await model.respond(to: item, answers: payload); busy = false }
+        Task { await model.perform(.respondQuestion(item, answers: payload)); busy = false }
     }
 }

@@ -6,31 +6,36 @@ import SwiftUI
 struct GatesView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
-    @Local private var query = ""
-    @Local private var searching = false
-
-    private var visibleProjects: [Project] {
-        let items = model.projects.items
-        guard searching, !query.isEmpty else { return items }
-        return items.filter { $0.name.localizedCaseInsensitiveContains(query) }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if searching {
-                TextField("불러온 프로젝트에서 찾기", text: $query)
+            if model.projectSearch.isActive {
+                TextField("불러온 프로젝트에서 찾기", text: Binding(
+                    get: { model.projectSearch.query },
+                    set: { model.setProjectSearch(active: true, query: $0) }))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
                     .padding(.bottom, 6)
             }
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 8) {
-                    ForEach(visibleProjects) { project in
+                    ForEach(model.visibleProjects) { project in
                         let position = (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1
                         GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID)
-                            .onTapGesture { model.selectProject(project.id) }
-                            .onAppear { model.projectRowAppeared(project.id) }
+                            .onTapGesture { model.submit(.selectProject(project.id)) }
+                            .onAppear { model.submit(.projectRowAppeared(project.id)) }
+                            .contextMenu {
+                                Button("Finder에서 보기") { model.submit(.revealWorkspace(projectID: project.id)) }
+                                    .disabled(!model.isServerLocal || project.workspacePath.isEmpty)
+                                    .help(model.isServerLocal ? "작업 폴더를 Finder에서 보여 줘요" : WorkspaceText.revealDisabledHelp)
+                                Button("경로 복사") { model.submit(.copyWorkspacePath(projectID: project.id)) }
+                                    .disabled(project.workspacePath.isEmpty)
+                                Button("작업 폴더 바꾸기…") { model.submit(.showOverlay(.changeWorkspace(project.id))) }
+                                Divider()
+                                Button("이름 바꾸기…") { model.submit(.showOverlay(.renameProject(project.id))) }
+                                Button("삭제…", role: .destructive) { model.submit(.showOverlay(.confirmDeleteProject(project.id))) }
+                            }
                     }
                     listFooter
                 }
@@ -39,7 +44,7 @@ struct GatesView: View {
                 .padding(.bottom, 16)
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            DashedButton(title: "＋ 새 프로젝트") { model.overlay = .newProject }
+            DashedButton(title: "＋ 새 프로젝트") { model.submit(.showOverlay(.newProject)) }
                 .padding(.top, 8)
         }
         .padding(.top, 0)
@@ -49,7 +54,7 @@ struct GatesView: View {
         HStack {
             Text("GATES").font(.mono(11, .medium)).tracking(1.3).foregroundStyle(palette.dim)
             Spacer()
-            Button { searching.toggle(); if !searching { query = "" } } label: {
+            Button { model.submit(.setProjectSearch(active: !model.projectSearch.isActive, query: "")) } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.dim)
             }
             .buttonStyle(.plain)
@@ -63,7 +68,7 @@ struct GatesView: View {
     @ViewBuilder private var listFooter: some View {
         let state = model.projects
         if let failure = state.failure {
-            RetryRow(message: "프로젝트를 불러오지 못했어요 · \(failure.error.description)", action: model.retryProjects)
+            RetryRow(message: "프로젝트를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryProjects) }
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(8)
         } else if state.items.isEmpty && state.hasLoadedInitialPage {

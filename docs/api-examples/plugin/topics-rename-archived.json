@@ -1,0 +1,21 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/topics/topic_example_2",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "title": "새 제목"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_archived",
+      "message": "보관된 주제는 제목을 바꿀 수 없습니다."
+    }
+  }
+}

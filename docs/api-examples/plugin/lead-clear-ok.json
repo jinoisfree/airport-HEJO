@@ -12,6 +12,7 @@
     "id": "proj_example_1",
     "name": "랜딩 페이지",
     "description": "",
+    "workspace_path": "/srv/example-home/HEJO/랜딩 페이지",
     "lead_profile": null,
     "status": "HOLDING",
     "topic_count": 8,

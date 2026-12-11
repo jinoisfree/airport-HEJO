@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents/ghost",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "profile_not_found",
+      "message": "Hermes에 없는 직원입니다.",
+      "details": {
+        "profile": "ghost"
+      }
+    }
+  }
+}

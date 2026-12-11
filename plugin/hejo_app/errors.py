@@ -72,3 +72,38 @@ def hermes_unavailable(message: str = "Hermes 표준 API에 연결할 수 없습
 
 def hermes_error(message: str = "Hermes가 오류로 응답했습니다.") -> ApiError:
     return ApiError(502, "hermes_error", message)
+
+
+def invalid_workspace(field: str, reason: str) -> ApiError:
+    return ApiError(400, "invalid_workspace", "작업 폴더는 서버 Mac의 홈 폴더 아래에 있는 기존 폴더여야 합니다." if field == "workspace_path"
+                    else "홈 폴더 밖의 경로는 찾을 수 없습니다.", {"field": field, "reason": reason})
+
+
+def workspace_in_use(field: str, project_id: str) -> ApiError:
+    return ApiError(409, "workspace_in_use", "다른 프로젝트가 이미 이 작업 폴더를 쓰고 있습니다.", {"field": field, "project_id": project_id})
+
+
+def delivery_not_found(delivery_id: str) -> ApiError:
+    return ApiError(404, "delivery_not_found", "전달을 찾을 수 없습니다.", {"delivery_id": delivery_id})
+
+
+def delivery_not_retryable(delivery_id: str, state: str) -> ApiError:
+    return ApiError(409, "delivery_not_retryable", "실패한 전달만 다시 시도할 수 있습니다.", {"delivery_id": delivery_id, "state": state})
+
+
+def agent_busy(profile: str) -> ApiError:
+    return ApiError(409, "agent_busy", "이 직원이 지금 답을 만들고 있어 압축할 수 없습니다.", {"profile": profile})
+
+
+def attachment_not_found(attachment_id: str) -> ApiError:
+    return ApiError(404, "attachment_not_found", "첨부를 찾을 수 없습니다.", {"attachment_id": attachment_id})
+
+
+def attachment_too_large(size_limit: int) -> ApiError:
+    return ApiError(413, "attachment_too_large", "첨부가 너무 큽니다.", {"max_bytes": size_limit})
+
+
+def too_many_attachments(kind: str, maximum: int, count: int) -> ApiError:
+    label = "이미지는 한 번에" if kind == "image" else "첨부는 모두 합쳐 한 번에"
+    return ApiError(400, "too_many_attachments", f"{label} {maximum}개까지 보낼 수 있습니다.",
+                    {"kind": kind, "max": maximum, "count": count})
