@@ -43,24 +43,33 @@ struct FormattedMessageText: View {
     let onFlight: (String) -> Void
 
     @Environment(\.palette) private var palette
+    /// 저장된 본문 글자 크기(설정 일반 탭). 바뀌면 이 보기가 곧바로 다시 그려진다.
+    @ObservedObject private var sizeSource: BodyTextSizeSource
     private let blocks: [MarkdownBlock]
 
-    init(source: String, style: MessageTextStyle, onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
+    /// `sizeSource`를 주지 않으면 앱 전체 원본(`BodyTextSizeSource.shared`)을 쓴다. 시험은 격리된 저장소의 원본을 넣는다.
+    init(source: String, style: MessageTextStyle, sizeSource: BodyTextSizeSource? = nil,
+         onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
         self.source = source
         self.style = style
         self.onMention = onMention
         self.onFlight = onFlight
+        self._sizeSource = ObservedObject(wrappedValue: sizeSource ?? .shared)
         self.blocks = MarkdownParser.parse(source, streaming: style.isStreaming)
     }
+
+    /// 실제로 쓰는 본문 크기: `style.bodySize` × (저장된 크기 / 기준 13.5). 기본 설정이면 `style.bodySize` 그대로.
+    var effectiveBodySize: CGFloat { sizeSource.effectiveBodySize(for: style.bodySize) }
 
     private var theme: MarkdownTheme { .make(style.resolvedScheme(paletteIsDark: palette.isDark)) }
 
     var body: some View {
         let theme = theme
+        let bodySize = effectiveBodySize
         let router = MarkdownLinkRouter(onMention: onMention, onFlight: onFlight, open: style.openURL)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                MarkdownBlockView(block: block, theme: theme, bodySize: style.bodySize)
+                MarkdownBlockView(block: block, theme: theme, bodySize: bodySize)
                     .padding(.top, index == 0 ? 0 : MarkdownMetrics.gap(before: blocks[index - 1], after: block))
             }
         }

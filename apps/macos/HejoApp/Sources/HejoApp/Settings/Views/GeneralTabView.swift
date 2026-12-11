@@ -56,6 +56,11 @@ struct GeneralTabView: View {
                     ForEach(ReduceMotionSetting.allCases) { Text($0.title).tag($0) }
                 }
                 Text("켜면 활주로·회전 빛·펫의 움직임이 멈춰요.").font(.caption).foregroundStyle(.secondary)
+                Picker(BodyTextSizeText.title, selection: Binding(get: { store.bodyTextSize }, set: { store.bodyTextSize = $0 })) {
+                    ForEach(BodyTextSize.allCases) { Text($0.label).tag($0) }
+                }
+                .accessibilityIdentifier(BodyTextSizeText.identifier)
+                Text(BodyTextSizeText.note).font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -127,4 +132,11 @@ struct ChatTabView: View {
         .formStyle(.grouped)
         .task { await model.load() }
     }
+}
+
+/// 일반 탭 '본문 글자 크기' 글·식별자(AX 스모크가 찾는다).
+enum BodyTextSizeText {
+    static let title = "본문 글자 크기"
+    static let note = "채팅 말풍선의 본문·제목·코드·표가 같은 비율로 바로 바뀌어요."
+    static let identifier = "settings.general.bodySize"
 }

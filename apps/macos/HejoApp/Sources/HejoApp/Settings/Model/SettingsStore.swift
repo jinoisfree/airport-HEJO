@@ -28,11 +28,14 @@ enum SettingsKeys {
     static let chatDefaultSendMode = prefix + "chat.defaultSendMode"
     static let chatToolDisplay = prefix + "chat.toolDisplay"
     static let chatMessageButtons = prefix + "chat.messageButtons"
+    /// 본문 글자 크기(숫자, `BodyTextSize`). 일반 탭에서 고르고 채팅 서식(`Terminal/Markdown`)이 읽는다.
+    static let chatBodySize = prefix + "chat.bodySize"
 
     /// 이 저장소가 쓰는 모든 키(시험이 비밀값 이름이 없는지, 접두어가 맞는지 확인한다).
     static var all: [String] {
         [launchAtLogin, showMenuBarIcon, hotKeyEnabled, hotKeyCode, hotKeyModifiers, theme, reduceMotion, servers,
-         notificationDisplay, notificationSound, chatSendKey, chatDefaultSendMode, chatToolDisplay, chatMessageButtons]
+         notificationDisplay, notificationSound, chatSendKey, chatDefaultSendMode, chatToolDisplay, chatMessageButtons,
+         chatBodySize]
             + NotificationKind.allCases.map(notify)
     }
 }
@@ -138,6 +141,12 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     var showMessageButtons: Bool {
         get { chat.showsMessageButtons }
         set { setBool(newValue, SettingsKeys.chatMessageButtons) }
+    }
+
+    /// 본문 글자 크기(REQ-HV11-14). 바꾸면 열려 있는 채팅이 `BodyTextSizeSource`를 거쳐 곧바로 다시 그려진다.
+    var bodyTextSize: BodyTextSize {
+        get { BodyTextSize.read(from: defaults) }
+        set { BodyTextSize.write(newValue, to: defaults); changed(SettingsKeys.chatBodySize) }
     }
 
     // MARK: 서버 목록(S6·S9)

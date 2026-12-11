@@ -39,7 +39,7 @@ private struct HireSheet: View {
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.08)))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hejo)
                     .accessibilityLabel(template.label)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("settings.hire.template.\(template.id)")
