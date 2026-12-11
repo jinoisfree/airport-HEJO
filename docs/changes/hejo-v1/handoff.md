@@ -431,6 +431,50 @@ R7 규칙:
 3. **공개 전 검사:** 커밋 뒤 깨끗한 작업 트리에서 C1–C8을 실행하고, 로그 첫 줄에 해시를 남긴다. `.private-patterns`는 없으므로 기본 패턴으로만 검사하며, 이 사실을 보고한다.
 4. 푸시는 하지 않는다. 계획 담당이 검토한 뒤 푸시 대상 `origin`(`airport-HEJO`) `main` ← 최종 커밋을 사용자 승인 화면에 올린다.
 
+### 10단계 — 고객 채널: flowave에 고객 DM 주제 연결 (사용자 결정 2026-12-11, 9단계 통과 뒤)
+
+목표: 흑우(`black-cow`)가 인스타그램 DM·네이버 톡톡으로 받은 고객 문의가 HEJO 프로젝트 **flowave**에 **고객 1명당 주제 1개**로 나타난다. 사장은 그 주제에서 흑우의 카드(답장 초안 등)를 보고, 버튼(승인·거절·의견·종결)이나 글로 답한다. 그 고객 일은 그 주제에서만 다룬다. 기존 hejo의 대화·주제는 가져오지 않는다(사용자 결정). 새 DM부터 주제가 생긴다.
+
+**조사 결과(계획 담당, 사용자 허용 범위 읽기 전용, 2026-12-11).**
+- 흑우의 고객 흐름은 `~/.hermes/profiles/black-cow/plugins/instagram-dm/`(watch·feed·naver_talk)과 공용 라이브러리 `~/.hermes/plugin-store/team-kit/lib/hermes_team_services/`(`delivery.py`·`conduit_chat.py`·`learning.py`)에 있다.
+- 보내는 곳은 두 방식이다.
+  - **기존 hejo 방식**(`delivery.platform == "hejo"`): 기존 hejo 게이트의 Unix 소켓 `/local/v1/*`에 글을 쓴다. 사장 답은 기존 hejo가 Hermes **게이트웨이 플랫폼**으로 흑우에게 넘기며, 승인 검사(`hejo_source`, `pre_gateway_dispatch`)가 게이트웨이 세션 정보(`platform=hejo`, `chat_id=room:…`, `user_id=owner`)에 의존한다. 새 HEJO의 주제(tui_gateway 세션)는 이 정보를 줄 수 없어 **이 방식은 옮기지 않는다**.
+  - **Conduit 방식**(`customer_chat.delivery == "conduit"`): 흑우가 **고객마다 Hermes 세션 하나**를 자기 `state.db`에 만든다(`conduit_chat.ensure_session`: id `<source>_<sha256(source\nkey)[:32]>`, `source`는 `instagram`·`naver_talk`, `cwd`는 소유자 설정의 고객 채널 폴더, 제목은 고객 표지). 카드는 그 세션에 `conduit_show` 도구 호출과 결과 한 쌍으로 붙인다(`append_card`: 보드 `{cards, next, markdown}`, 어시스턴트 행 `display_metadata.customer_delivery_id`로 중복 방지, 세션 턴 임대를 잡고 바쁘면 `TurnBusy` 뒤 180초 재시도). 사장의 답은 **그 세션의 평범한 사용자 턴**이다. 흑우의 `pre_llm_call` 훅이 세션을 고객에 대응시키고(`watch.conduit_customer`, 압축 계보의 뿌리 세션 기준) 흑우가 `instagram_dm_decide`로 처리한다. 버튼 글자는 `DRAFT_ACTIONS = 승인·거절·의견·종결`, `DECISION_ACTIONS = 의견·종결`.
+- **결정: 새 HEJO는 Conduit 방식에 붙는다.** Conduit 앱이 하는 일을 HEJO가 한다. 흑우 코드·team-kit은 바꾸지 않는다. Hermes 본체도 바꾸지 않는다.
+- 실제 호스트 준비(계획 담당 완료): 시험 프로젝트·`~/HEJO/hejo-measure`·프로필 `hejo-test-1` 삭제. HEJO 프로젝트 `flowave`(`proj_e2b2118f7e2d`, 작업 폴더 `~/flowave`, 멤버·담당 `black-cow`) 생성. **흑우의 실제 전환(`customer_chat.delivery`를 `conduit`으로, 소유자 설정의 고객 채널 프로젝트 `flowave`·폴더 `~/flowave`)은 사용자 승인 뒤 계획 담당이 한다.** 구현 담당은 실제 흑우·전역 설정·소유자 설정을 쓰지 않는다.
+
+**동작 설계.**
+1. **고객 채널 연결(프로젝트 설정).** 프로젝트에 `customer_channel = {profile, sources}`(또는 `null`)을 둔다. `profile`은 그 프로젝트 멤버여야 하고(`422 not_a_member`), `sources`는 `instagram`·`naver_talk`의 비지 않은 부분집합이다. 한 프로필은 한 프로젝트에만 연결된다(`409 customer_channel_in_use`). 연결을 끊어도 만들어진 주제는 그대로 둔다.
+2. **발견(플러그인, 주기 5초 + 시작 때).** 연결된 프로필의 Hermes `state.db`를 **읽기 전용**으로 연다(Hermes 라이브러리 `hermes_state.SessionDB(read_only=True)`. 프로필 홈은 플러그인이 이미 프로필 경로를 찾는 방식과 같게). `source`가 `sources`에 있고 압축 계보의 **뿌리 세션**이며 `cwd`의 실제 경로가 프로젝트 `workspace_path`와 같은 세션마다, 아직 주제가 없으면 주제를 만든다.
+   - 주제 제목 = Hermes 세션 제목(없으면 `고객 <source> <id 앞 6자>`), 앞뒤 공백 정리 뒤 120자 제한. 주제의 (주제, 직원) 세션은 그 프로필로, `hermes_session_id` = 그 뿌리 세션 id로 미리 묶는다. **HEJO가 새 Hermes 세션을 만들지 않는다.**
+   - 주제에 `origin = {kind: "customer", source, hermes_session_id}`을 저장한다. 같은 Hermes 세션에 주제는 하나뿐이다(UNIQUE). 사용자가 보관한 주제는 다시 만들지 않는다. 고객이 다시 문의하면 그 보관 주제를 되살린다(보관 해제 + `topic.updated`).
+   - 이미 있던 고객 세션(전환 직후 첫 발견)도 위 규칙대로 주제를 만든다. 기존 hejo의 대화는 가져오지 않는다.
+3. **카드·글 가져오기.** 묶인 주제마다 Hermes 기록(압축 계보 전체, `conduit_chat.history`와 같은 읽기 규칙)에서 **`display_metadata.customer_delivery_id`가 있는 어시스턴트 행만** 가져온다. 이 행들이 흑우가 턴 밖에서 붙인 고객 카드·알림이다. HEJO 턴의 답은 이미 스트리밍으로 저장되므로 가져오지 않는다.
+   - `conduit_show` 도구 호출 행 → 직원 메시지(`author_profile` = 연결 프로필, `state: completed`)에 `card = {cards, next, markdown}`를 싣고 `text` = `markdown`.
+   - 도구 호출이 없는 행 → 같은 직원 메시지(`card: null`, `text` = 본문).
+   - 중복 방지 키는 Hermes `message_uid`다(UNIQUE). 가져온 메시지는 `message.created`를 낸다. 주제의 마지막 메시지 시각·안 읽음·알림은 직원 답과 같다.
+   - 보드를 읽지 못하면(`arguments` JSON 오류 등) `card: null`, `text` = 원문 대신 "카드를 읽지 못했어요"로 저장하고 로그에 행 id와 사유 코드만 남긴다.
+4. **사장의 답.** 주제의 글 보내기·버튼은 기존 전달 흐름 그대로다(받는 직원 = 담당 = 연결 프로필, `prompt.submit`은 묶인 세션을 `session.resume`해서 한다). 카드의 `next` 버튼은 그 글자를 **그대로 사용자 메시지로 보낸다**(`POST /topics/{id}/messages {text: 버튼 글자}`). 마지막 카드의 버튼만 누를 수 있고, 그 뒤 메시지가 생기면 이전 카드의 버튼은 꺼진다.
+   - 흑우의 카드 붙이기와 HEJO 턴이 겹치면 흑우 쪽이 `TurnBusy`로 기다린다(흑우 코드의 기존 재시도). HEJO는 따로 처리하지 않는다.
+   - 압축으로 세션 끝(tip)이 바뀌어도 HEJO는 뿌리 id를 저장하고 이어 간다. `session.resume`에 뿌리 id를 줘도 tip에서 이어지는지 Hermes 소스로 확인해 계약에 등급을 적는다. 안 되면 어댑터가 `get_compression_tip`으로 tip을 구해 넘긴다.
+5. **화면(앱).** 카드 메시지는 카드 모양으로 그린다(제목·섹션·항목 글, 넘치면 접기). 그리지 못하는 모양이면 `markdown`을 글로 보여 준다. `next` 버튼을 카드 아래에 둔다. 고객 주제 행에는 출처 표시(인스타·톡톡)를 붙인다. 프로젝트 화면에 "고객 채널" 연결 상태와 켜기·끄기(직원·출처 선택)를 둔다. 모든 버튼은 controls.md 규칙대로 효과 시험과 AX 이름을 갖는다.
+6. **권한·안전.** 플러그인은 연결 프로필의 `state.db`를 **읽기만** 한다(쓰기는 기존 턴 경로로 Hermes가 한다). 흑우의 설정·소유자 설정·다른 프로필 데이터를 읽지 않는다. 로그에 고객 이름·글을 쓰지 않는다(세션 id 앞 8자·개수만).
+
+| 갈래 | 내용 | 담당 파일 | 선행 |
+| --- | --- | --- | --- |
+| K | 계약: `Project.customer_channel`, `PUT·DELETE /projects/{id}/customer-channel`, `Topic.origin`, `Message.card`, 오류 `customer_channel_in_use`, 발견·가져오기·버튼 규칙(위 1–4), 스키마 3 이행, 이벤트, 예시. `session.resume`과 압축 tip 확인 결과의 등급 | `docs/api-contract.md`, `docs/api-examples` | 없음 |
+| P | 플러그인: 스키마 3(데이터 보존 이행), 연결 API, 발견·가져오기 작업(시작 때 + 5초), 묶인 세션 이어 쓰기, 시험(실제 `hermes_state.SessionDB`와 team-kit `conduit_chat.append_card`로 임시 홈에 만든 고객 세션 사용) | `plugin` | K |
+| C | HejoCore: `CustomerChannel`·`TopicOrigin`·`CustomerCard` 모델과 디코드·리듀서, 연결 API 클라이언트, 시험 | `apps/macos/HejoCore` | K |
+| D | 앱: 카드 그리기·`next` 버튼·마지막 카드만 활성, 주제 행 출처 표시, 프로젝트 화면 고객 채널 켜기·끄기, 효과 시험, AX 이름 | `apps/macos/HejoApp/Sources/HejoApp/Terminal`, `apps/macos/HejoApp/Tests/HejoAppTests/Terminal` | C |
+| G | 운영: `scripts/hermes/customer-channel.sh status`(읽기 전용: 흑우 전환 값 `customer_chat.delivery`, 소유자 설정의 고객 채널 키 **존재 여부만**, 고객 세션 수. 값·이름·경로는 출력하지 않음), `enable`·`disable`(백업 → 두 설정 쓰기 → 다시 읽기, `disable`은 백업으로 복원. **실제 호스트에서는 실행하지 않는다**, 임시 홈 시험만), 임시 Hermes E2E(`e2e-customer.sh`: 임시 홈에 흑우 흉내 프로필 → `append_card`로 고객 2명 카드 → HEJO 주제 2개·카드 가져오기 → 버튼 글 전송이 그 세션의 사용자 턴으로 들어감 확인) | `scripts/hermes` | P |
+| U | AX 스모크에 고객 주제·카드 버튼 시나리오 추가(시험 대시보드) | `scripts/ui-smoke` | D |
+
+규칙:
+- 읽기 허용(사용자 승인 2026-12-11): `~/.hermes/profiles/black-cow/plugins/instagram-dm/*.py`·`tests`, `~/.hermes/plugin-store/team-kit/lib/`(소스만), `~/.hermes/bin/hermes-naver-talk`. 그 밖의 `~/.hermes` 아래(설정·`.env`·소유자 설정·`state.db`·로그)는 열거나 목록을 보지 않는다. `customer-channel.sh status`가 실행 중에 읽는 것만 허용한다.
+- 시험은 임시 홈에서만 한다. 실제 흑우 `state.db`에 쓰지 않고, 실제 고객에게 아무것도 보내지 않는다. 실제 호스트에서는 설치 → 재시작 → health 200 → `customer-channel.sh status`(읽기 전용)까지만 한다.
+- 실제 `~/HEJO`에 시험 폴더를 만들지 않는다. 실제 flowave 프로젝트의 고객 채널 연결은 계획 담당이 검토 뒤에 켠다.
+- 커밋 뒤 깨끗한 트리에서 C1–C8, 로그 `../hejo-logs/stage10/post-commit/`(첫 줄 해시). `.private-patterns`는 계획 담당 폴더(주 작업 트리) 최상위에 있고 `scripts/check-private.sh`가 주 작업 트리에서 자동으로 찾는다(9단계 뒤 계획 담당이 C5 466파일·C8 통과 확인). 구현 담당은 그 파일을 열거나 복사하지 않는다.
+
 ### 마무리(구현 담당) · 검토(계획 담당)
 
 2단계 모든 갈래를 같은 작업 폴더에서 합친 뒤 C1–C7을 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 커밋 직후 깨끗한 작업 트리에서 C1–C8을 다시 실행해(로그 첫 줄에 `git rev-parse HEAD`) `result`에 그 해시·종료 코드·로그 경로를 적는다. 1단계 끝과 같은 규칙이다: 커밋 전 C8은 증거로 쓰지 않고, 실패하면 기록을 고쳐 쓰지 않은 채 보고한다. 포함할 것: BASE와 브랜치, 갈래별 변경 파일과 커밋, 계약 변경 커밋, C1–C8 결과(명령·종료 코드·로그 경로), AC1–AC13별 근거 시험·파일, 도달 증거 수준, `[미확인]` 계약 항목, `[미검증]` 범위와 사용자 수동 확인 목록, `subagentRuns`. 계획 담당이 AC별로 대조해 `verdict.md`를 쓴다. 판정이 완료면 `main`에 fast-forward로 반영하고 푸시는 사용자가 화면에서 승인한다.

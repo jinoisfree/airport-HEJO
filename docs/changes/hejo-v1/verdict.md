@@ -203,3 +203,12 @@ AC1–AC10은 충족했다(수준 2 이상, 실제 Hermes 실측 일부 수준 3
 5. 정리 결정: 기존 hejo 서비스(`io.github.hermes-hejo.hub`·`admin`), 실측 프로필 `hejo-test-1`, `~/HEJO/hejo-measure`.
 6. GitHub Release 업로드와 공증 여부.
 7. 후속 후보: F4 등록 보충, 어댑터를 `/api/ws` 소켓 클라이언트로 바꾸기, Slack·Discord 연동, steer 반복 실측.
+
+## 9단계 판정 (2026-12-11)
+
+- 대상: `b2b87a5a853b1b77834f25b027f380200732a74c` (코드 `328503d`, 보고서 `b2b87a5`)
+- 판정: **통과.** F4가 해결됐다. 플러그인 시작 때 작업 폴더가 있는 모든 프로젝트×멤버를 Hermes `projects_db`에 멱등으로 등록하고, 실패는 경고만 남긴다. 실제 호스트에서 대상 1쌍·실패 0·등록됨 1/1을 확인했고, 두 번째 재시작에도 같았다. `check-projects-db.sh`의 WAL 읽기 실패를 찾아 읽기 전용 폴백으로 고쳤다. 8단계 보고의 0/1은 이 도구 결함 때문이었을 수 있다.
+- 계획 담당 재실행: C4 0(365), C5 0(466 파일, `.private-patterns` 적용), C7 0(173), C8 0(`.private-patterns` 적용). 구현 담당 커밋 뒤 로그 `../hejo-logs/stage9/post-commit/C1–C8·health`는 첫 줄 해시가 대상과 같고 `exit=0`이다. 바뀐 파일은 `plugin/hejo_app/{runtime,service}.py`, 시험, `scripts/hermes`, 문서다. Swift 소스는 바뀌지 않아 C1–C3·C6은 구현 담당 로그로 갈음한다.
+- 설정 파일: 전역 1개와 프로필 7개의 sha256이 설치·재시작 두 번 전후 같다(구현 담당 기록).
+- 사용자 결정 반영(계획 담당 운영 작업, 2026-12-11): `.private-patterns`를 자동 생성했다(7개, 600, 값 미출력). 시험 프로젝트와 `~/HEJO/hejo-measure`(빈 폴더)를 지우고 프로필 `hejo-test-1`을 삭제했다(`hermes profile delete -y`, 주 게이트웨이 PID는 그대로). HEJO 프로젝트 `flowave`를 만들었다(`proj_e2b2118f7e2d`, `~/flowave`, 멤버·담당 `black-cow`).
+- 다음: 10단계(고객 채널)는 handoff.md 9절 '10단계'를 따른다.
