@@ -144,7 +144,7 @@ struct MessageList: View {
                         .onAppear { bottomVisible = true }
                         .onDisappear { bottomVisible = false }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, BubbleMetrics.listHorizontalPadding)   // 행 내용 폭 = 목록 폭 − 좌우 20씩(BubbleMetrics)
                 // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
                 .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
             }
@@ -254,8 +254,7 @@ struct MessageRow: View {
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
     @Environment(\.palette) private var palette
-
-    private let bubbleWidth: CGFloat = 300
+    @Environment(\.bubbleWidthProbe) private var probe
 
     var body: some View {
         switch message.authorKind {
@@ -274,8 +273,8 @@ struct MessageRow: View {
                 .background(
                     UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14)
                         .fill(palette.userBubble))
-                .frame(maxWidth: bubbleWidth, alignment: .trailing)
                 .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
+                .bubbleWidth(.bubble, trailing: true, probe: probe)
             if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
                 Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
             }
@@ -297,12 +296,13 @@ struct MessageRow: View {
                 // 고객 카드: 말풍선 대신 카드 모양(그릴 수 없는 모양이면 아래 글 말풍선으로 대신한다).
                 CustomerCardBubble(message: message, layout: layout, model: model, buttons: cardButtons)
                     .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
+                    .bubbleWidth(.card)
             } else {
                 textBubble
             }
 
-            // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5).
-            Group {
+            // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5). 폭은 말풍선과 같은 최대 폭(BubbleMetrics).
+            VStack(alignment: .leading, spacing: 4) {
                 if message.state == .streaming {
                     WorkLine(
                         message: message, name: name, stopRequested: model.isStopRequested(profile),
@@ -312,7 +312,7 @@ struct MessageRow: View {
                 }
                 recoveryButtons
             }
-            .frame(maxWidth: bubbleWidth, alignment: .leading)
+            .bubbleWidth(.bubble)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, message.cleared ? 24 : 0)
@@ -340,8 +340,8 @@ struct MessageRow: View {
                     .offset(x: 26, y: -34)
             }
         }
-        .frame(maxWidth: bubbleWidth, alignment: .leading)
         .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
+        .bubbleWidth(.bubble, probe: probe)
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).
@@ -375,7 +375,7 @@ struct MessageRow: View {
                 .padding(.horizontal, 8).frame(height: 22)
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.2), lineWidth: 1))
         }
-        .buttonStyle(.plain).disabled(disabled).foregroundStyle(disabled ? palette.cardSubtle : palette.cardInk)
+        .buttonStyle(.hejo).disabled(disabled).foregroundStyle(disabled ? palette.cardSubtle : palette.cardInk)
         .accessibilityIdentifier(id)
     }
 
@@ -414,7 +414,7 @@ struct PendingCard: View {
         .padding(12)
         .background(palette.agentBubble, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(hex: 0xF2A900), lineWidth: 1.5))
-        .frame(maxWidth: 360, alignment: .leading)
+        .bubbleWidth(.card)
     }
 
     private func label(_ text: String) -> some View {
@@ -438,7 +438,7 @@ struct PendingCard: View {
                         .background(choice == .allowOnce ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(choice == .allowOnce ? .clear : palette.cardInk.opacity(0.14), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hejo)
                 .disabled(busy)
             }
         }
@@ -473,7 +473,7 @@ struct PendingCard: View {
                                     .background(selected ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
                                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.14), lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.hejo)
                         }
                     }
                 } else {
@@ -486,7 +486,7 @@ struct PendingCard: View {
             Text("답하기").font(.system(size: 12, weight: .medium)).padding(.horizontal, 12).frame(height: 28)
                 .foregroundStyle(TerminalPalette.amberInk).background(Color(hex: 0xF2A900), in: RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain).disabled(busy)
+        .buttonStyle(.hejo).disabled(busy)
     }
 
     private func isSelected(_ entry: PendingQuestion, _ choice: String) -> Bool {
@@ -501,5 +501,65 @@ struct PendingCard: View {
         let payload = QuestionAnswers.payload(for: question, answers: answers)
         busy = true
         Task { await model.perform(.respondQuestion(item, answers: payload)); busy = false }
+    }
+}
+
+// MARK: 말풍선 폭(REQ-HV11-04)
+
+/// 행 내용 폭(이 배치에 제안된 폭)에서 `BubbleMetrics`로 최대 폭을 구해 자식에게 그만큼만 제안하고, 행 폭 안 앞(또는 뒤)에 붙인다.
+/// 상태·기하 읽기 없이 제안 폭만으로 정하므로 창 크기·채팅 칸 폭이 바뀌면 같은 배치 단계에서 줄바꿈이 다시 잡힌다.
+struct BubbleWidthLayout: Layout {
+    enum Kind: Sendable { case bubble, card }
+
+    var kind: Kind
+    var trailing = false
+    var probe: BubbleWidthProbe?
+
+    func maxWidth(rowContentWidth width: CGFloat) -> CGFloat {
+        kind == .card ? BubbleMetrics.cardMaxWidth(rowContentWidth: width) : BubbleMetrics.bubbleMaxWidth(rowContentWidth: width)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        guard let row = proposal.width else { return child.sizeThatFits(proposal) }
+        let size = child.sizeThatFits(ProposedViewSize(width: maxWidth(rowContentWidth: row), height: nil))
+        return CGSize(width: row, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let limit = maxWidth(rowContentWidth: bounds.width)
+        let size = child.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+        probe?.record(rowContentWidth: bounds.width, size: size)
+        let x = trailing ? bounds.maxX - size.width : bounds.minX
+        child.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(size))
+    }
+}
+
+/// 말풍선 배치가 실제로 정한 크기를 적는 상자(시험용, 기본은 없음). 화면 동작에는 영향이 없다.
+final class BubbleWidthProbe: @unchecked Sendable {
+    private(set) var records: [(rowContentWidth: CGFloat, size: CGSize)] = []
+
+    func record(rowContentWidth: CGFloat, size: CGSize) { records.append((rowContentWidth, size)) }
+
+    /// 마지막으로 적힌 말풍선 크기.
+    var lastSize: CGSize? { records.last?.size }
+}
+
+private struct BubbleWidthProbeKey: EnvironmentKey {
+    static let defaultValue: BubbleWidthProbe? = nil
+}
+
+extension EnvironmentValues {
+    var bubbleWidthProbe: BubbleWidthProbe? {
+        get { self[BubbleWidthProbeKey.self] }
+        set { self[BubbleWidthProbeKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// 말풍선(·카드) 최대 폭을 행 내용 폭에 비례하게 건다(`BubbleMetrics`).
+    func bubbleWidth(_ kind: BubbleWidthLayout.Kind, trailing: Bool = false, probe: BubbleWidthProbe? = nil) -> some View {
+        BubbleWidthLayout(kind: kind, trailing: trailing, probe: probe) { self }
     }
 }

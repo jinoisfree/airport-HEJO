@@ -35,8 +35,6 @@ struct CustomerCardBubble: View {
     let buttons: [String]
     @Environment(\.palette) private var palette
 
-    private let cardWidth: CGFloat = 340
-
     var body: some View {
         let foldable = layout.needsFolding
         let expanded = model.expandedCards.contains(message.id)
@@ -47,7 +45,7 @@ struct CustomerCardBubble: View {
                 if foldable { foldButton(expanded: expanded) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .frame(maxWidth: cardWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)   // 폭은 부르는 쪽의 카드 최대 폭(BubbleMetrics)을 채운다
             .background(palette.agentBubble, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
             .overlay(alignment: .leading) {
@@ -149,7 +147,7 @@ struct CustomerCardBubble: View {
             .padding(.top, 4).frame(height: 22)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .accessibilityLabel(CustomerCardRules.foldAccessibilityName(expanded: expanded))
         .accessibilityIdentifier("customer.card.fold")
     }
@@ -168,7 +166,7 @@ struct CustomerCardBubble: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.2), lineWidth: 1))
                         .contentShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hejo)
                 .disabled(!enabled)
                 .accessibilityLabel(CustomerCardRules.buttonAccessibilityName(label))
                 .accessibilityIdentifier("customer.card.button")

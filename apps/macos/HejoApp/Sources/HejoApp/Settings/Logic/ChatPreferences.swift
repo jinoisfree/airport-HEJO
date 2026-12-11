@@ -56,28 +56,30 @@ struct ChatPreferences: @unchecked Sendable {
 
     // MARK: S15 도구·스킬 표시
 
-    /// 작업 줄에 쓸 활동 한 줄. 끔이면 `nil`, 요약이면 요약 문구(`context` 없음), 자세히면 기존 한 줄.
+    /// 작업 줄에 쓸 활동 한 줄. 끔이면 `nil`, 요약이면 요약 글·파일 경로 없이 이름까지, 자세히면 전부.
     func activityLine(for activity: Activity) -> String? {
         switch toolDisplay {
         case .off: return nil
-        case .detailed: return ActivityText.line(for: activity)
-        case .summary:
-            var plain = activity
-            plain.context = nil
-            return ActivityText.line(for: plain)
+        case .detailed: return ActivityText.line(for: activity, detail: true)
+        case .summary: return ActivityText.line(for: activity, detail: false)
         }
     }
 
-    /// 작업 줄 글. 끔이면 도구 이름을 드러내지 않고 진행 안내만 한다.
+    /// 작업 줄 현재 글. 끔이면 도구 이름을 드러내지 않고 진행 안내만 한다.
     func workLine(activities: [Activity], hasText: Bool) -> String {
         switch toolDisplay {
-        case .off: return ActivityText.workLine(activities: [], hasText: hasText)
-        case .detailed: return ActivityText.workLine(activities: activities, hasText: hasText)
-        case .summary:
-            guard let running = activities.last(where: { $0.state == .running }), let line = activityLine(for: running) else {
-                return ActivityText.workLine(activities: [], hasText: hasText)
-            }
-            return line
+        case .off: return ActivityText.idleText(hasText: hasText)
+        case .detailed: return ActivityText.workLine(activities: activities, hasText: hasText, detail: true)
+        case .summary: return ActivityText.workLine(activities: activities, hasText: hasText, detail: false)
+        }
+    }
+
+    /// 작업 줄 위의 지나간 단계. 끔이면 비고, 요약·자세히는 같은 규칙으로 글만 다르다.
+    func workSteps(activities: [Activity]) -> WorkSteps {
+        switch toolDisplay {
+        case .off: return .empty
+        case .detailed: return ActivityText.pastSteps(activities: activities, detail: true)
+        case .summary: return ActivityText.pastSteps(activities: activities, detail: false)
         }
     }
 

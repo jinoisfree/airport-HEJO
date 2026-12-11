@@ -296,7 +296,7 @@ struct BoardingPassCopyButton: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.cardInk.opacity(0.18), lineWidth: 1))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .foregroundStyle(palette.cardSubtle)
         .opacity(isCopying ? 0.6 : 1)
         .disabled(isCopying)

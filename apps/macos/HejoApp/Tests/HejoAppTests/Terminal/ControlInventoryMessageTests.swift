@@ -132,14 +132,14 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
 
         h.server.emit("message.activity", id: "e-1", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_1", name: "web_search", context: "레퍼런스 검색", state: "running", ended: nil)))
         #expect(await waitUntil { running()?.activities.count == 1 })
-        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "도구 · web_search · 레퍼런스 검색")
+        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "도구 사용 중 · web_search · 레퍼런스 검색")
 
         // 같은 id는 같은 활동의 갱신이라 늘지 않고, 다음 활동(스킬)이 시작하면 문구가 바뀐다.
         h.server.emit("message.activity", id: "e-2", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_1", name: "web_search", context: "레퍼런스 검색", state: "done")))
         h.server.emit("message.activity", id: "e-3", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_2", kind: "skill", name: "skill_view", state: "running", ended: nil)))
         #expect(await waitUntil { running()?.activities.count == 2 })
         #expect(running()?.activities.first?.state == .done)
-        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "스킬 · skill_view")
+        #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "스킬 읽는 중")   // context가 없으면 도구 이름을 스킬 이름처럼 보이지 않는다
 
         // 활동 이벤트만으로는 중지 요청이 나가지 않는다(작업 줄에는 중지 동작이 없다).
         #expect(!m.isStopRequested("atlas"))

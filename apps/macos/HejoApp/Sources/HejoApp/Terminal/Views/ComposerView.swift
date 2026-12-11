@@ -118,7 +118,7 @@ struct ComposerView: View {
 
     private var attachButton: some View {
         Button(action: pickFiles) { chipLabel(icon: "plus", label: nil) }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo)
             .disabled(topic.archived)
             .help("파일·이미지 첨부 (한 개 \(AttachmentRules.limitText)까지, 이미지 \(ContractConstants.attachmentMaxImages)개까지)")
             .accessibilityLabel("파일 첨부")
@@ -222,7 +222,7 @@ struct ComposerView: View {
                     .background(index == mentionIndex ? palette.composerHover : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hejo(.row))
                 .accessibilityLabel("멘션 \(member.displayNameOrProfile)")
             }
         }
@@ -244,7 +244,7 @@ struct ComposerView: View {
                     .foregroundStyle(TerminalPalette.amberInk)
                     .frame(width: 32, height: 32).background(Color(hex: 0xF2A900), in: Circle())
             }
-            .buttonStyle(.plain).help("답 멈추기 (Esc)")
+            .buttonStyle(.hejo).help("답 멈추기 (Esc)")
             .accessibilityLabel("정지").accessibilityIdentifier("composer.stop")
         } else {
             sendButton(enabled: canSend, size: 32, running: false)
@@ -259,7 +259,7 @@ struct ComposerView: View {
                 .frame(width: size, height: size)
                 .background(enabled ? Color(hex: 0xF2A900) : palette.composerVoice, in: Circle())
         }
-        .buttonStyle(.plain).disabled(!enabled).help(ComposerSendHints.help(preferences, running: running))
+        .buttonStyle(.hejo).disabled(!enabled).help(ComposerSendHints.help(preferences, running: running))
         .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
     }
 
@@ -362,7 +362,7 @@ struct ComposerView: View {
             }
             .frame(width: 16, height: 16).padding(6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .help(summary.helpText)
         .accessibilityLabel("컨텍스트 \(summary.percentText)")
         .popover(isPresented: $showsContext, arrowEdge: .top) {
@@ -386,7 +386,7 @@ private struct AttachmentChipView: View {
             Text(chip.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
             Text(detail).font(.system(size: 10)).foregroundStyle(detailColor).lineLimit(1)
             Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.plain).help("첨부 빼기").accessibilityLabel("첨부 빼기 \(chip.name)")
+                .buttonStyle(.hejo).help("첨부 빼기").accessibilityLabel("첨부 빼기 \(chip.name)")
         }
         .padding(.horizontal, 8).frame(height: 24)
         .background(palette.composerHover, in: Capsule())

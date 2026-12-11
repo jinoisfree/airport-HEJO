@@ -474,15 +474,15 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         let all = [thinking, skill, tool]
 
         #expect(store.chat.toolDisplay == .detailed)
-        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 · terminal · ls -la")
+        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 사용 중 · terminal · ls -la")
         #expect(store.chat.usageLine(all) == "도구 1개 · 스킬 1개 사용")
         #expect(store.chat.listedActivities(all).count == 3)
-        #expect(store.chat.activityLine(for: tool) == "도구 · terminal · ls -la")
+        #expect(store.chat.activityLine(for: tool) == "도구 사용 중 · terminal · ls -la")
 
         store.toolDisplay = .summary
         #expect(defaults.string(forKey: ChatPreferences.Keys.toolDisplay) == "summary")
-        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 · terminal")
-        #expect(store.chat.activityLine(for: tool) == "도구 · terminal")
+        #expect(store.chat.workLine(activities: all, hasText: false) == "도구 사용 중 · terminal")
+        #expect(store.chat.activityLine(for: tool) == "도구 사용 중 · terminal")
         #expect(store.chat.usageLine(all) == "도구 1개 · 스킬 1개 사용")
         #expect(store.chat.listedActivities(all).map(\.kind) == [.skill, .tool])
 

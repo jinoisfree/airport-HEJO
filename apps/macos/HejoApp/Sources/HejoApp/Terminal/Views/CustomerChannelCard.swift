@@ -21,7 +21,7 @@ struct CustomerChannelChip: View {
             .overlay(Capsule().strokeBorder(connected ? palette.accent.opacity(0.6) : palette.line, lineWidth: 1))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .help("고객 채널 연결 상태 보기·켜기·끄기")
         .accessibilityLabel(CustomerChannelText.chipAccessibilityName(for: project))
         .accessibilityIdentifier("customer.channel.chip")
@@ -149,7 +149,7 @@ struct CustomerChannelCard: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? palette.accent : palette.cardInk.opacity(0.12), lineWidth: selected ? 1.5 : 1))
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo(.row))
         .accessibilityLabel("고객 채널 직원 \(member.displayNameOrProfile)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

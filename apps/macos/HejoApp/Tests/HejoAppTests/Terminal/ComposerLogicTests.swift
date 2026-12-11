@@ -115,14 +115,17 @@ import Testing
         #expect(SettingsCycle.nextPermission(current: .bypass) == .ask && SettingsCycle.nextPermission(current: nil) == .acceptEdits)
     }
 
-    // 규칙: 활동 글 — 도구는 `도구 · 이름 · 요약`, 스킬은 `스킬 · 이름`, 생각은 `생각 중`. 사용 요약은 생각을 세지 않고 0인 쪽은 뺀다. 시간 문구.
+    // 규칙: 활동 글 — 도구는 `도구 사용 중 · 이름 · 요약`, 스킬은 `스킬 읽는 중 · 스킬 이름`(context에서), 생각은 `생각 중`. 사용 요약은 생각을 세지 않고 0인 쪽은 뺀다. 시간 문구.
     @Test func activityTexts() {
         func act(_ kind: ActivityKind, _ name: String, _ context: String? = nil, state: ActivityState = .done, end: String? = "2026-01-01T00:00:12Z") -> Activity {
             Activity(id: name, kind: kind, name: name, label: kind == .thinking ? "생각 중" : name, context: context, state: state,
                      startedAt: "2026-01-01T00:00:00Z", endedAt: end)
         }
-        #expect(ActivityText.line(for: act(.tool, "web_search", "비교")) == "도구 · web_search · 비교")
-        #expect(ActivityText.line(for: act(.skill, "skill_view")) == "스킬 · skill_view")
+        #expect(ActivityText.line(for: act(.tool, "web_search", "비교")) == "도구 사용 중 · web_search · 비교")
+        #expect(ActivityText.line(for: act(.tool, "web_search", "비교"), detail: false) == "도구 사용 중 · web_search")
+        #expect(ActivityText.line(for: act(.skill, "skill_view")) == "스킬 읽는 중")
+        #expect(ActivityText.line(for: act(.skill, "skill_view", "notes")) == "스킬 읽는 중 · notes")
+        #expect(ActivityText.line(for: act(.skill, "skills_list")) == "스킬 확인 중 · skills_list")
         #expect(ActivityText.line(for: act(.thinking, "thinking")) == "생각 중")
         #expect(ActivityText.usageSummary([act(.tool, "a"), act(.tool, "b"), act(.skill, "c"), act(.thinking, "thinking")]) == "도구 2개 · 스킬 1개 사용")
         #expect(ActivityText.usageSummary([act(.skill, "c")]) == "스킬 1개 사용")

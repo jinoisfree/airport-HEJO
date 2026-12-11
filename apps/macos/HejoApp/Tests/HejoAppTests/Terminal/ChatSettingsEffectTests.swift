@@ -146,14 +146,14 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         ]
 
         // 자세히(기본): 6단계와 같은 글.
-        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 · web_search · 레퍼런스 검색")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 사용 중 · web_search · 레퍼런스 검색")
         #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == ActivityText.workLine(activities: activities, hasText: false))
         #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
         #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b", "c"])
 
         // 요약: 요약 글(context)과 생각 항목을 뺀다.
         h.change(ChatPreferences.Keys.toolDisplay, to: "summary")
-        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 · web_search")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 사용 중 · web_search")
         #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
         #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b"])
         #expect(m.chatPreferences.workLine(activities: [], hasText: true) == "답변을 작성하고 있습니다")
