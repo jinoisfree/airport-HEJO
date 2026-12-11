@@ -421,6 +421,8 @@ private final class PickerWindowRig {
         window = TerminalPanel(
             contentRect: NSRect(x: 140, y: 140, width: 320, height: 420), styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        // 실제 마우스 포인터가 이 창 위에 있으면 줄의 hover가 강조 줄을 바꿔 키 입력 시험이 흔들린다. 키 입력만 받게 한다.
+        window.ignoresMouseEvents = true
         let hosting = NSHostingView(rootView: ComposerPickerView(session: session, kind: kind, palette: TerminalPalette.make(isDark: true)))
         hosting.frame = NSRect(x: 0, y: 0, width: 320, height: 420)
         window.contentView = hosting
