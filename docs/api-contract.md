@@ -74,7 +74,7 @@
 | `GET /api/model/info?profile=` | B | 컨텍스트 한도 보조 출처 | 소스 | `hermes/model-info-ok.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | WebSocket `/api/ws` JSON-RPC | B(`HermesRunner` 어댑터) | 세션 생성·턴 실행·스트림·허락·질문·설정 | 소스·실측(연결 방식 U3 확인) | `hermes/ws-*.json` |
-| `session.create`·`session.resume` 응답의 `message_count`·`info.usage.total` | B(어댑터) | hejo-v1-1 2차: 턴 토큰 측정의 시작값(2절 '턴 토큰 측정'). 이미 받는 응답만 읽으며 호출을 더하지 않는다(`session.usage` RPC는 부르지 않는다) | 소스 | 없음(응답 모양은 `hermes/ws-session-create.json`) |
+| `session.create` 응답의 런타임 세션 id·`message_count`, `session.resume` 응답의 `info.usage.total`(`session.create` 응답의 `info`에는 `usage`가 없다) | B(어댑터) | hejo-v1-1 2차: 턴 토큰 측정의 시작값(2절 '턴 토큰 측정'). 이미 받는 응답만 읽으며 호출을 더하지 않는다(`session.usage` RPC는 부르지 않는다) | 소스 | 없음(응답 모양은 `hermes/ws-session-create.json`) |
 | `session.resume {session_id: <뿌리 id>, profile}` | B(어댑터) | 10단계: 고객 세션을 뿌리 id로 이어 쓰기. Hermes가 압축 tip으로 이어 준다(1.9절) | 소스 | `plugin/messages-send-customer-button.json`(전달 시작 시점에 쓰임. 요청 프레임 예시 없음) |
 | 연결 프로필의 `state.db`를 읽기 전용으로 열기(`hermes_state.SessionDB(read_only=True)`) | B(`CustomerSessionReader`) | 10단계: 고객 세션 발견·기록 읽기. 쓰기 없음 | 소스 | `plugin/messages-list-card.json`(읽은 결과가 만드는 모양) |
 
