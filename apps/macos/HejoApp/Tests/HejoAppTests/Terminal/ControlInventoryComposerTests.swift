@@ -20,6 +20,27 @@ private func uploadRoute(_ server: MockHejoServer) {
     }
 }
 
+/// I6용 모델 목록(`GET /models?agent=atlas`).
+private func i6Models(current: (String, String), _ models: [(String, String)]) -> String {
+    let items = models.map { #"{"provider":"\#($0.0)","provider_name":"\#($0.0)","id":"\#($0.1)","label":"\#($0.1)","context_window":null}"# }
+    return #"{"agent":"atlas","current":{"provider":"\#(current.0)","id":"\#(current.1)"},"models":[\#(items.joined(separator: ","))]}"#
+}
+
+/// I6용 직원 설정(`Fixture.settings`와 같은 모양, 제공자를 고를 수 있다).
+private func i6Settings(provider: String, model: String, reasoning: String = "High", permission: String = "Ask", permissionApplied: Bool = true) -> String {
+    #"{"topic_id":"topic_a","profile":"atlas","model":{"value":{"provider":"\#(provider)","id":"\#(model)"},"applied":true},"reasoning":{"value":"\#(reasoning)","applied":true},"permission":{"value":"\#(permission)","applied":\#(permissionApplied)},"updated_at":"2026-01-01T00:00:00Z"}"#
+}
+
+/// 시험 중에 바꾸는 `GET /models` 응답 단계.
+private final class ModelListPhase: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = 0
+    var value: Int {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 @Suite @MainActor struct ControlInventoryComposerTests {
     // I1: 입력 + Enter → 보내기. Shift+Enter는 줄바꿈, ⌘↩은 항상 보내기, 한글 입력기 조합 중에는 보내지 않는다.
     @Test func i1_enterSendsShiftEnterNewlineCommandReturnSendsAndComposingNeverSends() async {
@@ -182,16 +203,21 @@ private func uploadRoute(_ server: MockHejoServer) {
     }
 
     // I6: 모델·추론·허용 칩 단축키(⌘/ · ⌘⇧/ · ⇧Tab) → PUT .../settings 부분 저장, 미적용 표시, 진행 중 변경은 다음 턴부터.
+    // ⌘/는 보이는 최신 모델(anthropic·openai-codex)만 돈다. 모델 이름은 가상의 시험 입력이다.
     @Test func i6_chipShortcutsPutPartialSettingsAndShowUnapplied() async {
         let h = await TerminalHarness.make {
             runningScene($0)
+            $0.plugin("GET", "/models", .ok(i6Models(
+                current: ("anthropic", "claude-opus-5-5"),
+                [("anthropic", "claude-opus-5-5"), ("anthropic", "claude-opus-5-1"), ("anthropic", "claude-sonnet-5-5")])))
+            $0.plugin("GET", "/topics/topic_a/agents/atlas/settings", .ok(i6Settings(provider: "anthropic", model: "claude-opus-5-5")))
             $0.plugin("PUT", "/topics/topic_a/agents/atlas/settings") { request in
-                var model = "model-example-1"
-                if case .object(let ref)? = request.json["model"], case .string(let id)? = ref["id"] { model = id }
+                var provider = "anthropic", model = "claude-opus-5-5"
+                if case .object(let ref)? = request.json["model"], case .string(let p)? = ref["provider"], case .string(let id)? = ref["id"] { provider = p; model = id }
                 var reasoning = "High", permission = "Ask"
                 if case .string(let value)? = request.json["reasoning"] { reasoning = value }
                 if case .string(let value)? = request.json["permission"] { permission = value }
-                return .ok(Fixture.settings(model: model, reasoning: reasoning, permission: permission, permissionApplied: permission == "Ask"))
+                return .ok(i6Settings(provider: provider, model: model, reasoning: reasoning, permission: permission, permissionApplied: permission == "Ask"))
             }
         }
         let m = h.model
@@ -203,8 +229,10 @@ private func uploadRoute(_ server: MockHejoServer) {
 
         #expect(!m.settingsChangedWhileRunning)
         await m.perform(.cycleModel)
-        #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings")[0].json == ["model": .object(["provider": .string("example-provider"), "id": .string("model-example-2")])])
-        #expect(m.composer.settings?.model.value?.id == "model-example-2")
+        let modelPuts = h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings")
+        #expect(modelPuts.count == 1)   // 정확히 한 번, 다음 최신 모델(이전 모델 claude-opus-5-1은 건너뜀)
+        #expect(modelPuts.first?.json == ["model": .object(["provider": .string("anthropic"), "id": .string("claude-sonnet-5-5")])])
+        #expect(m.composer.settings?.model.value == ModelRef(provider: "anthropic", id: "claude-sonnet-5-5"))
 
         await m.perform(.cycleReasoning)
         #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings")[1].json == ["reasoning": .string("Max")])
@@ -214,6 +242,58 @@ private func uploadRoute(_ server: MockHejoServer) {
         await m.perform(.cyclePermission)
         #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings")[2].json == ["permission": .string("Accept edits")])
         #expect(m.composer.settings?.permission.value == .acceptEdits && m.composer.settings?.permission.applied == false)   // (미적용) 표시
+    }
+
+    // I6: 목록이 제외 제공자 모델뿐이면 ⌘/는 아무것도 보내지 않는다.
+    @Test func i6_cycleModelSendsNothingWhenOnlyExcludedProviders() async {
+        let h = await TerminalHarness.make {
+            runningScene($0)
+            $0.plugin("PUT", "/topics/topic_a/agents/atlas/settings", .ok(Fixture.settings(model: "model-example-2")))
+        }
+        let m = h.model
+        await h.loadComposer()
+        #expect(m.composer.models?.models.map(\.provider) == ["example-provider", "example-provider"])
+        await m.perform(.cycleModel)
+        #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings").isEmpty)
+        #expect(m.composer.settings?.model.value?.id == "model-example-1")
+    }
+
+    // I6: 모델 목록 다시 읽기 — 성공하면 목록·분류·⌘/ 대상이 새 목록을 따르고, 실패하면 앞 목록을 그대로 둔다.
+    @Test func i6_reloadComposerModelsReplacesListOrKeepsPreviousOnFailure() async {
+        let phase = ModelListPhase()
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/topics/topic_a/agents/atlas/settings", .ok(i6Settings(provider: "anthropic", model: "claude-opus-5-5")))
+            $0.plugin("GET", "/models") { _ in
+                switch phase.value {
+                case 0: return .ok(i6Models(current: ("anthropic", "claude-opus-5-5"), [("anthropic", "claude-opus-5-5"), ("anthropic", "claude-opus-5-1")]))
+                case 1: return .ok(i6Models(current: ("anthropic", "claude-opus-5-5"),
+                                            [("anthropic", "claude-opus-5-6"), ("anthropic", "claude-opus-5-5"), ("anthropic", "claude-sonnet-5-5")]))
+                default: return .error(500, code: "internal_error")
+                }
+            }
+            $0.plugin("PUT", "/topics/topic_a/agents/atlas/settings", .ok(i6Settings(provider: "anthropic", model: "claude-opus-5-6")))
+        }
+        let m = h.model
+        await h.loadComposer()
+        #expect(m.composerModelCatalog?.latestEntries.map(\.modelID) == ["claude-opus-5-5"])
+        await m.perform(.cycleModel)   // 최신이 하나뿐이라 보내지 않는다
+        #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings").isEmpty)
+
+        phase.value = 1
+        #expect(await m.reloadComposerModels())
+        #expect(h.server.sent("GET", "/models").last?.query["agent"] == "atlas")
+        #expect(m.composer.models?.models.map(\.id) == ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"])
+        let catalog = m.composerModelCatalog
+        #expect(catalog?.latestEntries.map(\.modelID) == ["claude-opus-5-6", "claude-sonnet-5-5"])
+        #expect(catalog?.sections.first?.previous.map(\.modelID) == ["claude-opus-5-5"] && catalog?.currentEntry?.isLatest == false)
+        await m.perform(.cycleModel)   // 현재가 이전 모델이 되었으므로 첫 최신 모델로
+        #expect(h.server.sent("PUT", "/topics/topic_a/agents/atlas/settings").map(\.json)
+                == [["model": .object(["provider": .string("anthropic"), "id": .string("claude-opus-5-6")])]])
+
+        phase.value = 2
+        let before = m.composer.models
+        #expect(await m.reloadComposerModels() == false)
+        #expect(m.composer.models == before && m.composerModelCatalog?.latestEntries.map(\.modelID) == ["claude-opus-5-6", "claude-sonnet-5-5"])
     }
 
     // I7: 첨부(＋·붙여넣기·끌어 놓기) → POST /attachments, 칩 표시·제거, 보낼 때 attachments id. 업로드 끝나기 전에는 보내기 비활성, 한도 초과는 올리지 않는다.

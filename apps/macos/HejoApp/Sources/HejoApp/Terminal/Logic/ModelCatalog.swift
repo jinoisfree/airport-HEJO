@@ -1,0 +1,258 @@
+// v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import Foundation
+import HejoCore
+
+/// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
+///
+/// - 제공자 거르기: `anthropic`(구역 `Claude`)과 `openai-codex`(구역 `Codex`)만 남긴다. 구역 순서는 Claude, Codex이고 모델이 없는 구역은 없다.
+/// - 최신·이전: 제공자 안에서 같은 계열(ID에서 숫자 부분과 8자리 날짜 꼬리를 뺀 나머지가 같은 것) 중 버전이 가장 큰 하나가 최신, 나머지는 이전이다.
+/// - 표시 이름: `claude-<계열>-<a>-<b>` → `<계열> a.b`, `gpt-<a.b>[-<꼬리>]` → `GPT-a.b <꼬리>`. 그 밖은 ID 그대로.
+///
+/// 앱은 모델 이름·버전을 적어 두지 않는다. 목록이 바뀌면 이 값을 새로 만들면 분류도 새로 계산된다.
+struct ModelCatalog: Equatable, Sendable {
+    /// 보이는 제공자. `rawValue`는 Hermes의 제공자 식별자이고, 선언 순서가 구역 순서다.
+    enum Provider: String, CaseIterable, Sendable {
+        case claude = "anthropic"
+        case codex = "openai-codex"
+
+        /// 구역 이름(흐린 글).
+        var title: String {
+            switch self {
+            case .claude: return "Claude"
+            case .codex: return "Codex"
+            }
+        }
+    }
+
+    /// 계산의 입력 한 줄(Hermes가 준 순서 그대로 넘긴다).
+    struct Source: Equatable, Sendable {
+        var provider: String
+        var id: String
+        /// 문맥 한도(토큰). 모르면 `nil`.
+        var contextWindow: Int?
+
+        init(provider: String, id: String, contextWindow: Int? = nil) {
+            self.provider = provider
+            self.id = id
+            self.contextWindow = contextWindow
+        }
+    }
+
+    /// 보이는 모델 한 줄.
+    struct Entry: Equatable, Hashable, Sendable, Identifiable {
+        var provider: Provider
+        /// 고를 때 보낼 `{provider, id}`.
+        var ref: ModelRef
+        var contextWindow: Int?
+        var isLatest: Bool
+
+        var id: ModelRef { ref }
+        /// Hermes 모델 ID.
+        var modelID: String { ref.id }
+        /// 설정 창(`setModel`)에 넘기는 같은 값.
+        var agentRef: AgentModelRef { AgentModelRef(provider: ref.provider, id: ref.id) }
+        /// 줄의 이름(규칙 밖 ID는 그대로).
+        var displayName: String { ModelCatalog.displayName(for: ref.id) }
+        /// 줄의 흐린 보조 글: 모델 ID와, 알 때만 문맥 한도(`claude-x-1-2 · 200K`).
+        var subtitle: String { ModelCatalog.subtitle(id: ref.id, contextWindow: contextWindow) }
+
+        /// 검색어가 표시 이름이나 ID에 대소문자 구분 없이 들어 있으면 참. 빈 검색어(공백만 포함)는 모두 참.
+        func matches(_ query: String) -> Bool {
+            let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !needle.isEmpty else { return true }
+            return displayName.range(of: needle, options: .caseInsensitive) != nil
+                || ref.id.range(of: needle, options: .caseInsensitive) != nil
+        }
+    }
+
+    /// 제공자 구역 하나. `latest`·`previous` 모두 Hermes가 준 순서다.
+    struct Section: Equatable, Sendable, Identifiable {
+        var provider: Provider
+        var latest: [Entry]
+        var previous: [Entry]
+
+        var id: String { provider.rawValue }
+        var title: String { provider.title }
+        /// 접힌 줄의 글(`이전 모델 (N)`). 이전 모델이 없으면 `nil`.
+        var previousToggleTitle: String? { previous.isEmpty ? nil : "이전 모델 (\(previous.count))" }
+        var entries: [Entry] { latest + previous }
+        var isEmpty: Bool { latest.isEmpty && previous.isEmpty }
+    }
+
+    /// 보이는 구역(Claude, Codex 순, 빈 구역 없음).
+    let sections: [Section]
+    /// 직원의 현재 모델(보이지 않는 제공자일 수도 있다). 모르면 `nil`.
+    let current: ModelRef?
+    /// Hermes가 모델을 하나라도 줬는지(두 제공자 밖 포함). 설정 창의 직접 입력 칸과 `Claude·Codex 모델이 없습니다` 안내를 가른다.
+    let sourceCount: Int
+
+    init(sources: [Source], current: ModelRef?) {
+        self.current = current
+        self.sourceCount = sources.count
+        sections = Provider.allCases.compactMap { provider in
+            let mine = sources.filter { $0.provider == provider.rawValue }
+            let latest = ModelCatalog.latestIndices(ids: mine.map(\.id))
+            let entries = mine.enumerated().map { index, source in
+                Entry(provider: provider, ref: ModelRef(provider: source.provider, id: source.id),
+                      contextWindow: source.contextWindow, isLatest: latest.contains(index))
+            }
+            let section = Section(provider: provider, latest: entries.filter(\.isLatest), previous: entries.filter { !$0.isLatest })
+            return section.isEmpty ? nil : section
+        }
+    }
+
+    /// 입력창: 플러그인 `GET /models?agent=`의 목록. `current`는 설정의 값이 있으면 그것, 없으면 `list.current`를 넘긴다.
+    init(list: ModelList, current: ModelRef?) {
+        self.init(sources: list.models.map { Source(provider: $0.provider, id: $0.id, contextWindow: $0.contextWindow) }, current: current)
+    }
+
+    /// 설정 창 직원 탭: `ModelOptions`(문맥 한도 없음).
+    init(options: ModelOptions) {
+        self.init(sources: options.models.map { Source(provider: $0.ref.provider, id: $0.ref.id) },
+                  current: options.current.map { ModelRef(provider: $0.provider, id: $0.id) })
+    }
+
+    // MARK: 조회
+
+    /// 보이는 모델이 하나도 없다.
+    var isEmpty: Bool { sections.isEmpty }
+    /// 모든 보이는 모델(구역 순, 구역 안에서 최신 다음 이전).
+    var entries: [Entry] { sections.flatMap(\.entries) }
+    /// 보이는 최신 모델(Claude → Codex 구역 순, 구역 안은 Hermes 순). ⌘/ 순환의 대상이다.
+    var latestEntries: [Entry] { sections.flatMap(\.latest) }
+
+    func entry(for ref: ModelRef?) -> Entry? {
+        guard let ref else { return nil }
+        return entries.first { $0.ref == ref }
+    }
+
+    /// 현재 모델의 줄(보이는 목록에 있을 때만).
+    var currentEntry: Entry? { entry(for: current) }
+
+    /// 현재 모델이 있는데 보이는 목록에 없으면(두 제공자 밖이거나 Hermes 목록에 없음) 그 값. 선택 창·선택 상자 맨 위의 고를 수 없는 줄에 쓴다.
+    var outsideCurrent: ModelRef? {
+        guard let current, currentEntry == nil else { return nil }
+        return current
+    }
+
+    /// 고를 수 없는 맨 위 줄의 글(`현재: <ID>`). 해당 없으면 `nil`.
+    var outsideCurrentLine: String? { outsideCurrent.map { "현재: " + $0.id } }
+
+    /// 칩에 보일 이름: 보이는 모델이면 표시 이름, 아니면 ID 그대로. 현재 모델을 모르면 `nil`.
+    var currentTitle: String? {
+        if let currentEntry { return currentEntry.displayName }
+        return current?.id
+    }
+
+    /// 현재 모델이 이전 모델인 구역의 제공자(그 구역은 펼친 채로 연다). 해당 없으면 `nil`.
+    var expandedProviderForCurrent: Provider? {
+        guard let currentEntry, !currentEntry.isLatest else { return nil }
+        return currentEntry.provider
+    }
+
+    /// 검색 결과 구역. 빈 검색어면 `sections` 그대로. 검색어가 있으면 이전 모델까지 표시 이름·ID로(대소문자 무시) 걸러 남은 줄이 있는 구역만 돌려준다.
+    /// 결과가 비면 화면은 `맞는 모델이 없습니다`를 보인다.
+    func search(_ query: String) -> [Section] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return sections }
+        return sections.compactMap { section in
+            let filtered = Section(provider: section.provider,
+                                   latest: section.latest.filter { $0.matches(query) },
+                                   previous: section.previous.filter { $0.matches(query) })
+            return filtered.isEmpty ? nil : filtered
+        }
+    }
+
+    /// ⌘/의 다음 모델: 보이는 최신 모델만 Claude → Codex 순으로 돈다. 현재가 이전·다른 제공자·모름이면 첫 최신 모델.
+    /// 최신 모델이 둘 미만이면 `nil`(아무것도 하지 않는다).
+    func nextForCycle() -> ModelRef? {
+        SettingsCycle.nextModel(current: current, among: latestEntries.map(\.ref))
+    }
+
+    // MARK: 규칙
+
+    /// 표시 이름. 규칙에 맞지 않으면 ID 그대로(이름을 지어내지 않는다).
+    static func displayName(for id: String) -> String {
+        // 꼴: claude-<영문 계열>-<a>-<b>. a·b는 짧은 숫자만(8자리 날짜를 버전으로 읽지 않는다).
+        if let match = id.wholeMatch(of: /claude-([A-Za-z]+)-(\d{1,3})-(\d{1,3})/) {
+            return capitalizedFirst(String(match.1)) + " " + match.2 + "." + match.3
+        }
+        // 꼴: gpt-<a.b>[-<영문으로 시작하는 꼬리>].
+        if let match = id.wholeMatch(of: /gpt-(\d+\.\d+)(?:-([A-Za-z][A-Za-z0-9-]*))?/) {
+            let base = "GPT-" + match.1
+            guard let tail = match.2 else { return base }
+            return base + " " + capitalizedFirst(String(tail))
+        }
+        return id
+    }
+
+    /// 보조 글: ID, 그리고 알 때만 `· 200K` 모양의 문맥 한도.
+    static func subtitle(id: String, contextWindow: Int?) -> String {
+        guard let contextWindow, contextWindow > 0 else { return id }
+        return id + " · " + TerminalFormat.tokens(contextWindow)
+    }
+
+    /// 한 제공자 안의 ID 목록에서 최신인 위치들.
+    static func latestIndices(ids: [String]) -> Set<Int> {
+        var best: [String: Int] = [:]
+        for (index, id) in ids.enumerated() {
+            let key = VersionKey(id)
+            guard let other = best[key.family] else { best[key.family] = index; continue }
+            if key.isNewer(than: VersionKey(ids[other])) { best[key.family] = index }
+        }
+        return Set(best.values)
+    }
+
+    private static func capitalizedFirst(_ text: String) -> String {
+        guard let first = text.first else { return text }
+        return first.uppercased() + text.dropFirst()
+    }
+}
+
+/// 모델 ID 하나의 계열·버전·날짜 꼬리.
+///
+/// - 날짜 꼬리: 끝의 `-`·`_`·`.` 뒤 8자리 숫자. 계열·버전 계산에서 뺀다.
+/// - 버전: 남은 ID의 숫자 부분. `-`·`.`로 이어진 숫자들(`5-5`, `5.6`)은 한 덩어리의 버전 `[5, 5]`·`[5, 6]`이고, 계열은 그 자리를 비운 나머지다.
+/// - 숫자가 없는 ID(날짜 꼬리도 없음)는 그 자체로 한 계열이다.
+struct VersionKey: Equatable {
+    let family: String
+    let version: [Int]
+    let date: String?
+
+    init(_ id: String) {
+        var rest = Substring(id)
+        var date: String?
+        if let match = id.firstMatch(of: /[-_.](\d{8})$/) {
+            date = String(match.1)
+            rest = id[..<match.range.lowerBound]
+        }
+        var version: [Int] = []
+        var family = ""
+        var cursor = rest.startIndex
+        for match in rest.matches(of: /\d+(?:[-.]\d+)*/) {
+            family += rest[cursor..<match.range.lowerBound] + "\u{1}"
+            version += match.output.split(whereSeparator: { $0 == "-" || $0 == "." }).compactMap { Int($0) }
+            cursor = match.range.upperBound
+        }
+        family += rest[cursor...]
+        let hasNumber = date != nil || !version.isEmpty
+        self.family = (hasNumber ? "v:" : "n:") + family
+        self.version = version
+        self.date = date
+    }
+
+    /// 같은 계열 안에서 이 ID가 `other`보다 최신인가. 같으면 거짓(앞선 것이 남는다).
+    func isNewer(than other: VersionKey) -> Bool {
+        let count = max(version.count, other.version.count)
+        for index in 0..<count {
+            let mine = index < version.count ? version[index] : 0
+            let theirs = index < other.version.count ? other.version[index] : 0
+            if mine != theirs { return mine > theirs }
+        }
+        switch (date, other.date) {
+        case (nil, .some): return true
+        case (.some, nil): return false
+        case let (.some(mine), .some(theirs)): return mine > theirs
+        case (nil, nil): return false
+        }
+    }
+}

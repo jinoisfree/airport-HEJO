@@ -667,7 +667,7 @@ final class TerminalModel {
             let plugin = clients.plugin
             var failure: String?
             async let settings = Self.attempt { try await plugin.settings(topicID: topicID, profile: profile) }
-            async let models = Self.attempt { try await plugin.models(agent: profile) }
+            async let models = Self.fetchModels(plugin, profile: profile)
             async let context = Self.attempt { try await plugin.context(topicID: topicID, profile: profile) }
             let (s, m, c) = await (settings, models, context)
             guard let self, !Task.isCancelled, self.composerKey == key else { return }
@@ -676,6 +676,23 @@ final class TerminalModel {
             self.composer = ComposerState(
                 profile: profile, settings: try? s.get(), models: try? m.get(), context: try? c.get(), failure: failure)
         }
+    }
+
+    /// 지금 입력창 직원의 모델 목록을 다시 읽는다(선택 창을 열 때마다). 읽는 동안에는 앞 목록을 그대로 둔다.
+    /// 성공하면 `composer.models`를 바꿔 `composerModelCatalog`(분류·⌘/ 대상)가 새 목록으로 다시 계산되고 `true`.
+    /// 실패하거나, 읽는 사이 입력창 대상(주제·직원)이 바뀌었거나, 읽을 대상이 없으면 앞 목록을 그대로 두고 `false`.
+    @discardableResult
+    func reloadComposerModels() async -> Bool {
+        guard let plugin = clients?.plugin, let profile = composer.profile, let key = composerKey else { return false }
+        let result = await Self.fetchModels(plugin, profile: profile)
+        guard composerKey == key, composer.profile == profile, case .success(let list) = result else { return false }
+        composer.models = list
+        return true
+    }
+
+    /// 입력창 직원의 모델 목록 읽기(`GET /models?agent=`). 처음 읽기와 다시 읽기가 같이 쓴다.
+    private nonisolated static func fetchModels(_ plugin: PluginClient, profile: String) async -> Result<ModelList, HejoError> {
+        await attempt { try await plugin.models(agent: profile) }
     }
 
     func updateSettings(_ update: SettingsUpdate) async {
@@ -872,10 +889,16 @@ final class TerminalModel {
 
     // MARK: 칩 단축키(I6)
 
-    /// ⌘/: 다음 모델. 고를 수 있는 모델이 둘 미만이면 아무것도 하지 않는다.
+    /// 입력창이 보여 줄 모델 목록(두 제공자만, 최신·이전 구역). 현재 모델은 설정의 값, 없으면 목록의 `current`.
+    /// 모델 목록을 아직 읽지 못했으면 `nil`.
+    var composerModelCatalog: ModelCatalog? {
+        guard let list = composer.models else { return nil }
+        return ModelCatalog(list: list, current: composer.settings?.model.value ?? list.current)
+    }
+
+    /// ⌘/: 다음 최신 모델. 보이는 최신 모델이 둘 미만이면 아무것도 하지 않는다(`PUT` 없음).
     func cycleModel() async {
-        guard let list = composer.models,
-              let next = SettingsCycle.nextModel(current: composer.settings?.model.value ?? list.current, in: list.models) else { return }
+        guard let catalog = composerModelCatalog, let next = SettingsCycle.nextModel(in: catalog) else { return }
         await updateSettings(SettingsUpdate(model: next))
     }
 
