@@ -374,3 +374,7 @@
 4. S16(D6): 버튼 규칙·S16 기본값은 그대로였고 원인은 스크롤이다. 첫 페이지가 오면 맨 위 행이 먼저 나타나 과거 페이지 미리 받기를 부르고, '보던 자리 지키기'가 목록을 위쪽에 묶어 화면 밖 실패 답 행이 만들어지지 않았다. `MessageScrollPolicy`로 첫 페이지 뒤 맨 아래로 내려 '정착'할 때까지 미리 받기·자리 지키기·자동 스크롤을 하지 않는다. 시험 `MessageListScrollTests`(1280×768 실제 창, 맨 아래·`message.retry` 1개·S16 끔이면 0).
 5. BP1: 계획 담당 기준 변경대로 `ChatHeaderLayout.minMessageListRatio` 0.60, 입력창 여백 12 원복(D6). 스모크 `check-layout.py` 기준 0.60(구현 담당). 창 높이 700 단위 측정 비율 0.697.
 6. 검사(커밋 전, 합친 작업 트리): `swift test` HejoApp 554 2회 통과, `check-examples` 191, `check-private` 562파일. 커밋 뒤 C1–C8과 AX 스모크는 result에 적는다(`../hejo-logs/stage10c/post-commit/`).
+7. 커밋 `3dc29db5fa32eb6c86fae705f2523cea5c312d41` 뒤 확인(로그 `../hejo-logs/stage10c/post-commit/attempt1/`): AX 스모크 PASS 36 / FAIL 2(S16, M1). C1–C8은 C4만 1개 실패(`test_stage6_send.py::test_interrupt_without_profiles_…`, 스모크와 동시 실행 중 144초 걸린 부하 타이밍 실패. 같은 트리 단독 재실행 485 통과·3 건너뜀, 그 시험 5회 통과). 그래서 마지막 확인은 스모크와 C1–C8을 차례로 돌린다.
+8. S16 실제 원인(D7, claude-opus-5-5·medium, 실제 앱 디버그 스모크로 확인): 메시지 스크롤 뷰의 `.defaultScrollAnchor(.bottom)`. 빈 목록에 첫 페이지 30개가 한꺼번에 들어올 때 게으른 목록이 내용 높이를 짧게 잡아(1453pt, 정상 1573pt) 맨 아래 행(seq 103–105, 실패 답과 '다시 시도')이 만들어지지 않았다(사본 스모크 7회 중 5회 재현, 앵커만 뺀 빌드 3회 모두 정상). D6의 '정착' 규칙은 유지하고 기본 앵커를 없애 `ScrollViewReader`로만 내리며, 맨 아래 표식이 보일 때까지 최대 6번 다시 내린다. 진행 중 답이 길어질 때는 맨 아래가 보일 때만 따라간다. 회귀 시험 `s16_reopeningTopicRepeatedlyAlwaysShowsLastRowsAndRetry`(옛 코드에서 8회 모두 실패).
+9. M1(구현 담당, 스크립트): '펫 설정…' 뒤 1.5초에 창 수만 비교하던 단정을 설정 창 제목이 보일 때까지 최대 6초 기다리게 고쳤다.
+10. 갈래 E3 바뀐 동작(계획 담당 판단 필요): 펫·창 1:1을 위해 펫을 가장자리로 끌 때 창을 화면 안으로 밀거나 줄이지 않는다.

@@ -876,9 +876,12 @@ test_M1() {
   if [ "$ok" = 1 ]; then
     before=$("$AX" windows "$APP_PID" 2>/dev/null)
     "$AX" menubar "$APP_PID" HEJO "펫 설정…" >/dev/null 2>&1 || { ok=0; why="메뉴 '펫 설정…' 을 누르지 못함"; }
-    sleep 1.5
+    # 창 수만 1.5초 뒤 비교하면 느린 실행에서 놓친다(10단계 보완 2 스모크) → 설정 창 제목이 보일 때까지 최대 6초 기다린 뒤 비교한다.
+    local opened=0
+    [ "$S_READY" = ok ] && a_wait 6 role=AXWindow "text=$SETTINGS_TITLE" && opened=1
+    [ "$opened" = 1 ] || sleep 1.5
     after=$("$AX" windows "$APP_PID" 2>/dev/null)
-    if [ "$ok" = 1 ] && ! [ "${after:-0}" -gt "${before:-0}" ] 2>/dev/null; then
+    if [ "$ok" = 1 ] && [ "$opened" != 1 ] && ! [ "${after:-0}" -gt "${before:-0}" ] 2>/dev/null; then
       if [ "$S_READY" = ok ]; then
         ok=0; why="펫 설정 창이 열리지 않음(창 수 ${before:-?}→${after:-?})"
       else

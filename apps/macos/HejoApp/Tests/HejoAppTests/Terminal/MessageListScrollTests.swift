@@ -24,6 +24,38 @@ import Testing
         server.plugin("GET", "/topics/topic_b/messages") { request in .ok(request.query["before"] == "cur_old" ? older : latest) }
     }
 
+    /// 실제 플러그인 모양(D7, AX 스모크에서 본 값): 첫 페이지는 최신 30개(seq 76…105, 위로 더 있음), 실패 답(seq 104)엔 오류가 붙는다.
+    /// 첫 페이지 응답은 `gate`가 열릴 때까지 붙잡아, 빈 목록(맨 아래 표식만 보이는 상태)이 먼저 그려진 뒤 30개가 한꺼번에 들어오게 한다.
+    static func installRealShapeCopyTopic(_ server: MockHejoServer) -> MockGate {
+        func message(_ seq: Int) -> String {
+            let user = seq % 2 == 1
+            var json = Fixture.message(
+                "m\(seq)", topic: "topic_b", seq: seq, user: user, text: "복사 시험 \(user ? "질문" : "답") \(seq)",
+                state: seq == failedSeq ? "failed" : "completed")
+            if seq == failedSeq { json = json.replacingOccurrences(of: #""error":null"#, with: #""error":{"code":"runner_error","message":"시험용 실패"}"#) }
+            return json
+        }
+        let latest = Fixture.page((76...105).map(message), before: "cur_old")
+        let older = Fixture.page((1...75).map(message))
+        server.plugin("GET", "/topics/topic_b/messages") { request in .ok(request.query["before"] == "cur_old" ? older : latest) }
+        return server.gate("GET", "/topics/topic_b/messages")
+    }
+
+    /// 이 프로세스 AX 트리에 값(AXValue)이 정확히 `text`인 글자가 있는가. AX 를 쓸 수 없으면 nil.
+    private static func axHasText(_ text: String) -> Bool? {
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement] else { return nil }
+        func walk(_ element: AXUIElement, _ depth: Int) -> Bool {
+            if attribute(element, kAXValueAttribute as String) as? String == text { return true }
+            guard depth < 60 else { return false }
+            return ((attribute(element, kAXChildrenAttribute as String) as? [AXUIElement]) ?? []).contains { walk($0, depth + 1) }
+        }
+        return windows.contains { walk($0, 0) }
+    }
+
     private func show(_ model: TerminalModel) -> NSWindow {
         NSApplication.shared.finishLaunching()   // 앱 시작 전에는 이 프로세스의 AX 트리가 만들어지지 않는다
         let window = NSWindow(
@@ -37,7 +69,7 @@ import Testing
     /// 메시지 목록 스크롤 뷰(내용이 창보다 훨씬 긴 것).
     private static func messageScrollView(_ view: NSView?) -> NSScrollView? {
         guard let view else { return nil }
-        if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 2000 { return scroll }
+        if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 1000 { return scroll }
         for child in view.subviews { if let found = messageScrollView(child) { return found } }
         return nil
     }
@@ -99,6 +131,72 @@ import Testing
             // 손쉬운 사용 권한이 없는 실행 환경: 스크롤 위치만 확인한다(버튼 자체는 AX 스모크 S16 이 확인).
             print("MessageListScrollTests: AX 트리를 읽지 못해 스크롤 위치만 확인했다(AXIsProcessTrusted=\(AXIsProcessTrusted()))")
         }
+    }
+
+    // S16(D7 회귀): 실제 앱 흐름 — 다른 주제를 보다가 새 주제를 누르면 빈 목록이 먼저 그려지고, 잠시 뒤 첫 페이지 30개가 한꺼번에 온다.
+    // 예전엔 기본 고정점(`.defaultScrollAnchor(.bottom)`) 때문에 게으른 목록이 내용 높이를 짧게 잡아 마지막 행(seq 103–105)과
+    // 실패 답의 '다시 시도'가 만들어지지 않은 채 '맨 아래'에 멈추는 일이 있었다(스크롤 위치만으로는 못 잡는다: 짧은 끝도 맨 아래다).
+    // 그래서 마지막 메시지 글자와 '다시 시도'가 AX 트리에 실제로 있는지를 본다. 타이밍을 바꿔 여러 번 연다.
+    @Test(arguments: [50, 150, 400])
+    func s16_realFlowEmptyListThenFirstPageShowsLastRowsAndRetry(gateDelayMs: Int) async throws {
+        var gate: MockGate?
+        let h = await TerminalHarness.make { gate = Self.installRealShapeCopyTopic($0) }
+        defer { h.cleanup() }
+        let window = show(h.model)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try? await Task.sleep(for: .milliseconds(300))
+        h.model.submit(.selectTopic("topic_b"))
+        // 빈 목록(불러오는 중)이 먼저 그려지게 둔 뒤 첫 페이지를 내준다.
+        try? await Task.sleep(for: .milliseconds(gateDelayMs))
+        gate?.open()
+        let m = h.model
+        #expect(await waitUntil { m.messages.hasLoadedInitialPage && m.messages.items.count == 30 })
+        guard Self.axHasText("복사 시험 질문 105") != nil else {
+            print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀(AXIsProcessTrusted=\(AXIsProcessTrusted()))")
+            return
+        }
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axHasText("복사 시험 질문 105") == true }, "마지막 메시지(seq 105)가 AX 트리에 없다")
+        #expect(await waitUntil(timeout: .seconds(5)) { Self.axCount("message.retry") == 1 }, "'다시 시도' 버튼 수 \(Self.axCount("message.retry") ?? -1)")
+        #expect((Self.scrollFraction(window) ?? 0) > 0.98)
+        // 맨 아래에 정착했으니 위쪽 페이지는 부르지 않았다.
+        #expect(h.server.sent("GET", "/topics/topic_b/messages").filter { $0.query["before"] == "cur_old" }.isEmpty)
+    }
+
+    // D7 회귀: 주제를 여러 번 오가며(다른 주제 → 이 주제) 열 때마다 마지막 행과 '다시 시도'가 AX 트리에 있다.
+    @Test func s16_reopeningTopicRepeatedlyAlwaysShowsLastRowsAndRetry() async throws {
+        var gate: MockGate?
+        let h = await TerminalHarness.make { gate = Self.installRealShapeCopyTopic($0) }
+        defer { h.cleanup() }
+        gate?.open()
+        let window = show(h.model)
+        defer { window.orderOut(nil); window.contentView = nil }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard Self.axHasText("복사 시험 질문 105") != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
+        let m = h.model
+        for round in 0..<8 {
+            h.model.submit(.selectTopic("topic_a"))
+            _ = await waitUntil { m.selectedTopicID == "topic_a" && m.messages.hasLoadedInitialPage }
+            try? await Task.sleep(for: .milliseconds(150))
+            h.model.submit(.selectTopic("topic_b"))
+            _ = await waitUntil { m.selectedTopicID == "topic_b" && m.messages.items.count >= 30 }
+            #expect(await waitUntil(timeout: .seconds(3)) { Self.axCount("message.retry") == 1 }, "\(round)번째 열기: '다시 시도' 버튼 \(Self.axCount("message.retry") ?? -1)개")
+            #expect(Self.axHasText("복사 시험 질문 105") == true, "\(round)번째 열기: 마지막 메시지(seq 105)가 AX 트리에 없다")
+        }
+    }
+
+    // 진행 중 답 따라가기: 맨 아래를 보고 있으면 마지막 답이 길어질 때 맨 아래를 따라간다(기본 고정점을 뺀 대신).
+    @Test func followsGrowingLastReplyOnlyWhileBottomIsVisible() {
+        #expect(MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", bottomVisible: true))
+        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: "t1", bottomVisible: false))
+        #expect(!MessageScrollPolicy.followsGrowth(topicID: "t1", settledTopicID: nil, bottomVisible: true))
+        let a = MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 10, state: "streaming", activityCount: 0)
+        #expect(a != MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 11, state: "streaming", activityCount: 0))
+        #expect(a != MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 10, state: "completed", activityCount: 0))
+        #expect(a != MessageScrollPolicy.growthSignature(lastID: "m1", textLength: 10, state: "streaming", activityCount: 1))
+        // 정착 보정: 맨 아래 표식이 나타날 때까지, 횟수 한도 안에서만 다시 내린다.
+        #expect(MessageScrollPolicy.shouldRetrySettle(attempt: 1, bottomVisible: false))
+        #expect(!MessageScrollPolicy.shouldRetrySettle(attempt: 1, bottomVisible: true))
+        #expect(!MessageScrollPolicy.shouldRetrySettle(attempt: MessageScrollPolicy.settleAttempts, bottomVisible: false))
     }
 
     // S16: 설정을 끄면 실패 답 아래 '다시 시도'가 사라지고, 다시 켜면 돌아온다.

@@ -1,9 +1,15 @@
 // HEJO v1 10단계 보완 2(갈래 D, S16). 주제를 열 때 메시지 목록이 맨 아래(최신)에서 시작하게 하는 규칙. 순수 함수라 시험한다.
 //
-// 원인(AX 스모크 S16 실패): 주제를 열면 스크롤 뷰가 먼저 빈 채로 맨 위에서 만들어지고, 첫 페이지가 오면 맨 위 행들이 먼저 나타난다.
-// 그 행들의 '나타남'이 위쪽(과거) 페이지 미리 받기를 부르고, 앞에 붙은 뒤 '보던 자리 지키기'(옛 첫 행을 맨 위로)가 목록을 위쪽에 묶어 두어
-// 맨 아래 근처의 실패 답과 그 '다시 시도' 버튼(게으른 목록이라 화면 밖 행은 만들어지지 않는다)이 보이지 않았다.
+// 원인 1(D6): 주제를 열면 스크롤 뷰가 먼저 빈 채로 맨 위에서 만들어지고, 첫 페이지가 오면 맨 위 행들이 먼저 나타난다.
+// 그 행들의 '나타남'이 위쪽(과거) 페이지 미리 받기를 부르고, 앞에 붙은 뒤 '보던 자리 지키기'(옛 첫 행을 맨 위로)가 목록을 위쪽에 묶어 두었다.
 // 고침: 첫 페이지가 오면 먼저 맨 아래로 내린 뒤에야(정착) 행 나타남을 불러오기에 알리고, 정착 전에는 '보던 자리 지키기'를 하지 않는다.
+//
+// 원인 2(D7, 실제 앱 AX 스모크로 확인): 스크롤 뷰에 `.defaultScrollAnchor(.bottom)`을 걸면, 빈 목록(맨 아래 표식만 보이는 상태)에
+// 첫 페이지(30개)가 한꺼번에 들어올 때 게으른 목록이 내용 높이를 짧게 잡는 경우가 있었다(실패 1453pt, 정상 1573pt 이상).
+// 스크롤은 그 짧은 끝(스크롤 막대 값 1)에 머물고, 마지막 세 행(seq 103 사용자, 104 실패 답, 105 사용자)과 맨 아래 표식은
+// 끝내 만들어지지 않아 실패 답 아래 '다시 시도'(message.retry)가 AX 트리에 없었다(화면에도 'seq 102'가 마지막으로 보임).
+// 고침: 기본 고정점을 쓰지 않고 `ScrollViewReader`로만 맨 아래로 내린다. 맨 아래 표식이 실제로 나타날 때까지 몇 번 다시 내리고,
+// 진행 중 답이 길어질 때의 따라가기(예전에 기본 고정점이 하던 일)는 맨 아래 표식이 보이는 동안에만 한다.
 import Foundation
 
 enum MessageScrollPolicy {
@@ -25,6 +31,25 @@ enum MessageScrollPolicy {
         previousFirstID != nil && isSettled(topicID: topicID, settledTopicID: settledTopicID)
     }
 
-    /// 게으른 목록은 처음엔 행 높이를 어림하므로, 맨 아래로 한 번 내린 뒤 행이 실제로 그려지면 한 번 더 내린다(그 사이 간격).
+    /// 정착 중 맨 아래로 한 번 더 내릴까(`attempt`는 이미 내린 보정 횟수, 1부터): 맨 아래 표식이 아직 나타나지 않았고 횟수가 남았다.
+    /// 보정은 표식과 상관없이 적어도 한 번 한다(빈 목록에서 보이던 표식이 첫 페이지가 오며 사라졌다 다시 나타나는 중일 수 있다).
+    static func shouldRetrySettle(attempt: Int, bottomVisible: Bool) -> Bool {
+        !bottomVisible && attempt < settleAttempts
+    }
+
+    /// 마지막 메시지가 길어지거나(진행 중 답) 상태가 바뀌었을 때 맨 아래를 따라갈까: 정착 뒤 맨 아래 표식이 보이는 동안만.
+    /// 사용자가 위로 올려 읽는 중(표식이 안 보임)이면 자리를 빼앗지 않는다.
+    static func followsGrowth(topicID: String, settledTopicID: String?, bottomVisible: Bool) -> Bool {
+        isSettled(topicID: topicID, settledTopicID: settledTopicID) && bottomVisible
+    }
+
+    /// 마지막 메시지 높이를 바꿀 수 있는 값을 묶은 표식(바뀌면 따라가기 판단).
+    static func growthSignature(lastID: String?, textLength: Int, state: String, activityCount: Int) -> String {
+        "\(lastID ?? "-")|\(textLength)|\(state)|\(activityCount)"
+    }
+
+    /// 게으른 목록은 처음엔 행 높이를 어림하므로, 맨 아래로 내린 뒤 행이 실제로 그려지면 다시 내린다(그 사이 간격).
     static let settleCorrectionDelay: Duration = .milliseconds(60)
+    /// 정착 때 맨 아래로 내리는 최대 횟수(첫 번 포함).
+    static let settleAttempts = 6
 }
