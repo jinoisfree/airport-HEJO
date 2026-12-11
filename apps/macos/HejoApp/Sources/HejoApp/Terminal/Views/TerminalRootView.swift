@@ -21,7 +21,8 @@ struct TerminalRootView: View {
                         VStack(spacing: 16) {
                             HStack(alignment: .top, spacing: TerminalColumnLayout.columnGap) {
                                 GatesView(model: model).frame(width: TerminalColumnLayout.gatesWidth)
-                                MovingWalkView(members: model.crew).frame(width: TerminalColumnLayout.movingWalkWidth)
+                                // 무빙워크는 커지면 가운데 영역 위로 겹쳐 뜨므로 그 위에 그린다.
+                                MovingBeltView(model: model).frame(width: TerminalColumnLayout.movingWalkWidth).zIndex(1)
                                 CenterView(model: model).frame(width: columns.center)
                             }
                             RunwayView(model: model).frame(width: columns.runway, height: RunwayLayout.height)
@@ -141,65 +142,6 @@ struct TopBarView: View {
         .buttonStyle(.hejo)
         .disabled(count == 0)
         .help("답이 필요한 주제로 차례로 이동")
-    }
-}
-
-// MARK: 무빙워크
-
-/// 프로젝트 목록과 가운데 영역 사이의 무빙워크. 줄무늬가 흐르고 직원 색 승객이 걸어간다('동작 줄이기'에서는 멈춤).
-struct MovingWalkView: View {
-    let members: [Member]
-    @EffectiveReduceMotion private var reduceMotion
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .topLeading) {
-                Rectangle().fill(palette.ink.opacity(0.04))
-                if reduceMotion {
-                    belt(offset: 0, height: proxy.size.height)
-                } else {
-                    TimelineView(.animation) { timeline in
-                        let t = timeline.date.timeIntervalSinceReferenceDate
-                        belt(offset: CGFloat((t / 1.2).truncatingRemainder(dividingBy: 1)) * 12, height: proxy.size.height)
-                        passengers(time: t, height: proxy.size.height)
-                    }
-                }
-                LinearGradient(colors: [palette.background, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24)
-                LinearGradient(colors: [.clear, palette.background], startPoint: .top, endPoint: .bottom).frame(height: 24)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.line, lineWidth: 1.5))
-        }
-        .padding(.top, 28)
-        .accessibilityHidden(true)
-    }
-
-    private func belt(offset: CGFloat, height: CGFloat) -> some View {
-        Canvas { context, size in
-            var y = -12 + offset
-            while y < size.height {
-                context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 2)), with: .color(palette.ink.opacity(0.10)))
-                y += 12
-            }
-        }
-    }
-
-    private func passengers(time: TimeInterval, height: CGFloat) -> some View {
-        let profiles = members.isEmpty ? ["mira", "atlas", "nova", "juno", "rumi"] : members.map(\.profile)
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(profiles.prefix(5).enumerated()), id: \.offset) { index, profile in
-                let phase = ((time / 8) - Double(index) * 0.2).truncatingRemainder(dividingBy: 1)
-                let progress = phase < 0 ? phase + 1 : phase
-                Circle()
-                    .fill(TerminalPalette.avatar(profile))
-                    .frame(width: 12, height: 12)
-                    .overlay(Circle().strokeBorder(palette.background, lineWidth: 2))
-                    .offset(x: 8, y: -16 + CGFloat(progress) * (height + 16))
-                    .opacity(progress < 0.06 ? progress / 0.06 : (progress > 0.92 ? max(0, (1 - progress) / 0.08) : 1))
-            }
-        }
     }
 }
 
