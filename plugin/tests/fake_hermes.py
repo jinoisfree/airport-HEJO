@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import itertools
 import json
 import threading
@@ -227,6 +228,7 @@ class FakeHermes:
         skill_names = [s["name"] for s in example("hermes/skills-list-ok.json")["response"]] + ["arxiv"]
         self.skill_names: list[str] = skill_names
         self.profile_skills: dict[str, set[str]] = {}
+        self.avatars: dict[str, bytes] = {}  # 프로필 → 직원 사진 바이트(시험이 정한 가짜 PNG). 없으면 사진 없음
 
     # -- 준비 ---------------------------------------------------------------------------------------------------
     @classmethod
@@ -611,6 +613,14 @@ class FakeHermes:
             raise HermesConfirmationRequired(warning)  # Hermes는 아무것도 쓰지 않는다
         self.main_models[profile] = ModelRef(provider, model)
         self.profile_config.get(profile, {}).pop("model", None)
+
+    def avatar_version(self, profile: str) -> str | None:
+        data = self.avatars.get(profile)
+        return hashlib.sha256(data).hexdigest()[:16] if data else None
+
+    def read_avatar(self, profile: str) -> bytes | None:
+        self._record("read_avatar", profile=profile)
+        return self.avatars.get(profile)
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
         """실제 어댑터처럼 깊게 합친다. 값 `None`은 그 키를 지운다. `model` 키는 받지 않는다(어댑터도 거절한다)."""

@@ -27,6 +27,7 @@ ACTIVITIES_MAX = 50
 CLIENT_MESSAGE_ID_MAX_CHARS = 64
 CLIENT_MESSAGE_TTL_SECONDS = 24 * 3600
 FS_COMPLETE_MAX_ITEMS = 20
+AVATAR_MAX_BYTES = 1024 * 1024  # 직원 사진 파일 크기 상한. 넘으면 사진이 없는 것으로 본다(계약 6절 직원 사진)
 
 # 그 밖의 고정 값(계약 본문에서 온 것)
 PROFILE_NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"   # 3절 id/프로필 이름 규칙(Hermes 규칙)

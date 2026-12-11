@@ -58,6 +58,10 @@ def profile_not_found(profiles: list[str]) -> ApiError:
     return ApiError(404, "profile_not_found", "Hermes에 없는 프로필입니다.", {"profiles": profiles})
 
 
+def avatar_not_found(profile: str) -> ApiError:
+    return ApiError(404, "avatar_not_found", "이 직원의 사진이 없습니다.", {"profile": profile})
+
+
 def not_a_member(message: str, profiles: list[str]) -> ApiError:
     return ApiError(422, "not_a_member", message, {"profiles": profiles})
 

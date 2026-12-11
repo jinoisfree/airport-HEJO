@@ -197,6 +197,14 @@ class HermesAdmin(Protocol):
         **`model` 키는 받지 않는다**(`ValueError`): 모델은 `set_model`로만 바꾼다(Hermes가 `model` 섹션 전체를 덮어쓰는 결함)."""
         ...
 
+    def avatar_version(self, profile: str) -> str | None:
+        """그 프로필 홈의 `assets/avatar.png` 판(크기·수정 시각에서 만든 불투명 문자열). 읽을 수 있는 사진이 없으면 `None`. 읽기 전용."""
+        ...
+
+    def read_avatar(self, profile: str) -> bytes | None:
+        """그 프로필 홈의 `assets/avatar.png` 바이트. 읽을 수 있는 사진이 없으면 `None`. 읽기 전용."""
+        ...
+
 
 # -- 고객 세션 읽기(10단계, 계약 2절). 쓰기 메서드는 없다 ---------------------------------------------------------------
 class CustomerSessionsUnavailable(Exception):
