@@ -205,12 +205,13 @@ class Service:
         return self.views.project_by_id(project_id)
 
     async def _register_workspace(self, name: str, path: str, profiles: list[str]) -> None:
-        """작업 폴더를 각 직원 프로필의 Hermes 프로젝트로 등록한다. 실패는 경고만 남기고 진행한다(내용은 로그에 쓰지 않는다)."""
+        """작업 폴더를 각 직원 프로필의 Hermes 프로젝트로 등록한다. 실패는 요청을 막지 않고 진행하되 조용히 삼키지 않고 플러그인 로그에 남긴다
+        (프로필 이름과 사유 코드=예외 클래스 이름만. 경로·프로젝트 이름·본문·예외 메시지는 쓰지 않는다)."""
         for profile in profiles:
             try:
-                await self._hermes(self.admin.register_project, profile, name, path)
-            except errors.ApiError as exc:
-                log.warning("Hermes 프로젝트 등록 실패(프로필 %s): %s", profile, exc.code)
+                await asyncio.to_thread(self.admin.register_project, profile, name, path)
+            except Exception as exc:  # noqa: BLE001 - 등록 실패는 경고만 남기고 진행한다
+                log.warning("Hermes 프로젝트 등록 실패(프로필 %s): %s", profile, getattr(exc, "reason", None) or type(exc).__name__)
 
     async def _resolve_members(self, profiles: list[str]) -> dict[str, tuple[str, str | None]]:
         """Hermes에 있는 프로필인지 확인하고 (표시 이름, 역할)을 돌려준다. 없으면 404 `profile_not_found`."""
@@ -857,8 +858,10 @@ class Service:
     @staticmethod
     def _parse_config_update(body: Any) -> tuple[dict[str, Any], bool]:
         """`PUT /agents/{profile}/config` 본문 검사(아무것도 바꾸기 전에). 모르는 필드·타입 오류는 `400 invalid_request`(`details.field`),
-        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `approvals.mode`·`approvals.timeout`·`reasoning`).
-        `update`에서 `model`·`reasoning`의 `None`은 '지워서 기본으로 되돌림'이다. 보낼 항목이 없으면 `update`가 비어 있다(오류 아님)."""
+        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `model`(null)·`approvals.mode`·`approvals.timeout`·`reasoning`).
+        `model: null`은 `400 invalid_value`(`details.field`=`model`)다: 프로필의 모델 지정 자체가 기본값이라 되돌릴 대상이 없고, Hermes에
+        `model`을 지우라고 보낼 방법도 없다(8단계 B1). `update`에서 `reasoning`의 `None`은 '지워서 기본으로 되돌림'이다(Hermes `PUT /api/config`에
+        `agent.reasoning_effort: ""`). 보낼 항목이 없으면 `update`가 비어 있다(오류 아님)."""
         body = {} if body is None else _require_object(body)
         _only_fields(body, {"model", "reasoning", "approvals", "confirm"})
         confirm = body.get("confirm", False)
@@ -870,12 +873,11 @@ class Service:
         if "model" in body:
             model = body["model"]
             if model is None:
-                update["model"] = None
-            else:
-                if (not isinstance(model, dict) or set(model) != {"provider", "id"}
-                        or not all(isinstance(model[k], str) and model[k].strip() for k in ("provider", "id"))):
-                    raise errors.invalid_request("model은 {provider, id} 문자열 객체이거나 null이어야 합니다.", "model")
-                update["model"] = (model["provider"].strip(), model["id"].strip())
+                raise errors.invalid_value("model은 null로 지울 수 없습니다. 직원의 모델은 /models 목록의 모델로만 바꿉니다.", "model")
+            if (not isinstance(model, dict) or set(model) != {"provider", "id"}
+                    or not all(isinstance(model[k], str) and model[k].strip() for k in ("provider", "id"))):
+                raise errors.invalid_request("model은 {provider, id} 문자열 객체여야 합니다.", "model")
+            update["model"] = (model["provider"].strip(), model["id"].strip())
         if "reasoning" in body:
             value = body["reasoning"]
             if value is not None and not isinstance(value, str):
@@ -912,8 +914,8 @@ class Service:
         보낼 항목이 없으면(`{}`·`confirm`뿐) 아무것도 바꾸지 않고 현재 값을 돌려준다."""
         update, confirm = self._parse_config_update(body)
         await self._known_profile(profile)
-        patch: dict[str, Any] = {}
-        if update.get("model") is not None:
+        patch: dict[str, Any] = {}  # `PUT /api/config`로 보낼 것. `model` 키는 절대 넣지 않는다(모델은 `set_model`만)
+        if "model" in update:
             provider, model_id = update["model"]
             current = (await self._hermes(self.admin.get_agent_config, profile)).model
             if current is None or (current.provider, current.id) != (provider, model_id):
@@ -922,8 +924,6 @@ class Service:
                     raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
                 # 모델을 먼저: 확인이 필요하면 여기서 409로 멈춰 이 요청의 나머지도 바꾸지 않는다
                 await self._hermes(self.admin.set_model, profile, provider, model_id, confirm=confirm)
-        elif "model" in update:
-            patch["model"] = None  # 지우기: 프로필의 모델 지정을 없애 Hermes 기본으로
         if "reasoning" in update:
             patch["agent"] = {"reasoning_effort": update["reasoning"]}  # None이면 지우기
         if "approvals" in update:

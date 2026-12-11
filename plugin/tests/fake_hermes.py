@@ -585,10 +585,11 @@ class FakeHermes:
         self.profile_config.get(profile, {}).pop("model", None)
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
-        """실제 어댑터처럼 깊게 합친다. 값 `None`은 그 키를 지운다(모델은 '지정 없음'을 `None`으로 남겨 읽기에 반영한다)."""
+        """실제 어댑터처럼 깊게 합친다. 값 `None`은 그 키를 지운다. `model` 키는 받지 않는다(어댑터도 거절한다)."""
         self._check_up()
         if self.config_error is not None:
             raise self.config_error
+        assert "model" not in patch, "update_config는 model 키를 받지 않는다(모델은 set_model로만, 8단계 B1)"
         self._record("update_config", profile=profile, patch=copy.deepcopy(patch))
         config = deep_merge(self.profile_config.get(profile, {}), patch)
         agent = config.get("agent")

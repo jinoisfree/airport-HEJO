@@ -12,17 +12,17 @@ struct AppAdaptersTests {
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    @Test("항목 없음은 키 생략, clear는 명시적 null, set은 값")
+    @Test("항목 없음은 키 생략, 추론 clear는 명시적 null, 모델은 값으로만")
     func updateMappingKeepsThreeStates() throws {
         let none = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate()))
         #expect(none.isEmpty)
 
-        let cleared = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(model: .clear, reasoning: .clear)))
-        #expect(cleared["model"] is NSNull)
+        let cleared = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(reasoning: .clear)))
+        #expect(cleared["model"] == nil)  // 모델은 null을 보낼 수 없다
         #expect(cleared["reasoning"] is NSNull)
 
         let set = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(
-            model: .set(AgentModelRef(provider: "p", id: "m")), reasoning: .set("high"), approvalMode: .manual, approvalTimeout: 120)))
+            model: AgentModelRef(provider: "p", id: "m"), reasoning: .set("high"), approvalMode: .manual, approvalTimeout: 120)))
         #expect((set["model"] as? [String: String]) == ["provider": "p", "id": "m"])
         #expect(set["reasoning"] as? String == "high")
         let approvals = try #require(set["approvals"] as? [String: Any])

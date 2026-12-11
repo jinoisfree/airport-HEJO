@@ -196,9 +196,12 @@ struct DeparturesBoard: View {
         return ScrollView(showsIndicators: false) {
             LazyVStack(spacing: 0) {
                 ForEach(state.items) { topic in
-                    DepartureRow(topic: topic, isSelected: topic.id == model.selectedTopicID)
-                        .onTapGesture { model.submit(.selectTopic(topic.id)) }
-                        .onAppear { model.submit(.topicRowAppeared(topic.id)) }
+                    // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
+                    Button { model.submit(.selectTopic(topic.id)) } label: {
+                        DepartureRow(topic: topic, isSelected: topic.id == model.selectedTopicID)
+                    }
+                    .buttonStyle(.plain)
+                    .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                 }
                 footer(state)
             }
@@ -258,7 +261,7 @@ struct DepartureRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)")
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

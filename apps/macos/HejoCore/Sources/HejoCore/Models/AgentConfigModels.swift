@@ -104,27 +104,25 @@ public struct ApprovalUpdate: Sendable, Equatable, Encodable {
 
 /// `PUT /agents/{profile}/config` 본문(부분 저장). 항목마다 세 가지 상태를 구분한다.
 ///
-/// 모델·추론은 겹 옵셔널(`ModelRef??`, `String??`)이다.
+/// 추론은 겹 옵셔널(`String??`)이다. 모델은 값만 보낼 수 있다(`ModelRef?`): 직원(프로필)의 모델 설정을 비우는(null) 경로는 없다(계약 6절, 8단계 B1).
 /// - `nil`(바깥쪽이 `nil`): 보내지 않는다. 서버가 그 항목을 바꾸지 않는다.
 /// - `.some(nil)`: 명시적 `null`을 보낸다. 프로필 기본으로 되돌린다.
 /// - `.some(.some(값))`(그냥 값을 넘겨도 된다): 그 값으로 바꾼다.
 ///
-/// 함정: `AgentConfigUpdate(model: nil)`은 "보내지 않음"이다. 되돌리려면 `.some(nil)` 또는 `AgentConfigUpdate.clearModel`·`.clearReasoning`을 쓴다.
+/// 함정: `AgentConfigUpdate(reasoning: nil)`은 "보내지 않음"이다. 추론을 되돌리려면 `.some(nil)` 또는 `AgentConfigUpdate.clearReasoning`을 쓴다. 모델은 되돌릴 수 없다(서버가 `400 invalid_value`).
 /// `approvals`는 홑겹이다(`nil`이면 키 생략, 안의 `mode`·`timeout`도 각각 `nil`이면 생략).
 /// `reasoning`의 값은 `ContractConstants.agentReasoningValues`(계약 1.5절)다. 확인 응답(`confirm`)은 본문이 아니라 `PluginClient.updateAgentConfig`의 인자다.
 public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
-    public var model: ModelRef??
+    public var model: ModelRef?
     public var reasoning: String??
     public var approvals: ApprovalUpdate?
 
-    public init(model: ModelRef?? = nil, reasoning: String?? = nil, approvals: ApprovalUpdate? = nil) {
+    public init(model: ModelRef? = nil, reasoning: String?? = nil, approvals: ApprovalUpdate? = nil) {
         self.model = model
         self.reasoning = reasoning
         self.approvals = approvals
     }
 
-    /// 모델을 프로필 기본으로 되돌린다(본문 `{"model": null}`).
-    public static var clearModel: AgentConfigUpdate { AgentConfigUpdate(model: .some(nil)) }
     /// 추론을 프로필 기본으로 되돌린다(본문 `{"reasoning": null}`).
     public static var clearReasoning: AgentConfigUpdate { AgentConfigUpdate(reasoning: .some(nil)) }
 
@@ -137,9 +135,7 @@ public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        if let model {
-            if let value = model { try c.encode(value, forKey: .model) } else { try c.encodeNil(forKey: .model) }
-        }
+        try c.encodeIfPresent(model, forKey: .model)
         if let reasoning {
             if let value = reasoning { try c.encode(value, forKey: .reasoning) } else { try c.encodeNil(forKey: .reasoning) }
         }

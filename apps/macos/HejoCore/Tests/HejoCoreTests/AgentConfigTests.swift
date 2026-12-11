@@ -143,30 +143,31 @@ struct AgentConfigTests {
         #expect(server.requests.allSatisfy { $0.method == "PUT" && $0.path == base + "/agents/atlas/config" })
     }
 
-    @Test("updateAgentConfig: nil은 키 생략, .some(nil)은 명시적 null(프로필 기본으로 되돌림), 값은 값")
+    @Test("updateAgentConfig: nil은 키 생략, 추론 .some(nil)은 명시적 null, 값은 값. 모델은 null을 보낼 수 없다(8단계 B1)")
     func explicitNullIsDistinguishedFromOmission() async throws {
         let (plugin, server) = client(.json(200, defaultConfigJSON))
         // 바깥쪽 nil: 보내지 않는다.
         _ = try await plugin.updateAgentConfig(profile: "mira", update: AgentConfigUpdate(model: nil, reasoning: nil))
-        // .some(nil): 명시적 null.
-        _ = try await plugin.updateAgentConfig(profile: "mira", update: AgentConfigUpdate(model: .some(nil)))
+        // 추론 .some(nil): 명시적 null.
         _ = try await plugin.updateAgentConfig(profile: "mira", update: AgentConfigUpdate(reasoning: .some(nil)))
-        _ = try await plugin.updateAgentConfig(profile: "mira", update: .clearModel)
         _ = try await plugin.updateAgentConfig(profile: "mira", update: .clearReasoning)
-        // 둘 다 되돌리면서 승인도 바꾼다.
+        // 모델은 값으로만 보낸다.
         _ = try await plugin.updateAgentConfig(
             profile: "mira",
-            update: AgentConfigUpdate(model: .some(nil), reasoning: .some(nil), approvals: ApprovalUpdate(mode: .smart)))
+            update: AgentConfigUpdate(model: ModelRef(provider: "p", id: "m"), reasoning: .some(nil), approvals: ApprovalUpdate(mode: .smart)))
         let bodies = server.requests.map(\.bodyJSON)
         #expect(bodies[0] == .object([:]))
-        #expect(bodies[1] == .object(["model": .null]))
+        #expect(bodies[1] == .object(["reasoning": .null]))
         #expect(bodies[2] == .object(["reasoning": .null]))
-        #expect(bodies[3] == .object(["model": .null]))
-        #expect(bodies[4] == .object(["reasoning": .null]))
-        #expect(bodies[5] == .object([
-            "model": .null, "reasoning": .null, "approvals": .object(["mode": .string("smart")]),
+        #expect(bodies[3] == .object([
+            "model": .object(["provider": .string("p"), "id": .string("m")]), "reasoning": .null,
+            "approvals": .object(["mode": .string("smart")]),
         ]))
-        #expect(!AgentConfigUpdate.clearModel.isEmpty)
+        // 어떤 본문에도 `model: null`은 없다(직원 모델 설정을 비우는 경로가 타입으로 없다).
+        #expect(!bodies.contains { body in
+            if case .object(let object) = body, object["model"] == .null { return true }
+            return false
+        })
         #expect(!AgentConfigUpdate.clearReasoning.isEmpty)
         #expect(AgentConfigUpdate(approvals: ApprovalUpdate()).isEmpty)
     }

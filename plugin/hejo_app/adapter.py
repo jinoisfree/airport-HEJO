@@ -455,7 +455,11 @@ class GatewayAdapter:
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
         """`PUT /api/config?profile=`은 디스크 설정에 깊게 합쳐 저장하므로 키를 지우는 방법이 없다. 그래서 `None`(지우기)은 Hermes 기본값 표기로 바꿔
-        보낸다: 이 기능이 쓰는 `model`(기본 `""`)과 `agent.reasoning_effort`(비면 모델 기본)는 빈 문자열이 '지정 없음'이다."""
+        보낸다: `agent.reasoning_effort`는 빈 문자열이 '지정 없음'이다(`hermes_constants.resolve_reasoning_config`→`parse_reasoning_effort("")`=`None`).
+        **`model` 키는 어떤 경우에도 보내지 않는다**: Hermes `_deep_merge`는 문자열(`model: ""`)로 `model` 섹션 전체(제공자·base_url 등)를 덮어쓴다.
+        모델은 `set_model`(`POST /api/model/set`)로만 바꾼다. 최상위 `model`이 들어오면 아무것도 보내지 않고 `ValueError`(호출한 쪽의 버그)."""
+        if "model" in patch:
+            raise ValueError("update_config는 model 키를 보내지 않습니다(모델은 set_model로만 바꿉니다).")
 
         def blank(node: Any) -> Any:
             if node is None:
@@ -473,7 +477,9 @@ class GatewayAdapter:
             from hermes_cli.profiles import get_profile_dir  # type: ignore[import-not-found]
             from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
         except ImportError as exc:
-            raise HermesUnavailable("Hermes 프로젝트 DB를 import할 수 없습니다.") from exc
+            unavailable = HermesUnavailable("Hermes 프로젝트 DB를 import할 수 없습니다.")
+            unavailable.reason = type(exc).__name__
+            raise unavailable from exc
         try:
             token = set_hermes_home_override(get_profile_dir(profile))
             try:
@@ -483,4 +489,6 @@ class GatewayAdapter:
             finally:
                 reset_hermes_home_override(token)
         except Exception as exc:  # noqa: BLE001 - 등록 실패는 호출한 쪽이 경고만 남긴다
-            raise HermesError(f"Hermes 프로젝트 등록 실패: {type(exc).__name__}") from exc
+            failure = HermesError(f"Hermes 프로젝트 등록 실패: {type(exc).__name__}")
+            failure.reason = type(exc).__name__
+            raise failure from exc

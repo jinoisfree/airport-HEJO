@@ -22,20 +22,23 @@ struct GatesView: View {
                 LazyVStack(spacing: 8) {
                     ForEach(model.visibleProjects) { project in
                         let position = (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1
-                        GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID)
-                            .onTapGesture { model.submit(.selectProject(project.id)) }
-                            .onAppear { model.submit(.projectRowAppeared(project.id)) }
-                            .contextMenu {
-                                Button("Finder에서 보기") { model.submit(.revealWorkspace(projectID: project.id)) }
-                                    .disabled(!model.isServerLocal || project.workspacePath.isEmpty)
-                                    .help(model.isServerLocal ? "작업 폴더를 Finder에서 보여 줘요" : WorkspaceText.revealDisabledHelp)
-                                Button("경로 복사") { model.submit(.copyWorkspacePath(projectID: project.id)) }
-                                    .disabled(project.workspacePath.isEmpty)
-                                Button("작업 폴더 바꾸기…") { model.submit(.showOverlay(.changeWorkspace(project.id))) }
-                                Divider()
-                                Button("이름 바꾸기…") { model.submit(.showOverlay(.renameProject(project.id))) }
-                                Button("삭제…", role: .destructive) { model.submit(.showOverlay(.confirmDeleteProject(project.id))) }
-                            }
+                        // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 GateBox가 단다.
+                        Button { model.submit(.selectProject(project.id)) } label: {
+                            GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID)
+                        }
+                        .buttonStyle(.plain)
+                        .onAppear { model.submit(.projectRowAppeared(project.id)) }
+                        .contextMenu {
+                            Button("Finder에서 보기") { model.submit(.revealWorkspace(projectID: project.id)) }
+                                .disabled(!model.isServerLocal || project.workspacePath.isEmpty)
+                                .help(model.isServerLocal ? "작업 폴더를 Finder에서 보여 줘요" : WorkspaceText.revealDisabledHelp)
+                            Button("경로 복사") { model.submit(.copyWorkspacePath(projectID: project.id)) }
+                                .disabled(project.workspacePath.isEmpty)
+                            Button("작업 폴더 바꾸기…") { model.submit(.showOverlay(.changeWorkspace(project.id))) }
+                            Divider()
+                            Button("이름 바꾸기…") { model.submit(.showOverlay(.renameProject(project.id))) }
+                            Button("삭제…", role: .destructive) { model.submit(.showOverlay(.confirmDeleteProject(project.id))) }
+                        }
                     }
                     listFooter
                 }
@@ -118,7 +121,7 @@ struct GateBox: View {
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(project.name), 주제 \(project.topicCount), \(project.status.rawValue)")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }
 

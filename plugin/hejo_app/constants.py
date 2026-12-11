@@ -55,6 +55,7 @@ APPROVAL_TIMEOUT_MIN = 1
 APPROVAL_TIMEOUT_MAX = 3600
 APPROVAL_MODE_DEFAULT = "smart"        # Hermes config_defaults: approvals.mode
 APPROVAL_TIMEOUT_DEFAULT = 300         # Hermes config_defaults: approvals.timeout (초)
-# 계약 1.5절 집합(Hermes `hermes_constants.VALID_REASONING_EFFORTS`).
-AGENT_REASONING_VALUES = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+# `PUT /agents/{profile}/config`의 `reasoning` 허용 집합: Hermes `hermes_constants.VALID_REASONING_EFFORTS` + `none`(추론 끔).
+# `none`은 `parse_reasoning_effort`가 `{"enabled": False}`로 받는 값이고 `PUT /api/config`는 문자열을 그대로 저장한다(8단계 확인).
+AGENT_REASONING_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 WORKSPACE_ROOT_META_KEY = "workspace_root"

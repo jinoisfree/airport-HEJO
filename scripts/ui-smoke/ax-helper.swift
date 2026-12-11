@@ -272,8 +272,10 @@ case "count", "press", "set", "get", "confirm", "click":
         if !actions(element).contains(kAXPressAction as String) {
             // SwiftUI 의 탭 제스처 행·박스는 AXPress 동작이 없다. 좌표 클릭으로 대신하고 그 사실을 기록한다(화면 쪽에 AXPress 가 필요하다는 보고용).
             // 가려져 있어 클릭할 수 없으면 종료 코드 5.
-            noteClickFallback(element)
-            exit(clickElement(element, pid: pid) ? 0 : 5)
+            // 실제로 클릭을 보낸 경우만 '대체 N건'으로 센다.
+            let clicked = clickElement(element, pid: pid)
+            if clicked { noteClickFallback(element) }
+            exit(clicked ? 0 : 5)
         }
         let ok = AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
         exit(ok ? 0 : 1)

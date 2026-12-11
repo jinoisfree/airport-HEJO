@@ -302,8 +302,39 @@ AGENT_CONFIG_KEYS = ("profile", "model", "reasoning", "approvals", "toolsets", "
 APPROVAL_MODES = ("manual", "smart", "off")
 
 
+AGENT_REASONING_PUT = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none")
+
+
+def check_agent_config_put_request(where, d):
+    """8단계: PUT /agents/{p}/config 요청 규칙(계약 6절). model: null은 400 invalid_value(details.field model)이고,
+    성공 예시의 요청은 model: null이나 추론 허용 집합 밖의 값(빈 문자열 포함)을 보내지 않는다."""
+    path = d.get("path")
+    if d.get("method") != "PUT" or not isinstance(path, str):
+        return
+    base = path[len(MOUNT_PREFIX):] if path.startswith(MOUNT_PREFIX) else path
+    if not re.fullmatch(r"/agents/[^/]+/config", base):
+        return
+    req = d.get("request")
+    body = req.get("body") if isinstance(req, dict) else None
+    st, resp = d.get("status"), d.get("response")
+    if not (isinstance(body, dict) and is_int(st)):
+        return
+    if "model" in body and body["model"] is None:
+        err = resp.get("error") if isinstance(resp, dict) else None
+        details = err.get("details") if isinstance(err, dict) else None
+        if not (st == 400 and isinstance(err, dict) and err.get("code") == "invalid_value"
+                and isinstance(details, dict) and details.get("field") == "model"):
+            fail(where, "model: null 요청은 400 invalid_value(details.field model)여야 한다")
+    if 200 <= st <= 299:
+        if "model" in body and not (isinstance(body["model"], dict) and set(body["model"]) == {"provider", "id"}):
+            fail(where, "성공 예시의 요청 model이 {provider, id}가 아니다(model: null·빈 문자열 금지)")
+        if "reasoning" in body and body["reasoning"] is not None and body["reasoning"] not in AGENT_REASONING_PUT:
+            fail(where, "성공 예시의 요청 reasoning이 null 또는 허용 집합(minimal~ultra, none)이 아니다")
+
+
 def check_stage7_shapes(where, d):
     """7단계: 직원 기본 설정(AgentConfig)·툴셋·스킬 켜기·앱 공통 설정(WorkspaceSettings) 응답 모양(계약 5절·6절)."""
+    check_agent_config_put_request(where, d)
     st, resp, path = d.get("status"), d.get("response"), d.get("path")
     if not (is_int(st) and 200 <= st <= 299 and isinstance(resp, dict) and isinstance(path, str)):
         return

@@ -257,11 +257,39 @@ async def test_workspace_is_registered_as_a_hermes_project_per_member_and_failur
         fake.register_error = HermesError("DB 잠김")
         failing = await make_project(env, "실패해도 진행", members=("mira",))  # 등록이 실패해도 프로젝트는 만들어진다
         assert failing["workspace_path"] and Path(failing["workspace_path"]).is_dir()
-        assert "register" not in caplog.text.lower() or str(home()) not in caplog.text  # 경로를 로그에 쓰지 않는다
+        assert str(home()) not in caplog.text  # 경로를 로그에 쓰지 않는다
         fake.register_error = None
         fake.unavailable = True
         no_members = await env.ok(await env.post("/projects", {"name": "멤버 없음"}), 201)  # 직원이 없으면 등록할 프로필이 없다
         assert no_members["workspace_path"]
+
+
+@async_test
+async def test_register_failure_is_logged_with_profile_and_reason_code_only(hermes_home, caplog):
+    """F4: 등록 실패는 요청을 막지 않되 조용히 사라지지 않는다. 로그에는 프로필 이름과 사유 코드(예외 클래스 이름)만 남는다."""
+    import logging
+
+    class LockedError(Exception):
+        reason = "OperationalError"  # 어댑터가 원인 예외의 클래스 이름을 실어 보내는 자리
+
+    fake = FakeHermes.with_team()
+    fake.register_error = LockedError("민감한 본문 /private/secret-path 비밀프로젝트")
+    async with make_env(hermes_home, fake=fake) as env:
+        with caplog.at_level(logging.WARNING, logger="hejo_app"):
+            project = await make_project(env, "비밀프로젝트", members=("mira", "nova"))
+        assert project["workspace_path"]  # 프로젝트는 만들어진다
+        records = [r for r in caplog.records if r.name == "hejo_app" and r.levelno == logging.WARNING]
+        messages = sorted(r.getMessage() for r in records)
+        assert messages == [
+            "Hermes 프로젝트 등록 실패(프로필 mira): OperationalError", "Hermes 프로젝트 등록 실패(프로필 nova): OperationalError"]
+        for text in (caplog.text,):
+            assert "비밀프로젝트" not in text and "secret-path" not in text and "민감한 본문" not in text
+            assert project["workspace_path"] not in text
+        caplog.clear()
+        fake.register_error = RuntimeError("x")  # reason이 없으면 예외 클래스 이름
+        with caplog.at_level(logging.WARNING, logger="hejo_app"):
+            await make_project(env, "다른 프로젝트", members=("mira",))
+        assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == ["Hermes 프로젝트 등록 실패(프로필 mira): RuntimeError"]
 
 
 # -- /fs/complete ----------------------------------------------------------------------------------------------------
@@ -443,10 +471,11 @@ def test_adapter_registers_the_workspace_in_the_profile_scoped_projects_db_once(
 def test_adapter_register_failure_is_a_hermes_error_and_restores_the_home_override(monkeypatch):
     db = _FakeProjectsDb()
     _install_hermes_modules(monkeypatch, db, fail=True)
-    with pytest.raises(HermesError):
+    with pytest.raises(HermesError) as failed:
         GatewayAdapter().register_project("mira", "x", "/p")
+    assert failed.value.reason == "RuntimeError" and "/p" not in str(failed.value.reason)  # 사유 코드 = 원인 예외 클래스 이름
     assert db.current_home == []
     monkeypatch.setitem(sys.modules, "hermes_cli", None)  # import 불가
     with pytest.raises(Exception) as info:
         GatewayAdapter().register_project("mira", "x", "/p")
-    assert type(info.value).__name__ == "HermesUnavailable"
+    assert type(info.value).__name__ == "HermesUnavailable" and info.value.reason in ("ImportError", "ModuleNotFoundError")

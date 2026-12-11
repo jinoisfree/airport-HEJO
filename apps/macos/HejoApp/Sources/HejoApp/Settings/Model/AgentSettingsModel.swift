@@ -4,6 +4,7 @@ import Foundation
 
 enum AgentSettingsText {
     static let otherPathsNotice = "이 설정은 Hermes 프로필에 저장되어 Slack·Discord 같은 다른 경로에도 똑같이 적용돼요."
+    static let modelNotClearableNotice = "모델은 직원(프로필)의 설정이라 기본으로 되돌릴 수 없어요. 다른 모델을 골라 바꿔 주세요."
     static let offWarningTitle = "승인 없이 실행할까요?"
     static let offWarningMessage = "off로 바꾸면 이 직원은 위험한 명령도 묻지 않고 실행해요. Slack·Discord 같은 다른 경로에서도 마찬가지예요."
 }
@@ -51,15 +52,18 @@ final class AgentSettingsModel: ObservableObject {
 
     // MARK: S18 모델 · S19 추론 · S21 승인 모드 · S22 시간 제한
 
-    func setModel(_ ref: AgentModelRef) async { _ = await apply(SettingsAgentConfigUpdate(model: .set(ref))) { $0.model == ref } }
+    func setModel(_ ref: AgentModelRef) async { _ = await apply(SettingsAgentConfigUpdate(model: ref)) { $0.model == ref } }
 
-    /// 모델을 프로필 기본으로 되돌린다(서버에 명시적 `null`).
-    func clearModel() async { _ = await apply(SettingsAgentConfigUpdate(model: .clear)) { $0.model == nil } }
+    // 모델 '되돌리기'는 없다(B1): 모델은 프로필 설정 자체라 되돌릴 대상이 없고, 모델을 null로 보내는 경로도 타입에 없다.
 
-    /// 추론을 프로필 기본으로 되돌린다(서버에 명시적 `null`).
-    func clearReasoning() async { _ = await apply(SettingsAgentConfigUpdate(reasoning: .clear)) { $0.reasoning == nil } }
+    /// 추론을 프로필 기본으로 되돌린다(서버에 명시적 `null`). 서버가 받지 않는 것으로 정해진 프로필(`reasoningClearable == false`)에는 보내지 않는다.
+    func clearReasoning() async {
+        guard config?.reasoningClearable ?? true else { return }
+        _ = await apply(SettingsAgentConfigUpdate(reasoning: .clear)) { $0.reasoning == nil }
+    }
 
     func setReasoning(_ value: String) async {
+        if value.isEmpty { return }  // 빈 문자열은 보내지 않는다(서버 400). 되돌리기는 clearReasoning()만.
         guard ReasoningChoices.all.contains(value) else { message = "허용되지 않는 추론 단계예요."; return }
         _ = await apply(SettingsAgentConfigUpdate(reasoning: .set(value))) { $0.reasoning == value }
     }

@@ -318,6 +318,18 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.updateAgentConfig(
             profile: "atlas", update: AgentConfigUpdate(approvals: ApprovalUpdate(timeout: 0))))
     },
+    // 직원(프로필)의 모델은 null로 비울 수 없다(8단계 B1). 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "agent-config-put-model-null.json": .plugin(.invalidValue) {
+        _ = try await $0.core.execute(
+            method: "PUT", path: "/agents/atlas/config", body: try exampleBody("agent-config-put-model-null.json"))
+        return .verified
+    },
+    "agent-config-put-reasoning-none.json": .plugin {
+        .model(try await $0.updateAgentConfig(profile: "atlas", update: AgentConfigUpdate(reasoning: "none")))
+    },
+    "agent-config-put-reasoning-null.json": .plugin {
+        .model(try await $0.updateAgentConfig(profile: "atlas", update: .clearReasoning))
+    },
     "agent-toolset-put-ok.json": .plugin {
         .model(try await $0.setToolset(profile: "atlas", name: "browser", enabled: false))
     },
@@ -607,7 +619,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 117개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 120개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -617,7 +629,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 117)
+        #expect(checked == 120)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -636,12 +648,12 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 128: HTTP 117 + 이벤트 단건 10 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 131: HTTP 120 + 이벤트 단건 10 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 128)
+        #expect(onDisk.count == 131)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

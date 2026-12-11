@@ -120,14 +120,11 @@ struct PluginSettingsAPI: SettingsServerAPI {
             skills: config.skills.map { SkillState(name: $0.name, enabled: $0.enabled) })
     }
 
-    /// 설정 창의 변경 표현을 HejoCore의 겹 옵셔널로 옮긴다: 항목 없음 → `nil`(키 생략), `.clear` → `.some(nil)`(명시적 null), `.set` → 값.
+    /// 설정 창의 변경 표현을 HejoCore 요청으로 옮긴다. 모델: 값 또는 생략. 추론: 항목 없음 → `nil`(키 생략), `.clear` → `.some(nil)`(명시적 null), `.set` → 값.
     static func map(_ update: SettingsAgentConfigUpdate) -> AgentConfigUpdate {
         var core = AgentConfigUpdate()
-        switch update.model {
-        case .none: break
-        case .some(.clear): core.model = .some(nil)
-        case .some(.set(let ref)): core.model = .some(ModelRef(provider: ref.provider, id: ref.id))
-        }
+        // 모델은 값으로만 보낸다(직원 프로필의 모델 설정을 null로 비우는 경로는 없다, 8단계 B1).
+        if let ref = update.model { core.model = ModelRef(provider: ref.provider, id: ref.id) }
         switch update.reasoning {
         case .none: break
         case .some(.clear): core.reasoning = .some(nil)

@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/config",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": null
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_value",
+      "message": "model은 null일 수 없습니다. 직원의 모델 지정에는 기본으로 되돌리는 동작이 없습니다. 모델을 바꾸려면 provider와 id를 보내세요.",
+      "details": {
+        "field": "model"
+      }
+    }
+  }
+}

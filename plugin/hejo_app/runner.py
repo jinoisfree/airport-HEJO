@@ -12,9 +12,13 @@ ApprovalChoice = Literal["once", "session", "always", "deny"]
 class HermesUnavailable(Exception):
     """Hermes에 연결하지 못함 → 전달 `failed`(`hermes_unavailable`), HTTP 503."""
 
+    reason: str | None = None  # 로그용 사유 코드(원인 예외의 클래스 이름). 값·경로는 담지 않는다
+
 
 class HermesError(Exception):
     """Hermes가 오류로 응답함 → 전달 `failed`(`hermes_error`), HTTP 502."""
+
+    reason: str | None = None  # 로그용 사유 코드(원인 예외의 클래스 이름). 값·경로는 담지 않는다
 
 
 class HermesConfirmationRequired(HermesError):
@@ -189,7 +193,8 @@ class HermesAdmin(Protocol):
         ...
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
-        """그 프로필 설정에 `patch`를 깊게 합쳐 저장한다(Hermes `PUT /api/config?profile=`). 값 `None`은 그 키를 지운다(기본으로 되돌림)."""
+        """그 프로필 설정에 `patch`를 깊게 합쳐 저장한다(Hermes `PUT /api/config?profile=`). 값 `None`은 그 키를 지운다(기본으로 되돌림).
+        **`model` 키는 받지 않는다**(`ValueError`): 모델은 `set_model`로만 바꾼다(Hermes가 `model` 섹션 전체를 덮어쓰는 결함)."""
         ...
 
 

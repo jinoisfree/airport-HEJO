@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Hermes 웹앱(대시보드)을 127.0.0.1에만 바인드하는 사용자 LaunchAgent 하나로 등록·해제한다.
 #   bash scripts/hermes/service.sh install | restart | uninstall | status
+# install·restart는 bootout 완료(등록 사라짐·포트 해제)를 최대 30초 기다린 뒤 bootstrap하고, 실패하면 2초씩 쉬며 최대 3회 다시 시도한다.
 # 공식 서비스 등록 명령이 없어(`hermes dashboard`는 서비스 관리자·PID 파일 없음) 직접 plist를 만든다.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -56,24 +57,73 @@ PLIST
   plutil -lint "$HEJO_SERVICE_PLIST" >/dev/null
 }
 
+# --- 재등록 경합 방지(G1) ---------------------------------------------------------------------------------------
+# `launchctl bootout`은 서비스가 완전히 내려가기 전에 돌아온다. 바로 `bootstrap`하면 "Input/output error"로 실패하므로
+#  (1) 서비스가 `launchctl print`에서 사라지고 포트가 풀릴 때까지 기다린 뒤 (2) bootstrap이 실패하면 짧게 쉬고 다시 시도한다.
+# 시험에서 줄일 수 있게 환경 변수로 바꿀 수 있다. 기본: 최대 30초 대기, 0.5초 간격, 처음 시도 뒤 2초씩 쉬며 최대 3회 재시도.
+BOOTOUT_WAIT_SECONDS=${HEJO_BOOTOUT_WAIT_SECONDS:-30}
+POLL_INTERVAL=${HEJO_POLL_INTERVAL:-0.5}
+BOOTSTRAP_RETRIES=${HEJO_BOOTSTRAP_RETRIES:-3}
+BOOTSTRAP_RETRY_DELAY=${HEJO_BOOTSTRAP_RETRY_DELAY:-2}
+
+is_registered() { launchctl print "$DOMAIN/$HEJO_SERVICE_LABEL" >/dev/null 2>&1; }
+port_in_use() { lsof -nP -iTCP:"$HEJO_PORT" -sTCP:LISTEN >/dev/null 2>&1; }
+
+# bootout 뒤: 등록이 사라지고 포트가 풀릴 때까지 기다린다. 제한 시간 안에 안 되면 비-0.
+wait_bootout_done() {
+  local deadline=$(( $(date +%s) + BOOTOUT_WAIT_SECONDS ))
+  while is_registered || port_in_use; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "오류: bootout 뒤 ${BOOTOUT_WAIT_SECONDS}초 안에 서비스가 내려가지 않았다(등록 남음 또는 포트 $HEJO_PORT 사용 중)" >&2
+      return 1
+    fi
+    sleep "$POLL_INTERVAL"
+  done
+}
+
+# bootstrap. 실패하면 DELAY초 쉬고 최대 RETRIES회 다시 시도한다(처음 시도 포함 총 1+RETRIES회).
+bootstrap_with_retry() {
+  local attempt=0
+  while :; do
+    if launchctl bootstrap "$DOMAIN" "$HEJO_SERVICE_PLIST"; then return 0; fi
+    if [ "$attempt" -ge "$BOOTSTRAP_RETRIES" ]; then
+      echo "오류: bootstrap이 $((attempt + 1))번 실패했다" >&2
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    echo "bootstrap 실패, ${BOOTSTRAP_RETRY_DELAY}초 뒤 다시 시도($attempt/$BOOTSTRAP_RETRIES)" >&2
+    sleep "$BOOTSTRAP_RETRY_DELAY"
+  done
+}
+
+# 등록돼 있으면 bootout하고 완료를 기다린 뒤 bootstrap한다(없으면 바로 bootstrap).
+reregister() {
+  if is_registered; then
+    launchctl bootout "$DOMAIN/$HEJO_SERVICE_LABEL" || true
+    wait_bootout_done || return 1
+  fi
+  bootstrap_with_retry
+}
+
 case "${1:-}" in
   install)
     # 다른 프로세스가 이미 이 포트를 쓰고 있으면 멈춘다(기존 서비스를 멈추지 않는다).
-    if lsof -nP -iTCP:"$HEJO_PORT" -sTCP:LISTEN >/dev/null 2>&1 && ! launchctl print "$DOMAIN/$HEJO_SERVICE_LABEL" >/dev/null 2>&1; then
+    if port_in_use && ! is_registered; then
       die "포트 $HEJO_PORT 를 다른 프로세스가 쓰고 있다"
     fi
     write_plist
-    launchctl print "$DOMAIN/$HEJO_SERVICE_LABEL" >/dev/null 2>&1 && launchctl bootout "$DOMAIN/$HEJO_SERVICE_LABEL" || true
-    launchctl bootstrap "$DOMAIN" "$HEJO_SERVICE_PLIST"
+    reregister || exit 1
     if [ -f "$GATE_ENV" ]; then echo "모드: 게이트(로그인 필요)"; else echo "모드: 루프백"; fi
     echo "등록됨: $HEJO_SERVICE_PLIST (해제: bash scripts/hermes/service.sh uninstall)"
     ;;
   restart)
-    launchctl print "$DOMAIN/$HEJO_SERVICE_LABEL" >/dev/null 2>&1 || die "등록되어 있지 않다. install 먼저"
-    launchctl kickstart -k "$DOMAIN/$HEJO_SERVICE_LABEL"
+    is_registered || die "등록되어 있지 않다. install 먼저"
+    [ -f "$HEJO_SERVICE_PLIST" ] || die "plist 파일이 없다. install 먼저"
+    reregister || exit 1
+    echo "재시작됨: $HEJO_SERVICE_LABEL"
     ;;
   uninstall)
-    launchctl print "$DOMAIN/$HEJO_SERVICE_LABEL" >/dev/null 2>&1 && launchctl bootout "$DOMAIN/$HEJO_SERVICE_LABEL" || true
+    if is_registered; then launchctl bootout "$DOMAIN/$HEJO_SERVICE_LABEL" || true; fi
     rm -f "$HEJO_SERVICE_PLIST"
     echo "해제됨: $HEJO_SERVICE_LABEL"
     ;;

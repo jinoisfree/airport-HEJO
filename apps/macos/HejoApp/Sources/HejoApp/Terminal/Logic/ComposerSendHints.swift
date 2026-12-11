@@ -14,12 +14,16 @@ enum ComposerSendHints {
     }
 
     /// 보내기 버튼 도움말. 진행 중이면 기본 mode와 ⌥↩(반대 mode)를 알린다.
-    static func help(_ preferences: ChatPreferences, running: Bool) -> String {
+    /// 끼워 넣기(steer)의 문구는 `SteerBehavior` 하나로 정한다.
+    static func help(_ preferences: ChatPreferences, running: Bool, steer: SteerBehavior = .current) -> String {
         guard running else { return "보내기 (\(keyLabel(preferences)))" }
         let key = preferences.sendKey == .commandEnter ? "⌘↩, " : ""
         switch preferences.defaultSendMode {
-        case .queue: return "대기열에 보내기 (\(key)⌥↩ 끼워 넣기)"
-        case .steer: return "끼워 넣어 보내기 (\(key)⌥↩ 대기열)"
+        case .queue:
+            guard steer.showsShortcutHint else { return "대기열에 보내기" }
+            return "대기열에 보내기 (\(key)⌥↩ \(steer.helpText))"
+        case .steer:
+            return "\(steer.helpText) (\(key)⌥↩ 대기열)"
         }
     }
 }

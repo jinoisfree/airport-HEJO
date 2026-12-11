@@ -177,7 +177,8 @@ private func uploadRoute(_ server: MockHejoServer) {
         m.setDraftText("방향 바꿔줘")
         #expect(await m.perform(.sendDraft(.steer)) == nil)
         #expect(h.server.sent("POST", "/topics/topic_a/messages")[1].json["mode"] == .string("steer"))
-        #expect(DeliveryStatusText.lines(deliveries: m.draft.deliveries, mode: m.draft.deliveryMode, members: m.crew) == ["Atlas · 진행 중인 답에 끼워 넣었어요"])
+        #expect(DeliveryStatusText.lines(deliveries: m.draft.deliveries, mode: m.draft.deliveryMode, members: m.crew, steer: .steers) == ["Atlas · 진행 중인 답에 끼워 넣었어요"])
+        #expect(DeliveryStatusText.lines(deliveries: m.draft.deliveries, mode: m.draft.deliveryMode, members: m.crew, steer: .interrupts) == ["Atlas · 현재 답을 멈추고 새로 시작했어요"])
     }
 
     // I6: 모델·추론·허용 칩 단축키(⌘/ · ⌘⇧/ · ⇧Tab) → PUT .../settings 부분 저장, 미적용 표시, 진행 중 변경은 다음 턴부터.

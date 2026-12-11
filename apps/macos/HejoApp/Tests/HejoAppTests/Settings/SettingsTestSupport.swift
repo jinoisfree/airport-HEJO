@@ -178,11 +178,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
 
     func updateAgentConfig(profile: String, update: SettingsAgentConfigUpdate, confirm: Bool) async throws -> SettingsAgentConfig {
         var parts: [String] = []
-        switch update.model {
-        case .set(let model)?: parts.append("model=\(model.provider)/\(model.id)")
-        case .clear?: parts.append("model=null")
-        case nil: break
-        }
+        if let model = update.model { parts.append("model=\(model.provider)/\(model.id)") }
         switch update.reasoning {
         case .set(let reasoning)?: parts.append("reasoning=\(reasoning)")
         case .clear?: parts.append("reasoning=null")
@@ -193,14 +189,11 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         log("PUT /agents/\(profile)/config \(parts.joined(separator: " ")) confirm=\(confirm)")
         return try lock.withLock {
             guard var config = configs[profile] else { throw SettingsAPIError.profileNotFound }
-            switch update.model {
-            case .set(let model)?:
+            if let model = update.model {
                 if expensiveModels.contains(model.id), !confirm {
                     throw SettingsAPIError.confirmationRequired(message: "비싼 모델이에요. 계속할까요?")
                 }
                 config.model = model
-            case .clear?: config.model = nil
-            case nil: break
             }
             switch update.reasoning {
             case .set(let reasoning)?: config.reasoning = reasoning

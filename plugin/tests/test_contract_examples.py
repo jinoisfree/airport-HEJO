@@ -29,7 +29,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json"}
-EXPECTED_HTTP_EXAMPLES = 117  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_HTTP_EXAMPLES = 120  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
 EXPECTED_EVENT_EXAMPLES = 10
 
 
@@ -120,7 +120,7 @@ async def _prepare(env: Env, name: str) -> None:
         seed.delivery("dlv_example_31", "msg_example_30", "topic_example_1", "proj_example_1", "atlas", "tsess_example_2", "failed",
                       error_code="hermes_error")
     elif name in ("agents-get-ok.json", "agent-config-get-ok.json", "agent-config-put-ok.json", "agent-config-put-confirmation-required.json",
-                  "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
+                  "agent-config-put-reasoning-none.json", "agent-config-put-reasoning-null.json", "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
         env.fake.toolset_configured = {"web": True, "browser": True, "github": False}
         env.fake.profile_toolsets["atlas"] = {"web", "browser"}
         env.fake.skill_names = ["screenshot-compare", "code-review"]

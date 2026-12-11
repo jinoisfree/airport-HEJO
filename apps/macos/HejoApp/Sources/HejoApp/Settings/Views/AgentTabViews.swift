@@ -35,7 +35,7 @@ struct AgentsTabView: View {
                                 .disabled(provider.isEmpty || modelID.isEmpty)
                         }
                     }
-                    if config.model != nil { Button("프로필 기본으로 되돌리기") { Task { await model.clearModel() } } }
+                    Text(AgentSettingsText.modelNotClearableNotice).font(.caption).foregroundStyle(.secondary)
                     Text("새 세션부터 적용돼요.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("기본 추론") {
@@ -48,7 +48,7 @@ struct AgentsTabView: View {
                         ForEach(ReasoningChoices.all, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                if config.reasoning != nil {
+                if config.reasoning != nil && config.reasoningClearable {
                     Button("추론을 프로필 기본으로 되돌리기") { Task { await model.clearReasoning() } }
                 }
                 Section("툴셋") {

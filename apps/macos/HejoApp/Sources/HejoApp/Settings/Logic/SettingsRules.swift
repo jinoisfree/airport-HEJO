@@ -37,9 +37,10 @@ enum ApprovalTimeoutRule {
     static var hint: String { "\(range.lowerBound)–\(range.upperBound)초 사이의 정수" }
 }
 
-/// S19 기본 추론 단계(Hermes 프로필 `agent.reasoning_effort`).
+/// S19 기본 추론 단계(Hermes 프로필 `agent.reasoning_effort`). `none`은 추론 끔이다.
+/// 빈 문자열 `""`은 서버가 400으로 거절하므로 선택지에도, 보내는 값에도 없다(기본으로 되돌리기는 `null`).
 enum ReasoningChoices {
-    static let all = ["minimal", "low", "medium", "high", "xhigh"]
+    static let all = ["none", "minimal", "low", "medium", "high", "xhigh"]
 }
 
 /// S23 새 프로젝트 기본 폴더. 홈 아래만 쓴다.

@@ -595,11 +595,13 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(api.requests(containing: "model=openai/gpt-expensive confirm=true").count == 1)
         #expect(model.config?.model == expensive)
 
-        // 프로필 기본으로 되돌리기: 명시적 null이 나가고 다시 읽은 값이 비어 있다.
-        await model.clearModel()
-        #expect(api.requests(containing: "PUT /agents/writer/config model=null confirm=false").count == 1)
-        #expect(model.config?.model == nil)
-        #expect(try await api.agentConfig(profile: "writer").model == nil)
+        // B1: 모델을 null로 보내는 경로는 타입에 없다(`SettingsAgentConfigUpdate.model`은 `AgentModelRef?`라 `.clear`가 컴파일되지 않는다).
+        // 모의 서버에 `model=null` 요청이 한 번도 나가지 않았고, 모델은 마지막으로 고른 값 그대로다.
+        let modelUpdate: AgentModelRef? = SettingsAgentConfigUpdate(model: expensive).model
+        #expect(modelUpdate == expensive)
+        #expect(api.requests(containing: "model=null").isEmpty)
+        #expect(try await api.agentConfig(profile: "writer").model == expensive)
+        #expect(AgentSettingsText.modelNotClearableNotice.contains("되돌릴 수 없어요"))
     }
 
     // S19: 추론을 바꾸면 PUT이 나가고 다시 읽은 프로필 값이 바뀐다. 허용되지 않은 단계는 보내지 않는다.
@@ -620,10 +622,31 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(api.requests(containing: "PUT").count == before)
         #expect(model.message != nil && model.config?.reasoning == "high")
 
+        // 빈 문자열은 절대 보내지 않는다.
+        await model.setReasoning("")
+        #expect(api.requests(containing: "PUT").count == before)
+
+        // `none`(추론 끔)은 허용 단계이고 그대로 PUT이 나간다.
+        #expect(ReasoningChoices.all.contains("none") && !ReasoningChoices.all.contains(""))
+        await model.setReasoning("none")
+        #expect(api.requests(containing: "PUT /agents/writer/config reasoning=none").count == 1)
+        #expect(model.config?.reasoning == "none")
+        #expect(try await api.agentConfig(profile: "writer").reasoning == "none")
+
         await model.clearReasoning()
         #expect(api.requests(containing: "PUT /agents/writer/config reasoning=null").count == 1)
         #expect(model.config?.reasoning == nil)
         #expect(try await api.agentConfig(profile: "writer").reasoning == nil)
+
+        // 추론 되돌림이 금지된 프로필(`reasoningClearable == false`)에는 null을 보내지 않는다(UI도 같은 값으로 숨긴다).
+        var locked = FakeSettingsAPI.sampleConfig()
+        locked.reasoningClearable = false
+        let lockedAPI = FakeSettingsAPI(configs: ["writer": locked])
+        let lockedModel = AgentSettingsModel(api: lockedAPI, confirmation: rig.confirmation)
+        await lockedModel.loadAgents()
+        await lockedModel.clearReasoning()
+        #expect(lockedAPI.requests(containing: "PUT").isEmpty)
+        #expect(lockedModel.config?.reasoning == "medium")
     }
 
     // S20: 툴셋·스킬을 켜면 각 PUT이 나가고 다시 읽은 목록에서 켜짐으로 보인다. 연결이 필요한 도구는 표시된다.

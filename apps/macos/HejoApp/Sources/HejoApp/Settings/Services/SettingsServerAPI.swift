@@ -35,10 +35,13 @@ struct SettingsAgentConfig: Equatable, Sendable {
     var approvals: SettingsApprovalValues
     var toolsets: [ToolsetState]
     var skills: [SkillState]
+    /// 추론을 '프로필 기본'으로 되돌리는 UI를 보일지. Hermes가 추론의 빈 값을 받지 않는 것으로 정해지면 `false`로 둬 숨긴다.
+    var reasoningClearable: Bool = true
 }
 
-/// 부분 저장 한 항목의 변경: 값으로 바꾸거나(`set`), 프로필 기본으로 되돌린다(`clear`, 서버에 명시적 `null`).
+/// 추론의 부분 저장 한 항목의 변경: 값으로 바꾸거나(`set`), 프로필 기본으로 되돌린다(`clear`, 서버에 명시적 `null`).
 /// 항목 자체를 안 바꾸려면 `SettingsAgentConfigUpdate`의 그 필드를 `nil`로 둔다(본문에서 뺀다).
+/// 모델에는 쓰지 않는다: 모델은 직원(프로필)의 설정 자체라 되돌릴 대상이 없다(B1).
 /// HejoCore `AgentConfigUpdate`의 겹 옵셔널로 옮기기 쉽다: `nil`→`nil`, `.clear`→`.some(nil)`, `.set(v)`→`v`.
 enum SettingsValueChange<Value: Equatable & Sendable>: Equatable, Sendable {
     case set(Value)
@@ -46,14 +49,15 @@ enum SettingsValueChange<Value: Equatable & Sendable>: Equatable, Sendable {
 }
 
 /// `PUT /agents/{profile}/config` 부분 저장. `nil`인 항목은 보내지 않는다.
+/// 모델은 값만 가질 수 있다(`AgentModelRef?`): 모델을 `null`로 보내는 경로는 타입으로 없다.
 struct SettingsAgentConfigUpdate: Equatable, Sendable {
-    var model: SettingsValueChange<AgentModelRef>?
+    var model: AgentModelRef?
     var reasoning: SettingsValueChange<String>?
     var approvalMode: SettingsApprovalMode?
     var approvalTimeout: Int?
 
     init(
-        model: SettingsValueChange<AgentModelRef>? = nil, reasoning: SettingsValueChange<String>? = nil,
+        model: AgentModelRef? = nil, reasoning: SettingsValueChange<String>? = nil,
         approvalMode: SettingsApprovalMode? = nil, approvalTimeout: Int? = nil
     ) {
         self.model = model

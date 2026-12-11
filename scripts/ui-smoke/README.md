@@ -75,7 +75,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | --- | --- | --- |
 | 로그인 카드 | `AXTextField` 자리표시 "아이디", 보안 입력칸 "비밀번호", 버튼 "로그인" | 있음 |
 | 위쪽 막대 | 버튼 설명 `내 답 필요 N`, 상태 글자 "Hermes 연결됨" | 있음 |
-| GATES·주제 행 | 버튼 설명 `이름, 주제 N, 상태` / `HJ001 제목 상태` | 있음, 단 **AXPress 동작이 없다**(아래) |
+| GATES·주제 행 | `AXButton` 설명 `이름, 주제 N, 상태` / `HJ001 제목 상태`(8단계 F2: SwiftUI `Button`으로 바뀌어 `AXPress` 동작이 있다. 라벨 글자는 F2 전과 같아 쿼리 변경 없음) | 있음 |
 | 새 프로젝트·새 주제·고용 | 버튼 "＋ 새 프로젝트"·"＋ 새 주제"·"직원 고용", 카드의 "만들기"·"고용"·"닫기", 자리표시 "프로젝트 이름"·"주제 제목"·"이름 (영문 프로필 이름)" | 있음 |
 | 필터 | 버튼 설명 `ALL n`·`ACTIVE n`·`DONE n` | 있음 |
 | 허락 카드 | 버튼 "한 번 허락"·"이 주제에서 항상"·"거절" | 있음 |
@@ -107,7 +107,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 
 - 입력창 `메시지 입력` · 보내기 `보내기` · 정지 `정지` · 작업 줄 중지 `… 중지` · 멘션 후보 `멘션 <이름>` · 칩 제목=현재 값. (이미 반영돼 있음. 이름 변경 시 `run.sh`의 쿼리도 같이 바꾼다.)
 - 작업 줄 중지 뒤 정적 글자 `중지를 요청했어요`(있으면 H4 이유에 표시, 없어도 실패는 아님).
-- **AXPress 동작이 없는 요소(접근성 결함 후보):** GATES 프로젝트 박스, 출발 안내판 주제 행은 `.accessibilityAddTraits(.isButton)`만 있고 `onTapGesture`라 AX 에 `AXPress` 동작이 노출되지 않는다(VoiceOver 로도 활성화가 어렵다). 스크립트는 이런 요소만 마지막 수단으로 **좌표 클릭**으로 대신하고, 요약에 그 목록을 찍는다. `Button`으로 바꾸거나 `.accessibilityAction(.default)`를 더하면 좌표 클릭이 필요 없어진다.
+- **GATES 프로젝트 박스·출발 안내판 주제 행은 `AXPress`로 눌린다**(8단계 F2: 두 곳 모두 `Button`+`.buttonStyle(.plain)`로 바뀜, 라벨은 안쪽 `GateBox`·`DepartureRow`의 `accessibilityLabel`). `ax-helper press`는 **먼저 `AXPress`를 시도하고, 그 요소에 `AXPress` 동작이 없을 때만**(F2 이전 빌드 등) 좌표 클릭으로 대신한다. 대신한 건수는 요약에 `좌표 클릭 대체 N건`으로 항상 찍힌다(0이어야 정상, 0이 아니면 `AXPress` 회귀이며 해당 요소 목록이 이어서 나온다. 실제로 클릭을 보낸 것만 센다).
 - (권장) 입력창 외의 키 입력(Shift+Enter 줄바꿈·⌘↩·한글 조합 중 Enter)은 AX 로 확인할 수 없어 수동이다.
 
 ## 실행 중 주의(좌표 클릭·키 입력)

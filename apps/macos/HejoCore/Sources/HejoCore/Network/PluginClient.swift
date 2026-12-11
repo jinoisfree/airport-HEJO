@@ -295,7 +295,7 @@ public struct PluginClient: Sendable {
     }
 
     /// 직원 설정 부분 저장(`PUT /agents/{profile}/config`). 서버가 바뀐 설정을 다시 읽어 돌려준다.
-    /// `update`의 `nil` 항목은 본문에서 빠지고, `.some(nil)`(`AgentConfigUpdate.clearModel` 등)은 명시적 `null`이다.
+    /// `update`의 `nil` 항목은 본문에서 빠지고, 추론의 `.some(nil)`(`AgentConfigUpdate.clearReasoning`)은 명시적 `null`이다(모델은 null을 보낼 수 없다).
     /// Hermes가 확인을 요구하면(비싼 모델 등) `.conflict(.confirmationRequired, _)`(`serverMessage.message`에 안내문)가 던져지고
     /// 아무것도 바뀌지 않는다. 사용자가 확인하면 같은 `update`에 `confirm: true`로 다시 부른다.
     /// `confirm`이 `false`이면 본문에 `confirm` 키를 넣지 않는다. 값이 규칙 밖이면(`approvals.timeout` 1~3600 밖 등) `.invalidValue`.

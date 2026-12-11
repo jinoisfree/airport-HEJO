@@ -66,7 +66,7 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         #expect(ComposerSendHints.help(h.model.chatPreferences, running: false) == "보내기 (↩)")
         h.change(ChatPreferences.Keys.sendKey, to: "commandEnter")
         #expect(ComposerSendHints.help(h.model.chatPreferences, running: false) == "보내기 (⌘↩)")
-        #expect(ComposerSendHints.help(h.model.chatPreferences, running: true) == "대기열에 보내기 (⌘↩, ⌥↩ 끼워 넣기)")
+        #expect(ComposerSendHints.help(h.model.chatPreferences, running: true, steer: .interrupts) == "대기열에 보내기 (⌘↩, ⌥↩ 현재 답을 멈추고 새로 시작)")
     }
 
     // S14: 답하는 중에 보낼 때의 기본 mode와 ⌥↩ 반대 mode.
@@ -77,14 +77,16 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         #expect(m.chatPreferences.resolve(event(.returnKey), context: running) == .send(.queue))
         #expect(m.chatPreferences.resolve(event(.returnKey, option: true), context: running) == .send(.steer))
         #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: true) == .queue)
-        #expect(ComposerSendHints.help(m.chatPreferences, running: true) == "대기열에 보내기 (⌥↩ 끼워 넣기)")
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true, steer: .interrupts) == "대기열에 보내기 (⌥↩ 현재 답을 멈추고 새로 시작)")
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true, steer: .steers) == "대기열에 보내기 (⌥↩ 끼워 넣어 보내기)")
 
         h.change(ChatPreferences.Keys.defaultSendMode, to: "steer")
         #expect(m.chatPreferences.resolve(event(.returnKey), context: running) == .send(.steer))
         #expect(m.chatPreferences.resolve(event(.returnKey, option: true), context: running) == .send(.queue))
         #expect(m.chatPreferences.resolve(event(.returnKey, command: true), context: running) == .send(.steer))
         #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: true) == .steer)
-        #expect(ComposerSendHints.help(m.chatPreferences, running: true) == "끼워 넣어 보내기 (⌥↩ 대기열)")
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true, steer: .steers) == "끼워 넣어 보내기 (⌥↩ 대기열)")
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true, steer: .interrupts) == "현재 답을 멈추고 새로 시작 (⌥↩ 대기열)")
         // 진행 중이 아니면 설정과 무관하게 평소처럼 보낸다.
         #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.queue))
         #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: false) == .queue)

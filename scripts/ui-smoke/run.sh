@@ -1184,7 +1184,11 @@ echo
 echo "===== 요약 ====="
 printf '%s\n' "${RESULT_LINES[@]:-}"
 echo "PASS $N_PASS / FAIL $N_FAIL / SKIP $N_SKIP (SKIP 은 미검증)"
-if [ -s "$HEJO_AX_LOG" ]; then
+N_COORD=0
+[ -s "$HEJO_AX_LOG" ] && N_COORD=$(wc -l < "$HEJO_AX_LOG" | tr -d ' ')
+# 요소를 먼저 AXPress 로 누르고, AXPress 동작이 없을 때만 좌표 클릭으로 대신한다(ax-helper press). 이 숫자가 0 이 아니면 접근성 회귀다.
+echo "좌표 클릭 대체 ${N_COORD}건 (AXPress 동작이 없는 요소만 좌표 클릭, 0 이어야 정상)"
+if [ "$N_COORD" -gt 0 ]; then
   echo "AXPress 동작이 없어 좌표 클릭으로 대신한 요소(화면 쪽에서 접근성 동작을 더해야 함):"
   sed -e 's/"HJ[0-9]* .*"$/"출발 안내판 주제 행"/' -e 's/", 주제 [0-9]*, .*"$/"GATES 프로젝트 박스"/' \
       -e 's/"[^"]*, 주제 [0-9]*, [A-Z]*"$/"GATES 프로젝트 박스"/' "$HEJO_AX_LOG" | sort | uniq -c | sed 's/^ */  /'
