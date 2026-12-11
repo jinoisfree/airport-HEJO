@@ -40,7 +40,8 @@
 
 - HTTP 예시: `{ "method", "path", "request": {headers?, query?, body?}, "status", "response" }` (+ 미확인이면 `"unverified": true`). `path`는 쿼리 없이 실제 값으로 채운 경로이고 쿼리는 `request.query`에 둔다. 호스트는 `127.0.0.1:9119`로 고정(예시에는 쓰지 않음). 요청 예시는 그대로 재생 가능해야 한다.
 - 스트리밍 응답 경로(`/events`)의 HTTP 예시는 `response: null`이고 추가 키 `response_content_type`, `response_stream`(본문이 든 `.sse` 파일 경로)을 가진다.
-- 응답 헤더가 중요한 예시는 추가 키 `response_headers`를 가진다(로그인 쿠키).
+- 응답 헤더가 중요한 예시는 추가 키 `response_headers`를 가진다(로그인 쿠키, 직원 사진의 `Cache-Control`).
+- **바이너리 응답 경로(`/agents/{profile}/avatar`)의 성공 예시**(`plugin/agents-avatar-ok.json`)는 `response: null`이고 추가 키 `response_content_type`(`image/png`)과 `response_headers`(`{"Cache-Control": "private, no-store"}`)를 가진다. 본문(사진 바이트)은 예시에 넣지 않는다(사장의 개인 데이터다). 재생 시험은 임시 `HERMES_HOME`에 만든 작은 가짜 PNG로 상태·`Content-Type`·`Cache-Control`과 바이트 일치를 확인한다. 이 경로의 오류 예시는 다른 경로와 같은 JSON 오류 본문이다.
 - Hermes WebSocket JSON-RPC 예시(`hermes/ws-*.json`)도 같은 틀을 쓴다: 클라이언트가 보내는 프레임은 `method`가 `"WS"`, `path`가 `/api/ws`, `request.body`가 JSON-RPC 요청 프레임, `status`는 200 고정(HTTP 상태가 아니라 "응답 프레임이 왔다"는 뜻), `response`가 응답 프레임(오류면 `error` 포함). 서버가 먼저 보내는 프레임은 `method`가 `"WS-PUSH"`, `request`가 `{}`, `response`가 그 프레임이다.
 - 이벤트 예시: `{ "event", "id", "data" }`, 파일 하나에 이벤트 하나.
 - 값은 모두 가상이다. 짧은 id(`proj_example_1`), 시각 `2026-01-01T00:00:00Z`류, 가짜 토큰 `tok_example_1`.
@@ -77,6 +78,7 @@
 | `session.create` 응답의 런타임 세션 id·`message_count`, `session.resume` 응답의 `info.usage.total`(`session.create` 응답의 `info`에는 `usage`가 없다) | B(어댑터) | hejo-v1-1 2차: 턴 토큰 측정의 시작값(2절 '턴 토큰 측정'). 이미 받는 응답만 읽으며 호출을 더하지 않는다(`session.usage` RPC는 부르지 않는다) | 소스 | 없음(응답 모양은 `hermes/ws-session-create.json`) |
 | `session.resume {session_id: <뿌리 id>, profile}` | B(어댑터) | 10단계: 고객 세션을 뿌리 id로 이어 쓰기. Hermes가 압축 tip으로 이어 준다(1.9절) | 소스 | `plugin/messages-send-customer-button.json`(전달 시작 시점에 쓰임. 요청 프레임 예시 없음) |
 | 연결 프로필의 `state.db`를 읽기 전용으로 열기(`hermes_state.SessionDB(read_only=True)`) | B(`CustomerSessionReader`) | 10단계: 고객 세션 발견·기록 읽기. 쓰기 없음 | 소스 | `plugin/messages-list-card.json`(읽은 결과가 만드는 모양) |
+| 프로필 홈의 `assets/avatar.png` 파일 읽기(읽기 전용, Hermes API가 아님) | B(`HermesAdmin.avatar_version`·`read_avatar`) | 직원 사진(6절 **직원 사진**). 사장이 둔 파일을 요청 때 읽기만 한다. 쓰기·복사 없음 | 해당 없음(Hermes 기능이 아니라 파일 위치 약속) | `plugin/agents-list-ok.json`, `plugin/agents-avatar-ok.json` |
 
 ### 1.2 인증과 연결 (소스)
 
@@ -214,6 +216,8 @@ class HermesAdmin(Protocol):                                       # 고용·템
     def get_agent_config(self, profile: str) -> AgentConfigSnapshot: ...   # model {provider, id}|None, reasoning str|None, approvals {mode, timeout}(7단계)
     def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None: ...   # 프로필 범위 기본 모델(7단계). 확인이 필요하면 HermesConfirmationRequired
     def update_config(self, profile: str, patch: dict) -> None: ...   # 프로필 설정에 깊게 합쳐 저장(7단계). 값 None은 그 키를 지움
+    def avatar_version(self, profile: str) -> str | None: ...   # 직원 사진 판. 읽을 수 있는 사진이 없으면 None(6절 직원 사진, 읽기 전용)
+    def read_avatar(self, profile: str) -> bytes | None: ...    # 직원 사진 바이트. 읽을 수 있는 사진이 없으면 None(읽기 전용)
 ```
 
 **고객 세션 읽기 인터페이스(10단계, 이름 고정).** 플러그인은 연결 프로필의 Hermes `state.db`를 아래 인터페이스 **뒤에서만** 읽는다(쓰기 메서드 없음). 실제 구현(어댑터)만 `hermes_state`를 지연 import하고, 시험은 가짜 구현 `FakeCustomerSessions`로 발견·가져오기 로직 전체를 덮는다(실제 `hermes_state.SessionDB`와 team-kit `append_card`로 임시 홈에 만든 고객 세션을 읽는 시험은 그 라이브러리를 import할 수 있을 때만 돌고 아니면 건너뛴다. 라이브러리 위치는 저장소에 절대 경로로 쓰지 않는다). 읽는 방법의 실제 이름은 16절.
@@ -249,6 +253,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   - `set_model` = `POST /api/model/set {scope: "main", provider, model, profile}`(프로필 범위, 새 세션부터 적용). 비싼 모델 확인은 **HTTP 오류가 아니라 `200 {ok: false, confirm_required: true, confirm_message}`** 로 온다. `confirm`이 거짓이면 어댑터가 이를 예외 `HermesConfirmationRequired(confirm_message)`로 바꾸고(아무것도 저장되지 않음), 플러그인이 `409 confirmation_required`로 바꿔 돌려준다. `confirm=True`면 `confirm_expensive_model: true`를 붙여 다시 부른다.
   - `update_config` = `PUT /api/config?profile=`(저장된 설정에 **깊게 합쳐** 저장하고 `{ok: true}`). **키를 지우는 방법이 없다**(`null`은 깊은 합치기에서 기존 사전 위에서는 무시되고, 기존 값이 사전이 아니면 `null`로 덮어쓴다. `hermes_cli/config.py`의 `_deep_merge`, 소스). 그래서 추론의 '기본으로 되돌리기'(`reasoning: null`)만 빈 문자열로 보낸다(`agent.reasoning_effort: ""`. `hermes_constants.parse_reasoning_effort("")`가 `None`을 돌려주고 `resolve_reasoning_config`가 이를 '기본'으로 받아들이며 경고도 내지 않는다. `agent` 섹션은 사전끼리 깊게 합쳐지므로 `agent`의 다른 키는 그대로다. 소스). **플러그인은 `PUT /api/config`에 `model` 키를 절대 보내지 않는다(금지).** 특히 `model: ""`는 `model` 섹션 전체를 문자열로 덮어쓰는 **파괴적** 결함 동작이다(제공자·base_url 등 그 섹션의 다른 값이 사라진다. `web_server_config._denormalize_config_from_web`는 빈 문자열을 모델 이름으로 보지 않아 합치기 전에 걸러 주지 않고, `_deep_merge`가 사전 위에 문자열을 덮어쓴다. 소스). 모델 변경은 `set_model`(`POST /api/model/set`)로만 하고, 직원(프로필)의 모델 지정은 되돌릴 대상이 없으므로 모델 '지우기'는 없다(6절). 추론 값 `none`(추론 끔)은 Hermes가 `agent.reasoning_effort`로 받아들이므로(`parse_reasoning_effort("none")` = `{"enabled": False}`, 소스) 이 계약의 `PUT`도 받는다(6절). 한 가지 한계: Hermes는 모델별 `agent.reasoning_overrides`를 전역 `agent.reasoning_effort`보다 먼저 적용한다(`resolve_reasoning_config`, 소스). 플러그인은 이 모델별 값을 읽지도 지우지도 않으므로 `reasoning: null` 뒤에도 그런 덮어쓰기가 있으면 실제 추론은 그 값을 따른다.
   - 직원·툴셋·스킬 설정은 **프로필의 Hermes 설정**을 바꾸므로 Slack·Discord 같은 다른 경로에도 적용된다.
+- **직원 사진 읽기(읽기 전용).** `HermesAdmin.avatar_version(profile)`·`read_avatar(profile)`은 그 프로필 홈의 `assets/avatar.png`를 **읽기만** 한다(쓰기·만들기·지우기·복사 없음). 프로필 홈과 '읽을 수 있는 사진'의 판정은 6절 **직원 사진**이다. 실제 어댑터는 Hermes 모듈을 import하지 않고 파일 시스템만 쓰며(`$HERMES_HOME`은 1.3절의 시작 프로필 기준 홈), 판정에 걸리거나 읽기에 실패하면 예외가 아니라 `None`을 돌려준다. 바이트와 경로는 로그에 남기지 않는다. 가짜 `FakeHermes`는 시험이 정한 바이트를 돌려준다. 파일 읽기는 막히는 호출이라 다른 관리 호출처럼 이벤트 루프 밖(스레드)에서 부른다.
 - 연결 실패는 예외 `HermesUnavailable`, 그 밖의 Hermes 오류는 `HermesError`로 올린다. 플러그인은 전달을 `failed`(`error.code` = `hermes_unavailable` 또는 `hermes_error`)로 끝낸다.
 - **실제 어댑터가 하는 일(요약, 실측 확인 U3):** `open_session` = `session.create {profile, idempotency_key, cwd}`(`cwd`가 있을 때만 넘김, 저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume {session_id, profile}`(10단계: `profile`을 함께 넘긴다. 고객 세션은 뿌리 id를 그대로 준다, 1.9절) 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`, `set_cwd` = `session.cwd.set {session_id, cwd}`, `compress` = `session.compress`(결과의 사용량을 `{used, limit}`로 돌려주고, 모르면 `None`), `steer` = `prompt.submit`(진행 중인 턴에 끼워 넣기를 시도한다. Hermes `display.busy_input_mode`에 따라 현재 답을 멈추고 새로 시작할 수 있다. 실측 전, 첨부는 `TurnRequest.attachments`와 같은 방식으로 앞에 붙임), 활동 = `tool.start {name, context}`→`activity`(`running`, `key`는 `tool_id`), `tool.complete`→`activity`(`done`, 결과가 오류면 `failed`), `tool.generating {name}`→`activity`(`running`, `context` 없음, `key`는 `gen:<name>`이며 같은 이름의 `tool.start`가 이어지면 그것으로 합침), `thinking.delta`·`reasoning.available`→`activity`(`thinking`, `running`). 이름이 `skill`로 시작하는 도구(`skill_view` 등)는 `kind: "skill"`이다. 플러그인(engine)은 `key`를 Activity `id`에 대응시켜 같은 활동의 상태 갱신으로 합친다. 어댑터는 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르고(실측으로 동작 확인), 프로필·툴셋·스킬은 표준 REST를 루프백으로 부른다. 게이트 모드(비밀번호 로그인)에서의 REST 호출 인증은 실측하지 않았다(`[미검증]`). B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
 - **턴 토큰 측정(hejo-v1-1 2차).** 어댑터는 `completed`의 `tokens`에 그 턴이 쓴 토큰 수를 싣는다. Hermes의 `message.complete.usage.total`은 런타임 세션의 누적값이므로, 어댑터가 런타임 세션 id마다 **시작값**(그 런타임의 마지막으로 아는 누적 `total`)을 **메모리에만** 들고 차이를 계산한다. 이 측정 때문에 Hermes를 더 부르지 않는다(`session.usage` RPC는 부르지 않는다). 규칙: (1) `session.create` 응답의 런타임: 그 id의 시작값을 이미 알면 그대로 둔다. 모르는 id이고 응답의 `message_count`가 0이면 시작값 0, 0이 아니면 '모름'. (2) `session.resume` 응답의 런타임: `info.usage.total`이 숫자면 그것이 시작값, 없으면 '모름'. (3) 턴이 끝나 끝값(`usage.total`)을 받으면, 시작값을 알고 끝값 ≥ 시작값이면 차이, 끝값 < 시작값이면 끝값, 시작값이나 끝값을 모르면 `null`이다. (4) 끝값을 받으면 그 런타임의 시작값을 끝값으로 바꾼다. (4-1) 이 어댑터가 `prompt.submit`을 보내 접수된 턴이 끝값 없이 끝나면(완료 이벤트에 `usage.total`이 없음, 오류·중지·연결 끊김으로 완료를 못 받음) 그 런타임의 시작값을 '모름'으로 되돌린다. (4-2) 자기 턴을 돌리지 않은 전달(이미 도는 턴에 합쳐진 끼어들기, 보내기 전 취소)은 `tokens`가 `null`이고 시작값을 건드리지 않는다. (5) 보내는 도중 4001로 되살린 런타임은 그 `session.resume` 응답에 (2)를 다시 적용한다. (6) 시작값을 모른다는 이유로 기다리거나 다시 시도하지 않는다. `prompt.submit` 호출 순서는 이 측정 전과 같다. 엔진은 `tokens`를 그 전달 행(`deliveries.tokens`)에 그대로 저장하고, 완료 이벤트 없이 닫힌 전달은 `NULL`이다. 이 값은 근사치다(늘어난 양만 세고, 모르는 턴은 세지 않는다).
@@ -257,7 +262,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 ## 3. hejo_app 공통 규칙
 
 - **마운트·인증:** 모든 경로는 `/api/plugins/hejo_app` 아래이고(이 문서의 경로 표는 접두를 뺀 값) Hermes의 인증을 그대로 쓴다. `Host`는 `127.0.0.1:9119`.
-- **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
+- **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 예외는 직원 사진 `GET /agents/{profile}/avatar`의 `200` 응답 하나다(`image/png` 바이트, 6절 **직원 사진**. 그 경로의 오류는 JSON이다). 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
 - **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
 - **오류 본문(하나로 통일):** 플러그인이 내는 모든 오류는 아래 한 가지 모양이다. `details`는 선택이다.
 
@@ -265,7 +270,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   {"error": {"code": "not_a_member", "message": "사람이 읽는 설명", "details": {"profiles": ["ghost"]}}}
   ```
 
-  `404 profile_not_found`의 `details`는 어느 경로에서나 `{"profiles": ["<없는 프로필>", ...]}`(복수, 배열)이다(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬 모두 같다).
+  `404 profile_not_found`의 `details`는 어느 경로에서나 `{"profiles": ["<없는 프로필>", ...]}`(복수, 배열)이다(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진 모두 같다).
 
   Hermes 본체가 플러그인 코드에 닿기 전에 내는 오류(401, 403, Host 400, 플러그인 404)는 `{"detail": ...}` 또는 게이트 모드의 `{"error": "unauthenticated", "detail": ..., "reason": ..., "login_url": ...}`이다. 클라이언트는 본문에 `error.code`(객체)가 있으면 그 코드로, 없으면 HTTP 상태와 `detail`로 분류한다. 12절에 전체 표.
 - **상수 표** (이름이 계약이다. B와 C가 같은 이름·값을 쓴다):
@@ -297,6 +302,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `ACTIVITY_CONTEXT_MAX_CHARS` | 120 | Activity `context` 최대 글자 수 |
   | `ACTIVITIES_MAX` | 50 | 한 Message가 담는 Activity 최대 수 |
   | `FS_COMPLETE_MAX_ITEMS` | 20 | `/fs/complete`가 돌려주는 폴더 최대 수 |
+  | `AVATAR_MAX_BYTES` | 1048576 | 직원 사진 파일 크기 상한(1 MiB). 넘으면 사진이 없는 것으로 본다(6절 **직원 사진**) |
   | `APPROVAL_TIMEOUT_MIN` | 1 | `approvals.timeout`(초) 최솟값(7단계) |
   | `APPROVAL_TIMEOUT_MAX` | 3600 | `approvals.timeout`(초) 최댓값(7단계) |
   | `WORKSPACE_ROOT_DEFAULT` | `~/HEJO` | 새 프로젝트 기본 폴더의 부모(7단계 설정 `workspace_root`의 기본값) |
@@ -349,8 +355,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
 | `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
-| `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
+| `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role, avatar_version}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
+| `/agents/{profile}/avatar` | GET | 직원 사진 원본 바이트(`200 image/png`, `Cache-Control: private, no-store`. 본문이 JSON이 아님). 읽을 수 있는 사진이 없으면 `404 avatar_not_found` | `plugin/agents-avatar-ok.json` | `plugin/agents-avatar-profile-not-found.json`, `plugin/agents-avatar-not-found.json` |
 | `/agents/{profile}/config` | GET | 직원 기본 설정 조회(기본 모델·추론·승인 모드·시간 제한·툴셋·스킬) | `plugin/agent-config-get-ok.json` | `plugin/agent-config-get-not-found.json` |
 | `/agents/{profile}/config` | PUT | 직원 기본 설정 부분 저장 `{model?, reasoning?, approvals?, format_guide?, confirm?}` → 같은 모양(확인이 필요하면 409 `confirmation_required`) | `plugin/agent-config-put-ok.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json`, `plugin/agent-config-put-format-guide-off.json`, `plugin/agent-config-put-format-guide-null.json` | `plugin/agent-config-put-confirmation-required.json`, `plugin/agent-config-put-invalid.json`, `plugin/agent-config-put-model-null.json`, `plugin/agent-config-put-format-guide-invalid.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
@@ -400,8 +407,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - **버튼은 카드 안의 항목이 아니라 `next`의 글자뿐이다**(카드에 버튼 `kind`가 없다).
 - **근거와 한계:** 위 모양은 team-kit `conduit_chat.customer_card`가 실제로 만드는 부분집합을 소스로 읽어 적은 것이다(1.9절). `conduit_show` 도구와 Conduit 카드 스키마 전체는 읽지 않았다. **클라이언트 규칙:** 모르는 `type`·`kind`·`role`·`tone`·키는 **무시**하고(알려진 것만 그린다), 카드를 그릴 수 없으면(`cards`에 그릴 수 있는 `composed`가 하나도 없음 등) `markdown`을 글로 보여 준다. 카드가 길면 접어도 된다(화면의 몫).
 
-**AgentSummary** (7단계)
-`profile str`, `display_name str`(Hermes `display_name`, 없으면 프로필 이름), `role str | null`.
+**AgentSummary** (7단계, 직원 사진에서 `avatar_version` 추가)
+`profile str`, `display_name str`(Hermes `display_name`, 없으면 프로필 이름), `role str | null`, `avatar_version str | null`(그 직원의 사진 판. 프로필 홈의 `assets/avatar.png`가 읽을 수 있는 사진(6절 **직원 사진**)이 아니면 `null`. 읽을 수 있으면 파일이 바뀔 때마다 달라지는 짧은 불투명 문자열이다: 플러그인은 파일 크기와 수정 시각만으로 만들고(SHA-256 16진 앞 16자) 경로·내용은 담지 않는다. 클라이언트는 값을 해석하지 않고 같음·다름만 본다. `null`이면 색 이니셜을 그리고, 문자열이면 `GET /agents/{profile}/avatar`로 사진을 받아 이 값이 바뀔 때만 다시 받는다). `AgentSummary`를 돌려주는 응답은 `GET /agents`뿐이다(`GET /agents/{profile}`의 직원 정보와 고용 응답의 `profile`은 `AgentSummary`가 아니며 `avatar_version`이 없다).
 
 **AgentConfig** (7단계)
 `profile str`, `model {provider str, id str} | null`(그 프로필의 기본 모델. 지정이 없으면 `null`), `reasoning str | null`(그 프로필의 기본 추론 수준, 지정이 없으면 `null`, 추론이 꺼져 있으면 `"none"`. `PUT`은 `none`도 받는다), `approvals {mode, timeout}`(`mode`는 `manual`·`smart`·`off`, `timeout`은 초 단위 정수 1~3600. 설정이 없으면 Hermes 기본 `smart`·300), `toolsets [{name str, enabled bool, configured bool}]`(`configured: false`는 연결이 필요하다는 뜻), `skills [{name str, enabled bool}]`, `format_guide bool`(이 직원에게 서식 안내를 붙일지의 **실제 적용 값**, 9.4절. 직원별 값을 저장한 적이 없으면 앱 공통 설정 `format_guide`와 같다), `format_guide_set bool`(직원별 값을 저장해 두었는지. `false`면 앱 공통 설정을 따르는 중이다). 직원 정보(`GET /agents/{profile}`)의 툴셋·스킬과 같은 출처(`HermesAdmin.list_toolsets`·`list_skills`)이다.
@@ -489,7 +496,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **직원 정보** `GET /agents/{profile}` → `{profile, display_name, role: str | null, toolsets: [{name, configured: bool, enabled: bool}], skills: [{name, enabled: bool}]}`. 이름·표시 이름·역할은 `HermesRunner.list_profiles`, 툴셋·스킬은 `HermesAdmin.list_toolsets(profile)`·`list_skills(profile)`에서 온다. Hermes에 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`.
 
-**직원 목록** `GET /agents` → `200 {items: [{profile, display_name, role: str | null}]}`(7단계). 출처는 `HermesRunner.list_profiles`이고 Hermes가 주는 순서 그대로다(페이지 없음). Hermes 연결 실패는 `503 hermes_unavailable`.
+**직원 목록** `GET /agents` → `200 {items: [{profile, display_name, role: str | null, avatar_version: str | null}]}`(7단계, 5절 `AgentSummary`). 출처는 `HermesRunner.list_profiles`이고 Hermes가 주는 순서 그대로다(페이지 없음). `avatar_version`은 직원마다 `HermesAdmin.avatar_version(profile)`이다(아래 **직원 사진**. 사진 판정은 이 응답을 실패시키지 않는다). Hermes 연결 실패는 `503 hermes_unavailable`.
+
+**직원 사진** `GET /agents/{profile}/avatar` → `200`, 본문은 사진 파일의 바이트 그대로, `Content-Type: image/png`, `Cache-Control: private, no-store`(JSON이 아니다). 사진은 그 프로필 홈의 `assets/avatar.png`이고, 프로필 홈은 `default`면 `$HERMES_HOME` 자체, 그 밖은 `$HERMES_HOME/profiles/<이름>`이다(`$HERMES_HOME`은 1.3절의 시작 프로필 기준 홈). **읽을 수 있는 사진**은 다음을 모두 만족하는 파일이다: (1) 경로를 끝까지 푼 실제 경로(심볼릭 링크를 따라감)가 그 프로필 홈의 `assets` 폴더(역시 끝까지 푼 경로) 안에 있다 — `assets` 밖을 가리키는 심볼릭 링크는 사진이 아니다, (2) 일반 파일이다, (3) 크기가 1바이트 이상 `AVATAR_MAX_BYTES`(1048576) 이하다, (4) 처음 8바이트가 PNG 서명(`89 50 4E 47 0D 0A 1A 0A`)이다. 하나라도 어기거나 읽다가 실패하면(파일 없음·권한·읽는 도중 바뀜 등) **사진이 없는 것**으로 본다: `GET /agents`의 `avatar_version`은 `null`, 이 경로는 `404 avatar_not_found`(`details: {"profile": "<이름>"}`)다. 사진 판정 때문에 `500`을 내지 않는다. 검사 순서: Hermes에 없는 프로필이면 먼저 `404 profile_not_found`(`details: {"profiles": ["<이름>"]}`, 다른 `/agents/{profile}/…` 경로와 같다), Hermes 연결 실패(프로필 목록을 못 읽음)는 `503 hermes_unavailable`, 그다음 사진 판정이다. 인증은 다른 모든 플러그인 경로와 같다(Hermes 본체가 앞단에서 검사한다, 1.2절. 인증 없는 요청은 플러그인에 닿기 전에 `401`). 이벤트는 없다(사진이 바뀐 것은 다음 `GET /agents`의 `avatar_version`으로 안다).
+- **개인 칸.** 사진은 사장이 둔 개인 데이터다. 플러그인은 요청 때마다 `HermesAdmin.read_avatar`(2절)로 읽기만 하고, 바이트·경로를 플러그인 DB·파일·로그·이벤트·예시·시험 픽스처 어디에도 남기지 않는다(시험은 임시 `HERMES_HOME`에 만든 작은 가짜 PNG를 쓴다). 따로 캐시를 두지 않는다. 클라이언트는 받은 사진을 메모리에만 두고 디스크에 쓰지 않으며 `avatar_version`이 바뀌었을 때만 다시 받는다.
 
 **직원 기본 설정(7단계)** `GET|PUT /agents/{profile}/config`. 응답 모양은 5절 `AgentConfig`이다. 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`, 그 밖의 Hermes 오류는 `502 hermes_error`. 오류 `details`는 기존과 같이 **`{"profiles": ["<이름>"]}`(복수, 배열)** 이다(`404 profile_not_found` 공통 규칙, 아래 직원 정보·툴셋·스킬도 같다). 이 설정은 (주제, 직원) 설정(`/topics/{id}/agents/{profile}/settings`)과 다르다. 이것은 **그 직원의 Hermes 프로필 설정**이라 앱 밖(Slack·Discord 등 다른 경로)에도 적용되고, (주제, 직원) 설정은 그 위에 얹히는 이 주제 한정 값이다. **예외로 `format_guide`는 Hermes 프로필 설정이 아니라 플러그인 DB에 둔다**(HEJO 전달에만 쓰는 값이다). `PUT`의 `format_guide`는 `true`·`false`(이 직원의 값으로 저장) 또는 `null`(직원별 값을 지우고 앱 공통 설정을 따름)이고, 그 밖의 값은 `400 invalid_value`(`details.field`: `format_guide`)다. `format_guide`만 바꾸는 요청은 Hermes 설정을 쓰지 않는다.
 - `PUT` 본문 `{model?: {provider: str, id: str}, reasoning?: str | null, approvals?: {mode?, timeout?}, confirm?: bool}`는 **부분 저장**이다(보낸 항목만 바꾼다. 항목을 보내지 않는 것과 `null`을 보내는 것은 다르다). **`model: null`은 받지 않는다: `400 invalid_value`(`details.field`: `model`).** 직원(프로필)의 모델 지정 자체가 '기본값'이라 되돌릴 대상이 없고, Hermes `PUT /api/config`로 모델을 지우려 하면 `model` 섹션 전체(제공자·주소 등)가 덮어써질 수 있다. 그래서 모델에는 '지우기'가 없고 바꾸려면 `{provider, id}`를 보낸다(플러그인은 `PUT /api/config`에 `model` 키를 **절대** 보내지 않고 `POST /api/model/set`만 쓴다. `model: ""`는 금지. 2절). 추론의 명시적 `null`은 허용되고 그 프로필의 `agent.reasoning_effort`를 빈 문자열로 써서 Hermes 기본으로 되돌린다(응답의 `reasoning`은 `null`. 빈 문자열이 '기본'으로 받아들여지고 `agent`의 다른 키를 덮어쓰지 않음을 소스로 확인했다. 2절). `approvals`는 객체 안의 `mode`·`timeout`도 각각 부분이다. 보낼 항목이 하나도 없는 `{}`(또는 `confirm`뿐)는 오류가 아니고 아무것도 바꾸지 않은 채 현재 값을 돌려준다. 모르는 필드는 `400 invalid_request`, 타입이 틀리면 `400 invalid_request`(`details.field`).
@@ -748,7 +758,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `unsupported_setting` | 400 | 설정에 모르는 필드 | 요청 오류 |
 | `invalid_cursor` | 400 | 커서·`since` 형식 오류, 다른 목록의 커서, 필터 불일치 | 첫 페이지부터 다시 |
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
-| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬) | 요청 오류 |
+| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진) | 요청 오류 |
+| `avatar_not_found` | 404 | 그 직원에게 읽을 수 있는 사진이 없음(`assets/avatar.png`가 없음·비었음·`AVATAR_MAX_BYTES` 초과·PNG 아님·`assets` 밖을 가리키는 링크·읽기 실패, `details.profile`). 아무것도 저장 안 함 | 사진 없음(색 이니셜로 그림) |
 | `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함 | 요청 오류(첨부 다시 올리기) |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
 | `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
@@ -862,10 +873,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/agent-skill-put-ok.json` | http | false | 스킬 켜기 |
 | `plugin/agent-toolset-put-invalid.json` | http | false | Hermes 목록에 없는 툴셋 이름(400 invalid_value, details.field name) |
 | `plugin/agent-toolset-put-ok.json` | http | false | 툴셋 끄기(configured 함께 돌려줌) |
+| `plugin/agents-avatar-not-found.json` | http | false | 읽을 수 있는 사진이 없는 직원(404 avatar_not_found, details.profile) |
+| `plugin/agents-avatar-ok.json` | http | false | 직원 사진(200 image/png, Cache-Control private, no-store. 본문 바이트는 예시에 없음, `response: null`) |
+| `plugin/agents-avatar-profile-not-found.json` | http | false | Hermes에 없는 직원의 사진(404 profile_not_found) |
 | `plugin/agents-get-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
-| `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null) |
+| `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
 | `plugin/attachments-upload-invalid.json` | http | false | base64가 깨진 첨부(400) |
 | `plugin/attachments-upload-ok.json` | http | false | 이미지 첨부 올리기(Attachment 반환) |
 | `plugin/attachments-upload-too-large.json` | http | false | 디코드 16 MiB 초과(413, data_base64는 자리표시) |
@@ -1004,9 +1018,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 작성 직후 직접 확인한 결과다(검사기 `scripts/check-examples.py`가 만들어지면 같은 규칙으로 다시 돌린다).
 
-- 예시 파일 수: `find docs/api-examples -type f` = 191개(`.json` 190, `.sse` 1; `hermes/` 42, `plugin/` 149). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
+- 예시 파일 수: `find docs/api-examples -type f` = 200개(`.json` 199, `.sse` 1; `hermes/` 42, `plugin/` 158. 직원 사진 추가 뒤). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
-- 경로 표 43행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
+- 경로 표 45행(메서드+경로 유일, 직원 사진 추가 뒤)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
 - 이벤트 표 10종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 10개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
 - 개인정보 패턴: 이 계약과 예시 전체에 실제 홈 경로가 없고 숫자 IP는 `127.0.0.1`뿐이며 이메일은 `user@example.com`뿐이다.
 - **6단계 추가분(첨부·중단·활동·멱등).** 경로 2행(`POST /topics/{topic_id}/attachments`, `POST /topics/{topic_id}/interrupt`)과 전송 행 갱신, `Message`의 `activities`·`activities_truncated`(Message가 든 예시 전부에 반영), Activity·Attachment 리소스, 이벤트 10번째 `message.activity`(표·`events.sse` 10번째 블록·예시 JSON), 오류 코드 3개, `health-ok.json`의 `schema_version: 2`, 예시 13개를 더했다. `check-examples.py`는 이벤트 10종과 Message·Activity 키 모양까지 검사한다.
@@ -1017,6 +1031,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - **10단계(고객 채널).** 경로 2행(`PUT·DELETE /projects/{project_id}/customer-channel`), 리소스 `CustomerChannel`·`TopicOrigin`·`CustomerCard`와 `Project.customer_channel`·`Topic.origin`·`Message.card`(Project·Topic·Message가 든 예시 전부에 `customer_channel: null`·`origin: null`·`card: null`을 더했다), 오류 코드 `customer_channel_in_use` 409(`400 invalid_value`·`404 project_not_found`·`422 not_a_member`는 기존 코드 재사용), 상수 4개(`CUSTOMER_POLL_SECONDS` 등), 6절 **고객 채널**(발견·가져오기·사장의 답과 `next` 버튼·권한·안전), 11.4절 10항(새 이벤트 종류 없음: `topic.updated`·`message.created` 재사용), 스키마 2→3(`projects.customer_channel`·`topics.origin`·`topics.origin_session_id`·`messages.card`·`messages.hermes_message_uid`, `health-ok.json`의 `schema_version: 3`), 2절 `CustomerSessionReader`, 1.9절(`session.resume` 뿌리 id 확인, 소스)과 16절 구현 참고, 예시 15개(`customer-channel-*` 7, `projects-get-customer-channel`, `topics-get-customer`, `topics-list-customer`, `messages-list-card`, `messages-list-card-unreadable`, `messages-send-customer-button`, `event-topic-updated-customer`, `event-message-created-card`)를 더했다. `check-examples.py`는 `Project.customer_channel`·`Topic.origin`·`Message.card` 모양과 두 새 경로의 요청·오류 코드, `schema_version: 3`을 검사한다. 이벤트 변형 예시 둘은 이벤트 10종 표 밖이라 `event-*.json` 개수가 늘었다(시험이 폴더의 `event-*.json` 개수를 센다면 12개).
 - **10단계 보완 1(연결 시점 기준).** `CustomerChannel.connected_at ts`(`{profile, sources, connected_at}`)와 PUT의 값 정하기 규칙(첫 연결·`DELETE` 뒤·프로필 변경은 새로, 같은 프로필 재PUT·출처만 바꾼 PUT은 유지 `[가정·에이전트 제안]`), 6절 **발견**(세션 조건에 더해 `connected_at` 이후의 고객 행이 있을 때만 주제, 보관 주제 되살림도 같음)·**가져오기**(`timestamp ≥ connected_at`인 행만) 갱신, 스키마 3 안의 열 `projects.customer_connected_at`과 열 유무로 판단하는 이행(번호는 그대로 3), 예시: `customer_channel`이 채워진 `customer-channel-put-ok`·`projects-get-customer-channel`에 `connected_at`을 더하고 `customer-channel-put-replay.json`을 더했다(예시 개수 +1, 새 파일 목록 행 1). `check-examples.py`는 `customer_channel`의 키 집합 `{profile, sources, connected_at}`·`connected_at` ts 형식·같은 프로젝트·같은 프로필 예시 사이의 `connected_at` 일치를 검사한다.
 - **10단계 추가 7(서식 렌더링·공용 서식 스킬).** `GET·PUT /settings`에 `format_guide bool`(기본 `true`, 5절 `WorkspaceSettings`·6절, PUT은 부분 저장 `{workspace_root?, format_guide?}`로 바뀜, 불리언이 아니면 `400 invalid_value`·`details.field: format_guide`, 둘 다 없으면 `400 invalid_request`), 9.4절 첫 전달 서식 안내(`context_block` 앞, 8줄 이내, 첫 줄 `[HEJO 서식 안내]`, 고객 채널 주제 포함, `topic_sessions.format_guide_sent_at` 열은 스키마 3 안에서 열 유무로 추가, 압축 뒤 `NULL`로 지움), 1.10절 스킬 `hejo_app:format`(등급 소스, 프로필별 설치·활성 조건, 등록 실패는 경고만), 1.11절 렌더링 지원 목록(앱 규칙), 상수 4개(`FORMAT_GUIDE_MARKER`·`FORMAT_GUIDE_MAX_LINES`·`FORMAT_SKILL_NAME`·`RENDER_PLAIN_THRESHOLD_CHARS`), 예시: `workspace-settings-get-ok`·`workspace-settings-put-ok`에 `format_guide: true`를 더하고 `workspace-settings-put-format-guide.json`·`workspace-settings-put-format-guide-invalid.json`을 더했다(예시 개수 +2, 새 파일 목록 행 2, 경로 표 행 수는 그대로). `check-examples.py`는 `/settings` 응답의 키 집합 `{workspace_root, format_guide}`·불리언 검사, PUT 요청의 키·부분 저장 반영(요청에 보낸 `format_guide`가 응답과 같음)·`format_guide` 비불린 요청이 `400 invalid_value`인지, 그리고 계약 본문에 9.4절·1.10절의 핵심 이름(`format_guide_sent_at`·`hejo_app:format`·`[HEJO 서식 안내]`)이 있는지 검사한다.
+- **직원 사진.** `AgentSummary.avatar_version str | null`(`GET /agents`, 5절·6절), 경로 1행 `GET /agents/{profile}/avatar`(경로 표 44행 → 45행, `200 image/png`·`Cache-Control: private, no-store`), 오류 코드 `avatar_not_found` 404(12절), 상수 `AVATAR_MAX_BYTES`(1048576), `HermesAdmin.avatar_version`·`read_avatar`(2절, 읽기 전용), 1.1절·16절 행, 0.3절 바이너리 응답 예시 규칙, 예시: `agents-list-ok`에 `avatar_version`(atlas는 문자열, mira·nova는 `null`)을 더하고 `agents-avatar-ok.json`·`agents-avatar-not-found.json`·`agents-avatar-profile-not-found.json`을 더했다(예시 개수 197 → 200, `plugin/` http 예시 142 → 145). `check-examples.py`는 직원 목록 원소의 키 집합 `{profile, display_name, role, avatar_version}`·`avatar_version`이 `null` 또는 비지 않은 문자열인지, 사진 성공 예시가 `response: null`·`response_content_type: image/png`·`response_headers`의 `Cache-Control: private, no-store`인지 검사한다.
 
 ## 16. 구현 참고 (10단계, 계약 본문이 아님)
 
@@ -1031,6 +1046,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | 뿌리 판정 | `db.get_compression_lineage(session_id) -> list[str]`(`hermes_state_compression.py`) | `lineage[0] == session_id`이면 뿌리. team-kit `conduit_chat.root_session`도 같은 방법이다 |
 | 압축 계보 | `db.get_compression_chain(root_id) -> list[str]`(뿌리→tip), `db.get_compression_tip(id) -> str` | 뿌리 id를 주면 뿌리부터 tip까지. `resolve_resume_session_id`는 `session.resume`이 쓰는 것으로 플러그인이 직접 부를 필요는 없다 |
 | 기록 읽기 | `db.get_messages(session_id, include_inactive=False, include_compacted=False, limit=None, offset=0, latest=False, after_id=None, include_ancestors=False) -> list[dict]`(`hermes_state_messages.py`) | **세그먼트마다 `include_compacted=True`**로 부른다. 행 키: `id`(정수)·`session_id`·`role`·`content`·`tool_call_id`·`tool_calls`(리스트로 풀려 있음)·`tool_name`·`timestamp`(epoch 초)·`message_uid`·`display_metadata`(사전 또는 `None`)·`_compressed_summary`(참일 때만 키가 있음) |
+| 직원 사진 파일(이 절의 고객 세션과 별개) | 파일 시스템만: 프로필 홈 + `assets/avatar.png`(Hermes 모듈 import 없음) | 프로필 홈은 6절 **직원 사진**의 규칙(`default`는 `$HERMES_HOME`, 그 밖은 `$HERMES_HOME/profiles/<이름>`)으로 계산한다. `get_profile_dir`는 쓰지 않는다(Hermes 없이도 판정이 같고 시험의 임시 홈에서 같은 경로가 된다). 읽기 전용, 판정·읽기 실패는 `None` |
 | 참고 구현 | team-kit `hermes_team_services/conduit_chat.py`의 `history`·`_history`·`root_session` | `_history`가 위 계보 읽기·요약 행 제외·`message_uid`(없으면 `id`) 중복 제거를 한다. 시험에서 가짜 고객 세션은 같은 파일의 `ensure_session`·`append_card`·`append`로 임시 홈에 만든다(import할 수 있을 때만) |
 
 - `session.resume {session_id, profile}`의 `profile`은 위 `get_profile_dir`의 이름과 같은 값이다(1.9절).
