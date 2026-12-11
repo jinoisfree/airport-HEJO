@@ -5,9 +5,10 @@
 ## 0. 기준
 
 - base_commit: `013ef61fb9f74b21d045b2c876a6780cf5caac60` (`origin/main`과 같음). 계획 담당 폴더의 브랜치 `hejo/v1`을 이 커밋으로 빨리 감기 했다 `[확인]`.
-- 작성일 2026-12-11(보완 2: 계획 검증 1회차 PR-01–06, 2회차 R2-01–03 반영, 처분은 [plan-review.md](plan-review.md). 보완 3: 구현 중 사용자 추가 요청 REQ-HV11-15. 보완 4: 사용자 추가 요청 REQ-HV11-16과 후속 갈래 9-2. 보완 5: 후속 계획 검증 G1-01–04 반영). 운영 모드: 병렬개발(연합개발). 승인 상태: 계획 검증 재검토 대기.
+- 작성일 2026-12-11(보완 2: 계획 검증 1회차 PR-01–06, 2회차 R2-01–03 반영, 처분은 [plan-review.md](plan-review.md). 보완 3: 구현 중 사용자 추가 요청 REQ-HV11-15. 보완 4: 사용자 추가 요청 REQ-HV11-16과 후속 갈래 9-2. 보완 5: 후속 계획 검증 G1-01–04 반영. 보완 6: 사용자 추가 요청 REQ-HV11-17과 갈래 INPUT. 보완 7: 1차 검토 반영 — 갈래 WINDOW(REQ-15)·GATEFIX(REQ-12 정정) 추가, 새 주제 흐름을 3차로 기록. 보완 8: 후속 계획 검증 4회차 G1-R4-01–03 반영 — 펫 성능 판정을 시험 단언으로, 편집 명령 시험의 키 경로·클립보드 경계·수동 항목, 후속 기준 커밋 91e227d와 작업 트리 상태). 운영 모드: 병렬개발(연합개발). 승인 상태: 계획 검증 재검토 대기.
 - 사용자 결정(2026-12-11): next-tasks 1~7 전부 진행 / 컨베이어벨트 짐은 여러 안 비교 시안을 먼저 보고 결정 / 나머지를 먼저 구현 / 속도와 안전을 우선해 최대한 동시에 진행.
 - 미커밋 계획 문서: `docs/changes/hejo-v1/verdict.md`(수정), `docs/changes/hejo-v1/next-tasks.md`(새 파일), `docs/changes/hejo-v1-1/`(이 문서와 `luggage-mock.html`).
+- **후속 갈래(9-2절)의 기준**: 커밋 `91e227d4999e5e85154a50889c7a6cc157412875`(1차 구현의 마지막 커밋, 1차 판정 부분 완료). 이 커밋에서 제품 코드와 시험의 미커밋 변경은 없다. 버튼 수치 시험 5개는 `f0f32df`로 `AppT:Pet/PetBubbleButtonFeedbackTests.swift`에 커밋돼 있다(갈래 WINDOW 담당 파일의 일부로 그대로 둔다). 작업 트리의 미커밋 파일은 계획 담당 문서뿐이다: `docs/changes/hejo-v1-1/`의 `handoff.md`·`plan-review.md`·`luggage-mock.html`(수정), `verdict.md`·`luggage-mock.png`·`people-mock.html`·`people-mock.png`(새 파일). 구현 담당은 시작 전에 `git status --short`가 이 일곱 파일만 보이는지 확인하고, 다르면 시작하지 않고 보고한다.
 
 ## 1. 공식 문서
 
@@ -120,7 +121,8 @@
 ### REQ-HV11-12 게이트가 켜진 상태의 읽기 전용 운영 도구 (갈래 SCRIPTS, next-tasks 5) — 고위험 요소(인증)
 
 - 현재 `[확인]`: 게이트 모드에서는 루프백 세션 토큰이 거부돼 `health.sh`·`hejo_rest.py`가 동작하지 않는다. 로그인은 `POST /auth/password-login`, 세션은 쿠키(`hermes_session_*`)다(Hermes `hermes_cli/dashboard_auth/routes.py:399`, `cookies.py:27-34`). `gate.env`에는 비밀번호 해시만 있어 로그인에 쓸 수 없다.
-- AC-01(정상): 새 도구 `scripts/hermes/gate-read.sh <경로>`가 로그인한 뒤 허용된 **GET** 경로(`/api/status`, 플러그인 `/health`·`/projects`·`/projects/<id>/customer-channel`·`/summary`)만 읽어 JSON을 출력한다. 그 밖의 경로·메서드는 거절한다.
+- AC-01(정상): 새 도구 `scripts/hermes/gate-read.sh <경로>`가 로그인한 뒤 허용된 **GET** 경로(`/api/status`, 플러그인 `/health`·`/projects`·`/projects/<id>`·`/summary`)만 읽어 JSON을 출력한다. 그 밖의 경로·메서드는 거절한다.
+- 정정(1차 검토 V-2, 2026-12-11): 첫 판은 허용 경로에 `GET /projects/<id>/customer-channel`을 적었지만 그 경로에는 PUT·DELETE만 있고 GET이 없다(계약 4절 경로 표, 구현 보고 6절 1). 계획의 오류다. 고객 채널 상태는 `GET /projects/<id>` 응답의 `customer_channel`로 읽으므로 허용 경로를 `/projects/<id>`로 바꾼다. 후속 갈래 GATEFIX가 도구·자체 시험·README를 고친다.
 - AC-02(비밀 취급): 비밀번호는 `--password-file <권한 600 파일>` 또는 숨김 입력으로만 받는다(명령 인자·환경 변수 금지, 권한이 600이 아니면 거절). 쿠키는 권한 700 임시 폴더에 두고 끝날 때 지운다(`trap`). 비밀번호·쿠키·해시는 어떤 출력·로그에도 나오지 않는다.
 - AC-03(실패): 로그인 실패(401)·횟수 제한(429)·게이트 꺼짐(`auth_required` 거짓)에서 각각 구별되는 메시지와 0이 아닌 종료 코드를 내고 다시 시도하지 않는다.
 - AC-04(시험): 자체 시험은 **Hermes 대시보드를 띄우지 않고** 로컬 시험 서버로 한다(AGENTS.md가 `hermes` 명령·웹앱 실행을 금지한다). `scripts/hermes/fake_hermes_server.py`에 게이트 모드 흉내(`/api/status`의 `auth_required`, `/api/auth/providers`, `/auth/password-login`의 200·401·429와 쿠키 발급, 쿠키 없는 요청의 401, 플러그인 GET 경로)를 더해 `127.0.0.1`의 임시 포트에서 띄운다. 확인할 것: 로그인 뒤 허용 GET 성공, 허용 목록 밖 경로·메서드 거절(서버에 요청이 가지 않음), 401·429·게이트 꺼짐의 종료 코드와 메시지, 권한이 600이 아닌 비밀번호 파일 거절, 끝난 뒤 쿠키 임시 폴더가 없음, 표준 출력·오류에 비밀번호·쿠키 값이 없음. 실제 `~/.hermes`와 실제 서버에는 접속하지 않는다.
@@ -139,7 +141,7 @@
 - AC-03(놓았을 때): 끌기를 놓으면 펫은 창 머리 위(창이 펫 위에 있던 경우는 아래)의 가장 가까운 자리로 돌아가 앉고, 그 뒤로는 다시 붙어 다닌다. 창은 놓는 순간 움직이지 않는다.
 - AC-04(그 밖의 경로): 창을 열 때, 화면 구성·해상도가 바뀔 때, 창 크기를 조절할 때, 창을 직접 옮길 수 있는 경우 그때도 창 전체가 보이는 영역 안에 있다. 창이 보이는 영역보다 크면 보이는 영역 크기로 줄이고, 최소 크기보다 작게는 줄이지 않으며 그때는 왼쪽 위를 맞춘다.
 - AC-05(여러 화면): 기준 화면은 지금 규칙대로 펫 발이 있는 화면이다(`PetDisplay.nearest`). 펫을 다른 화면으로 끌어 넘기면 창도 그 화면의 보이는 영역 안으로 옮겨 온다 `[제안]`.
-- AC-06(유지): 벽에 닿지 않는 동안은 지금처럼 정확히 1:1이다. 전체 화면 모드는 대상이 아니다. REQ-09의 지연·버벅임 기준은 그대로 지킨다.
+- AC-06(유지): 벽에 닿지 않는 동안은 지금처럼 정확히 1:1이다. 전체 화면 모드는 대상이 아니다. REQ-09의 지연·버벅임 기준은 그대로 지킨다. **판정 방법:** `AppT:Window/PetOpenTimingTests.swift`가 측정값을 찍기만 하지 않고 스스로 판정하게 고친다. 입력 경로 4개 × 열기·닫기 = 8묶음 각각에서 (가) 10회 표본이 모두 있고 `first`·`gap`(열기는 `ready`도)이 빠진 회차가 0, (나) 시간 초과 0회, (다) `first` 중앙값 34ms 이하, (라) 열기의 `ready` 중앙값 180ms 이하, (마) `gap`이 34ms 이하인 회차 9회 이상. 빠진 값을 걸러 내고 중앙값을 내지 않는다(빠지면 그 묶음은 미달). 하나라도 미달하면 `HEJO_PET_TIMING=1` 실행에서 시험이 **실패**한다(`#expect`). 예열 1회를 판정에서 빼는 것은 1차와 같다. 이 측정을 **연속 3번** 돌려 3번 모두 통과해야 AC-06 충족이다. 한 번이라도 실패하면 AC-06 미충족으로 보고서에 적고(어느 묶음의 어느 항목인지, 그때의 값), 통과한 실행만 골라 보고하지 않는다.
 - 제한 계산은 `App:Pet/Logic/`의 순수 함수 한 곳에 두고 끌기·열기·화면 변경·크기 조절이 모두 그것을 쓴다.
 
 ### REQ-HV11-14 본문 글자 크기 설정 (갈래 FONT, next-tasks 7)
@@ -169,6 +171,20 @@
 - AC-10(설정 창 직원 탭): 설정 창 직원 탭의 모델 선택 상자(`App:Settings/Views/AgentTabViews.swift:99-104`)도 같은 `ModelCatalog`로 두 제공자만 남기고 `최신`·`이전 모델` 구역으로 나눈다(시스템 선택 상자 모양과 고른 뒤의 `setModel` 호출은 그대로). 직원의 현재 모델이 두 제공자 밖이면 선택 상자 맨 위에 `현재: <ID>` 줄을 고를 수 없는 상태로 두어 선택 표시가 비지 않게 한다. Hermes가 모델을 하나도 주지 않을 때의 직접 입력 칸(`:106-110`)은 지금 그대로 둔다. Hermes가 모델을 줬지만 두 제공자 것이 없으면 선택 상자 대신 `Claude·Codex 모델이 없습니다` 한 줄을 보인다. **고용 화면은 대상이 아니다.** `[확인]` 고용 양식에는 모델 선택이 없고(`AgentTabViews.swift:26-79`) `POST /hire`는 모델을 받지 않는다(`App:Settings/Services/SettingsServerAPI.swift:162-164`, 계약 `docs/api-contract.md:501`). 고용에 모델 선택을 새로 넣는 일은 이번 요청 범위가 아니다.
 - AC-11(유지): 계약·플러그인·저장 형식 변경 없음. 모델을 고른 뒤의 적용 흐름(`applied` 표시, 다음 턴부터 적용)은 그대로다. 버튼 효과는 REQ-08의 공유 스타일을 쓴다.
 
+### REQ-HV11-17 입력창: 받는 직원 줄 삭제, 복사·붙여넣기, 파일 끌어다 놓기 (후속 갈래 INPUT·PICKER, 사용자 추가 요청 2026-12-11)
+
+- 현재 `[확인]`:
+  - 받는 직원 줄(`↳ 흑우 · 마지막으로 답함`)은 `App:Terminal/Views/ComposerView.swift`의 `recipientLine`이 그리고 이유 글은 `App:Terminal/Logic/RecipientDisplay.swift:28-36`이 준다. 보낼 수 없을 때(`멤버가 아님`·`받는 직원 없음`)도 같은 줄이 붉은 글로 알린다.
+  - 복사·붙여넣기: 앱은 메뉴 막대 상주 방식이고(`App:App/HejoAppMain.swift:11`의 `.accessory`) **주 메뉴가 없다**(상태 막대 메뉴만 있음, `App:App/AppDelegate.swift:84`). 입력칸은 ⌘ 조합 중 자기 단축키(⌘↩·⌘/ 등)만 처리하고 나머지는 위로 넘기는데(`App:Terminal/Views/ComposerTextView.swift:151-159`), ⌘C·⌘V·⌘X·⌘A·⌘Z를 받아 줄 편집 메뉴가 없어 아무 일도 일어나지 않는다. 붙여넣기 처리 코드(`paste(_:)`, 파일·그림은 첨부로)는 이미 있다(`:176-187`).
+  - 끌어다 놓기: 처리 코드가 두 군데 있다(입력칸 `ComposerTextView.swift:189-198`, 입력창 전체의 SwiftUI `.onDrop` `ComposerView.swift:66`). 사용자는 동작하지 않는다고 보고했다. 원인은 `[미확인]`이며(입력칸이 파일 종류를 끌기 대상으로 등록하지 않았거나, 두 경로가 서로를 가리는 것으로 추정) 갈래가 실제 창 시험으로 먼저 재현해 원인을 보고서에 적는다.
+- AC-01(받는 직원 줄): 보낼 수 있을 때는 받는 직원 줄을 보이지 않는다(아바타·이름·`마지막으로 답함`·`멘션`·`프로젝트 담당` 모두). 입력창은 그 줄 높이만큼 낮아진다. 보낼 수 없을 때(`멤버가 아님`, `받는 직원 없음`)만 붉은 안내 한 줄을 지금 문구로 보인다. 입력칸의 자리표시 문구(`흑우에게 메시지 · …`)와 손쉬운 사용 이름(`받는 직원 …`)은 유지한다. 전달 상태 줄(대기·끼워 넣음·진행 중)은 그대로다.
+- AC-02(복사·붙여넣기): 입력칸에서 ⌘C·⌘X·⌘V·⌘A·⌘Z·⇧⌘Z가 동작하고 오른쪽 클릭 메뉴의 잘라내기·복사·붙여넣기도 동작한다. 방법은 앱에 표준 편집 항목(실행 취소, 다시 실행, 잘라내기, 복사, 붙여넣기, 모두 선택)을 가진 주 메뉴를 다는 것이다(메뉴 막대에는 보이지 않아도 단축키가 전달된다). 이 한 곳으로 설정 창·검색 칸 등 앱의 다른 글 입력 칸과, 말풍선에서 선택한 글의 ⌘C도 함께 동작한다. 입력칸마다 따로 단축키를 가로채는 코드를 더하지 않는다.
+- AC-03(유지): 파일·그림을 붙여넣으면 지금처럼 첨부로 들어가고 글은 글로 들어간다. 입력창의 기존 단축키(Enter·⇧Enter·⌘↩·⌥↩·⌘/·⌘⇧/·⇧Tab, 한글 조합 중 Enter)와 전역 단축키, 상태 막대 메뉴는 그대로다.
+- AC-04(파일 끌어다 놓기): Finder 등에서 파일을 **채팅 칸(메시지 목록과 입력창 어디든)** 위로 끌어오면 채팅 칸에 받을 수 있다는 강조 테두리가 보이고, 놓으면 그 파일들이 첨부 칩으로 추가된다. 여러 파일을 한 번에 받는다. 크기·개수 한도와 오류 표시는 기존 첨부 규칙(`AttachmentRules`)을 그대로 따른다. 폴더는 받지 않고 한 줄로 알린다. 보관된 주제에서는 받지 않는다(강조도 없음). 글을 끌어다 놓으면 지금처럼 입력칸에 글로 들어간다.
+- AC-05(한 경로): 한 번 놓으면 `attachURLs`가 **정확히 한 번** 불린다. 끌어다 놓기 처리는 채팅 칸 한 곳에 두고, 입력창의 옛 `.onDrop`과 입력칸의 파일 처리 중 겹치는 것은 같은 변경에서 지운다.
+- 클립보드 경계: 입력칸(`ComposerNSTextView`)은 쓸 클립보드를 속성 하나로 받고(기본은 일반 클립보드) **붙여넣기·복사·잘라내기 모두** 그 속성의 클립보드를 쓴다. 자동 시험은 이름 있는 시험용 클립보드만 주입하고, 시험 전후로 일반 클립보드의 `changeCount`가 같음을 단언한다(사용자의 실제 클립보드를 읽지도 쓰지도 않는다).
+- 키 이벤트 경로: 자동 시험은 실제 창을 띄워 키 창으로 만들고, 키 입력을 **앱의 정상 경로**(`NSApplication.sendEvent`로 그 창에 보내는 keyDown)로 넣는다. 주 메뉴에 `performKeyEquivalent`를 직접 부르지 않는다(실제 앱에서 키가 메뉴까지 가지 않는 회귀를 놓치기 때문이다). 판정은 첫 응답자의 글과 선택 범위, 시험용 클립보드의 내용으로 한다.
+
 ### next-tasks 7의 나머지와 뒤 차례 — 차례와 완료 조건
 
 사용자가 1~7 전부 진행을 결정했으므로 진행 여부는 다시 묻지 않는다. 아래 "질문"은 승인된 범위 안의 구현 선택만 묻는다.
@@ -178,6 +194,7 @@
 | 컨베이어벨트 짐 + 토큰 사용량 집계 | 2차(사용자가 [luggage-mock.html](luggage-mock.html)에서 모양·업무량 구간·집계 범위를 고른 뒤). 구현 담당 | 고른 안대로 벨트에 짐이 불규칙하게 놓이고, 짐 수가 토큰 사용량 구간을 따른다. 토큰 집계는 계약 변경 절차를 거쳐 플러그인이 제공한다. C1–C8 통과 |
 | 어댑터를 `/api/ws` 소켓 클라이언트로 전환 | 2차. `plugin/hejo_app/adapter.py`를 1차의 PLUGIN 갈래가 고치므로 1차 완료 뒤에 한다. 구현 담당 | 어댑터가 자기 Hermes의 `/api/ws`에 소켓 클라이언트로 붙어 턴을 실행하고, `tui_gateway` 직접 호출 경로는 같은 변경에서 지운다. REQ-03(진행 모드 보장)·허락·질문·중지·끼워 넣기가 새 경로에서 C4를 통과한다. 게이트 모드에서의 인증 방식은 2차 계획에서 구현 선택으로 정한다. 설치 뒤 실제 호스트에서 한 턴을 확인한다 |
 | steer(⌥↩) 반복 실측 | **2차 구현 + 2차 검토 뒤 운영 차례.** `[확인]` 지금의 `scripts/hermes/measure-steer.sh`는 `--real`만 받고, 대상이 상수 `hejo-test-1`(이 호스트에서 삭제된 프로필) 하나이며, 루프백 토큰을 못 얻으면 종료 4로 멈춘다(`measure-steer.sh:15-22`, `measure_steer.py:24`). 게이트가 켜진 지금은 그 토큰이 거부되고, 1차의 `gate-read.sh`는 읽기 전용이라 시험 메시지를 보낼 수 없다. 그래서 2차에서 구현 담당이 도구를 고친다: 게이트 로그인(비밀번호는 `gate-read.sh`와 같은 방식으로만 받음), `--profile <이름>`·`--project-id <ID>` 필수 인자(기본값 없음), `--repeat 10`, 쓰기는 시험 주제 만들기·메시지 2개 보내기·주제 보관에만 허용. 실측은 계획 담당이 게이트를 켠 채로 한다. 실행 직전에 사용자에게 **대상 프로필 이름과 시험 프로젝트 이름을 질문에 그대로 적어** 확인받는다 | 도구는 첫 메시지를 보내기 전에 대상 프로젝트의 이름·ID와 멤버를 읽어 확인받은 값과 대조하고, 프로젝트가 `flowave`이거나 값이 다르거나 그 프로필이 멤버가 아니면 아무것도 보내지 않고 멈춘다(로컬 시험 서버 시험으로 확인). 그 뒤 10회 실측 결과(반영됨/끊김/알 수 없음의 횟수)를 verdict에 기록한다. 10회 모두 같으면 `.unknown` 표시를 실제 동작 문구로 바꾸는 보완을 내고, 섞이면 지금 문구를 유지하는 근거로 남긴다 |
+| 새 주제 흐름(사용자 추가 요청 2026-12-11): `+ New Topic`을 누르면 제목 입력 대신 "무엇을 할지" 묻는 창이 뜨고(복사·붙여넣기·파일 끌어다 놓기 가능), 입력하면 새 주제가 만들어져 그 지시문이 바로 들어가 직원이 일을 시작한다. 주제 이름은 그 프로젝트의 직원이 정하고, 사용자가 고칠 수 있으며, 매일 자정에 변화가 있던 주제만 이름을 다시 정한다 | 3차(후속 갈래가 끝난 뒤). 후속 갈래 INPUT의 편집 메뉴·끌어다 놓기와 PICKER의 입력창을 다시 쓰고, 플러그인·계약 변경(주제 만들기와 첫 메시지를 한 번에, 이름의 출처 표시, 자정 재선정)이 필요해 따로 계획한다. 구현 담당 | 세부 수락 기준은 3차 계획에서 정한다. 최소 조건: 제목 없이 주제가 만들어지고 첫 지시문이 한 번만 전달됨, 직원이 정한 이름이 주제에 붙음, 사용자가 고친 이름은 자동 재선정이 덮어쓰지 않음, 자정 재선정은 그날 새 메시지가 있던 주제만 대상 |
 | Slack·Discord 연동(폰) | 3차(별도 계획). 시작할 때 필요한 준비물(작업 공간, 봇 권한, 어느 프로젝트에 연결할지)만 질문한다. 구현 담당 | 폰의 Slack·Discord에서 직원에게 보낸 메시지와 그 답이 HEJO의 해당 프로젝트 주제에 보이고, 전용 앱 없이 동작한다. 세부 수락 기준은 3차 계획에서 정한다 |
 | 수동 확인 목록 | 1차 판정 때. 계획 담당이 확인표를 주고 사용자가 확인한다 | 한글 입력, 알림 권한, 로그인 항목, 전역 단축키, 다크·라이트 모양 다섯 가지 각각의 통과·실패를 verdict에 기록한다. 실패는 보완 계획으로 넘긴다 |
 | next-tasks 1(흑우 전환·flowave 고객 채널), 2(프로필별 `hejo_app` 활성화) | 1차 검토 뒤 운영 차례. 계획 담당이 백업을 먼저 만들고 실행한다(사용자 결정) | next-tasks의 각 "확인" 항목 충족. 시험 DM은 보내지 않는다 |
@@ -213,6 +230,7 @@
 | `MarkdownMetrics.referenceBodySize` 고정 사용 | 유지 + 확장 | 기준값은 그대로 두고 저장된 설정을 곱한다. 두 번째 크기 원본을 만들지 않는다 |
 | 창을 화면 안으로 제한하지 않는 경로(`TerminalPanel.constrainFrameRect`의 무제한 반환, `PetTerminalDocking.drag`·`hostFrameChanged`의 무제한 이동, 붙은 동안의 `placePet(constrained: false)`) | 교체 | REQ-15의 제한 계산 한 곳으로 바꾼다. "가장자리에서도 1:1"을 확인하던 기존 시험은 새 기준으로 고친다 |
 | 입력창 칩의 시스템 메뉴 세 개(`ComposerView`의 `modelMenu`·`effortMenu`·`permissionMenu`)와 모든 제공자를 한 줄로 늘어놓는 목록, ⌘/의 전체 목록 순환 | 교체 | REQ-16의 선택 창과 `ModelCatalog`로 바꾼다. 옛 메뉴 코드는 남기지 않는다 |
+| 입력창의 받는 직원 줄(보낼 수 있을 때), 입력창 `.onDrop`과 입력칸의 파일 끌기 처리 두 경로 | 제거·통합 | REQ-17. 받는 직원 줄은 보낼 수 없을 때만 남기고, 끌어다 놓기는 채팅 칸 한 경로로 합친다 |
 
 ## 6. 위험도와 증거 수준
 
@@ -246,11 +264,15 @@
 | 12.AC-01–04 | `bash scripts/hermes/gate-read.sh --self-test`(로컬 시험 서버 `fake_hermes_server.py`, Hermes 대시보드 미기동). AC-04에 적은 항목 전부 | 자동 |
 | 13.AC-01 | C5, 커밋 뒤 C8 | 자동 |
 | 14.AC-01–03 | `AppT:Settings/BodyTextSizeTests.swift`: 네 값·없는 값·잘못된 값의 해석, 저장 키. `AppT:Markdown/`에 크기 15일 때 본문·제목·코드·**표 글자** 크기가 15/13.5배인지 확인 추가, 기본값에서 기존 서식 시험 무변경 통과. **즉시 반영:** 표가 들어 있는 메시지를 이미 그려 둔 화면에서 저장값을 13.5 → 15로 바꾸면 화면을 새로 만들지 않고도 그 메시지의 본문과 표 글자가 15 기준으로 다시 그려진다(창을 다시 열어야만 바뀌는 회귀를 잡는다) | 자동 |
-| 15.AC-01–06 | `AppT:Pet/PetTerminalDockingTests.swift`: 오른쪽·왼쪽·위·아래 벽 각각에서 창이 보이는 영역 안에 머물고 펫만 이동, 막히지 않은 방향은 1:1, 되돌아오면 다시 1:1(시작 자리로 돌아오면 창도 시작 자리), 놓은 뒤 펫이 창 머리 위 가장 가까운 자리에 앉음, 다른 화면으로 넘기기, 보이는 영역보다 큰 창, 화면 구성 변경. `AppT:Window/PetDockRealWindowTests.swift`: 실제 창에서 펫을 화면 밖 방향으로 끌어도 창 프레임이 보이는 영역 안. 벽에 닿지 않는 끌기의 1:1 유지 | 자동 |
+| 15.AC-01–06 | `AppT:Pet/PetTerminalDockingTests.swift`: 오른쪽·왼쪽·위·아래 벽 각각에서 창이 보이는 영역 안에 머물고 펫만 이동, 막히지 않은 방향은 1:1, 되돌아오면 다시 1:1(시작 자리로 돌아오면 창도 시작 자리), 놓은 뒤 펫이 창 머리 위 가장 가까운 자리에 앉음, 다른 화면으로 넘기기, 보이는 영역보다 큰 창, 화면 구성 변경. `AppT:Window/PetDockRealWindowTests.swift`: 실제 창에서 펫을 화면 밖 방향으로 끌어도 창 프레임이 보이는 영역 안. 벽에 닿지 않는 끌기의 1:1 유지. **AC-06 성능:** `HEJO_PET_TIMING=1 swift test --package-path apps/macos/HejoApp --filter PetOpenTimingTests`를 연속 3번 실행해 3번 모두 종료 0(8묶음 각각 표본 10회 완전·시간 초과 0·`first` 중앙값 ≤34·열기 `ready` 중앙값 ≤180·`gap` ≤34가 9회 이상을 시험이 단언). 실패한 실행이 있으면 미충족으로 기록 | 자동 + 실행 측정 |
 | 16.AC-01–03·08·09 | `AppT:Terminal/ModelCatalogTests.swift`: AC-02의 예 그대로(최신·이전 분류, 5-10 대 5-9 숫자 비교, 날짜 꼬리 있음/없음, 날짜 꼬리만 있는 쌍, 숫자 없는 ID), 제공자 거르기와 구역 순서, 표시 이름 규칙과 규칙 밖 ID는 그대로, 다른 제공자가 현재일 때, 순환 계산(최신만·이전에서 시작·둘 미만). **통합(`AppT:Terminal/ControlInventoryComposerTests.swift`의 `i6` 갱신, 갈래 MODEL):** 가짜 서버의 모델 목록이 허용 제공자(`anthropic`의 최신 2개 + 이전 1개)일 때 `.cycleModel`이 `PUT /topics/topic_a/agents/atlas/settings`를 **정확히 한 번**, 다음 최신 모델의 `{provider, id}`로 보낸다. 목록이 제외 제공자(`example-provider`) 모델뿐이면 `.cycleModel` 뒤 그 경로의 `PUT`이 **0번**이다 | 자동 |
 | 16.AC-04–07 | `AppT:Terminal/ComposerPickerTests.swift`: 선택 창의 줄 구성(구역·체크·`이전 모델 (N)` 접힘과 펼침, 현재가 이전이면 펼쳐 열림), 검색(이름·ID, 대소문자, 이전 모델 포함, 결과 없음), 열 때 목록 다시 읽기와 실패 시 앞 목록 유지, 칩 글자·기호 종류·손쉬운 사용 이름. **키 조작(실제 선택 창이 쓰는 키 처리 진입점을 가짜 서버 하니스에 물려서):** 아래 화살표 두 번 뒤 Return → 강조된 줄의 모델로 `PUT /topics/topic_a/agents/atlas/settings`가 정확히 한 번 나가고 창이 닫힘. 위 화살표는 첫 줄에서 멈춤. Esc → `PUT` 0번이고 창이 닫힘. `이전 모델 (N)` 줄에서 Return → 펼쳐지고 `PUT` 0번. 추론·허용 선택 창도 Return 한 번에 해당 값의 `PUT` 한 번 | 자동 |
 | 16.AC-10 | `AppT:Settings/ModelChoiceTests.swift`: 설정 창 직원 탭의 모델 선택이 두 제공자만, 최신·이전 구역으로 나뉨. 고르면 `setModel`이 그 `{provider, id}`로 한 번 호출됨. 현재 모델이 두 제공자 밖일 때 `현재: <ID>` 줄, 두 제공자 모델이 없을 때 안내 줄, Hermes가 모델을 안 줄 때 직접 입력 칸 유지 | 자동 |
 | 16.AC-11 | 갈래 MODEL: `ControlInventoryComposerTests`의 `i6`에 있는 기존 단언을 유지한다(진행 중 변경 뒤 `settingsChangedWhileRunning`이 참, 허용 값 변경의 `applied == false` 보존, 추론·허용 순환의 `PUT` 본문). 갈래 PICKER: `ComposerPickerTests`에서 선택 창으로 고른 값이 `applied == false`로 돌아오면 칩에 미적용 표시가 붙고, 진행 중에 고르면 다음 턴 안내가 보임. 계약·플러그인 파일 무변경은 `git diff --stat <기준>..HEAD -- docs/api-contract.md docs/api-examples plugin`이 비어 있음으로 확인(구현 담당) | 자동 |
+| 17.AC-01 | 갈래 PICKER: `AppT:Terminal/ComposerPickerTests.swift`에 받는 직원 줄 시험 추가(마지막으로 답함·멘션·담당일 때 줄 없음, 멤버 아님·받는 직원 없음일 때 붉은 안내, 자리표시 문구·손쉬운 사용 이름 유지). `AppT:Terminal/RecipientDisplayTests.swift`는 무변경 통과 | 자동 |
+| 17.AC-02·03 | 갈래 INPUT: `AppT:Terminal/ComposerEditCommandTests.swift`. **자동(실제 창을 키 창으로, 키는 `NSApplication.sendEvent` 경로, 시험용 클립보드 주입):** ① 입력칸이 첫 응답자일 때 ⌘V → 시험용 클립보드의 글이 커서 자리에 들어감 ② ⌘A → 전체 선택, 이어 ⌘C → 시험용 클립보드에 그 글 ③ ⌘X → 글이 지워지고 시험용 클립보드에 들어감 ④ ⌘Z → 되돌아옴, ⇧⌘Z → 다시 실행됨 ⑤ 시험용 클립보드에 파일이 있으면 ⌘V가 `attachURLs` 정확히 한 번(글은 안 들어감) ⑥ 시험용 클립보드에 그림만 있으면 ⌘V가 그림 첨부 한 번 ⑦ ⌘↩·⌘/가 여전히 보내기·모델 순환으로 처리되고 글이 바뀌지 않음 ⑧ 입력칸의 오른쪽 클릭 메뉴(`menu(for:)`)에 잘라내기·복사·붙여넣기 항목이 있고 그 항목의 동작을 실행하면 ①·②·③과 같은 결과 ⑨ 같은 창의 일반 글 입력 칸(`NSTextField`)이 첫 응답자일 때 ⌘A가 전체 선택, 글을 친 뒤 ⌘Z가 되돌림(일반 칸은 일반 클립보드를 쓰므로 복사·붙여넣기는 자동으로 하지 않는다) ⑩ 주 메뉴에 여섯 항목과 표준 동작(selector)이 있음 ⑪ 모든 시험 전후로 일반 클립보드의 `changeCount`가 같음. **수동(판정 뒤 사용자 확인표에 그대로 넣는다):** ⓐ 말풍선의 글 일부를 끌어 선택하고 ⌘C → 다른 앱에 붙여넣어 같은 글인지 ⓑ 설정 창 연결 주소 칸에서 ⌘C·⌘V ⓒ 입력칸 오른쪽 클릭 → 붙여넣기 ⓓ 화면 캡처를 복사한 뒤 입력칸에서 ⌘V → 첨부 칩이 생기는지 | 자동 + 수동 |
+| 17.AC-04·05 | 갈래 INPUT: `AppT:Terminal/ChatDropTests.swift`: 파일 2개를 놓으면 `attachURLs`가 한 번, 두 파일로 불림. 폴더는 거절과 안내. 보관된 주제는 받지 않음. 한도 초과는 기존 오류 표시. 글 끌어다 놓기는 입력칸에 글로. 실제 창에서 끌기 정보를 흉내 내 메시지 목록 위와 입력창 위 양쪽에서 받는지, 놓기 한 번에 호출이 한 번인지 확인(동작하지 않던 원인의 재현 시험 포함) | 자동 |
+| 12.AC-01 정정 | 갈래 GATEFIX: `bash scripts/hermes/gate-read.sh --self-test`에서 `/projects/<id>` GET이 성공하고(가짜 서버 응답의 `customer_channel` 포함), `/projects/<id>/customer-channel`은 허용 목록 밖으로 거절되며 서버에 요청이 가지 않음. 나머지 23항목은 그대로 통과 | 자동 |
 | 전체 | C1–C7(커밋 전), 마지막 커밋(보고서 커밋 포함) 뒤 깨끗한 작업 트리에서 C1–C8. UI 스모크는 실행하지 않는다(6절) | 자동 |
 
 사용자 수동 확인(판정 뒤 안내): 버튼 올림·누름 느낌, 펫 열기·닫기 체감(실제 세 손가락 탭 포함), 끌어다 놓기, 실제 직원 답에서 도구·스킬 진행 줄, 본문 글자 크기, 그리고 next-tasks 7의 다섯 가지(한글 입력, 알림 권한, 로그인 항목, 전역 단축키, 다크·라이트 모양).
@@ -277,17 +299,20 @@
 - 금지: 실제 `~/.hermes`·실제 프로필·실제 서버·`/Applications`의 앱 접근과 변경, `hermes` 명령과 Hermes 대시보드 실행(임시 홈이어도 하지 않는다. `e2e-*.sh`·`ui-smoke/run.sh` 실행 포함), `git push`, 스키마 버전 변경, 이번 범위 밖 계약 변경, `.private-patterns` 열람, 수락 기준 완화.
 - 마무리(구현 담당): 통합 → C1–C7 → 계획 문서 포함 커밋(REQ-13) → `docs/changes/hejo-v1-1/impl-report.md` 작성(REQ별 근거, REQ-09 측정 전·후 표, 도달 증거 수준, 미검증 범위, `subagentRuns`) → 보고서 커밋 직전에 C5 → 보고서 커밋 → **그 마지막 커밋에서** 깨끗한 작업 트리로 C1–C8(로그 첫 줄에 `git rev-parse HEAD`). 이 마지막 커밋이 푸시 대상이자 개인정보 검사 대상이다. 보고서에는 자기 커밋의 C8 결과를 적을 수 없으므로 그 해시·종료 코드·로그 경로는 `result`에 적는다. 임시 폴더는 실행이 끝나면 지운다.
 
-### 9-2. 후속 갈래 (REQ-HV11-16, 1차 갈래가 끝난 뒤 시작)
+### 9-2. 후속 갈래 (REQ-HV11-15·16·17과 REQ-12 정정, 1차 갈래가 끝난 뒤 시작)
 
 1차의 CHAT 갈래가 `ComposerView.swift`를, FONT 갈래가 설정 창 파일을 고치고 있으므로 같은 파일을 동시에 바꾸지 않게 **1차 결과가 나온 뒤** 시작한다. 상태 블록의 `branches`가 공식 원본이다.
 
 | 갈래 | 요구 | 담당 파일 | 선행 | 난이도 | 완료 조건 |
 | --- | --- | --- | --- | --- | --- |
 | MODEL | 16(AC-01–03·08·09, AC-11의 통합 시험) | `App:Terminal/Logic/ModelCatalog.swift`, `App:Terminal/Logic/SettingsCycle.swift`, `App:Terminal/Model/`, `AppT:Terminal/ModelCatalogTests.swift`, `AppT:Terminal/ControlInventoryComposerTests.swift` | 없음 | 보통 | 8절 16의 첫 행과 AC-11 행(MODEL 몫) 시험, C3·C6 통과. ⌘/ 통합 시험(`i6`)을 이 갈래가 새 동작에 맞게 고치므로 MODEL만 끝난 상태에서 C6 전체가 통과한다 |
-| PICKER | 16(AC-04–07, AC-11의 화면 시험) | `App:Terminal/Views/ComposerView.swift`, `App:Terminal/Views/ComposerPickers.swift`, `App:Terminal/Views/ProviderGlyph.swift`, `AppT:Terminal/ComposerPickerTests.swift` | MODEL | 어려움 | 8절 16의 둘째 행과 AC-11 행(PICKER 몫) 시험, C3·C6 통과. `ControlInventoryComposerTests.swift`는 MODEL 담당이라 고치지 않는다. 화면 변경으로 그 파일의 시험이 깨지면 멈추고 구현 담당에게 알린다 |
+| PICKER | 16(AC-04–07, AC-11의 화면 시험), 17(AC-01, AC-05의 입력창 `.onDrop` 제거) | `App:Terminal/Views/ComposerView.swift`, `App:Terminal/Views/ComposerPickers.swift`, `App:Terminal/Views/ProviderGlyph.swift`, `AppT:Terminal/ComposerPickerTests.swift` | MODEL | 어려움 | 8절 16의 둘째 행과 AC-11 행(PICKER 몫), 17.AC-01 시험, C3·C6 통과. `ControlInventoryComposerTests.swift`는 MODEL 담당이라 고치지 않는다. 화면 변경으로 그 파일의 시험이 깨지면 멈추고 구현 담당에게 알린다 |
 | AGENTSET | 16(AC-10) | `App:Settings/Views/`, `App:Settings/Model/`, `AppT:Settings/ModelChoiceTests.swift` | MODEL | 보통 | 8절 16의 AC-10 행 시험과 C3·C6 통과. 고용 양식은 고치지 않는다 |
+| INPUT | 17(AC-02–05) | `App:Terminal/Views/ComposerTextView.swift`, `App:Terminal/Views/ChatView.swift`, `App:Terminal/Views/ChatDropZone.swift`, `App:App/`, `AppT:Terminal/ComposerEditCommandTests.swift`, `AppT:Terminal/ChatDropTests.swift`, `AppT:App/` | 없음 | 보통 | 8절 17의 둘째·셋째 행 시험과 C3·C6 통과. `ComposerView.swift`는 PICKER 담당이라 고치지 않는다(입력창의 옛 `.onDrop` 제거는 PICKER가 한다. 그 전까지 놓기가 두 번 처리되지 않게 채팅 칸 처리에서 한 번만 받도록 만든다) |
+| WINDOW | 15(전부) | `App:Pet/`, `App:Terminal/Window/`, `AppT:Pet/`, `AppT:Window/PetDockRealWindowTests.swift`, `AppT:Window/PetOpenTimingTests.swift`, `AppT:Window/TerminalWindowMinimumTests.swift` | 없음 | 어려움 | 8절 15행 시험과 C3·C6 통과. `PetOpenTimingTests`를 스스로 판정하는 시험으로 고치고(REQ-15 AC-06의 판정 방법) 연속 3번 실행의 결과 3개를 모두 보고서에 표로 적는다(실패한 실행 포함). 3번 모두 통과가 아니면 AC-06 미충족으로 보고한다. 1차에서 이 요구는 구현 담당에게 전달되지 않아 구현되지 않았다(1차 검토 V-1) |
+| GATEFIX | 12(AC-01 정정) | `scripts/hermes/` | 없음 | 단순 | 8절 "12.AC-01 정정" 행 시험과 C5 통과 |
 
-- 동시에 시작하는 묶음: MODEL 먼저(작은 순수 로직), 그 뒤 PICKER와 AGENTSET이 동시에. 가장 긴 선행 사슬: 2(MODEL → PICKER). 화면 두 갈래가 모두 `ModelCatalog`의 실제 타입을 써야 해서 MODEL을 선행으로 뒀다.
+- 동시에 시작하는 묶음: MODEL·INPUT·WINDOW·GATEFIX 네 갈래가 동시에 시작하고, MODEL이 끝나면 PICKER와 AGENTSET이 동시에 시작한다(나머지는 그와 무관하게 계속). 가장 긴 선행 사슬: 2(MODEL → PICKER). 화면 두 갈래가 모두 `ModelCatalog`의 실제 타입을 써야 해서 MODEL을 선행으로 뒀다. 나머지는 파일이 겹치지 않아 선행이 없다(INPUT은 `App:App/`과 채팅 칸, WINDOW는 `App:Pet/`과 `App:Terminal/Window/`).
 - 공유 파일(구현 담당만): `docs/`, `scripts/ui-smoke/`(칩 글자가 바뀐 부분, 실행하지 않음).
 - 금지와 마무리 순서는 9절과 같다(대시보드 미기동, 마지막 커밋에서 C1–C8, `impl-report.md`에 REQ-16 절 추가).
 

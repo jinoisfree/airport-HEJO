@@ -131,7 +131,8 @@ function makeBelt(width, height, count, style, seed){
     bags.innerHTML = b;
     if (!still) requestAnimationFrame(draw);
   }
-  requestAnimationFrame(draw);
+  draw(still ? 0 : 4000);            // 첫 그림은 바로 그린다(애니메이션 프레임이 오지 않는 환경에서도 보이게)
+  if (!still) requestAnimationFrame(draw);
   return svg;
 }
 

@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>HEJO 컨베이어벨트 사람 시안 (보완: 더 작게, 여러 움직임)</title>
+<style>
+  :root { --bg:#0C1522; --ink:#DFE6F0; --dim:#7D8BA0; --line:rgba(140,170,210,.35); --accent:#F2B01E; --room:rgba(20,34,54,.72); }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,"Apple SD Gothic Neo",sans-serif; padding:28px 32px 44px; }
+  h1 { font-size:18px; margin:0 0 6px; }
+  p.sub { color:var(--dim); font-size:13px; margin:0 0 20px; line-height:1.6; max-width:1100px; }
+  .cols { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+  .opt { background:var(--room); border:1.5px solid var(--line); border-radius:16px; padding:16px 18px 18px; }
+  .opt h2 { font:700 12px ui-monospace,monospace; letter-spacing:1.6px; color:var(--accent); margin:0 0 4px; }
+  .opt .desc { font-size:12px; color:var(--dim); margin:0 0 14px; max-width:330px; line-height:1.55; min-height:38px; }
+  .belts { display:flex; gap:18px; align-items:flex-end; }
+  .cell { text-align:center; }
+  .cell small { display:block; margin-top:8px; font:11px ui-monospace,monospace; color:var(--dim); letter-spacing:1px; }
+  .cell small b { display:block; color:var(--ink); font:600 12px -apple-system,"Apple SD Gothic Neo",sans-serif; letter-spacing:0; margin-bottom:2px; }
+  svg.belt { display:block; border-radius:14px; border:1.5px solid var(--line); background:rgba(223,230,240,.04); }
+  .real { border-left:1px dashed rgba(140,170,210,.25); padding-left:18px; }
+  .note { margin-top:20px; font-size:12.5px; color:var(--dim); line-height:1.7; max-width:1100px; }
+  .note b { color:var(--ink); }
+</style>
+
+<h1>컨베이어벨트 사람 시안</h1>
+<p class="sub">왼쪽 프로젝트 목록과 가운데 창 사이의 세로 벨트에, 주신 참고 그림처럼 <b>비스듬히 내려다본 작은 사람</b>이 캐리어·백팩·손가방 중 하나를 들고 지나갑니다.<br>
+실제 벨트 폭은 28, 어른 키는 약 15입니다(앞 시안의 4분의 3). 아이는 더 작습니다.</p>
+
+<div class="cols" id="cols"></div>
+
+<p class="note">
+<b>확인하실 것</b> — 사람 모양과 캐리어 끄는 모습이 참고 그림의 느낌과 맞는지, 크기가 이 정도면 되는지. 색은 정하신 대로 밝은 색입니다.<br>
+<b>움직임</b> — 서서 무빙워크를 타는 사람, 걸어서 앞질러 가는 사람, 뛰어가는 사람, 휴대폰을 보는 사람, 옆 사람과 이야기하는 두 사람이 섞여 나옵니다. 걷는 사람과 뛰는 사람은 벨트보다 빨리 지나가며, <b>앞사람을 옆으로 피해</b> 갑니다(사람을 뚫고 지나가지 않습니다). 뛰는 사람이 다 못 피하고 스치면 그 사람이 옆으로 살짝 밀리고 머리 위에 <b>흰 말풍선 느낌표</b>가 잠깐 뜹니다. 뛰는 사람이 있는 벨트에는 걷는 사람도 함께 있습니다.<br>
+<b>사람 종류</b> — 승객(어른, 아이, 어르신, 정장 차림, 모자 쓴 사람)과 공항 직원 여덟 가지(기장, 객실 승무원, 지상 유도원, 보안 요원, 수하물 직원, 정비사, 안내 직원, 환경 미화원). 열 명 중 서너 명이 직원입니다. 벨트마다 재미있는 캐릭터가 한 명 섞이고 몸 둘레에 은은한 빛이 납니다(밤의 영웅, 파란 영웅, 금빛 머리 무술가, 우주비행사, 공룡 옷 입은 손님 — 주신 그림의 느낌만 따라 새로 그렸고 가슴 글자는 HEJO의 H입니다). 머리 모양·옷·치마·피부색·든 가방이 사람마다 다릅니다.<br>
+<b>추격과 검거</b> — 재미있는 캐릭터가 벨트의 어느 지점(매번 무작위)에 오면 <b>경찰특공대 2~5명</b>이 뒤쪽 양옆에서 나타나 쫓고, 캐릭터는 <b>빠르게 달아납니다</b>. 추격이 검거로 끝날 확률은 70%입니다. 캐릭터는 30% 확률로 <b>넘어지고</b>(먼지와 '으악!' 말풍선) 2초 뒤에 일어나며, 넘어진 사이 특공대가 닿으면 잡힙니다. 잡히면 <b>포승줄</b>로 묶여 끌려가고, <b>벨트 끝까지 가면 달아난 것</b>입니다. 그다음에는 다른 캐릭터가 새로 나옵니다. 몸 둘레 빛은 여러 색이 천천히 돕니다. 재미있는 캐릭터가 곁을 지나가거나 특공대가 검거하는 순간에는 <b>둘레 사람들이 깜짝 놀라</b> 폴짝 뛰고 말풍선('헉!', '와!', '뭐야?', '잡혔다!')을 띄웁니다.<br>
+<b>공통</b> — 사람 수는 선택한 프로젝트의 오늘 토큰 사용량으로 정합니다. <b>작업이 없어도 기본 11명</b>이 있고, 사용량이 늘면 더 많아집니다(30만까지 11명 / 30만~100만 15명 / 100만 초과 20명, 경계값과 15·20명은 제안). 같은 프로젝트·같은 날에는 같은 사람들이 나옵니다. '동작 줄이기'에서는 멈춘 채로 서 있습니다. 참고 그림은 느낌만 따랐고 그대로 옮기지 않았습니다.
+</p>
+
+<script>
+// 시안용 그림. 실제 앱은 SwiftUI Canvas로 같은 모양을 그린다.
+const BG = '#0C1522', INK = '#DFE6F0';
+const SKIN = ['#F6C9A8','#EDB590','#D29A72','#B97F5A'];
+const HAIR = ['#23262E','#3B2A20','#6B4526','#8C6A3F','#B9B4AC'];
+const PANTS = ['#2D3A5A','#46506A','#6B5140','#1F2937','#7A8399'];
+const BRIGHT = ['#F26B4E','#2F80ED','#F2C94C','#27AE60','#9B6BDF','#E86AA6','#3FB6C9','#F4F1EA'];
+const CALM = ['#B4604F','#4E73A8','#B79A52','#4F8F6C','#7C68A6','#A8627F','#4C8E99','#AEB4BF'];
+const CREW = ['#5B8DEF','#8A9A3B','#D9734E','#9B6BDF','#3FB6C9'];        // 직원 아바타 색(예)
+const BAGS = ['#F2B01E','#FF7B72','#4CC38A','#5B8DEF','#B79CFF','#D9C7A0','#3FB6C9'];
+
+function rng(seed){ let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+function shade(hex, k){ // k<0 어둡게, k>0 밝게
+  const n = parseInt(hex.slice(1),16), f = c => Math.max(0, Math.min(255, Math.round(c + (k<0 ? c*k : (255-c)*k))));
+  return '#' + [n>>16&255, n>>8&255, n&255].map(f).map(v => v.toString(16).padStart(2,'0')).join('');
+}
+
+// 사람 하나: 발밑 가운데가 (0,0), 어른 키는 약 15. 참고 그림의 느낌을 따른다: 선이 아니라 면으로 채운 팔다리,
+// 통이 있는 바지와 윗옷(빛 받는 앞면과 어두운 옆면 두 톤), 작은 머리, 쐐기 모양 신발, 발밑의 옅은 그림자.
+// 대각선 앞쪽(오른쪽 아래)을 보고 있다. 왼쪽을 보는 사람은 좌우를 뒤집어 그린다.
+// act: stand(서서 감) · walk(걸어감) · run(뛰어감) · phone(휴대폰) · chat(옆 사람과 이야기)
+const P = n => (+n).toFixed(2);
+function seg(ax, ay, bx, by, wa, wb, fill){                                   // 굵기가 줄어드는 팔다리 한 마디(양 끝은 둥글게)
+  const dx = bx-ax, dy = by-ay, L = Math.hypot(dx,dy) || 1, nx = -dy/L, ny = dx/L;
+  return `<path d="M${P(ax+nx*wa/2)},${P(ay+ny*wa/2)} L${P(bx+nx*wb/2)},${P(by+ny*wb/2)} L${P(bx-nx*wb/2)},${P(by-ny*wb/2)} L${P(ax-nx*wa/2)},${P(ay-ny*wa/2)} Z" fill="${fill}"/>`
+    + `<circle cx="${P(ax)}" cy="${P(ay)}" r="${P(wa/2)}" fill="${fill}"/><circle cx="${P(bx)}" cy="${P(by)}" r="${P(wb/2)}" fill="${fill}"/>`;
+}
+// 경찰특공대: 주신 그림의 특징을 따른 덩치 큰 대원. 어깨와 윗팔이 크고 등이 굽었으며, 머리는 어깨 사이로 숙였다.
+// 검은 조끼(가슴 띠 또는 POLICE 글자, 주머니 셋), 윗팔 띠, 허벅지 주머니, 무릎 보호대, 끈 달린 검은 장화, 곤봉. 방패 든 대원도 있다.
+function swat(p, t){
+  const body = '#51648A', bodyD = '#3E4F72', bodyL = '#7286AD', K = '#11141C', pouch = '#6679A0', skin = p.skin;
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 10 : 5) + p.phase*6.28) : (moving ? .7 : 0);
+  const stride = run ? 2 : 1.1, lift = run ? 1.3 : .5, bob = moving ? -Math.abs(sw)*(run ? .45 : .2) : 0, shield = p.prop === 'shield';
+  let s = `<g transform="scale(.76 1.06)"><ellipse cx="0" cy=".4" rx="5.4" ry="1.5" fill="#000" opacity=".36"/>`;   // 참고 그림의 키와 너비 비율에 맞춘다
+  if (shield) {                                                             // 방패: 몸 옆 뒤쪽에 세운 큰 판(창, 손잡이, 둘레 못)
+    s += `<path d="M3,-14.2 Q6,-14.9 8.7,-13.9 L8.8,-.3 Q6,-1 3,-.5 Z" fill="#B3BDCB"/><path d="M8.1,-14.1 L8.7,-13.9 L8.8,-.3 L8.2,-.45 Z" fill="#8C97A9"/>`;
+    s += `<rect x="5" y="-12.7" width="2.9" height="1.1" rx=".25" fill="#8A95A8"/><rect x="5.35" y="-12.45" width="2.2" height=".6" rx=".15" fill="#F1F4F9"/>`;
+    for (let i = 0; i < 7; i++) s += `<circle cx="8.45" cy="${P(-13.2 + i*2)}" r=".13" fill="#7C8799"/><circle cx="${P(3.6 + i*.75)}" cy="${P(-14.25 - Math.sin(i/6*3.14)*.3)}" r=".13" fill="#7C8799"/>`;
+  }
+  s += `<g transform="translate(0 ${P(bob)}) ${run ? 'rotate(7 0 -5)' : ''}">`;
+  // 다리: 벌려 선 굵은 허벅지가 발목으로 가늘어진다
+  const leg = (side, f, col) => {
+    const hx = side*1.55, kx = side*1.75 + f.x*.5, ky = -3.3 + f.y*.4, ax = side*1.85 + f.x, ay = f.y - 1.7, fy = f.y;
+    return seg(hx, -6.2, kx, ky, 2, 1.6, col) + seg(kx, ky, ax, ay, 1.5, .95, col)
+      + `<rect x="${P((hx+kx)/2 + side*.55 - .6)}" y="${P(-5.6)}" width=".95" height="1.3" rx=".3" fill="${pouch}"/>`
+      + `<path d="M${P(kx-.85)},${P(ky-.15)} H${P(kx+.85)}" stroke="${K}" stroke-width=".45"/><ellipse cx="${P(kx+side*.15)}" cy="${P(ky-.1)}" rx=".7" ry=".65" fill="${K}"/>`
+      + seg(ax, ay, ax, fy-.45, .95, .9, K) + `<path d="M${P(ax-.55)},${P(fy-.75)} L${P(ax+side*1.55)},${P(fy-.55)} Q${P(ax+side*1.9)},${P(fy)} ${P(ax+side*1.4)},${P(fy)} L${P(ax-side*.55)},${P(fy)} Z" fill="${K}"/>`
+      + `<path d="M${P(ax-.3)},${P(ay+.3)} h.6 M${P(ax-.3)},${P(ay+.65)} h.6 M${P(ax-.3)},${P(ay+1)} h.6" stroke="#DDE3EE" stroke-width=".1"/>`;
+  };
+  s += leg(-1, { x: -sw*stride, y: -Math.max(0, sw)*lift }, bodyD) + leg(1, { x: sw*stride, y: -Math.max(0, -sw)*lift }, body);
+  s += `<path d="M-2.9,-6.9 Q0,-5.3 2.9,-6.9 L2.6,-5.5 Q0,-4.6 -2.6,-5.5 Z" fill="${bodyD}"/>`;
+  // 팔: 큰 윗팔과 어깨 덧댐, 윗팔 띠, 길게 내린 손
+  const arm = (side, col, hand) => {
+    const sx = side*4.15, ex = side*4.75 - side*sw*.25, ey = -7.6, hx = hand ? hand.x : side*4.45 - sw*side*.5, hy = hand ? hand.y : -4.5;
+    return seg(sx, -10.7, ex, ey, 2, 1.6, col) + seg(ex, ey, hx, hy, 1.45, 1.05, col)
+      + `<ellipse cx="${P(sx + side*.35)}" cy="-10.6" rx=".7" ry="1" fill="${bodyL}"/><path d="M${P(ex - .9)},${P(ey - .8)} Q${P(ex)},${P(ey - .45)} ${P(ex + .9)},${P(ey - .8)}" stroke="${K}" stroke-width=".55" fill="none"/>`
+      + `<circle cx="${P(hx)}" cy="${P(hy + .45)}" r=".75" fill="${skin}"/>`;
+  };
+  // 곤봉: 왼손에 비스듬히 든 검은 막대와 옆 손잡이
+  const lh = { x: -4.45 + sw*.5, y: -4.5 };
+  s += arm(-1, bodyD, lh);
+  s += `<path d="M${P(lh.x-1.5)},${P(lh.y-.1)} L${P(lh.x+4.4)},${P(lh.y+1.75)}" stroke="${K}" stroke-width=".55" stroke-linecap="round"/><path d="M${P(lh.x+.2)},${P(lh.y+.5)} l-.35,1.3" stroke="${K}" stroke-width=".45" stroke-linecap="round"/><circle cx="${P(lh.x)}" cy="${P(lh.y+.45)}" r=".75" fill="${skin}"/>`;
+  // 몸통: 둥글게 굽은 큰 윗몸, 검은 조끼, 가슴 띠, 주머니 셋
+  s += `<path d="M-2.9,-6.1 Q-4.9,-8.6 -4.5,-11 Q-3.8,-13.5 0,-13.6 Q3.8,-13.5 4.5,-11 Q4.9,-8.6 2.9,-6.1 Q0,-5.4 -2.9,-6.1 Z" fill="${body}"/>`;
+  s += `<path d="M-2.7,-12.9 Q0,-13.9 2.7,-12.9 L3.15,-6.75 Q0,-6 -3.15,-6.75 Z" fill="${K}"/>`;
+  if (shield) s += `<path d="M-2.3,-10.6 Q0,-10.95 2.6,-10.7 L2.7,-9.3 Q0,-9.5 -2.35,-9.2 Z" fill="#1B2030"/><g transform="translate(.15 -9.62) ${p.flip ? 'scale(-1 1)' : ''}"><text x="0" y="0" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="1.05" fill="#fff">POLICE</text></g>`;
+  else s += `<path d="M-3,-10.6 Q0,-11.1 3,-10.6 L3.1,-9.2 Q0,-9.7 -3.1,-9.2 Z" fill="${bodyL}"/>`;
+  for (const x of [-2.55, -.8, .95]) s += `<rect x="${x}" y="-8.7" width="1.6" height="1.9" rx=".45" fill="${pouch}"/><circle cx="${P(x+.8)}" cy="-8.3" r=".12" fill="${K}"/>`;
+  s += arm(1, body, shield ? { x: 5.6, y: -8.2 } : null);
+  // 머리: 어깨 사이로 숙인 머리. 격자무늬 검은 헬멧, 검은 보안경, 턱을 가린 검은 복면
+  const hx = .55, hy = -12.6;
+  s += `<ellipse cx="${hx}" cy="${P(hy+.9)}" rx="1.35" ry="1.45" fill="${skin}"/><path d="M${P(hx-1.3)},${P(hy+1.2)} Q${hx},${P(hy+.75)} ${P(hx+1.3)},${P(hy+1.2)} Q${P(hx+1.1)},${P(hy+2.9)} ${hx},${P(hy+3)} Q${P(hx-1.1)},${P(hy+2.9)} ${P(hx-1.3)},${P(hy+1.2)} Z" fill="${K}"/>`;
+  s += `<path d="M${P(hx-.95)},${P(hy+.25)} Q${hx},${P(hy+.05)} ${P(hx+1.3)},${P(hy+.3)} L${P(hx+1.1)},${P(hy+1)} Q${hx},${P(hy+.8)} ${P(hx-.8)},${P(hy+1)} Z" fill="#05070C"/>`;
+  s += `<path d="M${P(hx-1.75)},${P(hy+.35)} Q${P(hx-1.9)},${P(hy-1.75)} ${hx},${P(hy-1.8)} Q${P(hx+1.9)},${P(hy-1.75)} ${P(hx+1.75)},${P(hy+.35)} Q${hx},${P(hy-.15)} ${P(hx-1.75)},${P(hy+.35)} Z" fill="${K}"/>`;
+  s += `<path d="M${P(hx-1.6)},${P(hy-.45)} Q${hx},${P(hy-.9)} ${P(hx+1.6)},${P(hy-.45)} M${P(hx-1.35)},${P(hy-1.15)} Q${hx},${P(hy-1.5)} ${P(hx+1.35)},${P(hy-1.15)} M${P(hx-.9)},${P(hy-1.6)} V${P(hy)} M${hx},${P(hy-1.8)} V${P(hy-.15)} M${P(hx+.9)},${P(hy-1.6)} V${P(hy)}" stroke="#4A5470" stroke-width=".11" fill="none"/>`;
+  return s + '</g></g>';
+}
+
+// 금빛 머리 무술가: 사용자가 준 그림과 같은 모습으로 그린다(사용자 지시 2026-12-11). 옆으로 힘차게 달리는 무술가로,
+// 위로 솟은 금빛 머리, 소매 없는 주황 도복, 파란 속옷·허리띠·손목 보호대·장화. 몸 둘레에 금빛 기운이 피어오르고 불티가 튄다.
+function fighter(p, t){
+  const GI = '#F28A1E', GID = '#C8650F', GIL = '#FFB25A', UN = '#2459C0', UND = '#1A418F', SASH = '#2459C0', SASHD = '#1A418F', BAND = '#2459C0', BOOT = '#2459C0', BOOTD = '#1A418F', TRIM = '#F0C04A';
+  const skin = p.skin, skinD = shade(skin, -.17), skinL = shade(skin, .14), HAIR = '#FFDC3F', HAIRD = '#E9A81C', HAIRG = '#FFF6B0';
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run', tt = t === null ? p.phase*9 : t;
+  const sw = moving && t !== null ? Math.sin(t*(run ? 11.5 : 5.6) + p.phase*6.28) : (moving ? .82 : 0);
+  const stride = run ? 2.9 : 1.4, lift = run ? 2.1 : .65, bob = moving ? -Math.abs(sw)*(run ? .6 : .22) : Math.sin(tt*2.2)*.12, lean = run ? 14 : moving ? 4 : 0;
+  let s = `<ellipse cx="-.2" cy=".35" rx="3.6" ry="1.2" fill="#000" opacity=".34"/>`;
+  // 기운: 은은한 빛무리 위로 불꽃 혀가 번갈아 솟고, 작은 불티가 위로 떠오른다
+  for (let i = 0; i < 4; i++) s += `<ellipse cx="0" cy="-8" rx="${P(3 + i*1.05)}" ry="${P(8.2 + i*.95)}" fill="hsl(${P(44 + i*5 + Math.sin(tt*2 + i)*6)} 100% 64%)" opacity=".085"/>`;
+  for (let i = 0; i < 7; i++) {
+    const x = -4.4 + i*1.45, h = 7.5 + 3.2*Math.sin(tt*5.5 + i*1.9) + (i % 2)*2.2, wv = 1.15 + .25*Math.sin(tt*7 + i), y0 = -1.5 - (i % 3)*.8, bend = Math.sin(tt*4 + i*2.3)*1.1 - 1.2;
+    s += `<path d="M${P(x - wv)},${P(y0)} Q${P(x - wv*1.1)},${P(y0 - h*.55)} ${P(x + bend)},${P(y0 - h)} Q${P(x + wv*1.1)},${P(y0 - h*.5)} ${P(x + wv)},${P(y0)} Z" fill="hsl(${P(42 + i*3)} 100% ${i % 2 ? 80 : 66}%)" opacity="${i % 2 ? .13 : .17}"/>`;
+  }
+  for (let i = 0; i < 6; i++) { const u = (tt*.9 + i*.37 + p.phase) % 1; s += `<circle cx="${P(-4.5 + i*1.8 + Math.sin(tt*3 + i)*.6)}" cy="${P(-3 - u*14)}" r="${P(.28*(1 - u) + .08)}" fill="${i % 2 ? '#FFFBE0' : '#FFE27A'}" opacity="${P(.85*(1 - u))}"/>`; }
+  s += `<g transform="translate(0 ${P(bob)}) rotate(${lean} 0 -5)">`;
+  // 다리: 통 넓은 바지가 장화 위에서 모인다. 달릴 때 무릎을 높이 든다
+  const fA = { x: .7 + sw*stride, y: -Math.max(0, -sw)*lift }, fB = { x: -.6 - sw*stride, y: -Math.max(0, sw)*lift };
+  const leg = (hx, f, c, cb) => {
+    const kx = hx*.4 + f.x*.6 + (run ? 1.15 : .4), ky = -3.6 + f.y*.55 - (run ? .5 : 0), ax = f.x, ay = f.y - 2.05;
+    return seg(hx, -6.9, kx, ky, 2.1, 1.85, c) + seg(kx, ky, ax + .05, ay + .2, 1.85, 1.6, c)
+      + seg(ax, ay + .25, ax + .05, f.y - .55, 1.2, 1.1, cb) + `<path d="M${P(ax - .55)},${P(f.y - .8)} L${P(ax + .7)},${P(f.y - .85)} L${P(ax + 1.95)},${P(f.y - .25)} Q${P(ax + 2.05)},${P(f.y + .1)} ${P(ax + 1.5)},${P(f.y + .1)} L${P(ax - .55)},${P(f.y + .05)} Z" fill="${cb}"/>`
+      + `<path d="M${P(ax - .62)},${P(ay + .35)} L${P(ax + .7)},${P(ay + .3)}" stroke="${TRIM}" stroke-width=".42" stroke-linecap="round"/><path d="M${P(ax + .15)},${P(f.y - .7)} L${P(ax + 1.5)},${P(f.y - .2)}" stroke="#D8452F" stroke-width=".2"/>`;
+  };
+  s += leg(-.6, fB, GID, BOOTD) + leg(.65, fA, GI, BOOT);
+  const tied = p.tied;
+  // 뒤쪽 팔: 맨팔에 근육 결, 손목 보호대와 주먹
+  const armPose = front => {
+    if (tied) return front ? { e: { x: 2.3, y: -9.3 }, h: { x: 1.95, y: -7.5 } } : { e: { x: -2.2, y: -9.3 }, h: { x: -1.9, y: -7.5 } };
+    if (run) return front ? { e: { x: 2.2 - sw*.9, y: -8.9 }, h: { x: 3.5 - sw*1.9, y: -10.1 + Math.abs(sw)*.4 } } : { e: { x: -2.5 + sw*.9, y: -8.8 }, h: { x: -3.3 + sw*1.9, y: -7.3 - sw*.6 } };
+    if (moving) return front ? { e: { x: 2.3 - sw*.3, y: -8.9 }, h: { x: 2.6 - sw*.9, y: -7 } } : { e: { x: -2.2 + sw*.3, y: -8.9 }, h: { x: -2.3 + sw*.9, y: -7 } };
+    return front ? { e: { x: 2.6, y: -9.2 }, h: { x: 2.2, y: -7.6 } } : { e: { x: -2.5, y: -9.2 }, h: { x: -2.1, y: -7.6 } };   // 서 있을 때는 주먹을 허리춤에 쥔다
+  };
+  const arm = (front) => {
+    const { e, h } = armPose(front), sx = front ? 1.75 : -1.6, c = front ? skin : skinD, wx = e.x + (h.x - e.x)*.68, wy = e.y + (h.y - e.y)*.68;
+    return seg(sx, -11, e.x, e.y, 1.5, 1.25, c) + seg(e.x, e.y, h.x, h.y, 1.2, .95, c)
+      + (front ? `<path d="M${P(sx + .25)},${P(-10.6)} Q${P((sx + e.x)/2 + .45)},${P((-11 + e.y)/2)} ${P(e.x + .2)},${P(e.y - .3)}" stroke="${skinL}" stroke-width=".28" fill="none" stroke-linecap="round" opacity=".8"/>` : '')
+      + seg(wx, wy, h.x - (h.x - e.x)*.08, h.y - (h.y - e.y)*.08, 1.18, 1.08, BAND) + `<circle cx="${P(h.x)}" cy="${P(h.y)}" r=".68" fill="${c}"/><path d="M${P(h.x - .3)},${P(h.y - .1)} h.62" stroke="${shade(c, -.22)}" stroke-width=".14"/>`
+      + `<circle cx="${P(sx)}" cy="-11.05" r=".78" fill="${front ? UN : UND}"/>`;
+  };
+  s += arm(false);
+  // 허리띠 끝: 달리면 뒤로 길게 날린다
+  const fl = run ? 1.1 : moving ? .6 : .25, wv2 = Math.sin(tt*9 + p.phase*6)*.5;
+  s += `<path d="M-1.3,-7.1 Q${P(-2.4 - fl)},${P(-7.6 + wv2)} ${P(-2.9 - fl*1.5)},${P(-6.2 + wv2*1.4)} L${P(-2.5 - fl*1.4)},${P(-5.6 + wv2*1.2)} Q${P(-2 - fl)},${P(-6.7 + wv2)} -1.2,-6.5 Z" fill="${SASHD}"/><path d="M-1.3,-6.9 Q${P(-2.2 - fl*.8)},${P(-6.4 - wv2)} ${P(-2.6 - fl*1.1)},${P(-4.9 - wv2)} L${P(-2.1 - fl)},${P(-4.6 - wv2)} Q${P(-1.7 - fl*.6)},${P(-5.9 - wv2)} -1.1,-6.3 Z" fill="${SASH}"/>`;
+  // 몸통: 어깨가 넓은 소매 없는 도복. 깊게 파인 깃 사이로 남색 속옷이 보이고, 등 쪽은 어둡게, 가슴에 밝은 결
+  s += `<path d="M-1.95,-11.2 Q-1.6,-12 -.5,-12.05 L1.1,-12.1 Q2.15,-12 2.3,-11.2 L2,-6.8 L-1.75,-6.7 Z" fill="${GI}"/><path d="M-1.95,-11.2 Q-1.6,-12 -.5,-12.05 L-.45,-6.75 L-1.75,-6.7 Z" fill="${GID}"/>`;
+  s += `<path d="M-.35,-12.05 L.75,-9.3 L1.75,-12.08 Z" fill="${UN}"/><path d="M-.35,-12.05 L.75,-9.3" stroke="${GIL}" stroke-width=".28" stroke-linecap="round"/><path d="M1.75,-12.08 L.75,-9.3" stroke="${GID}" stroke-width=".28" stroke-linecap="round"/>`;
+  s += `<path d="M1.35,-10.6 Q2.15,-9.6 1.95,-7.9" stroke="${GIL}" stroke-width=".3" fill="none" opacity=".7" stroke-linecap="round"/>`;
+  s += `<path d="M-1.8,-7.55 L2.05,-7.7 L2,-6.75 L-1.75,-6.65 Z" fill="${SASH}"/><path d="M-1.8,-7.55 L-.45,-7.6 L-.45,-6.7 L-1.75,-6.65 Z" fill="${SASHD}"/><rect x=".55" y="-7.85" width=".95" height="1.25" rx=".25" fill="${SASH}" stroke="${SASHD}" stroke-width=".14"/>`;
+  s += arm(true);
+  if (tied) s += `<path d="M-2.9,-10.3 L3,-10.45 M-2.95,-9.6 L3.05,-9.75 M-2.95,-8.9 L3.05,-9.05" stroke="#E2BF7E" stroke-width=".42" stroke-linecap="round"/><path d="M-2.9,-9.95 L3,-10.1 M-2.95,-9.25 L3.05,-9.4" stroke="#A9823F" stroke-width=".16"/><circle cx="-2.75" cy="-9.6" r=".42" fill="#C99F58"/>`;
+  // 머리: 굳게 다문 얼굴(눈썹·눈·귀)과 위로 솟은 은빛 머리 일곱 갈래. 갈래 끝이 바람에 흔들리고 안쪽은 푸른 빛이 돈다
+  const hx = .5, hy = -13.6;
+  s += `<path d="M0,-11.9 L.15,-12.9 H1.05 L1.15,-11.9 Z" fill="${skinD}"/><ellipse cx="${hx}" cy="${hy}" rx="1.28" ry="1.42" fill="${skin}"/><ellipse cx="${P(hx - .75)}" cy="${P(hy + .15)}" rx=".3" ry=".42" fill="${skinD}"/>`;
+  s += `<path d="M${P(hx + .25)},${P(hy - .32)} L${P(hx + 1.1)},${P(hy - .12)}" stroke="#2A2F3D" stroke-width=".22" stroke-linecap="round"/><ellipse cx="${P(hx + .72)}" cy="${P(hy + .17)}" rx=".22" ry=".17" fill="#1E8F86"/><path d="M${P(hx + .55)},${P(hy + .82)} h.5" stroke="${shade(skin, -.35)}" stroke-width=".14" stroke-linecap="round"/>`;
+  const sway = Math.sin(tt*(run ? 10 : 3.5) + p.phase*6)*(run ? .55 : .25) - (run ? .9 : moving ? .35 : 0);
+  const SP = [[-1.3, .35, -2.5, -1.2, 0], [-1.2, -.55, -2.5, -3.1, 1], [-.75, -1.2, -1.5, -4.6, 0], [-.1, -1.42, -.15, -5.4, 1], [.5, -1.25, 1.05, -4.5, 0], [1.0, -.7, 1.95, -2.9, 1]];
+  s += `<path d="M${P(hx + 1.25)},${P(hy - .3)} Q${P(hx + 1.1)},${P(hy - 1.55)} ${hx},${P(hy - 1.5)} Q${P(hx - 1.4)},${P(hy - 1.5)} ${P(hx - 1.35)},${P(hy + .7)} Q${P(hx - .8)},${P(hy + .2)} ${P(hx - .55)},${P(hy - .45)} Q${P(hx + .4)},${P(hy - .95)} ${P(hx + 1.25)},${P(hy - .3)} Z" fill="${HAIRD}"/>`;
+  SP.forEach(([bx, by, tx, ty, lit], i) => {
+    const k = 1 + .06*Math.sin(tt*8 + i*1.7), ex = hx + tx*k + sway*(Math.abs(ty)/4.6), ey = hy + ty*k, nx = -(ty - by), ny = (tx - bx), L = Math.hypot(nx, ny) || 1, w = .82;
+    s += `<path d="M${P(hx + bx - nx/L*w)},${P(hy + by - ny/L*w)} Q${P(hx + (bx + tx)/2 - nx/L*w*1.25)},${P(hy + (by + ty)/2 - ny/L*w*1.25)} ${P(ex)},${P(ey)} Q${P(hx + (bx + tx)/2 + nx/L*w*.9)},${P(hy + (by + ty)/2 + ny/L*w*.9)} ${P(hx + bx + nx/L*w)},${P(hy + by + ny/L*w)} Z" fill="${lit ? HAIR : HAIRD}"/>`;
+    if (lit) s += `<path d="M${P(hx + bx)},${P(hy + by)} L${P(hx + (bx + ex - hx)/2)},${P(hy + (by + ey - hy)/2)}" stroke="${HAIRG}" stroke-width=".18" stroke-linecap="round" opacity=".8"/>`;
+  });
+  s += `<path d="M${P(hx + .1)},${P(hy - 1.2)} Q${P(hx + .9)},${P(hy - 1.3)} ${P(hx + 1.5 + sway*.2)},${P(hy - .2)} Q${P(hx + .85)},${P(hy - .75)} ${P(hx + .35)},${P(hy - .7)} Z" fill="${HAIR}"/>`;
+  return s + '</g>';
+}
+
+// 경찰특공대의 다른 체형 셋(정면 모습). 검은 옷, 걷어 올린 소매와 맨팔, 주머니 달린 조끼, 허리의 수갑, 손에 든 곤봉은 같고
+// 키와 몸매가 다르다: round(작고 배가 둥글다, 고글 헬멧) · slim(크고 호리호리하다, 얼굴 가리개 헬멧) · buff(크고 어깨가 벌어졌다, 방독면).
+const BUILDS = {
+  round: { top:-9.1,  sh:3.2, bulge:4.6, waist:2.5, hip:-4.5, arm:1.9,  thigh:1.15, hr:1.6,  v1:1.75, v2:2.75, foot:.8 },
+  slim:  { top:-12.9, sh:2.15, bulge:2.1, waist:1.8, hip:-8,   arm:.95, thigh:1.05, hr:1.35, v1:1.4,  v2:1.75, foot:.75 },
+  buff:  { top:-11.5, sh:4.1, bulge:3.5, waist:1.9, hip:-6.2, arm:2.3,  thigh:1.9,  hr:1.4,  v1:1.65, v2:2.3,  foot:1.6 },
+};
+function swat2(p, t){
+  const B = BUILDS[p.build], C = '#3F4352', CD = '#2F323F', V = '#1B1D26', VL = '#555A6B', K = '#12141B', CUFF = '#8A8F9C', skin = p.skin, skinD = shade(skin, -.18);
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 10.5 : 5.2) + p.phase*6.28) : (moving ? .7 : 0);
+  const lift = run ? 1.5 : .55, bob = moving ? -Math.abs(sw)*(run ? .45 : .2) : 0, mid = (B.top + B.hip)/2 + .5, wide = Math.max(B.sh, B.bulge);
+  let s = `<ellipse cx="0" cy=".35" rx="${P(wide + 1.3)}" ry="1.15" fill="#000" opacity=".36"/><g transform="translate(0 ${P(bob)}) ${run ? 'rotate(6 0 -5)' : ''}">`;
+  // 다리: 몸 아래에서 시작해 발목으로 가늘어지고 발은 작다. 어깨 벌어진 체형만 허벅지가 굵고 발을 벌린다
+  const leg = (side, up, col) => {
+    const hx = side*B.waist*.42, fx = side*B.foot, fy = -up - .4, kx = (hx + fx)/2 + side*(p.build === 'buff' ? .5 : .05), ky = (B.hip + fy)/2 + (p.build === 'buff' ? -.3 : .2);
+    return seg(hx, B.hip + .1, kx, ky, B.thigh*1.3, B.thigh*.8, col) + seg(kx, ky, fx, fy, B.thigh*.8, .42, col) + `<path d="M${P(fx - .35)},${P(fy + .1)} L${P(fx + side*.95)},${P(fy + .4)} L${P(fx - side*.35)},${P(fy + .45)} Z" fill="${K}"/>`;
+  };
+  s += leg(-1, Math.max(0, sw)*lift, CD) + leg(1, Math.max(0, -sw)*lift, C);
+  // 팔: 몸 바깥에 곧게 늘어뜨린다. 둥근 어깨와 짧은 소매(회색 접단), 그 아래는 굵은 맨팔과 주먹
+  const arm = (side, swing) => {
+    const ax = side*(wide + B.arm*.28), sy = B.top + 1.3, cy = B.top + (p.build === 'slim' ? 4.4 : 3.5), hx = ax - side*(p.build === 'round' ? .5 : .15), hy = B.hip + (p.build === 'slim' ? 1.2 : 1) + swing, c = side < 0 ? skinD : skin, cl = side < 0 ? CD : C;
+    return { hx, hy, svg: seg(ax, cy, (ax + hx)/2 + side*B.arm*.12, (cy + hy)/2, B.arm*1.08, B.arm*.95, c) + seg((ax + hx)/2 + side*B.arm*.12, (cy + hy)/2, hx, hy, B.arm*.95, B.arm*.62, c)
+      + `<ellipse cx="${P(hx)}" cy="${P(hy + .3)}" rx="${P(Math.max(.5, B.arm*.4))}" ry="${P(Math.max(.55, B.arm*.45))}" fill="${c}"/>`
+      + seg(side*(B.sh - .2), sy, ax, cy - .2, B.arm*1.5, B.arm*1.22, cl) + `<rect x="${P(ax - B.arm*.68)}" y="${P(cy - .35)}" width="${P(B.arm*1.36)}" height=".62" rx=".3" fill="${CUFF}"/>` };
+  };
+  const aL = arm(-1, sw*.5), aR = arm(1, -sw*.5);
+  // 몸통: 체형마다 다른 윤곽(둥근 배 · 좁고 곧은 몸 · 어깨에서 허리로 좁아지는 몸)
+  s += `<path d="M${P(-B.sh*.75)},${P(B.top)} Q${P(-B.sh - .5)},${P(B.top + .1)} ${P(-B.sh - .1)},${P(B.top + 1.7)} Q${P(-B.bulge - (p.build === 'round' ? .9 : 0))},${P(mid + (p.build === 'round' ? .6 : 0))} ${P(-B.waist)},${P(B.hip)} Q0,${P(B.hip + .8)} ${P(B.waist)},${P(B.hip)} Q${P(B.bulge + (p.build === 'round' ? .9 : 0))},${P(mid + (p.build === 'round' ? .6 : 0))} ${P(B.sh + .1)},${P(B.top + 1.7)} Q${P(B.sh + .5)},${P(B.top + .1)} ${P(B.sh*.75)},${P(B.top)} Z" fill="${C}"/>`;
+  s += aL.svg + aR.svg;
+  // 조끼: 어깨끈 달린 윗판(둥근 표식)과 주머니 칸이 있는 큰 아랫판(옆 고리), 허리띠 쇠, 수갑
+  const u0 = B.top + .15, l0 = mid - .1, l1 = B.hip - (p.build === 'round' ? .35 : .15);
+  s += `<path d="M${P(-B.v1)},${P(u0 - .5)} h.85 v.9 H${P(B.v1 - .85)} v-.9 h.85 L${P(B.v1 + .1)},${P(l0 + .3)} H${P(-B.v1 - .1)} Z" fill="${V}"/><path d="M${P(-B.v1 + .12)},${P(u0 - .2)} h.6 M${P(B.v1 - .72)},${P(u0 - .2)} h.6" stroke="${VL}" stroke-width=".2"/>`;
+  s += `<circle cx="0" cy="${P((u0 + l0)/2 + .45)}" r=".55" fill="${VL}"/><circle cx="0" cy="${P((u0 + l0)/2 + .45)}" r=".3" fill="${V}"/>`;
+  s += `<rect x="${P(-B.v2)}" y="${P(l0)}" width="${P(B.v2*2)}" height="${P(l1 - l0)}" rx=".45" fill="${V}"/><rect x="${P(-B.v2*.45)}" y="${P(l0 - .3)}" width=".4" height=".5" fill="${VL}"/><rect x="${P(B.v2*.45 - .4)}" y="${P(l0 - .3)}" width=".4" height=".5" fill="${VL}"/>`;
+  s += `<path d="M${P(-B.v2 + .25)},${P(l0 + (l1 - l0)*.36)} H${P(B.v2 - .25)} M${P(-B.v2 + .25)},${P(l0 + (l1 - l0)*.7)} H${P(B.v2 - .25)} M${P(-B.v2*.34)},${P(l0 + (l1 - l0)*.36)} V${P(l1 - .25)} M${P(B.v2*.34)},${P(l0 + (l1 - l0)*.36)} V${P(l1 - .25)}" stroke="${VL}" stroke-width=".15"/>`;
+  if (p.build !== 'slim') for (let i = 0; i < 3; i++) s += `<rect x="${P(-B.v2 - .45)}" y="${P(l0 + .5 + i*(l1 - l0 - 1)/3)}" width=".55" height=".4" rx=".1" fill="${V}"/><rect x="${P(B.v2 - .1)}" y="${P(l0 + .5 + i*(l1 - l0 - 1)/3)}" width=".55" height=".4" rx=".1" fill="${V}"/>`;
+  s += `<path d="M${P(-B.waist*.95)},${P(B.hip + .05)} Q0,${P(B.hip + .75)} ${P(B.waist*.95)},${P(B.hip + .05)}" stroke="${K}" stroke-width=".42" fill="none"/><rect x="-.32" y="${P(B.hip + .22)}" width=".64" height=".3" fill="#D8C39A"/>`;
+  s += `<g fill="none" stroke="#D5DCE8" stroke-width=".2"><circle cx="${P(B.waist*.6)}" cy="${P(B.hip + 1)}" r=".42"/><circle cx="${P(B.waist*.6 + .45)}" cy="${P(B.hip + 1.35)}" r=".42"/></g>`;
+  // 곤봉: 한 손에 비스듬히 든 검은 막대(어두운 바탕에서 보이게 밝은 테)
+  const bh = aL, bx = bh.hx, by = bh.hy + .3;
+  s += `<path d="M${P(bx - 1.1)},${P(by - .45)} L${P(bx + 4.6)},${P(by + 1.9)}" stroke="#666C7D" stroke-width=".78" stroke-linecap="round"/><path d="M${P(bx - 1.1)},${P(by - .45)} L${P(bx + 4.6)},${P(by + 1.9)}" stroke="${K}" stroke-width=".48" stroke-linecap="round"/><ellipse cx="${P(bx)}" cy="${P(by)}" rx="${P(Math.max(.5, B.arm*.4))}" ry="${P(Math.max(.55, B.arm*.45))}" fill="${skinD}"/>`;
+  // 머리: 검은 복면과 눈가만 보이는 고글, 그 위에 체형마다 다른 장비
+  const r0 = B.hr, cy = B.top - r0 + (p.build === 'round' ? .75 : .2);
+  s += `<path d="M${P(-r0*.8)},${P(B.top + .7)} L${P(-r0*.72)},${P(cy)} H${P(r0*.72)} L${P(r0*.8)},${P(B.top + .7)} Q0,${P(B.top + 1.3)} ${P(-r0*.8)},${P(B.top + .7)} Z" fill="${K}"/><circle cx="0" cy="${P(cy)}" r="${P(r0)}" fill="${K}"/>`;
+  s += `<path d="M${P(-r0*.74)},${P(cy - .5)} Q0,${P(cy - .8)} ${P(r0*.74)},${P(cy - .5)} L${P(r0*.7)},${P(cy + .28)} Q${P(r0*.3)},${P(cy + .55)} 0,${P(cy + .22)} Q${P(-r0*.3)},${P(cy + .55)} ${P(-r0*.7)},${P(cy + .28)} Z" fill="${shade(skin, -.3)}"/>`;
+  if (p.build !== 'buff') s += `<path d="M${P(-r0 - .15)},${P(cy - .45)} Q${P(-r0 - .2)},${P(cy - r0 - .6)} 0,${P(cy - r0 - .6)} Q${P(r0 + .2)},${P(cy - r0 - .6)} ${P(r0 + .15)},${P(cy - .45)} Q0,${P(cy - .95)} ${P(-r0 - .15)},${P(cy - .45)} Z" fill="${V}"/><path d="M${P(-r0 - .4)},${P(cy - .5)} Q0,${P(cy - 1.02)} ${P(r0 + .4)},${P(cy - .5)}" stroke="${VL}" stroke-width=".36" fill="none" stroke-linecap="round"/><rect x="-.28" y="${P(cy - r0 - .42)}" width=".56" height=".3" rx=".1" fill="${VL}"/>`;
+  if (p.build === 'slim') s += `<path d="M${P(-r0 - .25)},${P(cy - .5)} Q0,${P(cy - .95)} ${P(r0 + .25)},${P(cy - .5)} L${P(r0 + .05)},${P(cy + r0 + .75)} Q0,${P(cy + r0 + 1.1)} ${P(-r0 - .05)},${P(cy + r0 + .75)} Z" fill="#D6E0F0" opacity=".34"/><path d="M${P(-r0 - .25)},${P(cy - .5)} L${P(-r0 - .05)},${P(cy + r0 + .75)} Q0,${P(cy + r0 + 1.1)} ${P(r0 + .05)},${P(cy + r0 + .75)} L${P(r0 + .25)},${P(cy - .5)}" stroke="#AEB8C8" stroke-width=".14" fill="none"/>`;
+  if (p.build === 'buff') s += `<path d="M${P(-r0*.8)},${P(cy + .35)} Q0,${P(cy + .15)} ${P(r0*.8)},${P(cy + .35)} L${P(r0*.55)},${P(cy + r0 + .5)} H${P(-r0*.55)} Z" fill="#2C2F3A"/><circle cx="0" cy="${P(cy + r0*.78)}" r=".7" fill="#474C5B"/><circle cx="0" cy="${P(cy + r0*.78)}" r=".4" fill="${K}"/><circle cx="${P(-r0*.95)}" cy="${P(cy + r0*.7)}" r=".58" fill="#474C5B"/><circle cx="${P(-r0*.95)}" cy="${P(cy + r0*.7)}" r=".28" fill="${K}"/><circle cx="${P(r0*.95)}" cy="${P(cy + r0*.7)}" r=".58" fill="#474C5B"/><circle cx="${P(r0*.95)}" cy="${P(cy + r0*.7)}" r=".28" fill="${K}"/>`;
+  return s + '</g>';
+}
+
+function person(p, style, t){
+  if (p.fighter) return fighter(p, t);
+  if (p.bulk) return p.build ? swat2(p, t) : swat(p, t);
+  const shirt = p.shirt, shirtD = shade(shirt, -.26), shirtL = shade(shirt, .12), pants = p.pants, pantsD = shade(pants, -.22);
+  const skin = p.skin, skinD = shade(skin, -.16), hair = p.hair, SHOE = '#1B1F2A';
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 11 : 5.6) + p.phase*6.28) : (moving ? .8 : 0);   // 멈춘 그림에서는 걷는 자세 한 장면
+  const stride = run ? 2.5 : 1.3, lift = run ? 1.6 : .65, bob = moving ? -Math.abs(sw)*(run ? .5 : .22) : 0;
+  let s = `<ellipse cx="-.2" cy=".3" rx="3.5" ry="1.2" fill="#000" opacity=".34"/>`;
+  if (p.fun) {                                                             // 재미있는 캐릭터: 몸 둘레에 은은한 빛(천천히 숨 쉬듯 커졌다 작아진다)
+    const tt = t === null ? p.phase*9 : t, k = 1 + .07*Math.sin(tt*2.4 + p.phase*6.28), h0 = (p.phase*360 + tt*45) % 360;   // 빛깔이 겹마다 다르고 천천히 돈다
+    for (let i = 0; i < 5; i++) s += `<ellipse cx="0" cy="-7.7" rx="${P((2.9+i*1.05)*k)}" ry="${P((8+i*.95)*k)}" fill="hsl(${P((h0 + i*52) % 360)} 95% 68%)" opacity=".085"/>`;
+  }
+  const glove = p.gloves, gloveD = glove && shade(glove, -.25);
+  const pulls = p.bag === 'carrier';
+  // 끄는 캐리어: 세워서 살짝 기울인 상자(앞면·옆면·윗면), 길게 뽑은 손잡이를 뒷손이 잡는다
+  if (pulls) {
+    const c = p.bagColor, cD = shade(c, -.28), cL = shade(c, .18);
+    s += `<ellipse cx="-3.9" cy=".35" rx="2.2" ry=".8" fill="#000" opacity=".3"/><g transform="translate(-4 -.15) rotate(5)">`;
+    s += `<path d="M-.6,-5 V-6.75 H.75 V-5" stroke="#D5DCE8" stroke-width=".34" fill="none" stroke-linejoin="round"/>`;
+    s += `<path d="M1.3,-5 l.8,-.4 v4.5 l-.8,.4 Z" fill="${cD}"/><path d="M-1.3,-5 l.8,-.4 h2.6 l-.8,.4 Z" fill="${cL}"/>`;
+    s += `<rect x="-1.3" y="-5" width="2.6" height="4.5" rx=".4" fill="${c}"/><path d="M-.65,-4.6 V-.9 M0,-4.6 V-.9 M.65,-4.6 V-.9" stroke="${cD}" stroke-width=".2"/>`;
+    s += `<circle cx="-.9" cy="-.2" r=".36" fill="${SHOE}"/><circle cx="1.1" cy="-.3" r=".36" fill="${SHOE}"/></g>`;
+  }
+  // 수하물 카트: 앞에서 밀고 간다(짐 세 개)
+  if (p.prop === 'trolley') {
+    const a = '#F2B01E', b = '#5B8DEF', c = '#FF7B72';
+    s += `<ellipse cx="6.2" cy=".45" rx="3.6" ry="1.1" fill="#000" opacity=".3"/><path d="M3.3,-.9 V-7.3" stroke="#D5DCE8" stroke-width=".42" stroke-linecap="round"/>`;
+    s += `<path d="M3.1,-1.05 H8.7 L9.4,-.45 H3.8 Z" fill="#9AA5B8"/><circle cx="4.1" cy="0" r=".45" fill="${SHOE}"/><circle cx="8.9" cy="0" r=".45" fill="${SHOE}"/>`;
+    s += `<path d="M6.3,-4.7 l.6,-.3 v3.6 l-.6,.3 Z" fill="${shade(a,-.28)}"/><rect x="3.9" y="-4.7" width="2.4" height="3.6" rx=".3" fill="${a}"/>`;
+    s += `<path d="M8.8,-3.5 l.5,-.25 v2.4 l-.5,.25 Z" fill="${shade(b,-.28)}"/><rect x="6.7" y="-3.5" width="2.1" height="2.4" rx=".3" fill="${b}"/>`;
+    s += `<path d="M7,-6.3 l.5,-.25 v1.6 l-.5,.25 Z" fill="${shade(c,-.28)}"/><rect x="4.4" y="-6.3" width="2.6" height="1.6" rx=".3" fill="${c}"/>`;
+  }
+  s += `<g transform="translate(0 ${P(bob)}) ${run ? 'rotate(11 0 -6)' : ''}">`;
+  // 다리: 통이 있는 바지(치마면 맨다리), 무릎에서 한 번 꺾이고 신발은 앞을 향한 쐐기
+  const fA = { x: .6 + sw*stride, y: -Math.max(0, -sw)*lift }, fB = { x: -.55 - sw*stride, y: -Math.max(0, sw)*lift };
+  const lw = p.bulk ? [2.1, 1.75, 1.3] : p.skirt ? [.82, .72, .6] : [1.22, 1.02, .82], aw = p.bulk ? [1.5, 1.32, 1.1] : [1.1, .92, .78];
+  const leg = (hx, f, col) => {
+    const kx = hx*.45 + f.x*.55 + (run ? .7 : .18), ky = -3.6 + f.y*.45, ax = f.x, ay = f.y - .5;
+    return (p.bulk ? `<circle cx="${P(kx+.15)}" cy="${P(ky)}" r="1.05" fill="#12151F"/>` : '') + seg(hx, -7, kx, ky, lw[0], lw[1], col) + seg(kx, ky, ax, ay, lw[1], lw[2], p.boots ? (col === pants ? p.boots : shade(p.boots, -.22)) : col)
+      + `<path d="M${P(ax-.5)},${P(ay+.05)} L${P(ax+.45)},${P(ay-.05)} L${P(ax+1.35)},${P(ay+.35)} Q${P(ax+1.45)},${P(ay+.68)} ${P(ax+1)},${P(ay+.68)} L${P(ax-.5)},${P(ay+.6)} Z" fill="${p.boots || SHOE}"/>`;
+  };
+  const UP = p.bulk ? '<g transform="translate(0 .15) scale(1.36 1.07)">' : '<g transform="translate(0 -.7) scale(.86 1)">';   // 윗몸: 보통은 조금 올리고 좁혀 날씬하게, 덩치 큰 사람은 넓고 두껍게
+  s += UP;
+  // 재미있는 손님의 뒤쪽 부분: 망토, 꼬리
+  if (p.hero) s += `<path d="M-1.75,-11.3 Q${P(-4.4-sw*.8)},-8.2 ${P(-3.8-sw*1.3)},-3.4 L${P(-1.6-sw*.6)},-4.2 L-.4,-4.9 L1,-11.4 Z" fill="${p.cape}"/><path d="M-1.75,-11.3 Q${P(-4.4-sw*.8)},-8.2 ${P(-3.8-sw*1.3)},-3.4 L${P(-2.6-sw*.9)},-3.8 Q-2.9,-8 -1,-11.3 Z" fill="${shade(p.cape,-.22)}"/>`;
+  if (p.fun === 'dino') s += `<path d="M-1.2,-7.6 Q-4.8,-6.8 -5.5,-3.7 Q-2.9,-5 -.7,-5.5 Z" fill="${shirtD}"/>`;
+  s += '</g>' + leg(p.bulk ? -1 : -.5, fB, p.skirt ? skinD : pantsD) + leg(p.bulk ? 1.05 : .55, fA, p.skirt ? skin : pants) + UP;
+  if (p.skirt) s += `<path d="M-1.75,-7 L1.85,-7.15 L2.3,-3.7 L-.2,-3.35 L-2.1,-3.75 Z" fill="${pants}"/><path d="M-1.75,-7 L-.55,-7.05 L-.2,-3.35 L-2.1,-3.75 Z" fill="${pantsD}"/>`;
+  else s += (p.trunks ? `<path d="M-1.6,-7 L1.7,-7.15 L1.65,-6.3 L.25,-5.5 L-.25,-5.5 L-1.55,-6.2 Z" fill="${p.trunks}"/>` : '') + `<path d="M-1.6,-7 L1.7,-7.15 L1.6,-5.9 L-1.5,-5.8 Z" fill="${p.trunks ? 'none' : pants}"/><path d="M-1.6,-7 L-.5,-7.05 L-.45,-5.85 L-1.5,-5.8 Z" fill="${pantsD}"/>`;
+  // 뒤쪽 팔(몸 뒤에 그린다): 캐리어를 끌면 뒤로 뻗어 손잡이를 잡는다
+  const hB = pulls ? { x: -4.35, y: -6.25 } : run ? { x: -2.7 + sw*1.5, y: -8.4 } : { x: -2.15 + sw*stride*.5, y: -6.55 };
+  const eB = pulls ? { x: -2.9, y: -8.5 } : run ? { x: -2.6 + sw*.6, y: -9 } : { x: -2.1 + sw*.2, y: -8.5 };
+  if (p.tied) { hB.x = -1.95; hB.y = -7.3; eB.x = -2.25; eB.y = -9; }
+  if (p.prop === 'trolley') { hB.x = 3.75; hB.y = -6.6; eB.x = 1; eB.y = -8.2; }
+  if (p.prop === 'baton') { hB.x = -3.1; hB.y = -7.6; eB.x = -2.5; eB.y = -9; s += `<path d="M-3.1,-7.6 L-4.9,-6.1" stroke="#FF7A1A" stroke-width=".6" stroke-linecap="round"/>`; }
+  s += seg(-1.6, -10.8, eB.x, eB.y, aw[0], aw[1], shirtD) + seg(eB.x, eB.y, hB.x, hB.y, aw[1], aw[2], glove ? gloveD : shirtD) + `<circle cx="${P(hB.x)}" cy="${P(hB.y)}" r=".55" fill="${glove ? gloveD : skinD}"/>`;
+  if (p.club) s += `<path d="M${P(hB.x+.3)},${P(hB.y-.2)} L${P(hB.x-2)},${P(hB.y+2.1)}" stroke="#0B0D14" stroke-width=".5" stroke-linecap="round"/><circle cx="${P(hB.x)}" cy="${P(hB.y)}" r=".55" fill="${skinD}"/>`;
+  if (p.bag === 'backpack') {
+    const c = p.bagColor;
+    s += `<path d="M-3.45,-10.3 q0,-.8 .8,-.8 h1.1 v4.3 h-1.1 q-.8,0 -.8,-.8 Z" fill="${shade(c,-.25)}"/><path d="M-2.75,-11.1 h.9 q.7,0 .7,.7 v3 q0,.6 -.7,.6 h-.9 Z" fill="${c}"/>`;
+  }
+  // 몸통: 어깨가 넓고 아래로 살짝 좁아지는 윗옷. 왼쪽(뒤·옆면)은 어둡게, 가슴 쪽에 밝은 면 한 줄
+  s += `<path d="M-1.95,-10.9 Q-1.7,-11.55 -.6,-11.6 L.9,-11.65 Q1.95,-11.6 2.1,-10.9 L1.9,-6.15 L-1.75,-6 Z" fill="${shirt}"/>`;
+  s += `<path d="M-1.95,-10.9 Q-1.7,-11.55 -.6,-11.6 L-.55,-6.05 L-1.75,-6 Z" fill="${shirtD}"/><path d="M1.2,-11.6 Q1.95,-11.5 2.1,-10.9 L1.95,-7.5 L1.3,-7.5 Z" fill="${shirtL}" opacity=".55"/>`;
+  if (p.suit) s += `<path d="M-.1,-11.6 L.7,-8.6 L1.45,-11.62 Z" fill="#F4F1EA"/><path d="M.68,-11.3 L.45,-9.4 L.7,-8.9 L.95,-9.4 Z" fill="#C0392B"/>`;
+  else s += `<path d="M-.15,-11.6 L.65,-10.75 L1.4,-11.62 Z" fill="${skinD}"/>`;
+  if (p.fun === 'dino') s += `<ellipse cx=".75" cy="-8.6" rx=".95" ry="1.9" fill="#DDF3B8"/>`;
+  if (p.hero) {
+    s += `<path d="M-1.72,-6.75 L1.85,-6.9" stroke="${p.beltColor}" stroke-width=".55"/>`;
+    if (p.emblem === 'H') s += `<path d="M-.15,-10.55 H1.6 L1.75,-9.9 L.72,-8.6 L-.3,-9.9 Z" fill="#E5383B"/><path d="M.3,-10.25 V-9.35 M1.15,-10.25 V-9.35 M.3,-9.8 H1.15" stroke="#fff" stroke-width=".3" stroke-linecap="round"/>`;
+    else if (p.emblem) s += `<path d="M.75,-10.4 l.6,.85 l-.6,.85 l-.6,-.85 Z" fill="${p.emblem}"/>`;
+    if (p.collar) s += `<path d="M-1.6,-11.5 L-.2,-11.62 L.65,-10.6 L1.45,-11.64 L2,-11.2 L.7,-9.9 Z" fill="${p.cape}"/>`;
+  }
+  if (p.vest) s += `<path d="M-1.5,-11.45 L-.3,-11.6 L.65,-10.1 L1.5,-11.62 L1.98,-11 L1.87,-6.5 L-1.68,-6.35 Z" fill="${p.vest}"/><path d="M-1.5,-11.45 L-.55,-11.57 L-.55,-6.4 L-1.68,-6.35 Z" fill="${shade(p.vest,-.25)}"/>` + (p.vestPlain ? `<path d="M-.5,-9.75 L1.92,-9.85 L1.9,-9.05 L-.5,-8.95 Z" fill="#EEF2F8"/><path d="M-1.6,-9.7 L-.5,-9.75 L-.5,-8.95 L-1.62,-8.9 Z" fill="#B9C2D2"/><rect x="-.35" y="-8.45" width=".68" height="1.45" rx=".2" fill="#6C83B0"/><rect x=".45" y="-8.5" width=".68" height="1.45" rx=".2" fill="#6C83B0"/><rect x="1.22" y="-8.55" width=".62" height="1.45" rx=".2" fill="#6C83B0"/><rect x="-1.45" y="-8.4" width=".8" height="1.45" rx=".2" fill="#4F6288"/>` : `<path d="M-1.62,-8.9 L1.92,-9.05 M-1.64,-7.6 L1.9,-7.75" stroke="#EEF2F8" stroke-width=".42"/>`);
+  if (p.scarf) s += `<path d="M0,-11.55 L1.55,-11.4 L1,-10.2 L.55,-10.9 Z" fill="${p.scarf}"/>`;
+  if (p.badge) s += `<circle cx="1.3" cy="-10.2" r=".32" fill="#F2C94C"/>`;
+  if (p.epaulet) s += `<path d="M1.3,-11.6 L2.05,-11.15" stroke="#F2C94C" stroke-width=".42" stroke-linecap="round"/>`;
+  if (p.belt) s += `<path d="M-1.72,-6.75 L1.85,-6.9" stroke="#111418" stroke-width=".5"/>`;
+  if (p.bag === 'backpack') s += `<path d="M-.75,-11.55 L-.35,-8.2" stroke="${shade(p.bagColor,-.3)}" stroke-width=".5" stroke-linecap="round"/>`;
+  // 앞쪽 팔
+  let hA = run ? { x: 2.75 - sw*1.5, y: -8.6 } : { x: 2.3 - sw*stride*.5, y: -6.5 }, eA = run ? { x: 2.7 - sw*.6, y: -8.9 } : { x: 2.35 - sw*.2, y: -8.5 };
+  if (p.act === 'phone') { hA = { x: 1.2, y: -10.1 }; eA = { x: 2.75, y: -8.5 }; }
+  if (p.act === 'chat') { hA = { x: 3.5, y: -9.6 }; eA = { x: 2.75, y: -8.4 }; }
+  if (p.prop === 'trolley') { hA = { x: 3.9, y: -6.4 }; eA = { x: 2.7, y: -8.4 }; }
+  if (p.prop === 'baton') { hA = { x: 3.4, y: -12 }; eA = { x: 3.1, y: -9.9 }; }
+  if (p.tied) { hA = { x: 2, y: -7.3 }; eA = { x: 2.35, y: -9 }; }
+  if (p.prop === 'shield') { hA = { x: 2.9, y: -8.7 }; eA = { x: 2.5, y: -9.3 }; }
+  if (p.bag === 'handbag' && p.act !== 'chat' && p.act !== 'phone') {      // 손가방: 손 아래로 든 납작한 상자
+    const c = p.bagColor;
+    s += `<path d="M${P(hA.x-.55)},${P(hA.y+.3)} q.55,-1 1.1,0" stroke="${shade(c,-.35)}" stroke-width=".3" fill="none"/>`;
+    s += `<path d="M${P(hA.x+1.3)},${P(hA.y+.45)} l.5,-.25 v2.1 l-.5,.25 Z" fill="${shade(c,-.28)}"/><rect x="${P(hA.x-1.3)}" y="${P(hA.y+.45)}" width="2.6" height="2.1" rx=".3" fill="${c}"/>`;
+  }
+  s += seg(1.8, -10.8, eA.x, eA.y, aw[0], aw[1], shirt) + seg(eA.x, eA.y, hA.x, hA.y, aw[1], aw[2], glove || shirt) + `<circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".58" fill="${glove || skin}"/>`;
+  if (p.bulk) s += `<ellipse cx="2" cy="-10.5" rx=".62" ry=".85" fill="${shade(shirt,.22)}"/>`;
+  if (p.prop === 'shield') s += `<path d="M2.3,-12.6 Q3.5,-13 4.7,-12.5 L4.75,-1.2 Q3.5,-.8 2.3,-1.3 Z" fill="#B4BECC" opacity=".94"/><path d="M4.2,-12.75 Q4.5,-12.65 4.7,-12.5 L4.75,-1.2 Q4.5,-1.05 4.2,-1 Z" fill="#8E99AB"/><rect x="2.75" y="-11.6" width="1.2" height=".7" rx=".15" fill="#E6ECF5"/><circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".5" fill="${skin}"/>`;
+  if (p.tied) s += `<path d="M-2.75,-9.9 L2.85,-10.05 M-2.8,-9.2 L2.9,-9.35 M-2.8,-8.5 L2.9,-8.65" stroke="#E2BF7E" stroke-width=".42" stroke-linecap="round"/><path d="M-2.75,-9.55 L2.85,-9.7 M-2.8,-8.85 L2.9,-9" stroke="#A9823F" stroke-width=".16"/><circle cx="-2.6" cy="-9.2" r=".42" fill="#C99F58"/>`;   // 포승줄: 팔째로 몸통을 세 번 감고 옆구리에 매듭
+  if (p.cuffs) { const cx = eA.x + (hA.x-eA.x)*.7, cy2 = eA.y + (hA.y-eA.y)*.7; s += `<circle cx="${P(cx)}" cy="${P(cy2)}" r=".5" fill="#F2C94C"/><circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".58" fill="${skin}"/>`; }
+  if (p.prop === 'baton') s += `<path d="M${P(hA.x)},${P(hA.y)} L${P(hA.x+.45)},${P(hA.y-2.7)}" stroke="#FF7A1A" stroke-width=".6" stroke-linecap="round"/><circle cx="${P(hA.x+.45)}" cy="${P(hA.y-2.7)}" r=".42" fill="#FFD9A8"/>`;
+  if (p.bag === 'handbag' && (p.act === 'chat' || p.act === 'phone')) {    // 손이 바쁘면 어깨에 멘다
+    const c = p.bagColor;
+    s += `<path d="M1.6,-11.4 L2.3,-7.6" stroke="${shade(c,-.35)}" stroke-width=".32" fill="none"/><rect x="1.35" y="-7.7" width="2.2" height="1.9" rx=".35" fill="${c}"/>`;
+  }
+  if (p.act === 'phone') s += `<rect x=".55" y="-11.5" width="1" height="1.7" rx=".22" fill="#E8EEF9" stroke="#1b2130" stroke-width=".2"/>`;
+  // 머리: 작은 달걀 모양. 머리카락은 정수리와 뒤통수(왼쪽)를 덮는다
+  const hy = p.act === 'phone' ? .3 : 0, hx = .35, cy = -13.45 + hy;
+  s += `<g transform="${p.bulk ? 'translate(.13 -2.05) scale(.62 .8)' : 'translate(.05 -1.8) scale(.85)'}"><path d="M-.05,-11.3 L.1,-12.6 H1 L1.05,-11.3 Z" fill="${skinD}"/><ellipse cx="${hx}" cy="${P(cy)}" rx="1.3" ry="1.5" fill="${skin}"/>`;
+  if (p.longHair) s += `<path d="M${P(hx+1.3)},${P(cy-.35)} Q${P(hx+1.1)},${P(cy-1.65)} ${hx},${P(cy-1.6)} Q${P(hx-1.5)},${P(cy-1.6)} ${P(hx-1.5)},${P(cy)} Q${P(hx-1.7)},${P(cy+1.9)} ${P(hx-1.2)},${P(cy+2.9)} L${P(hx-.3)},${P(cy+2.6)} Q${P(hx-.75)},${P(cy+1)} ${P(hx-.3)},${P(cy-.2)} Q${P(hx+.5)},${P(cy-.85)} ${P(hx+1.3)},${P(cy-.35)} Z" fill="${hair}"/>`;
+  else s += `<path d="M${P(hx+1.3)},${P(cy-.3)} Q${P(hx+1.1)},${P(cy-1.65)} ${hx},${P(cy-1.6)} Q${P(hx-1.45)},${P(cy-1.6)} ${P(hx-1.4)},${P(cy+.5)} Q${P(hx-.9)},${P(cy+.3)} ${P(hx-.6)},${P(cy-.4)} Q${P(hx+.4)},${P(cy-.9)} ${P(hx+1.3)},${P(cy-.3)} Z" fill="${hair}"/>`;
+  const hat = p.hat || (p.cap ? 'cap' : null), hc = p.capColor;
+  if (p.bun) s += `<circle cx="${P(hx-1.35)}" cy="${P(cy+.35)}" r=".62" fill="${hair}"/>`;
+  if (hat === 'cap') s += `<path d="M${P(hx-1.4)},${P(cy-.45)} Q${P(hx-1.3)},${P(cy-1.75)} ${hx},${P(cy-1.75)} Q${P(hx+1.3)},${P(cy-1.75)} ${P(hx+1.35)},${P(cy-.55)} Z" fill="${hc}"/><path d="M${P(hx+.2)},${P(cy-.6)} L${P(hx+2.2)},${P(cy-.35)} L${P(hx+1.35)},${P(cy-.05)} Z" fill="${shade(hc,-.28)}"/>`;
+  if (hat === 'pilot') s += `<path d="M${P(hx-1.5)},${P(cy-.7)} Q${P(hx-1.9)},${P(cy-2.1)} ${hx},${P(cy-2.15)} Q${P(hx+1.9)},${P(cy-2.1)} ${P(hx+1.5)},${P(cy-.75)} Z" fill="${hc}"/><path d="M${P(hx-1.45)},${P(cy-.85)} L${P(hx+1.5)},${P(cy-.9)}" stroke="#F2C94C" stroke-width=".34"/><path d="M${P(hx+.2)},${P(cy-.7)} L${P(hx+2.15)},${P(cy-.4)} L${P(hx+1.3)},${P(cy-.12)} Z" fill="#0E1320"/>`;
+  if (hat === 'hard') s += `<path d="M${P(hx-1.5)},${P(cy-.5)} Q${P(hx-1.5)},${P(cy-2.05)} ${hx},${P(cy-2.05)} Q${P(hx+1.5)},${P(cy-2.05)} ${P(hx+1.5)},${P(cy-.55)} Z" fill="${hc}"/><path d="M${P(hx-1.7)},${P(cy-.5)} L${P(hx+2.05)},${P(cy-.42)}" stroke="${shade(hc,-.25)}" stroke-width=".45" stroke-linecap="round"/>`;
+  if (hat === 'swat') s += `<path d="M${P(hx-1.25)},${P(cy+.3)} Q${hx},${P(cy+.05)} ${P(hx+1.3)},${P(cy+.3)} Q${P(hx+1.15)},${P(cy+1.5)} ${hx},${P(cy+1.5)} Q${P(hx-1.05)},${P(cy+1.5)} ${P(hx-1.25)},${P(cy+.3)} Z" fill="#12151F"/>`
+    + `<path d="M${P(hx-1.6)},${P(cy-.15)} Q${P(hx-1.7)},${P(cy-2.1)} ${hx},${P(cy-2.1)} Q${P(hx+1.65)},${P(cy-2.1)} ${P(hx+1.6)},${P(cy-.6)} L${P(hx-.5)},${P(cy-.55)} L${P(hx-.6)},${P(cy+.7)} L${P(hx-1.55)},${P(cy+.7)} Z" fill="${hc}"/>`
+    + `<path d="M${P(hx-1.2)},${P(cy-1.5)} Q${hx},${P(cy-1.9)} ${P(hx+1.3)},${P(cy-1.45)} M${P(hx-1.5)},${P(cy-.95)} Q${hx},${P(cy-1.35)} ${P(hx+1.55)},${P(cy-.95)} M${P(hx-.6)},${P(cy-2)} V${P(cy-.6)} M${P(hx+.5)},${P(cy-2.05)} V${P(cy-.6)}" stroke="#3A4258" stroke-width=".12" fill="none"/>`
+    + `<path d="M${P(hx-.25)},${P(cy-.55)} L${P(hx+1.5)},${P(cy-.55)} L${P(hx+1.35)},${P(cy+.12)} L${P(hx-.15)},${P(cy+.08)} Z" fill="#05070C"/>`;
+  if (hat === 'pill') s += `<ellipse cx="${P(hx-.15)}" cy="${P(cy-1.5)}" rx="1" ry=".55" fill="${hc}"/>`;
+  // 재미있는 손님의 머리: 눈가리개, 우주 헬멧, 공룡 모자
+  if (p.mask === 'eye') s += `<path d="M${P(hx-.95)},${P(cy-.6)} Q${P(hx+.4)},${P(cy-.95)} ${P(hx+1.3)},${P(cy-.5)} L${P(hx+1.3)},${P(cy+.2)} Q${P(hx+.3)},${P(cy-.05)} ${P(hx-.85)},${P(cy+.25)} Z" fill="#1B1F2A"/>`;
+  if (p.mask === 'cowl') s += `<path d="M${P(hx-1.35)},${P(cy-.9)} L${P(hx-1.25)},${P(cy-2.7)} L${P(hx-.45)},${P(cy-1.7)} L${P(hx+.55)},${P(cy-1.7)} L${P(hx+1.2)},${P(cy-2.7)} L${P(hx+1.4)},${P(cy-.8)} L${P(hx+1.35)},${P(cy+.25)} Q${P(hx+.4)},${P(cy+.05)} ${P(hx-.2)},${P(cy+.5)} L${P(hx-.6)},${P(cy+1.5)} L${P(hx-1.45)},${P(cy+1.2)} Z" fill="#1B1F2A"/><path d="M${P(hx+.15)},${P(cy-.55)} l.5,.12 l-.5,.22 Z M${P(hx+.9)},${P(cy-.5)} l.42,.08 l-.42,.24 Z" fill="#fff"/>`;
+  if (p.fun === 'astro') s += `<circle cx="${hx}" cy="${P(cy)}" r="2.05" fill="#EEF2F8"/><ellipse cx="${P(hx+.55)}" cy="${P(cy+.1)}" rx="1.2" ry="1.25" fill="#22304F"/><path d="M${P(hx+.2)},${P(cy-.6)} q.6,-.3 1,.1" stroke="#8FB7FF" stroke-width=".3" fill="none" stroke-linecap="round"/>`;
+  if (p.fun === 'dino') s += `<path d="M${P(hx+1.4)},${P(cy-.2)} Q${P(hx+1.3)},${P(cy-1.95)} ${hx},${P(cy-1.95)} Q${P(hx-1.75)},${P(cy-1.95)} ${P(hx-1.65)},${P(cy+.9)} L${P(hx-.9)},${P(cy+1.45)} Q${P(hx-1)},${P(cy-.3)} ${P(hx-.3)},${P(cy-.6)} Q${P(hx+.6)},${P(cy-.95)} ${P(hx+1.4)},${P(cy-.2)} Z" fill="${shirt}"/>`
+    + `<path d="M${P(hx-.2)},${P(cy-1.9)} l.3,-.85 l.45,.8 Z M${P(hx-1.15)},${P(cy-1.6)} l-.25,-.9 l.75,.45 Z M${P(hx-1.7)},${P(cy-.5)} l-.75,-.5 l.75,-.35 Z" fill="#F2C94C"/><circle cx="${P(hx+.75)}" cy="${P(cy-1.15)}" r=".28" fill="#fff"/>`;
+  return s + '</g></g></g>';
+}
+
+// 공항에서 일하는 사람들. 옷·모자·소품만 다르고 몸 그리는 방식은 승객과 같다.
+const JOBS = {
+  pilot:    { label:'기장', shirt:'#24345C', pants:'#24345C', suit:true, hat:'pilot', capColor:'#24345C', cuffs:true, epaulet:true, bag:'carrier', bagColor:'#3A4253' },
+  crew:     { label:'객실 승무원', shirt:'#D93A54', pants:'#D93A54', skirt:true, hat:'pill', capColor:'#D93A54', scarf:'#F4F1EA', bun:true, bag:'carrier', bagColor:'#2B3350' },
+  marshal:  { label:'지상 유도원', shirt:'#2F5FA8', pants:'#27324A', vest:'#FF8A1F', hat:'cap', capColor:'#2F5FA8', prop:'baton', bag:'none' },
+  security: { label:'보안 요원', shirt:'#A9CCF2', pants:'#1F2937', hat:'pilot', capColor:'#1F2937', badge:true, belt:true, bag:'none' },
+  handler:  { label:'수하물 직원', shirt:'#3FB6C9', pants:'#27324A', vest:'#C6E535', hat:'cap', capColor:'#27324A', prop:'trolley', bag:'none' },
+  mechanic: { label:'정비사', shirt:'#4E86D9', pants:'#4E86D9', hat:'hard', capColor:'#F2C94C', belt:true, bag:'handbag', bagColor:'#D9412F' },
+  info:     { label:'안내 직원', shirt:'#8B5BE0', pants:'#2D3A5A', scarf:'#F2C94C', badge:true, bag:'none' },
+  cleaner:  { label:'환경 미화원', shirt:'#27AE60', pants:'#46506A', vest:'#F2C94C', hat:'cap', capColor:'#27AE60', bag:'handbag', bagColor:'#8B95A7' },
+};
+JOBS.swat = { label:'경찰특공대', bulk:true, shirt:'#566D99', pants:'#485C85', vest:'#141824', vestPlain:true, hat:'swat', capColor:'#141824', club:true, belt:true, bag:'none' };
+const JOB_KEYS = Object.keys(JOBS).filter(k => k !== 'swat');   // 특공대는 재미있는 캐릭터를 잡으러 올 때만 나온다
+// 재미있는 손님. 벨트마다 한 명만 섞인다. 특정 작품의 인물이 아니라 새로 그린 모습이다.
+const FUNS = {
+  astro: { label:'우주비행사', shirt:'#EEF2F8', pants:'#DCE3EE', bag:'backpack', bagColor:'#C9D2E3', aura:'#DDE8FF' },
+  night: { label:'밤의 영웅', hero:true, shirt:'#8E929C', pants:'#23262E', cape:'#2B2E38', mask:'cowl', gloves:'#1B1F2A', boots:'#8E929C', beltColor:'#C9CDD6', collar:true, bag:'none', aura:'#B9C6E8' },
+  blue:  { label:'파란 영웅', hero:true, shirt:'#3B8FE8', pants:'#3B8FE8', cape:'#E5383B', emblem:'H', gloves:'#E5383B', boots:'#E5383B', trunks:'#1F2A5C', beltColor:'#E5383B', collar:true, hair:'#1F2A44', bag:'none', aura:'#8CC8FF' },
+  fighter: { label:'금빛 머리 무술가', fighter:true, bag:'none', skin:'#F6C9A8' },
+  dino:  { label:'공룡 옷 입은 손님', shirt:'#3DBE6B', pants:'#3DBE6B', bag:'carrier', bagColor:'#FF7B72', aura:'#9BF0B4' },
+};
+const FUN_KEYS = Object.keys(FUNS);
+function applyFun(p, key){
+  return Object.assign(p, { skirt:false, longHair:false, suit:false, cap:false, hat:null, vest:null, scarf:null, badge:false, belt:false, cuffs:false, epaulet:false, bun:false, prop:null, job:null, hero:false, mask:null, gloves:null, boots:null, trunks:null, emblem:null, collar:false, fighter:false }, FUNS[key], { fun:key });
+}
+function applyJob(p, key){
+  Object.assign(p, { skirt:false, longHair:false, suit:false, cap:false, hat:null, vest:null, scarf:null, badge:false, belt:false, cuffs:false, epaulet:false, bun:false, prop:null, vestPlain:false, gloves:null, boots:null, bulk:false, club:false }, JOBS[key], { job:key });
+  if (p.prop && p.prop !== 'shield' && p.act !== 'walk') p.act = p.prop === 'trolley' ? 'walk' : 'stand';
+  return p;
+}
+const FORCE = new URLSearchParams(location.search).get('force'); window.__funs = [];   // 확인용: ?force=fall 이면 매번 넘어진다
+const STATS = window.__stats = { chases:0, caught:0, escaped:0, falls:0, caughtAfterFall:0, real:{ caught:0, escaped:0, zone:[0,0,0] }, big:{ caught:0, escaped:0, zone:[0,0,0] } };   // 확인용 집계
+const SPEED = { stand: 10, phone: 10, chat: 10, walk: 21, run: 40 };           // 벨트는 초당 10. 걷는 사람·뛰는 사람은 벨트보다 빨리 지나간다
+function makeBelt(width, height, count, style, seed, scale){
+  const r = rng(seed), people = [], span = height/scale + 26;
+  const shirts = style === 'bright' ? BRIGHT : style === 'calm' ? CALM : CREW;
+  const pick = a => a[Math.floor(r()*a.length)];
+  function one(act, i){
+    const kind = r();                                                         // 사람 종류: 어른 · 아이 · 어르신 · 정장 · 모자
+    const p = {
+      act, bag: pick(['carrier','backpack','handbag']),
+      bagColor: style === 'calm' ? shade(pick(BAGS), -.22) : pick(BAGS),
+      shirt: pick(shirts), pants: style === 'crew' ? pick(['#3A4253','#4A5368','#2B3140']) : pick(PANTS),
+      skin: pick(SKIN), hair: pick(HAIR), longHair: r() < .4, skirt: r() < .25, flip: r() < .5,
+      size: .92 + r()*.16, cap: false, suit: false, capColor: pick(BAGS),
+      x: 14 + (r()-.5)*9, y0: (i/count)*span + (r()-.5)*(span/count)*.8, phase: r(),
+    };
+    if (act !== 'chat' && act !== 'run' && r() < .36) { applyJob(p, pick(JOB_KEYS)); if (p.prop === 'trolley') p.x = p.flip ? 17 : 11; }  // 열 명 중 서너 명은 공항 직원
+    else if (kind < .16) { p.size *= .68; p.bag = 'backpack'; p.skirt = false; }    // 아이
+    else if (kind < .30) { p.hair = '#C9C5BD'; p.longHair = false; }           // 어르신
+    else if (kind < .44) { p.suit = true; p.skirt = false; if (style !== 'crew') p.shirt = pick(['#2B3350','#3A3F4B','#1F2937']); p.bag = pick(['carrier','handbag']); }
+    else if (kind < .58) { p.cap = true; p.longHair = false; }
+    if (act === 'run' && !p.job) { p.bag = 'backpack'; p.skirt = false; }                // 뛰는 사람은 백팩만
+    if (p.bag === 'carrier') p.x = p.flip ? Math.max(p.x, 13) : Math.min(p.x, 15);
+    return p;
+  }
+  const ACTS = ['stand','walk','phone','chat','run','stand','walk','phone'];
+  for (let i=0; people.length < count; i++){
+    let act = ACTS[Math.floor(r()*ACTS.length)];
+    if (act === 'chat' && people.length + 2 > count) act = 'stand';
+    const p = one(act, people.length);
+    if (act === 'chat') {                                                     // 두 사람이 마주 보고 나란히 선다
+      const q = one('chat', people.length); q.y0 = p.y0 + .6; p.x = 10.5; q.x = 17.5; p.flip = false; q.flip = true;
+      for (const m of [p,q]) if (m.bag === 'carrier') m.bag = 'handbag';
+      p.pair = true; people.push(p, q);
+    } else people.push(p);
+  }
+  // 구성 보정: 뛰는 사람은 한 벨트에 한 명까지, 뛰는 사람이 있으면 걷는 사람도 한 명 이상 있게 한다.
+  const solo = people.filter(q => q.act !== 'chat');
+  solo.filter(q => q.act === 'run').slice(1).forEach(q => { q.act = 'walk'; });
+  if (count >= 5 && !people.some(q => q.act === 'run')) { const q = solo.find(q => q.act === 'stand' && !q.job); if (q) { q.act = 'run'; q.bag = 'backpack'; q.skirt = false; } }
+  if (people.some(q => q.act === 'run') && !people.some(q => q.act === 'walk')) { const q = solo.find(q => (q.act === 'stand' || q.act === 'phone') && !q.prop); if (q) q.act = 'walk'; }
+  { const q = solo.find(q => (q.act === 'walk' || q.act === 'stand') && !q.job && q.size > .85) || solo.find(q => q.act !== 'run' && !q.prop) || solo[0];
+    if (q) q.size = Math.max(q.size, .95);                 // 재미있는 손님 한 명
+    if (q) { q.funIdx = Math.floor(seed/14) % FUN_KEYS.length; applyFun(q, FUN_KEYS[q.funIdx]); q.act = 'walk'; if (q.bag === 'carrier') q.x = q.flip ? Math.max(q.x, 13) : Math.min(q.x, 15); } }
+  // 추격: 재미있는 캐릭터가 벨트의 어느 지점(매번 무작위)에 오면 경찰특공대 2~5명이 뒤쪽 양옆에서 나타나 쫓는다.
+  // 캐릭터는 빠르게 달아난다. 특공대가 따라잡을 만큼 빠를 확률은 70%. 캐릭터는 30% 확률로 넘어지고 2초 뒤에 일어난다.
+  // 넘어진 사이 특공대가 닿으면 잡힌다. 잡히면 포승줄로 묶여 끌려가고, 벨트 끝까지 가면 달아난 것이다.
+  const fun = people.find(q => q.fun); let squad = [];
+  const SLOTS = [[-6.6,.8],[6.6,.8],[-5,-6],[5,-6],[0,-10]], Hb = height/scale, RUN = 46;
+  const plan = () => {
+    Object.assign(fun, { st:'free', tied:false, act:'walk', fallen:false, fallA:0, say:'', sayT:0 });
+    fun.squadN = 2 + Math.floor(r()*4);
+    // 추격의 결과는 시작할 때 정한다: 넘어짐 30%(넘어지면 잡힌다), 넘어지지 않은 추격 가운데 4/7은 특공대가 더 빨라 잡힌다 → 전체 검거율 70%
+    fun.willFall = r() < .3 || FORCE === 'fall'; fun.catcher = fun.willFall || r() < 4/7; fun.fallAt = .12 + r()*.4;
+    // 검거 위치가 벨트 처음부터 끝까지 고르게 나오도록: 잡히는 추격은 검거 목표 지점(길이의 10~95%)을 먼저 뽑고,
+    // 거기서 검거까지 달리는 거리(넘어지면 약 36, 아니면 약 50)만큼 앞에서 추격을 시작한다. 놓치는 추격은 5~85% 어디서나 시작한다.
+    fun.trigY = fun.catcher ? Math.max(.05*Hb, (.1 + r()*.85)*Hb - (fun.willFall ? 36 : 50)) : (.05 + r()*.8)*Hb;
+  };
+  if (fun) { plan(); window.__funs.push(fun); }
+  function stepArrest(dt){
+    if (!fun) return;
+    for (const m of squad) if (m.leaving) m.y += 21*dt;                    // 놓친 대원들은 걸어서 벨트를 빠져나간다
+    squad = squad.filter(m => m.y < span + 8);
+    if (fun._py !== undefined && fun.y < fun._py - span/2) {               // 벨트 끝을 지났다(달아났거나 끌려갔다): 다음 캐릭터로
+      if (fun.st === 'chase' || fun.st === 'fallen') { STATS.escaped++; (scale === 1 ? STATS.real : STATS.big).escaped++; }
+      for (const m of squad) { m.leaving = true; m.p.act = 'walk'; if (fun.tied) m.y = span + 99; }
+      fun.funIdx = (fun.funIdx + 1) % FUN_KEYS.length; applyFun(fun, FUN_KEYS[fun.funIdx]); fun.x = 14; plan();
+    }
+    fun._py = fun.y;
+    const mine = squad.filter(m => !m.leaving);
+    if (fun.st === 'free' && fun.y >= fun.trigY && fun.y < fun.trigY + 14) {
+      fun.st = 'chase'; fun.tm = 0; fun.act = 'run'; fun.wow = 1; fun.fell = false; STATS.chases++;
+      const v = fun.catcher ? RUN + 15 : RUN - 9;
+      for (let i = 0; i < fun.squadN; i++) {
+        const [ox, oy] = SLOTS[i];
+        const m = { ox, oy, v: v - i*1.2, x: ox < 0 ? -6 : ox > 0 ? 34 : 14, y: fun.y - 16 - i*3, p: applyJob({ act:'run', bag:'none', skin: pick(SKIN), hair: pick(HAIR), flip: ox > 0, size: .98 + r()*.06, phase: r(), bagColor:'#000', capColor:'#000' }, 'swat') }; m.p.build = [null, 'round', 'slim', 'buff'][Math.floor(r()*4)];
+        if (i % 2 === 1 && !m.p.build) m.p.prop = 'shield';
+        squad.push(m);
+      }
+    } else if (fun.st === 'chase' || fun.st === 'fallen') {
+      fun.tm += dt;
+      if (fun.st === 'chase' && fun.willFall && fun.tm >= fun.fallAt) { fun.st = 'fallen'; fun.fallT = 0; fun.willFall = false; fun.act = 'stand'; fun.fallen = true; fun.say = '으악!'; fun.sayT = 1.5; fun.fell = true; STATS.falls++; }
+      if (fun.st === 'fallen') {
+        fun.fallT += dt; fun.fallA = Math.min(1, fun.fallT/.22) * (fun.fallT > 1.7 ? Math.max(0, (2 - fun.fallT)/.3) : 1);
+        if (fun.fallT >= 2) { fun.st = 'chase'; fun.fallen = false; fun.fallA = 0; fun.act = 'run'; }
+      }
+      let lead = -1e9;
+      for (const m of mine) { m.y += m.v*dt; m.x += (fun.x + fun.dx + m.ox*.5 - m.x) * Math.min(1, dt*4); m.p.act = 'run'; lead = Math.max(lead, m.y); }
+      if (lead >= fun.y - 4.5) { fun.st = 'held'; fun.tm = 0; fun.act = 'stand'; fun.fallen = false; fun.fallA = 0; fun.tied = true; fun.wow = 1; fun.sayT = 0; STATS.caught++; { const z = scale === 1 ? STATS.real : STATS.big; z.caught++; z.zone[Math.max(0, Math.min(2, Math.floor(fun.y/Hb*3)))]++; }
+        for (const o of people) if (o !== fun && Math.abs(o.y - fun.y) < 32) { o.say = pick(['잡혔다!', '헉!', '어머!', '우와!']); o.sayC = '#1B2130'; o.sayT = 1.3; o.reactCd = 5; }   // 검거 순간에도 둘레 사람들이 놀란다
+        if (fun.fell) STATS.caughtAfterFall++; }
+    } else if (fun.st === 'held') { fun.tm += dt; if (fun.tm > 1) { fun.st = 'escort'; fun.act = 'walk'; } }
+    if (fun.st === 'held' || fun.st === 'escort') {
+      fun.x += (14 - fun.x) * Math.min(1, dt*3); fun.dx *= Math.pow(.05, dt);
+      for (const m of mine) { m.x += (fun.x + fun.dx + m.ox - m.x) * Math.min(1, dt*5); m.y += (fun.y + m.oy - m.y) * Math.min(1, dt*6); m.p.act = fun.st === 'held' ? 'stand' : 'walk'; }
+    }
+    fun.sayT = Math.max(0, fun.sayT - dt);
+    for (const o of people) {                                               // 둘레의 사람들: 재미있는 캐릭터가 지나가면 깜짝 놀라고, 특공대를 보면 옆으로 비켜 준다
+      if (o === fun) continue;
+      o.sayT = Math.max(0, (o.sayT || 0) - dt); o.reactCd = Math.max(0, (o.reactCd || 0) - dt);
+      if (Math.abs(o.y - fun.y) < 15 && o.reactCd <= 0) { o.say = pick(['헉!', '와!', '뭐야?', '!?', '우와!']); o.sayC = '#1B2130'; o.sayT = 1.3; o.reactCd = 5 + r()*3; }
+      for (const m of squad) if (Math.abs(o.y - m.y) < 9 && Math.abs(o.x + o.dx - m.x) < 7) { const side = Math.sign((o.x + o.dx) - m.x) || 1; o.push += (side*4.5 - o.push) * Math.min(1, dt*4); }
+    }
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','belt'); svg.setAttribute('width',width*scale); svg.setAttribute('height',height);
+  svg.setAttribute('viewBox',`0 0 ${width} ${height/scale}`);
+  const H = height/scale;
+  svg.innerHTML = `<defs><linearGradient id="f${seed}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${BG}"/><stop offset=".07" stop-color="${BG}" stop-opacity="0"/>
+      <stop offset=".93" stop-color="${BG}" stop-opacity="0"/><stop offset="1" stop-color="${BG}"/></linearGradient></defs>
+    <g class="stripes"></g><g class="people"></g><rect width="${width}" height="${H}" fill="url(#f${seed})"/>`;
+  const stripes = svg.querySelector('.stripes'), layer = svg.querySelector('.people');
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // 움직임 계산(프레임마다): 걷는 사람·뛰는 사람은 앞사람을 옆으로 피해 간다. 뛰는 사람이 스치면 그 사람은 옆으로 살짝 밀리고
+  // 머리 위에 흰 말풍선 느낌표가 잠깐 뜬다. 사람을 뚫고 지나가지 않는다.
+  for (const q of people) { q.y = q.y0; q.dx = 0; q.push = 0; q.wow = 0; }
+  const wrap = d => ((d % span) + span) % span;                              // 아래 방향 거리(벨트는 돈다)
+  function stepSim(dt){
+    stepArrest(dt);
+    for (const m of people){
+      m.y = wrap(m.y + SPEED[m.act]*dt);
+      m.push *= Math.pow(.04, dt); m.wow = Math.max(0, m.wow - dt);
+      if ((m.act !== 'walk' && m.act !== 'run') || m.tied) continue;
+      const reach = m.act === 'run' ? 20 : 11;                               // 이만큼 앞을 보고 미리 비킨다
+      let want = 0;
+      for (const o of people){
+        if (o === m || SPEED[o.act] >= SPEED[m.act]) continue;
+        const ahead = wrap(o.y - m.y), gapX = (o.x + o.dx + o.push) - (m.x + m.dx);
+        if (ahead < reach && Math.abs(gapX) < 7.5) {
+          const side = gapX === 0 ? (m.flip ? 1 : -1) : -Math.sign(gapX);    // 앞사람 반대쪽으로
+          const room = side < 0 ? (m.x - 5) : (23 - m.x);                    // 벨트 안에서 비킬 수 있는 만큼만
+          want = side * Math.min(7.5 - Math.abs(gapX) + Math.abs(m.dx), room);
+          if (m.act === 'run' && ahead < 3.2 && Math.abs(gapX) < 5.2 && o.wow <= 0) { // 다 못 피하고 스침
+            o.push = Math.sign(gapX || 1) * 2.6; o.wow = 1.1;
+          }
+        }
+      }
+      m.dx += (want - m.dx) * Math.min(1, dt * (m.act === 'run' ? 9 : 5));
+    }
+  }
+  let last = null;
+  function draw(ms){
+    const t = ms/1000, off = (t*10) % 12;
+    let s = ''; for (let y=-12+off; y<H; y+=12) s += `<rect x="0" y="${y}" width="${width}" height="2" fill="${INK}" opacity=".10"/>`;
+    stripes.innerHTML = s;
+    if (last === null) { const pre = +(new URLSearchParams(location.search).get('pre') || 12); for (let i=0;i<pre*30;i++) stepSim(1/30); }             // 처음에는 12초치를 미리 돌려 자연스러운 장면에서 시작
+    else { let dt = Math.min(.1, (ms - last)/1000); stepSim(dt); }
+    last = ms;
+    if (still && !people.some(q => q.wow > 0)) { const q = people.find(q => q.act === 'stand' || q.act === 'phone'); if (q) { q.wow = 1; q.push = 2.2; } }
+    const hop = p => p.sayT > 0 && !p.fun ? Math.sin(Math.min(1, (1.3 - p.sayT)/.32)*Math.PI)*1.7 : 0;   // 놀라면 살짝 폴짝 뛴다
+    const placed = people.map(p => ({ p, y: p.y - 4 - hop(p), x: p.x + p.dx + p.push })).concat(squad.map(m => ({ p: m.p, y: m.y - 4, x: m.x }))).sort((a,b) => a.y - b.y);
+    let b = '';
+    for (const {p, y, x} of placed){
+      const lie = p.fallA ? ` rotate(${P((p.flip ? -1 : 1)*84*p.fallA)})` : '';     // 넘어짐: 앞으로 고꾸라져 눕는다
+      b += `<g transform="translate(${x} ${y})${lie} scale(${p.flip ? -p.size : p.size} ${p.size})">${person(p, style, still ? null : t)}</g>`;
+      if (p.fallen && p.fallT < .5) { const g = p.fallT/.5; b += `<g opacity="${P(.5*(1-g))}" fill="#DFE6F0"><circle cx="${P(x-3-g*3)}" cy="${P(y-.5)}" r="${P(1+g*1.5)}"/><circle cx="${P(x+3+g*3)}" cy="${P(y-1)}" r="${P(.9+g*1.4)}"/><circle cx="${P(x)}" cy="${P(y+1.2+g)}" r="${P(.8+g*1.2)}"/></g>`; }
+      if (p.sayT > 0) {                                                       // 넘어질 때 말풍선
+        const k = Math.min(1, ((p.fun ? 1.5 : 1.3) - p.sayT)*8, p.sayT*5);
+        b += `<g transform="translate(${P(Math.max(7, Math.min(21, x)))} ${P(y - (p.fallen ? 9 : 16*p.size))}) scale(${P(Math.max(0,k)*.8)})"><path d="M-6.2,-6.4 h12.4 a1.8,1.8 0 0 1 1.8,1.8 v3 a1.8,1.8 0 0 1 -1.8,1.8 h-4.6 l-1.6,1.9 l-1.6,-1.9 h-4.6 a1.8,1.8 0 0 1 -1.8,-1.8 v-3 a1.8,1.8 0 0 1 1.8,-1.8 Z" fill="#fff"/><text x="0" y="-1.75" text-anchor="middle" font-size="3.6" font-weight="800" fill="${p.fun ? '#E5484D' : (p.sayC || '#1B2130')}" font-family="-apple-system, 'Apple SD Gothic Neo', sans-serif">${p.say}</text></g>`;
+      }
+      if (p.wow > 0 && !(p.sayT > 0)) {                                                        // 놀람: 머리 위 흰 말풍선에 느낌표
+        const k = Math.min(1, p.wow*4), top = y - 15.9*p.size;
+        b += `<g transform="translate(${x} ${top}) scale(${k})"><path d="M-2.4,-5.2 h4.8 a1.5,1.5 0 0 1 1.5,1.5 v2.6 a1.5,1.5 0 0 1 -1.5,1.5 h-1.5 l-.9,1.2 l-.9,-1.2 h-1.5 a1.5,1.5 0 0 1 -1.5,-1.5 v-2.6 a1.5,1.5 0 0 1 1.5,-1.5 Z" fill="#fff"/><rect x="-.42" y="-4.3" width=".84" height="2.4" rx=".4" fill="#E5484D"/><circle cx="0" cy="-1.05" r=".5" fill="#E5484D"/></g>`;
+      }
+      if (p.pair && (still || Math.floor(t*1.2 + p.phase*3) % 3 !== 0))
+        b += `<g transform="translate(14 ${y - 16.2*p.size})"><rect x="-3" y="-2.2" width="6" height="3.2" rx="1.6" fill="#fff" opacity=".95"/><circle cx="-1.4" cy="-.6" r=".45" fill="${BG}"/><circle cx="0" cy="-.6" r=".45" fill="${BG}"/><circle cx="1.4" cy="-.6" r=".45" fill="${BG}"/></g>`;
+    }
+    const holder = fun && squad.find(m => !m.leaving);
+    if (fun && fun.tied && holder) {           // 포승줄 끝은 맨 앞 대원이 잡는다
+      const fx = fun.x + fun.dx + fun.push - 2.3*fun.size, fy = fun.y - 4 - 9.9*fun.size, lx = holder.x + 2, ly = holder.y - 4 - 8*holder.p.size;
+      b += `<path d="M${P(fx)},${P(fy)} Q${P((fx+lx)/2)},${P(Math.max(fy,ly)+2.2)} ${P(lx)},${P(ly)}" stroke="#E2BF7E" stroke-width=".4" fill="none" stroke-linecap="round"/>`;
+    }
+    layer.innerHTML = b;
+    if (!still) requestAnimationFrame(draw);
+  }
+  draw(still ? 0 : 4000);
+  if (!still) requestAnimationFrame(draw);
+  return svg;
+}
+
+const LOADS = [['기본',11],['많음',15],['아주 많음',20]];   // 작업이 없어도 기본 11명
+const cols = document.getElementById('cols');
+{ // 벨트: 3배로 키운 네 단계 + 실제 크기
+  const box = document.createElement('div'); box.className = 'opt';
+  box.innerHTML = `<h2>벨트 위 모습 · 밝은 색</h2><p class="desc">왼쪽 세 칸은 3배 확대, 맨 오른쪽이 앱에서 보일 실제 크기입니다.</p><div class="belts"></div>`;
+  const row = box.querySelector('.belts');
+  LOADS.forEach(([label,n], li) => {
+    const cell = document.createElement('div'); cell.className = 'cell';
+    cell.appendChild(makeBelt(28, 480, n, 'bright', 224 + li*13 + li, 3));
+    const cap = document.createElement('small'); cap.innerHTML = `<b>${label}</b>${n}명 · 3배`; cell.appendChild(cap);
+    row.appendChild(cell);
+  });
+  const real = document.createElement('div'); real.className = 'cell real';
+  real.appendChild(makeBelt(28, 480, 11, 'bright', 224, 1));
+  const cap = document.createElement('small'); cap.innerHTML = `<b>실제 크기</b>기본 11명`; real.appendChild(cap);
+  row.appendChild(real);
+  cols.appendChild(box);
+}
+{ // 자세히 보기: 사람 한 명씩 8배
+  const box = document.createElement('div'); box.className = 'opt';
+  box.innerHTML = `<h2>사람 모양 자세히 · 8배</h2><p class="desc">새 참고 그림처럼 머리를 작게, 몸을 날씬하고 곧게, 다리를 길게 그렸습니다. 캐리어는 몸 옆에 세워 팔을 내려 손잡이를 잡습니다.</p><div class="belts" style="flex-wrap:wrap;max-width:520px;gap:10px 6px"></div>`;
+  const row = box.querySelector('.belts');
+  const base = { shirt:'#2F80ED', pants:'#2D3A5A', skin:'#F6C9A8', hair:'#23262E', bagColor:'#F2B01E', capColor:'#FF7B72', longHair:false, skirt:false, cap:false, suit:false, phase:.1 };
+  const SHOW = [
+    ['캐리어 끌며 걷기', { act:'walk', bag:'carrier' }],
+    ['백팩 메고 걷기', { act:'walk', bag:'backpack', shirt:'#F26B4E', longHair:true, hair:'#6B4526' }],
+    ['손가방 들고 서기', { act:'stand', bag:'handbag', shirt:'#F2C94C', skirt:true, longHair:true, pants:'#7A8399', bagColor:'#B79CFF' }],
+    ['뛰어가기', { act:'run', bag:'backpack', shirt:'#27AE60', bagColor:'#5B8DEF', cap:true }],
+    ['휴대폰 보기', { act:'phone', bag:'carrier', shirt:'#9B6BDF', bagColor:'#4CC38A', skin:'#D29A72' }],
+    ['이야기하기', { act:'chat', bag:'handbag', shirt:'#E86AA6', bagColor:'#D9C7A0' }],
+    ['정장', { act:'walk', bag:'carrier', suit:true, shirt:'#2B3350', bagColor:'#8B95A7', phase:.6 }],
+    ['어르신', { act:'stand', bag:'handbag', hair:'#C9C5BD', shirt:'#3FB6C9', bagColor:'#FF7B72' }],
+    ['아이', { act:'walk', bag:'backpack', shirt:'#F4F1EA', bagColor:'#FF7B72', kid:true, hair:'#3B2A20' }],
+  ];
+  for (const [label, o] of SHOW){
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const pp = Object.assign({}, base, o), k = o.kid ? .68 : 1;
+    cell.innerHTML = `<svg width="104" height="156" viewBox="-7.5 -17.2 13 19.45" style="background:rgba(223,230,240,.04);border:1px solid rgba(140,170,210,.2);border-radius:10px"><g transform="scale(${k})">${person(pp,'bright',null)}</g></svg><small><b>${label}</b></small>`;
+    row.appendChild(cell);
+  }
+  cols.appendChild(box);
+  const h = document.createElement('h2'); h.textContent = '공항에서 일하는 사람들 · 8배'; h.style.marginTop = '18px'; box.appendChild(h);
+  const row2 = document.createElement('div'); row2.className = 'belts'; row2.style.cssText = 'flex-wrap:wrap;max-width:520px;gap:10px 6px'; box.appendChild(row2);
+  const ACT = { pilot:'walk', crew:'walk', marshal:'stand', security:'stand', handler:'walk', mechanic:'walk', info:'phone', cleaner:'stand', swat:'stand' };
+  for (const key0 of JOB_KEYS.concat(['swat','swat2','round','slim','buff'])){
+    const key = JOBS[key0] ? key0 : 'swat';
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const pp = applyJob(Object.assign({}, base, { act: ACT[key], bag:'none', skin: key === 'security' || key === 'mechanic' ? '#D29A72' : '#F6C9A8' }), key);
+    if (key0 === 'swat2') pp.prop = 'shield';
+    if (BUILDS[key0]) { pp.build = key0; pp.skin = '#C98A63'; }
+    const wide = pp.prop === 'trolley' || key === 'swat';
+    cell.innerHTML = `<svg width="${wide ? 144 : 104}" height="156" viewBox="${BUILDS[key0] ? -9 : key === 'swat' ? -8 : -7.5} -17.2 ${wide ? 18 : 13} 19.45" style="background:rgba(223,230,240,.04);border:1px solid rgba(140,170,210,.2);border-radius:10px">${person(pp,'bright',null)}</svg><small><b>${JOBS[key].label}${({ swat2:' · 방패', round:' · 작고 둥근 체형', slim:' · 크고 호리호리한 체형', buff:' · 크고 어깨 벌어진 체형' })[key0] || ''}</b></small>`;
+    row2.appendChild(cell);
+  }
+  const h3 = document.createElement('h2'); h3.textContent = '재미있는 캐릭터 · 8배 (몸 둘레에 은은한 빛)'; h3.style.marginTop = '18px'; box.appendChild(h3);
+  const row3 = document.createElement('div'); row3.className = 'belts'; row3.style.cssText = 'flex-wrap:wrap;max-width:520px;gap:10px 6px'; box.appendChild(row3);
+  for (const key of FUN_KEYS.concat(['tied'])){
+    const cell = document.createElement('div'); cell.className = 'cell';
+    const pp = key === 'tied' ? Object.assign(applyFun(Object.assign({}, base, { act:'stand' }), 'blue'), { tied:true }) : applyFun(Object.assign({}, base, { act: ({ fighter:'run', night:'stand', dino:'walk', astro:'walk', blue:'walk' })[key] }), key);
+    cell.innerHTML = `<svg width="110" height="168" viewBox="-8 -20.7 15 22.9" style="background:rgba(223,230,240,.04);border:1px solid rgba(140,170,210,.2);border-radius:10px">${person(pp,'bright',null)}</svg><small><b>${key === 'tied' ? '포승줄에 묶인 모습' : FUNS[key].label}</b></small>`;
+    row3.appendChild(cell);
+  }
+}
+</script>
+</html>
