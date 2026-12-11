@@ -28,6 +28,12 @@ struct AppAdaptersTests {
         let approvals = try #require(set["approvals"] as? [String: Any])
         #expect(approvals["mode"] as? String == "manual")
         #expect(approvals["timeout"] as? Int == 120)
+        #expect(set["format_guide"] == nil)
+
+        let follow = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(formatGuide: .clear)))
+        #expect(follow.count == 1 && follow["format_guide"] is NSNull)
+        let off = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(formatGuide: .set(false))))
+        #expect(off.count == 1 && off["format_guide"] as? Bool == false)
     }
 
     @Test("서버 오류가 설정 창 오류로 옮겨진다(확인 요구·잘못된 값·없는 직원)")
@@ -46,8 +52,9 @@ struct AppAdaptersTests {
             profile: "mira", model: ModelRef(provider: "p", id: "m"), reasoning: "low",
             approvals: ApprovalConfig(mode: .off, timeout: 60),
             toolsets: [AgentToolset(name: "web", configured: false, enabled: true)],
-            skills: [AgentSkill(name: "s", enabled: false)])
+            skills: [AgentSkill(name: "s", enabled: false)], formatGuide: false, formatGuideSet: true)
         let mapped = PluginSettingsAPI.map(core)
+        #expect(!mapped.formatGuide && mapped.formatGuideSet)
         #expect(mapped.model == AgentModelRef(provider: "p", id: "m"))
         #expect(mapped.approvals.mode == .off && mapped.approvals.timeout == 60)
         #expect(mapped.toolsets == [ToolsetState(name: "web", enabled: true, configured: false)])

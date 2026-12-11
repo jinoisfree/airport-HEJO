@@ -37,9 +37,14 @@ struct SettingsAgentConfig: Equatable, Sendable {
     var skills: [SkillState]
     /// 추론을 '프로필 기본'으로 되돌리는 UI를 보일지. Hermes가 추론의 빈 값을 받지 않는 것으로 정해지면 `false`로 둬 숨긴다.
     var reasoningClearable: Bool = true
+    /// 이 직원에게 실제로 적용되는 서식 안내 값.
+    var formatGuide: Bool = true
+    /// 직원별 서식 안내 값을 저장해 두었는지. `false`면 앱 공통 설정(채팅 탭)을 따르는 중이다.
+    var formatGuideSet: Bool = false
 }
 
-/// 추론의 부분 저장 한 항목의 변경: 값으로 바꾸거나(`set`), 프로필 기본으로 되돌린다(`clear`, 서버에 명시적 `null`).
+/// 부분 저장 한 항목의 변경: 값으로 바꾸거나(`set`), 기본으로 되돌린다(`clear`, 서버에 명시적 `null`).
+/// 추론의 기본은 프로필 기본, 서식 안내의 기본은 앱 공통 설정이다.
 /// 항목 자체를 안 바꾸려면 `SettingsAgentConfigUpdate`의 그 필드를 `nil`로 둔다(본문에서 뺀다).
 /// 모델에는 쓰지 않는다: 모델은 직원(프로필)의 설정 자체라 되돌릴 대상이 없다(B1).
 /// HejoCore `AgentConfigUpdate`의 겹 옵셔널로 옮기기 쉽다: `nil`→`nil`, `.clear`→`.some(nil)`, `.set(v)`→`v`.
@@ -55,18 +60,20 @@ struct SettingsAgentConfigUpdate: Equatable, Sendable {
     var reasoning: SettingsValueChange<String>?
     var approvalMode: SettingsApprovalMode?
     var approvalTimeout: Int?
+    var formatGuide: SettingsValueChange<Bool>?
 
     init(
         model: AgentModelRef? = nil, reasoning: SettingsValueChange<String>? = nil,
-        approvalMode: SettingsApprovalMode? = nil, approvalTimeout: Int? = nil
+        approvalMode: SettingsApprovalMode? = nil, approvalTimeout: Int? = nil, formatGuide: SettingsValueChange<Bool>? = nil
     ) {
         self.model = model
         self.reasoning = reasoning
         self.approvalMode = approvalMode
         self.approvalTimeout = approvalTimeout
+        self.formatGuide = formatGuide
     }
 
-    var isEmpty: Bool { model == nil && reasoning == nil && approvalMode == nil && approvalTimeout == nil }
+    var isEmpty: Bool { model == nil && reasoning == nil && approvalMode == nil && approvalTimeout == nil && formatGuide == nil }
 }
 
 struct SettingsAgentSummary: Equatable, Sendable, Identifiable {

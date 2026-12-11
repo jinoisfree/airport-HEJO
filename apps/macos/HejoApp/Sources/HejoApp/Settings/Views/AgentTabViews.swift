@@ -142,6 +142,18 @@ struct AgentsTabView: View {
                 if config.reasoning != nil && config.reasoningClearable {
                     Button("추론을 프로필 기본으로 되돌리기") { Task { await model.clearReasoning() } }
                 }
+                Section(AgentSettingsText.formatGuideTitle) {
+                    Toggle(AgentSettingsText.formatGuideTitle, isOn: Binding(
+                        get: { config.formatGuide }, set: { on in Task { await model.setFormatGuide(on) } }))
+                        .accessibilityIdentifier(AgentSettingsText.formatGuideIdentifier)
+                    if config.formatGuideSet {
+                        Button(AgentSettingsText.formatGuideFollowCommon) { Task { await model.followCommonFormatGuide() } }
+                            .accessibilityIdentifier(AgentSettingsText.formatGuideFollowCommonIdentifier)
+                    } else {
+                        Text(AgentSettingsText.formatGuideFollowing).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(AgentSettingsText.formatGuideNote).font(.caption).foregroundStyle(.secondary)
+                }
                 Section("툴셋") {
                     ForEach(config.toolsets) { toolset in
                         Toggle(isOn: Binding(get: { toolset.enabled }, set: { on in Task { await model.setToolset(toolset.name, enabled: on) } })) {

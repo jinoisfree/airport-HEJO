@@ -7,6 +7,13 @@ enum AgentSettingsText {
     static let modelNotClearableNotice = "모델은 직원(프로필)의 설정이라 기본으로 되돌릴 수 없어요. 다른 모델을 골라 바꿔 주세요."
     static let offWarningTitle = "승인 없이 실행할까요?"
     static let offWarningMessage = "off로 바꾸면 이 직원은 위험한 명령도 묻지 않고 실행해요. Slack·Discord 같은 다른 경로에서도 마찬가지예요."
+    static let formatGuideTitle = "서식 안내"
+    static let formatGuideNote = "켜면 이 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(HEJO에만 저장·적용되고, 고객에게 보내는 글에는 쓰지 않아요)"
+    static let formatGuideFollowing = "앱 공통 설정을 따르는 중"
+    static let formatGuideFollowCommon = "공통 설정 따르기"
+    /// 접근성 식별자(AX 스모크가 찾는다).
+    static let formatGuideIdentifier = "settings.agents.formatGuide"
+    static let formatGuideFollowCommonIdentifier = "settings.agents.formatGuide.followCommon"
 }
 
 @MainActor
@@ -107,6 +114,18 @@ final class AgentSettingsModel: ObservableObject {
             await reread(profile)
             return false
         }
+    }
+
+    // MARK: 서식 안내(직원별)
+
+    /// 이 직원의 서식 안내 값을 저장한다(`format_guide: true|false`). 이후 앱 공통 설정과 무관하게 이 값이 쓰인다.
+    func setFormatGuide(_ on: Bool) async {
+        _ = await apply(SettingsAgentConfigUpdate(formatGuide: .set(on))) { $0.formatGuide == on && $0.formatGuideSet }
+    }
+
+    /// 이 직원의 서식 안내 값을 지워 앱 공통 설정을 따르게 한다(`format_guide: null`).
+    func followCommonFormatGuide() async {
+        _ = await apply(SettingsAgentConfigUpdate(formatGuide: .clear)) { !$0.formatGuideSet }
     }
 
     // MARK: S20 툴셋·스킬

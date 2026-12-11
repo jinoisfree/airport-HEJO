@@ -994,7 +994,7 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
 
         // 화면: 채팅 탭에 토글·설명·AX 이름이 있다.
         #expect(ChatSettingsModel.formatGuideTitle == "직원 답 서식 안내")
-        #expect(ChatSettingsModel.formatGuideNote == "켜면 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(고객에게 보내는 글에는 쓰지 않아요)")
+        #expect(ChatSettingsModel.formatGuideNote == "직원 탭에서 따로 정하지 않은 직원에게 쓰는 기본값이에요. 켜면 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(고객에게 보내는 글에는 쓰지 않아요)")
         let tabs = try String(
             contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Views/GeneralTabView.swift"),
             encoding: .utf8)

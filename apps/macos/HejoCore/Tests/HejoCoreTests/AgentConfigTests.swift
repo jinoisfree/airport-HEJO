@@ -16,7 +16,7 @@ private let configJSON = """
 
 private let defaultConfigJSON = """
 {"profile": "mira", "model": null, "reasoning": null, "approvals": {"mode": "manual", "timeout": 300},
- "toolsets": [], "skills": []}
+ "toolsets": [], "skills": [], "format_guide": true, "format_guide_set": false}
 """
 
 private let confirmationBody = """

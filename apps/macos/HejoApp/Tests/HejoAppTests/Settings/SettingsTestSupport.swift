@@ -143,6 +143,8 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     /// 서식 안내 읽기·저장이 실패하는 경우(S27).
     var formatGuideReadFailure: SettingsAPIError?
     var formatGuideWriteFailure: SettingsAPIError?
+    /// `PUT /agents/{profile}/config`가 실패하는 경우(요청은 기록되고 값은 그대로).
+    var agentConfigWriteFailure: SettingsAPIError?
     private var archived: [ArchivedTopic]
     private var requestLog: [String] = []
     var status = ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "loopback")
@@ -200,7 +202,13 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         }
         if let mode = update.approvalMode { parts.append("approvals.mode=\(mode.rawValue)") }
         if let timeout = update.approvalTimeout { parts.append("approvals.timeout=\(timeout)") }
+        switch update.formatGuide {
+        case .set(let on)?: parts.append("format_guide=\(on)")
+        case .clear?: parts.append("format_guide=null")
+        case nil: break
+        }
         log("PUT /agents/\(profile)/config \(parts.joined(separator: " ")) confirm=\(confirm)")
+        if let agentConfigWriteFailure { throw agentConfigWriteFailure }
         return try lock.withLock {
             guard var config = configs[profile] else { throw SettingsAPIError.profileNotFound }
             if let model = update.model {
@@ -218,6 +226,12 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
             if let timeout = update.approvalTimeout {
                 guard ApprovalTimeoutRule.range.contains(timeout) else { throw SettingsAPIError.invalidValue(message: "범위 밖") }
                 config.approvals.timeout = timeout
+            }
+            // 직원별 값이 없으면 실제 적용 값은 앱 공통 값이다.
+            switch update.formatGuide {
+            case .set(let on)?: config.formatGuide = on; config.formatGuideSet = true
+            case .clear?: config.formatGuide = guide; config.formatGuideSet = false
+            case nil: break
             }
             configs[profile] = config
             return config
@@ -293,7 +307,11 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     func setFormatGuide(_ on: Bool) async throws -> Bool {
         log("PUT /settings {format_guide: \(on)}")
         if let formatGuideWriteFailure { throw formatGuideWriteFailure }
-        return lock.withLock { guide = on; return guide }
+        return lock.withLock {
+            guide = on
+            for (profile, config) in configs where !config.formatGuideSet { configs[profile]?.formatGuide = on }
+            return guide
+        }
     }
 
     func archivedTopics() async throws -> [ArchivedTopic] { log("GET /topics?archived=true"); return lock.withLock { archived } }

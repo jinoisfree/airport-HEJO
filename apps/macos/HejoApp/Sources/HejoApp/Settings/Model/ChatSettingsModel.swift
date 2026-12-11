@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 final class ChatSettingsModel: ObservableObject {
     static let formatGuideTitle = "직원 답 서식 안내"
-    static let formatGuideNote = "켜면 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(고객에게 보내는 글에는 쓰지 않아요)"
+    static let formatGuideNote = "직원 탭에서 따로 정하지 않은 직원에게 쓰는 기본값이에요. 켜면 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(고객에게 보내는 글에는 쓰지 않아요)"
     /// 접근성 식별자(AX 스모크가 찾는다).
     static let formatGuideIdentifier = "settings.chat.formatGuide"
 

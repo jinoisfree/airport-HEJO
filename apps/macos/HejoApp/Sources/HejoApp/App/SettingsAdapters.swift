@@ -147,10 +147,11 @@ struct PluginSettingsAPI: SettingsServerAPI {
             approvals: SettingsApprovalValues(
                 mode: SettingsApprovalMode(rawValue: config.approvals.mode.rawValue) ?? .smart, timeout: config.approvals.timeout),
             toolsets: config.toolsets.map { ToolsetState(name: $0.name, enabled: $0.enabled, configured: $0.configured) },
-            skills: config.skills.map { SkillState(name: $0.name, enabled: $0.enabled) })
+            skills: config.skills.map { SkillState(name: $0.name, enabled: $0.enabled) },
+            formatGuide: config.formatGuide, formatGuideSet: config.formatGuideSet)
     }
 
-    /// 설정 창의 변경 표현을 HejoCore 요청으로 옮긴다. 모델: 값 또는 생략. 추론: 항목 없음 → `nil`(키 생략), `.clear` → `.some(nil)`(명시적 null), `.set` → 값.
+    /// 설정 창의 변경 표현을 HejoCore 요청으로 옮긴다. 모델: 값 또는 생략. 추론·서식 안내: 항목 없음 → `nil`(키 생략), `.clear` → `.some(nil)`(명시적 null), `.set` → 값.
     static func map(_ update: SettingsAgentConfigUpdate) -> AgentConfigUpdate {
         var core = AgentConfigUpdate()
         // 모델은 값으로만 보낸다(직원 프로필의 모델 설정을 null로 비우는 경로는 없다, 8단계 B1).
@@ -159,6 +160,11 @@ struct PluginSettingsAPI: SettingsServerAPI {
         case .none: break
         case .some(.clear): core.reasoning = .some(nil)
         case .some(.set(let value)): core.reasoning = .some(value)
+        }
+        switch update.formatGuide {
+        case .none: break
+        case .some(.clear): core.formatGuide = .some(nil)
+        case .some(.set(let on)): core.formatGuide = .some(on)
         }
         if update.approvalMode != nil || update.approvalTimeout != nil {
             core.approvals = ApprovalUpdate(mode: update.approvalMode.flatMap { ApprovalMode(rawValue: $0.rawValue) }, timeout: update.approvalTimeout)

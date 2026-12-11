@@ -47,6 +47,8 @@ public struct ApprovalConfig: Sendable, Codable, Equatable, Hashable {
 
 /// `GET|PUT /agents/{profile}/config`의 응답.
 /// `model == nil`·`reasoning == nil`은 "프로필 기본을 따름"(서버가 `null`을 준다).
+/// `formatGuide`는 이 직원에게 실제로 적용되는 서식 안내 값이고, `formatGuideSet`은 직원별 값을 저장해 두었는지다
+/// (`false`면 앱 공통 설정 `WorkspaceSettings.formatGuide`를 따르는 중이라 `formatGuide`가 그 값과 같다).
 public struct AgentConfig: Sendable, Codable, Equatable {
     public var profile: String
     public var model: ModelRef?
@@ -54,10 +56,12 @@ public struct AgentConfig: Sendable, Codable, Equatable {
     public var approvals: ApprovalConfig
     public var toolsets: [AgentToolset]
     public var skills: [AgentSkill]
+    public var formatGuide: Bool
+    public var formatGuideSet: Bool
 
     public init(
         profile: String, model: ModelRef? = nil, reasoning: String? = nil, approvals: ApprovalConfig,
-        toolsets: [AgentToolset] = [], skills: [AgentSkill] = []
+        toolsets: [AgentToolset] = [], skills: [AgentSkill] = [], formatGuide: Bool = true, formatGuideSet: Bool = false
     ) {
         self.profile = profile
         self.model = model
@@ -65,9 +69,15 @@ public struct AgentConfig: Sendable, Codable, Equatable {
         self.approvals = approvals
         self.toolsets = toolsets
         self.skills = skills
+        self.formatGuide = formatGuide
+        self.formatGuideSet = formatGuideSet
     }
 
-    enum CodingKeys: String, CodingKey { case profile, model, reasoning, approvals, toolsets, skills }
+    enum CodingKeys: String, CodingKey {
+        case profile, model, reasoning, approvals, toolsets, skills
+        case formatGuide = "format_guide"
+        case formatGuideSet = "format_guide_set"
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -77,6 +87,10 @@ public struct AgentConfig: Sendable, Codable, Equatable {
         approvals = try c.decode(ApprovalConfig.self, forKey: .approvals)
         toolsets = try c.decode([AgentToolset].self, forKey: .toolsets)
         skills = try c.decode([AgentSkill].self, forKey: .skills)
+        // 직원별 서식 안내를 모르는 서버는 두 키를 보내지 않는다. 그런 서버는 앱 공통 값만 쓰고 그 기본이 켬이므로
+        // "켬, 직원별 값 없음(앱 공통 설정을 따름)"으로 읽는다.
+        formatGuide = try c.decodeIfPresent(Bool.self, forKey: .formatGuide) ?? true
+        formatGuideSet = try c.decodeIfPresent(Bool.self, forKey: .formatGuideSet) ?? false
     }
 
     /// 계약은 `model`·`reasoning`을 항상 싣고 값이 없으면 `null`이다.
@@ -88,6 +102,8 @@ public struct AgentConfig: Sendable, Codable, Equatable {
         try c.encode(approvals, forKey: .approvals)
         try c.encode(toolsets, forKey: .toolsets)
         try c.encode(skills, forKey: .skills)
+        try c.encode(formatGuide, forKey: .formatGuide)
+        try c.encode(formatGuideSet, forKey: .formatGuideSet)
     }
 }
 
@@ -110,28 +126,38 @@ public struct ApprovalUpdate: Sendable, Equatable, Encodable {
 /// - `.some(.some(값))`(그냥 값을 넘겨도 된다): 그 값으로 바꾼다.
 ///
 /// 함정: `AgentConfigUpdate(reasoning: nil)`은 "보내지 않음"이다. 추론을 되돌리려면 `.some(nil)` 또는 `AgentConfigUpdate.clearReasoning`을 쓴다. 모델은 되돌릴 수 없다(서버가 `400 invalid_value`).
+/// 서식 안내(`formatGuide`)도 겹 옵셔널(`Bool??`)이다: `nil`은 보내지 않음, `.some(nil)`은 직원별 값을 지우고 앱 공통 설정을 따름
+/// (`AgentConfigUpdate.followCommonFormatGuide`), `.some(true|false)`는 이 직원의 값으로 저장. 이 값은 Hermes 프로필이 아니라 플러그인 DB에 저장된다.
 /// `approvals`는 홑겹이다(`nil`이면 키 생략, 안의 `mode`·`timeout`도 각각 `nil`이면 생략).
 /// `reasoning`의 값은 `ContractConstants.agentReasoningValues`(계약 1.5절)다. 확인 응답(`confirm`)은 본문이 아니라 `PluginClient.updateAgentConfig`의 인자다.
 public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
     public var model: ModelRef?
     public var reasoning: String??
     public var approvals: ApprovalUpdate?
+    public var formatGuide: Bool??
 
-    public init(model: ModelRef? = nil, reasoning: String?? = nil, approvals: ApprovalUpdate? = nil) {
+    public init(model: ModelRef? = nil, reasoning: String?? = nil, approvals: ApprovalUpdate? = nil, formatGuide: Bool?? = nil) {
         self.model = model
         self.reasoning = reasoning
         self.approvals = approvals
+        self.formatGuide = formatGuide
     }
 
     /// 추론을 프로필 기본으로 되돌린다(본문 `{"reasoning": null}`).
     public static var clearReasoning: AgentConfigUpdate { AgentConfigUpdate(reasoning: .some(nil)) }
 
+    /// 직원별 서식 안내 값을 지우고 앱 공통 설정을 따르게 한다(본문 `{"format_guide": null}`).
+    public static var followCommonFormatGuide: AgentConfigUpdate { AgentConfigUpdate(formatGuide: .some(nil)) }
+
     /// 보낼 항목이 하나도 없다. 서버는 `{}`를 오류로 보지 않고 아무것도 바꾸지 않은 채 현재 값을 돌려준다(그래도 화면은 보내지 않는 편이 낫다).
     public var isEmpty: Bool {
-        model == nil && reasoning == nil && (approvals == nil || (approvals?.mode == nil && approvals?.timeout == nil))
+        model == nil && reasoning == nil && formatGuide == nil && (approvals == nil || (approvals?.mode == nil && approvals?.timeout == nil))
     }
 
-    enum CodingKeys: String, CodingKey { case model, reasoning, approvals }
+    enum CodingKeys: String, CodingKey {
+        case model, reasoning, approvals
+        case formatGuide = "format_guide"
+    }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -140,6 +166,9 @@ public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
             if let value = reasoning { try c.encode(value, forKey: .reasoning) } else { try c.encodeNil(forKey: .reasoning) }
         }
         try c.encodeIfPresent(approvals, forKey: .approvals)
+        if let formatGuide {
+            if let value = formatGuide { try c.encode(value, forKey: .formatGuide) } else { try c.encodeNil(forKey: .formatGuide) }
+        }
     }
 }
 
