@@ -38,6 +38,8 @@ struct PetSnapshot: Equatable {
         var profile: String?
         var text: String
         var state: MessageState
+        /// 고객 카드가 붙은 메시지(조용한 답 판정에서 빠진다).
+        var hasCard = false
     }
     struct Takeoff: Equatable {
         var id: Int

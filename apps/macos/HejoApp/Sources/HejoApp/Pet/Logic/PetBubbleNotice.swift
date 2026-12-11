@@ -158,7 +158,8 @@ struct PetNoticeEngine {
     private static func newestReply(_ snapshot: PetSnapshot, baseline: inout (topicID: String, messageID: String)?, initialized: Bool) -> PetSnapshot.Message? {
         guard let last = snapshot.lastMessage, last.state != .streaming else { return nil }
         defer { baseline = (last.topicID, last.id) }
-        guard !last.fromUser, last.state == .completed, initialized, let known = baseline,
+        guard !last.fromUser, last.state == .completed, initialized,
+              !SilentReply.isSilent(authorKind: .agent, text: last.text, hasCard: last.hasCard), let known = baseline,
               known.topicID == last.topicID, known.messageID != last.id else { return nil }
         return last
     }

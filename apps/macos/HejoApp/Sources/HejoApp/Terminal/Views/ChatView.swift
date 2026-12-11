@@ -142,7 +142,8 @@ struct MessageList: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     topFooter(state)
-                    ForEach(state.items) { message in
+                    // 조용한 답은 행을 만들지 않는다(카드 버튼 판정은 위처럼 전체 목록 기준 그대로).
+                    ForEach(SilentReply.visibleMessages(state.items)) { message in
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [])

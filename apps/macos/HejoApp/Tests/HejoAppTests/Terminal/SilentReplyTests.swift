@@ -1,0 +1,94 @@
+// 조용한 답(Hermes의 '답하지 않음' 표시) 숨김 규칙: 판정표, 채팅 행 만들기, 알림·펫 새 답 알림에서 빠지는지.
+import Foundation
+import HejoCore
+import Testing
+@testable import HejoApp
+
+private func message(
+    _ id: String, seq: Int, author: AuthorKind = .agent, text: String, state: MessageState = .completed, card: CustomerCard? = nil
+) -> Message {
+    Message(
+        id: id, topicID: "t1", seq: seq, authorKind: author, authorProfile: author == .agent ? "atlas" : nil,
+        deliveryID: author == .agent ? "d_\(id)" : nil, text: text, state: state, createdAt: "2026-01-01T00:00:00Z", card: card)
+}
+
+private func completedEvent(_ message: Message) -> HejoEvent {
+    let delivery = Delivery(
+        id: "d1", messageID: "m0", recipientProfile: "atlas", topicSessionID: "s1",
+        state: message.state == .failed ? .failed : .done, replyMessageID: message.id)
+    return .messageCompleted(MessageCompletedData(topicID: "t1", message: message, delivery: delivery))
+}
+
+private let someCard = CustomerCard(cards: [])
+
+@Suite struct SilentReplyTests {
+    // 규칙: 앞뒤 공백·줄바꿈을 뺀 글이 표시와 정확히 같으면(대소문자 무시) 조용한 답이다.
+    @Test(arguments: [
+        "[SILENT]", "SILENT", "NO_REPLY", "NO REPLY",
+        "[silent]", "Silent", "no_reply", "No Reply", "[Silent]",
+        "  [SILENT]  ", "\n[SILENT]\n", "\t NO_REPLY \n\n", "\r\nsilent ",
+    ])
+    func markerIsSilent(_ text: String) {
+        #expect(SilentReply.isSilent(message("m1", seq: 1, text: text)))
+    }
+
+    // 규칙: 표시 뒤에 글이 이어지거나, 표시가 아니거나, 비어 있으면 평소대로 그린다.
+    @Test(arguments: [
+        "[SILENT] 그래도 한마디", "SILENT\n다음 줄", "NO_REPLY.", "NOREPLY", "[NO_REPLY]", "SILENT SILENT",
+        "", "   ", "조용히 있을게요",
+    ])
+    func otherTextIsNotSilent(_ text: String) {
+        #expect(!SilentReply.isSilent(message("m1", seq: 1, text: text)))
+    }
+
+    // 규칙: 사용자 메시지는 표시와 같아도 그린다. 카드가 붙은 메시지는 숨기지 않는다.
+    @Test func userMessagesAndCardsAreNeverSilent() {
+        #expect(!SilentReply.isSilent(message("m1", seq: 1, author: .user, text: "SILENT")))
+        #expect(!SilentReply.isSilent(message("m2", seq: 2, text: "[SILENT]", card: someCard)))
+        #expect(!SilentReply.isSilent(authorKind: .agent, text: "[SILENT]", hasCard: true))
+    }
+
+    // 규칙: 쓰는 중인 답도 지금까지의 글이 표시와 같으면 숨기고, 글이 더 붙으면 보인다.
+    @Test func streamingFollowsTextSoFar() {
+        #expect(SilentReply.isSilent(message("m1", seq: 1, text: "[SILENT]", state: .streaming)))
+        #expect(!SilentReply.isSilent(message("m1", seq: 1, text: "[SILENT] 하지만", state: .streaming)))
+    }
+
+    // 규칙: 채팅 목록은 조용한 답에 행을 만들지 않고, 앞뒤 메시지는 순서대로 그대로 남는다.
+    @Test func silentRowIsDroppedBetweenNeighbours() {
+        let items = [
+            message("u1", seq: 1, author: .user, text: "확인해 줘"),
+            message("a1", seq: 2, text: "확인했어요"),
+            message("a2", seq: 3, text: " [SILENT]\n"),
+            message("a3", seq: 4, text: "이어서 정리했어요"),
+            message("u2", seq: 5, author: .user, text: "SILENT"),
+            message("a4", seq: 6, text: "NO_REPLY", state: .streaming),
+        ]
+        let visible = SilentReply.visibleMessages(items)
+        #expect(visible.map(\.id) == ["u1", "a1", "a3", "u2"])
+        #expect(visible.map(\.seq) == [1, 2, 4, 5])
+        #expect(SilentReply.visibleMessages([]).isEmpty)
+    }
+
+    // 규칙: 조용한 답이 끝나도 알림거리가 아니다. 표시 뒤에 글이 있으면 평소대로 알린다.
+    @Test func silentCompletionIsNotNotified() {
+        #expect(NotificationEventMapper.notice(for: completedEvent(message("m1", seq: 2, text: "[SILENT]"))) == nil)
+        #expect(NotificationEventMapper.notice(for: completedEvent(message("m1", seq: 2, text: "NO REPLY", state: .failed))) == nil)
+        let spoken = NotificationEventMapper.notice(for: completedEvent(message("m2", seq: 3, text: "[SILENT] 알려 드릴게요")))
+        #expect(spoken?.kind == .completed)
+    }
+
+    // 규칙: 펫은 조용한 답을 새 답으로 알리지 않고, 그다음 진짜 답은 평소대로 알린다.
+    @Test func petIgnoresSilentReply() {
+        var engine = PetNoticeEngine()
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 0, paused: false, terminalOpen: false)
+        let silent = PetFixtures.message("quiet", seq: 2, text: "  [SILENT]\n")
+        let silentFired = engine.update(PetFixtures.snapshot(last: silent), now: 10, paused: false, terminalOpen: false)
+        #expect(!silentFired)
+        #expect(engine.notice.kind == .idle)
+        let reply = PetFixtures.message("new", seq: 3, text: "진짜 답")
+        let replyFired = engine.update(PetFixtures.snapshot(last: reply), now: 20, paused: false, terminalOpen: false)
+        #expect(replyFired)
+        #expect(engine.notice.kind == .reply)
+    }
+}
