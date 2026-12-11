@@ -40,10 +40,21 @@ for tool in swift plutil codesign; do
   command -v "$tool" >/dev/null 2>&1 || die "필요한 도구가 없다: $tool (Xcode 또는 Command Line Tools 설치 필요)"
 done
 
-# 빌드 번호: 소스가 git 저장소면 짧은 해시, 아니면 0.
+# 빌드 번호(CFBundleVersion): 소스 HEAD의 커밋 시각을 UTC로 적은 12자리 YYYYMMDDHHMM. 커밋 순서대로 커지고 같은 커밋이면
+# 같은 값이다. 소스가 git 저장소가 아니면 0. HEJO_BUILD(1~12자리 숫자)로 덮어쓸 수 있다.
+# 커밋(HejoBuildCommit): 짧은 git 해시, 모르면 빈 문자열.
 BUILD_NUMBER="0"
-if hash_value="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null)" && [ -n "$hash_value" ]; then
-  BUILD_NUMBER="$hash_value"
+BUILD_COMMIT=""
+if commit_time="$(TZ=UTC git -C "$SOURCE" log -1 --format=%cd --date=format-local:%Y%m%d%H%M 2>/dev/null)" \
+    && [[ "$commit_time" =~ ^[0-9]{12}$ ]]; then
+  BUILD_NUMBER="$commit_time"
+fi
+if hash_value="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null)" && [[ "$hash_value" =~ ^[0-9a-f]+$ ]]; then
+  BUILD_COMMIT="$hash_value"
+fi
+if [ -n "${HEJO_BUILD:-}" ]; then
+  [[ "$HEJO_BUILD" =~ ^[0-9]{1,12}$ ]] || die "HEJO_BUILD는 1~12자리 숫자여야 한다"
+  BUILD_NUMBER="$HEJO_BUILD"
 fi
 
 echo "==> release 빌드: $PACKAGE_PATH"
@@ -78,6 +89,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>HejoBuildCommit</key><string>$BUILD_COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -90,4 +102,4 @@ echo "==> ad-hoc 서명"
 codesign --force --deep -s - "$APP" || die "codesign 서명 실패"
 codesign --verify --deep --strict "$APP" || die "codesign 검증 실패"
 
-echo "완료: $APP (버전 $APP_VERSION, 빌드 $BUILD_NUMBER)"
+echo "완료: $APP (버전 $APP_VERSION, 빌드 $BUILD_NUMBER, 커밋 ${BUILD_COMMIT:-모름})"
