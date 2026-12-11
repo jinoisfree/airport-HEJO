@@ -1,0 +1,17 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app/release",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "app_release_not_found",
+      "message": "서버에 게시된 앱 빌드가 없습니다."
+    }
+  }
+}

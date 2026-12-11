@@ -40,7 +40,8 @@
 
 - HTTP 예시: `{ "method", "path", "request": {headers?, query?, body?}, "status", "response" }` (+ 미확인이면 `"unverified": true`). `path`는 쿼리 없이 실제 값으로 채운 경로이고 쿼리는 `request.query`에 둔다. 호스트는 `127.0.0.1:9119`로 고정(예시에는 쓰지 않음). 요청 예시는 그대로 재생 가능해야 한다.
 - 스트리밍 응답 경로(`/events`)의 HTTP 예시는 `response: null`이고 추가 키 `response_content_type`, `response_stream`(본문이 든 `.sse` 파일 경로)을 가진다.
-- 응답 헤더가 중요한 예시는 추가 키 `response_headers`를 가진다(로그인 쿠키).
+- **이진 응답(앱 압축 파일).** `GET /app/release/archive`의 성공 예시 `plugin/app-release-archive-ok.json`은 본문이 zip 바이트라 예시 폴더에 둘 수 없다(`.json`·`.sse`만 허용). 그래서 `/events`처럼 `response: null`이고 추가 키 `response_content_type: "application/zip"`과 `response_headers`(`Content-Type`·`Content-Length`·`Cache-Control`)를 가지며 `response_stream`은 없다. 본문은 게시된 압축 파일의 바이트 그대로다(6절 **앱 자체 갱신**). 재생 시험은 임시 `HERMES_HOME`에 가짜 릴리스를 게시해 두고 상태·헤더·바이트를 따로 확인한다.
+- 응답 헤더가 중요한 예시는 추가 키 `response_headers`를 가진다(로그인 쿠키, 앱 압축 파일).
 - Hermes WebSocket JSON-RPC 예시(`hermes/ws-*.json`)도 같은 틀을 쓴다: 클라이언트가 보내는 프레임은 `method`가 `"WS"`, `path`가 `/api/ws`, `request.body`가 JSON-RPC 요청 프레임, `status`는 200 고정(HTTP 상태가 아니라 "응답 프레임이 왔다"는 뜻), `response`가 응답 프레임(오류면 `error` 포함). 서버가 먼저 보내는 프레임은 `method`가 `"WS-PUSH"`, `request`가 `{}`, `response`가 그 프레임이다.
 - 이벤트 예시: `{ "event", "id", "data" }`, 파일 하나에 이벤트 하나.
 - 값은 모두 가상이다. 짧은 id(`proj_example_1`), 시각 `2026-01-01T00:00:00Z`류, 가짜 토큰 `tok_example_1`.
@@ -308,6 +309,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `FORMAT_GUIDE_MAX_LINES` | 8 | 서식 안내 최대 줄 수(마커 줄 포함) |
   | `FORMAT_SKILL_NAME` | `hejo_app:format` | 공용 서식 스킬의 부르는 이름(1.10절). `register_skill`에는 접두 없는 `format`을 넘긴다 |
   | `RENDER_PLAIN_THRESHOLD_CHARS` | 20000 | 이 글자 수 이상이면 앱이 서식 없이 일반 글로 그린다(앱 상수, 1.11절) |
+  | `APP_RELEASE_MAX_BYTES` | 209715200 | 게시된 앱 압축 파일 하나의 크기 상한(200 MiB). 넘으면 게시된 빌드가 없는 것으로 본다(6절 **앱 자체 갱신**) |
 
   제한을 넘기는 이름·제목·본문은 `400 invalid_request`다.
 
@@ -362,6 +364,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
 | `/summary` | GET | 오늘 DEPARTED 전환 수 | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
+| `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
+| `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
 | `/events` | GET | SSE 이벤트 스트림(`since` 또는 `Last-Event-ID`) | `plugin/events-subscribe.json`, `plugin/events.sse` | `plugin/events-since-expired.json`, `plugin/events-since-invalid.json` |
 
 ## 5. 리소스 모양
@@ -420,6 +424,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **ProjectUsage** (hejo-v1-1 2차)
 `project_id str`, `since ts`(요청의 `since`를 UTC로 바꾼 값), `total_tokens int`(그 프로젝트에서 `since` 이후(같은 시각 포함)에 끝난 전달의 `tokens` 합, `NULL`은 0으로 센다, 기록이 없으면 0), `turns int`(그 끝난 전달 수).
+
+**AppRelease** (앱 자체 갱신)
+`version str`(앱의 `CFBundleShortVersionString`), `build str`(앱의 `CFBundleVersion`. 1~12자리 숫자 문자열이고 패키징은 원본 커밋 시각 UTC `YYYYMMDDHHMM` 12자리를 쓴다. 숫자로 비교해 클수록 새 빌드다), `commit str`(앱의 `HejoBuildCommit`, 짧은 git 해시. 모르면 `""`), `size int`(압축 파일 바이트 수, 1 이상 `APP_RELEASE_MAX_BYTES` 이하), `sha256 str`(압축 파일 SHA-256, 소문자 16진 64자). **파일 이름과 서버 경로는 넣지 않는다.**
 
 **Page** (목록 응답 공통, 7절)
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
@@ -535,6 +542,21 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
    - **클라이언트 규칙(조용한 답 숨김, 서버는 강제하지 않는다):** 직원 메시지의 `text`가 앞뒤 공백을 뺀 뒤 Hermes의 '답하지 않음' 표시(`[SILENT]`·`SILENT`·`NO_REPLY`·`NO REPLY`, 대소문자 구분 없음)와 **정확히 같고 `state`가 `failed`가 아니면** 클라이언트는 그 메시지를 말풍선으로 그리지 않고 알림·안 읽음에도 세지 않는다. 서버는 그 메시지를 그대로 저장·전달한다(`seq`·`last_responder`·카드 버튼의 '마지막 메시지' 판정은 바뀌지 않는다). 표시 뒤에 다른 글이 이어지면 평소대로 그린다.
    - 고객 채널이 카드를 붙이는 일과 HEJO 턴이 겹치면 고객 채널 쪽이 `TurnBusy`로 기다리며 다시 시도한다(고객 채널의 기존 동작). HEJO는 따로 처리하지 않는다.
 4. **권한·안전.** 플러그인은 연결 프로필의 `state.db`를 **읽기만** 한다(쓰기는 기존 턴 경로로 Hermes가 한다). 연결 프로필의 `state.db` 밖(다른 프로필 데이터, 고객 채널 설정, 소유자 설정)은 읽지 않는다. **고객 이름·제목·글·카드 본문은 로그에 쓰지 않는다**(로그에는 세션 id 앞 8자, 개수, 사유 코드만). 시험은 임시 `HERMES_HOME`과 가짜 읽기 구현에서만 돈다.
+
+**앱 자체 갱신** — 앱(HEJO.app, ad-hoc 서명, zip 배포)이 같은 인증된 플러그인 API로 새 빌드를 묻고 받는다. 서버 쪽 원본은 게시 스크립트 `scripts/package/publish-app.sh`가 만드는 **릴리스 폴더** `$HERMES_HOME/hejo_app/app-releases/`(10절)이고 플러그인은 그 폴더를 **읽기만** 한다(만들지도 쓰지도 않는다). 폴더는 소유자가 언제든 다시 게시할 수 있으므로 플러그인은 요청마다 새로 읽고 요청 사이에 릴리스를 기억해 두지 않는다(재시작 없이 새 게시가 보인다).
+
+- **게시 기록 `latest.json`.** 릴리스 폴더의 `latest.json`은 정확히 `{version str, build str, commit str, size int, sha256 str, file str}` 여섯 키를 가진 JSON 객체다. `file`은 같은 폴더 안 압축 파일의 이름이다(API로는 나가지 않는다).
+- **올바른 릴리스.** 아래를 모두 만족할 때만 "게시된 빌드가 있다"고 본다. 하나라도 어기면 두 경로 모두 `404 app_release_not_found`이고 **`500`을 내지 않는다**. 플러그인 로그에는 **사유 코드만**(경로·파일 이름 없이) 서로 다른 문제마다 한 번 남긴다.
+  1. `latest.json`이 있고 JSON 객체로 읽히며 키가 정확히 위 여섯 개다(더하거나 빠지면 안 된다).
+  2. `version`·`commit`·`file`은 문자열, `size`는 정수(불리언 아님), `build`는 `^[0-9]{1,12}$`, `sha256`은 소문자 16진 64자(`^[0-9a-f]{64}$`).
+  3. `file`은 구분자(`/`·`\`)가 없는 평범한 파일 이름(`.`·`..` 아님)이고 `.zip`으로 끝난다.
+  4. 그 파일이 릴리스 폴더 **바로 안**의 일반 파일이다: 실제 경로로 풀었을 때(심볼릭 링크를 따라감) 부모가 릴리스 폴더의 실제 경로와 같아야 한다. 폴더 밖을 가리키는 심볼릭 링크는 거부한다.
+  5. 파일의 실제 크기가 `size`와 같고 1 이상 `APP_RELEASE_MAX_BYTES`(209715200) 이하다.
+  서버는 요청마다 해시를 다시 계산하지 않는다(`sha256`은 게시 스크립트가 적은 값이고 **확인은 클라이언트가 한다**).
+- **`GET /app/release`** → `200 AppRelease`(5절) = `latest.json`에서 `file`을 뺀 다섯 키. 올바른 릴리스가 없으면(폴더·`latest.json`이 없음 포함) `404 app_release_not_found`.
+- **`GET /app/release/archive?build=<build>`** → `200`, 본문은 압축 파일 바이트 그대로, 헤더 `Content-Type: application/zip`, `Content-Length: <size>`, `Cache-Control: private, no-store`. 검사 순서: `build`가 없거나 `^[0-9]{1,12}$`가 아니면 `400 invalid_request`(`details.field: "build"`) → 올바른 릴리스가 없으면 `404 app_release_not_found` → `build`가 지금 릴리스의 `build`와 문자열로 같지 않으면 `409 app_release_changed`(`details`: `{field: "build", current_build: <지금 빌드>}`). 409를 받은 클라이언트는 `GET /app/release`를 다시 읽고 처음부터 한다. 본문은 파일을 통째로 메모리에 올리지 않고 조각으로 흘려보낸다. 응답을 시작한 뒤 게시가 바뀌어도 이미 연 파일을 끝까지 보낸다(본문은 요청 시점의 릴리스다). 파일이 보내는 중에 짧아지면 연결을 끊어 `Content-Length`보다 짧은 본문이 된다(클라이언트는 크기·해시 불일치로 버린다).
+- **클라이언트 규칙(서버는 강제하지 않는다).** 앱은 `build`를 숫자로 비교해 자기 `CFBundleVersion`보다 클 때만 받는다. 받은 바이트의 크기와 SHA-256이 `AppRelease`의 `size`·`sha256`과 다르면 버린다. 받는 파일은 갱신마다 만드는 시스템 임시 폴더 아래 전용 폴더에만 두고 설치가 끝나거나 실패하면 지운다(페이지 캐시·키체인과 섞지 않는다, ARCHITECTURE 4절).
+- `/health`는 바뀌지 않는다(릴리스 유무를 알리지 않는다). 인증은 다른 경로와 같다(3절).
 
 **이벤트** `GET /events?since=<id>` → `text/event-stream`. 11절.
 
@@ -672,6 +694,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **스키마 3 안의 열 추가(hejo-v1-1 2차, 번호는 올리지 않는다).** `deliveries.tokens`(`INTEGER`, `NULL` 허용, 기본값 없음)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 쓴 토큰 수(2절 '턴 토큰 측정')이고 모르면 `NULL`이다. 이행은 `format_guide_sent_at`과 같은 방식이다: 플러그인은 시작할 때마다 `deliveries`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE deliveries ADD COLUMN tokens INTEGER`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 시작값(2절)은 DB에 저장하지 않는다. 되돌리기: 이전 판 코드는 번호가 3인 DB를 그대로 열고 이 열을 읽지도 쓰지도 않으며, 그동안의 전달은 `tokens`가 `NULL`이다. 열은 지우지 않는다.
 
+**앱 릴리스 폴더(DB 밖, 앱 자체 갱신).** `$HERMES_HOME/hejo_app/app-releases/`(시작 프로필 기준, DB와 같은 `hejo_app` 폴더 아래)는 DB가 아니라 게시 스크립트 `scripts/package/publish-app.sh`가 **소유하고 쓰는** 디스크 위치다(폴더 권한 700, 파일 600). 들어 있는 것은 `latest.json`(6절 **앱 자체 갱신**)과 그것이 가리키는 압축 파일 하나뿐이다: 게시는 압축 파일을 복사한 뒤 `latest.json`을 원자적 이름 바꾸기로 갈아 끼우고 **다른 압축 파일을 모두 지운다**(가장 새 릴리스 하나만 남는다). 플러그인은 이 폴더를 읽기만 하고 만들거나 쓰거나 지우지 않는다. 스키마·`schema_version`과 무관하고 DB 이행 대상이 아니다. 개인 칸이며 저장소에 들어가지 않는다.
+
 대화 원본은 이 DB의 메시지 목록이고, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 한 전달에서 직원 답 메시지는 전달이 `running`이 될 때 만들어지고(`messages.state = streaming`), 전달이 끝나면 `completed`·`failed`·`cancelled`(Hermes `interrupted`)로 닫힌다. 전달이 Hermes를 부르기도 전에 실패해도 직원 답 메시지는 `failed`로 만들어져 모든 전달이 답 메시지를 갖는다.
 
 ## 11. 이벤트
@@ -761,6 +785,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
 | `invalid_workspace` | 400 | 작업 폴더 또는 기본 폴더 위치(`workspace_root`)가 홈 밖·없음·폴더 아님(`details.reason`: `outside_home`·`not_found`·`not_a_directory`) | 요청 오류(폴더 다시 고르기) |
 | `customer_channel_in_use` | 409 | 그 프로필이 이미 다른 프로젝트의 고객 채널에 연결돼 있음(`details.profile`, `details.project_id`=이미 연결된 프로젝트) | 충돌 |
+| `app_release_not_found` | 404 | 서버에 올바르게 게시된 앱 빌드가 없음(`/app/release`·`/app/release/archive`, 6절 **앱 자체 갱신**의 다섯 조건 중 하나라도 어김. 사유는 서버 로그에만) | 갱신 없음(조용히 넘어감, 다음 확인 때 다시) |
+| `app_release_changed` | 409 | 내려받기 요청의 `build`가 지금 게시된 빌드와 다름(`details.field: "build"`, `details.current_build`) | 충돌(`/app/release`를 다시 읽고 처음부터) |
 | `workspace_in_use` | 409 | 다른 HEJO 프로젝트가 같은 실제 경로를 작업 폴더로 씀(`details.project_id`) | 충돌 |
 | `profile_exists` | 409 | 같은 이름의 Hermes 프로필이 이미 있음(고용) | 충돌 |
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
@@ -866,6 +892,12 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null) |
+| `plugin/app-release-archive-changed.json` | http | false | 요청한 `build`가 지금 게시된 빌드와 다름(409 app_release_changed, `details.current_build`) |
+| `plugin/app-release-archive-invalid-build.json` | http | false | `build`가 1~12자리 숫자가 아님(400 invalid_request, `details.field` build) |
+| `plugin/app-release-archive-not-found.json` | http | false | 게시된 빌드가 없어 내려받을 것이 없음(404 app_release_not_found) |
+| `plugin/app-release-archive-ok.json` | http | false | 압축 파일 내려받기(이진 본문: `response: null`, `response_content_type`·`response_headers`만, 0.3절) |
+| `plugin/app-release-not-found.json` | http | false | 게시된 빌드가 없거나 게시 기록이 올바르지 않음(404 app_release_not_found) |
+| `plugin/app-release-ok.json` | http | false | 게시된 최신 앱 빌드 정보(AppRelease, 파일 이름·경로 없음) |
 | `plugin/attachments-upload-invalid.json` | http | false | base64가 깨진 첨부(400) |
 | `plugin/attachments-upload-ok.json` | http | false | 이미지 첨부 올리기(Attachment 반환) |
 | `plugin/attachments-upload-too-large.json` | http | false | 디코드 16 MiB 초과(413, data_base64는 자리표시) |
@@ -1017,6 +1049,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - **10단계(고객 채널).** 경로 2행(`PUT·DELETE /projects/{project_id}/customer-channel`), 리소스 `CustomerChannel`·`TopicOrigin`·`CustomerCard`와 `Project.customer_channel`·`Topic.origin`·`Message.card`(Project·Topic·Message가 든 예시 전부에 `customer_channel: null`·`origin: null`·`card: null`을 더했다), 오류 코드 `customer_channel_in_use` 409(`400 invalid_value`·`404 project_not_found`·`422 not_a_member`는 기존 코드 재사용), 상수 4개(`CUSTOMER_POLL_SECONDS` 등), 6절 **고객 채널**(발견·가져오기·사장의 답과 `next` 버튼·권한·안전), 11.4절 10항(새 이벤트 종류 없음: `topic.updated`·`message.created` 재사용), 스키마 2→3(`projects.customer_channel`·`topics.origin`·`topics.origin_session_id`·`messages.card`·`messages.hermes_message_uid`, `health-ok.json`의 `schema_version: 3`), 2절 `CustomerSessionReader`, 1.9절(`session.resume` 뿌리 id 확인, 소스)과 16절 구현 참고, 예시 15개(`customer-channel-*` 7, `projects-get-customer-channel`, `topics-get-customer`, `topics-list-customer`, `messages-list-card`, `messages-list-card-unreadable`, `messages-send-customer-button`, `event-topic-updated-customer`, `event-message-created-card`)를 더했다. `check-examples.py`는 `Project.customer_channel`·`Topic.origin`·`Message.card` 모양과 두 새 경로의 요청·오류 코드, `schema_version: 3`을 검사한다. 이벤트 변형 예시 둘은 이벤트 10종 표 밖이라 `event-*.json` 개수가 늘었다(시험이 폴더의 `event-*.json` 개수를 센다면 12개).
 - **10단계 보완 1(연결 시점 기준).** `CustomerChannel.connected_at ts`(`{profile, sources, connected_at}`)와 PUT의 값 정하기 규칙(첫 연결·`DELETE` 뒤·프로필 변경은 새로, 같은 프로필 재PUT·출처만 바꾼 PUT은 유지 `[가정·에이전트 제안]`), 6절 **발견**(세션 조건에 더해 `connected_at` 이후의 고객 행이 있을 때만 주제, 보관 주제 되살림도 같음)·**가져오기**(`timestamp ≥ connected_at`인 행만) 갱신, 스키마 3 안의 열 `projects.customer_connected_at`과 열 유무로 판단하는 이행(번호는 그대로 3), 예시: `customer_channel`이 채워진 `customer-channel-put-ok`·`projects-get-customer-channel`에 `connected_at`을 더하고 `customer-channel-put-replay.json`을 더했다(예시 개수 +1, 새 파일 목록 행 1). `check-examples.py`는 `customer_channel`의 키 집합 `{profile, sources, connected_at}`·`connected_at` ts 형식·같은 프로젝트·같은 프로필 예시 사이의 `connected_at` 일치를 검사한다.
 - **10단계 추가 7(서식 렌더링·공용 서식 스킬).** `GET·PUT /settings`에 `format_guide bool`(기본 `true`, 5절 `WorkspaceSettings`·6절, PUT은 부분 저장 `{workspace_root?, format_guide?}`로 바뀜, 불리언이 아니면 `400 invalid_value`·`details.field: format_guide`, 둘 다 없으면 `400 invalid_request`), 9.4절 첫 전달 서식 안내(`context_block` 앞, 8줄 이내, 첫 줄 `[HEJO 서식 안내]`, 고객 채널 주제 포함, `topic_sessions.format_guide_sent_at` 열은 스키마 3 안에서 열 유무로 추가, 압축 뒤 `NULL`로 지움), 1.10절 스킬 `hejo_app:format`(등급 소스, 프로필별 설치·활성 조건, 등록 실패는 경고만), 1.11절 렌더링 지원 목록(앱 규칙), 상수 4개(`FORMAT_GUIDE_MARKER`·`FORMAT_GUIDE_MAX_LINES`·`FORMAT_SKILL_NAME`·`RENDER_PLAIN_THRESHOLD_CHARS`), 예시: `workspace-settings-get-ok`·`workspace-settings-put-ok`에 `format_guide: true`를 더하고 `workspace-settings-put-format-guide.json`·`workspace-settings-put-format-guide-invalid.json`을 더했다(예시 개수 +2, 새 파일 목록 행 2, 경로 표 행 수는 그대로). `check-examples.py`는 `/settings` 응답의 키 집합 `{workspace_root, format_guide}`·불리언 검사, PUT 요청의 키·부분 저장 반영(요청에 보낸 `format_guide`가 응답과 같음)·`format_guide` 비불린 요청이 `400 invalid_value`인지, 그리고 계약 본문에 9.4절·1.10절의 핵심 이름(`format_guide_sent_at`·`hejo_app:format`·`[HEJO 서식 안내]`)이 있는지 검사한다.
+- **앱 자체 갱신.** 경로 2행(`GET /app/release`, `GET /app/release/archive`, 경로 표 46행), 리소스 `AppRelease`(5절), 6절 **앱 자체 갱신**(게시 기록 `latest.json`, 올바른 릴리스의 다섯 조건, 검사 순서 400 → 404 → 409, 이진 응답 헤더), 상수 `APP_RELEASE_MAX_BYTES`, 오류 코드 `app_release_not_found` 404·`app_release_changed` 409(`400 invalid_request`는 기존), 10절 릴리스 폴더(DB 밖, 게시 스크립트 소유), 0.3절 이진 응답 예시 형식, 예시 6개(`plugin/app-release-ok.json`, `plugin/app-release-not-found.json`, `plugin/app-release-archive-ok.json`, `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json`)를 더했다. 예시 파일은 모두 203개(`hermes/` 42, `plugin/` 161, 그중 `plugin/`의 http 예시 148개)다. `/health`와 이벤트는 그대로다.
 
 ## 16. 구현 참고 (10단계, 계약 본문이 아님)
 
