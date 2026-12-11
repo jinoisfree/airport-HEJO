@@ -34,7 +34,7 @@ ALLOW = [
     (re.compile(r"^" + PLUGIN_PREFIX + r"/health$"), {}),
     (re.compile(r"^" + PLUGIN_PREFIX + r"/projects$"),
      {"limit": re.compile(r"^[0-9]{1,4}$"), "before": CURSOR_RE, "after": CURSOR_RE}),
-    (re.compile(r"^" + PLUGIN_PREFIX + r"/projects/" + ID_RE + r"/customer-channel$"), {}),
+    (re.compile(r"^" + PLUGIN_PREFIX + r"/projects/" + ID_RE + r"$"), {}),  # 고객 채널 상태는 이 응답의 customer_channel
     (re.compile(r"^" + PLUGIN_PREFIX + r"/summary$"), {"utc_offset_minutes": re.compile(r"^-?[0-9]{1,3}$")}),
 ]
 
@@ -72,7 +72,7 @@ def normalize(method, raw_path):
                 fail(EXIT_USAGE, "before 와 after 는 함께 쓸 수 없다. 요청을 보내지 않았다")
             return path + "?" + urllib.parse.urlencode(pairs)
         return path
-    fail(EXIT_USAGE, "허용 목록 밖의 경로다(허용: /api/status, 플러그인 /health·/projects·/projects/<id>/customer-channel·/summary). 요청을 보내지 않았다")
+    fail(EXIT_USAGE, "허용 목록 밖의 경로다(허용: /api/status, 플러그인 /health·/projects·/projects/<id>·/summary). 요청을 보내지 않았다")
 
 
 def check_base(base):

@@ -5,7 +5,7 @@
 #                                    [--password-file <권한 600 파일>] [--method GET] <경로>
 #   bash scripts/hermes/gate-read.sh --self-test     로컬 시험 서버(fake_hermes_server.py, 127.0.0.1 임시 포트)로 이 도구를 시험
 #
-# 허용 경로(GET 만): /api/status, 플러그인 /health, /projects[?limit&before|after], /projects/<id>/customer-channel,
+# 허용 경로(GET 만): /api/status, 플러그인 /health, /projects[?limit&before|after], /projects/<id>(고객 채널 상태는 응답의 customer_channel),
 #   /summary[?utc_offset_minutes]. 플러그인 경로는 /api/plugins/hejo_app/… 전체로 적어도 된다. 그 밖의 경로·메서드는
 #   요청을 하나도 보내기 전에 거절한다(종료 2).
 # 비밀번호: --password-file(권한 600, 내 소유, 일반 파일, 첫 줄) 또는 터미널 숨김 입력으로만 받는다. 명령 인자·환경 변수로는 받지 않는다.
@@ -156,19 +156,28 @@ self_test() {
     "서버가 받은 요청은 status·providers·로그인 1회·대상 GET 뿐"
   check "$(tmp_clean && echo 0 || echo 1)" "끝난 뒤 쿠키 임시 폴더가 없음"
   local p
-  for p in /projects '/projects?limit=10' /projects/proj_example_1/customer-channel '/summary?utc_offset_minutes=540' \
+  for p in /projects '/projects?limit=10' '/summary?utc_offset_minutes=540' \
            /api/status /api/plugins/hejo_app/summary; do
     run --username "$USERN" --password-file "$T/pw" "$p"
     check "$([ "$RC" = 0 ] && [ -n "$OUT" ] && tmp_clean && echo 0 || echo 1)" "허용 GET $p 성공(종료 $RC), 임시 폴더 없음"
   done
-  run --username "$USERN" --password-file "$T/pw" /projects/proj_missing/customer-channel
+  run --username "$USERN" --password-file "$T/pw" /projects/proj_example_1
+  check "$([ "$RC" = 0 ] && tmp_clean && printf '%s' "$OUT" | "$PY" -I -c 'import json,sys; d=json.load(sys.stdin); c=d.get("customer_channel"); sys.exit(0 if d.get("id")=="proj_example_1" and isinstance(c,dict) and c.get("profile") and c.get("connected_at") else 1)' && echo 0 || echo 1)" \
+    "허용 GET /projects/<id> 성공(종료 $RC), 응답에 customer_channel 있음, 임시 폴더 없음"
+  N0=$(reqs)
+  run --username "$USERN" --password-file "$T/pw" /projects/proj_example_1/customer-channel
+  local rcc=$RC ecc=$ERR
+  run --username "$USERN" --password-file "$T/pw" /api/plugins/hejo_app/projects/proj_example_1/customer-channel
+  check "$([ "$rcc" = 2 ] && [ "$RC" = 2 ] && printf '%s' "$ecc" | grep -q '허용 목록 밖의 경로다' && [ "$N0" = "$(reqs)" ] && tmp_clean && echo 0 || echo 1)" \
+    "GET /projects/<id>/customer-channel 은 허용 목록 밖으로 거절(종료 $rcc, $RC), 서버 요청 0건"
+  run --username "$USERN" --password-file "$T/pw" /projects/proj_missing
   check "$([ "$RC" = 7 ] && [ -z "$OUT" ] && printf '%s' "$ERR" | grep -q 'HTTP 404 (project_not_found)' && echo 0 || echo 1)" \
     "대상 GET 404 는 종료 7과 오류 코드만(종료 $RC)"
 
   # --- 허용 목록 밖 경로·메서드: 서버에 요청이 가지 않는다
   N0=$(reqs)
   local bad=""
-  for p in /api/plugins/hejo_app/projects/proj_example_1 /projects/proj_example_1 /projects/proj_example_1/topics \
+  for p in /projects/proj_example_1/customer-channel /projects/proj_example_1/members /projects/proj_example_1/topics \
            /api/config /api/auth/me /api/plugins/hejo_app/events /auth/password-login /projects/../health \
            '/summary?x=1' '/projects?limit=1&limit=2' '/projects?before=a&after=b' 'health' '/health#x' '/api/status/' \
            '/projects/%2e%2e/customer-channel'; do

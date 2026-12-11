@@ -329,11 +329,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 3, "db_epoch": "e0"})
         if p == "/projects":
             return self.send(200, {"items": [{"id": "proj_example_1", "name": "example", "customer_channel": None}], "page": page})
-        m = re.match(r"^/projects/([^/]+)/customer-channel$", p)
-        if m:
+        m = re.match(r"^/projects/([^/]+)$", p)
+        if m:  # GET /projects/<id>: 고객 채널 상태는 응답의 customer_channel 로 읽는다(GET …/customer-channel 은 계약에 없다)
             if m.group(1) != "proj_example_1":
                 return self.err(404, "project_not_found")
-            return self.send(200, {"profile": "mira", "sources": ["instagram"], "connected_at": "2026-01-01T00:00:00Z"})
+            return self.send(200, {"id": "proj_example_1", "name": "example", "customer_channel": {
+                "profile": "mira", "sources": ["instagram"], "connected_at": "2026-01-01T00:00:00Z"}})
         if p == "/summary":
             off = int((q.get("utc_offset_minutes") or ["0"])[0])
             return self.send(200, {"date": "2026-01-01", "utc_offset_minutes": off, "departed_today": 0})
