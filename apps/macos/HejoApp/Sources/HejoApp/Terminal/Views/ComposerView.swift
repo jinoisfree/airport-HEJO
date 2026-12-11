@@ -2,10 +2,12 @@
 import AppKit
 import HejoCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// 입력창: ＋ · 모델 · 추론 · 허용 · (여백) · 컨텍스트 · 보내기↔정지(한 자리).
-/// 받는 직원은 본문의 @멘션 → 마지막으로 답한 직원 → 프로젝트 담당 순으로 미리 보여 준다.
+/// 받는 직원(본문의 @멘션 → 마지막으로 답한 직원 → 프로젝트 담당)은 자리표시 문구와 손쉬운 사용 이름으로 알리고,
+/// 보낼 수 없을 때(`멤버가 아님`·`받는 직원 없음`)만 붉은 안내 한 줄을 보인다.
+/// 모델·추론·허용 칩은 `기호 + 값 + 펼침 표시`이고 누르면 칩 위로 선택 창(`ComposerPickerView`)이 뜬다.
+/// 파일 끌어다 놓기는 채팅 칸(`ChatDropZone`) 한 곳이 받는다.
 /// 글·첨부·전달 상태는 모델(`TerminalModel.drafts`)이 주제별로 메모리에만 들고 있고, 키 규칙은 `ComposerKeyPolicy`에 설정 창 채팅 값(`ChatPreferences.resolve`)을 입힌 것이 정한다.
 struct ComposerView: View {
     let model: TerminalModel
@@ -16,6 +18,13 @@ struct ComposerView: View {
     @Local private var mentionIndex = 0
     @Local private var dismissedMentionStart: Int?
     @Local private var showsContext = false
+    @Local private var pickers: ComposerPickerSession
+
+    init(model: TerminalModel, topic: Topic) {
+        self.model = model
+        self.topic = topic
+        _pickers = Local(wrappedValue: ComposerPickerSession(model: model))
+    }
 
     private var draft: TopicDraft { model.draft }
     private var recipient: RecipientDisplay { model.composerRecipient }
@@ -37,17 +46,17 @@ struct ComposerView: View {
     var body: some View {
         let recipient = recipient
         VStack(alignment: .leading, spacing: 6) {
-            recipientLine(recipient)
+            recipientNotice(recipient)
             deliveryLines
             attachmentRow
             inputField(recipient)
             HStack(spacing: 6) {
                 attachButton
-                modelMenu
-                effortMenu
-                permissionMenu
-                if model.settingsChangedWhileRunning && model.isRunning {
-                    Text("다음 답부터 적용돼요").font(.system(size: 11)).foregroundStyle(palette.composerDim)
+                chip(.model, pickers.modelChip)
+                chip(.reasoning, pickers.reasoningChip)
+                chip(.permission, pickers.permissionChip)
+                if let notice = Self.nextTurnNotice(model) {
+                    Text(notice).font(.system(size: 11)).foregroundStyle(palette.composerDim)
                 }
                 Spacer(minLength: 0)
                 contextButton
@@ -63,10 +72,12 @@ struct ComposerView: View {
         }
         .foregroundStyle(palette.composerInk)
         .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
-        .onDrop(of: [.fileURL], isTargeted: nil, perform: dropFiles)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Self.recipientAccessibilityLabel(recipient))
         .onAppear { model.composerTargetChanged(profile: recipient.primaryProfile) }
         .onChange(of: recipient.primaryProfile) { _, profile in model.composerTargetChanged(profile: profile) }
         .onChange(of: topic.id) { _, _ in
+            pickers.close()
             caret = (model.draft.text as NSString).length
             dismissedMentionStart = nil
             model.composerTargetChanged(profile: model.composerRecipient.primaryProfile)
@@ -76,21 +87,32 @@ struct ComposerView: View {
 
     // MARK: 받는 직원·전달 상태
 
-    @ViewBuilder private func recipientLine(_ recipient: RecipientDisplay) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.down.right").font(.system(size: 10))
-            if let profile = recipient.primaryProfile {
-                AvatarView(profile: profile, name: recipient.title, size: 16)
+    /// 보낼 수 없을 때만 보이는 붉은 안내 한 줄(`멤버가 아님`·`받는 직원 없음`). 보낼 수 있으면 줄이 없다.
+    @ViewBuilder private func recipientNotice(_ recipient: RecipientDisplay) -> some View {
+        if let notice = Self.recipientNoticeText(recipient) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.right").font(.system(size: 10))
+                Text(notice).foregroundStyle(TerminalPalette.error)
             }
-            if recipient.canSend {
-                Text(recipient.title).fontWeight(.medium)
-            }
-            Text(recipient.canSend ? "· " + recipient.reasonText : recipient.reasonText)
-                .foregroundStyle(recipient.canSend ? palette.composerDim : TerminalPalette.error)
+            .font(.system(size: 11)).foregroundStyle(palette.composerDim)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Self.recipientAccessibilityLabel(recipient))
         }
-        .font(.system(size: 11)).foregroundStyle(palette.composerDim)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("받는 직원 \(recipient.title), \(recipient.reasonText)")
+    }
+
+    /// 받는 직원 안내 줄의 글. 보낼 수 있으면 `nil`(줄 없음).
+    static func recipientNoticeText(_ recipient: RecipientDisplay) -> String? {
+        recipient.canSend ? nil : recipient.reasonText
+    }
+
+    /// 입력창의 손쉬운 사용 이름(`받는 직원 <이름>, <이유>`).
+    static func recipientAccessibilityLabel(_ recipient: RecipientDisplay) -> String {
+        "받는 직원 \(recipient.title), \(recipient.reasonText)"
+    }
+
+    /// 진행 중에 설정을 바꿨을 때 칩 줄에 보이는 안내.
+    static func nextTurnNotice(_ model: TerminalModel) -> String? {
+        model.settingsChangedWhileRunning && model.isRunning ? "다음 답부터 적용돼요" : nil
     }
 
     /// 방금 보낸 메시지의 전달 상태(대기·끼워 넣음·진행 중). 끝나면 사라진다.
@@ -117,7 +139,7 @@ struct ComposerView: View {
     }
 
     private var attachButton: some View {
-        Button(action: pickFiles) { chipLabel(icon: "plus", label: nil) }
+        Button(action: pickFiles) { attachLabel }
             .buttonStyle(.hejo)
             .disabled(topic.archived)
             .help("파일·이미지 첨부 (한 개 \(AttachmentRules.limitText)까지, 이미지 \(ContractConstants.attachmentMaxImages)개까지)")
@@ -138,19 +160,6 @@ struct ComposerView: View {
             let urls = panel.urls
             Task { @MainActor in await model.perform(.attachURLs(urls)) }
         }
-    }
-
-    private func dropFiles(_ providers: [NSItemProvider]) -> Bool {
-        let accepted = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !accepted.isEmpty else { return false }
-        let model = model
-        for provider in accepted {
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                Task { @MainActor in await model.perform(.attachURLs([url])) }
-            }
-        }
-        return true
     }
 
     // MARK: 입력칸
@@ -263,89 +272,34 @@ struct ComposerView: View {
         .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
     }
 
-    // MARK: 칩과 메뉴
+    // MARK: 칩과 선택 창
 
-    private func chipLabel(icon: String, label: String?) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon).font(.system(size: 13))
-            if let label { Text(label).font(.system(size: 13)).lineLimit(1) }
-            if label != nil { Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(palette.composerDim) }
+    private var attachLabel: some View {
+        Image(systemName: "plus").font(.system(size: 13))
+            .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
+            .contentShape(Rectangle())
+    }
+
+    /// 모델·추론·허용 칩: `기호 + 값 + 펼침 표시`. 누르면 칩 위로 선택 창이 뜬다.
+    private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip) -> some View {
+        let palette = palette
+        return Button { pickers.toggle(kind) } label: {
+            HStack(spacing: 5) {
+                ComposerGlyphView(glyph: chip.glyph, size: 13)
+                Text(chip.title).font(.system(size: 13)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(palette.composerDim)
+            }
+            .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
-        .contentShape(Rectangle())
-    }
-
-    private var settings: AgentSettings? { model.composer.settings }
-
-    private var modelMenu: some View {
-        let list = model.composer.models
-        let current = settings?.model.value ?? list?.current
-        let label = list?.models.first { $0.ref == current }?.label ?? current?.id ?? "모델"
-        return Menu {
-            Section("AI 모델 · \(recipient.title) (⌘/)") {
-                ForEach(list?.models ?? [], id: \.ref) { option in
-                    Button { model.submit(.updateSettings(SettingsUpdate(model: option.ref))) } label: {
-                        Label(option.label + (option.providerName.isEmpty ? "" : " · " + option.providerName),
-                              systemImage: option.ref == current ? "checkmark" : "")
-                    }
-                }
-            }
-        } label: { chipLabel(icon: "sparkles", label: label + unappliedMark(settings?.model.applied)) }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled((list?.models ?? []).isEmpty)
-        .help("AI 모델 (⌘/ 로 순환)")
-    }
-
-    private var effortMenu: some View {
-        let current = settings?.reasoning.value
-        return Menu {
-            Section("추론 능력 (⌘⇧/)") {
-                ForEach(ReasoningLevel.allCases, id: \.self) { level in
-                    Button { model.submit(.updateSettings(SettingsUpdate(reasoning: level))) } label: {
-                        Label(level.rawValue + " · " + Self.effortHint(level), systemImage: level == current ? "checkmark" : "")
-                    }
-                }
-            }
-        } label: { chipLabel(icon: "brain", label: (current?.rawValue ?? "기본") + unappliedMark(settings?.reasoning.applied)) }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .buttonStyle(.hejo).fixedSize()
         .disabled(model.composer.profile == nil)
-        .help("추론 능력 (⌘⇧/ 로 순환)")
-    }
-
-    private var permissionMenu: some View {
-        let current = settings?.permission.value ?? .ask
-        return Menu {
-            Section("허용 정도 (⇧Tab)") {
-                ForEach(PermissionMode.allCases, id: \.self) { mode in
-                    Button { model.submit(.updateSettings(SettingsUpdate(permission: mode))) } label: {
-                        Label(mode.rawValue + " · " + Self.permissionHint(mode), systemImage: mode == current ? "checkmark" : "")
-                    }
-                }
-            }
-        } label: { chipLabel(icon: "checkmark.shield", label: current.rawValue + unappliedMark(settings?.permission.applied)) }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(model.composer.profile == nil)
-        .help("허용 정도 (⇧Tab 으로 순환)")
-    }
-
-    /// Hermes가 지원하지 않아 적용되지 않은 항목은 칩에 표시한다(저장은 됨).
-    private func unappliedMark(_ applied: Bool?) -> String { applied == false ? " (미적용)" : "" }
-
-    static func effortHint(_ level: ReasoningLevel) -> String {
-        switch level {
-        case .low: return "짧게 생각"
-        case .medium: return "보통"
-        case .high: return "깊게 생각"
-        case .max: return "최대한 깊게"
-        }
-    }
-
-    static func permissionHint(_ mode: PermissionMode) -> String {
-        switch mode {
-        case .ask: return "명령·파일 쓰기마다 허락 요청"
-        case .acceptEdits: return "파일 수정은 자동, 명령은 허락"
-        case .plan: return "계획만 세우고 실행 안 함"
-        case .bypass: return "허락 없이 모두 실행"
+        .help(chip.help)
+        .accessibilityLabel(chip.accessibilityLabel)
+        .popover(isPresented: Binding(
+            get: { pickers.openKind == kind },
+            set: { if !$0, pickers.openKind == kind { pickers.close() } }), arrowEdge: .top) {
+            ComposerPickerView(session: pickers, kind: kind, palette: palette)
         }
     }
 

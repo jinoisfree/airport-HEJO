@@ -720,17 +720,17 @@ test_I2() {
   composer_set "" || true
 }
 
-# 메뉴 칩(Menu)은 눌러 메뉴를 연 뒤 항목을 누른다. 눌림이 메뉴 추적으로 늦게 돌아오거나 실패해도 항목이 보이면 계속한다.
+# 입력창 칩(AXButton, 이름 = 칩 글자)을 눌러 선택 창을 연 뒤 줄(AXButton, 이름 '값, 설명')을 누른다.
 chip_pick() { # 칩 제목 항목 부분 글자
-  "$AX" press "$APP_PID" role=AXMenuButton "text=$1" >/dev/null 2>&1 || true
-  a_wait 4 role=AXMenuItem "text~$2" || return 1
-  a_press role=AXMenuItem "text~$2"
+  "$AX" press "$APP_PID" role=AXButton "text=$1" >/dev/null 2>&1 || true
+  a_wait 4 role=AXButton "text~$2," || return 1
+  a_press role=AXButton "text~$2,"
 }
 test_I6() {
   need_login || { skip_all_login I6; return; }
   select_topic quiet || { rec FAIL I6 "시험 주제(quiet)를 선택하지 못함"; return; }
   composer_set "@$P1 " || { rec SKIP I6 "입력창을 찾지 못함"; return; }
-  a_wait 8 role=AXMenuButton "text=Ask" enabled=1 || { rec SKIP I6 "허용 칩(Ask)이 활성으로 보이지 않음(받는 직원 설정 조회 대기) — AX 라벨 확인 필요"; dbg_tree I6; composer_set ""; return; }
+  a_wait 8 role=AXButton "text=Ask" enabled=1 || { rec SKIP I6 "허용 칩(Ask)이 활성으로 보이지 않음(받는 직원 설정 조회 대기) — AX 라벨 확인 필요"; dbg_tree I6; composer_set ""; return; }
   local tid ok=1 why=""
   tid=$(sq "$T_ID_quiet")
   chip_pick Ask "Accept edits" && db_wait_eq 8 "select permission from agent_settings where topic_id='$tid' and profile='$(sq "$P1")'" "Accept edits" \
