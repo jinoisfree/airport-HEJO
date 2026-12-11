@@ -74,6 +74,7 @@
 | `GET /api/model/info?profile=` | B | 컨텍스트 한도 보조 출처 | 소스 | `hermes/model-info-ok.json` |
 | `/api/plugins/hejo_app/…` | C | 플러그인 마운트. 켜지 않으면 404 | 소스 | `hermes/plugin-not-enabled-404.json` |
 | WebSocket `/api/ws` JSON-RPC | B(`HermesRunner` 어댑터) | 세션 생성·턴 실행·스트림·허락·질문·설정 | 소스·실측(연결 방식 U3 확인) | `hermes/ws-*.json` |
+| `session.create`·`session.resume` 응답의 `message_count`·`info.usage.total` | B(어댑터) | hejo-v1-1 2차: 턴 토큰 측정의 시작값(2절 '턴 토큰 측정'). 이미 받는 응답만 읽으며 호출을 더하지 않는다(`session.usage` RPC는 부르지 않는다) | 소스 | 없음(응답 모양은 `hermes/ws-session-create.json`) |
 | `session.resume {session_id: <뿌리 id>, profile}` | B(어댑터) | 10단계: 고객 세션을 뿌리 id로 이어 쓰기. Hermes가 압축 tip으로 이어 준다(1.9절) | 소스 | `plugin/messages-send-customer-button.json`(전달 시작 시점에 쓰임. 요청 프레임 예시 없음) |
 | 연결 프로필의 `state.db`를 읽기 전용으로 열기(`hermes_state.SessionDB(read_only=True)`) | B(`CustomerSessionReader`) | 10단계: 고객 세션 발견·기록 읽기. 쓰기 없음 | 소스 | `plugin/messages-list-card.json`(읽은 결과가 만드는 모양) |
 
@@ -240,7 +241,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `request_cancelled` | `request_id`, `reason`(`timeout`·`cancelled`·`interrupted`·`session_closed`) | 열린 요청이 응답 없이 닫힘 |
   | `usage` | `used`, `limit`(모르면 `null`) | 컨텍스트 사용량 |
 | `activity` | `key`(Hermes `tool_id`, 생각은 `"thinking"`), `kind`(`tool`·`skill`·`thinking`), `name`, `context`(문자열 또는 `null`), `state`(`running`·`done`·`failed`) | 도구·스킬·생각 활동의 시작·끝(6단계). `args` 원문은 싣지 않는다 |
-  | `completed` | `status`(`complete`·`error`·`interrupted`), `text`, `error`(문자열 또는 `null`), `usage` | 턴 끝 |
+  | `completed` | `status`(`complete`·`error`·`interrupted`), `text`, `error`(문자열 또는 `null`), `usage`, `tokens`(이 턴이 쓴 토큰, 정수 또는 `null`, hejo-v1-1 2차) | 턴 끝 |
 
 - `HermesAdmin.register_project(profile, name, path)`는 작업 폴더를 Hermes 프로젝트(그 프로필 범위의 `hermes_cli.projects_db`)에 이름 있는 프로젝트로 등록한다. 어댑터는 `connect()`로 연 DB에 `create_project(conn, name=name, primary_path=path)`를 부르고(소스를 읽어 확인, 실행은 안 함) 같은 폴더가 이미 등록돼 있으면(`find_by_primary_path`) 건너뛴다. **등록 실패는 경고만 남기고 진행한다**(프로젝트 생성·폴더 변경을 막지 않는다).
 - **직원 설정(7단계) 어댑터.** 아래는 모두 소스를 읽어 확인한 것이다(`소스`, 실행은 하지 않았다. 0.1절).
@@ -250,6 +251,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   - 직원·툴셋·스킬 설정은 **프로필의 Hermes 설정**을 바꾸므로 Slack·Discord 같은 다른 경로에도 적용된다.
 - 연결 실패는 예외 `HermesUnavailable`, 그 밖의 Hermes 오류는 `HermesError`로 올린다. 플러그인은 전달을 `failed`(`error.code` = `hermes_unavailable` 또는 `hermes_error`)로 끝낸다.
 - **실제 어댑터가 하는 일(요약, 실측 확인 U3):** `open_session` = `session.create {profile, idempotency_key, cwd}`(`cwd`가 있을 때만 넘김, 저장은 `stored_session_id`), `run_turn` = 필요하면 `session.resume {session_id, profile}`(10단계: `profile`을 함께 넘긴다. 고객 세션은 뿌리 id를 그대로 준다, 1.9절) 후 `prompt.submit`과 이벤트 구독(`message.start`→`started`, `message.delta`→`delta`, 서버 요청 `approval`→`approval`, `clarify`→`question`, `request.cancel`→`request_cancelled`, `session.usage`→`usage`, `message.complete`→`completed`), `respond_approval` = `approval.respond`, `answer_question` = `request.answer`, `apply_settings` = 1.6절 표의 `config.set`, `interrupt` = `session.interrupt`, `set_cwd` = `session.cwd.set {session_id, cwd}`, `compress` = `session.compress`(결과의 사용량을 `{used, limit}`로 돌려주고, 모르면 `None`), `steer` = `prompt.submit`(진행 중인 턴에 끼워 넣기를 시도한다. Hermes `display.busy_input_mode`에 따라 현재 답을 멈추고 새로 시작할 수 있다. 실측 전, 첨부는 `TurnRequest.attachments`와 같은 방식으로 앞에 붙임), 활동 = `tool.start {name, context}`→`activity`(`running`, `key`는 `tool_id`), `tool.complete`→`activity`(`done`, 결과가 오류면 `failed`), `tool.generating {name}`→`activity`(`running`, `context` 없음, `key`는 `gen:<name>`이며 같은 이름의 `tool.start`가 이어지면 그것으로 합침), `thinking.delta`·`reasoning.available`→`activity`(`thinking`, `running`). 이름이 `skill`로 시작하는 도구(`skill_view` 등)는 `kind: "skill"`이다. 플러그인(engine)은 `key`를 Activity `id`에 대응시켜 같은 활동의 상태 갱신으로 합친다. 어댑터는 Hermes 프로세스 안에서 `tui_gateway.server.dispatch`를 직접 부르고(실측으로 동작 확인), 프로필·툴셋·스킬은 표준 REST를 루프백으로 부른다. 게이트 모드(비밀번호 로그인)에서의 REST 호출 인증은 실측하지 않았다(`[미검증]`). B는 어댑터를 이 인터페이스 뒤에 가두고 `FakeHermes`로 시험한다. 어떤 방식이든 `client.capabilities {server_requests: true}`를 먼저 보내야 허락·질문이 전달된다.
+- **턴 토큰 측정(hejo-v1-1 2차).** 어댑터는 `completed`의 `tokens`에 그 턴이 쓴 토큰 수를 싣는다. Hermes의 `message.complete.usage.total`은 런타임 세션의 누적값이므로, 어댑터가 런타임 세션 id마다 **시작값**(그 런타임의 마지막으로 아는 누적 `total`)을 **메모리에만** 들고 차이를 계산한다. 이 측정 때문에 Hermes를 더 부르지 않는다(`session.usage` RPC는 부르지 않는다). 규칙: (1) `session.create` 응답의 런타임: 그 id의 시작값을 이미 알면 그대로 둔다. 모르는 id이고 응답의 `message_count`가 0이면 시작값 0, 0이 아니면 '모름'. (2) `session.resume` 응답의 런타임: `info.usage.total`이 숫자면 그것이 시작값, 없으면 '모름'. (3) 턴이 끝나 끝값(`usage.total`)을 받으면, 시작값을 알고 끝값 ≥ 시작값이면 차이, 끝값 < 시작값이면 끝값, 시작값이나 끝값을 모르면 `null`이다. (4) 끝값을 받으면 그 런타임의 시작값을 끝값으로 바꾼다. (4-1) 이 어댑터가 `prompt.submit`을 보내 접수된 턴이 끝값 없이 끝나면(완료 이벤트에 `usage.total`이 없음, 오류·중지·연결 끊김으로 완료를 못 받음) 그 런타임의 시작값을 '모름'으로 되돌린다. (4-2) 자기 턴을 돌리지 않은 전달(이미 도는 턴에 합쳐진 끼어들기, 보내기 전 취소)은 `tokens`가 `null`이고 시작값을 건드리지 않는다. (5) 보내는 도중 4001로 되살린 런타임은 그 `session.resume` 응답에 (2)를 다시 적용한다. (6) 시작값을 모른다는 이유로 기다리거나 다시 시도하지 않는다. `prompt.submit` 호출 순서는 이 측정 전과 같다. 엔진은 `tokens`를 그 전달 행(`deliveries.tokens`)에 그대로 저장하고, 완료 이벤트 없이 닫힌 전달은 `NULL`이다. 이 값은 근사치다(늘어난 양만 세고, 모르는 턴은 세지 않는다).
 - **도구 진행 이벤트 보장(hejo-v1-1).** Hermes는 세션의 진행 모드(`tool_progress_mode`, 세션을 만들 때 사용자 설정 `display.tool_progress`에서 읽음)가 `off`면 `tool.start`·`tool.complete`·`tool.generating`을 보내지 않는다(소스). HEJO는 앱에 자체 표시 설정(S15)이 있으므로, 어댑터는 HEJO가 열거나 이어 받은 세션에 한해 그 직후 **메모리의** 진행 모드를 `all`로 둔다. 사용자 설정 파일(`display.tool_progress`)은 쓰지 않고(`config.set` 미사용) 다른 세션은 바꾸지 않는다. Hermes 쪽 구조가 달라 모드를 둘 수 없으면 전달은 그대로 진행하고 경고를 한 번 기록한다(본문·인자 값은 기록하지 않는다). 이때 활동 이벤트는 사용자 설정에 따라 오지 않을 수 있다.
 
 ## 3. hejo_app 공통 규칙
@@ -328,6 +330,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/projects/{project_id}/lead` | PUT | 담당 지정(멤버만 가능) | `plugin/lead-set-ok.json` | `plugin/lead-set-not-a-member.json` |
 | `/projects/{project_id}/lead` | DELETE | 담당 해제(멱등) | `plugin/lead-clear-ok.json` | `plugin/lead-clear-project-not-found.json` |
 | `/projects/{project_id}/customer-channel` | PUT | 고객 채널 연결 `{profile, sources}` → Project(`profile`·`sources`를 통째로 바꿈, 멱등, 멤버만 가능, 한 프로필은 한 프로젝트에만. `connected_at`은 서버가 정하며 같은 프로필 재PUT은 유지) | `plugin/customer-channel-put-ok.json`, `plugin/customer-channel-put-replay.json` | `plugin/customer-channel-put-invalid-source.json`, `plugin/customer-channel-put-not-a-member.json`, `plugin/customer-channel-put-in-use.json`, `plugin/customer-channel-put-project-not-found.json` |
+| `/projects/{project_id}/usage` | GET | 프로젝트의 토큰 사용량 합계(`since` 이후에 끝난 전달, hejo-v1-1 2차) | `plugin/projects-usage-ok.json` | `plugin/projects-usage-invalid-since.json`, `plugin/projects-usage-not-found.json` |
 | `/projects/{project_id}/customer-channel` | DELETE | 고객 채널 연결 해제 → Project(멱등, 만든 주제는 그대로) | `plugin/customer-channel-delete-ok.json` | `plugin/customer-channel-delete-project-not-found.json` |
 | `/projects/{project_id}/topics` | GET | 프로젝트별 주제 페이지(편명 내림차순, 필터 all/active/done) | `plugin/topics-list-ok.json`, `plugin/topics-list-customer.json` | `plugin/topics-list-invalid-cursor.json` |
 | `/projects/{project_id}/topics` | POST | 주제 생성(편명 자동 부여) | `plugin/topics-create-ok.json`, `plugin/topics-create-hj1000.json` | `plugin/topics-create-invalid.json`, `plugin/topics-create-project-not-found.json` |
@@ -415,6 +418,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **Pending (질문)** `kind: "question"`
 `id`, `kind`, `state`, `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `questions: [{qid str, question str, choices str[] | null, multi_select bool}]`, `created_at`.
 
+**ProjectUsage** (hejo-v1-1 2차)
+`project_id str`, `since ts`(요청의 `since`를 UTC로 바꾼 값), `total_tokens int`(그 프로젝트에서 `since` 이후(같은 시각 포함)에 끝난 전달의 `tokens` 합, `NULL`은 0으로 센다, 기록이 없으면 0), `turns int`(그 끝난 전달 수).
+
 **Page** (목록 응답 공통, 7절)
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
 
@@ -431,6 +437,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   - `workspace_path`가 없으면 기본 폴더 `<workspace_root>/<안전한 이름>`을 플러그인이 만든다. `workspace_root`는 앱 공통 설정(`GET·PUT /settings`, 7단계)이고 저장한 적이 없으면 `~/HEJO`다. 설정을 바꿔도 이미 있는 프로젝트의 폴더는 바뀌지 않고 이후 새 프로젝트부터 반영된다. 안전한 이름 = 프로젝트 이름의 `/`·`:`·제어 문자를 `-`로 바꾸고 앞뒤 공백·점을 없앤 것(비면 `project`). 그 경로가 이미 디스크에 있거나 다른 프로젝트가 쓰면 ` 2`, ` 3`을 붙인다.
   - 값이 있으면 `~`를 펼치고 실제 경로(realpath)로 바꾼 뒤 **존재하는 폴더**이고 **홈 폴더 아래**여야 한다. 아니면 `400 invalid_workspace`(`details.reason`: `outside_home`·`not_found`·`not_a_directory`). 다른 HEJO 프로젝트가 같은 실제 경로를 쓰면 `409 workspace_in_use`(`details.project_id`). 모든 검증은 아무것도 저장·생성하기 전에 한다.
   - 응답의 `workspace_path`는 `~`를 펼친 절대 경로다. 플러그인은 그 폴더를 Hermes 프로젝트로 등록한다(`HermesAdmin.register_project`, 실패는 경고만 하고 진행). 이 프로젝트의 모든 (주제, 직원) 세션은 `open_session(..., cwd=workspace_path)`로 연다. 프로젝트를 삭제해도 폴더는 지우지 않는다.
+- `GET /projects/{project_id}/usage?since=<ISO 8601 시각>` → `200 ProjectUsage`(hejo-v1-1 2차). 그 프로젝트의 주제에 속한 전달 가운데 끝난 시각(`deliveries.finished_at`)이 `since` 이상인 것의 토큰 합과 수를 돌려준다. `since`는 시간대가 붙은 ISO 8601 시각이고 응답에는 UTC `ts`로 바꿔 돌려준다. `since`가 없거나 형식이 틀리면 `400 invalid_request`(`details.field`: `since`), 프로젝트가 없으면 `404 project_not_found`. 기록이 없으면 `total_tokens: 0`, `turns: 0`. 토큰 수 말고 사용량의 세부(입력·출력·비용)와 본문은 저장·응답하지 않고 로그에 값을 남기지 않는다. 이벤트는 없다(앱은 전달 완료 이벤트를 받은 뒤 다시 읽는다).
 - `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?, workspace_path?}`(하나 이상) → `Project`. `workspace_path`는 위와 같은 검증을 받고(자기 자신이 이미 쓰는 같은 폴더는 허용), 그 프로젝트에 `running` 전달이 있으면 `409 project_busy`. 바뀌면 쉬고 있는 (주제, 직원) 세션은 `HermesRunner.set_cwd`로 옮기고 이후 새 세션은 새 폴더로 연다. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
 - `POST /projects/{project_id}/members` `{profiles: [..]}`(1~20개) → `Project`. 이미 멤버면 무시(멱등). `DELETE /projects/{project_id}/members/{profile}` → `Project`. 그 직원에게 대기·실행 중인 전달이나 대기 중인 허락·질문이 이 프로젝트에 있으면 `409 member_busy`. 해제한 직원이 담당이었으면 담당은 **비게 된다**(다른 직원으로 대체하지 않는다). 멤버가 아니던 직원 해제는 멱등으로 성공한다.
 - `PUT /projects/{project_id}/lead` `{profile}` → `Project`(멤버만, 아니면 `422 not_a_member`). `DELETE .../lead` → 담당이 비게 된 `Project`(멱등).
@@ -661,6 +668,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **스키마 3 안의 열 추가(10단계 보완 1, 번호는 올리지 않는다).** `projects.customer_connected_at`은 스키마 번호 `3`을 그대로 둔 채 더해진다. 그래서 **이미 `schema_version`이 `3`인 DB(보완 1 이전에 만들어진 실호스트 DB)에는 열만 추가하는 이행이 필요하다**: 플러그인은 **시작할 때마다** `projects`에 이 열이 있는지 보고(예: `PRAGMA table_info`) 없으면 `ALTER TABLE projects ADD COLUMN customer_connected_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 열을 더한 직후와 그 뒤 시작 때마다 **`customer_channel`이 있는데 `customer_connected_at`이 `NULL`인 프로젝트는 그 시각(이행·시작 시각)으로 채운다**(연결이 없으면 `NULL`로 둔다). 2(또는 1)에서 올리는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 번호를 올리지 않는 근거: 스키마 3은 아직 배포 전 실호스트에 막 들어간 상태라 고객 채널 연결이 0개이고, 열 추가가 읽기·쓰기를 깨지 않는다(새 열은 `NULL` 허용). 한계: 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단해야 하고, 보완 1 이전 빌드로 되돌리면 그 빌드는 이 열을 쓰지 않으므로 그 사이의 연결은 위 채움 규칙(시작 시각)이 대신한다.
 
 **스키마 3 안의 열 추가(10단계 추가 7, 번호는 올리지 않는다).** `topic_sessions.format_guide_sent_at`(`TEXT`, `NULL` 허용, 9.4절)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 보완 1의 `customer_connected_at`과 같은 방식이다: 플러그인은 **시작할 때마다** `topic_sessions`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE topic_sessions ADD COLUMN format_guide_sent_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB(1·2에서 올리는 DB 포함)는 3으로 올리는 이행이 이 열을 처음부터 만든다. 새 열은 `NULL` 허용이라 기존 행이 모두 `NULL`로 읽히고 읽기·쓰기를 깨지 않는다. 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단한다. 앱 공통 설정 `format_guide`는 새 표·열 없이 기존 `meta(key, value)`의 키 `format_guide`(값 `"1"`·`"0"`)에 둔다. 키가 없으면 `true`다.
+
+**스키마 3 안의 열 추가(hejo-v1-1 2차, 번호는 올리지 않는다).** `deliveries.tokens`(`INTEGER`, `NULL` 허용, 기본값 없음)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 쓴 토큰 수(2절 '턴 토큰 측정')이고 모르면 `NULL`이다. 이행은 `format_guide_sent_at`과 같은 방식이다: 플러그인은 시작할 때마다 `deliveries`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE deliveries ADD COLUMN tokens INTEGER`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 시작값(2절)은 DB에 저장하지 않는다. 되돌리기: 이전 판 코드는 번호가 3인 DB를 그대로 열고 이 열을 읽지도 쓰지도 않으며, 그동안의 전달은 `tokens`가 `NULL`이다. 열은 지우지 않는다.
 
 대화 원본은 이 DB의 메시지 목록이고, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 한 전달에서 직원 답 메시지는 전달이 `running`이 될 때 만들어지고(`messages.state = streaming`), 전달이 끝나면 `completed`·`failed`·`cancelled`(Hermes `interrupted`)로 닫힌다. 전달이 Hermes를 부르기도 전에 실패해도 직원 답 메시지는 `failed`로 만들어져 모든 전달이 답 메시지를 갖는다.
 
@@ -947,6 +956,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/projects-get-ok.json` | http | false | 프로젝트 한 건 |
 | `plugin/projects-list-cursor-expired.json` | http | false | 만료된 커서(410) |
 | `plugin/projects-list-ok.json` | http | false | 프로젝트 첫 페이지(다음 커서 있음) |
+| `plugin/projects-usage-invalid-since.json` | http | false | 사용량 `since` 형식 오류(400) |
+| `plugin/projects-usage-not-found.json` | http | false | 없는 프로젝트의 사용량(404) |
+| `plugin/projects-usage-ok.json` | http | false | 프로젝트의 오늘 토큰 사용량 |
 | `plugin/projects-update-invalid.json` | http | false | 수정할 필드 없음(400) |
 | `plugin/projects-update-ok.json` | http | false | 이름 수정 |
 | `plugin/projects-update-workspace-busy.json` | http | false | 실행 중인 전달이 있어 작업 폴더 변경 불가(409 project_busy) |

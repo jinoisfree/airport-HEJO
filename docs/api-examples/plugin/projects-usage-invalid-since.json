@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1/usage",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "since": "yesterday"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "since는 ISO 8601 시각이어야 합니다.",
+      "details": {
+        "field": "since"
+      }
+    }
+  }
+}

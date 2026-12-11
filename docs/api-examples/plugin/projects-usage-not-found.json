@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/projects/proj_missing/usage",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "since": "2026-01-01T00:00:00Z"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "project_not_found",
+      "message": "프로젝트를 찾을 수 없습니다.",
+      "details": {
+        "project_id": "proj_missing"
+      }
+    }
+  }
+}
