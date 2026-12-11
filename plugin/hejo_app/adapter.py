@@ -30,13 +30,16 @@ from typing import Any, AsyncIterator
 
 from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload
 from .runner import (
+    AgentConfigSnapshot,
     AppliedItem,
+    HermesConfirmationRequired,
     AppliedSettings,
     HermesError,
     HermesProfile,
     HermesProfileExists,
     HermesUnavailable,
     ModelOption,
+    ModelRef,
     OpenedSession,
     RunnerAttachment,
     RunnerSettings,
@@ -412,6 +415,54 @@ class GatewayAdapter:
 
     def set_skill(self, profile: str, name: str, enabled: bool) -> None:
         self._rest("PUT", "/api/skills/toggle", body={"name": name, "enabled": enabled, "profile": profile})
+
+    def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
+        """소스(`web_routers/config_env.py`·`models.py`)를 읽은 대로: `GET /api/config?profile=`는 기본값이 합쳐진 설정을 주지만 `model`을
+        문자열(`default`)로 납작하게 만들어 provider를 잃는다. 그래서 모델은 설정만 읽는 `GET /api/model/auxiliary?profile=`의
+        `main: {provider, model}`에서 가져온다(`/api/model/info`는 컨텍스트 조회가 최대 5초 걸려 쓰지 않는다). 추론은 `agent.reasoning_effort`
+        (`resolve_reasoning_config`가 읽는 키, 기본값 표에는 없다), 승인은 `approvals.mode`(YAML의 맨 `off`는 `False`로 읽히므로 정규화)·`approvals.timeout`."""
+        config = self._rest("GET", "/api/config", query={"profile": profile}) or {}
+        main = (self._rest("GET", "/api/model/auxiliary", query={"profile": profile}) or {}).get("main") or {}
+        model_id = str(main.get("model") or "").strip()
+        model = ModelRef(provider=str(main.get("provider") or ""), id=model_id) if model_id else None
+        agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+        raw_effort = agent.get("reasoning_effort")
+        if raw_effort is False:
+            reasoning: str | None = "none"  # YAML `false` = 추론 끔(Hermes `parse_reasoning_effort`)
+        else:
+            reasoning = str(raw_effort).strip().lower() or None if isinstance(raw_effort, str) else None
+        approvals = config.get("approvals") if isinstance(config.get("approvals"), dict) else {}
+        mode = approvals.get("mode", "smart")
+        if mode is False:
+            mode = "off"
+        mode = mode.strip().lower() if isinstance(mode, str) else "manual"
+        if mode not in ("manual", "smart", "off"):
+            mode = "manual"  # Hermes `_normalize_approval_mode`와 같다
+        timeout = approvals.get("timeout", 300)
+        timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) else 300
+        return AgentConfigSnapshot(model=model, reasoning=reasoning, approvals_mode=mode, approvals_timeout=timeout)
+
+    def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
+        """`POST /api/model/set {scope: "main", provider, model, confirm_expensive_model}`. 비싼 모델이면 Hermes가 **200**으로
+        `{ok: false, confirm_required: true, confirm_message}`를 돌려주고 아무것도 쓰지 않는다(`confirm_expensive_model: true`로 다시 보내야 쓴다)."""
+        result = self._rest("POST", "/api/model/set", query={"profile": profile}, body={
+            "scope": "main", "provider": provider, "model": model, "confirm_expensive_model": bool(confirm), "profile": profile,
+        }) or {}
+        if result.get("confirm_required"):
+            raise HermesConfirmationRequired(str(result.get("confirm_message") or "확인이 필요한 변경입니다."))
+        if not result.get("ok"):
+            raise HermesError("POST /api/model/set: 모델을 바꾸지 못했습니다.")
+
+    def update_config(self, profile: str, patch: dict[str, Any]) -> None:
+        """`PUT /api/config?profile=`은 디스크 설정에 깊게 합쳐 저장하므로 키를 지우는 방법이 없다. 그래서 `None`(지우기)은 Hermes 기본값 표기로 바꿔
+        보낸다: 이 기능이 쓰는 `model`(기본 `""`)과 `agent.reasoning_effort`(비면 모델 기본)는 빈 문자열이 '지정 없음'이다."""
+
+        def blank(node: Any) -> Any:
+            if node is None:
+                return ""
+            return {k: blank(v) for k, v in node.items()} if isinstance(node, dict) else node
+
+        self._rest("PUT", "/api/config", query={"profile": profile}, body={"config": blank(patch), "profile": profile})
 
     def register_project(self, profile: str, name: str, path: str) -> None:
         """작업 폴더를 그 프로필의 Hermes 프로젝트로 등록한다. 소스(`hermes_cli/projects_db.py`)를 읽은 대로: 프로필 홈은

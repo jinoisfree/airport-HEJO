@@ -1,0 +1,56 @@
+// 7단계 App/ 어댑터 시험: 설정 창의 변경 표현이 HejoCore 요청 모양(명시적 null 구분)으로 정확히 옮겨지는지, 오류가 설정 창 오류로 옮겨지는지.
+import Foundation
+import HejoCore
+import Testing
+
+@testable import HejoApp
+
+@Suite("설정 창 서버 어댑터(App/)")
+struct AppAdaptersTests {
+    private func body(_ update: AgentConfigUpdate) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(update)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test("항목 없음은 키 생략, clear는 명시적 null, set은 값")
+    func updateMappingKeepsThreeStates() throws {
+        let none = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate()))
+        #expect(none.isEmpty)
+
+        let cleared = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(model: .clear, reasoning: .clear)))
+        #expect(cleared["model"] is NSNull)
+        #expect(cleared["reasoning"] is NSNull)
+
+        let set = try body(PluginSettingsAPI.map(SettingsAgentConfigUpdate(
+            model: .set(AgentModelRef(provider: "p", id: "m")), reasoning: .set("high"), approvalMode: .manual, approvalTimeout: 120)))
+        #expect((set["model"] as? [String: String]) == ["provider": "p", "id": "m"])
+        #expect(set["reasoning"] as? String == "high")
+        let approvals = try #require(set["approvals"] as? [String: Any])
+        #expect(approvals["mode"] as? String == "manual")
+        #expect(approvals["timeout"] as? Int == 120)
+    }
+
+    @Test("서버 오류가 설정 창 오류로 옮겨진다(확인 요구·잘못된 값·없는 직원)")
+    func errorMapping() {
+        let confirm = HejoError.conflict(.confirmationRequired, ServerMessage(code: "confirmation_required", message: "비싼 모델이에요"))
+        #expect(PluginSettingsAPI.map(confirm) == .confirmationRequired(message: "비싼 모델이에요"))
+        let invalid = HejoError.invalidValue(ServerMessage(code: "invalid_value", message: "범위 밖"))
+        #expect(PluginSettingsAPI.map(invalid) == .invalidValue(message: "범위 밖"))
+        let missing = HejoError.notFound(.profile, ServerMessage(code: "profile_not_found"))
+        #expect(PluginSettingsAPI.map(missing) == .profileNotFound)
+    }
+
+    @Test("설정 값 변환: 승인 모드·모델·도구 상태가 그대로 옮겨진다")
+    func configMapping() {
+        let core = AgentConfig(
+            profile: "mira", model: ModelRef(provider: "p", id: "m"), reasoning: "low",
+            approvals: ApprovalConfig(mode: .off, timeout: 60),
+            toolsets: [AgentToolset(name: "web", configured: false, enabled: true)],
+            skills: [AgentSkill(name: "s", enabled: false)])
+        let mapped = PluginSettingsAPI.map(core)
+        #expect(mapped.model == AgentModelRef(provider: "p", id: "m"))
+        #expect(mapped.approvals.mode == .off && mapped.approvals.timeout == 60)
+        #expect(mapped.toolsets == [ToolsetState(name: "web", enabled: true, configured: false)])
+        #expect(mapped.skills == [SkillState(name: "s", enabled: false)])
+    }
+}

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// 입력창: ＋ · 모델 · 추론 · 허용 · (여백) · 컨텍스트 · 보내기↔정지(한 자리).
 /// 받는 직원은 본문의 @멘션 → 마지막으로 답한 직원 → 프로젝트 담당 순으로 미리 보여 준다.
-/// 글·첨부·전달 상태는 모델(`TerminalModel.drafts`)이 주제별로 메모리에만 들고 있고, 키 규칙은 `ComposerKeyPolicy`가 정한다.
+/// 글·첨부·전달 상태는 모델(`TerminalModel.drafts`)이 주제별로 메모리에만 들고 있고, 키 규칙은 `ComposerKeyPolicy`에 설정 창 채팅 값(`ChatPreferences.resolve`)을 입힌 것이 정한다.
 struct ComposerView: View {
     let model: TerminalModel
     let topic: Topic
@@ -156,7 +156,7 @@ struct ComposerView: View {
 
     private func inputField(_ recipient: RecipientDisplay) -> some View {
         ComposerTextView(
-            text: draft.text, isEditable: !topic.archived, keyContext: keyContext, caretRequest: caretRequest,
+            text: draft.text, isEditable: !topic.archived, keyContext: keyContext, preferences: model.chatPreferences, caretRequest: caretRequest,
             textColor: NSColor(palette.composerInk),
             onTextChange: { text, newCaret in
                 caret = newCaret
@@ -237,7 +237,7 @@ struct ComposerView: View {
     @ViewBuilder private var sendOrStop: some View {
         let canSend = model.canSendDraft
         if model.isRunning {
-            if canSend { sendButton(enabled: true, size: 26, help: "대기열에 보내기 (⌥↩ 끼워 넣기)") }
+            if canSend { sendButton(enabled: true, size: 26, running: true) }
             Button { model.submit(.stopAll) } label: {
                 Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
                     .foregroundStyle(TerminalPalette.amberInk)
@@ -246,18 +246,19 @@ struct ComposerView: View {
             .buttonStyle(.plain).help("답 멈추기 (Esc)")
             .accessibilityLabel("정지").accessibilityIdentifier("composer.stop")
         } else {
-            sendButton(enabled: canSend, size: 32, help: "보내기 (↩)")
+            sendButton(enabled: canSend, size: 32, running: false)
         }
     }
 
-    private func sendButton(enabled: Bool, size: CGFloat, help: String) -> some View {
-        Button { model.submit(.sendDraft(.queue)) } label: {
+    private func sendButton(enabled: Bool, size: CGFloat, running: Bool) -> some View {
+        let preferences = model.chatPreferences   // S13·S14: 설정이 바뀌면 도움말과 보내는 mode가 바뀐다
+        return Button { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) } label: {
             Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
                 .foregroundStyle(enabled ? TerminalPalette.amberInk : palette.composerDim)
                 .frame(width: size, height: size)
                 .background(enabled ? Color(hex: 0xF2A900) : palette.composerVoice, in: Circle())
         }
-        .buttonStyle(.plain).disabled(!enabled).help(help)
+        .buttonStyle(.plain).disabled(!enabled).help(ComposerSendHints.help(preferences, running: running))
         .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
     }
 

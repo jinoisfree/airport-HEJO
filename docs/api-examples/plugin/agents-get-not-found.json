@@ -13,7 +13,9 @@
       "code": "profile_not_found",
       "message": "Hermes에 없는 직원입니다.",
       "details": {
-        "profile": "ghost"
+        "profiles": [
+          "ghost"
+        ]
       }
     }
   }

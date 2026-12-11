@@ -1,19 +1,22 @@
-// 메뉴 막대 아이콘과 창·펫 컨트롤러 연결(공유 파일, 구현 담당만 수정).
+// 메뉴 막대 아이콘과 창·펫·설정 창 컨트롤러 연결(공유 파일, 구현 담당만 수정).
 // 펫은 터미널 창의 공개 메서드(보이기·숨기기·프레임·화면 캡처)와 터미널 상태 모델만 쓴다.
+// 설정 창(7단계)은 시스템 서비스·서버 어댑터·서버 전환을 여기서 채워 `SettingsEnvironment`로 넘긴다.
 import AppKit
 import HejoCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var statusItem: NSStatusItem?
     private var terminal: TerminalWindowController?
     private var pet: PetController?
+    private var settingsContext: SettingsContext?
+    private var settingsWindow: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 서버 주소는 UserDefaults, 인증 정보는 주소마다 따로 키체인에 둔다(다른 서버로 옮겨도 쿠키가 새 서버로 가지 않는다).
-        let connections = ConnectorProvider(
-            addressStore: UserDefaultsAddressStore(),
-            credentialStoreFor: { KeychainCredentialStore(account: ConnectorProvider.keychainAccount(for: $0)) })
+        let credentialStoreFor: @Sendable (ConnectionTarget) -> any CredentialStore = {
+            KeychainCredentialStore(account: ConnectorProvider.keychainAccount(for: $0))
+        }
+        let connections = ConnectorProvider(addressStore: UserDefaultsAddressStore(), credentialStoreFor: credentialStoreFor)
         let terminal = TerminalWindowController(dependencies: TerminalDependencies(connections: connections))
         self.terminal = terminal
 
@@ -27,33 +30,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("펫을 시작하지 못했다: \(error)")
         }
 
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
-        // 메뉴 항목의 제목·단축키·동작은 `MenuBarCommand`·`MenuBarRouter`(M1)가 한곳에서 정한다.
-        let menu = NSMenu()
-        for command in MenuBarCommand.allCases {
-            if command == .quit { menu.addItem(.separator()) }
-            let menuItem = NSMenuItem(title: command.title, action: #selector(menuCommand(_:)), keyEquivalent: command.keyEquivalent)
-            menuItem.target = self
-            menuItem.representedObject = command.rawValue
-            menu.addItem(menuItem)
+        // 설정 창: 시스템 기능은 `SettingsServices.system`, 서버 호출은 지금 연결의 `PluginClient`로 간다.
+        let model = terminal.model
+        let api = PluginSettingsAPI(
+            plugin: { await MainActor.run { model.pluginClient } },
+            hermesStatus: { await MainActor.run { model.connectedStatus } })
+        let pet = self.pet
+        let environment = SettingsEnvironment(
+            store: SettingsStore(),
+            services: SettingsServices.system(makeStatusMenu: { [weak self] in self?.makeStatusMenu() ?? NSMenu() }),
+            api: api,
+            switching: TerminalConnectionSwitcher(model: model, openTerminal: { [weak terminal] in terminal?.show(makeKey: true) }),
+            credentialStoreFor: credentialStoreFor,
+            petSettings: pet?.settings ?? PetSettings(),
+            onPetAction: { pet?.runner.dispatch($0) },
+            onPetChange: { pet?.applySettings() },
+            threeTapStatus: { pet.map { ($0.threeTap.unavailable, $0.threeTap.statusText) } ?? (true, "") },
+            toggleTerminal: { [weak self] in self?.toggleTerminal() },
+            showInApp: { [weak pet] notice, route in
+                guard route == .petBubble else { return }
+                pet?.showNotice(id: notice.id, title: notice.title, body: notice.body)
+            },
+            onMotionChange: nil,
+            onMenuBarChange: nil)
+        let context = SettingsContext(environment)
+        let window = SettingsWindowController(context: context)
+        settingsContext = context
+        settingsWindow = window
+        pet?.onOpenSettings = { [weak window] tab in window?.open(tab: tab) }
+        // 연결된 서버의 이벤트를 알림 정책으로 보낸다(허락·질문·완료·실패).
+        model.onEvent = { [weak context] event in
+            guard let dispatcher = context?.notificationDispatcher else { return }
+            Task { await dispatcher.handle(event) }
         }
-        item.menu = menu
-        statusItem = item
+        // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
+        context.general.applyAtLaunch()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         pet?.tearDown()
     }
 
+    /// 상태 막대 메뉴. 제목·단축키·동작은 `MenuBarCommand`·`MenuBarRouter`(M1)가 한곳에서 정하고, 설정 창 진입점을 하나 더 둔다.
+    private func makeStatusMenu() -> NSMenu {
+        let menu = NSMenu()
+        for command in MenuBarCommand.allCases {
+            if command == .quit {
+                let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: "")
+                settings.target = self
+                menu.addItem(settings)
+                menu.addItem(.separator())
+            }
+            let menuItem = NSMenuItem(title: command.title, action: #selector(menuCommand(_:)), keyEquivalent: command.keyEquivalent)
+            menuItem.target = self
+            menuItem.representedObject = command.rawValue
+            menu.addItem(menuItem)
+        }
+        return menu
+    }
+
     private lazy var menuRouter = MenuBarRouter(
         toggleTerminal: { [weak self] in self?.toggleTerminal() },
-        showPetSettings: { [weak self] in self?.pet?.showSettings() },
+        showPetSettings: { [weak self] in self?.settingsWindow?.open(tab: .pet) },
         quit: { NSApp.terminate(nil) })
 
     @objc private func menuCommand(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let command = MenuBarCommand(rawValue: raw) else { return }
         menuRouter.perform(command)
+    }
+
+    @objc private func openSettings() {
+        settingsWindow?.open(tab: .general)
     }
 
     private func toggleTerminal() {

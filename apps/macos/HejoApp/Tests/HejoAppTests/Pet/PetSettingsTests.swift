@@ -71,6 +71,18 @@ import Testing
         #expect(PetIdentity.validationMessage(for: "a\u{0007}b") == "표시할 수 있는 문자로 이름을 입력해 주세요.")
     }
 
+    // 규칙: 설정 창 펫 탭의 이름 입력은 옛 창과 같은 규칙·같은 문구로 거절하고, 통과하면 공백을 정리해 같은 키에 저장한다.
+    @MainActor @Test func settingsTabNameUsesSameRules() {
+        let (settings, defaults, cleanup) = make(); defer { cleanup() }
+        let model = PetSettingsModel(settings: settings)
+        for input in ["   ", String(repeating: "a", count: 21), "a\u{0007}b"] {
+            #expect(!model.commitName(input) && model.nameIsInvalid && model.nameHint == PetIdentity.validationMessage(for: input))
+        }
+        #expect(defaults.string(forKey: "hejo.pet.name") == nil)
+        #expect(model.commitName("  콩이   두 번째  ") && !model.nameIsInvalid)
+        #expect(defaults.string(forKey: "hejo.pet.name") == "콩이 두 번째" && model.name == "콩이 두 번째")
+    }
+
     // 규칙: 받침에 따라 조사가 바뀐다(이/가, 과/와).
     @Test func koreanParticles() {
         #expect(PetIdentity.subject("콩") == "콩이" && PetIdentity.subject("hejo") == "hejo가" && PetIdentity.subject("하나") == "하나가")

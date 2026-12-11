@@ -1,0 +1,131 @@
+// HEJO v1 7단계 신규(갈래 S). 직원 탭(S18–S20)과 안전 탭(S21·S22). 설정은 그 직원의 Hermes 프로필 설정에 저장된다
+// (Slack·Discord 같은 다른 경로에도 적용된다). 바꾼 뒤에는 서버에서 다시 읽어 화면 값을 정한다.
+import Foundation
+
+enum AgentSettingsText {
+    static let otherPathsNotice = "이 설정은 Hermes 프로필에 저장되어 Slack·Discord 같은 다른 경로에도 똑같이 적용돼요."
+    static let offWarningTitle = "승인 없이 실행할까요?"
+    static let offWarningMessage = "off로 바꾸면 이 직원은 위험한 명령도 묻지 않고 실행해요. Slack·Discord 같은 다른 경로에서도 마찬가지예요."
+}
+
+@MainActor
+final class AgentSettingsModel: ObservableObject {
+    private let api: any SettingsServerAPI
+    private let confirmation: any ConfirmationPrompting
+
+    @Published private(set) var agents: [SettingsAgentSummary] = []
+    @Published private(set) var profile: String?
+    @Published private(set) var config: SettingsAgentConfig?
+    @Published private(set) var modelOptions: ModelOptions?
+    @Published private(set) var message: String?
+    @Published private(set) var busy = false
+
+    init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting) {
+        self.api = api
+        self.confirmation = confirmation
+    }
+
+    func loadAgents() async {
+        do {
+            agents = try await api.agents()
+            message = nil
+            if profile == nil || !agents.contains(where: { $0.profile == profile }) { await select(agents.first?.profile) }
+        } catch {
+            agents = []
+            message = Self.text(error)
+        }
+    }
+
+    func select(_ newProfile: String?) async {
+        profile = newProfile
+        config = nil; modelOptions = nil; message = nil
+        guard let newProfile else { return }
+        await reread(newProfile)
+        modelOptions = try? await api.modelOptions(profile: newProfile)
+    }
+
+    /// 서버에서 다시 읽어 화면 값을 맞춘다.
+    private func reread(_ profile: String) async {
+        do { config = try await api.agentConfig(profile: profile) } catch { message = Self.text(error) }
+    }
+
+    // MARK: S18 모델 · S19 추론 · S21 승인 모드 · S22 시간 제한
+
+    func setModel(_ ref: AgentModelRef) async { _ = await apply(SettingsAgentConfigUpdate(model: .set(ref))) { $0.model == ref } }
+
+    /// 모델을 프로필 기본으로 되돌린다(서버에 명시적 `null`).
+    func clearModel() async { _ = await apply(SettingsAgentConfigUpdate(model: .clear)) { $0.model == nil } }
+
+    /// 추론을 프로필 기본으로 되돌린다(서버에 명시적 `null`).
+    func clearReasoning() async { _ = await apply(SettingsAgentConfigUpdate(reasoning: .clear)) { $0.reasoning == nil } }
+
+    func setReasoning(_ value: String) async {
+        guard ReasoningChoices.all.contains(value) else { message = "허용되지 않는 추론 단계예요."; return }
+        _ = await apply(SettingsAgentConfigUpdate(reasoning: .set(value))) { $0.reasoning == value }
+    }
+
+    /// `off`는 먼저 확인 질문을 띄우고, 허락하지 않으면 아무것도 보내지 않는다.
+    func setApprovalMode(_ mode: SettingsApprovalMode) async {
+        if mode == .off {
+            let ok = await confirmation.confirm(
+                title: AgentSettingsText.offWarningTitle, message: AgentSettingsText.offWarningMessage, confirmTitle: "off로 바꾸기")
+            guard ok else { if let profile { await reread(profile) }; return }
+        }
+        _ = await apply(SettingsAgentConfigUpdate(approvalMode: mode), preConfirmed: mode == .off) { $0.approvals.mode == mode }
+    }
+
+    /// 입력 글을 정수·범위로 검사한다. 잘못되면 보내지 않고 `false`.
+    @discardableResult
+    func setApprovalTimeout(_ text: String) async -> Bool {
+        guard let seconds = ApprovalTimeoutRule.parse(text) else { message = "승인 시간 제한은 \(ApprovalTimeoutRule.hint)여야 해요."; return false }
+        return await apply(SettingsAgentConfigUpdate(approvalTimeout: seconds)) { $0.approvals.timeout == seconds }
+    }
+
+    /// 보내고, 확인 요구(409)면 질문한 뒤 `confirm: true`로 다시 보내고, 끝나면 다시 읽어 `expected`가 맞는지 본다.
+    private func apply(_ update: SettingsAgentConfigUpdate, preConfirmed: Bool = false, expected: (SettingsAgentConfig) -> Bool) async -> Bool {
+        guard let profile, !update.isEmpty else { return false }
+        busy = true; defer { busy = false }
+        do {
+            do {
+                _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: preConfirmed)
+            } catch SettingsAPIError.confirmationRequired(let question) {
+                let ok = await confirmation.confirm(title: "확인이 필요해요", message: question, confirmTitle: "계속")
+                guard ok else { await reread(profile); message = nil; return false }
+                _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: true)
+            }
+            let fresh = try await api.agentConfig(profile: profile)
+            config = fresh
+            guard expected(fresh) else { message = "서버에 저장했지만 값이 그대로예요. 다시 확인해 주세요."; return false }
+            message = nil
+            return true
+        } catch {
+            message = Self.text(error)
+            await reread(profile)
+            return false
+        }
+    }
+
+    // MARK: S20 툴셋·스킬
+
+    func setToolset(_ name: String, enabled: Bool) async {
+        guard let profile else { return }
+        do {
+            try await api.setToolset(profile: profile, name: name, enabled: enabled)
+            message = nil
+        } catch { message = Self.text(error) }
+        await reread(profile)
+    }
+
+    func setSkill(_ name: String, enabled: Bool) async {
+        guard let profile else { return }
+        do {
+            try await api.setSkill(profile: profile, name: name, enabled: enabled)
+            message = nil
+        } catch { message = Self.text(error) }
+        await reread(profile)
+    }
+
+    private static func text(_ error: Error) -> String {
+        (error as? SettingsAPIError)?.displayText ?? "서버에 요청하지 못했어요."
+    }
+}

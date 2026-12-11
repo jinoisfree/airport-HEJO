@@ -1,0 +1,150 @@
+// HEJO v1 7단계 신규(갈래 S). 앱 설정 저장소. UserDefaults(주입 가능)에만 쓰고 키는 `hejo.settings.*`다.
+// 인증 정보·비밀번호·토큰·대화 본문은 여기에 두지 않는다(인증은 키체인, 대화는 서버).
+import Foundation
+
+/// 설정 키 이름. 다른 갈래(터미널·펫)가 같은 값을 읽을 때 이 상수를 쓴다.
+enum SettingsKeys {
+    static let prefix = "hejo.settings."
+
+    // 일반
+    static let launchAtLogin = prefix + "general.launchAtLogin"
+    static let showMenuBarIcon = prefix + "general.showMenuBarIcon"
+    static let hotKeyEnabled = prefix + "general.hotKey.enabled"
+    static let hotKeyCode = prefix + "general.hotKey.keyCode"
+    static let hotKeyModifiers = prefix + "general.hotKey.modifiers"
+    static let theme = prefix + "general.theme"
+    static let reduceMotion = prefix + "general.reduceMotion"
+
+    // 연결(사용 중 서버 주소는 기존 `UserDefaultsAddressStore.key`를 그대로 쓴다)
+    static let servers = prefix + "connection.servers"
+
+    // 알림
+    static func notify(_ kind: NotificationKind) -> String { prefix + "notifications.kind." + kind.rawValue }
+    static let notificationDisplay = prefix + "notifications.display"
+    static let notificationSound = prefix + "notifications.sound"
+
+    // 채팅
+    static let chatSendKey = prefix + "chat.sendKey"
+    static let chatDefaultSendMode = prefix + "chat.defaultSendMode"
+    static let chatToolDisplay = prefix + "chat.toolDisplay"
+    static let chatMessageButtons = prefix + "chat.messageButtons"
+
+    /// 이 저장소가 쓰는 모든 키(시험이 비밀값 이름이 없는지, 접두어가 맞는지 확인한다).
+    static var all: [String] {
+        [launchAtLogin, showMenuBarIcon, hotKeyEnabled, hotKeyCode, hotKeyModifiers, theme, reduceMotion, servers,
+         notificationDisplay, notificationSound, chatSendKey, chatDefaultSendMode, chatToolDisplay, chatMessageButtons]
+            + NotificationKind.allCases.map(notify)
+    }
+}
+
+extension Notification.Name {
+    /// 설정 값이 바뀌었다. `userInfo["key"]`에 바뀐 키. 터미널·펫이 화면을 다시 그릴 때 듣는다.
+    static let hejoSettingsDidChange = Notification.Name("hejo.settings.didChange")
+}
+
+/// 앱 설정. 화면(SwiftUI)은 `ObservableObject`로 구독하고, 다른 갈래는 `ChatPreferences`처럼 값만 읽는다.
+final class SettingsStore: ObservableObject, @unchecked Sendable {
+    let defaults: UserDefaults
+    private let center: NotificationCenter
+
+    init(defaults: UserDefaults = .standard, center: NotificationCenter = .default) {
+        self.defaults = defaults
+        self.center = center
+    }
+
+    private func changed(_ key: String) {
+        objectWillChange.send()
+        center.post(name: .hejoSettingsDidChange, object: nil, userInfo: ["key": key])
+    }
+
+    private func bool(_ key: String, default value: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? value }
+    private func setBool(_ value: Bool, _ key: String) { defaults.set(value, forKey: key); changed(key) }
+    private func choice<T: RawRepresentable>(_ key: String, default value: T) -> T where T.RawValue == String {
+        defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? value
+    }
+    private func setChoice<T: RawRepresentable>(_ value: T, _ key: String) where T.RawValue == String {
+        defaults.set(value.rawValue, forKey: key); changed(key)
+    }
+
+    // MARK: 일반
+
+    /// 사용자가 원하는 값(실제 등록 상태는 `LoginItemControlling.status`).
+    var launchAtLogin: Bool {
+        get { bool(SettingsKeys.launchAtLogin, default: false) }
+        set { setBool(newValue, SettingsKeys.launchAtLogin) }
+    }
+    var showMenuBarIcon: Bool {
+        get { bool(SettingsKeys.showMenuBarIcon, default: true) }
+        set { setBool(newValue, SettingsKeys.showMenuBarIcon) }
+    }
+    var hotKeyEnabled: Bool {
+        get { bool(SettingsKeys.hotKeyEnabled, default: false) }
+        set { setBool(newValue, SettingsKeys.hotKeyEnabled) }
+    }
+    var hotKeyCombo: HotKeyCombo {
+        get {
+            guard let code = defaults.object(forKey: SettingsKeys.hotKeyCode) as? Int, code >= 0,
+                  let modifiers = defaults.object(forKey: SettingsKeys.hotKeyModifiers) as? Int, modifiers >= 0 else { return .default }
+            return HotKeyCombo(keyCode: UInt32(code), modifiers: HotKeyModifiers(rawValue: UInt32(modifiers)))
+        }
+        set {
+            defaults.set(Int(newValue.keyCode), forKey: SettingsKeys.hotKeyCode)
+            defaults.set(Int(newValue.modifiers.rawValue), forKey: SettingsKeys.hotKeyModifiers)
+            changed(SettingsKeys.hotKeyCode)
+        }
+    }
+    var theme: ThemeChoice {
+        get { choice(SettingsKeys.theme, default: .system) }
+        set { setChoice(newValue, SettingsKeys.theme) }
+    }
+    var reduceMotion: ReduceMotionSetting {
+        get { choice(SettingsKeys.reduceMotion, default: .followSystem) }
+        set { setChoice(newValue, SettingsKeys.reduceMotion) }
+    }
+
+    // MARK: 알림
+
+    func notifies(_ kind: NotificationKind) -> Bool { bool(SettingsKeys.notify(kind), default: true) }
+    func setNotifies(_ on: Bool, for kind: NotificationKind) { setBool(on, SettingsKeys.notify(kind)) }
+    var notificationDisplay: NotificationDisplay {
+        get { choice(SettingsKeys.notificationDisplay, default: .system) }
+        set { setChoice(newValue, SettingsKeys.notificationDisplay) }
+    }
+    var notificationSound: Bool {
+        get { bool(SettingsKeys.notificationSound, default: true) }
+        set { setBool(newValue, SettingsKeys.notificationSound) }
+    }
+    var notificationPreferences: NotificationPreferences {
+        NotificationPreferences(
+            enabledKinds: Set(NotificationKind.allCases.filter(notifies)),
+            display: notificationDisplay, sound: notificationSound)
+    }
+
+    // MARK: 채팅
+
+    var chat: ChatPreferences { ChatPreferences(defaults: defaults) }
+    var sendKey: SendKeyChoice {
+        get { chat.sendKey }
+        set { setChoice(newValue, SettingsKeys.chatSendKey) }
+    }
+    var defaultSendMode: ChatSendMode {
+        get { chat.defaultSendMode }
+        set { setChoice(newValue, SettingsKeys.chatDefaultSendMode) }
+    }
+    var toolDisplay: ToolDisplayMode {
+        get { chat.toolDisplay }
+        set { setChoice(newValue, SettingsKeys.chatToolDisplay) }
+    }
+    var showMessageButtons: Bool {
+        get { chat.showsMessageButtons }
+        set { setBool(newValue, SettingsKeys.chatMessageButtons) }
+    }
+
+    // MARK: 서버 목록(S6·S9)
+
+    /// 저장된 서버 주소들(스킴 포함 정규화 문자열). 비밀은 없고 주소만 있다.
+    var savedServers: [String] {
+        get { defaults.stringArray(forKey: SettingsKeys.servers) ?? [] }
+        set { defaults.set(newValue, forKey: SettingsKeys.servers); changed(SettingsKeys.servers) }
+    }
+}

@@ -41,7 +41,7 @@ class Announcer:
         if prev is None:
             reason = "created"
         elif prev["archived"] != snap["archived"]:
-            reason = "archived"
+            reason = "archived" if snap["archived"] else "unarchived"
         elif prev["status"] != snap["status"] or prev["pending_count"] != snap["pending_count"]:
             reason = "status"
         else:

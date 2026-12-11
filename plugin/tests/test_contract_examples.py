@@ -29,7 +29,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json"}
-EXPECTED_HTTP_EXAMPLES = 100  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_HTTP_EXAMPLES = 117  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
 EXPECTED_EVENT_EXAMPLES = 10
 
 
@@ -83,7 +83,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 33
+    assert len(table) == 41
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -104,7 +104,7 @@ async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
     if name in ("topics-create-ok.json",):
         store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_3'")  # 예시의 default_recipient가 null
-    elif name == "topics-archive-ok.json":
+    elif name in ("topics-archive-ok.json", "topics-unarchive-ok.json"):
         store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_1'")  # 예시의 default_recipient가 null
     elif name == "messages-send-topic-archived.json":
         store.run("UPDATE topics SET archived = 1 WHERE id = 'topic_example_1'")
@@ -119,11 +119,24 @@ async def _prepare(env: Env, name: str) -> None:
         seed.user_message("msg_example_30", "topic_example_1", 7, "@atlas 프리뷰 페이지를 다시 확인해줘", ["atlas"])
         seed.delivery("dlv_example_31", "msg_example_30", "topic_example_1", "proj_example_1", "atlas", "tsess_example_2", "failed",
                       error_code="hermes_error")
-    elif name == "agents-get-ok.json":  # 예시가 보여 주는 도구·스킬 구성
+    elif name in ("agents-get-ok.json", "agent-config-get-ok.json", "agent-config-put-ok.json", "agent-config-put-confirmation-required.json",
+                  "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
         env.fake.toolset_configured = {"web": True, "browser": True, "github": False}
         env.fake.profile_toolsets["atlas"] = {"web", "browser"}
         env.fake.skill_names = ["screenshot-compare", "code-review"]
         env.fake.profile_skills["atlas"] = {"screenshot-compare"}
+        env.fake.profile_config["atlas"] = {"agent": {"reasoning_effort": "high"}, "approvals": {"mode": "smart", "timeout": 300}}
+        if name == "agent-config-put-confirmation-required.json":  # 비싼 모델: Hermes가 확인을 요구한다
+            env.fake.extra_models.append(("example-provider", "model-example-premium"))
+            env.fake.expensive_models[("example-provider", "model-example-premium")] = "이 모델은 비용이 높습니다. 그래도 사용할까요?"
+    elif name == "agents-list-ok.json":  # 예시의 직원 셋(역할: 개발자·작가·없음)
+        from hejo_app.runner import HermesProfile
+        env.fake.profiles = {
+            "atlas": HermesProfile("atlas", "Atlas", "developer"), "mira": HermesProfile("mira", "Mira", "writer"),
+            "nova": HermesProfile("nova", "Nova", None),
+        }
+    elif name == "agents-list-hermes-unavailable.json":
+        env.fake.unavailable = True
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
         sent = await env.request("POST", first["path"], body=first["request"]["body"])
@@ -136,8 +149,8 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     """예시 하나를 새 환경에서 재생해 문제 목록(비면 통과)을 돌려준다."""
     problems: list[str] = []
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
-    if name == "health-db-unavailable.json":
-        blocked = tmp_home / "blocked_home"
+    if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json"):
+        blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
         from fake_hermes import FakeHermes

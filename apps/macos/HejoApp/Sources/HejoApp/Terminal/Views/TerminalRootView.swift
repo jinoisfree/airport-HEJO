@@ -34,6 +34,7 @@ struct TerminalRootView: View {
             OverlayHost(model: model)
         }
         .environment(\.palette, palette)
+        .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
@@ -161,7 +162,7 @@ struct TopBarView: View {
 /// 프로젝트 목록과 가운데 영역 사이의 무빙워크. 줄무늬가 흐르고 직원 색 승객이 걸어간다('동작 줄이기'에서는 멈춤).
 struct MovingWalkView: View {
     let members: [Member]
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
     @Environment(\.palette) private var palette
 
     var body: some View {

@@ -21,6 +21,10 @@ from .announce import Announcer
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
+    AGENT_REASONING_VALUES,
+    APPROVAL_MODES,
+    APPROVAL_TIMEOUT_MAX,
+    APPROVAL_TIMEOUT_MIN,
     ATTACHMENT_MAX_BYTES,
     ATTACHMENT_MAX_IMAGES,
     ATTACHMENT_MAX_TOTAL,
@@ -44,7 +48,7 @@ from .engine import Engine
 from .events import EventBus
 from .hire import RoleTemplate, valid_profile_name
 from .ids import new_id
-from .runner import HermesAdmin, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, SessionRef
+from .runner import HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, SessionRef
 from .store import Store
 from .views import Views
 
@@ -118,6 +122,8 @@ class Service:
             return await asyncio.to_thread(fn, *args, **kwargs)
         except HermesUnavailable as exc:
             raise errors.hermes_unavailable(str(exc) or "Hermes 표준 API에 연결할 수 없습니다.") from exc
+        except HermesConfirmationRequired as exc:
+            raise errors.confirmation_required(str(exc)) from exc
         except HermesError as exc:
             raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
 
@@ -424,6 +430,14 @@ class Service:
             if active or pending:
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
             self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            self.announcer.topic(topic_id)
+        return self.views.topic_by_id(topic_id)
+
+    def unarchive_topic(self, topic_id: str) -> dict[str, Any]:
+        """보관 해제(멱등). 실제로 바뀔 때만 `topic.updated`(reason `unarchived`)를 낸다."""
+        row = self._topic_row(topic_id)
+        if row["archived"]:
+            self.store.run("UPDATE topics SET archived = 0 WHERE id = ?", (topic_id,))
             self.announcer.topic(topic_id)
         return self.views.topic_by_id(topic_id)
 
@@ -792,21 +806,171 @@ class Service:
                 return m.context_window
         return None
 
-    async def agent_info(self, profile: str) -> dict[str, Any]:
+    def _identity(self, info: HermesProfile) -> dict[str, Any]:
+        """직원의 표시 이름·역할. 고용 때 정한 값(플러그인 DB)이 Hermes 값보다 앞선다."""
+        hired = self.store.one("SELECT display_name, role FROM hired_profiles WHERE name = ?", (info.name,))
+        return {
+            "display_name": hired["display_name"] if hired else (info.display_name or info.name),
+            "role": hired["role"] if hired else info.role,
+        }
+
+    async def _known_profile(self, profile: str) -> HermesProfile:
         known = await self._profiles()
         if profile not in known:
             raise errors.profile_not_found([profile])
-        info = known[profile]
-        hired = self.store.one("SELECT display_name, role FROM hired_profiles WHERE name = ?", (profile,))
+        return known[profile]
+
+    async def agent_info(self, profile: str) -> dict[str, Any]:
+        info = await self._known_profile(profile)
         toolsets = await self._hermes(self.admin.list_toolsets, profile)
         skills = await self._hermes(self.admin.list_skills, profile)
         return {
             "profile": profile,
-            "display_name": hired["display_name"] if hired else (info.display_name or profile),
-            "role": hired["role"] if hired else info.role,
+            **self._identity(info),
             "toolsets": [{"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled)} for t in toolsets],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
         }
+
+    # -- 직원 설정(7단계 설정 창, SPEC 12절) -------------------------------------------------------------------------------
+    async def list_agents(self) -> dict[str, Any]:
+        """`GET /agents`: Hermes 프로필 전부(이름·표시 이름·역할)."""
+        known = await self._profiles()
+        return {"items": [{"profile": name, **self._identity(info)} for name, info in known.items()]}
+
+    async def _agent_config_view(self, profile: str) -> dict[str, Any]:
+        config = await self._hermes(self.admin.get_agent_config, profile)
+        toolsets = await self._hermes(self.admin.list_toolsets, profile)
+        skills = await self._hermes(self.admin.list_skills, profile)
+        return {
+            "profile": profile,
+            "model": {"provider": config.model.provider, "id": config.model.id} if config.model else None,
+            "reasoning": config.reasoning,
+            "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout},
+            "toolsets": [{"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured)} for t in toolsets],
+            "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
+        }
+
+    async def agent_config(self, profile: str) -> dict[str, Any]:
+        await self._known_profile(profile)
+        return await self._agent_config_view(profile)
+
+    @staticmethod
+    def _parse_config_update(body: Any) -> tuple[dict[str, Any], bool]:
+        """`PUT /agents/{profile}/config` 본문 검사(아무것도 바꾸기 전에). 모르는 필드·타입 오류는 `400 invalid_request`(`details.field`),
+        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `approvals.mode`·`approvals.timeout`·`reasoning`).
+        `update`에서 `model`·`reasoning`의 `None`은 '지워서 기본으로 되돌림'이다. 보낼 항목이 없으면 `update`가 비어 있다(오류 아님)."""
+        body = {} if body is None else _require_object(body)
+        _only_fields(body, {"model", "reasoning", "approvals", "confirm"})
+        confirm = body.get("confirm", False)
+        if confirm is None:
+            confirm = False
+        if not isinstance(confirm, bool):
+            raise errors.invalid_request("confirm은 true 또는 false여야 합니다.", "confirm")
+        update: dict[str, Any] = {}
+        if "model" in body:
+            model = body["model"]
+            if model is None:
+                update["model"] = None
+            else:
+                if (not isinstance(model, dict) or set(model) != {"provider", "id"}
+                        or not all(isinstance(model[k], str) and model[k].strip() for k in ("provider", "id"))):
+                    raise errors.invalid_request("model은 {provider, id} 문자열 객체이거나 null이어야 합니다.", "model")
+                update["model"] = (model["provider"].strip(), model["id"].strip())
+        if "reasoning" in body:
+            value = body["reasoning"]
+            if value is not None and not isinstance(value, str):
+                raise errors.invalid_request("reasoning은 문자열이거나 null이어야 합니다.", "reasoning")
+            if value is not None and value not in AGENT_REASONING_VALUES:
+                raise errors.invalid_value(f"reasoning은 {', '.join(AGENT_REASONING_VALUES)} 중 하나이거나 null이어야 합니다.", "reasoning")
+            update["reasoning"] = value
+        if "approvals" in body:
+            approvals = body["approvals"]
+            if not isinstance(approvals, dict):
+                raise errors.invalid_request("approvals는 {mode?, timeout?} 객체여야 합니다.", "approvals")
+            for key in approvals:
+                if key not in ("mode", "timeout"):
+                    raise errors.invalid_request(f"알 수 없는 필드입니다: approvals.{key}", f"approvals.{key}")
+            parsed: dict[str, Any] = {}
+            if "mode" in approvals:
+                if not isinstance(approvals["mode"], str) or approvals["mode"] not in APPROVAL_MODES:
+                    raise errors.invalid_value(f"approvals.mode는 {', '.join(APPROVAL_MODES)} 중 하나여야 합니다.", "approvals.mode")
+                parsed["mode"] = approvals["mode"]
+            if "timeout" in approvals:
+                timeout = approvals["timeout"]
+                if (not isinstance(timeout, int) or isinstance(timeout, bool)
+                        or not APPROVAL_TIMEOUT_MIN <= timeout <= APPROVAL_TIMEOUT_MAX):
+                    raise errors.invalid_value(
+                        f"approvals.timeout은 {APPROVAL_TIMEOUT_MIN} 이상 {APPROVAL_TIMEOUT_MAX} 이하의 정수여야 합니다.", "approvals.timeout")
+                parsed["timeout"] = timeout
+            if parsed:
+                update["approvals"] = parsed
+        return update, confirm
+
+    async def put_agent_config(self, profile: str, body: Any) -> dict[str, Any]:
+        """부분 저장. 모델은 Hermes `POST /api/model/set`, 승인·추론은 `PUT /api/config?profile=`로 바꾼 뒤 다시 읽어 돌려준다.
+        Hermes가 확인을 요구하면 **그 요청의 아무것도 바꾸지 않고** `409 confirmation_required`(같은 본문 + `confirm: true`로 다시 보내면 적용).
+        보낼 항목이 없으면(`{}`·`confirm`뿐) 아무것도 바꾸지 않고 현재 값을 돌려준다."""
+        update, confirm = self._parse_config_update(body)
+        await self._known_profile(profile)
+        patch: dict[str, Any] = {}
+        if update.get("model") is not None:
+            provider, model_id = update["model"]
+            current = (await self._hermes(self.admin.get_agent_config, profile)).model
+            if current is None or (current.provider, current.id) != (provider, model_id):
+                allowed = {(m.provider, m.id) for m in await self._hermes(self.runner.list_models, profile)}
+                if (provider, model_id) not in allowed:
+                    raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
+                # 모델을 먼저: 확인이 필요하면 여기서 409로 멈춰 이 요청의 나머지도 바꾸지 않는다
+                await self._hermes(self.admin.set_model, profile, provider, model_id, confirm=confirm)
+        elif "model" in update:
+            patch["model"] = None  # 지우기: 프로필의 모델 지정을 없애 Hermes 기본으로
+        if "reasoning" in update:
+            patch["agent"] = {"reasoning_effort": update["reasoning"]}  # None이면 지우기
+        if "approvals" in update:
+            patch["approvals"] = dict(update["approvals"])
+        if patch:
+            await self._hermes(self.admin.update_config, profile, patch)
+        return await self._agent_config_view(profile)
+
+    @staticmethod
+    def _parse_enabled(body: Any) -> bool:
+        body = _require_object(body)
+        _only_fields(body, {"enabled"})
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            raise errors.invalid_request("enabled는 true 또는 false여야 합니다.", "enabled")
+        return enabled
+
+    async def put_agent_toolset(self, profile: str, name: str, body: Any) -> dict[str, Any]:
+        enabled = self._parse_enabled(body)
+        await self._known_profile(profile)
+        if name not in {t.name for t in await self._hermes(self.admin.list_toolsets, profile)}:
+            raise errors.invalid_value("Hermes에 없는 툴셋입니다.", "name")
+        await self._hermes(self.admin.set_toolset, profile, name, enabled)
+        after = next((t for t in await self._hermes(self.admin.list_toolsets, profile) if t.name == name), None)
+        if after is None:  # 바꾸는 사이에 사라졌다
+            raise errors.hermes_error("바꾼 뒤 툴셋 상태를 읽지 못했습니다.")
+        return {"name": after.name, "enabled": bool(after.enabled), "configured": bool(after.configured)}
+
+    async def put_agent_skill(self, profile: str, name: str, body: Any) -> dict[str, Any]:
+        enabled = self._parse_enabled(body)
+        await self._known_profile(profile)
+        if name not in {s.name for s in await self._hermes(self.admin.list_skills, profile)}:
+            raise errors.invalid_value("Hermes에 없는 스킬입니다.", "name")
+        await self._hermes(self.admin.set_skill, profile, name, enabled)
+        after = next((s for s in await self._hermes(self.admin.list_skills, profile) if s.name == name), None)
+        if after is None:
+            raise errors.hermes_error("바꾼 뒤 스킬 상태를 읽지 못했습니다.")
+        return {"name": after.name, "enabled": bool(after.enabled)}
+
+    # -- 플러그인 설정(프로젝트 기본 폴더) -------------------------------------------------------------------------------------
+    def workspace_settings(self) -> dict[str, Any]:
+        return {"workspace_root": workspace_mod.get_root(self.store)}
+
+    def put_workspace_settings(self, body: Any) -> dict[str, Any]:
+        body = _require_object(body)
+        _only_fields(body, {"workspace_root"})
+        return {"workspace_root": workspace_mod.set_root(self.store, body.get("workspace_root"))}
 
     async def compress(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
         """(주제, 직원) 세션의 대화를 Hermes `session.compress`로 압축하고 컨텍스트 값을 갱신해 돌려준다."""

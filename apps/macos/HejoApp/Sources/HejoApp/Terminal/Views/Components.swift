@@ -109,7 +109,7 @@ struct AvatarView: View {
 
 /// 고정 칸 수 글자판(시안의 `.tiles`). 글자가 바뀔 때 칸이 한 번 뒤집힌다('동작 줄이기'에서는 뒤집히지 않는다).
 struct FlapTiles: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
     let cells: [Character]
     let ink: Color
     var size: CGSize = CGSize(width: 12, height: 20)
@@ -158,7 +158,7 @@ private struct FlapCell: View {
 /// 작업 중인 직원 카드의 테두리를 도는 초록 빛(시안 `.cm.run:before`, 2.6초에 한 바퀴).
 /// '동작 줄이기'에서는 돌지 않고 고정 초록 테두리가 된다.
 struct OrbitBorder: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
     @Environment(\.palette) private var palette
     var radius: CGFloat = 12
 
@@ -188,7 +188,7 @@ struct OrbitBorder: View {
 
 /// 진행선(BOARDING 줄 아래를 흐르는 초록 선, 시안 `.runline`). '동작 줄이기'에서는 고정 선.
 struct RunLine: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
 
     var body: some View {
         GeometryReader { proxy in

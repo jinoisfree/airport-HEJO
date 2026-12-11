@@ -1,6 +1,7 @@
 // 터미널 화면 모델을 모의 서버에 연결해 돌리는 시험 틀. 연결 정보는 메모리 저장소뿐이고 실제 키체인·`~/.hermes`·트랙패드를 쓰지 않는다.
 import Foundation
 import HejoCore
+import Testing
 
 @testable import HejoApp
 
@@ -128,8 +129,9 @@ enum Fixture {
 }
 
 /// 조건이 참이 될 때까지 기다린다(모델의 비동기 작업이 끝나는 것을 보는 용도).
+/// 전체 시험을 병렬로 돌릴 때 부하로 느려져도 흔들리지 않게 한도를 넉넉히(20초) 둔다. 조건이 참이 되면 바로 돌아오므로 평소 시간은 그대로다.
 @MainActor
-func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor () -> Bool) async -> Bool {
+func waitUntil(timeout: Duration = .seconds(20), _ condition: @MainActor () -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
         if ContinuousClock.now > deadline { return false }
@@ -165,6 +167,17 @@ final class RecordingRevealer: FileRevealer {
 struct TerminalHarness {
     let server: MockHejoServer
     let model: TerminalModel
+    /// 설정 창 값(채팅 탭·동작 줄이기)을 담는 임시 저장소. 실제 `UserDefaults.standard`를 쓰지 않는다.
+    let settings: UserDefaults
+    /// 설정 변경 알림(`.hejoSettingsDidChange`)이 오가는 이 시험 전용 센터.
+    let center: NotificationCenter
+    let cleanup: () -> Void
+
+    /// 설정 값을 바꾸고 `.hejoSettingsDidChange`를 올린다(설정 창이 하는 일).
+    func change(_ key: String, to value: Any?) {
+        settings.set(value, forKey: key)
+        center.post(name: .hejoSettingsDidChange, object: nil, userInfo: ["key": key])
+    }
 
     /// 연결하고 첫 프로젝트·첫 주제·대화·이벤트 구독이 모두 준비될 때까지 기다린다(`ready`가 거짓이면 연결만 시작).
     static func make(
@@ -176,32 +189,38 @@ struct TerminalHarness {
         customize(server)
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server, credentialStore: InMemoryCredentialStore(credential))
+        let name = "hejo.test.terminal." + UUID().uuidString
+        let settings = UserDefaults(suiteName: name)!
+        let cleanup = { settings.removePersistentDomain(forName: name) }
+        let center = NotificationCenter()
         let model = TerminalModel(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { address }))
+            currentAddress: { address }), settingsDefaults: settings, settingsCenter: center)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()
         model.start()
-        let harness = TerminalHarness(server: server, model: model)
+        let harness = TerminalHarness(server: server, model: model, settings: settings, center: center, cleanup: cleanup)
         if ready { await harness.waitReady() }
         return harness
     }
 
     func waitReady() async {
         let model = model
-        _ = await waitUntil {
+        let ready = await waitUntil {
             model.selectedTopicID != nil && model.messages.hasLoadedInitialPage && model.topics.hasLoadedInitialPage
                 && model.eventStream == .live && model.attentionCount >= 0 && model.takeoff.todayCount >= 0
         }
         // 대기 목록·이륙 수 요청이 끝날 틈을 한 번 준다.
-        _ = await waitUntil { server.sent("GET", "/summary").count >= 1 }
+        let summarized = await waitUntil { server.sent("GET", "/summary").count >= 1 && model.takeoff.todayCount >= 0 }
+        if !(ready && summarized) { Issue.record("모델이 준비되지 않았다(연결·첫 목록·이벤트 구독)") }
     }
 
     /// 현재 주제의 입력창이 가리키는 직원 설정·모델·컨텍스트까지 읽어 둔다(화면이 하는 `composerTargetChanged`).
     func loadComposer() async {
         model.composerTargetChanged(profile: model.composerRecipient.primaryProfile)
         let model = model
-        _ = await waitUntil { model.composer.settings != nil && model.composer.models != nil && model.composer.context != nil }
+        let loaded = await waitUntil { model.composer.settings != nil && model.composer.models != nil && model.composer.context != nil }
+        if !loaded { Issue.record("입력창 설정·모델·컨텍스트를 읽지 못했다") }
     }
 }

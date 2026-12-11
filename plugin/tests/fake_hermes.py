@@ -20,13 +20,16 @@ from typing import Any, AsyncIterator
 
 from hejo_app.gateway_frames import FrameTranslator
 from hejo_app.runner import (
+    AgentConfigSnapshot,
     AppliedItem,
     AppliedSettings,
+    HermesConfirmationRequired,
     HermesError,
     HermesProfile,
     HermesProfileExists,
     HermesUnavailable,
     ModelOption,
+    ModelRef,
     OpenedSession,
     RunnerAttachment,
     RunnerSettings,
@@ -145,6 +148,17 @@ class Think:
     kind: str = "thinking.delta"
 
 
+def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Hermes `PUT /api/config`가 디스크 설정에 하는 것과 같은 깊은 합치기(양쪽에 있는 객체는 재귀, 그 밖은 덮어쓰기)."""
+    out = copy.deepcopy(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
 class FakeHermes:
     """`HermesRunner` + `HermesAdmin` 대역."""
 
@@ -164,6 +178,13 @@ class FakeHermes:
         self.set_cwd_error: BaseException | None = None
         self.register_error: BaseException | None = None
         self.compress_result: dict[str, int | None] | None = {"used": 3000, "limit": 200000}  # None이면 압축 안 함
+        # 7단계(설정 창): 프로필별 디스크 설정(PUT /api/config가 깊게 합치는 대상), 기본 모델 지정, 확인이 필요한 모델
+        self.profile_config: dict[str, dict[str, Any]] = {}
+        self.main_models: dict[str, ModelRef] = {}
+        self.expensive_models: dict[tuple[str, str], str] = {}  # (provider, id) -> Hermes가 돌려주는 확인 문구
+        self.extra_models: list[tuple[str, str]] = []  # 목록에 더하는 (provider, id)
+        self.config_error: BaseException | None = None
+        self.model_set_error: BaseException | None = None
         self._intr: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
         self._scripts: dict[str, list[list[Any]]] = {}
         self._waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future]] = {}
@@ -488,6 +509,7 @@ class FakeHermes:
         if profile in self.models:
             return list(self.models[profile])
         slug, name, ids, current = self._model_provider
+        ids = [*ids, *(m_id for prov, m_id in self.extra_models if prov == slug)]
         # atlas는 첫 모델의 컨텍스트 한도를 안다(계약 예시 models-ok). 나머지 직원은 모른다(null).
         return [
             ModelOption(slug, mid, mid, 200000 if (profile == "atlas" and i == 0) else None, name, mid == current)
@@ -531,3 +553,45 @@ class FakeHermes:
         self._record("set_skill", profile=profile, name=name, enabled=enabled)
         bucket = self.profile_skills.setdefault(profile, set())
         bucket.add(name) if enabled else bucket.discard(name)
+
+    # -- 7단계(설정 창) 설정 --------------------------------------------------------------------------------------
+    def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
+        self._check_up()
+        if self.config_error is not None:
+            raise self.config_error
+        self._record("get_agent_config", profile=profile)
+        cfg = self.profile_config.get(profile, {})
+        slug, _name, _ids, current = self._model_provider
+        if "model" in cfg and cfg["model"] is None:
+            model = None  # 지워진 지정(Hermes 기본: 모델 없음)
+        else:
+            model = self.main_models.get(profile, ModelRef(slug, current))
+        raw = (cfg.get("agent") or {}).get("reasoning_effort")
+        approvals = cfg.get("approvals") or {}
+        return AgentConfigSnapshot(
+            model=model, reasoning=(raw.strip() or None) if isinstance(raw, str) else None,
+            approvals_mode=approvals.get("mode", "smart"), approvals_timeout=approvals.get("timeout", 300),
+        )
+
+    def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
+        self._check_up()
+        if self.model_set_error is not None:
+            raise self.model_set_error
+        self._record("set_model", profile=profile, provider=provider, model=model, confirm=confirm)
+        warning = self.expensive_models.get((provider, model))
+        if warning is not None and not confirm:
+            raise HermesConfirmationRequired(warning)  # Hermes는 아무것도 쓰지 않는다
+        self.main_models[profile] = ModelRef(provider, model)
+        self.profile_config.get(profile, {}).pop("model", None)
+
+    def update_config(self, profile: str, patch: dict[str, Any]) -> None:
+        """실제 어댑터처럼 깊게 합친다. 값 `None`은 그 키를 지운다(모델은 '지정 없음'을 `None`으로 남겨 읽기에 반영한다)."""
+        self._check_up()
+        if self.config_error is not None:
+            raise self.config_error
+        self._record("update_config", profile=profile, patch=copy.deepcopy(patch))
+        config = deep_merge(self.profile_config.get(profile, {}), patch)
+        agent = config.get("agent")
+        if isinstance(agent, dict) and agent.get("reasoning_effort") is None:
+            agent.pop("reasoning_effort", None)
+        self.profile_config[profile] = config

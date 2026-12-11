@@ -68,6 +68,7 @@ struct ErrorMappingTests {
         (409, "topic_archived", "conflict.topicArchived"), (409, "already_resolved", "conflict.alreadyResolved"),
         (409, "member_busy", "conflict.memberBusy"), (409, "project_busy", "conflict.projectBusy"),
         (409, "topic_busy", "conflict.topicBusy"), (409, "profile_exists", "conflict.profileExists"),
+        (409, "confirmation_required", "conflict.confirmationRequired"),
         (422, "no_recipient", "noRecipient"), (422, "not_a_member", "notAMember"),
         (410, "cursor_expired", "cursorExpired"),
         (503, "hermes_unavailable", "hermesUnavailable"), (502, "hermes_error", "hermesError"),

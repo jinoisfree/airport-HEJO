@@ -203,6 +203,7 @@ struct MessageRow: View {
             if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
                 Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
             }
+            if visibleButtons.contains(.copy) { copyButton }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -242,7 +243,10 @@ struct MessageRow: View {
             // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5).
             Group {
                 if message.state == .streaming {
-                    WorkLine(message: message, name: name, stopRequested: model.isStopRequested(profile)) {
+                    WorkLine(
+                        message: message, name: name, stopRequested: model.isStopRequested(profile),
+                        preferences: model.chatPreferences
+                    ) {
                         model.submit(.stopAgent(profile: profile))
                     }
                 } else {
@@ -256,17 +260,34 @@ struct MessageRow: View {
         .padding(.top, message.cleared ? 24 : 0)
     }
 
-    /// 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
+    /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(복사·다시 시도).
+    private var visibleButtons: [ChatMessageButton] {
+        MessageButtonRules.visible(for: message, preferences: model.chatPreferences)
+    }
+
+    private var copyButton: some View {
+        recoveryButton("복사", icon: "doc.on.doc", disabled: false, id: "message.copy") {
+            model.submit(.copyMessage(messageID: message.id))
+        }
+    }
+
+    /// 메시지 아래 버튼 줄: 복사, 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
+    /// 복사·다시 시도는 S16이 끄면 숨는다. '되돌리기 요청'은 메시지 버튼이 아니라 중지 뒤 조치라 항상 보인다.
     @ViewBuilder private var recoveryButtons: some View {
-        if message.state == .failed, let deliveryID = message.deliveryID {
-            let done = model.retriedDeliveries.contains(deliveryID)
-            recoveryButton(done ? "다시 시도 요청함" : "다시 시도", icon: "arrow.clockwise", disabled: done, id: "message.retry") {
-                model.submit(.retryDelivery(deliveryID: deliveryID))
+        let shown = visibleButtons
+        HStack(spacing: 6) {
+            if shown.contains(.copy) { copyButton }
+            if shown.contains(.retry), let deliveryID = message.deliveryID {
+                let done = model.retriedDeliveries.contains(deliveryID)
+                recoveryButton(done ? "다시 시도 요청함" : "다시 시도", icon: "arrow.clockwise", disabled: done, id: "message.retry") {
+                    model.submit(.retryDelivery(deliveryID: deliveryID))
+                }
             }
-        } else if message.state == .cancelled {
-            let done = model.undoRequested.contains(message.id)
-            recoveryButton(done ? "되돌리기 요청함" : "되돌리기 요청", icon: "arrow.uturn.backward", disabled: done, id: "message.undo") {
-                model.submit(.requestUndo(messageID: message.id))
+            if message.state == .cancelled {
+                let done = model.undoRequested.contains(message.id)
+                recoveryButton(done ? "되돌리기 요청함" : "되돌리기 요청", icon: "arrow.uturn.backward", disabled: done, id: "message.undo") {
+                    model.submit(.requestUndo(messageID: message.id))
+                }
             }
         }
     }

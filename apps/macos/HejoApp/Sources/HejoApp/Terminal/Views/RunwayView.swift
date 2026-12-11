@@ -7,7 +7,7 @@ import SwiftUI
 struct RunwayView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
 
     /// 유도로에서 기다리는 비행기: 아직 끝나지 않은 주제 중 답이 필요한 것을 먼저, 최대 둘.
     private var waitingTopics: [Topic] {
@@ -110,7 +110,7 @@ private struct TakeoffPlane: View {
     let event: TakeoffEvent
     let runwayWidth: CGFloat
     let onFinished: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
     @Environment(\.palette) private var palette
     @Local private var start = Date()
 

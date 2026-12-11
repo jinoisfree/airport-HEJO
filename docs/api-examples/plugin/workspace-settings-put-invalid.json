@@ -1,0 +1,25 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "workspace_root": "/var/lib/projects"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_workspace",
+      "message": "홈 폴더 아래의 경로만 쓸 수 있습니다.",
+      "details": {
+        "field": "workspace_root",
+        "reason": "outside_home"
+      }
+    }
+  }
+}

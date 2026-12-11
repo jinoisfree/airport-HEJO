@@ -48,3 +48,13 @@ PERMISSION_DEFAULT = "Ask"
 # 1.6절: Hermes에 대응 개념이 없는 허용 정도(U1). 저장은 하되 applied=false.
 PERMISSION_UNSUPPORTED = ("Accept edits", "Plan")
 UNSUPPORTED_REASON = "unsupported_by_hermes"
+
+# 7단계(설정 창) 직원 설정 허용 집합(SPEC 12절)
+APPROVAL_MODES = ("manual", "smart", "off")
+APPROVAL_TIMEOUT_MIN = 1
+APPROVAL_TIMEOUT_MAX = 3600
+APPROVAL_MODE_DEFAULT = "smart"        # Hermes config_defaults: approvals.mode
+APPROVAL_TIMEOUT_DEFAULT = 300         # Hermes config_defaults: approvals.timeout (초)
+# 계약 1.5절 집합(Hermes `hermes_constants.VALID_REASONING_EFFORTS`).
+AGENT_REASONING_VALUES = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+WORKSPACE_ROOT_META_KEY = "workspace_root"

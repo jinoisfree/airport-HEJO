@@ -163,6 +163,11 @@ async def archive_topic(request: Request) -> Response:
     return _ok(_svc().archive_topic(_p(request, "topic_id")))
 
 
+@router.post("/topics/{topic_id}/unarchive", include_in_schema=False)
+async def unarchive_topic(request: Request) -> Response:
+    return _ok(_svc().unarchive_topic(_p(request, "topic_id")))
+
+
 # -- 메시지 -----------------------------------------------------------------------------------------------------
 @router.get("/topics/{topic_id}/messages", include_in_schema=False)
 async def list_messages(request: Request) -> Response:
@@ -221,6 +226,31 @@ async def compress(request: Request) -> Response:
     return _ok(await _svc().compress(_p(request, "topic_id"), _p(request, "profile"), await _optional_body(request)))
 
 
+@router.get("/agents", include_in_schema=False)
+async def agents(request: Request) -> Response:
+    return _ok(await _svc().list_agents())
+
+
+@router.get("/agents/{profile}/config", include_in_schema=False)
+async def agent_config(request: Request) -> Response:
+    return _ok(await _svc().agent_config(_p(request, "profile")))
+
+
+@router.put("/agents/{profile}/config", include_in_schema=False)
+async def put_agent_config(request: Request) -> Response:
+    return _ok(await _svc().put_agent_config(_p(request, "profile"), await _optional_body(request)))
+
+
+@router.put("/agents/{profile}/toolsets/{name}", include_in_schema=False)
+async def put_agent_toolset(request: Request) -> Response:
+    return _ok(await _svc().put_agent_toolset(_p(request, "profile"), _p(request, "name"), await _body(request)))
+
+
+@router.put("/agents/{profile}/skills/{name}", include_in_schema=False)
+async def put_agent_skill(request: Request) -> Response:
+    return _ok(await _svc().put_agent_skill(_p(request, "profile"), _p(request, "name"), await _body(request)))
+
+
 @router.get("/agents/{profile}", include_in_schema=False)
 async def agent_info(request: Request) -> Response:
     return _ok(await _svc().agent_info(_p(request, "profile")))
@@ -245,6 +275,16 @@ async def hire(request: Request) -> Response:
 @router.get("/fs/complete", include_in_schema=False)
 async def fs_complete(request: Request) -> Response:
     return _ok(_svc().fs_complete(_query(request)))
+
+
+@router.get("/settings", include_in_schema=False)
+async def workspace_settings(request: Request) -> Response:
+    return _ok(_svc().workspace_settings())
+
+
+@router.put("/settings", include_in_schema=False)
+async def put_workspace_settings(request: Request) -> Response:
+    return _ok(_svc().put_workspace_settings(await _body(request)))
 
 
 @router.get("/summary", include_in_schema=False)

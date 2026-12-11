@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/config",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "model": {
+        "provider": "example-provider",
+        "id": "model-example-premium"
+      }
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "confirmation_required",
+      "message": "이 모델은 비용이 높습니다. 그래도 사용할까요?"
+    }
+  }
+}

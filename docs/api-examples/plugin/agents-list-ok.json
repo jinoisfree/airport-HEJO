@@ -1,0 +1,30 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "profile": "atlas",
+        "display_name": "Atlas",
+        "role": "developer"
+      },
+      {
+        "profile": "mira",
+        "display_name": "Mira",
+        "role": "writer"
+      },
+      {
+        "profile": "nova",
+        "display_name": "Nova",
+        "role": null
+      }
+    ]
+  }
+}

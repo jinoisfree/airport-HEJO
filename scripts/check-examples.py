@@ -298,6 +298,53 @@ def check_activity(where, a):
         fail(where, "Activity의 started_at·ended_at 형식이 맞지 않다")
 
 
+AGENT_CONFIG_KEYS = ("profile", "model", "reasoning", "approvals", "toolsets", "skills")
+APPROVAL_MODES = ("manual", "smart", "off")
+
+
+def check_stage7_shapes(where, d):
+    """7단계: 직원 기본 설정(AgentConfig)·툴셋·스킬 켜기·앱 공통 설정(WorkspaceSettings) 응답 모양(계약 5절·6절)."""
+    st, resp, path = d.get("status"), d.get("response"), d.get("path")
+    if not (is_int(st) and 200 <= st <= 299 and isinstance(resp, dict) and isinstance(path, str)):
+        return
+    base = path[len(MOUNT_PREFIX):] if path.startswith(MOUNT_PREFIX) else path
+    if re.fullmatch(r"/agents/[^/]+/config", base):
+        if set(resp.keys()) != set(AGENT_CONFIG_KEYS):
+            fail(where, "AgentConfig 키 집합이 %s가 아니다" % ", ".join(AGENT_CONFIG_KEYS))
+            return
+        m = resp["model"]
+        if m is not None and not (isinstance(m, dict) and set(m) == {"provider", "id"}):
+            fail(where, "AgentConfig.model이 null 또는 {provider, id}가 아니다")
+        if resp["reasoning"] is not None and not isinstance(resp["reasoning"], str):
+            fail(where, "AgentConfig.reasoning이 null 또는 문자열이 아니다")
+        ap = resp["approvals"]
+        if not (isinstance(ap, dict) and set(ap) == {"mode", "timeout"} and ap["mode"] in APPROVAL_MODES
+                and is_int(ap["timeout"]) and 1 <= ap["timeout"] <= 3600):
+            fail(where, "AgentConfig.approvals가 {mode(manual·smart·off), timeout(1~3600 정수)}가 아니다")
+        for t in resp["toolsets"] if isinstance(resp["toolsets"], list) else [None]:
+            if not (isinstance(t, dict) and set(t) == {"name", "enabled", "configured"}
+                    and isinstance(t["enabled"], bool) and isinstance(t["configured"], bool)):
+                fail(where, "AgentConfig.toolsets 원소가 {name, enabled, configured}가 아니다")
+        for k in resp["skills"] if isinstance(resp["skills"], list) else [None]:
+            if not (isinstance(k, dict) and set(k) == {"name", "enabled"} and isinstance(k["enabled"], bool)):
+                fail(where, "AgentConfig.skills 원소가 {name, enabled}가 아니다")
+    elif re.fullmatch(r"/agents/[^/]+/toolsets/[^/]+", base):
+        if set(resp.keys()) != {"name", "enabled", "configured"}:
+            fail(where, "툴셋 켜기 응답 키 집합이 name, enabled, configured가 아니다")
+    elif re.fullmatch(r"/agents/[^/]+/skills/[^/]+", base):
+        if set(resp.keys()) != {"name", "enabled"}:
+            fail(where, "스킬 켜기 응답 키 집합이 name, enabled가 아니다")
+    elif base == "/settings":
+        wr = resp.get("workspace_root")
+        if set(resp.keys()) != {"workspace_root"} or not (isinstance(wr, str) and wr.startswith("/")):
+            fail(where, "WorkspaceSettings가 {workspace_root: 절대 경로 문자열}이 아니다")
+    elif base == "/agents":
+        items = resp.get("items")
+        if set(resp.keys()) != {"items"} or not isinstance(items, list) or any(
+                not (isinstance(i, dict) and set(i) == {"profile", "display_name", "role"}) for i in items):
+            fail(where, "직원 목록이 {items: [{profile, display_name, role}]}가 아니다")
+
+
 def path_regex(route):
     parts = re.split(r"(\{[^/{}]+\})", route)
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
@@ -508,6 +555,8 @@ def main():
             if rel in listed and examples[rel] is not None:
                 check_example_shape(rel, listed[rel][0], listed[rel][1], examples[rel])
                 check_message_shapes("%s/%s" % (EXAMPLES_REL, rel), examples[rel])
+                if listed[rel][0] == "http":
+                    check_stage7_shapes("%s/%s" % (EXAMPLES_REL, rel), examples[rel])
         elif ext == ".sse":
             if rel in listed and listed[rel][1] != "false":
                 fail("%s/%s" % (EXAMPLES_REL, rel), "sse 파일의 unverified 칸이 false가 아니다")

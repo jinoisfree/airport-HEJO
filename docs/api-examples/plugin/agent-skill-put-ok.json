@@ -1,0 +1,19 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/skills/code-review",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "enabled": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "name": "code-review",
+    "enabled": true
+  }
+}

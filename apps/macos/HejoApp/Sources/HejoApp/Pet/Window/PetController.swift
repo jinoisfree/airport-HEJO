@@ -15,6 +15,10 @@ import HejoCore
 /// pet.show()                                        // 펫 창을 띄운다
 /// pet.startThreeTap()                               // 세 손가락 탭(설정에서 끌 수 있고, 못 열면 조용히 꺼진다)
 /// // 메뉴 막대 '터미널 열기/닫기' → pet.toggleTerminal()
+/// // 설정 창(7단계): 펫 우클릭 메뉴·메뉴 막대 '펫 설정…'은 `onOpenSettings(.pet)`을 부른다.
+/// pet.onOpenSettings = { settingsWindow.open(tab: $0) }               // SettingsWindowController.open(tab:)
+/// let petTab = pet.makeSettingsModel()                                // 설정 창 펫 탭 모델(옛 펫 설정 창을 대신한다)
+/// // 알림 정책이 '펫 말풍선'으로 보낸 알림 → pet.showNotice(id:title:body:)
 /// ```
 @MainActor
 final class PetController: NSObject {
@@ -33,10 +37,11 @@ final class PetController: NSObject {
     private var sendDetector = PetSendDetector()
     private(set) var snapshot = PetSnapshot()
     private(set) var placementTarget: PetPlacement?
-    private var settingsWindow: PetSettingsWindow?
     private var previewTimer: Timer?
     private var refreshTimer: Timer?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    /// 설정 창의 탭을 연다(펫 우클릭 메뉴·메뉴 막대 '펫 설정…'). 앱 진입점이 `SettingsWindowController.open(tab:)`에 잇는다.
+    var onOpenSettings: (SettingsTab) -> Void = { _ in }
     var displays: () -> [PetDisplay] = { PetDisplay.current }
     var reducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -232,14 +237,29 @@ final class PetController: NSObject {
         if let sprite { placePet(at: PetLayout.resizedSprite(sprite, scale: scale).origin); endPetDrag() }
     }
 
-    func showSettings() {
-        if settingsWindow == nil {
-            let window = PetSettingsWindow(settings: settings, threeTap: threeTap)
-            window.onChange = { [weak self] in self?.applySettings() }
-            window.onAction = { [weak self] in self?.runner.dispatch($0) }
-            settingsWindow = window
-        }
-        settingsWindow?.show()
+    /// 설정 창의 펫 탭을 연다. 옛 펫 설정 창은 없어졌고, 창은 `onOpenSettings`가 가리키는 설정 창 하나뿐이다.
+    func showSettings() { onOpenSettings(.pet) }
+
+    /// 설정 창 펫 탭 모델. 이름·크기는 모델이 같은 UserDefaults 키에 바로 저장하고 `applySettings`로 화면에 맞추며,
+    /// 체크 3개·미리보기 2개·위치 초기화는 `PetAction`으로 러너에 넘긴다(옛 창과 같은 경로). 세 손가락 탭 상태가 바뀌면 탭이 다시 그려진다.
+    func makeSettingsModel() -> PetSettingsModel {
+        let model = PetSettingsModel(
+            settings: settings,
+            onAction: { [weak self] in self?.runner.dispatch($0) },
+            onChange: { [weak self] in self?.applySettings() },
+            threeTapStatus: { [threeTap] in (threeTap.unavailable, threeTap.statusText) })
+        threeTap.onChange = { [weak model] in model?.objectWillChange.send() }
+        return model
+    }
+
+    /// 알림 정책(S12 `.petBubble`)이 보낸 알림을 말풍선에 12초 보인다(답장 알림 종류). 쉬는 중이거나 터미널이 열려 있으면 보이지 않고 `false`.
+    @discardableResult
+    func showNotice(id: String, title: String, body: String) -> Bool {
+        guard !pet.isPaused, !flow.isOpenOrOpening else { return false }
+        guard notices.post(id: id, headline: title, detail: body, now: uptime()) else { return false }
+        pet.requestReplyJump()
+        refresh()
+        return true
     }
 
     /// '펫 위치 초기화'(설정 창·메뉴): 저장된 자리를 지우고 기본 자리로 옮긴다.
@@ -282,7 +302,7 @@ final class PetController: NSObject {
             let entry = ClosureMenuItem(title: title, action: action); menu.addItem(entry)
         }
         item(flow.isOpenOrOpening ? "터미널 닫기" : "터미널 열기") { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
-        item("펫 설정…") { [weak self] in self?.showSettings() }
+        item("펫 설정…") { [weak self] in self?.onOpenSettings(.pet) }
         item(pet.isPaused ? "펫 깨우기" : "펫 쉬게 하기") { [weak self] in self?.togglePaused() }
         item("펫 위치 초기화") { [weak self] in self?.resetPosition() }
         NSMenu.popUpContextMenu(menu, with: event, for: pet)

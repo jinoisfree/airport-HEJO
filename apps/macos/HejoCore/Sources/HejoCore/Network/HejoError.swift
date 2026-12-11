@@ -45,6 +45,9 @@ public enum ConflictReason: Sendable, Equatable {
     case agentBusy
     /// 다른 HEJO 프로젝트가 같은 작업 폴더를 쓴다(`workspace_in_use`, `details["project_id"]`).
     case workspaceInUse
+    /// Hermes가 확인을 요구한다(비싼 모델 등, `confirmation_required`). 안내문은 `ServerMessage.message`.
+    /// 같은 요청에 `confirm: true`를 붙여 다시 보내면 적용된다.
+    case confirmationRequired
     /// 계약 표에 없는 409 코드.
     case other
 }
@@ -181,6 +184,7 @@ extension HejoError {
         case "delivery_not_retryable": return .conflict(.deliveryNotRetryable, m)
         case "agent_busy": return .conflict(.agentBusy, m)
         case "workspace_in_use": return .conflict(.workspaceInUse, m)
+        case "confirmation_required": return .conflict(.confirmationRequired, m)
         case "attachment_too_large": return .attachmentTooLarge(m)
         case "too_many_attachments": return .tooManyAttachments(m)
         case "profile_not_found": return .notFound(.profile, m)

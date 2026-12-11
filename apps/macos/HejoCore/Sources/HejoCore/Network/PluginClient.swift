@@ -151,6 +151,12 @@ public struct PluginClient: Sendable {
             Topic.self, method: "PATCH", path: "/topics/\(pathSegment(id))", body: Body(title: title))
     }
 
+    /// 보관 해제(멱등). 이미 보관되지 않은 주제도 `200`이다. 성공하면 `topic.updated`(reason `unarchived`)가 나간다.
+    public func unarchiveTopic(id: String) async throws -> Topic {
+        try await core.sendJSON(
+            Topic.self, method: "POST", path: "/topics/\(pathSegment(id))/unarchive")
+    }
+
     // MARK: messages
 
     public func messages(topicID: String, limit: Int? = nil, before: String? = nil, after: String? = nil) async throws -> Page<Message> {
@@ -273,6 +279,75 @@ public struct PluginClient: Sendable {
         struct Body: Encodable {}
         return try await core.sendJSON(
             CompressResult.self, method: "POST", path: settingsPath(topicID, profile, "compress"), body: Body())
+    }
+
+    // MARK: agents · 설정 창(7단계)
+
+    /// 직원 목록(`GET /agents`): Hermes 프로필의 이름·표시 이름·역할.
+    public func agents() async throws -> [AgentSummary] {
+        struct List: Decodable { let items: [AgentSummary] }
+        return try await core.getJSON(List.self, path: "/agents").items
+    }
+
+    /// 직원 설정 읽기(`GET /agents/{profile}/config`). 없는 프로필은 `.notFound(.profile, _)`.
+    public func agentConfig(profile: String) async throws -> AgentConfig {
+        try await core.getJSON(AgentConfig.self, path: "/agents/\(pathSegment(profile))/config")
+    }
+
+    /// 직원 설정 부분 저장(`PUT /agents/{profile}/config`). 서버가 바뀐 설정을 다시 읽어 돌려준다.
+    /// `update`의 `nil` 항목은 본문에서 빠지고, `.some(nil)`(`AgentConfigUpdate.clearModel` 등)은 명시적 `null`이다.
+    /// Hermes가 확인을 요구하면(비싼 모델 등) `.conflict(.confirmationRequired, _)`(`serverMessage.message`에 안내문)가 던져지고
+    /// 아무것도 바뀌지 않는다. 사용자가 확인하면 같은 `update`에 `confirm: true`로 다시 부른다.
+    /// `confirm`이 `false`이면 본문에 `confirm` 키를 넣지 않는다. 값이 규칙 밖이면(`approvals.timeout` 1~3600 밖 등) `.invalidValue`.
+    public func updateAgentConfig(
+        profile: String, update: AgentConfigUpdate, confirm: Bool = false
+    ) async throws -> AgentConfig {
+        struct Body: Encodable {
+            let update: AgentConfigUpdate
+            let confirm: Bool
+            enum CodingKeys: String, CodingKey { case confirm }
+            func encode(to encoder: Encoder) throws {
+                try update.encode(to: encoder)
+                if confirm {
+                    var c = encoder.container(keyedBy: CodingKeys.self)
+                    try c.encode(true, forKey: .confirm)
+                }
+            }
+        }
+        return try await core.sendJSON(
+            AgentConfig.self, method: "PUT", path: "/agents/\(pathSegment(profile))/config",
+            body: Body(update: update, confirm: confirm))
+    }
+
+    /// 도구 묶음 켜기·끄기(`PUT /agents/{profile}/toolsets/{name}`). Hermes 목록에 없는 이름은 `.invalidValue`(`details["field"] == "name"`).
+    public func setToolset(profile: String, name: String, enabled: Bool) async throws -> AgentToolset {
+        struct Body: Encodable { let enabled: Bool }
+        return try await core.sendJSON(
+            AgentToolset.self, method: "PUT",
+            path: "/agents/\(pathSegment(profile))/toolsets/\(pathSegment(name))", body: Body(enabled: enabled))
+    }
+
+    /// 스킬 켜기·끄기(`PUT /agents/{profile}/skills/{name}`). 없는 이름은 `.invalidValue`.
+    public func setSkill(profile: String, name: String, enabled: Bool) async throws -> AgentSkill {
+        struct Body: Encodable { let enabled: Bool }
+        return try await core.sendJSON(
+            AgentSkill.self, method: "PUT",
+            path: "/agents/\(pathSegment(profile))/skills/\(pathSegment(name))", body: Body(enabled: enabled))
+    }
+
+    /// 새 프로젝트 기본 작업 폴더 루트(`GET /settings`).
+    public func workspaceSettings() async throws -> WorkspaceSettings {
+        try await core.getJSON(WorkspaceSettings.self, path: "/settings")
+    }
+
+    /// 루트 바꾸기(`PUT /settings {workspace_root}`). 홈 아래 폴더여야 하고 없으면 서버가 만든다. 아니면 `.invalidWorkspace`.
+    public func updateWorkspaceSettings(root: String) async throws -> WorkspaceSettings {
+        struct Body: Encodable {
+            let workspaceRoot: String
+            enum CodingKeys: String, CodingKey { case workspaceRoot = "workspace_root" }
+        }
+        return try await core.sendJSON(
+            WorkspaceSettings.self, method: "PUT", path: "/settings", body: Body(workspaceRoot: root))
     }
 
     private func settingsPath(_ topicID: String, _ profile: String, _ leaf: String) -> String {

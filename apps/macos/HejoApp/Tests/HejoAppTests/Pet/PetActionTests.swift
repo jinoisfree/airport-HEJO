@@ -34,6 +34,10 @@ private final class ActionReader: ThreeTapReading, @unchecked Sendable {
     func reconnect() {}
 }
 
+@MainActor private final class ActionSource: PetStateSource {
+    var petSnapshot = PetSnapshot()
+}
+
 /// 아무 요청도 하지 않는 동작 틀(P1·P4 시험).
 @MainActor private final class NoRemoteActions: PetActions {
     func respond(pendingID: String, choice: ApprovalChoice) async -> Bool { false }
@@ -394,6 +398,92 @@ private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
         #expect(await runner.perform(.resetPosition))
         #expect(settings.position == nil && defaults.object(forKey: "hejo.pet.x") == nil && defaults.object(forKey: "hejo.pet.y") == nil)
         #expect(moved == 1)
+    }
+
+    // 규칙(P4, 설정 창 펫 탭): 펫 탭 모델의 체크 3개·미리보기 2개·위치 초기화가 러너를 거쳐 옛 창과 같은 저장·반영·효과를 낸다.
+    @Test func p4_settingsTabControlsRunThroughSameRunner() async {
+        let (settings, defaults, cleanup) = temporarySettings(); defer { cleanup() }
+        let reader = ActionReader()
+        let threeTap = ThreeTapController(settings: settings, live: true, reader: reader)
+        threeTap.start(); threeTap.receive(.ready)
+        var applied: [(always: Bool, reply: Bool)] = []
+        var log: [String] = []
+        var effects = PetActionRunner.Effects()
+        effects.applySettings = { applied.append((settings.bubbleAlwaysShown, settings.bubbleReplyEnabled)) }
+        effects.previewMotion = { log.append("motion") }
+        effects.previewPointer = { log.append("pointer") }
+        effects.movePetToDefault = { log.append("home") }
+        let runner = runner(settings, threeTap: threeTap, effects: effects)
+        let model = PetSettingsModel(settings: settings, onAction: { runner.dispatch($0) },
+                                     threeTapStatus: { (threeTap.unavailable, threeTap.statusText) })
+
+        model.setBubbleAlwaysShown(true)
+        model.setBubbleReplyEnabled(false)
+        #expect(defaults.object(forKey: "hejo.pet.bubbleAlwaysShown") as? Bool == true)
+        #expect(defaults.object(forKey: "hejo.pet.bubbleReplyEnabled") as? Bool == false)
+        #expect(applied.count == 2 && applied[0] == (true, true) && applied[1] == (true, false))   // 저장된 뒤에 반영
+        #expect(model.bubbleAlwaysShown && !model.bubbleReplyEnabled)
+
+        model.setThreeTapEnabled(false)
+        #expect(defaults.object(forKey: "hejo.pet.threeTapEnabled") as? Bool == false)
+        #expect(!threeTap.isActive && reader.stops >= 1 && !model.threeTapEnabled)
+        model.setThreeTapEnabled(true)
+        #expect(defaults.object(forKey: "hejo.pet.threeTapEnabled") as? Bool == true)
+        #expect(threeTap.isActive && reader.starts == 2 && model.threeTapEnabled)
+
+        settings.position = CGPoint(x: 500, y: 400)
+        model.previewMotion(); model.previewPointer(); model.resetPosition()
+        #expect(log == ["motion", "pointer", "home"])
+        #expect(settings.position == nil && defaults.object(forKey: "hejo.pet.x") == nil && defaults.object(forKey: "hejo.pet.y") == nil)
+    }
+
+    // 규칙(P4, 설정 창 펫 탭): 이 Mac에서 세 손가락 탭을 쓸 수 없으면 펫 탭 체크는 꺼짐으로 보이고 눌러도 저장값은 그대로다.
+    @Test func p4_settingsTabThreeTapUnavailableKeepsStoredValue() {
+        let (settings, defaults, cleanup) = temporarySettings(); defer { cleanup() }
+        let threeTap = ThreeTapController(settings: settings, live: true, reader: ThreeTapReader(loadLibrary: { nil }))
+        threeTap.start()
+        let runner = runner(settings, threeTap: threeTap)
+        let model = PetSettingsModel(settings: settings, onAction: { runner.dispatch($0) },
+                                     threeTapStatus: { (threeTap.unavailable, threeTap.statusText) })
+        #expect(threeTap.unavailable && !model.threeTapEnabled)
+        model.setThreeTapEnabled(false)
+        #expect(defaults.object(forKey: "hejo.pet.threeTapEnabled") == nil)
+    }
+
+    // 규칙(P4, 설정 창 펫 탭): 옛 창이 직접 저장하던 이름·크기는 같은 키(`hejo.pet.name`·`hejo.pet.scalePercent`)에 저장되고 저장 즉시 화면 반영이 불린다.
+    @Test func p4_settingsTabNameAndScaleSaveSameKeys() {
+        let (settings, defaults, cleanup) = temporarySettings(); defer { cleanup() }
+        var changed = 0
+        let model = PetSettingsModel(settings: settings, onChange: { changed += 1 })
+        #expect(model.commitName("  콩이  "))
+        #expect(defaults.string(forKey: "hejo.pet.name") == "콩이" && changed == 1)
+        #expect(!model.commitName("") && model.nameIsInvalid && model.nameHint == "펫 이름을 입력해 주세요.")
+        #expect(defaults.string(forKey: "hejo.pet.name") == "콩이" && changed == 1)       // 규칙에 어긋나면 저장하지 않는다
+        model.setScale(150)
+        #expect(defaults.object(forKey: "hejo.pet.scalePercent") as? Double == 150 && changed == 2)
+        model.setScale(900)
+        #expect(PetSettings(defaults: defaults).scalePercent == 200)
+    }
+
+    // 규칙(P4, 설정 창 펫 탭): 컨트롤러가 만든 펫 탭 모델로 체크를 누르면 펫 화면이 즉시 바뀌고, '펫 설정…'은 설정 창의 펫 탭을 연다.
+    @Test func p4_controllerSettingsTabAppliesToPetAndOpensPetTab() throws {
+        let (settings, defaults, cleanup) = temporarySettings(); defer { cleanup() }
+        let threeTap = ThreeTapController(settings: settings, live: false)
+        let controller = try PetController(host: ActionHost(), source: ActionSource(), actions: NoRemoteActions(), settings: settings,
+                                           atlas: SpriteAtlas(), threeTap: threeTap)
+        defer { controller.tearDown() }
+        var opened: [SettingsTab] = []
+        controller.onOpenSettings = { opened.append($0) }
+        controller.showSettings()
+        #expect(opened == [.pet])
+        let model = controller.makeSettingsModel()
+        model.setBubbleAlwaysShown(true)
+        #expect(controller.pet.bubbleAlwaysShown && defaults.object(forKey: "hejo.pet.bubbleAlwaysShown") as? Bool == true)
+        model.setBubbleReplyEnabled(false)
+        #expect(!controller.pet.bubbleReplyAllowed)
+        #expect(model.commitName("콩이") && controller.pet.bubbleName == "콩이")
+        model.setScale(50)
+        #expect(abs(controller.pet.petScale - 0.5) < 0.0005)
     }
 
     // 규칙(P4): 기본 자리는 보이는 영역의 오른쪽 아래(오른쪽 30pt, 아래 25pt, 크기에 따라 몸 너비만큼 안쪽).

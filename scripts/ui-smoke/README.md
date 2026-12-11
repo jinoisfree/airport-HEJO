@@ -1,6 +1,6 @@
 # scripts/ui-smoke (AX 스모크)
 
-손쉬운 사용(Accessibility) API로 HEJO.app 을 **실제로 눌러** `docs/changes/hejo-v1/controls.md`의 화면 조작을 확인하는 스크립트다(6단계 갈래 U). 대상: T1 · G1 · G3 · C1–C4 · H1 · H4 · I1–I4 · I6 · M1.
+손쉬운 사용(Accessibility) API로 HEJO.app 을 **실제로 눌러** `docs/changes/hejo-v1/controls.md`의 화면 조작을 확인하는 스크립트다(6단계 갈래 U, 7단계에서 설정 창 항목과 시험 격리 추가). 대상: T1 · G1 · G3 · C1–C4 · H1 · H4 · I1–I4 · I6 · M1, 그리고 설정 창 S1(표시만) · S4 · S5 · S6 · S7 · S9 · S13–S17 · S23.
 
 ```
 bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
@@ -19,11 +19,11 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 
 ## 실행하면 하는 일
 
-1. **임시 대시보드**(`scripts/hermes/e2e-gate.sh`와 같은 방식, 그 파일은 고치지 않았다): `mktemp`로 만든 임시 `HERMES_HOME`, 다른 루프백 포트(`127.0.0.1:<빈 포트>`), 실행마다 무작위로 만든 시험 계정, 게이트 모드(`auth_required: true`). 실제 `~/.hermes`·실제 9119 서비스는 쓰지 않고, 작업 폴더의 `plugin/`을 임시 `plugins/hejo_app`으로 복사해 쓴다. 첫 기동은 `--isolated`가 의존 패키지를 준비하느라 1~2분 걸린다(대기 한도 240초).
+1. **임시 대시보드**(`scripts/hermes/e2e-gate.sh`와 같은 방식, 그 파일은 고치지 않았다): `mktemp`로 만든 임시 `HERMES_HOME`, 다른 루프백 포트(`127.0.0.1:<빈 포트>`), 실행마다 무작위로 만든 시험 계정, 게이트 모드(`auth_required: true`). 실제 `~/.hermes`·실제 9119 서비스는 쓰지 않고, 작업 폴더의 `plugin/`을 임시 `plugins/hejo_app`으로 복사해 쓴다. 첫 기동은 `--isolated`가 의존 패키지를 준비하느라 1~2분 걸린다(대기 한도 240초). **대시보드(와 그 안의 플러그인·Hermes)는 임시 `HOME`(`<임시 폴더>/home`)으로 실행한다**: 새 프로젝트 기본 폴더 `~/HEJO/smoke-*`·설정 창의 `~/…` 입력이 모두 이 가짜 홈 아래로 간다(6단계에서 실제 `~/HEJO`에 `smoke-*` 폴더가 생겼던 문제의 수정). `--isolated`·임시 `HERMES_HOME`은 임시 `HOME`과 함께 써도 그대로 동작한다(첫 기동에 의존 패키지를 다시 준비하는 시간만 늘 수 있음). **앱(HEJO.app)은 실제 홈 사용자 컨텍스트를 그대로 쓴다**(키체인 접근 때문. 앱의 설정은 시험 번들 ID 로 분리).
 2. **시드**(`seed.py`가 임시 플러그인 DB에만 쓴다): 프로젝트 2개, 고용 API로 만든 직원 1명(임시 프로필 `hejo-test-<무작위>`), 주제 6개(조용한 것 1, 허락 대기 2, 진행 중 3).
 3. **앱**: `scripts/package/build-app.sh`로 임시 폴더에 HEJO.app 을 만든다(`--app`/`HEJO_UI_SMOKE_APP`으로 만들어 둔 앱을 줄 수도 있다). 번들 ID 를 시험용(`app.hejo.HEJO.uismoke`)으로 바꿔 다시 서명해 실제 앱 설정(UserDefaults)과 분리하고, `-hejo.connection.address http://127.0.0.1:<포트>` 인자로 띄운다. 터미널 창은 메뉴 막대 "터미널 열기/닫기"로 열고, 로그인 카드의 아이디·비밀번호 입력과 로그인 버튼도 AX 로 한다(비밀번호는 표준 입력으로만 넘기며 출력하지 않는다).
 4. 항목별로 누르고, 결과를 **플러그인 DB(`$HERMES_HOME/hejo_app/hejo.db`를 `sqlite3 -readonly`로 읽기)** 와 **화면 AX 상태**로 확인한다. 항목마다 `[PASS|FAIL|SKIP] ID 이유` 한 줄, 마지막에 요약.
-5. 끝나면(성공·실패·중단 모두, `trap`): 앱 종료 → 대시보드 프로세스 그룹 종료 → 시험 키체인 항목·시험 앱 설정 삭제 → 임시 폴더 삭제 → "정리 확인" 한 줄.
+5. 끝나면(성공·실패·중단 모두, `trap`): 앱 종료 → 대시보드 프로세스 그룹 종료 → 시험 키체인 항목·시험 앱 설정 삭제 → 임시 폴더(임시 홈 포함) 삭제 → "정리 확인" 한 줄. 정리 확인에는 **실제 `~/HEJO`에 새 폴더가 생기지 않았다**는 검사가 들어 있다: 실행 직전과 정리 직후에 `ls`로 이름만 읽어 비교한다(내용은 보지 않고, 새로 생긴 이름만 `정리 실패` 줄에 나온다. 실행 전부터 있던 폴더는 상관없다). 새 이름이 있으면 종료 코드를 1로 바꾼다. 이 검사는 읽기만 하고 실제 홈의 것은 지우지 않는다.
 
 ## 항목별로 무엇을 눌러 무엇으로 확인하나
 
@@ -46,6 +46,27 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | I4 | 진행 중 주제의 입력창 "정지"(초안 유지) · Esc(최선) | `deliveries` = `failed`/`interrupted`, 입력창 초안 그대로 |
 | M1 | 메뉴 막대 "터미널 열기/닫기"(숨김↔표시) → "펫 설정…" → "HEJO 종료" | 창 수, 프로세스 종료 |
 
+### 설정 창(7단계)
+
+메뉴 막대 "설정…" 로 설정 창("HEJO 설정")을 열고 탭(`AXRadioButton`, 설명=탭 이름)을 눌러 항목을 누른다. **메뉴 항목 "설정…" 이 없으면(설정 창이 아직 `App/`에 연결되지 않은 빌드) 아래 항목은 모두 `SKIP`**("메뉴 막대에 '설정…' 항목이 없음")이고, 눌렀는데 창이 안 보이면 `SKIP`("창이 보이지 않음"), 창은 있는데 라벨이 없으면 그 항목만 `SKIP`(라벨 없음)이다. FAIL 은 눌렀는데 결과가 안 나온 때뿐이다. 설정 창을 여는 동안 `S13·S14·S16`은 터미널 조작(주제 선택·초안)을 먼저 하려고 설정 창을 닫았다 다시 연다(좌표 클릭이 설정 창에 가려지지 않게).
+
+| ID | 누르는 것 | 확인 근거 |
+| --- | --- | --- |
+| S1 | 일반 탭 "로그인할 때 HEJO 열기" **표시만**(누르지 않음) | 스위치 상태, 저장 값 꺼짐. 로그인 항목 등록은 사용자 Mac 에 시스템 항목을 남기므로 수동 |
+| S4 | 일반 탭 테마 팝업 → 다크 → 시스템 따름 | `defaults read app.hejo.HEJO.uismoke hejo.settings.general.theme`(`dark`→`system`), 팝업 표시 |
+| S5 | 동작 줄이기 팝업 → 항상 켬 → 시스템 따름 | `…general.reduceMotion`(`alwaysOn`→`followSystem`) |
+| S6 | 연결 탭 서버 목록 **표시만** | 연결 중인 주소 `http://127.0.0.1:<포트>` 와 "선택됨" 표시. 전환 "사용"은 누르지 않는다(목록의 "이 Mac" 기본 항목이 실제 서비스 포트를 가리킴) |
+| S7 | 연결 탭 "새로 고침" | 화면 "Hermes 버전"이 대시보드 `/api/status`의 `version`과 일치, 대시보드 로그의 `GET /api/status` 요청이 늘었는지 |
+| S9 | 서버 주소 입력칸에 `http://example.com`(거절) → `https://hejo-uismoke.example.test` → "추가" → "삭제" | 거절 문구 "https만", `…connection.servers` 저장 값에 더해졌다 빠짐, 목록 표시 |
+| S13 | 채팅 탭 보내기 키 팝업 → "⌘↩로 보내기" → "Enter로 보내기" | `…chat.sendKey`(`commandEnter`→`enter`), 입력창 보내기 버튼 도움말 `보내기 (↩)`→`보내기 (⌘↩)`(입력창이 설정을 따르는지). 실제 키 입력은 수동 |
+| S14 | 답하는 중에 보내면 팝업 → "끼워 넣기" → "대기" | `…chat.defaultSendMode`(`steer`→`queue`), 진행 중 주제 보내기 버튼 도움말 `대기열에 보내기`→`끼워 넣어 보내기` |
+| S15 | 도구·스킬 표시 팝업 → 요약 → 끔 → 자세히 | `…chat.toolDisplay`(`summary`·`off`·`detailed`). 작업 줄 반영은 시험 데이터에 도구 활동이 없어 수동 |
+| S16 | 메시지 아래 버튼 스위치 끄기·켜기 | `…chat.messageButtons`(`0`→`1`), 대화에서 `message.copy`(복사 버튼) 식별자가 끄면 사라지고 켜면 돌아옴 |
+| S17 | 펫 탭 이름 칸(Enter 저장)·"말풍선 항상 보이기" 켜고 끄기 | `hejo.pet.name`, `hejo.pet.bubbleAlwaysShown`(`1`→`0`). 세 손가락 탭·미리보기·위치 초기화는 누르지 않는다(실제 트랙패드·펫 동작 의존) |
+| S23 | 프로젝트 탭 기본 폴더 칸에 `~/smoke-root-<무작위>` → "저장" → 홈 밖 경로 → 원래대로 `~/HEJO` | 대시보드 `GET /settings`의 `workspace_root`가 **임시 홈** 아래 경로, 폴더가 실제로 생김, 그 뒤 만든 프로젝트의 `workspace_path`가 그 아래, 홈 밖 경로는 거절 문구와 함께 서버 값 그대로. 대시보드 플러그인에 `GET /settings` 가 없으면(HTTP 200 아님) SKIP |
+
+누르지 않는 것(수동 체크리스트 `checklist.md`): S1 누르기·S2(메뉴 막대 아이콘, 이 스크립트가 그 아이콘으로 앱을 조작)·S3(전역 단축키·충돌 문구)·S8(로그아웃은 실제 키체인)·S10–S12(알림 권한 대화상자·알림 게시)·S18–S22(직원·안전 탭, 플러그인 `/agents/{p}/config` 가 필요)·S24·S25(클립보드·Finder). 시스템 대화상자(알림 권한·로그인 항목·단축키 충돌)는 건드리지 않는다.
+
 ## AX 라벨 가정과 필요한 라벨
 
 스크립트는 요소를 **역할 + 접근성 텍스트**(`AXTitle`·`AXDescription`·`AXValue`·`AXHelp`·`AXIdentifier`·`AXPlaceholderValue` 중 하나)로 찾는다. 6단계 화면(입력창·작업 줄 반영본, 빌드 `e2242d0` 작업 트리)을 읽고 실제로 돌려 맞춘 라벨:
@@ -66,7 +87,23 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | 모델·추론·허용 칩 | `AXMenuButton` 제목이 현재 값(모델/기본/Ask), 메뉴 항목 제목에 `Accept edits ·`·`High ·` | 있음 |
 | 메뉴 막대 | 메뉴 항목 "터미널 열기/닫기"·"펫 설정…"·"HEJO 종료" | 있음 |
 
-앱 화면이 이 라벨을 바꾸면 해당 항목은 **FAIL 이 아니라 SKIP(라벨 없음)** 으로 나온다. 구현 담당이 지켜야 할 목록:
+앱 화면이 이 라벨을 바꾸면 해당 항목은 **FAIL 이 아니라 SKIP(라벨 없음)** 으로 나온다.
+
+**설정 창이 필요로 하는 접근성 라벨**(구현 담당 `App/` 연결과 설정 화면이 지킬 목록. 7단계 설정 창 화면 `Settings/Views/`를 읽고 같은 화면을 별도 사본에서 띄워 AX 트리로 확인한 값이다):
+
+| 쓰는 것 | 찾는 방식 |
+| --- | --- |
+| 설정 창 열기 | 메뉴 막대(상태 막대 아이콘) 메뉴 항목 제목 **`설정…`**(⌘,). 없으면 설정 항목 전부 SKIP |
+| 창 | `AXWindow` 제목 **`HEJO 설정`**(`SettingsWindowController`가 이미 이 제목) |
+| 탭 | `AXRadioButton` 설명(`AXDescription`) = `일반`·`연결`·`알림`·`채팅`·`펫`·`직원`·`안전`·`프로젝트`·`정보`(SwiftUI `TabView`가 자동으로 줌) |
+| Picker(테마·동작 줄이기·보내기 키·답하는 중에 보내면·도구·스킬 표시) | `AXPopUpButton`(값 = 현재 선택 글자). **자기 라벨은 앞쪽 형제 `AXStaticText`로만 노출**돼서 `after=<라벨>` 질의(ax-helper)로 찾는다. 라벨 글자: `테마`·`동작 줄이기`·`보내기 키`·`답하는 중에 보내면`·`도구·스킬 표시`. 메뉴 항목은 `AXMenuItem` 제목 = 선택지 글자(`다크`·`시스템 따름`·`항상 켬`·`⌘↩로 보내기 (Enter 줄바꿈)`·`Enter로 보내기 (Shift+Enter 줄바꿈)`·`끼워 넣기`·`대기`·`요약`·`끔`·`자세히`) |
+| 스위치(로그인할 때 HEJO 열기·메시지 아래 버튼·말풍선 항상 보이기) | `AXCheckBox`(값 `0`/`1`), 라벨은 앞쪽 `AXStaticText`(`로그인할 때 HEJO 열기`·`메시지 아래 버튼(복사·다시 시도) 보이기`·`말풍선 항상 보이기`) |
+| 입력칸(서버 주소·펫 이름·기본 폴더) | `AXTextField`, 라벨(자리표시 글자)은 앞쪽 `AXStaticText`: `서버 주소 (예: https://example.com)`·`펫 이름`·`~/HEJO` |
+| 버튼 | `추가`·`삭제`·`사용`·`새로 고침`·`저장`·`펫 위치 초기화`(`AXButton` 설명) |
+| 연결 탭 상태 | `AXStaticText` `Hermes 버전` 다음 글자가 값, 서버 행 주소 글자, 선택된 서버에 `AXImage` 설명 `선택됨`, 제목(`AXHeading`) `서버`·`새 프로젝트 기본 폴더` |
+| 터미널 쪽(S13·S14·S16) | 입력창 보내기 버튼 도움말(`AXHelp`) `보내기 (↩)`·`보내기 (⌘↩)`·`대기열에 보내기 (⌥↩ 끼워 넣기)`·`끼워 넣어 보내기 (⌥↩ 대기열)`, 메시지 아래 복사 버튼 식별자 `message.copy` |
+
+6단계 화면이 지킬 목록:
 
 - 입력창 `메시지 입력` · 보내기 `보내기` · 정지 `정지` · 작업 줄 중지 `… 중지` · 멘션 후보 `멘션 <이름>` · 칩 제목=현재 값. (이미 반영돼 있음. 이름 변경 시 `run.sh`의 쿼리도 같이 바꾼다.)
 - 작업 줄 중지 뒤 정적 글자 `중지를 요청했어요`(있으면 H4 이유에 표시, 없어도 실패는 아님).
@@ -87,13 +124,16 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 - GET 요청(목록·주제 조회·필터)은 서버 요청 기록이 없어 **화면 상태**(경로·탑승권·행 목록)로만 확인한다. 요청 본문·경로 자체는 `ControlInventoryTests`(모의 전송)가 맡는다.
 - 한글 IME 조합, ⌘/ · ⌘⇧/ · ⇧Tab, 모델 칩(모델 목록 의존), 펫 동작(P1–P4), 컨텍스트 팝오버는 이 스크립트 범위가 아니다(수동 체크리스트).
 - 6단계 화면 변경 전 앱(`@` 목록·정지·중지 라벨 없음)으로 돌리면 I2·H4·I4가 SKIP 이다. 반영본으로는 모두 실제로 눌러 통과했다.
+- **S7**: 시험 대시보드는 접근 로그를 남기지 않아(`dashboard.log`에 `GET /api/status` 줄 없음) '요청이 늘었다'는 증거는 못 얻고, 화면 값이 서버 `/api/status`의 `version`과 일치하는지만 확인한다(로그가 생기면 요청 수 증가도 함께 보고한다).
+- **설정 창 한계**: 설정 창이 앱에 연결되지 않은 빌드에서는 S 항목이 모두 SKIP 이다. S1(로그인 항목)·S2·S3·S8·S10–S12·S18–S22·S24·S25와 S6 전환은 누르지 않는다(위 표, 수동 체크리스트). S4·S5·S15·S13의 실제 키 입력·색·애니메이션 효과는 저장 값(`defaults`)까지만 자동 확인한다(S13·S14·S16은 화면에서 읽히는 도움말·버튼 식별자까지 확인). 일반 설정은 AX 로 `defaults read`로 읽는 방식이라 `cfprefsd` 반영이 늦으면 몇 초 기다린다.
 - I1의 Return 키 입력은 HEJO 가 맨 앞 앱이 되어야 해서 몇 번 다시 시도한다. 끝내 안 되면 SKIP(수동 확인).
 
 ## 정리 방법(자동 정리가 실패했을 때)
 
 스크립트는 종료할 때 스스로 아래를 지우고 결과를 "정리 확인"/"정리 실패"로 알린다. 중간에 강제 종료되어 남았다면 직접 지운다.
 
-- 임시 폴더: `${TMPDIR:-/tmp}/hejo-uismoke.*` 삭제. 남은 대시보드/앱 프로세스: `ps`에서 `hermes dashboard ... --isolated --port <포트>` 와 임시 폴더 안의 `HejoApp` 을 종료.
+- 임시 폴더(임시 홈 `home/` 포함): `${TMPDIR:-/tmp}/hejo-uismoke.*` 삭제.
+- 실제 `~/HEJO`: 이 스크립트는 더 이상 거기에 폴더를 만들지 않는다(대시보드가 임시 `HOME`에서 돎). 6단계 이전 버전으로 돌려 남은 `smoke-*` 폴더가 있으면(시험 소유임을 확인하고) 직접 지운다. `정리 실패: 실제 ~/HEJO 에 … 새로 생긴 항목` 줄이 나오면 그 이름이 이번 실행 중 생긴 것이다. 남은 대시보드/앱 프로세스: `ps`에서 `hermes dashboard ... --isolated --port <포트>` 와 임시 폴더 안의 `HejoApp` 을 종료.
 - 키체인: 앱이 로그인 직후 `hejo.app.credentials` 서비스에 `hermes-connection@127.0.0.1:<포트>` 계정으로 쿠키를 저장한다(포트는 실행마다 달라 그 실행 것만 생긴다). 지우기:
   `security delete-generic-password -s hejo.app.credentials -a "hermes-connection@127.0.0.1:<포트>"`
   또는 키체인 접근 앱에서 서비스 `hejo.app.credentials` 중 계정이 `127.0.0.1:<임시 포트>`인 항목 삭제. 실제 서버 항목(다른 주소)은 지우지 않는다.
@@ -102,6 +142,6 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 ## 파일
 
 - `run.sh` 진입점(권한 점검, 대시보드, 시드, 앱, 항목별 시험, 정리).
-- `ax-helper.swift` AX 도우미 CLI(`swiftc`로 임시 폴더에 컴파일; `trusted`·`probe`·`tree`·`count`·`press`·`set`·`get`·`confirm`·`click`·`wait`·`menubar`·`windows`·`key`·`close-window`). 비밀번호는 표준 입력으로만 받고, `tree`는 보안 입력칸 값을 가린다. 디버그: `HEJO_UI_SMOKE_DEBUG=1`이면 실패 시 AX 트리를 표준 오류로 찍는다(`HEJO_AX_FRAMES=1`을 주면 좌표 포함).
+- `ax-helper.swift` AX 도우미 CLI(`swiftc`로 임시 폴더에 컴파일; `trusted`·`probe`·`tree`·`count`·`press`·`set`·`get`·`confirm`·`click`·`wait`·`menubar`·`windows`·`key`·`close-window`·`close-titled`). 질의에 `after=<라벨>`(그 라벨 글자 뒤의 요소만)이 있어 설정 창의 Picker·입력칸·스위치를 찾는다. 비밀번호는 표준 입력으로만 받고, `tree`는 보안 입력칸 값을 가린다. 디버그: `HEJO_UI_SMOKE_DEBUG=1`이면 실패 시 AX 트리를 표준 오류로 찍는다(`HEJO_AX_FRAMES=1`을 주면 좌표 포함).
 - `seed.py` 임시 플러그인 DB 시드(held·busy 주제의 세션·메시지·전달·허락 대기).
 - `checklist.md` 수동 체크리스트(권한 없음 때 출력하는 원본).

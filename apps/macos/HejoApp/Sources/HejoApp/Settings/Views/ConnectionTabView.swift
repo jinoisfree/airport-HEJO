@@ -1,0 +1,81 @@
+// HEJO v1 7단계 신규(갈래 S). 연결·정보 탭 화면.
+import SwiftUI
+
+struct ConnectionTabView: View {
+    @ObservedObject var model: ConnectionSettingsModel
+    @SettingsLocal private var newAddress = ""
+    @SettingsLocal private var addError: String?
+
+    var body: some View {
+        Form {
+            Section("서버") {
+                ForEach(model.servers) { server in
+                    HStack {
+                        Image(systemName: server.address == model.activeAddress ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(server.address == model.activeAddress ? Color.green : Color.secondary)
+                        VStack(alignment: .leading) {
+                            Text(server.title)
+                            Text(server.address).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if server.address != model.activeAddress {
+                            Button("사용") { Task { await model.switchTo(server.address) } }
+                        }
+                        if !server.isThisMac {
+                            Button("삭제", role: .destructive) { Task { await model.removeServer(server.address) } }
+                        }
+                    }
+                }
+                HStack {
+                    TextField("서버 주소 (예: https://example.com)", text: $newAddress)
+                    Button("추가") {
+                        do { try model.addServer(newAddress); newAddress = ""; addError = nil } catch {
+                            addError = HejoErrorText.describe(error)
+                        }
+                    }
+                }
+                if let addError { Text(addError).font(.caption).foregroundStyle(.red) }
+            }
+            Section("상태") {
+                LabeledContent("Hermes 버전", value: model.status?.hermesVersion ?? "—")
+                LabeledContent("계약 버전", value: model.status?.contractVersion ?? "—")
+                LabeledContent("로그인 모드", value: model.status?.loginMode ?? "—")
+                LabeledContent("응답 시간", value: model.latencyMilliseconds.map { "\($0)ms" } ?? "—")
+                Button("새로 고침") { Task { await model.refreshStatus() } }.disabled(model.busy)
+            }
+            Section("로그인") {
+                HStack {
+                    Button("다시 로그인") { model.presentLogin() }
+                    Button("로그아웃", role: .destructive) { Task { await model.logout() } }
+                }
+                Text("로그아웃하면 이 서버의 저장된 로그인 정보(키체인)를 지워요.").font(.caption).foregroundStyle(.secondary)
+            }
+            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
+        }
+        .formStyle(.grouped)
+        .task { await model.refreshStatus() }
+    }
+}
+
+struct AboutTabView: View {
+    @ObservedObject var model: AboutModel
+
+    var body: some View {
+        Form {
+            Section("버전") {
+                LabeledContent("HEJO", value: model.appVersion)
+                LabeledContent("Hermes", value: model.hermesVersion)
+                LabeledContent("계약", value: model.contractVersion)
+            }
+            Section("도구") {
+                Button("로그 폴더 열기") { model.openLogFolder() }
+                    .disabled(!model.canOpenLogFolder)
+                    .help(model.canOpenLogFolder ? "" : AboutModel.logFolderDisabledHelp)
+                Button("진단 정보 복사") { model.copyDiagnostics() }
+                Text("주소·계정·토큰·경로는 지우고 복사해요.").font(.caption).foregroundStyle(.secondary)
+                if let message = model.message { Text(message).font(.caption).foregroundStyle(.green) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

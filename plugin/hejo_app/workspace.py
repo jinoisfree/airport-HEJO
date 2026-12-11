@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import errors
-from .constants import FS_COMPLETE_MAX_ITEMS
+from .constants import FS_COMPLETE_MAX_ITEMS, WORKSPACE_ROOT_META_KEY
 from .store import Store
 
 DEFAULT_ROOT_NAME = "HEJO"
@@ -72,9 +72,45 @@ def validate(store: Store, raw: Any, *, exclude_project: str | None = None) -> s
     return real
 
 
+def default_root() -> str:
+    """기본 프로젝트 폴더 위치 `~/HEJO`(펼친 절대 경로)."""
+    return str(Path(home_dir()) / DEFAULT_ROOT_NAME)
+
+
+def get_root(store: Store) -> str:
+    """새 프로젝트 기본 폴더의 부모(설정 창에서 바꾼 값, 플러그인 DB `meta`). 없거나 지금 홈 밖이면 `~/HEJO`."""
+    saved = store.scalar("SELECT value FROM meta WHERE key = ?", (WORKSPACE_ROOT_META_KEY,))
+    if isinstance(saved, str) and saved and _within_home(os.path.realpath(saved), home_dir()):
+        return saved
+    return default_root()
+
+
+def set_root(store: Store, raw: Any) -> str:
+    """`PUT /settings`: 홈 폴더 아래의 폴더를 새 프로젝트 기본 폴더로 저장한다. 없으면 만든다(홈 밖이면 아무것도 만들지 않는다).
+    400 `invalid_workspace`(`details.field`=`workspace_root`, `reason`: `outside_home`·`not_found`·`not_a_directory`)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise errors.invalid_request("workspace_root는 비어 있지 않은 문자열이어야 합니다.", "workspace_root")
+    expanded = _expand(raw)
+    if expanded is None:
+        raise errors.invalid_workspace("workspace_root", "not_found")  # 상대 경로는 어디인지 알 수 없다
+    real = os.path.realpath(expanded)
+    if not _within_home(real, home_dir()):
+        raise errors.invalid_workspace("workspace_root", "outside_home")
+    if os.path.exists(real) and not os.path.isdir(real):
+        raise errors.invalid_workspace("workspace_root", "not_a_directory")
+    try:
+        os.makedirs(real, exist_ok=True)
+    except OSError:
+        raise errors.invalid_workspace("workspace_root", "not_found") from None  # 만들 수 없는 위치
+    store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+              (WORKSPACE_ROOT_META_KEY, real))
+    return real
+
+
 def create_default(store: Store, name: str) -> str:
-    """`~/HEJO/<안전한 이름>` 폴더를 만든다. 디스크에 있거나 다른 프로젝트가 쓰면 ` 2`, ` 3`을 붙인다. 실제 경로를 돌려준다."""
-    root = Path(home_dir()) / DEFAULT_ROOT_NAME
+    """`<기본 폴더>/<안전한 이름>` 폴더를 만든다(기본 폴더는 `~/HEJO`, 설정 창에서 바꿀 수 있다). 디스크에 있거나 다른 프로젝트가 쓰면
+    ` 2`, ` 3`을 붙인다. 실제 경로를 돌려준다."""
+    root = Path(get_root(store))
     root.mkdir(parents=True, exist_ok=True)
     base = safe_name(name)
     n = 1

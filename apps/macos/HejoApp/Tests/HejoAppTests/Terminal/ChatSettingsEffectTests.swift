@@ -1,0 +1,266 @@
+// HEJO v1 7단계(갈래 D). 설정 창 값(S13–S16·S5)을 바꾸면 터미널이 실제로 달라지는 것을 단정한다.
+// 임시 `UserDefaults`와 전용 알림 센터만 쓴다(실제 설정·키체인·서버에 의존하지 않는다).
+import Foundation
+import HejoCore
+import Observation
+import Testing
+
+@testable import HejoApp
+
+private func event(
+    _ key: ComposerKey, shift: Bool = false, option: Bool = false, command: Bool = false, composing: Bool = false
+) -> ComposerKeyEvent {
+    ComposerKeyEvent(key: key, shift: shift, option: option, command: command, hasMarkedText: composing)
+}
+
+private let idle = ComposerKeyContext(mentionOpen: false, running: false, draftIsEmpty: false, browsingHistory: false)
+private let running = ComposerKeyContext(mentionOpen: false, running: true, draftIsEmpty: false, browsingHistory: false)
+private let mention = ComposerKeyContext(mentionOpen: true, running: false, draftIsEmpty: false, browsingHistory: false)
+
+@Suite @MainActor struct ChatSettingsEffectTests {
+    // 기본값(설정을 건드리지 않음)은 6단계의 `ComposerKeyPolicy`와 같은 결정을 낸다.
+    @Test func defaultsDecideExactlyLikeComposerKeyPolicy() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let prefs = h.model.chatPreferences
+        #expect(prefs.sendKey == .enter && prefs.defaultSendMode == .queue && prefs.toolDisplay == .detailed && prefs.showsMessageButtons)
+        let keys: [ComposerKey] = [.returnKey, .escape, .up, .down, .tab, .slash, .other]
+        for key in keys {
+            for bits in 0..<16 {
+                let e = event(key, shift: bits & 1 != 0, option: bits & 2 != 0, command: bits & 4 != 0)
+                var withControl = e
+                withControl.control = bits & 8 != 0
+                for context in [idle, running, mention] {
+                    #expect(prefs.resolve(withControl, context: context) == ComposerKeyPolicy.decide(withControl, context: context))
+                }
+            }
+        }
+    }
+
+    // S13: 보내기 키를 ⌘↩로 바꾸면 Enter는 줄바꿈이 되고 ⌘↩가 보낸다. 되돌리면 원래대로.
+    @Test func s13_sendKeyChangesComposerKeyHandling() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.queue))
+        #expect(m.chatPreferences.resolve(event(.returnKey, shift: true), context: idle) == .insertNewline)
+
+        h.change(ChatPreferences.Keys.sendKey, to: "commandEnter")
+        #expect(m.chatPreferences.sendKey == .commandEnter)
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .insertNewline)
+        #expect(m.chatPreferences.resolve(event(.returnKey, command: true), context: idle) == .send(.queue))
+        #expect(m.chatPreferences.resolve(event(.returnKey, shift: true), context: idle) == .insertNewline)
+        // @ 목록이 열려 있으면 Enter는 여전히 후보를 고른다. 입력기 조합 중에는 가로채지 않는다.
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: mention) == .acceptMention)
+        #expect(m.chatPreferences.resolve(event(.returnKey, composing: true), context: idle) == .passThrough)
+        #expect(m.chatPreferences.resolve(event(.returnKey, command: true, composing: true), context: idle) == .passThrough)
+
+        h.change(ChatPreferences.Keys.sendKey, to: "enter")
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.queue))
+    }
+
+    // S13: 보내기 버튼 도움말도 보내기 키를 따른다.
+    @Test func s13_sendButtonHelpFollowsSendKey() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        #expect(ComposerSendHints.help(h.model.chatPreferences, running: false) == "보내기 (↩)")
+        h.change(ChatPreferences.Keys.sendKey, to: "commandEnter")
+        #expect(ComposerSendHints.help(h.model.chatPreferences, running: false) == "보내기 (⌘↩)")
+        #expect(ComposerSendHints.help(h.model.chatPreferences, running: true) == "대기열에 보내기 (⌘↩, ⌥↩ 끼워 넣기)")
+    }
+
+    // S14: 답하는 중에 보낼 때의 기본 mode와 ⌥↩ 반대 mode.
+    @Test func s14_defaultSendModeChangesKeyActionAndButtonMode() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: running) == .send(.queue))
+        #expect(m.chatPreferences.resolve(event(.returnKey, option: true), context: running) == .send(.steer))
+        #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: true) == .queue)
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true) == "대기열에 보내기 (⌥↩ 끼워 넣기)")
+
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "steer")
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: running) == .send(.steer))
+        #expect(m.chatPreferences.resolve(event(.returnKey, option: true), context: running) == .send(.queue))
+        #expect(m.chatPreferences.resolve(event(.returnKey, command: true), context: running) == .send(.steer))
+        #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: true) == .steer)
+        #expect(ComposerSendHints.help(m.chatPreferences, running: true) == "끼워 넣어 보내기 (⌥↩ 대기열)")
+        // 진행 중이 아니면 설정과 무관하게 평소처럼 보낸다.
+        #expect(m.chatPreferences.resolve(event(.returnKey), context: idle) == .send(.queue))
+        #expect(ComposerSendHints.buttonMode(m.chatPreferences, running: false) == .queue)
+    }
+
+    // S14: 모델이 방식을 정하지 않고 보내면 설정의 기본이 요청 `mode`로 나간다. 명시한 mode는 그대로.
+    @Test func s14_sendDraftWithoutModeUsesPreferenceAsRequestMode() async {
+        let reply = Fixture.sendResult(
+            message: Fixture.message("msg_u9", seq: 9, user: true, text: "안녕"),
+            deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: "queued")])
+        let h = await TerminalHarness.make {
+            runningScene($0)
+            $0.plugin("POST", "/topics/topic_a/messages", .created(reply))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        func sentModes() -> [JSONValue?] { h.server.sent("POST", "/topics/topic_a/messages").map { $0.json["mode"] } }
+
+        m.setDraftText("하나")
+        #expect(await m.sendDraft() == true)
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "steer")
+        m.setDraftText("둘")
+        #expect(await m.sendDraft() == true)
+        m.setDraftText("셋")
+        #expect(await m.sendDraft(mode: .queue) == true)            // 명시한 mode가 우선
+        #expect(sentModes() == [.string("queue"), .string("steer"), .string("queue")])
+    }
+
+    // S14: 진행 중이 아니면 설정이 steer여도 mode를 보내지 않는다(서버 규칙에 맡긴다).
+    @Test func s14_idleSendOmitsModeEvenWhenPreferenceIsSteer() async {
+        let reply = Fixture.sendResult(
+            message: Fixture.message("msg_u9", seq: 9, user: true, text: "안녕"),
+            deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: "running")])
+        let h = await TerminalHarness.make { $0.plugin("POST", "/topics/topic_a/messages", .created(reply)) }
+        defer { h.cleanup() }
+        h.change(ChatPreferences.Keys.defaultSendMode, to: "steer")
+        h.model.setDraftText("안녕")
+        #expect(await h.model.sendDraft() == true)
+        #expect(h.server.sent("POST", "/topics/topic_a/messages")[0].json["mode"] == nil)
+    }
+
+    // S15: 자세히·요약·끔이 작업 줄 글과 사용 목록(줄·펼친 항목)을 바꾼다.
+    @Test func s15_toolDisplayChangesWorkLineAndUsageList() async {
+        let h = await TerminalHarness.make {
+            runningScene($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        h.server.emit("message.activity", id: "e-1", data: EventJSON.activity(
+            message: "msg_run", Fixture.activity("act_t", name: "web_search", context: "레퍼런스 검색", state: "running", ended: nil)))
+        #expect(await waitUntil { m.messages.items.first { $0.id == "msg_run" }?.activities.count == 1 })
+        let activities = m.messages.items.first { $0.id == "msg_run" }?.activities ?? []
+        let finished = [
+            Activity(id: "a", kind: .tool, name: "web_search", label: "web_search", context: "경쟁 사이트 비교", state: .done, startedAt: "2026-01-01T00:00:01Z", endedAt: "2026-01-01T00:00:03Z"),
+            Activity(id: "b", kind: .skill, name: "skill_view", label: "skill_view", context: nil, state: .done, startedAt: "2026-01-01T00:00:04Z", endedAt: "2026-01-01T00:00:05Z"),
+            Activity(id: "c", kind: .thinking, name: "thinking", label: "", context: nil, state: .done, startedAt: "2026-01-01T00:00:06Z", endedAt: "2026-01-01T00:00:07Z"),
+        ]
+
+        // 자세히(기본): 6단계와 같은 글.
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 · web_search · 레퍼런스 검색")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == ActivityText.workLine(activities: activities, hasText: false))
+        #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
+        #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b", "c"])
+
+        // 요약: 요약 글(context)과 생각 항목을 뺀다.
+        h.change(ChatPreferences.Keys.toolDisplay, to: "summary")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "도구 · web_search")
+        #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
+        #expect(m.chatPreferences.listedActivities(finished).map(\.id) == ["a", "b"])
+        #expect(m.chatPreferences.workLine(activities: [], hasText: true) == "답변을 작성하고 있습니다")
+
+        // 끔: 도구 이름을 드러내지 않고 진행 안내만, 사용 줄·목록은 없다.
+        h.change(ChatPreferences.Keys.toolDisplay, to: "off")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: false) == "답변을 준비하고 있습니다")
+        #expect(m.chatPreferences.workLine(activities: activities, hasText: true) == "답변을 작성하고 있습니다")
+        #expect(m.chatPreferences.usageLine(finished) == nil)
+        #expect(m.chatPreferences.listedActivities(finished).isEmpty)
+        #expect(activities.compactMap { m.chatPreferences.activityLine(for: $0) }.isEmpty)
+
+        h.change(ChatPreferences.Keys.toolDisplay, to: "detailed")
+        #expect(m.chatPreferences.usageLine(finished) == "도구 1개 · 스킬 1개 사용")
+    }
+
+    // S15: 저장된(끝난) 답의 활동도 같은 규칙을 따른다 — 표준 장면의 msg_a1.
+    @Test func s15_storedAnswerListFollowsPreference() async {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        let stored = m.messages.items.first { $0.id == "msg_a1" }?.activities ?? []
+        #expect(m.chatPreferences.listedActivities(stored).count == 2)
+        #expect(m.chatPreferences.listedActivities(stored).first?.context == "경쟁 사이트 비교")
+        h.change(ChatPreferences.Keys.toolDisplay, to: "off")
+        #expect(m.chatPreferences.usageLine(stored) == nil)
+        #expect(m.chatPreferences.listedActivities(stored).isEmpty)
+    }
+
+    // S16: 메시지 버튼(복사·다시 시도) 노출 규칙과 설정이 끄면 사라지는 것.
+    @Test func s16_messageButtonsFollowPreference() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let m = h.model
+        func message(
+            _ id: String, user: Bool = false, text: String = "본문", state: MessageState = .completed, delivery: String? = "dlv_1"
+        ) -> Message {
+            Message(
+                id: id, topicID: "topic_a", seq: 1, authorKind: user ? .user : .agent, authorProfile: user ? nil : "atlas",
+                deliveryID: delivery, text: text, state: state, createdAt: "2026-01-01T00:00:00Z")
+        }
+        let done = message("m1"), mine = message("m2", user: true, delivery: nil)
+        let failed = message("m3", text: "", state: .failed), streaming = message("m4", text: "쓰는 중", state: .streaming)
+        let failedNoDelivery = message("m5", text: "", state: .failed, delivery: nil)
+
+        // 가능한 버튼(설정 무관)
+        #expect(MessageButtonRules.available(for: done) == [.copy])
+        #expect(MessageButtonRules.available(for: mine) == [.copy])
+        #expect(MessageButtonRules.available(for: failed) == [.retry])
+        #expect(MessageButtonRules.available(for: message("m6", text: "일부", state: .failed)) == [.copy, .retry])
+        #expect(MessageButtonRules.available(for: failedNoDelivery).isEmpty)
+        #expect(MessageButtonRules.available(for: streaming).isEmpty)
+
+        // 기본(켬): 6단계와 같이 다시 시도가 보인다.
+        #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences) == [.retry])
+        #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences) == [.copy])
+        // 끔: 모두 숨는다.
+        h.change(ChatPreferences.Keys.messageButtons, to: false)
+        #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences).isEmpty)
+        #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences).isEmpty)
+        #expect(MessageButtonRules.visible(for: mine, preferences: m.chatPreferences).isEmpty)
+        h.change(ChatPreferences.Keys.messageButtons, to: true)
+        #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences) == [.retry])
+    }
+
+    // S16: 복사 동작(문맥 메뉴·버튼 공통)은 설정과 무관하게 동작한다.
+    @Test func s16_copyActionStillWorksWhenButtonsAreOff() async {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let clipboard = RecordingClipboard()
+        h.model.clipboard = clipboard
+        h.change(ChatPreferences.Keys.messageButtons, to: false)
+        await h.model.perform(.copyMessage(messageID: "msg_a1"))
+        #expect(clipboard.copied == ["표로 정리했어요"])
+    }
+
+    // S5: 동작 줄이기 설정(시스템 따름·항상 켬)이 터미널의 판단을 바꾼다.
+    @Test func s5_reduceMotionSettingChangesTerminalDecision() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(!m.isMotionReduced(system: false) && m.isMotionReduced(system: true))      // 시스템 따름(기본)
+        h.change(SettingsKeys.reduceMotion, to: "alwaysOn")
+        #expect(m.isMotionReduced(system: false) && m.isMotionReduced(system: true))
+        h.change(SettingsKeys.reduceMotion, to: "followSystem")
+        #expect(!m.isMotionReduced(system: false) && m.isMotionReduced(system: true))
+    }
+
+    // 설정이 바뀌면 관찰 중인 화면이 다시 그려진다(`settingsRevision`이 올라 `withObservationTracking`이 깨어난다).
+    @Test func settingsChangeNotificationInvalidatesObservedViews() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let m = h.model
+        let before = m.settingsRevision
+        final class Flag: @unchecked Sendable { var fired = 0 }
+        let chat = Flag(), motion = Flag()
+        withObservationTracking { _ = m.chatPreferences.toolDisplay } onChange: { chat.fired += 1 }
+        withObservationTracking { _ = m.isMotionReduced(system: false) } onChange: { motion.fired += 1 }
+        h.change(ChatPreferences.Keys.toolDisplay, to: "off")
+        #expect(m.settingsRevision == before + 1)
+        #expect(chat.fired == 1 && motion.fired == 1)
+    }
+
+    // 다른 센터에서 온 알림은 무시한다(이 시험 전용 센터만 듣는다).
+    @Test func settingsChangeFromAnotherCenterIsIgnored() async {
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        let before = h.model.settingsRevision
+        NotificationCenter().post(name: .hejoSettingsDidChange, object: nil, userInfo: ["key": "x"])
+        #expect(h.model.settingsRevision == before)
+    }
+}

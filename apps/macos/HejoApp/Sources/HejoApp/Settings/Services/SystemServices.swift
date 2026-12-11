@@ -1,0 +1,337 @@
+// HEJO v1 7단계 신규(갈래 S). 시스템 기능을 얇은 프로토콜 뒤에 둔다. 실제 구현은 이 파일 아래쪽, 시험용 모의는 시험 폴더에 있다.
+// 실제 구현은 시험에서 부르지 않는다(로그인 항목·핫키·알림·상태 막대는 사용자 Mac에 흔적을 남긴다).
+import AppKit
+import Carbon.HIToolbox
+import Foundation
+import ServiceManagement
+import UserNotifications
+
+// MARK: S1 로그인 시 열기
+
+enum LoginItemStatus: Equatable, Sendable {
+    case enabled
+    case disabled
+    /// 등록은 됐지만 시스템 설정 > 로그인 항목에서 허용해야 한다.
+    case requiresApproval
+    /// `HEJO.app` 번들로 실행하지 않았거나 시스템이 쓸 수 없다고 한다. 사유를 화면에 보여 준다.
+    case unavailable(reason: String)
+
+    var isOn: Bool { self == .enabled || self == .requiresApproval }
+}
+
+@MainActor
+protocol LoginItemControlling: AnyObject {
+    var status: LoginItemStatus { get }
+    /// 등록·해제. 실패는 던진다. `unavailable`이면 호출하지 않는다.
+    func setEnabled(_ enabled: Bool) throws
+}
+
+@MainActor
+final class SystemLoginItem: LoginItemControlling {
+    static let unavailableReason = "HEJO.app으로 실행할 때만 켤 수 있어요."
+    private let bundle: Bundle
+    init(bundle: Bundle = .main) { self.bundle = bundle }
+
+    private var isAppBundle: Bool { bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil }
+
+    var status: LoginItemStatus {
+        guard isAppBundle else { return .unavailable(reason: Self.unavailableReason) }
+        switch SMAppService.mainApp.status {
+        case .enabled: return .enabled
+        case .requiresApproval: return .requiresApproval
+        case .notRegistered: return .disabled
+        case .notFound: return .unavailable(reason: "시스템이 이 앱을 로그인 항목으로 찾지 못했어요.")
+        @unknown default: return .disabled
+        }
+    }
+
+    func setEnabled(_ enabled: Bool) throws {
+        if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+    }
+}
+
+// MARK: S3 전역 단축키
+
+enum HotKeyRegistration: Equatable, Sendable {
+    case registered
+    /// 다른 앱이나 시스템이 이미 쓰는 조합.
+    case conflict
+    case failed(code: Int)
+}
+
+@MainActor
+protocol GlobalHotKeyControlling: AnyObject {
+    /// 지금 등록된 조합(없으면 `nil`).
+    var registered: HotKeyCombo? { get }
+    /// 이전 등록을 풀고 새로 등록한다. 누르면 `handler`가 메인에서 불린다.
+    func register(_ combo: HotKeyCombo, handler: @escaping @MainActor () -> Void) -> HotKeyRegistration
+    func unregister()
+}
+
+/// Carbon 이벤트 콜백(C 함수)에서 메인 쪽으로 넘기는 다리. 핫키는 앱에 하나뿐이라 전역 하나를 쓴다.
+private final class HotKeyBridge: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable () -> Void)?
+    func set(_ newHandler: (@Sendable () -> Void)?) { lock.lock(); handler = newHandler; lock.unlock() }
+    func fire() { lock.lock(); let current = handler; lock.unlock(); current?() }
+}
+private let hotKeyBridge = HotKeyBridge()
+
+@MainActor
+final class CarbonHotKey: GlobalHotKeyControlling {
+    private var hotKeyRef: EventHotKeyRef?
+    private var eventHandler: EventHandlerRef?
+    private(set) var registered: HotKeyCombo?
+    private static let signature: OSType = 0x4845_4A4F // 'HEJO'
+
+    func register(_ combo: HotKeyCombo, handler: @escaping @MainActor () -> Void) -> HotKeyRegistration {
+        unregister()
+        installEventHandlerIfNeeded()
+        var ref: EventHotKeyRef?
+        let id = EventHotKeyID(signature: Self.signature, id: 1)
+        let status = RegisterEventHotKey(combo.keyCode, combo.modifiers.rawValue, id, GetApplicationEventTarget(), 0, &ref)
+        guard status == noErr, let ref else {
+            return status == OSStatus(eventHotKeyExistsErr) ? .conflict : .failed(code: Int(status))
+        }
+        hotKeyRef = ref
+        registered = combo
+        hotKeyBridge.set { Task { @MainActor in handler() } }
+        return .registered
+    }
+
+    func unregister() {
+        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        hotKeyRef = nil
+        registered = nil
+        hotKeyBridge.set(nil)
+    }
+
+    private func installEventHandlerIfNeeded() {
+        guard eventHandler == nil else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            hotKeyBridge.fire()
+            return noErr
+        }, 1, &spec, nil, &eventHandler)
+    }
+}
+
+// MARK: S10–S12 알림
+
+enum NotificationAuthorization: Equatable, Sendable {
+    case notDetermined
+    case denied
+    case authorized
+    case unavailable(reason: String)
+
+    var allowsPosting: Bool { self == .authorized }
+}
+
+/// 시스템 알림 한 건. 본문 대신 일반 문구만 담는다(대화 내용을 알림 센터에 남기지 않는다).
+struct SystemNotice: Equatable, Sendable {
+    var id: String
+    var title: String
+    var body: String
+    var sound: Bool
+    var topicID: String?
+    var kind: NotificationKind
+}
+
+@MainActor
+protocol NotificationControlling: AnyObject {
+    func authorizationStatus() async -> NotificationAuthorization
+    func requestAuthorization() async -> NotificationAuthorization
+    func post(_ notice: SystemNotice) async
+    func openSystemSettings()
+}
+
+@MainActor
+final class SystemNotifications: NotificationControlling {
+    private let bundle: Bundle
+    init(bundle: Bundle = .main) { self.bundle = bundle }
+
+    private var available: Bool { bundle.bundleURL.pathExtension == "app" && bundle.bundleIdentifier != nil }
+    private static let unavailable = NotificationAuthorization.unavailable(reason: "HEJO.app으로 실행할 때만 쓸 수 있어요.")
+
+    func authorizationStatus() async -> NotificationAuthorization {
+        guard available else { return Self.unavailable }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return Self.map(settings.authorizationStatus)
+    }
+
+    func requestAuthorization() async -> NotificationAuthorization {
+        guard available else { return Self.unavailable }
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        return await authorizationStatus()
+    }
+
+    func post(_ notice: SystemNotice) async {
+        guard available else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title
+        content.body = notice.body
+        content.sound = notice.sound ? .default : nil
+        if let topicID = notice.topicID { content.userInfo = ["topic_id": topicID] }
+        content.threadIdentifier = notice.topicID ?? notice.kind.rawValue
+        let request = UNNotificationRequest(identifier: notice.id, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    func openSystemSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private static func map(_ status: UNAuthorizationStatus) -> NotificationAuthorization {
+        switch status {
+        case .authorized, .provisional, .ephemeral: return .authorized
+        case .denied: return .denied
+        case .notDetermined: return .notDetermined
+        @unknown default: return .notDetermined
+        }
+    }
+}
+
+// MARK: S4 테마
+
+@MainActor
+protocol AppearanceApplying: AnyObject {
+    func apply(_ theme: ThemeChoice)
+}
+
+extension ThemeChoice {
+    /// 시스템 따름이면 `nil`(앱이 시스템 모양을 따른다).
+    var appearanceName: NSAppearance.Name? {
+        switch self {
+        case .system: return nil
+        case .light: return .aqua
+        case .dark: return .darkAqua
+        }
+    }
+}
+
+@MainActor
+final class SystemAppearance: AppearanceApplying {
+    func apply(_ theme: ThemeChoice) {
+        NSApplication.shared.appearance = theme.appearanceName.flatMap { NSAppearance(named: $0) }
+    }
+}
+
+// MARK: S2 상태 막대
+
+@MainActor
+protocol StatusItemControlling: AnyObject {
+    var isVisible: Bool { get }
+    func show()
+    func hide()
+}
+
+/// 메뉴 막대 아이콘. 메뉴는 호출자가 만들어 준다(항목 연결은 `App/`).
+@MainActor
+final class SystemStatusItem: StatusItemControlling {
+    private var item: NSStatusItem?
+    private let makeMenu: () -> NSMenu
+    init(makeMenu: @escaping () -> NSMenu) { self.makeMenu = makeMenu }
+
+    var isVisible: Bool { item != nil }
+
+    func show() {
+        guard item == nil else { return }
+        let created = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        created.button?.image = NSImage(systemSymbolName: "airplane", accessibilityDescription: "HEJO")
+        created.menu = makeMenu()
+        item = created
+    }
+
+    func hide() {
+        guard let item else { return }
+        NSStatusBar.system.removeStatusItem(item)
+        self.item = nil
+    }
+}
+
+// MARK: 클립보드·Finder·앞 창·확인 질문
+
+@MainActor
+protocol SettingsClipboard: AnyObject {
+    func copy(_ text: String)
+}
+
+@MainActor
+final class SystemSettingsClipboard: SettingsClipboard {
+    func copy(_ text: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+}
+
+@MainActor
+protocol FileRevealing: AnyObject {
+    /// 폴더를 Finder에서 연다(없으면 만든다).
+    func open(folder: URL)
+}
+
+@MainActor
+final class SystemFileRevealing: FileRevealing {
+    func open(folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+}
+
+/// 지금 HEJO가 앞에 있는가(알림을 앱 안에서 보여 줄지 정한다).
+@MainActor
+protocol AppActivityProviding: AnyObject {
+    var isActive: Bool { get }
+}
+
+@MainActor
+final class SystemAppActivity: AppActivityProviding {
+    var isActive: Bool { NSApplication.shared.isActive }
+}
+
+/// 확인 질문(`off` 승인 모드·비싼 모델). 승인하면 `true`.
+@MainActor
+protocol ConfirmationPrompting: AnyObject {
+    func confirm(title: String, message: String, confirmTitle: String) async -> Bool
+}
+
+@MainActor
+final class AlertConfirmation: ConfirmationPrompting {
+    func confirm(title: String, message: String, confirmTitle: String) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: confirmTitle)
+        alert.addButton(withTitle: "취소")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+// MARK: 묶음
+
+/// 설정 창이 쓰는 시스템 기능 묶음. 시험은 모의로 채운다.
+@MainActor
+struct SettingsServices {
+    var loginItem: any LoginItemControlling
+    var hotKey: any GlobalHotKeyControlling
+    var notifications: any NotificationControlling
+    var appearance: any AppearanceApplying
+    var statusItem: any StatusItemControlling
+    var clipboard: any SettingsClipboard
+    var revealer: any FileRevealing
+    var activity: any AppActivityProviding
+    var confirmation: any ConfirmationPrompting
+
+    /// 실제 구현. 상태 막대 메뉴는 `App/`가 만들어 넘긴다.
+    static func system(makeStatusMenu: @escaping () -> NSMenu) -> SettingsServices {
+        SettingsServices(
+            loginItem: SystemLoginItem(), hotKey: CarbonHotKey(), notifications: SystemNotifications(),
+            appearance: SystemAppearance(), statusItem: SystemStatusItem(makeMenu: makeStatusMenu),
+            clipboard: SystemSettingsClipboard(), revealer: SystemFileRevealing(), activity: SystemAppActivity(),
+            confirmation: AlertConfirmation())
+    }
+}

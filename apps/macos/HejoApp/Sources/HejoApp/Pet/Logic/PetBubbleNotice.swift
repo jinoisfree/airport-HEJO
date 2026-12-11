@@ -88,6 +88,18 @@ struct PetNoticeEngine {
         return fresh
     }
 
+    /// 밖에서 온 알림(설정 창의 알림 정책이 '펫 말풍선'으로 보낸 것)을 답장 알림 종류로 12초 동안 보인다.
+    /// 새 말풍선 종류를 늘리지 않고, 같은 `id`를 이미 닫았으면 다시 띄우지 않는다. 지금 보이는 것을 바꾼다는 점은 답장 알림과 같다.
+    /// 쉬는 중이거나 터미널이 열려 있으면 다음 `update`에서 사라진다(호출자가 미리 거른다).
+    @discardableResult
+    mutating func post(id: String, headline: String, detail: String, now: TimeInterval) -> Bool {
+        let key = "notice:" + id
+        guard !dismissed.contains(key) else { return false }
+        current = PetNotice(kind: .reply, headline: headline, detail: Self.preview(detail), id: key,
+                            until: now + Self.alertStay, actions: [.openTerminal, .dismiss])
+        return true
+    }
+
     /// 말풍선의 '닫기'. 같은 알림은 다시 띄우지 않는다.
     mutating func dismiss() {
         if let id = current?.id { dismissed.insert(id) }

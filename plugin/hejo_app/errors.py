@@ -75,8 +75,16 @@ def hermes_error(message: str = "Hermes가 오류로 응답했습니다.") -> Ap
 
 
 def invalid_workspace(field: str, reason: str) -> ApiError:
-    return ApiError(400, "invalid_workspace", "작업 폴더는 서버 Mac의 홈 폴더 아래에 있는 기존 폴더여야 합니다." if field == "workspace_path"
-                    else "홈 폴더 밖의 경로는 찾을 수 없습니다.", {"field": field, "reason": reason})
+    messages = {
+        "workspace_path": "작업 폴더는 서버 Mac의 홈 폴더 아래에 있는 기존 폴더여야 합니다.",
+        "workspace_root": "프로젝트 기본 폴더는 서버 Mac의 홈 폴더 아래의 폴더여야 합니다.",
+    }
+    return ApiError(400, "invalid_workspace", messages.get(field, "홈 폴더 밖의 경로는 찾을 수 없습니다."), {"field": field, "reason": reason})
+
+
+def confirmation_required(message: str, field: str = "model") -> ApiError:
+    """Hermes가 확인을 요구했다(비싼 모델 등). 같은 본문에 `confirm: true`를 붙여 다시 보내면 적용한다."""
+    return ApiError(409, "confirmation_required", message or "확인이 필요한 변경입니다.", {"field": field})
 
 
 def workspace_in_use(field: str, project_id: str) -> ApiError:

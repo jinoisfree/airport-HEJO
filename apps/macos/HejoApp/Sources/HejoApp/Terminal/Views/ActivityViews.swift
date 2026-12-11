@@ -4,13 +4,15 @@ import SwiftUI
 
 /// 진행 중인 직원 답 아래 한 줄(H4): 아바타 · 최신 활동 문구 · 경과 초 · 그 직원만 중지.
 /// 글자는 반짝이고 '동작 줄이기'에서는 멈춘다. 중지를 요청하면 '중지를 요청했어요'로 바뀐다.
+/// 줄 글은 설정 창의 도구·스킬 표시(S15: 자세히·요약·끔)를 따른다.
 struct WorkLine: View {
     let message: Message
     let name: String
     let stopRequested: Bool
+    var preferences = ChatPreferences()
     let onStop: () -> Void
     @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EffectiveReduceMotion private var reduceMotion
 
     private var profile: String { message.authorProfile ?? "" }
 
@@ -25,7 +27,7 @@ struct WorkLine: View {
     private func row(date: Date, shimmerTime: TimeInterval?) -> some View {
         let text = stopRequested
             ? ActivityText.stopRequestedText
-            : ActivityText.workLine(activities: message.activities, hasText: !message.text.isEmpty)
+            : preferences.workLine(activities: message.activities, hasText: !message.text.isEmpty)
         let seconds = ActivityText.elapsedSeconds(since: message.createdAt, now: date)
         return HStack(spacing: 6) {
             AvatarView(profile: profile, name: name, size: 14)
@@ -67,13 +69,15 @@ struct WorkLine: View {
 }
 
 /// 끝난 답 아래 접힌 '도구 N개 · 스킬 M개 사용'(H5). 펼치면 순서대로 이름·요약·상태·걸린 시간.
+/// 설정 창의 도구·스킬 표시(S15)가 끔이면 줄 자체가 없고, 요약이면 이름만(생각·요약 글 제외) 보인다.
 struct ActivityListView: View {
     let message: Message
     let model: TerminalModel
     @Environment(\.palette) private var palette
 
     var body: some View {
-        if let summary = ActivityText.usageSummary(message.activities) {
+        let preferences = model.chatPreferences
+        if let summary = preferences.usageLine(message.activities) {
             let expanded = model.expandedActivities.contains(message.id)
             VStack(alignment: .leading, spacing: 4) {
                 Button { model.submit(.toggleActivityList(messageID: message.id)) } label: {
@@ -90,7 +94,9 @@ struct ActivityListView: View {
                 .accessibilityIdentifier("activity.toggle")
                 if expanded {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(message.activities) { activity in row(activity) }
+                        ForEach(preferences.listedActivities(message.activities)) { activity in
+                            row(activity, showsContext: preferences.toolDisplay == .detailed)
+                        }
                         if message.activitiesTruncated {
                             Text("오래된 활동은 생략됐어요").font(.system(size: 10)).foregroundStyle(palette.cardSubtle)
                         }
@@ -103,13 +109,13 @@ struct ActivityListView: View {
         }
     }
 
-    private func row(_ activity: Activity) -> some View {
+    private func row(_ activity: Activity, showsContext: Bool) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: icon(activity.kind)).font(.system(size: 9)).foregroundStyle(palette.cardSubtle).frame(width: 12)
             VStack(alignment: .leading, spacing: 1) {
                 Text(activity.kind == .thinking ? ActivityText.line(for: activity) : (activity.label.isEmpty ? activity.name : activity.label))
                     .font(.system(size: 11, weight: .medium))
-                if activity.kind != .thinking, let context = activity.context, !context.isEmpty {
+                if showsContext, activity.kind != .thinking, let context = activity.context, !context.isEmpty {
                     Text(context).font(.system(size: 10)).foregroundStyle(palette.cardSubtle).lineLimit(2)
                 }
             }

@@ -40,7 +40,8 @@ extension PageLoader where Item == Topic {
         updateCounts { counts in
             func bucket(_ status: TopicStatus) -> WritableKeyPath<TopicCounts, Int> { status.isActive ? \.active : \.done }
             switch data.reason {
-            case .created:
+            case .created, .unarchived:
+                // 보관 해제는 보관의 반대다: 보관 때 뺀 만큼 다시 센다.
                 counts.all += 1
                 counts[keyPath: bucket(topic.status)] += 1
             case .archived:

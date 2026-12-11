@@ -111,8 +111,46 @@ final class TerminalModel {
     /// 'Finder에서 보기'(G6)가 쓰는 동작(시험에서 바꾼다).
     @ObservationIgnored var fileRevealer: any FileRevealer = SystemFileRevealer()
 
-    init(dependencies: TerminalDependencies) {
+    /// 설정 창 값(채팅 탭·동작 줄이기)을 읽는 저장소. 시험은 임시 `UserDefaults`를 넣는다.
+    @ObservationIgnored private let settingsDefaults: UserDefaults
+    @ObservationIgnored private let settingsCenter: NotificationCenter
+    @ObservationIgnored nonisolated(unsafe) private var settingsObserver: (any NSObjectProtocol)?
+    /// 설정이 바뀔 때마다 올라간다. 화면이 `chatPreferences`·`isMotionReduced(system:)`를 읽으면 이 값을 함께 관찰해 다시 그려진다.
+    private(set) var settingsRevision = 0
+
+    init(
+        dependencies: TerminalDependencies, settingsDefaults: UserDefaults = .standard,
+        settingsCenter: NotificationCenter = .default
+    ) {
         self.dependencies = dependencies
+        self.settingsDefaults = settingsDefaults
+        self.settingsCenter = settingsCenter
+        // 큐를 지정하지 않아 올린 스레드에서 바로 온다. 주 스레드가 아니면 주 스레드로 넘긴다.
+        settingsObserver = settingsCenter.addObserver(forName: .hejoSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.settingsRevision += 1 }
+            } else {
+                Task { @MainActor [weak self] in self?.settingsRevision += 1 }
+            }
+        }
+    }
+
+    deinit {
+        if let settingsObserver { settingsCenter.removeObserver(settingsObserver) }
+    }
+
+    // MARK: 설정 창 값(7단계 S13–S16·S5)
+
+    /// 채팅 탭 값(보내기 키·답하는 중 기본 mode·도구 표시·메시지 버튼). 화면이 읽으면 설정이 바뀔 때 다시 그려진다.
+    var chatPreferences: ChatPreferences {
+        _ = settingsRevision
+        return ChatPreferences(defaults: settingsDefaults)
+    }
+
+    /// 동작 줄이기(S5): 설정(시스템 따름·항상 켬)과 시스템의 '동작 줄이기' 값(`system`)을 합친 결과.
+    func isMotionReduced(system: Bool) -> Bool {
+        _ = settingsRevision
+        return MotionPolicy.isReduced(defaults: settingsDefaults, systemReduceMotion: system)
     }
 
     // MARK: 계산된 값
@@ -128,6 +166,12 @@ final class TerminalModel {
 
     /// 연결되어 있을 때의 플러그인 클라이언트(펫 말풍선 답하기가 그 말풍선의 주제로 보낼 때 쓴다).
     var pluginClient: PluginClient? { clients?.plugin }
+
+    /// 연결된 서버가 보낸 이벤트를 앱이 따로 받아 쓰게 한다(알림 정책 연결, 7단계). 보관·재생된 이벤트도 포함한다.
+    @ObservationIgnored var onEvent: (@MainActor (HejoEvent) -> Void)?
+
+    /// 연결된 서버의 Hermes 상태(버전·인증 방식). 설정 창 연결 탭이 읽는다.
+    var connectedStatus: HermesStatus? { clients?.status }
 
     /// 위쪽 막대 '내 답 필요 N'.
     var attentionCount: Int { pending.needsAnswerCount }
@@ -619,8 +663,9 @@ final class TerminalModel {
     /// 입력창 글로 보낸다(I1·I3·I5). 진행 중이면 `mode`로 대기(`queue`)나 끼워 넣기(`steer`), 아니면 방식을 보내지 않는다.
     /// 성공하면 글·첨부를 비우고 전달 상태를 남긴다. 실패하면 글·첨부·`client_message_id`를 그대로 둔다(재시도가 같은 값을 쓴다).
     @discardableResult
-    func sendDraft(mode requested: SendMode = .queue) async -> Bool {
+    func sendDraft(mode explicit: SendMode? = nil) async -> Bool {
         guard canSendDraft, let topicID = selectedTopicID else { return false }
+        let requested = explicit ?? chatPreferences.defaultSendMode   // S14: 방식을 정하지 않으면 설정의 기본(대기·끼워 넣기)
         let snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipients = composerRecipient.explicitRecipients
@@ -1098,6 +1143,7 @@ final class TerminalModel {
     private func handle(_ streamed: StreamedEvent) async {
         let event = streamed.event
         pending.apply(event)
+        onEvent?(event)
         switch event {
         case .topicUpdated(let data):
             takeoff.observe(data, eventID: streamed.id)

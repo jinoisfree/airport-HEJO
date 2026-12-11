@@ -10,11 +10,13 @@ struct CaretRequest: Equatable {
 }
 
 /// 입력창 글 입력칸. SwiftUI `TextField`로는 한글 입력기 조합 중인 글자(`hasMarkedText`)를 알 수 없어
-/// `NSTextView`를 감싼다. 키 해석은 `ComposerKeyPolicy`(순수 함수)가 하고, 이 뷰는 키를 그 규칙에 넘기기만 한다.
+/// `NSTextView`를 감싼다. 키 해석은 `ComposerKeyPolicy`(순수 함수)에 설정 창의 채팅 값(`ChatPreferences.resolve`: 보내기 키·기본 mode)을 입힌 것이 하고,
+/// 이 뷰는 키를 그 규칙에 넘기기만 한다.
 struct ComposerTextView: NSViewRepresentable {
     var text: String
     var isEditable: Bool
     var keyContext: ComposerKeyContext
+    var preferences = ChatPreferences()
     var caretRequest: CaretRequest
     var font: NSFont = .systemFont(ofSize: 14)
     var textColor: NSColor = .labelColor
@@ -68,6 +70,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.insertionPointColor = textColor
         textView.isEditable = isEditable
         textView.keyContext = keyContext
+        textView.preferences = preferences
         textView.onKeyAction = onKeyAction
         textView.onPasteImage = onPasteImage
         textView.onPasteURLs = onPasteURLs
@@ -114,9 +117,11 @@ struct ComposerTextView: NSViewRepresentable {
     }
 }
 
-/// 키를 `ComposerKeyPolicy`에 넘기고, 붙여넣기·끌어 놓기로 들어오는 파일·그림을 첨부로 돌리는 텍스트 뷰.
+/// 키를 `ChatPreferences.resolve`(안에서 `ComposerKeyPolicy`)에 넘기고, 붙여넣기·끌어 놓기로 들어오는 파일·그림을 첨부로 돌리는 텍스트 뷰.
 final class ComposerNSTextView: NSTextView {
     var keyContext = ComposerKeyContext()
+    /// 설정 창의 채팅 값(S13 보내기 키·S14 기본 mode). 키를 누를 때마다 읽는다.
+    var preferences = ChatPreferences()
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPasteImage: ((PendingFile) -> Void)?
     var onPasteURLs: (([URL]) -> Void)?
@@ -132,7 +137,7 @@ final class ComposerNSTextView: NSTextView {
 
     override func keyDown(with event: NSEvent) {
         let keyEvent = keyEvent(for: event)
-        let action = ComposerKeyPolicy.decide(keyEvent, context: keyContext)
+        let action = preferences.resolve(keyEvent, context: keyContext)
         if action == .passThrough {
             swallowNewline = keyEvent.hasMarkedText && keyEvent.key == .returnKey
             super.keyDown(with: event)
@@ -147,7 +152,7 @@ final class ComposerNSTextView: NSTextView {
         guard event.type == .keyDown, window?.firstResponder === self, event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
         }
-        let action = ComposerKeyPolicy.decide(keyEvent(for: event), context: keyContext)
+        let action = preferences.resolve(keyEvent(for: event), context: keyContext)
         guard action != .passThrough else { return super.performKeyEquivalent(with: event) }
         perform(action)
         return true

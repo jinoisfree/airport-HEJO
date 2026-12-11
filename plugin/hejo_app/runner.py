@@ -17,6 +17,10 @@ class HermesError(Exception):
     """Hermes가 오류로 응답함 → 전달 `failed`(`hermes_error`), HTTP 502."""
 
 
+class HermesConfirmationRequired(HermesError):
+    """Hermes가 변경에 확인을 요구함(비싼 모델 등). `str(exc)`가 Hermes가 준 확인 문구다. HTTP 409 `confirmation_required`."""
+
+
 class HermesProfileExists(HermesError):
     """같은 이름의 프로필이 이미 있음(고용). HTTP 409 `profile_exists`."""
 
@@ -110,6 +114,17 @@ class Skill:
     enabled: bool = True
 
 
+@dataclass(frozen=True)
+class AgentConfigSnapshot:
+    """한 프로필의 디스크 설정에서 7단계(설정 창)가 쓰는 부분. `model`은 없으면 `None`, `reasoning`은 `agent.reasoning_effort`
+    (비었으면 `None`), 승인은 Hermes가 정규화한 값(`manual`·`smart`·`off`)과 초 단위 시간 제한이다."""
+
+    model: ModelRef | None
+    reasoning: str | None
+    approvals_mode: str
+    approvals_timeout: int
+
+
 # TurnEvent는 `type`으로 구분하는 dict이다(계약 2절 표):
 #   started | delta{text} | approval{request_id, tool_name, command, description, pattern_key, offers}
 #   | question{request_id, questions[{qid, question, choices, multi_select}]}
@@ -162,6 +177,19 @@ class HermesAdmin(Protocol):
 
     def register_project(self, profile: str, name: str, path: str) -> None:
         """작업 폴더를 그 프로필의 Hermes 프로젝트(`hermes_cli.projects_db`)로 등록한다. 같은 폴더가 이미 있으면 건너뛴다."""
+        ...
+
+    def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
+        """그 프로필의 모델·추론·승인 설정을 읽는다(Hermes `GET /api/config`·`GET /api/model/auxiliary`, 프로필 범위)."""
+        ...
+
+    def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
+        """그 프로필의 기본 모델을 바꾼다(Hermes `POST /api/model/set {scope: "main"}`, 새 세션부터 적용). Hermes가 확인을 요구하면(비싼 모델)
+        `confirm=True`가 아닌 한 아무것도 바꾸지 않고 `HermesConfirmationRequired(확인 문구)`를 올린다."""
+        ...
+
+    def update_config(self, profile: str, patch: dict[str, Any]) -> None:
+        """그 프로필 설정에 `patch`를 깊게 합쳐 저장한다(Hermes `PUT /api/config?profile=`). 값 `None`은 그 키를 지운다(기본으로 되돌림)."""
         ...
 
 

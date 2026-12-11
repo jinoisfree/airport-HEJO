@@ -131,6 +131,8 @@ public enum TopicUpdateReason: String, Sendable, Codable {
     case responder
     /// 제목 바꾸기(`PATCH /topics/{id}`). `previous_status`는 현재 상태 그대로, `takeoff`는 `false`.
     case renamed
+    /// 보관 해제(`POST /topics/{id}/unarchive`).
+    case unarchived
 }
 
 /// 추론 능력(계약 6절 설정). 값은 대문자로 시작하는 표시 문자열이 그대로 전송 값이다.

@@ -78,6 +78,9 @@ struct ExampleCase: Sendable {
     }
 }
 
+/// `{items: [...]}` 응답을 배열로 돌려주는 메서드의 재인코드용 상자.
+private struct ItemsBox<T: Encodable & Sendable>: Encodable, Sendable { let items: [T] }
+
 private func raw(_ pairs: [String: JSONValue]) -> Data { jsonObject(pairs) }
 
 /// 타입 있는 인자로는 만들 수 없는 요청(잘못된 mode·깨진 base64 등)을 예시의 요청 본문 그대로 보낸다.
@@ -88,7 +91,7 @@ private func exampleBody(_ name: String) throws -> Data {
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(100개). 이벤트 단건 `event-*.json`(10)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(117개). 이벤트 단건 `event-*.json`(10)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -290,6 +293,54 @@ let pluginCases: [String: ExampleCase] = [
     },
     "agent-compress-not-a-member.json": .plugin(.notAMember) {
         .model(try await $0.compress(topicID: "topic_example_1", profile: "ghost"))
+    },
+
+    // 7단계: 설정 창(직원 설정·도구·스킬·작업 폴더 루트·보관 해제).
+    "agents-list-ok.json": .plugin { .model(ItemsBox(items: try await $0.agents())) },
+    "agents-list-hermes-unavailable.json": .plugin(.hermesUnavailable) { .model(ItemsBox(items: try await $0.agents())) },
+    "agent-config-get-ok.json": .plugin { .model(try await $0.agentConfig(profile: "atlas")) },
+    "agent-config-get-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.agentConfig(profile: "ghost"))
+    },
+    "agent-config-put-ok.json": .plugin {
+        .model(try await $0.updateAgentConfig(
+            profile: "atlas",
+            update: AgentConfigUpdate(
+                model: ModelRef(provider: "example-provider", id: "model-example-2"),
+                approvals: ApprovalUpdate(mode: .manual, timeout: 600))))
+    },
+    "agent-config-put-confirmation-required.json": .plugin(.conflict(.confirmationRequired)) {
+        .model(try await $0.updateAgentConfig(
+            profile: "atlas",
+            update: AgentConfigUpdate(model: ModelRef(provider: "example-provider", id: "model-example-premium"))))
+    },
+    "agent-config-put-invalid.json": .plugin(.invalidValue) {
+        .model(try await $0.updateAgentConfig(
+            profile: "atlas", update: AgentConfigUpdate(approvals: ApprovalUpdate(timeout: 0))))
+    },
+    "agent-toolset-put-ok.json": .plugin {
+        .model(try await $0.setToolset(profile: "atlas", name: "browser", enabled: false))
+    },
+    "agent-toolset-put-invalid.json": .plugin(.invalidValue) {
+        .model(try await $0.setToolset(profile: "atlas", name: "no-such-toolset", enabled: true))
+    },
+    "agent-skill-put-ok.json": .plugin {
+        .model(try await $0.setSkill(profile: "atlas", name: "code-review", enabled: true))
+    },
+    "agent-skill-put-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.setSkill(profile: "ghost", name: "code-review", enabled: true))
+    },
+    "workspace-settings-get-ok.json": .plugin { .model(try await $0.workspaceSettings()) },
+    "workspace-settings-get-db-unavailable.json": .plugin(.databaseUnavailable) {
+        .model(try await $0.workspaceSettings())
+    },
+    "workspace-settings-put-ok.json": .plugin { .model(try await $0.updateWorkspaceSettings(root: "~/Projects")) },
+    "workspace-settings-put-invalid.json": .plugin(.invalidWorkspace) {
+        .model(try await $0.updateWorkspaceSettings(root: "/var/lib/projects"))
+    },
+    "topics-unarchive-ok.json": .plugin { .model(try await $0.unarchiveTopic(id: "topic_example_2")) },
+    "topics-unarchive-not-found.json": .plugin(.notFound(.topic)) {
+        .model(try await $0.unarchiveTopic(id: "topic_missing"))
     },
 
     "pending-list-ok.json": .plugin { .model(try await $0.pending()) },
@@ -556,7 +607,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 100개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 117개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -566,7 +617,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 100)
+        #expect(checked == 117)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -585,12 +636,12 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 111: HTTP 100 + 이벤트 단건 10 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 128: HTTP 117 + 이벤트 단건 10 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 111)
+        #expect(onDisk.count == 128)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -608,7 +659,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(33행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(41행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -622,7 +673,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 33, "경로 표 행 수")
+        #expect(rows.count == 41, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

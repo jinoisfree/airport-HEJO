@@ -1,0 +1,157 @@
+import Foundation
+
+// 7단계(설정 창): 직원 목록·직원 설정(프로필 범위)·작업 폴더 루트. 주제 단위 설정(`AgentSettings`)과는 다른 것이다.
+// 직원 설정은 Hermes 프로필 자체의 값(모델·추론·승인 모드·도구·스킬)이고 어느 주제에도 매이지 않는다.
+
+/// `GET /agents`의 항목: 앱에서 고를 수 있는 Hermes 프로필.
+public struct AgentSummary: Sendable, Codable, Equatable, Hashable, Identifiable {
+    public var profile: String
+    public var displayName: String
+    public var role: String?
+    public var id: String { profile }
+
+    public init(profile: String, displayName: String, role: String? = nil) {
+        self.profile = profile
+        self.displayName = displayName
+        self.role = role
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case profile, role
+        case displayName = "display_name"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encode(role, forKey: .role)
+    }
+}
+
+/// Hermes `approvals.mode`.
+public enum ApprovalMode: String, Sendable, Codable, Equatable, Hashable, CaseIterable {
+    case manual, smart, off
+}
+
+/// 승인 설정: 모드와 응답 대기 시간(초).
+public struct ApprovalConfig: Sendable, Codable, Equatable, Hashable {
+    public var mode: ApprovalMode
+    public var timeout: Int
+
+    public init(mode: ApprovalMode, timeout: Int) {
+        self.mode = mode
+        self.timeout = timeout
+    }
+}
+
+/// `GET|PUT /agents/{profile}/config`의 응답.
+/// `model == nil`·`reasoning == nil`은 "프로필 기본을 따름"(서버가 `null`을 준다).
+public struct AgentConfig: Sendable, Codable, Equatable {
+    public var profile: String
+    public var model: ModelRef?
+    public var reasoning: String?
+    public var approvals: ApprovalConfig
+    public var toolsets: [AgentToolset]
+    public var skills: [AgentSkill]
+
+    public init(
+        profile: String, model: ModelRef? = nil, reasoning: String? = nil, approvals: ApprovalConfig,
+        toolsets: [AgentToolset] = [], skills: [AgentSkill] = []
+    ) {
+        self.profile = profile
+        self.model = model
+        self.reasoning = reasoning
+        self.approvals = approvals
+        self.toolsets = toolsets
+        self.skills = skills
+    }
+
+    enum CodingKeys: String, CodingKey { case profile, model, reasoning, approvals, toolsets, skills }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try c.decode(String.self, forKey: .profile)
+        model = try c.decodeIfPresent(ModelRef.self, forKey: .model)
+        reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning)
+        approvals = try c.decode(ApprovalConfig.self, forKey: .approvals)
+        toolsets = try c.decode([AgentToolset].self, forKey: .toolsets)
+        skills = try c.decode([AgentSkill].self, forKey: .skills)
+    }
+
+    /// 계약은 `model`·`reasoning`을 항상 싣고 값이 없으면 `null`이다.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(model, forKey: .model)
+        try c.encode(reasoning, forKey: .reasoning)
+        try c.encode(approvals, forKey: .approvals)
+        try c.encode(toolsets, forKey: .toolsets)
+        try c.encode(skills, forKey: .skills)
+    }
+}
+
+/// `approvals`의 부분 저장. `nil`인 항목은 본문에서 뺀다(서버는 보낸 항목만 바꾼다).
+public struct ApprovalUpdate: Sendable, Equatable, Encodable {
+    public var mode: ApprovalMode?
+    public var timeout: Int?
+
+    public init(mode: ApprovalMode? = nil, timeout: Int? = nil) {
+        self.mode = mode
+        self.timeout = timeout
+    }
+}
+
+/// `PUT /agents/{profile}/config` 본문(부분 저장). 항목마다 세 가지 상태를 구분한다.
+///
+/// 모델·추론은 겹 옵셔널(`ModelRef??`, `String??`)이다.
+/// - `nil`(바깥쪽이 `nil`): 보내지 않는다. 서버가 그 항목을 바꾸지 않는다.
+/// - `.some(nil)`: 명시적 `null`을 보낸다. 프로필 기본으로 되돌린다.
+/// - `.some(.some(값))`(그냥 값을 넘겨도 된다): 그 값으로 바꾼다.
+///
+/// 함정: `AgentConfigUpdate(model: nil)`은 "보내지 않음"이다. 되돌리려면 `.some(nil)` 또는 `AgentConfigUpdate.clearModel`·`.clearReasoning`을 쓴다.
+/// `approvals`는 홑겹이다(`nil`이면 키 생략, 안의 `mode`·`timeout`도 각각 `nil`이면 생략).
+/// `reasoning`의 값은 `ContractConstants.agentReasoningValues`(계약 1.5절)다. 확인 응답(`confirm`)은 본문이 아니라 `PluginClient.updateAgentConfig`의 인자다.
+public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
+    public var model: ModelRef??
+    public var reasoning: String??
+    public var approvals: ApprovalUpdate?
+
+    public init(model: ModelRef?? = nil, reasoning: String?? = nil, approvals: ApprovalUpdate? = nil) {
+        self.model = model
+        self.reasoning = reasoning
+        self.approvals = approvals
+    }
+
+    /// 모델을 프로필 기본으로 되돌린다(본문 `{"model": null}`).
+    public static var clearModel: AgentConfigUpdate { AgentConfigUpdate(model: .some(nil)) }
+    /// 추론을 프로필 기본으로 되돌린다(본문 `{"reasoning": null}`).
+    public static var clearReasoning: AgentConfigUpdate { AgentConfigUpdate(reasoning: .some(nil)) }
+
+    /// 보낼 항목이 하나도 없다. 서버는 `{}`를 오류로 보지 않고 아무것도 바꾸지 않은 채 현재 값을 돌려준다(그래도 화면은 보내지 않는 편이 낫다).
+    public var isEmpty: Bool {
+        model == nil && reasoning == nil && (approvals == nil || (approvals?.mode == nil && approvals?.timeout == nil))
+    }
+
+    enum CodingKeys: String, CodingKey { case model, reasoning, approvals }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        if let model {
+            if let value = model { try c.encode(value, forKey: .model) } else { try c.encodeNil(forKey: .model) }
+        }
+        if let reasoning {
+            if let value = reasoning { try c.encode(value, forKey: .reasoning) } else { try c.encodeNil(forKey: .reasoning) }
+        }
+        try c.encodeIfPresent(approvals, forKey: .approvals)
+    }
+}
+
+/// `GET|PUT /settings`: 새 프로젝트의 기본 작업 폴더 루트(서버 절대 경로, `~` 펼친 값).
+public struct WorkspaceSettings: Sendable, Codable, Equatable {
+    public var workspaceRoot: String
+
+    public init(workspaceRoot: String) { self.workspaceRoot = workspaceRoot }
+
+    enum CodingKeys: String, CodingKey { case workspaceRoot = "workspace_root" }
+}

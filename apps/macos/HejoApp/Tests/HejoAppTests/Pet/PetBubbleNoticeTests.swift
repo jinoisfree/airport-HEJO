@@ -172,6 +172,44 @@ import Testing
         #expect(engine.notice.kind == .idle)
     }
 
+    // 규칙(S12 `.petBubble`): 알림 정책이 보낸 알림은 새 말풍선 종류 없이 답장 알림으로 12초 보이고, 버튼은 [대화 열기, 닫기]다.
+    @Test func postedNoticeIsReplyKindForTwelveSeconds() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        let accepted = engine.post(id: "approval:p1", headline: "직원 A · 허락이 필요해요", detail: "HJ101", now: 100)
+        #expect(accepted)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 100, paused: false, terminalOpen: false)
+        #expect(engine.notice.kind == .reply && engine.notice.headline == "직원 A · 허락이 필요해요" && engine.notice.detail == "HJ101")
+        #expect(engine.notice.until == 112 && engine.notice.actions == [.openTerminal, .dismiss] && engine.notice.topicID == nil)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 112, paused: false, terminalOpen: false)
+        #expect(engine.notice.kind == .idle)
+    }
+
+    // 규칙: 밖에서 온 알림도 '닫기'를 누르면 사라지고, 같은 알림은 다시 뜨지 않는다. 쉬는 중·터미널이 열려 있을 때는 보이지 않는다.
+    @Test func postedNoticeDismissAndSuppression() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        engine.post(id: "completed:m1", headline: "끝났어요", detail: "본문", now: 0)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 1, paused: false, terminalOpen: false)
+        #expect(engine.notice.kind == .reply)
+        engine.dismiss()
+        #expect(engine.notice.kind == .idle)
+        let again = engine.post(id: "completed:m1", headline: "끝났어요", detail: "본문", now: 2)
+        #expect(!again)
+        engine.post(id: "completed:m2", headline: "또 끝났어요", detail: "", now: 3)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("old")), now: 4, paused: false, terminalOpen: true)
+        #expect(engine.notice.kind == .idle)
+    }
+
+    // 규칙: 허락 대기는 밖에서 온 알림보다 앞선다(우선순위는 그대로).
+    @Test func postedNoticeDoesNotOutrankApproval() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        engine.post(id: "completed:m3", headline: "끝났어요", detail: "", now: 0)
+        engine.update(PetFixtures.snapshot(pending: [PetFixtures.approval()], last: PetFixtures.message("old")), now: 1, paused: false, terminalOpen: false)
+        #expect(engine.notice.kind == .approval)
+    }
+
     // 규칙: 미리보기는 목록·제목 기호를 뗀 첫 줄이다.
     @Test func previewStripsMarkup() {
         #expect(PetNoticeEngine.preview("## **제목** 입니다\n둘째") == "제목 입니다")
