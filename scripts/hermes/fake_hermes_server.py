@@ -7,6 +7,10 @@
             norestore(복원 쓰기를 무시), no-null(추론 null 거절), slow-toolset(툴셋 쓰기가 느림)
   steer 실측: steer-steered, steer-interrupted, steer-queued-separate, steer-queued-ignored, steer-early-finish,
               steer-no-project, steer-a-never-starts
+  게이트 모드 흉내(gate-read.sh --self-test): gatemode(로그인 200·쿠키 발급), gatemode-off(auth_required 거짓),
+              gatemode-429(로그인이 늘 429). 옵션 --gate-user, --gate-password-file(시험이 만든 가짜 비밀번호 파일),
+              --reqlog(받은 요청마다 "메서드 경로" 한 줄), --cookie-out(발급한 쿠키 값, 시험이 출력에 없는지 대조하는 용도).
+              로그인은 쿠키 hermes_session_at·hermes_session_rt·hermes_session_provider를 주고, 쿠키가 없거나 틀린 /api/* 는 401.
 세션 토큰은 항상 `faketoken`(시험용 가짜 값).
 """
 import argparse
@@ -15,6 +19,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -160,6 +165,8 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
         sc = S["args"].scenario
+        if sc.startswith("gatemode"):
+            return self.gate_route(path, q, sc)
         if self.command == "GET" and path == "/":
             return self.send(200, ctype="text/html", raw=('<html><script>window.__HERMES_SESSION_TOKEN__="%s";</script></html>' % TOKEN).encode())
         if self.command == "GET" and path == "/api/status":
@@ -261,6 +268,77 @@ class H(BaseHTTPRequestHandler):
             return self.sse()
         return self.err(404, "not_found")
 
+    # -- 게이트 모드 흉내(gate-read.sh 자체 시험용). 값은 모두 시험이 만든 가짜다.
+    def gate_route(self, path, q, sc):
+        a = S["args"]
+        if a.reqlog:
+            with LOCK, open(a.reqlog, "a") as f:
+                f.write("%s %s\n" % (self.command, path))
+        if self.command == "GET" and path == "/api/status":
+            return self.send(200, {"version": "fake", "auth_required": sc != "gatemode-off", "overall": "ok"})
+        if self.command == "GET" and path == "/api/auth/providers":
+            if sc == "gatemode-off":
+                return self.send(503, {"detail": "no auth providers registered"})
+            return self.send(200, {"providers": [{"name": "example-password", "display_name": "Example Password", "supports_password": True}]})
+        if self.command == "POST" and path == "/auth/password-login":
+            try:
+                body = self.body()
+            except ValueError:
+                body = {}
+            with LOCK:
+                S["logins"] = S.get("logins", 0) + 1
+            if sc == "gatemode-429":
+                return self.send(429, {"detail": "Too many login attempts. Try again shortly."})
+            if body.get("provider") != "example-password":
+                return self.send(404, {"detail": "Unknown provider"})
+            with open(a.gate_password_file, encoding="utf-8") as f:
+                want = f.readline().rstrip("\r\n")
+            if body.get("username") != a.gate_user or body.get("password") != want:
+                return self.send(401, {"detail": "Invalid credentials"})
+            at, rt = "at" + secrets.token_hex(16), "rt" + secrets.token_hex(16)
+            with LOCK:
+                S["gate_at"] = at
+            if a.cookie_out:
+                with open(a.cookie_out, "a") as f:
+                    f.write("%s\n%s\n" % (at, rt))
+            out = json.dumps({"ok": True, "next": "/"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            for c in ("hermes_session_at=%s; Path=/; HttpOnly; SameSite=Lax" % at,
+                      "hermes_session_rt=%s; Path=/; HttpOnly; SameSite=Lax" % rt,
+                      "hermes_session_provider=example-password; Path=/; HttpOnly; SameSite=Lax"):
+                self.send_header("Set-Cookie", c)
+            self.end_headers()
+            self.wfile.write(out)
+            return None
+        if not path.startswith("/api/"):
+            return self.send(404, {"detail": "nf"})
+        jar = {}
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k:
+                jar[k] = v
+        if not S.get("gate_at") or jar.get("hermes_session_at") != S.get("gate_at"):
+            return self.send(401, {"error": "unauthenticated", "detail": "Unauthorized", "reason": "no_session", "login_url": "/login"})
+        if not path.startswith(PFX) or self.command != "GET":
+            return self.send(404, {"detail": "nf"})
+        p = path[len(PFX):]
+        page = {"limit": 50, "before": None, "after": None, "bytes_capped": False}
+        if p == "/health":
+            return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 3, "db_epoch": "e0"})
+        if p == "/projects":
+            return self.send(200, {"items": [{"id": "proj_example_1", "name": "example", "customer_channel": None}], "page": page})
+        m = re.match(r"^/projects/([^/]+)/customer-channel$", p)
+        if m:
+            if m.group(1) != "proj_example_1":
+                return self.err(404, "project_not_found")
+            return self.send(200, {"profile": "mira", "sources": ["instagram"], "connected_at": "2026-01-01T00:00:00Z"})
+        if p == "/summary":
+            off = int((q.get("utc_offset_minutes") or ["0"])[0])
+            return self.send(200, {"date": "2026-01-01", "utc_offset_minutes": off, "departed_today": 0})
+        return self.err(404, "not_found")
+
     def apply_put(self, body, sc):
         cfg = S["cfg"]
         if sc == "leak":
@@ -318,6 +396,10 @@ def main():
     ap.add_argument("--state-out", default="")
     ap.add_argument("--writelog", required=True)
     ap.add_argument("--busy-mode", default="interrupt")
+    ap.add_argument("--gate-user", default="")
+    ap.add_argument("--gate-password-file", default="")
+    ap.add_argument("--reqlog", default="")
+    ap.add_argument("--cookie-out", default="")
     args = ap.parse_args()
     init(args)
     dump_state()
