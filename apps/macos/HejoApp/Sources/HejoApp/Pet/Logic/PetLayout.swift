@@ -6,6 +6,7 @@
 // 원본의 minimumChatSize(360×180) 대신 호출자가 최소 크기를 넘긴다(터미널 창은 `TerminalWindowPolicy.minimumContentSize()`). 서랍·웹 칸(drawer·trailing)은 이식하지 않았다.
 // 10단계 보완 2(갈래 E): 터미널이 열려 있는 동안의 배치 `PetPlacement(dockedSprite:)`를 더했다. 접힌 말풍선이 숨어 있으므로 펫 패널은 펫 칸만
 // 감싼다(말풍선 자리를 화면 안으로 따로 제한하면 패널 원점이 펫과 다르게 움직였다).
+// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형 계산(`GenieMotion`)을 지우고 창 자체의 짧은 나타남(`PetWindowMotion`, 0.16초)으로 바꿨다.
 import AppKit
 import CoreGraphics
 
@@ -177,38 +178,40 @@ struct PetPlacement: Equatable {
     }
 }
 
-/// 터미널이 펫에서 펼쳐지고 펫으로 빨려 들어가는 모양(원본 `ChatMorph`의 지니 부분).
-enum GenieMotion {
-    static let genieDuration: TimeInterval = 0.30
-    static let genieStripHeight: CGFloat = 3
+/// 터미널 창 한 장면의 나타남 모양(hejo-v1-1 REQ-HV11-09). 창 자체에 입힌다(그림을 찍지 않는다).
+struct PetWindowAppearance: Equatable {
+    /// 창 불투명도(0...1).
+    var opacity: CGFloat
+    /// 창 내용 크기 배율(1이 원래 크기).
+    var scale: CGFloat
+    /// 커지고 줄어드는 기준점(화면 좌표). 없으면 창 가운데.
+    var anchor: CGPoint?
 
-    static func genieBlur(_ progress: CGFloat) -> CGFloat {
-        let p = min(1, max(0, progress))
-        return 1 - p * p * (3 - 2 * p)
-    }
+    static let identity = PetWindowAppearance(opacity: 1, scale: 1, anchor: nil)
+}
+
+/// 펫에서 터미널 창이 나타나고 펫 쪽으로 사라지는 짧은 움직임. 진행도 0은 숨은 모양(투명·살짝 작음), 1은 제 모양이다.
+enum PetWindowMotion {
+    /// 0.16초 이하(REQ-HV11-09 AC-03).
+    static let duration: TimeInterval = 0.16
+    /// 진행도 0일 때의 크기 배율(펫 쪽에서 살짝 커진다).
+    static let startScale: CGFloat = 0.94
+    /// 입력 직후 첫 프레임부터 변화가 보이게 한 프레임(60Hz)만큼 앞서 시작한다.
+    static let leadIn: TimeInterval = 1.0 / 60
+
+    /// 지난 시간 → 시간 진행(0...1).
+    static func fraction(elapsed: TimeInterval) -> CGFloat { CGFloat(min(1, max(0, elapsed / duration))) }
+
     /// `start`에서 열면 1로, 닫으면 0으로 간다. `fraction`은 시간 진행(0...1).
-    static func genieProgress(from start: CGFloat, opening: Bool, fraction: CGFloat) -> CGFloat {
+    static func progress(from start: CGFloat, opening: Bool, fraction: CGFloat) -> CGFloat {
         let p = min(1, max(0, fraction))
         return opening ? start + (1 - start) * p : start * (1 - p)
     }
-    /// 먼저 입구를 펫 쪽으로 휘고, 그다음 몸통을 깔때기를 따라 끌어당긴다.
-    static func genieStrip(_ rect: CGRect, target: CGPoint, lower: CGFloat, upper: CGFloat,
-                           progress: CGFloat, below: Bool = true) -> CGRect {
+
+    /// 진행도에 맞는 모양. 진행도가 같으면 열 때와 닫을 때 모양이 같아서, 도중에 방향을 바꿔도 튀지 않는다.
+    static func appearance(progress: CGFloat, anchor: CGPoint?) -> PetWindowAppearance {
         let p = min(1, max(0, progress))
-        func smooth(_ x: CGFloat) -> CGFloat { let t = min(1, max(0, x)); return t * t * (3 - 2 * t) }
-        let bend = smooth((1 - p) / 0.42)
-        let pull = smooth((1 - p - 0.32) / 0.68)
-        let mouth = min(28, rect.width) / rect.width
-        func edge(_ u: CGFloat) -> (CGFloat, CGFloat, CGFloat) {
-            let near = below ? u : 1 - u
-            let curve = near * near * (3 - 2 * near)
-            let amount = bend * curve
-            let width = rect.width * (1 - amount * (1 - mouth)) * (1 - pull)
-            let center = rect.midX + (target.x - rect.midX) * (amount + (1 - amount) * pull)
-            let y = (rect.minY + u * rect.height) * (1 - pull) + target.y * pull
-            return (center, width, y)
-        }
-        let a = edge(lower), b = edge(upper), m = edge((lower + upper) / 2)
-        return CGRect(x: m.0 - m.1 / 2, y: a.2, width: m.1, height: max(0, b.2 - a.2))
+        let eased = p * (2 - p)
+        return PetWindowAppearance(opacity: eased, scale: startScale + (1 - startScale) * eased, anchor: anchor)
     }
 }

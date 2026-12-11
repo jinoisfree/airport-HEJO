@@ -69,6 +69,7 @@ final class PetView: NSView {
     }
     func installBubbleReply(_ card: BubbleReplyCard) {
         bubbleReply = card; foldedBubble.addSubview(card)
+        card.send.reduceMotion = { [weak self] in self?.reduceMotion() ?? true }
         card.onGeometry = { [weak self] in self?.onBubbleSize?(); self?.updateFoldedBubble() }
     }
     func updateBubbleReply(pointerOver: Bool) {

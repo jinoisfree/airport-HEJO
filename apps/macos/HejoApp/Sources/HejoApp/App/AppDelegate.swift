@@ -69,6 +69,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         context.general.applyAtLaunch()
     }
 
+    /// 시험용: 앱 시작(키체인·설정 창·상태 막대) 없이 이미 만든 터미널 창과 펫을 잇는다.
+    func attachForTesting(terminal: TerminalWindowController, pet: PetController?) {
+        self.terminal = terminal
+        self.pet = pet
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         pet?.tearDown()
     }
@@ -96,7 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPetSettings: { [weak self] in self?.settingsWindow?.open(tab: .pet) },
         quit: { NSApp.terminate(nil) })
 
-    @objc private func menuCommand(_ sender: NSMenuItem) {
+    /// 메뉴 막대 항목이 눌렸을 때(③ 메뉴 막대 경로). 펫 여닫기 지연 측정 시험(`PetOpenTimingTests`)이 이 처리 함수를 직접 부른다.
+    @objc func menuCommand(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let command = MenuBarCommand(rawValue: raw) else { return }
         menuRouter.perform(command)
     }
@@ -105,7 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow?.open(tab: .general)
     }
 
-    private func toggleTerminal() {
+    /// 메뉴 막대·전역 단축키가 함께 쓰는 터미널 여닫기.
+    func toggleTerminal() {
         if let pet {
             pet.toggleTerminal()
         } else if let terminal {

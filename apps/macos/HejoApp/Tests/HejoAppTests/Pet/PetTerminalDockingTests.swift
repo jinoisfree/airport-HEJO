@@ -29,22 +29,14 @@ import Testing
     func userSetFrame(_ frame: CGRect) { stored = frame; notifications += 1; onFrameChanged?(frame) }
     func show(makeKey: Bool) { isVisible = true }
     func hide() { isVisible = false }
-    /// 끄면 그림을 못 찍어 변형 없이 바로 보인다(동작 줄이기와 같은 경로).
-    var captureImageEnabled = true
-    func captureImage() -> NSImage? { captureImageEnabled ? NSImage(size: NSSize(width: 4, height: 4)) : nil }
-}
-
-@MainActor private final class DockStage: PetGenieStage {
-    var beganFrames: [CGRect] = []
-    func begin(image: NSImage, terminalFrame: CGRect) { beganFrames.append(terminalFrame) }
-    func render(progress: CGFloat) {}
-    func end() {}
+    /// 창에 입힌 나타남 모양과 그때의 창 프레임(나타남이 목표 프레임에서 일어나는지 본다).
+    var appearanceFrames: [CGRect] = []
+    func applyAppearance(_ appearance: PetWindowAppearance) { appearanceFrames.append(stored) }
 }
 
 /// 펫 컨트롤러 없이 `PetTerminalDocking`만 시험하는 틀. 가짜 펫 자리는 컨트롤러의 `placePet`처럼 화면 안으로 제한한다.
 @MainActor private final class DockRig {
     let host = DockHost()
-    let stage = DockStage()
     let defaults: UserDefaults
     let suite: String
     let settings: PetSettings
@@ -70,7 +62,7 @@ import Testing
         host.frame = CGRect(origin: .zero, size: size)
         host.writes = []; host.notifications = 0
         docking = PetTerminalDocking(host: host, settings: settings)
-        flow = PetTerminalFlow(host: host, stage: stage, clock: { [unowned self] in self.now }, reducedMotion: { [unowned self] in self.reduced })
+        flow = PetTerminalFlow(host: host, clock: { [unowned self] in self.now }, reducedMotion: { [unowned self] in self.reduced })
         docking.displays = { [unowned self] in self.screens }
         docking.petSprite = { [unowned self] in self.sprite }
         docking.scale = { 1 }
@@ -244,14 +236,15 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
 // MARK: 붙어 다니기
 
 @Suite @MainActor struct PetTerminalDockingTests {
-    // 규칙(핵심 1): 열면 `PetPlacement(expanded:)` 규칙의 프레임으로 창이 열린다. 그림 찍기·변형·보이기가 같은 목표 프레임에서 일어난다.
+    // 규칙(핵심 1): 열면 `PetPlacement(expanded:)` 규칙의 프레임으로 창이 열린다. 나타남(REQ-HV11-09)과 실제 창 보이기가 같은 목표 프레임에서 일어난다.
     @Test func openingUsesPlacementFrame() {
         let rig = DockRig(pet: CGPoint(x: 700, y: 650))
         let expected = PetPlacement(spriteOrigin: CGPoint(x: 700, y: 650), scale: 1, visibleFrame: rig.screens[0].visible, screenFrame: rig.screens[0].frame,
                                     expanded: true, preferredSize: CGSize(width: 800, height: 500), minimumSize: rig.host.minimumSize)
         rig.flow.open()
-        #expect(rig.flow.isAnimating)                                    // 변형이 돌고 있다
-        #expect(same(rig.stage.beganFrames.last!, expected.globalBubble))   // 변형 그림이 목표 프레임으로 시작한다
+        #expect(rig.flow.isAnimating)                                    // 나타남이 돌고 있다
+        #expect(rig.host.isVisible)                                      // 실제 창은 입력 직후부터 보인다
+        #expect(!rig.host.appearanceFrames.isEmpty && rig.host.appearanceFrames.allSatisfy { same($0, expected.globalBubble) })
         #expect(same(rig.host.frame, expected.globalBubble))
         rig.now += 1; rig.flow.tick()
         #expect(rig.host.isVisible && same(rig.host.frame, expected.globalBubble))
@@ -259,13 +252,13 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         #expect(rig.placeCalls.isEmpty)                                  // 열 때 펫은 움직이지 않는다
     }
 
-    // 규칙(핵심 6): 동작 줄이기에서도 같은 자리에 열리고, 변형만 없다.
-    @Test func reducedMotionOpensAtTheSameFrameWithoutGenie() {
+    // 규칙(핵심 6): 동작 줄이기에서도 같은 자리에 열리고, 나타남 움직임만 없다.
+    @Test func reducedMotionOpensAtTheSameFrameWithoutMotion() {
         let normal = DockRig(pet: CGPoint(x: 700, y: 650))
         normal.open()
         let reduced = DockRig(pet: CGPoint(x: 700, y: 650), reduced: true)
         reduced.flow.open()
-        #expect(!reduced.flow.isAnimating && reduced.stage.beganFrames.isEmpty)
+        #expect(!reduced.flow.isAnimating && reduced.host.appearanceFrames.isEmpty)
         #expect(reduced.host.isVisible && same(reduced.host.frame, normal.host.frame))
     }
 
@@ -500,14 +493,12 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
     func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool { false }
 }
 
-/// 스프라이트 시트를 읽는 데 1~2초 걸려 이 파일의 컨트롤러 시험이 함께 쓴다.
-@MainActor private let sharedAtlas = try! SpriteAtlas()
 
 @Suite @MainActor struct PetControllerDockingTests {
     private func makeController(host: DockHost, screens: [PetDisplay], defaults: UserDefaults) throws -> PetController {
         let settings = PetSettings(defaults: defaults)
         let controller = try PetController(host: host, source: DockSource(), actions: DockActions(), settings: settings,
-                                           atlas: sharedAtlas, threeTap: ThreeTapController(settings: settings, live: false))
+                                           atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))
         controller.displays = { screens }
         controller.placePet(at: CGPoint(x: 700, y: 650))
         return controller
@@ -525,8 +516,8 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         defer { controller.tearDown() }
         host.writes = []
 
-        // 열기: 변형 없이(그림이 없으면 바로 보인다) 목표 프레임으로 열린다.
-        host.captureImageEnabled = false
+        // 열기: 움직임 없이(동작 줄이기) 목표 프레임으로 열린다.
+        controller.reducedMotion = { true }
         controller.openTerminal()
         #expect(host.isVisible)
         let body = PetLayout.placementSprite(in: controller.placementTarget!.globalSprite)
@@ -570,9 +561,9 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         defer { defaults.removePersistentDomain(forName: suite) }
         let host = DockHost()
         host.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
-        host.captureImageEnabled = false
         let controller = try makeController(host: host, screens: DockRig.standard, defaults: defaults)
         defer { controller.tearDown() }
+        controller.reducedMotion = { true }
         controller.pet.animationsAllowed = false
         controller.openTerminal()
         // 몸통 가운데에서 시작해 불투명한 점을 찾는다(전체를 훑으면 느리다).
@@ -608,9 +599,9 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         defer { defaults.removePersistentDomain(forName: suite) }
         let host = DockHost()
         host.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
-        host.captureImageEnabled = false
         let controller = try makeController(host: host, screens: DockRig.standard, defaults: defaults)
         defer { controller.tearDown() }
+        controller.reducedMotion = { true }
         controller.openTerminal()
         host.isFullScreen = true
         host.writes = []

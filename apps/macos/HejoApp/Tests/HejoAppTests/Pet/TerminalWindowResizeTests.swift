@@ -80,8 +80,12 @@ import Testing
         #expect(panel.contentLayoutRect.height < panel.frame.height)
         let hosting = try #require(content as? NSHostingView<TerminalRootView>)
         #expect(hosting.safeAreaRegions.isEmpty)
-        let image = try #require(rig.controller.captureImage())
-        #expect(image.size == panel.frame.size)
+        // 펫 여닫기 나타남(REQ-HV11-09)은 그림을 찍지 않고 창 불투명도와 내용 층 배율만 바꾼다. 제 모양으로 돌리면 원래대로다.
+        rig.controller.applyAppearance(PetWindowAppearance(opacity: 0.4, scale: 0.94, anchor: CGPoint(x: panel.frame.maxX, y: panel.frame.minY)))
+        #expect(abs(rig.controller.appearanceState.opacity - 0.4) < 0.01 && abs(rig.controller.appearanceState.scale - 0.94) < 1e-6)
+        #expect(content.frame.size == panel.frame.size)                  // 창·내용 뷰 크기는 그대로다
+        rig.controller.applyAppearance(.identity)
+        #expect(rig.controller.appearanceState.opacity == 1 && rig.controller.appearanceState.scale == 1)
     }
 
     // 규칙: 최소 크기는 `TerminalWindowPolicy.minimumContentSize()`이고 프레임 크기 기준이다(펫 붙이기의 `minimumSize`도 같은 값).

@@ -4,8 +4,10 @@
 // 10단계 추가 3(갈래 E): 창 크기 조절. 패널을 `.titled`+`.fullSizeContentView`+`.resizable`로 만들되 제목 막대는 투명·제목 숨김·신호등 3개 숨김이라
 // 모양은 그대로다. 최소 크기는 `TerminalWindowPolicy.minimumContentSize()`(D), 최대는 창이 있는 화면의 보이는 영역이다.
 // 사용자가 바꾼 크기는 `PetSettings.terminalSize`에 저장하고(펫 붙이기와 같은 값) 다음에 열 때 쓴다. 화면에 맞추려 줄어든 크기는 저장하지 않는다.
+// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형용 창 그림 찍기(`captureImage`, 동기 `cacheDisplay`)를 지우고 창 자체의 나타남 모양(`applyAppearance`)으로 바꿨다.
 import AppKit
 import HejoCore
+import QuartzCore
 import SwiftUI
 
 /// 테두리 없는 터미널 패널. 다른 앱의 포커스를 빼앗지 않는다(`.nonactivatingPanel`).
@@ -94,10 +96,10 @@ enum TerminalWindowSizing {
 /// 앱 진입점 사용 예:
 /// ```swift
 /// let terminal = TerminalWindowController(connector: HejoConnector(credentialStore: KeychainCredentialStore()))
-/// terminal.onCloseRequested = { /* 펫으로 빨려 들어가는 효과 뒤 terminal.hide() */ }
+/// terminal.onCloseRequested = { /* 펫 쪽으로 사라지는 효과 뒤 terminal.hide() */ }
 /// terminal.show()
 /// ```
-/// 펫(E)은 `show`·`hide`·`frame`·`captureImage`와 읽기 전용 `model`(연결·대기·상태)만 쓴다.
+/// 펫(E)은 `show`·`hide`·`frame`·`applyAppearance`와 읽기 전용 `model`(연결·대기·상태)만 쓴다.
 @MainActor
 final class TerminalWindowController: NSObject, NSWindowDelegate {
     /// 시안 v23 프레임 크기(저장된 사용자 크기가 없을 때 처음 크기).
@@ -204,16 +206,32 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         refreshLevel()
     }
 
-    /// 지금 창 내용을 그림으로 찍는다(펫에서 펼쳐지고 빨려 들어가는 효과용). 화면 권한이 필요 없는 자기 뷰 렌더링이다.
-    /// 창 크기가 0이면 `nil`.
-    func captureImage() -> NSImage? {
-        guard let view = panel.contentView, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
-        view.layoutSubtreeIfNeeded()
-        guard let representation = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
-        view.cacheDisplay(in: view.bounds, to: representation)
-        let image = NSImage(size: view.bounds.size)
-        image.addRepresentation(representation)
-        return image
+    /// 펫에서 나타나고 펫 쪽으로 사라지는 한 장면을 창에 입힌다(hejo-v1-1 REQ-HV11-09). 그림을 찍지 않고 창 불투명도와
+    /// 내용 층의 크기 배율만 바꾼다(창 프레임·배치는 그대로라 SwiftUI가 다시 배치하지 않는다). 기준점은 화면 좌표이며 창 안으로 제한한다.
+    func applyAppearance(_ appearance: PetWindowAppearance) {
+        panel.alphaValue = appearance.opacity
+        guard let layer = panel.contentView?.layer else { return }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if appearance.scale == 1 {
+            layer.sublayerTransform = CATransform3DIdentity
+        } else {
+            let bounds = layer.bounds
+            let local = appearance.anchor.map { CGPoint(x: $0.x - panel.frame.minX, y: $0.y - panel.frame.minY) }
+                ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let x = min(max(local.x, bounds.minX), bounds.maxX)
+            let unflipped = min(max(local.y, bounds.minY), bounds.maxY)
+            // 내용 층은 위가 원점인 좌표(geometryFlipped)일 수 있다.
+            let y = layer.isGeometryFlipped ? bounds.height - unflipped : unflipped
+            var transform = CATransform3DMakeTranslation(x, y, 0)
+            transform = CATransform3DScale(transform, appearance.scale, appearance.scale, 1)
+            layer.sublayerTransform = CATransform3DTranslate(transform, -x, -y, 0)
+        }
+        CATransaction.commit()
+    }
+
+    /// 지금 입혀진 나타남 모양(시험용 읽기): 창 불투명도와 내용 층 배율.
+    var appearanceState: (opacity: CGFloat, scale: CGFloat) {
+        (panel.alphaValue, panel.contentView?.layer?.sublayerTransform.m11 ?? 1)
     }
 
     /// 입력창을 쓸 수 있게 키 창이 되는 것을 허락하거나 막는다(기본 허락).
@@ -289,6 +307,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     private func makeContentView() -> NSView {
         let root = TerminalRootView(model: model)
         let hosting = NSHostingView(rootView: root)
+        // 나타남·사라짐 배율(`applyAppearance`)을 내용 층에 입힌다.
+        hosting.wantsLayer = true
         hosting.sizingOptions = []
         // 제목 막대가 내용 위를 덮는 창이라 SwiftUI가 그만큼 안쪽으로 밀지 않게 한다(기존 레이아웃 그대로).
         hosting.safeAreaRegions = []

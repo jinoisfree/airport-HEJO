@@ -25,14 +25,6 @@ import Testing
         #expect(PetWindowPolicy.level(spriteBodyMaxY: 880, visibleMaxY: 875).rawValue > NSWindow.Level.mainMenu.rawValue)
     }
 
-    // 규칙: 변형 그림은 터미널 창이 가질 수 있는 가장 높은 높이(메뉴 막대 위) 위에 뜬다.
-    @Test func genieIsAboveTerminalWindow() {
-        let screen = ScreenGeometry(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 875))
-        let highestTerminal = TerminalWindowPolicy.level(windowFrame: CGRect(x: 0, y: 500, width: 1280, height: 400), screens: [screen]).nsLevel
-        #expect(highestTerminal.rawValue > NSWindow.Level.floating.rawValue)
-        #expect(PetWindowPolicy.genieLevel.rawValue > highestTerminal.rawValue)
-    }
-
     // 규칙(10단계 추가 2): 터미널이 보이는 동안 펫은 터미널보다 한 단계 위(창 머리에 걸터앉는다). 이미 더 높으면 그대로다.
     @Test func perchedLevelIsAboveTerminalWindow() {
         let terminalHigh = TerminalLevelForTest.aboveMenuBar

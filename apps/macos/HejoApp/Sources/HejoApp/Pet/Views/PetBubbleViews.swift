@@ -1,6 +1,7 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReveal.swift의 FoldedBubbleView·PetThoughtView·BubbleGlassSurface·BubbleActionButton,
 // PetView.swift의 PetGlassView·PetVibrancyView·PetBadgeView).
 // 변경: 프로필 그림·끼어들기 번쩍임(Shimmer)·원본 HejoButton 대신 알약 단추를 쓴다. 크기·글자·색·유리 처리는 원본과 같다.
+// hejo-v1-1 REQ-HV11-08 AC-02: 알약 단추의 지나감 효과(바탕 0.08 → 0.16)를 공용 버튼 반응(`HejoFeedbackButton`, `HejoButtonMetrics`)으로 바꿨다.
 import AppKit
 
 @available(macOS 26.0, *)
@@ -65,6 +66,7 @@ final class FoldedBubbleView: NSView {
         buttons.forEach { $0.removeFromSuperview() }
         buttons = actions.map { action in
             let button = BubbleActionButton(title: action.title)
+            button.reduceMotion = { [weak self] in self?.reduceMotion() ?? true }
             button.invoke = { [weak self] in self?.onAction?(action) }
             addSubview(button)
             return button
@@ -170,11 +172,9 @@ private final class FoldedTextSurface: NSView {
     override func draw(_ rect: NSRect) { onDraw?() }
 }
 
-/// 말풍선 버튼(알약 모양). 말줄임·접근성 이름을 갖고, 지나가면 살짝 밝아진다.
-final class BubbleActionButton: NSButton {
+/// 말풍선 버튼(알약 모양). 말줄임·접근성 이름을 갖고, 공용 버튼 반응(올림·누름, `HejoFeedbackButton`)을 낸다.
+final class BubbleActionButton: HejoFeedbackButton {
     var invoke: (() -> Void)?
-    private var hovered = false { didSet { needsDisplay = true } }
-    private var area: NSTrackingArea?
     init(title: String) {
         super.init(frame: .zero)
         self.title = title
@@ -185,17 +185,9 @@ final class BubbleActionButton: NSButton {
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func activate() { invoke?() }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas(); if let area { removeTrackingArea(area) }
-        area = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
-        addTrackingArea(area!)
-    }
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-        NSColor.labelColor.withAlphaComponent(hovered ? 0.16 : 0.08).setFill(); path.fill()
+        NSColor.labelColor.withAlphaComponent(0.08).setFill(); path.fill()
         NSColor.labelColor.withAlphaComponent(0.18).setStroke(); path.lineWidth = 1; path.stroke()
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]

@@ -87,7 +87,32 @@ final class SpriteAtlas {
         guard rect.contains(point), let cg = image(row: row, frame: frame).cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
         let x = min(cg.width - 1, max(0, Int((point.x - rect.minX) / rect.width * CGFloat(cg.width))))
         let y = min(cg.height - 1, max(0, Int((rect.maxY - point.y) / rect.height * CGFloat(cg.height))))
-        return (NSBitmapImageRep(cgImage: cg).colorAt(x: x, y: y)?.alphaComponent ?? 0) >= 0.25
+        // hejo-v1-1 REQ-HV11-09: 누를 때마다 시트를 다시 풀어 알파를 읽으면(`NSBitmapImageRep.colorAt`) 펫 누름이 수십 ms 걸렸다.
+        // 칸마다 알파 한 장을 처음 한 번만 만들어 둔다. 판정 기준(알파 0.25 이상)은 같다.
+        return alphaMask(row: row, frame: frame, image: cg).alpha(x: x, y: y) >= 64
+    }
+
+    private struct AlphaMask {
+        let width: Int
+        let bytes: [UInt8]
+        func alpha(x: Int, y: Int) -> UInt8 { bytes[y * width + x] }
+    }
+    private var alphaMasks: [Int: AlphaMask] = [:]
+
+    /// 위가 0행인 8비트 알파 한 장(그림 픽셀 크기).
+    private func alphaMask(row: Int, frame: Int, image cg: CGImage) -> AlphaMask {
+        let key = row * 1000 + frame % counts[row]
+        if let mask = alphaMasks[key], mask.bytes.count == cg.width * cg.height { return mask }
+        var bytes = [UInt8](repeating: 0, count: cg.width * cg.height)
+        bytes.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                                          bytesPerRow: cg.width, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return }
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        }
+        let mask = AlphaMask(width: cg.width, bytes: bytes)
+        alphaMasks[key] = mask
+        return mask
     }
     func image(row: Int, frame: Int) -> NSImage { frames[row][frame % counts[row]] }
     func drawingRect(row: Int, frame: Int, in cell: CGRect) -> CGRect {

@@ -3,6 +3,9 @@ import Foundation
 import HejoCore
 @testable import HejoApp
 
+/// 스프라이트 시트를 읽는 데 1~2초 동안 메인 액터를 막는다. 펫·창 시험 전체가 이 한 벌을 함께 쓴다(시험 파일마다 따로 읽지 않는다).
+@MainActor let sharedPetAtlas = try! SpriteAtlas()
+
 enum PetFixtures {
     static func approval(_ id: String = "p1", topic: String = "t1", profile: String = "alpha", command: String = "rm -rf build\n두 번째 줄",
                          description: String = "빌드 폴더 삭제") -> Pending {

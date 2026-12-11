@@ -3,7 +3,7 @@
 import AppKit
 import QuartzCore
 
-/// 여닫기 변형 한 번을 구동한다. 소유자가 되돌릴 때나 끝날 때 시계를 바꾼다.
+/// 여닫기 나타남·사라짐 한 번을 구동한다(hejo-v1-1: 지니 변형 대신 창 자체의 0.16초 움직임). 소유자가 되돌릴 때나 끝날 때 시계를 바꾼다.
 @MainActor
 final class PetTransitionClock {
     private var tick: (PetTransitionClock) -> Void

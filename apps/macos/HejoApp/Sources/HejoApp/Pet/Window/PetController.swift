@@ -7,6 +7,8 @@
 // 위에 떠서 창 머리에 걸터앉는다. 동작 줄이기에서도 붙어 다니고 변형만 없다. 전체 화면 창과는 붙지 않는다.
 // 10단계 보완 2(갈래 E): 터미널이 열려 있는 동안 펫 패널은 펫 칸만 감싼다(`PetPlacement(dockedSprite:)`, 숨은 말풍선 자리를 빼서 패널이 펫과
 // 1:1로 움직인다). 창을 따라갈 때는 화면 제한 없이 놓고(`placePet(at:constrained: false)`), 여닫기가 끝나면 말풍선 자리를 다시 맞춘다.
+// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형 창(`PetGenieWindow`)을 지웠다. 여닫기는 실제 터미널 창 자체가 펫 몸통 쪽을 기준으로 0.16초 동안
+// 나타나고 사라진다(`PetTerminalFlow`·`PetWindowMotion`). 창이 보이는 순간 펫 높이를 다시 정해 펫이 창 위에 걸터앉은 채로 보인다.
 import AppKit
 import Observation
 import HejoCore
@@ -16,7 +18,7 @@ import HejoCore
 /// 연결 방법(진입점):
 /// ```swift
 /// let terminal = TerminalWindowController(connector: ...)
-/// let pet = try PetController(terminal: terminal)   // terminal.onCloseRequested도 여기서 건다(펫으로 빨려 들어감)
+/// let pet = try PetController(terminal: terminal)   // terminal.onCloseRequested도 여기서 건다(펫 쪽으로 사라짐)
 /// pet.show()                                        // 펫 창을 띄운다
 /// pet.startThreeTap()                               // 세 손가락 탭(설정에서 끌 수 있고, 못 열면 조용히 꺼진다)
 /// // 메뉴 막대 '터미널 열기/닫기' → pet.toggleTerminal()
@@ -36,7 +38,6 @@ final class PetController: NSObject {
     private let source: PetStateSource
     /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다.
     let runner: PetActionRunner
-    private let genie: PetGenieWindow
     /// 펫과 터미널 창을 붙여 다니게 한다(열 때 배치·끌기·창 이동·크기 변경).
     private(set) var docking: PetTerminalDocking!
     private let clock: PetTransitionClock
@@ -75,10 +76,8 @@ final class PetController: NSObject {
         runner = PetActionRunner(actions: actions, settings: settings, threeTap: threeTap)
         pet = PetView(atlas: atlas)
         panel = PetPanel(contentRect: .zero, styleMask: PetWindowPolicy.styleMask, backing: .buffered, defer: false)
-        genie = PetGenieWindow()
         let uptimeClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-        let stage = genie
-        flow = PetTerminalFlow(host: host, stage: stage, clock: uptimeClock,
+        flow = PetTerminalFlow(host: host, clock: uptimeClock,
                                reducedMotion: { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
         clock = PetTransitionClock { _ in }
         super.init()
@@ -125,15 +124,16 @@ final class PetController: NSObject {
     private func wire() {
         flow.onWillOpen = { [weak self] in self?.docking.placeForOpening() }
         host.onFrameChanged = { [weak self] in self?.docking.hostFrameChanged($0) }
-        genie.petTarget = { [weak self] in
-            guard let target = self?.placementTarget else { return .zero }
+        flow.anchor = { [weak self] in
+            guard let target = self?.placementTarget else { return nil }
             let body = PetLayout.visibleSprite(in: target.globalSprite)
             return CGPoint(x: body.midX, y: body.midY)
         }
         flow.onClockNeeded = { [weak self] on in
             guard let self else { return }
-            if on { self.clock.start(for: self.genie.panel) } else { self.clock.stop() }
+            if on { self.clock.start(for: self.panel) } else { self.clock.stop() }
         }
+        flow.onShown = { [weak self] in self?.refreshPanelLevel() }
         flow.onSettled = { [weak self] opened in
             guard let self else { return }
             self.refresh()
@@ -145,6 +145,7 @@ final class PetController: NSObject {
             self.refreshPanelLevel()
         }
         clock.replaceTick { [weak self] _ in self?.flow.tick() }
+        flow.reducedMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.reduceMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.terminalOpenProvider = { [weak self] in self?.flow.isOpenOrOpening ?? false }
         runner.effects = makeEffects()
@@ -212,7 +213,7 @@ final class PetController: NSObject {
         previewTimer?.invalidate(); refreshTimer?.invalidate(); refreshTimer = nil
         threeTap.stop(); clock.stop()
         host.onFrameChanged = nil
-        genie.end(); panel.orderOut(nil)
+        host.applyAppearance(.identity); panel.orderOut(nil)
     }
 
     // MARK: 상태 반영

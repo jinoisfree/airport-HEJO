@@ -16,13 +16,6 @@ import Testing
     var shows = 0, hides = 0
     func show(makeKey: Bool) { isVisible = true; shows += 1 }
     func hide() { isVisible = false; hides += 1 }
-    func captureImage() -> NSImage? { nil }
-}
-
-@MainActor private final class ActionStage: PetGenieStage {
-    func begin(image: NSImage, terminalFrame: CGRect) {}
-    func render(progress: CGFloat) {}
-    func end() {}
 }
 
 private final class ActionReader: ThreeTapReading, @unchecked Sendable {
@@ -55,7 +48,7 @@ private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
 @MainActor private struct TerminalRig {
     let host = ActionHost()
     let flow: PetTerminalFlow
-    init() { flow = PetTerminalFlow(host: host, stage: ActionStage(), clock: { 0 }, reducedMotion: { true }) }
+    init() { flow = PetTerminalFlow(host: host, clock: { 0 }, reducedMotion: { true }) }
 }
 
 // MARK: 대응표
@@ -470,7 +463,7 @@ private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
         let (settings, defaults, cleanup) = temporarySettings(); defer { cleanup() }
         let threeTap = ThreeTapController(settings: settings, live: false)
         let controller = try PetController(host: ActionHost(), source: ActionSource(), actions: NoRemoteActions(), settings: settings,
-                                           atlas: SpriteAtlas(), threeTap: threeTap)
+                                           atlas: sharedPetAtlas, threeTap: threeTap)
         defer { controller.tearDown() }
         var opened: [SettingsTab] = []
         controller.onOpenSettings = { opened.append($0) }

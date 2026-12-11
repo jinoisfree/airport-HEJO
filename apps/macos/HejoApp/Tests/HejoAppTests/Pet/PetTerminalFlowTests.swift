@@ -1,4 +1,5 @@
-// 펫 클릭·세 손가락 탭이 터미널 창 전체를 펫에서 펼치고 펫으로 접는 여닫기 단계 시험(원본 setExpanded·stepTransition 순서).
+// 펫 클릭·세 손가락 탭이 터미널 창을 펫에서 열고 펫 쪽으로 닫는 여닫기 단계 시험(원본 setExpanded·stepTransition 순서).
+// hejo-v1-1 REQ-HV11-09: 지니 변형(그림 찍기 → 변형 → 창 보이기)을 창 자체의 0.16초 나타남으로 바꿔 단정을 고쳤다.
 import AppKit
 import Foundation
 import Testing
@@ -7,20 +8,14 @@ import Testing
 @MainActor private final class FakeHost: PetTerminalHost {
     var isVisible = false
     var frame = CGRect(x: 100, y: 100, width: 1280, height: 800)
-    var image: NSImage? = NSImage(size: NSSize(width: 4, height: 4))
     var log: [String] = []
+    /// 창에 입힌 나타남 모양들(순서대로).
+    var appearances: [PetWindowAppearance] = []
     var onCloseRequested: (() -> Void)?
-    func show(makeKey: Bool) { isVisible = true; log.append("show") }
+    func show(makeKey: Bool) { log.append(makeKey ? (isVisible ? "key" : "show+key") : "show"); isVisible = true }
     func hide() { isVisible = false; log.append("hide") }
-    func captureImage() -> NSImage? { log.append("capture"); return image }
-}
-
-@MainActor private final class FakeStage: PetGenieStage {
-    var log: [String] = []
-    var progresses: [CGFloat] = []
-    func begin(image: NSImage, terminalFrame: CGRect) { log.append("begin") }
-    func render(progress: CGFloat) { progresses.append(progress); log.append("render") }
-    func end() { log.append("end") }
+    func applyAppearance(_ appearance: PetWindowAppearance) { appearances.append(appearance); log.append("appear") }
+    var opacity: CGFloat { appearances.last?.opacity ?? 1 }
 }
 
 /// 시계와 동작 줄이기 스위치를 시험이 쥔다.
@@ -30,7 +25,7 @@ import Testing
 }
 
 @MainActor private struct Rig {
-    let host = FakeHost(), stage = FakeStage(), controls = Controls()
+    let host = FakeHost(), controls = Controls()
     let flow: PetTerminalFlow
     let recorder = Recorder()
 
@@ -42,12 +37,13 @@ import Testing
 
     init() {
         let controls = self.controls
-        flow = PetTerminalFlow(host: host, stage: stage, clock: { MainActor.assumeIsolated { controls.now } },
+        flow = PetTerminalFlow(host: host, clock: { MainActor.assumeIsolated { controls.now } },
                                reducedMotion: { MainActor.assumeIsolated { controls.reduced } })
         let recorder = self.recorder
         flow.onStep = { recorder.steps.append($0) }
         flow.onClockNeeded = { recorder.clock.append($0) }
         flow.onSettled = { recorder.settled.append($0) }
+        flow.anchor = { CGPoint(x: 1300, y: 950) }
     }
     /// 시간을 흘리며 시계를 돌린다.
     func run(_ seconds: TimeInterval) {
@@ -57,77 +53,105 @@ import Testing
 }
 
 @Suite @MainActor struct PetTerminalFlowTests {
-    // 규칙: 열 때 단계 순서는 그림 찍기 → 변형 그림 띄우기 → 변형 → 실제 창 보이기 → 변형 걷기다(창은 변형이 끝난 뒤에야 보인다).
-    @Test func openingStepOrder() {
+    // 규칙(REQ-HV11-09): 열기는 입력을 받은 그 자리에서 실제 창을 보인다(그림 찍기 없음). 시작 모양(투명·살짝 작음)을 먼저 입히고 창을 보인 뒤,
+    // 한 프레임만큼 진행한 모양을 바로 그린다. 0.16초가 지나면 제 모양으로 돌아간다.
+    @Test func openingShowsTheRealWindowImmediately() {
         let rig = Rig()
         rig.flow.open()
-        #expect(rig.recorder.steps == [.capture, .showGenie, .animate])
-        #expect(!rig.host.isVisible)                                 // 변형 중에는 실제 창이 없다
-        #expect(rig.host.log == ["capture"])
-        rig.run(GenieMotion.genieDuration + 0.01)
-        #expect(rig.recorder.steps == [.capture, .showGenie, .animate, .showTerminal, .hideGenie])
-        #expect(rig.host.isVisible)
-        #expect(rig.stage.log.first == "begin" && rig.stage.log.last == "end")
+        #expect(rig.recorder.steps == [.prepare, .showTerminal, .animate])
+        #expect(rig.host.isVisible)                                      // 입력 직후 실제 창이 있다
+        #expect(rig.host.log == ["appear", "show", "appear"])            // 보이기 전에 시작 모양을 입혔다(키 창은 아직)
+        #expect(rig.host.appearances[0].opacity == 0 && rig.host.appearances[0].scale == PetWindowMotion.startScale)
+        #expect(rig.host.appearances[1].opacity > 0 && rig.host.appearances[1].opacity < 1)   // 첫 프레임부터 보인다
+        #expect(rig.host.appearances.allSatisfy { $0.anchor == CGPoint(x: 1300, y: 950) || $0 == .identity })
+        #expect(rig.recorder.clock == [true])
+        rig.run(0.016)
+        #expect(rig.host.log.suffix(2) == ["key", "appear"])              // 다음 프레임에 키 창이 된다(입력기 켜기가 첫 프레임을 늦추지 않게)
+        rig.run(PetWindowMotion.duration)
+        #expect(rig.host.log.filter { $0 == "key" }.count == 1)
+        #expect(rig.recorder.steps == [.prepare, .showTerminal, .animate, .finish])
+        #expect(rig.host.appearances.last == .identity)
         #expect(rig.recorder.settled == [true])
-        #expect(rig.recorder.clock == [true, false])                  // 변형이 도는 동안만 시계가 켜진다
+        #expect(rig.recorder.clock == [true, false])                      // 도는 동안만 시계가 켜진다
     }
 
-    // 규칙: 닫을 때는 접기 전에 그림을 먼저 찍고, 실제 창을 숨긴 뒤 변형을 돌려 펫으로 빨려 들어가게 한다.
-    @Test func closingStepOrder() {
+    // 규칙: 닫기는 입력 직후부터 창이 흐려지며 펫 쪽으로 줄어들고, 끝나면 창을 숨긴 다음 모양을 되돌린다(숨긴 뒤라 깜박이지 않는다).
+    @Test func closingFadesThenHides() {
         let rig = Rig()
         rig.host.isVisible = true
         rig.flow.close()
-        #expect(rig.recorder.steps == [.capture, .hideTerminal, .showGenie, .animate])
-        #expect(rig.host.log == ["capture", "hide"])                  // 그림을 찍은 다음에 숨긴다
-        #expect(!rig.host.isVisible)
-        rig.run(GenieMotion.genieDuration + 0.01)
-        #expect(rig.recorder.steps.last == .hideGenie)
-        #expect(rig.stage.progresses.first == 1 && rig.stage.progresses.last == 0)
+        #expect(rig.recorder.steps == [.animate])
+        #expect(rig.host.isVisible && rig.host.opacity < 1)               // 첫 프레임부터 흐려진다
+        rig.run(PetWindowMotion.duration / 2)
+        #expect(rig.host.isVisible && rig.flow.progress > 0 && rig.flow.progress < 1)
+        rig.run(PetWindowMotion.duration)
+        #expect(rig.recorder.steps == [.animate, .hideTerminal, .finish])
+        #expect(Array(rig.host.log.suffix(2)) == ["hide", "appear"])
+        #expect(rig.host.appearances.last == .identity && !rig.host.isVisible)
         #expect(rig.recorder.settled == [false])
     }
 
-    // 규칙: 변형 길이는 0.30초이고, 열 때 진행도는 0에서 1로, 닫을 때는 1에서 0으로 간다.
-    @Test func genieDurationAndProgress() {
-        #expect(GenieMotion.genieDuration == 0.30)
+    // 규칙: 길이는 0.16초 이하이고, 진행도는 열 때 0→1, 닫을 때 1→0이다. 모양은 진행도로만 정해진다(투명도·배율이 함께 커진다).
+    @Test func motionDurationAndShape() {
+        #expect(PetWindowMotion.duration <= 0.16)
+        #expect(PetWindowMotion.startScale > 0.9 && PetWindowMotion.startScale < 1)
         let rig = Rig()
         rig.flow.open()
-        rig.run(0.15)
-        #expect(abs(rig.flow.progress - 0.5) < 1e-9)
+        rig.run(PetWindowMotion.duration / 2 - PetWindowMotion.leadIn)
+        #expect(abs(rig.flow.progress - 0.5) < 1e-6)
         #expect(rig.flow.isAnimating)
-        rig.run(0.16)
+        rig.run(PetWindowMotion.duration / 2 + 0.001)
         #expect(rig.flow.progress == 1 && !rig.flow.isAnimating)
-        #expect(GenieMotion.genieProgress(from: 0.4, opening: true, fraction: 0.5) == 0.7)
-        #expect(GenieMotion.genieProgress(from: 0.4, opening: false, fraction: 0.5) == 0.2)
+        #expect(PetWindowMotion.progress(from: 0.4, opening: true, fraction: 0.5) == 0.7)
+        #expect(PetWindowMotion.progress(from: 0.4, opening: false, fraction: 0.5) == 0.2)
+        let hidden = PetWindowMotion.appearance(progress: 0, anchor: nil), shown = PetWindowMotion.appearance(progress: 1, anchor: nil)
+        #expect(hidden.opacity == 0 && hidden.scale == PetWindowMotion.startScale)
+        #expect(shown.opacity == 1 && shown.scale == 1)
+        let half = PetWindowMotion.appearance(progress: 0.5, anchor: nil)
+        #expect(half.opacity > 0.5 && half.scale > PetWindowMotion.startScale && half.scale < 1)
     }
 
-    // 규칙: 동작 줄이기에서는 변형 없이 바로 보이고 바로 숨는다(그림도 찍지 않는다).
+    // 규칙: 동작 줄이기에서는 움직임 없이 바로 보이고 바로 숨는다(모양도 바꾸지 않는다).
     @Test func reducedMotionOpensAndClosesImmediately() {
         let rig = Rig()
         rig.controls.reduced = true
         rig.flow.open()
-        #expect(rig.recorder.steps == [.showTerminal] && rig.host.isVisible && rig.host.log == ["show"])
+        #expect(rig.recorder.steps == [.showTerminal] && rig.host.isVisible && rig.host.log == ["show+key"])   // 바로 키 창
         rig.flow.close()
         #expect(rig.recorder.steps == [.showTerminal, .hideTerminal] && !rig.host.isVisible)
-        #expect(rig.stage.log.isEmpty && rig.recorder.clock.isEmpty)
+        #expect(rig.host.appearances.isEmpty && rig.recorder.clock.isEmpty)
     }
 
-    // 규칙: 변형 도중 반대로 누르면 그림을 다시 찍지 않고 지금 모양에서 방향만 바꾼다.
+    // 규칙: 도중에 반대로 누르면 지금 모양에서 방향만 바꾼다(창을 다시 보이거나 숨기지 않는다).
     @Test func reversingMidFlightKeepsCurrentPose() {
         let rig = Rig()
         rig.flow.open()
-        rig.run(0.12)
+        rig.run(0.06)
         let before = rig.flow.progress
         #expect(before > 0 && before < 1)
         rig.flow.close()
-        #expect(rig.flow.progress == before)
-        #expect(rig.host.log == ["capture"])                          // 다시 찍지 않았다
-        #expect(rig.recorder.steps.suffix(1) == [.animate])           // 되돌리면 변형 단계부터 다시(.capture 없이)
-        #expect(rig.recorder.steps.filter { $0 == .capture }.count == 1)
-        rig.run(0.06)
+        #expect(rig.host.log.filter { $0 == "show" || $0 == "show+key" }.count == 1)   // 다시 보이지 않았다
+        #expect(rig.recorder.steps.suffix(1) == [.animate])
+        #expect(rig.flow.progress < before && rig.flow.progress > 0)          // 지금 모양에서 한 프레임만큼 되돌아갔다
+        #expect(rig.host.isVisible)                                           // 다 사라지기 전에는 창이 그대로 있다
+        rig.run(0.03)
         #expect(rig.flow.progress < before)
-        rig.run(GenieMotion.genieDuration + 0.01)
-        #expect(rig.flow.progress == 0 && !rig.host.isVisible)        // 열리지 않은 채 끝났다
-        #expect(rig.stage.log.last == "end")
+        rig.run(PetWindowMotion.duration)
+        #expect(rig.flow.progress == 0 && !rig.host.isVisible)              // 열리지 않은 채 끝났다
+        #expect(rig.host.appearances.last == .identity)
+        #expect(rig.recorder.settled == [false])
+        // 닫히는 중에 다시 열면 같은 창이 지금 모양에서 다시 커진다.
+        rig.host.isVisible = true
+        rig.flow.close()
+        rig.run(0.05)
+        let closing = rig.flow.progress
+        let keys = rig.host.log.filter { $0 == "key" }.count
+        rig.flow.open()
+        #expect(rig.flow.progress > closing && rig.host.isVisible)
+        rig.run(0.016)
+        #expect(rig.host.log.filter { $0 == "key" }.count == keys + 1)       // 되돌려 열어도 다시 키 창이 된다
+        rig.run(PetWindowMotion.duration)
+        #expect(rig.flow.progress == 1 && rig.host.isVisible && rig.host.appearances.last == .identity)
     }
 
     // 규칙: 열리는 중에 같은 방향으로 또 눌러도 아무 일도 없고, 이미 열린 창에 열기·닫힌 창에 닫기는 무시한다.
@@ -141,7 +165,7 @@ import Testing
         #expect(rig.recorder.steps.count == count)
         rig.run(1)
         rig.flow.open()                                               // 이미 열림
-        #expect(rig.recorder.steps.count == count + 2)                // showTerminal, hideGenie만 늘었다
+        #expect(rig.recorder.steps.count == count + 1)                // finish만 늘었다
     }
 
     // 규칙: 토글은 열려 있으면(또는 열리는 중이면) 닫고, 닫혀 있으면 연다. 클릭·세 손가락 탭이 같은 길을 쓴다.
@@ -156,35 +180,14 @@ import Testing
         #expect(!rig.host.isVisible && rig.recorder.settled == [true, false])
     }
 
-    // 규칙: 창 그림을 못 찍으면(크기 0 등) 변형을 건너뛰고 바로 보이거나 숨긴다.
-    @Test func missingImageFallsBackToImmediate() {
-        let rig = Rig()
-        rig.host.image = nil
-        rig.flow.open()
-        #expect(rig.host.isVisible && rig.stage.log.isEmpty && !rig.flow.isAnimating)
-        rig.flow.close()
-        #expect(!rig.host.isVisible)
-    }
-
-    // 규칙: 단계표(열기·닫기·되돌리기·동작 줄이기)가 원본 순서와 같다.
+    // 규칙: 단계표(열기·닫기·되돌리기·동작 줄이기). 그림 찍기 단계는 없다.
     @Test func planTable() {
-        #expect(PetTransitionPlan.steps(opening: true, reducedMotion: false) == [.capture, .showGenie, .animate, .showTerminal, .hideGenie])
-        #expect(PetTransitionPlan.steps(opening: false, reducedMotion: false) == [.capture, .hideTerminal, .showGenie, .animate, .hideGenie])
-        #expect(PetTransitionPlan.steps(opening: true, reducedMotion: false, continuing: true) == [.animate, .showTerminal, .hideGenie])
-        #expect(PetTransitionPlan.steps(opening: false, reducedMotion: false, continuing: true) == [.animate, .hideGenie])
+        #expect(PetTransitionPlan.steps(opening: true, reducedMotion: false) == [.prepare, .showTerminal, .animate, .finish])
+        #expect(PetTransitionPlan.steps(opening: false, reducedMotion: false) == [.animate, .hideTerminal, .finish])
+        #expect(PetTransitionPlan.steps(opening: true, reducedMotion: false, continuing: true) == [.animate, .finish])
+        #expect(PetTransitionPlan.steps(opening: false, reducedMotion: false, continuing: true) == [.animate, .hideTerminal, .finish])
         #expect(PetTransitionPlan.steps(opening: true, reducedMotion: true) == [.showTerminal])
         #expect(PetTransitionPlan.steps(opening: false, reducedMotion: true) == [.hideTerminal])
-    }
-
-    // 규칙: 지니 변형 모양 — 완전히 펼쳐진 모양(progress 1)은 원래 사각형 그대로, 완전히 접힌 모양(0)은 펫 지점으로 모인다.
-    @Test func genieStripEndpoints() {
-        let rect = CGRect(x: 100, y: 200, width: 400, height: 300)
-        let target = CGPoint(x: 700, y: 50)
-        let open = GenieMotion.genieStrip(rect, target: target, lower: 0.25, upper: 0.5, progress: 1, below: false)
-        #expect(open.minX == rect.minX && open.width == rect.width)
-        #expect(abs(open.minY - (rect.minY + 0.25 * rect.height)) < 1e-9 && abs(open.height - 0.25 * rect.height) < 1e-9)
-        let closed = GenieMotion.genieStrip(rect, target: target, lower: 0.25, upper: 0.5, progress: 0, below: false)
-        #expect(closed.width == 0 && closed.minY == target.y && closed.midX == target.x)
-        #expect(GenieMotion.genieBlur(0) == 1 && GenieMotion.genieBlur(1) == 0 && GenieMotion.genieStripHeight == 3)
+        #expect(PetTransitionPlan.steps(opening: false, reducedMotion: true, continuing: true) == [.hideTerminal, .finish])
     }
 }

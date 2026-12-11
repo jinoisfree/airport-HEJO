@@ -2,6 +2,7 @@
 // 가짜 창이 아니라 진짜 `TerminalWindowController`(NSPanel)와 진짜 `PetController`(펫 패널)를 띄워, 스모크처럼 펫 '패널' 프레임과 창 프레임의
 // 이동량을 잰다. 펫은 기본 자리(화면 오른쪽 아래)에 둔다 — 스모크가 실패한 자리다(펫이 화면 오른쪽 가장자리 근처라 펫 제한·말풍선 제한이 걸렸다).
 // 연결은 시작하지 않고(`startsModel: false`) 설정은 임시 `UserDefaults`다. 화면이 없거나 작은 환경이면 건너뛴다.
+// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형을 창 자체의 0.16초 나타남으로 바꾼 뒤의 실제 창 단정(바로 보임·키 창·되돌리기·동작 줄이기·닫은 뒤 포커스)을 더했다.
 import AppKit
 import Foundation
 import HejoCore
@@ -15,8 +16,6 @@ import Testing
     func sendReply(topicID: String, text: String, to recipients: [String]?, clientMessageID: String) async -> Bool { false }
 }
 
-/// 스프라이트 시트를 읽는 데 1~2초 걸려(메인 액터를 막는다) 이 파일의 시험이 함께 쓴다.
-@MainActor private let sharedAtlas = try! SpriteAtlas()
 
 /// 진짜 터미널 창과 진짜 펫 패널. 창 이동 알림(`NSWindow.didMoveNotification`)과 펫 쪽 창 알림 횟수를 센다.
 @MainActor private final class RealRig {
@@ -40,7 +39,7 @@ import Testing
             connect: { fatalError("시험에서 연결하지 않는다") }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") })
         terminal = TerminalWindowController(dependencies: dependencies, sizeSettings: settings, startsModel: false)
         pet = try PetController(host: terminal, source: RealSource(), actions: RealActions(), settings: settings,
-                                atlas: sharedAtlas, threeTap: ThreeTapController(settings: settings, live: false))
+                                atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))
         pet.pet.animationsAllowed = false
         pet.show()
         pet.placePet(at: PetLayout.defaultOrigin(visible: visible, scale: pet.pet.petScale))
@@ -58,19 +57,33 @@ import Testing
         defaults.removePersistentDomain(forName: suite)
     }
 
-    /// 실제 펫 클릭과 같은 경로로 연다(변형이 끝날 때까지 기다린다).
+    /// 실제 펫 클릭과 같은 경로로 연다(나타남이 끝날 때까지 기다린다).
     func open() {
         pet.openTerminal()
         settle()
     }
 
+    /// 나타남·사라짐이 끝나기를 기다린다(끝나면 바로 돌아온다. 한도 1초, 넘으면 시험 실패).
     func settle() {
-        spin(0.5)
-        if pet.flow.isAnimating { pet.flow.tick() }
+        let done = spin(until: { !pet.flow.isAnimating }, timeout: 1)
+        #expect(done, "여닫기 전환이 1초 안에 끝나지 않았다")
         spin()
     }
 
-    func spin(_ seconds: TimeInterval = 0.25) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    /// 메인 실행 고리를 짧게 돌린다. 조건이 참이 되면 바로 돌아온다(메인 스레드를 오래 붙잡지 않는다).
+    /// 조건이 없으면 `minimum`(기본 0.02초, 60Hz 한 프레임 이상)만 돌려 창 이동 알림·되먹임이 처리될 틈을 준다.
+    @discardableResult
+    func spin(until condition: () -> Bool = { false }, timeout: TimeInterval = 0.02) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() >= deadline { return false }
+            RunLoop.main.run(until: min(deadline, Date().addingTimeInterval(0.005)))
+        }
+        return true
+    }
+
+    /// 전환 도중을 보려고 정해진 시간만 돌린다.
+    func spin(_ seconds: TimeInterval) { spin(timeout: seconds) }
     func resetCounts() { windowMoves = 0; frameNotices = 0 }
 
     var window: CGRect { terminal.panel.frame }
@@ -184,5 +197,58 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         #expect(!rig.terminal.isVisible)
         #expect(rig.panel.height > rig.sprite.height + 24 + 40)      // 접힌 말풍선 자리가 다시 들어 있다
         #expect(near(rig.panel.height, closed.height))
+    }
+
+    // 규칙(REQ-HV11-09 AC-04): 열기 입력 직후 실제 창이 화면에 있고 키 창이며, 나타나는 동안만 흐리고 작다. 끝나면 제 모양이고 펫이 창 위에 걸터앉는다.
+    // 닫으면 창이 숨고 키 창 자리를 내놓는다(포커스가 원래 앱으로 돌아간다). 숨은 창의 모양은 제 모양으로 돌아가 있다.
+    @Test func pet_openShowsTheRealWindowAtOnceAndCloseGivesFocusBack() throws {
+        guard let rig = try RealRig() else { return }
+        defer { rig.cleanUp() }
+        rig.pet.openTerminal()
+        #expect(rig.terminal.isVisible)                                                // 입력 직후 실제 창이 있다
+        #expect(rig.pet.flow.isAnimating && rig.terminal.appearanceState.opacity < 1 && rig.terminal.appearanceState.scale < 1)
+        #expect(rig.pet.panel.level.rawValue > rig.terminal.windowLevel.rawValue)      // 나타나는 동안에도 펫이 창 위다
+        rig.spin(0.05)
+        #expect(rig.terminal.panel.isKeyWindow)                                         // 다음 프레임에 키 창이 된다
+        #expect(rig.pet.flow.isAnimating)
+        rig.settle()
+        #expect(!rig.pet.flow.isAnimating && rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
+        #expect(rig.panel == rig.sprite.insetBy(dx: -12, dy: -12).integral)              // 1:1 붙기 배치
+        rig.pet.closeTerminal()
+        #expect(rig.terminal.isVisible && rig.terminal.appearanceState.opacity < 1)       // 바로 흐려지기 시작한다
+        rig.settle()
+        #expect(!rig.terminal.isVisible && !rig.terminal.panel.isKeyWindow && NSApp.keyWindow !== rig.terminal.panel)
+        #expect(rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
+    }
+
+    // 규칙(AC-04): 나타나는 도중에 닫으면 지금 모양에서 되돌아가 닫히고, 사라지는 도중에 열면 같은 창이 다시 커진다.
+    @Test func pet_reversingMidTransitionUsesTheSameWindow() throws {
+        guard let rig = try RealRig() else { return }
+        defer { rig.cleanUp() }
+        rig.pet.openTerminal()
+        rig.spin(0.05)
+        rig.pet.closeTerminal()
+        #expect(rig.pet.flow.isAnimating && !rig.pet.flow.isOpenOrOpening)
+        rig.settle()
+        #expect(!rig.terminal.isVisible && rig.terminal.appearanceState.opacity == 1)
+        rig.open()
+        rig.pet.closeTerminal()
+        rig.spin(0.05)
+        rig.pet.openTerminal()
+        rig.settle()
+        #expect(rig.terminal.isVisible && rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
+        #expect(rig.panel == rig.sprite.insetBy(dx: -12, dy: -12).integral)
+    }
+
+    // 규칙(AC-04): 동작 줄이기에서는 움직임 없이 바로 제 모양으로 보이고 바로 숨는다.
+    @Test func pet_reducedMotionShowsInstantly() throws {
+        guard let rig = try RealRig() else { return }
+        defer { rig.cleanUp() }
+        rig.pet.reducedMotion = { true }
+        rig.pet.openTerminal()
+        #expect(rig.terminal.isVisible && rig.terminal.panel.isKeyWindow && !rig.pet.flow.isAnimating)
+        #expect(rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
+        rig.pet.closeTerminal()
+        #expect(!rig.terminal.isVisible && !rig.pet.flow.isAnimating)
     }
 }

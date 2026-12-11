@@ -29,7 +29,7 @@ import Testing
         controller.panel.contentView?.needsUpdateConstraints = true
         controller.panel.contentView?.updateConstraintsForSubtreeIfNeeded()
         controller.panel.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))   // 미뤄진 배치·표시 주기(60Hz 3프레임)까지 돈다
     }
 
     static var minimum: CGSize { TerminalWindowPolicy.minimumContentSize() }

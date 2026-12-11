@@ -1,5 +1,6 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReply.swift의 BubbleReply·BubbleReplyHover·BubbleReplyCard).
 // 변경: 대화 컨트롤러·초안 저장·여러 줄 편집기 대신 한 줄 입력과 주입한 전송 동작을 쓴다. 0.3초 머무름·0.6초 접힘 규칙은 원본과 같다.
+// hejo-v1-1 REQ-HV11-08 AC-02: 보내기 단추가 공용 버튼 반응(올림·누름, `HejoFeedbackButton`)을 낸다. 비활성 때 불투명도 0.4는 그대로다.
 import AppKit
 
 struct BubbleReplyTarget: Equatable {
@@ -57,7 +58,7 @@ struct BubbleReplyHover {
 /// 말풍선에서 바로 답하는 한 줄 입력. 보내기는 주입한 `onSubmit`이 한다.
 @MainActor
 final class BubbleReplyCard: NSView, NSTextFieldDelegate {
-    let capsule = NSView(), field = NSTextField(string: ""), send = NSButton(), problemLabel = NSTextField(labelWithString: "")
+    let capsule = NSView(), field = NSTextField(string: ""), send = HejoFeedbackButton(), problemLabel = NSTextField(labelWithString: "")
     private(set) var target: BubbleReplyTarget?
     private(set) var hover = BubbleReplyHover()
     private(set) var eligible = false
@@ -85,6 +86,7 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
         send.image = NSImage(systemSymbolName: "arrow.up", accessibilityDescription: BubbleReply.sendName)
         send.isBordered = false; send.contentTintColor = .white; send.wantsLayer = true
         send.layer?.cornerRadius = 14; send.layer?.backgroundColor = NSColor.systemBlue.cgColor
+        send.feedbackCornerRadius = 14; send.disabledAlpha = 0.4
         send.setAccessibilityLabel(BubbleReply.sendName); send.target = self; send.action = #selector(submit)
         addSubview(capsule); addSubview(field); addSubview(send); addSubview(problemLabel)
         isHidden = true
@@ -117,7 +119,6 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
     private func releaseFocus() { if focused { window?.makeFirstResponder(nil); window?.resignKey() } }
     private func updateControls() {
         send.isEnabled = target != nil && !submitting && !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        send.alphaValue = send.isEnabled ? 1 : 0.4
         needsLayout = true
     }
     func controlTextDidChange(_ obj: Notification) { updateControls() }

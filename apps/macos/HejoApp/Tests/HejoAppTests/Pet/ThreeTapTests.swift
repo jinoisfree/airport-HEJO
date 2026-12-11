@@ -161,8 +161,8 @@ private final class FakeReader: ThreeTapReading, @unchecked Sendable {
         let controller = ThreeTapController(settings: settings, live: true, reader: ThreeTapReader(loadLibrary: { nil }))
         controller.start()
         #expect(controller.unavailable)
-        let host = StubHost(), stage = StubStage()
-        let flow = PetTerminalFlow(host: host, stage: stage, clock: { 0 }, reducedMotion: { true })
+        let host = StubHost()
+        let flow = PetTerminalFlow(host: host, clock: { 0 }, reducedMotion: { true })
         flow.toggle()                                                 // 펫 클릭과 같은 길
         #expect(host.isVisible)
         flow.toggle()
@@ -229,10 +229,4 @@ private final class FakeReader: ThreeTapReading, @unchecked Sendable {
     var onCloseRequested: (() -> Void)?
     func show(makeKey: Bool) { isVisible = true }
     func hide() { isVisible = false }
-    func captureImage() -> NSImage? { nil }
-}
-@MainActor private final class StubStage: PetGenieStage {
-    func begin(image: NSImage, terminalFrame: CGRect) {}
-    func render(progress: CGFloat) {}
-    func end() {}
 }

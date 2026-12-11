@@ -19,7 +19,8 @@ protocol PetTerminalHost: AnyObject {
     var onFrameChanged: ((CGRect) -> Void)? { get set }
     func show(makeKey: Bool)
     func hide()
-    func captureImage() -> NSImage?
+    /// 나타남·사라짐 한 장면을 창에 입힌다(불투명도·펫 쪽 기준 크기).
+    func applyAppearance(_ appearance: PetWindowAppearance)
     var onCloseRequested: (() -> Void)? { get set }
 }
 
@@ -28,6 +29,7 @@ extension PetTerminalHost {
     var minimumSize: CGSize { .zero }
     var windowLevel: NSWindow.Level { .floating }
     var isFullScreen: Bool { false }
+    func applyAppearance(_ appearance: PetWindowAppearance) {}
     var onFrameChanged: ((CGRect) -> Void)? {
         get { nil }
         set {}
