@@ -4,16 +4,24 @@ import HejoCore
 
 /// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
 ///
-/// - 제공자 거르기: `anthropic`(구역 `Claude`)과 `openai-codex`(구역 `Codex`)만 남긴다. 구역 순서는 Claude, Codex이고 모델이 없는 구역은 없다.
-/// - 최신·이전: 제공자 안에서 같은 계열(ID에서 숫자 부분과 8자리 날짜 꼬리를 뺀 나머지가 같은 것) 중 버전이 가장 큰 하나가 최신, 나머지는 이전이다.
-/// - 표시 이름: `claude-<계열>-<a>-<b>` → `<계열> a.b`, `gpt-<a.b>[-<꼬리>]` → `GPT-a.b <꼬리>`. 그 밖은 ID 그대로.
+/// - 제공자 계열: Hermes 제공자 식별자(slug)만 보고 정한다(`Provider.family(of:)` 한 곳).
+///   - Claude 계열: `anthropic`이거나, `claude`이거나 `claude-`로 시작한다.
+///   - Codex 계열: `openai-codex`이거나, `codex`이거나 `codex-`로 시작한다.
+///   - 그 밖은 보이지 않는다. 모델 ID로는 정하지 않는다(여러 회사 모델을 섞어 주는 중개 제공자를 한 계열로 잘못 넣지 않으려고).
+/// - 구역마다 제공자는 하나: 한 계열의 제공자가 여럿이면 그중 하나의 모델만 보인다. 고르면 그 제공자 slug가 모델 ID와 함께 간다.
+///   1. 현재 모델의 제공자가 그 계열이고 목록에 있으면 그 제공자(이름이 같은 모델이 있어도 직원을 다른 제공자로 옮기지 않는다).
+///   2. 아니면(현재가 다른 계열·모름·목록에 없음) 그 계열에서 모델을 가장 많이 준 제공자, 개수가 같으면 Hermes 목록에 먼저 나온 제공자.
+/// - 구역 순서는 Claude, Codex이고 모델이 없는 구역은 없다.
+/// - 최신·이전: 구역 제공자 안에서 같은 계열(`VersionKey`) 중 버전이 가장 큰 하나가 최신, 나머지는 이전이다.
+/// - 표시 이름: `claude-<계열>-<a>-<b>` → `<계열> a.b`, `gpt-<a.b>[-<꼬리>]` → `GPT-a.b <꼬리>`. 끝의 `[...]` 변형 표시는
+///   떼고 이름을 지은 뒤 그대로 붙인다(`claude-sonnet-5-5[1m]` → `Sonnet 5.5 [1m]`). 그 밖(별칭 `sonnet` 등)은 ID 그대로.
 ///
 /// 앱은 모델 이름·버전을 적어 두지 않는다. 목록이 바뀌면 이 값을 새로 만들면 분류도 새로 계산된다.
 struct ModelCatalog: Equatable, Sendable {
-    /// 보이는 제공자. `rawValue`는 Hermes의 제공자 식별자이고, 선언 순서가 구역 순서다.
-    enum Provider: String, CaseIterable, Sendable {
-        case claude = "anthropic"
-        case codex = "openai-codex"
+    /// 제공자 계열(구역). 선언 순서가 구역 순서다.
+    enum Provider: CaseIterable, Sendable {
+        case claude
+        case codex
 
         /// 구역 이름(흐린 글).
         var title: String {
@@ -21,6 +29,13 @@ struct ModelCatalog: Equatable, Sendable {
             case .claude: return "Claude"
             case .codex: return "Codex"
             }
+        }
+
+        /// Hermes 제공자 slug의 계열. 어느 계열도 아니면 `nil`. 규칙은 타입 설명에 있다.
+        static func family(of slug: String) -> Provider? {
+            if slug == "anthropic" || slug == "claude" || slug.hasPrefix("claude-") { return .claude }
+            if slug == "openai-codex" || slug == "codex" || slug.hasPrefix("codex-") { return .codex }
+            return nil
         }
     }
 
@@ -40,6 +55,7 @@ struct ModelCatalog: Equatable, Sendable {
 
     /// 보이는 모델 한 줄.
     struct Entry: Equatable, Hashable, Sendable, Identifiable {
+        /// 계열(구역). 실제 제공자 slug는 `ref.provider`.
         var provider: Provider
         /// 고를 때 보낼 `{provider, id}`.
         var ref: ModelRef
@@ -68,10 +84,12 @@ struct ModelCatalog: Equatable, Sendable {
     /// 제공자 구역 하나. `latest`·`previous` 모두 Hermes가 준 순서다.
     struct Section: Equatable, Sendable, Identifiable {
         var provider: Provider
+        /// 이 구역에 보이는 Hermes 제공자 slug(구역마다 하나).
+        var slug: String
         var latest: [Entry]
         var previous: [Entry]
 
-        var id: String { provider.rawValue }
+        var id: String { slug }
         var title: String { provider.title }
         /// 접힌 줄의 글(`이전 모델 (N)`). 이전 모델이 없으면 `nil`.
         var previousToggleTitle: String? { previous.isEmpty ? nil : "이전 모델 (\(previous.count))" }
@@ -90,13 +108,14 @@ struct ModelCatalog: Equatable, Sendable {
         self.current = current
         self.sourceCount = sources.count
         sections = Provider.allCases.compactMap { provider in
-            let mine = sources.filter { $0.provider == provider.rawValue }
+            guard let slug = ModelCatalog.chosenSlug(for: provider, sources: sources, current: current) else { return nil }
+            let mine = sources.filter { $0.provider == slug }
             let latest = ModelCatalog.latestIndices(ids: mine.map(\.id))
             let entries = mine.enumerated().map { index, source in
                 Entry(provider: provider, ref: ModelRef(provider: source.provider, id: source.id),
                       contextWindow: source.contextWindow, isLatest: latest.contains(index))
             }
-            let section = Section(provider: provider, latest: entries.filter(\.isLatest), previous: entries.filter { !$0.isLatest })
+            let section = Section(provider: provider, slug: slug, latest: entries.filter(\.isLatest), previous: entries.filter { !$0.isLatest })
             return section.isEmpty ? nil : section
         }
     }
@@ -114,11 +133,29 @@ struct ModelCatalog: Equatable, Sendable {
 
     // MARK: 조회
 
+    /// 계열 구역에 보일 제공자 slug. 규칙은 타입 설명의 "구역마다 제공자는 하나".
+    static func chosenSlug(for family: Provider, sources: [Source], current: ModelRef?) -> String? {
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for source in sources where Provider.family(of: source.provider) == family {
+            if counts[source.provider] == nil { order.append(source.provider) }
+            counts[source.provider, default: 0] += 1
+        }
+        if let current, counts[current.provider] != nil { return current.provider }
+        // 개수가 더 많을 때만 바꾼다(같으면 Hermes 목록에서 앞선 것이 남는다).
+        var best: (slug: String, count: Int)?
+        for slug in order {
+            let count = counts[slug, default: 0]
+            if count > (best?.count ?? 0) { best = (slug, count) }
+        }
+        return best?.slug
+    }
+
     /// 보이는 모델이 하나도 없다.
     var isEmpty: Bool { sections.isEmpty }
     /// 모든 보이는 모델(구역 순, 구역 안에서 최신 다음 이전).
     var entries: [Entry] { sections.flatMap(\.entries) }
-    /// 보이는 최신 모델(Claude → Codex 구역 순, 구역 안은 Hermes 순). ⌘/ 순환의 대상이다.
+    /// 보이는 최신 모델(Claude → Codex 구역 순, 구역 안은 Hermes 순). ⌘/ 순환의 대상이다(구역에 고른 제공자의 모델만).
     var latestEntries: [Entry] { sections.flatMap(\.latest) }
 
     func entry(for ref: ModelRef?) -> Entry? {
@@ -129,7 +166,7 @@ struct ModelCatalog: Equatable, Sendable {
     /// 현재 모델의 줄(보이는 목록에 있을 때만).
     var currentEntry: Entry? { entry(for: current) }
 
-    /// 현재 모델이 있는데 보이는 목록에 없으면(두 제공자 밖이거나 Hermes 목록에 없음) 그 값. 선택 창·선택 상자 맨 위의 고를 수 없는 줄에 쓴다.
+    /// 현재 모델이 있는데 보이는 목록에 없으면(두 계열 밖이거나 Hermes 목록에 없음) 그 값. 선택 창·선택 상자 맨 위의 고를 수 없는 줄에 쓴다.
     var outsideCurrent: ModelRef? {
         guard let current, currentEntry == nil else { return nil }
         return current
@@ -155,7 +192,7 @@ struct ModelCatalog: Equatable, Sendable {
     func search(_ query: String) -> [Section] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return sections }
         return sections.compactMap { section in
-            let filtered = Section(provider: section.provider,
+            let filtered = Section(provider: section.provider, slug: section.slug,
                                    latest: section.latest.filter { $0.matches(query) },
                                    previous: section.previous.filter { $0.matches(query) })
             return filtered.isEmpty ? nil : filtered
@@ -172,6 +209,19 @@ struct ModelCatalog: Equatable, Sendable {
 
     /// 표시 이름. 규칙에 맞지 않으면 ID 그대로(이름을 지어내지 않는다).
     static func displayName(for id: String) -> String {
+        let (base, variant) = splitVariant(id)
+        guard let variant else { return baseDisplayName(for: id) }
+        let name = baseDisplayName(for: String(base))
+        return name == String(base) ? id : name + " " + variant
+    }
+
+    /// 끝의 `[...]` 변형 표시를 뗀 ID와 그 표시. 없으면 `(id, nil)`.
+    static func splitVariant(_ id: String) -> (base: Substring, variant: String?) {
+        guard let match = id.firstMatch(of: /\[[^\[\]]*\]$/), match.range.lowerBound > id.startIndex else { return (Substring(id), nil) }
+        return (id[..<match.range.lowerBound], String(id[match.range]))
+    }
+
+    private static func baseDisplayName(for id: String) -> String {
         // 꼴: claude-<영문 계열>-<a>-<b>. a·b는 짧은 숫자만(8자리 날짜를 버전으로 읽지 않는다).
         if let match = id.wholeMatch(of: /claude-([A-Za-z]+)-(\d{1,3})-(\d{1,3})/) {
             return capitalizedFirst(String(match.1)) + " " + match.2 + "." + match.3
@@ -210,6 +260,7 @@ struct ModelCatalog: Equatable, Sendable {
 
 /// 모델 ID 하나의 계열·버전·날짜 꼬리.
 ///
+/// - 변형 표시: 끝의 `[...]`(`[1m]` 등)는 떼어 계열 이름에 붙인다. 변형이 다른 ID는 서로 다른 계열이고, 그 안의 숫자는 버전으로 읽지 않는다.
 /// - 날짜 꼬리: 끝의 `-`·`_`·`.` 뒤 8자리 숫자. 계열·버전 계산에서 뺀다.
 /// - 버전: 남은 ID의 숫자 부분. `-`·`.`로 이어진 숫자들(`5-5`, `5.6`)은 한 덩어리의 버전 `[5, 5]`·`[5, 6]`이고, 계열은 그 자리를 비운 나머지다.
 /// - 숫자가 없는 ID(날짜 꼬리도 없음)는 그 자체로 한 계열이다.
@@ -219,11 +270,12 @@ struct VersionKey: Equatable {
     let date: String?
 
     init(_ id: String) {
-        var rest = Substring(id)
+        let (base, variant) = ModelCatalog.splitVariant(id)
+        var rest = base
         var date: String?
-        if let match = id.firstMatch(of: /[-_.](\d{8})$/) {
+        if let match = base.firstMatch(of: /[-_.](\d{8})$/) {
             date = String(match.1)
-            rest = id[..<match.range.lowerBound]
+            rest = base[..<match.range.lowerBound]
         }
         var version: [Int] = []
         var family = ""
@@ -234,6 +286,7 @@ struct VersionKey: Equatable {
             cursor = match.range.upperBound
         }
         family += rest[cursor...]
+        if let variant { family += variant }
         let hasNumber = date != nil || !version.isEmpty
         self.family = (hasNumber ? "v:" : "n:") + family
         self.version = version

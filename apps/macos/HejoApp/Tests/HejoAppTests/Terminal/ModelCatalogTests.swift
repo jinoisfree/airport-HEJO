@@ -1,4 +1,4 @@
-// 모델 목록 계산 시험: 제공자 거르기·구역 순서, 최신·이전 분류, 표시 이름, 다른 제공자의 현재 모델, ⌘/ 순환.
+// 모델 목록 계산 시험: 제공자 계열·구역마다 제공자 하나·구역 순서, 최신·이전 분류, 표시 이름, 다른 제공자의 현재 모델, ⌘/ 순환.
 // 모델 이름은 모두 가상의 시험 입력이다.
 import Foundation
 import HejoCore
@@ -197,5 +197,90 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(fromOptions.sections[0].latest.map(\.agentRef) == [AgentModelRef(provider: "anthropic", id: "claude-opus-5-5")])
         #expect(fromOptions.sections[0].previous.map(\.agentRef) == [AgentModelRef(provider: "anthropic", id: "claude-opus-5-1")])
         #expect(fromOptions.outsideCurrentLine == "현재: model-example-1")
+    }
+
+    // 같은 계열의 제공자가 여럿일 때 구역에 보일 제공자 하나.
+    private static let subscription = "claude-subscription-example"
+    private static let twoClaudeProviders: [ModelCatalog.Source] =
+        claude("claude-sonnet-5-5", "claude-opus-5-5")
+        + ["claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "claude-opus-5-5", "sonnet", "opus"].map { source($0, subscription) }
+        + codex("gpt-5.6-codex", "gpt-5.5-codex")
+
+    // 사고 재현: 구독 제공자로 별칭 `sonnet`을 쓰는 직원. 고를 수 있는 Claude 줄은 모두 구독 제공자 slug를 보내고 `anthropic`은 없다.
+    @Test func currentProviderKeepsItsOwnClaudeSection() throws {
+        let current = ref("sonnet", Self.subscription)
+        let catalog = ModelCatalog(sources: Self.twoClaudeProviders, current: current)
+        let claudeSection = try #require(catalog.sections.first { $0.provider == .claude })
+        #expect(claudeSection.slug == Self.subscription && claudeSection.id == Self.subscription)
+        #expect(claudeSection.entries.allSatisfy { $0.ref.provider == Self.subscription })
+        #expect(!catalog.entries.contains { $0.ref.provider == "anthropic" })
+        #expect(claudeSection.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "claude-opus-5-5", "sonnet", "opus"])
+        #expect(catalog.currentEntry?.ref == current && catalog.outsideCurrent == nil)
+        #expect(catalog.currentTitle == "sonnet")
+        // 같은 이름의 모델이라도 다른 제공자 줄로는 고를 수 없다.
+        #expect(catalog.entry(for: ref("claude-sonnet-5-5")) == nil)
+        #expect(catalog.entry(for: ref("claude-sonnet-5-5", Self.subscription)) != nil)
+        // ⌘/도 구독 제공자와 Codex 안에서만 돈다.
+        var seen: Set<String> = []
+        var cursor: ModelRef? = current
+        for _ in 0..<10 {
+            cursor = ModelCatalog(sources: Self.twoClaudeProviders, current: cursor).nextForCycle()
+            if let cursor { seen.insert(cursor.provider) }
+        }
+        #expect(seen == [Self.subscription, "openai-codex"])
+    }
+
+    // 현재가 `anthropic`이면 그 직원은 `anthropic` 그대로.
+    @Test func currentAnthropicStaysOnAnthropic() {
+        let catalog = ModelCatalog(sources: Self.twoClaudeProviders, current: ref("claude-opus-5-5"))
+        #expect(catalog.sections.map(\.slug) == ["anthropic", "openai-codex"])
+        #expect(catalog.currentEntry?.ref == ref("claude-opus-5-5"))
+    }
+
+    // 현재가 다른 계열(Codex)·모름·목록에 없는 제공자면: 모델을 가장 많이 준 제공자, 같으면 Hermes 목록에서 앞선 것.
+    @Test func otherFamilyCurrentUsesDeterministicChoice() {
+        for current in [ref("gpt-5.6-codex", "openai-codex"), nil, ref("claude-x-1-0", "claude-missing")] {
+            let catalog = ModelCatalog(sources: Self.twoClaudeProviders, current: current)
+            #expect(catalog.sections.map(\.slug) == [Self.subscription, "openai-codex"])
+        }
+        // 개수가 같으면 Hermes 순서(어느 쪽이 먼저 와도).
+        let a = [source("claude-opus-5-5"), source("claude-opus-5-5", Self.subscription)]
+        #expect(ModelCatalog(sources: a, current: nil).sections.map(\.slug) == ["anthropic"])
+        #expect(ModelCatalog(sources: a.reversed(), current: nil).sections.map(\.slug) == [Self.subscription])
+        // Codex 현재에서 ⌘/로 Claude에 들어가도 고른 제공자로 간다.
+        let next = ModelCatalog(sources: Self.twoClaudeProviders, current: ref("gpt-5.6-codex", "openai-codex")).nextForCycle()
+        #expect(next?.provider == Self.subscription)
+    }
+
+    // 계열 규칙: slug만 본다. 중개 제공자는 Claude 모델 ID를 줘도 보이지 않는다.
+    @Test func familyRuleUsesSlug() {
+        #expect(ModelCatalog.Provider.family(of: "anthropic") == .claude)
+        #expect(ModelCatalog.Provider.family(of: "claude") == .claude)
+        #expect(ModelCatalog.Provider.family(of: Self.subscription) == .claude)
+        #expect(ModelCatalog.Provider.family(of: "openai-codex") == .codex)
+        #expect(ModelCatalog.Provider.family(of: "codex-example") == .codex)
+        for slug in ["openrouter", "openai", "example-provider", "claudex", "my-claude", "anthropic-x"] {
+            #expect(ModelCatalog.Provider.family(of: slug) == nil)
+        }
+        let router = ModelCatalog(sources: [source("claude-opus-5-5", "openrouter")], current: nil)
+        #expect(router.isEmpty && router.sourceCount == 1)
+    }
+
+    // 별칭·`[1m]` 변형: 이름을 지어내지 않고, 최신·이전 분류가 변형끼리 따로 된다.
+    @Test func aliasesAndVariantsKeepNamingAndOrder() {
+        #expect(ModelCatalog.displayName(for: "claude-sonnet-5-5[1m]") == "Sonnet 5.5 [1m]")
+        #expect(ModelCatalog.displayName(for: "gpt-5.6-codex[fast]") == "GPT-5.6 Codex [fast]")
+        for id in ["sonnet", "opus", "fable", "claude-sonnet-5", "claude-sonnet-5[1m]", "claude-haiku-4-5-20251001", "[1m]", "sonnet[1m]", "x[", "x]"] {
+            #expect(ModelCatalog.displayName(for: id) == id)
+        }
+        let ids = ["claude-sonnet-5", "claude-sonnet-5-5[1m]", "claude-sonnet-5-5", "claude-sonnet-5[1m]", "claude-opus-5",
+                   "claude-opus-4-8", "claude-opus-5-5", "claude-haiku-4-5-20251001", "sonnet", "opus", "sonnet[1m]", "claude-opus-5-5[1m]"]
+        let section = ModelCatalog(sources: ids.map { source($0, Self.subscription) }, current: nil).sections[0]
+        #expect(section.latest.map(\.modelID) == ["claude-sonnet-5-5[1m]", "claude-sonnet-5-5", "claude-opus-5-5",
+                                                  "claude-haiku-4-5-20251001", "sonnet", "opus", "sonnet[1m]", "claude-opus-5-5[1m]"])
+        #expect(section.previous.map(\.modelID) == ["claude-sonnet-5", "claude-sonnet-5[1m]", "claude-opus-5", "claude-opus-4-8"])
+        // 현재가 변형이면 그 줄 그대로 선택된다.
+        let current = ModelCatalog(sources: ids.map { source($0, Self.subscription) }, current: ref("claude-sonnet-5[1m]", Self.subscription))
+        #expect(current.currentEntry?.modelID == "claude-sonnet-5[1m]" && current.expandedProviderForCurrent == .claude)
     }
 }

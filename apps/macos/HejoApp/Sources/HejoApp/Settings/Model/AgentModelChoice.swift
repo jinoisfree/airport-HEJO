@@ -1,4 +1,4 @@
-// 설정 창 직원 탭의 모델 선택 상자에 보일 값(순수 계산). 입력창과 같은 `ModelCatalog`로 Claude·Codex만 남기고
+// 설정 창 직원 탭의 모델 선택 상자에 보일 값(순수 계산). 입력창과 같은 `ModelCatalog`로 Claude·Codex 계열마다 제공자 하나만 남기고
 // `최신`·`이전 모델` 두 구역으로 나눈다. 모델 이름·버전은 적어 두지 않는다(목록은 연결된 Hermes가 준다).
 import Foundation
 import HejoCore

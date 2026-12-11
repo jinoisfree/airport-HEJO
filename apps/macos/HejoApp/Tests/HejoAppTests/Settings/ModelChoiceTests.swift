@@ -135,4 +135,21 @@ struct ModelChoiceTests {
         let empty = AgentModelChoice(options: ModelOptions(current: nil, models: []), current: AgentModelRef(provider: "openai", id: "gpt-base"))
         #expect(empty.mode == .directEntry)
     }
+
+    // 사고 재현(설정 창): 구독 제공자의 직원에게 Claude 줄을 고르면 구독 제공자 slug가 가고 `anthropic`은 보이지 않는다.
+    @Test func agentOnSubscriptionProviderNeverGetsAnthropic() {
+        let sub = "claude-subscription-example"
+        let options = ModelOptions(current: nil, models: [
+            Self.option("anthropic", "claude-sonnet-5-5"), Self.option("anthropic", "claude-opus-5-5"),
+            Self.option(sub, "claude-sonnet-5-5"), Self.option(sub, "claude-sonnet-5-5[1m]"), Self.option(sub, "claude-opus-5-5"),
+            Self.option(sub, "sonnet"), Self.option(sub, "opus"), Self.option("openai-codex", "gpt-7.2-codex"),
+        ])
+        let current = AgentModelRef(provider: sub, id: "sonnet")
+        let choice = AgentModelChoice(options: options, current: current)
+        let shown = choice.groups.flatMap(\.entries).map(\.agentRef)
+        #expect(Set(shown.map(\.provider)) == [sub, "openai-codex"])
+        #expect(choice.selection == .model(current) && choice.outsideLine == nil)
+        #expect(choice.reference(for: .model(AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))) == AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))
+        #expect(choice.reference(for: .model(AgentModelRef(provider: "anthropic", id: "claude-sonnet-5-5"))) == nil)
+    }
 }
