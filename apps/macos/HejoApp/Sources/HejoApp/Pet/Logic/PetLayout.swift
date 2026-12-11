@@ -4,6 +4,8 @@
 // 10단계 추가 2(갈래 E): 원본 PetPlacement의 펼친 배치(expanded, preferredSize, headerPerch, headerOverlap 인자의 constrainedBubble, dragged)를
 // 되살렸다. 펼친 상자(원본의 대화창)는 이 앱에서 별도 터미널 창이므로 `globalBubble`이 곧 터미널 창 프레임이다.
 // 원본의 minimumChatSize(360×180) 대신 호출자가 최소 크기를 넘긴다(터미널 창은 `TerminalWindowPolicy.minimumContentSize()`). 서랍·웹 칸(drawer·trailing)은 이식하지 않았다.
+// 10단계 보완 2(갈래 E): 터미널이 열려 있는 동안의 배치 `PetPlacement(dockedSprite:)`를 더했다. 접힌 말풍선이 숨어 있으므로 펫 패널은 펫 칸만
+// 감싼다(말풍선 자리를 화면 안으로 따로 제한하면 패널 원점이 펫과 다르게 움직였다).
 import AppKit
 import CoreGraphics
 
@@ -131,6 +133,12 @@ struct PetPlacement: Equatable {
         bubbleBelow = below ?? (globalBubble.midY < globalSprite.midY)
         self.expanded = expanded
         self.minimumSize = minimumSize
+    }
+
+    /// 터미널이 열려 있는 동안의 배치. 접힌 말풍선은 숨어 있으므로 패널은 펫 칸(+여백)만 감싸고, 펫이 움직인 만큼 패널도 정확히 같이 움직인다.
+    /// 화면 제한은 하지 않는다(호출자가 정한다).
+    init(dockedSprite sprite: CGRect) {
+        self.init(globalSprite: sprite, globalBubble: CGRect(x: sprite.midX, y: sprite.midY, width: 0, height: 0), below: false)
     }
 
     /// - Parameters:

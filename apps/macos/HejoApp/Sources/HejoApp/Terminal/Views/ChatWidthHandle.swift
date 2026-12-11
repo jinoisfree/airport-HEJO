@@ -50,7 +50,9 @@ struct ChatWidthHandle: View {
         .frame(width: TerminalColumnLayout.connectorWidth)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .background(ResizeCursorArea(cursor: Self.cursor))
+        // 손잡이 모양(ZStack·제스처)은 SwiftUI 가 값 없는 AXUnknown 으로만 내보내 AX 값이 비었다(10단계 보완 2, L2).
+        // 그래서 SwiftUI 쪽은 접근성에서 숨기고, 아래 AppKit 뷰 하나가 커서와 접근성(슬라이더·값·증가·감소)을 함께 맡는다.
+        .accessibilityHidden(true)
         .onHover { hovering = $0 }
         // 창 좌표로 재서, 손잡이가 움직여도(채팅이 넓어져도) 끌기 양이 흔들리지 않는다.
         .gesture(
@@ -64,52 +66,49 @@ struct ChatWidthHandle: View {
         )
         .onTapGesture(count: 2) { model.resetChatWidth() }
         .help("끌어서 가운데·채팅 너비 조절, 두 번 누르면 기본 너비")
-        // 접근성: 손잡이 모양(ZStack·제스처)은 AX 역할이 없어(AXUnknown) 값이 읽히지 않는다.
-        // 그래서 접근성에는 같은 값의 슬라이더(AXSlider, 값 `NNNpt`)로 보이게 하고, 증가·감소는 모델의 24pt 조절(최소 448)로 보낸다.
-        .accessibilityRepresentation {
-            Slider(value: accessibilityWidth(chat), in: accessibilityRange, step: TerminalColumnLayout.adjustStep) {
-                Text(Self.accessibilityName)
-            }
-            .accessibilityLabel(Self.accessibilityName)
-            .accessibilityValue(Self.accessibilityValue(chat))
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: model.adjustChatWidth(steps: 1)
-                case .decrement: model.adjustChatWidth(steps: -1)
-                @unknown default: break
-                }
-            }
-        }
+        .background(
+            ResizeCursorArea(
+                cursor: Self.cursor,
+                accessibility: ChatWidthAccessibility(
+                    label: Self.accessibilityName, chat: chat, range: accessibilityRange,
+                    adjust: { [model] steps in model.adjustChatWidth(steps: steps) })))
     }
 
-    /// 접근성 값 글(`448pt`).
+    /// 접근성 값 설명 글(`448pt`). AX 값(AXValue)은 같은 정수(448)다.
     static func accessibilityValue(_ chat: CGFloat) -> String { "\(Int(chat.rounded()))pt" }
 
-    /// 접근성 슬라이더 범위: 채팅 최소(448)…지금 창에서의 최대(슬라이더 눈금이 한 칸은 있도록 적어도 448+24).
+    /// 접근성 슬라이더 범위: 채팅 최소(448)…지금 창에서의 최대.
     private var accessibilityRange: ClosedRange<CGFloat> {
-        let low = TerminalColumnLayout.chatMinimum
-        return low...max(low + TerminalColumnLayout.adjustStep, TerminalColumnLayout.maximumChat(windowWidth: windowWidth))
-    }
-
-    /// 슬라이더 값 연결. 보조 기술이 값을 바꾸면 방향만 보고 한 칸(24pt)씩 조절한다(최소·최대는 모델이 지킨다).
-    private func accessibilityWidth(_ chat: CGFloat) -> Binding<CGFloat> {
-        Binding(
-            get: { chat },
-            set: { value in
-                if value > chat { model.adjustChatWidth(steps: 1) } else if value < chat { model.adjustChatWidth(steps: -1) }
-            })
+        TerminalColumnLayout.chatMinimum...TerminalColumnLayout.maximumChat(windowWidth: windowWidth)
     }
 }
 
+/// 손잡이의 접근성 내용: 이름, 지금 채팅 너비, 범위, 증가(+1)·감소(-1) 동작(모델의 24pt 조절, 끌기와 같은 저장 경로).
+struct ChatWidthAccessibility {
+    var label: String
+    var chat: CGFloat
+    var range: ClosedRange<CGFloat>
+    var adjust: @MainActor (Int) -> Void
+}
+
 /// 이 영역 위에서 마우스 커서를 바꾸는 투명 뷰(클릭은 아래 SwiftUI 손잡이로 통과시킨다).
+/// `accessibility`가 있으면 이 뷰가 접근성 슬라이더(AXSlider: 이름·값·최소·최대·AXIncrement/AXDecrement)가 된다.
 struct ResizeCursorArea: NSViewRepresentable {
     let cursor: NSCursor
-    func makeNSView(context: Context) -> ResizeCursorView { ResizeCursorView(cursor: cursor) }
-    func updateNSView(_ nsView: ResizeCursorView, context: Context) {}
+    var accessibility: ChatWidthAccessibility? = nil
+    func makeNSView(context: Context) -> ResizeCursorView {
+        let view = ResizeCursorView(cursor: cursor)
+        view.handleAccessibility = accessibility
+        return view
+    }
+    func updateNSView(_ nsView: ResizeCursorView, context: Context) { nsView.handleAccessibility = accessibility }
 }
 
 final class ResizeCursorView: NSView {
     let cursor: NSCursor
+    /// 손잡이 접근성 내용(없으면 접근성에 나타나지 않는다).
+    var handleAccessibility: ChatWidthAccessibility?
+
     init(cursor: NSCursor) {
         self.cursor = cursor
         super.init(frame: .zero)
@@ -125,5 +124,31 @@ final class ResizeCursorView: NSView {
         for area in trackingAreas { removeTrackingArea(area) }
         // 앱이 뒤에 있거나 비활성 패널이어도 커서가 바뀌도록 `.activeAlways`.
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    // MARK: 접근성(L2): 값은 지금 채팅 너비 정수(pt), 증가·감소는 24pt씩(최소·최대에서 멈춤은 모델이 지킨다).
+
+    override func isAccessibilityElement() -> Bool { handleAccessibility != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { handleAccessibility == nil ? nil : .slider }
+    override func accessibilityLabel() -> String? { handleAccessibility?.label }
+    override func accessibilityValue() -> Any? { handleAccessibility.map { NSNumber(value: Int($0.chat.rounded())) } }
+    override func accessibilityValueDescription() -> String? { handleAccessibility.map { ChatWidthHandle.accessibilityValue($0.chat) } }
+    override func accessibilityMinValue() -> Any? { handleAccessibility.map { NSNumber(value: Int($0.range.lowerBound.rounded())) } }
+    override func accessibilityMaxValue() -> Any? { handleAccessibility.map { NSNumber(value: Int($0.range.upperBound.rounded())) } }
+    override func accessibilityOrientation() -> NSAccessibilityOrientation { .horizontal }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    override func accessibilityPerformIncrement() -> Bool { adjust(1) }
+    override func accessibilityPerformDecrement() -> Bool { adjust(-1) }
+
+    private func adjust(_ steps: Int) -> Bool {
+        guard let handleAccessibility else { return false }
+        handleAccessibility.adjust(steps)
+        // SwiftUI 가 다시 그려 `updateNSView`로 새 값을 넣기 전에 읽혀도 맞도록, 바로 반영된 값을 미리 적어 둔다.
+        let step = TerminalColumnLayout.adjustStep * CGFloat(steps)
+        let range = handleAccessibility.range
+        self.handleAccessibility?.chat = min(max(handleAccessibility.chat + step, range.lowerBound), range.upperBound)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+        return true
     }
 }

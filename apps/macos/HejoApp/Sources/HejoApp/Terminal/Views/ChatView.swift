@@ -111,6 +111,8 @@ struct MessageList: View {
     let model: TerminalModel
     let topic: Topic
     @Environment(\.palette) private var palette
+    /// 맨 아래로 내려 정착한 마지막 주제(10단계 보완 2, S16). 정착 전에는 행 나타남을 불러오기에 알리지 않는다(`MessageScrollPolicy`).
+    @Local private var settledTopicID: String?
 
     var body: some View {
         let state = model.messages
@@ -126,7 +128,11 @@ struct MessageList: View {
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [])
                             .id(message.id)
-                            .onAppear { model.submit(.messageRowAppeared(message.id)) }
+                            .onAppear {
+                                if MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {
+                                    model.submit(.messageRowAppeared(message.id))
+                                }
+                            }
                     }
                     ForEach(model.pendingForSelectedTopic) { item in
                         PendingCard(item: item, members: members, model: model).id("pending-" + item.id)
@@ -139,11 +145,17 @@ struct MessageList: View {
                 .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
-            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다.
+            // 주제를 열면 첫 페이지가 온 뒤 맨 아래(최신)로 내려 정착한다. 정착 전엔 과거 페이지를 부르지 않는다(S16: 실패 답의 '다시 시도'가 보이게).
+            .onAppear { settleAtBottom(proxy, loaded: state.hasLoadedInitialPage) }
+            .onChange(of: state.hasLoadedInitialPage) { _, loaded in settleAtBottom(proxy, loaded: loaded) }
+            // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다(정착 뒤 사용자가 위로 올린 경우만).
             .onChange(of: state.items.first?.id) { old, _ in
-                if let old { proxy.scrollTo(old, anchor: .top) }
+                if MessageScrollPolicy.keepsPositionOnPrepend(topicID: topic.id, settledTopicID: settledTopicID, previousFirstID: old), let old {
+                    proxy.scrollTo(old, anchor: .top)
+                }
             }
             .onChange(of: state.items.last?.id) { _, _ in
+                guard MessageScrollPolicy.isSettled(topicID: topic.id, settledTopicID: settledTopicID) else { return }
                 withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: model.pendingForSelectedTopic.count) { _, _ in
@@ -155,6 +167,19 @@ struct MessageList: View {
 
     private var gateCode: String {
         TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == topic.projectID } ?? 0) + 1)
+    }
+
+    /// 첫 페이지를 받았으면 맨 아래로 내리고, 게으른 목록이 실제 행 높이를 잰 뒤 한 번 더 내린 다음 정착으로 표시한다.
+    private func settleAtBottom(_ proxy: ScrollViewProxy, loaded: Bool) {
+        let topicID = topic.id
+        guard MessageScrollPolicy.shouldSettle(topicID: topicID, settledTopicID: settledTopicID, hasLoadedInitialPage: loaded) else { return }
+        proxy.scrollTo("bottom", anchor: .bottom)
+        Task { @MainActor in
+            try? await Task.sleep(for: MessageScrollPolicy.settleCorrectionDelay)
+            guard model.selectedTopicID == topicID else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
+            settledTopicID = topicID
+        }
     }
 
     /// 위쪽(과거) 불러오기 상태: 실패하면 이미 보인 메시지를 두고 그 자리에 재시도.

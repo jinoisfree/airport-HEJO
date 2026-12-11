@@ -81,6 +81,12 @@ import Testing
             self.sprite = PetLayout.constrainedSprite(CGRect(origin: origin, size: self.sprite.size), screen: screen.visible, screenFrame: screen.frame)
             return self.sprite
         }
+        // 창을 따라갈 때는 컨트롤러처럼 화면 제한 없이 놓는다(10단계 보완 2).
+        docking.followPet = { [unowned self] origin in
+            self.placeCalls.append(origin)
+            self.sprite = CGRect(origin: origin, size: self.sprite.size)
+            return self.sprite
+        }
         docking.persistPetPosition = { [unowned self] in self.persisted += 1 }
         docking.isOpen = { [unowned self] in self.flow.isOpenOrOpening }
         flow.onWillOpen = { [unowned self] in self.docking.placeForOpening() }
@@ -288,40 +294,42 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         #expect(rig.placeCalls.count == deltas.count)                   // 펫 놓기도 이동마다 1회
     }
 
-    // 규칙(원본 T3·핵심 2): 화면 가장자리에서는 펫도 창도 제한된다. 가장자리에서 돌아오면 창 크기도 돌아온다.
-    @Test func draggingToTheEdgeConstrainsBothAndTheSizeComesBack() {
+    // 규칙(10단계 보완 2, 원본 T3를 바꿈): 화면 가장자리에서는 펫만 화면 안으로 제한되고, 창은 펫이 실제로 움직인 만큼만 평행 이동한다
+    // (창을 따로 화면 안으로 밀지 않는다 — 밀면 펫과 창의 이동량이 달라졌다). 크기는 바뀌지 않고, 돌아오면 처음 자리로 돌아온다.
+    @Test func draggingToTheEdgeConstrainsThePetAndMovesTheWindowByThePetsAmount() {
         let rig = DockRig(pet: CGPoint(x: 700, y: 650), size: CGSize(width: 1000, height: 500))
         rig.open()
-        let visible = rig.screens[0].visible
-        let start = rig.host.frame.size
+        let petStart = rig.sprite.origin, frameStart = rig.host.frame
         for target in [CGPoint(x: -5000, y: -5000), CGPoint(x: 5000, y: 5000), CGPoint(x: 5000, y: -5000), CGPoint(x: -5000, y: 5000)] {
             #expect(rig.docking.drag(to: target))
             #expect(rig.body.minX >= 4 - 0.01 && rig.body.maxX <= 1796 + 0.01 && rig.body.minY >= 34 - 0.01 && rig.body.maxY <= 1200 + 0.01)
-            #expect(visible.contains(rig.host.frame))
+            #expect(same(rig.host.frame, frameStart.offsetBy(dx: rig.sprite.minX - petStart.x, dy: rig.sprite.minY - petStart.y)))
             #expect(contentClear(of: rig.host.frame, body: rig.body))
         }
-        #expect(rig.docking.drag(to: CGPoint(x: 700, y: 650)))
-        #expect(rig.host.frame.size == start)                          // 가장자리에서 줄었다가 돌아와도 선호 크기
+        #expect(rig.docking.drag(to: petStart))
+        #expect(same(rig.host.frame, frameStart))
         rig.docking.endDrag()
         #expect(rig.docking.preferredSize == CGSize(width: 1000, height: 500))
     }
 
-    // 규칙(원본 T3·핵심 2): 두 화면에서는 펫이 있는 화면 기준으로 제한한다.
+    // 규칙(원본 T3·핵심 2): 두 화면에서는 펫이 있는 화면 기준으로 펫을 제한한다. 창은 펫과 같은 만큼 움직인다(10단계 보완 2).
     @Test func twoDisplaysConstrainToTheDisplayUnderThePet() {
         let left = PetDisplay(frame: CGRect(x: -1400, y: 0, width: 1400, height: 900), visible: CGRect(x: -1400, y: 0, width: 1400, height: 880))
         let right = PetDisplay(frame: CGRect(x: 0, y: 0, width: 1800, height: 1200), visible: CGRect(x: 0, y: 30, width: 1800, height: 1140))
         let rig = DockRig(pet: CGPoint(x: -900, y: 300), size: CGSize(width: 800, height: 400), screens: [left, right])
         rig.open()
         #expect(left.visible.contains(rig.host.frame))
+        let petStart = rig.sprite.origin, frameStart = rig.host.frame
+        func attached() -> Bool { same(rig.host.frame, frameStart.offsetBy(dx: rig.sprite.minX - petStart.x, dy: rig.sprite.minY - petStart.y)) }
         // 왼쪽 화면 왼쪽 끝 밖으로: 왼쪽 화면 기준 제한.
         #expect(rig.docking.drag(to: CGPoint(x: -9000, y: 300)))
-        #expect(close(rig.body.minX, -1400 + 4) && left.visible.contains(rig.host.frame))
+        #expect(close(rig.body.minX, -1400 + 4) && attached())
         // 오른쪽 화면 안으로 끌면 그 화면 기준.
         #expect(rig.docking.drag(to: CGPoint(x: 600, y: 300)))
-        #expect(right.visible.contains(rig.host.frame) && right.frame.contains(rig.body))
+        #expect(right.frame.contains(rig.body) && attached())
         // 오른쪽 화면 오른쪽 끝 밖으로: 오른쪽 화면 기준 제한.
         #expect(rig.docking.drag(to: CGPoint(x: 9000, y: 300)))
-        #expect(close(rig.body.maxX, 1800 - 4) && right.visible.contains(rig.host.frame))
+        #expect(close(rig.body.maxX, 1800 - 4) && attached())
         #expect(contentClear(of: rig.host.frame, body: rig.body))
         rig.docking.endDrag()
     }
@@ -346,15 +354,34 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         #expect(rig.host.writes.isEmpty && rig.host.notifications == 6)
     }
 
-    // 규칙(핵심 3): 창을 화면 밖 가까이 끌어도 펫은 화면 안에 머물고, 되돌리면 붙은 자리로 돌아온다.
-    @Test func petStaysOnScreenWhenTheWindowIsDraggedAway() {
+    // 규칙(10단계 보완 2, 핵심 3을 바꿈): 창을 화면 가장자리 밖으로 끌어도 펫은 제한되지 않고 창과 정확히 같은 만큼 따라간다
+    // (AX 스모크 PET: 오른쪽 가장자리 근처에서 창 +40 → 펫이 제한돼 덜 움직였다). 되돌리면 붙은 자리로 돌아온다.
+    @Test func petFollowsTheWindowPastTheScreenEdge() {
         let rig = DockRig(pet: CGPoint(x: 700, y: 650))
         rig.open()
         let petStart = rig.sprite.origin, frameStart = rig.host.frame
         rig.host.userSetFrame(frameStart.offsetBy(dx: 5000, dy: 0))
-        #expect(rig.body.maxX <= 1796 + 0.01)
+        #expect(close(rig.sprite.minX, petStart.x + 5000) && close(rig.sprite.minY, petStart.y))
         rig.host.userSetFrame(frameStart)
         #expect(close(rig.sprite.minX, petStart.x) && close(rig.sprite.minY, petStart.y))
+        // 화면 밖으로 따라간 펫을 끌면 펫은 화면 안으로 들어오고 창도 같은 만큼 움직인다.
+        rig.host.userSetFrame(frameStart.offsetBy(dx: 1200, dy: 0))
+        let frameOut = rig.host.frame, petOut = rig.sprite.origin
+        #expect(rig.docking.drag(to: CGPoint(x: petOut.x - 10, y: petOut.y)))
+        #expect(rig.body.maxX <= 1796 + 0.01)
+        #expect(same(rig.host.frame, frameOut.offsetBy(dx: rig.sprite.minX - petOut.x, dy: 0)))
+        rig.docking.endDrag()
+    }
+
+    // 규칙(10단계 보완 2): 늦게 도착한 옛 창 알림은 지금 창 프레임을 다시 읽어 처리하므로 펫을 옛 자리로 되돌리지 않는다.
+    @Test func staleWindowNotificationDoesNotPullThePetBack() {
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650))
+        rig.open()
+        let petStart = rig.sprite.origin, frameStart = rig.host.frame
+        rig.host.userSetFrame(frameStart.offsetBy(dx: 30, dy: 0))
+        rig.placeCalls = []
+        rig.docking.hostFrameChanged(frameStart)                       // 옛 프레임을 실은 늦은 알림
+        #expect(rig.placeCalls.isEmpty && close(rig.sprite.minX, petStart.x + 30))
     }
 
     // 규칙(핵심 4): 창 크기를 바꾸면 펫이 머리 위 같은 가로 비율 자리에 다시 앉는다. 크기는 저장된다.

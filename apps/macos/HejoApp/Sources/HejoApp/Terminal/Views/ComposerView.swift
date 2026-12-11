@@ -54,15 +54,15 @@ struct ComposerView: View {
                 sendOrStop
             }
         }
-        // 10단계 추가 1(개정): 탑승권 머리(76)가 커진 만큼 위·바깥 아래 여백을 2pt씩 줄여 창 높이 700에서 메시지 목록 70%를 지킨다.
-        .padding(EdgeInsets(top: 10, leading: 16, bottom: 8, trailing: 12))
+        // 시안 v23 여백(위 12·바깥 아래 12). 10단계 보완 2: 목록 비율 기준을 60%로 바꾸면서 D5가 줄였던 여백(10)을 되돌렸다.
+        .padding(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 12))
         .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(palette.composerBorder, lineWidth: 1))
         .overlay(alignment: .topLeading) {
             if let mention { mentionList(mention.members, query: mention.query).alignmentGuide(.top) { $0[.bottom] + 6 } }
         }
         .foregroundStyle(palette.composerInk)
-        .padding(EdgeInsets(top: 0, leading: 12, bottom: 10, trailing: 12))
+        .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
         .onDrop(of: [.fileURL], isTargeted: nil, perform: dropFiles)
         .onAppear { model.composerTargetChanged(profile: recipient.primaryProfile) }
         .onChange(of: recipient.primaryProfile) { _, profile in model.composerTargetChanged(profile: profile) }

@@ -3,8 +3,10 @@
 // 터미널 창(`TerminalWindowController`)을 펼치고 접는다(`PetTerminalFlow`). 자세·말풍선은 HejoCore 상태(`PetSnapshot`)에서 정한다.
 // 위치 기억·화면 바뀜 복구·화면 잠김 때 멈춤·동작 줄이기 규칙은 원본과 같다.
 // 10단계 추가 2(갈래 E): 원본의 펫 기준 배치를 이식했다. 터미널을 열 때 `PetPlacement(expanded:)` 규칙으로 창 프레임을 정하고, 펫을 끌면 창이
-// 같이 움직이며(`dragged(by:)`), 창을 끌거나 크기를 바꾸면 펫이 따라온다(`PetTerminalDocking`). 터미널이 보이는 동안 펫 패널은 창보다 한 단계
+// 같이 움직이며(`PetTerminalDocking.drag`), 창을 끌거나 크기를 바꾸면 펫이 따라온다(`PetTerminalDocking`). 터미널이 보이는 동안 펫 패널은 창보다 한 단계
 // 위에 떠서 창 머리에 걸터앉는다. 동작 줄이기에서도 붙어 다니고 변형만 없다. 전체 화면 창과는 붙지 않는다.
+// 10단계 보완 2(갈래 E): 터미널이 열려 있는 동안 펫 패널은 펫 칸만 감싼다(`PetPlacement(dockedSprite:)`, 숨은 말풍선 자리를 빼서 패널이 펫과
+// 1:1로 움직인다). 창을 따라갈 때는 화면 제한 없이 놓고(`placePet(at:constrained: false)`), 여닫기가 끝나면 말풍선 자리를 다시 맞춘다.
 import AppKit
 import Observation
 import HejoCore
@@ -110,6 +112,11 @@ final class PetController: NSObject {
             self.placePet(at: origin)
             return self.placementTarget?.globalSprite
         }
+        docking.followPet = { [weak self] origin in
+            guard let self else { return nil }
+            self.placePet(at: origin, constrained: false)
+            return self.placementTarget?.globalSprite
+        }
         docking.persistPetPosition = { [weak self] in self?.endPetDrag() }
         docking.isOpen = { [weak self] in self?.flow.isOpenOrOpening ?? false }
         self.docking = docking
@@ -127,7 +134,16 @@ final class PetController: NSObject {
             guard let self else { return }
             if on { self.clock.start(for: self.genie.panel) } else { self.clock.stop() }
         }
-        flow.onSettled = { [weak self] _ in self?.refresh(); self?.refreshPanelLevel() }
+        flow.onSettled = { [weak self] opened in
+            guard let self else { return }
+            self.refresh()
+            // 열리면 숨은 말풍선 자리를 빼고(펫은 그 자리 그대로), 닫히면 말풍선 자리를 되살리며 펫을 화면 안으로 들인다.
+            if let origin = self.placementTarget?.anchorOrigin {
+                self.placePet(at: origin, constrained: !opened)
+                if !opened { self.endPetDrag() }
+            }
+            self.refreshPanelLevel()
+        }
         clock.replaceTick { [weak self] _ in self?.flow.tick() }
         pet.reduceMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.terminalOpenProvider = { [weak self] in self?.flow.isOpenOrOpening ?? false }
@@ -140,7 +156,7 @@ final class PetController: NSObject {
         pet.onDragEnded = { [weak self] in self?.endPetDrag(); self?.docking.endDrag() }
         pet.onBubbleSize = { [weak self] in
             guard let self, let origin = self.placementTarget?.anchorOrigin else { return }
-            self.placePet(at: origin)
+            self.placePet(at: origin, constrained: !self.flow.isOpenOrOpening)
         }
         pet.onMenu = { [weak self] event in self?.showMenu(event) }
         let card = BubbleReplyCard()
@@ -337,12 +353,15 @@ final class PetController: NSObject {
     // MARK: 배치
 
     /// 펫 몸을 `origin`에 두고 말풍선을 위나 아래에 맞춘다. 높이는 몸통이 메뉴 막대를 넘으면 그 위로 올린다.
-    func placePet(at origin: CGPoint) {
+    /// 터미널이 열려 있으면 말풍선이 숨어 있으므로 패널은 펫 칸만 감싼다. `constrained`가 `false`면(창을 따라갈 때) 화면 안으로 제한하지 않는다.
+    func placePet(at origin: CGPoint, constrained: Bool = true) {
         let sprite = CGRect(origin: origin, size: PetLayout(scale: pet.petScale).spriteSize)
         let foot = PetLayout.visibleSprite(in: sprite)
         let screen = PetDisplay.nearest(to: CGPoint(x: foot.midX, y: foot.minY), in: displays())
-        let target = PetPlacement(spriteOrigin: origin, scale: pet.petScale, visibleFrame: screen.visible, screenFrame: screen.frame,
-                                  bubbleSize: pet.foldedSize)
+        let target = flow.isOpenOrOpening
+            ? PetPlacement(dockedSprite: constrained ? PetLayout.constrainedSprite(sprite, screen: screen.visible, screenFrame: screen.frame) : sprite)
+            : PetPlacement(spriteOrigin: origin, scale: pet.petScale, visibleFrame: screen.visible, screenFrame: screen.frame,
+                           bubbleSize: pet.foldedSize)
         placementTarget = target
         CATransaction.begin(); CATransaction.setDisableActions(true)
         panel.setFrame(target.windowFrame, display: false)
@@ -351,7 +370,7 @@ final class PetController: NSObject {
         CATransaction.commit()
     }
 
-    /// 펫을 끄는 중 한 번 움직인다. 터미널이 붙어 있으면 `dragged(by:)`로 펫과 창을 함께 옮기고, 아니면 펫만 옮긴다.
+    /// 펫을 끄는 중 한 번 움직인다. 터미널이 붙어 있으면 펫과 창을 같은 만큼 옮기고(`PetTerminalDocking.drag`), 아니면 펫만 옮긴다.
     private func dragPet(to origin: CGPoint) {
         if !docking.drag(to: origin) { placePet(at: origin) }
     }

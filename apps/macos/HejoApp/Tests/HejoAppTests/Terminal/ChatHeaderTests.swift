@@ -66,10 +66,10 @@ import Testing
         #expect(wide == BoardingPassMetrics.headerHeight && narrow == BoardingPassMetrics.headerHeight)
     }
 
-    // 창(채팅 영역) 높이 700에서 메시지 목록 높이 / 채팅 영역 높이 ≥ 0.70.
+    // 창(채팅 영역) 높이 700에서 메시지 목록 높이 / 채팅 영역 높이 ≥ 0.60(10단계 보완 2 기준), 머리와 목록은 겹치지 않는다(h_headerIsStackedAboveListWithoutOverlap).
     // 가정: 안내 줄(notice) 없음, 머리 아래 간격(10)은 목록 안쪽 위 여백이라 목록에 든다, 입력창 높이는 실제 `ComposerView`를 같은 폭에 그려 잰 값.
     // 머리는 모든 장면 중 가장 큰 높이를 쓴다(최악 경우).
-    @Test func h_messageListUsesAtLeastSeventyPercentOfChatArea() async throws {
+    @Test func h_messageListUsesAtLeastSixtyPercentOfChatArea() async throws {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }
         await h.loadComposer()
@@ -84,7 +84,10 @@ import Testing
         let ratio = ChatHeaderLayout.messageListRatio(chatHeight: Self.chatHeight, header: header, composer: composer)
         print("LIST-RATIO header=\(header) composer=\(composer) list=\(list) ratio=\(ratio)")
         #expect(composer > 40 && composer < 300, "입력창 높이를 믿을 수 없다: \(composer)")
+        #expect(ChatHeaderLayout.minMessageListRatio == 0.60)
         #expect(ratio >= ChatHeaderLayout.minMessageListRatio, "메시지 목록 비율 \(ratio) < \(ChatHeaderLayout.minMessageListRatio)")
+        // 머리 높이 + 목록 높이 + 입력창 높이 ≤ 채팅 영역(겹침 없음).
+        #expect(header + list + composer <= Self.chatHeight + 0.5)
 
         #expect(worstHeader == BoardingPassMetrics.headerHeight)
     }

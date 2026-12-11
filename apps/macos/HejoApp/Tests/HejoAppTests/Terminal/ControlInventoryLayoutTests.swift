@@ -136,20 +136,21 @@ import Testing
     }
 
     // L2: 손잡이는 이름 '채팅 너비 조절'의 조절 가능 요소(증가·감소)이고 좌우 크기 조절 커서를 쓴다. 두 번 누르면 기본값.
-    // (접근성 트리는 창 없는 호스팅 뷰에서 만들어지지 않아 상수와 소스로 확인하고, 실제 AX 동작은 scripts/ui-smoke가 확인한다.)
+    // (실제 AX 트리의 역할·값·증가·감소는 ChatWidthHandleAXTests가 실제 창에 띄워 확인하고, 다른 프로세스에서의 동작은 scripts/ui-smoke가 확인한다.)
     @Test func l2_handleIsAnAdjustableElementNamedChatWidth() throws {
         #expect(ChatWidthHandle.accessibilityName == "채팅 너비 조절")
         #expect(ChatWidthHandle.cursor == NSCursor.resizeLeftRight)
         #expect(ResizeCursorView(cursor: ChatWidthHandle.cursor).cursor == NSCursor.resizeLeftRight)
         #expect(TerminalColumnLayout.adjustStep == 24)
         let source = try SourceFiles.terminalView("ChatWidthHandle.swift")
-        #expect(source.contains(".accessibilityLabel(Self.accessibilityName)"))
-        #expect(source.contains(".accessibilityAdjustableAction"))
-        // AX 역할이 값 있는 요소(AXSlider)가 되도록 슬라이더로 대신 보이고, 값은 `NNNpt`다.
-        #expect(source.contains(".accessibilityRepresentation") && source.contains("Slider(value:"))
-        #expect(source.contains(".accessibilityValue(Self.accessibilityValue(chat))"))
+        // SwiftUI 손잡이 모양은 접근성에서 숨기고(값 없는 AXUnknown 방지), AppKit 뷰가 AXSlider(값·증가·감소)를 맡는다.
+        #expect(source.contains(".accessibilityHidden(true)") && !source.contains(".accessibilityRepresentation"))
+        #expect(source.contains("accessibilityRole() -> NSAccessibility.Role?") && source.contains(".slider"))
+        #expect(source.contains("override func accessibilityPerformIncrement()") && source.contains("override func accessibilityPerformDecrement()"))
+        // 접근성 없는 커서 영역은 접근성에 나타나지 않는다.
+        #expect(!ResizeCursorView(cursor: ChatWidthHandle.cursor).isAccessibilityElement())
         #expect(ChatWidthHandle.accessibilityValue(448) == "448pt" && ChatWidthHandle.accessibilityValue(471.6) == "472pt")
-        #expect(source.contains("model.adjustChatWidth(steps: 1)") && source.contains("model.adjustChatWidth(steps: -1)"))
+        #expect(source.contains("model.adjustChatWidth(steps: steps)"))
         #expect(source.contains("onTapGesture(count: 2)") && source.contains("model.resetChatWidth()"))
         #expect(source.contains("DragGesture") && source.contains("coordinateSpace: .global"))
         // 손잡이는 연결선 자리 너비(32)다.

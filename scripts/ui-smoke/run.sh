@@ -744,7 +744,7 @@ test_I6() {
   if [ "$ok" = 1 ]; then rec PASS I6 "허용 칩 Accept edits·추론 칩 High → PUT settings 부분 저장(agent_settings 확인); 모델 칩·단축키는 미검증"; else rec FAIL I6 "$why"; dbg_tree I6; fi
 }
 
-# BP1(10단계 추가): 채팅 머리(탑승권, 표 64pt) 높이 ≤ 80pt(바깥 여백 포함, 시안 boarding-mock.html)이고 메시지 목록이 머리 아래에 따로 놓여 채팅 영역의 70% 이상을 쓴다.
+# BP1(10단계 추가): 채팅 머리(탑승권, 표 64pt) 높이 ≤ 80pt(바깥 여백 포함, 시안 boarding-mock.html)이고 메시지 목록이 머리 아래에 따로 놓여 채팅 영역의 60% 이상을 쓴다.
 #   머리 AX 라벨 '탑승권 HJ…, 제목, 상태' 형식 유지, '대화 복사' 버튼(AX 이름 '대화 복사', id chat.copyConversation)이 머리 줄 안에 있다.
 #   높이는 AX 위치·크기(`ax-helper frames`)로 재고 계산은 check-layout.py 가 한다(기준 상수·한계는 그 파일 머리말).
 test_BP1() {
