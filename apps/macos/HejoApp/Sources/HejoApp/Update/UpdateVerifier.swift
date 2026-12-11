@@ -1,0 +1,132 @@
+// 받은 압축 파일과 풀어 낸 번들을 설치된 앱에 손대기 전에 확인한다: 크기·SHA-256 → ditto로 풀기 → 번들 하나·번들 id·
+// 버전·빌드·실행 파일·codesign. 하나라도 어기면 `UpdateFailure`를 던지고, 폴더 정리는 호출자(`AppUpdater`)가 한다.
+import CryptoKit
+import Foundation
+import HejoCore
+
+/// 업데이트를 멈춘 이유. `message`는 정보 탭에 그대로 보인다(경로·비밀 없음).
+enum UpdateFailure: Error, Equatable, Sendable {
+    case notConnected
+    case releaseInvalid
+    case workspace
+    case sizeMismatch
+    case hashMismatch
+    case unzipFailed
+    case bundleMissing
+    case wrongBundleIdentifier
+    case versionMismatch
+    case executableMissing
+    case signatureInvalid
+    case releaseChangedAgain
+    case launchFailed
+
+    var message: String {
+        switch self {
+        case .notConnected: return "서버에 연결되어 있지 않아요"
+        case .releaseInvalid: return "서버의 업데이트 정보가 올바르지 않아요"
+        case .workspace: return "업데이트를 받을 임시 폴더를 만들지 못했어요"
+        case .sizeMismatch: return "받은 파일의 크기가 서버 정보와 달라요"
+        case .hashMismatch: return "받은 파일의 SHA-256이 서버 정보와 달라요"
+        case .unzipFailed: return "받은 파일을 풀지 못했어요"
+        case .bundleMissing: return "받은 파일 안에 HEJO.app 하나만 있어야 해요"
+        case .wrongBundleIdentifier: return "받은 앱의 번들 ID가 HEJO가 아니에요"
+        case .versionMismatch: return "받은 앱의 버전·빌드가 서버 정보와 달라요"
+        case .executableMissing: return "받은 앱에 실행 파일이 없어요"
+        case .signatureInvalid: return "받은 앱의 서명을 확인하지 못했어요"
+        case .releaseChangedAgain: return "받는 동안 서버의 빌드가 또 바뀌었어요. 잠시 뒤 다시 확인해 주세요"
+        case .launchFailed: return "업데이트 도우미를 시작하지 못했어요"
+        }
+    }
+}
+
+/// 받은 압축 파일에서 설치할 번들을 만들어 확인한다. 시험은 가짜를 넣는다.
+protocol UpdatePreparing: Sendable {
+    /// `folder.archive`를 확인하고 `folder.extracted`에 풀어 확인한 `HEJO.app`의 위치를 돌려준다.
+    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> URL
+}
+
+struct UpdateVerifier: UpdatePreparing {
+    static let appName = "HEJO.app"
+    static let ditto = "/usr/bin/ditto"
+    static let codesign = "/usr/bin/codesign"
+
+    var processes: any UpdateProcessRunning
+
+    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> URL {
+        try await verifyArchive(folder.archive, against: release)
+        try await extract(folder.archive, into: folder.extracted)
+        // 풀었으면 압축 파일은 필요 없다(임시 폴더 크기를 줄인다).
+        try? FileManager.default.removeItem(at: folder.archive)
+        return try await verifyBundle(in: folder.extracted, against: release)
+    }
+
+    /// 크기가 정확히 같고 SHA-256(소문자 16진)이 같아야 한다. 해시는 메인 스레드 밖에서 조각으로 읽어 계산한다.
+    func verifyArchive(_ archive: URL, against release: AppRelease) async throws {
+        let size = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value
+        guard let size, size == Int64(release.size) else { throw UpdateFailure.sizeMismatch }
+        let digest = try await Task.detached(priority: .utility) { try Self.sha256(of: archive) }.value
+        guard digest == release.sha256.lowercased() else { throw UpdateFailure.hashMismatch }
+    }
+
+    static func sha256(of file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    func extract(_ archive: URL, into folder: URL) async throws {
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard try await processes.run(Self.ditto, ["-x", "-k", archive.path, folder.path]) == 0 else {
+                throw UpdateFailure.unzipFailed
+            }
+        } catch let failure as UpdateFailure {
+            throw failure
+        } catch {
+            throw UpdateFailure.unzipFailed
+        }
+    }
+
+    /// 맨 위에 `HEJO.app` 하나만(심볼릭 링크가 아닌 폴더), 번들 id·버전·빌드가 서버 정보와 같고,
+    /// `CFBundleExecutable`이 가리키는 실행 파일이 있고, `codesign --verify --deep --strict`가 통과해야 한다.
+    func verifyBundle(in folder: URL, against release: AppRelease) async throws -> URL {
+        let fileManager = FileManager.default
+        let entries = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+        guard entries == [Self.appName] else { throw UpdateFailure.bundleMissing }
+        let bundle = folder.appendingPathComponent(Self.appName, isDirectory: true)
+        let values = try? bundle.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard values?.isDirectory == true, values?.isSymbolicLink != true else { throw UpdateFailure.bundleMissing }
+
+        let plistURL = bundle.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { throw UpdateFailure.bundleMissing }
+        guard plist["CFBundleIdentifier"] as? String == AppBuildInfo.bundleIdentifier else {
+            throw UpdateFailure.wrongBundleIdentifier
+        }
+        guard plist["CFBundleVersion"] as? String == release.build,
+              plist["CFBundleShortVersionString"] as? String == release.version
+        else { throw UpdateFailure.versionMismatch }
+        guard let executable = plist["CFBundleExecutable"] as? String, Self.isPlainName(executable) else {
+            throw UpdateFailure.executableMissing
+        }
+        let executableURL = bundle.appendingPathComponent("Contents/MacOS", isDirectory: true).appendingPathComponent(executable)
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: executableURL.path, isDirectory: &isDirectory), !isDirectory.boolValue,
+              fileManager.isExecutableFile(atPath: executableURL.path)
+        else { throw UpdateFailure.executableMissing }
+
+        let status = (try? await processes.run(Self.codesign, ["--verify", "--deep", "--strict", bundle.path])) ?? -1
+        guard status == 0 else { throw UpdateFailure.signatureInvalid }
+        return bundle
+    }
+
+    /// 경로 구분자·`.`·`..`가 없는 평범한 파일 이름.
+    static func isPlainName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+}

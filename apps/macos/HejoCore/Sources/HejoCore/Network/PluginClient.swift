@@ -430,6 +430,24 @@ public struct PluginClient: Sendable {
             Summary.self, path: "/summary", query: [("utc_offset_minutes", utcOffsetMinutes.map(String.init))])
     }
 
+    // MARK: app release
+
+    /// 서버에 게시된 최신 앱 빌드(계약 6절 앱 자체 갱신). 게시된 것이 없으면 `.notFound(.appRelease, _)`.
+    public func appRelease() async throws -> AppRelease {
+        try await core.getJSON(AppRelease.self, path: "/app/release")
+    }
+
+    /// 게시된 앱 압축 파일을 `file`에 내려받는다. `build`가 더는 지금 빌드가 아니면 `.conflict(.appReleaseChanged, _)`,
+    /// 본문이 `maxBytes`를 넘으면 `DownloadLimitExceeded`. 크기·해시 확인은 호출자의 몫이다. 쓴 바이트 수를 돌려준다.
+    @discardableResult
+    public func downloadAppRelease(
+        build: String, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void = { _ in }
+    ) async throws -> Int64 {
+        try await core.download(
+            path: "/app/release/archive", query: [("build", build)], accept: "application/zip",
+            to: file, maxBytes: maxBytes, progress: progress)
+    }
+
     // MARK: events
 
     /// SSE 이벤트 스트림. `since`는 마지막으로 받은 이벤트 `id`(그 뒤 이벤트만 온다).

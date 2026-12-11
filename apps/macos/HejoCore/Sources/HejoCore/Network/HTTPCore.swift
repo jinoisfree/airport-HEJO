@@ -6,6 +6,10 @@ struct HTTPCore: Sendable {
     static let requestTimeout: TimeInterval = 15
     /// SSE 유휴 제한 시간(초). 서버가 `SSE_KEEPALIVE_SECONDS`(15초)마다 주석 줄을 보내므로 그 몇 배로 둔다.
     static let streamIdleTimeout: TimeInterval = 75
+    /// 내려받기 유휴 제한 시간(초): 이 시간 동안 바이트가 하나도 오지 않으면 실패한다.
+    static let downloadIdleTimeout: TimeInterval = 60
+    /// 내려받기 전체 제한 시간(초). 200 MiB를 느린 연결로 받아도 넉넉한 1시간.
+    static let downloadResourceTimeout: TimeInterval = 3600
 
     let baseURL: URL
     /// 경로 앞에 붙는 마운트 접두(플러그인은 `/api/plugins/hejo_app`, Hermes 표준 API는 빈 문자열).
@@ -115,6 +119,27 @@ struct HTTPCore: Sendable {
             throw HejoError.classify(status: stream.status, body: body)
         }
         return stream
+    }
+}
+
+extension HTTPCore {
+    /// 본문을 `file`에 쓰는 GET. 2xx가 아니면 계약대로 분류한 `HejoError`를 던지고 파일은 남지 않는다. 쓴 바이트 수를 돌려준다.
+    func download(
+        path: String, query: Query = [], accept: String, to file: URL, maxBytes: Int64,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> Int64 {
+        let request = try makeRequest(method: "GET", path: path, query: query, accept: accept, timeout: HTTPCore.downloadIdleTimeout)
+        let response: HTTPResponse
+        do {
+            response = try await transport.download(request, to: file, maxBytes: maxBytes, progress: progress)
+        } catch {
+            throw HejoError.fromTransport(error)
+        }
+        guard (200..<300).contains(response.status) else {
+            throw HejoError.classify(status: response.status, body: response.body)
+        }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        return (attributes?[.size] as? NSNumber)?.int64Value ?? 0
     }
 }
 

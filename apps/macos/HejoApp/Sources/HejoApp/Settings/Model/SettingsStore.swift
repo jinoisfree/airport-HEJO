@@ -31,11 +31,14 @@ enum SettingsKeys {
     /// 본문 글자 크기(숫자, `BodyTextSize`). 일반 탭에서 고르고 채팅 서식(`Terminal/Markdown`)이 읽는다.
     static let chatBodySize = prefix + "chat.bodySize"
 
+    // 정보(앱 자체 업데이트)
+    static let autoUpdate = prefix + "about.autoUpdate"
+
     /// 이 저장소가 쓰는 모든 키(시험이 비밀값 이름이 없는지, 접두어가 맞는지 확인한다).
     static var all: [String] {
         [launchAtLogin, showMenuBarIcon, hotKeyEnabled, hotKeyCode, hotKeyModifiers, theme, reduceMotion, servers,
          notificationDisplay, notificationSound, chatSendKey, chatDefaultSendMode, chatToolDisplay, chatMessageButtons,
-         chatBodySize]
+         chatBodySize, autoUpdate]
             + NotificationKind.allCases.map(notify)
     }
 }
@@ -147,6 +150,14 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
     var bodyTextSize: BodyTextSize {
         get { BodyTextSize.read(from: defaults) }
         set { BodyTextSize.write(newValue, to: defaults); changed(SettingsKeys.chatBodySize) }
+    }
+
+    // MARK: 정보
+
+    /// 새 빌드를 알아서 받아 두고, 터미널 창이 닫혀 있을 때 설치한다(끄면 '지금 업데이트'를 눌러야 받는다).
+    var autoUpdate: Bool {
+        get { bool(SettingsKeys.autoUpdate, default: true) }
+        set { setBool(newValue, SettingsKeys.autoUpdate) }
     }
 
     // MARK: 서버 목록(S6·S9)

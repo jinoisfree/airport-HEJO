@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pet: PetController?
     private var settingsContext: SettingsContext?
     private var settingsWindow: SettingsWindowController?
+    private var updater: AppUpdater?
+    private var updateMenu: UpdateMenuItems?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 표준 편집 단축키(⌘C·⌘V 등)를 글 입력 칸에 전달할 주 메뉴. 메뉴 막대에는 보이지 않는다.
@@ -38,8 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             plugin: { await MainActor.run { model.pluginClient } },
             hermesStatus: { await MainActor.run { model.connectedStatus } })
         let pet = self.pet
+        // 앱 자체 업데이트(정보 탭·메뉴 막대). 터미널의 연결·창·보내기 상태를 보고 확인·받기·설치한다.
+        let store = SettingsStore()
+        let updater = AppUpdater.live(store: store, logFolder: AppInfo.defaultLogFolder)
+        self.updater = updater
+        updateMenu = UpdateMenuItems(updater: updater)
         let environment = SettingsEnvironment(
-            store: SettingsStore(),
+            store: store,
             services: SettingsServices.system(makeStatusMenu: { [weak self] in self?.makeStatusMenu() ?? NSMenu() }),
             api: api,
             switching: TerminalConnectionSwitcher(model: model, openTerminal: { [weak terminal] in terminal?.show(makeKey: true) }),
@@ -54,7 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pet?.showNotice(id: notice.id, title: notice.title, body: notice.body)
             },
             onMotionChange: nil,
-            onMenuBarChange: nil)
+            onMenuBarChange: nil,
+            updater: updater)
         let context = SettingsContext(environment)
         let window = SettingsWindowController(context: context)
         settingsContext = context
@@ -67,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let dispatcher = context?.notificationDispatcher else { return }
             Task { await dispatcher.handle(event) }
         }
+        updater.attach(terminal: terminal, pet: pet)
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()
     }
@@ -86,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         for command in MenuBarCommand.allCases {
             if command == .quit {
+                updateMenu?.addItems(to: menu)
                 let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: "")
                 settings.target = self
                 menu.addItem(settings)

@@ -59,14 +59,18 @@ struct ConnectionTabView: View {
 
 struct AboutTabView: View {
     @ObservedObject var model: AboutModel
+    var updater: AppUpdater?
 
     var body: some View {
         Form {
             Section("버전") {
                 LabeledContent("HEJO", value: model.appVersion)
+                LabeledContent("빌드", value: model.buildText)
+                if let commit = model.commitText { LabeledContent("커밋", value: commit) }
                 LabeledContent("Hermes", value: model.hermesVersion)
                 LabeledContent("계약", value: model.contractVersion)
             }
+            if let updater { AppUpdateSection(updater: updater) }
             Section("도구") {
                 Button("로그 폴더 열기") { model.openLogFolder() }
                     .disabled(!model.canOpenLogFolder)

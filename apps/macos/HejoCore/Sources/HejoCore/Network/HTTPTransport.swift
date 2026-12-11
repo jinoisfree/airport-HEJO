@@ -35,6 +35,47 @@ public struct HTTPStream: Sendable {
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> HTTPResponse
     func openStream(_ request: URLRequest) async throws -> HTTPStream
+    /// 본문을 메모리에 모으지 않고 `file`에 조각으로 쓴다(앱 압축 파일 내려받기). 2xx일 때만 파일을 만들고,
+    /// 2xx가 아니면 파일을 만들지 않고 오류 본문을 `HTTPResponse.body`로 돌려준다.
+    /// 본문이 `maxBytes`를 넘거나 `Content-Length`가 `maxBytes`보다 크면 받기를 멈추고 `DownloadLimitExceeded`를 던진다.
+    /// `progress`는 지금까지 쓴 바이트 수로 불린다(어느 스레드에서든).
+    func download(
+        _ request: URLRequest, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> HTTPResponse
+}
+
+/// 내려받는 본문이 허용한 크기를 넘었다(받던 것은 멈췄다).
+public struct DownloadLimitExceeded: Error, Sendable, Equatable {
+    public let limit: Int64
+    public init(limit: Int64) { self.limit = limit }
+}
+
+extension HTTPTransport {
+    /// 기본 구현: `openStream`의 조각을 파일에 쓴다(시험용 전송이 따로 구현하지 않아도 된다).
+    public func download(
+        _ request: URLRequest, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> HTTPResponse {
+        let stream = try await openStream(request)
+        guard (200..<300).contains(stream.status) else {
+            var body = Data()
+            for try await chunk in stream.chunks { body.append(chunk) }
+            return HTTPResponse(status: stream.status, headers: stream.headers, body: body)
+        }
+        let announced = HTTPResponse(status: stream.status, headers: stream.headers).header("Content-Length").flatMap { Int64($0) }
+        if let announced, announced > maxBytes { throw DownloadLimitExceeded(limit: maxBytes) }
+        let writer = try DownloadFileWriter(file: file, maxBytes: maxBytes)
+        do {
+            for try await chunk in stream.chunks {
+                try writer.append(chunk)
+                progress(writer.written)
+            }
+        } catch {
+            writer.discard()
+            throw HejoError.fromTransport(error)
+        }
+        writer.close()
+        return HTTPResponse(status: stream.status, headers: stream.headers)
+    }
 }
 
 /// `URLSession` 기반 전송. 쿠키·캐시를 쓰지 않는다(인증은 요청마다 우리가 명시한 헤더만 쓴다).
@@ -99,7 +140,23 @@ public struct URLSessionTransport: HTTPTransport {
         }
     }
 
-    private static func headers(of response: HTTPURLResponse) -> [String: String] {
+    /// 내려받기는 이 전송의 설정(시험의 `URLProtocol` 대역 포함)을 복사한 전용 세션으로 한다. 대리자가 조각을 파일에 바로 쓴다.
+    public func download(
+        _ request: URLRequest, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> HTTPResponse {
+        let configuration = session.configuration
+        configuration.timeoutIntervalForResource = HTTPCore.downloadResourceTimeout
+        let delegate = FileDownloadDelegate(file: file, maxBytes: maxBytes, progress: progress)
+        let downloadSession = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { downloadSession.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            try await delegate.run(session: downloadSession, request: request)
+        } onCancel: {
+            delegate.cancel()
+        }
+    }
+
+    static func headers(of response: HTTPURLResponse) -> [String: String] {
         var result: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
             if let k = key as? String, let v = value as? String { result[k] = v }

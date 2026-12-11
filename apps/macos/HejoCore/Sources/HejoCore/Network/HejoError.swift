@@ -30,6 +30,8 @@ public enum NotFoundResource: Sendable, Equatable {
     case profile
     /// 없는 전달 id(`delivery_not_found`).
     case delivery
+    /// 서버에 올바르게 게시된 앱 빌드가 없다(`app_release_not_found`).
+    case appRelease
 }
 
 /// 409 충돌의 구체적 이유(계약 12절).
@@ -50,6 +52,9 @@ public enum ConflictReason: Sendable, Equatable {
     /// Hermes가 확인을 요구한다(비싼 모델 등, `confirmation_required`). 안내문은 `ServerMessage.message`.
     /// 같은 요청에 `confirm: true`를 붙여 다시 보내면 적용된다.
     case confirmationRequired
+    /// 내려받기를 요청한 앱 빌드가 지금 게시된 빌드와 다르다(`app_release_changed`, `details["current_build"]`).
+    /// `GET /app/release`를 다시 읽고 처음부터 한다.
+    case appReleaseChanged
     /// 계약 표에 없는 409 코드.
     case other
 }
@@ -183,6 +188,8 @@ extension HejoError {
         case "template_not_found": return .notFound(.template, m)
         case "attachment_not_found": return .notFound(.attachment, m)
         case "delivery_not_found": return .notFound(.delivery, m)
+        case "app_release_not_found": return .notFound(.appRelease, m)
+        case "app_release_changed": return .conflict(.appReleaseChanged, m)
         case "delivery_not_retryable": return .conflict(.deliveryNotRetryable, m)
         case "agent_busy": return .conflict(.agentBusy, m)
         case "workspace_in_use": return .conflict(.workspaceInUse, m)
@@ -226,7 +233,7 @@ extension HejoError {
     /// 전송 계층 오류(`URLError` 등)를 연결 실패로 바꾼다. 취소는 `CancellationError`로 그대로 올린다.
     static func fromTransport(_ error: Error) -> Error {
         if let hejo = error as? HejoError { return hejo }
-        if error is CancellationError { return error }
+        if error is CancellationError || error is DownloadLimitExceeded { return error }
         if let urlError = error as? URLError {
             switch urlError.code {
             case .cancelled:

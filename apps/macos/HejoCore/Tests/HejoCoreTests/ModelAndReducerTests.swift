@@ -303,10 +303,12 @@ struct SourceHygieneTests {
         }
     }
 
-    @Test("UserDefaults·파일 쓰기·로그 출력이 없다(인증 정보·페이지 캐시가 디스크나 로그로 새지 않는다)")
+    @Test("UserDefaults·파일 쓰기·로그 출력이 없다(인증 정보·페이지 캐시가 디스크나 로그로 새지 않는다). 파일 쓰기는 앱 압축 파일 내려받기 한 파일만")
     func noDiskOrLogSinks() throws {
         for (name, text) in try sources() {
             for forbidden in ["UserDefaults", ".write(to", "FileHandle", "NSLog(", "os_log", "Logger(", "print(", "debugPrint(", "dump("] {
+                // 앱 압축 파일 내려받기(계약 6절 앱 자체 갱신)는 호출자가 준 파일에 응답 본문만 쓴다.
+                if forbidden == "FileHandle", name == "FileDownload.swift" { continue }
                 #expect(!text.contains(forbidden), "\(name): \(forbidden)")
             }
         }

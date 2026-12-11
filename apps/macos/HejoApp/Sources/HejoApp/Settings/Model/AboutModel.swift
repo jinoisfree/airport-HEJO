@@ -1,4 +1,4 @@
-// HEJO v1 7단계 신규(갈래 S). 정보 탭(S25): 버전·로그 폴더 열기(같은 Mac일 때만)·진단 정보 복사.
+// HEJO v1 7단계 신규(갈래 S). 정보 탭(S25): 버전·빌드·커밋, 로그 폴더 열기(같은 Mac일 때만)·진단 정보 복사.
 import Foundation
 
 struct AppInfo: Sendable {
@@ -6,12 +6,19 @@ struct AppInfo: Sendable {
     var osVersion: String
     /// 앱 로그 폴더(같은 Mac의 `~/Library/Logs/HEJO`).
     var logFolder: URL
+    /// 버전·빌드 번호·커밋(Info.plist). 정보 탭과 메뉴 막대가 같은 글을 쓴다.
+    var build: AppBuildInfo = .development
 
     static func current(bundle: Bundle = .main) -> AppInfo {
-        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발 빌드"
-        let logs = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+        let build = AppBuildInfo.current(bundle: bundle)
+        return AppInfo(
+            appVersion: build.versionText, osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            logFolder: defaultLogFolder, build: build)
+    }
+
+    static var defaultLogFolder: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Logs/HEJO", isDirectory: true) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return AppInfo(appVersion: version, osVersion: ProcessInfo.processInfo.operatingSystemVersionString, logFolder: logs)
     }
 }
 
@@ -38,6 +45,8 @@ final class AboutModel: ObservableObject {
     }
 
     var appVersion: String { info.appVersion }
+    var buildText: String { info.build.buildText }
+    var commitText: String? { info.build.commitText }
     var hermesVersion: String { connection.status?.hermesVersion ?? "알 수 없음" }
     var contractVersion: String { connection.status?.contractVersion ?? "알 수 없음" }
     /// 서버가 다른 Mac이면 그 Mac의 폴더라 열 수 없다.
