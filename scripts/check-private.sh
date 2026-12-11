@@ -59,6 +59,7 @@ FIXTURE_REL='scripts/fixtures/private-samples.txt'           # 일반 검사에�
 ALLOW_FILE_REL='scripts/private-allow.txt'                   # 경로 단위 허용 목록 파일
 ALLOW_PATH='apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/LICENSE'   # 허용 가능한 유일한 경로
 KINDS='home-path private-ip token email'                     # self-test 대상 종류(local-pattern 제외)
+FRAG_JOIN='<>'                                               # 픽스처 조각 표기. self-test가 읽을 때 지운다
 
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 ROOT=$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd -P) || exit 1
@@ -333,7 +334,17 @@ run_self_test() {
   mkdir -p "$TMP/home"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/home/.config"
 
+  # 0. 픽스처 원문에는 완성된 토큰 모양이 없어야 한다(토큰 샘플은 조각으로 저장한다).
+  local rawtok
+  rawtok=$(LC_ALL=C grep -cE -e "$PAT_TOKEN" -- "$fx" 2>/dev/null)
+  if [ "${rawtok:-0}" -eq 0 ]; then
+    st_result ok "픽스처 원문의 토큰 패턴 탐지 0건(토큰 샘플은 조각으로 저장됨)"
+  else
+    st_result FAIL "픽스처 원문에 완성된 토큰 모양 ${rawtok}줄(조각 표기 ${FRAG_JOIN} 로 나눠 적을 것)"
+  fi
+
   # 1. 픽스처 샘플. 형식: 줄마다 "종류|샘플". "# clean" 구역의 줄은 샘플만 적고 기대 종류는 clean.
+  #    샘플 안의 조각 표기(FRAG_JOIN)는 여기서 지워 조각을 이어 붙인다.
   : > "$TMP/st-samples"
   : > "$TMP/st-expect"
   : > "$TMP/st-lnum"
@@ -358,6 +369,7 @@ run_self_test() {
       esac
       kind=${line%%|*}
       sample=${line#*|}
+      sample=${sample//"$FRAG_JOIN"/}
       case " $KINDS " in
         *" $kind "*) ;;
         *) st_result FAIL "픽스처 ${fxn}줄: 알 수 없는 종류 $kind"; continue ;;
@@ -400,6 +412,11 @@ run_self_test() {
   if [ "$bad" -eq 0 ]; then
     st_result ok "픽스처 샘플 ${n}줄 (clean ${nclean}줄)이 기대 종류대로 분류됨"
   fi
+  local summary=""
+  for k in $KINDS; do
+    summary="$summary $k $(grep -cx "$k" "$TMP/st-expect")/$(grep -c " $k\$" "$TMP/st-hits")"
+  done
+  echo "info: 종류별 기대/탐지 줄 수:$summary, clean $nclean"
 
   # 2. 임시 git 저장소 시나리오
   local d out
