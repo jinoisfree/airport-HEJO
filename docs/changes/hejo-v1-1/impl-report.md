@@ -158,3 +158,128 @@ REQ-03과 REQ-11은 파일이 겹치지 않아 따로 커밋했다. 각 커밋�
 | SCRIPTS | claude · claude-opus-5-5 · medium | `scripts/check-private.sh`, `scripts/fixtures/private-samples.txt`, `scripts/hermes/{gate-read.sh,gate_read.py,fake_hermes_server.py,README.md}` |
 
 정확한 경로 목록은 `result` 상태 블록의 `subagentRuns`에 있다. 원복한 파일은 없다.
+
+---
+
+# 후속 갈래 보고 (REQ-HV11-15·16·17, REQ-12 정정)
+
+- 기준 커밋: `91e227d4999e5e85154a50889c7a6cc157412875`. 지시는 handoff.md 보완 8이고, 고정 사본 지문은 `a12557c0…`이다. 작업 트리의 handoff.md가 이 사본과 같음을 `cmp`로 확인했다.
+- 시작 전 작업 트리: `git status --short`에 계획 문서 일곱 파일만 있음을 확인했다.
+- 갈래: MODEL·INPUT·WINDOW·GATEFIX를 동시에 시작했고, MODEL이 끝난 즉시 PICKER·AGENTSET을 시작했다. 모두 하위 에이전트로 진행했다(claude-opus-5-5, medium).
+
+## 1. 커밋
+
+| 커밋 | 내용 |
+| --- | --- |
+| `51ab725` | GATEFIX: gate-read 허용 경로를 `/projects/<id>/customer-channel`에서 `/projects/<id>`로 바꿈 |
+| `9b28423` | MODEL: `ModelCatalog` 추가, ⌘/ 순환 변경, `TerminalModel.reloadComposerModels()` 추가 |
+| `deb2138` | AGENTSET: 설정 창 직원 탭의 모델 선택 상자 |
+| `cdb77fb` | INPUT: 표준 편집 주 메뉴, 채팅 칸 끌어다 놓기 한 경로, 입력칸 클립보드 주입 |
+| `2a9906a` | PICKER: 칩과 선택 창, 받는 직원 줄, 옛 `.onDrop` 제거, ui-smoke 칩 역할 갱신 |
+| `b8b5242` | WINDOW: 창 제한 계산, 측정 시험의 자동 판정, 판 이력 주석 제거 |
+
+계약·플러그인이 바뀌지 않았음을 `git diff --stat 91e227d..HEAD -- docs/api-contract.md docs/api-examples plugin`으로 확인했다. 출력은 비어 있다.
+
+## 2. REQ별 근거
+
+| REQ | 구현 | 근거 시험 |
+| --- | --- | --- |
+| 12 정정 | `scripts/hermes/gate_read.py`·`gate-read.sh`·`fake_hermes_server.py`·`README.md` | `gate-read.sh --self-test` 24항목 통과(종료 0). `/projects/<id>` GET 성공과 `customer_channel` 포함, `/projects/<id>/customer-channel`은 짧은 형태·전체 형태 모두 종료 2로 거절되고 서버 요청 0건. 인계서 8절은 "나머지 23항목"이라고 적었지만, 실제로는 원래 23항목 가운데 1개(customer-channel GET)가 빠지고 2개가 더해져 24항목이다 |
+| 16 AC-01–03·08·09 | `Terminal/Logic/ModelCatalog.swift`, `SettingsCycle.swift`, `TerminalModel`(`composerModelCatalog`, `reloadComposerModels`) | `ModelCatalogTests`(AC-02의 예 그대로), `ControlInventoryComposerTests`의 i6(허용 제공자면 PUT 정확히 1번·제외 제공자뿐이면 0번·기존 단언 유지), `i6_reloadComposerModelsReplacesListOrKeepsPreviousOnFailure` |
+| 16 AC-04–07·11 | `Terminal/Views/ComposerView.swift`·`ComposerPickers.swift`·`ProviderGlyph.swift` | `ComposerPickerTests` 15개 + `ComposerPickerWindowTests` 2개(실제 창 keyDown이 선택 창 키 처리까지 닿음). ↓↓ Return은 PUT 1번, ↑는 첫 줄에서 멈춤, Esc는 0번, `이전 모델 (N)`에서 Return은 0번, 열 때 다시 읽기와 실패 때 앞 목록 유지, 미적용 표시 |
+| 16 AC-10 | `Settings/Model/AgentModelChoice.swift`, `Settings/Views/AgentTabViews.swift` | `ModelChoiceTests` 7개 |
+| 17 AC-01 | `ComposerView.swift` | `ComposerPickerTests`(받는 직원 줄 규칙과 실제 높이 차이), `RecipientDisplayTests` 무변경 통과 |
+| 17 AC-02·03 | `App/MainMenu.swift`, `App/AppDelegate.swift`(설치 한 줄), `ComposerTextView.swift`(`pasteboard` 속성) | `ComposerEditCommandTests` 10개가 ①–⑪을 덮는다. 실제 패널을 키 창으로 만들고 키는 `NSApp.sendEvent`로만 넣으며, 이름 있는 시험용 클립보드만 쓴다. 주 메뉴 설치를 빼면 ①–⑥·⑨가 실패한다 |
+| 17 AC-04·05 | `Terminal/Views/ChatDropZone.swift`, `ChatView.swift`, `ComposerTextView.swift`(죽은 끌기 코드 삭제) | `ChatDropTests` 8개(재현 시험 포함). 통합 뒤 다시 돌려 파일 2개를 놓으면 `attachURLs`가 1번 불림을 확인했다 |
+| 15 AC-01–05 | `Pet/Logic/PetTerminalDocking.swift`(`PetDockGeometry.contained`·`nearestSeat`), `Pet/Window/PetController.swift`, `Terminal/Window/TerminalWindowController.swift`(`constrainFrameRect`) | `PetTerminalDockingTests`(네 벽, 막히지 않은 축 1:1, 되돌아오기, 놓은 자리, 다른 화면, 큰 창, 직접 이동·크기 조절, 화면 변경), `PetDockRealWindowTests`(실제 창에서 바깥으로 끌어도 영역 안) |
+| 15 AC-06 | `Window/PetOpenTimingTests.swift` 자동 판정(8묶음, `#expect`) | 3절. **미충족** |
+
+## 3. 끌어다 놓기가 동작하지 않던 원인
+
+실제 창 시험 `repro_messageListAndComposerTextViewAreNotDropTargets`로 재현했다. AppKit이 놓을 곳을 찾는 방식(`_hitTest:dragTypes:`)으로 확인한 결과는 이렇다.
+
+1. 메시지 목록 위에는 끌기를 받는 뷰가 없었다. 채팅 칸 대부분에서 놓은 파일이 버려졌다.
+2. 입력칸(`ComposerNSTextView`)은 끌기 종류를 하나도 등록하지 않았다. 그래서 `draggingEntered`·`performDragOperation`은 한 번도 불리지 않는 죽은 코드였다.
+3. 받는 곳은 입력창 상자의 SwiftUI `.onDrop` 하나뿐이었다. 그마저도 파일마다 `attachURLs`를 따로 불렀다.
+
+지금은 채팅 카드 맨 앞의 AppKit 뷰 하나가 끌기만 받는다(`hitTest`는 nil이라 클릭·스크롤은 아래로 지나간다). 놓기 한 번에 `attachURLs`가 한 번 불린다. 옛 `.onDrop`과 입력칸의 끌기 코드는 지웠다.
+
+## 4. 펫 측정 (REQ-15 AC-06)
+
+명령: `HEJO_PET_TIMING=1 swift test --package-path apps/macos/HejoApp --filter PetOpenTimingTests`. 각 칸은 gap이 34ms 이하인 회차 수(10회 중)다. first·ready 중앙값과 시간 초과는 모든 실행에서 기준 안이었다.
+
+**WINDOW 갈래의 연속 3회**: 다른 갈래 컴파일이 동시에 돌던 때다(부하 평균 6.5–11). 로그는 `/tmp/hv11-window-timing-{1,2,3}.log`.
+
+| 회차 | 종료 | 미달 |
+| --- | --- | --- |
+| 1 | 1 | 열기 gap: click 5/10, threeTap 8/10, menu 5/10, hotKey 5/10 |
+| 2 | 1 | 열기 gap: click 6/10, threeTap 0/10, menu 1/10, hotKey 3/10. 닫기 gap: threeTap 6/10, hotKey 6/10 |
+| 3 | 0 | 없음 |
+
+**구현 담당의 통합 뒤 연속 3회**: 우리 쪽 빌드는 없었지만, 이 Mac의 다른 작업 때문에 부하 평균이 5.5–7.6이었다. 로그는 `/tmp/hv11-fu/timing-{1,2,3}.log`.
+
+| 회차 | 종료 | 열기 gap≤34(click / threeTap / menu / hotKey) | 닫기 gap≤34(같은 순서) | first 중앙값 열기 / 닫기 | ready 중앙값 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 | 10 / 10 / 9 / 9 | 10 / 10 / 10 / 10 | 17.3–21.2 / 8.5–13.0 | 33.3–40.8 |
+| 2 | 1 | 6 / 5 / 7 / 5 | 7 / 6 / 8 / 6 | 7.0–15.9 / 0.2–9.7 | 28.7–39.1 |
+| 3 | 1 | 6 / 8 / 9 / 8 | 10 / 10 / 10 / 10 | 11.2–14.4 / 0.4–9.4 | 32.1–36.0 |
+
+**비교: 같은 시각, 같은 부하에서 이번 변경 전 커밋 `91e227d`를 따로 받아(worktree) 두 번 잼.** 로그는 `/tmp/hv11-fu/base-timing-{1,2}.log`. 그 판의 측정 시험은 스스로 판정하지 않아 종료는 0이지만, VERDICT 줄로는 두 번 모두 열기 gap이 미달이었다.
+
+| 회차 | 열기 gap≤34(click / threeTap / menu / hotKey) | 닫기 gap≤34 |
+| --- | --- | --- |
+| 1 | 7 / 8 / 4 / 5 | 10 / 9 / 10 / 10 |
+| 2 | 3 / 5 / 4 / 8 | 10 / 10 / 10 / 10 |
+
+- **판정:** AC-06은 **미충족**이다. 연속 3회가 모두 통과한 적이 없다.
+- **해석(확인 안 된 추정):** 이번 변경 전 커밋도 같은 부하에서 같은 항목(열기 gap)이 미달이었다. 미달 회차의 gap은 대부분 34–40ms, 즉 60Hz 두 프레임 언저리다. 그래서 REQ-15 변경 때문이라기보다 이 Mac의 부하 때문으로 보인다. 1차의 32/32 측정 때는 부하 평균이 약 5.7이었다. 다른 작업이 없는 Mac에서 다시 재야 판정할 수 있다.
+
+## 5. 통합 중 고친 것
+
+- **AC-07 목록 출처 둘:** PICKER의 첫 판은 선택 창이 플러그인 클라이언트로 목록을 직접 다시 읽어 따로 들고 있었고, ⌘/는 처음 목록을 썼다. MODEL이 `reloadComposerModels()`를 더하고 PICKER가 그것만 쓰게 바꿔, 칩·선택 창·⌘/가 같은 목록을 쓴다.
+- **전체 C6의 `pet_accessibilityPositionMovesThePetOneToOne` 실패:**
+  - 원인(WINDOW 분석): 같은 프로세스에서 어떤 뷰든 접근성 속성 설정자(`setAccessibilityLabel` 등)를 한 번 부르면, 그 뒤 `NSWindow.accessibilitySetValue(_:forAttribute: .position)`가 조용히 무시된다. 이번 변경 전부터 있던 AppKit 동작이다.
+  - 고친 것: 시험 리그가 그 공개 진입점이 실제로 부르는 창의 위치 처리기(`accessibilitySetPositionAttribute:`, AppKit 비공개 이름)를 직접 부르도록 바꿨다. 처리기가 없으면 시험이 실패한다. 단정(창 -40, 펫 -40, 이동 알림 1번)은 그대로다.
+  - 남은 위험: **시험 경로가 공개 진입점을 거치지 않게 되었다.** 실제 앱에서 다른 프로세스가 AX로 위치를 바꾸는 경로(UI 스모크 PET)도 같은 상태에 걸리는지는 확인하지 못했다.
+- **INPUT 시험의 일반 클립보드 `changeCount` 실패:**
+  - 시험 프로세스 안의 일반 클립보드 쓰기를 가로채 기록하며 전체 시험을 9번 돌렸다. 이 프로세스의 쓰기는 0건인데 `changeCount`는 바뀌었다. 외부 프로세스가 바꾼 것으로 판단한다(어느 프로세스인지는 특정하지 못함).
+  - 단정은 그대로 두고, 측정 구간만 각 키 입력·메뉴 동작·놓기 순서 바로 앞뒤로 좁혔다.
+
+## 6. 남은 것·판단이 필요한 점
+
+1. **AC-06 미충족**(4절). 다른 작업이 없는 Mac에서 다시 재야 한다.
+2. **판 이력 주석(V-5):** WINDOW 담당 파일에서는 모두 지웠다(0건). 1차의 다른 갈래 파일 21곳에 `hejo-v1-1`·`REQ-HV11` 주석이 남아 있다. 이번 지시 범위(WINDOW 파일)가 아니어서 그대로 두었다.
+3. **WINDOW 놓기 자리:** 창이 위 벽에 닿은 채 펫이 창 위에 앉으면, 펫이 화면 위 끝에 막혀 창 머리를 조금 덮을 수 있다(창은 놓을 때 움직이지 않는다는 규칙의 결과).
+4. **AGENTSET 현재 모델:** 직원 설정의 `config.model`을 먼저 쓰고, 없을 때 `options.current`를 쓴다(기존 선택 상자가 `config.model`을 보여 주던 것을 따랐다). 화면 `Picker`와의 연결 자체는 자동 시험이 닿지 않고, `reference(for:)`와 `setModel`을 묶은 흐름 시험으로 확인했다.
+5. **INPUT 폴더 안내:** `TerminalModel.attach(_:)`가 시작할 때 `notice`를 지우기 때문에, 폴더와 파일을 함께 놓았을 때의 폴더 안내를 채팅 칸 뷰가 따로 들고 있다. 모델 쪽에서 합치는 정리는 후속 판단이다.
+6. **MODEL 계열 해석:** `-`나 `.`로 이어진 숫자 묶음을 버전 한 덩어리로 보고, 빈 자리는 0으로 비교한다. 그래서 `claude-opus-5`와 `claude-opus-5-1`은 같은 계열이다. AC-02의 예는 어느 해석이든 결과가 같다.
+7. **수동 확인(미검증):** 17.AC-02·03의 ⓐ–ⓓ(말풍선 선택 ⌘C, 설정 창 주소 칸 ⌘C·⌘V, 입력칸 오른쪽 클릭 붙여넣기, 화면 캡처 ⌘V 첨부), 실제 Finder 끌어다 놓기, 칩·선택 창 모양, 벽에서 창이 멈추는 실제 체감. UI 스모크는 실행하지 않았다(`bash -n`만).
+
+## 7. 검사(커밋 전 통합본)
+
+| 검사 | 결과 |
+| --- | --- |
+| C1 | 0 |
+| C2 | 0 |
+| C3 | 0 |
+| C4 | 0, 492 passed, 3 skipped |
+| C5 | 0 |
+| C6 | 0, 679개 통과 |
+| C7 | 0 |
+| `ChatDropTests` | 8개 통과 |
+| `gate-read.sh --self-test` | 0 |
+| `bash -n scripts/ui-smoke/run.sh` | 0 |
+| `grep -rn 'buttonStyle(.plain)' apps/macos/HejoApp/Sources` | 0건 |
+
+마지막 커밋에서 돌린 C1–C8은 `result`에 적는다.
+
+## subagentRuns (후속)
+
+| 갈래 | 모델·추론 | 최종 변경 파일 |
+| --- | --- | --- |
+| MODEL | claude-opus-5-5 · medium | `Terminal/Logic/{ModelCatalog,SettingsCycle}.swift`, `Terminal/Model/TerminalModel.swift`, `Tests/.../Terminal/{ModelCatalogTests,ControlInventoryComposerTests}.swift` |
+| INPUT | claude-opus-5-5 · medium | `App/{MainMenu,AppDelegate}.swift`, `Terminal/Views/{ComposerTextView,ChatView,ChatDropZone}.swift`, `Tests/.../Terminal/{ComposerEditCommandTests,ChatDropTests}.swift` |
+| WINDOW | claude-opus-5-5 · medium | `Pet/` 아래 소스(주석 정리 포함), `Terminal/Window/TerminalWindowController.swift`, `Tests/.../Pet/` 아래 시험, `Tests/.../Window/{PetDockRealWindowTests,PetOpenTimingTests}.swift` |
+| GATEFIX | claude-opus-5-5 · medium | `scripts/hermes/{gate_read.py,gate-read.sh,fake_hermes_server.py,README.md}` |
+| PICKER | claude-opus-5-5 · medium | `Terminal/Views/{ComposerView,ComposerPickers,ProviderGlyph}.swift`, `Tests/.../Terminal/ComposerPickerTests.swift` |
+| AGENTSET | claude-opus-5-5 · medium | `Settings/Model/AgentModelChoice.swift`, `Settings/Views/AgentTabViews.swift`, `Tests/.../Settings/ModelChoiceTests.swift` |
