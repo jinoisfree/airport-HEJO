@@ -49,6 +49,15 @@ private let someCard = CustomerCard(cards: [])
     }
 
     // 규칙: 쓰는 중인 답도 지금까지의 글이 표시와 같으면 숨기고, 글이 더 붙으면 보인다.
+    // 실패한 답은 표시와 같은 글이어도 보인다. 긴 글은 표시로 끝나더라도 판정 대상이 아니다.
+    @Test func failedRepliesAndLongTextsStayVisible() {
+        #expect(!SilentReply.isSilent(message("m1", seq: 1, text: "[SILENT]", state: .failed)))
+        #expect(SilentReply.isSilent(message("m2", seq: 2, text: "[SILENT]", state: .completed)))
+        let long = String(repeating: " ", count: 200) + "[SILENT]"
+        #expect(!SilentReply.isSilent(message("m3", seq: 3, text: long)))
+        #expect(!SilentReply.isSilent(message("m4", seq: 4, text: String(repeating: "가", count: 5000))))
+    }
+
     @Test func streamingFollowsTextSoFar() {
         #expect(SilentReply.isSilent(message("m1", seq: 1, text: "[SILENT]", state: .streaming)))
         #expect(!SilentReply.isSilent(message("m1", seq: 1, text: "[SILENT] 하지만", state: .streaming)))
@@ -70,10 +79,11 @@ private let someCard = CustomerCard(cards: [])
         #expect(SilentReply.visibleMessages([]).isEmpty)
     }
 
-    // 규칙: 조용한 답이 끝나도 알림거리가 아니다. 표시 뒤에 글이 있으면 평소대로 알린다.
+    // 규칙: 조용한 답이 끝나도 알림거리가 아니다. 표시 뒤에 글이 있거나 실패한 답이면 평소대로 알린다.
     @Test func silentCompletionIsNotNotified() {
         #expect(NotificationEventMapper.notice(for: completedEvent(message("m1", seq: 2, text: "[SILENT]"))) == nil)
-        #expect(NotificationEventMapper.notice(for: completedEvent(message("m1", seq: 2, text: "NO REPLY", state: .failed))) == nil)
+        // 실패한 답은 조용한 답이 아니므로 평소의 실패 알림 규칙을 따른다.
+        #expect(NotificationEventMapper.notice(for: completedEvent(message("m1", seq: 2, text: "NO REPLY", state: .failed))) != nil)
         let spoken = NotificationEventMapper.notice(for: completedEvent(message("m2", seq: 3, text: "[SILENT] 알려 드릴게요")))
         #expect(spoken?.kind == .completed)
     }

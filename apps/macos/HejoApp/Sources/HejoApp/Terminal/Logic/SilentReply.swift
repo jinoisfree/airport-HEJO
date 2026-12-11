@@ -8,14 +8,19 @@ import HejoCore
 enum SilentReply {
     /// 소문자로 맞춘 표시 목록.
     private static let markers: Set<String> = ["[silent]", "silent", "no_reply", "no reply"]
+    /// 표시와 앞뒤 공백을 넉넉히 담는 길이. 이보다 긴 글은 판정하지 않고 보이는 글로 본다.
+    private static let maxMarkerBytes = 64
 
     static func isSilent(authorKind: AuthorKind, text: String, hasCard: Bool) -> Bool {
-        guard authorKind == .agent, !hasCard else { return false }
+        // 긴 글은 표시일 수 없다. 목록을 그릴 때마다 모든 메시지에 불리므로 긴 본문을 다듬거나 소문자로 바꾸지 않는다.
+        guard authorKind == .agent, !hasCard, text.utf8.count <= maxMarkerBytes else { return false }
         return markers.contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    /// 실패한 답은 글이 표시와 같아도 숨기지 않는다(오류 문구와 '다시 시도'가 보여야 한다).
     static func isSilent(_ message: Message) -> Bool {
-        isSilent(authorKind: message.authorKind, text: message.text, hasCard: message.card != nil)
+        message.state != .failed
+            && isSilent(authorKind: message.authorKind, text: message.text, hasCard: message.card != nil)
     }
 
     /// 채팅 목록에 행으로 그릴 메시지(조용한 답을 뺀 나머지, 순서 유지).
