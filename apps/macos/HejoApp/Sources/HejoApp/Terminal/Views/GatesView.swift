@@ -3,7 +3,7 @@ import HejoCore
 import SwiftUI
 
 /// 왼쪽 GATES: 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
-/// 고정한 프로젝트(최대 3개)가 맨 위에 고정한 순서대로 오고, 고정한 것끼리만 끌어다 놓아 순서를 바꾼다(REQ-HV11-06).
+/// 고정한 프로젝트(최대 3개)가 맨 위에 고정한 순서대로 오고, 고정한 것끼리만 끌어다 놓아 순서를 바꾼다.
 struct GatesView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
@@ -55,7 +55,7 @@ struct GatesView: View {
                 .padding(.bottom, 16)
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            // 가운데의 `+ New Topic`과 같은 높이·모서리·글자이고, 아래 여백을 가운데 카드 아래 여백과 맞춰 위·아래 가장자리가 같은 높이에 온다(REQ-HV11-07).
+            // 가운데의 `+ New Topic`과 같은 높이·모서리·글자이고, 아래 여백을 가운데 카드 아래 여백과 맞춰 위·아래 가장자리가 같은 높이에 온다.
             DashedButton(title: DashedButton.newProjectTitle) { model.submit(.showOverlay(.newProject)) }
                 .padding(.top, 8)
                 .padding(.bottom, CenterMetrics.cardBottomPadding)

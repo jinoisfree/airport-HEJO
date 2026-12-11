@@ -64,7 +64,7 @@ extension View {
     }
 }
 
-/// 점선 테두리 단추(`+ New Project`·`+ New Topic`). 두 단추가 같은 높이·모서리·글자 크기를 쓰도록 값은 여기 한 곳에만 둔다(REQ-HV11-07).
+/// 점선 테두리 단추(`+ New Project`·`+ New Topic`). 두 단추가 같은 높이·모서리·글자 크기를 쓰도록 값은 여기 한 곳에만 둔다.
 struct DashedButton: View {
     static let newProjectTitle = "+ New Project"
     static let newTopicTitle = "+ New Topic"

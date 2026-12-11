@@ -1,4 +1,4 @@
-// HEJO v1-1 신규(갈래 FONT, REQ-HV11-14). 채팅 말풍선 본문 글자 크기 설정의 해석 규칙(순수).
+// 채팅 말풍선 본문 글자 크기 설정의 해석 규칙(순수).
 // 저장은 UserDefaults 키 `SettingsKeys.chatBodySize`(숫자). 화면 반영은 `Terminal/Markdown`의 `BodyTextSizeSource`가 한다.
 import Foundation
 

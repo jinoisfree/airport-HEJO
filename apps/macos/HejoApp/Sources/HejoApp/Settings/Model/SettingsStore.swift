@@ -143,7 +143,7 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         set { setBool(newValue, SettingsKeys.chatMessageButtons) }
     }
 
-    /// 본문 글자 크기(REQ-HV11-14). 바꾸면 열려 있는 채팅이 `BodyTextSizeSource`를 거쳐 곧바로 다시 그려진다.
+    /// 본문 글자 크기. 바꾸면 열려 있는 채팅이 `BodyTextSizeSource`를 거쳐 곧바로 다시 그려진다.
     var bodyTextSize: BodyTextSize {
         get { BodyTextSize.read(from: defaults) }
         set { BodyTextSize.write(newValue, to: defaults); changed(SettingsKeys.chatBodySize) }

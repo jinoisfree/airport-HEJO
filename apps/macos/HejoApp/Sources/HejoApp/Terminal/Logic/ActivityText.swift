@@ -7,7 +7,7 @@ enum ActivityText {
     /// 스킬 이름을 그대로 보일 최대 글자 수. 넘으면 39자와 `…`.
     static let skillNameLimit = 40
 
-    /// 활동 하나의 한 줄 글(REQ-HV11-02).
+    /// 활동 하나의 한 줄 글.
     /// - 생각: `생각 중`(라벨이 있으면 라벨).
     /// - 도구: `도구 사용 중 · <label 또는 name>`, `detail`이면 뒤에 ` · <요약(context)>`.
     /// - `skill_view`·`skill_manage`: `스킬 읽는 중 · <스킬 이름>`, `detail`이면 뒤에 ` · <파일 경로>`.
@@ -68,7 +68,7 @@ enum ActivityText {
     /// 작업 줄의 지나간 단계 목록에 보일 최대 줄 수.
     static let pastStepLimit = 3
 
-    /// 작업 줄의 지나간 단계(REQ-HV11-02 AC-02): 끝난 도구·스킬 단계를 시작 순서대로 최근 3개까지.
+    /// 작업 줄의 지나간 단계: 끝난 도구·스킬 단계를 시작 순서대로 최근 3개까지.
     /// 생각은 넣지 않는다. 끝난 단계가 4개 이상이면 앞의 나머지는 `이전 N단계` 한 줄로 접는다.
     static func pastSteps(activities: [Activity], detail: Bool) -> WorkSteps {
         let finished = activities.filter { $0.kind != .thinking && $0.state != .running }
@@ -151,7 +151,7 @@ struct WorkSteps: Equatable {
     var earlierText: String? { earlierCount > 0 ? "이전 \(earlierCount)단계" : nil }
 }
 
-/// 작업 줄 한 줄의 가로 배치(REQ-HV11-01). 경과 시간(또는 걸린 시간)은 글 바로 오른쪽 `gap`에 붙고,
+/// 작업 줄 한 줄의 가로 배치. 경과 시간(또는 걸린 시간)은 글 바로 오른쪽 `gap`에 붙고,
 /// 글이 줄 폭을 넘으면 글만 줄여(말줄임) 경과 시간은 잘리지 않는다.
 enum WorkLineMetrics {
     /// 글과 경과 시간 사이 간격.

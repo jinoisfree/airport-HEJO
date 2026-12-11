@@ -1,4 +1,4 @@
-// HEJO v1-1 신규(갈래 FONT, REQ-HV11-14). 저장된 본문 글자 크기(`BodyTextSize`)를 채팅 서식에 전한다.
+// 저장된 본문 글자 크기(`BodyTextSize`)를 채팅 서식에 전한다.
 // 크기 원본은 하나다: `MarkdownMetrics.referenceBodySize`(13.5)가 기준이고, 저장값은 그 기준에 곱하는 배율로만 쓴다.
 // UserDefaults의 변경 알림을 들어 값이 바뀌면 이미 그려진 말풍선도 곧바로 다시 그린다(창을 다시 열 필요 없음).
 // 키에 점이 들어 있어 KVO(`@AppStorage`가 쓰는 방식)로는 관찰하지 않고 변경 알림을 쓴다.

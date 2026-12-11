@@ -2,7 +2,7 @@
 import CoreGraphics
 import Foundation
 
-/// 채팅 말풍선·카드의 최대 폭(REQ-HV11-04). 순수 계산이라 시험한다.
+/// 채팅 말풍선·카드의 최대 폭. 순수 계산이라 시험한다.
 /// 기준은 **메시지 행 내용 폭**(메시지 목록 폭 − 좌우 여백 20씩)이다. 사용자·직원 말풍선, 작업 줄, 사용 목록은 `bubbleMaxWidth`,
 /// 대기(허락·질문)·고객 카드는 `cardMaxWidth`를 쓴다. 둘 다 행 내용 폭을 넘지 않는다.
 enum BubbleMetrics {

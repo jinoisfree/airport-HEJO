@@ -8,9 +8,9 @@ enum CenterMetrics {
     /// 출발 안내판 바깥·안쪽 여백(좌우 각각).
     static let boardPadding: CGFloat = 12
     static let boardRowPadding: CGFloat = 4
-    /// 카드 아래 여백. GATES의 `+ New Project`도 같은 값을 아래에 두어 `+ New Topic`과 같은 높이에 놓인다(REQ-HV11-07).
+    /// 카드 아래 여백. GATES의 `+ New Project`도 같은 값을 아래에 두어 `+ New Topic`과 같은 높이에 놓인다.
     static let cardBottomPadding: CGFloat = 16
-    /// 안내판 열: FLIGHT·STATUS의 칸 너비와 열 사이 간격(v1-1 REQ-HV11-05: 받는 직원 열을 없앴다).
+    /// 안내판 열: FLIGHT·STATUS의 칸 너비와 열 사이 간격.
     static let flightColumn: CGFloat = 78
     static let statusColumn: CGFloat = 116
     static let columnSpacing: CGFloat = 12

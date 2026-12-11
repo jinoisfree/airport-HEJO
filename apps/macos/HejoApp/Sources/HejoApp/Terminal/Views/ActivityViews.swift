@@ -91,7 +91,7 @@ struct WorkLine: View {
     }
 }
 
-/// 글(첫 자식) 바로 오른쪽 6pt에 꼬리표(둘째 자식: 경과·걸린 시간)를 붙이는 배치(REQ-HV11-01). 줄 폭을 넘으면 글만 줄인다.
+/// 글(첫 자식) 바로 오른쪽 6pt에 꼬리표(둘째 자식: 경과·걸린 시간)를 붙이는 배치. 줄 폭을 넘으면 글만 줄인다.
 /// 줄 폭은 모두 차지하고(남는 곳은 비운다) 계산은 `WorkLineMetrics.frames`가 한다.
 struct TrailingTagLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

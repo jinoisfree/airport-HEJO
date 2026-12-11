@@ -13,7 +13,7 @@ struct CenterView: View {
                 header(project)
                 crewRow(project)
                 DeparturesBoard(model: model)
-                // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다(REQ-HV11-07).
+                // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다.
                 DashedButton(title: DashedButton.newTopicTitle) { model.submit(.showOverlay(.newTopic)) }
                     .padding(.top, 12)
             } else {
@@ -163,7 +163,7 @@ struct CrewCard: View {
 // MARK: 출발 안내판
 
 /// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명 5칸·상태 8칸 글자판, BOARDING 줄 진행선, 스크롤.
-/// 열은 FLIGHT·주제·STATUS 셋이다(v1-1 REQ-HV11-05: 받는 직원 열을 없애고 그 폭은 주제 열이 쓴다).
+/// 열은 FLIGHT·주제·STATUS 셋이다.
 struct DeparturesBoard: View {
     let model: TerminalModel
 
