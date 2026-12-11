@@ -171,7 +171,7 @@ struct RunwayFlow: Equatable, Sendable {
             flag = min(1, flag + dt * RunwayTuning.flagRate)
             if wantGo && incident.heistReady { beginTakeoff() }
         case .takeoff:
-            stepTakeoff(width: width, incident: &incident, dt: dt)
+            stepTakeoff(width: width, rng: &rng, incident: &incident, dt: dt)
         case .arrive:
             let k = RunwayTuning.ease(min(1, tm / RunwayTuning.arriveTime))
             planeX = RunwayTuning.arriveFromX + (RunwayTuning.planeX - RunwayTuning.arriveFromX) * k
@@ -197,7 +197,12 @@ struct RunwayFlow: Equatable, Sendable {
         topic = nil; wantGo = false; heistRoll = false
     }
 
-    private mutating func stepTakeoff(width: Double, incident: inout RunwayIncident, dt: Double) {
+    /// 새 기체: 방금 떠난 종류를 뺀 넷 가운데 고르게 뽑는다(같은 종류가 연달아 들어오지 않는다).
+    mutating func swapCraft(_ rng: inout SeededRandom) {
+        craft = rng.pick(RunwayCraft.allCases.filter { $0 != craft })
+    }
+
+    private mutating func stepTakeoff(width: Double, rng: inout SeededRandom, incident: inout RunwayIncident, dt: Double) {
         flag = min(1, flag + dt * RunwayTuning.flagRate)
         let odd = craft.isOdd, ease = RunwayTuning.ease
         let k = min(1, tm / (odd ? RunwayTuning.oddTakeoffTime : RunwayTuning.takeoffTime))
@@ -218,7 +223,7 @@ struct RunwayFlow: Equatable, Sendable {
             incident.copsLeave = odd && incident.heist == nil
             incident.heist = nil
             far = nil; phase = .arrive; tm = 0; flag = 0; rot = 0; planeY = 0; planeX = RunwayTuning.arriveFromX
-            craft = craft.next
+            swapCraft(&rng)
         }
     }
 
