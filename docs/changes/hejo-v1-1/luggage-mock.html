@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>HEJO 컨베이어벨트 짐 시안 (A·B·C 비교)</title>
+<style>
+  :root { --bg:#0C1522; --ink:#DFE6F0; --dim:#7D8BA0; --line:rgba(140,170,210,.35); --accent:#F2B01E; --room:rgba(20,34,54,.72); }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,"Apple SD Gothic Neo",sans-serif; padding:28px 32px 48px; }
+  h1 { font-size:18px; margin:0 0 6px; }
+  p.sub { color:var(--dim); font-size:13px; margin:0 0 22px; line-height:1.6; }
+  .cols { display:flex; gap:28px; flex-wrap:wrap; align-items:flex-start; }
+  .opt { background:var(--room); border:1.5px solid var(--line); border-radius:16px; padding:16px 18px 18px; }
+  .opt h2 { font:700 12px ui-monospace,monospace; letter-spacing:1.6px; color:var(--accent); margin:0 0 4px; }
+  .opt .desc { font-size:12px; color:var(--dim); margin:0 0 14px; max-width:300px; line-height:1.55; }
+  .belts { display:flex; gap:22px; }
+  .cell { text-align:center; }
+  .cell small { display:block; margin-top:8px; font:11px ui-monospace,monospace; color:var(--dim); letter-spacing:1px; }
+  .cell small b { display:block; color:var(--ink); font:600 12px -apple-system,"Apple SD Gothic Neo",sans-serif; letter-spacing:0; margin-bottom:2px; }
+  svg.belt { display:block; border-radius:14px; border:1.5px solid var(--line); background:rgba(223,230,240,.04); }
+  table { border-collapse:collapse; margin-top:26px; font-size:12.5px; }
+  th,td { border:1px solid rgba(140,170,210,.2); padding:6px 12px; text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .note { margin-top:18px; font-size:12.5px; color:var(--dim); line-height:1.7; max-width:920px; }
+  .note b { color:var(--ink); }
+  @media (prefers-reduced-motion: reduce) { .hint-motion { display:inline; } }
+  .hint-motion { display:none; color:var(--accent); }
+</style>
+
+<h1>컨베이어벨트 짐 시안</h1>
+<p class="sub">왼쪽 프로젝트 목록과 가운데 창 사이의 세로 벨트입니다. 지금은 직원 색 동그라미가 지나가는데, 그 자리에 여행 짐을 올립니다.<br>
+안마다 왼쪽부터 <b>업무량 적음 · 보통 · 많음</b>일 때의 모습입니다. 짐의 종류·크기·기울기·간격은 불규칙하게 놓입니다. <span class="hint-motion">(이 컴퓨터는 '동작 줄이기'가 켜져 있어 멈춘 모습만 보입니다.)</span></p>
+
+<div class="cols" id="cols"></div>
+
+<table>
+  <tr><th>업무량 단계</th><th>기준(제안): 선택한 프로젝트의 오늘 토큰 사용량</th><th>벨트 위 짐 수</th></tr>
+  <tr><td>없음</td><td>0</td><td>0개 (빈 벨트만 흐름)</td></tr>
+  <tr><td>적음</td><td>1 ~ 5만</td><td>2개</td></tr>
+  <tr><td>보통</td><td>5만 ~ 30만</td><td>5개</td></tr>
+  <tr><td>많음</td><td>30만 ~ 100만</td><td>8개</td></tr>
+  <tr><td>아주 많음</td><td>100만 초과</td><td>11개 (겹쳐 쌓임)</td></tr>
+</table>
+
+<p class="note">
+<b>고르실 것</b> — ① 모양: A·B·C 중 하나 ② 업무량 기준: 위 표의 구간이 맞는지(숫자는 제안값입니다) ③ 범위: '선택한 프로젝트의 오늘'이 맞는지, 아니면 '전체 프로젝트의 오늘'인지.<br>
+<b>공통</b> — 짐 종류는 하드 캐리어(대·소), 더플백, 백팩, 종이 상자, 긴 케이스(골프·악기), 토트백 7가지입니다. 같은 프로젝트·같은 날에는 같은 배치가 나오게 해서 화면을 다시 열어도 짐이 갑자기 바뀌지 않습니다. '동작 줄이기'에서는 멈춘 채로 놓입니다.<br>
+<b>A</b>는 지금 벨트 폭(28)을 그대로 씁니다. <b>B</b>는 벨트를 44로 넓혀 짐이 가장 잘 보이지만 가운데 창이 16만큼 좁아집니다. <b>C</b>는 선으로만 그려 지금 화면의 도면 느낌과 가장 잘 맞고 눈에 덜 띕니다.
+</p>
+
+<script>
+// 시안용 그림. 실제 앱은 SwiftUI Canvas로 같은 모양을 그린다.
+const COLORS = ['#F2B01E','#5B8DEF','#4CC38A','#FF7B72','#B79CFF','#D9C7A0','#8B95A7','#3FB6C9'];
+const INK = '#DFE6F0', BG = '#0C1522';
+
+function rng(seed){ let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+
+// 짐 하나: (0,0)이 중심. style: 'fill' | 'rich' | 'line'
+function bag(type, w, h, color, style){
+  const line = style === 'line';
+  const f = line ? BG : color, st = line ? INK : 'rgba(0,0,0,.35)', sw = line ? 1.1 : 0.8;
+  const dark = line ? 'none' : 'rgba(0,0,0,.28)', lite = line ? 'none' : 'rgba(255,255,255,.28)';
+  const x = -w/2, y = -h/2; let o = '';
+  const R = (a,b,c,d,r,fl,extra='') => `<rect x="${a}" y="${b}" width="${c}" height="${d}" rx="${r}" fill="${fl}" stroke="${st}" stroke-width="${sw}" ${extra}/>`;
+  const L = (a,b,c,d,col=st,wd=sw) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}" stroke="${col}" stroke-width="${wd}" stroke-linecap="round"/>`;
+  if (type === 'carrier'){
+    o += R(x+w*.3, y-h*.14, w*.4, h*.16, 1.2, 'none');                       // 손잡이
+    o += R(x, y, w, h, Math.min(w,h)*.22, f);
+    for (let i=1;i<=3;i++) o += L(x+w*i/4, y+h*.12, x+w*i/4, y+h*.88, line?INK:dark, line?.6:.9); // 골
+    if (style==='rich'){ o += `<circle cx="${x+w*.72}" cy="${y+h*.26}" r="${w*.13}" fill="#fff" opacity=".85"/>`; o += R(x+w*.14, y+h*.6, w*.3, h*.14, 1, '#0C1522', 'opacity=".55"'); }
+    o += `<circle cx="${x+w*.2}" cy="${y+h+1.2}" r="1.2" fill="${line?INK:'#111'}"/><circle cx="${x+w*.8}" cy="${y+h+1.2}" r="1.2" fill="${line?INK:'#111'}"/>`;
+  } else if (type === 'duffel'){
+    o += R(x, y, w, h, h*.48, f);
+    o += L(x+w*.3, y+1, x+w*.3, y+h-1, line?INK:dark, line?.6:1.4) + L(x+w*.7, y+1, x+w*.7, y+h-1, line?INK:dark, line?.6:1.4);
+    o += L(x+w*.3, 0, x+w*.7, 0, line?INK:lite, line?.6:1.1);
+  } else if (type === 'backpack'){
+    o += `<path d="M${x},${y+h} L${x},${y+h*.38} Q${x},${y} 0,${y} Q${x+w},${y} ${x+w},${y+h*.38} L${x+w},${y+h} Z" fill="${f}" stroke="${st}" stroke-width="${sw}" stroke-linejoin="round"/>`;
+    o += R(x+w*.2, y+h*.5, w*.6, h*.36, 2, line?'none':dark);
+    o += `<path d="M${-w*.16},${y} q${w*.16},${-h*.16} ${w*.32},0" fill="none" stroke="${st}" stroke-width="${sw}"/>`;
+  } else if (type === 'box'){
+    o += R(x, y, w, h, 1.2, line?BG:'#C9A26B');
+    o += L(0, y, 0, y+h, line?INK:'rgba(255,255,255,.45)', line?.6:2);
+    if (style==='rich') o += R(x+w*.12, y+h*.62, w*.3, h*.2, .5, '#fff', 'opacity=".8"');
+  } else if (type === 'long'){
+    o += R(x, y, w, h, w*.45, f);
+    o += L(x+1, y+h*.3, x+w-1, y+h*.3, line?INK:dark, line?.6:1) + L(x+1, y+h*.7, x+w-1, y+h*.7, line?INK:dark, line?.6:1);
+  } else if (type === 'tote'){
+    o += `<path d="M${x+w*.08},${y} L${x+w*.92},${y} L${x+w},${y+h} L${x},${y+h} Z" fill="${f}" stroke="${st}" stroke-width="${sw}" stroke-linejoin="round"/>`;
+    o += `<path d="M${-w*.22},${y} q${w*.22},${-h*.32} ${w*.44},0" fill="none" stroke="${st}" stroke-width="${sw+.2}"/>`;
+  }
+  // 수하물 꼬리표: C안은 강조색 하나만 쓴다.
+  if (style !== 'fill' && type !== 'box') o += `<rect x="${x+w*.62}" y="${y+h*.02}" width="${w*.2}" height="${Math.max(3,h*.13)}" rx=".8" fill="#F2B01E" transform="rotate(18 ${x+w*.7} ${y})"/>`;
+  return o;
+}
+
+const TYPES = [ // [종류, 폭 비율, 높이 비율] — 벨트 폭 대비
+  ['carrier', .62, .86], ['carrier', .46, .62], ['duffel', .74, .40], ['backpack', .50, .58],
+  ['box', .52, .46], ['long', .30, 1.25], ['tote', .50, .44],
+];
+
+function makeBelt(width, height, count, style, seed){
+  const r = rng(seed), items = [];
+  const span = height + 60;
+  for (let i=0;i<count;i++){
+    const t = TYPES[Math.floor(r()*TYPES.length)];
+    const scale = .85 + r()*.3;
+    items.push({
+      type:t[0], w:width*t[1]*scale, h:width*t[2]*scale,
+      color: COLORS[Math.floor(r()*COLORS.length)],
+      x: width/2 + (r()-.5)*width*.22,
+      y0: (i/count)*span + (r()-.5)*(span/count)*.7,          // 불규칙한 간격
+      rot: (r()-.5) * (t[0]==='long' ? 24 : 56),              // 불규칙한 기울기
+    });
+  }
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class','belt'); svg.setAttribute('width',width); svg.setAttribute('height',height);
+  svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+  svg.innerHTML = `<defs><linearGradient id="fade${seed}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${BG}"/><stop offset=".06" stop-color="${BG}" stop-opacity="0"/>
+      <stop offset=".94" stop-color="${BG}" stop-opacity="0"/><stop offset="1" stop-color="${BG}"/></linearGradient></defs>
+    <g class="stripes"></g><g class="bags"></g><rect width="${width}" height="${height}" fill="url(#fade${seed})"/>`;
+  const stripes = svg.querySelector('.stripes'), bags = svg.querySelector('.bags');
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function draw(ms){
+    const t = still ? 0 : ms/1000, off = (t*10) % 12;         // 줄무늬와 짐이 같은 속도(초당 10)
+    let s = ''; for (let y=-12+off; y<height; y+=12) s += `<rect x="0" y="${y}" width="${width}" height="2" fill="${INK}" opacity=".10"/>`;
+    stripes.innerHTML = s;
+    let b = '';
+    for (const it of items){
+      const y = ((it.y0 + t*10) % span) - 30;
+      b += `<g transform="translate(${it.x} ${y}) rotate(${it.rot})">${bag(it.type,it.w,it.h,it.color,style)}</g>`;
+    }
+    bags.innerHTML = b;
+    if (!still) requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+  return svg;
+}
+
+const OPTIONS = [
+  { id:'A', title:'A · 색 실루엣 (벨트 폭 28 유지)', style:'fill', width:28, desc:'단색으로 칠한 작은 짐. 지금 벨트 폭을 그대로 써서 다른 칸의 크기가 바뀌지 않습니다.' },
+  { id:'B', title:'B · 넓은 벨트 (폭 44)', style:'rich', width:44, desc:'벨트를 넓혀 꼬리표·스티커까지 그립니다. 짐이 가장 잘 보이지만 가운데 창이 16만큼 좁아집니다.' },
+  { id:'C', title:'C · 선화 (벨트 폭 28 유지)', style:'line', width:28, desc:'선으로만 그리고 꼬리표만 강조색입니다. 도면 같은 지금 화면과 가장 잘 어울리고 차분합니다.' },
+];
+const LOADS = [['적음',2],['보통',5],['많음',8]];
+const cols = document.getElementById('cols');
+OPTIONS.forEach((o, oi) => {
+  const box = document.createElement('div'); box.className = 'opt';
+  box.innerHTML = `<h2>${o.title}</h2><p class="desc">${o.desc}</p><div class="belts"></div>`;
+  LOADS.forEach(([label,n], li) => {
+    const cell = document.createElement('div'); cell.className = 'cell';
+    cell.appendChild(makeBelt(o.width*2, 460, n, o.style, 101 + oi*17 + li*7));   // 보기 쉽게 2배 확대
+    const cap = document.createElement('small'); cap.innerHTML = `<b>${label}</b>${n}개`; cell.appendChild(cap);
+    box.querySelector('.belts').appendChild(cell);
+  });
+  cols.appendChild(box);
+});
+</script>
+</html>
