@@ -41,6 +41,7 @@ struct TerminalRootView: View {
             .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
         .environment(\.palette, palette)
+        .environment(\.agentAvatars, model.avatars)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))

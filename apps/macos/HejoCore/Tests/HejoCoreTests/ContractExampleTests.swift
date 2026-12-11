@@ -37,6 +37,8 @@ enum ExpectedFailure {
     case pluginNotEnabled
     case noAuthProviders
     case frontendNotBuilt
+    /// 오류 응답이지만 클라이언트가 던지지 않고 값으로 돌려준다(사진 없음 → `.noPicture`). 값은 호출 안에서 검증한다.
+    case answeredAsValue
 
     func matches(_ error: HejoError) -> Bool {
         switch (self, error) {
@@ -91,7 +93,7 @@ private func exampleBody(_ name: String) throws -> Data {
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(136개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(145개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -331,6 +333,22 @@ let pluginCases: [String: ExampleCase] = [
     },
 
     "agents-get-ok.json": .plugin { .model(try await $0.agentInfo(profile: "atlas")) },
+    // 직원 사진: 성공 예시는 본문 바이트를 담지 않는다(`response: null`). 받은 바이트를 해석하지 않고 그대로 돌려주는지 본다.
+    "agents-avatar-ok.json": .plugin {
+        let avatar = try await $0.agentAvatar(profile: "atlas")
+        #expect(avatar == .png(Data()), "agents-avatar-ok: 본문 바이트를 그대로 돌려준다")
+        return .verified
+    },
+    // 사진 없음은 오류가 아니라 `.noPicture`다(오류 예시지만 던지지 않는다).
+    "agents-avatar-not-found.json": .plugin(.answeredAsValue) {
+        let avatar = try await $0.agentAvatar(profile: "nova")
+        #expect(avatar == .noPicture, "agents-avatar-not-found: 사진 없음")
+        return .verified
+    },
+    "agents-avatar-profile-not-found.json": .plugin(.notFound(.profile)) {
+        _ = try await $0.agentAvatar(profile: "ghost")
+        return .verified
+    },
     "agents-get-not-found.json": .plugin(.notFound(.profile)) { .model(try await $0.agentInfo(profile: "ghost")) },
     "agent-compress-ok.json": .plugin {
         .model(try await $0.compress(topicID: "topic_example_1", profile: "atlas"))
@@ -680,6 +698,10 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         }
     } else {
         guard let expected = testCase.failure else { return problems + ["\(label): 오류 예시인데 기대 오류 표가 없다"] }
+        if case .answeredAsValue = expected {
+            if let thrown { problems.append("\(label): 값으로 돌려줘야 하는데 오류 \(thrown)") }
+            return problems
+        }
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
@@ -691,7 +713,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 142개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 145개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -701,7 +723,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 142)
+        #expect(checked == 145)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -720,14 +742,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 155: HTTP 142 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 158: HTTP 145 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 155)
+        #expect(onDisk.count == 158)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 142)
+        #expect(pluginCases.count == 145)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -745,7 +767,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(44행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(45행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -759,7 +781,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 44, "경로 표 행 수")
+        #expect(rows.count == 45, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

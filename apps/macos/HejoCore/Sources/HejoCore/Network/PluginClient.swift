@@ -305,6 +305,18 @@ public struct PluginClient: Sendable {
         return try await core.getJSON(List.self, path: "/agents").items
     }
 
+    /// 직원 사진(`GET /agents/{profile}/avatar`, 본문은 PNG 바이트). 사진이 없으면(`404 avatar_not_found`) `.noPicture`.
+    /// 없는 프로필은 `.notFound(.profile, _)`, 그 밖의 실패도 그대로 던진다. 바이트는 어디에도 기록하지 않는다.
+    public func agentAvatar(profile: String) async throws -> AgentAvatar {
+        do {
+            let response = try await core.execute(
+                method: "GET", path: "/agents/\(pathSegment(profile))/avatar", accept: "image/png")
+            return .png(response.body)
+        } catch HejoError.notFound(.avatar, _) {
+            return .noPicture
+        }
+    }
+
     /// 직원 설정 읽기(`GET /agents/{profile}/config`). 없는 프로필은 `.notFound(.profile, _)`.
     public func agentConfig(profile: String) async throws -> AgentConfig {
         try await core.getJSON(AgentConfig.self, path: "/agents/\(pathSegment(profile))/config")

@@ -4,21 +4,26 @@ import Foundation
 // 직원 설정은 Hermes 프로필 자체의 값(모델·추론·승인 모드·도구·스킬)이고 어느 주제에도 매이지 않는다.
 
 /// `GET /agents`의 항목: 앱에서 고를 수 있는 Hermes 프로필.
+/// `avatarVersion`은 직원 사진의 판 표시다(`nil` = 사진 없음, 값은 뜻 없는 글자이고 사진이 바뀌면 바뀐다).
+/// 키가 없는 응답(사진을 모르는 서버)도 `nil`로 읽는다.
 public struct AgentSummary: Sendable, Codable, Equatable, Hashable, Identifiable {
     public var profile: String
     public var displayName: String
     public var role: String?
+    public var avatarVersion: String?
     public var id: String { profile }
 
-    public init(profile: String, displayName: String, role: String? = nil) {
+    public init(profile: String, displayName: String, role: String? = nil, avatarVersion: String? = nil) {
         self.profile = profile
         self.displayName = displayName
         self.role = role
+        self.avatarVersion = avatarVersion
     }
 
     enum CodingKeys: String, CodingKey {
         case profile, role
         case displayName = "display_name"
+        case avatarVersion = "avatar_version"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -26,7 +31,15 @@ public struct AgentSummary: Sendable, Codable, Equatable, Hashable, Identifiable
         try c.encode(profile, forKey: .profile)
         try c.encode(displayName, forKey: .displayName)
         try c.encode(role, forKey: .role)
+        try c.encode(avatarVersion, forKey: .avatarVersion)
     }
+}
+
+/// `GET /agents/{profile}/avatar`의 결과. 사진이 없는 직원(`404 avatar_not_found`)은 오류가 아니라 `.noPicture`다.
+public enum AgentAvatar: Sendable, Equatable {
+    /// PNG 바이트(그대로, 해석하지 않았다).
+    case png(Data)
+    case noPicture
 }
 
 /// Hermes `approvals.mode`.

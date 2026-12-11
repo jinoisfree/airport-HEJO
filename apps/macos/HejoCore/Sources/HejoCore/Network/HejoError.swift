@@ -30,6 +30,8 @@ public enum NotFoundResource: Sendable, Equatable {
     case profile
     /// 없는 전달 id(`delivery_not_found`).
     case delivery
+    /// 사진이 없는 직원(`avatar_not_found`). `PluginClient.agentAvatar`는 이것을 던지지 않고 `.noPicture`로 돌려준다.
+    case avatar
 }
 
 /// 409 충돌의 구체적 이유(계약 12절).
@@ -183,6 +185,7 @@ extension HejoError {
         case "template_not_found": return .notFound(.template, m)
         case "attachment_not_found": return .notFound(.attachment, m)
         case "delivery_not_found": return .notFound(.delivery, m)
+        case "avatar_not_found": return .notFound(.avatar, m)
         case "delivery_not_retryable": return .conflict(.deliveryNotRetryable, m)
         case "agent_busy": return .conflict(.agentBusy, m)
         case "workspace_in_use": return .conflict(.workspaceInUse, m)
