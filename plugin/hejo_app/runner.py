@@ -134,7 +134,7 @@ class AgentConfigSnapshot:
 #   | question{request_id, questions[{qid, question, choices, multi_select}]}
 #   | request_cancelled{request_id, reason} | usage{used, limit}
 #   | activity{key, kind: tool|skill|thinking, name, context, state: running|done|failed}
-#   | completed{status, text, error, usage}
+#   | completed{status, text, error, usage, tokens}  (tokens: 이 턴이 쓴 토큰, 정수 또는 None. 계약 2절 '턴 토큰 측정')
 TurnEvent = dict[str, Any]
 
 

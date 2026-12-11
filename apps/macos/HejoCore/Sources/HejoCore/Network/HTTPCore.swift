@@ -25,6 +25,8 @@ struct HTTPCore: Sendable {
         components.percentEncodedPath = (components.percentEncodedPath.trimmingSuffix("/")) + mountPath + path
         let items = query.compactMap { item in item.value.map { URLQueryItem(name: item.name, value: $0) } }
         components.queryItems = items.isEmpty ? nil : items
+        // `URLComponents`는 쿼리 값의 `+`를 그대로 두는데 서버(폼 디코딩)는 그것을 공백으로 읽는다(`since=...+09:00` 등). `%2B`로 보낸다.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { throw HejoError.unexpected("잘못된 요청 주소") }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)

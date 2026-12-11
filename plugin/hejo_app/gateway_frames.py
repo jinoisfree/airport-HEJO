@@ -27,6 +27,30 @@ def usage_from_payload(usage: Any) -> dict[str, int | None] | None:
     return {"used": used, "limit": limit}
 
 
+def _usage_total(usage: Any) -> int | None:
+    """Hermes `usage`의 `total`(런타임 세션의 누적 토큰). 0 이상의 정수가 아니면 `None`. 세부 항목은 읽지 않는다."""
+    if not isinstance(usage, dict):
+        return None
+    total = usage.get("total")
+    return total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else None
+
+
+def usage_total_from_info(info: Any) -> int | None:
+    """`session.resume` 응답 `info.usage.total`(계약 2절 '턴 토큰 측정' 규칙 2). 없으면 `None`(모름)."""
+    return _usage_total(info.get("usage")) if isinstance(info, dict) else None
+
+
+def usage_total_from_frame(frame: Any) -> int | None:
+    """`message.complete` 이벤트 프레임의 `usage.total`(턴 끝의 누적값, 끝값). 다른 프레임이거나 값이 없으면 `None`."""
+    if not isinstance(frame, dict) or frame.get("method") != "event":
+        return None
+    params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
+    if params.get("type") != "message.complete":
+        return None
+    payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+    return _usage_total(payload.get("usage"))
+
+
 def activity_kind(name: str) -> str:
     """도구 이름이 `skill`로 시작하면(`skill_view` 등) 스킬, 아니면 도구(SPEC 4절)."""
     return "skill" if name.startswith("skill") else "tool"

@@ -404,6 +404,26 @@ public struct PluginClient: Sendable {
             body: Body(template: template, name: name, displayName: displayName, projectID: projectID))
     }
 
+    /// 프로젝트의 토큰 사용량 합계(계약 6절 `GET /projects/{project_id}/usage`): `since` 이후(같은 시각 포함)에 끝난 전달의 토큰 합과 수.
+    /// `since`는 `timeZone`의 오프셋을 붙인 ISO 8601 시각으로 보낸다(기본은 기기 시간대). 없는 프로젝트는 `.notFound(.project, _)`.
+    public func projectUsage(projectID: String, since: Date, timeZone: TimeZone = .current) async throws -> ProjectUsage {
+        try await projectUsage(projectID: projectID, sinceText: Self.isoTimestamp(since, timeZone: timeZone))
+    }
+
+    /// `since`를 글자 그대로 보낸다(형식 오류 예시 재생용).
+    func projectUsage(projectID: String, sinceText: String) async throws -> ProjectUsage {
+        try await core.getJSON(
+            ProjectUsage.self, path: "/projects/\(pathSegment(projectID))/usage", query: [("since", sinceText)])
+    }
+
+    /// `2026-01-01T00:00:00+09:00`(UTC면 `Z`) 모양. 초 미만은 버린다.
+    static func isoTimestamp(_ date: Date, timeZone: TimeZone) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = timeZone
+        return formatter.string(from: date)
+    }
+
     /// 오늘 이륙(DEPARTED 전환) 수. `utcOffsetMinutes`는 −840…840.
     public func summary(utcOffsetMinutes: Int? = nil) async throws -> Summary {
         try await core.getJSON(

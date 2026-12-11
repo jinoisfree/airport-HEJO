@@ -274,6 +274,7 @@ class Store:
                 raise StoreError(f"스키마 이행 실패(버전 {version}): {type(exc).__name__}") from exc
         self._ensure_customer_connected_at()
         self._ensure_format_guide_sent_at()
+        self._ensure_delivery_tokens()
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고
@@ -304,6 +305,19 @@ class Store:
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(서식 안내 표시 열): {type(exc).__name__}") from exc
+
+    def _ensure_delivery_tokens(self) -> None:
+        """계약 10절 '스키마 3 안의 열 추가': 번호를 올리지 않는 열 추가. 시작할 때마다 `deliveries.tokens`(그 전달이 쓴 토큰 수,
+        모르면 NULL, 기본값 없음)가 있는지 열 유무로 보고 없으면 더한다. 기존 행은 NULL로 읽힌다. 열은 지우지 않는다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(deliveries)").fetchall()}
+            if "tokens" not in columns:
+                self.conn.execute("ALTER TABLE deliveries ADD COLUMN tokens INTEGER")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(전달 토큰 열): {type(exc).__name__}") from exc
 
     # -- 기본 접근 ----------------------------------------------------------------------------------------
     @contextmanager

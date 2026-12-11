@@ -11,7 +11,7 @@ import base64
 import os
 import binascii
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 import logging
@@ -55,6 +55,19 @@ from .views import Views
 
 
 log = logging.getLogger("hejo_app")
+
+
+def _parse_since(value: Any) -> datetime:
+    """사용량의 `since`: 시간대가 붙은 ISO 8601 시각(`Z` 또는 `±hh:mm`). 없거나 형식이 틀리거나 시간대가 없으면 400 `invalid_request`."""
+    parsed = None
+    if isinstance(value, str) and "T" in value:
+        try:
+            parsed = datetime.fromisoformat(value.strip())
+        except ValueError:
+            parsed = None
+    if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise errors.invalid_request("since는 ISO 8601 시각이어야 합니다.", "since")
+    return parsed
 
 
 def _require_object(body: Any) -> dict[str, Any]:
@@ -264,6 +277,20 @@ class Service:
 
     def get_project(self, project_id: str) -> dict[str, Any]:
         return self.views.project(self._project_row(project_id))
+
+    def project_usage(self, project_id: str, query: dict[str, str]) -> dict[str, Any]:
+        """`GET /projects/{project_id}/usage?since=`(계약 6절): 그 프로젝트의 주제에 속한 전달 가운데 끝난 시각(`deliveries.finished_at`)이
+        `since` 이상인 것의 `tokens` 합(`NULL`은 0)과 수. 토큰 값은 로그에 남기지 않는다."""
+        since = _parse_since(query.get("since"))
+        self._project_row(project_id)
+        # `finished_at`은 초 단위 UTC 문자열이다. `since`에 초 미만이 있으면 다음 초부터가 '같거나 뒤'다.
+        bound = since if since.microsecond == 0 else since.replace(microsecond=0) + timedelta(seconds=1)
+        row = self.store.one(
+            "SELECT COALESCE(SUM(d.tokens), 0) AS total, COUNT(*) AS turns FROM deliveries d JOIN topics t ON t.id = d.topic_id "
+            "WHERE t.project_id = ? AND d.finished_at IS NOT NULL AND d.finished_at >= ?",
+            (project_id, format_ts(bound)),
+        )
+        return {"project_id": project_id, "since": format_ts(since), "total_tokens": int(row["total"]), "turns": int(row["turns"])}
 
     async def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)

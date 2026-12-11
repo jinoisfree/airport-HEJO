@@ -29,6 +29,11 @@ log = logging.getLogger("hejo_app")
 THINKING_LABEL = "생각 중"
 
 
+def _turn_tokens(value: Any) -> int | None:
+    """완료 이벤트의 `tokens`: 0 이상의 정수만 받고 나머지는 모름(`None`)으로 본다."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def clean_context(value: Any) -> str | None:
     """Hermes `context`를 공백 정리 뒤 최대 120자로 자른다(넘으면 119자+`…`). 없거나 비면 `None`."""
     if not isinstance(value, str):
@@ -471,16 +476,18 @@ class Engine:
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
         status = ev.get("status")
         text = ev.get("text") or accumulated
+        tokens = _turn_tokens(ev.get("tokens"))
         if status == "complete":
-            self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan)
+            self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
+                         tokens=tokens)
         elif status == "interrupted":
             # 이 플러그인이 중단을 보내는 중이면(`interrupt`가 표시해 둠) 그 중단과 같은 결과다: 아직 보내지 않은 steer도 함께 닫는다.
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
                          error_message="사용자가 중단했습니다.", text=text, plan=plan,
-                         close_pending_steers=d["id"] in self._interrupting)
+                         close_pending_steers=d["id"] in self._interrupting, tokens=tokens)
         else:
             self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
-                         error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan)
+                         error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan, tokens=tokens)
 
     def _finish(
         self,
@@ -493,10 +500,12 @@ class Engine:
         text: str | None,
         plan: context_attach.ContextPlan | None = None,
         close_pending_steers: bool = False,
+        tokens: int | None = None,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
-        끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다.
+        끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
+        이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정').
         """
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
@@ -520,8 +529,8 @@ class Engine:
                 (final_text, message_state, error_code, error_message, now, ordinal, reply["id"]),
             )
             self.store.run(
-                "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ? WHERE id = ?",
-                (delivery_state, error_code, error_message, now, ordinal, delivery_id),
+                "UPDATE deliveries SET state = ?, error_code = ?, error_message = ?, finished_at = ?, finished_ord = ?, tokens = ? WHERE id = ?",
+                (delivery_state, error_code, error_message, now, ordinal, tokens, delivery_id),
             )
             self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, d["topic_id"]))
             if plan is not None:  # Hermes 턴이 실제로 돌았을 때만 이 세션이 본 범위를 올린다
