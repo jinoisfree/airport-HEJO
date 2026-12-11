@@ -108,7 +108,7 @@ struct ChatTabView: View {
                     Text(ChatSendMode.queue.settingsTitle).tag(ChatSendMode.queue)
                     Text(ChatSendMode.steer.settingsTitle).tag(ChatSendMode.steer)
                 }
-                Text("⌥↩는 기본의 반대 방식으로 보내요.").font(.caption).foregroundStyle(.secondary)
+                Text("⌥↩는 기본의 반대 방식으로 보내요. 끼워 넣기는 현재 답에 반영되지 않을 수 있어요.").font(.caption).foregroundStyle(.secondary)
             }
             Section("답변 표시") {
                 Picker("도구·스킬 표시", selection: Binding(get: { store.toolDisplay }, set: { store.toolDisplay = $0 })) {

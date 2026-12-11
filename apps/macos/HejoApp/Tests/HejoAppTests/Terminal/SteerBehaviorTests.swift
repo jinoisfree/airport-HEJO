@@ -12,25 +12,25 @@ import Testing
         #expect(SteerBehavior.unknown.title == "끼워 넣기를 시도")
         #expect(SteerBehavior.steers.caution == nil)
         #expect(SteerBehavior.interrupts.caution == nil)
-        #expect(SteerBehavior.unknown.caution == "서버 설정에 따라 현재 답을 멈출 수 있어요")
-        #expect(SteerBehavior.unknown.helpText == "끼워 넣기를 시도 · 서버 설정에 따라 현재 답을 멈출 수 있어요")
+        #expect(SteerBehavior.unknown.caution == "현재 답에 반영되지 않을 수 있어요")
+        #expect(SteerBehavior.unknown.helpText == "끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요")
         #expect(SteerBehavior.steers.helpText == SteerBehavior.steers.title)
     }
 
     @Test func deliveredLineFollowsBehavior() {
         #expect(SteerBehavior.steers.deliveredText == "진행 중인 답에 끼워 넣었어요")
         #expect(SteerBehavior.interrupts.deliveredText == "현재 답을 멈추고 새로 시작했어요")
-        #expect(SteerBehavior.unknown.deliveredText.contains("서버 설정에 따라"))
+        #expect(SteerBehavior.unknown.deliveredText.contains("반영되지 않았을 수 있어요"))
     }
 
     @Test func helpUsesOnlyTheSteerBehavior() {
         let defaults = UserDefaults(suiteName: "hejo.test.steer." + UUID().uuidString)!
         let queueDefault = ChatPreferences(defaults: defaults)
         #expect(ComposerSendHints.help(queueDefault, running: true, steer: .unknown)
-            == "대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 서버 설정에 따라 현재 답을 멈출 수 있어요)")
+            == "대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)")
         defaults.set("steer", forKey: ChatPreferences.Keys.defaultSendMode)
         #expect(ComposerSendHints.help(ChatPreferences(defaults: defaults), running: true, steer: .unknown)
-            == "끼워 넣기를 시도 · 서버 설정에 따라 현재 답을 멈출 수 있어요 (⌥↩ 대기열)")
+            == "끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요 (⌥↩ 대기열)")
         // 진행 중이 아니면 끼워 넣기 문구가 없다.
         for behavior in [SteerBehavior.steers, .interrupts, .unknown] {
             #expect(ComposerSendHints.help(queueDefault, running: false, steer: behavior) == "보내기 (↩)")

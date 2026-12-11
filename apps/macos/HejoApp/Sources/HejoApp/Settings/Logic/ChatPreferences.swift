@@ -8,7 +8,7 @@ import HejoCore
 typealias ChatSendMode = SendMode
 
 extension SendMode {
-    var settingsTitle: String { self == .queue ? "대기" : "끼워 넣기" }
+    var settingsTitle: String { self == .queue ? "대기" : "끼워 넣기 시도" }
 }
 
 /// 메시지 아래 버튼 종류(S16).
