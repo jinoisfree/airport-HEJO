@@ -238,13 +238,17 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         #expect(CustomerChannelText.errorText(HejoError.conflict(.customerChannelInUse, ServerMessage())) == "이 직원은 다른 프로젝트에 이미 연결돼 있어요")
     }
 
-    // 고객 채널 컨트롤(임시 ID CU1–CU4)의 대응표: 동작 이름이 전부 있고, 이 파일에 ID별 효과 시험이 있다.
+    // 고객 채널 컨트롤 CU1–CU4(controls.md 정식 표)의 대응표: 동작 이름이 전부 있고, 이 파일에 ID별 효과 시험(`cu1_`…`cu4_`)이 있다.
     @Test func cust_everyCustomerControlHasMappedActionsAndATest() throws {
-        let mapped = Set(TerminalControlMap.customerActions.values.flatMap { $0 })
-        #expect(mapped.isSuperset(of: [.sendCardButton, .toggleCardExpansion, .connectCustomerChannel, .disconnectCustomerChannel]))
+        let documented = try ControlInventoryTests.controlIDs()
+        #expect(documented.isSuperset(of: ["CU1", "CU2", "CU3", "CU4"]))
+        #expect(TerminalControlMap.allIDs.isSuperset(of: ["CU1", "CU2", "CU3", "CU4"]))
+        #expect(TerminalControlMap.actions["CU1"] == [.sendCardButton])
+        #expect(TerminalControlMap.actions["CU2"] == [.toggleCardExpansion])
+        #expect(TerminalControlMap.actions["CU3"] == [.showOverlay, .connectCustomerChannel])
+        #expect(TerminalControlMap.actions["CU4"] == [.disconnectCustomerChannel])
         let names = try ControlInventoryTests.testFunctionNames()
-        for (id, expected) in [("CU1", "cust_pressingCardButton"), ("CU2", "cust_foldButton"), ("CU3", "cust_connect"), ("CU4", "cust_disconnect")] {
-            #expect(TerminalControlMap.customerActions[id] != nil)
+        for (id, expected) in [("CU1", "cu1_pressingCardButton"), ("CU2", "cu2_foldButton"), ("CU3", "cu3_connect"), ("CU4", "cu4_disconnect")] {
             #expect(names.contains { $0.hasPrefix(expected) }, "\(id) 효과 시험이 없다")
         }
     }
@@ -264,7 +268,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 버튼을 누르면 그 글자가 그대로 사용자 메시지로 한 번 나간다(POST /topics/{id}/messages {text}). 받는 직원·방식은 서버 규칙에 맡긴다.
-    @Test func cust_pressingCardButtonPostsLabelAsUserMessageOnce() async throws {
+    @Test func cu1_pressingCardButtonPostsLabelAsUserMessageOnce() async throws {
         let h = await TerminalHarness.make { cardScene($0) }
         let m = h.model
         #expect(await m.perform(.sendCardButton(messageID: "msg_card", label: "승인")) == nil)
@@ -285,7 +289,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 글자마다 그 글자가 나간다(승인·거절·의견·종결 모두).
-    @Test func cust_pressingCardButtonSendsEachLabelVerbatim() async {
+    @Test func cu1_pressingCardButtonSendsEachLabelVerbatim() async {
         for label in ["승인", "거절", "의견", "종결"] {
             let h = await TerminalHarness.make { cardScene($0) }
             #expect(await h.model.perform(.sendCardButton(messageID: "msg_card", label: label)) == nil)
@@ -294,7 +298,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 보내는 동안 같은 버튼을 다시 눌러도 요청은 한 건이다(중복 누름 방지, 버튼은 꺼진다).
-    @Test func cust_pressingCardButtonTwiceWhileSendingSendsOneRequest() async {
+    @Test func cu1_pressingCardButtonTwiceWhileSendingSendsOneRequest() async {
         let h = await TerminalHarness.make { cardScene($0) }
         let m = h.model
         let gate = h.server.gate("POST", "/topics/topic_a/messages")
@@ -310,7 +314,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 마지막 카드가 아니거나 카드에 없는 글자면 누를 수 없다(요청 없음). 카드 뒤에 메시지가 있으면 이전 카드 버튼은 꺼진다.
-    @Test func cust_pressingCardButtonRequiresLastCardAndKnownLabel() async {
+    @Test func cu1_pressingCardButtonRequiresLastCardAndKnownLabel() async {
         let h = await TerminalHarness.make {
             cardScene($0)
             $0.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([
@@ -343,7 +347,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 보내기에 실패하면 기존 보내기 실패 안내가 나오고 버튼은 그대로 눌린다. 같은 버튼 재시도는 같은 client_message_id를 쓴다.
-    @Test func cust_pressingCardButtonFailureUsesSendFailureNoticeAndRetryKeepsID() async {
+    @Test func cu1_pressingCardButtonFailureUsesSendFailureNoticeAndRetryKeepsID() async {
         let failing = LockedFlag()
         let h = await TerminalHarness.make {
             cardScene($0)
@@ -364,7 +368,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 받는 직원이 없으면(422) 기존 안내 문구, 보관된 주제에서는 버튼이 꺼져 요청이 없다.
-    @Test func cust_pressingCardButtonNoRecipientAndArchivedTopic() async {
+    @Test func cu1_pressingCardButtonNoRecipientAndArchivedTopic() async {
         let h = await TerminalHarness.make {
             cardScene($0)
             $0.plugin("POST", "/topics/topic_a/messages", .error(422, code: "no_recipient", message: "받는 직원 없음"))
@@ -383,7 +387,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 접기 버튼: 접힘이 기본이고 누르면 펼쳐지고 다시 누르면 접힌다. 요청은 없다.
-    @Test func cust_foldButtonTogglesExpansionWithoutRequests() async {
+    @Test func cu2_foldButtonTogglesExpansionWithoutRequests() async {
         let h = await TerminalHarness.make { cardScene($0) }
         let m = h.model
         let before = h.server.requests.count
@@ -412,7 +416,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 켜기: 직원과 출처를 골라 PUT /projects/{id}/customer-channel {profile, sources}. 응답 프로젝트로 목록이 바뀐다.
-    @Test func cust_connectPutsProfileAndOrderedSourcesAndUpdatesProject() async throws {
+    @Test func cu3_connectPutsProfileAndOrderedSourcesAndUpdatesProject() async throws {
         let h = await TerminalHarness.make {
             $0.plugin("PUT", "/projects/proj_a/customer-channel", .ok(Fixture.projectWithChannel("proj_a", "랜딩 페이지", profile: "mira", sources: ["instagram", "naver_talk"])))
         }
@@ -436,7 +440,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 켜기: 출처를 하나도 고르지 않았거나 직원이 없으면 요청 없이 안내한다.
-    @Test func cust_connectWithoutSourceOrProfileSendsNothingAndExplains() async {
+    @Test func cu3_connectWithoutSourceOrProfileSendsNothingAndExplains() async {
         let h = await TerminalHarness.make()
         let m = h.model
         #expect(await m.perform(.connectCustomerChannel(projectID: "proj_a", profile: "mira", sources: [])) == "출처를 하나 이상 골라 주세요")
@@ -448,7 +452,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 켜기 오류: 409 customer_channel_in_use / 422 not_a_member / 400 invalid_value 문구, 프로젝트는 바뀌지 않는다.
-    @Test func cust_connectErrorsShowGuidanceAndKeepProject() async {
+    @Test func cu3_connectErrorsShowGuidanceAndKeepProject() async {
         let h = await TerminalHarness.make {
             $0.plugin("PUT", "/projects/proj_a/customer-channel") { request in
                 switch request.json["profile"] {
@@ -471,7 +475,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 끄기: DELETE /projects/{id}/customer-channel, 응답 프로젝트로 연결이 사라지고 만든 주제는 그대로(주제 삭제 요청 없음). 끄기 뒤 안내문이 있다.
-    @Test func cust_disconnectDeletesChannelKeepsTopicsAndExplains() async throws {
+    @Test func cu4_disconnectDeletesChannelKeepsTopicsAndExplains() async throws {
         let h = await TerminalHarness.make {
             $0.plugin("GET", "/projects", .ok(Fixture.page([Fixture.projectWithChannel("proj_a", "랜딩 페이지", profile: "mira", sources: ["instagram"])])))
             $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([
@@ -496,7 +500,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
     }
 
     // 끄기 오류(없는 프로젝트 404 등)는 기존 오류 안내를 쓴다.
-    @Test func cust_disconnectFailureUsesExistingErrorText() async {
+    @Test func cu4_disconnectFailureUsesExistingErrorText() async {
         let h = await TerminalHarness.make {
             $0.plugin("DELETE", "/projects/proj_a/customer-channel", .error(404, code: "project_not_found", message: "프로젝트를 찾지 못했어요"))
         }

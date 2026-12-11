@@ -2,6 +2,8 @@
 // 변경: 대화창 대신 터미널 창 전체를 펼치고 접는다. 그림은 터미널 창의 `captureImage()`, 끝나면 `show`/`hide`.
 // 원본 순서는 그대로다: 닫을 때는 접기 전에 그림을 먼저 찍고, 열 때는 변형이 끝난 뒤에 실제 창을 보인다.
 // 도중에 반대로 누르면 지금 모양에서 방향만 바꾼다(`continuing`). 동작 줄이기에서는 변형 없이 바로 보이거나 숨긴다.
+// 10단계 추가 2(갈래 E): 단계 순서는 그대로다. 열기가 새로 시작될 때만 `onWillOpen`을 먼저 불러 목표 프레임(펫 기준 배치)을 창에 정해 둔다.
+// 그래서 그림 찍기·변형·실제 보이기가 모두 같은 목표 프레임에서 일어난다.
 import AppKit
 
 /// 여닫기 한 번이 거치는 단계.
@@ -55,6 +57,8 @@ final class PetTerminalFlow {
     var onClockNeeded: ((Bool) -> Void)?
     /// 단계가 실행될 때마다(시험·진단용).
     var onStep: ((PetTransitionStep) -> Void)?
+    /// 열기가 새로 시작되기 직전(첫 단계 전). 펫 기준 목표 프레임을 창에 정한다. 변형이 도는 중에 되돌려 여는 경우에는 부르지 않는다.
+    var onWillOpen: (() -> Void)?
     /// 여닫기가 끝났다(열림 여부).
     var onSettled: ((Bool) -> Void)?
 
@@ -84,6 +88,7 @@ final class PetTerminalFlow {
         if let running, running.opening == opening { return }
         if running == nil, host.isVisible == opening { return }
         let continuing = running != nil && hasImage
+        if opening, !continuing { onWillOpen?() }
         let from: CGFloat = continuing ? progress : (opening ? 0 : 1)
         var steps = PetTransitionPlan.steps(opening: opening, reducedMotion: reducedMotion(), continuing: continuing)[...]
         running = nil

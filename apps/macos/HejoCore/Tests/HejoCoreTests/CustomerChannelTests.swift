@@ -41,6 +41,31 @@ struct CustomerModelTests {
         ]))
     }
 
+    @Test("CustomerChannel.connected_at: 디코드·왕복(snake_case 키), 옛 응답(키 없음)은 nil이고 인코드가 키를 만들지 않는다")
+    func channelConnectedAt() throws {
+        let channel = try decode(
+            CustomerChannel.self, #"{"profile":"mira","sources":["instagram"],"connected_at":"2026-01-01T00:10:00Z"}"#)
+        #expect(channel.connectedAt == "2026-01-01T00:10:00Z")
+        #expect(channel == CustomerChannel(profile: "mira", sources: ["instagram"], connectedAt: "2026-01-01T00:10:00Z"))
+        #expect(try encodedJSON(channel) == .object([
+            "profile": .string("mira"), "sources": .array([.string("instagram")]),
+            "connected_at": .string("2026-01-01T00:10:00Z"),
+        ]))
+        // 왕복: 인코드한 것을 다시 읽으면 같은 값.
+        let again = try JSONDecoder().decode(CustomerChannel.self, from: JSONEncoder().encode(channel))
+        #expect(again == channel)
+        // 옛 서버 응답: connected_at 키가 없다.
+        let old = try decode(CustomerChannel.self, #"{"profile":"mira","sources":["naver_talk"]}"#)
+        #expect(old.connectedAt == nil)
+        #expect(old == CustomerChannel(profile: "mira", sources: ["naver_talk"]))
+        #expect(try encodedJSON(old) == .object(["profile": .string("mira"), "sources": .array([.string("naver_talk")])]))
+        // 옛 응답 모양의 Project도 깨지지 않는다.
+        let project = try decode(
+            Project.self,
+            #"{"id":"p","name":"n","description":"","workspace_path":"/w","lead_profile":null,"customer_channel":{"profile":"mira","sources":["instagram"]},"status":"DEPARTED","topic_count":0,"members":[],"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"#)
+        #expect(project.customerChannel?.connectedAt == nil && project.customerChannel?.profile == "mira")
+    }
+
     @Test("TopicOrigin.sourceDisplayName: instagram → 인스타, naver_talk → 톡톡, 그 밖은 원문")
     func sourceDisplayName() {
         #expect(TopicOrigin(kind: "customer", source: "instagram", hermesSessionID: "s").sourceDisplayName == "인스타")
@@ -173,7 +198,9 @@ struct CustomerModelTests {
     func projectAndTopicExamples() throws {
         let project = try JSONDecoder().decode(
             Project.self, from: JSONEncoder().encode(try ExampleFiles.load("plugin", "projects-get-customer-channel.json").response))
-        #expect(project.customerChannel == CustomerChannel(profile: "mira", sources: ["instagram", "naver_talk"]))
+        #expect(
+            project.customerChannel
+                == CustomerChannel(profile: "mira", sources: ["instagram", "naver_talk"], connectedAt: "2026-01-01T00:10:00Z"))
         let list = try JSONDecoder().decode(
             Page<Topic>.self, from: JSONEncoder().encode(try ExampleFiles.load("plugin", "topics-list-customer.json").response))
         #expect(list.items.count == 2 && list.items.allSatisfy(\.isCustomer))
@@ -320,6 +347,25 @@ struct CustomerChannelClientTests {
             "profile": .string("mira"), "sources": .array([.string("naver_talk"), .string("instagram")]),
         ]))
         #expect(project.customerChannel?.profile == "mira")
+        #expect(project.customerChannel?.connectedAt == "2026-01-01T00:10:00Z")
+    }
+
+    @Test("connectCustomerChannel 재PUT(replay 예시): 중복 출처는 서버가 합치고 connected_at은 put-ok와 같다")
+    func connectReplayKeepsConnectedAt() async throws {
+        let ok = try ExampleFiles.load("plugin", "customer-channel-put-ok.json")
+        let replay = try ExampleFiles.load("plugin", "customer-channel-put-replay.json")
+        let (plugin, server) = client(replay.mockOutcome())
+        let project = try await plugin.connectCustomerChannel(
+            projectID: "proj_example_5", profile: "mira", sources: ["instagram", "naver_talk", "instagram"])
+        let request = try #require(server.requests.first)
+        #expect(request.bodyJSON == .object([
+            "profile": .string("mira"),
+            "sources": .array([.string("instagram"), .string("naver_talk"), .string("instagram")]),
+        ]))
+        let first = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(ok.response))
+        #expect(project.customerChannel?.sources == ["instagram", "naver_talk"])
+        #expect(project.customerChannel?.connectedAt == "2026-01-01T00:10:00Z")
+        #expect(project.customerChannel == first.customerChannel)
     }
 
     @Test("disconnectCustomerChannel: DELETE, 본문 없음, customer_channel null인 Project")

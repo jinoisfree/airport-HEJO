@@ -59,6 +59,10 @@ APPROVAL_TIMEOUT_DEFAULT = 300         # Hermes config_defaults: approvals.timeo
 # `none`은 `parse_reasoning_effort`가 `{"enabled": False}`로 받는 값이고 `PUT /api/config`는 문자열을 그대로 저장한다(8단계 확인).
 AGENT_REASONING_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 WORKSPACE_ROOT_META_KEY = "workspace_root"
+FORMAT_GUIDE_META_KEY = "format_guide"  # 앱 공통 설정(10단계 추가 7): "0"이면 끔, 없거나 그 밖이면 켬(기본 true)
+FORMAT_GUIDE_MARKER = "[HEJO 서식 안내]"   # 첫 전달 서식 안내의 첫 줄(계약 9.4절)
+FORMAT_GUIDE_MAX_LINES = 8                  # 마커 줄 포함 최대 줄 수
+FORMAT_SKILL_NAME = "hejo_app:format"       # 공용 서식 스킬의 부르는 이름(`register_skill`에는 접두 없는 `format`을 넘긴다)
 
 # 10단계(고객 채널, 계약 3절)
 CUSTOMER_POLL_SECONDS = 5

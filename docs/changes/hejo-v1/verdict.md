@@ -212,3 +212,28 @@ AC1–AC10은 충족했다(수준 2 이상, 실제 Hermes 실측 일부 수준 3
 - 설정 파일: 전역 1개와 프로필 7개의 sha256이 설치·재시작 두 번 전후 같다(구현 담당 기록).
 - 사용자 결정 반영(계획 담당 운영 작업, 2026-12-11): `.private-patterns`를 자동 생성했다(7개, 600, 값 미출력). 시험 프로젝트와 `~/HEJO/hejo-measure`(빈 폴더)를 지우고 프로필 `hejo-test-1`을 삭제했다(`hermes profile delete -y`, 주 게이트웨이 PID는 그대로). HEJO 프로젝트 `flowave`를 만들었다(`proj_e2b2118f7e2d`, `~/flowave`, 멤버·담당 `black-cow`).
 - 다음: 10단계(고객 채널)는 handoff.md 9절 '10단계'를 따른다.
+
+## 10단계 판정 (2026-12-11)
+
+- 대상: `c7d08d3c3f99e09176400f1b4c8d6de94c3427b1` (코드 `448031d`, 보고서 `c7d08d3`). 브랜치 `role-workflow/4-5a6223cb`.
+- 판정: **부분 완료.** 구현·검증 품질은 충분하다. 다만 설계 결함(R10-1)이 하나 있어 실제 전환 전에 보완해야 한다. 함께 요청된 채팅 보완·펫 붙이기는 아직 커밋되지 않았다.
+- 검증 조건: 단일 모델(구현 하위 에이전트와 계획 담당 모두 Claude 계열).
+
+### 계획 담당 재실행 (깨끗한 임시 worktree `--detach c7d08d3`, 로그 `/tmp/hejo-rv10-logs/`)
+
+C2 0(175) · C4 0(444 통과·1 건너뜀) · C5 0(502 파일, `.private-patterns` 적용) · C6 0(352) · C7 0(188) · C8 0(`.private-patterns` 적용). 구현 담당 커밋 뒤 로그 `../hejo-logs/stage10/post-commit/C1–C8·health`는 첫 줄 해시가 대상과 같고 `exit=0`이다.
+
+### 설계 적합성 (4.2)
+
+- 맞음: Conduit 방식에 붙는다. 흑우 코드·team-kit·Hermes 본체는 바꾸지 않았다. 연결 프로필 `state.db`는 `SessionDB(read_only=True)`로만 읽는다(`adapter.py`). 가져오기는 `customer_delivery_id`가 있는 어시스턴트 행만 하고 `message_uid`로 UNIQUE를 건다(`customer_channel.py` `_import`). 발견은 출처·뿌리·`cwd` 실경로를 확인한다. 보관 주제는 다시 문의가 오면 되살린다. `session.resume`에는 `{뿌리 id, profile}`를 넘긴다. 기존 어댑터의 profile 누락 결함도 이때 찾아 고쳤다.
+- 실제 호스트: 스키마 2→3 이행에 성공했고, 설정 해시와 다른 서비스 PID는 그대로다. 흑우 전환·연결은 하지 않았다.
+- **R10-1 (설계 결함, 계획 담당 원인).** 실제 흑우 `state.db`에 고객 세션이 24개 있고, 소유자 설정의 고객 채널 키도 이미 있다. 지금 규칙으로 flowave에 연결하면 `cwd`가 flowave 폴더인 기존 세션마다 옛 카드가 담긴 주제가 생긴다. 사용자 결정("기존 주제 안 가져옴, 새 DM부터")과 어긋난다. 보완: 연결 시점 `connected_at` 기준으로 발견·가져오기를 한다(handoff.md '10단계 보완 1').
+- R10-2 (문서): 고객 채널 컨트롤 CU1–CU4를 controls.md에 올렸다(계획 담당).
+- R10-3 (배정): 호스트 대조에서 `scripts/check-examples.py`가 어느 갈래에도 없어 반려됐다. 새 계약 모양을 검사하려면 필요한 변경이라 수용한다. 다음 계획부터 갈래 K의 담당으로 둔다.
+- 가정 수용: 주제 생성 이벤트로 `topic.updated reason: created`를 재사용한다. 대체 제목은 `<source>_`를 뗀 앞 6자로 한다. 멤버에서 해제하면 고객 채널도 비운다.
+
+### 미완료·대기
+
+- 채팅 화면 보완 1–5(보딩패스 56pt, 메시지별 복사 제거, 대화 복사 H9, 작업 줄 중지 제거)는 작업 트리에서 미커밋으로 진행 중이다.
+- 펫 붙이기(갈래 E)는 미착수다.
+- 사용자 승인 대기: 흑우 전환(`owner/policy.yaml` `customer_chat.delivery=conduit`, 소유자 설정 project·folder 확인), flowave 연결, 게이트, 푸시.

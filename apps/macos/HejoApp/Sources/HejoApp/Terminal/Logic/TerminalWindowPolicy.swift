@@ -31,8 +31,18 @@ enum TerminalWindowPolicy {
     /// `moveToActiveSpace`·`fullScreenPrimary`·`fullScreenNone`은 이 둘과 함께 쓸 수 없어 넣지 않는다.
     static let collectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
-    /// 테두리 없는 패널. 활성화(포커스)를 빼앗지 않는다.
-    static let styleMask: NSWindow.StyleMask = [.borderless, .nonactivatingPanel, .resizable]
+    /// 애플 기본 방식으로 크기를 바꿀 수 있는 패널(10단계 추가 3). 제목 막대는 투명·제목 숨김·신호등 숨김(컨트롤러가 정한다)이라 모양은 그대로이고,
+    /// `.fullSizeContentView`라 내용이 제목 막대 자리까지 채운다. 활성화(포커스)를 빼앗지 않는다.
+    static let styleMask: NSWindow.StyleMask = [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel]
+
+    /// 최소 창 높이(pt).
+    static let minimumContentHeight: CGFloat = 680
+
+    /// 창 내용의 최소 크기: 너비 = 왼쪽 GATES·무빙워크·여백 + 가운데 최소 + 연결선 + 채팅 최소(448),
+    /// 높이 = 680. 컨트롤러는 이 값을 `minSize`(`contentMinSize`)로 쓴다. `.fullSizeContentView`라 창 프레임 크기와 같다.
+    static func minimumContentSize() -> NSSize {
+        NSSize(width: TerminalColumnLayout.minimumWindowWidth, height: minimumContentHeight)
+    }
 
     /// 화면 위쪽의 메뉴 막대 영역(AppKit 좌표: 위가 큰 y). `visibleFrame`이 위 끝까지 올라온 경우(자동 숨김·전체화면 Space)는
     /// `fallbackMenuBarHeight` 높이로 본다.

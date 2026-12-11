@@ -9,55 +9,42 @@ struct TerminalRootView: View {
 
     var body: some View {
         let palette = TerminalPalette.make(isDark: colorScheme == .dark)
-        ZStack(alignment: .top) {
-            GridBackground()
-            VStack(spacing: 0) {
-                TopBarView(model: model)
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(spacing: 16) {
-                        HStack(alignment: .top, spacing: 8) {
-                            GatesView(model: model).frame(width: 216)
-                            MovingWalkView(members: model.crew).frame(width: 28)
-                            CenterView(model: model).frame(minWidth: 440)
+        // 10단계 추가 3: 창 너비에서 가운데·채팅 너비를 계산한다(채팅 너비는 사용자가 손잡이로 정한 값, 창이 바뀌면 가운데가 늘고 준다).
+        GeometryReader { proxy in
+            let windowWidth = proxy.size.width
+            let columns = model.columns(windowWidth: windowWidth)
+            ZStack(alignment: .top) {
+                GridBackground()
+                VStack(spacing: 0) {
+                    TopBarView(model: model)
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(spacing: 16) {
+                            HStack(alignment: .top, spacing: TerminalColumnLayout.columnGap) {
+                                GatesView(model: model).frame(width: TerminalColumnLayout.gatesWidth)
+                                MovingWalkView(members: model.crew).frame(width: TerminalColumnLayout.movingWalkWidth)
+                                CenterView(model: model).frame(width: columns.center)
+                            }
+                            RunwayView(model: model).frame(width: columns.runway, height: RunwayLayout.height)
                         }
-                        RunwayView(model: model).frame(height: 128)
+                        .padding(.leading, TerminalColumnLayout.leftInset)
+                        ChatWidthHandle(model: model, windowWidth: windowWidth)
+                        ChatView(model: model).frame(width: columns.chat)
                     }
-                    .padding(.leading, 40)
-                    ConnectorWire().frame(width: 32).padding(.top, 236)
-                    ChatView(model: model).frame(width: 448)
+                    .padding(.top, 16)
+                    .padding(.trailing, TerminalColumnLayout.rightInset)
+                    .padding(.bottom, 24)
                 }
-                .padding(.top, 16)
-                .padding(.trailing, 24)
-                .padding(.bottom, 24)
+                ConnectionGateView(model: model)
+                OverlayHost(model: model)
             }
-            ConnectionGateView(model: model)
-            OverlayHost(model: model)
+            .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
         .environment(\.palette, palette)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
-        .frame(minWidth: 1080, minHeight: 680)
-    }
-}
-
-/// 가운데 영역과 채팅 카드를 잇는 점선(시안의 `.wire`).
-private struct ConnectorWire: View {
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: 6))
-                path.addLine(to: CGPoint(x: 32, y: 6))
-            }
-            .stroke(palette.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
-            Circle().fill(palette.accent).frame(width: 10, height: 10).offset(x: -4)
-        }
-        .frame(height: 12)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .accessibilityHidden(true)
+        .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width, minHeight: TerminalWindowPolicy.minimumContentSize().height)
     }
 }
 

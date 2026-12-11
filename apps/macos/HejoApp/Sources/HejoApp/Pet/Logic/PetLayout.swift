@@ -1,6 +1,9 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: PetLayout.swift, PetController.swift의 PetDisplay).
 // 변경: 대화창 펼침·크기 조절·웹 칸·서랍 배치를 뺐다(터미널은 별도 창). 펫 몸통 좌표와 접힌 말풍선 배치만 남겼다.
 // 좌표 계산 값(몸통 경계, 여백, 말풍선 크기)은 원본과 같다.
+// 10단계 추가 2(갈래 E): 원본 PetPlacement의 펼친 배치(expanded, preferredSize, headerPerch, headerOverlap 인자의 constrainedBubble, dragged)를
+// 되살렸다. 펼친 상자(원본의 대화창)는 이 앱에서 별도 터미널 창이므로 `globalBubble`이 곧 터미널 창 프레임이다.
+// 원본의 minimumChatSize(360×180) 대신 호출자가 최소 크기를 넘긴다(터미널 창은 `TerminalWindowPolicy.minimumContentSize()`). 서랍·웹 칸(drawer·trailing)은 이식하지 않았다.
 import AppKit
 import CoreGraphics
 
@@ -25,6 +28,10 @@ struct PetLayout {
     /// 배치는 폰과 시계의 흐린 가장자리까지 화면 안에 둔다. 몸통의 반응 영역과 발 위치는 바뀌지 않는다.
     static let placementSpriteBounds = CGRect(x: 40, y: 39, width: 146, height: 156)
     static let petMargin: CGFloat = 4
+    /// 펼친 창의 머리에 펫이 걸터앉는 높이(원본 headerPerch).
+    static let headerPerch: CGFloat = 20
+    /// 접힌 말풍선이 줄어들 수 있는 최소 크기(원본 값). 펼친 창은 호출자가 최소 크기를 넘긴다.
+    static let minimumBubbleSize = CGSize(width: 360, height: 180)
     static let bubbleSize = CGSize(width: 231, height: 56)
     static let cornerRadius: CGFloat = 20
 
@@ -50,9 +57,12 @@ struct PetLayout {
             dy: min(max(visible.minY, safe.minY), max(safe.minY, (screenFrame ?? screen).maxY - visible.height)) - visible.minY)
     }
     /// 말풍선을 펫 위나 아래에 둔다(옆에는 두지 않는다). 공간이 모자라면 말풍선이 양보한다.
-    static func constrainedBubble(_ bubble: CGRect, screen: CGRect, avoiding sprite: CGRect) -> CGRect {
+    /// `headerOverlap`은 펼친 창의 머리가 펫 몸통 아래쪽을 덮을 수 있는 높이(최대 `headerPerch`).
+    static func constrainedBubble(_ bubble: CGRect, screen: CGRect, avoiding sprite: CGRect, headerOverlap: CGFloat = 0,
+                                  minimumSize: CGSize = minimumBubbleSize) -> CGRect {
         let safe = screen.insetBy(dx: min(12, screen.width / 2), dy: min(12, screen.height / 2))
         let obstacle = placementSprite(in: sprite)
+        let lowerEdge = obstacle.minY + min(headerPerch, max(0, headerOverlap))
         func fit(_ region: CGRect) -> CGRect {
             let size = CGSize(width: min(max(0, bubble.width), region.width), height: min(max(0, bubble.height), region.height))
             // 화면에 맞춰 잘려도 펫이 말풍선 가로 범위 안에 있게 한다.
@@ -63,8 +73,8 @@ struct PetLayout {
                           y: min(max(bubble.minY, region.minY), region.maxY - size.height), width: size.width, height: size.height)
         }
         let clamped = fit(safe)
-        if clamped.maxY <= obstacle.minY || clamped.minY >= obstacle.maxY { return clamped }
-        let bottom = min(safe.maxY, max(safe.minY, obstacle.minY))
+        if clamped.maxY <= lowerEdge || clamped.minY >= obstacle.maxY { return clamped }
+        let bottom = min(safe.maxY, max(safe.minY, lowerEdge))
         let top = min(safe.maxY, max(safe.minY, obstacle.maxY))
         let regions = [
             CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: bottom - safe.minY),
@@ -72,7 +82,7 @@ struct PetLayout {
         ]
         func rank(_ rect: CGRect) -> Int {
             if rect.width >= bubble.width && rect.height >= bubble.height { return 2 }
-            return rect.width >= min(bubble.width, 360) && rect.height >= min(bubble.height, 180) ? 1 : 0
+            return rect.width >= min(bubble.width, minimumSize.width) && rect.height >= min(bubble.height, minimumSize.height) ? 1 : 0
         }
         func distance(_ rect: CGRect) -> CGFloat { pow(rect.minX - bubble.minX, 2) + pow(rect.minY - bubble.minY, 2) }
         var best: CGRect?
@@ -97,43 +107,65 @@ struct PetLayout {
     }
 }
 
-/// 스프라이트가 위치 기준점이다. 말풍선은 화면 안에 머물도록 따로 움직인다(접힌 말풍선만).
+/// 스프라이트가 위치 기준점이다. 말풍선(펼치면 터미널 창)은 화면 안에 머물도록 따로 움직인다.
 struct PetPlacement: Equatable {
     let windowFrame: CGRect
     let spriteRect: CGRect
     let bubbleRect: CGRect
     let bubbleBelow: Bool
+    /// 펼친 배치다(`globalBubble`이 터미널 창 프레임). 펫이 창 머리에 `headerPerch`만큼 걸친다.
+    let expanded: Bool
+    /// 펼친 창이 줄어들 수 있는 최소 크기.
+    let minimumSize: CGSize
     var globalSprite: CGRect { spriteRect.offsetBy(dx: windowFrame.minX, dy: windowFrame.minY) }
     var globalBubble: CGRect { bubbleRect.offsetBy(dx: windowFrame.minX, dy: windowFrame.minY) }
     var anchorOrigin: CGPoint { globalSprite.origin }
+    private var headerOverlap: CGFloat { expanded ? PetLayout.headerPerch : 0 }
 
-    init(globalSprite: CGRect, globalBubble: CGRect, below: Bool? = nil) {
+    init(globalSprite: CGRect, globalBubble: CGRect, below: Bool? = nil, expanded: Bool = false,
+         minimumSize: CGSize = PetLayout.minimumBubbleSize) {
         // NSWindow는 프레임을 화면 픽셀로 반올림한다. 합집합을 정수 점으로 감싼 뒤 지역 좌표를 구해 펫이 밀리지 않게 한다.
         windowFrame = globalSprite.union(globalBubble).insetBy(dx: -12, dy: -12).integral
         spriteRect = globalSprite.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
         bubbleRect = globalBubble.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
         bubbleBelow = below ?? (globalBubble.midY < globalSprite.midY)
+        self.expanded = expanded
+        self.minimumSize = minimumSize
     }
 
+    /// - Parameters:
+    ///   - expanded: 펼친 배치(터미널 창). `preferredSize`가 창 크기이고, 아래에 자리가 있으면 아래, 없으면 위에 펫 발 중심으로 둔다.
+    ///   - below: 펼친 창을 아래(`true`)나 위(`false`)로 강제한다. `nil`이면 자리에 따라 고른다.
     init(spriteOrigin: CGPoint, scale: CGFloat, visibleFrame: CGRect, screenFrame: CGRect? = nil,
-         bubbleSize: CGSize = PetLayout.bubbleSize) {
+         bubbleSize: CGSize = PetLayout.bubbleSize, expanded: Bool = false, preferredSize: CGSize = PetLayout.bubbleSize,
+         below: Bool? = nil, minimumSize: CGSize = PetLayout.minimumBubbleSize) {
         let full = screenFrame ?? visibleFrame
         let safe = visibleFrame.insetBy(dx: 12, dy: 12)
         let requested = CGRect(origin: spriteOrigin, size: PetLayout(scale: scale).spriteSize)
         let sprite = PetLayout.constrainedSprite(requested, screen: visibleFrame, screenFrame: full)
-        let isBelow = sprite.maxY + 8 + bubbleSize.height > safe.maxY
+        let foot = PetLayout.visibleSprite(in: sprite)
         let body = PetLayout.placementSprite(in: sprite)
-        let top = body.minY - 8
-        let candidate = CGRect(x: sprite.midX - bubbleSize.width / 2, y: isBelow ? top - bubbleSize.height : sprite.maxY + 8,
-                               width: bubbleSize.width, height: bubbleSize.height)
-        let bubble = PetLayout.constrainedBubble(candidate, screen: visibleFrame, avoiding: sprite)
-        self = PetPlacement(globalSprite: sprite, globalBubble: bubble)
+        let roomBelow = max(0, body.minY - safe.minY)
+        let above = max(0, safe.maxY - sprite.maxY - 8)
+        let isBelow = expanded
+            ? below ?? (roomBelow >= preferredSize.height || (above < preferredSize.height && roomBelow > above))
+            : sprite.maxY + 8 + bubbleSize.height > safe.maxY
+        let size = expanded ? preferredSize : bubbleSize
+        let center = expanded && isBelow ? foot.midX : sprite.midX
+        let top = body.minY + (expanded ? PetLayout.headerPerch : -8)
+        let candidate = CGRect(x: center - size.width / 2, y: isBelow ? top - size.height : sprite.maxY + 8,
+                               width: size.width, height: size.height)
+        let bubble = PetLayout.constrainedBubble(candidate, screen: visibleFrame, avoiding: sprite,
+                                                 headerOverlap: expanded ? PetLayout.headerPerch : 0, minimumSize: minimumSize)
+        self = PetPlacement(globalSprite: sprite, globalBubble: bubble, expanded: expanded, minimumSize: minimumSize)
     }
 
+    /// 펫과 상자(터미널 창)를 같은 만큼 옮긴다. 화면 가장자리에서는 각각 제한된다.
     func dragged(by delta: CGPoint, visibleFrame: CGRect, screenFrame: CGRect? = nil) -> PetPlacement {
         let sprite = PetLayout.constrainedSprite(globalSprite.offsetBy(dx: delta.x, dy: delta.y), screen: visibleFrame, screenFrame: screenFrame)
-        let bubble = PetLayout.constrainedBubble(globalBubble.offsetBy(dx: delta.x, dy: delta.y), screen: visibleFrame, avoiding: sprite)
-        return PetPlacement(globalSprite: sprite, globalBubble: bubble)
+        let bubble = PetLayout.constrainedBubble(globalBubble.offsetBy(dx: delta.x, dy: delta.y), screen: visibleFrame, avoiding: sprite,
+                                                 headerOverlap: headerOverlap, minimumSize: minimumSize)
+        return PetPlacement(globalSprite: sprite, globalBubble: bubble, expanded: expanded, minimumSize: minimumSize)
     }
 }
 

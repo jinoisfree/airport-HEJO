@@ -1,4 +1,9 @@
 // v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+// 10단계 추가 2(갈래 E): 펫에 붙어 다니기 위해 `PetTerminalHost`에 필요한 `onFrameChanged`(창 이동·크기 변경 알림)·`minimumSize`·`windowLevel`·
+// `isFullScreen`을 더했다(창 프레임 설정은 기존 `frame` 설정자를 쓴다). 화면 구성·동작은 그대로다.
+// 10단계 추가 3(갈래 E): 창 크기 조절. 패널을 `.titled`+`.fullSizeContentView`+`.resizable`로 만들되 제목 막대는 투명·제목 숨김·신호등 3개 숨김이라
+// 모양은 그대로다. 최소 크기는 `TerminalWindowPolicy.minimumContentSize()`(D), 최대는 창이 있는 화면의 보이는 영역이다.
+// 사용자가 바꾼 크기는 `PetSettings.terminalSize`에 저장하고(펫 붙이기와 같은 값) 다음에 열 때 쓴다. 화면에 맞추려 줄어든 크기는 저장하지 않는다.
 import AppKit
 import HejoCore
 import SwiftUI
@@ -11,6 +16,77 @@ final class TerminalPanel: NSPanel {
 
     override var canBecomeKey: Bool { allowsKeyInput }
     override var canBecomeMain: Bool { false }
+
+    /// 제목 막대가 있는 창은 기본적으로 메뉴 막대 아래로 밀려 들어오지만, 터미널은 메뉴 막대 위에도 뜰 수 있어야 하므로 프레임을 그대로 둔다
+    /// (테두리 없는 창일 때와 같은 동작. 창 높이는 `TerminalWindowPolicy.level`이 정한다).
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
+    /// 창 크기 한계(프레임 크기 기준. `.fullSizeContentView`라 내용 크기와 같다). 컨트롤러가 정한다.
+    /// 실측(AXSize 600×400 요청에 창이 600×400이 됨): 내용 뷰 `NSHostingView`가 첫 배치 때(`updateConstraints`) 창의 `contentMinSize`를
+    /// 0×0으로 덮어써 `minSize`가 사라졌다(사용자 끌기·AXSize·`setFrame` 모두 최소 아래로 줄었다). 그래서 크기 한계를 여기 따로 들고,
+    /// 누가 최소·최대(`contentMaxSize` 포함)를 바꿔도 이 범위 밖으로 넓히지 못하게 하며, `setFrame` 계열(앱 코드·펫 붙이기)도 최소 이상으로 맞춘다.
+    var sizeLimits: (minimum: NSSize, maximum: NSSize) = (.zero, NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)) {
+        didSet {
+            super.minSize = sizeLimits.minimum
+            super.maxSize = sizeLimits.maximum
+        }
+    }
+
+    override var minSize: NSSize {
+        get { super.minSize }
+        set { super.minSize = TerminalWindowSizing.atLeast(newValue, sizeLimits.minimum) }
+    }
+    override var contentMinSize: NSSize {
+        get { super.contentMinSize }
+        set { super.contentMinSize = TerminalWindowSizing.atLeast(newValue, sizeLimits.minimum) }
+    }
+    override var maxSize: NSSize {
+        get { super.maxSize }
+        set { super.maxSize = TerminalWindowSizing.atMost(newValue, sizeLimits.maximum) }
+    }
+    override var contentMaxSize: NSSize {
+        get { super.contentMaxSize }
+        set { super.contentMaxSize = TerminalWindowSizing.atMost(newValue, sizeLimits.maximum) }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        super.setFrame(TerminalWindowSizing.clampedToMinimum(frameRect, minimum: sizeLimits.minimum), display: flag)
+    }
+
+    override func setFrame(_ frameRect: NSRect, display displayFlag: Bool, animate animateFlag: Bool) {
+        super.setFrame(TerminalWindowSizing.clampedToMinimum(frameRect, minimum: sizeLimits.minimum), display: displayFlag, animate: animateFlag)
+    }
+}
+
+/// 터미널 창 크기 계산(AppKit 객체 없이 시험한다).
+enum TerminalWindowSizing {
+    /// 최대 크기: 창이 있는 화면의 보이는 영역. 영역이 최소보다 작으면 최소(창이 최소 밑으로 줄 수는 없다).
+    static func maximumSize(visibleFrame: CGRect, minimum: CGSize) -> CGSize {
+        CGSize(width: max(minimum.width, visibleFrame.width), height: max(minimum.height, visibleFrame.height))
+    }
+
+    /// 처음 열 프레임: 저장된 사용자 크기(없으면 `preferred`)를 최소 이상으로 맞추고 보이는 영역 가운데에 둔다(영역보다 크면 영역으로 줄인다. 줄인 값은 저장하지 않는다).
+    static func initialFrame(saved: CGSize?, preferred: CGSize, minimum: CGSize, visibleFrame: CGRect) -> CGRect {
+        let wanted = saved ?? preferred
+        let size = CGSize(width: max(wanted.width, minimum.width), height: max(wanted.height, minimum.height))
+        return TerminalWindowPolicy.defaultFrame(visibleFrame: visibleFrame, preferred: size)
+    }
+
+    static func atLeast(_ size: CGSize, _ floor: CGSize) -> CGSize { CGSize(width: max(size.width, floor.width), height: max(size.height, floor.height)) }
+    static func atMost(_ size: CGSize, _ ceiling: CGSize) -> CGSize { CGSize(width: min(size.width, ceiling.width), height: min(size.height, ceiling.height)) }
+
+    /// 프레임을 최소 크기 이상으로 맞춘다. 늘릴 때는 윗변(`maxY`)과 왼쪽 변(`minX`)을 그대로 둔다(AXSize·오른쪽 아래 모서리 끌기와 같은 기준).
+    /// 이미 최소 이상이면 그대로 돌려준다.
+    static func clampedToMinimum(_ frame: CGRect, minimum: CGSize) -> CGRect {
+        let width = max(frame.width, minimum.width), height = max(frame.height, minimum.height)
+        guard width != frame.width || height != frame.height else { return frame }
+        return CGRect(x: frame.minX, y: frame.maxY - height, width: width, height: height)
+    }
+
+    /// 사용자가 바꾼 크기로 저장할 값인가: 안 보이는 동안·전체 화면·우리가 직접 쓴 프레임(펫 붙이기가 화면에 맞추려 줄인 크기 포함)은 저장하지 않는다.
+    static func shouldPersist(isVisible: Bool, isFullScreen: Bool, isProgrammatic: Bool) -> Bool {
+        isVisible && !isFullScreen && !isProgrammatic
+    }
 }
 
 /// 터미널 창(`NSPanel`) 컨트롤러. 앱 진입점이 만들어 펫과 연결한다.
@@ -24,24 +100,32 @@ final class TerminalPanel: NSPanel {
 /// 펫(E)은 `show`·`hide`·`frame`·`captureImage`와 읽기 전용 `model`(연결·대기·상태)만 쓴다.
 @MainActor
 final class TerminalWindowController: NSObject, NSWindowDelegate {
-    /// 시안 v23 프레임 크기.
+    /// 시안 v23 프레임 크기(저장된 사용자 크기가 없을 때 처음 크기).
     static let preferredSize = CGSize(width: 1280, height: 800)
-    static let minimumSize = CGSize(width: 1080, height: 680)
 
     /// 화면 상태(펫이 연결·'내 답 필요'·이륙 상태를 읽을 때 쓴다).
     let model: TerminalModel
     /// 사용자가 창의 닫기 단추를 눌렀을 때 부르는 동작. 없으면 그냥 `hide()`한다(E가 닫기 효과를 여기에 건다).
     var onCloseRequested: (() -> Void)?
+    /// 창이 옮겨지거나 크기가 바뀔 때마다 새 프레임으로 부른다(사용자가 끌 때도, `frame`을 설정할 때도). 펫이 따라 움직이는 데 쓴다.
+    var onFrameChanged: ((CGRect) -> Void)?
 
-    private let panel: TerminalPanel
+    /// 창 본체. 시험이 사용자의 끌기·접근성 크기 변경처럼 직접 프레임을 쓸 수 있게 열어 둔다(앱 코드는 `frame`·`setFrame`을 쓴다).
+    let panel: TerminalPanel
+    private let sizeSettings: PetSettings
     private var screenObserver: NSObjectProtocol?
+    /// 우리가 직접 프레임을 쓰거나 크기 한계를 바꾸는 동안(그때 오는 크기 변경 알림은 사용자가 한 일이 아니다).
+    private var isProgrammatic = false
 
     /// - Parameters:
     ///   - dependencies: 연결을 얻는 방법(`TerminalDependencies(connector:)`).
-    ///   - frame: 처음 위치·크기. 없으면 주 화면 가운데.
-    init(dependencies: TerminalDependencies, frame: CGRect? = nil) {
+    ///   - frame: 처음 위치·크기. 없으면 저장된 사용자 크기(없으면 기본 크기)로 주 화면 가운데.
+    ///   - sizeSettings: 사용자 창 크기를 저장하는 곳(펫 붙이기와 같은 `PetSettings.terminalSize`). 시험은 임시 `UserDefaults`를 넣는다.
+    ///   - startsModel: `false`면 연결을 시작하지 않는다(시험용).
+    init(dependencies: TerminalDependencies, frame: CGRect? = nil, sizeSettings: PetSettings = PetSettings(), startsModel: Bool = true) {
         model = TerminalModel(dependencies: dependencies)
-        let initialFrame = frame ?? Self.defaultFrame()
+        self.sizeSettings = sizeSettings
+        let initialFrame = frame ?? Self.defaultFrame(saved: sizeSettings.terminalSize)
         panel = TerminalPanel(
             contentRect: initialFrame, styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
         super.init()
@@ -58,7 +142,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated { self?.refreshLevel() }
         }
         refreshLevel()
-        model.start()
+        if startsModel { model.start() }
     }
 
     convenience init(connector: HejoConnector, frame: CGRect? = nil) {
@@ -76,9 +160,27 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// 창이 줄어들 수 있는 최소 크기(`TerminalWindowPolicy.minimumContentSize()`). 제목 막대가 내용 위에 겹치므로(`fullSizeContentView`) 프레임 크기와 같다.
+    var minimumSize: CGSize { panel.sizeLimits.minimum }
+    var maximumSize: CGSize { panel.sizeLimits.maximum }
+    /// 창 스타일(시험용 읽기).
+    var styleMask: NSWindow.StyleMask { panel.styleMask }
+    /// 제목 막대가 투명하고 제목 글자가 없다(시험용 읽기).
+    var hasInvisibleTitlebar: Bool { panel.titlebarAppearsTransparent && panel.titleVisibility == .hidden }
+    /// 표준 신호등 단추 3개가 모두 숨겨졌다(시험용 읽기).
+    var standardButtonsHidden: Bool {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].allSatisfy { panel.standardWindowButton($0)?.isHidden ?? true }
+    }
+    var windowLevel: NSWindow.Level { panel.level }
+    /// 전체 화면 창(전체 화면 스타일이거나 화면 전체를 덮는다).
+    var isFullScreen: Bool {
+        panel.styleMask.contains(.fullScreen)
+            || NSScreen.screens.contains { $0.frame.width <= panel.frame.width && $0.frame.height <= panel.frame.height && panel.frame.intersects($0.frame) }
+    }
 
     /// 창을 보인다. 다른 앱의 포커스를 빼앗지 않는다(`makeKey`가 `true`일 때만 키 창으로 만든다).
     func show(makeKey: Bool = false) {
+        updateSizeLimits()
         refreshLevel()
         if makeKey { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
     }
@@ -94,7 +196,11 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     func setFrame(_ frame: CGRect, animate: Bool = false) {
+        // 우리가 쓰는 프레임은 사용자가 바꾼 크기가 아니다(화면에 맞추려 줄인 크기 포함). 저장하지 않는다.
+        let wasProgrammatic = isProgrammatic
+        isProgrammatic = true
         panel.setFrame(frame, display: true, animate: animate)
+        isProgrammatic = wasProgrammatic
         refreshLevel()
     }
 
@@ -123,8 +229,23 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     // MARK: NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) { refreshLevel() }
-    func windowDidResize(_ notification: Notification) { refreshLevel() }
+    func windowDidMove(_ notification: Notification) {
+        updateSizeLimits()
+        refreshLevel()
+        onFrameChanged?(panel.frame)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        refreshLevel()
+        // 사용자가 끌어서(또는 접근성으로) 바꾼 크기만 저장한다. 펫 붙이기도 같은 값을 쓴다(`PetTerminalDocking`).
+        if TerminalWindowSizing.shouldPersist(isVisible: panel.isVisible, isFullScreen: isFullScreen, isProgrammatic: isProgrammatic) {
+            sizeSettings.terminalSize = panel.frame.size
+        }
+        onFrameChanged?(panel.frame)
+    }
+
+    /// 확대(두 번 눌러 키우기)는 하지 않는다. 신호등 단추가 없는 창이고 크기는 끌어서만 바꾼다.
+    func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool { false }
 
     // MARK: 내부
 
@@ -139,19 +260,44 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         panel.hasShadow = true
         panel.isMovableByWindowBackground = false
         panel.isReleasedWhenClosed = false
-        panel.minSize = Self.minimumSize
+        // 10단계 추가 3: 제목 막대는 있되 안 보이고(투명·제목 숨김·신호등 숨김) 내용이 그 아래까지 채운다(`fullSizeContentView`). 닫기는 화면의 빨간 점이 맡는다.
+        panel.titlebarAppearsTransparent = true
+        panel.titleVisibility = .hidden
+        hideStandardButtons()
+        panel.sizeLimits.minimum = TerminalWindowPolicy.minimumContentSize()
+        updateSizeLimits()
         panel.delegate = self
+    }
+
+    private func hideStandardButtons() {
+        for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(type)?.isHidden = true
+        }
+    }
+
+    /// 최대 크기를 창이 있는 화면의 보이는 영역으로 맞춘다. 이때 AppKit이 창을 줄여도 사용자가 바꾼 크기가 아니므로 저장하지 않는다.
+    private func updateSizeLimits() {
+        guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let maximum = TerminalWindowSizing.maximumSize(visibleFrame: visible, minimum: panel.sizeLimits.minimum)
+        guard maximum != panel.sizeLimits.maximum else { return }
+        let wasProgrammatic = isProgrammatic
+        isProgrammatic = true
+        panel.sizeLimits.maximum = maximum
+        isProgrammatic = wasProgrammatic
     }
 
     private func makeContentView() -> NSView {
         let root = TerminalRootView(model: model)
         let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
+        // 제목 막대가 내용 위를 덮는 창이라 SwiftUI가 그만큼 안쪽으로 밀지 않게 한다(기존 레이아웃 그대로).
+        hosting.safeAreaRegions = []
         return hosting
     }
 
-    private static func defaultFrame() -> CGRect {
+    private static func defaultFrame(saved: CGSize?) -> CGRect {
         let visible = NSScreen.main?.visibleFrame ?? CGRect(origin: .zero, size: preferredSize)
-        return TerminalWindowPolicy.defaultFrame(visibleFrame: visible, preferred: preferredSize)
+        return TerminalWindowSizing.initialFrame(
+            saved: saved, preferred: preferredSize, minimum: TerminalWindowPolicy.minimumContentSize(), visibleFrame: visible)
     }
 }

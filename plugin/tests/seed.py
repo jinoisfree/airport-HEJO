@@ -12,6 +12,7 @@ from pathlib import Path
 from hejo_app.runtime import Runtime
 
 T0 = "2026-01-01T00:00:00Z"
+CUSTOMER_CONNECTED_AT = "2026-01-01T00:10:00Z"  # 계약 예시(customer-channel-put-ok·projects-get-customer-channel)의 `connected_at`
 EXAMPLES = Path(__file__).resolve().parents[2] / "docs" / "api-examples"
 
 
@@ -23,14 +24,15 @@ class Seeder:
     # -- 기본 행 ------------------------------------------------------------------------------------------------
     def project(self, project_id: str, name: str, *, lead: str | None = None, next_flight_no: int = 1,
                 members: list[tuple[str, str, str | None]] = (), created_at: str = T0, workspace: str | None = None,
-                customer_channel: dict | None = None) -> None:
+                customer_channel: dict | None = None, customer_connected_at: str | None = None) -> None:
         if workspace is not None:
             os.makedirs(workspace, exist_ok=True)
         self.store.run(
-            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, customer_channel, created_at, updated_at) "
-            "VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, customer_channel, customer_connected_at, "
+            "created_at, updated_at) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)",
             (project_id, name, lead, next_flight_no, workspace,
-             json.dumps(customer_channel, ensure_ascii=False) if customer_channel else None, created_at, created_at),
+             json.dumps(customer_channel, ensure_ascii=False) if customer_channel else None,
+             (customer_connected_at or CUSTOMER_CONNECTED_AT) if customer_channel else None, created_at, created_at),
         )
         for profile, display, role in members:
             self.store.run(
@@ -284,7 +286,7 @@ def customer_world(seed: Seeder) -> None:
     seed.project("proj_example_5", "고객 문의", lead="mira", next_flight_no=3,
                  members=[("mira", "Mira", "writer"), ("atlas", "Atlas", "developer")],
                  workspace=os.path.join(home, "HEJO", "고객 문의"),
-                 customer_channel={"profile": "mira", "sources": ["instagram", "naver_talk"]})
+                 customer_channel={"profile": "mira", "sources": ["instagram", "naver_talk"]}, customer_connected_at=CUSTOMER_CONNECTED_AT)
     ws = seed.store.scalar("SELECT workspace_path FROM projects WHERE id = 'proj_example_5'")
     seed.topic("topic_example_11", "proj_example_5", 1, "고객 A", last_message_at="2026-01-01T00:05:12Z",
                origin={"kind": "customer", "source": "instagram", "hermes_session_id": INSTAGRAM_SESSION})

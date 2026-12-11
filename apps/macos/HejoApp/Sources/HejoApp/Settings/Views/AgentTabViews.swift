@@ -10,13 +10,88 @@ private struct AgentPicker: View {
     }
 }
 
+/// S26 '＋ 새 직원 고용' 시트: 템플릿 고르기 → 이름 → 고용. 고용만 하고 어느 프로젝트에도 넣지 않는다.
+private struct HireSheet: View {
+    @ObservedObject var hire: AgentHireModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(HireText.title).font(.title3.bold())
+            if let result = hire.result { hired(result) } else { form }
+        }
+        .padding(20)
+        .frame(width: 520)
+    }
+
+    @ViewBuilder private var form: some View {
+        if !hire.loaded {
+            ProgressView().controlSize(.small)
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+                ForEach(hire.templates) { template in
+                    let selected = hire.selectedTemplate == template.id
+                    Button { hire.selectedTemplate = template.id } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(template.label).font(.headline)
+                            Text(template.description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.08)))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 2 : 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(template.label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("settings.hire.template.\(template.id)")
+                }
+            }
+            if let line = hire.toolsetsLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+            TextField(HireText.nameField, text: $hire.name).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("settings.hire.name")
+            TextField(HireText.displayNameField, text: $hire.displayName).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("settings.hire.displayName")
+            Text(HireText.enterProjectNotice).font(.caption).foregroundStyle(.secondary)
+            if let failure = hire.failure { Text(failure).font(.caption).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("취소") { hire.dismiss() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("settings.hire.cancel")
+                Button("고용") { Task { await hire.submit() } }.keyboardShortcut(.defaultAction)
+                    .disabled(!hire.canSubmit)
+                    .accessibilityIdentifier("settings.hire.submit")
+            }
+        }
+    }
+
+    private func hired(_ result: SettingsHireResult) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(HireText.hired(result.displayName)).font(.headline)
+            if !result.needsConnection.isEmpty {
+                Text(HireText.needsConnection(result.needsConnection)).font(.callout).foregroundStyle(.secondary)
+            }
+            Text(HireText.enterProjectNotice).font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("닫기") { hire.dismiss() }.keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("settings.hire.close")
+            }
+        }
+    }
+}
+
 struct AgentsTabView: View {
     @ObservedObject var model: AgentSettingsModel
+    @ObservedObject var hire: AgentHireModel
     @SettingsLocal private var provider = ""
     @SettingsLocal private var modelID = ""
 
     var body: some View {
         Form {
+            Section {
+                Button(HireText.button) { Task { await hire.begin() } }
+                    .accessibilityIdentifier("settings.agents.hire")
+                if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+            }
             Section { AgentPicker(model: model) }
             if let config = model.config {
                 Section("기본 모델") {
@@ -72,6 +147,7 @@ struct AgentsTabView: View {
         }
         .formStyle(.grouped)
         .task { await model.loadAgents() }
+        .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
     }
 }
 

@@ -27,7 +27,8 @@
       "sources": [
         "instagram",
         "naver_talk"
-      ]
+      ],
+      "connected_at": "2026-01-01T00:10:00Z"
     },
     "status": "DEPARTED",
     "topic_count": 2,

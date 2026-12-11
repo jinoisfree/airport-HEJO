@@ -13,6 +13,7 @@
   },
   "status": 200,
   "response": {
-    "workspace_root": "/srv/example-home/Projects"
+    "workspace_root": "/srv/example-home/Projects",
+    "format_guide": true
   }
 }

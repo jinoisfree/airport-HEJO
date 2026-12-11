@@ -183,7 +183,7 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         #expect(m.chatPreferences.listedActivities(stored).isEmpty)
     }
 
-    // S16: 메시지 버튼(복사·다시 시도) 노출 규칙과 설정이 끄면 사라지는 것.
+    // S16: 10단계부터 메시지 버튼은 '다시 시도'뿐이다(메시지별 복사 버튼은 없앴다). 설정이 끄면 '다시 시도'만 숨고, 복사 버튼은 켜도 나타나지 않는다.
     @Test func s16_messageButtonsFollowPreference() async {
         let h = await TerminalHarness.make(ready: false)
         defer { h.cleanup() }
@@ -198,28 +198,52 @@ private let mention = ComposerKeyContext(mentionOpen: true, running: false, draf
         let done = message("m1"), mine = message("m2", user: true, delivery: nil)
         let failed = message("m3", text: "", state: .failed), streaming = message("m4", text: "쓰는 중", state: .streaming)
         let failedNoDelivery = message("m5", text: "", state: .failed, delivery: nil)
+        let cancelled = message("m7", text: "여기까지", state: .cancelled)
 
-        // 가능한 버튼(설정 무관)
-        #expect(MessageButtonRules.available(for: done) == [.copy])
-        #expect(MessageButtonRules.available(for: mine) == [.copy])
+        // 가능한 버튼(설정 무관): 실패한 직원 답에 전달 id가 있을 때의 '다시 시도'뿐. 복사 버튼은 어떤 메시지에도 없다.
+        #expect(MessageButtonRules.available(for: done).isEmpty)
+        #expect(MessageButtonRules.available(for: mine).isEmpty)
         #expect(MessageButtonRules.available(for: failed) == [.retry])
-        #expect(MessageButtonRules.available(for: message("m6", text: "일부", state: .failed)) == [.copy, .retry])
+        #expect(MessageButtonRules.available(for: message("m6", text: "일부", state: .failed)) == [.retry])
         #expect(MessageButtonRules.available(for: failedNoDelivery).isEmpty)
         #expect(MessageButtonRules.available(for: streaming).isEmpty)
+        #expect(MessageButtonRules.available(for: cancelled).isEmpty)   // 중지된 답의 '되돌리기 요청'(H8)은 이 규칙 밖(항상 보임)
+        for sample in [done, mine, failed, streaming, failedNoDelivery, cancelled, message("m6", text: "일부", state: .failed)] {
+            #expect(!MessageButtonRules.available(for: sample).contains(.copy))
+        }
 
         // 기본(켬): 6단계와 같이 다시 시도가 보인다.
         #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences) == [.retry])
-        #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences) == [.copy])
-        // 끔: 모두 숨는다.
+        #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences).isEmpty)
+        // 끔: 다시 시도가 숨는다.
         h.change(ChatPreferences.Keys.messageButtons, to: false)
         #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences).isEmpty)
         #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences).isEmpty)
         #expect(MessageButtonRules.visible(for: mine, preferences: m.chatPreferences).isEmpty)
         h.change(ChatPreferences.Keys.messageButtons, to: true)
         #expect(MessageButtonRules.visible(for: failed, preferences: m.chatPreferences) == [.retry])
+        #expect(MessageButtonRules.visible(for: done, preferences: m.chatPreferences).isEmpty)   // 켜도 복사 버튼은 없다
     }
 
-    // S16: 복사 동작(문맥 메뉴·버튼 공통)은 설정과 무관하게 동작한다.
+    // S16: 메시지 아래 '복사' 버튼 뷰가 소스에 없고(접근성 이름 `message.copy` 포함), 되돌리기 요청(H8)은 S16과 무관하게 항상 그려진다.
+    @Test func s16_noCopyButtonViewAndUndoStaysAlways() async throws {
+        let chat = try SourceFiles.terminalView("ChatView.swift")
+        #expect(!chat.contains("message.copy"))
+        #expect(!chat.contains("copyButton"))
+        #expect(!chat.contains("\"복사\", icon"))
+        #expect(chat.contains("message.retry") && chat.contains("message.undo"))
+        // 우클릭 메뉴의 '복사'(H6)는 그대로다.
+        #expect(chat.contains("Button(\"복사\") { model.submit(.copyMessage(messageID: message.id)) }"))
+        // 설정을 꺼도 '되돌리기 요청'이 가리키는 조건(중지된 답)은 설정을 읽지 않는다.
+        let h = await TerminalHarness.make(ready: false)
+        defer { h.cleanup() }
+        h.change(ChatPreferences.Keys.messageButtons, to: false)
+        let cancelled = Message(id: "m1", topicID: "topic_a", seq: 1, authorKind: .agent, authorProfile: "atlas", deliveryID: "dlv_1", text: "일부", state: .cancelled, createdAt: "2026-01-01T00:00:00Z")
+        #expect(MessageButtonRules.visible(for: cancelled, preferences: h.model.chatPreferences).isEmpty)   // 메시지 버튼 규칙에는 없다
+        #expect(!chat.contains("shown.contains(.undo)"))   // 되돌리기 요청은 `message.state == .cancelled`만 본다
+    }
+
+    // S16: 복사 동작(우클릭 메뉴 H6)은 설정과 무관하게 동작한다.
     @Test func s16_copyActionStillWorksWhenButtonsAreOff() async {
         let h = await TerminalHarness.make()
         defer { h.cleanup() }

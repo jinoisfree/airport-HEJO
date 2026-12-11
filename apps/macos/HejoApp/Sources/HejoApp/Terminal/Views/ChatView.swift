@@ -10,8 +10,14 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let topic = model.selectedTopic {
-                BoardingPass(topic: topic, project: model.selectedProject, model: model)
+                ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
                 MessageList(model: model, topic: topic)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다
+                    .overlay(alignment: .bottom) {
+                        if let status = model.conversationCopyStatus, status.topicID == topic.id {
+                            ConversationCopiedToast(text: status.text)
+                        }
+                    }
                 if let notice = model.notice {
                     Text(notice)
                         .font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
@@ -45,72 +51,57 @@ struct ChatView: View {
 
 // MARK: 탑승권 머리
 
-/// 채팅 머리. 항상 전체 `flight_code`를 보여 준다(`BOARDING PASS · HJ108`).
-struct BoardingPass: View {
+/// 채팅 머리: 모델 값을 갈래 B의 `BoardingPassHeader`(바깥 여백 포함 76pt 고정, 한도 `BoardingPassMetrics.maxHeaderHeight` 80)에 잇는다.
+/// 메시지 목록 위에 따로 놓이고(`ChatView`의 `VStack`) 남은 높이는 목록이 쓴다. 문맥 메뉴는 제목 바꾸기·주제 보관, 복사 버튼은 H9.
+struct ChatBoardingPass: View {
     let topic: Topic
     let project: Project?
     let model: TerminalModel
+
+    var body: some View { header }
+
+    /// 모델 값을 채운 탑승권 머리(시험이 같은 값을 본다).
+    var header: BoardingPassHeader {
+        BoardingPassHeader(
+            topic: topic, project: project, gateCode: Self.gateCode(topic: topic, model: model),
+            recipient: Self.recipient(topic: topic, project: project, model: model),
+            status: topic.status, originBadge: CustomerOriginText.badge(for: topic),
+            onCopy: { model.submit(.copyConversation) },
+            menu: BoardingPassMenu(
+                onRename: { model.submit(.showOverlay(.renameTopic(topic.id))) },
+                onArchive: { model.submit(.archiveTopic(id: topic.id)) }),
+            isCopying: model.isCopyingConversation)
+    }
+
+    /// 프로젝트 목록 순서로 매긴 게이트(`G1`…).
+    static func gateCode(topic: Topic, model: TerminalModel) -> String {
+        TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == topic.projectID } ?? 0) + 1)
+    }
+
+    /// 머리에 보일 직원: 대기 중인 허락·질문의 직원, 없으면 기본 수신자, 없으면 주제의 첫 직원(프로젝트 구성원에 없으면 `nil`).
+    static func recipient(topic: Topic, project: Project?, model: TerminalModel) -> Member? {
+        let profile = model.pendingForSelectedTopic.first?.profile ?? topic.defaultRecipient?.profile ?? topic.agents.first
+        return project?.members.first { $0.profile == profile }
+    }
+}
+
+/// 대화 복사가 끝났을 때 잠깐(약 2초) 보이는 안내. 메시지 목록 위에 떠서 레이아웃을 밀지 않는다.
+struct ConversationCopiedToast: View {
+    let text: String
     @Environment(\.palette) private var palette
 
     var body: some View {
-        let position = (model.projects.items.firstIndex { $0.id == topic.projectID } ?? 0) + 1
-        let gate = TerminalFormat.gateCode(position: position)
-        let profile = model.pendingForSelectedTopic.first?.profile ?? topic.defaultRecipient?.profile ?? topic.agents.first
-        let member = project?.members.first { $0.profile == profile }
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("BOARDING PASS · \(topic.flightCode)")
-                        .font(.mono(10, .medium)).tracking(1.2).foregroundStyle(palette.cardSubtle)
-                    if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin) }
-                }
-                HStack(spacing: 8) {
-                    Text(project?.name ?? "").lineLimit(1)
-                    Text("→").foregroundStyle(palette.accent).fontWeight(.regular)
-                    Text(topic.title).lineLimit(1)
-                }
-                .font(.system(size: 15, weight: .bold))
-                HStack(spacing: 10) {
-                    if let profile {
-                        AvatarView(profile: profile, name: member?.displayNameOrProfile ?? profile, size: 20)
-                        Text(member?.displayNameOrProfile ?? profile)
-                    }
-                    FlapTiles(cells: Array(topic.status.rawValue), ink: TerminalPalette.tileInk(StatusTone(topic.status)))
-                }
-                .font(.system(size: 12)).foregroundStyle(palette.cardSubtle).padding(.top, 4)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(spacing: 2) {
-                Text(gate).font(.mono(18, .bold)).foregroundStyle(palette.ticketNumber)
-                Text("GATE").font(.mono(9, .medium)).tracking(0.9).foregroundStyle(palette.cardSubtle)
-            }
-            .frame(width: 84).frame(maxHeight: .infinity)
-            .background(palette.ticketStub)
-            .overlay(alignment: .leading) {
-                Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: 0, y: 200)) }
-                    .stroke(palette.cardInk.opacity(0.15), style: StrokeStyle(lineWidth: 2, dash: [4, 3]))
-                    .frame(width: 2)
-            }
-        }
-        .background(palette.ticket)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.cardInk.opacity(0.1), lineWidth: 1))
-        .overlay(alignment: .topTrailing) { punch.offset(x: -75, y: -9) }
-        .overlay(alignment: .bottomTrailing) { punch.offset(x: -75, y: 9) }
-        .padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(CustomerOriginText.accessibilityLabel("탑승권 \(topic.flightCode), \(topic.title), \(topic.status.rawValue)", topic: topic))
-        .contextMenu {
-            Button("제목 바꾸기…") { model.submit(.showOverlay(.renameTopic(topic.id))) }.disabled(topic.archived)
-            Button("주제 보관") { model.submit(.archiveTopic(id: topic.id)) }.disabled(topic.archived)
-        }
-    }
-
-    private var punch: some View {
-        Circle().fill(palette.cardBackground).frame(width: 16, height: 16)
-            .overlay(Circle().strokeBorder(palette.cardInk.opacity(0.1), lineWidth: 1))
+        Text(text)
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardInk)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(palette.agentBubble, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
+            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+            .padding(.bottom, 10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            .accessibilityIdentifier("chat.copyConversation.status")
+            .transition(.opacity)
     }
 }
 
@@ -143,7 +134,9 @@ struct MessageList: View {
                     bottomState(state)
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .padding(.horizontal, 20)
+                // 위 여백 = 탑승권과 목록 사이 간격(머리는 아래 여백 0). 목록 영역이 머리 바로 아래부터 시작한다.
+                .padding(.top, BoardingPassMetrics.listSpacing).padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
             // 위로 이어 받아 목록 앞에 항목이 붙어도 보던 자리를 지킨다.
@@ -181,6 +174,33 @@ struct MessageList: View {
     }
 }
 
+/// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown 대체 글)을 서식으로 그린다(10단계 추가 7).
+/// 말풍선 배경·여백은 부르는 쪽이 입히고, 여기서는 글만 그린다. 칩 누르기는 컨트롤 R1:
+/// `@직원` → 그 직원 정보 팝오버(C8 `showAgentInfo`), `HJ001` → 그 주제 선택(C3 `selectTopic`).
+/// 일치하는 직원·주제가 없으면 아무 일도 하지 않는다(`MarkdownChipRouting`).
+struct MessageBodyText: View {
+    let source: String
+    let isStreaming: Bool
+    let scheme: MarkdownScheme?
+    let members: [Member]
+    let model: TerminalModel
+
+    var body: some View {
+        // 렌더러는 폭을 끝까지 채우므로, 짧은 말풍선이 늘어나지 않게 글이 원하는 폭까지만 쓰도록 감싼다.
+        ShrinkWrapLayout {
+            FormattedMessageText(
+                source: source,
+                style: MessageTextStyle(scheme: scheme, isStreaming: isStreaming),
+                onMention: { name in
+                    if let action = MarkdownChipRouting.action(forMention: name, members: members) { model.submit(action) }
+                },
+                onFlight: { code in
+                    if let action = MarkdownChipRouting.action(forFlight: code, topics: model.topics.items) { model.submit(action) }
+                })
+        }
+    }
+}
+
 struct MessageRow: View {
     let message: Message
     let members: [Member]
@@ -201,8 +221,10 @@ struct MessageRow: View {
 
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: 2) {
-            Text(message.text)
-                .font(.system(size: 13)).foregroundStyle(palette.userBubbleInk)
+            // 검은 말풍선(라이트 테마)은 바탕이 어두우니 서식 색도 다크 계열로 맞춘다.
+            MessageBodyText(
+                source: message.text, isStreaming: false, scheme: palette.isDark ? nil : .dark, members: members, model: model)
+                .foregroundStyle(palette.userBubbleInk)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(
                     UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 14, bottomTrailingRadius: 4, topTrailingRadius: 14)
@@ -212,7 +234,6 @@ struct MessageRow: View {
             if let receipt = RecipientResolver.receiptText(recipients: message.recipients, members: members) {
                 Text(receipt).font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
             }
-            if visibleButtons.contains(.copy) { copyButton }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -240,10 +261,7 @@ struct MessageRow: View {
                 if message.state == .streaming {
                     WorkLine(
                         message: message, name: name, stopRequested: model.isStopRequested(profile),
-                        preferences: model.chatPreferences
-                    ) {
-                        model.submit(.stopAgent(profile: profile))
-                    }
+                        preferences: model.chatPreferences)
                 } else {
                     ActivityListView(message: message, model: model)
                 }
@@ -257,9 +275,11 @@ struct MessageRow: View {
 
     private var textBubble: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(CustomerCardRules.fallbackText(for: message) + (message.state == .streaming ? " ▍" : ""))
-                .font(.system(size: 13))
-                .textSelection(.enabled)
+            // 직원 답(·카드를 그릴 수 없을 때의 markdown)은 서식으로 그린다. 글자 선택은 `FormattedMessageText`가 켠다.
+            // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
+            MessageBodyText(
+                source: CustomerCardRules.fallbackText(for: message), isStreaming: message.state == .streaming,
+                scheme: nil, members: model.crew, model: model)
             if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -279,23 +299,16 @@ struct MessageRow: View {
         .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
     }
 
-    /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(복사·다시 시도).
+    /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(다시 시도만. 복사 버튼은 10단계에서 없앴다).
     private var visibleButtons: [ChatMessageButton] {
         MessageButtonRules.visible(for: message, preferences: model.chatPreferences)
     }
 
-    private var copyButton: some View {
-        recoveryButton("복사", icon: "doc.on.doc", disabled: false, id: "message.copy") {
-            model.submit(.copyMessage(messageID: message.id))
-        }
-    }
-
-    /// 메시지 아래 버튼 줄: 복사, 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
-    /// 복사·다시 시도는 S16이 끄면 숨는다. '되돌리기 요청'은 메시지 버튼이 아니라 중지 뒤 조치라 항상 보인다.
+    /// 메시지 아래 버튼 줄: 실패한 답 아래 '다시 시도'(H7), 중지된 답 아래 '되돌리기 요청'(H8).
+    /// '다시 시도'는 S16이 끄면 숨는다. '되돌리기 요청'은 메시지 버튼이 아니라 중지 뒤 조치라 항상 보인다.
     @ViewBuilder private var recoveryButtons: some View {
         let shown = visibleButtons
         HStack(spacing: 6) {
-            if shown.contains(.copy) { copyButton }
             if shown.contains(.retry), let deliveryID = message.deliveryID {
                 let done = model.retriedDeliveries.contains(deliveryID)
                 recoveryButton(done ? "다시 시도 요청함" : "다시 시도", icon: "arrow.clockwise", disabled: done, id: "message.retry") {

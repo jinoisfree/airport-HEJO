@@ -1,0 +1,246 @@
+import AppKit
+import SwiftUI
+
+/// 채팅 본문 서식 값. 기본값으로 바로 쓸 수 있다.
+struct MessageTextStyle {
+    /// 본문 글자 크기(기준 13.5). 제목·코드·표 크기는 같은 비율로 변한다.
+    var bodySize: CGFloat = MarkdownMetrics.referenceBodySize
+    /// 사용자 말풍선 본문이면 true. 사용자 말풍선은 밝은 테마에서도 검은 바탕이므로
+    /// `scheme`을 따로 주지 않으면 늘 `.dark` 색표를 쓴다.
+    var isUser = false
+    /// 글이 얹히는 바탕의 색 계열. `nil`이면 `isUser`면 `.dark`, 아니면 터미널 팔레트(`\.palette`)의 다크·라이트를 따른다.
+    var scheme: MarkdownScheme?
+    /// 스트리밍 중이면 닫히지 않은 코드 블록을 끝까지 코드로 본다.
+    var isStreaming = false
+    /// 링크 열기. 기본은 기본 브라우저(`NSWorkspace`). 시험이 대역을 넣는다.
+    var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    init(bodySize: CGFloat = MarkdownMetrics.referenceBodySize, isUser: Bool = false, scheme: MarkdownScheme? = nil,
+         isStreaming: Bool = false, openURL: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) {
+        self.bodySize = bodySize
+        self.isUser = isUser
+        self.scheme = scheme
+        self.isStreaming = isStreaming
+        self.openURL = openURL
+    }
+
+    static let standard = MessageTextStyle()
+
+    /// 실제로 쓸 색 계열. 우선순위: `scheme` → `isUser`(`.dark`) → 팔레트.
+    func resolvedScheme(paletteIsDark: Bool) -> MarkdownScheme {
+        if let scheme { return scheme }
+        if isUser { return .dark }
+        return paletteIsDark ? .dark : .light
+    }
+}
+
+/// 메시지 본문(직원 답·사용자 메시지·고객 카드 markdown)을 서식으로 그린다. 글자만 그리고 HTML·스크립트·웹 보기는 쓰지 않는다.
+/// 글자 선택·복사가 된다. `@직원` 칩을 누르면 `onMention(이름 조각)`, `HJ001` 칩은 `onFlight(전체 코드)`.
+struct FormattedMessageText: View {
+    let source: String
+    let style: MessageTextStyle
+    let onMention: (String) -> Void
+    let onFlight: (String) -> Void
+
+    @Environment(\.palette) private var palette
+    private let blocks: [MarkdownBlock]
+
+    init(source: String, style: MessageTextStyle, onMention: @escaping (String) -> Void, onFlight: @escaping (String) -> Void) {
+        self.source = source
+        self.style = style
+        self.onMention = onMention
+        self.onFlight = onFlight
+        self.blocks = MarkdownParser.parse(source, streaming: style.isStreaming)
+    }
+
+    private var theme: MarkdownTheme { .make(style.resolvedScheme(paletteIsDark: palette.isDark)) }
+
+    var body: some View {
+        let theme = theme
+        let router = MarkdownLinkRouter(onMention: onMention, onFlight: onFlight, open: style.openURL)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                MarkdownBlockView(block: block, theme: theme, bodySize: style.bodySize)
+                    .padding(.top, index == 0 ? 0 : MarkdownMetrics.gap(before: blocks[index - 1], after: block))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        .tint(Color(hex: theme.linkInk))
+        .environment(\.openURL, OpenURLAction { url in
+            MainActor.assumeIsolated { router.handle(url) } ? .handled : .discarded
+        })
+    }
+}
+
+private struct MarkdownBlockView: View {
+    let block: MarkdownBlock
+    let theme: MarkdownTheme
+    let bodySize: CGFloat
+
+    private var metrics: MarkdownMetrics { MarkdownMetrics(bodySize: bodySize) }
+
+    private func text(_ runs: [MarkdownInline], _ role: MarkdownTextRole = .body) -> Text {
+        Text(MarkdownStyler.attributed(runs, role: role, bodySize: bodySize, theme: theme))
+    }
+
+    var body: some View {
+        switch block {
+        case .heading(let level, let content):
+            VStack(alignment: .leading, spacing: 0) {
+                text(content, .heading(level)).lineSpacing(metrics.lineSpacing / 2).fixedSize(horizontal: false, vertical: true)
+                if level == 1 {
+                    Rectangle().fill(Color(hex: theme.headingRule)).frame(height: 1).padding(.top, 6)
+                }
+            }
+        case .paragraph(let runs):
+            text(runs).lineSpacing(metrics.lineSpacing).fixedSize(horizontal: false, vertical: true)
+        case .plain(let string):
+            Text(MarkdownStyler.plain(string, bodySize: bodySize, theme: theme)).lineSpacing(metrics.lineSpacing)
+                .fixedSize(horizontal: false, vertical: true)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in listItem(item) }
+            }
+        case .quote(let meta, let lines):
+            HStack(alignment: .top, spacing: 0) {
+                Rectangle().fill(Color(hex: theme.quoteBar)).frame(width: 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    if let meta { text(meta, .meta) }
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        if line.isEmpty { Color.clear.frame(height: 6) } else { text(line, .quote).lineSpacing(metrics.lineSpacing) }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+            }
+            .background(Color(hex: theme.quoteBackground), in: UnevenRoundedRectangle(bottomTrailingRadius: 8, topTrailingRadius: 8))
+        case .callout(let kind, let lines):
+            callout(kind, lines)
+        case .code(let language, let code, _):
+            codeBlock(language: language, code: code)
+        case .table(let table):
+            tableView(table)
+        case .rule:
+            Rectangle().fill(Color(hex: theme.rule)).frame(height: 1)
+        }
+    }
+
+    // MARK: 목록
+
+    @ViewBuilder private func listItem(_ item: MarkdownListItem) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            marker(item).frame(minWidth: metrics.markerWidth, alignment: .trailing)
+            text(item.content).lineSpacing(metrics.lineSpacing).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, CGFloat(item.depth) * metrics.listIndent)
+    }
+
+    @ViewBuilder private func marker(_ item: MarkdownListItem) -> some View {
+        let size = bodySize
+        switch item.marker {
+        case .bullet:
+            Text(item.depth == 0 ? "•" : "◦").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent))
+        case .number(let number):
+            Text("\(number).").font(.system(size: size)).foregroundStyle(Color(hex: theme.accent))
+        case .check(let done):
+            Text(done ? "☑" : "☐").font(.system(size: size))
+                .foregroundStyle(Color(hex: done ? theme.checkDone : theme.meta))
+        }
+    }
+
+    // MARK: 안내 상자
+
+    @ViewBuilder private func callout(_ kind: MarkdownCalloutKind, _ lines: [[MarkdownInline]]) -> some View {
+        let (background, border, title): (UInt32, UInt32, UInt32) = {
+            switch kind {
+            case .caution: return (theme.cautionBackground, theme.cautionBorder, theme.cautionTitle)
+            case .note: return (theme.noteBackground, theme.noteBorder, theme.noteTitle)
+            case .done: return (theme.doneBackground, theme.doneBorder, theme.doneTitle)
+            }
+        }()
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                if index == 0 {
+                    Text(titleText(kind, title)) + Text(" ") + text(line, .callout(kind))
+                } else {
+                    text(line, .callout(kind))
+                }
+            }
+            if lines.isEmpty { Text(titleText(kind, title)) }
+        }
+        .lineSpacing(metrics.lineSpacing)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color(hex: background), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: border), lineWidth: 1))
+    }
+
+    private func titleText(_ kind: MarkdownCalloutKind, _ color: UInt32) -> AttributedString {
+        let spec = MarkdownSpanSpec(size: Double(bodySize), bold: true, italic: false, mono: false, foreground: color, background: nil)
+        var piece = AttributedString(kind.title)
+        piece.font = MarkdownStyler.font(spec)
+        piece.foregroundColor = Color(hex: color)
+        piece[MarkdownSpanSpecKey.self] = spec
+        return piece
+    }
+
+    private func titleText(_ kind: MarkdownCalloutKind, _ color: UInt32) -> Text { Text(titleText(kind, color) as AttributedString) }
+
+    // MARK: 코드 블록
+
+    @ViewBuilder private func codeBlock(language: String?, code: String) -> some View {
+        ZStack(alignment: .topTrailing) {
+            ScrollView(.horizontal) {
+                Text(MarkdownStyler.code(code, bodySize: bodySize, theme: theme))
+                    .lineSpacing(metrics.codeBlockSize * 0.5 - 0.2 * metrics.codeBlockSize)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .padding(.top, language == nil ? 0 : 6)
+            }
+            if let language {
+                Text(language).font(.system(size: metrics.languageSize)).foregroundStyle(Color(hex: theme.codeLanguageInk))
+                    .padding(.top, 6).padding(.trailing, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(hex: theme.codeBlockBackground), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: theme.codeBlockBorder), lineWidth: 1))
+    }
+
+    // MARK: 표
+
+    @ViewBuilder private func tableView(_ table: MarkdownTable) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(table.header.enumerated()), id: \.offset) { column, cell in
+                        tableCell(cell, .tableHeader, table.alignments[column], background: theme.tableHeaderBackground)
+                    }
+                }
+                ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
+                            tableCell(cell, .tableCell, table.alignments[column], background: nil)
+                        }
+                    }
+                }
+            }
+            .overlay(Rectangle().strokeBorder(Color(hex: theme.tableLine), lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder private func tableCell(_ runs: [MarkdownInline], _ role: MarkdownTextRole, _ alignment: MarkdownColumnAlignment, background: UInt32?) -> some View {
+        let frameAlignment: Alignment = alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading)
+        text(runs, role)
+            .multilineTextAlignment(alignment == .center ? .center : (alignment == .trailing ? .trailing : .leading))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 260, alignment: frameAlignment)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .background(background.map { Color(hex: $0) } ?? .clear)
+            .overlay(Rectangle().strokeBorder(Color(hex: theme.tableLine), lineWidth: 0.5))
+    }
+}

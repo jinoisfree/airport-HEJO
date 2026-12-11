@@ -2,7 +2,7 @@
 import HejoCore
 import SwiftUI
 
-/// 새 프로젝트·새 주제·직원 고용 카드(시안의 어두운 스크림 위 카드). 시트 대신 화면 안 겹침으로 띄워
+/// 새 프로젝트·새 주제·확인 카드(시안의 어두운 스크림 위 카드). 시트 대신 화면 안 겹침으로 띄워
 /// 포커스를 빼앗지 않는 패널에서도 동작한다.
 struct OverlayHost: View {
     @Bindable var model: TerminalModel
@@ -21,7 +21,6 @@ struct OverlayHost: View {
                             initialPath: model.projects.items.first { $0.id == id }?.workspacePath ?? ""
                         ) { await model.perform(.changeWorkspace(id: id, path: $0)) }
                     case .newTopic: NameCard(title: "새 주제", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model) { await model.perform(.createTopic(title: $0)) }
-                    case .hire: HireCard(model: model)
                     case .customerChannel(let id): CustomerChannelCard(model: model, projectID: id)
                     case .renameProject(let id):
                         NameCard(
@@ -42,13 +41,15 @@ struct OverlayHost: View {
                     case .confirmRemoveMember(let profile):
                         ConfirmCard(
                             title: "프로젝트에서 빼기",
-                            message: "\(model.crew.first { $0.profile == profile }?.displayNameOrProfile ?? profile) 님을 이 프로젝트에서 빼요. 직원 자체는 지워지지 않아요.",
+                            message: CrewManagerText.leaveConfirmMessage(
+                                profile: profile, name: model.crew.first { $0.profile == profile }?.displayNameOrProfile ?? profile,
+                                in: model.selectedProject),
                             confirmTitle: "빼기", model: model
                         ) { await model.perform(.removeMember(profile: profile)) }
                     }
                 }
                 .padding(24)
-                .frame(width: overlay == .hire ? 520 : 380)
+                .frame(width: 380)
                 .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 18))
                 .foregroundStyle(palette.cardInk)
                 .shadow(color: .black.opacity(0.5), radius: 30, y: 16)
@@ -152,47 +153,143 @@ private struct FolderField: View {
     }
 }
 
-/// 새 프로젝트 카드(G3·G3+): 이름과 작업 폴더. 폴더를 비우면 기본 폴더를 미리 보여 주고 서버가 만든다.
+/// 새 프로젝트 카드(G3·G3+·G3m): 이름, 참여 직원(체크·담당), 작업 폴더. 폴더를 비우면 기본 폴더를 미리 보여 주고 서버가 만든다.
 private struct NewProjectCard: View {
     let model: TerminalModel
+    @Environment(\.palette) private var palette
     @Local private var name = ""
     @Local private var folder = ""
     @Local private var failure: String?
     @Local private var busy = false
+    @Local private var agents: [AgentSummary] = []
+    @Local private var agentsLoaded = false
+    @Local private var agentsFailure: String?
+    @Local private var crew = NewProjectCrewDraft()
     @FocusState private var focused: Bool
 
     private var limit: Int { ContractConstants.projectNameMaxChars }
+    private var preview: String { NewProjectText.folderPreview(name: name) }
+    private var canCreate: Bool { !busy && NameRules.canSubmit(name, limit: limit) && crew.canCreate }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("새 프로젝트").font(.system(size: 17, weight: .bold))
             TextField("프로젝트 이름", text: $name).textFieldStyle(.roundedBorder).focused($focused).onSubmit(submit)
             Text("\(NameRules.trimmed(name).count) / \(limit)").font(.system(size: 11)).foregroundStyle(.secondary)
+            membersSection
             VStack(alignment: .leading, spacing: 4) {
                 Text("작업 폴더").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                FolderField(model: model, placeholder: WorkspaceText.defaultPreview(forProjectName: name), text: $folder)
+                FolderField(model: model, placeholder: preview, text: $folder)
                 Text(folder.trimmingCharacters(in: .whitespaces).isEmpty
-                    ? "비워 두면 \(WorkspaceText.defaultPreview(forProjectName: name)) 폴더를 만들어요 (서버 Mac 기준)"
+                    ? "비워 두면 \(preview) 폴더를 만들어요 (서버 Mac 기준)"
                     : "서버 Mac의 폴더예요. 홈 폴더 안의 있는 폴더여야 해요")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("newproject.folderHelp")
             }
             if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
             HStack {
                 Spacer()
                 Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
-                Button("만들기", action: submit).keyboardShortcut(.defaultAction)
-                    .disabled(busy || !NameRules.canSubmit(name, limit: limit))
+                Button(NewProjectText.createTitle, action: submit).keyboardShortcut(.defaultAction)
+                    .disabled(!canCreate)
+                    .accessibilityIdentifier("newproject.create")
             }
         }
         .onAppear { focused = true }
+        .task { await loadAgents() }
+    }
+
+    // MARK: 참여 직원
+
+    private var membersSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(NewProjectText.membersTitle).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(NewProjectText.leadTitle).font(.system(size: 11)).foregroundStyle(.secondary).padding(.trailing, 6)
+            }
+            membersList
+            if let hint = crew.hint, agentsLoaded, agentsFailure == nil {
+                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("newproject.hint")
+            }
+        }
+    }
+
+    @ViewBuilder private var membersList: some View {
+        if !agentsLoaded {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(NewProjectText.loading).font(.system(size: 12)) }
+        } else if let agentsFailure {
+            HStack(spacing: 8) {
+                Text(agentsFailure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
+                Button(NewProjectText.retryTitle) { Task { await loadAgents() } }.controlSize(.small)
+                    .accessibilityIdentifier("newproject.retryAgents")
+            }
+        } else if agents.isEmpty {
+            Text(CrewManagerText.empty).font(.system(size: 12)).foregroundStyle(.secondary)
+        } else {
+            ScrollView {
+                VStack(spacing: 0) { ForEach(agents) { memberRow($0) } }
+            }
+            .frame(height: NewProjectCrewLayout.listHeight(rowCount: agents.count))
+            .accessibilityIdentifier("newproject.members")
+        }
+    }
+
+    private func memberRow(_ agent: AgentSummary) -> some View {
+        let display = agent.displayName.isEmpty ? agent.profile : agent.displayName
+        let chosen = crew.isSelected(agent.profile)
+        let isLead = crew.isLead(agent.profile)
+        return HStack(spacing: 8) {
+            Toggle(isOn: Binding(get: { crew.isSelected(agent.profile) }, set: { _ in crew.toggle(agent.profile) })) {
+                HStack(spacing: 8) {
+                    AvatarView(profile: agent.profile, name: display, size: 22)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(display).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Text(RoleLabel.text(for: agent.role)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .accessibilityLabel(NewProjectText.memberAccessibilityName(display))
+            .accessibilityIdentifier("newproject.member.\(agent.profile)")
+            Button { crew.setLead(agent.profile) } label: {
+                Image(systemName: isLead ? "largecircle.fill.circle" : "circle")
+                    .font(.system(size: 14)).foregroundStyle(isLead ? palette.accent : .secondary)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!chosen)
+            .opacity(chosen ? 1 : 0.35)
+            .accessibilityLabel(NewProjectText.leadAccessibilityName(display))
+            .accessibilityValue(isLead ? "선택됨" : "선택 안 됨")
+            .accessibilityAddTraits(isLead ? .isSelected : [])
+            .accessibilityIdentifier("newproject.lead.\(agent.profile)")
+        }
+        .frame(height: NewProjectCrewLayout.rowHeight)
+    }
+
+    private func loadAgents() async {
+        agentsLoaded = false
+        agentsFailure = nil
+        switch await model.loadProjectAgents() {
+        case .success(let list):
+            agents = list
+            crew.prune(keeping: Set(list.map(\.profile)))
+        case .failure(let error): agentsFailure = TerminalErrorText.text(error)
+        }
+        agentsLoaded = true
     }
 
     private func submit() {
-        guard !busy, NameRules.canSubmit(name, limit: limit) else { return }
+        guard canCreate else { return }
         busy = true
         let trimmed = NameRules.trimmed(name)
+        let request = (members: crew.selected, lead: crew.lead)
         Task {
-            failure = await model.perform(.createProject(name: trimmed, workspacePath: folder))
+            failure = await model.perform(.createProject(name: trimmed, workspacePath: folder, members: request.members, lead: request.lead))
             busy = false
             if failure == nil { model.submit(.dismissOverlay) }
         }
@@ -266,93 +363,6 @@ private struct ConfirmCard: View {
                 }
                 .disabled(busy)
             }
-        }
-    }
-}
-
-/// 직원 고용 카드: 역할 템플릿 고르기 → 이름 → 고용. 연결이 필요한 도구는 목록으로만 보여 준다.
-private struct HireCard: View {
-    let model: TerminalModel
-    @Environment(\.palette) private var palette
-    @Local private var templates: [HireTemplate] = []
-    @Local private var loaded = false
-    @Local private var selected: String?
-    @Local private var name = ""
-    @Local private var displayName = ""
-    @Local private var failure: String?
-    @Local private var result: HireResult?
-    @Local private var busy = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("직원 고용").font(.system(size: 17, weight: .bold))
-            if let result { hired(result) } else { form }
-        }
-        .task {
-            switch await model.loadHireTemplates() {
-            case .success(let list): templates = list; selected = list.first?.id
-            case .failure(let error): failure = error.description
-            }
-            loaded = true
-        }
-    }
-
-    @ViewBuilder private var form: some View {
-        if !loaded {
-            ProgressView().controlSize(.small)
-        } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-                ForEach(templates) { template in
-                    Button { selected = template.id } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(template.label).font(.system(size: 13, weight: .bold))
-                            Text(template.description).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                        .background(palette.agentBubble, in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected == template.id ? Color(hex: 0xF2A900) : palette.cardInk.opacity(0.12), lineWidth: selected == template.id ? 2 : 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            if let template = templates.first(where: { $0.id == selected }), !template.toolsets.isEmpty {
-                Text("기본 도구: " + template.toolsets.map { $0.name + ($0.configured ? "" : " (연결 필요)") }.joined(separator: ", "))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-            TextField("이름 (영문 프로필 이름)", text: $name).textFieldStyle(.roundedBorder)
-            TextField("표시 이름 (선택)", text: $displayName).textFieldStyle(.roundedBorder)
-            if let failure { Text(failure).font(.system(size: 12)).foregroundStyle(TerminalPalette.error) }
-            HStack {
-                Spacer()
-                Button("취소") { model.submit(.dismissOverlay) }.keyboardShortcut(.cancelAction)
-                Button("고용", action: submit).keyboardShortcut(.defaultAction)
-                    .disabled(busy || selected == nil || name.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-    }
-
-    private func hired(_ result: HireResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("\(result.profile.displayName) 님을 고용했어요").font(.system(size: 14, weight: .semibold))
-            if !result.needsConnection.isEmpty {
-                Text("연결이 필요한 도구: " + result.needsConnection.map(\.toolset).joined(separator: ", "))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            HStack { Spacer(); Button("닫기") { model.submit(.dismissOverlay) }.keyboardShortcut(.defaultAction) }
-        }
-    }
-
-    private func submit() {
-        guard let selected else { return }
-        busy = true
-        failure = nil
-        let display = displayName.trimmingCharacters(in: .whitespaces)
-        Task {
-            switch await model.hire(template: selected, name: name.trimmingCharacters(in: .whitespaces), displayName: display.isEmpty ? nil : display) {
-            case .success(let hired): result = hired
-            case .failure(let error): failure = error.description
-            }
-            busy = false
         }
     }
 }

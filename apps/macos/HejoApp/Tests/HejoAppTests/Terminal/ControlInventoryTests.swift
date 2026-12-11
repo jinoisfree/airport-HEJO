@@ -29,7 +29,9 @@ enum RepositoryFiles {
         var ids = Set<String>()
         for line in text.split(separator: "\n") where line.hasPrefix("| ") {
             let cell = line.dropFirst(2).prefix { $0 != " " }
-            guard let first = cell.first, first.isUppercase, cell.dropFirst().first?.isNumber == true else { continue }
+            // 대문자 한 글자 이상 + 숫자로 시작하는 ID(`T1`·`G3+`·`CU1`).
+            let letters = cell.prefix { $0.isUppercase && $0.isLetter }
+            guard !letters.isEmpty, cell.dropFirst(letters.count).first?.isNumber == true else { continue }
             let id = String(cell)
             // S*(설정 창)는 7단계라 이번 범위가 아니다.
             if id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "+" }), !id.hasPrefix("S") { ids.insert(id) }
@@ -57,7 +59,7 @@ enum RepositoryFiles {
     // 규칙: controls.md의 두 표에 있는 ID가 하나라도 대응표(T·G·C·H·I는 `TerminalControlMap`, M은 `MenuBarCommand`, P는 펫 쪽)에 없으면 실패한다.
     @Test func everyControlIDHasAMappedAction() throws {
         let documented = try Self.controlIDs()
-        #expect(documented.isSuperset(of: ["T1", "T5", "G5", "C8", "H8", "I10", "I9+", "I4+", "P1", "P4", "M1", "G3+", "G6", "G7", "G8"]))
+        #expect(documented.isSuperset(of: ["T1", "T5", "G5", "C8", "H8", "H9", "I10", "I9+", "I4+", "P1", "P4", "M1", "G3+", "G6", "G7", "G8", "L1", "L2"]))
         let terminal = TerminalControlMap.allIDs
         let pet = Set(PetControls.ids)
         let missing = documented.subtracting(terminal).subtracting(pet)
@@ -65,9 +67,11 @@ enum RepositoryFiles {
         let extra = terminal.subtracting(documented)
         #expect(extra.isEmpty, "controls.md에 없는 ID: \(extra.sorted())")
         // 대응표가 가리키는 동작 이름은 실제 동작(enum)에 있다.
-        for (id, names) in TerminalControlMap.actions {
+        // 보여 주기만 하는 컨트롤(H4 작업 줄: 중지 버튼 없음)만 동작 없이 둘 수 있다.
+        for (id, names) in TerminalControlMap.actions where !TerminalControlMap.displayOnly.contains(id) {
             #expect(!names.isEmpty, "\(id)에 동작이 없다")
         }
+        for id in TerminalControlMap.displayOnly { #expect(TerminalControlMap.actions[id]?.isEmpty == true, "\(id)는 동작 없이 보여 주기만 한다") }
     }
 
     // 규칙: ID마다 그 ID로 시작하는 시험 함수가 시험 폴더(터미널·펫)에 있어야 한다. 하나라도 빠지면 실패한다.
@@ -82,8 +86,7 @@ enum RepositoryFiles {
 
     // 규칙: 동작 이름 전부가 어떤 ID에 한 번 이상 대응한다(어느 컨트롤에도 속하지 않는 동작을 남기지 않는다).
     @Test func everyActionNameBelongsToSomeControl() {
-        // 10단계 고객 채널 동작은 임시 ID(`customerActions`)로 대응한다(controls.md 표로는 구현 담당이 나중에 옮긴다).
-        let mapped = Set(TerminalControlMap.actions.values.flatMap { $0 }).union(TerminalControlMap.customerActions.values.flatMap { $0 })
+        let mapped = Set(TerminalControlMap.actions.values.flatMap { $0 })
         let unmapped = Set(TerminalAction.Name.allCases).subtracting(mapped)
         #expect(unmapped.isEmpty, "대응 ID가 없는 동작: \(unmapped.map(\.rawValue).sorted())")
     }
@@ -423,31 +426,11 @@ enum RepositoryFiles {
 // MARK: C 가운데
 
 @Suite @MainActor struct ControlInventoryCenterTests {
-    // C1: ＋ 고용 → 템플릿 → 고용 → GET /hire/templates, POST /hire {template,name,display_name,project_id}; 카드 추가, 연결 필요 도구 표시.
-    @Test func c1_hireLoadsTemplatesPostsAndAddsCrewCard() async {
-        let hired = Fixture.member("atlas2", "Atlas2")
-        let h = await TerminalHarness.make {
-            $0.plugin("GET", "/hire/templates", .ok(#"{"templates":[{"id":"developer","label":"개발자","description":"코드를 읽고 고칩니다.","toolsets":[{"name":"terminal","configured":true},{"name":"code_execution","configured":false}],"skills":[]}]}"#))
-            $0.plugin("POST", "/hire", .created(#"{"profile":{"name":"atlas2","display_name":"Atlas2","role":"developer"},"project_id":"proj_a","toolsets_enabled":["terminal"],"toolsets_unavailable":[],"needs_connection":[{"toolset":"code_execution"}],"skills_enabled":[],"skills_unavailable":[]}"#))
-            $0.plugin("GET", "/projects/proj_a", .ok(Fixture.project("proj_a", "랜딩 페이지", members: Fixture.defaultMembers + [hired])))
-        }
-        let m = h.model
-        await m.perform(.showOverlay(.hire))
-        #expect(m.overlay == .hire)
-        #expect(await m.perform(.loadHireTemplates) == nil)
-        #expect(h.server.sent("GET", "/hire/templates").count == 1)
-        guard case .success(let templates) = await m.loadHireTemplates() else { Issue.record("템플릿을 읽지 못했다"); return }
-        #expect(templates.first?.toolsets.map(\.configured) == [true, false])
-
-        guard case .success(let result) = await m.hire(template: "developer", name: "atlas2", displayName: "Atlas2") else {
-            Issue.record("고용하지 못했다"); return
-        }
-        let post = h.server.sent("POST", "/hire")
-        #expect(post.count == 1)
-        #expect(post[0].json["template"] == .string("developer") && post[0].json["name"] == .string("atlas2"))
-        #expect(post[0].json["display_name"] == .string("Atlas2") && post[0].json["project_id"] == .string("proj_a"))
-        #expect(result.needsConnection.map(\.toolset) == ["code_execution"])
-        #expect(await waitUntil { m.crew.map(\.profile).contains("atlas2") })
+    // C1(10단계 추가 4): ＋ → 직원 입장·퇴장 팝오버. 효과 시험은 `CrewManagerTests.swift`(`c1_…`)에 있다.
+    // 여기서는 대응표가 새 동작에 이어져 있고 옛 고용 동작이 없는지만 본다.
+    @Test func c1_mapPointsAtCrewManagerActionsAndHireIsGone() {
+        #expect(TerminalControlMap.actions["C1"] == [.showCrewManager, .dismissCrewManager, .addMember, .askRemoveMember, .cancelRemoveMember, .removeMember, .openAgentSettings])
+        #expect(!TerminalAction.Name.allCases.map(\.rawValue).contains("hire") && !TerminalAction.Name.allCases.map(\.rawValue).contains("loadHireTemplates"))
     }
 
     // C2: ALL·ACTIVE·DONE → filter를 바꿔 첫 페이지를 다시 요청하고 카운트를 보인다.

@@ -332,9 +332,41 @@ def check_agent_config_put_request(where, d):
             fail(where, "성공 예시의 요청 reasoning이 null 또는 허용 집합(minimal~ultra, none)이 아니다")
 
 
+SETTINGS_KEYS = {"workspace_root", "format_guide"}
+
+
+def check_settings_put_request(where, d):
+    """10단계 추가 7: PUT /settings는 부분 저장 {workspace_root?, format_guide?}(계약 6절). 성공 예시는 알려진 키만 하나 이상
+    보내고 보낸 format_guide가 응답과 같다. format_guide가 불리언이 아니면 400 invalid_value(details.field format_guide)다."""
+    path = d.get("path")
+    if d.get("method") != "PUT" or not isinstance(path, str):
+        return
+    base = path[len(MOUNT_PREFIX):] if path.startswith(MOUNT_PREFIX) else path
+    if base != "/settings":
+        return
+    req = d.get("request")
+    body = req.get("body") if isinstance(req, dict) else None
+    st, resp = d.get("status"), d.get("response")
+    if not (isinstance(body, dict) and is_int(st)):
+        fail(where, "PUT /settings 예시에 요청 본문(객체)이 없다")
+        return
+    if "format_guide" in body and not isinstance(body["format_guide"], bool):
+        err = resp.get("error") if isinstance(resp, dict) else None
+        details = err.get("details") if isinstance(err, dict) else None
+        if not (st == 400 and isinstance(err, dict) and err.get("code") == "invalid_value"
+                and isinstance(details, dict) and details.get("field") == "format_guide"):
+            fail(where, "불리언이 아닌 format_guide 요청은 400 invalid_value(details.field format_guide)여야 한다")
+    if 200 <= st <= 299:
+        if not body or not set(body) <= SETTINGS_KEYS:
+            fail(where, "성공한 PUT /settings 요청이 workspace_root·format_guide 중 하나 이상만 담지 않았다")
+        if isinstance(resp, dict) and "format_guide" in body and resp.get("format_guide") != body["format_guide"]:
+            fail(where, "PUT /settings 응답의 format_guide가 요청에서 보낸 값과 다르다")
+
+
 def check_stage7_shapes(where, d):
     """7단계: 직원 기본 설정(AgentConfig)·툴셋·스킬 켜기·앱 공통 설정(WorkspaceSettings) 응답 모양(계약 5절·6절)."""
     check_agent_config_put_request(where, d)
+    check_settings_put_request(where, d)
     st, resp, path = d.get("status"), d.get("response"), d.get("path")
     if not (is_int(st) and 200 <= st <= 299 and isinstance(resp, dict) and isinstance(path, str)):
         return
@@ -367,8 +399,9 @@ def check_stage7_shapes(where, d):
             fail(where, "스킬 켜기 응답 키 집합이 name, enabled가 아니다")
     elif base == "/settings":
         wr = resp.get("workspace_root")
-        if set(resp.keys()) != {"workspace_root"} or not (isinstance(wr, str) and wr.startswith("/")):
-            fail(where, "WorkspaceSettings가 {workspace_root: 절대 경로 문자열}이 아니다")
+        if (set(resp.keys()) != SETTINGS_KEYS or not (isinstance(wr, str) and wr.startswith("/"))
+                or not isinstance(resp.get("format_guide"), bool)):
+            fail(where, "WorkspaceSettings가 {workspace_root: 절대 경로 문자열, format_guide: bool}이 아니다")
     elif base == "/agents":
         items = resp.get("items")
         if set(resp.keys()) != {"items"} or not isinstance(items, list) or any(
@@ -381,19 +414,22 @@ def check_stage7_shapes(where, d):
 CUSTOMER_SOURCES = ("instagram", "naver_talk")
 CUSTOMER_UNREADABLE_TEXT = "카드를 읽지 못했어요"
 PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+TS_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 CARD_TEXT_ROLES = ("caption", "body", "heading")
 CARD_TEXT_TONES = ("accent",)
 CARD_BADGE_TONES = ("warning", "good", "bad")
 
 
 def check_customer_channel_value(where, cc, members):
-    """5절 CustomerChannel: null 또는 {profile, sources}. profile은 그 프로젝트 멤버, sources는 비지 않은 중복 없는 부분집합."""
+    """5절 CustomerChannel: null 또는 {profile, sources, connected_at}. profile은 그 프로젝트 멤버, sources는 비지 않은 중복 없는 부분집합, connected_at은 ts."""
     if cc is None:
         return
-    if not (isinstance(cc, dict) and set(cc) == {"profile", "sources"}):
-        fail(where, "Project.customer_channel이 null 또는 {profile, sources}가 아니다")
+    if not (isinstance(cc, dict) and set(cc) == {"profile", "sources", "connected_at"}):
+        fail(where, "Project.customer_channel이 null 또는 {profile, sources, connected_at}가 아니다")
         return
-    prof, srcs = cc["profile"], cc["sources"]
+    prof, srcs, conn = cc["profile"], cc["sources"], cc["connected_at"]
+    if not (isinstance(conn, str) and TS_FORMAT.match(conn)):
+        fail(where, "customer_channel.connected_at이 ts(YYYY-MM-DDTHH:MM:SSZ) 문자열이 아니다")
     if not (isinstance(prof, str) and PROFILE_NAME.match(prof)):
         fail(where, "customer_channel.profile이 프로필 이름 규칙에 맞는 문자열이 아니다")
     elif members is not None and prof not in members:
@@ -484,6 +520,11 @@ def check_customer_shapes(where, node):
                 members = {m.get("profile") for m in node["members"] if isinstance(m, dict)} \
                     if isinstance(node["members"], list) else None
                 check_customer_channel_value(where, node["customer_channel"], members)
+                cc = node["customer_channel"]
+                if isinstance(cc, dict) and isinstance(cc.get("connected_at"), str) \
+                        and isinstance(node.get("created_at"), str) and TS_FORMAT.match(cc["connected_at"]) \
+                        and TS_FORMAT.match(node["created_at"]) and cc["connected_at"] < node["created_at"]:
+                    fail(where, "Project(id=%r)의 customer_channel.connected_at이 created_at보다 앞선다" % node.get("id"))
         if "flight_code" in node and "default_recipient" in node:
             if "origin" not in node:
                 fail(where, "Topic(id=%r)에 origin 키가 없다" % node.get("id"))
@@ -509,6 +550,36 @@ def check_customer_shapes(where, node):
     elif isinstance(node, list):
         for v in node:
             check_customer_shapes(where, v)
+
+
+def collect_connected_at(node, found):
+    """(프로젝트 id, 연결 프로필) -> 예시에 나온 connected_at 값 집합."""
+    if isinstance(node, dict):
+        cc = node.get("customer_channel")
+        if "workspace_path" in node and isinstance(cc, dict) and isinstance(cc.get("connected_at"), str):
+            found.setdefault((node.get("id"), cc.get("profile")), set()).add(cc["connected_at"])
+        for v in node.values():
+            collect_connected_at(v, found)
+    elif isinstance(node, list):
+        for v in node:
+            collect_connected_at(v, found)
+
+
+def check_connected_at_consistency(examples):
+    """보완 1: 같은 프로젝트·같은 프로필의 예시는 connected_at이 모두 같다(같은 프로필로 다시 PUT해도 바뀌지 않는다)."""
+    found = {}
+    for rel, d in examples.items():
+        if isinstance(d, dict) and rel.startswith("plugin/"):
+            per = {}
+            collect_connected_at(d, per)
+            for k, vals in per.items():
+                found.setdefault(k, {})[rel] = vals
+    for (pid, prof), by_file in found.items():
+        allvals = set().union(*by_file.values())
+        if len(allvals) > 1:
+            fail("%s/%s" % (EXAMPLES_REL, sorted(by_file)[0]),
+                 "프로젝트 %r·프로필 %r의 connected_at이 예시마다 다르다(%s): 같은 프로필의 재PUT은 값을 바꾸지 않는다"
+                 % (pid, prof, ", ".join(sorted(by_file))))
 
 
 def check_customer_event(where, d):
@@ -806,6 +877,18 @@ def check_events(rows, listed, examples):
         fail(sse_where, "data: 줄이 둘 이상인 블록이 하나도 없다")
 
 
+FORMAT_CONTRACT_TERMS = ("format_guide_sent_at", "hejo_app:format", "[HEJO 서식 안내]", "FORMAT_GUIDE_MAX_LINES",
+                         "### 9.4 ", "### 1.10 ", "### 1.11 ")
+
+
+def check_format_contract_terms(lines):
+    """10단계 추가 7: 첫 전달 서식 안내(9.4절)·공용 서식 스킬(1.10절)·렌더링 지원 목록(1.11절)의 핵심 이름이 계약 본문에 있다."""
+    text = "\n".join(lines)
+    for term in FORMAT_CONTRACT_TERMS:
+        if term not in text:
+            fail(CONTRACT_REL, "10단계 추가 7의 핵심 이름이 계약에 없다: %s" % term)
+
+
 def main():
     try:
         with open(CONTRACT, encoding="utf-8") as fh:
@@ -816,6 +899,7 @@ def main():
 
     tables = {}
     if lines is not None:
+        check_format_contract_terms(lines)
         for key in ("paths", "events", "files"):
             tables[key] = read_table(lines, key)
 
@@ -857,6 +941,8 @@ def main():
                 fail("%s/%s" % (EXAMPLES_REL, rel), "sse 파일의 unverified 칸이 false가 아니다")
             checked += 1
         # 그 밖의 확장자는 check_file_list가 이미 실패로 보고했다.
+
+    check_connected_at_consistency(examples)
 
     if tables.get("paths"):
         check_paths(tables["paths"], listed, examples)

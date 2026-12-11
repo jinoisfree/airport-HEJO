@@ -17,6 +17,8 @@ struct PetSettings {
         static let x = "hejo.pet.x"
         static let y = "hejo.pet.y"
         static let paused = "hejo.pet.paused"
+        static let terminalWidth = "hejo.pet.terminalWidth"
+        static let terminalHeight = "hejo.pet.terminalHeight"
     }
 
     private let defaults: UserDefaults
@@ -68,5 +70,18 @@ struct PetSettings {
     var paused: Bool {
         get { defaults.object(forKey: Key.paused) as? Bool ?? false }
         nonmutating set { defaults.set(newValue, forKey: Key.paused) }
+    }
+    /// 사용자가 맞춘 터미널 창 크기(없으면 창의 기본 크기). 위치는 저장하지 않는다. 열 때마다 펫 자리에서 다시 계산한다.
+    var terminalSize: CGSize? {
+        get {
+            guard let w = defaults.object(forKey: Key.terminalWidth) as? Double, let h = defaults.object(forKey: Key.terminalHeight) as? Double,
+                  w.isFinite, h.isFinite, (200...16384).contains(w), (200...16384).contains(h) else { return nil }
+            return CGSize(width: w, height: h)
+        }
+        nonmutating set {
+            if let newValue, newValue.width.isFinite, newValue.height.isFinite {
+                defaults.set(Double(newValue.width), forKey: Key.terminalWidth); defaults.set(Double(newValue.height), forKey: Key.terminalHeight)
+            } else { defaults.removeObject(forKey: Key.terminalWidth); defaults.removeObject(forKey: Key.terminalHeight) }
+        }
     }
 }

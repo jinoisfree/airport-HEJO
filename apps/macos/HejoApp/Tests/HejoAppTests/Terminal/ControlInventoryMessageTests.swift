@@ -118,8 +118,8 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(await waitUntil { m.messages.items.map(\.id) == ["msg_old", "msg_u1"] })
     }
 
-    // H4: 작업 줄 → message.activity 이벤트로 최신 활동 문구가 바뀌고(같은 id는 합침), 그 직원만 POST /interrupt {profiles:[직원]}, 중지 뒤 '중지를 요청했어요'.
-    @Test func h4_workLineFollowsActivityEventsAndStopsOnlyThatAgent() async {
+    // H4: 작업 줄 → message.activity 이벤트로 최신 활동 문구가 바뀐다(같은 id는 합침). 중지 버튼은 없고(아래 h4_workLineHasNoStopButton) 중지는 I4가 한다.
+    @Test func h4_workLineFollowsActivityEvents() async {
         let h = await TerminalHarness.make {
             runningScene($0)
             $0.plugin("POST", "/topics/topic_a/interrupt", .ok(#"{"interrupted":["dlv_run"]}"#))
@@ -141,13 +141,40 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         #expect(running()?.activities.first?.state == .done)
         #expect(ActivityText.workLine(activities: running()?.activities ?? [], hasText: false) == "스킬 · skill_view")
 
-        // 중지는 그 직원의 전달만.
+        // 활동 이벤트만으로는 중지 요청이 나가지 않는다(작업 줄에는 중지 동작이 없다).
         #expect(!m.isStopRequested("atlas"))
-        await m.perform(.stopAgent(profile: "atlas"))
-        let post = h.server.sent("POST", "/topics/topic_a/interrupt")
-        #expect(post.count == 1 && post[0].json["profiles"] == .array([.string("atlas")]))
-        #expect(m.isStopRequested("atlas"))
+        #expect(h.server.sent("POST", "/topics/topic_a/interrupt").isEmpty)
         #expect(ActivityText.stopRequestedText == "중지를 요청했어요")
+    }
+
+    // H4: 작업 줄에는 중지 버튼이 없다. 작업 줄은 보여 주기만 하고(중지 콜백 없이 만들어진다), 소스에 중지 버튼 이름표(`workline.stop`·`… 중지`)가 없으며,
+    // 중지 동작은 대응표에서 H4가 아니라 I4(`stopAll`)가 맡는다. 실제 화면의 AX 확인은 scripts/ui-smoke(작업 줄에 정지 버튼 없음).
+    @Test func h4_workLineHasNoStopButton() async throws {
+        let h = await TerminalHarness.make { runningScene($0) }
+        defer { h.cleanup() }
+        let m = h.model
+        guard let running = m.messages.items.first(where: { $0.id == "msg_run" }) else { Issue.record("진행 중 답이 없다"); return }
+        // 중지 콜백 없이 만들 수 있고 그려진다(콜백이 필요하면 이 줄이 컴파일되지 않는다).
+        for stopRequested in [false, true] {
+            let height = ViewProbe.fittingHeight(of: WorkLine(message: running, name: "Atlas", stopRequested: stopRequested), width: 360)
+            #expect(height > 0 && height < 30, "작업 줄은 한 줄 높이다: \(height)")
+        }
+        let activity = try SourceFiles.terminalView("ActivityViews.swift")
+        let chat = try SourceFiles.terminalView("ChatView.swift")
+        for source in [activity, chat] {
+            #expect(!source.contains("workline.stop"))
+            #expect(!source.contains("stop.fill"))
+            #expect(!source.contains(".stopAgent"))
+            #expect(!source.contains(" 중지\""))
+        }
+        // H4는 동작이 없고, 중지는 I4(stopAll)만 부른다.
+        #expect(TerminalControlMap.actions["H4"]?.isEmpty == true)
+        #expect(TerminalControlMap.actions["I4"] == [.stopAll])
+        #expect(!TerminalAction.Name.allCases.map(\.rawValue).contains("stopAgent"))
+        h.server.plugin("POST", "/topics/topic_a/interrupt", .ok(#"{"interrupted":["dlv_run"]}"#))
+        await m.perform(.stopAll)
+        #expect(h.server.sent("POST", "/topics/topic_a/interrupt").count == 1)
+        #expect(m.isStopRequested("atlas"))
     }
 
     // H4: 활동은 최대 50개이고 넘치면 오래된 것부터 버린다(이벤트로 합친다).

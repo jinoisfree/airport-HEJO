@@ -1,0 +1,19 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/settings",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "format_guide": false
+    }
+  },
+  "status": 200,
+  "response": {
+    "workspace_root": "/srv/example-home/HEJO",
+    "format_guide": false
+  }
+}

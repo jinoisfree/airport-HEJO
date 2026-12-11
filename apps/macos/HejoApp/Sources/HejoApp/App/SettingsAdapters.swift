@@ -47,6 +47,36 @@ struct PluginSettingsAPI: SettingsServerAPI {
         }
     }
 
+    /// S26(10단계 추가 4): 설정 창 직원 탭의 고용. 템플릿 목록을 그대로 옮긴다.
+    func hireTemplates() async throws -> [SettingsHireTemplate] {
+        try await call { client in
+            try await client.hireTemplates().templates.map {
+                SettingsHireTemplate(
+                    id: $0.id, label: $0.label, description: $0.description,
+                    toolsets: $0.toolsets.map { SettingsHireToolset(name: $0.name, configured: $0.configured) })
+            }
+        }
+    }
+
+    /// S26: 고용만 한다(`project_id` 없음, 어느 프로젝트에도 넣지 않는다).
+    func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
+        try await call { client in
+            let result = try await client.hire(template: template, name: name, displayName: displayName, projectID: nil)
+            return SettingsHireResult(
+                profile: result.profile.name, displayName: result.profile.displayName,
+                needsConnection: result.needsConnection.map(\.toolset))
+        }
+    }
+
+    /// S27(10단계 추가 7): 직원 답 서식 안내. 옛 서버(키 없음)는 기본값 켬으로 본다.
+    func formatGuide() async throws -> Bool {
+        try await call { try await $0.workspaceSettings().formatGuide ?? true }
+    }
+
+    func setFormatGuide(_ on: Bool) async throws -> Bool {
+        try await call { try await $0.updateFormatGuide(on).formatGuide ?? on }
+    }
+
     func workspaceRoot() async throws -> String {
         try await call { try await $0.workspaceSettings().workspaceRoot }
     }

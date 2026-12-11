@@ -156,7 +156,9 @@ class Views:
             "description": row["description"],
             "workspace_path": row["workspace_path"] or "",
             "lead_profile": row["lead_profile"],
-            "customer_channel": json.loads(row["customer_channel"]) if row["customer_channel"] else None,
+            "customer_channel": (
+                {**json.loads(row["customer_channel"]), "connected_at": row["customer_connected_at"]} if row["customer_channel"] else None
+            ),
             "status": status.project_status(live),
             "topic_count": len(live),
             "members": [self.member(m) for m in members],

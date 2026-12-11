@@ -8,6 +8,8 @@ from harness import async_test, make_env, new_topic
 from fake_hermes import FakeHermes
 
 PUT_OK = {"profile": "mira", "sources": ["instagram", "naver_talk"]}
+CONNECTED = "2026-01-01T00:00:00Z"  # 시험 시계의 시작 시각 = 첫 연결 시각(보완 1)
+PUT_RESULT = {**PUT_OK, "connected_at": CONNECTED}
 
 
 async def _project(env, name="고객 문의", members=("mira", "atlas"), lead="mira") -> str:
@@ -29,10 +31,10 @@ async def test_project_has_null_customer_channel_until_connected_and_put_connect
         pid = await _project(env)
         assert (await env.ok(await env.get(f"/projects/{pid}")))["customer_channel"] is None
         body = await env.ok(await env.put(f"/projects/{pid}/customer-channel", PUT_OK))
-        assert body["customer_channel"] == PUT_OK and body["id"] == pid
-        assert (await env.ok(await env.get(f"/projects/{pid}")))["customer_channel"] == PUT_OK
+        assert body["customer_channel"] == PUT_RESULT and body["id"] == pid
+        assert (await env.ok(await env.get(f"/projects/{pid}")))["customer_channel"] == PUT_RESULT
         listed = (await env.ok(await env.get("/projects")))["items"]
-        assert [p["customer_channel"] for p in listed] == [PUT_OK]
+        assert [p["customer_channel"] for p in listed] == [PUT_RESULT]
 
 
 @async_test
@@ -43,7 +45,7 @@ async def test_put_is_idempotent_and_replaces_the_whole_channel_for_the_same_pro
         again = await env.ok(await env.put(f"/projects/{pid}/customer-channel", PUT_OK))
         assert again["customer_channel"] == first["customer_channel"]
         changed = await env.ok(await env.put(f"/projects/{pid}/customer-channel", {"profile": "atlas", "sources": ["naver_talk"]}))
-        assert changed["customer_channel"] == {"profile": "atlas", "sources": ["naver_talk"]}  # 같은 프로젝트에서는 통째로 바뀐다(in_use 아님)
+        assert {k: v for k, v in changed["customer_channel"].items() if k != "connected_at"} == {"profile": "atlas", "sources": ["naver_talk"]}  # 같은 프로젝트에서는 통째로 바뀐다(in_use 아님)
 
 
 @async_test
@@ -142,7 +144,7 @@ async def test_removing_the_connected_member_clears_the_channel_but_other_member
         pid = await _project(env)
         await env.ok(await env.put(f"/projects/{pid}/customer-channel", PUT_OK))
         project = await env.ok(await env.delete(f"/projects/{pid}/members/atlas"))  # 연결 직원이 아니면 그대로
-        assert project["customer_channel"] == PUT_OK
+        assert project["customer_channel"] == PUT_RESULT
         project = await env.ok(await env.delete(f"/projects/{pid}/members/mira"))
         assert project["customer_channel"] is None and project["lead_profile"] is None
         assert _channel_of(env, pid) is None

@@ -53,9 +53,10 @@ def test_schema_2_database_is_upgraded_to_3_preserving_data(tmp_path):
     assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3]
     assert store.epoch == "beef0002"  # db_epoch는 바뀌지 않는다
     assert store.scalar("SELECT value FROM meta WHERE key = 'ord'") == "4"
-    assert "customer_channel" in _columns(store, "projects")
+    assert {"customer_channel", "customer_connected_at"} <= _columns(store, "projects")  # 2→3 경로도 최종적으로 연결 시각 열을 가진다
     assert {"origin", "origin_session_id"} <= _columns(store, "topics")
     assert {"card", "hermes_message_uid"} <= _columns(store, "messages")
+    assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_v2'") is None  # 연결 없는 행은 NULL
 
     # 기존 데이터가 그대로다
     assert store.scalar("SELECT name FROM projects WHERE id = 'proj_v2'") == "2판 프로젝트"
@@ -82,7 +83,8 @@ def test_schema_2_database_is_upgraded_to_3_preserving_data(tmp_path):
 def test_new_database_is_created_directly_at_schema_3(tmp_path):
     store = Store(tmp_path / "new" / "hejo.db", TestClock())
     assert store.schema_version == 3
-    assert "customer_channel" in _columns(store, "projects")
+    assert {"customer_channel", "customer_connected_at"} <= _columns(store, "projects")  # 새 DB는 열을 처음부터 가진다
+    assert [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
     assert {"origin", "origin_session_id"} <= _columns(store, "topics")
     assert {"card", "hermes_message_uid"} <= _columns(store, "messages")
     store.close()
@@ -121,3 +123,80 @@ async def test_upgraded_v2_database_serves_through_the_api_and_accepts_a_new_cus
         page = await env.ok(await env.get("/topics/topic_v2/messages"))
         assert [m["card"] for m in page["items"]] == [None, None]
         assert (await env.put("/projects/proj_v2/customer-channel", {"profile": "mira", "sources": ["instagram"]})).status_code == 200
+
+
+# -- 10단계 보완 1: 스키마 3 안의 열 추가(`projects.customer_connected_at`, 번호는 3 그대로) ----------------------------------------
+def _make_v3_database_without_connected_at(path) -> None:
+    """보완 1 이전에 만들어진 스키마 3 DB(열 없음): 버전 3 SQL에서 `customer_connected_at` 열 추가만 뺀 모양. 연결 있는 프로젝트와 없는 프로젝트."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(path)
+    legacy_v3 = ";".join(st for st in store_mod._SCHEMA_V3.split(";") if "customer_connected_at" not in st)
+    assert legacy_v3.count("ALTER TABLE") == 5 and "topics_origin_session_id" in legacy_v3
+    for sql in (store_mod._SCHEMA_V1, store_mod._SCHEMA_V2, legacy_v3):
+        for statement in [s.strip() for s in sql.split(";") if s.strip()]:
+            raw.execute(statement)
+    for version in (1, 2, 3):
+        raw.execute("INSERT INTO schema_version(version, applied_at) VALUES (?, 't')", (version,))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('db_epoch', 'beef0003')")
+    raw.execute("INSERT INTO meta(key, value) VALUES ('ord', '9')")
+    raw.execute("INSERT INTO projects(id, name, next_flight_no, workspace_path, customer_channel, created_at, updated_at) "
+                "VALUES ('proj_conn', '연결 있음', 2, '/tmp/ws1', '{\"profile\": \"mira\", \"sources\": [\"instagram\"]}', 't', 't')")
+    raw.execute("INSERT INTO projects(id, name, next_flight_no, workspace_path, created_at, updated_at) VALUES ('proj_none', '연결 없음', 1, '/tmp/ws2', 't', 't')")
+    raw.commit()
+    raw.close()
+
+
+def test_schema_3_database_without_the_column_gets_it_and_connected_projects_are_filled_with_the_migration_time(tmp_path):
+    path = tmp_path / "hejo_app" / "hejo.db"
+    _make_v3_database_without_connected_at(path)
+    store = Store(path, TestClock("2026-03-04T05:06:07+00:00"))
+    assert "customer_connected_at" in _columns(store, "projects")
+    assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_conn'") == "2026-03-04T05:06:07Z"  # 이행 시각
+    assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_none'") is None  # 연결이 없으면 NULL
+    # 번호·표·메타는 그대로이고 데이터가 보존된다
+    assert store.schema_version == 3 and [r["version"] for r in store.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+    assert store.epoch == "beef0003" and store.scalar("SELECT value FROM meta WHERE key = 'ord'") == "9"
+    assert store.scalar("SELECT customer_channel FROM projects WHERE id = 'proj_conn'") == '{"profile": "mira", "sources": ["instagram"]}'
+    assert store.scalar("SELECT workspace_path FROM projects WHERE id = 'proj_conn'") == "/tmp/ws1"
+    channel = Views(store).project(store.one("SELECT * FROM projects WHERE id = 'proj_conn'"))["customer_channel"]
+    assert channel == {"profile": "mira", "sources": ["instagram"], "connected_at": "2026-03-04T05:06:07Z"}
+    assert Views(store).project(store.one("SELECT * FROM projects WHERE id = 'proj_none'"))["customer_channel"] is None
+    store.close()
+
+
+def test_schema_3_database_that_already_has_the_column_is_left_as_is(tmp_path):
+    path = tmp_path / "hejo_app" / "hejo.db"
+    _make_v3_database_without_connected_at(path)
+    first = Store(path, TestClock("2026-03-04T05:06:07+00:00"))
+    first.run("UPDATE projects SET customer_connected_at = '2026-01-01T00:10:00Z' WHERE id = 'proj_conn'")  # 사용자가 연결 시각을 이미 가졌다
+    first.close()
+    later = Store(path, TestClock("2027-01-01T00:00:00+00:00"))  # 훗날 다시 시작
+    assert later.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_conn'") == "2026-01-01T00:10:00Z"  # 값은 바뀌지 않는다
+    assert later.scalar("SELECT customer_connected_at FROM projects WHERE id = 'proj_none'") is None
+    assert [r["version"] for r in later.all("SELECT version FROM schema_version ORDER BY version")] == [1, 2, 3]
+    assert sorted(c for c in _columns(later, "projects") if c == "customer_connected_at") == ["customer_connected_at"]  # 열은 하나뿐
+    later.close()
+
+
+def test_a_connected_project_with_a_null_connected_at_is_filled_at_each_start(tmp_path):
+    """열은 있는데 값이 NULL인 연결(보완 1 이전 빌드로 되돌렸다 연결한 경우 등)은 시작 시각으로 채운다. 연결이 없으면 NULL로 둔다."""
+    path = tmp_path / "hejo_app" / "hejo.db"
+    store = Store(path, TestClock("2026-03-04T05:06:07+00:00"))
+    store.run("INSERT INTO projects(id, name, customer_channel, created_at, updated_at) VALUES ('p1', 'n', '{\"profile\": \"mira\", \"sources\": [\"instagram\"]}', 't', 't')")
+    store.run("INSERT INTO projects(id, name, created_at, updated_at) VALUES ('p2', 'n', 't', 't')")
+    assert store.scalar("SELECT customer_connected_at FROM projects WHERE id = 'p1'") is None
+    store.close()
+    reopened = Store(path, TestClock("2026-05-06T07:08:09+00:00"))
+    assert reopened.scalar("SELECT customer_connected_at FROM projects WHERE id = 'p1'") == "2026-05-06T07:08:09Z"
+    assert reopened.scalar("SELECT customer_connected_at FROM projects WHERE id = 'p2'") is None
+    reopened.close()
+
+
+@async_test
+async def test_legacy_schema_3_database_serves_connected_at_through_the_api(hermes_home):
+    _make_v3_database_without_connected_at(db_path_for(hermes_home))
+    async with make_env(hermes_home, fake=FakeHermes.with_team()) as env:
+        health = await env.ok(await env.get("/health"))
+        assert health["schema_version"] == 3 and health["db_epoch"] == "beef0003"
+        project = await env.ok(await env.get("/projects/proj_conn"))
+        assert project["customer_channel"] == {"profile": "mira", "sources": ["instagram"], "connected_at": "2026-01-01T00:00:00Z"}

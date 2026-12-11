@@ -19,19 +19,22 @@ struct RunwayView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            // 10단계 추가 3: 모든 길이·자리·배율을 활주로의 실제 너비로 계산한다(가운데 너비가 바뀌면 다시 그려진다).
+            let layout = RunwayLayout(width: proxy.size.width)
             ZStack(alignment: .topLeading) {
-                today
-                taxiway
+                today(layout)
+                taxiway(layout)
                 ForEach(Array(waitingTopics.enumerated()), id: \.element.id) { index, topic in
-                    HoldingPlane(topic: topic).offset(x: index == 0 ? 150 : 350, y: 18)
+                    HoldingPlane(topic: topic, scale: layout.scale)
+                        .offset(x: layout.holdingPlanes[index].minX, y: layout.holdingPlanes[index].minY)
                 }
-                Rectangle().fill(.clear).frame(width: 3, height: 24)
-                    .overlay(Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: 0, y: 24)) }
+                Rectangle().fill(.clear).frame(width: layout.marker.width, height: layout.marker.height)
+                    .overlay(Path { p in p.move(to: .zero); p.addLine(to: CGPoint(x: 0, y: layout.marker.height)) }
                         .stroke(palette.accent, style: StrokeStyle(lineWidth: 3, dash: [4, 3])))
-                    .offset(x: 330, y: 26)
-                strip(width: proxy.size.width)
+                    .offset(x: layout.marker.minX, y: layout.marker.minY)
+                strip(layout)
                 if let event = model.takeoff.active {
-                    TakeoffPlane(event: event, runwayWidth: proxy.size.width) { model.takeoffFinished(id: event.id) }
+                    TakeoffPlane(event: event, layout: layout) { model.takeoffFinished(id: event.id) }
                         .id(event.id)
                 }
             }
@@ -43,60 +46,66 @@ struct RunwayView: View {
         .accessibilityLabel("활주로. 오늘 이륙 \(model.takeoff.todayCount)")
     }
 
-    private var today: some View {
-        HStack(spacing: 8) {
-            Text("TODAY").font(.mono(10, .medium)).tracking(1.2).foregroundStyle(palette.dim)
-            FlapTiles(cells: Array(String(format: "%02d", model.takeoff.todayCount)), ink: TerminalPalette.boardAmber)
+    private func today(_ layout: RunwayLayout) -> some View {
+        let scale = layout.scale
+        return HStack(spacing: 8 * scale) {
+            Text("TODAY").font(.mono(10 * scale, .medium)).tracking(1.2 * scale).foregroundStyle(palette.dim)
+            FlapTiles(
+                cells: Array(String(format: "%02d", model.takeoff.todayCount)), ink: TerminalPalette.boardAmber,
+                size: CGSize(width: 12 * scale, height: 20 * scale), fontSize: 11 * scale)
         }
-        .padding(.leading, 16).padding(.top, 14)
+        .padding(.leading, layout.todayOrigin.x).padding(.top, layout.todayOrigin.y)
     }
 
-    private var taxiway: some View {
-        Path { p in p.move(to: CGPoint(x: 0, y: 1)); p.addLine(to: CGPoint(x: 360, y: 1)) }
+    private func taxiway(_ layout: RunwayLayout) -> some View {
+        let line = layout.taxiway
+        return Path { p in p.move(to: CGPoint(x: 0, y: 1)); p.addLine(to: CGPoint(x: line.width, y: 1)) }
             .stroke(palette.accent.opacity(0.45), style: StrokeStyle(lineWidth: 2, dash: [10, 8]))
-            .frame(width: 360, height: 2)
-            .offset(x: 120, y: 38)
+            .frame(width: line.width, height: line.height)
+            .offset(x: line.minX, y: line.minY)
     }
 
     /// 활주로 바닥(09·27 번호, 중앙선, 가장자리 등).
-    private func strip(width: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
+    private func strip(_ layout: RunwayLayout) -> some View {
+        let width = layout.width
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 4).fill(palette.ink.opacity(0.09))
-                .frame(width: width - 32, height: 30)
-            Path { p in p.move(to: CGPoint(x: 44, y: 15)); p.addLine(to: CGPoint(x: width - 76, y: 15)) }
+                .frame(width: layout.strip.width, height: layout.strip.height)
+            Path { p in p.move(to: CGPoint(x: layout.centerline.lowerBound, y: 15)); p.addLine(to: CGPoint(x: layout.centerline.upperBound, y: 15)) }
                 .stroke(palette.ink.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [18, 16]))
             Text("09").font(.mono(12, .bold)).foregroundStyle(palette.ink.opacity(0.55))
                 .rotationEffect(.degrees(90)).offset(x: 12, y: 6)
             Text("27").font(.mono(12, .bold)).foregroundStyle(palette.ink.opacity(0.55))
                 .rotationEffect(.degrees(-90)).offset(x: width - 32 - 30, y: 6)
         }
-        .offset(x: 16, y: 86)
-        .overlay(alignment: .topLeading) { edgeLights(width: width).offset(y: 81) }
-        .overlay(alignment: .topLeading) { edgeLights(width: width).offset(y: 119) }
+        .offset(x: layout.strip.minX, y: layout.strip.minY)
+        .overlay(alignment: .topLeading) { edgeLights(layout).offset(y: RunwayLayout.lightRows[0]) }
+        .overlay(alignment: .topLeading) { edgeLights(layout).offset(y: RunwayLayout.lightRows[1]) }
         .accessibilityHidden(true)
     }
 
-    private func edgeLights(width: CGFloat) -> some View {
+    /// 눈금 줄: 칸 수는 너비에 맞춰 늘고 준다.
+    private func edgeLights(_ layout: RunwayLayout) -> some View {
         Path { p in
-            var x: CGFloat = 24
-            while x < width - 24 { p.addEllipse(in: CGRect(x: x, y: 0, width: 3, height: 3)); x += 24 }
+            for x in layout.lightXs { p.addEllipse(in: CGRect(x: x, y: 0, width: 3, height: 3)) }
         }
         .fill(palette.accent.opacity(0.75))
-        .frame(width: width, height: 3, alignment: .topLeading)
-        .offset(x: -16)
+        .frame(width: layout.width, height: 3, alignment: .topLeading)
     }
 }
 
 /// 유도로 대기 비행기(편명 표시).
-private struct HoldingPlane: View {
+struct HoldingPlane: View {
     let topic: Topic
+    /// 비행기·글자 배율(0.75–1.25).
+    let scale: CGFloat
     @Environment(\.palette) private var palette
 
     var body: some View {
-        HStack(spacing: 8) {
-            AirplaneView().frame(width: 66, height: 21)
+        HStack(spacing: 8 * scale) {
+            AirplaneView().frame(width: 66 * scale, height: 21 * scale)
             Text(topic.flightCode)
-                .font(.mono(10, .semibold)).tracking(0.8)
+                .font(.mono(10 * scale, .semibold)).tracking(0.8 * scale)
                 .foregroundStyle(StatusTone(topic.status) == .waiting ? palette.accent : palette.dim)
         }
         .accessibilityElement(children: .combine)
@@ -108,7 +117,8 @@ private struct HoldingPlane: View {
 /// '동작 줄이기'에서는 그리지 않고 곧바로 끝낸다(TODAY 숫자는 이미 올라가 있다).
 private struct TakeoffPlane: View {
     let event: TakeoffEvent
-    let runwayWidth: CGFloat
+    /// 이 활주로 너비로 계산한 자리·배율·달리는 거리.
+    let layout: RunwayLayout
     let onFinished: () -> Void
     @EffectiveReduceMotion private var reduceMotion
     @Environment(\.palette) private var palette
@@ -121,7 +131,7 @@ private struct TakeoffPlane: View {
             } else {
                 TimelineView(.animation) { timeline in
                     let progress = timeline.date.timeIntervalSince(start) / TakeoffMotion.duration
-                    plane(TakeoffMotion.pose(progress: progress, distance: max(0, runwayWidth - 150)))
+                    plane(TakeoffMotion.pose(progress: progress, distance: layout.takeoffDistance))
                 }
             }
         }
@@ -152,6 +162,8 @@ private struct TakeoffPlane: View {
                 .offset(y: pose.dy)
         }
         .frame(width: 150, height: 48, alignment: .topLeading)
+        // 배율만큼 키우되 왼쪽 끝과 지면에 닿는 높이는 그대로 둔다(활주로 바닥 위에 앉은 채 커진다).
+        .scaleEffect(layout.scale, anchor: UnitPoint(x: 0, y: 0.78))
         .opacity(pose.opacity)
         .offset(x: 12 + pose.dx, y: 58)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

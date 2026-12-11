@@ -1,4 +1,5 @@
 // v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
+import CoreGraphics
 import Foundation
 import HejoCore
 
@@ -16,7 +17,8 @@ enum TerminalAction {
     case projectRowAppeared(String)
     case showOverlay(TerminalOverlay)
     case dismissOverlay
-    case createProject(name: String, workspacePath: String? = nil)
+    case createProject(name: String, workspacePath: String? = nil, members: [String]? = nil, lead: String? = nil)
+    case loadProjectAgents
     case setProjectSearch(active: Bool, query: String)
     case retryProjects
     case completeFolder(String)
@@ -24,8 +26,12 @@ enum TerminalAction {
     case copyWorkspacePath(projectID: String)
     case changeWorkspace(id: String, path: String)
     // C: 가운데
-    case loadHireTemplates
-    case hire(template: String, name: String, displayName: String?)
+    case showCrewManager
+    case dismissCrewManager
+    case addMember(profile: String)
+    case askRemoveMember(profile: String)
+    case cancelRemoveMember
+    case openAgentSettings
     case setFilter(TopicFilter)
     case selectTopic(String)
     case topicRowAppeared(String)
@@ -45,9 +51,9 @@ enum TerminalAction {
     case respondQuestion(Pending, answers: [String: String?])
     case messageRowAppeared(String)
     case retryMessages
-    case stopAgent(profile: String)
     case toggleActivityList(messageID: String)
     case copyMessage(messageID: String)
+    case copyConversation
     case retryDelivery(deliveryID: String)
     case requestUndo(messageID: String)
     // CU: 고객 채널(10단계)
@@ -55,6 +61,11 @@ enum TerminalAction {
     case toggleCardExpansion(messageID: String)
     case connectCustomerChannel(projectID: String, profile: String?, sources: [String])
     case disconnectCustomerChannel(projectID: String)
+    // L: 창·너비(10단계 추가 3)
+    case resizeTerminal(contentWidth: CGFloat)
+    case setChatWidth(CGFloat)
+    case resetChatWidth
+    case adjustChatWidth(steps: Int)
     // I: 입력창
     case setDraftText(String)
     case applyMention(Member, MentionQuery)
@@ -76,14 +87,15 @@ enum TerminalAction {
     enum Name: String, CaseIterable, Sendable {
         case jumpToNextAttention, closeTerminal, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
-        case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace
-        case loadHireTemplates, hire, setFilter, selectTopic, topicRowAppeared, retryTopics, createTopic
+        case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
+        case showCrewManager, dismissCrewManager, addMember, askRemoveMember, cancelRemoveMember, openAgentSettings, setFilter, selectTopic, topicRowAppeared, retryTopics, createTopic
         case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic
-        case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, retryDelivery, requestUndo, compressContext
-        case respondApproval, respondQuestion, messageRowAppeared, retryMessages, stopAgent, toggleActivityList
+        case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
+        case respondApproval, respondQuestion, messageRowAppeared, retryMessages, toggleActivityList
         case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
         case historyOlder, historyNewer, composerTargetChanged, updateSettings, cycleModel, cycleReasoning, cyclePermission
         case sendCardButton, toggleCardExpansion, connectCustomerChannel, disconnectCustomerChannel
+        case resizeTerminal, setChatWidth, resetChatWidth, adjustChatWidth
     }
 
     var name: Name {
@@ -101,11 +113,16 @@ enum TerminalAction {
         case .setProjectSearch: return .setProjectSearch
         case .retryProjects: return .retryProjects
         case .completeFolder: return .completeFolder
+        case .loadProjectAgents: return .loadProjectAgents
         case .revealWorkspace: return .revealWorkspace
         case .copyWorkspacePath: return .copyWorkspacePath
         case .changeWorkspace: return .changeWorkspace
-        case .loadHireTemplates: return .loadHireTemplates
-        case .hire: return .hire
+        case .showCrewManager: return .showCrewManager
+        case .dismissCrewManager: return .dismissCrewManager
+        case .addMember: return .addMember
+        case .askRemoveMember: return .askRemoveMember
+        case .cancelRemoveMember: return .cancelRemoveMember
+        case .openAgentSettings: return .openAgentSettings
         case .setFilter: return .setFilter
         case .selectTopic: return .selectTopic
         case .topicRowAppeared: return .topicRowAppeared
@@ -121,6 +138,7 @@ enum TerminalAction {
         case .showAgentInfo: return .showAgentInfo
         case .dismissAgentInfo: return .dismissAgentInfo
         case .copyMessage: return .copyMessage
+        case .copyConversation: return .copyConversation
         case .retryDelivery: return .retryDelivery
         case .requestUndo: return .requestUndo
         case .compressContext: return .compressContext
@@ -128,7 +146,6 @@ enum TerminalAction {
         case .respondQuestion: return .respondQuestion
         case .messageRowAppeared: return .messageRowAppeared
         case .retryMessages: return .retryMessages
-        case .stopAgent: return .stopAgent
         case .toggleActivityList: return .toggleActivityList
         case .setDraftText: return .setDraftText
         case .applyMention: return .applyMention
@@ -148,6 +165,10 @@ enum TerminalAction {
         case .toggleCardExpansion: return .toggleCardExpansion
         case .connectCustomerChannel: return .connectCustomerChannel
         case .disconnectCustomerChannel: return .disconnectCustomerChannel
+        case .resizeTerminal: return .resizeTerminal
+        case .setChatWidth: return .setChatWidth
+        case .resetChatWidth: return .resetChatWidth
+        case .adjustChatWidth: return .adjustChatWidth
         }
     }
 }
@@ -165,12 +186,13 @@ enum TerminalControlMap {
         "G2": [.projectRowAppeared],
         "G3": [.showOverlay, .dismissOverlay, .createProject],
         "G3+": [.showOverlay, .createProject, .completeFolder],
+        "G3m": [.showOverlay, .loadProjectAgents, .createProject],
         "G4": [.setProjectSearch],
         "G5": [.retryProjects],
         "G6": [.revealWorkspace],
         "G7": [.copyWorkspacePath],
         "G8": [.showOverlay, .changeWorkspace],
-        "C1": [.showOverlay, .loadHireTemplates, .hire],
+        "C1": [.showCrewManager, .dismissCrewManager, .addMember, .askRemoveMember, .cancelRemoveMember, .removeMember, .openAgentSettings],
         "C2": [.setFilter],
         "C3": [.selectTopic, .composerTargetChanged, .topicRowAppeared, .retryTopics],
         "C4": [.showOverlay, .createTopic],
@@ -181,16 +203,18 @@ enum TerminalControlMap {
         "H1": [.respondApproval],
         "H2": [.respondQuestion],
         "H3": [.messageRowAppeared, .retryMessages],
-        "H4": [.stopAgent],
+        // H4(작업 줄)는 보여 주기만 한다(10단계: 중지 버튼 없음). 글자는 `message.activity` 이벤트로 바뀌고 중지는 I4가 맡는다.
+        "H4": [],
         "H5": [.toggleActivityList],
         "H6": [.copyMessage],
         "H7": [.retryDelivery],
         "H8": [.requestUndo],
+        "H9": [.copyConversation],
         "I1": [.sendDraft],
         "I2": [.setDraftText, .applyMention, .sendDraft],
         "I3": [.sendDraft],
         "I4": [.stopAll],
-        "I4+": [.stopAgent, .stopAll],
+        "I4+": [.stopAll],
         "I5": [.sendDraft],
         "I6": [.cycleModel, .cycleReasoning, .cyclePermission, .updateSettings],
         "I7": [.attach, .attachURLs, .removeAttachment],
@@ -198,21 +222,25 @@ enum TerminalControlMap {
         "I9": [.composerTargetChanged],
         "I9+": [.compressContext],
         "I10": [.selectTopic, .setDraftText],
-    ]
-
-    /// 10단계 고객 채널 컨트롤(controls.md에는 구현 담당이 나중에 표로 옮긴다. 그때까지 임시 ID `CU1`–`CU4`).
-    /// 기존 `actions`에 섞지 않는다(controls.md에 없는 ID를 `allIDs`에 넣으면 대응표 시험이 실패하므로).
-    static let customerActions: [String: [TerminalAction.Name]] = [
+        // 10단계 고객 채널(controls.md 정식 표)
         "CU1": [.sendCardButton],
         "CU2": [.toggleCardExpansion],
         "CU3": [.showOverlay, .connectCustomerChannel],
         "CU4": [.disconnectCustomerChannel],
+        // 10단계 추가 3: 창 크기 조절(L1)과 가운데·채팅 너비 손잡이(L2)
+        "L1": [.resizeTerminal],
+        "L2": [.setChatWidth, .resetChatWidth, .adjustChatWidth],
+        // 10단계 추가 7: 본문 칩. 직원 칩은 C8의 직원 정보, 편명 칩은 C3의 주제 선택을 그대로 쓴다(링크는 앱 밖 브라우저라 동작 없음).
+        "R1": [.showAgentInfo, .selectTopic],
     ]
 
     /// 메뉴 막대(M1)는 동작 이름 대신 메뉴 항목이 눌릴 때 `MenuBarRouter`가 부르는 동작이다.
     static let menuBar: [String: [MenuBarCommand]] = [
         "M1": [.toggleTerminal, .showPetSettings, .quit],
     ]
+
+    /// 동작 없이 보여 주기만 하는 컨트롤(대응 동작이 비어 있어도 되는 ID).
+    static let displayOnly: Set<String> = ["H4"]
 
     /// 이 대응표가 덮는 ID 전부.
     static var allIDs: Set<String> { Set(actions.keys).union(menuBar.keys) }
@@ -233,7 +261,10 @@ extension TerminalModel {
         case .projectRowAppeared(let id): projectRowAppeared(id)
         case .showOverlay(let overlay): self.overlay = overlay
         case .dismissOverlay: overlay = nil
-        case .createProject(let name, let folder): return await createProject(name: name, workspacePath: folder)
+        case .createProject(let name, let folder, let members, let lead):
+            return await createProject(name: name, workspacePath: folder, members: members, lead: lead)
+        case .loadProjectAgents:
+            if case .failure(let error) = await loadProjectAgents() { return TerminalErrorText.text(error) }
         case .setProjectSearch(let active, let query): setProjectSearch(active: active, query: query)
         case .retryProjects: retryProjects()
         case .completeFolder(let prefix):
@@ -241,10 +272,12 @@ extension TerminalModel {
         case .revealWorkspace(let id): return revealWorkspace(projectID: id) ? nil : WorkspaceText.revealDisabledHelp
         case .copyWorkspacePath(let id): return copyWorkspacePath(projectID: id) ? nil : "작업 폴더 경로를 알 수 없어요"
         case .changeWorkspace(let id, let path): return await failureText(changeWorkspace(id: id, path: path))
-        case .loadHireTemplates:
-            if case .failure(let error) = await loadHireTemplates() { return TerminalErrorText.text(error) }
-        case .hire(let template, let name, let displayName):
-            if case .failure(let error) = await hire(template: template, name: name, displayName: displayName) { return TerminalErrorText.text(error) }
+        case .showCrewManager: await showCrewManager()
+        case .dismissCrewManager: dismissCrewManager()
+        case .addMember(let profile): return await failureText(addMember(profile: profile))
+        case .askRemoveMember(let profile): askRemoveMember(profile: profile)
+        case .cancelRemoveMember: cancelRemoveMember()
+        case .openAgentSettings: openAgentSettings()
         case .setFilter(let filter): setFilter(filter)
         case .selectTopic(let id): selectTopic(id)
         case .topicRowAppeared(let id): topicRowAppeared(id)
@@ -260,6 +293,7 @@ extension TerminalModel {
         case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
         case .dismissAgentInfo: dismissAgentInfo()
         case .copyMessage(let id): copyMessage(id: id)
+        case .copyConversation: return await failureText(copyConversation())
         case .retryDelivery(let id): return await failureText(retryDelivery(deliveryID: id))
         case .requestUndo(let id): return await failureText(requestUndo(messageID: id))
         case .compressContext: return await failureText(compressContext())
@@ -267,7 +301,6 @@ extension TerminalModel {
         case .respondQuestion(let item, let answers): await respond(to: item, answers: answers)
         case .messageRowAppeared(let id): messageRowAppeared(id)
         case .retryMessages: retryMessages()
-        case .stopAgent(let profile): await stopAgent(profile: profile)
         case .toggleActivityList(let id): toggleActivityList(messageID: id)
         case .setDraftText(let text): setDraftText(text)
         case .applyMention(let member, let query): applyMention(member, query: query)
@@ -288,6 +321,10 @@ extension TerminalModel {
         case .connectCustomerChannel(let id, let profile, let sources):
             return await failureText(connectCustomerChannel(projectID: id, profile: profile, sources: sources))
         case .disconnectCustomerChannel(let id): return await failureText(disconnectCustomerChannel(projectID: id))
+        case .resizeTerminal(let width): resizeTerminal(contentWidth: width)
+        case .setChatWidth(let width): setChatWidth(width)
+        case .resetChatWidth: resetChatWidth()
+        case .adjustChatWidth(let steps): adjustChatWidth(steps: steps)
         }
         return nil
     }

@@ -9,12 +9,15 @@
 #           메뉴 막대에 "설정…" 이 있으면 설정 창을 열어 S1(표시만)·S4·S5·S6·S7·S9·S13–S17·S23 도 누른다(없으면 SKIP). 결과는 앱 설정(defaults)·대시보드·플러그인 DB 로 확인한다.
 #           10단계: 시드한 고객 채널 프로젝트(출처 인스타, 카드가 마지막 메시지인 고객 주제 '고객 A', 일반 주제)로 CU1–CU4 도 누른다(주제 행·채팅 머리 출처 접미,
 #           카드·next 버튼, '의견' 버튼 전송, 프로젝트 칩·고객 채널 카드의 켜기·바꾸기·끄기 흐름). 전부 AXPress, 시드는 임시 플러그인 DB 에만 쓴다.
+#           10단계 추가(채팅 화면 보완): BP1(탑승권 표 64pt·채팅 머리 높이 ≤ 80pt·메시지 목록 비율), H9(대화 복사 버튼: 클립보드 글·완료 안내), H4(작업 줄에 중지 버튼 없음·입력창 정지는 있음),
+#           S16(메시지 아래 '다시 시도' 버튼만 설정으로 숨김, 메시지별 '복사' 버튼은 아예 없음). H9 는 시스템 클립보드를 덮어쓰므로 실행 전 전체를 저장하고 끝에(비정상 종료 때도) 되돌린다.
 #       (4) 항목마다 PASS/FAIL/SKIP + 이유 한 줄, 마지막에 요약. trap 으로 앱·대시보드·키체인 시험 항목·임시 폴더를 정리한다.
 # 종료 코드: 0 실패 없음, 1 실패(또는 --strict 에서 SKIP 있음), 2 사용법·도구 오류, 3 손쉬운 사용 권한 없음.
 # 비밀번호·토큰은 출력·기록하지 않는다(시험 계정은 실행마다 무작위, 임시 폴더·프로세스 환경에만 있다).
 # 실제 ~/.hermes·실제 9119 서비스는 쓰지 않는다. 앱은 시험 전용 번들 ID 로 다시 서명해 실제 앱 설정과 분리한다.
 # 시험 대시보드(와 그 안의 플러그인·Hermes)는 임시 HOME(임시 폴더 아래 가짜 홈)으로 돌려, 새 프로젝트 기본 폴더(`~/HEJO/<이름>`)가 실제 홈에 생기지 않게 한다.
 # 앱(HEJO.app)은 키체인 때문에 실제 홈 사용자 컨텍스트를 그대로 쓴다. 끝에 실제 ~/HEJO 의 실행 전후 폴더 이름 목록을 비교해 새 폴더가 없음을 확인한다.
+# H9 는 사용자의 시스템 클립보드를 쓴다: 시작 전 전체(모든 항목·형식)를 임시 폴더(0700)에 저장하고, 시험 직후와 정리 단계(trap)에서 되돌린다. 클립보드 내용은 출력하지 않는다.
 # bash 3.2(macOS 기본)에서 돈다.
 set -uo pipefail
 
@@ -137,10 +140,25 @@ real_hejo_new_names() {
   comm -13 <(printf '%s\n' "$REAL_HEJO_BEFORE") <(printf '%s\n' "$now")
 }
 
+# 클립보드 보호(H9): 저장본은 $TMP(0700) 안에만 둔다. 정리 단계에서도 되돌려, 시험이 중간에 끊겨도 사용자 클립보드가 남지 않게 한다. 내용은 출력하지 않는다.
+CLIP_SAVE="$TMP/clipboard.save"
+CLIP_SAVED=0
+clip_save() { [ -n "$AX" ] && "$AX" pb-save "$CLIP_SAVE" >/dev/null 2>&1 && CLIP_SAVED=1; }
+clip_restore() { # 저장했다면 되돌린다(세 번까지 시도). 저장 안 했으면 아무것도 안 한다. 못 되돌리면 1
+  [ "$CLIP_SAVED" = 1 ] || return 0
+  local try=0
+  while [ "$try" -lt 3 ]; do
+    "$AX" pb-restore "$CLIP_SAVE" >/dev/null 2>&1 && { CLIP_SAVED=0; rm -f "$CLIP_SAVE"; return 0; }
+    try=$((try + 1)); sleep 0.3
+  done
+  return 1
+}
+
 # 정리: 앱 → 대시보드(프로세스 그룹) → 시험 키체인 항목·시험 앱 설정 → 임시 폴더. 남은 것이 있으면 알리고 비-0.
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
+  if ! clip_restore; then echo "정리 실패: 시험 전 사용자 클립보드를 되돌리지 못했다(H9 가 덮어쓴 상태일 수 있음)" >&2; [ "$rc" -ne 0 ] || rc=1; fi
   kill_app
   if [ -n "$DASH_PID" ]; then
     kill -TERM -- "-$DASH_PID" 2>/dev/null || kill -TERM "$DASH_PID" 2>/dev/null || true
@@ -330,6 +348,7 @@ print(json.dumps({"provider": os.environ["PROV"], "username": "ui-smoke-user", "
 
 # 시드: 프로젝트 2개, 직원 1명(실제 임시 프로필, 고용 API), 주제 6개(조용한 1, 허락 대기 2, 진행 중 3).
 #       + 10단계: 고객 채널 프로젝트 1개(주제 2: 고객 주제 '고객 A'(인스타, 마지막 메시지가 카드)·일반 주제).
+#       + 10단계 추가: 같은 프로젝트에 주제 '복사 시험'(메시지 105개 = 두 페이지, 실패·중지됨 답 포함, 마지막 근처에 '다시 시도'가 보이는 실패 답) — H9·BP1·S16 용.
 seed_world() {
   SFX=$(rand_hex 3)
   PROJ_A="smoke-alpha-$SFX"; PROJ_B="smoke-bravo-$SFX"; P1="hejo-test-$SFX"
@@ -355,12 +374,24 @@ seed_world() {
   resp=$(api POST "/projects/$PC/topics" "{\"title\":\"$PLAIN_TITLE\"}") || return 1
   T_ID_plain=$(printf '%s' "$resp" | jget id) || return 1
   T_CODE_plain=$(printf '%s' "$resp" | jget flight_code) || return 1
+  # 10단계 추가: 대화 복사(H9)·머리 높이(BP1)·'다시 시도' 버튼(S16) 시험 주제. 메시지는 seed.py 가 DB 에 넣고, 기대값 계산용 목록을 COPY_MANIFEST 에 쓴다.
+  COPY_TITLE="smoke-copy-$SFX"; COPY_MANIFEST="$TMP/copy-manifest.json"
+  resp=$(api POST "/projects/$PC/topics" "{\"title\":\"$COPY_TITLE\"}") || return 1
+  T_ID_copy=$(printf '%s' "$resp" | jget id) || return 1
+  T_CODE_copy=$(printf '%s' "$resp" | jget flight_code) || return 1
+  # 10단계 추가 7: 서식 본문(R1) 시험 주제. 직원 답 하나에 제목·목록·코드 블록·표·인라인 코드 마크다운을 넣는다(seed.py format).
+  FMT_TITLE="smoke-format-$SFX"
+  resp=$(api POST "/projects/$PC/topics" "{\"title\":\"$FMT_TITLE\"}") || return 1
+  T_ID_fmt=$(printf '%s' "$resp" | jget id) || return 1
+  T_CODE_fmt=$(printf '%s' "$resp" | jget flight_code) || return 1
   python3 -I -c '
 import json, sys
 a = sys.argv
 json.dump({"profile": a[1], "project_id": a[2], "held": [a[3], a[4]], "busy": [a[5], a[6], a[7]],
-           "customer": {"project_id": a[9], "topic_id": a[10], "profile": a[1]}}, open(a[8], "w"))
-' "$P1" "$PA" "$T_ID_held1" "$T_ID_held2" "$T_ID_busy1" "$T_ID_busy2" "$T_ID_busy3" "$TMP/seed.json" "$PC" "$T_ID_cust"
+           "customer": {"project_id": a[9], "topic_id": a[10], "profile": a[1]},
+           "copy": {"project_id": a[9], "topic_id": a[11], "profile": a[1], "manifest": a[12]},
+           "format": {"project_id": a[9], "topic_id": a[13], "profile": a[1]}}, open(a[8], "w"))
+' "$P1" "$PA" "$T_ID_held1" "$T_ID_held2" "$T_ID_busy1" "$T_ID_busy2" "$T_ID_busy3" "$TMP/seed.json" "$PC" "$T_ID_cust" "$T_ID_copy" "$COPY_MANIFEST" "$T_ID_fmt"
   python3 -I "$HERE/seed.py" "$DB" "$TMP/seed.json"
 }
 
@@ -560,12 +591,23 @@ test_G3() {
   [ "$("$AX" press "$APP_PID" role=AXButton "text=만들기" >/dev/null 2>&1; echo $?)" = 4 ] && disabled_ok=1
   a_set "$name" role=AXTextField "text=프로젝트 이름" || { rec FAIL G3 "이름 입력 실패"; return; }
   sleep 0.4
-  a_press role=AXButton "text=만들기" || { rec FAIL G3 "'만들기' 가 눌리지 않음"; dbg_tree G3; return; }
+  # G3m(10단계 추가 6): 이름만 있고 참여 직원이 없으면 만들기는 여전히 비활성, 안내 문구가 보인다.
+  a_wait 10 "text=newproject.member.$P1" || { rec FAIL G3 "참여 직원 목록에 $P1 체크 상자(newproject.member.$P1)가 없음"; dbg_tree G3; return; }
+  local nocrew_ok=0 hint_ok=0
+  [ "$("$AX" press "$APP_PID" role=AXButton "text=만들기" >/dev/null 2>&1; echo $?)" = 4 ] && nocrew_ok=1
+  a_has "text=newproject.hint" && hint_ok=1
+  a_press "text=newproject.member.$P1" || { rec FAIL G3 "참여 직원 $P1 체크를 누르지 못함"; return; }
+  sleep 0.4
+  a_press role=AXButton "text=만들기" || { rec FAIL G3 "직원을 고른 뒤에도 '만들기' 가 눌리지 않음"; dbg_tree G3; return; }
   if ! db_wait_eq 10 "select count(*) from projects where name='$(sq "$name")'" 1; then
     rec FAIL G3 "POST /projects 결과(projects 행)가 DB 에 없음"; dbg_tree G3; return
   fi
-  if a_wait 10 role=AXStaticText "text~ $name"; then
-    rec PASS G3 "새 프로젝트 만들기 → DB 생성, 목록 끝에 추가되고 선택됨(이름 빈칸일 때 만들기 비활성: $([ "$disabled_ok" = 1 ] && echo 확인 || echo 미확인))"
+  local member_ok=0
+  db_wait_eq 10 "select count(*) from project_members m join projects p on p.id=m.project_id where p.name='$(sq "$name")' and m.profile='$(sq "$P1")'" 1 && member_ok=1
+  if [ "$member_ok" = 1 ] && [ "$nocrew_ok" = 1 ] && a_wait 10 role=AXStaticText "text~ $name"; then
+    rec PASS G3 "새 프로젝트: 이름만으론 만들기 비활성(G3m), 직원 $P1 체크 뒤 만들기 → DB 생성·참여 직원 기록, 목록에 추가되고 선택됨(이름 빈칸 비활성: $([ "$disabled_ok" = 1 ] && echo 확인 || echo 미확인), 안내 문구: $([ "$hint_ok" = 1 ] && echo 확인 || echo 미확인))"
+  elif [ "$member_ok" != 1 ] || [ "$nocrew_ok" != 1 ]; then
+    rec FAIL G3 "G3m 위반: 직원 없이 만들기 비활성=$nocrew_ok, project_members 에 $P1 기록=$member_ok"; dbg_tree G3
   else
     rec FAIL G3 "DB 에는 생겼으나 화면에서 선택·표시되지 않음"; dbg_tree G3
   fi
@@ -574,26 +616,33 @@ test_G3() {
 }
 
 test_C1() {
+  # 10단계 추가 4: ＋(직원 입장·퇴장) → 팝오버에서 S26 으로 고용한 직원을 입장시키고, 퇴장 확인을 거쳐 뺀다.
   need_login || { skip_all_login C1; return; }
-  local name="hejo-test-$SFX-b"
-  a_press role=AXButton "text=직원 고용" || { rec FAIL C1 "'＋ 고용' 을 누르지 못함"; return; }
-  if ! a_wait 20 role=AXButton "text~개발자"; then rec FAIL C1 "역할 템플릿(GET /hire/templates)이 카드에 나오지 않음"; dbg_tree C1; return; fi
-  a_press role=AXButton "text~개발자" || { rec FAIL C1 "템플릿 카드를 누르지 못함"; return; }
-  a_set "$name" role=AXTextField "text=이름 (영문 프로필 이름)" || { rec FAIL C1 "이름 입력 실패"; return; }
-  sleep 0.4
-  a_press role=AXButton "text=고용" || { rec FAIL C1 "'고용' 이 눌리지 않음"; dbg_tree C1; return; }
-  if ! a_wait 40 role=AXStaticText "text~님을 고용했어요"; then rec FAIL C1 "'고용했어요' 결과 문구가 나오지 않음"; dbg_tree C1; return; fi
-  local in_db in_proj dir=no
-  in_db=$(dbq "select count(*) from hired_profiles where name='$(sq "$name")'" | head -n 1)
-  in_proj=$(dbq "select count(*) from project_members where profile='$(sq "$name")' and project_id='$(sq "$PA")'" | head -n 1)
-  [ -d "$HERMES_HOME/profiles/$name" ] && dir=yes
-  local tools=""
-  a_has role=AXStaticText "text~연결이 필요한 도구" && tools=", 연결 필요 도구 목록 표시"
-  a_press role=AXButton "text=닫기" || true
-  if [ "${in_db:-0}" = 1 ] && [ "${in_proj:-0}" = 1 ] && [ "$dir" = yes ]; then
-    rec PASS C1 "템플릿 선택 → 고용 → hired_profiles·project_members 에 기록, 임시 HERMES_HOME 에 프로필 생성$tools"
+  local name="${HIRED_S26:-}"
+  [ -n "$name" ] || { rec SKIP C1 "S26(설정 창 고용)이 직원을 만들지 못해 입장시킬 직원이 없음"; return; }
+  select_project "$PROJ_A" || { rec FAIL C1 "프로젝트 박스($PROJ_A)를 누르지 못함"; return; }
+  a_wait 10 role=AXButton "text=crew.manage" || { rec FAIL C1 "직원 줄 끝에 ＋(crew.manage '직원 입장·퇴장')가 없음"; dbg_tree C1; return; }
+  a_press role=AXButton "text=crew.manage" || { rec FAIL C1 "＋ 를 누르지 못함"; return; }
+  a_wait 10 role=AXButton "text=crew.enter.$name" || { rec FAIL C1 "팝오버에 새 직원 '$name' 의 '입장' 버튼이 없음(GET /agents 목록)"; dbg_tree C1; return; }
+  local ok=1 why=""
+  a_has role=AXButton "text=crew.manage.hireLink" || { ok=0; why="팝오버 맨 아래 '새 직원 고용은 설정 › 직원에서' 링크가 없음"; }
+  a_has role=AXButton "text=crew.leave.$P1" || { ok=0; why="${why:+$why; }이미 들어와 있는 직원 $P1 에 '퇴장' 버튼이 없음"; }
+  a_press role=AXButton "text=crew.enter.$name" || { rec FAIL C1 "'입장' 을 누르지 못함"; return; }
+  db_wait_eq 10 "select count(*) from project_members where profile='$(sq "$name")' and project_id='$(sq "$PA")'" 1 \
+    || { ok=0; why="${why:+$why; }입장을 눌러도 project_members 에 들어가지 않음(POST /projects/{id}/members)"; }
+  a_wait 10 role=AXButton "text=crew.leave.$name" || { ok=0; why="${why:+$why; }입장 뒤 그 줄이 '퇴장' 으로 바뀌지 않음"; }
+  a_press role=AXButton "text=crew.leave.$name" || { ok=0; why="${why:+$why; }'퇴장' 을 누르지 못함"; }
+  a_wait 8 role=AXButton "text=crew.leave.confirm.$name" || { ok=0; why="${why:+$why; }퇴장 확인 단계가 나오지 않음"; }
+  [ "$(dbq "select count(*) from project_members where profile='$(sq "$name")' and project_id='$(sq "$PA")'" | head -n 1)" = 1 ] \
+    || { ok=0; why="${why:+$why; }확인 전에 이미 빠짐(확인 단계 없이 DELETE)"; }
+  a_press role=AXButton "text=crew.leave.confirm.$name" || { ok=0; why="${why:+$why; }'퇴장 확인' 을 누르지 못함"; }
+  db_wait_eq 10 "select count(*) from project_members where profile='$(sq "$name")' and project_id='$(sq "$PA")'" 0 \
+    || { ok=0; why="${why:+$why; }퇴장 확인 뒤에도 project_members 에 남음(DELETE /projects/{id}/members/{p})"; }
+  a_key escape >/dev/null 2>&1 || true
+  if [ "$ok" = 1 ]; then
+    rec PASS C1 "＋(직원 입장·퇴장) → 팝오버(GET /agents): '$name' 입장(DB 반영)·'퇴장'→확인→퇴장(DB 반영), 기존 직원 '퇴장' 표시, '새 직원 고용은 설정 › 직원에서' 링크 있음"
   else
-    rec FAIL C1 "고용 결과 불일치(hired_profiles=${in_db:-?} project_members=${in_proj:-?} 임시 프로필 폴더=$dir)"; dbg_tree C1
+    rec FAIL C1 "$why"; dbg_tree C1
   fi
 }
 
@@ -695,24 +744,96 @@ test_I6() {
   if [ "$ok" = 1 ]; then rec PASS I6 "허용 칩 Accept edits·추론 칩 High → PUT settings 부분 저장(agent_settings 확인); 모델 칩·단축키는 미검증"; else rec FAIL I6 "$why"; dbg_tree I6; fi
 }
 
-stop_state() { # 주제 id → 'failed|interrupted|cancelled' 형태
-  dbq "select d.state || '|' || coalesce(d.error_code,'') || '|' || m.state from deliveries d join messages m on m.id=d.reply_message_id where d.topic_id='$(sq "$1")' limit 1" | head -n 1
+# BP1(10단계 추가): 채팅 머리(탑승권, 표 64pt) 높이 ≤ 80pt(바깥 여백 포함, 시안 boarding-mock.html)이고 메시지 목록이 머리 아래에 따로 놓여 채팅 영역의 70% 이상을 쓴다.
+#   머리 AX 라벨 '탑승권 HJ…, 제목, 상태' 형식 유지, '대화 복사' 버튼(AX 이름 '대화 복사', id chat.copyConversation)이 머리 줄 안에 있다.
+#   높이는 AX 위치·크기(`ax-helper frames`)로 재고 계산은 check-layout.py 가 한다(기준 상수·한계는 그 파일 머리말).
+test_BP1() {
+  need_login || { skip_all_login BP1; return; }
+  select_copy_topic || { rec FAIL BP1 "시험 주제(복사 시험)를 선택하지 못함"; return; }
+  local st; st=$(cu_topic_status "$T_ID_copy")
+  [ -n "$st" ] || { rec FAIL BP1 "시험 대시보드에서 주제 상태를 읽지 못함(GET /topics/{id})"; return; }
+  cu_label_wait 8 "" "탑승권 $T_CODE_copy, $COPY_TITLE, $st" "탑승권 $T_CODE_copy, $COPY_TITLE, " "$st" \
+    || { rec FAIL BP1 "채팅 머리 라벨이 '탑승권 $T_CODE_copy, $COPY_TITLE, $st' 가 아님(형식 변경됨)"; dbg_tree BP1머리; return; }
+  a_wait 6 role=AXButton "text=대화 복사" "text=chat.copyConversation" \
+    || { rec FAIL BP1 "'대화 복사' 버튼(AX 이름 '대화 복사', id chat.copyConversation)이 채팅 머리에 없음"; dbg_tree BP1복사버튼; return; }
+  local f="$TMP/frames"; mkdir -p "$f"
+  "$AX" frames "$APP_PID" "text~탑승권 $T_CODE_copy," > "$f/head.txt" 2>/dev/null
+  "$AX" frames "$APP_PID" role=AXButton "text=chat.copyConversation" > "$f/button.txt" 2>/dev/null
+  "$AX" frames "$APP_PID" role=AXScrollArea > "$f/scroll.txt" 2>/dev/null
+  "$AX" frames "$APP_PID" role=AXWindow > "$f/window.txt" 2>/dev/null
+  local out rc
+  out=$(python3 -I "$HERE/check-layout.py" "$f/head.txt" "$f/button.txt" "$f/scroll.txt" "$f/window.txt"); rc=$?
+  case "$rc" in
+    0) rec PASS BP1 "채팅 머리 라벨 '탑승권 $T_CODE_copy, $COPY_TITLE, $st' 유지, '대화 복사' 버튼이 머리 줄 안, 머리·목록 겹침 없음: $(printf '%s' "$out" | head -n 1)" ;;
+    3) rec SKIP BP1 "높이를 재지 못함($(printf '%s' "$out" | head -n 1)) — AX 에 위치·크기가 없음"; dbg_tree BP1 ;;
+    *) rec FAIL BP1 "$(printf '%s' "$out" | tr '\n' ';')"; dbg_tree BP1 ;;
+  esac
+  rm -rf "$f"
 }
 
+# H9(10단계 추가): '대화 복사' 버튼을 AXPress 로 누르면 (1) 클립보드 첫 줄이 `HJ… <프로젝트> → <제목>`, 이어 빈 줄, 그다음 `[YYYY-MM-DD HH:mm] 이름: 본문` 줄이
+#   시드한 메시지 수(105, 두 페이지)만큼 시간순으로 있고(실패·중지된 답은 `(실패)`·`(중지됨)`) (2) 안내 `대화 N개를 복사했어요`(id chat.copyConversation.status)가 N=시드 수로 약 2초 보이다 사라진다.
+#   (3) 메시지 아래 '복사' 버튼과 중지 버튼이 없다(진행 중 답이 없는 주제에서도 작업 줄 중지 버튼 없음).
+#   클립보드 보호: 시험 전 시스템 클립보드 전체를 저장하고(ax-helper pb-save) 표식 글을 넣은 뒤 누르고, 읽은 직후 되돌린다(정리 단계에서도 한 번 더). 읽는 것은 pbpaste, 내용은 출력하지 않는다.
+#   저장을 못 하면 사용자 클립보드를 건드리지 않도록 이 시험을 SKIP(수동 체크리스트 H9)한다.
+test_H9() {
+  need_login || { skip_all_login H9; return; }
+  command -v pbpaste >/dev/null 2>&1 || { rec SKIP H9 "pbpaste 가 없어 클립보드를 읽을 수 없음(수동 체크리스트 H9)"; return; }
+  select_copy_topic || { rec FAIL H9 "시험 주제(복사 시험)를 선택하지 못함"; return; }
+  [ -s "$COPY_MANIFEST" ] || { rec FAIL H9 "시드 목록($COPY_MANIFEST)이 없음"; return; }
+  local n; n=$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$COPY_MANIFEST") || { rec FAIL H9 "시드 목록을 읽지 못함"; return; }
+  a_wait 8 role=AXButton "text=대화 복사" "text=chat.copyConversation" \
+    || { rec FAIL H9 "'대화 복사' 버튼(AX 이름 '대화 복사', id chat.copyConversation)이 없음"; dbg_tree H9버튼; return; }
+  local ok=1 why="" copies stops
+  copies=$(copy_button_count); stops=$(a_count role=AXButton "text~중지" | head -n 1)
+  [ "${copies:-0}" = 0 ] || { ok=0; why="메시지 아래 '복사' 버튼(message.copy·'복사')이 ${copies}개 있음"; }
+  [ "${stops:-0}" = 0 ] || { ok=0; why="${why:+$why; }진행 중 답이 없는 주제의 채팅 영역에 '…중지…' 버튼이 ${stops}개 있음"; }
+  a_has "text=workline.stop" && { ok=0; why="${why:+$why; }workline.stop 요소가 있음"; }
+  if [ "$ok" != 1 ]; then rec FAIL H9 "$why"; dbg_tree H9; return; fi
+  # --- 사용자 클립보드 보호 ---
+  if ! clip_save; then rec SKIP H9 "사용자 클립보드를 저장하지 못해(복원 불가) 누르기 시험을 하지 않음 — 수동 체크리스트 H9 로 확인"; return; fi
+  if ! printf 'hejo-smoke-sentinel-%s' "$SFX" | "$AX" pb-set >/dev/null 2>&1; then
+    clip_restore; rec SKIP H9 "클립보드에 표식 글을 넣지 못해 실행하지 않음(수동 체크리스트 H9)"; return
+  fi
+  a_press role=AXButton "text=chat.copyConversation" || { clip_restore; rec FAIL H9 "'대화 복사' 버튼을 누르지 못함"; return; }
+  # 안내는 약 2초만 보인다 → 0.05초 간격으로 빠르게 확인한다.
+  local toast=0 seen=""
+  HEJO_AX_POLL=0.05 "$AX" wait "$APP_PID" 8 "text=chat.copyConversation.status" "text=대화 ${n}개를 복사했어요" >/dev/null 2>&1 && toast=1
+  LC_ALL=en_US.UTF-8 pbpaste > "$TMP/clip.out" 2>/dev/null
+  if [ "$toast" != 1 ]; then seen=$("$AX" tree "$APP_PID" 40 2>/dev/null | grep -o '대화 [0-9]*개를 복사했어요' | head -n 1); fi
+  clip_restore || echo "경고: 사용자 클립보드를 되돌리지 못했다(정리 단계에서 다시 시도)" >&2
+  local check cr
+  check=$(python3 -I "$HERE/check-copy.py" "$COPY_MANIFEST" "$TMP/clip.out" "$T_CODE_copy" "$PROJ_C" "$COPY_TITLE"); cr=$?
+  rm -f "$TMP/clip.out"
+  if [ "$cr" != 0 ]; then ok=0; why="클립보드 글이 기대와 다름: $(printf '%s' "$check" | tr '\n' ';')"; fi
+  if [ "$toast" != 1 ]; then
+    ok=0; why="${why:+$why; }안내 '대화 ${n}개를 복사했어요'(id chat.copyConversation.status)를 보지 못함${seen:+(보인 안내: $seen)}"
+  fi
+  if [ "$ok" = 1 ]; then
+    a_gone 8 "text=chat.copyConversation.status" || { rec FAIL H9 "안내가 8초가 지나도 사라지지 않음(약 2초만 보여야 함)"; return; }
+    rec PASS H9 "'대화 복사' AXPress → 클립보드 첫 줄 '$T_CODE_copy $PROJ_C → $COPY_TITLE', 빈 줄, 메시지 ${n}줄(두 페이지, 시간순·시각·이름·(실패)·(중지됨) 일치), 안내 '대화 ${n}개를 복사했어요' 보였다가 사라짐, 메시지 아래 '복사' 버튼·중지 버튼 없음, 사용자 클립보드 복원"
+  else
+    rec FAIL H9 "$why"; dbg_tree H9
+  fi
+}
+
+# H4(10단계 추가로 바뀜): 작업 줄(진행 중 직원 답)에 **중지 버튼이 없다**. 중지는 입력창 보내기 자리의 정지(I4)로만 한다.
+#   진행 중 상태는 seed.py 가 busy 주제에 넣은 스트리밍 답 + 진행 중 전달로 만든다(FakeHermes 없이 DB 시드. 작업 줄 글은 활동이 없으니 '답변을 작성하고 있습니다').
+#   단정: 작업 줄 글이 보임 · AX 트리 어디에도 AXButton '…중지…'·`workline.stop` 이 없음 · 입력창 정지 버튼(`composer.stop`, 이름 '정지')은 있음.
 test_H4() {
   need_login || { skip_all_login H4; return; }
   select_topic busy1 || { rec FAIL H4 "진행 중 주제(busy1)를 선택하지 못함"; return; }
-  if ! a_wait 6 role=AXButton "text~중지"; then
-    rec SKIP H4 "작업 줄의 중지 버튼 AX 라벨 없음(필요: '중지', 작업 줄 문구 요소) — 6단계 화면 반영 전일 수 있음"; dbg_tree H4; return
+  if ! a_wait 8 "text~답변을 작성하고 있습니다"; then
+    rec SKIP H4 "작업 줄 문구('답변을 작성하고 있습니다') AX 요소가 보이지 않아 작업 줄 옆을 확인하지 못함"; dbg_tree H4; return
   fi
-  local activity="작업 줄 문구는 FakeHermes 시험이 덮음(이벤트가 없어 미확인)"
-  a_press role=AXButton "text~중지" || { rec FAIL H4 "중지 버튼을 누르지 못함"; return; }
-  if db_wait_eq 10 "select state || '|' || coalesce(error_code,'') from deliveries where topic_id='$(sq "$T_ID_busy1")'" "failed|interrupted"; then
-    local pending_flag=""
-    a_wait 5 "text~중지를 요청했어요" && pending_flag=", '중지를 요청했어요' 표시"
-    rec PASS H4 "그 직원의 중지 → 전달 failed(interrupted), 답 $(stop_state "$T_ID_busy1" | cut -d'|' -f3)$pending_flag ($activity)"
+  local ok=1 why=""
+  a_has role=AXButton "text~중지" && { ok=0; why="작업 줄이 있는 채팅 영역에 이름에 '중지'가 든 버튼이 있음"; }
+  a_has "text=workline.stop" && { ok=0; why="${why:+$why; }AX id workline.stop 요소가 있음"; }
+  a_wait 4 role=AXButton "text=composer.stop" "text=정지" || { ok=0; why="${why:+$why; }입력창 정지 버튼(composer.stop, 이름 '정지')이 없음"; }
+  if [ "$ok" = 1 ]; then
+    rec PASS H4 "진행 중 답(작업 줄 '답변을 작성하고 있습니다') 옆에 중지 버튼 없음(AXButton '…중지…'·workline.stop 0개), 입력창 정지 버튼(composer.stop·'정지')은 있음; 정지 동작은 I4 가 확인"
   else
-    rec FAIL H4 "중지를 눌러도 전달이 interrupted 로 닫히지 않음"; dbg_tree H4
+    rec FAIL H4 "$why"; dbg_tree H4
   fi
 }
 
@@ -848,9 +969,19 @@ switch_value() { a_get role=AXCheckBox "after=$1"; }
 
 # 한 팝업 항목을 고르고 defaults 가 기대값이 되는지까지: 0 일치, 1 못 고름(라벨 없음), 2 골랐으나 저장 안 됨
 pick_and_check() { # 라벨 항목 모드 키 기대값
-  popup_pick "$1" "$2" "$3" || return 1
-  dflt_wait 6 "$4" "$5" || return 2
-  return 0
+  # 앞 선택의 메뉴가 닫히는 중이면 팝업 누르기가 헛돌 수 있다(실행마다 S5·S15 가 달라짐) → 잠깐 기다리고, 못 고르거나 저장이 안 되면 한 번 더 시도한다.
+  local attempt rc
+  for attempt in 1 2; do
+    sleep 0.4
+    if popup_pick "$1" "$2" "$3"; then
+      dflt_wait 6 "$4" "$5" && return 0
+      rc=2
+    else
+      rc=1
+    fi
+    "$AX" key "$APP_PID" escape >/dev/null 2>&1 || true   # 열린 채 남은 메뉴가 있으면 닫는다
+  done
+  return $rc
 }
 
 test_S1() {
@@ -958,39 +1089,76 @@ test_S15() {
   fi
 }
 
-msgbtn_count() { # S16 이 켜고 끄는 메시지 아래 버튼('복사' message.copy + '다시 시도' message.retry)의 AX 개수
-  local c r
-  c=$(a_count role=AXButton "text=message.copy" | head -n 1); r=$(a_count role=AXButton "text=message.retry" | head -n 1)
-  echo $((${c:-0} + ${r:-0}))
+# 10단계 추가: 시험용 '복사 시험' 주제(PROJ_C, 메시지 105개)를 고른다. 두 페이지짜리 기록이고 마지막 근처에 전달 id 가 있는 실패 답이 있어 '다시 시도'가 보인다.
+# R1(10단계 추가 7): 서식 본문. seed.py format 주제의 직원 답(제목·목록·코드 블록·표·인라인 코드)이 원문 기호 없이 그려져야 한다.
+#   단정: 제목·코드·표 칸·인라인 코드 글이 AX 트리에 보임 · 원문 기호('## 서식', '```', '|---|')가 AX 값 어디에도 없음.
+test_R1() {
+  need_login || { skip_all_login R1; return; }
+  select_project "$PROJ_C" || { rec FAIL R1 "프로젝트 박스($PROJ_C)를 누르지 못함"; return; }
+  a_wait 10 role=AXButton "text~$T_CODE_fmt " || { rec FAIL R1 "서식 시험 주제($T_CODE_fmt)가 목록에 없음"; return; }
+  select_topic fmt || { rec FAIL R1 "서식 시험 주제를 선택하지 못함"; return; }
+  a_wait 10 "text~서식 시험 제목" || { rec FAIL R1 "직원 답의 제목 글 '서식 시험 제목' 이 보이지 않음"; dbg_tree R1; return; }
+  local ok=1 why="" item n
+  for item in "echo format-smoke-code" "서식표칸" "서식 목록 둘" "fmt-inline"; do
+    a_has "text~$item" || { ok=0; why="${why:+$why; }'$item' 글이 보이지 않음"; }
+  done
+  for item in "## 서식" '```' '|---|' '`fmt-inline`'; do
+    n=$(a_count "text~$item" | head -n 1)
+    [ "${n:-0}" = 0 ] || { ok=0; why="${why:+$why; }원문 기호 '$item' 가 AX 값에 ${n}곳 남음"; }
+  done
+  if [ "$ok" = 1 ]; then
+    rec PASS R1 "서식 본문: 제목·목록·코드 블록·표 칸·인라인 코드가 원문 기호 없이 그려짐"
+  else
+    rec FAIL R1 "$why"; dbg_tree R1
+  fi
+}
+
+select_copy_topic() {
+  select_project "$PROJ_C" || return 1
+  a_wait 10 role=AXButton "text~$T_CODE_copy " || return 1
+  select_topic copy
+}
+# 메시지 아래 버튼 개수. 10단계부터 '복사' 버튼은 아예 없다(우클릭 메뉴 H6·채팅 머리 H9 로 대신): AX id `message.copy` 도, 이름이 정확히 '복사'인 버튼도 0 이어야 한다.
+retry_count() { local r; r=$(a_count role=AXButton "text=message.retry" | head -n 1); echo "${r:-0}"; }
+copy_button_count() {
+  local c t
+  c=$(a_count "text=message.copy" | head -n 1); t=$(a_count role=AXButton "text=복사" | head -n 1)
+  echo $((${c:-0} + ${t:-0}))
 }
 test_S16() {
   need_login || { skip_all_login S16; return; }
   s_need S16 || return
   settings_close
-  select_topic quiet || { rec FAIL S16 "시험 주제(quiet)를 선택하지 못함"; return; }
-  local label="메시지 아래 버튼(복사·다시 시도) 보이기" before_n after_n
-  before_n=$(msgbtn_count)
-  [ "$before_n" -gt 0 ] 2>/dev/null || dbg_tree S16메시지버튼
-  s_tab 채팅 role=AXStaticText "text=$label" || { rec SKIP S16 "채팅 탭 또는 메시지 버튼 스위치 라벨 없음"; return; }
-  a_press role=AXCheckBox "after=$label" || { rec SKIP S16 "메시지 버튼 스위치를 누르지 못함"; return; }
+  select_copy_topic || { rec FAIL S16 "시험 주제(복사 시험, 실패 답 포함)를 선택하지 못함"; return; }
+  local label="메시지 아래 '다시 시도' 버튼 보이기" old_label="메시지 아래 버튼(복사·다시 시도) 보이기" retry_before retry_after copies
+  # 실패 답은 목록 맨 아래 가까이에 있어 처음부터 보인다(메시지 불러오기를 잠깐 기다린다).
+  a_wait 10 role=AXButton "text=message.retry" || true
+  retry_before=$(retry_count); copies=$(copy_button_count)
+  [ "${retry_before:-0}" -gt 0 ] 2>/dev/null || { dbg_tree S16다시시도; rec FAIL S16 "시드한 실패 답 아래 '다시 시도' 버튼(message.retry)이 보이지 않음"; return; }
+  [ "${copies:-0}" = 0 ] || { dbg_tree S16복사버튼; rec FAIL S16 "메시지 아래 '복사' 버튼(message.copy·이름 '복사')이 ${copies}개 있음(10단계부터 없어야 함)"; return; }
+  s_tab 채팅 role=AXStaticText "text=$label" || { rec SKIP S16 "채팅 탭 또는 스위치 라벨 '$label' 없음(설정 창 토글 이름이 바뀌었어야 함)"; return; }
+  a_has role=AXStaticText "text=$old_label" && { rec FAIL S16 "설정 창에 옛 토글 이름('$old_label')이 남아 있음"; return; }
+  a_press role=AXCheckBox "after=$label" || { rec SKIP S16 "'다시 시도' 버튼 스위치를 누르지 못함"; return; }
   if ! dflt_wait 6 $SK_MSGBTN 0; then rec FAIL S16 "스위치를 눌렀으나 저장 값이 0 이 되지 않음(messageButtons='$(dflt $SK_MSGBTN)')"; return; fi
-  local effect="메시지 아래 버튼 반영은 미확인(이 주제에 message.copy·message.retry 버튼이 처음부터 없음)"
-  if [ "${before_n:-0}" -gt 0 ] 2>/dev/null; then
-    local t=0
-    after_n=$(msgbtn_count)
-    while [ "${after_n:-0}" != 0 ] && [ "$t" -lt 12 ]; do t=$((t + 1)); sleep 0.5; after_n=$(msgbtn_count); done
-    if [ "${after_n:-0}" = 0 ]; then
-      effect="끄면 메시지 아래 버튼(복사·다시 시도) ${before_n}개가 사라짐"
-    else
-      dbg_tree S16끈뒤
-      a_press role=AXCheckBox "after=$label" >/dev/null; dflt_wait 4 $SK_MSGBTN 1
-      rec FAIL S16 "저장 값은 0 이 됐으나 메시지 아래 버튼이 ${before_n}개에서 ${after_n}개로만 줄어듦(사라지지 않음)"; return
-    fi
+  local t=0
+  retry_after=$(retry_count)
+  while [ "${retry_after:-0}" != 0 ] && [ "$t" -lt 12 ]; do t=$((t + 1)); sleep 0.5; retry_after=$(retry_count); done
+  if [ "${retry_after:-0}" != 0 ]; then
+    dbg_tree S16끈뒤
+    a_press role=AXCheckBox "after=$label" >/dev/null; dflt_wait 4 $SK_MSGBTN 1
+    rec FAIL S16 "저장 값은 0 이 됐으나 '다시 시도' 버튼이 ${retry_before}개에서 ${retry_after}개로만 줄어듦(사라지지 않음)"; return
   fi
+  copies=$(copy_button_count)
+  [ "${copies:-0}" = 0 ] || { a_press role=AXCheckBox "after=$label" >/dev/null; rec FAIL S16 "끈 뒤 메시지 아래 '복사' 버튼이 ${copies}개 보임"; return; }
   a_press role=AXCheckBox "after=$label" || true
   if dflt_wait 6 $SK_MSGBTN 1; then
-    sleep 1; after_n=$(msgbtn_count)
-    rec PASS S16 "메시지 버튼 표시 → 끄면 저장 값 0, $effect; 다시 켜면 저장 값 1(버튼 ${after_n:-0}개)"
+    a_wait 8 role=AXButton "text=message.retry" || true
+    retry_after=$(retry_count); copies=$(copy_button_count)
+    if [ "${retry_after:-0}" -gt 0 ] 2>/dev/null && [ "${copies:-0}" = 0 ]; then
+      rec PASS S16 "'다시 시도' 버튼 보이기 → 끄면 저장 값 0·버튼 ${retry_before}개가 사라짐, 다시 켜면 저장 값 1·버튼 ${retry_after}개 복귀; 메시지 아래 '복사' 버튼(message.copy·'복사')은 켜도 꺼도 0개; 옛 토글 이름 없음"
+    else
+      rec FAIL S16 "다시 켠 뒤 '다시 시도' 버튼 ${retry_after:-0}개·'복사' 버튼 ${copies:-0}개(기대: 1개 이상·0개)"
+    fi
   else
     rec FAIL S16 "다시 켰으나 저장 값이 1 이 되지 않음"
   fi
@@ -1285,6 +1453,112 @@ test_CU4() {
   fi
 }
 
+# S26(10단계 추가 4): 설정 창 직원 탭의 '＋ 새 직원 고용' — 고용만 하고 어느 프로젝트에도 넣지 않는다(project_id 없음).
+test_S26() {
+  s_need S26 || return
+  local name="hejo-test-$SFX-h"
+  s_tab 직원 role=AXButton "text=settings.agents.hire" || { rec FAIL S26 "직원 탭에 '＋ 새 직원 고용'(settings.agents.hire)이 없음"; dbg_tree S26; return; }
+  a_press role=AXButton "text=settings.agents.hire" || { rec FAIL S26 "'＋ 새 직원 고용' 을 누르지 못함"; return; }
+  a_wait 15 "text=settings.hire.template.developer" || { rec FAIL S26 "고용 시트에 템플릿(GET /hire/templates)이 나오지 않음"; dbg_tree S26; return; }
+  a_press "text=settings.hire.template.developer" || { rec FAIL S26 "템플릿 카드를 누르지 못함"; return; }
+  a_set "$name" "text=settings.hire.name" || { rec FAIL S26 "이름 입력 실패"; return; }
+  sleep 0.4
+  a_press role=AXButton "text=settings.hire.submit" || { rec FAIL S26 "'고용' 이 눌리지 않음"; dbg_tree S26; return; }
+  if ! db_wait_eq 40 "select count(*) from hired_profiles where name='$(sq "$name")'" 1; then rec FAIL S26 "고용 결과(hired_profiles)가 DB 에 없음"; dbg_tree S26; return; fi
+  local in_proj dir=no notice=no
+  in_proj=$(dbq "select count(*) from project_members where profile='$(sq "$name")'" | head -n 1)
+  [ -d "$HERMES_HOME/profiles/$name" ] && dir=yes
+  a_wait 10 "text~프로젝트의 ＋에서 입장" && notice=yes
+  a_press role=AXButton "text=settings.hire.close" >/dev/null 2>&1 || a_press role=AXButton "text=닫기" >/dev/null 2>&1 || true
+  settings_close
+  if [ "${in_proj:-1}" = 0 ] && [ "$dir" = yes ] && [ "$notice" = yes ]; then
+    HIRED_S26="$name"
+    rec PASS S26 "설정 › 직원 '＋ 새 직원 고용' → 템플릿·이름 → 고용: hired_profiles 기록, 임시 HERMES_HOME 에 프로필 생성, 어느 프로젝트에도 들어가지 않음(project_members 0), '프로젝트의 ＋에서 입장' 안내"
+  else
+    rec FAIL S26 "고용 결과 불일치(project_members=${in_proj:-?}(0이어야 함) 임시 프로필 폴더=$dir 안내=$notice)"; dbg_tree S26
+  fi
+}
+
+# 창 목록에서 터미널 창(가장 큰 창)과 펫 창(작은 창, 너비 400 미만)의 번호·프레임을 고른다. 출력: "n x y w h"
+term_frame() { "$AX" winframes "$APP_PID" 2>/dev/null | awk '$4*$5 > best {best=$4*$5; line=$0} END {if (best >= 400*300) print line}'; }
+pet_frame() { "$AX" winframes "$APP_PID" 2>/dev/null | awk '$4<400 && $5<600 {print; exit}'; }
+
+# L1(10단계 추가 3): 창 크기 — AXSize 로 크기를 바꾸면 바뀌고, 최소보다 작게 요청하면 최소(1228×680)에서 멈춘다.
+test_L1() {
+  need_login || { skip_all_login L1; return; }
+  local f n x y w h nw nh ok=1 why=""
+  f=$(term_frame); [ -n "$f" ] || { rec FAIL L1 "터미널 창을 찾지 못함(winframes)"; return; }
+  read -r n x y w h <<<"$f"
+  # 화면 보이는 영역이 최대 크기라 '지금보다 크게'는 화면 폭에 막힐 수 있다 → 최소(1228×680)보다 조금 큰 크기로 바꿔 본다.
+  local rw=1268 rh=700
+  [ "$w" -eq "$rw" ] && [ "$h" -eq "$rh" ] && { rw=1288; rh=720; }
+  "$AX" winsize "$APP_PID" "$n" "$rw" "$rh" || { ok=0; why="AXSize 설정이 거부됨(창이 크기 조절 불가?)"; }
+  sleep 0.6
+  read -r _ _ _ nw nh <<<"$(term_frame)"
+  { [ "${nw:-0}" -ge $((rw - 4)) ] && [ "${nw:-0}" -le $((rw + 4)) ] && [ "${nh:-0}" -ge $((rh - 4)) ] && [ "${nh:-0}" -le $((rh + 4)) ]; } \
+    || { ok=0; why="${why:+$why; }AXSize 뒤 크기가 ${nw:-?}×${nh:-?}(요청 ${rw}×${rh})"; }
+  "$AX" winsize "$APP_PID" "$n" 600 400 >/dev/null 2>&1 || true
+  sleep 0.6
+  read -r _ _ _ nw nh <<<"$(term_frame)"
+  { [ "${nw:-0}" -ge 1228 ] && [ "${nh:-0}" -ge 680 ]; } || { ok=0; why="${why:+$why; }최소보다 작게 요청하자 ${nw:-?}×${nh:-?} 로 줄어듦(최소 1228×680)"; }
+  local minw=$nw minh=$nh
+  "$AX" winsize "$APP_PID" "$n" "$w" "$h" >/dev/null 2>&1 || true
+  sleep 0.6
+  if [ "$ok" = 1 ]; then rec PASS L1 "AXSize 로 ${w}×${h}→${rw}×${rh} 바뀜, 600×400 요청은 ${minw}×${minh}(최소 1228×680 이상)에서 멈춤, 원래 크기로 복원"
+  else rec FAIL L1 "$why"; fi
+}
+
+# L2(10단계 추가 3): 가운데·채팅 사이 손잡이 '채팅 너비 조절' — 증가·감소(24pt)로 채팅 너비 값이 바뀐다.
+test_L2() {
+  need_login || { skip_all_login L2; return; }
+  a_wait 8 "text=채팅 너비 조절" || { rec FAIL L2 "손잡이 '채팅 너비 조절' 이 AX 트리에 없음"; dbg_tree L2; return; }
+  local v0 v1 v2 n0 n1 n2
+  v0=$(a_get "text=채팅 너비 조절"); n0=${v0%pt}
+  "$AX" increment "$APP_PID" "text=채팅 너비 조절"; local rc=$?
+  [ "$rc" = 4 ] && { rec FAIL L2 "손잡이에 AXIncrement 동작이 없음(조절 가능 요소가 아님)"; return; }
+  sleep 0.5; v1=$(a_get "text=채팅 너비 조절"); n1=${v1%pt}
+  "$AX" decrement "$APP_PID" "text=채팅 너비 조절" >/dev/null 2>&1 || true
+  sleep 0.5; v2=$(a_get "text=채팅 너비 조절"); n2=${v2%pt}
+  if [ -n "$n0" ] && [ -n "$n1" ] && [ "$((n1 - n0))" = 24 ] && [ "$n2" = "$n0" ]; then
+    rec PASS L2 "손잡이 '채팅 너비 조절' 증가 ${n0}→${n1}pt(+24), 감소로 ${n2}pt 복귀"
+  else
+    rec FAIL L2 "증가·감소 뒤 값이 기대와 다름(처음 '${v0}', 증가 뒤 '${v1}', 감소 뒤 '${v2}', 증가 +24 기대)"
+  fi
+}
+
+# PET(10단계 추가 2): 펫을 끌면 터미널 창이 같은 만큼 움직이고, 창을 옮기면 펫이 같은 만큼 따라온다.
+# 펫 끌기는 AX 동작이 없어(PetView 가 마우스 이벤트로 끈다) CGEvent 끌기(ax-helper drag)를 쓴다. 창 옮기기는 AXPosition 설정.
+test_PET() {
+  need_login || { skip_all_login PET; return; }
+  local tf pf tn tx ty pn px py pw ph ok=1 why=""
+  tf=$(term_frame); pf=$(pet_frame)
+  [ -n "$tf" ] && [ -n "$pf" ] || { rec SKIP PET "터미널 창 또는 펫 창을 찾지 못함(펫이 없는 실행 환경일 수 있음)"; return; }
+  read -r tn tx ty _ _ <<<"$tf"; read -r pn px py pw ph <<<"$pf"
+  # (a) 창 옮기기 → 펫 따라옴
+  "$AX" winmove "$APP_PID" "$tn" $((tx + 40)) "$ty" || { ok=0; why="터미널 창 AXPosition 설정이 거부됨"; }
+  sleep 0.8
+  local px2 tx2
+  read -r _ px2 _ _ _ <<<"$(pet_frame)"; read -r _ tx2 _ _ _ <<<"$(term_frame)"
+  local dw=$((tx2 - tx)) dp=$((px2 - px))
+  { [ "$dw" -ne 0 ] && [ "${dp#-}" -ge $(( ${dw#-} - 2 )) ] && [ "${dp#-}" -le $(( ${dw#-} + 2 )) ]; } \
+    || { ok=0; why="${why:+$why; }창을 ${dw}pt 옮겼는데 펫이 ${dp}pt 움직임(같아야 함)"; }
+  # (b) 펫 끌기 → 창 따라옴. 끄는 점은 펫 창 안 스프라이트 몸통 근처(가로 113/192, 세로 127/208).
+  read -r _ px py pw ph <<<"$(pet_frame)"; read -r _ tx ty _ _ <<<"$(term_frame)"
+  local sx=$((px + pw * 113 / 192)) sy=$((py + ph * 127 / 208))
+  "$AX" drag "$APP_PID" "$sx" "$sy" -60 0; local drc=$?
+  sleep 0.8
+  local px3 tx3
+  read -r _ px3 _ _ _ <<<"$(pet_frame)"; read -r _ tx3 _ _ _ <<<"$(term_frame)"
+  local dp2=$((px3 - px)) dw2=$((tx3 - tx))
+  if [ "$drc" = 5 ]; then ok=0; why="${why:+$why; }펫 위치의 맨 앞 창이 이 앱 것이 아니라 끌기를 보내지 않음"
+  elif [ "$dp2" = 0 ]; then ok=0; why="${why:+$why; }CGEvent 끌기로 펫이 움직이지 않음(끄는 점 ${sx},${sy})"
+  else
+    { [ "${dw2#-}" -ge $(( ${dp2#-} - 2 )) ] && [ "${dw2#-}" -le $(( ${dp2#-} + 2 )) ]; } || { ok=0; why="${why:+$why; }펫을 ${dp2}pt 끌었는데 창이 ${dw2}pt 움직임(같아야 함)"; }
+  fi
+  if [ "$ok" = 1 ]; then rec PASS PET "창 AXPosition +${dw}pt → 펫 ${dp}pt 따라옴, 펫 CGEvent 끌기 ${dp2}pt → 창 ${dw2}pt 같이 움직임(좌표 클릭 아님: 끌기는 CGEvent, 창 이동은 AX)"
+  else rec FAIL PET "$why"; fi
+}
+
 # ---------------------------------------------------------------------------------------------------------
 # 실행
 # ---------------------------------------------------------------------------------------------------------
@@ -1302,7 +1576,7 @@ wait_dashboard || exit 1
 step "대시보드 기동 확인: /api/status auth_required=true (게이트 모드)"
 login_api || die "시험 계정으로 API 로그인에 실패했다"
 seed_world || die "시험 데이터 시드 실패"
-step "시드: 프로젝트 2·직원 1(임시 프로필 $P1)·주제 6(조용 1, 허락 대기 2, 진행 중 3) + 고객 채널 프로젝트 1(주제 2: 고객 A(인스타·카드), 일반)"
+step "시드: 프로젝트 2·직원 1(임시 프로필 $P1)·주제 6(조용 1, 허락 대기 2, 진행 중 3) + 고객 채널 프로젝트 1(주제 3: 고객 A(인스타·카드), 일반, 복사 시험(메시지 105개))"
 
 launch_app || { echo "앱을 띄우지 못했다(app.log 요약):" >&2; tail -n 5 "$TMP/app.log" >&2; exit 1; }
 # 앱 프로세스의 AX 트리를 실제로 읽을 수 있는지(권한이 이 프로세스 트리에 통하는지)
@@ -1324,7 +1598,6 @@ test_T1
 test_H1
 test_C4
 test_G3
-test_C1
 test_I1
 test_I3
 test_I2
@@ -1342,13 +1615,26 @@ test_S15
 test_S16
 test_S17
 test_S23
+test_S26
 settings_close
+test_C1
 test_CU1
 test_CU2
 test_CU3
 test_CU4
+test_BP1
+test_H9
+test_R1
+# BP1·H9·R1 가 PROJ_C 의 '복사 시험' 주제를 썼으므로 다른 시험(H4·I4)이 쓰는 PROJ_A 로 돌려놓는다.
+if need_login; then
+  select_project "$PROJ_A" >/dev/null 2>&1 || true
+  a_wait 10 role=AXButton "text~$T_CODE_quiet " || true
+fi
 test_H4
 test_I4
+test_L2
+test_L1
+test_PET
 test_M1
 
 echo

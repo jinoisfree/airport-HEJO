@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import logging
 
-from . import attachments as attachments_mod, errors, pages, routing, settings as settings_mod, status, workspace as workspace_mod
+from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, workspace as workspace_mod
 from .announce import Announcer
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
@@ -363,7 +363,8 @@ class Service:
                     self.store.run("UPDATE projects SET lead_profile = NULL WHERE id = ?", (project_id,))  # 대체하지 않는다
                 channel = json.loads(row["customer_channel"]) if row["customer_channel"] else None
                 if channel and channel.get("profile") == profile:  # 연결 직원을 해제하면 고객 채널도 비게 된다(만든 주제는 그대로)
-                    self.store.run("UPDATE projects SET customer_channel = NULL WHERE id = ?", (project_id,))
+                    self.store.run(
+                        "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL WHERE id = ?", (project_id,))
                 self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
@@ -405,9 +406,15 @@ class Service:
             channel = json.loads(other["customer_channel"])
             if channel.get("profile") == profile:
                 raise errors.customer_channel_in_use(profile, other["id"])
+        now = self.store.now_ts()
+        # 연결 시점(보완 1): 이미 연결돼 있고 프로필이 같으면 값을 유지한다(sources만 바뀌어도). 첫 연결·끊긴 뒤·프로필 변경이면 지금.
+        current = self.store.one("SELECT customer_channel, customer_connected_at FROM projects WHERE id = ?", (project_id,))
+        previous = json.loads(current["customer_channel"]) if current["customer_channel"] else None
+        keep = previous is not None and previous.get("profile") == profile and current["customer_connected_at"]
         self.store.run(
-            "UPDATE projects SET customer_channel = ?, updated_at = ? WHERE id = ?",
-            (json.dumps({"profile": profile, "sources": unique}, ensure_ascii=False), self.store.now_ts(), project_id),
+            "UPDATE projects SET customer_channel = ?, customer_connected_at = ?, updated_at = ? WHERE id = ?",
+            (json.dumps({"profile": profile, "sources": unique}, ensure_ascii=False),
+             current["customer_connected_at"] if keep else now, now, project_id),
         )
         if self.customers is not None:
             self.customers.kick()  # 다음 주기를 기다리지 않고 바로 찾기 시작한다
@@ -417,7 +424,9 @@ class Service:
         """`DELETE /projects/{id}/customer-channel`(멱등). 만든 주제·가져온 메시지는 그대로 둔다."""
         row = self._project_row(project_id)
         if row["customer_channel"]:
-            self.store.run("UPDATE projects SET customer_channel = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
+            self.store.run(
+                "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL, updated_at = ? WHERE id = ?",
+                (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
     # -- 주제 -------------------------------------------------------------------------------------------------------
@@ -1031,12 +1040,21 @@ class Service:
 
     # -- 플러그인 설정(프로젝트 기본 폴더) -------------------------------------------------------------------------------------
     def workspace_settings(self) -> dict[str, Any]:
-        return {"workspace_root": workspace_mod.get_root(self.store)}
+        return {"workspace_root": workspace_mod.get_root(self.store), "format_guide": format_guide.get(self.store)}
 
     def put_workspace_settings(self, body: Any) -> dict[str, Any]:
+        """`workspace_root`·`format_guide` 가운데 보낸 항목만 저장한다(하나 이상). 검증이 하나라도 실패하면 아무것도 저장·생성하지 않는다."""
         body = _require_object(body)
-        _only_fields(body, {"workspace_root"})
-        return {"workspace_root": workspace_mod.set_root(self.store, body.get("workspace_root"))}
+        _only_fields(body, {"workspace_root", "format_guide"})
+        guide = format_guide.parse(body)
+        if "workspace_root" not in body and guide is None:
+            raise errors.invalid_request("workspace_root 또는 format_guide가 필요합니다.")
+        with self.store.txn():
+            if "workspace_root" in body:
+                workspace_mod.set_root(self.store, body["workspace_root"])  # 검사에 실패하면 아무것도 만들지 않고 예외
+            if guide is not None:
+                format_guide.set_enabled(self.store, guide)
+        return self.workspace_settings()
 
     async def compress(self, topic_id: str, profile: str, body: Any) -> dict[str, Any]:
         """(주제, 직원) 세션의 대화를 Hermes `session.compress`로 압축하고 컨텍스트 값을 갱신해 돌려준다."""
@@ -1054,6 +1072,7 @@ class Service:
             if result is not None:
                 compressed = True
                 self.engine._store_usage(session["id"], result.get("used"), result.get("limit"))
+                format_guide.clear_mark(self.store, session["id"])  # 압축 뒤 첫 전달에 서식 안내를 다시 붙인다
         ctx = await self.context(topic_id, profile)
         return {"topic_id": ctx.pop("topic_id"), "profile": ctx.pop("profile"), "compressed": compressed, **ctx}
 

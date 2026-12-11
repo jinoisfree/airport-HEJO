@@ -9,6 +9,7 @@
   },
   "status": 200,
   "response": {
-    "workspace_root": "/srv/example-home/HEJO"
+    "workspace_root": "/srv/example-home/HEJO",
+    "format_guide": true
   }
 }

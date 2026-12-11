@@ -40,11 +40,15 @@ class FakeCustomerSessions:
 
     # -- 준비 ---------------------------------------------------------------------------------------------------
     def add_session(self, profile: str, session_id: str, *, source: str = "instagram", cwd: str | None = None,
-                    title: str | None = None) -> CustomerSession:
+                    title: str | None = None, with_card: bool = False, card_ts: float = 1767225630.0) -> CustomerSession:
+        """뿌리 세션을 더한다. `with_card`면 `card_ts`(기본 2026-01-01T00:00:30Z, 시험 시계 시작 뒤)의 고객 카드 하나를 함께 붙인다
+        (연결 뒤 고객 행이 있어야 주제가 만들어진다: 계약 6절 발견)."""
         session = CustomerSession(id=session_id, source=source, cwd=cwd, title=title)
         with self._lock:
             self.sessions.setdefault(profile, []).append(session)
             self.rows.setdefault((profile, session_id), [])
+        if with_card:
+            self.add_card(profile, session_id, uid=f"first-{session_id}", delivery_id=f"dlv-first-{session_id}", ts=card_ts)
         return session
 
     def _append(self, profile: str, root: str, row: CustomerRow) -> CustomerRow:

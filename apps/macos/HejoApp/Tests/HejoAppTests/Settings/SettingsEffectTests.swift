@@ -1,6 +1,6 @@
-// controls.md '설정 창' 표 S1–S25: 설정을 바꾼 뒤 '실제로 달라지는 것'을 단정한다.
+// controls.md '설정 창' 표 S1–S27: 설정을 바꾼 뒤 '실제로 달라지는 것'을 단정한다.
 // 시스템 기능(로그인 항목·핫키·알림·테마·상태 막대·키체인)은 모의가 남긴 호출 기록으로, 서버는 모의 서버에 나간 요청 기록과 다시 읽은 값으로 단정한다.
-// 시험 이름 머리말 `S1_`…`S25_`가 controls.md의 ID다. `coverage`가 ID 전체 집합을 덮는지 단정한다(빠지면 실패).
+// 시험 이름 머리말 `S1_`…`S27_`가 controls.md의 ID다. `coverage`가 ID 전체 집합을 덮는지 단정한다(빠지면 실패).
 // UserDefaults는 임시 도메인, 키체인·SMAppService·알림 센터·핫키는 모의만 쓴다.
 import AppKit
 import Foundation
@@ -494,16 +494,21 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(store.chat.listedActivities(all).isEmpty)
     }
 
-    // S16: 끄면 메시지 아래 복사·다시 시도 버튼이 보이지 않는다.
+    // S16: 끄면 메시지 아래 '다시 시도' 버튼이 보이지 않는다(10단계부터 메시지별 '복사' 버튼은 없다. 복사는 우클릭 메뉴와 대화 복사).
     @Test func S16_messageButtonsVisibility() throws {
         let (defaults, cleanup) = makeDefaults(); defer { cleanup() }
         let store = SettingsStore(defaults: defaults, center: NotificationCenter())
-        #expect(store.chat.visibleButtons([.copy, .retry]) == [.copy, .retry])
+        #expect(store.chat.visibleButtons([.retry]) == [.retry])
+        #expect(store.chat.visibleButtons([]).isEmpty)
         store.showMessageButtons = false
         #expect(defaults.object(forKey: ChatPreferences.Keys.messageButtons) as? Bool == false)
-        #expect(store.chat.visibleButtons([.copy, .retry]).isEmpty)
+        #expect(store.chat.visibleButtons([.retry]).isEmpty)
         store.showMessageButtons = true
-        #expect(store.chat.visibleButtons([.copy]) == [.copy])
+        #expect(store.chat.visibleButtons([.retry]) == [.retry])
+        // 토글 문구는 '다시 시도'만 말한다(복사 버튼이 없으므로).
+        let general = try String(contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Views/GeneralTabView.swift"), encoding: .utf8)
+        #expect(general.contains("메시지 아래 '다시 시도' 버튼 보이기"))
+        #expect(!general.contains("복사·다시 시도"))
     }
 
     // MARK: 펫
@@ -825,13 +830,184 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         #expect(!copied.contains(NSHomeDirectory()))
     }
 
+    // MARK: 직원 고용
+
+    // S26: '＋ 새 직원 고용' → 템플릿 5개 → 이름 → 고용. 요청에 project_id가 없고(프로젝트에 넣지 않는다), 끝나면 직원 목록을 다시 읽고 새 직원을 선택하고,
+    // '프로젝트에 넣으려면 프로젝트의 ＋에서 입장' 안내를 보인다. 오류는 사유를 보이고 입력을 남긴다.
+    @Test func S26_hireNewAgentWithoutProjectRefreshesListAndSelectsNewAgent() async throws {
+        let api = FakeSettingsAPI(configs: ["writer": FakeSettingsAPI.sampleConfig()])
+        let agents = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        let hire = AgentHireModel(api: api, agents: agents)
+        await agents.loadAgents()
+        #expect(agents.agents.map(\.profile) == ["writer"] && agents.profile == "writer")
+
+        // 열면 템플릿 5개를 읽고 첫 템플릿이 골라진다. 기본 도구 안내에 연결이 필요한 도구가 표시된다.
+        await hire.begin()
+        #expect(hire.isPresented && hire.loaded)
+        #expect(api.requests(containing: "GET /hire/templates").count == 1)
+        #expect(hire.templates.map(\.id) == ["researcher", "writer", "developer", "assistant", "analyst"])
+        #expect(hire.selectedTemplate == "researcher")
+        #expect(hire.toolsetsLine == "기본 도구: web")
+        hire.selectedTemplate = "developer"
+        #expect(hire.toolsetsLine == "기본 도구: terminal, slack (연결 필요)")
+        hire.selectedTemplate = "writer"
+        #expect(hire.toolsetsLine == nil)
+        hire.selectedTemplate = "developer"
+
+        // 이름이 비면 고용할 수 없고 아무것도 보내지 않는다. 공백만 있어도 같다.
+        #expect(!hire.canSubmit)
+        hire.name = "   "
+        #expect(!hire.canSubmit)
+        await hire.submit()
+        #expect(api.requests(containing: "POST /hire").isEmpty)
+
+        hire.name = "  dev1  "
+        hire.displayName = "  개발자 하나  "
+        #expect(hire.canSubmit)
+        await hire.submit()
+
+        // 요청: 템플릿·이름·표시 이름만. project_id는 본문에 없다(시그니처에도 없다).
+        #expect(api.requests(containing: "POST /hire") == ["POST /hire {template=developer, name=dev1, display_name=개발자 하나}"])
+        #expect(api.requests(containing: "project").isEmpty)
+        #expect(api.requests(containing: "/members").isEmpty)
+
+        // 목록을 다시 읽고 새 직원이 선택된다. 결과 화면에 안내와 연결이 필요한 도구가 있다.
+        #expect(api.requests.filter { $0 == "GET /agents" }.count == 2)
+        #expect(agents.agents.map(\.profile) == ["dev1", "writer"])
+        #expect(agents.profile == "dev1" && agents.config != nil)
+        #expect(hire.result?.profile == "dev1" && hire.result?.needsConnection == ["slack"])
+        #expect(hire.failure == nil)
+        #expect(hire.notice?.contains("개발자 하나 님을 고용했어요") == true)
+        #expect(hire.notice?.contains("프로젝트에 넣으려면 프로젝트의 ＋에서 입장") == true)
+        #expect(HireText.enterProjectNotice.contains("프로젝트의 ＋에서 입장"))
+
+        hire.dismiss()
+        #expect(!hire.isPresented)
+        #expect(hire.notice != nil, "시트를 닫은 뒤에도 직원 탭에 안내가 남는다")
+
+        // 다시 열면 입력·결과·안내가 비워진다. 표시 이름을 비우면 본문에서 뺀다.
+        await hire.begin()
+        #expect(hire.result == nil && hire.notice == nil && hire.name.isEmpty && hire.displayName.isEmpty)
+        hire.name = "analyst1"
+        hire.displayName = "  "
+        hire.selectedTemplate = "analyst"
+        await hire.submit()
+        #expect(api.requests(containing: "POST /hire").last == "POST /hire {template=analyst, name=analyst1}")
+        #expect(agents.profile == "analyst1")
+    }
+
+    // S26: 같은 이름·이름 규칙 위반 같은 서버 오류는 사유를 보이고 입력을 그대로 둔다(고용은 안 되고 목록·선택도 그대로).
+    // 템플릿을 못 읽으면 오류를 보이고 고용할 수 없다. 서버에 보내는 함수 시그니처에는 프로젝트가 없다.
+    @Test func S26_hireFailureKeepsInputAndTemplateLoadFailureBlocksHire() async throws {
+        let api = FakeSettingsAPI(configs: ["writer": FakeSettingsAPI.sampleConfig()])
+        let agents = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        let hire = AgentHireModel(api: api, agents: agents)
+        await agents.loadAgents()
+
+        await hire.begin()
+        hire.selectedTemplate = "assistant"
+        hire.name = "writer"   // 이미 있는 이름
+        await hire.submit()
+        #expect(hire.failure == "이미 있는 직원 이름이에요.")
+        #expect(hire.result == nil && hire.notice == nil && hire.isPresented && !hire.busy)
+        #expect(hire.name == "writer" && hire.selectedTemplate == "assistant")
+        #expect(agents.profile == "writer" && agents.agents.map(\.profile) == ["writer"])
+        #expect(api.requests.filter { $0 == "GET /agents" }.count == 1, "실패하면 목록을 다시 읽지 않는다")
+
+        api.hireFailure = .invalidValue(message: "프로필 이름 규칙을 지켜 주세요.")
+        hire.name = "한글 이름"
+        await hire.submit()
+        #expect(hire.failure == "프로필 이름 규칙을 지켜 주세요.")
+
+        // 고치고 다시 하면 성공하고 실패 문구가 사라진다.
+        api.hireFailure = nil
+        hire.name = "helper"
+        await hire.submit()
+        #expect(hire.failure == nil && hire.result?.profile == "helper" && agents.profile == "helper")
+
+        // 템플릿 읽기 실패.
+        let broken = FakeSettingsAPI(configs: ["writer": FakeSettingsAPI.sampleConfig()])
+        broken.hireTemplatesFailure = .failed(message: "Hermes를 부를 수 없어요.")
+        let brokenAgents = AgentSettingsModel(api: broken, confirmation: MockConfirmation())
+        let brokenHire = AgentHireModel(api: broken, agents: brokenAgents)
+        await brokenHire.begin()
+        #expect(brokenHire.loaded && brokenHire.templates.isEmpty && brokenHire.failure == "Hermes를 부를 수 없어요.")
+        brokenHire.name = "x"
+        #expect(!brokenHire.canSubmit)
+        await brokenHire.submit()
+        #expect(broken.requests(containing: "POST /hire").isEmpty)
+
+        // 서버 호출 시그니처에 프로젝트가 없다(소스 확인).
+        let source = try String(
+            contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Services/SettingsServerAPI.swift"),
+            encoding: .utf8)
+        let hireLine = try #require(source.split(separator: "\n").first { $0.contains("func hire(") })
+        #expect(!hireLine.lowercased().contains("project"))
+        // 직원 탭 맨 위에 '＋ 새 직원 고용' 버튼, 고용 시트가 소스에 있다.
+        let tabs = try String(
+            contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Views/AgentTabViews.swift"),
+            encoding: .utf8)
+        #expect(HireText.button == "＋ 새 직원 고용")
+        #expect(tabs.contains("Button(HireText.button)") && tabs.contains("settings.agents.hire") && tabs.contains(".sheet(isPresented: $hire.isPresented)"))
+    }
+
+    // MARK: 채팅(서버 설정)
+
+    // S27: 켜고 끄면 PUT /settings {format_guide}가 나가고 서버가 돌려준 값이 화면에 반영된다. 실패하면 이전 값으로 돌아가고 오류를 보인다.
+    @Test func S27_formatGuideToggleSendsPutAndRevertsOnFailure() async throws {
+        let api = FakeSettingsAPI()
+        let model = ChatSettingsModel(api: api)
+        #expect(model.formatGuide, "읽기 전에도 기본은 켬")
+        await model.load()
+        #expect(api.requests(containing: "GET /settings format_guide").count == 1)
+        #expect(model.formatGuide && model.message == nil)
+
+        #expect(await model.setFormatGuide(false))
+        #expect(api.requests(containing: "PUT /settings {format_guide: false}").count == 1)
+        #expect(!model.formatGuide)
+        #expect(try await api.formatGuide() == false)
+        // 창을 다시 열면 서버 값을 읽어 온다.
+        let reopened = ChatSettingsModel(api: api)
+        await reopened.load()
+        #expect(!reopened.formatGuide)
+
+        #expect(await model.setFormatGuide(true))
+        #expect(api.requests(containing: "PUT /settings {format_guide: true}").count == 1)
+        #expect(model.formatGuide)
+        #expect(try await api.formatGuide() == true)
+
+        // 저장 실패: 토글은 이전 값으로 돌아가고 오류 안내가 뜬다. 서버 값은 그대로.
+        api.formatGuideWriteFailure = .failed(message: "서버에 닿지 않아요.")
+        #expect(!(await model.setFormatGuide(false)))
+        #expect(model.formatGuide)
+        #expect(model.message?.contains("저장하지 못했어요") == true && model.message?.contains("서버에 닿지 않아요.") == true)
+        api.formatGuideWriteFailure = nil
+        #expect(try await api.formatGuide() == true)
+        #expect(await model.setFormatGuide(false))
+        #expect(model.message == nil)
+
+        // 읽기 실패: 값은 그대로(기본 켬), 오류 안내.
+        api.formatGuideReadFailure = .failed(message: "읽지 못했어요.")
+        let failed = ChatSettingsModel(api: api)
+        await failed.load()
+        #expect(failed.formatGuide && failed.message == "읽지 못했어요.")
+
+        // 화면: 채팅 탭에 토글·설명·AX 이름이 있다.
+        #expect(ChatSettingsModel.formatGuideTitle == "직원 답 서식 안내")
+        #expect(ChatSettingsModel.formatGuideNote == "켜면 직원이 대화 첫 답에서 HEJO 서식 규칙을 안내받아요(고객에게 보내는 글에는 쓰지 않아요)")
+        let tabs = try String(
+            contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Views/GeneralTabView.swift"),
+            encoding: .utf8)
+        #expect(tabs.contains("ChatSettingsModel.formatGuideIdentifier") && ChatSettingsModel.formatGuideIdentifier == "settings.chat.formatGuide")
+    }
+
     // MARK: 대응 완전성
 
-    // 규칙: controls.md '설정 창' 표의 S ID 전부(그리고 S1–S25)가 이 파일에 `S<n>_` 시험으로 있어야 한다. 빠지면 실패한다.
+    // 규칙: controls.md '설정 창' 표의 S ID 전부(그리고 S1–S27)가 이 파일에 `S<n>_` 시험으로 있어야 한다. 빠지면 실패한다.
     @Test func coverage() throws {
-        let expected = Set((1...25).map { "S\($0)" })
+        let expected = Set((1...27).map { "S\($0)" })
         let documented = try SettingsRepositoryFiles.documentedSettingIDs()
-        #expect(documented == expected, "controls.md의 S ID 집합이 S1–S25와 다르다: \(documented.symmetricDifference(expected).sorted())")
+        #expect(documented == expected, "controls.md의 S ID 집합이 S1–S27과 다르다: \(documented.symmetricDifference(expected).sorted())")
         let declared = try SettingsRepositoryFiles.declaredEffectTestIDs()
         #expect(declared == expected, "빠진 시험: \(expected.subtracting(declared).sorted()), 모르는 시험: \(declared.subtracting(expected).sorted())")
     }

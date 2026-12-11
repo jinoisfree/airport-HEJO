@@ -384,11 +384,11 @@ async def test_toggle_errors(hermes_home, kind):
 @async_test
 async def test_settings_default_is_home_heJO_and_put_creates_the_folder_and_is_read_back(hermes_home):
     async with make_env(hermes_home) as env:
-        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "HEJO")}
+        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "HEJO"), "format_guide": True}
         assert not (home() / "HEJO").exists()  # 읽기만 해서는 만들지 않는다
         saved = await env.ok(await env.put("/settings", {"workspace_root": "~/Work/아래/프로젝트"}))
         expected = home() / "Work" / "아래" / "프로젝트"
-        assert saved == {"workspace_root": str(expected)} and expected.is_dir()  # 상위 폴더까지 만든다
+        assert saved == {"workspace_root": str(expected), "format_guide": True} and expected.is_dir()  # 상위 폴더까지 만든다
         assert await env.ok(await env.get("/settings")) == saved
         row = env.runtime.store.one("SELECT value FROM meta WHERE key = 'workspace_root'")
         assert row["value"] == str(expected)  # 플러그인 DB meta에 저장
@@ -418,7 +418,7 @@ async def test_settings_put_persists_across_a_runtime_restart(hermes_home):
     async with make_env(hermes_home) as env:
         await env.ok(await env.put("/settings", {"workspace_root": "~/Keep"}))
     async with make_env(hermes_home) as env:
-        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "Keep")}
+        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "Keep"), "format_guide": True}
 
 
 @async_test
@@ -443,7 +443,7 @@ async def test_settings_put_rejections_save_and_create_nothing(hermes_home, tmp_
             assert error["code"] == "invalid_workspace" and error["details"] == {"field": "workspace_root", "reason": reason}, body
         assert not (tmp_path / "elsewhere").exists() and not (outside / "inner").exists()
         assert env.runtime.store.one("SELECT 1 FROM meta WHERE key = 'workspace_root'") is None
-        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "HEJO")}
+        assert await env.ok(await env.get("/settings")) == {"workspace_root": str(home() / "HEJO"), "format_guide": True}
         for body in ({}, {"workspace_root": ""}, {"workspace_root": 3}, {"workspace_root": None}, {"workspace_root": "~/x", "extra": 1}):
             bad = await env.put("/settings", body)
             assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_request", body

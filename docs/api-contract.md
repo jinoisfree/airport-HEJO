@@ -149,6 +149,37 @@ Hermes 웹앱의 채팅은 REST가 아니라 `GET /api/ws`(WebSocket, 줄 단위
 - **압축 계보 읽기.** 뿌리 id로 `get_compression_chain(root)`가 뿌리부터 tip까지의 세션 id 목록을 준다(뿌리가 아니라 중간 id를 주면 그 id부터 tip까지). 기록은 그 목록의 세그먼트마다 `get_messages(segment, include_compacted=True)`로 읽고 `_compressed_summary` 행은 건너뛰며 `message_uid`(없으면 행 `id`)로 중복을 없앤다(`conduit_chat._history`와 같다). 뿌리 판정은 `get_compression_lineage(id)[0] == id`다(`conduit_chat.root_session`과 같다).
 - **카드 보드 필드는 team-kit `conduit_chat.customer_card`가 만드는 것을 읽은 부분집합이다(소스).** 5절 `CustomerCard`. `conduit_show` 도구 자체와 Conduit 카드 스키마 전체는 읽기 허용 범위 밖이라 읽지 않았다. 그래서 계약은 모르는 `type`·`kind`·`role`·`tone`·키를 무시하고 그릴 수 없으면 `markdown`으로 대신 보이게 한다.
 
+### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
+
+조사 대상은 `~/.hermes/hermes-agent/` 소스뿐이다(`hermes_cli/plugins.py`, `hermes_cli/plugins_discovery.py`, `tools/skills_tool.py`, `tools/skills_tool_plugin.py`, `tui_gateway/server.py`). 실행은 하지 않았다(0.1절의 `소스` 등급). 경로는 그 저장소 루트 기준이다.
+
+- **등록(소스: `PluginContext.register_skill`).** 플러그인 폴더의 `__init__.py`의 `register(ctx)`가 `ctx.register_skill("format", <SKILL.md 경로>, description="…")`를 부른다. 시그니처는 `register_skill(name, path, description="", frontmatter=None)`이고, `name`에 `:`가 있거나 `[a-zA-Z0-9_-]+`가 아니면 `ValueError`, `path`가 없으면 `FileNotFoundError`다. 이름공간은 매니페스트 이름 `hejo_app`에서 자동으로 붙으므로 **부르는 이름은 `hejo_app:format`**(상수 `FORMAT_SKILL_NAME`)이다. 경로는 `str`이어도 받는다. 스킬은 `~/.hermes/skills/`에 **복사하지 않고** 시스템 프롬프트의 `<available_skills>`에도 들어가지 않는다(소스 docstring). 그래서 직원은 이름을 모르면 못 부르고, 9.4절의 첫 전달 안내가 이름을 알려 준다. `skills_list`에는 `category: "plugin"`으로 보인다. 파일은 `plugin/hejo_app/skills/format/SKILL.md`이고 내용은 1.11절의 11개 서식·쓰는 때·금지 사항(고객에게 보내는 글, 외부 전송 도구의 인자, 파일에 쓰는 내용에는 쓰지 않는다)을 담는다(문구는 P의 몫이며 계약은 이 조건만 정한다).
+- **등록 실패는 경고만(계약).** `register_skill`이 어떤 예외를 던져도(이름 충돌·`ValueError`·`FileNotFoundError` 등) 플러그인은 **경고 로그만 남기고** 시작을 이어 간다(대시보드 API 마운트·전달·9.4절 안내에 영향 없음). 이 경우 스킬만 안 보이고 안내는 그대로 붙는다(안내 자체에 핵심 서식 요약이 있다).
+- **`skill_view`에서 보이는가 → 확인(소스, 조건부).** `skill_view("hejo_app:format")`은 이름에 `:`가 있으면 `_resolve_plugin_skill`로 가서 `discover_plugins()`(멱등)를 부른 뒤 `PluginManager.find_plugin_skill("hejo_app:format")`이 돌려준 SKILL.md를 `_serve_plugin_skill`이 읽어 `{success, name: "hejo_app:format", content: "[Bundle context …]" + 본문, description, linked_files, …}`로 준다. 등록은 같은 레지스트리에 들어가므로 `register(ctx)`가 한 번 불렸다면 **같은 프로세스의 어느 세션이든** 보인다. 다만 **어느 플러그인이 로드되는가는 프로필 홈 기준**이다: tui_gateway는 프로필 세션의 턴을 `set_hermes_home_override(profile_home)` 안에서 돌리고(`tui_gateway/server.py`), 탐색은 `get_hermes_home()/"plugins"`(`plugins_discovery.collect_directory_manifests`)와 그 프로필 `config.yaml`의 `plugins.enabled`(`_get_enabled_plugins`, 목록이 없거나 이름이 없으면 로드하지 않음)·`plugins.disabled`를 본다. 그러므로 보이는 조건은 **(a) 그 직원 프로필 홈의 `plugins/`에 `hejo_app`이 있고 (b) 그 프로필의 `plugins.enabled`에 `hejo_app`이 있고 (c) `plugins.disabled`에 없고 (d) 스킬 `hejo_app:format`이 비활성 스킬 목록에 없는 것**이다. 플러그인 단위라고 해서 모든 프로필에 자동으로 보이는 것은 아니다(소스 기준): 시작 프로필 하나에만 설치돼 있으면 다른 직원 프로필의 세션에서는 `skill_view`가 실패 응답을 돌려줄 뿐 턴은 계속된다. 설치·활성화 범위는 3단계 배포 절차의 몫이다.
+- **등급: 소스**(0.1절). 임시 `HERMES_HOME`에서 `register(ctx)` → `PluginManager.find_plugin_skill`/`skill_view`가 보이는지의 실측은 P의 시험(가짜 ctx 등록, 실제 Hermes는 실행하지 않음)이 맡고, 실제 직원 프로필에서 보이는지는 실호스트 확인 항목이다. 새 `[미확인]` 행(13절)은 두지 않는다(소스로 확인됐고, 실패해도 전달이 깨지지 않는 부가 경로다).
+
+### 1.11 채팅 서식 렌더링 (앱 규칙, 10단계 추가 7)
+
+앱이 메시지 본문을 그리는 규칙이다. 서버·API는 서식을 모른다: `Message.text`는 직원이 쓴 **마크다운 원문 그대로**이고 플러그인은 변환하지 않는다. 크기·색·간격 같은 수치는 시안(`docs/changes/hejo-v1/markdown-mock.html`)과 앱 시험이 정하며 계약 밖이다.
+
+- **적용 범위.** 직원 답, 사용자 메시지, 고객 카드의 `markdown`(카드를 그릴 수 없을 때, 5절 `CustomerCard`). **대화 복사(H9)는 원문 마크다운 그대로**다(렌더링한 글자가 아니다).
+- **지원 서식(11개, 이 목록 밖은 일반 글이다).**
+  1. 제목 `#`·`##`·`###`
+  2. 굵게 `**…**`·기울임 `*…*`·취소선 `~~…~~`·밑줄 `<u>…</u>`
+  3. 인라인 코드 `` `…` ``
+  4. 글머리(`-`·`*`)·번호(`1.`) 목록(하위 목록은 들여쓰기 2단계까지)
+  5. 인용 `>`(첫 줄이 `누가 · 언제:` 꼴이면 작게 보인다)
+  6. 체크 `[ ]`·`[x]`(☐·☑)
+  7. 표(GFM `|` 표)
+  8. 글자 색 `<span color="빨강|주황|초록|파랑|보라">…</span>`(5색)
+  9. 코드 블록(```` ``` ````, 언어 표시)
+  10. 안내 상자 `> [!주의]`·`> [!참고]`·`> [!완료]`
+  11. `@직원`·`HJ001` 칩(누르면 그 직원 정보·주제로 간다)과 링크
+- **링크는 `http`·`https`만 연다**(기본 브라우저). 그 밖의 스킴(`javascript:`·`file:`·`mailto:` 등)은 글자로 둔다.
+- **HTML·스크립트는 실행하지 않는다.** 위 `<u>`·`<span color>` 두 태그만 서식이고 `<script>`·`<img>`를 포함한 그 밖의 HTML은 글자 그대로 보인다. 웹 보기를 쓰지 않는다.
+- **잘못 닫힌 서식은 원문 글자로 둔다**(사라지지 않는다). 스트리밍 중에는 조각마다 다시 그리고, 닫히지 않은 코드 블록은 끝까지 코드로 본다.
+- **큰 글(`RENDER_PLAIN_THRESHOLD_CHARS`=20000자 이상)은 서식 없이 일반 글로** 그린다(성능). 글자 선택과 복사는 된다.
+
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
 플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 두 인터페이스만 쓴다. 실제 구현(어댑터)에서만 Hermes 모듈을 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)를 쓴다. 실제 Hermes 설치·실행 금지.
@@ -270,6 +301,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `CUSTOMER_TITLE_ID_CHARS` | 6 | 세션 제목이 없을 때 주제 제목에 쓰는 세션 id 접미 글자 수 |
   | `CUSTOMER_CARD_UNREADABLE_TEXT` | `카드를 읽지 못했어요` | 보드를 읽지 못한 가져온 메시지의 `text` |
   | `CUSTOMER_CHANNEL_SOURCES` | `instagram`, `naver_talk` | 고객 채널 `sources`에 쓸 수 있는 값 |
+  | `FORMAT_GUIDE_MARKER` | `[HEJO 서식 안내]` | 첫 전달 서식 안내의 첫 줄(9.4절, 10단계 추가 7) |
+  | `FORMAT_GUIDE_MAX_LINES` | 8 | 서식 안내 최대 줄 수(마커 줄 포함) |
+  | `FORMAT_SKILL_NAME` | `hejo_app:format` | 공용 서식 스킬의 부르는 이름(1.10절). `register_skill`에는 접두 없는 `format`을 넘긴다 |
+  | `RENDER_PLAIN_THRESHOLD_CHARS` | 20000 | 이 글자 수 이상이면 앱이 서식 없이 일반 글로 그린다(앱 상수, 1.11절) |
 
   제한을 넘기는 이름·제목·본문은 `400 invalid_request`다.
 
@@ -291,7 +326,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/projects/{project_id}/members/{profile}` | DELETE | 직원 해제(담당이던 직원이면 담당이 비게 됨) | `plugin/members-remove-ok.json` | `plugin/members-remove-busy.json` |
 | `/projects/{project_id}/lead` | PUT | 담당 지정(멤버만 가능) | `plugin/lead-set-ok.json` | `plugin/lead-set-not-a-member.json` |
 | `/projects/{project_id}/lead` | DELETE | 담당 해제(멱등) | `plugin/lead-clear-ok.json` | `plugin/lead-clear-project-not-found.json` |
-| `/projects/{project_id}/customer-channel` | PUT | 고객 채널 연결 `{profile, sources}` → Project(통째로 바꿈, 멱등, 멤버만 가능, 한 프로필은 한 프로젝트에만) | `plugin/customer-channel-put-ok.json` | `plugin/customer-channel-put-invalid-source.json`, `plugin/customer-channel-put-not-a-member.json`, `plugin/customer-channel-put-in-use.json`, `plugin/customer-channel-put-project-not-found.json` |
+| `/projects/{project_id}/customer-channel` | PUT | 고객 채널 연결 `{profile, sources}` → Project(`profile`·`sources`를 통째로 바꿈, 멱등, 멤버만 가능, 한 프로필은 한 프로젝트에만. `connected_at`은 서버가 정하며 같은 프로필 재PUT은 유지) | `plugin/customer-channel-put-ok.json`, `plugin/customer-channel-put-replay.json` | `plugin/customer-channel-put-invalid-source.json`, `plugin/customer-channel-put-not-a-member.json`, `plugin/customer-channel-put-in-use.json`, `plugin/customer-channel-put-project-not-found.json` |
 | `/projects/{project_id}/customer-channel` | DELETE | 고객 채널 연결 해제 → Project(멱등, 만든 주제는 그대로) | `plugin/customer-channel-delete-ok.json` | `plugin/customer-channel-delete-project-not-found.json` |
 | `/projects/{project_id}/topics` | GET | 프로젝트별 주제 페이지(편명 내림차순, 필터 all/active/done) | `plugin/topics-list-ok.json`, `plugin/topics-list-customer.json` | `plugin/topics-list-invalid-cursor.json` |
 | `/projects/{project_id}/topics` | POST | 주제 생성(편명 자동 부여) | `plugin/topics-create-ok.json`, `plugin/topics-create-hj1000.json` | `plugin/topics-create-invalid.json`, `plugin/topics-create-project-not-found.json` |
@@ -318,8 +353,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
-| `/settings` | GET | 앱 공통 설정 조회 `{workspace_root}`(새 프로젝트 기본 폴더의 부모) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
-| `/settings` | PUT | 앱 공통 설정 저장 `{workspace_root}` → 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json` | `plugin/workspace-settings-put-invalid.json` |
+| `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
+| `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
 | `/summary` | GET | 오늘 DEPARTED 전환 수 | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
@@ -336,7 +371,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `profile str`, `display_name str`(Hermes 프로필의 `display_name`, 없으면 프로필 이름), `role str | null`(`researcher`·`writer`·`developer`·`assistant`·`analyst` 또는 Hermes의 `role`), `status`(직원 상태, 8절), `joined_at ts`.
 
 **CustomerChannel** (10단계)
-`profile str`(그 프로젝트의 멤버인 직원 프로필. 그 직원의 Hermes `state.db`에서 고객 세션을 찾는다), `sources str[]`(`instagram`·`naver_talk`의 비지 않은 부분집합, 중복 없음, 보낸 순서 유지). 한 프로필은 한 프로젝트에만 연결된다. 프로젝트의 `customer_channel`이 `null`이면 고객 채널을 쓰지 않는 프로젝트다.
+`profile str`(그 프로젝트의 멤버인 직원 프로필. 그 직원의 Hermes `state.db`에서 고객 세션을 찾는다), `sources str[]`(`instagram`·`naver_talk`의 비지 않은 부분집합, 중복 없음, 보낸 순서 유지), `connected_at ts`(**연결 시점**, 서버가 연결할 때 정한 UTC 시각. 다른 `ts`와 같은 형식 `YYYY-MM-DDTHH:MM:SSZ`, 초 단위. 값이 바뀌는 때는 `PUT /projects/{project_id}/customer-channel` 설명, 이 값을 쓰는 규칙은 6절 **고객 채널**이다). 한 프로필은 한 프로젝트에만 연결된다. 프로젝트의 `customer_channel`이 `null`이면 고객 채널을 쓰지 않는 프로젝트다.
 
 **Topic**
 `id`, `project_id`, `title str`, `flight_no int`, `flight_code str`(9.2절), `status`(주제 상태, 8절), `archived bool`, `agents str[]`(이 주제에 (주제,직원) 세션이 있는 프로필, 처음 받은 순서), `default_recipient {profile, reason} | null`(다음 멘션 없는 메시지를 받을 직원. `reason`은 `last_responder` 또는 `lead`), `pending_count int`(이 주제의 대기 중인 허락·질문 수), `created_at`, `updated_at`, `last_message_at ts | null`, `origin TopicOrigin | null`(고객 채널에서 만든 주제의 출처, 10단계. 그 밖의 주제는 `null`).
@@ -367,8 +402,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **AgentConfig** (7단계)
 `profile str`, `model {provider str, id str} | null`(그 프로필의 기본 모델. 지정이 없으면 `null`), `reasoning str | null`(그 프로필의 기본 추론 수준, 지정이 없으면 `null`, 추론이 꺼져 있으면 `"none"`. `PUT`은 `none`도 받는다), `approvals {mode, timeout}`(`mode`는 `manual`·`smart`·`off`, `timeout`은 초 단위 정수 1~3600. 설정이 없으면 Hermes 기본 `smart`·300), `toolsets [{name str, enabled bool, configured bool}]`(`configured: false`는 연결이 필요하다는 뜻), `skills [{name str, enabled bool}]`. 직원 정보(`GET /agents/{profile}`)의 툴셋·스킬과 같은 출처(`HermesAdmin.list_toolsets`·`list_skills`)이다.
 
-**WorkspaceSettings** (7단계)
-`workspace_root str`(새 프로젝트 기본 폴더의 부모. 서버 Mac의 절대 경로, `~`를 펼친 값. 저장한 적이 없으면 `~/HEJO`를 펼친 값).
+**WorkspaceSettings** (7단계, 10단계 추가 7에서 `format_guide` 추가)
+`workspace_root str`(새 프로젝트 기본 폴더의 부모. 서버 Mac의 절대 경로, `~`를 펼친 값. 저장한 적이 없으면 `~/HEJO`를 펼친 값), `format_guide bool`(직원 답 서식 안내를 첫 전달에 붙일지, 9.4절. 저장한 적이 없으면 `true`). 응답은 항상 두 키가 다 든다.
 
 **Delivery**
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
@@ -398,8 +433,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?, workspace_path?}`(하나 이상) → `Project`. `workspace_path`는 위와 같은 검증을 받고(자기 자신이 이미 쓰는 같은 폴더는 허용), 그 프로젝트에 `running` 전달이 있으면 `409 project_busy`. 바뀌면 쉬고 있는 (주제, 직원) 세션은 `HermesRunner.set_cwd`로 옮기고 이후 새 세션은 새 폴더로 연다. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
 - `POST /projects/{project_id}/members` `{profiles: [..]}`(1~20개) → `Project`. 이미 멤버면 무시(멱등). `DELETE /projects/{project_id}/members/{profile}` → `Project`. 그 직원에게 대기·실행 중인 전달이나 대기 중인 허락·질문이 이 프로젝트에 있으면 `409 member_busy`. 해제한 직원이 담당이었으면 담당은 **비게 된다**(다른 직원으로 대체하지 않는다). 멤버가 아니던 직원 해제는 멱등으로 성공한다.
 - `PUT /projects/{project_id}/lead` `{profile}` → `Project`(멤버만, 아니면 `422 not_a_member`). `DELETE .../lead` → 담당이 비게 된 `Project`(멱등).
-- `PUT /projects/{project_id}/customer-channel` `{profile: str, sources: [str]}` → `200 Project`(10단계). 그 프로젝트의 고객 채널을 `{profile, sources}`로 **통째로 바꾼다**(멱등. 이미 연결돼 있으면 같은 프로젝트에 한해 값만 바뀐다. 첫 연결도 `200`이다). `profile`은 그 프로젝트의 멤버여야 하고 아니면 `422 not_a_member`(`details.profiles`, 기존 코드 재사용). `sources`는 `instagram`·`naver_talk`의 **비지 않은** 부분집합이다: 비었거나 모르는 값이 있으면 `400 invalid_value`(`details.field`: `sources`). 같은 값이 겹치면 처음 것만 남기고 순서를 유지한다 `[가정·에이전트 제안]`. **한 프로필은 한 프로젝트에만 연결된다**: 다른 프로젝트가 이미 그 프로필로 연결돼 있으면 `409 customer_channel_in_use`(`details.profile`, `details.project_id`=이미 연결된 프로젝트). 필드 누락·타입 오류(`profile`이 문자열이 아님, `sources`가 문자열 배열이 아님)·모르는 필드는 `400 invalid_request`(`details.field`). 검사 순서는 없는 프로젝트(`404 project_not_found`) → 본문 형식 → `sources` 값 → 멤버 → 사용 중이고, 모두 아무것도 저장하기 전에 한다. 연결하면 다음 발견 주기(`CUSTOMER_POLL_SECONDS`) 안에 그 프로필의 고객 세션을 찾기 시작한다(아래 **고객 채널**). 이벤트는 없다(담당 지정과 같다. 클라이언트는 응답의 `Project`로 갱신한다).
-- `DELETE /projects/{project_id}/customer-channel`(본문 없음) → `200 Project`(`customer_channel: null`). 이미 연결이 없어도 `200`(멱등). 없는 프로젝트는 `404 project_not_found`. **이미 만들어진 고객 주제와 가져온 메시지는 그대로 둔다.** 끊으면 발견·가져오기만 멈추고 그 주제에 글을 보내는 일은 계속 된다. 다시 연결하면 이미 묶인 주제는 그대로 이어지고(`message_uid`로 중복 없이) 새 세션만 새 주제가 된다.
+- `PUT /projects/{project_id}/customer-channel` `{profile: str, sources: [str]}` → `200 Project`(10단계). 그 프로젝트의 고객 채널을 `{profile, sources}`로 **통째로 바꾼다**(멱등. 이미 연결돼 있으면 같은 프로젝트에 한해 값만 바뀐다. 첫 연결도 `200`이다). 요청 본문에는 `connected_at`이 없다(모르는 필드이므로 `400 invalid_request`). 응답의 `customer_channel.connected_at`은 **서버가 정한다**(보완 1, 연결 시점 기준): (a) 이 프로젝트에 연결이 없었으면(첫 연결, `DELETE` 뒤, 연결 프로필을 멤버에서 해제해 연결이 끊긴 뒤) **지금 시각**으로 새로 정한다. (b) 이미 연결돼 있고 `profile`이 같으면 **값을 바꾸지 않는다** — `sources`까지 같은 재PUT(멱등)은 물론, `sources`만 바꾼(출처를 더하거나 뺀) PUT도 그대로다 `[가정·에이전트 제안: 출처를 더하는 일을 새 연결로 보지 않는다. 사용자가 고객 채널 연결을 켠 시점이 기준이라는 결정(10단계 보완 1)을 따르되, 출처 추가 때마다 이미 가져온 흐름의 기준이 옮겨 가면 혼란스럽기 때문이다. 한 가지 결과: 나중에 더한 출처에 연결 시점 이후의 고객 행이 이미 있으면 그 세션은 다음 발견 주기에 주제가 된다]`. (c) `profile`이 바뀌면 **지금 시각**으로 새로 정한다. 응답이 `200`이 아니면 아무것도 저장하지 않으므로 `connected_at`도 그대로다. `profile`은 그 프로젝트의 멤버여야 하고 아니면 `422 not_a_member`(`details.profiles`, 기존 코드 재사용). `sources`는 `instagram`·`naver_talk`의 **비지 않은** 부분집합이다: 비었거나 모르는 값이 있으면 `400 invalid_value`(`details.field`: `sources`). 같은 값이 겹치면 처음 것만 남기고 순서를 유지한다 `[가정·에이전트 제안]`. **한 프로필은 한 프로젝트에만 연결된다**: 다른 프로젝트가 이미 그 프로필로 연결돼 있으면 `409 customer_channel_in_use`(`details.profile`, `details.project_id`=이미 연결된 프로젝트). 필드 누락·타입 오류(`profile`이 문자열이 아님, `sources`가 문자열 배열이 아님)·모르는 필드는 `400 invalid_request`(`details.field`). 검사 순서는 없는 프로젝트(`404 project_not_found`) → 본문 형식 → `sources` 값 → 멤버 → 사용 중이고, 모두 아무것도 저장하기 전에 한다. 연결하면 다음 발견 주기(`CUSTOMER_POLL_SECONDS`) 안에 그 프로필의 고객 세션을 찾기 시작한다(아래 **고객 채널**). 이벤트는 없다(담당 지정과 같다. 클라이언트는 응답의 `Project`로 갱신한다).
+- `DELETE /projects/{project_id}/customer-channel`(본문 없음) → `200 Project`(`customer_channel: null`). 이미 연결이 없어도 `200`(멱등). 없는 프로젝트는 `404 project_not_found`. **이미 만들어진 고객 주제와 가져온 메시지는 그대로 둔다.** 끊으면 발견·가져오기만 멈추고 그 주제에 글을 보내는 일은 계속 된다. 다시 연결하면 `connected_at`이 새로 정해지고, 이미 묶인 주제는 그대로 이어지며(`message_uid`로 중복 없이) 그 주제에는 새 `connected_at` 이후의 고객 행만 더 가져온다(끊어 둔 동안 생긴 행은 가져오지 않는다). 새 주제는 새 `connected_at` 이후의 고객 행이 있는 세션에만 생긴다.
 - **연결과 다른 프로젝트 변경의 관계(10단계).** 연결 프로필을 `DELETE /projects/{project_id}/members/{profile}`로 해제하면 **고객 채널도 함께 비게 된다**(`customer_channel: null`, 만든 주제는 그대로. 담당이 비게 되는 것과 같은 방식) `[가정·에이전트 제안]`. `workspace_path`를 바꾸면 이후 발견은 새 폴더 기준이고 이미 묶인 주제는 그대로다. 프로젝트를 삭제하면 고객 주제도 함께 지워지고 연결도 사라진다(Hermes 세션은 지우지 않는다. 같은 프로필을 다시 연결하면 그 세션에 새 주제가 생긴다).
 
 **주제**
@@ -456,7 +491,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **직원 툴셋·스킬 켜기(7단계)** `PUT /agents/{profile}/toolsets/{name}` `{enabled: bool}` → `200 {name, enabled, configured}`, `PUT /agents/{profile}/skills/{name}` `{enabled: bool}` → `200 {name, enabled}`. 응답은 바꾼 뒤 다시 읽은 값이다. 그 프로필의 Hermes 목록(`HermesAdmin.list_toolsets`·`list_skills`)에 없는 `name`은 `400 invalid_value`(`details.field`: `name`)다(새 코드를 늘리지 않는다). `enabled`가 불리언이 아니거나 모르는 필드는 `400 invalid_request`. 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`. `configured: false`인 툴셋도 켤 수 있고(고용과 달리 막지 않는다) 응답의 `configured`가 그 사실을 알려 준다.
 
-**앱 공통 설정(7단계)** `GET /settings` → `200 {workspace_root}`(5절 `WorkspaceSettings`). `PUT /settings` `{workspace_root: str}` → `200 {workspace_root}`(같은 모양, 저장된 값). `workspace_root`는 `~`를 펼치고 실제 경로(realpath)로 바꾼 값이 **홈 폴더 아래**여야 한다(홈은 6절 작업 폴더와 같은 뜻: 플러그인 프로세스의 `~`). 없는 폴더는 **만든다**(상위 폴더까지). 이미 있는데 폴더가 아니면 `400 invalid_workspace`(`details.reason`: `not_a_directory`), 홈 밖이면 `outside_home`, 만들 수 없으면 `not_found`. 문자열이 아니거나 비었거나 모르는 필드면 `400 invalid_request`. 저장은 플러그인 DB `meta`의 `workspace_root`(10절)이고 새 프로젝트 기본 폴더 계산(6절)에 바로 반영된다. 검증이 실패하면 아무것도 저장·생성하지 않는다.
+**앱 공통 설정(7단계, 10단계 추가 7에서 `format_guide` 추가)** `GET /settings` → `200 {workspace_root, format_guide}`(5절 `WorkspaceSettings`). `PUT /settings` `{workspace_root?: str, format_guide?: bool}` → `200 {workspace_root, format_guide}`(같은 모양, 저장된 값). **부분 저장이다**: 보낸 필드만 바꾸고 안 보낸 필드는 그대로 두며, 둘 다 없는 본문(`{}`·본문 없음)은 `400 invalid_request`다. 둘 다 보내면 검증을 모두 통과해야 둘 다 저장한다(하나라도 실패하면 아무것도 저장·생성하지 않는다). **`format_guide`**는 불리언이어야 하고, 아니면(`"no"`·`0`·`null` 포함) `400 invalid_value`(`details.field`: `format_guide`)다. 저장은 플러그인 DB `meta`의 `format_guide`(값 `"1"`·`"0"`, 키가 없으면 `true`, 10절)이고 **다음 전달부터** 반영된다(이미 안내를 붙인 세션을 되돌리지 않는다, 9.4절). `workspace_root`는 `~`를 펼치고 실제 경로(realpath)로 바꾼 값이 **홈 폴더 아래**여야 한다(홈은 6절 작업 폴더와 같은 뜻: 플러그인 프로세스의 `~`). 없는 폴더는 **만든다**(상위 폴더까지). 이미 있는데 폴더가 아니면 `400 invalid_workspace`(`details.reason`: `not_a_directory`), 홈 밖이면 `outside_home`, 만들 수 없으면 `not_found`. `workspace_root`가 문자열이 아니거나 비었거나 모르는 필드가 있으면 `400 invalid_request`. 저장은 플러그인 DB `meta`의 `workspace_root`(10절)이고 새 프로젝트 기본 폴더 계산(6절)에 바로 반영된다. 검증이 실패하면 아무것도 저장·생성하지 않는다.
 
 **전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
 
@@ -475,12 +510,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
    - **뿌리 세션**이다(압축 계보의 맨 앞. 압축으로 이어진 뒤쪽 세션은 따로 주제가 되지 않는다).
    - `cwd`의 실제 경로(realpath)가 프로젝트 `workspace_path`의 실제 경로와 같다(`cwd`가 없으면 아니다).
    - Hermes 쪽 보관·숨김 표시는 조건이 아니다 `[가정·에이전트 제안]`.
+   - **연결 시점 이후의 고객 행이 있다**(10단계 보완 1): 그 세션의 기록(뿌리부터 압축 계보 전체)에 **`role`이 `assistant`이고 `display_metadata.customer_delivery_id`가 있고 `timestamp ≥ connected_at`인 행**이 하나 이상 있다. 이 행은 아래 **가져오기**가 가져올 행과 같은 규칙의 행이다. `timestamp`는 Hermes 행의 epoch 초이고 `connected_at`을 epoch 초로 바꿔 비교한다(`connected_at`은 초 단위로 내리므로 같은 초의 행은 `≥`로 들어온다 `[가정·에이전트 제안]`). 연결 전부터 있던 세션이라도 이 행이 없으면 주제를 만들지 않고 다음 주기에 다시 본다. 연결 전부터 있던 고객이 다시 문의해 새 고객 행이 생기면 그때 주제가 생긴다. 기록을 읽는 것은 `CustomerSessionReader.read_history`(2절)이고 인터페이스는 바뀌지 않는다.
    - **주제 제목** = Hermes 세션 제목의 앞뒤 공백을 정리한 값(120자를 넘으면 앞 120자). 제목이 없거나 비면 `고객 <source> <접미>`이고 `<접미>`는 세션 id에서 `<source>_` 접두를 뗀 나머지의 앞 `CUSTOMER_TITLE_ID_CHARS`(6)자다(접두가 없으면 id의 앞 6자) `[가정·에이전트 제안: 핸드오프의 'id 앞 6자'를 접두를 뗀 값으로 해석했다. 세션 id가 항상 <source>_로 시작해서 id 앞 6자는 같은 출처의 모든 세션에서 같아지기 때문이다]`. 제목은 만들 때만 정하고 이후 Hermes 제목이 바뀌어도 따라가지 않는다(사용자는 `PATCH /topics/{id}`로 바꿀 수 있다).
    - **주제 만들기.** `origin` = `{kind: "customer", source: <세션 source>, hermes_session_id: <뿌리 id>}`. 편명(9.2절)·`topic_count`·상태(`DEPARTED`)는 일반 주제와 같고 `topic.updated`(`reason: "created"`)가 나간다. **(주제, 직원) 세션을 연결 프로필로, `hermes_session_id`를 뿌리 id로 미리 묶는다**(`topic_sessions` 행을 주제와 함께 만든다. 그래서 `Topic.agents`는 처음부터 `[연결 프로필]`이다). **HEJO는 고객 세션 때문에 `open_session`을 부르지 않는다(새 Hermes 세션을 만들지 않는다).**
-   - **유일성.** 같은 Hermes 세션에 주제는 하나뿐이다(`UNIQUE`). 이미 주제가 있는 세션은 어느 프로젝트의 주제든 건너뛴다. 사용자가 **보관한 주제는 다시 만들지 않는다**. 고객이 다시 문의하면(아래 가져오기에서 새 대상 행이 생기면) 그 주제를 되살린다(보관 해제 + `topic.updated`, `reason: "unarchived"`, 그 뒤에 새 메시지).
-   - 연결 직후의 첫 발견이 이미 있던 고객 세션을 보아도 같은 규칙으로 주제를 만든다. 기존 hejo의 대화·주제는 가져오지 않는다.
+   - **유일성.** 같은 Hermes 세션에 주제는 하나뿐이다(`UNIQUE`). 이미 주제가 있는 세션은 어느 프로젝트의 주제든 건너뛴다. 사용자가 **보관한 주제는 다시 만들지 않는다**. 고객이 다시 문의하면(아래 가져오기에서 **`connected_at` 이후의, 아직 가져오지 않은** 새 대상 행이 생기면) 그 주제를 되살린다(보관 해제 + `topic.updated`, `reason: "unarchived"`, 그 뒤에 새 메시지). 새 대상 행이 없으면 되살리지 않는다.
+   - **연결 직후의 첫 발견은 이미 있던 고객 세션으로 주제를 만들지 않는다**(위 연결 시점 조건. 연결 전 행만 있는 세션은 대상이 아니다. 사용자 결정 '기존 주제·대화는 가져오지 않음, 새 DM부터'). 기존 hejo의 대화·주제도 가져오지 않는다.
    - 읽기 실패(`state.db` 없음·잠김·손상, 세션 없음)는 그 주기를 건너뛰고 다음 주기에 다시 한다. 사용자에게 오류로 올리지 않고 플러그인 로그에 사유 코드만 남기며 `/health`를 실패시키지 않는다.
-2. **가져오기(카드·글).** 묶인 주제(보관된 것 포함)마다 같은 주기에 Hermes 기록을 읽는다(뿌리부터 압축 계보 전체, 오래된 것부터). 그중 **`role`이 `assistant`이고 `display_metadata.customer_delivery_id`가 있는 행만** 가져온다. 이 행들이 고객 채널이 턴 밖에서 붙인 고객 카드·알림이다. **HEJO 턴의 답은 이미 스트리밍으로 저장되므로 가져오지 않는다.** 이미 가져온 행(DB 열 `messages.hermes_message_uid`, 값은 Hermes `message_uid`, 없으면 `id:<행 id>`)은 건너뛴다(`UNIQUE`). 행마다 직원 메시지 하나를 5절 규칙대로 만든다(`author_kind: "agent"`, `author_profile` = 연결 프로필, `delivery_id: null`, `state: "completed"`, `created_at`·`completed_at` = 그 행의 시각(UTC), `seq` = 그 주제의 다음 순번).
+2. **가져오기(카드·글).** 묶인 주제(보관된 것 포함)마다 같은 주기에 Hermes 기록을 읽는다(뿌리부터 압축 계보 전체, 오래된 것부터). 그중 **`role`이 `assistant`이고 `display_metadata.customer_delivery_id`가 있고 `timestamp ≥ connected_at`인 행만** 가져온다(10단계 보완 1. **연결 전 행은 가져오지 않는다**. 이미 가져온 행은 `connected_at`이 바뀌어도 그대로 둔다. 비교는 발견과 같다). 이 행들이 고객 채널이 턴 밖에서 붙인 고객 카드·알림이다. **HEJO 턴의 답은 이미 스트리밍으로 저장되므로 가져오지 않는다.** 이미 가져온 행(DB 열 `messages.hermes_message_uid`, 값은 Hermes `message_uid`, 없으면 `id:<행 id>`)은 건너뛴다(`UNIQUE`). 행마다 직원 메시지 하나를 5절 규칙대로 만든다(`author_kind: "agent"`, `author_profile` = 연결 프로필, `delivery_id: null`, `state: "completed"`, `created_at`·`completed_at` = 그 행의 시각(UTC), `seq` = 그 주제의 다음 순번).
    - **`conduit_show` 도구 호출이 있는 행**(`tool_calls`에 `function.name == "conduit_show"`): `function.arguments`(JSON 문자열)를 보드 `{cards, next, markdown}`로 읽어 `card` = 그 보드, `text` = `markdown`. `next`가 없으면 `[]`, `markdown`이 없으면 `""`로 본다.
    - **도구 호출이 없는 행**: `card: null`, `text` = 행의 본문(`content`). 본문이 문자열이 아니거나 비어 있으면 가져오지 않는다.
    - **보드를 읽지 못하면**(`arguments`가 JSON이 아님·객체가 아님·`cards`가 비지 않은 배열이 아님·`next`가 문자열 배열이 아님·`markdown`이 문자열이 아님): `card: null`, `text` = `CUSTOMER_CARD_UNREADABLE_TEXT`(`카드를 읽지 못했어요`)로 저장하고 로그에 **행 id와 사유 코드**(`invalid_json`·`not_an_object`·`invalid_cards`·`invalid_next`·`invalid_markdown`)만 남긴다. 원문은 저장하지 않는다.
@@ -572,9 +608,21 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 한 직원의 Hermes 세션은 다른 직원의 발화를 모른다. 전달을 시작할 때 플러그인은 그 (주제,직원) 세션이 아직 보지 못한 메시지(`topic_sessions.last_seen_seq`보다 `seq`가 큰, 작성자가 수신자 본인이 아닌 메시지: 다른 직원의 답과 이 직원에게 보내지 않은 사용자 메시지, 이번 전달의 사용자 메시지는 제외)를 모아 `context_block`으로 앞에 붙인다.
 
+- 첫 전달이면 9.4절의 서식 안내가 이 블록 **앞에** 붙는다(아래 한도와 `last_seen_seq`는 이 블록 본문에만 해당한다).
 - 한 줄에 한 발화 `작성자: 본문` 형식, 오래된 것부터.
 - 블록 전체가 `CONTEXT_ATTACH_MAX_CHARS`(4000, 유니코드 코드포인트)를 넘으면 **오래된 발화부터** 통째로 버리고, 가장 최근 발화 하나가 혼자 넘으면 그 발화를 앞에서 잘라 한도에 맞춘다.
 - 고객 주제에서 가져온 직원 메시지는 작성자가 수신자 본인(연결 프로필)이라 이 블록에 들어가지 않는다(그 세션은 이미 그 카드를 Hermes 기록으로 가지고 있다). 사용자 본문 `text`는 블록 뒤에 그대로 붙고 잘리지 않는다. 전달이 끝나면 `last_seen_seq`를 그 직원 답의 `seq`로 올린다. 다만 그 사이 동시에 진행 중인 다른 답이 더 작은 `seq`를 가진 채 아직 끝나지 않았다면 그 답을 놓치지 않도록 **그 앞까지만** 올린다.
+
+### 9.4 첫 전달 서식 안내 (10단계 추가 7)
+
+직원 답이 1.11절의 서식을 쓰도록, 플러그인은 (주제, 직원) 세션의 **첫 전달**에 짧은 서식 안내를 `context_block` 맨 앞에 붙인다. 안내가 직원이 쓰는 서식을 정하는 유일한 경로이며 사용자 메시지·저장·화면에는 나타나지 않는다.
+
+1. **언제 붙이는가.** 전달을 시작할 때 **`format_guide`가 `true`(6절 앱 공통 설정)이고 그 (주제, 직원) 행의 `topic_sessions.format_guide_sent_at`이 `NULL`이면** 붙인다. 같은 세션에는 한 번만 붙는다. 고객 채널 주제(`Topic.origin.kind == "customer"`)에도 똑같이 붙는다. `format_guide`가 `false`이면 붙이지 않고 표시도 바꾸지 않는다(나중에 켜면 그 세션의 다음 전달에 붙는다). 끄기·켜기는 이미 붙인 안내를 되돌리지 않는다.
+2. **어디에 붙이는가.** 최종 `context_block` = 안내 + 빈 줄 하나(`\n\n`) + 9.3절의 맥락 블록(있으면). 맥락 블록이 없으면 안내만이 `context_block`이다. `CONTEXT_ATTACH_MAX_CHARS`는 맥락 블록 본문에만 적용되고 안내는 세지도 자르지도 않는다. 사용자 본문 `text`, 저장되는 사용자 메시지, `last_seen_seq`, 이벤트는 그대로다.
+3. **안내의 모양(계약은 속성만 정한다. 문구는 P가 상수로 둔다).** 줄 수 8 이하(`FORMAT_GUIDE_MAX_LINES`, `\n`으로 나눈 줄, 빈 줄 포함), **첫 줄은 `[HEJO 서식 안내]`(`FORMAT_GUIDE_MARKER`)로 시작한다**(같은 줄에 한 문장이 이어져도 된다). 본문에 반드시 들어가는 것: (a) 이 세션 채팅 답에서 쓰는 서식의 요약(제목·굵게·인라인 코드·목록·인용·표·코드 블록·글자 색·안내 상자), (b) 부분 문자열 `skill_view('hejo_app:format')`(자세한 규칙은 스킬, 안 보이면 이 요약만 따른다는 뜻 포함), (c) 부분 문자열 `고객에게 보내는 글`과 `쓰지 않`이 같은 줄에 있는 금지 문장(고객에게 보내는 글, 외부 전송 도구의 인자, 파일에 쓰는 내용에는 이 서식을 쓰지 않는다). 실제 값(이름·경로·키)은 들어가지 않는다.
+4. **표시 열.** `topic_sessions.format_guide_sent_at` — `TEXT` `NULL` 허용, `ts`(`YYYY-MM-DDTHH:MM:SSZ`). `NULL`은 아직 안 붙임, 값은 붙인 시각이다. 열 추가 이행은 10절 **스키마 3 안의 열 추가(추가 7)** 를 따른다. 이행 직후 기존 세션은 모두 `NULL`이므로 켜져 있으면 각 세션의 다음 전달에 한 번 붙는다(그 세션 기록에는 안내가 없었으므로 맞다).
+5. **언제 표시하는가.** 안내를 붙인 턴을 러너가 시작했다고 알린 뒤(`started` 이벤트, 2절)에 **지금 시각으로 채운다.** 그 전에 전달이 실패하면(예: `hermes_unavailable`로 턴이 시작되지 못함) `NULL` 그대로이므로 재시도·다음 전달에 다시 붙는다. 표시 확인과 쓰기는 한 번의 DB 트랜잭션 단위로 해서 같은 세션에 안내가 두 번 붙지 않게 한다(같은 세션의 전달은 6절 `mode` 규칙으로 직렬이다).
+6. **언제 `NULL`로 지우는가.** (a) `POST /topics/{topic_id}/agents/{profile}/compress`가 `compressed: true`로 끝나면 그 세션의 표시를 `NULL`로 한다(압축이 앞부분을 요약으로 바꾸므로 다음 전달에 다시 붙는다). `compressed: false`·`409 agent_busy`는 바꾸지 않는다. (b) `[가정·에이전트 제안]` (주제, 직원)의 `hermes_session_id`가 새 세션으로 바뀌면(세션을 새로 만든 경우) `NULL`로 한다. Hermes가 턴 도중 자동으로 압축하는 것은 플러그인이 알 수 없으므로 지우지 않는다(한계).
 
 ## 10. 저장 관계
 
@@ -601,12 +649,17 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **스키마 버전 1 → 2.** 위 세 표와 필요한 컬럼이 더해지면 `schema_version`이 `2`가 된다(`/health`의 `schema_version`). 버전 1의 기존 DB는 **데이터를 보존하며 제자리에서** 올린다(`db_epoch`는 바뀌지 않는다). 기존 메시지는 `activities: []`, `activities_truncated: false`로 읽힌다. 같은 이행에서 `projects.workspace_path`가 더해지고, **`workspace_path`가 없는 기존 프로젝트마다 6절의 기본 폴더(`<workspace_root>/<안전한 이름>`, 설정이 없으면 `~/HEJO/<안전한 이름>`)를 만들어 채운다**(버전은 그대로 2. 플러그인 시작 때 `workspace_path`가 빈 프로젝트가 있으면 같은 처리를 한다). 폴더는 개인 칸(서버 Mac의 사용자 폴더)이며 저장소에 들어가지 않는다.
 
 **10단계(고객 채널)에서 더해진 저장.** 새 표는 없다. 아래 열 이름이 계약이다(모두 `NULL` 허용).
-- `projects.customer_channel` — `TEXT`, JSON `{"profile": …, "sources": […]}`. 연결이 없으면 `NULL`. API의 `Project.customer_channel`이다.
+- `projects.customer_channel` — `TEXT`, JSON `{"profile": …, "sources": […]}`. 연결이 없으면 `NULL`. API의 `Project.customer_channel`이다(`connected_at`은 JSON이 아니라 아래 열에 둔다).
+- `projects.customer_connected_at` — `TEXT`, `ts`(`YYYY-MM-DDTHH:MM:SSZ`). 연결 시점(보완 1). 불변식: `customer_channel`이 `NULL`일 때에만 `NULL`이다. API의 `Project.customer_channel.connected_at`이다. 연결 규칙(PUT)은 6절·`PUT …/customer-channel` 설명을 따른다.
 - `topics.origin` — `TEXT`, JSON `{"kind": "customer", "source": …, "hermes_session_id": …}`. 고객 주제가 아니면 `NULL`. API의 `Topic.origin`이다. `topics.origin_session_id` — `TEXT`, `origin`의 `hermes_session_id`를 풀어 둔 열이고 **`UNIQUE`**(`NULL`은 여럿 허용)다. 같은 Hermes 세션에 주제는 하나뿐이다. 주제를 지우면(프로젝트 삭제) 같이 사라져 같은 세션에 새 주제를 다시 만들 수 있다.
 - `messages.card` — `TEXT`, 보드 JSON 원문(`{cards, next, markdown}`). 카드가 없는 메시지는 `NULL`. API의 `Message.card`다.
 - `messages.hermes_message_uid` — `TEXT`, 가져온 메시지의 Hermes `message_uid`(없던 행은 `id:<Hermes 행 id>`). **`UNIQUE(topic_id, hermes_message_uid)`**(`NULL`은 여럿 허용). 가져온 메시지의 중복 방지 키이고 HEJO가 만든 메시지는 `NULL`이다.
 
 **스키마 버전 2 → 3.** 위 열이 더해지면 `schema_version`이 `3`이 된다(`/health`의 `schema_version`). 버전 2(또는 1)의 기존 DB는 **데이터를 보존하며 제자리에서** 올린다(1이면 1→2를 거쳐 3, `db_epoch`는 바뀌지 않는다). 이행 뒤 모든 기존 프로젝트는 `customer_channel: null`, 모든 기존 주제는 `origin: null`, 모든 기존 메시지는 `card: null`(`hermes_message_uid`도 `NULL`)로 읽힌다. 이행은 고객 세션을 찾거나 Hermes를 읽지 않는다(연결이 없으므로 발견도 아무것도 하지 않는다). 가져오기 상태는 DB에 따로 두지 않아도 된다(`messages.hermes_message_uid`가 중복을 막는다).
+
+**스키마 3 안의 열 추가(10단계 보완 1, 번호는 올리지 않는다).** `projects.customer_connected_at`은 스키마 번호 `3`을 그대로 둔 채 더해진다. 그래서 **이미 `schema_version`이 `3`인 DB(보완 1 이전에 만들어진 실호스트 DB)에는 열만 추가하는 이행이 필요하다**: 플러그인은 **시작할 때마다** `projects`에 이 열이 있는지 보고(예: `PRAGMA table_info`) 없으면 `ALTER TABLE projects ADD COLUMN customer_connected_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 열을 더한 직후와 그 뒤 시작 때마다 **`customer_channel`이 있는데 `customer_connected_at`이 `NULL`인 프로젝트는 그 시각(이행·시작 시각)으로 채운다**(연결이 없으면 `NULL`로 둔다). 2(또는 1)에서 올리는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 번호를 올리지 않는 근거: 스키마 3은 아직 배포 전 실호스트에 막 들어간 상태라 고객 채널 연결이 0개이고, 열 추가가 읽기·쓰기를 깨지 않는다(새 열은 `NULL` 허용). 한계: 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단해야 하고, 보완 1 이전 빌드로 되돌리면 그 빌드는 이 열을 쓰지 않으므로 그 사이의 연결은 위 채움 규칙(시작 시각)이 대신한다.
+
+**스키마 3 안의 열 추가(10단계 추가 7, 번호는 올리지 않는다).** `topic_sessions.format_guide_sent_at`(`TEXT`, `NULL` 허용, 9.4절)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 보완 1의 `customer_connected_at`과 같은 방식이다: 플러그인은 **시작할 때마다** `topic_sessions`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE topic_sessions ADD COLUMN format_guide_sent_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB(1·2에서 올리는 DB 포함)는 3으로 올리는 이행이 이 열을 처음부터 만든다. 새 열은 `NULL` 허용이라 기존 행이 모두 `NULL`로 읽히고 읽기·쓰기를 깨지 않는다. 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단한다. 앱 공통 설정 `format_guide`는 새 표·열 없이 기존 `meta(key, value)`의 키 `format_guide`(값 `"1"`·`"0"`)에 둔다. 키가 없으면 `true`다.
 
 대화 원본은 이 DB의 메시지 목록이고, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 한 전달에서 직원 답 메시지는 전달이 `running`이 될 때 만들어지고(`messages.state = streaming`), 전달이 끝나면 `completed`·`failed`·`cancelled`(Hermes `interrupted`)로 닫힌다. 전달이 Hermes를 부르기도 전에 실패해도 직원 답 메시지는 `failed`로 만들어져 모든 전달이 답 메시지를 갖는다.
 
@@ -680,7 +733,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | (Hermes 본체) | 400 | Host 헤더 불일치 `{"detail": ...}` | 연결 설정 문제 |
 | (Hermes 본체) | 404 `Plugin not found` | `hejo_app`이 `plugins.enabled`에 없음 | 플러그인 미설치·미활성 |
 | `invalid_request` | 400 | 본문·쿼리 검증 실패(`details.field`) | 요청 오류(사용자 수정) |
-| `invalid_value` | 400 | 설정 값이 허용 집합 밖(주제별 설정, 직원 기본 설정의 `model`(`null`)·`approvals.mode`·`approvals.timeout`·`reasoning`, 툴셋·스킬 `name`이 Hermes 목록에 없음, 고객 채널 `sources`가 비었거나 모르는 값을 가짐 — `details.field`: `sources`) | 요청 오류 |
+| `invalid_value` | 400 | 설정 값이 허용 집합 밖(주제별 설정, 직원 기본 설정의 `model`(`null`)·`approvals.mode`·`approvals.timeout`·`reasoning`, 툴셋·스킬 `name`이 Hermes 목록에 없음, 고객 채널 `sources`가 비었거나 모르는 값을 가짐 — `details.field`: `sources`, 앱 공통 설정 `format_guide`가 불리언이 아님 — `details.field`: `format_guide`) | 요청 오류 |
 | `unsupported_setting` | 400 | 설정에 모르는 필드 | 요청 오류 |
 | `invalid_cursor` | 400 | 커서·`since` 형식 오류, 다른 목록의 커서, 필터 불일치 | 첫 페이지부터 다시 |
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
@@ -810,8 +863,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/customer-channel-put-in-use.json` | http | false | 그 프로필이 다른 프로젝트의 고객 채널에 이미 연결됨(409 customer_channel_in_use) |
 | `plugin/customer-channel-put-invalid-source.json` | http | false | 모르는 출처(400 invalid_value, details.field sources) |
 | `plugin/customer-channel-put-not-a-member.json` | http | false | 멤버가 아닌 직원(422) |
-| `plugin/customer-channel-put-ok.json` | http | false | 고객 채널 연결(instagram·naver_talk, 담당 mira): `customer_channel`이 채워진 Project |
+| `plugin/customer-channel-put-ok.json` | http | false | 고객 채널 연결(instagram·naver_talk, 담당 mira): `customer_channel`(`connected_at` 포함)이 채워진 Project |
 | `plugin/customer-channel-put-project-not-found.json` | http | false | 없는 프로젝트(404) |
+| `plugin/customer-channel-put-replay.json` | http | false | 같은 프로필·출처로 다시 PUT(멱등, 겹친 출처는 하나로): `connected_at`이 `customer-channel-put-ok`와 같다(바뀌지 않음) |
 | `plugin/deliveries-retry-not-found.json` | http | false | 없는 전달(404) |
 | `plugin/deliveries-retry-not-retryable.json` | http | false | 실패하지 않은 전달(409) |
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
@@ -923,15 +977,17 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/topics-unarchive-not-found.json` | http | false | 없는 주제(404) |
 | `plugin/topics-unarchive-ok.json` | http | false | 주제 보관 해제 |
 | `plugin/workspace-settings-get-db-unavailable.json` | http | false | DB를 열 수 없음(503) |
-| `plugin/workspace-settings-get-ok.json` | http | false | 새 프로젝트 기본 폴더의 부모(workspace_root) 조회 |
+| `plugin/workspace-settings-get-ok.json` | http | false | 앱 공통 설정 조회(`workspace_root`, `format_guide` 기본 true) |
+| `plugin/workspace-settings-put-format-guide-invalid.json` | http | false | `format_guide`가 불리언이 아님(400 invalid_value, `details.field` format_guide) |
+| `plugin/workspace-settings-put-format-guide.json` | http | false | 서식 안내만 끄기(부분 저장, 안 보낸 `workspace_root`는 그대로) |
 | `plugin/workspace-settings-put-invalid.json` | http | false | 홈 밖의 기본 폴더 위치(400 invalid_workspace) |
-| `plugin/workspace-settings-put-ok.json` | http | false | 기본 폴더 위치 바꾸기(`~`가 펼쳐진 절대 경로가 돌아옴) |
+| `plugin/workspace-settings-put-ok.json` | http | false | 기본 폴더 위치 바꾸기(`~`가 펼쳐진 절대 경로가 돌아옴, `format_guide`는 그대로) |
 
 ## 15. 자체 점검 기록
 
 작성 직후 직접 확인한 결과다(검사기 `scripts/check-examples.py`가 만들어지면 같은 규칙으로 다시 돌린다).
 
-- 예시 파일 수: `find docs/api-examples -type f` = 188개(`.json` 187, `.sse` 1; `hermes/` 42, `plugin/` 146). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
+- 예시 파일 수: `find docs/api-examples -type f` = 191개(`.json` 190, `.sse` 1; `hermes/` 42, `plugin/` 149). 14절 목록의 행 수와 같고 파일 집합이 양방향으로 일치한다. `unverified: true`인 파일은 2개(`plugin/settings-put-unsupported.json`, `plugin/settings-put-reset.json`)이고 13절의 U1·U5와 같다(U2–U4는 실측으로 확인되어 내렸다).
 - 모든 `.json`은 `python3 -m json.tool`로 파싱된다.
 - 경로 표 43행(메서드+경로 유일)은 모두 성공 예시 1개 이상, 오류 예시 1개 이상을 가지며, 각 예시의 `method`·`path`가 행과 맞고 `status`가 성공 200–299, 오류 400–599이며 오류 예시에는 `response.error.code`가 있다.
 - 이벤트 표 10종의 순서, `data` 키 집합, `plugin/events.sse`의 블록 10개(`event:` 순서·`id:`·`data:`를 이은 JSON이 이벤트 예시와 같음)와 여러 줄 `data:` 블록(2개: `message.created`, `approval.requested`)을 확인했다.
@@ -942,6 +998,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - **7단계(설정 창).** 경로 8행(`GET /agents`, `GET·PUT /agents/{profile}/config`, `PUT /agents/{profile}/toolsets/{name}`, `PUT /agents/{profile}/skills/{name}`, `GET·PUT /settings`, `POST /topics/{topic_id}/unarchive`), 리소스 `AgentSummary`·`AgentConfig`·`WorkspaceSettings`(5절), 오류 코드 `confirmation_required` 409(`400 invalid_value`·`404 profile_not_found`는 기존), `topic.updated`의 `reason: "unarchived"`, `HermesAdmin.get_agent_config`·`set_model`·`update_config`(2절), 상수 `APPROVAL_TIMEOUT_MIN`·`APPROVAL_TIMEOUT_MAX`·`WORKSPACE_ROOT_DEFAULT`, 새 프로젝트 기본 폴더가 `<workspace_root>/<안전한 이름>`이 되는 것(6절·10절), 예시 17개를 더했다. 앱 공통 설정 예시는 기존 (주제, 직원) 설정 예시(`settings-*.json`)와 이름이 겹치지 않도록 `workspace-settings-*.json`으로 이름 붙였다. `check-examples.py`는 직원 설정·툴셋·스킬·앱 공통 설정·직원 목록의 성공 응답 모양까지 검사한다. 예시의 경로는 가짜 `/srv/example-home/…` 형식이다.
 - **8단계(7단계 결함 수정).** `PUT /agents/{profile}/config`: `model: null`을 `400 invalid_value`(`details.field`: `model`)로 막고 모델 '지우기'(`model: ""` 포함)를 계약에서 없앴다(플러그인은 `PUT /api/config`에 `model` 키를 절대 보내지 않는다, 2절·6절). 추론 `null`은 빈 문자열(`agent.reasoning_effort: ""`)이 Hermes에서 '기본'으로 받아들여지고 `agent` 섹션의 다른 키를 덮어쓰지 않음을 소스(`hermes_constants.parse_reasoning_effort`·`resolve_reasoning_config`, `hermes_cli/config.py`의 `_deep_merge`)로 확인해 허용했고, `none`(추론 끔)도 Hermes가 받으므로 `PUT` 허용 집합에 더했다(빈 문자열 `""`은 `400`). `mode: "steer"`는 끼워 넣기를 시도하며 Hermes `display.busy_input_mode`에 따라 현재 답을 멈추고 새로 시작할 수 있다고 고쳤다(실측 전 문구). 예시 3개(`plugin/agent-config-put-model-null.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json`)를 더했고 `check-examples.py`는 `PUT /agents/{profile}/config` 요청 규칙(`model: null`은 400, 성공 예시의 추론 값은 허용 집합)을 검사한다.
 - **10단계(고객 채널).** 경로 2행(`PUT·DELETE /projects/{project_id}/customer-channel`), 리소스 `CustomerChannel`·`TopicOrigin`·`CustomerCard`와 `Project.customer_channel`·`Topic.origin`·`Message.card`(Project·Topic·Message가 든 예시 전부에 `customer_channel: null`·`origin: null`·`card: null`을 더했다), 오류 코드 `customer_channel_in_use` 409(`400 invalid_value`·`404 project_not_found`·`422 not_a_member`는 기존 코드 재사용), 상수 4개(`CUSTOMER_POLL_SECONDS` 등), 6절 **고객 채널**(발견·가져오기·사장의 답과 `next` 버튼·권한·안전), 11.4절 10항(새 이벤트 종류 없음: `topic.updated`·`message.created` 재사용), 스키마 2→3(`projects.customer_channel`·`topics.origin`·`topics.origin_session_id`·`messages.card`·`messages.hermes_message_uid`, `health-ok.json`의 `schema_version: 3`), 2절 `CustomerSessionReader`, 1.9절(`session.resume` 뿌리 id 확인, 소스)과 16절 구현 참고, 예시 15개(`customer-channel-*` 7, `projects-get-customer-channel`, `topics-get-customer`, `topics-list-customer`, `messages-list-card`, `messages-list-card-unreadable`, `messages-send-customer-button`, `event-topic-updated-customer`, `event-message-created-card`)를 더했다. `check-examples.py`는 `Project.customer_channel`·`Topic.origin`·`Message.card` 모양과 두 새 경로의 요청·오류 코드, `schema_version: 3`을 검사한다. 이벤트 변형 예시 둘은 이벤트 10종 표 밖이라 `event-*.json` 개수가 늘었다(시험이 폴더의 `event-*.json` 개수를 센다면 12개).
+- **10단계 보완 1(연결 시점 기준).** `CustomerChannel.connected_at ts`(`{profile, sources, connected_at}`)와 PUT의 값 정하기 규칙(첫 연결·`DELETE` 뒤·프로필 변경은 새로, 같은 프로필 재PUT·출처만 바꾼 PUT은 유지 `[가정·에이전트 제안]`), 6절 **발견**(세션 조건에 더해 `connected_at` 이후의 고객 행이 있을 때만 주제, 보관 주제 되살림도 같음)·**가져오기**(`timestamp ≥ connected_at`인 행만) 갱신, 스키마 3 안의 열 `projects.customer_connected_at`과 열 유무로 판단하는 이행(번호는 그대로 3), 예시: `customer_channel`이 채워진 `customer-channel-put-ok`·`projects-get-customer-channel`에 `connected_at`을 더하고 `customer-channel-put-replay.json`을 더했다(예시 개수 +1, 새 파일 목록 행 1). `check-examples.py`는 `customer_channel`의 키 집합 `{profile, sources, connected_at}`·`connected_at` ts 형식·같은 프로젝트·같은 프로필 예시 사이의 `connected_at` 일치를 검사한다.
+- **10단계 추가 7(서식 렌더링·공용 서식 스킬).** `GET·PUT /settings`에 `format_guide bool`(기본 `true`, 5절 `WorkspaceSettings`·6절, PUT은 부분 저장 `{workspace_root?, format_guide?}`로 바뀜, 불리언이 아니면 `400 invalid_value`·`details.field: format_guide`, 둘 다 없으면 `400 invalid_request`), 9.4절 첫 전달 서식 안내(`context_block` 앞, 8줄 이내, 첫 줄 `[HEJO 서식 안내]`, 고객 채널 주제 포함, `topic_sessions.format_guide_sent_at` 열은 스키마 3 안에서 열 유무로 추가, 압축 뒤 `NULL`로 지움), 1.10절 스킬 `hejo_app:format`(등급 소스, 프로필별 설치·활성 조건, 등록 실패는 경고만), 1.11절 렌더링 지원 목록(앱 규칙), 상수 4개(`FORMAT_GUIDE_MARKER`·`FORMAT_GUIDE_MAX_LINES`·`FORMAT_SKILL_NAME`·`RENDER_PLAIN_THRESHOLD_CHARS`), 예시: `workspace-settings-get-ok`·`workspace-settings-put-ok`에 `format_guide: true`를 더하고 `workspace-settings-put-format-guide.json`·`workspace-settings-put-format-guide-invalid.json`을 더했다(예시 개수 +2, 새 파일 목록 행 2, 경로 표 행 수는 그대로). `check-examples.py`는 `/settings` 응답의 키 집합 `{workspace_root, format_guide}`·불리언 검사, PUT 요청의 키·부분 저장 반영(요청에 보낸 `format_guide`가 응답과 같음)·`format_guide` 비불린 요청이 `400 invalid_value`인지, 그리고 계약 본문에 9.4절·1.10절의 핵심 이름(`format_guide_sent_at`·`hejo_app:format`·`[HEJO 서식 안내]`)이 있는지 검사한다.
 
 ## 16. 구현 참고 (10단계, 계약 본문이 아님)
 

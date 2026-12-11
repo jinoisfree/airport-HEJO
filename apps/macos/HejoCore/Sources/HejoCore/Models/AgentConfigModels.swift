@@ -143,11 +143,20 @@ public struct AgentConfigUpdate: Sendable, Equatable, Encodable {
     }
 }
 
-/// `GET|PUT /settings`: 새 프로젝트의 기본 작업 폴더 루트(서버 절대 경로, `~` 펼친 값).
+/// `GET|PUT /settings`: 앱 공통 설정. `workspaceRoot`는 새 프로젝트의 기본 작업 폴더 루트(서버 절대 경로, `~` 펼친 값),
+/// `formatGuide`는 직원 답 서식 안내를 첫 전달에 붙일지(10단계 추가 7). 옛 서버는 키를 보내지 않으므로 `nil`일 수 있다
+/// (UI는 `nil`을 기본값 켬으로 본다).
 public struct WorkspaceSettings: Sendable, Codable, Equatable {
     public var workspaceRoot: String
+    public var formatGuide: Bool?
 
-    public init(workspaceRoot: String) { self.workspaceRoot = workspaceRoot }
+    public init(workspaceRoot: String, formatGuide: Bool? = nil) {
+        self.workspaceRoot = workspaceRoot
+        self.formatGuide = formatGuide
+    }
 
-    enum CodingKeys: String, CodingKey { case workspaceRoot = "workspace_root" }
+    enum CodingKeys: String, CodingKey {
+        case workspaceRoot = "workspace_root"
+        case formatGuide = "format_guide"
+    }
 }

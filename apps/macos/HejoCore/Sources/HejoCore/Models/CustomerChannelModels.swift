@@ -27,10 +27,19 @@ public struct CustomerChannel: Sendable, Equatable, Codable {
     public var profile: String
     /// `instagram`·`naver_talk`의 비지 않은 부분집합(모르는 값이 와도 그대로 담는다).
     public var sources: [String]
+    /// 연결 시점(계약 5절 `connected_at ts`, 서버가 정한 UTC `YYYY-MM-DDTHH:MM:SSZ`). 읽기 전용 값이며 요청 본문에는 없다.
+    /// `connected_at`이 없는 옛 서버 응답도 디코드가 깨지지 않도록 옵셔널이다(없으면 `nil`, 인코드도 키를 생략한다).
+    public var connectedAt: String?
 
-    public init(profile: String, sources: [String]) {
+    public init(profile: String, sources: [String], connectedAt: String? = nil) {
         self.profile = profile
         self.sources = sources
+        self.connectedAt = connectedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case profile, sources
+        case connectedAt = "connected_at"
     }
 }
 

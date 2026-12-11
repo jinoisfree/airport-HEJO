@@ -2,8 +2,10 @@
 """e2e-customer.sh 의 파이썬 쪽(**Hermes 파이썬**으로 돈다). 직접 부르지 않는다.
 
 임시 `HERMES_HOME`·임시 `HOME`에서만 돈다. 실제 `hermes_state.SessionDB`와 team-kit `conduit_chat`(`ensure_session`·`append_card`)로 흑우 흉내
-프로필(임시)에 고객 세션 2개(instagram·naver_talk)와 카드를 만들고, 플러그인 런타임(`hejo_app.build_runtime` + 실제 `HermesCustomerSessions`)으로 한 주기
-발견·가져오기를 돌려 HEJO 주제를 단정한다. 사장의 버튼 글자는 **실제 어댑터(`GatewayAdapter`)** 가 가짜 Hermes 게이트웨이(`tui_gateway.server.dispatch`
+프로필(임시)에 고객 세션과 카드를 만들고, 플러그인 런타임(`hejo_app.build_runtime` + 실제 `HermesCustomerSessions`)으로 한 주기
+발견·가져오기를 돌려 HEJO 주제를 단정한다. **연결 시점 기준(10단계 보완 1)**: 연결 전 고객 세션 3개(옛 카드)를 만들고 연결(`connected_at` 기록) → 연결 뒤 새 세션 1개
++ 연결 전 옛 세션 1개에 새 카드 → 한 주기에 주제 2개·옛 카드 0개·새 카드 2개만 메시지. 재PUT(같은 값)은 `connected_at` 불변, 끊고 다시 연결하면 갱신되고
+끊긴 동안의 행은 무시한다. 행 시각(`messages.timestamp`)은 임시 state.db에서, 서버 시각은 시험 시계로 통제한다. 사장의 버튼 글자는 **실제 어댑터(`GatewayAdapter`)** 가 가짜 Hermes 게이트웨이(`tui_gateway.server.dispatch`
 대역)로 보내고, 그 대역이 `session.resume`·`prompt.submit` 인자(`profile`·뿌리 session id)와 사용자 턴(프로필, 세션 id, 글)을 기록한다.
 
 실제 `~/.hermes`의 설정·.env·소유자 설정·state.db는 열지 않는다(라이브러리 소스 폴더 읽기만 `home_guard`로 허용, 그 밖의 접근은 즉시 실패).
@@ -15,13 +17,32 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import sqlite3
 import sys
 import threading
 import traceback
 import types
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 CHECKS = {"pass": 0, "fail": 0}
+T0 = 1767225600.0  # 2026-01-01T00:00:00Z: 시험 시계의 시작(epoch 초)
+
+
+class ManualClock:
+    """플러그인 서버 시각(`connected_at`·생성 시각)을 시험이 정한다. `now()`만 있으면 된다."""
+
+    def __init__(self, epoch: float):
+        self.value = datetime.fromtimestamp(epoch, timezone.utc)
+
+    def now(self) -> datetime:
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += timedelta(seconds=seconds)
+
+    def epoch(self) -> float:
+        return self.value.timestamp()
 
 
 def report(ok: bool, label: str) -> None:
@@ -148,6 +169,7 @@ def install_fake_gateway(gateway: FakeGateway) -> None:
 # -- 본 시험 ----------------------------------------------------------------------------------------------------------
 async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_state, conduit_chat) -> None:
     from hejo_app.adapter import GatewayAdapter, HermesCustomerSessions
+    from hejo_app.clock import format_ts
     from hejo_app.runtime import build_runtime
     from fake_hermes import FakeHermes
 
@@ -163,26 +185,39 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
         report(True, "team-kit 이 customer_chat.delivery=conduit 와 소유자 설정의 프로젝트·폴더를 쓴 값 그대로 읽음")
     cwd = conduit_chat.project_settings(profile_home)[1]
 
-    # 2) 고객 세션 2개(실제 SessionDB) + 카드(실제 append_card)
-    sessions: dict[str, str] = {}
+    # 2) 연결 전 고객 세션 3개(실제 SessionDB) + 옛 카드(실제 append_card). 카드 행 시각은 임시 state.db 에서 정한다(연결 시각 앞·뒤를 가르는 시험용)
+    state_db = profile_home / "state.db"
+
+    def set_ts(message_uid: str, epoch: float) -> None:
+        with sqlite3.connect(state_db) as raw:
+            must(raw.execute("UPDATE messages SET timestamp = ? WHERE message_uid = ?", (epoch, message_uid)).rowcount == 1, "카드 행 시각을 바꾸지 못했다")
+
+    def publish(session_id: str, board: dict, client_id: str, epoch: float) -> str:
+        uid = conduit_chat.append_card(profile_home, session_id, board["cards"], next=board["next"], markdown=board["markdown"], client_id=client_id)
+        must(isinstance(uid, str) and uid, "append_card 가 메시지 uid 를 돌려주지 않았다")
+        set_ts(uid, epoch)
+        return uid
+
+    CONNECT_AT = T0 + 100                  # 연결(PUT)을 하는 서버 시각
+    sessions: dict[str, str] = {}          # 주제가 될 두 세션: instagram = 연결 전부터 있던 옛 세션, naver_talk = 연결 뒤 새 세션
+    old_only: list[str] = []               # 연결 뒤 새 카드가 없는 옛 세션 2개
+    old_uids: dict[str, str] = {}          # 세션 id → 옛 카드 uid
     cards: dict[str, dict] = {}
-    with Step("고객 세션·카드 만들기"):
-        sessions["instagram"] = conduit_chat.ensure_session(profile_home, key="e2e-customer-a", title="고객 A", cwd=cwd, source="instagram")
-        sessions["naver_talk"] = conduit_chat.ensure_session(profile_home, key="e2e-customer-b", title="톡톡 고객 B", cwd=cwd, source="naver_talk")
-        must(sessions["instagram"].startswith("instagram_") and sessions["naver_talk"].startswith("naver_talk_"), "세션 id 모양")
-        for source, kind in (("instagram", "waiting"), ("naver_talk", "decision")):
-            board = conduit_chat.customer_card(
-                kind, "고객 문의", customer="질문입니다", reply="안내 초안입니다.", basis="안내 문서")
-            cards[source] = board
-            uid = conduit_chat.append_card(profile_home, sessions[source], board["cards"], next=board["next"],
-                                           markdown=board["markdown"], client_id=f"e2e-card-{source}")
-            must(isinstance(uid, str) and uid, "append_card 가 메시지 uid 를 돌려주지 않았다")
-        with SessionDB(profile_home / "state.db", read_only=True) as db:
-            rows = {s: db.get_session(sid) for s, sid in sessions.items()}
-        must(all(rows.values()), "세션이 state.db 에 없다")
-        must(all(os.path.realpath(r["cwd"]) == str(cwd) for r in rows.values()), "고객 세션 cwd 가 프로젝트 작업 폴더가 아니다")
-        report(True, "임시 state.db 에 고객 세션 2개(instagram·naver_talk, cwd=프로젝트 작업 폴더)와 카드 붙이기")
-    if len(sessions) != 2 or not cards:
+    with Step("연결 전 고객 세션·옛 카드 만들기"):
+        old_cwd = {"cwd": cwd}
+        old_only.append(conduit_chat.ensure_session(profile_home, key="e2e-old-1", title="옛 고객 1", source="instagram", **old_cwd))
+        old_only.append(conduit_chat.ensure_session(profile_home, key="e2e-old-2", title="옛 고객 2", source="naver_talk", **old_cwd))
+        sessions["instagram"] = conduit_chat.ensure_session(profile_home, key="e2e-customer-a", title="고객 A", source="instagram", **old_cwd)
+        must(sessions["instagram"].startswith("instagram_") and old_only[1].startswith("naver_talk_"), "세션 id 모양")
+        for n, (sid, epoch) in enumerate(((old_only[0], T0 - 7200), (old_only[1], T0 - 3600), (sessions["instagram"], CONNECT_AT - 1)), start=1):
+            old = conduit_chat.customer_card("sent", "옛 문의", reply="옛 안내입니다.")
+            old_uids[sid] = publish(sid, old, f"e2e-card-old-{n}", epoch)  # 셋째는 연결 시각 1초 전
+        with SessionDB(state_db, read_only=True) as db:
+            rows = [db.get_session(sid) for sid in (*old_only, sessions["instagram"])]
+        must(all(rows), "세션이 state.db 에 없다")
+        must(all(os.path.realpath(r["cwd"]) == str(cwd) for r in rows), "고객 세션 cwd 가 프로젝트 작업 폴더가 아니다")
+        report(True, "연결 전: 임시 state.db 에 고객 세션 3개(cwd=프로젝트 작업 폴더)와 옛 카드(행 시각이 모두 연결 시각 앞)")
+    if len(sessions) != 1 or len(old_uids) != 3:
         return
 
     # 3) 플러그인 런타임: 실제 어댑터(러너) + 가짜 관리자 + 실제 HermesCustomerSessions(임시 홈의 프로필 state.db)
@@ -201,12 +236,12 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
         def list_models(self, profile):
             return fake_admin.list_models(profile)
 
-    runtime = build_runtime(root, E2eRunner(), fake_admin, customers=reader, poll=False)
+    clock = ManualClock(T0)
+    runtime = build_runtime(root, E2eRunner(), fake_admin, customers=reader, poll=False, clock=clock)
     service = runtime.service
     try:
         project = await service.create_project({"name": args.project, "members": [profile], "lead": profile, "workspace_path": str(work)})
         pid = project["id"]
-        service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram", "naver_talk"]})
 
         def topics(**extra) -> list[dict]:
             return service.list_topics(pid, {"limit": "100", "include_archived": "true", **extra})["items"]
@@ -214,10 +249,39 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
         def messages(tid: str) -> list[dict]:
             return service.list_messages(tid, {"limit": "100"})["items"]
 
+        def uids(tid: str) -> set[str]:
+            return {r["hermes_message_uid"] for r in runtime.store.all("SELECT hermes_message_uid FROM messages WHERE topic_id = ?", (tid,))}
+
+        # 3-1) 연결(PUT): connected_at 이 서버 시각으로 기록된다. 연결 전 고객 세션 3개는 옛 카드뿐이라 주제가 아니다
+        connected_at = ""
+        with Step("연결 시각 기록"):
+            clock.advance(CONNECT_AT - T0)
+            body = service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram", "naver_talk"]})
+            channel = body["customer_channel"]
+            connected_at = channel["connected_at"]
+            must(channel == {"profile": profile, "sources": ["instagram", "naver_talk"], "connected_at": connected_at}, "연결 응답 모양이 맞지 않다")
+            must(connected_at == "2026-01-01T00:01:40Z", "connected_at 이 연결 때의 서버 시각이 아니다")
+            report(True, "연결(PUT) 응답에 connected_at 이 서버 시각으로 기록됨")
+        with Step("연결 전 옛 세션은 주제가 되지 않음"):
+            quiet = await runtime.customers.run_once()
+            must(quiet.topics == 0 and quiet.messages == 0 and quiet.skipped == 0, "옛 카드만 있는 세션이 주제가 되었거나 가져와졌다")
+            must(topics() == [], "연결 직후 주제가 생겼다")
+            report(True, "연결 전 고객 세션 3개(옛 카드만): 주제 0·메시지 0")
+
+        # 3-2) 연결 뒤: 새 세션 1개(새 카드) + 연결 전부터 있던 옛 세션 1개에 새 카드
+        with Step("연결 뒤 새 카드 붙이기"):
+            clock.advance(100)
+            sessions["naver_talk"] = conduit_chat.ensure_session(profile_home, key="e2e-customer-b", title="톡톡 고객 B", cwd=cwd, source="naver_talk")
+            must(sessions["naver_talk"].startswith("naver_talk_"), "세션 id 모양")
+            for source, kind, epoch in (("instagram", "waiting", clock.epoch() + 1), ("naver_talk", "decision", clock.epoch())):
+                board = conduit_chat.customer_card(kind, "고객 문의", customer="질문입니다", reply="안내 초안입니다.", basis="안내 문서")
+                cards[source] = board
+                publish(sessions[source], board, f"e2e-card-{source}", epoch)
+            report(True, "연결 뒤: 새 세션(naver_talk) 카드 1개 + 연결 전부터 있던 세션(instagram)에 새 카드 1개(행 시각이 연결 시각 뒤)")
         with Step("발견·가져오기 한 주기"):
             stats = await runtime.customers.run_once()
             must(stats.topics == 2 and stats.messages == 2 and stats.skipped == 0, "첫 주기 결과(주제 2·메시지 2·건너뜀 0)가 아니다")
-            report(True, "한 주기: 새 주제 2개·카드 메시지 2개·건너뜀 0")
+            report(True, "한 주기: 새 주제 2개·카드 메시지 2개(새 카드만)·건너뜀 0")
         listed = topics()
         by_source = {t["origin"]["source"]: t for t in listed if t.get("origin")}
         with Step("주제 origin·세션 묶임"):
@@ -228,6 +292,12 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
                 bound = runtime.store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic["id"], profile))
                 must(bound == sid, "(주제, 직원) 세션이 고객 뿌리 세션에 묶이지 않았다")
             report(True, "HEJO 주제 2개: origin(kind=customer, source, hermes_session_id)이 맞고 (주제, 직원) 세션이 그 고객 세션에 묶임")
+        with Step("옛 카드는 가져오지 않음"):
+            origins = {t["origin"]["hermes_session_id"] for t in listed if t.get("origin")}
+            must(origins.isdisjoint(old_only), "연결 전 옛 세션이 주제가 되었다")
+            all_uids = set().union(*(uids(t["id"]) for t in listed))
+            must(all_uids.isdisjoint(old_uids.values()), "연결 전 옛 카드가 메시지로 들어왔다")
+            report(True, "옛 카드 0개: 연결 전 세션 2개는 주제 없음, 옛 세션의 주제(instagram)에도 연결 전 카드는 가져오지 않음")
         with Step("카드 메시지"):
             for source in sessions:
                 items = messages(by_source[source]["id"])
@@ -279,7 +349,8 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
             report(True, "보관한 주제는 새 카드가 없으면 그대로이고 새 주제도 생기지 않음")
         with Step("재문의 되살림"):
             board = conduit_chat.customer_card("sent", "고객 문의", reply="안내를 보냈습니다.")
-            conduit_chat.append_card(profile_home, root_a, board["cards"], next=board["next"], markdown=board["markdown"], client_id="e2e-card-again")
+            clock.advance(60)
+            publish(root_a, board, "e2e-card-again", clock.epoch())  # 연결 뒤의 새 카드
             seen = runtime.bus.replay_after(0)
             last_seq = seen[-1].seq if seen else 0
             revived = await runtime.customers.run_once()
@@ -293,6 +364,52 @@ async def scenario(args: argparse.Namespace, root: Path, work: Path, hermes_stat
             must(final.topics == 0 and final.messages == 0, "마지막 주기가 중복을 만들었다")
             must(len(messages(topic_a["id"])) == 4 and len(messages(by_source["naver_talk"]["id"])) == 1, "메시지 개수(카드·내 글·직원 답·새 카드)")
             report(True, "마지막 주기 중복 없음, 메시지 수 일치(instagram 4·naver_talk 1)")
+
+        # 6) 재연결: 같은 값 재PUT 은 connected_at 불변, 끊고 다시 연결하면 갱신되고 끊긴 동안의 행은 무시
+        with Step("같은 값 재PUT은 connected_at 불변"):
+            clock.advance(300)
+            same = service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram", "naver_talk"]})["customer_channel"]
+            must(same["connected_at"] == connected_at, "같은 값으로 다시 PUT 했더니 connected_at 이 바뀌었다")
+            fewer = service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram"]})["customer_channel"]
+            more = service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram", "naver_talk"]})["customer_channel"]
+            must(fewer["connected_at"] == connected_at and more["connected_at"] == connected_at, "출처만 바꿔 PUT 했더니 connected_at 이 바뀌었다")
+            report(True, "같은 값 재PUT(출처만 바꿔도)에 connected_at 불변")
+        gap_session = ""
+        gap_uids: list[str] = []
+        with Step("끊긴 동안의 행"):
+            body = service.clear_customer_channel(pid)
+            must(body["customer_channel"] is None, "끊었는데 고객 채널이 남았다")
+            clock.advance(60)
+            gap_session = conduit_chat.ensure_session(profile_home, key="e2e-gap", title="끊긴 동안 고객", cwd=cwd, source="instagram")
+            gap_board = conduit_chat.customer_card("waiting", "끊긴 동안", customer="질문입니다", reply="안내 초안입니다.")
+            gap_uids.append(publish(gap_session, gap_board, "e2e-gap-new-session", clock.epoch()))     # 끊긴 동안 생긴 새 세션
+            gap_uids.append(publish(old_only[0], gap_board, "e2e-gap-old-1", clock.epoch()))           # 끊긴 동안 옛 세션(주제 없음)에 온 카드
+            gap_uids.append(publish(root_a, gap_board, "e2e-gap-topic", clock.epoch()))                # 끊긴 동안 기존 주제의 세션에 온 카드
+            idle = await runtime.customers.run_once()
+            must(idle.topics == 0 and idle.messages == 0 and len(topics()) == 2, "끊긴 동안 주기가 가져왔다")
+            report(True, "끊긴 동안: 주기가 아무것도 만들거나 가져오지 않음")
+        with Step("끊고 다시 연결하면 connected_at 갱신"):
+            clock.advance(60)
+            again_channel = service.put_customer_channel(pid, {"profile": profile, "sources": ["instagram", "naver_talk"]})["customer_channel"]
+            must(again_channel["connected_at"] == format_ts(clock.now()) and again_channel["connected_at"] > connected_at,
+                 "재연결의 connected_at 이 재연결 때의 서버 시각으로 갱신되지 않았다")
+            report(True, "끊었다가 다시 연결하면 connected_at 이 그때의 서버 시각으로 갱신됨")
+        with Step("끊긴 동안의 행은 재연결 뒤에도 무시"):
+            before_topics, before_counts = len(topics()), sum(len(messages(t["id"])) for t in topics())
+            quiet2 = await runtime.customers.run_once()
+            must(quiet2.topics == 0 and quiet2.messages == 0, "재연결 직후 주기가 끊긴 동안의 행을 가져왔다")
+            must(len(topics()) == before_topics and sum(len(messages(t["id"])) for t in topics()) == before_counts, "주제·메시지 개수가 달라졌다")
+            must(all(gap not in uids(t["id"]) for t in topics() for gap in gap_uids), "끊긴 동안의 카드가 메시지로 들어왔다")
+            report(True, "재연결 뒤 한 주기: 끊긴 동안의 행(새 세션·옛 세션·기존 주제 세션) 0개 가져옴, 주제 수 불변")
+        with Step("재연결 뒤 새 카드만 들어옴"):
+            clock.advance(60)
+            fresh = conduit_chat.customer_card("decision", "재연결 뒤", customer="다시 문의합니다", reply="안내 초안입니다.")
+            fresh_uid = publish(old_only[0], fresh, "e2e-fresh-after-reconnect", clock.epoch())
+            last = await runtime.customers.run_once()
+            must(last.topics == 1 and last.messages == 1, "재연결 뒤 새 카드로 주제 1개·메시지 1개가 생기지 않았다")
+            revived_topic = next((t for t in topics() if t.get("origin") and t["origin"]["hermes_session_id"] == old_only[0]), None)
+            must(revived_topic is not None and uids(revived_topic["id"]) == {fresh_uid}, "그 주제에 재연결 뒤 카드 하나만 있어야 한다(옛 카드·끊긴 동안 카드 제외)")
+            report(True, "재연결 뒤 새 카드가 온 옛 세션만 주제가 되고 그 주제엔 새 카드 1개만 들어감")
     finally:
         await runtime.shutdown()
 

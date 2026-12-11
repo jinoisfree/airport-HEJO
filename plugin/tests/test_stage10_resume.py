@@ -10,7 +10,7 @@ import types
 import pytest
 
 from fake_customers import card_board
-from harness import async_test, make_env
+from harness import async_test, attached, make_env
 from hejo_app.adapter import GatewayAdapter
 from hejo_app.runner import SessionRef, TurnRequest
 from fake_hermes import Complete, Delta
@@ -40,7 +40,7 @@ async def test_button_text_goes_to_the_bound_session_as_is_without_opening_a_new
         turns = env.fake.calls_of("run_turn")
         assert len(turns) == 1
         assert (turns[0]["profile"], turns[0]["session"], turns[0]["text"]) == ("mira", sid(1), "승인")  # 뿌리 id + 프로필, 글자는 그대로
-        assert turns[0]["context_block"] is None  # 같은 직원의 가져온 카드를 맥락으로 되풀이해 붙이지 않는다
+        assert attached(turns[0]["context_block"]) is None  # 같은 직원의 가져온 카드를 맥락으로 되풀이해 붙이지 않는다
         assert env.fake.calls_of("open_session") == [] and env.fake.calls_of("set_cwd") == []
         assert env.runtime.store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ?", (tid,)) == sid(1)  # 뿌리 id 그대로
 

@@ -97,6 +97,7 @@ struct NotificationsTabView: View {
 
 struct ChatTabView: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject var model: ChatSettingsModel
 
     var body: some View {
         Form {
@@ -114,9 +115,16 @@ struct ChatTabView: View {
                 Picker("도구·스킬 표시", selection: Binding(get: { store.toolDisplay }, set: { store.toolDisplay = $0 })) {
                     ForEach(ToolDisplayMode.allCases) { Text($0.title).tag($0) }
                 }
-                Toggle("메시지 아래 버튼(복사·다시 시도) 보이기", isOn: Binding(get: { store.showMessageButtons }, set: { store.showMessageButtons = $0 }))
+                Toggle("메시지 아래 '다시 시도' 버튼 보이기", isOn: Binding(get: { store.showMessageButtons }, set: { store.showMessageButtons = $0 }))
+            }
+            Section("직원 답 서식") {
+                Toggle(ChatSettingsModel.formatGuideTitle, isOn: Binding(get: { model.formatGuide }, set: { on in Task { await model.setFormatGuide(on) } }))
+                    .accessibilityIdentifier(ChatSettingsModel.formatGuideIdentifier)
+                Text(ChatSettingsModel.formatGuideNote).font(.caption).foregroundStyle(.secondary)
+                if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
             }
         }
         .formStyle(.grouped)
+        .task { await model.load() }
     }
 }

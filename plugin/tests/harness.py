@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fake_customers import FakeCustomerSessions
 from fake_hermes import FakeHermes
 from hejo_app import runtime as rt_mod
+from hejo_app.format_guide import GUIDE_TEXT
 from hejo_app.runtime import Runtime, build_runtime
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +48,14 @@ class TestClock:
 
     def advance(self, seconds: float) -> None:
         self.current += timedelta(seconds=seconds)
+
+
+# -- 서식 안내 떼기 ----------------------------------------------------------------------------------------------
+def attached(context_block: str | None) -> str | None:
+    """`context_block`에서 첫 전달에 붙는 서식 안내(10단계 추가 7)를 떼고 맥락 붙이기 부분만 돌려준다(없으면 None)."""
+    if context_block and context_block.startswith(GUIDE_TEXT):
+        context_block = context_block[len(GUIDE_TEXT):].lstrip("\n")
+    return context_block or None
 
 
 # -- Hermes 대시보드 플러그인 로더 흉내 ------------------------------------------------------------------------------

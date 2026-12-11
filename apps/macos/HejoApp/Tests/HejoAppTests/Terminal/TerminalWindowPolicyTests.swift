@@ -72,12 +72,13 @@ import Testing
         #expect(!behavior.contains(.fullScreenNone))
     }
 
-    // 규칙: 패널은 테두리 없고 포커스를 빼앗지 않는다(제목 막대·활성화 없음).
-    @Test func styleMaskIsBorderlessNonActivating() {
+    // 규칙(10단계 추가 3): 패널은 애플 기본 방식으로 크기를 바꿀 수 있고(`.titled`·`.resizable`·`.fullSizeContentView`) 포커스를 빼앗지 않는다.
+    @Test func styleMaskIsResizableTitledFullSizeNonActivating() {
         let mask = TerminalWindowPolicy.styleMask
-        #expect(mask.contains(.borderless))
+        #expect(mask == [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel])
+        #expect(mask.contains(.resizable) && mask.contains(.titled) && mask.contains(.fullSizeContentView))
         #expect(mask.contains(.nonactivatingPanel))
-        #expect(!mask.contains(.titled))
+        #expect(!mask.contains(.closable) && !mask.contains(.miniaturizable))
     }
 
     // 규칙: 처음 프레임은 보이는 영역 가운데이고, 선호 크기가 영역보다 크면 영역에 맞춘다.

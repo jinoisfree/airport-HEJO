@@ -11,6 +11,7 @@ Hermes가 의존하는 패키지(예: `ruamel.yaml`)가 현재 파이썬에 없�
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,12 @@ def _sample_card(conduit_chat, kind: str = "waiting") -> dict[str, Any]:
         reply="안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다.", basis="배송 안내 문서 3항")
 
 
+def _set_timestamp(profile_home: Path, message_uid: str, epoch: float) -> None:
+    """임시 홈의 `state.db`에서 행 시각을 시험이 정한다(연결 시각 앞·뒤를 가르는 시험용. 실제 홈은 건드리지 않는다)."""
+    with sqlite3.connect(profile_home / "state.db") as raw:
+        assert raw.execute("UPDATE messages SET timestamp = ? WHERE message_uid = ?", (epoch, message_uid)).rowcount == 1
+
+
 def _publish(conduit_chat, home: Path, session_id: str, board: dict[str, Any], client_id: str) -> str:
     return conduit_chat.append_card(home, session_id, board["cards"], next=board["next"], markdown=board["markdown"], client_id=client_id)
 
@@ -67,7 +74,8 @@ async def test_real_session_db_and_conduit_cards_are_discovered_imported_and_ded
         workspace = Path(project["workspace_path"])
         elsewhere = Path(os.path.expanduser("~")) / "elsewhere"
         elsewhere.mkdir()
-        await env.ok(await env.put(f"/projects/{project['id']}/customer-channel", {"profile": profile, "sources": ["instagram", "naver_talk"]}))
+        connected = await env.ok(await env.put(f"/projects/{project['id']}/customer-channel", {"profile": profile, "sources": ["instagram", "naver_talk"]}))
+        assert connected["customer_channel"]["connected_at"] == "2026-01-01T00:00:00Z"  # 시험 시계. 아래 실제 행의 시각(지금)은 모두 그 뒤다
 
         # 고객 세션: 실제 conduit_chat이 만든다(id = <source>_<sha256 앞 32자>, cwd = 고객 채널 폴더, 제목 = 고객 표지)
         a = conduit_chat.ensure_session(profile_home, key="customer-a", title="  고객 A ", cwd=workspace, source="instagram")
@@ -132,3 +140,19 @@ async def test_real_session_db_and_conduit_cards_are_discovered_imported_and_ded
         assert len(history) == 8 and len({r.id for r in history}) == 8  # 뿌리부터 tip까지 계보 전체를 한 번씩(알림 1 + 카드 3×2행 + HEJO 턴 행 1)
         assert history[-2].tool_calls and history[-2].tool_calls[0]["function"]["name"] == "conduit_show"  # tip에 붙은 카드 행(+ 그 도구 결과 행)
         assert env.runtime.store.scalar("SELECT hermes_session_id FROM topic_sessions WHERE topic_id = ?", (by_title["고객 A"]["id"],)) == a  # tip으로 덮어쓰지 않는다
+
+
+        # 연결 시점(10단계 보완 1): 연결 전 행만 있는 세션은 주제가 아니고, 연결 시각과 같은 초의 새 행이 오면 그때 주제가 된다(옛 카드는 가져오지 않는다)
+        d = conduit_chat.ensure_session(profile_home, key="customer-d", title="옛 고객 D", cwd=workspace, source="instagram")
+        old_uid = _publish(conduit_chat, profile_home, d, _sample_card(conduit_chat), "card-d-old")
+        _set_timestamp(profile_home, old_uid, 1767139200.0)  # 2025-12-31T00:00:00Z: connected_at(2026-01-01T00:00:00Z) 전
+        stats = await env.runtime.customers.run_once()
+        assert stats.topics == 0 and stats.messages == 0
+        assert len(await topics_of(env, project["id"])) == 2
+        new_uid = _publish(conduit_chat, profile_home, d, _sample_card(conduit_chat, "decision"), "card-d-new")
+        _set_timestamp(profile_home, new_uid, 1767225600.0)  # connected_at과 같은 초: 들어온다
+        stats = await env.runtime.customers.run_once()
+        assert stats.topics == 1 and stats.messages == 1
+        topic_d = next(t for t in await topics_of(env, project["id"]) if t["title"] == "옛 고객 D")
+        assert [m["card"] is not None for m in await messages_of(env, topic_d["id"])] == [True]
+        assert {r["hermes_message_uid"] for r in store.all("SELECT hermes_message_uid FROM messages WHERE topic_id = ?", (topic_d["id"],))} == {new_uid}

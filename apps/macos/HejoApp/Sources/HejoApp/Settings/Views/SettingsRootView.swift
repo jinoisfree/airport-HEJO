@@ -15,9 +15,9 @@ struct SettingsRootView: View {
             tab(.general) { GeneralTabView(model: context.general, store: context.store) }
             tab(.connection) { ConnectionTabView(model: context.connection) }
             tab(.notifications) { NotificationsTabView(model: context.notifications, store: context.store) }
-            tab(.chat) { ChatTabView(store: context.store) }
+            tab(.chat) { ChatTabView(store: context.store, model: context.chat) }
             tab(.pet) { PetTabView(model: context.pet) }
-            tab(.agents) { AgentsTabView(model: context.agents) }
+            tab(.agents) { AgentsTabView(model: context.agents, hire: context.hire) }
             tab(.safety) { SafetyTabView(model: context.agents) }
             tab(.projects) { ProjectsTabView(model: context.projects) }
             tab(.about) { AboutTabView(model: context.about) }

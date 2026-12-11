@@ -33,6 +33,14 @@ import Testing
         #expect(PetWindowPolicy.genieLevel.rawValue > highestTerminal.rawValue)
     }
 
+    // 규칙(10단계 추가 2): 터미널이 보이는 동안 펫은 터미널보다 한 단계 위(창 머리에 걸터앉는다). 이미 더 높으면 그대로다.
+    @Test func perchedLevelIsAboveTerminalWindow() {
+        let terminalHigh = TerminalLevelForTest.aboveMenuBar
+        #expect(PetWindowPolicy.perchedLevel(base: .floating, terminal: .floating).rawValue == NSWindow.Level.floating.rawValue + 1)
+        #expect(PetWindowPolicy.perchedLevel(base: .floating, terminal: terminalHigh).rawValue == terminalHigh.rawValue + 1)
+        #expect(PetWindowPolicy.perchedLevel(base: PetWindowPolicy.aboveMenuBarLevel, terminal: .floating) == PetWindowPolicy.aboveMenuBarLevel)
+    }
+
     // 규칙: 펫 패널은 입력줄이 열려 있을 때만 키 창이 될 수 있다(기본은 포커스를 받지 않는다).
     @MainActor @Test func panelOnlyKeyWhileReplyIsOpen() {
         let panel = PetPanel(contentRect: .zero, styleMask: PetWindowPolicy.styleMask, backing: .buffered, defer: true)
@@ -40,4 +48,8 @@ import Testing
         panel.bubbleReplyPresented = true
         #expect(panel.canBecomeKey)
     }
+}
+
+private enum TerminalLevelForTest {
+    static var aboveMenuBar: NSWindow.Level { TerminalWindowLevel.aboveMenuBar.nsLevel }
 }

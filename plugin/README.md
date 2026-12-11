@@ -29,6 +29,8 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     gateway_frames.py         Hermes 프레임 ↔ TurnEvent 변환(순수 함수)
     adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — 3단계 실측 확인(U3)
     customer_channel.py       고객 채널(10단계): 연결 프로필의 Hermes 고객 세션 발견 → 주제, 카드·글 가져오기, 5초 주기 작업
+    format_guide.py           직원 답 서식 안내(10단계 추가 7): 첫 전달 안내 문구·`format_guide` 설정·표시 열
+    skills/format/SKILL.md    공용 서식 스킬(`hejo_app:format`). 루트 `__init__.py`의 `register(ctx)`가 `ctx.register_skill`로 등록
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
   tests/                      pytest (가짜 Hermes `fake_hermes.py`, 계약 예시 시험 `test_contract_examples.py`)
@@ -68,10 +70,22 @@ uv run --directory plugin --with pytest python -m pytest -q tests
 - 프로젝트에 `customer_channel = {profile, sources}`를 연결하면(`PUT /projects/{id}/customer-channel`) 플러그인이 **그 프로필의 Hermes `state.db`를 읽기 전용으로**
   (`HermesCustomerSessions`, `hermes_state.SessionDB(read_only=True)`) 5초마다 읽어 고객 세션마다 주제 하나를 만들고(뿌리 세션·source·cwd 실경로가 작업 폴더와 같음),
   고객 채널이 턴 밖에서 붙인 카드·글(`display_metadata.customer_delivery_id`가 있는 assistant 행)을 직원 메시지로 가져온다(`messages.hermes_message_uid`로 중복 방지).
+  **연결 시점 기준(보완 1)**: 서버가 연결할 때 정한 `connected_at`(`projects.customer_connected_at`) 이후(`timestamp ≥ connected_at`)의 고객 행이 하나 이상 있는 세션만 주제가 되고, 그 시각 이후의 행만 가져온다.
+  같은 프로필의 재PUT은 값을 옮기지 않고, 프로필 변경·끊은 뒤 재연결은 새로 정한다. 열은 시작할 때마다 열 유무로 보고 더한다(`Store._ensure_customer_connected_at`).
 - 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 `get_runtime()`을 이벤트 루프 안에서 처음 부르는 순간(= 첫 요청) 시작하며 바로 한 번 돌고
   그 뒤 주기로 돈다. 읽기는 스레드(`asyncio.to_thread`)에서, 플러그인 DB 쓰기·이벤트 방출은 루프 스레드에서 `await` 없이 한다. 한 주기·한 프로젝트·한 주제의 실패는 가둔다.
 - 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 `session.resume {session_id: <뿌리 id>, profile}`로 이어 쓴다.
 - 로그에는 고객 이름·제목·글을 쓰지 않는다(세션 id 앞 8자·행 id·개수·사유 코드만).
+
+## 서식 안내와 공용 서식 스킬(10단계 추가 7) 동작 요약
+
+- `register(ctx)`(루트 `__init__.py`)가 `ctx.register_skill("format", …/hejo_app/skills/format/SKILL.md, description=…)`을 부른다. 부르는 이름은 `hejo_app:format`.
+  `~/.hermes/skills`로 복사하지 않는다. 등록 실패는 경고 로그만 남기고 시작을 막지 않는다. **Hermes가 이 스킬을 보려면 직원 프로필 홈마다 `plugins/hejo_app`이 있고
+  그 프로필 `config.yaml`의 `plugins.enabled`에 `hejo_app`이 있어야 한다**(임시 홈 실측, `tests/test_stage10_format.py`: 켜지 않으면 `skill_view`가 못 찾는다).
+- (주제, 직원) 세션의 첫 전달에 `context_block` 맨 앞에 8줄 이내 서식 안내를 붙인다(고객 채널 주제 포함). `topic_sessions.format_guide_sent_at`(NULL=미전송, 스키마 3 안 열 추가,
+  `Store._ensure_format_guide_sent_at`)에 Hermes가 턴을 받은 뒤(첫 이벤트) 시각을 적고, `POST …/compress`가 `compressed: true`면 지운다. Hermes가 턴 도중 자동으로 압축하는 것은 알 수 없다.
+- 서버 설정 `format_guide`(기본 true)는 `meta`의 `format_guide`("1"·"0")이고 `GET·PUT /settings`가 읽고 쓴다(PUT은 부분 저장, 불리언이 아니면 400 `invalid_value`).
+- 실제 Hermes 라이브러리로 스킬 조회를 보려면 `HEJO_HERMES_AGENT_DIR`(Hermes 소스 루트)를 주고 `uv run --directory plugin --with pytest --with ruamel.yaml --with pyyaml ...`로 돌린다(없으면 건너뜀).
 
 ## 3단계 실측 결과 (실제 Hermes v0.21.5 웹앱, 루프백 모드, 2026-12-11)
 

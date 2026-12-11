@@ -7,11 +7,31 @@ import HejoCore
 @MainActor
 protocol PetTerminalHost: AnyObject {
     var isVisible: Bool { get }
-    var frame: CGRect { get }
+    /// 창 프레임(화면 좌표). 설정하면 위치·크기가 바뀐다(10단계 추가 2: 펫이 열 때·끌 때 창을 함께 옮긴다).
+    var frame: CGRect { get set }
+    /// 창이 줄어들 수 있는 최소 크기.
+    var minimumSize: CGSize { get }
+    /// 창의 윈도 높이. 펫은 창이 보이는 동안 이보다 한 단계 위에 떠서 창 머리에 걸터앉는다.
+    var windowLevel: NSWindow.Level { get }
+    /// 전체 화면 창이다. 전체 화면이면 펫과 붙어 다니지 않는다.
+    var isFullScreen: Bool { get }
+    /// 창이 옮겨지거나 크기가 바뀔 때마다(사용자가 끌어도, `frame`을 설정해도) 새 프레임과 함께 부른다.
+    var onFrameChanged: ((CGRect) -> Void)? { get set }
     func show(makeKey: Bool)
     func hide()
     func captureImage() -> NSImage?
     var onCloseRequested: (() -> Void)? { get set }
+}
+
+/// 새 요소의 기본값(창 배치를 모르는 호스트는 기존처럼 동작한다). 터미널 창 컨트롤러와 시험용 가짜 호스트가 필요한 것만 바꾼다.
+extension PetTerminalHost {
+    var minimumSize: CGSize { .zero }
+    var windowLevel: NSWindow.Level { .floating }
+    var isFullScreen: Bool { false }
+    var onFrameChanged: ((CGRect) -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 extension TerminalWindowController: PetTerminalHost {}

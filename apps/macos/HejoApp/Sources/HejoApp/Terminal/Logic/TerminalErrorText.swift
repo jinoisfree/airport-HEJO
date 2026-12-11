@@ -7,7 +7,7 @@ enum TerminalErrorText {
     static func text(_ error: Error) -> String {
         guard let error = error as? HejoError else { return "예상하지 못한 오류가 났어요" }
         switch error {
-        case .conflict(.memberBusy, _): return "이 직원에게 진행 중이거나 대기 중인 일이 있어 지금은 뺄 수 없어요."
+        case .conflict(.memberBusy, _): return CrewManagerText.memberBusy
         case .conflict(.projectBusy, _): return "이 프로젝트에 진행 중이거나 대기 중인 일이 있어 지금은 삭제할 수 없어요."
         case .conflict(.topicBusy, _): return "이 주제에 진행 중이거나 대기 중인 일이 있어 지금은 보관할 수 없어요."
         case .conflict(.topicArchived, _): return "보관된 주제예요."

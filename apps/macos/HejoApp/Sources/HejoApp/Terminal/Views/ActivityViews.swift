@@ -2,15 +2,15 @@
 import HejoCore
 import SwiftUI
 
-/// 진행 중인 직원 답 아래 한 줄(H4): 아바타 · 최신 활동 문구 · 경과 초 · 그 직원만 중지.
-/// 글자는 반짝이고 '동작 줄이기'에서는 멈춘다. 중지를 요청하면 '중지를 요청했어요'로 바뀐다.
+/// 진행 중인 직원 답 아래 한 줄(H4): 아바타 · 최신 활동 문구 · 경과 초. 보여 주기만 하고 **중지 버튼은 없다**(10단계 사용자 요청).
+/// 중지는 입력창 보내기 자리의 정지(I4)로만 한다.
+/// 글자는 반짝이고 '동작 줄이기'에서는 멈춘다. 중지를 요청하면(I4) '중지를 요청했어요'로 바뀐다.
 /// 줄 글은 설정 창의 도구·스킬 표시(S15: 자세히·요약·끔)를 따른다.
 struct WorkLine: View {
     let message: Message
     let name: String
     let stopRequested: Bool
     var preferences = ChatPreferences()
-    let onStop: () -> Void
     @Environment(\.palette) private var palette
     @EffectiveReduceMotion private var reduceMotion
 
@@ -37,19 +37,6 @@ struct WorkLine: View {
                 .lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
             if let seconds { Text(ActivityText.elapsedText(seconds: seconds)).font(.mono(10)).foregroundStyle(palette.cardSubtle) }
-            if !stopRequested {
-                Button(action: onStop) {
-                    Image(systemName: "stop.fill").font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.cardInk)
-                        .frame(width: 18, height: 18)
-                        .overlay(Circle().strokeBorder(palette.cardInk.opacity(0.35), lineWidth: 1))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("\(name)의 답만 멈추기")
-                .accessibilityLabel("\(name) 중지")
-                .accessibilityIdentifier("workline.stop")
-            }
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)

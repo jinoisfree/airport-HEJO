@@ -204,10 +204,12 @@ ALTER TABLE projects ADD COLUMN workspace_path TEXT;
 ALTER TABLE topic_sessions ADD COLUMN cwd TEXT
 """
 
-# 10단계(2→3): 고객 채널. 새 열은 모두 NULL 허용이고 기존 행은 그대로다(연결 없음·출처 없음·카드 없음). UNIQUE는 SQLite가 ADD COLUMN에
+# 10단계(2→3): 고객 채널(+ 보완 1의 `projects.customer_connected_at`: 번호는 3 그대로이고 이미 3인 DB에는 `_ensure_customer_connected_at`이
+# 열만 더한다). 새 열은 모두 NULL 허용이고 기존 행은 그대로다(연결 없음·출처 없음·카드 없음). UNIQUE는 SQLite가 ADD COLUMN에
 # 붙이지 못하므로 유일 인덱스로 둔다(NULL은 여럿 허용).
 _SCHEMA_V3 = """
 ALTER TABLE projects ADD COLUMN customer_channel TEXT;
+ALTER TABLE projects ADD COLUMN customer_connected_at TEXT;
 ALTER TABLE topics ADD COLUMN origin TEXT;
 ALTER TABLE topics ADD COLUMN origin_session_id TEXT;
 ALTER TABLE messages ADD COLUMN card TEXT;
@@ -270,6 +272,38 @@ class Store:
             except sqlite3.Error as exc:
                 self.conn.execute("ROLLBACK")
                 raise StoreError(f"스키마 이행 실패(버전 {version}): {type(exc).__name__}") from exc
+        self._ensure_customer_connected_at()
+        self._ensure_format_guide_sent_at()
+
+    def _ensure_customer_connected_at(self) -> None:
+        """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고
+        없으면 더한다. 열을 더한 직후와 그 뒤 시작마다 `customer_channel`이 있는데 열이 `NULL`인 프로젝트는 이 시작 시각으로 채운다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "customer_connected_at" not in columns:
+                self.conn.execute("ALTER TABLE projects ADD COLUMN customer_connected_at TEXT")
+            self.conn.execute(
+                "UPDATE projects SET customer_connected_at = ? WHERE customer_channel IS NOT NULL AND customer_connected_at IS NULL",
+                (format_ts(self.clock.now()),),
+            )
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(고객 연결 시각 열): {type(exc).__name__}") from exc
+
+    def _ensure_format_guide_sent_at(self) -> None:
+        """10단계 추가 7(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `topic_sessions.format_guide_sent_at`(서식 안내를 붙인
+        시각, NULL=아직 안 붙임)이 있는지 열 유무로 보고 없으면 더한다. 기존 행은 NULL이라 다음 전달에 안내가 한 번 붙는다."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(topic_sessions)").fetchall()}
+            if "format_guide_sent_at" not in columns:
+                self.conn.execute("ALTER TABLE topic_sessions ADD COLUMN format_guide_sent_at TEXT")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(서식 안내 표시 열): {type(exc).__name__}") from exc
 
     # -- 기본 접근 ----------------------------------------------------------------------------------------
     @contextmanager

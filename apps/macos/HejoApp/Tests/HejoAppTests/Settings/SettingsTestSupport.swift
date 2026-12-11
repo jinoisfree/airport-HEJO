@@ -139,10 +139,24 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     private let lock = NSLock()
     private var configs: [String: SettingsAgentConfig]
     private var root = "~/HEJO"
+    private var guide = true
+    /// 서식 안내 읽기·저장이 실패하는 경우(S27).
+    var formatGuideReadFailure: SettingsAPIError?
+    var formatGuideWriteFailure: SettingsAPIError?
     private var archived: [ArchivedTopic]
     private var requestLog: [String] = []
     var status = ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "loopback")
     var statusFailure: SettingsAPIError?
+    /// 고용 템플릿 읽기·고용이 실패하는 경우(S26).
+    var hireTemplatesFailure: SettingsAPIError?
+    var hireFailure: SettingsAPIError?
+    var hireTemplateList: [SettingsHireTemplate] = [
+        SettingsHireTemplate(id: "researcher", label: "리서처", description: "자료를 찾아 정리해요", toolsets: [SettingsHireToolset(name: "web", configured: true)]),
+        SettingsHireTemplate(id: "writer", label: "작가", description: "글을 써요", toolsets: []),
+        SettingsHireTemplate(id: "developer", label: "개발자", description: "코드를 만들어요", toolsets: [SettingsHireToolset(name: "terminal", configured: true), SettingsHireToolset(name: "slack", configured: false)]),
+        SettingsHireTemplate(id: "assistant", label: "비서", description: "일정을 챙겨요", toolsets: []),
+        SettingsHireTemplate(id: "analyst", label: "분석가", description: "숫자를 읽어요", toolsets: []),
+    ]
     /// 이 모델을 고르면 확인이 필요하다(비싼 모델).
     var expensiveModels: Set<String> = ["gpt-expensive"]
 
@@ -240,6 +254,25 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         ])
     }
 
+    func hireTemplates() async throws -> [SettingsHireTemplate] {
+        log("GET /hire/templates")
+        if let hireTemplatesFailure { throw hireTemplatesFailure }
+        return hireTemplateList
+    }
+
+    /// 요청 본문에 들어간 키를 글로 남긴다(`project_id`가 있었다면 여기 보인다). 인자에 프로젝트가 없으므로 본문에도 없다.
+    func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
+        log("POST /hire {\(["template=\(template)", "name=\(name)", displayName.map { "display_name=\($0)" }].compactMap { $0 }.joined(separator: ", "))}")
+        if let hireFailure { throw hireFailure }
+        return try lock.withLock {
+            guard hireTemplateList.contains(where: { $0.id == template }) else { throw SettingsAPIError.failed(message: "없는 템플릿이에요.") }
+            guard configs[name] == nil else { throw SettingsAPIError.failed(message: "이미 있는 직원 이름이에요.") }
+            configs[name] = FakeSettingsAPI.sampleConfig()
+            let needs = hireTemplateList.first { $0.id == template }?.toolsets.filter { !$0.configured }.map(\.name) ?? []
+            return SettingsHireResult(profile: name, displayName: displayName ?? name, needsConnection: needs)
+        }
+    }
+
     func workspaceRoot() async throws -> String { log("GET /settings"); return lock.withLock { root } }
 
     func setWorkspaceRoot(_ path: String) async throws -> String {
@@ -249,6 +282,18 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
             root = path
             return root
         }
+    }
+
+    func formatGuide() async throws -> Bool {
+        log("GET /settings format_guide")
+        if let formatGuideReadFailure { throw formatGuideReadFailure }
+        return lock.withLock { guide }
+    }
+
+    func setFormatGuide(_ on: Bool) async throws -> Bool {
+        log("PUT /settings {format_guide: \(on)}")
+        if let formatGuideWriteFailure { throw formatGuideWriteFailure }
+        return lock.withLock { guide = on; return guide }
     }
 
     func archivedTopics() async throws -> [ArchivedTopic] { log("GET /topics?archived=true"); return lock.withLock { archived } }

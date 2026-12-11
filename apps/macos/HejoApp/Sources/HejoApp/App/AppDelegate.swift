@@ -58,6 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsContext = context
         settingsWindow = window
         pet?.onOpenSettings = { [weak window] tab in window?.open(tab: tab) }
+        // 직원 입장·퇴장 팝오버의 '새 직원 고용은 설정 › 직원에서' 링크(10단계 추가 4) → 설정 창의 해당 탭.
+        model.onOpenSettings = { [weak window] tab in window?.open(tab: SettingsTab(rawValue: tab) ?? .agents) }
         // 연결된 서버의 이벤트를 알림 정책으로 보낸다(허락·질문·완료·실패).
         model.onEvent = { [weak context] event in
             guard let dispatcher = context?.notificationDispatcher else { return }

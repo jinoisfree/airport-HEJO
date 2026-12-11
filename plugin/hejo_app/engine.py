@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, routing, settings as settings_mod
+from . import context_attach, format_guide, routing, settings as settings_mod
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -188,7 +188,8 @@ class Engine:
                 cwd=workspace or None,
             )
             hermes_session_id = opened.hermes_session_id
-            self.store.run("UPDATE topic_sessions SET hermes_session_id = ?, cwd = ? WHERE id = ?",
+            # 새 Hermes 세션이면 그 세션 기록에는 서식 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b)
+            self.store.run("UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL WHERE id = ?",
                            (hermes_session_id, workspace or None, session["id"]))
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
         ref = SessionRef(profile=profile, hermes_session_id=hermes_session_id)
@@ -211,8 +212,10 @@ class Engine:
         if not self._is_open(d["id"]):
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
         self._plans[d["id"]] = plan
+        guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
         request = TurnRequest(
-            session=ref, delivery_id=d["id"], text=user_msg["text"], context_block=plan.block,
+            session=ref, delivery_id=d["id"], text=user_msg["text"],
+            context_block=format_guide.with_guide(plan.block) if guide_pending else plan.block,
             attachments=self._runner_attachments(user_msg),
         )
         chunks: list[str] = []
@@ -226,6 +229,9 @@ class Engine:
                         return  # 사용자가 먼저 중단해 이미 닫힘
                     continue
                 self._live_event(d["id"]).set()  # 첫 이벤트가 왔다면 Hermes가 이 턴을 받았다(끼워 넣기 가능)
+                if guide_pending:  # Hermes가 턴을 받은 뒤에만 '붙였음'으로 적는다(받기 전에 실패하면 다음 전달에 다시 붙는다)
+                    format_guide.mark_sent(self.store, session["id"])
+                    guide_pending = False
                 if kind == "delta":
                     text = str(ev.get("text", ""))
                     chunks.append(text)

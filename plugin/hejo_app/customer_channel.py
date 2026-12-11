@@ -18,10 +18,10 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from .announce import Announcer
-from .clock import Clock, format_ts
+from .clock import Clock, format_ts, parse_ts
 from .constants import (
     CUSTOMER_CARD_UNREADABLE_TEXT,
     CUSTOMER_DELIVERY_KEY,
@@ -98,6 +98,30 @@ def row_to_message(row: CustomerRow) -> tuple[str, dict[str, Any] | None, str | 
     if isinstance(row.content, str) and row.content.strip():
         return row.content, None, None
     return None
+
+
+def is_customer_row(row: CustomerRow) -> bool:
+    """고객 채널이 턴 밖에서 붙인 행(계약 6절): `role`이 `assistant`이고 `display_metadata.customer_delivery_id`가 있다."""
+    return row.role == "assistant" and isinstance(row.display_metadata, dict) and bool(row.display_metadata.get(CUSTOMER_DELIVERY_KEY))
+
+
+def is_new_customer_row(row: CustomerRow, connected_epoch: float) -> bool:
+    """발견·가져오기가 보는 행(10단계 보완 1): 고객 행이면서 `timestamp ≥ connected_at`(epoch 초 비교. `connected_at`은 초 단위로 내리므로
+    같은 초의 행은 들어온다). 시각이 없거나 숫자가 아닌 행은 연결 뒤의 행으로 보지 않는다."""
+    if not is_customer_row(row):
+        return False
+    try:
+        return float(row.timestamp) >= connected_epoch
+    except (TypeError, ValueError):
+        return False
+
+
+class Channel(NamedTuple):
+    profile: str
+    sources: tuple[str, ...]
+    workspace_path: str | None
+    connected_at: str
+    connected_epoch: float
 
 
 def _epoch_ts(value: float, fallback: str) -> str:
@@ -192,59 +216,90 @@ class CustomerChannelSync:
                     log.warning("고객 채널 동기화 실패(프로젝트 %s): %s", row["id"], type(exc).__name__)
         return stats
 
-    def _channel(self, project_id: str) -> tuple[str, tuple[str, ...], str | None] | None:
-        row = self.store.one("SELECT customer_channel, workspace_path FROM projects WHERE id = ?", (project_id,))
-        if row is None or not row["customer_channel"]:
-            return None
+    def _channel(self, project_id: str) -> Channel | None:
+        row = self.store.one("SELECT customer_channel, customer_connected_at, workspace_path FROM projects WHERE id = ?", (project_id,))
+        if row is None or not row["customer_channel"] or not row["customer_connected_at"]:
+            return None  # 연결이 없다(연결 시각이 없는 연결은 있을 수 없다: 시작 때 이행이 채운다)
         channel = json.loads(row["customer_channel"])
-        return channel["profile"], tuple(channel["sources"]), row["workspace_path"]
+        return Channel(channel["profile"], tuple(channel["sources"]), row["workspace_path"], row["customer_connected_at"],
+                       parse_ts(row["customer_connected_at"]).timestamp())
 
-    def _still(self, project_id: str, profile: str) -> bool:
+    def _still(self, project_id: str, channel: Channel) -> bool:
+        """읽는 동안 연결이 끊기거나(프로필·연결 시각이 바뀌어 새로 연결돼도) 달라졌으면 이번 읽기 결과를 쓰지 않는다."""
         current = self._channel(project_id)
-        return current is not None and current[0] == profile
+        return current is not None and current.profile == channel.profile and current.connected_at == channel.connected_at
 
     async def _sync_project(self, project_id: str, stats: CycleStats) -> None:
         channel = self._channel(project_id)
         if channel is None:
             return
-        profile, sources, _ = channel
-        sessions = await asyncio.to_thread(self.reader.list_root_sessions, profile, sources)  # type: ignore[union-attr]
-        if not self._still(project_id, profile):
-            return  # 읽는 동안 연결이 끊기거나 바뀌었다
-        self._discover(project_id, profile, sources, sessions, stats)
-        for topic in self._bound_topics(project_id, profile):
-            if not self._still(project_id, profile):
+        sessions = await asyncio.to_thread(self.reader.list_root_sessions, channel.profile, channel.sources)  # type: ignore[union-attr]
+        if not self._still(project_id, channel):
+            return
+        candidates = self._candidates(channel, sessions)
+        histories = await asyncio.to_thread(self._read_candidates, channel.profile, candidates)
+        stats.skipped += len(candidates) - len(histories)  # 기록을 읽지 못한 후보 세션은 이번 주기에 건너뛴다
+        if not self._still(project_id, channel):
+            return
+        self._discover(project_id, channel, candidates, histories, stats)
+        for topic in self._bound_topics(project_id, channel.profile):
+            if not self._still(project_id, channel):
                 return
+            origin = topic["origin_session_id"]
             try:
-                rows = await asyncio.to_thread(self.reader.read_history, profile, topic["origin_session_id"])  # type: ignore[union-attr]
-                if not self._still(project_id, profile):
-                    return
-                self._import(topic["id"], profile, topic["origin_session_id"], rows, stats)
-                self._unavailable.pop(topic["origin_session_id"], None)
+                rows = histories.get(origin)  # 이번 주기에 발견하려고 이미 읽은 기록은 다시 읽지 않는다
+                if rows is None:
+                    rows = await asyncio.to_thread(self.reader.read_history, channel.profile, origin)  # type: ignore[union-attr]
+                    if not self._still(project_id, channel):
+                        return
+                self._import(topic["id"], channel, origin, rows, stats)
+                self._unavailable.pop(origin, None)
             except CustomerSessionsUnavailable as exc:
                 stats.skipped += 1
-                self._warn_unavailable(topic["origin_session_id"], f"고객 기록(세션 {short_id(topic['origin_session_id'])})", exc.reason)
+                self._warn_unavailable(origin, f"고객 기록(세션 {short_id(origin)})", exc.reason)
             except Exception as exc:  # noqa: BLE001 - 한 주제의 실패가 다른 주제를 막지 않는다
                 stats.skipped += 1
-                log.warning("고객 기록 가져오기 실패(세션 %s): %s", short_id(topic["origin_session_id"]), type(exc).__name__)
+                log.warning("고객 기록 가져오기 실패(세션 %s): %s", short_id(origin), type(exc).__name__)
 
     # -- 발견 ---------------------------------------------------------------------------------------------------
-    def _discover(self, project_id: str, profile: str, sources: tuple[str, ...], sessions: list[CustomerSession], stats: CycleStats) -> None:
-        channel = self._channel(project_id)
-        if channel is None or channel[2] is None or channel[0] != profile:
-            return
-        workspace = os.path.realpath(channel[2])
+    def _candidates(self, channel: Channel, sessions: list[CustomerSession]) -> list[CustomerSession]:
+        """세션 조건(출처·아직 주제 없음·cwd 실경로 == workspace_path)을 만족하는 뿌리 세션. 연결 뒤 고객 행이 있는지는 기록을 읽어야 안다."""
+        if channel.workspace_path is None:
+            return []
+        workspace = os.path.realpath(channel.workspace_path)
         known = {r["origin_session_id"] for r in self.store.all("SELECT origin_session_id FROM topics WHERE origin_session_id IS NOT NULL")}
+        found: list[CustomerSession] = []
         for session in sessions:
-            if session.source not in sources or session.id in known:
+            if session.source not in channel.sources or session.id in known:
                 continue  # 출처가 아니거나 이미 주제가 있는 세션(보관한 주제도 다시 만들지 않는다)
             if not session.cwd or not os.path.isabs(session.cwd) or os.path.realpath(session.cwd) != workspace:
                 continue
+            found.append(session)
+        return found
+
+    def _read_candidates(self, profile: str, candidates: list[CustomerSession]) -> dict[str, list[CustomerRow]]:
+        """후보 세션의 기록을 읽는다(스레드에서 부른다). 한 세션의 읽기 실패는 그 세션만 이번 주기에 건너뛴다."""
+        histories: dict[str, list[CustomerRow]] = {}
+        for session in candidates:
             try:
-                self._create_topic(project_id, profile, session)
+                histories[session.id] = self.reader.read_history(profile, session.id)  # type: ignore[union-attr]
+                self._unavailable.pop(session.id, None)
+            except CustomerSessionsUnavailable as exc:
+                self._warn_unavailable(session.id, f"고객 기록(세션 {short_id(session.id)})", exc.reason)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("고객 기록 읽기 실패(세션 %s): %s", short_id(session.id), type(exc).__name__)
+        return histories
+
+    def _discover(self, project_id: str, channel: Channel, candidates: list[CustomerSession],
+                  histories: dict[str, list[CustomerRow]], stats: CycleStats) -> None:
+        for session in candidates:
+            rows = histories.get(session.id)
+            if rows is None or not any(is_new_customer_row(r, channel.connected_epoch) for r in rows):
+                continue  # 연결 뒤의 고객 행이 아직 없다: 만들지 않고 다음 주기에 다시 본다
+            try:
+                self._create_topic(project_id, channel.profile, session)
             except sqlite3.IntegrityError:
                 continue  # 같은 세션의 주제가 그 사이 생겼다(UNIQUE)
-            known.add(session.id)
             stats.topics += 1
             log.info("새 고객 주제(프로젝트 %s, 세션 %s, 출처 %s)", project_id, short_id(session.id), session.source)
 
@@ -280,15 +335,16 @@ class CustomerChannelSync:
             (project_id, profile),
         )
 
-    def _import(self, topic_id: str, profile: str, root_id: str, rows: list[CustomerRow], stats: CycleStats) -> None:
+    def _import(self, topic_id: str, channel: Channel, root_id: str, rows: list[CustomerRow], stats: CycleStats) -> None:
+        profile = channel.profile
         existing = {
             r["hermes_message_uid"]
             for r in self.store.all("SELECT hermes_message_uid FROM messages WHERE topic_id = ? AND hermes_message_uid IS NOT NULL", (topic_id,))
         }
         pending: list[tuple[str, CustomerRow, str, dict[str, Any] | None, str | None]] = []
         for row in rows:
-            if row.role != "assistant" or not isinstance(row.display_metadata, dict) or not row.display_metadata.get(CUSTOMER_DELIVERY_KEY):
-                continue  # HEJO 턴의 답 등은 이미 스트리밍으로 저장되어 있다
+            if not is_new_customer_row(row, channel.connected_epoch):
+                continue  # HEJO 턴의 답 등은 이미 스트리밍으로 저장되어 있다. 연결 전 행(`timestamp < connected_at`)은 가져오지 않는다
             uid = row.message_uid or f"id:{row.id}"
             if uid in existing:
                 continue

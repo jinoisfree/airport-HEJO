@@ -22,7 +22,7 @@ struct CenterView: View {
                 Spacer()
             }
         }
-        .padding(EdgeInsets(top: 20, leading: 20, bottom: 16, trailing: 20))
+        .padding(EdgeInsets(top: 20, leading: CenterMetrics.cardPadding, bottom: 16, trailing: CenterMetrics.cardPadding))
         .roomBox(radius: 16)
     }
 
@@ -35,11 +35,12 @@ struct CenterView: View {
             HStack(spacing: 10) {
                 Text(TerminalFormat.gateCode(position: position))
                     .font(.mono(13, .bold)).foregroundStyle(TerminalPalette.amberInk)
+                    .fixedSize()
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                CustomerChannelChip(project: project, model: model)
+                CustomerChannelChip(project: project, model: model).fixedSize()
             }
             if !line.isEmpty {
                 Text(line).font(.system(size: 12)).foregroundStyle(palette.dim).lineLimit(1).padding(.leading, 46)
@@ -48,42 +49,65 @@ struct CenterView: View {
         .padding(.bottom, 12)
     }
 
+    /// 직원 줄: 카드가 3칸 폭으로 이어지고 ＋(직원 입장·퇴장)가 그 흐름의 마지막 칸이다(`CrewFlowLayout`).
     private func crewRow(_ project: Project) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                ForEach(project.members) { member in
-                    let isLead = member.profile == project.leadProfile
-                    CrewCard(member: member, isLead: isLead)
-                        .contentShape(RoundedRectangle(cornerRadius: 12))
-                        .onTapGesture { model.submit(.showAgentInfo(profile: member.profile)) }
-                        .popover(isPresented: Binding(
-                            get: { model.agentInfoPanel?.profile == member.profile },
-                            set: { if !$0 { model.submit(.dismissAgentInfo) } }), arrowEdge: .bottom
-                        ) { AgentInfoPopover(model: model) }
-                        .accessibilityAddTraits(.isButton)
-                        .contextMenu {
-                            if isLead {
-                                Button("담당 해제") { model.submit(.clearLead) }
-                            } else {
-                                Button("담당으로 지정") { model.submit(.assignLead(profile: member.profile)) }
-                            }
-                            Divider()
-                            Button("프로젝트에서 빼기…", role: .destructive) {
-                                model.submit(.showOverlay(.confirmRemoveMember(member.profile)))
-                            }
+        CrewFlow {
+            ForEach(project.members) { member in
+                let isLead = member.profile == project.leadProfile
+                CrewCard(member: member, isLead: isLead)
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
+                    .onTapGesture { model.submit(.showAgentInfo(profile: member.profile)) }
+                    .popover(isPresented: Binding(
+                        get: { model.agentInfoPanel?.profile == member.profile },
+                        set: { if !$0 { model.submit(.dismissAgentInfo) } }), arrowEdge: .bottom
+                    ) { AgentInfoPopover(model: model) }
+                    .accessibilityAddTraits(.isButton)
+                    .contextMenu {
+                        if isLead {
+                            Button("담당 해제") { model.submit(.clearLead) }
+                        } else {
+                            Button("담당으로 지정") { model.submit(.assignLead(profile: member.profile)) }
                         }
-                }
+                        Divider()
+                        Button("프로젝트에서 빼기…", role: .destructive) {
+                            model.submit(.showOverlay(.confirmRemoveMember(member.profile)))
+                        }
+                    }
             }
-            Button { model.submit(.showOverlay(.hire)) } label: {
+            Button { model.submit(.showCrewManager) } label: {
                 Text("＋").font(.system(size: 16)).foregroundStyle(palette.dim)
-                    .frame(width: 44, height: 48)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
-            .help("직원 고용")
-            .accessibilityLabel("직원 고용")
+            .help(CrewManagerText.title)
+            .accessibilityLabel(CrewManagerText.plusAccessibilityName)
+            .accessibilityIdentifier("crew.manage")
+            .popover(isPresented: Binding(
+                get: { model.crewManager != nil },
+                set: { if !$0 { model.submit(.dismissCrewManager) } }), arrowEdge: .bottom
+            ) { CrewManagerPopover(model: model) }
         }
         .padding(.bottom, 14)
+    }
+}
+
+/// `CrewFlowLayout`대로 카드와 마지막 ＋ 칸을 놓는 배치(마지막 자식이 ＋).
+struct CrewFlow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? CenterMetrics.crewRowMinimum
+        return CrewFlowLayout.frames(cardCount: max(0, subviews.count - 1), width: width).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = CrewFlowLayout.frames(cardCount: max(0, subviews.count - 1), width: bounds.width)
+        for (index, subview) in subviews.enumerated() {
+            let frame = index < result.cards.count ? result.cards[index] : result.plus
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), anchor: .topLeading,
+                proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
     }
 }
 
@@ -146,17 +170,18 @@ struct DeparturesBoard: View {
             columns
             list
         }
-        .padding(EdgeInsets(top: 12, leading: 12, bottom: 4, trailing: 12))
+        .padding(EdgeInsets(top: 12, leading: CenterMetrics.boardPadding, bottom: 4, trailing: CenterMetrics.boardPadding))
         .frame(maxHeight: .infinity)
         .background(TerminalPalette.boardBackground, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .foregroundStyle(TerminalPalette.boardText)
     }
 
-    private var header: some View {
+    var header: some View {
         let counts = model.topics.counts
         return HStack(spacing: 8) {
             Text("DEPARTURES").font(.mono(12, .bold)).tracking(2.9).foregroundStyle(TerminalPalette.boardAmber)
+                .lineLimit(1).fixedSize()
             Spacer()
             HStack(spacing: 4) {
                 filterChip("ALL", counts?.all, .all)
@@ -173,6 +198,7 @@ struct DeparturesBoard: View {
         return Button { model.submit(.setFilter(filter)) } label: {
             Text(count.map { "\(title) \($0)" } ?? title)
                 .font(.mono(10, .medium)).tracking(0.8)
+                .lineLimit(1).fixedSize()
                 .foregroundStyle(selected ? TerminalPalette.boardText : Color(hex: 0x8A8F98))
                 .padding(.horizontal, 8).frame(height: 22)
                 .background(selected ? Color(hex: 0x1B2028) : .clear, in: RoundedRectangle(cornerRadius: 5))
@@ -181,16 +207,20 @@ struct DeparturesBoard: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    private var columns: some View {
-        HStack(spacing: 12) {
-            Text("FLIGHT").frame(width: 78, alignment: .leading)
-            Text("주제").frame(maxWidth: .infinity, alignment: .leading)
-            Text("CREW").frame(width: 26, alignment: .leading)
-            Text("STATUS").frame(width: 116, alignment: .trailing)
+    /// 열 이름 한 칸의 글자(한 줄로 다 보인다. 칸보다 넓어도 잘리지 않고 옆 간격으로 넘친다).
+    static func columnLabel(_ title: String) -> some View {
+        Text(title).font(.mono(9, .medium)).tracking(1.4).lineLimit(1).fixedSize()
+    }
+
+    var columns: some View {
+        HStack(spacing: CenterMetrics.columnSpacing) {
+            Self.columnLabel("FLIGHT").frame(width: CenterMetrics.flightColumn, alignment: .leading)
+            Self.columnLabel("주제").frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
+            Self.columnLabel("CREW").frame(width: CenterMetrics.crewColumn, alignment: .leading)
+            Self.columnLabel("STATUS").frame(width: CenterMetrics.statusColumn, alignment: .trailing)
         }
-        .font(.mono(9, .medium)).tracking(1.4)
         .foregroundStyle(TerminalPalette.boardDim)
-        .padding(.horizontal, 4).frame(height: 26)
+        .padding(.horizontal, CenterMetrics.boardRowPadding).frame(height: 26)
     }
 
     private var list: some View {
@@ -232,27 +262,27 @@ struct DepartureRow: View {
         let tone = StatusTone(topic.status)
         let past = topic.status == .departed
         let crew = topic.defaultRecipient?.profile ?? topic.agents.first
-        HStack(spacing: 12) {
+        HStack(spacing: CenterMetrics.columnSpacing) {
             FlapTiles(
                 cells: BoardText.flightCells(flightNo: topic.flightNo),
                 ink: past ? TerminalPalette.boardDim : TerminalPalette.boardFlightInk
             )
-            .frame(width: 78, alignment: .leading)
+            .frame(width: CenterMetrics.flightColumn, alignment: .leading)
             HStack(spacing: 6) {
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin, onBoard: true) }
                 Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
             Group {
                 if let crew { AvatarView(profile: crew, name: crew, size: 22, dimmed: past) } else { Color.clear }
             }
-            .frame(width: 26, alignment: .leading)
+            .frame(width: CenterMetrics.crewColumn, alignment: .leading)
             FlapTiles(cells: BoardText.statusCells(topic.status.rawValue), ink: TerminalPalette.tileInk(tone))
-                .frame(width: 116, alignment: .trailing)
+                .frame(width: CenterMetrics.statusColumn, alignment: .trailing)
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, CenterMetrics.boardRowPadding)
         .frame(height: 40)
         .background(isSelected ? TerminalPalette.boardAmber.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {

@@ -366,6 +366,17 @@ public struct PluginClient: Sendable {
             WorkspaceSettings.self, method: "PUT", path: "/settings", body: Body(workspaceRoot: root))
     }
 
+    /// 직원 답 서식 안내 켜기·끄기(`PUT /settings {format_guide}`, 부분 저장이라 본문에 그 키만). 다음 전달부터 반영된다.
+    /// 불리언이 아니면 서버가 `400 invalid_value`(`.invalidValue`)를 돌려준다.
+    public func updateFormatGuide(_ on: Bool) async throws -> WorkspaceSettings {
+        struct Body: Encodable {
+            let formatGuide: Bool
+            enum CodingKeys: String, CodingKey { case formatGuide = "format_guide" }
+        }
+        return try await core.sendJSON(
+            WorkspaceSettings.self, method: "PUT", path: "/settings", body: Body(formatGuide: on))
+    }
+
     private func settingsPath(_ topicID: String, _ profile: String, _ leaf: String) -> String {
         "/topics/\(pathSegment(topicID))/agents/\(pathSegment(profile))/\(leaf)"
     }

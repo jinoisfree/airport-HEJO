@@ -89,4 +89,29 @@ import Testing
         #expect(RecipientResolver.receiptText(recipients: nil, members: members) == nil)
         #expect(RecipientResolver.receiptText(recipients: [], members: members) == nil)
     }
+
+    // 10단계 추가 5: 프로젝트 멤버가 1명이면 '○○에게 전달됨'을 보이지 않는다(받는 직원을 고를 일이 없다). 2명 이상이면 이름 글.
+    @Test func receiptTextIsHiddenInAOneMemberProject() {
+        #expect(RecipientResolver.receiptText(recipients: ["atlas"], members: [atlas]) == nil)
+        #expect(RecipientResolver.receiptText(recipients: ["atlas", "nova"], members: [atlas]) == nil)
+        #expect(RecipientResolver.receiptText(recipients: ["atlas"], members: [atlas, nova]) == "Atlas에게 전달됨")
+        #expect(RecipientResolver.receiptText(recipients: ["atlas"], members: members) == "Atlas에게 전달됨")
+    }
+
+    // 이미 보낸 메시지도 지금 멤버 수를 따른다: 같은 메시지가 1명일 땐 숨고, 직원이 입장해 2명이 되면 보인다.
+    @Test func receiptTextFollowsTheCurrentMemberCount() {
+        let recipients = ["atlas"]
+        #expect(RecipientResolver.receiptText(recipients: recipients, members: [atlas]) == nil)
+        #expect(RecipientResolver.receiptText(recipients: recipients, members: [atlas, mira]) == "Atlas에게 전달됨")
+        #expect(RecipientResolver.receiptText(recipients: recipients, members: [mira, atlas]) == "Atlas에게 전달됨")
+    }
+
+    // 전달 실패·대기 같은 상태 표시는 멤버 수와 무관하다(1명이어도 남는다).
+    @Test func deliveryFailureStaysVisibleInAOneMemberProject() {
+        let failed = Delivery(id: "dlv_1", messageID: "msg_1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .failed)
+        let queued = Delivery(id: "dlv_2", messageID: "msg_1", recipientProfile: "atlas", topicSessionID: "tsess_1", state: .queued)
+        #expect(RecipientResolver.receiptText(recipients: ["atlas"], members: [atlas]) == nil)
+        #expect(DeliveryStatusText.lines(deliveries: [failed], mode: .queue, members: [atlas]) == ["Atlas · 전달하지 못했어요"])
+        #expect(DeliveryStatusText.lines(deliveries: [queued], mode: .queue, members: [atlas]) == ["Atlas · 앞의 답이 끝나면 시작해요 (대기)"])
+    }
 }

@@ -294,6 +294,60 @@ struct AgentConfigTests {
         #expect(settings.workspaceRoot == "/srv/example-home/Work")
     }
 
+    @Test("WorkspaceSettings 디코드: format_guide 있음(true·false)")
+    func decodeWorkspaceSettingsWithFormatGuide() throws {
+        let on = try JSONDecoder().decode(
+            WorkspaceSettings.self, from: Data("{\"workspace_root\":\"/srv/example-home/HEJO\",\"format_guide\":true}".utf8))
+        #expect(on == WorkspaceSettings(workspaceRoot: "/srv/example-home/HEJO", formatGuide: true))
+        let off = try JSONDecoder().decode(
+            WorkspaceSettings.self, from: Data("{\"workspace_root\":\"/srv/example-home/HEJO\",\"format_guide\":false}".utf8))
+        #expect(off.formatGuide == false)
+    }
+
+    @Test("WorkspaceSettings 디코드: format_guide 없음(옛 서버) → nil")
+    func decodeWorkspaceSettingsWithoutFormatGuide() throws {
+        let old = try JSONDecoder().decode(
+            WorkspaceSettings.self, from: Data("{\"workspace_root\":\"/srv/example-home/HEJO\"}".utf8))
+        #expect(old.formatGuide == nil)
+        #expect(old == WorkspaceSettings(workspaceRoot: "/srv/example-home/HEJO"))
+    }
+
+    @Test("workspaceSettings: GET 응답의 format_guide를 읽는다")
+    func readWorkspaceSettingsFormatGuide() async throws {
+        let (plugin, _) = client(.json(200, "{\"workspace_root\": \"/srv/example-home/HEJO\", \"format_guide\": true}"))
+        #expect(try await plugin.workspaceSettings().formatGuide == true)
+    }
+
+    @Test("updateFormatGuide: PUT /settings 본문에 format_guide 키만, 저장된 값으로 디코드")
+    func writeFormatGuide() async throws {
+        let (plugin, server) = client(.json(200, "{\"workspace_root\": \"/srv/example-home/HEJO\", \"format_guide\": false}"))
+        let settings = try await plugin.updateFormatGuide(false)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "PUT" && request.path == base + "/settings")
+        #expect(request.bodyJSON == .object(["format_guide": .bool(false)]))
+        #expect(settings == WorkspaceSettings(workspaceRoot: "/srv/example-home/HEJO", formatGuide: false))
+    }
+
+    @Test("updateWorkspaceSettings: 본문에 workspace_root만(format_guide 키 없음)")
+    func writeWorkspaceRootOnlyBody() async throws {
+        let (plugin, server) = client(.json(200, "{\"workspace_root\": \"/srv/example-home/Work\", \"format_guide\": true}"))
+        _ = try await plugin.updateWorkspaceSettings(root: "~/Work")
+        let request = try #require(server.requests.first)
+        #expect(request.bodyJSON == .object(["workspace_root": .string("~/Work")]))
+    }
+
+    @Test("updateFormatGuide: 400 invalid_value는 .invalidValue")
+    func writeFormatGuideInvalid() async {
+        let (plugin, _) = client(.json(
+            400, "{\"error\":{\"code\":\"invalid_value\",\"message\":\"m\",\"details\":{\"field\":\"format_guide\"}}}"))
+        do {
+            _ = try await plugin.updateFormatGuide(true)
+            Issue.record("오류가 던져지지 않았다")
+        } catch let error as HejoError {
+            guard case .invalidValue = error else { Issue.record("\(error)"); return }
+        } catch { Issue.record("\(error)") }
+    }
+
     @Test("updateWorkspaceSettings: 400 invalid_workspace는 reason을 담은 invalidWorkspace")
     func writeWorkspaceInvalid() async {
         let (plugin, _) = client(.json(

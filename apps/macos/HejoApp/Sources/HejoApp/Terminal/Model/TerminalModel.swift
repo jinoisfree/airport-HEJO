@@ -18,7 +18,6 @@ struct ComposerState: Equatable {
 enum TerminalOverlay: Equatable {
     case newProject
     case newTopic
-    case hire
     /// GATES 프로젝트 박스 메뉴(C6): 이름 바꾸기·삭제 확인. 값은 프로젝트 id.
     case renameProject(String)
     case confirmDeleteProject(String)
@@ -32,6 +31,18 @@ enum TerminalOverlay: Equatable {
     case customerChannel(String)
 }
 
+/// 직원 입장·퇴장 팝오버(C1, 10단계 추가 4)의 내용과 불러오는 상태.
+struct CrewManagerState: Equatable {
+    enum Phase: Equatable { case loading, loaded([AgentSummary]), failed(String) }
+    var phase: Phase = .loading
+    /// 퇴장 확인을 기다리는 직원 프로필(확인 전에는 요청을 보내지 않는다).
+    var pendingRemoval: String?
+    /// 요청이 오가는 중인 직원 프로필.
+    var busy: Set<String> = []
+    /// 마지막 요청 결과 안내(409 `member_busy` 등). 성공하면 지운다.
+    var message: String?
+}
+
 /// 직원 정보 팝오버(C8)가 보여 줄 내용과 불러오는 상태.
 struct AgentInfoPanel: Equatable {
     enum Phase: Equatable { case loading, loaded, failed(String) }
@@ -42,6 +53,12 @@ struct AgentInfoPanel: Equatable {
 }
 
 /// GATES 검색(G4) 상태. 불러온 목록만 걸러 보이므로 요청이 나가지 않는다.
+/// 대화 복사(H9) 완료 안내. 복사한 주제에서만 보인다.
+struct ConversationCopyStatus: Equatable {
+    var topicID: String
+    var text: String
+}
+
 struct ProjectSearch: Equatable {
     var isActive = false
     var query = ""
@@ -83,6 +100,11 @@ final class TerminalModel {
     /// 진행 중에 모델·추론·허용을 바꿨다(다음 턴부터 적용 안내).
     private(set) var settingsChangedWhileRunning = false
     private(set) var agentInfoPanel: AgentInfoPanel?
+    /// 직원 입장·퇴장 팝오버(C1). `nil`이면 닫혀 있다.
+    private(set) var crewManager: CrewManagerState?
+    /// 팝오버 아래 '새 직원 고용은 설정 › 직원에서' 링크가 부른다. 인자는 설정 창 탭 이름(`CrewManagerText.agentsSettingsTab` = "agents").
+    /// 설정 창을 여는 일은 앱 진입점이 이어 준다(터미널은 설정 창을 직접 알지 못한다).
+    @ObservationIgnored var onOpenSettings: (@MainActor (_ tab: String) -> Void)?
     /// 이미 '다시 시도'를 요청한 실패 전달(같은 버튼을 다시 누르지 못하게 한다).
     private(set) var retriedDeliveries: Set<String> = []
     /// 이미 '되돌리기 요청'을 보낸 중지된 답의 메시지 id.
@@ -90,6 +112,10 @@ final class TerminalModel {
     private(set) var isCompressing = false
     /// 펼친 고객 카드의 메시지 id(기본은 접힘. 길지 않은 카드는 접히지 않는다).
     private(set) var expandedCards: Set<String> = []
+    /// 대화 복사(H9)가 전체 기록을 읽는 중이다(버튼 비활성, 중복 누름 방지).
+    private(set) var isCopyingConversation = false
+    /// 대화 복사가 끝난 뒤 약 2초 보이는 안내('대화 N개를 복사했어요'). 그 주제를 보고 있을 때만 화면에 나온다.
+    private(set) var conversationCopyStatus: ConversationCopyStatus?
 
     // MARK: 내부 상태
 
@@ -114,6 +140,11 @@ final class TerminalModel {
     @ObservationIgnored var makeClientMessageID: @Sendable () -> String = { UUID().uuidString }
     /// 메시지 복사(H6)가 쓰는 클립보드(시험에서 바꾼다).
     @ObservationIgnored var clipboard: any Clipboard = SystemClipboard()
+    /// 대화 복사(H9) 글의 시각 시간대(`nil`이면 그때의 기기 시간대. 시험에서 고정한다).
+    @ObservationIgnored var conversationTimeZone: TimeZone?
+    /// 대화 복사 안내가 보이는 시간(시험에서 줄인다).
+    @ObservationIgnored var conversationNoticeDuration: Duration = .seconds(2)
+    @ObservationIgnored private var conversationNoticeTask: Task<Void, Never>?
     /// 'Finder에서 보기'(G6)가 쓰는 동작(시험에서 바꾼다).
     @ObservationIgnored var fileRevealer: any FileRevealer = SystemFileRevealer()
 
@@ -131,6 +162,7 @@ final class TerminalModel {
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
+        chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         // 큐를 지정하지 않아 올린 스레드에서 바로 온다. 주 스레드가 아니면 주 스레드로 넘긴다.
         settingsObserver = settingsCenter.addObserver(forName: .hejoSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
             if Thread.isMainThread {
@@ -157,6 +189,47 @@ final class TerminalModel {
     func isMotionReduced(system: Bool) -> Bool {
         _ = settingsRevision
         return MotionPolicy.isReduced(defaults: settingsDefaults, systemReduceMotion: system)
+    }
+
+    // MARK: 가운데·채팅 너비(10단계 추가 3, L1·L2)
+
+    /// 사용자가 정한 채팅 너비(`nil` = 기본 448). 저장소(UserDefaults)에도 같은 값을 둔다. 창이 좁아 못 낼 때도 이 값은 그대로 둔다.
+    private(set) var chatWidthPreference: CGFloat?
+    /// 마지막으로 화면이 알려 준 창 내용 너비(손잡이 한도 계산용). 처음엔 기본 창 너비.
+    private(set) var contentWidth: CGFloat = TerminalColumnLayout.referenceWindowWidth
+
+    /// 창 너비 `windowWidth`에서의 두 열 너비(채팅·가운데).
+    func columns(windowWidth: CGFloat) -> TerminalColumnLayout.Columns {
+        TerminalColumnLayout.columns(windowWidth: windowWidth, chatPreference: chatWidthPreference)
+    }
+
+    /// 지금 창 너비에서의 두 열 너비.
+    var columns: TerminalColumnLayout.Columns { columns(windowWidth: contentWidth) }
+
+    /// 창 내용 너비가 바뀌었다(L1). 채팅 너비 선호값은 그대로이고 가운데가 늘고 준다. 가운데가 최소에 닿으면 채팅이 최소까지 준다.
+    func resizeTerminal(contentWidth width: CGFloat) {
+        guard width.isFinite, width > 0, width != contentWidth else { return }
+        contentWidth = width
+    }
+
+    /// 채팅 너비를 정한다(L2 끌기). 448…이 창에서의 최대로 자르고 저장한다. 끌기 중에도 부른다.
+    func setChatWidth(_ width: CGFloat) {
+        guard width.isFinite else { return }
+        storeChatWidth(TerminalColumnLayout.clampChat(width, windowWidth: contentWidth))
+    }
+
+    /// 기본 너비로 되돌린다(L2 두 번 누르기). 저장한 값은 지운다.
+    func resetChatWidth() { storeChatWidth(nil) }
+
+    /// 손잡이 증가(+1)·감소(-1): 채팅 너비를 24pt씩 바꾼다(접근성 조절 동작).
+    func adjustChatWidth(steps: Int) {
+        setChatWidth(TerminalColumnLayout.nudged(chat: columns.chat, steps: steps, windowWidth: contentWidth))
+    }
+
+    private func storeChatWidth(_ width: CGFloat?) {
+        guard width != chatWidthPreference else { return }
+        chatWidthPreference = width
+        TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth = width
     }
 
     // MARK: 계산된 값
@@ -362,6 +435,7 @@ final class TerminalModel {
         let projectChanged = selectedProjectID != id
         selectedProjectID = id
         if projectChanged {
+            crewManager = nil
             topicsGeneration = -1
             topics = ListState()
             observers["topics"]?.cancel()
@@ -535,18 +609,31 @@ final class TerminalModel {
 
     /// 새 프로젝트. 실패 안내 문구를 돌려준다(성공이면 `nil`).
     /// `workspacePath`가 비면 서버가 기본 폴더(`~/HEJO/<이름>`)를 만든다.
-    func createProject(name: String, workspacePath: String? = nil) async -> String? {
+    /// `members`가 있으면(새 프로젝트 창, G3m) 그 직원들과 담당(`lead`)으로 만든다. 비어 있으면 요청을 보내지 않는다.
+    func createProject(name: String, workspacePath: String? = nil, members: [String]? = nil, lead: String? = nil) async -> String? {
         guard let plugin = clients?.plugin else { return "연결되어 있지 않아요" }
         guard NameRules.canSubmit(name, limit: ContractConstants.projectNameMaxChars) else { return "프로젝트 이름을 입력해 주세요" }
+        if let members, members.isEmpty { return NewProjectText.noMemberHint }
         let folder = workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let project = try await plugin.createProject(name: name, workspacePath: (folder?.isEmpty ?? true) ? nil : folder)
+            let project = try await plugin.createProject(
+                name: name, members: members, lead: lead, workspacePath: (folder?.isEmpty ?? true) ? nil : folder)
             if await projectsLoader?.insertAtEnd(project) != true { await projectsLoader?.reload() }
             selectProject(project.id)
             return nil
+        } catch HejoError.notFound(.profile, _) {
+            return NewProjectText.profileNotFound
+        } catch HejoError.notAMember(_, _) where members != nil {
+            return NewProjectText.leadNotMember
         } catch {
             return describe(error)
         }
+    }
+
+    /// 새 프로젝트 창이 보여 줄 직원 목록(`GET /agents`, G3m).
+    func loadProjectAgents() async -> Result<[AgentSummary], HejoError> {
+        guard let plugin = clients?.plugin else { return .failure(.unexpected("연결되어 있지 않음")) }
+        do { return .success(try await plugin.agents()) } catch { return .failure(hejoError(error)) }
     }
 
     func createTopic(title: String) async -> String? {
@@ -559,22 +646,6 @@ final class TerminalModel {
             return nil
         } catch {
             return describe(error)
-        }
-    }
-
-    func loadHireTemplates() async -> Result<[HireTemplate], HejoError> {
-        guard let plugin = clients?.plugin else { return .failure(.unexpected("연결되어 있지 않음")) }
-        do { return .success(try await plugin.hireTemplates().templates) } catch { return .failure(hejoError(error)) }
-    }
-
-    func hire(template: String, name: String, displayName: String?) async -> Result<HireResult, HejoError> {
-        guard let plugin = clients?.plugin else { return .failure(.unexpected("연결되어 있지 않음")) }
-        do {
-            let result = try await plugin.hire(template: template, name: name, displayName: displayName, projectID: selectedProjectID)
-            if let id = selectedProjectID { refreshProject(id) }
-            return .success(result)
-        } catch {
-            return .failure(hejoError(error))
         }
     }
 
@@ -722,9 +793,6 @@ final class TerminalModel {
     /// 지금 주제의 진행 중인 전달 전부를 멈춘다(정지 버튼·Esc, I4). 글은 그대로 둔다.
     func stopAll() async { await requestInterrupt(profiles: nil) }
 
-    /// 그 직원의 전달만 멈춘다(작업 줄 중지, H4).
-    func stopAgent(profile: String) async { await requestInterrupt(profiles: [profile]) }
-
     private func requestInterrupt(profiles: [String]?) async {
         guard let plugin = clients?.plugin, let topicID = selectedTopicID else { return }
         let targets = profiles ?? runningProfiles
@@ -869,7 +937,57 @@ final class TerminalModel {
     /// 직원을 프로젝트에서 뺀다(C5). 진행 중인 일이 있으면 409로 거절되고 문구가 `notice`에 남는다.
     func removeMember(profile: String) async -> Bool {
         guard let id = selectedProjectID else { return false }
-        return await changeProject(id) { try await $0.removeMember(projectID: id, profile: profile) }
+        crewManager?.busy.insert(profile)
+        let ok = await changeProject(id) { try await $0.removeMember(projectID: id, profile: profile) }
+        finishCrewRequest(profile: profile, ok: ok)
+        return ok
+    }
+
+    // MARK: 직원 입장·퇴장(10단계 추가 4, C1)
+
+    /// ＋를 눌렀다: 팝오버를 열고 Hermes의 모든 직원(`GET /agents`)을 읽는다.
+    func showCrewManager() async {
+        guard selectedProjectID != nil, let plugin = clients?.plugin else { return }
+        crewManager = CrewManagerState()
+        do {
+            let agents = try await plugin.agents()
+            if crewManager != nil { crewManager?.phase = .loaded(agents) }
+        } catch {
+            if crewManager != nil { crewManager?.phase = .failed(describe(error)) }
+        }
+    }
+
+    func dismissCrewManager() { crewManager = nil }
+
+    /// 입장: `POST /projects/{id}/members {profiles:[p]}`. 응답의 프로젝트로 직원 줄이 바로 바뀐다.
+    func addMember(profile: String) async -> Bool {
+        guard let id = selectedProjectID else { return false }
+        crewManager?.busy.insert(profile)
+        crewManager?.message = nil
+        let ok = await changeProject(id) { try await $0.addMembers(projectID: id, profiles: [profile]) }
+        finishCrewRequest(profile: profile, ok: ok)
+        return ok
+    }
+
+    /// 퇴장 단추: 요청은 보내지 않고 확인 단계로 간다(`removeMember`가 확인 뒤에 보낸다).
+    func askRemoveMember(profile: String) {
+        crewManager?.pendingRemoval = profile
+        crewManager?.message = nil
+    }
+
+    func cancelRemoveMember() { crewManager?.pendingRemoval = nil }
+
+    /// 팝오버 맨 아래 링크: 설정 창 직원 탭을 열어 달라고 요청한다(팝오버는 닫는다).
+    func openAgentSettings() {
+        crewManager = nil
+        onOpenSettings?(CrewManagerText.agentsSettingsTab)
+    }
+
+    private func finishCrewRequest(profile: String, ok: Bool) {
+        guard crewManager != nil else { return }
+        crewManager?.busy.remove(profile)
+        crewManager?.pendingRemoval = nil
+        crewManager?.message = ok ? nil : (notice ?? "실행하지 못했어요")
     }
 
     /// 프로젝트 이름 바꾸기(C6).
@@ -1025,6 +1143,58 @@ final class TerminalModel {
     func copyMessage(id: String) {
         guard let message = messages.items.first(where: { $0.id == id }) else { return }
         clipboard.copy(message.text)
+    }
+
+    /// 지금 주제의 **전체 기록**(화면에 올라온 페이지만이 아니라 `before` 커서로 맨 앞 페이지까지)을 읽어 시간순 일반 글로 클립보드에 넣는다(H9).
+    /// 끝나면 '대화 N개를 복사했어요'를 잠깐 보여 준다. 읽기가 하나라도 실패하면 `notice`에 오류를 남기고 클립보드를 바꾸지 않는다.
+    /// 이미 복사 중이면 아무 일도 하지 않고 `false`다.
+    func copyConversation() async -> Bool {
+        guard !isCopyingConversation, let plugin = clients?.plugin, let topic = selectedTopic else { return false }
+        isCopyingConversation = true
+        defer { isCopyingConversation = false }
+        notice = nil
+        conversationNoticeTask?.cancel()
+        conversationCopyStatus = nil
+        let projectName = projects.items.first { $0.id == topic.projectID }?.name ?? selectedProject?.name
+        let members = crew
+        do {
+            let all = try await Self.fetchAllMessages(plugin: plugin, topicID: topic.id)
+            let output = ConversationExport.make(
+                topic: topic, projectName: projectName, messages: all, members: members,
+                timeZone: conversationTimeZone ?? .current)
+            clipboard.copy(output.text)
+            showConversationCopied(topicID: topic.id, count: output.count)
+            return true
+        } catch {
+            notice = "대화를 복사하지 못했어요: \(describe(error))"
+            return false
+        }
+    }
+
+    /// 가장 최신 페이지부터 `page.before` 커서를 따라 맨 앞까지 모두 읽어 오래된 것부터 늘어놓는다.
+    private static func fetchAllMessages(plugin: PluginClient, topicID: String) async throws -> [Message] {
+        var pages: [[Message]] = []
+        var cursor: String?
+        var seen = Set<String>()
+        while true {
+            let page = try await plugin.messages(topicID: topicID, limit: ContractConstants.messagesLimitMax, before: cursor)
+            pages.append(page.items)
+            guard let next = page.page.before else { break }
+            // 서버가 같은 커서를 되풀이하면 무한히 돌지 않고 실패로 끝낸다.
+            guard seen.insert(next).inserted else { throw HejoError.unexpected("messages cursor repeated") }
+            cursor = next
+        }
+        return pages.reversed().flatMap { $0 }
+    }
+
+    private func showConversationCopied(topicID: String, count: Int) {
+        conversationCopyStatus = ConversationCopyStatus(topicID: topicID, text: ConversationExport.doneText(count: count))
+        conversationNoticeTask?.cancel()
+        let duration = conversationNoticeDuration
+        conversationNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.conversationCopyStatus = nil }
+        }
     }
 
     /// 실패한 직원 답을 다시 시도한다: 같은 사용자 메시지로 그 직원에게 새 전달을 만든다. 이전 실패 답은 그대로 남는다.

@@ -141,7 +141,7 @@ private func uploadRoute(_ server: MockHejoServer) {
             $0.plugin("POST", "/topics/topic_a/interrupt", .ok(#"{"interrupted":["dlv_run"]}"#))
         }
         let m = h.model
-        await m.perform(.stopAgent(profile: "atlas"))
+        await m.perform(.stopAll)
         #expect(m.isStopRequested("atlas"))
         // 다른 활동 이벤트가 와도 표시는 유지된다.
         h.server.emit("message.activity", id: "e-1", data: EventJSON.activity(message: "msg_run", Fixture.activity("act_1", name: "web_search", state: "failed")))

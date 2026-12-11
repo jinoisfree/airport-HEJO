@@ -58,10 +58,10 @@ async def messages_of(env, tid: str) -> list[dict[str, Any]]:
 async def test_discovery_creates_one_customer_topic_per_session_bound_to_the_profile_session(tmp_path):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
-        env.customers.add_session("mira", sid(2, "naver_talk"), source="naver_talk", cwd=ws, title="톡톡 · 고객 B")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A", with_card=True)
+        env.customers.add_session("mira", sid(2, "naver_talk"), source="naver_talk", cwd=ws, title="톡톡 · 고객 B", with_card=True)
         stats = await env.runtime.customers.run_once()
-        assert stats.topics == 2 and stats.messages == 0
+        assert stats.topics == 2 and stats.messages == 2
 
         topics = await topics_of(env, pid)
         assert [t["title"] for t in topics] == ["톡톡 · 고객 B", "고객 A"]  # 편명 내림차순 = 문의 순서대로 부여
@@ -69,7 +69,7 @@ async def test_discovery_creates_one_customer_topic_per_session_bound_to_the_pro
         first = topics[1]
         assert first["origin"] == {"kind": "customer", "source": "instagram", "hermes_session_id": sid(1)}
         assert first["agents"] == ["mira"] and first["status"] == "DEPARTED" and first["archived"] is False
-        assert first["default_recipient"] == {"profile": "mira", "reason": "lead"} and first["last_message_at"] is None
+        assert first["default_recipient"] == {"profile": "mira", "reason": "last_responder"}  # 같은 주기에 카드를 가져와 마지막 답 직원이 정해졌다
         assert (await env.ok(await env.get(f"/projects/{pid}")))["topic_count"] == 2
 
         # (주제, 직원) 세션을 연결 프로필·뿌리 id로 미리 묶었고, HEJO가 새 Hermes 세션을 열지 않았다
@@ -83,12 +83,12 @@ async def test_discovery_creates_one_customer_topic_per_session_bound_to_the_pro
 async def test_second_cycle_does_not_duplicate_and_new_sessions_get_the_next_flight_number(tmp_path):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A", with_card=True)
         await env.runtime.customers.run_once()
         seq = env.runtime.bus.last_seq
         stats = await env.runtime.customers.run_once()
         assert stats.topics == 0 and env.runtime.bus.last_seq == seq  # 이벤트도 다시 나가지 않는다
-        env.customers.add_session("mira", sid(2), cwd=ws, title="고객 B")
+        env.customers.add_session("mira", sid(2), cwd=ws, title="고객 B", with_card=True)
         await env.runtime.customers.run_once()
         assert [t["flight_no"] for t in await topics_of(env, pid)] == [2, 1]
 
@@ -105,7 +105,7 @@ async def test_second_cycle_does_not_duplicate_and_new_sessions_get_the_next_fli
 async def test_topic_title_rules(tmp_path, title, expected):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(7), cwd=ws, title=title)
+        env.customers.add_session("mira", sid(7), cwd=ws, title=title, with_card=True)
         await env.runtime.customers.run_once()
         assert [t["title"] for t in await topics_of(env, pid)] == [expected]
 
@@ -120,7 +120,7 @@ def test_fallback_title_uses_the_id_suffix_after_the_source_prefix():
 async def test_title_is_fixed_at_creation_and_hermes_title_changes_are_not_followed(tmp_path):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="처음 제목")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="처음 제목", with_card=True)
         await env.runtime.customers.run_once()
         env.customers.sessions["mira"][0] = CustomerSession(id=sid(1), source="instagram", cwd=ws, title="나중 제목")
         await env.runtime.customers.run_once()
@@ -135,13 +135,13 @@ async def test_sessions_outside_the_project_folder_or_sources_are_excluded(tmp_p
         elsewhere.mkdir()
         link = tmp_path / "link-to-workspace"
         link.symlink_to(ws)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="일치")
-        env.customers.add_session("mira", sid(2), cwd=str(elsewhere), title="폴더 다름")
-        env.customers.add_session("mira", sid(3), cwd=None, title="폴더 없음")
-        env.customers.add_session("mira", sid(4), cwd="relative/path", title="상대 경로")
-        env.customers.add_session("mira", sid(5), cwd=str(link), title="심볼릭 링크(실경로 같음)")
-        env.customers.add_session("mira", sid(6, "naver_talk"), source="naver_talk", cwd=ws, title="출처 아님")
-        env.customers.add_session("mira", sid(7), source="slack", cwd=ws, title="모르는 출처")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="일치", with_card=True)
+        env.customers.add_session("mira", sid(2), cwd=str(elsewhere), title="폴더 다름", with_card=True)
+        env.customers.add_session("mira", sid(3), cwd=None, title="폴더 없음", with_card=True)
+        env.customers.add_session("mira", sid(4), cwd="relative/path", title="상대 경로", with_card=True)
+        env.customers.add_session("mira", sid(5), cwd=str(link), title="심볼릭 링크(실경로 같음)", with_card=True)
+        env.customers.add_session("mira", sid(6, "naver_talk"), source="naver_talk", cwd=ws, title="출처 아님", with_card=True)
+        env.customers.add_session("mira", sid(7), source="slack", cwd=ws, title="모르는 출처", with_card=True)
         await env.runtime.customers.run_once()
         assert sorted(t["title"] for t in await topics_of(env, pid)) == ["심볼릭 링크(실경로 같음)", "일치"]
 
@@ -158,7 +158,7 @@ async def test_reader_returning_a_session_outside_sources_is_still_excluded(tmp_
                     return list(self.sessions.get(profile, []))
 
         leaky = Leaky()
-        leaky.add_session("mira", sid(1, "naver_talk"), source="naver_talk", cwd=ws, title="톡톡")
+        leaky.add_session("mira", sid(1, "naver_talk"), source="naver_talk", cwd=ws, title="톡톡", with_card=True)
         env.runtime.customers.reader = leaky
         await env.runtime.customers.run_once()
         assert await topics_of(env, pid) == []
@@ -169,9 +169,9 @@ async def test_a_session_that_already_has_a_topic_in_any_project_is_skipped(tmp_
     async with make_env(tmp_path / "h") as env:
         first, ws1 = await connect(env, name="첫째", members=("mira",), profile="mira")
         second, ws2 = await connect(env, name="둘째", members=("atlas",), lead="atlas", profile="atlas")
-        env.customers.add_session("mira", sid(1), cwd=ws1, title="고객 A")
+        env.customers.add_session("mira", sid(1), cwd=ws1, title="고객 A", with_card=True)
         # 같은 세션 id가 둘째 프로젝트 연결 프로필의 읽기에서도 같은 폴더로 보인다고 해도(예외적 중복) 주제는 하나뿐이다
-        env.customers.add_session("atlas", sid(1), cwd=ws2, title="고객 A")
+        env.customers.add_session("atlas", sid(1), cwd=ws2, title="고객 A", with_card=True)
         await env.runtime.customers.run_once()
         total = env.runtime.store.scalar("SELECT COUNT(*) FROM topics WHERE origin_session_id = ?", (sid(1),))
         assert total == 1
@@ -280,8 +280,6 @@ async def test_without_a_lead_the_first_card_makes_the_connected_profile_the_def
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env, lead=None)
         env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
-        await env.runtime.customers.run_once()
-        assert (await topics_of(env, pid))[0]["default_recipient"] is None
         env.customers.add_card("mira", sid(1), card_board(), uid="u1")
         await env.runtime.customers.run_once()
         assert (await topics_of(env, pid))[0]["default_recipient"] == {"profile": "mira", "reason": "last_responder"}
@@ -417,7 +415,7 @@ async def test_disconnect_stops_discovery_but_keeps_topics_and_sending_works_rec
         tid = (await topics_of(env, pid))[0]["id"]
         await env.ok(await env.delete(f"/projects/{pid}/customer-channel"))
 
-        env.customers.add_session("mira", sid(2), cwd=ws, title="고객 B")
+        env.customers.add_session("mira", sid(2), cwd=ws, title="고객 B", with_card=True)
         env.customers.add_card("mira", sid(1), card_board("b"), uid="u2")
         before = len(env.customers.calls)
         stats = await env.runtime.customers.run_once()
@@ -429,43 +427,48 @@ async def test_disconnect_stops_discovery_but_keeps_topics_and_sending_works_rec
         assert sent["deliveries"][0]["recipient_profile"] == "mira"
         await env.idle()
 
+        # 다시 연결하면 `connected_at`이 새로 정해진다(10단계 보완 1): 끊어 둔 동안의 행(시각 00:00:30)은 새 기준보다 앞이라 가져오지 않는다
+        env.clock.advance(60)
         await env.ok(await env.put(f"/projects/{pid}/customer-channel", {"profile": "mira", "sources": ["instagram"]}))
+        env.customers.add_card("mira", sid(1), card_board("c"), uid="u3", ts=1767225700.0)  # 새 기준(00:01:00) 뒤의 행
         await env.runtime.customers.run_once()
-        assert len(await topics_of(env, pid)) == 2  # 새 세션만 새 주제
+        assert len(await topics_of(env, pid)) == 1  # 끊어 둔 동안의 세션(sid 2)은 연결 뒤의 고객 행이 없어 주제가 아니다
         msgs = [m["text"] for m in await messages_of(env, tid)]
-        assert msgs.count(card_board("a")["markdown"]) == 1 and msgs.count(card_board("b")["markdown"]) == 1  # 이미 가져온 행은 중복 없이
+        assert msgs.count(card_board("a")["markdown"]) == 1 and msgs.count(card_board("b")["markdown"]) == 0  # 이미 가져온 행은 중복 없이, 끊긴 동안 행은 없음
+        assert msgs.count(card_board("c")["markdown"]) == 1
 
 
 @async_test
 async def test_changing_workspace_path_affects_only_later_discovery(tmp_path):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A", with_card=True)
         await env.runtime.customers.run_once()
         new_ws = os.path.join(os.path.expanduser("~"), "Documents", "other")
         os.makedirs(new_ws)
         await env.ok(await env.request("PATCH", f"/projects/{pid}", body={"workspace_path": new_ws}))
-        env.customers.add_session("mira", sid(2), cwd=ws, title="옛 폴더 고객")
-        env.customers.add_session("mira", sid(3), cwd=new_ws, title="새 폴더 고객")
+        env.customers.add_session("mira", sid(2), cwd=ws, title="옛 폴더 고객", with_card=True)
+        env.customers.add_session("mira", sid(3), cwd=new_ws, title="새 폴더 고객", with_card=True)
         env.customers.add_card("mira", sid(1), card_board("a"), uid="u1")
         await env.runtime.customers.run_once()
         titles = sorted(t["title"] for t in await topics_of(env, pid))
         assert titles == ["고객 A", "새 폴더 고객"]  # 이미 묶인 주제는 그대로, 발견은 새 폴더 기준
         tid = next(t["id"] for t in await topics_of(env, pid) if t["title"] == "고객 A")
-        assert len(await messages_of(env, tid)) == 1  # 묶인 주제의 가져오기는 계속 된다
+        assert len(await messages_of(env, tid)) == 2  # 묶인 주제의 가져오기는 계속 된다
 
 
 @async_test
 async def test_topics_of_a_previously_connected_profile_are_not_read_through_another_profile(tmp_path):
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
-        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
+        env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A", with_card=True)
         await env.runtime.customers.run_once()
+        imported = env.runtime.store.scalar("SELECT COUNT(*) FROM messages")
         await env.ok(await env.put(f"/projects/{pid}/customer-channel", {"profile": "atlas", "sources": ["instagram"]}))
         env.customers.add_card("mira", sid(1), card_board("a"), uid="u1")
         before = len(env.customers.calls)
         await env.runtime.customers.run_once()
-        assert env.runtime.store.scalar("SELECT COUNT(*) FROM messages") == 0  # 연결 프로필(atlas)의 세션이 아니므로 읽지 않는다
+        assert env.runtime.store.scalar("SELECT COUNT(*) FROM messages") == imported  # 연결 프로필(atlas)의 세션이 아니므로 읽지 않는다
         assert {profile for _, profile, _ in env.customers.calls[before:]} == {"atlas"}
 
 
@@ -495,8 +498,8 @@ async def test_unexpected_reader_error_in_one_project_does_not_block_others_or_t
     async with make_env(tmp_path / "h") as env:
         first, ws1 = await connect(env, name="첫째", members=("mira",), profile="mira")
         second, ws2 = await connect(env, name="둘째", members=("atlas",), lead="atlas", profile="atlas")
-        env.customers.add_session("mira", sid(1), cwd=ws1, title="고객 A")
-        env.customers.add_session("atlas", sid(2), cwd=ws2, title="고객 B")
+        env.customers.add_session("mira", sid(1), cwd=ws1, title="고객 A", with_card=True)
+        env.customers.add_session("atlas", sid(2), cwd=ws2, title="고객 B", with_card=True)
         real = env.customers.list_root_sessions
 
         def flaky(profile, sources):
@@ -522,9 +525,19 @@ async def test_history_failure_of_one_topic_does_not_block_other_topics(tmp_path
         for n in (1, 2):
             env.customers.add_session("mira", sid(n), cwd=ws, title=f"고객 {n}")
             env.customers.add_card("mira", sid(n), card_board(f"c{n}"), uid=f"u{n}")
+        # 발견: 기록을 읽지 못한 세션만 이번 주기에 건너뛰고(연결 뒤 고객 행을 확인할 수 없다) 다른 세션은 주제가 된다
         env.customers.fail_history_for = {sid(1)}
         stats = await env.runtime.customers.run_once()
-        assert stats.topics == 2 and stats.messages == 1 and stats.skipped == 1
+        assert stats.topics == 1 and stats.messages == 1 and stats.skipped == 1
+        env.customers.fail_history_for = set()
+        stats = await env.runtime.customers.run_once()
+        assert stats.topics == 1 and stats.messages == 1 and stats.skipped == 0
+        # 가져오기: 이미 묶인 주제의 기록 읽기 실패도 다른 주제를 막지 않는다
+        for n in (1, 2):
+            env.customers.add_card("mira", sid(n), card_board(f"d{n}"), uid=f"v{n}", ts=1767225700.0)
+        env.customers.fail_history_for = {sid(1)}
+        stats = await env.runtime.customers.run_once()
+        assert stats.topics == 0 and stats.messages == 1 and stats.skipped == 1
         env.customers.fail_history_for = set()
         stats = await env.runtime.customers.run_once()
         assert stats.messages == 1 and stats.skipped == 0

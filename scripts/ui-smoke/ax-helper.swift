@@ -11,12 +11,22 @@
 //   ax-helper get <pid> <질의...>          첫 일치 요소의 AXValue 출력
 //   ax-helper click <pid> <질의...>        첫 일치 요소 가운데를 좌표 클릭(입력칸에 키 입력 포커스를 줄 때). 그 좌표 맨 앞 창이 이 앱 것이 아니면 5
 //   ax-helper confirm <pid> <질의...>      첫 일치 요소에 AXConfirm(입력칸에서 Enter와 같은 동작)
-//   ax-helper wait <pid> <초> <질의...>    일치 요소가 생길 때까지 기다림(없으면 1)
+//   ax-helper wait <pid> <초> <질의...>    일치 요소가 생길 때까지 기다림(없으면 1). 확인 간격은 환경 변수 HEJO_AX_POLL(초, 기본 0.3).
+//                                          약 2초만 보이는 안내(대화 복사 완료 등)는 HEJO_AX_POLL=0.05 로 빠르게 확인한다.
+//   ax-helper frames <pid> <질의...>       일치하는 모든 요소를 한 줄씩 `역할 x y 너비 높이`(화면 좌표, 정수)로 출력(읽기 전용). 없으면 1.
+//   ax-helper pb-save <파일>               시스템 클립보드 전체(모든 항목·형식)를 파일에 저장(내용은 출력하지 않고 항목 수만 낸다). 파일은 0600.
+//   ax-helper pb-restore <파일>            pb-save 로 저장한 클립보드로 되돌린다(저장했던 클립보드가 비었으면 비운다).
+//   ax-helper pb-set                       표준 입력 내용을 클립보드(글)로 넣는다(시험이 클립보드를 덮어쓰기 전 표식 값을 넣을 때).
 //   ax-helper menubar <pid> <메뉴 막대 항목 제목> [<메뉴 항목 제목>]
 //                                          앱의 메뉴 막대 아이콘(Extras)을 눌러 메뉴 항목을 누름
 //   ax-helper windows <pid>                창 수 출력
 //   ax-helper key <pid> <키>               키 입력을 보낸다. 이 앱이 맨 앞 앱일 때만 보낸다(아니면 앞으로 가져오고, 그래도 아니면 종료 코드 5).
 //                                          키: return escape tab up down, 수식어 접두 cmd- shift- opt- (예: cmd-return)
+//   ax-helper winframes <pid>              창마다 `n x y 너비 높이`(화면 좌표) 출력(읽기 전용)
+//   ax-helper winsize <pid> <n> <w> <h>    n번째 창의 AXSize 설정(L1 창 크기 조절)
+//   ax-helper winmove <pid> <n> <x> <y>    n번째 창의 AXPosition 설정
+//   ax-helper increment|decrement <pid> <질의...>  조절 가능 요소에 AXIncrement/AXDecrement(L2 손잡이). 동작이 없으면 4
+//   ax-helper drag <pid> <x> <y> <dx> <dy> 화면 좌표에서 마우스 끌기(CGEvent, 펫 끌기용 — AX 동작이 없는 끌기). 시작점이 이 앱 창이 아니면 5
 //   ax-helper close-window <pid> <n>       n번째 창의 닫기 단추를 누름
 //   ax-helper close-titled <pid> <제목>    제목이 정확히 일치하는 창의 닫기 단추를 누름(없으면 1)
 //
@@ -75,6 +85,9 @@ struct Query {
     var nth = 1
     var window: Int?
     var after: String?
+    /// 펫 창도 찾기 대상에 넣는다(`pet=1`). 기본은 뺀다: 펫 버튼 라벨(`hejo · … · 내 답 필요 N개`)과 접힌 말풍선 라벨(`HJ003 · 이륙 · … · 터미널 열기`)이
+    /// 터미널 버튼의 글자 일부 조건(`text~내 답 필요`, `text~HJ003 `)에 먼저 걸려, 펫을 누르면 터미널이 닫혀 버리기 때문이다(10단계 보완, 펫이 터미널보다 한 단계 위).
+    var includePet = false
 }
 
 func parseQuery(_ tokens: [String]) -> Query {
@@ -87,6 +100,7 @@ func parseQuery(_ tokens: [String]) -> Query {
         else if token.hasPrefix("nth=") { query.nth = Int(token.dropFirst(4)) ?? 1 }
         else if token.hasPrefix("window=") { query.window = Int(token.dropFirst(7)) }
         else if token.hasPrefix("after=") { query.after = String(token.dropFirst(6)) }
+        else if token == "pet=1" { query.includePet = true }
         else { fail("알 수 없는 질의 토큰: \(token)") }
     }
     return query
@@ -135,9 +149,21 @@ func roots(_ app: AXUIElement, window: Int?) -> [AXUIElement] {
     return windows
 }
 
+/// 펫 창인가: 얕은 깊이 안에 라벨이 `hejo · ` 로 시작하는 요소(PetView 의 접근성 라벨)가 있다.
+func isPetWindow(_ window: AXUIElement) -> Bool {
+    var found = false
+    walk(window, maxDepth: 4) { element, _ in
+        if texts(of: element).contains(where: { $0.hasPrefix("hejo · ") }) { found = true; return false }
+        return true
+    }
+    return found
+}
+
 func findAll(_ pid: pid_t, _ query: Query) -> [AXUIElement] {
     var found: [AXUIElement] = []
-    for root in roots(appElement(pid), window: query.window) {
+    let all = roots(appElement(pid), window: query.window)
+    let targets = query.includePet || ProcessInfo.processInfo.environment["HEJO_AX_INCLUDE_PET"] == "1" ? all : all.filter { !isPetWindow($0) }
+    for root in targets {
         var seenLabel = query.after == nil   // after= 가 있으면 라벨 글자를 지난 뒤부터만 센다(창마다 새로 시작)
         walk(root) { element, _ in
             if seenLabel, matches(element, query) { found.append(element) }
@@ -165,6 +191,19 @@ func centerOf(_ element: AXUIElement) -> CGPoint? {
     guard AXValueGetValue(unsafeBitCast(posValue, to: AXValue.self), .cgPoint, &point),
           AXValueGetValue(unsafeBitCast(sizeValue, to: AXValue.self), .cgSize, &size) else { return nil }
     return CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+}
+
+/// 요소의 화면 좌표 사각형(왼쪽 위 원점). 위치·크기를 못 읽으면 nil.
+func frameOf(_ element: AXUIElement) -> CGRect? {
+    var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+          AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+          let posValue = posRef, let sizeValue = sizeRef,
+          CFGetTypeID(posValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(posValue, to: AXValue.self), .cgPoint, &point),
+          AXValueGetValue(unsafeBitCast(sizeValue, to: AXValue.self), .cgSize, &size) else { return nil }
+    return CGRect(origin: point, size: size)
 }
 
 /// 화면에서 그 좌표를 덮는 맨 앞 창의 소유 프로세스 id.
@@ -221,7 +260,7 @@ func readStdin() -> String {
     return text
 }
 
-guard let command = args.first else { fail("명령이 필요하다(trusted|probe|tree|count|press|set|get|confirm|wait|menubar|windows|key|close-window)") }
+guard let command = args.first else { fail("명령이 필요하다(trusted|probe|tree|count|press|set|get|confirm|wait|frames|pb-save|pb-restore|pb-set|menubar|windows|key|close-window)") }
 
 switch command {
 case "trusted":
@@ -259,6 +298,53 @@ case "tree":
         }
     }
     exit(0)
+
+case "frames":
+    let pid = pidArg()
+    let query = parseQuery(Array(args.dropFirst(2)))
+    let list = findAll(pid, query)
+    for element in list {
+        guard let box = frameOf(element) else { continue }
+        print(String(format: "%@ %.0f %.0f %.0f %.0f", stringAttr(element, kAXRoleAttribute as String) ?? "?", box.origin.x, box.origin.y, box.size.width, box.size.height))
+    }
+    exit(list.isEmpty ? 1 : 0)
+
+case "pb-save":
+    guard args.count >= 2 else { fail("pb-save <파일>") }
+    // 항목마다 {형식: 데이터}. 'dyn.' 으로 시작하는 동적 형식은 시스템이 다시 만들므로 저장하지 않는다. 내용은 출력하지 않는다.
+    var saved: [[String: Data]] = []
+    for item in NSPasteboard.general.pasteboardItems ?? [] {
+        var entry: [String: Data] = [:]
+        for type in item.types where !type.rawValue.hasPrefix("dyn.") {
+            if let data = item.data(forType: type) { entry[type.rawValue] = data }
+        }
+        if !entry.isEmpty { saved.append(entry) }
+    }
+    guard let blob = try? PropertyListSerialization.data(fromPropertyList: saved, format: .binary, options: 0) else { exit(1) }
+    FileManager.default.createFile(atPath: args[1], contents: blob, attributes: [.posixPermissions: 0o600])
+    print("items=\(saved.count)")
+    exit(0)
+
+case "pb-restore":
+    guard args.count >= 2 else { fail("pb-restore <파일>") }
+    guard let blob = FileManager.default.contents(atPath: args[1]),
+          let saved = (try? PropertyListSerialization.propertyList(from: blob, options: [], format: nil)) as? [[String: Data]] else { exit(1) }
+    let board = NSPasteboard.general
+    board.clearContents()
+    var items: [NSPasteboardItem] = []
+    for entry in saved {
+        let item = NSPasteboardItem()
+        for (type, data) in entry { item.setData(data, forType: NSPasteboard.PasteboardType(type)) }
+        items.append(item)
+    }
+    if !items.isEmpty, !board.writeObjects(items) { exit(1) }
+    print("items=\(items.count)")
+    exit(0)
+
+case "pb-set":
+    let board = NSPasteboard.general
+    board.clearContents()
+    exit(board.setString(readStdin(), forType: .string) ? 0 : 1)
 
 case "count", "press", "set", "get", "confirm", "click":
     let pid = pidArg()
@@ -299,9 +385,10 @@ case "wait":
     guard args.count >= 4, let seconds = Double(args[2]) else { fail("wait <pid> <초> <질의...>") }
     let query = parseQuery(Array(args.dropFirst(3)))
     let deadline = Date().addingTimeInterval(seconds)
+    let pollInterval = ProcessInfo.processInfo.environment["HEJO_AX_POLL"].flatMap(Double.init).map { max(0.02, $0) } ?? 0.3
     repeat {
         if pickNth(findAll(pid, query), query) != nil { exit(0) }
-        Thread.sleep(forTimeInterval: 0.3)
+        Thread.sleep(forTimeInterval: pollInterval)
     } while Date() < deadline
     exit(1)
 
@@ -362,6 +449,63 @@ case "key":
         event.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.05)
     }
+    exit(0)
+
+case "winframes":
+    // 앱의 모든 창을 한 줄씩 `n x y 너비 높이`(화면 좌표, 왼쪽 위 원점)로 출력(읽기 전용).
+    let pid = pidArg()
+    for (index, window) in roots(appElement(pid), window: nil).enumerated() {
+        guard let box = frameOf(window) else { continue }
+        print(String(format: "%d %.0f %.0f %.0f %.0f", index + 1, box.origin.x, box.origin.y, box.size.width, box.size.height))
+    }
+    exit(0)
+
+case "winsize", "winmove":
+    // winsize <pid> <n> <너비> <높이> : n번째 창의 AXSize 설정. winmove <pid> <n> <x> <y> : AXPosition 설정.
+    let pid = pidArg()
+    guard args.count >= 5, let number = Int(args[2]), let a = Double(args[3]), let b = Double(args[4]) else { fail("\(command) <pid> <n> <a> <b>") }
+    let windows = roots(appElement(pid), window: nil)
+    guard number >= 1, number <= windows.count else { exit(1) }
+    var value: AXValue?
+    if command == "winsize" { var size = CGSize(width: a, height: b); value = AXValueCreate(.cgSize, &size) }
+    else { var point = CGPoint(x: a, y: b); value = AXValueCreate(.cgPoint, &point) }
+    guard let value else { exit(1) }
+    let name = command == "winsize" ? kAXSizeAttribute : kAXPositionAttribute
+    exit(AXUIElementSetAttributeValue(windows[number - 1], name as CFString, value) == .success ? 0 : 1)
+
+case "increment", "decrement":
+    // 조절 가능 요소(AXIncrement/AXDecrement 동작)를 한 번 누른다.
+    let pid = pidArg()
+    let query = parseQuery(Array(args.dropFirst(2)))
+    guard let element = pickNth(findAll(pid, query), query) else { exit(1) }
+    let action = command == "increment" ? kAXIncrementAction : kAXDecrementAction
+    guard actions(element).contains(action as String) else { exit(4) }
+    exit(AXUIElementPerformAction(element, action as CFString) == .success ? 0 : 1)
+
+case "drag":
+    // drag <pid> <x> <y> <dx> <dy> : 화면 좌표 (x,y)에서 (dx,dy)만큼 마우스로 끈다(CGEvent, 펫 끌기처럼 AX 동작이 없는 끌기용).
+    // 시작점의 맨 앞 창이 이 앱 것이 아니면 보내지 않고 5. 끝나면 커서를 원래 자리로 되돌린다.
+    let pid = pidArg()
+    guard args.count >= 6, let x = Double(args[2]), let y = Double(args[3]), let dx = Double(args[4]), let dy = Double(args[5]) else { fail("drag <pid> <x> <y> <dx> <dy>") }
+    let start = CGPoint(x: x, y: y)
+    guard topWindowOwner(at: start) == pid else { exit(5) }
+    let saved = CGEvent(source: nil)?.location
+    let source = CGEventSource(stateID: .hidSystemState)
+    func post(_ type: CGEventType, _ point: CGPoint) {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return }
+        event.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+    post(.mouseMoved, start)
+    post(.leftMouseDown, start)
+    let steps = 12
+    for step in 1...steps {
+        let t = Double(step) / Double(steps)
+        post(.leftMouseDragged, CGPoint(x: x + dx * t, y: y + dy * t))
+    }
+    post(.leftMouseUp, CGPoint(x: x + dx, y: y + dy))
+    Thread.sleep(forTimeInterval: 0.2)
+    if let saved { CGWarpMouseCursorPosition(saved); CGAssociateMouseAndMouseCursorPosition(1) }
     exit(0)
 
 case "close-window":

@@ -116,7 +116,10 @@ enum RecipientResolver {
     }
 
     /// 사용자 메시지 아래 '전달됨' 표시(시안: `Atlas에게 전달됨`).
+    /// 프로젝트 멤버가 1명이면 받는 직원을 고를 일이 없으므로 보이지 않는다(10단계 추가 5). 이미 보낸 메시지도 지금 멤버 수를 따른다.
+    /// 전달 실패·재시도 같은 상태 표시는 이 글과 별개라 그대로 보인다.
     static func receiptText(recipients: [String]?, members: [Member]) -> String? {
+        guard members.count != 1 else { return nil }
         guard let recipients, !recipients.isEmpty else { return nil }
         let names = recipients.map { profile in
             members.first { $0.profile == profile }?.displayNameOrProfile ?? profile

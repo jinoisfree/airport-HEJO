@@ -42,7 +42,9 @@ final class SettingsContext {
     let notifications: NotificationSettingsModel
     let pet: PetSettingsModel
     let agents: AgentSettingsModel
+    let hire: AgentHireModel
     let projects: ProjectSettingsModel
+    let chat: ChatSettingsModel
     let about: AboutModel
     let notificationDispatcher: NotificationDispatcher
 
@@ -63,12 +65,15 @@ final class SettingsContext {
         pet = PetSettingsModel(
             settings: environment.petSettings, onAction: environment.onPetAction, onChange: environment.onPetChange,
             threeTapStatus: environment.threeTapStatus)
-        agents = AgentSettingsModel(api: environment.api, confirmation: environment.services.confirmation)
+        let agents = AgentSettingsModel(api: environment.api, confirmation: environment.services.confirmation)
+        self.agents = agents
+        hire = AgentHireModel(api: environment.api, agents: agents)
         let projects = ProjectSettingsModel(api: environment.api, homeDirectory: { [connection] in
             connection.activeIsThisMac ? environment.homeDirectory() : nil
         })
         projects.onTopicRestored = environment.onTopicRestored
         self.projects = projects
+        chat = ChatSettingsModel(api: environment.api)
         about = AboutModel(
             info: environment.appInfo, store: store, connection: connection, general: general,
             clipboard: environment.services.clipboard, revealer: environment.services.revealer)

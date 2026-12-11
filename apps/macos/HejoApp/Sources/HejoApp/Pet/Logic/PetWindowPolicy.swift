@@ -14,6 +14,11 @@ enum PetWindowPolicy {
     /// 여닫는 변형 그림은 터미널 창(최대 `statusBar + 1`) 위에 뜬다.
     static let genieLevel = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
 
+    /// 터미널 창이 보이는 동안 펫은 창보다 한 단계 위에 떠서 창 머리에 걸터앉는다(원래 높이보다 낮아지지 않는다).
+    static func perchedLevel(base: NSWindow.Level, terminal: NSWindow.Level) -> NSWindow.Level {
+        NSWindow.Level(rawValue: max(base.rawValue, terminal.rawValue + 1))
+    }
+
     static func level(spriteBodyMaxY: CGFloat, visibleMaxY: CGFloat) -> NSWindow.Level {
         spriteBodyMaxY > visibleMaxY ? aboveMenuBarLevel : baseLevel
     }

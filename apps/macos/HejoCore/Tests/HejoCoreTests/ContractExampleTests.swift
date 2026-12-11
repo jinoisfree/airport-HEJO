@@ -91,7 +91,7 @@ private func exampleBody(_ name: String) throws -> Data {
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(133개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(136개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -128,6 +128,11 @@ let pluginCases: [String: ExampleCase] = [
     "customer-channel-put-ok.json": .plugin {
         .model(try await $0.connectCustomerChannel(
             projectID: "proj_example_5", profile: "mira", sources: ["instagram", "naver_talk"]))
+    },
+    // 같은 프로필·출처로 다시 PUT(멱등, 겹친 출처는 하나로): 요청의 중복 `instagram`이 응답에서는 하나로 합쳐지고 `connected_at`은 그대로다.
+    "customer-channel-put-replay.json": .plugin {
+        .model(try await $0.connectCustomerChannel(
+            projectID: "proj_example_5", profile: "mira", sources: ["instagram", "naver_talk", "instagram"]))
     },
     "customer-channel-put-invalid-source.json": .plugin(.invalidValue) {
         .model(try await $0.connectCustomerChannel(projectID: "proj_example_5", profile: "mira", sources: ["kakao"]))
@@ -378,6 +383,13 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.workspaceSettings())
     },
     "workspace-settings-put-ok.json": .plugin { .model(try await $0.updateWorkspaceSettings(root: "~/Projects")) },
+    "workspace-settings-put-format-guide.json": .plugin { .model(try await $0.updateFormatGuide(false)) },
+    // 불리언이 아닌 값은 타입 있는 인자로는 만들 수 없어 내부 원시 호출로 보낸다(예시 본문 {"format_guide": "no"}).
+    "workspace-settings-put-format-guide-invalid.json": .plugin(.invalidValue) {
+        _ = try await $0.core.execute(
+            method: "PUT", path: "/settings", body: try exampleBody("workspace-settings-put-format-guide-invalid.json"))
+        return .verified
+    },
     "workspace-settings-put-invalid.json": .plugin(.invalidWorkspace) {
         .model(try await $0.updateWorkspaceSettings(root: "/var/lib/projects"))
     },
@@ -656,7 +668,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 133개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 136개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -666,7 +678,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 133)
+        #expect(checked == 136)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -685,14 +697,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 146: HTTP 133 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 149: HTTP 136 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 146)
+        #expect(onDisk.count == 149)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 133)
+        #expect(pluginCases.count == 136)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

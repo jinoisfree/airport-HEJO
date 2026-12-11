@@ -86,6 +86,28 @@ struct ModelOptions: Equatable, Sendable {
     }
 }
 
+/// 고용 템플릿의 기본 도구 한 줄. `configured == false`면 연결(키·로그인)이 필요한 도구라 목록으로만 보인다.
+struct SettingsHireToolset: Equatable, Sendable {
+    var name: String
+    var configured: Bool
+}
+
+/// `GET /hire/templates`의 템플릿 하나(역할 5종). HejoCore `HireTemplate`에서 옮긴다.
+struct SettingsHireTemplate: Equatable, Sendable, Identifiable {
+    var id: String
+    var label: String
+    var description: String
+    var toolsets: [SettingsHireToolset]
+}
+
+/// `POST /hire`의 결과. `needsConnection`은 연결이 필요한 도구 이름(HejoCore `HireResult.needsConnection[].toolset`).
+struct SettingsHireResult: Equatable, Sendable {
+    /// 새 Hermes 프로필 이름(`profile.name`).
+    var profile: String
+    var displayName: String
+    var needsConnection: [String]
+}
+
 struct ArchivedTopic: Equatable, Sendable, Identifiable {
     var id: String
     var title: String
@@ -135,12 +157,21 @@ protocol SettingsServerAPI: Sendable {
     func setSkill(profile: String, name: String, enabled: Bool) async throws
     /// `GET /models?agent=` (기존 계약). 고를 수 있는 모델.
     func modelOptions(profile: String) async throws -> ModelOptions
+    /// `GET /hire/templates`(S26). 역할 템플릿 목록.
+    func hireTemplates() async throws -> [SettingsHireTemplate]
+    /// `POST /hire {template, name, display_name?}`(S26). 설정 창의 고용은 어느 프로젝트에도 넣지 않는다 — 시그니처에 프로젝트가 없고 `project_id`를 보내지 않는다.
+    /// 오류는 `SettingsAPIError`(이름 규칙 위반 `invalidValue`, 같은 이름·없는 템플릿·연결 실패 등은 `failed(message:)`)로 던진다.
+    func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult
 
     // 프로젝트(S23·S24)
     /// `GET /settings` → `workspace_root`
     func workspaceRoot() async throws -> String
     /// `PUT /settings {workspace_root}` → 저장된 값
     func setWorkspaceRoot(_ path: String) async throws -> String
+    /// `GET /settings` → `format_guide`(S27). 서버 기본은 켬.
+    func formatGuide() async throws -> Bool
+    /// `PUT /settings {format_guide}`(S27) → 서버가 저장한 값
+    func setFormatGuide(_ on: Bool) async throws -> Bool
     /// 보관한 주제 목록(기존 `GET /topics?archived=` 계열).
     func archivedTopics() async throws -> [ArchivedTopic]
     /// `POST /topics/{id}/unarchive`
@@ -148,4 +179,28 @@ protocol SettingsServerAPI: Sendable {
 
     // 연결(S7)
     func serverStatus() async throws -> ServerStatusInfo
+}
+
+/// S26 고용 호출의 기본 구현. `App/`의 어댑터(`PluginSettingsAPI`)가 `PluginClient.hireTemplates()`·`hire(template:name:displayName:projectID: nil)`로
+/// 이 둘을 구현하기 전에도 앱이 빌드되도록 둔 안전판이다. 어댑터가 같은 이름의 메서드를 가지면 그것이 쓰인다.
+extension SettingsServerAPI {
+    func hireTemplates() async throws -> [SettingsHireTemplate] {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 직원 고용을 서버에 연결하지 않았어요.")
+    }
+
+    func hire(template: String, name: String, displayName: String?) async throws -> SettingsHireResult {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 직원 고용을 서버에 연결하지 않았어요.")
+    }
+}
+
+/// S27 서식 안내 호출의 기본 구현. `App/`의 어댑터가 `GET·PUT /settings`의 `format_guide`를 연결하기 전에도 앱이 빌드되도록 둔 안전판이다.
+/// 어댑터가 같은 이름의 메서드를 가지면 그것이 쓰인다.
+extension SettingsServerAPI {
+    func formatGuide() async throws -> Bool {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 서식 안내 설정을 서버에 연결하지 않았어요.")
+    }
+
+    func setFormatGuide(_ on: Bool) async throws -> Bool {
+        throw SettingsAPIError.failed(message: "이 앱은 아직 서식 안내 설정을 서버에 연결하지 않았어요.")
+    }
 }

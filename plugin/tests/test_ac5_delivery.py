@@ -10,7 +10,7 @@ import pathlib
 import re
 
 from fake_hermes import Complete, Delta, FakeHermes, Gate, Raise, Wait
-from harness import TestClock, async_test, make_env, messages, new_topic, parse_sse, send, settle, wait_for
+from harness import TestClock, async_test, attached, make_env, messages, new_topic, parse_sse, send, settle, wait_for
 from hejo_app import constants
 from hejo_app.context_attach import USER_LABEL
 from hejo_app.runner import HermesError, HermesUnavailable
@@ -266,8 +266,8 @@ async def test_other_agents_utterances_are_attached_as_context_for_the_next_deli
         await env.idle()
         runs = [c for c in fake.calls_of("run_turn") if c["profile"] == "mira"]
         first_mira, second_mira = runs
-        assert first_mira["context_block"] is None  # 이번 전달의 사용자 메시지는 맥락이 아니다
-        block = second_mira["context_block"].split("\n")
+        assert attached(first_mira["context_block"]) is None  # 이번 전달의 사용자 메시지는 맥락이 아니다
+        block = attached(second_mira["context_block"]).split("\n")
         # 오래된 것부터, 한 줄에 한 발화 `작성자: 본문`. 미라 자신의 답과 미라가 받았던 사용자 메시지는 이미 세션 안에 있으므로 뺀다.
         assert block == ["atlas: 아틀라스의 구현", f"{USER_LABEL}: 아틀라스에게만 따로 말함", "atlas: atlas의 답: 아틀라스에게만 따로 말함"]
         assert second_mira["text"] == "이제 미라가 정리해줘"  # 사용자 본문은 블록과 따로, 그대로
@@ -275,7 +275,7 @@ async def test_other_agents_utterances_are_attached_as_context_for_the_next_deli
         await send(env, tid, "노바도 와줘", ["nova"])
         await env.idle()
         nova = [c for c in fake.calls_of("run_turn") if c["profile"] == "nova"][0]
-        assert nova["context_block"].count("\n") + 1 >= 5 and "mira: 미라의 시안" in nova["context_block"]
+        assert attached(nova["context_block"]).count("\n") + 1 >= 5 and "mira: 미라의 시안" in attached(nova["context_block"])
 
 
 @async_test
@@ -290,7 +290,7 @@ async def test_context_attach_limit_drops_oldest_whole_utterances_and_cuts_a_sin
             await env.idle()
         await send(env, tid, "정리해줘", ["mira"])
         await env.idle()
-        block = fake.calls_of("run_turn")[-1]["context_block"]
+        block = attached(fake.calls_of("run_turn")[-1]["context_block"])
         assert len(block) <= limit
         assert "[답2]" in block and "[답0]" not in block  # 가장 최근 것은 남고 오래된 것은 통째로 빠진다
         assert all(line.startswith(("atlas: ", f"{USER_LABEL}: ")) for line in block.split("\n"))  # 잘린 발화 조각이 없다
@@ -302,7 +302,7 @@ async def test_context_attach_limit_drops_oldest_whole_utterances_and_cuts_a_sin
         await send(env, tid, long_text, ["mira"])
         await env.idle()
         last = fake.calls_of("run_turn")[-1]
-        assert len(last["context_block"]) == limit and last["context_block"].startswith("atlas: 나나")  # 앞에서부터 한도만큼
+        assert len(attached(last["context_block"])) == limit and attached(last["context_block"]).startswith("atlas: 나나")  # 앞에서부터 한도만큼
         assert last["text"] == long_text  # 사용자 본문은 잘리지 않는다
 
 
@@ -347,11 +347,11 @@ async def test_last_seen_seq_follows_the_reply_and_never_skips_an_unseen_concurr
         assert last_seen("mira") >= mira_reply
         await send(env, tid, "아틀라스 계속", ["atlas"])
         await env.idle()
-        assert "mira: 미라" in fake.calls_of("run_turn")[-1]["context_block"]
+        assert "mira: 미라" in attached(fake.calls_of("run_turn")[-1]["context_block"])
         # 그 뒤에는 같은 발화를 다시 붙이지 않는다
         await send(env, tid, "한 번 더", ["atlas"])
         await env.idle()
-        assert "mira: 미라" not in (fake.calls_of("run_turn")[-1]["context_block"] or "")
+        assert "mira: 미라" not in (attached(fake.calls_of("run_turn")[-1]["context_block"]) or "")
 
 
 # -- 실패 경로 ----------------------------------------------------------------------------------------------------------

@@ -369,3 +369,19 @@ struct ClearedStamp: View {
         .accessibilityLabel("CLEARED 도장")
     }
 }
+
+/// 자식이 원하는 글 폭(제안 없이 물은 이상적 폭)까지만 차지하고, 제안 폭보다 넓으면 제안 폭에서 줄바꿈하게 한다.
+/// `FormattedMessageText`는 폭을 끝까지 채우는 보기라서(`maxWidth: .infinity`), 짧은 말풍선이 늘어나지 않도록 감싼다.
+struct ShrinkWrapLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let ideal = child.sizeThatFits(.unspecified)
+        let width = min(ideal.width, proposal.width ?? ideal.width)
+        let fitted = child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+        return CGSize(width: width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}

@@ -2,6 +2,9 @@
 // 변경: 펫 패널 하나만 소유하고(말풍선 포함), 대화창을 안에 품던 구조를 걷어냈다. 펫 클릭·세 손가락 탭·말풍선 '대화 열기'는
 // 터미널 창(`TerminalWindowController`)을 펼치고 접는다(`PetTerminalFlow`). 자세·말풍선은 HejoCore 상태(`PetSnapshot`)에서 정한다.
 // 위치 기억·화면 바뀜 복구·화면 잠김 때 멈춤·동작 줄이기 규칙은 원본과 같다.
+// 10단계 추가 2(갈래 E): 원본의 펫 기준 배치를 이식했다. 터미널을 열 때 `PetPlacement(expanded:)` 규칙으로 창 프레임을 정하고, 펫을 끌면 창이
+// 같이 움직이며(`dragged(by:)`), 창을 끌거나 크기를 바꾸면 펫이 따라온다(`PetTerminalDocking`). 터미널이 보이는 동안 펫 패널은 창보다 한 단계
+// 위에 떠서 창 머리에 걸터앉는다. 동작 줄이기에서도 붙어 다니고 변형만 없다. 전체 화면 창과는 붙지 않는다.
 import AppKit
 import Observation
 import HejoCore
@@ -32,6 +35,8 @@ final class PetController: NSObject {
     /// 펫의 모든 버튼·클릭이 이 러너의 이름 있는 동작(`PetAction`)을 거친다.
     let runner: PetActionRunner
     private let genie: PetGenieWindow
+    /// 펫과 터미널 창을 붙여 다니게 한다(열 때 배치·끌기·창 이동·크기 변경).
+    private(set) var docking: PetTerminalDocking!
     private let clock: PetTransitionClock
     private var notices = PetNoticeEngine()
     private var sendDetector = PetSendDetector()
@@ -76,6 +81,7 @@ final class PetController: NSObject {
         clock = PetTransitionClock { _ in }
         super.init()
         configurePanel()
+        configureDocking()
         wire()
         applySettings()
         let screen = displays().first ?? PetDisplay.nearest(to: .zero, in: [])
@@ -94,7 +100,24 @@ final class PetController: NSObject {
         panel.onEscape = { [weak self] in self?.pet.bubbleReply?.escape() ?? false }
     }
 
+    private func configureDocking() {
+        let docking = PetTerminalDocking(host: host, settings: settings)
+        docking.displays = { [weak self] in self?.displays() ?? [] }
+        docking.petSprite = { [weak self] in self?.placementTarget?.globalSprite }
+        docking.scale = { [weak self] in self?.pet.petScale ?? 1 }
+        docking.placePet = { [weak self] origin in
+            guard let self else { return nil }
+            self.placePet(at: origin)
+            return self.placementTarget?.globalSprite
+        }
+        docking.persistPetPosition = { [weak self] in self?.endPetDrag() }
+        docking.isOpen = { [weak self] in self?.flow.isOpenOrOpening ?? false }
+        self.docking = docking
+    }
+
     private func wire() {
+        flow.onWillOpen = { [weak self] in self?.docking.placeForOpening() }
+        host.onFrameChanged = { [weak self] in self?.docking.hostFrameChanged($0) }
         genie.petTarget = { [weak self] in
             guard let target = self?.placementTarget else { return .zero }
             let body = PetLayout.visibleSprite(in: target.globalSprite)
@@ -104,7 +127,7 @@ final class PetController: NSObject {
             guard let self else { return }
             if on { self.clock.start(for: self.genie.panel) } else { self.clock.stop() }
         }
-        flow.onSettled = { [weak self] _ in self?.refresh() }
+        flow.onSettled = { [weak self] _ in self?.refresh(); self?.refreshPanelLevel() }
         clock.replaceTick { [weak self] _ in self?.flow.tick() }
         pet.reduceMotion = { [weak self] in self?.reducedMotion() ?? true }
         pet.terminalOpenProvider = { [weak self] in self?.flow.isOpenOrOpening ?? false }
@@ -113,8 +136,8 @@ final class PetController: NSObject {
         pet.onClick = { [weak self] in self?.runner.dispatch(.toggleTerminal(.click)) }
         pet.onBubbleOpen = { [weak self] in self?.runner.dispatch(.openTerminal) }
         pet.onBubbleAction = { [weak self] in self?.runner.dispatch(PetAction($0)) }
-        pet.onDragMove = { [weak self] in self?.placePet(at: $0) }
-        pet.onDragEnded = { [weak self] in self?.endPetDrag() }
+        pet.onDragMove = { [weak self] in self?.dragPet(to: $0) }
+        pet.onDragEnded = { [weak self] in self?.endPetDrag(); self?.docking.endDrag() }
         pet.onBubbleSize = { [weak self] in
             guard let self, let origin = self.placementTarget?.anchorOrigin else { return }
             self.placePet(at: origin)
@@ -129,6 +152,7 @@ final class PetController: NSObject {
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
             guard let self, let p = self.placementTarget else { return }
             self.placePet(at: p.anchorOrigin)
+            self.docking.refit()
         }
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
             observe(NSWorkspace.shared.notificationCenter, name) { [weak self] in self?.pet.animationsAllowed = self?.screenAwake() ?? true }
@@ -171,6 +195,7 @@ final class PetController: NSObject {
         observers = []
         previewTimer?.invalidate(); refreshTimer?.invalidate(); refreshTimer = nil
         threeTap.stop(); clock.stop()
+        host.onFrameChanged = nil
         genie.end(); panel.orderOut(nil)
     }
 
@@ -234,7 +259,7 @@ final class PetController: NSObject {
     private func resizePet(to scale: CGFloat) {
         let sprite = placementTarget?.globalSprite
         pet.petScale = scale
-        if let sprite { placePet(at: PetLayout.resizedSprite(sprite, scale: scale).origin); endPetDrag() }
+        if let sprite { placePet(at: PetLayout.resizedSprite(sprite, scale: scale).origin); endPetDrag(); docking.refit() }
     }
 
     /// 설정 창의 펫 탭을 연다. 옛 펫 설정 창은 없어졌고, 창은 `onOpenSettings`가 가리키는 설정 창 하나뿐이다.
@@ -268,6 +293,7 @@ final class PetController: NSObject {
     private func movePetToDefault() {
         let screen = displays().first ?? PetDisplay.nearest(to: .zero, in: [])
         placePet(at: PetLayout.defaultOrigin(visible: screen.visible, scale: pet.petScale))
+        docking.refit()
     }
 
     func togglePaused() {
@@ -321,13 +347,31 @@ final class PetController: NSObject {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         panel.setFrame(target.windowFrame, display: false)
         pet.arrange(target)
-        panel.level = PetWindowPolicy.level(spriteBodyMaxY: PetLayout.placementSprite(in: target.globalSprite).maxY, visibleMaxY: screen.visible.maxY)
+        applyLevel(spriteBodyMaxY: PetLayout.placementSprite(in: target.globalSprite).maxY, visibleMaxY: screen.visible.maxY)
         CATransaction.commit()
+    }
+
+    /// 펫을 끄는 중 한 번 움직인다. 터미널이 붙어 있으면 `dragged(by:)`로 펫과 창을 함께 옮기고, 아니면 펫만 옮긴다.
+    private func dragPet(to origin: CGPoint) {
+        if !docking.drag(to: origin) { placePet(at: origin) }
     }
 
     private func endPetDrag() {
         guard let p = placementTarget else { return }
         settings.position = p.anchorOrigin
+    }
+
+    /// 터미널이 보이거나 닫힌 뒤 펫 패널 높이를 다시 정한다(보이는 동안은 창보다 한 단계 위).
+    private func refreshPanelLevel() {
+        guard let p = placementTarget else { return }
+        let body = PetLayout.placementSprite(in: p.globalSprite)
+        let screen = PetDisplay.nearest(to: CGPoint(x: body.midX, y: body.minY), in: displays())
+        applyLevel(spriteBodyMaxY: body.maxY, visibleMaxY: screen.visible.maxY)
+    }
+
+    private func applyLevel(spriteBodyMaxY: CGFloat, visibleMaxY: CGFloat) {
+        let base = PetWindowPolicy.level(spriteBodyMaxY: spriteBodyMaxY, visibleMaxY: visibleMaxY)
+        panel.level = host.isVisible ? PetWindowPolicy.perchedLevel(base: base, terminal: host.windowLevel) : base
     }
 }
 
