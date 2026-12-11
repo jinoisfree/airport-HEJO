@@ -213,6 +213,29 @@ class Service:
             except Exception as exc:  # noqa: BLE001 - 등록 실패는 경고만 남기고 진행한다
                 log.warning("Hermes 프로젝트 등록 실패(프로필 %s): %s", profile, getattr(exc, "reason", None) or type(exc).__name__)
 
+    def reconcile_workspace_registrations(self) -> tuple[int, int]:
+        """플러그인 시작 때: 작업 폴더가 있는 모든 프로젝트를 그 멤버 프로필마다 Hermes 프로젝트로 등록한다(6단계 이전 프로젝트 보충).
+        이미 등록된 폴더는 어댑터가 건너뛴다(멱등). 실패는 프로필 이름과 사유 코드만 경고로 남기고 다음으로 넘어가며 시작을 막지 않는다.
+        돌려주는 값은 (대상 쌍 수, 실패 수)."""
+        targets: list[tuple[str, str, str]] = []
+        try:
+            rows = self.store.all("SELECT id, name, workspace_path FROM projects WHERE workspace_path IS NOT NULL AND workspace_path != '' ORDER BY seq")
+            for row in rows:
+                for profile in routing.project_members(self.store, row["id"]):
+                    targets.append((profile, row["name"], row["workspace_path"]))
+        except Exception as exc:  # noqa: BLE001 - 보충은 부가 동작이라 시작을 막지 않는다
+            log.warning("Hermes 프로젝트 등록 보충 건너뜀: %s", type(exc).__name__)
+            return 0, 0
+        failed = 0
+        for profile, name, path in targets:
+            try:
+                self.admin.register_project(profile, name, path)
+            except Exception as exc:  # noqa: BLE001 - 등록 실패는 경고만 남기고 다음 프로필로
+                failed += 1
+                log.warning("Hermes 프로젝트 등록 실패(프로필 %s): %s", profile, getattr(exc, "reason", None) or type(exc).__name__)
+        log.info("Hermes 프로젝트 등록 보충: 대상 %d쌍, 실패 %d", len(targets), failed)
+        return len(targets), failed
+
     async def _resolve_members(self, profiles: list[str]) -> dict[str, tuple[str, str | None]]:
         """Hermes에 있는 프로필인지 확인하고 (표시 이름, 역할)을 돌려준다. 없으면 404 `profile_not_found`."""
         if not profiles:

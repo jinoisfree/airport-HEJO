@@ -90,7 +90,13 @@ bash scripts/hermes/check-projects-db.sh              # 실제 $HERMES_HOME 읽�
 bash scripts/hermes/check-projects-db.sh --self-test  # 임시 폴더의 가짜 DB로 검사기 자체 시험
 ```
 
-플러그인 DB(`$HERMES_HOME/hejo_app/hejo.db`)의 프로젝트 작업 폴더가 각 멤버 프로필의 Hermes 프로젝트 DB(`default`는 `$HERMES_HOME/projects.db`, 그 밖은 `$HERMES_HOME/profiles/<이름>/projects.db`)에 (보관되지 않은 프로젝트로) 등록돼 있는지 `sqlite3 -readonly`로만 확인한다. 출력은 개수뿐이다(경로·이름 없음): 작업 폴더가 있는 프로젝트 수, 확인한 쌍(프로젝트 × 멤버 프로필) 수, 등록됨, 미등록(프로필 DB 없음 포함). 종료 코드: 0 전부 등록됨, 1 미등록 있음, 3 플러그인 DB 없음·읽기 실패.
+플러그인 DB(`$HERMES_HOME/hejo_app/hejo.db`)의 프로젝트 작업 폴더가 각 멤버 프로필의 Hermes 프로젝트 DB(`default`는 `$HERMES_HOME/projects.db`, 그 밖은 `$HERMES_HOME/profiles/<이름>/projects.db`)에 (보관되지 않은 프로젝트로) 등록돼 있는지 `sqlite3 -readonly`로만 확인한다. 출력은 개수뿐이다(경로·프로젝트 이름·프로필 이름 없음): 작업 폴더가 있는 프로젝트 수, 확인한 쌍(프로젝트 × 멤버 프로필) 수, 등록됨, 미등록, 그리고 미등록의 사유별 개수 네 줄.
+
+- 미등록 사유(네 개를 더하면 미등록 개수): 프로필 DB 파일 없음 / 프로필 DB 읽기 실패(손상·표 없음) / 프로필 DB는 있으나 해당 폴더 없음 / 해당 폴더가 보관(archived)된 프로젝트에만 있음.
+- 9단계에서 플러그인이 시작·이행 때 등록을 보충하므로, 실제 호스트에서는 보충 전후에 한 번씩 실행해 개수를 비교한다(구현 담당이 수행).
+- 프로필 `config.yaml` 해시 전후 비교는 이 도구가 하지 않는다. `e2e-settings.sh`의 해시 절차(다른 프로필·전역 `config.yaml`의 sha256을 실행 전후에 계산해 라벨과 앞 12자리만 기록)와 같은 방식으로 수동·구현 담당이 한다.
+- 종료 코드: 0 전부 등록됨, 1 미등록 있음, 2 사용법, 3 플러그인 DB 없음·읽기 실패.
+- `--self-test`는 보관 전용·폴더 없음·DB 없음·손상 파일·사유 혼합·플러그인 DB 없음/손상·읽기 전용(해시 불변)·출력에 이름 없음을 단정한다.
 
 ## 안전 규칙(R7·F3·F4 공통)
 
