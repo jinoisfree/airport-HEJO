@@ -81,7 +81,17 @@ final class TerminalModel {
     private(set) var selectedProjectID: String?
     private(set) var selectedTopicID: String?
     private(set) var topicFilter: TopicFilter = .all
+    /// 이륙 관측(TODAY 숫자, 펫이 읽는 알림용 이륙).
     private(set) var takeoff = TakeoffTracker()
+    /// 펫 이륙 알림 하나를 보이는 시간(예전 활주로 이륙 한 번의 길이와 같은 10초). 그 뒤 알림 차례 목록의 다음으로 넘긴다.
+    static let takeoffNoticeDuration: Duration = .seconds(10)
+    /// 이 모델에서 쓰는 알림 하나의 시간(시험에서 줄인다).
+    @ObservationIgnored var takeoffNoticeDuration: Duration = TerminalModel.takeoffNoticeDuration
+    @ObservationIgnored private var takeoffNoticeTask: Task<Void, Never>?
+    /// 활주로 장면(맡은 주제·제외 목록·장면 계산). 화면이 시계로 돌리고 그린다. 관찰하지 않는다(화면은 매 프레임 읽는다).
+    @ObservationIgnored var runway = RunwayStage()
+    /// 선택한 프로젝트의 오늘 토큰 사용량(무빙워크 사람 수). 기본은 그때그때의 연결로 읽는 `BeltUsageStore`이고, 시험은 바꿔 넣을 수 있다.
+    @ObservationIgnored var beltUsage: any BeltUsageProviding = NoBeltUsage()
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
@@ -89,7 +99,7 @@ final class TerminalModel {
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
     private(set) var fallbackTopic: Topic?
     private(set) var projectSearch = ProjectSearch()
-    /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다(REQ-HV11-06).
+    /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다.
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
@@ -174,6 +184,11 @@ final class TerminalModel {
                 Task { @MainActor [weak self] in self?.settingsRevision += 1 }
             }
         }
+        // 읽을 때마다 지금의 연결을 쓴다(다시 연결·주소 변경으로 클라이언트가 바뀌어도 그대로 동작). 연결이 없으면 실패 → 조용히 0.
+        beltUsage = BeltUsageStore(fetch: { [weak self] projectID, since in
+            guard let plugin = await self?.pluginClient else { throw HejoError.unexpected("not connected") }
+            return try await plugin.projectUsage(projectID: projectID, since: since).totalTokens
+        })
     }
 
     deinit {
@@ -372,13 +387,18 @@ final class TerminalModel {
         topics = ListState()
         messages = ListState()
         pending = PendingBoard()
+        if selectedProjectID != nil { beltUsage.selectProject(nil) }
         selectedProjectID = nil
         selectedTopicID = nil
         fallbackTopic = nil
         composer = ComposerState()
         composerKey = nil
         topicsGeneration = -1
-        takeoff = TakeoffTracker()
+        // 알림 번호는 이어 간다(펫이 새 세션의 첫 이륙을 이미 본 알림으로 여기지 않게). 활주로 장면은 세션이 바뀌어도 이어지고,
+        // 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
+        takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID)
+        takeoffNoticeTask?.cancel()
+        takeoffNoticeTask = nil
         projectSearch = ProjectSearch()
         stopRequested = []
         expandedActivities = []
@@ -424,6 +444,7 @@ final class TerminalModel {
         if state.generation != topicsGeneration {
             topicsGeneration = state.generation
             takeoff.record(snapshot: state.items)
+            runway.snapshot(state.items)
         }
         if selectedTopicID == nil, let first = state.items.first {
             selectTopic(first.id)
@@ -439,6 +460,7 @@ final class TerminalModel {
         let projectChanged = selectedProjectID != id
         selectedProjectID = id
         if projectChanged {
+            beltUsage.selectProject(id)
             crewManager = nil
             topicsGeneration = -1
             topics = ListState()
@@ -538,11 +560,44 @@ final class TerminalModel {
     func retryTopics() { if let loader = topicsLoader { Task { await loader.retry() } } }
     func retryMessages() { if let loader = messagesLoader { Task { await loader.retry() } } }
 
-    // MARK: 이륙
+    // MARK: 펫 이륙 알림 차례
 
-    /// 활주로 뷰가 이륙 한 번을 끝까지 보여 줬다(또는 동작 줄이기로 건너뛰었다).
-    func takeoffFinished(id: Int) {
-        takeoff.finish(id: id)
+    /// 알림 차례 목록의 맨 앞을 `takeoffNoticeDuration` 동안 보인 뒤 다음으로 넘긴다(이미 넘기는 중이면 그대로).
+    /// 활주로 장면과 무관하다. 목록이 비면 멈춘다.
+    private func advanceTakeoffNotices() {
+        guard takeoffNoticeTask == nil, let head = takeoff.currentNotice else { return }
+        let duration = takeoffNoticeDuration
+        takeoffNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: duration)
+            guard let self, !Task.isCancelled else { return }
+            self.takeoffNoticeTask = nil
+            self.takeoff.noticeShown(id: head.id)
+            self.advanceTakeoffNotices()
+        }
+    }
+
+    // MARK: 활주로
+
+    /// 다시 연결할 때마다 한 번: 맡은 주제와 제외 목록의 주제 가운데 지금 목록에서 확인되지 않은 것을 단건 조회로 확인한다
+    /// (REQ-22 AC-08 ③). 404이거나 끝난 상태면 놓고, 진행 중이면 유지하고, 조회가 실패하면 유지한 채 다음 다시 연결 때 다시 확인한다.
+    /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다.
+    private func verifyRunwayTopics(plugin: PluginClient) {
+        let targets = runway.topicsToVerify(listed: Set(topics.items.map(\.id)))
+        guard !targets.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for id in targets {
+                let result: RunwayDirector.Lookup
+                do {
+                    result = .found(try await plugin.topic(id: id))
+                } catch HejoError.notFound(.topic, _) {
+                    result = .notFound
+                } catch {
+                    result = .failed
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.runway.verified(topicID: id, result)
+            }
+        }
     }
 
     // MARK: 전송·응답
@@ -945,7 +1000,7 @@ final class TerminalModel {
         return items.filter { $0.name.localizedCaseInsensitiveContains(projectSearch.query) }
     }
 
-    // MARK: 프로젝트 고정과 순서(REQ-HV11-06)
+    // MARK: 프로젝트 고정과 순서
 
     func isProjectPinned(_ id: String) -> Bool { pinnedProjectIDs.contains(id) }
 
@@ -1136,6 +1191,7 @@ final class TerminalModel {
         notice = nil
         do {
             _ = try await plugin.deleteProject(id: id)
+            runway.projectDeleted(id)
             if selectedProjectID == id { deselectProject() }
             _ = await projectsLoader?.remove(id: id)
             if pinnedProjectIDs.contains(id) { storePinnedProjects(ProjectPins.unpinning(id, in: pinnedProjectIDs)) }
@@ -1325,6 +1381,7 @@ final class TerminalModel {
     }
 
     private func deselectProject() {
+        if selectedProjectID != nil { beltUsage.selectProject(nil) }
         selectedProjectID = nil
         observers["topics"]?.cancel()
         topicsLoader = nil
@@ -1351,6 +1408,7 @@ final class TerminalModel {
                     needsReloadOnOpen = false
                     await reloadAll(plugin: plugin)
                 }
+                verifyRunwayTopics(plugin: plugin)
                 for try await streamed in stream {
                     if Task.isCancelled { return }
                     if let id = streamed.id { since = id }
@@ -1401,7 +1459,11 @@ final class TerminalModel {
         onEvent?(event)
         switch event {
         case .topicUpdated(let data):
-            takeoff.observe(data, eventID: streamed.id)
+            // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
+            if let observed = takeoff.observe(data, eventID: streamed.id) {
+                runway.topicUpdated(data.topic, takeoff: observed.takeoff != nil)
+                if observed.takeoff != nil { advanceTakeoffNotices() }
+            }
             if data.topic.projectID == selectedProjectID {
                 await topicsLoader?.apply(event, projectID: data.topic.projectID, filter: topicFilter)
             }
@@ -1421,6 +1483,11 @@ final class TerminalModel {
             if let profile = data.message.authorProfile { stopRequested.remove(profile) }
             settingsChangedWhileRunning = false
             updateDelivery(topicID: data.topicID, data.delivery)
+            // 무빙워크 사람 수: 고른 프로젝트의 전달이 끝났으면 오늘 토큰 값을 다시 읽게 한다(읽는 시점·모으기는 저장소가 정한다).
+            let completedProject = takeoff.knownProject[data.topicID] ?? topics.items.first { $0.id == data.topicID }?.projectID
+            if let projectID = completedProject, projectID == selectedProjectID {
+                beltUsage.deliveryFinished(projectID: projectID)
+            }
             if let usage = data.context, data.topicID == selectedTopicID, composer.profile == data.message.authorProfile {
                 var context = composer.context ?? AgentContext(topicID: data.topicID, profile: data.message.authorProfile ?? "")
                 context.used = usage.used

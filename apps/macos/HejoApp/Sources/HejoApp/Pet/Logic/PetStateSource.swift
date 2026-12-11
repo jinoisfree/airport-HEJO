@@ -69,7 +69,9 @@ extension TerminalModel {
                 id: last.id, topicID: last.topicID, seq: last.seq, fromUser: last.authorKind == .user,
                 profile: last.authorProfile, text: last.text, state: last.state)
         }
-        if let active = takeoff.active { snapshot.takeoff = PetSnapshot.Takeoff(id: active.id, flightCode: active.flightCode) }
+        // 이륙 알림: 활주로 장면과 별개로 이륙 이벤트마다 하나씩, 도착 순서대로 차례가 오는 알림용 이륙
+        // (번호가 바뀌면 펫이 새 알림으로 본다).
+        if let notice = takeoff.currentNotice { snapshot.takeoff = PetSnapshot.Takeoff(id: notice.id, flightCode: notice.flightCode) }
         return snapshot
     }
 }
