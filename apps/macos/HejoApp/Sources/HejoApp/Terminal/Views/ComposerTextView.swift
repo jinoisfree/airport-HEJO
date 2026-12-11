@@ -26,6 +26,8 @@ struct ComposerTextView: NSViewRepresentable {
     var onKeyAction: (ComposerKeyAction) -> Void
     var onPasteImage: (PendingFile) -> Void
     var onPasteURLs: ([URL]) -> Void
+    /// 붙여넣기·복사·잘라내기가 쓰는 클립보드(시험은 이름 있는 시험용 클립보드를 넣는다).
+    var pasteboard: NSPasteboard = .general
 
     static let verticalInset: CGFloat = 4
     static let minimumHeight: CGFloat = 44
@@ -74,6 +76,7 @@ struct ComposerTextView: NSViewRepresentable {
         textView.onKeyAction = onKeyAction
         textView.onPasteImage = onPasteImage
         textView.onPasteURLs = onPasteURLs
+        textView.pasteboard = pasteboard
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
@@ -117,7 +120,8 @@ struct ComposerTextView: NSViewRepresentable {
     }
 }
 
-/// 키를 `ChatPreferences.resolve`(안에서 `ComposerKeyPolicy`)에 넘기고, 붙여넣기·끌어 놓기로 들어오는 파일·그림을 첨부로 돌리는 텍스트 뷰.
+/// 키를 `ChatPreferences.resolve`(안에서 `ComposerKeyPolicy`)에 넘기고, 붙여넣기로 들어오는 파일·그림을 첨부로 돌리는 텍스트 뷰.
+/// ⌘C·⌘X·⌘V·⌘A·⌘Z·⇧⌘Z는 앱 주 메뉴(`MainMenu`)의 표준 동작으로 들어온다. 끌어다 놓기는 채팅 칸(`ChatDropZone`) 한 곳이 받는다.
 final class ComposerNSTextView: NSTextView {
     var keyContext = ComposerKeyContext()
     /// 설정 창의 채팅 값(S13 보내기 키·S14 기본 mode). 키를 누를 때마다 읽는다.
@@ -125,6 +129,8 @@ final class ComposerNSTextView: NSTextView {
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPasteImage: ((PendingFile) -> Void)?
     var onPasteURLs: (([URL]) -> Void)?
+    /// 붙여넣기·복사·잘라내기가 읽고 쓰는 클립보드(기본은 일반 클립보드).
+    var pasteboard: NSPasteboard = .general
     /// 입력기 조합 중에 눌린 Enter가 조합을 확정한 뒤 줄바꿈으로 이어지지 않게 막는다.
     private var swallowNewline = false
 
@@ -147,7 +153,7 @@ final class ComposerNSTextView: NSTextView {
         perform(action)
     }
 
-    /// ⌘↩·⌘/·⌘⇧/는 단축키 경로로 들어온다.
+    /// ⌘↩·⌘/·⌘⇧/는 단축키 경로로 들어온다. 나머지 ⌘ 조합은 주 메뉴로 넘긴다.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, window?.firstResponder === self, event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
@@ -171,34 +177,72 @@ final class ComposerNSTextView: NSTextView {
         super.doCommand(by: selector)
     }
 
-    // MARK: 붙여넣기·끌어 놓기
+    // MARK: 클립보드(붙여넣기·복사·잘라내기 모두 `pasteboard`)
 
     override func paste(_ sender: Any?) {
-        let board = NSPasteboard.general
+        guard isEditable else { return }
+        let board = pasteboard
         if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             onPasteURLs?(urls)
             return
         }
-        if board.string(forType: .string) == nil, let file = Self.imageFile(from: board) {
-            onPasteImage?(file)
+        guard let text = board.string(forType: .string) else {
+            if let file = Self.imageFile(from: board) { onPasteImage?(file) }
             return
         }
-        super.paste(sender)
+        insertText(text, replacementRange: selectedRange())
     }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        Self.fileURLs(from: sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+    override func pasteAsPlainText(_ sender: Any?) { paste(sender) }
+
+    override func copy(_ sender: Any?) {
+        guard let text = selectedText else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = Self.fileURLs(from: sender.draggingPasteboard)
-        guard !urls.isEmpty else { return super.performDragOperation(sender) }
-        onPasteURLs?(urls)
+    override func cut(_ sender: Any?) {
+        guard isEditable, let text = selectedText else { return }
+        let range = selectedRange()
+        guard shouldChangeText(in: range, replacementString: "") else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        replaceCharacters(in: range, with: "")
+        didChangeText()
+        undoManager?.setActionName("잘라내기")
+    }
+
+    /// 선택한 글(선택이 없으면 `nil`).
+    private var selectedText: String? {
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return nil }
+        return (string as NSString).substring(with: range)
+    }
+
+    /// 붙여넣기·복사·잘라내기 메뉴 항목의 켜짐을 `pasteboard` 기준으로 정한다(일반 클립보드를 따로 들여다보지 않는다).
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(paste(_:)), #selector(pasteAsPlainText(_:)):
+            let types = pasteboard.types ?? []
+            return isEditable && !Set(types).isDisjoint(with: [.string, .fileURL, .png, .tiff])
+        case #selector(copy(_:)): return selectedText != nil
+        case #selector(cut(_:)): return isEditable && selectedText != nil
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
+
+    // MARK: 끌어다 놓은 글
+
+    /// 채팅 칸에 놓은 글을 넣는다. 놓은 자리가 입력칸 위면 그 글자 자리에, 아니면 지금 커서 자리에 넣는다(실행 취소 가능).
+    @discardableResult
+    func insertDroppedText(_ text: String, windowPoint: NSPoint) -> Bool {
+        guard isEditable, !text.isEmpty else { return false }
+        window?.makeFirstResponder(self)
+        let point = convert(windowPoint, from: nil)
+        let length = (string as NSString).length
+        let location = bounds.contains(point) ? min(characterIndexForInsertion(at: point), length) : selectedRange().location
+        insertText(text, replacementRange: NSRange(location: min(location, length), length: 0))
         return true
-    }
-
-    private static func fileURLs(from board: NSPasteboard) -> [URL] {
-        (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
     /// 클립보드의 그림을 PNG로 만든다(스크린샷·복사한 그림).

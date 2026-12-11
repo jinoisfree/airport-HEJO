@@ -3,9 +3,13 @@ import HejoCore
 import SwiftUI
 
 /// 오른쪽 채팅 카드: 탑승권 머리, 메시지(허락한 일은 CLEARED 도장), 허락·질문 카드, 입력창.
+/// 파일·글 끌어다 놓기는 카드 전체(메시지 목록과 입력창 어디든)가 한 곳(`chatDrop`)에서 받는다.
 struct ChatView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
+    @Environment(\.chatDropProbe) private var dropProbe
+    /// 끌어다 놓은 것 중 받지 않은 폴더 안내(한 줄). 다음 놓기·주제 바꾸기·글 입력·모델의 새 안내가 오면 지운다.
+    @Local private var dropNotice: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +22,7 @@ struct ChatView: View {
                             ConversationCopiedToast(text: status.text)
                         }
                     }
-                if let notice = model.notice {
+                if let notice = dropNotice ?? model.notice {
                     Text(notice)
                         .font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
@@ -30,8 +34,21 @@ struct ChatView: View {
         }
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder, lineWidth: 1))
+        .chatDrop(enabled: model.selectedTopic.map { !$0.archived } ?? false, cornerRadius: 16, onDropFiles: dropFiles)
+        .onChange(of: model.selectedTopicID) { _, _ in dropNotice = nil }
+        .onChange(of: model.draft.text) { _, _ in dropNotice = nil }
+        .onChange(of: model.notice) { _, notice in if notice != nil { dropNotice = nil } }
         .foregroundStyle(palette.cardInk)
         .shadow(color: .black.opacity(palette.isDark ? 0.45 : 0.18), radius: 24, y: 12)
+    }
+
+    /// 놓은 것 중 폴더는 받지 않고 한 줄로 알리며, 나머지 파일은 `attachURLs` 한 번으로 넘긴다(크기·개수 검사는 기존 첨부 규칙).
+    private func dropFiles(_ urls: [URL]) {
+        let split = ChatDropFiles.split(urls)
+        dropNotice = ChatDropFiles.folderNotice(split.folders)
+        dropProbe?.record(files: split.files, notice: dropNotice)
+        guard !split.files.isEmpty else { return }
+        model.submit(.attachURLs(split.files))
     }
 
     private var emptyState: some View {
