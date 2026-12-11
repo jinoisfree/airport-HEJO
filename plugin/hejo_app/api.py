@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
+from starlette.background import BackgroundTask
 
 from . import errors, runtime
 from .store import StoreError
@@ -305,6 +306,23 @@ async def put_workspace_settings(request: Request) -> Response:
 @router.get("/summary", include_in_schema=False)
 async def summary(request: Request) -> Response:
     return _ok(_svc().summary(_query(request)))
+
+
+# -- 앱 자체 갱신(계약 6절) ------------------------------------------------------------------------------------------
+@router.get("/app/release", include_in_schema=False)
+async def app_release(request: Request) -> Response:
+    return _ok(await _svc().app_release())
+
+
+@router.get("/app/release/archive", include_in_schema=False)
+async def app_release_archive(request: Request) -> Response:
+    release, chunks, close = await _svc().app_release_archive(_query(request))
+    return StreamingResponse(
+        chunks,
+        media_type="application/zip",
+        headers={"Content-Length": str(release.size), "Cache-Control": "private, no-store"},
+        background=BackgroundTask(close),  # 본문을 끝까지 읽지 않고 끝난 응답에서도 핸들을 닫는다
+    )
 
 
 # -- 이벤트(SSE) -------------------------------------------------------------------------------------------------

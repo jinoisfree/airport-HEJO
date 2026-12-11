@@ -71,3 +71,12 @@ CUSTOMER_CARD_UNREADABLE_TEXT = "카드를 읽지 못했어요"
 CUSTOMER_CHANNEL_SOURCES = ("instagram", "naver_talk")
 CUSTOMER_TOOL_NAME = "conduit_show"                 # 고객 카드 도구 호출 이름(계약 1.9절)
 CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖에서 붙인 행의 `display_metadata` 키(계약 1.9절)
+
+# 앱 자체 갱신(계약 3절·6절·10절)
+APP_RELEASE_MAX_BYTES = 209715200                  # 게시된 압축 파일 하나의 크기 상한(200 MiB)
+APP_RELEASES_DIR_NAME = "app-releases"             # `$HERMES_HOME/hejo_app/` 아래 릴리스 폴더(게시 스크립트 소유, 플러그인은 읽기만)
+APP_RELEASE_MANIFEST_NAME = "latest.json"
+APP_RELEASE_MANIFEST_MAX_BYTES = 65536             # 게시 기록을 읽는 상한(그보다 크면 올바르지 않은 기록)
+APP_RELEASE_BUILD_PATTERN = r"[0-9]{1,12}"         # `build` 전체 일치
+APP_RELEASE_SHA256_PATTERN = r"[0-9a-f]{64}"       # `sha256` 전체 일치(소문자)
+APP_RELEASE_CHUNK_BYTES = 1024 * 1024              # 내려받기 본문 조각 크기

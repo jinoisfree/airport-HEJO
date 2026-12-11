@@ -12,15 +12,18 @@ import os
 import binascii
 import json
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, workspace as workspace_mod
 from .announce import Announcer
+from .app_release import AppRelease, AppReleases, ArchiveTruncated, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
+    APP_RELEASE_CHUNK_BYTES,
+    APP_RELEASES_DIR_NAME,
     AGENT_REASONING_VALUES,
     APPROVAL_MODES,
     APPROVAL_TIMEOUT_MAX,
@@ -131,6 +134,7 @@ class Service:
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.plugin_version, self.contract_version = plugin_version, contract_version
+        self.app_releases = AppReleases(store.path.parent / APP_RELEASES_DIR_NAME)  # 게시 스크립트 소유 폴더, 읽기만
 
     # -- Hermes 호출 보조 ------------------------------------------------------------------------------------------
     async def _hermes(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -175,6 +179,42 @@ class Service:
             "schema_version": self.store.schema_version,
             "db_epoch": self.store.epoch,
         }
+
+    # -- 앱 자체 갱신(계약 6절) --------------------------------------------------------------------------------------
+    async def app_release(self) -> dict[str, Any]:
+        try:
+            release = await asyncio.to_thread(self.app_releases.current)
+        except ReleaseInvalid:
+            raise errors.app_release_not_found() from None
+        return release.public()
+
+    async def app_release_archive(self, query: dict[str, str]) -> tuple[AppRelease, AsyncIterator[bytes], Callable[[], None]]:
+        """검사 순서 400(`build`) → 404(릴리스) → 409(빌드 다름). 돌려주는 것: 릴리스, 본문 조각, 핸들 닫기(여러 번 불러도 된다)."""
+        build = query.get("build")
+        if not valid_build(build):
+            raise errors.invalid_request("build는 1~12자리 숫자여야 합니다.", "build")
+        try:
+            release, handle = await asyncio.to_thread(self.app_releases.open_archive)
+        except ReleaseInvalid:
+            raise errors.app_release_not_found() from None
+        if release.build != build:
+            handle.close()
+            raise errors.app_release_changed(release.build)
+        return release, self._archive_chunks(handle, release.size), handle.close
+
+    async def _archive_chunks(self, handle: Any, size: int) -> AsyncIterator[bytes]:
+        """연 파일에서 `size` 바이트를 조각으로 읽어 보낸다(통째로 메모리에 올리지 않는다). 짧아지면 응답을 끊는다."""
+        remaining = size
+        try:
+            while remaining > 0:
+                chunk = await asyncio.to_thread(handle.read, min(APP_RELEASE_CHUNK_BYTES, remaining))
+                if not chunk:
+                    self.app_releases.note_truncated()
+                    raise ArchiveTruncated("archive_truncated")
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            handle.close()
 
     # -- 프로젝트 ---------------------------------------------------------------------------------------------------
     def list_projects(self, query: dict[str, str]) -> dict[str, Any]:

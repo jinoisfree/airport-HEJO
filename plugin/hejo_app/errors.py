@@ -120,3 +120,12 @@ def too_many_attachments(kind: str, maximum: int, count: int) -> ApiError:
 def customer_channel_in_use(profile: str, project_id: str) -> ApiError:
     return ApiError(409, "customer_channel_in_use", "이 직원은 이미 다른 프로젝트의 고객 채널에 연결되어 있습니다.",
                     {"profile": profile, "project_id": project_id})
+
+
+def app_release_not_found() -> ApiError:
+    return ApiError(404, "app_release_not_found", "서버에 게시된 앱 빌드가 없습니다.")
+
+
+def app_release_changed(current_build: str) -> ApiError:
+    return ApiError(409, "app_release_changed", "서버의 앱 빌드가 바뀌었습니다. 빌드 정보를 다시 읽어 주세요.",
+                    {"field": "build", "current_build": current_build})
