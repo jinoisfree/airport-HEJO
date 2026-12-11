@@ -3,7 +3,7 @@
   "path": "/api/plugins/hejo_app/agents/ghost/avatar",
   "request": {
     "headers": {
-      "Accept": "application/json",
+      "Accept": "image/png",
       "X-Hermes-Session-Token": "tok_example_1"
     }
   },
