@@ -10,6 +10,7 @@
 | --- | --- |
 | `aa8fd70` | contract: 계약 2절 끝에 '도구 진행 이벤트 보장' 문단 추가(REQ-03 AC-03, `docs/api-contract.md`만 수정) |
 | `7ae2b06` | 공유 버튼 스타일 `HejoButtonStyle`과 수치 시험(REQ-08) |
+| `f0f32df` | 수치 시험을 PET 갈래 시험 파일로 옮김(`Terminal/HejoButtonStyleTests.swift`가 어느 갈래 소유 범위에도 속하지 않아서. 시험 내용 무변경) |
 | `4e9ae90` | 플러그인: 세션별 진행 모드 보장(REQ-03) |
 | `48b6f32` | 플러그인: 중지 요청 경합 수정(REQ-11) |
 | `d2c891a` | 토큰 픽스처를 조각으로 저장(REQ-10) |
@@ -34,7 +35,7 @@ REQ-03과 REQ-11은 파일이 겹치지 않아 따로 커밋했다. 각 커밋�
 | 05 CREW 열 제거 | `CenterView.swift`, `CenterMetrics.swift`(`crewColumn` 삭제, 주제 열 최소 96→134) | `CenterMinimumWidthTests`(`departuresBoardHasNoCrewColumn` 추가) |
 | 06 고정·순서 | `Terminal/Logic/ProjectPins.swift`, `TerminalModel`(`pinnedProjectIDs`, `gatePosition(of:)`, `visibleProjects`), `TerminalAction`, `GatesView.swift`(문맥 메뉴, 핀 그림, 고정된 박스만 끌기) | `ProjectPinsTests`(`ProjectPinsRuleTests`·`ProjectPinsModelTests`: 고정·해제·3개 제한·이동·끌어 놓기·정렬·게이트 번호 불변·검색·재시작 유지·삭제 ID 정리·깨진 저장값). 시험마다 격리된 UserDefaults 묶음을 쓴다 |
 | 07 New 버튼 | `Components.swift`(`DashedButton` 높이 40·모서리 12·글자 12 단일 상수), `CenterMetrics.cardBottomPadding` | `ControlInventoryLayoutTests.l1_newProjectAndNewTopicButtonsLineUp`(창 크기 4개에서 높이와 위·아래 가장자리 차이 ≤1pt) |
-| 08 버튼 효과 | `Terminal/Views/HejoButtonStyle.swift`, 각 갈래 화면, `Pet/Views/HejoFeedbackButton.swift` | `HejoButtonStyleTests`, `PetBubbleButtonFeedbackTests`, `grep -rn 'buttonStyle(.plain)' apps/macos/HejoApp/Sources` 0건 |
+| 08 버튼 효과 | `Terminal/Views/HejoButtonStyle.swift`, 각 갈래 화면, `Pet/Views/HejoFeedbackButton.swift` | `HejoButtonMetricsTests`·`PetBubbleButtonFeedbackTests`(둘 다 `Tests/HejoAppTests/Pet/PetBubbleButtonFeedbackTests.swift`), `grep -rn 'buttonStyle(.plain)' apps/macos/HejoApp/Sources` 0건 |
 | 09 펫 열기·닫기 | `Pet/Logic/PetTerminalFlow.swift`·`PetLayout.swift`, `Pet/Window/PetController.swift`, `Terminal/Window/TerminalWindowController.swift`(`applyAppearance`), `App/AppDelegate.swift`(시험용 연결부) | `Window/PetOpenTimingTests`(3절), `PetTerminalFlowTests`·`PetTerminalDockingTests`·`PetDockRealWindowTests` 갱신(실제 창 시험 3개 추가) |
 | 10 픽스처 조각 | `scripts/fixtures/private-samples.txt`, `scripts/check-private.sh` | `--self-test`: 종류별 탐지 수가 전과 같음(home-path 5, private-ip 9, token 14, email 5, clean 35), 픽스처 원문의 토큰 패턴 탐지 14→0, 임시 저장소 네 시나리오 통과 |
 | 11 중지 경합 | `plugin/hejo_app/engine.py`(`_interrupting` 표시 뒤 한 경로로 닫기) | `test_stage6_send.py` 시험 3개 추가(응답 먼저·완료 이벤트 먼저·중지 실패 503). 대상 시험 100회 반복(5절), C4 |
