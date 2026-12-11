@@ -394,6 +394,29 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 
 공유 파일: `App/`(메뉴 항목·설정 창 열기·알림 연결), `Package.swift`, impl-report, handoff·verdict·controls.md(복사만).
 
+### 8단계 — 7단계 결함 수정과 마무리 보완 (2026-12-11, 7단계 부분 완료 판정 뒤)
+
+원본: [verdict.md](verdict.md) '7단계 판정'의 B1·F2·F3·F4·G1·R7.
+
+| 갈래 | 내용 | 담당 파일 |
+| --- | --- | --- |
+| K | 계약: `PUT /agents/{p}/config`의 `model: null` 금지(`400 invalid_value`), 추론 되돌림 규칙(Hermes가 받는 값만, 없으면 금지), `steer`의 실제 의미(F3 실측 결과에 맞춤). 예시 갱신 | `docs/api-contract.md`, `docs/api-examples` |
+| P | B1 플러그인 쪽(`model: null` 거절, 추론 규칙), F3 실측 결과 반영, F4 `projects_db` 등록 실패 기록 | `plugin` |
+| S | B1 직원 탭에서 모델 되돌리기 제거, 추론 규칙 반영, 효과 시험 갱신 | `apps/macos/HejoApp/Sources/HejoApp/Settings`, `apps/macos/HejoApp/Tests/HejoAppTests/Settings` |
+| D | F2 프로젝트 박스·주제 행 접근성 누르기, F3 ⌥↩ 문구 또는 숨김 | `apps/macos/HejoApp/Sources/HejoApp/Terminal`, `apps/macos/HejoApp/Tests/HejoAppTests/Terminal` |
+| G | G1 `service.sh` 재등록 경합, R7 실제 호스트 쓰기 E2E 스크립트(`hejo-test-1`만, 쓰기 → 다시 읽기 → 원래 값 복원), F3 실측 스크립트(짧은 턴 2번), F4 확인 | `scripts/hermes` |
+| U | AX 스모크가 F2로 `AXPress`를 쓰게 변경 | `scripts/ui-smoke` |
+
+F3 실측 규칙:
+- 시험 대시보드에서 하거나, 실제 호스트에서는 `hejo-test-1`만 쓴다. 모델 호출은 짧게 2번까지 한다.
+- `display.busy_input_mode`는 읽기만 하고 바꾸지 않는다.
+- 결과가 "끼워 넣기 보장"이 아니면 화면은 실제 동작을 말하는 문구로 바꾸거나 ⌥↩를 숨긴다.
+
+R7 규칙:
+- 시작 전에 `hejo-test-1`의 원래 값(모델·추론·승인 모드·시간 제한·툴셋 하나·스킬 하나)을 기록한다.
+- 각 쓰기 뒤 Hermes를 다시 읽어 단정하고, 끝나면 원래 값으로 복원했는지 단정한다.
+- 다른 프로필의 설정 파일은 실행 전후 sha256이 같아야 한다. 값은 로그에 쓰지 않고 해시만 쓴다.
+
 ### 마무리(구현 담당) · 검토(계획 담당)
 
 2단계 모든 갈래를 같은 작업 폴더에서 합친 뒤 C1–C7을 실행하고 `docs/changes/hejo-v1/impl-report.md`를 작성해 커밋한다. 커밋 직후 깨끗한 작업 트리에서 C1–C8을 다시 실행해(로그 첫 줄에 `git rev-parse HEAD`) `result`에 그 해시·종료 코드·로그 경로를 적는다. 1단계 끝과 같은 규칙이다: 커밋 전 C8은 증거로 쓰지 않고, 실패하면 기록을 고쳐 쓰지 않은 채 보고한다. 포함할 것: BASE와 브랜치, 갈래별 변경 파일과 커밋, 계약 변경 커밋, C1–C8 결과(명령·종료 코드·로그 경로), AC1–AC13별 근거 시험·파일, 도달 증거 수준, `[미확인]` 계약 항목, `[미검증]` 범위와 사용자 수동 확인 목록, `subagentRuns`. 계획 담당이 AC별로 대조해 `verdict.md`를 쓴다. 판정이 완료면 `main`에 fast-forward로 반영하고 푸시는 사용자가 화면에서 승인한다.
