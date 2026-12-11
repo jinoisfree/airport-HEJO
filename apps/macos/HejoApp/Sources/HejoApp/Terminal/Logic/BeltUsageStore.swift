@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 선택한 프로젝트의 오늘 토큰 사용량을 읽어 들고 있는다(REQ-HV11-19 AC-04, 계약 6절 `GET /projects/{project_id}/usage`).
+/// 선택한 프로젝트의 오늘 토큰 사용량을 읽어 들고 있는다(계약 6절 `GET /projects/{project_id}/usage`).
 ///
 /// - 프로젝트를 고를 때 한 번, 그 프로젝트의 전달이 끝났다는 이벤트를 받을 때 읽는다.
 /// - 같은 프로젝트는 마지막으로 읽기 시작한 뒤 `window`(10초) 안에 다시 읽지 않는다. 그 사이에 온 완료 이벤트는 버리지 않고 모아

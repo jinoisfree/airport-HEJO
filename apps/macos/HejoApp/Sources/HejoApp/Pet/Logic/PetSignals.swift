@@ -57,7 +57,7 @@ struct PetSnapshot: Equatable {
     var lastMessage: Message?
     /// 지금 주제에 쓰는 중인 직원 답이 있다.
     var hasStreamingMessage = false
-    /// 활주로가 보여 줄 이륙(있으면).
+    /// 알림용 이륙(있으면). 활주로가 장면을 만들지 않은 이륙도 여기에 온다.
     var takeoff: Takeoff?
     /// 지금 주제에서 쓰는 중인 직원 답의 최신 활동(도구·스킬·생각). 진행 중(`running`)인 것만 담는다.
     var activity: ActivityLine?

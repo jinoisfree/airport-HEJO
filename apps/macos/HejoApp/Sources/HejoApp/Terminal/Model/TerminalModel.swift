@@ -579,7 +579,7 @@ final class TerminalModel {
     // MARK: 활주로
 
     /// 다시 연결할 때마다 한 번: 맡은 주제와 제외 목록의 주제 가운데 지금 목록에서 확인되지 않은 것을 단건 조회로 확인한다
-    /// (REQ-22 AC-08 ③). 404이거나 끝난 상태면 놓고, 진행 중이면 유지하고, 조회가 실패하면 유지한 채 다음 다시 연결 때 다시 확인한다.
+    /// 404이거나 끝난 상태면 놓고, 진행 중이면 유지하고, 조회가 실패하면 유지한 채 다음 다시 연결 때 다시 확인한다.
     /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다.
     private func verifyRunwayTopics(plugin: PluginClient) {
         let targets = runway.topicsToVerify(listed: Set(topics.items.map(\.id)))
