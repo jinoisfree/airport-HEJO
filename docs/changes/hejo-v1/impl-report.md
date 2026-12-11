@@ -184,3 +184,80 @@
 11. `[미확인]`·`[미검증]`·사용자 확인: 실제 다른 Mac에서의 로그인·tailnet 접속(게이트 모드 활성화 후), 서명 비밀 고정 뒤 서버 재시작 시 세션 유지, 세션·갱신 쿠키 만료 후 앱의 로그인 화면 복귀(코드·시험은 있으나 실제 만료는 미관측), 맥북에서 Gatekeeper 첫 실행 동작, 키체인 허용 창, 기존 U1·U5. 프로세스 안 관리 호출로 바꾼 뒤 실제 호스트의 모델 목록 항목 수가 54(3단계 REST)에서 85로 달라졌다(원인 미확인: 라이브 카탈로그 차이 가능). 기존 Funnel 설정(443)에 대한 사용자 확인.
 12. 허용 범위·실수 기록: (a) 구현 담당이 `check-private.sh` 실패(`ConnectionTargetTests`의 가짜 `user:pw@example.test` 입력)를 게이트하지 않는 명령 체인에서 놓쳐 `3fde22c`에 포함해 커밋했다. 기록은 다시 쓰지 않고 검사기에 예약 도메인 `example.test` 허용(RFC 2606, 가상 값)을 더해(`a93ecf8`) C5·C8이 통과한다. (b) 조사 중 `tailscale serve status`의 호스트 이름이 구현 담당·G 하위 에이전트 터미널에 한 번씩 보였다(저장소·보고서·로그에는 쓰지 않았다). (c) `.private-patterns`는 열람하지 않았고 파일이 없어 로컬 패턴은 적용되지 않았다(공개 푸시 전 사용자가 두고 C8 재실행). (d) 3단계의 두 건(`ls ~/.hermes/plugins`, 백업 스크립트 첫 판의 `plugins:` 블록 출력)은 위 3단계 절 12항 그대로다.
 13. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`, 이 단계 최종 커밋(해시는 result). 설치본 `plugin/`은 `3d7edf9`와 같다.
+
+---
+
+## 6단계 (갈래 K·P·C·D·E·U): 버튼 동작 검증과 입력창 개선
+
+1. 받은 설계: [handoff.md](handoff.md) 9절 6단계, 수락 기준 [controls.md](controls.md)(첫 표 T·G·C·H·I·P·M, 둘째 표 C5–C8·H6–H8·I9+·I4+, 프로젝트 작업 폴더 G3+·G6–G8). 기준은 4·5단계 통과 커밋 `0fc2383`. 위험도 일반, 증거 수준: 동작 시험 2, AX 스모크 3(권한이 있어 실행), 실제 화면 `[미검증]`. 속도 우선(사용자 지시): 갈래 6개를 선행 없이 동시에 시작했다.
+2. 범위 확대(사용자 지시, 작업 중 두 번): (a) controls.md '정적 점검 결과'·'Conduit 참고 설계' 표 → 새 경로 4개(`PATCH /topics/{id}`, `GET /agents/{profile}`, `POST /deliveries/{id}/retry`, `POST /topics/{id}/agents/{profile}/compress`)와 C8·H6·H7·H8·I9+·I4+ (b) 프로젝트 작업 폴더(`workspace_path`, `GET /fs/complete`, G3+·G6·G7·G8). 7단계(설정 창 S1–S25)는 이 단계에 넣지 않았다. 7단계 갈래 S(`Settings/`)는 사용자 지시로 같은 시각에 시작해 완료했으나 **이 단계 커밋에 포함하지 않았고** 7단계 보고에서 다룬다.
+3. 작업 방식(사실대로): K·P·C·D·E·U는 모두 하위 에이전트(claude-sonnet-5-5, 추론 high)가 구현했다. 구현 담당은 공통 명세(`../hejo-logs/stage6/SPEC.md`, 저장소 밖: 계약 추가분·HejoCore API 이름·예시 파일 이름·스키마 규칙을 하나로 고정)를 쓰고 갈래를 동시에 시작했으며, 범위 확대 두 번은 K·C·P를 재개하고 D에 추가 지시를 보냈다. 구현 담당이 직접 한 일: 문서 복사 커밋 3개, 공유 파일 `App/AppDelegate.swift`(메뉴 항목을 `MenuBarCommand`·`MenuBarRouter`로 연결, M1), 이 보고서, 통합 검사. 중간에 세션이 끊겨 하위 에이전트가 모두 중단 표시가 되었고 같은 컨텍스트로 재개했다. 하위 에이전트 자체 보고(시험 통과 수 등)는 구현 담당이 합친 트리에서 다시 돌려 확인했다(아래 6).
+4. 갈래별 변경(커밋은 한 개로 합쳤다. 경로는 저장소 기준):
+   - K: `docs/api-contract.md`, `scripts/check-examples.py`, `docs/api-examples/plugin/` 예시 44개(새 31개: 전송 옵션·첨부·중단·활동 이벤트·제목·직원 조회·재시도·압축·작업 폴더·`fs/complete`. 기존 13개 수정: Message 키 `activities`·`activities_truncated`, `health-ok` schema_version 2, `events.sse` 10번째 블록, Project `workspace_path`). 예시 153개. `events.sse`는 마지막 블록 뒤 빈 줄이 필요하다(SSE 파서가 버림). 검사기가 이를 확인하도록 했다.
+   - P: `plugin/hejo_app/`(attachments·workspace 새 모듈, adapter·api·engine·events·service·store·views 등 13개 수정), `plugin/tests/`(새 시험 5개 파일 + 기존 6개 갱신). 시험 295개.
+   - C: `apps/macos/HejoCore/Sources`(Resources·AgentModels·Statuses·ContractConstants·HejoEvent·EventReducers·PluginClient·HejoError, 새 `ActivityMerge.swift`), `Tests`(새 `ActivityAndAttachmentTests.swift`, ContractExampleTests·ModelAndReducerTests 갱신). 시험 127개.
+   - D: `apps/macos/HejoApp/Sources/HejoApp/Terminal/`(입력창을 `NSTextView` 래퍼로 재작성, 작업 줄·사용 목록, 문맥 메뉴, `TerminalAction`, 새 Logic 11개·Views 2개·Model 1개), `Tests/HejoAppTests/Terminal/`(`ControlInventory*Tests` 3개, `ComposerLogicTests`, Support 2개).
+   - E: `apps/macos/HejoApp/Sources/HejoApp/Pet/`(`PetAction`·`PetActionRunner` 새, P3 주제로 전송, 작업 말풍선에 활동 이름, 위치 초기화는 저장값 삭제), `Tests/HejoAppTests/Pet/PetActionTests` 외 2개.
+   - U: `scripts/ui-smoke/`(run.sh, ax-helper.swift, seed.py, checklist.md, README.md).
+   - 구현 담당: `App/AppDelegate.swift`.
+5. 계약 추가 요약: 전송 본문 `client_message_id`(24시간 멱등)·`attachments`·`mode`(queue/steer), 첨부 업로드(16 MiB, 이미지 10·전체 20, 7일 정리, 권한 600), 중단(`interrupt`), 이벤트 `message.activity`(10번째, 보관·재생)와 `Message.activities`(최대 50), 새 경로 4개(제목 바꾸기·직원 조회·전달 재시도·압축), 작업 폴더(`Project.workspace_path`, 기본 `~/HEJO/<이름>`, 홈 아래만, `GET /fs/complete`, `session.create {cwd}`·`session.cwd.set`·Hermes `projects_db` 등록), 오류 코드 8개(`attachment_not_found`·`attachment_too_large`·`too_many_attachments`·`delivery_not_found`·`delivery_not_retryable`·`agent_busy`·`invalid_workspace`·`workspace_in_use`), `topic.updated` reason `renamed`, `recipient_rule` `retry`. DB 스키마는 1→2(제자리 이전, 데이터·`db_epoch` 보존, 기존 프로젝트는 기본 폴더 생성).
+6. 검사 결과(커밋 전 C1–C7, 7단계 파일을 뺀 복사본 `/tmp`에서 실행, 로그 `../hejo-logs/stage6/pre-commit/`): C1·C2(HejoCore 127개)·C3·C4(295개)·C5(401개 파일)·C6(HejoApp 268개)·C7(153개 예시) 모두 종료 0. 커밋 뒤 C1–C8은 result에 적는다(`../hejo-logs/stage6/post-commit/`).
+7. controls.md ID → 동작 시험(요청·화면 상태 단정). `ControlInventoryTests`는 controls.md에서 ID를 읽어 동작 매핑과 시험 함수가 없으면 실패한다(S* 제외, 7단계). D 시험은 `Tests/HejoAppTests/Terminal/ControlInventory*Tests.swift`, P 시험은 `Tests/HejoAppTests/Pet/PetActionTests.swift`.
+
+   | ID | 시험 |
+   | --- | --- |
+   | T1 | `t1_attentionJumpFollowsPendingOrderAndWraps`, `t1_attentionJumpWithNothingPendingStaysPut` |
+   | T2 | `t2_closeCallsCloseHandlerAndKeepsState` |
+   | T3 | `t3_reconnectRefetchesStatusAndListsAndDistinguishesFailures` |
+   | T4 | `t4_changeAddressValidatesSavesAndProbesStatus` |
+   | T5 | `t5_loginPostsCredentialsAndLoadsListsOrShowsRejection` |
+   | G1 | `g1_selectProjectRequestsTopicsFirstPage` |
+   | G2 | `g2_nearEndRequestsNextPageExactlyOnce` |
+   | G3 | `g3_createProjectPostsNameAppendsAndSelects` |
+   | G3+ | `g3plus_emptyFolderShowsDefaultPreviewAndOmitsWorkspacePath`, `g3plus_folderAutocompleteAndWorkspaceErrors` |
+   | G4 | `g4_searchFiltersLoadedListWithoutRequestsAndResetsOnClose` |
+   | G5 | `g5_retryRefetchesOnlyTheFailedPageKeepingVisibleItems` |
+   | G6 | `g6_revealInFinderOnlyWhenServerIsLocal` |
+   | G7 | `g7_copyWorkspacePathPutsServerPathOnClipboard` |
+   | G8 | `g8_changeWorkspacePatchesPathAndShowsBusyAndInvalidMessages` |
+   | C1 | `c1_hireLoadsTemplatesPostsAndAddsCrewCard` |
+   | C2 | `c2_filterRequestsFirstPageWithFilterAndShowsCounts` |
+   | C3 | `c3_selectTopicRequestsMessagesSettingsAndContext`, `c3_topicListPagesOnceAndRetriesOnlyFailedPage` |
+   | C4 | `c4_createTopicPostsTitleAndSelectsNewTopicOnTop` |
+   | C5 | `c5_crewMenuAssignsClearsAndRemovesWithBusyMessage` |
+   | C6 | `c6_projectMenuRenamesAndDeletesAfterConfirmation` |
+   | C7 | `c7_topicMenuArchivesAndRenames` |
+   | C8 | `c8_crewCardClickShowsAgentInfo` |
+   | H1 | `h1_approvalChoicesPostRespondClosesCardAndStampsCleared` |
+   | H2 | `h2_questionAnswersCoverEveryQidAndJoinMultiSelect` |
+   | H3 | `h3_scrollUpRequestsOlderPageOnceAndPrepends`, `h3_retryMessagesRefetchesOnlyTheFailedOlderPage` |
+   | H4 | `h4_workLineFollowsActivityEventsAndStopsOnlyThatAgent`, `h4_activitiesAreCappedAtFiftyOldestDropped` |
+   | H5 | `h5_usageListSummarizesExpandsAndSurvivesReopen` |
+   | H6 | `h6_copyMessagePutsTextOnClipboardWithoutRequests` |
+   | H7 | `h7_retryFailedDeliveryPostsRetryOnceAndKeepsOldReply` |
+   | H8 | `h8_undoRequestSendsFixedTextToThatAgent` |
+   | I1 | `i1_enterSendsShiftEnterNewlineCommandReturnSendsAndComposingNeverSends`, `i1_retryReusesClientMessageIDAndEditChangesIt` |
+   | I2 | `i2_mentionAutocompleteInsertsTokenAndSendsTo` |
+   | I3 | `i3_sendButtonPostsSameRequestShapeAsEnter` |
+   | I4 · I4+ | `i4_stopRequestsInterruptKeepsDraft`, `i4plus_stopRequestedNoticeStaysUntilCancelledEvent` |
+   | I5 | `i5_sendWhileRunningQueuesByDefaultAndOptionReturnSteers` |
+   | I6 | `i6_chipShortcutsPutPartialSettingsAndShowUnapplied` |
+   | I7 | `i7_attachUploadsChipsBlockSendWhileUploadingAndEnforceLimits`, `i7_failedUploadBlocksSendUntilRemoved` |
+   | I8 | `i8_historyBrowsesSentMessagesFromMemory` |
+   | I9 · I9+ | `i9_contextPopoverShowsUsageOrUnknown`, `i9plus_compressRequestsAndRefreshesUsageButNotWhileRunning` |
+   | I10 | `i10_draftsAreKeptPerTopicInMemoryOnly` |
+   | P1 | `p1_clickTogglesTerminal`, `p1_threeFingerTapTogglesTerminalWhenOn`, `p1_threeFingerTapOffIsSilentButClickStillWorks` 외 |
+   | P2 | `p2_approvalButtonsPostChoice`, `p2_denyPostsDeny`, `p2_sameRequestAsTerminalCardH1`, `p2_alreadyResolvedRemovesItem` 외 |
+   | P3 | `p3_replySendsToBubbleTopic`, `p3_retryKeepsClientMessageIDUntilSuccess`, `p3_withoutClientNeverSendsToAnotherTopic` 외 |
+   | P4 | `p4_bubbleChecksSaveThenApplyImmediately`, `p4_previewButtonsStartTheirPreviews`, `p4_resetPositionRestoresDefault` 외 |
+   | M1 | `m1_menuBarItemsRouteToTheirActionsAndToggleFlips` (메뉴 항목·동작 연결은 `MenuBarCommand`·`MenuBarRouter`, 실제 `AppDelegate`가 사용) |
+
+8. AX 스모크(`scripts/ui-smoke/run.sh`, 증거 수준 3): 구현 담당이 이 Mac에서 직접 실행했다(손쉬운 사용 권한 확인됨, 종료 코드 0, 로그 `../hejo-logs/stage6/ui-smoke.log`). 시험 대시보드(임시 `HERMES_HOME`·시험 전용 계정·게이트 강제)에 `HEJO.app`을 붙여 **PASS 15 / FAIL 0 / SKIP 0**: G1, C2, C3, T1, H1, C4, G3, C1, I1, I3, I2, I6, H4, I4, M1을 실제로 누르고 플러그인 DB·이벤트로 확인했다. 정리 확인(앱·대시보드 프로세스·임시 폴더·포트·시험 키체인 항목 없음). 한계: (a) GATES 프로젝트 박스와 출발 안내판 주제 행은 `AXPress` 동작이 없어 좌표 클릭(실제 마우스 클릭)으로 대신했다(프로젝트 박스 3회, 주제 행 8회). 화면 쪽에 접근성 동작을 더하면 좋다. (b) 시험 대시보드에는 실제 Hermes 턴이 없어 H1은 `approval.resolved` 기록까지, H4·I4는 시드한 진행 중 전달이 `failed(interrupted)`로 닫히는 것까지만 확인했고 작업 줄의 도구·스킬 문구는 확인하지 못했다. (c) I6의 모델 칩·⌘/ 단축키, Shift+Enter, ⌘↩, 한글 IME, 펫 항목은 AX 범위 밖이라 수동 확인이다. (d) 이 실행의 앱 빌드에는 같은 작업 트리의 7단계 `Settings/` 소스가 컴파일에 들어갔으나 아직 연결되지 않아 동작에는 영향이 없다.
+9. 채택·제외 기능: 채택은 handoff 6단계 표 그대로(Enter·Shift+Enter·⌘↩·IME 조합 중 전송 금지, @ 자동완성, 보내기↔정지·Esc, 기본 대기·⌥↩ 끼워 넣기, `client_message_id`, 첨부, 칩 단축키, ↑ 히스토리, 주제별 초안(메모리만), 컨텍스트 팝오버와 압축). 제외: 음성·마이크(자리 표시도 삭제), `/` 명령, `@` 경로 멘션, redirect·`/btw`, 큐 편집, 초안 디스크 저장.
+10. 실제 Hermes와 계약이 다른 점·`[미확인]`(P 보고, `tui_gateway` 소스 읽기로 확인): (a) `steer`는 진행 중 세션에 `prompt.submit`을 보내고, 결과는 Hermes `display.busy_input_mode` 설정(기본 `interrupt`)에 달려 있다. 호출마다 순수 끼워 넣기를 강제하는 인자가 없고 전역 설정은 바꾸지 않았다. 이 호스트 설정이 `steer`가 아니면 현재 턴 수정이 아닐 수 있다 `[미확인, 실측 필요]`. (b) 파일 첨부는 `file.attach`가 돌려주는 `ref_text`(`@file:…`)를 프롬프트 앞에 붙여야 직원이 읽는다(어댑터가 처리, 계약에는 상세 없음). (c) 도구 결과 오류 판정 전용 필드가 없어 `error`·`result.error`·`success=false`·`status=error`를 실패로 본다. (d) `session.compress`는 `compressed` 상태일 때만 사용량을 읽고 `aborted`·`lock_held`는 사용량 없음으로 돌려준다. (e) Hermes 프로젝트 등록(`hermes_cli.projects_db`)은 가짜 모듈 시험으로만 확인했다 `[미검증]`. (f) 모델 목록 54→85 변화 원인은 여전히 미확인.
+11. 시험 한계·위험: (a) 한글 IME·Shift+Enter·⌘↩·드래그·파일 선택·단축키는 순수 함수와 모의로 시험했고 실제 `NSTextView` 입력은 사람이 확인해야 한다(특히 IME 확정 Enter 뒤 남는 줄바꿈 방어는 실제 한글 IME 미확인). (b) 시험 대시보드에는 실제 Hermes 턴이 없어 AX 스모크의 H1·H4·I4는 이벤트·DB 기록까지만 보고, 작업 줄의 실제 도구·스킬 문구는 보지 못했다. (c) 첫 전체 시험 때 한 번 `test_ac5_delivery`의 맥락 붙이기 시험이 시점 문제로 어긋났으나 재현되지 않았다(P 보고). (d) 가짜 경로 형식: 검사기 `home-path` 규칙 때문에 예시·시험은 `/srv/example-home/…`를 쓴다.
+12. 허용 범위·실수 기록: (a) 이 단계 초반 하위 에이전트 6개를 시작한 뒤 세션이 끊겨 모두 중단 표시가 되었으나 작업 트리 변경은 유지되었고 같은 에이전트를 재개했다(재개 뒤 보고만 인정). (b) `check-private.sh`가 하위 에이전트 시험 파일 두 곳의 가짜 경로 형식에 걸렸고(커밋 전) 각 갈래가 고쳐서 통과한다. 커밋에는 걸린 값이 없다. (c) `~/.hermes`는 P가 `hermes-agent/` 소스를 읽기만 했다(P 보고). 실제 `~/HEJO`에는 시험이 폴더를 만들지 않도록 시험 HOME을 임시로 격리했다(`test_tests_run_with_an_isolated_home`). 실제 호스트에는 아래 13에서 설치본만 갱신한다.
+13. 설치본 갱신·실제 호스트: 코드 커밋 `c3c90d2cd2ff1e1238a0e609c45ad310fa456c3f`의 `plugin/`을 `scripts/hermes/install.sh`로 실제 호스트 `$HERMES_HOME/plugins/hejo_app/`에 복사하고 `service.sh install`로 웹앱 서비스를 다시 등록했다(첫 시도는 `bootout` 직후 `bootstrap`이 입출력 오류로 실패해 서비스가 잠시 내려가 있었고, 같은 명령을 한 번 더 실행해 올라왔다). 이전에 DB를 `.backup`으로 백업했다(권한 600, 저장소 밖 백업 폴더의 `stage6/`). 결과: 루프백 `/api/status` 0.21.5·`auth_required` false, `/api/plugins/hejo_app/health` 200(`schema_version` 2), 실제 플러그인 DB가 스키마 1→2로 제자리 이전됨(프로젝트 1개 유지, 새 표 `attachments`·`message_activities`·`client_messages` 생성, 기존 프로젝트의 `workspace_path` 채워짐과 `~/HEJO` 아래 폴더 생성 확인). 다른 서비스 PID(`io.github.hermes-hejo.hub`·`admin`, `ai.hermes.gateway`)는 전후 같다(웹앱 `app.hejo.hermes-web`만 새 PID). R2: 설치 전후 Hermes 환경 패키지 목록 118개 동일. 게이트 모드는 계속 꺼져 있다(미적용, 4단계와 같음). 실제 호스트의 새 경로(첨부·중단·재시도·압축·`fs/complete`)를 앱으로 호출해 보는 일은 사용자 확인 목록에 있다.
+   - 홈 폴더 부작용(구현 담당·하위 에이전트의 실수): 시험 대시보드를 쓰는 AX 스모크와 일부 시험이 **실제 홈의 `~/HEJO`**에 `proj-a`·`proj-b`·`smoke-*` 빈 폴더 11개를 만들었다(작업 폴더 기본값이 실제 홈이기 때문). 모두 비어 있고 이 단계 시험이 만든 것임을 확인해 `rmdir`로 지웠다. 남은 것은 실제 프로젝트의 폴더 하나뿐이다. `scripts/ui-smoke/run.sh`가 임시 `HOME`을 쓰도록 고치는 일은 다음 작업으로 남긴다.
+14. 사용자 확인 목록: 한글 IME 입력(조합 중 Enter), Shift+Enter 줄바꿈, ⌘↩, 붙여넣기·끌어 놓기·파일 선택, 이미지 첨부 후 실제 직원 답, 진행 중 보내기(대기/끼워 넣기) 동작, 작업 줄에 실제 도구·스킬 이름이 뜨는지, 정지 버튼, 직원 카드 문맥 메뉴·프로젝트 문맥 메뉴·탑승권 메뉴, Finder에서 보기(같은 Mac일 때만), 새 프로젝트 기본 폴더 `~/HEJO/<이름>` 생성, 다른 폴더 지정, 기존 프로젝트의 폴더 이행, 펫 말풍선 바로 답하기(다른 주제), 메뉴 막대 항목, 맥북 Gatekeeper 첫 실행.
+15. 검토 대상 코드 상태: 브랜치 `role-workflow/4-5a6223cb`, 이 단계 최종 커밋(해시는 result). `Settings/`(7단계)는 이 커밋에 없다.
