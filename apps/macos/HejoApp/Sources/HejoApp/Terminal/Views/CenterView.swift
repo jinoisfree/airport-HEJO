@@ -38,6 +38,8 @@ struct CenterView: View {
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                CustomerChannelChip(project: project, model: model)
             }
             if !line.isEmpty {
                 Text(line).font(.system(size: 12)).foregroundStyle(palette.dim).lineLimit(1).padding(.leading, 46)
@@ -236,9 +238,13 @@ struct DepartureRow: View {
                 ink: past ? TerminalPalette.boardDim : TerminalPalette.boardFlightInk
             )
             .frame(width: 78, alignment: .leading)
-            Text(topic.title).font(.system(size: 13)).lineLimit(1)
-                .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                Text(topic.title).font(.system(size: 13)).lineLimit(1)
+                    .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
+                if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin, onBoard: true) }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Group {
                 if let crew { AvatarView(profile: crew, name: crew, size: 22, dimmed: past) } else { Color.clear }
             }
@@ -260,7 +266,7 @@ struct DepartureRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)")
+        .accessibilityLabel(CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)", topic: topic))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

@@ -28,6 +28,8 @@ enum TerminalOverlay: Equatable {
     case renameTopic(String)
     /// 프로젝트 박스 메뉴(G8): 작업 폴더 바꾸기. 값은 프로젝트 id.
     case changeWorkspace(String)
+    /// 프로젝트 '고객 채널' 켜기·끄기(10단계). 값은 프로젝트 id.
+    case customerChannel(String)
 }
 
 /// 직원 정보 팝오버(C8)가 보여 줄 내용과 불러오는 상태.
@@ -86,6 +88,8 @@ final class TerminalModel {
     /// 이미 '되돌리기 요청'을 보낸 중지된 답의 메시지 id.
     private(set) var undoRequested: Set<String> = []
     private(set) var isCompressing = false
+    /// 펼친 고객 카드의 메시지 id(기본은 접힘. 길지 않은 카드는 접히지 않는다).
+    private(set) var expandedCards: Set<String> = []
 
     // MARK: 내부 상태
 
@@ -102,6 +106,8 @@ final class TerminalModel {
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
+    /// 고객 카드 버튼 재시도가 같은 `client_message_id`를 쓰게 하는 주제별 추적기(성공하면 지운다).
+    @ObservationIgnored private var cardButtonTrackers: [String: SubmissionTracker] = [:]
     /// 터미널 창 닫기(T2). 창 컨트롤러가 닫기 동작을 건다(없으면 아무 일도 없다).
     @ObservationIgnored var closeHandler: (() -> Void)?
     /// 전송마다 붙는 `client_message_id` 생성기(시험에서 바꾼다).
@@ -306,6 +312,8 @@ final class TerminalModel {
         retriedDeliveries = []
         undoRequested = []
         isCompressing = false
+        expandedCards = []
+        cardButtonTrackers = [:]
     }
 
     /// 대기 목록('내 답 필요')과 오늘 이륙 수를 새로 읽는다. 실패하면 안내를 띄우고 이전 값을 지키지 않고 그대로 둔다.
@@ -1199,6 +1207,81 @@ final class TerminalModel {
                     return flag
                 }
             }
+        }
+    }
+
+    // MARK: 고객 채널(10단계)
+
+    /// 고객 카드 접기·펼치기(요청 없음). 길지 않은 카드는 화면이 버튼을 보이지 않는다.
+    func toggleCardExpansion(messageID: String) {
+        if expandedCards.contains(messageID) { expandedCards.remove(messageID) } else { expandedCards.insert(messageID) }
+    }
+
+    /// 지금 보는 주제에서 고객 카드 버튼을 누를 수 있는가(보내는 중이 아니고 보관된 주제가 아니다).
+    var canPressCardButton: Bool {
+        guard let topic = selectedTopic else { return false }
+        return !topic.archived && !isSending
+    }
+
+    /// 고객 카드 `next` 버튼: 그 **글자를 그대로** 사용자 메시지로 보낸다(`POST /topics/{id}/messages {text}`).
+    /// 받는 직원은 서버가 정한다(주제의 기본 수신자). 마지막 메시지가 그 카드이고 글자가 그 카드의 `next`에 있을 때만 보낸다.
+    /// 보내는 동안은 다시 눌러도 요청이 나가지 않는다. 실패하면 `notice`에 기존 보내기 실패 안내가 남는다.
+    @discardableResult
+    func sendCardButton(messageID: String, label: String) async -> Bool {
+        guard canPressCardButton, let topicID = selectedTopicID,
+              let active = CustomerCardRules.activeButtons(in: messages.items, hasMoreBelow: messages.hasMoreBelow),
+              active.messageID == messageID, active.labels.contains(label)
+        else { return false }
+        let mode: SendMode? = isRunning ? chatPreferences.defaultSendMode : nil
+        let fingerprint = SubmissionTracker.fingerprint(text: label, to: nil, attachments: nil, mode: mode)
+        var tracker = cardButtonTrackers[topicID] ?? SubmissionTracker()
+        let clientID = tracker.id(for: fingerprint, make: makeClientMessageID)
+        cardButtonTrackers[topicID] = tracker
+        isSending = true
+        defer { isSending = false }
+        guard let result = await submit(
+            text: label, to: nil, topicID: topicID, mode: mode, attachments: nil, clientMessageID: clientID)
+        else { return false }
+        cardButtonTrackers[topicID] = nil
+        mutateDraft(topicID) { draft in
+            draft.deliveries = result.deliveries
+            draft.deliveryMode = mode
+        }
+        return true
+    }
+
+    /// 프로젝트의 고객 채널을 켠다(통째로 바꿈, 멱등). 성공하면 응답의 프로젝트로 목록을 갱신한다.
+    /// 직원·출처가 비면 요청 없이 안내하고, 409·422·400은 `CustomerChannelText.errorText`의 문구를 `notice`에 남긴다.
+    func connectCustomerChannel(projectID: String, profile: String?, sources: [String]) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        let form = CustomerChannelForm(profile: profile, sources: Set(sources))
+        if let problem = form.validationText {
+            notice = problem
+            return false
+        }
+        notice = nil
+        do {
+            let project = try await plugin.connectCustomerChannel(
+                projectID: projectID, profile: form.profile ?? "", sources: form.orderedSources)
+            await projectsLoader?.replace(project)
+            return true
+        } catch {
+            notice = CustomerChannelText.errorText(error)
+            return false
+        }
+    }
+
+    /// 프로젝트의 고객 채널을 끈다(멱등). 이미 만든 고객 주제·대화는 그대로 남는다.
+    func disconnectCustomerChannel(projectID: String) async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
+        notice = nil
+        do {
+            let project = try await plugin.disconnectCustomerChannel(projectID: projectID)
+            await projectsLoader?.replace(project)
+            return true
+        } catch {
+            notice = CustomerChannelText.errorText(error)
+            return false
         }
     }
 

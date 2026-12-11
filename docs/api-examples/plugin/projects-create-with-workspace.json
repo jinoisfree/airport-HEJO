@@ -23,6 +23,7 @@
     "description": "",
     "workspace_path": "/srv/example-home/Documents/portfolio",
     "lead_profile": "atlas",
+    "customer_channel": null,
     "status": "OPEN",
     "topic_count": 0,
     "members": [

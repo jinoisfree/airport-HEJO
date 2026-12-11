@@ -1,0 +1,28 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/projects/proj_example_1/customer-channel",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "mira",
+      "sources": [
+        "instagram"
+      ]
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "customer_channel_in_use",
+      "message": "이 직원은 이미 다른 프로젝트의 고객 채널에 연결되어 있습니다.",
+      "details": {
+        "profile": "mira",
+        "project_id": "proj_example_5"
+      }
+    }
+  }
+}

@@ -30,6 +30,7 @@ from .constants import (
     ATTACHMENT_MAX_TOTAL,
     CLIENT_MESSAGE_ID_MAX_CHARS,
     CLIENT_MESSAGE_TTL_SECONDS,
+    CUSTOMER_CHANNEL_SOURCES,
     MEMBERS_ADD_MAX,
     MESSAGES_LIMIT_DEFAULT,
     MESSAGES_LIMIT_MAX,
@@ -111,7 +112,9 @@ class Service:
         clock: Clock,
         plugin_version: str,
         contract_version: str,
+        customers: Any = None,
     ):
+        self.customers = customers  # `customer_channel.CustomerChannelSync`(없으면 고객 채널 발견·가져오기를 하지 않는다)
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.plugin_version, self.contract_version = plugin_version, contract_version
@@ -358,6 +361,9 @@ class Service:
                 self.store.run("DELETE FROM project_members WHERE project_id = ? AND profile = ?", (project_id, profile))
                 if row["lead_profile"] == profile:
                     self.store.run("UPDATE projects SET lead_profile = NULL WHERE id = ?", (project_id,))  # 대체하지 않는다
+                channel = json.loads(row["customer_channel"]) if row["customer_channel"] else None
+                if channel and channel.get("profile") == profile:  # 연결 직원을 해제하면 고객 채널도 비게 된다(만든 주제는 그대로)
+                    self.store.run("UPDATE projects SET customer_channel = NULL WHERE id = ?", (project_id,))
                 self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
@@ -375,6 +381,43 @@ class Service:
     def clear_lead(self, project_id: str) -> dict[str, Any]:
         self._project_row(project_id)
         self.store.run("UPDATE projects SET lead_profile = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
+        return self.views.project_by_id(project_id)
+
+    # -- 고객 채널(10단계) -------------------------------------------------------------------------------------------
+    def put_customer_channel(self, project_id: str, body: Any) -> dict[str, Any]:
+        """`PUT /projects/{id}/customer-channel`. 검사 순서: 없는 프로젝트 404 → 본문 형식 400 → `sources` 값 400 → 멤버 422 → 사용 중 409.
+        모두 아무것도 저장하기 전에 한다. 멱등(같은 프로젝트에 한해 통째로 바꾼다)."""
+        self._project_row(project_id)
+        body = _require_object(body)
+        _only_fields(body, {"profile", "sources"})
+        profile = body.get("profile")
+        if not isinstance(profile, str) or not profile:
+            raise errors.invalid_request("profile은 프로필 이름 문자열이어야 합니다.", "profile")
+        sources = body.get("sources")
+        if not isinstance(sources, list) or not all(isinstance(v, str) for v in sources):
+            raise errors.invalid_request("sources는 문자열의 배열이어야 합니다.", "sources")
+        unique = list(dict.fromkeys(sources))  # 겹치면 처음 것만, 순서 유지
+        if not unique or any(v not in CUSTOMER_CHANNEL_SOURCES for v in unique):
+            raise errors.invalid_value(
+                f"고객 채널 출처는 {'·'.join(CUSTOMER_CHANNEL_SOURCES)} 중에서 비어 있지 않게 골라야 합니다.", "sources")
+        self._require_member(project_id, profile, "고객 채널로 연결한 직원이 이 프로젝트의 멤버가 아닙니다.")
+        for other in self.store.all("SELECT id, customer_channel FROM projects WHERE id <> ? AND customer_channel IS NOT NULL", (project_id,)):
+            channel = json.loads(other["customer_channel"])
+            if channel.get("profile") == profile:
+                raise errors.customer_channel_in_use(profile, other["id"])
+        self.store.run(
+            "UPDATE projects SET customer_channel = ?, updated_at = ? WHERE id = ?",
+            (json.dumps({"profile": profile, "sources": unique}, ensure_ascii=False), self.store.now_ts(), project_id),
+        )
+        if self.customers is not None:
+            self.customers.kick()  # 다음 주기를 기다리지 않고 바로 찾기 시작한다
+        return self.views.project_by_id(project_id)
+
+    def clear_customer_channel(self, project_id: str) -> dict[str, Any]:
+        """`DELETE /projects/{id}/customer-channel`(멱등). 만든 주제·가져온 메시지는 그대로 둔다."""
+        row = self._project_row(project_id)
+        if row["customer_channel"]:
+            self.store.run("UPDATE projects SET customer_channel = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
     # -- 주제 -------------------------------------------------------------------------------------------------------

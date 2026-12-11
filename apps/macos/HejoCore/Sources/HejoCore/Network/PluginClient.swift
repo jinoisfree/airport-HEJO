@@ -108,6 +108,22 @@ public struct PluginClient: Sendable {
             Project.self, method: "DELETE", path: "/projects/\(pathSegment(projectID))/lead")
     }
 
+    /// 고객 채널 연결(10단계, 통째로 바꿈·멱등). `profile`은 그 프로젝트의 멤버여야 하고(아니면 `.notAMember`),
+    /// `sources`는 `instagram`·`naver_talk`의 비지 않은 부분집합이다(아니면 `.invalidValue`).
+    /// 그 프로필이 다른 프로젝트에 이미 연결돼 있으면 `.conflict(.customerChannelInUse, _)`. 이벤트는 없다(응답의 `Project`로 갱신한다).
+    public func connectCustomerChannel(projectID: String, profile: String, sources: [String]) async throws -> Project {
+        struct Body: Encodable { let profile: String; let sources: [String] }
+        return try await core.sendJSON(
+            Project.self, method: "PUT", path: "/projects/\(pathSegment(projectID))/customer-channel",
+            body: Body(profile: profile, sources: sources))
+    }
+
+    /// 고객 채널 연결 해제(10단계, 멱등). 이미 만들어진 고객 주제와 메시지는 그대로 둔다.
+    public func disconnectCustomerChannel(projectID: String) async throws -> Project {
+        try await core.sendJSON(
+            Project.self, method: "DELETE", path: "/projects/\(pathSegment(projectID))/customer-channel")
+    }
+
     // MARK: fs
 
     /// 작업 폴더 자동완성: 접두의 부모 폴더 안에서 이름이 접두 끝 부분으로 시작하는 폴더만(최대 20개).

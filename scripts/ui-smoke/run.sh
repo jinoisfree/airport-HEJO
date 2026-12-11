@@ -7,6 +7,8 @@
 #       (3) HEJO.app(scripts/package/build-app.sh, 임시 폴더 출력)을 `-hejo.connection.address http://127.0.0.1:<포트>` 로 띄워
 #           AX 로 로그인하고 T1·G1·G3·C1–C4·H1·H4·I1–I4·I6·M1 을 누른다. 결과는 플러그인 DB(sqlite3 읽기)와 화면 AX 상태로 확인한다.
 #           메뉴 막대에 "설정…" 이 있으면 설정 창을 열어 S1(표시만)·S4·S5·S6·S7·S9·S13–S17·S23 도 누른다(없으면 SKIP). 결과는 앱 설정(defaults)·대시보드·플러그인 DB 로 확인한다.
+#           10단계: 시드한 고객 채널 프로젝트(출처 인스타, 카드가 마지막 메시지인 고객 주제 '고객 A', 일반 주제)로 CU1–CU4 도 누른다(주제 행·채팅 머리 출처 접미,
+#           카드·next 버튼, '의견' 버튼 전송, 프로젝트 칩·고객 채널 카드의 켜기·바꾸기·끄기 흐름). 전부 AXPress, 시드는 임시 플러그인 DB 에만 쓴다.
 #       (4) 항목마다 PASS/FAIL/SKIP + 이유 한 줄, 마지막에 요약. trap 으로 앱·대시보드·키체인 시험 항목·임시 폴더를 정리한다.
 # 종료 코드: 0 실패 없음, 1 실패(또는 --strict 에서 SKIP 있음), 2 사용법·도구 오류, 3 손쉬운 사용 권한 없음.
 # 비밀번호·토큰은 출력·기록하지 않는다(시험 계정은 실행마다 무작위, 임시 폴더·프로세스 환경에만 있다).
@@ -327,6 +329,7 @@ print(json.dumps({"provider": os.environ["PROV"], "username": "ui-smoke-user", "
 }
 
 # 시드: 프로젝트 2개, 직원 1명(실제 임시 프로필, 고용 API), 주제 6개(조용한 1, 허락 대기 2, 진행 중 3).
+#       + 10단계: 고객 채널 프로젝트 1개(주제 2: 고객 주제 '고객 A'(인스타, 마지막 메시지가 카드)·일반 주제).
 seed_world() {
   SFX=$(rand_hex 3)
   PROJ_A="smoke-alpha-$SFX"; PROJ_B="smoke-bravo-$SFX"; P1="hejo-test-$SFX"
@@ -341,11 +344,23 @@ seed_world() {
     code=$(printf '%s' "$resp" | jget flight_code) || return 1
     eval "T_ID_$name=$tid; T_CODE_$name=$code; T_TITLE_$name=smoke-$name-$SFX"
   done
+  # 10단계 고객 채널: 프로젝트(직원 P1 이 멤버·담당) 하나와 그 안의 주제 둘(고객 주제 '고객 A' 먼저 → HJ001, 일반 주제). 고객 채널·출처·카드는 아래 seed.py 가 DB 에 얹는다.
+  PROJ_C="smoke-cust-$SFX"
+  PC=$(api POST /projects "{\"name\":\"$PROJ_C\",\"members\":[\"$P1\"],\"lead\":\"$P1\"}" | jget id) || return 1
+  local resp
+  CUST_TITLE="고객 A"; PLAIN_TITLE="smoke-plain-$SFX"
+  resp=$(api POST "/projects/$PC/topics" "{\"title\":\"$CUST_TITLE\"}") || return 1
+  T_ID_cust=$(printf '%s' "$resp" | jget id) || return 1
+  T_CODE_cust=$(printf '%s' "$resp" | jget flight_code) || return 1
+  resp=$(api POST "/projects/$PC/topics" "{\"title\":\"$PLAIN_TITLE\"}") || return 1
+  T_ID_plain=$(printf '%s' "$resp" | jget id) || return 1
+  T_CODE_plain=$(printf '%s' "$resp" | jget flight_code) || return 1
   python3 -I -c '
 import json, sys
 a = sys.argv
-json.dump({"profile": a[1], "project_id": a[2], "held": [a[3], a[4]], "busy": [a[5], a[6], a[7]]}, open(a[8], "w"))
-' "$P1" "$PA" "$T_ID_held1" "$T_ID_held2" "$T_ID_busy1" "$T_ID_busy2" "$T_ID_busy3" "$TMP/seed.json"
+json.dump({"profile": a[1], "project_id": a[2], "held": [a[3], a[4]], "busy": [a[5], a[6], a[7]],
+           "customer": {"project_id": a[9], "topic_id": a[10], "profile": a[1]}}, open(a[8], "w"))
+' "$P1" "$PA" "$T_ID_held1" "$T_ID_held2" "$T_ID_busy1" "$T_ID_busy2" "$T_ID_busy3" "$TMP/seed.json" "$PC" "$T_ID_cust"
   python3 -I "$HERE/seed.py" "$DB" "$TMP/seed.json"
 }
 
@@ -1119,6 +1134,158 @@ test_S23() {
 }
 
 # ---------------------------------------------------------------------------------------------------------
+# 고객 채널(10단계 CU1–CU4). seed.py 가 임시 플러그인 DB 에 얹은 프로젝트(PROJ_C: 고객 채널 연결·출처 인스타·톡톡)와 그 안의 주제 둘로 시험한다.
+#   고객 주제 '고객 A'(출처 인스타, 마지막 메시지가 카드 `CARD_TITLE`, next 승인·거절·의견·종결), 일반 주제(smoke-plain-*).
+#   AX 이름은 화면 소스(CustomerCardViews·CustomerChannelCard·CenterView·ChatView)의 accessibilityLabel 그대로다. 모두 AXPress(좌표 클릭 대체 0건이 정상).
+#   끄기·바꾸기는 시험 대시보드의 시드 프로젝트에서만 일어난다(임시 HERMES_HOME). 실제 서버·실제 ~/HEJO 와 무관하다.
+# ---------------------------------------------------------------------------------------------------------
+CARD_TITLE="고객 A 답장 승인 요청"          # seed.py 의 CARD_TITLE 과 같다
+CARD_BUTTONS=(승인 거절 의견 종결)
+CU_OPINION="의견"
+
+cu_select_customer_topic() { # 프로젝트 PROJ_C 를 고르고 고객 주제 행을 눌러 채팅 머리가 바뀔 때까지
+  select_project "$PROJ_C" || return 1
+  a_wait 10 role=AXButton "text~$T_CODE_cust " || return 1
+  select_topic cust
+}
+cu_topic_status() { api GET "/topics/$1" | jget status 2>/dev/null; }   # 화면 라벨의 상태 글자(DEPARTED 등)와 같다
+# 라벨 확인: 정확히 일치하면 통과, 아니면 (SwiftUI 가 라벨 앞뒤에 무엇을 붙인 경우를 대비해) 부분 글자 둘이 같은 요소에 있으면 통과.
+cu_label_wait() { # 초 역할(빈 글자면 역할 무시) 정확한 라벨 부분글자1 부분글자2
+  if [ -n "$2" ]; then
+    a_wait "$1" "role=$2" "text=$3" && return 0
+    a_has "role=$2" "text~$4" "text~$5"
+  else
+    a_wait "$1" "text=$3" && return 0
+    a_has "text~$4" "text~$5"
+  fi
+}
+cu_close_overlay() { a_press role=AXButton "text=고객 채널 닫기" >/dev/null 2>&1 || true; a_gone 6 role=AXButton "text=고객 채널 닫기" || true; }
+
+test_CU1() {
+  need_login || { skip_all_login CU1; return; }
+  select_project "$PROJ_C" || { rec FAIL CU1 "고객 채널 프로젝트($PROJ_C) 박스를 눌러도 경로가 바뀌지 않음"; dbg_tree CU1; return; }
+  local st_c st_p
+  st_c=$(cu_topic_status "$T_ID_cust"); st_p=$(cu_topic_status "$T_ID_plain")
+  if [ -z "$st_c" ] || [ -z "$st_p" ]; then rec FAIL CU1 "시험 대시보드에서 주제 상태를 읽지 못함(GET /topics/{id})"; return; fi
+  local ok=1 why=""
+  cu_label_wait 10 AXButton "$T_CODE_cust $CUST_TITLE $st_c, 인스타" "$T_CODE_cust $CUST_TITLE " ", 인스타" \
+    || { ok=0; why="고객 주제 행 라벨이 '$T_CODE_cust $CUST_TITLE $st_c, 인스타' 가 아님(출처 접미 없음)"; dbg_tree CU1행; }
+  if [ "$ok" = 1 ]; then
+    a_wait 6 role=AXButton "text~$T_CODE_plain $PLAIN_TITLE " \
+      || { ok=0; why="일반 주제 행 라벨이 '$T_CODE_plain $PLAIN_TITLE $st_p' 가 아님"; }
+    a_has role=AXButton "text~$T_CODE_plain " "text~, 인스타" && { ok=0; why="일반 주제 행에도 '인스타' 접미가 붙음"; }
+  fi
+  if [ "$ok" = 1 ]; then
+    select_topic cust || { ok=0; why="고객 주제 행을 눌러도 채팅 머리가 바뀌지 않음"; }
+    [ "$ok" = 1 ] && { cu_label_wait 6 "" "탑승권 $T_CODE_cust, $CUST_TITLE, $st_c, 인스타" "탑승권 $T_CODE_cust, $CUST_TITLE, " ", 인스타" || { ok=0; why="채팅 머리 라벨이 '탑승권 $T_CODE_cust, $CUST_TITLE, $st_c, 인스타' 가 아님"; dbg_tree CU1머리; }; }
+  fi
+  if [ "$ok" = 1 ]; then
+    rec PASS CU1 "고객 주제 행 AX 라벨 '$T_CODE_cust $CUST_TITLE $st_c, 인스타'(출처 접미), 일반 주제 행엔 접미 없음, 채팅 머리 '탑승권 $T_CODE_cust, $CUST_TITLE, $st_c, 인스타'"
+  else
+    rec FAIL CU1 "$why"
+  fi
+}
+
+test_CU2() {
+  need_login || { skip_all_login CU2; return; }
+  cu_select_customer_topic || { rec FAIL CU2 "고객 주제($T_CODE_cust)를 선택하지 못함"; dbg_tree CU2; return; }
+  if ! a_wait 12 "text~고객 카드, $CARD_TITLE"; then
+    rec FAIL CU2 "'고객 카드, $CARD_TITLE …' AX 라벨의 카드가 채팅에 보이지 않음(card 시드 또는 카드 그리기 문제)"; dbg_tree CU2; return
+  fi
+  local missing="" label
+  for label in "${CARD_BUTTONS[@]}"; do
+    a_has role=AXButton "text=고객 카드 버튼 $label" enabled=1 || missing="$missing $label"
+  done
+  if [ -n "$missing" ]; then rec FAIL CU2 "카드 아래 next 버튼이 없거나 비활성:$missing (AX 이름 '고객 카드 버튼 <글자>')"; dbg_tree CU2; return; fi
+  rec PASS CU2 "카드 AX 라벨 '고객 카드, $CARD_TITLE, …' 표시, 마지막 메시지가 카드라 '고객 카드 버튼' ${CARD_BUTTONS[*]} 4개가 활성"
+}
+
+test_CU3() {
+  need_login || { skip_all_login CU3; return; }
+  cu_select_customer_topic || { rec FAIL CU3 "고객 주제($T_CODE_cust)를 선택하지 못함"; dbg_tree CU3; return; }
+  a_wait 12 role=AXButton "text=고객 카드 버튼 $CU_OPINION" enabled=1 || { rec FAIL CU3 "'고객 카드 버튼 $CU_OPINION' 이 보이지 않음(CU2 와 같은 원인)"; dbg_tree CU3; return; }
+  local q
+  q="select count(*) from messages where topic_id='$(sq "$T_ID_cust")' and author_kind='user' and text='$(sq "$CU_OPINION")'"
+  [ "$(dbq "$q" | head -n 1)" = 0 ] || { rec FAIL CU3 "누르기 전에 이미 사용자 메시지 '$CU_OPINION' 이 있음(시드 오류)"; return; }
+  a_press role=AXButton "text=고객 카드 버튼 $CU_OPINION" || { rec FAIL CU3 "'고객 카드 버튼 $CU_OPINION' 을 AXPress 로 누르지 못함"; dbg_tree CU3; return; }
+  if ! db_wait_eq 10 "$q" 1; then rec FAIL CU3 "버튼을 눌러도 글자 '$CU_OPINION' 이 사용자 메시지로 보내지지 않음(POST /topics/{id}/messages 결과 행 없음)"; dbg_tree CU3; return; fi
+  # 받는 직원은 서버가 정한다(마지막 답한 직원 = 카드를 올린 직원). 시험 대시보드의 메시지 목록 REST 조회로도 확인한다.
+  local rec_ok=0 rest_ok=0
+  [ "$(dbq "select count(*) from messages where topic_id='$(sq "$T_ID_cust")' and author_kind='user' and text='$(sq "$CU_OPINION")' and instr(recipients, '\"$(sq "$P1")\"') > 0" | head -n 1)" = 1 ] && rec_ok=1
+  api GET "/topics/$T_ID_cust/messages" | python3 -I -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+user = [m for m in items if m["author_kind"] == "user" and m["text"] == sys.argv[1]]
+newest = max(items, key=lambda m: m["seq"])
+sys.exit(0 if user and newest["card"] is None else 1)' "$CU_OPINION" 2>/dev/null && rest_ok=1
+  if ! a_gone 12 role=AXButton "text~고객 카드 버튼 "; then
+    rec FAIL CU3 "글자는 보내졌으나 마지막 메시지가 더 이상 카드가 아닌데도 카드 버튼이 남아 있음"; dbg_tree CU3; return
+  fi
+  if a_has "text~고객 카드, $CARD_TITLE"; then
+    rec PASS CU3 "'고객 카드 버튼 $CU_OPINION' AXPress → 글자 '$CU_OPINION' 이 사용자 메시지로 전송(받는 직원 $P1 기록: $([ "$rec_ok" = 1 ] && echo 확인 || echo 미확인); 메시지 목록 REST 의 마지막 메시지가 카드 아님: $([ "$rest_ok" = 1 ] && echo 확인 || echo 미확인)), 카드 버튼 4개 모두 사라지고 카드 본문은 그대로"
+  else
+    rec FAIL CU3 "카드 버튼은 사라졌으나 카드 본문까지 사라짐"
+  fi
+}
+
+test_CU4() {
+  need_login || { skip_all_login CU4; return; }
+  local ok=1 why="" label
+  # (a) 연결 안 된 프로젝트(PROJ_A): 칩 '고객 채널, 연결 안 됨' → 카드 '고객 채널 켜기…' → 폼(직원·출처·연결) → 켜기 취소 → 닫기. 저장하지 않는다.
+  select_project "$PROJ_A" || { rec FAIL CU4 "프로젝트 박스($PROJ_A)를 누르지 못함"; return; }
+  a_wait 10 role=AXButton "text=고객 채널, 연결 안 됨" || { rec FAIL CU4 "연결 안 된 프로젝트 헤더에 칩 '고객 채널, 연결 안 됨' 이 없음"; dbg_tree CU4a; return; }
+  a_press role=AXButton "text=고객 채널, 연결 안 됨" || { rec FAIL CU4 "칩 '고객 채널, 연결 안 됨' 을 누르지 못함"; return; }
+  a_wait 8 role=AXButton "text=고객 채널 켜기…" enabled=1 || { rec FAIL CU4 "고객 채널 카드가 열리지 않았거나 '고객 채널 켜기…' 가 없음"; dbg_tree CU4a; cu_close_overlay; return; }
+  a_press role=AXButton "text=고객 채널 켜기…" || { ok=0; why="'고객 채널 켜기…' 를 누르지 못함"; }
+  if [ "$ok" = 1 ]; then
+    a_wait 8 role=AXButton "text=고객 채널 직원 $P1" || { ok=0; why="켜기 폼에 '고객 채널 직원 $P1' 이 없음"; }
+    for label in "고객 채널 출처 인스타" "고객 채널 출처 톡톡"; do
+      a_has "text=$label" || { ok=0; why="${why:+$why; }켜기 폼에 '$label' 이 없음"; }
+    done
+    a_has role=AXButton "text=고객 채널 연결" || { ok=0; why="${why:+$why; }켜기 폼에 '고객 채널 연결' 이 없음"; }
+    a_press role=AXButton "text=고객 채널 켜기 취소" || { ok=0; why="${why:+$why; }'고객 채널 켜기 취소' 를 누르지 못함"; }
+    a_wait 6 role=AXButton "text=고객 채널 켜기…" || { ok=0; why="${why:+$why; }취소해도 카드가 처음으로 돌아가지 않음"; }
+  fi
+  cu_close_overlay
+  [ "$(dbq "select count(*) from projects where id='$(sq "$PA")' and customer_channel is not null" | head -n 1)" = 0 ] || { ok=0; why="${why:+$why; }취소했는데 $PROJ_A 에 고객 채널이 저장됨"; }
+  [ "$ok" = 1 ] || { rec FAIL CU4 "$why"; dbg_tree CU4a; return; }
+
+  # (b) 연결된 프로젝트(PROJ_C): 칩 '고객 채널, 연결됨, <직원>, 인스타·톡톡' → '고객 채널 바꾸기…'(폼을 열고 취소) → '고객 채널 끄기'.
+  select_project "$PROJ_C" || { rec FAIL CU4 "고객 채널 프로젝트($PROJ_C)를 선택하지 못함"; return; }
+  a_wait 10 role=AXButton "text~고객 채널, 연결됨, " "text~, 인스타·톡톡" || { rec FAIL CU4 "연결된 프로젝트 헤더에 칩 '고객 채널, 연결됨, <직원>, 인스타·톡톡' 이 없음"; dbg_tree CU4b; return; }
+  a_press role=AXButton "text~고객 채널, 연결됨, " || { rec FAIL CU4 "연결됨 칩을 누르지 못함"; return; }
+  a_wait 8 role=AXButton "text=고객 채널 바꾸기…" enabled=1 || { rec FAIL CU4 "연결된 카드에 '고객 채널 바꾸기…' 가 없음"; dbg_tree CU4b; cu_close_overlay; return; }
+  a_has "text~고객 채널 상태, 연결됨, " || { ok=0; why="카드의 상태 줄 '고객 채널 상태, 연결됨, …' 이 없음"; }
+  a_has "text~만든 주제는 그대로" || { ok=0; why="${why:+$why; }끄기 전 안내('이미 만든 주제는 그대로 남아요')가 보이지 않음"; }
+  a_has role=AXButton "text=고객 채널 끄기" enabled=1 || { ok=0; why="${why:+$why; }'고객 채널 끄기' 가 없음"; }
+  a_press role=AXButton "text=고객 채널 바꾸기…" || { ok=0; why="${why:+$why; }'고객 채널 바꾸기…' 를 누르지 못함"; }
+  if [ "$ok" = 1 ]; then
+    a_wait 8 role=AXButton "text=고객 채널 저장" || { ok=0; why="바꾸기 폼에 '고객 채널 저장' 이 없음"; }
+    a_has role=AXButton "text=고객 채널 직원 $P1" || { ok=0; why="${why:+$why; }바꾸기 폼에 '고객 채널 직원 $P1' 이 없음"; }
+    a_has "text=고객 채널 출처 인스타" && a_has "text=고객 채널 출처 톡톡" || { ok=0; why="${why:+$why; }바꾸기 폼에 출처 체크박스가 없음"; }
+    a_press role=AXButton "text=고객 채널 켜기 취소" || { ok=0; why="${why:+$why; }'고객 채널 켜기 취소' 를 누르지 못함"; }
+    a_wait 6 role=AXButton "text=고객 채널 끄기" || { ok=0; why="${why:+$why; }취소 뒤 카드가 처음으로 돌아가지 않음"; }
+  fi
+  [ "$ok" = 1 ] || { rec FAIL CU4 "$why"; dbg_tree CU4b; cu_close_overlay; return; }
+  a_press role=AXButton "text=고객 채널 끄기" || { rec FAIL CU4 "'고객 채널 끄기' 를 누르지 못함"; cu_close_overlay; return; }
+  db_wait_eq 10 "select customer_channel is null from projects where id='$(sq "$PC")'" 1 || { ok=0; why="끄기를 눌러도 DB 의 고객 채널 연결이 지워지지 않음(DELETE /projects/{id}/customer-channel)"; }
+  a_wait 8 "text~고객 채널을 껐어요" || { ok=0; why="${why:+$why; }끈 뒤 안내('고객 채널을 껐어요 … 그대로 남아 있어요')가 보이지 않음"; }
+  [ "$(dbq "select count(*) from topics where id='$(sq "$T_ID_cust")' and origin is not null and origin_session_id is not null" | head -n 1)" = 1 ] \
+    || { ok=0; why="${why:+$why; }끄자 이미 만든 고객 주제가 바뀌거나 사라짐"; }
+  cu_close_overlay
+  a_wait 8 role=AXButton "text=고객 채널, 연결 안 됨" || { ok=0; why="${why:+$why; }끈 뒤 칩이 '고객 채널, 연결 안 됨' 으로 바뀌지 않음"; }
+  cu_label_wait 8 AXButton "$T_CODE_cust $CUST_TITLE $(cu_topic_status "$T_ID_cust"), 인스타" "$T_CODE_cust $CUST_TITLE " ", 인스타" || { ok=0; why="${why:+$why; }끈 뒤 고객 주제 행(출처 접미 포함)이 사라짐"; }
+  # 다른 시험(H4·I4)이 PROJ_A 의 주제를 쓰므로 원래 프로젝트로 돌려놓는다.
+  select_project "$PROJ_A" >/dev/null 2>&1 || true
+  a_wait 10 role=AXButton "text~$T_CODE_quiet " || true
+  if [ "$ok" = 1 ]; then
+    rec PASS CU4 "칩 '고객 채널, 연결 안 됨'→'고객 채널 켜기…'(폼 직원·출처·연결·켜기 취소), 칩 '고객 채널, 연결됨, …, 인스타·톡톡'→'고객 채널 바꾸기…'(폼 저장·취소)→'고객 채널 끄기': 연결 해제(DB), '만든 주제는 그대로' 안내·'고객 채널을 껐어요' 표시, 고객 주제 행 유지(시험 대시보드 안에서만)"
+  else
+    rec FAIL CU4 "$why"; dbg_tree CU4끄기
+  fi
+}
+
+# ---------------------------------------------------------------------------------------------------------
 # 실행
 # ---------------------------------------------------------------------------------------------------------
 echo "HEJO AX 스모크 시작(손쉬운 사용 권한 확인됨). 임시 폴더는 끝나면 지워진다."
@@ -1135,7 +1302,7 @@ wait_dashboard || exit 1
 step "대시보드 기동 확인: /api/status auth_required=true (게이트 모드)"
 login_api || die "시험 계정으로 API 로그인에 실패했다"
 seed_world || die "시험 데이터 시드 실패"
-step "시드: 프로젝트 2·직원 1(임시 프로필 $P1)·주제 6(조용 1, 허락 대기 2, 진행 중 3)"
+step "시드: 프로젝트 2·직원 1(임시 프로필 $P1)·주제 6(조용 1, 허락 대기 2, 진행 중 3) + 고객 채널 프로젝트 1(주제 2: 고객 A(인스타·카드), 일반)"
 
 launch_app || { echo "앱을 띄우지 못했다(app.log 요약):" >&2; tail -n 5 "$TMP/app.log" >&2; exit 1; }
 # 앱 프로세스의 AX 트리를 실제로 읽을 수 있는지(권한이 이 프로세스 트리에 통하는지)
@@ -1176,6 +1343,10 @@ test_S16
 test_S17
 test_S23
 settings_close
+test_CU1
+test_CU2
+test_CU3
+test_CU4
 test_H4
 test_I4
 test_M1

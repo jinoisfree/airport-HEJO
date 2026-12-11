@@ -36,6 +36,7 @@ class Views:
             "completed_at": row["completed_at"],
             "activities": self.activities(row["id"]) if row["author_kind"] == "agent" else [],
             "activities_truncated": bool(row["activities_truncated"]),
+            "card": json.loads(row["card"]) if row["card"] else None,
         }
 
     def activity(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -126,6 +127,7 @@ class Views:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "last_message_at": row["last_message_at"],
+            "origin": json.loads(row["origin"]) if row["origin"] else None,
         }
 
     def topic_by_id(self, topic_id: str) -> dict[str, Any]:
@@ -154,6 +156,7 @@ class Views:
             "description": row["description"],
             "workspace_path": row["workspace_path"] or "",
             "lead_profile": row["lead_profile"],
+            "customer_channel": json.loads(row["customer_channel"]) if row["customer_channel"] else None,
             "status": status.project_status(live),
             "topic_count": len(live),
             "members": [self.member(m) for m in members],

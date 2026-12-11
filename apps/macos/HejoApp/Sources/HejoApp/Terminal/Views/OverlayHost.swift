@@ -22,6 +22,7 @@ struct OverlayHost: View {
                         ) { await model.perform(.changeWorkspace(id: id, path: $0)) }
                     case .newTopic: NameCard(title: "새 주제", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model) { await model.perform(.createTopic(title: $0)) }
                     case .hire: HireCard(model: model)
+                    case .customerChannel(let id): CustomerChannelCard(model: model, projectID: id)
                     case .renameProject(let id):
                         NameCard(
                             title: "프로젝트 이름 바꾸기", prompt: "프로젝트 이름", limit: ContractConstants.projectNameMaxChars, model: model,

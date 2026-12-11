@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 from hejo_app.runtime import Runtime
 
 T0 = "2026-01-01T00:00:00Z"
+EXAMPLES = Path(__file__).resolve().parents[2] / "docs" / "api-examples"
 
 
 class Seeder:
@@ -20,13 +22,15 @@ class Seeder:
 
     # -- 기본 행 ------------------------------------------------------------------------------------------------
     def project(self, project_id: str, name: str, *, lead: str | None = None, next_flight_no: int = 1,
-                members: list[tuple[str, str, str | None]] = (), created_at: str = T0, workspace: str | None = None) -> None:
+                members: list[tuple[str, str, str | None]] = (), created_at: str = T0, workspace: str | None = None,
+                customer_channel: dict | None = None) -> None:
         if workspace is not None:
             os.makedirs(workspace, exist_ok=True)
         self.store.run(
-            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, created_at, updated_at) "
-            "VALUES (?, ?, '', ?, ?, ?, ?, ?)",
-            (project_id, name, lead, next_flight_no, workspace, created_at, created_at),
+            "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, customer_channel, created_at, updated_at) "
+            "VALUES (?, ?, '', ?, ?, ?, ?, ?, ?)",
+            (project_id, name, lead, next_flight_no, workspace,
+             json.dumps(customer_channel, ensure_ascii=False) if customer_channel else None, created_at, created_at),
         )
         for profile, display, role in members:
             self.store.run(
@@ -35,37 +39,41 @@ class Seeder:
             )
 
     def topic(self, topic_id: str, project_id: str, flight_no: int, title: str, *, archived: bool = False,
-              last_message_at: str | None = None) -> None:
+              last_message_at: str | None = None, origin: dict | None = None) -> None:
         self.store.run(
-            "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, last_message_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (topic_id, project_id, flight_no, title, int(archived), T0, T0, last_message_at),
+            "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, last_message_at, origin, origin_session_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (topic_id, project_id, flight_no, title, int(archived), T0, T0, last_message_at,
+             json.dumps(origin, ensure_ascii=False) if origin else None, origin["hermes_session_id"] if origin else None),
         )
 
     def session(self, session_id: str, topic_id: str, profile: str, *, hermes_session_id: str | None = None,
                 last_seen_seq: int = 0, used: int | None = None, limit: int | None = None, percent: int | None = None,
-                context_updated_at: str | None = None) -> None:
+                context_updated_at: str | None = None, cwd: str | None = None) -> None:
         self.store.run(
             "INSERT INTO topic_sessions(id, topic_id, profile, hermes_session_id, last_seen_seq, context_used, context_limit, "
-            "context_percent, context_updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (session_id, topic_id, profile, hermes_session_id, last_seen_seq, used, limit, percent, context_updated_at, T0),
+            "context_percent, context_updated_at, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, topic_id, profile, hermes_session_id, last_seen_seq, used, limit, percent, context_updated_at, cwd, T0),
         )
 
-    def user_message(self, message_id: str, topic_id: str, seq: int, text: str, recipients: list[str]) -> None:
+    def user_message(self, message_id: str, topic_id: str, seq: int, text: str, recipients: list[str], *, created_at: str = T0) -> None:
         self.store.run(
             "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at) "
             "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?)",
-            (message_id, topic_id, seq, text, json.dumps(recipients), T0, T0),
+            (message_id, topic_id, seq, text, json.dumps(recipients), created_at, created_at),
         )
 
-    def agent_message(self, message_id: str, topic_id: str, seq: int, profile: str, delivery_id: str, text: str, *,
-                      state: str = "completed", cleared: bool = False) -> None:
+    def agent_message(self, message_id: str, topic_id: str, seq: int, profile: str, delivery_id: str | None, text: str, *,
+                      state: str = "completed", cleared: bool = False, created_at: str = T0, card: dict | None = None,
+                      hermes_message_uid: str | None = None) -> None:
         done = state in ("completed", "failed", "cancelled")
         with self.store.txn():
             ordinal = self.store.next_ord() if state == "completed" else None
             self.store.run(
                 "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, cleared, "
-                "created_at, completed_at, completed_ord) VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?)",
-                (message_id, topic_id, seq, profile, delivery_id, text, state, int(cleared), T0, T0 if done else None, ordinal),
+                "created_at, completed_at, completed_ord, card, hermes_message_uid) VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (message_id, topic_id, seq, profile, delivery_id, text, state, int(cleared), created_at, created_at if done else None, ordinal,
+                 json.dumps(card, ensure_ascii=False) if card else None, hermes_message_uid),
             )
 
     def delivery(self, delivery_id: str, message_id: str, topic_id: str, project_id: str, profile: str, session_id: str,
@@ -252,7 +260,46 @@ def contract_world(seed: Seeder, *, proj4: str = "list") -> None:
                 seed.agent_message(f"msg_p4_{n}_a", tid, 2, "nova", f"dlv_p4_{n}", "안녕하세요.")
                 seed.delivery(f"dlv_p4_{n}", f"msg_p4_{n}_u", tid, "proj_example_4", "nova", f"tsess_p4_{n}", "done", f"msg_p4_{n}_a")
 
+    customer_world(seed)
+
     # 이벤트 보관 구간: 보관 하한(94) 밖의 since는 만료, since a1b2-100은 정상(예시 events-since-expired·events-subscribe)
     seed.set_epoch("a1b2")
     seed.events(95, 105)
     seed.baseline()
+
+
+INSTAGRAM_SESSION = "instagram_0000000000000000000000000000a001"
+NAVER_SESSION = "naver_talk_0000000000000000000000000000b001"
+
+
+def customer_world(seed: Seeder) -> None:
+    """10단계 고객 채널 예시(`customer-channel-*`, `topics-*-customer`, `messages-list-card*`, `messages-send-customer-button`)의 앞 상태.
+
+    - proj_example_5 "고객 문의": 멤버 mira·atlas, 담당 mira, 고객 채널 `{profile: mira, sources: [instagram, naver_talk]}`.
+    - topic_example_11(HJ001, instagram, 고객 A): 메시지 5개(고객 채널 글 → 카드 → 사용자 `승인` → mira 답 → 카드). 예시 파일의 카드 보드를 그대로 쓴다.
+    - topic_example_12(HJ002, naver_talk): 읽지 못한 카드 한 개(`card: null`, 본문 `카드를 읽지 못했어요`).
+    """
+    cards = json.loads((EXAMPLES / "plugin" / "messages-list-card.json").read_text(encoding="utf-8"))["response"]["items"]
+    home = os.path.realpath(os.path.expanduser("~"))
+    seed.project("proj_example_5", "고객 문의", lead="mira", next_flight_no=3,
+                 members=[("mira", "Mira", "writer"), ("atlas", "Atlas", "developer")],
+                 workspace=os.path.join(home, "HEJO", "고객 문의"),
+                 customer_channel={"profile": "mira", "sources": ["instagram", "naver_talk"]})
+    ws = seed.store.scalar("SELECT workspace_path FROM projects WHERE id = 'proj_example_5'")
+    seed.topic("topic_example_11", "proj_example_5", 1, "고객 A", last_message_at="2026-01-01T00:05:12Z",
+               origin={"kind": "customer", "source": "instagram", "hermes_session_id": INSTAGRAM_SESSION})
+    seed.session("tsess_example_11", "topic_example_11", "mira", hermes_session_id=INSTAGRAM_SESSION, cwd=ws)
+    seed.agent_message("msg_example_41", "topic_example_11", 1, "mira", None, cards[0]["text"], created_at="2026-01-01T00:00:30Z",
+                       hermes_message_uid="uid-example-41")
+    seed.agent_message("msg_example_42", "topic_example_11", 2, "mira", None, cards[1]["text"], created_at="2026-01-01T00:01:00Z",
+                       card=cards[1]["card"], hermes_message_uid="uid-example-42")
+    seed.user_message("msg_example_43", "topic_example_11", 3, "승인", ["mira"], created_at="2026-01-01T00:05:00Z")
+    seed.agent_message("msg_example_44", "topic_example_11", 4, "mira", "dlv_example_41", cards[3]["text"], created_at="2026-01-01T00:05:01Z")
+    seed.delivery("dlv_example_41", "msg_example_43", "topic_example_11", "proj_example_5", "mira", "tsess_example_11", "done", "msg_example_44")
+    seed.agent_message("msg_example_45", "topic_example_11", 5, "mira", None, cards[4]["text"], created_at="2026-01-01T00:05:12Z",
+                       card=cards[4]["card"], hermes_message_uid="uid-example-45")
+    seed.topic("topic_example_12", "proj_example_5", 2, "톡톡 · 고객 B", last_message_at="2026-01-01T00:12:00Z",
+               origin={"kind": "customer", "source": "naver_talk", "hermes_session_id": NAVER_SESSION})
+    seed.session("tsess_example_12", "topic_example_12", "mira", hermes_session_id=NAVER_SESSION, cwd=ws)
+    seed.agent_message("msg_example_46", "topic_example_12", 1, "mira", None, "카드를 읽지 못했어요", created_at="2026-01-01T00:12:00Z",
+                       hermes_message_uid="uid-example-46")

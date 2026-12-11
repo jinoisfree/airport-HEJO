@@ -376,6 +376,258 @@ def check_stage7_shapes(where, d):
             fail(where, "직원 목록이 {items: [{profile, display_name, role}]}가 아니다")
 
 
+# ---------------------------------------------------------------- 10단계(고객 채널) 모양 검사
+
+CUSTOMER_SOURCES = ("instagram", "naver_talk")
+CUSTOMER_UNREADABLE_TEXT = "카드를 읽지 못했어요"
+PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+CARD_TEXT_ROLES = ("caption", "body", "heading")
+CARD_TEXT_TONES = ("accent",)
+CARD_BADGE_TONES = ("warning", "good", "bad")
+
+
+def check_customer_channel_value(where, cc, members):
+    """5절 CustomerChannel: null 또는 {profile, sources}. profile은 그 프로젝트 멤버, sources는 비지 않은 중복 없는 부분집합."""
+    if cc is None:
+        return
+    if not (isinstance(cc, dict) and set(cc) == {"profile", "sources"}):
+        fail(where, "Project.customer_channel이 null 또는 {profile, sources}가 아니다")
+        return
+    prof, srcs = cc["profile"], cc["sources"]
+    if not (isinstance(prof, str) and PROFILE_NAME.match(prof)):
+        fail(where, "customer_channel.profile이 프로필 이름 규칙에 맞는 문자열이 아니다")
+    elif members is not None and prof not in members:
+        fail(where, "customer_channel.profile %r가 그 프로젝트의 멤버가 아니다" % prof)
+    if not (isinstance(srcs, list) and srcs and all(isinstance(x, str) and x in CUSTOMER_SOURCES for x in srcs)
+            and len(set(srcs)) == len(srcs)):
+        fail(where, "customer_channel.sources가 instagram·naver_talk의 비지 않은 중복 없는 배열이 아니다")
+
+
+def check_topic_origin_value(where, origin, topic_id):
+    """5절 TopicOrigin: null 또는 {kind: customer, source, hermes_session_id}."""
+    if origin is None:
+        return
+    if not (isinstance(origin, dict) and set(origin) == {"kind", "source", "hermes_session_id"}):
+        fail(where, "Topic(id=%r).origin이 null 또는 {kind, source, hermes_session_id}가 아니다" % topic_id)
+        return
+    if origin["kind"] != "customer":
+        fail(where, "Topic(id=%r).origin.kind가 customer가 아니다" % topic_id)
+    if origin["source"] not in CUSTOMER_SOURCES:
+        fail(where, "Topic(id=%r).origin.source가 instagram·naver_talk가 아니다" % topic_id)
+    if not (isinstance(origin["hermes_session_id"], str) and origin["hermes_session_id"]):
+        fail(where, "Topic(id=%r).origin.hermes_session_id가 비어 있지 않은 문자열이 아니다" % topic_id)
+
+
+def check_card_board(where, mid, card):
+    """5절 CustomerCard: {cards, next, markdown}. 예시는 소스로 확인한 부분집합(composed·text·badge·divider)만 쓴다."""
+    tag = "Message(id=%r).card" % mid
+    if not (isinstance(card, dict) and set(card) == {"cards", "next", "markdown"}):
+        fail(where, "%s 키 집합이 cards, next, markdown이 아니다" % tag)
+        return
+    if not (isinstance(card["next"], list) and all(isinstance(x, str) and x for x in card["next"])):
+        fail(where, "%s.next가 비어 있지 않은 문자열의 배열이 아니다" % tag)
+    if not isinstance(card["markdown"], str):
+        fail(where, "%s.markdown이 문자열이 아니다" % tag)
+    cards = card["cards"]
+    if not (isinstance(cards, list) and cards):
+        fail(where, "%s.cards가 비지 않은 배열이 아니다" % tag)
+        return
+    for c in cards:
+        if not (isinstance(c, dict) and isinstance(c.get("type"), str)):
+            fail(where, "%s의 카드에 type 문자열이 없다" % tag)
+            continue
+        if c["type"] != "composed":
+            fail(where, "%s 예시의 카드 type이 composed가 아니다(예시는 소스로 확인한 모양만 쓴다)" % tag)
+            continue
+        sections = c.get("sections")
+        if not (isinstance(sections, list) and sections and len(sections) <= 8):
+            fail(where, "%s composed 카드의 sections가 1~8개 배열이 아니다" % tag)
+            continue
+        for sec in sections:
+            if not (isinstance(sec, dict) and set(sec) <= {"layout", "items"} and "items" in sec):
+                fail(where, "%s 섹션 키가 layout(선택)·items가 아니다" % tag)
+                continue
+            if "layout" in sec and sec["layout"] != "row":
+                fail(where, "%s 섹션 layout이 row가 아니다" % tag)
+            items = sec["items"]
+            if not (isinstance(items, list) and items and len(items) <= 6):
+                fail(where, "%s 섹션 items가 1~6개 배열이 아니다" % tag)
+                continue
+            for it in items:
+                check_card_item(where, tag, it)
+
+
+def check_card_item(where, tag, it):
+    kind = it.get("kind") if isinstance(it, dict) else None
+    if kind == "text":
+        ok = (set(it) <= {"kind", "role", "text", "tone"} and {"kind", "role", "text"} <= set(it)
+              and it["role"] in CARD_TEXT_ROLES and isinstance(it["text"], str) and len(it["text"]) <= 500
+              and it.get("tone", "accent") in CARD_TEXT_TONES)
+    elif kind == "badge":
+        ok = (set(it) <= {"kind", "text", "tone"} and "text" in it and isinstance(it["text"], str)
+              and it.get("tone", "good") in CARD_BADGE_TONES)
+    elif kind == "divider":
+        ok = set(it) == {"kind"}
+    else:
+        ok = False
+    if not ok:
+        fail(where, "%s 항목이 text(role·text·tone?)·badge(text·tone?)·divider 모양이 아니다: %r" % (tag, it))
+
+
+def check_customer_shapes(where, node):
+    """10단계: Project.customer_channel·Topic.origin·Message.card 모양(5절). Project·Topic·Message로 보이는 객체마다 검사한다."""
+    if isinstance(node, dict):
+        if "workspace_path" in node and "lead_profile" in node and "members" in node:
+            if "customer_channel" not in node:
+                fail(where, "Project(id=%r)에 customer_channel 키가 없다" % node.get("id"))
+            else:
+                members = {m.get("profile") for m in node["members"] if isinstance(m, dict)} \
+                    if isinstance(node["members"], list) else None
+                check_customer_channel_value(where, node["customer_channel"], members)
+        if "flight_code" in node and "default_recipient" in node:
+            if "origin" not in node:
+                fail(where, "Topic(id=%r)에 origin 키가 없다" % node.get("id"))
+            else:
+                check_topic_origin_value(where, node["origin"], node.get("id"))
+        if "seq" in node and "author_kind" in node:
+            if "card" not in node:
+                fail(where, "Message(id=%r)에 card 키가 없다" % node.get("id"))
+            else:
+                card, mid = node["card"], node.get("id")
+                if card is not None:
+                    check_card_board(where, mid, card)
+                    if not (node.get("author_kind") == "agent" and node.get("delivery_id") is None
+                            and node.get("state") == "completed"):
+                        fail(where, "Message(id=%r): card가 있는 메시지는 전달 없는 완료된 직원 메시지여야 한다" % mid)
+                    if isinstance(card, dict) and node.get("text") != card.get("markdown"):
+                        fail(where, "Message(id=%r): card가 있으면 text가 card.markdown과 같아야 한다" % mid)
+                elif node.get("text") == CUSTOMER_UNREADABLE_TEXT:
+                    if not (node.get("author_kind") == "agent" and node.get("delivery_id") is None):
+                        fail(where, "Message(id=%r): '카드를 읽지 못했어요' 메시지는 전달 없는 직원 메시지여야 한다" % mid)
+        for v in node.values():
+            check_customer_shapes(where, v)
+    elif isinstance(node, list):
+        for v in node:
+            check_customer_shapes(where, v)
+
+
+def check_customer_event(where, d):
+    """10단계 이벤트 변형: 새 고객 주제의 topic.updated, 가져온 메시지의 message.created."""
+    ev, data = d.get("event"), d.get("data")
+    if not isinstance(data, dict):
+        return
+    if ev == "topic.updated":
+        topic = data.get("topic")
+        if isinstance(topic, dict) and topic.get("origin") is not None and data.get("reason") == "created":
+            if data.get("previous_status") is not None or data.get("takeoff") is not False:
+                fail(where, "새 고객 주제 topic.updated는 previous_status null·takeoff false여야 한다")
+            if topic.get("last_message_at") is not None:
+                fail(where, "새 고객 주제를 만들 때의 topic.last_message_at은 null이어야 한다")
+            if not (isinstance(topic.get("agents"), list) and len(topic["agents"]) == 1):
+                fail(where, "새 고객 주제의 agents는 미리 묶인 연결 프로필 하나여야 한다")
+    elif ev == "message.created":
+        msg = data.get("message")
+        if isinstance(msg, dict) and msg.get("card") is not None and data.get("deliveries") != []:
+            fail(where, "가져온 카드 메시지의 message.created는 deliveries가 빈 배열이어야 한다")
+
+
+CUSTOMER_PATH = re.compile(r"/projects/([^/]+)/customer-channel")
+
+
+def check_customer_channel_route(where, d):
+    """10단계: PUT·DELETE /projects/{id}/customer-channel 요청·응답·오류(계약 6절)."""
+    path, method = d.get("path"), d.get("method")
+    if not isinstance(path, str):
+        return
+    base = path[len(MOUNT_PREFIX):] if path.startswith(MOUNT_PREFIX) else path
+    m = CUSTOMER_PATH.fullmatch(base)
+    if not m or method not in ("PUT", "DELETE"):
+        return
+    pid = m.group(1)
+    st, resp = d.get("status"), d.get("response")
+    req = d.get("request")
+    body = req.get("body") if isinstance(req, dict) else None
+    code = None
+    err = resp.get("error") if isinstance(resp, dict) else None
+    if isinstance(err, dict):
+        code = err.get("code")
+    details = err.get("details") if isinstance(err, dict) else None
+    if method == "DELETE" and body is not None:
+        fail(where, "DELETE customer-channel 요청에 본문이 있다")
+    if method == "PUT" and code != "invalid_request":
+        if not (isinstance(body, dict) and set(body) == {"profile", "sources"}):
+            fail(where, "PUT customer-channel 요청 본문이 {profile, sources}가 아니다")
+            body = None
+    if not is_int(st):
+        return
+    if 200 <= st <= 299:
+        if st != 200:
+            fail(where, "customer-channel 성공 상태가 200이 아니다(첫 연결도 200)")
+        if not (isinstance(resp, dict) and resp.get("id") == pid and "customer_channel" in resp):
+            fail(where, "customer-channel 성공 응답이 그 프로젝트의 Project가 아니다")
+            return
+        cc = resp["customer_channel"]
+        if method == "DELETE":
+            if cc is not None:
+                fail(where, "DELETE 성공 응답의 customer_channel이 null이 아니다")
+        elif isinstance(body, dict):
+            want = list(dict.fromkeys(body["sources"])) if isinstance(body["sources"], list) else None
+            if not (isinstance(cc, dict) and cc.get("profile") == body["profile"] and cc.get("sources") == want):
+                fail(where, "PUT 성공 응답의 customer_channel이 요청한 {profile, sources}(중복 제거)와 다르다")
+        return
+    allowed = {400: ("invalid_request", "invalid_value"), 404: ("project_not_found",),
+               422: ("not_a_member",), 409: ("customer_channel_in_use",)}
+    if method == "DELETE":
+        allowed = {404: ("project_not_found",)}
+    if code not in allowed.get(st, ()):
+        fail(where, "customer-channel 오류 (%s, %s)가 계약 6절·12절에 없다" % (st, code))
+        return
+    if code == "invalid_value" and not (isinstance(details, dict) and details.get("field") == "sources"):
+        fail(where, "customer-channel invalid_value의 details.field가 sources가 아니다")
+    if code == "project_not_found" and not (isinstance(details, dict) and details.get("project_id") == pid):
+        fail(where, "project_not_found의 details.project_id가 경로의 프로젝트와 다르다")
+    if code == "not_a_member" and not (isinstance(details, dict) and isinstance(details.get("profiles"), list)
+                                      and isinstance(body, dict) and body.get("profile") in details["profiles"]):
+        fail(where, "not_a_member의 details.profiles에 요청한 profile이 없다")
+    if code == "customer_channel_in_use" and not (
+            isinstance(details, dict) and isinstance(body, dict) and details.get("profile") == body.get("profile")
+            and isinstance(details.get("project_id"), str) and details["project_id"] != pid):
+        fail(where, "customer_channel_in_use의 details가 {profile(요청값), project_id(다른 프로젝트)}가 아니다")
+
+
+def check_health_schema(where, d):
+    """10단계: /health의 schema_version은 3(스키마 2→3 이행)."""
+    path, st, resp = d.get("path"), d.get("status"), d.get("response")
+    if d.get("method") == "GET" and path == MOUNT_PREFIX + "/health" and is_int(st) and 200 <= st <= 299:
+        if not (isinstance(resp, dict) and resp.get("schema_version") == 3):
+            fail(where, "/health 성공 예시의 schema_version이 3이 아니다")
+
+
+def contract_error_codes(lines):
+    """계약 12절 오류 코드 표 첫 칸의 백틱 코드 집합. 표를 못 찾으면 None."""
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("## 12.")), None)
+    if start is None:
+        return None
+    codes = set()
+    for ln in lines[start + 1:]:
+        if ln.startswith("## "):
+            break
+        if ln.startswith("| `"):
+            first = ln.split("|")[1]
+            codes.update(re.findall(r"`([^`]+)`", first))
+    return codes
+
+
+def check_error_codes_listed(where, d, codes):
+    """플러그인 http 오류 예시의 error.code는 계약 12절 표에 있어야 한다."""
+    resp = d.get("response")
+    err = resp.get("error") if isinstance(resp, dict) else None
+    st = d.get("status")
+    if isinstance(err, dict) and isinstance(err.get("code"), str) and is_int(st) and st >= 400:
+        if err["code"] not in codes:
+            fail(where, "오류 코드 %r가 계약 12절 오류 코드 표에 없다" % err["code"])
+
+
 def path_regex(route):
     parts = re.split(r"(\{[^/{}]+\})", route)
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
@@ -575,6 +827,10 @@ def main():
 
     listed = check_file_list(tables["files"], actual) if tables.get("files") else {}
 
+    codes = contract_error_codes(lines) if lines is not None else None
+    if lines is not None and not codes:
+        fail(CONTRACT_REL, "12절 오류 코드 표를 읽지 못했다")
+
     # 규칙 9: 실제 파일을 모두 읽는다(.json은 파싱, .sse는 읽기). 확인 수를 센다.
     examples = {}
     checked = 0
@@ -586,8 +842,16 @@ def main():
             if rel in listed and examples[rel] is not None:
                 check_example_shape(rel, listed[rel][0], listed[rel][1], examples[rel])
                 check_message_shapes("%s/%s" % (EXAMPLES_REL, rel), examples[rel])
+                w = "%s/%s" % (EXAMPLES_REL, rel)
+                check_customer_shapes(w, examples[rel])
                 if listed[rel][0] == "http":
-                    check_stage7_shapes("%s/%s" % (EXAMPLES_REL, rel), examples[rel])
+                    check_stage7_shapes(w, examples[rel])
+                    check_customer_channel_route(w, examples[rel])
+                    check_health_schema(w, examples[rel])
+                    if rel.startswith("plugin/") and codes is not None and isinstance(examples[rel], dict):
+                        check_error_codes_listed(w, examples[rel], codes)
+                elif listed[rel][0] == "event" and isinstance(examples[rel], dict):
+                    check_customer_event(w, examples[rel])
         elif ext == ".sse":
             if rel in listed and listed[rel][1] != "false":
                 fail("%s/%s" % (EXAMPLES_REL, rel), "sse 파일의 unverified 칸이 false가 아니다")

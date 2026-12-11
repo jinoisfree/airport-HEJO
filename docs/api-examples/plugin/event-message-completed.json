@@ -18,7 +18,8 @@
       "created_at": "2026-01-01T00:10:00Z",
       "completed_at": "2026-01-01T00:15:00Z",
       "activities": [],
-      "activities_truncated": false
+      "activities_truncated": false,
+      "card": null
     },
     "delivery": {
       "id": "dlv_example_4",

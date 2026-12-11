@@ -2,6 +2,7 @@
 # e2e-settings.sh --real 과 measure-steer.sh --real 의 가드·복원·분류 로직을 가짜 서버(fake_hermes_server.py)로 시험한다.
 #   bash scripts/hermes/test-real-mode-guards.sh
 # 가짜 서버는 127.0.0.1 임시 포트에서만 돌고, HERMES_HOME·TMPDIR 도 임시 폴더다. 실제 호스트·실제 ~/.hermes·모델은 쓰지 않는다.
+# customer-channel.sh 의 쓰기 명령(enable·disable)이 '실제 호스트 홈'을 무조건 거부하는지도 시험한다(HOME 을 임시 폴더로 바꿔 그 안의 .hermes 를 실제 홈으로 본다).
 # 종료 코드: 0 전부 통과, 1 실패.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -172,6 +173,39 @@ for name, facts, want in cases:
     bad += 0 if ok else 1
 sys.exit(1 if bad else 0)
 PY
+
+echo "== customer-channel.sh enable·disable 실제 호스트 거부 =="
+# 가짜 '실제 호스트': HOME=$TMP/cc/home, 실제 홈=$TMP/cc/home/.hermes. 아무 우회 옵션도 통하지 않고, 거부 뒤 파일·폴더 목록이 그대로여야 한다.
+CC="$TMP/cc"; CCHOME="$CC/home"; CCREAL="$CCHOME/.hermes"; CCTMPHOME="$CC/temp-hermes"
+mkdir -p "$CCREAL/owner" "$CCREAL/profiles/black-cow" "$CCTMPHOME/profiles/black-cow" "$CC/work"
+printf 'customer_chat:\n  delivery: hejo\n' > "$CCREAL/owner/policy.yaml"
+printf 'business:\n  name: Example\n' > "$CCREAL/owner/vault.yaml"
+cc_list() { (cd "$CCREAL" && find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort; find . | LC_ALL=C sort) | shasum -a 256; }
+CC0=$(cc_list)
+ccrun() { OUT=$(env -u HERMES_HOME HOME="$CCHOME" bash "$HERE/customer-channel.sh" "$@" 2>&1); RC=$?; }
+ccrun enable --home "$CCREAL" --project p --folder "$CC/work"
+[ "$RC" -eq 4 ] && pass "customer-channel enable: 실제 호스트 홈 → 종료 코드 4" || fail "customer-channel enable 실제 홈: rc=$RC"
+ccrun disable --home "$CCREAL"
+[ "$RC" -eq 4 ] && pass "customer-channel disable: 실제 호스트 홈 → 종료 코드 4" || fail "customer-channel disable 실제 홈: rc=$RC"
+ccrun enable --home "$CCREAL/profiles/black-cow" --project p --folder "$CC/work"
+[ "$RC" -eq 4 ] && pass "customer-channel enable: 실제 호스트 홈 안쪽 → 종료 코드 4" || fail "customer-channel 안쪽: rc=$RC"
+ccrun enable --home "$CCHOME" --project p --folder "$CC/work"
+[ "$RC" -eq 4 ] && pass "customer-channel enable: 실제 호스트 홈을 품은 윗 폴더 → 종료 코드 4" || fail "customer-channel 윗 폴더: rc=$RC"
+ln -s "$CCREAL" "$CC/link"; ccrun enable --home "$CC/link" --project p --folder "$CC/work"
+[ "$RC" -eq 4 ] && pass "customer-channel enable: 실제 홈을 가리키는 링크 → 종료 코드 4" || fail "customer-channel 링크: rc=$RC"
+ccrun enable --project p --folder "$CC/work"
+[ "$RC" -ne 0 ] && pass "customer-channel enable: --home 없음 → 거부" || fail "customer-channel --home 없이 통과"
+ccrun enable --home "$CCREAL" --i-know-this-is-real --project p --folder "$CC/work"
+[ "$RC" -ne 0 ] && pass "customer-channel enable: 우회 옵션 없음" || fail "customer-channel 우회 옵션이 통했다"
+OUT=$(env HOME="$CCHOME" HERMES_HOME="$CCREAL" bash "$HERE/customer-channel.sh" enable --project p --folder "$CC/work" 2>&1); RC=$?
+[ "$RC" -ne 0 ] && pass "customer-channel enable: 환경 변수 HERMES_HOME 으로는 쓰지 않음" || fail "customer-channel 환경 변수 홈으로 통과"
+ccrun status --home "$CCREAL"
+[ "$RC" -eq 0 ] && echo "$OUT" | grep -q 'customer_chat.project): 없음' && pass "customer-channel status: 읽기 전용으로 동작" || fail "customer-channel status: rc=$RC"
+[ "$(cc_list)" = "$CC0" ] && pass "customer-channel: 거부·status 뒤 가짜 실제 홈의 파일 해시·폴더 목록 불변" || fail "customer-channel: 가짜 실제 홈이 바뀌었다"
+ccrun enable --home "$CCTMPHOME" --project p --folder "$CC/work"
+[ "$RC" -eq 0 ] && pass "customer-channel enable: 임시 홈은 통과(대조)" || fail "customer-channel 임시 홈 enable: rc=$RC"
+ccrun disable --home "$CCTMPHOME"
+[ "$RC" -eq 0 ] && [ -z "$(find "$CCTMPHOME" -type f)" ] && pass "customer-channel disable: 임시 홈 복원(대조)" || fail "customer-channel 임시 홈 disable: rc=$RC"
 
 echo "---"
 if [ "$FAILS" -eq 0 ]; then echo "실제 호스트 모드 가드·분류 시험 통과"; exit 0; else echo "실제 호스트 모드 가드·분류 시험 실패: $FAILS 건" >&2; exit 1; fi

@@ -1,0 +1,27 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/projects/proj_example_5/customer-channel",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "mira",
+      "sources": [
+        "kakao"
+      ]
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_value",
+      "message": "고객 채널 출처는 instagram·naver_talk 중에서 비어 있지 않게 골라야 합니다.",
+      "details": {
+        "field": "sources"
+      }
+    }
+  }
+}

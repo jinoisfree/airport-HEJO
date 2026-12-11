@@ -1,0 +1,337 @@
+"""계약 6절 '고객 채널'(10단계): 연결된 프로필의 Hermes 고객 세션을 HEJO 주제로 비추고(발견), 고객 채널이 턴 밖에서 붙인 카드·글을
+주제의 직원 메시지로 가져온다(가져오기).
+
+- Hermes `state.db`는 `CustomerSessionReader`(읽기 전용, runner.py) 뒤에서만 읽는다. 읽기는 `asyncio.to_thread`로 하고, 플러그인 DB를 쓰는
+  구간(주제 만들기·메시지 넣기·이벤트 방출)은 **이벤트 루프 스레드에서 `await` 없이** 이어서 한다(엔진과 같은 규칙. 요청 처리와 엇갈리지 않는다).
+- 주기: 시작 때 한 번 + `CUSTOMER_POLL_SECONDS`마다. 한 주기가 실패해도(읽기 실패·예기치 못한 오류) 다음 주기를 막지 않는다.
+- 로그에는 고객 이름·제목·글·카드 본문을 쓰지 않는다: 세션 id 앞 8자, 행 id, 개수, 사유 코드만.
+- HEJO는 고객 세션 때문에 새 Hermes 세션을 열지 않는다. (주제, 직원) 세션 행을 뿌리 id로 미리 묶어 두고, 사장의 답은 기존 전송 흐름이 그 세션을
+  `session.resume {session_id: <뿌리 id>, profile}`로 이어 쓴다(계약 1.9절).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+from .announce import Announcer
+from .clock import Clock, format_ts
+from .constants import (
+    CUSTOMER_CARD_UNREADABLE_TEXT,
+    CUSTOMER_DELIVERY_KEY,
+    CUSTOMER_POLL_SECONDS,
+    CUSTOMER_TITLE_ID_CHARS,
+    CUSTOMER_TOOL_NAME,
+    TOPIC_TITLE_MAX_CHARS,
+)
+from .events import EventBus
+from .ids import new_id
+from .runner import CustomerRow, CustomerSession, CustomerSessionReader, CustomerSessionsUnavailable
+from .store import Store
+from .views import Views
+
+log = logging.getLogger("hejo_app")
+
+
+def short_id(session_id: str) -> str:
+    """로그에 쓰는 세션 id 앞 8자."""
+    return session_id[:8]
+
+
+def topic_title(session: CustomerSession) -> str:
+    """주제 제목(계약 6절): Hermes 세션 제목의 앞뒤 공백을 정리한 값(120자 제한). 없거나 비면 `고객 <source> <접미>`."""
+    title = (session.title or "").strip()
+    if title:
+        return title[:TOPIC_TITLE_MAX_CHARS].strip() or _fallback_title(session)
+    return _fallback_title(session)
+
+
+def _fallback_title(session: CustomerSession) -> str:
+    prefix = f"{session.source}_"
+    rest = session.id[len(prefix):] if session.id.startswith(prefix) else session.id
+    return f"고객 {session.source} {rest[:CUSTOMER_TITLE_ID_CHARS]}"
+
+
+def parse_board(arguments: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """`conduit_show` 도구 호출의 `arguments`(JSON 문자열, 이미 풀린 사전도 받는다)를 보드 `{cards, next, markdown}`로 읽는다.
+
+    `(보드, None)` 또는 `(None, 사유 코드)`. 사유: `invalid_json`·`not_an_object`·`invalid_cards`·`invalid_next`·`invalid_markdown`.
+    `next`가 없으면 `[]`, `markdown`이 없으면 `""`. 보드 안의 카드는 고치지 않고 그대로 둔다."""
+    if isinstance(arguments, str):
+        try:
+            obj = json.loads(arguments)
+        except ValueError:
+            return None, "invalid_json"
+    elif isinstance(arguments, dict):
+        obj = arguments
+    else:
+        return None, "invalid_json"
+    if not isinstance(obj, dict):
+        return None, "not_an_object"
+    cards = obj.get("cards")
+    if not isinstance(cards, list) or not cards:
+        return None, "invalid_cards"
+    nxt = obj["next"] if "next" in obj else []
+    if not isinstance(nxt, list) or not all(isinstance(v, str) for v in nxt):
+        return None, "invalid_next"
+    markdown = obj["markdown"] if "markdown" in obj else ""
+    if not isinstance(markdown, str):
+        return None, "invalid_markdown"
+    return {"cards": cards, "next": list(nxt), "markdown": markdown}, None
+
+
+def row_to_message(row: CustomerRow) -> tuple[str, dict[str, Any] | None, str | None] | None:
+    """가져올 행 하나를 `(text, card, 읽기 실패 사유)`로 바꾼다. 가져올 수 없는 행(본문 없음)이면 `None`."""
+    for call in row.tool_calls:
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict) and function.get("name") == CUSTOMER_TOOL_NAME:
+            board, reason = parse_board(function.get("arguments"))
+            if board is None:
+                return CUSTOMER_CARD_UNREADABLE_TEXT, None, reason
+            return board["markdown"], board, None
+    if isinstance(row.content, str) and row.content.strip():
+        return row.content, None, None
+    return None
+
+
+def _epoch_ts(value: float, fallback: str) -> str:
+    try:
+        return format_ts(datetime.fromtimestamp(float(value), timezone.utc)) if value else fallback
+    except (OverflowError, OSError, ValueError, TypeError):
+        return fallback
+
+
+@dataclass
+class CycleStats:
+    topics: int = 0       # 이번 주기에 새로 만든 고객 주제
+    messages: int = 0     # 이번 주기에 가져온 메시지
+    revived: int = 0      # 되살린 보관 주제
+    skipped: int = 0      # 읽기 실패 등으로 건너뛴 프로젝트·주제
+
+
+class CustomerChannelSync:
+    def __init__(
+        self, store: Store, bus: EventBus, views: Views, announcer: Announcer, reader: CustomerSessionReader | None, clock: Clock,
+        *, poll_seconds: float = CUSTOMER_POLL_SECONDS,
+    ):
+        self.store, self.bus, self.views, self.announcer, self.reader, self.clock = store, bus, views, announcer, reader, clock
+        self.poll_seconds = poll_seconds
+        self._task: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
+        self._cycle_lock: asyncio.Lock | None = None
+        self._unavailable: dict[str, str] = {}  # 읽기 실패 사유가 그대로면 5초마다 같은 경고를 되풀이하지 않는다
+
+    def _warn_unavailable(self, key: str, what: str, reason: str) -> None:
+        if self._unavailable.get(key) != reason:
+            self._unavailable[key] = reason
+            log.warning("%s 읽기 건너뜀: %s", what, reason)  # 사유가 바뀔 때만 경고(그대로면 다음 주기에 조용히 다시 시도)
+
+    # -- 주기 실행 ----------------------------------------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def start(self) -> None:
+        """이벤트 루프 안에서 부른다. 시작하자마자 한 번 돌고 그 뒤 `poll_seconds`마다 돈다. 읽기 구현이 없으면 아무것도 하지 않는다."""
+        if self.reader is None or self.running:
+            return
+        self._wake = asyncio.Event()
+        self._task = asyncio.get_running_loop().create_task(self._loop())
+
+    def kick(self) -> None:
+        """연결 직후 등 다음 주기를 기다리지 않고 바로 한 번 더 돌게 한다(주기 작업이 돌고 있을 때만 의미가 있다)."""
+        if self._wake is not None and self.running:
+            self._wake.set()
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is None:
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _loop(self) -> None:
+        assert self._wake is not None
+        while True:
+            try:
+                await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 한 주기의 실패가 다음 주기를 막지 않는다
+                log.warning("고객 채널 주기 실패: %s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self.poll_seconds)
+            except asyncio.TimeoutError:
+                pass
+            self._wake.clear()
+
+    # -- 한 주기 ------------------------------------------------------------------------------------------------
+    async def run_once(self) -> CycleStats:
+        """연결된 프로젝트마다 발견 → 가져오기. 프로젝트(와 주제)마다 실패를 가둔다."""
+        stats = CycleStats()
+        if self.reader is None:
+            return stats
+        if self._cycle_lock is None:
+            self._cycle_lock = asyncio.Lock()
+        async with self._cycle_lock:
+            for row in self.store.all("SELECT id FROM projects WHERE customer_channel IS NOT NULL ORDER BY seq"):
+                try:
+                    await self._sync_project(row["id"], stats)
+                    self._unavailable.pop(row["id"], None)
+                except CustomerSessionsUnavailable as exc:
+                    stats.skipped += 1
+                    self._warn_unavailable(row["id"], f"고객 채널(프로젝트 {row['id']})", exc.reason)
+                except Exception as exc:  # noqa: BLE001
+                    stats.skipped += 1
+                    log.warning("고객 채널 동기화 실패(프로젝트 %s): %s", row["id"], type(exc).__name__)
+        return stats
+
+    def _channel(self, project_id: str) -> tuple[str, tuple[str, ...], str | None] | None:
+        row = self.store.one("SELECT customer_channel, workspace_path FROM projects WHERE id = ?", (project_id,))
+        if row is None or not row["customer_channel"]:
+            return None
+        channel = json.loads(row["customer_channel"])
+        return channel["profile"], tuple(channel["sources"]), row["workspace_path"]
+
+    def _still(self, project_id: str, profile: str) -> bool:
+        current = self._channel(project_id)
+        return current is not None and current[0] == profile
+
+    async def _sync_project(self, project_id: str, stats: CycleStats) -> None:
+        channel = self._channel(project_id)
+        if channel is None:
+            return
+        profile, sources, _ = channel
+        sessions = await asyncio.to_thread(self.reader.list_root_sessions, profile, sources)  # type: ignore[union-attr]
+        if not self._still(project_id, profile):
+            return  # 읽는 동안 연결이 끊기거나 바뀌었다
+        self._discover(project_id, profile, sources, sessions, stats)
+        for topic in self._bound_topics(project_id, profile):
+            if not self._still(project_id, profile):
+                return
+            try:
+                rows = await asyncio.to_thread(self.reader.read_history, profile, topic["origin_session_id"])  # type: ignore[union-attr]
+                if not self._still(project_id, profile):
+                    return
+                self._import(topic["id"], profile, topic["origin_session_id"], rows, stats)
+                self._unavailable.pop(topic["origin_session_id"], None)
+            except CustomerSessionsUnavailable as exc:
+                stats.skipped += 1
+                self._warn_unavailable(topic["origin_session_id"], f"고객 기록(세션 {short_id(topic['origin_session_id'])})", exc.reason)
+            except Exception as exc:  # noqa: BLE001 - 한 주제의 실패가 다른 주제를 막지 않는다
+                stats.skipped += 1
+                log.warning("고객 기록 가져오기 실패(세션 %s): %s", short_id(topic["origin_session_id"]), type(exc).__name__)
+
+    # -- 발견 ---------------------------------------------------------------------------------------------------
+    def _discover(self, project_id: str, profile: str, sources: tuple[str, ...], sessions: list[CustomerSession], stats: CycleStats) -> None:
+        channel = self._channel(project_id)
+        if channel is None or channel[2] is None or channel[0] != profile:
+            return
+        workspace = os.path.realpath(channel[2])
+        known = {r["origin_session_id"] for r in self.store.all("SELECT origin_session_id FROM topics WHERE origin_session_id IS NOT NULL")}
+        for session in sessions:
+            if session.source not in sources or session.id in known:
+                continue  # 출처가 아니거나 이미 주제가 있는 세션(보관한 주제도 다시 만들지 않는다)
+            if not session.cwd or not os.path.isabs(session.cwd) or os.path.realpath(session.cwd) != workspace:
+                continue
+            try:
+                self._create_topic(project_id, profile, session)
+            except sqlite3.IntegrityError:
+                continue  # 같은 세션의 주제가 그 사이 생겼다(UNIQUE)
+            known.add(session.id)
+            stats.topics += 1
+            log.info("새 고객 주제(프로젝트 %s, 세션 %s, 출처 %s)", project_id, short_id(session.id), session.source)
+
+    def _create_topic(self, project_id: str, profile: str, session: CustomerSession) -> str:
+        now = self.store.now_ts()
+        topic_id = new_id("topic")
+        origin = {"kind": "customer", "source": session.source, "hermes_session_id": session.id}
+        with self.store.txn():
+            project = self.store.one("SELECT next_flight_no, workspace_path FROM projects WHERE id = ?", (project_id,))
+            flight_no = int(project["next_flight_no"])
+            self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
+            self.store.run(
+                "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at, origin, origin_session_id) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
+                (topic_id, project_id, flight_no, topic_title(session), now, now, json.dumps(origin, ensure_ascii=False), session.id),
+            )
+            # (주제, 직원) 세션을 연결 프로필·뿌리 id로 미리 묶는다. 새 Hermes 세션은 열지 않는다. cwd를 프로젝트 폴더로 적어 두어
+            # 첫 전달이 `set_cwd`로 고객 세션의 폴더를 건드리지 않게 한다(실경로가 같은 세션만 발견한다).
+            self.store.run(
+                "INSERT INTO topic_sessions(id, topic_id, profile, hermes_session_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (new_id("topic_session"), topic_id, profile, session.id, project["workspace_path"], now),
+            )
+        self.announcer.topic(topic_id)  # topic.updated(reason: created, origin 채워짐, last_message_at: null)
+        return topic_id
+
+    # -- 가져오기 -----------------------------------------------------------------------------------------------
+    def _bound_topics(self, project_id: str, profile: str) -> list[sqlite3.Row]:
+        """고객 세션에 묶인 주제(보관된 것 포함). 연결 프로필의 세션만 읽는다."""
+        return self.store.all(
+            "SELECT t.id AS id, t.origin_session_id AS origin_session_id FROM topics t "
+            "JOIN topic_sessions s ON s.topic_id = t.id AND s.hermes_session_id = t.origin_session_id "
+            "WHERE t.project_id = ? AND t.origin_session_id IS NOT NULL AND s.profile = ? ORDER BY t.flight_no",
+            (project_id, profile),
+        )
+
+    def _import(self, topic_id: str, profile: str, root_id: str, rows: list[CustomerRow], stats: CycleStats) -> None:
+        existing = {
+            r["hermes_message_uid"]
+            for r in self.store.all("SELECT hermes_message_uid FROM messages WHERE topic_id = ? AND hermes_message_uid IS NOT NULL", (topic_id,))
+        }
+        pending: list[tuple[str, CustomerRow, str, dict[str, Any] | None, str | None]] = []
+        for row in rows:
+            if row.role != "assistant" or not isinstance(row.display_metadata, dict) or not row.display_metadata.get(CUSTOMER_DELIVERY_KEY):
+                continue  # HEJO 턴의 답 등은 이미 스트리밍으로 저장되어 있다
+            uid = row.message_uid or f"id:{row.id}"
+            if uid in existing:
+                continue
+            made = row_to_message(row)
+            if made is None:
+                continue
+            existing.add(uid)
+            pending.append((uid, row, *made))
+        if not pending:
+            return
+        topic = self.store.one("SELECT archived FROM topics WHERE id = ?", (topic_id,))
+        if topic is None:
+            return
+        if topic["archived"]:  # 고객이 다시 문의했다: 보관 해제(topic.updated unarchived) 뒤에 새 메시지
+            self.store.run("UPDATE topics SET archived = 0 WHERE id = ?", (topic_id,))
+            self.announcer.topic(topic_id)
+            stats.revived += 1
+        for uid, row, text, card, reason in pending:
+            if reason is not None:
+                log.warning("고객 카드를 읽지 못함(행 %s): %s", row.id, reason)  # 행 id와 사유 코드만. 원문은 저장도 기록도 하지 않는다
+            try:
+                self._insert_message(topic_id, profile, uid, row, text, card)
+            except sqlite3.IntegrityError:
+                continue  # 같은 message_uid가 그 사이 들어왔다(UNIQUE)
+            stats.messages += 1
+        self.announcer.topic(topic_id)  # 마지막으로 답한 직원이 바뀌면 topic.updated(reason: responder)
+        log.info("고객 메시지 가져옴(세션 %s): %d개", short_id(root_id), len(pending))
+
+    def _insert_message(self, topic_id: str, profile: str, uid: str, row: CustomerRow, text: str, card: dict[str, Any] | None) -> None:
+        created_at = _epoch_ts(row.timestamp, self.store.now_ts())
+        message_id = new_id("message")
+        with self.store.txn():
+            seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
+            self.store.run(
+                "INSERT INTO messages(id, topic_id, seq, author_kind, author_profile, delivery_id, text, state, created_at, completed_at, "
+                "completed_ord, card, hermes_message_uid) VALUES (?, ?, ?, 'agent', ?, NULL, ?, 'completed', ?, ?, ?, ?, ?)",
+                (message_id, topic_id, seq, profile, text, created_at, created_at, self.store.next_ord(),
+                 json.dumps(card, ensure_ascii=False) if card is not None else None, uid),
+            )
+            self.store.run(
+                "UPDATE topics SET last_message_at = ? WHERE id = ? AND (last_message_at IS NULL OR last_message_at < ?)",
+                (created_at, topic_id, created_at),
+            )
+        self.bus.emit(
+            "message.created", {"topic_id": topic_id, "message": self.views.message_by_id(message_id), "deliveries": []}
+        )

@@ -16,6 +16,7 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 from fastapi import FastAPI
 
+from fake_customers import FakeCustomerSessions
 from fake_hermes import FakeHermes
 from hejo_app import runtime as rt_mod
 from hejo_app.runtime import Runtime, build_runtime
@@ -96,6 +97,7 @@ class Env:
     fake: FakeHermes
     clock: TestClock
     home: Path
+    customers: FakeCustomerSessions
 
     async def request(self, method: str, path: str, *, body: Any = None, query: dict[str, Any] | None = None,
                       headers: dict[str, str] | None = None) -> httpx.Response:
@@ -137,10 +139,12 @@ async def make_env(
     retention: int | None = None,
     keepalive_seconds: float = 15,
     install: bool = True,
+    customers: FakeCustomerSessions | None = None,
 ) -> AsyncIterator[Env]:
     fake = fake or FakeHermes.with_team()
     clock = clock or TestClock()
-    kwargs: dict[str, Any] = {"clock": clock, "keepalive_seconds": keepalive_seconds}
+    customers = customers or FakeCustomerSessions()  # 고객 세션 읽기 대역(주기 작업은 켜지 않고 시험이 `runtime.customers.run_once()`를 부른다)
+    kwargs: dict[str, Any] = {"clock": clock, "keepalive_seconds": keepalive_seconds, "customers": customers}
     if retention is not None:
         kwargs["retention"] = retention
     runtime = build_runtime(home, fake, fake, **kwargs)
@@ -149,7 +153,7 @@ async def make_env(
     app = mounted_app()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9119") as client:
-        env = Env(app=app, client=client, runtime=runtime, fake=fake, clock=clock, home=home)
+        env = Env(app=app, client=client, runtime=runtime, fake=fake, clock=clock, home=home, customers=customers)
         try:
             yield env
         finally:

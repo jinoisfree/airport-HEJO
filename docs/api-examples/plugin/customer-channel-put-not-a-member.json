@@ -1,0 +1,29 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/projects/proj_example_5/customer-channel",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "nova",
+      "sources": [
+        "instagram"
+      ]
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "not_a_member",
+      "message": "고객 채널로 연결한 직원이 이 프로젝트의 멤버가 아닙니다.",
+      "details": {
+        "profiles": [
+          "nova"
+        ]
+      }
+    }
+  }
+}

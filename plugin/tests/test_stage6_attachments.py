@@ -221,8 +221,8 @@ def test_schema_1_database_is_upgraded_in_place_preserving_data(tmp_path):
     path = tmp_path / "hejo_app" / "hejo.db"
     facts = _make_v1_database(path)
     store = Store(path, TestClock())
-    assert store_mod.SCHEMA_VERSION == 2 and store.schema_version == 2
-    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2]
+    assert store_mod.SCHEMA_VERSION == 3 and store.schema_version == 3
+    assert sorted(r["version"] for r in store.all("SELECT version FROM schema_version")) == [1, 2, 3]
     assert store.epoch == facts["epoch"]  # db_epoch는 바뀌지 않는다
     assert store.scalar("SELECT value FROM meta WHERE key = 'ord'") == "7"
     tables = {r["name"] for r in store.all("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -253,7 +253,7 @@ def test_schema_1_database_is_upgraded_in_place_preserving_data(tmp_path):
     store.close()
 
     reopened = Store(path, TestClock())  # 다시 열어도 한 번만 올라간다
-    assert sorted(r["version"] for r in reopened.all("SELECT version FROM schema_version")) == [1, 2]
+    assert sorted(r["version"] for r in reopened.all("SELECT version FROM schema_version")) == [1, 2, 3]
     assert reopened.epoch == facts["epoch"]
     reopened.close()
 
@@ -266,7 +266,7 @@ async def test_upgraded_database_serves_old_messages_and_accepts_new_activity_fl
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         health = await env.ok(await env.get("/health"))
-        assert health["schema_version"] == 2 and health["db_epoch"] == "cafe0001"
+        assert health["schema_version"] == 3 and health["db_epoch"] == "cafe0001"
         page = await env.ok(await env.get("/topics/topic_old/messages"))
         assert [m["text"] for m in page["items"]] == ["예전 질문", "예전 답"]
         assert all(m["activities"] == [] and m["activities_truncated"] is False for m in page["items"])

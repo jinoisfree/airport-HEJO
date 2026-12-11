@@ -115,3 +115,8 @@ def too_many_attachments(kind: str, maximum: int, count: int) -> ApiError:
     label = "이미지는 한 번에" if kind == "image" else "첨부는 모두 합쳐 한 번에"
     return ApiError(400, "too_many_attachments", f"{label} {maximum}개까지 보낼 수 있습니다.",
                     {"kind": kind, "max": maximum, "count": count})
+
+
+def customer_channel_in_use(profile: str, project_id: str) -> ApiError:
+    return ApiError(409, "customer_channel_in_use", "이 직원은 이미 다른 프로젝트의 고객 채널에 연결되어 있습니다.",
+                    {"profile": profile, "project_id": project_id})

@@ -17,7 +17,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     manifest.json             name=hejo_app, api=plugin_api.py (화면 탭 없음)
     plugin_api.py             로더가 단독 모듈로 읽는 파일. 플러그인 루트를 sys.path에 넣고 hejo_app.api의 router를 내놓는다
   hejo_app/                   파이썬 패키지
-    api.py                    공개 라우터(경로 표 26행). 오류는 {"error": {code, message, details?}} 한 모양
+    api.py                    공개 라우터(경로 표 43행). 오류는 {"error": {code, message, details?}} 한 모양
     service.py                업무 규칙(프로젝트·주제·메시지·대기·설정·모델·컨텍스트·고용·요약)
     engine.py                 전달 실행기: 직원마다 (주제, 직원) 세션에서 한 턴, 두 직원은 동시에, 이벤트 방출
     store.py                  SQLite 저장소(스키마 버전 표, db_epoch, 이행)
@@ -28,6 +28,7 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     runner.py                 HermesRunner·HermesAdmin 인터페이스(계약 2절)와 타입
     gateway_frames.py         Hermes 프레임 ↔ TurnEvent 변환(순수 함수)
     adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — 3단계 실측 확인(U3)
+    customer_channel.py       고객 채널(10단계): 연결 프로필의 Hermes 고객 세션 발견 → 주제, 카드·글 가져오기, 5초 주기 작업
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
   tests/                      pytest (가짜 Hermes `fake_hermes.py`, 계약 예시 시험 `test_contract_examples.py`)
@@ -46,6 +47,10 @@ uv run --directory plugin --with pytest python -m pytest -q tests
   쓰면 `tests/home_guard.py`가 즉시 실패시킨다(방어 자체도 시험한다). 실제 Hermes를 import·설치·실행하지 않고 실제 포트를 열지 않는다(ASGI 클라이언트).
 - `test_contract_examples.py`는 `docs/api-examples/plugin/`의 HTTP 예시를 공개 라우터에 실제로 보내 상태 코드·응답 키 집합·값 종류를
   대조하고, 라우터가 등록한 (메서드, 경로) 집합을 계약 경로 표와 양방향으로 맞춘다. 예시 수가 달라지면 실패한다.
+- 고객 채널(10단계) 로직은 읽기 인터페이스 뒤의 가짜 구현(`tests/fake_customers.py`)으로 시험해 기본 시험이 덮는다. 실제 `hermes_state.SessionDB`와
+  team-kit `conduit_chat`을 쓰는 시험(`test_stage10_real_library.py`)은 라이브러리 위치를 환경 변수로 받을 때만 돈다(없으면 건너뜀):
+  `HEJO_HERMES_AGENT_DIR`(Hermes 소스 루트), `HEJO_TEAMKIT_LIB`(team-kit `lib` 폴더). Hermes가 의존하는 패키지(`ruamel.yaml`)가 필요하면
+  `uv run --directory plugin --with pytest --with ruamel.yaml ...`처럼 준다. 읽기 허용 폴더는 읽기만 되고 `.pyc`도 쓰지 않는다(`home_guard.allow_read_only`).
 - 예시의 `cur_example_*` 커서는 자리표시자라 시험이 같은 목록의 실제 만료 커서로 바꿔 보낸다.
 
 ## 설계 선택
@@ -57,6 +62,16 @@ uv run --directory plugin --with pytest python -m pytest -q tests
   `idempotency_key`(= `topic_sessions.id`)는 생성 요청 중복 방지용이고 영구 고정의 근거가 아니다(계약 1.5절).
 - **받는 직원**: `to`가 멘션의 유일한 출처 → 마지막으로 답을 끝낸 현재 멤버 → 담당 → `no_recipient`. 끝난 순서는 초 단위 `completed_at` 대신 정수 `completed_ord`로 가린다.
 - **이벤트**: `message.delta`도 `<epoch>-<seq>` 번호를 쓰지만 보관·재생하지 않는다. 방출은 이벤트 루프 스레드 하나에서 한다.
+
+## 고객 채널(10단계) 동작 요약
+
+- 프로젝트에 `customer_channel = {profile, sources}`를 연결하면(`PUT /projects/{id}/customer-channel`) 플러그인이 **그 프로필의 Hermes `state.db`를 읽기 전용으로**
+  (`HermesCustomerSessions`, `hermes_state.SessionDB(read_only=True)`) 5초마다 읽어 고객 세션마다 주제 하나를 만들고(뿌리 세션·source·cwd 실경로가 작업 폴더와 같음),
+  고객 채널이 턴 밖에서 붙인 카드·글(`display_metadata.customer_delivery_id`가 있는 assistant 행)을 직원 메시지로 가져온다(`messages.hermes_message_uid`로 중복 방지).
+- 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 `get_runtime()`을 이벤트 루프 안에서 처음 부르는 순간(= 첫 요청) 시작하며 바로 한 번 돌고
+  그 뒤 주기로 돈다. 읽기는 스레드(`asyncio.to_thread`)에서, 플러그인 DB 쓰기·이벤트 방출은 루프 스레드에서 `await` 없이 한다. 한 주기·한 프로젝트·한 주제의 실패는 가둔다.
+- 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 `session.resume {session_id: <뿌리 id>, profile}`로 이어 쓴다.
+- 로그에는 고객 이름·제목·글을 쓰지 않는다(세션 id 앞 8자·행 id·개수·사유 코드만).
 
 ## 3단계 실측 결과 (실제 Hermes v0.21.5 웹앱, 루프백 모드, 2026-12-11)
 

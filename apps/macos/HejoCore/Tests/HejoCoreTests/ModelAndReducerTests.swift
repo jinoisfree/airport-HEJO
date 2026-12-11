@@ -63,8 +63,9 @@ struct ModelTests {
         guard case .object(let object) = encoded else { Issue.record("객체가 아니다"); return }
         #expect(object["future_field"] == nil)
         #expect(object["author_profile"] == .null && object["delivery_id"] == .null && object["completed_at"] == .null && object["error"] == .null)
-        // 6단계: 원래 13개 키 + activities·activities_truncated(입력에 없어도 항상 나간다).
-        #expect(object.count == 15)
+        // 6단계: 원래 13개 키 + activities·activities_truncated, 10단계: card(입력에 없어도 항상 나간다, 없으면 null).
+        #expect(object.count == 16)
+        #expect(object["card"] == .null)
         #expect(object["activities"] == .array([]) && object["activities_truncated"] == .bool(false))
     }
 

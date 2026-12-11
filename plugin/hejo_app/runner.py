@@ -198,6 +198,49 @@ class HermesAdmin(Protocol):
         ...
 
 
+# -- 고객 세션 읽기(10단계, 계약 2절). 쓰기 메서드는 없다 ---------------------------------------------------------------
+class CustomerSessionsUnavailable(Exception):
+    """연결 프로필의 `state.db`를 읽지 못함(라이브러리 없음·DB 없음·잠김·손상·Hermes 이름 바뀜). 발견 주기는 이를 잡아 그 주기만 건너뛴다.
+    `reason`은 로그용 사유 코드이고 경로·고객 정보를 담지 않는다."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class CustomerSession:
+    id: str
+    source: str
+    cwd: str | None = None
+    title: str | None = None
+
+
+@dataclass(frozen=True)
+class CustomerRow:
+    """Hermes 기록 행 하나. `timestamp`는 epoch 초, `tool_calls`는 풀린 리스트(`function.arguments`는 JSON 문자열 또는 사전)."""
+
+    id: int
+    role: str
+    message_uid: str | None = None
+    content: str | None = None
+    tool_calls: tuple[dict[str, Any], ...] = ()
+    display_metadata: dict[str, Any] | None = None
+    timestamp: float = 0.0
+
+
+class CustomerSessionReader(Protocol):
+    """연결 프로필의 Hermes `state.db`를 **읽기 전용**으로 본다. 읽기 실패는 `CustomerSessionsUnavailable`."""
+
+    def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]:
+        """`source`가 `sources`에 있는 압축 계보의 **뿌리** 세션만(보관·숨김 표시 세션 포함), 오래된 것부터. `state.db`가 없으면 `[]`."""
+        ...
+
+    def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]:
+        """뿌리부터 압축 계보 전체의 행(오래된 것부터, 요약 행 제외, `message_uid`(없으면 행 id)로 중복 제거). 세션이 없으면 `[]`."""
+        ...
+
+
 @dataclass
 class UsageInfo:
     used: int | None = None

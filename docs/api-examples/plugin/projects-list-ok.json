@@ -19,6 +19,7 @@
         "description": "",
         "workspace_path": "/srv/example-home/HEJO/랜딩 페이지",
         "lead_profile": "atlas",
+        "customer_channel": null,
         "status": "HOLDING",
         "topic_count": 8,
         "members": [
@@ -53,6 +54,7 @@
         "description": "",
         "workspace_path": "/srv/example-home/HEJO/가계부 자동화",
         "lead_profile": null,
+        "customer_channel": null,
         "status": "PAGING",
         "topic_count": 2,
         "members": [

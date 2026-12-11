@@ -59,8 +59,11 @@ struct BoardingPass: View {
         let member = project?.members.first { $0.profile == profile }
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("BOARDING PASS · \(topic.flightCode)")
-                    .font(.mono(10, .medium)).tracking(1.2).foregroundStyle(palette.cardSubtle)
+                HStack(spacing: 6) {
+                    Text("BOARDING PASS · \(topic.flightCode)")
+                        .font(.mono(10, .medium)).tracking(1.2).foregroundStyle(palette.cardSubtle)
+                    if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin) }
+                }
                 HStack(spacing: 8) {
                     Text(project?.name ?? "").lineLimit(1)
                     Text("→").foregroundStyle(palette.accent).fontWeight(.regular)
@@ -98,7 +101,7 @@ struct BoardingPass: View {
         .overlay(alignment: .bottomTrailing) { punch.offset(x: -75, y: 9) }
         .padding(EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("탑승권 \(topic.flightCode), \(topic.title), \(topic.status.rawValue)")
+        .accessibilityLabel(CustomerOriginText.accessibilityLabel("탑승권 \(topic.flightCode), \(topic.title), \(topic.status.rawValue)", topic: topic))
         .contextMenu {
             Button("제목 바꾸기…") { model.submit(.showOverlay(.renameTopic(topic.id))) }.disabled(topic.archived)
             Button("주제 보관") { model.submit(.archiveTopic(id: topic.id)) }.disabled(topic.archived)
@@ -121,12 +124,16 @@ struct MessageList: View {
     var body: some View {
         let state = model.messages
         let members = model.crew
+        // 고객 카드 버튼은 주제의 마지막 메시지가 카드일 때 그 카드 아래에만 보인다.
+        let activeButtons = CustomerCardRules.activeButtons(in: state.items, hasMoreBelow: state.hasMoreBelow)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     topFooter(state)
                     ForEach(state.items) { message in
-                        MessageRow(message: message, members: members, gate: gateCode, model: model)
+                        MessageRow(
+                            message: message, members: members, gate: gateCode, model: model,
+                            cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [])
                             .id(message.id)
                             .onAppear { model.submit(.messageRowAppeared(message.id)) }
                     }
@@ -179,6 +186,8 @@ struct MessageRow: View {
     let members: [Member]
     let gate: String
     let model: TerminalModel
+    /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
+    var cardButtons: [String] = []
     @Environment(\.palette) private var palette
 
     private let bubbleWidth: CGFloat = 300
@@ -218,27 +227,13 @@ struct MessageRow: View {
             }
             .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message.text + (message.state == .streaming ? " ▍" : ""))
-                    .font(.system(size: 13))
-                    .textSelection(.enabled)
-                if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
+            if let layout = CustomerCardRules.layout(for: message) {
+                // 고객 카드: 말풍선 대신 카드 모양(그릴 수 없는 모양이면 아래 글 말풍선으로 대신한다).
+                CustomerCardBubble(message: message, layout: layout, model: model, buttons: cardButtons)
+                    .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
+            } else {
+                textBubble
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(
-                UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
-                    .fill(palette.agentBubble))
-            .overlay(
-                UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
-                    .strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
-            .overlay(alignment: .topTrailing) {
-                if message.cleared {
-                    ClearedStamp(gate: gate, dateText: TerminalFormat.stampDate(iso: message.completedAt ?? message.createdAt))
-                        .offset(x: 26, y: -34)
-                }
-            }
-            .frame(maxWidth: bubbleWidth, alignment: .leading)
-            .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
 
             // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5).
             Group {
@@ -258,6 +253,30 @@ struct MessageRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, message.cleared ? 24 : 0)
+    }
+
+    private var textBubble: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(CustomerCardRules.fallbackText(for: message) + (message.state == .streaming ? " ▍" : ""))
+                .font(.system(size: 13))
+                .textSelection(.enabled)
+            if let line = stateLine { Text(line).font(.system(size: 11)).foregroundStyle(stateColor) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(
+            UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
+                .fill(palette.agentBubble))
+        .overlay(
+            UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 4, bottomTrailingRadius: 14, topTrailingRadius: 14)
+                .strokeBorder(palette.agentBubbleBorder, lineWidth: 1))
+        .overlay(alignment: .topTrailing) {
+            if message.cleared {
+                ClearedStamp(gate: gate, dateText: TerminalFormat.stampDate(iso: message.completedAt ?? message.createdAt))
+                    .offset(x: 26, y: -34)
+            }
+        }
+        .frame(maxWidth: bubbleWidth, alignment: .leading)
+        .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
     }
 
     /// 설정 창 '메시지 버튼 표시'(S16)를 입힌, 이 메시지 아래 보일 버튼(복사·다시 시도).

@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from .clock import Clock, format_ts
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_V1 = """
 CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL);
@@ -204,8 +204,20 @@ ALTER TABLE projects ADD COLUMN workspace_path TEXT;
 ALTER TABLE topic_sessions ADD COLUMN cwd TEXT
 """
 
+# 10단계(2→3): 고객 채널. 새 열은 모두 NULL 허용이고 기존 행은 그대로다(연결 없음·출처 없음·카드 없음). UNIQUE는 SQLite가 ADD COLUMN에
+# 붙이지 못하므로 유일 인덱스로 둔다(NULL은 여럿 허용).
+_SCHEMA_V3 = """
+ALTER TABLE projects ADD COLUMN customer_channel TEXT;
+ALTER TABLE topics ADD COLUMN origin TEXT;
+ALTER TABLE topics ADD COLUMN origin_session_id TEXT;
+ALTER TABLE messages ADD COLUMN card TEXT;
+ALTER TABLE messages ADD COLUMN hermes_message_uid TEXT;
+CREATE UNIQUE INDEX topics_origin_session_id ON topics(origin_session_id);
+CREATE UNIQUE INDEX messages_topic_hermes_uid ON messages(topic_id, hermes_message_uid)
+""".strip()
+
 # (버전, SQL). 새 버전은 뒤에 더한다. 이행은 한 트랜잭션이고 실패하면 되돌린다.
-MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2)]
+MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]
 
 
 class StoreError(Exception):

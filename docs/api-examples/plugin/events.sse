@@ -17,7 +17,8 @@ data:     "error": null,
 data:     "created_at": "2026-01-01T00:10:00Z",
 data:     "completed_at": null,
 data:     "activities": [],
-data:     "activities_truncated": false
+data:     "activities_truncated": false,
+data:     "card": null
 data:   },
 data:   "deliveries": []
 data: }
@@ -65,7 +66,7 @@ data: {"pending_id": "pnd_example_2", "topic_id": "topic_example_3", "profile": 
 
 id: a1b2-107
 event: message.completed
-data: {"topic_id": "topic_example_1", "message": {"id": "msg_example_6", "topic_id": "topic_example_1", "seq": 6, "author_kind": "agent", "author_profile": "atlas", "delivery_id": "dlv_example_4", "text": "프리뷰 페이지를 비교했어요. 푸터가 빠져 있었습니다.", "state": "completed", "recipients": null, "cleared": true, "error": null, "created_at": "2026-01-01T00:10:00Z", "completed_at": "2026-01-01T00:15:00Z", "activities": [], "activities_truncated": false}, "delivery": {"id": "dlv_example_4", "message_id": "msg_example_4", "recipient_profile": "atlas", "topic_session_id": "tsess_example_2", "state": "done", "reply_message_id": "msg_example_6", "error": null}, "context": {"used": 12840, "limit": 200000}}
+data: {"topic_id": "topic_example_1", "message": {"id": "msg_example_6", "topic_id": "topic_example_1", "seq": 6, "author_kind": "agent", "author_profile": "atlas", "delivery_id": "dlv_example_4", "text": "프리뷰 페이지를 비교했어요. 푸터가 빠져 있었습니다.", "state": "completed", "recipients": null, "cleared": true, "error": null, "created_at": "2026-01-01T00:10:00Z", "completed_at": "2026-01-01T00:15:00Z", "activities": [], "activities_truncated": false, "card": null}, "delivery": {"id": "dlv_example_4", "message_id": "msg_example_4", "recipient_profile": "atlas", "topic_session_id": "tsess_example_2", "state": "done", "reply_message_id": "msg_example_6", "error": null}, "context": {"used": 12840, "limit": 200000}}
 
 id: a1b2-108
 event: agent.status
@@ -73,7 +74,7 @@ data: {"project_id": "proj_example_1", "profile": "atlas", "status": "STANDBY", 
 
 id: a1b2-109
 event: topic.updated
-data: {"topic": {"id": "topic_example_1", "project_id": "proj_example_1", "title": "프리뷰 페이지 띄우기", "flight_no": 108, "flight_code": "HJ108", "status": "DEPARTED", "archived": false, "agents": ["mira", "atlas"], "default_recipient": {"profile": "atlas", "reason": "last_responder"}, "pending_count": 0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:15:00Z", "last_message_at": "2026-01-01T00:10:00Z"}, "previous_status": "BOARDING", "reason": "status", "takeoff": true}
+data: {"topic": {"id": "topic_example_1", "project_id": "proj_example_1", "title": "프리뷰 페이지 띄우기", "flight_no": 108, "flight_code": "HJ108", "status": "DEPARTED", "archived": false, "agents": ["mira", "atlas"], "default_recipient": {"profile": "atlas", "reason": "last_responder"}, "pending_count": 0, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:15:00Z", "last_message_at": "2026-01-01T00:10:00Z", "origin": null}, "previous_status": "BOARDING", "reason": "status", "takeoff": true}
 
 id: a1b2-110
 event: message.activity

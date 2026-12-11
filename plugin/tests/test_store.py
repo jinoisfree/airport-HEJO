@@ -30,7 +30,7 @@ def test_schema_has_contract_tables_and_columns(tmp_path):
     assert {"id", "message_id", "recipient_profile", "topic_session", "state", "reply_message_id", "error_code",
             "error_message", "created_at", "started_at", "finished_at"} <= columns("deliveries")
     assert columns("schema_version") == {"version", "applied_at"}
-    assert store.schema_version == SCHEMA_VERSION == 2
+    assert store.schema_version == SCHEMA_VERSION == 3
     assert store.scalar("SELECT value FROM meta WHERE key='db_epoch'") == store.epoch
 
 
@@ -65,7 +65,7 @@ def test_database_newer_than_code_is_refused_and_left_untouched(tmp_path):
     with pytest.raises(StoreError, match="새롭"):
         Store(path, TestClock())
     after = {r[0] for r in sqlite3.connect(path).execute("SELECT version FROM schema_version")}
-    assert before == after == {1, 2, 99}  # 조용한 초기화 금지
+    assert before == after == {1, 2, 3, 99}  # 조용한 초기화 금지
 
 
 def test_failed_migration_rolls_back_and_raises(tmp_path, monkeypatch):

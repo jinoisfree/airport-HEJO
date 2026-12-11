@@ -20,7 +20,7 @@ from hejo_app.runner import HermesError, HermesUnavailable, RunnerSettings, Sess
 from harness import async_test
 
 PACKAGE = Path(adapter_mod.__file__).parent
-HERMES_ROOTS = {"hermes_cli", "tui_gateway", "hermes_constants", "agent", "hermes", "tools", "gateway"}
+HERMES_ROOTS = {"hermes_cli", "tui_gateway", "hermes_constants", "hermes_state", "agent", "hermes", "tools", "gateway"}
 
 
 def imported_roots(node: ast.AST) -> set[str]:
@@ -44,7 +44,7 @@ def test_only_the_adapter_imports_hermes_and_only_inside_functions():
         if path.name != "adapter.py":
             assert not (imported_roots(tree) & HERMES_ROOTS), f"{path.name}: 어댑터 밖에서 Hermes를 import한다"
     inner = imported_roots(ast.parse((PACKAGE / "adapter.py").read_text(encoding="utf-8")))
-    assert {"hermes_constants", "tui_gateway", "hermes_cli"} <= inner  # 어댑터 안(함수 본문)에는 있다
+    assert {"hermes_constants", "tui_gateway", "hermes_cli", "hermes_state"} <= inner  # 어댑터 안(함수 본문)에는 있다
 
 
 def test_without_hermes_adapter_calls_fail_as_hermes_unavailable_not_import_errors():
@@ -97,6 +97,8 @@ class FakeGateway:
         if method == "session.create":
             return {"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt_1", "stored_session_id": "stored_1"}}
         if method == "session.resume":
+            if not params.get("profile"):  # 실제 Hermes: profile이 없으면 시작 프로필 DB에서만 찾는다 → 그 밖의 프로필 세션은 못 찾는다(4007)
+                return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4007, "message": "session not found"}}
             self.runtime_alive = True
             return {"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt_2"}}
         if method == "prompt.submit":
@@ -154,7 +156,7 @@ async def test_adapter_mechanics_with_a_stub_gateway(gateway):
     again = [e async for e in adapter.run_turn(TurnRequest(ref, "dlv_2", "다시"))]
     assert again[-1]["type"] == "completed"
     resumes = [r for r in gateway.requests if r["method"] == "session.resume"]
-    assert resumes and resumes[-1]["params"] == {"session_id": "stored_1"}
+    assert resumes and resumes[-1]["params"] == {"session_id": "stored_1", "profile": "atlas"}  # 10단계: profile을 함께 넘긴다(계약 1.9절)
     assert [r["params"]["session_id"] for r in gateway.requests if r["method"] == "prompt.submit"][-1] == "rt_2"
 
     await asyncio.to_thread(adapter.respond_approval, ref, "req_1", "once")

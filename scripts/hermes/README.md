@@ -99,8 +99,37 @@ bash scripts/hermes/check-projects-db.sh --self-test  # 임시 폴더의 가짜 
 - 종료 코드: 0 전부 등록됨, 1 미등록 있음, 2 사용법, 3 플러그인 DB 없음·읽기 실패.
 - `--self-test`는 WAL 모드 프로필 DB(-wal/-shm 없음, 폴더 쓰기 불가)가 '등록됨'으로 세어지는지와 손상 파일이 폴백 뒤에도 '읽기 실패'인지도 단정하고, 그 밖에 보관 전용·폴더 없음·DB 없음·손상 파일·사유 혼합·플러그인 DB 없음/손상·읽기 전용(해시 불변)·출력에 이름 없음을 단정한다.
 
-## 안전 규칙(R7·F3·F4 공통)
+## 고객 채널(10단계 G) — `customer-channel.sh`·`e2e-customer.sh`
 
-- 실제 호스트에 쓰는 것은 `e2e-settings.sh --real`(hejo-test-1의 설정)과 `measure-steer.sh --real`(hejo-test-1의 시험 주제·메시지)뿐이고, 둘 다 `hejo-test-1` 하나만 대상으로 한다. 시험 대시보드·가짜 서버·가짜 `launchctl` 시험은 실제 `~/.hermes`·키체인·서비스를 쓰지 않는다.
+흑우의 고객 DM(인스타그램·네이버 톡톡)이 HEJO 프로젝트의 고객 주제로 들어오게 하는 **Conduit 전환**의 운영 도구다. **실제 호스트에서는 `status`만 쓴다.** 실제 전환(`enable`에 해당하는 일)은 이 도구가 하지 않으며 계획 담당이 사용자 승인 뒤 별도 절차로 한다(이 도구의 `enable`·`disable`은 실제 호스트 홈이면 우회 옵션 없이 거부한다).
+
+**키 위치(team-kit 소스 `conduit_chat.destination`·`project_settings`로 확인, 파일 종류·키 이름만).** 둘 다 프로필 폴더가 아니라 **루트 홈(`$HERMES_HOME`)** 아래라 흑우 프로필만이 아니라 같은 루트 홈을 쓰는 모든 프로필에 적용된다(team-kit이 프로필 홈에서 불러도 두 단계 위 루트 홈을 쓴다).
+
+| 무엇 | 파일(YAML, JSON도 읽힘) | 키 |
+| --- | --- | --- |
+| 흑우 전환 값 | `$HERMES_HOME/owner/policy.yaml`(소유자 결정 정책) | 최상위 `customer_chat:` 아래 `delivery` — `conduit`이면 Conduit 방식, `hejo`·없음은 기존 방식. 허용 값은 `hejo`·`conduit` |
+| 소유자 설정의 고객 채널 | `$HERMES_HOME/owner/vault.yaml`(소유자 금고) | 최상위 `customer_chat:` 아래 `project`(HEJO·Hermes 프로젝트 이름 문자열)·`folder`(고객 세션 `cwd`가 되는 절대 경로, Hermes 홈 밖) |
+
+고객 세션은 흑우 프로필의 `$HERMES_HOME/profiles/<프로필>/state.db`(`sessions.source`가 `instagram`·`naver_talk`)에 있다.
+
+```
+bash scripts/hermes/customer-channel.sh status [--home <HERMES_HOME>] [--profile <이름>]          # 읽기 전용
+bash scripts/hermes/customer-channel.sh enable  --home <임시 HERMES_HOME> --project <이름> --folder <절대 경로> [--profile <이름>]
+bash scripts/hermes/customer-channel.sh disable --home <임시 HERMES_HOME> [--profile <이름>]
+bash scripts/hermes/customer-channel.sh --self-test
+bash scripts/hermes/e2e-customer.sh
+```
+
+- **`status`**(환경 변수 `HERMES_HOME`·`HEJO_CUSTOMER_PROFILE`(기본 `black-cow`) 또는 `--home`·`--profile`): 출력은 예/아니오/키 없음/있음/없음/읽기 실패와 숫자뿐이다. 전환 값이 `conduit`인가(예·아니오·키 없음), 소유자 설정에 프로젝트·폴더 키가 있는가(**존재 여부만**), 그 프로필 `state.db`의 고객 세션 수(전체·뿌리·출처별). 값·고객 이름·경로·세션 id는 출력하지 않는다. 아무 파일에도 쓰지 않는다: `state.db`는 `mode=ro`로 읽고, WAL 모드인데 `-wal`·`-shm`이 없으면(읽기 전용 연결도 `-shm`을 만들 수 있다) 처음부터 `mode=ro&immutable=1`로 읽는다(`check-projects-db.sh`와 같은 폴백).
+- **`enable`**(임시 홈 전용): `--home`을 명시하지 않으면 거부(환경 변수 `HERMES_HOME`은 쓰지 않는다). `$HOME/.hermes`와 그 안·밖(윗 폴더·그곳을 가리키는 링크)이면 무조건 거부(종료 코드 4, `--i-know-this-is-real` 같은 우회 옵션 없음). 통과하면 백업(임시 홈 안 `.customer-channel-backup/`, 폴더 700·파일 600, 원래 파일이 없었다는 사실과 sha256 포함) → 두 설정 쓰기(`customer_chat.delivery=conduit`, 소유자 금고의 `project`·`folder`; 다른 키·주석·파일 권한은 그대로) → 다시 읽어 단정 → 값 없이 성공 출력. 단정이 틀리면 백업으로 되돌린다. 고칠 수 없는 파일 모양이면 아무것도 쓰지 않고 거부한다. 백업이 이미 있으면 두 번째 `enable`을 거부한다.
+- **`disable`**(같은 거부 규칙): 백업으로 두 파일을 복원하고 복원 해시가 같음(원래 없던 파일은 다시 없음)을 단정한 뒤 백업을 지운다. 해시는 앞 12자리만 출력한다.
+- **`--self-test`**: 임시 홈의 가짜 정책·금고·`state.db`(일반·WAL)로 `status` 출력(값 없음·파일 불변·새 파일 없음), `enable`→`status`→`disable` 왕복(복원 sha256 일치·권한), 원래 없던 파일·JSON 모양 파일, 실제 호스트 거부(HOME을 임시 폴더로 바꿔 그 안의 `.hermes`를 '실제 홈'으로 보는 방식 — 실제 `~/.hermes`는 열지 않는다)를 단정한다.
+- **`e2e-customer.sh`**: 임시 `HERMES_HOME`·임시 `HOME`에서 **Hermes 파이썬**으로 돈다. 라이브러리 위치는 `plugin/tests/test_stage10_real_library.py`와 같은 환경 변수 `HEJO_HERMES_AGENT_DIR`(기본 `$HOME/.hermes/hermes-agent`)·`HEJO_TEAMKIT_LIB`(기본 `$HOME/.hermes/plugin-store/team-kit/lib`)이고, 파이썬은 `HEJO_HERMES_PYTHON` → `$HEJO_HERMES_AGENT_DIR/venv/bin/python3` → `hermes` 실행 파일이 `exec`하는 인터프리터 순으로 `hermes_state`·`conduit_chat`·`ruamel.yaml` import가 되는 첫 후보를 쓴다(`hermes` 명령은 실행하지 않는다). 흐름: `customer-channel.sh enable`(임시 홈) → team-kit이 같은 값을 읽는지 → 실제 `SessionDB`·`ensure_session`·`append_card`로 고객 세션 2개와 카드 → 플러그인 런타임(`build_runtime` + 실제 `HermesCustomerSessions`) 한 주기로 주제 2개(origin·세션 묶임)·카드 메시지·재실행 중복 없음·보관 뒤 재문의 되살림 단정 → 버튼 글자를 **실제 `GatewayAdapter`**로 보내 가짜 게이트웨이(`tui_gateway.server.dispatch` 대역)가 `session.resume {뿌리 session id, profile}`·`prompt.submit` 글(버튼 글자)을 받고 그 고객 세션의 사용자 턴이 되며 다른 고객 세션엔 없음을 단정 → `disable` 해시 복원 → 임시 폴더 삭제. 단정은 `통과:`/`실패:` 줄, 실패가 있으면 종료 코드 1, 라이브러리·파이썬이 없으면 사유와 종료 코드 3. 출력에 고객 이름·글·경로·값은 없다. 파이썬 프로세스는 `plugin/tests/home_guard.py`를 켜서 읽기 허용 소스 폴더 밖의 실제 `~/.hermes` 접근을 즉시 실패시키고 끝에 0건임을 단정한다.
+  - 한계: 사용자 행(`role=user`)은 임시 `state.db`에 쓰지 않는다(Hermes `SessionDB`가 user 행을 읽으면 에이전트 모듈 부트스트랩이 따라와 이 별개 프로세스에서 실제 홈을 열려 한다 — 가드가 막는다). 그래서 사용자 턴은 가짜 게이트웨이가 받은 `prompt.submit` 글·세션으로 단정한다. 어댑터의 프로필·모델 목록처럼 Hermes 웹앱(fastapi)을 거치는 읽기는 가짜 관리자가 한다.
+- `test-real-mode-guards.sh`는 `customer-channel.sh`의 실제 호스트 거부 규칙도 같은 방식으로 시험한다(가짜 '실제 홈' 파일 해시·폴더 목록이 거부·`status` 뒤에도 그대로, 임시 홈은 통과).
+
+## 안전 규칙(R7·F3·F4·고객 채널 공통)
+
+- 실제 호스트에 쓰는 것은 `e2e-settings.sh --real`(hejo-test-1의 설정)과 `measure-steer.sh --real`(hejo-test-1의 시험 주제·메시지)뿐이고, 둘 다 `hejo-test-1` 하나만 대상으로 한다. 고객 채널 도구는 실제 호스트에서 `customer-channel.sh status`(읽기 전용)만 쓴다. 시험 대시보드·가짜 서버·가짜 `launchctl` 시험은 실제 `~/.hermes`·키체인·서비스를 쓰지 않는다.
 - 모델 값은 쓰지 않는다(`PUT /api/config`에 `model` 키를 보내지 않는다). `display.busy_input_mode`는 읽기만 한다.
 - 세션 토큰은 환경 변수(`HEJO_E2E_TOKEN`)로만 넘기고 인자·로그에 남기지 않는다. 대상 주소는 루프백(`127.0.0.1`)만 허용한다.

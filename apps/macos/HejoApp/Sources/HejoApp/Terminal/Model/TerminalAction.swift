@@ -50,6 +50,11 @@ enum TerminalAction {
     case copyMessage(messageID: String)
     case retryDelivery(deliveryID: String)
     case requestUndo(messageID: String)
+    // CU: 고객 채널(10단계)
+    case sendCardButton(messageID: String, label: String)
+    case toggleCardExpansion(messageID: String)
+    case connectCustomerChannel(projectID: String, profile: String?, sources: [String])
+    case disconnectCustomerChannel(projectID: String)
     // I: 입력창
     case setDraftText(String)
     case applyMention(Member, MentionQuery)
@@ -78,6 +83,7 @@ enum TerminalAction {
         case respondApproval, respondQuestion, messageRowAppeared, retryMessages, stopAgent, toggleActivityList
         case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
         case historyOlder, historyNewer, composerTargetChanged, updateSettings, cycleModel, cycleReasoning, cyclePermission
+        case sendCardButton, toggleCardExpansion, connectCustomerChannel, disconnectCustomerChannel
     }
 
     var name: Name {
@@ -138,6 +144,10 @@ enum TerminalAction {
         case .cycleModel: return .cycleModel
         case .cycleReasoning: return .cycleReasoning
         case .cyclePermission: return .cyclePermission
+        case .sendCardButton: return .sendCardButton
+        case .toggleCardExpansion: return .toggleCardExpansion
+        case .connectCustomerChannel: return .connectCustomerChannel
+        case .disconnectCustomerChannel: return .disconnectCustomerChannel
         }
     }
 }
@@ -188,6 +198,15 @@ enum TerminalControlMap {
         "I9": [.composerTargetChanged],
         "I9+": [.compressContext],
         "I10": [.selectTopic, .setDraftText],
+    ]
+
+    /// 10단계 고객 채널 컨트롤(controls.md에는 구현 담당이 나중에 표로 옮긴다. 그때까지 임시 ID `CU1`–`CU4`).
+    /// 기존 `actions`에 섞지 않는다(controls.md에 없는 ID를 `allIDs`에 넣으면 대응표 시험이 실패하므로).
+    static let customerActions: [String: [TerminalAction.Name]] = [
+        "CU1": [.sendCardButton],
+        "CU2": [.toggleCardExpansion],
+        "CU3": [.showOverlay, .connectCustomerChannel],
+        "CU4": [.disconnectCustomerChannel],
     ]
 
     /// 메뉴 막대(M1)는 동작 이름 대신 메뉴 항목이 눌릴 때 `MenuBarRouter`가 부르는 동작이다.
@@ -264,6 +283,11 @@ extension TerminalModel {
         case .cycleModel: await cycleModel()
         case .cycleReasoning: await cycleReasoning()
         case .cyclePermission: await cyclePermission()
+        case .sendCardButton(let id, let label): return await failureText(sendCardButton(messageID: id, label: label))
+        case .toggleCardExpansion(let id): toggleCardExpansion(messageID: id)
+        case .connectCustomerChannel(let id, let profile, let sources):
+            return await failureText(connectCustomerChannel(projectID: id, profile: profile, sources: sources))
+        case .disconnectCustomerChannel(let id): return await failureText(disconnectCustomerChannel(projectID: id))
         }
         return nil
     }

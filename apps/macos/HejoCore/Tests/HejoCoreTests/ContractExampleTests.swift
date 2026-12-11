@@ -91,7 +91,7 @@ private func exampleBody(_ name: String) throws -> Data {
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(117개). 이벤트 단건 `event-*.json`(10)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(133개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -124,6 +124,37 @@ let pluginCases: [String: ExampleCase] = [
     "projects-update-workspace-busy.json": .plugin(.conflict(.projectBusy)) {
         .model(try await $0.updateProject(id: "proj_example_1", workspacePath: "/srv/example-home/Documents/landing"))
     },
+    // 10단계: 고객 채널(연결·해제·고객 주제·카드).
+    "customer-channel-put-ok.json": .plugin {
+        .model(try await $0.connectCustomerChannel(
+            projectID: "proj_example_5", profile: "mira", sources: ["instagram", "naver_talk"]))
+    },
+    "customer-channel-put-invalid-source.json": .plugin(.invalidValue) {
+        .model(try await $0.connectCustomerChannel(projectID: "proj_example_5", profile: "mira", sources: ["kakao"]))
+    },
+    "customer-channel-put-not-a-member.json": .plugin(.notAMember) {
+        .model(try await $0.connectCustomerChannel(projectID: "proj_example_5", profile: "nova", sources: ["instagram"]))
+    },
+    "customer-channel-put-in-use.json": .plugin(.conflict(.customerChannelInUse)) {
+        .model(try await $0.connectCustomerChannel(projectID: "proj_example_1", profile: "mira", sources: ["instagram"]))
+    },
+    "customer-channel-put-project-not-found.json": .plugin(.notFound(.project)) {
+        .model(try await $0.connectCustomerChannel(projectID: "proj_missing", profile: "mira", sources: ["instagram"]))
+    },
+    "customer-channel-delete-ok.json": .plugin { .model(try await $0.disconnectCustomerChannel(projectID: "proj_example_5")) },
+    "customer-channel-delete-project-not-found.json": .plugin(.notFound(.project)) {
+        .model(try await $0.disconnectCustomerChannel(projectID: "proj_missing"))
+    },
+    "projects-get-customer-channel.json": .plugin { .model(try await $0.project(id: "proj_example_5")) },
+    "topics-get-customer.json": .plugin { .model(try await $0.topic(id: "topic_example_11")) },
+    "topics-list-customer.json": .plugin { .model(try await $0.topics(projectID: "proj_example_5", limit: 30)) },
+    "messages-list-card.json": .plugin { .model(try await $0.messages(topicID: "topic_example_11", limit: 30)) },
+    "messages-list-card-unreadable.json": .plugin { .model(try await $0.messages(topicID: "topic_example_12", limit: 30)) },
+    // 카드 버튼 글자는 그대로 사용자 메시지로 보낸다(`to` 없음: 서버가 last_responder로 정한다).
+    "messages-send-customer-button.json": .plugin {
+        .model(try await $0.sendMessage(topicID: "topic_example_11", text: "승인"))
+    },
+
     "fs-complete-ok.json": .plugin { .model(try await $0.fsComplete(path: "~/Doc")) },
     "fs-complete-invalid.json": .plugin(.invalidWorkspace) { .model(try await $0.fsComplete(path: "/var/lo")) },
 
@@ -523,6 +554,12 @@ let excludedHermesExamples: Set<String> = [
     "toolsets-list-ok.json", "toolsets-toggle-ok.json", "toolsets-toggle-profile-not-found-404.json",
 ]
 
+/// 이벤트 10종 표 밖의 같은 이벤트 변형 예시 2개(10단계. `events.sse`에는 들어가지 않는다).
+let eventVariantExampleFiles: [(event: String, file: String)] = [
+    ("topic.updated", "event-topic-updated-customer.json"),
+    ("message.created", "event-message-created-card.json"),
+]
+
 /// 이벤트 10종의 계약 순서(11.2절 이벤트 표)와 단건 예시 파일.
 let eventExampleFiles: [(event: String, file: String)] = [
     ("message.created", "event-message-created.json"),
@@ -619,7 +656,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 120개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 133개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -629,7 +666,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 120)
+        #expect(checked == 133)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -648,12 +685,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 131: HTTP 120 + 이벤트 단건 10 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 146: HTTP 133 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
-        let events = Set(eventExampleFiles.map(\.file))
+        let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 131)
+        #expect(onDisk.count == 146)
+        #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
+        #expect(pluginCases.count == 133)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -671,7 +710,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(41행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(43행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -685,7 +724,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 41, "경로 표 행 수")
+        #expect(rows.count == 43, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {
@@ -765,11 +804,12 @@ struct ContractExampleTests {
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 
-    @Test("이벤트 단건 예시 10개: 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
+    @Test("이벤트 예시 12개(표 10 + 변형 2): 타입 있는 이벤트로 디코드하고 재인코드하면 예시 data와 같다")
     func eventExamplesDecodeAndReencode() throws {
         #expect(eventExampleFiles.count == 10)
+        #expect(eventVariantExampleFiles.count == 2)
         var checked = 0
-        for (name, file) in eventExampleFiles {
+        for (name, file) in eventExampleFiles + eventVariantExampleFiles {
             let example = try ExampleFiles.load("plugin", file)
             #expect(example.object["event"]?.stringValue == name, "\(file): event 이름")
             let data = try JSONEncoder().encode(try #require(example.object["data"]))
@@ -778,7 +818,7 @@ struct ContractExampleTests {
             #expect(try encodedPayload(event) == example.object["data"], "\(file): 재인코드가 data와 다르다")
             checked += 1
         }
-        #expect(checked == 10)
+        #expect(checked == 12)
     }
 
     @Test("events.sse: 1·7·64바이트 조각과 한 번에 전체로 나눠 넣어도 10종이 같은 순서·같은 id로 나온다")

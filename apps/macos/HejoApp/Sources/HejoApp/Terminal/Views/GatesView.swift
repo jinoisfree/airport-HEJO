@@ -35,6 +35,7 @@ struct GatesView: View {
                             Button("경로 복사") { model.submit(.copyWorkspacePath(projectID: project.id)) }
                                 .disabled(project.workspacePath.isEmpty)
                             Button("작업 폴더 바꾸기…") { model.submit(.showOverlay(.changeWorkspace(project.id))) }
+                            Button("고객 채널…") { model.submit(.showOverlay(.customerChannel(project.id))) }
                             Divider()
                             Button("이름 바꾸기…") { model.submit(.showOverlay(.renameProject(project.id))) }
                             Button("삭제…", role: .destructive) { model.submit(.showOverlay(.confirmDeleteProject(project.id))) }

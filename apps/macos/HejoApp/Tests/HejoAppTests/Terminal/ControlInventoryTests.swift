@@ -82,7 +82,8 @@ enum RepositoryFiles {
 
     // 규칙: 동작 이름 전부가 어떤 ID에 한 번 이상 대응한다(어느 컨트롤에도 속하지 않는 동작을 남기지 않는다).
     @Test func everyActionNameBelongsToSomeControl() {
-        let mapped = Set(TerminalControlMap.actions.values.flatMap { $0 })
+        // 10단계 고객 채널 동작은 임시 ID(`customerActions`)로 대응한다(controls.md 표로는 구현 담당이 나중에 옮긴다).
+        let mapped = Set(TerminalControlMap.actions.values.flatMap { $0 }).union(TerminalControlMap.customerActions.values.flatMap { $0 })
         let unmapped = Set(TerminalAction.Name.allCases).subtracting(mapped)
         #expect(unmapped.isEmpty, "대응 ID가 없는 동작: \(unmapped.map(\.rawValue).sorted())")
     }

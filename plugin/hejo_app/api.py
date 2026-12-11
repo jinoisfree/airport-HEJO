@@ -1,4 +1,4 @@
-"""공개 라우터: 계약 4절 경로 표 32행을 `/api/plugins/hejo_app` 접두 아래에 노출한다(접두는 마운트하는 쪽이 붙인다).
+"""공개 라우터: 계약 4절 경로 표을 `/api/plugins/hejo_app` 접두 아래에 노출한다(접두는 마운트하는 쪽이 붙인다).
 
 - 요청 본문·쿼리는 서비스가 직접 검사한다(FastAPI 422가 새어 나가지 않게 핸들러는 `Request`만 받는다).
 - 모든 오류는 `{"error": {code, message, details?}}` 한 모양이다(`HejoRoute`가 예외를 이 모양으로 바꾼다).
@@ -135,6 +135,16 @@ async def set_lead(request: Request) -> Response:
 @router.delete("/projects/{project_id}/lead", include_in_schema=False)
 async def clear_lead(request: Request) -> Response:
     return _ok(_svc().clear_lead(_p(request, "project_id")))
+
+
+@router.put("/projects/{project_id}/customer-channel", include_in_schema=False)
+async def put_customer_channel(request: Request) -> Response:
+    return _ok(_svc().put_customer_channel(_p(request, "project_id"), await _body(request)))
+
+
+@router.delete("/projects/{project_id}/customer-channel", include_in_schema=False)
+async def clear_customer_channel(request: Request) -> Response:
+    return _ok(_svc().clear_customer_channel(_p(request, "project_id")))
 
 
 # -- 주제 -------------------------------------------------------------------------------------------------------

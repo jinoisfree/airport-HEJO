@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,11 +16,12 @@ from . import CONTRACT_VERSION, PLUGIN_VERSION
 from . import attachments as attachments_mod, workspace as workspace_mod
 from .announce import Announcer
 from .clock import Clock, SystemClock
+from .customer_channel import CustomerChannelSync
 from .constants import EVENT_RETENTION_COUNT, SSE_KEEPALIVE_SECONDS, SSE_RETRY_MS
 from .engine import Engine
 from .events import EventBus
 from .hire import load_templates
-from .runner import HermesAdmin, HermesRunner
+from .runner import CustomerSessionReader, HermesAdmin, HermesRunner
 from .service import Service
 from .store import Store
 from .views import Views
@@ -38,10 +40,24 @@ class Runtime:
     runner: HermesRunner
     admin: HermesAdmin
     clock: Clock
+    customers: CustomerChannelSync | None = None
     keepalive_seconds: float = SSE_KEEPALIVE_SECONDS
     retry_ms: int = SSE_RETRY_MS
+    auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
+
+    def ensure_background(self) -> None:
+        """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
+        if not self.auto_poll or self.customers is None or self.customers.running:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.customers.start()
 
     async def shutdown(self) -> None:
+        if self.customers is not None:
+            await self.customers.stop()
         await self.engine.shutdown()
         self.store.close()
 
@@ -59,24 +75,32 @@ def build_runtime(
     retention: int = EVENT_RETENTION_COUNT,
     keepalive_seconds: float = SSE_KEEPALIVE_SECONDS,
     recover: bool = True,
+    customers: CustomerSessionReader | None = None,
+    poll: bool = False,
+    poll_seconds: float | None = None,
 ) -> Runtime:
-    """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다."""
+    """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다.
+
+    `customers`는 고객 세션 읽기 구현(10단계). 없으면 고객 채널 발견·가져오기를 하지 않는다. `poll`이 참이면 첫 `get_runtime()`에서
+    주기 작업이 시작된다(시험은 거짓으로 두고 `runtime.customers.run_once()`를 직접 부른다)."""
     clock = clock or SystemClock()
     store = Store(db_path_for(home), clock)
     bus = EventBus(store, retention=retention)
     views = Views(store)
     announcer = Announcer(store, bus, views)
     engine = Engine(store, bus, views, runner, announcer)
+    sync = CustomerChannelSync(store, bus, views, announcer, customers, clock, **({} if poll_seconds is None else {"poll_seconds": poll_seconds}))
     service = Service(
         store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
-        templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION,
+        templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION, customers=sync,
     )
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
     if recover:
         engine.recover()
-    return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, keepalive_seconds=keepalive_seconds)
+    return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
+                   keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None)
 
 
 _lock = threading.Lock()
@@ -112,8 +136,10 @@ def get_runtime() -> Runtime:
         if _current is None and _factory is not None:
             _current = _factory()
         if _current is None:
-            from .adapter import GatewayAdapter, process_hermes_home  # 어댑터만 Hermes를 (지연) import한다
+            from .adapter import GatewayAdapter, HermesCustomerSessions, process_hermes_home  # 어댑터만 Hermes를 (지연) import한다
 
             adapter = GatewayAdapter()
-            _current = build_runtime(process_hermes_home(), adapter, adapter)
-        return _current
+            _current = build_runtime(process_hermes_home(), adapter, adapter, customers=HermesCustomerSessions(), poll=True)
+        current = _current
+    current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
+    return current

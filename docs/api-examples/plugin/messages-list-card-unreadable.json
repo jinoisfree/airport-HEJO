@@ -1,0 +1,42 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_12/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "limit": 30
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "msg_example_46",
+        "topic_id": "topic_example_12",
+        "seq": 1,
+        "author_kind": "agent",
+        "author_profile": "mira",
+        "delivery_id": null,
+        "text": "카드를 읽지 못했어요",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:12:00Z",
+        "completed_at": "2026-01-01T00:12:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null
+      }
+    ],
+    "page": {
+      "limit": 30,
+      "before": null,
+      "after": null,
+      "bytes_capped": false
+    }
+  }
+}

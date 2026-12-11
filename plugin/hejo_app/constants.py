@@ -59,3 +59,11 @@ APPROVAL_TIMEOUT_DEFAULT = 300         # Hermes config_defaults: approvals.timeo
 # `none`은 `parse_reasoning_effort`가 `{"enabled": False}`로 받는 값이고 `PUT /api/config`는 문자열을 그대로 저장한다(8단계 확인).
 AGENT_REASONING_VALUES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 WORKSPACE_ROOT_META_KEY = "workspace_root"
+
+# 10단계(고객 채널, 계약 3절)
+CUSTOMER_POLL_SECONDS = 5
+CUSTOMER_TITLE_ID_CHARS = 6
+CUSTOMER_CARD_UNREADABLE_TEXT = "카드를 읽지 못했어요"
+CUSTOMER_CHANNEL_SOURCES = ("instagram", "naver_talk")
+CUSTOMER_TOOL_NAME = "conduit_show"                 # 고객 카드 도구 호출 이름(계약 1.9절)
+CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖에서 붙인 행의 `display_metadata` 키(계약 1.9절)

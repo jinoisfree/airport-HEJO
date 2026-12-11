@@ -1,0 +1,228 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_11/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "limit": 30
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "msg_example_41",
+        "topic_id": "topic_example_11",
+        "seq": 1,
+        "author_kind": "agent",
+        "author_profile": "mira",
+        "delivery_id": null,
+        "text": "고객 A님이 배송 일정을 문의했어요.",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:00:30Z",
+        "completed_at": "2026-01-01T00:00:30Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null
+      },
+      {
+        "id": "msg_example_42",
+        "topic_id": "topic_example_11",
+        "seq": 2,
+        "author_kind": "agent",
+        "author_profile": "mira",
+        "delivery_id": null,
+        "text": "승인 대기 · 인스타그램 DM · 고객 A\n\n고객 (1개)\n\n배송은 언제 시작되나요?\n\n보낼 답장\n안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다.\n\n근거: 배송 안내 문서 3항",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:01:00Z",
+        "completed_at": "2026-01-01T00:01:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": {
+          "cards": [
+            {
+              "type": "composed",
+              "sections": [
+                {
+                  "layout": "row",
+                  "items": [
+                    {
+                      "kind": "badge",
+                      "text": "승인 대기",
+                      "tone": "warning"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "인스타그램 DM · 고객 A"
+                    }
+                  ]
+                },
+                {
+                  "items": [
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "고객 (1개)"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "body",
+                      "text": "배송은 언제 시작되나요?"
+                    }
+                  ]
+                },
+                {
+                  "items": [
+                    {
+                      "kind": "divider"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "보낼 답장"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "body",
+                      "text": "안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다."
+                    }
+                  ]
+                },
+                {
+                  "items": [
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "근거: 배송 안내 문서 3항"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "next": [
+            "승인",
+            "거절",
+            "의견",
+            "종결"
+          ],
+          "markdown": "승인 대기 · 인스타그램 DM · 고객 A\n\n고객 (1개)\n\n배송은 언제 시작되나요?\n\n보낼 답장\n안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다.\n\n근거: 배송 안내 문서 3항"
+        }
+      },
+      {
+        "id": "msg_example_43",
+        "topic_id": "topic_example_11",
+        "seq": 3,
+        "author_kind": "user",
+        "author_profile": null,
+        "delivery_id": null,
+        "text": "승인",
+        "state": "completed",
+        "recipients": [
+          "mira"
+        ],
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:05:00Z",
+        "completed_at": "2026-01-01T00:05:00Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null
+      },
+      {
+        "id": "msg_example_44",
+        "topic_id": "topic_example_11",
+        "seq": 4,
+        "author_kind": "agent",
+        "author_profile": "mira",
+        "delivery_id": "dlv_example_41",
+        "text": "승인해서 답장을 보냈어요.",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:05:01Z",
+        "completed_at": "2026-01-01T00:05:10Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": null
+      },
+      {
+        "id": "msg_example_45",
+        "topic_id": "topic_example_11",
+        "seq": 5,
+        "author_kind": "agent",
+        "author_profile": "mira",
+        "delivery_id": null,
+        "text": "보냄 · 인스타그램 DM · 고객 A\n\n보낸 답장\n안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다.",
+        "state": "completed",
+        "recipients": null,
+        "cleared": false,
+        "error": null,
+        "created_at": "2026-01-01T00:05:12Z",
+        "completed_at": "2026-01-01T00:05:12Z",
+        "activities": [],
+        "activities_truncated": false,
+        "card": {
+          "cards": [
+            {
+              "type": "composed",
+              "sections": [
+                {
+                  "layout": "row",
+                  "items": [
+                    {
+                      "kind": "badge",
+                      "text": "보냄",
+                      "tone": "good"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "인스타그램 DM · 고객 A"
+                    }
+                  ]
+                },
+                {
+                  "items": [
+                    {
+                      "kind": "divider"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "caption",
+                      "text": "보낸 답장"
+                    },
+                    {
+                      "kind": "text",
+                      "role": "body",
+                      "text": "안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다."
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "next": [],
+          "markdown": "보냄 · 인스타그램 DM · 고객 A\n\n보낸 답장\n안녕하세요, 고객 A님. 주문 확인 후 영업일 기준 2일 안에 발송해 드립니다."
+        }
+      }
+    ],
+    "page": {
+      "limit": 30,
+      "before": null,
+      "after": null,
+      "bytes_capped": false
+    }
+  }
+}

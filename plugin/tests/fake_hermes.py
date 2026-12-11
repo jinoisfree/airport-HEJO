@@ -234,6 +234,11 @@ class FakeHermes:
     def add_profile(self, name: str, display_name: str, role: str | None = None) -> None:
         self.profiles[name] = HermesProfile(name, display_name, role, "model-example-1")
 
+    def bind_session(self, hermes_session_id: str, profile: str) -> None:
+        """그 프로필의 state.db에 이미 있는 세션(고객 세션 등, HEJO가 열지 않음)을 알린다. 다른 프로필로 이어 쓰려 하면 `HermesError`."""
+        with self._lock:
+            self.sessions[hermes_session_id] = profile
+
     def script(self, profile: str, *steps: Any) -> None:
         """그 직원의 **다음 턴 하나**의 동작을 정한다(여러 번 부르면 턴 순서대로 쓴다). 없으면 기본 동작."""
         self._scripts.setdefault(profile, []).append(list(steps))
@@ -288,6 +293,10 @@ class FakeHermes:
             attachments=[self._describe(a) for a in request.attachments],
         )
         sid = request.session.hermes_session_id
+        owner = self.sessions.get(sid)
+        if owner is not None and owner != request.session.profile:
+            # 실제 어댑터는 `session.resume {session_id, profile}`로 그 프로필의 state.db에서 세션을 찾는다. 프로필이 다르면 Hermes는 못 찾는다(4007).
+            raise HermesError(f"session.resume: session not found in profile {request.session.profile} (4007)")
         intr = asyncio.Event()
         with self._lock:
             self._intr[sid] = (asyncio.get_running_loop(), intr)

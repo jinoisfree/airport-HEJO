@@ -26,6 +26,7 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
     yield hermes_home
+    home_guard.clear_read_only()
     home_guard.assert_clean()
 
 

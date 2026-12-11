@@ -64,11 +64,14 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
     public var updatedAt: String
     /// 프로젝트 작업 폴더(서버의 절대 경로, `~` 펼친 값). 키가 없는 응답은 `""`.
     public var workspacePath: String
+    /// 고객 채널 연결(10단계). 연결이 없거나 키가 없는 응답은 `nil`.
+    public var customerChannel: CustomerChannel?
 
     public init(
         id: String, name: String, description: String = "", leadProfile: String? = nil,
         status: ProjectStatus, topicCount: Int, members: [Member] = [],
-        createdAt: String, updatedAt: String, workspacePath: String = ""
+        createdAt: String, updatedAt: String, workspacePath: String = "",
+        customerChannel: CustomerChannel? = nil
     ) {
         self.id = id
         self.name = name
@@ -80,10 +83,12 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.workspacePath = workspacePath
+        self.customerChannel = customerChannel
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, status, members
+        case customerChannel = "customer_channel"
         case leadProfile = "lead_profile"
         case topicCount = "topic_count"
         case createdAt = "created_at"
@@ -104,6 +109,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         createdAt = try c.decode(String.self, forKey: .createdAt)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath) ?? ""
+        customerChannel = try c.decodeIfPresent(CustomerChannel.self, forKey: .customerChannel)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -118,6 +124,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(workspacePath, forKey: .workspacePath)
+        try c.encode(customerChannel, forKey: .customerChannel)
     }
 }
 
@@ -177,12 +184,15 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
     public var createdAt: String
     public var updatedAt: String
     public var lastMessageAt: String?
+    /// 고객 채널에서 만든 주제의 출처(10단계). 그 밖의 주제는 `nil`.
+    public var origin: TopicOrigin?
 
     public init(
         id: String, projectID: String, title: String, flightNo: Int, flightCode: String,
         status: TopicStatus, archived: Bool = false, agents: [String] = [],
         defaultRecipient: DefaultRecipient? = nil, pendingCount: Int = 0,
-        createdAt: String, updatedAt: String, lastMessageAt: String? = nil
+        createdAt: String, updatedAt: String, lastMessageAt: String? = nil,
+        origin: TopicOrigin? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -197,6 +207,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.lastMessageAt = lastMessageAt
+        self.origin = origin
     }
 
     /// 글자판 5칸 표시 문자열. `flightNo`가 1보다 작은 비정상 값이면 `FlightNumber.invalidBoardText`.
@@ -214,6 +225,26 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case lastMessageAt = "last_message_at"
+        case origin
+    }
+
+    /// `origin` 키가 없는 응답(이전 서버)은 `nil`로 읽는다.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        projectID = try c.decode(String.self, forKey: .projectID)
+        title = try c.decode(String.self, forKey: .title)
+        flightNo = try c.decode(Int.self, forKey: .flightNo)
+        flightCode = try c.decode(String.self, forKey: .flightCode)
+        status = try c.decode(TopicStatus.self, forKey: .status)
+        archived = try c.decode(Bool.self, forKey: .archived)
+        agents = try c.decode([String].self, forKey: .agents)
+        defaultRecipient = try c.decodeIfPresent(DefaultRecipient.self, forKey: .defaultRecipient)
+        pendingCount = try c.decode(Int.self, forKey: .pendingCount)
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        lastMessageAt = try c.decodeIfPresent(String.self, forKey: .lastMessageAt)
+        origin = try c.decodeIfPresent(TopicOrigin.self, forKey: .origin)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -231,6 +262,7 @@ public struct Topic: Sendable, Equatable, Codable, Identifiable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(lastMessageAt, forKey: .lastMessageAt)
+        try c.encode(origin, forKey: .origin)
     }
 }
 
@@ -270,13 +302,16 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var activities: [Activity]
     /// 활동이 50개를 넘어 오래된 것을 버렸으면 `true`.
     public var activitiesTruncated: Bool
+    /// 고객 채널이 붙인 카드(10단계). 가져온 직원 메시지 중 카드가 있는 것만 채워지고 나머지는 `nil`(카드를 읽지 못해도 `nil`, `text`가 대신 보인다).
+    public var card: CustomerCard?
 
     public init(
         id: String, topicID: String, seq: Int, authorKind: AuthorKind,
         authorProfile: String? = nil, deliveryID: String? = nil, text: String,
         state: MessageState, recipients: [String]? = nil, cleared: Bool = false,
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
-        activities: [Activity] = [], activitiesTruncated: Bool = false
+        activities: [Activity] = [], activitiesTruncated: Bool = false,
+        card: CustomerCard? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -293,10 +328,11 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.completedAt = completedAt
         self.activities = activities
         self.activitiesTruncated = activitiesTruncated
+        self.card = card
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error, activities
+        case id, seq, text, state, recipients, cleared, error, activities, card
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -324,6 +360,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         completedAt = try c.decodeIfPresent(String.self, forKey: .completedAt)
         activities = try c.decodeIfPresent([Activity].self, forKey: .activities) ?? []
         activitiesTruncated = try c.decodeIfPresent(Bool.self, forKey: .activitiesTruncated) ?? false
+        // 카드는 관대하게 읽는다: `card` 키가 없거나 `null`이면 `nil`, 객체가 아니면 `nil`(그래도 메시지는 `text`로 보인다).
+        card = (try? c.decodeIfPresent(CustomerCard.self, forKey: .card)).flatMap { $0 }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -343,6 +381,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encode(completedAt, forKey: .completedAt)
         try c.encode(activities, forKey: .activities)
         try c.encode(activitiesTruncated, forKey: .activitiesTruncated)
+        try c.encode(card, forKey: .card)
     }
 }
 

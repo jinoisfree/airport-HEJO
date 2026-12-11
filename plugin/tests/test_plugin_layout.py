@@ -61,7 +61,7 @@ async def test_mounted_router_serves_requests_through_asgi_client(hermes_home):
     async with make_env(hermes_home) as env:
         assert [r.path for r in env.app.routes if r.path.endswith("/health")] == [f"{MOUNT_PREFIX}/health"]
         body = await env.ok(await env.get("/health"))
-        assert body["contract_version"] == "1" and body["schema_version"] == 2
+        assert body["contract_version"] == "1" and body["schema_version"] == 3
 
 
 def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, hermes_home):

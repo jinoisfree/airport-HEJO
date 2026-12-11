@@ -18,6 +18,7 @@
     "description": "",
     "workspace_path": "/srv/example-home/Documents/blog",
     "lead_profile": "mira",
+    "customer_channel": null,
     "status": "OPEN",
     "topic_count": 0,
     "members": [

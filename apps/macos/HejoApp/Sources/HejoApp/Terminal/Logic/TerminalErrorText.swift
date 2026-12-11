@@ -12,6 +12,8 @@ enum TerminalErrorText {
         case .conflict(.topicBusy, _): return "이 주제에 진행 중이거나 대기 중인 일이 있어 지금은 보관할 수 없어요."
         case .conflict(.topicArchived, _): return "보관된 주제예요."
         case .conflict(.alreadyResolved, _): return "이미 응답된 요청이에요."
+        case .conflict(.customerChannelInUse, _): return CustomerChannelText.inUse
+        case .invalidValue(let message) where message.details["field"]?.stringValue == "sources": return CustomerChannelText.sourcesRequired
         case .attachmentTooLarge: return "첨부 하나는 \(AttachmentRules.limitText)까지 올릴 수 있어요."
         case .tooManyAttachments:
             return "첨부가 너무 많아요. 이미지는 \(ContractConstants.attachmentMaxImages)개, 전체는 \(ContractConstants.attachmentMaxTotal)개까지예요."

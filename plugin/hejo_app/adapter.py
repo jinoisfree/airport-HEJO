@@ -24,9 +24,10 @@ import itertools
 import json
 import os
 import threading
+import sqlite3
 import urllib.parse
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload
 from .runner import (
@@ -34,6 +35,9 @@ from .runner import (
     AppliedItem,
     HermesConfirmationRequired,
     AppliedSettings,
+    CustomerRow,
+    CustomerSession,
+    CustomerSessionsUnavailable,
     HermesError,
     HermesProfile,
     HermesProfileExists,
@@ -225,7 +229,9 @@ class GatewayAdapter:
         if not force_resume and key in self._runtime_ids:
             return self._runtime_ids[key]
         self._ensure_capabilities()
-        result = self._rpc("session.resume", {"session_id": ref.hermes_session_id})
+        # `profile`을 넘겨야 Hermes가 그 프로필의 state.db에서 세션을 찾는다(안 넘기면 시작 프로필 DB만 본다 → 고객 세션은 4007). 저장한 id(고객 세션은 뿌리 id)를
+        # 그대로 준다: Hermes가 압축 tip으로 이어 준다(계약 1.9절). tip을 구해 넘기거나 저장 id를 덮어쓰지 않는다.
+        result = self._rpc("session.resume", {"session_id": ref.hermes_session_id, "profile": ref.profile})
         runtime_id = str(result["session_id"])
         self._runtime_ids[key] = runtime_id
         return runtime_id
@@ -492,3 +498,98 @@ class GatewayAdapter:
             failure = HermesError(f"Hermes 프로젝트 등록 실패: {type(exc).__name__}")
             failure.reason = type(exc).__name__
             raise failure from exc
+
+
+class HermesCustomerSessions:
+    """`CustomerSessionReader`의 실제 구현(10단계, 계약 2절·16절): 연결 프로필의 Hermes `state.db`를 `hermes_state.SessionDB(read_only=True)`로
+    **읽기만** 한다. 프로필 홈은 `register_project`와 같은 `hermes_cli.profiles.get_profile_dir`다. `hermes_state`는 호출 때 지연 import한다.
+
+    라이브러리를 import할 수 없거나·DB가 없지 않은데 열 수 없거나·잠겼거나·Hermes의 이름이 바뀌었으면 `CustomerSessionsUnavailable`(사유 코드)이고
+    발견 주기가 그 주기만 건너뛴다. `state.db` 파일이 아직 없으면 오류가 아니라 빈 결과다(고객이 아직 없음).
+    """
+
+    PAGE = 200
+
+    def _db_path(self, profile: str) -> Path:
+        try:
+            from hermes_cli.profiles import get_profile_dir  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise CustomerSessionsUnavailable("hermes_import_failed") from exc
+        try:
+            return Path(get_profile_dir(profile)) / "state.db"
+        except Exception as exc:  # noqa: BLE001 - 잘못된 프로필 이름 등
+            raise CustomerSessionsUnavailable("profile_dir_unresolved") from exc
+
+    def _read(self, profile: str, work: Callable[[Any], Any], empty: Any) -> Any:
+        path = self._db_path(profile)
+        try:
+            from hermes_state import SessionDB  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise CustomerSessionsUnavailable("hermes_import_failed") from exc
+        if not path.is_file():
+            return empty
+        try:
+            with SessionDB(path, read_only=True) as db:
+                return work(db)
+        except CustomerSessionsUnavailable:
+            raise
+        except (AttributeError, TypeError) as exc:  # Hermes의 이름·시그니처가 바뀜(버전 차이)
+            raise CustomerSessionsUnavailable("hermes_api_changed") from exc
+        except sqlite3.OperationalError as exc:
+            text = str(exc).lower()
+            raise CustomerSessionsUnavailable("db_locked" if "locked" in text or "busy" in text else "db_error") from exc
+        except sqlite3.Error as exc:
+            raise CustomerSessionsUnavailable("db_error") from exc
+        except Exception as exc:  # noqa: BLE001 - 읽기 실패는 사유 코드만 올린다(예외 메시지·경로는 올리지 않는다)
+            raise CustomerSessionsUnavailable("read_failed") from exc
+
+    def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]:
+        def work(db: Any) -> list[CustomerSession]:
+            found: list[tuple[float, CustomerSession]] = []
+            offset = 0
+            while True:
+                page = db.list_sessions_rich(
+                    sources=list(sources), include_children=False, project_compression_tips=False,
+                    include_archived=True, include_hidden=True, limit=self.PAGE, offset=offset,
+                )
+                for row in page:
+                    session_id = row["id"]
+                    lineage = db.get_compression_lineage(session_id)
+                    if lineage and lineage[0] != session_id:
+                        continue  # 압축으로 이어진 뒤쪽 세션
+                    source = row.get("source")
+                    if source not in sources:
+                        continue
+                    found.append((float(row.get("started_at") or 0), CustomerSession(
+                        id=str(session_id), source=str(source), cwd=row.get("cwd") or None, title=row.get("title") or None)))
+                if len(page) < self.PAGE:
+                    break
+                offset += self.PAGE
+            found.sort(key=lambda item: item[0])  # 오래된 고객부터(편명이 문의 순서를 따르게)
+            return [session for _, session in found]
+
+        return self._read(profile, work, [])
+
+    def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]:
+        def work(db: Any) -> list[CustomerRow]:
+            rows: list[CustomerRow] = []
+            seen: set[Any] = set()
+            for segment in db.get_compression_chain(root_session_id):
+                for row in db.get_messages(segment, include_compacted=True):
+                    if row.get("_compressed_summary"):
+                        continue
+                    identity = row.get("message_uid") or row["id"]
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    metadata = row.get("display_metadata")
+                    rows.append(CustomerRow(
+                        id=int(row["id"]), role=str(row.get("role") or ""), message_uid=row.get("message_uid") or None,
+                        content=row.get("content") if isinstance(row.get("content"), str) else None,
+                        tool_calls=tuple(c for c in (row.get("tool_calls") or ()) if isinstance(c, dict)),
+                        display_metadata=metadata if isinstance(metadata, dict) else None,
+                        timestamp=float(row.get("timestamp") or 0),
+                    ))
+            return rows
+
+        return self._read(profile, work, [])

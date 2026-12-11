@@ -12,7 +12,7 @@
     "plugin": "hejo_app",
     "version": "1.0.0",
     "contract_version": "1",
-    "schema_version": 2,
+    "schema_version": 3,
     "db_epoch": "a1b2"
   }
 }
