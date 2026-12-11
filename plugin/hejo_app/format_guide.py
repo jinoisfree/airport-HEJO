@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from . import errors
@@ -45,9 +46,29 @@ def set_enabled(store: Store, enabled: bool) -> bool:
     return enabled
 
 
+def _customer_topic(store: Store, topic_id: str) -> bool:
+    """고객 채널 주제(`origin.kind == "customer"`, 묶인 고객 세션이 있는 주제)인지."""
+    row = store.one("SELECT origin, origin_session_id FROM topics WHERE id = ?", (topic_id,))
+    if row is None:
+        return False
+    if row["origin_session_id"] is not None:
+        return True
+    try:
+        origin = json.loads(row["origin"]) if row["origin"] else None
+    except ValueError:
+        return False
+    return isinstance(origin, dict) and origin.get("kind") == "customer"
+
+
 def needed(store: Store, session: Any) -> bool:
-    """이번 전달에 안내를 붙일지: 설정이 켜져 있고 이 세션에 아직(또는 압축 뒤로는 아직) 붙이지 않았을 때."""
-    return session["format_guide_sent_at"] is None and get(store)
+    """이번 전달에 안내를 붙일지: 설정이 켜져 있고 이 세션에 아직(또는 압축 뒤로는 아직) 붙이지 않았을 때.
+
+    고객 채널 주제에는 설정과 무관하게 붙이지 않는다. 고객 채널 도구는 카드 뒤 첫 사장 메시지가 버튼 글자와
+    정확히 같은지로 선택을 확인하므로, 앞에 글이 붙으면 선택이 거부된다. 붙이지 않으므로 표시도 적지 않는다.
+    """
+    if session["format_guide_sent_at"] is not None or not get(store):
+        return False
+    return not _customer_topic(store, session["topic_id"])
 
 
 def with_guide(context_block: str | None) -> str:
@@ -59,5 +80,8 @@ def mark_sent(store: Store, session_id: str) -> None:
 
 
 def clear_mark(store: Store, session_id: str) -> None:
-    """압축 뒤 첫 전달에 다시 붙이도록 표시를 지운다."""
+    """압축 뒤 첫 전달에 다시 붙이도록 표시를 지운다. 고객 채널 주제의 표시는 바꾸지 않는다(안내를 붙이지 않는 주제)."""
+    topic_id = store.scalar("SELECT topic_id FROM topic_sessions WHERE id = ?", (session_id,))
+    if topic_id is None or _customer_topic(store, topic_id):
+        return
     store.run("UPDATE topic_sessions SET format_guide_sent_at = NULL WHERE id = ?", (session_id,))

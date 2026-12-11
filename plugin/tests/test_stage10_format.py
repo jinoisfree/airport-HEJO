@@ -263,7 +263,7 @@ async def test_guide_is_marked_once_hermes_took_the_turn_even_if_the_turn_then_f
 
 
 @async_test
-async def test_guide_is_attached_to_customer_channel_topics_too(tmp_path):
+async def test_guide_is_never_attached_to_customer_channel_topics(tmp_path):
     async with make_env(tmp_path / "h") as env:
         _, tid = await _customer_topic(env)
         env.fake.script("mira", Delta("답장을 보냈어요."), Complete())
@@ -272,8 +272,8 @@ async def test_guide_is_attached_to_customer_channel_topics_too(tmp_path):
         await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "한 번 더"}), 201)
         await env.idle()
         first, second = [c["context_block"] for c in env.fake.calls_of("run_turn")]
-        assert first == format_guide.GUIDE_TEXT and second is None
-        assert "고객에게 보내는 글" in first  # 고객 채널 주제의 안내에 금지가 들어 있다
+        assert first is None and second is None  # 버튼 글자 앞에 아무것도 붙지 않는다
+        assert sent_at(env, tid, "mira") is None  # 붙이지 않았으니 표시도 바꾸지 않는다
         assert [c["text"] for c in env.fake.calls_of("run_turn")] == ["승인", "한 번 더"]
 
 
