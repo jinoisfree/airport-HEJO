@@ -283,3 +283,179 @@ REQ-03과 REQ-11은 파일이 겹치지 않아 따로 커밋했다. 각 커밋�
 | GATEFIX | claude-opus-5-5 · medium | `scripts/hermes/{gate_read.py,gate-read.sh,fake_hermes_server.py,README.md}` |
 | PICKER | claude-opus-5-5 · medium | `Terminal/Views/{ComposerView,ComposerPickers,ProviderGlyph}.swift`, `Tests/.../Terminal/ComposerPickerTests.swift` |
 | AGENTSET | claude-opus-5-5 · medium | `Settings/Model/AgentModelChoice.swift`, `Settings/Views/AgentTabViews.swift`, `Tests/.../Settings/ModelChoiceTests.swift` |
+
+---
+
+# 남은 구현 묶음 보고 (handoff-all.md: 2차 무빙워크·토큰 집계 + 3차 활주로)
+
+- 실행 원본은 [handoff-all.md](handoff-all.md)이고, 지문 `2fe1921f…`이 고정 사본과 같다. 내용 원본은 [handoff-2.md](handoff-2.md)(보완 5, `ee4c53f8…`)와 [handoff-3.md](handoff-3.md)(보완 2, `fb53aa02…`)다.
+- 시작 기준은 `83292e6`이고 시작할 때 작업 트리에 계획 문서만 있었다. 시안 지문은 `people-mock.html b54ca8bd…`, `runway-mock.html cc77c437…`로 일치했다.
+- 갈래 여섯(BELT·PEOPLE·USAGE·RUNLOGIC·RUNDRAW·RUNAPP)을 동시에 시작했다. 모두 하위 에이전트였고 claude-opus-5-5 · medium이다.
+
+## 1. 커밋
+
+| 커밋 | 내용 |
+| --- | --- |
+| `9d286cf` | contract: `GET /projects/{project_id}/usage`, `ProjectUsage`, `completed.tokens`와 턴 토큰 측정 규칙, `deliveries.tokens`(스키마 3 안의 열 추가), 예시 3개 |
+| `72cd249` | 12개 파일의 판 이력 주석 삭제(V-5, 코드 변경 없음, C3 통과 뒤) |
+| `150e242` | 공유 타입 `Terminal/Belt/BeltTypes.swift`, `Terminal/Runway/RunwayTypes.swift` |
+| `4d80dc2` | USAGE: 플러그인 토큰 기록과 합계 경로, HejoCore 읽기, `BeltUsageStore` |
+| `65950a0` | PEOPLE: 사람 그림 |
+| `825e757` | BELT: 벨트 계산·화면·2배 확대, 옛 `MovingWalkView` 삭제 |
+| `ada2cf1` | RUNLOGIC: 활주로 계산(흐름과 소동) |
+| `3d886ab` | RUNDRAW: 활주로 그림 |
+| `98bc64b` | RUNAPP: 상태 → 장면 명령, 새 활주로 화면, 옛 이륙 코드 삭제, 펫 알림, 토큰 값 연결 |
+| `5186eb0` | 계획 문서(내용 수정 없음) |
+
+**계약 변경 확인.**
+
+① `git diff 83292e6..9d286cf -- docs/api-contract.md docs/api-examples`는 계약 13줄 추가·1줄 변경, 예시 새 파일 3개다. handoff-2.md 4절과 한 항목씩 대조했다.
+
+| 4절 항목 | 계약 반영 |
+| --- | --- |
+| 경로 표 한 줄 | 성공 예시 `projects-usage-ok`, 실패 예시 `-invalid-since`·`-not-found` |
+| 5절 리소스 | `ProjectUsage {project_id, since, total_tokens, turns}` |
+| 6절 규칙 | `since` 400, 404, 같은 시각 포함, 기록 없음 0 |
+| 2절 | `completed`의 `tokens` 칸과 '턴 토큰 측정' 규칙 1–6 |
+| 1절 사용 범위 표 | `session.create`·`session.resume` 응답의 `message_count`·`info.usage.total`을 읽는다는 줄 |
+| 10절 | 스키마 3 안의 `deliveries.tokens` 문단 |
+
+유일한 변경 줄은 2절 `completed` 행에 `tokens` 칸을 더한 것이다. 기존 경로·예시·이벤트 모양은 바뀌지 않았다. SSE 이벤트는 추가하지 않았다.
+
+② `git diff --stat 9d286cf..HEAD -- docs/api-contract.md docs/api-examples`는 빈 출력이다. 맡은 주제 확인에 쓰는 `GET /topics/{topic_id}`는 기존 계약이다.
+
+## 2. 2차 절 (REQ-HV11-18·19·20)
+
+| REQ·AC | 구현 | 근거 시험 |
+| --- | --- | --- |
+| 18.AC-01 그림 | `Terminal/Belt/Draw/`(`BeltPainter`, `PersonFigurePainter`, `SwatPainter`, `FighterPainter`, `BeltFigure`, `BeltSketch`). 시안의 `person`·`swat`·`swat2`·`fighter`·`JOBS`·`FUNS`를 같은 좌표·순서로 옮겼다 | `BeltDrawTests` 11개: 종류마다 비어 있지 않음, 모든 쌍이 서로 다름, 뒤집기는 거울상, 시간 `nil`이면 멈춤, 넘어짐, 따로 그리기 |
+| 18.AC-02 움직임 | `Belt/Logic/BeltSimulation.swift` | `BeltSimulationTests`(60초 동안 매 걸음: 겹치지 않음, 뛰는 사람 ≤1, 뛰는 사람이 있으면 걷는 사람 ≥1, 스치면 밀림과 느낌표) |
+| 18.AC-03 추격 | 결과를 추격 시작 때 정한다(넘어짐 0.3, 넘어지지 않으면 4/7 검거), 검거 목표 지점을 먼저 뽑음 | 아래 집계 표 |
+| 18.AC-04 사람 수 | `BeltCrowd.count(forTokens:)` | 0·299,999·300,000·999,999·1,000,000·읽기 실패 → 11·11·15·15·20·11 |
+| 18.AC-05 같은 날 같은 사람들 | 씨앗 `"프로젝트ID\|yyyy-MM-dd"`(기기 시간대) | 같은 입력이면 같은 구성, 날짜나 프로젝트가 다르면 다름 |
+| 18.AC-06 동작 줄이기 | 멈춘 장면 | 시간이 흘러도 같고 추격이 시작되지 않음 |
+| 18.AC-07 부담 | 창·벨트가 안 보이면 멈춤 | 25명 장면에서 계산 한 걸음 중앙값 0.09–0.18ms, 그림 경로 만들기 중앙값 0.37–0.55ms(기준 4ms). 안 보이면 걸음 수가 늘지 않음 |
+| 18.AC-08 옛 코드 | `MovingWalkView`와 동그라미 승객 삭제 | 제품 소스 검색 0건, 벨트 화면을 쓰는 곳은 `TerminalRootView` 한 곳 |
+| 18.AC-09 | 보조 기술에서 숨김 | 벨트 뷰가 접근성 요소가 아님(아래 '미검증' 참고) |
+| 19.AC-01·03 | `api.py`·`service.py` 합계 경로 | `test_usage_tokens.py`: 정상, `since` 400(7가지), 404, 기록 없음 0, 경계 |
+| 19.AC-02 | 어댑터가 런타임별 시작값을 메모리에만 둔다(규칙 1–7) | ①–⑨, 호출 순서(`prompt.submit` 1회, 4001이면 거절 1 + 성공 1, `session.usage` 0회, 기준 커밋 어댑터와 RPC 목록이 같음) |
+| 19 저장 | `store.py` `_ensure_delivery_tokens`(PRAGMA 확인 뒤 ALTER, 번호 3 유지) | 열 생성, 다시 열어도 같음. 세 단계 되돌리기: `git archive 83292e6`로 꺼낸 기준 코드를 하위 프로세스로 돌려 100 → NULL → 50·30. 임시 폴더는 지우고 지워졌는지 확인 |
+| 19.AC-04 | `Terminal/Logic/BeltUsageStore.swift`. 모델 연결은 `TerminalModel` | `BeltUsageTests`(선택 1회, 완료 1회, 10초 모으기, 늦은 응답 버림, 실패 0, 날짜 바뀜), `BeltUsageStoreWiringTests`(모의 서버에서 `GET /projects/{id}/usage` 1회와 값 반영) |
+| 19.AC-05 | 토큰 수만 저장, 로그에 값 없음 | DB 덤프와 로그에 사용량 세부가 없음 |
+| 20.AC-01–05 | `Belt/Views/`(`MovingBeltView`, `BeltRuntime`, `BeltControl`) | `BeltRuntimeTests`, `MovingBeltWindowTests`(실제 창): 폭 2배, 다른 칸의 틀 불변, 다시 누름·Esc·바깥 누름으로 복원, 바깥 누름이 아래 단추를 누르지 않음, 장면이 이어짐, 프로젝트 변경·창 닫기에 복원, 손 모양 커서 |
+
+**추격 집계**(씨앗 고정, 끝난 추격 각 2,000번. 폭 안이라 상수를 조정하거나 다시 돌리지 않았다):
+
+| 벨트 길이 | 검거 | 넘어짐 | 검거 지점 앞·가운데·뒤 | 넘어진 뒤 검거까지 최대 |
+| --- | --- | --- | --- | --- |
+| 480(실제 크기) | 1,408 (70.4%) | 599 (29.95%) | 482 · 559 · 367 | 0.20초 |
+| 240(2배) | 1,374 (68.7%) | 611 (30.55%) | 519 · 565 · 290 | 0.20초 |
+
+인원 2–5, 캐릭터 5종의 차례, 둘레 말풍선이 모두 나왔다.
+
+**전달이 끝난 시각 열**은 `deliveries.finished_at`이다. 기준 커밋의 `hejo_app` INSERT 30개는 모두 열 이름을 적어 넣는 방식이어서, 이전 판 코드는 새 열을 건드리지 않는다.
+
+**Hermes 사용량 가정의 확인**(소스 읽기만, `hermes-agent`):
+- HEJO가 쓰는 cold resume 경로(`tui_gateway/methods_session.py:976-996`)의 응답(`_lazy_resume_info`, `server.py:2831-2839`)에는 `usage`가 없다. 살아 있는 런타임을 다시 쓰는 경우는 에이전트가 있을 때만 `usage.total`이 실린다(`server.py:3091-3106`, `2273-2278`).
+- 나중에 만들어지는 에이전트의 누적값은 0에서 시작한다(`agent/agent_init.py:2345`).
+- 소스로는 규칙 2를 '0'으로 좁힐 근거가 있다. 하지만 커밋된 계약 문장과 수락 시험 19.AC-02 ④가 '모름'을 요구하므로 좁히지 않았다. 그래서 실제 Hermes에서는 플러그인을 다시 시작하거나 런타임이 다시 만들어진 뒤의 첫 턴이 늘 `NULL`이 된다(덜 세는 쪽, AC-06의 허용 범위). 좁힐지는 계획 담당이 판단한다.
+
+**HejoCore 변경 한 가지.** 공용 `HTTPCore`가 쿼리 값의 `+`를 `%2B`로 바꾸게 했다. 이것이 없으면 `since=…+09:00`의 `+`가 공백으로 읽혀 모든 요청이 400이 된다. 다른 경로의 쿼리 값에도 적용되며 HejoCore 시험 188개가 통과했다.
+
+**시안 비교 그림**(저장소 밖): `/tmp/hv11-people-mock-8x.png`(시안), `/tmp/hv11-people-sheet-{passengers,staff,swat,fun}.png`(앱), `/tmp/hv11-people-scene-*.png`. POLICE 글자는 시안 브라우저 그림에서 일부가 빠져 보이는데, 앱은 다 보인다(작은 글자 렌더 차이).
+
+**시안과 다르게 정한 것.**
+- 시안의 피하기 규칙만으로는 사람이 옆 간격 약 0으로 앞사람을 지나갔다(측정). 그래서 움직인 뒤 한 번 더 정리한다. 지나칠 때 옆 간격은 최소 3.5다.
+- 재미있는 캐릭터가 유일한 걷는 사람을 차지하면 다른 한 명을 걷게 한다.
+- 동작 줄이기에서는 12초를 미리 돌리지 않은 처음 자리 장면이다.
+- 확대 때 바탕과 그림자를 더했다.
+
+## 3. 3차 절 (REQ-HV11-21–24)
+
+| REQ·AC | 구현 | 근거 시험 |
+| --- | --- | --- |
+| 21.AC-02·03 버스·승객 | `Runway/Logic/Flow/` | `RunwayBoardingTests`(평소 120초: 버스 순환, 한 번에 3–9명, 간격이 일정하지 않음, 앞사람과 거리, 계단 끝에서 사라짐, 특공대 0) |
+| 21.AC-04·05 기체·정비 | 같은 곳 | 기체가 1→2→3→4→5→1 차례, 종류별 정비 무리 |
+| 21.AC-01·05–08 그림 | `Runway/Draw/`(Craft·Ground) | `RunwayCraftDrawTests`·`RunwayGroundDrawTests` 18개: 기체 다섯·버스·계단차·발사탑·외계인·저녁·낮이 비어 있지 않고 서로 다름, 낮에는 전조등 화소 0, 유도로·대기 비행기·안내 글자 없음 |
+| 21.AC-07, 22.AC-02 | 점멸등, 편명 빛 | 밝기가 시간·자리에 따라 바뀜, 편명 글자를 그림, x = 너비/2 + 150 |
+| 22.AC-01–03 | 흐름 | `RunwayPhaseTests`(물러남, 깃발, 종류별 이륙, 새 기체 도착) |
+| 22.AC-01–09 상태 | `Terminal/Logic/RunwayDirector.swift`, `Terminal/Model/RunwayStage.swift` | `RunwayDirectorTests`: ①–⑫를 무대 단위와 모의 서버 모델 시험(정상 종료·커서 만료로 다시 연결)으로 확인. ⑪은 단건 조회 정확히 1회, 실패하면 다음 연결 때 다시, 프로젝트·필터 전환에서는 0회. ⑫는 하차 대기 중 이륙 신호를 받은 뒤 DEPARTED 스냅샷·조회·삭제가 와도 취소되지 않고 이륙 1회 |
+| 22.AC-09 펫 | `TakeoffTracker`의 알림 차례 목록(`noticeBacklog`, 장면과 무관), `PetStateSource` | `PetTakeoffNoticeTests`: 겹친 이륙 3개가 각각 알림 1번씩 도착 순서대로 나오고, 재생은 늘지 않음 |
+| 23.AC-02 빠른 끝 | RUNLOGIC 안에서 흐름과 소동을 이음(`heistHoldsTakeoff`) | 씨앗 12개: 이륙 전 강도 전원 하차, 버스 조 ≥1이 다시 탐, 도보 조 ≥1이 달아남, 이륙 1회. 소동 없으면 물러남 직후 이륙 |
+| 23.AC-01 | 뒤늦은 경찰 | 우주선·UFO에서만 차량 셋과 특공대 다섯, 탄식 다섯, 떠남 |
+| 23.AC-02·04 | 강도 소동 | 우주선·UFO 일 시작 2,000번 중 599번(**29.95%**, 25–35% 안, 한 번에 통과해 다시 돌리지 않음), 강도 3–7이 모두 나옴, 비행기 셋에서는 0 |
+| 23.AC-03 대사 | `RunwayTuning`의 대사 목록 | 목록이 인계서와 같고, 각 대사가 정해진 단계에서만 나옴 |
+| 24.AC-01 | 동작 줄이기 | 장면이 같고, 진행 중이면 깃발·편명 빛이 보임 |
+| 24.AC-02 부담 | 안 보이면 멈춤 | 가장 붐비는 장면에서 계산 중앙값 0.062ms, 그림 경로 만들기 0.09ms. 안 보이면 걸음 수가 늘지 않음 |
+| 24.AC-03 너비 | 왼쪽 기준 고정, 오른쪽은 너비를 따름, `walkEndX` = 238(`TerminalColumnLayout`에서 계산) | 너비 600·860·1200 시험 |
+| 24.AC-04 | `HoldingPlane`·`TakeoffPlane`·`TakeoffMotion`·유도로 자리·장면 대기열 삭제. 쓰이지 않게 된 `AirplaneView`·`SVGPath`(Components.swift)도 삭제 | 제품 소스 검색 0건, `RunwayView`를 쓰는 곳은 한 곳 |
+| 24.AC-05 | 접근성 이름 "활주로. 오늘 이륙 N" | 시험 |
+
+**다루는 주제 범위(22.AC-07).** 이륙 관측은 받은 모든 `topic.updated`에 대해 프로젝트 필터보다 먼저 일어나고, `/events`는 연결된 서버 전체의 스트림이다. 그래서 범위는 연결된 서버의 모든 프로젝트·주제이며 고객 채널 주제도 포함한다. 새 장면도 같다.
+
+**AC-08 설계 요약.** 맡은 주제와 제외 목록을 기억한다.
+- ① 프로젝트 삭제는 성공 응답일 때만 놓는다.
+- ② 스냅샷에 들어 있고 끝난 상태면 놓는다.
+- ③ 목록에 없다는 것만으로는 놓지 않는다. 다시 연결할 때마다 확인되지 않은 주제마다 `PluginClient.topic(id:)`을 한 번 부른다(404·끝남이면 놓고, 진행 중이면 유지, 실패하면 다음 연결 때 다시).
+- ④ 이륙 이벤트를 받은 뒤에는 아무것도 취소하지 않는다.
+- 놓은 주제는 '끝남 확인'으로 남겨, 같은 일의 늦은 이륙이 곧바로 이륙 장면을 만들지 않게 했다(인계서에 명시 없음, 구현 판단). 이 기록은 최대 256개까지 둔다.
+
+**시안 비교 그림**(위 시안, 아래 앱, 저장소 밖): `/tmp/hv11-runway-{jet-idle-night,jet-idle-day,jumbo-ready-night,prop-idle-day,rocket-idle-night,ufo-idle-night,rocket-takeoff-heist-night,rocket-far-mars-night,ufo-far-mars-night,jet-takeoff-day}.png`. 구현 담당이 `rocket-takeoff-heist-night`를 눈으로 보아 그림·자리가 거의 같음을 확인했다.
+
+**시안과 다르게 정한 것.**
+- 이륙 없이 끝나는 흐름(cancel)은 시안에 없어 새로 정했다. 깃발을 내리고, 계단차·정비 무리가 돌아오고, 문이 열린다. 소동 중이면 강도들이 조용히 스쿨버스로 돌아가 떠난다.
+- 곧바로 이륙(startAndFinish)은 소동을 뽑지 않고, 뒤늦은 경찰은 나온다.
+- 동작 줄이기에서 끝 신호가 오면 소동을 기다리지 않고 다음 기체로 바뀐다.
+- 깃발 글꼴이 조금 다르고, 땅 위 그리는 순서가 조금 다르다(겹침은 없다).
+
+## 4. 통합 중 고친 것
+
+- **전체 C6 간헐 실패 셋을 각 갈래가 자기 파일에서 근본 원인부터 고쳤다.** 단정은 모두 그대로다.
+  1. BELT 실제 창 시험: 비교한 틀 변화가 입력창의 늦은 비동기 갱신 때문이었다. 동작마다 한 차례 안에서 전·후를 재도록 바꿨다.
+  2. BELT 추격 집계 시험: 모든 코어를 약 200초 쓰던 것을 한 작업으로 바꾸고 계산을 가볍게 해(한 걸음 18.4µs → 3.3µs) CPU 12.6초로 줄였다. 모은 2,000번은 전과 한 자리까지 같다.
+  3. USAGE `BeltUsageTests`: 두 읽기가 스텁에 들어가는 순서가 정해져 있지 않았다. 저장소 코드의 경합이 아니라 시험 문제였고, 첫 읽기가 기다리는 것을 확인한 뒤 두 번째를 시작하게 했다.
+  4. PEOPLE `timeAnimatesAndNilFreezes`: `ImageRenderer.cgImage`의 첫 렌더만 가장자리 화소가 달랐다(그림 코드는 결정적). 시험이 만든 비트맵에 그리도록 바꿨다.
+- **펫 알림.** 장면 대기열을 없애자 겹친 이륙의 펫 알림이 마지막 하나로 합쳐졌다(22.AC-09 위반). 알림 전용 차례 목록을 두어 이벤트마다 10초씩(예전 이륙 한 번의 길이) 차례로 보이게 했다.
+- **공유 타입 주석.** 공유 타입 주석의 '실패하면 nil'을 구현(실패하면 0)에 맞게 고쳤다. 공유 타입에 넣었던 요구 번호 표기도 지웠다.
+
+## 5. 남은 것·판단이 필요한 점
+
+1. **19.AC-02 규칙 2 좁히기** 여부(위 Hermes 확인).
+2. **HejoCore `HTTPCore`의 `+` 인코딩 변경**(다른 경로에도 적용됨).
+3. **판 이력·요구 번호 주석.** 제품 소스의 '판 이력' 주석은 0건이다. 요구 번호 표기는 `BeltUsageStore.swift` 1곳에 남아 있다. 시험 파일에는 1차·이번 갈래가 남긴 요구 번호·판 표기(예: `// HEJO v1-1 신규(갈래 FONT, REQ-HV11-14 …)`)가 여러 곳 남아 있다(이번 정리 범위는 제품 소스 12+2개 파일이었다).
+4. **`Pet/Logic/PetSignals.swift` 주석.** "활주로가 보여 줄 이륙"이라는 주석은 이제 "알림용 이륙"이 맞다. 어느 갈래 담당도 아니어서 고치지 않았다.
+5. **미검증.**
+   - 사용자의 눈으로 본 그림 일치.
+   - 오래 켜 둔 상태의 CPU.
+   - 실제 서버 이벤트로 본 단계 전환.
+   - 실제 Hermes에서 오는 토큰 값.
+   - 실제 창이 가려지지 않은 상태에서 벨트가 도는 모습(시험 창은 늘 가려진 것으로 보고됨).
+   - 벨트의 접근성 트리 요소 0개 대조(이 환경에서는 트리가 만들어지지 않음).
+   - UI 스모크(실행 안 함, 바꿀 글자 없음).
+
+## 6. 검사(커밋 전, 통합본)
+
+| 검사 | 결과 |
+| --- | --- |
+| C1 | 0 |
+| C2 | 0, 188개 |
+| C3 | 0 |
+| C4 | 0, 522 passed, 3 skipped |
+| C5 | 0 |
+| C6 | 0, 802개. 통합 뒤 마지막 두 번 모두 통과(그 전 실행의 간헐 실패는 4절) |
+| C7 | 0 |
+
+마지막 커밋의 C1–C8은 `result`에 적는다.
+
+## subagentRuns (남은 묶음)
+
+| 갈래 | 모델·추론 | 최종 변경 파일 |
+| --- | --- | --- |
+| BELT | claude-opus-5-5 · medium | `Terminal/Belt/Logic/{BeltTuning,BeltCast,BeltSimulation}.swift`, `Terminal/Belt/Views/{BeltRuntime,BeltControl,MovingBeltView}.swift`, `Terminal/Views/TerminalRootView.swift`, `Tests/.../Belt/Logic/BeltSimulationTests.swift`, `Tests/.../Belt/Views/{BeltRuntimeTests,MovingBeltWindowTests}.swift` |
+| PEOPLE | claude-opus-5-5 · medium | `Terminal/Belt/Draw/{BeltPainter,BeltSketch,BeltFigure,PersonFigurePainter,SwatPainter,FighterPainter}.swift`, `Tests/.../Belt/Draw/{BeltDrawProbe,BeltDrawTests}.swift` |
+| USAGE | claude-opus-5-5 · medium | `plugin/hejo_app/{adapter,api,engine,gateway_frames,runner,service,store}.py`, `plugin/tests/{fake_hermes,test_contract_examples,test_usage_tokens,usage_gateway}.py`, HejoCore `{HTTPCore,PluginClient,ProjectUsage}.swift`와 시험 둘, `Terminal/Logic/BeltUsageStore.swift`, `Tests/.../Terminal/BeltUsageTests.swift` |
+| RUNLOGIC | claude-opus-5-5 · medium | `Terminal/Runway/Logic/{RunwayEngine,RunwayTuning}.swift`, `Flow/{RunwayFlow,RunwayFlowScene,RunwayCast}.swift`, `Incident/RunwayIncident.swift`, `Tests/.../Runway/Flow/*`, `Tests/.../Runway/Incident/*` |
+| RUNDRAW | claude-opus-5-5 · medium | `Terminal/Runway/Draw/` 아래 16개, `Tests/.../Runway/Craft/*`, `Tests/.../Runway/Ground/*` |
+| RUNAPP | claude-opus-5-5 · medium | `Terminal/Model/{TerminalModel,TerminalAction,RunwayStage}.swift`, `Terminal/Logic/{RunwayDirector,TakeoffTracker,RunwayLayout}.swift`(`TakeoffMotion.swift` 삭제), `Pet/Logic/PetStateSource.swift`, `Terminal/Runway/Views/RunwaySceneView.swift`, `Terminal/Views/RunwayView.swift`, 시험 `{RunwayDirectorTests,TakeoffTrackerTests,RunwayLayoutTests}.swift`(`TakeoffMotionTests.swift` 삭제), `Pet/PetTakeoffNoticeTests.swift`, `Runway/Views/RunwayViewTests.swift` |
+
+구현 담당이 직접 만든 공유 파일: `BeltTypes.swift`, `RunwayTypes.swift`, 진입점 빈 구현 셋(`Belt/Draw/BeltPainter.swift`, `Runway/Draw/RunwayPainter.swift`, `Runway/Logic/RunwayEngine.swift` — 각 갈래가 내용을 채움), `TerminalModel`의 `beltUsage` 자리(RUNAPP이 이어서 고침), `Components.swift`의 `AirplaneView`·`SVGPath` 삭제, 12개 파일 주석 정리. 정확한 경로는 `result`의 `subagentRuns`에 있다.
