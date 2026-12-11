@@ -1,4 +1,4 @@
-// hejo-v1-1 REQ-HV11-08 AC-02(갈래 PET): 펫 말풍선의 AppKit 버튼(알약 단추·답장 보내기)이 SwiftUI 공용 스타일과 같은 수치
+// 펫 말풍선의 AppKit 버튼(알약 단추·답장 보내기)이 SwiftUI 공용 스타일과 같은 수치
 // (`HejoButtonMetrics`)로 올림·누름 반응을 내는지 본다. 화면에 띄우지 않고 버튼의 상태와 층 값·애니메이션 시간을 읽는다.
 import AppKit
 import Testing
@@ -83,8 +83,7 @@ import Testing
     }
 }
 
-// REQ-HV11-08: 공용 버튼 반응 수치가 한 곳에 있고 상태별로 설계대로 바뀌는지 본다.
-// (구현 담당 요청으로 `Terminal/HejoButtonStyleTests.swift`의 시험 5개를 내용·기대값 그대로 옮겼다.)
+// 공용 버튼 반응 수치가 한 곳에 있고 상태별로 설계대로 바뀌는지 본다.
 @Suite struct HejoButtonMetricsTests {
     @Test func constantsMatchDesign() {
         #expect(HejoButtonMetrics.hoverDuration == 0.12)

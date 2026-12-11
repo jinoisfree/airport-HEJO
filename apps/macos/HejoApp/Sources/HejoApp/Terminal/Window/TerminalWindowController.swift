@@ -4,7 +4,8 @@
 // 10단계 추가 3(갈래 E): 창 크기 조절. 패널을 `.titled`+`.fullSizeContentView`+`.resizable`로 만들되 제목 막대는 투명·제목 숨김·신호등 3개 숨김이라
 // 모양은 그대로다. 최소 크기는 `TerminalWindowPolicy.minimumContentSize()`(D), 최대는 창이 있는 화면의 보이는 영역이다.
 // 사용자가 바꾼 크기는 `PetSettings.terminalSize`에 저장하고(펫 붙이기와 같은 값) 다음에 열 때 쓴다. 화면에 맞추려 줄어든 크기는 저장하지 않는다.
-// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형용 창 그림 찍기(`captureImage`, 동기 `cacheDisplay`)를 지우고 창 자체의 나타남 모양(`applyAppearance`)으로 바꿨다.
+// 펫 여닫기는 창 그림을 찍지 않고 창 자체의 나타남 모양(`applyAppearance`)으로 한다. 창은 화면의 보이는 영역(메뉴 막대·Dock 제외) 밖으로 나가지 않는다
+// (`constrainFrameRect`와 펫 붙이기가 같은 계산 `PetDockGeometry.contained`를 쓴다).
 import AppKit
 import HejoCore
 import QuartzCore
@@ -19,9 +20,12 @@ final class TerminalPanel: NSPanel {
     override var canBecomeKey: Bool { allowsKeyInput }
     override var canBecomeMain: Bool { false }
 
-    /// 제목 막대가 있는 창은 기본적으로 메뉴 막대 아래로 밀려 들어오지만, 터미널은 메뉴 막대 위에도 뜰 수 있어야 하므로 프레임을 그대로 둔다
-    /// (테두리 없는 창일 때와 같은 동작. 창 높이는 `TerminalWindowPolicy.level`이 정한다).
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    /// AppKit이 창 자리를 화면에 맞출 때(보일 때·화면 구성 변경·사용자 이동) 창 전체를 그 화면의 보이는 영역(메뉴 막대·Dock 제외) 안에 둔다.
+    /// 펫 붙이기와 같은 계산(`PetDockGeometry.contained`)이다. 영역보다 크면 영역 크기로 줄이되 최소 크기 아래로는 줄이지 않는다.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard let visible = (screen ?? self.screen ?? NSScreen.main)?.visibleFrame else { return frameRect }
+        return PetDockGeometry.contained(frameRect, minimum: sizeLimits.minimum, in: visible)
+    }
 
     /// 창 크기 한계(프레임 크기 기준. `.fullSizeContentView`라 내용 크기와 같다). 컨트롤러가 정한다.
     /// 실측(AXSize 600×400 요청에 창이 600×400이 됨): 내용 뷰 `NSHostingView`가 첫 배치 때(`updateConstraints`) 창의 `contentMinSize`를
@@ -206,7 +210,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         refreshLevel()
     }
 
-    /// 펫에서 나타나고 펫 쪽으로 사라지는 한 장면을 창에 입힌다(hejo-v1-1 REQ-HV11-09). 그림을 찍지 않고 창 불투명도와
+    /// 펫에서 나타나고 펫 쪽으로 사라지는 한 장면을 창에 입힌다. 그림을 찍지 않고 창 불투명도와
     /// 내용 층의 크기 배율만 바꾼다(창 프레임·배치는 그대로라 SwiftUI가 다시 배치하지 않는다). 기준점은 화면 좌표이며 창 안으로 제한한다.
     func applyAppearance(_ appearance: PetWindowAppearance) {
         panel.alphaValue = appearance.opacity

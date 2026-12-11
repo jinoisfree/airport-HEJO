@@ -6,7 +6,7 @@
 // 원본의 minimumChatSize(360×180) 대신 호출자가 최소 크기를 넘긴다(터미널 창은 `TerminalWindowPolicy.minimumContentSize()`). 서랍·웹 칸(drawer·trailing)은 이식하지 않았다.
 // 10단계 보완 2(갈래 E): 터미널이 열려 있는 동안의 배치 `PetPlacement(dockedSprite:)`를 더했다. 접힌 말풍선이 숨어 있으므로 펫 패널은 펫 칸만
 // 감싼다(말풍선 자리를 화면 안으로 따로 제한하면 패널 원점이 펫과 다르게 움직였다).
-// hejo-v1-1 REQ-HV11-09(갈래 PET): 지니 변형 계산(`GenieMotion`)을 지우고 창 자체의 짧은 나타남(`PetWindowMotion`, 0.16초)으로 바꿨다.
+// 터미널 창의 여닫기 모양은 창 자체의 짧은 나타남(`PetWindowMotion`, 0.16초)이다.
 import AppKit
 import CoreGraphics
 
@@ -178,7 +178,7 @@ struct PetPlacement: Equatable {
     }
 }
 
-/// 터미널 창 한 장면의 나타남 모양(hejo-v1-1 REQ-HV11-09). 창 자체에 입힌다(그림을 찍지 않는다).
+/// 터미널 창 한 장면의 나타남 모양. 창 자체에 입힌다(그림을 찍지 않는다).
 struct PetWindowAppearance: Equatable {
     /// 창 불투명도(0...1).
     var opacity: CGFloat
@@ -192,7 +192,7 @@ struct PetWindowAppearance: Equatable {
 
 /// 펫에서 터미널 창이 나타나고 펫 쪽으로 사라지는 짧은 움직임. 진행도 0은 숨은 모양(투명·살짝 작음), 1은 제 모양이다.
 enum PetWindowMotion {
-    /// 0.16초 이하(REQ-HV11-09 AC-03).
+    /// 0.16초 이하.
     static let duration: TimeInterval = 0.16
     /// 진행도 0일 때의 크기 배율(펫 쪽에서 살짝 커진다).
     static let startScale: CGFloat = 0.94

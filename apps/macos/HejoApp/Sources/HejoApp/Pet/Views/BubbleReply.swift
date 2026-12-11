@@ -1,6 +1,6 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReply.swift의 BubbleReply·BubbleReplyHover·BubbleReplyCard).
 // 변경: 대화 컨트롤러·초안 저장·여러 줄 편집기 대신 한 줄 입력과 주입한 전송 동작을 쓴다. 0.3초 머무름·0.6초 접힘 규칙은 원본과 같다.
-// hejo-v1-1 REQ-HV11-08 AC-02: 보내기 단추가 공용 버튼 반응(올림·누름, `HejoFeedbackButton`)을 낸다. 비활성 때 불투명도 0.4는 그대로다.
+// 보내기 단추가 공용 버튼 반응(올림·누름, `HejoFeedbackButton`)을 낸다. 비활성 때 불투명도 0.4는 그대로다.
 import AppKit
 
 struct BubbleReplyTarget: Equatable {

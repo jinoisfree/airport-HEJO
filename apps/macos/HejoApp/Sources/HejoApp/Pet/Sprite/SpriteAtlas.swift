@@ -87,7 +87,7 @@ final class SpriteAtlas {
         guard rect.contains(point), let cg = image(row: row, frame: frame).cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
         let x = min(cg.width - 1, max(0, Int((point.x - rect.minX) / rect.width * CGFloat(cg.width))))
         let y = min(cg.height - 1, max(0, Int((rect.maxY - point.y) / rect.height * CGFloat(cg.height))))
-        // hejo-v1-1 REQ-HV11-09: 누를 때마다 시트를 다시 풀어 알파를 읽으면(`NSBitmapImageRep.colorAt`) 펫 누름이 수십 ms 걸렸다.
+        // 누를 때마다 시트를 다시 풀어 알파를 읽으면(`NSBitmapImageRep.colorAt`) 펫 누름이 수십 ms 걸렸다.
         // 칸마다 알파 한 장을 처음 한 번만 만들어 둔다. 판정 기준(알파 0.25 이상)은 같다.
         return alphaMask(row: row, frame: frame, image: cg).alpha(x: x, y: y) >= 64
     }

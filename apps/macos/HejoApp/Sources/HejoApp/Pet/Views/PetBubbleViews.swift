@@ -1,7 +1,7 @@
 // 기존 hejo 저장소 @ 79eb75a 에서 이식 (원본: BubbleReveal.swift의 FoldedBubbleView·PetThoughtView·BubbleGlassSurface·BubbleActionButton,
 // PetView.swift의 PetGlassView·PetVibrancyView·PetBadgeView).
 // 변경: 프로필 그림·끼어들기 번쩍임(Shimmer)·원본 HejoButton 대신 알약 단추를 쓴다. 크기·글자·색·유리 처리는 원본과 같다.
-// hejo-v1-1 REQ-HV11-08 AC-02: 알약 단추의 지나감 효과(바탕 0.08 → 0.16)를 공용 버튼 반응(`HejoFeedbackButton`, `HejoButtonMetrics`)으로 바꿨다.
+// 알약 단추의 지나감 효과는 공용 버튼 반응(`HejoFeedbackButton`, `HejoButtonMetrics`)이다.
 import AppKit
 
 @available(macOS 26.0, *)

@@ -34,7 +34,7 @@ import Testing
         #expect(!atlas.opaque(at: CGPoint(x: 1, y: 1), in: cell, row: 0, frame: 0))
     }
 
-    // 규칙(hejo-v1-1 REQ-HV11-09): 눌림 판정은 칸마다 한 번 만든 알파로 하되, 그림 픽셀의 알파 0.25 기준(원래 `colorAt` 판정)과 점마다 같다.
+    // 규칙: 눌림 판정은 칸마다 한 번 만든 알파로 하되, 그림 픽셀의 알파 0.25 기준(원래 `colorAt` 판정)과 점마다 같다.
     // 두 번째 판정부터는 시트를 다시 풀지 않아 빠르다.
     @Test func cachedHitTestMatchesPixelAlpha() throws {
         let atlas = sharedPetAtlas

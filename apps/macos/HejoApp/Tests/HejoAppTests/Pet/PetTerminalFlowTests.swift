@@ -1,5 +1,5 @@
 // 펫 클릭·세 손가락 탭이 터미널 창을 펫에서 열고 펫 쪽으로 닫는 여닫기 단계 시험(원본 setExpanded·stepTransition 순서).
-// hejo-v1-1 REQ-HV11-09: 지니 변형(그림 찍기 → 변형 → 창 보이기)을 창 자체의 0.16초 나타남으로 바꿔 단정을 고쳤다.
+// 여닫기는 그림을 찍지 않고 창 자체가 0.16초 동안 나타나고 사라진다.
 import AppKit
 import Foundation
 import Testing
@@ -53,7 +53,7 @@ import Testing
 }
 
 @Suite @MainActor struct PetTerminalFlowTests {
-    // 규칙(REQ-HV11-09): 열기는 입력을 받은 그 자리에서 실제 창을 보인다(그림 찍기 없음). 시작 모양(투명·살짝 작음)을 먼저 입히고 창을 보인 뒤,
+    // 규칙: 열기는 입력을 받은 그 자리에서 실제 창을 보인다(그림 찍기 없음). 시작 모양(투명·살짝 작음)을 먼저 입히고 창을 보인 뒤,
     // 한 프레임만큼 진행한 모양을 바로 그린다. 0.16초가 지나면 제 모양으로 돌아간다.
     @Test func openingShowsTheRealWindowImmediately() {
         let rig = Rig()

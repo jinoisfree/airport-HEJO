@@ -1,4 +1,4 @@
-// hejo-v1-1 REQ-HV11-09 측정 시험(갈래 PET). 펫에서 터미널 창을 열고 닫을 때의 지연(first·shown·ready)과 버벅임(gap)을 잰다.
+// 측정 시험. 펫에서 터미널 창을 열고 닫을 때의 지연(first·shown·ready)과 버벅임(gap)을 잰다.
 // 환경 변수 `HEJO_PET_TIMING=1`일 때만 돈다(평소 C6에서는 건너뛴다):
 //   HEJO_PET_TIMING=1 swift test --package-path apps/macos/HejoApp --filter PetOpenTimingTests
 // 환경: 실제 키체인·서버·트랙패드를 쓰지 않는다. `PetDockRealWindowTests`처럼 진짜 `TerminalWindowController`(NSPanel)와 진짜 `PetController`를 띄우고,
@@ -6,7 +6,11 @@
 // 입력 경로 4개(시작점 t0 = 처리 함수에 들어간 시각): ① 펫 클릭 = `PetView.mouseUp`, ② 세 손가락 탭 = `ThreeTapController.tapped`,
 // ③ 메뉴 막대 = `AppDelegate.menuCommand`(→ `AppDelegate.toggleTerminal`), ④ 전역 단축키 = 단축키 처리 함수(`GeneralSettingsModel`이 등록한 처리 함수).
 // 경로마다 열기 10회 + 닫기 10회. 회차 사이에는 전환이 끝나기를 기다린다. 측정 전에 판정에 넣지 않는 예열 열기·닫기를 한 번 한다(값은 참고로 찍는다).
+// 판정(시험이 스스로 한다, 하나라도 미달이면 `#expect` 실패): 경로 4개 × 열기·닫기 = 8묶음 각각에서
+//   (가) 표본 10회가 모두 있고 first·gap(열기는 ready도)이 빠진 회차 0 — 빠진 값을 걸러 내고 중앙값을 내지 않는다(빠지면 그 묶음은 미달),
+//   (나) 시간 초과 0회, (다) first 중앙값 ≤34ms, (라) 열기 ready 중앙값 ≤180ms, (마) gap ≤34ms인 회차 9회 이상.
 // 진단용 환경 변수: `HEJO_PET_TIMING_DEBUG=1`(회차마다 프레임 간격), `HEJO_PET_TIMING_PATHS=menu,click`(경로 고르기), `HEJO_PET_TIMING_RUNS=n`(회차 수).
+// 경로나 회차를 줄이면 8묶음 × 10회가 채워지지 않으므로 판정은 실패한다(진단 전용).
 // 기록:
 //   first = t0 뒤 전환 덮개(펫·터미널 패널이 아닌 보이는 창)나 실제 창의 변화가 처음 화면에 그려진 프레임(디스플레이 링크 틱)의 시각.
 //   shown = 열기: 실제 터미널 패널이 화면에 나온 틱. 닫기: 실제 터미널 패널이 화면에서 빠진 틱.
@@ -71,7 +75,8 @@ private struct Sample {
     var first: Double?
     var shown: Double?
     var ready: Double?
-    var gap: Double
+    /// 연속 틱 간격이 하나도 없으면 `nil`(빠진 값).
+    var gap: Double?
     /// 전환이 끝난 틱 바로 다음 간격(참고용. gap에는 넣지 않는다).
     var post: Double?
     var timedOut = false
@@ -278,13 +283,13 @@ private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
         var series = [before]
         if startIndex <= endIndex { series += meter.ticks[startIndex...endIndex] }
         let intervals = zip(series.dropFirst(), series).map { $0 - $1 }
-        let gap = intervals.max() ?? 0
+        let gap = intervals.max()
         let post = endIndex + 1 < meter.ticks.count ? (meter.ticks[endIndex + 1] - meter.ticks[endIndex]) * 1000 : nil
         if ProcessInfo.processInfo.environment["HEJO_PET_TIMING_DEBUG"] == "1" {
             print("[pet-timing-debug] \(path.rawValue) \(opening ? "open" : "close") handler_ms: " + String(format: "%.1f", (handlerEnd - t0) * 1000) + " intervals_ms: " + intervals.map { String(format: "%.1f", $0 * 1000) }.joined(separator: " "))
         }
         func ms(_ t: CFTimeInterval?) -> Double? { t.map { ($0 - t0) * 1000 } }
-        return Sample(first: ms(first), shown: ms(shown), ready: opening ? ms(keyHandled) : nil, gap: gap * 1000, post: post, timedOut: ended == nil || settledAt == nil)
+        return Sample(first: ms(first), shown: ms(shown), ready: opening ? ms(keyHandled) : nil, gap: gap.map { $0 * 1000 }, post: post, timedOut: ended == nil || settledAt == nil)
     }
 
     /// 다음 회차 전에 전환과 뒤처리가 끝나기를 기다린다.
@@ -302,13 +307,50 @@ private func median(_ values: [Double]) -> Double? {
 
 private func format(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "-" }
 
-@Suite(.serialized) @MainActor struct PetOpenTimingTests {
+/// 판정 기준(고정값).
+private enum TimingLimit {
     static let runs = 10
+    static let firstMedian = 34.0
+    static let readyMedian = 180.0
+    static let gap = 34.0
+    static let gapPassRuns = 9
+}
+
+/// 한 묶음(경로 × 열기/닫기)의 판정. 미달 항목마다 '항목: 값' 한 줄을 돌려준다(빈 배열이면 통과).
+/// 빠진 값이 있으면 그 항목의 중앙값을 내지 않고 미달로 센다.
+private func judge(opening: Bool, samples: [Sample]) -> [String] {
+    var failures: [String] = []
+    if samples.count != TimingLimit.runs { failures.append("표본 수: \(samples.count)/\(TimingLimit.runs)") }
+    let timeouts = samples.filter(\.timedOut).count
+    if timeouts > 0 { failures.append("시간 초과: \(timeouts)회") }
+    func complete(_ name: String, _ values: [Double?]) -> [Double]? {
+        let missing = values.filter { $0 == nil }.count
+        if missing > 0 { failures.append("\(name) 빠진 회차: \(missing)회"); return nil }
+        return values.compactMap { $0 }
+    }
+    if let first = complete("first", samples.map(\.first)), let m = median(first), m > TimingLimit.firstMedian {
+        failures.append("first 중앙값: \(format(m))ms > \(Int(TimingLimit.firstMedian))ms")
+    }
+    if opening, let ready = complete("ready", samples.map(\.ready)), let m = median(ready), m > TimingLimit.readyMedian {
+        failures.append("ready 중앙값: \(format(m))ms > \(Int(TimingLimit.readyMedian))ms")
+    }
+    if let gaps = complete("gap", samples.map(\.gap)) {
+        let passing = gaps.filter { $0 <= TimingLimit.gap }.count
+        if passing < TimingLimit.gapPassRuns {
+            failures.append("gap≤\(Int(TimingLimit.gap))ms 회차: \(passing)/\(samples.count) (값 \(gaps.map { format($0) }.joined(separator: " ")))")
+        }
+    }
+    return failures
+}
+
+@Suite(.serialized) @MainActor struct PetOpenTimingTests {
+    static let runs = TimingLimit.runs
 
     @Test(.enabled(if: timingEnabled, "HEJO_PET_TIMING=1일 때만 잰다"))
     func pet_openCloseTiming() async throws {
         guard let rig = try TimingRig() else {
-            print("[pet-timing] 화면이 없거나 1400×900보다 작아 건너뛴다")
+            // 측정을 켰는데 잴 수 없으면 통과로 세지 않는다.
+            Issue.record("화면이 없거나 보이는 영역이 1400×900보다 작아 잴 수 없다")
             return
         }
         defer { rig.cleanUp() }
@@ -325,6 +367,7 @@ private func format(_ value: Double?) -> String { value.map { String(format: "%.
               + " | close first/shown/gap_ms: \(format(warmClose.first)) \(format(warmClose.shown)) \(format(warmClose.gap))")
 
         var verdicts: [String] = []
+        var groups = 0
         let only = ProcessInfo.processInfo.environment["HEJO_PET_TIMING_PATHS"].map { $0.split(separator: ",").map(String.init) }
         for path in Path.allCases where only?.contains(path.rawValue) ?? true {
             var opens: [Sample] = [], closes: [Sample] = []
@@ -336,26 +379,67 @@ private func format(_ value: Double?) -> String { value.map { String(format: "%.
                 closes.append(rig.measure(opening: false, path: path)); rig.rest()
             }
             for (direction, samples) in [("open", opens), ("close", closes)] {
+                groups += 1
                 var metrics: [(String, [Double?])] = [("first", samples.map(\.first)), ("shown", samples.map(\.shown))]
                 if direction == "open" { metrics.append(("ready", samples.map(\.ready))) }
-                metrics.append(("gap", samples.map { Optional($0.gap) }))
+                metrics.append(("gap", samples.map(\.gap)))
                 metrics.append(("post(참고)", samples.map(\.post)))
                 for (name, values) in metrics {
-                    let present = values.compactMap { $0 }
+                    // 중앙값은 값이 모두 있을 때만 낸다(빠진 값을 걸러 내지 않는다).
+                    let complete = values.allSatisfy { $0 != nil } ? median(values.compactMap { $0 }) : nil
                     let line = values.map(format).joined(separator: " ")
-                    print("[pet-timing] \(path.rawValue) \(direction) \(name)_ms: \(line) | median \(format(median(present)))")
+                    print("[pet-timing] \(path.rawValue) \(direction) \(name)_ms: \(line) | median \(complete.map { format($0) } ?? "- (빠진 값 있음)")")
                 }
+                let failures = judge(opening: direction == "open", samples: samples)
                 let timeouts = samples.filter(\.timedOut).count
-                let firstMedian = median(samples.compactMap(\.first)) ?? .infinity
-                let readyMedian = median(samples.compactMap(\.ready)) ?? .infinity
-                let gapPass = samples.filter { $0.gap <= 34 }.count
-                var verdict = "[pet-timing] VERDICT \(path.rawValue) \(direction): first≤34 \(firstMedian <= 34 ? "PASS" : "FAIL")"
-                if direction == "open" { verdict += ", ready≤180 \(readyMedian <= 180 ? "PASS" : "FAIL")" }
-                verdict += ", gap≤34 \(gapPass)/\(samples.count) \(gapPass >= 9 ? "PASS" : "FAIL"), timeouts \(timeouts)"
-                verdicts.append(verdict)
+                let gapPass = samples.compactMap(\.gap).filter { $0 <= TimingLimit.gap }.count
+                verdicts.append("[pet-timing] VERDICT \(path.rawValue) \(direction): \(failures.isEmpty ? "PASS" : "FAIL") "
+                                + "(gap≤34 \(gapPass)/\(samples.count), timeouts \(timeouts))"
+                                + (failures.isEmpty ? "" : " — " + failures.joined(separator: "; ")))
+                #expect(failures.isEmpty, "묶음 \(path.rawValue) \(direction) 미달 — \(failures.joined(separator: "; "))")
             }
         }
+        #expect(groups == Path.allCases.count * 2, "판정 묶음이 8개가 아니다: \(groups)개(경로를 골라 돌린 진단 실행)")
         print("[pet-timing] ready 키 입력을 처리한 첫 응답자: " + rig.responders.sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: ", "))
         for verdict in verdicts { print(verdict) }
+        print("[pet-timing] OVERALL \(verdicts.allSatisfy { $0.contains(": PASS ") } && groups == 8 ? "PASS" : "FAIL")")
+    }
+}
+
+/// 판정 함수 자체의 시험(측정 없이 평소 C6에서도 돈다).
+@Suite struct PetOpenTimingJudgeTests {
+    private func samples(first: Double? = 10, ready: Double? = 100, gap: Double? = 17, count: Int = 10) -> [Sample] {
+        (0..<count).map { _ in Sample(first: first, shown: first, ready: ready, gap: gap, post: nil) }
+    }
+
+    @Test func completeGoodGroupPasses() {
+        #expect(judge(opening: true, samples: samples()).isEmpty)
+        #expect(judge(opening: false, samples: samples(ready: nil)).isEmpty)       // 닫기는 ready를 보지 않는다
+    }
+
+    // 규칙: 빠진 값은 걸러 내지 않는다. 한 회차라도 first·gap(열기는 ready)이 없으면 그 묶음은 미달이다.
+    @Test func missingValuesFailTheGroup() {
+        for (field, opening) in [("first", true), ("ready", true), ("gap", false)] {
+            var list = samples()
+            switch field {
+            case "first": list[3].first = nil
+            case "ready": list[3].ready = nil
+            default: list[3].gap = nil
+            }
+            #expect(judge(opening: opening, samples: list).contains { $0.hasPrefix("\(field) 빠진 회차") })
+        }
+    }
+
+    @Test func thresholdsAndCountsAreEnforced() {
+        #expect(!judge(opening: true, samples: samples(count: 9)).isEmpty)                 // 표본 9회
+        var timed = samples(); timed[0].timedOut = true
+        #expect(!judge(opening: true, samples: timed).isEmpty)                             // 시간 초과 1회
+        #expect(!judge(opening: false, samples: samples(first: 34.5)).isEmpty)              // first 중앙값 34 초과
+        #expect(judge(opening: false, samples: samples(first: 34)).isEmpty)                 // 34 이하는 통과
+        #expect(!judge(opening: true, samples: samples(ready: 181)).isEmpty)                // ready 중앙값 180 초과
+        var gaps = samples(); gaps[0].gap = 50; gaps[1].gap = 40
+        #expect(!judge(opening: true, samples: gaps).isEmpty)                               // gap 8/10
+        gaps[1].gap = 34
+        #expect(judge(opening: true, samples: gaps).isEmpty)                                // gap 9/10
     }
 }
