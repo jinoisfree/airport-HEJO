@@ -1,6 +1,8 @@
 """10단계 추가 7: 직원 답 서식 안내.
 
 - 서버 설정 `format_guide`(bool, 기본 true): 플러그인 DB `meta`에 저장한다(앱 공통 설정, `GET·PUT /settings`).
+- 직원별 값(`PUT /agents/{profile}/config`의 `format_guide`): `meta`의 키 `format_guide:<profile>`에 `"1"`·`"0"`으로 둔다.
+  키가 없으면 그 직원은 앱 공통 설정을 따른다. 전달 때 쓰는 값은 직원별 값이 있으면 그것, 없으면 앱 공통 설정이다.
 - (주제, 직원) 세션의 **첫 전달**에 `context_block` 앞에 짧은 안내(8줄 이내)를 붙이고 `topic_sessions.format_guide_sent_at`에
   붙인 시각을 적는다. 같은 세션에는 한 번만 붙이고, 압축하면(`POST …/compress`가 `compressed: true`) 표시를 지워 다음 전달에 다시 붙인다.
 """
@@ -46,6 +48,39 @@ def set_enabled(store: Store, enabled: bool) -> bool:
     return enabled
 
 
+def _profile_key(profile: str) -> str:
+    return f"{FORMAT_GUIDE_META_KEY}:{profile}"
+
+
+def get_for_profile(store: Store, profile: str) -> bool | None:
+    """직원별 값. 저장한 적이 없으면 None(앱 공통 설정을 따른다)."""
+    value = store.scalar("SELECT value FROM meta WHERE key = ?", (_profile_key(profile),))
+    return None if value is None else value != "0"
+
+
+def effective(store: Store, profile: str) -> bool:
+    """이 직원에게 실제로 쓰는 값: 직원별 값이 있으면 그것, 없으면 앱 공통 설정."""
+    own = get_for_profile(store, profile)
+    return get(store) if own is None else own
+
+
+def parse_for_profile(value: Any) -> bool | None:
+    """`PUT /agents/{profile}/config` 본문의 `format_guide` 값 검사. `true`·`false`는 저장할 값, `null`은 직원별 값 지우기.
+    그 밖의 값은 400 `invalid_value`(`details.field`)."""
+    if value is not None and not isinstance(value, bool):
+        raise errors.invalid_value("format_guide는 true, false 또는 null이어야 합니다.", "format_guide")
+    return value
+
+
+def set_for_profile(store: Store, profile: str, enabled: bool | None) -> None:
+    """직원별 값을 저장한다. None이면 지워서 앱 공통 설정을 따르게 한다."""
+    if enabled is None:
+        store.run("DELETE FROM meta WHERE key = ?", (_profile_key(profile),))
+        return
+    store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+              (_profile_key(profile), "1" if enabled else "0"))
+
+
 def _customer_topic(store: Store, topic_id: str) -> bool:
     """고객 채널 주제(`origin.kind == "customer"`, 묶인 고객 세션이 있는 주제)인지."""
     row = store.one("SELECT origin, origin_session_id FROM topics WHERE id = ?", (topic_id,))
@@ -61,12 +96,12 @@ def _customer_topic(store: Store, topic_id: str) -> bool:
 
 
 def needed(store: Store, session: Any) -> bool:
-    """이번 전달에 안내를 붙일지: 설정이 켜져 있고 이 세션에 아직(또는 압축 뒤로는 아직) 붙이지 않았을 때.
+    """이번 전달에 안내를 붙일지: 받는 직원의 실제 값(`effective`)이 켜져 있고 이 세션에 아직(또는 압축 뒤로는 아직) 붙이지 않았을 때.
 
     고객 채널 주제에는 설정과 무관하게 붙이지 않는다. 고객 채널 도구는 카드 뒤 첫 사장 메시지가 버튼 글자와
     정확히 같은지로 선택을 확인하므로, 앞에 글이 붙으면 선택이 거부된다. 붙이지 않으므로 표시도 적지 않는다.
     """
-    if session["format_guide_sent_at"] is not None or not get(store):
+    if session["format_guide_sent_at"] is not None or not effective(store, session["profile"]):
         return False
     return not _customer_topic(store, session["topic_id"])
 

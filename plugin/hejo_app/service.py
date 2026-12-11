@@ -924,6 +924,8 @@ class Service:
             "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout},
             "toolsets": [{"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured)} for t in toolsets],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
+            "format_guide": format_guide.effective(self.store, profile),
+            "format_guide_set": format_guide.get_for_profile(self.store, profile) is not None,
         }
 
     async def agent_config(self, profile: str) -> dict[str, Any]:
@@ -933,12 +935,12 @@ class Service:
     @staticmethod
     def _parse_config_update(body: Any) -> tuple[dict[str, Any], bool]:
         """`PUT /agents/{profile}/config` 본문 검사(아무것도 바꾸기 전에). 모르는 필드·타입 오류는 `400 invalid_request`(`details.field`),
-        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `model`(null)·`approvals.mode`·`approvals.timeout`·`reasoning`).
+        허용 집합·범위 위반은 `400 invalid_value`(`details.field`: `model`(null)·`approvals.mode`·`approvals.timeout`·`reasoning`·`format_guide`).
         `model: null`은 `400 invalid_value`(`details.field`=`model`)다: 프로필의 모델 지정 자체가 기본값이라 되돌릴 대상이 없고, Hermes에
         `model`을 지우라고 보낼 방법도 없다(8단계 B1). `update`에서 `reasoning`의 `None`은 '지워서 기본으로 되돌림'이다(Hermes `PUT /api/config`에
         `agent.reasoning_effort: ""`). 보낼 항목이 없으면 `update`가 비어 있다(오류 아님)."""
         body = {} if body is None else _require_object(body)
-        _only_fields(body, {"model", "reasoning", "approvals", "confirm"})
+        _only_fields(body, {"model", "reasoning", "approvals", "format_guide", "confirm"})
         confirm = body.get("confirm", False)
         if confirm is None:
             confirm = False
@@ -981,6 +983,8 @@ class Service:
                 parsed["timeout"] = timeout
             if parsed:
                 update["approvals"] = parsed
+        if "format_guide" in body:  # 플러그인 DB에만 둔다(None이면 직원별 값 지우기). Hermes에는 보내지 않는다
+            update["format_guide"] = format_guide.parse_for_profile(body["format_guide"])
         return update, confirm
 
     async def put_agent_config(self, profile: str, body: Any) -> dict[str, Any]:
@@ -1005,6 +1009,8 @@ class Service:
             patch["approvals"] = dict(update["approvals"])
         if patch:
             await self._hermes(self.admin.update_config, profile, patch)
+        if "format_guide" in update:  # Hermes 쪽 변경이 다 끝난 뒤에(확인 요구·오류로 멈추면 이것도 바꾸지 않는다)
+            format_guide.set_for_profile(self.store, profile, update["format_guide"])
         return await self._agent_config_view(profile)
 
     @staticmethod

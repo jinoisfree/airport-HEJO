@@ -69,7 +69,7 @@ async def test_config_get_reads_everything_from_hermes_and_defaults_are_smart_30
     async with make_env(hermes_home) as env:
         env.fake.add_profile("atlas", "Atlas", "developer")
         data = await env.ok(await env.get("/agents/atlas/config"))
-        assert list(data) == ["profile", "model", "reasoning", "approvals", "toolsets", "skills"]
+        assert list(data) == ["profile", "model", "reasoning", "approvals", "toolsets", "skills", "format_guide", "format_guide_set"]
         assert data["profile"] == "atlas" and data["reasoning"] is None
         assert data["model"] == {"provider": "example-provider", "id": "model-example-1"}
         assert data["approvals"] == {"mode": "smart", "timeout": 300}

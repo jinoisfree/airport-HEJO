@@ -120,12 +120,15 @@ async def _prepare(env: Env, name: str) -> None:
         seed.delivery("dlv_example_31", "msg_example_30", "topic_example_1", "proj_example_1", "atlas", "tsess_example_2", "failed",
                       error_code="hermes_error")
     elif name in ("agents-get-ok.json", "agent-config-get-ok.json", "agent-config-put-ok.json", "agent-config-put-confirmation-required.json",
-                  "agent-config-put-reasoning-none.json", "agent-config-put-reasoning-null.json", "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
+                  "agent-config-put-reasoning-none.json", "agent-config-put-reasoning-null.json", "agent-config-put-format-guide-off.json",
+                  "agent-config-put-format-guide-null.json", "agent-toolset-put-ok.json", "agent-skill-put-ok.json"):  # 예시가 보여 주는 도구·스킬 구성
         env.fake.toolset_configured = {"web": True, "browser": True, "github": False}
         env.fake.profile_toolsets["atlas"] = {"web", "browser"}
         env.fake.skill_names = ["screenshot-compare", "code-review"]
         env.fake.profile_skills["atlas"] = {"screenshot-compare"}
         env.fake.profile_config["atlas"] = {"agent": {"reasoning_effort": "high"}, "approvals": {"mode": "smart", "timeout": 300}}
+        if name == "agent-config-put-format-guide-null.json":  # 지울 직원별 값이 있는 상태
+            store.run("INSERT INTO meta(key, value) VALUES ('format_guide:atlas', '0')")
         if name == "agent-config-put-confirmation-required.json":  # 비싼 모델: Hermes가 확인을 요구한다
             env.fake.extra_models.append(("example-provider", "model-example-premium"))
             env.fake.expensive_models[("example-provider", "model-example-premium")] = "이 모델은 비용이 높습니다. 그래도 사용할까요?"
