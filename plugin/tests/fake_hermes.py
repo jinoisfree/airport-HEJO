@@ -174,6 +174,11 @@ class FakeHermes:
         self.apply_overrides: dict[str, AppliedItem] = {}
         self.steer_error: BaseException | None = None
         self.interrupt_error: BaseException | None = None
+        # 중단 경합 순서 강제(REQ-HV11-11): `hold_interrupted`가 있으면 중단된 턴이 그 문이 열릴 때까지 `interrupted` 완료를 내지 않는다
+        # (중단 응답 먼저). `interrupt_waits_for_turn_end`면 `interrupt`가 그 턴의 스트림이 끝나 닫힐 때까지 돌아오지 않는다(완료 이벤트 먼저).
+        self.hold_interrupted: Gate | None = None
+        self.interrupt_waits_for_turn_end = False
+        self._turn_end: dict[str, threading.Event] = {}
         self.compress_error: BaseException | None = None
         self.set_cwd_error: BaseException | None = None
         self.register_error: BaseException | None = None
@@ -278,12 +283,16 @@ class FakeHermes:
         self.max_active_turns = max(self.max_active_turns, self.active_turns)
         self.active_by_session[sid] = self.active_by_session.get(sid, 0) + 1
         self.max_active_by_session[sid] = max(self.max_active_by_session.get(sid, 0), self.active_by_session[sid])
+        ended = threading.Event()
+        with self._lock:
+            self._turn_end[sid] = ended
         try:
             async for event in self._run_turn(request):
                 yield event
         finally:
             self.active_turns -= 1
             self.active_by_session[sid] -= 1
+            ended.set()  # 엔진이 완료 이벤트를 처리하고 스트림을 닫았다
 
     async def _run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         self._check_up()
@@ -339,10 +348,15 @@ class FakeHermes:
             usage["context_used"], usage["context_max"] = step.used, step.limit
         return translator.translate(frame)
 
+    async def _interrupted_events(self, translator: FrameTranslator, accumulated: list[str]) -> list[TurnEvent]:
+        if self.hold_interrupted is not None:
+            await self.hold_interrupted.wait()
+        return self._complete_events(translator, accumulated, Complete(status="interrupted"))
+
     async def _steps(self, steps: list[Any], translator: FrameTranslator, accumulated: list[str], intr: asyncio.Event) -> AsyncIterator[TurnEvent]:
         for step in steps:
             if intr.is_set():  # 중단되면 Hermes처럼 `interrupted`로 턴을 끝낸다
-                for ev in self._complete_events(translator, accumulated, Complete(status="interrupted")):
+                for ev in await self._interrupted_events(translator, accumulated):
                     yield ev
                 return
             if isinstance(step, Wait):
@@ -415,7 +429,7 @@ class FakeHermes:
             else:  # pragma: no cover - 시험 작성 실수
                 raise AssertionError(f"알 수 없는 단계: {step!r}")
         if intr.is_set():
-            for ev in self._complete_events(translator, accumulated, Complete(status="interrupted")):
+            for ev in await self._interrupted_events(translator, accumulated):
                 yield ev
 
     def _cancel_frame(self, rpc_id: str, method: str, reason: str) -> dict[str, Any]:
@@ -487,9 +501,12 @@ class FakeHermes:
         self._record("interrupt", profile=session.profile, session=session.hermes_session_id)
         with self._lock:
             target = self._intr.get(session.hermes_session_id)
+            ended = self._turn_end.get(session.hermes_session_id)
         if target is not None:
             loop, event = target
             loop.call_soon_threadsafe(event.set)
+            if self.interrupt_waits_for_turn_end and ended is not None:
+                assert ended.wait(5), "중단된 턴의 스트림이 닫히지 않았다"
 
     def set_cwd(self, session: SessionRef, path: str) -> None:
         self._check_up()

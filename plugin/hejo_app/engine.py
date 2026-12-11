@@ -56,6 +56,7 @@ class Engine:
         self._locks: dict[str, asyncio.Lock] = {}
         self._live: dict[str, asyncio.Event] = {}  # 전달 id → Hermes 턴이 시작되어 끼워 넣을 수 있게 됨(또는 끝남)
         self._steer_pending: set[str] = set()  # 만들어졌지만 아직 Hermes에 끼워 넣지 않은 steer 전달
+        self._interrupting: set[str] = set()  # Hermes에 중단을 보내는 중인 전달(스트림의 `interrupted` 완료가 먼저 와도 중단으로 닫는다)
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
 
@@ -473,8 +474,10 @@ class Engine:
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan)
         elif status == "interrupted":
+            # 이 플러그인이 중단을 보내는 중이면(`interrupt`가 표시해 둠) 그 중단과 같은 결과다: 아직 보내지 않은 steer도 함께 닫는다.
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message="사용자가 중단했습니다.", text=text, plan=plan)
+                         error_message="사용자가 중단했습니다.", text=text, plan=plan,
+                         close_pending_steers=d["id"] in self._interrupting)
         else:
             self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
                          error_message=ev.get("error") or "Hermes가 오류로 턴을 끝냈습니다.", text=text, plan=plan)
@@ -612,6 +615,11 @@ class Engine:
 
         Hermes에는 세션마다 한 번 `interrupt`를 부르고, 그 세션의 진행 중 전달(끼워 넣은 것 포함)을 `failed`(`interrupted`),
         답 메시지를 `cancelled`로 닫는다. 이어 대기하던 전달은 잠금이 풀리는 대로(Hermes 턴이 끝나면) 시작한다.
+
+        한 경로로 닫는다: Hermes를 부르기 **전에** 대상을 `_interrupting`에 표시한다. Hermes 호출을 기다리는 사이 스트림의
+        `completed(interrupted)`가 먼저 처리되면 `_on_completed`가 그 표시를 보고 아직 보내지 않은 steer까지 닫는다. 호출이 끝나면
+        `_finish`(이미 닫혔으면 아무것도 안 함)를 부르고, 어느 쪽이 닫았든 `interrupted`로 끝난 전달을 돌려준다. Hermes 호출이
+        실패하면 표시만 지우고 전달은 진행 중으로 남는다(예외는 호출한 쪽이 503 등으로 바꾼다).
         """
         rows = self.store.all(
             "SELECT * FROM deliveries WHERE topic_id = ? AND state = 'running' AND steer_of IS NULL ORDER BY seq", (topic_id,)
@@ -619,22 +627,27 @@ class Engine:
         targets = [r for r in rows if profiles is None or r["recipient_profile"] in profiles]
         interrupted: list[str] = []
         for primary in targets:
-            session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (primary["topic_session"],))
-            if session["hermes_session_id"] is not None:
-                ref = SessionRef(profile=primary["recipient_profile"], hermes_session_id=session["hermes_session_id"])
-                await self._call(self.runner.interrupt, ref)
-            current = self.store.one("SELECT state FROM deliveries WHERE id = ?", (primary["id"],))
-            if current["state"] != "running":
-                continue  # 부르는 사이에 스스로 끝남
-            steered = [r["id"] for r in self.store.all(
-                "SELECT id FROM deliveries WHERE steer_of = ? AND state = 'running' ORDER BY seq", (primary["id"],))]
-            self._finish(
-                primary["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
-                plan=self._plans.get(primary["id"]),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
-            )
-            interrupted.append(primary["id"])
-            interrupted.extend(steered)
+            primary_id = primary["id"]
+            self._interrupting.add(primary_id)
+            try:
+                session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (primary["topic_session"],))
+                if session["hermes_session_id"] is not None:
+                    ref = SessionRef(profile=primary["recipient_profile"], hermes_session_id=session["hermes_session_id"])
+                    await self._call(self.runner.interrupt, ref)
+                self._finish(
+                    primary_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
+                    error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
+                    plan=self._plans.get(primary_id),  # Hermes 턴이 시작됐다면 그 세션이 본 범위를 올린다
+                )
+            finally:
+                self._interrupting.discard(primary_id)
+            current = self.store.one("SELECT state, error_code FROM deliveries WHERE id = ?", (primary_id,))
+            if current["state"] != "failed" or current["error_code"] != "interrupted":
+                continue  # 중단이 닿기 전에 스스로 끝남(완료·오류)
+            interrupted.append(primary_id)
+            interrupted.extend(r["id"] for r in self.store.all(
+                "SELECT id FROM deliveries WHERE steer_of = ? AND state = 'failed' AND error_code = 'interrupted' ORDER BY seq",
+                (primary_id,)))
         return interrupted
 
     # -- 복구 ---------------------------------------------------------------------------------------------------

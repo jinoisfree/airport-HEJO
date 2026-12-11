@@ -457,6 +457,93 @@ async def test_interrupt_without_profiles_hits_every_running_delivery_and_leaves
         assert by_delivery[dlv["mira"]]["state"] == "cancelled" and by_delivery[dlv["atlas"]]["state"] == "cancelled"
 
 
+async def _interrupt_race(env, fake: FakeHermes) -> tuple[str, str, str, dict]:
+    """중단 경합 시험 준비(REQ-HV11-11): mira의 진행 중 전달 A, 아직 Hermes에 보내지 않은 끼워 넣기 B(늦게 시작하도록 붙잡음),
+    A 뒤에 줄 선 전달 C를 만들고 중단 요청을 보낸다. 대기는 모두 상태 조건으로 한다(고정 대기 없음)."""
+    _, tid = await new_topic(env)
+    fake.script("mira", Delta("A 쓰는 중"), Wait(Gate()), Complete())
+    fake.script("mira", Delta("C 답"), Complete())
+    a = (await ok_message(env, tid, text="A", to=["mira"]))["deliveries"][0]["id"]
+    await wait_running(env, a)
+    engine = env.runtime.engine
+    original = engine._run_steer
+    release = asyncio.Event()
+
+    async def delayed(delivery_id: str) -> None:  # 끼워 넣기 작업이 중단 뒤에야 돈다(보내지 않은 steer)
+        await release.wait()
+        await original(delivery_id)
+
+    engine._run_steer = delayed  # type: ignore[method-assign]
+    b = (await ok_message(env, tid, text="B", to=["mira"], mode="steer"))["deliveries"][0]["id"]
+    c = (await ok_message(env, tid, text="C", to=["mira"]))["deliveries"][0]["id"]
+    await wait_for(lambda: b in engine._steer_pending and delivery_state(env, c) == "queued")
+    result = await env.ok(await env.post(f"/topics/{tid}/interrupt", {}))
+    return a, b, c, {"result": result, "release": release, "tid": tid}
+
+
+async def _assert_interrupt_outcome(env, fake: FakeHermes, a: str, b: str, c: str, ctx: dict) -> None:
+    assert ctx["result"] == {"interrupted": [a, b]}  # 진행 중이던 A와 그 끼워 넣기 B 모두
+    assert delivery_state(env, a) == "failed" and delivery_state(env, b) == "failed"
+    assert env.runtime.store.scalar("SELECT error_code FROM deliveries WHERE id = ?", (b,)) == "interrupted"
+    ctx["release"].set()
+    await env.idle()
+    assert delivery_state(env, b) == "failed"  # 닫힌 steer는 새 전달로 다시 돌지 않는다
+    assert fake.calls_of("steer") == []
+    assert [t["delivery_id"] for t in fake.calls_of("run_turn")] == [a, c]
+    assert delivery_state(env, c) == "done"  # 줄 서 있던 전달은 이어서 정상 시작해 끝났다
+    replies = {r["delivery_id"]: r for r in await agent_replies(env, ctx["tid"])}
+    assert replies[a]["state"] == "cancelled" and replies[a]["error"]["code"] == "interrupted"
+    assert replies[c]["text"] == "C 답"
+
+
+@async_test
+async def test_interrupt_race_response_first_reports_and_closes_pending_steers(hermes_home):
+    """순서 1: Hermes 중단 응답을 먼저 처리하고, 스트림의 `completed(interrupted)`는 그 뒤에 온다."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        fake.hold_interrupted = Gate()  # 중단된 턴이 완료 이벤트를 내지 못하게 붙잡는다
+        a, b, c, ctx = await _interrupt_race(env, fake)
+        assert len(fake.calls_of("run_turn")) == 1  # 응답 시점에 완료 이벤트는 아직 오지 않았다
+        fake.hold_interrupted.open()
+        await _assert_interrupt_outcome(env, fake, a, b, c, ctx)
+
+
+@async_test
+async def test_interrupt_race_completed_event_first_still_reports_and_closes_pending_steers(hermes_home):
+    """순서 2: Hermes 중단 호출이 돌아오기 전에 스트림의 `completed(interrupted)`가 먼저 처리된다(이전 코드는 응답에서 빠뜨리고
+    보내지 않은 steer를 새 전달로 다시 돌렸다)."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        fake.interrupt_waits_for_turn_end = True  # 중단 호출은 그 턴의 스트림이 닫힌 뒤에야 돌아온다
+        a, b, c, ctx = await _interrupt_race(env, fake)
+        await _assert_interrupt_outcome(env, fake, a, b, c, ctx)
+
+
+@async_test
+async def test_failed_interrupt_leaves_the_delivery_running_and_the_queued_one_starts_after_it(hermes_home):
+    """중단 호출 실패(503): 전달은 진행 중으로 남고 중단 표시도 남지 않는다. 그 턴이 스스로 끝나면 대기하던 전달이 정상 시작한다."""
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env)
+        gate = Gate()
+        fake.script("mira", Delta("A"), Wait(gate), Complete())
+        fake.script("mira", Delta("B 답"), Complete())
+        a = (await ok_message(env, tid, text="A", to=["mira"]))["deliveries"][0]["id"]
+        await wait_running(env, a)
+        b = (await ok_message(env, tid, text="B", to=["mira"]))["deliveries"][0]["id"]
+        await wait_for(lambda: delivery_state(env, b) == "queued")
+        fake.interrupt_error = HermesUnavailable("끊김")
+        response = await env.post(f"/topics/{tid}/interrupt", {})
+        assert response.status_code == 503 and response.json()["error"]["code"] == "hermes_unavailable"
+        assert delivery_state(env, a) == "running" and delivery_state(env, b) == "queued"
+        assert env.runtime.engine._interrupting == set()
+        gate.open()
+        await env.idle()
+        assert delivery_state(env, a) == "done" and delivery_state(env, b) == "done"
+        replies = {r["delivery_id"]: r for r in await agent_replies(env, tid)}
+        assert replies[b]["text"] == "B 답"
+
+
 @async_test
 async def test_interrupt_with_nothing_running_is_empty_not_an_error(hermes_home):
     async with make_env(hermes_home) as env:
