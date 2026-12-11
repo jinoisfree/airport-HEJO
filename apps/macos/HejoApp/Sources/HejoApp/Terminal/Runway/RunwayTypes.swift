@@ -9,12 +9,10 @@ import CoreGraphics
 /// 장면의 단계. 평소(탑승·정비) → 물러남 → 출발 대기 → 이륙 → 새 기체 도착 → 평소. `cancel`은 이륙 없이 평소로 돌아가는 중.
 enum RunwayPhase: String, CaseIterable, Sendable { case idle, closing, ready, takeoff, arrive, cancel }
 
-/// 기체 다섯. 새 기체가 들어올 때마다 이 순서로 바뀐다.
+/// 기체 다섯. 새 기체가 들어올 때마다 방금 떠난 종류를 뺀 넷 가운데 무작위로 바뀐다(`RunwayFlow.swapCraft`).
 enum RunwayCraft: Int, CaseIterable, Sendable {
     case jet, jumbo, prop, rocket, ufo
 
-    /// 다음 차례.
-    var next: RunwayCraft { RunwayCraft(rawValue: (rawValue + 1) % RunwayCraft.allCases.count)! }
     /// 우주선·UFO(뒤늦은 경찰과 강도 소동이 있는 기체).
     var isOdd: Bool { self == .rocket || self == .ufo }
 }

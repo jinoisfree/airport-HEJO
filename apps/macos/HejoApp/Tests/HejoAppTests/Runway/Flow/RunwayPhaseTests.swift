@@ -83,7 +83,7 @@ import Testing
         #expect(tr.fars.isEmpty && tr.mars == 0)
         #expect(tr.flying)
         #expect(e.scene.phase == .arrive)
-        #expect(e.scene.plane.craft == .jumbo)
+        #expect(e.scene.plane.craft != .jet)
         #expect(e.flow.takeoffs == 1)
     }
 
@@ -106,7 +106,7 @@ import Testing
         #expect(tr.ys.min()! < -RunwayMetrics.height)
         #expect(tr.fars.last! > 0.95)
         #expect(tr.mars > 0.9)
-        #expect(e.scene.plane.craft == .jet)
+        #expect(e.scene.plane.craft != .ufo)
     }
 
     // 22.AC-03: 새 기체가 시작점에 들어온다(우주선은 위에서 내려앉는다). 그 뒤 탑승과 정비가 다시 이어진다.
@@ -117,11 +117,13 @@ import Testing
         #expect(xs.first! < -300 && xs.last! == 0)
         #expect(e.scene.ground.stairsAway == 0 && e.scene.plane.door == 1)
         #expect(e.topicID == nil)
+        let walkersBefore = e.flow.nextWalkerID
         D.run(&e, 20)
-        #expect(!e.flow.walkers.isEmpty)
+        #expect(e.flow.nextWalkerID > walkersBefore)                          // 새 승객이 버스에서 내렸다
 
         var (r, _) = takeoff(.prop)
-        #expect(r.scene.plane.craft == .rocket)
+        #expect(r.scene.phase == .arrive && r.flow.tm == 0)
+        r.flow.craft = .rocket                                                // 들어오는 기체를 우주선으로 정한다
         var ys: [CGFloat] = []
         D.run(&r, until: { $0.scene.phase == .idle }, limit: 20) { e in
             #expect(e.scene.plane.x == 0)
@@ -190,7 +192,7 @@ import Testing
         var phases: [RunwayPhase] = []
         D.run(&e, until: { $0.scene.phase == .idle }, limit: 20) { e in phases.append(e.scene.phase) }
         #expect(!phases.contains(.ready) && !phases.contains(.closing))
-        #expect(e.flow.takeoffs == 1 && e.scene.plane.craft == .jumbo)
+        #expect(e.flow.takeoffs == 1 && e.scene.plane.craft != .jet)
     }
 
     // 24.AC-01: 동작 줄이기에서는 시간이 흘러도 장면이 같고, 일이 진행 중이면 깃발과 편명 빛이 보이며, 끝나면 움직임 없이 다음 기체.
@@ -211,7 +213,7 @@ import Testing
 
         e.apply(.finish(topicID: "top_a"))
         #expect(e.scene.phase == .idle)
-        #expect(e.scene.plane.craft == .jumbo && e.scene.plane.x == 0 && e.scene.plane.y == 0)
+        #expect(e.scene.plane.craft != .jet && e.scene.plane.x == 0 && e.scene.plane.y == 0)
         #expect(e.scene.flag == nil && e.scene.flightCode == nil)
         #expect(e.flow.takeoffs == 1)
         #expect(e.scene.vehicles.isEmpty)
@@ -224,7 +226,7 @@ import Testing
         D.run(&m, 1)
         #expect(m.scene.phase == .takeoff)
         m.step(dt: 1 / 30, reduceMotion: true)
-        #expect(m.scene.phase == .idle && m.scene.plane.craft == .jumbo && m.flow.takeoffs == 1)
+        #expect(m.scene.phase == .idle && m.scene.plane.craft != .jet && m.flow.takeoffs == 1)
     }
 
     // 24.AC-03(계산 쪽): 왼쪽 기준 요소는 너비와 상관없이 같고, 이륙 활주·화성·편명 빛은 너비를 따른다.

@@ -69,7 +69,7 @@ import Testing
         stage.topicUpdated(HejoAppTestTopic.make("rm_1", status: .departed), takeoff: true)
         _ = RunwaySceneView.frame(stage: stage, date: start + 13, width: 860, visible: true, reduceMotion: true)
         #expect(stage.scene.phase == .idle)
-        #expect(stage.scene.plane.craft == craft.next)
+        #expect(stage.scene.plane.craft != craft)
         #expect(stage.scene.plane.x == still.plane.x && stage.scene.plane.y == still.plane.y)
         #expect(stage.director.claim == nil)
     }
