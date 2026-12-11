@@ -56,6 +56,8 @@
         "name": "code-review",
         "enabled": false
       }
-    ]
+    ],
+    "format_guide": true,
+    "format_guide_set": false
   }
 }

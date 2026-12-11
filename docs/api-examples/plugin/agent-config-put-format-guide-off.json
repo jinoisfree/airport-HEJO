@@ -1,0 +1,56 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/config",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "format_guide": false
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "atlas",
+    "model": {
+      "provider": "example-provider",
+      "id": "model-example-1"
+    },
+    "reasoning": "high",
+    "approvals": {
+      "mode": "smart",
+      "timeout": 300
+    },
+    "toolsets": [
+      {
+        "name": "web",
+        "enabled": true,
+        "configured": true
+      },
+      {
+        "name": "browser",
+        "enabled": true,
+        "configured": true
+      },
+      {
+        "name": "github",
+        "enabled": false,
+        "configured": false
+      }
+    ],
+    "skills": [
+      {
+        "name": "screenshot-compare",
+        "enabled": true
+      },
+      {
+        "name": "code-review",
+        "enabled": false
+      }
+    ],
+    "format_guide": false,
+    "format_guide_set": true
+  }
+}

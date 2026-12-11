@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/config",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "format_guide": "off"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_value",
+      "message": "format_guide는 true, false 또는 null이어야 합니다.",
+      "details": {
+        "field": "format_guide"
+      }
+    }
+  }
+}

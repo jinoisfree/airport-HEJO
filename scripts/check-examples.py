@@ -298,7 +298,7 @@ def check_activity(where, a):
         fail(where, "Activity의 started_at·ended_at 형식이 맞지 않다")
 
 
-AGENT_CONFIG_KEYS = ("profile", "model", "reasoning", "approvals", "toolsets", "skills")
+AGENT_CONFIG_KEYS = ("profile", "model", "reasoning", "approvals", "toolsets", "skills", "format_guide", "format_guide_set")
 APPROVAL_MODES = ("manual", "smart", "off")
 
 
@@ -307,7 +307,9 @@ AGENT_REASONING_PUT = ("minimal", "low", "medium", "high", "xhigh", "max", "ultr
 
 def check_agent_config_put_request(where, d):
     """8단계: PUT /agents/{p}/config 요청 규칙(계약 6절). model: null은 400 invalid_value(details.field model)이고,
-    성공 예시의 요청은 model: null이나 추론 허용 집합 밖의 값(빈 문자열 포함)을 보내지 않는다."""
+    성공 예시의 요청은 model: null이나 추론 허용 집합 밖의 값(빈 문자열 포함)을 보내지 않는다. format_guide는 true·false·null만
+    받고(그 밖은 400 invalid_value, details.field format_guide), 성공 응답의 format_guide_set은 보낸 값이 null이 아닌지와 같고
+    불리언을 보냈으면 응답 format_guide가 그 값과 같다."""
     path = d.get("path")
     if d.get("method") != "PUT" or not isinstance(path, str):
         return
@@ -325,11 +327,22 @@ def check_agent_config_put_request(where, d):
         if not (st == 400 and isinstance(err, dict) and err.get("code") == "invalid_value"
                 and isinstance(details, dict) and details.get("field") == "model"):
             fail(where, "model: null 요청은 400 invalid_value(details.field model)여야 한다")
+    if "format_guide" in body and body["format_guide"] is not None and not isinstance(body["format_guide"], bool):
+        err = resp.get("error") if isinstance(resp, dict) else None
+        details = err.get("details") if isinstance(err, dict) else None
+        if not (st == 400 and isinstance(err, dict) and err.get("code") == "invalid_value"
+                and isinstance(details, dict) and details.get("field") == "format_guide"):
+            fail(where, "불리언도 null도 아닌 format_guide 요청은 400 invalid_value(details.field format_guide)여야 한다")
     if 200 <= st <= 299:
         if "model" in body and not (isinstance(body["model"], dict) and set(body["model"]) == {"provider", "id"}):
             fail(where, "성공 예시의 요청 model이 {provider, id}가 아니다(model: null·빈 문자열 금지)")
         if "reasoning" in body and body["reasoning"] is not None and body["reasoning"] not in AGENT_REASONING_PUT:
             fail(where, "성공 예시의 요청 reasoning이 null 또는 허용 집합(minimal~ultra, none)이 아니다")
+        if "format_guide" in body and isinstance(resp, dict):
+            if resp.get("format_guide_set") is not (body["format_guide"] is not None):
+                fail(where, "PUT 응답의 format_guide_set이 보낸 format_guide(null이면 false, 불리언이면 true)와 맞지 않다")
+            if isinstance(body["format_guide"], bool) and resp.get("format_guide") is not body["format_guide"]:
+                fail(where, "PUT 응답의 format_guide가 요청에서 보낸 값과 다르다")
 
 
 SETTINGS_KEYS = {"workspace_root", "format_guide"}
@@ -391,6 +404,8 @@ def check_stage7_shapes(where, d):
         for k in resp["skills"] if isinstance(resp["skills"], list) else [None]:
             if not (isinstance(k, dict) and set(k) == {"name", "enabled"} and isinstance(k["enabled"], bool)):
                 fail(where, "AgentConfig.skills 원소가 {name, enabled}가 아니다")
+        if not (isinstance(resp["format_guide"], bool) and isinstance(resp["format_guide_set"], bool)):
+            fail(where, "AgentConfig.format_guide·format_guide_set이 불리언이 아니다")
     elif re.fullmatch(r"/agents/[^/]+/toolsets/[^/]+", base):
         if set(resp.keys()) != {"name", "enabled", "configured"}:
             fail(where, "툴셋 켜기 응답 키 집합이 name, enabled, configured가 아니다")

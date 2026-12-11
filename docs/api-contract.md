@@ -352,7 +352,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/config` | GET | 직원 기본 설정 조회(기본 모델·추론·승인 모드·시간 제한·툴셋·스킬) | `plugin/agent-config-get-ok.json` | `plugin/agent-config-get-not-found.json` |
-| `/agents/{profile}/config` | PUT | 직원 기본 설정 부분 저장 `{model?, reasoning?, approvals?, format_guide?, confirm?}` → 같은 모양(확인이 필요하면 409 `confirmation_required`) | `plugin/agent-config-put-ok.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json` | `plugin/agent-config-put-confirmation-required.json`, `plugin/agent-config-put-invalid.json`, `plugin/agent-config-put-model-null.json` |
+| `/agents/{profile}/config` | PUT | 직원 기본 설정 부분 저장 `{model?, reasoning?, approvals?, format_guide?, confirm?}` → 같은 모양(확인이 필요하면 409 `confirmation_required`) | `plugin/agent-config-put-ok.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json`, `plugin/agent-config-put-format-guide-off.json`, `plugin/agent-config-put-format-guide-null.json` | `plugin/agent-config-put-confirmation-required.json`, `plugin/agent-config-put-invalid.json`, `plugin/agent-config-put-model-null.json`, `plugin/agent-config-put-format-guide-invalid.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
@@ -850,6 +850,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/agent-config-get-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/agent-config-get-ok.json` | http | false | 직원 기본 설정 조회: 모델·추론·승인 모드·시간 제한·툴셋·스킬 |
 | `plugin/agent-config-put-confirmation-required.json` | http | false | 비싼 모델 변경에 Hermes가 확인을 요구함(409 confirmation_required) |
+| `plugin/agent-config-put-format-guide-invalid.json` | http | false | `format_guide`가 불리언도 null도 아님(400 invalid_value, `details.field` format_guide) |
+| `plugin/agent-config-put-format-guide-null.json` | http | false | 직원별 서식 안내 값 지우기 null(200, 앱 공통 설정을 따름: `format_guide_set` false) |
+| `plugin/agent-config-put-format-guide-off.json` | http | false | 이 직원만 서식 안내 끄기(200, `format_guide` false·`format_guide_set` true, Hermes 설정은 쓰지 않음) |
 | `plugin/agent-config-put-invalid.json` | http | false | approvals.timeout이 범위 밖(400 invalid_value) |
 | `plugin/agent-config-put-model-null.json` | http | false | model이 null(400 invalid_value, details.field model. 모델 되돌리기 없음) |
 | `plugin/agent-config-put-ok.json` | http | false | 모델과 승인 설정 변경(다시 읽은 값을 돌려줌) |
