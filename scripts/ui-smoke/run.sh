@@ -909,20 +909,20 @@ test_S14() {
   select_topic busy1 || { rec FAIL S14 "진행 중 주제(busy1)를 선택하지 못함"; return; }
   composer_set "@$P1 draft-s14-$SFX" || { rec SKIP S14 "입력창을 찾지 못함"; return; }
   local help_readable=0
-  a_wait 6 role=AXButton "text=보내기" enabled=1 && a_has role=AXButton "text=대기열에 보내기 (⌥↩ 끼워 넣기)" && help_readable=1
+  a_wait 6 role=AXButton "text=보내기" enabled=1 && a_has role=AXButton "text=대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)" && help_readable=1
   [ "$help_readable" = 1 ] || dbg_tree S14도움말
   s_tab 채팅 role=AXStaticText "text=답하는 중에 보내면" || { rec SKIP S14 "채팅 탭 또는 '답하는 중에 보내면' 라벨 없음"; composer_set ""; return; }
-  pick_and_check "답하는 중에 보내면" "끼워 넣기" = $SK_SENDMODE steer; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S14 "'답하는 중에 보내면' 팝업 또는 항목 '끼워 넣기' 를 찾지 못함"; settings_close; composer_set ""; return; fi
+  pick_and_check "답하는 중에 보내면" "끼워 넣기 시도" = $SK_SENDMODE steer; local rc=$?
+  if [ $rc = 1 ]; then rec SKIP S14 "'답하는 중에 보내면' 팝업 또는 항목 '끼워 넣기 시도' 를 찾지 못함"; settings_close; composer_set ""; return; fi
   local effect="진행 중 주제 보내기 버튼 도움말 반영은 미확인(도움말 AX 값 없음)"
   if [ $rc = 0 ] && [ "$help_readable" = 1 ]; then
-    if a_wait 5 role=AXButton "text=끼워 넣어 보내기 (⌥↩ 대기열)"; then effect="진행 중 주제 보내기 버튼 도움말 '대기열에 보내기' → '끼워 넣어 보내기' 로 바뀜"; else rc=3; fi
+    if a_wait 5 role=AXButton "text=끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요 (⌥↩ 대기열)"; then effect="진행 중 주제 보내기 버튼 도움말 '대기열에 보내기' → '끼워 넣기를 시도' 로 바뀜"; else rc=3; fi
   fi
   pick_and_check "답하는 중에 보내면" "대기" = $SK_SENDMODE queue || true
   settings_close; composer_set "" || true
   case $rc in
-    0) rec PASS S14 "답하는 중 보내기 → 끼워 넣기 선택 시 저장 값 steer 로 바뀌고 $effect, 대기로 되돌림" ;;
-    3) rec FAIL S14 "저장 값은 바뀌었으나 진행 중 주제 보내기 버튼 도움말이 '끼워 넣어 보내기' 로 바뀌지 않음" ;;
+    0) rec PASS S14 "답하는 중 보내기 → 끼워 넣기 시도 선택 시 저장 값 steer 로 바뀌고 $effect, 대기로 되돌림" ;;
+    3) rec FAIL S14 "저장 값은 바뀌었으나 진행 중 주제 보내기 버튼 도움말이 '끼워 넣기를 시도' 로 바뀌지 않음" ;;
     *) rec FAIL S14 "'끼워 넣기' 를 골랐으나 저장 값이 바뀌지 않음(defaultSendMode='$(dflt $SK_SENDMODE)')" ;;
   esac
 }

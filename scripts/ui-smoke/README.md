@@ -59,7 +59,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | S7 | 연결 탭 "새로 고침" | 화면 "Hermes 버전"이 대시보드 `/api/status`의 `version`과 일치, 대시보드 로그의 `GET /api/status` 요청이 늘었는지 |
 | S9 | 서버 주소 입력칸에 `http://example.com`(거절) → `https://hejo-uismoke.example.test` → "추가" → "삭제" | 거절 문구 "https만", `…connection.servers` 저장 값에 더해졌다 빠짐, 목록 표시 |
 | S13 | 채팅 탭 보내기 키 팝업 → "⌘↩로 보내기" → "Enter로 보내기" | `…chat.sendKey`(`commandEnter`→`enter`), 입력창 보내기 버튼 도움말 `보내기 (↩)`→`보내기 (⌘↩)`(입력창이 설정을 따르는지). 실제 키 입력은 수동 |
-| S14 | 답하는 중에 보내면 팝업 → "끼워 넣기" → "대기" | `…chat.defaultSendMode`(`steer`→`queue`), 진행 중 주제 보내기 버튼 도움말 `대기열에 보내기`→`끼워 넣어 보내기` |
+| S14 | 답하는 중에 보내면 팝업 → "끼워 넣기 시도" → "대기" | `…chat.defaultSendMode`(`steer`→`queue`), 진행 중 주제 보내기 버튼 도움말 `대기열에 보내기`→`끼워 넣기를 시도` |
 | S15 | 도구·스킬 표시 팝업 → 요약 → 끔 → 자세히 | `…chat.toolDisplay`(`summary`·`off`·`detailed`). 작업 줄 반영은 시험 데이터에 도구 활동이 없어 수동 |
 | S16 | 메시지 아래 버튼 스위치 끄기·켜기 | `…chat.messageButtons`(`0`→`1`), 대화에서 `message.copy`(복사 버튼) 식별자가 끄면 사라지고 켜면 돌아옴 |
 | S17 | 펫 탭 이름 칸(Enter 저장)·"말풍선 항상 보이기" 켜고 끄기 | `hejo.pet.name`, `hejo.pet.bubbleAlwaysShown`(`1`→`0`). 세 손가락 탭·미리보기·위치 초기화는 누르지 않는다(실제 트랙패드·펫 동작 의존) |
@@ -101,7 +101,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | 입력칸(서버 주소·펫 이름·기본 폴더) | `AXTextField`, 라벨(자리표시 글자)은 앞쪽 `AXStaticText`: `서버 주소 (예: https://example.com)`·`펫 이름`·`~/HEJO` |
 | 버튼 | `추가`·`삭제`·`사용`·`새로 고침`·`저장`·`펫 위치 초기화`(`AXButton` 설명) |
 | 연결 탭 상태 | `AXStaticText` `Hermes 버전` 다음 글자가 값, 서버 행 주소 글자, 선택된 서버에 `AXImage` 설명 `선택됨`, 제목(`AXHeading`) `서버`·`새 프로젝트 기본 폴더` |
-| 터미널 쪽(S13·S14·S16) | 입력창 보내기 버튼 도움말(`AXHelp`) `보내기 (↩)`·`보내기 (⌘↩)`·`대기열에 보내기 (⌥↩ 끼워 넣기)`·`끼워 넣어 보내기 (⌥↩ 대기열)`, 메시지 아래 복사 버튼 식별자 `message.copy` |
+| 터미널 쪽(S13·S14·S16) | 입력창 보내기 버튼 도움말(`AXHelp`) `보내기 (↩)`·`보내기 (⌘↩)`·`대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)`·`끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요 (⌥↩ 대기열)`(문구는 `SteerBehavior.current`), 메시지 아래 복사 버튼 식별자 `message.copy` |
 
 6단계 화면이 지킬 목록:
 
