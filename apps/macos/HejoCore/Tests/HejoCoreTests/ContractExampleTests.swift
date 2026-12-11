@@ -163,6 +163,17 @@ let pluginCases: [String: ExampleCase] = [
     "fs-complete-ok.json": .plugin { .model(try await $0.fsComplete(path: "~/Doc")) },
     "fs-complete-invalid.json": .plugin(.invalidWorkspace) { .model(try await $0.fsComplete(path: "/var/lo")) },
 
+    "projects-usage-ok.json": .plugin {
+        .model(try await $0.projectUsage(
+            projectID: "proj_example_1", since: Date(timeIntervalSince1970: 1_767_193_200),  // 2026-01-01T00:00:00+09:00
+            timeZone: TimeZone(identifier: "Asia/Seoul")!))
+    },
+    "projects-usage-invalid-since.json": .plugin(.invalidRequest) {
+        .model(try await $0.projectUsage(projectID: "proj_example_1", sinceText: "yesterday"))
+    },
+    "projects-usage-not-found.json": .plugin(.notFound(.project)) {
+        .model(try await $0.projectUsage(projectID: "proj_missing", since: Date(timeIntervalSince1970: 1_767_225_600), timeZone: .gmt))
+    },
     "projects-get-ok.json": .plugin { .model(try await $0.project(id: "proj_example_1")) },
     "projects-get-not-found.json": .plugin(.notFound(.project)) { .model(try await $0.project(id: "proj_missing")) },
     "projects-update-ok.json": .plugin {
@@ -358,6 +369,18 @@ let pluginCases: [String: ExampleCase] = [
     "agent-config-put-model-null.json": .plugin(.invalidValue) {
         _ = try await $0.core.execute(
             method: "PUT", path: "/agents/atlas/config", body: try exampleBody("agent-config-put-model-null.json"))
+        return .verified
+    },
+    "agent-config-put-format-guide-off.json": .plugin {
+        .model(try await $0.updateAgentConfig(profile: "atlas", update: AgentConfigUpdate(formatGuide: false)))
+    },
+    "agent-config-put-format-guide-null.json": .plugin {
+        .model(try await $0.updateAgentConfig(profile: "atlas", update: .followCommonFormatGuide))
+    },
+    // 불리언도 null도 아닌 값은 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "agent-config-put-format-guide-invalid.json": .plugin(.invalidValue) {
+        _ = try await $0.core.execute(
+            method: "PUT", path: "/agents/atlas/config", body: try exampleBody("agent-config-put-format-guide-invalid.json"))
         return .verified
     },
     "agent-config-put-reasoning-none.json": .plugin {
@@ -668,7 +691,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 136개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 142개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -678,7 +701,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 136)
+        #expect(checked == 142)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -697,14 +720,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 149: HTTP 136 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 155: HTTP 142 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 149)
+        #expect(onDisk.count == 155)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 136)
+        #expect(pluginCases.count == 142)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -722,7 +745,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(43행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(44행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -736,7 +759,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 43, "경로 표 행 수")
+        #expect(rows.count == 44, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

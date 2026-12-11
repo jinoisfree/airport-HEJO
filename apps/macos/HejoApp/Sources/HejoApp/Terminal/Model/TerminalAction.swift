@@ -25,7 +25,7 @@ enum TerminalAction {
     case revealWorkspace(projectID: String)
     case copyWorkspacePath(projectID: String)
     case changeWorkspace(id: String, path: String)
-    // v1-1 REQ-HV11-06: 프로젝트 고정과 고정한 프로젝트끼리의 순서(문맥 메뉴·끌어다 놓기)
+    // 프로젝트 고정과 고정한 프로젝트끼리의 순서(문맥 메뉴·끌어다 놓기)
     case pinProject(String)
     case unpinProject(String)
     case movePinnedProject(id: String, offset: Int)
@@ -201,7 +201,7 @@ enum TerminalControlMap {
         "G6": [.revealWorkspace],
         "G7": [.copyWorkspacePath],
         "G8": [.showOverlay, .changeWorkspace],
-        // v1-1 REQ-HV11-06: 프로젝트 박스의 고정·순서 바꾸기. controls.md에 따로 ID가 없어 박스(G1)에 붙인다(시험: ProjectPinsTests의 g1_…).
+        // 프로젝트 박스의 고정·순서 바꾸기. controls.md에 따로 ID가 없어 박스(G1)에 붙인다(시험: ProjectPinsTests의 g1_…).
         "G1": [.selectProject, .pinProject, .unpinProject, .movePinnedProject, .dropPinnedProject],
         "C1": [.showCrewManager, .dismissCrewManager, .addMember, .askRemoveMember, .cancelRemoveMember, .removeMember, .openAgentSettings],
         "C2": [.setFilter],

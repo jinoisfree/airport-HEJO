@@ -1,7 +1,7 @@
 """공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
 라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
 
-보호하는 계약: 4절 경로 표(43행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
+보호하는 계약: 4절 경로 표(44행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
 핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
 """
 
@@ -29,7 +29,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json"}
-EXPECTED_HTTP_EXAMPLES = 136  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_HTTP_EXAMPLES = 142  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -83,7 +83,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 43
+    assert len(table) == 44
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 

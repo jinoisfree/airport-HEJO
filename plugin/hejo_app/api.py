@@ -147,6 +147,11 @@ async def clear_customer_channel(request: Request) -> Response:
     return _ok(_svc().clear_customer_channel(_p(request, "project_id")))
 
 
+@router.get("/projects/{project_id}/usage", include_in_schema=False)
+async def project_usage(request: Request) -> Response:
+    return _ok(_svc().project_usage(_p(request, "project_id"), _query(request)))
+
+
 # -- 주제 -------------------------------------------------------------------------------------------------------
 @router.get("/projects/{project_id}/topics", include_in_schema=False)
 async def list_topics(request: Request) -> Response:

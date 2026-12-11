@@ -110,6 +110,7 @@ class Complete:
     error: str | None = None
     used: int | None = None
     limit: int | None = 200000
+    tokens: int | None = None  # 완료 이벤트의 `tokens`(어댑터가 계산한 이 턴의 토큰, 계약 2절 '턴 토큰 측정')
 
 
 @dataclass
@@ -346,7 +347,8 @@ class FakeHermes:
             payload.pop("usage")
         else:
             usage["context_used"], usage["context_max"] = step.used, step.limit
-        return translator.translate(frame)
+        events = translator.translate(frame)
+        return [{**ev, "tokens": step.tokens} if ev["type"] == "completed" else ev for ev in events]
 
     async def _interrupted_events(self, translator: FrameTranslator, accumulated: list[str]) -> list[TurnEvent]:
         if self.hold_interrupted is not None:

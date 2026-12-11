@@ -30,7 +30,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
-from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload
+from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload, usage_total_from_frame, usage_total_from_info
 from .runner import (
     AgentConfigSnapshot,
     AppliedItem,
@@ -196,6 +196,9 @@ class GatewayAdapter:
         self._capabilities_sent = False
         self._state_lock = threading.Lock()
         self._progress_warned = False
+        # 턴 토큰 측정(계약 2절 '턴 토큰 측정'): 런타임 세션 id → 그 런타임의 마지막으로 아는 누적 `total`(시작값). 메모리에만 둔다.
+        # 키가 없으면 '모름'이다.
+        self._token_starts: dict[str, int] = {}
 
     # -- 게이트웨이(JSON-RPC) -------------------------------------------------------------------------------------
     def _gateway(self) -> Any:
@@ -238,6 +241,7 @@ class GatewayAdapter:
         # 그대로 준다: Hermes가 압축 tip으로 이어 준다(계약 1.9절). tip을 구해 넘기거나 저장 id를 덮어쓰지 않는다.
         result = self._rpc("session.resume", {"session_id": ref.hermes_session_id, "profile": ref.profile})
         runtime_id = str(result["session_id"])
+        self._start_from_resume(runtime_id, result)
         self._ensure_tool_progress(runtime_id)
         self._runtime_ids[key] = runtime_id
         return runtime_id
@@ -278,9 +282,48 @@ class GatewayAdapter:
         result = self._rpc("session.create", params)
         stored = str(result["stored_session_id"])
         runtime_id = str(result["session_id"])
+        self._start_from_create(runtime_id, result)
         self._ensure_tool_progress(runtime_id)
         self._runtime_ids[(profile, stored)] = runtime_id
         return OpenedSession(hermes_session_id=stored)
+
+    # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
+    # 이미 받는 응답(`session.create`·`session.resume`·`message.complete`)만 읽는다. 측정 때문에 Hermes를 더 부르지 않고
+    # (`session.usage` RPC 없음) 기다리거나 다시 시도하지 않는다. 값은 로그에 남기지 않는다.
+    def _start_from_create(self, runtime_id: str, result: dict[str, Any]) -> None:
+        """규칙 1: 이미 아는 런타임이면 그대로 둔다. 모르는 런타임이고 `message_count`가 0이면 시작값 0, 아니면 '모름'."""
+        count = result.get("message_count")
+        with self._state_lock:
+            if runtime_id in self._token_starts:
+                return
+            if isinstance(count, int) and not isinstance(count, bool) and count == 0:
+                self._token_starts[runtime_id] = 0
+
+    def _start_from_resume(self, runtime_id: str, result: dict[str, Any]) -> None:
+        """규칙 2·5: `session.resume` 응답의 `info.usage.total`이 숫자면 그것이 시작값, 없으면 '모름'."""
+        total = usage_total_from_info(result.get("info"))
+        with self._state_lock:
+            if total is None:
+                self._token_starts.pop(runtime_id, None)
+            else:
+                self._token_starts[runtime_id] = total
+
+    def _measure_turn(self, runtime_id: str, end: int | None) -> int | None:
+        """규칙 3·4·4-1: 끝값으로 이 턴의 토큰을 계산하고 시작값을 끝값으로 바꾼다. 끝값이 없으면 시작값을 '모름'으로 되돌린다."""
+        with self._state_lock:
+            start = self._token_starts.get(runtime_id)
+            if end is None:
+                self._token_starts.pop(runtime_id, None)
+                return None
+            self._token_starts[runtime_id] = end
+        if start is None:
+            return None
+        return end - start if end >= start else end
+
+    def _forget_start(self, runtime_id: str) -> None:
+        """규칙 4-1: 접수된(또는 접수됐을 수 있는) 턴의 끝값을 받지 못했다 → 그 런타임의 시작값은 '모름'."""
+        with self._state_lock:
+            self._token_starts.pop(runtime_id, None)
 
     def _attach(self, runtime_id: str, attachments: tuple[RunnerAttachment, ...]) -> list[str]:
         """첨부를 세션에 붙인다: 이미지는 `image.attach_bytes`(다음 `prompt.submit`에 실려 간다), 파일은 `file.attach`
@@ -316,25 +359,40 @@ class GatewayAdapter:
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
         queue = self._sink.open_channel(runtime_id, loop)
         translator = FrameTranslator()
+        submitted = False  # 이 런타임에 보낸 프롬프트가 접수됐을 수 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
+        measured = False
         try:
             try:
+                submitted = True
                 await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
             except HermesError as exc:
+                submitted = False  # Hermes가 거절했다: 접수된 턴이 없다
                 if "4001" not in str(exc):
                     raise
                 # 런타임 세션이 사라짐 → 저장 id로 되살려 한 번 다시 보낸다(첨부도 새 세션에 다시 붙인다)
                 self._sink.close_channel(runtime_id)
                 runtime_id = await asyncio.to_thread(self._runtime_session, request.session, force_resume=True)
                 queue = self._sink.open_channel(runtime_id, loop)
-                await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
+                submitted = True
+                try:
+                    await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
+                except HermesError:
+                    submitted = False
+                    raise
             while True:
                 frame = await queue.get()
+                end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
+                    if event["type"] == "completed":
+                        event = {**event, "tokens": self._measure_turn(runtime_id, end)}
+                        measured = True
                     yield event
                     if event["type"] == "completed":
                         return
         finally:
             self._sink.close_channel(runtime_id)
+            if submitted and not measured:
+                self._forget_start(runtime_id)
 
     def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
         runtime_id = self._runtime_session(session)

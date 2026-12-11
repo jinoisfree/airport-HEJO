@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>활주로 시안</title>
+<style>
+body{margin:0;background:#0C1522;color:#DFE6F0;font:14px/1.6 -apple-system,"Apple SD Gothic Neo",sans-serif;padding:28px 32px}
+h1{font-size:18px;margin:0 0 4px} h2{font:600 12px "SF Mono",Menlo,monospace;letter-spacing:.14em;color:#F2B01E;margin:22px 0 8px}
+.sub,.note{color:#9FB0C6;font-size:13px;max-width:1100px} .note b,.sub b{color:#DFE6F0}
+.box{border:1.5px solid rgba(140,170,210,.28);border-radius:14px;overflow:hidden;background:#101B2B;display:inline-block}
+.ctl{display:flex;gap:8px;align-items:center;margin:12px 0 4px;flex-wrap:wrap}
+button{font:600 13px -apple-system,sans-serif;color:#DFE6F0;background:#1B2A40;border:1px solid rgba(140,170,210,.35);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{background:#24385A} button:active{transform:scale(.97)}
+#state{font:600 12px "SF Mono",Menlo,monospace;color:#F2B01E;margin-left:8px}
+label{color:#9FB0C6;font-size:13px}
+</style></head><body>
+<h1>활주로 시안</h1>
+<p class="sub">창 아래쪽 활주로 칸(높이 128)입니다. 비행기는 항상 <b>활주로 시작점</b>에 서 있고, 평소에는 승객이 계단을 올라 계속 타며 정비사들이 비행기를 손봅니다. 일을 시작하면 단계에 따라 탑승과 정비가 멈추고 이륙합니다.</p>
+
+<div class="ctl"><button id="bStart">일 시작</button><button id="bDone">일 끝남</button><label><input type="checkbox" id="auto" checked> 자동으로 되풀이</label><label><input type="checkbox" id="night" checked> 다크 모드(저녁)</label><span id="state"></span></div>
+<h2>실제 크기</h2><div class="box"><svg id="s1" width="860" height="128" viewBox="0 0 860 128"></svg></div>
+<h2>비행기 디자인 5종 (새 비행기가 들어올 때마다 차례로 바뀝니다)</h2><div id="kinds" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+<h2>2배 확대</h2><div class="box"><svg id="s2" width="1720" height="256" viewBox="0 0 860 128"></svg></div>
+
+<p class="note">
+<b>평소</b> — <b>무빙워크가 끝나는 자리에서 버스가 손님을 태워</b> 비행기 앞으로 옵니다. 손님이 버스에서 내려 계단으로 가고, 계단을 한 칸씩 디디며 올라 문턱을 넘어 기내로 들어갑니다. 버스는 빈 채로 돌아가 다음 손님을 태워 옵니다. 버스가 오는 간격, 태운 사람 수(3~9명), 내리는 간격, 걸음 빠르기가 매번 다르고, 둘이 같이 내리거나 뛰어가거나 가다 서서 휴대폰을 보는 사람이 섞입니다. 계단 앞에서는 줄이 생깁니다. 경찰특공대는 타지 않고, 달아난 재미있는 캐릭터는 가끔 섞여 탑니다. 정비사는 엔진, 꼬리날개(작업대 위), 앞바퀴에서 일합니다.<br>
+<b>저녁(다크 모드)</b> — 비행기와 버스가 <b>전조등</b>을 켜고 창에 불이 들어옵니다. 밝은 모드(낮)에서는 등을 끕니다. 위의 '다크 모드(저녁)'로 바꿔 볼 수 있습니다.<br>
+<b>일 시작</b> — 아직 계단에 오르지 못한 승객은 버스로 돌아가고 버스가 떠납니다. 계단 위 승객만 마저 탑니다. 문이 닫히고 계단차와 정비사가 물러납니다. 지상 유도원이 유도봉을 듭니다.<br>
+<b>일 진행 중</b> — 엔진이 돌고 표시등이 깜박입니다. 꼬리날개에 <b>주제 이름이 적힌 깃발</b>이 펴져 나부낍니다.<br>
+<b>일 끝남</b> — 활주로를 달려 이륙합니다. 깃발이 꼬리 뒤로 길게 펄럭이며 날아갑니다. 그 뒤 새 비행기가 시작점에 들어오고 다시 탑승과 정비가 이어집니다.<br>
+<b>여러 주제가 함께 진행 중이면</b> — 먼저 시작한 주제 하나만 이 장면을 씁니다. 그 비행기가 떠날 때까지 뒤에 겹친 주제는 장면을 만들지 않습니다.<br>
+<b>활주로 등</b> — 가장자리의 노란 점이 왼쪽에서 오른쪽으로 차례로 깜박입니다. 일이 진행되는 동안 그 주제의 <b>편명(예: HJ001)이 활주로 바닥에 빛으로 은은하게</b> 떠 있다가 이륙이 끝나면 서서히 꺼집니다.<br>
+<b>비행기</b> — 디자인 다섯 가지가 차례로 나옵니다: 파란 꼬리 제트기, 빨간 꼬리 2층 대형기, 초록 꼬리 프로펠러기, 그리고 이상한 비행기 둘. <b>우주선</b>은 발사대와 발사탑 옆에 서서 손님을 태웁니다. 비행기 정비 대신 발사 준비를 합니다(연료 호스와 흰 김, 탑 위 점검 요원, 지상 관제 요원). 거대한 불꽃과 연기를 내며 곧게 솟아 화면 위로 나간 뒤, 멀리 작아진 모습으로 가로질러 <b>화성</b>으로 날아갑니다. 발사대와 탑은 땅에 남습니다. 우주선이 솟을 때 <b>경찰 차량 셋이 사이렌을 켜고 뒤늦게 도착</b>합니다(맨 앞은 특공대 SUV, 뒤로 순찰차 둘). 특공대 다섯이 내려 달려가 보지만 놓치고, 올려다보며 탄식합니다('놓쳤다!', '아…', '하아…', '에휴…', '또야…'). 다음 비행기가 들어올 때 차를 타고 돌아갑니다. UFO가 떠날 때도 같은 식으로 경찰이 옵니다.<br>
+<b>강도 소동(우주선·UFO일 때 30% 확률)</b> — 출발 직전에 <b>노란 스쿨버스</b>가 탑승 반대쪽(왼쪽)에서 들어와 <b>복면 강도 3~7명</b>이 내려 달려갑니다. 뒤이어 도착한 경찰이 강도 쪽으로 돌격하면, 강도들은 경찰을 보자마자 일부는 스쿨버스에 다시 타고 일부는 뛰어서 달아나고, 경찰차와 특공대가 사이렌을 켠 채 뒤쫓습니다. 우주선·UFO가 화성에 닿으면 끝납니다. 장면마다 짧은 말풍선 대화가 나옵니다(강도 '저거다!'·'빨리 타!'·'우리도 데려가!'·'늦었네…'·'경찰이다!'·'밟아!', 경찰 '거기 서!'·'꼼짝 마!'·'멈춰라!', 외계인 '어서 와요!', 발사 요원 '모두 물러나!' 등). 주소 뒤에 <code>?kind=3&heist=1</code>을 붙이면 바로 볼 수 있습니다. <b>UFO</b>는 낮게 떠서 빛기둥을 내리고, <b>외계인들이 나와 춤추며 손님을 맞습니다</b>. 출발할 때 외계인들은 빛기둥으로 UFO에 올라타 사라집니다. 손님은 빛 속에서 둥실 떠올라 탑승하고, UFO는 빛을 뿜으며 위로 날아오른 뒤 역시 화성 쪽으로 멀어집니다.<br>
+위쪽의 TODAY 글자는 지금 화면 그대로 두는 자리 표시입니다(하늘의 회색 줄은 없앴습니다).
+</p>
+<script>
+const BG = '#0C1522', INK = '#DFE6F0';
+const SKIN = ['#F6C9A8','#EDB590','#D29A72','#B97F5A'];
+const HAIR = ['#23262E','#3B2A20','#6B4526','#8C6A3F','#B9B4AC'];
+const PANTS = ['#2D3A5A','#46506A','#6B5140','#1F2937','#7A8399'];
+const BRIGHT = ['#F26B4E','#2F80ED','#F2C94C','#27AE60','#9B6BDF','#E86AA6','#3FB6C9','#F4F1EA'];
+const CALM = ['#B4604F','#4E73A8','#B79A52','#4F8F6C','#7C68A6','#A8627F','#4C8E99','#AEB4BF'];
+const CREW = ['#5B8DEF','#8A9A3B','#D9734E','#9B6BDF','#3FB6C9'];        // 직원 아바타 색(예)
+const BAGS = ['#F2B01E','#FF7B72','#4CC38A','#5B8DEF','#B79CFF','#D9C7A0','#3FB6C9'];
+
+function rng(seed){ let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+function shade(hex, k){ // k<0 어둡게, k>0 밝게
+  const n = parseInt(hex.slice(1),16), f = c => Math.max(0, Math.min(255, Math.round(c + (k<0 ? c*k : (255-c)*k))));
+  return '#' + [n>>16&255, n>>8&255, n&255].map(f).map(v => v.toString(16).padStart(2,'0')).join('');
+}
+
+// 사람 하나: 발밑 가운데가 (0,0), 어른 키는 약 15. 참고 그림의 느낌을 따른다: 선이 아니라 면으로 채운 팔다리,
+// 통이 있는 바지와 윗옷(빛 받는 앞면과 어두운 옆면 두 톤), 작은 머리, 쐐기 모양 신발, 발밑의 옅은 그림자.
+// 대각선 앞쪽(오른쪽 아래)을 보고 있다. 왼쪽을 보는 사람은 좌우를 뒤집어 그린다.
+// act: stand(서서 감) · walk(걸어감) · run(뛰어감) · phone(휴대폰) · chat(옆 사람과 이야기)
+const P = n => (+n).toFixed(2);
+function seg(ax, ay, bx, by, wa, wb, fill){                                   // 굵기가 줄어드는 팔다리 한 마디(양 끝은 둥글게)
+  const dx = bx-ax, dy = by-ay, L = Math.hypot(dx,dy) || 1, nx = -dy/L, ny = dx/L;
+  return `<path d="M${P(ax+nx*wa/2)},${P(ay+ny*wa/2)} L${P(bx+nx*wb/2)},${P(by+ny*wb/2)} L${P(bx-nx*wb/2)},${P(by-ny*wb/2)} L${P(ax-nx*wa/2)},${P(ay-ny*wa/2)} Z" fill="${fill}"/>`
+    + `<circle cx="${P(ax)}" cy="${P(ay)}" r="${P(wa/2)}" fill="${fill}"/><circle cx="${P(bx)}" cy="${P(by)}" r="${P(wb/2)}" fill="${fill}"/>`;
+}
+// 경찰특공대: 주신 그림의 특징을 따른 덩치 큰 대원. 어깨와 윗팔이 크고 등이 굽었으며, 머리는 어깨 사이로 숙였다.
+// 검은 조끼(가슴 띠 또는 POLICE 글자, 주머니 셋), 윗팔 띠, 허벅지 주머니, 무릎 보호대, 끈 달린 검은 장화, 곤봉. 방패 든 대원도 있다.
+function swat(p, t){
+  const body = '#51648A', bodyD = '#3E4F72', bodyL = '#7286AD', K = '#11141C', pouch = '#6679A0', skin = p.skin;
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 10 : 5) + p.phase*6.28) : (moving ? .7 : 0);
+  const stride = run ? 2 : 1.1, lift = run ? 1.3 : .5, bob = moving ? -Math.abs(sw)*(run ? .45 : .2) : 0, shield = p.prop === 'shield';
+  let s = `<g transform="scale(.76 1.06)"><ellipse cx="0" cy=".4" rx="5.4" ry="1.5" fill="#000" opacity=".36"/>`;   // 참고 그림의 키와 너비 비율에 맞춘다
+  if (shield) {                                                             // 방패: 몸 옆 뒤쪽에 세운 큰 판(창, 손잡이, 둘레 못)
+    s += `<path d="M3,-14.2 Q6,-14.9 8.7,-13.9 L8.8,-.3 Q6,-1 3,-.5 Z" fill="#B3BDCB"/><path d="M8.1,-14.1 L8.7,-13.9 L8.8,-.3 L8.2,-.45 Z" fill="#8C97A9"/>`;
+    s += `<rect x="5" y="-12.7" width="2.9" height="1.1" rx=".25" fill="#8A95A8"/><rect x="5.35" y="-12.45" width="2.2" height=".6" rx=".15" fill="#F1F4F9"/>`;
+    for (let i = 0; i < 7; i++) s += `<circle cx="8.45" cy="${P(-13.2 + i*2)}" r=".13" fill="#7C8799"/><circle cx="${P(3.6 + i*.75)}" cy="${P(-14.25 - Math.sin(i/6*3.14)*.3)}" r=".13" fill="#7C8799"/>`;
+  }
+  s += `<g transform="translate(0 ${P(bob)}) ${run ? 'rotate(7 0 -5)' : ''}">`;
+  // 다리: 벌려 선 굵은 허벅지가 발목으로 가늘어진다
+  const leg = (side, f, col) => {
+    const hx = side*1.55, kx = side*1.75 + f.x*.5, ky = -3.3 + f.y*.4, ax = side*1.85 + f.x, ay = f.y - 1.7, fy = f.y;
+    return seg(hx, -6.2, kx, ky, 2, 1.6, col) + seg(kx, ky, ax, ay, 1.5, .95, col)
+      + `<rect x="${P((hx+kx)/2 + side*.55 - .6)}" y="${P(-5.6)}" width=".95" height="1.3" rx=".3" fill="${pouch}"/>`
+      + `<path d="M${P(kx-.85)},${P(ky-.15)} H${P(kx+.85)}" stroke="${K}" stroke-width=".45"/><ellipse cx="${P(kx+side*.15)}" cy="${P(ky-.1)}" rx=".7" ry=".65" fill="${K}"/>`
+      + seg(ax, ay, ax, fy-.45, .95, .9, K) + `<path d="M${P(ax-.55)},${P(fy-.75)} L${P(ax+side*1.55)},${P(fy-.55)} Q${P(ax+side*1.9)},${P(fy)} ${P(ax+side*1.4)},${P(fy)} L${P(ax-side*.55)},${P(fy)} Z" fill="${K}"/>`
+      + `<path d="M${P(ax-.3)},${P(ay+.3)} h.6 M${P(ax-.3)},${P(ay+.65)} h.6 M${P(ax-.3)},${P(ay+1)} h.6" stroke="#DDE3EE" stroke-width=".1"/>`;
+  };
+  s += leg(-1, { x: -sw*stride, y: -Math.max(0, sw)*lift }, bodyD) + leg(1, { x: sw*stride, y: -Math.max(0, -sw)*lift }, body);
+  s += `<path d="M-2.9,-6.9 Q0,-5.3 2.9,-6.9 L2.6,-5.5 Q0,-4.6 -2.6,-5.5 Z" fill="${bodyD}"/>`;
+  // 팔: 큰 윗팔과 어깨 덧댐, 윗팔 띠, 길게 내린 손
+  const arm = (side, col, hand) => {
+    const sx = side*4.15, ex = side*4.75 - side*sw*.25, ey = -7.6, hx = hand ? hand.x : side*4.45 - sw*side*.5, hy = hand ? hand.y : -4.5;
+    return seg(sx, -10.7, ex, ey, 2, 1.6, col) + seg(ex, ey, hx, hy, 1.45, 1.05, col)
+      + `<ellipse cx="${P(sx + side*.35)}" cy="-10.6" rx=".7" ry="1" fill="${bodyL}"/><path d="M${P(ex - .9)},${P(ey - .8)} Q${P(ex)},${P(ey - .45)} ${P(ex + .9)},${P(ey - .8)}" stroke="${K}" stroke-width=".55" fill="none"/>`
+      + `<circle cx="${P(hx)}" cy="${P(hy + .45)}" r=".75" fill="${skin}"/>`;
+  };
+  // 곤봉: 왼손에 비스듬히 든 검은 막대와 옆 손잡이
+  const lh = { x: -4.45 + sw*.5, y: -4.5 };
+  s += arm(-1, bodyD, lh);
+  s += `<path d="M${P(lh.x-1.5)},${P(lh.y-.1)} L${P(lh.x+4.4)},${P(lh.y+1.75)}" stroke="${K}" stroke-width=".55" stroke-linecap="round"/><path d="M${P(lh.x+.2)},${P(lh.y+.5)} l-.35,1.3" stroke="${K}" stroke-width=".45" stroke-linecap="round"/><circle cx="${P(lh.x)}" cy="${P(lh.y+.45)}" r=".75" fill="${skin}"/>`;
+  // 몸통: 둥글게 굽은 큰 윗몸, 검은 조끼, 가슴 띠, 주머니 셋
+  s += `<path d="M-2.9,-6.1 Q-4.9,-8.6 -4.5,-11 Q-3.8,-13.5 0,-13.6 Q3.8,-13.5 4.5,-11 Q4.9,-8.6 2.9,-6.1 Q0,-5.4 -2.9,-6.1 Z" fill="${body}"/>`;
+  s += `<path d="M-2.7,-12.9 Q0,-13.9 2.7,-12.9 L3.15,-6.75 Q0,-6 -3.15,-6.75 Z" fill="${K}"/>`;
+  if (shield) s += `<path d="M-2.3,-10.6 Q0,-10.95 2.6,-10.7 L2.7,-9.3 Q0,-9.5 -2.35,-9.2 Z" fill="#1B2030"/><g transform="translate(.15 -9.62) ${p.flip ? 'scale(-1 1)' : ''}"><text x="0" y="0" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="1.05" fill="#fff">POLICE</text></g>`;
+  else s += `<path d="M-3,-10.6 Q0,-11.1 3,-10.6 L3.1,-9.2 Q0,-9.7 -3.1,-9.2 Z" fill="${bodyL}"/>`;
+  for (const x of [-2.55, -.8, .95]) s += `<rect x="${x}" y="-8.7" width="1.6" height="1.9" rx=".45" fill="${pouch}"/><circle cx="${P(x+.8)}" cy="-8.3" r=".12" fill="${K}"/>`;
+  s += arm(1, body, shield ? { x: 5.6, y: -8.2 } : null);
+  // 머리: 어깨 사이로 숙인 머리. 격자무늬 검은 헬멧, 검은 보안경, 턱을 가린 검은 복면
+  const hx = .55, hy = -12.6;
+  s += `<ellipse cx="${hx}" cy="${P(hy+.9)}" rx="1.35" ry="1.45" fill="${skin}"/><path d="M${P(hx-1.3)},${P(hy+1.2)} Q${hx},${P(hy+.75)} ${P(hx+1.3)},${P(hy+1.2)} Q${P(hx+1.1)},${P(hy+2.9)} ${hx},${P(hy+3)} Q${P(hx-1.1)},${P(hy+2.9)} ${P(hx-1.3)},${P(hy+1.2)} Z" fill="${K}"/>`;
+  s += `<path d="M${P(hx-.95)},${P(hy+.25)} Q${hx},${P(hy+.05)} ${P(hx+1.3)},${P(hy+.3)} L${P(hx+1.1)},${P(hy+1)} Q${hx},${P(hy+.8)} ${P(hx-.8)},${P(hy+1)} Z" fill="#05070C"/>`;
+  s += `<path d="M${P(hx-1.75)},${P(hy+.35)} Q${P(hx-1.9)},${P(hy-1.75)} ${hx},${P(hy-1.8)} Q${P(hx+1.9)},${P(hy-1.75)} ${P(hx+1.75)},${P(hy+.35)} Q${hx},${P(hy-.15)} ${P(hx-1.75)},${P(hy+.35)} Z" fill="${K}"/>`;
+  s += `<path d="M${P(hx-1.6)},${P(hy-.45)} Q${hx},${P(hy-.9)} ${P(hx+1.6)},${P(hy-.45)} M${P(hx-1.35)},${P(hy-1.15)} Q${hx},${P(hy-1.5)} ${P(hx+1.35)},${P(hy-1.15)} M${P(hx-.9)},${P(hy-1.6)} V${P(hy)} M${hx},${P(hy-1.8)} V${P(hy-.15)} M${P(hx+.9)},${P(hy-1.6)} V${P(hy)}" stroke="#4A5470" stroke-width=".11" fill="none"/>`;
+  return s + '</g></g>';
+}
+
+// 금빛 머리 무술가: 사용자가 준 그림과 같은 모습으로 그린다(사용자 지시 2026-12-11). 옆으로 힘차게 달리는 무술가로,
+// 위로 솟은 금빛 머리, 소매 없는 주황 도복, 파란 속옷·허리띠·손목 보호대·장화. 몸 둘레에 금빛 기운이 피어오르고 불티가 튄다.
+function fighter(p, t){
+  const GI = '#F28A1E', GID = '#C8650F', GIL = '#FFB25A', UN = '#2459C0', UND = '#1A418F', SASH = '#2459C0', SASHD = '#1A418F', BAND = '#2459C0', BOOT = '#2459C0', BOOTD = '#1A418F', TRIM = '#F0C04A';
+  const skin = p.skin, skinD = shade(skin, -.17), skinL = shade(skin, .14), HAIR = '#FFDC3F', HAIRD = '#E9A81C', HAIRG = '#FFF6B0';
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run', tt = t === null ? p.phase*9 : t;
+  const sw = moving && t !== null ? Math.sin(t*(run ? 11.5 : 5.6) + p.phase*6.28) : (moving ? .82 : 0);
+  const stride = run ? 2.9 : 1.4, lift = run ? 2.1 : .65, bob = moving ? -Math.abs(sw)*(run ? .6 : .22) : Math.sin(tt*2.2)*.12, lean = run ? 14 : moving ? 4 : 0;
+  let s = `<ellipse cx="-.2" cy=".35" rx="3.6" ry="1.2" fill="#000" opacity=".34"/>`;
+  // 기운: 은은한 빛무리 위로 불꽃 혀가 번갈아 솟고, 작은 불티가 위로 떠오른다
+  for (let i = 0; i < 4; i++) s += `<ellipse cx="0" cy="-8" rx="${P(3 + i*1.05)}" ry="${P(8.2 + i*.95)}" fill="hsl(${P(44 + i*5 + Math.sin(tt*2 + i)*6)} 100% 64%)" opacity=".085"/>`;
+  for (let i = 0; i < 7; i++) {
+    const x = -4.4 + i*1.45, h = 7.5 + 3.2*Math.sin(tt*5.5 + i*1.9) + (i % 2)*2.2, wv = 1.15 + .25*Math.sin(tt*7 + i), y0 = -1.5 - (i % 3)*.8, bend = Math.sin(tt*4 + i*2.3)*1.1 - 1.2;
+    s += `<path d="M${P(x - wv)},${P(y0)} Q${P(x - wv*1.1)},${P(y0 - h*.55)} ${P(x + bend)},${P(y0 - h)} Q${P(x + wv*1.1)},${P(y0 - h*.5)} ${P(x + wv)},${P(y0)} Z" fill="hsl(${P(42 + i*3)} 100% ${i % 2 ? 80 : 66}%)" opacity="${i % 2 ? .13 : .17}"/>`;
+  }
+  for (let i = 0; i < 6; i++) { const u = (tt*.9 + i*.37 + p.phase) % 1; s += `<circle cx="${P(-4.5 + i*1.8 + Math.sin(tt*3 + i)*.6)}" cy="${P(-3 - u*14)}" r="${P(.28*(1 - u) + .08)}" fill="${i % 2 ? '#FFFBE0' : '#FFE27A'}" opacity="${P(.85*(1 - u))}"/>`; }
+  s += `<g transform="translate(0 ${P(bob)}) rotate(${lean} 0 -5)">`;
+  // 다리: 통 넓은 바지가 장화 위에서 모인다. 달릴 때 무릎을 높이 든다
+  const fA = { x: .7 + sw*stride, y: -Math.max(0, -sw)*lift }, fB = { x: -.6 - sw*stride, y: -Math.max(0, sw)*lift };
+  const leg = (hx, f, c, cb) => {
+    const kx = hx*.4 + f.x*.6 + (run ? 1.15 : .4), ky = -3.6 + f.y*.55 - (run ? .5 : 0), ax = f.x, ay = f.y - 2.05;
+    return seg(hx, -6.9, kx, ky, 2.1, 1.85, c) + seg(kx, ky, ax + .05, ay + .2, 1.85, 1.6, c)
+      + seg(ax, ay + .25, ax + .05, f.y - .55, 1.2, 1.1, cb) + `<path d="M${P(ax - .55)},${P(f.y - .8)} L${P(ax + .7)},${P(f.y - .85)} L${P(ax + 1.95)},${P(f.y - .25)} Q${P(ax + 2.05)},${P(f.y + .1)} ${P(ax + 1.5)},${P(f.y + .1)} L${P(ax - .55)},${P(f.y + .05)} Z" fill="${cb}"/>`
+      + `<path d="M${P(ax - .62)},${P(ay + .35)} L${P(ax + .7)},${P(ay + .3)}" stroke="${TRIM}" stroke-width=".42" stroke-linecap="round"/><path d="M${P(ax + .15)},${P(f.y - .7)} L${P(ax + 1.5)},${P(f.y - .2)}" stroke="#D8452F" stroke-width=".2"/>`;
+  };
+  s += leg(-.6, fB, GID, BOOTD) + leg(.65, fA, GI, BOOT);
+  const tied = p.tied;
+  // 뒤쪽 팔: 맨팔에 근육 결, 손목 보호대와 주먹
+  const armPose = front => {
+    if (tied) return front ? { e: { x: 2.3, y: -9.3 }, h: { x: 1.95, y: -7.5 } } : { e: { x: -2.2, y: -9.3 }, h: { x: -1.9, y: -7.5 } };
+    if (run) return front ? { e: { x: 2.2 - sw*.9, y: -8.9 }, h: { x: 3.5 - sw*1.9, y: -10.1 + Math.abs(sw)*.4 } } : { e: { x: -2.5 + sw*.9, y: -8.8 }, h: { x: -3.3 + sw*1.9, y: -7.3 - sw*.6 } };
+    if (moving) return front ? { e: { x: 2.3 - sw*.3, y: -8.9 }, h: { x: 2.6 - sw*.9, y: -7 } } : { e: { x: -2.2 + sw*.3, y: -8.9 }, h: { x: -2.3 + sw*.9, y: -7 } };
+    return front ? { e: { x: 2.6, y: -9.2 }, h: { x: 2.2, y: -7.6 } } : { e: { x: -2.5, y: -9.2 }, h: { x: -2.1, y: -7.6 } };   // 서 있을 때는 주먹을 허리춤에 쥔다
+  };
+  const arm = (front) => {
+    const { e, h } = armPose(front), sx = front ? 1.75 : -1.6, c = front ? skin : skinD, wx = e.x + (h.x - e.x)*.68, wy = e.y + (h.y - e.y)*.68;
+    return seg(sx, -11, e.x, e.y, 1.5, 1.25, c) + seg(e.x, e.y, h.x, h.y, 1.2, .95, c)
+      + (front ? `<path d="M${P(sx + .25)},${P(-10.6)} Q${P((sx + e.x)/2 + .45)},${P((-11 + e.y)/2)} ${P(e.x + .2)},${P(e.y - .3)}" stroke="${skinL}" stroke-width=".28" fill="none" stroke-linecap="round" opacity=".8"/>` : '')
+      + seg(wx, wy, h.x - (h.x - e.x)*.08, h.y - (h.y - e.y)*.08, 1.18, 1.08, BAND) + `<circle cx="${P(h.x)}" cy="${P(h.y)}" r=".68" fill="${c}"/><path d="M${P(h.x - .3)},${P(h.y - .1)} h.62" stroke="${shade(c, -.22)}" stroke-width=".14"/>`
+      + `<circle cx="${P(sx)}" cy="-11.05" r=".78" fill="${front ? UN : UND}"/>`;
+  };
+  s += arm(false);
+  // 허리띠 끝: 달리면 뒤로 길게 날린다
+  const fl = run ? 1.1 : moving ? .6 : .25, wv2 = Math.sin(tt*9 + p.phase*6)*.5;
+  s += `<path d="M-1.3,-7.1 Q${P(-2.4 - fl)},${P(-7.6 + wv2)} ${P(-2.9 - fl*1.5)},${P(-6.2 + wv2*1.4)} L${P(-2.5 - fl*1.4)},${P(-5.6 + wv2*1.2)} Q${P(-2 - fl)},${P(-6.7 + wv2)} -1.2,-6.5 Z" fill="${SASHD}"/><path d="M-1.3,-6.9 Q${P(-2.2 - fl*.8)},${P(-6.4 - wv2)} ${P(-2.6 - fl*1.1)},${P(-4.9 - wv2)} L${P(-2.1 - fl)},${P(-4.6 - wv2)} Q${P(-1.7 - fl*.6)},${P(-5.9 - wv2)} -1.1,-6.3 Z" fill="${SASH}"/>`;
+  // 몸통: 어깨가 넓은 소매 없는 도복. 깊게 파인 깃 사이로 남색 속옷이 보이고, 등 쪽은 어둡게, 가슴에 밝은 결
+  s += `<path d="M-1.95,-11.2 Q-1.6,-12 -.5,-12.05 L1.1,-12.1 Q2.15,-12 2.3,-11.2 L2,-6.8 L-1.75,-6.7 Z" fill="${GI}"/><path d="M-1.95,-11.2 Q-1.6,-12 -.5,-12.05 L-.45,-6.75 L-1.75,-6.7 Z" fill="${GID}"/>`;
+  s += `<path d="M-.35,-12.05 L.75,-9.3 L1.75,-12.08 Z" fill="${UN}"/><path d="M-.35,-12.05 L.75,-9.3" stroke="${GIL}" stroke-width=".28" stroke-linecap="round"/><path d="M1.75,-12.08 L.75,-9.3" stroke="${GID}" stroke-width=".28" stroke-linecap="round"/>`;
+  s += `<path d="M1.35,-10.6 Q2.15,-9.6 1.95,-7.9" stroke="${GIL}" stroke-width=".3" fill="none" opacity=".7" stroke-linecap="round"/>`;
+  s += `<path d="M-1.8,-7.55 L2.05,-7.7 L2,-6.75 L-1.75,-6.65 Z" fill="${SASH}"/><path d="M-1.8,-7.55 L-.45,-7.6 L-.45,-6.7 L-1.75,-6.65 Z" fill="${SASHD}"/><rect x=".55" y="-7.85" width=".95" height="1.25" rx=".25" fill="${SASH}" stroke="${SASHD}" stroke-width=".14"/>`;
+  s += arm(true);
+  if (tied) s += `<path d="M-2.9,-10.3 L3,-10.45 M-2.95,-9.6 L3.05,-9.75 M-2.95,-8.9 L3.05,-9.05" stroke="#E2BF7E" stroke-width=".42" stroke-linecap="round"/><path d="M-2.9,-9.95 L3,-10.1 M-2.95,-9.25 L3.05,-9.4" stroke="#A9823F" stroke-width=".16"/><circle cx="-2.75" cy="-9.6" r=".42" fill="#C99F58"/>`;
+  // 머리: 굳게 다문 얼굴(눈썹·눈·귀)과 위로 솟은 은빛 머리 일곱 갈래. 갈래 끝이 바람에 흔들리고 안쪽은 푸른 빛이 돈다
+  const hx = .5, hy = -13.6;
+  s += `<path d="M0,-11.9 L.15,-12.9 H1.05 L1.15,-11.9 Z" fill="${skinD}"/><ellipse cx="${hx}" cy="${hy}" rx="1.28" ry="1.42" fill="${skin}"/><ellipse cx="${P(hx - .75)}" cy="${P(hy + .15)}" rx=".3" ry=".42" fill="${skinD}"/>`;
+  s += `<path d="M${P(hx + .25)},${P(hy - .32)} L${P(hx + 1.1)},${P(hy - .12)}" stroke="#2A2F3D" stroke-width=".22" stroke-linecap="round"/><ellipse cx="${P(hx + .72)}" cy="${P(hy + .17)}" rx=".22" ry=".17" fill="#1E8F86"/><path d="M${P(hx + .55)},${P(hy + .82)} h.5" stroke="${shade(skin, -.35)}" stroke-width=".14" stroke-linecap="round"/>`;
+  const sway = Math.sin(tt*(run ? 10 : 3.5) + p.phase*6)*(run ? .55 : .25) - (run ? .9 : moving ? .35 : 0);
+  const SP = [[-1.3, .35, -2.5, -1.2, 0], [-1.2, -.55, -2.5, -3.1, 1], [-.75, -1.2, -1.5, -4.6, 0], [-.1, -1.42, -.15, -5.4, 1], [.5, -1.25, 1.05, -4.5, 0], [1.0, -.7, 1.95, -2.9, 1]];
+  s += `<path d="M${P(hx + 1.25)},${P(hy - .3)} Q${P(hx + 1.1)},${P(hy - 1.55)} ${hx},${P(hy - 1.5)} Q${P(hx - 1.4)},${P(hy - 1.5)} ${P(hx - 1.35)},${P(hy + .7)} Q${P(hx - .8)},${P(hy + .2)} ${P(hx - .55)},${P(hy - .45)} Q${P(hx + .4)},${P(hy - .95)} ${P(hx + 1.25)},${P(hy - .3)} Z" fill="${HAIRD}"/>`;
+  SP.forEach(([bx, by, tx, ty, lit], i) => {
+    const k = 1 + .06*Math.sin(tt*8 + i*1.7), ex = hx + tx*k + sway*(Math.abs(ty)/4.6), ey = hy + ty*k, nx = -(ty - by), ny = (tx - bx), L = Math.hypot(nx, ny) || 1, w = .82;
+    s += `<path d="M${P(hx + bx - nx/L*w)},${P(hy + by - ny/L*w)} Q${P(hx + (bx + tx)/2 - nx/L*w*1.25)},${P(hy + (by + ty)/2 - ny/L*w*1.25)} ${P(ex)},${P(ey)} Q${P(hx + (bx + tx)/2 + nx/L*w*.9)},${P(hy + (by + ty)/2 + ny/L*w*.9)} ${P(hx + bx + nx/L*w)},${P(hy + by + ny/L*w)} Z" fill="${lit ? HAIR : HAIRD}"/>`;
+    if (lit) s += `<path d="M${P(hx + bx)},${P(hy + by)} L${P(hx + (bx + ex - hx)/2)},${P(hy + (by + ey - hy)/2)}" stroke="${HAIRG}" stroke-width=".18" stroke-linecap="round" opacity=".8"/>`;
+  });
+  s += `<path d="M${P(hx + .1)},${P(hy - 1.2)} Q${P(hx + .9)},${P(hy - 1.3)} ${P(hx + 1.5 + sway*.2)},${P(hy - .2)} Q${P(hx + .85)},${P(hy - .75)} ${P(hx + .35)},${P(hy - .7)} Z" fill="${HAIR}"/>`;
+  return s + '</g>';
+}
+
+// 경찰특공대의 다른 체형 셋(정면 모습). 검은 옷, 걷어 올린 소매와 맨팔, 주머니 달린 조끼, 허리의 수갑, 손에 든 곤봉은 같고
+// 키와 몸매가 다르다: round(작고 배가 둥글다, 고글 헬멧) · slim(크고 호리호리하다, 얼굴 가리개 헬멧) · buff(크고 어깨가 벌어졌다, 방독면).
+const BUILDS = {
+  round: { top:-9.1,  sh:3.2, bulge:4.6, waist:2.5, hip:-4.5, arm:1.9,  thigh:1.15, hr:1.6,  v1:1.75, v2:2.75, foot:.8 },
+  slim:  { top:-12.9, sh:2.15, bulge:2.1, waist:1.8, hip:-8,   arm:.95, thigh:1.05, hr:1.35, v1:1.4,  v2:1.75, foot:.75 },
+  buff:  { top:-11.5, sh:4.1, bulge:3.5, waist:1.9, hip:-6.2, arm:2.3,  thigh:1.9,  hr:1.4,  v1:1.65, v2:2.3,  foot:1.6 },
+};
+function swat2(p, t){
+  const B = BUILDS[p.build], C = '#3F4352', CD = '#2F323F', V = '#1B1D26', VL = '#555A6B', K = '#12141B', CUFF = '#8A8F9C', skin = p.skin, skinD = shade(skin, -.18);
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 10.5 : 5.2) + p.phase*6.28) : (moving ? .7 : 0);
+  const lift = run ? 1.5 : .55, bob = moving ? -Math.abs(sw)*(run ? .45 : .2) : 0, mid = (B.top + B.hip)/2 + .5, wide = Math.max(B.sh, B.bulge);
+  let s = `<ellipse cx="0" cy=".35" rx="${P(wide + 1.3)}" ry="1.15" fill="#000" opacity=".36"/><g transform="translate(0 ${P(bob)}) ${run ? 'rotate(6 0 -5)' : ''}">`;
+  // 다리: 몸 아래에서 시작해 발목으로 가늘어지고 발은 작다. 어깨 벌어진 체형만 허벅지가 굵고 발을 벌린다
+  const leg = (side, up, col) => {
+    const hx = side*B.waist*.42, fx = side*B.foot, fy = -up - .4, kx = (hx + fx)/2 + side*(p.build === 'buff' ? .5 : .05), ky = (B.hip + fy)/2 + (p.build === 'buff' ? -.3 : .2);
+    return seg(hx, B.hip + .1, kx, ky, B.thigh*1.3, B.thigh*.8, col) + seg(kx, ky, fx, fy, B.thigh*.8, .42, col) + `<path d="M${P(fx - .35)},${P(fy + .1)} L${P(fx + side*.95)},${P(fy + .4)} L${P(fx - side*.35)},${P(fy + .45)} Z" fill="${K}"/>`;
+  };
+  s += leg(-1, Math.max(0, sw)*lift, CD) + leg(1, Math.max(0, -sw)*lift, C);
+  // 팔: 몸 바깥에 곧게 늘어뜨린다. 둥근 어깨와 짧은 소매(회색 접단), 그 아래는 굵은 맨팔과 주먹
+  const arm = (side, swing) => {
+    const ax = side*(wide + B.arm*.28), sy = B.top + 1.3, cy = B.top + (p.build === 'slim' ? 4.4 : 3.5), hx = ax - side*(p.build === 'round' ? .5 : .15), hy = B.hip + (p.build === 'slim' ? 1.2 : 1) + swing, c = side < 0 ? skinD : skin, cl = side < 0 ? CD : C;
+    return { hx, hy, svg: seg(ax, cy, (ax + hx)/2 + side*B.arm*.12, (cy + hy)/2, B.arm*1.08, B.arm*.95, c) + seg((ax + hx)/2 + side*B.arm*.12, (cy + hy)/2, hx, hy, B.arm*.95, B.arm*.62, c)
+      + `<ellipse cx="${P(hx)}" cy="${P(hy + .3)}" rx="${P(Math.max(.5, B.arm*.4))}" ry="${P(Math.max(.55, B.arm*.45))}" fill="${c}"/>`
+      + seg(side*(B.sh - .2), sy, ax, cy - .2, B.arm*1.5, B.arm*1.22, cl) + `<rect x="${P(ax - B.arm*.68)}" y="${P(cy - .35)}" width="${P(B.arm*1.36)}" height=".62" rx=".3" fill="${CUFF}"/>` };
+  };
+  const aL = arm(-1, sw*.5), aR = arm(1, -sw*.5);
+  // 몸통: 체형마다 다른 윤곽(둥근 배 · 좁고 곧은 몸 · 어깨에서 허리로 좁아지는 몸)
+  s += `<path d="M${P(-B.sh*.75)},${P(B.top)} Q${P(-B.sh - .5)},${P(B.top + .1)} ${P(-B.sh - .1)},${P(B.top + 1.7)} Q${P(-B.bulge - (p.build === 'round' ? .9 : 0))},${P(mid + (p.build === 'round' ? .6 : 0))} ${P(-B.waist)},${P(B.hip)} Q0,${P(B.hip + .8)} ${P(B.waist)},${P(B.hip)} Q${P(B.bulge + (p.build === 'round' ? .9 : 0))},${P(mid + (p.build === 'round' ? .6 : 0))} ${P(B.sh + .1)},${P(B.top + 1.7)} Q${P(B.sh + .5)},${P(B.top + .1)} ${P(B.sh*.75)},${P(B.top)} Z" fill="${C}"/>`;
+  s += aL.svg + aR.svg;
+  // 조끼: 어깨끈 달린 윗판(둥근 표식)과 주머니 칸이 있는 큰 아랫판(옆 고리), 허리띠 쇠, 수갑
+  const u0 = B.top + .15, l0 = mid - .1, l1 = B.hip - (p.build === 'round' ? .35 : .15);
+  s += `<path d="M${P(-B.v1)},${P(u0 - .5)} h.85 v.9 H${P(B.v1 - .85)} v-.9 h.85 L${P(B.v1 + .1)},${P(l0 + .3)} H${P(-B.v1 - .1)} Z" fill="${V}"/><path d="M${P(-B.v1 + .12)},${P(u0 - .2)} h.6 M${P(B.v1 - .72)},${P(u0 - .2)} h.6" stroke="${VL}" stroke-width=".2"/>`;
+  s += `<circle cx="0" cy="${P((u0 + l0)/2 + .45)}" r=".55" fill="${VL}"/><circle cx="0" cy="${P((u0 + l0)/2 + .45)}" r=".3" fill="${V}"/>`;
+  s += `<rect x="${P(-B.v2)}" y="${P(l0)}" width="${P(B.v2*2)}" height="${P(l1 - l0)}" rx=".45" fill="${V}"/><rect x="${P(-B.v2*.45)}" y="${P(l0 - .3)}" width=".4" height=".5" fill="${VL}"/><rect x="${P(B.v2*.45 - .4)}" y="${P(l0 - .3)}" width=".4" height=".5" fill="${VL}"/>`;
+  s += `<path d="M${P(-B.v2 + .25)},${P(l0 + (l1 - l0)*.36)} H${P(B.v2 - .25)} M${P(-B.v2 + .25)},${P(l0 + (l1 - l0)*.7)} H${P(B.v2 - .25)} M${P(-B.v2*.34)},${P(l0 + (l1 - l0)*.36)} V${P(l1 - .25)} M${P(B.v2*.34)},${P(l0 + (l1 - l0)*.36)} V${P(l1 - .25)}" stroke="${VL}" stroke-width=".15"/>`;
+  if (p.build !== 'slim') for (let i = 0; i < 3; i++) s += `<rect x="${P(-B.v2 - .45)}" y="${P(l0 + .5 + i*(l1 - l0 - 1)/3)}" width=".55" height=".4" rx=".1" fill="${V}"/><rect x="${P(B.v2 - .1)}" y="${P(l0 + .5 + i*(l1 - l0 - 1)/3)}" width=".55" height=".4" rx=".1" fill="${V}"/>`;
+  s += `<path d="M${P(-B.waist*.95)},${P(B.hip + .05)} Q0,${P(B.hip + .75)} ${P(B.waist*.95)},${P(B.hip + .05)}" stroke="${K}" stroke-width=".42" fill="none"/><rect x="-.32" y="${P(B.hip + .22)}" width=".64" height=".3" fill="#D8C39A"/>`;
+  s += `<g fill="none" stroke="#D5DCE8" stroke-width=".2"><circle cx="${P(B.waist*.6)}" cy="${P(B.hip + 1)}" r=".42"/><circle cx="${P(B.waist*.6 + .45)}" cy="${P(B.hip + 1.35)}" r=".42"/></g>`;
+  // 곤봉: 한 손에 비스듬히 든 검은 막대(어두운 바탕에서 보이게 밝은 테)
+  const bh = aL, bx = bh.hx, by = bh.hy + .3;
+  s += `<path d="M${P(bx - 1.1)},${P(by - .45)} L${P(bx + 4.6)},${P(by + 1.9)}" stroke="#666C7D" stroke-width=".78" stroke-linecap="round"/><path d="M${P(bx - 1.1)},${P(by - .45)} L${P(bx + 4.6)},${P(by + 1.9)}" stroke="${K}" stroke-width=".48" stroke-linecap="round"/><ellipse cx="${P(bx)}" cy="${P(by)}" rx="${P(Math.max(.5, B.arm*.4))}" ry="${P(Math.max(.55, B.arm*.45))}" fill="${skinD}"/>`;
+  // 머리: 검은 복면과 눈가만 보이는 고글, 그 위에 체형마다 다른 장비
+  const r0 = B.hr, cy = B.top - r0 + (p.build === 'round' ? .75 : .2);
+  s += `<path d="M${P(-r0*.8)},${P(B.top + .7)} L${P(-r0*.72)},${P(cy)} H${P(r0*.72)} L${P(r0*.8)},${P(B.top + .7)} Q0,${P(B.top + 1.3)} ${P(-r0*.8)},${P(B.top + .7)} Z" fill="${K}"/><circle cx="0" cy="${P(cy)}" r="${P(r0)}" fill="${K}"/>`;
+  s += `<path d="M${P(-r0*.74)},${P(cy - .5)} Q0,${P(cy - .8)} ${P(r0*.74)},${P(cy - .5)} L${P(r0*.7)},${P(cy + .28)} Q${P(r0*.3)},${P(cy + .55)} 0,${P(cy + .22)} Q${P(-r0*.3)},${P(cy + .55)} ${P(-r0*.7)},${P(cy + .28)} Z" fill="${shade(skin, -.3)}"/>`;
+  if (p.build !== 'buff') s += `<path d="M${P(-r0 - .15)},${P(cy - .45)} Q${P(-r0 - .2)},${P(cy - r0 - .6)} 0,${P(cy - r0 - .6)} Q${P(r0 + .2)},${P(cy - r0 - .6)} ${P(r0 + .15)},${P(cy - .45)} Q0,${P(cy - .95)} ${P(-r0 - .15)},${P(cy - .45)} Z" fill="${V}"/><path d="M${P(-r0 - .4)},${P(cy - .5)} Q0,${P(cy - 1.02)} ${P(r0 + .4)},${P(cy - .5)}" stroke="${VL}" stroke-width=".36" fill="none" stroke-linecap="round"/><rect x="-.28" y="${P(cy - r0 - .42)}" width=".56" height=".3" rx=".1" fill="${VL}"/>`;
+  if (p.build === 'slim') s += `<path d="M${P(-r0 - .25)},${P(cy - .5)} Q0,${P(cy - .95)} ${P(r0 + .25)},${P(cy - .5)} L${P(r0 + .05)},${P(cy + r0 + .75)} Q0,${P(cy + r0 + 1.1)} ${P(-r0 - .05)},${P(cy + r0 + .75)} Z" fill="#D6E0F0" opacity=".34"/><path d="M${P(-r0 - .25)},${P(cy - .5)} L${P(-r0 - .05)},${P(cy + r0 + .75)} Q0,${P(cy + r0 + 1.1)} ${P(r0 + .05)},${P(cy + r0 + .75)} L${P(r0 + .25)},${P(cy - .5)}" stroke="#AEB8C8" stroke-width=".14" fill="none"/>`;
+  if (p.build === 'buff') s += `<path d="M${P(-r0*.8)},${P(cy + .35)} Q0,${P(cy + .15)} ${P(r0*.8)},${P(cy + .35)} L${P(r0*.55)},${P(cy + r0 + .5)} H${P(-r0*.55)} Z" fill="#2C2F3A"/><circle cx="0" cy="${P(cy + r0*.78)}" r=".7" fill="#474C5B"/><circle cx="0" cy="${P(cy + r0*.78)}" r=".4" fill="${K}"/><circle cx="${P(-r0*.95)}" cy="${P(cy + r0*.7)}" r=".58" fill="#474C5B"/><circle cx="${P(-r0*.95)}" cy="${P(cy + r0*.7)}" r=".28" fill="${K}"/><circle cx="${P(r0*.95)}" cy="${P(cy + r0*.7)}" r=".58" fill="#474C5B"/><circle cx="${P(r0*.95)}" cy="${P(cy + r0*.7)}" r=".28" fill="${K}"/>`;
+  return s + '</g>';
+}
+
+function person(p, style, t){
+  if (p.fighter) return fighter(p, t);
+  if (p.bulk) return p.build ? swat2(p, t) : swat(p, t);
+  const shirt = p.shirt, shirtD = shade(shirt, -.26), shirtL = shade(shirt, .12), pants = p.pants, pantsD = shade(pants, -.22);
+  const skin = p.skin, skinD = shade(skin, -.16), hair = p.hair, SHOE = '#1B1F2A';
+  const moving = p.act === 'walk' || p.act === 'run', run = p.act === 'run';
+  const sw = moving && t !== null ? Math.sin(t*(run ? 11 : 5.6) + p.phase*6.28) : (moving ? .8 : 0);   // 멈춘 그림에서는 걷는 자세 한 장면
+  const stride = run ? 2.5 : 1.3, lift = run ? 1.6 : .65, bob = moving ? -Math.abs(sw)*(run ? .5 : .22) : 0;
+  let s = `<ellipse cx="-.2" cy=".3" rx="3.5" ry="1.2" fill="#000" opacity=".34"/>`;
+  if (p.fun) {                                                             // 재미있는 캐릭터: 몸 둘레에 은은한 빛(천천히 숨 쉬듯 커졌다 작아진다)
+    const tt = t === null ? p.phase*9 : t, k = 1 + .07*Math.sin(tt*2.4 + p.phase*6.28), h0 = (p.phase*360 + tt*45) % 360;   // 빛깔이 겹마다 다르고 천천히 돈다
+    for (let i = 0; i < 5; i++) s += `<ellipse cx="0" cy="-7.7" rx="${P((2.9+i*1.05)*k)}" ry="${P((8+i*.95)*k)}" fill="hsl(${P((h0 + i*52) % 360)} 95% 68%)" opacity=".085"/>`;
+  }
+  const glove = p.gloves, gloveD = glove && shade(glove, -.25);
+  const pulls = p.bag === 'carrier';
+  // 끄는 캐리어: 세워서 살짝 기울인 상자(앞면·옆면·윗면), 길게 뽑은 손잡이를 뒷손이 잡는다
+  if (pulls) {
+    const c = p.bagColor, cD = shade(c, -.28), cL = shade(c, .18);
+    s += `<ellipse cx="-3.9" cy=".35" rx="2.2" ry=".8" fill="#000" opacity=".3"/><g transform="translate(-4 -.15) rotate(5)">`;
+    s += `<path d="M-.6,-5 V-6.75 H.75 V-5" stroke="#D5DCE8" stroke-width=".34" fill="none" stroke-linejoin="round"/>`;
+    s += `<path d="M1.3,-5 l.8,-.4 v4.5 l-.8,.4 Z" fill="${cD}"/><path d="M-1.3,-5 l.8,-.4 h2.6 l-.8,.4 Z" fill="${cL}"/>`;
+    s += `<rect x="-1.3" y="-5" width="2.6" height="4.5" rx=".4" fill="${c}"/><path d="M-.65,-4.6 V-.9 M0,-4.6 V-.9 M.65,-4.6 V-.9" stroke="${cD}" stroke-width=".2"/>`;
+    s += `<circle cx="-.9" cy="-.2" r=".36" fill="${SHOE}"/><circle cx="1.1" cy="-.3" r=".36" fill="${SHOE}"/></g>`;
+  }
+  // 수하물 카트: 앞에서 밀고 간다(짐 세 개)
+  if (p.prop === 'trolley') {
+    const a = '#F2B01E', b = '#5B8DEF', c = '#FF7B72';
+    s += `<ellipse cx="6.2" cy=".45" rx="3.6" ry="1.1" fill="#000" opacity=".3"/><path d="M3.3,-.9 V-7.3" stroke="#D5DCE8" stroke-width=".42" stroke-linecap="round"/>`;
+    s += `<path d="M3.1,-1.05 H8.7 L9.4,-.45 H3.8 Z" fill="#9AA5B8"/><circle cx="4.1" cy="0" r=".45" fill="${SHOE}"/><circle cx="8.9" cy="0" r=".45" fill="${SHOE}"/>`;
+    s += `<path d="M6.3,-4.7 l.6,-.3 v3.6 l-.6,.3 Z" fill="${shade(a,-.28)}"/><rect x="3.9" y="-4.7" width="2.4" height="3.6" rx=".3" fill="${a}"/>`;
+    s += `<path d="M8.8,-3.5 l.5,-.25 v2.4 l-.5,.25 Z" fill="${shade(b,-.28)}"/><rect x="6.7" y="-3.5" width="2.1" height="2.4" rx=".3" fill="${b}"/>`;
+    s += `<path d="M7,-6.3 l.5,-.25 v1.6 l-.5,.25 Z" fill="${shade(c,-.28)}"/><rect x="4.4" y="-6.3" width="2.6" height="1.6" rx=".3" fill="${c}"/>`;
+  }
+  s += `<g transform="translate(0 ${P(bob)}) ${run ? 'rotate(11 0 -6)' : ''}">`;
+  // 다리: 통이 있는 바지(치마면 맨다리), 무릎에서 한 번 꺾이고 신발은 앞을 향한 쐐기
+  const fA = { x: .6 + sw*stride, y: -Math.max(0, -sw)*lift }, fB = { x: -.55 - sw*stride, y: -Math.max(0, sw)*lift };
+  const lw = p.bulk ? [2.1, 1.75, 1.3] : p.skirt ? [.82, .72, .6] : [1.22, 1.02, .82], aw = p.bulk ? [1.5, 1.32, 1.1] : [1.1, .92, .78];
+  const leg = (hx, f, col) => {
+    const kx = hx*.45 + f.x*.55 + (run ? .7 : .18), ky = -3.6 + f.y*.45, ax = f.x, ay = f.y - .5;
+    return (p.bulk ? `<circle cx="${P(kx+.15)}" cy="${P(ky)}" r="1.05" fill="#12151F"/>` : '') + seg(hx, -7, kx, ky, lw[0], lw[1], col) + seg(kx, ky, ax, ay, lw[1], lw[2], p.boots ? (col === pants ? p.boots : shade(p.boots, -.22)) : col)
+      + `<path d="M${P(ax-.5)},${P(ay+.05)} L${P(ax+.45)},${P(ay-.05)} L${P(ax+1.35)},${P(ay+.35)} Q${P(ax+1.45)},${P(ay+.68)} ${P(ax+1)},${P(ay+.68)} L${P(ax-.5)},${P(ay+.6)} Z" fill="${p.boots || SHOE}"/>`;
+  };
+  const UP = p.bulk ? '<g transform="translate(0 .15) scale(1.36 1.07)">' : '<g transform="translate(0 -.7) scale(.86 1)">';   // 윗몸: 보통은 조금 올리고 좁혀 날씬하게, 덩치 큰 사람은 넓고 두껍게
+  s += UP;
+  // 재미있는 손님의 뒤쪽 부분: 망토, 꼬리
+  if (p.hero) s += `<path d="M-1.75,-11.3 Q${P(-4.4-sw*.8)},-8.2 ${P(-3.8-sw*1.3)},-3.4 L${P(-1.6-sw*.6)},-4.2 L-.4,-4.9 L1,-11.4 Z" fill="${p.cape}"/><path d="M-1.75,-11.3 Q${P(-4.4-sw*.8)},-8.2 ${P(-3.8-sw*1.3)},-3.4 L${P(-2.6-sw*.9)},-3.8 Q-2.9,-8 -1,-11.3 Z" fill="${shade(p.cape,-.22)}"/>`;
+  if (p.fun === 'dino') s += `<path d="M-1.2,-7.6 Q-4.8,-6.8 -5.5,-3.7 Q-2.9,-5 -.7,-5.5 Z" fill="${shirtD}"/>`;
+  s += '</g>' + leg(p.bulk ? -1 : -.5, fB, p.skirt ? skinD : pantsD) + leg(p.bulk ? 1.05 : .55, fA, p.skirt ? skin : pants) + UP;
+  if (p.skirt) s += `<path d="M-1.75,-7 L1.85,-7.15 L2.3,-3.7 L-.2,-3.35 L-2.1,-3.75 Z" fill="${pants}"/><path d="M-1.75,-7 L-.55,-7.05 L-.2,-3.35 L-2.1,-3.75 Z" fill="${pantsD}"/>`;
+  else s += (p.trunks ? `<path d="M-1.6,-7 L1.7,-7.15 L1.65,-6.3 L.25,-5.5 L-.25,-5.5 L-1.55,-6.2 Z" fill="${p.trunks}"/>` : '') + `<path d="M-1.6,-7 L1.7,-7.15 L1.6,-5.9 L-1.5,-5.8 Z" fill="${p.trunks ? 'none' : pants}"/><path d="M-1.6,-7 L-.5,-7.05 L-.45,-5.85 L-1.5,-5.8 Z" fill="${pantsD}"/>`;
+  // 뒤쪽 팔(몸 뒤에 그린다): 캐리어를 끌면 뒤로 뻗어 손잡이를 잡는다
+  const hB = pulls ? { x: -4.35, y: -6.25 } : run ? { x: -2.7 + sw*1.5, y: -8.4 } : { x: -2.15 + sw*stride*.5, y: -6.55 };
+  const eB = pulls ? { x: -2.9, y: -8.5 } : run ? { x: -2.6 + sw*.6, y: -9 } : { x: -2.1 + sw*.2, y: -8.5 };
+  if (p.tied) { hB.x = -1.95; hB.y = -7.3; eB.x = -2.25; eB.y = -9; }
+  if (p.prop === 'trolley') { hB.x = 3.75; hB.y = -6.6; eB.x = 1; eB.y = -8.2; }
+  if (p.prop === 'baton') { hB.x = -3.1; hB.y = -7.6; eB.x = -2.5; eB.y = -9; s += `<path d="M-3.1,-7.6 L-4.9,-6.1" stroke="#FF7A1A" stroke-width=".6" stroke-linecap="round"/>`; }
+  s += seg(-1.6, -10.8, eB.x, eB.y, aw[0], aw[1], shirtD) + seg(eB.x, eB.y, hB.x, hB.y, aw[1], aw[2], glove ? gloveD : shirtD) + `<circle cx="${P(hB.x)}" cy="${P(hB.y)}" r=".55" fill="${glove ? gloveD : skinD}"/>`;
+  if (p.club) s += `<path d="M${P(hB.x+.3)},${P(hB.y-.2)} L${P(hB.x-2)},${P(hB.y+2.1)}" stroke="#0B0D14" stroke-width=".5" stroke-linecap="round"/><circle cx="${P(hB.x)}" cy="${P(hB.y)}" r=".55" fill="${skinD}"/>`;
+  if (p.bag === 'backpack') {
+    const c = p.bagColor;
+    s += `<path d="M-3.45,-10.3 q0,-.8 .8,-.8 h1.1 v4.3 h-1.1 q-.8,0 -.8,-.8 Z" fill="${shade(c,-.25)}"/><path d="M-2.75,-11.1 h.9 q.7,0 .7,.7 v3 q0,.6 -.7,.6 h-.9 Z" fill="${c}"/>`;
+  }
+  // 몸통: 어깨가 넓고 아래로 살짝 좁아지는 윗옷. 왼쪽(뒤·옆면)은 어둡게, 가슴 쪽에 밝은 면 한 줄
+  s += `<path d="M-1.95,-10.9 Q-1.7,-11.55 -.6,-11.6 L.9,-11.65 Q1.95,-11.6 2.1,-10.9 L1.9,-6.15 L-1.75,-6 Z" fill="${shirt}"/>`;
+  s += `<path d="M-1.95,-10.9 Q-1.7,-11.55 -.6,-11.6 L-.55,-6.05 L-1.75,-6 Z" fill="${shirtD}"/><path d="M1.2,-11.6 Q1.95,-11.5 2.1,-10.9 L1.95,-7.5 L1.3,-7.5 Z" fill="${shirtL}" opacity=".55"/>`;
+  if (p.suit) s += `<path d="M-.1,-11.6 L.7,-8.6 L1.45,-11.62 Z" fill="#F4F1EA"/><path d="M.68,-11.3 L.45,-9.4 L.7,-8.9 L.95,-9.4 Z" fill="#C0392B"/>`;
+  else s += `<path d="M-.15,-11.6 L.65,-10.75 L1.4,-11.62 Z" fill="${skinD}"/>`;
+  if (p.fun === 'dino') s += `<ellipse cx=".75" cy="-8.6" rx=".95" ry="1.9" fill="#DDF3B8"/>`;
+  if (p.hero) {
+    s += `<path d="M-1.72,-6.75 L1.85,-6.9" stroke="${p.beltColor}" stroke-width=".55"/>`;
+    if (p.emblem === 'H') s += `<path d="M-.15,-10.55 H1.6 L1.75,-9.9 L.72,-8.6 L-.3,-9.9 Z" fill="#E5383B"/><path d="M.3,-10.25 V-9.35 M1.15,-10.25 V-9.35 M.3,-9.8 H1.15" stroke="#fff" stroke-width=".3" stroke-linecap="round"/>`;
+    else if (p.emblem) s += `<path d="M.75,-10.4 l.6,.85 l-.6,.85 l-.6,-.85 Z" fill="${p.emblem}"/>`;
+    if (p.collar) s += `<path d="M-1.6,-11.5 L-.2,-11.62 L.65,-10.6 L1.45,-11.64 L2,-11.2 L.7,-9.9 Z" fill="${p.cape}"/>`;
+  }
+  if (p.vest) s += `<path d="M-1.5,-11.45 L-.3,-11.6 L.65,-10.1 L1.5,-11.62 L1.98,-11 L1.87,-6.5 L-1.68,-6.35 Z" fill="${p.vest}"/><path d="M-1.5,-11.45 L-.55,-11.57 L-.55,-6.4 L-1.68,-6.35 Z" fill="${shade(p.vest,-.25)}"/>` + (p.vestPlain ? `<path d="M-.5,-9.75 L1.92,-9.85 L1.9,-9.05 L-.5,-8.95 Z" fill="#EEF2F8"/><path d="M-1.6,-9.7 L-.5,-9.75 L-.5,-8.95 L-1.62,-8.9 Z" fill="#B9C2D2"/><rect x="-.35" y="-8.45" width=".68" height="1.45" rx=".2" fill="#6C83B0"/><rect x=".45" y="-8.5" width=".68" height="1.45" rx=".2" fill="#6C83B0"/><rect x="1.22" y="-8.55" width=".62" height="1.45" rx=".2" fill="#6C83B0"/><rect x="-1.45" y="-8.4" width=".8" height="1.45" rx=".2" fill="#4F6288"/>` : `<path d="M-1.62,-8.9 L1.92,-9.05 M-1.64,-7.6 L1.9,-7.75" stroke="#EEF2F8" stroke-width=".42"/>`);
+  if (p.scarf) s += `<path d="M0,-11.55 L1.55,-11.4 L1,-10.2 L.55,-10.9 Z" fill="${p.scarf}"/>`;
+  if (p.badge) s += `<circle cx="1.3" cy="-10.2" r=".32" fill="#F2C94C"/>`;
+  if (p.epaulet) s += `<path d="M1.3,-11.6 L2.05,-11.15" stroke="#F2C94C" stroke-width=".42" stroke-linecap="round"/>`;
+  if (p.belt) s += `<path d="M-1.72,-6.75 L1.85,-6.9" stroke="#111418" stroke-width=".5"/>`;
+  if (p.bag === 'backpack') s += `<path d="M-.75,-11.55 L-.35,-8.2" stroke="${shade(p.bagColor,-.3)}" stroke-width=".5" stroke-linecap="round"/>`;
+  // 앞쪽 팔
+  let hA = run ? { x: 2.75 - sw*1.5, y: -8.6 } : { x: 2.3 - sw*stride*.5, y: -6.5 }, eA = run ? { x: 2.7 - sw*.6, y: -8.9 } : { x: 2.35 - sw*.2, y: -8.5 };
+  if (p.act === 'phone') { hA = { x: 1.2, y: -10.1 }; eA = { x: 2.75, y: -8.5 }; }
+  if (p.act === 'chat') { hA = { x: 3.5, y: -9.6 }; eA = { x: 2.75, y: -8.4 }; }
+  if (p.prop === 'trolley') { hA = { x: 3.9, y: -6.4 }; eA = { x: 2.7, y: -8.4 }; }
+  if (p.prop === 'baton') { hA = { x: 3.4, y: -12 }; eA = { x: 3.1, y: -9.9 }; }
+  if (p.tied) { hA = { x: 2, y: -7.3 }; eA = { x: 2.35, y: -9 }; }
+  if (p.prop === 'shield') { hA = { x: 2.9, y: -8.7 }; eA = { x: 2.5, y: -9.3 }; }
+  if (p.bag === 'handbag' && p.act !== 'chat' && p.act !== 'phone') {      // 손가방: 손 아래로 든 납작한 상자
+    const c = p.bagColor;
+    s += `<path d="M${P(hA.x-.55)},${P(hA.y+.3)} q.55,-1 1.1,0" stroke="${shade(c,-.35)}" stroke-width=".3" fill="none"/>`;
+    s += `<path d="M${P(hA.x+1.3)},${P(hA.y+.45)} l.5,-.25 v2.1 l-.5,.25 Z" fill="${shade(c,-.28)}"/><rect x="${P(hA.x-1.3)}" y="${P(hA.y+.45)}" width="2.6" height="2.1" rx=".3" fill="${c}"/>`;
+  }
+  s += seg(1.8, -10.8, eA.x, eA.y, aw[0], aw[1], shirt) + seg(eA.x, eA.y, hA.x, hA.y, aw[1], aw[2], glove || shirt) + `<circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".58" fill="${glove || skin}"/>`;
+  if (p.bulk) s += `<ellipse cx="2" cy="-10.5" rx=".62" ry=".85" fill="${shade(shirt,.22)}"/>`;
+  if (p.prop === 'shield') s += `<path d="M2.3,-12.6 Q3.5,-13 4.7,-12.5 L4.75,-1.2 Q3.5,-.8 2.3,-1.3 Z" fill="#B4BECC" opacity=".94"/><path d="M4.2,-12.75 Q4.5,-12.65 4.7,-12.5 L4.75,-1.2 Q4.5,-1.05 4.2,-1 Z" fill="#8E99AB"/><rect x="2.75" y="-11.6" width="1.2" height=".7" rx=".15" fill="#E6ECF5"/><circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".5" fill="${skin}"/>`;
+  if (p.tied) s += `<path d="M-2.75,-9.9 L2.85,-10.05 M-2.8,-9.2 L2.9,-9.35 M-2.8,-8.5 L2.9,-8.65" stroke="#E2BF7E" stroke-width=".42" stroke-linecap="round"/><path d="M-2.75,-9.55 L2.85,-9.7 M-2.8,-8.85 L2.9,-9" stroke="#A9823F" stroke-width=".16"/><circle cx="-2.6" cy="-9.2" r=".42" fill="#C99F58"/>`;   // 포승줄: 팔째로 몸통을 세 번 감고 옆구리에 매듭
+  if (p.cuffs) { const cx = eA.x + (hA.x-eA.x)*.7, cy2 = eA.y + (hA.y-eA.y)*.7; s += `<circle cx="${P(cx)}" cy="${P(cy2)}" r=".5" fill="#F2C94C"/><circle cx="${P(hA.x)}" cy="${P(hA.y)}" r=".58" fill="${skin}"/>`; }
+  if (p.prop === 'baton') s += `<path d="M${P(hA.x)},${P(hA.y)} L${P(hA.x+.45)},${P(hA.y-2.7)}" stroke="#FF7A1A" stroke-width=".6" stroke-linecap="round"/><circle cx="${P(hA.x+.45)}" cy="${P(hA.y-2.7)}" r=".42" fill="#FFD9A8"/>`;
+  if (p.bag === 'handbag' && (p.act === 'chat' || p.act === 'phone')) {    // 손이 바쁘면 어깨에 멘다
+    const c = p.bagColor;
+    s += `<path d="M1.6,-11.4 L2.3,-7.6" stroke="${shade(c,-.35)}" stroke-width=".32" fill="none"/><rect x="1.35" y="-7.7" width="2.2" height="1.9" rx=".35" fill="${c}"/>`;
+  }
+  if (p.act === 'phone') s += `<rect x=".55" y="-11.5" width="1" height="1.7" rx=".22" fill="#E8EEF9" stroke="#1b2130" stroke-width=".2"/>`;
+  // 머리: 작은 달걀 모양. 머리카락은 정수리와 뒤통수(왼쪽)를 덮는다
+  const hy = p.act === 'phone' ? .3 : 0, hx = .35, cy = -13.45 + hy;
+  s += `<g transform="${p.bulk ? 'translate(.13 -2.05) scale(.62 .8)' : 'translate(.05 -1.8) scale(.85)'}"><path d="M-.05,-11.3 L.1,-12.6 H1 L1.05,-11.3 Z" fill="${skinD}"/><ellipse cx="${hx}" cy="${P(cy)}" rx="1.3" ry="1.5" fill="${skin}"/>`;
+  if (p.longHair) s += `<path d="M${P(hx+1.3)},${P(cy-.35)} Q${P(hx+1.1)},${P(cy-1.65)} ${hx},${P(cy-1.6)} Q${P(hx-1.5)},${P(cy-1.6)} ${P(hx-1.5)},${P(cy)} Q${P(hx-1.7)},${P(cy+1.9)} ${P(hx-1.2)},${P(cy+2.9)} L${P(hx-.3)},${P(cy+2.6)} Q${P(hx-.75)},${P(cy+1)} ${P(hx-.3)},${P(cy-.2)} Q${P(hx+.5)},${P(cy-.85)} ${P(hx+1.3)},${P(cy-.35)} Z" fill="${hair}"/>`;
+  else s += `<path d="M${P(hx+1.3)},${P(cy-.3)} Q${P(hx+1.1)},${P(cy-1.65)} ${hx},${P(cy-1.6)} Q${P(hx-1.45)},${P(cy-1.6)} ${P(hx-1.4)},${P(cy+.5)} Q${P(hx-.9)},${P(cy+.3)} ${P(hx-.6)},${P(cy-.4)} Q${P(hx+.4)},${P(cy-.9)} ${P(hx+1.3)},${P(cy-.3)} Z" fill="${hair}"/>`;
+  const hat = p.hat || (p.cap ? 'cap' : null), hc = p.capColor;
+  if (p.bun) s += `<circle cx="${P(hx-1.35)}" cy="${P(cy+.35)}" r=".62" fill="${hair}"/>`;
+  if (hat === 'cap') s += `<path d="M${P(hx-1.4)},${P(cy-.45)} Q${P(hx-1.3)},${P(cy-1.75)} ${hx},${P(cy-1.75)} Q${P(hx+1.3)},${P(cy-1.75)} ${P(hx+1.35)},${P(cy-.55)} Z" fill="${hc}"/><path d="M${P(hx+.2)},${P(cy-.6)} L${P(hx+2.2)},${P(cy-.35)} L${P(hx+1.35)},${P(cy-.05)} Z" fill="${shade(hc,-.28)}"/>`;
+  if (hat === 'pilot') s += `<path d="M${P(hx-1.5)},${P(cy-.7)} Q${P(hx-1.9)},${P(cy-2.1)} ${hx},${P(cy-2.15)} Q${P(hx+1.9)},${P(cy-2.1)} ${P(hx+1.5)},${P(cy-.75)} Z" fill="${hc}"/><path d="M${P(hx-1.45)},${P(cy-.85)} L${P(hx+1.5)},${P(cy-.9)}" stroke="#F2C94C" stroke-width=".34"/><path d="M${P(hx+.2)},${P(cy-.7)} L${P(hx+2.15)},${P(cy-.4)} L${P(hx+1.3)},${P(cy-.12)} Z" fill="#0E1320"/>`;
+  if (hat === 'hard') s += `<path d="M${P(hx-1.5)},${P(cy-.5)} Q${P(hx-1.5)},${P(cy-2.05)} ${hx},${P(cy-2.05)} Q${P(hx+1.5)},${P(cy-2.05)} ${P(hx+1.5)},${P(cy-.55)} Z" fill="${hc}"/><path d="M${P(hx-1.7)},${P(cy-.5)} L${P(hx+2.05)},${P(cy-.42)}" stroke="${shade(hc,-.25)}" stroke-width=".45" stroke-linecap="round"/>`;
+  if (hat === 'swat') s += `<path d="M${P(hx-1.25)},${P(cy+.3)} Q${hx},${P(cy+.05)} ${P(hx+1.3)},${P(cy+.3)} Q${P(hx+1.15)},${P(cy+1.5)} ${hx},${P(cy+1.5)} Q${P(hx-1.05)},${P(cy+1.5)} ${P(hx-1.25)},${P(cy+.3)} Z" fill="#12151F"/>`
+    + `<path d="M${P(hx-1.6)},${P(cy-.15)} Q${P(hx-1.7)},${P(cy-2.1)} ${hx},${P(cy-2.1)} Q${P(hx+1.65)},${P(cy-2.1)} ${P(hx+1.6)},${P(cy-.6)} L${P(hx-.5)},${P(cy-.55)} L${P(hx-.6)},${P(cy+.7)} L${P(hx-1.55)},${P(cy+.7)} Z" fill="${hc}"/>`
+    + `<path d="M${P(hx-1.2)},${P(cy-1.5)} Q${hx},${P(cy-1.9)} ${P(hx+1.3)},${P(cy-1.45)} M${P(hx-1.5)},${P(cy-.95)} Q${hx},${P(cy-1.35)} ${P(hx+1.55)},${P(cy-.95)} M${P(hx-.6)},${P(cy-2)} V${P(cy-.6)} M${P(hx+.5)},${P(cy-2.05)} V${P(cy-.6)}" stroke="#3A4258" stroke-width=".12" fill="none"/>`
+    + `<path d="M${P(hx-.25)},${P(cy-.55)} L${P(hx+1.5)},${P(cy-.55)} L${P(hx+1.35)},${P(cy+.12)} L${P(hx-.15)},${P(cy+.08)} Z" fill="#05070C"/>`;
+  if (hat === 'pill') s += `<ellipse cx="${P(hx-.15)}" cy="${P(cy-1.5)}" rx="1" ry=".55" fill="${hc}"/>`;
+  // 재미있는 손님의 머리: 눈가리개, 우주 헬멧, 공룡 모자
+  if (p.mask === 'eye') s += `<path d="M${P(hx-.95)},${P(cy-.6)} Q${P(hx+.4)},${P(cy-.95)} ${P(hx+1.3)},${P(cy-.5)} L${P(hx+1.3)},${P(cy+.2)} Q${P(hx+.3)},${P(cy-.05)} ${P(hx-.85)},${P(cy+.25)} Z" fill="#1B1F2A"/>`;
+  if (p.mask === 'cowl') s += `<path d="M${P(hx-1.35)},${P(cy-.9)} L${P(hx-1.25)},${P(cy-2.7)} L${P(hx-.45)},${P(cy-1.7)} L${P(hx+.55)},${P(cy-1.7)} L${P(hx+1.2)},${P(cy-2.7)} L${P(hx+1.4)},${P(cy-.8)} L${P(hx+1.35)},${P(cy+.25)} Q${P(hx+.4)},${P(cy+.05)} ${P(hx-.2)},${P(cy+.5)} L${P(hx-.6)},${P(cy+1.5)} L${P(hx-1.45)},${P(cy+1.2)} Z" fill="#1B1F2A"/><path d="M${P(hx+.15)},${P(cy-.55)} l.5,.12 l-.5,.22 Z M${P(hx+.9)},${P(cy-.5)} l.42,.08 l-.42,.24 Z" fill="#fff"/>`;
+  if (p.fun === 'astro') s += `<circle cx="${hx}" cy="${P(cy)}" r="2.05" fill="#EEF2F8"/><ellipse cx="${P(hx+.55)}" cy="${P(cy+.1)}" rx="1.2" ry="1.25" fill="#22304F"/><path d="M${P(hx+.2)},${P(cy-.6)} q.6,-.3 1,.1" stroke="#8FB7FF" stroke-width=".3" fill="none" stroke-linecap="round"/>`;
+  if (p.fun === 'dino') s += `<path d="M${P(hx+1.4)},${P(cy-.2)} Q${P(hx+1.3)},${P(cy-1.95)} ${hx},${P(cy-1.95)} Q${P(hx-1.75)},${P(cy-1.95)} ${P(hx-1.65)},${P(cy+.9)} L${P(hx-.9)},${P(cy+1.45)} Q${P(hx-1)},${P(cy-.3)} ${P(hx-.3)},${P(cy-.6)} Q${P(hx+.6)},${P(cy-.95)} ${P(hx+1.4)},${P(cy-.2)} Z" fill="${shirt}"/>`
+    + `<path d="M${P(hx-.2)},${P(cy-1.9)} l.3,-.85 l.45,.8 Z M${P(hx-1.15)},${P(cy-1.6)} l-.25,-.9 l.75,.45 Z M${P(hx-1.7)},${P(cy-.5)} l-.75,-.5 l.75,-.35 Z" fill="#F2C94C"/><circle cx="${P(hx+.75)}" cy="${P(cy-1.15)}" r=".28" fill="#fff"/>`;
+  return s + '</g></g></g>';
+}
+
+// 공항에서 일하는 사람들. 옷·모자·소품만 다르고 몸 그리는 방식은 승객과 같다.
+const JOBS = {
+  pilot:    { label:'기장', shirt:'#24345C', pants:'#24345C', suit:true, hat:'pilot', capColor:'#24345C', cuffs:true, epaulet:true, bag:'carrier', bagColor:'#3A4253' },
+  crew:     { label:'객실 승무원', shirt:'#D93A54', pants:'#D93A54', skirt:true, hat:'pill', capColor:'#D93A54', scarf:'#F4F1EA', bun:true, bag:'carrier', bagColor:'#2B3350' },
+  marshal:  { label:'지상 유도원', shirt:'#2F5FA8', pants:'#27324A', vest:'#FF8A1F', hat:'cap', capColor:'#2F5FA8', prop:'baton', bag:'none' },
+  security: { label:'보안 요원', shirt:'#A9CCF2', pants:'#1F2937', hat:'pilot', capColor:'#1F2937', badge:true, belt:true, bag:'none' },
+  handler:  { label:'수하물 직원', shirt:'#3FB6C9', pants:'#27324A', vest:'#C6E535', hat:'cap', capColor:'#27324A', prop:'trolley', bag:'none' },
+  mechanic: { label:'정비사', shirt:'#4E86D9', pants:'#4E86D9', hat:'hard', capColor:'#F2C94C', belt:true, bag:'handbag', bagColor:'#D9412F' },
+  info:     { label:'안내 직원', shirt:'#8B5BE0', pants:'#2D3A5A', scarf:'#F2C94C', badge:true, bag:'none' },
+  cleaner:  { label:'환경 미화원', shirt:'#27AE60', pants:'#46506A', vest:'#F2C94C', hat:'cap', capColor:'#27AE60', bag:'handbag', bagColor:'#8B95A7' },
+};
+JOBS.swat = { label:'경찰특공대', bulk:true, shirt:'#566D99', pants:'#485C85', vest:'#141824', vestPlain:true, hat:'swat', capColor:'#141824', club:true, belt:true, bag:'none' };
+const JOB_KEYS = Object.keys(JOBS).filter(k => k !== 'swat');   // 특공대는 재미있는 캐릭터를 잡으러 올 때만 나온다
+// 재미있는 손님. 벨트마다 한 명만 섞인다. 특정 작품의 인물이 아니라 새로 그린 모습이다.
+const FUNS = {
+  astro: { label:'우주비행사', shirt:'#EEF2F8', pants:'#DCE3EE', bag:'backpack', bagColor:'#C9D2E3', aura:'#DDE8FF' },
+  night: { label:'밤의 영웅', hero:true, shirt:'#8E929C', pants:'#23262E', cape:'#2B2E38', mask:'cowl', gloves:'#1B1F2A', boots:'#8E929C', beltColor:'#C9CDD6', collar:true, bag:'none', aura:'#B9C6E8' },
+  blue:  { label:'파란 영웅', hero:true, shirt:'#3B8FE8', pants:'#3B8FE8', cape:'#E5383B', emblem:'H', gloves:'#E5383B', boots:'#E5383B', trunks:'#1F2A5C', beltColor:'#E5383B', collar:true, hair:'#1F2A44', bag:'none', aura:'#8CC8FF' },
+  fighter: { label:'금빛 머리 무술가', fighter:true, bag:'none', skin:'#F6C9A8' },
+  dino:  { label:'공룡 옷 입은 손님', shirt:'#3DBE6B', pants:'#3DBE6B', bag:'carrier', bagColor:'#FF7B72', aura:'#9BF0B4' },
+};
+const FUN_KEYS = Object.keys(FUNS);
+function applyFun(p, key){
+  return Object.assign(p, { skirt:false, longHair:false, suit:false, cap:false, hat:null, vest:null, scarf:null, badge:false, belt:false, cuffs:false, epaulet:false, bun:false, prop:null, job:null, hero:false, mask:null, gloves:null, boots:null, trunks:null, emblem:null, collar:false, fighter:false }, FUNS[key], { fun:key });
+}
+function applyJob(p, key){
+  Object.assign(p, { skirt:false, longHair:false, suit:false, cap:false, hat:null, vest:null, scarf:null, badge:false, belt:false, cuffs:false, epaulet:false, bun:false, prop:null, vestPlain:false, gloves:null, boots:null, bulk:false, club:false }, JOBS[key], { job:key });
+  if (p.prop && p.prop !== 'shield' && p.act !== 'walk') p.act = p.prop === 'trolley' ? 'walk' : 'stand';
+  return p;
+}
+
+// ---------- 활주로 장면 ----------
+const W = 860, H = 128, G = 110, PX = 195, WALK_X = 238;                  // WALK_X: 위쪽 무빙워크가 끝나는 자리(활주로 칸 왼쪽에서 약 238)                                  // G: 땅(발 닿는 높이), PX: 시작점에 선 비행기의 주 바퀴 x
+const rr = rng(77), pickR = a => a[Math.floor(rr()*a.length)];
+function mkPax(){
+  const p = { act:'walk', bag: pickR(['carrier','backpack','handbag','handbag']), bagColor: pickR(BAGS), shirt: pickR(BRIGHT), pants: pickR(PANTS), skin: pickR(SKIN), hair: pickR(HAIR),
+    longHair: rr() < .4, skirt: rr() < .25, cap: rr() < .15, suit: false, capColor: pickR(BAGS), phase: rr(), size: .86 + rr()*.1 };
+  const k = rr();
+  if (k < .12) { p.size *= .7; p.bag = 'backpack'; p.skirt = false; }
+  else if (k < .22) { p.hair = '#C9C5BD'; p.longHair = false; }
+  else if (k < .32) { p.suit = true; p.skirt = false; p.shirt = '#2B3350'; }
+  else if (k < .40) { applyFun(p, pickR(FUN_KEYS)); p.act = 'walk'; p.size = .9; }      // 달아난 재미있는 캐릭터가 가끔 탄다
+  if (p.bag === 'carrier') p.bag = 'handbag';                                 // 계단에서는 가방을 들고 오른다
+  return p;
+}
+// 오는 모습이 사람마다 다르다: 걸음 빠르기, 길에서 벗어난 정도, 가다 서서 휴대폰 보기, 뛰어오기, 둘이 나란히 오기
+function mkWalker(pair){
+  const p = mkPax(), k = rr();
+  const q = { p, s: 0, back:false, fade:1, v: 15 + rr()*14, off: (rr() - .5)*14, pause: 0, pauseAt: rr() < .2 ? 8 + rr()*30 : -1, run: false };
+  if (!p.fun && k < .1) { q.run = true; q.v = 44; q.p.bag = 'backpack'; q.p.skirt = false; }
+  if (pair) { q.v = pair.v; q.off = pair.off + 7; q.pauseAt = -1; q.run = false; q.s = pair.s - 2; }
+  return q;
+}
+function mkMech(skin, hair){ return applyJob({ act:'chat', bag:'none', skin, hair, phase: rr(), size:.88, bagColor:'#D9412F', capColor:'#F2C94C' }, 'mechanic'); }
+const mechs = [ { p: mkMech('#F6C9A8','#3B2A20'), x: PX - 14, y: G + 1, flip:false, home: PX - 14 },      // 엔진
+                { p: mkMech('#D29A72','#23262E'), x: PX - 126, y: G - 30, flip:false, home: PX - 126, lift:true },  // 꼬리날개(작업대 위)
+                { p: mkMech('#EDB590','#6B4526'), x: PX + 84, y: G + 2, flip:true, home: PX + 84 } ];      // 앞바퀴
+mechs[0].p.bag = 'none'; mechs[2].p.bag = 'handbag';
+// 우주선 발사 준비 요원: 흰 옷에 안전모(탑 위 점검, 지상 관제 둘)
+const PAD_CREW = [0, 1, 2].map(i => Object.assign(applyJob({ act: i === 1 ? 'phone' : 'chat', bag:'none', skin: ['#F6C9A8', '#D29A72', '#EDB590'][i], hair:'#23262E', phase: i*.3, size: i === 0 ? .7 : .88, bagColor:'#000', capColor:'#F4F1EA' }, 'mechanic'), { shirt:'#F4F7FB', pants:'#C9D3E2', capColor: i === 1 ? '#FF8A1F' : '#F4F1EA' }));
+// 외계인: 큰 머리에 까만 눈, 더듬이. 폴짝거리며 두 팔을 번갈아 흔든다
+function alienSvg(x, y, t, i, op, sc){
+  sc = sc || 1;
+  const b = Math.abs(Math.sin(t*6 + i*1.3))*2.6, w = Math.sin(t*6 + i*1.3), sway = Math.sin(t*3 + i)*1.2, C = ['#7BE06B', '#63E6C8', '#B6F06A', '#7BE06B'][i], D = shade(C, -.28);
+  let s = `<g opacity="${P(op)}" transform="translate(${P(x + sway*sc)} ${P(y - b*sc)}) scale(${P(sc)})"><ellipse cx="${P(-sway)}" cy="${P(b + .3)}" rx="3" ry="1" fill="#000" opacity=".3"/>`;
+  s += `<path d="M-1.2,-4.6 L-1.6,-.4 M1.2,-4.6 L1.6,-.4" stroke="${D}" stroke-width="1.2" stroke-linecap="round"/><ellipse cx="0" cy="-5.6" rx="2" ry="2.6" fill="${C}"/>`;
+  s += `<path d="M-1.8,-6.6 L${P(-4.4)},${P(-8.2 - w*2.2)} M1.8,-6.6 L${P(4.4)},${P(-8.2 + w*2.2)}" stroke="${C}" stroke-width="1" stroke-linecap="round"/>`;
+  s += `<ellipse cx="0" cy="-10.6" rx="3.3" ry="2.9" fill="${C}"/><ellipse cx="-1.3" cy="-10.4" rx=".85" ry="1.25" fill="#10141C" transform="rotate(-18 -1.3 -10.4)"/><ellipse cx="1.3" cy="-10.4" rx=".85" ry="1.25" fill="#10141C" transform="rotate(18 1.3 -10.4)"/>`;
+  s += `<path d="M-1,-13.2 L-1.8,-15.4 M1,-13.2 L1.8,-15.4" stroke="${D}" stroke-width=".5"/><circle cx="-1.8" cy="-15.6" r=".6" fill="#FFE27A"/><circle cx="1.8" cy="-15.6" r=".6" fill="#FFE27A"/>`;
+  return s + '</g>';
+}
+const MARS = { x: W - 74, y: 36, r: 15 };
+// 뒤늦게 온 경찰: 우주선이 솟을 때 경찰차가 뒤(왼쪽)에서 달려와 서고, 특공대 셋이 내려 달려가다 멈춰 올려다보며 탄식한다
+const COPS = [0, 1, 2, 3, 4].map(i => { const p = applyJob({ act:'run', bag:'none', skin: ['#F6C9A8', '#C98A63', '#EDB590', '#D29A72', '#F6C9A8'][i], hair:'#23262E', flip:false, size:.86, phase: i*.31, bagColor:'#000', capColor:'#000' }, 'swat'); p.build = [null, 'round', 'buff', 'slim', null][i]; return p; });
+const SIGHS = ['놓쳤다!', '아…', '하아…', '에휴…', '또야…'];
+// 경찰 차량 셋: 맨 앞은 특공대 SUV, 뒤로 순찰차 둘. 모두 사이렌(경광등)을 켜고 온다
+const COP_CARS = [{ suv:true, stop: PX - 76, at: .7 }, { suv:false, stop: PX - 122, at: 1.0 }, { suv:false, stop: PX - 164, at: 1.35 }];
+function copCarSvg(x, t, N, op, moving, suv){
+  const fl = Math.floor(t*7 + (suv ? 1 : 0)) % 2, bob = moving ? Math.sin(t*20 + x)*.3 : 0, R = '#FF4E4E', B = '#4E8BFF';
+  let s = `<g opacity="${P(op)}" transform="translate(${P(x)} ${P(G + 3 + bob)})"><ellipse cx="0" cy="1" rx="${suv ? 22 : 19}" ry="2.4" fill="#000" opacity=".35"/>`;
+  if (suv) {                                                                // 특공대 SUV: 크고 각진 남색 차, 지붕의 긴 경광등, 앞 범퍼 보호대
+    if (N) s += `<path d="M21,-7 L78,-17 L78,4 Z" fill="#FFF1B0" opacity=".13"/><circle cx="-2" cy="-20.5" r="13" fill="${fl ? R : B}" opacity=".17"/>`;
+    s += `<path d="M-20,-2 V-16 Q-20,-18.5 -17,-18.5 H7 L13,-12.5 L19.5,-11.5 Q21.5,-11 21.5,-8.5 V-2 Z" fill="#24345C"/><path d="M-20,-8.2 H21.5 V-6 H-20 Z" fill="#F4F7FB"/>`;
+    s += `<path d="M-17,-17 H-9 V-11.5 H-17 Z M-7.5,-17 H-.5 V-11.5 H-7.5 Z M1,-17 H6.4 L11.4,-11.5 H1 Z" fill="${N ? '#FFE7A3' : '#0F1830'}"/><text x="-5" y="-3" text-anchor="middle" font-size="3" font-weight="800" fill="#F4F7FB" font-family="Helvetica, Arial, sans-serif">SWAT</text>`;
+    s += `<rect x="-9" y="-21" width="5.5" height="2.4" rx=".7" fill="${fl ? R : '#7A2A2A'}"/><rect x="-3.2" y="-21" width="5.5" height="2.4" rx=".7" fill="${fl ? '#24407F' : B}"/><path d="M21.5,-9 h2 v6.5 h-2" stroke="#8D99AD" stroke-width="1.1" fill="none"/>`;
+    s += `<circle cx="-12" cy="-1.5" r="3.5" fill="#1B1F2A"/><circle cx="13" cy="-1.5" r="3.5" fill="#1B1F2A"/><circle cx="-12" cy="-1.5" r="1.3" fill="#8D99AD"/><circle cx="13" cy="-1.5" r="1.3" fill="#8D99AD"/><circle cx="20.8" cy="-9" r="1.2" fill="${N ? '#FFF7D6' : '#C9D3E2'}"/>`;
+  } else {
+    if (N) s += `<path d="M17,-5 L70,-13 L70,4 Z" fill="#FFF1B0" opacity=".13"/><circle cx="-1" cy="-15.5" r="11" fill="${fl ? R : B}" opacity=".16"/>`;
+    s += `<path d="M-17,-2 V-7 Q-17,-9 -14,-9.2 L-8,-9.6 L-4.5,-14 H6.5 L11,-9.4 L16,-8.6 Q18,-8.2 18,-6 V-2 Z" fill="#F4F7FB"/><path d="M-17,-5.6 H18 V-2 H-17 Z" fill="#2B5FC0"/>`;
+    s += `<path d="M-3.6,-13 H1 V-9.6 H-6.4 Z M2.4,-13 H6 L9.4,-9.6 H2.4 Z" fill="${N ? '#FFE7A3' : '#22304F'}"/><rect x="-4.5" y="-16" width="3.6" height="2" rx=".6" fill="${fl ? R : '#7A2A2A'}"/><rect x="-.7" y="-16" width="3.6" height="2" rx=".6" fill="${fl ? '#24407F' : B}"/>`;
+    s += `<circle cx="-10.5" cy="-1.5" r="2.9" fill="#1B1F2A"/><circle cx="11" cy="-1.5" r="2.9" fill="#1B1F2A"/><circle cx="-10.5" cy="-1.5" r="1" fill="#8D99AD"/><circle cx="11" cy="-1.5" r="1" fill="#8D99AD"/><circle cx="17.3" cy="-6.6" r="1.1" fill="${N ? '#FFF7D6' : '#C9D3E2'}"/>`;
+  }
+  return s + '</g>';
+}
+// 강도 소동: 출발 직전에 노란 스쿨버스가 탑승 반대쪽(왼쪽)에서 들어와 복면 강도 3~7명이 내린다.
+// 비슷한 때 도착한 경찰이 강도 쪽으로 돌격하면, 강도들은 경찰을 보자마자 일부는 버스에 다시 타고 일부는 뛰어서 달아나고, 경찰이 뒤쫓는다. 우주선·UFO가 화성에 닿으면 끝난다.
+const QUICK = new URLSearchParams(location.search).get('quick') === '1';
+const HEIST_FORCE = new URLSearchParams(location.search).get('heist') === '1', SBX = PX - 66;      // 확인용: ?heist=1 이면 매번 일어난다
+function newHeist(){
+  const n = 3 + Math.floor(rr()*5), rob = [];
+  for (let i = 0; i < n; i++) { const p = { act:'run', bag:'none', shirt: pickR(['#2B3E9A', '#2B3E9A', '#1F2937']), pants:'#15181F', skin: pickR(SKIN), hair:'#15181F', longHair:false, skirt:false, cap:false, suit:false, capColor:'#000', bagColor:'#000', phase: rr(), size:.86 };
+    rob.push({ p, x: -99, y: G + 2 + (i % 3)*1.4, tx: SBX + 36 + i*7.5, out: false, mode: rr() < .6 ? 'bus' : 'foot', gone: false, sack: rr() < .5, cap: rr() < .4 }); }
+  rob[0].mode = 'bus'; rob[n - 1].mode = 'foot';
+  return { st:'in', bx: -70, tm: 0, fleeT: 0, goT: 0, rob };
+}
+function stepHeist(dt){
+  const h = S.heist; if (!h) return; h.tm += dt;
+  if (h.st === 'in') { h.bx = Math.min(SBX, h.bx + 85*dt); if (h.bx >= SBX) { h.st = 'out'; h.tm = 0; } }
+  else if (h.st === 'out') {                                                // 한 명씩 내려 우주선 쪽으로 달려간다
+    h.rob.forEach((r, i) => { if (h.tm > .25 + i*.2) { if (!r.out) { r.out = true; r.x = SBX + 20; } r.x = Math.min(r.tx, r.x + 42*dt); r.p.act = r.x < r.tx ? 'run' : 'chat'; } });
+    if (S.phase === 'takeoff' && S.tm > 2.4) { h.st = 'flee'; h.fleeT = 0; }   // 경찰을 봤다
+  } else if (h.st === 'flee') {
+    h.fleeT += dt;
+    for (const r of h.rob) { if (!r.out || r.gone) continue; r.p.act = 'run';
+      if (r.mode === 'bus' && h.goT === 0) { r.x -= 52*dt; if (r.x <= SBX + 20) r.gone = true; }      // 버스로 되돌아가 탄다
+      else r.x += 47*dt; }                                                   // 뛰어서 달아난다
+    if (h.goT > 0 || h.fleeT > 1.7 || h.rob.every(r => r.mode !== 'bus' || r.gone || !r.out)) { h.goT += dt; h.bx += Math.min(104, 25 + 95*h.goT)*dt; h.rob.forEach(r => { if (r.mode === 'bus' && !r.gone) r.mode = 'foot'; }); }
+  }
+}
+function schoolBusSvg(x, t, N, op, moving){
+  const bob = moving ? Math.sin(t*19)*.3 : 0;
+  let s = `<g opacity="${P(op)}" transform="translate(${P(x)} ${P(G + 3 + bob)})"><ellipse cx="0" cy="1" rx="31" ry="2.8" fill="#000" opacity=".35"/>`;
+  if (N) s += `<path d="M29,-6 L88,-17 L88,5 Z" fill="#FFF1B0" opacity=".13"/>`;
+  s += `<path d="M-28,-3 V-22 Q-28,-25 -25,-25 H12 Q15,-25 15.6,-22.5 L17,-14.5 H26 Q29,-14.5 29,-11.5 V-3 Z" fill="#F5C12E"/><path d="M-28,-6 H29 V-3 H-28 Z" fill="#9C7A45"/>`;
+  s += `<path d="M-25,-15.2 H15 M-25,-9.2 H17" stroke="#5B4A1C" stroke-width=".8"/>`;
+  for (let i = 0; i < 4; i++) s += `<rect x="${-24.5 + i*8}" y="-23" width="6.6" height="5.6" rx=".9" fill="${N ? '#9CC4F5' : '#3F7FD0'}"/>`;
+  s += `<rect x="8.6" y="-23" width="5.4" height="15" rx=".9" fill="#D9A21C"/><rect x="9.5" y="-22" width="3.6" height="6" fill="${N ? '#9CC4F5' : '#3F7FD0'}"/><rect x="9.5" y="-15" width="3.6" height="6" fill="${N ? '#9CC4F5' : '#3F7FD0'}"/><rect x="16.6" y="-21.5" width="2.6" height="5.4" rx=".6" fill="${N ? '#9CC4F5' : '#3F7FD0'}"/>`;
+  s += `<text x="-9" y="-10.3" text-anchor="middle" font-size="3.3" font-weight="800" fill="#4A3B12" font-family="Helvetica, Arial, sans-serif">SCHOOL BUS</text>`;
+  s += `<circle cx="-18" cy="-2" r="4" fill="#2A2D36"/><circle cx="19" cy="-2" r="4" fill="#2A2D36"/><circle cx="-18" cy="-2" r="2" fill="#B9BEC8"/><circle cx="19" cy="-2" r="2" fill="#B9BEC8"/>`;
+  s += `<rect x="-29.2" y="-13" width="1.5" height="3.4" rx=".5" fill="#E5484D"/><rect x="28" y="-12.5" width="1.5" height="3" rx=".5" fill="${N ? '#FFF7D6' : '#F1EDE2'}"/>`;
+  return s + '</g>';
+}
+// 강도: 까만 복면, 남색 윗옷, 까만 바지. 총을 들고, 몇은 자루를 메거나 모자를 썼다
+function robberSvg(r, t, flip, op){
+  const p = r.p, armUp = p.act === 'chat';
+  let s = `<g opacity="${P(op)}" transform="translate(${P(r.x)} ${P(r.y)}) scale(${flip ? -p.size : p.size} ${p.size})">`;
+  if (r.sack) s += `<path d="M-1.6,-11.2 Q-5.2,-12.6 -5.6,-8.6 Q-5.4,-5.6 -2.6,-6 Q-1,-7.6 -1.6,-11.2 Z" fill="#B98A55"/><path d="M-1.9,-11 L-.9,-11.9" stroke="#8A6238" stroke-width=".5" stroke-linecap="round"/>`;
+  s += person(p, 'bright', t);
+  s += `<ellipse cx=".35" cy="-13.25" rx="1.16" ry="1.32" fill="#12141B"/><path d="M-.2,-13.55 h1.5 v.55 h-1.5 Z" fill="${p.skin}"/><circle cx=".2" cy="-13.28" r=".14" fill="#12141B"/><circle cx=".95" cy="-13.28" r=".14" fill="#12141B"/>`;
+  if (r.cap) s += `<path d="M-.75,-14 Q-.7,-14.9 .35,-14.9 Q1.4,-14.9 1.45,-14 Z" fill="#1F2937"/><path d="M.6,-14.05 L2.3,-13.85 L1.45,-13.7 Z" fill="#1F2937"/>`;
+  const gx = armUp ? 3.0 : 2.5, gy = armUp ? -10.4 : -9.4;                    // 총: 든 손 위에 작은 ㄱ자
+  s += `<path d="M${gx - .2},${gy} v-1.5 h1.7 v.6 h-1.1 v.9 Z" fill="#0B0D14"/>`;
+  return s + '</g>';
+}
+// 정해진 동안만 뜨는 말풍선(나타날 때와 사라질 때 살짝 커졌다 작아진다)
+function sayFor(list, x, y, text, now, t0, t1){ if (now > t0 && now < t1) list.push(sayBubble(x, y, text, Math.min((now - t0)*8, (t1 - now)*5))); }
+function sayBubble(x, y, text, k){ const w = text.length*3.7 + 6;
+  return `<g transform="translate(${P(Math.max(w/2 + 2, x))} ${P(y)}) scale(${P(Math.max(0, Math.min(1, k)))})"><path d="M${-w/2},-9.5 h${w} a2,2 0 0 1 2,2 v4.4 a2,2 0 0 1 -2,2 h${-(w/2 - 2)} l-1.6,2 l-1.6,-2 h${-(w/2 - 1.2)} a2,2 0 0 1 -2,-2 v-4.4 a2,2 0 0 1 2,-2 Z" fill="#fff"/><text x="0" y="-3.1" text-anchor="middle" font-size="4.6" font-weight="800" fill="#1B2130" font-family="-apple-system,'Apple SD Gothic Neo',sans-serif">${text}</text></g>`; }
+const marshal = applyJob({ act:'stand', bag:'none', skin:'#F6C9A8', hair:'#23262E', phase:.3, size:.88, bagColor:'#000', capColor:'#000' }, 'marshal');
+const STAIR = { topX: PX + 62, topY: G - 22, botX: PX + 100, botY: G };      // 계단: 문 아래에서 오른쪽 아래로
+let pax = [], spawnT = 0;
+// 걸어오는 길: 무빙워크 끝(위쪽 가장자리) → 비행기 코 앞을 돌아 → 계단 아래
+const BUS_STOP = { x: STAIR.botX + 92, y: G + 2 };                           // 버스가 서는 자리(계단 오른쪽)
+const PATH = [[BUS_STOP.x - 24, G + 5], [STAIR.botX + 5, G + 3]];           // 버스 문 → 계단 아래
+// 버스가 다니는 길: 무빙워크 끝(위쪽) → 오른쪽으로 돌아 → 비행기 앞
+const BPATH = [[WALK_X + 4, 15], [BUS_STOP.x + 40, 17], [BUS_STOP.x + 58, 60], [BUS_STOP.x, BUS_STOP.y]];
+const BSEG = BPATH.slice(1).map((b, i) => Math.hypot(b[0] - BPATH[i][0], b[1] - BPATH[i][1])), BLEN = BSEG.reduce((a, b) => a + b, 0);
+function busAt(d){ let r = Math.max(0, Math.min(BLEN, d)); for (let i = 0; i < BSEG.length; i++) { if (r <= BSEG[i] || i === BSEG.length - 1) { const u = r/BSEG[i], a = BPATH[i], b = BPATH[i + 1]; return { x: a[0] + (b[0] - a[0])*u, y: a[1] + (b[1] - a[1])*u, dir: b[0] >= a[0] ? 1 : -1 }; } r -= BSEG[i]; } }
+const bus = { st:'gone', d: 0, n: 0, tm: .3, fade: 0 };                    // gone(없음) → wait(무빙워크 끝에서 태움) → go → unload(내려 줌) → back → gone
+const night = () => document.getElementById('night').checked;
+const SEG = PATH.slice(1).map((b, i) => Math.hypot(b[0] - PATH[i][0], b[1] - PATH[i][1])), LEN = SEG.reduce((a, b) => a + b, 0);
+const STL = Math.hypot(STAIR.botX - STAIR.topX, STAIR.botY - STAIR.topY), STEPS = 8;
+function along(sv){
+  let r = Math.max(0, Math.min(LEN, sv));
+  for (let i = 0; i < SEG.length; i++) { if (r <= SEG[i] || i === SEG.length - 1) { const u = r/SEG[i], a = PATH[i], b = PATH[i + 1]; return { x: a[0] + (b[0] - a[0])*u, y: a[1] + (b[1] - a[1])*u, nx: -(b[1] - a[1])/SEG[i], ny: (b[0] - a[0])/SEG[i], dx: b[0] - a[0] }; } r -= SEG[i]; }
+}
+const TITLES = ['결제 오류 수정', '로그인 화면 개편', '주간 보고서 정리'], FLIGHTS = ['HJ001', 'HJ002', 'HJ003'];
+const S = { phase:'idle', tm:0, planeX: PX, planeY: 0, rot: 0, stairs: 0, door: 1, crew: 0, flag: 0, title: TITLES[0], flight: FLIGHTS[0], glow: 0, n: 0, inX: PX, far: null, kind: +(new URLSearchParams(location.search).get('kind') || 0) };   // 확인용: ?kind=3 이면 우주선부터
+// phase: idle(탑승·정비) → closing(문 닫기·물러남) → ready(출발 대기, 깃발) → takeoff(이륙) → arrive(새 비행기 들어옴) → idle
+function start(){ if (S.phase !== 'idle') return; S.phase = 'closing'; S.tm = 0; S.heist = null; S.heistRoll = S.kind >= 3 && (HEIST_FORCE || rr() < .3); /* 우주선·UFO일 때 30% 확률로 강도 소동 */ S.flight = FLIGHTS[S.n % FLIGHTS.length]; S.title = TITLES[S.n++ % TITLES.length]; }
+// 강도 소동이 뽑혔으면 강도들이 다 내릴 때까지는 이륙하지 않는다(일이 빨리 끝나도 하차와 도주가 보이게). 끝났다는 신호는 기억해 두었다가 한 번만 쓴다
+function heistReady(){ const h = S.heist; return !h || (h.st === 'out' && h.tm > .25 + h.rob.length*.2 + 1.3); }
+function done(){ if (S.phase === 'closing' || (S.phase === 'ready' && !heistReady())) { S.wantGo = true; return; } if (S.phase !== 'ready') return; S.phase = 'takeoff'; S.tm = 0; }
+document.getElementById('bStart').onclick = start; document.getElementById('bDone').onclick = done;
+const ease = k => k < 0 ? 0 : k > 1 ? 1 : k*k*(3 - 2*k);
+function step(dt, t){
+  S.tm += dt;
+  S.glow += ((S.phase === 'closing' || S.phase === 'ready' || S.phase === 'takeoff' ? 1 : 0) - S.glow) * Math.min(1, dt*1.4);   // 편명 빛: 일이 진행되는 동안 서서히 켜지고 끝나면 서서히 꺼진다
+  const boarding = S.phase === 'idle';
+  // 승객: 무빙워크가 끝나는 자리에서 나와 계단 아래로 걸어오고, 계단을 한 칸씩 올라 문으로 들어간다
+  // 버스: 무빙워크 끝에서 손님을 태워 비행기 앞으로 오고, 손님을 내려 준 뒤 돌아간다. 오는 간격과 태운 사람 수는 매번 다르다
+  bus.tm -= dt;
+  if (bus.st === 'gone') { bus.fade = Math.max(0, bus.fade - dt*2); if (boarding && bus.tm <= 0) { bus.st = 'wait'; bus.d = 0; bus.n = 3 + Math.floor(rr()*7); bus.tm = 1 + rr()*1.4; } }
+  else if (bus.st === 'wait') { bus.fade = Math.min(1, bus.fade + dt*2.5); if (!boarding) { bus.st = 'gone'; bus.tm = 0; } else if (bus.tm <= 0) bus.st = 'go'; }
+  else if (bus.st === 'go') { const k = bus.d/BLEN; bus.d += (55 + 85*Math.sin(Math.min(1, Math.max(.05, k))*Math.PI))*dt; if (!boarding) bus.st = 'back'; else if (bus.d >= BLEN) { bus.d = BLEN; bus.st = 'unload'; spawnT = .5; } }
+  else if (bus.st === 'unload') {
+    spawnT -= dt;
+    if (boarding && bus.n > 0 && spawnT <= 0) {
+      const a = mkWalker(null); pax.push(a); bus.n--;
+      if (bus.n > 0 && rr() < .25) { pax.push(mkWalker(a)); bus.n--; }          // 둘이 같이 내리기도 한다
+      spawnT = rr() < .35 ? .3 + rr()*.4 : .8 + rr()*1.5;                       // 내리는 간격도 들쭉날쭉
+    }
+    const onGround = pax.some(q => q.s < 26 || q.back);
+    if ((bus.n <= 0 || !boarding) && !onGround) { bus.st = 'back'; }
+  } else if (bus.st === 'back') { const k = bus.d/BLEN; bus.d -= (55 + 85*Math.sin(Math.min(1, Math.max(.05, k))*Math.PI))*dt; if (bus.d <= 0) { bus.d = 0; bus.st = 'gone'; bus.tm = .8 + rr()*3.5; } }
+  pax.sort((a, b) => b.s - a.s);                                             // 앞선 사람부터
+  let ahead = Infinity;
+  for (const q of pax) {
+    if (q.back) { q.s -= 26*dt; q.fade = Math.min(q.fade, Math.max(0, q.s/14)); continue; }
+    if (!boarding && q.s < LEN) { q.back = true; continue; }                  // 아직 계단에 못 오른 사람은 돌아간다
+    q.moving = false;
+    if (q.pause > 0) { q.pause -= dt; }
+    else if (q.pauseAt > 0 && q.s >= q.pauseAt && q.s < LEN - 12) { q.pause = .8 + rr()*1.4; q.pauseAt = -1; }
+    else {
+      const v = q.s < LEN ? q.v : q.s < LEN + STL ? 13 : 9;                    // 계단에서는 천천히, 문 앞에서는 더 천천히
+      const want = q.s + v*dt, lim = ahead - (q.s < LEN ? 8.5 : 6.5);          // 앞사람과 붙지 않는다(줄이 생긴다)
+      const ns = Math.min(want, lim); if (ns > q.s) { q.s = ns; q.moving = true; }
+    }
+    if (q.s >= LEN - 30) q.run = false;
+    if (q.s > LEN + STL + 9) q.fade -= dt*5;                                   // 문 안으로 들어가 사라진다
+    ahead = q.s;
+  }
+  pax = pax.filter(q => q.fade > 0 && q.s > -5);
+  const onStairs = pax.some(q => !q.back);
+  if (S.phase === 'closing') {
+    if (!onStairs) { S.door = Math.max(0, S.door - dt*1.6); S.stairs = Math.min(1, S.stairs + dt*.55); }
+    S.crew = Math.min(1, S.crew + dt*.5);
+    if (S.door <= 0 && S.stairs >= 1 && S.crew >= 1) { S.phase = 'ready'; S.tm = 0; if (S.heistRoll) S.heist = newHeist(); if (S.wantGo && heistReady()) { S.wantGo = false; S.phase = 'takeoff'; } }
+  } else if (S.phase === 'ready') { S.flag = Math.min(1, S.flag + dt*.9); if (S.wantGo && heistReady()) { S.wantGo = false; S.phase = 'takeoff'; S.tm = 0; } }
+  else if (S.phase === 'takeoff') {
+    S.flag = Math.min(1, S.flag + dt*.9);
+    const odd = S.kind >= 3, k = Math.min(1, S.tm/(odd ? 9 : 5.2)), run = k*k*(W + 260);                    // 점점 빨라지며 달린다
+    S.planeX = PX + run; const up = Math.max(0, (k - .58)/.42);
+    S.rot = -13*ease(Math.min(1, (k - .5)/.2)); S.planeY = -ease(up)*150;
+    if (odd) {                                                              // 우주선·UFO: ① 위로 솟아 화면 밖으로 → ② 멀리 작아진 모습으로 가로질러 화성으로
+      const a = Math.min(1, k/.38); S.rot = 0; S.planeX = PX + (S.kind === 4 ? a*a*26 : 0);
+      S.planeY = S.kind === 3 ? -Math.pow(Math.max(0, a - .1)/.9, 2.3)*(H + 150) : -(.12*ease(Math.min(1, a*3)) + .88*a*a*a)*(H + 40);
+      S.far = k > .38 ? (k - .38)/.62 : null;
+    }
+    if (k >= 1) { S.cops = S.kind >= 3 && !S.heist ? 'leave' : null; S.heist = null; S.far = null; S.phase = 'arrive'; S.tm = 0; S.flag = 0; S.rot = 0; S.planeY = 0; S.planeX = -160; S.kind = (S.kind + 1) % PLANES.length; }
+  } else if (S.phase === 'arrive') {
+    const k = ease(Math.min(1, S.tm/3)); S.planeX = -160 + (PX + 160)*k;
+    if (S.kind === 3) { S.planeX = PX; S.planeY = -(1 - k)*(H + 140); }       // 우주선: 위에서 곧게 내려앉는다
+    if (S.tm > 3) { S.stairs = Math.max(0, S.stairs - dt*.6); S.crew = Math.max(0, S.crew - dt*.6); if (S.stairs <= 0) S.door = Math.min(1, S.door + dt*2); }
+    if (S.tm > 3 && S.stairs <= 0 && S.crew <= 0 && S.door >= 1) { S.phase = 'idle'; S.tm = 0; S.planeX = PX; }
+  }
+  stepHeist(dt);
+  if (document.getElementById('auto').checked) {
+    if (S.phase === 'idle' && S.tm > 24) { start(); if (QUICK) done(); }   // 확인용 ?quick=1: 시작하자마자 끝난 일
+    if (S.phase === 'ready' && S.tm > 5) done();
+  }
+}
+// 비행기 디자인 셋. 문·바퀴 자리는 같아서 계단차가 그대로 맞는다. 새 비행기가 들어올 때마다 차례로 바뀐다.
+const PLANES = [
+  { name:'파란 꼬리 제트기', flag:[-110, -62] },
+  { name:'2층 대형기(빨간 꼬리)', flag:[-114, -68] },
+  { name:'프로펠러기(초록 꼬리)', flag:[-104, -60] },
+  { name:'우주선(거대한 불꽃을 내며 수직 이륙)', flag:[22, -66] },
+  { name:'UFO(빛기둥으로 떠올라 탑승)', flag:[35, -40] },
+];
+function planeArt(kind, N, eng, t, door, gearUp, fx){
+  fx = fx || { fire: 0, beam: kind === 4 ? 1 : 0 };
+  const WHITE = '#F4F7FB', BELLY = '#D2DBE8', GLASS = '#22304F', LIT = '#FFE7A3', win = (x, y, i) => `<rect x="${P(x)}" y="${y}" width="3.4" height="4" rx="1.4" fill="${N ? (i % 5 === 3 ? '#3A4868' : LIT) : GLASS}"/>`;
+  let s = '';
+  if (kind < 3 && gearUp < 1) s += `<g opacity="${P(1 - gearUp)}"><path d="M-8,-14 V-4 M66,-16 V-4" stroke="#8D99AD" stroke-width="2"/><circle cx="-11.5" cy="-3.5" r="3.5" fill="#1B1F2A"/><circle cx="-4.5" cy="-3.5" r="3.5" fill="#1B1F2A"/><circle cx="66" cy="-3" r="3" fill="#1B1F2A"/></g>`;
+  const doorSvg = y => `<rect x="57" y="${y}" width="9" height="15" rx="1.5" fill="${door > .05 ? '#1D4B45' : WHITE}" stroke="#9AA8BD" stroke-width=".8"/>` + (door > .05 && door < 1 ? `<rect x="57" y="${y}" width="${P(9*(1 - door))}" height="15" rx="1.5" fill="#E6ECF5"/>` : '');
+  const blast = (x, y) => { let b = ''; if (eng) for (let i = 0; i < 4; i++) { const u = (t*2.2 + i*.25) % 1; b += `<ellipse cx="${P(x - 8 - u*46)}" cy="${y}" rx="${P(5 + u*9)}" ry="${P(2 + u*1.8)}" fill="#DFE6F0" opacity="${P(.16*(1 - u))}"/>`; } return b; };
+  const jet = (x, y, w) => `<rect x="${x}" y="${y}" width="${w}" height="9.5" rx="4.5" fill="#B7C2D2"/><ellipse cx="${x + w - 1}" cy="${y + 4.7}" rx="2.6" ry="4.2" fill="${GLASS}"/><path d="M${x + 2},${y + 7} h${w - 4}" stroke="#8D99AD" stroke-width="1"/>`;
+  if (kind === 0) {
+    const C = '#3B7BE0';
+    s += `<path d="M-100,-34 L-116,-70 L-96,-70 L-66,-37 Z" fill="${C}"/><path d="M-106,-58 L-90,-58 L-84,-50 L-103,-50 Z" fill="#8FB7FF" opacity=".55"/><path d="M-102,-30 L-128,-36 L-122,-28 L-92,-25 Z" fill="#C9D3E2"/>`;
+    s += `<path d="M-104,-33 Q-70,-41 36,-41 Q78,-41 93,-29 Q98,-24 91,-20 Q72,-14 30,-14 L-66,-14 Q-94,-18 -110,-31 Z" fill="${WHITE}"/><path d="M-98,-22 Q-80,-16 -66,-14 L30,-14 Q72,-14 91,-20 Q95,-22 95,-24 Q60,-19 20,-19 L-60,-19 Q-84,-19 -98,-22 Z" fill="${BELLY}"/>`;
+    s += `<path d="M-96,-25 Q-40,-22 30,-22 Q70,-22 94,-27" stroke="${C}" stroke-width="2.2" fill="none"/><path d="M76,-36 L88,-30 L80,-30 L72,-35 Z" fill="#1B2A44"/>`;
+    for (let i = 0; i < 17; i++) { const x = -78 + i*8.2; if (x > 54 && x < 68) continue; s += win(x, -33, i); }
+    s += doorSvg(-37) + blast(-14, -10.5) + `<path d="M24,-21 L-52,-3 L-32,-3 L44,-21 Z" fill="#C9D3E2"/><path d="M24,-21 L-52,-3 L-46,-3 L28,-21 Z" fill="#AEB9CA"/>` + jet(-14, -15, 26);
+  } else if (kind === 1) {                                                  // 2층 대형기: 앞쪽이 불룩하고 엔진이 둘 보인다
+    const C = '#E5484D';
+    s += `<path d="M-98,-36 L-122,-78 L-98,-78 L-60,-39 Z" fill="${C}"/><path d="M-110,-64 L-93,-64 L-86,-55 L-106,-55 Z" fill="#FFB1A8" opacity=".5"/><path d="M-102,-31 L-132,-38 L-125,-29 L-92,-26 Z" fill="#C9D3E2"/>`;
+    s += `<path d="M-106,-34 Q-70,-43 6,-43 Q26,-52 60,-51 Q86,-48 96,-30 Q99,-24 92,-20 Q72,-14 30,-14 L-66,-14 Q-94,-18 -114,-32 Z" fill="${WHITE}"/><path d="M-100,-22 Q-80,-16 -66,-14 L30,-14 Q72,-14 92,-20 Q96,-22 96,-24 Q60,-19 20,-19 L-60,-19 Q-86,-19 -100,-22 Z" fill="${BELLY}"/>`;
+    s += `<path d="M-100,-26 Q-40,-23 30,-23 Q72,-23 96,-28" stroke="${C}" stroke-width="2.6" fill="none"/><path d="M-98,-21.5 Q-40,-19.5 30,-19.5 Q70,-19.5 94,-23" stroke="#F2B01E" stroke-width="1" fill="none"/><path d="M78,-44 L90,-36 L82,-36 L73,-43 Z" fill="#1B2A44"/>`;
+    for (let i = 0; i < 19; i++) { const x = -84 + i*7.8; if (x > 54 && x < 68) continue; s += win(x, -34, i); }
+    for (let i = 0; i < 5; i++) s += win(24 + i*7.4, -47, i + 1);
+    s += doorSvg(-38) + blast(-14, -9) + blast(-46, -6.5) + `<path d="M28,-21 L-62,-2 L-40,-2 L50,-21 Z" fill="#C9D3E2"/><path d="M28,-21 L-62,-2 L-55,-2 L33,-21 Z" fill="#AEB9CA"/>` + jet(-44, -12.5, 22) + jet(-14, -15, 26);
+  } else if (kind === 2) {                                                  // 프로펠러기: 날개가 위에 붙고 꼬리가 T자, 프로펠러가 돈다
+    const C = '#27AE60';
+    s += `<path d="M-88,-31 L-104,-64 L-88,-64 L-58,-34 Z" fill="${C}"/><path d="M-118,-67 L-80,-67 L-76,-62.5 L-112,-62.5 Z" fill="#C9D3E2"/>`;
+    s += `<path d="M-92,-30 Q-60,-37 40,-37 Q76,-37 90,-28 Q95,-24 88,-20 Q70,-15 30,-15 L-56,-15 Q-80,-18 -100,-28 Z" fill="${WHITE}"/><path d="M-90,-22 Q-72,-16 -56,-15 L30,-15 Q70,-15 88,-20 Q92,-22 92,-24 Q60,-19.5 20,-19.5 L-54,-19.5 Q-76,-19.5 -90,-22 Z" fill="${BELLY}"/>`;
+    s += `<path d="M-90,-25 Q-40,-22.5 30,-22.5 Q68,-22.5 90,-27" stroke="${C}" stroke-width="2.2" fill="none"/><path d="M74,-33 L86,-28 L78,-28 L70,-32.5 Z" fill="#1B2A44"/>`;
+    for (let i = 0; i < 11; i++) { const x = -62 + i*10.6; if (x > 52 && x < 68) continue; s += win(x, -31.5, i); }
+    s += doorSvg(-36) + `<path d="M-40,-41 L34,-41 L28,-36.5 L-34,-36.5 Z" fill="#C9D3E2"/><path d="M-40,-41 L34,-41 L33,-39.6 L-39,-39.6 Z" fill="#E6ECF5"/>`;
+    s += `<rect x="-10" y="-38" width="30" height="8.5" rx="4" fill="#B7C2D2"/><circle cx="21.5" cy="-33.7" r="1.6" fill="#5F6B80"/>`;
+    s += eng ? `<ellipse cx="22" cy="-33.7" rx="1.8" ry="12" fill="#DFE6F0" opacity=".3"/>` : `<path d="M22,-45 V-22.5" stroke="#3A4258" stroke-width="1.5" stroke-linecap="round"/>`;
+  }
+  else if (kind === 3) {                                                     // 우주선: 세워 놓은 궤도선 + 큰 연료통 + 보조 로켓 둘. 거대한 불꽃을 내며 곧게 솟는다
+    if (fx.fire > 0) for (const [x, w, big] of [[26, 4.2, .62], [70, 4.2, .62], [48, 7, 1]]) {
+      const L = (16 + 62*fx.fire)*big*(.86 + .14*Math.sin(t*31 + x)), wv = w*(1 + fx.fire*.9);
+      s += `<path d="M${x - wv},-9 Q${P(x - wv*1.5)},${P(-9 + L*.45)} ${P(x + Math.sin(t*23 + x)*1.6)},${P(-9 + L)} Q${P(x + wv*1.5)},${P(-9 + L*.45)} ${x + wv},-9 Z" fill="#FF6A1A" opacity=".92"/>`;
+      s += `<path d="M${P(x - wv*.62)},-9 Q${P(x - wv*.9)},${P(-9 + L*.36)} ${x},${P(-9 + L*.72)} Q${P(x + wv*.9)},${P(-9 + L*.36)} ${P(x + wv*.62)},-9 Z" fill="#FFC53A"/><path d="M${P(x - wv*.3)},-9 Q${P(x - wv*.4)},${P(-9 + L*.22)} ${x},${P(-9 + L*.42)} Q${P(x + wv*.4)},${P(-9 + L*.22)} ${P(x + wv*.3)},-9 Z" fill="#FFF6C8"/>`;
+    }
+    s += `<path d="M36,-14 V-74 Q36,-91 48,-96 Q60,-91 60,-74 V-14 Z" fill="#A9C4E8"/><path d="M48,-96 Q60,-91 60,-74 V-14 H52 V-80 Q52,-90 48,-96 Z" fill="#8FAEDB"/>`;
+    for (const bx of [22, 66]) s += `<rect x="${bx}" y="-70" width="8" height="58" fill="#CFDDF3"/><path d="M${bx},-70 L${bx + 4},-83 L${bx + 8},-70 Z" fill="#DCE7F7"/><rect x="${bx + 5}" y="-70" width="3" height="58" fill="#B4C8E6"/><path d="M${bx},-52 h8 M${bx},-34 h8" stroke="#9FB6DA" stroke-width=".7"/><path d="M${bx + 1},-12 h6 l1.5,5 h-9 Z" fill="#5F6B80"/>`;
+    s += `<path d="M40,-46 Q30,-30 19,-22 L19,-15 L77,-15 L77,-22 Q66,-30 56,-46 Z" fill="${WHITE}"/><path d="M19,-19 H77 V-15 H19 Z" fill="${BELLY}"/>`;
+    s += `<path d="M40,-15 V-64 Q40,-78 48,-85 Q56,-78 56,-64 V-15 Z" fill="${WHITE}"/><path d="M51,-82 Q56,-76 56,-64 V-15 H52 V-70 Q52,-78 51,-82 Z" fill="#E1E8F2"/>`;
+    s += `<path d="M44.5,-72 Q48,-75.5 51.5,-72" stroke="#3A5A9A" stroke-width="1.5" fill="none" stroke-linecap="round"/><path d="M40.5,-58 h15 M40.5,-40 h15" stroke="#C9D3E2" stroke-width=".7"/><path d="M43.5,-15 h9 l2,6 h-13 Z" fill="#5F6B80"/>`;
+    s += doorSvg(-37);
+  } else {                                                                  // UFO: 둥근 덮개와 불 켜진 테두리. 빛기둥을 내려 손님을 끌어 올린다
+    const pulse = .5 + .5*Math.sin(t*5);
+    s += `<g transform="translate(0 14)">`;                                  // 낮게 떠 있다
+    if (eng) s += `<ellipse cx="70" cy="-55" rx="${P(56 + pulse*10)}" ry="${P(24 + pulse*5)}" fill="#7FF0D8" opacity="${P(.1 + pulse*.06)}"/><ellipse cx="70" cy="-55" rx="44" ry="15" fill="#B8FFF0" opacity=".14"/>`;
+    if (fx.beam > 0) s += `<path d="M61,-47 L79,-47 L97,-11 L43,-11 Z" fill="#7FF0D8" opacity="${P(.2*fx.beam)}"/><path d="M65,-47 L75,-47 L85,-11 L55,-11 Z" fill="#C6FFF3" opacity="${P(.16*fx.beam)}"/><ellipse cx="70" cy="-11" rx="27" ry="4" fill="#9CF7E2" opacity="${P(.32*fx.beam)}"/>`;
+    s += `<path d="M54,-57 Q54,-75 70,-75 Q86,-75 86,-57 Z" fill="#63E6C8"/><path d="M59,-62 Q61,-71 69,-72" stroke="#D9FFF6" stroke-width="1.6" fill="none" stroke-linecap="round"/>`;
+    s += `<ellipse cx="70" cy="-54" rx="36" ry="6.2" fill="#4C7BE8"/><ellipse cx="70" cy="-56.5" rx="27" ry="4.2" fill="#74A3FF"/><ellipse cx="70" cy="-49.5" rx="17" ry="3.6" fill="#3257C4"/><ellipse cx="70" cy="-47.6" rx="9.5" ry="2.1" fill="#B8FFF0"/>`;
+    for (let i = 0; i < 7; i++) { const on = Math.floor(t*6 + i) % 3 === 0; s += `<circle cx="${P(40 + i*10)}" cy="${P(-54 + Math.abs(i - 3)*-.5 + 1.2)}" r="1.5" fill="${on ? '#FFF6C8' : '#C6FFF3'}" opacity="${on ? 1 : .75}"/>`; }
+    s += '</g>';
+  }
+  if (N && kind < 3) s += `<circle cx="68" cy="-10" r="1.5" fill="#FFF7D6"/><circle cx="32" cy="-18.5" r="1.2" fill="#FFF7D6"/>`;
+  return s;
+}
+function planeSvg(t){
+  const eng = S.phase === 'ready' || S.phase === 'takeoff', blink = eng && Math.floor(t*2.5) % 2 === 0, gearUp = S.phase === 'takeoff' ? ease((S.planeY < -30 ? (-S.planeY - 30)/40 : 0)) : 0;
+  const N = night(), [ax, ay] = PLANES[S.kind].flag;
+  const K = S.kind, bobU = K === 4 ? Math.sin(t*2.1)*1.6 : 0;
+  const fx = { fire: K === 3 ? (S.phase === 'takeoff' ? (S.far != null ? .55 : Math.min(1, .35 + S.tm/1.2)) : S.phase === 'ready' ? .12 : S.phase === 'arrive' && S.tm < 3 ? .55 : 0) : 0, beam: K !== 4 ? 0 : S.phase === 'closing' ? Math.min(1, (1 - S.crew)*8) : (S.phase === 'idle' || S.phase === 'arrive') ? 1 - S.stairs : 0 };   // 출발 때는 외계인이 다 올라탈 때까지 빛기둥을 켜 둔다
+  let s = '';
+  if (K === 3 && fx.fire > .3) { const g = S.phase === 'takeoff' ? Math.min(1, S.tm/2.2) : .4, fade = S.phase === 'takeoff' ? Math.max(0, 1 - S.tm/5) : .7;   // 땅을 덮는 연기
+    for (let i = 0; i < 9; i++) { const side = i % 2 ? 1 : -1, u = (i + 1)/9; s += `<circle cx="${P(PX + 48 + side*u*g*110)}" cy="${P(G - 3 - Math.sin(i*1.7 + t*1.5)*2 - (1 - u)*g*10)}" r="${P(5 + g*(13 - u*6))}" fill="#DCE3EE" opacity="${P(.42*fade*(1 - u*.5))}"/>`; } }
+  const far = S.far;
+  if (far !== null && far !== undefined) {                                  // 멀리 간 모습: 작아지며 화성 쪽으로 가로질러 난다
+    const e = ease(far), x = PX + 70 + (MARS.x - 16 - PX - 70)*e, y = 46 + (MARS.y + 2 - 46)*e - Math.sin(far*Math.PI)*9, sc = .4 - .33*e;
+    s += `<g opacity="${P(Math.min(1, far*6, (1 - far)*5 + .15))}" transform="translate(${P(x)} ${P(y)}) scale(${P(sc)}) ${K === 3 ? 'rotate(90) translate(-48 50)' : 'rotate(-8) translate(-70 42)'}">`;
+  } else s += `<g transform="translate(${P(S.planeX)} ${P(G + S.planeY + bobU)}) rotate(${P(S.rot)} -8 -14)">`;
+  if (N && K < 3) { const k = eng ? 1 : .55;                                          // 저녁: 앞바퀴 쪽 전조등과 날개 등이 앞을 비춘다(출발 준비·이륙 때 더 밝다)
+    s += `<path d="M70,-9 L${eng ? 250 : 190},-26 L${eng ? 250 : 190},4 Z" fill="#FFF1B0" opacity="${P(.11*k)}"/><path d="M70,-9 L${eng ? 190 : 150},-18 L${eng ? 190 : 150},1 Z" fill="#FFF7D6" opacity="${P(.17*k)}"/><path d="M30,-18 L${eng ? 150 : 110},-24 L${eng ? 150 : 110},-8 Z" fill="#FFF7D6" opacity="${P(.1*k)}"/>`; }
+  // 깃발: 꼬리날개 끝에서 뒤로 나부끼는 띠에 주제 이름
+  const turnFlag = K === 3 && far != null;                                  // 누워서 나는 우주선: 깃발이 뒤(왼쪽)로 날리게 돌려 그린다
+  if (S.flag > 0) {
+    if (turnFlag) s += `<g transform="rotate(-90 ${ax} ${ay})">`;
+    const fly = S.phase === 'takeoff', L = (fly ? 118 : 62)*S.flag, A = fly ? 5.5 : 3, n = 16, top = [], bot = [], mid = [];
+    for (let i = 0; i <= n; i++) { const u = i/n, x = ax - u*L, y = ay + (fly ? 0 : u*u*14) + Math.sin(u*7 - t*(fly ? 11 : 4.5))*A*u; top.push(`${P(x)},${P(y - 7)}`); bot.push(`${P(x)},${P(y + 7)}`); mid.push(`${P(x)},${P(y + 3)}`); }
+    s += `<path d="M${top.join(' L')} L${bot.reverse().join(' L')} Z" fill="#F2B01E"/><path d="M${top.join(' L')}" stroke="#FFD772" stroke-width="1" fill="none"/>`;
+    s += `<path id="fp${S.id}" d="M${mid.slice().reverse().join(' L')}" fill="none"/><text font-size="${fly ? 8.5 : 7}" font-weight="700" fill="#1A1400" font-family="-apple-system,'Apple SD Gothic Neo',sans-serif"><textPath href="#fp${S.id}" startOffset="6">${S.flag > .6 ? S.title : ''}</textPath></text>`;
+    s += `<path d="M${ax},${ay - 10} V${ay + 10}" stroke="#DFE6F0" stroke-width="1.4" stroke-linecap="round"/>`;
+    if (turnFlag) s += '</g>';
+  }
+  if (far === null || far === undefined) s += `<ellipse cx="${K === 3 ? 48 : K === 4 ? 70 : -6}" cy="2" rx="${P(Math.max(4, (K === 3 ? 34 : K === 4 ? 30 : 96) + S.planeY*.2))}" ry="3.2" fill="#000" opacity="${P(Math.max(0, (K === 4 ? .22 : .35) + S.planeY/400))}" transform="translate(0 ${P(-S.planeY - bobU)}) rotate(${P(-S.rot)} -8 -14)"/>`;
+  s += planeArt(K, N, eng, t, S.door, gearUp, fx);
+  { const [bx, by] = [[-18, -42], [-18, -45], [-18, -43], [48, -98], [70, -63]][K]; if (blink) s += `<circle cx="${bx}" cy="${by}" r="2" fill="#FF5A4E"/><circle cx="${bx}" cy="${by}" r="5" fill="#FF5A4E" opacity=".25"/>`; }
+  return s + '</g>';
+}
+function busSvg(t){
+  if (bus.st === 'gone' && bus.fade <= 0) return null;
+  const a = busAt(bus.d), dir = bus.st === 'back' ? -a.dir : a.dir, moving = bus.st === 'go' || bus.st === 'back', N = night();
+  const face = bus.st === 'unload' ? -1 : dir, bob = moving ? Math.sin(t*18)*.25 : 0;
+  let s = `<g opacity="${P(bus.st === 'gone' || bus.st === 'wait' ? bus.fade : Math.min(1, bus.d/14 + .25))}" transform="translate(${P(a.x)} ${P(a.y + bob)}) scale(${face} 1)">`;
+  s += `<ellipse cx="0" cy="1" rx="23" ry="2.6" fill="#000" opacity=".35"/>`;
+  if (N) s += `<path d="M20,-6 L84,-17 L84,5 Z" fill="#FFF1B0" opacity=".13"/><path d="M20,-6 L62,-11 L62,2 Z" fill="#FFF7D6" opacity=".16"/>`;   // 전조등 빛
+  s += `<rect x="-21" y="-17" width="42" height="15" rx="3.2" fill="#E9EEF6"/><path d="M-21,-8 H21 V-5.2 Q21,-2 17.8,-2 H-17.8 Q-21,-2 -21,-5.2 Z" fill="#3B7BE0"/>`;
+  for (let i = 0; i < 5; i++) s += `<rect x="${-18.5 + i*7.3}" y="-15" width="5.8" height="5.2" rx="1" fill="${N ? '#FFE7A3' : '#22304F'}"/>`;
+  s += `<rect x="16.6" y="-15" width="3.2" height="6.2" rx="1" fill="${N ? '#FFF1C4' : '#22304F'}"/><rect x="9.6" y="-9" width="4.2" height="7" rx=".6" fill="${bus.st === 'unload' || bus.st === 'wait' ? '#1D4B45' : '#C9D3E2'}"/>`;
+  s += `<circle cx="-12" cy="-1.5" r="3" fill="#1B1F2A"/><circle cx="12" cy="-1.5" r="3" fill="#1B1F2A"/><circle cx="-12" cy="-1.5" r="1.1" fill="#8D99AD"/><circle cx="12" cy="-1.5" r="1.1" fill="#8D99AD"/>`;
+  s += `<circle cx="20.4" cy="-5.6" r="1.25" fill="${N ? '#FFF7D6' : '#C9D3E2'}"/><rect x="-21.3" y="-7" width="1.3" height="2.6" rx=".5" fill="${N ? '#FF5A4E' : '#B3413A'}"/>`;
+  return { y: a.y, svg: s + '</g>' };
+}
+function stairsSvg(){
+  const dx = S.stairs*150, o = 1 - S.stairs;
+  if (o <= 0 || S.kind === 4) return ['', ''];
+  const { topX, topY, botX, botY } = STAIR;
+  let back = `<g transform="translate(${P(dx)} 0)" opacity="${P(o)}">`;
+  back += `<path d="M${topX - 6},${topY} H${topX + 6} L${botX + 6},${botY} H${topX + 16} V${botY - 5} H${topX + 2} Z" fill="#DCE3EE"/><path d="M${topX + 2},${botY - 5} H${botX + 14} V${botY} H${topX + 2} Z" fill="#7C8BB5"/>`;
+  for (let i = 1; i < 8; i++) { const u = i/8, x = topX + (botX - topX)*u, y = topY + (botY - topY)*u; back += `<path d="M${P(x - 4)},${P(y)} h7" stroke="#9AA8BD" stroke-width=".9"/>`; }
+  back += `<circle cx="${topX + 8}" cy="${botY}" r="3" fill="#1B1F2A"/><circle cx="${botX + 8}" cy="${botY}" r="3" fill="#1B1F2A"/></g>`;
+  const front = `<g transform="translate(${P(dx)} 0)" opacity="${P(o)}"><path d="M${topX - 5},${topY - 9} H${topX + 3} L${botX + 5},${botY - 9}" stroke="#2F4A8A" stroke-width="1.6" fill="none" stroke-linecap="round"/><path d="M${topX - 5},${topY - 9} V${topY} M${P((topX + botX)/2 + 4)},${P((topY + botY)/2 - 9)} v9 M${botX + 5},${botY - 9} V${botY}" stroke="#2F4A8A" stroke-width="1.1"/></g>`;
+  return [back, front];
+}
+function sceneSvg(t){
+  const N = night();
+  let s = `<rect width="${W}" height="${H}" fill="${N ? '#101B2B' : '#EEF2F7'}"/>`;
+  // 위쪽 줄: 지금 화면 그대로 두는 자리 표시
+  s += `<text x="16" y="24" font-family="SF Mono, Menlo, monospace" font-size="10" letter-spacing="1.4" fill="#F2B01E">TODAY 12 DEPARTED</text>`;
+  // 활주로 바닥, 중앙선, 번호, 가장자리 등
+  s += `<rect x="16" y="94" width="${W - 32}" height="26" rx="4" fill="${N ? '#1A2638' : '#B9C4D4'}"/>`;
+  for (let x = 44; x < W - 70; x += 28) s += `<rect x="${x}" y="106" width="14" height="2" fill="#DFE6F0" opacity=".32"/>`;
+  s += `<text x="26" y="111" font-family="SF Mono, Menlo, monospace" font-size="9" fill="#DFE6F0" opacity=".5">09</text><text x="${W - 40}" y="111" font-family="SF Mono, Menlo, monospace" font-size="9" fill="#DFE6F0" opacity=".5">27</text>`;
+  // 편명: 활주로 바닥에 빛으로 은은하게 비친다(일이 진행 중인 주제의 편명)
+  if (S.glow > .01) { const g = S.glow*(.82 + .18*Math.sin(t*1.6)), col = N ? '#FFD772' : '#7A5A12';
+    s += `<defs><filter id="fl${S.id}" x="-20%" y="-80%" width="140%" height="260%"><feGaussianBlur stdDeviation="2.4"/></filter></defs>`;
+    s += `<text x="${W/2 + 150}" y="112.5" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-weight="700" font-size="15" letter-spacing="7" fill="${col}" opacity="${P(.42*g)}" filter="url(#fl${S.id})">${S.flight}</text>`;
+    s += `<text x="${W/2 + 150}" y="112.5" text-anchor="middle" font-family="SF Mono, Menlo, monospace" font-weight="700" font-size="15" letter-spacing="7" fill="${col}" opacity="${P(.3*g)}">${S.flight}</text>`; }
+  // 활주로 가장자리 등: 왼쪽에서 오른쪽으로 차례로 깜박인다
+  for (let x = 24, i = 0; x < W - 20; x += 24, i++) { const b = .25 + .75*Math.pow(Math.max(0, Math.sin(t*3.2 - i*.55)), 3); s += `<circle cx="${x}" cy="122.5" r="1.3" fill="#F2B01E" opacity="${P(b)}"/><circle cx="${x}" cy="122.5" r="3.2" fill="#F2B01E" opacity="${P(b*.18)}"/><circle cx="${x}" cy="92.5" r="1.3" fill="#F2B01E" opacity="${P(b)}"/><circle cx="${x}" cy="92.5" r="3.2" fill="#F2B01E" opacity="${P(b*.18)}"/>`; }
+  if (S.phase === 'takeoff' && S.kind >= 3 && S.far != null) {              // 화성: 멀리 가는 장면에서 나타나 우주로 감을 알린다
+    const o = Math.min(1, S.far*3.5, (1 - S.far)*6 + .25);
+    for (let i = 0; i < 14; i++) s += `<circle cx="${P(280 + (i*97) % 540)}" cy="${P(8 + (i*37) % 58)}" r="${i % 3 ? .6 : .9}" fill="#DFE6F0" opacity="${P(o*(.35 + .35*Math.sin(t*4 + i)))}"/>`;
+    s += `<g opacity="${P(o)}"><circle cx="${MARS.x}" cy="${MARS.y}" r="${MARS.r + 5}" fill="#E0613C" opacity=".14"/><circle cx="${MARS.x}" cy="${MARS.y}" r="${MARS.r}" fill="#D9573A"/>`;
+    s += `<path d="M${MARS.x - 13},${MARS.y - 6} Q${MARS.x - 2},${MARS.y - 12} ${MARS.x + 11},${MARS.y - 9} Q${MARS.x + 4},${MARS.y - 4} ${MARS.x - 12},${MARS.y - 1} Z" fill="#B8432B" opacity=".75"/><path d="M${MARS.x - 10},${MARS.y + 6} Q${MARS.x + 2},${MARS.y + 3} ${MARS.x + 13},${MARS.y + 6} Q${MARS.x + 4},${MARS.y + 12} ${MARS.x - 6},${MARS.y + 11} Z" fill="#B8432B" opacity=".6"/>`;
+    s += `<circle cx="${MARS.x + 5}" cy="${MARS.y + 1}" r="2.2" fill="#C24A30"/><circle cx="${MARS.x - 6}" cy="${MARS.y + 3}" r="1.4" fill="#C24A30"/><path d="M${MARS.x - 5},${MARS.y - 14} Q${MARS.x},${MARS.y - 16.5} ${MARS.x + 5},${MARS.y - 14} Q${MARS.x},${MARS.y - 12.5} ${MARS.x - 5},${MARS.y - 14} Z" fill="#F4E9E2" opacity=".85"/>`;
+    s += `<path d="M${MARS.x - 6},${MARS.y - 13} A15,15 0 0 1 ${MARS.x + 14},${MARS.y + 5}" stroke="#F2A07E" stroke-width="1.2" fill="none" opacity=".6"/></g>`;
+  }
+  const far = [], near = [];
+  const put = (list, p, x, y, flip, op) => list.push(`<g opacity="${P(op)}" transform="translate(${P(x)} ${P(y)}) scale(${flip ? -p.size : p.size} ${p.size})">${person(p, 'bright', t)}</g>`);
+  // 정비사와 작업대
+  const away = S.crew;
+  if (S.kind < 3) mechs.forEach((m, i) => {
+    const off = away*(i === 2 ? 170 : -190), op = 1 - away;
+    if (op <= 0) return;
+    const wob = Math.sin(t*3 + i*2)*.5; m.p.act = away > 0 ? 'walk' : (i === 1 ? 'chat' : i === 0 ? 'chat' : 'phone');
+    if (m.lift) {
+      const h = 30*(1 - away), x = m.home + off;
+      far.push(`<g opacity="${P(op)}"><rect x="${P(x - 13)}" y="${G - 4}" width="26" height="5" rx="1.5" fill="#6B7A90"/><circle cx="${P(x - 8)}" cy="${G + 1.5}" r="2.4" fill="#1B1F2A"/><circle cx="${P(x + 8)}" cy="${G + 1.5}" r="2.4" fill="#1B1F2A"/><path d="M${P(x - 9)},${G - 4} L${P(x + 9)},${P(G - 4 - h)} M${P(x + 9)},${G - 4} L${P(x - 9)},${P(G - 4 - h)}" stroke="#8D99AD" stroke-width="1.4"/><rect x="${P(x - 12)}" y="${P(G - 6 - h)}" width="24" height="3" fill="#C9A23A"/></g>`);
+      put(far, m.p, x, G - 6 - h, away > 0, op);
+      far.push(`<g opacity="${P(op)}"><path d="M${P(x - 12)},${P(G - 6 - h)} v-9 h24 v9" stroke="#C9A23A" stroke-width="1.2" fill="none"/></g>`);
+      if (away === 0) far.push(`<path d="M${P(x + 5)},${P(G - 17 - h + wob*3)} L${P(x + 12)},${P(G - 26 - h + wob*5)}" stroke="#D9734E" stroke-width="1.1" stroke-linecap="round"/><path d="M${P(x + 9.5)},${P(G - 27 - h + wob*5)} h5" stroke="#8FB7FF" stroke-width="1.6" stroke-linecap="round"/>`);
+    } else put(near, m.p, m.home + off, m.y, away > 0 ? i !== 2 : m.flip, op);
+  });
+  if (away < 1 && S.kind < 3) near.push(`<g opacity="${P(1 - away)}"><rect x="${PX + 96 + away*170}" y="${G - 3}" width="7" height="5" rx="1" fill="#D9734E"/><rect x="${PX - 40 - away*190}" y="${G - 6}" width="12" height="7" rx="1.5" fill="#D9412F"/><path d="M${PX - 38 - away*190},${G - 6} q4,-5 8,0" stroke="#8D99AD" stroke-width="1" fill="none"/></g>`);
+  if (S.kind === 3) {                                                       // 우주선: 발사대와 발사탑은 땅에 남는다. 정비 대신 발사 준비(연료 주입, 탑 위 점검, 지상 관제)
+    const tx = PX + 2, op = 1 - away;
+    let g = `<rect x="${PX + 12}" y="${G - 6}" width="72" height="6" rx="1.5" fill="#56627A"/><path d="M${PX + 20},${G - 6} l4,-5 M${PX + 76},${G - 6} l-4,-5" stroke="#56627A" stroke-width="2"/>`;
+    g += `<path d="M${tx},${G} V${G - 94} M${tx + 11},${G} V${G - 94}" stroke="#7C8BB5" stroke-width="1.6"/>`;
+    for (let y = 0; y < 90; y += 12) g += `<path d="M${tx},${G - y} L${tx + 11},${G - y - 12} M${tx + 11},${G - y} L${tx},${G - y - 12} M${tx},${G - y - 12} H${tx + 11}" stroke="#5F6E96" stroke-width=".8"/>`;
+    g += `<rect x="${tx - 3}" y="${G - 97}" width="17" height="3" fill="#7C8BB5"/><circle cx="${tx + 5.5}" cy="${G - 100}" r="1.6" fill="${Math.floor(t*2) % 2 ? '#FF5A4E' : '#7A2A26'}"/>`;
+    g += `<rect x="${tx + 11}" y="${G - 74}" width="${P(23*op)}" height="2.4" fill="#9AA8BD"/><rect x="${tx - 2}" y="${G - 50}" width="15" height="2.2" fill="#C9A23A"/>`;   // 연결 다리(출발 때 접힌다), 작업 발판
+    if (op > 0) { g += `<path d="M${tx + 11},${G - 36} Q${tx + 20},${G - 30} ${tx + 34},${G - 38}" stroke="#D9734E" stroke-width="1.6" fill="none" opacity="${P(op)}"/>`;   // 연료 호스와 흰 김
+      for (let i = 0; i < 4; i++) { const u = (t*.7 + i*.25) % 1; g += `<circle cx="${P(tx + 36 + u*8)}" cy="${P(G - 40 - u*16)}" r="${P(2 + u*4)}" fill="#EEF2F8" opacity="${P(.3*(1 - u)*op)}"/>`; } }
+    far.push(g);
+    if (away === 0) sayFor(near, PX - 16, G - 15, '연료 주입 중', t % 9, 1, 3.2);
+    if (away > 0 && away < .6) sayFor(near, PX - 16 - away*120, G - 15, '모두 물러나!', away, .03, .5);
+    if (op > 0) { put(far, PAD_CREW[0], tx + 5, G - 50, false, op); put(near, PAD_CREW[1], PX - 16 - away*120, G + 2, away > 0, op); put(near, PAD_CREW[2], PX + 124 + away*150, G + 4, away === 0, op); }
+  }
+  if (S.kind === 4 && away < 1) {                                           // UFO: 외계인들이 나와 춤추며 손님을 맞고, 출발 때는 빛기둥으로 UFO에 올라타 사라진다
+    [[PX + 24, 0], [PX + 40, 1], [PX + 112, 2], [PX + 128, 3]].forEach(([x0, i]) => {
+      const mv = Math.min(1, away/.45), up = Math.max(0, (away - .45 - i*.03)/.43), u = Math.min(1, up);
+      const x = x0 + (PX + 70 + (i - 1.5)*3.5 - x0)*ease(mv), y = G + 3 - u*u*31;
+      if (u < 1) near.push(alienSvg(x, y, t, i, 1 - u*u*.9, 1 - u*.4) + (u > 0 ? `<ellipse cx="${P(x)}" cy="${P(y - 8)}" rx="4" ry="8" fill="#C6FFF3" opacity="${P(.22*u)}"/>` : ''));
+      if (away === 0 && i === 2) sayFor(near, x, y - 19, '어서 와요!', t % 7, .5, 2.4);
+      if (away === 0 && i === 0) sayFor(near, x, y - 19, '환영!', t % 7, 3.8, 5.4);
+      if (away > 0 && i === 3) sayFor(near, x, y - 19, '출발이다!', away, .05, .5);
+    });
+  }
+  // 뒤늦게 온 경찰(우주선 출발 때만): 차가 서고 → 셋이 내려 달려가다 → 멈춰 올려다보며 탄식 → 다음 비행기가 들어올 때 차를 타고 돌아간다
+  { const N2 = night(), h = S.heist, shift = h ? -58 : 0, door = COP_CARS[0].stop + shift + 10, tg = h ? [SBX + 30, SBX + 38, SBX + 46, SBX + 54, SBX + 62] : [PX - 50, PX - 39, PX - 28, PX - 17, PX - 6];
+    const endFade = S.phase === 'takeoff' ? Math.min(1, (9 - S.tm)*2.5) : 1;
+    if (h) {                                                                // 스쿨버스와 강도들
+      const fade = Math.max(0, endFade);
+      near.push(schoolBusSvg(h.bx, t, N2, fade*Math.min(1, (h.bx + 70)/30), h.st === 'in' || h.goT > 0));
+      h.rob.forEach((r, i) => { if (!r.out || r.gone) return; near.push(robberSvg(r, t, h.st === 'flee' && r.mode === 'bus' && h.goT === 0, fade));
+        if (h.st === 'flee' && h.fleeT < 1.3 && i < 3) near.push(sayBubble(r.x, r.y - 16 - (i % 2)*8, ['경찰이다!', '튀어!', '으악!'][i], Math.min(h.fleeT*8, (1.3 - h.fleeT)*5)));
+        if (h.st === 'out') { if (i === 0) sayFor(near, r.x, r.y - 16, '저거다!', h.tm, .7, 2); if (i === 2) sayFor(near, r.x, r.y - 24, '빨리 타!', h.tm, 1.5, 2.9);
+          if (i === 1) sayFor(near, r.x, r.y - 16, '우리도 데려가!', h.tm, 2.4, 4);                       // 도착한 뒤: 태워 달라고 외친다
+          if (i === 0) sayFor(near, r.x, r.y - 24, '잠깐만요!', h.tm, 3.4, 4.8);
+          if (S.phase === 'takeoff') { if (i === 1) sayFor(near, r.x, r.y - 16, '어? 간다…', S.tm, .5, 1.6); if (i === 2) sayFor(near, r.x, r.y - 24, '늦었네…', S.tm, 1, 2.3); if (i === 0) sayFor(near, r.x, r.y - 16, '아깝다!', S.tm, 1.5, 2.4); } }
+        if (h.st === 'flee' && r.mode === 'foot' && i === h.rob.length - 1) sayFor(near, r.x, r.y - 16, '나도 태워 줘!', h.fleeT, 1.7, 3.2); });
+      if (h.goT > 0) sayFor(near, h.bx + 4, G - 27, '밟아!', h.goT, .3, 1.7);
+    }
+    if (S.kind >= 3 && S.phase === 'takeoff' && S.tm > .7) {
+      const tk = S.tm, chase = h && h.goT > 0;
+      COP_CARS.slice().reverse().forEach(c => { if (tk < c.at) return; const n = COP_CARS.indexOf(c), a = ease(Math.min(1, (tk - c.at)/1.7));
+        let x = -50 + (c.stop + shift + 50)*a; if (chase) x = Math.max(x, Math.min(h.bx - 48 - n*42, c.stop + shift + 110*Math.pow(Math.max(0, h.goT - .25 - n*.2), 1.4)));   // 버스를 뒤쫓는다(따라잡지는 못한다)
+        near.push(copCarSvg(x, t, N2, Math.min(1, (tk - c.at)*3)*Math.max(0, endFade), a < 1 || chase, c.suv));
+        if (chase && n === 0) sayFor(near, x, G - 22, '멈춰라!', h.goT, 1, 2.5);
+        if (chase && n === 2) sayFor(near, x, G - 18, '지원 요청!', h.goT, 2.2, 3.6); });
+      COPS.forEach((p, i) => { const o = Math.min(1, Math.max(0, (tk - 2.5 - i*.2)/.9)); if (o <= 0) return;
+        const run = h && h.st === 'flee' ? Math.max(0, h.fleeT - .5 - i*.08) : 0;
+        p.act = o < 1 || run > 0 ? 'run' : 'stand'; const x = door + (tg[i] - door)*ease(o) + run*41, y = G + 3 + (i % 3)*1.3;
+        near.push(`<g opacity="${P(Math.max(0, endFade))}" transform="translate(${P(x)} ${P(y)}) rotate(${o < 1 || h ? 0 : 7} 0 -6) scale(${p.size})">${person(p, 'bright', t)}</g>`);
+        const b = tk - 3.9 - i*.5; if (!h && b > 0) near.push(sayBubble(x + (i - 2)*3, y - 16 - (i % 2 ? 9 : 0), SIGHS[i], Math.min(b*6, (9 - tk)*4)));
+        if (h && i === 0) sayFor(near, x, y - 17, '거기 서!', tk, 2.9, 4.2);
+        if (h && i === 3) sayFor(near, x, y - 25, '꼼짝 마!', tk, 3.4, 4.7);
+        if (h && i === 2) sayFor(near, x, y - 17, '헉헉…', tk, 5.6, 7.2);
+      });
+    } else if (S.cops === 'leave' && S.phase === 'arrive') {
+      const tk = S.tm, back = ease(Math.min(1, tk/1.2));
+      COP_CARS.forEach((c, n) => { const go = ease(Math.min(1, Math.max(0, (tk - 1.3 - (2 - n)*.25)/1.7))); near.push(copCarSvg(c.stop - go*(c.stop + 60), t, N2, 1 - go*go, go > 0, c.suv)); });
+      if (back < 1) COPS.forEach((p, i) => { p.act = 'walk'; const x = tg[i] + (door - tg[i])*back; near.push(`<g opacity="${P(1 - back*back)}" transform="translate(${P(x)} ${P(G + 3 + (i % 3)*1.3)}) scale(${-p.size} ${p.size})">${person(p, 'bright', t)}</g>`); });
+    }
+  }
+  // 지상 유도원: 출발 준비 때 앞에서 유도봉을 든다
+  if (S.phase === 'ready' || S.phase === 'closing' || (S.phase === 'takeoff' && S.tm < 1.6)) put(near, marshal, PX + 300, G + 5, true, S.phase === 'closing' ? Math.min(1, S.tm) : S.phase === 'takeoff' ? 1 - S.tm/1.6 : 1);
+  // 승객
+  const climb = [], enter = [], ground = [];
+  for (const q of pax) {
+    const mv = q.moving || q.back; q.p.act = q.pause > 0 ? 'phone' : !mv ? 'stand' : (q.run && q.s < LEN - 30 ? 'run' : 'walk');
+    if (q.s < LEN || q.back) {
+      const a = along(q.s), k = Math.min(1, (LEN - q.s)/60), x = a.x + a.nx*q.off*k, y = a.y + a.ny*q.off*k;
+      ground.push({ y, svg: `<g opacity="${P(q.fade*Math.min(1, q.s/8 + .2))}" transform="translate(${P(x)} ${P(y)}) scale(${(a.dx < 0) !== q.back ? -q.p.size : q.p.size} ${q.p.size})">${person(q.p, 'bright', t)}</g>` });
+    } else if (S.kind === 4 && q.s < LEN + STL) {                             // UFO: 빛기둥 안으로 걸어 들어가 둥실 떠올라 빨려 들어간다
+      const u = (q.s - LEN)/STL, wk = Math.min(1, u/.3), up = Math.max(0, (u - .3)/.7), cx = PX + 70 + Math.sin(t*2.6 + q.p.phase*6)*2.2*up;
+      q.p.act = up > 0 ? 'stand' : 'walk';
+      const x = STAIR.botX + 1 + (cx - STAIR.botX - 1)*wk, y = G + 3 - up*up*31, sz = q.p.size*(1 - up*.35), rot = Math.sin(t*3 + q.p.phase*9)*9*up;
+      climb.push(`<g opacity="${P(1 - up*up*.8)}" transform="translate(${P(x)} ${P(y)}) rotate(${P(rot)} 0 ${P(-7*sz)}) scale(${-sz} ${sz})">${person(q.p, 'bright', t)}</g><ellipse cx="${P(x)}" cy="${P(y - 7*sz)}" rx="${P(4.5*sz)}" ry="${P(8.5*sz)}" fill="#C6FFF3" opacity="${P(.22*up)}"/>`);
+    } else if (S.kind === 4) {                                                // 다 올라가면 사라진다
+    } else if (q.s < LEN + STL) {                                             // 계단: 한 칸씩 디디며 오른다
+      const u = (q.s - LEN)/STL, st = Math.floor(u*STEPS), f = u*STEPS - st, uu = (st + Math.min(1, f*1.6))/STEPS, hop = Math.sin(Math.min(1, f*1.6)*Math.PI)*1.2;
+      put(climb, q.p, STAIR.botX + 1 + (STAIR.topX - STAIR.botX)*uu, STAIR.botY + (STAIR.topY - STAIR.botY)*uu - hop, true, 1);
+    } else {                                                                  // 문턱을 넘어 기내로: 문 안쪽에서만 보인다
+      const u = Math.min(1, (q.s - LEN - STL)/9);
+      put(enter, q.p, STAIR.topX - u*8, STAIR.topY, true, Math.max(0, q.fade));
+    }
+  }
+  const bs = busSvg(t); if (bs) { if (bs.y < G - 24) far.push(bs.svg); else ground.push({ y: bs.y - 1.5, svg: bs.svg }); }
+  ground.sort((a, b) => a.y - b.y); for (const g of ground) near.push(g.svg);
+  const [stB, stF] = stairsSvg();
+  // 그리는 순서: 뒤쪽 정비 → 비행기 → 문 안으로 들어가는 사람(문 안쪽만 보이게 자름) → 계단 → 오르는 사람 → 난간 → 땅 위 사람
+  s += `<defs><clipPath id="door${S.id}"><rect x="${PX + 57.5}" y="${G - 36.5}" width="8" height="14.5" rx="1"/></clipPath></defs>`;
+  s += far.join('') + planeSvg(t) + `<g clip-path="url(#door${S.id})">${enter.join('')}</g>` + stB + climb.join('') + stF + near.join('');
+  return s;
+}
+const NAMES = { idle:'평소 · 탑승과 정비', closing:'일 시작 · 문 닫고 물러남', ready:'일 진행 중 · 출발 대기', takeoff:'일 끝남 · 이륙', arrive:'새 비행기 들어옴' };
+let last = null;
+function frame(ms){
+  const t = ms/1000;
+  if (last === null) { const pre = +(new URLSearchParams(location.search).get('pre') || 14); for (let i = 0; i < pre*30; i++) step(1/30, i/30); }
+  else step(Math.min(.1, (ms - last)/1000), t);
+  last = ms;
+  S.id = 1; document.getElementById('s1').innerHTML = sceneSvg(t);
+  S.id = 2; document.getElementById('s2').innerHTML = sceneSvg(t);
+  if (!frame.kindsAt || frame.kindsN !== night()) { frame.kindsAt = 1; frame.kindsN = night(); document.getElementById('kinds').innerHTML = PLANES.map((pl, k) => `<div><div class="box"><svg width="330" height="179" viewBox="0 0 240 130"><rect width="240" height="130" fill="${night() ? '#101B2B' : '#EEF2F7'}"/><rect x="0" y="112" width="240" height="18" fill="${night() ? '#1A2638' : '#B9C4D4'}"/><g transform="translate(${k === 3 ? 72 : k === 4 ? 50 : 128} 120)">${planeArt(k, night(), k === 4, 0, 0, 0, { fire: k === 3 ? .8 : 0, beam: k === 4 ? 1 : 0 })}</g></svg></div><div style="font-size:12px;color:#9FB0C6;margin-top:4px">${k + 1}. ${pl.name}</div></div>`).join(''); }
+  document.getElementById('state').textContent = NAMES[S.phase] + (S.phase === 'ready' || S.phase === 'takeoff' ? ' · 주제: ' + S.title : '');
+  requestAnimationFrame(frame);
+}
+frame(0); requestAnimationFrame(frame);
+</script></body></html>
