@@ -22,6 +22,7 @@ import asyncio
 import base64
 import itertools
 import json
+import logging
 import os
 import threading
 import sqlite3
@@ -55,6 +56,9 @@ from .runner import (
 )
 
 _RPC_TIMEOUT_SECONDS = 120.0
+_TOOL_PROGRESS_MODE = "all"  # HEJO 세션의 진행 모드(계약 2절 '도구 진행 이벤트 보장'): 앱이 자체 표시 설정(S15)으로 거른다
+
+log = logging.getLogger("hejo_app")
 
 
 def _inner_asgi(app: Any) -> Any:
@@ -191,6 +195,7 @@ class GatewayAdapter:
         self._runtime_ids: dict[tuple[str, str], str] = {}  # (프로필, 저장 id) → 런타임 세션 id
         self._capabilities_sent = False
         self._state_lock = threading.Lock()
+        self._progress_warned = False
 
     # -- 게이트웨이(JSON-RPC) -------------------------------------------------------------------------------------
     def _gateway(self) -> Any:
@@ -233,8 +238,32 @@ class GatewayAdapter:
         # 그대로 준다: Hermes가 압축 tip으로 이어 준다(계약 1.9절). tip을 구해 넘기거나 저장 id를 덮어쓰지 않는다.
         result = self._rpc("session.resume", {"session_id": ref.hermes_session_id, "profile": ref.profile})
         runtime_id = str(result["session_id"])
+        self._ensure_tool_progress(runtime_id)
         self._runtime_ids[key] = runtime_id
         return runtime_id
+
+    def _ensure_tool_progress(self, runtime_id: str) -> None:
+        """HEJO가 열거나 이어 받은 세션에 한해, Hermes 메모리의 세션 진행 모드(`tool_progress_mode`)를 `all`로 둔다(계약 2절).
+
+        Hermes는 이 값이 `off`면 `tool.start`·`tool.complete`·`tool.generating`을 보내지 않는다. 값은 세션을 만들 때 사용자 설정
+        `display.tool_progress`에서 읽히므로 그 세션 기록(`tui_gateway.server._sessions[<런타임 id>]`)만 `_sessions_lock` 아래에서 바꾼다.
+        사용자 설정 파일은 쓰지 않고(`config.set` 미사용) 다른 세션은 건드리지 않는다. 구조가 달라 둘 수 없으면 전달은 그대로 진행하고
+        경고를 프로세스에서 한 번만 남긴다(예외 종류만, 본문·인자 값은 남기지 않는다)."""
+        try:
+            gateway = self._gateway()
+            sessions = getattr(gateway, "_sessions")
+            lock = getattr(gateway, "_sessions_lock")
+            with lock:
+                record = sessions.get(runtime_id)
+                if not isinstance(record, dict):
+                    raise LookupError("session record missing")
+                record["tool_progress_mode"] = _TOOL_PROGRESS_MODE
+        except Exception as exc:  # noqa: BLE001 - 모드를 못 둬도 전달은 계속한다
+            with self._state_lock:
+                if self._progress_warned:
+                    return
+                self._progress_warned = True
+            log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(구조 불일치: %s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
     # -- HermesRunner ---------------------------------------------------------------------------------------------
     def open_session(
@@ -248,7 +277,9 @@ class GatewayAdapter:
             params["cwd"] = cwd  # 프로젝트 작업 폴더(존재하는 폴더만 Hermes가 작업 공간으로 인정한다)
         result = self._rpc("session.create", params)
         stored = str(result["stored_session_id"])
-        self._runtime_ids[(profile, stored)] = str(result["session_id"])
+        runtime_id = str(result["session_id"])
+        self._ensure_tool_progress(runtime_id)
+        self._runtime_ids[(profile, stored)] = runtime_id
         return OpenedSession(hermes_session_id=stored)
 
     def _attach(self, runtime_id: str, attachments: tuple[RunnerAttachment, ...]) -> list[str]:
