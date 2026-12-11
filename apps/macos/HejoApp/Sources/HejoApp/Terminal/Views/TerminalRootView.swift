@@ -59,7 +59,7 @@ struct TopBarView: View {
             Button { model.submit(.closeTerminal) } label: {
                 Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo)
             .help("터미널 닫기")
             .accessibilityLabel("터미널 닫기")
 
@@ -138,7 +138,7 @@ struct TopBarView: View {
                 .background(count > 0 ? palette.accent : palette.room, in: Capsule())
                 .overlay(Capsule().strokeBorder(count > 0 ? .clear : palette.line, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .disabled(count == 0)
         .help("답이 필요한 주제로 차례로 이동")
     }

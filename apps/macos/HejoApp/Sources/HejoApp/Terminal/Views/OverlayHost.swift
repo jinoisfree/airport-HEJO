@@ -131,7 +131,7 @@ private struct FolderField: View {
                     }
                     .padding(.horizontal, 6).frame(height: 22).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.hejo(.row))
             }
         }
     }
@@ -260,7 +260,7 @@ private struct NewProjectCard: View {
                     .font(.system(size: 14)).foregroundStyle(isLead ? palette.accent : .secondary)
                     .frame(width: 24, height: 24).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo)
             .disabled(!chosen)
             .opacity(chosen ? 1 : 0.35)
             .accessibilityLabel(NewProjectText.leadAccessibilityName(display))

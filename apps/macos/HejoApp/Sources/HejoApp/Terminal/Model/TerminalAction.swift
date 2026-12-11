@@ -25,6 +25,11 @@ enum TerminalAction {
     case revealWorkspace(projectID: String)
     case copyWorkspacePath(projectID: String)
     case changeWorkspace(id: String, path: String)
+    // v1-1 REQ-HV11-06: 프로젝트 고정과 고정한 프로젝트끼리의 순서(문맥 메뉴·끌어다 놓기)
+    case pinProject(String)
+    case unpinProject(String)
+    case movePinnedProject(id: String, offset: Int)
+    case dropPinnedProject(id: String, onto: String)
     // C: 가운데
     case showCrewManager
     case dismissCrewManager
@@ -88,6 +93,7 @@ enum TerminalAction {
         case jumpToNextAttention, closeTerminal, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
+        case pinProject, unpinProject, movePinnedProject, dropPinnedProject
         case showCrewManager, dismissCrewManager, addMember, askRemoveMember, cancelRemoveMember, openAgentSettings, setFilter, selectTopic, topicRowAppeared, retryTopics, createTopic
         case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic
         case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
@@ -117,6 +123,10 @@ enum TerminalAction {
         case .revealWorkspace: return .revealWorkspace
         case .copyWorkspacePath: return .copyWorkspacePath
         case .changeWorkspace: return .changeWorkspace
+        case .pinProject: return .pinProject
+        case .unpinProject: return .unpinProject
+        case .movePinnedProject: return .movePinnedProject
+        case .dropPinnedProject: return .dropPinnedProject
         case .showCrewManager: return .showCrewManager
         case .dismissCrewManager: return .dismissCrewManager
         case .addMember: return .addMember
@@ -182,7 +192,6 @@ enum TerminalControlMap {
         "T3": [.reconnect],
         "T4": [.changeAddress],
         "T5": [.login],
-        "G1": [.selectProject],
         "G2": [.projectRowAppeared],
         "G3": [.showOverlay, .dismissOverlay, .createProject],
         "G3+": [.showOverlay, .createProject, .completeFolder],
@@ -192,6 +201,8 @@ enum TerminalControlMap {
         "G6": [.revealWorkspace],
         "G7": [.copyWorkspacePath],
         "G8": [.showOverlay, .changeWorkspace],
+        // v1-1 REQ-HV11-06: 프로젝트 박스의 고정·순서 바꾸기. controls.md에 따로 ID가 없어 박스(G1)에 붙인다(시험: ProjectPinsTests의 g1_…).
+        "G1": [.selectProject, .pinProject, .unpinProject, .movePinnedProject, .dropPinnedProject],
         "C1": [.showCrewManager, .dismissCrewManager, .addMember, .askRemoveMember, .cancelRemoveMember, .removeMember, .openAgentSettings],
         "C2": [.setFilter],
         "C3": [.selectTopic, .composerTargetChanged, .topicRowAppeared, .retryTopics],
@@ -272,6 +283,10 @@ extension TerminalModel {
         case .revealWorkspace(let id): return revealWorkspace(projectID: id) ? nil : WorkspaceText.revealDisabledHelp
         case .copyWorkspacePath(let id): return copyWorkspacePath(projectID: id) ? nil : "작업 폴더 경로를 알 수 없어요"
         case .changeWorkspace(let id, let path): return await failureText(changeWorkspace(id: id, path: path))
+        case .pinProject(let id): return pinProject(id)
+        case .unpinProject(let id): unpinProject(id)
+        case .movePinnedProject(let id, let offset): movePinnedProject(id, by: offset)
+        case .dropPinnedProject(let id, let target): movePinnedProject(id, onto: target)
         case .showCrewManager: await showCrewManager()
         case .dismissCrewManager: dismissCrewManager()
         case .addMember(let profile): return await failureText(addMember(profile: profile))

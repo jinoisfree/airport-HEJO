@@ -3,6 +3,7 @@ import HejoCore
 import SwiftUI
 
 /// 왼쪽 GATES: 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
+/// 고정한 프로젝트(최대 3개)가 맨 위에 고정한 순서대로 오고, 고정한 것끼리만 끌어다 놓아 순서를 바꾼다(REQ-HV11-06).
 struct GatesView: View {
     let model: TerminalModel
     @Environment(\.palette) private var palette
@@ -21,14 +22,20 @@ struct GatesView: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 8) {
                     ForEach(model.visibleProjects) { project in
-                        let position = (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1
+                        // 게이트 번호는 고정·순서와 무관하게 서버 목록 순번이다.
+                        let position = model.gatePosition(of: project.id)
+                        let pinned = model.isProjectPinned(project.id)
                         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 GateBox가 단다.
                         Button { model.submit(.selectProject(project.id)) } label: {
-                            GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID)
+                            GateBox(project: project, position: position, isCurrent: project.id == model.selectedProjectID, isPinned: pinned)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.hejo(.row))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .modifier(PinnedReorder(model: model, projectID: project.id, isPinned: pinned))
                         .onAppear { model.submit(.projectRowAppeared(project.id)) }
                         .contextMenu {
+                            pinMenu(project.id, pinned: pinned)
+                            Divider()
                             Button("Finder에서 보기") { model.submit(.revealWorkspace(projectID: project.id)) }
                                 .disabled(!model.isServerLocal || project.workspacePath.isEmpty)
                                 .help(model.isServerLocal ? "작업 폴더를 Finder에서 보여 줘요" : WorkspaceText.revealDisabledHelp)
@@ -48,8 +55,10 @@ struct GatesView: View {
                 .padding(.bottom, 16)
             }
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            DashedButton(title: "＋ 새 프로젝트") { model.submit(.showOverlay(.newProject)) }
+            // 가운데의 `+ New Topic`과 같은 높이·모서리·글자이고, 아래 여백을 가운데 카드 아래 여백과 맞춰 위·아래 가장자리가 같은 높이에 온다(REQ-HV11-07).
+            DashedButton(title: DashedButton.newProjectTitle) { model.submit(.showOverlay(.newProject)) }
                 .padding(.top, 8)
+                .padding(.bottom, CenterMetrics.cardBottomPadding)
         }
         .padding(.top, 0)
     }
@@ -61,11 +70,27 @@ struct GatesView: View {
             Button { model.submit(.setProjectSearch(active: !model.projectSearch.isActive, query: "")) } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.dim)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo)
             .help("불러온 프로젝트에서 이름으로 찾기")
         }
         .frame(height: 28)
         .padding(.horizontal, 4)
+    }
+
+    /// 고정·고정 해제·위로/아래로 이동(문맥 메뉴). 3개가 차 있으면 `고정`은 비활성이고 이유를 한 줄 더 보인다.
+    @ViewBuilder private func pinMenu(_ id: String, pinned: Bool) -> some View {
+        if pinned {
+            Button(ProjectPins.unpinTitle) { model.submit(.unpinProject(id)) }
+            Button(ProjectPins.moveUpTitle) { model.submit(.movePinnedProject(id: id, offset: -1)) }
+                .disabled(!model.canMovePinnedProject(id, by: -1))
+            Button(ProjectPins.moveDownTitle) { model.submit(.movePinnedProject(id: id, offset: 1)) }
+                .disabled(!model.canMovePinnedProject(id, by: 1))
+        } else if model.canPinProject(id) {
+            Button(ProjectPins.pinTitle) { model.submit(.pinProject(id)) }
+        } else {
+            Button(ProjectPins.pinTitle) {}.disabled(true).help(ProjectPins.limitNotice)
+            Text(ProjectPins.limitNotice)
+        }
     }
 
     /// 목록 끝: 불러오는 중이거나, 실패했으면 이미 보인 내용을 두고 그 자리에 재시도.
@@ -87,6 +112,7 @@ struct GateBox: View {
     let project: Project
     let position: Int
     let isCurrent: Bool
+    var isPinned = false
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -98,6 +124,10 @@ struct GateBox: View {
                     .padding(.horizontal, 5).padding(.vertical, 3)
                     .background(isCurrent ? palette.accent : palette.ink.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
                     .foregroundStyle(isCurrent ? TerminalPalette.amberInk : palette.ink)
+                if isPinned {
+                    Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(palette.accent)
+                        .rotationEffect(.degrees(45)).help(ProjectPins.pinnedHelp)
+                }
                 Text(project.name).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 if isCurrent { Text("보는 중").font(.system(size: 10)).foregroundStyle(palette.accent) }
             }
@@ -121,8 +151,30 @@ struct GateBox: View {
         .roomBox(highlighted: isCurrent)
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(project.name), 주제 \(project.topicCount), \(project.status.rawValue)")
+        .accessibilityLabel("\(project.name)" + (isPinned ? ", \(ProjectPins.pinnedHelp)" : "") + ", 주제 \(project.topicCount), \(project.status.rawValue)")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+/// 고정한 프로젝트끼리 끌어다 놓아 순서를 바꾼다. 고정되지 않은 박스는 끌 수도, 놓을 수도 없다(순서가 바뀌지 않는다).
+private struct PinnedReorder: ViewModifier {
+    let model: TerminalModel
+    let projectID: String
+    let isPinned: Bool
+
+    func body(content: Content) -> some View {
+        if isPinned {
+            content
+                .draggable(ProjectPins.dragPayload(projectID))
+                .dropDestination(for: String.self) { items, _ in
+                    guard let dragged = items.first.flatMap(ProjectPins.projectID(fromDragPayload:)), dragged != projectID,
+                          model.isProjectPinned(dragged) else { return false }
+                    model.submit(.dropPinnedProject(id: dragged, onto: projectID))
+                    return true
+                }
+        } else {
+            content
+        }
     }
 }
 

@@ -13,7 +13,8 @@ struct CenterView: View {
                 header(project)
                 crewRow(project)
                 DeparturesBoard(model: model)
-                DashedButton(title: "＋ 새 주제", radius: 10) { model.submit(.showOverlay(.newTopic)) }
+                // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다(REQ-HV11-07).
+                DashedButton(title: DashedButton.newTopicTitle) { model.submit(.showOverlay(.newTopic)) }
                     .padding(.top, 12)
             } else {
                 Spacer()
@@ -22,12 +23,12 @@ struct CenterView: View {
                 Spacer()
             }
         }
-        .padding(EdgeInsets(top: 20, leading: CenterMetrics.cardPadding, bottom: 16, trailing: CenterMetrics.cardPadding))
+        .padding(EdgeInsets(top: 20, leading: CenterMetrics.cardPadding, bottom: CenterMetrics.cardBottomPadding, trailing: CenterMetrics.cardPadding))
         .roomBox(radius: 16)
     }
 
     private func header(_ project: Project) -> some View {
-        let position = (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1
+        let position = model.gatePosition(of: project.id)
         let lead = project.members.first { $0.profile == project.leadProfile }
         var line = project.description
         if let lead { line += (line.isEmpty ? "" : " · ") + "담당 " + lead.displayNameOrProfile }
@@ -80,7 +81,8 @@ struct CenterView: View {
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
                     .contentShape(RoundedRectangle(cornerRadius: 12))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo(.row))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             .help(CrewManagerText.title)
             .accessibilityLabel(CrewManagerText.plusAccessibilityName)
             .accessibilityIdentifier("crew.manage")
@@ -161,6 +163,7 @@ struct CrewCard: View {
 // MARK: 출발 안내판
 
 /// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명 5칸·상태 8칸 글자판, BOARDING 줄 진행선, 스크롤.
+/// 열은 FLIGHT·주제·STATUS 셋이다(v1-1 REQ-HV11-05: 받는 직원 열을 없애고 그 폭은 주제 열이 쓴다).
 struct DeparturesBoard: View {
     let model: TerminalModel
 
@@ -203,7 +206,7 @@ struct DeparturesBoard: View {
                 .padding(.horizontal, 8).frame(height: 22)
                 .background(selected ? Color(hex: 0x1B2028) : .clear, in: RoundedRectangle(cornerRadius: 5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -216,7 +219,6 @@ struct DeparturesBoard: View {
         HStack(spacing: CenterMetrics.columnSpacing) {
             Self.columnLabel("FLIGHT").frame(width: CenterMetrics.flightColumn, alignment: .leading)
             Self.columnLabel("주제").frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
-            Self.columnLabel("CREW").frame(width: CenterMetrics.crewColumn, alignment: .leading)
             Self.columnLabel("STATUS").frame(width: CenterMetrics.statusColumn, alignment: .trailing)
         }
         .foregroundStyle(TerminalPalette.boardDim)
@@ -232,7 +234,7 @@ struct DeparturesBoard: View {
                     Button { model.submit(.selectTopic(topic.id)) } label: {
                         DepartureRow(topic: topic, isSelected: topic.id == model.selectedTopicID)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.hejo(.row))
                     .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                 }
                 footer(state)
@@ -261,7 +263,6 @@ struct DepartureRow: View {
     var body: some View {
         let tone = StatusTone(topic.status)
         let past = topic.status == .departed
-        let crew = topic.defaultRecipient?.profile ?? topic.agents.first
         HStack(spacing: CenterMetrics.columnSpacing) {
             FlapTiles(
                 cells: BoardText.flightCells(flightNo: topic.flightNo),
@@ -275,10 +276,6 @@ struct DepartureRow: View {
                 Spacer(minLength: 0)
             }
             .frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
-            Group {
-                if let crew { AvatarView(profile: crew, name: crew, size: 22, dimmed: past) } else { Color.clear }
-            }
-            .frame(width: CenterMetrics.crewColumn, alignment: .leading)
             FlapTiles(cells: BoardText.statusCells(topic.status.rawValue), ink: TerminalPalette.tileInk(tone))
                 .frame(width: CenterMetrics.statusColumn, alignment: .trailing)
         }

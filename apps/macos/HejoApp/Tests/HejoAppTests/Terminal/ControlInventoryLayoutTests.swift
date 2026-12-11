@@ -174,4 +174,47 @@ import Testing
             #expect(columns.center >= TerminalColumnLayout.centerMinimum)
         }
     }
+
+    // v1-1 REQ-HV11-07: `+ New Project`(GATES)와 `+ New Topic`(가운데)은 같은 단추(높이·모서리·글자 크기)이고, 실제 화면 전체에서
+    // 두 단추의 위·아래 가장자리 세로 위치 차이가 1pt 이하다(최소·기본·넓은·높은 창).
+    @Test func l1_newProjectAndNewTopicButtonsLineUp() async throws {
+        #expect(DashedButton.newProjectTitle == "+ New Project" && DashedButton.newTopicTitle == "+ New Topic")
+        // 글자·모양 값은 단추 한 곳에만 있고 두 자리 모두 그 단추를 쓴다(모서리를 따로 넘기지 않는다).
+        let gates = try SourceFiles.terminalView("GatesView.swift")
+        let center = try SourceFiles.terminalView("CenterView.swift")
+        #expect(gates.contains("DashedButton(title: DashedButton.newProjectTitle)"))
+        #expect(center.contains("DashedButton(title: DashedButton.newTopicTitle)"))
+        // 단추는 모서리·높이·글자 크기를 바깥에서 받지 않는다(한 곳의 상수). 둘이 달라질 길이 없다.
+        let components = try SourceFiles.terminalView("Components.swift")
+        #expect(components.contains("static let radius: CGFloat = 12") && components.contains("static let fontSize: CGFloat = 12"))
+        #expect(!components.contains("var radius: CGFloat = 12\n    let action"))
+
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        let min = TerminalWindowPolicy.minimumContentSize()
+        for (width, height) in [(min.width, min.height), (1280, 800), (1700, 900), (1400, 1200)] as [(CGFloat, CGFloat)] {
+            let sink = DashedFrameSink()
+            let hosting = NSHostingView(rootView: TerminalRootView(model: m)
+                .onPreferenceChange(DashedButtonFrames.self) { frames in sink.frames = frames })
+            hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+            hosting.layoutSubtreeIfNeeded()
+            let found = await waitUntil {
+                hosting.layoutSubtreeIfNeeded()
+                return sink.frames[DashedButton.newProjectTitle] != nil && sink.frames[DashedButton.newTopicTitle] != nil
+            }
+            #expect(found, "창 \(width)×\(height): 두 단추의 위치를 읽지 못했다 \(sink.frames)")
+            guard let project = sink.frames[DashedButton.newProjectTitle], let topic = sink.frames[DashedButton.newTopicTitle] else { continue }
+            #expect(project.height == DashedButton.height && topic.height == DashedButton.height, "높이 \(project.height) / \(topic.height)")
+            #expect(abs(project.minY - topic.minY) <= 1, "창 \(width)×\(height): 위 가장자리 \(project.minY) / \(topic.minY)")
+            #expect(abs(project.maxY - topic.maxY) <= 1, "창 \(width)×\(height): 아래 가장자리 \(project.maxY) / \(topic.maxY)")
+            // 서로 다른 열에 있다(같은 단추를 두 번 잰 것이 아니다).
+            #expect(project.maxX < topic.minX)
+        }
+    }
+}
+
+/// 점선 단추 위치를 받아 두는 상자(`onPreferenceChange`가 쓴다).
+private final class DashedFrameSink: @unchecked Sendable {
+    var frames: [String: CGRect] = [:]
 }

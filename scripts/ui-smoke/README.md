@@ -35,8 +35,8 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | C3 | 주제 행 | 채팅 머리 `탑승권 <편명>` |
 | T1 | "내 답 필요 2" 세 번 | 탑승권 편명이 held1 → held2 → held1(순환) |
 | H1 | 허락 카드 "한 번 허락"·"이 주제에서 항상"·"거절" | `events`의 `approval.resolved`(choice·resolved_by=user), 허락한 답 `messages.cleared` |
-| C4 | "＋ 새 주제" → 제목 → 만들기 | `topics` 행·편명, 탑승권 표시 |
-| G3 | "＋ 새 프로젝트" → 이름 → 만들기(빈 이름이면 비활성) | `projects` 행, 경로 표시 |
+| C4 | "+ New Topic" → 제목 → 만들기 | `topics` 행·편명, 탑승권 표시 |
+| G3 | "+ New Project" → 이름 → 만들기(빈 이름이면 비활성) | `projects` 행, 경로 표시 |
 | C1 | "＋" → 개발자 카드 → 이름 → "고용" | `hired_profiles`·`project_members` 행, 임시 `HERMES_HOME/profiles/<이름>` 폴더, 결과 문구 |
 | I1 | 입력창에 `@직원 글` → 입력칸 확인(Enter 제출) 동작 | `messages`(사용자)·`deliveries`(받는 직원), 입력창 비워짐 |
 | I3 | 같은 글 → "보내기" 버튼 | `messages` 행 |
@@ -61,7 +61,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 
 | 항목 | 누르는 것 | 확인 |
 |---|---|---|
-| G3(G3m) | `＋ 새 프로젝트` → 이름 입력 → 참여 직원 체크(`newproject.member.<직원>`) → `만들기` | 이름만 있고 직원이 없으면 `만들기`가 비활성(누르기 종료 코드 4), 안내(`newproject.hint`)가 보임. 직원 체크 뒤 만들면 `projects` 행과 `project_members` 행이 생기고 목록에서 선택됨 |
+| G3(G3m) | `+ New Project` → 이름 입력 → 참여 직원 체크(`newproject.member.<직원>`) → `만들기` | 이름만 있고 직원이 없으면 `만들기`가 비활성(누르기 종료 코드 4), 안내(`newproject.hint`)가 보임. 직원 체크 뒤 만들면 `projects` 행과 `project_members` 행이 생기고 목록에서 선택됨 |
 | S26 | 설정 › 직원 `고용`(`settings.agents.hire`) → 템플릿·이름 → `settings.hire.submit` | 새 직원이 목록에 생김(이 직원을 C1 이 입장시킨다) |
 | C1 | 직원 줄 끝 ＋(`crew.manage`) → 팝오버 `crew.enter.<직원>` → `crew.leave.<직원>` → `crew.leave.confirm.<직원>` | `project_members` 에 들어갔다가 빠짐, 팝오버 맨 아래 `crew.manage.hireLink` 있음 |
 | R1 | `서식 시험` 주제 선택 | 직원 답의 제목·목록·코드 블록·표 칸·인라인 코드 글이 보이고, 원문 기호(`## 서식`, ```` ``` ````, `|---|`, `` `fmt-inline` ``)가 AX 값 어디에도 없음 |
@@ -110,7 +110,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | 로그인 카드 | `AXTextField` 자리표시 "아이디", 보안 입력칸 "비밀번호", 버튼 "로그인" | 있음 |
 | 위쪽 막대 | 버튼 설명 `내 답 필요 N`, 상태 글자 "Hermes 연결됨" | 있음 |
 | GATES·주제 행 | `AXButton` 설명 `이름, 주제 N, 상태` / `HJ001 제목 상태`(8단계 F2: SwiftUI `Button`으로 바뀌어 `AXPress` 동작이 있다. 라벨 글자는 F2 전과 같아 쿼리 변경 없음) | 있음 |
-| 새 프로젝트·새 주제·고용 | 버튼 "＋ 새 프로젝트"·"＋ 새 주제"·"직원 고용", 카드의 "만들기"·"고용"·"닫기", 자리표시 "프로젝트 이름"·"주제 제목"·"이름 (영문 프로필 이름)" | 있음 |
+| 새 프로젝트·새 주제·고용 | 버튼 "+ New Project"·"+ New Topic"·"직원 고용", 카드의 "만들기"·"고용"·"닫기", 자리표시 "프로젝트 이름"·"주제 제목"·"이름 (영문 프로필 이름)" | 있음 |
 | 필터 | 버튼 설명 `ALL n`·`ACTIVE n`·`DONE n` | 있음 |
 | 허락 카드 | 버튼 "한 번 허락"·"이 주제에서 항상"·"거절" | 있음 |
 | 입력창 | 라벨 `메시지 입력`(`composer.input`, `AXTextArea`). 라벨이 없으면 창의 마지막 입력칸. 값 설정은 `AXValue`, 제출은 `AXConfirm`(있으면) 아니면 클릭+Return 키 | 있음 |
@@ -145,7 +145,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 6단계 화면이 지킬 목록:
 
 - 입력창 `메시지 입력` · 보내기 `보내기` · 정지 `정지` · 멘션 후보 `멘션 <이름>` · 칩 제목=현재 값. (이미 반영돼 있음. 이름 변경 시 `run.sh`의 쿼리도 같이 바꾼다.) 작업 줄 중지 `… 중지`는 10단계 추가에서 없어졌다(H4 는 이제 없음을 단정).
-- **GATES 프로젝트 박스·출발 안내판 주제 행은 `AXPress`로 눌린다**(8단계 F2: 두 곳 모두 `Button`+`.buttonStyle(.plain)`로 바뀜, 라벨은 안쪽 `GateBox`·`DepartureRow`의 `accessibilityLabel`). `ax-helper press`는 **먼저 `AXPress`를 시도하고, 그 요소에 `AXPress` 동작이 없을 때만**(F2 이전 빌드 등) 좌표 클릭으로 대신한다. 대신한 건수는 요약에 `좌표 클릭 대체 N건`으로 항상 찍힌다(0이어야 정상, 0이 아니면 `AXPress` 회귀이며 해당 요소 목록이 이어서 나온다. 실제로 클릭을 보낸 것만 센다).
+- **GATES 프로젝트 박스·출발 안내판 주제 행은 `AXPress`로 눌린다**(8단계 F2: 두 곳 모두 `Button`+`.buttonStyle(.hejo(.row))`로 바뀜, 라벨은 안쪽 `GateBox`·`DepartureRow`의 `accessibilityLabel`). `ax-helper press`는 **먼저 `AXPress`를 시도하고, 그 요소에 `AXPress` 동작이 없을 때만**(F2 이전 빌드 등) 좌표 클릭으로 대신한다. 대신한 건수는 요약에 `좌표 클릭 대체 N건`으로 항상 찍힌다(0이어야 정상, 0이 아니면 `AXPress` 회귀이며 해당 요소 목록이 이어서 나온다. 실제로 클릭을 보낸 것만 센다).
 - (권장) 입력창 외의 키 입력(Shift+Enter 줄바꿈·⌘↩·한글 조합 중 Enter)은 AX 로 확인할 수 없어 수동이다.
 
 ## 실행 중 주의(좌표 클릭·키 입력)
@@ -159,7 +159,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 - 시험 대시보드에는 실제 LLM 연결이 없다. 직원에게 보낸 메시지는 "AI 공급자가 연결되지 않았다"는 오류로 빠르게 실패하고(`deliveries.failed`), 그 사실이 I1·I3의 확인 근거(메시지·전달 행)다. 실제 답 내용은 다루지 않는다.
 - **H1**: 허락 대기 행은 DB 시드(Hermes 세션 없음)라서 응답해도 Hermes 로 전달되지 못해 플러그인이 대기를 되돌린다(카드가 다시 나온다). 그래서 확인 근거는 "요청이 플러그인에 닿아 `approval.resolved` 이벤트가 `choice`와 함께 기록됐다"까지다. "허락하면 그 답에 CLEARED"는 `messages.cleared`로 확인한다.
 - **I4**: 진행 중(running) 전달은 시드라서 Hermes 중단 호출 없이 플러그인이 전달을 `failed`(`interrupted`), 답을 `cancelled`로 닫는 것까지만 확인한다.
-- **H4(10단계 추가)**: '직원 답 진행 중' 상태는 FakeHermes 없이 **DB 시드**(스트리밍 답 + 진행 중 전달)로 만든다. 그래서 작업 줄 글은 활동이 없는 `답변을 작성하고 있습니다`이고 '생각 중 · N초'(활동 이벤트)는 이 스크립트가 만들지 않는다. 단정은 '그 작업 줄이 보이는 채팅 영역에 `…중지…` 버튼·`workline.stop` 이 없음 + 입력창 정지 있음'이며, 작업 줄 *바로 옆*만 따로 가리지는 않고 **창 전체의 AX 트리**에서 찾는다(더 엄격한 쪽). 진행 중이 아닌 주제(H9 의 복사 시험 주제)에서도 같은 단정을 한다.
+- **H4(10단계 추가)**: '직원 답 진행 중' 상태는 FakeHermes 없이 **DB 시드**(스트리밍 답 + 진행 중 전달)로 만든다. 그래서 작업 줄 글은 활동이 없는 `답변을 작성하고 있습니다`이고 '생각 중 · N초'·'도구 사용 중 · <이름>'·'스킬 읽는 중 · <스킬>'(활동 이벤트, 지나간 단계 줄 포함)은 이 스크립트가 만들지 않는다. 단정은 '그 작업 줄이 보이는 채팅 영역에 `…중지…` 버튼·`workline.stop` 이 없음 + 입력창 정지 있음'이며, 작업 줄 *바로 옆*만 따로 가리지는 않고 **창 전체의 AX 트리**에서 찾는다(더 엄격한 쪽). 진행 중이 아닌 주제(H9 의 복사 시험 주제)에서도 같은 단정을 한다.
 - **H9(10단계 추가)**: 읽기 실패 시 오류 표시·클립보드 불변, 복사 중 버튼 비활성, 스트리밍 조각·활동 제외, 카드(`markdown`)·첨부(`[첨부: 파일이름]`) 줄 형식은 시험 대시보드에서 만들 수 없어 AX 스모크 범위가 아니다(`ConversationCopyTests`·`ControlInventoryTests`). 시드한 105개는 한 줄짜리 가짜 본문이고 시각은 기기 시간대로 바꿔 비교한다. 클립보드 읽기는 `pbpaste`(UTF-8)이며, 약 2초만 보이는 안내를 놓치면 H9 는 FAIL 로 나온다(그때 클립보드 검사 결과와 보인 안내 글도 같이 출력한다).
 - **BP1(10단계 추가)**: 머리 바깥 높이는 AX 요소(머리 안쪽 줄)에서 바깥 여백 위 10pt(`BoardingPass`의 바깥 `padding(top: 6)` + 안쪽 `padding(.vertical, 4)`의 위쪽)를 더해 계산한다. 이 상수와 '메시지 목록 위쪽 = 머리 바깥 아래쪽'은 화면 소스에서 옮긴 가정이라 레이아웃이 바뀌면 `check-layout.py`의 `HEADER_TOP_INSET`도 고친다. 채팅 영역 높이는 창 아래쪽까지로 어림해 실제 비율보다 낮게(엄격하게) 나온다. 정확한 높이 상한은 `ChatHeaderTests`(실제 SwiftUI 뷰를 그려 잼)가 맡는다. 좁은 폭의 두 줄 머리는 창 최소 폭이 커서 AX 스모크로는 확인하지 못한다.
 - GET 요청(목록·주제 조회·필터)은 서버 요청 기록이 없어 **화면 상태**(경로·탑승권·행 목록)로만 확인한다. 요청 본문·경로 자체는 `ControlInventoryTests`(모의 전송)가 맡는다.

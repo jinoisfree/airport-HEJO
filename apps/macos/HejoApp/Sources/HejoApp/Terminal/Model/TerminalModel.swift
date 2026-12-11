@@ -89,6 +89,8 @@ final class TerminalModel {
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
     private(set) var fallbackTopic: Topic?
     private(set) var projectSearch = ProjectSearch()
+    /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다(REQ-HV11-06).
+    private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
     /// 보내는 중(응답을 기다리는 중). 중복 전송을 막는다.
@@ -163,6 +165,7 @@ final class TerminalModel {
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
+        pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
         // 큐를 지정하지 않아 올린 스레드에서 바로 온다. 주 스레드가 아니면 주 스레드로 넘긴다.
         settingsObserver = settingsCenter.addObserver(forName: .hejoSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
             if Thread.isMainThread {
@@ -409,6 +412,7 @@ final class TerminalModel {
     private func projectsChanged(_ snapshot: PageLoaderState<Project>) {
         let state = ListState(snapshot)
         projects = state
+        prunePinnedProjectsIfComplete(state)
         if selectedProjectID == nil, let first = state.items.first {
             selectProject(first.id)
         }
@@ -910,11 +914,60 @@ final class TerminalModel {
 
     // MARK: 프로젝트·직원·주제 관리(C5–C7)와 GATES 검색(G4)
 
-    /// 불러온 프로젝트 중 검색어에 맞는 것(요청 없음).
+    /// 불러온 프로젝트 중 검색어에 맞는 것(요청 없음). 고정한 프로젝트가 고정한 순서대로 맨 위, 나머지는 서버 순서다.
+    /// 게이트 번호는 이 순서가 아니라 서버 목록 순번(`projects.items`)에서 나온다.
     var visibleProjects: [Project] {
-        let items = projects.items
+        let items = ProjectPins.sorted(projects.items, pinned: pinnedProjectIDs, id: \.id)
         guard projectSearch.isActive, !projectSearch.query.isEmpty else { return items }
         return items.filter { $0.name.localizedCaseInsensitiveContains(projectSearch.query) }
+    }
+
+    // MARK: 프로젝트 고정과 순서(REQ-HV11-06)
+
+    func isProjectPinned(_ id: String) -> Bool { pinnedProjectIDs.contains(id) }
+
+    /// 게이트 번호(G1…의 숫자). 고정·순서 바꾸기·검색과 무관하게 서버 목록 순번이다(목록에 없으면 1).
+    func gatePosition(of id: String) -> Int { (projects.items.firstIndex { $0.id == id } ?? 0) + 1 }
+
+    /// 이 프로젝트의 `고정`을 누를 수 있는가(3개가 차 있으면 아니다).
+    func canPinProject(_ id: String) -> Bool { ProjectPins.canPin(id, in: pinnedProjectIDs) }
+
+    /// 고정한 프로젝트를 `offset`(-1 위로, +1 아래로)만큼 옮길 수 있는가.
+    func canMovePinnedProject(_ id: String, by offset: Int) -> Bool { ProjectPins.canMove(id, by: offset, in: pinnedProjectIDs) }
+
+    /// 고정. 3개가 차 있으면 바꾸지 않고 안내 문구를 돌려준다.
+    func pinProject(_ id: String) -> String? {
+        guard !pinnedProjectIDs.contains(id) else { return nil }
+        guard ProjectPins.canPin(id, in: pinnedProjectIDs) else { return ProjectPins.limitNotice }
+        storePinnedProjects(ProjectPins.pinning(id, in: pinnedProjectIDs))
+        return nil
+    }
+
+    func unpinProject(_ id: String) {
+        storePinnedProjects(ProjectPins.unpinning(id, in: pinnedProjectIDs))
+    }
+
+    /// 문맥 메뉴 `위로 이동`·`아래로 이동`. 고정되지 않은 프로젝트는 그대로다.
+    func movePinnedProject(_ id: String, by offset: Int) {
+        storePinnedProjects(ProjectPins.moving(id, by: offset, in: pinnedProjectIDs))
+    }
+
+    /// 끌어다 놓기: 고정한 프로젝트끼리만 자리를 옮긴다.
+    func movePinnedProject(_ id: String, onto target: String) {
+        storePinnedProjects(ProjectPins.moving(id, onto: target, in: pinnedProjectIDs))
+    }
+
+    private func storePinnedProjects(_ pinned: [String]) {
+        guard pinned != pinnedProjectIDs else { return }
+        pinnedProjectIDs = pinned
+        ProjectPinsStore(defaults: settingsDefaults).save(pinned)
+    }
+
+    /// 목록을 끝까지 다 읽었을 때만(실패·불러오는 중이 아니고 다음 페이지가 없을 때) 지워진 프로젝트의 고정을 뺀다.
+    private func prunePinnedProjectsIfComplete(_ state: ListState<Project>) {
+        guard !pinnedProjectIDs.isEmpty, state.hasLoadedInitialPage, !state.hasMoreBelow, state.failure == nil,
+              state.phase == .idle else { return }
+        storePinnedProjects(ProjectPins.pruned(pinnedProjectIDs, existing: Set(state.items.map(\.id))))
     }
 
     /// 검색을 열고 닫는다. 닫으면 검색어를 지운다.
@@ -1062,6 +1115,7 @@ final class TerminalModel {
             _ = try await plugin.deleteProject(id: id)
             if selectedProjectID == id { deselectProject() }
             _ = await projectsLoader?.remove(id: id)
+            if pinnedProjectIDs.contains(id) { storePinnedProjects(ProjectPins.unpinning(id, in: pinnedProjectIDs)) }
             return true
         } catch {
             notice = describe(error)

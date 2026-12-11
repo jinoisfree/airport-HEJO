@@ -64,25 +64,43 @@ extension View {
     }
 }
 
-/// 점선 테두리 단추(`＋ 새 프로젝트`·`＋ 새 주제`).
+/// 점선 테두리 단추(`+ New Project`·`+ New Topic`). 두 단추가 같은 높이·모서리·글자 크기를 쓰도록 값은 여기 한 곳에만 둔다(REQ-HV11-07).
 struct DashedButton: View {
+    static let newProjectTitle = "+ New Project"
+    static let newTopicTitle = "+ New Topic"
+    static let height: CGFloat = 40
+    static let radius: CGFloat = 12
+    static let fontSize: CGFloat = 12
+
     @Environment(\.palette) private var palette
     let title: String
-    var radius: CGFloat = 12
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12))
+                .font(.system(size: Self.fontSize))
                 .foregroundStyle(palette.dim)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height)
                 .overlay(
-                    RoundedRectangle(cornerRadius: radius)
+                    RoundedRectangle(cornerRadius: Self.radius)
                         .strokeBorder(palette.line, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
-                .contentShape(RoundedRectangle(cornerRadius: radius))
+                .contentShape(RoundedRectangle(cornerRadius: Self.radius))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo(.row))
+        .clipShape(RoundedRectangle(cornerRadius: Self.radius))
+        .background(GeometryReader { proxy in
+            Color.clear.preference(key: DashedButtonFrames.self, value: [title: proxy.frame(in: .global)])
+        })
+    }
+}
+
+/// 점선 단추의 화면 위치(제목 → 틀). 두 단추의 세로 위치가 맞는지 시험이 실제 화면 전체를 그려 읽는다.
+struct DashedButtonFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 

@@ -22,7 +22,7 @@ struct CrewManagerPopover: View {
             Button { model.submit(.openAgentSettings) } label: {
                 Text(CrewManagerText.hireLinkTitle).font(.system(size: 12)).foregroundStyle(palette.accent)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.hejo)
             .accessibilityLabel(CrewManagerText.hireLinkTitle)
             .accessibilityIdentifier("crew.manage.hireLink")
         }
@@ -102,7 +102,7 @@ struct CrewManagerPopover: View {
                 .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.hejo)
         .disabled(disabled)
         .accessibilityLabel(title)
         .accessibilityIdentifier(id)

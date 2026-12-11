@@ -563,7 +563,7 @@ test_C4() {
   need_login || { skip_all_login C4; return; }
   local title="smoke-newtopic-$SFX" before
   before=$(dbq "select count(*) from topics where project_id='$(sq "$PA")'" | head -n 1)
-  a_press role=AXButton "text=＋ 새 주제" || { rec FAIL C4 "'＋ 새 주제' 를 누르지 못함"; return; }
+  a_press role=AXButton "text=+ New Topic" || { rec FAIL C4 "'+ New Topic' 를 누르지 못함"; return; }
   a_wait 8 role=AXButton "text=만들기" || { rec FAIL C4 "새 주제 카드가 열리지 않음"; dbg_tree C4; return; }
   a_set "$title" role=AXTextField "text=주제 제목" || { rec FAIL C4 "제목 입력 실패"; return; }
   sleep 0.4
@@ -584,7 +584,7 @@ test_C4() {
 test_G3() {
   need_login || { skip_all_login G3; return; }
   local name="smoke-newproj-$SFX"
-  a_press role=AXButton "text=＋ 새 프로젝트" || { rec FAIL G3 "'＋ 새 프로젝트' 를 누르지 못함"; return; }
+  a_press role=AXButton "text=+ New Project" || { rec FAIL G3 "'+ New Project' 를 누르지 못함"; return; }
   a_wait 8 role=AXButton "text=만들기" || { rec FAIL G3 "새 프로젝트 카드가 열리지 않음"; dbg_tree G3; return; }
   # 이름이 비면 만들기가 비활성이어야 한다.
   local disabled_ok=0
