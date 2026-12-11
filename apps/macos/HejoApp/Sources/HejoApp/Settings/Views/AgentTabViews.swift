@@ -96,13 +96,29 @@ struct AgentsTabView: View {
             if let config = model.config {
                 Section("기본 모델") {
                     Text("지금: " + (config.model.map { "\($0.provider) / \($0.id)" } ?? "프로필 기본"))
-                    if let options = model.modelOptions, !options.models.isEmpty {
+                    let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
+                    switch choice.mode {
+                    case .picker:
                         Picker("모델 고르기", selection: Binding(
-                            get: { config.model ?? options.models[0].ref },
-                            set: { ref in Task { await model.setModel(ref) } })) {
-                            ForEach(options.models) { Text($0.label).tag($0.ref) }
+                            get: { choice.selection },
+                            set: { tag in
+                                guard let tag, let ref = choice.reference(for: tag) else { return }
+                                Task { await model.setModel(ref) }
+                            })) {
+                            if let line = choice.outsideLine, let tag = choice.outsideTag {
+                                Text(line).tag(Optional(tag)).selectionDisabled()
+                            }
+                            ForEach(choice.groups) { group in
+                                Section(group.title) {
+                                    ForEach(group.entries) { entry in
+                                        Text(entry.displayName).tag(Optional(AgentModelChoice.Tag.model(entry.agentRef)))
+                                    }
+                                }
+                            }
                         }
-                    } else {
+                    case .notice(let text):
+                        Text(text).foregroundStyle(.secondary)
+                    case .directEntry:
                         HStack {
                             TextField("제공자", text: $provider)
                             TextField("모델 id", text: $modelID)
