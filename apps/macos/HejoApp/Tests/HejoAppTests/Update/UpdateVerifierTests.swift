@@ -22,8 +22,8 @@ final class ScriptedProcessRunner: UpdateProcessRunning, @unchecked Sendable {
     }
 }
 
-/// 가짜 HEJO.app을 만들어 zip으로 묶는다. `mutate`로 번들을 망가뜨릴 수 있다.
-struct FakeBundleArchive {
+/// 가짜 HEJO.app을 만들어 zip으로 묶는다. `finish`로 묶기 직전의 번들을 서명하거나 망가뜨릴 수 있다.
+struct FakeBundleArchive: Sendable {
     let root: URL
     let archive: URL
     let data: Data
@@ -32,7 +32,8 @@ struct FakeBundleArchive {
     static func make(
         in folder: URL, name: String = "HEJO.app", bundleID: String = "app.hejo.HEJO", version: String = "0.2.0",
         build: String = "202612121030", executable: String? = "HejoApp", extraTopLevel: String? = nil,
-        machOExecutable: Bool = false, adHocSign: Bool = false, symlink: (path: String, destination: String)? = nil
+        machOExecutable: Bool = false, adHocSign: Bool = false, symlink: (path: String, destination: String)? = nil,
+        finish: ((URL) throws -> Void)? = nil
     ) throws -> FakeBundleArchive {
         let fileManager = FileManager.default
         let root = folder.appendingPathComponent("src-\(UUID().uuidString)", isDirectory: true)
@@ -70,6 +71,8 @@ struct FakeBundleArchive {
             sign.waitUntilExit()
             precondition(sign.terminationStatus == 0, "임시 서명 실패")
         }
+        // 묶기 직전에 번들을 손본다(고정 인증서로 서명하기, 서명 뒤 고치기).
+        try finish?(bundle)
         let archive = folder.appendingPathComponent("made-\(UUID().uuidString).zip")
         var arguments = ["-c", "-k", "--keepParent", bundle.path, archive.path]
         if let extraTopLevel {
@@ -106,8 +109,10 @@ struct FakeBundleArchive {
         let fake = try FakeBundleArchive.make(in: base)
         let folder = try preparedFolder(base, with: fake.data)
         let runner = ScriptedProcessRunner()
-        let bundle = try await UpdateVerifier(processes: runner).prepare(folder, release: fake.release)
+        let verified = try await UpdateVerifier(processes: runner, signing: FakeSigning.adHoc).prepare(folder, release: fake.release)
+        let bundle = verified.url
         #expect(bundle == folder.extracted.appendingPathComponent("HEJO.app", isDirectory: true))
+        #expect(verified.signer == .adHoc && verified.requirement == nil)
         #expect(!FileManager.default.fileExists(atPath: folder.archive.path))
         #expect(runner.calls.map(\.0) == ["/usr/bin/ditto", "/usr/bin/codesign"])
         #expect(runner.calls[0].1 == ["-x", "-k", folder.archive.path, folder.extracted.path])
@@ -119,7 +124,7 @@ struct FakeBundleArchive {
         let base = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: base) }
         let fake = try FakeBundleArchive.make(in: base)
         let runner = ScriptedProcessRunner()
-        let verifier = UpdateVerifier(processes: runner)
+        let verifier = UpdateVerifier(processes: runner, signing: FakeSigning.adHoc)
 
         var wrongSize = fake.release
         wrongSize.size += 1
@@ -146,7 +151,7 @@ struct FakeBundleArchive {
             let runner = ScriptedProcessRunner()
             runner.codesignStatus = codesign
             do {
-                _ = try await UpdateVerifier(processes: runner).prepare(try preparedFolder(base, with: fake.data), release: release ?? fake.release)
+                _ = try await UpdateVerifier(processes: runner, signing: FakeSigning.adHoc).prepare(try preparedFolder(base, with: fake.data), release: release ?? fake.release)
                 return nil
             } catch let failure as UpdateFailure {
                 return failure
@@ -170,7 +175,7 @@ struct FakeBundleArchive {
         junkRelease.sha256 = try UpdateVerifier.sha256(of: junkFile)
         let runner = ScriptedProcessRunner()
         await #expect(throws: UpdateFailure.unzipFailed) {
-            _ = try await UpdateVerifier(processes: runner).prepare(try preparedFolder(base, with: junk), release: junkRelease)
+            _ = try await UpdateVerifier(processes: runner, signing: FakeSigning.adHoc).prepare(try preparedFolder(base, with: junk), release: junkRelease)
         }
     }
 
@@ -179,12 +184,12 @@ struct FakeBundleArchive {
         let base = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: base) }
         let fake = try FakeBundleArchive.make(in: base, machOExecutable: true, adHocSign: true)
         let folder = try preparedFolder(base, with: fake.data)
-        let bundle = try await UpdateVerifier(processes: SystemProcessRunner(timeout: .seconds(60))).prepare(folder, release: fake.release)
+        let bundle = try await UpdateVerifier(processes: SystemProcessRunner(timeout: .seconds(60)), signing: FakeSigning.adHoc).prepare(folder, release: fake.release).url
         #expect(bundle == folder.extracted.appendingPathComponent("HEJO.app", isDirectory: true))
         // 같은 번들을 서명 뒤에 고치면 진짜 codesign이 거부한다(확인이 실제로 일어난다).
         try Data("changed".utf8).write(to: bundle.appendingPathComponent("Contents/Info.plist"), options: .atomic)
         await #expect(throws: UpdateFailure.self) {
-            _ = try await UpdateVerifier(processes: SystemProcessRunner()).verifyBundle(in: folder.extracted, against: fake.release)
+            _ = try await UpdateVerifier(processes: SystemProcessRunner(), signing: FakeSigning.adHoc).verifyBundle(in: folder.extracted, against: fake.release)
         }
     }
 
@@ -194,7 +199,7 @@ struct FakeBundleArchive {
         func attempt(_ link: (path: String, destination: String)) async throws -> UpdateFailure? {
             let fake = try FakeBundleArchive.make(in: base, symlink: link)
             do {
-                _ = try await UpdateVerifier(processes: ScriptedProcessRunner()).prepare(try preparedFolder(base, with: fake.data), release: fake.release)
+                _ = try await UpdateVerifier(processes: ScriptedProcessRunner(), signing: FakeSigning.adHoc).prepare(try preparedFolder(base, with: fake.data), release: fake.release)
                 return nil
             } catch let failure as UpdateFailure {
                 return failure

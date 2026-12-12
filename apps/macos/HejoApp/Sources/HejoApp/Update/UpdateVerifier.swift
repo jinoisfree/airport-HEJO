@@ -1,5 +1,6 @@
 // 받은 압축 파일과 풀어 낸 번들을 설치된 앱에 손대기 전에 확인한다: 크기·SHA-256 → ditto로 풀기 → 번들 하나·번들 id·
-// 버전·빌드·실행 파일·앱 밖을 가리키는 링크 없음·codesign. 하나라도 어기면 `UpdateFailure`를 던지고, 폴더 정리는 호출자(`AppUpdater`)가 한다.
+// 버전·빌드·실행 파일·앱 밖을 가리키는 링크 없음·codesign·서명한 곳(지금 앱이 고정 인증서로 서명되어 있으면 그 지정 요구 사항).
+// 하나라도 어기면 `UpdateFailure`를 던지고, 폴더 정리는 호출자(`AppUpdater`)가 한다.
 import CryptoKit
 import Foundation
 import HejoCore
@@ -18,6 +19,7 @@ enum UpdateFailure: Error, Equatable, Sendable {
     case executableMissing
     case linkOutsideBundle
     case signatureInvalid
+    case signerMismatch
     case releaseChangedAgain
     case launchFailed
 
@@ -35,16 +37,27 @@ enum UpdateFailure: Error, Equatable, Sendable {
         case .executableMissing: return "받은 앱에 실행 파일이 없어요"
         case .linkOutsideBundle: return "받은 앱 안에 앱 밖을 가리키는 링크가 있어요"
         case .signatureInvalid: return "받은 앱의 서명을 확인하지 못했어요"
+        case .signerMismatch: return "서명한 곳이 지금 앱과 달라서 설치하지 않았어요"
         case .releaseChangedAgain: return "받는 동안 서버의 빌드가 또 바뀌었어요. 잠시 뒤 다시 확인해 주세요"
         case .launchFailed: return "업데이트 도우미를 시작하지 못했어요"
         }
     }
 }
 
+/// 확인을 마친 번들.
+struct VerifiedBundle: Equatable, Sendable {
+    /// 풀어 낸 `HEJO.app`(임시 폴더 안).
+    var url: URL
+    /// 확인할 때 본 지금 앱의 서명 종류.
+    var signer: SignerKind
+    /// 지금 앱이 고정 인증서로 서명되어 있으면 그 지정 요구 사항(도우미가 설치 직전에 다시 확인한다). ad-hoc이면 `nil`.
+    var requirement: String?
+}
+
 /// 받은 압축 파일에서 설치할 번들을 만들어 확인한다. 시험은 가짜를 넣는다.
 protocol UpdatePreparing: Sendable {
-    /// `folder.archive`를 확인하고 `folder.extracted`에 풀어 확인한 `HEJO.app`의 위치를 돌려준다.
-    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> URL
+    /// `folder.archive`를 확인하고 `folder.extracted`에 풀어 확인한 `HEJO.app`을 돌려준다.
+    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> VerifiedBundle
 }
 
 struct UpdateVerifier: UpdatePreparing {
@@ -53,8 +66,10 @@ struct UpdateVerifier: UpdatePreparing {
     static let codesign = "/usr/bin/codesign"
 
     var processes: any UpdateProcessRunning
+    /// 지금 앱의 서명과 받은 번들의 서명한 곳을 본다.
+    var signing: any CodeSigningInspecting
 
-    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> URL {
+    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> VerifiedBundle {
         try await verifyArchive(folder.archive, against: release)
         try await extract(folder.archive, into: folder.extracted)
         // 풀었으면 압축 파일은 필요 없다(임시 폴더 크기를 줄인다).
@@ -95,8 +110,9 @@ struct UpdateVerifier: UpdatePreparing {
 
     /// 맨 위에 `HEJO.app` 하나만(심볼릭 링크가 아닌 폴더), 번들 id·버전·빌드가 서버 정보와 같고,
     /// `CFBundleExecutable`이 가리키는 실행 파일이 있고, 번들 안의 심볼릭 링크는 모두 번들 안을 가리키며(상대 경로),
-    /// `codesign --verify --deep --strict`가 통과해야 한다.
-    func verifyBundle(in folder: URL, against release: AppRelease) async throws -> URL {
+    /// `codesign --verify --deep --strict`가 통과해야 한다. 지금 앱이 고정 인증서로 서명되어 있으면 번들은 엄격하게 올바르고
+    /// 지금 앱의 지정 요구 사항을 만족해야 한다(아니면 `signerMismatch`, 서명이 깨졌으면 `signatureInvalid`).
+    func verifyBundle(in folder: URL, against release: AppRelease) async throws -> VerifiedBundle {
         let fileManager = FileManager.default
         let entries = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
         guard entries == [Self.appName] else { throw UpdateFailure.bundleMissing }
@@ -126,7 +142,23 @@ struct UpdateVerifier: UpdatePreparing {
 
         let status = (try? await processes.run(Self.codesign, ["--verify", "--deep", "--strict", bundle.path])) ?? -1
         guard status == 0 else { throw UpdateFailure.signatureInvalid }
-        return bundle
+        return try await verifySigner(of: bundle)
+    }
+
+    /// 지금 앱의 서명 종류를 확인할 때마다 새로 읽는다. 고정 인증서면 받은 번들이 그 지정 요구 사항을 만족해야 한다.
+    /// 번들 전체를 읽는 확인이라 메인 스레드 밖에서 한다.
+    func verifySigner(of bundle: URL) async throws -> VerifiedBundle {
+        let signing = self.signing
+        return try await Task.detached(priority: .utility) { () throws -> VerifiedBundle in
+            let running = signing.runningSigner()
+            guard running.kind == .identity else { return VerifiedBundle(url: bundle, signer: .adHoc, requirement: nil) }
+            guard let requirement = running.requirement else { throw UpdateFailure.signerMismatch }
+            switch signing.check(bundle, satisfies: requirement) {
+            case .satisfied: return VerifiedBundle(url: bundle, signer: .identity, requirement: requirement)
+            case .invalid: throw UpdateFailure.signatureInvalid
+            case .otherSigner: throw UpdateFailure.signerMismatch
+            }
+        }.value
     }
 
     /// 번들 안의 모든 심볼릭 링크가 상대 경로이고, 링크 자리에서 글자대로 풀었을 때 번들 안에 머문다(링크를 따라 내려가지 않는다).
