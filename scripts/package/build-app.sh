@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # HEJO.app 번들 생성(맥북 설치용). 사용법:
-#   build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>]
+#   build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>] [--show-signer]
 # 기본 소스는 이 저장소 최상위, 기본 출력은 <저장소>/dist(git 무시 폴더).
 # 출력 폴더의 이전 HEJO.app은 이 스크립트가 만든 것이므로 덮어쓴다.
+# 서명(sign-app.sh): HEJO_SIGNING_IDENTITY(+ HEJO_SIGNING_KEYCHAIN)가 있으면 그 고정 인증서로, 없으면 ad-hoc(개발용)으로 한다.
+# 출력에는 서명 종류만 쓴다. --show-signer를 주면 서명 인증서의 SHA-1도 쓴다.
 set -euo pipefail
 
 APP_NAME="HEJO"
@@ -12,17 +14,19 @@ APP_VERSION="${HEJO_VERSION:-0.1.0}"
 MIN_MACOS="14.0"
 
 die() { echo "build-app.sh: 오류: $*" >&2; exit 1; }
-usage() { echo "사용법: build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>]" >&2; }
+usage() { echo "사용법: build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>] [--show-signer]" >&2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 SOURCE="$REPO_ROOT"
 OUT=""
+SIGN_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) [ $# -ge 2 ] || { usage; die "--source 값이 없다"; }; SOURCE="$2"; shift 2 ;;
     --out)    [ $# -ge 2 ] || { usage; die "--out 값이 없다"; };    OUT="$2";    shift 2 ;;
+    --show-signer) SIGN_ARGS=(--show-signer); shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "알 수 없는 인자: $1" ;;
   esac
@@ -105,8 +109,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist" || die "Info.plist 검사 실패"
 
-echo "==> ad-hoc 서명"
-codesign --force --deep -s - "$APP" || die "codesign 서명 실패"
-codesign --verify --deep --strict "$APP" || die "codesign 검증 실패"
+echo "==> 서명"
+bash "$SCRIPT_DIR/sign-app.sh" ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} "$APP" || die "서명하지 못했다"
 
 echo "완료: $APP (버전 $APP_VERSION, 빌드 $BUILD_NUMBER, 커밋 ${BUILD_COMMIT:-모름})"

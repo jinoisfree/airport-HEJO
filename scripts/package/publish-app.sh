@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # HEJO.app 압축 파일을 서버의 현재 릴리스로 게시한다(앱 자체 갱신, 계약 6절·10절). 사용법:
-#   publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force]
-#   publish-app.sh --self-test     임시 홈과 가짜 압축 파일로 이 스크립트 자체를 시험한다(swift 빌드 없음)
+#   publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] [--allow-adhoc]
+#   publish-app.sh --self-test     임시 홈과 가짜 압축 파일로 이 스크립트 자체를 시험한다(swift 빌드 없음, 서명은 임시 키체인만)
 # 하는 일:
+#   0. 압축 파일 안의 HEJO.app이 고정 인증서로 서명되어 있지 않으면(ad-hoc·서명 없음·서명 깨짐) 거부한다. 고정 서명으로 설치된
+#      앱은 자기와 같은 인증서로 서명된 업데이트만 받으므로 그런 빌드를 게시하면 그 앱들은 받지 않는다. 개발·시험용으로 일부러
+#      게시할 때만 --allow-adhoc을 준다. 서명한 인증서에 대해서는 latest.json에 아무것도 적지 않는다.
 #   1. --zip이 없으면 make-zip.sh --out <출력 폴더>(기본 <저장소>/dist)로 압축 파일을 만들거나(HEJO.app이 이미 있으면 그것을 묶음)
 #      그 결과 HEJO-<버전>-<빌드>.zip을 쓴다.
 #   2. 버전·빌드·커밋은 압축 파일 안의 HEJO.app/Contents/Info.plist에서 읽는다(CFBundleShortVersionString·CFBundleVersion·
@@ -18,7 +21,7 @@
 #   이미 게시된 빌드가 더 크면 거부한다(--force로 덮어씀). 같은 빌드를 같은 바이트로 다시 게시하면 바꾸지 않고, 다른 바이트면
 #   거부한다(--force로 덮어씀).
 # --home 기본값은 $HERMES_HOME, 없으면 $HOME/.hermes. Hermes 홈 아래 경로는 출력하지 않는다(폴더 이름 app-releases만).
-# 종료 코드: 0 게시함(또는 같은 것이 이미 게시됨), 1 오류·거부(빌드 번호 규칙, 미래 빌드, 링크·소유자), 2 사용법,
+# 종료 코드: 0 게시함(또는 같은 것이 이미 게시됨), 1 오류·거부(고정 서명 없음, 빌드 번호 규칙, 미래 빌드, 링크·소유자), 2 사용법,
 #   3 더 새 빌드가 이미 게시됨, 4 같은 빌드가 다른 내용으로 이미 게시됨, 5 다른 게시가 잠금을 쥐고 있음.
 set -euo pipefail
 
@@ -26,7 +29,34 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 die() { echo "publish-app.sh: 오류: $*" >&2; exit 1; }
-usage() { echo "사용법: publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] | --self-test" >&2; }
+usage() { echo "사용법: publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] [--allow-adhoc] | --self-test" >&2; }
+
+# signature_kind <압축 파일> : 압축 파일 안 HEJO.app의 서명 종류를 쓴다. identity(고정 인증서) 또는 adhoc(ad-hoc·서명 없음·깨짐).
+# 임시 폴더에 풀어 codesign으로 확인하고 지운다. 인증서 이름·해시는 쓰지 않는다.
+signature_kind() (
+  local dir kind=adhoc details
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/hejo-publish-sig.XXXXXX")" || { echo adhoc; return 0; }
+  trap 'rm -rf "$dir"' EXIT
+  if /usr/bin/ditto -x -k "$1" "$dir" >/dev/null 2>&1 && [ -d "$dir/HEJO.app" ] && [ ! -L "$dir/HEJO.app" ] \
+      && /usr/bin/codesign --verify --deep --strict "$dir/HEJO.app" >/dev/null 2>&1; then
+    details="$(/usr/bin/codesign -d --verbose=2 "$dir/HEJO.app" 2>&1)" || details=""
+    case "$details" in
+      *"Signature=adhoc"*) kind=adhoc ;;
+      *"Authority="*) kind=identity ;;
+    esac
+  fi
+  echo "$kind"
+)
+
+# require_identity_signature <압축 파일> <allow 0|1>
+require_identity_signature() {
+  if [ "$(signature_kind "$1")" = identity ]; then return 0; fi
+  if [ "$2" -eq 1 ]; then
+    echo "주의: 고정 인증서 서명이 없는 압축 파일을 --allow-adhoc으로 게시한다. 고정 서명으로 설치된 앱은 이 빌드를 받지 않는다"
+    return 0
+  fi
+  die "압축 파일의 HEJO.app이 고정 인증서로 서명되어 있지 않다(ad-hoc·서명 없음·서명 깨짐). 고정 서명으로 설치된 앱은 같은 인증서로 서명된 업데이트만 받으므로 이 빌드를 받지 않는다. HEJO_SIGNING_IDENTITY로 다시 빌드하거나(README의 서명 절), 개발·시험용이면 --allow-adhoc"
+}
 
 # publish_zip <HERMES_HOME> <압축 파일> <force 0|1> : 게시한다. 출력에 경로를 쓰지 않는다.
 publish_zip() {
@@ -325,7 +355,9 @@ PY
   }
   # stamp <분> : 지금 UTC 시각 + 분을 YYYYMMDDHHMM으로
   stamp() { python3 -I -c 'import datetime as d, sys; print((d.datetime.now(d.timezone.utc) + d.timedelta(minutes=int(sys.argv[1]))).strftime("%Y%m%d%H%M"))' "$1"; }
-  run() { rc=0; out=$(bash "$SCRIPT_DIR/publish-app.sh" "$@" 2>&1) || rc=$?; }
+  # run은 서명 없는 가짜 압축 파일을 쓰므로 --allow-adhoc을 붙인다. 서명 확인 자체는 run_strict로 시험한다.
+  run() { rc=0; out=$(bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc "$@" 2>&1) || rc=$?; }
+  run_strict() { rc=0; out=$(bash "$SCRIPT_DIR/publish-app.sh" "$@" 2>&1) || rc=$?; }
   pass() { echo "통과: $1"; }
   bad() { echo "실패: $1" >&2; fails=$((fails + 1)); }
   expect_rc() { if [ "$rc" -eq "$1" ]; then pass "$2 (종료 코드 $rc)"; else bad "$2: 종료 코드 $rc (기대 $1)"; printf '%s\n' "$out" >&2; fi; }
@@ -482,20 +514,20 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
 
   # 잠금: 다른 게시가 잠금을 쥐고 있으면 정해진 시간만 기다린 뒤 거부하고 아무것도 바꾸지 않는다
   hold_lock "$rel" 30
-  rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=1 bash "$SCRIPT_DIR/publish-app.sh" --home "$home" --zip "$t/b.zip" --force 2>&1) || rc=$?
+  rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=1 bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --home "$home" --zip "$t/b.zip" --force 2>&1) || rc=$?
   kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
   expect_rc 5 "잠금을 얻지 못하면 거부"; no_path "잠금 거부"; expect_out "잠금을 얻지 못했다" "잠금 거부 이유"
   state "$home" 202601030000 ""
   hold_lock "$rel" 1
-  rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=20 bash "$SCRIPT_DIR/publish-app.sh" --home "$home" --zip "$t/c.zip" 2>&1) || rc=$?
+  rc=0; out=$(HEJO_PUBLISH_LOCK_WAIT=20 bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --home "$home" --zip "$t/c.zip" 2>&1) || rc=$?
   wait "$holder" 2>/dev/null || true
   expect_rc 0 "잠금이 풀리면 이어서 게시"; expect_out "다른 게시가 끝나기를 기다린다" "기다린다고 알림"
 
   # 동시에 둘: 하나씩 차례로 돌아 기록은 언제나 남은 압축 파일 하나를 가리킨다
   fake_zip "$t/d.zip" 0.2.0 202601040000 d1d1d1d 20
   fake_zip "$t/e.zip" 0.2.0 202601050000 e1e1e1e 30
-  bash "$SCRIPT_DIR/publish-app.sh" --home "$home" --zip "$t/d.zip" >/dev/null 2>&1 & p1=$!
-  bash "$SCRIPT_DIR/publish-app.sh" --home "$home" --zip "$t/e.zip" >/dev/null 2>&1 & p2=$!
+  bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --home "$home" --zip "$t/d.zip" >/dev/null 2>&1 & p1=$!
+  bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --home "$home" --zip "$t/e.zip" >/dev/null 2>&1 & p2=$!
   r1=0; wait "$p1" || r1=$?; r2=0; wait "$p2" || r2=$?
   if [ "$r2" -eq 0 ] && { [ "$r1" -eq 0 ] || [ "$r1" -eq 3 ]; }; then pass "동시 게시 둘(종료 코드 $r1, $r2)"; else bad "동시 게시 종료 코드 $r1, $r2"; fi
   state "$home" 202601050000 e1e1e1e
@@ -522,7 +554,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
     pass "링크 대상 폴더와 그 안의 압축 파일은 그대로"; else bad "링크 대상 폴더가 바뀌었다"; fi
 
   mkdir -p "$t/env-home"
-  rc=0; out=$(HERMES_HOME="$t/env-home" bash "$SCRIPT_DIR/publish-app.sh" --zip "$t/a.zip" 2>&1) || rc=$?
+  rc=0; out=$(HERMES_HOME="$t/env-home" bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --zip "$t/a.zip" 2>&1) || rc=$?
   keep=""
   expect_rc 0 "--home 없이 \$HERMES_HOME에 게시"; no_path "\$HERMES_HOME"; state "$t/env-home" 202601010000 a1b2c3d
 
@@ -530,6 +562,64 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   fake_zip "$t/soon.zip" 0.1.0 "$(stamp 9)" a1b2c3d
   run --home "$t/env-home" --zip "$t/soon.zip"
   expect_rc 0 "지금 + 9분 빌드는 게시"
+
+  # 고정 인증서 서명: 없으면(서명 없음·ad-hoc) --allow-adhoc 없이는 거부하고 아무것도 바꾸지 않는다. 있으면 그대로 게시한다.
+  # 고정 인증서는 이 시험이 만든 임시 키체인에만 만들고(검색 목록에 넣지 않는다) 끝나면 지운다.
+  local sig_home="$t/sig-home" before_list kc pw
+  mkdir -p "$sig_home"
+  # signed_zip <파일> <빌드> [서명 인증서 이름] : 진짜 실행 파일이 든 HEJO.app을 sign-app.sh로 서명해 묶는다(이름이 없으면 ad-hoc).
+  signed_zip() {
+    local stage="$t/stage-$2"
+    rm -rf "$stage"
+    mkdir -p "$stage/HEJO.app/Contents/MacOS"
+    cp /usr/bin/true "$stage/HEJO.app/Contents/MacOS/HejoApp"
+    python3 -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"CFBundleIdentifier": "app.hejo.HEJO", "CFBundleExecutable": "HejoApp", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.3.0", "CFBundleVersion": sys.argv[2], "HejoBuildCommit": "abcdef0"}))' \
+      "$stage/HEJO.app/Contents/Info.plist" "$2"
+    if [ -n "${3:-}" ]; then
+      HEJO_SIGNING_IDENTITY="$3" HEJO_SIGNING_KEYCHAIN="$kc" bash "$SCRIPT_DIR/sign-app.sh" "$stage/HEJO.app" >/dev/null
+    else
+      bash "$SCRIPT_DIR/sign-app.sh" "$stage/HEJO.app" >/dev/null
+    fi
+    /usr/bin/ditto -c -k --keepParent "$stage/HEJO.app" "$1"
+  }
+  fake_zip "$t/unsigned.zip" 0.3.0 202601060000 abcdef0
+  run_strict --home "$sig_home" --zip "$t/unsigned.zip"
+  expect_rc 1 "서명 없는 압축 파일은 --allow-adhoc 없이 거부"; no_path "서명 없음 거부"
+  expect_out "고정 인증서로 서명되어 있지 않다" "서명 없음 거부 이유"; expect_out "--allow-adhoc" "넘기는 옵션을 알림"
+  if [ ! -e "$sig_home/hejo_app/app-releases/latest.json" ]; then pass "거부하면 아무것도 게시하지 않는다"; else bad "거부했는데 기록이 생겼다"; fi
+  if command -v codesign >/dev/null 2>&1 && command -v security >/dev/null 2>&1 && [ -x /usr/bin/openssl ]; then
+    signed_zip "$t/adhoc.zip" 202601060000
+    run_strict --home "$sig_home" --zip "$t/adhoc.zip"
+    expect_rc 1 "ad-hoc 서명 압축 파일은 --allow-adhoc 없이 거부"; expect_out "설치된 앱은 같은 인증서로 서명된 업데이트만 받으므로" "ad-hoc 거부 이유"
+    run_strict --home "$sig_home" --zip "$t/adhoc.zip" --allow-adhoc
+    expect_rc 0 "--allow-adhoc이면 ad-hoc 압축 파일도 게시"; expect_out "주의: 고정 인증서 서명이 없는" "ad-hoc 게시를 주의로 알림"
+    keep=""; state "$sig_home" 202601060000 abcdef0
+
+    before_list="$(security list-keychains)"
+    kc="$t/publish-test.keychain-db"
+    pw="$(/usr/bin/openssl rand -hex 24)"
+    if security create-keychain -p "$pw" "$kc" >/dev/null 2>&1; then
+      security set-keychain-settings "$kc" >/dev/null 2>&1
+      security unlock-keychain -p "$pw" "$kc" >/dev/null 2>&1
+      local signer="HEJO Publish Test $(/usr/bin/openssl rand -hex 4)"
+      if bash "$SCRIPT_DIR/make-signing-identity.sh" --name "$signer" --keychain "$kc" --days 2 >/dev/null 2>&1; then
+        signed_zip "$t/identity.zip" 202601070000 "$signer"
+        run_strict --home "$sig_home" --zip "$t/identity.zip"
+        expect_rc 0 "고정 인증서로 서명한 압축 파일은 옵션 없이 게시"; no_path "고정 서명 게시"
+        case "$out" in *"$signer"*|*"주의"*) bad "고정 서명 게시 출력에 인증서 이름이나 주의가 있다" ;; *) pass "고정 서명 게시 출력에 인증서 이름·주의 없음" ;; esac
+        state "$sig_home" 202601070000 abcdef0
+      else
+        bad "임시 키체인에 서명 인증서를 만들지 못했다"
+      fi
+      security delete-keychain "$kc" >/dev/null 2>&1 || bad "임시 키체인을 지우지 못했다"
+    else
+      bad "임시 키체인을 만들지 못했다"
+    fi
+    if [ "$(security list-keychains)" = "$before_list" ] && [ ! -e "$kc" ]; then pass "키체인 검색 목록이 그대로이고 임시 키체인이 남지 않았다"
+    else bad "키체인 검색 목록이 바뀌었거나 임시 키체인이 남았다"; fi
+  else
+    echo "건너뜀: codesign·security·/usr/bin/openssl이 없어 진짜 서명 게시 시험을 하지 않았다"
+  fi
 
   run --bogus
   expect_rc 2 "모르는 인자는 사용법 오류"
@@ -545,6 +635,7 @@ OUT=""
 SOURCE_ARGS=()
 ZIP=""
 FORCE=0
+ALLOW_ADHOC=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -554,6 +645,7 @@ while [ $# -gt 0 ]; do
     --source) [ $# -ge 2 ] || { usage; exit 2; }; SOURCE_ARGS=(--source "$2"); shift 2 ;;
     --zip)    [ $# -ge 2 ] || { usage; exit 2; }; ZIP="$2"; shift 2 ;;
     --force)  FORCE=1; shift ;;
+    --allow-adhoc) ALLOW_ADHOC=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -572,4 +664,6 @@ if [ -z "$ZIP" ]; then
   [ -f "$ZIP" ] || die "만든 압축 파일을 찾지 못했다: HEJO-$VERSION-$BUILD.zip"
 fi
 
+[ -f "$ZIP" ] || die "압축 파일이 없다"
+require_identity_signature "$ZIP" "$ALLOW_ADHOC"
 publish_zip "$HOME_DIR" "$ZIP" "$FORCE"

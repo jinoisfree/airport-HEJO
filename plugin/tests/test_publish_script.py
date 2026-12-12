@@ -1,6 +1,7 @@
 """게시 스크립트 `scripts/package/publish-app.sh`(계약 10절 릴리스 폴더): 자체 시험이 통과하고, 두 번 게시하면 압축 파일이 하나만
 남으며 플러그인이 재시작 없이 그 릴리스를 내준다. 같은 빌드를 --force로 다시 게시하면 다른 이름으로 두고 플러그인이 그것을 내준다.
-빌드 번호 규칙(`release_rules.py`)과 build-app.sh가 그 규칙으로 빌드 전에 거부하는지(swift 빌드 없음). 모든 게시는 임시 `HERMES_HOME`에만 한다(swift 빌드 없음, `--zip`)."""
+빌드 번호 규칙(`release_rules.py`)과 build-app.sh가 그 규칙으로 빌드 전에 거부하는지(swift 빌드 없음). 모든 게시는 임시 `HERMES_HOME`에만 한다(swift 빌드 없음, `--zip`).
+가짜 압축 파일은 서명이 없으므로 `--allow-adhoc`으로 게시한다(서명 확인은 publish-app.sh 자체 시험이 시험한다)."""
 
 from __future__ import annotations
 
@@ -51,7 +52,8 @@ def test_publish_script_self_test_passes(tmp_path):
 async def test_two_publishes_keep_one_archive_and_the_plugin_serves_the_newest(tmp_path):
     async with make_env(tmp_path / "h") as env:
         for build in ("202601010000", "202601020000"):
-            result = subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--zip", str(_fake_zip(tmp_path / f"{build}.zip", build))],
+            result = subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc",
+                                     "--zip", str(_fake_zip(tmp_path / f"{build}.zip", build))],
                                     capture_output=True, text=True, timeout=60, env=_env(env.home))
             assert result.returncode == 0, result.stderr
             assert str(env.home) not in result.stdout + result.stderr
@@ -73,7 +75,7 @@ async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_
         zf.writestr("HEJO.app/Contents/MacOS/HejoApp", b"other bytes")
     async with make_env(tmp_path / "h") as env:
         def publish(path: Path, *extra: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--zip", str(path), *extra],
+            return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--zip", str(path), *extra],
                                   capture_output=True, text=True, timeout=60, env=_env(env.home))
         assert publish(first).returncode == 0
         refused = publish(second)
