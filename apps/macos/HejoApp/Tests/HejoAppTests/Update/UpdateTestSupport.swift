@@ -35,6 +35,8 @@ final class FakeReleaseSource: AppReleaseSource, @unchecked Sendable {
         self.downloads = downloads
     }
 
+    func replaceReleases(_ next: [Result<AppRelease?, Error>]) { lock.withLock { releases = next } }
+
     func release() async throws -> AppRelease? {
         let next: Result<AppRelease?, Error> = lock.withLock {
             releaseCalls += 1
@@ -99,37 +101,105 @@ final class FakeInstaller: UpdateInstalling, @unchecked Sendable {
     func terminate() { count += 1 }
 }
 
-/// 기다리기를 시험이 직접 풀어 주는 시계. 요청된 기다림을 순서대로 기록한다.
+/// 기다리기를 시험이 직접 풀어 주는 시계. 요청된 기다림을 순서대로 기록한다. 취소되면 그 기다림 하나만 푼다.
 final class ManualSleeper: UpdateSleeping, @unchecked Sendable {
+    private struct Waiter {
+        let id: UUID
+        let duration: Duration
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private let lock = NSLock()
-    private var waiters: [(Duration, CheckedContinuation<Void, Error>)] = []
+    private var waiters: [Waiter] = []
+    private var cancelledEarly: Set<UUID> = []
     private(set) var requested: [Duration] = []
 
     func sleep(for duration: Duration) async throws {
+        let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
+                let cancelled = lock.withLock { () -> Bool in
                     requested.append(duration)
-                    waiters.append((duration, continuation))
+                    if cancelledEarly.remove(id) != nil { return true }
+                    waiters.append(Waiter(id: id, duration: duration, continuation: continuation))
+                    return false
                 }
+                if cancelled { continuation.resume(throwing: CancellationError()) }
             }
         } onCancel: {
-            let pending = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
-                defer { waiters.removeAll() }
-                return waiters.map(\.1)
+            let pending = lock.withLock { () -> Waiter? in
+                guard let index = waiters.firstIndex(where: { $0.id == id }) else {
+                    cancelledEarly.insert(id)
+                    return nil
+                }
+                return waiters.remove(at: index)
             }
-            for continuation in pending { continuation.resume(throwing: CancellationError()) }
+            pending?.continuation.resume(throwing: CancellationError())
         }
     }
 
-    var pendingDurations: [Duration] { lock.withLock { waiters.map(\.0) } }
+    var pendingDurations: [Duration] { lock.withLock { waiters.map(\.duration) } }
 
     /// 가장 먼저 기다리는 것 하나를 푼다. 없으면 `false`.
     @discardableResult
     func fireNext() -> Bool {
         let next = lock.withLock { waiters.isEmpty ? nil : waiters.removeFirst() }
-        next?.1.resume()
+        next?.continuation.resume()
         return next != nil
+    }
+
+    /// 이 길이로 기다리는 것 중 가장 먼저인 것 하나를 푼다. 없으면 `false`.
+    @discardableResult
+    func fire(_ duration: Duration) -> Bool {
+        let next = lock.withLock { () -> Waiter? in
+            guard let index = waiters.firstIndex(where: { $0.duration == duration }) else { return nil }
+            return waiters.remove(at: index)
+        }
+        next?.continuation.resume()
+        return next != nil
+    }
+}
+
+/// 지운 경로와 그때 메인 스레드였는지를 기록하고 실제로 지운다.
+final class RecordingRemover: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var calls: [(path: String, onMain: Bool)] = []
+
+    func remove(_ url: URL) {
+        let onMain = Thread.isMainThread
+        lock.withLock { calls.append((url.path, onMain)) }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// `release()`를 시험이 풀어 줄 때까지 붙잡아 두는 서버(확인이 도는 중인 순간을 만든다).
+final class GatedReleaseSource: AppReleaseSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Result<AppRelease?, Error>, Never>?
+    private(set) var releaseCalls = 0
+
+    func release() async throws -> AppRelease? {
+        let result = await withCheckedContinuation { continuation in
+            lock.withLock {
+                releaseCalls += 1
+                waiting = continuation
+            }
+        }
+        return try result.get()
+    }
+
+    var isWaiting: Bool { lock.withLock { waiting != nil } }
+
+    func open(_ result: Result<AppRelease?, Error>) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Result<AppRelease?, Error>, Never>? in
+            defer { waiting = nil }
+            return waiting
+        }
+        continuation?.resume(returning: result)
+    }
+
+    func download(build: String, to file: URL, maxBytes: Int64, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        throw HejoError.connectionFailed(.refused)
     }
 }
 
@@ -155,14 +225,16 @@ struct UpdaterRig {
     let installer = FakeInstaller()
     let terminator = FakeTerminator()
     let sleeper = ManualSleeper()
+    let remover = RecordingRemover()
     let updater: AppUpdater
 
     var marker: PendingUpdateMarker { PendingUpdateMarker(defaults: defaults) }
-    var bundleURL: URL { folder.appendingPathComponent("Apps/HEJO.app", isDirectory: true) }
+    let bundleURL: URL
     var workspaceBase: URL { folder.appendingPathComponent("tmp", isDirectory: true) }
 
-    init(build: String = "202601010000", source: FakeReleaseSource, automatic: Bool = true) throws {
+    init(build: String = "202601010000", source: FakeReleaseSource, automatic: Bool = true, bundleName: String = "HEJO.app") throws {
         folder = try makeUpdateTestFolder()
+        bundleURL = folder.appendingPathComponent("Apps/\(bundleName)", isDirectory: true)
         (defaults, cleanupDefaults) = makeDefaults()
         store = SettingsStore(defaults: defaults, center: NotificationCenter())
         store.autoUpdate = automatic
@@ -170,10 +242,11 @@ struct UpdaterRig {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("tmp"), withIntermediateDirectories: true)
         updater = AppUpdater(AppUpdater.Dependencies(
             app: AppBuildInfo(version: "0.1.0", build: build, commit: "abc1234"),
-            bundleURL: folder.appendingPathComponent("Apps/HEJO.app", isDirectory: true), processID: 4242, store: store,
+            bundleURL: bundleURL, processID: 4242, store: store,
             marker: PendingUpdateMarker(defaults: defaults),
             workspace: UpdateWorkspace(base: folder.appendingPathComponent("tmp", isDirectory: true)),
-            preparer: preparer, installer: installer, terminator: terminator, sleeper: sleeper))
+            preparer: preparer, installer: installer, terminator: terminator, sleeper: sleeper,
+            removeItem: { [remover] in remover.remove($0) }))
     }
 
     /// 연결·조용함 상태를 가변 상자로 잇는다(시험이 바꿀 수 있게).
@@ -182,6 +255,17 @@ struct UpdaterRig {
         updater.source = { connected.value ? source : nil }
         updater.canInstallQuietly = { quiet.value }
         updater.presentNotice = { notices.value.append($0) }
+    }
+
+    /// 지금 번들 옆(가짜 Apps 폴더)의 이름들.
+    func appsEntries() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: bundleURL.deletingLastPathComponent().path)) ?? []).sorted()
+    }
+
+    /// 가짜 Apps 폴더에 이름 하나를 폴더로 만든다.
+    func makeSibling(_ name: String) throws {
+        try FileManager.default.createDirectory(
+            at: bundleURL.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
     }
 
     func workFolders() -> [String] {

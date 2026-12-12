@@ -129,7 +129,8 @@ struct TaskSleeper: UpdateSleeping {
 
 // MARK: 설치 기록(다음 실행에서 결과를 알린다)
 
-/// 앱이 끝나기 직전에 남기는 '설치 중인 업데이트'(버전·빌드만, 비밀 없음). 다음 실행이 읽고 지운다.
+/// 앱이 끝나기 직전에 남기는 '설치 중인 업데이트'(버전·빌드·숨은 백업 이름, 비밀 없음). 다음 실행이 읽는다.
+/// 새 빌드로 떴으면 결과를 한 번 알리고(`reported`) 서버에 처음 연결될 때까지 남겨 두어 그동안 백업을 지키며, 연결되면 지운다.
 struct PendingUpdateMarker: @unchecked Sendable {
     static let key = "hejo.update.pending"
     let defaults: UserDefaults
@@ -137,17 +138,67 @@ struct PendingUpdateMarker: @unchecked Sendable {
     struct Value: Equatable, Sendable {
         var version: String
         var build: String
+        /// 도우미가 옛 번들을 옮겨 둔 숨은 이름(번들 옆, 경로가 아닌 이름만).
+        var backupName: String? = nil
+        /// 결과를 이미 알렸다.
+        var reported = false
     }
 
     func record(_ value: Value) {
-        defaults.set(["version": value.version, "build": value.build], forKey: Self.key)
+        var dictionary: [String: Any] = ["version": value.version, "build": value.build]
+        if let name = value.backupName { dictionary["backup"] = name }
+        if value.reported { dictionary["reported"] = true }
+        defaults.set(dictionary, forKey: Self.key)
     }
 
     func read() -> Value? {
         guard let dictionary = defaults.dictionary(forKey: Self.key),
               let version = dictionary["version"] as? String, let build = dictionary["build"] as? String else { return nil }
-        return Value(version: version, build: build)
+        return Value(
+            version: version, build: build, backupName: dictionary["backup"] as? String,
+            reported: dictionary["reported"] as? Bool ?? false)
     }
 
     func clear() { defaults.removeObject(forKey: Self.key) }
+}
+
+// MARK: 지금 번들 옆의 숨은 사본 정리
+
+/// 지금 번들 바로 옆의 `.<번들 이름>.new-*`(늘)와 `.<번들 이름>.old-*`(확인 전인 백업 하나만 빼고)를 지운다.
+/// 그 폴더의 바로 아래 이름만 보고, 정확히 그 두 접두어로 시작하는 것만 지운다. 심볼릭 링크는 링크만 지운다(따라가지 않는다).
+struct BundleSiblingSweeper: Sendable {
+    let bundle: URL
+
+    var folder: URL { bundle.deletingLastPathComponent() }
+
+    /// 지금 실행 중인 번들 자체가 숨은 사본이다(사용자·시스템이 백업을 직접 열었다). 그러면 아무것도 치우지 않는다.
+    var isRunningFromHiddenCopy: Bool {
+        let name = bundle.lastPathComponent
+        return name.hasPrefix(".") && (name.contains(".app.old-") || name.contains(".app.new-"))
+    }
+
+    /// 이 이름이 이 번들의 숨은 백업 이름인가(`/`·`.`·`..`가 아닌 한 이름).
+    func isBackupName(_ name: String) -> Bool {
+        let prefix = BundleSiblingNames.oldPrefix(for: bundle)
+        return name.hasPrefix(prefix) && name.count > prefix.count && UpdateVerifier.isPlainName(name)
+    }
+
+    /// 지운 이름들을 돌려준다(시험용). `keeping`은 남길 백업 이름.
+    @discardableResult
+    func sweep(keeping: String?) -> [String] {
+        guard !isRunningFromHiddenCopy else { return [] }
+        let fileManager = FileManager.default
+        let oldPrefix = BundleSiblingNames.oldPrefix(for: bundle)
+        let newPrefix = BundleSiblingNames.newPrefix(for: bundle)
+        guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return [] }
+        var removed: [String] = []
+        for name in names.sorted() where UpdateVerifier.isPlainName(name) {
+            let isNew = name.hasPrefix(newPrefix) && name.count > newPrefix.count
+            let isOld = name.hasPrefix(oldPrefix) && name.count > oldPrefix.count
+            guard isNew || (isOld && name != keeping) else { continue }
+            // `removeItem`은 심볼릭 링크면 링크만 지운다(가리키는 곳은 건드리지 않는다).
+            if (try? fileManager.removeItem(at: folder.appendingPathComponent(name))) != nil { removed.append(name) }
+        }
+        return removed
+    }
 }

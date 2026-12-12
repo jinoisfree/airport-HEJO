@@ -1,4 +1,5 @@
-// 받은 압축 파일·번들 확인. 압축은 진짜 `ditto`로 임시 폴더 안에서만 만들고 풀며, `codesign`은 정해 둔 결과를 돌려주는 가짜다.
+// 받은 압축 파일·번들 확인. 압축은 진짜 `ditto`로 임시 폴더 안에서만 만들고 풀며, `codesign`은 대개 정해 둔 결과를 돌려주는 가짜다.
+// 성공 경로 하나는 임시 폴더에서 `codesign -s -`로 임시 서명한 작은 번들을 진짜 `/usr/bin/codesign`이 확인한다.
 import Foundation
 import HejoCore
 import Testing
@@ -30,7 +31,8 @@ struct FakeBundleArchive {
 
     static func make(
         in folder: URL, name: String = "HEJO.app", bundleID: String = "app.hejo.HEJO", version: String = "0.2.0",
-        build: String = "202612121030", executable: String? = "HejoApp", extraTopLevel: String? = nil
+        build: String = "202612121030", executable: String? = "HejoApp", extraTopLevel: String? = nil,
+        machOExecutable: Bool = false, adHocSign: Bool = false, symlink: (path: String, destination: String)? = nil
     ) throws -> FakeBundleArchive {
         let fileManager = FileManager.default
         let root = folder.appendingPathComponent("src-\(UUID().uuidString)", isDirectory: true)
@@ -43,11 +45,31 @@ struct FakeBundleArchive {
         if let executable {
             plist["CFBundleExecutable"] = executable
             let exe = bundle.appendingPathComponent("Contents/MacOS/\(executable)")
-            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exe)
+            if machOExecutable {
+                // 서명할 수 있는 진짜 실행 파일(시스템의 `true` 사본). 실행하지는 않는다.
+                try fileManager.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: exe)
+            } else {
+                try Data("#!/bin/sh\nexit 0\n".utf8).write(to: exe)
+            }
             try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
         }
         let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         try plistData.write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+        if let symlink {
+            let link = bundle.appendingPathComponent(symlink.path)
+            try fileManager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fileManager.createSymbolicLink(atPath: link.path, withDestinationPath: symlink.destination)
+        }
+        if adHocSign {
+            let sign = Process()
+            sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            sign.arguments = ["-s", "-", "--force", bundle.path]
+            sign.standardOutput = FileHandle.nullDevice
+            sign.standardError = FileHandle.nullDevice
+            try sign.run()
+            sign.waitUntilExit()
+            precondition(sign.terminationStatus == 0, "임시 서명 실패")
+        }
         let archive = folder.appendingPathComponent("made-\(UUID().uuidString).zip")
         var arguments = ["-c", "-k", "--keepParent", bundle.path, archive.path]
         if let extraTopLevel {
@@ -150,5 +172,37 @@ struct FakeBundleArchive {
         await #expect(throws: UpdateFailure.unzipFailed) {
             _ = try await UpdateVerifier(processes: runner).prepare(try preparedFolder(base, with: junk), release: junkRelease)
         }
+    }
+
+    // 규칙: 임시 서명(`codesign -s -`)한 작은 번들은 진짜 `ditto`로 풀고 진짜 `/usr/bin/codesign --verify --deep --strict`로 확인해 통과한다.
+    @Test func realCodesignAcceptsAdHocSignedBundle() async throws {
+        let base = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: base) }
+        let fake = try FakeBundleArchive.make(in: base, machOExecutable: true, adHocSign: true)
+        let folder = try preparedFolder(base, with: fake.data)
+        let bundle = try await UpdateVerifier(processes: SystemProcessRunner(timeout: .seconds(60))).prepare(folder, release: fake.release)
+        #expect(bundle == folder.extracted.appendingPathComponent("HEJO.app", isDirectory: true))
+        // 같은 번들을 서명 뒤에 고치면 진짜 codesign이 거부한다(확인이 실제로 일어난다).
+        try Data("changed".utf8).write(to: bundle.appendingPathComponent("Contents/Info.plist"), options: .atomic)
+        await #expect(throws: UpdateFailure.self) {
+            _ = try await UpdateVerifier(processes: SystemProcessRunner()).verifyBundle(in: folder.extracted, against: fake.release)
+        }
+    }
+
+    // 규칙: 번들 안에 번들 밖을 가리키는 심볼릭 링크가 있으면(서명 확인이 통과해도) 거부한다. 번들 안을 가리키는 상대 링크는 괜찮다.
+    @Test func symlinkPointingOutsideIsRejected() async throws {
+        let base = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: base) }
+        func attempt(_ link: (path: String, destination: String)) async throws -> UpdateFailure? {
+            let fake = try FakeBundleArchive.make(in: base, symlink: link)
+            do {
+                _ = try await UpdateVerifier(processes: ScriptedProcessRunner()).prepare(try preparedFolder(base, with: fake.data), release: fake.release)
+                return nil
+            } catch let failure as UpdateFailure {
+                return failure
+            }
+        }
+        #expect(try await attempt(("Contents/Resources/escape", "../../../../outside")) == .linkOutsideBundle)
+        #expect(try await attempt(("Contents/Resources/absolute", "/etc")) == .linkOutsideBundle)
+        #expect(try await attempt(("Contents/Resources/root", "../..")) == .linkOutsideBundle)
+        #expect(try await attempt(("Contents/Resources/inside", "../MacOS/HejoApp")) == nil)
     }
 }

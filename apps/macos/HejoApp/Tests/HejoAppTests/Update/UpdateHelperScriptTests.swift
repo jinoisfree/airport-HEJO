@@ -1,37 +1,63 @@
 // 도우미 스크립트를 진짜 `/bin/sh`로 돌린다. 대상은 임시 폴더 안의 가짜 HEJO.app이고, PID는 이미 끝난 프로세스의 것이며,
-// `open`은 받은 인자를 적기만 하는 가짜 스크립트다(진짜 앱을 열지 않는다). 경로에는 공백·작은따옴표·큰따옴표·`$`를 넣는다.
+// `open`은 받은 인자를 적고 그 번들의 가짜 실행 파일을 뒤에서 띄우는 가짜 스크립트다(진짜 앱을 열지 않는다).
+// 가짜 실행 파일은 오래 자거나(`stays`) 곧 끝난다(`dies`). 띄운 프로세스는 PID를 적어 두었다가 시험 끝에 모두 끝낸다.
+// 경로에는 공백·작은따옴표·큰따옴표·`$`·`.`를 넣는다(정규식으로 해석되면 틀린다).
 import Foundation
 import Testing
 @testable import HejoApp
 
 @Suite struct UpdateHelperScriptTests {
+    private static let fastTimings = HelperTimings(appExit: 3, liveness: 3)
+
     private struct Scene {
         let root: URL
         let target: URL
         let newBundle: URL
         let workFolder: URL
         let openRecord: URL
+        let pidRecord: URL
         let tools: URL
+        let plan: HelperPlan
 
-        static func make() throws -> Scene {
-            let root = try makeUpdateTestFolder("hejo helper 'q' \"d\" $x")
-            let apps = root.appendingPathComponent("My Apps 'x' $HOME", isDirectory: true)
+        enum Behaviour {
+            case stays, dies
+
+            var script: String { self == .stays ? Scene.sleeper : "exit 0" }
+        }
+
+        /// 60초 자다가 끝나는 셸. TERM을 받으면 자던 자식도 끝내고 끝난다(고아 프로세스를 남기지 않는다).
+        static let sleeper = "trap '/bin/kill $! 2>/dev/null; exit 0' TERM; /bin/sleep 60 & wait"
+
+        static func make(newApp: Behaviour = .stays, oldApp: Behaviour = .stays) throws -> Scene {
+            let root = try makeUpdateTestFolder("hejo helper 'q' \"d\" $x.*")
+            let apps = root.appendingPathComponent("My Apps 'x' $HOME (1).[a]", isDirectory: true)
             let target = apps.appendingPathComponent("HEJO.app", isDirectory: true)
             let work = root.appendingPathComponent("hejo-update-\(UUID().uuidString) \"w\" $(x)", isDirectory: true)
             let newBundle = work.appendingPathComponent("extracted/HEJO.app", isDirectory: true)
             let tools = root.appendingPathComponent("tools $t 'q'", isDirectory: true)
-            for (bundle, marker) in [(target, "old"), (newBundle, "new")] {
-                try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            for (bundle, marker, behaviour) in [(target, "old", oldApp), (newBundle, "new", newApp)] {
+                try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
                 try Data(marker.utf8).write(to: bundle.appendingPathComponent("Contents/marker.txt"))
+                let exe = bundle.appendingPathComponent("Contents/MacOS/HejoApp")
+                try Data("#!/bin/sh\n\(behaviour.script)\n".utf8).write(to: exe)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
             }
             try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+            let plan = HelperPlan.make(
+                target: target, newBundle: newBundle, workFolder: work, processID: try exitedPID(),
+                currentBuild: "202601010000", newBuild: "202601020000")
             let scene = Scene(
                 root: root, target: target, newBundle: newBundle, workFolder: work,
-                openRecord: root.appendingPathComponent("opened 'list'.txt"), tools: tools)
-            try scene.tool("open-ok", "printf '%s\\n' \"$1\" >> \(HelperScript.shellQuote(scene.openRecord.path))\nexit 0")
-            try scene.tool("open-fail", "printf '%s\\n' \"$1\" >> \(HelperScript.shellQuote(scene.openRecord.path))\nexit 1")
+                openRecord: root.appendingPathComponent("opened 'list'.txt"), pidRecord: root.appendingPathComponent("pids.txt"),
+                tools: tools, plan: plan)
+            let record = "printf '%s\\n' \"$1\" >> \(HelperScript.shellQuote(scene.openRecord.path))"
+            let launch = "\"$1/Contents/MacOS/HejoApp\" </dev/null >/dev/null 2>&1 &\necho $! >> \(HelperScript.shellQuote(scene.pidRecord.path))"
+            try scene.tool("open-ok", "\(record)\n\(launch)\nexit 0")
+            try scene.tool("open-fail", "\(record)\nexit 1")
             try scene.tool("codesign-ok", "exit 0")
             try scene.tool("codesign-fail", "exit 1")
+            // 확인하는 척하며 옮겨 둔 새 번들을 지운다(그다음 이름 바꾸기가 실패하게).
+            try scene.tool("codesign-vanish", "eval last=\\${$#}\n/bin/rm -rf \"$last\"\nexit 0")
             return scene
         }
 
@@ -43,14 +69,17 @@ import Testing
 
         func toolPath(_ name: String) -> String { tools.appendingPathComponent(name).path }
 
-        var marker: String? {
-            (try? Data(contentsOf: target.appendingPathComponent("Contents/marker.txt"))).map { String(decoding: $0, as: UTF8.self) }
+        var apps: URL { target.deletingLastPathComponent() }
+        var marker: String? { Self.marker(of: target) }
+        var backupMarker: String? { Self.marker(of: plan.backup) }
+        static func marker(of bundle: URL) -> String? {
+            (try? Data(contentsOf: bundle.appendingPathComponent("Contents/marker.txt"))).map { String(decoding: $0, as: UTF8.self) }
         }
         var opened: [String] {
             ((try? String(contentsOf: openRecord, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         }
         var appsFolderEntries: [String] {
-            (try? FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path))?.sorted() ?? []
+            (try? FileManager.default.contentsOfDirectory(atPath: apps.path))?.sorted() ?? []
         }
 
         /// 이미 끝나고 거둬진 프로세스의 PID.
@@ -62,16 +91,45 @@ import Testing
             return process.processIdentifier
         }
 
+        /// 명령 줄에 `path`가 들어간 오래 자는 프로세스를 띄운다(그 번들에서 도는 앱 흉내). 끝낼 때는 `kill`.
+        func startDummy(runningFrom bundle: URL) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", Self.sleeper, bundle.appendingPathComponent("Contents/MacOS/HejoApp").path]
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            return process
+        }
+
+        /// `open` 가짜가 띄운 프로세스를 모두 끝낸다.
+        func killLaunched() {
+            let text = (try? String(contentsOf: pidRecord, encoding: .utf8)) ?? ""
+            for pid in text.split(separator: "\n").compactMap({ Int32($0) }) where pid > 1 {
+                kill(pid, SIGTERM)
+            }
+        }
+
+        /// `open` 가짜가 띄운 프로세스 중 아직 살아 있는 수.
+        var aliveLaunched: Int {
+            let text = (try? String(contentsOf: pidRecord, encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").compactMap { Int32($0) }.filter { $0 > 1 && kill($0, 0) == 0 }.count
+        }
+
+        func cleanup() {
+            killLaunched()
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: apps.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
         /// 스크립트를 쓰고 진짜 `/bin/sh`로 끝까지 돌린다. (종료 코드, 로그)
         func run(open: String = "open-ok", codesign: String = "codesign-ok") throws -> (Int32, String) {
-            let plan = HelperPlan.make(
-                target: target, newBundle: newBundle, workFolder: workFolder, processID: try Self.exitedPID(),
-                currentBuild: "202601010000")
             let tools = HelperTools(
                 open: open.hasPrefix("/") ? open : toolPath(open),
                 codesign: codesign.hasPrefix("/") ? codesign : toolPath(codesign), xattr: "/usr/bin/xattr")
             let script = root.appendingPathComponent("helper 'script'.sh")
-            try Data(HelperScript.render(plan, tools: tools).utf8).write(to: script)
+            try Data(HelperScript.render(plan, tools: tools, timings: UpdateHelperScriptTests.fastTimings).utf8).write(to: script)
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = [script.path]
@@ -86,54 +144,113 @@ import Testing
         }
     }
 
-    // 규칙: 성공하면 새 번들만 원래 자리에 남고(숨은 백업 없음), 임시 폴더는 지워지며, 새 앱을 원래 경로로 연다. 로그에 경로가 없다.
-    @Test func successfulSwapLeavesOnlyNewBundle() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
+    private static let backupName = ".HEJO.app.old-202601010000"
+
+    // 규칙: 새 앱이 살아 있으면 성공이다. 새 번들이 원래 자리에, 옛 번들은 숨은 백업으로 남고(도우미는 지우지 않는다),
+    // 옮겨 둔 `.new-` 사본과 임시 폴더는 남지 않으며, 새 앱을 원래 경로로 한 번 연다. 로그에 경로가 없다.
+    @Test func successKeepsBackupWhileNewAppStaysAlive() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
         let (status, log) = try scene.run()
         #expect(status == 0, Comment(rawValue: log))
         #expect(scene.marker == "new")
-        #expect(scene.appsFolderEntries == ["HEJO.app"], "옛 번들·백업이 남지 않는다")
+        #expect(scene.backupMarker == "old")
+        #expect(scene.appsFolderEntries == [Self.backupName, "HEJO.app"])
         #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
         #expect(scene.opened == [scene.target.path])
+        #expect(scene.aliveLaunched == 1, "새 앱이 살아 있다")
         #expect(log.contains("끝: 업데이트했다"))
         #expect(!log.contains(scene.root.path) && !log.contains("My Apps"), "로그에 경로를 남기지 않는다")
     }
 
-    // 규칙: 지난 실패가 남긴 숨은 백업이 있으면 지우고 진행한다(끝나면 새 번들만 남는다).
-    @Test func staleBackupIsReplaced() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
-        let stale = scene.target.deletingLastPathComponent().appendingPathComponent(".HEJO.app.old-202601010000/Contents")
-        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+    // 규칙: 새 앱이 열렸지만 곧 끝나면(실행 직후 죽는 빌드) 옛 번들을 되돌려 다시 열고, 새 번들은 남기지 않는다.
+    @Test func newAppDyingRestoresOldBundle() throws {
+        let scene = try Scene.make(newApp: .dies); defer { scene.cleanup() }
         let (status, log) = try scene.run()
-        #expect(status == 0, Comment(rawValue: log))
-        #expect(scene.marker == "new")
+        #expect(status == 1, Comment(rawValue: log))
+        #expect(scene.marker == "old")
         #expect(scene.appsFolderEntries == ["HEJO.app"])
+        #expect(scene.opened == [scene.target.path, scene.target.path], "새 앱 열기 1번 + 되돌린 앱 다시 열기 1번")
+        #expect(log.contains("되돌리기: 새 앱이 실행되지 않았다"))
+        #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
     }
 
-    // 규칙: 옮긴 뒤 서명 확인이 실패하면 옛 번들을 되돌려 다시 연다. 새 번들·백업·임시 폴더는 남지 않는다.
-    @Test func signatureFailureAfterMoveRestoresOldBundle() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
+    // 규칙: 앱이 끝난 뒤 설치된 번들에서 도는 프로세스가 있으면(두 번째 실행) 아무것도 옮기지 않고 그만둔다.
+    @Test func runningInstanceFromTargetAbortsWithoutMoving() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
+        let dummy = try scene.startDummy(runningFrom: scene.target)
+        defer { dummy.terminate(); dummy.waitUntilExit() }
+        let (status, log) = try scene.run()
+        #expect(status == 1, Comment(rawValue: log))
+        #expect(scene.marker == "old")
+        #expect(scene.appsFolderEntries == ["HEJO.app"])
+        #expect(scene.opened.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
+        #expect(log.contains("다른 HEJO가 실행 중이라 그만뒀다"))
+    }
+
+    // 규칙: 바꿔 낀 뒤 새 앱을 열기 직전에 옛 백업 경로에서 도는 프로세스가 보이면 되돌린다.
+    @Test func runningInstanceFromBackupRestores() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
+        let dummy = try scene.startDummy(runningFrom: scene.plan.backup)
+        defer { dummy.terminate(); dummy.waitUntilExit() }
+        let (status, log) = try scene.run()
+        #expect(status == 1, Comment(rawValue: log))
+        #expect(scene.marker == "old")
+        #expect(scene.appsFolderEntries == ["HEJO.app"])
+        #expect(scene.opened == [scene.target.path], "새 앱은 열지 않고 되돌린 앱만 다시 연다")
+        #expect(log.contains("되돌리기: 이전 앱이 실행 중이다"))
+    }
+
+    // 규칙: 옮겨 두기(복사)가 실패하면 설치된 앱은 그대로이고 `.new-` 사본도 남지 않는다.
+    @Test func stagingFailureLeavesInstalledAppUntouched() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: scene.apps.path)
+        let (status, log) = try scene.run()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scene.apps.path)
+        #expect(status == 1, Comment(rawValue: log))
+        #expect(scene.marker == "old")
+        #expect(scene.appsFolderEntries == ["HEJO.app"])
+        #expect(log.contains("새 번들을 옮겨 두지 못했다"))
+        #expect(scene.opened == [scene.target.path], "이전 앱을 다시 연다")
+    }
+
+    // 규칙: 옮겨 둔 사본의 서명 확인이 실패하면 설치된 앱은 그대로이고(옮기지 않는다) 사본·임시 폴더는 남지 않는다.
+    @Test func signatureFailureBeforeSwapLeavesInstalledAppUntouched() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
         let (status, log) = try scene.run(codesign: "codesign-fail")
         #expect(status == 1, Comment(rawValue: log))
         #expect(scene.marker == "old")
         #expect(scene.appsFolderEntries == ["HEJO.app"])
         #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
         #expect(scene.opened == [scene.target.path])
-        #expect(log.contains("되돌리기: 새 앱 서명 확인 실패"))
+        #expect(log.contains("새 앱 서명 확인 실패") && !log.contains("되돌리기"))
     }
 
-    // 규칙: 진짜 `codesign --verify`도 서명 없는 가짜 번들을 거부하고, 그러면 옛 번들이 돌아온다.
-    @Test func realCodesignRejectsUnsignedBundleAndRestores() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
+    // 규칙: 진짜 `codesign --verify`도 서명 없는 가짜 번들을 거부하고, 그러면 설치된 앱은 그대로다.
+    @Test func realCodesignRejectsUnsignedBundleBeforeSwap() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
         let (status, log) = try scene.run(codesign: "/usr/bin/codesign")
         #expect(status == 1, Comment(rawValue: log))
         #expect(scene.marker == "old")
         #expect(scene.appsFolderEntries == ["HEJO.app"])
     }
 
-    // 규칙: 새 앱을 열지 못해도 옛 번들을 되돌린다(다시 열기를 시도한다).
+    // 규칙: 지난 시도가 남긴 같은 이름의 숨은 백업·`.new-` 사본이 있어도 지우고 진행한다(백업은 이번 옛 번들이 된다).
+    @Test func staleBackupAndStagedCopiesAreReplaced() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
+        for name in [Self.backupName, ".HEJO.app.new-202601020000"] {
+            try FileManager.default.createDirectory(at: scene.apps.appendingPathComponent("\(name)/Contents"), withIntermediateDirectories: true)
+        }
+        let (status, log) = try scene.run()
+        #expect(status == 0, Comment(rawValue: log))
+        #expect(scene.marker == "new")
+        #expect(scene.backupMarker == "old")
+        #expect(scene.appsFolderEntries == [Self.backupName, "HEJO.app"])
+    }
+
+    // 규칙: 새 앱을 열지 못하면 옛 번들을 되돌린다(다시 열기를 시도한다).
     @Test func openFailureRestoresOldBundle() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
+        let scene = try Scene.make(); defer { scene.cleanup() }
         let (status, log) = try scene.run(open: "open-fail")
         #expect(status == 1, Comment(rawValue: log))
         #expect(scene.marker == "old")
@@ -143,7 +260,7 @@ import Testing
 
     // 규칙: 새 번들이 없으면 옛 번들은 옮기지도 않고 그대로 다시 연다.
     @Test func missingNewBundleKeepsOldBundle() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
+        let scene = try Scene.make(); defer { scene.cleanup() }
         try FileManager.default.removeItem(at: scene.newBundle)
         let (status, log) = try scene.run()
         #expect(status == 1, Comment(rawValue: log))
@@ -153,18 +270,48 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
     }
 
-    // 규칙: 옮긴 뒤 새 번들 옮기기가 실패하면(새 번들이 사라짐) 옛 번들을 되돌린다.
-    @Test func newBundleVanishingAfterBackupRestoresOldBundle() throws {
-        let scene = try Scene.make(); defer { try? FileManager.default.removeItem(at: scene.root) }
-        // 새 번들이 든 폴더를 쓰기 금지로 만들어, 옛 번들을 옮긴 다음 단계의 `mv`가 실패하게 한다.
-        let extracted = scene.newBundle.deletingLastPathComponent()
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: extracted.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: extracted.path) }
-        let (status, log) = try scene.run()
+    // 규칙: 옛 번들을 옮긴 뒤 새 번들 넣기가 실패하면(사본이 사라짐) 옛 번들을 되돌린다.
+    @Test func stagedCopyVanishingAfterBackupRestoresOldBundle() throws {
+        let scene = try Scene.make(); defer { scene.cleanup() }
+        let (status, log) = try scene.run(codesign: "codesign-vanish")
         #expect(status == 1, Comment(rawValue: log))
         #expect(scene.marker == "old")
         #expect(scene.appsFolderEntries == ["HEJO.app"])
-        #expect(log.contains("되돌리기: 새 번들을 옮기지 못했다"))
+        #expect(log.contains("되돌리기: 새 번들을 넣지 못했다"))
+    }
+
+    // 규칙: 되돌릴 때 설치된 자리에서 도는 프로세스가 있으면 그 번들을 지우지 않고 그대로 둔다(백업도 남긴다).
+    @Test func restoreLeavesRunningTargetAlone() throws {
+        // 바꿔 낀 뒤의 상태(새 번들이 자리에, 옛 번들은 백업)에서 설치된 자리에 프로세스가 도는 중에 되돌리기만 부른다.
+        let scene = try Scene.make(newApp: .dies); defer { scene.cleanup() }
+        try scene.tool("open-record", """
+        printf '%s\\n' "$1" >> \(HelperScript.shellQuote(scene.openRecord.path))
+        exit 0
+        """)
+        let dummy = try scene.startDummy(runningFrom: scene.target)
+        defer { dummy.terminate(); dummy.waitUntilExit() }
+        try FileManager.default.moveItem(at: scene.target, to: scene.plan.backup)
+        try FileManager.default.copyItem(at: scene.newBundle, to: scene.target)
+        let script = scene.root.appendingPathComponent("restore only.sh")
+        let rendered = HelperScript.render(scene.plan, tools: HelperTools(
+            open: scene.toolPath("open-record"), codesign: scene.toolPath("codesign-ok"), xattr: "/usr/bin/xattr"),
+            timings: Self.fastTimings)
+        let functions = rendered.components(separatedBy: "log \"시작\"").first ?? ""
+        try Data((functions + "restore \"시험\"\n").utf8).write(to: script)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let restoreLog = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 2, Comment(rawValue: restoreLog))
+        #expect(Scene.marker(of: scene.target) == "new", "실행 중인 자리는 지우지 않는다")
+        #expect(Scene.marker(of: scene.plan.backup) == "old", "백업도 남는다")
+        #expect(restoreLog.contains("설치된 앱이 실행 중이라 그대로 두었다"))
     }
 
     // 규칙: 떨어진 실행은 새 세션(다른 프로세스 그룹)에서 돌고, 환경 변수는 PATH만 넘기며, 출력은 로그 파일에 덧붙는다.

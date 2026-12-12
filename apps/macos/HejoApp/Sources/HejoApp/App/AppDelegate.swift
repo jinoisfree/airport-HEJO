@@ -75,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let dispatcher = context?.notificationDispatcher else { return }
             Task { await dispatcher.handle(event) }
         }
-        updater.attach(terminal: terminal, pet: pet)
+        updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak window] in window?.isVisible ?? false })
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()
     }
