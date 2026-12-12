@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_2/topics/start",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "이번 달 지출을 정리해줘"
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "no_recipient",
+      "message": "멘션도 프로젝트 담당도 없어 받는 직원이 없습니다."
+    }
+  }
+}

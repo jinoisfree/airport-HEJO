@@ -285,6 +285,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `SEND_TEXT_MAX_CHARS` | 20000 | 사용자 메시지 본문 최대 글자 수(유니코드 코드포인트) |
   | `PROJECT_NAME_MAX_CHARS` | 60 | 프로젝트 이름 최대 글자 수 |
   | `TOPIC_TITLE_MAX_CHARS` | 120 | 주제 제목 최대 글자 수 |
+  | `TOPIC_DERIVED_TITLE_MAX_CHARS` | 40 | 시작 경로의 임시 제목 최대 글자 수(유니코드 코드포인트, 6절 **주제와 첫 글 한 번에 만들기**, hejo-v1-2) |
+  | `TITLE_MARK_SCAN_MAX_CHARS` | 200 | 직원 답에서 제목 표식 줄을 찾는 범위(답의 앞 글자 수, 9.5절, hejo-v1-2) |
   | `CONTEXT_ATTACH_MAX_CHARS` | 4000 | 다른 직원의 지난 발화를 맥락으로 붙일 때 최대 글자 수(9.3절) |
   | `EVENT_RETENTION_COUNT` | 5000 | 다시 받기용으로 보관하는 이벤트 수(`message.delta` 제외) |
   | `SSE_KEEPALIVE_SECONDS` | 15 | 이벤트가 없을 때 `: keepalive` 주석 줄을 보내는 간격 |
@@ -336,6 +338,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/projects/{project_id}/customer-channel` | DELETE | 고객 채널 연결 해제 → Project(멱등, 만든 주제는 그대로) | `plugin/customer-channel-delete-ok.json` | `plugin/customer-channel-delete-project-not-found.json` |
 | `/projects/{project_id}/topics` | GET | 프로젝트별 주제 페이지(편명 내림차순, 필터 all/active/done) | `plugin/topics-list-ok.json`, `plugin/topics-list-customer.json` | `plugin/topics-list-invalid-cursor.json` |
 | `/projects/{project_id}/topics` | POST | 주제 생성(편명 자동 부여) | `plugin/topics-create-ok.json`, `plugin/topics-create-hj1000.json` | `plugin/topics-create-invalid.json`, `plugin/topics-create-project-not-found.json` |
+| `/projects/{project_id}/topics/start` | POST | 주제와 첫 글을 한 번에 만들기 `{text, to?, attachments?, client_message_id?}` → `{topic, message, deliveries, recipient_rule}`(hejo-v1-2, 임시 제목·제목 대기 표시) | `plugin/topics-start-ok.json`, `plugin/topics-start-attachment.json` | `plugin/topics-start-no-recipient.json`, `plugin/topics-start-invalid.json` |
 | `/topics/{topic_id}` | GET | 주제 한 건(편명·상태·기본 받는 직원·고객 출처) | `plugin/topics-get-ok.json`, `plugin/topics-get-customer.json` | `plugin/topics-get-not-found.json` |
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
@@ -445,7 +448,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   - 값이 있으면 `~`를 펼치고 실제 경로(realpath)로 바꾼 뒤 **존재하는 폴더**이고 **홈 폴더 아래**여야 한다. 아니면 `400 invalid_workspace`(`details.reason`: `outside_home`·`not_found`·`not_a_directory`). 다른 HEJO 프로젝트가 같은 실제 경로를 쓰면 `409 workspace_in_use`(`details.project_id`). 모든 검증은 아무것도 저장·생성하기 전에 한다.
   - 응답의 `workspace_path`는 `~`를 펼친 절대 경로다. 플러그인은 그 폴더를 Hermes 프로젝트로 등록한다(`HermesAdmin.register_project`, 실패는 경고만 하고 진행). 이 프로젝트의 모든 (주제, 직원) 세션은 `open_session(..., cwd=workspace_path)`로 연다. 프로젝트를 삭제해도 폴더는 지우지 않는다.
 - `GET /projects/{project_id}/usage?since=<ISO 8601 시각>` → `200 ProjectUsage`(hejo-v1-1 2차). 그 프로젝트의 주제에 속한 전달 가운데 끝난 시각(`deliveries.finished_at`)이 `since` 이상인 것의 토큰 합과 수를 돌려준다. `since`는 시간대가 붙은 ISO 8601 시각이고 응답에는 UTC `ts`로 바꿔 돌려준다. `since`가 없거나 형식이 틀리면 `400 invalid_request`(`details.field`: `since`), 프로젝트가 없으면 `404 project_not_found`. 기록이 없으면 `total_tokens: 0`, `turns: 0`. 토큰 수 말고 사용량의 세부(입력·출력·비용)와 본문은 저장·응답하지 않고 로그에 값을 남기지 않는다. 이벤트는 없다(앱은 전달 완료 이벤트를 받은 뒤 다시 읽는다).
-- `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?, workspace_path?}`(하나 이상) → `Project`. `workspace_path`는 위와 같은 검증을 받고(자기 자신이 이미 쓰는 같은 폴더는 허용), 그 프로젝트에 `running` 전달이 있으면 `409 project_busy`. 바뀌면 쉬고 있는 (주제, 직원) 세션은 `HermesRunner.set_cwd`로 옮기고 이후 새 세션은 새 폴더로 연다. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
+- `GET /projects/{project_id}` → `Project`. `PATCH` `{name?, description?, workspace_path?}`(하나 이상) → `Project`. `workspace_path`는 위와 같은 검증을 받고(자기 자신이 이미 쓰는 같은 폴더는 허용), 그 프로젝트에 `running` 전달이 있으면 `409 project_busy`. 바뀌면 쉬고 있는 (주제, 직원) 세션은 `HermesRunner.set_cwd`로 옮기고 이후 새 세션은 새 폴더로 연다. `DELETE` → `{id, deleted: true}`. 삭제하면 그 프로젝트의 주제·메시지·전달·대기·(주제,직원) 세션 행이 함께 지워진다(Hermes 쪽 세션은 지우지 않는다). 그 프로젝트 주제들의 제목 대기 표시(`meta` 키 `topic_title_pending:<topic_id>`)와 그 프로젝트의 시작 멱등 기록(`topic_start:<project_id>:<client_message_id>`)도 함께 지운다(10절, hejo-v1-2). 대기·실행 중인 전달이나 대기 중인 허락·질문이 있으면 `409 project_busy`.
 - `POST /projects/{project_id}/members` `{profiles: [..]}`(1~20개) → `Project`. 이미 멤버면 무시(멱등). `DELETE /projects/{project_id}/members/{profile}` → `Project`. 그 직원에게 대기·실행 중인 전달이나 대기 중인 허락·질문이 이 프로젝트에 있으면 `409 member_busy`. 해제한 직원이 담당이었으면 담당은 **비게 된다**(다른 직원으로 대체하지 않는다). 멤버가 아니던 직원 해제는 멱등으로 성공한다.
 - `PUT /projects/{project_id}/lead` `{profile}` → `Project`(멤버만, 아니면 `422 not_a_member`). `DELETE .../lead` → 담당이 비게 된 `Project`(멱등).
 - `PUT /projects/{project_id}/customer-channel` `{profile: str, sources: [str]}` → `200 Project`(10단계). 그 프로젝트의 고객 채널을 `{profile, sources}`로 **통째로 바꾼다**(멱등. 이미 연결돼 있으면 같은 프로젝트에 한해 값만 바뀐다. 첫 연결도 `200`이다). 요청 본문에는 `connected_at`이 없다(모르는 필드이므로 `400 invalid_request`). 응답의 `customer_channel.connected_at`은 **서버가 정한다**(보완 1, 연결 시점 기준): (a) 이 프로젝트에 연결이 없었으면(첫 연결, `DELETE` 뒤, 연결 프로필을 멤버에서 해제해 연결이 끊긴 뒤) **지금 시각**으로 새로 정한다. (b) 이미 연결돼 있고 `profile`이 같으면 **값을 바꾸지 않는다** — `sources`까지 같은 재PUT(멱등)은 물론, `sources`만 바꾼(출처를 더하거나 뺀) PUT도 그대로다 `[가정·에이전트 제안: 출처를 더하는 일을 새 연결로 보지 않는다. 사용자가 고객 채널 연결을 켠 시점이 기준이라는 결정(10단계 보완 1)을 따르되, 출처 추가 때마다 이미 가져온 흐름의 기준이 옮겨 가면 혼란스럽기 때문이다. 한 가지 결과: 나중에 더한 출처에 연결 시점 이후의 고객 행이 이미 있으면 그 세션은 다음 발견 주기에 주제가 된다]`. (c) `profile`이 바뀌면 **지금 시각**으로 새로 정한다. 응답이 `200`이 아니면 아무것도 저장하지 않으므로 `connected_at`도 그대로다. `profile`은 그 프로젝트의 멤버여야 하고 아니면 `422 not_a_member`(`details.profiles`, 기존 코드 재사용). `sources`는 `instagram`·`naver_talk`의 **비지 않은** 부분집합이다: 비었거나 모르는 값이 있으면 `400 invalid_value`(`details.field`: `sources`). 같은 값이 겹치면 처음 것만 남기고 순서를 유지한다 `[가정·에이전트 제안]`. **한 프로필은 한 프로젝트에만 연결된다**: 다른 프로젝트가 이미 그 프로필로 연결돼 있으면 `409 customer_channel_in_use`(`details.profile`, `details.project_id`=이미 연결된 프로젝트). 필드 누락·타입 오류(`profile`이 문자열이 아님, `sources`가 문자열 배열이 아님)·모르는 필드는 `400 invalid_request`(`details.field`). 검사 순서는 없는 프로젝트(`404 project_not_found`) → 본문 형식 → `sources` 값 → 멤버 → 사용 중이고, 모두 아무것도 저장하기 전에 한다. 연결하면 다음 발견 주기(`CUSTOMER_POLL_SECONDS`) 안에 그 프로필의 고객 세션을 찾기 시작한다(아래 **고객 채널**). 이벤트는 없다(담당 지정과 같다. 클라이언트는 응답의 `Project`로 갱신한다).
@@ -455,9 +458,31 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **주제**
 - `GET /projects/{project_id}/topics?limit&before&after&filter&include_archived` → Page(`Topic[]`) + `counts`. `filter`는 `all`(기본)·`active`(HOLDING·PAGING·BOARDING·DELAYED)·`done`(DEPARTED). `include_archived`(기본 `false`)가 `true`일 때만 보관된 주제가 나온다. `counts`는 보관되지 않은 주제 기준이고 `filter`와 무관하다(출발 안내판의 `ALL n / ACTIVE n / DONE n`).
 - `POST /projects/{project_id}/topics` `{title}` → `201 Topic`(편명 자동 부여, 9.2절). 새 주제의 상태는 `DEPARTED`(할 일이 남지 않음)이고 `topic.updated`(`reason: "created"`, `takeoff: false`)가 나간다.
-- `PATCH /topics/{topic_id}` `{title: str}` → `200 Topic`(6단계). 제목은 앞뒤 공백을 정리한 뒤 1~`TOPIC_TITLE_MAX_CHARS`(120)자(주제 만들기와 같은 규칙, 위반·모르는 필드는 `400 invalid_request`). 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`. 성공하면 `topic.updated`(`reason: "renamed"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다.
+- `PATCH /topics/{topic_id}` `{title: str}` → `200 Topic`(6단계). 제목은 앞뒤 공백을 정리한 뒤 1~`TOPIC_TITLE_MAX_CHARS`(120)자(주제 만들기와 같은 규칙, 위반·모르는 필드는 `400 invalid_request`). 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`. 성공하면 `topic.updated`(`reason: "renamed"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 그 주제에 제목 대기 표시(10절 `topic_title_pending:<topic_id>`)가 있으면 제목을 쓰는 것과 같은 트랜잭션에서 지운다(hejo-v1-2. 그 뒤 직원의 제목 표식은 적용되지 않는다, 9.5절).
 - `GET /topics/{topic_id}` → `Topic`. `POST /topics/{topic_id}/archive` → `archived: true`인 `Topic`(멱등). 진행 중인 일이 있으면 `409 topic_busy`.
 - `POST /topics/{topic_id}/unarchive`(본문 없음 또는 `{}`, 7단계) → `200 Topic`(`archived: false`). **멱등**: 이미 보관되지 않은 주제에 불러도 `200`으로 그 주제를 돌려주고 이벤트는 내지 않는다. 실제로 보관이 풀리면 `topic.updated`(`reason: "unarchived"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 풀린 주제는 다시 주제 목록(보관 제외 기본 조회)·`counts`·`Project.topic_count`에 들어간다. 없는 주제는 `404 topic_not_found`.
+
+**주제와 첫 글 한 번에 만들기(hejo-v1-2)** `POST /projects/{project_id}/topics/start` `{text: str, to?: [profile], attachments?: [{name, mime, data_base64}], client_message_id?: str}` → `201 {topic: Topic, message: Message, deliveries: Delivery[], recipient_rule}`. 새 주제를 다음 편명(9.2절)으로 만들고 `text`를 그 주제의 첫 사용자 메시지(`seq` 1)로 저장하며 받는 직원마다 전달을 하나씩 만들어 실행한다. 기존 `POST /projects/{project_id}/topics {title}`와 `POST /topics/{topic_id}/messages`의 동작·응답은 바뀌지 않는다.
+- **요청.** `text`는 메시지 전송과 같은 규칙이다(공백이 아닌 글자가 있고 `SEND_TEXT_MAX_CHARS` 이하). `client_message_id`도 메시지 전송과 같은 규칙이다(1~`CLIENT_MESSAGE_ID_MAX_CHARS`자 문자열). 모르는 필드는 `400 invalid_request`다. `mode`는 받지 않는다.
+- **응답.** `message`·`deliveries`·`recipient_rule`은 메시지 전송 응답과 같은 모양이다. `topic`은 만든 직후의 주제(5절 `Topic`)다.
+- **받는 직원.** `to`가 있으면 그 직원들(`recipient_rule: "mention"`, 9.1절 1번과 같이 하나라도 멤버가 아니면 `422 not_a_member`), 없으면 프로젝트 담당(`"lead"`), 담당도 없으면 `422 no_recipient`. 없는 프로젝트는 `404 project_not_found`.
+- **첨부(`attachments`).** 각 항목의 규칙(`name`·`mime` 1~255자, base64가 올바름, 빈 파일 거절, 이미지 판정)은 `POST /topics/{topic_id}/attachments`와 같고, 개수 한도는 기존 메시지 첨부 한도(이미지 `ATTACHMENT_MAX_IMAGES`, 전체 `ATTACHMENT_MAX_TOTAL`, 넘으면 `400 too_many_attachments`)와 같다. **한 요청의 첨부 전체 크기(디코드한 바이트 합)는 `ATTACHMENT_MAX_BYTES`(16 MiB) 이하**이고 넘으면 `413 attachment_too_large`다(요청 본문이 기존 단일 올리기보다 커지지 않게 한다. 더 큰 파일은 주제를 만든 뒤 기존 올리기로 붙인다). 첨부는 새 주제의 첨부(10절 `attachments`)로 저장되어 첫 메시지의 첨부가 되고, 직원에게 전달되는 방식은 기존 첨부와 같다.
+- **처리 순서.** 본문 검사 → 멱등 조회(있으면 처음 응답 반환) → 프로젝트·받는 직원·첨부 검사 → 한 트랜잭션으로 생성(주제·편명·첨부 행·메시지·전달·`meta` 키. 응답 본문도 이 트랜잭션 안에서 만들어 멱등 기록에 넣는다) → 커밋 → 이벤트·전달 실행 예약 → 응답. **4xx는 커밋 전에만 낸다.** 커밋 뒤에 난 오류는 5xx다.
+- **실패하면 아무것도 저장하지 않는다.** 서버가 거절하면(`422 no_recipient`·`422 not_a_member`·`400 invalid_request`·`413 attachment_too_large`·`400 too_many_attachments`·`404 project_not_found`) 주제·메시지·전달·첨부 행, 첨부 파일, `meta` 키가 남지 않고 프로젝트의 다음 편명도 늘지 않으며 이벤트도 나가지 않는다. 쓰는 도중에 실패해도(첨부 파일을 일부 쓴 뒤 다음 파일 쓰기 실패, 파일을 모두 쓴 뒤 DB 쓰기·커밋 실패) 이미 쓴 파일을 모두 지우고 행·편명·`meta`·이벤트는 요청 전과 같다.
+- **멱등(`client_message_id`).** 같은 `(project_id, client_message_id)`가 24시간(`CLIENT_MESSAGE_RETENTION_HOURS`) 안에 다시 오면 처음 응답(`201`과 같은 본문)을 그대로 돌려주고 아무것도 새로 만들지 않으며 이벤트도 내지 않는다. 24시간이 지났거나 프로젝트가 다르면 새 요청이다. 거절된 요청은 기록을 남기지 않는다. 기록은 `meta` 키 `topic_start:<project_id>:<client_message_id>`(10절)에 생성과 같은 트랜잭션으로 둔다(메시지 전송의 `client_messages`와 섞지 않는다).
+- **임시 제목.** `topic.title`은 `text`에서 계산한 임시 제목이다: `text`의 **비어 있지 않은 첫 줄**(공백뿐인 줄은 건너뛴다)에서 앞뒤 공백을 뗀 뒤 **앞 `TOPIC_DERIVED_TITLE_MAX_CHARS`(40, 유니코드 코드포인트)자**를 취하고, 자른 끝에 공백이 남으면 뗀다. 말줄임표를 붙이지 않고 가운데 공백은 건드리지 않는다. 빈 줄 건너뛰기와 앞뒤 공백 떼기는 '제목은 비어 있지 않고 앞뒤 공백이 정리된 값'이라는 주제 제목 규칙 때문이다. 플러그인만 계산한다(앱은 응답의 `topic.title`을 쓴다). 기대값(`␠`는 공백 한 칸):
+
+  | 입력 `text` | 임시 제목 |
+  | --- | --- |
+  | `메일 확인해 줘` | `메일 확인해 줘` |
+  | `가`×40 | `가`×40 |
+  | `가`×41 | `가`×40 |
+  | `가`×39 + `␠나다` | `가`×39 (40번째 글자가 공백이라 떼어 39자) |
+  | `\n\n␠␠둘째 줄 글␠\n셋째 줄` | `둘째 줄 글` |
+  | `오늘␠␠일정\t정리` | `오늘␠␠일정\t정리` (가운데 공백 그대로) |
+
+- **제목 대기 표시.** 시작 경로로 만든 주제에는 생성 트랜잭션에서 '제목 대기' 표시(10절 `topic_title_pending:<topic_id>`)가 생긴다. 표시가 있는 동안 첫 전달에 제목 안내가 붙고 직원이 고른 제목이 한 번 적용된다(9.5절). 기존 `{title}` 생성과 고객 채널 주제에는 표시가 생기지 않는다.
+- 이벤트 순서는 11.4절 11번이다.
 
 **메시지**
 - `GET /topics/{topic_id}/messages?limit&before&after` → Page(`Message[]`).
@@ -655,6 +680,22 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 5. **언제 표시하는가.** 안내를 붙인 턴을 러너가 시작했다고 알린 뒤(`started` 이벤트, 2절)에 **지금 시각으로 채운다.** 그 전에 전달이 실패하면(예: `hermes_unavailable`로 턴이 시작되지 못함) `NULL` 그대로이므로 재시도·다음 전달에 다시 붙는다. 표시 확인과 쓰기는 한 번의 DB 트랜잭션 단위로 해서 같은 세션에 안내가 두 번 붙지 않게 한다(같은 세션의 전달은 6절 `mode` 규칙으로 직렬이다).
 6. **언제 `NULL`로 지우는가.** (a) `POST /topics/{topic_id}/agents/{profile}/compress`가 `compressed: true`로 끝나면 그 세션의 표시를 `NULL`로 한다(압축이 앞부분을 요약으로 바꾸므로 다음 전달에 다시 붙는다). `compressed: false`·`409 agent_busy`는 바꾸지 않는다. (b) `[가정·에이전트 제안]` (주제, 직원)의 `hermes_session_id`가 새 세션으로 바뀌면(세션을 새로 만든 경우) `NULL`로 한다. Hermes가 턴 도중 자동으로 압축하는 것은 플러그인이 알 수 없으므로 지우지 않는다(한계).
 
+### 9.5 첫 전달 제목 안내 (hejo-v1-2)
+
+시작 경로(6절 **주제와 첫 글 한 번에 만들기**)로 만든 주제의 제목은 담당 직원이 정한다. 플러그인은 첫 전달에 제목 안내를 붙이고, 직원 답 맨 앞의 표식 줄을 떼어 그 제목을 주제에 한 번 적용한다. 안내와 표식 줄은 사용자 메시지 본문·저장·화면에 나타나지 않는다. 새 이벤트 종류·새 `reason`·새 오류 코드는 없다.
+
+1. **붙이는 조건**(전달을 시작할 때 판정, 재시도 전달 포함). 그 주제에 '제목 대기' 표시(10절 `topic_title_pending:<topic_id>`)가 있고, 그 전달의 사용자 메시지가 그 주제의 첫 메시지이며, 주제가 보관되지 않았다. 서식 안내 설정(`format_guide`, 9.4절)과 무관하다. 제목 글자를 비교해 판정하지 않는다. 그래서 둘째 글부터, 표시가 지워진 주제의 재시도, 고객 채널 주제, 기존 `{title}` 방식으로 만든 주제(첫 글이 제목과 글자까지 같아도)에는 붙지 않는다.
+2. **자리.** 제목 안내가 붙는 전달의 `context_block` = [서식 안내 + `\n\n`] + 제목 안내 + [`\n\n` + 9.3절의 맥락 블록]. 대괄호 부분은 있을 때만이다. 9.4절의 "서식 안내가 맨 앞"은 그대로이고, 제목 안내가 붙지 않는 전달은 9.4절 2번 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절대로 맥락 블록 본문에만 적용된다.
+3. **안내의 모양**(계약은 속성만 정한다. 문구는 플러그인 상수다). 3줄 이하, 첫 줄은 `[HEJO 주제 안내]`로 시작, 부분 문자열 `[[주제:`를 담는다. 뜻: 답의 맨 첫 줄에 `[[주제: 제목]]` 한 줄을 쓰고(이 대화의 주제를 20자 안팎으로), 다음 줄부터 평소대로 답한다. 그 줄은 화면에 보이지 않는다.
+4. **표식 줄.** 답의 앞 공백·빈 줄을 건너뛴 첫 줄이 `[[주제:`로 시작하고 같은 줄에 `]]`가 있으면 표식 줄이다. 판정 범위는 답의 앞 `TITLE_MARK_SCAN_MAX_CHARS`(200)자다(그 안에서 `]]`가 나오지 않으면 표식이 아니다). 제목은 `[[주제:`와 첫 `]]` 사이의 앞뒤 공백을 뗀 값이고 `TOPIC_TITLE_MAX_CHARS`를 넘으면 앞 120자다. 떼는 범위는 답의 처음부터 표식 줄의 끝(`]]` 뒤 같은 줄의 나머지 공백 포함)과 그 뒤에 이어지는 줄바꿈들까지다. 본문 중간의 `[[주제:`는 표식이 아니다.
+5. **두 기준은 서로 다르다.**
+   - (가) **표식 줄을 떼는 기준**은 '그 전달을 시작할 때 제목 안내를 붙였는가'이다. 안내가 붙은 전달의 답은, 답하는 사이에 표시가 지워졌어도(다른 직원이 먼저 정함, 사용자가 제목을 바꿈) 표식 줄을 뗀다. 안내가 붙지 않은 채 시작한 전달의 답은 `[[주제: …]]`로 시작해도 손대지 않는다. '이 전달에 안내를 붙였는가'는 그 전달을 실행하는 동안만 필요한 값이라 저장하지 않는다(플러그인이 다시 시작하면 진행 중이던 전달은 기존 복구 규칙으로 실패 처리되고, 재시도는 새 전달로 1번 조건을 다시 판정한다).
+   - (나) **제목을 바꾸는 기준**은 '표식 줄을 알아본 그 순간에 제목 대기 표시가 있고 주제가 보관되지 않았는가'이다. **제목은 표시가 있을 때 한 번만 적용된다.** 적용과 표시 지우기는 한 트랜잭션이다. 그래서 ① 두 직원이 함께 받으면 먼저 알아본 표식만 적용되고 나중 것은 줄만 뗀다. ② 사용자가 먼저 제목을 바꾸면(`PATCH /topics/{topic_id}`가 표시를 지운다, 6절) 직원의 제목은 적용하지 않는다. ③ 직원이 고른 제목이 임시 제목과 같아도 표시는 지워지고(제목이 같으므로 `renamed` 이벤트는 내지 않는다) 그 뒤의 다른 직원·재시도는 제목을 바꾸지 못한다. ④ 보관된 주제에는 적용하지 않고 표시도 그대로 둔다.
+6. **적용.** 안내가 붙은 전달의 답이 표식 줄로 시작하면 그 줄은 `message.delta`·저장된 메시지·`message.completed` 어디에도 나타나지 않고, (나)를 만족하면 주제 제목이 그 제목으로 바뀌며 `topic.updated`가 나간다. 모양은 기존 제목 바꾸기와 같다(`reason: "renamed"`, `previous_status`는 그때의 상태, `takeoff: false`). 제목은 답이 끝나기를 기다리지 않고 표식 줄을 알아본 때 바뀐다.
+7. **표식이 없거나 비었을 때.** 표식이 없거나 모양이 맞지 않는 답은 한 글자도 바뀌지 않고 제목과 표시는 그대로다. 표식 줄만 있고 제목이 비었으면 줄은 떼고 제목과 표시는 그대로다(다음 직원의 표식은 적용될 수 있다).
+8. **조각.** 조각이 어떻게 나뉘어 와도 저장 본문과 완료 본문은 표식 줄을 뗀 글이다. 조각으로 온 경우 `message.delta`를 이어 붙인 값도 그 글과 같고 `index`는 0부터 빠짐없이 늘어난다(11.3절). 조각 없이 완료 본문만 온 경우 `message.delta`는 0개다(기존 규칙 그대로).
+9. **실패·중단.** 표식을 다 받기 전에 답이 실패·중단되면 그때까지 받은 글을 그대로 남기고(완성된 표식 줄이 있으면 떼고 (나)에 따라 적용한다) 기존 실패·중단 처리와 같게 끝난다.
+
 ## 10. 저장 관계
 
 `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 시작 프로필 기준 고정). 스키마 버전 테이블 `schema_version(version, applied_at)`와 `meta(key, value)`(`db_epoch` 포함)를 둔다. 이름이 확정된 컬럼은 아래와 같다(`*`가 붙은 표는 계약, 나머지는 권장). 컬럼을 더하는 것은 자유이나 이름을 바꾸면 계약 변경이다.
@@ -693,6 +734,15 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **스키마 3 안의 열 추가(10단계 추가 7, 번호는 올리지 않는다).** `topic_sessions.format_guide_sent_at`(`TEXT`, `NULL` 허용, 9.4절)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 보완 1의 `customer_connected_at`과 같은 방식이다: 플러그인은 **시작할 때마다** `topic_sessions`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE topic_sessions ADD COLUMN format_guide_sent_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB(1·2에서 올리는 DB 포함)는 3으로 올리는 이행이 이 열을 처음부터 만든다. 새 열은 `NULL` 허용이라 기존 행이 모두 `NULL`로 읽히고 읽기·쓰기를 깨지 않는다. 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단한다. 앱 공통 설정 `format_guide`는 새 표·열 없이 기존 `meta(key, value)`의 키 `format_guide`(값 `"1"`·`"0"`)에 둔다. 키가 없으면 `true`다.
 
 **스키마 3 안의 열 추가(hejo-v1-1 2차, 번호는 올리지 않는다).** `deliveries.tokens`(`INTEGER`, `NULL` 허용, 기본값 없음)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 쓴 토큰 수(2절 '턴 토큰 측정')이고 모르면 `NULL`이다. 이행은 `format_guide_sent_at`과 같은 방식이다: 플러그인은 시작할 때마다 `deliveries`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE deliveries ADD COLUMN tokens INTEGER`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 시작값(2절)은 DB에 저장하지 않는다. 되돌리기: 이전 판 코드는 번호가 3인 DB를 그대로 열고 이 열을 읽지도 쓰지도 않으며, 그동안의 전달은 `tokens`가 `NULL`이다. 열은 지우지 않는다.
+
+**hejo-v1-2에서 더해진 저장(표·열은 더하지 않는다, 스키마 번호 그대로).** 기존 `meta(key, value)` 표에 키 두 종류를 둔다(직원별 서식 안내 값 `format_guide:<profile>`과 같은 방식).
+
+| 키 | 값 | 쓰는 주체 | 생기는 때 | 지워지는 때 |
+| --- | --- | --- | --- | --- |
+| `topic_title_pending:<topic_id>` | `"1"` | 제목 모듈(플러그인) | 시작 경로가 주제를 만드는 트랜잭션 | ① 비어 있지 않은 표식 제목을 적용할 때(같은 트랜잭션, 9.5절) ② 사용자가 `PATCH /topics/{topic_id}`로 제목을 바꿀 때(같은 트랜잭션) ③ 그 프로젝트를 지울 때(같은 트랜잭션) |
+| `topic_start:<project_id>:<client_message_id>` | `{response, created_at}` JSON | 시작 경로(플러그인) | 시작 경로가 주제를 만드는 트랜잭션(`client_message_id`가 있을 때) | ① 만든 지 24시간(`CLIENT_MESSAGE_RETENTION_HOURS`)이 지난 것은 다음 시작 요청 때 ② 그 프로젝트를 지울 때 |
+
+`response`는 처음 응답 본문, `created_at`은 만든 시각이다. 기존 `{title}` 생성과 고객 채널 주제에는 표시가 생기지 않는다. 표시가 없는 주제에서는 **새로 시작하는 전달**에 제목 안내를 붙이지 않고 직원의 제목도 적용하지 않는다. 다만 표시가 있을 때 안내를 붙여 **이미 시작한 전달**의 답은 그 사이 표시가 지워져도 표식 줄을 뗀다(9.5절 5번 (가)). '이 전달에 안내를 붙였는가'는 저장하지 않는다.
 
 **앱 릴리스 폴더(DB 밖, 앱 자체 갱신).** `$HERMES_HOME/hejo_app/app-releases/`(시작 프로필 기준, DB와 같은 `hejo_app` 폴더 아래)는 DB가 아니라 게시 스크립트 `scripts/package/publish-app.sh`가 **소유하고 쓰는** 디스크 위치다(폴더 권한 700, 파일 600). 게시가 두는 것은 `latest.json`(6절 **앱 자체 갱신**)과 그것이 가리키는 압축 파일 하나, 게시 잠금 파일뿐이다: 게시는 압축 파일을 지금 `latest.json`이 가리키지 않는 이름(`HEJO-<버전>-<빌드>.zip`, 그 이름이 쓰이고 있으면 `-<sha256 앞 8자>`를 붙임)으로 복사한 뒤 `latest.json`을 원자적 이름 바꾸기로 갈아 끼우고 **그 이름 규칙에 맞는 다른 압축 파일을 모두 지운다**(가장 새 릴리스 하나만 남는다. 규칙에 맞지 않는 항목은 건드리지 않는다). 플러그인은 이 폴더를 읽기만 하고 만들거나 쓰거나 지우지 않는다. 스키마·`schema_version`과 무관하고 DB 이행 대상이 아니다. 개인 칸이며 저장소에 들어가지 않는다.
 
@@ -741,7 +791,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - `approval.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `choice`(`allow_once`·`allow_always_topic`·`deny`), `resolved_by`(`user`·`auto`·`timeout`), `resolved_at`. 시간 초과·취소로 닫히면 `choice`는 `deny`, `resolved_by`는 `timeout`.
 - `question.requested`: `pending Pending(질문)`.
 - `question.resolved`: `pending_id`, `topic_id`, `profile`, `delivery_id`, `answers {qid: str | null}`(시간 초과면 모든 값이 `null`), `resolved_by`(`user`·`timeout`), `resolved_at`.
-- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것), `takeoff bool`(`previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`일 때만 `true`). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 바뀔 때 나간다.
+- `topic.updated`: `topic Topic`(바뀐 뒤 전체. 고객 주제는 `origin`이 채워져 있다), `previous_status str | null`(만들 때는 `null`), `reason`(`created`·`archived`·`unarchived`·`status`·`responder`·`renamed`, 해당하는 것 중 앞에 있는 것. `renamed`는 사용자의 `PATCH /topics/{topic_id}`와 직원 제목 표식의 적용(9.5절) 모두에 쓴다), `takeoff bool`(`previous_status`가 `DEPARTED`가 아니고 새 상태가 `DEPARTED`일 때만 `true`). 주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 바뀔 때 나간다.
 
 ### 11.4 발생 순서 규칙
 
@@ -757,6 +807,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 8. **활동(6단계).** `message.activity`는 한 전달 안에서 그 직원 답의 `message.created` 뒤, `message.completed` 앞에만 온다. 활동 하나는 시작(`running`)과 끝(`done`·`failed`)으로 최대 두 번 나가고 둘은 같은 `activity.id`를 쓴다. `thinking`은 같은 답에서 생각이 처음 오면 `thinking`(`running`) 활동 하나를 만들고 다른 활동이 시작하거나 답이 끝날 때 `done`으로 닫는다(생각이 반복돼도 연속 구간당 하나). **답이 끝날 때 아직 `running`인 활동은 먼저 닫아서**(`done`, 답이 `failed`·`cancelled`면 `failed`) `message.activity`를 낸 **뒤** `message.completed`를 낸다. 그래서 `message.completed`의 `message.activities`에는 `running`이 남지 않는다.
 9. **전송 옵션과 이벤트.** 같은 `client_message_id`의 재전송(멱등 응답)은 이벤트를 새로 내지 않는다. `mode: "steer"`로 진행 중인 답에 끼워 넣은 전달은 새 직원 답 `message.created`를 내지 않고 이미 진행 중인 그 답의 이벤트(`message.delta`·`message.activity`·`message.completed`)를 이어 쓴다. 중단(`POST /interrupt`)은 대상 전달마다 답을 `cancelled`로 닫는 `message.completed`(전달은 `failed`, `error.code: "interrupted"`)와 이어지는 `agent.status`·`topic.updated`로 알린다.
 10. **고객 채널(10단계).** 새 이벤트 종류는 없다(이벤트는 그대로 10종이다). 발견·가져오기가 일으키는 이벤트의 순서: (a) 새 고객 주제 → `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`, `topic.origin` 채워짐, 이 시점의 `last_message_at`은 `null`). (b) 보관된 주제가 되살아남 → `topic.updated`(`reason: "unarchived"`). (c) 가져온 행마다 Hermes 기록 순서대로 `message.created`(직원 메시지, `deliveries: []`). (d) 그 결과 `default_recipient`가 바뀌면(담당 → `last_responder` 등) 마지막에 `topic.updated`(`reason: "responder"`). (e) 고객 채널 연결·해제(`PUT·DELETE /projects/{id}/customer-channel`)와 `members` 해제로 연결이 끊기는 일에는 이벤트가 없다(담당 변경과 같다). 한 주기에 같은 주제의 가져오기는 위 순서를 지킨다. 같은 `message_uid`는 다시 가져오지 않으므로 이벤트도 다시 나가지 않는다.
+11. **주제와 첫 글 한 번에 만들기(hejo-v1-2).** 새 이벤트 종류·새 `reason`은 없다. `POST /projects/{project_id}/topics/start`의 순서: `topic.updated`(`reason: "created"`, `previous_status: null`, `takeoff: false`) → 사용자 메시지의 `message.created`(`deliveries`는 방금 만든 전달들) → 이후는 위 3번부터와 같다. 이벤트는 커밋 뒤에만 나가고, 거절되거나 쓰는 도중 실패한 요청은 이벤트를 내지 않는다. 같은 `(project_id, client_message_id)`의 멱등 재전송은 이벤트를 새로 내지 않는다. 직원의 제목 표식이 적용되면(9.5절) 표식 줄을 알아본 때(답이 끝나기를 기다리지 않는다) `topic.updated`(`reason: "renamed"`, `previous_status`는 그때의 상태, `takeoff: false`)가 나간다(제목이 그대로면 내지 않는다).
 
 ## 12. 오류 코드 표
 
@@ -1023,6 +1074,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/topics-rename-archived.json` | http | false | 보관된 주제(409) |
 | `plugin/topics-rename-invalid.json` | http | false | 공백뿐인 제목(400) |
 | `plugin/topics-rename-ok.json` | http | false | 주제 제목 바꾸기 |
+| `plugin/topics-start-attachment.json` | http | false | 주제와 첫 글 한 번에 만들기: 멘션(nova) + 작은 첨부 1개 + client_message_id, 임시 제목은 첫 줄 |
+| `plugin/topics-start-invalid.json` | http | false | 주제와 첫 글 한 번에 만들기: 글 누락(400) |
+| `plugin/topics-start-no-recipient.json` | http | false | 주제와 첫 글 한 번에 만들기: 멘션도 담당도 없음(422, 아무것도 만들지 않음) |
+| `plugin/topics-start-ok.json` | http | false | 주제와 첫 글 한 번에 만들기: 글만, 담당에게(lead), 임시 제목은 첫 줄 앞 40자(flight_no 1 → HJ001) |
 | `plugin/topics-unarchive-not-found.json` | http | false | 없는 주제(404) |
 | `plugin/topics-unarchive-ok.json` | http | false | 주제 보관 해제 |
 | `plugin/workspace-settings-get-db-unavailable.json` | http | false | DB를 열 수 없음(503) |
@@ -1050,6 +1105,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - **10단계 보완 1(연결 시점 기준).** `CustomerChannel.connected_at ts`(`{profile, sources, connected_at}`)와 PUT의 값 정하기 규칙(첫 연결·`DELETE` 뒤·프로필 변경은 새로, 같은 프로필 재PUT·출처만 바꾼 PUT은 유지 `[가정·에이전트 제안]`), 6절 **발견**(세션 조건에 더해 `connected_at` 이후의 고객 행이 있을 때만 주제, 보관 주제 되살림도 같음)·**가져오기**(`timestamp ≥ connected_at`인 행만) 갱신, 스키마 3 안의 열 `projects.customer_connected_at`과 열 유무로 판단하는 이행(번호는 그대로 3), 예시: `customer_channel`이 채워진 `customer-channel-put-ok`·`projects-get-customer-channel`에 `connected_at`을 더하고 `customer-channel-put-replay.json`을 더했다(예시 개수 +1, 새 파일 목록 행 1). `check-examples.py`는 `customer_channel`의 키 집합 `{profile, sources, connected_at}`·`connected_at` ts 형식·같은 프로젝트·같은 프로필 예시 사이의 `connected_at` 일치를 검사한다.
 - **10단계 추가 7(서식 렌더링·공용 서식 스킬).** `GET·PUT /settings`에 `format_guide bool`(기본 `true`, 5절 `WorkspaceSettings`·6절, PUT은 부분 저장 `{workspace_root?, format_guide?}`로 바뀜, 불리언이 아니면 `400 invalid_value`·`details.field: format_guide`, 둘 다 없으면 `400 invalid_request`), 9.4절 첫 전달 서식 안내(`context_block` 앞, 8줄 이내, 첫 줄 `[HEJO 서식 안내]`, 고객 채널 주제 포함, `topic_sessions.format_guide_sent_at` 열은 스키마 3 안에서 열 유무로 추가, 압축 뒤 `NULL`로 지움), 1.10절 스킬 `hejo_app:format`(등급 소스, 프로필별 설치·활성 조건, 등록 실패는 경고만), 1.11절 렌더링 지원 목록(앱 규칙), 상수 4개(`FORMAT_GUIDE_MARKER`·`FORMAT_GUIDE_MAX_LINES`·`FORMAT_SKILL_NAME`·`RENDER_PLAIN_THRESHOLD_CHARS`), 예시: `workspace-settings-get-ok`·`workspace-settings-put-ok`에 `format_guide: true`를 더하고 `workspace-settings-put-format-guide.json`·`workspace-settings-put-format-guide-invalid.json`을 더했다(예시 개수 +2, 새 파일 목록 행 2, 경로 표 행 수는 그대로). `check-examples.py`는 `/settings` 응답의 키 집합 `{workspace_root, format_guide}`·불리언 검사, PUT 요청의 키·부분 저장 반영(요청에 보낸 `format_guide`가 응답과 같음)·`format_guide` 비불린 요청이 `400 invalid_value`인지, 그리고 계약 본문에 9.4절·1.10절의 핵심 이름(`format_guide_sent_at`·`hejo_app:format`·`[HEJO 서식 안내]`)이 있는지 검사한다.
 - **앱 자체 갱신.** 경로 2행(`GET /app/release`, `GET /app/release/archive`, 경로 표 46행), 리소스 `AppRelease`(5절), 6절 **앱 자체 갱신**(게시 기록 `latest.json`, 올바른 릴리스의 다섯 조건, 검사 순서 400 → 404 → 409, 이진 응답 헤더), 상수 `APP_RELEASE_MAX_BYTES`, 오류 코드 `app_release_not_found` 404·`app_release_changed` 409(`400 invalid_request`는 기존), 10절 릴리스 폴더(DB 밖, 게시 스크립트 소유), 0.3절 이진 응답 예시 형식, 예시 6개(`plugin/app-release-ok.json`, `plugin/app-release-not-found.json`, `plugin/app-release-archive-ok.json`, `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json`)를 더했다. 예시 파일은 모두 203개(`hermes/` 42, `plugin/` 161, 그중 `plugin/`의 http 예시 148개)다. `/health`와 이벤트는 그대로다.
+- **hejo-v1-2(주제와 첫 글 한 번에 만들기, 담당 직원이 제목을 정함).** 경로 1행(`POST /projects/{project_id}/topics/start`, 경로 표 47행), 6절 **주제와 첫 글 한 번에 만들기**(요청·응답·받는 직원·첨부 합계 16 MiB·처리 순서와 '4xx는 커밋 전에만'·실패 시 아무것도 저장하지 않음·`(project_id, client_message_id)` 24시간 멱등·임시 제목 규칙과 기대값 표), `PATCH /topics/{topic_id}`와 프로젝트 삭제가 제목 대기 표시를 지운다는 한 줄씩, 9.5절 첫 전달 제목 안내(붙이는 조건·자리·안내의 모양·표식 줄·떼는 기준과 제목 적용 기준의 분리), 10절 `meta` 키 두 종류(`topic_title_pending:<topic_id>`, `topic_start:<project_id>:<client_message_id>`, 표·열·스키마 번호 그대로), 11.3절 `renamed` 설명과 11.4절 11항(시작 경로의 이벤트 순서, 멱등 재전송은 이벤트 없음, 직원 제목 적용의 `renamed`), 상수 2개(`TOPIC_DERIVED_TITLE_MAX_CHARS`·`TITLE_MARK_SCAN_MAX_CHARS`), 예시 4개(`plugin/topics-start-ok.json`, `plugin/topics-start-attachment.json`, `plugin/topics-start-no-recipient.json`, `plugin/topics-start-invalid.json`)를 더했다. 새 이벤트 종류·새 `reason`·새 오류 코드·`Topic`·`Message` 필드는 없다. 기존 경로의 동작·응답·예시는 그대로다. 예시 파일은 모두 207개(`hermes/` 42, `plugin/` 165, 그중 `plugin/`의 http 예시 152개)다. 명세 원본은 `docs/changes/hejo-v1-2/handoff.md` 3절이다.
 
 ## 16. 구현 참고 (10단계, 계약 본문이 아님)
 
