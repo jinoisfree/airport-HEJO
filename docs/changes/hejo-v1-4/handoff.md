@@ -1,5 +1,7 @@
 # hejo-v1-4 인계서: 고객 카드 승인 대기를 주제 목록에 `HOLDING`으로 표시
 
+보완 1 (2026-12-12, 계획 검증 1회차 지적 4건 수용: 카드 대기 주제의 순서를 바뀌지 않는 키로 바꾸고, 자동 보관 해제 경로의 순서·`card_topics` 경계·`GET /summary` 정의를 더했다). 처분은 [plan-review.md](plan-review.md).
+
 - 작업 ID: hejo-v1-4. 진행 방식: 병렬개발(현재 대화 위임). 작성일 2026-12-12. 상태: 사용자 승인(11번).
 - base_commit: 이 인계서를 담은 `docs:` 커밋(브랜치 `hejo/v1`, 그 부모는 `4c292413b245c3f763d4d091a865b9dd06d5e3fa`). 시작할 때 `git rev-parse HEAD`와 `git status --short`를 기록한다.
 - 위험도: **일반**. 공개 계약(주제·직원 상태 판정, `GET /pending` 응답)이 바뀌고 플러그인·앱 두 모듈을 고친다. 저장 구조·권한·인증은 건드리지 않고, 상태는 DB 사실에서 매번 계산하므로 커밋을 되돌리면 원래대로 돌아간다(이관 없음).
@@ -25,16 +27,17 @@
 - AC-02 [경계] 마지막 메시지가 다음이면 고객 카드 대기가 아니다: `next`에 `승인`이 없는 카드(`의견`·`종결`만, 빈 배열), 글만 있는 가져온 메시지, 읽지 못한 카드(`card: null`), 사용자 메시지, 직원 답.
 - AC-03 [정상] 가져오기로 고객 카드 대기가 되면 이벤트가 `message.created` → `agent.status`(바뀌면) → `topic.updated`(`reason: "status"`, `takeoff: false`) 순서로 나간다.
 - AC-04 [정상] 사장이 버튼이나 글을 보내면 마지막 메시지가 사용자 메시지가 되므로 기존 규칙대로 `BOARDING`이 되고, 전달이 끝났을 때 고객 카드 대기가 아니면 `DEPARTED`(이륙)다. 그 뒤 버튼 없는 카드가 들어와도 상태는 바뀌지 않는다.
-- AC-05 [경계] 가져오기 때문에 `HOLDING`에서 `DEPARTED`로 바뀌는 경우(카드 뒤에 글만 있는 메시지나 `승인` 없는 카드가 들어옴)는 이륙이 아니다: `takeoff: false`이고 이륙 기록(`topic_departures`, `summary`의 오늘 이륙 수)에 남지 않는다.
+- AC-05 [경계] 가져오기 때문에 `HOLDING`에서 `DEPARTED`로 바뀌는 경우(카드 뒤에 글만 있는 메시지나 `승인` 없는 카드가 들어옴)는 이륙이 아니다: `takeoff: false`이고 이륙 기록(`topic_departures`)에 남지 않는다. `GET /summary`의 `departed_today`는 `takeoff: true`인 `topic.updated`의 수이므로 이 전환을 세지 않는다.
 - AC-06 [경계] 전달이 도는 중에 승인 카드가 들어오면 그때부터 `HOLDING`이고(`HOLDING`이 `BOARDING`보다 앞 순위), 전달이 끝나도 `HOLDING` 그대로이며 이륙 이벤트는 없다.
+- AC-14 [경계] **고객이 다시 문의해 자동으로 보관이 풀리는 경로**(가져오기가 보관된 주제에 새 대상 행을 찾았을 때)의 이벤트 순서: `agent.status`(보관 해제로 직원 상태가 바뀌면) → `topic.updated`(`reason: "unarchived"`, `takeoff: false`) → 새 메시지마다 `message.created` → `agent.status`(바뀌면) → `topic.updated`(바뀌면, `takeoff: false`). 보관 당시 마지막 메시지가 승인 카드였다면 보관 해제 시점에 직원이 `HOLDING`으로 돌아오고, 뒤이은 새 메시지가 승인 카드가 아니면 다시 내려간다.
 - AC-07 [정상·경계] `Member.status`: 그 프로젝트의 **보관되지 않은** 주제 중 고객 카드 대기인 것이 있고 그 카드 메시지의 `author_profile`이 이 직원이면 `HOLDING`이다. 고객 카드 대기 주제는 보관할 수 있다(`topic_busy` 아님). 보관하면 주제 상태는 `HOLDING` 그대로이고 직원 상태에서만 빠진다(바뀌면 `agent.status`가 `topic.updated`보다 먼저 나간다). 보관 해제하면 다시 센다.
 - AC-09 [유지] 허락·질문의 기존 판정·이벤트·`/pending`의 `items`·`count`는 바뀌지 않는다.
 
 ### REQ-HV14-02 '내 답 필요 N'이 고객 카드 대기 주제를 센다 (갈래 K·P·A)
 
-- AC-08 [정상·경계] `GET /pending` 응답에 `card_topics: [{project_id, topic_id}]`가 항상 있다. 보관되지 않은 고객 카드 대기 주제를 그 카드 메시지의 `created_at` 오름차순(같으면 주제가 만들어진 순서)으로 담는다. `project_id`·`topic_id` 필터를 따르고, `kind`를 주면 `[]`이다. 최대 `PENDING_MAX_ITEMS`개이고 넘치면 `truncated: true`(`items`나 `card_topics` 중 하나라도 잘렸으면 참). `count`는 `items` 수 그대로다. 허락 대기와 카드 대기가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다.
-- AC-10 [정상] 앱의 '내 답 필요 N'(위쪽 막대, 펫 숫자 배지)은 `items`와 `card_topics`를 합친 서로 다른 주제 수다. 누르면 대기 항목의 주제들(지금 순서) 다음에 카드 대기 주제들 순서로 이동하고 끝에서 처음으로 돌아온다.
-- AC-11 [정상·경계] 앱은 `topic.updated`로 카드 대기 목록을 이어 간다: 보관되지 않았고 `status == HOLDING`이고 `pending_count == 0`이면 넣고(이미 있으면 그대로), 그 밖이면 뺀다. 다시 연결하면 `GET /pending`으로 바꿔 넣는다.
+- AC-08 [정상·경계] `GET /pending` 응답에 `card_topics: [{project_id, topic_id, created_at}]`가 항상 있다(`created_at`은 그 **주제**의 `Topic.created_at`). 보관되지 않은 고객 카드 대기 주제를 주제 `created_at` 오름차순, 같으면 `topic_id` 문자열 오름차순으로 담는다. 이 순서는 새 카드가 들어와도 바뀌지 않는다(주제가 대기 목록에 있는 동안 키가 변하지 않는다). `project_id`·`topic_id` 필터를 따르고, `kind`를 주면 `[]`이다. 최대 `PENDING_MAX_ITEMS`개(순서의 앞에서부터)이고 넘치면 `truncated: true`(`items`나 `card_topics` 중 하나라도 잘렸으면 참). `count`는 `items` 수 그대로다. 허락 대기와 카드 대기가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다.
+- AC-10 [정상] 앱의 '내 답 필요 N'(위쪽 막대, 펫 숫자 배지)은 `items`와 `card_topics`를 합친 서로 다른 주제 수다. 누르면 대기 항목의 주제들(지금 순서) 다음에 카드 대기 주제들(AC-08의 순서: 주제 `created_at`, `topic_id`)로 이동하고 끝에서 처음으로 돌아온다. 이벤트로 이어 간 목록과 다시 연결해 `GET /pending`으로 받은 목록의 순서가 같다.
+- AC-11 [정상·경계] 앱은 `topic.updated`로 카드 대기 목록을 이어 간다: 보관되지 않았고 `status == HOLDING`이고 `pending_count == 0`이면 넣고(이미 있으면 그대로), 그 밖이면 뺀다. 넣을 때 `topic.created_at`·`topic.id`로 AC-08의 순서 자리에 넣는다(끝에 붙이지 않는다). 다시 연결하면 `GET /pending`으로 바꿔 넣는다.
 - AC-12 [경계] 응답에 `card_topics` 키가 없으면(옛 플러그인) 앱은 `[]`로 읽는다.
 - AC-13 [유지] 펫의 자세 신호 `asked`(폰 흔들기)와 허락 말풍선은 지금처럼 허락·질문 대기 항목만 본다. 카드 대기만 있을 때 `asked`는 거짓이다.
 
@@ -49,20 +52,21 @@
 ## 4. 변경 뒤 책임과 흐름
 
 - **판정의 단일 위치:** '고객 카드 대기'는 `plugin/hejo_app/status.py` 한 곳에서만 판정한다. 주제 상태, 직원 상태, `GET /pending`의 `card_topics`가 모두 그 판정을 쓴다. 다른 파일에 같은 조건을 다시 쓰지 않는다. 버튼 글자는 `constants.py`의 `CUSTOMER_CARD_APPROVE_LABEL` 하나다.
-- **알림:** 가져오기(`customer_channel._import`)는 메시지를 넣은 뒤 `announcer.agent`(카드를 쓴 프로필) → `announcer.topic` 순서로 부르고, 이 경로의 `topic.updated`는 이륙으로 치지 않게 한다(이륙 기록도 넣지 않는다). 보관·보관 해제(`service.py`)도 직원 상태가 바뀔 수 있으므로 `announcer.agent`를 먼저 부른다. 사장이 보내는 경로(`engine.py`)는 이미 `agent` → `topic` 순서로 부르므로 고칠 필요가 없을 것으로 본다.
+- **알림:** 가져오기(`customer_channel._import`)는 자동 보관 해제 때 `announcer.agent` → `announcer.topic` 순서로 부르고(AC-14), 메시지를 넣은 뒤 `announcer.agent`(카드를 쓴 프로필) → `announcer.topic` 순서로 부르고, 이 경로(자동 보관 해제 포함)의 `topic.updated`는 이륙으로 치지 않게 한다(이륙 기록도 넣지 않는다). 보관·보관 해제(`service.py`)도 직원 상태가 바뀔 수 있으므로 `announcer.agent`를 먼저 부른다. 사장이 보내는 경로(`engine.py`)는 이미 `agent` → `topic` 순서로 부르므로 고칠 필요가 없을 것으로 본다.
 - **앱:** `GET /pending`의 `card_topics`와 `topic.updated`가 `PendingBoard`로 들어가고, `PendingBoard`가 '내 답 필요'의 주제 목록(합집합)을 만든다. `AttentionNavigator`와 펫 숫자 배지는 그 목록만 읽는다. 주제 목록 줄·채팅 머리줄·프로젝트 박스는 `Topic.status`·`Project.status`를 그대로 그리므로 화면 코드는 고치지 않는다.
 
 시험이 부르는 이름(이름과 뜻만 고정, 내부 구현은 자유):
 
 ```swift
 // HejoCore
-public struct CardTopic: Sendable, Equatable, Codable {   // JSON: project_id, topic_id
+public struct CardTopic: Sendable, Equatable, Codable {   // JSON: project_id, topic_id, created_at
     public var projectID: String
     public var topicID: String
-    public init(projectID: String, topicID: String)
+    public var createdAt: String          // 주제의 created_at(계약의 ts 문자열 그대로, 글자 순서 = 시간 순서)
+    public init(projectID: String, topicID: String, createdAt: String)
 }
 // PendingList.cardTopics: [CardTopic]   (JSON `card_topics`, 키가 없으면 [])
-// PendingBoard.cardTopics: [CardTopic]  (읽기 전용)
+// PendingBoard.cardTopics: [CardTopic]  (읽기 전용, 항상 (createdAt, topicID) 오름차순)
 // PendingBoard.init(items:truncated:cardTopics:)  (cardTopics 기본값 [])
 // PendingBoard.topicIDsNeedingAnswer / needsAnswerCount  → 대기 항목의 주제들 다음에 카드 대기 주제들(중복 없음)
 // PendingBoard.apply(_:)  → .topicUpdated도 반영(AC-11)
@@ -103,14 +107,16 @@ public struct CardTopic: Sendable, Equatable, Codable {   // JSON: project_id, t
 | T-P5 | 05 | 같은 파일 | `HOLDING` 주제에 글만 있는 행을 가져온다: `DEPARTED`가 되고 그 `topic.updated`는 `takeoff: false`. `summary`의 오늘 이륙 수가 가져오기 전과 같다 |
 | T-P6 | 06 | 같은 파일 | 전달이 도는 중(대역 Hermes를 멈춰 둔 상태)에 승인 카드를 가져온다: 그때 `HOLDING`. 전달을 끝낸 뒤에도 `HOLDING`이고 `takeoff: true`인 이벤트가 없다 |
 | T-P7 | 07 | 같은 파일 | 연결 프로필의 `Member.status == "HOLDING"`, 다른 멤버는 `STANDBY`. 그 주제 보관 요청이 200이고 주제 `status`는 `HOLDING` 그대로, 연결 프로필은 `STANDBY`가 되며 `agent.status`가 `topic.updated`(`reason: "archived"`, `takeoff: false`)보다 먼저 나간다. 보관 해제하면 다시 `HOLDING` |
-| T-P8 | 08 | 같은 파일 | `GET /pending`: 카드 대기 주제 둘(카드 시각이 다른)일 때 `card_topics`가 시각 순서의 `{project_id, topic_id}` 둘이고 `items == []`, `count == 0`, `truncated == false`. `kind=approval`이면 `card_topics == []`. 다른 프로젝트 `project_id`면 `[]`, `topic_id`를 주면 그 주제만. 보관된 주제는 빠진다. 허락 대기와 카드 대기가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다 |
+| T-P8 | 08 | 같은 파일 | `GET /pending`: 카드 대기 주제 둘(주제 A가 B보다 먼저 만들어짐)일 때 `card_topics`가 `[A, B]` 순서의 `{project_id, topic_id, created_at}` 둘이고(`created_at`은 각 주제의 `created_at`). **A에 새 승인 카드가 더 들어와 A의 카드가 B의 카드보다 늦어져도 순서는 `[A, B]` 그대로다.** `items == []`, `count == 0`, `truncated == false`. `kind=approval`이면 `card_topics == []`. 다른 프로젝트 `project_id`면 `[]`, `topic_id`를 주면 그 주제만. 보관된 주제는 빠진다. 허락 대기와 카드 대기가 함께 있는 주제는 `items`와 `card_topics` 양쪽에 나온다 |
+| T-P10 | 14 | 같은 파일 | 승인 카드가 마지막인 고객 주제를 보관한다(연결 프로필 `STANDBY`). 고객의 글만 있는 새 행을 가져온다. 그 주기의 이벤트가 정확히 이 순서다: `agent.status`(`HOLDING`, `previous: "STANDBY"`) → `topic.updated`(`reason: "unarchived"`, `topic.status: "HOLDING"`, `takeoff: false`) → `message.created` → `agent.status`(`STANDBY`, `previous: "HOLDING"`) → `topic.updated`(`reason: "status"`, `topic.status: "DEPARTED"`, `takeoff: false`). 오늘 이륙 수는 그대로다. 같은 준비에서 새 행이 승인 카드이면: `agent.status`(`HOLDING`) → `topic.updated`(`unarchived`, `HOLDING`) → `message.created`이고 그 뒤 `agent.status`와 `reason: "status"`인 `topic.updated`는 나가지 않는다 |
+| T-P11 | 08 | 같은 파일 | (가) 같은 초에 만들어진(`created_at`이 같은) 카드 대기 주제 둘: `card_topics`가 `topic_id` 문자열 오름차순이다(시험은 고정 시계로 같은 `created_at`을 만들고 두 id를 직접 비교해 기대 순서를 정한다). (나) 카드 대기 주제가 정확히 `PENDING_MAX_ITEMS`(200)개: `card_topics` 200개, `truncated == false`. (다) 201개(대기 항목은 없음): `card_topics`가 순서의 앞 200개와 같고(201번째 주제가 없음을 id로 확인) `truncated == true`, `items == []`, `count == 0`. 주제 수는 상수를 바꾸지 않고 대역 고객 세션으로 실제로 만든다 |
 | T-P9 | 09 | 기존 시험 | `plugin/tests` 전체가 통과한다. 고치는 기존 시험은 옛 계약(카드가 상태를 바꾸지 않음)을 단정하던 것뿐이고, 고친 시험 이름과 이유를 보고서에 적는다 |
-| T-C1 | 12 | `apps/macos/HejoCore/Tests/HejoCoreTests/CardHoldingTests.swift`(새 파일) | `PendingList` 디코드: `card_topics` 둘이 든 JSON → `cardTopics` 둘(순서 유지). 키가 없는 JSON → `[]`. 예시 `pending-list-ok.json`의 `cardTopics`가 예시와 같은 수 |
+| T-C1 | 12 | `apps/macos/HejoCore/Tests/HejoCoreTests/CardHoldingTests.swift`(새 파일) | `PendingList` 디코드: `card_topics` 둘이 든 JSON → `cardTopics` 둘(순서 유지, `createdAt` 포함). 키가 없는 JSON → `[]`. 예시 `pending-list-ok.json`의 `cardTopics`가 예시와 같은 수 |
 | T-C2 | 10 | 같은 파일 | 주제 A의 대기 항목 1개 + `cardTopics` [A, B] → `topicIDsNeedingAnswer == [A, B]`, `needsAnswerCount == 2` |
-| T-C3 | 11 | 같은 파일 | `apply(.topicUpdated)`: (가) 보관 안 됨·`HOLDING`·`pendingCount 0` → 들어간다. 같은 이벤트를 다시 넣어도 하나. (나) 같은 주제 `BOARDING` → 빠진다. (다) `HOLDING`·`pendingCount 1` → 들어가지 않는다(있었으면 빠진다). (라) 보관됨·`HOLDING`·`pendingCount 0` → 빠진다. (마) `PAGING`·`DEPARTED` → 빠진다 |
+| T-C3 | 11 | 같은 파일 | `apply(.topicUpdated)`: (가) 보관 안 됨·`HOLDING`·`pendingCount 0` → 들어간다. 같은 이벤트를 다시 넣어도 하나. (나) 같은 주제 `BOARDING` → 빠진다. (다) `HOLDING`·`pendingCount 1` → 들어가지 않는다(있었으면 빠진다). (라) 보관됨·`HOLDING`·`pendingCount 0` → 빠진다. (마) `PAGING`·`DEPARTED` → 빠진다. (바) **순서**: 주제 A(`created_at` 이른 쪽)와 B. B의 이벤트가 먼저, A의 이벤트가 나중에 와도 `cardTopics`의 주제 순서는 `[A, B]`. `created_at`이 같으면 `topicID` 오름차순. 이미 `[A, B]`인 상태에서 A의 `topic.updated`(`HOLDING`·`pendingCount 0`)가 다시 와도 `[A, B]`. (사) **재연결 전후 일치**: (바)의 이벤트로 만든 보드의 `topicIDsNeedingAnswer`가, 같은 두 주제를 서버 순서 `[A, B]`로 담은 `PendingList`에서 만든 보드의 값과 같다 |
 | T-A1 | 10 | `apps/macos/HejoApp/Tests/HejoAppTests/Terminal/AttentionNavigatorTests.swift`(추가) | 대기 항목(프로젝트 P1·주제 A) + 카드 대기(P2·B) → `targets == [(P1,A), (P2,B)]`. `next`는 A → B → A로 돈다. 카드 대기만 있으면 `targets == [(P2,B)]` |
 | T-A2 | 10·13 | `apps/macos/HejoApp/Tests/HejoAppTests/Pet/PetSignalsTests.swift`(추가) | `PetSnapshot`: 대기 항목 주제 A + `cardTopicIDs` [A, B] → `attentionCount == 2`. 연결됨·대기 항목 없음·`cardTopicIDs` [B] → `attentionCount == 1`이고 `PetSignals(snapshot).asked == false` |
-| T-A3 | 10·11 | `apps/macos/HejoApp/Tests/HejoAppTests/Terminal/CardHoldingFlowTests.swift`(새 파일, 기존 `Support/TerminalHarness`) | 대역 서버의 `GET /pending`이 `card_topics` 하나를 주면 `attentionCount == 1`이고 `jumpToNextAttention()`이 그 프로젝트·주제를 고른다. 그 주제의 `topic.updated`(`BOARDING`)가 오면 `attentionCount == 0`. `petSnapshot.cardTopicIDs`가 같은 값을 따른다 |
+| T-A3 | 10·11 | `apps/macos/HejoApp/Tests/HejoAppTests/Terminal/CardHoldingFlowTests.swift`(새 파일, 기존 `Support/TerminalHarness`) | 대역 서버의 `GET /pending`이 `card_topics` 하나를 주면 `attentionCount == 1`이고 `jumpToNextAttention()`이 그 프로젝트·주제를 고른다. 그 주제의 `topic.updated`(`BOARDING`)가 오면 `attentionCount == 0`. 이어서 주제 B, 그다음 더 일찍 만들어진 주제 A의 `topic.updated`(`HOLDING`·`pending_count 0`)가 오면 `jumpToNextAttention()`이 A → B → A 순서로 고르고, 대역 서버가 `card_topics` `[A, B]`를 주게 한 뒤 다시 연결(전체 다시 읽기)해도 같은 순서다. `petSnapshot.cardTopicIDs`가 같은 값을 따른다 |
 
 전체 확인(세 갈래가 끝난 뒤 구현 지휘가 한 번씩):
 
@@ -129,18 +135,18 @@ public struct CardTopic: Sendable, Equatable, Codable {   // JSON: project_id, t
 | 갈래 | 내용 | 담당 파일 | 선행 | 난이도 | 완료 조건 |
 | --- | --- | --- | --- | --- | --- |
 | K | 계약과 예시 | `docs/api-contract.md`, `docs/api-examples/`, `docs/changes/hejo-v1-4/impl-report-k.md` | 없음 | 보통 | `check-examples.py`·`check-private.sh` 종료 0 |
-| P | 플러그인 판정·알림·`/pending` | `plugin/hejo_app/`, `plugin/tests/`, `docs/changes/hejo-v1-4/impl-report.md` | K | 어려움 | T-P1~P9 통과 |
+| P | 플러그인 판정·알림·`/pending` | `plugin/hejo_app/`, `plugin/tests/`, `docs/changes/hejo-v1-4/impl-report.md` | K | 어려움 | T-P1~P11 통과 |
 | A | 앱 '내 답 필요' 집계 | `apps/macos/HejoCore/`, `apps/macos/HejoApp/`, `docs/changes/hejo-v1-4/impl-report-a.md` | K | 보통 | T-C1~C3, T-A1~A3와 두 패키지 `swift test` 통과 |
 
 갈래 K가 고칠 계약 내용(문장은 계약의 기존 문체를 따른다):
 
 1. 3절 상수 표에 `CUSTOMER_CARD_APPROVE_LABEL` = `승인`.
 2. 5절 `Topic.pending_count` 설명에 "고객 카드 대기는 세지 않는다"를 더한다.
-3. 6절 `GET /pending`: 응답을 `{items, count, truncated, card_topics}`로, AC-08의 규칙과 '내 답 필요 N'의 새 정의·이동 순서(AC-10).
-4. 6절 고객 채널 2항 끝 문장("주제 상태는 바뀌지 않는다")을 새 규칙으로 바꾼다: 가져온 뒤 8절대로 다시 판정하고 이벤트 순서는 AC-03, 이 경로의 `topic.updated`는 항상 `takeoff: false`.
+3. 6절 `GET /pending`: 응답을 `{items, count, truncated, card_topics}`로, AC-08의 규칙과 '내 답 필요 N'의 새 정의·이동 순서(AC-10). 6절 `GET /summary`의 `departed_today` 정의를 "`takeoff: true`인 `topic.updated`의 수"로 맞추고, 고객 채널 가져오기 때문에 `DEPARTED`가 된 전환은 `takeoff: false`라서 세지 않는다고 적는다(지금 문장은 모든 비-`DEPARTED` → `DEPARTED` 전환을 센다고 읽힌다). 8절 파생 규칙의 이륙 정의, 11.3절 `takeoff` 설명과 같은 뜻이 되게 한다.
+4. 6절 고객 채널 1항 **유일성**의 되살리기 문장을 AC-14의 순서로 고친다. 6절 고객 채널 2항 끝 문장("주제 상태는 바뀌지 않는다")을 새 규칙으로 바꾼다: 가져온 뒤 8절대로 다시 판정하고 이벤트 순서는 AC-03, 이 경로의 `topic.updated`는 항상 `takeoff: false`.
 5. 8절: 주제 상태 표 1순위와 직원 상태 표 1순위에 고객 카드 대기를 더하고(AC-01·07), 용어 정의(2절의 **고객 카드 대기**)를 넣는다. 파생 규칙의 '내 답 필요 N', 이륙 예외(AC-05), "고객 주제" 항목을 새 규칙으로 바꿔 쓴다. `status == HOLDING`이고 `pending_count == 0`이면 고객 카드 대기뿐인 주제라는 클라이언트 규칙(AC-11)과 보관 규칙(AC-07)을 적는다.
 6. 11.3절 `topic.updated`의 `takeoff` 설명과 11.4절의 고객 채널 순서 항목을 위와 맞춘다.
-7. 예시: `plugin/pending-list-ok.json`의 응답에 `card_topics`(항목 1개, 기존 예시의 고객 주제 id를 쓴다)를 더한다. **새 예시 파일은 만들지 않는다**(예시 수를 세는 시험이 있다). 14절 표의 그 행 설명과 15절 자체 점검 기록에 이번 변경을 적는다. 다른 예시 중 "마지막 메시지가 승인 카드인데 주제 상태가 `DEPARTED`"인 것이 있으면 새 규칙에 맞게 고친다.
+7. 예시: `plugin/pending-list-ok.json`의 응답에 `card_topics`(항목 1개 `{project_id, topic_id, created_at}`, 기존 예시의 고객 주제 id를 쓴다)를 더한다. **새 예시 파일은 만들지 않는다**(예시 수를 세는 시험이 있다). 14절 표의 그 행 설명과 15절 자체 점검 기록에 이번 변경을 적는다. 다른 예시 중 "마지막 메시지가 승인 카드인데 주제 상태가 `DEPARTED`"인 것이 있으면 새 규칙에 맞게 고친다.
 
 공통 금지와 규칙:
 
