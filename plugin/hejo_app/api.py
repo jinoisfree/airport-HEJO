@@ -309,6 +309,25 @@ async def summary(request: Request) -> Response:
 
 
 # -- 앱 자체 갱신(계약 6절) ------------------------------------------------------------------------------------------
+class ExactLengthResponse(StreamingResponse):
+    """`Content-Length`가 정해진 조각 응답. 조각이 그보다 짧게 끝나면 마지막 본문 메시지를 보내지 않고 돌아간다. ASGI 서버는 끝맺지
+    않은 응답의 연결을 끊고(uvicorn은 트레이스백 없이 한 줄만 남긴다), 클라이언트는 짧은 본문을 크기·해시로 버린다. 끝맺음 메시지를 보내면 서버가
+    `Content-Length` 불일치를 예외로 만든다."""
+
+    def __init__(self, content: Any, length: int, **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self.length = length
+
+    async def stream_response(self, send: Any) -> None:
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        sent = 0
+        async for chunk in self.body_iterator:
+            sent += len(chunk)
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        if sent == self.length:
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
 @router.get("/app/release", include_in_schema=False)
 async def app_release(request: Request) -> Response:
     return _ok(await _svc().app_release())
@@ -317,8 +336,9 @@ async def app_release(request: Request) -> Response:
 @router.get("/app/release/archive", include_in_schema=False)
 async def app_release_archive(request: Request) -> Response:
     release, chunks, close = await _svc().app_release_archive(_query(request))
-    return StreamingResponse(
+    return ExactLengthResponse(
         chunks,
+        release.size,
         media_type="application/zip",
         headers={"Content-Length": str(release.size), "Cache-Control": "private, no-store"},
         background=BackgroundTask(close),  # 본문을 끝까지 읽지 않고 끝난 응답에서도 핸들을 닫는다

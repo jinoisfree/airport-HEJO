@@ -1,8 +1,12 @@
 """게시 스크립트 `scripts/package/publish-app.sh`(계약 10절 릴리스 폴더): 자체 시험이 통과하고, 두 번 게시하면 압축 파일이 하나만
-남으며 플러그인이 재시작 없이 그 릴리스를 내준다. 모든 게시는 임시 `HERMES_HOME`에만 한다(swift 빌드 없음, `--zip`)."""
+남으며 플러그인이 재시작 없이 그 릴리스를 내준다. 같은 빌드를 --force로 다시 게시하면 다른 이름으로 두고 플러그인이 그것을 내준다.
+빌드 번호 규칙(`release_rules.py`)과 build-app.sh가 그 규칙으로 빌드 전에 거부하는지(swift 빌드 없음). 모든 게시는 임시 `HERMES_HOME`에만 한다(swift 빌드 없음, `--zip`)."""
 
 from __future__ import annotations
 
+import datetime
+import hashlib
+import importlib.util
 import os
 import plistlib
 import shutil
@@ -16,6 +20,8 @@ from app_release_util import releases_dir
 from harness import REPO_ROOT, async_test, make_env
 
 SCRIPT = REPO_ROOT / "scripts" / "package" / "publish-app.sh"
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "package" / "build-app.sh"
+RULES = REPO_ROOT / "scripts" / "package" / "release_rules.py"
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("python3") is None, reason="bash·python3 필요")
 
@@ -54,3 +60,95 @@ async def test_two_publishes_keep_one_archive_and_the_plugin_serves_the_newest(t
             assert info["build"] == build
             r = await env.get("/app/release/archive", build=build)
             assert r.status_code == 200 and r.content == (tmp_path / f"{build}.zip").read_bytes()
+
+
+@async_test
+async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_serves_it(tmp_path):
+    build = "202601010000"
+    first = _fake_zip(tmp_path / "first.zip", build)
+    second = tmp_path / "second.zip"
+    with zipfile.ZipFile(second, "w") as zf:
+        zf.writestr("HEJO.app/Contents/Info.plist",
+                    plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": build, "HejoBuildCommit": "a1b2c3d"}))
+        zf.writestr("HEJO.app/Contents/MacOS/HejoApp", b"other bytes")
+    async with make_env(tmp_path / "h") as env:
+        def publish(path: Path, *extra: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--zip", str(path), *extra],
+                                  capture_output=True, text=True, timeout=60, env=_env(env.home))
+        assert publish(first).returncode == 0
+        refused = publish(second)
+        assert refused.returncode == 4 and "다른 내용으로 이미 게시되어 있다" in refused.stderr
+        assert (await env.get("/app/release/archive", build=build)).content == first.read_bytes()
+        assert publish(second, "--force").returncode == 0
+        sha8 = hashlib.sha256(second.read_bytes()).hexdigest()[:8]
+        assert sorted(p.name for p in releases_dir(env.home).glob("*.zip")) == [f"HEJO-0.1.0-{build}-{sha8}.zip"]
+        r = await env.get("/app/release/archive", build=build)
+        assert r.status_code == 200 and r.content == second.read_bytes()
+
+
+# -- 빌드 번호 규칙(release_rules.py, build-app.sh와 publish-app.sh가 함께 쓴다) ----------------------------------------
+def _rules():
+    spec = importlib.util.spec_from_file_location("release_rules", RULES)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("202601010000", True), ("202402291159", True), ("209912312359", True), ("202412312359", True),
+    ("0", False), ("1", False), ("20260101000", False), ("2026010100000", False), ("999999999999", False),
+    ("202302010000", False), ("210001010000", False), ("202600010000", False), ("202613010000", False),
+    ("202602300000", False), ("202502290000", False), ("202601320000", False), ("202601012400", False),
+    ("202601010060", False), ("2026-1010000", False), (202601010000, False),
+])
+def test_build_number_rule(value, ok):
+    assert (_rules().build_problem(value) is None) is ok
+
+
+def test_future_build_rule_allows_ten_minutes_of_slack():
+    rules = _rules()
+    now = datetime.datetime(2026, 12, 31, 23, 55, tzinfo=datetime.timezone.utc)
+    assert rules.future_problem("202701010005", now) is None
+    assert rules.future_problem("202701010006", now) is not None
+    assert rules.future_problem("202601010000", now) is None
+
+
+def test_archive_name_rule():
+    rules = _rules()
+    for name in ("HEJO-0.1.0-202601010000.zip", "HEJO-0.1.0-202601010000-0123abcd.zip", "HEJO-1.0-rc1-202601010000.zip"):
+        assert rules.is_archive_name(name), name
+    for name in ("notes.zip", "HEJO-0.1.0-1.zip", "HEJO-0.1.0-202601010000.zip.tmp", "HEJO-0.1.0-202601010000-0123ABCD.zip",
+                 "x/HEJO-0.1.0-202601010000.zip", ".publish-zip-0123456789ab.tmp", "HEJO--202601010000.zip"):
+        assert not rules.is_archive_name(name), name
+
+
+def _fake_source(root: Path) -> Path:
+    package = root / "apps" / "macos" / "HejoApp"
+    package.mkdir(parents=True)
+    (package / "Package.swift").write_text("// swift build가 돌면 안 되는 가짜 패키지\n")
+    return root
+
+
+@pytest.mark.parametrize("value", ["999999999999", "202602300000", "12", "abc"])
+def test_build_app_refuses_an_invalid_hejo_build_before_building(tmp_path, value):
+    source = _fake_source(tmp_path / "src")
+    env = dict(os.environ, HEJO_BUILD=value)
+    result = subprocess.run(["bash", str(BUILD_SCRIPT), "--source", str(source), "--out", str(tmp_path / "out")],
+                            capture_output=True, text=True, timeout=60, env=env)
+    assert result.returncode == 1 and "HEJO_BUILD가 올바르지 않다" in result.stderr
+    assert "release 빌드" not in result.stdout
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git 필요")
+def test_build_app_refuses_a_commit_time_outside_the_rule(tmp_path):
+    source = _fake_source(tmp_path / "src")
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="user@example.com", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="user@example.com", GIT_COMMITTER_DATE="2001-01-01T00:00:00Z", GIT_AUTHOR_DATE="2001-01-01T00:00:00Z",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    env.pop("HEJO_BUILD", None)
+    for cmd in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", str(source), *cmd], check=True, env=env, capture_output=True)
+    result = subprocess.run(["bash", str(BUILD_SCRIPT), "--source", str(source), "--out", str(tmp_path / "out")],
+                            capture_output=True, text=True, timeout=60, env=env)
+    assert result.returncode == 1 and "커밋 시각으로 만든 빌드 번호가 올바르지 않다" in result.stderr
+    assert "release 빌드" not in result.stdout
