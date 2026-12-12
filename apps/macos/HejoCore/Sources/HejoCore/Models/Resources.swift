@@ -788,16 +788,52 @@ public enum Pending: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
-/// `GET /pending`의 응답. 오래된 것부터 최대 `PENDING_MAX_ITEMS`개.
+/// `GET /pending`의 `card_topics` 한 줄: 보관되지 않은 고객 카드 대기 주제(계약 6절, hejo-v1-4).
+public struct CardTopic: Sendable, Equatable, Codable {
+    public var projectID: String
+    public var topicID: String
+    /// 그 **주제**의 `created_at`(카드 메시지의 시각이 아니다). 계약의 ts 문자열 그대로라 글자 순서가 시간 순서다.
+    public var createdAt: String
+
+    public init(projectID: String, topicID: String, createdAt: String) {
+        self.projectID = projectID
+        self.topicID = topicID
+        self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case projectID = "project_id"
+        case topicID = "topic_id"
+        case createdAt = "created_at"
+    }
+}
+
+/// `GET /pending`의 응답. `items`는 오래된 것부터 최대 `PENDING_MAX_ITEMS`개.
 public struct PendingList: Sendable, Equatable, Codable {
     public var items: [Pending]
     public var count: Int
     public var truncated: Bool
+    /// 고객 카드 대기 주제(주제 `created_at`, `topic_id` 오름차순). 키가 없는 응답(옛 플러그인)은 `[]`.
+    public var cardTopics: [CardTopic]
 
-    public init(items: [Pending], count: Int? = nil, truncated: Bool = false) {
+    public init(items: [Pending], count: Int? = nil, truncated: Bool = false, cardTopics: [CardTopic] = []) {
         self.items = items
         self.count = count ?? items.count
         self.truncated = truncated
+        self.cardTopics = cardTopics
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case items, count, truncated
+        case cardTopics = "card_topics"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = try c.decode([Pending].self, forKey: .items)
+        count = try c.decode(Int.self, forKey: .count)
+        truncated = try c.decode(Bool.self, forKey: .truncated)
+        cardTopics = try c.decodeIfPresent([CardTopic].self, forKey: .cardTopics) ?? []
     }
 }
 

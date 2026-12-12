@@ -56,6 +56,7 @@ extension TerminalModel {
                                 boardingMembers: project.members.filter { $0.status == .boarding }.map(\.displayName))
         }
         snapshot.pending = pending.items
+        snapshot.cardTopicIDs = pending.cardTopics.map(\.topicID)
         for project in projects.items { for member in project.members { snapshot.names[member.profile] = member.displayName } }
         snapshot.selectedTopicID = selectedTopicID
         snapshot.selectedTopicStatus = selectedTopic?.status

@@ -44,6 +44,18 @@ import Testing
         #expect(snapshot.attentionCount == 2)
     }
 
+    // T-A2(hejo-v1-4 AC-10·13): 숫자 배지는 대기 항목과 카드 대기를 합친 서로 다른 주제 수. 카드 대기만으로는 asked가 켜지지 않는다.
+    @Test func t_a2_attentionCountIncludesCardTopicsButAskedDoesNot() {
+        var both = PetFixtures.snapshot(pending: [PetFixtures.approval("a", topic: "A")])
+        both.cardTopicIDs = ["A", "B"]
+        #expect(both.attentionCount == 2)
+
+        var cardsOnly = PetFixtures.snapshot(connected: true, pending: [])
+        cardsOnly.cardTopicIDs = ["B"]
+        #expect(cardsOnly.attentionCount == 1)
+        #expect(PetSignals(cardsOnly).asked == false)
+    }
+
     // 규칙: 보낸 직후 손 흔들기는 지금 주제에 사용자 메시지가 새로 생길 때만. 처음 읽어 온 것과 주제 바뀜은 제외.
     @Test func sendDetectorWavesOnlyForNewUserMessage() {
         var detector = PetSendDetector()

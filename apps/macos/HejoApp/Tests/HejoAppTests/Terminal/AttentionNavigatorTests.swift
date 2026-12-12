@@ -61,6 +61,21 @@ import Testing
         #expect(AttentionNavigator.targets(from: PendingBoard()).isEmpty)
     }
 
+    // T-A1(hejo-v1-4 AC-10): 대기 항목의 주제들 다음에 카드 대기 주제들. 카드 대기 주제는 CardTopic의 프로젝트로 간다.
+    @Test func t_a1_cardTopicsFollowPendingTopicsAndUseCardProject() {
+        let mixed = PendingBoard(
+            items: [approval("p1", project: "P1", topic: "A")],
+            cardTopics: [CardTopic(projectID: "P2", topicID: "B", createdAt: "2026-01-01T00:00:00Z")])
+        let targets = AttentionNavigator.targets(from: mixed)
+        #expect(targets == [AttentionTarget(projectID: "P1", topicID: "A"), AttentionTarget(projectID: "P2", topicID: "B")])
+        #expect(AttentionNavigator.next(after: nil, in: targets)?.topicID == "A")
+        #expect(AttentionNavigator.next(after: "A", in: targets)?.topicID == "B")
+        #expect(AttentionNavigator.next(after: "B", in: targets)?.topicID == "A")
+
+        let cardsOnly = PendingBoard(cardTopics: [CardTopic(projectID: "P2", topicID: "B", createdAt: "2026-01-01T00:00:00Z")])
+        #expect(AttentionNavigator.targets(from: cardsOnly) == [AttentionTarget(projectID: "P2", topicID: "B")])
+    }
+
     // 규칙: 응답으로 대기가 풀리면 그 주제는 이동 대상에서 빠진다.
     @Test func resolvedTopicLeavesTheCycle() {
         var board = board

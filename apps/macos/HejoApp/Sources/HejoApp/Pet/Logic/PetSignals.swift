@@ -62,8 +62,11 @@ struct PetSnapshot: Equatable {
     /// 지금 주제에서 쓰는 중인 직원 답의 최신 활동(도구·스킬·생각). 진행 중(`running`)인 것만 담는다.
     var activity: ActivityLine?
 
-    /// 말풍선 배지에 쓰는 '내 답 필요 N'(답이 필요한 주제 수).
-    var attentionCount: Int { Set(pending.map(\.topicID)).count }
+    /// 고객 카드 대기 주제 id(`PendingBoard.cardTopics` 순서). 자세·말풍선에는 쓰지 않고 숫자 배지에만 센다.
+    var cardTopicIDs: [String] = []
+
+    /// 말풍선 배지에 쓰는 '내 답 필요 N'(대기 항목과 카드 대기를 합친 서로 다른 주제 수).
+    var attentionCount: Int { Set(pending.map(\.topicID) + cardTopicIDs).count }
 
     func displayName(_ profile: String?) -> String {
         guard let profile else { return "직원" }

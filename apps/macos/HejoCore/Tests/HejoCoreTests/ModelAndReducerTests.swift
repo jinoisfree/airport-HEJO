@@ -174,8 +174,9 @@ struct PendingBoardTests {
         let example = try ExampleFiles.load("plugin", "pending-list-ok.json")
         let list = try JSONDecoder().decode(PendingList.self, from: JSONEncoder().encode(example.response))
         let board = PendingBoard(list: list)
-        #expect(board.needsAnswerCount == 2 && !board.truncated)
-        #expect(board.topicIDsNeedingAnswer == ["topic_example_1", "topic_example_3"])
+        // hejo-v1-4: 예시에 고객 카드 대기 주제(card_topics) 1개가 더해져 대기 항목의 주제 둘 다음에 온다.
+        #expect(board.needsAnswerCount == 3 && !board.truncated)
+        #expect(board.topicIDsNeedingAnswer == ["topic_example_1", "topic_example_3", "topic_example_11"])
     }
 }
 
