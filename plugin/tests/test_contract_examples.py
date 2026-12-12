@@ -77,8 +77,18 @@ def registered_routes() -> set[tuple[str, str]]:
         path = getattr(route, "path", "")
         if path.startswith(MOUNT_PREFIX + "/"):
             for method in route.methods or ():
-                found.add((method, path[len(MOUNT_PREFIX):]))
+                # 라우터의 `{agent_profile}`은 계약 표의 `{profile}`이다(api.py 주석: Hermes 범위 의존성과 이름이 겹치지 않게)
+                found.add((method, path[len(MOUNT_PREFIX):].replace("{agent_profile}", "{profile}")))
     return found
+
+
+def test_no_route_parameter_is_named_profile():
+    """Hermes의 플러그인 라우트 범위 의존성은 `profile`이라는 이름의 경로·쿼리 값을 프로필 범위로 읽는다. HEJO 라우트는 그 이름을 쓰지 않는다."""
+    app = mounted_app()
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if path.startswith(MOUNT_PREFIX + "/"):
+            assert "{profile}" not in path, path
 
 
 def test_registered_routes_equal_contract_route_table():

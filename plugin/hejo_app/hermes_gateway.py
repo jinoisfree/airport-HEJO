@@ -111,7 +111,9 @@ def attach_with_cli(profile: str) -> AttachInfo:
     url, protocols = data.get("url"), data.get("protocols")
     if done.returncode != 0 or not isinstance(url, str) or not isinstance(protocols, list) or not protocols:
         state = data.get("state") if isinstance(data.get("state"), str) else "attach_failed"
-        raise unavailable("Hermes 게이트웨이가 준비되지 않았습니다.", f"gateway_{state}")
+        code = data.get("reason_code") if isinstance(data.get("reason_code"), str) else "none"
+        # 사유는 Hermes의 유한한 판정 코드뿐이다(티켓·경로·출력 본문은 담지 않는다)
+        raise unavailable(f"Hermes 게이트웨이가 준비되지 않았습니다({state}/{code}, 종료 {done.returncode}).", f"gateway_{state}")
     if protocols[0] != GATEWAY_PROTOCOL:
         raise unavailable("Hermes 게이트웨이 프로토콜이 다릅니다.", "hermes_incompatible")
     return AttachInfo(url=url, protocols=tuple(str(p) for p in protocols))
@@ -469,7 +471,11 @@ class GatewayPool:
         conn = Connection(profile, ws)
         conn.start_reader()
         try:
-            await conn.request("client.capabilities", {"server_requests": True})
+            try:  # 선택 표면(장부 undecided): 없으면 서버 요청 알림만 빠진다(HEJO는 서버 요청을 처리하지 않는다)
+                await conn.request("client.capabilities", {"server_requests": True})
+            except RpcError as exc:
+                if not exc.unknown_method:
+                    raise
             describe = await conn.request("runtime.describe", {})
         except RpcError as exc:
             await ws.close()

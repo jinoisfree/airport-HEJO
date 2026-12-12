@@ -36,7 +36,7 @@
     "required_capabilities": ["durable-admission-v1", "event-replay-v1"],
     "methods": [
       {"name": "runtime.describe", "required": true, "sample_params": {}},
-      {"name": "client.capabilities", "required": true, "sample_params": {"server_requests": true}},
+      {"name": "client.capabilities", "required": false, "sample_params": {"server_requests": true}},
       {"name": "session.create", "required": true, "sample_params": {"source": "gui", "request_id": "tsess_example_1", "cwd": "/example/workspace", "client": {"name": "hejo"}}},
       {"name": "session.resume", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "omit_messages": true}},
       {"name": "session.events.since", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "last_sequence": 3, "replay_epoch": "rep_example_1"}},
