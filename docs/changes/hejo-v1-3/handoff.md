@@ -1,5 +1,7 @@
 # hejo-v1-3 인계서: 채팅 진행 표시 정리와 직원 이름 강조
 
+보완 1 (2026-12-12, 계획 검증 1회차 지적 5건 수용: 8절 시험을 실제로 그린 결과로 확인하게 고치고 AC-04 시험과 명령별 작업 폴더를 더했다). 처분은 [plan-review.md](plan-review.md).
+
 - 작업 ID: hejo-v1-3. 진행 방식: 병렬개발(현재 대화 위임). 작성일 2026-12-12. 상태: 사용자 승인(11번).
 - base_commit: 이 인계서를 담은 `docs:` 커밋(브랜치 `hejo/v1`, 그 부모는 `8e1f357a459769e0df3f512bb48c6d7512eccc45`). 시작할 때 `git rev-parse HEAD`와 `git status --short`를 기록한다.
 - 위험도: **일반**. 화면 표시만 바꾸고 계약·저장 자료·권한은 건드리지 않지만, 말풍선을 그릴지 말지의 조건이 바뀌어 실패·중단된 답의 상태 글이 사라질 수 있는 실패 조건이 있다. 경미 경로의 사전 위임 근거가 프로젝트 설정에 없어 일반으로 둔다.
@@ -58,6 +60,10 @@ enum AgentRowRules {
     static func showsTextBubble(for message: Message) -> Bool
 }
 
+/// 직원 메시지 머리줄(사진 · 이름 · 시각). `ChatView.swift`에 두고 `MessageRow.agentRow`가 쓴다.
+/// 사진과 글 사이 간격 6. 이름은 palette.cardInk 12pt 세미볼드, 시각은 `" · " + time`을 palette.cardSubtle 11pt로. time이 nil이면 시각 글이 없다.
+struct AgentMessageHeader: View { init(profile: String, name: String, time: String?) }
+
 extension WorkLineMetrics {
     static let stepIndent: CGFloat      // 20
     /// 현재 줄 글의 왼쪽 들여쓰기. 위에 줄이 있으면 stepIndent, 없으면 0.
@@ -86,17 +92,25 @@ extension WorkLineMetrics {
 
 코드 미작성(구현 담당이 아래 명세대로 쓴다. 기대값의 소유는 계획 담당이다). 시험은 임시 환경에서만 돈다.
 
+공통 방법: 행은 `ChatBubbleWidthTests.renderedBubble`과 같은 방식(`MessageRow` + 좌우 여백 20 + `BubbleWidthProbe`, `ViewProbe.host`, 채팅 폭 600)으로 그린다. 높이는 `ViewProbe.fittingHeight`. 화소 검사는 뷰를 불투명한 `palette.cardBackground` 바탕 위에 놓고 기존 `Belt/Draw/BeltDrawProbe.swift`처럼 호스팅 뷰를 비트맵으로 떠서 본다. 밝기는 화소의 (R+G+B)/3, 0~255다.
+
 | ID | AC | 파일 | 내용과 기대값 |
 | --- | --- | --- | --- |
 | T-A1 | 01·02·03 | `Tests/HejoAppTests/Terminal/AgentRowTests.swift`(새 파일) | `AgentRowRules.showsTextBubble`: streaming+빈 글 → false. streaming+`"가"` → true. completed·failed·cancelled+빈 글 → 모두 true. streaming+빈 글+`card.markdown` 있음 → true |
-| T-A2 | 01·02 | 같은 파일 | `MessageRow`를 `ChatBubbleWidthTests.renderedBubble`과 같은 방식(`BubbleWidthProbe` + `ViewProbe.host`, 폭 600)으로 그린다. streaming+빈 글 직원 메시지 → `probe.lastSize == nil`. 같은 메시지에 글 `"안녕"` → `lastSize != nil` |
-| T-A3 | 03 | 같은 파일 | failed+빈 글 직원 메시지를 그리면 `probe.lastSize != nil` |
-| T-A4 | 08·09 | 같은 파일 | `avatarSize == 22`, `nameFontSize == 12`, `timeFontSize == 11`. `ChatView.swift` 소스(`SourceFiles.terminalView`)에 `AvatarView(profile: profile, name: name, size: 18)`가 없고 `AgentRowRules.avatarSize`·`AgentRowRules.nameFontSize`·`palette.cardInk`가 `agentRow` 안에서 쓰인다(소스에 세 글이 있음) |
+| T-A2 | 01·02 | 같은 파일 | streaming+빈 글 직원 메시지 행: `probe.lastSize == nil`. 같은 메시지에 글 `"안녕"`: `lastSize != nil`. **머리줄과 작업 줄이 남는다**: 빈 글 행 높이 ≥ `AgentRowRules.avatarSize` + (`WorkLine` 하나만 폭 360으로 그린 높이). 글 있는 행 높이 − 빈 글 행 높이 ≥ 20(말풍선만큼만 줄었다) |
+| T-A3 | 03 | 같은 파일 | 빈 글 직원 메시지를 completed·failed·cancelled로 각각 그린다. 셋 다 `probe.lastSize != nil`. **상태 글이 그려진다**: failed의 말풍선 높이 > completed의 말풍선 높이, cancelled의 말풍선 높이 > completed의 말풍선 높이(상태 글 한 줄만큼 높다). failed에 `error.message`를 주면 말풍선 폭이 주지 않았을 때보다 넓다 |
+| T-A4 | 08·09 | 같은 파일 | `AgentMessageHeader`(4절)를 직접 그린다. (가) 치수: `avatarSize == 22`, 이름 `"Atlas"`·시각 없음일 때 머리줄 높이 == 22, 자연 너비 == 22 + 6 + `Text("Atlas").font(.system(size: 12, weight: .semibold))`의 자연 너비(오차 1 이하). 이 값은 11pt 보통 굵기 글의 너비와 달라야 한다(시험에서 두 기준 너비가 다름을 먼저 확인). (나) 이름 색: 이름 `"Atlas"`·시각 없음, 사진 오른쪽(x ≥ 28) 화소만 본다. 다크: 가장 밝은 화소의 밝기 ≥ 200(cardInk 약 230, cardSubtle 약 141). 라이트: 가장 어두운 화소의 밝기 ≤ 60(cardInk 약 23, cardSubtle 약 139). (다) 시각 색: 이름 `""`·시각 `"17:29"`, 같은 영역. 다크: 가장 밝은 화소 100~180. 라이트: 가장 어두운 화소 100~180. (라) 시각 크기: 이름 `""`일 때 자연 너비 − 28 == `Text(" · 17:29").font(.system(size: 11))`의 자연 너비(오차 1 이하). (마) `MessageRow.agentRow`가 이 머리줄을 쓴다: `ChatView.swift` 소스에 `AvatarView(profile: profile, name: name, size: 18)`가 없고 `AgentMessageHeader(`가 있다 |
+| T-A5 | 04 | 같은 파일 + 기존 시험 | 사용자 행: 기존 `ChatBubbleWidthTests.realRowBubbleFollowsChatWidth(author: .user)`가 고치지 않은 채 통과하고, 글 `"안녕"`인 사용자 메시지 행은 `probe.lastSize != nil`. 고객 카드: `CustomerCardRules.layout(for:)`이 값을 주는 카드 메시지(기존 `CustomerChannelTests`의 카드 JSON)를 completed와 streaming+빈 글로 각각 그린다. 둘 다 `probe.lastSize == nil`(글 말풍선을 쓰지 않는다)이고 행 높이 ≥ 22 + (`CustomerCardBubble`만 폭 `BubbleMetrics.cardMaxWidth(rowContentWidth: 560)`으로 그린 높이)(카드가 실제로 그려졌다) |
 | T-B1 | 05 | `Tests/HejoAppTests/Terminal/WorkLineTests.swift`(추가) | `ActivityViews.swift` 소스에 `AvatarView`가 없다 |
-| T-B2 | 06 | 같은 파일 | `WorkLineMetrics.stepIndent == 20`, `currentIndent(hasRowsAbove: true) == 20`, `currentIndent(hasRowsAbove: false) == 0` |
+| T-B2 | 06 | 같은 파일 | 규칙: `WorkLineMetrics.stepIndent == 20`, `currentIndent(hasRowsAbove: true) == 20`, `currentIndent(hasRowsAbove: false) == 0`. **실제 시작 위치**(폭 360, 다크, 화소 검사. '글 화소'는 바탕과 밝기가 30 이상 다른 화소): (가) 활동이 없는 streaming 메시지의 작업 줄(한 줄): 글 화소가 있는 가장 왼쪽 x가 3~8(가로 여백 4, 들여쓰기 0). (나) 기존 `s15` 높이 시험과 같은 활동 5개 + `detailed` 설정(이전 1단계 + 지나간 3단계 + 현재 줄): 맨 아래 10pt 띠(현재 줄) 안에서 글 화소가 있는 가장 왼쪽 x가 22~28(4 + 20). (다) 같은 활동 + `off` 설정(지나간 단계 없음): 가장 왼쪽 x가 3~8 |
 | T-B3 | 07 | 기존 시험 | `WorkLineTests`, `ControlInventoryMessageTests`가 고치지 않은 채 통과 |
 
-전체 확인(구현 지휘가 두 갈래를 합친 뒤 한 번): `swift test`(`apps/macos/HejoApp`) 종료 0, `bash scripts/check-private.sh` 종료 0.
+전체 확인(구현 지휘가 두 갈래를 합친 뒤 한 번, 명령마다 작업 폴더가 다르다):
+
+| 명령 | 작업 폴더 | 기대 |
+| --- | --- | --- |
+| `swift test` | `apps/macos/HejoApp` | 종료 0 |
+| `bash scripts/check-private.sh` | 저장소 최상위 | 종료 0 |
 
 ## 9. 작업 범위와 갈래
 
@@ -104,7 +118,7 @@ extension WorkLineMetrics {
 
 | 갈래 | 내용 | 담당 파일 | 난이도 | 완료 조건 |
 | --- | --- | --- | --- | --- |
-| A | 빈 말풍선 숨김, 사진 22pt, 이름 강조 | `APP/Sources/HejoApp/Terminal/Views/ChatView.swift`, `APP/Sources/HejoApp/Terminal/Logic/AgentRowRules.swift`(새 파일), `APP/Tests/HejoAppTests/Terminal/AgentRowTests.swift`(새 파일), `docs/changes/hejo-v1-3/impl-report.md` | 단순 | T-A1~A4 통과 |
+| A | 빈 말풍선 숨김, 사진 22pt, 이름 강조 | `APP/Sources/HejoApp/Terminal/Views/ChatView.swift`, `APP/Sources/HejoApp/Terminal/Logic/AgentRowRules.swift`(새 파일), `APP/Tests/HejoAppTests/Terminal/AgentRowTests.swift`(새 파일), `docs/changes/hejo-v1-3/impl-report.md` | 보통 | T-A1~A5 통과 |
 | B | 작업 줄 직원 그림 제거와 들여쓰기 규칙 | `APP/Sources/HejoApp/Terminal/Views/ActivityViews.swift`, `APP/Sources/HejoApp/Terminal/Logic/ActivityText.swift`, `APP/Tests/HejoAppTests/Terminal/WorkLineTests.swift`, `docs/changes/hejo-v1-3/impl-report-b.md` | 단순 | T-B1~B3 통과 |
 
 - 금지: 담당 파일 밖 수정, `design-drafts/`, 계약 문서, 이 인계서, 커밋·푸시(커밋은 두 갈래가 끝난 뒤 구현 지휘가 한다).
