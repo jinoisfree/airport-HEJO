@@ -86,6 +86,14 @@ import Testing
         #expect(resting.notice.headline == "쉬고 있어요")
     }
 
+    // REQ-HV15-09 AC-04: Hermes가 한 번만 허락하게 한 요청(choices 두 개)이면 말풍선에 '항상 허락' 버튼이 없다.
+    @Test func oneShotApprovalBubbleHasNoAlwaysButton() {
+        var engine = PetNoticeEngine()
+        engine.update(PetFixtures.snapshot(pending: [PetFixtures.approval(choices: [.allowOnce, .deny])]), now: 0, paused: false, terminalOpen: false)
+        #expect(engine.notice.actions == [.approve(pendingID: "p1", choice: .allowOnce), .approve(pendingID: "p1", choice: .deny)])
+        #expect(engine.notice.actions.map(\.title) == ["허락", "거절"])
+    }
+
     // 규칙: 허락 요청 말풍선은 '직원 · 허락이 필요해요', 버튼 [허락, 항상 허락, 거절]이고 풀 때까지 붙들려 있다.
     @Test func approvalBubble() {
         var engine = PetNoticeEngine()

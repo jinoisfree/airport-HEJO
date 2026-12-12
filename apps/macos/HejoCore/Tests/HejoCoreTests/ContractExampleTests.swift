@@ -116,7 +116,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(153개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(155개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -496,6 +496,16 @@ let pluginCases: [String: ExampleCase] = [
         _ = try await $0.core.execute(method: "GET", path: "/pending", query: [("kind", "other")])
         return .verified
     },
+    // REQ-HV15-09: Hermes가 한 번만 허락하게 한 요청은 choices가 두 개다(앱·펫은 이 목록의 버튼만 보인다).
+    "pending-list-once-only.json": .plugin {
+        let list = try await $0.pending(kind: .approval)
+        guard case .approval(let item)? = list.items.first else { Issue.record("허락 항목이 없다"); return .model(list) }
+        #expect(item.choices == [.allowOnce, .deny], "pending-list-once-only: 선택지 두 개")
+        return .model(list)
+    },
+    "pending-respond-always-not-offered.json": .plugin(.invalidRequest) {
+        .model(try await $0.respond(pendingID: "pnd_example_1", choice: .allowAlwaysTopic))
+    },
     "pending-respond-approval-ok.json": .plugin {
         .model(try await $0.respond(pendingID: "pnd_example_1", choice: .allowOnce))
     },
@@ -751,7 +761,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 153개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 155개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -761,7 +771,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 153)
+        #expect(checked == 155)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -780,14 +790,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 166: HTTP 153 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 168: HTTP 155 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 166)
+        #expect(onDisk.count == 168)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 153)
+        #expect(pluginCases.count == 155)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
