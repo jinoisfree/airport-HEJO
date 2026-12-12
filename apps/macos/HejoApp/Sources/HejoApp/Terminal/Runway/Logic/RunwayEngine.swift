@@ -62,6 +62,14 @@ struct RunwayEngine {
         rebuild()
     }
 
+    /// 장면을 곧바로 평소 상태로 둔다(움직임 없이, 이륙을 만들지 않는다). 맡은 주제와 이미 받은 끝 신호·소동은 버린다.
+    /// 이륙 중이었으면 떠난 기체 대신 새 기체가 서 있다.
+    mutating func rest() {
+        if flow.phase == .takeoff { flow.swapCraft(&rng) }
+        restWithoutMotion()
+        rebuild()
+    }
+
     /// 칸 너비가 바뀌었다. 왼쪽 기준 요소는 그대로이고 이륙 활주·화성·편명 빛만 새 너비를 따른다.
     mutating func resize(width: CGFloat) {
         self.width = Double(width)

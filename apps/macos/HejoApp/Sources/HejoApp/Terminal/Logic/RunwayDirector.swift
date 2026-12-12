@@ -14,6 +14,8 @@ import HejoCore
 /// - 놓기(`cancel`): 이륙 이벤트를 받지 못한 채 끝난 것이 확인될 때만. ① 그 주제 프로젝트의 삭제 성공 응답,
 ///   ② 스냅샷에 들어 있고 끝난 상태, ③ 스냅샷에 없으면 다시 연결할 때 단건 조회로 404이거나 끝난 상태. 이벤트로 끝난 상태를 받아도 놓는다.
 ///   스냅샷에 없다는 것만으로는 놓지 않는다. ④ 이륙 이벤트를 이미 받았으면 어떤 경로로도 놓지 않는다.
+/// - 쉬기(`rest`): 창이 오래 보이지 않으면 맡은 주제·제외 목록·"끝남 확인"을 모두 버린다. 쉬는 동안은 일 시작을 맡지도 제외하지도
+///   않고, 이륙도 장면을 만들지 않으며, 단건 조회할 주제도 없다. 다시 보이면(`wake`) 빈 상태에서 평소 규칙을 따른다.
 struct RunwayDirector: Equatable {
     /// 맡은 주제.
     struct Claim: Equatable {
@@ -44,6 +46,8 @@ struct RunwayDirector: Equatable {
 
     private(set) var claim: Claim?
     private(set) var exclusions: [String: Exclusion] = [:]
+    /// 쉬는 상태(창이 오래 보이지 않음).
+    private(set) var resting = false
     /// "끝남 확인" 기록의 순서(오래된 것부터).
     private var confirmedOrder: [String] = []
 
@@ -54,6 +58,7 @@ struct RunwayDirector: Equatable {
     /// `topic.updated` 하나(재생이 아닌 것). `takeoff`는 이륙 관측(`TakeoffTracker`)이 이륙으로 센 이벤트인지,
     /// `sceneIdle`은 장면 계산이 평소 상태이고 맡은 주제가 없는지다.
     mutating func topicUpdated(_ topic: Topic, takeoff: Bool, sceneIdle: Bool) -> RunwayCommand? {
+        guard !resting else { return nil }
         let id = topic.id
         if takeoff {
             if var current = claim, current.topicID == id {
@@ -120,6 +125,7 @@ struct RunwayDirector: Equatable {
     /// 다시 연결할 때 단건 조회로 확인할 주제: 맡은 주제(이륙을 아직 받지 않은 것)와 끝남이 확인되지 않은 제외 주제 가운데
     /// 지금 목록(`listed`)에 들어 있지 않은 것. 맡은 주제가 먼저이고 나머지는 id 순서.
     func topicsToVerify(listed: Set<String>) -> [String] {
+        guard !resting else { return [] }
         var result: [String] = []
         if let current = claim, !current.takeoffReceived, !listed.contains(current.topicID) { result.append(current.topicID) }
         let excluded = exclusions.filter { !$0.value.endConfirmed && !listed.contains($0.key) }.keys.sorted()
@@ -144,6 +150,20 @@ struct RunwayDirector: Equatable {
     /// 장면이 평소로 돌아왔다(맡은 주제가 없어졌다). 이륙이 끝나 새 기체가 들어왔거나 취소가 끝난 것이다.
     mutating func sceneSettled() {
         claim = nil
+    }
+
+    /// 쉬는 상태로 들어간다: 맡은 주제(이륙 신호를 받았든 아니든)와 제외 목록·"끝남 확인"을 모두 버린다.
+    /// 장면은 부르는 쪽이 곧바로 평소로 돌린다(이륙을 만들지 않는다).
+    mutating func rest() {
+        resting = true
+        claim = nil
+        exclusions = [:]
+        confirmedOrder = []
+    }
+
+    /// 쉬는 상태에서 나온다(창이 다시 보인다). 빈 상태에서 평소 규칙을 따른다.
+    mutating func wake() {
+        resting = false
     }
 
     // MARK: 상태 판단
