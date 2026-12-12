@@ -4,7 +4,7 @@
 
 실제 Hermes·모델·호스트와 아무 관계가 없다. 시나리오(옛 루프백 모드 시나리오는 계약 1.2절에서 없어져 지웠다):
   게이트 모드 흉내(gate-read.sh --self-test): gatemode(로그인 200·쿠키 발급), gatemode-off(auth_required 거짓),
-              gatemode-429(로그인이 늘 429). 옵션 --gate-user, --gate-password-file(시험이 만든 가짜 비밀번호 파일),
+              gatemode-429(로그인이 늘 429), gatemode-incompatible(플러그인 /health의 hermes.status가 incompatible, health.sh 자체 시험). 옵션 --gate-user, --gate-password-file(시험이 만든 가짜 비밀번호 파일),
               --reqlog(받은 요청마다 "메서드 경로" 한 줄), --cookie-out(발급한 쿠키 값, 시험이 출력에 없는지 대조하는 용도).
               로그인은 쿠키 hermes_session_at·hermes_session_rt·hermes_session_provider를 주고, 쿠키가 없거나 틀린 /api/* 는 401.
 """
@@ -151,7 +151,10 @@ class H(BaseHTTPRequestHandler):
         p = path[len(PFX):]
         page = {"limit": 50, "before": None, "after": None, "bytes_capped": False}
         if p == "/health":
-            return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 3, "db_epoch": "e0"})
+            hermes = ({"status": "incompatible", "version": None, "missing": ["method:session.mutate"]} if sc == "gatemode-incompatible"
+                      else {"status": "ok", "version": "1.0.2", "missing": []})
+            return self.send(200, {"plugin": "hejo_app", "version": "fake", "contract_version": "1", "schema_version": 3, "db_epoch": "e0",
+                                   "hermes": hermes})
         if p == "/projects":
             return self.send(200, {"items": [{"id": "proj_example_1", "name": "example", "customer_channel": None}], "page": page})
         m = re.match(r"^/projects/([^/]+)$", p)

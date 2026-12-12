@@ -33,8 +33,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
 2. **백업:** `bash scripts/hermes/backup.sh`로 플러그인 DB(`$HERMES_HOME/hejo_app/`)와 설정을 백업한다.
 3. **업데이트:** Hermes 공식 절차로 그 태그로 올린다.
 4. **설치:** `plugin/` 폴더를 `$HERMES_HOME/plugins/hejo_app/`로 교체하고 `plugins.enabled`에 `hejo_app`이 있는지 본다(`install.sh`).
-5. **상태 확인:** `bash scripts/hermes/gate-read.sh /api/plugins/hejo_app/health`(비밀번호 로그인)와 앱 설정 창의 연결 탭('Hermes 호환')에서 `hermes.status`가 `ok`이고
-   `missing`이 비었는지 본다. (`health.sh`·`lib.sh`의 토큰 읽기·`service.sh`의 대시보드 서비스는 옛 루프백 호스트용이며 호스트 업데이트 작업이 정리한다.)
+5. **상태 확인:** `bash scripts/hermes/health.sh --username <이름> --password-file <권한 600 파일>`(비밀번호 로그인)과 앱 설정 창의 연결 탭('Hermes 호환')에서
+   `hermes.status`가 `ok`이고 `missing`이 비었는지 본다(`health.sh`는 `incompatible`이면 종료 9).
 6. **되돌리기:** 문제가 있으면 Hermes를 이전 버전으로 되돌리고 `bash scripts/hermes/rollback.sh`로 플러그인을 되돌린다(플러그인 DB는 지우지 않는다).
 
 ## 게이트 모드 켜기(다른 Mac에서 Tailscale HTTPS로 접속)
@@ -73,19 +73,26 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
 5. 되돌리기
 
    ```
-   bash scripts/hermes/gate.sh disable                          # gate.env 삭제, 서비스를 루프백 모드로 재등록
+   bash scripts/hermes/service.sh uninstall                     # 웹앱 노출 중단(서비스 해제)
    bash scripts/hermes/rollback.sh --yes [--restore-config]     # 전체 되돌리기
    ```
 
-   `rollback.sh` 순서: 게이트 해제 → `hejo_app` 끄기 → `hejo` 켜기 → 플러그인 폴더 제거 → 서비스 해제. `config.yaml` 전체 복원은 `--restore-config`를 줄 때만 한다. 플러그인 DB와 `hejo-test-` 프로필은 지우지 않는다.
+   **`gate.sh disable`은 거부한다(종료 2, 아무것도 바꾸지 않는다).** HEJO는 비밀번호 로그인(게이트 모드)만 지원하고(계약 1.2절) 앱은 게이트가 꺼진 Hermes에 접속하지 않으므로,
+   게이트만 끄면 인증 없는 웹앱이 남을 뿐 쓸모가 없다. 하위 명령을 지우지 않고 거부로 둔 이유는 손에 익은 명령이 조용히 사라지는 대신 무엇을 대신 쓸지 안내하기 위해서다.
+   `service.sh install`도 `gate.env`가 없으면 서비스를 만들지 않는다. `gate.sh enable`이 실패하면 이전 `gate.env`로 되돌려 다시 등록하고, 이전 설정이 없었으면 서비스를 내린다.
+
+   `rollback.sh` 순서: `gate.env` 삭제 → `hejo_app` 끄기 → `hejo` 켜기 → 플러그인 폴더 제거 → 서비스 해제. `config.yaml` 전체 복원은 `--restore-config`를 줄 때만 한다. 플러그인 DB와 `hejo-test-` 프로필은 지우지 않는다.
 
 ## 기타 도구
 
 - `deps-snapshot.sh <라벨>`: Hermes 환경 패키지 목록을 읽기 전용으로 `../hejo-logs/stage4/deps-<라벨>.txt`에 저장(`$HEJO_STAGE4_DIR`로 변경). 라벨이 `after`면 `before`와 비교해 `deps-diff.txt`를 남긴다. `install.sh`가 플러그인 켜기 앞뒤로 부른다.
 - `gate-read.sh [--username <이름>] [--password-file <권한 600 파일>] <경로>`: 게이트 모드(`auth_required: true`)용 읽기 전용 도구. `POST /auth/password-login`으로 로그인한 뒤 허용된 GET 하나(`/api/status`, 플러그인 `/health`·`/projects`·`/projects/<id>`·`/summary`)만 읽어 JSON을 출력한다. 고객 채널 상태는 `GET /projects/<id>` 응답의 `customer_channel`로 읽는다(`/projects/<id>/customer-channel`에는 PUT·DELETE만 있고 GET이 없어 허용하지 않는다). 그 밖의 경로·메서드는 요청 전에 거절한다. 비밀번호는 권한 600 파일 또는 숨김 입력으로만 받고, 쿠키는 권한 700 임시 폴더에만 두었다가 끝날 때 지운다. 대상은 `127.0.0.1`·`localhost`만. 종료 코드: 2 거절·입력 오류, 3 게이트 꺼짐, 4 로그인 401, 5 로그인 429, 6 연결 실패, 7 대상이 200이 아님, 8 세션 거부(재시도 없음). `--self-test`는 `fake_hermes_server.py`의 게이트 흉내(`gatemode*`)로 `127.0.0.1` 임시 포트에서 시험한다(Hermes 대시보드를 띄우지 않는다). 실제 대시보드와의 호환은 미검증.
 - `e2e-gate.sh [커밋]`: 시험 전용. 임시 `HERMES_HOME`·빈 포트에 게이트 모드 대시보드를 띄워 `swift test --filter GateE2E`를 돌리고, 끝나면 프로세스와 임시 폴더를 정리한다. 시험 파일이 없으면 "시험 없음"과 종료 코드 3.
-- `service.sh install|restart|uninstall|status`: 사용자 LaunchAgent(`app.hejo.hermes-web`) 등록·해제. `install`·`restart`는 `bootout` 뒤 서비스가 `launchctl print`에서 사라지고 포트가 풀릴 때까지(최대 30초, `HEJO_BOOTOUT_WAIT_SECONDS`) 기다린 뒤 `bootstrap`하고, `bootstrap`이 실패하면 2초씩(`HEJO_BOOTSTRAP_RETRY_DELAY`) 쉬며 최대 3회(`HEJO_BOOTSTRAP_RETRIES`, 처음 시도 뒤 재시도 3번이라 총 4번까지) 다시 시도한다. `restart`도 같은 경로(`kickstart`를 쓰지 않는다)이고 등록돼 있지 않으면 거부한다.
-- `test-service-race.sh`: 위 경합을 가짜 `launchctl`·`lsof`(임시 `PATH` 맨 앞, 임시 `HOME`)로 흉내 내는 시험. 실제 `launchctl`은 부르지 않는다. 종료 코드 0 통과.
+- `health.sh [--wait 초] [--base-url URL] [--username 이름] [--password-file 파일]`: `/api/status`가 응답할 때까지 기다린 뒤(게이트가 꺼져 있으면 종료 3)
+  `gate-read.sh`로 로그인해 플러그인 `/health`를 읽고 `hermes.status`·`version`·`missing`을 출력한다(비밀번호·쿠키 값은 출력하지 않는다). `--self-test`는 가짜 게이트 서버로
+  정상·호환 실패(종료 9)·게이트 꺼짐·서버 없음을 시험한다.
+- `service.sh install|restart|uninstall|status`: 사용자 LaunchAgent(`app.hejo.hermes-web`) 등록·해제. 게이트 모드만 등록한다(`gate.env`가 없으면 `install` 거부). `install`·`restart`는 `bootout` 뒤 서비스가 `launchctl print`에서 사라지고 포트가 풀릴 때까지(최대 30초, `HEJO_BOOTOUT_WAIT_SECONDS`) 기다린 뒤 `bootstrap`하고, `bootstrap`이 실패하면 2초씩(`HEJO_BOOTSTRAP_RETRY_DELAY`) 쉬며 최대 3회(`HEJO_BOOTSTRAP_RETRIES`, 처음 시도 뒤 재시도 3번이라 총 4번까지) 다시 시도한다. `restart`도 같은 경로(`kickstart`를 쓰지 않는다)이고 등록돼 있지 않으면 거부한다.
+- `test-service-race.sh`: 위 경합과 게이트 전용 규칙(`gate.env` 없으면 `install` 거부, `gate.sh disable` 거부)을 가짜 `launchctl`·`lsof`(임시 `PATH` 맨 앞, 임시 `HOME`)로 시험한다. 실제 `launchctl`은 부르지 않는다. 종료 코드 0 통과.
 
 ## Hermes 프로젝트 DB 등록 확인 (F4) — `check-projects-db.sh`
 
