@@ -26,7 +26,7 @@ struct GateE2ETests {
         let store = InMemoryCredentialStore()
         let connector = HejoConnector(target: target, transport: transport, credentialStore: store)
 
-        // 1) 로그인 전: 게이트가 켜져 있고(auth_required) 플러그인·루프백 토큰 경로는 막힌다.
+        // 1) 로그인 전: 게이트가 켜져 있고(auth_required) 비인증·위조 쿠키로는 플러그인을 부를 수 없다.
         let first = await connector.connect()
         guard case .authRequired(let requirement) = first.state else { Issue.record("로그인 전 상태: \(first.state)"); return }
         #expect(requirement.mode == .gatedLogin && requirement.reason == .noCredential)
@@ -38,7 +38,7 @@ struct GateE2ETests {
         } catch HejoError.unauthorized {}
         do {
             _ = try await PluginClient(baseURL: target.baseURL, credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: transport).health()
-            Issue.record("루프백 세션 토큰이 게이트 모드에서 통과했다")
+            Issue.record("발급받지 않은 세션 쿠키가 게이트 모드에서 통과했다")
         } catch HejoError.unauthorized {}
 
         // 2) 틀린 비밀번호는 자격 문제로 거부된다.

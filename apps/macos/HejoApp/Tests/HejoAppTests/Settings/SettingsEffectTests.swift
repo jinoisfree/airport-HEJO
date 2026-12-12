@@ -220,7 +220,7 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
         let clock = SteppingClock([10.0, 10.042, 20.0, 20.5])
         let model = rig.connection(clock: { clock.next() })
         await model.refreshStatus()
-        #expect(model.status == ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "loopback"))
+        #expect(model.status == ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "gate"))
         #expect(model.latencyMilliseconds == 42)
         #expect(rig.api.requests(containing: "GET /api/status").count == 1)
 

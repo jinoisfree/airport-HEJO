@@ -4,14 +4,12 @@ import Testing
 
 @testable import HejoCore
 
-// 보호하는 계약: AC10 주소 자동 감지·로그인·키체인 저장, 계약 1.2절 인증 모드(루프백 토큰 / 게이트 쿠키), 401·403·연결 실패의 구별.
+// 보호하는 계약: AC10 주소 자동 감지·로그인·키체인 저장, 계약 1.2절 인증(비밀번호 로그인 쿠키만, 게이트가 꺼진 Hermes는 안내 오류), 401·403·연결 실패의 구별.
 
 private let gateOffStatus = "{\"version\":\"0.21.5\",\"auth_required\":false,\"profiles\":[\"default\"]}"
 private let gatedStatus = "{\"version\":\"0.21.5\",\"auth_required\":true,\"profiles\":[\"default\"]}"
-private let indexHTML = "<html><script>window.__HERMES_SESSION_TOKEN__=\"tok_example_2\";</script></html>"
 private let healthJSON = "{\"plugin\":\"hejo_app\",\"version\":\"1.0.0\",\"contract_version\":\"1\",\"schema_version\":1,\"db_epoch\":\"a1b2\"}"
 private let providersJSON = "{\"providers\":[{\"name\":\"example-password\",\"display_name\":\"Example Password\",\"supports_password\":true}]}"
-private let profilesJSON = "{\"profiles\":[{\"name\":\"default\",\"is_default\":true}]}"
 private let meJSON = "{\"user_id\":\"user_example_1\"}"
 
 @Suite("HermesDiscovery", .serialized)
