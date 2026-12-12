@@ -1,0 +1,37 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 14,
+      "method": "session.mutate",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "request_id": "mut_example_4",
+        "expected_revision": 5,
+        "expected_generation": 4,
+        "operation": "compress",
+        "payload": {}
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 14,
+    "result": {
+      "session_id": "local-example0000000000000001",
+      "revision": 6,
+      "execution_generation": 5,
+      "operation": "compress",
+      "target_session_id": "local-example0000000000000002",
+      "previous_target_session_id": "local-example0000000000000001",
+      "message_count": 3,
+      "summary": {
+        "noop": false,
+        "headline": "Compressed 12 messages"
+      }
+    }
+  }
+}

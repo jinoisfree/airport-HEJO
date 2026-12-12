@@ -1,0 +1,31 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 18,
+      "method": "image.attach_bytes",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "content_base64": "iVBORw0KGgo=",
+        "filename": "screen.png"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 18,
+    "result": {
+      "attached": true,
+      "path": "$HERMES_HOME/profiles/atlas/cache/images/upload_example.png",
+      "mime": "image/png",
+      "name": "upload_example.png",
+      "count": 1,
+      "remainder": "",
+      "text": "[User attached image: upload_example.png]",
+      "bytes": 68
+    }
+  }
+}

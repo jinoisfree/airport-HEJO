@@ -1,0 +1,27 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/health",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "plugin": "hejo_app",
+    "version": "1.0.0",
+    "contract_version": "1",
+    "schema_version": 3,
+    "db_epoch": "a1b2",
+    "hermes": {
+      "status": "incompatible",
+      "version": null,
+      "missing": [
+        "method:session.mutate",
+        "capability:event-replay-v1",
+        "customer_reader:hermes_api_changed"
+      ]
+    }
+  }
+}

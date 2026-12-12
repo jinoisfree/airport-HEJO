@@ -1,0 +1,24 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 28,
+      "method": "toolsets.list",
+      "params": {}
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 28,
+    "error": {
+      "code": -32601,
+      "message": "unknown method: toolsets.list — not available on this Hermes backend",
+      "data": {
+        "reason": "unknown_method"
+      }
+    }
+  }
+}

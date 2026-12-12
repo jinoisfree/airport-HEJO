@@ -2,27 +2,25 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r7",
+      "id": 5,
       "method": "config.set",
       "params": {
-        "session_id": "sess_rt_1",
-        "key": "reasoning",
-        "value": "high"
+        "session_id": "local-example0000000000000001",
+        "key": "verbose",
+        "value": "all"
       }
     }
   },
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r7",
+    "id": 5,
     "result": {
-      "key": "reasoning",
-      "value": "high"
+      "key": "verbose",
+      "value": "all",
+      "scope": "session"
     }
   }
 }

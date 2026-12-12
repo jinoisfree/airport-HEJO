@@ -4,7 +4,7 @@
   "request": {
     "headers": {
       "Accept": "application/json",
-      "X-Hermes-Session-Token": "tok_example_1"
+      "Cookie": "hermes_session_at=tok_example_1"
     }
   },
   "status": 409,

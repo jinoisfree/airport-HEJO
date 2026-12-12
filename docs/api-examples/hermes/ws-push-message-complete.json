@@ -8,9 +8,12 @@
     "method": "event",
     "params": {
       "type": "message.complete",
-      "session_id": "sess_rt_1",
+      "session_id": "local-example0000000000000001",
       "payload": {
         "text": "프리뷰 페이지를 띄웠습니다.",
+        "content": "프리뷰 페이지를 띄웠습니다.",
+        "admission_id": "adm_example_1",
+        "outcome": "completed",
         "status": "complete",
         "usage": {
           "model": "model-example-1",
@@ -25,7 +28,12 @@
           "context_max": 200000,
           "context_percent": 6
         }
-      }
+      },
+      "replay_epoch": "rep_example_1",
+      "seq": 9,
+      "authority_epoch": 1,
+      "execution_generation": 1,
+      "admission_id": "adm_example_1"
     }
   }
 }

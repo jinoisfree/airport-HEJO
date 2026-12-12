@@ -8,10 +8,18 @@
     "method": "event",
     "params": {
       "type": "message.delta",
-      "session_id": "sess_rt_1",
+      "session_id": "local-example0000000000000001",
       "payload": {
-        "text": "프리뷰 페이지를 "
-      }
+        "text": "프리뷰 ",
+        "turn_id": "turn_example_1",
+        "segment": 0,
+        "offset": 0
+      },
+      "replay_epoch": "rep_example_1",
+      "seq": 3,
+      "authority_epoch": 1,
+      "execution_generation": 1,
+      "admission_id": "adm_example_1"
     }
   }
 }

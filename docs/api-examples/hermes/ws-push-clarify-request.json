@@ -5,21 +5,27 @@
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "srv_example_2",
-    "method": "clarify",
+    "method": "event",
     "params": {
-      "session_id": "sess_rt_1",
-      "questions": [
-        {
-          "qid": "q1",
-          "question": "지출 분류를 어떤 단위로 나눌까요?",
-          "choices": [
-            "월별",
-            "카테고리별"
-          ],
-          "multi_select": false
-        }
-      ]
+      "type": "clarify.request",
+      "session_id": "local-example0000000000000001",
+      "payload": {
+        "kind": "clarify",
+        "prompt_id": "prm_example_2",
+        "execution_generation": 1,
+        "question": "어느 색으로 할까요?",
+        "choices": [
+          "파랑 (Recommended)",
+          "빨강"
+        ],
+        "multi_select": false,
+        "timeout_s": 90
+      },
+      "replay_epoch": "rep_example_1",
+      "seq": 7,
+      "authority_epoch": 1,
+      "execution_generation": 1,
+      "admission_id": "adm_example_1"
     }
   }
 }

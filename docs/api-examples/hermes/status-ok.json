@@ -8,8 +8,8 @@
   },
   "status": 200,
   "response": {
-    "version": "0.21.5",
-    "release_date": "2026-01-01",
+    "version": "1.0.2",
+    "release_date": "2026-12-11",
     "gateway_running": false,
     "gateway_state": null,
     "active_agents": 0,

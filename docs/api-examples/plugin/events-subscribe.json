@@ -4,7 +4,7 @@
   "request": {
     "headers": {
       "Accept": "text/event-stream",
-      "X-Hermes-Session-Token": "tok_example_1"
+      "Cookie": "hermes_session_at=tok_example_1"
     },
     "query": {
       "since": "a1b2-100"

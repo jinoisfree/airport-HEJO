@@ -2,15 +2,12 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r9",
+      "id": 6,
       "method": "config.set",
       "params": {
-        "session_id": "sess_rt_1",
+        "session_id": "local-example0000000000000001",
         "key": "yolo",
         "value": "on"
       }
@@ -19,7 +16,7 @@
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r9",
+    "id": 6,
     "result": {
       "key": "yolo",
       "value": "1",
