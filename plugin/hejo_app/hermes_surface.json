@@ -19,12 +19,13 @@
     {"module": "tools.skills_tool", "name": "find_all_skills", "required": true},
     {"module": "tools.registry", "name": "registry", "required": true},
     {"module": "persistence_assembly", "name": "open_persistence_reader", "required": true},
+    {"module": "persistence_assembly", "name": "profile_scope", "required": true},
+    {"module": "persistence_assembly", "name": "store_exists", "required": true},
     {"module": "persistence.conversation.sessions", "name": "SessionQuery", "required": true},
     {"module": "persistence.conversation.sessions", "name": "SessionWindow", "required": true},
     {"module": "persistence.conversation.messages", "name": "TranscriptRead", "required": true},
     {"module": "persistence.conversation.messages", "name": "TranscriptView", "required": true},
-    {"module": "persistence", "name": "PersistenceError", "required": true},
-    {"module": "persistence", "name": "StoreUnavailable", "required": true}
+    {"module": "persistence", "name": "PersistenceError", "required": true}
   ],
   "cli": [
     {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}

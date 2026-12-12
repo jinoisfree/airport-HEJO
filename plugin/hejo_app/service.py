@@ -52,7 +52,10 @@ from .engine import Engine
 from .events import EventBus
 from .hire import RoleTemplate, valid_profile_name
 from .ids import new_id
-from .runner import HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, SessionRef
+from .runner import (
+    HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
+    SessionRef,
+)
 from .store import Store
 from .views import Views
 
@@ -201,7 +204,9 @@ class Service:
         plugin_version: str,
         contract_version: str,
         customers: Any = None,
+        hermes_status: Any = None,
     ):
+        self.hermes_status = hermes_status  # `GET /health`의 `hermes`(계약 6절)를 주는 함수
         self.customers = customers  # `customer_channel.CustomerChannelSync`(없으면 고객 채널 발견·가져오기를 하지 않는다)
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
@@ -250,6 +255,7 @@ class Service:
             "contract_version": self.contract_version,
             "schema_version": self.store.schema_version,
             "db_epoch": self.store.epoch,
+            "hermes": self.hermes_status() if self.hermes_status else {"status": "unknown", "version": None, "missing": []},
         }
 
     # -- 앱 자체 갱신(계약 6절) --------------------------------------------------------------------------------------
@@ -1120,9 +1126,20 @@ class Service:
             raise errors.profile_not_found([profile])
         return known[profile]
 
+    async def _toolsets(self, profile: str) -> list[Any]:
+        """읽기 화면의 툴셋 목록. 툴셋 표면이 이 Hermes에 없으면(선택 표면, 계약 1.1절) 빈 목록이다(다른 항목은 그대로 보인다)."""
+        try:
+            return await asyncio.to_thread(self.admin.list_toolsets, profile)
+        except HermesUnsupported:
+            return []
+        except HermesUnavailable as exc:
+            raise errors.hermes_unavailable(str(exc) or "Hermes 표준 API에 연결할 수 없습니다.") from exc
+        except HermesError as exc:
+            raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
+
     async def agent_info(self, profile: str) -> dict[str, Any]:
         info = await self._known_profile(profile)
-        toolsets = await self._hermes(self.admin.list_toolsets, profile)
+        toolsets = await self._toolsets(profile)
         skills = await self._hermes(self.admin.list_skills, profile)
         return {
             "profile": profile,
@@ -1139,7 +1156,7 @@ class Service:
 
     async def _agent_config_view(self, profile: str) -> dict[str, Any]:
         config = await self._hermes(self.admin.get_agent_config, profile)
-        toolsets = await self._hermes(self.admin.list_toolsets, profile)
+        toolsets = await self._toolsets(profile)
         skills = await self._hermes(self.admin.list_skills, profile)
         return {
             "profile": profile,
@@ -1308,7 +1325,7 @@ class Service:
 
     # -- 고용 -------------------------------------------------------------------------------------------------------
     async def hire_templates(self) -> dict[str, Any]:
-        toolsets = {t.name: t for t in await self._hermes(self.admin.list_toolsets, "default")}
+        toolsets = {t.name: t for t in await self._toolsets("default")}
         return {
             "templates": [
                 {
@@ -1347,7 +1364,7 @@ class Service:
             await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description)
         except HermesProfileExists:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
-        available = {t.name: t for t in await self._hermes(self.admin.list_toolsets, name)}
+        available = {t.name: t for t in await self._toolsets(name)}
         toolsets_enabled, toolsets_unavailable, needs_connection = [], [], []
         for ts in template.toolsets:
             if ts not in available:

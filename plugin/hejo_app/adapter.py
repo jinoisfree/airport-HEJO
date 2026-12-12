@@ -1,124 +1,47 @@
-"""실제 Hermes 어댑터: `HermesRunner`·`HermesAdmin`(runner.py)을 Hermes 프로세스 안에서 구현한다.
+"""실제 Hermes 세션 어댑터: `HermesRunner`(runner.py)를 공유 게이트웨이 `hermes-gateway-v1`로 구현한다(계약 1.5·1.6·2절).
 
-**실측 확인(3단계, 루프백 모드)**: 이 어댑터는 실제 Hermes v0.21.5 웹앱 안에서 세션·턴·허락·질문·설정 적용·컨텍스트가 동작함을 확인했다(계약 13절 U3). 관리 호출은 4단계에서 프로세스 안 호출로 바꿨다. 계약 2절의
-"실제 어댑터가 하는 일"을 소스(`tui_gateway/server.py`의 `dispatch`·`Transport`)를 읽은 대로 옮긴 것이고,
-3단계 실측에서 확인·보정한다. 그래서:
-
-- Hermes 모듈 import는 **이 파일의 함수 안에서만**(지연) 한다. 이 파일을 import하는 것만으로는 Hermes가 필요 없다.
-- 세션(`session.create`·`session.resume`·`prompt.submit`·`approval.respond`·`request.answer`·`config.set`·`session.interrupt`)은
-  Hermes 프로세스 안에서 `tui_gateway.server.dispatch(요청, 전송기)`를 직접 부르고, 서버가 내는 프레임은 우리 전송기가 받는다.
-  (대안인 `/api/ws` 내부 클라이언트 방식은 쓰지 않았다.)
-- 프로필·모델·툴셋·스킬은 Hermes 표준 REST 핸들러를 **같은 프로세스 안에서** ASGI로 직접 부른다(소켓·세션 토큰·로그인 쿠키를
-  쓰지 않으므로 루프백 모드와 게이트 모드에서 똑같이 동작한다. 앱 미들웨어(인증 게이트·Host 검사)만 건너뛰고 라우팅·`?profile=` 범위
-  처리·핸들러는 그대로 지난다. 프로세스 밖에서는 이 경로에 도달할 수 없다. 계약 1.8절).
-- **(주제, 직원) 세션의 영구 고정은 `idempotency_key`가 아니라 저장한 `hermes_session_id`와 `session.resume`에 의존한다**
-  (`idempotency_key`는 Hermes 메모리의 300초 재시도 창 안에서만 같은 세션을 돌려준다. 계약 1.5절).
-- 프레임 ↔ `TurnEvent` 변환은 순수 함수(`gateway_frames.py`)로 따로 시험한다.
+- 연결·재연결·호환 확인은 `hermes_gateway.GatewayPool`이 맡고, 이 모듈은 HEJO의 세션 동작을 게이트웨이 메서드로 옮긴다.
+- **(주제, 직원) 세션의 영구 고정은 저장한 `hermes_session_id`와 `session.resume`에 의존한다.** 생성 중복 방지는 `request_id`
+  (= `idempotency_key` = `topic_sessions.id`), 턴 접수 중복 방지는 `submission_id`(= 전달 id)다.
+- 이벤트 ↔ `TurnEvent` 변환은 순수 함수(`gateway_frames.py`)로 따로 시험한다.
+- Hermes 모듈 import는 이 파일의 함수 안에서만(지연) 한다(`hermes_constants`). 이 파일을 import하는 것만으로는 Hermes가 필요 없다.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import itertools
-import json
 import logging
 import os
 import threading
-import sqlite3
-import urllib.parse
+import uuid
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator
 
-from .gateway_frames import FrameTranslator, config_set_calls, usage_from_payload, usage_total_from_frame, usage_total_from_info
+from .gateway_frames import REASONING_TO_HERMES, FrameTranslator, usage_from_payload, usage_total_from_frame, usage_total_from_info
+from .hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECONDS, GatewayPool, RpcError
 from .runner import (
-    AgentConfigSnapshot,
     AppliedItem,
-    HermesConfirmationRequired,
     AppliedSettings,
-    CustomerRow,
-    CustomerSession,
-    CustomerSessionsUnavailable,
     HermesError,
     HermesProfile,
-    HermesProfileExists,
     HermesUnavailable,
     ModelOption,
-    ModelRef,
     OpenedSession,
     RunnerAttachment,
     RunnerSettings,
     SessionRef,
-    Skill,
-    Toolset,
     TurnEvent,
     TurnRequest,
 )
 
-_RPC_TIMEOUT_SECONDS = 120.0
-_TOOL_PROGRESS_MODE = "all"  # HEJO 세션의 진행 모드(계약 2절 '도구 진행 이벤트 보장'): 앱이 자체 표시 설정(S15)으로 거른다
+VERBOSE_ALL = "all"  # HEJO 세션의 도구 진행 모드(계약 2절 '도구 진행 이벤트 보장'): 앱이 자체 표시 설정(S15)으로 거른다
 
 log = logging.getLogger("hejo_app")
 
 
-def _inner_asgi(app: Any) -> Any:
-    """앱의 사용자 미들웨어(인증 게이트·Host 검사)를 뺀 안쪽 층: 예외 처리(앱이 등록한 핸들러 그대로) → FastAPI의 비동기
-    종료 스택(라우트가 `fastapi_middleware_astack`을 요구한다) → 라우터. FastAPI `build_middleware_stack`의 안쪽 두 층과 같다."""
-    from starlette.middleware.exceptions import ExceptionMiddleware
-
-    stack = app.router
-    try:
-        from fastapi.middleware.asyncexitstack import AsyncExitStackMiddleware
-
-        stack = AsyncExitStackMiddleware(stack)
-    except ImportError:  # 이 FastAPI 버전에는 그 층이 없다
-        pass
-    handlers = {key: value for key, value in app.exception_handlers.items() if key not in (500, Exception)}
-    return ExceptionMiddleware(stack, handlers=handlers, debug=app.debug)
-
-
-async def asgi_call(app: Any, method: str, path: str, query_string: bytes, body: bytes) -> tuple[int, bytes]:
-    """ASGI 앱을 같은 프로세스 안에서 직접 호출해 `(상태 코드, 본문)`을 돌려준다.
-
-    앱의 사용자 미들웨어(인증 게이트·Host 검사)를 지나지 않는다. 핸들러가 `request.app`을 쓰므로 `scope["app"]`을 채운다.
-    """
-    sent_request = False
-    messages: list[dict[str, Any]] = []
-
-    async def receive() -> dict[str, Any]:
-        nonlocal sent_request
-        if not sent_request:
-            sent_request = True
-            return {"type": "http.request", "body": body, "more_body": False}
-        return {"type": "http.disconnect"}
-
-    async def send(message: dict[str, Any]) -> None:
-        messages.append(message)
-
-    headers = [(b"host", b"127.0.0.1"), (b"accept", b"application/json")]
-    if body:
-        headers.append((b"content-type", b"application/json"))
-    scope = {
-        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
-        "path": path, "raw_path": path.encode(), "root_path": "", "query_string": query_string, "headers": headers,
-        "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 0), "app": app,
-    }
-    try:
-        await _inner_asgi(app)(scope, receive, send)
-    except Exception as exc:  # noqa: BLE001 - 처리되지 않은 HTTP 오류는 상태 코드로 바꾼다
-        status = getattr(exc, "status_code", None)
-        if not isinstance(status, int):
-            raise
-        detail = getattr(exc, "detail", None)
-        if detail is None and hasattr(exc, "errors"):
-            detail = "validation error"
-        return status, json.dumps({"detail": detail}, ensure_ascii=False, default=str).encode()
-    status = next((m["status"] for m in messages if m["type"] == "http.response.start"), 500)
-    return status, b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
-
-
 def process_hermes_home() -> Path:
-    """프로세스 시작 프로필의 `$HERMES_HOME`(Hermes `get_process_hermes_home()`). 요청 범위의 홈이 아니다.
+    """프로세스 시작 프로필의 `$HERMES_HOME`(공개 `hermes_constants.get_process_hermes_home()`). 요청 범위의 홈이 아니다.
 
     Hermes를 import할 수 없으면 환경 변수 `HERMES_HOME`만 쓴다. 둘 다 없으면 추측하지 않고 실패한다
     (임의의 홈 디렉터리에 DB를 만들지 않는다).
@@ -134,551 +57,353 @@ def process_hermes_home() -> Path:
         return Path(value)
 
 
-class _Sink:
-    """`tui_gateway` 전송기(`write(obj) -> bool`, `close()`). 서버가 쓰는 프레임을 응답 대기자나 턴 채널로 나눠 준다.
+class _Disconnected(Exception):
+    pass
 
-    `write`는 Hermes 작업 스레드에서 불리므로 이벤트 루프로 넘길 때 `call_soon_threadsafe`를 쓴다.
-    """
 
-    def __init__(self) -> None:
+class GatewayRunner:
+    """`HermesRunner` 구현. 인스턴스 하나를 프로세스 안에서 공유한다."""
+
+    def __init__(self, pool: GatewayPool | None = None) -> None:
+        self.pool = pool or GatewayPool()
         self._lock = threading.Lock()
-        self._waiters: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
-        self._channels: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = {}
-
-    def expect(self, rid: str) -> tuple[threading.Event, dict[str, Any]]:
-        waiter = (threading.Event(), {})
-        with self._lock:
-            self._waiters[rid] = waiter
-        return waiter
-
-    def forget(self, rid: str) -> None:
-        with self._lock:
-            self._waiters.pop(rid, None)
-
-    def open_channel(self, runtime_session_id: str, loop: asyncio.AbstractEventLoop) -> asyncio.Queue:
-        queue: asyncio.Queue = asyncio.Queue()
-        with self._lock:
-            self._channels[runtime_session_id] = (loop, queue)
-        return queue
-
-    def close_channel(self, runtime_session_id: str) -> None:
-        with self._lock:
-            self._channels.pop(runtime_session_id, None)
-
-    def write(self, obj: dict) -> bool:
-        if "id" in obj and ("result" in obj or "error" in obj):
-            with self._lock:
-                waiter = self._waiters.get(str(obj["id"]))
-            if waiter:
-                waiter[1].update(obj)
-                waiter[0].set()
-            return True
-        params = obj.get("params") if isinstance(obj.get("params"), dict) else {}
-        session_id = str(params.get("session_id") or "")
-        with self._lock:
-            channel = self._channels.get(session_id)
-        if channel:
-            loop, queue = channel
-            loop.call_soon_threadsafe(queue.put_nowait, obj)
-        return True
-
-    def close(self) -> None:
-        return None
-
-
-class GatewayAdapter:
-    """`HermesRunner`와 `HermesAdmin`을 함께 구현한다. 인스턴스 하나를 프로세스 안에서 공유한다."""
-
-    def __init__(self) -> None:
-        self._sink = _Sink()
-        self._ids = itertools.count(1)
-        self._runtime_ids: dict[tuple[str, str], str] = {}  # (프로필, 저장 id) → 런타임 세션 id
-        self._capabilities_sent = False
-        self._state_lock = threading.Lock()
-        self._progress_warned = False
-        # 턴 토큰 측정(계약 2절 '턴 토큰 측정'): 런타임 세션 id → 그 런타임의 마지막으로 아는 누적 `total`(시작값). 메모리에만 둔다.
-        # 키가 없으면 '모름'이다.
+        self._verbose_warned = False
+        # 열린 허락·질문: prompt_id → (프로필, 저장 세션 id, 실행 세대). 답할 때 실행 세대가 필요하다.
+        self._prompts: dict[str, tuple[str, str, int]] = {}
+        self._answered: set[str] = set()
+        # 턴 토큰 측정(계약 2절): 저장 세션 id → 마지막으로 아는 누적 `total`(시작값). 키가 없으면 '모름'. 메모리에만 둔다.
         self._token_starts: dict[str, int] = {}
 
-    # -- 게이트웨이(JSON-RPC) -------------------------------------------------------------------------------------
-    def _gateway(self) -> Any:
-        try:
-            from tui_gateway import server as gateway  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise HermesUnavailable("Hermes tui_gateway를 import할 수 없습니다.") from exc
-        return gateway
+    def compat_report(self) -> dict[str, Any]:
+        return self.pool.compat.report()
 
-    def _rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        gateway = self._gateway()
-        rid = f"hejo-{next(self._ids)}"
-        event, box = self._sink.expect(rid)
-        try:
-            immediate = gateway.dispatch({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}, self._sink)
-            if immediate is None:  # 긴 핸들러는 작업 풀에서 돌고 응답은 전송기로 온다
-                if not event.wait(_RPC_TIMEOUT_SECONDS):
-                    raise HermesUnavailable(f"Hermes 응답 시간 초과: {method}")
-                immediate = box
-        finally:
-            self._sink.forget(rid)
-        if "error" in immediate:
-            err = immediate["error"] or {}
-            raise HermesError(f"{method}: {err.get('message', 'error')} ({err.get('code')})")
-        return immediate.get("result") or {}
+    # -- 세션 열기·이어 쓰기 -----------------------------------------------------------------------------------------
+    def list_profiles(self) -> list[HermesProfile]:
+        data = self.pool.call("default", "profiles.list", {"include_sessions": False}) or {}
+        return [
+            # 역할은 Hermes 프로필 설명(`description`)이다(공유 게이트웨이의 프로필 행에는 `role`이 없다). 고용한 직원은 플러그인 DB의 역할이 앞선다.
+            HermesProfile(name=p["name"], display_name=(p.get("display_name") or p["name"]),
+                          role=(p.get("role") or p.get("description") or None), model=p.get("model") or None)
+            for p in data.get("profiles", []) if isinstance(p, dict) and p.get("name")
+        ]
 
-    def _ensure_capabilities(self) -> None:
-        with self._state_lock:
-            if self._capabilities_sent:
-                return
-            self._capabilities_sent = True
-        self._rpc("client.capabilities", {"server_requests": True})  # 먼저 보내야 허락·질문이 전달된다
-
-    def _runtime_session(self, ref: SessionRef, *, force_resume: bool = False) -> str:
-        key = (ref.profile, ref.hermes_session_id)
-        if not force_resume and key in self._runtime_ids:
-            return self._runtime_ids[key]
-        self._ensure_capabilities()
-        # `profile`을 넘겨야 Hermes가 그 프로필의 state.db에서 세션을 찾는다(안 넘기면 시작 프로필 DB만 본다 → 고객 세션은 4007). 저장한 id(고객 세션은 뿌리 id)를
-        # 그대로 준다: Hermes가 압축 tip으로 이어 준다(계약 1.9절). tip을 구해 넘기거나 저장 id를 덮어쓰지 않는다.
-        result = self._rpc("session.resume", {"session_id": ref.hermes_session_id, "profile": ref.profile})
-        runtime_id = str(result["session_id"])
-        self._start_from_resume(runtime_id, result)
-        self._ensure_tool_progress(runtime_id)
-        self._runtime_ids[key] = runtime_id
-        return runtime_id
-
-    def _ensure_tool_progress(self, runtime_id: str) -> None:
-        """HEJO가 열거나 이어 받은 세션에 한해, Hermes 메모리의 세션 진행 모드(`tool_progress_mode`)를 `all`로 둔다(계약 2절).
-
-        Hermes는 이 값이 `off`면 `tool.start`·`tool.complete`·`tool.generating`을 보내지 않는다. 값은 세션을 만들 때 사용자 설정
-        `display.tool_progress`에서 읽히므로 그 세션 기록(`tui_gateway.server._sessions[<런타임 id>]`)만 `_sessions_lock` 아래에서 바꾼다.
-        사용자 설정 파일은 쓰지 않고(`config.set` 미사용) 다른 세션은 건드리지 않는다. 구조가 달라 둘 수 없으면 전달은 그대로 진행하고
-        경고를 프로세스에서 한 번만 남긴다(예외 종류만, 본문·인자 값은 남기지 않는다)."""
-        try:
-            gateway = self._gateway()
-            sessions = getattr(gateway, "_sessions")
-            lock = getattr(gateway, "_sessions_lock")
-            with lock:
-                record = sessions.get(runtime_id)
-                if not isinstance(record, dict):
-                    raise LookupError("session record missing")
-                record["tool_progress_mode"] = _TOOL_PROGRESS_MODE
-        except Exception as exc:  # noqa: BLE001 - 모드를 못 둬도 전달은 계속한다
-            with self._state_lock:
-                if self._progress_warned:
-                    return
-                self._progress_warned = True
-            log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(구조 불일치: %s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
-
-    # -- HermesRunner ---------------------------------------------------------------------------------------------
-    def open_session(
-        self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None
-    ) -> OpenedSession:
-        self._ensure_capabilities()
-        params: dict[str, Any] = {"profile": profile, "idempotency_key": idempotency_key}
-        if title:
-            params["title"] = title
-        if cwd:
-            params["cwd"] = cwd  # 프로젝트 작업 폴더(존재하는 폴더만 Hermes가 작업 공간으로 인정한다)
-        result = self._rpc("session.create", params)
-        stored = str(result["stored_session_id"])
-        runtime_id = str(result["session_id"])
-        self._start_from_create(runtime_id, result)
-        self._ensure_tool_progress(runtime_id)
-        self._runtime_ids[(profile, stored)] = runtime_id
+    def open_session(self, profile: str, *, idempotency_key: str, title: str | None = None, cwd: str | None = None) -> OpenedSession:
+        """`session.create`. `title`은 보내지 않는다(같은 제목 세션을 되돌려줄 수 있다, 설계 2절)."""
+        stored, snapshot = self.pool.run(self.pool.create_session(profile, idempotency_key, cwd))
+        self._start_from_create(stored, snapshot)
+        self._set_verbose(profile, stored)
         return OpenedSession(hermes_session_id=stored)
 
+    def _set_verbose(self, profile: str, stored: str) -> None:
+        """도구 진행 이벤트 보장(계약 2절): 세션 범위 `config.set verbose=all`. 거절돼도 전달은 계속하고 경고는 한 번만."""
+        try:
+            async def go() -> None:
+                _, state, _ = await self.pool.ensure_session(profile, stored)
+                await self.pool.rpc(profile, "config.set", {"session_id": state.effective_id, "key": "verbose", "value": VERBOSE_ALL})
+
+            self.pool.run(go())
+        except HermesError as exc:
+            with self._lock:
+                if self._verbose_warned:
+                    return
+                self._verbose_warned = True
+            log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
+
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
-    # 이미 받는 응답(`session.create`·`session.resume`·`message.complete`)만 읽는다. 측정 때문에 Hermes를 더 부르지 않고
-    # (`session.usage` RPC 없음) 기다리거나 다시 시도하지 않는다. 값은 로그에 남기지 않는다.
-    def _start_from_create(self, runtime_id: str, result: dict[str, Any]) -> None:
-        """규칙 1: 이미 아는 런타임이면 그대로 둔다. 모르는 런타임이고 `message_count`가 0이면 시작값 0, 아니면 '모름'."""
-        count = result.get("message_count")
-        with self._state_lock:
-            if runtime_id in self._token_starts:
+    def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
+        """규칙 1: 이미 아는 세션이면 그대로 둔다. 모르는 세션이고 `message_count`가 0이면 시작값 0, 아니면 '모름'."""
+        count = snapshot.get("message_count")
+        with self._lock:
+            if stored in self._token_starts:
                 return
             if isinstance(count, int) and not isinstance(count, bool) and count == 0:
-                self._token_starts[runtime_id] = 0
+                self._token_starts[stored] = 0
 
-    def _start_from_resume(self, runtime_id: str, result: dict[str, Any]) -> None:
-        """규칙 2·5: `session.resume` 응답의 `info.usage.total`이 숫자면 그것이 시작값, 없으면 '모름'."""
-        total = usage_total_from_info(result.get("info"))
-        with self._state_lock:
+    def _start_from_resume(self, stored: str, snapshot: dict[str, Any]) -> None:
+        """규칙 2·5: `session.resume` 스냅숏의 `info.usage.total`이 숫자면 그것이 시작값, 없으면 '모름'."""
+        total = usage_total_from_info(snapshot.get("info"))
+        with self._lock:
             if total is None:
-                self._token_starts.pop(runtime_id, None)
+                self._token_starts.pop(stored, None)
             else:
-                self._token_starts[runtime_id] = total
+                self._token_starts[stored] = total
 
-    def _measure_turn(self, runtime_id: str, end: int | None) -> int | None:
-        """규칙 3·4·4-1: 끝값으로 이 턴의 토큰을 계산하고 시작값을 끝값으로 바꾼다. 끝값이 없으면 시작값을 '모름'으로 되돌린다."""
-        with self._state_lock:
-            start = self._token_starts.get(runtime_id)
+    def _measure_turn(self, stored: str, end: int | None) -> int | None:
+        with self._lock:
+            start = self._token_starts.get(stored)
             if end is None:
-                self._token_starts.pop(runtime_id, None)
+                self._token_starts.pop(stored, None)
                 return None
-            self._token_starts[runtime_id] = end
+            self._token_starts[stored] = end
         if start is None:
             return None
         return end - start if end >= start else end
 
-    def _forget_start(self, runtime_id: str) -> None:
-        """규칙 4-1: 접수된(또는 접수됐을 수 있는) 턴의 끝값을 받지 못했다 → 그 런타임의 시작값은 '모름'."""
-        with self._state_lock:
-            self._token_starts.pop(runtime_id, None)
+    def _forget_start(self, stored: str) -> None:
+        with self._lock:
+            self._token_starts.pop(stored, None)
 
-    def _attach(self, runtime_id: str, attachments: tuple[RunnerAttachment, ...]) -> list[str]:
-        """첨부를 세션에 붙인다: 이미지는 `image.attach_bytes`(다음 `prompt.submit`에 실려 간다), 파일은 `file.attach`
-        (`data_url`로 바이트를 보내고, 돌아온 `ref_text`(`@file:...`)를 프롬프트 앞에 붙여야 직원이 읽는다). 바이트는 로그에 남기지 않는다."""
+    # -- 첨부 -----------------------------------------------------------------------------------------------------
+    async def _upload(self, profile: str, session_id: str, attachments: tuple[RunnerAttachment, ...]) -> tuple[list[str], list[dict[str, str]]]:
+        """이미지는 `image.attach_bytes`로 올려 돌려받은 `{path, mime}`을, 파일은 `file.attach`로 올려 `ref_text`를 돌려준다.
+        바이트는 로그에 남기지 않는다."""
         refs: list[str] = []
+        images: list[dict[str, str]] = []
         for item in attachments:
             try:
-                raw = Path(item.path).read_bytes()
+                raw = await asyncio.to_thread(Path(item.path).read_bytes)
             except OSError as exc:
                 raise HermesError(f"첨부를 읽을 수 없습니다: {type(exc).__name__}") from exc
             encoded = base64.b64encode(raw).decode("ascii")
             if item.kind == "image":
-                self._rpc("image.attach_bytes", {"session_id": runtime_id, "content_base64": encoded, "filename": item.name})
+                result = await self.pool.rpc(profile, "image.attach_bytes", {"session_id": session_id, "content_base64": encoded, "filename": item.name})
+                if isinstance(result, dict) and isinstance(result.get("path"), str):
+                    images.append({"path": result["path"], "mime": str(result.get("mime") or item.mime)})
             else:
-                result = self._rpc("file.attach", {
-                    "session_id": runtime_id, "name": item.name,
-                    "data_url": f"data:{item.mime or 'application/octet-stream'};base64,{encoded}",
-                })
-                ref = result.get("ref_text")
+                result = await self.pool.rpc(profile, "file.attach", {
+                    "session_id": session_id, "name": item.name,
+                    "data_url": f"data:{item.mime or 'application/octet-stream'};base64,{encoded}"})
+                ref = result.get("ref_text") if isinstance(result, dict) else None
                 if isinstance(ref, str) and ref:
                     refs.append(ref)
-        return refs
+        return refs, images
 
-    def _submit(self, runtime_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> dict[str, Any]:
-        refs = self._attach(runtime_id, attachments) if attachments else []
-        if refs:
-            text = "\n".join([*refs, text])
-        return self._rpc("prompt.submit", {"session_id": runtime_id, "text": text})
+    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> None:
+        refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
+        params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": delivery_id}
+        if images:
+            params["attachments"] = images
+        await self.pool.rpc(profile, "prompt.submit", params)
 
+    # -- 턴 --------------------------------------------------------------------------------------------------------
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
+        profile, stored = request.session.profile, request.session.hermes_session_id
         loop = asyncio.get_running_loop()
-        runtime_id = await asyncio.to_thread(self._runtime_session, request.session)
+        queue: asyncio.Queue = asyncio.Queue()
+
+        def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
+            loop.call_soon_threadsafe(queue.put_nowait, params)
+
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
-        queue = self._sink.open_channel(runtime_id, loop)
-        translator = FrameTranslator()
-        submitted = False  # 이 런타임에 보낸 프롬프트가 접수됐을 수 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
+        translator = FrameTranslator(answered=self._was_answered)
+        submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
         measured = False
+        reconnects = 0
         try:
+            state, snapshot = await self.pool.wait(self.pool.subscribe(profile, stored, sink))
+            if snapshot is not None:
+                self._start_from_resume(stored, snapshot)
+                await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
+            submitted = True
             try:
-                submitted = True
-                await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
-            except HermesError as exc:
-                submitted = False  # Hermes가 거절했다: 접수된 턴이 없다
-                if "4001" not in str(exc):
-                    raise
-                # 런타임 세션이 사라짐 → 저장 id로 되살려 한 번 다시 보낸다(첨부도 새 세션에 다시 붙인다)
-                self._sink.close_channel(runtime_id)
-                runtime_id = await asyncio.to_thread(self._runtime_session, request.session, force_resume=True)
-                queue = self._sink.open_channel(runtime_id, loop)
-                submitted = True
-                try:
-                    await asyncio.to_thread(self._submit, runtime_id, text, request.attachments)
-                except HermesError:
-                    submitted = False
-                    raise
+                await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
+            except HermesError:
+                submitted = False
+                raise
             while True:
-                frame = await queue.get()
+                params = await queue.get()
+                if params.get("type") == "_disconnected":
+                    reconnects += 1
+                    if reconnects > GATEWAY_RECONNECT_ATTEMPTS:
+                        yield {"type": "completed", "status": "error", "text": "", "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다.",
+                               "usage": None, "tokens": None}
+                        measured = True
+                        return
+                    done = await self._recover(profile, stored, sink, reconnects)
+                    if done is not None:
+                        yield {**done, "tokens": self._measure_turn(stored, None)}
+                        measured = True
+                        return
+                    continue
+                frame = {"method": "event", "params": params}
+                self._remember_prompt(profile, stored, params)
                 end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
                     if event["type"] == "completed":
-                        event = {**event, "tokens": self._measure_turn(runtime_id, end)}
+                        event = {**event, "tokens": self._measure_turn(stored, end)}
                         measured = True
                     yield event
                     if event["type"] == "completed":
                         return
         finally:
-            self._sink.close_channel(runtime_id)
+            try:
+                await self.pool.wait(self.pool.unsubscribe(profile, stored, sink))
+            except Exception:  # noqa: BLE001 - 정리 실패는 무시한다
+                pass
             if submitted and not measured:
-                self._forget_start(runtime_id)
+                self._forget_start(stored)
+
+    async def _ensure_verbose_async(self, profile: str, session_id: str) -> None:
+        try:
+            await self.pool.rpc(profile, "config.set", {"session_id": session_id, "key": "verbose", "value": VERBOSE_ALL})
+        except HermesError as exc:
+            with self._lock:
+                warned, self._verbose_warned = self._verbose_warned, True
+            if not warned:
+                log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
+
+    async def _recover(self, profile: str, stored: str, sink: Any, attempt: int) -> TurnEvent | None:
+        """다시 붙는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 스냅숏만 받을 수 있고 턴이 이미 끝났으면 그 끝을 돌려준다.
+        다시 붙지 못하면 끊김 표시를 다시 넣어 다음 시도로 넘긴다(시도 수는 `run_turn`이 센다)."""
+        await asyncio.sleep(RECONNECT_BACKOFF_SECONDS[min(attempt - 1, len(RECONNECT_BACKOFF_SECONDS) - 1)])
+        try:
+            snapshot = await self.pool.wait(self.pool.recover(profile, stored, sink))
+        except HermesUnavailable:
+            sink({"type": "_disconnected"})
+            return None
+        if snapshot is None or snapshot.get("running"):
+            return None
+        last = next((m for m in reversed(snapshot.get("messages") or []) if isinstance(m, dict) and m.get("role") == "assistant"), None)
+        if last is None:
+            return {"type": "completed", "status": "error", "text": "", "error": "다시 붙은 뒤 턴의 끝을 찾지 못했습니다.", "usage": None}
+        content = last.get("content") if isinstance(last.get("content"), str) else ""
+        return {"type": "completed", "status": "complete", "text": content, "error": None, "usage": usage_from_payload((snapshot.get("info") or {}).get("usage"))}
+
+    def _remember_prompt(self, profile: str, stored: str, params: dict[str, Any]) -> None:
+        if params.get("type") not in ("approval.request", "clarify.request"):
+            return
+        payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
+        prompt_id, generation = payload.get("prompt_id"), payload.get("execution_generation")
+        if isinstance(prompt_id, str) and isinstance(generation, int):
+            with self._lock:
+                self._prompts[prompt_id] = (profile, stored, generation)
+
+    def _was_answered(self, prompt_id: str) -> bool:
+        with self._lock:
+            return prompt_id in self._answered
+
+    def _prompt(self, session: SessionRef, prompt_id: str) -> tuple[str, int]:
+        """(그 연결의 세션 id, 실행 세대). 이 프로세스가 본 적 없는 요청이면 `session.resume` 스냅숏의 `prompts`에서 찾는다."""
+        with self._lock:
+            known = self._prompts.get(prompt_id)
+
+        async def find() -> tuple[str, int]:
+            _, state, snapshot = await self.pool.ensure_session(session.profile, session.hermes_session_id)
+            if known is not None:
+                return state.effective_id, known[2]
+            if snapshot is None:
+                snapshot = await self.pool.rpc(session.profile, "session.resume", {"session_id": session.hermes_session_id, "omit_messages": True}) or {}
+            for item in snapshot.get("prompts") or []:
+                if isinstance(item, dict) and item.get("prompt_id") == prompt_id and isinstance(item.get("execution_generation"), int):
+                    return state.effective_id, item["execution_generation"]
+            raise HermesError("열린 요청을 찾지 못했습니다.")
+
+        return self.pool.run(find())
 
     def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
-        runtime_id = self._runtime_session(session)
-        self._rpc("approval.respond", {"session_id": runtime_id, "request_id": request_id, "choice": choice})
+        session_id, generation = self._prompt(session, request_id)
+        with self._lock:
+            self._answered.add(request_id)
+        self.pool.call(session.profile, "approval.respond", {"session_id": session_id, "execution_generation": generation,
+                                                             "prompt_id": request_id, "choice": choice})
 
     def answer_question(self, session: SessionRef, request_id: str, answers: dict[str, str | None]) -> None:
-        self._rpc("request.answer", {"id": request_id, "result": {"answers": answers}})
+        """요청 하나 = 문항 하나(`qid`는 `q1`). 비운 답(`None`)은 빈 문자열(건너뛰기)이다."""
+        session_id, generation = self._prompt(session, request_id)
+        answer = next(iter(answers.values()), None) if answers else None
+        with self._lock:
+            self._answered.add(request_id)
+        self.pool.call(session.profile, "clarify.respond", {"session_id": session_id, "execution_generation": generation,
+                                                            "prompt_id": request_id, "answer": answer or ""})
 
+    # -- 설정·중단·끼워 넣기·작업 폴더·압축 ---------------------------------------------------------------------------
     def apply_settings(self, session: SessionRef, settings: RunnerSettings) -> AppliedSettings:
-        runtime_id = self._runtime_session(session)
+        profile, stored = session.profile, session.hermes_session_id
         outcome: dict[str, AppliedItem] = {}
-        names = {"model": "model", "reasoning": "reasoning", "yolo": "yolo"}
-        for key, value in config_set_calls(settings):
-            params: dict[str, Any] = {"session_id": runtime_id, "key": key, "value": value}
-            if key == "model":
-                params["confirm_expensive_model"] = True  # 사용자가 직접 고른 모델이다
+
+        def mutate(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            return self.pool.run(self.pool.mutate(profile, stored, uuid.uuid4().hex, operation, payload))
+
+        if settings.model is not None:
+            payload = {"model": settings.model.id, "provider": settings.model.provider}
             try:
-                self._rpc("config.set", params)
-                outcome[names[key]] = AppliedItem(applied=True)
+                result = mutate("model", payload)
+                if result.get("status") == "confirmation_required" and result.get("confirm"):
+                    result = mutate("model", {**payload, "confirm": result["confirm"]})  # 사용자가 직접 고른 모델이다
+                applied = result.get("status") not in ("confirmation_required",)
+                outcome["model"] = AppliedItem(applied=applied, reason=None if applied else "confirmation_required")
             except HermesError as exc:
-                outcome[names[key]] = AppliedItem(applied=False, reason=str(exc))
+                outcome["model"] = AppliedItem(applied=False, reason=str(exc))
+        if settings.reasoning is not None:
+            try:
+                mutate("reasoning", {"effort": REASONING_TO_HERMES[settings.reasoning]})
+                outcome["reasoning"] = AppliedItem(applied=True)
+            except HermesError as exc:
+                outcome["reasoning"] = AppliedItem(applied=False, reason=str(exc))
+        if settings.yolo is not None:
+            try:
+                async def yolo() -> None:
+                    _, state, _ = await self.pool.ensure_session(profile, stored)
+                    await self.pool.rpc(profile, "config.set", {"session_id": state.effective_id, "key": "yolo", "value": "on" if settings.yolo else "off"})
+
+                self.pool.run(yolo())
+                outcome["yolo"] = AppliedItem(applied=True)
+            except HermesError as exc:
+                outcome["yolo"] = AppliedItem(applied=False, reason=str(exc))
         return AppliedSettings(model=outcome.get("model"), reasoning=outcome.get("reasoning"), yolo=outcome.get("yolo"))
 
     def interrupt(self, session: SessionRef) -> None:
-        self._rpc("session.interrupt", {"session_id": self._runtime_session(session)})
+        async def go() -> None:
+            _, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
+            if state.generation is None:
+                raise HermesError("session.interrupt: 실행 세대를 모릅니다.")
+            await self.pool.rpc(session.profile, "session.interrupt", {"session_id": state.effective_id, "execution_generation": state.generation})
 
-    def set_cwd(self, session: SessionRef, path: str) -> None:
-        """`session.cwd.set`: 쉬고 있는 세션의 작업 폴더를 옮긴다(진행 중이면 Hermes가 4009로 거절 → `HermesError`)."""
-        self._rpc("session.cwd.set", {"session_id": self._runtime_session(session), "cwd": path})
-
-    def compress(self, session: SessionRef) -> dict[str, int | None] | None:
-        """`session.compress`(진행 중인 턴이 있으면 Hermes가 4009로 거절 → `HermesError`). 결과의 `status`가 `compressed`일 때만
-        사용량(`usage`의 `context_used`·`context_max`)을 돌려준다. 압축 본문·메시지 목록은 읽지 않는다."""
-        runtime_id = self._runtime_session(session)
-        result = self._rpc("session.compress", {"session_id": runtime_id})
-        if result.get("status") != "compressed":
-            return None
-        return usage_from_payload(result.get("usage")) or {"used": None, "limit": None}
+        self.pool.run(go())
 
     def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None:
-        """진행 중인 턴에 끼워 넣기: 같은 `prompt.submit`을 한 번 더 보낸다. Hermes가 진행 중인 세션이면 `display.busy_input_mode`
-        설정대로 끼워 넣는다(응답 `status`: steered·redirected·queued). 진행 중인 턴의 프레임은 그 턴의 `run_turn`이 이미 받고 있다."""
-        runtime_id = self._runtime_session(session)
-        self._submit(runtime_id, text, attachments)
+        """`session.steer`. 첨부는 끼워 넣기에 실을 수 없으므로 올린 뒤 참조(`@file:`)를 글 앞에 붙인다. `rejected`면 `HermesError`."""
+        async def go() -> None:
+            _, state, _ = await self.pool.ensure_session(session.profile, session.hermes_session_id)
+            body = text
+            if attachments:
+                refs, images = await self._upload(session.profile, state.effective_id, attachments)
+                refs += [f"@file:{item['path']}" for item in images]
+                body = "\n".join([*refs, text])
+            if state.generation is None:
+                raise HermesError("session.steer: 실행 세대를 모릅니다.")
+            result = await self.pool.rpc(session.profile, "session.steer", {"session_id": state.effective_id, "execution_generation": state.generation, "text": body})
+            if not isinstance(result, dict) or result.get("status") not in ("queued", "redirected") or result.get("delivered") is False:
+                raise HermesError("끼워 넣지 못했습니다(진행 중인 턴이 받지 않았습니다).")
 
-    # -- 표준 REST(루프백) ----------------------------------------------------------------------------------------
-    def _rest(self, method: str, path: str, *, query: dict[str, str] | None = None, body: Any = None) -> Any:
-        """Hermes 웹 앱의 라우터를 같은 프로세스 안에서 부른다(앱 미들웨어는 지나지 않는다)."""
-        try:
-            from hermes_cli.web_server import app  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise HermesUnavailable("Hermes 웹 서버를 import할 수 없습니다.") from exc
-        data = json.dumps(body).encode() if body is not None else b""
-        status, raw = asyncio.run(
-            asgi_call(app, method, path, urllib.parse.urlencode(query or {}).encode(), data)
-        )
-        if status >= 400:
-            detail = ""
+        self.pool.run(go())
+
+    def set_cwd(self, session: SessionRef, path: str) -> None:
+        """`session.mutate operation=workspace`. 진행 중이면 Hermes가 `session_busy`로 거절한다(`HermesError`)."""
+        self.pool.run(self.pool.mutate(session.profile, session.hermes_session_id, uuid.uuid4().hex, "workspace", {"cwd": path}))
+
+    def compress(self, session: SessionRef) -> dict[str, int | None] | None:
+        """`session.mutate operation=compress`. `noop`이면 `None`, 압축했으면 `session.info`의 `usage`(`{used, limit}`)."""
+        profile, stored = session.profile, session.hermes_session_id
+
+        async def go() -> dict[str, int | None] | None:
+            result = await self.pool.mutate(profile, stored, uuid.uuid4().hex, "compress", {})
+            if result.get("status") in ("noop", "preview"):
+                return None
+            _, state, _ = await self.pool.ensure_session(profile, stored)
             try:
-                detail = str(json.loads(raw).get("detail", ""))
-            except (ValueError, AttributeError):
-                pass
-            if status == 400 and "exist" in detail.lower():
-                raise HermesProfileExists(detail)
-            raise HermesError(f"{method} {path}: HTTP {status} {detail}".strip())
-        return json.loads(raw) if raw else None
+                info = await self.pool.rpc(profile, "session.info", {"session_id": state.effective_id})
+            except RpcError:
+                info = None
+            return usage_from_payload((info or {}).get("usage") if isinstance(info, dict) else None) or {"used": None, "limit": None}
 
-    def list_profiles(self) -> list[HermesProfile]:
-        data = self._rest("GET", "/api/profiles")
-        return [
-            HermesProfile(
-                name=p["name"], display_name=(p.get("display_name") or p["name"]), role=p.get("role") or None, model=p.get("model") or None
-            )
-            for p in (data or {}).get("profiles", [])
-        ]
+        return self.pool.run(go())
 
     def list_models(self, profile: str) -> list[ModelOption]:
-        """`GET /api/model/options`의 모델 목록. 모델별 한도 정보는 소스로 확정하지 못해(계약 1.4절) 현재 모델에만
-        `GET /api/model/info`의 `effective_context_length`(0이면 모름)를 붙인다. 나머지는 `None`이다."""
-        data = self._rest("GET", "/api/model/options", query={"profile": profile}) or {}
-        window: int | None = None
-        try:
-            info = self._rest("GET", "/api/model/info", query={"profile": profile}) or {}
-            value = info.get("effective_context_length")
-            window = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
-        except HermesError:
-            window = None  # 보조 정보라서 실패해도 목록은 준다(연결 실패는 위 호출이 이미 HermesUnavailable로 알린다)
+        """`model.options`(직원 프로필의 연결). 모델별 한도는 `capabilities[<id>].context_window`가 있을 때만 쓴다(계약 1.4절)."""
+        data = self.pool.call(profile, "model.options", {}) or {}
         options: list[ModelOption] = []
-        for provider in data.get("providers", []):
+        for provider in data.get("providers", []) if isinstance(data, dict) else []:
+            if not isinstance(provider, dict) or not provider.get("slug"):
+                continue
+            caps = provider.get("capabilities") if isinstance(provider.get("capabilities"), dict) else {}
             for model_id in provider.get("models", []):
+                cap = caps.get(model_id) if isinstance(caps.get(model_id), dict) else {}
+                window = cap.get("context_window")
+                window = window if isinstance(window, int) and not isinstance(window, bool) and window > 0 else None
                 is_current = bool(provider.get("is_current")) and model_id == data.get("model")
                 options.append(ModelOption(
-                    provider=provider["slug"], id=model_id, label=model_id, context_window=window if is_current else None,
+                    provider=provider["slug"], id=model_id, label=model_id, context_window=window,
                     provider_name=provider.get("name") or provider["slug"], current=is_current,
                 ))
         return options
-
-    # -- HermesAdmin ----------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None) -> None:
-        body: dict[str, Any] = {"name": name, "clone_from_default": True}
-        if description:
-            body["description"] = description
-        self._rest("POST", "/api/profiles", body=body)
-
-    def list_toolsets(self, profile: str) -> list[Toolset]:
-        data = self._rest("GET", "/api/tools/toolsets", query={"profile": profile}) or []
-        return [Toolset(name=t["name"], configured=bool(t.get("configured")), enabled=bool(t.get("enabled"))) for t in data]
-
-    def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
-        self._rest("PUT", f"/api/tools/toolsets/{urllib.parse.quote(name)}", body={"enabled": enabled, "profile": profile})
-
-    def list_skills(self, profile: str) -> list[Skill]:
-        data = self._rest("GET", "/api/skills", query={"profile": profile}) or []
-        return [Skill(name=s["name"], enabled=bool(s.get("enabled", True))) for s in data]
-
-    def set_skill(self, profile: str, name: str, enabled: bool) -> None:
-        self._rest("PUT", "/api/skills/toggle", body={"name": name, "enabled": enabled, "profile": profile})
-
-    def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
-        """소스(`web_routers/config_env.py`·`models.py`)를 읽은 대로: `GET /api/config?profile=`는 기본값이 합쳐진 설정을 주지만 `model`을
-        문자열(`default`)로 납작하게 만들어 provider를 잃는다. 그래서 모델은 설정만 읽는 `GET /api/model/auxiliary?profile=`의
-        `main: {provider, model}`에서 가져온다(`/api/model/info`는 컨텍스트 조회가 최대 5초 걸려 쓰지 않는다). 추론은 `agent.reasoning_effort`
-        (`resolve_reasoning_config`가 읽는 키, 기본값 표에는 없다), 승인은 `approvals.mode`(YAML의 맨 `off`는 `False`로 읽히므로 정규화)·`approvals.timeout`."""
-        config = self._rest("GET", "/api/config", query={"profile": profile}) or {}
-        main = (self._rest("GET", "/api/model/auxiliary", query={"profile": profile}) or {}).get("main") or {}
-        model_id = str(main.get("model") or "").strip()
-        model = ModelRef(provider=str(main.get("provider") or ""), id=model_id) if model_id else None
-        agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
-        raw_effort = agent.get("reasoning_effort")
-        if raw_effort is False:
-            reasoning: str | None = "none"  # YAML `false` = 추론 끔(Hermes `parse_reasoning_effort`)
-        else:
-            reasoning = str(raw_effort).strip().lower() or None if isinstance(raw_effort, str) else None
-        approvals = config.get("approvals") if isinstance(config.get("approvals"), dict) else {}
-        mode = approvals.get("mode", "smart")
-        if mode is False:
-            mode = "off"
-        mode = mode.strip().lower() if isinstance(mode, str) else "manual"
-        if mode not in ("manual", "smart", "off"):
-            mode = "manual"  # Hermes `_normalize_approval_mode`와 같다
-        timeout = approvals.get("timeout", 300)
-        timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) else 300
-        return AgentConfigSnapshot(model=model, reasoning=reasoning, approvals_mode=mode, approvals_timeout=timeout)
-
-    def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
-        """`POST /api/model/set {scope: "main", provider, model, confirm_expensive_model}`. 비싼 모델이면 Hermes가 **200**으로
-        `{ok: false, confirm_required: true, confirm_message}`를 돌려주고 아무것도 쓰지 않는다(`confirm_expensive_model: true`로 다시 보내야 쓴다)."""
-        result = self._rest("POST", "/api/model/set", query={"profile": profile}, body={
-            "scope": "main", "provider": provider, "model": model, "confirm_expensive_model": bool(confirm), "profile": profile,
-        }) or {}
-        if result.get("confirm_required"):
-            raise HermesConfirmationRequired(str(result.get("confirm_message") or "확인이 필요한 변경입니다."))
-        if not result.get("ok"):
-            raise HermesError("POST /api/model/set: 모델을 바꾸지 못했습니다.")
-
-    def update_config(self, profile: str, patch: dict[str, Any]) -> None:
-        """`PUT /api/config?profile=`은 디스크 설정에 깊게 합쳐 저장하므로 키를 지우는 방법이 없다. 그래서 `None`(지우기)은 Hermes 기본값 표기로 바꿔
-        보낸다: `agent.reasoning_effort`는 빈 문자열이 '지정 없음'이다(`hermes_constants.resolve_reasoning_config`→`parse_reasoning_effort("")`=`None`).
-        **`model` 키는 어떤 경우에도 보내지 않는다**: Hermes `_deep_merge`는 문자열(`model: ""`)로 `model` 섹션 전체(제공자·base_url 등)를 덮어쓴다.
-        모델은 `set_model`(`POST /api/model/set`)로만 바꾼다. 최상위 `model`이 들어오면 아무것도 보내지 않고 `ValueError`(호출한 쪽의 버그)."""
-        if "model" in patch:
-            raise ValueError("update_config는 model 키를 보내지 않습니다(모델은 set_model로만 바꿉니다).")
-
-        def blank(node: Any) -> Any:
-            if node is None:
-                return ""
-            return {k: blank(v) for k, v in node.items()} if isinstance(node, dict) else node
-
-        self._rest("PUT", "/api/config", query={"profile": profile}, body={"config": blank(patch), "profile": profile})
-
-    def register_project(self, profile: str, name: str, path: str) -> None:
-        """작업 폴더를 그 프로필의 Hermes 프로젝트로 등록한다. 소스(`hermes_cli/projects_db.py`)를 읽은 대로: 프로필 홈은
-        `hermes_cli.profiles.get_profile_dir`, DB는 `$HERMES_HOME/projects.db`(요청 범위의 홈을 `set_hermes_home_override`로 이 스레드에만
-        바꿔 `connect_closing()`이 그 프로필 DB를 연다), 같은 폴더는 `find_by_primary_path`로 건너뛰고 `create_project(conn, name=, primary_path=)`."""
-        try:
-            from hermes_cli import projects_db as pdb  # type: ignore[import-not-found]
-            from hermes_cli.profiles import get_profile_dir  # type: ignore[import-not-found]
-            from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
-        except ImportError as exc:
-            unavailable = HermesUnavailable("Hermes 프로젝트 DB를 import할 수 없습니다.")
-            unavailable.reason = type(exc).__name__
-            raise unavailable from exc
-        try:
-            token = set_hermes_home_override(get_profile_dir(profile))
-            try:
-                with pdb.connect_closing() as conn:
-                    if pdb.find_by_primary_path(conn, path) is None:
-                        pdb.create_project(conn, name=name, primary_path=path)
-            finally:
-                reset_hermes_home_override(token)
-        except Exception as exc:  # noqa: BLE001 - 등록 실패는 호출한 쪽이 경고만 남긴다
-            failure = HermesError(f"Hermes 프로젝트 등록 실패: {type(exc).__name__}")
-            failure.reason = type(exc).__name__
-            raise failure from exc
-
-
-class HermesCustomerSessions:
-    """`CustomerSessionReader`의 실제 구현(10단계, 계약 2절·16절): 연결 프로필의 Hermes `state.db`를 `hermes_state.SessionDB(read_only=True)`로
-    **읽기만** 한다. 프로필 홈은 `register_project`와 같은 `hermes_cli.profiles.get_profile_dir`다. `hermes_state`는 호출 때 지연 import한다.
-
-    라이브러리를 import할 수 없거나·DB가 없지 않은데 열 수 없거나·잠겼거나·Hermes의 이름이 바뀌었으면 `CustomerSessionsUnavailable`(사유 코드)이고
-    발견 주기가 그 주기만 건너뛴다. `state.db` 파일이 아직 없으면 오류가 아니라 빈 결과다(고객이 아직 없음).
-    """
-
-    PAGE = 200
-
-    def _db_path(self, profile: str) -> Path:
-        try:
-            from hermes_cli.profiles import get_profile_dir  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise CustomerSessionsUnavailable("hermes_import_failed") from exc
-        try:
-            return Path(get_profile_dir(profile)) / "state.db"
-        except Exception as exc:  # noqa: BLE001 - 잘못된 프로필 이름 등
-            raise CustomerSessionsUnavailable("profile_dir_unresolved") from exc
-
-    def _read(self, profile: str, work: Callable[[Any], Any], empty: Any) -> Any:
-        path = self._db_path(profile)
-        try:
-            from hermes_state import SessionDB  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise CustomerSessionsUnavailable("hermes_import_failed") from exc
-        if not path.is_file():
-            return empty
-        try:
-            with SessionDB(path, read_only=True) as db:
-                return work(db)
-        except CustomerSessionsUnavailable:
-            raise
-        except (AttributeError, TypeError) as exc:  # Hermes의 이름·시그니처가 바뀜(버전 차이)
-            raise CustomerSessionsUnavailable("hermes_api_changed") from exc
-        except sqlite3.OperationalError as exc:
-            text = str(exc).lower()
-            raise CustomerSessionsUnavailable("db_locked" if "locked" in text or "busy" in text else "db_error") from exc
-        except sqlite3.Error as exc:
-            raise CustomerSessionsUnavailable("db_error") from exc
-        except Exception as exc:  # noqa: BLE001 - 읽기 실패는 사유 코드만 올린다(예외 메시지·경로는 올리지 않는다)
-            raise CustomerSessionsUnavailable("read_failed") from exc
-
-    def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]:
-        def work(db: Any) -> list[CustomerSession]:
-            found: list[tuple[float, CustomerSession]] = []
-            offset = 0
-            while True:
-                page = db.list_sessions_rich(
-                    sources=list(sources), include_children=False, project_compression_tips=False,
-                    include_archived=True, include_hidden=True, limit=self.PAGE, offset=offset,
-                )
-                for row in page:
-                    session_id = row["id"]
-                    lineage = db.get_compression_lineage(session_id)
-                    if lineage and lineage[0] != session_id:
-                        continue  # 압축으로 이어진 뒤쪽 세션
-                    source = row.get("source")
-                    if source not in sources:
-                        continue
-                    found.append((float(row.get("started_at") or 0), CustomerSession(
-                        id=str(session_id), source=str(source), cwd=row.get("cwd") or None, title=row.get("title") or None)))
-                if len(page) < self.PAGE:
-                    break
-                offset += self.PAGE
-            found.sort(key=lambda item: item[0])  # 오래된 고객부터(편명이 문의 순서를 따르게)
-            return [session for _, session in found]
-
-        return self._read(profile, work, [])
-
-    def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]:
-        def work(db: Any) -> list[CustomerRow]:
-            rows: list[CustomerRow] = []
-            seen: set[Any] = set()
-            for segment in db.get_compression_chain(root_session_id):
-                for row in db.get_messages(segment, include_compacted=True):
-                    if row.get("_compressed_summary"):
-                        continue
-                    identity = row.get("message_uid") or row["id"]
-                    if identity in seen:
-                        continue
-                    seen.add(identity)
-                    metadata = row.get("display_metadata")
-                    rows.append(CustomerRow(
-                        id=int(row["id"]), role=str(row.get("role") or ""), message_uid=row.get("message_uid") or None,
-                        content=row.get("content") if isinstance(row.get("content"), str) else None,
-                        tool_calls=tuple(c for c in (row.get("tool_calls") or ()) if isinstance(c, dict)),
-                        display_metadata=metadata if isinstance(metadata, dict) else None,
-                        timestamp=float(row.get("timestamp") or 0),
-                    ))
-            return rows
-
-        return self._read(profile, work, [])

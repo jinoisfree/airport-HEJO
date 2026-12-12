@@ -43,3 +43,23 @@ def fresh_runtime_state():
 @pytest.fixture
 def hermes_home(isolated_home) -> Path:
     return isolated_home
+
+
+@pytest.fixture
+def fake_gateway():
+    """`hermes-gateway-v1`을 흉내 내는 가짜 공유 게이트웨이(실제 WebSocket, 임의 루프백 포트)."""
+    from fake_gateway import FakeGateway
+
+    gateway = FakeGateway().start()
+    yield gateway
+    gateway.stop()
+
+
+@pytest.fixture
+def gateway_pool(fake_gateway):
+    """가짜 게이트웨이에 붙는 실제 연결 계층(`GatewayPool`). 시험이 끝나면 연결 계층 루프를 닫는다."""
+    from hejo_app.hermes_gateway import GatewayPool, HermesCompat
+
+    pool = GatewayPool(attach=fake_gateway.attach, compat=HermesCompat())
+    yield pool
+    pool.close()

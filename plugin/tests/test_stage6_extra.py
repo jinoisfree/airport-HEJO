@@ -12,7 +12,6 @@ import pytest
 
 from fake_hermes import Complete, Delta, FakeHermes, Gate, Raise, Wait
 from harness import async_test, make_env, new_topic, settle, wait_for
-from hejo_app.adapter import GatewayAdapter
 from hejo_app.runner import HermesError, HermesUnavailable, SessionRef
 from stage6_util import agent_replies, delivery_state, ok_message, stored_events, upload, wait_running
 
@@ -314,50 +313,3 @@ async def test_a_delivery_sent_during_compression_waits_until_it_finishes(hermes
 
 
 # -- 어댑터: session.compress ---------------------------------------------------------------------------------------
-class _CompressGateway:
-    def __init__(self, result: dict) -> None:
-        self.requests: list[dict] = []
-        self.result = result
-
-    def dispatch(self, req: dict, transport):
-        self.requests.append(req)
-        rid = req["id"]
-        if req["method"] == "client.capabilities":
-            return {"jsonrpc": "2.0", "id": rid, "result": {}}
-        if req["method"] == "session.resume":
-            return {"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt_c"}}
-        if req["method"] == "session.compress":
-            if isinstance(self.result, Exception):
-                return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4009, "message": "session busy"}}
-            return {"jsonrpc": "2.0", "id": rid, "result": self.result}
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}
-
-
-def _install(monkeypatch, gateway) -> None:
-    server = types.ModuleType("tui_gateway.server")
-    server.dispatch = gateway.dispatch
-    package = types.ModuleType("tui_gateway")
-    package.server = server
-    monkeypatch.setitem(sys.modules, "tui_gateway", package)
-    monkeypatch.setitem(sys.modules, "tui_gateway.server", server)
-
-
-@async_test
-async def test_adapter_compress_calls_session_compress_and_reads_only_the_usage(monkeypatch):
-    gateway = _CompressGateway({"status": "compressed", "removed": 12, "messages": [{"role": "user", "text": "본문은 읽지 않는다"}],
-                                "usage": {"context_used": 4200, "context_max": 128000, "total": 99}})
-    _install(monkeypatch, gateway)
-    adapter = GatewayAdapter()
-    ref = SessionRef("mira", "stored_1")
-    assert await asyncio.to_thread(adapter.compress, ref) == {"used": 4200, "limit": 128000}
-    call = next(r for r in gateway.requests if r["method"] == "session.compress")
-    assert call["params"] == {"session_id": "rt_c"}
-    gateway.result = {"status": "compressed", "usage": {"model": "m"}}  # 사용량 필드가 없으면 값은 모름
-    assert await asyncio.to_thread(adapter.compress, ref) == {"used": None, "limit": None}
-    gateway.result = {"status": "aborted"}
-    assert await asyncio.to_thread(adapter.compress, ref) is None
-    gateway.result = {"compressed": False, "lock_held": True, "message": "다른 압축이 진행 중"}
-    assert await asyncio.to_thread(adapter.compress, ref) is None
-    gateway.result = RuntimeError()  # 진행 중인 턴이 있으면 Hermes가 4009로 거절
-    with pytest.raises(HermesError):
-        await asyncio.to_thread(adapter.compress, ref)
