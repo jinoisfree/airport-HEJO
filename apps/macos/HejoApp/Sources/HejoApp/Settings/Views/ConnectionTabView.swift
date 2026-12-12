@@ -67,6 +67,7 @@ struct AboutTabView: View {
                 LabeledContent("HEJO", value: model.appVersion)
                 LabeledContent("빌드", value: model.buildText)
                 if let commit = model.commitText { LabeledContent("커밋", value: commit) }
+                LabeledContent("서명", value: model.signerText)
                 LabeledContent("Hermes", value: model.hermesVersion)
                 LabeledContent("계약", value: model.contractVersion)
             }

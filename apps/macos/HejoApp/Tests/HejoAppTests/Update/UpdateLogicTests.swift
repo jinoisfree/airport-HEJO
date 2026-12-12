@@ -111,6 +111,7 @@ import Testing
         #expect(lines.contains("CODESIGN_TOOL='/usr/bin/codesign'"))
         #expect(lines.contains("XATTR_TOOL='/usr/bin/xattr'"))
         #expect(lines.contains("DITTO_TOOL='/usr/bin/ditto'"))
+        #expect(lines.contains("REQUIREMENT_FILE=''"), "ad-hoc 앱은 요구 사항 파일 없이 돈다")
         #expect(text.hasSuffix(HelperScript.body + "\n"))
         // 도우미는 숨은 백업을 지우는 줄이 바꿔 끼우기 앞(지난 백업 치우기) 말고는 없다.
         let afterSwap = HelperScript.body.components(separatedBy: "log \"바꿔 끼우기\"").last ?? ""
@@ -124,10 +125,14 @@ import Testing
         #expect(!HelperScript.body.contains("@"), "본문에 치환 자리표시가 없다")
 
         // 고약한 경로로 만들어도 `/bin/sh -n`이 통과한다(따옴표가 깨지지 않는다).
+        // 요구 사항 글(따옴표·`$`가 든)은 스크립트에 들어가지 않고, 작업 폴더 안의 파일 경로만 따옴표 쳐 들어간다.
+        let requirement = #"identifier "app.hejo.HEJO" and certificate leaf = H"0123456789abcdef0123456789abcdef01234567" $(x) 'q'"#
         let nasty = HelperPlan.make(
             target: URL(fileURLWithPath: "/tmp/a'b \"c\" $(d) `e` \\f\ng/HEJO.app"),
             newBundle: URL(fileURLWithPath: "/tmp/w'$x\"/extracted/HEJO.app"), workFolder: URL(fileURLWithPath: "/tmp/w'$x\""),
-            processID: 7, currentBuild: "1", newBuild: "2")
+            processID: 7, currentBuild: "1", newBuild: "2", requirement: requirement)
+        #expect(nasty.requirementFile?.path == "/tmp/w'$x\"/signing-requirement.txt")
+        #expect(!HelperScript.render(nasty).contains("certificate leaf"))
         let tools = HelperTools(open: "/t/o'pen", codesign: "/t/co\"de", xattr: "/t/$x", ditto: "/t/`d`")
         for rendered in [text, HelperScript.render(nasty, tools: tools, timings: HelperTimings(appExit: 1, liveness: 2))] {
             let folder = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: folder) }
@@ -143,7 +148,7 @@ import Testing
         }
         // 고약한 값들도 변수 줄에서 셸이 원래 글자 그대로 읽는다.
         let header = HelperScript.render(nasty, tools: tools).components(separatedBy: "\n\n").first ?? ""
-        let probe = header + "\nprintf '%s|' \"$TARGET\" \"$NEW_APP\" \"$STAGED\" \"$BACKUP\" \"$WORK_DIR\" \"$OPEN_TOOL\" \"$CODESIGN_TOOL\" \"$XATTR_TOOL\" \"$DITTO_TOOL\""
+        let probe = header + "\nprintf '%s|' \"$TARGET\" \"$NEW_APP\" \"$STAGED\" \"$BACKUP\" \"$WORK_DIR\" \"$OPEN_TOOL\" \"$CODESIGN_TOOL\" \"$XATTR_TOOL\" \"$DITTO_TOOL\" \"$REQUIREMENT_FILE\""
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", probe]
@@ -154,8 +159,43 @@ import Testing
         let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
         let expected = [nasty.target.path, nasty.newBundle.path, nasty.staged.path, nasty.backup.path, nasty.workFolder.path,
-                        tools.open, tools.codesign, tools.xattr, tools.ditto].map { $0 + "|" }.joined()
+                        tools.open, tools.codesign, tools.xattr, tools.ditto, nasty.requirementFile?.path ?? "-"].map { $0 + "|" }.joined()
         #expect(output == expected)
+    }
+
+    // 규칙: 요구 사항 파일은 작업 폴더 안에 600으로 글 그대로(+줄바꿈) 쓰이고, 설치 단계는 도우미를 띄우기 전에 쓴다.
+    // 요구 사항이 없으면 파일을 만들지 않는다.
+    @Test func requirementFileIsWrittenBeforeLaunch() throws {
+        let folder = try makeUpdateTestFolder("hejo req 'q' $x"); defer { try? FileManager.default.removeItem(at: folder) }
+        let requirement = #"identifier "app.hejo.HEJO" and certificate leaf = H"0123456789abcdef0123456789abcdef01234567""#
+        let plan = HelperPlan.make(
+            target: folder.appendingPathComponent("Apps/HEJO.app"), newBundle: folder.appendingPathComponent("extracted/HEJO.app"),
+            workFolder: folder, processID: 1, currentBuild: "1", newBuild: "2", requirement: requirement)
+        final class RecordingLauncher: HelperLaunching, @unchecked Sendable {
+            var sawRequirement: String?
+            let file: URL?
+            init(file: URL?) { self.file = file }
+            func launch(script: URL, log: URL) throws {
+                sawRequirement = file.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            }
+        }
+        let launcher = RecordingLauncher(file: plan.requirementFile)
+        try HelperInstaller(launcher: launcher, log: folder.appendingPathComponent("log.txt"))
+            .start(plan, script: folder.appendingPathComponent("update-helper.sh"))
+        #expect(launcher.sawRequirement == requirement + "\n", "도우미를 띄울 때 파일이 이미 있다")
+        let file = try #require(plan.requirementFile)
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
+        let script = try String(contentsOf: folder.appendingPathComponent("update-helper.sh"), encoding: .utf8)
+        #expect(script.contains("REQUIREMENT_FILE=" + HelperScript.shellQuote(file.path)))
+        #expect(!script.contains("certificate leaf"))
+
+        let plain = HelperPlan.make(
+            target: folder.appendingPathComponent("Apps/HEJO.app"), newBundle: folder.appendingPathComponent("extracted/HEJO.app"),
+            workFolder: folder.appendingPathComponent("other", isDirectory: true), processID: 1, currentBuild: "1", newBuild: "2")
+        #expect(plain.requirementFile == nil)
+        try plain.writeRequirementFile()
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("other/signing-requirement.txt").path))
     }
 
     // 규칙: 번들이 아니거나, 앱 번역 위치이거나, 부모 폴더·번들에 쓸 수 없으면 바꿔 끼울 수 없다(경로는 결과에만 담긴다).

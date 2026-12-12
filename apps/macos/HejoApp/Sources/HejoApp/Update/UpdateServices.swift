@@ -38,6 +38,8 @@ struct UpdateFolder: Equatable, Sendable {
     var archive: URL { url.appendingPathComponent("HEJO.zip") }
     var extracted: URL { url.appendingPathComponent("extracted", isDirectory: true) }
     var helperScript: URL { url.appendingPathComponent("update-helper.sh") }
+    /// 지금 앱의 지정 요구 사항을 적어 도우미에게 넘기는 파일 이름(고정 인증서로 서명된 앱일 때만, `HelperPlan.requirementFile`).
+    static let requirementFileName = "signing-requirement.txt"
 
     func remove() { try? FileManager.default.removeItem(at: url) }
 }

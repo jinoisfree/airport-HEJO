@@ -9,7 +9,7 @@
 //            ──이미 준비한 것과 같은 빌드──▶ ready     ──확인 실패──▶ failed (준비한 것이 있으면 ready)
 //   available ──지금 업데이트──▶ downloading(받은 뒤 바로 설치)
 //   downloading ──409 app_release_changed(한 번)──▶ 빌드 정보를 다시 읽고 downloading
-//               ──크기·해시·풀기·번들 확인 통과──▶ ready      ──실패──▶ failed(임시 폴더를 지운다)
+//               ──크기·해시·풀기·번들·서명한 곳 확인 통과──▶ ready      ──실패──▶ failed(임시 폴더를 지운다)
 //   ready ──지금 업데이트(보내기·올리기·쓰던 글이 있으면 먼저 묻는다)──▶ installing
 //         ──자동 켬이고 조용함(터미널·설정 창 닫힘, 보내기·올리기 없음, 모든 주제의 글·첨부 비어 있음)──▶ installing
 //   installing ──도우미 시작──▶ (앱 종료)      ──시작 실패──▶ failed      ──위치 바뀜──▶ cannotReplace
@@ -17,6 +17,8 @@
 // 확인·받기는 한 번에 하나만 돈다. 확인은 연결된 지 30초 뒤, 그 뒤 연결된 동안 6시간마다, 그리고 누를 때 한다.
 // 확인에 실패한 빌드(빌드·SHA-256 쌍)는 이 실행 동안 자동으로 다시 받지 않는다(누르면 다시 받는다).
 // 새 빌드로 뜬 뒤에는 서버에 처음 연결될 때까지 숨은 백업을 지키고, 연결되면 지운다. 큰 폴더 지우기는 메인 액터 밖에서 한다.
+// 서명한 곳: 지금 앱이 고정 인증서로 서명되어 있으면 받은 번들은 지금 앱의 지정 요구 사항을 만족해야 한다(`UpdateVerifier`).
+// ad-hoc·서명 없는 앱은 확인하지 않고, 정보 탭에 그 사실을 한 줄로 보인다(`signerCaption`).
 import Foundation
 import HejoCore
 
@@ -31,6 +33,8 @@ final class AppUpdater: ObservableObject {
         var marker: PendingUpdateMarker
         var workspace: UpdateWorkspace
         var preparer: any UpdatePreparing
+        /// 지금 앱의 서명 종류(정보 탭에 보인다). 받은 번들의 서명한 곳 확인은 `preparer`가 한다.
+        var signing: any CodeSigningInspecting
         var installer: any UpdateInstalling
         var terminator: any AppTerminating
         var sleeper: any UpdateSleeping
@@ -54,11 +58,15 @@ final class AppUpdater: ObservableObject {
         var release: AppRelease
         var folder: UpdateFolder
         var bundle: URL
+        /// 확인할 때 쓴 지금 앱의 지정 요구 사항(ad-hoc이면 `nil`). 도우미가 설치 직전에 다시 확인한다.
+        var requirement: String?
     }
 
     @Published private(set) var state: AppUpdateState
     /// 지난 업데이트의 결과(다음 실행에서 한 번). 정보 탭에도 보인다.
     @Published private(set) var lastResult: String?
+    /// 지금 앱의 서명 종류. 시작할 때 읽고, 업데이트를 확인할 때마다 그때 본 것으로 바꾼다.
+    @Published private(set) var signer: SignerKind
 
     /// 연결된 서버(연결되어 있지 않으면 `nil`).
     var source: @MainActor () -> (any AppReleaseSource)? = { nil }
@@ -92,7 +100,13 @@ final class AppUpdater: ObservableObject {
         self.dependencies = dependencies
         app = dependencies.app
         state = dependencies.app.isDevelopment ? .developmentBuild : .idle
+        signer = dependencies.signing.runningSigner().kind
     }
+
+    static let unpinnedCaption = "이 앱은 고정 서명이 없어 업데이트의 서명을 확인하지 않아요"
+
+    /// 서명한 곳을 확인하지 않는 설치(ad-hoc·서명 없음)면 정보 탭의 업데이트 구역에 보일 한 줄.
+    var signerCaption: String? { signer == .adHoc ? Self.unpinnedCaption : nil }
 
     var isAutomatic: Bool { dependencies.store.autoUpdate }
 
@@ -321,8 +335,9 @@ final class AppUpdater: ObservableObject {
         }
         state = .downloading(release, percent: 100)
         do {
-            let bundle = try await dependencies.preparer.prepare(folder, release: release)
-            prepared = Prepared(release: release, folder: folder, bundle: bundle)
+            let verified = try await dependencies.preparer.prepare(folder, release: release)
+            signer = verified.signer
+            prepared = Prepared(release: release, folder: folder, bundle: verified.url, requirement: verified.requirement)
             state = .ready(release)
         } catch {
             discard(folder)
@@ -414,7 +429,8 @@ final class AppUpdater: ObservableObject {
         state = .installing(prepared.release)
         let plan = HelperPlan.make(
             target: dependencies.bundleURL, newBundle: prepared.bundle, workFolder: prepared.folder.url,
-            processID: dependencies.processID, currentBuild: app.build, newBuild: prepared.release.build)
+            processID: dependencies.processID, currentBuild: app.build, newBuild: prepared.release.build,
+            requirement: prepared.requirement)
         dependencies.marker.record(.init(
             version: prepared.release.version, build: prepared.release.build, backupName: plan.backup.lastPathComponent))
         do {

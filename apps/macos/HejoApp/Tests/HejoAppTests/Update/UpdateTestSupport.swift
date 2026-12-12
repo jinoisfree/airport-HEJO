@@ -68,15 +68,29 @@ final class FakeReleaseSource: AppReleaseSource, @unchecked Sendable {
 final class FakePreparer: UpdatePreparing, @unchecked Sendable {
     private let lock = NSLock()
     var failure: UpdateFailure?
+    /// 확인 결과에 담을 지금 앱의 서명 종류와 지정 요구 사항.
+    var signer: SignerKind = .adHoc
+    var requirement: String?
     private(set) var prepared: [UpdateFolder] = []
 
-    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> URL {
+    func prepare(_ folder: UpdateFolder, release: AppRelease) async throws -> VerifiedBundle {
         lock.withLock { prepared.append(folder) }
         if let failure { throw failure }
         let bundle = folder.extracted.appendingPathComponent("HEJO.app", isDirectory: true)
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
-        return bundle
+        return VerifiedBundle(url: bundle, signer: signer, requirement: requirement)
     }
+}
+
+/// 지금 앱의 서명과 받은 번들 확인 결과를 정해 둔다(Security 프레임워크를 부르지 않는다).
+struct FakeSigning: CodeSigningInspecting {
+    var signer: RunningSigner
+    var result: SignerCheck = .satisfied
+
+    static let adHoc = FakeSigning(signer: .adHoc)
+
+    func runningSigner() -> RunningSigner { signer }
+    func check(_ bundle: URL, satisfies requirement: String) -> SignerCheck { result }
 }
 
 /// 위치 확인과 도우미 시작을 기록만 한다(스크립트도 실행하지 않는다).
@@ -222,6 +236,7 @@ struct UpdaterRig {
     let store: SettingsStore
     let source: FakeReleaseSource
     let preparer = FakePreparer()
+    let signing: any CodeSigningInspecting
     let installer = FakeInstaller()
     let terminator = FakeTerminator()
     let sleeper = ManualSleeper()
@@ -232,7 +247,12 @@ struct UpdaterRig {
     let bundleURL: URL
     var workspaceBase: URL { folder.appendingPathComponent("tmp", isDirectory: true) }
 
-    init(build: String = "202601010000", source: FakeReleaseSource, automatic: Bool = true, bundleName: String = "HEJO.app") throws {
+    /// `signing`은 지금 앱의 서명(정보 탭 안내), `verifier`를 주면 가짜 대신 그것으로 받은 것을 확인한다.
+    init(
+        build: String = "202601010000", source: FakeReleaseSource, automatic: Bool = true, bundleName: String = "HEJO.app",
+        signing: any CodeSigningInspecting = FakeSigning.adHoc, verifier: (any UpdatePreparing)? = nil
+    ) throws {
+        self.signing = signing
         folder = try makeUpdateTestFolder()
         bundleURL = folder.appendingPathComponent("Apps/\(bundleName)", isDirectory: true)
         (defaults, cleanupDefaults) = makeDefaults()
@@ -245,7 +265,7 @@ struct UpdaterRig {
             bundleURL: bundleURL, processID: 4242, store: store,
             marker: PendingUpdateMarker(defaults: defaults),
             workspace: UpdateWorkspace(base: folder.appendingPathComponent("tmp", isDirectory: true)),
-            preparer: preparer, installer: installer, terminator: terminator, sleeper: sleeper,
+            preparer: verifier ?? preparer, signing: signing, installer: installer, terminator: terminator, sleeper: sleeper,
             removeItem: { [remover] in remover.remove($0) }))
     }
 

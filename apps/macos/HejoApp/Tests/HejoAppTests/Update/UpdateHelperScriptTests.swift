@@ -10,7 +10,7 @@ import Testing
 @Suite struct UpdateHelperScriptTests {
     private static let fastTimings = HelperTimings(appExit: 3, liveness: 3)
 
-    private struct Scene {
+    private struct Scene: Sendable {
         let root: URL
         let target: URL
         let newBundle: URL
@@ -18,7 +18,7 @@ import Testing
         let openRecord: URL
         let pidRecord: URL
         let tools: URL
-        let plan: HelperPlan
+        var plan: HelperPlan
 
         enum Behaviour {
             case stays, dies
@@ -60,10 +60,12 @@ import Testing
             return scene
         }
 
-        /// 가짜 번들: `Contents/marker.txt`와, 진짜 프로그램을 복사한 `Contents/MacOS/HejoApp`.
+        /// 가짜 번들: `Contents/Resources/marker.txt`와, 진짜 프로그램을 복사한 `Contents/MacOS/HejoApp`.
+        /// (표지 파일은 `Resources` 안에 둔다. `Contents` 바로 아래의 파일은 codesign이 안쪽 코드 자리로 보아 번들 전체 서명 확인이 실패할 수 있다.)
         static func makeBundle(at bundle: URL, marker: String, behaviour: Behaviour) throws {
             try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
-            try Data(marker.utf8).write(to: bundle.appendingPathComponent("Contents/marker.txt"))
+            try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+            try Data(marker.utf8).write(to: bundle.appendingPathComponent("Contents/Resources/marker.txt"))
             let exe = bundle.appendingPathComponent("Contents/MacOS/HejoApp")
             try FileManager.default.copyItem(at: URL(fileURLWithPath: behaviour.program), to: exe)
             // 시스템 프로그램 사본은 원래 서명으로는 다른 자리에서 실행이 막힐 수 있어 임시 서명으로 바꾼다(그 파일만).
@@ -74,6 +76,13 @@ import Testing
             sign.standardError = FileHandle.nullDevice
             try sign.run()
             sign.waitUntilExit()
+        }
+
+        /// 번들 전체에 서명할 수 있게 Info.plist를 넣는다(고정 인증서 시험용).
+        static func addInfoPlist(to bundle: URL) throws {
+            let plist: [String: Any] = ["CFBundleIdentifier": "app.hejo.HEJO", "CFBundleExecutable": "HejoApp", "CFBundlePackageType": "APPL"]
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+                .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
         }
 
         func tool(_ name: String, _ body: String) throws {
@@ -88,7 +97,7 @@ import Testing
         var marker: String? { Self.marker(of: target) }
         var backupMarker: String? { Self.marker(of: plan.backup) }
         static func marker(of bundle: URL) -> String? {
-            (try? Data(contentsOf: bundle.appendingPathComponent("Contents/marker.txt"))).map { String(decoding: $0, as: UTF8.self) }
+            (try? Data(contentsOf: bundle.appendingPathComponent("Contents/Resources/marker.txt"))).map { String(decoding: $0, as: UTF8.self) }
         }
         var opened: [String] {
             ((try? String(contentsOf: openRecord, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
@@ -317,6 +326,64 @@ import Testing
         #expect(status == 1, Comment(rawValue: log))
         #expect(scene.marker == "old")
         #expect(scene.appsFolderEntries == ["HEJO.app"])
+    }
+
+    /// 새 번들을 임시 인증서로 서명하고, 지금 앱의 요구 사항(인증서 `pinned`)을 계획과 작업 폴더의 파일에 담은 장면.
+    private static func pinnedScene(_ keys: TemporarySigningKeychain, signNewWith signer: String, pinned: String) throws -> Scene {
+        var scene = try Scene.make()
+        try Scene.addInfoPlist(to: scene.newBundle)
+        try keys.sign(scene.newBundle, identity: signer)
+        scene.plan.requirement = TemporarySigningKeychain.requirement(for: pinned)
+        try scene.plan.writeRequirementFile()
+        return scene
+    }
+
+    // 규칙: 지금 앱이 고정 인증서로 서명되어 있으면 도우미는 옮겨 둔 사본을 요구 사항 파일로 다시 확인한다
+    // (`codesign --verify --deep --strict -R <파일>`). 같은 인증서로 서명한 새 앱은 통과해 바꿔 낀다.
+    @Test(.enabled(if: TemporarySigningKeychain.toolsAvailable, "/usr/bin/openssl·security·codesign이 없어 임시 서명 인증서를 만들 수 없다"))
+    func requirementFileAcceptsSameSigner() async throws {
+        let keys = try await offThePool { try TemporarySigningKeychain() }
+        defer { #expect(keys.cleanup(), "키체인 검색 목록이 그대로이고 임시 키체인이 남지 않는다") }
+        let identity = try await offThePool { try keys.makeIdentity("HEJO Helper Test A \(UUID().uuidString.prefix(8))") }
+        let scene = try await offThePool { try Self.pinnedScene(keys, signNewWith: identity, pinned: identity) }
+        defer { scene.cleanup() }
+        let requirementFile = try #require(scene.plan.requirementFile)
+        #expect(try String(contentsOf: requirementFile, encoding: .utf8) == TemporarySigningKeychain.requirement(for: identity) + "\n")
+        let (status, log) = try await offThePool { try scene.run(codesign: "/usr/bin/codesign") }
+        #expect(status == 0, Comment(rawValue: log))
+        #expect(scene.marker == "new")
+        #expect(scene.backupMarker == "old")
+        #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path), "요구 사항 파일도 작업 폴더와 함께 지운다")
+        #expect(!log.contains("certificate leaf"), "요구 사항 글은 로그에 남지 않는다")
+    }
+
+    // 규칙: 다른 인증서로 서명한 새 앱은 요구 사항 확인에서 멈춘다. 이름 바꾸기 전이라 설치된 앱은 그대로이고(되돌리기 없음)
+    // 사본·작업 폴더는 남지 않으며 설치된 앱을 다시 연다. 요구 사항 파일이 없어도 같은 자리에서 멈춘다.
+    @Test(.enabled(if: TemporarySigningKeychain.toolsAvailable, "/usr/bin/openssl·security·codesign이 없어 임시 서명 인증서를 만들 수 없다"))
+    func requirementFileRejectsOtherSignerBeforeSwap() async throws {
+        let keys = try await offThePool { try TemporarySigningKeychain() }
+        defer { #expect(keys.cleanup(), "키체인 검색 목록이 그대로이고 임시 키체인이 남지 않는다") }
+        let tag = String(UUID().uuidString.prefix(8))
+        let pinned = try await offThePool { try keys.makeIdentity("HEJO Helper Test A \(tag)") }
+        let other = try await offThePool { try keys.makeIdentity("HEJO Helper Test B \(tag)") }
+        let scene = try await offThePool { try Self.pinnedScene(keys, signNewWith: other, pinned: pinned) }
+        defer { scene.cleanup() }
+        let (status, log) = try await offThePool { try scene.run(codesign: "/usr/bin/codesign") }
+        #expect(status == 1, Comment(rawValue: log))
+        #expect(log.contains("새 앱의 서명한 곳이 지금 앱과 다르다") && !log.contains("되돌리기") && !log.contains("바꿔 끼우기"))
+        #expect(scene.marker == "old")
+        #expect(scene.appsFolderEntries == ["HEJO.app"])
+        #expect(!FileManager.default.fileExists(atPath: scene.workFolder.path))
+        #expect(scene.opened == [scene.target.path], "설치된 앱을 다시 연다")
+
+        let missing = try await offThePool { try Self.pinnedScene(keys, signNewWith: pinned, pinned: pinned) }
+        defer { missing.cleanup() }
+        try FileManager.default.removeItem(at: try #require(missing.plan.requirementFile))
+        let (missingStatus, missingLog) = try await offThePool { try missing.run(codesign: "/usr/bin/codesign") }
+        #expect(missingStatus == 1, Comment(rawValue: missingLog))
+        #expect(missingLog.contains("서명 요구 사항 파일이 없다") && !missingLog.contains("바꿔 끼우기"))
+        #expect(missing.marker == "old")
+        #expect(missing.appsFolderEntries == ["HEJO.app"])
     }
 
     // 규칙: 지난 시도가 남긴 같은 이름의 숨은 백업·`.new-` 사본이 있어도 지우고 진행한다(백업은 이번 옛 번들이 된다).

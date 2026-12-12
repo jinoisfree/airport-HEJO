@@ -4,13 +4,15 @@ import Combine
 import HejoCore
 
 extension AppUpdater {
-    /// 실제 앱용: 지금 번들·PID, 시스템 임시 폴더, ditto·codesign, 떨어진 셸 도우미, `NSApp.terminate`.
+    /// 실제 앱용: 지금 번들·PID, 시스템 임시 폴더, ditto·codesign, 이 프로세스의 서명(Security 프레임워크),
+    /// 떨어진 셸 도우미, `NSApp.terminate`.
     static func live(store: SettingsStore, logFolder: URL, bundle: Bundle = .main) -> AppUpdater {
-        AppUpdater(Dependencies(
+        let signing = SecurityCodeSigning()
+        return AppUpdater(Dependencies(
             app: AppBuildInfo.current(bundle: bundle), bundleURL: bundle.bundleURL,
             processID: ProcessInfo.processInfo.processIdentifier, store: store,
             marker: PendingUpdateMarker(defaults: store.defaults), workspace: .system,
-            preparer: UpdateVerifier(processes: SystemProcessRunner()),
+            preparer: UpdateVerifier(processes: SystemProcessRunner(), signing: signing), signing: signing,
             installer: HelperInstaller(launcher: DetachedShellLauncher(), log: logFolder.appendingPathComponent("update-helper.log")),
             terminator: SystemAppTerminator(), sleeper: TaskSleeper()))
     }

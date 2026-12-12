@@ -8,12 +8,14 @@ struct AppInfo: Sendable {
     var logFolder: URL
     /// 버전·빌드 번호·커밋(Info.plist). 정보 탭과 메뉴 막대가 같은 글을 쓴다.
     var build: AppBuildInfo = .development
+    /// 이 앱의 서명 종류(정보 탭의 '서명').
+    var signer: SignerKind = .adHoc
 
     static func current(bundle: Bundle = .main) -> AppInfo {
         let build = AppBuildInfo.current(bundle: bundle)
         return AppInfo(
             appVersion: build.versionText, osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            logFolder: defaultLogFolder, build: build)
+            logFolder: defaultLogFolder, build: build, signer: SecurityCodeSigning().runningSigner().kind)
     }
 
     static var defaultLogFolder: URL {
@@ -47,6 +49,7 @@ final class AboutModel: ObservableObject {
     var appVersion: String { info.appVersion }
     var buildText: String { info.build.buildText }
     var commitText: String? { info.build.commitText }
+    var signerText: String { info.signer.label }
     var hermesVersion: String { connection.status?.hermesVersion ?? "알 수 없음" }
     var contractVersion: String { connection.status?.contractVersion ?? "알 수 없음" }
     /// 서버가 다른 Mac이면 그 Mac의 폴더라 열 수 없다.

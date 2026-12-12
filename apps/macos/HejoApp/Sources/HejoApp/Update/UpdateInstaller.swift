@@ -1,5 +1,7 @@
 // 설치: 확인한 새 번들을 지금 앱 자리에 바꿔 끼우는 도우미 셸 스크립트를 만들어 따로 실행한다(앱은 그 뒤 스스로 끝난다).
 // 스크립트 글은 고정 틀이고, 바뀌는 것은 셸 따옴표로 감싼 경로와 PID뿐이다. 인증 정보는 스크립트·로그·환경 변수에 넣지 않는다.
+// 지금 앱이 고정 인증서로 서명되어 있으면 그 지정 요구 사항 글은 명령줄이 아니라 작업 폴더의 파일에 적고, 도우미는 그 파일 경로로
+// 옮겨 둔 사본을 `codesign --verify --deep --strict -R <파일>`로 다시 확인한다(설치할 바로 그 바이트를 확인한다).
 //
 // 순서: 새 번들을 먼저 지금 번들 옆의 숨은 이름(`.HEJO.app.new-<새 빌드>`)으로 복사해 그 자리에서 서명을 확인하고, 그 뒤에야
 // 같은 폴더 안 이름 바꾸기 두 번(`HEJO.app → .HEJO.app.old-<지금 빌드>`, `.new- → HEJO.app`)으로 바꿔 낀다. 앱이 없는 순간은
@@ -54,14 +56,30 @@ struct HelperPlan: Equatable, Sendable {
     var backup: URL
     /// 업데이트 임시 폴더(끝나면 지운다).
     var workFolder: URL
+    /// 지금 앱의 지정 요구 사항(고정 인증서로 서명된 앱일 때만). 있으면 도우미가 옮겨 둔 사본이 이것을 만족하는지 다시 본다.
+    var requirement: String? = nil
+
+    /// 요구 사항을 적는 파일(작업 폴더 안). 요구 사항이 없으면 `nil`.
+    var requirementFile: URL? {
+        requirement == nil ? nil : workFolder.appendingPathComponent(UpdateFolder.requirementFileName)
+    }
 
     static func make(
-        target: URL, newBundle: URL, workFolder: URL, processID: Int32, currentBuild: String, newBuild: String
+        target: URL, newBundle: URL, workFolder: URL, processID: Int32, currentBuild: String, newBuild: String,
+        requirement: String? = nil
     ) -> HelperPlan {
         HelperPlan(
             processID: processID, target: target, newBundle: newBundle,
             staged: BundleSiblingNames.staged(for: target, build: newBuild),
-            backup: BundleSiblingNames.backup(for: target, build: currentBuild), workFolder: workFolder)
+            backup: BundleSiblingNames.backup(for: target, build: currentBuild), workFolder: workFolder,
+            requirement: requirement)
+    }
+
+    /// 요구 사항이 있으면 그 파일(600)에 적는다. 도우미를 띄우기 전에 부른다.
+    func writeRequirementFile() throws {
+        guard let requirement, let file = requirementFile else { return }
+        try Data((requirement + "\n").utf8).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 }
 
@@ -162,6 +180,12 @@ enum HelperScript {
     if ! "$DITTO_TOOL" "$NEW_APP" "$STAGED" >/dev/null 2>&1; then finish "새 번들을 옮겨 두지 못했다" 1; fi
     "$XATTR_TOOL" -dr com.apple.quarantine "$STAGED" >/dev/null 2>&1 || true
     if ! "$CODESIGN_TOOL" --verify --deep --strict "$STAGED" >/dev/null 2>&1; then finish "새 앱 서명 확인 실패" 1; fi
+    if [ -n "$REQUIREMENT_FILE" ]; then
+      if [ ! -f "$REQUIREMENT_FILE" ] || [ -L "$REQUIREMENT_FILE" ]; then finish "서명 요구 사항 파일이 없다" 1; fi
+      if ! "$CODESIGN_TOOL" --verify --deep --strict -R "$REQUIREMENT_FILE" "$STAGED" >/dev/null 2>&1; then
+        finish "새 앱의 서명한 곳이 지금 앱과 다르다" 1
+      fi
+    fi
     if exists "$BACKUP"; then /bin/rm -rf "$BACKUP" 2>/dev/null; fi
     if exists "$BACKUP"; then finish "지난 백업을 지우지 못했다" 1; fi
 
@@ -199,6 +223,7 @@ enum HelperScript {
             ("STAGED", shellQuote(plan.staged.path)),
             ("BACKUP", shellQuote(plan.backup.path)),
             ("WORK_DIR", shellQuote(plan.workFolder.path)),
+            ("REQUIREMENT_FILE", shellQuote(plan.requirementFile?.path ?? "")),
             ("OPEN_TOOL", shellQuote(tools.open)),
             ("CODESIGN_TOOL", shellQuote(tools.codesign)),
             ("XATTR_TOOL", shellQuote(tools.xattr)),
@@ -271,6 +296,7 @@ struct HelperInstaller: UpdateInstalling {
     func location(of bundle: URL) -> InstallLocation { InstallLocation.check(bundle: bundle) }
 
     func start(_ plan: HelperPlan, script: URL) throws {
+        try plan.writeRequirementFile()
         let text = HelperScript.render(plan, tools: tools)
         try Data(text.utf8).write(to: script, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)

@@ -1,4 +1,4 @@
-// 정보 탭의 '업데이트' 구역: 상태 줄, 자동 업데이트 켬/끔, 업데이트 확인·지금 업데이트.
+// 정보 탭의 '업데이트' 구역: 상태 줄, 자동 업데이트 켬/끔, 업데이트 확인·지금 업데이트, 서명한 곳을 확인하지 않는 설치의 안내.
 import SwiftUI
 
 struct AppUpdateSection: View {
@@ -23,6 +23,7 @@ struct AppUpdateSection: View {
                 }
             }
             if let result = updater.lastResult { Text(result).font(.caption).foregroundStyle(.secondary) }
+            if let caption = updater.signerCaption { Text(caption).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }
