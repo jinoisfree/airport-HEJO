@@ -12,3 +12,9 @@
 | R4 | `GET /summary` 정의가 AC-05와 어긋난다 | 수용 | 계약 6절 요약 문장이 "DEPARTED가 아닌 상태에서 DEPARTED로 바뀐 횟수"라고 적혀 있어 가져오기 전환을 빼는 AC-05와 다르게 읽힌다. 갈래 K 변경 목록 3항에 `departed_today` = `takeoff: true`인 `topic.updated`의 수로 정합화하는 일을 넣고 AC-05에도 같은 정의를 적었다 |
 
 반박·보류 없음. 사용자 결정(상태 `HOLDING`, '승인' 버튼 카드만)과 갈래·담당 파일은 바뀌지 않았다. 바뀐 것: `card_topics` 항목에 `created_at`이 더해지고 순서가 카드 시각에서 주제 생성 시각으로 바뀌었다(AC-08·10·11), AC-14와 시험 T-P10·T-P11이 더해졌다.
+
+## 2회차 (2026-12-12) — 판정 APPROVED, 지적 없음
+
+검토 대상: 계획 지문 `0f33055abb43d25b74a2f0ad0552ad148ad1508e75eabd95dabfd05a2247a9df`, [handoff.md](handoff.md) 보완 1(커밋 `17dd55d`).
+
+지적이 없어 처분할 것이 없다. 계획과 인계서를 그대로 유지한다.
