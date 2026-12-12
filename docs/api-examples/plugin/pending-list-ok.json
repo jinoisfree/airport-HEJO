@@ -54,6 +54,13 @@
       }
     ],
     "count": 2,
-    "truncated": false
+    "truncated": false,
+    "card_topics": [
+      {
+        "project_id": "proj_example_5",
+        "topic_id": "topic_example_11",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ]
   }
 }
