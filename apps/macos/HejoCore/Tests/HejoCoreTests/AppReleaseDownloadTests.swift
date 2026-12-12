@@ -43,7 +43,7 @@ struct AppReleaseDownloadTests {
         let body = Data((0..<10_000).map { UInt8($0 % 251) })
         let server = MockServer()
         server.stub(.response(status: 200, headers: ["Content-Type": "application/zip", "Content-Length": "10000"], body: body, chunkSize: 1000))
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let file = folder.appendingPathComponent("a.zip")
         let progress = ProgressLog()
         let written = try await client.downloadAppRelease(build: "202601010000", to: file, maxBytes: 10_000) { progress.add($0) }
@@ -54,7 +54,7 @@ struct AppReleaseDownloadTests {
         #expect(request.path == "/api/plugins/hejo_app/app/release/archive")
         #expect(request.queryItems == ["build": "202601010000"])
         #expect(request.header("Accept") == "application/zip")
-        #expect(request.header("X-Hermes-Session-Token") == "tok_example_1")
+        #expect(request.header("Cookie") == "hermes_session_at=tok_example_1")
     }
 
     @Test("본문이 상한을 넘으면 받기를 멈추고 DownloadLimitExceeded, 파일은 남지 않는다")
@@ -62,7 +62,7 @@ struct AppReleaseDownloadTests {
         let folder = try makeFolder(); defer { try? FileManager.default.removeItem(at: folder) }
         let server = MockServer()
         server.stub(.response(status: 200, headers: ["Content-Type": "application/zip"], body: Data(count: 5000), chunkSize: 1000))
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let file = folder.appendingPathComponent("a.zip")
         await #expect(throws: DownloadLimitExceeded(limit: 4096)) {
             try await client.downloadAppRelease(build: "1", to: file, maxBytes: 4096)
@@ -75,7 +75,7 @@ struct AppReleaseDownloadTests {
         let folder = try makeFolder(); defer { try? FileManager.default.removeItem(at: folder) }
         let server = MockServer()
         server.stub(.response(status: 200, headers: ["Content-Length": "999999"], body: Data(count: 10)))
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let file = folder.appendingPathComponent("a.zip")
         await #expect(throws: DownloadLimitExceeded(limit: 100)) {
             try await client.downloadAppRelease(build: "1", to: file, maxBytes: 100)

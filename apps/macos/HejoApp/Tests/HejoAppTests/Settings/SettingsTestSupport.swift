@@ -109,7 +109,7 @@ final class MockCredentials: @unchecked Sendable {
 
     func seed(_ address: String) throws {
         let target = try ConnectionTarget(parsing: address)
-        lock.withLock { secrets[ConnectorProvider.keychainAccount(for: target)] = .sessionToken("test-token") }
+        lock.withLock { secrets[ConnectorProvider.keychainAccount(for: target)] = .sessionCookie("hermes_session_at=test-token") }
     }
     func has(_ address: String) throws -> Bool {
         let target = try ConnectionTarget(parsing: address)

@@ -51,8 +51,8 @@ final class PetScriptedServer: HTTPTransport, @unchecked Sendable {
 
     private func defaultReply(_ r: PetRecordedRequest) -> (status: Int, body: String) {
         switch (r.method, r.path) {
-        case ("GET", "/api/status"): return (200, #"{"version":"0.21.5","auth_required":false,"profiles":["default"]}"#)
-        case ("GET", "/api/profiles"): return (200, #"{"profiles":[{"name":"default","is_default":true}]}"#)
+        case ("GET", "/api/status"): return (200, #"{"version":"1.0.2","auth_required":true,"profiles":["default"]}"#)
+        case ("GET", "/api/auth/me"): return (200, #"{"user_id":"user_example_1","email":"user@example.com","display_name":"Example User","org_id":null,"provider":"example-password","expires_at":null}"#)
         case ("GET", "/api/plugins/hejo_app/health"):
             return (200, #"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"a1b2"}"#)
         case ("GET", "/api/plugins/hejo_app/projects"): return (200, Self.emptyPage)
@@ -97,7 +97,7 @@ final class PetScriptedServer: HTTPTransport, @unchecked Sendable {
 @MainActor
 func petConnectedModel(_ server: PetScriptedServer, waitForPending count: Int = 0) async throws -> TerminalModel {
     let connector = HejoConnector(baseURL: PetScriptedServer.baseURL, transport: server,
-                                  credentialStore: InMemoryCredentialStore(.sessionToken(PetScriptedServer.token)))
+                                  credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=\(PetScriptedServer.token)")))
     let result = await connector.connect()
     let model = TerminalModel(dependencies: TerminalDependencies(
         connect: { result }, login: { _, _, _ in fatalError("시험에서 로그인하지 않는다") }))
@@ -126,5 +126,5 @@ extension TerminalConnectionPhase {
 }
 
 func petPluginClient(_ server: PetScriptedServer) -> PluginClient {
-    PluginClient(baseURL: PetScriptedServer.baseURL, credential: .sessionToken(PetScriptedServer.token), transport: server)
+    PluginClient(baseURL: PetScriptedServer.baseURL, credential: .sessionCookie("hermes_session_at=\(PetScriptedServer.token)"), transport: server)
 }

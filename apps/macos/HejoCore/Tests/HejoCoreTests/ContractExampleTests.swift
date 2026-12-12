@@ -36,7 +36,6 @@ enum ExpectedFailure {
     case databaseUnavailable
     case pluginNotEnabled
     case noAuthProviders
-    case frontendNotBuilt
 
     func matches(_ error: HejoError) -> Bool {
         switch (self, error) {
@@ -46,8 +45,7 @@ enum ExpectedFailure {
              (.invalidWorkspace, .invalidWorkspace),
              (.attachmentTooLarge, .attachmentTooLarge), (.tooManyAttachments, .tooManyAttachments),
              (.hermesUnavailable, .hermesUnavailable), (.databaseUnavailable, .databaseUnavailable),
-             (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders),
-             (.frontendNotBuilt, .frontendNotBuilt):
+             (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
         case (.conflict(let a), .conflict(let b, _)): return a == b
         case (.cursorExpired(let a), .cursorExpired(let b, _)): return a == b
@@ -118,9 +116,19 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(152개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(153개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
-    "health-ok.json": .plugin { .model(try await $0.health()) },
+    "health-ok.json": .plugin {
+        let health = try await $0.health()
+        #expect(health.hermes == HermesCompatibility(status: .ok, version: "1.0.2", missing: []), "health-ok: Hermes 호환 확인 ok")
+        return .model(health)
+    },
+    // hejo-v1-5: 필수 표면이 빠진 Hermes. 버전을 모르면 null이다(계약 6절).
+    "health-hermes-incompatible.json": .plugin {
+        let health = try await $0.health()
+        #expect(health.hermes?.status == .incompatible && health.hermes?.version == nil && health.hermes?.missing.count == 3)
+        return .model(health)
+    },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
 
     "projects-list-ok.json": .plugin { .model(try await $0.projects(limit: 2)) },
@@ -585,22 +593,13 @@ let pluginCases: [String: ExampleCase] = [
     },
 ]
 
-/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(16개: 이 표 14 + 아래 특수 2).
+/// `hermes/` 안에서 HermesClient·PluginClient가 호출하는 예시(13개: 이 표 11 + 아래 특수 2).
 let hermesCases: [String: ExampleCase] = [
     "status-ok.json": .hermes { .model(try await $0.status()) },
     "status-gated.json": .hermes {
         let status = try await $0.status()
-        #expect(status.authRequired && status.authMode == .gatedLogin, "status-gated: auth_required가 참이면 게이트 로그인 모드")
+        #expect(status.authRequired, "status-gated: auth_required가 참이면 게이트 로그인 모드")
         return .model(status)
-    },
-    "index-token-bootstrap.json": .hermes {
-        let credential = try await $0.fetchSessionToken()
-        #expect(credential == .sessionToken("tok_example_1"), "index-token-bootstrap: HTML의 토큰을 읽어야 한다")
-        return .verified
-    },
-    "index-frontend-missing-404.json": .hermes(.frontendNotBuilt) {
-        _ = try await $0.fetchSessionToken()
-        return .verified
     },
     "auth-providers-ok.json": .hermes { .model(["providers": try await $0.authProviders()]) },
     "auth-providers-none-503.json": .hermes(.noAuthProviders) { .model(["providers": try await $0.authProviders()]) },
@@ -618,8 +617,6 @@ let hermesCases: [String: ExampleCase] = [
     },
     "auth-me-ok.json": .hermes { .model(try await $0.currentUser()) },
     "auth-me-gated-401.json": .hermes(.unauthorized) { .model(try await $0.currentUser()) },
-    // [미확인] U2: 루프백 모드에서 토큰을 보내도 /api/auth/me는 401로 보인다.
-    "auth-me-loopback-401.json": .hermes(.unauthorized) { .model(try await $0.currentUser()) },
     "profiles-list-ok.json": .hermes { .model(["profiles": try await $0.profiles()]) },
     "profiles-list-unauthorized-401.json": .hermes(.unauthorized) { .model(["profiles": try await $0.profiles()]) },
     // 403은 HEJO 정상 경로에서 나오지 않는 분류용 예시다. 같은 전송·분류 계층에 예시 요청을 그대로 보낸다.
@@ -635,19 +632,21 @@ let hermesPluginNotEnabledCase = ExampleCase.plugin(.pluginNotEnabled) { .model(
 /// 계약 1.8절: 게이트 모드에서 만료된 세션 쿠키로 플러그인을 부르면 401(session_expired)이고 자격 문제(.unauthorized)로 구별된다.
 let hermesGatedSessionExpiredCase = ExampleCase.plugin(.unauthorized) { .model(try await $0.health()) }
 
-/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(26개).
-/// - `ws-*`(17): Hermes WebSocket JSON-RPC 프레임. 플러그인(B)이 `HermesRunner` 뒤에서 쓰고 C는 세션 API를 부르지 않는다(계약 13절 U3).
-/// - 나머지 9: 플러그인(B)이 고용·모델 조회에 쓰는 Hermes 표준 API(계약 1.1절 표의 '쓰는 쪽: B').
+/// HermesClient가 부르지 않아 시험에서 이름으로 제외하는 `hermes/` 예시(35개): 모두 `ws-*`, 공유 게이트웨이 `hermes-gateway-v1` 프레임.
+/// 플러그인(B)이 `HermesRunner`·`HermesAdmin` 뒤에서 쓰고 C는 부르지 않는다(계약 1.1·1.5절).
 let excludedHermesExamples: Set<String> = [
-    "ws-approval-pending.json", "ws-approval-respond-error.json", "ws-approval-respond.json",
-    "ws-client-capabilities.json", "ws-config-set-model.json", "ws-config-set-reasoning.json",
-    "ws-config-set-yolo.json", "ws-gateway-ready.json", "ws-prompt-submit.json",
-    "ws-push-approval-request.json", "ws-push-clarify-request.json", "ws-push-message-complete.json",
-    "ws-push-message-delta.json", "ws-push-message-start.json", "ws-push-request-cancel.json",
-    "ws-request-answer.json", "ws-session-create.json",
-    "model-info-ok.json", "model-options-ok.json", "model-options-profile-not-found-404.json",
-    "profiles-create-ok.json", "profiles-create-invalid-400.json", "skills-list-ok.json",
-    "toolsets-list-ok.json", "toolsets-toggle-ok.json", "toolsets-toggle-profile-not-found-404.json",
+    "ws-approval-respond-error.json", "ws-approval-respond.json", "ws-clarify-respond.json",
+    "ws-client-capabilities.json", "ws-config-set-verbose.json", "ws-config-set-yolo.json",
+    "ws-file-attach.json", "ws-gateway-ready.json", "ws-image-attach-bytes.json",
+    "ws-model-options.json", "ws-profiles-configure.json", "ws-profiles-create-error.json",
+    "ws-profiles-create.json", "ws-profiles-describe.json", "ws-profiles-list.json",
+    "ws-projects-create.json", "ws-prompt-submit.json", "ws-push-approval-request.json",
+    "ws-push-approval-settled.json", "ws-push-clarify-request.json", "ws-push-message-complete.json",
+    "ws-push-message-delta.json", "ws-push-message-start.json", "ws-runtime-describe.json",
+    "ws-session-create.json", "ws-session-events-since.json", "ws-session-interrupt.json",
+    "ws-session-mutate-compress.json", "ws-session-mutate-conflict.json", "ws-session-mutate-model.json",
+    "ws-session-mutate-reasoning.json", "ws-session-mutate-workspace.json", "ws-session-resume.json",
+    "ws-session-steer.json", "ws-unknown-method.json",
 ]
 
 /// 이벤트 10종 표 밖의 같은 이벤트 변형 예시 2개(10단계. `events.sse`에는 들어가지 않는다).
@@ -720,7 +719,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
     for (name, expected) in example.headers where request.header(name) != expected {
         problems.append("\(label): 헤더 \(name) 불일치")
     }
-    for authHeader in ["X-Hermes-Session-Token", "Cookie"] where example.headers[authHeader] == nil {
+    for authHeader in ["Cookie"] where example.headers[authHeader] == nil {
         if request.header(authHeader) != nil { problems.append("\(label): 예시에 없는 인증 헤더 \(authHeader)") }
     }
 
@@ -752,7 +751,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 152개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 153개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -762,10 +761,10 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 152)
+        #expect(checked == 153)
     }
 
-    @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
+    @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
     func hermesHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -778,29 +777,29 @@ struct ContractExampleTests {
         problems += await replay(try ExampleFiles.load("hermes", "gated-session-expired-401.json"), hermesGatedSessionExpiredCase)
         checked += 1
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 16)
+        #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 165: HTTP 152 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 166: HTTP 153 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 165)
+        #expect(onDisk.count == 166)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 152)
+        #expect(pluginCases.count == 153)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
 
-    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(42 = 16 + 제외 26)")
+    @Test("확인한 예시 수 + 이름으로 제외한 수 = hermes 폴더 파일 수(48 = 13 + 제외 35)")
     func hermesFolderIsFullyAccountedFor() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "hermes"))
         let tested = Set(hermesCases.keys).union(["plugin-not-enabled-404.json", "gated-session-expired-401.json"])
-        #expect(onDisk.count == 42)
-        #expect(tested.count == 16)
-        #expect(excludedHermesExamples.count == 26)
+        #expect(onDisk.count == 48)
+        #expect(tested.count == 13)
+        #expect(excludedHermesExamples.count == 35)
         #expect(tested.isDisjoint(with: excludedHermesExamples))
         #expect(tested.union(excludedHermesExamples) == onDisk,
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
@@ -883,20 +882,13 @@ struct ContractExampleTests {
         #expect(page.counts == TopicCounts(all: 1001, active: 1, done: 1000))
     }
 
-    @Test("루프백 모드의 인증 판정은 /api/auth/me가 아니라 /api/profiles를 부른다([미확인] U2)")
-    func loopbackVerificationUsesProfiles() async throws {
-        let profiles = try ExampleFiles.load("hermes", "profiles-list-ok.json")
-        let server = MockServer()
-        server.stub(profiles.mockOutcome())
-        let client = HermesClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
-        try await client.verifyAuthentication(mode: .loopbackToken)
-        #expect(server.requests.map(\.path) == ["/api/profiles"])
-
+    @Test("인증 판정은 /api/auth/me로 한다(계약 1.2절: 비밀번호 로그인만)")
+    func verificationUsesAuthMe() async throws {
         let me = try ExampleFiles.load("hermes", "auth-me-ok.json")
         let gated = MockServer()
         gated.stub(me.mockOutcome())
         let gatedClient = HermesClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: gated.transport)
-        try await gatedClient.verifyAuthentication(mode: .gatedLogin)
+        try await gatedClient.verifyAuthentication()
         #expect(gated.requests.map(\.path) == ["/api/auth/me"])
     }
 

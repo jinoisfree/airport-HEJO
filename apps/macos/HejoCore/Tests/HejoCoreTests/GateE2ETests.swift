@@ -37,7 +37,7 @@ struct GateE2ETests {
             Issue.record("비인증 플러그인 호출이 통과했다")
         } catch HejoError.unauthorized {}
         do {
-            _ = try await PluginClient(baseURL: target.baseURL, credential: .sessionToken("tok_example_1"), transport: transport).health()
+            _ = try await PluginClient(baseURL: target.baseURL, credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: transport).health()
             Issue.record("루프백 세션 토큰이 게이트 모드에서 통과했다")
         } catch HejoError.unauthorized {}
 

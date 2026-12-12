@@ -2,10 +2,8 @@ import Foundation
 
 // Hermes 표준 API 응답(계약 1절). Hermes가 소유한 모양이라 앱이 쓰는 키만 읽고 나머지는 무시한다.
 
-/// Hermes 인증 방식(`/api/status`의 `auth_required`).
+/// Hermes 인증 방식. 앱은 비밀번호 로그인(게이트 모드, `/api/status`의 `auth_required: true`)만 지원한다(계약 1.2절).
 public enum AuthMode: String, Sendable, Equatable {
-    /// 루프백 모드: 페이지 HTML의 세션 토큰을 헤더로 보낸다.
-    case loopbackToken
     /// 게이트 모드: 로그인 쿠키가 인증이다.
     case gatedLogin
 }
@@ -24,7 +22,6 @@ public struct HermesStatus: Sendable, Equatable, Codable {
         self.overall = overall
     }
 
-    public var authMode: AuthMode { authRequired ? .gatedLogin : .loopbackToken }
 
     enum CodingKeys: String, CodingKey {
         case version, profiles, overall

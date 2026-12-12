@@ -428,20 +428,60 @@ public struct PluginHealth: Sendable, Equatable, Codable {
     public var contractVersion: String
     public var schemaVersion: Int
     public var dbEpoch: String
+    /// Hermes 호환 확인 결과(계약 6절, hejo-v1-5). 이 필드가 없는 옛 플러그인이면 `nil`.
+    public var hermes: HermesCompatibility?
 
-    public init(plugin: String, version: String, contractVersion: String, schemaVersion: Int, dbEpoch: String) {
+    public init(plugin: String, version: String, contractVersion: String, schemaVersion: Int, dbEpoch: String, hermes: HermesCompatibility? = nil) {
         self.plugin = plugin
         self.version = version
         self.contractVersion = contractVersion
         self.schemaVersion = schemaVersion
         self.dbEpoch = dbEpoch
+        self.hermes = hermes
     }
 
     enum CodingKeys: String, CodingKey {
-        case plugin, version
+        case plugin, version, hermes
         case contractVersion = "contract_version"
         case schemaVersion = "schema_version"
         case dbEpoch = "db_epoch"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        plugin = try c.decode(String.self, forKey: .plugin)
+        version = try c.decode(String.self, forKey: .version)
+        contractVersion = try c.decode(String.self, forKey: .contractVersion)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        dbEpoch = try c.decode(String.self, forKey: .dbEpoch)
+        hermes = try c.decodeIfPresent(HermesCompatibility.self, forKey: .hermes)
+    }
+}
+
+/// `GET /health`의 `hermes`: `status`는 `ok`·`incompatible`·`unknown`, `missing`은 빠진 필수 표면 이름, `version`은 모르면 `nil`(계약 6절).
+public struct HermesCompatibility: Sendable, Equatable, Codable {
+    public enum Status: String, Sendable, Equatable, Codable {
+        case ok, incompatible, unknown
+    }
+
+    public var status: Status
+    public var version: String?
+    public var missing: [String]
+
+    public init(status: Status, version: String?, missing: [String]) {
+        self.status = status
+        self.version = version
+        self.missing = missing
+    }
+
+    enum CodingKeys: String, CodingKey { case status, version, missing }
+
+    /// `version`은 모르면 `null`로 보낸다(키를 빼지 않는다, 계약 6절).
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(status, forKey: .status)
+        try c.encode(version, forKey: .version)
+        try c.encode(missing, forKey: .missing)
     }
 }
 

@@ -26,26 +26,7 @@ public struct HermesClient: Sendable {
         try await core.getJSON(HermesStatus.self, path: "/api/status")
     }
 
-    /// 루프백 모드: `GET /`의 HTML에서 `window.__HERMES_SESSION_TOKEN__`을 읽는다.
-    public func fetchSessionToken() async throws -> HermesCredential {
-        let response: HTTPResponse
-        do {
-            response = try await core.execute(method: "GET", path: "/", accept: "text/html")
-        } catch HejoError.http(status: 404, _) {
-            throw HejoError.frontendNotBuilt
-        }
-        let html = String(decoding: response.body, as: UTF8.self)
-        let marker = "window.__HERMES_SESSION_TOKEN__=\""
-        guard let start = html.range(of: marker),
-              let end = html[start.upperBound...].firstIndex(of: "\""),
-              start.upperBound < end
-        else {
-            throw HejoError.sessionTokenNotFound
-        }
-        return .sessionToken(String(html[start.upperBound..<end]))
-    }
-
-    /// 게이트 모드: 로그인 방식 목록. 루프백 모드(제공자 없음)는 `HejoError.noAuthProviders`.
+    /// 게이트 모드: 로그인 방식 목록. 제공자가 없으면 `HejoError.noAuthProviders`.
     public func authProviders() async throws -> [AuthProvider] {
         try await core.getJSON(AuthProvidersResponse.self, path: "/api/auth/providers").providers
     }
@@ -76,7 +57,7 @@ public struct HermesClient: Sendable {
         return LoginResult(next: reply.next, credential: .sessionCookie(header))
     }
 
-    /// `GET /api/auth/me`(게이트 모드 전용. 루프백 모드는 토큰이 맞아도 401로 보인다 — 계약 U2).
+    /// `GET /api/auth/me`: 현재 로그인 세션(계약 1.2절).
     public func currentUser() async throws -> HermesUser {
         try await core.getJSON(HermesUser.self, path: "/api/auth/me")
     }
@@ -86,12 +67,9 @@ public struct HermesClient: Sendable {
         try await core.getJSON(HermesProfilesResponse.self, path: "/api/profiles").profiles
     }
 
-    /// 지금 자격으로 인증됐는지 판정한다. 게이트 모드는 `/api/auth/me`, 루프백 모드는 `/api/profiles`(토큰 필요)를 쓴다.
+    /// 지금 자격으로 인증됐는지 `/api/auth/me`로 판정한다(계약 1.2절: 비밀번호 로그인만 지원).
     /// 인증이 안 됐으면 `HejoError.unauthorized`, 권한 문제면 `HejoError.forbidden`.
-    public func verifyAuthentication(mode: AuthMode) async throws {
-        switch mode {
-        case .gatedLogin: _ = try await currentUser()
-        case .loopbackToken: _ = try await profiles()
-        }
+    public func verifyAuthentication() async throws {
+        _ = try await currentUser()
     }
 }

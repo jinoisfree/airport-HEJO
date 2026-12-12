@@ -66,9 +66,8 @@ struct Example {
     }
     var isSuccess: Bool { (200..<300).contains(status) }
 
-    /// 요청 예시의 헤더로 만든 인증 정보(토큰 헤더 또는 쿠키).
+    /// 요청 예시의 헤더로 만든 인증 정보(로그인 쿠키, 계약 1.2절).
     var credential: HermesCredential? {
-        if let token = headers["X-Hermes-Session-Token"] { return .sessionToken(token) }
         if let cookie = headers["Cookie"] { return .sessionCookie(cookie) }
         return nil
     }

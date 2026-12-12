@@ -33,7 +33,7 @@ struct SendAttachmentInterruptTests {
     private func client(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     @Test("sendMessage: 새 인자를 안 주면 본문은 {text}(+to)뿐이다(키 생략)")
@@ -286,7 +286,7 @@ struct MessageActivityEventTests {
         let server = MockServer()
         server.stub(.response(
             status: 200, headers: ["Content-Type": "text/event-stream"], body: Data(body.utf8), chunkSize: 11))
-        let plugin = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let plugin = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         var received: [StreamedEvent] = []
         for try await event in try await plugin.events() { received.append(event) }
         #expect(received.map(\.id) == ["a1-1", "a1-2"])
@@ -362,7 +362,7 @@ struct RenameAgentInfoRetryCompressTests {
     private func client(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     private let topicJSON = """
@@ -494,7 +494,7 @@ struct WorkspaceTests {
     private func client(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     private func projectJSON(workspace: String?) -> String {

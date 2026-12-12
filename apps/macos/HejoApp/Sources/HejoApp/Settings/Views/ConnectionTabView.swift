@@ -40,6 +40,7 @@ struct ConnectionTabView: View {
                 LabeledContent("Hermes 버전", value: model.status?.hermesVersion ?? "—")
                 LabeledContent("계약 버전", value: model.status?.contractVersion ?? "—")
                 LabeledContent("로그인 모드", value: model.status?.loginMode ?? "—")
+                LabeledContent("Hermes 호환", value: model.status?.hermesCompat ?? "—")
                 LabeledContent("응답 시간", value: model.latencyMilliseconds.map { "\($0)ms" } ?? "—")
                 Button("새로 고침") { Task { await model.refreshStatus() } }.disabled(model.busy)
             }
