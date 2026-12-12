@@ -234,3 +234,37 @@
       | `bash scripts/hermes/test-check-compat.sh` | 0 | `test-check-compat.log` |
       | `swift test` (HejoCore) | 0 (205 tests) | `swift-hejocore.log` |
       | `swift test` (HejoApp) | 0 (945 tests) | `swift-hejoapp.log` |
+
+16. **D1 수정(2026-12-13, REQ-HV15-09, 사용자 결정 D1 "고쳐").** Hermes가 한 번만 허락하게 한 요청(선택지에 `session` 없음)은 주제 허용으로 넘기지 않는다.
+    - **커밋:**
+
+      | 커밋 | 내용 |
+      | --- | --- |
+      | `36429d7` contract | 5절 `Pending.choices`(세 개 또는 `allow_once`·`deny` 두 개), 6절 응답 규칙(`choices` 밖 `allow_always_topic`은 `400 invalid_request`·`details.field: choice`·아무것도 기록하지 않음, `session` 없는 요청은 기록된 허용이 있어도 묻는다), 예시 2개, 14·15절. `docs/api-contract.md`와 `docs/api-examples/`만 담았다(`git show --name-only` 3개 파일) |
+      | `ed46f8e` fix(plugin) | `views.approval_choices`·`topic_grant_offered`, 서비스 거절, 엔진 자동 응답 조건. 옛 'session 없으면 once' 분기를 지웠다 |
+      | `64a8af4` test(app) | 코드 변경 없음(앱 `ChatView`와 펫 `PetBubbleNotice`가 이미 `choices`만 버튼으로 보인다). 계약 예시 재생과 펫 말풍선 시험을 더했다 |
+
+    - `check-examples.py`는 선택지 세 개를 고정하지 않아 `chore(checks):` 커밋은 없다.
+    - 어댑터·게이트웨이 코드는 바꾸지 않아 `check-compat.sh`는 다시 돌리지 않았다.
+    - 바뀐 옛 시험: `test_ac6_pending.test_allow_always_topic_falls_back_to_once_when_session_is_not_offered`는 승인된 새 계약과 반대 동작이라 `..._is_refused_when_session_is_not_offered`로 바꿨다.
+    - mutation check: 엔진 조건과 서비스 거절을 각각 끄면 `test_hv15_one_shot_approval`이 실패한다. 둘 다 원복했다.
+    - **실행한 검증(로그 `hejo-logs/hejo-v1-5/d1/`):**
+
+      | 명령 | 종료 코드 | 로그 |
+      | --- | --- | --- |
+      | `uv run --directory plugin --with pytest python -m pytest -q -rs tests` | 0 (728 passed, 2 skipped) | `plugin-pytest.log` |
+      | `swift test` (HejoCore) | 0 (205 tests) | `swift-hejocore.log` |
+      | `swift test` (HejoApp, 병렬 기본) | 1, 1, 1 (946 tests 중 실패 1~3, 아래) | `swift-hejoapp.log`, `swift-hejoapp-rerun.log`, `swift-hejoapp-rerun2.log` |
+      | `TMPDIR=<빈 폴더> swift test` (HejoApp) | 1 (같은 시험 1개) | `swift-hejoapp-private-tmpdir.log` |
+      | `swift test --filter "TopicStartTests\|MessageListScrollTests\|PetBubbleNoticeTests"` (HejoApp) | 0 (38 tests) | `swift-hejoapp-isolated.log` |
+      | `swift test --no-parallel` (HejoApp) | 0 (946 tests) | `swift-hejoapp-no-parallel.log` |
+      | `bash scripts/check-private.sh` | 0 | `check-private.log` |
+      | `bash scripts/check-private.sh --self-test` | 0 | `check-private-selftest.log` |
+      | `python3 -I scripts/check-examples.py` | 0 (216 examples) | `check-examples.log` |
+
+    - **HejoApp 병렬 실행의 실패는 이번 변경과 무관하다.**
+      - 실패한 시험은 `TopicStartTests.t03_09`(보내는 동안 임시 폴더에 새 파일이 생기지 않아야 함)이고, 한 번은 `MessageListScrollTests.s16`(접근성 대기 3초)도 실패했다.
+      - 둘 다 이번에 건드리지 않은 시험이다.
+      - 같은 프로세스에서 병렬로 도는 다른 시험이 임시 폴더에 파일을 만들거나 CPU 부하(load 10~12)가 원인이다. `t03_09`는 D1 전 실행(`hejo-v1-5/swift-hejoapp-dev.log`)에서도 한 번 실패했다.
+      - 단독 실행과 `--no-parallel` 전체 실행은 통과했다.
+      - 시험 자체를 고치는 일(임시 폴더 대신 시험 전용 폴더를 보게 하기)은 이번 범위 밖의 기술 부채로 남긴다.
