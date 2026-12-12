@@ -1,7 +1,7 @@
 """공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
 라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
 
-보호하는 계약: 4절 경로 표(45행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
+보호하는 계약: 4절 경로 표(47행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
 핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
 """
 
@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from app_release_util import publish
 from fake_hermes import Approval, Complete, Delta, Question, ToolEnd, ToolStart, Usage
 from harness import (
     MOUNT_PREFIX, REPO_ROOT, Env, async_test, make_env, mounted_app, parse_sse, shape_diff,
@@ -27,10 +28,11 @@ PLUGIN_EXAMPLES = REPO_ROOT / "docs" / "api-examples" / "plugin"
 FAKE_PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)  # 직원 사진 예시용 가짜 PNG(예시에는 바이트가 없다, 계약 0.3절)
 CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 
-# 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림 응답이라 상태 코드·JSON 본문 대조가 불가능하다.
-# (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가 따로 확인한다.)
-EXCLUDED_HTTP = {"events-subscribe.json"}
-EXPECTED_HTTP_EXAMPLES = 145  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+# 시험 대상에서 이름으로 명시 제외하는 HTTP 예시. 스트림·이진 응답이라 JSON 본문 대조가 불가능하다.
+# (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가, 앱 압축 파일
+# 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
+EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
+EXPECTED_HTTP_EXAMPLES = 151  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -84,7 +86,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 45
+    assert len(table) == 47
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -144,6 +146,8 @@ async def _prepare(env: Env, name: str) -> None:
         env.fake.avatars["atlas"] = FAKE_PNG
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
+    elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
+        publish(env.home, build="202601010000")
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
         sent = await env.request("POST", first["path"], body=first["request"]["body"])
@@ -232,7 +236,7 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path):
     """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
-    assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 1
+    assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2
     targets = {n: ex for n, ex in examples.items() if n not in EXCLUDED_HTTP}
     checked: list[str] = []
     failures: dict[str, list[str]] = {}
@@ -271,6 +275,22 @@ async def test_events_subscribe_example_request(tmp_path):
 
 
 # -- 이벤트 10종 시나리오 ---------------------------------------------------------------------------------------------
+@async_test
+async def test_app_release_archive_example_request(tmp_path):
+    """`app-release-archive-ok.json`(제외 목록의 예시): 게시해 두고 요청을 그대로 보내면 200이고 예시의 헤더가 오며 본문은 게시한 바이트다."""
+    ex = json.loads((PLUGIN_EXAMPLES / "app-release-archive-ok.json").read_text(encoding="utf-8"))
+    assert ex["response"] is None and "response_stream" not in ex
+    content = b"PK\x03\x04 example archive bytes"
+    async with make_env(tmp_path / "env") as env:
+        publish(env.home, content, build=ex["request"]["query"]["build"])
+        response = await env.request(ex["method"], ex["path"], query=ex["request"]["query"], headers=ex["request"]["headers"])
+        assert response.status_code == ex["status"]
+        assert response.headers["content-type"] == ex["response_content_type"] == ex["response_headers"]["Content-Type"]
+        assert set(ex["response_headers"]) == {"Content-Type", "Content-Length", "Cache-Control"}
+        assert response.headers["cache-control"] == ex["response_headers"]["Cache-Control"]
+        assert response.headers["content-length"] == str(len(content)) and response.content == content
+
+
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
 

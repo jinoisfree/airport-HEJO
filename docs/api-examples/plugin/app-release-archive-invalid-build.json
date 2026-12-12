@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app/release/archive",
+  "request": {
+    "headers": {
+      "Accept": "application/zip",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "build": "latest"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "build는 1~12자리 숫자여야 합니다.",
+      "details": {
+        "field": "build"
+      }
+    }
+  }
+}

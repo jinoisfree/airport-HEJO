@@ -1,0 +1,24 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app/release/archive",
+  "request": {
+    "headers": {
+      "Accept": "application/zip",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "build": "202512310000"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "app_release_changed",
+      "message": "서버의 앱 빌드가 바뀌었습니다. 빌드 정보를 다시 읽어 주세요.",
+      "details": {
+        "field": "build",
+        "current_build": "202601010000"
+      }
+    }
+  }
+}

@@ -20,7 +20,7 @@ struct SettingsRootView: View {
             tab(.agents) { AgentsTabView(model: context.agents, hire: context.hire) }
             tab(.safety) { SafetyTabView(model: context.agents) }
             tab(.projects) { ProjectsTabView(model: context.projects) }
-            tab(.about) { AboutTabView(model: context.about) }
+            tab(.about) { AboutTabView(model: context.about, updater: context.updater) }
         }
         .frame(minWidth: 620, minHeight: 460)
     }

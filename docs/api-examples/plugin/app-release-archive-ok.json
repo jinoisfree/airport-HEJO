@@ -1,0 +1,21 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app/release/archive",
+  "request": {
+    "headers": {
+      "Accept": "application/zip",
+      "X-Hermes-Session-Token": "tok_example_1"
+    },
+    "query": {
+      "build": "202601010000"
+    }
+  },
+  "status": 200,
+  "response": null,
+  "response_content_type": "application/zip",
+  "response_headers": {
+    "Content-Type": "application/zip",
+    "Content-Length": "5242880",
+    "Cache-Control": "private, no-store"
+  }
+}

@@ -31,6 +31,8 @@ struct SettingsEnvironment {
     var onMotionChange: (@MainActor (Bool) -> Void)?
     var onMenuBarChange: (@MainActor (Bool) -> Void)?
     var systemReduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// 앱 자체 업데이트(정보 탭). 없으면 업데이트 구역을 보이지 않는다.
+    var updater: AppUpdater?
 }
 
 @MainActor
@@ -46,6 +48,7 @@ final class SettingsContext {
     let projects: ProjectSettingsModel
     let chat: ChatSettingsModel
     let about: AboutModel
+    let updater: AppUpdater?
     let notificationDispatcher: NotificationDispatcher
 
     init(_ environment: SettingsEnvironment) {
@@ -77,6 +80,7 @@ final class SettingsContext {
         about = AboutModel(
             info: environment.appInfo, store: store, connection: connection, general: general,
             clipboard: environment.services.clipboard, revealer: environment.services.revealer)
+        updater = environment.updater
         notificationDispatcher = NotificationDispatcher(
             store: store, notifications: environment.services.notifications, activity: environment.services.activity,
             showInApp: environment.showInApp)

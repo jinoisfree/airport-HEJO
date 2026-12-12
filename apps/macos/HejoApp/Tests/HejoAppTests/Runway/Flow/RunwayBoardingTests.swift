@@ -1,4 +1,4 @@
-// 평소 장면(21.AC-01–05·07): 버스와 승객, 정비 무리, 기체 차례.
+// 평소 장면(21.AC-01–05·07): 버스와 승객, 정비 무리, 기체 바뀜.
 import CoreGraphics
 import Testing
 @testable import HejoApp
@@ -87,11 +87,11 @@ import Testing
         #expect(Double(fun) / Double(seen.count) < 0.2)
     }
 
-    // 21.AC-04·05: 기체가 1→2→3→4→5→1 순서로 바뀌고 종류마다 정비 무리가 맞다.
-    @Test func craftsCycleWithMatchingCrew() {
+    // 21.AC-04·05: 새 기체가 들어올 때마다 종류가 바뀌고(같은 종류가 연달아 오지 않는다) 종류마다 정비 무리가 맞다.
+    @Test func craftsChangeWithMatchingCrew() {
         var e = D.engine(seed: 5, heist: false)
         var order: [RunwayCraft] = []
-        for _ in 0..<6 {
+        for _ in 0..<8 {
             D.run(&e, 30)
             let craft = e.scene.plane.craft
             order.append(craft)
@@ -118,7 +118,48 @@ import Testing
             e.apply(.finish(topicID: "top_a"))
             #expect(D.run(&e, until: { $0.scene.phase == .idle }, limit: 40))
         }
-        #expect(order == [.jet, .jumbo, .prop, .rocket, .ufo, .jet])
+        #expect(order.first == .jet)
+        #expect(zip(order.dropFirst(), order).allSatisfy { $0 != $1 })
+        #expect(Set(order).count >= 3)
+    }
+
+    /// 엔진을 새로 만들어 `count`번 이륙시키며 기체 종류를 모은다(첫 기체 포함). 동작 줄이기로 곧바로 다음 기체가 선다.
+    private func arrivals(seed: UInt32, count: Int) -> [RunwayCraft] {
+        var e = RunwayEngine(seed: seed, width: 860, warmUp: 0)
+        var order = [e.scene.plane.craft]
+        for i in 0..<count {
+            e.step(dt: D.dt, reduceMotion: true)
+            e.apply(.start(topicID: "top_\(i)", title: "결제 오류 수정", flightCode: "HJ001"))
+            e.apply(.finish(topicID: "top_\(i)"))
+            order.append(e.scene.plane.craft)
+        }
+        #expect(e.flow.takeoffs == count)
+        return order
+    }
+
+    // 21.AC-05: 씨앗을 고정해 새 기체 2,000번: 다섯 종류가 모두 나오고, 같은 종류가 연달아 나온 적이 없고,
+    // 종류마다 비율이 15~25%다. 씨앗이 같으면 순서가 같고 다르면 다르다.
+    @Test func craftsArriveInRandomOrderOver2000Arrivals() {
+        let a = arrivals(seed: SeededRandom.seed("craft-a"), count: 2000)
+        let b = arrivals(seed: SeededRandom.seed("craft-b"), count: 2000)
+        for order in [a, b] {
+            #expect(Set(order) == Set(RunwayCraft.allCases))
+            #expect(zip(order.dropFirst(), order).allSatisfy { $0 != $1 })
+            let arrived = order.dropFirst()
+            for craft in RunwayCraft.allCases {
+                let share = Double(arrived.filter { $0 == craft }.count) / Double(arrived.count)
+                #expect(share >= 0.15 && share <= 0.25, "\(craft) 비율 \(share)")
+            }
+        }
+        #expect(a != b)
+        #expect(arrivals(seed: SeededRandom.seed("craft-a"), count: 2000) == a)
+    }
+
+    // 21.AC-05: 첫 기체도 다섯 가운데 무작위다(씨앗 200개에서 다섯 종류가 모두 첫 기체로 나온다).
+    @Test func firstCraftVariesWithSeed() {
+        let firsts = (0..<200).map { RunwayEngine(seed: SeededRandom.seed("first-\($0)"), width: 860, warmUp: 0).scene.plane.craft }
+        #expect(Set(firsts) == Set(RunwayCraft.allCases))
+        #expect(RunwayEngine(seed: 42, width: 860, warmUp: 0).scene.plane.craft == RunwayEngine(seed: 42, width: 860, warmUp: 0).scene.plane.craft)
     }
 
     // 21.AC-03·05: 비행기는 계단으로 올라 문 안으로 들어가고, UFO는 계단 없이 빛기둥 속에서 떠올라 탄다.

@@ -19,7 +19,7 @@ struct RunwayEngine {
     static let warmUp = 14.0
     static let warmUpStep = 1.0 / 30
 
-    /// `seed`는 버스·승객·소동 난수의 씨앗, `width`는 활주로 칸 너비.
+    /// `seed`는 첫 기체·버스·승객·소동 난수의 씨앗, `width`는 활주로 칸 너비.
     init(seed: UInt32, width: CGFloat) {
         self.init(seed: seed, width: width, warmUp: Self.warmUp)
     }
@@ -29,6 +29,7 @@ struct RunwayEngine {
         rng = SeededRandom(seed: seed)
         self.width = Double(width)
         scene = RunwayScene(width: width, time: 0)
+        flow.craft = rng.pick(RunwayCraft.allCases)                            // 첫 기체는 다섯 가운데 무작위
         var left = warmUp
         while left > 1e-9 {
             let dt = min(Self.warmUpStep, left)
@@ -106,7 +107,7 @@ struct RunwayEngine {
 
     private mutating func nextCraftWithoutMotion() {
         if flow.phase != .takeoff { flow.takeoffs += 1 }
-        flow.craft = flow.craft.next
+        flow.swapCraft(&rng)
         restWithoutMotion()
     }
 

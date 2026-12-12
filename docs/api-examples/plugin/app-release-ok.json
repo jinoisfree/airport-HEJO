@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/app/release",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "X-Hermes-Session-Token": "tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "version": "0.1.0",
+    "build": "202601010000",
+    "commit": "a1b2c3d",
+    "size": 5242880,
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}

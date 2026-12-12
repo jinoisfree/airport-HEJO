@@ -8,15 +8,21 @@
 
 ## 2. 앱 받기
 
-방법 A. 만들어 둔 zip을 받는다: `HEJO-<버전>.zip`을 풀면 `HEJO.app`이 나온다. 같이 있는 `HEJO-<버전>.zip.sha256`으로 확인할 수 있다(`shasum -a 256 -c HEJO-<버전>.zip.sha256`). `HEJO.app`은 응용 프로그램 폴더 등 원하는 곳에 둔다.
+방법 A. 만들어 둔 zip을 받는다: `HEJO-<버전>-<빌드>.zip`을 풀면 `HEJO.app`이 나온다. 같이 있는 `HEJO-<버전>-<빌드>.zip.sha256`으로 확인할 수 있다(`shasum -a 256 -c HEJO-<버전>-<빌드>.zip.sha256`). `HEJO.app`은 응용 프로그램 폴더 등 원하는 곳에 둔다.
 
 방법 B. 저장소를 받아 직접 빌드한다(Xcode 또는 Command Line Tools 필요).
 
 ```bash
-bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버전>.zip(+ .sha256)
+bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버전>-<빌드>.zip(+ .sha256)
 ```
 
 앱만 필요하면 `bash scripts/package/build-app.sh`. 출력 폴더는 `--out <폴더>`로 바꾼다(기본 `dist/`, git 무시 폴더).
+
+빌드 번호: `CFBundleShortVersionString`은 버전(`HEJO_VERSION`, 기본 `0.1.0`), `CFBundleVersion`은 소스 HEAD의 커밋 시각(UTC)을 적은 12자리 `YYYYMMDDHHMM`이다(커밋 순서대로 커지고 같은 커밋이면 같다. git 저장소가 아니면 `0`, `HEJO_BUILD`=1~12자리 숫자로 덮어씀). `HejoBuildCommit`은 짧은 git 해시(모르면 빈 값)다.
+
+### 서버에 게시(앱 자체 갱신)
+
+서버 Mac에서 `bash scripts/package/publish-app.sh`를 돌리면 zip을 만들고(또는 `--zip <파일>`로 받은 zip을) `$HERMES_HOME/hejo_app/app-releases/`에 현재 릴리스로 게시한다(`latest.json`을 원자적으로 바꾸고 이전 zip은 지운다). 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 물어 더 큰 빌드가 있으면 받아 스스로 바꾼다. 이미 더 큰 빌드가 게시돼 있으면 거부한다(`--force`로 덮어씀). 옵션: `--home <HERMES_HOME>`(기본 `$HERMES_HOME`, 없으면 `~/.hermes`), `--out`, `--source`. 자체 시험은 `bash scripts/package/publish-app.sh --self-test`.
 
 ## 3. 첫 실행: 우클릭 → 열기
 
