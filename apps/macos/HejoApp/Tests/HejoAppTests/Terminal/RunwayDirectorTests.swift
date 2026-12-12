@@ -129,6 +129,11 @@ extension RunwayStage {
         RunwayStage(engine: FakeRunwayEngine(script: script), restClock: clock)
     }
 
+    /// 그 주제 하나만 대상으로 단건 조회 차례를 새로 시작하고 곧바로 결과를 반영한다(규칙 시험이 결과만 볼 때).
+    func verified(topicID: String, _ result: RunwayDirector.Lookup) {
+        verified(topicID: topicID, round: beginVerification([topicID]), result)
+    }
+
     /// 이륙·새 기체 도착(또는 취소)을 끝내 장면을 평소로 돌린다.
     func settle(_ script: FakeRunwayScript) {
         script.settleOnStep = true

@@ -92,6 +92,8 @@ final class TerminalModel {
     @ObservationIgnored private var takeoffServer: String?
     /// 활주로 장면(맡은 주제·제외 목록·장면 계산). 화면이 시계로 돌리고 그린다. 관찰하지 않는다(화면은 매 프레임 읽는다).
     @ObservationIgnored var runway = RunwayStage()
+    /// 활주로 주제의 단건 조회 차례(다시 연결할 때마다 하나). 새 차례·세션 정리에서 취소한다.
+    @ObservationIgnored private var runwayLookupTask: Task<Void, Never>?
     /// 선택한 프로젝트의 오늘 토큰 사용량(무빙워크 사람 수). 기본은 그때그때의 연결로 읽는 `BeltUsageStore`이고, 시험은 바꿔 넣을 수 있다.
     @ObservationIgnored var beltUsage: any BeltUsageProviding = NoBeltUsage()
     private(set) var composer = ComposerState()
@@ -406,6 +408,8 @@ final class TerminalModel {
         takeoffNoticeTask?.cancel()
         takeoffNoticeTask = nil
         advanceTakeoffNotices()
+        runwayLookupTask?.cancel()
+        runwayLookupTask = nil
         projectSearch = ProjectSearch()
         stopRequested = []
         expandedActivities = []
@@ -587,12 +591,16 @@ final class TerminalModel {
 
     /// 다시 연결할 때마다 한 번: 맡은 주제와 제외 목록의 주제 가운데 지금 목록에서 확인되지 않은 것을 단건 조회로 확인한다
     /// 404이거나 끝난 상태면 놓고, 진행 중이면 유지하고, 조회가 실패하면 유지한 채 다음 다시 연결 때 다시 확인한다.
-    /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다.
+    /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다. 앞 차례는 취소하고, 늦게 온 결과는 활주로 쪽이 버린다.
     private func verifyRunwayTopics(plugin: PluginClient) {
+        runwayLookupTask?.cancel()
+        runwayLookupTask = nil
         let targets = runway.topicsToVerify(listed: Set(topics.items.map(\.id)))
+        let round = runway.beginVerification(targets)
         guard !targets.isEmpty else { return }
-        Task { @MainActor [weak self] in
+        runwayLookupTask = Task { @MainActor [weak self] in
             for id in targets {
+                guard !Task.isCancelled, self?.runway.isCurrentVerification(round) == true else { return }
                 let result: RunwayDirector.Lookup
                 do {
                     result = .found(try await plugin.topic(id: id))
@@ -602,7 +610,7 @@ final class TerminalModel {
                     result = .failed
                 }
                 guard let self, !Task.isCancelled else { return }
-                self.runway.verified(topicID: id, result)
+                self.runway.verified(topicID: id, round: round, result)
             }
         }
     }

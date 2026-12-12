@@ -105,8 +105,16 @@ final class RunwayStage {
         director.topicsToVerify(listed: listed)
     }
 
-    func verified(topicID: String, _ result: RunwayDirector.Lookup) {
-        send(director.verified(topicID: topicID, result))
+    func beginVerification(_ topics: [String]) -> Int {
+        director.beginVerification(topics)
+    }
+
+    func isCurrentVerification(_ round: Int) -> Bool {
+        director.isCurrentVerification(round)
+    }
+
+    func verified(topicID: String, round: Int, _ result: RunwayDirector.Lookup) {
+        send(director.verified(topicID: topicID, round: round, result))
     }
 
     // MARK: 창(화면이 부른다)
