@@ -20,9 +20,20 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 
 빌드 번호: `CFBundleShortVersionString`은 버전(`HEJO_VERSION`, 기본 `0.1.0`), `CFBundleVersion`은 소스 HEAD의 커밋 시각(UTC)을 적은 12자리 `YYYYMMDDHHMM`이다(커밋 순서대로 커지고 같은 커밋이면 같다. git 저장소가 아니면 개발용 `0`, `HEJO_BUILD`로 덮어씀). `0`이 아닌 값은 연도 2024~2099의 실제 있는 UTC 날짜·시각이어야 하고 아니면 빌드하지 않는다(규칙은 `release_rules.py` 한 곳). `HejoBuildCommit`은 짧은 git 해시(모르면 빈 값)다.
 
+### 서명(고정 인증서)
+
+빌드 Mac의 키체인에 있는 **자체 서명 코드 서명 인증서 하나**로 모든 빌드에 서명한다. 그러면 빌드가 바뀌어도 앱의 코드 신원이 같아 업데이트 뒤 키체인 접근 확인창이 다시 뜨지 않고, 설치된 앱은 **자기와 같은 인증서로 서명된 업데이트만** 설치한다(서버의 릴리스 폴더에 쓸 수 있는 누군가가 다른 앱을 퍼뜨릴 수 없다). 인증서와 키는 빌드 Mac의 키체인에만 있고 저장소에는 들어가지 않는다.
+
+1. 한 번만: `bash scripts/package/make-signing-identity.sh`(기본 이름 `HEJO Local Signing`, `--name`·`--keychain`·`--days`로 바꿈). 로그인 키체인에 RSA 2048 인증서와 개인 키를 넣는다. 신뢰 설정·검색 목록은 바꾸지 않고 로그인 암호도 묻지 않는다. 같은 이름이 이미 있으면 만들지 않는다.
+2. 빌드할 때: `export HEJO_SIGNING_IDENTITY="HEJO Local Signing"`(로그인 키체인이 아닌 곳에 넣었으면 `HEJO_SIGNING_KEYCHAIN=<키체인 파일>`도). `build-app.sh`가 그 인증서로 서명하고 지정 요구 사항을 `identifier "app.hejo.HEJO" and certificate leaf = H"<인증서 SHA-1>"`로 정한 뒤 `서명: 고정 인증서`라고 알린다. 변수가 없으면 지금처럼 ad-hoc으로 서명하고 `서명: ad-hoc(개발용)`이라고 알린다. 출력에는 인증서 이름·해시를 쓰지 않는다(`--show-signer`를 주면 SHA-1을 쓴다).
+3. `codesign`이 이 키를 처음 쓸 때 키체인 접근 확인창이 뜰 수 있다. **항상 허용**을 누르면 다음부터 묻지 않아 빌드가 사람 없이 돈다. **허용**은 그때 한 번만이라 빌드할 때마다 묻는다.
+4. **백업**: 키체인 접근 앱의 '내 인증서'에서 이 인증서(개인 키 포함)를 `.p12`로 내보내 안전한 곳에 둔다. 인증서를 잃으면 이미 설치된 앱은 새 인증서로 서명된 업데이트를 받지 않으므로, 각 Mac에서 새 앱을 **한 번 손으로 다시 설치**해야 한다.
+
+`publish-app.sh`는 고정 인증서로 서명되지 않은 압축 파일(ad-hoc·서명 없음)을 거부한다. 개발·시험용으로 일부러 게시할 때만 `--allow-adhoc`을 준다(고정 서명으로 설치된 앱은 그 빌드를 받지 않는다). ad-hoc으로 설치된 앱은 서명한 곳을 확인하지 않고 업데이트를 받으며 정보 탭에 그 사실이 보인다. 고정 인증서로 서명된 빌드를 한 번 설치하면 그 뒤로는 같은 인증서의 업데이트만 받는다. 자체 시험: `bash scripts/package/make-signing-identity.sh --self-test`(임시 키체인만 쓰고 지운다).
+
 ### 서버에 게시(앱 자체 갱신)
 
-서버 Mac에서 `bash scripts/package/publish-app.sh`를 돌리면 zip을 만들고(또는 `--zip <파일>`로 받은 zip을) `$HERMES_HOME/hejo_app/app-releases/`에 현재 릴리스로 게시한다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 물어 더 큰 빌드가 있으면 받아 스스로 바꾼다. 옵션: `--home <HERMES_HOME>`(기본 `$HERMES_HOME`, 없으면 `~/.hermes`), `--out`, `--source`, `--force`. 자체 시험은 `bash scripts/package/publish-app.sh --self-test`.
+서버 Mac에서 `bash scripts/package/publish-app.sh`를 돌리면 zip을 만들고(또는 `--zip <파일>`로 받은 zip을) `$HERMES_HOME/hejo_app/app-releases/`에 현재 릴리스로 게시한다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 물어 더 큰 빌드가 있으면 받아 스스로 바꾼다. 옵션: `--home <HERMES_HOME>`(기본 `$HERMES_HOME`, 없으면 `~/.hermes`), `--out`, `--source`, `--force`, `--allow-adhoc`(위 서명 절). 자체 시험은 `bash scripts/package/publish-app.sh --self-test`.
 
 **릴리스는 하나만 남는다.** 새 zip을 지금 기록과 다른 이름으로 둔 뒤 `latest.json`을 원자적으로 바꾸고, 폴더 바로 안의 일반 파일 중 `HEJO-<버전>-<빌드 12자리>[-<sha256 앞 8자>].zip` 이름인 이전 zip만 지운다. 그 밖의 항목은 건드리지 않고 개수만 알린다.
 
@@ -34,12 +45,13 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 | 빌드가 지금 UTC 시각 + 10분보다 큼 (종료 1) | 시계 어긋남·오타로 미래 빌드가 게시되면 다시는 갱신되지 않는다 | 없음 |
 | 이미 더 큰 빌드가 게시됨 (종료 3) | 되돌리기는 의도할 때만 | `--force` |
 | 같은 빌드가 다른 바이트로 이미 게시됨 (종료 4, 같은 바이트면 바꾸지 않고 0) | 그 빌드를 받는 앱이 해시 불일치를 겪는다. 새 커밋으로 빌드한다 | `--force`(새 zip은 `-<sha8>`를 붙인 다른 이름) |
+| 고정 인증서 서명이 없음(ad-hoc·서명 없음·깨짐) (종료 1) | 고정 서명으로 설치된 앱은 그 빌드를 받지 않는다 | `--allow-adhoc` |
 | 다른 게시가 진행 중 (종료 5) | 게시는 폴더의 `.publish.lock`을 잠그고 한 번에 하나만 돈다(기본 60초, `HEJO_PUBLISH_LOCK_WAIT`초까지 기다림) | 끝난 뒤 다시 |
 | 홈·`hejo_app`·`app-releases`가 심볼릭 링크이거나 내 소유 폴더가 아님 (종료 1) | 링크 너머의 다른 폴더를 바꾸거나 지우지 않게 | 없음 |
 
 ## 3. 첫 실행: 우클릭 → 열기
 
-앱은 ad-hoc 서명이라 Apple의 공증을 받지 않았다. 그래서 더블클릭하면 Gatekeeper 경고가 뜰 수 있다. **첫 한 번만** `HEJO.app`을 우클릭 → **열기** → 경고창에서 **열기**를 누른다. 막히면 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누른다. 이후에는 그냥 열린다.
+앱은 ad-hoc 서명이거나 자체 서명 인증서로 서명되어(위 서명 절) Apple의 공증을 받지 않았다. 그래서 더블클릭하면 Gatekeeper 경고가 뜰 수 있다. **첫 한 번만** `HEJO.app`을 우클릭 → **열기** → 경고창에서 **열기**를 누른다. 막히면 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를 누른다. 이후에는 그냥 열린다.
 
 (선택) Apple 개발자 계정이 있으면 공증을 받아 경고를 없앨 수 있다. 이 저장소는 공증을 하지 않는다.
 
