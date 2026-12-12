@@ -37,6 +37,8 @@ enum AttachmentRejection: Error, Equatable, Sendable {
     case tooMany
     case unreadable(name: String)
     case notAFile(name: String)
+    /// 질문창(hejo-v1-2): 한 요청에 싣는 첨부의 합계가 16 MiB(`ATTACHMENT_MAX_BYTES`)를 넘는다.
+    case totalTooLarge(name: String)
 
     var text: String {
         switch self {
@@ -46,6 +48,7 @@ enum AttachmentRejection: Error, Equatable, Sendable {
         case .tooMany: return "첨부는 한 메시지에 \(ContractConstants.attachmentMaxTotal)개까지 붙일 수 있어요."
         case .unreadable(let name): return "\(name): 파일을 읽지 못했어요."
         case .notAFile(let name): return "\(name): 폴더는 올릴 수 없어요."
+        case .totalTooLarge(let name): return "\(name): 한 번에 보내는 첨부는 모두 합쳐 \(AttachmentRules.limitText)까지예요."
         }
     }
 }

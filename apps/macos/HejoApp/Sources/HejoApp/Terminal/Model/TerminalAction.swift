@@ -41,7 +41,15 @@ enum TerminalAction {
     case selectTopic(String)
     case topicRowAppeared(String)
     case retryTopics
-    case createTopic(title: String)
+    // C4: "무엇을 할까요?" 질문창(hejo-v1-2). 여는 것은 `showOverlay(.newTopic)`, 닫는 것은 `dismissOverlay`·`tapOverlayBackground`.
+    case setTopicStartText(String)
+    case applyTopicStartMention(Member, MentionQuery)
+    case attachToTopicStart([PendingFile])
+    case attachURLsToTopicStart([URL])
+    case removeTopicStartAttachment(id: String)
+    case sendTopicStart
+    case retryTopicStart
+    case tapOverlayBackground
     case assignLead(profile: String)
     case clearLead
     case removeMember(profile: String)
@@ -94,7 +102,9 @@ enum TerminalAction {
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
         case pinProject, unpinProject, movePinnedProject, dropPinnedProject
-        case showCrewManager, dismissCrewManager, addMember, askRemoveMember, cancelRemoveMember, openAgentSettings, setFilter, selectTopic, topicRowAppeared, retryTopics, createTopic
+        case showCrewManager, dismissCrewManager, addMember, askRemoveMember, cancelRemoveMember, openAgentSettings, setFilter, selectTopic, topicRowAppeared, retryTopics
+        case setTopicStartText, applyTopicStartMention, attachToTopicStart, attachURLsToTopicStart, removeTopicStartAttachment
+        case sendTopicStart, retryTopicStart, tapOverlayBackground
         case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic
         case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
         case respondApproval, respondQuestion, messageRowAppeared, retryMessages, toggleActivityList
@@ -137,7 +147,14 @@ enum TerminalAction {
         case .selectTopic: return .selectTopic
         case .topicRowAppeared: return .topicRowAppeared
         case .retryTopics: return .retryTopics
-        case .createTopic: return .createTopic
+        case .setTopicStartText: return .setTopicStartText
+        case .applyTopicStartMention: return .applyTopicStartMention
+        case .attachToTopicStart: return .attachToTopicStart
+        case .attachURLsToTopicStart: return .attachURLsToTopicStart
+        case .removeTopicStartAttachment: return .removeTopicStartAttachment
+        case .sendTopicStart: return .sendTopicStart
+        case .retryTopicStart: return .retryTopicStart
+        case .tapOverlayBackground: return .tapOverlayBackground
         case .assignLead: return .assignLead
         case .clearLead: return .clearLead
         case .removeMember: return .removeMember
@@ -206,7 +223,11 @@ enum TerminalControlMap {
         "C1": [.showCrewManager, .dismissCrewManager, .addMember, .askRemoveMember, .cancelRemoveMember, .removeMember, .openAgentSettings],
         "C2": [.setFilter],
         "C3": [.selectTopic, .composerTargetChanged, .topicRowAppeared, .retryTopics],
-        "C4": [.showOverlay, .createTopic],
+        // hejo-v1-2: ＋ New Topic → "무엇을 할까요?" 질문창(글·@직원·첨부) → POST /projects/{id}/topics/start.
+        "C4": [
+            .showOverlay, .setTopicStartText, .applyTopicStartMention, .attachToTopicStart, .attachURLsToTopicStart,
+            .removeTopicStartAttachment, .sendTopicStart, .retryTopicStart, .dismissOverlay, .tapOverlayBackground,
+        ],
         "C5": [.assignLead, .clearLead, .removeMember],
         "C6": [.showOverlay, .renameProject, .deleteProject],
         "C7": [.archiveTopic, .renameTopic, .showOverlay],
@@ -297,7 +318,14 @@ extension TerminalModel {
         case .selectTopic(let id): selectTopic(id)
         case .topicRowAppeared(let id): topicRowAppeared(id)
         case .retryTopics: retryTopics()
-        case .createTopic(let title): return await createTopic(title: title)
+        case .setTopicStartText(let text): setTopicStartText(text)
+        case .applyTopicStartMention(let member, let query): applyTopicStartMention(member, query: query)
+        case .attachToTopicStart(let files): attachToTopicStart(files)
+        case .attachURLsToTopicStart(let urls): await attachURLsToTopicStart(urls)
+        case .removeTopicStartAttachment(let id): removeTopicStartAttachment(id: id)
+        case .sendTopicStart: return await sendTopicStart()
+        case .retryTopicStart: return await retryTopicStart()
+        case .tapOverlayBackground: tapOverlayBackground()
         case .assignLead(let profile): return await failureText(assignLead(profile: profile))
         case .clearLead: return await failureText(clearLead())
         case .removeMember(let profile): return await failureText(removeMember(profile: profile))

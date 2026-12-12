@@ -89,6 +89,15 @@ private func exampleBody(_ name: String) throws -> Data {
     return try JSONEncoder().encode(try #require(example.body))
 }
 
+/// 시작 요청의 확정된 거절(`TopicStartFailure.rejected`)을 안의 `HejoError`로 바꿔 던진다(오류 예시 대조용). 결과 모름이면 그대로 던져 실패시킨다.
+private func rejectedAsHejoError<T>(_ call: () async throws -> T) async throws -> T {
+    do {
+        return try await call()
+    } catch TopicStartFailure.rejected(let error) {
+        throw error
+    }
+}
+
 /// 압축 파일 예시를 임시 폴더의 파일로 내려받는다. 예시 본문은 비어 있으므로 성공이면 빈 파일이 남고, 오류면 파일이 없다.
 private func downloadExampleArchive(_ client: PluginClient, build: String) async throws -> ExampleValue {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hejo-example-" + UUID().uuidString, isDirectory: true)
@@ -109,7 +118,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(148개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(152개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -244,6 +253,29 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.topics(projectID: "proj_example_4", limit: 3, after: "not_a_cursor"))
     },
     "topics-create-ok.json": .plugin { .model(try await $0.createTopic(projectID: "proj_example_3", title: "첫 주제")) },
+    // hejo-v1-2 주제와 첫 글 한 번에 만들기(T-03-01). 오류는 `TopicStartFailure.rejected`에 든 기존 분류 오류로 확인한다.
+    "topics-start-ok.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(projectID: "proj_example_3", text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘")
+        })
+    },
+    "topics-start-attachment.json": .plugin { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(
+                projectID: "proj_example_3", text: "@nova 첨부한 화면을 보고 바뀐 점을 정리해줘\n항목별로 짧게 써 줘", to: ["nova"],
+                attachments: [TopicStartAttachment(name: "screenshot.png", mime: "image/png", data: Data(base64Encoded: "iVBORw0KGgo=")!)],
+                clientMessageID: "cmid_example_3")
+        })
+    },
+    "topics-start-no-recipient.json": .plugin(.noRecipient) { client in
+        .model(try await rejectedAsHejoError { try await client.startTopic(projectID: "proj_example_2", text: "이번 달 지출을 정리해줘") })
+    },
+    // 글이 빠진 요청은 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "topics-start-invalid.json": .plugin(.invalidRequest) { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(projectID: "proj_example_3", body: try exampleBody("topics-start-invalid.json"))
+        })
+    },
     "topics-create-hj1000.json": .plugin {
         .model(try await $0.createTopic(projectID: "proj_example_4", title: "새 주제"))
     },
@@ -720,7 +752,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 148개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 152개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -730,7 +762,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 148)
+        #expect(checked == 152)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -749,14 +781,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 161: HTTP 148 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 165: HTTP 152 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 161)
+        #expect(onDisk.count == 165)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 148)
+        #expect(pluginCases.count == 152)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -774,7 +806,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(46행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(47행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -788,7 +820,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 46, "경로 표 행 수")
+        #expect(rows.count == 47, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

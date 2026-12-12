@@ -347,6 +347,18 @@ struct PageLoaderTests {
         #expect(ids(await loader.state) == [0, 1, 2, 4, 5, 6, 7, 8, 99])
     }
 
+    // hejo-v1-2(질문창 성공 처리): 이미 있는 항목은 건드리지 않고(`false`) 없을 때만 맨 앞에 넣는다.
+    @Test("insertAtStartIfAbsent: 있으면 그대로 두고 false, 없으면 맨 앞에 넣고 true")
+    func insertAtStartIfAbsentKeepsExistingItems() async {
+        let list = FakeList(count: 3, pageSize: 4)
+        let loader = makeLoader(list)
+        await loader.loadInitial()
+        #expect(await loader.insertAtStartIfAbsent(TestItem(id: 2)) == false)
+        #expect(ids(await loader.state) == [1, 2, 3])
+        #expect(await loader.insertAtStartIfAbsent(TestItem(id: 0)) == true)
+        #expect(ids(await loader.state) == [0, 1, 2, 3])
+    }
+
     @Test("상태 스트림은 현재 상태를 먼저 내고 이후 변화를 낸다")
     func stateStreamPublishesChanges() async {
         let list = FakeList(count: 8, pageSize: 4)

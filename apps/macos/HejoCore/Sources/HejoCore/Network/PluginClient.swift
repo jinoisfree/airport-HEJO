@@ -150,6 +150,68 @@ public struct PluginClient: Sendable {
             Topic.self, method: "POST", path: "/projects/\(pathSegment(projectID))/topics", body: Body(title: title))
     }
 
+    /// 주제와 첫 글을 한 번에 만든다(`POST /projects/{project_id}/topics/start {text, to?, attachments?, client_message_id?}`, hejo-v1-2).
+    /// `nil`·빈 배열인 `to`·`attachments`와 `nil`인 `clientMessageID`는 본문에서 뺀다. `mode`는 보내지 않는다.
+    /// 같은 `(project_id, clientMessageID)`의 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
+    /// 실패는 **`TopicStartFailure`로만** 던진다: 4xx + 계약 오류 본문은 `.rejected`, 그 밖(응답 없음·본문 없는 4xx·모든 5xx·
+    /// 2xx 해석 실패·취소)은 `.unknown`.
+    public func startTopic(
+        projectID: String, text: String, to: [String]? = nil, attachments: [TopicStartAttachment] = [],
+        clientMessageID: String? = nil
+    ) async throws -> TopicStartResult {
+        struct File: Encodable {
+            let name: String
+            let mime: String
+            let dataBase64: String
+            enum CodingKeys: String, CodingKey {
+                case name, mime
+                case dataBase64 = "data_base64"
+            }
+        }
+        struct Body: Encodable {
+            let text: String
+            let to: [String]?
+            let attachments: [File]?
+            let clientMessageID: String?
+            enum CodingKeys: String, CodingKey {
+                case text, to, attachments
+                case clientMessageID = "client_message_id"
+            }
+        }
+        let files = attachments.map { File(name: $0.name, mime: $0.mime, dataBase64: $0.data.base64EncodedString()) }
+        let body: Data
+        do {
+            body = try HTTPCore.encodeBody(Body(
+                text: text, to: (to?.isEmpty ?? true) ? nil : to, attachments: files.isEmpty ? nil : files,
+                clientMessageID: clientMessageID))
+        } catch {
+            // 요청을 보내기 전의 실패다(서버는 아무것도 받지 않았다).
+            throw TopicStartFailure.rejected((error as? HejoError) ?? .unexpected("요청 본문을 만들지 못했다"))
+        }
+        return try await startTopic(projectID: projectID, body: body)
+    }
+
+    /// 본문을 그대로 보내는 시작 요청(분류는 위와 같다. 타입 있는 인자로 만들 수 없는 예시 재생에도 쓴다).
+    func startTopic(projectID: String, body: Data) async throws -> TopicStartResult {
+        let response: HTTPResponse
+        do {
+            response = try await core.sendRaw(method: "POST", path: "/projects/\(pathSegment(projectID))/topics/start", body: body)
+        } catch let error as HejoError {
+            throw TopicStartFailure.unknown(error)
+        } catch {
+            // 취소 등: 요청이 서버에 닿았는지 알 수 없다.
+            throw TopicStartFailure.unknown(.unexpected(String(describing: type(of: error))))
+        }
+        guard (200..<300).contains(response.status) else {
+            throw TopicStartFailure.classify(status: response.status, body: response.body)
+        }
+        do {
+            return try core.decode(TopicStartResult.self, from: response)
+        } catch {
+            throw TopicStartFailure.unknown((error as? HejoError) ?? .decoding("TopicStartResult"))
+        }
+    }
+
     public func topic(id: String) async throws -> Topic {
         try await core.getJSON(Topic.self, path: "/topics/\(pathSegment(id))")
     }

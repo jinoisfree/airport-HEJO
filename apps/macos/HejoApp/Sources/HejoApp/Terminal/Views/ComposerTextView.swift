@@ -28,6 +28,11 @@ struct ComposerTextView: NSViewRepresentable {
     var onPasteURLs: ([URL]) -> Void
     /// 붙여넣기·복사·잘라내기가 쓰는 클립보드(시험은 이름 있는 시험용 클립보드를 넣는다).
     var pasteboard: NSPasteboard = .general
+    /// 손쉬운 사용 이름·식별자(같은 부품을 쓰는 질문창은 자기 이름을 넣는다).
+    var accessibilityLabel = "메시지 입력"
+    var accessibilityIdentifier = "composer.input"
+    /// 창에 올라가면 바로 입력칸에 커서를 넣는다(질문창).
+    var focusOnAppear = false
 
     static let verticalInset: CGFloat = 4
     static let minimumHeight: CGFloat = 44
@@ -50,8 +55,9 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel("메시지 입력")
-        textView.setAccessibilityIdentifier("composer.input")
+        textView.setAccessibilityLabel(accessibilityLabel)
+        textView.setAccessibilityIdentifier(accessibilityIdentifier)
+        textView.focusOnWindowEntry = focusOnAppear
 
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -133,6 +139,19 @@ final class ComposerNSTextView: NSTextView {
     var pasteboard: NSPasteboard = .general
     /// 입력기 조합 중에 눌린 Enter가 조합을 확정한 뒤 줄바꿈으로 이어지지 않게 막는다.
     private var swallowNewline = false
+    /// 창에 처음 올라갈 때 첫 응답자가 된다(질문창이 열리면 커서가 들어간다).
+    var focusOnWindowEntry = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard focusOnWindowEntry, let window else { return }
+        focusOnWindowEntry = false
+        // SwiftUI가 뷰를 다 올린 뒤에 커서를 넣는다(올리는 도중에 바꾸면 SwiftUI의 포커스 처리가 되돌릴 수 있다).
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window === window else { return }
+            window.makeFirstResponder(self)
+        }
+    }
 
     private func keyEvent(for event: NSEvent) -> ComposerKeyEvent {
         let flags = event.modifierFlags

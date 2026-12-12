@@ -99,7 +99,20 @@ final class TerminalModel {
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
-    var overlay: TerminalOverlay?
+    var overlay: TerminalOverlay? {
+        didSet {
+            // 질문창(hejo-v1-2)은 열 때마다 새 카드(새 `client_message_id`)이고, 닫으면 글·첨부를 버린다(메모리에만 있었다).
+            if overlay == .newTopic {
+                if oldValue != .newTopic { topicStart = TopicStartCard(clientMessageID: makeClientMessageID()) }
+            } else if topicStart != nil {
+                topicStart = nil
+            }
+        }
+    }
+    /// "무엇을 할까요?" 질문창 상태(`overlay == .newTopic`일 때만 있다). 첨부 바이트는 **메모리에만** 둔다.
+    private(set) var topicStart: TopicStartCard?
+    /// 앱의 시계(질문창 `다시 보내기` 기한 판정. 시험에서 바꾼다).
+    @ObservationIgnored var now: @Sendable () -> Date = { Date() }
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
     private(set) var fallbackTopic: Topic?
     private(set) var projectSearch = ProjectSearch()
@@ -339,6 +352,7 @@ final class TerminalModel {
     func shutdown() {
         stopSession()
         drafts = [:]
+        overlay = nil   // 질문창의 글·첨부(메모리)도 함께 버린다
         started = false
     }
 
@@ -490,7 +504,9 @@ final class TerminalModel {
         if let topicID { selectTopic(topicID) }
     }
 
-    func selectTopic(_ id: String) {
+    /// 주제를 고른다. 목록(`topics`)에 아직 없으면 `GET /topics/{id}`로 읽어 채팅 머리에 쓴다.
+    /// `known`은 방금 목록에 넣어 그 값을 이미 아는 주제(질문창 성공)다: 목록이 갱신되기 전까지 그 값을 쓰고 다시 읽지 않는다.
+    func selectTopic(_ id: String, known: Topic? = nil) {
         guard let clients, selectedTopicID != id else { return }
         selectedTopicID = id
         messages = ListState()
@@ -507,7 +523,9 @@ final class TerminalModel {
         fallbackTopic = nil
         stopRequested = []
         settingsChangedWhileRunning = false
-        if !topics.items.contains(where: { $0.id == id }) {
+        if let known, known.id == id {
+            if !topics.items.contains(where: { $0.id == id }) { fallbackTopic = known }
+        } else if !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
                 guard let topic = try? await clients.plugin.topic(id: id) else { return }
                 await MainActor.run { if self?.selectedTopicID == id { self?.fallbackTopic = topic } }
@@ -710,17 +728,152 @@ final class TerminalModel {
         do { return .success(try await plugin.agents()) } catch { return .failure(hejoError(error)) }
     }
 
-    func createTopic(title: String) async -> String? {
-        guard let plugin = clients?.plugin, let projectID = selectedProjectID else { return "프로젝트를 먼저 골라 주세요" }
-        do {
-            let topic = try await plugin.createTopic(projectID: projectID, title: title)
-            await topicsLoader?.insertAtStart(topic)
-            takeoff.record(snapshot: [topic])
-            selectTopic(topic.id)
-            return nil
-        } catch {
-            return describe(error)
+    // MARK: 질문창 "무엇을 할까요?"(C4, hejo-v1-2)
+
+    /// 질문창이 미리 보여 주는 받는 직원(본문의 @멘션 → 프로젝트 담당). 규칙은 채팅 입력창과 같은 `RecipientResolver`다.
+    var topicStartRecipient: RecipientDisplay {
+        let lead = selectedProject?.leadProfile.map { DefaultRecipient(profile: $0, reason: .lead) }
+        return RecipientResolver.resolve(text: topicStart?.text ?? "", members: crew, defaultRecipient: lead)
+    }
+
+    /// `보내기`를 누를 수 있는가: 고칠 수 있는 상태이고, 글이 공백뿐이 아니고 20,000자 이하이며, 받는 직원이 정해졌다(채팅 입력창과 같은 규칙).
+    var canSendTopicStart: Bool {
+        guard let card = topicStart, card.isEditable, card.hasSendableText else { return false }
+        return topicStartRecipient.canSend
+    }
+
+    func setTopicStartText(_ text: String) {
+        topicStart?.edit(text)
+    }
+
+    /// 후보 직원을 골라 질문창 글의 `@조각`을 `@프로필 `로 바꾼다. 새 커서 위치를 돌려준다.
+    @discardableResult
+    func applyTopicStartMention(_ member: Member, query: MentionQuery) -> Int {
+        guard let card = topicStart, card.isEditable else { return query.start + query.length }
+        let result = query.applying(member, to: card.text)
+        topicStart?.edit(result.text)
+        return result.caret
+    }
+
+    /// 읽어 둔 파일을 질문창 첨부로 붙인다(올리지 않고 보낼 때까지 메모리에 든다). 한도를 넘는 것은 받지 않고 이유를 카드에 보인다.
+    func attachToTopicStart(_ files: [PendingFile]) {
+        guard topicStart?.isEditable == true else { return }
+        topicStart?.notice = nil
+        topicStart?.add(files, makeID: { UUID().uuidString })
+    }
+
+    /// 파일 경로로 붙인다(끌어다 놓기·Finder에서 복사한 파일 붙여넣기). 폴더는 받지 않고 채팅 입력창과 같은 안내를 보인다.
+    /// 읽기는 화면 밖에서 하고, 읽은 바이트는 디스크에 쓰지 않는다.
+    func attachURLsToTopicStart(_ urls: [URL]) async {
+        guard topicStart?.isEditable == true else { return }
+        let split = ChatDropFiles.split(urls)
+        let results = await Task.detached(priority: .userInitiated) { split.files.map { AttachmentRules.read(url: $0) } }.value
+        guard topicStart?.isEditable == true else { return }
+        var files: [PendingFile] = []
+        var notice = ChatDropFiles.folderNotice(split.folders)
+        for result in results {
+            switch result {
+            case .success(let file): files.append(file)
+            case .failure(let rejection): notice = rejection.text
+            }
         }
+        topicStart?.notice = nil
+        topicStart?.add(files, makeID: { UUID().uuidString })
+        if let notice, topicStart?.notice == nil { topicStart?.notice = notice }
+    }
+
+    func removeTopicStartAttachment(id: String) {
+        topicStart?.removeAttachment(id: id)
+    }
+
+    /// 질문창 `보내기`: `POST /projects/{id}/topics/start`를 한 번 부른다(보내는 중에는 다시 불러도 요청이 나가지 않는다).
+    /// 성공하면 `nil`, 아니면 카드에 보인 안내 글을 돌려준다.
+    func sendTopicStart() async -> String? {
+        guard let card = topicStart else { return nil }
+        guard let projectID = selectedProjectID, clients != nil else {
+            if card.isEditable { topicStart?.notice = TopicStartText.noProject }
+            return TopicStartText.noProject
+        }
+        guard canSendTopicStart else { return card.notice ?? "보낼 수 없어요" }
+        let to = topicStartRecipient.explicitRecipients
+        guard let request = topicStart?.beginSend(projectID: projectID, to: to, now: now()) else { return "보낼 수 없어요" }
+        return await runTopicStart(request, retry: false)
+    }
+
+    /// 결과를 모를 때의 `다시 보내기`: 같은 `client_message_id`·같은 내용으로 다시 보낸다. 처음 보낸 때부터 1시간이 지났으면
+    /// 보내지 않고 기한 안내로 바꾼 뒤 주제 목록 첫 쪽을 한 번 다시 읽는다(카드에는 `닫기`만 남는다).
+    func retryTopicStart() async -> String? {
+        guard let card = topicStart, card.phase == .unknownResult else { return nil }
+        guard let request = topicStart?.beginRetry(now: now()) else {
+            if topicStart?.phase == .expired { await topicsLoader?.reload() }
+            return topicStart?.notice
+        }
+        return await runTopicStart(request, retry: true)
+    }
+
+    private func runTopicStart(_ request: TopicStartCard.Request, retry: Bool) async -> String? {
+        guard let plugin = clients?.plugin else {
+            topicStart?.resultUnknown()
+            return topicStart?.notice
+        }
+        let key = request.clientMessageID
+        let outcome: Result<TopicStartResult, TopicStartFailure>
+        do {
+            outcome = .success(try await plugin.startTopic(
+                projectID: request.projectID, text: request.text, to: request.to,
+                attachments: request.files.map { TopicStartAttachment(name: $0.name, mime: $0.mime, data: $0.data) },
+                clientMessageID: key))
+        } catch let failure as TopicStartFailure {
+            outcome = .failure(failure)
+        } catch {
+            outcome = .failure(.unknown(hejoError(error)))
+        }
+        // 그 사이 카드를 닫았거나 다른 카드가 열렸으면 결과는 버린다(만들어진 주제는 기존 이벤트·목록 갱신으로 안내판에 나타난다).
+        guard topicStart?.sentRequest?.clientMessageID == key, topicStart?.isSending == true else { return nil }
+        switch outcome {
+        case .success(let result):
+            await finishTopicStart(result, retry: retry)
+            return nil
+        case .failure(.rejected(let error)):
+            topicStart?.rejected(reason: TerminalErrorText.text(error), newClientMessageID: makeClientMessageID())
+            return topicStart?.notice
+        case .failure(.unknown):
+            topicStart?.resultUnknown()
+            return topicStart?.notice
+        }
+    }
+
+    /// 성공: 카드를 닫고(글·첨부를 버린다) 새 주제를 안내판 맨 위에 넣어 고르고, 내 글을 첫 글로 보인다.
+    /// 응답의 `topic`으로 더 새로운 상태를 덮지 않는다: 이미 안내판에 있으면 그대로 두고, 없고 `다시 보내기`의 응답이면
+    /// `GET /topics/{id}`로 지금 상태를 읽어 넣으며(읽기가 실패하면 응답의 topic), 없고 첫 시도면 응답의 topic을 넣는다.
+    private func finishTopicStart(_ result: TopicStartResult, retry: Bool) async {
+        overlay = nil
+        let topic = result.topic
+        if selectedProjectID == topic.projectID, let loader = topicsLoader {
+            var inserted: Topic?
+            if await !loader.contains(id: topic.id) {
+                var fresh = topic
+                if retry, let plugin = clients?.plugin, let current = try? await plugin.topic(id: topic.id) { fresh = current }
+                if await loader.insertAtStartIfAbsent(fresh) {
+                    takeoff.record(snapshot: [fresh])
+                    inserted = fresh
+                }
+            }
+            selectTopic(topic.id, known: inserted)
+        } else {
+            selectProject(topic.projectID, topic: topic.id)
+        }
+        if selectedTopicID == topic.id { await messagesLoader?.insertAtEnd(result.message) }
+        mutateDraft(topic.id) { draft in
+            draft.deliveries = result.deliveries
+            draft.deliveryMode = nil
+        }
+    }
+
+    /// 카드 바깥(어두운 바탕)을 눌렀다. 질문창은 글이나 첨부가 있으면 닫지 않는다(비었을 때만 닫는다). 다른 카드는 그대로 닫는다.
+    func tapOverlayBackground() {
+        if overlay == .newTopic, topicStart?.hasContent == true { return }
+        overlay = nil
     }
 
     // MARK: 입력창 설정

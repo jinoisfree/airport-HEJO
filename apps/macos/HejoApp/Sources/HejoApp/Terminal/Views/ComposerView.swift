@@ -205,7 +205,7 @@ struct ComposerView: View {
         case .cycleModel: model.submit(.cycleModel)
         case .cycleReasoning: model.submit(.cycleReasoning)
         case .cyclePermission: model.submit(.cyclePermission)
-        case .insertNewline, .passThrough: break
+        case .insertNewline, .passThrough, .cancel: break
         }
     }
 
