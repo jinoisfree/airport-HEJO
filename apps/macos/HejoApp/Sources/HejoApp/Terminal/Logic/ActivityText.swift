@@ -157,6 +157,14 @@ enum WorkLineMetrics {
     /// 글과 경과 시간 사이 간격.
     static let gap: CGFloat = 6
 
+    /// 지나간 단계 줄의 글이 시작하는 자리(상태 표시 칸 14 + 간격 6).
+    static let stepIndent: CGFloat = 20
+
+    /// 현재 줄 글의 왼쪽 들여쓰기. 위에 지나간 단계나 '이전 N단계' 줄이 있으면 그 글과 같은 자리(`stepIndent`), 없으면 0.
+    static func currentIndent(hasRowsAbove: Bool) -> CGFloat {
+        hasRowsAbove ? stepIndent : 0
+    }
+
     struct Frames: Equatable {
         /// 글에 줄 폭.
         var textWidth: CGFloat

@@ -305,18 +305,15 @@ struct MessageRow: View {
         let profile = message.authorProfile ?? ""
         let name = members.first { $0.profile == profile }?.displayNameOrProfile ?? profile
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                AvatarView(profile: profile, name: name, size: 18)
-                Text(name + (TerminalFormat.clock(iso: message.createdAt).map { " · " + $0 } ?? ""))
-            }
-            .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+            AgentMessageHeader(profile: profile, name: name, time: TerminalFormat.clock(iso: message.createdAt))
 
             if let layout = CustomerCardRules.layout(for: message) {
                 // 고객 카드: 말풍선 대신 카드 모양(그릴 수 없는 모양이면 아래 글 말풍선으로 대신한다).
                 CustomerCardBubble(message: message, layout: layout, model: model, buttons: cardButtons)
                     .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
                     .bubbleWidth(.card)
-            } else {
+            } else if AgentRowRules.showsTextBubble(for: message) {
+                // 답 글이 오기 전(진행 중·빈 글)에는 빈 말풍선을 그리지 않는다(진행 상태는 작업 줄이 보여 준다).
                 textBubble
             }
 
@@ -338,7 +335,8 @@ struct MessageRow: View {
     }
 
     private var textBubble: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let stateLine = AgentRowRules.stateLine(for: message)   // 실패·중단 안내는 고정 문구라 그냥 Text로 그린다
+        return VStack(alignment: .leading, spacing: 4) {
             // 직원 답(·카드를 그릴 수 없을 때의 markdown)은 서식으로 그린다. 글자 선택은 `FormattedMessageText`가 켠다.
             // 스트리밍 표시(▍)는 글에 붙이면 열린 서식·표를 깨므로 두지 않는다(진행 상태는 작업 줄 H4가 보여 준다).
             MessageBodyText(
@@ -398,17 +396,39 @@ struct MessageRow: View {
         .accessibilityIdentifier(id)
     }
 
-    private var stateLine: String? {
-        switch message.state {
-        case .completed: return nil
-        case .streaming: return nil   // 작업 줄(WorkLine)이 진행 상태를 보여 준다
-        case .failed: return "답하지 못했어요" + (message.error.map { " · " + $0.message } ?? "")
-        case .cancelled: return "중단됨"
-        }
-    }
-
     private var stateColor: Color {
         message.state == .failed ? TerminalPalette.error : palette.cardSubtle
+    }
+}
+
+/// 직원 메시지 머리줄(사진 · 이름 · 시각). 치수는 `AgentRowRules`가 정한다.
+/// 이름은 테마의 진한 글색(`cardInk`)으로 또렷하게, 시각은 옅은 글색(`cardSubtle`)으로 둔다(고정 흰색은 라이트 테마에서 안 보인다).
+struct AgentMessageHeader: View {
+    let profile: String
+    let name: String
+    let time: String?
+    @Environment(\.palette) private var palette
+
+    init(profile: String, name: String, time: String?) {
+        self.profile = profile
+        self.name = name
+        self.time = time
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            AvatarView(profile: profile, name: name, size: AgentRowRules.avatarSize)
+            HStack(spacing: 0) {
+                Text(name)
+                    .font(.system(size: AgentRowRules.nameFontSize, weight: .semibold))
+                    .foregroundStyle(palette.cardInk)
+                if let time {
+                    Text(" · " + time)
+                        .font(.system(size: AgentRowRules.timeFontSize))
+                        .foregroundStyle(palette.cardSubtle)
+                }
+            }
+        }
     }
 }
 

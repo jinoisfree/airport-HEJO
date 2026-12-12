@@ -1,4 +1,5 @@
 // 작업 줄(H4): 경과 시간 배치(REQ-HV11-01)와 진행 과정 표시(REQ-HV11-02)의 문구·지나간 단계·S15 세 모드.
+import AppKit
 import Foundation
 import HejoCore
 import SwiftUI
@@ -191,5 +192,97 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         let single = ViewProbe.fittingHeight(of: WorkLine(message: message, name: "Atlas", stopRequested: false, preferences: off), width: 360)
         #expect(single > 0 && single < 30, "끔: 한 줄: \(single)")
         #expect(full > single * 3, "이전 1단계 + 지나간 3단계 + 현재 줄: \(full)")
+    }
+
+    // MARK: hejo-v1-3 REQ-HV13-02 작업 줄에 직원 그림을 두지 않는다
+
+    // T-B1 (AC-05): 작업 줄 소스에 직원 그림이 남지 않는다.
+    @Test func b1_activityViewsHasNoAvatar() throws {
+        let source = try SourceFiles.terminalView("ActivityViews.swift")
+        #expect(!source.contains("AvatarView"))
+    }
+
+    // T-B2 (AC-06): 현재 줄 글은 위에 줄이 있으면 지나간 단계 글과 같은 자리(20), 없으면 0에서 시작한다.
+    @Test func b2_currentLineIndentFollowsRowsAbove() throws {
+        #expect(WorkLineMetrics.stepIndent == 20)
+        #expect(WorkLineMetrics.currentIndent(hasRowsAbove: true) == 20)
+        #expect(WorkLineMetrics.currentIndent(hasRowsAbove: false) == 0)
+
+        // (가) 활동이 없는 streaming 메시지: 한 줄, 들여쓰기 0.
+        let (detailed, c1) = preferences(.detailed); defer { c1() }
+        let (off, c2) = preferences(.off); defer { c2() }
+        let idle = Message(
+            id: "m0", topicID: "t", seq: 1, authorKind: .agent, authorProfile: "atlas", text: "", state: .streaming,
+            createdAt: "2026-01-01T00:00:00Z")
+        let idleShot = try #require(WorkLinePixels.capture(WorkLine(message: idle, name: "Atlas", stopRequested: false, preferences: detailed)))
+        let idleX = try #require(idleShot.leftmostInkX(), "활동 없는 작업 줄에 글 화소가 있다")
+        #expect((3...8).contains(idleX), "활동 없음: 가장 왼쪽 글 화소 x \(idleX)")
+
+        // (나) 활동 5개 + 자세히: 이전 1단계 + 지나간 3단계 + 현재 줄. 맨 아래 10pt 띠가 현재 줄.
+        let activities = [
+            step("a1", name: "tool_1", second: 1), step("a2", name: "tool_2", second: 3),
+            step("a3", name: "tool_3", state: .failed, second: 5), step("a4", name: "tool_4", second: 7),
+            step("a5", name: "tool_5", state: .running, second: 9),
+        ]
+        let busy = Message(
+            id: "m", topicID: "t", seq: 1, authorKind: .agent, authorProfile: "atlas", text: "", state: .streaming,
+            createdAt: "2026-01-01T00:00:00Z", activities: activities)
+        let fullShot = try #require(WorkLinePixels.capture(WorkLine(message: busy, name: "Atlas", stopRequested: false, preferences: detailed)))
+        let bandTop = fullShot.heightPoints - 10
+        let fullX = try #require(fullShot.leftmostInkX(fromY: bandTop), "현재 줄 띠에 글 화소가 있다")
+        #expect((22...28).contains(fullX), "자세히: 현재 줄의 가장 왼쪽 글 화소 x \(fullX)")
+
+        // (다) 같은 활동 + 끔: 지나간 단계가 없어 들여쓰지 않는다.
+        let offShot = try #require(WorkLinePixels.capture(WorkLine(message: busy, name: "Atlas", stopRequested: false, preferences: off)))
+        let offX = try #require(offShot.leftmostInkX(), "끔 작업 줄에 글 화소가 있다")
+        #expect((3...8).contains(offX), "끔: 가장 왼쪽 글 화소 x \(offX)")
+    }
+}
+
+/// 작업 줄을 불투명한 `palette.cardBackground` 바탕 위에 놓은 호스팅 뷰를 비트맵으로 떠서 읽는다(폭 360, 다크).
+/// 좌표는 점 단위(왼쪽 위 원점)이고, '글 화소'는 바탕과 밝기((R+G+B)/3, 0~255)가 30 이상 다른 화소다.
+@MainActor
+private struct WorkLinePixels {
+    let rep: NSBitmapImageRep
+    let scale: CGFloat
+    let background: Double
+    let heightPoints: Int
+
+    static func capture<V: View>(_ view: V, width: CGFloat = 360) -> WorkLinePixels? {
+        let palette = TerminalPalette.make(isDark: true)
+        let hosting = ViewProbe.host(view.background(palette.cardBackground), width: width, dark: true)
+        hosting.wantsLayer = true
+        hosting.layoutSubtreeIfNeeded()
+        guard hosting.bounds.width > 0, hosting.bounds.height > 0,
+            let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds)
+        else { return nil }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / hosting.bounds.width
+        guard scale > 0 else { return nil }
+        // 바탕 밝기: cardBackground(다크 0x1F2126)를 sRGB로 읽은 값.
+        guard let bg = NSColor(palette.cardBackground).usingColorSpace(.sRGB) else { return nil }
+        let backgroundLevel = Double(bg.redComponent + bg.greenComponent + bg.blueComponent) / 3 * 255
+        return WorkLinePixels(
+            rep: rep, scale: scale, background: backgroundLevel, heightPoints: Int(hosting.bounds.height.rounded(.down)))
+    }
+
+    func brightness(px: Int, py: Int) -> Double? {
+        guard let color = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { return nil }
+        return Double(color.redComponent + color.greenComponent + color.blueComponent) / 3 * 255
+    }
+
+    /// `fromY`(점) 아래 띠에서 글 화소가 있는 가장 왼쪽 x(점). 없으면 nil.
+    func leftmostInkX(fromY: Int = 0) -> Int? {
+        let startRow = max(0, Int((CGFloat(fromY) * scale).rounded(.down)))
+        var best: Int?
+        for py in startRow..<rep.pixelsHigh {
+            for px in 0..<rep.pixelsWide {
+                if let best, px >= best { break }
+                guard let level = brightness(px: px, py: py), abs(level - background) >= 30 else { continue }
+                best = px
+                break
+            }
+        }
+        return best.map { Int((CGFloat($0) / scale).rounded(.down)) }
     }
 }

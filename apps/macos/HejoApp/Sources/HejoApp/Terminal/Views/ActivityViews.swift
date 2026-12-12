@@ -3,7 +3,8 @@ import HejoCore
 import SwiftUI
 
 /// 진행 중인 직원 답 아래 작업 줄(H4): 끝난 도구·스킬 단계(최근 3개까지, 흐린 글) 위에 쌓이고, 맨 아래 현재 단계 한 줄
-/// (아바타 · 현재 글 · 경과 초). 보여 주기만 하고 **중지 버튼은 없다**(10단계 사용자 요청). 중지는 입력창 보내기 자리의 정지(I4)로만 한다.
+/// (현재 글 · 경과 초. 직원 그림은 두지 않는다). 위에 지나간 단계나 '이전 N단계' 줄이 있으면 현재 글도 그 글과 같은 자리(20pt)에서
+/// 시작하고, 없으면 들여쓰지 않는다(`WorkLineMetrics.currentIndent`). 보여 주기만 하고 **중지 버튼은 없다**(10단계 사용자 요청). 중지는 입력창 보내기 자리의 정지(I4)로만 한다.
 /// 현재 글은 반짝이고 '동작 줄이기'에서는 멈춘다. 중지를 요청하면(I4) '중지를 요청했어요'로 바뀐다.
 /// 글은 설정 창의 도구·스킬 표시(S15: 자세히·요약·끔)를 따른다. 끔이면 지나간 단계 없이 진행 안내만 보인다.
 struct WorkLine: View {
@@ -14,30 +15,29 @@ struct WorkLine: View {
     @Environment(\.palette) private var palette
     @EffectiveReduceMotion private var reduceMotion
 
-    private var profile: String { message.authorProfile ?? "" }
-
     var body: some View {
         let steps = preferences.workSteps(activities: message.activities)
         VStack(alignment: .leading, spacing: 3) {
             if let earlier = steps.earlierText {
                 Text(earlier)
                     .font(.system(size: 10)).foregroundStyle(palette.cardSubtle.opacity(0.8))
-                    .padding(.leading, Self.stepIndent)
+                    .padding(.leading, WorkLineMetrics.stepIndent)
                     .accessibilityIdentifier("workline.earlier")
             }
             ForEach(steps.steps) { step in stepRow(step) }
-            if reduceMotion {
-                TimelineView(.periodic(from: .now, by: 1)) { current(date: $0.date, shimmerTime: nil) }
-            } else {
-                TimelineView(.animation) { current(date: $0.date, shimmerTime: $0.date.timeIntervalSinceReferenceDate) }
+            let indent = WorkLineMetrics.currentIndent(hasRowsAbove: steps.earlierText != nil || !steps.steps.isEmpty)
+            Group {
+                if reduceMotion {
+                    TimelineView(.periodic(from: .now, by: 1)) { current(date: $0.date, shimmerTime: nil) }
+                } else {
+                    TimelineView(.animation) { current(date: $0.date, shimmerTime: $0.date.timeIntervalSinceReferenceDate) }
+                }
             }
+            .padding(.leading, indent)
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
     }
-
-    /// 지나간 단계 줄이 현재 줄의 글과 같은 자리에서 시작하도록 띄우는 폭(아바타 14 + 간격 6).
-    static let stepIndent: CGFloat = 20
 
     /// 끝난 단계 한 줄: 상태 표시 · 글 · 걸린 시간. 실패는 빨간 ✕와 `실패`로 구별한다.
     private func stepRow(_ step: WorkSteps.Step) -> some View {
@@ -64,16 +64,13 @@ struct WorkLine: View {
             ? ActivityText.stopRequestedText
             : preferences.workLine(activities: message.activities, hasText: !message.text.isEmpty)
         let seconds = ActivityText.elapsedSeconds(since: message.createdAt, now: date)
-        return HStack(spacing: 6) {
-            AvatarView(profile: profile, name: name, size: 14)
-            TrailingTagLayout {
-                Text(text)
-                    .font(.system(size: 11))
-                    .foregroundStyle(style(shimmerTime: stopRequested ? nil : shimmerTime))
-                    .lineLimit(1).truncationMode(.tail)
-                if let seconds {
-                    Text(ActivityText.elapsedText(seconds: seconds)).font(.mono(10)).foregroundStyle(palette.cardSubtle).lineLimit(1)
-                }
+        return TrailingTagLayout {
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(style(shimmerTime: stopRequested ? nil : shimmerTime))
+                .lineLimit(1).truncationMode(.tail)
+            if let seconds {
+                Text(ActivityText.elapsedText(seconds: seconds)).font(.mono(10)).foregroundStyle(palette.cardSubtle).lineLimit(1)
             }
         }
     }
