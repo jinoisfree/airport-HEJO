@@ -145,7 +145,7 @@
     - **설치 단계의 네트워크.** 검사기 설치 단계(의존성·`cua-driver` 등 도구 내려받기)는 네트워크를 쓴다. Hermes 실행 중 외부 연결은 0건이다(lsof 2초 간격 표본이라 그 사이의 짧은 연결은 놓칠 수 있다. 프록시는 닫힌 포트로 막았다).
 
 11. **범위 밖에서 발견한 기술 부채:**
-    - `scripts/hermes/`의 호스트 운영 도구 `health.sh`·`lib.sh`(루프백 HTML 토큰 읽기)·`service.sh`(대시보드 LaunchAgent)·`gate.sh`·`install.sh`·`e2e-gate.sh`는 옛 루프백·단독 대시보드 호스트를 전제한다. 호스트 업데이트 작업이 정리해야 한다. 업데이트 절차의 상태 확인은 `gate-read.sh`로 바꿔 적었다.
+    - (검증 후속 15항에서 해소) `health.sh`·`lib.sh`·`service.sh`·`gate.sh`의 루프백 전제는 게이트 전용으로 고쳤다. 남은 것은 `install.sh`·`e2e-gate.sh`가 단독 대시보드(`hermes dashboard`)를 전제한다는 점이고, 호스트 업데이트 작업이 정리한다.
     - `customer-channel.sh status`는 Hermes `state.db`를 SQLite로 직접 읽는다. 공개 저장 인터페이스로 옮길 후보다.
     - HejoCore의 `HermesClient.profiles()`(`GET /api/profiles`)는 이제 앱이 부르지 않는다. 계약 1.1절 표에는 남겼다.
 
@@ -205,3 +205,32 @@
          - (A) 이 증거로 AC-05를 통과로 보고, 실제 데이터 확인은 호스트 업데이트 작업의 첫 단계(백업 사본에서 검사기 연속성 단계를 다시 돌리기)로 둔다.
          - (B) 호스트 업데이트 전에 v0.21.5로 만든 `state.db` 사본으로 연속성을 따로 확인하는 작업을 더한다.
        - 권고: (A).
+
+15. **검증 후속 수정(2026-12-13, 검증 지적 V-2·V-3).** 허용 범위(`allow_always_topic`) 동작과 계약은 바꾸지 않았다(사용자 결정 대기).
+    - **V-2 `fab66af` fix(scripts):** 호스트 운영 도구를 비밀번호 로그인 전용으로 바꿨다.
+      - `lib.sh`: HTML 토큰 도우미 `hejo_token`을 지웠다.
+      - `health.sh`: 게이트가 꺼져 있으면 종료 3이다. 켜져 있으면 `gate-read.sh`로 로그인해 `/health`를 읽고 `hermes.status`·`version`·`missing`을 출력한다. `incompatible`이면 종료 9다. `--self-test`를 더했다.
+      - `gate.sh disable`: **거부**(종료 2, 아무것도 바꾸지 않음)로 바꿨다.
+        - 이유: 게이트만 끄면 앱이 접속하지 않는 인증 없는 웹앱만 남는다.
+        - 지우지 않고 거부로 둔 이유: 익숙한 명령이 조용히 사라지는 대신, 대신 쓸 `service.sh uninstall`·`rollback.sh --yes`를 안내하기 위해서다.
+        - `enable` 실패 때의 자동 되돌림은 이전 `gate.env`가 있으면 그것으로 복원해 다시 등록하고, 없었으면 서비스를 내린다.
+      - `service.sh`: `gate.env`가 없으면 `install`을 거부하고, plist는 게이트 모드만 만든다.
+      - `rollback.sh`: `gate.sh disable` 대신 `gate.env`를 직접 지운다(서비스도 내린다).
+      - `fake_hermes_server.py`: `/health`에 `hermes`를 더하고 `gatemode-incompatible` 시나리오를 더했다.
+      - `test-service-race.sh`: `gate.env` 없음 거부, 게이트 plist, `disable` 거부, 루프백 경로 없음을 시험한다.
+      - README를 고쳤다.
+      - 안전장치는 그대로다: 실제 호스트 서비스·실제 `~/.hermes`를 쓰지 않는다. 모든 시험은 가짜 서버·가짜 `launchctl`·임시 홈에서 돈다.
+    - **V-3 `a484582` test(app):** `ConnectionTests.swift`에서 쓰지 않는 `indexHTML`(옛 토큰 부트스트랩)과 `profilesJSON`을 지웠다. 머리 주석·`GateE2ETests` 문구와 설정 시험의 `loginMode` 값(`loopback` → `gate`)도 맞췄다. 주소의 루프백 판정(`ConnectionTarget.isLoopback`) 시험은 접속 방식과 무관해 그대로 둔다.
+    - **실행한 검증(로그 `hejo-logs/hejo-v1-5/followup/`):**
+
+      | 명령 | 종료 코드 | 로그 |
+      | --- | --- | --- |
+      | `bash scripts/check-private.sh` | 0 | `check-private.log` |
+      | `bash scripts/check-private.sh --self-test` | 0 | `check-private-selftest.log` |
+      | `python3 -I scripts/check-examples.py` | 0 | `check-examples.log` |
+      | `bash scripts/hermes/health.sh --self-test` | 0 | `health-selftest.log` |
+      | `bash scripts/hermes/gate-read.sh --self-test` | 0 | `gate-read-selftest.log` |
+      | `bash scripts/hermes/test-service-race.sh` | 0 | `service-race.log` |
+      | `bash scripts/hermes/test-check-compat.sh` | 0 | `test-check-compat.log` |
+      | `swift test` (HejoCore) | 0 (205 tests) | `swift-hejocore.log` |
+      | `swift test` (HejoApp) | 0 (945 tests) | `swift-hejoapp.log` |
