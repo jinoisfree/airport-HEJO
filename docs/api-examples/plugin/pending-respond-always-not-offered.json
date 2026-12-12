@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/pending/pnd_example_1/respond",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "choice": "allow_always_topic"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "이 허락은 Hermes가 한 번만 허락하게 했습니다. allow_once 또는 deny로 답하세요.",
+      "details": {
+        "field": "choice"
+      }
+    }
+  }
+}
