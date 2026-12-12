@@ -57,7 +57,7 @@ from .runner import (
     SessionRef,
 )
 from .store import Store
-from .views import Views
+from .views import Views, approval_choices
 
 
 log = logging.getLogger("hejo_app")
@@ -969,6 +969,8 @@ class Service:
             choice = body.get("choice")
             if choice not in ("allow_once", "allow_always_topic", "deny"):
                 raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
+            if choice not in approval_choices(payload):  # 한 번만 허락하게 한 요청: 아무것도 바꾸지 않고 거절(REQ-HV15-09 AC-02)
+                raise errors.invalid_request("이 허락은 Hermes가 한 번만 허락하게 했습니다. allow_once 또는 deny로 답하세요.", "choice")
             resolution: dict[str, Any] = {"choice": choice}
         else:
             _only_fields(body, {"answers"})
@@ -1011,13 +1013,12 @@ class Service:
         self.announcer.topic(row["topic_id"])
         try:
             if row["kind"] == "approval":
-                offers = payload.get("offers") or []
                 if resolution["choice"] == "allow_once":
                     hermes_choice = "once"
                 elif resolution["choice"] == "deny":
                     hermes_choice = "deny"
-                else:  # allow_always_topic: Hermes `session`(제공되지 않으면 `once`)
-                    hermes_choice = "session" if "session" in offers else "once"
+                else:  # allow_always_topic: `choices`에 있을 때만 받으므로 Hermes가 `session`을 제공했다(REQ-HV15-09)
+                    hermes_choice = "session"
                 await self._hermes(self.runner.respond_approval, ref, row["hermes_request_id"], hermes_choice)
             else:
                 await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
