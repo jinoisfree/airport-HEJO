@@ -10,9 +10,13 @@
 //   available ──지금 업데이트──▶ downloading(받은 뒤 바로 설치)
 //   downloading ──409 app_release_changed(한 번)──▶ 빌드 정보를 다시 읽고 downloading
 //               ──크기·해시·풀기·번들 확인 통과──▶ ready      ──실패──▶ failed(임시 폴더를 지운다)
-//   ready ──지금 업데이트, 또는 자동 켬이고 터미널 창이 닫혀 있고 보내기·올리기가 없음──▶ installing
+//   ready ──지금 업데이트(보내기·올리기·쓰던 글이 있으면 먼저 묻는다)──▶ installing
+//         ──자동 켬이고 조용함(터미널·설정 창 닫힘, 보내기·올리기 없음, 모든 주제의 글·첨부 비어 있음)──▶ installing
 //   installing ──도우미 시작──▶ (앱 종료)      ──시작 실패──▶ failed      ──위치 바뀜──▶ cannotReplace
+//              ──30초 지나도 앱이 살아 있음──▶ failed(설치 기록을 지운다, 임시 폴더는 도우미가 이미 지웠다)
 // 확인·받기는 한 번에 하나만 돈다. 확인은 연결된 지 30초 뒤, 그 뒤 연결된 동안 6시간마다, 그리고 누를 때 한다.
+// 확인에 실패한 빌드(빌드·SHA-256 쌍)는 이 실행 동안 자동으로 다시 받지 않는다(누르면 다시 받는다).
+// 새 빌드로 뜬 뒤에는 서버에 처음 연결될 때까지 숨은 백업을 지키고, 연결되면 지운다. 큰 폴더 지우기는 메인 액터 밖에서 한다.
 import Foundation
 import HejoCore
 
@@ -30,6 +34,19 @@ final class AppUpdater: ObservableObject {
         var installer: any UpdateInstalling
         var terminator: any AppTerminating
         var sleeper: any UpdateSleeping
+        /// 큰 폴더를 지운다. 늘 메인 액터 밖에서 부른다.
+        var removeItem: @Sendable (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    }
+
+    /// 확인에 실패한 게시(이 실행 동안만 기억한다).
+    private struct FailedRelease: Hashable {
+        var build: String
+        var sha256: String
+
+        init(_ release: AppRelease) {
+            build = release.build
+            sha256 = release.sha256.lowercased()
+        }
     }
 
     /// 확인·준비를 마친 새 번들.
@@ -45,8 +62,12 @@ final class AppUpdater: ObservableObject {
 
     /// 연결된 서버(연결되어 있지 않으면 `nil`).
     var source: @MainActor () -> (any AppReleaseSource)? = { nil }
-    /// 조용히 설치해도 되는가: 터미널 창이 보이지 않고(펫만 있음) 보내기·올리기가 없다.
+    /// 조용히 설치해도 되는가: 터미널·설정 창이 보이지 않고 보내기·올리기가 없으며 모든 주제의 글·첨부가 비어 있다.
     var canInstallQuietly: @MainActor () -> Bool = { false }
+    /// 보내기·올리기 중이거나 쓰던 글·첨부가 있다(지금 끝내면 사라진다).
+    var hasUnsentWork: @MainActor () -> Bool = { false }
+    /// 확인 질문(제목, 내용, 확인 단추). 승인하면 `true`.
+    var confirm: @MainActor (String, String, String) async -> Bool = { _, _, _ in false }
     /// 지난 업데이트 결과 알림을 보인다.
     var presentNotice: @MainActor (String) -> Void = { _ in }
 
@@ -56,6 +77,13 @@ final class AppUpdater: ObservableObject {
     private var operation: Task<Void, Never>?
     private var schedule: Task<Void, Never>?
     private var readyWatch: Task<Void, Never>?
+    private var installWatch: Task<Void, Never>?
+    /// 메인 액터 밖에서 차례로 도는 파일 정리(임시 폴더·숨은 사본).
+    private var housekeeping: Task<Void, Never>?
+    private var failedReleases: [FailedRelease: String] = [:]
+    /// 새 빌드로 떴고 아직 서버 연결로 확인하지 않은 업데이트의 숨은 백업 이름. 연결되면 지운다.
+    private(set) var unconfirmedBackup: String?
+    private var isConfirming = false
     private(set) var isConnected = false
     /// 앱에 이을 때 건 알림 관찰(앱이 사는 동안 유지).
     var observers: [NSObjectProtocol] = []
@@ -84,25 +112,59 @@ final class AppUpdater: ObservableObject {
 
     // MARK: 시작·연결
 
-    /// 앱 시작 때 한 번: 지난 실행이 남긴 임시 폴더를 치우고, 설치 기록이 있으면 결과를 한 번 알린다.
+    /// 앱 시작 때 한 번: 지난 실행이 남긴 임시 폴더와 번들 옆 숨은 사본을 치우고, 설치 기록이 있으면 결과를 한 번 알린다.
+    /// 새 빌드로 떴으면 그 업데이트의 숨은 백업은 서버에 처음 연결될 때까지 남긴다. 숨은 사본에서 떴으면 아무것도 치우지 않는다.
     func launched() {
-        dependencies.workspace.sweep(olderThan: 600)
-        guard let pending = dependencies.marker.read() else { return }
+        let workspace = dependencies.workspace
+        housekeep { workspace.sweep(olderThan: 600) }
+        let siblings = BundleSiblingSweeper(bundle: dependencies.bundleURL)
+        guard !siblings.isRunningFromHiddenCopy else { return }
+        var keep: String?
+        if let pending = dependencies.marker.read() {
+            let succeeded = pending.build == app.build
+            if !pending.reported {
+                let text = succeeded
+                    ? "\(AppBuildInfo.label(version: pending.version, build: pending.build))로 업데이트했어요"
+                    : "업데이트하지 못했어요. 이전 버전을 그대로 쓰고 있어요"
+                lastResult = text
+                presentNotice(text)
+            }
+            if succeeded, let name = pending.backupName, siblings.isBackupName(name) {
+                keep = name
+                unconfirmedBackup = name
+                var reported = pending
+                reported.reported = true
+                dependencies.marker.record(reported)
+            } else {
+                dependencies.marker.clear()
+            }
+        }
+        let kept = keep
+        housekeep { siblings.sweep(keeping: kept) }
+    }
+
+    /// 새 빌드가 서버에 연결됐다: 업데이트가 제대로 됐으니 설치 기록을 지우고 숨은 백업을 지운다.
+    private func confirmUpdate() {
+        guard unconfirmedBackup != nil else { return }
+        unconfirmedBackup = nil
         dependencies.marker.clear()
-        let text = pending.build == app.build
-            ? "\(AppBuildInfo.label(version: pending.version, build: pending.build))로 업데이트했어요"
-            : "업데이트하지 못했어요. 이전 버전을 그대로 쓰고 있어요"
-        lastResult = text
-        presentNotice(text)
+        let siblings = BundleSiblingSweeper(bundle: dependencies.bundleURL)
+        housekeep { siblings.sweep(keeping: nil) }
     }
 
     /// 서버 연결이 생기거나 끊겼다. 연결되면 30초 뒤 확인하고 그 뒤 6시간마다 확인한다. 끊기면 예약을 멈춘다.
     func connectionChanged(_ connected: Bool) {
         guard connected != isConnected else { return }
         isConnected = connected
+        if connected { confirmUpdate() }
+        startSchedule()
+    }
+
+    /// 연결된 동안의 확인 예약을 (다시) 시작한다. 연결되어 있지 않으면 멈추기만 한다.
+    private func startSchedule() {
         schedule?.cancel()
         schedule = nil
-        guard connected, state != .developmentBuild else { return }
+        guard isConnected, state != .developmentBuild else { return }
         let sleeper = dependencies.sleeper
         schedule = Task { [weak self] in
             var delay = UpdateLimits.firstCheckDelay
@@ -129,11 +191,12 @@ final class AppUpdater: ObservableObject {
     func checkNow() { check(manual: true) }
 
     /// '지금 업데이트': 준비됐으면 설치하고, 새 빌드만 알고 있으면 받고 확인한 뒤 바로 설치한다.
+    /// 보내기·올리기 중이거나 쓰던 글이 있으면 앱을 끝내기 전에 묻는다.
     func updateNow() {
         guard operation == nil else { return }
         switch state {
         case .ready:
-            install()
+            installAfterAsking()
         case .available(let release):
             guard let source = source() else {
                 state = .failed(UpdateFailure.notConnected.message)
@@ -154,11 +217,11 @@ final class AppUpdater: ObservableObject {
             if manual { state = .failed(UpdateFailure.notConnected.message) }
             return false
         }
-        run { await self.performCheck(source) }
+        run { await self.performCheck(source, manual: manual) }
         return true
     }
 
-    private func performCheck(_ source: any AppReleaseSource) async {
+    private func performCheck(_ source: any AppReleaseSource, manual: Bool) async {
         state = .checking
         let release: AppRelease?
         do {
@@ -166,6 +229,7 @@ final class AppUpdater: ObservableObject {
         } catch {
             if let prepared {
                 state = .ready(prepared.release)
+                evaluateAutoInstall()
             } else {
                 state = .failed("업데이트를 확인하지 못했어요 (\(Self.message(for: error)))")
             }
@@ -184,6 +248,11 @@ final class AppUpdater: ObservableObject {
         discardPrepared()
         if case .notReplaceable(let path) = dependencies.installer.location(of: dependencies.bundleURL) {
             state = .cannotReplace(release, path: path)
+            return
+        }
+        if !manual, isAutomatic, let message = failedReleases[FailedRelease(release)] {
+            // 이번 실행에서 확인에 실패한 바로 그 게시: 예약 확인으로는 다시 받지 않는다.
+            state = .failed(message)
             return
         }
         if isAutomatic {
@@ -206,6 +275,7 @@ final class AppUpdater: ObservableObject {
             state = .failed(UpdateFailure.releaseInvalid.message)
             return
         }
+        failedReleases[FailedRelease(release)] = nil
         let folder: UpdateFolder
         do {
             folder = try dependencies.workspace.create()
@@ -228,23 +298,23 @@ final class AppUpdater: ObservableObject {
                 try? FileManager.default.removeItem(at: folder.archive)
                 do {
                     guard let fresh = try await source.release(), UpdateVersioning.isNewer(fresh, than: app) else {
-                        folder.remove()
+                        discard(folder)
                         state = .upToDate
                         return
                     }
                     guard Self.isAcceptable(fresh) else {
-                        folder.remove()
+                        discard(folder)
                         state = .failed(UpdateFailure.releaseInvalid.message)
                         return
                     }
                     release = fresh
                 } catch {
-                    folder.remove()
+                    discard(folder)
                     state = .failed("업데이트를 받지 못했어요 (\(Self.message(for: error)))")
                     return
                 }
             } catch {
-                folder.remove()
+                discard(folder)
                 state = .failed("업데이트를 받지 못했어요 (\(Self.message(for: error)))")
                 return
             }
@@ -255,11 +325,13 @@ final class AppUpdater: ObservableObject {
             prepared = Prepared(release: release, folder: folder, bundle: bundle)
             state = .ready(release)
         } catch {
-            folder.remove()
-            state = .failed(Self.message(for: error))
+            discard(folder)
+            let message = Self.message(for: error)
+            failedReleases[FailedRelease(release)] = message
+            state = .failed(message)
             return
         }
-        if installAfter { install() } else { evaluateAutoInstall() }
+        if installAfter { installAfterAsking() } else { evaluateAutoInstall() }
     }
 
     private func progress(_ written: Int64, for release: AppRelease) {
@@ -272,7 +344,7 @@ final class AppUpdater: ObservableObject {
 
     private func evaluateAutoInstall() {
         guard case .ready = state, isAutomatic else { return }
-        if canInstallQuietly() {
+        if canInstallQuietly(), !isConfirming {
             stopReadyWatch()
             install()
         } else {
@@ -281,6 +353,7 @@ final class AppUpdater: ObservableObject {
     }
 
     /// 조용히 설치할 수 없어 기다리는 동안 1분마다 다시 본다(창 닫힘 알림을 놓쳐도, 보내기가 끝나도 설치되게).
+    /// 준비한 번들이 있는 동안은 확인이 도는 중이어도 멈추지 않는다(그때는 그 1분을 건너뛴다).
     private func startReadyWatch() {
         guard readyWatch == nil else { return }
         let sleeper = dependencies.sleeper
@@ -288,11 +361,12 @@ final class AppUpdater: ObservableObject {
             while !Task.isCancelled {
                 do { try await sleeper.sleep(for: UpdateLimits.readyRecheckInterval) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                guard case .ready = self.state, self.isAutomatic else {
+                guard self.prepared != nil, self.isAutomatic else {
                     self.readyWatch = nil
                     return
                 }
-                if self.canInstallQuietly() {
+                guard case .ready = self.state, self.operation == nil else { continue }
+                if self.canInstallQuietly(), !self.isConfirming {
                     self.readyWatch = nil
                     self.install()
                     return
@@ -306,8 +380,31 @@ final class AppUpdater: ObservableObject {
         readyWatch = nil
     }
 
+    /// 직접 누른 설치: 끝내면 사라질 것이 있으면 먼저 묻고, 승인하면 설치한다.
+    private func installAfterAsking() {
+        guard case .ready = state, prepared != nil else { return }
+        guard hasUnsentWork() else {
+            install()
+            return
+        }
+        guard !isConfirming else { return }
+        isConfirming = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let approved = await self.confirm(
+                Self.unsentWorkTitle, Self.unsentWorkMessage, Self.unsentWorkConfirm)
+            self.isConfirming = false
+            if approved { self.install() }
+        }
+    }
+
+    static let unsentWorkTitle = "지금 업데이트할까요?"
+    static let unsentWorkMessage = "보내는 중이거나 쓰던 글이 있어요. 지금 업데이트하면 사라져요."
+    static let unsentWorkConfirm = "업데이트"
+    static let quitTimeoutMessage = "앱이 끝나지 않아 업데이트하지 못했어요. 다시 시도해 주세요"
+
     private func install() {
-        guard let prepared, case .ready = state else { return }
+        guard let prepared, case .ready = state, !isConfirming else { return }
         if case .notReplaceable(let path) = dependencies.installer.location(of: dependencies.bundleURL) {
             discardPrepared()
             state = .cannotReplace(prepared.release, path: path)
@@ -317,8 +414,9 @@ final class AppUpdater: ObservableObject {
         state = .installing(prepared.release)
         let plan = HelperPlan.make(
             target: dependencies.bundleURL, newBundle: prepared.bundle, workFolder: prepared.folder.url,
-            processID: dependencies.processID, currentBuild: app.build)
-        dependencies.marker.record(.init(version: prepared.release.version, build: prepared.release.build))
+            processID: dependencies.processID, currentBuild: app.build, newBuild: prepared.release.build)
+        dependencies.marker.record(.init(
+            version: prepared.release.version, build: prepared.release.build, backupName: plan.backup.lastPathComponent))
         do {
             try dependencies.installer.start(plan, script: prepared.folder.helperScript)
         } catch {
@@ -331,13 +429,46 @@ final class AppUpdater: ObservableObject {
         self.prepared = nil
         schedule?.cancel()
         schedule = nil
+        watchForQuit(folder: prepared.folder)
         dependencies.terminator.terminate()
     }
 
+    /// 끝내기를 요청한 뒤 30초가 지나도 살아 있으면(끝내기가 취소됨) 도우미는 이미 그만두고 임시 폴더를 지웠다.
+    /// 설치 기록을 지우고 실패를 보이며, 다시 확인할 수 있게 한다.
+    private func watchForQuit(folder: UpdateFolder) {
+        installWatch?.cancel()
+        let sleeper = dependencies.sleeper
+        installWatch = Task { [weak self] in
+            do { try await sleeper.sleep(for: UpdateLimits.quitTimeout) } catch { return }
+            guard let self, !Task.isCancelled, case .installing = self.state else { return }
+            self.installWatch = nil
+            self.dependencies.marker.clear()
+            self.discard(folder)
+            self.state = .failed(Self.quitTimeoutMessage)
+            self.startSchedule()
+        }
+    }
+
     private func discardPrepared() {
-        prepared?.folder.remove()
+        if let folder = prepared?.folder { discard(folder) }
         prepared = nil
         stopReadyWatch()
+    }
+
+    /// 임시 폴더를 메인 액터 밖에서 지운다.
+    private func discard(_ folder: UpdateFolder) {
+        let remove = dependencies.removeItem
+        let url = folder.url
+        housekeep { remove(url) }
+    }
+
+    /// 파일 정리를 메인 액터 밖에서 앞의 정리 뒤에 차례로 돌린다.
+    private func housekeep(_ work: @escaping @Sendable () -> Void) {
+        let previous = housekeeping
+        housekeeping = Task.detached(priority: .utility) {
+            await previous?.value
+            work()
+        }
     }
 
     // MARK: 도우미
@@ -349,9 +480,10 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    /// 진행 중인 확인·받기가 끝날 때까지 기다린다.
+    /// 진행 중인 확인·받기와 파일 정리가 끝날 때까지 기다린다.
     func waitUntilIdle() async {
         while let operation { await operation.value }
+        await housekeeping?.value
     }
 
     private static func isReleaseChanged(_ error: HejoError) -> Bool {

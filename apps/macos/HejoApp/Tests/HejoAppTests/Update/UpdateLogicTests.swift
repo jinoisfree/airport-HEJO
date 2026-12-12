@@ -87,29 +87,75 @@ import Testing
         #expect(HelperScript.shellQuote("a'b") == #"'a'\''b'"#)
     }
 
-    // 규칙: 스크립트 글은 고정 틀 + 맨 위 변수 줄이다. 바뀌는 것은 따옴표 친 경로와 PID뿐이고, 인증 정보·환경 값은 들어가지 않는다.
-    @Test func helperScriptIsFixedTemplateWithQuotedValues() {
+    // 규칙: 스크립트 글은 고정 틀 + 맨 위 변수 줄이다. 바뀌는 것은 따옴표 친 경로·숫자뿐이고, 인증 정보·환경 값은 들어가지 않는다.
+    // 백업·옮겨 둘 사본은 지금 번들과 같은 폴더의 숨은 이름이다. 만든 스크립트는 `sh -n` 문법 검사를 통과한다.
+    @Test func helperScriptIsFixedTemplateWithQuotedValues() throws {
         let plan = HelperPlan.make(
             target: URL(fileURLWithPath: "/tmp/A pp's/HEJO.app"), newBundle: URL(fileURLWithPath: "/tmp/w $x/extracted/HEJO.app"),
-            workFolder: URL(fileURLWithPath: "/tmp/w $x"), processID: 321, currentBuild: "202601010000")
+            workFolder: URL(fileURLWithPath: "/tmp/w $x"), processID: 321, currentBuild: "202601010000", newBuild: "202601020000")
         #expect(plan.backup.path == "/tmp/A pp's/.HEJO.app.old-202601010000")
+        #expect(plan.staged.path == "/tmp/A pp's/.HEJO.app.new-202601020000")
         let text = HelperScript.render(plan)
         let lines = text.components(separatedBy: "\n")
         #expect(lines.first == "#!/bin/sh")
+        #expect(lines.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"))
         #expect(lines.contains("APP_PID=321"))
         #expect(lines.contains("WAIT_SECONDS=20"))
+        #expect(lines.contains("LIVENESS_SECONDS=15"))
         #expect(lines.contains(#"TARGET='/tmp/A pp'\''s/HEJO.app'"#))
         #expect(lines.contains("NEW_APP='/tmp/w $x/extracted/HEJO.app'"))
+        #expect(lines.contains(#"STAGED='/tmp/A pp'\''s/.HEJO.app.new-202601020000'"#))
         #expect(lines.contains(#"BACKUP='/tmp/A pp'\''s/.HEJO.app.old-202601010000'"#))
+        #expect(lines.contains("WORK_DIR='/tmp/w $x'"))
         #expect(lines.contains("OPEN_TOOL='/usr/bin/open'"))
+        #expect(lines.contains("CODESIGN_TOOL='/usr/bin/codesign'"))
+        #expect(lines.contains("XATTR_TOOL='/usr/bin/xattr'"))
+        #expect(lines.contains("DITTO_TOOL='/usr/bin/ditto'"))
         #expect(text.hasSuffix(HelperScript.body + "\n"))
+        // 도우미는 숨은 백업을 지우는 줄이 바꿔 끼우기 앞(지난 백업 치우기) 말고는 없다.
+        let afterSwap = HelperScript.body.components(separatedBy: "log \"바꿔 끼우기\"").last ?? ""
+        #expect(!afterSwap.contains("rm -rf \"$BACKUP\""), "바꿔 낀 뒤에는 백업을 지우지 않는다")
         // 다른 계획으로 만들어도 본문은 같다(값은 변수 줄에만).
         let other = HelperScript.render(HelperPlan.make(
             target: URL(fileURLWithPath: "/x/HEJO.app"), newBundle: URL(fileURLWithPath: "/y/HEJO.app"),
-            workFolder: URL(fileURLWithPath: "/y"), processID: 1, currentBuild: "1"))
+            workFolder: URL(fileURLWithPath: "/y"), processID: 1, currentBuild: "1", newBuild: "2"))
         #expect(other.components(separatedBy: "\n\n").dropFirst() == text.components(separatedBy: "\n\n").dropFirst())
         for forbidden in ["tok_", "Cookie", "X-Hermes", "session", NSHomeDirectory()] { #expect(!text.contains(forbidden), "\(forbidden)") }
         #expect(!HelperScript.body.contains("@"), "본문에 치환 자리표시가 없다")
+
+        // 고약한 경로로 만들어도 `/bin/sh -n`이 통과한다(따옴표가 깨지지 않는다).
+        let nasty = HelperPlan.make(
+            target: URL(fileURLWithPath: "/tmp/a'b \"c\" $(d) `e` \\f\ng/HEJO.app"),
+            newBundle: URL(fileURLWithPath: "/tmp/w'$x\"/extracted/HEJO.app"), workFolder: URL(fileURLWithPath: "/tmp/w'$x\""),
+            processID: 7, currentBuild: "1", newBuild: "2")
+        let tools = HelperTools(open: "/t/o'pen", codesign: "/t/co\"de", xattr: "/t/$x", ditto: "/t/`d`")
+        for rendered in [text, HelperScript.render(nasty, tools: tools, timings: HelperTimings(appExit: 1, liveness: 2))] {
+            let folder = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: folder) }
+            let script = folder.appendingPathComponent("helper.sh")
+            try Data(rendered.utf8).write(to: script)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-n", script.path]
+            process.environment = ["PATH": "/usr/bin:/bin"]
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+        // 고약한 값들도 변수 줄에서 셸이 원래 글자 그대로 읽는다.
+        let header = HelperScript.render(nasty, tools: tools).components(separatedBy: "\n\n").first ?? ""
+        let probe = header + "\nprintf '%s|' \"$TARGET\" \"$NEW_APP\" \"$STAGED\" \"$BACKUP\" \"$WORK_DIR\" \"$OPEN_TOOL\" \"$CODESIGN_TOOL\" \"$XATTR_TOOL\" \"$DITTO_TOOL\""
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", probe]
+        process.environment = ["PATH": "/usr/bin:/bin"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let expected = [nasty.target.path, nasty.newBundle.path, nasty.staged.path, nasty.backup.path, nasty.workFolder.path,
+                        tools.open, tools.codesign, tools.xattr, tools.ditto].map { $0 + "|" }.joined()
+        #expect(output == expected)
     }
 
     // 규칙: 번들이 아니거나, 앱 번역 위치이거나, 부모 폴더·번들에 쓸 수 없으면 바꿔 끼울 수 없다(경로는 결과에만 담긴다).
@@ -142,6 +188,10 @@ import Testing
         marker.record(.init(version: "0.2.0", build: "202612121030"))
         #expect(marker.read() == .init(version: "0.2.0", build: "202612121030"))
         #expect(defaults.dictionary(forKey: PendingUpdateMarker.key)?.keys.sorted() == ["build", "version"])
+        let full = PendingUpdateMarker.Value(version: "0.2.0", build: "202612121030", backupName: ".HEJO.app.old-1", reported: true)
+        marker.record(full)
+        #expect(marker.read() == full)
+        #expect(defaults.dictionary(forKey: PendingUpdateMarker.key)?.keys.sorted() == ["backup", "build", "reported", "version"])
         marker.clear()
         #expect(marker.read() == nil)
         #expect(SettingsKeys.all.contains(SettingsKeys.autoUpdate))
@@ -164,5 +214,62 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: fresh.url.path))
         #expect(!FileManager.default.fileExists(atPath: old.url.path))
         #expect(FileManager.default.fileExists(atPath: unrelated.path))
+    }
+
+    // 규칙: 번들 옆 정리는 그 폴더 바로 아래의 `.HEJO.app.new-*`(늘)와 `.HEJO.app.old-*`(남길 것 빼고)만 지우고,
+    // 다른 이름은 건드리지 않으며, 심볼릭 링크는 링크만 지운다. 숨은 사본에서 떴으면 아무것도 지우지 않는다.
+    @Test func bundleSiblingSweepRules() throws {
+        let folder = try makeUpdateTestFolder(); defer { try? FileManager.default.removeItem(at: folder) }
+        let apps = folder.appendingPathComponent("Apps", isDirectory: true)
+        let outside = folder.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: outside.appendingPathComponent("inner.txt"))
+        let names = ["HEJO.app", ".HEJO.app.old-1", ".HEJO.app.old-2", ".HEJO.app.new-3", ".HEJO.app.old-", ".HEJO.app.oldx",
+                     "HEJO.app.old-4", "Other.app", ".Other.app.old-5"]
+        for name in names {
+            try FileManager.default.createDirectory(at: apps.appendingPathComponent("\(name)/Contents"), withIntermediateDirectories: true)
+        }
+        try FileManager.default.createSymbolicLink(at: apps.appendingPathComponent(".HEJO.app.new-link"), withDestinationURL: outside)
+        // 지울 이름의 폴더 안에 바깥을 가리키는 링크가 있어도 바깥은 그대로다.
+        try FileManager.default.createSymbolicLink(
+            at: apps.appendingPathComponent(".HEJO.app.old-2/Contents/out"), withDestinationURL: outside)
+
+        let sweeper = BundleSiblingSweeper(bundle: apps.appendingPathComponent("HEJO.app"))
+        #expect(sweeper.isBackupName(".HEJO.app.old-1") && !sweeper.isBackupName(".HEJO.app.old-") && !sweeper.isBackupName("../x"))
+        let removed = sweeper.sweep(keeping: ".HEJO.app.old-1")
+        #expect(removed == [".HEJO.app.new-3", ".HEJO.app.new-link", ".HEJO.app.old-2"])
+        let left = try FileManager.default.contentsOfDirectory(atPath: apps.path).sorted()
+        #expect(left == [".HEJO.app.old-", ".HEJO.app.old-1", ".HEJO.app.oldx", ".Other.app.old-5", "HEJO.app", "HEJO.app.old-4", "Other.app"])
+        #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("inner.txt").path))
+
+        #expect(sweeper.sweep(keeping: nil) == [".HEJO.app.old-1"])
+
+        let hidden = BundleSiblingSweeper(bundle: apps.appendingPathComponent(".HEJO.app.old-9"))
+        try FileManager.default.createDirectory(at: apps.appendingPathComponent(".HEJO.app.new-7"), withIntermediateDirectories: true)
+        #expect(hidden.isRunningFromHiddenCopy)
+        #expect(hidden.sweep(keeping: nil).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: apps.appendingPathComponent(".HEJO.app.new-7").path))
+    }
+
+    // 규칙: 앱을 끝내면 사라질 것: 보내는 중, 또는 어느 주제든 글이나 첨부(올리는 중 포함)가 있다. 전달 상태만 남은 주제는 아니다.
+    // 자동 설치는 터미널·설정 창이 닫혀 있고 사라질 것이 없을 때만 한다.
+    @Test func quietMomentNeedsEmptyDraftsAndClosedWindows() {
+        var typed = TopicDraft()
+        typed.text = "쓰던 글"
+        var attached = TopicDraft()
+        attached.attachments = [AttachmentChip(id: "a", name: "a.png", mime: "image/png", size: 1, kind: .image, state: .failed("x"))]
+        var uploading = TopicDraft()
+        uploading.attachments = [AttachmentChip(id: "b", name: "b.png", mime: "image/png", size: 1, kind: .image, state: .uploading)]
+        #expect(!AppUpdater.hasUnsentWork(isSending: false, drafts: []))
+        #expect(!AppUpdater.hasUnsentWork(isSending: false, drafts: [TopicDraft(), TopicDraft()]))
+        #expect(AppUpdater.hasUnsentWork(isSending: true, drafts: []))
+        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [TopicDraft(), typed]))
+        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [attached]))
+        #expect(AppUpdater.hasUnsentWork(isSending: false, drafts: [uploading]))
+
+        #expect(AppUpdater.isQuietMoment(terminalVisible: false, settingsVisible: false, unsentWork: false))
+        #expect(!AppUpdater.isQuietMoment(terminalVisible: true, settingsVisible: false, unsentWork: false))
+        #expect(!AppUpdater.isQuietMoment(terminalVisible: false, settingsVisible: true, unsentWork: false))
+        #expect(!AppUpdater.isQuietMoment(terminalVisible: false, settingsVisible: false, unsentWork: true))
     }
 }

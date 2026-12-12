@@ -32,6 +32,30 @@ done
 SOURCE="$(cd "$SOURCE" && pwd)"
 PACKAGE_PATH="$SOURCE/apps/macos/HejoApp"
 [ -f "$PACKAGE_PATH/Package.swift" ] || die "HejoApp 패키지를 찾지 못했다: $PACKAGE_PATH/Package.swift"
+
+# 빌드 번호(CFBundleVersion): 소스 HEAD의 커밋 시각을 UTC로 적은 12자리 YYYYMMDDHHMM. 커밋 순서대로 커지고 같은 커밋이면
+# 같은 값이다. 소스가 git 저장소가 아니면 개발용 0. HEJO_BUILD로 덮어쓸 수 있다. 0이 아닌 값은 release_rules.py의 규칙
+# (연도 2024~2099의 실제 있는 UTC 날짜·시각)에 맞아야 한다. 게시(publish-app.sh)는 0과 미래 시각을 거부한다.
+# 커밋(HejoBuildCommit): 짧은 git 해시, 모르면 빈 문자열.
+command -v python3 >/dev/null 2>&1 || die "필요한 도구가 없다: python3"
+BUILD_NUMBER="0"
+BUILD_COMMIT=""
+if commit_time="$(TZ=UTC git -C "$SOURCE" log -1 --format=%cd --date=format-local:%Y%m%d%H%M 2>/dev/null)" \
+    && [ -n "$commit_time" ]; then
+  BUILD_NUMBER="$commit_time"
+fi
+if hash_value="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null)" && [[ "$hash_value" =~ ^[0-9a-f]+$ ]]; then
+  BUILD_COMMIT="$hash_value"
+fi
+if [ -n "${HEJO_BUILD:-}" ]; then
+  python3 -I "$SCRIPT_DIR/release_rules.py" check-build "$HEJO_BUILD" --allow-dev \
+    || die "HEJO_BUILD가 올바르지 않다(0 또는 YYYYMMDDHHMM)"
+  BUILD_NUMBER="$HEJO_BUILD"
+elif [ "$BUILD_NUMBER" != "0" ]; then
+  python3 -I "$SCRIPT_DIR/release_rules.py" check-build "$BUILD_NUMBER" \
+    || die "소스 HEAD의 커밋 시각으로 만든 빌드 번호가 올바르지 않다(HEJO_BUILD로 정할 수 있다)"
+fi
+
 [ -n "$OUT" ] || OUT="$REPO_ROOT/dist"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -39,23 +63,6 @@ OUT="$(cd "$OUT" && pwd)"
 for tool in swift plutil codesign; do
   command -v "$tool" >/dev/null 2>&1 || die "필요한 도구가 없다: $tool (Xcode 또는 Command Line Tools 설치 필요)"
 done
-
-# 빌드 번호(CFBundleVersion): 소스 HEAD의 커밋 시각을 UTC로 적은 12자리 YYYYMMDDHHMM. 커밋 순서대로 커지고 같은 커밋이면
-# 같은 값이다. 소스가 git 저장소가 아니면 0. HEJO_BUILD(1~12자리 숫자)로 덮어쓸 수 있다.
-# 커밋(HejoBuildCommit): 짧은 git 해시, 모르면 빈 문자열.
-BUILD_NUMBER="0"
-BUILD_COMMIT=""
-if commit_time="$(TZ=UTC git -C "$SOURCE" log -1 --format=%cd --date=format-local:%Y%m%d%H%M 2>/dev/null)" \
-    && [[ "$commit_time" =~ ^[0-9]{12}$ ]]; then
-  BUILD_NUMBER="$commit_time"
-fi
-if hash_value="$(git -C "$SOURCE" rev-parse --short HEAD 2>/dev/null)" && [[ "$hash_value" =~ ^[0-9a-f]+$ ]]; then
-  BUILD_COMMIT="$hash_value"
-fi
-if [ -n "${HEJO_BUILD:-}" ]; then
-  [[ "$HEJO_BUILD" =~ ^[0-9]{1,12}$ ]] || die "HEJO_BUILD는 1~12자리 숫자여야 한다"
-  BUILD_NUMBER="$HEJO_BUILD"
-fi
 
 echo "==> release 빌드: $PACKAGE_PATH"
 swift build -c release --package-path "$PACKAGE_PATH" || die "swift build 실패"

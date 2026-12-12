@@ -1,8 +1,10 @@
 // 설치: 확인한 새 번들을 지금 앱 자리에 바꿔 끼우는 도우미 셸 스크립트를 만들어 따로 실행한다(앱은 그 뒤 스스로 끝난다).
 // 스크립트 글은 고정 틀이고, 바뀌는 것은 셸 따옴표로 감싼 경로와 PID뿐이다. 인증 정보는 스크립트·로그·환경 변수에 넣지 않는다.
 //
-// 백업 위치: 지금 번들 바로 옆의 숨은 이름(`.HEJO.app.old-<지금 빌드>`). 같은 폴더 안 이름 바꾸기라 어느 볼륨이든 원자적이고
-// (반쯤 복사된 옛 앱이 생기지 않는다), 되돌리기도 같은 이름 바꾸기 한 번이다. 설치 조건(부모 폴더에 쓸 수 있음)이 이미 이것을 보장한다.
+// 순서: 새 번들을 먼저 지금 번들 옆의 숨은 이름(`.HEJO.app.new-<새 빌드>`)으로 복사해 그 자리에서 서명을 확인하고, 그 뒤에야
+// 같은 폴더 안 이름 바꾸기 두 번(`HEJO.app → .HEJO.app.old-<지금 빌드>`, `.new- → HEJO.app`)으로 바꿔 낀다. 앱이 없는 순간은
+// 이름 바꾸기 두 번뿐이다. 숨은 백업(`.old-`)은 도우미가 지우지 않는다: 새 앱이 서버에 처음 연결된 뒤 스스로 지운다(`AppUpdater`).
+// 도우미는 새 앱을 연 뒤 잠시 지켜보고, 새 앱 프로세스가 살아 있지 않으면 백업을 되돌려 이전 앱을 다시 연다.
 import Darwin
 import Foundation
 
@@ -26,6 +28,18 @@ enum InstallLocation: Equatable, Sendable {
     }
 }
 
+/// 지금 번들 옆의 숨은 이름들. 백업은 `.<번들 이름>.old-<빌드>`, 옮겨 두는 새 번들은 `.<번들 이름>.new-<빌드>`.
+enum BundleSiblingNames {
+    static func oldPrefix(for bundle: URL) -> String { ".\(bundle.lastPathComponent).old-" }
+    static func newPrefix(for bundle: URL) -> String { ".\(bundle.lastPathComponent).new-" }
+    static func backup(for bundle: URL, build: String) -> URL {
+        bundle.deletingLastPathComponent().appendingPathComponent(oldPrefix(for: bundle) + build)
+    }
+    static func staged(for bundle: URL, build: String) -> URL {
+        bundle.deletingLastPathComponent().appendingPathComponent(newPrefix(for: bundle) + build)
+    }
+}
+
 /// 도우미 하나가 할 일. 모든 경로는 절대 경로다.
 struct HelperPlan: Equatable, Sendable {
     /// 지금 앱의 PID(끝나기를 기다린다).
@@ -34,14 +48,20 @@ struct HelperPlan: Equatable, Sendable {
     var target: URL
     /// 확인을 마친 새 번들(임시 폴더 안).
     var newBundle: URL
-    /// 옛 번들을 잠시 옮겨 둘 곳(`target` 옆의 숨은 이름).
+    /// 새 번들을 바꿔 끼우기 전에 복사해 두고 확인하는 곳(`target` 옆의 숨은 이름, 같은 폴더).
+    var staged: URL
+    /// 옛 번들을 옮겨 둘 곳(`target` 옆의 숨은 이름). 새 앱이 확인을 마칠 때까지 남는다.
     var backup: URL
     /// 업데이트 임시 폴더(끝나면 지운다).
     var workFolder: URL
 
-    static func make(target: URL, newBundle: URL, workFolder: URL, processID: Int32, currentBuild: String) -> HelperPlan {
-        let backup = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent).old-\(currentBuild)")
-        return HelperPlan(processID: processID, target: target, newBundle: newBundle, backup: backup, workFolder: workFolder)
+    static func make(
+        target: URL, newBundle: URL, workFolder: URL, processID: Int32, currentBuild: String, newBuild: String
+    ) -> HelperPlan {
+        HelperPlan(
+            processID: processID, target: target, newBundle: newBundle,
+            staged: BundleSiblingNames.staged(for: target, build: newBuild),
+            backup: BundleSiblingNames.backup(for: target, build: currentBuild), workFolder: workFolder)
     }
 }
 
@@ -50,8 +70,19 @@ struct HelperTools: Equatable, Sendable {
     var open: String
     var codesign: String
     var xattr: String
+    var ditto: String = "/usr/bin/ditto"
 
     static let system = HelperTools(open: "/usr/bin/open", codesign: "/usr/bin/codesign", xattr: "/usr/bin/xattr")
+}
+
+/// 도우미의 기다림 시간(초).
+struct HelperTimings: Equatable, Sendable {
+    /// 앱이 끝나기를 기다리는 최대 시간.
+    var appExit = 20
+    /// 새 앱을 연 뒤 살아 있는지 지켜보는 시간(1초마다 본다).
+    var liveness = 15
+
+    static let standard = HelperTimings()
 }
 
 enum HelperScript {
@@ -61,23 +92,46 @@ enum HelperScript {
     }
 
     /// 앱이 끝나기를 최대 이 초만큼 기다린다.
-    static let waitSeconds = 20
+    static let waitSeconds = HelperTimings.standard.appExit
 
     /// 고정 본문. 변수는 `render`가 맨 위에 따옴표 친 값으로 넣는다. 명령의 오류 출력은 버린다(경로가 로그에 남지 않게).
+    /// `running_from`은 실행 파일 경로가 그 번들 안인 프로세스가 있는지 본다(`ps` 목록에서 글자 그대로 찾는다:
+    /// 경로의 공백·`$`·`.`을 정규식으로 해석하지 않고, 찾는 글자가 자기 명령 줄에 들어가지 않는다).
     static let body = #"""
     log() { printf '%s hejo-update: %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"; }
 
+    exists() { [ -e "$1" ] || [ -L "$1" ]; }
+
+    running_from() {
+      list=$(/bin/ps -axww -o command= 2>/dev/null)
+      case "$list" in
+        *"$1/Contents/MacOS/"*) return 0 ;;
+      esac
+      return 1
+    }
+
     finish() {
+      if exists "$STAGED"; then /bin/rm -rf "$STAGED" 2>/dev/null; fi
       /bin/rm -rf "$WORK_DIR" 2>/dev/null
       log "끝: $1"
       exit "$2"
     }
 
+    reopen_old() {
+      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
+    }
+
     restore() {
       log "되돌리기: $1"
-      if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then /bin/rm -rf "$TARGET" 2>/dev/null; fi
+      if [ ! -d "$BACKUP" ] || [ -L "$BACKUP" ]; then finish "되돌릴 백업이 없어 그대로 두었다" 2; fi
+      if running_from "$TARGET"; then finish "설치된 앱이 실행 중이라 그대로 두었다(숨은 백업이 남아 있다)" 2; fi
+      if exists "$TARGET"; then
+        if exists "$STAGED"; then /bin/rm -rf "$STAGED" 2>/dev/null; fi
+        if exists "$STAGED"; then finish "새 앱을 치우지 못했다(숨은 백업이 남아 있다)" 2; fi
+        if ! /bin/mv "$TARGET" "$STAGED" 2>/dev/null; then finish "새 앱을 치우지 못했다(숨은 백업이 남아 있다)" 2; fi
+      fi
       if /bin/mv "$BACKUP" "$TARGET" 2>/dev/null; then
-        "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
+        reopen_old
         finish "이전 버전으로 되돌렸다" 1
       fi
       finish "이전 앱을 되돌리지 못했다(숨은 백업이 남아 있다)" 2
@@ -90,44 +144,66 @@ enum HelperScript {
       /bin/sleep 1
       waited=$((waited + 1))
     done
+    if running_from "$TARGET"; then finish "다른 HEJO가 실행 중이라 그만뒀다" 1; fi
 
     if [ ! -d "$NEW_APP" ]; then
-      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
+      reopen_old
       finish "새 번들이 없다" 1
     fi
-    if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then /bin/rm -rf "$BACKUP" 2>/dev/null; fi
-    if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then
-      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
-      finish "지난 백업을 지우지 못했다" 1
-    fi
-    if ! /bin/mv "$TARGET" "$BACKUP" 2>/dev/null; then
-      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
-      finish "기존 앱을 옮기지 못했다" 1
-    fi
-    /bin/mv "$NEW_APP" "$TARGET" 2>/dev/null || restore "새 번들을 옮기지 못했다"
-    "$XATTR_TOOL" -dr com.apple.quarantine "$TARGET" >/dev/null 2>&1 || true
-    "$CODESIGN_TOOL" --verify --deep --strict "$TARGET" >/dev/null 2>&1 || restore "새 앱 서명 확인 실패"
+
+    log "새 번들 옮겨 두기"
+    if exists "$STAGED"; then /bin/rm -rf "$STAGED" 2>/dev/null; fi
+    if exists "$STAGED"; then reopen_old; finish "지난 새 번들 사본을 지우지 못했다" 1; fi
+    if ! "$DITTO_TOOL" "$NEW_APP" "$STAGED" >/dev/null 2>&1; then reopen_old; finish "새 번들을 옮겨 두지 못했다" 1; fi
+    "$XATTR_TOOL" -dr com.apple.quarantine "$STAGED" >/dev/null 2>&1 || true
+    if ! "$CODESIGN_TOOL" --verify --deep --strict "$STAGED" >/dev/null 2>&1; then reopen_old; finish "새 앱 서명 확인 실패" 1; fi
+    if exists "$BACKUP"; then /bin/rm -rf "$BACKUP" 2>/dev/null; fi
+    if exists "$BACKUP"; then reopen_old; finish "지난 백업을 지우지 못했다" 1; fi
+
+    if running_from "$TARGET"; then finish "다른 HEJO가 실행 중이라 그만뒀다" 1; fi
+    log "바꿔 끼우기"
+    if ! /bin/mv "$TARGET" "$BACKUP" 2>/dev/null; then reopen_old; finish "기존 앱을 옮기지 못했다" 1; fi
+    if exists "$TARGET"; then restore "기존 앱 자리가 비지 않았다"; fi
+    /bin/mv "$STAGED" "$TARGET" 2>/dev/null || restore "새 번들을 넣지 못했다"
+    if running_from "$BACKUP"; then restore "이전 앱이 실행 중이다"; fi
     "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || restore "새 앱을 열지 못했다"
-    /bin/rm -rf "$BACKUP" 2>/dev/null
-    finish "업데이트했다" 0
+
+    log "새 앱 지켜보기"
+    seen=0
+    waited=0
+    while [ "$waited" -lt "$LIVENESS_SECONDS" ]; do
+      /bin/sleep 1
+      waited=$((waited + 1))
+      if running_from "$TARGET"; then
+        seen=1
+      elif [ "$seen" -eq 1 ]; then
+        restore "새 앱이 곧 끝났다"
+      fi
+    done
+    running_from "$TARGET" || restore "새 앱이 실행되지 않았다"
+    finish "업데이트했다(백업은 새 앱이 연결을 확인한 뒤 지운다)" 0
     """#
 
-    static func render(_ plan: HelperPlan, tools: HelperTools = .system) -> String {
+    static func render(_ plan: HelperPlan, tools: HelperTools = .system, timings: HelperTimings = .standard) -> String {
         let assignments: [(String, String)] = [
             ("APP_PID", String(plan.processID)),
-            ("WAIT_SECONDS", String(waitSeconds)),
+            ("WAIT_SECONDS", String(timings.appExit)),
+            ("LIVENESS_SECONDS", String(timings.liveness)),
             ("TARGET", shellQuote(plan.target.path)),
             ("NEW_APP", shellQuote(plan.newBundle.path)),
+            ("STAGED", shellQuote(plan.staged.path)),
             ("BACKUP", shellQuote(plan.backup.path)),
             ("WORK_DIR", shellQuote(plan.workFolder.path)),
             ("OPEN_TOOL", shellQuote(tools.open)),
             ("CODESIGN_TOOL", shellQuote(tools.codesign)),
             ("XATTR_TOOL", shellQuote(tools.xattr)),
+            ("DITTO_TOOL", shellQuote(tools.ditto)),
         ]
         let header = [
             "#!/bin/sh",
             "# HEJO 업데이트 도우미. 앱이 업데이트마다 만들어 한 번 실행한다.",
-            "# 앱이 끝나기를 기다린 뒤 설치된 번들을 새 번들로 바꾸고, 옮긴 뒤 어느 단계든 실패하면 이전 앱을 되돌려 다시 연다.",
+            "# 앱이 끝나기를 기다린 뒤 새 번들을 옆에 복사해 확인하고, 이름 바꾸기 두 번으로 바꿔 낀 뒤 새 앱을 열어 지켜본다.",
+            "# 바꿔 낀 뒤 어느 단계든 실패하거나 새 앱이 살아 있지 않으면 이전 앱을 되돌려 다시 연다. 숨은 백업은 지우지 않는다.",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
         ] + assignments.map { "\($0.0)=\($0.1)" }
         return header.joined(separator: "\n") + "\n\n" + body + "\n"

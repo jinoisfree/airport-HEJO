@@ -43,10 +43,6 @@ class ReleaseInvalid(Exception):
         self.reason = reason
 
 
-class ArchiveTruncated(Exception):
-    """보내는 중에 압축 파일이 짧아졌다. 응답을 끊어 `Content-Length`보다 짧은 본문이 되게 한다."""
-
-
 @dataclass(frozen=True)
 class AppRelease:
     version: str

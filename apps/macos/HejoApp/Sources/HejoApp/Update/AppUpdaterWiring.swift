@@ -15,13 +15,19 @@ extension AppUpdater {
             terminator: SystemAppTerminator(), sleeper: TaskSleeper()))
     }
 
-    /// 터미널(연결·창·보내기)과 펫에 잇고, 지난 업데이트 결과를 한 번 알린다.
-    func attach(terminal: TerminalWindowController, pet: PetController?) {
+    /// 터미널(연결·창·보내기·쓰던 글)·설정 창과 펫에 잇고, 지난 업데이트 결과를 한 번 알린다.
+    func attach(terminal: TerminalWindowController, pet: PetController?, settingsVisible: @escaping @MainActor () -> Bool) {
         let model = terminal.model
         source = { model.pluginClient.map { PluginReleaseSource(client: $0) } }
-        canInstallQuietly = { [weak terminal] in
-            guard let terminal else { return false }
-            return !terminal.isVisible && !model.isSending && !model.drafts.values.contains(where: \.hasUploading)
+        hasUnsentWork = { Self.hasUnsentWork(isSending: model.isSending, drafts: Array(model.drafts.values)) }
+        canInstallQuietly = { [weak terminal, weak self] in
+            guard let terminal, let self else { return false }
+            return Self.isQuietMoment(
+                terminalVisible: terminal.isVisible, settingsVisible: settingsVisible(), unsentWork: self.hasUnsentWork())
+        }
+        let confirmation = AlertConfirmation()
+        confirm = { title, message, confirmTitle in
+            await confirmation.confirm(title: title, message: message, confirmTitle: confirmTitle)
         }
         presentNotice = { [weak pet] text in
             Task { @MainActor in
@@ -42,6 +48,16 @@ extension AppUpdater {
         })
         observeConnection(model)
         launched()
+    }
+
+    /// 앱을 끝내면 사라질 것이 있다: 보내는 중이거나, 어느 주제든 쓰던 글·첨부(올리는 중 포함)가 있다.
+    nonisolated static func hasUnsentWork(isSending: Bool, drafts: [TopicDraft]) -> Bool {
+        isSending || drafts.contains { !$0.text.isEmpty || !$0.attachments.isEmpty }
+    }
+
+    /// 자동 설치해도 되는 조용한 때: 터미널·설정 창이 닫혀 있고 사라질 것이 없다.
+    nonisolated static func isQuietMoment(terminalVisible: Bool, settingsVisible: Bool, unsentWork: Bool) -> Bool {
+        !terminalVisible && !settingsVisible && !unsentWork
     }
 
     /// 터미널 모델의 연결 단계를 지켜본다(연결됨이고 플러그인 클라이언트가 있을 때만 연결로 본다).

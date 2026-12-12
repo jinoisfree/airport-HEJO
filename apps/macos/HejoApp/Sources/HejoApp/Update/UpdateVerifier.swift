@@ -1,5 +1,5 @@
 // 받은 압축 파일과 풀어 낸 번들을 설치된 앱에 손대기 전에 확인한다: 크기·SHA-256 → ditto로 풀기 → 번들 하나·번들 id·
-// 버전·빌드·실행 파일·codesign. 하나라도 어기면 `UpdateFailure`를 던지고, 폴더 정리는 호출자(`AppUpdater`)가 한다.
+// 버전·빌드·실행 파일·앱 밖을 가리키는 링크 없음·codesign. 하나라도 어기면 `UpdateFailure`를 던지고, 폴더 정리는 호출자(`AppUpdater`)가 한다.
 import CryptoKit
 import Foundation
 import HejoCore
@@ -16,6 +16,7 @@ enum UpdateFailure: Error, Equatable, Sendable {
     case wrongBundleIdentifier
     case versionMismatch
     case executableMissing
+    case linkOutsideBundle
     case signatureInvalid
     case releaseChangedAgain
     case launchFailed
@@ -32,6 +33,7 @@ enum UpdateFailure: Error, Equatable, Sendable {
         case .wrongBundleIdentifier: return "받은 앱의 번들 ID가 HEJO가 아니에요"
         case .versionMismatch: return "받은 앱의 버전·빌드가 서버 정보와 달라요"
         case .executableMissing: return "받은 앱에 실행 파일이 없어요"
+        case .linkOutsideBundle: return "받은 앱 안에 앱 밖을 가리키는 링크가 있어요"
         case .signatureInvalid: return "받은 앱의 서명을 확인하지 못했어요"
         case .releaseChangedAgain: return "받는 동안 서버의 빌드가 또 바뀌었어요. 잠시 뒤 다시 확인해 주세요"
         case .launchFailed: return "업데이트 도우미를 시작하지 못했어요"
@@ -92,7 +94,8 @@ struct UpdateVerifier: UpdatePreparing {
     }
 
     /// 맨 위에 `HEJO.app` 하나만(심볼릭 링크가 아닌 폴더), 번들 id·버전·빌드가 서버 정보와 같고,
-    /// `CFBundleExecutable`이 가리키는 실행 파일이 있고, `codesign --verify --deep --strict`가 통과해야 한다.
+    /// `CFBundleExecutable`이 가리키는 실행 파일이 있고, 번들 안의 심볼릭 링크는 모두 번들 안을 가리키며(상대 경로),
+    /// `codesign --verify --deep --strict`가 통과해야 한다.
     func verifyBundle(in folder: URL, against release: AppRelease) async throws -> URL {
         let fileManager = FileManager.default
         let entries = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -119,10 +122,36 @@ struct UpdateVerifier: UpdatePreparing {
         guard fileManager.fileExists(atPath: executableURL.path, isDirectory: &isDirectory), !isDirectory.boolValue,
               fileManager.isExecutableFile(atPath: executableURL.path)
         else { throw UpdateFailure.executableMissing }
+        guard Self.linksStayInside(bundle) else { throw UpdateFailure.linkOutsideBundle }
 
         let status = (try? await processes.run(Self.codesign, ["--verify", "--deep", "--strict", bundle.path])) ?? -1
         guard status == 0 else { throw UpdateFailure.signatureInvalid }
         return bundle
+    }
+
+    /// 번들 안의 모든 심볼릭 링크가 상대 경로이고, 링크 자리에서 글자대로 풀었을 때 번들 안에 머문다(링크를 따라 내려가지 않는다).
+    static func linksStayInside(_ bundle: URL) -> Bool {
+        let fileManager = FileManager.default
+        // 상대 경로로 훑는다(임시 폴더 앞부분의 심볼릭 링크와 상관없이 번들 기준으로 판단한다).
+        guard let enumerator = fileManager.enumerator(atPath: bundle.path) else { return false }
+        while let relative = enumerator.nextObject() as? String {
+            guard enumerator.fileAttributes?[.type] as? FileAttributeType == .typeSymbolicLink else { continue }
+            guard let destination = try? fileManager.destinationOfSymbolicLink(atPath: bundle.appendingPathComponent(relative).path),
+                  !destination.isEmpty, !destination.hasPrefix("/")
+            else { return false }
+            var stack = relative.split(separator: "/").dropLast().map(String.init)
+            for part in destination.split(separator: "/") {
+                switch part {
+                case ".": continue
+                case "..":
+                    guard !stack.isEmpty else { return false }
+                    stack.removeLast()
+                default: stack.append(String(part))
+                }
+            }
+            guard !stack.isEmpty else { return false }
+        }
+        return true
     }
 
     /// 경로 구분자·`.`·`..`가 없는 평범한 파일 이름.

@@ -12,9 +12,10 @@ import Testing
 
     private func rig(
         releases: [Result<AppRelease?, Error>], downloads: [FakeReleaseSource.DownloadOutcome] = [], automatic: Bool = true,
-        build: String = "202601010000"
+        build: String = "202601010000", bundleName: String = "HEJO.app"
     ) throws -> (UpdaterRig, Box<Bool>, Box<Bool>, Box<[String]>) {
-        let rig = try UpdaterRig(build: build, source: FakeReleaseSource(releases: releases, downloads: downloads), automatic: automatic)
+        let rig = try UpdaterRig(
+            build: build, source: FakeReleaseSource(releases: releases, downloads: downloads), automatic: automatic, bundleName: bundleName)
         let connected = Box(true), quiet = Box(true), notices = Box<[String]>([])
         rig.wire(connected: connected, quiet: quiet, notices: notices)
         return (rig, connected, quiet, notices)
@@ -107,7 +108,8 @@ import Testing
         #expect(plan.backup == rig.bundleURL.deletingLastPathComponent().appendingPathComponent(".HEJO.app.old-202601010000"))
         #expect(plan.newBundle.path.hasPrefix(plan.workFolder.path + "/"))
         #expect(plan.workFolder == file.deletingLastPathComponent())
-        #expect(rig.marker.read() == .init(version: "0.2.0", build: "202601020000"))
+        #expect(plan.staged == rig.bundleURL.deletingLastPathComponent().appendingPathComponent(".HEJO.app.new-202601020000"))
+        #expect(rig.marker.read() == .init(version: "0.2.0", build: "202601020000", backupName: ".HEJO.app.old-202601010000"))
         #expect(rig.terminator.count == 1)
     }
 
@@ -364,5 +366,213 @@ import Testing
         await rig.updater.waitUntilIdle()
         #expect(action.title == "지금 업데이트 (0.2.0, 빌드 202601020000)")
         #expect(items.validateMenuItem(action))
+    }
+
+    // 규칙: 새 빌드로 뜨면 그 업데이트의 숨은 백업은 서버에 처음 연결될 때까지 남고, 연결되면 지워진다.
+    // 시작할 때 `.HEJO.app.new-*`는 늘, 다른 `.HEJO.app.old-*`는 지운다. 다른 이름은 건드리지 않고, 심볼릭 링크는 링크만 지운다.
+    @Test func backupKeptUntilFirstConnectionThenDeleted() async throws {
+        let (rig, _, _, notices) = try rig(releases: [.success(nil)], build: "202601020000")
+        defer { rig.cleanup() }
+        let pending = ".HEJO.app.old-202601010000"
+        for name in ["HEJO.app", pending, ".HEJO.app.old-202512010000", ".HEJO.app.new-202601020000", ".HEJO.app.new-1",
+                     "Other.app", ".HEJO.app.older", "HEJO.app.old-1", ".HEJO.app.old-"] {
+            try rig.makeSibling(name)
+        }
+        let outside = rig.folder.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: outside.appendingPathComponent("file.txt"))
+        try FileManager.default.createSymbolicLink(
+            at: rig.bundleURL.deletingLastPathComponent().appendingPathComponent(".HEJO.app.old-link"), withDestinationURL: outside)
+        rig.marker.record(.init(version: "0.2.0", build: "202601020000", backupName: pending))
+
+        rig.updater.launched()
+        await rig.updater.waitUntilIdle()
+        #expect(notices.value == ["HEJO 0.2.0 (빌드 202601020000)로 업데이트했어요"])
+        #expect(rig.appsEntries() == [".HEJO.app.old-", pending, ".HEJO.app.older", "HEJO.app", "HEJO.app.old-1", "Other.app"])
+        #expect(FileManager.default.fileExists(atPath: outside.appendingPathComponent("file.txt").path), "링크가 가리키던 곳은 그대로")
+        #expect(rig.updater.unconfirmedBackup == pending)
+        #expect(rig.marker.read()?.reported == true, "연결 전에는 설치 기록이 남는다")
+
+        // 연결 전에 다시 떠도 백업은 남고, 결과는 다시 알리지 않는다.
+        rig.updater.launched()
+        await rig.updater.waitUntilIdle()
+        #expect(notices.value.count == 1)
+        #expect(rig.appsEntries().contains(pending))
+
+        rig.updater.connectionChanged(true)
+        await rig.updater.waitUntilIdle()
+        #expect(rig.appsEntries() == [".HEJO.app.old-", ".HEJO.app.older", "HEJO.app", "HEJO.app.old-1", "Other.app"])
+        #expect(rig.marker.read() == nil)
+        #expect(rig.updater.unconfirmedBackup == nil)
+        rig.updater.connectionChanged(false)
+    }
+
+    // 규칙: 업데이트에 실패해 이전 빌드로 떴으면 결과를 알리고 기록을 지우며, 숨은 사본을 모두 치운다.
+    @Test func failedUpdateLaunchSweepsAllHiddenCopies() async throws {
+        let (rig, _, _, notices) = try rig(releases: [], build: "202601010000")
+        defer { rig.cleanup() }
+        for name in ["HEJO.app", ".HEJO.app.old-202512010000", ".HEJO.app.new-202601020000"] { try rig.makeSibling(name) }
+        rig.marker.record(.init(version: "0.2.0", build: "202601020000", backupName: ".HEJO.app.old-202601010000"))
+        rig.updater.launched()
+        await rig.updater.waitUntilIdle()
+        #expect(notices.value == ["업데이트하지 못했어요. 이전 버전을 그대로 쓰고 있어요"])
+        #expect(rig.appsEntries() == ["HEJO.app"])
+        #expect(rig.marker.read() == nil && rig.updater.unconfirmedBackup == nil)
+    }
+
+    // 규칙: 숨은 백업 자체에서 떴으면 아무것도 치우지 않고 설치 기록도 건드리지 않는다.
+    @Test func launchFromHiddenBackupSweepsNothing() async throws {
+        let (rig, _, _, notices) = try rig(releases: [], build: "202601010000", bundleName: ".HEJO.app.old-202601010000")
+        defer { rig.cleanup() }
+        for name in ["HEJO.app", ".HEJO.app.old-202601010000", ".HEJO.app.old-1", ".HEJO.app.new-2"] { try rig.makeSibling(name) }
+        rig.marker.record(.init(version: "0.2.0", build: "202601020000", backupName: ".HEJO.app.old-202601010000"))
+        rig.updater.launched()
+        rig.updater.connectionChanged(true)
+        await rig.updater.waitUntilIdle()
+        #expect(rig.appsEntries() == [".HEJO.app.new-2", ".HEJO.app.old-1", ".HEJO.app.old-202601010000", "HEJO.app"])
+        #expect(notices.value.isEmpty)
+        #expect(rig.marker.read() != nil)
+        rig.updater.connectionChanged(false)
+    }
+
+    // 규칙: 끝내기를 요청하고 30초가 지나도 앱이 살아 있으면 설치 기록을 지우고 실패를 보이며 다시 확인할 수 있다.
+    @Test func stuckInstallingRecoversAfterQuitTimeout() async throws {
+        let (rig, _, _, _) = try rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16)), .bytes(Data(count: 16))])
+        defer { rig.cleanup() }
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.updater.state == .installing(newer))
+        #expect(rig.terminator.count == 1)
+        await settle { rig.sleeper.pendingDurations.contains(UpdateLimits.quitTimeout) }
+        #expect(rig.sleeper.fire(UpdateLimits.quitTimeout))
+        await settle { rig.updater.state != .installing(newer) }
+        await rig.updater.waitUntilIdle()
+        #expect(rig.updater.state == .failed("앱이 끝나지 않아 업데이트하지 못했어요. 다시 시도해 주세요"))
+        #expect(rig.marker.read() == nil)
+        #expect(rig.workFolders().isEmpty, "도우미가 그만둔 임시 폴더는 남지 않는다")
+        #expect(rig.updater.state.canCheck && rig.updater.state.menuEnabled)
+        // 다시 확인하면 처음부터 받는다(준비한 것이 남아 있다고 착각하지 않는다).
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.source.downloadBuilds.count == 2)
+        #expect(rig.terminator.count == 2)
+    }
+
+    // 규칙: 보내기·올리기 중이거나 쓰던 글이 있을 때 '지금 업데이트'를 누르면 먼저 묻고, 취소하면 끝내지 않는다.
+    @Test func manualUpdateAsksWhenWorkWouldBeLost() async throws {
+        let (rig, _, quiet, _) = try rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))], automatic: false)
+        defer { rig.cleanup() }
+        quiet.value = false
+        let answers = Box<[Bool]>([false, true])
+        let asked = Box<[String]>([])
+        rig.updater.hasUnsentWork = { true }
+        rig.updater.confirm = { title, message, confirmTitle in
+            asked.value.append("\(title)|\(message)|\(confirmTitle)")
+            return answers.value.removeFirst()
+        }
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        rig.updater.updateNow()
+        await rig.updater.waitUntilIdle()
+        await settle { asked.value.count == 1 }
+        await settle(rounds: 5)
+        #expect(asked.value == ["지금 업데이트할까요?|보내는 중이거나 쓰던 글이 있어요. 지금 업데이트하면 사라져요.|업데이트"])
+        #expect(rig.updater.state == .ready(newer), "취소하면 준비됨에 머문다")
+        #expect(rig.terminator.count == 0 && rig.installer.started.isEmpty && rig.marker.read() == nil)
+        rig.updater.updateNow()
+        await settle { rig.terminator.count == 1 }
+        #expect(asked.value.count == 2)
+        #expect(rig.updater.state == .installing(newer))
+    }
+
+    // 규칙: 사라질 것이 없으면 묻지 않고 바로 설치한다.
+    @Test func manualUpdateWithoutUnsentWorkDoesNotAsk() async throws {
+        let (rig, _, quiet, _) = try rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))], automatic: false)
+        defer { rig.cleanup() }
+        quiet.value = false
+        let asked = Box(0)
+        rig.updater.confirm = { _, _, _ in asked.value += 1; return false }
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        rig.updater.updateNow()
+        await rig.updater.waitUntilIdle()
+        #expect(asked.value == 0 && rig.terminator.count == 1)
+    }
+
+    // 규칙: 1분 다시 보기가 확인 도중에 와도 다시 보기는 멈추지 않고, 확인이 끝나면(실패해도) 자동 설치를 다시 판단한다.
+    @Test func readyWatchSurvivesTickDuringCheck() async throws {
+        let (rig, _, quiet, _) = try rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))])
+        defer { rig.cleanup() }
+        quiet.value = false
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.updater.state == .ready(newer))
+        await settle { rig.sleeper.pendingDurations == [UpdateLimits.readyRecheckInterval] }
+        let gated = GatedReleaseSource()
+        rig.updater.source = { gated }
+        rig.updater.checkNow()
+        await settle { gated.isWaiting }
+        #expect(rig.updater.state == .checking)
+        #expect(rig.sleeper.fire(UpdateLimits.readyRecheckInterval))
+        await settle { rig.sleeper.pendingDurations == [UpdateLimits.readyRecheckInterval] }
+        #expect(rig.sleeper.pendingDurations == [UpdateLimits.readyRecheckInterval], "확인 중에 온 1분 다시 보기 뒤에도 계속 본다")
+        gated.open(.failure(HejoError.connectionFailed(.timeout)))
+        await rig.updater.waitUntilIdle()
+        #expect(rig.updater.state == .ready(newer))
+        #expect(rig.terminator.count == 0)
+        quiet.value = true
+        #expect(rig.sleeper.fire(UpdateLimits.readyRecheckInterval))
+        await settle { rig.terminator.count == 1 }
+        #expect(rig.updater.state == .installing(newer))
+
+        // 확인이 실패로 끝날 때 이미 조용하면 그 자리에서 설치한다.
+        let (other, _, otherQuiet, _) = try self.rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))])
+        defer { other.cleanup() }
+        otherQuiet.value = false
+        other.updater.checkNow()
+        await other.updater.waitUntilIdle()
+        let gate2 = GatedReleaseSource()
+        other.updater.source = { gate2 }
+        other.updater.checkNow()
+        await settle { gate2.isWaiting }
+        otherQuiet.value = true
+        gate2.open(.failure(HejoError.connectionFailed(.timeout)))
+        await other.updater.waitUntilIdle()
+        #expect(other.terminator.count == 1)
+    }
+
+    // 규칙: 확인에 실패한 게시(빌드·SHA-256)는 이 실행 동안 예약 확인으로 다시 받지 않는다. 누르면 다시 받는다.
+    @Test func failedReleaseIsNotDownloadedAgainAutomatically() async throws {
+        let (rig, _, _, _) = try rig(
+            releases: [.success(newer)], downloads: [.bytes(Data(count: 16)), .bytes(Data(count: 16)), .bytes(Data(count: 16))])
+        defer { rig.cleanup() }
+        rig.preparer.failure = .hashMismatch
+        rig.updater.check(manual: false)
+        await rig.updater.waitUntilIdle()
+        #expect(rig.source.downloadBuilds.count == 1)
+        rig.updater.check(manual: false)
+        await rig.updater.waitUntilIdle()
+        #expect(rig.source.downloadBuilds.count == 1, "같은 빌드·해시는 다시 받지 않는다")
+        #expect(rig.updater.state == .failed("받은 파일의 SHA-256이 서버 정보와 달라요"))
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.source.downloadBuilds.count == 2, "누르면 다시 받는다")
+        // 해시가 바뀐 같은 빌드(다시 게시)는 자동으로 받는다.
+        rig.source.replaceReleases([.success(sampleRelease(build: "202601020000", sha256: String(repeating: "1", count: 64)))])
+        rig.updater.check(manual: false)
+        await rig.updater.waitUntilIdle()
+        #expect(rig.source.downloadBuilds.count == 3)
+    }
+
+    // 규칙: 임시 폴더 지우기는 메인 스레드 밖에서 한다.
+    @Test func folderRemovalRunsOffMainThread() async throws {
+        let (rig, _, _, _) = try rig(releases: [.success(newer)], downloads: [.bytes(Data(count: 16))])
+        defer { rig.cleanup() }
+        rig.preparer.failure = .hashMismatch
+        rig.updater.checkNow()
+        await rig.updater.waitUntilIdle()
+        #expect(rig.workFolders().isEmpty)
+        #expect(!rig.remover.calls.isEmpty)
+        #expect(rig.remover.calls.allSatisfy { !$0.onMain })
     }
 }

@@ -18,7 +18,7 @@ import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, workspace as workspace_mod
 from .announce import Announcer
-from .app_release import AppRelease, AppReleases, ArchiveTruncated, ReleaseInvalid, valid_build
+from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
     ACTIVE_TOPIC_STATUSES,
@@ -203,14 +203,18 @@ class Service:
         return release, self._archive_chunks(handle, release.size), handle.close
 
     async def _archive_chunks(self, handle: Any, size: int) -> AsyncIterator[bytes]:
-        """연 파일에서 `size` 바이트를 조각으로 읽어 보낸다(통째로 메모리에 올리지 않는다). 짧아지면 응답을 끊는다."""
+        """연 파일에서 `size` 바이트를 조각으로 읽어 보낸다(통째로 메모리에 올리지 않는다). 보내는 중에 파일이 짧아지면 사유 코드를
+        한 줄 남기고 예외 없이 일찍 끝난다. 본문이 `size`보다 짧으면 응답(`api.ExactLengthResponse`)이 끝맺지 않고 연결을 끊는다."""
         remaining = size
         try:
             while remaining > 0:
-                chunk = await asyncio.to_thread(handle.read, min(APP_RELEASE_CHUNK_BYTES, remaining))
+                try:
+                    chunk = await asyncio.to_thread(handle.read, min(APP_RELEASE_CHUNK_BYTES, remaining))
+                except OSError:
+                    chunk = b""
                 if not chunk:
                     self.app_releases.note_truncated()
-                    raise ArchiveTruncated("archive_truncated")
+                    return
                 remaining -= len(chunk)
                 yield chunk
         finally:

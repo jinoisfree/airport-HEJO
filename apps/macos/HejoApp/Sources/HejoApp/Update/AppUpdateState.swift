@@ -25,6 +25,8 @@ enum UpdateLimits {
     static let checkInterval: Duration = .seconds(6 * 60 * 60)
     /// 설치 준비됨인데 조용히 설치할 수 없을 때 다시 볼 간격.
     static let readyRecheckInterval: Duration = .seconds(60)
+    /// 끝내기를 요청한 뒤 이만큼 지나도 살아 있으면 설치를 그만둔 것으로 본다(도우미는 20초 뒤 그만둔다).
+    static let quitTimeout: Duration = .seconds(30)
 }
 
 /// 업데이트 상태. 정보 탭의 상태 줄과 메뉴 항목 제목이 이 값에서 나온다.

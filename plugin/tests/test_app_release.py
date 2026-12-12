@@ -19,7 +19,6 @@ from fastapi.responses import JSONResponse
 
 from app_release_util import archive_name, public, publish, releases_dir, write_manifest
 from harness import MOUNT_PREFIX, async_test, load_dashboard_plugin, make_env, PLUGIN_ROOT
-from hejo_app.app_release import ArchiveTruncated
 from hejo_app.constants import APP_RELEASE_CHUNK_BYTES, APP_RELEASE_MAX_BYTES
 
 BUILD = "202601010000"
@@ -180,8 +179,10 @@ async def test_edge_valid_releases_are_accepted(tmp_path, setup):
 
 
 # -- 내려받기 ------------------------------------------------------------------------------------------------------
-async def _raw_get(app: FastAPI, path: str, query: str) -> tuple[int, dict[str, str], list[bytes]]:
-    """ASGI 앱을 직접 불러 본문 조각(`http.response.body` 메시지)을 하나씩 모은다."""
+async def _raw_get(app: FastAPI, path: str, query: str,
+                   on_chunk: Callable[[int], None] | None = None) -> tuple[int, dict[str, str], list[bytes], bool]:
+    """ASGI 앱을 직접 불러 본문 조각(`http.response.body` 메시지)을 하나씩 모은다. 돌려주는 마지막 값은 응답을 끝맺었는지
+    (`more_body`가 거짓인 본문 메시지를 보냈는지)다. `on_chunk(n)`은 n번째 조각을 받은 직후 불린다."""
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "GET",
         "scheme": "http", "path": MOUNT_PREFIX + path, "raw_path": (MOUNT_PREFIX + path).encode(), "root_path": "",
@@ -189,7 +190,7 @@ async def _raw_get(app: FastAPI, path: str, query: str) -> tuple[int, dict[str, 
         "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 9119),
     }
     sent = False
-    status, headers, chunks = 0, {}, []
+    status, headers, chunks, completed = 0, {}, [], False
 
     async def receive() -> dict:
         nonlocal sent
@@ -201,15 +202,20 @@ async def _raw_get(app: FastAPI, path: str, query: str) -> tuple[int, dict[str, 
         return {"type": "http.disconnect"}
 
     async def send(message: dict) -> None:
-        nonlocal status, headers
+        nonlocal status, headers, completed
         if message["type"] == "http.response.start":
             status = message["status"]
             headers = {k.decode().lower(): v.decode() for k, v in message["headers"]}
-        elif message["type"] == "http.response.body" and message.get("body"):
-            chunks.append(message["body"])
+        elif message["type"] == "http.response.body":
+            if message.get("body"):
+                chunks.append(message["body"])
+                if on_chunk is not None:
+                    on_chunk(len(chunks))
+            if not message.get("more_body", False):
+                completed = True
 
     await app(scope, receive, send)
-    return status, headers, chunks
+    return status, headers, chunks, completed
 
 
 @async_test
@@ -217,8 +223,8 @@ async def test_archive_streams_exact_bytes_in_chunks_with_headers(tmp_path):
     content = os.urandom(APP_RELEASE_CHUNK_BYTES * 2 + 12345)
     async with make_env(tmp_path / "h") as env:
         manifest = publish(env.home, content)
-        status, headers, chunks = await _raw_get(env.app, ARCHIVE, f"build={BUILD}")
-        assert status == 200
+        status, headers, chunks, completed = await _raw_get(env.app, ARCHIVE, f"build={BUILD}")
+        assert status == 200 and completed
         assert headers["content-type"] == "application/zip"
         assert headers["content-length"] == str(len(content))
         assert headers["cache-control"] == "private, no-store"
@@ -278,10 +284,34 @@ async def test_open_download_survives_republish_and_truncation_breaks_the_stream
         release, chunks, close = await svc.app_release_archive({"build": "202601030000"})
         with open(releases_dir(env.home) / archive_name("0.1.0", "202601030000"), "r+b") as fh:
             fh.truncate(10)
-        with pytest.raises(ArchiveTruncated):
-            async for _ in chunks:
-                pass
+        body = b"".join([c async for c in chunks])  # 예외 없이 일찍 끝난다
+        assert body == content[:10]
         close()
+
+
+@async_test
+async def test_archive_truncated_after_the_response_started_ends_short_without_exception_or_path(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    content = os.urandom(APP_RELEASE_CHUNK_BYTES * 3)
+    async with make_env(tmp_path / "h") as env:
+        publish(env.home, content)
+        archive = releases_dir(env.home) / archive_name("0.1.0", BUILD)
+
+        def cut(n: int) -> None:
+            if n == 1:  # 첫 조각을 보낸 뒤 파일이 짧아진다
+                with open(archive, "r+b") as fh:
+                    fh.truncate(APP_RELEASE_CHUNK_BYTES + 10)
+
+        status, headers, chunks, completed = await _raw_get(env.app, ARCHIVE, f"build={BUILD}", on_chunk=cut)
+        assert status == 200 and headers["content-length"] == str(len(content))
+        assert b"".join(chunks) == content[:APP_RELEASE_CHUNK_BYTES + 10]
+        assert not completed  # 끝맺지 않는다: 서버가 연결을 끊고 클라이언트는 짧은 본문을 크기로 알아챈다
+        messages = [r.getMessage() for r in caplog.records]
+        assert messages.count("앱 릴리스를 쓸 수 없음: 사유 archive_truncated") == 1
+        assert not any(r.exc_info for r in caplog.records)
+        text = "\n".join(messages)
+        for leak in (str(env.home), str(tmp_path), "app-releases", ".zip", "Traceback"):
+            assert leak not in text, leak
 
 
 # -- 재시작 없는 반영·쓰지 않음·로그 ----------------------------------------------------------------------------------
