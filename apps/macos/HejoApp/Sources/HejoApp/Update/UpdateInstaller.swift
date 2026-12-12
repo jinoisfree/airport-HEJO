@@ -95,30 +95,41 @@ enum HelperScript {
     static let waitSeconds = HelperTimings.standard.appExit
 
     /// 고정 본문. 변수는 `render`가 맨 위에 따옴표 친 값으로 넣는다. 명령의 오류 출력은 버린다(경로가 로그에 남지 않게).
-    /// `running_from`은 실행 파일 경로가 그 번들 안인 프로세스가 있는지 본다(`ps` 목록에서 글자 그대로 찾는다:
-    /// 경로의 공백·`$`·`.`을 정규식으로 해석하지 않고, 찾는 글자가 자기 명령 줄에 들어가지 않는다).
+    /// `running_from`은 실행 파일 경로가 그 번들의 `Contents/MacOS/` 안인 프로세스가 있는지 본다. 인자는 보지 않는다
+    /// (`ps -o comm=`: 프로세스마다 인자 없이 실행 경로 한 줄. macOS가 앱을 띄우면 실행 파일의 전체 경로다).
+    /// 어느 줄이 그 글자로 시작하는지를 글자 그대로 비교한다
+    /// (경로의 공백·따옴표·`$`·`(`·`[`·`*`를 패턴으로 해석하지 않는다).
+    /// `finish`는 실패로 끝날 때 설치된 앱 자리에 번들이 있는데 거기서 도는 프로세스가 없으면 그 앱을 다시 연다
+    /// (도우미가 그만둬서 앱이 하나도 떠 있지 않게 되는 일이 없게).
     static let body = #"""
     log() { printf '%s hejo-update: %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"; }
 
     exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+    NL='
+    '
+
     running_from() {
-      list=$(/bin/ps -axww -o command= 2>/dev/null)
-      case "$list" in
-        *"$1/Contents/MacOS/"*) return 0 ;;
+      list=$(/bin/ps -axww -o comm= 2>/dev/null)
+      case "$NL$list" in
+        *"$NL$1/Contents/MacOS/"*) return 0 ;;
       esac
       return 1
+    }
+
+    reopen_old() {
+      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
     }
 
     finish() {
       if exists "$STAGED"; then /bin/rm -rf "$STAGED" 2>/dev/null; fi
       /bin/rm -rf "$WORK_DIR" 2>/dev/null
+      if [ "$2" -ne 0 ] && [ -d "$TARGET" ] && ! running_from "$TARGET"; then
+        log "설치된 앱 다시 열기"
+        reopen_old
+      fi
       log "끝: $1"
       exit "$2"
-    }
-
-    reopen_old() {
-      "$OPEN_TOOL" "$TARGET" >/dev/null 2>&1 || log "이전 앱을 다시 열지 못했다"
     }
 
     restore() {
@@ -130,10 +141,7 @@ enum HelperScript {
         if exists "$STAGED"; then finish "새 앱을 치우지 못했다(숨은 백업이 남아 있다)" 2; fi
         if ! /bin/mv "$TARGET" "$STAGED" 2>/dev/null; then finish "새 앱을 치우지 못했다(숨은 백업이 남아 있다)" 2; fi
       fi
-      if /bin/mv "$BACKUP" "$TARGET" 2>/dev/null; then
-        reopen_old
-        finish "이전 버전으로 되돌렸다" 1
-      fi
+      if /bin/mv "$BACKUP" "$TARGET" 2>/dev/null; then finish "이전 버전으로 되돌렸다" 1; fi
       finish "이전 앱을 되돌리지 못했다(숨은 백업이 남아 있다)" 2
     }
 
@@ -146,23 +154,20 @@ enum HelperScript {
     done
     if running_from "$TARGET"; then finish "다른 HEJO가 실행 중이라 그만뒀다" 1; fi
 
-    if [ ! -d "$NEW_APP" ]; then
-      reopen_old
-      finish "새 번들이 없다" 1
-    fi
+    if [ ! -d "$NEW_APP" ]; then finish "새 번들이 없다" 1; fi
 
     log "새 번들 옮겨 두기"
     if exists "$STAGED"; then /bin/rm -rf "$STAGED" 2>/dev/null; fi
-    if exists "$STAGED"; then reopen_old; finish "지난 새 번들 사본을 지우지 못했다" 1; fi
-    if ! "$DITTO_TOOL" "$NEW_APP" "$STAGED" >/dev/null 2>&1; then reopen_old; finish "새 번들을 옮겨 두지 못했다" 1; fi
+    if exists "$STAGED"; then finish "지난 새 번들 사본을 지우지 못했다" 1; fi
+    if ! "$DITTO_TOOL" "$NEW_APP" "$STAGED" >/dev/null 2>&1; then finish "새 번들을 옮겨 두지 못했다" 1; fi
     "$XATTR_TOOL" -dr com.apple.quarantine "$STAGED" >/dev/null 2>&1 || true
-    if ! "$CODESIGN_TOOL" --verify --deep --strict "$STAGED" >/dev/null 2>&1; then reopen_old; finish "새 앱 서명 확인 실패" 1; fi
+    if ! "$CODESIGN_TOOL" --verify --deep --strict "$STAGED" >/dev/null 2>&1; then finish "새 앱 서명 확인 실패" 1; fi
     if exists "$BACKUP"; then /bin/rm -rf "$BACKUP" 2>/dev/null; fi
-    if exists "$BACKUP"; then reopen_old; finish "지난 백업을 지우지 못했다" 1; fi
+    if exists "$BACKUP"; then finish "지난 백업을 지우지 못했다" 1; fi
 
     if running_from "$TARGET"; then finish "다른 HEJO가 실행 중이라 그만뒀다" 1; fi
     log "바꿔 끼우기"
-    if ! /bin/mv "$TARGET" "$BACKUP" 2>/dev/null; then reopen_old; finish "기존 앱을 옮기지 못했다" 1; fi
+    if ! /bin/mv "$TARGET" "$BACKUP" 2>/dev/null; then finish "기존 앱을 옮기지 못했다" 1; fi
     if exists "$TARGET"; then restore "기존 앱 자리가 비지 않았다"; fi
     /bin/mv "$STAGED" "$TARGET" 2>/dev/null || restore "새 번들을 넣지 못했다"
     if running_from "$BACKUP"; then restore "이전 앱이 실행 중이다"; fi
