@@ -170,6 +170,21 @@ def _start_key(project_id: str, client_message_id: str) -> str:
     return f"{START_KEY_PREFIX}{project_id}:{client_message_id}"
 
 
+def _live_start_record(value: str | None, cutoff: str) -> dict[str, Any] | None:
+    """시작 멱등 기록 값을 읽는다. 없거나, 읽을 수 없거나, 만든 시각이 `cutoff` 이전(24시간 지남)이면 None(없는 것으로 취급)."""
+    if value is None:
+        return None
+    try:
+        record = json.loads(value)
+        created = record["created_at"]
+        record["response"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(created, str) or created <= cutoff:
+        return None
+    return record
+
+
 class Service:
     def __init__(
         self,
@@ -617,16 +632,15 @@ class Service:
         )
         return flight_no
 
+    def _start_record_cutoff(self) -> str:
+        return format_ts(self.clock.now() - timedelta(seconds=CLIENT_MESSAGE_TTL_SECONDS))
+
     def _sweep_start_records(self) -> None:
         """만든 지 24시간(`CLIENT_MESSAGE_TTL_SECONDS`)이 지난 시작 멱등 기록을 지운다. 읽을 수 없는 기록도 지운다."""
-        cutoff = format_ts(self.clock.now() - timedelta(seconds=CLIENT_MESSAGE_TTL_SECONDS))
+        cutoff = self._start_record_cutoff()
         expired: list[str] = []
         for row in self.store.all("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?", (len(START_KEY_PREFIX), START_KEY_PREFIX)):
-            try:
-                created = json.loads(row["value"])["created_at"]
-            except (ValueError, TypeError, KeyError):
-                created = None
-            if not isinstance(created, str) or created <= cutoff:
+            if _live_start_record(row["value"], cutoff) is None:
                 expired.append(row["key"])
         if expired:
             with self.store.txn():
@@ -636,9 +650,10 @@ class Service:
     def start_topic(self, project_id: str, body: Any) -> dict[str, Any]:
         """`POST /projects/{project_id}/topics/start`(계약 6절 **주제와 첫 글 한 번에 만들기**).
 
-        본문 검사 → 멱등 조회 → 프로젝트·받는 직원·첨부 검사 → 파일 쓰기 → 한 트랜잭션(편명·주제·첨부 행·메시지·전달·세션·제목 대기
-        표시·멱등 기록, 응답 본문도 이 안에서 만든다) → 커밋 → 이벤트·전달 실행 예약. 4xx는 커밋 전에만 난다. 어느 단계든 실패하면
-        이 요청이 쓴 파일을 모두 지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다).
+        본문 검사 → 프로젝트 확인 → 멱등 조회 → 받는 직원·첨부 검사 → (검사를 모두 통과한 뒤에만) 오래된 첨부 정리 → 파일 쓰기 →
+        한 트랜잭션(만료된 시작 기록 정리·편명·주제·첨부 행·메시지·전달·세션·제목 대기 표시·멱등 기록, 응답 본문도 이 안에서 만든다)
+        → 커밋 → 이벤트·전달 실행 예약. 4xx는 커밋 전에만 나고 아무것도 바꾸지 않는다. 어느 단계든 실패하면 이 요청이 쓴 파일을 모두
+        지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다). 커밋 뒤에는 어떤 경우에도 전달 실행이 예약된다.
         """
         body = _require_object(body)
         _only_fields(body, {"text", "to", "attachments", "client_message_id"})
@@ -654,13 +669,14 @@ class Service:
         for item in raw_items:
             _only_fields(item, {"name", "mime", "data_base64"})
             fields.append(_attachment_fields(item))
-        # 멱등 조회: 24시간이 지난 기록은 지우고(다음 시작 요청 때), 남은 기록이 있으면 처음 응답 그대로(이벤트 없음)
-        self._sweep_start_records()
-        if client_message_id is not None:
-            saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project_id, client_message_id),))
-            if saved is not None:
-                return json.loads(saved)["response"]
+        # 프로젝트 확인을 멱등 조회보다 먼저 한다: 없는 프로젝트는 키 모양과 무관하게 404다(만든 프로젝트 id에는 `:`가 없다, ids.py).
         project = self._project_row(project_id)
+        # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
+        if client_message_id is not None:
+            saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
+            record = _live_start_record(saved, self._start_record_cutoff())
+            if record is not None:
+                return record["response"]
         recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
         kinds = [_attachment_kind(mime) for _name, mime, _encoded in fields]
         _check_attachment_counts(kinds)
@@ -677,6 +693,7 @@ class Service:
             now = self.store.now_ts()
             topic_id = new_id("topic")
             with self.store.txn():
+                self._sweep_start_records()  # 만료된 기록만 지운다(같은 키의 만료 기록 자리에 새 기록을 넣을 수 있게). 실패하면 함께 되돌려진다.
                 self._insert_topic(topic_id, project["id"], topic_title.derive_title(text), now)
                 for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
@@ -693,8 +710,10 @@ class Service:
             attachments_mod.remove_files(self.store, written)
             raise
         # -- 커밋 뒤: 여기서 난 오류는 5xx다(만든 것은 그대로 남고, 같은 키의 재전송은 처음 응답을 받는다). --
-        self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
-        self.engine.schedule_after_send(message_id, delivery_ids)  # 사용자 message.created → 전달 실행(11.4절 3번부터)
+        try:
+            self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
+        finally:  # 알림이 실패해도 전달은 반드시 예약한다(같은 키의 재전송은 저장된 응답만 돌려주므로 여기서 놓치면 전달이 영영 queued다)
+            self.engine.schedule_after_send(message_id, delivery_ids)  # 사용자 message.created → 전달 실행(11.4절 3번부터)
         return response
 
     def get_topic(self, topic_id: str) -> dict[str, Any]:

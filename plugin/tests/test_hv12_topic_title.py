@@ -284,6 +284,41 @@ async def test_t02_03_answer_without_mark_is_untouched_char_by_char(hermes_home)
         assert renamed(events) == [] and pending(env, data["topic"]["id"]) and title_of(env, data["topic"]["id"]) == "메일 확인해 줘"
 
 
+@async_test
+async def test_review_whitespace_chunk_then_completion_text_with_mark_is_stripped_and_applied(hermes_home):
+    """공백뿐인 조각만 오고 완료 본문에 표식이 있으면: 조각 쪽 판정이 나지 않았으므로 완료 본문에서 표식을 떼고 제목을 적용한다."""
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        env.fake.script("mira", Delta("\n"), Complete(text="[[주제: X]]\n답"))
+        queue = env.runtime.bus.subscribe()
+        data = await start(env, pid)
+        await env.idle()
+        events = drain(queue)
+        tid = data["topic"]["id"]
+        reply = reply_of(env, data["deliveries"][0]["id"])
+        done = completed_of(events, reply["id"])
+        assert reply["text"] == "답" and len(done) == 1 and done[0]["message"]["text"] == "답"
+        assert no_mark_anywhere(events)
+        assert len(renamed(events)) == 1 and title_of(env, tid) == "X" and not pending(env, tid)
+
+
+@async_test
+async def test_review_whitespace_chunk_then_completion_text_without_mark_is_unchanged(hermes_home):
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        raw = "그냥 답이에요\n둘째 줄"
+        env.fake.script("mira", Delta("\n"), Complete(text=raw))
+        queue = env.runtime.bus.subscribe()
+        data = await start(env, pid)
+        await env.idle()
+        events = drain(queue)
+        tid = data["topic"]["id"]
+        reply = reply_of(env, data["deliveries"][0]["id"])
+        done = completed_of(events, reply["id"])
+        assert reply["text"] == raw and len(done) == 1 and done[0]["message"]["text"] == raw
+        assert renamed(events) == [] and pending(env, tid) and title_of(env, tid) == "메일 확인해 줘"
+
+
 # -- T-02-04 제목은 답이 끝나기 전에 바뀐다 -------------------------------------------------------------------------
 @async_test
 async def test_t02_04_title_changes_before_the_answer_completes(hermes_home):

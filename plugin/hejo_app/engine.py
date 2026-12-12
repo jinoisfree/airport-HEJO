@@ -313,9 +313,14 @@ class Engine:
         """완료 이벤트 직전: 보류를 풀고, 완료 본문이 있으면 그 본문에서도 표식 줄을 뗀다(조각 없이 완료 본문만 온 경우 여기서 제목을 적용)."""
         if st.mark is None:
             return ev
-        streamed = st.mark.head != ""  # 조각으로 받은 글이 있으면 표식 판정은 이미 조각에서 끝났다
-        self._flush_mark(d, st)
+        # 조각 쪽 판정이 확정됐으면(표식 아님으로 정해져 조각을 내보냈거나, 표식 줄을 이미 알아봤으면) 그 판정을 따른다.
+        # 공백뿐이거나 덜 온 앞부분만 붙잡혀 있어 판정이 나지 않았으면 완료 본문이 기준이다.
+        streamed = st.mark.done or st.mark.title_seen
         text = ev.get("text")
+        if not streamed and text:
+            st.mark.done = True  # 붙잡아 둔 앞부분은 내보내지 않는다(완료 본문이 답 전체이고 저장 본문을 대신한다)
+        else:
+            self._flush_mark(d, st)
         if not text:
             return ev
         if streamed and not st.mark.title_seen:

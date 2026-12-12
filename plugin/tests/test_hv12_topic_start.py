@@ -90,6 +90,7 @@ async def test_t01_01_text_only_creates_topic_first_message_and_one_lead_deliver
         assert data["recipient_rule"] == "lead"
         assert [(d["recipient_profile"], d["state"], d["message_id"]) for d in data["deliveries"]] == [("mira", "queued", message["id"])]
         assert env.runtime.store.scalar("SELECT value FROM meta WHERE key = ?", (pending_key(topic["id"]),)) == "1"
+        assert env.runtime.store.scalar("SELECT value FROM meta WHERE key = ?", ("topic_title_pending:" + topic["id"],)) == "1"  # 리터럴 접두
         assert meta_keys(env, "topic_start:") == []  # client_message_id가 없으면 멱등 기록도 없다
         await env.idle()
         turns = env.fake.calls_of("run_turn")
@@ -423,6 +424,119 @@ async def test_t01_08_project_delete_removes_start_records_and_pending_marks(her
         await env.ok(await env.delete(f"/projects/{pid}"))
         assert meta_keys(env, "topic_start:") == [f"topic_start:{other}:cmid_del"]
         assert meta_keys(env, "topic_title_pending:") == [pending_key(b["topic"]["id"])]
+
+
+# -- 검토 권고 반영 --------------------------------------------------------------------------------------------------
+@async_test
+async def test_review_announce_failure_after_commit_still_runs_delivery_once(hermes_home, monkeypatch):
+    """커밋 뒤 `announcer.topic`이 예외를 내도 전달 실행은 예약된다(응답은 500). 같은 키 재전송은 처음 201이고 턴은 한 번뿐이다."""
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        env.fake.script("mira", Delta("답입니다"), Complete())
+        service = env.runtime.service
+        real_topic = service.announcer.topic
+        calls: list[str] = []
+
+        def failing_topic(topic_id: str, *args: Any, **kwargs: Any):
+            calls.append(topic_id)
+            if len(calls) == 1:
+                raise RuntimeError("주입한 알림 실패")
+            return real_topic(topic_id, *args, **kwargs)
+
+        monkeypatch.setattr(service.announcer, "topic", failing_topic)
+        body = {"text": "알림 실패", "client_message_id": "cmid_announce"}
+        r = await start(env, pid, body)
+        assert (r.status_code, r.json()["error"]["code"]) == (500, "internal_error")
+        await env.idle()
+        store = env.runtime.store
+        turns = env.fake.calls_of("run_turn")
+        assert len(turns) == 1
+        assert [row["state"] for row in store.all("SELECT state FROM deliveries")] == ["done"]
+        record = json.loads(store.scalar("SELECT value FROM meta WHERE key = ?", (f"topic_start:{pid}:cmid_announce",)))
+        again = await start(env, pid, body)
+        assert again.status_code == 201 and again.json() == record["response"]
+        await env.idle()
+        assert len(env.fake.calls_of("run_turn")) == 1
+        assert store.scalar("SELECT COUNT(*) FROM topics WHERE project_id = ?", (pid,)) == 1
+
+
+@async_test
+async def test_review_missing_project_with_colon_is_404_not_a_replay(hermes_home):
+    """`P`에 키 `foo:bar`로 시작한 뒤 `P:foo`에 키 `bar`로 보내면 저장 키 모양은 같지만 없는 프로젝트이므로 404이고 아무것도 만들지 않는다."""
+    async with make_env(hermes_home) as env:
+        pid = await make_project(env)
+        assert ":" not in pid
+        await env.ok(await start(env, pid, {"text": "처음", "client_message_id": "foo:bar"}), 201)
+        await env.idle()
+        before = snapshot(env)
+        queue = env.runtime.bus.subscribe()
+        r = await start(env, f"{pid}:foo", {"text": "처음", "client_message_id": "bar"})
+        assert (r.status_code, r.json()["error"]["code"]) == (404, "project_not_found")
+        await asyncio.sleep(0.05)
+        await env.idle()
+        assert snapshot(env) == before and drain(queue) == []
+        assert len(env.fake.calls_of("run_turn")) == 1
+
+
+async def _expired_world(env) -> tuple[str, str, dict[str, Any]]:
+    """만료된 시작 기록 1개와 보관 기간(7일)이 지난 첨부 1개(행·파일)가 있는 상태를 만든다. (담당 있는 프로젝트, 담당 없는 프로젝트, 첫 응답)."""
+    pid = await make_project(env)
+    no_lead = await make_project(env, lead=None, name="담당 없음")
+    first = await env.ok(await start(env, pid, {
+        "text": "오래된 것", "client_message_id": "cmid_old",
+        "attachments": [{"name": "a.txt", "mime": "text/plain", "data_base64": b64(TXT)}]}), 201)
+    await env.idle()
+    env.clock.advance(8 * 24 * 3600)
+    store = env.runtime.store
+    assert meta_keys(env, "topic_start:") == [f"topic_start:{pid}:cmid_old"]
+    assert store.scalar("SELECT COUNT(*) FROM attachments") == 1
+    assert len(list(attachments_mod.attachments_dir(store).iterdir())) == 1
+    return pid, no_lead, first
+
+
+@async_test
+async def test_review_rejections_leave_expired_records_and_old_attachments_alone(hermes_home):
+    """4xx 5종은 만료된 시작 기록·오래된 첨부도 정리하지 않는다(`meta` 행, 첨부 행·파일이 요청 전과 같다)."""
+    async with make_env(hermes_home) as env:
+        pid, no_lead, _first = await _expired_world(env)
+        half = b"\1" * (ATTACHMENT_MAX_BYTES // 2 + 1)
+        cases = [
+            (no_lead, {"text": "할 일", "client_message_id": "cmid_old"}, 422, "no_recipient"),
+            (pid, {"text": "할 일", "to": ["nova"], "client_message_id": "cmid_old"}, 422, "not_a_member"),
+            (pid, {"text": "  \n\t ", "client_message_id": "cmid_old"}, 400, "invalid_request"),
+            (pid, {"text": "할 일", "client_message_id": "cmid_old", "attachments": [
+                {"name": f"큰{i}.bin", "mime": "application/octet-stream", "data_base64": b64(half)} for i in range(2)]},
+             413, "attachment_too_large"),
+            ("proj_missing", {"text": "할 일", "client_message_id": "cmid_old"}, 404, "project_not_found"),
+        ]
+        for target, body, status, code in cases:
+            before = snapshot(env)
+            r = await start(env, target, body)
+            assert (r.status_code, r.json()["error"]["code"]) == (status, code), r.text
+            await env.idle()
+            assert snapshot(env) == before, code
+        assert meta_keys(env, "topic_start:") == [f"topic_start:{pid}:cmid_old"]
+        assert env.runtime.store.scalar("SELECT COUNT(*) FROM attachments") == 1
+
+
+@async_test
+async def test_review_successful_start_sweeps_expired_and_expired_key_makes_new_topic(hermes_home):
+    """같은 상태에서 정상 요청: 만료된 시작 기록이 지워지고(같은 키 재전송은 새 주제), 오래된 첨부도 그때 정리된다."""
+    async with make_env(hermes_home) as env:
+        pid, _no_lead, first = await _expired_world(env)
+        other = await env.ok(await start(env, pid, {
+            "text": "다른 키", "client_message_id": "cmid_new",
+            "attachments": [{"name": "b.txt", "mime": "text/plain", "data_base64": b64(TXT)}]}), 201)
+        await env.idle()
+        store = env.runtime.store
+        assert meta_keys(env, "topic_start:") == [f"topic_start:{pid}:cmid_new"]  # 만료 기록은 지워졌다
+        assert store.scalar("SELECT COUNT(*) FROM attachments") == 1  # 오래된 첨부는 정리되고 새 첨부 하나
+        assert store.scalar("SELECT COUNT(*) FROM attachments WHERE topic_id = ?", (first["topic"]["id"],)) == 0
+        assert len(list(attachments_mod.attachments_dir(store).iterdir())) == 1
+        again = await env.ok(await start(env, pid, {"text": "오래된 것", "client_message_id": "cmid_old"}), 201)
+        assert again["topic"]["id"] not in (first["topic"]["id"], other["topic"]["id"])
+        await env.idle()
+        assert sorted(meta_keys(env, "topic_start:")) == sorted([f"topic_start:{pid}:cmid_new", f"topic_start:{pid}:cmid_old"])
 
 
 # -- T-01-09 계약 예시와 점검 도구 ------------------------------------------------------------------------------------
