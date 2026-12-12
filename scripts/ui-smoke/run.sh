@@ -561,20 +561,23 @@ test_H1() {
 
 test_C4() {
   need_login || { skip_all_login C4; return; }
-  local title="smoke-newtopic-$SFX" before
+  # hejo-v1-2: 새 주제는 제목 대신 "무엇을 할까요?" 카드에 쓴 글로 시작한다. 제목은 임시 제목(글 첫 줄 앞 40자)이거나
+  # 직원이 정한 값이라 제목으로 찾지 않고, 그 글이 첫 사용자 메시지인 주제로 찾는다.
+  local text="smoke-newtopic-$SFX" before
+  local q="select count(*) from topics t join messages m on m.topic_id = t.id where t.project_id='$(sq "$PA")' and m.seq = 1 and m.author_kind = 'user' and m.text='$(sq "$text")'"
   before=$(dbq "select count(*) from topics where project_id='$(sq "$PA")'" | head -n 1)
   a_press role=AXButton "text=+ New Topic" || { rec FAIL C4 "'+ New Topic' 를 누르지 못함"; return; }
-  a_wait 8 role=AXButton "text=만들기" || { rec FAIL C4 "새 주제 카드가 열리지 않음"; dbg_tree C4; return; }
-  a_set "$title" role=AXTextField "text=주제 제목" || { rec FAIL C4 "제목 입력 실패"; return; }
+  a_wait 8 role=AXButton "text=보내기" || { rec FAIL C4 "새 주제 카드가 열리지 않음"; dbg_tree C4; return; }
+  a_set "$text" "role=AXTextField|AXTextArea" "text=할 일 입력" || { rec FAIL C4 "글 입력 실패"; return; }
   sleep 0.4
-  a_press role=AXButton "text=만들기" || { rec FAIL C4 "'만들기' 가 눌리지 않음(비활성?)"; dbg_tree C4; return; }
-  if ! db_wait_eq 10 "select count(*) from topics where title='$(sq "$title")' and project_id='$(sq "$PA")'" 1; then
-    rec FAIL C4 "POST /projects/{id}/topics 결과(topics 행)가 DB에 없음"; dbg_tree C4; return
+  a_press role=AXButton "text=보내기" || { rec FAIL C4 "'보내기' 가 눌리지 않음(비활성?)"; dbg_tree C4; return; }
+  if ! db_wait_eq 10 "$q" 1; then
+    rec FAIL C4 "POST /projects/{id}/topics/start 결과(첫 글이 그 글인 topics 행)가 DB에 없음"; dbg_tree C4; return
   fi
   local code
-  code=$(dbq "select 'HJ' || printf('%03d', flight_no) from topics where title='$(sq "$title")'" | head -n 1)
+  code=$(dbq "select 'HJ' || printf('%03d', t.flight_no) from topics t join messages m on m.topic_id = t.id where t.project_id='$(sq "$PA")' and m.seq = 1 and m.text='$(sq "$text")'" | head -n 1)
   if a_wait 10 "text~탑승권 $code,"; then
-    rec PASS C4 "새 주제 만들기 → DB 에 $code 생성(이전 ${before}개 → 추가), 바로 선택되어 채팅 머리에 표시"
+    rec PASS C4 "새 주제 시작 → DB 에 $code 생성(이전 ${before}개 → 추가, 첫 글 일치), 바로 선택되어 채팅 머리에 표시"
   else
     rec FAIL C4 "DB 에는 생겼으나($code) 화면에서 선택·표시되지 않음"; dbg_tree C4
   fi

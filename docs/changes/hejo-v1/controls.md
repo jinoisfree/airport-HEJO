@@ -18,7 +18,7 @@
 | C1 | 가운데 직원 줄 마지막 칸 | ＋ → 직원 입장·퇴장 팝오버 | (10단계 추가 4) `GET /agents` 목록, 입장 `POST /projects/{id}/members`, 퇴장 확인 → `DELETE /projects/{id}/members/{p}`(409 안내), '새 직원 고용은 설정 › 직원' 링크. 고용은 S26으로 옮김 |
 | C2 | 출발 안내판 | ALL·ACTIVE·DONE | `filter` 바꿔 첫 페이지 다시 요청, 카운트 표시 |
 | C3 | 출발 안내판 | 주제 행 클릭 | 주제 선택, 메시지 최신 페이지 요청, 설정·컨텍스트 조회 |
-| C4 | 출발 안내판 | ＋ 새 주제 → 만들기 | `POST /projects/{id}/topics` → 맨 위에 HJxxx로 추가·선택 |
+| C4 | 출발 안내판 | ＋ 새 주제 → "무엇을 할까요?" 카드에 글을 쓰고 보내기 | `POST /projects/{id}/topics/start` → 맨 위에 HJxxx로 추가·선택, 쓴 글이 첫 글. 제목은 받은 직원이 정한다(hejo-v1-2) |
 | C5 | 직원 카드 | (빠짐 후보) 해제·담당 지정 | AC4: API는 있으나 화면 조작이 없다 → 6단계에서 카드 메뉴(담당 지정·해제·프로젝트에서 빼기) 추가 |
 | C6 | 프로젝트 | (빠짐 후보) 이름 수정·삭제 | AC4: 화면 조작 없음 → GATES 박스 메뉴(이름 바꾸기·삭제 확인) 추가 |
 | C7 | 주제 | (빠짐 후보) 보관 | AC4: 화면 조작 없음 → 탑승권 머리 메뉴(보관) 추가 |
@@ -59,7 +59,7 @@
 | G3 | 동작 | `createProject` → `insertAtEnd`·선택 | 시험 |
 | G4 | 동작(로컬) | `GatesView` 검색 토글 | 시험 |
 | C1 | 동작 | `addMembers`·`removeMember(projectID: selectedProjectID)`(10단계 추가 4, 고용은 S26) | 시험 |
-| C2·C3·C4 | 동작 | `setFilter`·`selectTopic`·`createTopic` | 시험 |
+| C2·C3·C4 | 동작 | `setFilter`·`selectTopic`·`sendTopicStart` | 시험 |
 | C5·C6·C7 | **없음** | 직원 카드·프로젝트 박스·탑승권 머리에 조작 없음(`CenterView`·`GatesView`) | 아래 설계 |
 | C8 | **없음** | 직원 카드에 누르는 동작 없음 | 아래 설계 |
 | H1·H2 | 동작 | `respond(to:choice:)`·`respond(to:answers:)`, 409 처리 | 시험 |
