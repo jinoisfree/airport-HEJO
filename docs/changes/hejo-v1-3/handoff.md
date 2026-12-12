@@ -1,6 +1,6 @@
 # hejo-v1-3 인계서: 채팅 진행 표시 정리와 직원 이름 강조
 
-보완 1 (2026-12-12, 계획 검증 1회차 지적 5건 수용: 8절 시험을 실제로 그린 결과로 확인하게 고치고 AC-04 시험과 명령별 작업 폴더를 더했다). 처분은 [plan-review.md](plan-review.md).
+보완 1 (2026-12-12, 계획 검증 1회차 지적 5건 수용: 8절 시험을 실제로 그린 결과로 확인하게 고치고 AC-04 시험과 명령별 작업 폴더를 더했다). 보완 2 (2026-12-12, 2회차 지적 2건 수용: 상태별 문구 확인과 실제 `MessageRow` 머리줄 관측을 더했다). 처분은 [plan-review.md](plan-review.md).
 
 - 작업 ID: hejo-v1-3. 진행 방식: 병렬개발(현재 대화 위임). 작성일 2026-12-12. 상태: 사용자 승인(11번).
 - base_commit: 이 인계서를 담은 `docs:` 커밋(브랜치 `hejo/v1`, 그 부모는 `8e1f357a459769e0df3f512bb48c6d7512eccc45`). 시작할 때 `git rev-parse HEAD`와 `git status --short`를 기록한다.
@@ -58,6 +58,9 @@ enum AgentRowRules {
     static let timeFontSize: CGFloat    // 11
     /// 직원 메시지의 글 말풍선을 그릴지. streaming이고 보일 글이 비었을 때만 false.
     static func showsTextBubble(for message: Message) -> Bool
+    /// 말풍선 안 상태 글. failed는 "답하지 못했어요"(+ " · " + error.message), cancelled는 "중단됨", 그 밖은 nil.
+    /// 지금 MessageRow.stateLine의 문구를 그대로 옮기고 뷰 쪽 것은 지운다.
+    static func stateLine(for message: Message) -> String?
 }
 
 /// 직원 메시지 머리줄(사진 · 이름 · 시각). `ChatView.swift`에 두고 `MessageRow.agentRow`가 쓴다.
@@ -78,6 +81,7 @@ extension WorkLineMetrics {
 | 경로 | 판정 | 내용 |
 | --- | --- | --- |
 | `MessageRow.textBubble` | 유지 | 그리는 조건만 `AgentRowRules.showsTextBubble`로 건다 |
+| `MessageRow.stateLine` | 통합 | 문구를 `AgentRowRules.stateLine(for:)`로 옮기고 뷰 쪽 것은 지운다(문구는 그대로) |
 | `MessageRow.agentRow` 머리줄(`AvatarView(size: 18)` + 한 `Text`) | 교체 | 사진 22pt, 이름·시각을 글 둘로 나눠 색·크기를 따로 준다 |
 | `WorkLine.current`의 `AvatarView(size: 14)` | 제거 | 쓰는 곳이 이 한 줄뿐이다. `WorkLine`의 `name` 인자는 접근성·호출부 변경을 피하려 그대로 둔다(쓰이지 않게 되면 지우고 호출부·시험도 함께 고친다. 갈래 B가 `ChatView.swift`를 고칠 수 없으므로 **인자는 남긴다**) |
 | `WorkLine.stepIndent` | 통합 | `WorkLineMetrics.stepIndent`로 옮긴다 |
@@ -98,8 +102,8 @@ extension WorkLineMetrics {
 | --- | --- | --- | --- |
 | T-A1 | 01·02·03 | `Tests/HejoAppTests/Terminal/AgentRowTests.swift`(새 파일) | `AgentRowRules.showsTextBubble`: streaming+빈 글 → false. streaming+`"가"` → true. completed·failed·cancelled+빈 글 → 모두 true. streaming+빈 글+`card.markdown` 있음 → true |
 | T-A2 | 01·02 | 같은 파일 | streaming+빈 글 직원 메시지 행: `probe.lastSize == nil`. 같은 메시지에 글 `"안녕"`: `lastSize != nil`. **머리줄과 작업 줄이 남는다**: 빈 글 행 높이 ≥ `AgentRowRules.avatarSize` + (`WorkLine` 하나만 폭 360으로 그린 높이). 글 있는 행 높이 − 빈 글 행 높이 ≥ 20(말풍선만큼만 줄었다) |
-| T-A3 | 03 | 같은 파일 | 빈 글 직원 메시지를 completed·failed·cancelled로 각각 그린다. 셋 다 `probe.lastSize != nil`. **상태 글이 그려진다**: failed의 말풍선 높이 > completed의 말풍선 높이, cancelled의 말풍선 높이 > completed의 말풍선 높이(상태 글 한 줄만큼 높다). failed에 `error.message`를 주면 말풍선 폭이 주지 않았을 때보다 넓다 |
-| T-A4 | 08·09 | 같은 파일 | `AgentMessageHeader`(4절)를 직접 그린다. (가) 치수: `avatarSize == 22`, 이름 `"Atlas"`·시각 없음일 때 머리줄 높이 == 22, 자연 너비 == 22 + 6 + `Text("Atlas").font(.system(size: 12, weight: .semibold))`의 자연 너비(오차 1 이하). 이 값은 11pt 보통 굵기 글의 너비와 달라야 한다(시험에서 두 기준 너비가 다름을 먼저 확인). (나) 이름 색: 이름 `"Atlas"`·시각 없음, 사진 오른쪽(x ≥ 28) 화소만 본다. 다크: 가장 밝은 화소의 밝기 ≥ 200(cardInk 약 230, cardSubtle 약 141). 라이트: 가장 어두운 화소의 밝기 ≤ 60(cardInk 약 23, cardSubtle 약 139). (다) 시각 색: 이름 `""`·시각 `"17:29"`, 같은 영역. 다크: 가장 밝은 화소 100~180. 라이트: 가장 어두운 화소 100~180. (라) 시각 크기: 이름 `""`일 때 자연 너비 − 28 == `Text(" · 17:29").font(.system(size: 11))`의 자연 너비(오차 1 이하). (마) `MessageRow.agentRow`가 이 머리줄을 쓴다: `ChatView.swift` 소스에 `AvatarView(profile: profile, name: name, size: 18)`가 없고 `AgentMessageHeader(`가 있다 |
+| T-A3 | 03 | 같은 파일 | 빈 글 직원 메시지를 completed·failed·cancelled로 각각 그린다. 셋 다 `probe.lastSize != nil`. **상태 글이 그려진다**: failed의 말풍선 높이 > completed의 말풍선 높이, cancelled의 말풍선 높이 > completed의 말풍선 높이(상태 글 한 줄만큼 높다). failed에 `error.message`를 주면 말풍선 폭이 주지 않았을 때보다 넓다. **상태별 문구**: (가) 규칙 `AgentRowRules.stateLine(for:)` — failed → `"답하지 못했어요"`, failed+`error.message == "시간 초과"` → `"답하지 못했어요 · 시간 초과"`, cancelled → `"중단됨"`, completed·streaming → `nil`. (나) 그린 결과 — 빈 글 failed 행의 말풍선 폭 == 24 + `Text("답하지 못했어요").font(.system(size: 11))`의 자연 너비, 빈 글 cancelled 행의 말풍선 폭 == 24 + `Text("중단됨").font(.system(size: 11))`의 자연 너비(각각 오차 2 이하. 24는 말풍선 좌우 여백 12씩). 두 기준 너비가 4 이상 다름을 시험에서 먼저 확인한다(문구가 뒤바뀌면 실패한다). (다) `ChatView.swift`의 `textBubble`이 `AgentRowRules.stateLine`을 쓰고 `MessageRow`에 따로 둔 `stateLine` 문구(`"중단됨"`, `"답하지 못했어요"`)가 `ChatView.swift` 소스에 남지 않는다 |
+| T-A4 | 08·09 | 같은 파일 | `AgentMessageHeader`(4절)를 직접 그린다. (가) 치수: `avatarSize == 22`, 이름 `"Atlas"`·시각 없음일 때 머리줄 높이 == 22, 자연 너비 == 22 + 6 + `Text("Atlas").font(.system(size: 12, weight: .semibold))`의 자연 너비(오차 1 이하). 이 값은 11pt 보통 굵기 글의 너비와 달라야 한다(시험에서 두 기준 너비가 다름을 먼저 확인). (나) 이름 색: 이름 `"Atlas"`·시각 없음, 사진 오른쪽(x ≥ 28) 화소만 본다. 다크: 가장 밝은 화소의 밝기 ≥ 200(cardInk 약 230, cardSubtle 약 141). 라이트: 가장 어두운 화소의 밝기 ≤ 60(cardInk 약 23, cardSubtle 약 139). (다) 시각 색: 이름 `""`·시각 `"17:29"`, 같은 영역. 다크: 가장 밝은 화소 100~180. 라이트: 가장 어두운 화소 100~180. (라) 시각 크기: 이름 `""`일 때 자연 너비 − 28 == `Text(" · 17:29").font(.system(size: 11))`의 자연 너비(오차 1 이하). (마) **실제 `MessageRow`의 머리줄**: completed·글 `"안녕"`·`authorProfile` `"atlas"`인 직원 메시지 행을 공통 방법으로(채팅 폭 600, 불투명 `cardBackground` 바탕) 그려 화소를 본다. 행 맨 위 22pt 띠에서 사진 오른쪽(x ≥ 48: 목록 여백 20 + 사진 22 + 간격 6) 화소만 볼 때, 다크: 가장 밝은 화소의 밝기 ≥ 200. 라이트: 가장 어두운 화소의 밝기 ≤ 60(이름이 cardInk로 그려졌다. 시각은 cardSubtle이라 이 극값에 닿지 않는다). 같은 띠의 x 20~42 구간에 사진 화소가 있다: 띠 아래쪽 4pt(행 위에서 18~22pt)에도 바탕과 밝기가 30 이상 다른 화소가 있다(지름 18이면 없다). (바) 소스: `ChatView.swift`에서 `private var agentRow`부터 `private var textBubble` 앞까지의 글에 `AgentMessageHeader(`가 있고 `AvatarView(`가 없다 |
 | T-A5 | 04 | 같은 파일 + 기존 시험 | 사용자 행: 기존 `ChatBubbleWidthTests.realRowBubbleFollowsChatWidth(author: .user)`가 고치지 않은 채 통과하고, 글 `"안녕"`인 사용자 메시지 행은 `probe.lastSize != nil`. 고객 카드: `CustomerCardRules.layout(for:)`이 값을 주는 카드 메시지(기존 `CustomerChannelTests`의 카드 JSON)를 completed와 streaming+빈 글로 각각 그린다. 둘 다 `probe.lastSize == nil`(글 말풍선을 쓰지 않는다)이고 행 높이 ≥ 22 + (`CustomerCardBubble`만 폭 `BubbleMetrics.cardMaxWidth(rowContentWidth: 560)`으로 그린 높이)(카드가 실제로 그려졌다) |
 | T-B1 | 05 | `Tests/HejoAppTests/Terminal/WorkLineTests.swift`(추가) | `ActivityViews.swift` 소스에 `AvatarView`가 없다 |
 | T-B2 | 06 | 같은 파일 | 규칙: `WorkLineMetrics.stepIndent == 20`, `currentIndent(hasRowsAbove: true) == 20`, `currentIndent(hasRowsAbove: false) == 0`. **실제 시작 위치**(폭 360, 다크, 화소 검사. '글 화소'는 바탕과 밝기가 30 이상 다른 화소): (가) 활동이 없는 streaming 메시지의 작업 줄(한 줄): 글 화소가 있는 가장 왼쪽 x가 3~8(가로 여백 4, 들여쓰기 0). (나) 기존 `s15` 높이 시험과 같은 활동 5개 + `detailed` 설정(이전 1단계 + 지나간 3단계 + 현재 줄): 맨 아래 10pt 띠(현재 줄) 안에서 글 화소가 있는 가장 왼쪽 x가 22~28(4 + 20). (다) 같은 활동 + `off` 설정(지나간 단계 없음): 가장 왼쪽 x가 3~8 |
