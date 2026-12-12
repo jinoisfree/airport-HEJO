@@ -1,0 +1,60 @@
+{
+  "_comment": [
+    "HEJO 플러그인이 기대는 Hermes 공개 표면의 원본(계약 1.7절, ARCHITECTURE 3절). 소비자는 셋이다:",
+    "plugin/tests/test_hermes_boundary.py(실제 import가 imports 안에만 있는지), hejo_app/hermes_gateway.py·runtime.py(실행 중 호환 확인, /health의 hermes),",
+    "scripts/hermes/check_compat.py(후보 Hermes의 plugin_api.json·OpenRPC·메서드 장부와 대조). required=false는 장부 결정이 undecided인 선택 경로다."
+  ],
+  "hermes_min": "1.0.2",
+  "imports": [
+    {"module": "hermes_cli.chat_launch", "name": "hermes_command", "required": true},
+    {"module": "hermes_constants", "name": "get_default_hermes_root", "required": true},
+    {"module": "hermes_constants", "name": "get_process_hermes_home", "required": true},
+    {"module": "hermes_constants", "name": "set_hermes_home_override", "required": true},
+    {"module": "hermes_constants", "name": "reset_hermes_home_override", "required": true},
+    {"module": "hermes_constants", "name": "PROFILE_ID_RE", "required": true},
+    {"module": "hermes_cli.config", "name": "load_config", "required": true},
+    {"module": "hermes_cli.config", "name": "read_user_config_raw", "required": true},
+    {"module": "hermes_cli.config", "name": "atomic_config_write", "required": true},
+    {"module": "hermes_cli.version_info", "name": "hermes_user_agent", "required": true},
+    {"module": "tools.skills_tool", "name": "find_all_skills", "required": true},
+    {"module": "tools.registry", "name": "registry", "required": true},
+    {"module": "persistence_assembly", "name": "open_persistence_reader", "required": true},
+    {"module": "persistence.conversation.sessions", "name": "SessionQuery", "required": true},
+    {"module": "persistence.conversation.sessions", "name": "SessionWindow", "required": true},
+    {"module": "persistence.conversation.messages", "name": "TranscriptRead", "required": true},
+    {"module": "persistence.conversation.messages", "name": "TranscriptView", "required": true},
+    {"module": "persistence", "name": "PersistenceError", "required": true},
+    {"module": "persistence", "name": "StoreUnavailable", "required": true}
+  ],
+  "cli": [
+    {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}
+  ],
+  "gateway": {
+    "protocol": "hermes-gateway-v1",
+    "session_source": "gui",
+    "required_capabilities": ["durable-admission-v1", "event-replay-v1"],
+    "methods": [
+      {"name": "runtime.describe", "required": true, "sample_params": {}},
+      {"name": "client.capabilities", "required": true, "sample_params": {"server_requests": true}},
+      {"name": "session.create", "required": true, "sample_params": {"source": "gui", "request_id": "tsess_example_1", "cwd": "/example/workspace", "client": {"name": "hejo"}}},
+      {"name": "session.resume", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "omit_messages": true}},
+      {"name": "session.events.since", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "last_sequence": 3, "replay_epoch": "rep_example_1"}},
+      {"name": "prompt.submit", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "text": "안녕하세요", "submission_id": "dlv_example_1", "attachments": [{"path": "/example/cache/images/a.png", "mime": "image/png"}]}},
+      {"name": "approval.respond", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "prompt_id": "prm_example_1", "choice": "once"}},
+      {"name": "clarify.respond", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "prompt_id": "prm_example_2", "answer": "파랑"}},
+      {"name": "config.set", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "key": "verbose", "value": "all"}},
+      {"name": "session.mutate", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "request_id": "mut_example_1", "expected_revision": 3, "expected_generation": 2, "operation": "workspace", "payload": {"cwd": "/example/workspace-2"}}},
+      {"name": "session.interrupt", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1}},
+      {"name": "session.steer", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "text": "짧게 해 주세요"}},
+      {"name": "image.attach_bytes", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "content_base64": "iVBORw0KGgo=", "filename": "a.png"}},
+      {"name": "file.attach", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "name": "notes.txt", "data_url": "data:text/plain;base64,aGVsbG8="}},
+      {"name": "profiles.list", "required": true, "sample_params": {"include_sessions": false}},
+      {"name": "profiles.create", "required": true, "sample_params": {"name": "kai", "clone_from": "default", "description": "프론트엔드 개발자"}},
+      {"name": "model.options", "required": true, "sample_params": {}},
+      {"name": "profiles.describe", "required": false, "sample_params": {"name": "kai"}},
+      {"name": "profiles.configure", "required": false, "sample_params": {"name": "kai", "model": "model-example-1", "provider": "example-provider", "confirm_expensive_model": false}},
+      {"name": "projects.for_cwd", "required": false, "sample_params": {"cwd": "/example/workspace"}},
+      {"name": "projects.create", "required": false, "sample_params": {"name": "웹사이트 개편", "primary_path": "/example/workspace"}}
+    ]
+  }
+}

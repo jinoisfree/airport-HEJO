@@ -40,6 +40,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 인증 정보: 키체인에만 저장한다. UserDefaults·파일·로그에 쓰지 않는다. 펫 설정은 UserDefaults에 둘 수 있지만 인증 정보는 금지다.
 - 펫과 터미널 연결: 앱 진입점(공유 파일)이 펫 컨트롤러와 터미널 창 컨트롤러를 만들어 서로 연결한다. 펫은 터미널 창의 공개 메서드(보이기·숨기기·화면 캡처·프레임)만 쓴다.
 - 플러그인은 Hermes 모듈을 얇은 어댑터에서만 지연 import하고, 나머지는 `HermesRunner` 인터페이스 뒤에서 가짜 Hermes로 시험한다(계약 2절).
+- **Hermes 경계 원칙:** 플러그인은 Hermes를 문서화된 공개 표면 두 종류로만 만난다. (1) 공개 플러그인 API(`hermes_cli/data/plugin_api.json`의 import 이름), (2) 문서화된 CLI·프로토콜(`hermes gateway attach --json`, `/api/ws`의 `hermes-gateway-v1`). 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나이고 경계 시험·실행 중 호환 확인(`/health`의 `hermes`)·업데이트 전 검사기(`scripts/hermes/check-compat.sh`)가 그 파일을 읽는다(계약 1.7절).
 
 ## 4. 칸 표
 
@@ -71,7 +72,7 @@ v1 범위에서는 실제 Hermes에 설치하지 않는다(설치 스크립트 �
 | 대상 | 설치 | 갱신 | 제거 |
 | --- | --- | --- | --- |
 | 앱 | 사용자가 앱을 둔다. 첫 실행에서 Hermes 주소를 감지하고 로그인하면 앱이 키체인에 저장한다 | 앱 교체. 키체인·UserDefaults는 **보존**(앱이 건드리지 않음) | 앱 삭제는 키체인·UserDefaults를 지우지 않는다. 앱의 '연결 해제'가 키체인 항목을 지우고(앱), 남은 설정은 사용자가 삭제(사용자) |
-| 플러그인 코드 | 사용자가 `$HERMES_HOME/plugins/hejo_app/`에 두고 `config.yaml`의 `plugins.enabled`에 `hejo_app`을 추가한다(사용자 플러그인은 활성화 없이는 마운트되지 않음) | 코드 폴더 교체(사용자). `$HERMES_HOME/hejo_app/`는 **보존**. 스키마 버전 테이블로 DB 이행(플러그인) | `plugins.enabled`에서 제거하고 코드 폴더를 삭제(사용자). DB `$HERMES_HOME/hejo_app/`는 **남는다**(삭제는 사용자 결정, 플러그인은 지우지 않음) |
+| 플러그인 코드 | 사용자가 `$HERMES_HOME/plugins/hejo_app/`에 두고 `config.yaml`의 `plugins.enabled`에 `hejo_app`을 추가한다(사용자 플러그인은 활성화 없이는 마운트되지 않음) | 코드 폴더 교체(사용자). `$HERMES_HOME/hejo_app/`는 **보존**. 스키마 버전 테이블로 DB 이행(플러그인). **Hermes를 올릴 때**는 먼저 후보 Hermes로 `scripts/hermes/check-compat.sh --hermes-ref <태그>`를 통과시킨 뒤 백업 → 업데이트 → 설치 → 상태 확인(`/health`의 `hermes.status`) 순서로 한다(운영자, 절차 `scripts/hermes/README.md`) | `plugins.enabled`에서 제거하고 코드 폴더를 삭제(사용자). DB `$HERMES_HOME/hejo_app/`는 **남는다**(삭제는 사용자 결정, 플러그인은 지우지 않음) |
 | 플러그인 DB | 첫 마운트 때 플러그인이 만든다 | **보존**. 이행 실패 시 원본 보존 후 오류(조용한 초기화 금지) | 사용자만 삭제 |
 | 직원(Hermes 프로필) | '고용'이 만든다(플러그인→Hermes 표준 API) | Hermes 소유 | 플러그인·앱을 지워도 **남는다**. 삭제는 Hermes에서 사용자가 한다 |
 | 펫 그림 | 저장소 파일(앱 번들에 포함) | 앱과 함께 교체 | 앱과 함께 삭제 |
