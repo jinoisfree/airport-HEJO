@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator, Callable
 
 import logging
 
-from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, workspace as workspace_mod
+from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
@@ -111,6 +111,63 @@ def _profile_list(body: dict[str, Any], key: str, *, minimum: int = 0, maximum: 
     if len(unique) < minimum or (maximum is not None and len(unique) > maximum):
         raise errors.invalid_request(f"{key}는 {minimum}~{maximum}개여야 합니다.", key)
     return unique
+
+
+def _client_message_id(body: dict[str, Any]) -> str | None:
+    """`client_message_id`(메시지 전송·주제 시작 공통): 없으면 None, 있으면 1~`CLIENT_MESSAGE_ID_MAX_CHARS`자 문자열(아니면 400)."""
+    value = body.get("client_message_id")
+    if value is not None and (not isinstance(value, str) or not 1 <= len(value) <= CLIENT_MESSAGE_ID_MAX_CHARS):
+        raise errors.invalid_request(f"client_message_id는 1~{CLIENT_MESSAGE_ID_MAX_CHARS}자 문자열이어야 합니다.", "client_message_id")
+    return value
+
+
+def _attachment_fields(body: dict[str, Any]) -> tuple[str, str, str]:
+    """첨부 하나의 `name`·`mime`(1~255자)·`data_base64`(문자열) 모양 검사(첨부 올리기·주제 시작 공통). (name, mime, encoded)."""
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 255:
+        raise errors.invalid_request("name은 1~255자 문자열이어야 합니다.", "name")
+    mime = body.get("mime")
+    if not isinstance(mime, str) or not mime.strip() or len(mime) > 255:
+        raise errors.invalid_request("mime은 1~255자 문자열이어야 합니다.", "mime")
+    encoded = body.get("data_base64")
+    if not isinstance(encoded, str):
+        raise errors.invalid_request("data_base64는 문자열이어야 합니다.", "data_base64")
+    return name.strip(), mime.strip(), encoded
+
+
+def _decode_attachment(encoded: str) -> bytes:
+    """base64를 디코드한다. 16 MiB 초과는 413, 깨진 base64·빈 파일은 400(첨부 올리기·주제 시작 공통)."""
+    if len(encoded) > (ATTACHMENT_MAX_BYTES // 3 + 2) * 4:
+        raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)  # 디코드하기 전에도 확실히 한도를 넘는다
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise errors.invalid_request("data_base64가 올바른 base64가 아닙니다.", "data_base64") from None
+    if len(data) > ATTACHMENT_MAX_BYTES:
+        raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)
+    if not data:
+        raise errors.invalid_request("data_base64가 비어 있습니다.", "data_base64")
+    return data
+
+
+def _attachment_kind(mime: str) -> str:
+    return "image" if mime.lower().startswith("image/") else "file"
+
+
+def _check_attachment_counts(kinds: list[str]) -> None:
+    """이미지 `ATTACHMENT_MAX_IMAGES`개·전체 `ATTACHMENT_MAX_TOTAL`개 초과는 400 `too_many_attachments`."""
+    images = sum(1 for k in kinds if k == "image")
+    if images > ATTACHMENT_MAX_IMAGES:
+        raise errors.too_many_attachments("image", ATTACHMENT_MAX_IMAGES, images)
+    if len(kinds) > ATTACHMENT_MAX_TOTAL:
+        raise errors.too_many_attachments("total", ATTACHMENT_MAX_TOTAL, len(kinds))
+
+
+START_KEY_PREFIX = "topic_start:"
+
+
+def _start_key(project_id: str, client_message_id: str) -> str:
+    return f"{START_KEY_PREFIX}{project_id}:{client_message_id}"
 
 
 class Service:
@@ -401,6 +458,9 @@ class Service:
         files = [r["id"] for r in self.store.all(
             "SELECT a.id FROM attachments a JOIN topics t ON a.topic_id = t.id WHERE t.project_id = ?", (project_id,))]
         with self.store.txn():
+            topic_title.clear_project(self.store, project_id)  # 주제들의 제목 대기 표시(주제 행이 지워지기 전에)
+            prefix = _start_key(project_id, "")
+            self.store.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))  # 시작 멱등 기록
             self.store.run("DELETE FROM projects WHERE id = ?", (project_id,))  # 외래 키 연쇄 삭제(Hermes 세션은 지우지 않는다)
         attachments_mod.remove_files(self.store, files)
         return {"id": project_id, "deleted": True}
@@ -543,14 +603,99 @@ class Service:
         now = self.store.now_ts()
         topic_id = new_id("topic")
         with self.store.txn():
-            flight_no = int(project["next_flight_no"])
-            self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
-            self.store.run(
-                "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-                (topic_id, project_id, flight_no, title.strip(), now, now),
-            )
+            self._insert_topic(topic_id, project["id"], title.strip(), now)
         self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
         return self.views.topic_by_id(topic_id)
+
+    def _insert_topic(self, topic_id: str, project_id: str, title: str, now: str) -> int:
+        """다음 편명으로 주제 행을 만들고 프로젝트의 `next_flight_no`를 올린다(부르는 쪽의 트랜잭션 안). 쓴 편명을 돌려준다."""
+        flight_no = int(self.store.scalar("SELECT next_flight_no FROM projects WHERE id = ?", (project_id,)))
+        self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
+        self.store.run(
+            "INSERT INTO topics(id, project_id, flight_no, title, archived, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+            (topic_id, project_id, flight_no, title, now, now),
+        )
+        return flight_no
+
+    def _sweep_start_records(self) -> None:
+        """만든 지 24시간(`CLIENT_MESSAGE_TTL_SECONDS`)이 지난 시작 멱등 기록을 지운다. 읽을 수 없는 기록도 지운다."""
+        cutoff = format_ts(self.clock.now() - timedelta(seconds=CLIENT_MESSAGE_TTL_SECONDS))
+        expired: list[str] = []
+        for row in self.store.all("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?", (len(START_KEY_PREFIX), START_KEY_PREFIX)):
+            try:
+                created = json.loads(row["value"])["created_at"]
+            except (ValueError, TypeError, KeyError):
+                created = None
+            if not isinstance(created, str) or created <= cutoff:
+                expired.append(row["key"])
+        if expired:
+            with self.store.txn():
+                for key in expired:
+                    self.store.run("DELETE FROM meta WHERE key = ?", (key,))
+
+    def start_topic(self, project_id: str, body: Any) -> dict[str, Any]:
+        """`POST /projects/{project_id}/topics/start`(계약 6절 **주제와 첫 글 한 번에 만들기**).
+
+        본문 검사 → 멱등 조회 → 프로젝트·받는 직원·첨부 검사 → 파일 쓰기 → 한 트랜잭션(편명·주제·첨부 행·메시지·전달·세션·제목 대기
+        표시·멱등 기록, 응답 본문도 이 안에서 만든다) → 커밋 → 이벤트·전달 실행 예약. 4xx는 커밋 전에만 난다. 어느 단계든 실패하면
+        이 요청이 쓴 파일을 모두 지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다).
+        """
+        body = _require_object(body)
+        _only_fields(body, {"text", "to", "attachments", "client_message_id"})
+        text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
+        to = _profile_list(body, "to") if "to" in body else []
+        client_message_id = _client_message_id(body)
+        raw_items = body.get("attachments")
+        if raw_items is None:
+            raw_items = []
+        if not isinstance(raw_items, list) or not all(isinstance(item, dict) for item in raw_items):
+            raise errors.invalid_request("attachments는 {name, mime, data_base64} 객체의 배열이어야 합니다.", "attachments")
+        fields = []
+        for item in raw_items:
+            _only_fields(item, {"name", "mime", "data_base64"})
+            fields.append(_attachment_fields(item))
+        # 멱등 조회: 24시간이 지난 기록은 지우고(다음 시작 요청 때), 남은 기록이 있으면 처음 응답 그대로(이벤트 없음)
+        self._sweep_start_records()
+        if client_message_id is not None:
+            saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project_id, client_message_id),))
+            if saved is not None:
+                return json.loads(saved)["response"]
+        project = self._project_row(project_id)
+        recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
+        kinds = [_attachment_kind(mime) for _name, mime, _encoded in fields]
+        _check_attachment_counts(kinds)
+        decoded = [_decode_attachment(encoded) for _name, _mime, encoded in fields]
+        if sum(len(data) for data in decoded) > ATTACHMENT_MAX_BYTES:
+            raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)  # 한 요청의 첨부 전체 크기
+        # -- 여기부터 쓰기. 검사는 모두 끝났다. --
+        if decoded:
+            attachments_mod.sweep(self.store)  # 첨부 올리기와 같은 정리(보관 기간이 지난 첨부). 새 파일을 쓰기 전에 한다.
+        written: list[str] = []
+        try:
+            for data in decoded:
+                written.append(attachments_mod.write_file(self.store, data))
+            now = self.store.now_ts()
+            topic_id = new_id("topic")
+            with self.store.txn():
+                self._insert_topic(topic_id, project["id"], topic_title.derive_title(text), now)
+                for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
+                    attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
+                message_id, delivery_ids = self._insert_user_message(topic_id, project["id"], text, recipients, written, "queue", now)
+                topic_title.mark_pending(self.store, topic_id)
+                response = {"topic": self.views.topic_by_id(topic_id), **self._message_response(message_id, delivery_ids, rule)}
+                if client_message_id is not None:
+                    self.store.run(
+                        "INSERT INTO meta(key, value) VALUES (?, ?)",
+                        (_start_key(project["id"], client_message_id),
+                         json.dumps({"response": response, "created_at": now}, ensure_ascii=False)),
+                    )
+        except BaseException:
+            attachments_mod.remove_files(self.store, written)
+            raise
+        # -- 커밋 뒤: 여기서 난 오류는 5xx다(만든 것은 그대로 남고, 같은 키의 재전송은 처음 응답을 받는다). --
+        self.announcer.topic(topic_id)  # topic.updated(reason: created, previous_status: null, takeoff: false)
+        self.engine.schedule_after_send(message_id, delivery_ids)  # 사용자 message.created → 전달 실행(11.4절 3번부터)
+        return response
 
     def get_topic(self, topic_id: str) -> dict[str, Any]:
         return self.views.topic(self._topic_row(topic_id))
@@ -563,10 +708,10 @@ class Service:
         if row["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제는 제목을 바꿀 수 없습니다.")
         now = self.store.now_ts()
-        self.store.run("UPDATE topics SET title = ?, updated_at = ? WHERE id = ?", (title, now, topic_id))
-        view = self.views.topic_by_id(topic_id)
-        self.bus.emit("topic.updated", {"topic": view, "previous_status": view["status"], "reason": "renamed", "takeoff": False})
-        return view
+        with self.store.txn():  # 제목 쓰기와 제목 대기 표시 지우기는 한 트랜잭션(그 뒤 직원의 표식은 적용되지 않는다, 9.5절)
+            self.store.run("UPDATE topics SET title = ?, updated_at = ? WHERE id = ?", (title, now, topic_id))
+            topic_title.clear_pending(self.store, topic_id)
+        return topic_title.emit_renamed(self.bus, self.views, topic_id)
 
     def archive_topic(self, topic_id: str) -> dict[str, Any]:
         row = self._topic_row(topic_id)
@@ -608,11 +753,7 @@ class Service:
             if row is None:
                 raise errors.attachment_not_found(attachment_id)
             rows.append(row)
-        images = sum(1 for r in rows if r["kind"] == "image")
-        if images > ATTACHMENT_MAX_IMAGES:
-            raise errors.too_many_attachments("image", ATTACHMENT_MAX_IMAGES, images)
-        if len(rows) > ATTACHMENT_MAX_TOTAL:
-            raise errors.too_many_attachments("total", ATTACHMENT_MAX_TOTAL, len(rows))
+        _check_attachment_counts([r["kind"] for r in rows])
         return rows
 
     def send_message(self, topic_id: str, body: Any) -> dict[str, Any]:
@@ -622,11 +763,7 @@ class Service:
         _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode"})
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
-        client_message_id = body.get("client_message_id")
-        if client_message_id is not None and (
-            not isinstance(client_message_id, str) or not 1 <= len(client_message_id) <= CLIENT_MESSAGE_ID_MAX_CHARS
-        ):
-            raise errors.invalid_request(f"client_message_id는 1~{CLIENT_MESSAGE_ID_MAX_CHARS}자 문자열이어야 합니다.", "client_message_id")
+        client_message_id = _client_message_id(body)
         mode = body.get("mode")
         if mode is None:
             mode = "queue"
@@ -651,49 +788,9 @@ class Service:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 메시지를 보낼 수 없습니다.")
         self._attachment_rows(topic_id, attachment_ids)
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
-        message_id = new_id("message")
-        delivery_ids: list[str] = []
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
-            seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
-            self.store.run(
-                "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids) "
-                "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?)",
-                (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None),
-            )
-            for profile in recipients:
-                self.store.run(
-                    "INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
-                    (new_id("topic_session"), topic_id, profile, now),
-                )
-                session = self.store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
-                delivery_id = new_id("delivery")
-                delivery_ids.append(delivery_id)
-                running = None
-                if mode == "steer":  # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단)
-                    running = self.store.one(
-                        "SELECT id, reply_message_id FROM deliveries WHERE topic_session = ? AND state = 'running' "
-                        "AND steer_of IS NULL AND reply_message_id IS NOT NULL ORDER BY seq LIMIT 1",
-                        (session["id"],),
-                    )
-                if running is not None:
-                    self.store.run(
-                        "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
-                        "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
-                        (delivery_id, message_id, topic_id, project["id"], profile, session["id"],
-                         running["reply_message_id"], running["id"], now, now),
-                    )
-                else:
-                    self.store.run(
-                        "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
-                        (delivery_id, message_id, topic_id, project["id"], profile, session["id"], now),
-                    )
-            self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
-            response = {
-                "message": self.views.message_by_id(message_id),
-                "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
-                "recipient_rule": rule,
-            }
+            message_id, delivery_ids = self._insert_user_message(topic_id, project["id"], text, recipients, attachment_ids, mode, now)
+            response = self._message_response(message_id, delivery_ids, rule)
             if client_message_id is not None:
                 self.store.run(
                     "INSERT INTO client_messages(topic_id, client_message_id, response, created_at) VALUES (?, ?, ?, ?)",
@@ -701,6 +798,57 @@ class Service:
                 )
         self.engine.schedule_after_send(message_id, delivery_ids)  # 이벤트와 전달 실행은 응답 직후
         return response
+
+    def _insert_user_message(
+        self, topic_id: str, project_id: str, text: str, recipients: list[str], attachment_ids: list[str], mode: str, now: str,
+    ) -> tuple[str, list[str]]:
+        """사용자 메시지 한 줄 + 수신자마다 (주제, 직원) 세션 행과 전달 한 줄을 만든다(부르는 쪽의 트랜잭션 안, 메시지 전송·주제 시작 공통).
+        (메시지 id, 전달 id들)을 돌려준다."""
+        message_id = new_id("message")
+        delivery_ids: list[str] = []
+        seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
+        self.store.run(
+            "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids) "
+            "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?)",
+            (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None),
+        )
+        for profile in recipients:
+            self.store.run(
+                "INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
+                (new_id("topic_session"), topic_id, profile, now),
+            )
+            session = self.store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic_id, profile))
+            delivery_id = new_id("delivery")
+            delivery_ids.append(delivery_id)
+            running = None
+            if mode == "steer":  # 진행 중인 답이 있으면 그 답에 끼워 넣는다(수신자마다 따로 판단)
+                running = self.store.one(
+                    "SELECT id, reply_message_id FROM deliveries WHERE topic_session = ? AND state = 'running' "
+                    "AND steer_of IS NULL AND reply_message_id IS NOT NULL ORDER BY seq LIMIT 1",
+                    (session["id"],),
+                )
+            if running is not None:
+                self.store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
+                    "reply_message_id, steer_of, created_at, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)",
+                    (delivery_id, message_id, topic_id, project_id, profile, session["id"],
+                     running["reply_message_id"], running["id"], now, now),
+                )
+            else:
+                self.store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
+                    (delivery_id, message_id, topic_id, project_id, profile, session["id"], now),
+                )
+        self.store.run("UPDATE topics SET last_message_at = ? WHERE id = ?", (now, topic_id))
+        return message_id, delivery_ids
+
+    def _message_response(self, message_id: str, delivery_ids: list[str], rule: str) -> dict[str, Any]:
+        return {
+            "message": self.views.message_by_id(message_id),
+            "deliveries": [self.views.delivery_by_id(d) for d in delivery_ids],
+            "recipient_rule": rule,
+        }
 
     def retry_delivery(self, delivery_id: str, body: Any) -> dict[str, Any]:
         """실패한 전달을 같은 사용자 메시지·같은 직원으로 다시 시작한다(새 전달 한 줄, `queued`). 사용자 메시지는 새로 만들지 않는다."""
@@ -735,30 +883,12 @@ class Service:
         topic = self._topic_row(topic_id)
         body = _require_object(body)
         _only_fields(body, {"name", "mime", "data_base64"})
-        name = body.get("name")
-        if not isinstance(name, str) or not name.strip() or len(name) > 255:
-            raise errors.invalid_request("name은 1~255자 문자열이어야 합니다.", "name")
-        mime = body.get("mime")
-        if not isinstance(mime, str) or not mime.strip() or len(mime) > 255:
-            raise errors.invalid_request("mime은 1~255자 문자열이어야 합니다.", "mime")
-        encoded = body.get("data_base64")
-        if not isinstance(encoded, str):
-            raise errors.invalid_request("data_base64는 문자열이어야 합니다.", "data_base64")
+        name, mime, encoded = _attachment_fields(body)
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제에는 첨부를 올릴 수 없습니다.")
-        if len(encoded) > (ATTACHMENT_MAX_BYTES // 3 + 2) * 4:
-            raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)  # 디코드하기 전에도 확실히 한도를 넘는다
-        try:
-            data = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError):
-            raise errors.invalid_request("data_base64가 올바른 base64가 아닙니다.", "data_base64") from None
-        if len(data) > ATTACHMENT_MAX_BYTES:
-            raise errors.attachment_too_large(ATTACHMENT_MAX_BYTES)
-        if not data:
-            raise errors.invalid_request("data_base64가 비어 있습니다.", "data_base64")
+        data = _decode_attachment(encoded)
         attachments_mod.sweep(self.store)
-        kind = "image" if mime.strip().lower().startswith("image/") else "file"
-        return attachments_mod.save(self.store, topic_id, name.strip(), mime.strip(), data, kind)
+        return attachments_mod.save(self.store, topic_id, name, mime, data, _attachment_kind(mime))
 
     async def interrupt(self, topic_id: str, body: Any) -> dict[str, Any]:
         self._topic_row(topic_id)

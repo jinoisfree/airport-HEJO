@@ -28,8 +28,9 @@ def attachment_path(store: Store, attachment_id: str) -> Path:
     return attachments_dir(store) / attachment_id
 
 
-def save(store: Store, topic_id: str, name: str, mime: str, data: bytes, kind: str) -> dict[str, Any]:
-    """파일(권한 600)과 행을 만든다. 행 저장이 실패하면 파일도 지운다. 돌려주는 값은 공개 응답 모양이다."""
+def write_file(store: Store, data: bytes) -> str:
+    """새 첨부 id로 파일(권한 600)만 쓰고 그 id를 돌려준다. 쓰다가 실패하면 그 파일을 지우고 예외를 다시 올린다.
+    행은 `insert_row`가 만든다(주제와 첫 글을 한 번에 만드는 경로는 파일을 모두 쓴 뒤 한 트랜잭션에서 행을 만든다)."""
     directory = attachments_dir(store)
     directory.mkdir(parents=True, exist_ok=True)
     os.chmod(directory, 0o700)
@@ -40,14 +41,29 @@ def save(store: Store, topic_id: str, name: str, mime: str, data: bytes, kind: s
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
         os.chmod(path, 0o600)
-        store.run(
-            "INSERT INTO attachments(id, topic_id, name, mime, size, kind, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (attachment_id, topic_id, name, mime, len(data), kind, str(path), store.now_ts()),
-        )
     except BaseException:
         path.unlink(missing_ok=True)
         raise
-    return {"id": attachment_id, "name": name, "mime": mime, "size": len(data), "kind": kind}
+    return attachment_id
+
+
+def insert_row(store: Store, attachment_id: str, topic_id: str, name: str, mime: str, size: int, kind: str) -> dict[str, Any]:
+    """`write_file`로 쓴 파일의 행을 만든다. 돌려주는 값은 공개 응답 모양이다."""
+    store.run(
+        "INSERT INTO attachments(id, topic_id, name, mime, size, kind, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (attachment_id, topic_id, name, mime, size, kind, str(attachment_path(store, attachment_id)), store.now_ts()),
+    )
+    return {"id": attachment_id, "name": name, "mime": mime, "size": size, "kind": kind}
+
+
+def save(store: Store, topic_id: str, name: str, mime: str, data: bytes, kind: str) -> dict[str, Any]:
+    """파일(권한 600)과 행을 만든다. 행 저장이 실패하면 파일도 지운다. 돌려주는 값은 공개 응답 모양이다."""
+    attachment_id = write_file(store, data)
+    try:
+        return insert_row(store, attachment_id, topic_id, name, mime, len(data), kind)
+    except BaseException:
+        attachment_path(store, attachment_id).unlink(missing_ok=True)
+        raise
 
 
 def remove_files(store: Store, attachment_ids: list[str]) -> None:

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, format_guide, routing, settings as settings_mod
+from . import context_attach, format_guide, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -54,6 +54,19 @@ class _ActivityState:
     thinking: str | None = None
 
 
+@dataclass
+class _ReplyStream:
+    """한 전달의 답 조각 상태: 다음 `message.delta`의 `index`, 내보낸 조각들, 제목 표식 보류(안내를 붙인 전달에만, 9.5절).
+
+    `mark`는 '이 전달을 시작할 때 제목 안내를 붙였는가'이고 실행 중에만 메모리에 있다(저장하지 않는다)."""
+
+    topic_id: str
+    reply_id: str
+    index: int = 0
+    chunks: list[str] = field(default_factory=list)
+    mark: topic_title.MarkStream | None = None
+
+
 class Engine:
     def __init__(self, store: Store, bus: EventBus, views: Views, runner: HermesRunner, announcer: Announcer):
         self.store, self.bus, self.views, self.runner, self.announcer = store, bus, views, runner, announcer
@@ -64,6 +77,7 @@ class Engine:
         self._interrupting: set[str] = set()  # Hermes에 중단을 보내는 중인 전달(스트림의 `interrupted` 완료가 먼저 와도 중단으로 닫는다)
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
+        self._streams: dict[str, _ReplyStream] = {}
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
@@ -219,13 +233,16 @@ class Engine:
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
         self._plans[d["id"]] = plan
         guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
+        title_guide = topic_title.guide_needed(self.store, topic_id, user_msg)  # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절)
+        block = topic_title.with_guide(plan.block) if title_guide else plan.block
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=user_msg["text"],
-            context_block=format_guide.with_guide(plan.block) if guide_pending else plan.block,
+            context_block=format_guide.with_guide(block) if guide_pending else block,
             attachments=self._runner_attachments(user_msg),
         )
-        chunks: list[str] = []
-        index = 0
+        # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
+        st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
+        self._streams[d["id"]] = st
         stream = self.runner.run_turn(request)
         try:
             async for ev in stream:
@@ -240,14 +257,12 @@ class Engine:
                     guide_pending = False
                 if kind == "delta":
                     text = str(ev.get("text", ""))
-                    chunks.append(text)
-                    self.store.run("UPDATE messages SET text = text || ? WHERE id = ?", (text, reply["id"]))
-                    self.bus.emit(
-                        "message.delta",
-                        {"topic_id": topic_id, "message_id": reply["id"], "delivery_id": d["id"],
-                         "author_profile": profile, "index": index, "text": text},
-                    )
-                    index += 1
+                    if st.mark is not None:  # 표식인지 정해질 때까지 앞부분을 붙잡아 둔다
+                        text, title = st.mark.feed(text)
+                        self._take_title(topic_id, title)
+                        if not text:
+                            continue
+                    self._emit_delta(d, st, text)
                 elif kind == "approval":
                     await self._on_approval(d, ref, ev)
                 elif kind == "question":
@@ -259,7 +274,8 @@ class Engine:
                 elif kind == "activity":
                     self._on_activity(d, reply["id"], ev)
                 elif kind == "completed":
-                    self._on_completed(d, reply, ev, "".join(chunks), plan)
+                    ev = self._release_mark(d, st, ev)
+                    self._on_completed(d, reply, ev, "".join(st.chunks), plan)
                     return
                 # started 등은 직원 답 메시지가 이미 streaming이라 할 일이 없다.
         finally:
@@ -267,6 +283,48 @@ class Engine:
             if aclose is not None:
                 await aclose()
         raise HermesError("Hermes 스트림이 완료 이벤트 없이 끝났습니다.")
+
+    # -- 답 조각·제목 표식 -------------------------------------------------------------------------------------
+    def _emit_delta(self, d: Any, st: _ReplyStream, text: str) -> None:
+        st.chunks.append(text)
+        self.store.run("UPDATE messages SET text = text || ? WHERE id = ?", (text, st.reply_id))
+        self.bus.emit(
+            "message.delta",
+            {"topic_id": d["topic_id"], "message_id": st.reply_id, "delivery_id": d["id"],
+             "author_profile": d["recipient_profile"], "index": st.index, "text": text},
+        )
+        st.index += 1
+
+    def _take_title(self, topic_id: str, title: str | None) -> None:
+        """표식 줄을 알아본 순간: 제목 대기 표시가 있고 보관되지 않았으면 한 번 적용한다(바뀌면 `renamed`, 9.5절 5번 나)."""
+        if title is not None:
+            topic_title.apply_and_announce(self.store, self.bus, self.views, topic_id, title)
+
+    def _flush_mark(self, d: Any, st: _ReplyStream) -> None:
+        """붙잡아 둔 앞부분을 정리해 내보낸다(답이 끝남). 완성된 표식 줄은 떼고 적용하며, 덜 온 표식은 받은 그대로 남긴다."""
+        if st.mark is None:
+            return
+        rest, title = st.mark.finish()
+        self._take_title(st.topic_id, title)
+        if rest:
+            self._emit_delta(d, st, rest)
+
+    def _release_mark(self, d: Any, st: _ReplyStream, ev: dict[str, Any]) -> dict[str, Any]:
+        """완료 이벤트 직전: 보류를 풀고, 완료 본문이 있으면 그 본문에서도 표식 줄을 뗀다(조각 없이 완료 본문만 온 경우 여기서 제목을 적용)."""
+        if st.mark is None:
+            return ev
+        streamed = st.mark.head != ""  # 조각으로 받은 글이 있으면 표식 판정은 이미 조각에서 끝났다
+        self._flush_mark(d, st)
+        text = ev.get("text")
+        if not text:
+            return ev
+        if streamed and not st.mark.title_seen:
+            return ev  # 조각에서 표식이 아니라고 정한 답은 한 글자도 바꾸지 않는다
+        stripped, title = topic_title.strip_mark(str(text))
+        if not streamed:
+            st.mark.title_seen = title is not None
+            self._take_title(st.topic_id, title)
+        return {**ev, "text": stripped}
 
     # -- 첨부·상태 보조 -----------------------------------------------------------------------------------------
     def _live_event(self, delivery_id: str) -> asyncio.Event:
@@ -516,6 +574,9 @@ class Engine:
         # 응답 없이 남은 대기 항목은 닫는다(끝난 턴에 열린 요청이 있을 수 없다).
         for row in self.store.all("SELECT * FROM pending WHERE delivery_id = ? AND state = 'pending'", (delivery_id,)):
             self.resolve_timeout(row)
+        st = self._streams.pop(delivery_id, None)
+        if st is not None:  # 실패·중단으로 끝나면 붙잡아 둔 앞부분을 받은 그대로 남긴다(완성된 표식 줄은 떼고 적용, 9.5절 9번)
+            self._flush_mark(d, st)
         reply = self.store.one("SELECT * FROM messages WHERE id = ?", (d["reply_message_id"],))
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         self._close_activities(d, reply["id"], failed=message_state != "completed")
