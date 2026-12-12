@@ -34,7 +34,8 @@ struct ChatView: View {
         }
         .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder, lineWidth: 1))
-        .chatDrop(enabled: model.selectedTopic.map { !$0.archived } ?? false, cornerRadius: 16, onDropFiles: dropFiles)
+        // 카드(질문창 등)가 떠 있는 동안에는 채팅 칸이 놓기를 받지 않는다(질문창의 받는 곳이 따로 있다).
+        .chatDrop(enabled: model.overlay == nil && (model.selectedTopic.map { !$0.archived } ?? false), cornerRadius: 16, onDropFiles: dropFiles)
         .onChange(of: model.selectedTopicID) { _, _ in dropNotice = nil }
         .onChange(of: model.draft.text) { _, _ in dropNotice = nil }
         .onChange(of: model.notice) { _, notice in if notice != nil { dropNotice = nil } }

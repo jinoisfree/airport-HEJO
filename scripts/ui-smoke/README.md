@@ -35,7 +35,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | C3 | 주제 행 | 채팅 머리 `탑승권 <편명>` |
 | T1 | "내 답 필요 2" 세 번 | 탑승권 편명이 held1 → held2 → held1(순환) |
 | H1 | 허락 카드 "한 번 허락"·"이 주제에서 항상"·"거절" | `events`의 `approval.resolved`(choice·resolved_by=user), 허락한 답 `messages.cleared` |
-| C4 | "+ New Topic" → 제목 → 만들기 | `topics` 행·편명, 탑승권 표시 |
+| C4 | "+ New Topic" → "무엇을 할까요?" 카드에 글 → 보내기 | 첫 글이 그 글인 `topics` 행·편명, 탑승권 표시 |
 | G3 | "+ New Project" → 이름 → 만들기(빈 이름이면 비활성) | `projects` 행, 경로 표시 |
 | C1 | "＋" → 개발자 카드 → 이름 → "고용" | `hired_profiles`·`project_members` 행, 임시 `HERMES_HOME/profiles/<이름>` 폴더, 결과 문구 |
 | I1 | 입력창에 `@직원 글` → 입력칸 확인(Enter 제출) 동작 | `messages`(사용자)·`deliveries`(받는 직원), 입력창 비워짐 |
@@ -110,7 +110,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | 로그인 카드 | `AXTextField` 자리표시 "아이디", 보안 입력칸 "비밀번호", 버튼 "로그인" | 있음 |
 | 위쪽 막대 | 버튼 설명 `내 답 필요 N`, 상태 글자 "Hermes 연결됨" | 있음 |
 | GATES·주제 행 | `AXButton` 설명 `이름, 주제 N, 상태` / `HJ001 제목 상태`(8단계 F2: SwiftUI `Button`으로 바뀌어 `AXPress` 동작이 있다. 라벨 글자는 F2 전과 같아 쿼리 변경 없음) | 있음 |
-| 새 프로젝트·새 주제·고용 | 버튼 "+ New Project"·"+ New Topic"·"직원 고용", 카드의 "만들기"·"고용"·"닫기", 자리표시 "프로젝트 이름"·"주제 제목"·"이름 (영문 프로필 이름)" | 있음 |
+| 새 프로젝트·새 주제·고용 | 버튼 "+ New Project"·"+ New Topic"·"직원 고용", 카드의 "만들기"·"보내기"·"고용"·"닫기", 자리표시 "프로젝트 이름"·"이름 (영문 프로필 이름)", 새 주제 카드 입력칸 "할 일 입력" | 있음 |
 | 필터 | 버튼 설명 `ALL n`·`ACTIVE n`·`DONE n` | 있음 |
 | 허락 카드 | 버튼 "한 번 허락"·"이 주제에서 항상"·"거절" | 있음 |
 | 입력창 | 라벨 `메시지 입력`(`composer.input`, `AXTextArea`). 라벨이 없으면 창의 마지막 입력칸. 값 설정은 `AXValue`, 제출은 `AXConfirm`(있으면) 아니면 클릭+Return 키 | 있음 |

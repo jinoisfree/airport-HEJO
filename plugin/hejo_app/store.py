@@ -338,7 +338,13 @@ class Store:
             else:
                 self._depth -= 1
                 if outer:
-                    self.conn.execute("COMMIT")
+                    try:
+                        self.conn.execute("COMMIT")
+                    except BaseException:
+                        # 커밋이 실패하면 열린 트랜잭션을 되돌려 요청 전 상태로 둔다(다음 쓰기가 반쯤 남은 트랜잭션에 섞이지 않게).
+                        if self.conn.in_transaction:
+                            self.conn.execute("ROLLBACK")
+                        raise
 
     def all(self, sql: str, params: tuple | list = ()) -> list[sqlite3.Row]:
         with self._lock:

@@ -482,20 +482,29 @@ enum RepositoryFiles {
         #expect(await waitUntil { m.topics.items.map(\.id) == ["topic_a", "topic_b", "topic_c"] })
     }
 
-    // C4: ＋ 새 주제 → 만들기 → POST /projects/{id}/topics {title}, 맨 위에 추가·선택.
-    @Test func c4_createTopicPostsTitleAndSelectsNewTopicOnTop() async {
+    // C4(hejo-v1-2): ＋ New Topic → "무엇을 할까요?" 질문창 → 글을 쓰고 보내기 → POST /projects/{id}/topics/start {text, client_message_id}
+    // 한 번, 새 주제가 맨 위에 추가·선택되고 내 글이 첫 글. 취소·바깥 누르기(빈 카드)로 닫힌다. 자세한 수락 시험은 `TopicStartTests`(T-03-02~10).
+    @Test func c4_newTopicOpensQuestionCardAndStartsTopic() async {
         let h = await TerminalHarness.make {
-            $0.plugin("POST", "/projects/proj_a/topics", .created(Fixture.topic("topic_new", title: "첫 주제", no: 9, status: "DEPARTED", recipient: nil)))
-            $0.plugin("GET", "/topics/topic_new/messages", .ok(Fixture.page([])))
+            $0.plugin("POST", "/projects/proj_a/topics/start", .created(StartFixture.result(title: "첫 주제", text: "첫 주제")))
+            StartFixture.install($0, text: "첫 주제", topicTitle: "첫 주제")
         }
         let m = h.model
         await m.perform(.showOverlay(.newTopic))
-        #expect(m.overlay == .newTopic)
-        #expect(await m.perform(.createTopic(title: "첫 주제")) == nil)
-        let post = h.server.sent("POST", "/projects/proj_a/topics")
-        #expect(post.count == 1 && post[0].json["title"] == .string("첫 주제"))
+        #expect(m.overlay == .newTopic && m.topicStart?.buttons == [.cancel, .send])
+        await m.perform(.tapOverlayBackground)
+        #expect(m.overlay == nil, "빈 카드는 바깥을 누르면 닫힌다")
+        await m.perform(.showOverlay(.newTopic))
+        await m.perform(.setTopicStartText("첫 주제"))
+        #expect(await m.perform(.sendTopicStart) == nil)
+        let post = h.server.sent("POST", "/projects/proj_a/topics/start")
+        #expect(post.count == 1 && post[0].json["text"] == .string("첫 주제") && post[0].json["client_message_id"] != nil)
+        #expect(h.server.sent("POST", "/projects/proj_a/topics").isEmpty, "옛 제목 생성 경로를 부르지 않는다")
+        #expect(m.overlay == nil)
         #expect(await waitUntil { m.topics.items.first?.id == "topic_new" })
         #expect(m.selectedTopicID == "topic_new")
+        #expect(await waitUntil { m.messages.items.map(\.id) == ["msg_new"] })
+        #expect(TerminalControlMap.actions["C4"]?.contains(.sendTopicStart) == true)
     }
 
     // C5: 직원 카드 문맥 메뉴 → 담당 지정(PUT /lead)·해제(DELETE /lead)·프로젝트에서 빼기(DELETE /members/{profile}). 진행 중이면 409 문구.

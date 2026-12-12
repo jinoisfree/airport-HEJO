@@ -164,6 +164,11 @@ async def create_topic(request: Request) -> Response:
     return _ok(_svc().create_topic(_p(request, "project_id"), await _body(request)), 201)
 
 
+@router.post("/projects/{project_id}/topics/start", include_in_schema=False)
+async def start_topic(request: Request) -> Response:
+    return _ok(_svc().start_topic(_p(request, "project_id"), await _body(request)), 201)
+
+
 @router.get("/topics/{topic_id}", include_in_schema=False)
 async def get_topic(request: Request) -> Response:
     return _ok(_svc().get_topic(_p(request, "topic_id")))

@@ -1,0 +1,735 @@
+// hejo-v1-2 REQ-HV12-03 "무엇을 할까요?" 질문창 시험(T-03-02 ~ T-03-10, T-03-05b·05c). 기대값의 원본은 docs/changes/hejo-v1-2/handoff.md 7절이다.
+// 모의 서버(`MockHejoServer`)에 실제로 나간 요청과 모델의 카드 상태(`TerminalModel.topicStart`)를 단정하고, [창] 시험은 실제 창
+// (`TerminalPanel` + `NSHostingView(TerminalRootView)`)에 띄워 뷰 계층(입력칸 `ComposerNSTextView`, 첫 응답자)과 이 프로세스의
+// 접근성 트리(SwiftUI 글자·단추 이름)를 관찰한다. 실제 키체인·트랙패드·`~/.hermes`를 쓰지 않는다. 일반 클립보드는 쓰지 않는다.
+import AppKit
+import ApplicationServices
+import Foundation
+import HejoCore
+import SwiftUI
+import Testing
+
+@testable import HejoApp
+
+// MARK: 응답 조립
+
+enum StartFixture {
+    static let path = "/projects/proj_a/topics/start"
+    static let topicID = "topic_new"
+
+    static func topic(title: String = "메일 확인해 줘", status: String = "BOARDING") -> String {
+        Fixture.topic(topicID, title: title, no: 9, status: status)
+    }
+
+    static func userMessage(_ text: String) -> String {
+        Fixture.message("msg_new", topic: topicID, seq: 1, user: true, text: text)
+    }
+
+    static func result(title: String = "메일 확인해 줘", text: String = "메일 확인해 줘", rule: String = "lead") -> String {
+        #"{"topic":\#(topic(title: title)),"message":\#(userMessage(text)),"deliveries":[\#(Fixture.delivery("dlv_new", message: "msg_new", state: "queued"))],"recipient_rule":"\#(rule)"}"#
+    }
+
+    static func event(title: String, reason: String, previous: String?) -> String {
+        let previousText = previous.map { "\"\($0)\"" } ?? "null"
+        return #"{"topic":\#(topic(title: title)),"previous_status":\#(previousText),"reason":"\#(reason)","takeoff":false}"#
+    }
+
+    /// 새 주제의 대화·단건 조회·프로젝트 다시 읽기 응답.
+    static func install(_ server: MockHejoServer, text: String = "메일 확인해 줘", topicTitle: String = "메일 확인해 줘") {
+        server.plugin("GET", "/topics/\(topicID)/messages", .ok(Fixture.page([userMessage(text)])))
+        server.plugin("GET", "/topics/\(topicID)", .ok(topic(title: topicTitle)))
+        server.plugin("GET", "/projects/proj_a", .ok(Fixture.project("proj_a", "랜딩 페이지")))
+    }
+}
+
+/// 시험이 바꾸는 시계.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+    init(_ value: Date) { self.value = value }
+    var now: Date { lock.withLock { value } }
+    func advance(minutes: Double) { lock.withLock { value = value.addingTimeInterval(minutes * 60) } }
+}
+
+/// 요청 번호에 따라 다른 응답을 주는 응답기.
+final class SequenceResponder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [MockReply]
+    init(_ replies: [MockReply]) { self.replies = replies }
+    func next(_ request: MockRequest) -> MockReply {
+        lock.withLock { replies.count > 1 ? replies.removeFirst() : replies[0] }
+    }
+}
+
+private func png() -> Data {
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    return bitmap.representation(using: .png, properties: [:])!
+}
+
+@MainActor
+private func openCard(_ m: TerminalModel, text: String? = nil) async {
+    await m.perform(.showOverlay(.newTopic))
+    if let text { await m.perform(.setTopicStartText(text)) }
+}
+
+// MARK: 실제 창
+
+@MainActor
+final class TopicStartWindow {
+    let window: TerminalPanel
+
+    init(_ model: TerminalModel) async {
+        NSApplication.shared.finishLaunching()
+        window = TerminalPanel(
+            contentRect: NSRect(x: 60, y: 60, width: 1280, height: 768), styleMask: TerminalWindowPolicy.styleMask, backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "hejo-test-topicstart-" + UUID().uuidString
+        window.contentView = NSHostingView(rootView: TerminalRootView(model: model))
+        window.makeKeyAndOrderFront(nil)
+        await settle()
+    }
+
+    func settle() async {
+        window.contentView?.layoutSubtreeIfNeeded()
+        try? await Task.sleep(for: .milliseconds(250))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    func close() {
+        window.orderOut(nil)
+        window.close()
+        window.contentView = nil
+    }
+
+    /// 질문창 입력칸(채팅 입력창과 같은 부품의 `ComposerNSTextView`, 식별자 `topicstart.input`).
+    var input: ComposerNSTextView? {
+        func search(_ view: NSView) -> ComposerNSTextView? {
+            if let text = view as? ComposerNSTextView, text.accessibilityIdentifier() == TopicStartText.inputIdentifier { return text }
+            for child in view.subviews { if let found = search(child) { return found } }
+            return nil
+        }
+        return window.contentView.flatMap(search)
+    }
+
+    /// 이 창의 접근성 트리(`AXUIElementCreateApplication(getpid())`에서 제목이 이 창의 고유 제목인 창)에 보이는
+    /// 글자(AXValue)·이름(AXTitle·AXDescription)·식별자 전부. 손쉬운 사용 권한이 없어 AX를 읽을 수 없으면 `nil`.
+    func screenStrings() -> [String]? {
+        window.contentView?.layoutSubtreeIfNeeded()
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement],
+              let mine = windows.first(where: { attribute($0, kAXTitleAttribute as String) as? String == window.title })
+        else { return nil }
+        var out: [String] = []
+        func walk(_ element: AXUIElement, _ depth: Int) {
+            guard depth < 60 else { return }
+            for name in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute] as [String] {
+                if let text = attribute(element, name) as? String, !text.isEmpty { out.append(text) }
+            }
+            for child in (attribute(element, kAXChildrenAttribute as String) as? [AXUIElement]) ?? [] { walk(child, depth + 1) }
+        }
+        walk(mine, 0)
+        return out
+    }
+
+    /// 식별자가 `id`인 AX 요소의 이름(AXTitle 또는 AXDescription). 없으면 `nil`.
+    func title(of id: String) -> String? {
+        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement],
+              let mine = windows.first(where: { attribute($0, kAXTitleAttribute as String) as? String == window.title })
+        else { return nil }
+        func search(_ element: AXUIElement, _ depth: Int) -> String? {
+            if attribute(element, kAXIdentifierAttribute as String) as? String == id {
+                let title = attribute(element, kAXTitleAttribute as String) as? String
+                return (title?.isEmpty == false ? title : nil) ?? attribute(element, kAXDescriptionAttribute as String) as? String
+            }
+            guard depth < 60 else { return nil }
+            for child in (attribute(element, kAXChildrenAttribute as String) as? [AXUIElement]) ?? [] {
+                if let found = search(child, depth + 1) { return found }
+            }
+            return nil
+        }
+        return search(mine, 0)
+    }
+
+    /// 화면(AX 트리)에 그 글이 있는가. AX를 읽을 수 없는 환경이면 시험을 실패로 남긴다(이 시험은 화면 관찰이 목적이다).
+    func shows(_ text: String) -> Bool {
+        guard let strings = screenStrings() else {
+            Issue.record("AX 트리를 읽지 못했다(AXIsProcessTrusted=\(AXIsProcessTrusted()))")
+            return false
+        }
+        return strings.contains(text)
+    }
+
+    /// 앱의 정상 경로로 키 하나를 보낸다(`NSApplication.sendEvent`).
+    func key(_ characters: String, code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+        if NSApp.keyWindow !== window { window.makeKeyAndOrderFront(nil) }
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code)!
+        NSApp.sendEvent(event)
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    }
+}
+
+// MARK: 시험
+
+@Suite(.serialized) @MainActor struct TopicStartTests {
+    // T-03-02 [창]: 여는 모습 — 머리글 "무엇을 할까요?", "주제 제목" 자리표시와 `/ 120`이 없고, 단추 `취소`·`보내기`, 입력칸이 첫 응답자.
+    @Test func t03_02_cardOpensWithQuestionHeaderButtonsAndFocusedInput() async throws {
+        let h = await TerminalHarness.make()
+        defer { h.cleanup() }
+        let m = h.model
+        let screen = await TopicStartWindow(m)
+        defer { screen.close() }
+        await m.perform(.showOverlay(.newTopic))
+        #expect(m.overlay == .newTopic && m.topicStart != nil)
+        #expect(await waitUntil { screen.input != nil }, "질문창 입력칸이 창에 없다")
+        let input = try #require(screen.input)
+        #expect(await waitUntil { screen.window.firstResponder === input }, "입력칸이 첫 응답자가 아니다")
+        #expect(input.isEditable && input.string.isEmpty)
+        #expect(await waitUntil { screen.shows(TopicStartText.title) }, "머리글이 화면에 없다: \(screen.screenStrings() ?? [])")
+        let strings = screen.screenStrings() ?? []
+        #expect(screen.title(of: "topicstart.cancel") == "취소" && screen.title(of: "topicstart.send") == "보내기", "단추 \(strings)")
+        #expect(!strings.contains("다시 보내기") && !strings.contains("만들기") && !strings.contains("topicstart.retry"))
+        #expect(!strings.contains("주제 제목") && !strings.contains { $0.contains("/ 120") }, "옛 제목 카드의 글이 남았다: \(strings)")
+        #expect(m.topicStart?.buttons == [.cancel, .send])
+        // 같은 부품: 채팅 입력창과 같은 `ComposerNSTextView`(여러 줄, 실행 취소 켜짐, 서식 없는 글).
+        #expect(input.allowsUndo && !input.isRichText && input.isVerticallyResizable)
+    }
+
+    // T-03-03: 가짜 서버가 응답을 붙잡고 있는 동안 보내기를 세 번 요청해도 시작 요청은 1개. 응답 뒤 카드 닫힘, 새 주제가 목록 0번·선택됨,
+    // 메시지 목록에 그 글, 카드의 글·첨부는 버려짐.
+    @Test func t03_03_sendsOnceWhileWaitingThenSelectsNewTopicWithFirstMessage() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let gate = h.server.gate("POST", StartFixture.path)
+        await openCard(m, text: "  메일 확인해 줘  ")
+        await m.perform(.attachToTopicStart([PendingFile(name: "메모.txt", mime: "text/plain", data: Data("내용".utf8))]))
+        #expect(m.canSendTopicStart)
+        let first = Task { await m.perform(.sendTopicStart) }
+        #expect(await waitUntil { h.server.sent("POST", StartFixture.path).count == 1 })
+        #expect(m.topicStart?.isSending == true && !m.canSendTopicStart)
+        #expect(await m.perform(.sendTopicStart) != nil)
+        #expect(await m.perform(.sendTopicStart) != nil)
+        #expect(h.server.sent("POST", StartFixture.path).count == 1)
+        gate.open()
+        #expect(await first.value == nil)
+        let posts = h.server.sent("POST", StartFixture.path)
+        #expect(posts.count == 1)
+        #expect(posts[0].json["text"] == .string("메일 확인해 줘"))
+        #expect(posts[0].json["to"] == nil && posts[0].json["mode"] == nil)
+        if case .string(let key)? = posts[0].json["client_message_id"] { #expect(!key.isEmpty) } else { Issue.record("client_message_id가 없다") }
+        if case .array(let files)? = posts[0].json["attachments"] { #expect(files.count == 1) } else { Issue.record("첨부가 실리지 않았다") }
+        #expect(m.overlay == nil && m.topicStart == nil, "성공하면 카드가 닫히고 글·첨부를 버린다")
+        #expect(await waitUntil { m.topics.items.first?.id == StartFixture.topicID })
+        #expect(m.selectedTopicID == StartFixture.topicID)
+        #expect(await waitUntil { m.messages.items.first?.id == "msg_new" && m.messages.items.first?.text == "메일 확인해 줘" })
+        #expect(m.topics.items.filter { $0.id == StartFixture.topicID }.count == 1)
+    }
+
+    // T-03-04 [창]: 확정된 거절(422 + 계약 오류 본문) — 카드가 떠 있고 입력칸의 글과 첨부 표시가 그대로이며 이유가 화면에 있고 고칠 수 있다.
+    // 주제 목록은 그대로. 다음 시도의 `client_message_id`가 다르다.
+    @Test func t03_04_confirmedRejectionKeepsCardEditableWithReasonAndNewKey() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .error(422, code: "no_recipient", message: "받을 직원이 없습니다."))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let before = m.topics.items.map(\.id)
+        let screen = await TopicStartWindow(m)
+        defer { screen.close() }
+        await openCard(m, text: "지출 정리해 줘")
+        await m.perform(.attachToTopicStart([PendingFile(name: "영수증.png", mime: "image/png", data: png())]))
+        let reason = await m.perform(.sendTopicStart)
+        let expected = TerminalErrorText.text(HejoError.noRecipient(ServerMessage()))
+        #expect(reason == expected)
+        #expect(m.overlay == .newTopic && m.topicStart?.phase == .editing && m.topicStart?.notice == expected)
+        #expect(m.topicStart?.text == "지출 정리해 줘" && m.topicStart?.attachments.map(\.name) == ["영수증.png"])
+        await screen.settle()
+        let input = try #require(screen.input)
+        #expect(input.string == "지출 정리해 줘")
+        #expect(input.isEditable, "확정된 거절 뒤에는 고칠 수 있다")
+        #expect(await waitUntil { screen.shows(expected) }, "이유가 화면에 없다: \(screen.screenStrings() ?? [])")
+        #expect(screen.shows("영수증.png") && screen.shows("topicstart.attachment"), "첨부 표시가 화면에 없다")
+        #expect(screen.title(of: "topicstart.send") == "보내기" && !screen.shows("다시 보내기"))
+        #expect(m.topics.items.map(\.id) == before)
+        // 고쳐서 다시 보낸다: 새 키.
+        await m.perform(.setTopicStartText("@nova 지출 정리해 줘"))
+        _ = await m.perform(.sendTopicStart)
+        let posts = h.server.sent("POST", StartFixture.path)
+        #expect(posts.count == 2)
+        #expect(posts[0].json["client_message_id"] != nil && posts[0].json["client_message_id"] != posts[1].json["client_message_id"])
+        #expect(posts[1].json["to"] == .array([.string("nova")]))
+    }
+
+    // T-03-05 [창]: 결과 모름 4가지(응답 없음 / 본문 없는 502 / 계약 형식 500 internal_error / 201에 잘린 JSON).
+    // 카드가 떠 있고 "결과를 확인하지 못했어요"·`다시 보내기`·`취소`, 입력칸 잠김, 첨부 표시 그대로. `다시 보내기`는 키·글·to·첨부가 같고,
+    // 성공하면 T-03-03의 성공 상태이며 주제는 목록에 1개. 500의 경우 서버 대역은 이미 만든 것으로 두고 처음 201을 재생한다.
+    @Test func t03_05_unknownResultLocksCardAndRetryResendsTheSameRequest() async throws {
+        let truncated = String(StartFixture.result(text: "@nova 화면 봐 줘", rule: "mention").prefix(90))
+        let cases: [(String, MockReply)] = [
+            ("응답 없음", .failure(.cannotConnectToHost)),
+            ("본문 없는 502", .json(502, "")),
+            ("계약 형식 500 internal_error", .error(500, code: "internal_error", message: "내부 오류")),
+            ("201에 잘린 JSON", .json(201, truncated)),
+        ]
+        for (label, firstReply) in cases {
+            let responder = SequenceResponder([firstReply, .created(StartFixture.result(text: "@nova 화면 봐 줘", rule: "mention"))])
+            let h = await TerminalHarness.make {
+                $0.plugin("POST", StartFixture.path) { responder.next($0) }
+                StartFixture.install($0, text: "@nova 화면 봐 줘")
+            }
+            let m = h.model
+            let screen = await TopicStartWindow(m)
+            await openCard(m, text: "@nova 화면 봐 줘")
+            await m.perform(.attachToTopicStart([PendingFile(name: "화면.png", mime: "image/png", data: png())]))
+            _ = await m.perform(.sendTopicStart)
+            #expect(m.overlay == .newTopic && m.topicStart?.phase == .unknownResult, "\(label): 결과 모름이어야 한다")
+            #expect(m.topicStart?.isLocked == true && m.topicStart?.notice == TopicStartText.unknownResult)
+            #expect(m.topicStart?.buttons == [.cancel, .retry])
+            await screen.settle()
+            #expect(await waitUntil { screen.shows(TopicStartText.unknownResult) }, "\(label): 안내가 화면에 없다")
+            #expect(screen.title(of: "topicstart.retry") == "다시 보내기" && screen.title(of: "topicstart.cancel") == "취소", "\(label): 단추 \(screen.screenStrings() ?? [])")
+            #expect(!screen.shows("topicstart.send"), "\(label): 결과 모름에는 `보내기`가 없다")
+            #expect(screen.input?.isEditable == false && screen.input?.isSelectable == true, "\(label): 입력칸이 잠기지 않았다(복사는 가능)")
+            #expect(screen.input?.string == "@nova 화면 봐 줘")
+            #expect(screen.shows("화면.png"), "\(label): 첨부 표시가 없다")
+            // 잠긴 동안 글·첨부를 고칠 수 없다.
+            await m.perform(.setTopicStartText("바꾼 글"))
+            await m.perform(.removeTopicStartAttachment(id: m.topicStart?.attachments.first?.id ?? ""))
+            #expect(m.topicStart?.text == "@nova 화면 봐 줘" && m.topicStart?.attachments.count == 1)
+            #expect(m.topics.items.allSatisfy { $0.id != StartFixture.topicID })
+
+            #expect(await m.perform(.retryTopicStart) == nil, "\(label): 다시 보내기가 성공해야 한다")
+            let posts = h.server.sent("POST", StartFixture.path)
+            #expect(posts.count == 2)
+            #expect(posts.count == 2 && posts[0].bodyText == posts[1].bodyText, "\(label): 다시 보내기 본문이 다르다")
+            #expect(posts.first?.json["to"] == .array([.string("nova")]))
+            #expect(m.overlay == nil && m.topicStart == nil)
+            #expect(await waitUntil { m.topics.items.first?.id == StartFixture.topicID }, "\(label)")
+            #expect(m.topics.items.filter { $0.id == StartFixture.topicID }.count == 1)
+            #expect(m.selectedTopicID == StartFixture.topicID)
+            #expect(await waitUntil { m.messages.items.filter { $0.id == "msg_new" }.count == 1 })
+            screen.close()
+            h.cleanup()
+        }
+    }
+
+    // T-03-05b: 다시 보내기 기한(시계 주입). 59분 → 시작 요청 1개를 보낸다. 다른 카드에서 61분 → 시작 요청 0개, 안내가 만료 문구,
+    // 주제 목록 읽기 1개, 단추는 `닫기`만.
+    @Test func t03_05b_retryWindowIsOneHourFromTheFirstSend() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .failure(.timedOut))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let clock = TestClock(Date(timeIntervalSince1970: 1_800_000_000))
+        m.now = { clock.now }
+        #expect(TopicStartCard.startRetryWindow == 3600)
+
+        await openCard(m, text: "메일 확인해 줘")
+        _ = await m.perform(.sendTopicStart)
+        #expect(m.topicStart?.phase == .unknownResult)
+        clock.advance(minutes: 59)
+        _ = await m.perform(.retryTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).count == 2, "59분: 시작 요청 1개를 더 보낸다")
+        #expect(m.topicStart?.phase == .unknownResult)
+
+        // 다른 카드(새 키): 처음 보낸 때부터 61분 뒤.
+        await m.perform(.dismissOverlay)
+        await openCard(m, text: "다른 일")
+        _ = await m.perform(.sendTopicStart)
+        let starts = h.server.sent("POST", StartFixture.path).count
+        #expect(starts == 3)
+        let lists = h.server.sent("GET", "/projects/proj_a/topics").count
+        clock.advance(minutes: 61)
+        let notice = await m.perform(.retryTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).count == starts, "61분: 시작 요청 0개")
+        #expect(notice == TopicStartText.expired && m.topicStart?.notice == TopicStartText.expired)
+        #expect(m.topicStart?.phase == .expired && m.topicStart?.buttons == [.close])
+        #expect(await waitUntil { h.server.sent("GET", "/projects/proj_a/topics").count == lists + 1 }, "주제 목록 첫 쪽을 한 번 다시 읽는다")
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(h.server.sent("GET", "/projects/proj_a/topics").count == lists + 1)
+        #expect(h.server.sent("GET", "/projects/proj_a/topics").last?.query["after"] == nil)
+        // 그 뒤로는 다시 보내기를 눌러도 아무 요청도 없다. 글은 남아 있다(복사 가능).
+        _ = await m.perform(.retryTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).count == starts)
+        #expect(m.topicStart?.text == "다른 일" && m.topicStart?.isLocked == true)
+        // 바깥을 눌러도 닫히지 않고(글이 있다) `닫기`(dismissOverlay)로 닫힌다.
+        await m.perform(.tapOverlayBackground)
+        #expect(m.overlay == .newTopic)
+        await m.perform(.dismissOverlay)
+        #expect(m.overlay == nil && m.topicStart == nil)
+    }
+
+    // T-03-05c: 재생된 응답이 최신 제목을 덮지 않는다. 응답 유실 → created·renamed 이벤트 → 다시 보내기에 임시 제목이 든 처음 201 →
+    // 안내판에 그 주제 1개, 제목 "정한 제목", 선택됨, 채팅 머리 제목도 "정한 제목". 이벤트를 못 받았으면 `GET /topics/{id}` 1번으로 읽은 제목.
+    @Test func t03_05c_replayedResponseDoesNotOverwriteNewerTitle() async throws {
+        do {
+            let responder = SequenceResponder([.failure(.timedOut), .created(StartFixture.result())])
+            let h = await TerminalHarness.make {
+                $0.plugin("POST", StartFixture.path) { responder.next($0) }
+                StartFixture.install($0, topicTitle: "정한 제목")
+            }
+            let m = h.model
+            await openCard(m, text: "메일 확인해 줘")
+            _ = await m.perform(.sendTopicStart)
+            #expect(m.topicStart?.phase == .unknownResult)
+            h.server.emit("topic.updated", id: "e-new-1", data: StartFixture.event(title: "메일 확인해 줘", reason: "created", previous: nil))
+            h.server.emit("topic.updated", id: "e-new-2", data: StartFixture.event(title: "정한 제목", reason: "renamed", previous: "BOARDING"))
+            #expect(await waitUntil { m.topics.items.first { $0.id == StartFixture.topicID }?.title == "정한 제목" })
+            let gets = h.server.sent("GET", "/topics/\(StartFixture.topicID)").count
+            #expect(await m.perform(.retryTopicStart) == nil)
+            #expect(m.topics.items.filter { $0.id == StartFixture.topicID }.count == 1)
+            #expect(m.topics.items.first { $0.id == StartFixture.topicID }?.title == "정한 제목")
+            #expect(m.selectedTopicID == StartFixture.topicID)
+            #expect(m.selectedTopic?.title == "정한 제목")
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(m.topics.items.first { $0.id == StartFixture.topicID }?.title == "정한 제목", "늦게라도 응답의 임시 제목으로 바뀌면 안 된다")
+            #expect(h.server.sent("GET", "/topics/\(StartFixture.topicID)").count == gets, "이미 안내판에 있으면 다시 읽지 않는다")
+            h.cleanup()
+        }
+        do {
+            // 이벤트를 받지 못한 경우: 안내판에 없으니 `GET /topics/{id}`로 지금 상태를 읽어 넣는다.
+            let responder = SequenceResponder([.failure(.timedOut), .created(StartFixture.result())])
+            let h = await TerminalHarness.make {
+                $0.plugin("POST", StartFixture.path) { responder.next($0) }
+                StartFixture.install($0, topicTitle: "정한 제목")
+            }
+            let m = h.model
+            await openCard(m, text: "메일 확인해 줘")
+            _ = await m.perform(.sendTopicStart)
+            #expect(await m.perform(.retryTopicStart) == nil)
+            #expect(h.server.sent("GET", "/topics/\(StartFixture.topicID)").count == 1)
+            #expect(await waitUntil { m.topics.items.first?.id == StartFixture.topicID })
+            #expect(m.topics.items.first?.title == "정한 제목")
+            #expect(m.selectedTopic?.title == "정한 제목")
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(h.server.sent("GET", "/topics/\(StartFixture.topicID)").count == 1)
+            h.cleanup()
+        }
+        do {
+            // 첫 시도의 성공은 응답의 topic을 넣는다(다시 읽지 않는다).
+            let h = await TerminalHarness.make {
+                $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+                StartFixture.install($0, topicTitle: "정한 제목")
+            }
+            let m = h.model
+            await openCard(m, text: "메일 확인해 줘")
+            #expect(await m.perform(.sendTopicStart) == nil)
+            #expect(await waitUntil { m.topics.items.first?.id == StartFixture.topicID })
+            #expect(m.topics.items.first?.title == "메일 확인해 줘")
+            #expect(h.server.sent("GET", "/topics/\(StartFixture.topicID)").isEmpty)
+            h.cleanup()
+        }
+    }
+
+    // T-03-06: 시작 경로로 만든 주제에 `renamed` 이벤트가 오면 안내판 그 줄과 채팅 머리의 제목이 새 제목이다(기존 이벤트 처리 그대로).
+    @Test func t03_06_renamedEventUpdatesBoardRowAndChatHeaderOfStartedTopic() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "메일 확인해 줘")
+        #expect(await m.perform(.sendTopicStart) == nil)
+        #expect(await waitUntil { m.topics.items.first?.id == StartFixture.topicID })
+        #expect(m.selectedTopic?.title == "메일 확인해 줘")
+        h.server.emit("topic.updated", id: "e-rename", data: StartFixture.event(title: "메일 정리", reason: "renamed", previous: "BOARDING"))
+        #expect(await waitUntil { m.topics.items.first { $0.id == StartFixture.topicID }?.title == "메일 정리" })
+        #expect(m.selectedTopic?.title == "메일 정리")
+        // 채팅 머리(ChatBoardingPass)는 `selectedTopic`을 그린다.
+        let source = try SourceFiles.terminalView("ChatView.swift")
+        #expect(source.contains("ChatBoardingPass(topic: topic"))
+    }
+
+    // T-03-07: 보내기 가능 규칙(공백, 20,000자, 보내는 중, 잠김), 바깥 눌러 닫기(비었을 때만), Esc·취소.
+    @Test func t03_07_sendRulesOutsideTapAndCancel() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .failure(.timedOut))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m)
+        #expect(!m.canSendTopicStart)
+        await m.perform(.setTopicStartText("  \n\t "))
+        #expect(!m.canSendTopicStart)
+        #expect(await m.perform(.sendTopicStart) != nil)
+        #expect(h.server.sent("POST", StartFixture.path).isEmpty)
+        await m.perform(.setTopicStartText(String(repeating: "가", count: 20_000)))
+        #expect(m.canSendTopicStart)
+        await m.perform(.setTopicStartText(String(repeating: "가", count: 20_001)))
+        #expect(!m.canSendTopicStart)
+        _ = await m.perform(.sendTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).isEmpty)
+
+        // 바깥 누르기: 글이 있으면 그대로, 비었을 때만 닫힌다. 첨부만 있어도 닫히지 않는다.
+        await m.perform(.tapOverlayBackground)
+        #expect(m.overlay == .newTopic)
+        await m.perform(.setTopicStartText(""))
+        await m.perform(.attachToTopicStart([PendingFile(name: "a.txt", mime: "text/plain", data: Data("a".utf8))]))
+        await m.perform(.tapOverlayBackground)
+        #expect(m.overlay == .newTopic)
+        await m.perform(.removeTopicStartAttachment(id: m.topicStart?.attachments.first?.id ?? ""))
+        await m.perform(.tapOverlayBackground)
+        #expect(m.overlay == nil && m.topicStart == nil)
+
+        // 보내는 중·잠김이면 보낼 수 없다.
+        let gate = h.server.gate("POST", StartFixture.path)
+        await openCard(m, text: "일")
+        let sending = Task { await m.perform(.sendTopicStart) }
+        #expect(await waitUntil { m.topicStart?.isSending == true })
+        #expect(!m.canSendTopicStart)
+        gate.open()
+        _ = await sending.value
+        #expect(m.topicStart?.isLocked == true && !m.canSendTopicStart)
+        // 취소(dismissOverlay)로 닫히고 글을 버린다. 다시 열면 빈 새 카드(새 키).
+        await m.perform(.dismissOverlay)
+        #expect(m.overlay == nil && m.topicStart == nil)
+        await openCard(m)
+        #expect(m.topicStart?.text == "" && m.topicStart?.phase == .editing)
+
+        // 키 규칙: 질문창의 Esc는 카드를 닫는다. 한글 조합 중·@ 목록이 열렸을 때는 아니다. 채팅 입력창은 그대로(passThrough).
+        let card = ComposerKeyContext(escapeCancels: true)
+        #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .escape), context: card) == .cancel)
+        #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .escape, hasMarkedText: true), context: card) == .passThrough)
+        #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .escape), context: ComposerKeyContext(mentionOpen: true, escapeCancels: true)) == .closeMention)
+        #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .escape), context: ComposerKeyContext()) == .passThrough)
+        #expect(ComposerKeyPolicy.decide(ComposerKeyEvent(key: .returnKey, hasMarkedText: true), context: card) == .passThrough)
+    }
+
+    // T-03-07 [창]: 실제 창에서 입력칸에 Esc → 카드가 닫힌다. Enter는 보내기(한 번), 보내는 중의 Enter는 듣지 않는다.
+    // 설정이 ⌘Enter면 Enter는 줄바꿈이고 ⌘Enter가 보낸다.
+    @Test func t03_07_realWindowEscapeClosesAndSendKeyFollowsSettings() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .failure(.timedOut))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        let screen = await TopicStartWindow(m)
+        defer { screen.close() }
+        await openCard(m)
+        #expect(await waitUntil { screen.input != nil && screen.window.firstResponder === screen.input })
+        let input = try #require(screen.input)
+        input.insertText("메일 확인", replacementRange: input.selectedRange())
+        #expect(await waitUntil { m.topicStart?.text == "메일 확인" })
+        screen.key("\u{1b}", code: 53)
+        #expect(await waitUntil { m.overlay == nil }, "Esc로 닫히지 않았다")
+
+        let gate = h.server.gate("POST", StartFixture.path)
+        await openCard(m)
+        #expect(await waitUntil { screen.input?.isEditable == true && screen.input?.string == "" && screen.window.firstResponder === screen.input })
+        let second = try #require(screen.input)
+        second.insertText("보낼 글", replacementRange: second.selectedRange())
+        #expect(await waitUntil { m.topicStart?.text == "보낼 글" })
+        screen.key("\r", code: KeyCode.returnKey)
+        #expect(await waitUntil { h.server.sent("POST", StartFixture.path).count == 1 })
+        screen.key("\r", code: KeyCode.returnKey)
+        screen.key("\r", code: KeyCode.returnKey, .command)
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(h.server.sent("POST", StartFixture.path).count == 1, "보내는 중의 보내기 키는 듣지 않는다")
+        gate.open()
+        #expect(await waitUntil { m.topicStart?.phase == .unknownResult })
+        await m.perform(.dismissOverlay)
+
+        // ⌘Enter 설정: Enter는 줄바꿈, ⌘Enter는 보내기.
+        h.change(ChatPreferences.Keys.sendKey, to: SendKeyChoice.commandEnter.rawValue)
+        await openCard(m)
+        #expect(await waitUntil { screen.input?.isEditable == true && screen.input?.string == "" && screen.window.firstResponder === screen.input })
+        let third = try #require(screen.input)
+        third.insertText("첫 줄", replacementRange: third.selectedRange())
+        screen.key("\r", code: KeyCode.returnKey)
+        third.insertText("둘째 줄", replacementRange: third.selectedRange())
+        #expect(await waitUntil { m.topicStart?.text == "첫 줄\n둘째 줄" }, "Enter가 줄바꿈이 아니다: \(m.topicStart?.text ?? "")")
+        let posts = h.server.sent("POST", StartFixture.path).count
+        screen.key("\r", code: KeyCode.returnKey, .command)
+        #expect(await waitUntil { h.server.sent("POST", StartFixture.path).count == posts + 1 })
+        #expect(h.server.sent("POST", StartFixture.path).last?.json["text"] == .string("첫 줄\n둘째 줄"))
+    }
+
+    // T-03-08: 멘션 → `to`(있음 / 없음 / 모르는 이름). 규칙은 채팅 입력창과 같은 `RecipientResolver.mentions`, 후보도 같은 `MentionQuery`.
+    @Test func t03_08_mentionsBecomeToAndUnknownNamesBlockSending() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .error(422, code: "not_a_member", message: "멤버 아님", details: #"{"profiles":["x"]}"#))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "@nova @Mira에게 정리 부탁")
+        #expect(m.topicStartRecipient == RecipientResolver.resolve(text: "@nova @Mira에게 정리 부탁", members: m.crew, defaultRecipient: DefaultRecipient(profile: "atlas", reason: .lead)))
+        _ = await m.perform(.sendTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).last?.json["to"] == .array([.string("nova"), .string("mira")]))
+
+        await m.perform(.setTopicStartText("멘션 없이 정리 부탁"))
+        #expect(m.topicStartRecipient == .lead(try #require(m.crew.first { $0.profile == "atlas" })))
+        _ = await m.perform(.sendTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).count == 2)
+        #expect(h.server.sent("POST", StartFixture.path).last?.json["to"] == nil, "멘션이 없으면 to를 보내지 않는다")
+
+        await m.perform(.setTopicStartText("@ghost 해 줘"))
+        #expect(m.topicStartRecipient == .unknownMention(["ghost"]))
+        #expect(!m.canSendTopicStart)
+        #expect(ComposerView.recipientNoticeText(m.topicStartRecipient) == "멤버가 아님")
+        _ = await m.perform(.sendTopicStart)
+        #expect(h.server.sent("POST", StartFixture.path).count == 2, "모르는 이름이 있으면 보내지 않는다(채팅 입력창과 같다)")
+
+        // @ 후보 고르기: `@n`을 `@nova `로 바꾼다.
+        await m.perform(.setTopicStartText("@n"))
+        let query = try #require(MentionQuery.detect(text: "@n", caret: 2))
+        let nova = try #require(MentionQuery.suggestions(for: query.query, members: m.crew).first)
+        #expect(nova.profile == "nova")
+        await m.perform(.applyTopicStartMention(nova, query))
+        #expect(m.topicStart?.text == "@nova ")
+    }
+
+    // T-03-09: 첨부 — 붙여넣은 이미지·놓은 파일이 카드 첨부가 되고 요청에 실린다, 지우기, 폴더 거절, 개수·합계 크기 초과 안내, 디스크에 쓰지 않음.
+    @Test func t03_09_attachmentsLiveInMemoryWithLimitsAndGoWithTheRequest() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hejo-start-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("자료", isDirectory: true), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let note = folder.appendingPathComponent("메모.txt")
+        try Data("메모 내용".utf8).write(to: note)
+        let h = await TerminalHarness.make {
+            $0.plugin("POST", StartFixture.path, .created(StartFixture.result()))
+            StartFixture.install($0)
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await openCard(m, text: "메일 확인해 줘")
+        let image = png()
+        await m.perform(.attachToTopicStart([PendingFile(name: "붙여넣은 이미지.png", mime: "image/png", data: image)]))
+        await m.perform(.attachURLsToTopicStart([note]))
+        #expect(m.topicStart?.attachments.map(\.name) == ["붙여넣은 이미지.png", "메모.txt"])
+        #expect(m.topicStart?.notice == nil)
+        // 폴더: 채팅 입력창과 같은 안내.
+        await m.perform(.attachURLsToTopicStart([folder.appendingPathComponent("자료", isDirectory: true)]))
+        #expect(m.topicStart?.notice == ChatDropFiles.folderNotice(["자료"]))
+        #expect(m.topicStart?.attachments.count == 2)
+        // 지우기.
+        let noteID = try #require(m.topicStart?.attachments.last?.id)
+        await m.perform(.removeTopicStartAttachment(id: noteID))
+        #expect(m.topicStart?.attachments.map(\.name) == ["붙여넣은 이미지.png"])
+
+        // 개수 한도: 이미지 10개, 전체 20개.
+        let tiny = Data("x".utf8)
+        await m.perform(.attachToTopicStart((2...10).map { PendingFile(name: "i\($0).png", mime: "image/png", data: tiny) }))
+        #expect(m.topicStart?.attachments.count == 10)
+        await m.perform(.attachToTopicStart([PendingFile(name: "i11.png", mime: "image/png", data: tiny)]))
+        #expect(m.topicStart?.attachments.count == 10 && m.topicStart?.notice == AttachmentRejection.tooManyImages.text)
+        await m.perform(.attachToTopicStart((1...10).map { PendingFile(name: "f\($0).txt", mime: "text/plain", data: tiny) }))
+        #expect(m.topicStart?.attachments.count == 20)
+        await m.perform(.attachToTopicStart([PendingFile(name: "f11.txt", mime: "text/plain", data: tiny)]))
+        #expect(m.topicStart?.attachments.count == 20 && m.topicStart?.notice == AttachmentRejection.tooMany.text)
+
+        // 합계 16 MiB: 9 MiB 두 개 중 둘째는 받지 않는다.
+        await m.perform(.dismissOverlay)
+        await openCard(m, text: "메일 확인해 줘")
+        let nine = Data(count: 9 * 1024 * 1024)
+        await m.perform(.attachToTopicStart([PendingFile(name: "a.bin", mime: "application/octet-stream", data: nine)]))
+        await m.perform(.attachToTopicStart([PendingFile(name: "b.bin", mime: "application/octet-stream", data: nine)]))
+        #expect(m.topicStart?.attachments.map(\.name) == ["a.bin"])
+        #expect(m.topicStart?.notice == AttachmentRejection.totalTooLarge(name: "b.bin").text)
+        #expect(m.topicStart?.notice?.contains("16MB") == true)
+        await m.perform(.removeTopicStartAttachment(id: m.topicStart?.attachments.first?.id ?? ""))
+        await m.perform(.attachToTopicStart([PendingFile(name: "붙여넣은 이미지.png", mime: "image/png", data: image)]))
+        await m.perform(.attachURLsToTopicStart([note]))
+
+        // 보낼 때 함께 간다(name·mime·data_base64). 그동안 임시 폴더에 새 파일이 생기지 않는다.
+        let tempBefore = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(await m.perform(.sendTopicStart) == nil)
+        let tempAfter = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(tempAfter.subtracting(tempBefore).isEmpty, "보내는 동안 임시 폴더에 파일이 생겼다")
+        let post = try #require(h.server.sent("POST", StartFixture.path).last)
+        #expect(post.json["attachments"] == .array([
+            .object(["name": .string("붙여넣은 이미지.png"), "mime": .string("image/png"), "data_base64": .string(image.base64EncodedString())]),
+            .object(["name": .string("메모.txt"), "mime": .string("text/plain"), "data_base64": .string(Data("메모 내용".utf8).base64EncodedString())]),
+        ]))
+        // 질문창 코드는 디스크에 쓰지 않는다(메모리에만 둔다).
+        for file in ["Logic/TopicStartCard.swift", "Views/TopicStartCardView.swift"] {
+            let url = RepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Terminal/\(file)")
+            let source = try String(contentsOf: url, encoding: .utf8)
+            for word in ["write(to", "createFile", "FileHandle", "UserDefaults", "temporaryDirectory"] {
+                #expect(!source.contains(word), "\(file)에 \(word)")
+            }
+        }
+    }
+
+    // T-03-09 [창]: 실제 창에서 카드에 파일을 끌어다 놓으면 카드 첨부가 되고(이름·지우기 표시), 폴더는 안내, 글은 입력칸 커서 자리에 들어간다.
+    // 끌기 받는 곳은 AppKit이 실제 끌기에서 쓰는 찾기로 정한다(`ChatDropRig.dragTarget`). 끌기 클립보드는 이름 있는 시험용이다.
+    @Test func t03_09_realWindowDropOnCardAttachesFilesAndInsertsText() async throws {
+        let h = await TerminalHarness.make()
+        await h.model.perform(.showOverlay(.newTopic))
+        let rig = await ChatDropRig(harness: h)
+        defer { rig.tearDown() }
+        let m = h.model
+        #expect(await waitUntil { rig.find(ComposerNSTextView.self, where: { $0.accessibilityIdentifier() == TopicStartText.inputIdentifier }) != nil })
+        let input = try #require(rig.find(ComposerNSTextView.self, where: { $0.accessibilityIdentifier() == TopicStartText.inputIdentifier }))
+        let point = input.convert(NSPoint(x: input.bounds.midX, y: input.bounds.midY), to: nil)
+
+        rig.load(files: [rig.file("보고서.txt")])
+        let dropped = await rig.drop(at: point)
+        #expect(dropped.performed, "카드 위 파일 놓기가 받아지지 않았다(받는 곳 \(String(describing: dropped.target)))")
+        #expect(await waitUntil { m.topicStart?.attachments.map(\.name) == ["보고서.txt"] })
+        #expect(rig.probe.drops.isEmpty, "채팅 칸 받는 곳이 받으면 안 된다")
+        #expect(h.server.sent("POST", "/topics/topic_a/attachments").isEmpty, "주제에 올리지 않는다(메모리에만)")
+
+        rig.load(files: [rig.directory("자료")])
+        _ = await rig.drop(at: point)
+        #expect(await waitUntil { m.topicStart?.notice == ChatDropFiles.folderNotice(["자료"]) })
+        #expect(m.topicStart?.attachments.count == 1)
+
+        await m.perform(.setTopicStartText("앞뒤"))
+        await rig.settle()
+        input.setSelectedRange(NSRange(location: 1, length: 0))
+        rig.load(text: "[글]")
+        // 입력칸 바로 위(카드 머리글과 입력칸 사이)에 놓는다: 입력칸 밖이므로 지금 커서 자리에 들어간다(채팅 칸과 같은 규칙).
+        let inputRect = input.convert(input.bounds, to: nil)
+        let textDrop = await rig.drop(at: NSPoint(x: inputRect.midX, y: inputRect.maxY + 20))
+        #expect(textDrop.performed)
+        #expect(await waitUntil { m.topicStart?.text == "앞[글]뒤" }, "놓은 글이 커서 자리에 들어가지 않았다: \(m.topicStart?.text ?? "")")
+    }
+
+    // T-03-10: 프로젝트를 고르지 않았을 때의 안내(지금과 같다), 옛 `createTopic(title:)` 동작이 앱 코드에 남지 않음. 제목 바꾸기(C7)는
+    // `ControlInventoryTests.c7_topicMenuArchivesAndRenames`가, 조작 목록 C4는 `c4_newTopicOpensQuestionCardAndStartsTopic`이 본다.
+    @Test func t03_10_noProjectNoticeAndOldTitleFlowIsGone() async throws {
+        let h = await TerminalHarness.make(ready: false) {
+            $0.plugin("GET", "/projects", .ok(Fixture.page([])))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        #expect(await waitUntil { m.projects.hasLoadedInitialPage && m.eventStream == .live })
+        #expect(m.selectedProjectID == nil)
+        await openCard(m, text: "메일 확인해 줘")
+        #expect(await m.perform(.sendTopicStart) == TopicStartText.noProject)
+        #expect(m.topicStart?.notice == "프로젝트를 먼저 골라 주세요")
+        #expect(h.server.writes.isEmpty)
+
+        let sources = RepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources", isDirectory: true)
+        let files = (FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?.allObjects as? [URL]) ?? []
+        #expect(files.contains { $0.lastPathComponent == "TopicStartCardView.swift" })
+        for url in files where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            #expect(!text.contains("createTopic("), "\(url.lastPathComponent)에 옛 새 주제 경로가 남았다")
+            #expect(!text.contains("prompt: \"주제 제목\", limit: ContractConstants.topicTitleMaxChars, model: model) {"), "\(url.lastPathComponent)")
+        }
+        #expect(!TerminalAction.Name.allCases.map(\.rawValue).contains("createTopic"))
+        // `NameCard`는 프로젝트·제목 바꾸기가 계속 쓴다.
+        let overlay = try SourceFiles.terminalView("OverlayHost.swift")
+        #expect(overlay.contains("case .newTopic: TopicStartCardView(model: model)"))
+        #expect(overlay.contains("title: \"주제 제목 바꾸기\"") && overlay.contains("title: \"프로젝트 이름 바꾸기\""))
+    }
+}

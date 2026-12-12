@@ -2,7 +2,7 @@
 import HejoCore
 import SwiftUI
 
-/// 새 프로젝트·새 주제·확인 카드(시안의 어두운 스크림 위 카드). 시트 대신 화면 안 겹침으로 띄워
+/// 새 프로젝트·새 주제 질문창·확인 카드(시안의 어두운 스크림 위 카드). 시트 대신 화면 안 겹침으로 띄워
 /// 포커스를 빼앗지 않는 패널에서도 동작한다.
 struct OverlayHost: View {
     @Bindable var model: TerminalModel
@@ -11,7 +11,7 @@ struct OverlayHost: View {
     var body: some View {
         if let overlay = model.overlay, model.phase.isConnected {
             ZStack {
-                Color(hex: 0x060A12, opacity: 0.6).ignoresSafeArea().onTapGesture { model.submit(.dismissOverlay) }
+                Color(hex: 0x060A12, opacity: 0.6).ignoresSafeArea().onTapGesture { model.submit(.tapOverlayBackground) }
                 Group {
                     switch overlay {
                     case .newProject: NewProjectCard(model: model)
@@ -20,7 +20,7 @@ struct OverlayHost: View {
                             model: model, projectName: model.projects.items.first { $0.id == id }?.name ?? "",
                             initialPath: model.projects.items.first { $0.id == id }?.workspacePath ?? ""
                         ) { await model.perform(.changeWorkspace(id: id, path: $0)) }
-                    case .newTopic: NameCard(title: "새 주제", prompt: "주제 제목", limit: ContractConstants.topicTitleMaxChars, model: model) { await model.perform(.createTopic(title: $0)) }
+                    case .newTopic: TopicStartCardView(model: model)
                     case .customerChannel(let id): CustomerChannelCard(model: model, projectID: id)
                     case .renameProject(let id):
                         NameCard(
@@ -49,7 +49,7 @@ struct OverlayHost: View {
                     }
                 }
                 .padding(24)
-                .frame(width: 380)
+                .frame(width: overlay == .newTopic ? TopicStartCardView.width : 380)
                 .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 18))
                 .foregroundStyle(palette.cardInk)
                 .shadow(color: .black.opacity(0.5), radius: 30, y: 16)
@@ -59,7 +59,7 @@ struct OverlayHost: View {
     }
 }
 
-/// 이름 하나를 받는 카드(새 프로젝트·새 주제 공용).
+/// 이름 하나를 받는 카드(프로젝트 이름 바꾸기·주제 제목 바꾸기 공용).
 private struct NameCard: View {
     let title: String
     let prompt: String

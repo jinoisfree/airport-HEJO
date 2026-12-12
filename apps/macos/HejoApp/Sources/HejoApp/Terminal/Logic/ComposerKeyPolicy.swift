@@ -38,6 +38,8 @@ struct ComposerKeyContext: Equatable, Sendable {
     var draftIsEmpty = true
     /// 지난 메시지를 불러와 보는 중이다(본문이 그 메시지 그대로다).
     var browsingHistory = false
+    /// Esc가 이 입력칸을 담은 카드를 닫는다(질문창, hejo-v1-2). 채팅 입력창은 `false`.
+    var escapeCancels = false
 }
 
 enum ComposerKeyAction: Equatable, Sendable {
@@ -46,6 +48,8 @@ enum ComposerKeyAction: Equatable, Sendable {
     case insertNewline
     case acceptMention, mentionPrevious, mentionNext, closeMention
     case stop
+    /// 입력칸을 담은 카드를 닫는다(`escapeCancels`일 때의 Esc).
+    case cancel
     case historyOlder, historyNewer
     case cycleModel, cycleReasoning, cyclePermission
     /// 입력창이 기본 동작을 하게 둔다(글자 입력·입력기 조합·커서 이동).
@@ -71,7 +75,8 @@ enum ComposerKeyPolicy {
             return context.mentionOpen ? .acceptMention : .send(.queue)
         case .escape:
             if context.mentionOpen { return .closeMention }
-            return context.running ? .stop : .passThrough
+            if context.running { return .stop }
+            return context.escapeCancels ? .cancel : .passThrough
         case .up:
             guard plain else { return .passThrough }
             if context.mentionOpen { return .mentionPrevious }

@@ -367,6 +367,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
         return true
     }
 
+    /// 없을 때만 맨 앞에 넣는다. 이미 있으면 **바꾸지 않고**(이벤트로 먼저 들어온 더 새로운 값을 지킨다) `false`.
+    /// 넣었으면 `true`, 넣을 수 없으면(`insertAtStart`와 같은 조건) `false`.
+    @discardableResult
+    public func insertAtStartIfAbsent(_ item: Item) -> Bool {
+        guard !contains(id: item.id) else { return false }
+        return insertAtStart(item)
+    }
+
     /// 목록의 맨 끝(표시 순서)에 넣는다. 아래쪽에 아직 안 불러온 항목이 있으면 넣지 않고 `false`.
     @discardableResult
     public func insertAtEnd(_ item: Item) -> Bool {
