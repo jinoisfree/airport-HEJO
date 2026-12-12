@@ -88,6 +88,8 @@ final class TerminalModel {
     /// 이 모델에서 쓰는 알림 하나의 시간(시험에서 줄인다).
     @ObservationIgnored var takeoffNoticeDuration: Duration = TerminalModel.takeoffNoticeDuration
     @ObservationIgnored private var takeoffNoticeTask: Task<Void, Never>?
+    /// 알림 차례 목록이 속한 서버(정규화한 주소). 같은 서버로 세션을 새로 시작하면 이미 받은 알림을 이어서 보이고, 다른 서버로 바꾸면 버린다.
+    @ObservationIgnored private var takeoffServer: String?
     /// 활주로 장면(맡은 주제·제외 목록·장면 계산). 화면이 시계로 돌리고 그린다. 관찰하지 않는다(화면은 매 프레임 읽는다).
     @ObservationIgnored var runway = RunwayStage()
     /// 선택한 프로젝트의 오늘 토큰 사용량(무빙워크 사람 수). 기본은 그때그때의 연결로 읽는 `BeltUsageStore`이고, 시험은 바꿔 넣을 수 있다.
@@ -394,11 +396,16 @@ final class TerminalModel {
         composer = ComposerState()
         composerKey = nil
         topicsGeneration = -1
-        // 알림 번호는 이어 간다(펫이 새 세션의 첫 이륙을 이미 본 알림으로 여기지 않게). 활주로 장면은 세션이 바뀌어도 이어지고,
-        // 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
-        takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID)
+        // 알림 번호는 이어 간다(펫이 새 세션의 첫 이륙을 이미 본 알림으로 여기지 않게). 같은 서버면 아직 보이지 않은 알림
+        // (지금 보이는 맨 앞 다음의 것)을 이어서 차례대로 보이고, 다른 서버로 바꿨으면 그 서버의 알림이 아니므로 버린다.
+        // 활주로 장면은 세션이 바뀌어도 이어지고, 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
+        let server = (try? ConnectionTarget(parsing: dependencies.currentAddress()))?.baseURL.absoluteString ?? dependencies.currentAddress()
+        let unseen = server == takeoffServer ? Array(takeoff.noticeBacklog.dropFirst()) : []
+        takeoffServer = server
+        takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID, notices: unseen)
         takeoffNoticeTask?.cancel()
         takeoffNoticeTask = nil
+        advanceTakeoffNotices()
         projectSearch = ProjectSearch()
         stopRequested = []
         expandedActivities = []

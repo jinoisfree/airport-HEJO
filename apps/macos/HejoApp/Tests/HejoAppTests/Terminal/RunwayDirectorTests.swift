@@ -176,6 +176,16 @@ final class DroppableStreamServer: HTTPTransport, @unchecked Sendable {
     }
 }
 
+/// 시험이 바꿀 수 있는 서버 주소(주소 바꾸기 흉내. 실제 연결은 같은 모의 서버로 간다).
+final class HarnessAddress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = "http://127.0.0.1:9119"
+    var value: String {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}
+
 /// 활주로 상태 시험의 틀: 모의 서버 + 끊을 수 있는 스트림 + 가짜 장면 계산을 넣은 모델.
 @MainActor
 struct RunwayHarness {
@@ -201,10 +211,15 @@ struct RunwayHarness {
         let name = "hejo.test.runway." + UUID().uuidString
         let settings = UserDefaults(suiteName: name)!
         let center = NotificationCenter()
+        let address = HarnessAddress()
         let model = TerminalModel(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { "http://127.0.0.1:9119" }), settingsDefaults: settings, settingsCenter: center)
+            currentAddress: { address.value },
+            changeAddress: { new in
+                address.value = new
+                return await connector.connect()
+            }), settingsDefaults: settings, settingsCenter: center)
         let script = FakeRunwayScript()
         let clock = ManualRestClock()
         model.runway = .fake(script, clock: clock)

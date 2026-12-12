@@ -96,6 +96,20 @@ import Testing
         #expect(notice.id == 2)
     }
 
+    // 22.AC-09 같은 서버로 세션을 새로 시작할 때 넘겨받은 알림은 순서 그대로 이어서 보이고, 다음 번호는 그 뒤에서 시작한다.
+    @Test func carriedNoticesKeepOrderAndNumbering() throws {
+        var tracker = TakeoffTracker()
+        tracker.observe(update(topic("t1", code: "HJ001", status: .departed), from: .boarding, takeoff: true), eventID: "e1-1")
+        tracker.observe(update(topic("t2", code: "HJ002", status: .departed), from: .boarding, takeoff: true), eventID: "e1-2")
+        tracker.noticeShown(id: 1)
+        var next = TakeoffTracker(nextNoticeID: 1, notices: tracker.noticeBacklog)
+        #expect(next.noticeBacklog.map(\.id) == [2])
+        let notice = try #require(next.observe(update(topic("t3", code: "HJ003", status: .departed), from: .boarding, takeoff: true), eventID: "e2-1")?.takeoff)
+        #expect(notice.id == 3)
+        #expect(next.noticeBacklog.map(\.flightCode) == ["HJ002", "HJ003"])
+        #expect(TakeoffTracker(nextNoticeID: 5).noticeBacklog.isEmpty)
+    }
+
     // 규칙: 목록을 새로 불러온 스냅샷은 이륙을 만들지 않고, 이미 DEPARTED인 주제의 늦은 takeoff 표시도 막는다.
     @Test func snapshotNeverCreatesTakeoffs() {
         var tracker = TakeoffTracker()
