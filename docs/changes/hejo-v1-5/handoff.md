@@ -1,7 +1,7 @@
 # hejo-v1-5 인계서: Hermes 업데이트에 깨지지 않는 연결부와 업데이트 전 검사
 
 - 작업 ID: hejo-v1-5. 작성일 2026-12-12. 상태: 계획 승인 대기(사용자 결정 4건은 [spec.md](spec.md) 4절에 기록).
-- 진행 방식: 현재 계획 대화의 단일 위임 개발(호스트 작업 ID `70ff95e3-afb0-4de9-b601-715e22a5e33a`). 자식 하나(갈래 `HV15`)가 모든 제품 파일을 고친다. 계획 검증은 다른 모델이 맡는다. 호스트 승인 범위 칸에는 첫 요청(Conduit 받은편지함 조사) 문장이 있으나, 같은 대화의 최신 사용자 지시(2026-12-12 "근본적인 해결방법을 찾아서 구현", "구현시작하자")가 이 작업이다.
+- 진행 방식: 현재 계획 대화의 단일 위임 개발(호스트 작업 ID `70ff95e3-afb0-4de9-b601-715e22a5e33a`). 자식 하나(갈래 `HV15`)가 모든 제품 파일을 고친다. 계획 검증은 다른 모델이 맡는다. 호스트 승인 범위 칸에는 첫 요청(Conduit 받은편지함 조사) 문장만 있다. 그 요청의 산출물은 계획 담당이 쓴 [conduit-inbox.md](conduit-inbox.md)(REQ-HV15-08)이고 구현할 것이 없다. 구현 범위는 같은 대화의 최신 사용자 지시다. 근거는 [spec.md](spec.md) 0절, 처분은 [plan-review.md](plan-review.md) R1.
 - base_commit: 이 인계서를 담은 `docs:` 커밋(브랜치 `hejo/v1`, 부모 `c6225724be26508a039145e2f9c7a7401b86ffde`). 착수 때 `git rev-parse HEAD`와 `git status --short`를 기록한다.
 - 기준 Hermes: 공식 `v1.0.2`(커밋 `750c82d8c6ea29fe0d431cd71d4baef86692eb64`).
 - 위험도: **고위험**. 근거는 [design.md](design.md) 8절: 인증·권한, 동시성, 데이터 무결성, 공개 계약 변경.
@@ -98,7 +98,9 @@ REQ-HV15-01~07, NFR-HV15-01. 원문은 [spec.md](spec.md) 5절. 핵심 실패 �
 
 | 순서 | 내용 | 주요 파일 | 완료 조건 |
 | --- | --- | --- | --- |
-| T0 | 기준 기록(`git rev-parse HEAD`, `git status --short`). 계약 변경(`/health` `hermes` 필드, 루프백 제거, 기준 버전 `v1.0.2`, 1.5절 프레임, 1.7절 정리, 2·13·16절)을 `contract:` 커밋으로 한다. AGENTS.md 실행 예외, ARCHITECTURE 경계 원칙, `hermes_surface.json` 초안을 함께 둔다 | `docs/api-contract.md`, `docs/api-examples/`, `scripts/check-examples.py`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `plugin/hejo_app/hermes_surface.json` | `check-private.sh`·`--self-test`·`check-examples.py` 종료 0 |
+| T0a | 기준 기록(`git rev-parse HEAD`, `git status --short`). 계약 변경만 담은 **`contract:` 커밋**. 고치는 것은 `/health` `hermes` 필드, 루프백 제거, 기준 버전 `v1.0.2`, 1.5절 프레임, 1.7절 정리, 2·13·16절. 이 커밋에는 `docs/api-contract.md`와 `docs/api-examples/`만 들어간다(AGENTS.md 계약 변경 절차 3단계). 기존 `check-examples.py`로 검사한다 | `docs/api-contract.md`, `docs/api-examples/` | 이 커밋에서 `check-private.sh`·`--self-test`·`check-examples.py`(기존 검사기) 종료 0 |
+| T0b | 계약 밖 기반을 **별도 커밋**(`docs:` 또는 `chore:`)으로 둔다. AGENTS.md 실행 예외(임시 `HERMES_HOME`·내려받은 Hermes 복제본·가짜 모델 서버), ARCHITECTURE 경계 원칙, `hermes_surface.json` 초안 | `AGENTS.md`, `docs/ARCHITECTURE.md`, `plugin/hejo_app/hermes_surface.json` | `check-private.sh` 종료 0 |
+| T0c | 검사기 보강을 **별도 커밋**(`chore(checks):`)으로 둔다. `/health` 성공 예시의 `hermes{status, version, missing}` 모양 검사를 더하고, 없어진 루프백 예시에 대한 전제를 지운다 | `scripts/check-examples.py` | `check-examples.py` 종료 0 |
 | T1 | 공유 게이트웨이 연결 계층과 가짜 게이트웨이 | `plugin/hejo_app/hermes_gateway.py`, `plugin/tests/fake_gateway.py`, `plugin/tests/test_hermes_gateway.py` | 연결·재연결·describe 대조 시험 통과 |
 | T2 | `HermesRunner`를 새 프로토콜로 구현, 프레임 번역 재작성, 옛 어댑터 코드 삭제 | `plugin/hejo_app/adapter.py`, `plugin/hejo_app/gateway_frames.py`, design 2절 표의 세션 관련 시험들 | HV15-02.T1·T2 |
 | T3 | `HermesAdmin`을 공개 모듈·승인 RPC로 구현 | `plugin/hejo_app/hermes_admin.py`, `plugin/tests/test_hermes_admin.py`, 옛 ASGI 시험 정리 | HV15-04.T1(자동)·T2 |
@@ -106,9 +108,10 @@ REQ-HV15-01~07, NFR-HV15-01. 원문은 [spec.md](spec.md) 5절. 핵심 실패 �
 | T5 | 통합: `runtime.py` 연결, `/health` `hermes`, 경계 시험(HV15-01.T1), 플러그인 시험 전체 | `plugin/hejo_app/runtime.py`, `service.py`, `api.py`, `runner.py`, `plugin/tests/` | 플러그인 시험 전체 통과 |
 | T6 | 앱: 루프백 제거, 비게이트 안내, `/health` `hermes` 해석·설정 창 표시 | `apps/macos/` | HV15-05.T2, HV15-07.T1, 앱 시험 전체 |
 | T7 | 업데이트 전 검사기·가짜 모델 서버·자체 시험·업데이트 절차 문서, 옛 경로 전제 스크립트 정리. `check-compat.sh --hermes-ref v1.0.2` 실제 실행 | `scripts/hermes/` | HV15-06.T1~T3, HV15-01.T2, HV15-02.T3, HV15-03·04 실제 항목 |
-| T8 | 구현 보고 | `docs/changes/hejo-v1-5/impl-report.md` | 20-implementation 8절 형식, 시험 명령·종료 코드·로그 경로 |
+| T7b | 지원 버전 문서: 루트 `README.md`에 짧은 '요구 사항' 절(Hermes 공식 `v1.0.2` 이상, 업데이트 전 `scripts/hermes/check-compat.sh`). `plugin/README.md`의 옛 기준(Hermes v0.21.5 핀·3단계 실측 절)을 새 기준으로 고친다 | `README.md`, `plugin/README.md` | `check-private.sh` 종료 0 |
+| T8 | 구현 보고 | `docs/changes/hejo-v1-5/impl-report.md` | 20-implementation 8절 형식, 시험 명령·종료 코드·로그 경로, 커밋 목록(계약 커밋이 계약·예시만 담았음을 `git show --stat`으로 적는다) |
 
-갈래 `HV15`의 소유 파일(이 밖은 고치지 않는다): `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/api-contract.md`, `docs/api-examples/`, `docs/changes/hejo-v1-5/impl-report.md`, `scripts/check-examples.py`, `scripts/hermes/`, `plugin/`, `apps/macos/`. `spec.md`·`design.md`·`handoff.md`는 계획 담당 소유라 고치지 않는다.
+갈래 `HV15`의 소유 파일(이 밖은 고치지 않는다): `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/api-contract.md`, `docs/api-examples/`, `docs/changes/hejo-v1-5/impl-report.md`, `scripts/check-examples.py`, `scripts/hermes/`, `plugin/`, `apps/macos/`. `spec.md`·`design.md`·`handoff.md`·`conduit-inbox.md`·`plan-review.md`는 계획 담당 소유라 고치지 않는다.
 
 금지: 호스트 설치·재시작·`~/.hermes` 접근(검사기 예외 범위 밖), Hermes 본체 수정, 확정 시안 수정, jino·team-kit 변경, git push.
 
@@ -121,7 +124,7 @@ REQ-HV15-01~07, NFR-HV15-01. 원문은 [spec.md](spec.md) 5절. 핵심 실패 �
 
 ## 11. 사용자 확인
 
-2026-12-12 질문 도구로 4건 결정(spec.md 4절). 계획 승인은 호스트 화면에서 받는다.
+2026-12-12 질문 도구로 4건 결정(spec.md 4절). 그 가운데 루프백 제거는 계약 변경이며 사용자가 직접 골랐다. `/health` `hermes` 필드는 '안 맞으면 알리기' 해법으로 설명한 계획에 담겨 있었고, 사용자가 "구현시작하자"로 승인한 뒤 호스트 시작 화면에서 단일 위임으로 시작했다. 이것이 AGENTS.md 계약 변경 절차 2단계(사용자 승인)의 근거다.
 
 ## 인계 전 점검
 

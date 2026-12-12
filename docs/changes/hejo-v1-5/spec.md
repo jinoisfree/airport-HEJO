@@ -4,6 +4,15 @@
 - 기준 Hermes: 공식 정식 릴리스 `v1.0.2`(커밋 `750c82d8c6ea29fe0d431cd71d4baef86692eb64`, 2026-12-11).
 - 구조·대안: [design.md](design.md). 인계·작업 분할·수락 시험: [handoff.md](handoff.md).
 
+## 0. 범위의 출처
+
+이 대화에서 사용자 요청은 세 번 이어졌고, 모두 같은 날(2026-12-12)이다.
+1. Conduit 받은편지함 코드·용도 확인과 HEJO 적용 가능성 점검. 산출물은 [conduit-inbox.md](conduit-inbox.md)(REQ-HV15-08).
+2. "헤르메스를 최신버전으로 업데이트해도 HEJO앱에 영향이 없을지 확인해보자". 대화로 보고했다(호환·비호환 표면 목록).
+3. "앞으로도 헤르메스를 꾸준히 업데이트할거라서, 근본적인 해결방법을 찾아서 구현해야할거야". 이어서 질문 도구로 4건을 결정했고(4절), "구현시작하자"로 승인했다.
+
+호스트 작업 기록의 승인 범위 칸에는 첫 요청 문장만 있다. 호스트 지시 자체가 "충돌하면 최신 사용자 지시를 우선"하라고 하므로, 3번이 이 작업의 구현 범위다. 1번은 조사 산출물로 끝났고 구현할 것이 없다.
+
 ## 1. 문제
 
 사용자는 Hermes를 꾸준히 업데이트한다. HEJO 플러그인은 Hermes가 호환을 약속하지 않는 내부에 직접 기대고 있어서, 업데이트마다 깨질 수 있다. [확인] 공식 최신판(`main` `0f229601e3`)과 비교한 결과:
@@ -78,8 +87,14 @@ HEJO는 Hermes의 **문서화된 공개 표면**에만 기대고, 맞지 않는 
 - AC-01: 앱과 HejoCore에서 루프백 토큰 경로(HTML 토큰 읽기·`loopbackToken` 판정)가 없어지고, `auth_required: false`인 Hermes에 접속하면 "비밀번호 로그인을 켜야 한다"는 안내 오류가 난다.
 - AC-02: 계약 1.1·1.2절과 해당 예시(`hermes/index-token-bootstrap.json`·`hermes/index-frontend-missing-404.json`·`hermes/auth-me-loopback-401.json`)를 계약 변경 절차로 정리한다. `check-examples.py`가 통과한다.
 
+### REQ-HV15-08 Conduit 받은편지함 조사 산출물 (계획 담당, 구현 없음)
+
+- AC-01: [conduit-inbox.md](conduit-inbox.md)에 받은편지함의 출처 저장소·커밋, 코드 경로(Hermes 본체 2개, Conduit 데스크톱 3개), 용도, 이 호스트(jino)와 Hermes `v1.0.2` 기준 HEJO 적용 가능성·전제 조건이 근거와 함께 있다.
+- AC-02: 받은편지함 기능 자체는 이번 구현 범위가 아님을 적는다. 필요한 계약·화면·읽음 상태 결정은 별도 작업으로 남긴다.
+
 ### NFR-HV15-01 저장소 규칙
 
 - AGENTS.md에 실행 예외를 적는다: Hermes 실행은 임시 `HERMES_HOME`과 내려받은 Hermes 복제본에서, 가짜 모델 서버로만 한다. 실제 `~/.hermes`는 여전히 금지다.
 - 계약 1절 기준 버전을 "공식 정식 릴리스 `v1.0.2` 이상, 수정본 의존 없음"으로 바꾸고 1.7절(수정본 전용)을 정리한다.
+- 지원 Hermes 버전(`v1.0.2` 이상)과 업데이트 전 검사 명령을 루트 `README.md`(설치 요구 사항)와 `plugin/README.md`에 적는다. `plugin/README.md`의 옛 기준(Hermes v0.21.5 핀·3단계 실측 절)은 새 기준으로 고친다.
 - `check-private.sh`·`check-examples.py`가 통과한다.
