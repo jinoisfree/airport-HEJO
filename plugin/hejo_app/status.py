@@ -1,9 +1,72 @@
-"""계약 8절 상태 판정(주제·직원·프로젝트 요약). DB의 사실(대기 항목·전달·메시지)에서 매번 계산한다."""
+"""계약 8절 상태 판정(주제·직원·프로젝트 요약). DB의 사실(대기 항목·전달·메시지)에서 매번 계산한다.
+
+'고객 카드 대기'(hejo-v1-4)는 이 파일의 `card_waits` 한 곳에서만 판정한다. 주제 상태·직원 상태·`GET /pending`의 `card_topics`와
+알림(보관·가져오기)이 모두 그 결과를 쓴다.
+"""
 
 from __future__ import annotations
 
-from .constants import PROJECT_STATUS_PRIORITY
+import json
+from typing import Any, NamedTuple
+
+from .constants import CUSTOMER_CARD_APPROVE_LABEL, PROJECT_STATUS_PRIORITY
 from .store import Store
+
+
+class CardWait(NamedTuple):
+    """고객 카드 대기인 주제 하나. `author_profile`은 그 카드 메시지(마지막 메시지)를 쓴 직원."""
+
+    topic_id: str
+    project_id: str
+    author_profile: str | None
+    archived: bool
+    created_at: str  # 주제의 created_at
+
+
+def _asks_approval(card_json: str | None) -> bool:
+    if not card_json:
+        return False
+    try:
+        card: Any = json.loads(card_json)
+    except ValueError:
+        return False
+    nxt = card.get("next") if isinstance(card, dict) else None
+    return isinstance(nxt, list) and CUSTOMER_CARD_APPROVE_LABEL in nxt
+
+
+def card_waits(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[CardWait]:
+    """고객 카드 대기(계약 8절)인 주제들: 마지막 메시지(가장 큰 seq)의 `card`가 있고 그 `next`에 `승인`이 정확히 있다.
+
+    보관 여부와 무관하게 판정한다(보관 여부는 결과에 담아 부르는 쪽이 쓴다). 범위(전체·프로젝트·주제 하나)를 한 번의 조회로 판정한다."""
+    where, params = ["m.card IS NOT NULL", "m.seq = (SELECT MAX(seq) FROM messages WHERE topic_id = t.id)"], []
+    if project_id is not None:
+        where.append("t.project_id = ?")
+        params.append(project_id)
+    if topic_id is not None:
+        where.append("t.id = ?")
+        params.append(topic_id)
+    rows = store.all(
+        "SELECT t.id AS topic_id, t.project_id AS project_id, t.archived AS archived, t.created_at AS created_at, "
+        "m.author_profile AS author_profile, m.card AS card FROM topics t JOIN messages m ON m.topic_id = t.id "
+        "WHERE " + " AND ".join(where),
+        tuple(params),
+    )
+    return [
+        CardWait(r["topic_id"], r["project_id"], r["author_profile"], bool(r["archived"]), r["created_at"])
+        for r in rows if _asks_approval(r["card"])
+    ]
+
+
+def card_wait_author(store: Store, project_id: str, topic_id: str) -> str | None:
+    """주제가 고객 카드 대기이면 그 카드를 쓴 직원, 아니면 None(보관 여부와 무관)."""
+    waits = card_waits(store, project_id, topic_id)
+    return waits[0].author_profile if waits else None
+
+
+def pending_card_topics(store: Store, project_id: str | None = None, topic_id: str | None = None) -> list[dict[str, str]]:
+    """`GET /pending`의 `card_topics`(계약 6절): 보관되지 않은 고객 카드 대기 주제, 주제 created_at·topic_id 오름차순(자르기 전)."""
+    live = sorted((w for w in card_waits(store, project_id, topic_id) if not w.archived), key=lambda w: (w.created_at, w.topic_id))
+    return [{"project_id": w.project_id, "topic_id": w.topic_id, "created_at": w.created_at} for w in live]
 
 
 def topic_status_map(store: Store, project_id: str, topic_id: str | None = None) -> dict[str, str]:
@@ -24,6 +87,7 @@ def topic_status_map(store: Store, project_id: str, topic_id: str | None = None)
         (project_id, *extra),
     ):
         (holding if r["kind"] == "approval" else paging).add(r["topic_id"])
+    holding.update(w.topic_id for w in card_waits(store, project_id, topic_id))  # 고객 카드 대기도 HOLDING(1순위)
     boarding = {
         r["topic_id"]
         for r in store.all(
@@ -66,13 +130,19 @@ def topic_status(store: Store, project_id: str, topic_id: str) -> str:
 
 
 def agent_status(store: Store, project_id: str, profile: str) -> str:
-    """직원 상태: HOLDING > PAGING > BOARDING > DELAYED > STANDBY(한 프로젝트 안에서의 그 직원)."""
-    for kind, word in (("approval", "HOLDING"), ("question", "PAGING")):
-        if store.one(
+    """직원 상태: HOLDING > PAGING > BOARDING > DELAYED > STANDBY(한 프로젝트 안에서의 그 직원).
+
+    HOLDING: 이 직원의 대기 중인 허락, 또는 보관되지 않은 주제의 고객 카드 대기 중 이 직원이 쓴 카드."""
+    def has_pending(kind: str) -> bool:
+        return store.one(
             "SELECT 1 FROM pending WHERE project_id = ? AND profile = ? AND kind = ? AND state = 'pending' LIMIT 1",
             (project_id, profile, kind),
-        ):
-            return word
+        ) is not None
+
+    if has_pending("approval") or any(not w.archived and w.author_profile == profile for w in card_waits(store, project_id)):
+        return "HOLDING"
+    if has_pending("question"):
+        return "PAGING"
     if store.one(
         "SELECT 1 FROM deliveries WHERE project_id = ? AND recipient_profile = ? AND state IN ('queued','running') LIMIT 1",
         (project_id, profile),

@@ -144,6 +144,10 @@ async def _prepare(env: Env, name: str) -> None:
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
         publish(env.home, build="202601010000")
+    elif name == "pending-list-ok.json":  # 예시는 topic_example_11의 마지막 메시지가 seq 2 승인 카드인 시점(card_topics 1개, hejo-v1-4)
+        store.run("DELETE FROM messages WHERE topic_id = 'topic_example_11' AND seq > 2")
+        store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
+        store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
         sent = await env.request("POST", first["path"], body=first["request"]["body"])

@@ -741,6 +741,7 @@ class Service:
             if active or pending:
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
             self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
+            self.announcer.card_author(topic_id)  # 고객 카드 대기 주제면 작성자가 HOLDING에서 빠진다: agent.status가 먼저(11.4절 7항)
             self.announcer.topic(topic_id)
         return self.views.topic_by_id(topic_id)
 
@@ -749,6 +750,7 @@ class Service:
         row = self._topic_row(topic_id)
         if row["archived"]:
             self.store.run("UPDATE topics SET archived = 0 WHERE id = ?", (topic_id,))
+            self.announcer.card_author(topic_id)
             self.announcer.topic(topic_id)
         return self.views.topic_by_id(topic_id)
 
@@ -939,9 +941,11 @@ class Service:
         rows = self.store.all(
             f"SELECT * FROM pending WHERE {' AND '.join(where)} ORDER BY created_at, seq LIMIT ?", (*params, PENDING_MAX_ITEMS + 1)
         )
-        truncated = len(rows) > PENDING_MAX_ITEMS
+        # 고객 카드 대기 주제(계약 6절 `card_topics`): 허락·질문만 묻는 조회(`kind`)면 비운다
+        card_topics = [] if kind else status.pending_card_topics(self.store, query.get("project_id") or None, query.get("topic_id") or None)
+        truncated = len(rows) > PENDING_MAX_ITEMS or len(card_topics) > PENDING_MAX_ITEMS
         items = [self.views.pending(r) for r in rows[:PENDING_MAX_ITEMS]]
-        return {"items": items, "count": len(items), "truncated": truncated}
+        return {"items": items, "count": len(items), "truncated": truncated, "card_topics": card_topics[:PENDING_MAX_ITEMS]}
 
     async def respond_pending(self, pending_id: str, body: Any) -> dict[str, Any]:
         body = _require_object(body)

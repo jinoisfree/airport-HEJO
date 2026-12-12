@@ -75,6 +75,7 @@ CUSTOMER_CARD_UNREADABLE_TEXT = "카드를 읽지 못했어요"
 CUSTOMER_CHANNEL_SOURCES = ("instagram", "naver_talk")
 CUSTOMER_TOOL_NAME = "conduit_show"                 # 고객 카드 도구 호출 이름(계약 1.9절)
 CUSTOMER_DELIVERY_KEY = "customer_delivery_id"      # 고객 채널이 턴 밖에서 붙인 행의 `display_metadata` 키(계약 1.9절)
+CUSTOMER_CARD_APPROVE_LABEL = "승인"                # 고객 카드 대기(계약 8절)를 가르는 `card.next`의 버튼 글자(hejo-v1-4)
 
 # 앱 자체 갱신(계약 3절·6절·10절)
 APP_RELEASE_MAX_BYTES = 209715200                  # 게시된 압축 파일 하나의 크기 상한(200 MiB)

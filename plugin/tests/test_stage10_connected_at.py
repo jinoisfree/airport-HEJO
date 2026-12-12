@@ -225,7 +225,8 @@ async def test_archived_topic_with_only_old_rows_is_not_revived_but_a_new_row_re
         env.customers.add_card("mira", sid(1), card_board("다시 문의"), uid="u-new", ts=at(300))
         stats = await env.runtime.customers.run_once()
         assert stats.revived == 1 and stats.messages == 1
-        assert [e.type for e in events_after(env, seq)][:2] == ["topic.updated", "message.created"]
+        # 보관 당시 마지막이 승인 카드라 보관 해제로 mira가 HOLDING으로 돌아온다: agent.status가 먼저(hejo-v1-4, 11.4절 10항 (b))
+        assert [e.type for e in events_after(env, seq)][:3] == ["agent.status", "topic.updated", "message.created"]
         assert (await env.ok(await env.get(f"/topics/{tid}")))["archived"] is False
         texts = [m["text"] for m in await messages_of(env, tid)]
         assert len(texts) == 2 and "끊긴 동안" not in " ".join(texts)  # 이미 가져온 첫 카드 + 새 카드. 끊긴 동안의 행은 가져오지 않는다

@@ -135,6 +135,9 @@ class Engine:
                 "message.created",
                 {"topic_id": msg["topic_id"], "message": self.views.message(msg), "deliveries": [self.views.delivery(d) for d in deliveries]},
             )
+            topic = self.store.one("SELECT project_id FROM topics WHERE id = ?", (msg["topic_id"],))
+            if topic is not None:  # 사용자 메시지로 고객 카드 대기가 풀리면 그 작성자의 agent.status가 먼저(11.4절 2항)
+                self.announcer.recorded_holding(topic["project_id"], msg["topic_id"])
             self.announcer.topic(msg["topic_id"])
             for d in deliveries:
                 if d["id"] in self._steer_pending:

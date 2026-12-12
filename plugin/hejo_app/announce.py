@@ -27,8 +27,11 @@ class Announcer:
             "archived": topic_view["archived"],
         }
 
-    def topic(self, topic_id: str) -> bool:
-        """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 마지막으로 알린 값과 다르면 `topic.updated`를 낸다."""
+    def topic(self, topic_id: str, *, takeoff_allowed: bool = True) -> bool:
+        """주제의 상태·보관·`default_recipient`·`pending_count`·`agents`가 마지막으로 알린 값과 다르면 `topic.updated`를 낸다.
+
+        `takeoff_allowed=False`(고객 채널 가져오기 경로, 자동 보관 해제 포함): `DEPARTED`로 바뀌어도 이륙이 아니다
+        (`takeoff: false`, `topic_departures`에 남기지 않는다. 계약 8절 이륙 예외)."""
         row = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
         if row is None:
             return False
@@ -47,7 +50,7 @@ class Announcer:
         else:
             reason = "responder"
         previous_status = prev["status"] if prev else None
-        takeoff = prev is not None and previous_status != "DEPARTED" and snap["status"] == "DEPARTED"
+        takeoff = takeoff_allowed and prev is not None and previous_status != "DEPARTED" and snap["status"] == "DEPARTED"
         now = self.store.now_ts()
         with self.store.txn():
             self.store.run("UPDATE topics SET announced = ?, updated_at = ? WHERE id = ?", (json.dumps(snap), now, topic_id))
@@ -80,6 +83,21 @@ class Announcer:
             {"project_id": project_id, "profile": profile, "status": new, "previous": previous, "topic_id": topic_id},
         )
         return True
+
+    def card_author(self, topic_id: str) -> None:
+        """주제의 고객 카드 대기 작성자(있으면)의 직원 상태를 다시 알린다. 보관·보관 해제처럼 `topic`보다 먼저 부른다(계약 11.4절 7·10항)."""
+        row = self.store.one("SELECT project_id FROM topics WHERE id = ?", (topic_id,))
+        if row is None:
+            return
+        author = status.card_wait_author(self.store, row["project_id"], topic_id)
+        if author:
+            self.agent(row["project_id"], author, topic_id)
+
+    def recorded_holding(self, project_id: str, topic_id: str) -> None:
+        """그 프로젝트에서 마지막으로 `HOLDING`이라 알린 직원들의 상태를 다시 알린다. 사장의 글로 고객 카드 대기가 풀릴 때
+        `agent.status`가 `topic.updated`(`BOARDING`)보다 먼저 나가게 한다(계약 11.4절 2항). 바뀌지 않았으면 이벤트가 없다."""
+        for r in self.store.all("SELECT profile FROM agent_status WHERE project_id = ? AND status = 'HOLDING'", (project_id,)):
+            self.agent(project_id, r["profile"], topic_id)
 
     # -- 이벤트 없이 기준값만 맞추기(복구·시험 시드용) ---------------------------------------------------------
     def baseline_topic(self, topic_id: str) -> None:

@@ -68,7 +68,8 @@ async def test_discovery_creates_one_customer_topic_per_session_bound_to_the_pro
         assert [t["flight_no"] for t in topics] == [2, 1]
         first = topics[1]
         assert first["origin"] == {"kind": "customer", "source": "instagram", "hermes_session_id": sid(1)}
-        assert first["agents"] == ["mira"] and first["status"] == "DEPARTED" and first["archived"] is False
+        # 마지막 메시지가 승인 카드(`with_card`의 기본 보드)라서 고객 카드 대기 → HOLDING(hejo-v1-4, 계약 8절)
+        assert first["agents"] == ["mira"] and first["status"] == "HOLDING" and first["archived"] is False
         assert first["default_recipient"] == {"profile": "mira", "reason": "last_responder"}  # 같은 주기에 카드를 가져와 마지막 답 직원이 정해졌다
         assert (await env.ok(await env.get(f"/projects/{pid}")))["topic_count"] == 2
 
@@ -196,13 +197,14 @@ async def test_user_archived_topic_is_not_recreated_and_revives_when_the_custome
         archived = await topics_of(env, pid, include_archived="true")
         assert len(archived) == 1 and archived[0]["archived"] is True and env.runtime.bus.last_seq == seq
 
-        # 고객이 다시 문의하면(새 대상 행) 보관 해제 + topic.updated(unarchived) 뒤에 새 메시지
+        # 고객이 다시 문의하면(새 대상 행) 보관 해제 + topic.updated(unarchived) 뒤에 새 메시지. 보관 당시 마지막이 승인 카드라
+        # 보관 해제로 연결 프로필이 HOLDING으로 돌아오므로 agent.status가 먼저 나간다(hejo-v1-4, 11.4절 10항 (b))
         env.customers.add_card("mira", sid(1), card_board("보냄", next_buttons=()), uid="u2", ts=1767225700.0)
         stats = await env.runtime.customers.run_once()
         assert stats.revived == 1 and stats.messages == 1 and stats.topics == 0
         events = events_after(env, seq)
-        assert [e.type for e in events][:2] == ["topic.updated", "message.created"]
-        assert events[0].data["reason"] == "unarchived" and events[0].data["topic"]["archived"] is False
+        assert [e.type for e in events][:3] == ["agent.status", "topic.updated", "message.created"]
+        assert events[1].data["reason"] == "unarchived" and events[1].data["topic"]["archived"] is False
         assert (await env.ok(await env.get(f"/topics/{tid}")))["archived"] is False
         assert len(await topics_of(env, pid)) == 1
 
@@ -243,15 +245,18 @@ async def test_imported_messages_match_the_example_shapes_including_events(tmp_p
         await env.runtime.customers.run_once()
         events = events_after(env)
         types = [e.type for e in events]
-        assert types == ["topic.updated", "message.created", "topic.updated"]  # (a) 주제 만들기 (c) 가져오기 (d) 마지막 답 직원이 바뀜
-        created, message, responder = events
+        # (a) 주제 만들기 (c) 가져오기 (d) 승인 카드라 고객 카드 대기: agent.status(HOLDING) → topic.updated(status, HOLDING). hejo-v1-4
+        assert types == ["topic.updated", "message.created", "agent.status", "topic.updated"]
+        created, message, agent, responder = events
+        assert agent.data["status"] == "HOLDING" and agent.data["profile"] == "mira"
         assert created.data["reason"] == "created" and created.data["previous_status"] is None and created.data["takeoff"] is False
         assert created.data["topic"]["last_message_at"] is None
         assert shape_diff(example("event-topic-updated-customer.json")["data"], created.data) == []
         assert shape_diff(example("event-message-created-card.json")["data"], message.data) == []
         assert message.data["deliveries"] == []
         assert message.data["message"]["card"] == sample["card"] and message.data["message"]["text"] == sample["text"]
-        assert responder.data["reason"] == "responder" and responder.data["takeoff"] is False
+        assert responder.data["reason"] == "status" and responder.data["takeoff"] is False
+        assert responder.data["topic"]["status"] == "HOLDING"
         assert responder.data["topic"]["default_recipient"] == {"profile": "mira", "reason": "last_responder"}
         # GET 목록의 같은 메시지도 예시의 키 집합과 같다
         tid = (await topics_of(env, pid))[0]["id"]
@@ -267,11 +272,12 @@ async def test_event_order_per_cycle_and_responder_event_only_when_default_recip
         env.customers.add_card("mira", sid(1), card_board("a"), uid="u1", ts=1767225660.0)
         env.customers.add_card("mira", sid(1), card_board("b"), uid="u2", ts=1767225661.0)
         await env.runtime.customers.run_once()
-        assert [e.type for e in events_after(env)] == ["topic.updated", "message.created", "message.created", "topic.updated"]
+        # 승인 카드라 고객 카드 대기가 된다: 새 메시지를 모두 낸 뒤 agent.status → topic.updated(hejo-v1-4)
+        assert [e.type for e in events_after(env)] == ["topic.updated", "message.created", "message.created", "agent.status", "topic.updated"]
         seq = env.runtime.bus.last_seq
         env.customers.add_card("mira", sid(1), card_board("c"), uid="u3", ts=1767225662.0)
         await env.runtime.customers.run_once()
-        # 이미 마지막 답 직원이 mira라 default_recipient가 바뀌지 않는다 → message.created만
+        # 이미 마지막 답 직원이 mira이고 이미 HOLDING이라 아무 상태도 바뀌지 않는다 → message.created만
         assert [e.type for e in events_after(env, seq)] == ["message.created"]
 
 
@@ -286,17 +292,24 @@ async def test_without_a_lead_the_first_card_makes_the_connected_profile_the_def
 
 
 @async_test
-async def test_imported_cards_do_not_change_status_pending_or_agent_status(tmp_path):
+async def test_imported_approval_card_makes_topic_and_card_author_holding_without_pending_items(tmp_path):
+    """hejo-v1-4(AC-01·03·07): 마지막 메시지가 승인 카드면 주제·프로젝트·카드를 쓴 연결 프로필이 HOLDING. 대기 항목은 아니다."""
     async with make_env(tmp_path / "h") as env:
         pid, ws = await connect(env)
         env.customers.add_session("mira", sid(1), cwd=ws, title="고객 A")
         env.customers.add_card("mira", sid(1), card_board("승인 대기"), uid="u1")
         await env.runtime.customers.run_once()
         topic = (await topics_of(env, pid))[0]
-        assert topic["status"] == "DEPARTED" and topic["pending_count"] == 0
-        assert (await env.ok(await env.get("/pending")))["items"] == []
+        assert topic["status"] == "HOLDING" and topic["pending_count"] == 0  # 카드는 pending_count에 세지 않는다
+        pending = await env.ok(await env.get("/pending"))
+        assert pending["items"] == [] and pending["count"] == 0
+        assert pending["card_topics"] == [{"project_id": pid, "topic_id": topic["id"], "created_at": topic["created_at"]}]
         project = await env.ok(await env.get(f"/projects/{pid}"))
-        assert project["status"] == "DEPARTED" and {m["status"] for m in project["members"]} == {"STANDBY"}
+        assert project["status"] == "HOLDING"
+        assert {m["profile"]: m["status"] for m in project["members"]} == {"mira": "HOLDING", "atlas": "STANDBY"}
+        types = [(e.type, e.data.get("reason")) for e in events_after(env)]
+        assert types[-3:] == [("message.created", None), ("agent.status", None), ("topic.updated", "status")]
+        assert events_after(env)[-1].data["takeoff"] is False
         assert (await env.ok(await env.get("/summary")))["departed_today"] == 0  # 가져오기는 이륙이 아니다
 
 

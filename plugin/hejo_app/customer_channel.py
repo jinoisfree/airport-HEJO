@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, NamedTuple
 
+from . import status
 from .announce import Announcer
 from .clock import Clock, format_ts, parse_ts
 from .constants import (
@@ -355,13 +356,17 @@ class CustomerChannelSync:
             pending.append((uid, row, *made))
         if not pending:
             return
-        topic = self.store.one("SELECT archived FROM topics WHERE id = ?", (topic_id,))
+        topic = self.store.one("SELECT archived, project_id FROM topics WHERE id = ?", (topic_id,))
         if topic is None:
             return
-        if topic["archived"]:  # 고객이 다시 문의했다: 보관 해제(topic.updated unarchived) 뒤에 새 메시지
+        project_id = topic["project_id"]
+        # 이 경로의 topic.updated는 DEPARTED로 바뀌어도 이륙이 아니다(takeoff_allowed=False, 계약 8절 이륙 예외)
+        if topic["archived"]:  # 고객이 다시 문의했다: agent.status(바뀌면) → topic.updated(unarchived) 뒤에 새 메시지(11.4절 10항 (b))
             self.store.run("UPDATE topics SET archived = 0 WHERE id = ?", (topic_id,))
-            self.announcer.topic(topic_id)
+            self.announcer.card_author(topic_id)
+            self.announcer.topic(topic_id, takeoff_allowed=False)
             stats.revived += 1
+        before = status.card_wait_author(self.store, project_id, topic_id)  # 새 메시지로 대기가 풀릴 수 있는 앞 카드의 작성자
         for uid, row, text, card, reason in pending:
             if reason is not None:
                 log.warning("고객 카드를 읽지 못함(행 %s): %s", row.id, reason)  # 행 id와 사유 코드만. 원문은 저장도 기록도 하지 않는다
@@ -370,7 +375,10 @@ class CustomerChannelSync:
             except sqlite3.IntegrityError:
                 continue  # 같은 message_uid가 그 사이 들어왔다(UNIQUE)
             stats.messages += 1
-        self.announcer.topic(topic_id)  # 마지막으로 답한 직원이 바뀌면 topic.updated(reason: responder)
+        # 새 메시지를 모두 낸 뒤 agent.status(바뀌면) → topic.updated(상태면 status, 아니면 responder). 11.4절 10항 (d)
+        for author in dict.fromkeys(p for p in (before, profile) if p):
+            self.announcer.agent(project_id, author, topic_id)
+        self.announcer.topic(topic_id, takeoff_allowed=False)
         log.info("고객 메시지 가져옴(세션 %s): %d개", short_id(root_id), len(pending))
 
     def _insert_message(self, topic_id: str, profile: str, uid: str, row: CustomerRow, text: str, card: dict[str, Any] | None) -> None:
