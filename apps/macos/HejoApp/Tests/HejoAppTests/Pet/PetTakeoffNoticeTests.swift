@@ -98,4 +98,63 @@ import Testing
         #expect(pump(&engine, model, now: 10) == nil)
         #expect(model.takeoff.todayCount == 6)
     }
+
+    // 이륙 3개가 연달아 온 직후 같은 서버로 세션을 새로 시작(다시 로그인·다시 연결)해도 이미 받은 알림 3개가 도착 순서대로
+    // 한 번씩 나온다(아직 보이지 않은 것이 빠지거나, 이미 나온 것이 다시 나오지 않는다).
+    @Test func pendingNoticesSurviveASessionResetToTheSameServer() async {
+        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .milliseconds(600) })
+        defer { h.terminal.cleanup() }
+        let model = h.model
+        var engine = PetNoticeEngine()
+        var now: TimeInterval = 0
+        _ = pump(&engine, model, now: now)
+        var sequence: [Int] = []
+        var shown: [String] = []
+        func record() {
+            if let takeoff = model.petSnapshot.takeoff, sequence.last != takeoff.id { sequence.append(takeoff.id) }
+            now += 1
+            if let notice = pump(&engine, model, now: now) { shown.append(notice.headline) }
+        }
+        await h.emit("e1-1", "topic_s1", no: 91, status: "DEPARTED", from: "BOARDING", takeoff: true)
+        record()
+        await h.emit("e1-2", "topic_s2", no: 92, status: "DEPARTED", from: "HOLDING", takeoff: true)
+        await h.emit("e1-3", "topic_s3", no: 93, status: "DEPARTED", from: "PAGING", takeoff: true)
+        record()    // 세션을 새로 시작하기 직전에 보이는 알림(맨 앞)은 이미 펫에 나온 것이다
+        await model.connectAndLoad()
+        #expect(h.model.takeoff.noticeBacklog.isEmpty == false)
+        record()
+        #expect(await waitUntil {
+            record()
+            return model.petSnapshot.takeoff == nil
+        })
+        #expect(shown == ["HJ091 · 이륙", "HJ092 · 이륙", "HJ093 · 이륙"])
+        #expect(sequence.count == 3 && Set(sequence).count == 3)
+        // 새 세션의 첫 이륙은 앞의 것과 번호가 겹치지 않는다.
+        _ = await waitUntil { model.eventStream == .live }
+        await h.emit("e2-1", "topic_s4", no: 94, status: "DEPARTED", from: "BOARDING", takeoff: true)
+        record()
+        #expect(shown.last == "HJ094 · 이륙")
+        #expect(Set(sequence).count == 4)
+    }
+
+    // 이륙 3개가 연달아 온 직후 다른 서버로 바꾸면, 앞 서버의 아직 보이지 않은 알림은 나오지 않는다. 새 서버의 이륙은 곧바로 나온다.
+    @Test func pendingNoticesAreDroppedWhenSwitchingToAnotherServer() async {
+        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .milliseconds(600) })
+        defer { h.terminal.cleanup() }
+        let model = h.model
+        var engine = PetNoticeEngine()
+        _ = pump(&engine, model, now: 0)
+        await h.emit("e1-1", "topic_s1", no: 91, status: "DEPARTED", from: "BOARDING", takeoff: true)
+        #expect(pump(&engine, model, now: 1)?.headline == "HJ091 · 이륙")
+        await h.emit("e1-2", "topic_s2", no: 92, status: "DEPARTED", from: "HOLDING", takeoff: true)
+        await h.emit("e1-3", "topic_s3", no: 93, status: "DEPARTED", from: "PAGING", takeoff: true)
+        #expect(await model.changeAddress("http://localhost:9119") == nil)
+        #expect(model.takeoff.noticeBacklog.isEmpty)
+        #expect(model.petSnapshot.takeoff == nil)
+        #expect(pump(&engine, model, now: 2) == nil)
+        _ = await waitUntil { model.eventStream == .live }
+        await h.emit("e2-1", "topic_s4", no: 94, status: "DEPARTED", from: "BOARDING", takeoff: true)
+        #expect(model.takeoff.noticeBacklog.map(\.flightCode) == ["HJ094"])
+        #expect(pump(&engine, model, now: 3)?.headline == "HJ094 · 이륙")
+    }
 }

@@ -18,6 +18,8 @@ final class FakeRunwayScript: @unchecked Sendable {
     var holdTakeoff = false
     /// 참이면 다음 걸음에서 이륙·도착·취소를 끝내고 평소로 돌아간다.
     var settleOnStep = false
+    /// 쉬는 상태로 들어가며 장면을 곧바로 평소로 둔 횟수.
+    var rests = 0
 
     /// 그 주제로 장면을 만든 명령 수(`start`·`startAndFinish`).
     func scenes(_ topicID: String) -> Int {
@@ -68,6 +70,14 @@ struct FakeRunwayEngine: RunwaySceneEngine {
 
     mutating func resize(width: CGFloat) { scene.width = width }
 
+    mutating func rest() {
+        script.rests += 1
+        topicID = nil
+        pendingFinish = false
+        scene.phase = .idle
+        scene.flightCode = nil
+    }
+
     mutating func step(dt: Double, reduceMotion: Bool) {
         scene.time += dt
         tryTakeoff()
@@ -86,10 +96,43 @@ struct FakeRunwayEngine: RunwaySceneEngine {
     }
 }
 
+/// 손으로 돌리는 쉬기 시계: `advance(by:)`로 시간을 흘려 때가 된 것만 울린다(실제로 기다리지 않는다).
+@MainActor
+final class ManualRestClock: RunwayRestClock {
+    private(set) var now = 0.0
+    private var alarms: [(id: Int, at: Double, fire: @MainActor () -> Void)] = []
+    private var nextID = 0
+
+    /// 걸려 있는 알람 수.
+    var pending: Int { alarms.count }
+
+    func schedule(after seconds: Double, _ fire: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let id = nextID
+        nextID += 1
+        alarms.append((id, now + seconds, fire))
+        return { [weak self] in self?.alarms.removeAll { $0.id == id } }
+    }
+
+    func advance(by seconds: Double) {
+        now += seconds
+        while let index = alarms.firstIndex(where: { $0.at <= now }) {
+            let alarm = alarms.remove(at: index)
+            alarm.fire()
+        }
+    }
+}
+
 @MainActor
 extension RunwayStage {
-    /// 시험용 무대(가짜 엔진).
-    static func fake(_ script: FakeRunwayScript) -> RunwayStage { RunwayStage(engine: FakeRunwayEngine(script: script)) }
+    /// 시험용 무대(가짜 엔진, 손으로 돌리는 쉬기 시계).
+    static func fake(_ script: FakeRunwayScript, clock: ManualRestClock = ManualRestClock()) -> RunwayStage {
+        RunwayStage(engine: FakeRunwayEngine(script: script), restClock: clock)
+    }
+
+    /// 그 주제 하나만 대상으로 단건 조회 차례를 새로 시작하고 곧바로 결과를 반영한다(규칙 시험이 결과만 볼 때).
+    func verified(topicID: String, _ result: RunwayDirector.Lookup) {
+        verified(topicID: topicID, round: beginVerification([topicID]), result)
+    }
 
     /// 이륙·새 기체 도착(또는 취소)을 끝내 장면을 평소로 돌린다.
     func settle(_ script: FakeRunwayScript) {
@@ -138,12 +181,24 @@ final class DroppableStreamServer: HTTPTransport, @unchecked Sendable {
     }
 }
 
+/// 시험이 바꿀 수 있는 서버 주소(주소 바꾸기 흉내. 실제 연결은 같은 모의 서버로 간다).
+final class HarnessAddress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = "http://127.0.0.1:9119"
+    var value: String {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
+}
+
 /// 활주로 상태 시험의 틀: 모의 서버 + 끊을 수 있는 스트림 + 가짜 장면 계산을 넣은 모델.
 @MainActor
 struct RunwayHarness {
     let terminal: TerminalHarness
     let link: DroppableStreamServer
     let script: FakeRunwayScript
+    /// 무대의 쉬기 시계.
+    let clock: ManualRestClock
     var model: TerminalModel { terminal.model }
     var server: MockHejoServer { terminal.server }
     var stage: RunwayStage { terminal.model.runway }
@@ -161,12 +216,18 @@ struct RunwayHarness {
         let name = "hejo.test.runway." + UUID().uuidString
         let settings = UserDefaults(suiteName: name)!
         let center = NotificationCenter()
+        let address = HarnessAddress()
         let model = TerminalModel(dependencies: TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },
-            currentAddress: { "http://127.0.0.1:9119" }), settingsDefaults: settings, settingsCenter: center)
+            currentAddress: { address.value },
+            changeAddress: { new in
+                address.value = new
+                return await connector.connect()
+            }), settingsDefaults: settings, settingsCenter: center)
         let script = FakeRunwayScript()
-        model.runway = .fake(script)
+        let clock = ManualRestClock()
+        model.runway = .fake(script, clock: clock)
         model.clipboard = RecordingClipboard()
         model.fileRevealer = RecordingRevealer()
         configure(model)
@@ -177,7 +238,7 @@ struct RunwayHarness {
         await terminal.waitReady()
         // 서버 요약(3)이 반영된 뒤에 시작한다(늦게 온 요약이 시험 중의 이륙 수를 되돌리지 않게).
         if !(await waitUntil { model.takeoff.todayCount == 3 }) { Issue.record("오늘 이륙 수를 읽지 못했다") }
-        return RunwayHarness(terminal: terminal, link: link, script: script)
+        return RunwayHarness(terminal: terminal, link: link, script: script, clock: clock)
     }
 
     /// 주제 JSON(모의 서버 응답·이벤트 공용).

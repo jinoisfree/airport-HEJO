@@ -87,6 +87,8 @@ enum RunwayTuning {
     static let arriveTime = 3.0
     static let arriveFromX = -160.0
     static let marshalFade = 1.6
+    /// 창이 이 시간(초)보다 오래 연달아 보이지 않으면 활주로가 쉬는 상태가 된다(맡은 장면을 놓고 제외 목록을 비운다).
+    static let restAfterHidden = 30.0
 
     // MARK: 경찰과 강도
 

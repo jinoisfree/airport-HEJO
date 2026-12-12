@@ -48,8 +48,10 @@ struct TakeoffTracker: Equatable {
     /// `summaryBase`를 받은 뒤 이벤트로 본 이륙 수.
     private(set) var takeoffsSinceSummary = 0
 
-    init(nextNoticeID: Int = 1) {
-        self.nextNoticeID = max(1, nextNoticeID)
+    /// `notices`는 앞 관측기에서 아직 보이지 않은 알림(같은 서버로 세션을 새로 시작할 때 이어 받는다). 다음 번호는 그 뒤에서 시작한다.
+    init(nextNoticeID: Int = 1, notices: [TakeoffNotice] = []) {
+        self.nextNoticeID = max(1, nextNoticeID, (notices.map(\.id).max() ?? 0) + 1)
+        noticeBacklog = notices
     }
 
     /// 펫 스냅샷이 보이는 알림용 이륙(차례 목록의 맨 앞). 없으면 `nil`.

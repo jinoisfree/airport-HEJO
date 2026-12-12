@@ -1,5 +1,5 @@
 // 활주로 장면 화면: 시계(`TimelineView`)로 장면 계산을 한 걸음씩 돌리고 `Canvas` 하나에 그린다.
-// 창이 보일 때만 돈다. 다크 모드는 저녁, 동작 줄이기는 장면 계산에 넘긴다. 너비는 칸 너비를 그대로 쓴다.
+// 창이 보일 때만 돈다. 창이 보이는지는 장면 쪽(`RunwayStage`)에도 알린다(오래 보이지 않으면 쉬는 상태). 다크 모드는 저녁, 동작 줄이기는 장면 계산에 넘긴다. 너비는 칸 너비를 그대로 쓴다.
 import AppKit
 import SwiftUI
 
@@ -23,7 +23,10 @@ struct RunwaySceneView: View {
                 }
             }
         }
-        .background(WindowVisibilityReader { visible = $0 })
+        .background(WindowVisibilityReader { shown in
+            visible = shown
+            stage.windowVisibilityChanged(shown)
+        })
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -87,8 +90,9 @@ struct WindowVisibilityReader: NSViewRepresentable {
             let visible = !closing && !isHiddenOrHasHiddenAncestor && (window.map { $0.occlusionState.contains(.visible) && !$0.isMiniaturized } ?? false)
             guard visible != reported else { return }
             reported = visible
-            // 화면을 고치는 중에 상태를 바꾸지 않도록 다음 차례로 넘긴다.
-            DispatchQueue.main.async { [weak self] in self?.onChange?(visible) }
+            // 화면을 고치는 중에 상태를 바꾸지 않도록 다음 차례로 넘긴다. 창에서 빠지며 뷰가 사라져도 마지막 알림은 전한다.
+            let onChange = onChange
+            DispatchQueue.main.async { onChange?(visible) }
         }
     }
 }

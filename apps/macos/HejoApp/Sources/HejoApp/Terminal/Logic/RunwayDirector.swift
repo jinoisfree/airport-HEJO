@@ -14,6 +14,10 @@ import HejoCore
 /// - 놓기(`cancel`): 이륙 이벤트를 받지 못한 채 끝난 것이 확인될 때만. ① 그 주제 프로젝트의 삭제 성공 응답,
 ///   ② 스냅샷에 들어 있고 끝난 상태, ③ 스냅샷에 없으면 다시 연결할 때 단건 조회로 404이거나 끝난 상태. 이벤트로 끝난 상태를 받아도 놓는다.
 ///   스냅샷에 없다는 것만으로는 놓지 않는다. ④ 이륙 이벤트를 이미 받았으면 어떤 경로로도 놓지 않는다.
+/// - 단건 조회 결과는 그 조회 차례가 지금 차례이고, 조회를 시작한 뒤 그 주제의 이벤트·스냅샷을 처리하지 않았을 때만 반영한다
+///   (늦게 온 결과가 더 새로운 이벤트를 덮지 않게).
+/// - 쉬기(`rest`): 창이 오래 보이지 않으면 맡은 주제·제외 목록·"끝남 확인"을 모두 버린다. 쉬는 동안은 일 시작을 맡지도 제외하지도
+///   않고, 이륙도 장면을 만들지 않으며, 단건 조회할 주제도 없다. 다시 보이면(`wake`) 빈 상태에서 평소 규칙을 따른다.
 struct RunwayDirector: Equatable {
     /// 맡은 주제.
     struct Claim: Equatable {
@@ -44,6 +48,13 @@ struct RunwayDirector: Equatable {
 
     private(set) var claim: Claim?
     private(set) var exclusions: [String: Exclusion] = [:]
+    /// 쉬는 상태(창이 오래 보이지 않음).
+    private(set) var resting = false
+    /// 단건 조회 차례 번호. 새 차례를 시작하거나 쉬면 올라가 앞 차례의 결과를 버린다.
+    private(set) var verificationRound = 0
+    /// 지금 차례에서 결과를 기다리는 주제. 그 주제의 이벤트·스냅샷을 처리했거나 기록에서 지우면 빠지고, 빠진 주제의 결과는 버린다.
+    /// 한 차례의 대상만 담고 차례마다 새로 채우므로 커지지 않는다.
+    private(set) var awaitingLookup: Set<String> = []
     /// "끝남 확인" 기록의 순서(오래된 것부터).
     private var confirmedOrder: [String] = []
 
@@ -55,6 +66,8 @@ struct RunwayDirector: Equatable {
     /// `sceneIdle`은 장면 계산이 평소 상태이고 맡은 주제가 없는지다.
     mutating func topicUpdated(_ topic: Topic, takeoff: Bool, sceneIdle: Bool) -> RunwayCommand? {
         let id = topic.id
+        awaitingLookup.remove(id)
+        guard !resting else { return nil }
         if takeoff {
             if var current = claim, current.topicID == id {
                 guard !current.takeoffReceived else { return nil }
@@ -102,6 +115,7 @@ struct RunwayDirector: Equatable {
     mutating func snapshot(_ topics: [Topic]) -> RunwayCommand? {
         var command: RunwayCommand?
         for topic in topics {
+            awaitingLookup.remove(topic.id)
             if let current = claim, current.topicID == topic.id {
                 if Self.isEnded(topic) { command = release(topic.id, rememberEnd: true) ?? command }
                 continue
@@ -120,6 +134,7 @@ struct RunwayDirector: Equatable {
     /// 다시 연결할 때 단건 조회로 확인할 주제: 맡은 주제(이륙을 아직 받지 않은 것)와 끝남이 확인되지 않은 제외 주제 가운데
     /// 지금 목록(`listed`)에 들어 있지 않은 것. 맡은 주제가 먼저이고 나머지는 id 순서.
     func topicsToVerify(listed: Set<String>) -> [String] {
+        guard !resting else { return [] }
         var result: [String] = []
         if let current = claim, !current.takeoffReceived, !listed.contains(current.topicID) { result.append(current.topicID) }
         let excluded = exclusions.filter { !$0.value.endConfirmed && !listed.contains($0.key) }.keys.sorted()
@@ -127,8 +142,20 @@ struct RunwayDirector: Equatable {
         return result
     }
 
-    /// 단건 조회 결과를 반영한다. 조회하는 동안 상태가 바뀌었을 수 있으므로 지금 기록에 맞춰 판단한다.
-    mutating func verified(topicID: String, _ result: Lookup) -> RunwayCommand? {
+    /// 다시 연결할 때의 단건 조회 차례를 시작한다(`topics`는 `topicsToVerify`의 결과). 앞 차례의 결과는 이제 버린다.
+    mutating func beginVerification(_ topics: [String]) -> Int {
+        verificationRound += 1
+        awaitingLookup = resting ? [] : Set(topics)
+        return verificationRound
+    }
+
+    /// `round`가 아직 지금 차례다(새 차례가 시작되거나 쉬는 상태가 되지 않았다).
+    func isCurrentVerification(_ round: Int) -> Bool { round == verificationRound && !resting }
+
+    /// 단건 조회 결과를 반영한다. 차례가 지났거나 조회를 시작한 뒤 그 주제의 이벤트·스냅샷을 처리했으면 버린다.
+    /// 조회하는 동안 상태가 바뀌었을 수 있으므로 지금 기록에 맞춰 판단한다.
+    mutating func verified(topicID: String, round: Int, _ result: Lookup) -> RunwayCommand? {
+        guard isCurrentVerification(round), awaitingLookup.remove(topicID) != nil else { return nil }
         switch result {
         case .failed:
             return nil
@@ -144,6 +171,22 @@ struct RunwayDirector: Equatable {
     /// 장면이 평소로 돌아왔다(맡은 주제가 없어졌다). 이륙이 끝나 새 기체가 들어왔거나 취소가 끝난 것이다.
     mutating func sceneSettled() {
         claim = nil
+    }
+
+    /// 쉬는 상태로 들어간다: 맡은 주제(이륙 신호를 받았든 아니든)와 제외 목록·"끝남 확인"을 모두 버린다.
+    /// 장면은 부르는 쪽이 곧바로 평소로 돌린다(이륙을 만들지 않는다).
+    mutating func rest() {
+        resting = true
+        claim = nil
+        exclusions = [:]
+        confirmedOrder = []
+        awaitingLookup = []
+        verificationRound += 1
+    }
+
+    /// 쉬는 상태에서 나온다(창이 다시 보인다). 빈 상태에서 평소 규칙을 따른다.
+    mutating func wake() {
+        resting = false
     }
 
     // MARK: 상태 판단
@@ -163,6 +206,7 @@ struct RunwayDirector: Equatable {
     private mutating func release(_ topicID: String, rememberEnd: Bool) -> RunwayCommand? {
         guard let current = claim, current.topicID == topicID, !current.takeoffReceived else { return nil }
         claim = nil
+        awaitingLookup.remove(topicID)
         if rememberEnd {
             exclusions[topicID] = Exclusion(projectID: current.projectID, endConfirmed: false)
             confirmEnd(topicID)
@@ -185,6 +229,7 @@ struct RunwayDirector: Equatable {
 
     private mutating func removeExclusion(_ topicID: String) {
         exclusions[topicID] = nil
+        awaitingLookup.remove(topicID)
         confirmedOrder.removeAll { $0 == topicID }
     }
 }

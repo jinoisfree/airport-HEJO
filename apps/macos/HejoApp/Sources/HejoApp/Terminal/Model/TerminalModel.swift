@@ -88,8 +88,12 @@ final class TerminalModel {
     /// 이 모델에서 쓰는 알림 하나의 시간(시험에서 줄인다).
     @ObservationIgnored var takeoffNoticeDuration: Duration = TerminalModel.takeoffNoticeDuration
     @ObservationIgnored private var takeoffNoticeTask: Task<Void, Never>?
+    /// 알림 차례 목록이 속한 서버(정규화한 주소). 같은 서버로 세션을 새로 시작하면 이미 받은 알림을 이어서 보이고, 다른 서버로 바꾸면 버린다.
+    @ObservationIgnored private var takeoffServer: String?
     /// 활주로 장면(맡은 주제·제외 목록·장면 계산). 화면이 시계로 돌리고 그린다. 관찰하지 않는다(화면은 매 프레임 읽는다).
     @ObservationIgnored var runway = RunwayStage()
+    /// 활주로 주제의 단건 조회 차례(다시 연결할 때마다 하나). 새 차례·세션 정리에서 취소한다.
+    @ObservationIgnored private var runwayLookupTask: Task<Void, Never>?
     /// 선택한 프로젝트의 오늘 토큰 사용량(무빙워크 사람 수). 기본은 그때그때의 연결로 읽는 `BeltUsageStore`이고, 시험은 바꿔 넣을 수 있다.
     @ObservationIgnored var beltUsage: any BeltUsageProviding = NoBeltUsage()
     /// 직원 사진(지금 연결의 서버에서만 읽고 메모리에만 둔다). 화면은 환경으로 받는다.
@@ -398,11 +402,18 @@ final class TerminalModel {
         composer = ComposerState()
         composerKey = nil
         topicsGeneration = -1
-        // 알림 번호는 이어 간다(펫이 새 세션의 첫 이륙을 이미 본 알림으로 여기지 않게). 활주로 장면은 세션이 바뀌어도 이어지고,
-        // 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
-        takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID)
+        // 알림 번호는 이어 간다(펫이 새 세션의 첫 이륙을 이미 본 알림으로 여기지 않게). 같은 서버면 아직 보이지 않은 알림
+        // (지금 보이는 맨 앞 다음의 것)을 이어서 차례대로 보이고, 다른 서버로 바꿨으면 그 서버의 알림이 아니므로 버린다.
+        // 활주로 장면은 세션이 바뀌어도 이어지고, 다음 연결에서 맡은 주제를 단건 조회로 확인한다.
+        let server = (try? ConnectionTarget(parsing: dependencies.currentAddress()))?.baseURL.absoluteString ?? dependencies.currentAddress()
+        let unseen = server == takeoffServer ? Array(takeoff.noticeBacklog.dropFirst()) : []
+        takeoffServer = server
+        takeoff = TakeoffTracker(nextNoticeID: takeoff.nextNoticeID, notices: unseen)
         takeoffNoticeTask?.cancel()
         takeoffNoticeTask = nil
+        advanceTakeoffNotices()
+        runwayLookupTask?.cancel()
+        runwayLookupTask = nil
         projectSearch = ProjectSearch()
         stopRequested = []
         expandedActivities = []
@@ -584,12 +595,16 @@ final class TerminalModel {
 
     /// 다시 연결할 때마다 한 번: 맡은 주제와 제외 목록의 주제 가운데 지금 목록에서 확인되지 않은 것을 단건 조회로 확인한다
     /// 404이거나 끝난 상태면 놓고, 진행 중이면 유지하고, 조회가 실패하면 유지한 채 다음 다시 연결 때 다시 확인한다.
-    /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다.
+    /// 프로젝트·필터 전환이나 쪽 넘김에서는 부르지 않는다. 앞 차례는 취소하고, 늦게 온 결과는 활주로 쪽이 버린다.
     private func verifyRunwayTopics(plugin: PluginClient) {
+        runwayLookupTask?.cancel()
+        runwayLookupTask = nil
         let targets = runway.topicsToVerify(listed: Set(topics.items.map(\.id)))
+        let round = runway.beginVerification(targets)
         guard !targets.isEmpty else { return }
-        Task { @MainActor [weak self] in
+        runwayLookupTask = Task { @MainActor [weak self] in
             for id in targets {
+                guard !Task.isCancelled, self?.runway.isCurrentVerification(round) == true else { return }
                 let result: RunwayDirector.Lookup
                 do {
                     result = .found(try await plugin.topic(id: id))
@@ -599,7 +614,7 @@ final class TerminalModel {
                     result = .failed
                 }
                 guard let self, !Task.isCancelled else { return }
-                self.runway.verified(topicID: id, result)
+                self.runway.verified(topicID: id, round: round, result)
             }
         }
     }
