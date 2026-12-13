@@ -21,6 +21,12 @@ struct FinanceInboxView: View {
         var id: String { row["id"] ?? "" }
         var read: Bool { row["read"] == "true" }
         var pending: Bool { row["status"] == "review" || row["status"] == "failed" }
+        func postedDeposit(in movements: [String: MovementDraft.Row]) -> MovementDraft.Row? {
+            guard row["status"] == "posted", let transaction = row["transaction_id"], !transaction.isEmpty,
+                  let movement = movements[transaction], movement["kind"] == "deposit",
+                  movement["inbox_id"] == id else { return nil }
+            return movement
+        }
         private var name: String { (row["source"] ?? "").filter { !$0.isWhitespace }.lowercased() }
         var isBank: Bool {
             name.hasSuffix("은행") || ["kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스", "토스뱅크", "케이뱅크"].contains(name)
@@ -105,7 +111,7 @@ struct FinanceInboxView: View {
                                                systemImage: "tray")
                     } else {
                         ForEach(entries) { entry in
-                            card(entry, accounts: accounts, duplicates: entry.duplicates(
+                            card(entry, accounts: accounts, deposit: entry.postedDeposit(in: movements), duplicates: entry.duplicates(
                                 candidates: candidates[entry.id] ?? [], movements: movements, accounts: accounts))
                         }
                     }
@@ -136,7 +142,8 @@ struct FinanceInboxView: View {
         }
     }
 
-    private func card(_ entry: Entry, accounts: [[String: String]], duplicates: [Duplicate]) -> some View {
+    private func card(_ entry: Entry, accounts: [[String: String]], deposit: MovementDraft.Row?,
+                      duplicates: [Duplicate]) -> some View {
         let item = entry.row
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -170,6 +177,9 @@ struct FinanceInboxView: View {
                 }
                 if entry.canAssign && !accounts.isEmpty {
                     Button("계좌 지정…") { movement = entry }
+                }
+                if let deposit {
+                    DepositTransferMenu(model: model, deposit: deposit, accounts: accounts)
                 }
                 Button("삭제…", role: .destructive) { deleting = entry }
             }

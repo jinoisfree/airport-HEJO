@@ -43,6 +43,7 @@ public enum FinanceCommand: Sendable {
     case movementDelete(id: String)
     case link(id: String, peerID: String)
     case unlink(id: String)
+    case depositTransfer(id: String, account: String)
     case duplicate(id: String, peerID: String)
     case unduplicate(id: String)
     case income(id: String, kind: FinanceIncomeKind)
@@ -73,6 +74,8 @@ public enum FinanceCommand: Sendable {
             values = ["action": "link", "id": id, "peer_id": peer]
         case let .unlink(id):
             values = ["action": "unlink", "id": id]
+        case let .depositTransfer(id, account):
+            values = ["action": "deposit_transfer", "id": id, "account_id": account]
         case let .duplicate(id, peer):
             values = ["action": "duplicate", "id": id, "peer_id": peer]
         case let .unduplicate(id):

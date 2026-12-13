@@ -138,6 +138,8 @@ def _route(state, item):
         # 타행 알림을 먼저 수동 기장한 경우 늦게 도착한 직접 알림을 다시 기장하지 않는다.
         manual = {i["transaction_id"] for i in state["inbox"]
                   if i.get("indirect") == "true" and i.get("transaction_id")}
+        # 입금에서 생성한 출금과 겹치면 실제 출금 알림도 확인 전까지 보류한다.
+        manual.update(r["id"] for r in state["movements"] if r.get("generated_from"))
         if manual and any(c["peer_id"] in manual for c in
                           finance_duplicates.candidates(dict(state, inbox=[item]))):
             return

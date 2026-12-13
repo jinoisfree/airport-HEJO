@@ -91,6 +91,42 @@ async def test_income_excludes_linked_transfer_and_restores_choice(hermes_home, 
 
 
 @async_test
+async def test_late_withdrawal_requires_unduplicate_before_unlink(hermes_home, monkeypatch):
+    async with receiver(hermes_home, monkeypatch) as (env, token):
+        source = await account(env, "bank", "신한은행", "1000")
+        target = await account(env, "bank", "카카오뱅크")
+        receipt = await ingest(env, token, dict(OWN, text="입금 500원"))
+        assert receipt["status"] == "review"
+        assert await command(env, "movement", inbox_id=receipt["id"], account_id=target,
+                             kind="deposit", amount="500") == []
+        before = await command(env, "snapshot")
+        deposit, = select(before, "movement")
+        assert await command(env, "deposit_transfer", id=deposit["id"], account_id=source) == []
+        linked = await command(env, "snapshot")
+        outgoing, = [m for m in select(linked, "movement") if m.get("generated_from") == deposit["id"]]
+        late = dict(SALARY, occurred_at=RELAY["occurred_at"], text="출금 500원")
+        held = await ingest(env, token, late)
+        assert held["status"] == "review"
+        rows = await command(env, "snapshot")
+        ids = dict(id=held["id"], peer_id=outgoing["id"])
+        assert select(rows, "duplicate_candidate") == [dict(type="duplicate_candidate", **ids)]
+        assert select(rows, "movement") == select(linked, "movement")
+        assert await command(env, "duplicate", **ids) == []
+        await reject(env, "unlink", id=deposit["id"])
+        await reject(env, "unlink", id=outgoing["id"])
+        marked = await command(env, "snapshot")
+        item, = [i for i in select(marked, "inbox") if i["id"] == held["id"]]
+        assert (item["status"], item["duplicate_id"]) == ("duplicate", outgoing["id"])
+        assert select(marked, "account") == select(linked, "account")
+        assert await command(env, "unduplicate", id=held["id"]) == []
+        assert await command(env, "unlink", id=outgoing["id"]) == []
+        restored = await command(env, "snapshot")
+        assert not select(restored, "duplicate_candidate")
+        for kind in ("movement", "account", "asset_summary"):
+            assert select(restored, kind) == select(before, kind)
+
+
+@async_test
 async def test_unknown_bank_and_sensitive_notifications(hermes_home, monkeypatch, caplog):
     async with receiver(hermes_home, monkeypatch) as (env, token):
         await account(env, "bank", "토스뱅크")

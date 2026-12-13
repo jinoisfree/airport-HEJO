@@ -80,6 +80,20 @@ struct FinanceTransactionTests {
         #expect(DepositIncome(row) == nil)
     }
 
+    @Test func depositTransferOnlyOffersOtherBankAccounts() throws {
+        let row = ["type": "movement", "kind": "deposit", "id": "deposit", "account_id": "a",
+                   "amount": "1200", "income_kind": "salary", "inbox_id": "notice"]
+        let deposit = try #require(DepositIncome(row))
+        #expect(deposit.transfers(accounts: accounts).map(\.command) == [
+            ["action": "deposit_transfer", "id": "deposit", "account_id": "b"]
+        ])
+        #expect(deposit.transfers(accounts: [accounts[0]]).isEmpty)
+        for change in [["link_id": "peer"], ["suppressed": "true"], ["account_id": ""]] {
+            let modified = try #require(DepositIncome(row.merging(change) { _, value in value }))
+            #expect(modified.transfers(accounts: accounts).isEmpty)
+        }
+    }
+
     @Test func bankDirectionControlsChoices() {
         let row = ["direction": "deposit", "reason": "은행 확인 필요"]
         #expect(MovementDraft(row: row, month: "2026-01", bank: true).kinds == [.deposit])

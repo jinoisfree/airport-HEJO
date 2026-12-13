@@ -67,6 +67,7 @@ struct DepositIncome {
     let id: String
     let kind: Kind
     let excluded: Bool
+    let accountID: String?
 
     init?(_ row: MovementDraft.Row) {
         guard row["type"] == "movement", row["kind"] == "deposit",
@@ -74,12 +75,28 @@ struct DepositIncome {
               let kind = Kind(rawValue: row["income_kind"] ?? "unclassified") else { return nil }
         self.id = id
         self.kind = kind
+        accountID = row["account_id"]
         excluded = !(row["link_id"] ?? "").isEmpty || row["suppressed"] == "true"
     }
 
     func request(_ selection: Kind) -> MovementDraft.Row? {
         guard !excluded, selection != kind else { return nil }
         return ["action": "income", "id": id, "income_kind": selection.rawValue]
+    }
+
+    struct Transfer {
+        let source: String
+        let command: MovementDraft.Row
+    }
+
+    func transfers(accounts: [MovementDraft.Row]) -> [Transfer] {
+        guard !excluded, let accountID, !accountID.isEmpty else { return [] }
+        return accounts.compactMap { account in
+            guard account["kind"] == "bank", let source = account["id"],
+                  !source.isEmpty, source != accountID else { return nil }
+            return Transfer(source: account["name"] ?? source,
+                            command: ["action": "deposit_transfer", "id": id, "account_id": source])
+        }
     }
 }
 

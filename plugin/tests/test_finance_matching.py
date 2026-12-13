@@ -4,7 +4,7 @@ import pytest
 
 from hejo_app import finance_duplicates, finance_income
 from hejo_app import finance_journal as journal
-from hejo_app.finance_matching import auto_link, candidates, link, unlink
+from hejo_app.finance_matching import auto_link, candidates, deposit_transfer, link, unlink
 
 
 @pytest.fixture
@@ -66,6 +66,70 @@ def test_transfer_excludes_income_until_unlinked(state, kind, balance):
     unlink(state, incoming["id"])
     assert finance_income.totals(state, "2026-02")["salary"] == "100"
     assert journal.balances(state)["b"] == balance
+
+
+@pytest.mark.parametrize("unlink_outgoing", [False, True])
+def test_deposit_transfer_retry_and_undo(state, unlink_outgoing):
+    incoming = add(state, "b", "deposit", inbox_id="first")
+    finance_income.change(state, dict(id=incoming["id"], income_kind="salary"))
+    before = incoming.copy()
+    deposit_transfer(state, incoming["id"], "a")
+    deposit_transfer(state, incoming["id"], "a")
+    _, outgoing = state["movements"]
+    assert outgoing["generated_from"] == outgoing["link_id"] == incoming["id"]
+    assert incoming["link_id"] == outgoing["id"]
+    assert outgoing["kind"] == "withdraw" and outgoing["occurred_at"] == incoming["occurred_at"]
+    totals = journal.balances(state)
+    assert (totals["a"], totals["b"]) == (900, 1100)
+    assert finance_income.totals(state, "2026-02")["income"] == "0"
+    unlink(state, outgoing["id"] if unlink_outgoing else incoming["id"])
+    assert state["movements"] == [before]
+    assert journal.balances(state)["a"] == 1000
+    assert finance_income.totals(state, "2026-02")["salary"] == "100"
+
+
+def test_deposit_transfer_requires_unmarked_duplicate_before_undo(state):
+    for account in state["accounts"]:
+        account["source"] = account["id"]
+    incoming = add(state, "b", "deposit")
+    deposit_transfer(state, incoming["id"], "a")
+    state["inbox"] = [dict(id="late", status="review", bank="a", amount="100",
+                           direction="withdraw", occurred_at=incoming["occurred_at"])]
+    finance_duplicates.change(state, dict(action="duplicate", id="late", peer_id=incoming["link_id"]))
+    with pytest.raises(ValueError):
+        unlink(state, incoming["id"])
+    assert journal.balances(state)["a"] == 900
+    finance_duplicates.change(state, dict(action="unduplicate", id="late"))
+    unlink(state, incoming["id"])
+    assert journal.balances(state)["a"] == 1000
+
+
+@pytest.mark.parametrize("source,kind,peer,time", [
+    ("a", "withdraw", "", "13:55:00"),
+    ("a", "transfer", "b", "14:05:00"),
+    ("d", "purchase", "", "14:00:00"),
+])
+def test_deposit_transfer_existing_bank_debit(state, source, kind, peer, time):
+    incoming = add(state, "b", "deposit")
+    add(state, source, kind, peer, occurred_at=f"2026-02-01T{time}+09:00")
+    with pytest.raises(ValueError):
+        deposit_transfer(state, incoming["id"], "a")
+    assert not incoming["link_id"] and len(state["movements"]) == 2
+
+
+def test_deposit_transfer_rejects_invalid_source_and_existing_link(state):
+    incoming = add(state, "b", "deposit")
+    old = add(state, "a", "withdraw", occurred_at="2026-02-01T05:05:01Z")
+    for key, account in ((incoming["id"], "b"), (incoming["id"], "c"),
+                         (incoming["id"], "unknown"), (old["id"], "b"), ("missing", "a")):
+        with pytest.raises(ValueError):
+            deposit_transfer(state, key, account)
+    link(state, incoming["id"], old["id"])
+    with pytest.raises(ValueError):
+        deposit_transfer(state, incoming["id"], "a")
+    unlink(state, old["id"])
+    deposit_transfer(state, incoming["id"], "a")
+    assert journal.balances(state)["a"] == 800
 
 
 def test_transfer_candidate_time_window(state):

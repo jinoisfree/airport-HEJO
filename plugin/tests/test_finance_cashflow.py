@@ -84,6 +84,59 @@ async def test_reconcile_rejects_stale_balance_after_deposit(hermes_home, monkey
 
 
 @async_test
+async def test_deposit_transfer_retry_and_unlink_restore_income(hermes_home, monkeypatch):
+    async with receiver(hermes_home, monkeypatch) as (env, token):
+        source = await account(env, "bank", "신한은행", "10000")
+        target = await account(env, "bank", "카카오뱅크")
+        notice = dict(source="카카오뱅크", occurred_at=AT, event_id="deposit", text="입금 3,000원")
+        assert (await ingest(env, token, notice))["status"] == "posted"
+        deposit, = select(await command(env, "snapshot"), "movement")
+        key = deposit["id"]
+        await command(env, "income", id=key, income_kind="other")
+        before = await command(env, "snapshot")
+        summary, = select(before, "asset_summary")
+        assert summary["income"] == "3000"
+        await reject(env, "deposit_transfer", id=key, account_id=target)
+        await reject(env, "deposit_transfer", id=key, account_id=source, amount="1000")
+        assert await command(env, "snapshot") == before
+        assert await command(env, "deposit_transfer", id=key, account_id=source) == []
+        linked = await command(env, "snapshot")
+        incoming, = [m for m in select(linked, "movement") if m["id"] == key]
+        outgoing, = [m for m in select(linked, "movement") if m["id"] != key]
+        assert (outgoing["kind"], outgoing["account_id"], outgoing["delta"], outgoing["occurred_at"]) == (
+            "withdraw", source, "-3000", AT,
+        )
+        assert (incoming["link_id"], outgoing["link_id"], outgoing["generated_from"]) == (
+            outgoing["id"], key, key,
+        )
+        assert {a["id"]: a["balance"] for a in select(linked, "account")} == {
+            source: "7000", target: "3000",
+        }
+        summary, = select(linked, "asset_summary")
+        assert (summary["net"], summary["income"], summary["unclassified"]) == ("10000", "0", "0")
+        assert await command(env, "deposit_transfer", id=key, account_id=source) == []
+        assert await command(env, "snapshot") == linked
+        assert await command(env, "unlink", id=key) == []
+        assert await command(env, "snapshot") == before
+
+
+@async_test
+async def test_deposit_transfer_rejects_existing_withdrawal_at_five_minutes(hermes_home, monkeypatch):
+    async with receiver(hermes_home, monkeypatch) as (env, token):
+        source = await account(env, "bank", "신한은행", "10000")
+        await account(env, "bank", "카카오뱅크")
+        withdrawal = dict(source="신한은행", event_id="out", text="출금 3,000원", occurred_at=AT)
+        incoming = dict(source="카카오뱅크", event_id="in", text="입금 3,000원",
+                        occurred_at="2026-01-01T08:35:00+09:00")
+        for notice in (withdrawal, incoming):
+            assert (await ingest(env, token, notice))["status"] == "posted"
+        before = await command(env, "snapshot")
+        pair, = select(before, "candidate")
+        await reject(env, "deposit_transfer", id=pair["peer_id"], account_id=source)
+        assert await command(env, "snapshot") == before
+
+
+@async_test
 async def test_payment_and_topup_bank_duplicates_are_reversible(hermes_home, monkeypatch):
     async with receiver(hermes_home, monkeypatch) as (env, token):
         bank = await account(env, "bank", BANK["source"], "40000")

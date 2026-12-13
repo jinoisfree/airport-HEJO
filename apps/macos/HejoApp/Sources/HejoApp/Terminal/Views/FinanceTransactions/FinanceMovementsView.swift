@@ -1,5 +1,35 @@
 import SwiftUI
 
+struct DepositTransferMenu: View {
+    let model: FinanceModel
+    let deposit: MovementDraft.Row
+    let accounts: [MovementDraft.Row]
+    @Local private var selection: DepositIncome.Transfer? = nil
+
+    var body: some View {
+        if let income = DepositIncome(deposit), !income.excluded {
+            let choices = income.transfers(accounts: accounts)
+            Menu("본인 이체") {
+                Text("출금 계좌 선택")
+                ForEach(choices, id: \.command) { choice in
+                    Button(choice.source) { selection = choice }
+                }
+            }
+            .fixedSize()
+            .disabled(choices.isEmpty || model.busy)
+            .help(choices.isEmpty ? "다른 은행 계좌를 먼저 등록하세요" : "출금 계좌 선택")
+            .alert("본인 이체로 기록할까요?", isPresented: Binding(
+                get: { selection != nil }, set: { if !$0 { selection = nil } }
+            ), presenting: selection) { choice in
+                Button("이체로 기록") { Task { await model.run(choice.command) } }
+                Button("취소", role: .cancel) {}
+            } message: { choice in
+                Text("\(FinanceInboxLinks.summary(deposit, accounts))\n\(choice.source)에서 같은 시각에 같은 금액이 출금된 것으로 기록하고 이 입금을 수입에서 제외합니다. 받은편지함의 전체 자금 이동에서 연결을 해제할 수 있습니다.")
+            }
+        }
+    }
+}
+
 struct FinanceMovementsView: View {
     let model: FinanceModel
     @Environment(\.palette) private var palette
@@ -75,6 +105,7 @@ struct FinanceMovementsView: View {
                         }
                     }
                     .labelsHidden().pickerStyle(.menu).fixedSize().disabled(model.busy)
+                    DepositTransferMenu(model: model, deposit: row, accounts: accounts)
                 }
             }
             if kind == .purchase && !suppressed {

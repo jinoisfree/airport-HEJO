@@ -48,6 +48,38 @@ struct FinanceInboxTests {
         }
     }
 
+    @Test func onlyAssignedDepositCanStartTransfer() {
+        var notice = ["id": "notice", "status": "review", "direction": "deposit", "source": "토스"]
+        let deposit = ["id": "receipt", "type": "movement", "kind": "deposit",
+                       "inbox_id": "notice", "account_id": "a"]
+        let movements = ["receipt": deposit]
+        let pending = FinanceInboxView.Entry(row: notice)
+        #expect(pending.canAssign)
+        #expect(pending.postedDeposit(in: movements) == nil)
+        notice["transaction_id"] = "receipt"
+        #expect(FinanceInboxView.Entry(row: notice).postedDeposit(in: movements) == nil)
+        notice["status"] = "posted"
+        let posted = FinanceInboxView.Entry(row: notice)
+        #expect(posted.postedDeposit(in: movements) == deposit)
+        #expect(posted.postedDeposit(in: [:]) == nil)
+        for change in [["kind": "withdraw"], ["inbox_id": "other"]] {
+            let other = deposit.merging(change) { _, new in new }
+            #expect(posted.postedDeposit(in: ["receipt": other]) == nil)
+        }
+    }
+
+    @Test func generatedWithdrawalNoticeOnEitherSide() throws {
+        for peer in ["a", "z"] {
+            let pairs = FinanceInboxLink.pairs(
+                movements: [["id": "deposit", "link_id": peer],
+                            ["id": peer, "link_id": "deposit", "generated_from": "deposit"]],
+                candidates: [])
+            let link = try #require(pairs.first)
+            #expect(link.unlinkNotice.contains("출금만 삭제"))
+            #expect(link.unlinkNotice.contains("분류를 복원"))
+        }
+    }
+
     @Test func ambiguousCandidatesKeepBothPeerChoices() {
         let proposals = ["b", "c", "missing"].map { ["id": "a", "peer_id": $0, "reason": "금액 일치"] }
         let pairs = FinanceInboxLink.pairs(movements: [["id": "a"], ["id": "b"], ["id": "c"]],
@@ -63,6 +95,7 @@ struct FinanceInboxTests {
             movements: [["id": "b", "link_id": "a"], ["id": "a", "link_id": "b"]],
             candidates: [])
         #expect(pairs.map(\.command) == [["action": "unlink", "id": "a"]])
+        #expect(pairs.first?.unlinkNotice == "")
     }
 
     @Test(arguments: ["예시 은행", "Kb 스타 뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크"])

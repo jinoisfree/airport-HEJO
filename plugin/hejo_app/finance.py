@@ -124,6 +124,10 @@ def _asset_command(state, cmd, now):
         journal.delete(state, key)
     elif action == "link":
         matching.link(state, key, cmd.get("peer_id", ""))
+    elif action == "deposit_transfer":
+        if set(cmd) != {"action", "id", "account_id"}:
+            raise ValueError
+        matching.deposit_transfer(state, key, cmd["account_id"])
     elif action == "unlink":
         matching.unlink(state, key)
     elif action == "reconcile":
@@ -151,7 +155,7 @@ async def command(store, runner, cmd):
         if action == "snapshot":
             return _snapshot(state, cmd.get("month", now.strftime("%Y-%m")), now)
         if action in ("account", "movement", "movement_delete", "link", "unlink", "reconcile",
-                      "income", "duplicate", "unduplicate"):
+                      "income", "duplicate", "unduplicate", "deposit_transfer"):
             return _asset_command(state, cmd, now)
         if action in ("device_add", "device_rotate", "device_revoke"):
             return ingress.device_command(state["devices"], cmd)

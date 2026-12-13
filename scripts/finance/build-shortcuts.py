@@ -7,11 +7,13 @@ from uuid import uuid4
 
 
 PAY_SOURCES = {"HEJO-NaverPay": "네이버페이", "HEJO-KakaoPay": "카카오페이"}
-BANK_SOURCES = {"HEJO-KBBank": "KB국민은행", "HEJO-Shinhan": "신한은행", "HEJO-Toss": "토스"}
+BANK_SOURCES = {"HEJO-KBBank": "KB국민은행", "HEJO-Shinhan": "신한은행", "HEJO-Toss": "토스",
+                "HEJO-KakaoBank": "카카오뱅크"}
 SOURCES = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", **BANK_SOURCES, **PAY_SOURCES}
 URL = r"\Ahttps://[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]+\.ts\.net:9319/ingest\z"
 KEY = r"\A[A-Za-z0-9_-]{43}\z"
-VALUE = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8})\s*"
+NUMBER = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8})"
+VALUE = NUMBER + r"\s*"
 AMOUNT = VALUE + "원"
 GUARD = (
     r"(?is)\A(?=.{1,500}\z)(?!.*(?:인[\W_]*증|로[\W_]*그[\W_]*인|비[\W_]*밀|보[\W_]*안|"
@@ -48,6 +50,20 @@ BANK = (
     rf"(?!.*{DIRECTION}.*{DIRECTION})"
     rf"(?:(?!{BALANCE}|[0-9]\s*원).)*?{BANK_TRADE}"
     rf"(?=(?:(?![0-9]\s*원).)*?(?:{BALANCE}|\z))"
+)
+
+
+# 카카오뱅크의 입출금통장은 거래 방향이 아니다. 본문은 형식만 검사하고 제목만 추린다.
+KAKAO_PARTY = (
+    r"(?![^→\r\n]*(?:입금|출금|이체|승인|취소|한도|가능|수수료))"
+    r"[가-힣A-Za-z*][가-힣A-Za-z* .-]{0,39}"
+)
+KAKAO_ACCOUNT = r"입출금통장\([0-9]{4}\)"
+KAKAO_BANK = (
+    GUARD + rf"(?!입금[^\r\n]*\r?\n{KAKAO_ACCOUNT})(?:입금|출금)[ \t]+{NUMBER}[ \t]*원"
+    rf"(?=(?:\r?\n(?:{KAKAO_PARTY}[ \t]*→[ \t]*{KAKAO_ACCOUNT}"
+    rf"|{KAKAO_ACCOUNT}[ \t]*→[ \t]*{KAKAO_PARTY})"
+    rf"\r?\n잔액[ \t]+(?:0|{NUMBER})원)?\z)"
 )
 
 
@@ -116,7 +132,7 @@ def build(name, source):
     key = checked("HEJO 기기 키", "", KEY, "HEJO 기기 키만 입력하세요. Bearer는 자동 추가됩니다.")
     incoming = token({"Type": "ExtensionInput"})
     if source in BANK_SOURCES.values():
-        prefix = checked("은행 알림", incoming, BANK)
+        prefix = checked("은행 알림", incoming, KAKAO_BANK if source == "카카오뱅크" else BANK)
         trade = checked("거래 구간", token(prefix), TOSS_TRADE if source == "토스" else BANK_TRADE)
     elif source in PAY_SOURCES.values():
         prefix = checked("페이 알림", incoming, PAY)

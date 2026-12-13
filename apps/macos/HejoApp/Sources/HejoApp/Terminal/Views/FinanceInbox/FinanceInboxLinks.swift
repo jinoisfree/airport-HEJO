@@ -7,6 +7,12 @@ struct FinanceInboxLink {
     let reason: String?
     let command: Row
 
+    var unlinkNotice: String {
+        guard reason == nil, [first, second].contains(where: { !($0["generated_from"] ?? "").isEmpty })
+        else { return "" }
+        return "\n본인 이체로 생성한 출금만 삭제하고 입금의 원래 수입 분류를 복원합니다. 이 출금과 중복 처리한 알림이 있다면 먼저 중복을 해제하세요."
+    }
+
     static func pairs(movements: [Row], candidates: [Row]) -> [Self] {
         let byID = Dictionary(grouping: movements) { $0["id"] ?? "" }
         let proposals: [Self] = candidates.compactMap { candidate in
@@ -58,7 +64,7 @@ struct FinanceInboxLinks: View {
                 }
                 Button("취소", role: .cancel) {}
             } message: { pair in
-                Text("\(Self.summary(pair.first, accounts))\n\(Self.summary(pair.second, accounts))")
+                Text("\(Self.summary(pair.first, accounts))\n\(Self.summary(pair.second, accounts))\(pair.unlinkNotice)")
             }
         }
     }
