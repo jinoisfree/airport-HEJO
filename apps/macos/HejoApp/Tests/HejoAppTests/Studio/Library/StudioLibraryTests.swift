@@ -95,6 +95,15 @@ struct StudioLibraryTests {
         #expect(search("번역").isEmpty)
     }
 
+    @Test func singleCharacterAliasWithParticlePreventsDuplicateDevelopment() {
+        func search(_ prompt: String) -> [String] {
+            StudioSearch.matches(prompt, tools: ["web"], skills: [], packages: [])
+        }
+        #expect(search("웹을 만들어 줘") == ["내장 도구 web"])
+        #expect(search("웹을 번역") == ["내장 도구 web · 부분 일치, 확인 필요 번역"])
+        #expect(search("웹툰").isEmpty)
+    }
+
     @Test func versionActions() throws {
         let json = #"{"kind":"tool","name":"daily-report","version":"1.2.0","previous":"1.1.0"}"#
         let grant = try JSONDecoder().decode(StudioGrant.self, from: Data(json.utf8))

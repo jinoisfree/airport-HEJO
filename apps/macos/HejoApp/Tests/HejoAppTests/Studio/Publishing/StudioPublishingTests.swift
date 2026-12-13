@@ -27,7 +27,7 @@ struct StudioPublishingTests {
                 let repo = fault == "remote" && args.contains("--push") ? "other" : folder.lastPathComponent
                 response = "https://github.com/example/\(repo).git\n"
             case "rev-parse": response = args.last == "--is-shallow-repository" ? "false\n" : head
-            case "rev-list": response = head + "\n" + past
+            case "rev-list": response = fault == "omitted" ? head : head + "\n" + past
             case "ls-tree":
                 let path = fault == "path" ? ".env" : "manifest.json"
                 response = args.last == past ? "100644 blob \(past)\t\(path)\0" :
@@ -35,7 +35,15 @@ struct StudioPublishingTests {
             case "cat-file":
                 if args[2] == "commit" {
                     let address = fault == "identity" ? "private" + "@example.com" : "user@example.com"
-                    response = "author HEJO <\(address)> 0 +0000\ncommitter HEJO <user@example.com> 0 +0000\n\nmessage"
+                    let author = fault == "personal" && args.last == past ? "Private Name" : "HEJO"
+                    let parent = args.last == head ? "parent \(past)\n" : ""
+                    response = "\(parent)author \(author) <\(address)> 0 +0000\ncommitter HEJO <user@example.com> 0 +0000\n\nmessage"
+                }
+                else if fault == "escaped" && args.last == past {
+                    response = manifest.replacingOccurrences(of: #""description":"""#, with: #""description":"private\u0040example.com""#)
+                }
+                else if fault == "kind" && args.last == past {
+                    response = manifest.replacingOccurrences(of: "tool", with: "skill")
                 }
                 else if fault == "history" && args.last == past { response = "Bearer " + String(repeating: "x", count: 32) }
                 else if let path = blobs[args.last!] { return files[path]! }
@@ -138,7 +146,7 @@ struct StudioPublishingTests {
         #expect(throws: StudioPublisher.Block.self) { try fake().revalidate(files, approved: nil) }
         #expect(throws: StudioPublisher.Block.self) { try fake("changed").revalidate(files, approved: prepared) }
         #expect(throws: StudioPublisher.Block.self) { try fake().prepare(files.merging(["README.md": Data()]) { a, _ in a }) }
-        for fault in ["public", "remote", "history", "path", "identity"] {
+        for fault in ["public", "remote", "history", "path", "identity", "personal", "escaped", "kind", "omitted"] {
             #expect(throws: StudioPublisher.Block.self) { try fake(fault).prepare(files) }
         }
     }

@@ -77,7 +77,7 @@ final class StudioDevelopment {
     private var plan: DevelopmentPlan?
     private var plannedOptions: DevelopmentOptions?
     private var plannedRequest = ""
-    private var running: Task<Void, Never>?
+    private var running: (id: UUID, task: Task<Void, Never>)?
     private let executor: any StudioExecutor
     var busy: Bool { running != nil }
 
@@ -91,7 +91,7 @@ final class StudioDevelopment {
     }
 
     func cancel() {
-        running?.cancel()
+        running?.task.cancel()
         running = nil
         plan = nil
         plannedOptions = nil
@@ -99,6 +99,12 @@ final class StudioDevelopment {
         files = [:]
         details = []
         stage = .cancelled
+    }
+
+    private func finish(_ id: UUID) {
+        guard running?.id == id else { return }
+        if Task.isCancelled { cancel() }
+        else { running = nil }
     }
 
     @discardableResult
@@ -109,8 +115,9 @@ final class StudioDevelopment {
         let request = prompt
         let settings = options
         stage = .search
-        running = Task {
-            defer { if !Task.isCancelled { running = nil } }
+        let id = UUID()
+        let task = Task {
+            defer { finish(id) }
             do {
                 try Task.checkCancellation()
                 let found = try await matches(request)
@@ -123,6 +130,7 @@ final class StudioDevelopment {
                 stage = .planning
                 let instruction = #"Return JSON only {"branches":[{"task":"...","files":["src/code.py"]}]} with 1-8 disjoint branches."#
                 let result = try await Self.perform(executor, settings, "plan", instruction + "\n" + request, [:])
+                try Task.checkCancellation()
                 let data = Data(result.output.utf8)
                 let proposed = try JSONDecoder().decode(DevelopmentPlan.self, from: data)
                 try proposed.validate()
@@ -140,7 +148,8 @@ final class StudioDevelopment {
                 if !Task.isCancelled { fail(error) }
             }
         }
-        return running
+        running = (id, task)
+        return task
     }
 
     private func fail(_ error: Error) {
@@ -156,9 +165,11 @@ final class StudioDevelopment {
         let request = prompt
         guard Self.safe(request) else { stage = .blocked; return nil }
         stage = .implementing
-        running = Task {
-            defer { if !Task.isCancelled { running = nil } }
+        let id = UUID()
+        let task = Task {
+            defer { finish(id) }
             do {
+                try Task.checkCancellation()
                 let tasks = settings.parallel ? plan.branches : [
                     DevelopmentPlan.Branch(task: plan.branches.map(\.task).joined(separator: "\n"),
                                            files: plan.branches.flatMap(\.files))
@@ -179,6 +190,7 @@ final class StudioDevelopment {
                 try Task.checkCancellation()
                 stage = .testing
                 _ = try await Self.perform(executor, settings, "test", request, merged)
+                try Task.checkCancellation()
                 if settings.resultReview {
                     stage = .checking
                     _ = try await Self.perform(executor, settings, "result-review", request, merged)
@@ -192,7 +204,8 @@ final class StudioDevelopment {
                 if !Task.isCancelled { fail(error) }
             }
         }
-        return running
+        running = (id, task)
+        return task
     }
 
     nonisolated private static func perform(_ executor: any StudioExecutor, _ settings: DevelopmentOptions,

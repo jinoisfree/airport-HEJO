@@ -17,8 +17,10 @@ enum StudioSearch {
             let tokens = words(([name] + metadata).joined(separator: " "))
             let fields = tokens + tokens.compactMap { aliases[$0] }.flatMap(words) + [words(name).joined()]
             let missing = terms.filter { term in
-                !fields.contains { $0 == term || (term.count > 1 && $0.contains(term)) ||
-                    ($0.count > 1 && term.hasPrefix($0) && term.dropFirst($0.count).allSatisfy { "을를이가은는".contains($0) }) }
+                if let last = term.last, "을를이가은는".contains(last), fields.contains(String(term.dropLast())) {
+                    return false
+                }
+                return !fields.contains { $0 == term || (term.count > 1 && $0.contains(term)) }
             }
             guard missing.count < terms.count else { return nil }
             let difference = missing.isEmpty ? "" : " · 부분 일치, 확인 필요 \(missing.joined(separator: ", "))"

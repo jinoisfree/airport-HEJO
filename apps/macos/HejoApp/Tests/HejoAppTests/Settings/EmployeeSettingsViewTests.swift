@@ -3,6 +3,26 @@ import Testing
 
 @MainActor
 @Suite struct EmployeeSettingsViewTests {
+    @Test func listFailureInvalidatesSelectionButLateFailureCannotClearANewerProfile() async throws {
+        let api = FakeSettingsAPI(configs: ["mira": FakeSettingsAPI.sampleConfig(), "writer": FakeSettingsAPI.sampleConfig()])
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        await model.loadAgents()
+        let previous = model.selection
+        api.agentListOverride = {
+            await model.select("writer")
+            throw SettingsAPIError.failed(message: "이전 요청")
+        }
+        await model.loadAgents()
+        #expect(model.profile == "writer")
+        #expect(model.config != nil && model.message == nil && model.selection != previous)
+        let selected = model.selection
+        api.agentListOverride = { throw SettingsAPIError.failed(message: "목록 조회 실패") }
+        await model.loadAgents()
+        #expect(model.agents.isEmpty && model.profile == nil && model.config == nil)
+        #expect(model.selection != selected && model.message == "목록 조회 실패")
+        #expect(api.requests(containing: "PUT").isEmpty)
+    }
+
     @Test func selectionAndWritesAreExclusiveAcrossReentry() async throws {
         let first = FakeSettingsAPI.sampleConfig()
         var second = first

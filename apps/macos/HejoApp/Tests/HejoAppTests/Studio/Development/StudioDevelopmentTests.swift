@@ -23,6 +23,9 @@ private actor Guest: StudioRecovery {
             concurrent -= 1
         }
         if job.phase == "test", fault == "disconnect" { throw URLError(.timedOut) }
+        if job.phase == "result-review", fault == "cancel-review" {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
         return reply(job)
     }
 
@@ -82,6 +85,33 @@ struct StudioDevelopmentTests {
         #expect(state.stage == (fault == "disconnect" ? .interrupted : .failed))
         let jobs = await guest.jobs
         #expect(jobs.filter { $0.phase == "implement" }.count == (["wrong", "plan-review"].contains(fault) ? 0 : 1))
+    }
+
+    @Test func cancelledReviewCannotPublishLateApproval() async {
+        let guest = Guest("cancel-review")
+        let state = room(guest)
+        await state.search(available: true) { _ in [] }?.value
+        await state.implement()?.value
+        #expect(await guest.jobs.last?.phase == "result-review")
+        #expect(state.stage == .cancelled)
+        #expect(state.files.isEmpty)
+        #expect(!state.busy)
+        await state.search(available: true) { _ in ["기존 도구"] }?.value
+        #expect(state.stage == .reuse)
+    }
+
+    @Test func cancelledSearchCannotClearReplacement() async {
+        let state = room(Guest())
+        let previous = state.search(available: true) { _ in [] }
+        state.cancel()
+        let replacement = state.search(available: true) { _ in
+            await previous?.value
+            #expect(state.busy)
+            return ["기존 도구"]
+        }
+        await replacement?.value
+        #expect(state.stage == .reuse)
+        #expect(!state.busy)
     }
 
     @Test func gates() async {

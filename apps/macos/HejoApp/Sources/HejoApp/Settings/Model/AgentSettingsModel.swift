@@ -44,14 +44,22 @@ final class AgentSettingsModel: ObservableObject {
     }
 
     @Published private(set) var selection = UUID()
+    private var listRequest = UUID()
 
     func loadAgents() async {
+        let request = UUID()
+        listRequest = request
+        let selected = selection
         do {
-            agents = try await api.agents()
+            let list = try await api.agents()
+            guard request == listRequest, selection == selected else { return }
+            agents = list
             message = nil
             if profile == nil || !agents.contains(where: { $0.profile == profile }) { await select(agents.first?.profile) }
         } catch {
+            guard request == listRequest, selection == selected else { return }
             agents = []
+            await select(nil)
             message = Self.text(error)
         }
     }

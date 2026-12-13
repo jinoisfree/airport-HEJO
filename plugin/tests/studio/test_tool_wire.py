@@ -20,7 +20,11 @@ RECORD = dict(kind="tool", version="1.0.0", service="", scopes=[], dependencies=
 
 def invoke(exchange, text="", files=FILES, **changes):
     record = dict(RECORD, **changes)
-    return LocalPackages.with_transport(exchange).run_verified(
+    def send(data, authorize):
+        authorize()
+        return exchange(data)
+
+    return LocalPackages.with_transport(send).run_verified(
         record, files, dict(action="invoke", input=text), lambda: record)
 
 

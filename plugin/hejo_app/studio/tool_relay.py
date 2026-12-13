@@ -50,7 +50,7 @@ def tool_packages(directory: Path, helper_pin: tuple[bytes, str],
         require(peer(sock, policy) is True, 403)
         require(still_trusted() is True, 403)
 
-    def exchange(request: bytes) -> bytes:
+    def exchange(request: bytes, authorize: Callable[[], None]) -> bytes:
         # ToolJob.request가 정규화와 요청 크기 검사를 마친 바이트를 그대로 보낸다.
         frame = len(request).to_bytes(4, "big") + request
         deadline = monotonic() + _PREPARE_SECONDS
@@ -62,6 +62,8 @@ def tool_packages(directory: Path, helper_pin: tuple[bytes, str],
             verify_path()
             verify_peer(sock)
             require(_read(sock, len(_READY), deadline) == _READY, 403)
+            # 준비 응답을 기다리는 동안 전달 세션이나 프로필 권한이 바뀔 수 있다.
+            authorize()
             verify_path()
             verify_peer(sock)
             sock.settimeout(_remaining(deadline))

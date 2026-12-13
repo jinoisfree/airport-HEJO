@@ -194,16 +194,26 @@ struct StudioPublisher: Sendable {
         let history = try git("rev-list", commit)
         let revisions = String(decoding: history, as: UTF8.self).split(separator: "\n").map(String.init)
         guard revisions.first == commit else { throw Block.scope }
+        let included = Set(revisions)
         var seen = Set<String>()
         for revision in revisions {
             try Task.checkCancellation()
             guard revision.wholeMatch(of: /[a-f0-9]{40}/) != nil else { throw Block.scope }
             let raw = try git("cat-file", "commit", revision)
-            guard let metadata = String(data: raw, encoding: .utf8) else { throw Block.scope }
-            try Self.inspect(Data(metadata.replacingOccurrences(
-                of: #"(?m)^((?:author|committer) [^<>\r\n]+) <user@example\.com> "#,
-                with: "$1 ", options: .regularExpression
-            ).utf8))
+            guard let metadata = String(data: raw, encoding: .utf8),
+                  let split = metadata.range(of: "\n\n") else { throw Block.scope }
+            let headers = metadata[..<split.lowerBound].split(separator: "\n")
+            for parent in headers where parent.hasPrefix("parent ") {
+                guard included.contains(String(parent.dropFirst(7))) else { throw Block.scope }
+            }
+            for role in ["author", "committer"] {
+                let values = headers.filter { $0.hasPrefix(role + " ") }
+                guard values.count == 1,
+                      values[0].dropFirst(role.count + 1).wholeMatch(of: /HEJO <user@example\.com> [0-9]+ [+-][0-9]{4}/) != nil
+                else { throw Block.privacy }
+            }
+            let other = headers.filter { !$0.hasPrefix("author ") && !$0.hasPrefix("committer ") }
+            try Self.inspect(Data((other.joined(separator: "\n") + metadata[split.lowerBound...]).utf8))
             let tree = try git("ls-tree", "-rz", revision)
             var paths = Set<String>()
             for entry in tree.split(separator: 0) {
@@ -214,9 +224,10 @@ struct StudioPublisher: Sendable {
                 let hash = String(match.1), path = String(match.2)
                 guard Self.allowedPath(path), paths.insert(path).inserted else { throw Block.scope }
                 try Self.inspect(Data(path.utf8))
-                if seen.insert(hash).inserted || revision == commit {
+                if seen.insert(hash).inserted || revision == commit || path == "manifest.json" {
                     let data = try git("cat-file", "blob", hash)
                     try Self.inspect(data)
+                    if path == "manifest.json", try Self.manifestKind(data) != kind { throw Block.scope }
                     if revision == commit && files[path] != data { throw Block.changed }
                 }
             }

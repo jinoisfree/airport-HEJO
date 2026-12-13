@@ -22,7 +22,8 @@ class Observer:
         return dict(identity, state="exited", writersStopped=True, exitCode=0, output="완료/😀")
 
 
-def exchange(request):
+def exchange(request, authorize):
+    authorize()
     stream.write(request + b"\n")
     stream.flush()
     tool_guest.serve(stream, Observer())

@@ -18,6 +18,7 @@ from .service import matches, trusted, validate_manifest
 _OUTPUT_LIMIT = 65536
 _REQUEST_LIMIT = 2 * 1024 * 1024
 _RESPONSE_LIMIT = 512 * 1024
+_Exchange = Callable[[bytes, Callable[[], None]], bytes]
 
 
 @dataclass(frozen=True)
@@ -52,18 +53,23 @@ class LocalPackages:
 
     def __init__(self, isolated_runner: Callable[[ToolJob], dict] | None = None):
         self._runner = isolated_runner
+        self._exchange: _Exchange | None = None
 
     @classmethod
-    def with_transport(cls, exchange: Callable[[bytes], bytes]) -> LocalPackages:
+    def with_transport(cls, exchange: _Exchange) -> LocalPackages:
         require(callable(exchange), 503)
+        packages = cls()
+        packages._exchange = exchange
+        return packages
 
-        def invoke(job: ToolJob) -> dict:
-            reply = exchange(job.request())
-            require(isinstance(reply, bytes) and len(reply) <= _RESPONSE_LIMIT, 503)
-            return json.loads(reply.decode("utf-8"), object_pairs_hook=_unique_result,
-                              parse_constant=lambda _: require(False, 503))
-
-        return cls(invoke)
+    def _invoke(self, job: ToolJob, authorize: Callable[[], None]) -> dict:
+        if self._exchange is None:
+            require(self._runner is not None, 503)
+            return self._runner(job)
+        reply = self._exchange(job.request(), authorize)
+        require(isinstance(reply, bytes) and len(reply) <= _RESPONSE_LIMIT, 503)
+        return json.loads(reply.decode("utf-8"), object_pairs_hook=_unique_result,
+                          parse_constant=lambda _: require(False, 503))
 
     @staticmethod
     def _load(key):
@@ -96,8 +102,12 @@ class LocalPackages:
         require(not record["service"] and not record["scopes"] and not record["dependencies"], 503)
         job = ToolJob(str(uuid.uuid4()), record["commit"], record["sha256"],
                       tuple(sorted(files.items())), args.get("input", ""))
-        require(check_access() == record, 403)
-        result = trusted(self._runner, job)
+
+        def authorize():
+            require(check_access() == record, 403)
+
+        authorize()
+        result = trusted(self._invoke, job, authorize)
         require(isinstance(result, dict) and result.keys() == {
             "id", "commit", "sha256", "exitCode", "writersStopped", "output", "outputSHA256"
         }, 503)
@@ -111,5 +121,5 @@ class LocalPackages:
         except UnicodeError:
             require(False, 503)
         require(len(encoded) <= _OUTPUT_LIMIT and _digest(encoded) == result["outputSHA256"], 503)
-        require(check_access() == record, 403)
+        authorize()
         return {"version": record["version"], "output": output}

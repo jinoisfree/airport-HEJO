@@ -145,6 +145,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     var formatGuideWriteFailure: SettingsAPIError?
     /// `PUT /agents/{profile}/config`가 실패하는 경우(요청은 기록되고 값은 그대로).
     var agentConfigWriteFailure: SettingsAPIError?
+    var agentListOverride: (@Sendable () async throws -> [SettingsAgentSummary])?
     private var archived: [ArchivedTopic]
     private var requestLog: [String] = []
     var status = ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "gate")
@@ -181,6 +182,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
 
     func agents() async throws -> [SettingsAgentSummary] {
         log("GET /agents")
+        if let agentListOverride { return try await agentListOverride() }
         return lock.withLock { configs.keys.sorted().map { SettingsAgentSummary(profile: $0, displayName: $0.capitalized) } }
     }
 
