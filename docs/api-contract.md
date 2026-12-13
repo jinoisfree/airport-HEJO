@@ -376,7 +376,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
-| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -1091,6 +1091,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
+| `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
@@ -1205,6 +1206,14 @@ snapshot은 기존 행을 보존하고 계좌가 있을 때 다음 type을 추�
 - asset_summary는 month, assets(은행과 페이머니), debt, net, points, inflow, outflow, spending, due를 포함한다. 자산과 부채는 현재 기준, 은행 입출금·소비·결제 예정은 선택 월 기준이다. due 행은 account_id, date, amount, movement_id, installment로 월별 청구 예상을 표시한다.
 
 기초 시각 이전 거래는 기존 내역에만 보존한다. 연결 전의 알림과 모호한 후보는 소급해 자동 확정하지 않는다. 계좌가 하나로 확정된 은행 입출금은 즉시 증감하되 소비로 간주하지 않는다. 카드 구매는 소비를 한 번만 기록하고 신용카드 미결제액을 늘린다. 카드대금 납부·충전·본인 이체는 추가 소비가 아니다. 포인트는 순자산에서 제외한다. 명시적 연결 또는 유일하고 확실한 증거가 있을 때만 중복을 제거한다. 변경은 수신·원장·연결을 한 트랜잭션에서 검증한다.
+
+### 은행 알림과 수입
+
+source는 단축어 출처다. 신한 SOL뱅크는 신한은행, 토스 앱은 토스를 보낸다. 토스의 text에는 확인된 실제 은행명만 방향·금액 앞에 붙인다. 예를 들어 신한은행 급여 입금 300,000원은 신한은행이 실제 은행인 타행 알림이다. 토스뱅크 입금 500원은 자체 알림이다. 토스 출처만으로 토스뱅크라고 추정하지 않는다. 기존 출처는 유지한다.
+
+은행 inbox의 bank는 실제 은행(미확인 시 빈 문자열), direction은 deposit·withdraw 또는 빈 문자열이다. 직접 알림은 계좌 출처와 bank가 유일하게 맞아야 반영한다. 타행·미식별은 먼저 도착해도 review로 보류한다. 동일 계좌의 같은 방향·금액·인접 시각만으로 거래를 합치지 않는다. snapshot의 duplicate_candidate 행은 id(보류 inbox), peer_id(기장된 movement)를 포함한다. 같은 은행·방향·금액의 5분 이내 후보를 제시한다. duplicate 명령은 id와 peer_id를 다시 검증해 해당 보류 건을 duplicate 상태로 표시하고 duplicate_id에 상대 이동을 기록한다. unduplicate 명령은 id로 review로 복원한다. 두 명령은 잔액을 바꾸지 않는다. 별개 거래는 기존 movement로 확인한다.
+
+income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)를 받는다. 예시 입력은 {"action":"income","id":"demo-deposit","income_kind":"salary"}다. 명시적 급여 입금만 salary로 자동 분류하며 기존 입금과 일반 입금은 unclassified다. 연결된 이체나 중복 입금은 분류를 거부하고 수입에서 제외한다. 연결 해제 시 이전 분류로 계산한다. 입금 movement는 income_kind를 표시하고 asset_summary에 선택 월의 salary, other_income, income(두 항목 합계), unclassified(미분류 입금액)를 원화 정수 문자열로 추가한다. 예를 들어 급여 300,000원과 미분류 500원이면 income은 "300000", unclassified는 "500"이다. 새 명령은 기존과 같이 성공 시 빈 rows, 유효하지 않은 대상·분류는 400 invalid_request다.
 
 ### 휴대폰 접수 경계
 
