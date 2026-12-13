@@ -91,7 +91,8 @@ def asset_summary(state: dict, month: str, balances: dict[str, int],
     return dict(type="asset_summary", month=month, assets=str(assets), debt=str(debt),
                 net=str(assets - debt), points=str(totals["points"]), inflow=str(inflow),
                 outflow=str(outflow), spending=rounded(spending), due=str(due),
-                **finance_income.totals(state, month))
+                **finance_income.totals({"movements": [r for r in state.get("movements", [])
+                                                      if r.get("income_kind") != "refund"]}, month))
 
 
 def expense_rows(state: dict) -> list[dict]:

@@ -92,6 +92,20 @@ def save(state: dict, cmd: dict) -> dict:
     row = {key: cmd.get(key, old.get(key, "")).strip() for key in _FIELDS}
     row.update(type="movement", id=old.get("id") or secrets.token_hex(16),
                suppressed="false", link_id="")
+    bucket = cmd.get("bucket", old.get("bucket", ""))
+    eligible = cmd.get("eligible", old.get("eligible", "true"))
+    if eligible not in ("true", "false"):
+        raise ValueError("invalid benefit eligibility")
+    if bucket == "investment":
+        if row["kind"] != "transfer":
+            raise ValueError("expected investment transfer")
+    elif bucket and (bucket not in ("allowance", "living", "fixed")
+                     or row["kind"] not in ("purchase", "withdraw")):
+        raise ValueError("invalid allocation")
+    if bucket:
+        row["bucket"] = bucket
+    if eligible == "false":
+        row["eligible"] = eligible
     if row["kind"] == "deposit":
         row["income_kind"] = old.get("income_kind", "unclassified")
     accounts = {item["id"]: item for item in state["accounts"]}
@@ -116,6 +130,8 @@ def save(state: dict, cmd: dict) -> dict:
     _post(row, account, accounts, prior)
     instant = _instant(row["occurred_at"])
     for field, _ in _LEGS:
+        if row[field] and accounts[row[field]].get("archived") == "true":
+            raise ValueError("inactive account")
         if row[field] and instant < _instant(accounts[row[field]]["opened_at"]):
             raise ValueError("movement before opening")
     proposed = rows.copy()

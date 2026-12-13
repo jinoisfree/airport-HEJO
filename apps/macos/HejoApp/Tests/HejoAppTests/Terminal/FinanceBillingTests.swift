@@ -2,6 +2,34 @@ import Testing
 @testable import HejoApp
 
 struct FinanceBillingTests {
+    @Test func benefitUsesSelectedMonthAndActiveCreditCardsOnly() {
+        let cards = FinanceCardBenefit.cards(
+            accounts: [["id": "c", "kind": "credit", "threshold": "300"],
+                       ["id": "unset", "kind": "credit", "threshold": "0"],
+                       ["id": "missing", "kind": "credit", "threshold": "200"],
+                       ["id": "bank", "kind": "bank"],
+                       ["id": "old", "kind": "credit", "archived": "true"]],
+            benefits: [["account_id": "c", "month": "2026-01", "actual": "300"],
+                       ["account_id": "c", "month": "2026-02", "threshold": "300",
+                        "actual": "200", "remaining": "100"]],
+            month: "2026-02")
+        #expect(cards.map(\.id) == ["c", "unset", "missing"])
+        #expect(cards.first?.percent == 66)
+        #expect(cards.first?.remaining == 100)
+        #expect(cards.dropFirst().first?.threshold == 0)
+        #expect(cards.last?.threshold == 200)
+        #expect(cards.dropFirst().allSatisfy { $0.percent == nil && $0.remaining == nil })
+    }
+
+    @Test func ringBoundsDoNotHideRefundOrExcess() {
+        let refund = FinanceCardBenefit(id: "c", name: "생활비", threshold: 200, actual: -50, remaining: 250)
+        let excess = FinanceCardBenefit(id: "d", name: "교통", threshold: 200, actual: 260, remaining: 0)
+        #expect(refund.percent == -25)
+        #expect(refund.progress == 0)
+        #expect(excess.percent == 130)
+        #expect(excess.progress == 1)
+    }
+
     @Test func installmentUsesRemainingChargeAndOriginalTerms() {
         let entries = FinanceBillingEntry.schedule(
             dues: [["account_id": "c", "date": "2026-02-28", "amount": "20",

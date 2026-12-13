@@ -3,6 +3,21 @@ import Testing
 
 @MainActor
 struct FinanceInboxTests {
+    @Test func moaAnswersUseOnlyActiveSourceBanks() throws {
+        let row = ["type": "question", "id": "deposit", "account_id": "to", "amount": "500"]
+        let accounts = [["id": "to", "kind": "bank"], ["id": "from", "kind": "bank"],
+                        ["id": "old", "kind": "bank", "archived": "true"], ["id": "card", "kind": "credit"]]
+        let question = try #require(FinanceDepositQuestion(row, accounts: accounts))
+        #expect(question.transfers.map(\.command) == [
+            ["action": "answer", "id": "deposit", "answer": "transfer", "account_id": "from"]
+        ])
+        let expected = ["salary", "other", "refund"].map { ["action": "answer", "id": "deposit", "answer": $0] }
+        #expect(question.external.map(\.command) == expected)
+        let missing = FinanceDepositQuestion(row, accounts: Array(accounts.dropFirst()))
+        #expect(missing?.transfers.isEmpty == true)
+        #expect(FinanceDepositQuestion(["type": "question"], accounts: accounts) == nil)
+    }
+
     @Test func tossSourceDoesNotDetermineBank() {
         let row = ["source": "토스", "status": "review", "direction": "deposit"]
         let entry = FinanceInboxView.Entry(row: row)

@@ -85,7 +85,7 @@ def _record(state, item, kind, account, via):
                and abs(instant - datetime.fromisoformat(r["occurred_at"])) <= timedelta(minutes=1)
                for r in rows):
             raise ValueError
-        cards = [a for a in state["accounts"] if a["kind"] == "credit"
+        cards = [a for a in state["accounts"] if a["kind"] == "credit" and a.get("archived") != "true"
                  and a["source"] == item["card"] and a["linked_id"] == account["id"]
                  and finance_accounts._instant(a["opened_at"]) <= finance_accounts._instant(item["occurred_at"])]
         if len(cards) == 1 and finance_journal.balances(state)[cards[0]["id"]] >= int(item["amount"]):
@@ -101,6 +101,17 @@ def _record(state, item, kind, account, via):
             raise ValueError
         fields["original_id"] = originals[0]["id"]
     for r in rows:
+        # 수동·파일 기록과 겹치는 지연 알림은 자동 기장하지 않는다.
+        if (not r.get("inbox_id") and r["kind"] != "adjustment" and r.get("suppressed") != "true"
+                and r["amount"] == fields["amount"].lstrip("0")
+                and abs(instant - datetime.fromisoformat(r["occurred_at"])) <= timedelta(minutes=10)):
+            same = r["account_id"] == fields["account_id"]
+            if ((same and r["kind"] == kind)
+                    or (same and kind == "withdraw" and int(r["delta"]) < 0)
+                    or (kind == "withdraw" and r["peer_id"] == fields["account_id"] and int(r["peer_delta"]) < 0)
+                    or (kind == "deposit" and r["kind"] == "transfer"
+                        and r["peer_id"] == fields["account_id"])):
+                raise ValueError
         if (r["account_id"] == fields["account_id"] and r["kind"] == kind
                 and r["amount"] == fields["amount"].lstrip("0")
                 and (r.get("pay_via") == "true") == via

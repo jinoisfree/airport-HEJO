@@ -28,20 +28,26 @@ func payment(_ row: [String: String]) -> String {
 
 struct FinanceTransactionsView: View {
     let model: FinanceModel
-    @Local private var movements = false
+    @Environment(\.palette) private var palette
+    @Local private var adding = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            Picker("거래 목록", selection: $movements) {
-                Text("카드 거래 · 외화").tag(false)
-                Text("자금 이동").tag(true)
-            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
-            if movements {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("자금 이동").font(.headline)
                 FinanceMovementsView(model: model)
-            } else {
+            }.padding(14).background(palette.room, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 10) {
+                Text("카드 거래 · 외화").font(.headline)
                 CardTransactionsView(model: model)
-            }
+            }.padding(14).background(palette.room, in: RoundedRectangle(cornerRadius: 12))
         }
+        .onChange(of: model.showAddTransaction, initial: true) { _, requested in
+            guard requested else { return }
+            adding = true
+            model.showAddTransaction = false
+        }
+        .sheet(isPresented: $adding) { FinanceMovementEditor(model: model, row: [:]) }
     }
 }
 
@@ -76,7 +82,7 @@ private struct CardTransactionsView: View {
                 TextField("가맹점, 메모, 금액 또는 ID 검색", text: $query)
                 Text("\(filtered.count)건").foregroundStyle(palette.dim)
                 Button("분류 규칙") { rules = true }
-                Button("거래 추가") { editor = Editor(row: [:]) }.buttonStyle(.borderedProminent)
+                Button("카드 거래 추가") { editor = Editor(row: [:]) }.buttonStyle(.borderedProminent)
             }
             HStack {
                 filter("모든 날짜", rows.map { String(LedgerDate.stamp($0).prefix(10)) }, $date)
@@ -93,10 +99,8 @@ private struct CardTransactionsView: View {
                 ContentUnavailableView(rows.isEmpty ? "이 달에 거래가 없습니다" : "조건에 맞는 거래가 없습니다",
                                        systemImage: "list.bullet.rectangle")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(filtered, id: \.self) { item in transaction(item) }
-                    }
+                LazyVStack(spacing: 6) {
+                    ForEach(filtered, id: \.self) { item in transaction(item) }
                 }
             }
         }

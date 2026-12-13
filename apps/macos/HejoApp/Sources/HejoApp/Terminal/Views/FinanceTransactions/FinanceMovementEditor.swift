@@ -1,4 +1,5 @@
 import SwiftUI
+import HejoCore
 
 struct FinanceMovementEditor: View {
     let model: FinanceModel
@@ -13,18 +14,20 @@ struct FinanceMovementEditor: View {
         _draft = Local(wrappedValue: MovementDraft(row: row, month: model.month, bank: bank))
     }
 
-    private var accounts: [MovementDraft.Row] { model.items("account") }
+    private var accounts: [MovementDraft.Row] { MovementDraft.activeAccounts(model.items("account")) }
     private var source: String? { accounts.first { $0["id"] == draft.account }?["kind"] }
 
     var body: some View {
         let request = draft.request(accounts: accounts)
         VStack(alignment: .leading, spacing: 12) {
-            Text(draft.editing ? "자금 이동 수정" : "자금 이동 추가").font(.headline)
+            Text(draft.editing ? "거래 수정" : "거래 추가").font(.title2.bold())
             Form {
                 Picker("유형", selection: $draft.kind) {
                     ForEach(draft.kinds, id: \.self) { Text($0.title).tag($0) }
                 }
                 .onChange(of: draft.kind) {
+                    draft.bucket = .unassigned
+                    draft.eligible = true
                     draft.account = ""
                     draft.peer = ""
                     draft.original = ""
@@ -40,6 +43,7 @@ struct FinanceMovementEditor: View {
                         if draft.peer == draft.account { draft.peer = "" }
                         draft.original = ""
                         if previous.isEmpty && draft.isInbox { return }
+                        draft.eligible = true
                         draft.months = "1"
                         draft.points = ""
                         draft.used = ""
@@ -48,11 +52,18 @@ struct FinanceMovementEditor: View {
                     accountPicker("대상", $draft.peer, kinds: [destination], excluding: draft.account)
                 }
                 if draft.kind == .refund { purchases }
-                TextField("가맹점 · 선택", text: $draft.merchant)
+                if draft.kind.buckets.count > 1 {
+                    Picker("예산", selection: $draft.bucket) {
+                        ForEach(draft.kind.buckets, id: \.self) { Text($0.movementTitle).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+                TextField("거래 내용", text: $draft.merchant, prompt: Text("가맹점 또는 거래 설명 · 선택"))
                 TextField(amountLabel, text: $draft.amount)
                     .disabled(draft.isInbox && !(draft.row["amount"] ?? "").isEmpty)
                 if draft.kind == .purchase {
                     if source == "credit" {
+                        Toggle("카드 실적에 포함", isOn: $draft.eligible)
+                            .toggleStyle(.checkbox)
                         TextField("할부 개월", text: $draft.months, prompt: Text("일시불은 1"))
                     }
                     accountPicker("함께 쓴 포인트", $draft.points, kinds: ["points"], empty: "사용 안 함")
@@ -64,20 +75,20 @@ struct FinanceMovementEditor: View {
                     TextField("반환 포인트", text: $draft.used, prompt: Text("전액 환불 시 잔여 포인트 자동 반환"))
                 }
             }
-            Text("금액과 포인트는 쉼표 없이 양의 정수로 입력하세요. 계좌는 금융기관에서 등록할 수 있습니다.")
+            Text("금액과 포인트는 쉼표 없이 양의 정수로 입력하세요. 보관 중인 금융수단은 복원 후 사용할 수 있습니다.")
                 .font(.caption).foregroundStyle(palette.dim)
             if failed, let error = model.error { Text(error).foregroundStyle(.red) }
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("저장") {
                     guard let request else { return }
                     Task {
                         if await model.run(request) != nil { dismiss() }
                         else { failed = true }
                     }
-                }.keyboardShortcut(.defaultAction).disabled(request == nil)
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(request == nil)
             }
         }
         .padding(22).frame(width: 510)

@@ -1,4 +1,5 @@
 import Testing
+import HejoCore
 @testable import HejoApp
 
 struct FinanceTransactionTests {
@@ -105,5 +106,47 @@ struct FinanceTransactionTests {
             #expect(!MovementDraft.editable(["type": "movement", "kind": "purchase", field: "reference"]))
         }
         #expect(!MovementDraft.editable(["type": "movement", "kind": "adjustment"]))
+    }
+
+    @Test func editingBudgetAndCardEligibility() {
+        let row = ["type": "movement", "kind": "purchase", "id": "sale", "account_id": "c",
+                   "amount": "5000", "bucket": "living", "eligible": "false"]
+        var draft = MovementDraft(row: row, month: "2026-01")
+        #expect(draft.request(accounts: accounts)?["bucket"] == "living")
+        #expect(draft.request(accounts: accounts)?["eligible"] == "false")
+        draft.bucket = .unassigned
+        draft.eligible = true
+        #expect(draft.request(accounts: accounts)?["bucket"] == "")
+        #expect(draft.request(accounts: accounts)?["eligible"] == "true")
+        draft.bucket = .investment
+        #expect(draft.request(accounts: accounts) == nil)
+        draft.account = "a"
+        draft.kind = .withdraw
+        #expect(draft.request(accounts: accounts) == nil)
+        draft.kind = .transfer
+        draft.peer = "b"
+        #expect(draft.request(accounts: accounts)?["bucket"] == "investment")
+        draft.bucket = .fixed
+        #expect(draft.request(accounts: accounts) == nil)
+    }
+
+    @Test func archivedAccountsCannotParticipate() throws {
+        let row = ["type": "movement", "id": "in", "kind": "deposit", "account_id": "a", "amount": "500"]
+        let income = try #require(DepositIncome(row))
+        var draft = MovementDraft(row: row, month: "2026-01")
+        draft.kind = .transfer
+        draft.peer = "b"
+        for index in [0, 1] {
+            var changed = accounts
+            changed[index]["archived"] = "true"
+            #expect(draft.request(accounts: changed) == nil)
+            #expect(income.transfers(accounts: changed).isEmpty)
+        }
+        var changed = accounts
+        changed[4]["archived"] = "true"
+        draft.kind = .purchase
+        draft.points = "p"
+        draft.used = "100"
+        #expect(draft.request(accounts: changed) == nil)
     }
 }

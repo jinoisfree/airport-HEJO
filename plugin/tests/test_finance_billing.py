@@ -36,6 +36,40 @@ def test_close_inclusive_korean_time_and_leap_month(state):
     assert schedule(state, "2024-04") == []
 
 
+@pytest.mark.parametrize("day, month, expected", [
+    ("15", "2024-06", "2024-06-14"),
+    ("15", "2024-09", "2024-09-13"),
+    ("15", "2024-07", "2024-07-15"),
+    ("31", "2024-06", "2024-06-28"),
+])
+def test_early_weekend_after_month_end_clamp(state, day, month, expected):
+    state["accounts"][0].update(due_day=day, weekend_early="true")
+    post(state, 900, installments="9")
+    assert schedule(state, month)[0]["date"] == expected
+
+
+def test_shifted_installment_belongs_only_to_previous_month(state):
+    card = state["accounts"][0]
+    card.update(due_day="1", weekend_early="false")
+    post(state, 300, "2024-04-10T00:00:00+09:00", installments="3")
+    assert schedule(state, "2024-06")[0]["date"] == "2024-06-01"
+    card.update(weekend_early="true")
+    assert [(r["date"], r["installment"]) for r in schedule(state, "2024-05")] == [
+        ("2024-05-01", "1"), ("2024-05-31", "2")]
+    assert schedule(state, "2024-06") == []
+    post(state, 125, "2024-05-31T00:00:00+09:00", account_id="bank", kind="payment", peer_id="card")
+    assert [r["amount"] for r in schedule(state, "2024-05")] == ["75"]
+    assert schedule(state, "2024-07")[0]["amount"] == "100"
+
+
+def test_opening_after_shifted_friday_waits_for_next_due(state):
+    state["accounts"][0].update(opening="50", opened_at="2024-08-31T00:00:00+09:00",
+                                due_day="1", weekend_early="true")
+    assert schedule(state, "2024-08") == []
+    assert schedule(state, "2024-09") == []
+    assert schedule(state, "2024-10")[0]["date"] == "2024-10-01"
+
+
 def test_only_active_credit_purchases_and_net_refunds(state):
     first = post(state, 100, installments="3")
     post(state, 2, kind="refund", original_id=first)

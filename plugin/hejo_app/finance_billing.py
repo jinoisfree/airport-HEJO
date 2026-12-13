@@ -1,17 +1,40 @@
 """신용카드별로 납부액을 기일 순으로 차감하고 선택 월의 남은 청구액을 구한다."""
 
-from calendar import monthrange
+from calendar import FRIDAY, monthrange
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from .finance_accounts import _instant
 
 
-def _due_day(card: dict, day: date) -> int:
-    return min(int(card["due_day"]), monthrange(day.year, day.month)[1])
+def _due_date(card: dict, month: date) -> date:
+    due = month.replace(day=min(int(card["due_day"]), monthrange(month.year, month.month)[1]))
+    if card.get("weekend_early") == "true" and due.weekday() > FRIDAY:
+        due -= timedelta(days=due.weekday() - FRIDAY)
+    return due
+
+
+def _next_month(day: date) -> date | None:
+    if day >= date.max.replace(day=1):
+        return None
+    return day + timedelta(days=monthrange(day.year, day.month)[1] - day.day + 1)
 
 
 def _card_schedule(card: dict, movements: list[dict], target: date) -> list[dict]:
+    # 회차와 납부 차감은 원래 청구월 기준이고, 표시 월만 실제 납부일을 따른다.
+    rows = []
+    due = _due_date(card, target)
+    if due >= target:
+        rows.extend(_cycle_schedule(card, movements, target, due))
+    following = _next_month(target)
+    if following and card.get("weekend_early") == "true" and int(card["due_day"]) <= 2:
+        due = _due_date(card, following)
+        if due < following:
+            rows.extend(_cycle_schedule(card, movements, following, due))
+    return rows
+
+
+def _cycle_schedule(card: dict, movements: list[dict], target: date, due: date) -> list[dict]:
     refunded = defaultdict(int)
     paid = 0
     charges = []
@@ -29,7 +52,6 @@ def _card_schedule(card: dict, movements: list[dict], target: date) -> list[dict
             charges.append((_instant(row["occurred_at"]), row["id"], int(row["delta"]),
                             int(row.get("installments") or "1"), kind == "purchase"))
 
-    due = target.replace(day=_due_day(card, target))
     rows = []
     # 같은 기일에는 발생 순으로 납부한다. 앞선 달의 청구액은 회차별 행 없이 합산한다.
     for at, key, amount, count, purchase in sorted(charges, key=lambda charge: charge[0]):
@@ -38,7 +60,13 @@ def _card_schedule(card: dict, movements: list[dict], target: date) -> list[dict
             first = 1 if at.day <= int(card["close_day"]) else 2
         else:
             # 기초 미결제와 대조 증가액은 기준일 당일부터 가장 가까운 납부일에 배정한다.
-            first = 0 if at.day <= _due_day(card, at.date()) else 1
+            day = at.date()
+            first = 0
+            if day > _due_date(card, day):
+                first = 1
+                following = _next_month(day)
+                if following and day > _due_date(card, following):
+                    first = 2
         index = elapsed - first
         if index < 0:
             continue

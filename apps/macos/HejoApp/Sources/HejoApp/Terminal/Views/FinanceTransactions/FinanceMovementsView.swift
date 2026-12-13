@@ -1,4 +1,5 @@
 import SwiftUI
+import HejoCore
 
 struct DepositTransferMenu: View {
     let model: FinanceModel
@@ -44,22 +45,21 @@ struct FinanceMovementsView: View {
     var body: some View {
         let rows = model.items("movement").filter { LedgerDate.stamp($0).hasPrefix(model.month) }
         let accounts = model.items("account")
+        let active = MovementDraft.activeAccounts(accounts)
         VStack(spacing: 10) {
             HStack {
                 Text("\(model.month) · \(rows.count)건").monospacedDigit()
                 Spacer()
-                Button("자금 이동 추가") { editor = Editor(row: [:]) }
-                    .buttonStyle(.borderedProminent).disabled(accounts.isEmpty)
+                Button("자금 이동 추가") { model.showAddTransaction = true }
+                    .buttonStyle(.borderedProminent).disabled(active.isEmpty || model.busy)
             }
             if rows.isEmpty {
-                ContentUnavailableView(accounts.isEmpty ? "금융기관에서 계좌를 먼저 등록하세요" : "이 달에 자금 이동이 없습니다",
+                ContentUnavailableView(active.isEmpty ? "계좌 · 카드 관리에서 계좌를 등록하거나 복원하세요" : "이 달에 자금 이동이 없습니다",
                                        systemImage: "arrow.left.arrow.right")
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(rows, id: \.self) { item in
-                            movement(item, accounts: accounts)
-                        }
+                LazyVStack(spacing: 6) {
+                    ForEach(rows, id: \.self) { item in
+                        movement(item, accounts: accounts)
                     }
                 }
             }
@@ -80,6 +80,11 @@ struct FinanceMovementsView: View {
     private func movement(_ row: MovementDraft.Row, accounts: [MovementDraft.Row]) -> some View {
         let kind = MovementKind(rawValue: row["kind"] ?? "")
         let suppressed = row["suppressed"] == "true"
+        let archived = accounts.contains { account in
+            account["archived"] == "true" && ["account_id", "peer_id", "points_id"].contains {
+                row[$0] == account["id"]
+            }
+        }
         return HStack(spacing: 10) {
             Text(String(LedgerDate.stamp(row).dropFirst(5))).font(.caption.monospaced())
             VStack(alignment: .leading, spacing: 3) {
@@ -89,7 +94,14 @@ struct FinanceMovementsView: View {
             }
             Spacer()
             Text(amount(row, accounts: accounts)).monospacedDigit().strikethrough(suppressed)
-            if let income = DepositIncome(row) {
+            if kind == .deposit, row["income_kind"] == "refund", !suppressed,
+               (row["link_id"] ?? "").isEmpty, let id = row["id"] {
+                Menu("환급금") {
+                    Button("분류 취소") {
+                        Task { await model.run(["action": "income", "id": id, "income_kind": "unclassified"]) }
+                    }
+                }.fixedSize()
+            } else if let income = DepositIncome(row) {
                 if income.excluded {
                     Text("수입 제외").font(.caption).foregroundStyle(palette.dim)
                 } else {
@@ -108,7 +120,7 @@ struct FinanceMovementsView: View {
                     DepositTransferMenu(model: model, deposit: row, accounts: accounts)
                 }
             }
-            if kind == .purchase && !suppressed {
+            if kind == .purchase && !suppressed && !archived {
                 Button("환불") {
                     editor = Editor(row: ["kind": "refund", "original_id": row["id"] ?? "",
                         "account_id": row["account_id"] ?? "", "merchant": row["merchant"] ?? "",
@@ -117,6 +129,7 @@ struct FinanceMovementsView: View {
             }
             if MovementDraft.editable(row) {
                 Button("수정") { editor = Editor(row: row) }
+                    .disabled(archived).help(archived ? "보관한 금융수단을 먼저 복원하세요" : "거래 수정")
                 Button("삭제…", role: .destructive) { deleting = row }
             }
         }
@@ -128,6 +141,10 @@ struct FinanceMovementsView: View {
             accounts.first { $0["id"] == row[key] }?["name"]
         }
         if let months = row["installments"], months != "1" { parts.append("\(months)개월") }
+        if let bucket = FinanceBucket(rawValue: row["bucket"] ?? ""), bucket != .unassigned {
+            parts.append(bucket.movementTitle)
+        }
+        if row["eligible"] == "false" { parts.append("실적 제외") }
         if let points = row["points_amount"], points != "0" {
             let name = accounts.first { $0["id"] == row["points_id"] }?["name"] ?? "포인트"
             parts.append("\(name) \(points)P")

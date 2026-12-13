@@ -49,7 +49,8 @@ def save(state: dict, cmd: dict) -> dict[str, str]:
     if old and any(old[k] != row[k] for k in ("kind", "opening", "opened_at")):
         raise ValueError("fixed account fields")
     if kind == "debit" or row["linked_id"]:
-        if not any(a["id"] == row["linked_id"] and a["kind"] == "bank" and a["id"] != key for a in accounts):
+        if not any(a["id"] == row["linked_id"] and a["kind"] == "bank" and a["id"] != key
+                   and a.get("archived") != "true" for a in accounts):
             raise ValueError("expected linked bank")
     for field in ("close_day", "due_day"):
         if kind == "credit":
@@ -58,7 +59,15 @@ def save(state: dict, cmd: dict) -> dict[str, str]:
             row[field] = str(int(row[field]))
         elif row[field]:
             raise ValueError("unexpected schedule")
-    row.update(type="account", id=key or secrets.token_hex(16))
+    if kind == "credit":
+        threshold = cmd.get("threshold", old.get("threshold", "0"))
+        early = cmd.get("weekend_early", old.get("weekend_early", "false"))
+        if not re.fullmatch("[0-9]{1,18}", threshold) or early not in ("true", "false"):
+            raise ValueError("invalid credit settings")
+        row.update(threshold=str(int(threshold)), weekend_early=early)
+    elif "threshold" in cmd or "weekend_early" in cmd:
+        raise ValueError("unexpected credit settings")
+    row.update(type="account", id=key or secrets.token_hex(16), archived=old.get("archived", "false"))
     if index is not None:
         accounts[index] = row
     else:
@@ -66,12 +75,39 @@ def save(state: dict, cmd: dict) -> dict[str, str]:
     return row
 
 
+def change(state: dict, cmd: dict) -> None:
+    """보관은 이력을 보존하며, 삭제는 미사용 계좌에만 허용한다."""
+    if set(cmd) != {"action", "id"}:
+        raise ValueError("invalid account command")
+    accounts = state["accounts"]
+    action, key = cmd["action"], cmd["id"]
+    row = next((a for a in accounts if a["id"] == key), None)
+    if not row:
+        raise ValueError("unknown account")
+    if action in ("account_archive", "account_delete") and any(a.get("linked_id") == key for a in accounts):
+        raise ValueError("linked bank")
+    if action == "account_delete":
+        # 거래 참조가 없으면 자체 잔액은 기초 잔액과 같다. 체크카드는 은행 잔액만 표시한다.
+        if int(row["opening"]) or any(
+            m.get(field) == key for m in state.get("movements", ())
+            for field in ("account_id", "peer_id", "points_id")
+        ):
+            raise ValueError("account in use")
+        accounts.remove(row)
+    elif action == "account_archive" and row.get("archived") != "true":
+        row["archived"] = "true"
+    elif action == "account_restore" and row.get("archived") == "true":
+        row["archived"] = "false"
+    else:
+        raise ValueError("invalid account transition")
+
+
 def resolve(state: dict, source: str, occurred_at: str) -> dict[str, str] | None:
     """같은 출처가 여러 계좌에 등록됐으면 시각만으로 추정하지 않는다."""
     if not isinstance(source, str):
         raise ValueError("expected source")
     instant = _instant(occurred_at)
-    accounts = state["accounts"]
+    accounts = [a for a in state["accounts"] if a.get("archived") != "true"]
     matches = [a for a in accounts if source and a["source"] == source]
     if len(matches) != 1 or instant < _instant(matches[0]["opened_at"]):
         return None

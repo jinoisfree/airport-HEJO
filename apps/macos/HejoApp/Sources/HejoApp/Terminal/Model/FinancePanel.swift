@@ -16,6 +16,8 @@ final class FinanceModel {
               let total = Decimal(string: row["total"] ?? "") else { return false }
         return total > limit
     }
+    var section = "금융 홈"
+    var showAddTransaction = false
     var error: String?
     private(set) var month: String
     private static var calendar: Calendar {
@@ -76,6 +78,9 @@ final class FinanceModel {
         do {
             if fields["action"] != "snapshot" {
                 result = try await client.finance(fields).rows
+                if fields["action"] == "import_preview" {
+                    return Task.isCancelled ? nil : result
+                }
             }
             let snapshot = try await client.finance(["action": "snapshot", "month": month])
             try Task.checkCancellation()
@@ -92,9 +97,6 @@ final class FinanceModel {
 struct FinancePanel: View {
     let followUp: (String) -> Void
     @Local private var model: FinanceModel
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.palette) private var palette
-    @Local private var tab = "요약"
 
     init(client: PluginClient, profiles: [String], followUp: @escaping (String) -> Void) {
         self.followUp = followUp
@@ -102,40 +104,7 @@ struct FinancePanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Label("개인 가계부", systemImage: "creditcard").font(.headline)
-                Spacer()
-                Button { Task { await model.move(-1) } } label: { Image(systemName: "chevron.left") }
-                Text(model.month).monospacedDigit()
-                Button { Task { await model.move(1) } } label: { Image(systemName: "chevron.right") }
-                Button { Task { await model.run() } } label: { Image(systemName: "arrow.clockwise") }
-                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Picker("화면", selection: $tab) {
-                ForEach(["요약", "금융기관", "거래", "결제 예정", "받은편지함", "결산", "기기"], id: \.self) { Text($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            if let error = model.error { Text(error).foregroundStyle(.red) }
-            if model.overBudget {
-                Label("선택한 달의 원화 지출이 예산을 초과했습니다.", systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.red)
-            }
-            Group {
-                if model.loaded {
-                    switch tab {
-                    case "금융기관": FinanceAccountsView(model: model)
-                    case "결제 예정": FinanceBillingView(model: model)
-                    case "거래": FinanceTransactionsView(model: model)
-                    case "받은편지함": FinanceInboxView(model: model)
-                    case "기기": FinanceDevicesView(model: model)
-                    case "결산": FinanceReportsView(model: model, followUp: followUp)
-                    default: FinanceDashboardView(model: model)
-                    }
-                } else if model.busy { ProgressView() }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .padding(22).frame(width: 820, height: 590)
-        .background(palette.room).foregroundStyle(palette.ink)
+        FinanceWorkspace(model: model, followUp: followUp)
         .disabled(model.busy)
         .overlay(alignment: .top) { if model.busy { ProgressView().controlSize(.small) } }
         .task {
@@ -145,7 +114,7 @@ struct FinancePanel: View {
     }
 }
 
-private struct FinanceReportsView: View {
+struct FinanceReportsView: View {
     let model: FinanceModel
     let followUp: (String) -> Void
     @Local private var profile = ""

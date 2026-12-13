@@ -9,6 +9,7 @@ from .finance_store import authenticated_state, state_for
 from .finance_bank import is_bank
 from .finance_pay import is_pay
 from . import finance_income, finance_duplicates
+from . import finance_budget, finance_benefits, finance_questions, finance_import_review
 from . import finance_accounts as accounts, finance_journal as journal
 from . import finance_matching as matching, finance_reconciliation as reconciliation
 from . import finance_billing as billing
@@ -20,7 +21,13 @@ KST = timezone(timedelta(hours=9))
 
 def accept(store, token: str, body: dict) -> dict:
     with authenticated_state(store, token) as (state, device):
-        return inbox.ingest(state, device, body)
+        result = inbox.ingest(state, device, body)
+        source = body["source"].strip()
+        if result["status"] != "test":
+            state.setdefault("connections", {})[source] = dict(
+                type="connection", source=source, last_received=store.clock.now().astimezone(KST).isoformat(),
+                status="received" if result["status"] == "posted" else "review")
+        return result
 
 
 def _snapshot(state, month, now):
@@ -47,6 +54,10 @@ def _snapshot(state, month, now):
     rows.extend(reversed(state["reports"]))
     selected = (t for t in state["transactions"] if instant(t).astimezone(KST).strftime("%Y-%m") == month)
     rows.extend(sorted(selected, key=instant, reverse=True))
+    rows.extend(finance_budget.rows(state, month))
+    rows.extend(finance_benefits.rows(state, month))
+    rows.extend(finance_questions.rows(state))
+    rows.extend(state.get("connections", {}).values())
     return rows
 
 
@@ -73,7 +84,8 @@ def _save(state, cmd):
 def _movement(state, cmd):
     # 전화 수신과의 연결은 서버에서만 설정한다. 내부 계산 필드를 클라이언트에서 받지 않는다.
     allowed = {"action", "id", "kind", "account_id", "amount", "occurred_at", "peer_id",
-               "merchant", "installments", "original_id", "points_id", "points_amount", "inbox_id"}
+               "merchant", "installments", "original_id", "points_id", "points_amount", "inbox_id",
+               "bucket", "eligible"}
     if cmd.keys() - allowed:
         raise ValueError
     item = None
@@ -131,6 +143,8 @@ def _asset_command(state, cmd, now):
     elif action == "unlink":
         matching.unlink(state, key)
     elif action == "reconcile":
+        if any(a["id"] == cmd.get("account_id") and a.get("archived") == "true" for a in state["accounts"]):
+            raise ValueError("inactive account")
         reconciliation.reconcile(state, cmd, now)
     elif action == "income":
         finance_income.change(state, cmd)
@@ -141,9 +155,14 @@ def _asset_command(state, cmd, now):
 
 
 async def command(store, runner, cmd):
-    if not isinstance(cmd, dict) or not all(isinstance(v, str) and len(v) <= 1024 for v in cmd.values()):
+    if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
         raise ValueError
-    action = cmd.get("action", "")
+    action = cmd["action"]
+    limits = {}
+    if action in ("import_preview", "import_apply"):
+        limits = {"content": 4 * ((1024 * 1024 + 2) // 3), "indices": 25000}
+    if any(not isinstance(v, str) or len(v) > limits.get(k, 1024) for k, v in cmd.items()):
+        raise ValueError
     now = store.clock.now().astimezone(KST)
     if action == "report":
         return await make_report(store, runner, cmd.get("period", ""), now)
@@ -151,9 +170,28 @@ async def command(store, runner, cmd):
         profiles = await asyncio.to_thread(runner.list_profiles)
         if not any(p.name == cmd["profile"] for p in profiles):
             raise ValueError
-    with state_for(store, read_only=action == "snapshot") as state:
+    if action in ("import_preview", "import_apply"):
+        # 압축 해제와 파일 대조가 웹앱 이벤트 루프를 막지 않게 한다.
+        def review():
+            with state_for(store, read_only=action == "import_preview") as state:
+                return finance_import_review.command(state, cmd)
+        return await asyncio.to_thread(review)
+    with state_for(store, read_only=action in ("snapshot", "question_count")) as state:
         if action == "snapshot":
             return _snapshot(state, cmd.get("month", now.strftime("%Y-%m")), now)
+        if action == "question_count":
+            return [dict(type="question_count", count=str(len(finance_questions.rows(state))))]
+        if action == "answer":
+            finance_questions.answer(state, cmd)
+            journal.validate(state)
+            return []
+        if action in ("allocation", "allocation_copy"):
+            finance_budget.change(state, cmd)
+            return []
+        if action in ("account_archive", "account_restore", "account_delete"):
+            accounts.change(state, cmd)
+            journal.validate(state)
+            return []
         if action in ("account", "movement", "movement_delete", "link", "unlink", "reconcile",
                       "income", "duplicate", "unduplicate", "deposit_transfer"):
             return _asset_command(state, cmd, now)

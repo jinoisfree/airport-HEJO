@@ -2,6 +2,34 @@ import Testing
 @testable import HejoApp
 
 struct FinanceDashboardTests {
+    @Test func allocationUsesSignedBucketAmountsAndSendsOnlyPlannedAmounts() throws {
+        let row = ["salary": "100", "allowance": "0", "living": "25", "fixed": "25", "investment": "50",
+                   "allowance_used": "8", "living_used": "-3", "fixed_used": "45", "investment_used": "60",
+                   "unassigned": "17", "month": "2026-11", "type": "allocation"]
+        let plan = try #require(FinanceAllocation(row))
+        #expect(plan.parts.map(\.share) == [0, 0.25, 0.25, 0.5])
+        #expect(plan.parts.map(\.progress) == [0, 0, 1, 1])
+        #expect(plan.remaining == -10)
+        #expect(plan.command(month: "2026-12") == [
+            "month": "2026-12", "action": "allocation", "salary": "100",
+            "allowance": "0", "living": "25", "fixed": "25", "investment": "50"
+        ])
+    }
+
+    @Test func allocationRequiresExactWholeWonAndPositiveSalary() {
+        var row = ["salary": "0", "allowance": "0", "living": "0", "fixed": "0", "investment": "0"]
+        #expect(FinanceAllocation(row) == nil)
+        row["salary"] = "10"
+        for invalid in ["", "-1", "10.0", "10원", "9", "11"] {
+            row["living"] = invalid
+            #expect(FinanceAllocation(row) == nil)
+        }
+        row["living"] = "10"
+        #expect(FinanceAllocation(row) != nil)
+        #expect(FinanceAllocation.netFlow(["inflow": "30", "outflow": "45", "spending": "20"]) == -15)
+        #expect(FinanceAllocation.netFlow(["inflow": "30"]) == nil)
+    }
+
     @Test func selectedMonthShowsClassifiedIncomeSeparatelyFromUnclassifiedDeposits() throws {
         let rows = [
             ["month": "2026-10", "income": "0"],

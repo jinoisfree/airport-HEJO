@@ -30,6 +30,40 @@ struct FinanceBillingEntry: Identifiable {
     }
 }
 
+struct FinanceCardBenefit: Identifiable {
+    typealias Row = [String: String]
+    let id: String
+    let name: String
+    let threshold: Int?
+    let actual: Int?
+    let remaining: Int?
+
+    static func cards(accounts: [Row], benefits: [Row], month: String) -> [Self] {
+        let monthly = Dictionary(grouping: benefits.filter { $0["month"] == month }) { $0["account_id"] }
+        return accounts.compactMap { account in
+            guard account["kind"] == "credit", account["archived"] != "true",
+                  let id = account["id"] else { return nil }
+            let row = monthly[id]?.first
+            return Self(id: id, name: account["name"] ?? "신용카드",
+                        threshold: Int(row?["threshold"] ?? account["threshold"] ?? "0"),
+                        actual: row?["actual"].flatMap(Int.init),
+                        remaining: row?["remaining"].flatMap(Int.init))
+        }
+    }
+
+    var percent: Decimal? {
+        guard let threshold, threshold > 0, let actual else { return nil }
+        var value = Decimal(actual) * 100 / Decimal(threshold)
+        var result = Decimal()
+        NSDecimalRound(&result, &value, 0, .down)
+        return result
+    }
+
+    var progress: CGFloat {
+        CGFloat(NSDecimalNumber(decimal: min(100, max(0, percent ?? 0))).doubleValue / 100)
+    }
+}
+
 struct FinanceBillingView: View {
     let model: FinanceModel
     @Environment(\.palette) private var palette
@@ -39,39 +73,96 @@ struct FinanceBillingView: View {
         let entries = FinanceBillingEntry.schedule(
             dues: model.items("due"), accounts: accounts, movements: model.items("movement")
         )
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if let summary = model.items("asset_summary").first {
-                    HStack {
-                        Text("\(model.month) 예상 결제액").font(.headline)
-                        Spacer()
-                        Text(won(summary["due"])).font(.title2.bold()).monospacedDigit()
-                    }
-                    .foregroundStyle(palette.cardInk)
-                    .padding(14).background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 10))
-                }
-                if !accounts.contains(where: { $0["kind"] == "credit" }) {
-                    Text("금융기관에서 신용카드를 등록하면 결제 일정을 확인할 수 있습니다.")
-                        .foregroundStyle(palette.dim)
-                } else if entries.isEmpty {
-                    Text("이달에 남은 결제 예정 내역이 없습니다.").foregroundStyle(palette.dim)
-                } else {
-                    ForEach(entries) { entry in
-                        HStack(spacing: 16) {
-                            Text(entry.due["date"] ?? "—").monospacedDigit()
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.card).font(.headline)
-                                Text(entry.detail).foregroundStyle(palette.dim)
-                            }
+        let cards = FinanceCardBenefit.cards(
+            accounts: accounts, benefits: model.items("benefit"), month: model.month
+        )
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 14) {
+                benefits(cards).frame(minWidth: 310)
+                schedule(entries).frame(minWidth: 360)
+            }
+            VStack(spacing: 14) {
+                benefits(cards)
+                schedule(entries)
+            }
+        }
+        .monospacedDigit()
+    }
+
+    private func benefits(_ cards: [FinanceCardBenefit]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("카드 혜택 실적", systemImage: "creditcard").font(.headline)
+                Spacer()
+                Button("관리") { model.section = FinancePage.accounts.rawValue }
+            }
+            if cards.isEmpty {
+                Text("관리에서 신용카드를 추가하세요.").foregroundStyle(palette.dim)
+            }
+            ForEach(cards) { card in
+                let color = card.remaining == 0 ? palette.ok : palette.accent
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle().stroke(palette.line2, lineWidth: 5)
+                        Circle().trim(from: 0, to: card.progress)
+                            .stroke(color, lineWidth: 5).rotationEffect(.degrees(-90))
+                        Text(verbatim: card.percent.map { "\($0)%" } ?? "—")
+                            .font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.6).padding(4)
+                    }.frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(card.name).font(.headline)
                             Spacer()
-                            Text(won(entry.due["amount"])).monospacedDigit()
+                            if card.threshold == 0 {
+                                Text("기준 없음").foregroundStyle(palette.dim)
+                            } else if let remaining = card.remaining, card.percent != nil {
+                                Text(remaining == 0 ? "달성" : "\(won(String(remaining))) 부족")
+                                    .foregroundStyle(color)
+                            } else {
+                                Text("실적 미확인").foregroundStyle(palette.dim)
+                            }
                         }
-                        Divider()
+                        if let threshold = card.threshold, threshold > 0 {
+                            Text("\(won(card.actual.map(String.init))) / \(won(String(threshold)))")
+                                .font(.caption).foregroundStyle(palette.dim)
+                        }
                     }
+                }.accessibilityElement(children: .combine)
+            }
+        }
+        .padding(16)
+        .background(palette.room, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(palette.line2))
+    }
+
+    private func schedule(_ entries: [FinanceBillingEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("결제 일정", systemImage: "clock").font(.headline)
+                Spacer()
+                if let summary = model.items("asset_summary").first(where: { $0["month"] == model.month }) {
+                    Text("\(entries.count)건 · \(won(summary["due"]))").foregroundStyle(palette.dim)
                 }
             }
-            .padding(4)
+            if entries.isEmpty {
+                Text("이달에 남은 결제 예정 내역이 없습니다.").foregroundStyle(palette.dim)
+            }
+            ForEach(entries) { entry in
+                Divider()
+                HStack(spacing: 12) {
+                    Text(entry.due["date"] ?? "—").font(.caption)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.card).font(.headline)
+                        Text(entry.detail).foregroundStyle(palette.dim)
+                    }
+                    Spacer()
+                    Text(won(entry.due["amount"]))
+                }
+            }
         }
+        .padding(16)
+        .background(palette.room, in: RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(palette.line2))
     }
 
     private func won(_ raw: String?) -> String {

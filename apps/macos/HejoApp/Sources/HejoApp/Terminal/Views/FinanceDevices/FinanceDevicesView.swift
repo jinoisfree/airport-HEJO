@@ -29,6 +29,32 @@ struct FinanceDevicesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label("기관별 수집 상태", systemImage: "antenna.radiowaves.left.and.right").font(.headline)
+                    Spacer()
+                    Button("계좌별 알림 출처 설정") { model.section = FinancePage.accounts.rawValue }
+                }
+                if model.items("connection").isEmpty {
+                    Text("아직 수신한 금융 알림이 없습니다.").foregroundStyle(palette.dim)
+                }
+                ForEach(model.items("connection"), id: \.self) { row in
+                    HStack {
+                        Text(row["source"] ?? "출처 미확인").bold()
+                        Spacer()
+                        Text("최근 수신 " + LedgerDate.stamp(["occurred_at": row["last_received"] ?? ""]))
+                            .font(.caption).foregroundStyle(palette.dim)
+                        if row["status"] == "received" {
+                            Label("수신됨", systemImage: "checkmark.circle")
+                        } else {
+                            Button("확인 필요") { model.section = FinancePage.inbox.rawValue }
+                        }
+                    }
+                    .padding(10).background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
+                }
+                Divider()
+                FinanceBankImportView(model: model)
+                Divider()
+                Label("기기 관리", systemImage: "iphone").font(.headline)
                 Text("개인 서버에만 기기를 연결하세요. 같은 서버의 모든 사용자가 장부를 공유합니다.")
                     .foregroundStyle(palette.dim)
                 HStack {
@@ -63,7 +89,7 @@ struct FinanceDevicesView: View {
                     Text("로그인 정보나 쿼리 없이 HTTPS 주소와 선택적으로 /ingest 경로만 입력하세요.")
                 }
                 Text("본인이 관리하는 HTTPS 프록시 주소를 입력하세요. 주소는 저장하거나 접속하지 않습니다.")
-                Text("단축어의 ‘URL의 콘텐츠 가져오기’에서 POST와 JSON을 선택하고 Authorization 헤더에 Bearer 다음 한 칸을 띄워 기기 키를 넣으세요. 카드 승인·취소만 필터링해 전송하세요.")
+                Text("단축어의 ‘URL의 콘텐츠 가져오기’에서 POST와 JSON을 선택하고 Authorization 헤더에 Bearer 다음 한 칸을 띄워 기기 키를 넣으세요. 카드 승인·취소와 은행 입출금만 보내고 인증·로그인 알림은 제외하세요.")
                 Text("본문 필드와 서버 설정은 docs/finance-ios-shortcuts.md를 참고하세요.")
                     .foregroundStyle(palette.dim)
                 HStack {

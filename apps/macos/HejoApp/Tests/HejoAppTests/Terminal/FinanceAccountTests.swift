@@ -3,10 +3,41 @@ import Testing
 @testable import HejoApp
 
 struct FinanceAccountTests {
+    @Test func creditSettingsCanBeChangedAndCleared() {
+        var draft = FinanceAccountDraft(["id": "card", "kind": "credit", "name": "생활",
+                                         "threshold": "300000", "weekend_early": "true"])
+        #expect(draft.command?["threshold"] == "300000")
+        #expect(draft.command?["weekend_early"] == "true")
+        for invalid in ["", "-1", "1.5", "1000000000000000000"] {
+            draft.threshold = invalid
+            #expect(draft.command == nil)
+        }
+        draft.threshold = "0"
+        draft.weekendEarly = false
+        #expect(draft.command?["threshold"] == "0")
+        #expect(draft.command?["weekend_early"] == "false")
+    }
+
+    @Test func referencedOrFundedAccountsCannotBeDeleted() {
+        var row = ["id": "a", "opening": "0", "kind": "bank", "balance": "0"]
+        #expect(AccountRemoval.canDelete(row, movements: []))
+        for key in ["account_id", "peer_id", "points_id"] {
+            #expect(!AccountRemoval.canDelete(row, movements: [[key: "a"]]))
+        }
+        row["balance"] = "-1"
+        #expect(!AccountRemoval.canDelete(row, movements: []))
+        row["archived"] = "true"
+        var draft = FinanceAccountDraft(row, comparing: true)
+        draft.actual = "50"
+        #expect(draft.command == nil)
+        let archive = AccountRemoval(id: "a", name: "은행", delete: false)
+        #expect(archive.command == ["action": "account_archive", "id": "a"])
+    }
+
     @Test func bankChoicesUseActualBankAndPreserveCustomSource() {
         var draft = FinanceAccountDraft(["id": "bank", "kind": "bank", "name": "생활비", "source": "카카오뱅크"])
         #expect(draft.command?["source"] == "카카오뱅크")
-        #expect(draft.bankSources == ["토스뱅크", "신한은행", "KB국민은행"])
+        #expect(draft.bankSources == ["토스뱅크", "신한은행", "KB국민은행", "카카오뱅크"])
         for bank in draft.bankSources {
             draft.source = bank
             #expect(draft.command?["source"] == bank)
@@ -14,6 +45,8 @@ struct FinanceAccountTests {
         draft.source = ""
         #expect(draft.command?["source"] == "")
         #expect(FinanceAccountDraft(["kind": "credit"]).bankSources.isEmpty)
+        #expect(FinanceAccountDraft().closeDay == 31)
+        #expect(FinanceAccountDraft().dueDay == 15)
     }
 
     @Test func debitRequiresBankAndHasNoOpeningOfItsOwn() {

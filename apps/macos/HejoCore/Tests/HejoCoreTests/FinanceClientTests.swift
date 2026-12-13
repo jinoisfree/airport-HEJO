@@ -1,9 +1,91 @@
+import Foundation
 import Testing
 
 @testable import HejoCore
 
 @Suite("개인 가계부 명령")
 struct FinanceClientTests {
+    @Test("월 배분과 전월 복사는 총예산과 별도 명령이다")
+    func allocations() {
+        let plan = FinanceCommand.allocation(month: "2026-02", salary: "100", allowance: "10",
+                                             living: "20", fixed: "0", investment: "70")
+        #expect(plan.fields == ["action": "allocation", "month": "2026-02", "salary": "100",
+                                "allowance": "10", "living": "20", "fixed": "0", "investment": "70"])
+        #expect(FinanceCommand.allocationCopy(month: "2026-03").fields ==
+                ["action": "allocation_copy", "month": "2026-03"])
+    }
+
+    @Test("카드 설정과 거래의 명시적인 분류 해제 및 실적 제외를 보존한다")
+    func cardOptions() {
+        let time = "2026-02-01T00:00:00+09:00"
+        let account = FinanceCommand.account(name: "카드", kind: .credit, opening: "0", openedAt: time,
+                                             closeDay: "31", dueDay: "14", threshold: "100", weekendEarly: true)
+        #expect(account.fields["threshold"] == "100")
+        #expect(account.fields["weekend_early"] == "true")
+        let purchase = FinanceCommand.movement(accountID: "c", kind: .purchase, amount: "25", occurredAt: time,
+                                               id: "m", bucket: .unassigned, eligible: false)
+        #expect(purchase.fields["bucket"] == "")
+        #expect(purchase.fields["eligible"] == "false")
+        #expect(FinanceCommand.accountArchive(id: "c").fields == ["action": "account_archive", "id": "c"])
+        #expect(FinanceCommand.accountRestore(id: "c").fields == ["action": "account_restore", "id": "c"])
+        #expect(FinanceCommand.accountDelete(id: "c").fields == ["action": "account_delete", "id": "c"])
+    }
+
+    @Test("배분·실적·질문·연결 상태를 구분하고 알 수 없는 행도 보존한다")
+    func workspaceSnapshot() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(200, """
+        {"rows":[{"type":"allocation","living_used":"22"},{"type":"benefit","remaining":"15"},
+        {"type":"question","id":"d"},{"type":"connection","status":"review"},{"type":"future"}]}
+        """))
+        let response = try await client.finance(.snapshot())
+        let rows = response.assetRows
+        #expect(rows[.allocation]?.first?["living_used"] == "22")
+        #expect(rows[.benefit]?.first?["remaining"] == "15")
+        #expect(rows[.question]?.first?["id"] == "d")
+        #expect(rows[.connection]?.first?["status"] == "review")
+        #expect(response.rows.last?["type"] == "future")
+    }
+
+    @Test("질문 수만 조회하고 이체 응답에는 출금 은행을 지정한다")
+    func questions() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(200, #"{"rows":[{"type":"question_count","count":"0"}]}"#))
+        let result = try await client.finance(.questionCount)
+        #expect(result.assetRows[.questionCount]?.first?["count"] == "0")
+        #expect(server.requests.first?.bodyJSON == .object(["action": .string("question_count")]))
+        #expect(FinanceCommand.answer(id: "d", answer: .refund).fields ==
+                ["action": "answer", "id": "d", "answer": "refund"])
+        #expect(FinanceCommand.answer(id: "d", answer: .transfer, accountID: "b").fields ==
+                ["action": "answer", "id": "d", "answer": "transfer", "account_id": "b"])
+    }
+
+    @Test("가져오기 미리보기와 적용은 같은 내용을 보내고 적용에만 선택 행을 명시한다")
+    func imports() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(200, #"{"rows":[{"type":"import","index":"0","status":"new"}]}"#))
+        let csv = "occurred_at,kind,amount\n2026-01-01T12:00:00+09:00,deposit,100\n"
+        let content = Data(csv.utf8).base64EncodedString()
+        let result = try await client.finance(.importPreview(accountID: "b", format: .csv, content: content))
+        #expect(result.assetRows[.importRow]?.first?["status"] == "new")
+        server.stub(.json(400, #"{"error":{"code":"invalid_request","message":"선택 오류"}}"#))
+        await #expect {
+            _ = try await client.finance(.importApply(accountID: "b", format: .csv, content: content, indices: [0, 2]))
+        } throws: { error in
+            if case .invalidRequest? = error as? HejoError { return true }
+            return false
+        }
+        #expect(server.requests.map(\.bodyJSON) == [
+            .object(["action": .string("import_preview"), "account_id": .string("b"),
+                     "format": .string("csv"), "content": .string(content)]),
+            .object(["action": .string("import_apply"), "account_id": .string("b"),
+                     "format": .string("csv"), "content": .string(content), "indices": .string("0,2")]),
+        ])
+    }
+
     @Test("중복 확인과 해제는 알림을 대상으로 하고 수입 분류는 입금을 대상으로 한다")
     func bankCommands() async throws {
         let server = MockServer()

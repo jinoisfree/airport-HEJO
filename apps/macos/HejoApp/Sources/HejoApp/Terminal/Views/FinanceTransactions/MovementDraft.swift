@@ -1,4 +1,17 @@
 import Foundation
+import HejoCore
+
+extension FinanceBucket {
+    var movementTitle: String {
+        switch self {
+        case .unassigned: "미지정"
+        case .allowance: "용돈"
+        case .living: "생활비"
+        case .fixed: "고정비"
+        case .investment: "투자예산"
+        }
+    }
+}
 
 enum MovementKind: String, CaseIterable {
     case purchase, refund, deposit, withdraw, transfer, topup, payment, earn, redeem, expire, adjustment
@@ -16,6 +29,14 @@ enum MovementKind: String, CaseIterable {
         case .redeem: "포인트 사용"
         case .expire: "포인트 소멸"
         case .adjustment: "잔액 조정"
+        }
+    }
+
+    var buckets: [FinanceBucket] {
+        switch self {
+        case .purchase, .withdraw: [.unassigned, .allowance, .living, .fixed]
+        case .transfer: [.unassigned, .investment]
+        default: [.unassigned]
         }
     }
 
@@ -91,7 +112,9 @@ struct DepositIncome {
 
     func transfers(accounts: [MovementDraft.Row]) -> [Transfer] {
         guard !excluded, let accountID, !accountID.isEmpty else { return [] }
-        return accounts.compactMap { account in
+        let active = MovementDraft.activeAccounts(accounts)
+        guard active.contains(where: { $0["id"] == accountID && $0["kind"] == "bank" }) else { return [] }
+        return active.compactMap { account in
             guard account["kind"] == "bank", let source = account["id"],
                   !source.isEmpty, source != accountID else { return nil }
             return Transfer(source: account["name"] ?? source,
@@ -114,6 +137,12 @@ struct MovementDraft {
     var points: String
     var used: String
     var original: String
+    var bucket: FinanceBucket
+    var eligible: Bool
+
+    static func activeAccounts(_ accounts: [Row]) -> [Row] {
+        accounts.filter { $0["archived"] != "true" }
+    }
 
     init(row: Row, month: String, bank: Bool = false) {
         self.row = row
@@ -133,6 +162,8 @@ struct MovementDraft {
         points = row["points_id"] ?? ""
         used = row["points_amount"] == "0" ? "" : row["points_amount"] ?? ""
         original = row["original_id"] ?? ""
+        bucket = FinanceBucket(rawValue: row["bucket"] ?? "") ?? .unassigned
+        eligible = row["eligible"] != "false"
     }
 
     var isInbox: Bool { row["type"] == "inbox" }
@@ -147,13 +178,15 @@ struct MovementDraft {
         input.utf8.count <= 18 && input.utf8.allSatisfy { (48...57).contains($0) } && (Int(input) ?? 0) > 0
     }
 
-    func request(accounts: [Row]) -> Row? {
-        guard kinds.contains(kind), positive(amount),
+    func request(accounts allAccounts: [Row]) -> Row? {
+        let accounts = Self.activeAccounts(allAccounts)
+        guard kinds.contains(kind), kind.buckets.contains(bucket), positive(amount),
               let source = accounts.first(where: { $0["id"] == account })?["kind"],
               kind.sources.contains(source) else { return nil }
         var fields = ["action": "movement", "kind": kind.rawValue, "account_id": account,
                       "merchant": merchant, "amount": amount, "peer_id": "", "original_id": "",
-                      "installments": "1", "points_id": "", "points_amount": "0"]
+                      "installments": "1", "points_id": "", "points_amount": "0",
+                      "bucket": bucket.rawValue, "eligible": "true"]
         if editing {
             guard Self.editable(row), let id = row["id"], !id.isEmpty else { return nil }
             fields["id"] = id
@@ -179,6 +212,7 @@ struct MovementDraft {
         if kind == .purchase && source == "credit" {
             guard positive(months), let count = Int(months), count <= 120 else { return nil }
             fields["installments"] = months
+            fields["eligible"] = String(eligible)
         }
         if kind == .refund {
             guard !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
