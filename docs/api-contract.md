@@ -376,7 +376,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
-| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json` | `plugin/finance-invalid.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -1089,6 +1089,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/settings-put-unsupported.json` | http | true | 허용 Plan은 저장되지만 Hermes가 지원하지 않아 applied:false |
 | `plugin/summary-invalid-offset.json` | http | false | 범위를 벗어난 utc_offset_minutes(400) |
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
+| `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
@@ -1184,6 +1185,26 @@ snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이�
 
 - transaction 행은 id, kind(approve 또는 cancel), merchant, card, amount, currency, occurred_at, category, memo, installments(개월), rate, original_id(취소 원거래), inbox_id를 사용한다. 취소액은 양수로 보내고 잔액 이내에서만 차감한다.
 - inbox 행은 id, source, occurred_at, status(posted, review, failed, test), read, reason, transaction_id 및 추출한 거래 필드를 사용한다. device는 id, name, revoked. rule은 merchant, category. summary는 month, currency, total, today, previous, budget. category와 card 행은 name, currency, total. settings는 configure 입력 필드, report는 id, period, created_at, text, profile, status.
+
+### 자산과 자금 이동
+
+기존 인증·문자열 사전·오류 규칙을 그대로 사용한다. 새 명령은 성공하면 빈 rows를 반환하며 snapshot으로 다시 조회한다. 새 원장은 KRW와 포인트 단위 정수만 취급한다. 기존 외화 거래는 기존 통화별 장부에 유지한다. 계좌 식별자는 서버에서 생성하고 실제 계좌번호 대신 별칭을 사용한다.
+
+| action | 입력과 동작 |
+| --- | --- |
+| account | name, kind(bank, credit, debit, wallet, points), source(선택, 단축어 출처), opening(기초 잔액, credit은 미결제액), opened_at(시간대 포함 기준 시각), linked_id(연결 은행, debit 필수), close_day와 due_day(credit 마감일·다음 달 납부일 1~31). id 지정 시 기존 연결·별칭과 일정 변경. 이미 기록된 거래를 다른 계좌로 옮기지 않는다 |
+| movement | account_id, kind, amount(양수), occurred_at, 선택 필드 peer_id, merchant, installments, original_id, points_id, points_amount, inbox_id. id 지정 시 미연결 수동 거래 수정. deposit·withdraw는 입출금, purchase는 소비, refund는 원거래 부분·전체 취소, transfer는 은행 간 이체, topup은 은행에서 페이 충전, payment는 카드대금 납부(출발 계좌에서 peer_id로 이동), earn·redeem·expire는 포인트 적립·사용·소멸. 복합 구매는 amount가 유상 결제액이며 points_amount를 따로 차감한다 |
+| movement_delete | id로 미연결 수동 거래 삭제. 연결된 거래와 원거래를 참조하는 취소가 있으면 거부 |
+| link / unlink | id와 peer_id로 같은 자금 이동을 나타내는 두 movement를 연결, 해제는 id. 계좌·금액·방향이 호환되어야 하며 중복 반영을 제거하거나 되돌린다 |
+| reconcile | account_id, actual(현재 확인 잔액), expected(화면에 표시된 계산 잔액). 계산 잔액이 바뀌었으면 거부하고 일치하면 차이만 조정 이력으로 기록한다 |
+
+snapshot은 기존 행을 보존하고 계좌가 있을 때 다음 type을 추가한다. 모든 값은 문자열이다.
+
+- account는 등록 필드와 id, balance(현재 잔액 또는 미결제액)를 포함한다. debit은 연결 은행을 참조하며 자산에 더하지 않는다.
+- movement는 id와 입력 필드, link_id(상대 이동 id), inbox_id, delta(해당 계좌 증감), peer_delta(상대 증감), spending(순소비)을 포함한다. adjustment는 대조 조정이다. 연결된 두 알림은 한 사건으로만 계산한다. candidate는 id, peer_id, reason으로 연결 후보를 나타낸다.
+- asset_summary는 month, assets(은행과 페이머니), debt, net, points, inflow, outflow, spending, due를 포함한다. 자산과 부채는 현재 기준, 은행 입출금·소비·결제 예정은 선택 월 기준이다. due 행은 account_id, date, amount, movement_id, installment로 월별 청구 예상을 표시한다.
+
+기초 시각 이전 거래는 기존 내역에만 보존한다. 연결 전의 알림과 모호한 후보는 소급해 자동 확정하지 않는다. 계좌가 하나로 확정된 은행 입출금은 즉시 증감하되 소비로 간주하지 않는다. 카드 구매는 소비를 한 번만 기록하고 신용카드 미결제액을 늘린다. 카드대금 납부·충전·본인 이체는 추가 소비가 아니다. 포인트는 순자산에서 제외한다. 명시적 연결 또는 유일하고 확실한 증거가 있을 때만 중복을 제거한다. 변경은 수신·원장·연결을 한 트랜잭션에서 검증한다.
 
 ### 휴대폰 접수 경계
 
