@@ -1,0 +1,6 @@
+{
+  "method": "POST", "path": "/api/plugins/hejo_app/finance",
+  "request": {"headers": {"Content-Type": "application/json", "X-Hermes-Session-Token": "tok_example_1"}, "body": {"action": "unknown"}},
+  "status": 400,
+  "response": {"error":{"code":"invalid_request","message":"지원하지 않는 금융 명령입니다."}}
+}

@@ -367,6 +367,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json` | `plugin/finance-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -1066,6 +1067,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/settings-put-unsupported-field.json` | http | false | 알 수 없는 설정 필드(400) |
 | `plugin/settings-put-unsupported.json` | http | true | 허용 Plan은 저장되지만 Hermes가 지원하지 않아 applied:false |
 | `plugin/summary-invalid-offset.json` | http | false | 범위를 벗어난 utc_offset_minutes(400) |
+| `plugin/finance-ok.json` | http | false | 가계부 조회 |
+| `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
@@ -1134,3 +1137,34 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - `session.resume {session_id, profile}`의 `profile`은 위 `get_profile_dir`의 이름과 같은 값이다(1.9절).
 - 보드 행은 `tool_calls[i].function.arguments`가 **JSON 문자열**이다(`json.dumps(board)`). 사전으로 이미 풀려 있는 경우도 받아들인다(문자열이면 `json.loads`).
 - 위 이름 중 어느 것이 실제 Hermes에 없으면(버전 차이) 그 사실을 `CustomerSessionsUnavailable`(사유 코드 `hermes_api_changed`)로 올려 그 주기를 건너뛰고 사용자에게는 오류로 보이지 않게 한다.
+
+## 17. 개인 가계부
+
+대시보드 소유자 한 명이 쓰는 설치 단위 장부다. 기존 1·3절의 인증을 적용한다. 프로젝트·직원별 권한 분리는 제공하지 않으므로 공유 설치에 금융 기기를 연결하지 않는다. HTTP 캐시 금지. HEJO 전용 SQLite에 저장하고 대화·이벤트 스트림과 분리한다.
+
+### 관리 명령
+
+`POST /finance` 본문은 문자열 사전이다. `action` 필수. 성공 200 `{"rows":[...]}`의 각 행도 문자열 사전이며 `type`으로 구분한다. 잘못된 명령·입력은 400 invalid_request. 아래 필드 중 값이 없으면 생략 가능하다. 시각은 시간대 포함 ISO 8601, 날짜와 월은 한국 기준 YYYY-MM-DD와 YYYY-MM이다. 금액은 통화별 최소 단위 정수 문자열(원화는 원, USD는 센트), 분할 결제도 승인 총액을 한 번만 반영한다. 환율 `rate`는 외화 1단위의 원화 가격이며 미입력 시 통화별로 분리한다.
+
+| action | 입력과 동작 |
+| --- | --- |
+| snapshot | month 선택. 지정 월(기본 이번 달)의 transaction·summary와 전체 기기, 수신함, 규칙, 보고 설정 및 보고서를 조회한다 |
+| device_add / device_rotate / device_revoke | 등록은 name, 나머지는 id. 등록·교체 직후에만 secret 행에 id와 token을 돌려준다. 교체·폐기 즉시 기존 키 무효 |
+| test | 가상 수신 확인. 실제 장부에 기장하지 않는다 |
+| read / retry / dismiss | id로 수신 건의 read(true 또는 false) 변경, 미처리 건 재시도, 수신 내용 삭제. 기장한 거래는 따로 관리한다 |
+| save / delete | save는 id가 있으면 수정, 없으면 추가. delete는 id로 삭제. 거래 필드는 아래 참조. 보류 건 확정 시 inbox_id 전달 |
+| rule / unrule | merchant에 category 지정 또는 제거. 새 거래 자동 분류에 우선 사용 |
+| budget | month, amount로 원화 월 예산 지정 |
+| configure | profile, daily, weekly, monthly, budget_alert (스위치는 true 또는 false). 빈 profile은 직원 전달 해제 |
+| report | period(daily, weekly, monthly)별 집계 보고 생성. 직원에게는 명시적으로 지정한 경우에만 집계 전달 |
+
+snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이후 snapshot을 다시 조회한다. 거래와 수신 원문을 AI에 자동 전달하지 않는다.
+
+- transaction 행은 id, kind(approve 또는 cancel), merchant, card, amount, currency, occurred_at, category, memo, installments(개월), rate, original_id(취소 원거래), inbox_id를 사용한다. 취소액은 양수로 보내고 잔액 이내에서만 차감한다.
+- inbox 행은 id, source, occurred_at, status(posted, review, failed, test), read, reason, transaction_id 및 추출한 거래 필드를 사용한다. device는 id, name, revoked. rule은 merchant, category. summary는 month, currency, total, today, previous, budget. category와 card 행은 name, currency, total. settings는 configure 입력 필드, report는 id, period, created_at, text, profile, status.
+
+### 휴대폰 접수 경계
+
+별도 수신기 `POST /ingest`는 기본 비공개로 운영하고 외부 전송은 HTTPS만 허용한다. 대시보드 로그인과 별개로 Authorization Bearer 기기 키를 사용한다. 키는 검증용 해시만 저장한다. 입력은 문자열 사전으로 event_id, source, occurred_at 및 추출용 text 또는 구조화 거래 필드(kind, merchant, amount, currency, card, installments, original_id)를 담는다. 인증·로그인 알림은 보내지 않는다. 서버도 민감정보를 걸러내며 text 원문은 영속화하지 않는다.
+
+가상 입력 예시 `{"event_id":"demo-1","source":"현대카드","occurred_at":"2026-01-01T03:00:00Z","text":"현대카드 승인 8,400원 일시불 구름별문구"}`. 접수 결과 200은 id, status만 포함한다. 같은 기기와 event_id의 동일 내용 재시도는 중복 기장하지 않는다. 내용 변경은 409, 잘못된 키는 401, 형식 오류는 400이다. 원거래 식별이 불확실한 취소나 중복 의심은 review로 남겨 합산에서 제외한다.
