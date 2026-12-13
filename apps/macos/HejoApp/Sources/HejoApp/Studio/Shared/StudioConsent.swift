@@ -61,7 +61,7 @@ final class StudioConsentSession {
     func consume(serverID: String, digest: String) -> Bool {
         guard self.serverID == serverID, let pending, pending.digest == digest else { return false }
         self.pending = nil
-        consumed = now() < pending.deadline && pending.current()
+        consumed = now() < pending.deadline && pending.current() && (endpoint?.stillTrusted() ?? true)
         return consumed
     }
 
@@ -97,7 +97,7 @@ final class StudioConsentSession {
             try Task.checkCancellation()
             pending = (digest, now() + .seconds(30), { current() && !cancelled.withLock { $0 } })
             let response = try await send()
-            guard consumed, current(), !Task.isCancelled else { throw StudioConsentError.changed }
+            guard consumed, current(), !Task.isCancelled, endpoint?.stillTrusted() ?? true else { throw StudioConsentError.changed }
             return response
         } onCancel: { cancelled.withLock { $0 = true } }
     }

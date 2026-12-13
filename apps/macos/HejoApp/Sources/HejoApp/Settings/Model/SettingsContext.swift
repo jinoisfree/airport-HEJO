@@ -45,7 +45,7 @@ struct SettingsEnvironment {
     var systemReduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     /// 앱 자체 업데이트. 제공하지 않는 빌드에서는 사용 불가 안내를 표시한다.
     var updater: AppUpdater?
-    var studioConsentEndpoint: StudioConsentEndpoint? = nil
+    var studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil
 }
 
 @MainActor
@@ -82,11 +82,8 @@ final class SettingsContext {
         pet = PetSettingsModel(
             settings: environment.petSettings, onAction: environment.onPetAction, onChange: environment.onPetChange,
             threeTapStatus: environment.threeTapStatus)
-        let session = environment.studioConsentEndpoint.map {
-            StudioConsentSession(serverID: $0.serverID, endpoint: $0)
-        }
         let agents = AgentSettingsModel(api: environment.api, confirmation: environment.services.confirmation,
-                                        studioConsent: session)
+                                        studioConsentProvider: environment.studioConsentProvider)
         self.agents = agents
         hire = AgentHireModel(api: environment.api, agents: agents)
         let projects = ProjectSettingsModel(api: environment.api, homeDirectory: { [connection] in

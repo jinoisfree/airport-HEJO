@@ -12,7 +12,7 @@ import pytest
 from hejo_app.errors import ApiError
 from hejo_app.studio.bridge import StudioBridge
 from hejo_app.studio.broker import ConsentBroker
-from hejo_app.studio.identity import pinned_peer
+from hejo_app.studio.identity import _matches, pinned_peer
 from hejo_app.studio.ipc import peer
 
 
@@ -36,6 +36,8 @@ def signed_process():
 
 def test_code_and_instance_must_both_match(signed_process):
     _, token, digest, sock = signed_process
+    assert not _matches(token, digest, leaf_hash="1" * 40)
+    assert not _matches(token, digest, leaf_hash='x" or true')
     assert peer(sock, pinned_peer(token, digest, profile="atlas")) == "atlas"
     changed = token[:-1] + bytes([token[-1] ^ 1])
     for policy in (pinned_peer(changed, digest), pinned_peer(token, "0" * 40)):

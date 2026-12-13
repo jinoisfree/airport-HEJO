@@ -6,9 +6,10 @@ struct StudioConsentEndpoint: Sendable {
     let directory: URL
     let serverID: String
     let peer: StudioPeerPin
+    var stillTrusted: @Sendable () -> Bool = { true }
 
     @MainActor func listen(session: StudioConsentSession) throws -> StudioConsentListener {
-        guard serverID == session.serverID, !serverID.isEmpty else { throw StudioConsentError.unavailable }
+        guard serverID == session.serverID, !serverID.isEmpty, stillTrusted() else { throw StudioConsentError.unavailable }
         let ipc = directory.appendingPathComponent("IPC")
         var info = stat()
         for folder in [directory, ipc] {

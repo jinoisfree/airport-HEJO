@@ -29,12 +29,14 @@ final class AgentSettingsModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var busy = false
 
-    let studioConsent: StudioConsentSession?
+    private let studioConsentProvider: @MainActor () -> StudioConsentSession?
+    var studioConsent: StudioConsentSession? { studioConsentProvider() }
 
-    init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting, studioConsent: StudioConsentSession? = nil) {
+    init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting,
+         studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil) {
         self.api = api
         self.confirmation = confirmation
-        self.studioConsent = studioConsent
+        self.studioConsentProvider = studioConsentProvider ?? { nil }
     }
 
     func studioClient() async -> PluginClient? {

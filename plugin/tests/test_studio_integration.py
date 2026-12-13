@@ -37,3 +37,26 @@ def test_studio_does_not_open_another_runtime():
     with pytest.raises(ApiError) as denied:
         runtime.dispatch_studio("atlas", "absent", {"action": "list"})
     assert denied.value.status == 503
+
+
+@async_test
+async def test_local_consent_is_checked_per_change_without_enabling_execution(hermes_home, monkeypatch):
+    from hejo_app import runtime
+    from hejo_app.studio import trust
+
+    async with make_env(hermes_home) as env:
+        env.fake.add_profile("atlas", "Atlas")
+        service = env.runtime.service.studio
+        service.consent = runtime._local_studio_consent
+        path = "/agents/atlas/studio/connections"
+        body = dict(revision=0, service="calendar", scopes=["read"])
+        monkeypatch.setattr(trust, "load_consent", lambda: None)
+        assert (await env.put(path, body)).status_code == 503
+        assert service.connections("atlas") == dict(revision=0, items=[])
+        monkeypatch.setattr(trust, "load_consent", lambda: lambda *args: args == ("atlas", "connections", body))
+        assert (await env.put(path, body)).status_code == 200
+        monkeypatch.setattr(trust, "load_consent", lambda: None)
+        assert (await env.put(path, dict(body, revision=1))).status_code == 503
+        assert service.connections("atlas")["revision"] == 1
+        assert service.execute is None and service.verified is None
+        assert env.runtime.studio_listener is None

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Security
+import os
 import Testing
 @testable import HejoApp
 
@@ -113,5 +114,34 @@ import Testing
         try marker.write(to: file)
         #expect(throws: StudioConsentError.unavailable) { try endpoint.listen(session: session) }
         #expect(try Data(contentsOf: file) == marker)
+    }
+
+    @Test func trustRevocationInvalidatesConfirmation() async throws {
+        let (token, hash) = try ownIdentity()
+        let base = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        let manager = FileManager.default
+        try manager.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: base) }
+        try manager.createDirectory(at: base.appendingPathComponent("IPC"), withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        let allowed = OSAllocatedUnfairLock(initialState: true)
+        let endpoint = StudioConsentEndpoint(directory: base, serverID: "fixture",
+            peer: try StudioPeerPin(token: token, cdhash: hash), stillTrusted: { allowed.withLock { $0 } })
+        let session = StudioConsentSession(serverID: "fixture", endpoint: endpoint)
+        let change = StudioConsentChange(profile: "atlas", operation: "disconnect",
+            body: .init(revision: 2, service: "calendar"))
+        let digest = try change.digest()
+        for revokeBefore in [true, false] {
+            allowed.withLock { $0 = true }
+            do {
+                try await session.perform(change, serverID: "fixture", current: { true }) {
+                    if revokeBefore { allowed.withLock { $0 = false } }
+                    #expect(session.consume(serverID: "fixture", digest: digest) == !revokeBefore)
+                    allowed.withLock { $0 = false }
+                }
+                Issue.record("철회된 신뢰 기준으로 변경 성공")
+            } catch StudioConsentError.changed {}
+            #expect(throws: StudioConsentError.unavailable) { try endpoint.listen(session: session) }
+        }
     }
 }

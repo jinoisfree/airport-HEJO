@@ -103,7 +103,7 @@ private struct ConsentTransport: HTTPTransport {
         let client = PluginClient(baseURL: PetScriptedServer.baseURL,
             credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: ConsentTransport(session: session))
         let api = PluginSettingsAPI(plugin: { client }, hermesStatus: { nil })
-        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation(), studioConsent: session)
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation(), studioConsentProvider: { session })
         await model.select("atlas")
         let result = try await model.confirmStudioConnection(profile: "atlas", serverID: client.studioServerID,
             service: "calendar", scopes: ["read"], revision: 2, isCurrent: { true })

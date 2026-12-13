@@ -77,6 +77,7 @@ class Runtime:
                 logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
 
     async def shutdown(self) -> None:
+        self.service.studio.consent = None
         if self.studio_listener is not None:
             studio = self.service.studio
             studio.verified = studio.consent = studio.execute = None
@@ -179,6 +180,16 @@ def reset() -> None:
         _factory = None
 
 
+def _local_studio_consent(profile, operation, body):
+    # 앱은 웹앱보다 늦게 시작할 수 있다. 매 변경마다 외부에서 미리 고정한 기준만 읽는다.
+    from .studio.guard import require
+    from .studio.trust import load_consent
+
+    consume = load_consent()
+    require(consume is not None, 503)
+    return consume(profile, operation, body)
+
+
 def get_runtime() -> Runtime:
     """현재 실행 환경. 없으면 실제 Hermes 어댑터로 지연 생성한다(첫 요청). 실패하면 `StoreError`."""
     global _current
@@ -198,6 +209,8 @@ def get_runtime() -> Runtime:
             pool = GatewayPool(compat=compat)
             _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
+            # 동의 소비 외의 패키지 검증, 게이트웨이 수신, VM 실행 권한은 부여하지 않는다.
+            _current.service.studio.consent = _local_studio_consent
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current

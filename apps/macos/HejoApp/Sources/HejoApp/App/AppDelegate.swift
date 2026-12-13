@@ -64,7 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onMotionChange: nil,
             onMenuBarChange: nil,
-            updater: updater)
+            updater: updater,
+            studioConsentProvider: { StudioRuntimeTrust.session() })
         let context = SettingsContext(environment)
         settingsContext = context
         terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })

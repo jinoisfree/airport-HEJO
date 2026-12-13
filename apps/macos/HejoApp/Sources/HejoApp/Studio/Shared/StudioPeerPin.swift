@@ -39,8 +39,12 @@ struct StudioPeerPin: Sendable {
             throw Failure.untrustedPeer
         }
 
+        try verifyRunningCode()
+    }
+
+    func verifyRunningCode() throws {
         // 같은 감사 토큰으로 실행 중인 코드를 찾는다. PID만으로 재시도하지 않는다.
-        let attributes = [kSecGuestAttributeAudit as String: observed] as CFDictionary
+        let attributes = [kSecGuestAttributeAudit as String: token] as CFDictionary
         let expression = "cdhash H\"\(cdhash)\"" as CFString
         let flags = SecCSFlags()
         var code: SecCode?
