@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Callable
 
 from ..errors import ApiError
+from .consent import fingerprint
 from .guard import require
-from .ipc import LIMIT, StudioListener, peer, receive, send
+from .ipc import LIMIT, AuditTokenPolicy, StudioListener, peer, receive, send
 
 
 def _digest(data: bytes) -> str:
@@ -54,8 +55,8 @@ def _artifact(directory: Path, digest: str) -> dict[str, str]:
 class StudioBridge:
     """서버가 시작할 때 고정한 경로·신원 정책만 사용한다. 앱 변경 요청으로 교체할 수 없다."""
 
-    def __init__(self, directory: Path, helper_peer: Callable[[int], bool],
-                 gateway_peer: Callable[[int], str | None]):
+    def __init__(self, directory: Path, helper_peer: Callable[[int], bool] | AuditTokenPolicy,
+                 gateway_peer: Callable[[int], str | None] | AuditTokenPolicy):
         require(directory.is_absolute() and callable(helper_peer) and callable(gateway_peer), 403)
         self.directory = directory
         self.helper_peer = helper_peer
@@ -94,9 +95,9 @@ class StudioBridge:
 
     def consent(self, profile, operation, body):
         # 승인 원문은 앱이 보유한다. 서버는 특정 변경과 리비전에 대한 일회성 승인만 소비한다.
-        fingerprint = _digest(_canonical(dict(profile=profile, operation=operation, body=body)))
-        result = self._request("consume-consent", {"sha256": fingerprint})
-        return result == {"consumed": fingerprint}
+        digest = fingerprint(profile, operation, body)
+        result = self._request("consume-consent", {"sha256": digest})
+        return result == {"consumed": digest}
 
     def execute(self, manifest, args, check_access):
         try:

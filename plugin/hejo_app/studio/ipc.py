@@ -9,14 +9,32 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..errors import ApiError
 from .guard import require
 
 LIMIT = 1024 * 1024
+# macOS SDK sys/un.h, mach/message.h. audit_token_t의 내부 필드는 해석하지 않는다.
+_LOCAL_PEERTOKEN = 0x006
+_AUDIT_TOKEN_SIZE = struct.calcsize("=8I")
 _lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class AuditTokenPolicy:
+    """운영 정책은 연결에서 얻은 토큰으로 서명을 확인하고 PID로 등록 정보를 대조한다."""
+
+    verify: Callable[[int, bytes], bool | str | None]
+
+    def __call__(self, pid: int, sock: socket.socket):
+        require(sys.platform == "darwin", 403)
+        token = sock.getsockopt(0, _LOCAL_PEERTOKEN, _AUDIT_TOKEN_SIZE)
+        require(len(token) == _AUDIT_TOKEN_SIZE and any(token), 403)
+        return self.verify(pid, token)
 
 
 def peer(sock, allow_peer):
@@ -32,7 +50,11 @@ def peer(sock, allow_peer):
         require(False, 503)
     require(uid == os.getuid() and pid > 0, 403)
     try:
-        identity = allow_peer(pid)
+        if isinstance(allow_peer, AuditTokenPolicy):
+            identity = allow_peer(pid, sock)
+        else:
+            # 기존 PID 대역 전용. 토큰 검증 실패 시 이 경로로 재시도하지 않는다.
+            identity = allow_peer(pid)
     except Exception:
         require(False, 403)
     require(identity, 403)

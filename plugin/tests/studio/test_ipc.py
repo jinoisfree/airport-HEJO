@@ -3,6 +3,7 @@
 import os
 import socket
 import stat
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 
 from hejo_app.errors import ApiError
 from hejo_app.studio.dispatch import Dispatcher
-from hejo_app.studio.ipc import StudioListener, UnixRelay, receive
+from hejo_app.studio.ipc import AuditTokenPolicy, StudioListener, UnixRelay, peer, receive
 
 
 @pytest.fixture
@@ -29,6 +30,41 @@ def signed(pid):
 
 def gateway(pid):
     return "atlas" if signed(pid) else None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS LOCAL_PEERTOKEN")
+def test_socket_audit_token(path):
+    studio = Dispatcher(None, None)
+    studio.dispatch = Mock(return_value={"items": []})
+    verify = Mock(return_value=True)
+    identify = Mock(return_value="atlas")
+    listener = StudioListener(path, studio, AuditTokenPolicy(identify)).start()
+    try:
+        relay = UnixRelay(path, AuditTokenPolicy(verify))
+        assert relay("atlas", "active", {"action": "list"}) == {"items": []}
+        pid, token = verify.call_args.args
+        assert pid == os.getpid() and len(token) == 32 and any(token)
+        identify.assert_called_once_with(pid, token)
+        verify.return_value = False
+        with pytest.raises(ApiError) as exc:
+            relay("atlas", "active", {"action": "list"})
+        assert exc.value.status == 403
+        studio.dispatch.assert_called_once()
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize("token", [OSError(), b"", bytes(32), b"x" * 31])
+def test_missing_audit_token_rejected(monkeypatch, token):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    sock = Mock(family=socket.AF_UNIX)
+    sock.getsockopt.side_effect = [os.getpid(), struct.pack("=II", 0, os.getuid()), token]
+    verify = Mock(return_value=True)
+    with pytest.raises(ApiError) as exc:
+        peer(sock, AuditTokenPolicy(verify))
+    assert exc.value.status == 403
+    sock.getsockopt.assert_called_with(0, 6, 32)
+    verify.assert_not_called()
 
 
 def test_separate_gateway_process(path):
