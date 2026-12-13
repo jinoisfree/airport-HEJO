@@ -2,13 +2,13 @@ import Darwin
 import Foundation
 import Security
 
-struct StudioPeerPin: Sendable {
+package struct StudioPeerPin: Sendable {
     private enum Failure: Error { case invalidPin, untrustedPeer }
 
     private let token: Data
     private let cdhash: String
 
-    init(token: Data, cdhash: String) throws {
+    package init(token: Data, cdhash: String) throws {
         guard token.count == 32, token.contains(where: { $0 != 0 }), cdhash.utf8.count == 40,
               cdhash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
         else { throw Failure.invalidPin }
@@ -16,7 +16,7 @@ struct StudioPeerPin: Sendable {
         self.cdhash = cdhash
     }
 
-    func verify(_ fd: Int32) throws {
+    package func verify(_ fd: Int32) throws {
         var address = sockaddr_storage()
         var length = socklen_t(MemoryLayout.size(ofValue: address))
         let status = withUnsafeMutablePointer(to: &address) { pointer in
@@ -42,7 +42,7 @@ struct StudioPeerPin: Sendable {
         try verifyRunningCode()
     }
 
-    func verifyRunningCode() throws {
+    package func verifyRunningCode() throws {
         // 같은 감사 토큰으로 실행 중인 코드를 찾는다. PID만으로 재시도하지 않는다.
         let attributes = [kSecGuestAttributeAudit as String: token] as CFDictionary
         let expression = "cdhash H\"\(cdhash)\"" as CFString

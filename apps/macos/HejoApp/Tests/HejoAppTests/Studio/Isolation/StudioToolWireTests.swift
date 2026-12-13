@@ -39,7 +39,8 @@ import Testing
     }
     let job = StudioVM.Job.tool(tool)
     #expect(job.port == 4051)
-    try await rejectForeignReady(tool)
+    try await rejectReady(tool, revoked: false)
+    try await rejectReady(tool, revoked: true)
     let result = try await StudioVM.exchange(job, fd: host.fileDescriptor)
     let response = String(decoding: result, as: UTF8.self)
     for bad in [response.replacingOccurrences(of: "완료", with: "변조"),
@@ -53,7 +54,7 @@ import Testing
     #expect(child.terminationStatus == 0)
 }
 
-private func rejectForeignReady(_ tool: ToolRequest) async throws {
+private func rejectReady(_ tool: ToolRequest, revoked: Bool) async throws {
     var pair = [Int32](repeating: -1, count: 2)
     try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
     defer { close(pair[0]); close(pair[1]) }
@@ -64,11 +65,15 @@ private func rejectForeignReady(_ tool: ToolRequest) async throws {
     let ready = String(decoding: try tool.probe(ready: true), as: UTF8.self)
     let foreign = ready.replacingOccurrences(of: String(repeating: "a", count: 40),
                                              with: String(repeating: "b", count: 40))
-    try guest.write(contentsOf: frame(Data(foreign.utf8)))
+    try guest.write(contentsOf: frame(Data((revoked ? ready : foreign).utf8)))
     shutdown(pair[1], SHUT_WR)
-    await #expect(throws: IsolationError.self) {
-        try await StudioVM.exchange(.tool(tool), fd: pair[0])
-    }
+    do {
+        _ = try await StudioVM.exchange(.tool(tool), fd: pair[0]) {
+            throw IsolationError.signature
+        }
+        Issue.record("준비 확인 실패 후 도구 요청 허용")
+    } catch IsolationError.signature { #expect(revoked) }
+      catch IsolationError.protocolViolation { #expect(!revoked) }
     shutdown(pair[0], SHUT_WR)
     let sent = try guest.readToEnd()
     let probe = try tool.probe(ready: false)

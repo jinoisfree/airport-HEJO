@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Security
+import StudioIPC
 
 enum StudioRuntimeTrust {
     /// 설정 창을 열거나 앱을 시작하는 것만으로 프로세스를 등록하지 않는다.

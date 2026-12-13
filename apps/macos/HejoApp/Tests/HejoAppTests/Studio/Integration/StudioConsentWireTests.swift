@@ -1,8 +1,11 @@
 import Darwin
+import CryptoKit
 import Foundation
 import Security
 import os
 import Testing
+import StudioIPC
+@testable import StudioIsolation
 @testable import HejoApp
 
 @MainActor struct StudioConsentWireTests {
@@ -27,6 +30,19 @@ import Testing
 
     @Test(arguments: Fault.allCases)
     func pythonPeer(_ fault: Fault) async throws {
+        try await exercise(fault, tool: false)
+    }
+
+    @Test(arguments: Fault.allCases)
+    func toolPeer(_ fault: Fault) async throws {
+        try await exercise(fault, tool: true)
+    }
+
+    @Test func revokedDuringToolExecution() async throws {
+        try await exercise(.none, tool: true, revoke: true)
+    }
+
+    private func exercise(_ fault: Fault, tool: Bool, revoke: Bool = false) async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<8 { root.deleteLastPathComponent() }
         let plugin = root.appendingPathComponent("plugin")
@@ -38,7 +54,8 @@ import Testing
         try fileManager.createDirectory(at: ipc, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let child = Process(), input = Pipe(), output = Pipe()
         child.executableURL = plugin.appendingPathComponent(".venv/bin/python")
-        child.arguments = ["-I", "-B", plugin.appendingPathComponent("tests/studio/swift_consent_peer.py").path, base.path]
+        let script = tool ? "swift_relay_peer.py" : "swift_consent_peer.py"
+        child.arguments = ["-I", "-B", plugin.appendingPathComponent("tests/studio/" + script).path, base.path]
         child.environment = ["HOME": base.path, "HERMES_HOME": base.appendingPathComponent("hermes").path,
                              "PATH": "/usr/bin:/bin"]
         child.standardInput = input
@@ -71,7 +88,44 @@ import Testing
         let request = StudioConsentChange(profile: "atlas", operation: "connections",
             body: .init(revision: 2, service: "calendar", scopes: ["read"]))
         let response = try JSONEncoder().encode(["token": own.map { String(format: "%02x", $0) }.joined(),
-            "cdhash": hash, "mode": fault == .none ? "valid" : "reject"])
+            "cdhash": hash, "mode": fault == .none && !revoke ? "valid" : "reject"])
+        if tool {
+            let active = OSAllocatedUnfairLock(initialState: true)
+            let relay = StudioToolRelay(directory: base, peer: pin, stillTrusted: { active.withLock { $0 } })
+            var calls = 0
+            var accepted = false
+            do {
+                try await relay.serveOnce(onListening: {
+                    try input.fileHandleForWriting.write(contentsOf: response + Data([10]))
+                }, execute: { data, verify in
+                    try verify()
+                    calls += 1
+                    let job = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    #expect(job["input"] as? String == "시험/😀")
+                    if revoke { active.withLock { $0 = false } }
+                    let output = "완료/😀"
+                    let digest = SHA256.hash(data: Data(output.utf8)).map { String(format: "%02x", $0) }.joined()
+                    var result = job.filter { ["id", "commit", "sha256"].contains($0.key) }
+                    result["output"] = output
+                    result["outputSHA256"] = digest
+                    result["exitCode"] = 0
+                    result["writersStopped"] = true
+                    return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes])
+                })
+                accepted = true
+            } catch {
+                if fault == .none && !revoke { throw error }
+            }
+            #expect(accepted == (fault == .none && !revoke))
+            #expect(calls == (fault == .none ? 1 : 0))
+            #expect(!fileManager.fileExists(atPath: ipc.appendingPathComponent("tool.sock").path))
+            while child.isRunning {
+                guard ContinuousClock.now < deadline else { throw Failure.timeout }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(child.terminationStatus == 0)
+            return
+        }
         let path = ipc.appendingPathComponent("consent.sock").path
         do {
             try await session.perform(request, serverID: "fixture", current: { true }) {

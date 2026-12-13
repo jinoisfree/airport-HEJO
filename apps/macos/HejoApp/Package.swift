@@ -31,19 +31,20 @@ let package = Package(
         .package(path: "../HejoCore"),
     ],
     targets: [
-        .target(name: "StudioIsolation", path: "Sources/HejoApp/Studio/Isolation"),
+        .target(name: "StudioIPC", path: "Sources/HejoApp/Studio/Shared/IPC"),
+        .target(name: "StudioIsolation", dependencies: ["StudioIPC"], path: "Sources/HejoApp/Studio/Isolation"),
         .executableTarget(name: "HejoStudioHelper", dependencies: ["StudioIsolation"],
                           path: "Sources/HejoApp/Studio/Shared/Helper"),
         .executableTarget(
             name: "HejoApp",
-            dependencies: [.product(name: "HejoCore", package: "HejoCore")],
-            exclude: ["Studio/Isolation", "Studio/Shared/Helper"],
+            dependencies: ["StudioIPC", .product(name: "HejoCore", package: "HejoCore")],
+            exclude: ["Studio/Isolation", "Studio/Shared/Helper", "Studio/Shared/IPC"],
             resources: [.copy("Resources/Pet")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
             name: "HejoAppTests",
-            dependencies: ["HejoApp", "StudioIsolation", .product(name: "HejoCore", package: "HejoCore")],
+            dependencies: ["HejoApp", "StudioIPC", "StudioIsolation", .product(name: "HejoCore", package: "HejoCore")],
             swiftSettings: [.swiftLanguageMode(.v6), .unsafeFlags(testingPluginFlags())]
         ),
     ]

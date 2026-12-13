@@ -139,8 +139,9 @@ public enum StudioVM {
     }
 
     // 인증된 서버 전송 전용. 개발 헬퍼의 표준 입력에서는 선택할 수 없다.
-    @MainActor public static func runTool(_ request: Data) async throws -> Data {
-        try await boot(.tool(ToolRequest.parse(request)))
+    @MainActor static func runTool(_ request: Data, verify: @Sendable () throws -> Void) async throws -> Data {
+        try verify()
+        return try await boot(.tool(ToolRequest.parse(request)), verify: verify)
     }
 
     enum Job: Sendable {
@@ -154,7 +155,7 @@ public enum StudioVM {
         var port: UInt32 { isTool ? 4051 : 4050 }
     }
 
-    @MainActor private static func boot(_ job: Job) async throws -> Data {
+    @MainActor private static func boot(_ job: Job, verify: @Sendable () throws -> Void = {}) async throws -> Data {
         #if arch(arm64)
         guard VZVirtualMachine.isSupported else { throw IsolationError.unsupported }
         let (kernel, root) = try ImageManifest.verified(tool: job.isTool)
@@ -175,6 +176,7 @@ public enum StudioVM {
         try configuration.validate()
         let vm = VZVirtualMachine(configuration: configuration)
         try Task.checkCancellation()
+        try verify()
         try await vm.start()
         do {
             guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else { throw IsolationError.devices }
@@ -186,7 +188,7 @@ public enum StudioVM {
                 if connection == nil { try await Task.sleep(for: .milliseconds(250)) }
             }
             guard let connection else { throw IsolationError.timeout }
-            let result = try await exchange(job, fd: connection.fileDescriptor)
+            let result = try await exchange(job, fd: connection.fileDescriptor, verify: verify)
             withExtendedLifetime(connection) {}
             try await vm.stop()
             try Task.checkCancellation()
@@ -212,55 +214,26 @@ public enum StudioVM {
         let files: [String: Data]
     }
 
-    static func exchange(_ request: Job, fd: Int32) async throws -> Data {
-        var one: Int32 = 1
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4) == 0 else { throw IsolationError.devices }
-        let end = ContinuousClock.now + .seconds(60)
-        func transfer(_ bytes: Data, writing: Bool) async throws -> Data {
-            var buffer = bytes
-            var offset = 0
-            while offset < buffer.count {
-                try Task.checkCancellation()
-                guard ContinuousClock.now < end else { throw IsolationError.timeout }
-                let n = buffer.withUnsafeMutableBytes { (ptr: UnsafeMutableRawBufferPointer) -> Int in
-                    let start = ptr.baseAddress!.advanced(by: offset)
-                    return writing ? write(fd, start, ptr.count-offset) : read(fd, start, ptr.count-offset)
-                }
-                if n > 0 { offset += n }
-                else if n < 0 && (errno == EAGAIN || errno == EINTR) { try await Task.sleep(for: .milliseconds(10)) }
-                else { throw IsolationError.protocolViolation }
-            }
-            return buffer
-        }
-        func send(_ data: Data) async throws {
-            guard data.count <= limit else { throw IsolationError.protocolViolation }
-            let prefix = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
-            _ = try await transfer(prefix + data, writing: true)
-        }
-        func receive(maximum: Int = limit) async throws -> Data {
-            let header = try await transfer(Data(count: 4), writing: false)
-            let length = header.reduce(0) { $0 * 256 + Int($1) }
-            guard (1...maximum).contains(length) else { throw IsolationError.protocolViolation }
-            return try await transfer(Data(count: length), writing: false)
-        }
+    static func exchange(_ request: Job, fd: Int32, verify: @Sendable () throws -> Void = {}) async throws -> Data {
+        let channel = try StudioFrames(fd: fd, timeout: .seconds(60))
         if case .tool(let tool) = request {
-            try await send(tool.probe(ready: false))
-            let ready = try await receive(maximum: 512)
+            try await channel.send(tool.probe(ready: false))
+            let ready = try await channel.receive(maximum: 512)
             guard ready == (try tool.probe(ready: true)) else { throw IsolationError.protocolViolation }
-            try await send(tool.payload)
-            return try tool.checkedResult(await receive(maximum: 512 * 1024))
+            try verify()
+            try await channel.send(tool.payload)
+            return try tool.checkedResult(await channel.receive(maximum: 512 * 1024))
         }
         guard case .development(let job) = request else { throw IsolationError.protocolViolation }
         let encoder = JSONEncoder()
-        try await send(encoder.encode(Hello(kind: "probe", id: job.id, mode: job.mode,
+        try await channel.send(encoder.encode(Hello(kind: "probe", id: job.id, mode: job.mode,
                                            phase: job.phase, model: job.model, reasoning: job.reasoning)))
-        let ready = try JSONDecoder().decode(Hello.self, from: await receive())
+        let ready = try JSONDecoder().decode(Hello.self, from: await channel.receive())
         guard ready.kind == "ready", ready.id == job.id, ready.mode == job.mode,
               ready.phase == job.phase, ready.model == job.model, ready.reasoning == job.reasoning
         else { throw IsolationError.protocolViolation }
-        try await send(encoder.encode(job))
-        let reply = try JSONDecoder().decode(Reply.self, from: await receive())
+        try await channel.send(encoder.encode(job))
+        let reply = try JSONDecoder().decode(Reply.self, from: await channel.receive())
         guard reply.id == job.id, reply.files.isEmpty || (job.mode != "read-only" && job.phase == "implement")
         else { throw IsolationError.protocolViolation }
         try GuestJob.check(reply.files)

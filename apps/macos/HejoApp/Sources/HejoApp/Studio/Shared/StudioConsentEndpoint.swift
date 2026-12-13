@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import StudioIPC
 
 /// 신뢰된 실행 관리자가 서버와 프로세스를 함께 고정한다. 최초 접속 정보로 등록하지 않는다.
 struct StudioConsentEndpoint: Sendable {
@@ -10,45 +11,8 @@ struct StudioConsentEndpoint: Sendable {
 
     @MainActor func listen(session: StudioConsentSession) throws -> StudioConsentListener {
         guard serverID == session.serverID, !serverID.isEmpty, stillTrusted() else { throw StudioConsentError.unavailable }
-        let ipc = directory.appendingPathComponent("IPC")
-        var info = stat()
-        for folder in [directory, ipc] {
-            guard folder.isFileURL, lstat(folder.path, &info) == 0,
-                  info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
-                  info.st_mode & 0o777 == 0o700 else { throw StudioConsentError.unavailable }
-        }
-        let path = ipc.appendingPathComponent("consent.sock").path
-        var address = sockaddr_un()
-        let bytes = Array(path.utf8) + [UInt8(0)]
-        guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path),
-              !bytes.dropLast().contains(0) else { throw StudioConsentError.unavailable }
-        address.sun_family = sa_family_t(AF_UNIX)
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw StudioConsentError.unavailable }
-        var ready = false
-        defer { if !ready { close(fd) } }
-        guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
-              withUnsafePointer(to: &address, { pointer in
-                  pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                      Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                  }
-              }) == 0 else { throw StudioConsentError.unavailable }
-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == geteuid()
+        guard let (fd, cleanup) = try? StudioSocket.bind(.consent, in: directory)
         else { throw StudioConsentError.unavailable }
-        let identity = info
-        let cleanup: @Sendable () -> Void = {
-            var current = stat()
-            if lstat(path, &current) == 0, current.st_dev == identity.st_dev, current.st_ino == identity.st_ino {
-                unlink(path)
-            }
-        }
-        guard chmod(path, 0o600) == 0, Darwin.listen(fd, 4) == 0 else {
-            cleanup()
-            throw StudioConsentError.unavailable
-        }
-        ready = true
         return StudioConsentListener(fd: fd, peer: peer, session: session, cleanup: cleanup)
     }
 }
