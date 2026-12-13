@@ -1,6 +1,6 @@
 # hejo-v1-5 기획 명세: Hermes를 꾸준히 업데이트해도 HEJO가 깨지지 않게 하기
 
-- 작업 ID: hejo-v1-5. 작성일 2026-12-12. 상태: 사용자 결정 반영 초안(계획 승인 전).
+- 작업 ID: hejo-v1-5. 작성일 2026-12-12. 상태: 적용. [독립 검증 완료](verdict-independent.md#2회차-독립-재검증--hejo-v1-5-수정분).
 - 기준 Hermes: 공식 정식 릴리스 `v1.0.2`(커밋 `750c82d8c6ea29fe0d431cd71d4baef86692eb64`, 2026-12-11).
 - 구조·대안: [design.md](design.md). 인계·작업 분할·수락 시험: [handoff.md](handoff.md).
 
