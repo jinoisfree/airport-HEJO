@@ -119,7 +119,17 @@ private struct StudioAccountSelection: View {
             .task { await load(profile) }
             .onDisappear { reset() }
             .sheet(item: Binding(get: { flow.pending }, set: { if $0 == nil && flow.pending != nil { reset() } })) { request in
-                confirmation(request)
+                StudioAccountSheet(request: request, auth: auth, busy: busy,
+                    key: Binding(get: { flow.pending?.id == request.id ? key : "" },
+                                 set: { if flow.pending?.id == request.id { key = $0 } }),
+                    cancel: { if flow.pending?.id == request.id { reset() } },
+                    interrupted: {
+                        guard flow.pending?.id == request.id, !busy else { return }
+                        reset()
+                        message = "보호 상태를 확인할 수 없거나 인증 시간이 끝났어요. 다시 연결해 주세요."
+                    },
+                    submit: { submit(request) })
+                    .id(request.id)
             }
             SettingsCard("연결 범위") {
                 Text("사용할 에이전트 · \(profile)")
@@ -127,44 +137,6 @@ private struct StudioAccountSelection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         } else { Text("에이전트를 선택해 주세요.") }
-    }
-
-    private func confirmation(_ request: StudioAccountConfirmation) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("프로필 · \(request.account.profile)").font(.headline)
-            Text("서비스 · \(request.account.service)")
-            switch request.action {
-            case .connect:
-                scopeList("허용할 권한", request.scopes)
-                Text("EGO 로그인 창을 닫고 제어권을 반환한 뒤 이 프로필에 위 권한을 허용할까요?")
-            case .disconnect:
-                scopeList("철회할 권한", request.scopes)
-                Text("이 프로필의 연결을 해제하고 이 기기에 저장된 키를 삭제할까요?")
-            case .localKey(let stored):
-                Text("이 기기의 키체인만 변경해요. 서비스 연결이나 권한 부여는 이루어지지 않아요.")
-                if !stored { SecureField("API 키", text: $key).privacySensitive() }
-            }
-            HStack {
-                Button("취소") { reset() }.keyboardShortcut(.cancelAction)
-                switch request.action {
-                case .localKey(let stored):
-                    Button(stored ? "로컬 키 삭제" : "키체인에 저장") { submit(request) }
-                        .disabled(!stored && key.isEmpty)
-                case .disconnect:
-                    Button("연결 해제", role: .destructive) { submit(request) }
-                case .connect:
-                    Button("권한 허용 및 연결") { submit(request) }
-                }
-                if busy { ProgressView().controlSize(.small) }
-            }
-        }.padding().frame(width: 420).disabled(busy).interactiveDismissDisabled(busy)
-    }
-
-    private func scopeList(_ title: String, _ scopes: [String]) -> some View {
-        ScrollView {
-            Text(title + " · " + scopes.joined(separator: ", "))
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(height: 88)
     }
 
     private func details(_ service: String, _ scopes: [String]) -> some View {
@@ -243,4 +215,82 @@ private struct StudioAccountSelection: View {
             if error as? StudioAuthError == .storage { message = "키체인 작업에 실패했어요." }
         }
     }
+}
+
+/// 확인창은 세션 상태 신호만 받는다. 서비스 검증과 권한 변경은 명시적으로 제출한 뒤에만 진행한다.
+struct StudioAccountSheet: View {
+    let request: StudioAccountConfirmation
+    let auth: StudioAuthorization
+    let busy: Bool
+    @Binding var key: String
+    let cancel: () -> Void
+    let interrupted: () -> Void
+    let submit: () -> Void
+    @SettingsLocal private var ready = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("프로필 · \(request.account.profile)").font(.headline)
+            Text("서비스 · \(request.account.service)")
+            switch request.action {
+            case .connect:
+                scopeList("허용할 권한", request.scopes)
+                Text(ready ? "제어권이 반환됐어요. 서비스 확인 후 이 프로필에 위 권한을 허용할까요?"
+                           : "EGO에서 직접 로그인하고 창을 닫은 뒤 제어권을 반환해 주세요. 인증 중에는 AI가 화면이나 입력을 볼 수 없어요.")
+            case .disconnect:
+                scopeList("철회할 권한", request.scopes)
+                Text("이 프로필의 연결을 해제하고 이 기기에 저장된 키를 삭제할까요?")
+            case .localKey(let stored):
+                Text("이 기기의 키체인만 변경해요. 서비스 연결이나 권한 부여는 이루어지지 않아요.")
+                if !stored {
+                    SecureField("API 키", text: $key)
+                        .privacySensitive()
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("settings.studio.secureKey")
+                }
+            }
+            HStack {
+                Button("취소") {
+                    if case .localKey = request.action { key = "" }
+                    if case .connect(let id) = request.action { auth.cancel(id) }
+                    cancel()
+                }.keyboardShortcut(.cancelAction)
+                switch request.action {
+                case .localKey(let stored):
+                    Button(stored ? "로컬 키 삭제" : "키체인에 저장") { submit() }
+                        .disabled(!stored && key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                case .disconnect:
+                    Button("연결 해제", role: .destructive) { submit() }
+                case .connect:
+                    Button("권한 허용 및 연결") { submit() }
+                        .disabled(!ready)
+                }
+                if busy { ProgressView().controlSize(.small) }
+            }
+        }.padding().frame(width: 420).disabled(busy).interactiveDismissDisabled(busy)
+        .task(id: busy) {
+            guard !busy, case .connect(let id) = request.action else { return }
+            while !Task.isCancelled {
+                do { ready = try auth.checkpoint(id) }
+                catch {
+                    ready = false
+                    if !Task.isCancelled { interrupted() }
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            }
+        }
+        .onDisappear {
+            if case .connect(let id) = request.action { auth.cancel(id) }
+            if case .localKey = request.action { key = "" }
+        }
+    }
+
+    private func scopeList(_ title: String, _ scopes: [String]) -> some View {
+        ScrollView {
+            Text(title + " · " + scopes.joined(separator: ", "))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(height: 88)
+    }
+
 }

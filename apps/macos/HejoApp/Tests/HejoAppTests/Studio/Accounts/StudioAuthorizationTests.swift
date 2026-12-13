@@ -1,11 +1,16 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import HejoApp
 
 @MainActor
 private final class FakeKeys: StudioKeyStore {
     var values: [StudioAccount: Data] = [:]
-    func contains(_ account: StudioAccount) -> Bool { values[account] != nil }
+    var lookups: [StudioAccount] = []
+    func contains(_ account: StudioAccount) -> Bool {
+        lookups.append(account)
+        return values[account] != nil
+    }
     func insert(_ data: Data, for account: StudioAccount) { values[account] = data }
     func delete(_ account: StudioAccount) { values[account] = nil }
 }
@@ -20,7 +25,12 @@ private final class FakeLogin: StudioLoginSession {
     var presented = false
     var discarded = false
     var protections = Set(StudioLoginProtection.allCases)
-    var sustainedProtections: Set<StudioLoginProtection> { locked ? protections : [] }
+    var cachedProtections: Set<StudioLoginProtection>?
+    var checks = 0
+    var sustainedProtections: Set<StudioLoginProtection> {
+        checks += 1
+        return cachedProtections ?? (locked ? protections : [])
+    }
     var onVerify: (() -> Void)?
     var verificationRequested = false
     var instant = ContinuousClock.now
@@ -116,6 +126,85 @@ struct StudioAuthorizationTests {
         #expect(keys.values.isEmpty)
     }
 
+    @Test func activeLoginBlocksKeyAccessAndUnrelatedRevocation() throws {
+        let keys = FakeKeys()
+        let session = FakeLogin()
+        let auth = StudioAuthorization(store: keys, makeSession: { session })
+        try auth.save(UUID().uuidString, account: other)
+        let original = keys.values
+        let id = try auth.begin(account, scopes: ["read"])
+        for target in [account, other] {
+            #expect(throws: StudioAuthError.denied) { try auth.hasKey(target) }
+            #expect(throws: StudioAuthError.denied) { try auth.save(UUID().uuidString, account: target) }
+        }
+        #expect(throws: StudioAuthError.denied) { try auth.revoke(other) }
+        #expect(keys.lookups.isEmpty)
+        #expect(keys.values == original)
+        #expect(try !auth.checkpoint(id))
+        auth.cancel()
+        #expect(try auth.hasKey(other))
+    }
+
+    @Test func checkpointRequiresBothReturnAndClosureBeforeVerification() throws {
+        for returnedFirst in [true, false] {
+            let session = FakeLogin()
+            let auth = StudioAuthorization(store: FakeKeys(), makeSession: { session })
+            let id = try auth.begin(account, scopes: ["read"])
+            #expect(try !auth.checkpoint(id))
+            session.returnedByUser = returnedFirst
+            session.windowClosed = !returnedFirst
+            #expect(try !auth.checkpoint(id))
+            session.returnedByUser = true
+            session.windowClosed = true
+            #expect(try auth.checkpoint(id))
+            #expect(!session.verificationRequested && !session.discarded)
+            session.valid = true
+            try auth.finish(id, account: account, scopes: ["read"])
+            #expect(session.verificationRequested && session.discarded)
+        }
+    }
+
+    @Test(arguments: StudioLoginProtection.allCases)
+    func checkpointDiscardsSessionOnProtectionLoss(_ protection: StudioLoginProtection) throws {
+        let session = FakeLogin()
+        let auth = StudioAuthorization(store: FakeKeys(), makeSession: { session })
+        let id = try auth.begin(account, scopes: ["read"])
+        session.protections.remove(protection)
+        #expect(throws: StudioAuthError.denied) { try auth.checkpoint(id) }
+        #expect(session.discarded && !session.verificationRequested)
+    }
+
+    @Test func cancelledCheckpointCannotDiscardNewAttempt() throws {
+        let first = FakeLogin()
+        let second = FakeLogin()
+        let auth = StudioAuthorization(store: FakeKeys(), makeSession: { first.discarded ? second : first })
+        let oldID = try auth.begin(account, scopes: ["read"])
+        auth.cancel()
+        let newID = try auth.begin(account, scopes: ["read"])
+        #expect(throws: StudioAuthError.denied) { try auth.checkpoint(oldID) }
+        #expect(second.locked && !second.discarded)
+        second.returnedByUser = true
+        second.windowClosed = true
+        second.valid = true
+        #expect(try auth.checkpoint(newID))
+        try auth.finish(newID, account: account, scopes: ["read"])
+        #expect(second.verificationRequested && second.discarded)
+    }
+
+    @Test func cancellationDuringSuccessfulVerificationDeniesConnection() throws {
+        let session = FakeLogin()
+        let auth = StudioAuthorization(store: FakeKeys(), makeSession: { session })
+        let id = try auth.begin(account, scopes: ["read"])
+        session.returnedByUser = true
+        session.windowClosed = true
+        session.valid = true
+        // 취소 직전의 보호 상태를 중계가 계속 보고해도 취소한 시도는 무효다.
+        session.cachedProtections = session.sustainedProtections
+        session.onVerify = { [weak auth] in auth?.cancel() }
+        #expect(throws: StudioAuthError.denied) { try auth.finish(id, account: account, scopes: ["read"]) }
+        #expect(session.verificationRequested && session.discarded)
+    }
+
     @Test func isolationFailurePreventsPresentation() {
         let session = FakeLogin()
         session.isolated = false
@@ -179,5 +268,95 @@ struct StudioAuthorizationTests {
             #expect(session.discarded)
             #expect(throws: StudioAuthError.denied) { try auth.finish(id, account: account, scopes: ["read"]) }
         }
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct StudioAccountSheetTests {
+    @MainActor private final class Harness {
+        var draft = ""
+        var cancelled = false
+        var interrupted = false
+        var submitted = false
+        let keys = FakeKeys()
+        let session = FakeLogin()
+        lazy var auth = StudioAuthorization(store: keys, makeSession: { [session] in session })
+        let account = StudioAccount(serverID: "test", profile: "atlas", service: "reports")
+
+        @MainActor func show(_ action: StudioAccountConfirmation.Action) -> NSWindow {
+            if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
+            let request = StudioAccountConfirmation(selection: UUID(), account: account,
+                revision: 1, scopes: ["read"], action: action)
+            let sheet = StudioAccountSheet(request: request, auth: auth, busy: false,
+                key: Binding(get: { self.draft }, set: { self.draft = $0 }),
+                cancel: { self.cancelled = true }, interrupted: { self.interrupted = true },
+                submit: { self.submitted = true })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 340),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: sheet)
+            window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+            window.makeKeyAndOrderFront(nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+            return window
+        }
+    }
+
+    private func escape(_ window: NSWindow) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(event)
+    }
+
+    @Test func lossDuringHandoffClosesWithoutUserSubmission() async throws {
+        let h = Harness()
+        let id = try h.auth.begin(h.account, scopes: ["read"])
+        let window = h.show(.connect(id))
+        defer { window.close() }
+        h.session.protections.remove(.captureBlocked)
+        let stopped = await waitUntil(timeout: .seconds(2)) { h.interrupted }
+        #expect(stopped && h.session.discarded)
+        #expect(!h.session.verificationRequested && !h.submitted && h.keys.lookups.isEmpty)
+    }
+
+    @Test func returnDoesNotAutoSubmitAndEscapeDiscards() async throws {
+        let h = Harness()
+        let id = try h.auth.begin(h.account, scopes: ["read"])
+        let window = h.show(.connect(id))
+        defer { window.close() }
+        h.session.returnedByUser = true
+        h.session.windowClosed = true
+        h.session.valid = true
+        let initial = h.session.checks
+        let polled = await waitUntil(timeout: .seconds(2)) { h.session.checks > initial }
+        try #require(polled)
+        #expect(!h.submitted && !h.session.verificationRequested)
+        try escape(window)
+        let stopped = await waitUntil(timeout: .seconds(1)) { h.cancelled }
+        #expect(stopped && h.session.discarded)
+        #expect(throws: StudioAuthError.denied) { try h.auth.finish(id, account: h.account, scopes: ["read"]) }
+    }
+
+    @Test func secureEntryIsClearedOnCancel() async throws {
+        let h = Harness()
+        let window = h.show(.localKey(stored: false))
+        defer { window.close() }
+        func field(_ view: NSView) -> NSSecureTextField? {
+            if let secure = view as? NSSecureTextField { return secure }
+            return view.subviews.compactMap { field($0) }.first
+        }
+        let content = try #require(window.contentView)
+        let input = try #require(field(content))
+        try #require(window.makeFirstResponder(input))
+        let editor = try #require(input.currentEditor())
+        editor.insertText(UUID().uuidString)
+        let edited = await waitUntil(timeout: .seconds(1)) { !h.draft.isEmpty }
+        try #require(edited)
+        try escape(window)
+        let cleared = await waitUntil(timeout: .seconds(1)) { h.cancelled && h.draft.isEmpty }
+        #expect(cleared && !h.submitted && h.keys.values.isEmpty)
     }
 }
