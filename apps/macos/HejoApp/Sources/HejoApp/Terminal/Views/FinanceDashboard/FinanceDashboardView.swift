@@ -2,6 +2,27 @@ import SwiftUI
 
 private typealias DashboardRow = [String: String]
 
+struct FinanceAssetSummary {
+    let current: [(title: String, value: String)]
+    let monthly: [(title: String, value: String)]
+
+    init?(rows: [[String: String]], month: String) {
+        guard let row = rows.first(where: { $0["month"] == month }) else { return nil }
+        func amount(_ field: String, unit: String = "원") -> String {
+            guard let raw = row[field], let value = Int(raw) else { return "—" }
+            return value.formatted(.number.locale(Locale(identifier: "ko_KR"))) + unit
+        }
+        current = [
+            ("순자산", amount("net")), ("은행·페이머니", amount("assets")),
+            ("부채", amount("debt")), ("포인트", amount("points", unit: "P"))
+        ]
+        monthly = [
+            ("은행 입금", amount("inflow")), ("은행 출금", amount("outflow")),
+            ("순소비", amount("spending")), ("카드 결제 예정", amount("due"))
+        ]
+    }
+}
+
 struct FinanceDashboardView: View {
     let model: FinanceModel
     @Environment(\.palette) private var palette
@@ -10,6 +31,20 @@ struct FinanceDashboardView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if let assets = FinanceAssetSummary(rows: model.items("asset_summary"), month: model.month) {
+                    Text("현재 자산").font(.headline)
+                    HStack(spacing: 12) {
+                        ForEach(assets.current, id: \.title) { item in
+                            metric(item.title, item.value)
+                        }
+                    }
+                    Text("\(model.month) 현금 흐름과 소비").font(.headline)
+                    HStack(spacing: 12) {
+                        ForEach(assets.monthly, id: \.title) { item in
+                            metric(item.title, item.value)
+                        }
+                    }
+                }
                 ForEach(model.items("summary"), id: \.self) { row in
                     if let currency = row["currency"] {
                         summary(row, currency)

@@ -17,6 +17,37 @@ def state():
     return dict(inbox=[], transactions=[], rules={"구름별문구": "문구"}, receipts={})
 
 
+def test_registration_never_backfills_ambiguous_or_old_receipts(state):
+    from hejo_app.finance_accounts import save
+
+    state.update(accounts=[], movements=[])
+    bank = dict(DEMO, source="국민은행", text="입금 500원")
+    prior = ingest(state, "phone", bank)
+    account = dict(kind="bank", source=bank["source"], opening="0", opened_at=NOW)
+    save(state, dict(account, name="은행 하나"))
+    change(state, dict(action="retry", id=prior["id"]), NOW)
+    assert not state["movements"]
+    assert ingest(state, "phone", dict(bank, event_id="old", occurred_at="2025-12-31T12:00:00Z"))["status"] == "review"
+    assert ingest(state, "phone", dict(bank, event_id="new"))["status"] == "posted"
+    save(state, dict(account, name="은행 둘"))
+    assert ingest(state, "phone", dict(bank, event_id="ambiguous", text="출금 800원"))["status"] == "review"
+    assert [row["delta"] for row in state["movements"]] == ["500"]
+
+
+def test_card_movement_and_refund_without_legacy_duplicate(state):
+    from hejo_app.finance_accounts import save
+
+    state.update(accounts=[], movements=[])
+    save(state, dict(name="카드", kind="credit", source=DEMO["source"], opening="0",
+                     opened_at=NOW, close_day="20", due_day="5"))
+    assert ingest(state, "phone", DEMO)["status"] == "posted"
+    assert ingest(state, "phone", dict(DEMO, event_id="again"))["status"] == "review"
+    refund = dict(DEMO, event_id="refund", text="현대카드 취소 8,400원 구름별문구")
+    assert ingest(state, "phone", refund)["status"] == "posted"
+    assert [m["delta"] for m in state["movements"]] == ["8400", "-8400"]
+    assert not state["transactions"]
+
+
 def test_replay_after_dismiss_and_conflict(state):
     result = ingest(state, "phone", DEMO)
     item, = state["inbox"]
@@ -33,6 +64,21 @@ def test_replay_after_dismiss_and_conflict(state):
     with pytest.raises(FileExistsError):
         ingest(state, "phone", dict(DEMO, text="변경된 내용"))
     assert state["inbox"] == [] and state["transactions"] == [row]
+
+
+def test_named_payment_reduces_connected_debt_only_once(state):
+    from hejo_app.finance_accounts import save
+    from hejo_app.finance_journal import balances
+
+    state.update(accounts=[], movements=[])
+    bank = save(state, dict(kind="bank", name="결제", source="국민은행", opening="9000", opened_at=NOW))
+    card = save(state, dict(kind="credit", name="소비", source="KB국민카드", opening="8400",
+                            opened_at=NOW, close_day="12", due_day="5", linked_id=bank["id"]))
+    body = dict(DEMO, source="국민은행", text="KB국민카드 결제대금 출금 8,400원")
+    for _ in range(2):
+        assert ingest(state, "phone", body)["status"] == "posted"
+    assert balances(state) == {bank["id"]: 600, card["id"]: 0}
+    assert state["movements"][0]["spending"] == "0"
 
 
 @pytest.mark.parametrize("patch", [

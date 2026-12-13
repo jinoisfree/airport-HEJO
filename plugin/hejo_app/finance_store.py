@@ -93,7 +93,7 @@ def _state(store, *, read_only=False, token=None):
                 if legacy and old and old != legacy:
                     raise StoreError("finance migration conflict")
 
-                state = dict(devices=[], inbox=[], transactions=[], rules={}, budgets={}, receipts={},
+                state = dict(accounts=[], movements=[], devices=[], inbox=[], transactions=[], rules={}, budgets={}, receipts={},
                              reports=[], settings=dict(profile="", daily="false", weekly="false",
                                                        monthly="false", budget_alert="false"))
                 for key, value in (legacy or old).items():

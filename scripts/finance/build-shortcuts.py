@@ -6,10 +6,13 @@ from pathlib import Path
 from uuid import uuid4
 
 
-SOURCES = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행"}
+PAY_SOURCES = {"HEJO-NaverPay": "네이버페이", "HEJO-KakaoPay": "카카오페이"}
+SOURCES = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행",
+           **PAY_SOURCES}
 URL = r"\Ahttps://[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]+\.ts\.net:9319/ingest\z"
 KEY = r"\A[A-Za-z0-9_-]{43}\z"
-AMOUNT = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8})\s*원"
+VALUE = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8})\s*"
+AMOUNT = VALUE + "원"
 GUARD = (
     r"(?is)\A(?=.{1,500}\z)(?!.*(?:인[\W_]*증|로[\W_]*그[\W_]*인|비[\W_]*밀|보[\W_]*안|"
     r"본인확인|비번|일회용|카드[\W_]*번호|[OＯ][\W_]*[TＴ][\W_]*[PＰ]|CVC|CVV|password|"
@@ -29,13 +32,36 @@ CARD_TRADE = (
     r"[0-9]{1,2}개월|[0-9]{2}/[0-9]{2}\s+[0-9]{2}:[0-9]{2})+\z"
 )
 DIRECTION = r"(?:입금|출금|이체)"
-BANK_TRADE = rf"(?:{DIRECTION}\s*[:：]?\s*{AMOUNT}|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*{DIRECTION})"
+BILL = r"(?:(?:KB\s*)?국민|현대|신한|삼성|하나|우리|롯데|BC|비씨|(?:NH\s*)?농협)\s*카드\s*(?:결제\s*)?대금"
+WITHDRAWAL = rf"(?:출금\s*[:：]?\s*{AMOUNT}|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*출금)"
+BANK_TRADE = (rf"(?:{BILL}\s+{WITHDRAWAL}|{WITHDRAWAL}\s+{BILL}|"
+              rf"{DIRECTION}\s*[:：]?\s*{AMOUNT}|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*{DIRECTION})")
 BANK = (
     GUARD + r"(?!.*(?:승인|취소|한도|가능|수수료|입출금|대출금|미입금|미출금|미이체))"
     rf"(?!.*{DIRECTION}\s*(?:시|하면))"
     rf"(?!.*{DIRECTION}.*{DIRECTION})"
     rf"(?:(?!{BALANCE}|[0-9]\s*원).)*?{BANK_TRADE}"
     rf"(?=(?:(?![0-9]\s*원).)*?(?:{BALANCE}|\z))"
+)
+
+
+# 페이 본문은 잔액 앞까지만 추리고 카드 끝자리를 지운 뒤 허용된 거래 문구만 보낸다.
+PAY = (
+    GUARD + r"(?!.*(?:계좌|전화|연락처|주민|주문번호|실명|님|송금|이체|입금|출금|예상|한도))"
+    r"(?:(?!잔\s*[액고]|누\s*적|잔여).)+"
+)
+ISSUER = r"(?:(?:KB\s*)?국민|현대|신한|삼성|하나|우리|롯데|BC|비씨|(?:NH\s*)?농협)\s*(?:(?:체크|신용)\s*)?카드"
+POINTS = VALUE + r"(?:포인트|P)"
+PAY_ACTION = r"(?:(?:결제|승인)?\s*(?:취소|환불)|결제\s*승인|결제|승인|사용)"
+POINT_ACTION = r"(?:적립|사용|소멸|결제)"
+PAY_TRADE = (
+    rf"(?:머니\s*(?:충전\s*{AMOUNT}|{AMOUNT}\s*충전)"
+    rf"|(?:머니|{ISSUER})\s*(?:{PAY_ACTION}\s*{AMOUNT}|{AMOUNT}\s*{PAY_ACTION})"
+    rf"(?:\s*(?:가맹점|이용처)\s*[:：]?\s*[가-힣A-Za-z&'-]{{1,40}})?"
+    rf"(?:\s*(?:포인트\s*)?{POINTS}\s*사용)?"
+    rf"|포인트\s*(?:{POINT_ACTION}\s*{AMOUNT}|{AMOUNT}\s*{POINT_ACTION})"
+    rf"|(?:포인트\s*)?(?:{POINT_ACTION}\s*{POINTS}|{POINTS}\s*{POINT_ACTION}))"
+    r"\s*(?:완료)?\s*\z"
 )
 
 
@@ -86,6 +112,13 @@ def build(name, source):
     if source == "KB국민은행":
         prefix = checked("은행 알림", incoming, BANK)
         trade = checked("거래 구간", token(prefix), BANK_TRADE)
+    elif source in PAY_SOURCES.values():
+        prefix = checked("페이 알림", incoming, PAY)
+        raw = action("gettext", WFTextActionText=token(prefix))
+        cleaned = action("text.replace", WFInput=attachment(raw), WFReplaceTextRegularExpression=True,
+                         WFReplaceTextFind=r"(?<=카드)\s*\([0-9*]{4}\)", WFReplaceTextReplace=" ")
+        provider = rf"(?i)\A\s*(?:\[{source}\]|{source})?\s*"
+        trade = checked("거래 구간", token(cleaned), provider + PAY_TRADE)
     else:
         prefix = checked("카드 알림", incoming, CARD)
         # 호칭이 승인과 금액 사이에 있어도 두 필드를 보존한다.

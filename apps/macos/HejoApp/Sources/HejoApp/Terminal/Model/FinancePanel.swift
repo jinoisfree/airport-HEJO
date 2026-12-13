@@ -113,7 +113,7 @@ struct FinancePanel: View {
                 Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Picker("화면", selection: $tab) {
-                ForEach(["요약", "거래", "받은편지함", "결산", "기기"], id: \.self) { Text($0) }
+                ForEach(["요약", "금융기관", "거래", "결제 예정", "받은편지함", "결산", "기기"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
             if let error = model.error { Text(error).foregroundStyle(.red) }
             if model.overBudget {
@@ -123,6 +123,8 @@ struct FinancePanel: View {
             Group {
                 if model.loaded {
                     switch tab {
+                    case "금융기관": FinanceAccountsView(model: model)
+                    case "결제 예정": FinanceBillingView(model: model)
                     case "거래": FinanceTransactionsView(model: model)
                     case "받은편지함": FinanceInboxView(model: model)
                     case "기기": FinanceDevicesView(model: model)

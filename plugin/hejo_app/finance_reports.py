@@ -88,6 +88,18 @@ def _aggregate(transactions: list[dict], period: str, now: datetime, budget: str
     return "\n".join(lines)
 
 
+def _asset_text(summary: dict[str, str]) -> str:
+    def won(field: str) -> str:
+        return f"{int(summary[field]):,}원"
+
+    return (
+        f"현재 자산 {won('assets')} · 부채 {won('debt')} · 순자산 {won('net')}\n"
+        f"포인트 {int(summary['points']):,}P (순자산 제외)\n"
+        f"{summary['month']} 은행 현금흐름 · 입금 {won('inflow')} · 출금 {won('outflow')}\n"
+        f"같은 달 순소비 {won('spending')} · 카드 결제 예정 {won('due')}"
+    )
+
+
 async def _analyze(runner: HermesRunner, profile: str, key: str, text: str) -> str:
     opened = await asyncio.to_thread(runner.open_session, profile, idempotency_key=key)
     session = SessionRef(profile, opened.hermes_session_id)
@@ -115,15 +127,18 @@ async def _analyze(runner: HermesRunner, profile: str, key: str, text: str) -> s
 
 
 async def generate(runner: HermesRunner, transactions: list[dict], profile: str, period: str,
-                   now: datetime, budget: str) -> dict[str, str]:
+                   now: datetime, budget: str, *, assets: dict[str, str] | None = None) -> dict[str, str]:
     now = now.astimezone(_KST)
-    text = _aggregate(transactions, period, now, budget)
+    spending = _aggregate(transactions, period, now, budget)
+    text = spending
+    if assets is not None:
+        text += "\n\n" + _asset_text(assets)
     key = secrets.token_hex(16)
     status = "local"
     if profile:
         try:
             async with asyncio.timeout(_TIMEOUT):
-                analysis = await _analyze(runner, profile, key, text)
+                analysis = await _analyze(runner, profile, key, spending)
         except (HermesError, HermesUnavailable, TimeoutError):
             analysis = ""
         status = "analyzed" if analysis else "failed"

@@ -29,7 +29,8 @@ class Shortcuts(unittest.TestCase):
             cls.workflows = {path.stem: plistlib.loads(path.read_bytes()) for path in out.iterdir()}
 
     def test_wiring(self):
-        sources = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행"}
+        sources = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행",
+                   "HEJO-NaverPay": "네이버페이", "HEJO-KakaoPay": "카카오페이"}
         self.assertEqual(self.workflows.keys(), sources.keys())
         for name, workflow in self.workflows.items():
             actions = workflow["WFWorkflowActions"]
@@ -66,6 +67,7 @@ class Shortcuts(unittest.TestCase):
             body = fields(post["WFJSONValues"])
             self.assertEqual(set(body), {"source", "occurred_at", "event_id", "text"})
             self.assertEqual(body["source"]["string"], sources[name])
+            self.assertEqual(body["source"]["attachmentsByRange"], {})
             self.assertEqual(references(body["occurred_at"]), [stamp["UUID"]])
             self.assertEqual(references(body["event_id"]), [stamp["UUID"], nonce["UUID"]])
             self.assertEqual(references(body["text"]), [params[last+1]["UUID"]])
@@ -85,6 +87,10 @@ class Shortcuts(unittest.TestCase):
         return text
 
     def test_bank(self):
+        bill = "KB국민카드 결제대금 출금 8,400원"
+        self.assertEqual(self.extract("HEJO-KBBank", "가*나님 " + bill + " 잔액 100원"), bill)
+        suffix = "출금 8,400원 KB국민카드 대금"
+        self.assertEqual(self.extract("HEJO-KBBank", suffix + " 잔액 100원"), suffix)
         for trade in ("입금: 8,400원", "8,400원 출금", "이체 500원", "8,400원이 출금"):
             message = f"KB국민은행 계좌 000-0000 가*나님\n{trade} 예시상점 잔액 90,000원"
             self.assertEqual(self.extract("HEJO-KBBank", message), trade)
@@ -104,9 +110,27 @@ class Shortcuts(unittest.TestCase):
                 self.assertIsNone(self.extract(name, trade + " " + bad))
             self.assertIsNone(self.extract(name, "승인 누적 800원"))
 
+    def test_pay(self):
+        for name, source in (("HEJO-NaverPay", "네이버페이"), ("HEJO-KakaoPay", "카카오페이")):
+            for trade in (source + "머니 충전 10,000원", f"[{source}] 머니 900원 결제 완료",
+                          source + "머니 결제 취소 1,200원", source + " 포인트 450원 적립",
+                          source + " 500P 사용", source + "포인트 소멸 10포인트"):
+                self.assertEqual(self.extract(name, trade + " 잔액 21,000원").strip(), trade)
+            paid = source + " 국민카드(1234) 결제 8,400원 가맹점: 서점\n포인트 400P 사용"
+            self.assertEqual(self.extract(name, paid).split(), paid.replace("(1234)", "").split())
+            other = "카카오페이" if source == "네이버페이" else "네이버페이"
+            for bad in (other + "머니 결제 500원", "결제 500원", "머니 결제 잔액 500원",
+                        "머니 결제 0원", "머니 결제 3,50원", "머니 결제 500원 400원",
+                        "머니 결제 500원 주문번호 1234", "머니 결제 500원 계좌 000-0000",
+                        "머니 결제 500원 가*나님", "머니 결제 500원 포인트 300P 적립",
+                        "포인트 500P 소멸 예정", "머니 결제 500원 잔액 200원 인 증 번 호"):
+                self.assertIsNone(self.extract(name, bad))
+
     def test_sensitive(self):
         for name in self.workflows:
             trade = "입금 100원" if name == "HEJO-KBBank" else "승인 100원"
+            if name in ("HEJO-NaverPay", "HEJO-KakaoPay"):
+                trade = "머니 결제 100원"
             for bad in ("인 증", "광고", "O-T-P", "ＯＴＰ", "거절", "로그인", "비밀번호", "sign-in", "security code"):
                 self.assertIsNone(self.extract(name, trade + "\n잔액 200원 " + bad))
 

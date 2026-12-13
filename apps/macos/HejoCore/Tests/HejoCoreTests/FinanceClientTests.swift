@@ -4,6 +4,57 @@ import Testing
 
 @Suite("개인 가계부 명령")
 struct FinanceClientTests {
+    @Test("계좌와 복합 구매는 지정한 선택 필드만 문자열로 전송한다")
+    func assetWrites() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        let time = "2026-01-01T00:00:00+09:00"
+        server.stub(.json(200, #"{"rows":[]}"#))
+        _ = try await client.finance(.account(name: "카드", kind: .credit, opening: "0",
+                                              openedAt: time, closeDay: "31", dueDay: "14"))
+        server.stub(.json(200, #"{"rows":[]}"#))
+        _ = try await client.finance(.movement(accountID: "c", kind: .purchase, amount: "8400",
+                                               occurredAt: time, installments: "3", pointsID: "p",
+                                               pointsAmount: "600", inboxID: "i"))
+        #expect(server.requests.map(\.bodyJSON) == [
+            .object(["action": .string("account"), "name": .string("카드"), "kind": .string("credit"),
+                     "opening": .string("0"), "opened_at": .string(time),
+                     "close_day": .string("31"), "due_day": .string("14")]),
+            .object(["action": .string("movement"), "account_id": .string("c"), "kind": .string("purchase"),
+                     "amount": .string("8400"), "occurred_at": .string(time), "installments": .string("3"),
+                     "points_id": .string("p"), "points_amount": .string("600"), "inbox_id": .string("i")]),
+        ])
+    }
+
+    @Test("연결과 삭제에는 이동 식별자를 쓰고 대조에는 두 잔액을 구분한다")
+    func maintenance() {
+        #expect(FinanceCommand.link(id: "a", peerID: "b").fields == ["action": "link", "id": "a", "peer_id": "b"])
+        #expect(FinanceCommand.unlink(id: "a").fields == ["action": "unlink", "id": "a"])
+        #expect(FinanceCommand.movementDelete(id: "a").fields == ["action": "movement_delete", "id": "a"])
+        let command = FinanceCommand.reconcile(accountID: "bank", actual: "0", expected: "9007199254740993")
+        #expect(command.fields == ["action": "reconcile", "account_id": "bank",
+                                   "actual": "0", "expected": "9007199254740993"])
+    }
+
+    @Test("혼합 조회에서 기존 행과 자산 행을 모두 유지하고 청구 순서를 보존한다")
+    func assetSnapshot() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(200, """
+        {"rows":[{"type":"summary","currency":"USD"},{"type":"account","balance":"300"},
+        {"type":"movement","kind":"adjustment","delta":"-1"},{"type":"candidate","peer_id":"b"},
+        {"type":"asset_summary","net":"-20"},{"type":"due","installment":"1"},{"type":"due","installment":"2"}]}
+        """))
+        let response = try await client.finance(.snapshot(month: "2026-01"))
+        let assets = response.assetRows
+        #expect(response.rows.first?["currency"] == "USD")
+        #expect(assets[.account]?.first?["balance"] == "300")
+        #expect(assets[.movement]?.first?["delta"] == "-1")
+        #expect(assets[.candidate]?.first?["peer_id"] == "b")
+        #expect(assets[.assetSummary]?.first?["net"] == "-20")
+        #expect(assets[.due]?.compactMap { $0["installment"] } == ["1", "2"])
+    }
+
     @Test("가계부를 다시 조회하면 직전 응답을 재사용하지 않는다")
     func freshSnapshot() async throws {
         let server = MockServer()

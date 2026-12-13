@@ -54,6 +54,28 @@ def test_only_aggregates_reach_selected_profile():
         assert phrase in call["text"]
 
 
+@pytest.mark.parametrize("profile", ["", "nova"])
+def test_assets_and_monthly_cash_flow_stay_local(profile):
+    runner = FakeHermes.with_team()
+    runner.script("nova", Complete("분석 결과"))
+    assets = dict(month="2026-04", assets="8900", debt="9000", net="-100", points="1234",
+                  inflow="7654", outflow="5432", spending="1357", due="2345", name="비공개계좌")
+    rows = [purchase(NOW.isoformat(), 450)]
+    row = asyncio.run(finance_reports.generate(runner, rows, profile, "daily", NOW, "500", assets=assets))
+    assert "오늘 순지출" in row["text"] and "잔액 50원" in row["text"]
+    assert "현재 자산 8,900원 · 부채 9,000원 · 순자산 -100원" in row["text"]
+    assert "포인트 1,234P (순자산 제외)" in row["text"]
+    assert "2026-04 은행 현금흐름 · 입금 7,654원 · 출금 5,432원" in row["text"]
+    assert "같은 달 순소비 1,357원 · 카드 결제 예정 2,345원" in row["text"]
+    assert "비공개" not in row["text"]
+    if profile:
+        call, = runner.calls_of("run_turn")
+        baseline = report(None, rows, budget="500")["text"]
+        assert call["text"].split("\n", 1)[1] == baseline
+    else:
+        assert not runner.calls
+
+
 def test_round_once_after_currency_conversion():
     rows = [purchase(NOW.isoformat(), 1, currency="USD", rate="1250") for _ in range(2)]
     assert "잔액 5원" in report(None, rows, budget="30")["text"]

@@ -28,6 +28,25 @@ func payment(_ row: [String: String]) -> String {
 
 struct FinanceTransactionsView: View {
     let model: FinanceModel
+    @Local private var movements = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Picker("거래 목록", selection: $movements) {
+                Text("카드 거래 · 외화").tag(false)
+                Text("자금 이동").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 320)
+            if movements {
+                FinanceMovementsView(model: model)
+            } else {
+                CardTransactionsView(model: model)
+            }
+        }
+    }
+}
+
+private struct CardTransactionsView: View {
+    let model: FinanceModel
     @Environment(\.palette) private var palette
     @Local private var query = ""
     @Local private var date = ""

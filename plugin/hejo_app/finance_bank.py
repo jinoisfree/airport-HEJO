@@ -1,4 +1,4 @@
-"""은행 알림은 방향과 원화 거래액만 확인하고 자동 기장하지 않는다."""
+"""은행 알림에서 방향과 원화 거래액만 추출한다."""
 
 import re
 import unicodedata
@@ -41,4 +41,11 @@ def parse(body: dict[str, str]) -> dict[str, str]:
     fields = finance_parser._amount(payment)
     if not linked or fields.get("currency") != "KRW":
         raise ValueError("은행 거래 금액 불명확")
+    # 출금 알림에 카드사와 대금 납부라는 용도가 모두 명시된 경우만 연결 단서로 쓴다.
+    issuers = list(finance_parser._ISSUER.finditer(trade))
+    if (direction[0] == "출금" and len(issuers) == 1
+            and re.match(r"\s*(?:결제\s*)?대금", trade[issuers[0].end():])):
+        issuer = finance_parser._notification(issuers[0][0], "").get("card")
+        if issuer:
+            fields["card"] = issuer
     return {**fields, "reason": f"{direction[0]} · 자동 합산 제외"}

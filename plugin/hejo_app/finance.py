@@ -7,6 +7,10 @@ from datetime import datetime, timedelta, timezone
 
 from .finance_store import authenticated_state, state_for
 from .finance_bank import is_bank
+from .finance_pay import is_pay
+from . import finance_accounts as accounts, finance_journal as journal
+from . import finance_matching as matching, finance_reconciliation as reconciliation
+from . import finance_billing as billing
 from . import finance_ingress as ingress, finance_ledger as ledger
 from . import finance_inbox as inbox, finance_summary as summary, finance_reports as reports
 
@@ -23,6 +27,14 @@ def _snapshot(state, month, now):
         raise ValueError
 
     rows = summary.summarize(state, month, now)
+    if state["accounts"]:
+        balances = journal.balances(state)
+        dues = billing.schedule(state, month)
+        rows.extend(dict(a, balance=str(balances[a["id"]])) for a in state["accounts"])
+        rows.extend(sorted(state["movements"], key=lambda r: datetime.fromisoformat(r["occurred_at"]), reverse=True))
+        rows.extend(matching.candidates(state))
+        rows.extend(dues)
+        rows.append(summary.asset_summary(state, month, balances, dues))
     rows.append(dict(type="settings", **state["settings"]))
     rows.extend(dict(type="device", id=d["id"], name=d["name"], revoked=d["revoked"]) for d in state["devices"])
     rows.extend(dict(type="rule", merchant=m, category=c) for m, c in state["rules"].items())
@@ -44,7 +56,9 @@ def _save(state, cmd):
     elif cmd.get("inbox_id"):
         item = next((i for i in state["inbox"] if i["id"] == cmd["inbox_id"]), None)
         # 은행 입출금은 승인·취소 전용 원장으로 확정하지 않는다. 구버전 앱도 동일하다.
-        if not item or item["status"] not in ("review", "failed") or is_bank(item["source"]):
+        if (not item or item["status"] not in ("review", "failed") or is_bank(item["source"])
+                or is_pay(item["source"]) or (item.get("currency", "KRW") == "KRW" and
+                any(a["source"] == item["source"] for a in state["accounts"]))):
             raise ValueError
     if not cmd.get("category") and not cmd.get("id") and cmd.get("kind") != "cancel":
         cmd["category"] = state["rules"].get(cmd.get("merchant"), "미분류")
@@ -52,6 +66,58 @@ def _save(state, cmd):
     if item:
         item.update(status="posted", transaction_id=row["id"], reason="")
     return [row]
+
+
+def _movement(state, cmd):
+    # 전화 수신과의 연결은 서버에서만 설정한다. 내부 계산 필드를 클라이언트에서 받지 않는다.
+    allowed = {"action", "id", "kind", "account_id", "amount", "occurred_at", "peer_id",
+               "merchant", "installments", "original_id", "points_id", "points_amount", "inbox_id"}
+    if cmd.keys() - allowed:
+        raise ValueError
+    item = None
+    if cmd.get("inbox_id"):
+        item = next((i for i in state["inbox"] if i["id"] == cmd["inbox_id"]), None)
+        if cmd.get("id") or not item or item["status"] != "review" or item["transaction_id"]:
+            raise ValueError
+        if item.get("amount") and item["amount"] != cmd.get("amount"):
+            raise ValueError
+        if item.get("currency", "KRW") != "KRW":
+            raise ValueError
+        if is_bank(item["source"]):
+            direction = item["reason"].split(" ")[0]
+            allowed = {"withdraw", "payment", "transfer", "topup"}
+            if direction == "입금":
+                allowed = {"deposit"}
+            elif direction != "출금":
+                allowed.add("deposit")
+            if cmd.get("kind") not in allowed:
+                raise ValueError
+        cmd = dict(cmd, occurred_at=item["occurred_at"])
+    row = journal.save(state, cmd)
+    if item:
+        if item.get("funding") == "card":
+            row["pay_via"] = "true"
+        item.update(transaction_id=row["id"], status="posted", reason="")
+        matching.auto_link(state, row)
+
+
+def _asset_command(state, cmd, now):
+    action = cmd["action"]
+    key = cmd.get("id", "")
+    if action == "account":
+        accounts.save(state, cmd)
+    elif action == "movement":
+        _movement(state, cmd)
+    elif action == "movement_delete":
+        journal.delete(state, key)
+    elif action == "link":
+        matching.link(state, key, cmd.get("peer_id", ""))
+    elif action == "unlink":
+        matching.unlink(state, key)
+    elif action == "reconcile":
+        reconciliation.reconcile(state, cmd, now)
+    journal.validate(state)
+    return []
 
 
 async def command(store, runner, cmd):
@@ -68,6 +134,8 @@ async def command(store, runner, cmd):
     with state_for(store, read_only=action == "snapshot") as state:
         if action == "snapshot":
             return _snapshot(state, cmd.get("month", now.strftime("%Y-%m")), now)
+        if action in ("account", "movement", "movement_delete", "link", "unlink", "reconcile"):
+            return _asset_command(state, cmd, now)
         if action in ("device_add", "device_rotate", "device_revoke"):
             return ingress.device_command(state["devices"], cmd)
         if action in ("test", "read", "retry", "dismiss"):
@@ -103,10 +171,15 @@ async def make_report(store, runner, period, now, *, scheduled=False):
         )):
             return []
         profile = state["settings"]["profile"]
-        transactions = state["transactions"]
-        budget = state["budgets"].get(now.strftime("%Y-%m"), "0")
+        transactions = summary.expense_rows(state)
+        month = now.strftime("%Y-%m")
+        budget = state["budgets"].get(month, "0")
+        options = {}
+        if state["accounts"]:
+            options["assets"] = summary.asset_summary(state, month, journal.balances(state),
+                                                      billing.schedule(state, month))
     # Hermes 호출 중에는 SQLite 트랜잭션을 열어 두지 않는다.
-    row = await reports.generate(runner, transactions, profile, period, now, budget)
+    row = await reports.generate(runner, transactions, profile, period, now, budget, **options)
     with state_for(store) as state:
         state["reports"].append(row)
     return [row]
