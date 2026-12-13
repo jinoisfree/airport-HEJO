@@ -49,9 +49,12 @@ final class StudioConsentSession {
     private var pending: (digest: String, deadline: ContinuousClock.Instant, current: @MainActor () -> Bool)?
     private var consumed = false
     private var active = false
+    private let endpoint: StudioConsentEndpoint?
 
-    init(serverID: String, now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    init(serverID: String, endpoint: StudioConsentEndpoint? = nil,
+         now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.serverID = serverID
+        self.endpoint = endpoint
         self.now = now
     }
 
@@ -85,6 +88,8 @@ final class StudioConsentSession {
         guard !active, self.serverID == serverID, !serverID.isEmpty, current(), !Task.isCancelled
         else { throw StudioConsentError.changed }
         let digest = try change.digest()
+        let listener = try endpoint?.listen(session: self)
+        defer { listener?.stop() }
         active = true
         defer { pending = nil; active = false; consumed = false }
         let cancelled = OSAllocatedUnfairLock(initialState: false)

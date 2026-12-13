@@ -15,6 +15,7 @@ from typing import Callable
 from ..errors import ApiError
 from .consent import fingerprint
 from .guard import require
+from .identity import pinned_peer
 from .ipc import LIMIT, AuditTokenPolicy, StudioListener, peer, receive, send
 
 
@@ -56,11 +57,13 @@ class StudioBridge:
     """서버가 시작할 때 고정한 경로·신원 정책만 사용한다. 앱 변경 요청으로 교체할 수 없다."""
 
     def __init__(self, directory: Path, helper_peer: Callable[[int], bool] | AuditTokenPolicy,
-                 gateway_peer: Callable[[int], str | None] | AuditTokenPolicy):
+                 gateway_peer: Callable[[int], str | None] | AuditTokenPolicy, *,
+                 consent_pin: tuple[bytes, str] | None = None):
         require(directory.is_absolute() and callable(helper_peer) and callable(gateway_peer), 403)
         self.directory = directory
         self.helper_peer = helper_peer
         self.gateway_peer = gateway_peer
+        self._consent_peer = None if consent_pin is None else pinned_peer(*consent_pin)
 
     def listen(self, studio):
         return StudioListener(self.directory / "IPC" / "gateway.sock", studio, self.gateway_peer).start()
@@ -70,10 +73,14 @@ class StudioBridge:
         try:
             if before_send is not None:
                 before_send()
+            # Swift 확인 창 전용 소켓을 선택하면 실패해도 다른 공급자로 재시도하지 않는다.
+            separate = action == "consume-consent" and self._consent_peer is not None
+            endpoint = "consent.sock" if separate else "helper.sock"
+            policy = self._consent_peer if separate else self.helper_peer
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(3)
-                sock.connect(os.fspath(self.directory / "IPC" / "helper.sock"))
-                require(peer(sock, self.helper_peer) is True, 403)
+                sock.connect(os.fspath(self.directory / "IPC" / endpoint))
+                require(peer(sock, policy) is True, 403)
                 send(sock, dict(version=1, id=request_id, action=action, payload=payload))
                 reply = receive(sock, timeout=60 if action == "invoke" else 3)
                 require(reply.keys() == {"id", "status", "result"} and reply["id"] == request_id, 403)

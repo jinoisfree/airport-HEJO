@@ -64,3 +64,16 @@ def test_signed_consumption_cannot_issue_or_execute(signed_process):
         remaining = broker.consent.approve("atlas", "connections", body)
     assert not broker.consent.consume(remaining)
     assert not (directory / "IPC/helper.sock").exists()
+
+
+def test_pinned_app_does_not_fall_back_to_helper(signed_process):
+    directory, token, digest, _ = signed_process
+    bridge = StudioBridge(directory, pinned_peer(token, digest), pinned_peer(token, digest, profile="atlas"),
+                          consent_pin=(token, digest))
+    body = dict(service="reports", scopes=["read"], revision=0)
+    with ConsentBroker(directory, token, digest) as broker:
+        key = broker.consent.approve("atlas", "connections", body)
+        with pytest.raises(ApiError) as exc:
+            bridge.consent("atlas", "connections", body)
+        assert exc.value.status == 503
+        assert broker.consent.consume(key)
