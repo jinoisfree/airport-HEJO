@@ -111,7 +111,7 @@ private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
         Self.install(server)
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server,
-            credentialStore: InMemoryCredentialStore(.sessionToken("tok_example_1")))
+            credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")))
         let dependencies = TerminalDependencies(
             connect: { await connector.connect() },
             login: { provider, username, password in try await connector.login(provider: provider, username: username, password: password) },

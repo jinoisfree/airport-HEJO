@@ -1,0 +1,29 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 19,
+      "method": "file.attach",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "name": "notes.txt",
+        "data_url": "data:text/plain;base64,aGVsbG8="
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 19,
+    "result": {
+      "attached": true,
+      "name": "notes.txt",
+      "path": "$HERMES_HOME/profiles/atlas/attachments/notes.txt",
+      "ref_path": "$HERMES_HOME/profiles/atlas/attachments/notes.txt",
+      "ref_text": "@file:$HERMES_HOME/profiles/atlas/attachments/notes.txt",
+      "uploaded": true
+    }
+  }
+}

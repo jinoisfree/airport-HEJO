@@ -8,11 +8,16 @@
     "method": "event",
     "params": {
       "type": "gateway.ready",
-      "session_id": "",
       "payload": {
-        "skin": {},
+        "skin": {
+          "name": "default"
+        },
+        "skin_etag": "etag_example_1",
         "change_events": true,
-        "replay_epoch": "ep_example_1"
+        "heartbeat": true,
+        "replay_epoch": "proc_example_1",
+        "resumed_handshake": true,
+        "session_authority": true
       }
     }
   }

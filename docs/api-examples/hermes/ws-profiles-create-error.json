@@ -1,0 +1,27 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 23,
+      "method": "profiles.create",
+      "params": {
+        "name": "Kai!",
+        "clone_from": "default"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 23,
+    "error": {
+      "code": 4062,
+      "message": "Invalid profile name",
+      "data": {
+        "type": "invalid_name"
+      }
+    }
+  }
+}

@@ -77,7 +77,7 @@ struct ConnectionStatusText: Equatable {
         case .forbidden: return "접근 권한 없음 (403)"
         case .unauthorized: return "인증 거부됨 (401)"
         case .pluginNotEnabled: return "hejo_app 플러그인이 꺼져 있음"
-        case .frontendNotBuilt, .sessionTokenNotFound: return "세션 토큰을 읽지 못함"
+        case .passwordLoginRequired: return "Hermes 비밀번호 로그인을 켜야 함"
         case .noAuthProviders: return "로그인 제공자 없음"
         default: return "연결 실패"
         }

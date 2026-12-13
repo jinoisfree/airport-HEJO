@@ -151,7 +151,7 @@ enum RepositoryFiles {
         #expect(m.projects.items.isEmpty)
         #expect(h.server.sent("GET", "/projects").isEmpty)
 
-        h.server.route("GET", "/api/status", .ok(#"{"version":"0.21.5","auth_required":false,"profiles":["default"]}"#))
+        h.server.route("GET", "/api/status", .ok(#"{"version":"1.0.2","auth_required":true,"profiles":["default"]}"#))
         await m.perform(.reconnect)
         #expect(await waitUntil { m.phase.isConnected && m.projects.items.count == 2 })
         #expect(h.server.requests.filter { $0.method == "GET" && $0.path == "/api/status" }.count == 2)
@@ -159,7 +159,7 @@ enum RepositoryFiles {
 
         // 원인별 문구: 시간 초과·403은 거부와 다르다.
         let timeout = await TerminalHarness.make(ready: false) { $0.route("GET", "/api/status", .failure(.timedOut)) }
-        let forbidden = await TerminalHarness.make(ready: false) { $0.route("GET", "/api/profiles", .error(403, code: "forbidden")) }
+        let forbidden = await TerminalHarness.make(ready: false) { $0.route("GET", "/api/auth/me", .error(403, code: "forbidden")) }
         let (tm, fm) = (timeout.model, forbidden.model)
         #expect(await waitUntil { if case .disconnected = tm.phase { true } else { false } })
         #expect(await waitUntil { if case .disconnected = fm.phase { true } else { false } })
@@ -175,7 +175,7 @@ enum RepositoryFiles {
         let store = ScenarioAddressStore()
         let connections = ConnectorProvider(
             addressStore: store, transport: server,
-            credentialStoreFor: { _ in InMemoryCredentialStore(.sessionToken("tok_example_1")) })
+            credentialStoreFor: { _ in InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")) })
         let model = TerminalModel(dependencies: TerminalDependencies(connections: connections))
 
         // 사설 주소를 평문(http)으로: 거절, 저장·요청 없음.

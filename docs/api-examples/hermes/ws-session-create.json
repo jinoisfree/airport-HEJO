@@ -2,38 +2,60 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r2",
+      "id": 3,
       "method": "session.create",
       "params": {
-        "profile": "atlas",
-        "idempotency_key": "tsess_example_2",
-        "title": "HJ108"
+        "source": "gui",
+        "request_id": "tsess_example_2",
+        "cwd": "/example/workspace",
+        "client": {
+          "name": "hejo"
+        }
       }
     }
   },
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r2",
+    "id": 3,
     "result": {
-      "session_id": "sess_rt_1",
-      "stored_session_id": "sess_example_1",
-      "message_count": 0,
+      "session_id": "local-example0000000000000001",
+      "stored_session_id": "local-example0000000000000001",
       "messages": [],
+      "message_count": 0,
+      "running": false,
+      "authority_epoch": 1,
+      "replay_epoch": "rep_example_1",
+      "last_sequence": 0,
+      "subscription_id": "sub_example_1",
+      "revision": 0,
+      "execution_generation": 0,
+      "pending": [],
+      "queue_held": false,
+      "prompts": [],
       "info": {
+        "desktop_protocol": "hermes-gateway-v1",
         "model": "model-example-1",
         "provider": "example-provider",
+        "cwd": "/example/workspace",
+        "profile_name": "atlas",
+        "version": "1.0.2",
+        "release_date": "2026-12-11",
         "reasoning_effort": "",
         "yolo": false,
         "approval_mode": "manual",
-        "usage": null,
-        "profile_name": "atlas",
-        "running": false
+        "usage": {
+          "model": "model-example-1",
+          "input": 0,
+          "output": 0,
+          "reasoning": 0,
+          "prompt": 0,
+          "completion": 0,
+          "total": 0,
+          "calls": 0
+        }
       }
     }
   }

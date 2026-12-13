@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# 업데이트 전 Hermes 호환 검사기(계약 1.7절, REQ-HV15-06).
+#
+#   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--hermes-src <폴더>] [--static-only] [--report <파일>] [--log-dir <폴더>]
+#   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
+#
+# 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
+# 2. 정적 검사(check_compat.py static): 선언 파일(plugin/hejo_app/hermes_surface.json) 대 후보의 공개 API·OpenRPC·메서드 장부·소스.
+# 3. 실제 시험(정적 통과 뒤, --static-only가 아닐 때): 후보를 임시 가상 환경에 설치하고 임시 HOME·HERMES_HOME에서 가짜 모델 서버와
+#    공유 게이트웨이(임의 루프백 포트, 비밀번호 로그인)를 띄운 뒤, 옛 경로 세션 연속성 → HEJO 시나리오 → plugins validate를 돈다.
+# 4. 보고서: 항목마다 PASS/FAIL과 이유. 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2.
+#
+# 안전: 실제 ~/.hermes·키체인·launchctl·호스트 게이트웨이·포트 9119를 쓰지 않는다(gateway attach에 --start를 주지 않고
+# 게이트웨이는 `gateway run --listen`으로 직접 띄운다). 외부 네트워크는 프록시를 닫힌 루프백 포트로 돌려 막고, Hermes 프로세스의
+# 루프백 밖 연결을 lsof로 기록한다. 임시 폴더와 프로세스는 trap으로 지운다.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
+REPO_URL="https://github.com/NousResearch/hermes-agent.git"
+REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hermes-ref) REF="${2:-}"; shift 2 ;;
+    --hermes-src) SRC="${2:-}"; shift 2 ;;
+    --static-only) STATIC_ONLY=1; shift ;;
+    --report) REPORT="${2:-}"; shift 2 ;;
+    --log-dir) LOGDIR="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
+
+T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
+PIDS=()
+cleanup() {
+  for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
+  # 안전망: 이 실행의 임시 폴더를 명령 줄에 가진 프로세스(게이트웨이가 띄운 자식 포함)만 끝낸다
+  pkill -f "$T/" 2>/dev/null
+  sleep 2
+  for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null; done
+  pkill -9 -f "$T/" 2>/dev/null
+  if [ -n "$LOGDIR" ]; then
+    # 후보가 출력한 경로와 자격 증명이 섞일 수 있으므로 원문 대신 고정 항목별 건수만 남긴다.
+    if ! (mkdir -p "$LOGDIR" && {
+      for f in "$T"/{clone.err,build.log,gateway.log,model.log,legacy.err,resume.err,validate.err,net.log} "$T/h/.hermes/logs/"{agent,errors}.log; do
+        [ -f "$f" ] || continue
+        LC_ALL=C awk -v name="${f##*/}" '
+          /ERROR|Error|Traceback/ {errors++} /WARN/ {warnings++} /[Tt]imeout/ {timeouts++}
+          END {printf "%s lines=%d errors=%d warnings=%d timeouts=%d\n", name, NR, errors, warnings, timeouts}
+        ' "$f" || exit 1
+      done
+      cat "$OUT"
+    } > "$LOGDIR/diagnostics.log") 2>/dev/null; then
+      echo "진단 요약 저장 실패" >&2
+    fi
+  fi
+  rm -rf "$T"
+}
+trap cleanup EXIT INT TERM
+
+OUT="$T/report.txt"
+note() { printf '%s\n' "$*" | tee -a "$OUT" || exit 1; }
+finish() {
+  local code=$1
+  local failed
+  failed=$(awk '/^FAIL / {n++} END {print n+0}' "$OUT") || exit 1
+  [ "$failed" -gt 0 ] && code=1
+  note "RESULT $([ "$code" -eq 0 ] && echo PASS || echo FAIL) (실패 ${failed}개)"
+  if [ -n "$REPORT" ] && ! cp "$OUT" "$REPORT" 2>/dev/null; then
+    echo "보고서 저장 실패" >&2
+    exit 1
+  fi
+  exit "$code"
+}
+
+# 검사 프로세스가 결과를 쓰기 전에 중단돼도 실패로 처리한다.
+run_check() {
+  local stage=$1 rc=0
+  shift
+  "$@" > "$T/items" 2>/dev/null || rc=$?
+  if ! grep -E '^(PASS|FAIL) ' "$T/items" >> "$OUT"; then
+    note "FAIL $stage: 검사 결과 없음(종료 $rc)"
+    return 1
+  fi
+  if grep '^FAIL ' "$T/items"; then
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    note "FAIL $stage: 검사 중단(종료 $rc)"
+    return 1
+  fi
+}
+
+note "check-compat: static_only=$STATIC_ONLY"
+if [ -z "$SRC" ]; then
+  if ! git clone --quiet --depth 1 --branch "$REF" "$REPO_URL" "$T/hermes" 2>"$T/clone.err"; then
+    note "FAIL 후보 받기: git clone 실패"; finish 1
+  fi
+  SRC="$T/hermes"
+fi
+note "PASS 후보 받기: $(git -C "$SRC" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+
+run_check "정적 검사" python3 -I "$ROOT/scripts/hermes/check_compat.py" static --hermes-src "$SRC" --surface "$SURFACE" ||
+  { note "정적 검사 실패: 실제 시험을 건너뜁니다"; finish 1; }
+[ "$STATIC_ONLY" -eq 1 ] && finish 0
+
+# -- 실제 시험 ----------------------------------------------------------------------------------------------------
+PY314="$(command -v python3.14 || true)"
+[ -n "$PY314" ] || { note "FAIL 실제 시험 준비: python3.14가 없음(후보 Hermes는 3.14가 필요)"; finish 1; }
+H="$T/h" HH="$T/h/.hermes"
+mkdir -p "$HH" "$T/locks" "$T/tmp" "$H/work"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$(uv cache dir 2>/dev/null || echo "$T/uvcache")}"
+# 설치(의존성·도구 내려받기는 설치 단계의 네트워크다. Hermes 실행 중의 외부 호출은 아래에서 막는다)
+if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --source . --out "$T/venv" >"$T/build.log" 2>&1); then
+  note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
+fi
+VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
+# 문서화된 소스 설치(`source ./activate`, PM 개발 절차)로 설치본 실행 파일(<복제본>/.hermes/bin/hermes)과 의존 환경을 준비한다.
+# 공개 hermes_command가 이 실행 파일을 돌려준다(플러그인이 gateway attach에 쓰는 argv).
+if ! (cd "$SRC" && env -i PATH="/usr/bin:/bin:$(dirname "$PY314")" HOME="$H" HERMES_HOME="$HH" HERMES_RUNTIME_DIR="$HH/tools" \
+      UV_CACHE_DIR="$UV_CACHE_DIR" bash -c 'source ./activate' >>"$T/build.log" 2>&1) || [ ! -x "$SRC/.hermes/bin/hermes" ]; then
+  note "FAIL 실제 시험 준비: 소스 설치(activate) 실패"; finish 1
+fi
+HERMES_BIN="$SRC/.hermes/bin/hermes"
+note "PASS 실제 시험 준비: 임시 가상 환경 설치"
+
+free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
+nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" --port-file "$T/model.port" --log "$T/model.log" >/dev/null 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
+MP="$(cat "$T/model.port" 2>/dev/null)"; GP="$(free_port)"
+[ "$GP" = "9119" ] && GP="$(free_port)"
+CFGV="$(awk '/"_config_version": [0-9]+/ { sub(/^.*"_config_version": /, ""); print int($0); exit }' "$SRC/hermes_cli/config_defaults.py" 2>/dev/null)" &&
+  [ -n "$CFGV" ] || { note "FAIL 실제 시험 준비: 설정 버전 조회 실패"; finish 1; }
+PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
+printf '%s' "$PW" > "$T/pw"; chmod 600 "$T/pw"
+cat > "$HH/config.yaml" <<EOF
+_config_version: $CFGV
+model:
+  provider: custom
+  base_url: http://127.0.0.1:$MP/v1
+  default: hejo-fake
+  api_key: fake-model-key
+  context_length: 65536
+providers:
+  hejo-alt:
+    base_url: http://127.0.0.1:$MP/v1
+    api_key: fake-model-key
+    models:
+      - hejo-fake-alt
+updates:
+  check: false
+model_catalog:
+  enabled: false
+models_dev:
+  url: http://127.0.0.1:$MP/models-dev.json
+plugins:
+  auto_update_check_hours: 0
+  enabled:
+    - hejo_app
+security:
+  allow_lazy_installs: false
+nous:
+  guest: false
+  keepalive_interval_seconds: 0
+auth:
+  adopt_external_logins: false
+cli:
+  expose_on_path: false
+approvals:
+  mode: manual
+webapp:
+  public_url: http://hejo-compat.example.com
+dashboard:
+  basic_auth:
+    username: hejo
+EOF
+mkdir -p "$HH/plugins"
+rsync -a --exclude .venv --exclude tests --exclude __pycache__ --exclude uv.lock "$ROOT/plugin/" "$HH/plugins/hejo_app/"
+ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_DIR="$T/locks" TMPDIR="$T/tmp"
+      HERMES_DISABLE_LAZY_INSTALLS=1 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$PW"
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET="compat-signing-$(python3 -c 'import secrets;print(secrets.token_hex(8))')"
+      HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
+      http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
+
+# 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
+LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
+LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["stored_session_id"])
+except Exception: print("")')" || LEGACY_ID=""
+if [ -n "$LEGACY_ID" ]; then note "PASS 옛 경로 세션 만들기(tui_gateway 처리기)"; else note "FAIL 옛 경로 세션 만들기: 저장 세션 ID 없음"; fi
+
+# 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
+cd "$H/work" || finish 1
+"${ENVV[@]}" nohup "$HERMES_BIN" gateway run --listen "127.0.0.1:$GP" >"$T/gateway.log" 2>&1 &
+PIDS+=($!)
+cd "$ROOT" || finish 1
+for _ in $(seq 1 240); do
+  curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GP/api/status" 2>/dev/null | grep -q 200 && break; sleep 1
+done
+if ! curl -s "http://127.0.0.1:$GP/api/status" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("auth_required") else 1)' 2>/dev/null; then
+  note "FAIL 게이트웨이 기동(비밀번호 로그인): /api/status가 준비되지 않았거나 auth_required가 거짓"; finish 1
+fi
+note "PASS 게이트웨이 기동(비밀번호 로그인, auth_required: true)"
+GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" &&
+  [ -n "$GW_PIDS" ] || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+( while :; do
+    if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
+      touch "$T/net.failed"
+      break
+    fi
+    sleep 2
+  done ) &
+PIDS+=($!)
+
+# 2-1) 플러그인이 쓰는 attach argv(공개 hermes_command)가 그 게이트웨이에 붙는지 먼저 본다. 성공 출력(티켓)은 남기지 않는다.
+if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 2>&1; then
+  note "PASS gateway attach --json(공개 hermes_command argv)"
+else
+  note "FAIL gateway attach --json(공개 hermes_command argv): 종료 $?"
+fi
+
+# 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
+if [ -n "$LEGACY_ID" ]; then
+  RES="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" resume "$ROOT/plugin" "$LEGACY_ID" 2>"$T/resume.err" | tail -1)" || RES=""
+  if printf '%s' "$RES" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("status")=="complete" and d.get("old_turn_in_session") and d.get("new_turn_in_session") else 1)' 2>/dev/null; then
+    note "PASS 세션 연속성(session.resume 완료, 같은 세션에서 옛 턴과 새 턴 확인)"
+  else
+    note "FAIL 세션 연속성: session.resume 완료 또는 두 턴의 동일 세션 저장 미확인"
+  fi
+fi
+
+# 4) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
+CHECK_RC=0
+SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
+run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
+  --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
+
+# 5) plugins validate
+if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
+run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
+import json, sys
+path, rc = sys.argv[1], int(sys.argv[2])
+try:
+    data = json.load(open(path))
+except Exception:
+    print(f"FAIL plugins validate: JSON을 읽지 못함(종료 {rc})"); sys.exit()
+checks = {c.get("name"): c for c in data.get("checks", [])}
+private = [w for w in data.get("warnings", []) if "import" in str(w).lower() and "private" in str(w).lower()]
+core = next((c for n, c in checks.items() if "core override" in str(n).lower()), None)
+failed = [n for n, c in checks.items() if not c.get("ok")]
+print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (f": 실패 {len(failed)}건" if failed else ""))
+print(("PASS" if not private else "FAIL") + f" plugins validate 비공개 import 경고 {len(private)}건")
+print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validate core override " + ("검사 없음" if core is None else ("0건" if core.get("ok") else "지적 있음")))
+PY
+
+# 6) 외부 호출 기록(루프백 밖 연결)
+if [ -f "$T/net.failed" ] || [ ! -s "$T/net.log" ] ||
+   ! EXT="$(awk '!/127\.0\.0\.1|localhost|\[::1\]|\*:/ && !seen[$0]++ {n++} END {print n+0}' "$T/net.log" 2>/dev/null)"; then
+  note "FAIL 외부 호출: 연결 관측 또는 집계 실패"
+elif [ "$EXT" -eq 0 ]; then
+  note "PASS 외부 호출 0건(게이트웨이 프로세스의 루프백 밖 연결, lsof 2초 간격)"
+else
+  note "FAIL 외부 호출 ${EXT}건(루프백 밖 연결이 보임)"
+fi
+if REQUESTS="$(awk 'END {print NR}' "$T/model.log" 2>/dev/null)"; then
+  note "INFO 가짜 모델 요청 ${REQUESTS}건"
+else
+  note "FAIL 가짜 모델 요청: 집계 실패"
+fi
+finish "$CHECK_RC"

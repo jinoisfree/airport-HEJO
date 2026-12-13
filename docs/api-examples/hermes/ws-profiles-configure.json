@@ -1,0 +1,27 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 25,
+      "method": "profiles.configure",
+      "params": {
+        "name": "atlas",
+        "model": "model-example-2",
+        "provider": "example-provider"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 25,
+    "result": {
+      "ok": true,
+      "applied": {},
+      "confirm_required": true,
+      "confirm_message": "이 모델은 비쌉니다. 계속할까요?"
+    }
+  }
+}

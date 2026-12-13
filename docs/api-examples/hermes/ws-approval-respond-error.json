@@ -2,16 +2,14 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r5",
+      "id": 9,
       "method": "approval.respond",
       "params": {
-        "session_id": "sess_gone",
-        "request_id": "req_example_1",
+        "session_id": "local-example0000000000000001",
+        "execution_generation": 1,
+        "prompt_id": "prm_example_1",
         "choice": "once"
       }
     }
@@ -19,10 +17,13 @@
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r5",
+    "id": 9,
     "error": {
       "code": 4001,
-      "message": "session not found"
+      "message": "stale_generation",
+      "data": {
+        "reason": "stale_generation"
+      }
     }
   }
 }

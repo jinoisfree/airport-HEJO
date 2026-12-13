@@ -212,7 +212,7 @@ struct RunwayHarness {
         let link = DroppableStreamServer(inner: server)
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: link,
-            credentialStore: InMemoryCredentialStore(.sessionToken("tok_example_1")))
+            credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")))
         let name = "hejo.test.runway." + UUID().uuidString
         let settings = UserDefaults(suiteName: name)!
         let center = NotificationCenter()

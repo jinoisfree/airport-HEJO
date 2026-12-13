@@ -19,11 +19,9 @@ HEJO_MEASURE_DIR="$HEJO_STAGE3_DIR/measure"
 HEJO_SERVICE_LABEL=app.hejo.hermes-web
 HEJO_SERVICE_PLIST="$HOME/Library/LaunchAgents/$HEJO_SERVICE_LABEL.plist"
 HEJO_SERVICE_LOG="$HERMES_HOME/logs/$HEJO_SERVICE_LABEL.log"
+HERMES_WEB_DIST=${HERMES_WEB_DIST:-$HERMES_HOME/hermes-agent/hermes_cli/web_dist}
 
 die() { echo "오류: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 이(가) 필요하다"; }
 
-# 루프백 모드 세션 토큰을 웹앱 HTML에서 읽어 표준 출력으로 낸다(화면·로그에 찍지 않는 호출자만 쓴다).
-hejo_token() {
-  curl -fsS --max-time 10 "$HEJO_BASE_URL/" | sed -n 's/.*__HERMES_SESSION_TOKEN__="\([^"]*\)".*/\1/p' | head -n 1
-}
+# HEJO는 비밀번호 로그인(게이트 모드)만 지원한다(계약 1.2절). 인증이 필요한 읽기는 gate-read.sh(로그인 뒤 허용된 GET 하나)로 한다.

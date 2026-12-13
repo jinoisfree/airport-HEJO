@@ -14,7 +14,6 @@ import pytest
 
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Gate, Think, ToolEnd, ToolGenerating, ToolStart, Wait
 from harness import async_test, make_env, new_topic, parse_sse, settle, wait_for
-from hejo_app.adapter import GatewayAdapter
 from hejo_app.constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from hejo_app.engine import clean_context
 from hejo_app.gateway_frames import FrameTranslator, activity_kind
@@ -57,6 +56,8 @@ def test_skill_kind_is_decided_by_the_tool_name_prefix(name, kind):
     ({"result": {"success": False}}, "failed"),
     ({"result": {"status": "error"}}, "failed"),
     ({"error": "tool crashed"}, "failed"),
+    ({"is_error": True, "result": "{}"}, "failed"),  # 공유 게이트웨이의 오류 표시
+    ({"is_error": False, "result": "{}"}, "done"),
     ({}, "done"),
 ])
 def test_tool_complete_is_failed_only_when_the_result_reports_an_error(payload, state):
@@ -381,114 +382,3 @@ async def test_activities_during_an_approval_wait_keep_order_and_steered_turn_sh
 
 
 # -- 어댑터: 실제 tui_gateway 모양의 프레임과 첨부·끼워 넣기 호출 ---------------------------------------------------------
-class _Gateway:
-    """`tui_gateway.server.dispatch`의 가짜. 첨부·끼워 넣기 RPC 모양은 `methods_prompt.py`를 읽은 대로다(`image.attach_bytes`:
-    `content_base64`·`filename` → `{attached}`, `file.attach`: `name`·`data_url` → `{ref_text}`, `prompt.submit`: 진행 중이면 `status`가 steered|queued)."""
-
-    def __init__(self) -> None:
-        self.requests: list[dict] = []
-        self.busy = False
-
-    def dispatch(self, req: dict, transport):
-        self.requests.append(req)
-        method, params, rid = req["method"], req["params"], req["id"]
-        ok = lambda result: {"jsonrpc": "2.0", "id": rid, "result": result}  # noqa: E731
-        if method == "client.capabilities":
-            return ok({"server_requests": ["clarify", "approval"]})
-        if method == "session.resume":
-            return ok({"session_id": "rt_9"})
-        if method == "image.attach_bytes":
-            return ok({"attached": True, "count": 1})
-        if method == "file.attach":
-            return ok({"attached": True, "ref_text": "@file:attachments/" + params["name"]})
-        if method == "prompt.submit":
-            if self.busy:
-                return ok({"status": "steered"})
-
-            def push() -> None:
-                sid = params["session_id"]
-                frames = [
-                    ("message.start", {}),
-                    ("thinking.delta", {"text": "음…"}),
-                    ("tool.start", {"tool_id": "call_1", "name": "skill_view", "context": "x", "args": {"name": "비밀"}}),
-                    ("tool.complete", {"tool_id": "call_1", "name": "skill_view", "args": {"name": "비밀"}, "result": {"ok": True}}),
-                    ("message.complete", {"text": "끝", "status": "complete"}),
-                ]
-                for event_type, payload in frames:
-                    transport.write({"jsonrpc": "2.0", "method": "event", "params": {"type": event_type, "session_id": sid, "payload": payload}})
-
-            import threading
-
-            threading.Thread(target=push).start()
-            return ok({"status": "streaming"})
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}
-
-
-@pytest.fixture
-def gateway(monkeypatch):
-    fake = _Gateway()
-    server = types.ModuleType("tui_gateway.server")
-    server.dispatch = fake.dispatch
-    package = types.ModuleType("tui_gateway")
-    package.server = server
-    monkeypatch.setitem(sys.modules, "tui_gateway", package)
-    monkeypatch.setitem(sys.modules, "tui_gateway.server", server)
-    return fake
-
-
-@async_test
-async def test_adapter_attaches_images_and_files_before_prompt_submit_and_translates_tool_frames(gateway, tmp_path):
-    from hejo_app.runner import RunnerAttachment
-
-    image = tmp_path / "att_img"
-    image.write_bytes(b"\x89PNG\r\n\x1a\nIMG")
-    report = tmp_path / "att_file"
-    report.write_bytes(b"%PDF-1.4 FILE")
-    adapter = GatewayAdapter()
-    ref = SessionRef("mira", "stored_1")
-    request = TurnRequest(ref, "dlv_1", "비교해줘", attachments=(
-        RunnerAttachment("image", "shot.png", "image/png", str(image)),
-        RunnerAttachment("file", "report.pdf", "application/pdf", str(report))))
-    events = [e async for e in adapter.run_turn(request)]
-    methods = [r["method"] for r in gateway.requests]
-    assert methods.index("image.attach_bytes") < methods.index("prompt.submit") and methods.index("file.attach") < methods.index("prompt.submit")
-    attach = next(r for r in gateway.requests if r["method"] == "image.attach_bytes")["params"]
-    assert attach["session_id"] == "rt_9" and attach["filename"] == "shot.png"
-    import base64
-    assert base64.b64decode(attach["content_base64"]) == b"\x89PNG\r\n\x1a\nIMG"
-    file_call = next(r for r in gateway.requests if r["method"] == "file.attach")["params"]
-    assert file_call["name"] == "report.pdf" and file_call["data_url"].startswith("data:application/pdf;base64,")
-    assert base64.b64decode(file_call["data_url"].split(",", 1)[1]) == b"%PDF-1.4 FILE"
-    submit = next(r for r in gateway.requests if r["method"] == "prompt.submit")["params"]
-    assert submit["text"] == "@file:attachments/report.pdf\n비교해줘"  # 파일은 `@file:` 참조를 본문 앞에 붙여야 직원이 읽는다
-    kinds = [(e["type"], e.get("kind"), e.get("state")) for e in events]
-    assert kinds == [("started", None, None), ("activity", "thinking", "running"), ("activity", "skill", "running"),
-                     ("activity", "skill", "done"), ("completed", None, None)]
-    assert "비밀" not in json.dumps(events, ensure_ascii=False)  # args는 어댑터에서 이미 버려진다
-
-
-@async_test
-async def test_adapter_steer_sends_prompt_submit_with_attachments_and_without_opening_a_channel(gateway, tmp_path):
-    from hejo_app.runner import RunnerAttachment
-
-    gateway.busy = True
-    shot = tmp_path / "att_img"
-    shot.write_bytes(b"IMG")
-    adapter = GatewayAdapter()
-    ref = SessionRef("mira", "stored_1")
-    await asyncio.to_thread(adapter.steer, ref, "방향 바꿔", (RunnerAttachment("image", "s.png", "image/png", str(shot)),))
-    assert [r["method"] for r in gateway.requests if r["method"] in ("image.attach_bytes", "prompt.submit")] == ["image.attach_bytes", "prompt.submit"]
-    assert next(r for r in gateway.requests if r["method"] == "prompt.submit")["params"]["text"] == "방향 바꿔"
-    await asyncio.to_thread(adapter.steer, ref, "또 한마디")  # 첨부 없이도
-    assert [r["params"]["text"] for r in gateway.requests if r["method"] == "prompt.submit"] == ["방향 바꿔", "또 한마디"]
-
-
-@async_test
-async def test_adapter_unreadable_attachment_is_a_hermes_error_without_leaking_the_path(gateway, tmp_path):
-    from hejo_app.runner import RunnerAttachment
-
-    adapter = GatewayAdapter()
-    with pytest.raises(HermesError) as info:
-        await asyncio.to_thread(adapter.steer, SessionRef("mira", "stored_1"), "x",
-                                (RunnerAttachment("file", "n.txt", "text/plain", str(tmp_path / "missing")),))
-    assert str(tmp_path) not in str(info.value)

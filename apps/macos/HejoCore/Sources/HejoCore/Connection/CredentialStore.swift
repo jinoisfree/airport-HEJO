@@ -59,6 +59,10 @@ public struct KeychainCredentialStore: CredentialStore {
         do {
             return try JSONDecoder().decode(HermesCredential.self, from: data)
         } catch {
+            // 옛 루프백 모드의 세션 토큰 항목(계약 1.2절에서 없어진 방식)은 쓸 수 없는 인증 정보다: 없는 것으로 보고 다시 로그인하게 한다.
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], object["sessionToken"] != nil {
+                return nil
+            }
             throw HejoError.credentialStore("키체인 항목을 해석하지 못했다")
         }
     }

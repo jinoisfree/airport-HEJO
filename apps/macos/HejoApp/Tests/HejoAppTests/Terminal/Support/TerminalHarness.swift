@@ -98,8 +98,8 @@ enum Fixture {
 
     /// 기본 장면: 프로젝트 2쪽(A·B / C), 프로젝트 A의 주제 둘(첫 주제 topic_a가 선택된다), 주제 A의 대화(사용자 질문 + 도구·스킬을 쓴 직원 답).
     static func installStandard(_ server: MockHejoServer) {
-        server.route("GET", "/api/status", .ok(#"{"version":"0.21.5","auth_required":false,"profiles":["default"]}"#))
-        server.route("GET", "/api/profiles", .ok(#"{"profiles":[{"name":"default","is_default":true}]}"#))
+        server.route("GET", "/api/status", .ok(#"{"version":"1.0.2","auth_required":true,"profiles":["default"]}"#))
+        server.route("GET", "/api/auth/me", .ok(#"{"user_id":"user_example_1","email":"user@example.com","display_name":"Example User","org_id":null,"provider":"example-password","expires_at":null}"#))
         server.plugin("GET", "/health", .ok(#"{"plugin":"hejo_app","version":"1.0.0","contract_version":"1","schema_version":2,"db_epoch":"a1b2"}"#))
         server.plugin("GET", "/projects") { request in
             if request.query["after"] == "cur_p2" { return .ok(page([project("proj_c", "블로그 연재", lead: nil, members: [member("mira", "Mira", role: "writer")])])) }
@@ -181,7 +181,7 @@ struct TerminalHarness {
 
     /// 연결하고 첫 프로젝트·첫 주제·대화·이벤트 구독이 모두 준비될 때까지 기다린다(`ready`가 거짓이면 연결만 시작).
     static func make(
-        credential: HermesCredential? = .sessionToken("tok_example_1"), ready: Bool = true,
+        credential: HermesCredential? = .sessionCookie("hermes_session_at=tok_example_1"), ready: Bool = true,
         address: String = "http://127.0.0.1:9119", _ customize: (MockHejoServer) -> Void = { _ in }
     ) async -> TerminalHarness {
         let server = MockHejoServer()

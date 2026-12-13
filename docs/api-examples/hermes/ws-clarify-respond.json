@@ -1,0 +1,26 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 10,
+      "method": "clarify.respond",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "execution_generation": 1,
+        "prompt_id": "prm_example_2",
+        "answer": "파랑"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 10,
+    "result": {
+      "status": "resolved",
+      "prompt_id": "prm_example_2"
+    }
+  }
+}

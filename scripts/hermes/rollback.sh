@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 되돌리기(작성·검토용). 순서:
-#   (a) 게이트 설정 해제(gate.sh disable)  (b) hermes plugins disable hejo_app  (c) hermes plugins enable hejo
+#   (a) 게이트 설정 파일 삭제(서비스도 (e)에서 내리므로 게이트 없는 서비스가 남지 않는다)  (b) hermes plugins disable hejo_app  (c) hermes plugins enable hejo
 #   (d) $HERMES_HOME/plugins/hejo_app 제거  (e) 서비스 해제
 # 백업 config.yaml 전체 복원은 --restore-config 를 줄 때만 한다(없으면 config.yaml을 덮어쓰지 않는다).
 # 플러그인 DB($HERMES_HOME/hejo_app/)와 실측용 hejo-test- 프로필은 지우지 않는다(사용자 결정 전).
@@ -23,10 +23,8 @@ if [ "$RESTORE" -eq 1 ]; then
 fi
 
 HERE=$(dirname "${BASH_SOURCE[0]}")
-# (a) 게이트 설정 해제
-if [ -f "$HERE/gate.sh" ]; then
-  bash "$HERE/gate.sh" disable || echo "경고: 게이트 해제가 실패했다(계속한다)"
-fi
+# (a) 게이트 설정 파일 삭제. 루프백 모드로 다시 등록하지 않는다((e)에서 서비스를 내린다).
+rm -f "${HERMES_HOME:?}/hejo_app/gate.env" && echo "gate.env 삭제됨"
 # (b) 새 플러그인 끄기, (c) 기존 플러그인 켜기. 이미 그 상태이거나 없으면 실패해도 계속한다.
 "$HERMES_BIN" plugins disable "$HEJO_PLUGIN_NAME" || echo "경고: $HEJO_PLUGIN_NAME 비활성화 명령이 실패했다(계속한다)"
 "$HERMES_BIN" plugins enable "$HEJO_OLD_PLUGIN_NAME" || echo "경고: $HEJO_OLD_PLUGIN_NAME 활성화 명령이 실패했다(계속한다)"

@@ -117,13 +117,13 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
 
 
 def test_dependencies_are_declared_for_hermes_compatible_versions():
-    """Python·fastapi 요구는 Hermes v0.21.5의 `requires-python`(>=3.11,<3.15)과 `web` 묶음 핀에 맞춘다(소스 확인 결과)."""
+    """Python·fastapi 요구는 기준 Hermes v1.0.2의 `requires-python`(>=3.11,<3.15)과 `web` 묶음 핀·기본 의존 websockets에 맞춘다(소스 확인 결과)."""
     import tomllib
 
     data = tomllib.loads((PLUGIN_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert data["project"]["requires-python"] == ">=3.11,<3.15"
     deps = " ".join(data["project"]["dependencies"])
-    assert "fastapi==0.133.1" in deps and "starlette==1.3.1" in deps
+    assert "fastapi==0.133.1" in deps and "starlette==1.9.0" in deps and "websockets==15.0.1" in deps
     assert not any(d.lower().startswith("pyyaml") for d in deps), "Hermes 환경에는 PyYAML이 없다: 런타임 의존에 넣지 않는다"
     assert any(d.startswith("httpx") for d in data["dependency-groups"]["dev"])  # HTTP 시험용
     assert (PLUGIN_ROOT / "uv.lock").is_file()

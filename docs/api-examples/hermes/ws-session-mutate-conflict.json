@@ -1,0 +1,33 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 15,
+      "method": "session.mutate",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "request_id": "mut_example_5",
+        "expected_revision": 2,
+        "expected_generation": 2,
+        "operation": "compress",
+        "payload": {}
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 15,
+    "error": {
+      "code": 4001,
+      "message": "revision_conflict",
+      "data": {
+        "reason": "revision_conflict",
+        "revision": 4,
+        "execution_generation": 4
+      }
+    }
+  }
+}

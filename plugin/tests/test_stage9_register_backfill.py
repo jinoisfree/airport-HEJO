@@ -8,11 +8,9 @@ import logging
 
 from fake_hermes import FakeHermes
 from harness import TestClock
-from hejo_app.adapter import GatewayAdapter
 from hejo_app.runner import HermesError
 from hejo_app.runtime import build_runtime
 from seed import Seeder
-from test_stage6_workspace import _FakeProjectsDb, _install_hermes_modules
 
 WS_A, WS_B = "/work/HEJO/alpha-dir", "/work/HEJO/beta-dir"
 
@@ -115,7 +113,7 @@ def test_every_profile_failing_still_starts(hermes_home, tmp_path):
         runtime.store.close()
 
 
-def test_restart_after_migration_repeats_the_same_calls_and_the_adapter_creates_each_folder_once(hermes_home, tmp_path, monkeypatch):
+def test_restart_after_migration_repeats_the_same_calls(hermes_home, tmp_path):
     paths = _seed(hermes_home, tmp_path, no_workspace=False)
     fake = FakeHermes.with_team()
     first = _start_without_default_folder(hermes_home, fake)
@@ -124,12 +122,4 @@ def test_restart_after_migration_repeats_the_same_calls_and_the_adapter_creates_
     second.store.close()
     calls = [(c["profile"], c["path"]) for c in fake.calls_of("register_project")]
     assert len(calls) == 6 and sorted(calls[:3]) == sorted(calls[3:])
-    # 어댑터가 멱등을 맡는다: 같은 폴더·프로필이 두 번 들어와도 Hermes 프로젝트 생성은 폴더마다 1회
-    db = _FakeProjectsDb()
-    _install_hermes_modules(monkeypatch, db)
-    adapter = GatewayAdapter()
-    for _ in range(2):
-        runtime = _start_without_default_folder(hermes_home, fake, adapter)
-        runtime.store.close()
-    assert sorted(c["primary_path"] for c in db.created) == sorted([paths["p_a"], paths["p_b"]])  # 프로필별 DB가 아니라 이 대역은 폴더로 구분
-    assert db.current_home == []
+    # 같은 폴더를 두 번 만들지 않는 멱등은 관리 어댑터가 맡는다(test_hermes_admin.test_register_project_creates_once_per_folder).

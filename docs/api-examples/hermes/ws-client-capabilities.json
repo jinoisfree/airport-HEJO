@@ -2,12 +2,9 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r1",
+      "id": 1,
       "method": "client.capabilities",
       "params": {
         "server_requests": true
@@ -17,13 +14,17 @@
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r1",
+    "id": 1,
     "result": {
       "server_requests": [
+        "approval",
         "clarify",
-        "approval"
+        "secret",
+        "sudo"
       ],
-      "declines_not_shown": true
+      "declines_not_shown": true,
+      "canonical_clarify_batch": true,
+      "client_activity": true
     }
   }
 }

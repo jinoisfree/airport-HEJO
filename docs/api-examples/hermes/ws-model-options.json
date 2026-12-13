@@ -1,0 +1,40 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 26,
+      "method": "model.options",
+      "params": {}
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 26,
+    "result": {
+      "providers": [
+        {
+          "slug": "example-provider",
+          "name": "Example Provider",
+          "is_current": true,
+          "models": [
+            "model-example-1",
+            "model-example-2"
+          ],
+          "total_models": 2,
+          "authenticated": true,
+          "capabilities": {
+            "model-example-1": {
+              "fast": false,
+              "reasoning": true
+            }
+          }
+        }
+      ],
+      "model": "model-example-1",
+      "provider": "example-provider"
+    }
+  }
+}

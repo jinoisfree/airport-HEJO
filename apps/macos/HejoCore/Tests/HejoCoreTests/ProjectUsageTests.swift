@@ -11,7 +11,7 @@ struct ProjectUsageTests {
     private func client(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     private let seoul = TimeZone(identifier: "Asia/Seoul")!
@@ -26,7 +26,7 @@ struct ProjectUsageTests {
         #expect(request.method == "GET")
         #expect(request.path == "/api/plugins/hejo_app/projects/proj_example_1/usage")
         #expect(request.queryItems == ["since": "2026-01-01T00:00:00+09:00"])
-        #expect(request.header("X-Hermes-Session-Token") == "tok_example_1")
+        #expect(request.header("Cookie") == "hermes_session_at=tok_example_1")
         #expect(usage == ProjectUsage(projectID: "proj_example_1", since: "2025-12-31T15:00:00Z", totalTokens: 412300, turns: 7))
     }
 

@@ -1,0 +1,26 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 27,
+      "method": "projects.create",
+      "params": {
+        "name": "웹사이트 개편",
+        "primary_path": "/example/workspace"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 27,
+    "result": {
+      "project": {
+        "id": "proj_hermes_example_1",
+        "name": "웹사이트 개편"
+      }
+    }
+  }
+}

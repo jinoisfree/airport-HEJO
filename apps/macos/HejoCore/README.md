@@ -17,7 +17,7 @@ HEJO 앱(HejoApp)이 쓰는 Swift 패키지다. Hermes 연결·인증·HTTP·SSE
 | 연결 한 번에 | `HejoConnector(credentialStore:).connect() -> ConnectionResult` (`state: ConnectionState`, `clients: HejoClients?`) |
 | 연결 상태(위쪽 막대) | `ConnectionState`: `.connected(ConnectionInfo)` / `.authRequired(AuthRequirement)` / `.disconnected(HejoError)` |
 | 로그인·해제 | `connector.login(provider:username:password:)`(게이트 모드), `connector.disconnect()` |
-| Hermes 표준 API | `HermesClient`: `status()`, `fetchSessionToken()`, `authProviders()`, `passwordLogin(...)`, `currentUser()`, `profiles()`, `verifyAuthentication(mode:)` |
+| Hermes 표준 API | `HermesClient`: `status()`, `authProviders()`, `passwordLogin(...)`, `currentUser()`, `profiles()`, `verifyAuthentication()`(비밀번호 로그인만, 게이트가 꺼진 Hermes는 `HejoError.passwordLoginRequired`) |
 | 플러그인 전 경로 | `PluginClient`: `health`, `projects`/`createProject`/`project`/`updateProject`/`deleteProject`, `addMembers`/`removeMember`/`setLead`/`clearLead`, `topics`/`createTopic`/`topic`/`archiveTopic`, `messages`/`sendMessage(topicID:text:to:)`, `pending`/`respond(pendingID:choice:)`/`respond(pendingID:answers:)`, `settings`/`updateSettings`, `models(agent:)`, `context`, `hireTemplates`/`hire`, `summary`, `events(since:)` |
 | 주소 감지 | `HermesDiscovery().probe() -> DiscoveryResult` (`.connectable` / `.authRequired` / `.failed`, 기본 `127.0.0.1:9119`) |
 | 인증 정보 | `CredentialStore` 프로토콜, `KeychainCredentialStore`(서비스 이름 상수 `hejo.app.credentials`), 시험용 `InMemoryCredentialStore` |

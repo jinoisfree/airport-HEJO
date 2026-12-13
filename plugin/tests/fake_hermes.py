@@ -28,6 +28,7 @@ from hejo_app.runner import (
     HermesProfile,
     HermesProfileExists,
     HermesUnavailable,
+    HermesUnsupported,
     ModelOption,
     ModelRef,
     OpenedSession,
@@ -204,27 +205,29 @@ class FakeHermes:
             "delta": example("hermes/ws-push-message-delta.json")["response"],
             "complete": example("hermes/ws-push-message-complete.json")["response"],
             "start": example("hermes/ws-push-message-start.json")["response"],
-            "cancel": example("hermes/ws-push-request-cancel.json")["response"],
         }
         self._session_create = example("hermes/ws-session-create.json")["response"]["result"]
+        self.toolsets_unsupported = False  # True면 툴셋 선택 표면이 없는 Hermes(-32601)
 
-        listed = example("hermes/profiles-list-ok.json")["response"]["profiles"]
+        listed = example("hermes/ws-profiles-list.json")["response"]["result"]["profiles"]
         self.profiles: dict[str, HermesProfile] = {
-            p["name"]: HermesProfile(p["name"], p["display_name"] or p["name"], p["role"], p["model"]) for p in listed
+            p["name"]: HermesProfile(p["name"], p["display_name"] or p["name"], p.get("role") or p.get("description") or None, p["model"]) for p in listed
         }
-        options = example("hermes/model-options-ok.json")["response"]
+        options = example("hermes/ws-model-options.json")["response"]["result"]
         provider = options["providers"][0]
         # 프로필별 모델 목록: (provider, provider_name, id, context_window, current)
         self.models: dict[str, list[ModelOption]] = {}
         self._model_provider = (provider["slug"], provider["name"], list(provider["models"]), options["model"])
-        # 툴셋: 이름 → configured. 예시의 web/browser 값을 쓰고, 템플릿이 쓰는 이름을 더한다(연결 필요: browser, code_execution).
-        base = {t["name"]: bool(t["configured"]) for t in example("hermes/toolsets-list-ok.json")["response"]}
+        # 툴셋: 이름 → configured. 이름은 예시(`profiles.describe`)에서 오고 연결 여부는 대역이 정한다
+        # (연결 필요: browser, code_execution). 템플릿이 쓰는 이름을 더한다.
+        base = {t["name"]: True for t in example("hermes/ws-profiles-describe.json")["response"]["result"]["toolsets"]}
         for name in ("file", "terminal", "memory", "todo", "clarify"):
             base.setdefault(name, True)
+        base["browser"] = False
         base["code_execution"] = False
         self.toolset_configured: dict[str, bool] = base
         self.profile_toolsets: dict[str, set[str]] = {}
-        skill_names = [s["name"] for s in example("hermes/skills-list-ok.json")["response"]] + ["arxiv"]
+        skill_names = ["example-skill-1", "arxiv"]  # 스킬 목록은 공개 모듈(`find_all_skills`)에서 오므로 와이어 예시가 없다
         self.skill_names: list[str] = skill_names
         self.profile_skills: dict[str, set[str]] = {}
 
@@ -262,6 +265,10 @@ class FakeHermes:
             raise HermesUnavailable("가짜 Hermes: 연결 불가")
 
     # -- HermesRunner -------------------------------------------------------------------------------------------
+    def compat_report(self) -> dict[str, Any]:
+        """`GET /health`의 `hermes`(계약 6절). 대역은 맞는 Hermes v1.0.2로 보인다."""
+        return {"status": "ok", "version": "1.0.2", "missing": []}
+
     def list_profiles(self) -> list[HermesProfile]:
         self._check_up()
         return list(self.profiles.values())
@@ -272,7 +279,7 @@ class FakeHermes:
             raise self.open_error
         if profile not in self.profiles:
             raise HermesError(f"없는 프로필: {profile}")
-        stored = f"{self._session_create['stored_session_id']}_{next(self._session_counter)}"
+        stored = f"{self._session_create['session_id']}_{next(self._session_counter)}"
         with self._lock:
             self.sessions[stored] = profile
         self._record("open_session", profile=profile, idempotency_key=idempotency_key, title=title, stored=stored, cwd=cwd)
@@ -390,22 +397,25 @@ class FakeHermes:
                     yield ev
             elif isinstance(step, Approval):
                 frame = copy.deepcopy(self._frames["approval"])
-                frame["id"] = f"srv_{next(self._rpc_counter)}"
-                frame["params"].update(
-                    request_id=step.request_id, tool_name=step.tool_name, command=step.command,
-                    description=step.description, pattern_key=step.pattern_key, choices=list(step.offers),
-                )
+                frame["params"]["payload"].update(prompt_id=step.request_id, command=step.command, description=step.description,
+                                                  choices=list(step.offers))
+                # 실제 Hermes는 허락 요청 앞에 그 도구의 `tool.start`를 낸다(도구 이름의 출처). 대역은 두 값을 허락 프레임에 실어 같은 결과를 낸다.
+                if step.tool_name is not None:
+                    frame["params"]["payload"]["tool_name"] = step.tool_name
+                if step.pattern_key is not None:
+                    frame["params"]["payload"]["pattern_key"] = step.pattern_key
                 for ev in translator.translate(frame):
                     yield ev
                 if step.cancel_reason:
-                    for ev in translator.translate(self._cancel_frame(frame["id"], "approval", step.cancel_reason)):
+                    for ev in translator.translate(self._cancel_frame(step.request_id, "approval", step.cancel_reason)):
                         yield ev
                 else:
                     await self._race(self._wait_response(step.request_id), intr)
             elif isinstance(step, Question):
                 frame = copy.deepcopy(self._frames["clarify"])
-                frame["id"] = step.request_id
-                frame["params"]["questions"] = step.questions
+                question = step.questions[0]
+                frame["params"]["payload"].update(prompt_id=step.request_id, question=question["question"], choices=question.get("choices"),
+                                                  multi_select=bool(question.get("multi_select", False)))
                 for ev in translator.translate(frame):
                     yield ev
                 if step.cancel_reason:
@@ -414,8 +424,7 @@ class FakeHermes:
                 else:
                     await self._race(self._wait_response(step.request_id), intr)
             elif isinstance(step, Cancel):
-                frame = copy.deepcopy(self._frames["cancel"])
-                frame["params"]["payload"].update(id=step.request_id, reason=step.reason)
+                frame = self._cancel_frame(step.request_id, "approval", step.reason)
                 for ev in translator.translate(frame):
                     yield ev
                 self._release(step.request_id, "cancelled")
@@ -434,10 +443,10 @@ class FakeHermes:
             for ev in await self._interrupted_events(translator, accumulated):
                 yield ev
 
-    def _cancel_frame(self, rpc_id: str, method: str, reason: str) -> dict[str, Any]:
-        frame = copy.deepcopy(self._frames["cancel"])
-        frame["params"]["payload"].update(id=rpc_id, method=method, reason=reason)
-        return frame
+    def _cancel_frame(self, request_id: str, method: str, reason: str) -> dict[str, Any]:
+        """요청이 응답 없이 닫힘. 대역은 이유가 실리는 `request.cancel` 이벤트로 낸다(실제 Hermes의 허락·질문은 `*.settled`로 닫힌다)."""
+        return {"jsonrpc": "2.0", "method": "event", "params": {"type": "request.cancel", "session_id": "local-example0000000000000001",
+                                                                "payload": {"id": request_id, "method": method, "reason": reason}}}
 
     def _event_frame(self, kind: str, payload: dict[str, Any], event_type: str | None = None) -> dict[str, Any]:
         frame = copy.deepcopy(self._frames[kind])
@@ -556,11 +565,15 @@ class FakeHermes:
 
     def list_toolsets(self, profile: str) -> list[Toolset]:
         self._check_up()
+        if self.toolsets_unsupported:
+            raise HermesUnsupported("profiles.describe: 이 Hermes에서 지원하지 않습니다.")
         enabled = self.profile_toolsets.get(profile, set())
         return [Toolset(n, c, n in enabled) for n, c in self.toolset_configured.items()]
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
         self._check_up()
+        if self.toolsets_unsupported:
+            raise HermesUnsupported("profiles.configure: 이 Hermes에서 지원하지 않습니다.")
         self._record("set_toolset", profile=profile, name=name, enabled=enabled)
         bucket = self.profile_toolsets.setdefault(profile, set())
         bucket.add(name) if enabled else bucket.discard(name)

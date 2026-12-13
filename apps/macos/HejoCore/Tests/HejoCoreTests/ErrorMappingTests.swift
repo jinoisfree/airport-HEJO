@@ -9,7 +9,7 @@ struct ErrorMappingTests {
     private func plugin(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     private func thrown(_ outcome: MockOutcome) async -> (HejoError?, Int) {
@@ -124,9 +124,9 @@ struct ErrorMappingTests {
             }()
             return (error, server)
         }()
-        #expect(server.requests.first?.header("X-Hermes-Session-Token") == "tok_example_1")
+        #expect(server.requests.first?.header("Cookie") == "hermes_session_at=tok_example_1")
         #expect(!"\(String(describing: error))".contains("tok_example_1"))
-        #expect(!"\(HermesCredential.sessionToken("tok_example_1"))".contains("tok_example_1"))
+        #expect(!"\(HermesCredential.sessionCookie("hermes_session_at=tok_example_1"))".contains("tok_example_1"))
         #expect(!"\(HermesCredential.sessionCookie("hermes_session_at=tok_example_1"))".contains("tok_example_1"))
     }
 

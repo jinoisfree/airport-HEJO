@@ -1,0 +1,31 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 17,
+      "method": "session.interrupt",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "execution_generation": 1
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 17,
+    "result": {
+      "ref": {
+        "profile_id": "$HERMES_HOME/profiles/atlas",
+        "session_id": "local-example0000000000000001"
+      },
+      "instance_id": "inst_example_1",
+      "authority_epoch": 1,
+      "revision": 3,
+      "execution_generation": 1,
+      "execution_state": "running"
+    }
+  }
+}

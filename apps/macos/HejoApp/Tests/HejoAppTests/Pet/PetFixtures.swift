@@ -8,9 +8,9 @@ import HejoCore
 
 enum PetFixtures {
     static func approval(_ id: String = "p1", topic: String = "t1", profile: String = "alpha", command: String = "rm -rf build\n두 번째 줄",
-                         description: String = "빌드 폴더 삭제") -> Pending {
+                         description: String = "빌드 폴더 삭제", choices: [ApprovalChoice] = ApprovalChoice.allCases) -> Pending {
         .approval(ApprovalPending(id: id, projectID: "pr1", topicID: topic, flightCode: "HJ101", profile: profile, deliveryID: "d1",
-                                  command: command, description: description, createdAt: "2026-12-11T00:00:00Z"))
+                                  command: command, description: description, choices: choices, createdAt: "2026-12-11T00:00:00Z"))
     }
     static func question(_ id: String = "q1", topic: String = "t1", profile: String = "alpha", choices: [String]? = ["예", "아니오"],
                          multiSelect: Bool = false) -> Pending {

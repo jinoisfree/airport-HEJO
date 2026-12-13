@@ -681,12 +681,36 @@ def check_customer_channel_route(where, d):
         fail(where, "customer_channel_in_use의 details가 {profile(요청값), project_id(다른 프로젝트)}가 아니다")
 
 
+HERMES_STATUS_VALUES = ("ok", "incompatible", "unknown")
+
+
 def check_health_schema(where, d):
-    """10단계: /health의 schema_version은 3(스키마 2→3 이행)."""
+    """/health 성공 예시: schema_version은 3(10단계 스키마 2→3 이행), hermes는 {status, version, missing}(hejo-v1-5, 계약 6절)."""
     path, st, resp = d.get("path"), d.get("status"), d.get("response")
     if d.get("method") == "GET" and path == MOUNT_PREFIX + "/health" and is_int(st) and 200 <= st <= 299:
         if not (isinstance(resp, dict) and resp.get("schema_version") == 3):
             fail(where, "/health 성공 예시의 schema_version이 3이 아니다")
+        hermes = resp.get("hermes") if isinstance(resp, dict) else None
+        if not isinstance(hermes, dict) or set(hermes) != {"status", "version", "missing"}:
+            fail(where, "/health 성공 예시의 hermes가 {status, version, missing} 객체가 아니다")
+            return
+        if hermes["status"] not in HERMES_STATUS_VALUES:
+            fail(where, "/health의 hermes.status가 ok·incompatible·unknown 중 하나가 아니다")
+        if hermes["version"] is not None and not (isinstance(hermes["version"], str) and hermes["version"]):
+            fail(where, "/health의 hermes.version이 비지 않은 문자열이나 null이 아니다")
+        missing = hermes["missing"]
+        if not (isinstance(missing, list) and all(isinstance(m, str) and m for m in missing)):
+            fail(where, "/health의 hermes.missing이 문자열 목록이 아니다")
+        elif hermes["status"] == "incompatible" and not missing:
+            fail(where, "/health의 hermes.status가 incompatible인데 missing이 비었다")
+
+
+def check_no_loopback_token(where, d):
+    """hejo-v1-5: 루프백 접속(세션 토큰 헤더)은 계약에서 없어졌다(1.2절). 예시 요청은 로그인 쿠키만 쓴다."""
+    request = d.get("request") if isinstance(d, dict) else None
+    headers = request.get("headers") if isinstance(request, dict) else None
+    if isinstance(headers, dict) and any(str(k).lower() == "x-hermes-session-token" for k in headers):
+        fail(where, "예시 요청에 루프백 세션 토큰 헤더(X-Hermes-Session-Token)가 있다")
 
 
 def contract_error_codes(lines):
@@ -947,6 +971,7 @@ def main():
                     check_stage7_shapes(w, examples[rel])
                     check_customer_channel_route(w, examples[rel])
                     check_health_schema(w, examples[rel])
+                    check_no_loopback_token(w, examples[rel])
                     if rel.startswith("plugin/") and codes is not None and isinstance(examples[rel], dict):
                         check_error_codes_listed(w, examples[rel], codes)
                 elif listed[rel][0] == "event" and isinstance(examples[rel], dict):

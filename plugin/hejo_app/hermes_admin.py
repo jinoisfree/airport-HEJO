@@ -1,0 +1,239 @@
+"""실제 Hermes 관리 어댑터: `HermesAdmin`(runner.py)을 공개 모듈과 공유 게이트웨이 RPC로 구현한다(계약 1.4절·2절).
+
+- 고용: 게이트웨이 `profiles.create`(장부 `keep-host-wide`).
+- 직원 설정 읽기·쓰기·스킬: 공개 `hermes_cli.config`·`tools.skills_tool`. 그 프로필의 홈을 `hermes_constants.set_hermes_home_override`로
+  지정한 **별도 스레드**에서 부른다(요청 스레드의 범위를 건드리지 않는다).
+- 툴셋·직원 기본 모델·Hermes 프로젝트 등록: 선택 표면(`profiles.describe`·`profiles.configure`·`projects.for_cwd`·`projects.create`,
+  장부 `undecided`). `-32601`이면 `HermesUnsupported`(그 기능만 '이 Hermes에서 지원 안 함').
+
+Hermes 모듈은 함수 안에서만 지연 import한다.
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+from .hermes_gateway import GatewayPool, RpcError, profile_home, unavailable
+from .runner import (
+    AgentConfigSnapshot,
+    HermesConfirmationRequired,
+    HermesError,
+    HermesProfileExists,
+    ModelRef,
+    Skill,
+    Toolset,
+)
+
+APPROVAL_MODES = ("manual", "smart", "off")
+DEFAULT_APPROVAL_MODE = "smart"      # Hermes 기본값(config_defaults `approvals.mode`)
+DEFAULT_APPROVAL_TIMEOUT = 300       # Hermes 기본값(config_defaults `approvals.timeout`, 초)
+
+
+def _in_profile_home(profile: str, work: Callable[[Path], Any]) -> Any:
+    """`work(홈)`을 그 프로필 홈 범위의 새 스레드에서 부른다. 새 스레드는 요청 스레드의 문맥 변수를 물려받지 않는다."""
+    home = profile_home(profile)
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            from hermes_constants import reset_hermes_home_override, set_hermes_home_override  # type: ignore[import-not-found]
+        except ImportError as exc:
+            box["error"] = unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed")
+            box["error"].__cause__ = exc
+            return
+        try:
+            token = set_hermes_home_override(str(home))
+        except Exception as exc:  # noqa: BLE001 - 범위를 바꿀 수 없으면 Hermes 오류다
+            box["error"] = HermesError(f"프로필 범위를 지정하지 못했습니다: {type(exc).__name__}")
+            return
+        try:
+            box["value"] = work(home)
+        except BaseException as exc:  # noqa: BLE001 - 호출한 스레드에서 다시 올린다
+            box["error"] = exc
+        finally:
+            reset_hermes_home_override(token)
+
+    thread = threading.Thread(target=run, name="hejo-profile-scope", daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _normalize_mode(mode: Any) -> str:
+    """Hermes `approval.context._normalize_approval_mode`와 같다: YAML `false`→`off`, `true`→`manual`, 모르는 값→`manual`."""
+    if mode is False:
+        return "off"
+    if mode is True:
+        return "manual"
+    if isinstance(mode, str) and mode.strip().lower() in APPROVAL_MODES:
+        return mode.strip().lower()
+    return "manual"
+
+
+class HermesAdminAdapter:
+    """`HermesAdmin` 구현. 세션 어댑터와 같은 연결 계층(`GatewayPool`)을 쓴다."""
+
+    def __init__(self, pool: GatewayPool) -> None:
+        self.pool = pool
+
+    # -- 고용 --------------------------------------------------------------------------------------------------
+    def create_profile(self, name: str, *, description: str | None) -> None:
+        params: dict[str, Any] = {"name": name, "clone_from": "default"}
+        if description:
+            params["description"] = description
+        try:
+            self.pool.call("default", "profiles.create", params)
+        except RpcError as exc:
+            if str(exc.data.get("type") or "") == "FileExistsError":
+                raise HermesProfileExists(str(exc)) from exc
+            raise
+
+    # -- 툴셋(선택 표면) -----------------------------------------------------------------------------------------
+    def _describe(self, profile: str) -> dict[str, Any]:
+        data = self.pool.call("default", "profiles.describe", {"name": profile})
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _available_toolsets() -> dict[str, bool]:
+        """연결 여부(`configured`): 공개 `tools.registry.registry.get_available_toolsets()`의 `available`."""
+        try:
+            from tools.registry import registry  # type: ignore[import-not-found]
+
+            table = registry.get_available_toolsets()
+        except Exception:  # noqa: BLE001 - 보조 정보: 모르면 연결됐다고 보지 않는다
+            return {}
+        return {str(k): bool(v.get("available")) for k, v in table.items() if isinstance(v, dict)} if isinstance(table, dict) else {}
+
+    def list_toolsets(self, profile: str) -> list[Toolset]:
+        rows = self._describe(profile).get("toolsets") or []
+        available = self._available_toolsets()
+        return [Toolset(name=str(t["name"]), configured=available.get(str(t["name"]), False), enabled=bool(t.get("enabled")))
+                for t in rows if isinstance(t, dict) and t.get("name")]
+
+    def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
+        current = {str(t["name"]) for t in self._describe(profile).get("toolsets") or [] if isinstance(t, dict) and t.get("enabled")}
+        wanted = (current | {name}) if enabled else (current - {name})
+        result = self.pool.call("default", "profiles.configure", {"name": profile, "enabled_toolsets": sorted(wanted)}) or {}
+        if not (result.get("applied") or {}).get("toolsets", False):
+            raise HermesError("Hermes가 툴셋 변경을 적용하지 못했습니다.")
+
+    # -- 스킬(공개 모듈) -----------------------------------------------------------------------------------------
+    def list_skills(self, profile: str) -> list[Skill]:
+        def work(_home: Path) -> list[Skill]:
+            from hermes_cli.config import load_config  # type: ignore[import-not-found]
+            from tools.skills_tool import find_all_skills  # type: ignore[import-not-found]
+
+            disabled = (load_config().get("skills") or {}).get("disabled") or []
+            disabled = {str(s).lower() for s in disabled} if isinstance(disabled, list) else set()
+            names = sorted({str(s["name"]) for s in find_all_skills(skip_disabled=True) if isinstance(s, dict) and s.get("name")})
+            return [Skill(name=n, enabled=n.lower() not in disabled) for n in names]
+
+        return self._public(profile, work)
+
+    def set_skill(self, profile: str, name: str, enabled: bool) -> None:
+        def work(home: Path) -> None:
+            from hermes_cli.config import atomic_config_write, read_user_config_raw  # type: ignore[import-not-found]
+
+            path = home / "config.yaml"
+            raw = read_user_config_raw(path)
+            data = copy.deepcopy(dict(raw))
+            skills = data.get("skills") if isinstance(data.get("skills"), dict) else {}
+            disabled = [str(s) for s in skills.get("disabled") or [] if isinstance(skills.get("disabled"), list)]
+            keep = [s for s in disabled if s.lower() != name.lower()]
+            if not enabled:
+                keep.append(name)
+            data["skills"] = {**skills, "disabled": sorted(set(keep))}
+            atomic_config_write(path, data)
+
+        self._public(profile, work)
+
+    # -- 직원 설정(공개 모듈 + 선택 표면) ---------------------------------------------------------------------------
+    def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
+        def work(_home: Path) -> AgentConfigSnapshot:
+            from hermes_cli.config import load_config  # type: ignore[import-not-found]
+
+            config = load_config()
+            section = config.get("model")
+            section = section if isinstance(section, dict) else {"default": section} if isinstance(section, str) else {}
+            model_id = str(section.get("default") or "").strip()
+            model = ModelRef(provider=str(section.get("provider") or ""), id=model_id) if model_id else None
+            agent = config.get("agent") if isinstance(config.get("agent"), dict) else {}
+            raw_effort = agent.get("reasoning_effort")
+            if raw_effort is False:
+                reasoning: str | None = "none"  # YAML `false` = 추론 끔(Hermes `parse_reasoning_effort`)
+            else:
+                reasoning = (str(raw_effort).strip().lower() or None) if isinstance(raw_effort, str) else None
+            approvals = config.get("approvals") if isinstance(config.get("approvals"), dict) else {}
+            timeout = approvals.get("timeout", DEFAULT_APPROVAL_TIMEOUT)
+            timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) else DEFAULT_APPROVAL_TIMEOUT
+            return AgentConfigSnapshot(model=model, reasoning=reasoning,
+                                       approvals_mode=_normalize_mode(approvals.get("mode", DEFAULT_APPROVAL_MODE)), approvals_timeout=timeout)
+
+        return self._public(profile, work)
+
+    def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
+        params: dict[str, Any] = {"name": profile, "model": model, "provider": provider}
+        if confirm:
+            params["confirm_expensive_model"] = True
+        result = self.pool.call("default", "profiles.configure", params) or {}
+        if result.get("confirm_required"):
+            raise HermesConfirmationRequired(str(result.get("confirm_message") or "확인이 필요한 변경입니다."))
+        if not (result.get("applied") or {}).get("model", False):
+            raise HermesError("Hermes가 모델을 바꾸지 못했습니다.")
+
+    def update_config(self, profile: str, patch: dict[str, Any]) -> None:
+        """그 프로필 `config.yaml`을 있는 그대로 읽어 `patch`를 깊게 합쳐 저장한다(공개 `atomic_config_write`, 주석 보존).
+        `None`은 Hermes 기본값 표기(빈 문자열)로 보낸다. **`model` 키는 받지 않는다**(`ValueError`): 모델은 `set_model`로만 바꾼다."""
+        if "model" in patch:
+            raise ValueError("update_config는 model 키를 보내지 않습니다(모델은 set_model로만 바꿉니다).")
+
+        def blank(node: Any) -> Any:
+            if node is None:
+                return ""
+            return {k: blank(v) for k, v in node.items()} if isinstance(node, dict) else node
+
+        def work(home: Path) -> None:
+            from hermes_cli.config import atomic_config_write, read_user_config_raw  # type: ignore[import-not-found]
+
+            path = home / "config.yaml"
+            data = _deep_merge(copy.deepcopy(dict(read_user_config_raw(path))), blank(patch))
+            atomic_config_write(path, data)
+
+        self._public(profile, work)
+
+    # -- Hermes 프로젝트 등록(선택 표면) ------------------------------------------------------------------------------
+    def register_project(self, profile: str, name: str, path: str) -> None:
+        """같은 폴더가 이미 그 프로필의 Hermes 프로젝트면 건너뛰고, 아니면 만든다. 실패는 호출한 쪽이 경고만 남긴다."""
+        found = self.pool.call(profile, "projects.for_cwd", {"cwd": path}) or {}
+        project = found.get("project") if isinstance(found, dict) else None
+        if isinstance(project, dict) and path in {str(project.get("primary_path") or ""), *(
+                str(f.get("path") or "") for f in project.get("folders") or [] if isinstance(f, dict))}:
+            return
+        self.pool.call(profile, "projects.create", {"name": name, "primary_path": path})
+
+    # -- 공통 ----------------------------------------------------------------------------------------------------
+    def _public(self, profile: str, work: Callable[[Path], Any]) -> Any:
+        """공개 모듈 호출을 그 프로필 범위에서 하고, Hermes 쪽 예외를 `HermesError`로 바꾼다(종류만 남긴다)."""
+        try:
+            return _in_profile_home(profile, work)
+        except (HermesError, ValueError):
+            raise
+        except ImportError as exc:
+            raise unavailable("Hermes를 import할 수 없습니다.", "hermes_import_failed") from exc
+        except Exception as exc:  # noqa: BLE001 - Hermes 설정 오류의 종류만 올린다(값·경로는 올리지 않는다)
+            raise HermesError(f"Hermes 설정을 다루지 못했습니다: {type(exc).__name__}") from exc

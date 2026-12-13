@@ -5,7 +5,8 @@ HEJO. 터미널 앱이 부르는 Hermes 대시보드 플러그인이다. 프로�
 `docs/api-examples/`는 그 일부다. 이 폴더는 그 계약의 구현(갈래 B)이다.
 
 - 플러그인 id는 `hejo_app`이다(기존 `hejo`·`conduit_push`와 겹치지 않는다).
-- Hermes 본체와 이 호스트의 기존 플러그인은 수정하지 않는다. Hermes 웹 API는 소비만 한다.
+- Hermes 본체와 이 호스트의 기존 플러그인은 수정하지 않는다. Hermes는 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws`
+  `hermes-gateway-v1`)으로만 만난다. 목록 원본은 `hejo_app/hermes_surface.json`이고 기준 Hermes는 공식 `v1.0.2` 이상이다(계약 1.7절).
 - 개인 데이터는 이 폴더에 없다. 대화 원본은 `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 플러그인 소유, 시작 프로필 기준 고정)에만 생긴다.
 
 ## 폴더 구성
@@ -25,16 +26,20 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     routing.py status.py      받는 직원·편명 / 주제·직원·프로젝트 상태 판정
     context_attach.py         다른 직원 발화를 맥락으로 붙이기(상수 CONTEXT_ATTACH_MAX_CHARS)
     settings.py hire.py       (주제, 직원) 설정 / 역할 템플릿(templates.json)과 고용
-    runner.py                 HermesRunner·HermesAdmin 인터페이스(계약 2절)와 타입
-    gateway_frames.py         Hermes 프레임 ↔ TurnEvent 변환(순수 함수)
-    adapter.py                실제 Hermes 어댑터(유일한 Hermes import, 함수 안 지연 import) — 3단계 실측 확인(U3)
+    runner.py                 HermesRunner·HermesAdmin·CustomerSessionReader 인터페이스(계약 2절)와 타입
+    hermes_surface.json       기대는 Hermes 공개 표면 선언(경계 시험·실행 중 호환 확인·업데이트 전 검사기가 읽는다)
+    hermes_gateway.py         공유 게이트웨이 연결 계층: 프로필별 attach 티켓 → /api/ws, describe 확인, 재연결, 호환 결과(/health hermes)
+    adapter.py                HermesRunner 구현(세션·턴·허락·질문·설정·첨부, 함수 안 지연 import)
+    hermes_admin.py           HermesAdmin 구현(고용·직원 설정·스킬은 공개 모듈, 툴셋·기본 모델·프로젝트 등록은 선택 표면 RPC)
+    customer_reader.py        CustomerSessionReader 구현(공개 저장 인터페이스 persistence_assembly, 읽기 전용)
+    gateway_frames.py         hermes-gateway-v1 이벤트 ↔ TurnEvent 변환(순수 함수)
     customer_channel.py       고객 채널(10단계): 연결 프로필의 Hermes 고객 세션 발견 → 주제, 카드·글 가져오기, 5초 주기 작업
     format_guide.py           직원 답 서식 안내(10단계 추가 7): 첫 전달 안내 문구·`format_guide` 설정·표시 열
     skills/format/SKILL.md    공용 서식 스킬(`hejo_app:format`). 루트 `__init__.py`의 `register(ctx)`가 `ctx.register_skill`로 등록
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
-  tests/                      pytest (가짜 Hermes `fake_hermes.py`, 계약 예시 시험 `test_contract_examples.py`)
-  pyproject.toml, uv.lock     fastapi·starlette는 Hermes v0.21.5 web 묶음 핀(0.133.1·1.3.1)에 맞춘다
+  tests/                      pytest (가짜 Hermes `fake_hermes.py`, 가짜 공유 게이트웨이 `fake_gateway.py`, 계약 예시 시험 `test_contract_examples.py`)
+  pyproject.toml, uv.lock     fastapi·starlette·websockets는 Hermes v1.0.2 핀(0.133.1·1.9.0·15.0.1)에 맞춘다
 ```
 
 ## 시험
@@ -42,39 +47,41 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
 저장소 최상위에서:
 
 ```
-uv run --directory plugin --with pytest python -m pytest -q tests
+uv run --directory plugin --with pytest python -m pytest -q -rs tests
 ```
 
 - 모든 시험은 임시 `HOME`·`HERMES_HOME`에서만 돈다. 실제 홈의 `.hermes`를 열거나(`open`·`os.stat`·`os.listdir`·`sqlite3.connect` 등)
-  쓰면 `tests/home_guard.py`가 즉시 실패시킨다(방어 자체도 시험한다). 실제 Hermes를 import·설치·실행하지 않고 실제 포트를 열지 않는다(ASGI 클라이언트).
+  쓰면 `tests/home_guard.py`가 즉시 실패시킨다(방어 자체도 시험한다). 실제 Hermes를 import·설치·실행하지 않는다. 세션 어댑터 시험은 `127.0.0.1` 임의 포트의
+  가짜 공유 게이트웨이(`tests/fake_gateway.py`, Hermes v1.0.2 OpenRPC의 닫힌 파라미터 키로 요청을 검사)에 실제 WebSocket으로 붙는다.
+- 실제 Hermes(공식 `v1.0.2` 복제본, 임시 홈, 가짜 모델)로 도는 시험은 `bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2`가 맡는다.
 - `test_contract_examples.py`는 `docs/api-examples/plugin/`의 HTTP 예시를 공개 라우터에 실제로 보내 상태 코드·응답 키 집합·값 종류를
   대조하고, 라우터가 등록한 (메서드, 경로) 집합을 계약 경로 표와 양방향으로 맞춘다. 예시 수가 달라지면 실패한다.
-- 고객 채널(10단계) 로직은 읽기 인터페이스 뒤의 가짜 구현(`tests/fake_customers.py`)으로 시험해 기본 시험이 덮는다. 실제 `hermes_state.SessionDB`와
-  team-kit `conduit_chat`을 쓰는 시험(`test_stage10_real_library.py`)은 라이브러리 위치를 환경 변수로 받을 때만 돈다(없으면 건너뜀):
-  `HEJO_HERMES_AGENT_DIR`(Hermes 소스 루트), `HEJO_TEAMKIT_LIB`(team-kit `lib` 폴더). Hermes가 의존하는 패키지(`ruamel.yaml`)가 필요하면
-  `uv run --directory plugin --with pytest --with ruamel.yaml ...`처럼 준다. 읽기 허용 폴더는 읽기만 되고 `.pyc`도 쓰지 않는다(`home_guard.allow_read_only`).
+- 고객 채널(10단계) 로직은 읽기 인터페이스 뒤의 가짜 구현(`tests/fake_customers.py`)으로, 실제 읽기 구현은 공개 저장 인터페이스 대역
+  (`tests/test_customer_reader.py`)으로 시험한다. 실제 Hermes 저장소로 만든 고객 세션 읽기는 업데이트 전 검사기의 시나리오가 확인한다.
 - 예시의 `cur_example_*` 커서는 자리표시자라 시험이 같은 목록의 실제 만료 커서로 바꿔 보낸다.
 
 ## 설계 선택
 
-- **Hermes 경계**: 나머지 코드는 `HermesRunner`·`HermesAdmin`(runner.py)만 쓴다. 동기 메서드는 `asyncio.to_thread`로 부른다(어댑터가 자기 서버를
-  루프백으로 부르는 경우 이벤트 루프가 막히지 않게). 시험은 `tests/fake_hermes.py`의 `FakeHermes`가 `docs/api-examples/hermes/`의 프레임을
-  어댑터와 같은 변환(`gateway_frames.FrameTranslator`)으로 흘린다.
-- **세션 고정**: (주제, 직원)의 Hermes 세션은 `topic_sessions.hermes_session_id`(저장한 `stored_session_id`)와 `session.resume`으로 이어 간다.
-  `idempotency_key`(= `topic_sessions.id`)는 생성 요청 중복 방지용이고 영구 고정의 근거가 아니다(계약 1.5절).
+- **Hermes 경계**: 나머지 코드는 `HermesRunner`·`HermesAdmin`·`CustomerSessionReader`(runner.py)만 쓴다. 동기 메서드는 `asyncio.to_thread`로
+  부르고, 연결 계층은 자기 스레드의 이벤트 루프에서 돈다. 시험은 `tests/fake_hermes.py`의 `FakeHermes`가 `docs/api-examples/hermes/ws-push-*.json`의
+  프레임을 어댑터와 같은 변환(`gateway_frames.FrameTranslator`)으로 흘린다.
+- **라우트 경로 변수**: `profile`이라는 이름을 쓰지 않는다(`{agent_profile}`). Hermes가 플러그인 라우트마다 붙이는 범위 의존성이 같은 이름의 값을
+  프로필 범위로 읽기 때문이다(v1.0.2 실행 확인). URL 모양은 계약 그대로다.
+- **세션 고정**: (주제, 직원)의 Hermes 세션은 `topic_sessions.hermes_session_id`(공유 게이트웨이의 `session_id`)와 `session.resume`으로 이어 간다.
+  `request_id`(= `topic_sessions.id`)는 생성 요청 중복 방지용이고 영구 고정의 근거가 아니다(계약 1.5절). 옛 경로로 만든 세션도 같은 id로 이어 쓴다.
 - **받는 직원**: `to`가 멘션의 유일한 출처 → 마지막으로 답을 끝낸 현재 멤버 → 담당 → `no_recipient`. 끝난 순서는 초 단위 `completed_at` 대신 정수 `completed_ord`로 가린다.
 - **이벤트**: `message.delta`도 `<epoch>-<seq>` 번호를 쓰지만 보관·재생하지 않는다. 방출은 이벤트 루프 스레드 하나에서 한다.
 
 ## 고객 채널(10단계) 동작 요약
 
-- 프로젝트에 `customer_channel = {profile, sources}`를 연결하면(`PUT /projects/{id}/customer-channel`) 플러그인이 **그 프로필의 Hermes `state.db`를 읽기 전용으로**
-  (`HermesCustomerSessions`, `hermes_state.SessionDB(read_only=True)`) 5초마다 읽어 고객 세션마다 주제 하나를 만들고(뿌리 세션·source·cwd 실경로가 작업 폴더와 같음),
+- 프로젝트에 `customer_channel = {profile, sources}`를 연결하면(`PUT /projects/{id}/customer-channel`) 플러그인이 **그 프로필의 Hermes 세션 저장소를 읽기 전용으로**
+  (`PersistenceCustomerSessions`, 공개 `persistence_assembly.open_persistence_reader`) 5초마다 읽어 고객 세션마다 주제 하나를 만들고(뿌리 세션·source·cwd 실경로가 작업 폴더와 같음),
   고객 채널이 턴 밖에서 붙인 카드·글(`display_metadata.customer_delivery_id`가 있는 assistant 행)을 직원 메시지로 가져온다(`messages.hermes_message_uid`로 중복 방지).
   **연결 시점 기준(보완 1)**: 서버가 연결할 때 정한 `connected_at`(`projects.customer_connected_at`) 이후(`timestamp ≥ connected_at`)의 고객 행이 하나 이상 있는 세션만 주제가 되고, 그 시각 이후의 행만 가져온다.
   같은 프로필의 재PUT은 값을 옮기지 않고, 프로필 변경·끊은 뒤 재연결은 새로 정한다. 열은 시작할 때마다 열 유무로 보고 더한다(`Store._ensure_customer_connected_at`).
 - 주기 작업은 이벤트 루프 안에서 도는 asyncio 작업이다. 실제 어댑터 경로에서는 `get_runtime()`을 이벤트 루프 안에서 처음 부르는 순간(= 첫 요청) 시작하며 바로 한 번 돌고
   그 뒤 주기로 돈다. 읽기는 스레드(`asyncio.to_thread`)에서, 플러그인 DB 쓰기·이벤트 방출은 루프 스레드에서 `await` 없이 한다. 한 주기·한 프로젝트·한 주제의 실패는 가둔다.
-- 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 `session.resume {session_id: <뿌리 id>, profile}`로 이어 쓴다.
+- 사장의 글·버튼은 기존 `POST /topics/{id}/messages` 그대로다. 묶인 (주제, 직원) 세션은 어댑터가 그 프로필의 게이트웨이 연결에서 `session.resume {session_id: <뿌리 id>}`로 이어 쓴다.
 - 로그에는 고객 이름·제목·글을 쓰지 않는다(세션 id 앞 8자·행 id·개수·사유 코드만).
 
 ## 서식 안내와 공용 서식 스킬(10단계 추가 7) 동작 요약
@@ -87,16 +94,12 @@ uv run --directory plugin --with pytest python -m pytest -q tests
 - 서버 설정 `format_guide`(기본 true)는 `meta`의 `format_guide`("1"·"0")이고 `GET·PUT /settings`가 읽고 쓴다(PUT은 부분 저장, 불리언이 아니면 400 `invalid_value`).
 - 실제 Hermes 라이브러리로 스킬 조회를 보려면 `HEJO_HERMES_AGENT_DIR`(Hermes 소스 루트)를 주고 `uv run --directory plugin --with pytest --with ruamel.yaml --with pyyaml ...`로 돌린다(없으면 건너뜀).
 
-## 3단계 실측 결과 (실제 Hermes v0.21.5 웹앱, 루프백 모드, 2026-12-11)
+## 기준 Hermes와 업데이트 전 검사
 
-| 가정 | 결과 |
-| --- | --- |
-| 1 U3 어댑터 연결 방식(`tui_gateway.server.dispatch` 직접 호출) | 확인: 프로필 지정 세션 생성·턴·완료·`config.set`(설정 적용)·컨텍스트 보고가 동작 |
-| 2 허락·질문 프레임 | 확인: 허락 요청→`deny`→Hermes가 명령 거부, 질문 요청→응답→직원 재개, 같은 요청 재응답 `409` |
-| 3 표준 REST 루프백(프로필 고용) | 확인(루프백). 게이트 모드의 REST 인증은 [미검증] |
-| 4 마운트 | 확인: `plugins.enabled`에 `hejo_app`만 넣으면 `/api/plugins/hejo_app/…`에 마운트(`GET /health` 200) |
-| 5 DB 위치 | 확인: `$HERMES_HOME/hejo_app/hejo.db` |
-| 6 컨텍스트 한도 | 확인: `source: hermes_usage`, 사용 토큰·한도가 돌아온다 |
-| 7 U1 | 변함없음: `Accept edits`·`Plan`은 저장만 하고 `applied:false` |
-| 8 SSE | 확인: `retry:`·`id:`·`event:`·`data:`가 오고 `since` 재생은 `message.delta` 없이 그 뒤 이벤트만, 다른 `epoch`는 `410`. 이 호스트의 기본 모델 제공자는 증분을 내지 않아 `message.delta`가 0개 |
-| U5 명시적 `null` 뒤 이미 적용된 세션이 기본으로 돌아가는지 | [미확인]: 플러그인은 비운 값을 다시 지정하지 않을 뿐이다 |
+- 기준은 Hermes 공식 정식 릴리스 `v1.0.2` 이상이다. 이 플러그인은 수정본 기능에 기대지 않는다.
+- Hermes를 올리기 전에 `bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> --report <저장소 밖 파일>`을 돌린다. 정적 검사(선언 파일 대
+  후보의 `plugin_api.json`·OpenRPC·메서드 장부)와 실제 시험(임시 홈·가짜 모델·비밀번호 로그인 게이트웨이에서 HEJO 시나리오, 옛 경로 세션 연속성,
+  `hermes plugins validate`)을 하고 항목마다 PASS/FAIL을 적는다. 절차는 `scripts/hermes/README.md`.
+- 실행 중에는 `GET /health`의 `hermes {status, version, missing}`이 호환 확인 결과다. `incompatible`이면 세션 경로가 `hermes_unavailable`로 즉시 실패한다.
+- 직원 프로필의 세션은 그 프로필을 서비스하는 공유 게이트웨이가 있어야 한다(기본 멀티플렉서 `gateway.multiplex_profiles`). 플러그인은 게이트웨이를
+  시작하지 않는다(`attach`에 `--start`를 주지 않는다).

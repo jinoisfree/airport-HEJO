@@ -15,7 +15,7 @@ private func okBody() throws -> String {
 }
 
 private func client(_ server: MockServer) -> PluginClient {
-    PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+    PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
 }
 
 /// 한 번 호출하고 던져진 시작 실패를 돌려준다(성공하면 `nil`).

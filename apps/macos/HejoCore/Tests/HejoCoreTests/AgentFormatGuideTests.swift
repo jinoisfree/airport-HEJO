@@ -20,7 +20,7 @@ struct AgentFormatGuideTests {
     private func client(_ outcome: MockOutcome) -> (PluginClient, MockServer) {
         let server = MockServer()
         server.stub(outcome)
-        return (PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport), server)
+        return (PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport), server)
     }
 
     private func jsonBody(_ request: RecordedRequest) throws -> [String: Any] {

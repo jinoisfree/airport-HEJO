@@ -115,6 +115,10 @@ def test_hermes_modules_are_not_imported_by_the_plugin():
     """실제 Hermes를 import하지 않는다(어댑터도 import 시점에는 Hermes가 필요 없다)."""
     import hejo_app.adapter  # noqa: F401
     import hejo_app.api  # noqa: F401
+    import hejo_app.customer_reader  # noqa: F401
+    import hejo_app.hermes_admin  # noqa: F401
+    import hejo_app.hermes_gateway  # noqa: F401
 
-    loaded = [m for m in sys.modules if m.split(".")[0] in {"hermes_cli", "tui_gateway", "hermes_constants", "agent", "hermes"}]
+    roots = {"hermes_cli", "tui_gateway", "hermes_constants", "agent", "hermes", "persistence", "persistence_assembly", "tools", "gateway"}
+    loaded = [m for m in sys.modules if m.split(".")[0] in roots]
     assert loaded == []

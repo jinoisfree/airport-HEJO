@@ -114,9 +114,10 @@ struct PluginSettingsAPI: SettingsServerAPI {
 
     func serverStatus() async throws -> ServerStatusInfo {
         guard let status = await hermesStatus() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
-        let contract = (try? await client().health().contractVersion) ?? "알 수 없음"
+        let health = try? await client().health()
         return ServerStatusInfo(
-            hermesVersion: status.version, contractVersion: contract, loginMode: status.authRequired ? "gate" : "loopback")
+            hermesVersion: status.version, contractVersion: health?.contractVersion ?? "알 수 없음", loginMode: "gate",
+            hermesCompat: ServerStatusInfo.compatText(health?.hermes))
     }
 
     // MARK: 변환
@@ -198,5 +199,20 @@ final class TerminalConnectionSwitcher: ConnectionSwitching {
     func presentLogin() {
         openTerminal()
         model.reconnect()
+    }
+}
+
+extension ServerStatusInfo {
+    /// `/health`의 `hermes`를 연결 탭의 한 줄로. 값은 플러그인이 정한 표면 이름만 담고 비밀·경로는 없다.
+    static func compatText(_ hermes: HermesCompatibility?) -> String {
+        guard let hermes else { return "알 수 없음(플러그인이 알리지 않음)" }
+        let version = hermes.version.map { " · v\($0)" } ?? ""
+        switch hermes.status {
+        case .ok: return "맞음" + version
+        case .unknown: return "확인 전" + version
+        case .incompatible:
+            let missing = hermes.missing.isEmpty ? "" : " · 빠짐: " + hermes.missing.joined(separator: ", ")
+            return "맞지 않음" + version + missing
+        }
     }
 }
