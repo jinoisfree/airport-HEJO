@@ -1,0 +1,31 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/studio/packages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "kind": "tool",
+        "name": "daily-report",
+        "version": "1.0.0",
+        "description": "일일 보고",
+        "features": [
+          "보고"
+        ],
+        "dependencies": [],
+        "service": "reports",
+        "scopes": [
+          "read"
+        ],
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents/atlas/studio/connections",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [],
+    "revision": 0
+  }
+}

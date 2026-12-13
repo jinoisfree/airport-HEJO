@@ -160,6 +160,10 @@
 - **압축 계보 읽기.** 공개 저장 인터페이스로 읽는다(16절): 뿌리 판정은 `store.lineage.lineage(id)[0] == id`, 기록은 `store.lineage.chain(root)`(뿌리부터 tip까지)의 세그먼트마다 `store.messages.read_transcript(segment, TranscriptRead(view=DISPLAY))`의 `as_wire_row()`이고 `_compressed_summary` 행은 건너뛰며 `message_uid`(없으면 행 `id`)로 중복을 없앤다(`conduit_chat._history`와 같은 결과).
 - **카드 보드 필드는 team-kit `conduit_chat.customer_card`가 만드는 것을 읽은 부분집합이다(소스).** 5절 `CustomerCard`. `conduit_show` 도구 자체와 Conduit 카드 스키마 전체는 읽기 허용 범위 밖이라 읽지 않았다. 그래서 계약은 모르는 `type`·`kind`·`role`·`tone`·키를 무시하고 그릴 수 없으면 `markdown`으로 대신 보이게 한다.
 
+### 1.9.1 개발실 선택 표면
+
+공개 PluginContext.register_tool로 hejo_studio 도구 하나를 등록한다. list, read_skill, invoke는 핸들러의 session_id 문맥과 profile_name, 홈, 활성 전달을 대조한 뒤 현재 부여 버전을 읽는다. 호출 인자에 프로필이나 세션을 받지 않는다. 신원 확인 실패 시 거부하며 미지원 시 기존 기능은 유지한다.
+
 ### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
 
 근거는 Hermes 소스다(`hermes_cli/plugins.py`, `hermes_cli/plugins_discovery.py`, `tools/skills_tool.py`, `tools/skills_tool_plugin.py`). 경로는 그 저장소 루트 기준이다.
@@ -368,6 +372,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/config` | GET | 직원 기본 설정 조회(기본 모델·추론·승인 모드·시간 제한·툴셋·스킬) | `plugin/agent-config-get-ok.json` | `plugin/agent-config-get-not-found.json` |
 | `/agents/{profile}/config` | PUT | 직원 기본 설정 부분 저장 `{model?, reasoning?, approvals?, format_guide?, confirm?}` → 같은 모양(확인이 필요하면 409 `confirmation_required`) | `plugin/agent-config-put-ok.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json`, `plugin/agent-config-put-format-guide-off.json`, `plugin/agent-config-put-format-guide-null.json` | `plugin/agent-config-put-confirmation-required.json`, `plugin/agent-config-put-invalid.json`, `plugin/agent-config-put-model-null.json`, `plugin/agent-config-put-format-guide-invalid.json` |
+| `/studio/packages` | GET | 공유 패키지 목록 | `plugin/studio-packages-get-ok.json` | `plugin/studio-packages-get-error.json` |
+| `/studio/packages` | POST | 검증된 버전 등록 | `plugin/studio-packages-post-ok.json` | `plugin/studio-packages-post-error.json` |
+| `/agents/{profile}/studio/grants` | GET | 부여 목록 | `plugin/studio-grants-get-ok.json` | `plugin/studio-grants-get-error.json` |
+| `/agents/{profile}/studio/grants` | PUT | 버전 변경 | `plugin/studio-grants-put-ok.json` | `plugin/studio-grants-put-error.json` |
+| `/agents/{profile}/studio/connections` | GET | 사용 범위 | `plugin/studio-connections-get-ok.json` | `plugin/studio-connections-get-error.json` |
+| `/agents/{profile}/studio/connections` | PUT | 범위 동의 | `plugin/studio-connections-put-ok.json` | `plugin/studio-connections-put-error.json` |
+| `/agents/{profile}/studio/connections` | DELETE | 연결 철회 | `plugin/studio-connections-delete-ok.json` | `plugin/studio-connections-delete-error.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
@@ -446,6 +457,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
 
 ## 6. 경로별 규칙
+
+**개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
+
+grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반환한다. 변경 시 현재 revision 필수, 변경 성공 시 1 증가한 전체 목록을 반환한다. grants PUT의 action은 grant, update, rollback, revoke다. version은 목표 버전이며 revoke는 현재 버전이다. previous는 직전 버전 또는 null이다. connections PUT은 service별 scopes를 별도 동의로 교체한다. DELETE는 예제처럼 JSON 본문에 service와 revision을 보내 해당 연결을 철회한다. 변경은 인증과 별도로 서버가 확인한 사용자 동의에 묶는다. 도구 부여로 계정 접근을 얻지 않는다. 충돌 409, 입력 오류 422, 권한 부족 403, 대상 없음 404, 중계 불가 503 studio_unavailable. 실패 시 기존 상태를 유지한다.
 
 요청·응답의 정확한 예는 경로 표의 예시 파일이 원본이다. 여기에는 규칙만 적는다. 오류 코드는 12절.
 
@@ -865,6 +880,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
+| `studio_unavailable` | 503 | 개발실 중계 불가 | 개발실 연결 확인 |
 | `hermes_unavailable` | 503 | 플러그인이 Hermes 표준 API·세션에 연결 못 함 | 서버 연결 문제 |
 | `hermes_error` | 502 | Hermes가 오류로 응답 | 서버 오류 |
 | `db_unavailable` | 503 | 플러그인 DB를 열 수 없음 | 서버 오류 |
@@ -964,6 +980,20 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/agent-config-put-reasoning-null.json` | http | false | 추론 되돌리기 null(200, 다시 읽은 reasoning이 null) |
 | `plugin/agent-skill-put-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/agent-skill-put-ok.json` | http | false | 스킬 켜기 |
+| `plugin/studio-packages-get-ok.json` | http | false | 공유 패키지 목록 성공 |
+| `plugin/studio-packages-get-error.json` | http | false | 공유 패키지 목록 연동 불가 |
+| `plugin/studio-packages-post-ok.json` | http | false | 검증된 버전 등록 성공 |
+| `plugin/studio-packages-post-error.json` | http | false | 검증된 버전 등록 연동 불가 |
+| `plugin/studio-grants-get-ok.json` | http | false | 부여 목록 성공 |
+| `plugin/studio-grants-get-error.json` | http | false | 부여 목록 연동 불가 |
+| `plugin/studio-grants-put-ok.json` | http | false | 버전 변경 성공 |
+| `plugin/studio-grants-put-error.json` | http | false | 버전 변경 연동 불가 |
+| `plugin/studio-connections-get-ok.json` | http | false | 사용 범위 성공 |
+| `plugin/studio-connections-get-error.json` | http | false | 사용 범위 연동 불가 |
+| `plugin/studio-connections-put-ok.json` | http | false | 범위 동의 성공 |
+| `plugin/studio-connections-put-error.json` | http | false | 범위 동의 연동 불가 |
+| `plugin/studio-connections-delete-ok.json` | http | false | 연결 철회 성공 |
+| `plugin/studio-connections-delete-error.json` | http | false | 연결 철회 연동 불가 |
 | `plugin/agent-toolset-put-invalid.json` | http | false | Hermes 목록에 없는 툴셋 이름(400 invalid_value, details.field name) |
 | `plugin/agent-toolset-put-ok.json` | http | false | 툴셋 끄기(configured 함께 돌려줌) |
 | `plugin/agents-get-not-found.json` | http | false | Hermes에 없는 직원(404) |

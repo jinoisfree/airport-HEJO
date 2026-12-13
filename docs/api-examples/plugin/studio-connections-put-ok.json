@@ -1,0 +1,30 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/studio/connections",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "service": "reports",
+      "scopes": [
+        "read"
+      ],
+      "revision": 0
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "service": "reports",
+        "scopes": [
+          "read"
+        ]
+      }
+    ],
+    "revision": 1
+  }
+}
