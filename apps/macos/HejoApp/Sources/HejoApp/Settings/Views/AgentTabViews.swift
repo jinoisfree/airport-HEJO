@@ -85,6 +85,110 @@ private struct HireSheet: View {
     }
 }
 
+// 포커스가 있는 선택기에서만 방향키를 처리한다. 텍스트 편집과 다른 설정의 키는 가로채지 않는다.
+private final class StudioSegments: NSSegmentedControl {
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    override func keyDown(with event: NSEvent) {
+        guard isEnabled, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              event.keyCode == 123 || event.keyCode == 124 else {
+            super.keyDown(with: event)
+            return
+        }
+        let next = selectedSegment + (event.keyCode == 124 ? 1 : -1)
+        guard (0..<segmentCount).contains(next), isEnabled(forSegment: next) else { return }
+        selectedSegment = next
+        sendAction(action, to: target)
+        NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+}
+
+private struct StudioTabs<Item: Equatable>: NSViewRepresentable {
+    let name: String
+    let identifier: String
+    let items: [Item]
+    let title: (Item) -> String
+    @Binding var selection: Item
+    @Environment(\.isEnabled) private var enabled
+
+    @MainActor final class Coordinator: NSObject {
+        var select: ((Int) -> Void)?
+        @objc func changed(_ sender: NSSegmentedControl) { select?(sender.selectedSegment) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> StudioSegments {
+        let control = StudioSegments(labels: items.map(title), trackingMode: .selectOne,
+                                     target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        control.setAccessibilityLabel(name)
+        control.setAccessibilityIdentifier(identifier)
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: StudioSegments, context: Context) {
+        control.isEnabled = enabled
+        control.selectedSegment = items.firstIndex(of: selection) ?? -1
+        context.coordinator.select = { index in
+            if items.indices.contains(index) { selection = items[index] }
+        }
+    }
+}
+
+/// 창 기준 좌표로 끌기 시작점과 이동량을 계산한다.
+private struct StudioDividerInput: NSViewRepresentable {
+    let width: CGFloat
+    let resize: (CGFloat) -> Void
+    let reset: () -> Void
+    let step: (Int) -> Void
+
+    final class Input: NSView {
+        var actions: StudioDividerInput?
+        private var start: CGFloat?
+        override var acceptsFirstResponder: Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+
+        override func mouseDown(with event: NSEvent) {
+            window?.makeFirstResponder(self)
+            if event.clickCount == 2 {
+                start = nil
+                actions?.reset()
+            } else if let actions {
+                start = actions.width - event.locationInWindow.x
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if let start { actions?.resize(start + event.locationInWindow.x) }
+        }
+
+        override func mouseUp(with event: NSEvent) { start = nil }
+
+        override func keyDown(with event: NSEvent) {
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+                super.keyDown(with: event)
+                return
+            }
+            switch event.keyCode {
+            case 123: actions?.step(-1)
+            case 124: actions?.step(1)
+            case 36: actions?.reset()
+            default: super.keyDown(with: event)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Input {
+        let view = Input()
+        view.focusRingType = .exterior
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ view: Input, context: Context) { view.actions = self }
+}
+
 private enum AgentSection: String, CaseIterable {
     case basic = "기본 설정"
     case library = "공유 라이브러리"
@@ -96,7 +200,6 @@ struct AgentsTabView: View {
     @SettingsLocal private var section = AgentSection.basic
     @SettingsLocal private var showingDevelopment = false
     @SettingsLocal private var split: CGFloat = 0.47
-    @GestureState private var drag: CGFloat = 0
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
     @ObservedObject var activity: EmployeeSettingsActivity
@@ -116,16 +219,17 @@ struct AgentsTabView: View {
             let compact = width < 890
             let available = width - 24
             let base = min(available - 440, max(425, available * split))
-            let leftWidth = compact ? width : min(available - 440, max(425, base + drag))
+            let leftWidth = compact ? width : base
             let rightWidth = compact ? width : width - leftWidth - 24
             VStack(spacing: 0) {
                 if compact {
-                    Picker("작업 화면", selection: $showingDevelopment) {
-                        Text(SettingsTab.agents.menuTitle).tag(false)
-                        Text("AI 개발실").tag(true)
-                    }
-                    .labelsHidden().pickerStyle(.segmented).padding(12)
-                    .accessibilityIdentifier("settings.agents.pane")
+                    StudioTabs(name: "작업 화면", identifier: "settings.agents.pane", items: [false, true],
+                               title: { $0 ? "AI 개발실" : SettingsTab.agents.menuTitle },
+                               selection: Binding(get: { showingDevelopment }, set: { value in
+                                   showingDevelopment = value
+                                   navigation.target = nil
+                               }))
+                        .padding(12)
                 }
                 // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
                 HStack(spacing: 0) {
@@ -136,18 +240,15 @@ struct AgentsTabView: View {
                         Divider()
                             .overlay { Capsule().fill(.secondary).frame(width: 4, height: 36) }
                             .frame(width: 24)
-                            .contentShape(Rectangle())
-                            .gesture(DragGesture(coordinateSpace: .global)
-                                .updating($drag) { value, state, _ in state = value.translation.width }
-                                .onEnded { split = min(available - 440, max(425, base + $0.translation.width)) / available })
-                            .onTapGesture(count: 2) { split = 0.47 }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("에이전트 관리 너비")
-                            .accessibilityValue("\(Int(leftWidth))포인트")
-                            .accessibilityAdjustableAction { direction in
-                                let step: CGFloat = direction == .increment ? 24 : -24
-                                split = min(available - 440, max(425, base + step)) / available
-                            }
+                            .accessibilityHidden(true)
+                            .overlay(StudioDividerInput(width: leftWidth,
+                                resize: { split = min(available - 440, max(425, $0)) / available },
+                                reset: { split = 0.47 }, step: { adjust($0, available: available) }))
+                            .help("좌우 방향키 또는 드래그로 너비 조절, Return 또는 두 번 클릭으로 초기화")
+                            .background(ResizeCursorArea(cursor: .resizeLeftRight, accessibility:
+                                ChatWidthAccessibility(label: "에이전트 관리 너비", chat: leftWidth,
+                                    range: 425...(available - 440),
+                                    adjust: { adjust($0, available: available) })))
                     }
                     StudioDevelopmentView(model: model)
                         .id(model.profile)
@@ -187,6 +288,12 @@ struct AgentsTabView: View {
         .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
     }
 
+    private func adjust(_ steps: Int, available: CGFloat) {
+        let maximum = available - 440
+        let start = min(maximum, max(425, available * split))
+        split = min(maximum, max(425, start + CGFloat(steps) * TerminalColumnLayout.adjustStep)) / available
+    }
+
     private var management: some View {
         SettingsPage {
             SettingsCard("Hermes 프로필") {
@@ -212,11 +319,11 @@ struct AgentsTabView: View {
                 if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
             }
-            Picker("관리 항목", selection: $section) {
-                ForEach(AgentSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .labelsHidden().pickerStyle(.segmented)
-            .accessibilityIdentifier("settings.agents.section")
+            StudioTabs(name: "관리 항목", identifier: "settings.agents.section", items: AgentSection.allCases,
+                       title: { $0.rawValue }, selection: Binding(get: { section }, set: { value in
+                           section = value
+                           navigation.target = nil
+                       }))
             if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
             switch section {
             case .basic:
