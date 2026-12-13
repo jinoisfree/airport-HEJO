@@ -23,7 +23,10 @@ struct GuestJob: Codable {
     }
 
     static func parse(_ data: Data) throws -> GuestJob {
-        guard data.count <= StudioVM.limit else { throw IsolationError.protocolViolation }
+        guard data.count <= StudioVM.limit,
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == ["id", "phase", "prompt", "model", "reasoning", "mode", "files"]
+        else { throw IsolationError.protocolViolation }
         let job = try JSONDecoder().decode(Self.self, from: data)
         guard ["plan","plan-review","implement","test","result-review"].contains(job.phase),
               ["read-only","approval","full-access"].contains(job.mode),
@@ -41,7 +44,9 @@ private struct ImageManifest: Decodable {
     struct Component: Decodable {
         let source, version, sha256: String
     }
-    let kernel, root, paseo, provider: Component
+    let kernel, root: Component
+    let paseo, provider, observer: Component?
+    let purpose: String?
 
     static func digest(_ url: URL) throws -> String {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
@@ -59,7 +64,7 @@ private struct ImageManifest: Decodable {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    static func verified() throws -> (URL, URL) {
+    static func verified(tool: Bool) throws -> (URL, URL) {
         let app = Bundle.main.executableURL!.deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         var bundle: SecStaticCode?
@@ -73,18 +78,50 @@ private struct ImageManifest: Decodable {
               let task = SecTaskCreateFromSelf(nil),
               SecTaskCopyValueForEntitlement(task, "com.apple.security.virtualization" as CFString, nil) as? Bool == true
         else { throw IsolationError.signature }
-        let pin = try String(contentsOf: app.appendingPathComponent("Contents/Resources/StudioImage.sha256"),
+        let resource = tool ? "StudioToolImage.sha256" : "StudioImage.sha256"
+        let pin = try String(contentsOf: app.appendingPathComponent("Contents/Resources/" + resource),
                              encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                appropriateFor: nil, create: false)
-            .appendingPathComponent("Studio/Images")
+        let base: URL
+        if tool {
+            base = URL(fileURLWithPath: "/private/var/db/hejo-studio/ToolImages")
+            var entry = base
+            while entry.path != "/" {
+                var info = stat()
+                guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                      info.st_uid == 0, info.st_mode & 0o022 == 0 else { throw IsolationError.image }
+                entry.deleteLastPathComponent()
+            }
+            for name in ["manifest.json", "Image", "root.img"] {
+                var info = stat()
+                guard lstat(base.appendingPathComponent(name).path, &info) == 0,
+                      info.st_uid == 0, info.st_mode & S_IFMT == S_IFREG,
+                      info.st_mode & 0o222 == 0, info.st_nlink == 1,
+                      name != "manifest.json" || info.st_size <= 16384 else { throw IsolationError.image }
+            }
+        } else {
+            base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: false)
+                .appendingPathComponent("Studio/Images")
+        }
         let descriptor = base.appendingPathComponent("manifest.json")
         let data = try Data(contentsOf: descriptor)
         guard data.count <= 16384, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == pin
         else { throw IsolationError.image }
         let manifest = try JSONDecoder().decode(Self.self, from: data)
-        for item in [manifest.kernel, manifest.root, manifest.paseo, manifest.provider] {
-            guard !item.source.isEmpty, !item.version.isEmpty, item.sha256.count == 64
+        var components = [manifest.kernel, manifest.root]
+        if tool {
+            guard manifest.purpose == "tool-v1", let observer = manifest.observer,
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  Set(object.keys) == ["purpose", "kernel", "root", "observer"] else { throw IsolationError.image }
+            components.append(observer)
+        } else {
+            guard manifest.purpose == nil, let paseo = manifest.paseo, let provider = manifest.provider
+            else { throw IsolationError.image }
+            components += [paseo, provider]
+        }
+        for item in components {
+            guard !item.source.isEmpty, !item.version.isEmpty,
+                  item.sha256.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
             else { throw IsolationError.image }
         }
         let kernel = base.appendingPathComponent("Image"), root = base.appendingPathComponent("root.img")
@@ -98,10 +135,29 @@ public enum StudioVM {
     static let limit = 2 << 20
 
     @MainActor public static func run(_ request: Data) async throws -> Data {
-        let job = try GuestJob.parse(request)
+        try await boot(.development(GuestJob.parse(request)))
+    }
+
+    // 인증된 서버 전송 전용. 개발 헬퍼의 표준 입력에서는 선택할 수 없다.
+    @MainActor public static func runTool(_ request: Data) async throws -> Data {
+        try await boot(.tool(ToolRequest.parse(request)))
+    }
+
+    enum Job: Sendable {
+        case development(GuestJob)
+        case tool(ToolRequest)
+
+        var isTool: Bool {
+            if case .tool = self { return true }
+            return false
+        }
+        var port: UInt32 { isTool ? 4051 : 4050 }
+    }
+
+    @MainActor private static func boot(_ job: Job) async throws -> Data {
         #if arch(arm64)
         guard VZVirtualMachine.isSupported else { throw IsolationError.unsupported }
-        let (kernel, root) = try ImageManifest.verified()
+        let (kernel, root) = try ImageManifest.verified(tool: job.isTool)
         let configuration = VZVirtualMachineConfiguration()
         let loader = VZLinuxBootLoader(kernelURL: kernel)
         loader.commandLine = "root=/dev/vda ro quiet panic=1"
@@ -126,7 +182,7 @@ public enum StudioVM {
             var connection: VZVirtioSocketConnection?
             while connection == nil && ContinuousClock.now < deadline {
                 try Task.checkCancellation()
-                connection = try? await socket.connect(toPort: 4050)
+                connection = try? await socket.connect(toPort: job.port)
                 if connection == nil { try await Task.sleep(for: .milliseconds(250)) }
             }
             guard let connection else { throw IsolationError.timeout }
@@ -156,7 +212,7 @@ public enum StudioVM {
         let files: [String: Data]
     }
 
-    private static func exchange(_ job: GuestJob, fd: Int32) async throws -> Data {
+    static func exchange(_ request: Job, fd: Int32) async throws -> Data {
         var one: Int32 = 1
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
               setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4) == 0 else { throw IsolationError.devices }
@@ -182,12 +238,20 @@ public enum StudioVM {
             let prefix = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
             _ = try await transfer(prefix + data, writing: true)
         }
-        func receive() async throws -> Data {
+        func receive(maximum: Int = limit) async throws -> Data {
             let header = try await transfer(Data(count: 4), writing: false)
             let length = header.reduce(0) { $0 * 256 + Int($1) }
-            guard (1...limit).contains(length) else { throw IsolationError.protocolViolation }
+            guard (1...maximum).contains(length) else { throw IsolationError.protocolViolation }
             return try await transfer(Data(count: length), writing: false)
         }
+        if case .tool(let tool) = request {
+            try await send(tool.probe(ready: false))
+            let ready = try await receive(maximum: 512)
+            guard ready == (try tool.probe(ready: true)) else { throw IsolationError.protocolViolation }
+            try await send(tool.payload)
+            return try tool.checkedResult(await receive(maximum: 512 * 1024))
+        }
+        guard case .development(let job) = request else { throw IsolationError.protocolViolation }
         let encoder = JSONEncoder()
         try await send(encoder.encode(Hello(kind: "probe", id: job.id, mode: job.mode,
                                            phase: job.phase, model: job.model, reasoning: job.reasoning)))

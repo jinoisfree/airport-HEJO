@@ -1,16 +1,23 @@
 """서버의 검증 자료와 설치본을 함께 확인한다. 호스트에서 패키지 코드를 불러오지 않는다."""
 from __future__ import annotations
 
-import hashlib
+import base64
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Callable
 
 from ..errors import ApiError
 from . import evidence, trust
+from .bridge import _canonical, _digest
 from .bundle import read_bundle
 from .guard import require
-from .service import trusted, validate_manifest
+from .service import matches, trusted, validate_manifest
+
+
+_OUTPUT_LIMIT = 65536
+_REQUEST_LIMIT = 2 * 1024 * 1024
+_RESPONSE_LIMIT = 512 * 1024
 
 
 @dataclass(frozen=True)
@@ -21,12 +28,42 @@ class ToolJob:
     files: tuple[tuple[str, bytes], ...]
     input: str
 
+    def request(self) -> bytes:
+        identifier = uuid.UUID(self.id)
+        require(identifier.version == 4 and str(identifier) == self.id, 503)
+        require(matches(self.commit, "[a-f0-9]{40}"), 503)
+        require(isinstance(self.input, str) and len(self.input) <= 8192, 503)
+        files = {path: base64.b64encode(data).decode("ascii") for path, data in self.files}
+        require(len(files) == len(self.files) and _digest(_canonical(files)) == self.sha256, 503)
+        data = _canonical(dict(kind="tool-v1", id=self.id, commit=self.commit,
+                               sha256=self.sha256, input=self.input, files=files))
+        require(len(data) <= _REQUEST_LIMIT, 503)
+        return data
+
+
+def _unique_result(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), 503)
+    return result
+
 
 class LocalPackages:
     """격리 실행기는 서버 시작 주체만 제공한다. 기본 구성에서는 도구 호출을 거부한다."""
 
     def __init__(self, isolated_runner: Callable[[ToolJob], dict] | None = None):
         self._runner = isolated_runner
+
+    @classmethod
+    def with_transport(cls, exchange: Callable[[bytes], bytes]) -> LocalPackages:
+        require(callable(exchange), 503)
+
+        def invoke(job: ToolJob) -> dict:
+            reply = exchange(job.request())
+            require(isinstance(reply, bytes) and len(reply) <= _RESPONSE_LIMIT, 503)
+            return json.loads(reply.decode("utf-8"), object_pairs_hook=_unique_result,
+                              parse_constant=lambda _: require(False, 503))
+
+        return cls(invoke)
 
     @staticmethod
     def _load(key):
@@ -68,11 +105,11 @@ class LocalPackages:
                 and result["writersStopped"] is True
                 and type(result["exitCode"]) is int and result["exitCode"] == 0, 503)
         output = result["output"]
-        require(isinstance(output, str) and len(output) <= 65536, 503)
+        require(isinstance(output, str) and len(output) <= _OUTPUT_LIMIT, 503)
         try:
             encoded = output.encode("utf-8")
         except UnicodeError:
             require(False, 503)
-        require(len(encoded) <= 65536 and hashlib.sha256(encoded).hexdigest() == result["outputSHA256"], 503)
+        require(len(encoded) <= _OUTPUT_LIMIT and _digest(encoded) == result["outputSHA256"], 503)
         require(check_access() == record, 403)
         return {"version": record["version"], "output": output}
