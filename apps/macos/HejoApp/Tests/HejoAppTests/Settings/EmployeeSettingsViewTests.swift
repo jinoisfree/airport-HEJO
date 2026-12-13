@@ -1,0 +1,66 @@
+import Testing
+@testable import HejoApp
+
+@MainActor
+@Suite struct EmployeeSettingsViewTests {
+    @Test func selectionAndWritesAreExclusiveAcrossReentry() async throws {
+        let first = FakeSettingsAPI.sampleConfig()
+        var second = first
+        second.approvals = SettingsApprovalValues(mode: .manual, timeout: 120)
+        second.model = AgentModelRef(provider: "sample", id: "writer")
+        second.reasoning = "high"
+        second.toolsets[0].enabled = true
+        second.skills[0].enabled = true
+        let api = FakeSettingsAPI(configs: ["mira": first, "writer": second])
+        let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())
+        let hire = AgentHireModel(api: api, agents: model)
+        let activity = EmployeeSettingsActivity()
+        let page = AgentsTabView(model: model, hire: hire, activity: activity)
+        await page.activity.run { await model.loadAgents() }?.value
+        #expect(model.config == first)
+
+        let selection = page.activity.run { await model.select("writer") }
+        let reopened = AgentsTabView(model: model, hire: hire, activity: activity)
+        #expect(reopened.activity.busy)
+        let stale = reopened.activity.run { await model.setSkill("notes", enabled: false) }
+        #expect(stale == nil)
+        await selection?.value
+        #expect(model.profile == "writer")
+        #expect(model.config == second)
+        #expect(api.requests(containing: "PUT").isEmpty)
+
+        let save = reopened.activity.run { _ = await model.setApprovalTimeout("180") }
+        let switchDuringSave = page.activity.run { await model.select("mira") }
+        #expect(switchDuringSave == nil)
+        await save?.value
+        #expect(!activity.busy)
+        #expect(api.requests(containing: "PUT") == ["PUT /agents/writer/config approvals.timeout=180 confirm=false"])
+        await page.activity.run { await model.select("mira") }?.value
+        #expect(model.config == first)
+    }
+
+    @Test func cancellationAndFailedSaveLeaveOtherEmployeeUnchanged() async throws {
+        let initial = FakeSettingsAPI.sampleConfig()
+        let api = FakeSettingsAPI(configs: ["mira": initial, "writer": initial])
+        let prompt = MockConfirmation()
+        prompt.answers = [false]
+        let model = AgentSettingsModel(api: api, confirmation: prompt)
+        let activity = EmployeeSettingsActivity()
+        await model.loadAgents()
+        await activity.run { await model.select("writer") }?.value
+        await activity.run { await model.setApprovalMode(.off) }?.value
+        #expect(prompt.asked.count == 1)
+        #expect(api.requests(containing: "PUT").isEmpty)
+        #expect(model.config == initial)
+
+        api.agentConfigWriteFailure = .failed(message: "저장 실패")
+        await activity.run { await model.setReasoning("high") }?.value
+        #expect(model.message == "저장 실패")
+        #expect(model.config == initial)
+        #expect(api.requests(containing: "PUT") == ["PUT /agents/writer/config reasoning=high confirm=false"])
+        await activity.run { await model.select("mira") }?.value
+        #expect(model.profile == "mira")
+        #expect(model.message == nil)
+        #expect(model.config == initial)
+    }
+}

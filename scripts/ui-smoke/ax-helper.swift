@@ -28,17 +28,17 @@
 //   ax-helper increment|decrement <pid> <질의...>  조절 가능 요소에 AXIncrement/AXDecrement(L2 손잡이). 동작이 없으면 4
 //   ax-helper drag <pid> <x> <y> <dx> <dy> 화면 좌표에서 마우스 끌기(CGEvent, 펫 끌기용 — AX 동작이 없는 끌기). 시작점이 이 앱 창이 아니면 5
 //   ax-helper close-window <pid> <n>       n번째 창의 닫기 단추를 누름
-//   ax-helper close-titled <pid> <제목>    제목이 정확히 일치하는 창의 닫기 단추를 누름(없으면 1)
 //
 // 질의 토큰(공백으로 구분된 인자, 모두 일치해야 함):
 //   role=AXButton            역할 일치(여러 개는 role=AXTextField|AXTextArea)
+//   id=식별자                AXIdentifier가 정확히 일치
 //   text=정확히              AXTitle·AXDescription·AXValue·AXHelp·AXIdentifier·AXPlaceholderValue 중 하나가 정확히 일치
 //   text~부분                위 속성 중 하나에 부분 문자열 포함
 //   enabled=1                활성인 것만
 //   nth=2                    일치하는 것 중 2번째(1부터). nth=-1은 마지막
 //   window=N                 N번째 창 안에서만 찾음(1부터, 기본은 앱 전체)
-//   after=라벨               글자(AXStaticText·AXHeading)가 정확히 라벨인 요소 '뒤'(트리 순서)에 있는 것만. 설정 창의 Picker·입력칸·스위치는
-//                            자기 라벨이 앞쪽 형제 글자로만 노출되므로 `role=AXPopUpButton after=테마`처럼 찾는다(첫 라벨 뒤 첫 일치가 가장 가까운 것).
+//   label=라벨               요소 자체 또는 바로 앞 글자로 표시되는 설정 컨트롤 라벨
+//   after=라벨               글자(AXStaticText·AXHeading)가 정확히 라벨인 요소 '뒤'(트리 순서)에 있는 것만. 예: `role=AXStaticText after=Hermes 버전`
 //
 // 개인정보: 비밀번호 값은 표준 입력으로만 받고 어디에도 출력하지 않는다. tree는 AXSecureTextField 값을 가린다.
 import AppKit
@@ -79,11 +79,13 @@ func actions(_ element: AXUIElement) -> [String] {
 
 struct Query {
     var role: String?
+    var identifier: String?
     var exact: [String] = []
     var contains: [String] = []
     var enabledOnly = false
     var nth = 1
     var window: Int?
+    var label: String?
     var after: String?
     /// 펫 창도 찾기 대상에 넣는다(`pet=1`). 기본은 뺀다: 펫 버튼 라벨(`hejo · … · 내 답 필요 N개`)과 접힌 말풍선 라벨(`HJ003 · 이륙 · … · 터미널 열기`)이
     /// 터미널 버튼의 글자 일부 조건(`text~내 답 필요`, `text~HJ003 `)에 먼저 걸려, 펫을 누르면 터미널이 닫혀 버리기 때문이다(10단계 보완, 펫이 터미널보다 한 단계 위).
@@ -94,11 +96,13 @@ func parseQuery(_ tokens: [String]) -> Query {
     var query = Query()
     for token in tokens {
         if token.hasPrefix("role=") { query.role = String(token.dropFirst(5)) }
+        else if token.hasPrefix("id=") { query.identifier = String(token.dropFirst(3)) }
         else if token.hasPrefix("text=") { query.exact.append(String(token.dropFirst(5))) }
         else if token.hasPrefix("text~") { query.contains.append(String(token.dropFirst(5))) }
         else if token == "enabled=1" { query.enabledOnly = true }
         else if token.hasPrefix("nth=") { query.nth = Int(token.dropFirst(4)) ?? 1 }
         else if token.hasPrefix("window=") { query.window = Int(token.dropFirst(7)) }
+        else if token.hasPrefix("label=") { query.label = String(token.dropFirst(6)) }
         else if token.hasPrefix("after=") { query.after = String(token.dropFirst(6)) }
         else if token == "pet=1" { query.includePet = true }
         else { fail("알 수 없는 질의 토큰: \(token)") }
@@ -115,6 +119,7 @@ func texts(of element: AXUIElement) -> [String] {
 
 func matches(_ element: AXUIElement, _ query: Query) -> Bool {
     if let role = query.role, !role.split(separator: "|").map(String.init).contains(stringAttr(element, kAXRoleAttribute as String) ?? "") { return false }
+    if let identifier = query.identifier, stringAttr(element, kAXIdentifierAttribute as String) != identifier { return false }
     if query.enabledOnly, let enabled = attr(element, kAXEnabledAttribute as String) as? Bool, !enabled { return false }
     if !query.exact.isEmpty || !query.contains.isEmpty {
         let all = texts(of: element)
@@ -165,8 +170,19 @@ func findAll(_ pid: pid_t, _ query: Query) -> [AXUIElement] {
     let targets = query.includePet || ProcessInfo.processInfo.environment["HEJO_AX_INCLUDE_PET"] == "1" ? all : all.filter { !isPetWindow($0) }
     for root in targets {
         var seenLabel = query.after == nil   // after= 가 있으면 라벨 글자를 지난 뒤부터만 센다(창마다 새로 시작)
+        var precedingLabel = false
         walk(root) { element, _ in
-            if seenLabel, matches(element, query) { found.append(element) }
+            if seenLabel, matches(element, query) {
+                if let label = query.label {
+                    if precedingLabel || texts(of: element).contains(label) { found.append(element) }
+                    precedingLabel = false
+                } else {
+                    found.append(element)
+                }
+            }
+            if let label = query.label, ["AXStaticText", "AXHeading"].contains(stringAttr(element, kAXRoleAttribute as String) ?? "") {
+                precedingLabel = texts(of: element).contains(label)
+            }
             if let label = query.after, !seenLabel, ["AXStaticText", "AXHeading"].contains(stringAttr(element, kAXRoleAttribute as String) ?? ""),
                texts(of: element).contains(label) { seenLabel = true }
             return true
@@ -515,15 +531,6 @@ case "close-window":
     guard number >= 1, number <= windows.count else { exit(1) }
     guard let close = attr(windows[number - 1], kAXCloseButtonAttribute as String) else { exit(1) }
     exit(AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString) == .success ? 0 : 1)
-
-case "close-titled":
-    let pid = pidArg()
-    guard args.count >= 3 else { fail("close-titled <pid> <제목>") }
-    for window in roots(appElement(pid), window: nil) where stringAttr(window, kAXTitleAttribute as String) == args[2] {
-        guard let close = attr(window, kAXCloseButtonAttribute as String) else { exit(1) }
-        exit(AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString) == .success ? 0 : 1)
-    }
-    exit(1)
 
 default:
     fail("알 수 없는 명령: \(command)")

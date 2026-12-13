@@ -9,7 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminal: TerminalWindowController?
     private var pet: PetController?
     private var settingsContext: SettingsContext?
-    private var settingsWindow: SettingsWindowController?
     private var updater: AppUpdater?
     private var updateMenu: UpdateMenuItems?
 
@@ -49,7 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store,
             services: SettingsServices.system(makeStatusMenu: { [weak self] in self?.makeStatusMenu() ?? NSMenu() }),
             api: api,
-            switching: TerminalConnectionSwitcher(model: model, openTerminal: { [weak terminal] in terminal?.show(makeKey: true) }),
+            switching: TerminalConnectionSwitcher(model: model, openTerminal: { [weak terminal] in
+                terminal?.model.navigation.showChat()
+                terminal?.show(makeKey: true)
+            }),
             credentialStoreFor: credentialStoreFor,
             petSettings: pet?.settings ?? PetSettings(),
             onPetAction: { pet?.runner.dispatch($0) },
@@ -64,18 +66,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMenuBarChange: nil,
             updater: updater)
         let context = SettingsContext(environment)
-        let window = SettingsWindowController(context: context)
         settingsContext = context
-        settingsWindow = window
-        pet?.onOpenSettings = { [weak window] tab in window?.open(tab: tab) }
-        // 직원 입장·퇴장 팝오버의 '새 직원 고용은 설정 › 직원에서' 링크(10단계 추가 4) → 설정 창의 해당 탭.
-        model.onOpenSettings = { [weak window] tab in window?.open(tab: SettingsTab(rawValue: tab) ?? .agents) }
+        terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })
+        context.navigation.quit = { NSApp.terminate(nil) }
+        pet?.onOpenSettings = { [weak model] tab in model?.navigation.openSettings(tab) }
+        model.onOpenSettings = { [weak model] tab in
+            model?.navigation.openSettings(SettingsTab(rawValue: tab) ?? .agents)
+        }
         // 연결된 서버의 이벤트를 알림 정책으로 보낸다(허락·질문·완료·실패).
         model.onEvent = { [weak context] event in
             guard let dispatcher = context?.notificationDispatcher else { return }
             Task { await dispatcher.handle(event) }
         }
-        updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak window] in window?.isVisible ?? false })
+        updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak terminal] in
+            guard let terminal else { return false }
+            return terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
+        })
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()
     }
@@ -111,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private lazy var menuRouter = MenuBarRouter(
         toggleTerminal: { [weak self] in self?.toggleTerminal() },
-        showPetSettings: { [weak self] in self?.settingsWindow?.open(tab: .pet) },
+        showPetSettings: { [weak self] in self?.terminal?.model.navigation.openSettings(.pet) },
         quit: { NSApp.terminate(nil) })
 
     /// 메뉴 막대 항목이 눌렸을 때(③ 메뉴 막대 경로). 펫 여닫기 지연 측정 시험(`PetOpenTimingTests`)이 이 처리 함수를 직접 부른다.
@@ -121,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
-        settingsWindow?.open(tab: .general)
+        terminal?.model.navigation.openSettings()
     }
 
     /// 메뉴 막대·전역 단축키가 함께 쓰는 터미널 여닫기.

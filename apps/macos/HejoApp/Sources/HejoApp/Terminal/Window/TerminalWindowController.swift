@@ -166,6 +166,20 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { panel.isVisible }
+
+    func bindSettings(_ context: SettingsContext, open: @escaping () -> Void) {
+        model.navigation.context = context
+        model.navigation.clearFocus = { [weak self] in self?.panel.makeFirstResponder(nil) }
+        model.navigation.prepareSettings = { [weak self] in
+            guard let self else { return false }
+            open()
+            NSApp.activate(ignoringOtherApps: true)
+            show(makeKey: true)
+            // 확인 카드 또는 시트에서 진행 중인 작업을 덮지 않는다.
+            return model.overlay == nil && panel.attachedSheet == nil
+        }
+        context.navigation.closeTerminal = { [weak self] in self?.model.closeHandler?() }
+    }
     /// 창이 줄어들 수 있는 최소 크기(`TerminalWindowPolicy.minimumContentSize()`). 제목 막대가 내용 위에 겹치므로(`fullSizeContentView`) 프레임 크기와 같다.
     var minimumSize: CGSize { panel.sizeLimits.minimum }
     var maximumSize: CGSize { panel.sizeLimits.maximum }

@@ -69,6 +69,7 @@ struct ProjectSearch: Equatable {
 @MainActor
 @Observable
 final class TerminalModel {
+    let navigation = TerminalNavigation()
     // MARK: 화면이 읽는 상태
 
     private(set) var phase: TerminalConnectionPhase = .connecting

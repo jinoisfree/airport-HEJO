@@ -1,11 +1,17 @@
-// HEJO v1 7단계 신규(갈래 S). 직원·안전·프로젝트·펫 탭 화면.
 import SwiftUI
 
-private struct AgentPicker: View {
-    @ObservedObject var model: AgentSettingsModel
-    var body: some View {
-        Picker("직원", selection: Binding(get: { model.profile ?? "" }, set: { value in Task { await model.select(value) } })) {
-            ForEach(model.agents) { Text($0.displayName).tag($0.profile) }
+/// 직원별 요청이 끝나기 전에 다른 직원의 설정을 읽거나 변경하지 않는다.
+@MainActor
+final class EmployeeSettingsActivity: ObservableObject {
+    @Published private(set) var busy = false
+
+    @discardableResult
+    func run(_ action: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard !busy else { return nil }
+        busy = true
+        return Task {
+            defer { busy = false }
+            await action()
         }
     }
 }
@@ -82,134 +88,193 @@ private struct HireSheet: View {
 struct AgentsTabView: View {
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
+    @ObservedObject var activity: EmployeeSettingsActivity
     @SettingsLocal private var provider = ""
     @SettingsLocal private var modelID = ""
+    @SettingsLocal private var timeoutText = ""
+
+    init(model: AgentSettingsModel, hire: AgentHireModel, activity: EmployeeSettingsActivity = EmployeeSettingsActivity()) {
+        self.model = model
+        self.hire = hire
+        self.activity = activity
+    }
 
     var body: some View {
-        Form {
-            Section {
-                Button(HireText.button) { Task { await hire.begin() } }
-                    .accessibilityIdentifier("settings.agents.hire")
+        SettingsPage {
+            SettingsCard("직원") {
+                HStack {
+                    if model.agents.isEmpty {
+                        Text(activity.busy ? "직원을 불러오는 중이에요." : "선택할 수 있는 직원이 없어요.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("직원", selection: Binding(
+                            get: { model.profile ?? "" },
+                            set: { value in activity.run { await model.select(value) } })) {
+                            ForEach(model.agents) { Text($0.displayName).tag($0.profile) }
+                        }
+                    }
+                    Spacer()
+                    Button(HireText.button) { activity.run { await hire.begin() } }
+                        .accessibilityIdentifier("settings.agents.hire")
+                }
+                .settingsAnchor(.employee)
                 if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
             }
-            Section { AgentPicker(model: model) }
-            if let config = model.config {
-                Section("기본 모델") {
-                    Text("지금: " + (config.model.map { "\($0.provider) / \($0.id)" } ?? "프로필 기본"))
-                    let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
-                    switch choice.mode {
-                    case .picker:
-                        Picker("모델 고르기", selection: Binding(
-                            get: { choice.selection },
-                            set: { tag in
-                                guard let tag, let ref = choice.reference(for: tag) else { return }
-                                Task { await model.setModel(ref) }
-                            })) {
-                            if let line = choice.outsideLine, let tag = choice.outsideTag {
-                                Text(line).tag(Optional(tag)).selectionDisabled()
-                            }
-                            ForEach(choice.groups) { group in
-                                Section(group.title) {
-                                    ForEach(group.entries) { entry in
-                                        Text(entry.displayName).tag(Optional(AgentModelChoice.Tag.model(entry.agentRef)))
-                                    }
+            if !model.agents.isEmpty, let config = model.config {
+                approval(config)
+                defaults(config)
+                capabilities(config)
+            }
+            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
+        }
+        .disabled(activity.busy || model.busy || hire.busy)
+        .onAppear {
+            activity.run {
+                await model.loadAgents()
+                if model.config == nil, let profile = model.profile, model.message == nil {
+                    await model.select(profile)
+                }
+            }
+        }
+        .onChange(of: model.profile, initial: true) {
+            provider = ""
+            modelID = ""
+            timeoutText = model.config.map { String($0.approvals.timeout) } ?? ""
+        }
+        .onChange(of: model.config?.approvals.timeout) { _, seconds in
+            timeoutText = seconds.map { String($0) } ?? ""
+        }
+        .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
+    }
+
+    private func approval(_ config: SettingsAgentConfig) -> some View {
+        SettingsCard("작업 승인") {
+            Picker("승인 모드", selection: Binding(
+                get: { config.approvals.mode },
+                set: { mode in activity.run { await model.setApprovalMode(mode) } })) {
+                ForEach(SettingsApprovalMode.allCases) { Text($0.title).tag($0) }
+            }
+            .settingsAnchor(.approval)
+            if config.approvals.mode == .off {
+                Text("지금은 위험한 명령도 묻지 않고 실행해요.").font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Text("승인 시간 제한")
+                TextField("초", text: $timeoutText).frame(width: 90)
+                Text("초 (\(ApprovalTimeoutRule.hint))").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("저장") { activity.run { _ = await model.setApprovalTimeout(timeoutText) } }
+            }
+            .settingsAnchor(.timeout)
+            Text("지금: \(config.approvals.timeout)초").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func defaults(_ config: SettingsAgentConfig) -> some View {
+        SettingsCard("기본 모델") {
+            Text("지금: " + (config.model.map { "\($0.provider) / \($0.id)" } ?? "프로필 기본"))
+            let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
+            VStack(alignment: .leading) {
+                switch choice.mode {
+                case .picker:
+                    Picker("모델 고르기", selection: Binding(
+                        get: { choice.selection },
+                        set: { tag in
+                            guard let tag, let ref = choice.reference(for: tag) else { return }
+                            activity.run { await model.setModel(ref) }
+                        })) {
+                        if let line = choice.outsideLine, let tag = choice.outsideTag {
+                            Text(line).tag(Optional(tag)).selectionDisabled()
+                        }
+                        ForEach(choice.groups) { group in
+                            Section(group.title) {
+                                ForEach(group.entries) { entry in
+                                    Text(entry.displayName).tag(Optional(AgentModelChoice.Tag.model(entry.agentRef)))
                                 }
                             }
                         }
-                    case .notice(let text):
-                        Text(text).foregroundStyle(.secondary)
-                    case .directEntry:
-                        HStack {
-                            TextField("제공자", text: $provider)
-                            TextField("모델 id", text: $modelID)
-                            Button("적용") { Task { await model.setModel(AgentModelRef(provider: provider, id: modelID)) } }
-                                .disabled(provider.isEmpty || modelID.isEmpty)
-                        }
                     }
-                    Text(AgentSettingsText.modelNotClearableNotice).font(.caption).foregroundStyle(.secondary)
-                    Text("새 세션부터 적용돼요.").font(.caption).foregroundStyle(.secondary)
-                }
-                Section("기본 추론") {
-                    Picker("추론 단계", selection: Binding(
-                        get: { config.reasoning ?? "" },
-                        set: { value in Task { await model.setReasoning(value) } })) {
-                        if config.reasoning == nil || !ReasoningChoices.all.contains(config.reasoning ?? "") {
-                            Text(config.reasoning ?? "프로필 기본").tag(config.reasoning ?? "")
-                        }
-                        ForEach(ReasoningChoices.all, id: \.self) { Text($0).tag($0) }
-                    }
-                }
-                if config.reasoning != nil && config.reasoningClearable {
-                    Button("추론을 프로필 기본으로 되돌리기") { Task { await model.clearReasoning() } }
-                }
-                Section(AgentSettingsText.formatGuideTitle) {
-                    Toggle(AgentSettingsText.formatGuideTitle, isOn: Binding(
-                        get: { config.formatGuide }, set: { on in Task { await model.setFormatGuide(on) } }))
-                        .accessibilityIdentifier(AgentSettingsText.formatGuideIdentifier)
-                    if config.formatGuideSet {
-                        Button(AgentSettingsText.formatGuideFollowCommon) { Task { await model.followCommonFormatGuide() } }
-                            .accessibilityIdentifier(AgentSettingsText.formatGuideFollowCommonIdentifier)
-                    } else {
-                        Text(AgentSettingsText.formatGuideFollowing).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(AgentSettingsText.formatGuideNote).font(.caption).foregroundStyle(.secondary)
-                }
-                Section("툴셋") {
-                    ForEach(config.toolsets) { toolset in
-                        Toggle(isOn: Binding(get: { toolset.enabled }, set: { on in Task { await model.setToolset(toolset.name, enabled: on) } })) {
-                            HStack {
-                                Text(toolset.name)
-                                if !toolset.configured { Text("연결 필요").font(.caption).foregroundStyle(.orange) }
-                            }
-                        }
-                    }
-                }
-                Section("스킬") {
-                    ForEach(config.skills) { skill in
-                        Toggle(skill.name, isOn: Binding(get: { skill.enabled }, set: { on in Task { await model.setSkill(skill.name, enabled: on) } }))
+                case .notice(let text):
+                    Text(text).foregroundStyle(.secondary)
+                case .directEntry:
+                    HStack {
+                        TextField("제공자", text: $provider)
+                        TextField("모델 id", text: $modelID)
+                        Button("적용") { activity.run { await model.setModel(AgentModelRef(provider: provider, id: modelID)) } }
+                            .disabled(provider.isEmpty || modelID.isEmpty)
                     }
                 }
             }
-            Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
-            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
+            .settingsAnchor(.model)
+            Text(AgentSettingsText.modelNotClearableNotice).font(.caption).foregroundStyle(.secondary)
+            Text("새 세션부터 적용돼요.").font(.caption).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
-        .task { await model.loadAgents() }
-        .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
+        SettingsCard("기본 추론") {
+            Picker("추론 단계", selection: Binding(
+                get: { config.reasoning ?? "" },
+                set: { value in activity.run { await model.setReasoning(value) } })) {
+                if config.reasoning == nil || !ReasoningChoices.all.contains(config.reasoning ?? "") {
+                    Text(config.reasoning ?? "프로필 기본").tag(config.reasoning ?? "")
+                }
+                ForEach(ReasoningChoices.all, id: \.self) { Text($0).tag($0) }
+            }
+            .settingsAnchor(.reasoning)
+            if config.reasoning != nil && config.reasoningClearable {
+                Button("추론을 프로필 기본으로 되돌리기") { activity.run { await model.clearReasoning() } }
+            }
+        }
+        SettingsCard(AgentSettingsText.formatGuideTitle) {
+            Toggle(AgentSettingsText.formatGuideTitle, isOn: Binding(
+                get: { config.formatGuide }, set: { on in activity.run { await model.setFormatGuide(on) } }))
+                .accessibilityIdentifier(AgentSettingsText.formatGuideIdentifier)
+                .settingsAnchor(.agentFormat)
+            if config.formatGuideSet {
+                Button(AgentSettingsText.formatGuideFollowCommon) { activity.run { await model.followCommonFormatGuide() } }
+                    .accessibilityIdentifier(AgentSettingsText.formatGuideFollowCommonIdentifier)
+            } else {
+                Text(AgentSettingsText.formatGuideFollowing).font(.caption).foregroundStyle(.secondary)
+            }
+            Text(AgentSettingsText.formatGuideNote).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func capabilities(_ config: SettingsAgentConfig) -> some View {
+        SettingsCard("툴셋") {
+            SettingsListRows(items: config.toolsets, anchor: .tools, empty: "사용할 수 있는 툴셋이 없어요.") { toolset in
+                Toggle(isOn: Binding(get: { toolset.enabled }, set: { on in activity.run { await model.setToolset(toolset.name, enabled: on) } })) {
+                    HStack {
+                        Text(toolset.name)
+                        if !toolset.configured { Text("연결 필요").font(.caption).foregroundStyle(.orange) }
+                    }
+                }
+            }
+        }
+        SettingsCard("스킬") {
+            SettingsListRows(items: config.skills, anchor: .skills, empty: "사용할 수 있는 스킬이 없어요.") { skill in
+                Toggle(skill.name, isOn: Binding(get: { skill.enabled }, set: { on in activity.run { await model.setSkill(skill.name, enabled: on) } }))
+            }
+        }
     }
 }
 
-struct SafetyTabView: View {
-    @ObservedObject var model: AgentSettingsModel
-    @SettingsLocal private var timeoutText = ""
+/// 목록이 화면보다 길어도 검색하면 첫 조작 행 또는 빈 상태 안내가 보인다.
+private struct SettingsListRows<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    let anchor: SettingsAnchor
+    let empty: String
+    @ViewBuilder var row: (Item) -> Row
 
     var body: some View {
-        Form {
-            Section { AgentPicker(model: model) }
-            if let config = model.config {
-                Section("승인 모드") {
-                    Picker("모드", selection: Binding(get: { config.approvals.mode }, set: { mode in Task { await model.setApprovalMode(mode) } })) {
-                        ForEach(SettingsApprovalMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    if config.approvals.mode == .off {
-                        Text("지금은 위험한 명령도 묻지 않고 실행해요.").font(.caption).foregroundStyle(.red)
-                    }
-                }
-                Section("승인 시간 제한") {
-                    HStack {
-                        TextField("초", text: $timeoutText).frame(width: 90)
-                        Text("초 (\(ApprovalTimeoutRule.hint))").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("저장") { Task { await model.setApprovalTimeout(timeoutText) } }
-                    }
-                    Text("지금: \(config.approvals.timeout)초").font(.caption).foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading) {
+            if let first = items.first {
+                row(first)
+            } else {
+                Text(empty).foregroundStyle(.secondary)
             }
-            Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
-            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
         }
-        .formStyle(.grouped)
-        .task { await model.loadAgents(); timeoutText = model.config.map { String($0.approvals.timeout) } ?? "" }
+        .settingsAnchor(anchor)
+        ForEach(items.dropFirst(), content: row)
     }
 }
 
@@ -218,17 +283,17 @@ struct ProjectsTabView: View {
     @SettingsLocal private var rootText = ""
 
     var body: some View {
-        Form {
-            Section("새 프로젝트 기본 폴더") {
+        SettingsPage {
+            SettingsCard("새 프로젝트 기본 폴더") {
                 HStack {
                     TextField("~/HEJO", text: $rootText)
                     Button("저장") { Task { await model.saveWorkspaceRoot(rootText) } }
                 }
+                .settingsAnchor(.folder)
                 Text("홈 폴더 아래만 쓸 수 있어요. 지금: \(model.workspaceRoot)").font(.caption).foregroundStyle(.secondary)
             }
-            Section("보관한 주제") {
-                if model.archived.isEmpty { Text("보관한 주제가 없어요.").foregroundStyle(.secondary) }
-                ForEach(model.archived) { topic in
+            SettingsCard("보관한 주제") {
+                SettingsListRows(items: model.archived, anchor: .archive, empty: "보관한 주제가 없어요.") { topic in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(topic.title)
@@ -241,7 +306,6 @@ struct ProjectsTabView: View {
             }
             if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
         }
-        .formStyle(.grouped)
         .task { await model.load(); rootText = model.workspaceRoot }
     }
 }
@@ -251,31 +315,38 @@ struct PetTabView: View {
     @SettingsLocal private var nameText = ""
 
     var body: some View {
-        Form {
-            Section("이름·크기") {
+        SettingsPage {
+            SettingsCard("이름·크기") {
                 TextField("펫 이름", text: $nameText).onSubmit { model.commitName(nameText) }
+                    .settingsAnchor(.petName)
                 Text(model.nameHint).font(.caption).foregroundStyle(model.nameIsInvalid ? Color.red : Color.secondary)
                 HStack {
                     Slider(value: Binding(get: { model.scalePercent }, set: { model.setScale($0) }), in: PetSettings.scaleRange)
+                        .accessibilityLabel("펫 크기")
                     Text("\(Int(model.scalePercent.rounded()))%").frame(width: 50, alignment: .trailing)
                 }
+                .settingsAnchor(.petSize)
             }
-            Section("말풍선·입력") {
+            SettingsCard("말풍선·입력") {
                 Toggle("말풍선 항상 보이기", isOn: Binding(get: { model.bubbleAlwaysShown }, set: { model.setBubbleAlwaysShown($0) }))
+                    .settingsAnchor(.bubble)
                 Toggle("말풍선에서 바로 답하기", isOn: Binding(get: { model.bubbleReplyEnabled }, set: { model.setBubbleReplyEnabled($0) }))
+                    .settingsAnchor(.reply)
                 Toggle(ThreeTapController.title, isOn: Binding(get: { model.threeTapEnabled }, set: { model.setThreeTapEnabled($0) }))
                     .disabled(model.threeTapStatus().unavailable)
+                    .settingsAnchor(.threeTap)
                 Text(model.threeTapStatus().text).font(.caption).foregroundStyle(.secondary)
             }
-            Section("미리보기") {
+            SettingsCard("미리보기") {
                 HStack {
                     Button("동작 미리보기") { model.previewMotion() }
                     Button("마우스 따라보기 미리보기") { model.previewPointer() }
-                    Button("펫 위치 초기화") { model.resetPosition() }
                 }
+                .settingsAnchor(.preview)
+                Button("펫 위치 초기화") { model.resetPosition() }
+                    .settingsAnchor(.resetPet)
             }
         }
-        .formStyle(.grouped)
         .onAppear { nameText = model.name }
     }
 }

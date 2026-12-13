@@ -23,7 +23,7 @@ import HejoCore
 /// pet.startThreeTap()                               // 세 손가락 탭(설정에서 끌 수 있고, 못 열면 조용히 꺼진다)
 /// // 메뉴 막대 '터미널 열기/닫기' → pet.toggleTerminal()
 /// // 설정 창(7단계): 펫 우클릭 메뉴·메뉴 막대 '펫 설정…'은 `onOpenSettings(.pet)`을 부른다.
-/// pet.onOpenSettings = { settingsWindow.open(tab: $0) }               // SettingsWindowController.open(tab:)
+/// pet.onOpenSettings = { terminal.model.navigation.openSettings($0) }
 /// let petTab = pet.makeSettingsModel()                                // 설정 창 펫 탭 모델(옛 펫 설정 창을 대신한다)
 /// // 알림 정책이 '펫 말풍선'으로 보낸 알림 → pet.showNotice(id:title:body:)
 /// ```
@@ -48,7 +48,7 @@ final class PetController: NSObject {
     private var previewTimer: Timer?
     private var refreshTimer: Timer?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
-    /// 설정 창의 탭을 연다(펫 우클릭 메뉴·메뉴 막대 '펫 설정…'). 앱 진입점이 `SettingsWindowController.open(tab:)`에 잇는다.
+    /// 설정 창의 탭을 연다(펫 우클릭 메뉴·메뉴 막대 '펫 설정…'). 앱 진입점이 터미널 내부 설정에 잇는다.
     var onOpenSettings: (SettingsTab) -> Void = { _ in }
     var displays: () -> [PetDisplay] = { PetDisplay.current }
     var reducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -275,7 +275,7 @@ final class PetController: NSObject {
         if let sprite { placePet(at: PetLayout.resizedSprite(sprite, scale: scale).origin); endPetDrag(); docking.refit() }
     }
 
-    /// 설정 창의 펫 탭을 연다. 옛 펫 설정 창은 없어졌고, 창은 `onOpenSettings`가 가리키는 설정 창 하나뿐이다.
+    /// 내부 설정의 펫 화면을 연다. 터미널 안에서 같은 설정을 사용한다.
     func showSettings() { onOpenSettings(.pet) }
 
     /// 설정 창 펫 탭 모델. 이름·크기는 모델이 같은 UserDefaults 키에 바로 저장하고 `applySettings`로 화면에 맞추며,

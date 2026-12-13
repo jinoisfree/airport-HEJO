@@ -61,7 +61,7 @@ import Testing
         let tabs = try String(
             contentsOf: SettingsRepositoryFiles.root.appendingPathComponent("apps/macos/HejoApp/Sources/HejoApp/Settings/Views/AgentTabViews.swift"),
             encoding: .utf8)
-        let row = try #require(tabs.range(of: "Section(AgentSettingsText.formatGuideTitle)"))
+        let row = try #require(tabs.range(of: "SettingsCard(AgentSettingsText.formatGuideTitle)"))
         let body = String(tabs[row.lowerBound...].prefix(1200))
         let ifSet = try #require(body.range(of: "if config.formatGuideSet {"))
         let button = try #require(body.range(of: "Button(AgentSettingsText.formatGuideFollowCommon)"))

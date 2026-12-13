@@ -1,0 +1,47 @@
+import Testing
+
+@testable import HejoApp
+
+@Suite struct SettingsSearchTests {
+    @Test func groupsAndOrder() {
+        let groups = SettingsSearch.groups
+        #expect(groups.map(\.title) == ["사용 환경", "업무 관리", "앱 및 연결"])
+        #expect(groups.map { $0.tabs.map(\.menuTitle) } == [
+            ["채팅", "알림", "데스크톱 펫"],
+            ["직원 및 승인", "프로젝트"],
+            ["실행 및 화면", "서버 및 계정", "업데이트 및 진단"]
+        ])
+    }
+
+    @MainActor @Test func firstResultTargetsTheControlAndManualNavigationResetsIt() throws {
+        let navigation = SettingsNavigation()
+        let examples: [(String, SettingsTab, SettingsAnchor)] = [
+            ("승인", .agents, .approval),
+            ("글자", .chat, .bodySize),
+            ("단축키", .general, .hotKey)
+        ]
+        for (term, tab, expected) in examples {
+            navigation.query = term
+            let result = try #require(SettingsSearch.results(for: navigation.query).first)
+            navigation.select(result.tab, target: result)
+            #expect(navigation.selected == tab)
+            #expect(navigation.target == expected)
+            #expect(navigation.query.isEmpty)
+            navigation.select(tab)
+            #expect(navigation.target == nil)
+        }
+    }
+
+    @Test func synonymsAndSpacing() {
+        #expect(SettingsSearch.results(for: "  글 꼴 ").first == .bodySize)
+        #expect(SettingsSearch.results(for: "SHORTCUT").first == .hotKey)
+        #expect(SettingsSearch.results(for: "안전").first == .approval)
+        #expect(SettingsSearch.results(for: "데스크톱펫").contains(.petName))
+    }
+
+    @Test func emptyAndMissing() {
+        #expect(SettingsSearch.results(for: "없는 설정 이름").isEmpty)
+        #expect(SettingsSearch.results(for: "  ").isEmpty)
+        #expect(SettingsSearch.results(for: "").isEmpty)
+    }
+}

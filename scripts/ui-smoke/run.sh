@@ -6,7 +6,7 @@
 #       (2) 임시 HERMES_HOME + 다른 루프백 포트 + 시험 전용 계정(무작위)으로 게이트 모드 대시보드(scripts/hermes/e2e-gate.sh 와 같은 방식)를 띄운다.
 #       (3) HEJO.app(scripts/package/build-app.sh, 임시 폴더 출력)을 `-hejo.connection.address http://127.0.0.1:<포트>` 로 띄워
 #           AX 로 로그인하고 T1·G1·G3·C1–C4·H1·H4·I1–I4·I6·M1 을 누른다. 결과는 플러그인 DB(sqlite3 읽기)와 화면 AX 상태로 확인한다.
-#           메뉴 막대에 "설정…" 이 있으면 설정 창을 열어 S1(표시만)·S4·S5·S6·S7·S9·S13–S17·S23 도 누른다(없으면 SKIP). 결과는 앱 설정(defaults)·대시보드·플러그인 DB 로 확인한다.
+#           터미널 내부 설정의 탐색·하단 버튼과 S1(표시만)·S4·S5·S6·S7·S9·S13–S17·S23·S26을 검사한다.
 #           10단계: 시드한 고객 채널 프로젝트(출처 인스타, 카드가 마지막 메시지인 고객 주제 '고객 A', 일반 주제)로 CU1–CU4 도 누른다(주제 행·채팅 머리 출처 접미,
 #           카드·next 버튼, '의견' 버튼 전송, 프로젝트 칩·고객 채널 카드의 켜기·바꾸기·끄기 흐름). 전부 AXPress, 시드는 임시 플러그인 DB 에만 쓴다.
 #           10단계 추가(채팅 화면 보완): BP1(탑승권 표 64pt·채팅 머리 높이 ≤ 80pt·메시지 목록 비율), H9(대화 복사 버튼: 클립보드 글·완료 안내), H4(작업 줄에 중지 버튼 없음·입력창 정지는 있음),
@@ -622,13 +622,13 @@ test_C1() {
   # 10단계 추가 4: ＋(직원 입장·퇴장) → 팝오버에서 S26 으로 고용한 직원을 입장시키고, 퇴장 확인을 거쳐 뺀다.
   need_login || { skip_all_login C1; return; }
   local name="${HIRED_S26:-}"
-  [ -n "$name" ] || { rec SKIP C1 "S26(설정 창 고용)이 직원을 만들지 못해 입장시킬 직원이 없음"; return; }
+  [ -n "$name" ] || { rec SKIP C1 "S26(설정에서 고용)이 직원을 만들지 못해 입장시킬 직원이 없음"; return; }
   select_project "$PROJ_A" || { rec FAIL C1 "프로젝트 박스($PROJ_A)를 누르지 못함"; return; }
   a_wait 10 role=AXButton "text=crew.manage" || { rec FAIL C1 "직원 줄 끝에 ＋(crew.manage '직원 입장·퇴장')가 없음"; dbg_tree C1; return; }
   a_press role=AXButton "text=crew.manage" || { rec FAIL C1 "＋ 를 누르지 못함"; return; }
   a_wait 10 role=AXButton "text=crew.enter.$name" || { rec FAIL C1 "팝오버에 새 직원 '$name' 의 '입장' 버튼이 없음(GET /agents 목록)"; dbg_tree C1; return; }
   local ok=1 why=""
-  a_has role=AXButton "text=crew.manage.hireLink" || { ok=0; why="팝오버 맨 아래 '새 직원 고용은 설정 › 직원에서' 링크가 없음"; }
+  a_has role=AXButton "text=crew.manage.hireLink" || { ok=0; why="팝오버 맨 아래 설정의 새 직원 고용 링크가 없음"; }
   a_has role=AXButton "text=crew.leave.$P1" || { ok=0; why="${why:+$why; }이미 들어와 있는 직원 $P1 에 '퇴장' 버튼이 없음"; }
   a_press role=AXButton "text=crew.enter.$name" || { rec FAIL C1 "'입장' 을 누르지 못함"; return; }
   db_wait_eq 10 "select count(*) from project_members where profile='$(sq "$name")' and project_id='$(sq "$PA")'" 1 \
@@ -643,7 +643,7 @@ test_C1() {
     || { ok=0; why="${why:+$why; }퇴장 확인 뒤에도 project_members 에 남음(DELETE /projects/{id}/members/{p})"; }
   a_key escape >/dev/null 2>&1 || true
   if [ "$ok" = 1 ]; then
-    rec PASS C1 "＋(직원 입장·퇴장) → 팝오버(GET /agents): '$name' 입장(DB 반영)·'퇴장'→확인→퇴장(DB 반영), 기존 직원 '퇴장' 표시, '새 직원 고용은 설정 › 직원에서' 링크 있음"
+    rec PASS C1 "＋(직원 입장·퇴장) → 팝오버(GET /agents): '$name' 입장(DB 반영)·'퇴장'→확인→퇴장(DB 반영), 기존 직원 '퇴장' 표시, 설정의 새 직원 고용 링크 있음"
   else
     rec FAIL C1 "$why"; dbg_tree C1
   fi
@@ -875,25 +875,15 @@ test_M1() {
   if [ "$ok" = 1 ]; then
     "$AX" menubar "$APP_PID" HEJO "터미널 열기/닫기" >/dev/null 2>&1 && a_wait 8 role=AXButton "text=터미널 닫기" || { ok=0; why="다시 토글해도 터미널 창이 나타나지 않음"; }
   fi
-  local before after pet_unwired=0 pet_note="펫 설정 창 열림"
+  local before
   if [ "$ok" = 1 ]; then
     before=$("$AX" windows "$APP_PID" 2>/dev/null)
-    "$AX" menubar "$APP_PID" HEJO "펫 설정…" >/dev/null 2>&1 || { ok=0; why="메뉴 '펫 설정…' 을 누르지 못함"; }
-    # 창 수만 1.5초 뒤 비교하면 느린 실행에서 놓친다(10단계 보완 2 스모크) → 설정 창 제목이 보일 때까지 최대 6초 기다린 뒤 비교한다.
-    local opened=0
-    [ "$S_READY" = ok ] && a_wait 6 role=AXWindow "text=$SETTINGS_TITLE" && opened=1
-    [ "$opened" = 1 ] || sleep 1.5
-    after=$("$AX" windows "$APP_PID" 2>/dev/null)
-    if [ "$ok" = 1 ] && [ "$opened" != 1 ] && ! [ "${after:-0}" -gt "${before:-0}" ] 2>/dev/null; then
-      if [ "$S_READY" = ok ]; then
-        ok=0; why="펫 설정 창이 열리지 않음(창 수 ${before:-?}→${after:-?})"
-      else
-        # 설정 창이 앱에 연결되기 전에는 "펫 설정…" 이 열 창이 없다(옛 펫 설정 창은 7단계에서 제거됨). 실패가 아니라 별도 SKIP(M1b)으로 구분한다.
-        pet_unwired=1; pet_note="펫 설정 창은 미연결(M1b SKIP)"
-      fi
-    elif [ "$ok" = 1 ] && [ "$S_READY" = ok ]; then
-      a_has role=AXWindow "text=$SETTINGS_TITLE" && pet_note="'펫 설정…' 이 '$SETTINGS_TITLE' 창을 엶" || pet_note="펫 설정 창 열림(제목 '$SETTINGS_TITLE' 은 미확인)"
-    fi
+    "$AX" menubar "$APP_PID" HEJO "펫 설정…" >/dev/null 2>&1 &&
+      a_wait 8 role=AXTextField id=settings.search &&
+      a_wait 6 role=AXTextField "label=펫 이름" &&
+      a_has role=AXButton id=settings.section.pet &&
+      [ -n "$before" ] && [ "$before" = "$("$AX" windows "$APP_PID")" ] ||
+      { ok=0; why="메뉴 '펫 설정…'이 같은 터미널에서 데스크톱 펫을 열지 못함"; }
   fi
   if [ "$ok" = 1 ]; then
     "$AX" menubar "$APP_PID" HEJO "HEJO 종료" >/dev/null 2>&1 || { ok=0; why="메뉴 'HEJO 종료' 를 누르지 못함"; }
@@ -902,8 +892,7 @@ test_M1() {
     if [ "$ok" = 1 ] && kill -0 "$APP_PID" 2>/dev/null; then ok=0; why="'HEJO 종료' 뒤에도 앱 프로세스가 남음"; fi
   fi
   if [ "$ok" = 1 ]; then
-    rec PASS M1 "터미널 열기/닫기 토글(숨김↔표시), $pet_note, HEJO 종료로 프로세스 끝남"
-    [ "$pet_unwired" = 0 ] || rec SKIP M1b "메뉴 '펫 설정…' 을 눌러도 열리는 창이 없음(창 없음: 설정 창이 앱에 연결되지 않음) — 연결되면 '$SETTINGS_TITLE' 창의 펫 탭이 열려야 함"
+    rec PASS M1 "터미널 열기/닫기 토글(숨김↔표시), 같은 터미널에 데스크톱 펫 표시, HEJO 종료로 프로세스 끝남"
   else
     rec FAIL M1 "$why"; dbg_tree M1
   fi
@@ -911,13 +900,10 @@ test_M1() {
 
 
 # ---------------------------------------------------------------------------------------------------------
-# 설정 창(7단계, controls.md S1–S25 중 화면에서 누를 수 있는 것). 메뉴 막대 "설정…" 로 연다.
-#   메뉴 항목이 없으면(설정 창이 아직 App 에 연결되지 않음) 모두 SKIP, 창이 안 뜨면 SKIP(창 없음).
-#   Picker·입력칸·스위치는 라벨이 앞쪽 형제 글자로만 노출돼서 `after=<라벨>` 질의로 찾는다(ax-helper 참고).
+# 터미널 내부 설정. 메뉴와 왼쪽 아이콘으로 진입하고 채팅 아이콘으로 돌아간다.
+#   Picker·입력칸·스위치는 `label=<라벨>` 질의로 찾는다(ax-helper 참고).
 #   확인 근거: 앱 설정(defaults read <시험 번들 ID>)·대시보드 응답·플러그인 DB. 시스템 대화상자·시스템 등록(로그인 항목·알림 권한·단축키)은 누르지 않는다.
 # ---------------------------------------------------------------------------------------------------------
-SETTINGS_TITLE="HEJO 설정"
-S_READY=""      # ok | nomenu | nowindow (settings_probe 가 정한다)
 SK_THEME=hejo.settings.general.theme
 SK_MOTION=hejo.settings.general.reduceMotion
 SK_LOGIN=hejo.settings.general.launchAtLogin
@@ -939,39 +925,49 @@ dflt_wait() { # 초 키 기대값
   return 1
 }
 
-# 설정 창 열기: 0 열림, 2 메뉴 항목 없음(또는 눌리지 않음), 3 눌렀으나 창이 안 보임. 이미 열려 있어도 앞으로 가져온다.
-settings_open() {
-  "$AX" menubar "$APP_PID" HEJO "설정…" >/dev/null 2>&1 || return 2
-  a_wait 8 role=AXWindow "text=$SETTINGS_TITLE" || return 3
-  return 0
+settings_to_chat() {
+  a_press role=AXButton id=nav.chat &&
+    a_gone 6 id=settings.search &&
+    a_wait 6 role=AXButton id=nav.settings
 }
-settings_close() { "$AX" close-titled "$APP_PID" "$SETTINGS_TITLE" >/dev/null 2>&1 || true; sleep 0.4; }
+
 settings_probe() {
-  settings_open; case $? in 0) S_READY=ok ;; 2) S_READY=nomenu ;; *) S_READY=nowindow ;; esac
-  [ "$S_READY" = ok ] && settings_close
+  local section before
+  before=$("$AX" windows "$APP_PID") || return 1
+  [ "$before" -gt 0 ] || return 1
+  "$AX" menubar "$APP_PID" HEJO "설정…" >/dev/null 2>&1 &&
+    a_wait 8 role=AXTextField id=settings.search &&
+    a_wait 6 role=AXStaticText "text=채팅 미리보기" &&
+    [ "$before" = "$("$AX" windows "$APP_PID")" ] || return 1
+  for section in chat notifications pet agents projects general connection about; do
+    [ "$(a_count role=AXButton "id=settings.section.$section")" = 1 ] || return 1
+  done
+  [ "$(a_count role=AXButton id=settings.closeTerminal "text=터미널 닫기" enabled=1)" = 1 ] &&
+    [ "$(a_count role=AXButton id=settings.quit "text=HEJO 종료" enabled=1)" = 1 ] &&
+    settings_to_chat &&
+    a_press role=AXButton id=nav.settings &&
+    a_wait 6 role=AXTextField id=settings.search &&
+    a_wait 6 role=AXStaticText "text=채팅 미리보기" &&
+    [ "$before" = "$("$AX" windows "$APP_PID")" ] &&
+    settings_to_chat
 }
-s_need() { # ID — 설정 창을 열 수 없으면 SKIP 을 남기고 1
-  case "$S_READY" in
-    ok) return 0 ;;
-    nomenu) rec SKIP "$1" "메뉴 막대에 '설정…' 항목이 없음(설정 창이 아직 앱에 연결되지 않음) — 필요한 AX 라벨: 메뉴 항목 '설정…'" ;;
-    *) rec SKIP "$1" "'설정…' 을 눌렀으나 '$SETTINGS_TITLE' 창(AXWindow 제목)이 보이지 않음" ;;
-  esac
-  return 1
-}
-s_tab() { # 탭 이름 + 그 탭에만 있는 요소 질의... : 창을 열고 탭을 눌러 요소가 나올 때까지 기다린다
-  local tab=$1; shift
-  settings_open || return 1
-  a_press role=AXRadioButton "text=$tab" || return 1
-  a_wait 6 "$@"
+
+s_section() {
+  local section=$1; shift
+  if ! a_has role=AXTextField id=settings.search; then
+    a_press role=AXButton id=nav.settings &&
+      a_wait 8 role=AXTextField id=settings.search || return 1
+  fi
+  a_press role=AXButton "id=settings.section.$section" && a_wait 6 "$@"
 }
 popup_pick() { # 라벨 항목 [=|~] — 라벨 뒤의 팝업(Picker)을 열어 항목을 고른다
   local label=$1 item=$2 mode=${3:-=}
-  "$AX" press "$APP_PID" role=AXPopUpButton "after=$label" >/dev/null 2>&1 || true   # 메뉴 추적으로 돌아오는 값은 무시
+  "$AX" press "$APP_PID" role=AXPopUpButton "label=$label" >/dev/null 2>&1 || true   # 메뉴 추적으로 돌아오는 값은 무시
   a_wait 4 role=AXMenuItem "text$mode$item" || return 1
   a_press role=AXMenuItem "text$mode$item"
 }
-popup_value() { a_get role=AXPopUpButton "after=$1"; }
-switch_value() { a_get role=AXCheckBox "after=$1"; }
+popup_value() { a_get role=AXPopUpButton "label=$1"; }
+switch_value() { a_get role=AXCheckBox "label=$1"; }
 
 # 한 팝업 항목을 고르고 defaults 가 기대값이 되는지까지: 0 일치, 1 못 고름(라벨 없음), 2 골랐으나 저장 안 됨
 pick_and_check() { # 라벨 항목 모드 키 기대값
@@ -991,8 +987,7 @@ pick_and_check() { # 라벨 항목 모드 키 기대값
 }
 
 test_S1() {
-  s_need S1 || return
-  s_tab 일반 role=AXStaticText "text=로그인할 때 HEJO 열기" || { rec SKIP S1 "일반 탭 또는 '로그인할 때 HEJO 열기' 라벨 없음"; return; }
+  s_section general role=AXCheckBox "label=로그인할 때 HEJO 열기" || { rec FAIL S1 "실행 및 화면 또는 '로그인할 때 HEJO 열기' 라벨 없음"; return; }
   local v; v=$(switch_value "로그인할 때 HEJO 열기")
   if [ -n "$v" ] && [ "$(dflt $SK_LOGIN)" != 1 ]; then
     rec PASS S1 "표시만 확인: 스위치 '로그인할 때 HEJO 열기' 상태=$v, 저장 값 꺼짐 — 누르지 않음(로그인 항목 등록은 사용자 Mac 에 시스템 항목을 남기므로 수동 체크리스트)"
@@ -1002,10 +997,9 @@ test_S1() {
 }
 
 test_S4() {
-  s_need S4 || return
-  s_tab 일반 role=AXStaticText "text=테마" || { rec SKIP S4 "일반 탭 또는 '테마' 라벨 없음"; return; }
+  s_section general role=AXPopUpButton "label=테마" || { rec FAIL S4 "실행 및 화면 또는 '테마' 라벨 없음"; return; }
   pick_and_check 테마 다크 = $SK_THEME dark; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S4 "'테마' 팝업 또는 항목 '다크' 를 찾지 못함(AX 라벨 필요)"; return; fi
+  if [ $rc = 1 ]; then rec FAIL S4 "'테마' 팝업 또는 항목 '다크' 를 찾지 못함(AX 라벨 필요)"; return; fi
   [ $rc = 0 ] && [ "$(popup_value 테마)" = 다크 ] || { rec FAIL S4 "'다크' 를 골랐으나 저장 값/표시가 바뀌지 않음(theme='$(dflt $SK_THEME)')"; return; }
   if pick_and_check 테마 "시스템 따름" = $SK_THEME system; then
     rec PASS S4 "테마 → 다크 선택 시 저장 값 dark 와 팝업 표시 변경, 시스템 따름으로 되돌림(저장 값 system); 실제 색 반영은 수동"
@@ -1015,10 +1009,9 @@ test_S4() {
 }
 
 test_S5() {
-  s_need S5 || return
-  s_tab 일반 role=AXStaticText "text=동작 줄이기" || { rec SKIP S5 "일반 탭 또는 '동작 줄이기' 라벨 없음"; return; }
+  s_section general role=AXPopUpButton "label=동작 줄이기" || { rec FAIL S5 "실행 및 화면 또는 '동작 줄이기' 라벨 없음"; return; }
   pick_and_check "동작 줄이기" "항상 켬" = $SK_MOTION alwaysOn; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S5 "'동작 줄이기' 팝업 또는 항목 '항상 켬' 을 찾지 못함"; return; fi
+  if [ $rc = 1 ]; then rec FAIL S5 "'동작 줄이기' 팝업 또는 항목 '항상 켬' 을 찾지 못함"; return; fi
   [ $rc = 0 ] || { rec FAIL S5 "'항상 켬' 을 골랐으나 저장 값이 바뀌지 않음(reduceMotion='$(dflt $SK_MOTION)')"; return; }
   if pick_and_check "동작 줄이기" "시스템 따름" = $SK_MOTION followSystem; then
     rec PASS S5 "동작 줄이기 → 항상 켬 선택 시 저장 값 alwaysOn, 시스템 따름으로 되돌림(followSystem); 활주로·펫 정지는 수동"
@@ -1027,63 +1020,54 @@ test_S5() {
   fi
 }
 
-# 터미널 조작이 필요한 항목은 설정 창을 닫고(좌표 클릭이 설정 창에 가리지 않게) 주제·초안을 만들어 둔 뒤 설정 창을 다시 연다.
+# 숨은 채팅은 접근성 트리에 없어야 한다. 설정을 바꾼 뒤 채팅에서 효과를 확인하고 설정에서 원복한다.
+check_send_setting() {
+  local id=$1 label=$2 choice=$3 original=$4 mode=$5 key=$6 changed=$7 initial=$8 before=$9 after=${10}
+  local why=""
+  if ! a_wait 6 role=AXButton "text=보내기" "text=$before" enabled=1; then
+    rec FAIL "$id" "변경 전 보내기 버튼 도움말 없음"
+    composer_set ""
+    return
+  fi
+  if ! s_section chat role=AXPopUpButton "label=$label"; then
+    why="채팅 설정에서 '$label' 팝업을 찾지 못함"
+  elif a_has id=composer.input; then
+    why="설정에서 숨은 채팅 입력창이 노출됨"
+  elif ! pick_and_check "$label" "$choice" "$mode" "$key" "$changed"; then
+    why="'$choice' 선택 또는 저장 실패"
+  elif ! settings_to_chat || ! a_wait 6 role=AXButton "text=보내기" "text=$after" enabled=1; then
+    why="채팅 복귀 후 보내기 버튼 도움말이 '$after'로 바뀌지 않음"
+  fi
+  s_section chat role=AXPopUpButton "label=$label" &&
+    pick_and_check "$label" "$original" "$mode" "$key" "$initial" || why="${why:+$why, }'$original' 원복 실패"
+  settings_to_chat && composer_set "" || why="${why:+$why, }채팅 복귀 또는 초안 정리 실패"
+  if [ -n "$why" ]; then
+    rec FAIL "$id" "$why"
+  else
+    rec PASS "$id" "$label → $choice 저장, 채팅 도움말 '$before' → '$after' 확인 후 $original 원복"
+  fi
+}
+
 test_S13() {
   need_login || { skip_all_login S13; return; }
-  s_need S13 || return
-  settings_close
-  select_topic quiet || { rec FAIL S13 "시험 주제(quiet)를 선택하지 못함"; return; }
-  composer_set "@$P1 draft-s13-$SFX" || { rec SKIP S13 "입력창을 찾지 못함"; return; }
-  a_wait 6 role=AXButton "text=보내기" enabled=1 || { rec SKIP S13 "보내기 버튼 라벨 없음(글이 있어도 활성이 안 됨)"; dbg_tree S13; composer_set ""; return; }
-  local help_readable=0
-  a_has role=AXButton "text=보내기 (↩)" && help_readable=1     # 보내기 버튼 도움말(AXHelp)이 보내기 키를 알린다
-  [ "$help_readable" = 1 ] || dbg_tree S13도움말
-  s_tab 채팅 role=AXStaticText "text=보내기 키" || { rec SKIP S13 "채팅 탭 또는 '보내기 키' 라벨 없음"; composer_set ""; return; }
-  pick_and_check "보내기 키" "⌘↩로 보내기" '~' $SK_SENDKEY commandEnter; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S13 "'보내기 키' 팝업 또는 항목 '⌘↩로 보내기' 를 찾지 못함"; settings_close; composer_set ""; return; fi
-  local effect="입력창 보내기 버튼 도움말 반영은 미확인(도움말 AX 값 없음)"
-  if [ $rc = 0 ] && [ "$help_readable" = 1 ]; then
-    if a_wait 5 role=AXButton "text=보내기 (⌘↩)"; then effect="보내기 버튼 도움말 '보내기 (↩)' → '보내기 (⌘↩)' 로 바뀜(입력창이 설정을 따름)"; else rc=3; fi
-  fi
-  pick_and_check "보내기 키" "Enter로 보내기" '~' $SK_SENDKEY enter || true
-  settings_close; composer_set "" || true
-  case $rc in
-    0) rec PASS S13 "보내기 키 → ⌘↩ 선택 시 저장 값 commandEnter 로 바뀌고 $effect, Enter 로 되돌림. 실제 키 입력(Enter·⌘↩)은 수동" ;;
-    3) rec FAIL S13 "저장 값은 바뀌었으나 입력창 보내기 버튼 도움말이 '(⌘↩)' 로 바뀌지 않음(입력창이 설정을 따르지 않음)" ;;
-    *) rec FAIL S13 "'⌘↩로 보내기' 를 골랐으나 저장 값이 바뀌지 않음(sendKey='$(dflt $SK_SENDKEY)')" ;;
-  esac
+  settings_to_chat && select_topic quiet || { rec FAIL S13 "채팅의 시험 주제(quiet)를 선택하지 못함"; return; }
+  composer_set "@$P1 draft-s13-$SFX" || { rec FAIL S13 "입력창을 찾지 못함"; return; }
+  check_send_setting S13 "보내기 키" "⌘↩로 보내기" "Enter로 보내기" '~' "$SK_SENDKEY" commandEnter enter \
+    "보내기 (↩)" "보내기 (⌘↩)"
 }
 
 test_S14() {
   need_login || { skip_all_login S14; return; }
-  s_need S14 || return
-  settings_close
-  select_topic busy1 || { rec FAIL S14 "진행 중 주제(busy1)를 선택하지 못함"; return; }
-  composer_set "@$P1 draft-s14-$SFX" || { rec SKIP S14 "입력창을 찾지 못함"; return; }
-  local help_readable=0
-  a_wait 6 role=AXButton "text=보내기" enabled=1 && a_has role=AXButton "text=대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)" && help_readable=1
-  [ "$help_readable" = 1 ] || dbg_tree S14도움말
-  s_tab 채팅 role=AXStaticText "text=답하는 중에 보내면" || { rec SKIP S14 "채팅 탭 또는 '답하는 중에 보내면' 라벨 없음"; composer_set ""; return; }
-  pick_and_check "답하는 중에 보내면" "끼워 넣기 시도" = $SK_SENDMODE steer; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S14 "'답하는 중에 보내면' 팝업 또는 항목 '끼워 넣기 시도' 를 찾지 못함"; settings_close; composer_set ""; return; fi
-  local effect="진행 중 주제 보내기 버튼 도움말 반영은 미확인(도움말 AX 값 없음)"
-  if [ $rc = 0 ] && [ "$help_readable" = 1 ]; then
-    if a_wait 5 role=AXButton "text=끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요 (⌥↩ 대기열)"; then effect="진행 중 주제 보내기 버튼 도움말 '대기열에 보내기' → '끼워 넣기를 시도' 로 바뀜"; else rc=3; fi
-  fi
-  pick_and_check "답하는 중에 보내면" "대기" = $SK_SENDMODE queue || true
-  settings_close; composer_set "" || true
-  case $rc in
-    0) rec PASS S14 "답하는 중 보내기 → 끼워 넣기 시도 선택 시 저장 값 steer 로 바뀌고 $effect, 대기로 되돌림" ;;
-    3) rec FAIL S14 "저장 값은 바뀌었으나 진행 중 주제 보내기 버튼 도움말이 '끼워 넣기를 시도' 로 바뀌지 않음" ;;
-    *) rec FAIL S14 "'끼워 넣기' 를 골랐으나 저장 값이 바뀌지 않음(defaultSendMode='$(dflt $SK_SENDMODE)')" ;;
-  esac
+  settings_to_chat && select_topic busy1 || { rec FAIL S14 "채팅의 진행 중 주제(busy1)를 선택하지 못함"; return; }
+  composer_set "@$P1 draft-s14-$SFX" || { rec FAIL S14 "입력창을 찾지 못함"; return; }
+  check_send_setting S14 "답하는 중에 보내면" "끼워 넣기 시도" "대기" = "$SK_SENDMODE" steer queue \
+    "대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)" "끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요 (⌥↩ 대기열)"
 }
 
 test_S15() {
-  s_need S15 || return
-  s_tab 채팅 role=AXStaticText "text=도구·스킬 표시" || { rec SKIP S15 "채팅 탭 또는 '도구·스킬 표시' 라벨 없음"; return; }
+  s_section chat role=AXPopUpButton "label=도구·스킬 표시" || { rec FAIL S15 "채팅 또는 '도구·스킬 표시' 라벨 없음"; return; }
   pick_and_check "도구·스킬 표시" 요약 = $SK_TOOLDISP summary; local rc=$?
-  if [ $rc = 1 ]; then rec SKIP S15 "'도구·스킬 표시' 팝업 또는 항목 '요약' 을 찾지 못함"; return; fi
+  if [ $rc = 1 ]; then rec FAIL S15 "'도구·스킬 표시' 팝업 또는 항목 '요약' 을 찾지 못함"; return; fi
   [ $rc = 0 ] || { rec FAIL S15 "'요약' 을 골랐으나 저장 값이 바뀌지 않음(toolDisplay='$(dflt $SK_TOOLDISP)')"; return; }
   local ok2=0 ok3=0
   pick_and_check "도구·스킬 표시" 끔 = $SK_TOOLDISP off && ok2=1
@@ -1133,68 +1117,61 @@ copy_button_count() {
 }
 test_S16() {
   need_login || { skip_all_login S16; return; }
-  s_need S16 || return
-  settings_close
-  select_copy_topic || { rec FAIL S16 "시험 주제(복사 시험, 실패 답 포함)를 선택하지 못함"; return; }
+  settings_to_chat && select_copy_topic || { rec FAIL S16 "시험 주제(복사 시험, 실패 답 포함)를 선택하지 못함"; return; }
   local label="메시지 아래 '다시 시도' 버튼 보이기" old_label="메시지 아래 버튼(복사·다시 시도) 보이기" retry_before retry_after copies
   # 실패 답은 목록 맨 아래 가까이에 있어 처음부터 보인다(메시지 불러오기를 잠깐 기다린다).
   a_wait 10 role=AXButton "text=message.retry" || true
   retry_before=$(retry_count); copies=$(copy_button_count)
   [ "${retry_before:-0}" -gt 0 ] 2>/dev/null || { dbg_tree S16다시시도; rec FAIL S16 "시드한 실패 답 아래 '다시 시도' 버튼(message.retry)이 보이지 않음"; return; }
   [ "${copies:-0}" = 0 ] || { dbg_tree S16복사버튼; rec FAIL S16 "메시지 아래 '복사' 버튼(message.copy·이름 '복사')이 ${copies}개 있음(10단계부터 없어야 함)"; return; }
-  s_tab 채팅 role=AXStaticText "text=$label" || { rec SKIP S16 "채팅 탭 또는 스위치 라벨 '$label' 없음(설정 창 토글 이름이 바뀌었어야 함)"; return; }
-  a_has role=AXStaticText "text=$old_label" && { rec FAIL S16 "설정 창에 옛 토글 이름('$old_label')이 남아 있음"; return; }
-  a_press role=AXCheckBox "after=$label" || { rec SKIP S16 "'다시 시도' 버튼 스위치를 누르지 못함"; return; }
+  s_section chat role=AXCheckBox "label=$label" || { rec FAIL S16 "채팅 또는 스위치 라벨 '$label' 없음(설정 토글 이름이 바뀌었어야 함)"; return; }
+  a_has "text=$old_label" && { rec FAIL S16 "설정에 옛 토글 이름('$old_label')이 남아 있음"; return; }
+  a_press role=AXCheckBox "label=$label" || { rec FAIL S16 "'다시 시도' 버튼 스위치를 누르지 못함"; return; }
   if ! dflt_wait 6 $SK_MSGBTN 0; then rec FAIL S16 "스위치를 눌렀으나 저장 값이 0 이 되지 않음(messageButtons='$(dflt $SK_MSGBTN)')"; return; fi
-  local t=0
-  retry_after=$(retry_count)
-  while [ "${retry_after:-0}" != 0 ] && [ "$t" -lt 12 ]; do t=$((t + 1)); sleep 0.5; retry_after=$(retry_count); done
-  if [ "${retry_after:-0}" != 0 ]; then
-    dbg_tree S16끈뒤
-    a_press role=AXCheckBox "after=$label" >/dev/null; dflt_wait 4 $SK_MSGBTN 1
-    rec FAIL S16 "저장 값은 0 이 됐으나 '다시 시도' 버튼이 ${retry_before}개에서 ${retry_after}개로만 줄어듦(사라지지 않음)"; return
+  local why=""
+  if ! settings_to_chat || ! a_wait 8 "text~탑승권 $T_CODE_copy,"; then
+    why="복사 시험 주제 복귀 실패"
+  elif ! a_gone 6 role=AXButton "text=message.retry"; then
+    why="끄고 복귀한 뒤에도 '다시 시도' 버튼이 보임"
+  elif [ "$(copy_button_count)" != 0 ]; then
+    why="끈 뒤 메시지 아래 '복사' 버튼이 보임"
   fi
-  copies=$(copy_button_count)
-  [ "${copies:-0}" = 0 ] || { a_press role=AXCheckBox "after=$label" >/dev/null; rec FAIL S16 "끈 뒤 메시지 아래 '복사' 버튼이 ${copies}개 보임"; return; }
-  a_press role=AXCheckBox "after=$label" || true
-  if dflt_wait 6 $SK_MSGBTN 1; then
-    a_wait 8 role=AXButton "text=message.retry" || true
-    retry_after=$(retry_count); copies=$(copy_button_count)
-    if [ "${retry_after:-0}" -gt 0 ] 2>/dev/null && [ "${copies:-0}" = 0 ]; then
-      rec PASS S16 "'다시 시도' 버튼 보이기 → 끄면 저장 값 0·버튼 ${retry_before}개가 사라짐, 다시 켜면 저장 값 1·버튼 ${retry_after}개 복귀; 메시지 아래 '복사' 버튼(message.copy·'복사')은 켜도 꺼도 0개; 옛 토글 이름 없음"
-    else
-      rec FAIL S16 "다시 켠 뒤 '다시 시도' 버튼 ${retry_after:-0}개·'복사' 버튼 ${copies:-0}개(기대: 1개 이상·0개)"
-    fi
+  s_section chat role=AXCheckBox "label=$label" && a_press role=AXCheckBox "label=$label" &&
+    dflt_wait 6 $SK_MSGBTN 1 && settings_to_chat && a_wait 8 "text~탑승권 $T_CODE_copy," ||
+    { rec FAIL S16 "${why:+$why, }다시 켜기·저장 또는 복사 시험 주제 복귀 실패"; return; }
+  [ -z "$why" ] || { rec FAIL S16 "$why"; return; }
+  a_wait 8 role=AXButton "text=message.retry" || { rec FAIL S16 "다시 켠 뒤 '다시 시도' 버튼 없음"; return; }
+  retry_after=$(retry_count); copies=$(copy_button_count)
+  if [ "$retry_after" -gt 0 ] && [ "$copies" = 0 ]; then
+    rec PASS S16 "끄면 저장 값 0·다시 시도 ${retry_before}개 사라짐, 켜면 저장 값 1·${retry_after}개 복귀, 메시지별 복사 버튼 0개, 옛 토글 이름 없음"
   else
-    rec FAIL S16 "다시 켰으나 저장 값이 1 이 되지 않음"
+    rec FAIL S16 "다시 켠 뒤 '다시 시도' 버튼 ${retry_after}개·'복사' 버튼 ${copies}개"
   fi
 }
 
 test_S6() {
-  s_need S6 || return
-  s_tab 연결 role=AXStaticText "text=Hermes 버전" || { rec SKIP S6 "연결 탭 또는 상태 라벨('Hermes 버전') 없음"; return; }
+  s_section connection role=AXStaticText "text=Hermes 버전" || { rec FAIL S6 "서버 및 계정 또는 상태 라벨('Hermes 버전') 없음"; return; }
   local shown=0 mark=0
   a_has role=AXStaticText "text=$BASE" && shown=1
-  a_has role=AXImage "text=선택됨" && mark=1
+  a_has role=AXImage "text=사용 중" && mark=1
   if [ "$shown" = 1 ] && [ "$mark" = 1 ]; then
-    rec PASS S6 "서버 목록에 연결 중인 주소 $BASE 가 '선택됨' 표시와 함께 보임(전환 '사용' 은 누르지 않음: 목록의 '이 Mac' 기본 항목이 실제 서비스 포트를 가리킴)"
+    rec PASS S6 "서버 목록에 연결 중인 주소 $BASE 가 '사용 중' 표시와 함께 보임(전환 '사용' 은 누르지 않음: 목록의 '이 Mac' 기본 항목이 실제 서비스 포트를 가리킴)"
   elif [ "$shown" = 0 ]; then
     rec FAIL S6 "서버 목록에 연결 중인 주소($BASE)가 보이지 않음"
   else
-    rec FAIL S6 "연결 중인 서버에 '선택됨' 표시가 없음"
+    rec FAIL S6 "연결 중인 서버에 '사용 중' 표시가 없음"
   fi
 }
 
 access_log_count() { grep -c 'GET /api/status' "$TMP/dashboard.log" 2>/dev/null || true; }
 test_S7() {
-  s_need S7 || return
-  s_tab 연결 role=AXStaticText "text=Hermes 버전" || { rec SKIP S7 "연결 탭 또는 상태 라벨('Hermes 버전') 없음"; return; }
-  a_wait 10 role=AXButton "text=새로 고침" enabled=1 || { rec SKIP S7 "'새로 고침' 버튼이 활성으로 보이지 않음"; return; }
+  s_section connection role=AXStaticText "text=Hermes 버전" || { rec FAIL S7 "서버 및 계정 또는 상태 라벨('Hermes 버전') 없음"; return; }
+  a_wait 10 role=AXButton "text=새로 고침" enabled=1 || { rec FAIL S7 "'새로 고침' 버튼이 활성으로 보이지 않음"; return; }
   local before after v server_version
   before=$(access_log_count)
   a_press role=AXButton "text=새로 고침" || { rec FAIL S7 "'새로 고침' 을 누르지 못함"; return; }
   sleep 1.5
-  a_wait 10 role=AXButton "text=새로 고침" enabled=1 || true
+  a_wait 10 role=AXButton "text=새로 고침" enabled=1 || { rec FAIL S7 "새로 고침 뒤 버튼이 다시 활성화되지 않음"; return; }
   v=$(a_get role=AXStaticText "after=Hermes 버전")
   server_version=$(curl -fsS --max-time 5 "$BASE/api/status" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)
   after=$(access_log_count)
@@ -1211,14 +1188,13 @@ test_S7() {
 }
 
 test_S9() {
-  s_need S9 || return
-  s_tab 연결 role=AXStaticText "text=서버 주소 (예: https://example.com)" || { rec SKIP S9 "연결 탭 또는 서버 주소 입력칸 라벨 없음"; return; }
-  local field=(role=AXTextField "after=서버 주소 (예: https://example.com)") add=(role=AXButton "text=추가" "after=서버 주소 (예: https://example.com)")
+  s_section connection role=AXTextField "label=서버 주소 (예: https://example.com)" || { rec FAIL S9 "서버 및 계정 또는 서버 주소 입력칸 라벨 없음"; return; }
+  local field=(role=AXTextField "label=서버 주소 (예: https://example.com)") add=(role=AXButton "text=추가" "after=서버")
   local good="https://hejo-uismoke.example.test" ok=1 why="" servers
   # 1) 규칙에 맞지 않는 주소(비루프백 http)는 거절하고 목록·저장 값을 바꾸지 않는다.
-  a_set "http://example.com" "${field[@]}" || { rec SKIP S9 "서버 주소 입력칸에 값을 넣지 못함"; return; }
+  a_set "http://example.com" "${field[@]}" || { rec FAIL S9 "서버 주소 입력칸에 값을 넣지 못함"; return; }
   sleep 0.3
-  a_press "${add[@]}" || { rec SKIP S9 "'추가' 버튼을 누르지 못함"; return; }
+  a_press "${add[@]}" || { rec FAIL S9 "'추가' 버튼을 누르지 못함"; return; }
   a_wait 5 role=AXStaticText "text~https만" || { ok=0; why="http://example.com 을 추가했는데 거절 문구('https만')가 보이지 않음"; }
   dflt $SK_SERVERS | grep -qF "http://example.com" && { ok=0; why="${why:+$why; }거절돼야 할 주소가 저장됨"; }
   # 2) 올바른 주소는 목록과 저장 값에 더해진다.
@@ -1232,7 +1208,7 @@ test_S9() {
   fi
   # 3) 삭제하면 목록과 저장 값에서 빠진다(그 주소의 키체인 항목 삭제도 함께: 항목은 처음부터 없어도 오류 없이 끝나야 함).
   if [ "$ok" = 1 ]; then
-    a_press role=AXButton "text=삭제" "after=서버" || { ok=0; why="추가한 서버의 '삭제' 를 누르지 못함"; }
+    a_press role=AXButton "text=삭제" "after=$good" || { ok=0; why="추가한 서버의 '삭제' 를 누르지 못함"; }
     if [ "$ok" = 1 ]; then
       a_gone 6 role=AXStaticText "text=$good" || { ok=0; why="삭제 뒤에도 목록에 남음"; }
       sleep 0.6; dflt $SK_SERVERS | grep -qF "$good" && { ok=0; why="${why:+$why; }삭제 뒤에도 저장 값에 남음"; }
@@ -1246,40 +1222,38 @@ test_S9() {
 }
 
 test_S17() {
-  s_need S17 || return
-  s_tab 펫 role=AXStaticText "text=펫 이름" || { rec SKIP S17 "펫 탭 또는 '펫 이름' 라벨 없음"; return; }
+  s_section pet role=AXTextField "label=펫 이름" || { rec FAIL S17 "데스크톱 펫 또는 '펫 이름' 라벨 없음"; return; }
   local name="smoke-$SFX" ok=1 why="" n_prev
-  a_set "$name" role=AXTextField "after=펫 이름" || { rec SKIP S17 "펫 이름 입력칸에 값을 넣지 못함"; return; }
-  sleep 0.3; a_confirm role=AXTextField "after=펫 이름" || { ok=0; why="펫 이름 입력칸 Enter 저장 동작 없음"; }
+  a_set "$name" role=AXTextField "label=펫 이름" || { rec FAIL S17 "펫 이름 입력칸에 값을 넣지 못함"; return; }
+  sleep 0.3; a_confirm role=AXTextField "label=펫 이름" || { ok=0; why="펫 이름 입력칸 Enter 저장 동작 없음"; }
   [ "$ok" = 1 ] && { dflt_wait 6 $PK_NAME "$name" || { ok=0; why="펫 이름이 저장되지 않음(name='$(dflt $PK_NAME)')"; }; }
   if [ "$ok" = 1 ]; then
-    a_press role=AXCheckBox "after=말풍선 항상 보이기" || { ok=0; why="'말풍선 항상 보이기' 스위치를 누르지 못함"; }
+    a_press role=AXCheckBox "label=말풍선 항상 보이기" || { ok=0; why="'말풍선 항상 보이기' 스위치를 누르지 못함"; }
     [ "$ok" = 1 ] && { dflt_wait 8 $PK_BUBBLE 1 || { ok=0; why="말풍선 항상 보이기가 저장되지 않음(값='$(dflt $PK_BUBBLE)')"; }; }
-    a_press role=AXCheckBox "after=말풍선 항상 보이기" >/dev/null 2>&1 || true
+    a_press role=AXCheckBox "label=말풍선 항상 보이기" >/dev/null 2>&1 || true
     [ "$ok" = 1 ] && { dflt_wait 8 $PK_BUBBLE 0 || { ok=0; why="말풍선 항상 보이기를 다시 끄지 못함"; }; }
   fi
   local present=""
-  a_has role=AXCheckBox "after=세 손가락 탭으로 터미널 여닫기" && present=", 세 손가락 탭 스위치 표시"
+  a_has role=AXCheckBox "label=세 손가락 탭으로 터미널 여닫기" && present=", 세 손가락 탭 스위치 표시"
   a_has role=AXButton "text=펫 위치 초기화" && present="$present, 미리보기·위치 초기화 버튼 표시"
   if [ "$ok" = 1 ]; then
-    rec PASS S17 "펫 탭: 이름 Enter 저장(hejo.pet.name), 말풍선 항상 보이기 켜고 끔(hejo.pet.bubbleAlwaysShown)$present; 세 손가락 탭·미리보기는 누르지 않음(실제 트랙패드·펫 동작 의존, 수동)"
+    rec PASS S17 "데스크톱 펫: 이름 Enter 저장(hejo.pet.name), 말풍선 항상 보이기 켜고 끔(hejo.pet.bubbleAlwaysShown)$present; 세 손가락 탭·미리보기는 누르지 않음(실제 트랙패드·펫 동작 의존, 수동)"
   else
     rec FAIL S17 "$why"
   fi
 }
 
 test_S23() {
-  s_need S23 || return
   local code
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -b "$TMP/cookies" "$BASE/api/plugins/$HEJO_PLUGIN_NAME/settings")
-  if [ "$code" != 200 ]; then rec SKIP S23 "시험 대시보드의 플러그인에 GET /settings 가 아직 없음(HTTP $code) — 기본 폴더 저장 확인 불가"; return; fi
-  s_tab 프로젝트 role=AXHeading "text=새 프로젝트 기본 폴더" || { rec SKIP S23 "프로젝트 탭 또는 '새 프로젝트 기본 폴더' 제목 없음"; return; }
-  local field=(role=AXTextField "after=~/HEJO") save=(role=AXButton "text=저장" "after=~/HEJO")
+  if [ "$code" != 200 ]; then rec FAIL S23 "시험 대시보드의 플러그인에 GET /settings 가 아직 없음(HTTP $code) — 기본 폴더 저장 확인 불가"; return; fi
+  s_section projects role=AXStaticText "text=새 프로젝트 기본 폴더" || { rec FAIL S23 "프로젝트 또는 '새 프로젝트 기본 폴더' 제목 없음"; return; }
+  local field=(role=AXTextField "label=~/HEJO") save=(role=AXButton "text=저장" "after=새 프로젝트 기본 폴더")
   local rel="smoke-root-$SFX" want ok=1 why="" got proj_path
   want="$FAKE_HOME/$rel"
-  a_set "~/$rel" "${field[@]}" || { rec SKIP S23 "기본 폴더 입력칸에 값을 넣지 못함"; return; }
+  a_set "~/$rel" "${field[@]}" || { rec FAIL S23 "기본 폴더 입력칸에 값을 넣지 못함"; return; }
   sleep 0.3
-  a_press "${save[@]}" || { rec SKIP S23 "'저장' 버튼을 누르지 못함"; return; }
+  a_press "${save[@]}" || { rec FAIL S23 "'저장' 버튼을 누르지 못함"; return; }
   local end=$((SECONDS + 10)); got=""
   while [ "$SECONDS" -le "$end" ]; do
     got=$(api GET /settings | jget workspace_root 2>/dev/null); [ "$got" = "$want" ] && break; sleep 0.4
@@ -1459,11 +1433,10 @@ test_CU4() {
   fi
 }
 
-# S26(10단계 추가 4): 설정 창 직원 탭의 '＋ 새 직원 고용' — 고용만 하고 어느 프로젝트에도 넣지 않는다(project_id 없음).
+# S26(10단계 추가 4): 설정 직원 및 승인의 '＋ 새 직원 고용' — 고용만 하고 어느 프로젝트에도 넣지 않는다(project_id 없음).
 test_S26() {
-  s_need S26 || return
   local name="hejo-test-$SFX-h"
-  s_tab 직원 role=AXButton "text=settings.agents.hire" || { rec FAIL S26 "직원 탭에 '＋ 새 직원 고용'(settings.agents.hire)이 없음"; dbg_tree S26; return; }
+  s_section agents role=AXButton "text=settings.agents.hire" || { rec FAIL S26 "직원 및 승인에 '＋ 새 직원 고용'(settings.agents.hire)이 없음"; dbg_tree S26; return; }
   a_press role=AXButton "text=settings.agents.hire" || { rec FAIL S26 "'＋ 새 직원 고용' 을 누르지 못함"; return; }
   a_wait 15 "text=settings.hire.template.developer" || { rec FAIL S26 "고용 시트에 템플릿(GET /hire/templates)이 나오지 않음"; dbg_tree S26; return; }
   a_press "text=settings.hire.template.developer" || { rec FAIL S26 "템플릿 카드를 누르지 못함"; return; }
@@ -1476,10 +1449,9 @@ test_S26() {
   [ -d "$HERMES_HOME/profiles/$name" ] && dir=yes
   a_wait 10 "text~프로젝트의 ＋에서 입장" && notice=yes
   a_press role=AXButton "text=settings.hire.close" >/dev/null 2>&1 || a_press role=AXButton "text=닫기" >/dev/null 2>&1 || true
-  settings_close
   if [ "${in_proj:-1}" = 0 ] && [ "$dir" = yes ] && [ "$notice" = yes ]; then
     HIRED_S26="$name"
-    rec PASS S26 "설정 › 직원 '＋ 새 직원 고용' → 템플릿·이름 → 고용: hired_profiles 기록, 임시 HERMES_HOME 에 프로필 생성, 어느 프로젝트에도 들어가지 않음(project_members 0), '프로젝트의 ＋에서 입장' 안내"
+    rec PASS S26 "설정 › 직원 및 승인 '＋ 새 직원 고용' → 템플릿·이름 → 고용: hired_profiles 기록, 임시 HERMES_HOME 에 프로필 생성, 어느 프로젝트에도 들어가지 않음(project_members 0), '프로젝트의 ＋에서 입장' 안내"
   else
     rec FAIL S26 "고용 결과 불일치(project_members=${in_proj:-?}(0이어야 함) 임시 프로필 폴더=$dir 안내=$notice)"; dbg_tree S26
   fi
@@ -1608,7 +1580,12 @@ test_I1
 test_I3
 test_I2
 test_I6
-settings_probe
+if settings_probe; then
+  rec PASS SETTINGS "메뉴와 아이콘으로 터미널 내부 설정 왕복, 검색·8개 항목·닫기와 종료 버튼 구분"
+else
+  rec FAIL SETTINGS "터미널 내부 설정 진입·검색·항목·하단 버튼 또는 채팅 복귀 실패"
+  dbg_tree SETTINGS
+fi
 test_S1
 test_S4
 test_S5
@@ -1622,7 +1599,7 @@ test_S16
 test_S17
 test_S23
 test_S26
-settings_close
+settings_to_chat || rec FAIL SETTINGS "설정 검사 뒤 채팅 복귀 실패"
 test_C1
 test_CU1
 test_CU2

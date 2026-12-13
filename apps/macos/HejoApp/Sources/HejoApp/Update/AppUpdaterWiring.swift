@@ -17,7 +17,7 @@ extension AppUpdater {
             terminator: SystemAppTerminator(), sleeper: TaskSleeper()))
     }
 
-    /// 터미널(연결·창·보내기·쓰던 글)·설정 창과 펫에 잇고, 지난 업데이트 결과를 한 번 알린다.
+    /// 터미널(연결·창·보내기·쓰던 글)·내부 설정과 펫에 잇고, 지난 업데이트 결과를 한 번 알린다.
     func attach(terminal: TerminalWindowController, pet: PetController?, settingsVisible: @escaping @MainActor () -> Bool) {
         let model = terminal.model
         source = { model.pluginClient.map { PluginReleaseSource(client: $0) } }
@@ -57,7 +57,7 @@ extension AppUpdater {
         isSending || drafts.contains { !$0.text.isEmpty || !$0.attachments.isEmpty }
     }
 
-    /// 자동 설치해도 되는 조용한 때: 터미널·설정 창이 닫혀 있고 사라질 것이 없다.
+    /// 자동 설치해도 되는 조용한 때: 터미널과 내부 설정이 닫혀 있고 사라질 것이 없다.
     nonisolated static func isQuietMoment(terminalVisible: Bool, settingsVisible: Bool, unsentWork: Bool) -> Bool {
         !terminalVisible && !settingsVisible && !unsentWork
     }

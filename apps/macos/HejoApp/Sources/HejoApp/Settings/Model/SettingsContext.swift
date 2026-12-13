@@ -5,7 +5,19 @@ import HejoCore
 
 @MainActor
 final class SettingsNavigation: ObservableObject {
-    @Published var selected: SettingsTab = .general
+    @Published private(set) var selected: SettingsTab = .chat
+    @Published var target: SettingsAnchor?
+    @Published var query = ""
+    @Published private(set) var revision = 0
+    var closeTerminal: () -> Void = {}
+    var quit: () -> Void = {}
+
+    func select(_ tab: SettingsTab, target: SettingsAnchor? = nil) {
+        query = ""
+        selected = tab == .safety ? .agents : tab
+        self.target = tab == .safety ? .approval : target
+        revision += 1
+    }
 }
 
 /// `App/`가 연결해 주는 바깥 의존. 시험은 모의로 채운다.
@@ -31,7 +43,7 @@ struct SettingsEnvironment {
     var onMotionChange: (@MainActor (Bool) -> Void)?
     var onMenuBarChange: (@MainActor (Bool) -> Void)?
     var systemReduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    /// 앱 자체 업데이트(정보 탭). 없으면 업데이트 구역을 보이지 않는다.
+    /// 앱 자체 업데이트. 제공하지 않는 빌드에서는 사용 불가 안내를 표시한다.
     var updater: AppUpdater?
 }
 
@@ -39,6 +51,7 @@ struct SettingsEnvironment {
 final class SettingsContext {
     let store: SettingsStore
     let navigation = SettingsNavigation()
+    let employeeActivity = EmployeeSettingsActivity()
     let general: GeneralSettingsModel
     let connection: ConnectionSettingsModel
     let notifications: NotificationSettingsModel

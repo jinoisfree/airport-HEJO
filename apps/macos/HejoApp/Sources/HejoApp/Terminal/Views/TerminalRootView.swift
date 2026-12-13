@@ -6,46 +6,118 @@ import SwiftUI
 struct TerminalRootView: View {
     @Bindable var model: TerminalModel
     @Environment(\.colorScheme) private var colorScheme
+    @Local private var finance: TerminalFinanceSheet?
+    @Local private var showConnectionNotice = false
 
     var body: some View {
         let palette = TerminalPalette.make(isDark: colorScheme == .dark)
         // 10단계 추가 3: 창 너비에서 가운데·채팅 너비를 계산한다(채팅 너비는 사용자가 손잡이로 정한 값, 창이 바뀌면 가운데가 늘고 준다).
         GeometryReader { proxy in
             let windowWidth = proxy.size.width
-            let columns = model.columns(windowWidth: windowWidth)
+            let settings = model.navigation.showingSettings
+            let blocked = model.phase.isConnected && model.overlay != nil
             ZStack(alignment: .top) {
                 GridBackground()
                 VStack(spacing: 0) {
                     TopBarView(model: model)
                     HStack(alignment: .top, spacing: 0) {
-                        VStack(spacing: 16) {
-                            HStack(alignment: .top, spacing: TerminalColumnLayout.columnGap) {
-                                GatesView(model: model).frame(width: TerminalColumnLayout.gatesWidth)
-                                // 무빙워크는 커지면 가운데 영역 위로 겹쳐 뜨므로 그 위에 그린다.
-                                MovingBeltView(model: model).frame(width: TerminalColumnLayout.movingWalkWidth).zIndex(1)
-                                CenterView(model: model).frame(width: columns.center)
+                        TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : .chat, select: select)
+                            .disabled(blocked || finance != nil)
+                            .padding(.vertical, 16)
+                        ZStack {
+                            // 비활성 상태에도 같은 채팅 뷰와 스크롤 위치를 유지한다.
+                            chat(windowWidth: windowWidth)
+                                // AppKit의 드롭 검색은 SwiftUI의 투명도와 클릭 차단을 무시한다.
+                                // 크기와 스크롤 상태를 유지한 채 창의 드롭 영역 밖에 배치한다.
+                                .offset(x: settings ? windowWidth : 0)
+                                .disabled(settings || !model.phase.isConnected)
+                                .allowsHitTesting(!settings && model.phase.isConnected)
+                                .accessibilityHidden(settings || !model.phase.isConnected)
+                            if settings, let context = model.navigation.context {
+                                SettingsRootView(context: context)
+                                    .padding(.top, 16)
+                                    .padding(.trailing, TerminalColumnLayout.rightInset)
+                                    .padding(.bottom, 24)
+                            } else {
+                                ConnectionGateView(model: model)
                             }
-                            RunwayView(model: model).frame(width: columns.runway, height: RunwayLayout.height)
                         }
-                        .padding(.leading, TerminalColumnLayout.leftInset)
-                        ChatWidthHandle(model: model, windowWidth: windowWidth)
-                        ChatView(model: model).frame(width: columns.chat)
                     }
-                    .padding(.top, 16)
-                    .padding(.trailing, TerminalColumnLayout.rightInset)
-                    .padding(.bottom, 24)
                 }
-                ConnectionGateView(model: model)
                 OverlayHost(model: model)
             }
             .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
+        .alert("Hermes에 연결한 뒤 가계부를 열 수 있어요.", isPresented: $showConnectionNotice) {
+            Button("확인", role: .cancel) {}
+        }
+        .sheet(item: $finance) { sheet in
+            FinancePanel(client: sheet.client, profiles: sheet.profiles) { draft in
+                guard finance?.id == sheet.id else { return }
+                finance = nil
+                sheet.startTopic(draft, in: model)
+            }
+        }
+        .onChange(of: model.phase) { _, _ in finance = nil }
+        .onChange(of: model.selectedProject?.id) { _, _ in finance = nil }
         .environment(\.palette, palette)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
         .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width, minHeight: TerminalWindowPolicy.minimumContentSize().height)
+    }
+
+    private func select(_ item: TerminalNavigationRail.Item) {
+        switch item {
+        case .chat: model.navigation.showChat()
+        case .settings: model.navigation.openSettings()
+        case .finance:
+            finance = TerminalFinanceSheet(model)
+            showConnectionNotice = finance == nil
+        }
+    }
+
+    private func chat(windowWidth: CGFloat) -> some View {
+        let columns = model.columns(windowWidth: windowWidth)
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 16) {
+                HStack(alignment: .top, spacing: TerminalColumnLayout.columnGap) {
+                    GatesView(model: model).frame(width: TerminalColumnLayout.gatesWidth)
+                    // 무빙워크는 커지면 가운데 영역 위로 겹쳐 뜨므로 그 위에 그린다.
+                    MovingBeltView(model: model).frame(width: TerminalColumnLayout.movingWalkWidth).zIndex(1)
+                    CenterView(model: model).frame(width: columns.center)
+                }
+                RunwayView(model: model).frame(width: columns.runway, height: RunwayLayout.height)
+            }
+            ChatWidthHandle(model: model, windowWidth: windowWidth)
+            ChatView(model: model).frame(width: columns.chat)
+        }
+        .padding(.top, 16)
+        .padding(.trailing, TerminalColumnLayout.rightInset)
+        .padding(.bottom, 24)
+    }
+}
+
+/// 시트를 연 프로젝트와 연결을 고정해 이전 결산이 다른 프로젝트로 넘어가지 않게 한다.
+struct TerminalFinanceSheet: Identifiable {
+    let id = UUID()
+    let client: PluginClient
+    let profiles: [String]
+    private let projectID: String?
+
+    @MainActor init?(_ model: TerminalModel) {
+        guard model.phase.isConnected, let client = model.pluginClient else { return nil }
+        self.client = client
+        projectID = model.selectedProject?.id
+        profiles = model.selectedProject?.members.map(\.profile) ?? []
+    }
+
+    @MainActor func startTopic(_ draft: String, in model: TerminalModel) {
+        guard model.phase.isConnected, model.selectedProject?.id == projectID, model.overlay == nil else { return }
+        model.navigation.showChat()
+        model.overlay = .newTopic
+        model.setTopicStartText(draft)
     }
 }
 
@@ -70,7 +142,11 @@ struct TopBarView: View {
                 Text(" 터미널").font(.system(size: 15, weight: .bold))
             }
 
-            crumb
+            if model.navigation.showingSettings, let context = model.navigation.context {
+                SettingsCrumb(navigation: context.navigation)
+            } else {
+                crumb
+            }
 
             Spacer(minLength: 8)
 
@@ -130,7 +206,10 @@ struct TopBarView: View {
 
     private var attention: some View {
         let count = model.attentionCount
-        return Button { model.submit(.jumpToNextAttention) } label: {
+        return Button {
+            model.navigation.showChat()
+            model.submit(.jumpToNextAttention)
+        } label: {
             Text("내 답 필요 \(count)")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(count > 0 ? TerminalPalette.amberInk : palette.dim)
@@ -140,8 +219,16 @@ struct TopBarView: View {
                 .overlay(Capsule().strokeBorder(count > 0 ? .clear : palette.line, lineWidth: 1))
         }
         .buttonStyle(.hejo)
-        .disabled(count == 0)
+        .disabled(count == 0 || model.overlay != nil || !model.phase.isConnected)
         .help("답이 필요한 주제로 차례로 이동")
+    }
+}
+
+private struct SettingsCrumb: View {
+    @ObservedObject var navigation: SettingsNavigation
+    var body: some View {
+        Text("설정　›　" + navigation.selected.menuTitle)
+            .fontWeight(.semibold)
     }
 }
 
@@ -169,7 +256,6 @@ struct ConnectionGateView: View {
                     .foregroundStyle(palette.cardInk)
                     .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
             }
-            .padding(.top, 56)
         }
     }
 
