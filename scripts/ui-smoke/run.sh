@@ -1461,13 +1461,13 @@ test_S26() {
 term_frame() { "$AX" winframes "$APP_PID" 2>/dev/null | awk '$4*$5 > best {best=$4*$5; line=$0} END {if (best >= 400*300) print line}'; }
 pet_frame() { "$AX" winframes "$APP_PID" 2>/dev/null | awk '$4<400 && $5<600 {print; exit}'; }
 
-# L1(10단계 추가 3): 창 크기 — AXSize 로 크기를 바꾸면 바뀌고, 최소보다 작게 요청하면 최소(1228×680)에서 멈춘다.
+# L1(10단계 추가 3): 창 크기 — AXSize 로 크기를 바꾸면 바뀌고, 최소보다 작게 요청하면 최소(1252×680)에서 멈춘다.
 test_L1() {
   need_login || { skip_all_login L1; return; }
   local f n x y w h nw nh ok=1 why=""
   f=$(term_frame); [ -n "$f" ] || { rec FAIL L1 "터미널 창을 찾지 못함(winframes)"; return; }
   read -r n x y w h <<<"$f"
-  # 화면 보이는 영역이 최대 크기라 '지금보다 크게'는 화면 폭에 막힐 수 있다 → 최소(1228×680)보다 조금 큰 크기로 바꿔 본다.
+  # 화면 보이는 영역이 최대 크기라 '지금보다 크게'는 화면 폭에 막힐 수 있다 → 최소(1252×680)보다 조금 큰 크기로 바꿔 본다.
   local rw=1268 rh=700
   [ "$w" -eq "$rw" ] && [ "$h" -eq "$rh" ] && { rw=1288; rh=720; }
   "$AX" winsize "$APP_PID" "$n" "$rw" "$rh" || { ok=0; why="AXSize 설정이 거부됨(창이 크기 조절 불가?)"; }
@@ -1478,11 +1478,11 @@ test_L1() {
   "$AX" winsize "$APP_PID" "$n" 600 400 >/dev/null 2>&1 || true
   sleep 0.6
   read -r _ _ _ nw nh <<<"$(term_frame)"
-  { [ "${nw:-0}" -ge 1228 ] && [ "${nh:-0}" -ge 680 ]; } || { ok=0; why="${why:+$why; }최소보다 작게 요청하자 ${nw:-?}×${nh:-?} 로 줄어듦(최소 1228×680)"; }
+  { [ "${nw:-0}" -ge 1252 ] && [ "${nh:-0}" -ge 680 ]; } || { ok=0; why="${why:+$why; }최소보다 작게 요청하자 ${nw:-?}×${nh:-?} 로 줄어듦(최소 1252×680)"; }
   local minw=$nw minh=$nh
   "$AX" winsize "$APP_PID" "$n" "$w" "$h" >/dev/null 2>&1 || true
   sleep 0.6
-  if [ "$ok" = 1 ]; then rec PASS L1 "AXSize 로 ${w}×${h}→${rw}×${rh} 바뀜, 600×400 요청은 ${minw}×${minh}(최소 1228×680 이상)에서 멈춤, 원래 크기로 복원"
+  if [ "$ok" = 1 ]; then rec PASS L1 "AXSize 로 ${w}×${h}→${rw}×${rh} 바뀜, 600×400 요청은 ${minw}×${minh}(최소 1252×680 이상)에서 멈춤, 원래 크기로 복원"
   else rec FAIL L1 "$why"; fi
 }
 

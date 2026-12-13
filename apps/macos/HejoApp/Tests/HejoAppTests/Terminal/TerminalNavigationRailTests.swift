@@ -21,7 +21,7 @@ struct TerminalNavigationRailTests {
             for (selection, _, _) in items {
                 var actions: [Item] = []
                 let rail = TerminalNavigationRail(selection: selection) { actions.append($0) }
-                let host = ViewProbe.host(rail.frame(height: 600), width: 40, dark: dark)
+                let host = ViewProbe.host(rail.frame(height: 600), width: 64, dark: dark)
                 let controls = buttons(in: host)
                 #expect(controls.count == 3)
                 for (item, identifier, name) in items {
@@ -33,8 +33,10 @@ struct TerminalNavigationRailTests {
                     #expect(button.layer?.backgroundColor == (selection == item ? NSColor(palette.accent).cgColor : nil))
                     #expect(button.contentTintColor == NSColor(selection == item ? TerminalPalette.amberInk : palette.ink))
                     let frame = button.convert(button.bounds, to: host)
-                    #expect(frame.minX >= 0 && frame.maxX <= 40 && frame.width == 32)
-                    #expect(item == .settings ? frame.minY >= 560 : frame.maxY <= 80)
+                    #expect(frame.size == CGSize(width: 36, height: 36))
+                    #expect(frame.minX == 10)
+                    #expect(host.bounds.width - frame.maxX == 18)
+                    #expect(item == .settings ? frame.maxY == 600 : frame.maxY <= 80)
                     #expect(button.acceptsFirstResponder)
                     let space = try #require(NSEvent.keyEvent(
                         with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
@@ -50,7 +52,7 @@ struct TerminalNavigationRailTests {
         typealias Layout = TerminalColumnLayout
         let rail = TerminalNavigationRail(selection: .chat) { _ in }
         let measured = ViewProbe.naturalWidth(of: rail)
-        #expect(measured == 40)
+        #expect(measured == 64)
         for width in [Layout.minimumWindowWidth, 1280, 1680] {
             for step in [0, 1, 100] {
                 let preference = Layout.nudged(chat: 448, steps: step, windowWidth: width)

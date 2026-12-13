@@ -66,7 +66,7 @@ bash scripts/ui-smoke/run.sh [--app <HEJO.app>] [--strict] [--list] [-h]
 | C1 | 직원 줄 끝 ＋(`crew.manage`) → 팝오버 `crew.enter.<직원>` → `crew.leave.<직원>` → `crew.leave.confirm.<직원>` | `project_members` 에 들어갔다가 빠짐, 팝오버 맨 아래 `crew.manage.hireLink` 있음 |
 | R1 | `서식 시험` 주제 선택 | 직원 답의 제목·목록·코드 블록·표 칸·인라인 코드 글이 보이고, 원문 기호(`## 서식`, ```` ``` ````, `|---|`, `` `fmt-inline` ``)가 AX 값 어디에도 없음 |
 | L2 | 채팅 너비 손잡이(`채팅 너비 조절`) AXIncrement/AXDecrement | 값(`NNNpt`)이 24 늘었다가 되돌아옴, 448 아래로 내려가지 않음 |
-| L1 | 터미널 창 AXSize 를 아주 작게 | 창이 `minimumContentSize()`(1228×680) 아래로 줄지 않음 |
+| L1 | 터미널 창 AXSize 를 아주 작게 | 창이 `minimumContentSize()`(1252×680) 아래로 줄지 않음 |
 | PET | 터미널 창 AXPosition 이동, 펫 그림을 CGEvent 로 끌기 | 창을 옮기면 펫이 따라오고, 펫을 끌면 창이 따라옴(펫 끌기만 좌표 이벤트, 시험 목적상 불가피) |
 
 ### 고객 채널(10단계, 갈래 U)

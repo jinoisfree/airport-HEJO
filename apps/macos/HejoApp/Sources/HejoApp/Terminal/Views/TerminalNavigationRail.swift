@@ -24,6 +24,8 @@ struct TerminalNavigationRail: View {
 
     let selection: Item
     let select: (Item) -> Void
+    @Environment(\.palette) private var palette
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         VStack(spacing: 8) {
@@ -32,12 +34,17 @@ struct TerminalNavigationRail: View {
             Spacer(minLength: 8)
             button(.settings)
         }
-        .frame(width: TerminalColumnLayout.leftInset)
+        .padding(.horizontal, TerminalColumnLayout.railPadding)
+        .overlay(alignment: .trailing) {
+            palette.line.frame(width: 1 / displayScale)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .padding(.trailing, TerminalColumnLayout.railGap)
     }
 
     private func button(_ item: Item) -> some View {
         RailButton(item: item, selected: selection == item) { select(item) }
-            .frame(width: 32, height: 32)
     }
 }
 
@@ -46,6 +53,11 @@ private struct RailButton: NSViewRepresentable {
     let selected: Bool
     let activate: () -> Void
     @Environment(\.palette) private var palette
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NavigationButton, context: Context) -> CGSize? {
+        let side = TerminalColumnLayout.railButtonSize
+        return CGSize(width: side, height: side)
+    }
 
     func makeNSView(context: Context) -> NavigationButton {
         let button = NavigationButton()
@@ -75,6 +87,9 @@ private struct RailButton: NSViewRepresentable {
 
 final class NavigationButton: NSButton {
     var activate: (() -> Void)?
+
+    // 기본 버튼은 심볼마다 정렬 영역 밖에 여백을 더한다. 선택 배경과 레이아웃을 일치시킨다.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     @objc func choose() {
         if isEnabled { activate?() }

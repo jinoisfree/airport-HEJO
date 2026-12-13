@@ -7,8 +7,11 @@ import Foundation
 enum TerminalColumnLayout {
     // MARK: 고정 칸(시안 v23)
 
-    /// 화면 왼쪽 여백.
-    static let leftInset: CGFloat = 40
+    /// 탐색 레일의 버튼과 양쪽 여백, 다음 열까지의 간격.
+    static let railButtonSize: CGFloat = 36
+    static let railPadding: CGFloat = 10
+    static let railGap: CGFloat = 8
+    static let leftInset: CGFloat = railButtonSize + 2 * railPadding + railGap
     static let gatesWidth: CGFloat = 216
     /// GATES·무빙워크·가운데 사이 간격(둘).
     static let columnGap: CGFloat = 8
@@ -18,7 +21,7 @@ enum TerminalColumnLayout {
     /// 화면 오른쪽 여백.
     static let rightInset: CGFloat = 24
 
-    /// 가운데 영역 왼쪽의 너비 합: 여백 + GATES + 간격 + 무빙워크 + 간격.
+    /// 가운데 영역 왼쪽의 너비 합: 탐색 레일과 간격 + GATES + 간격 + 무빙워크 + 간격.
     static var leftOfCenter: CGFloat { leftInset + gatesWidth + columnGap + movingWalkWidth + columnGap }
     /// 가운데·채팅을 뺀 고정 너비 합: `leftOfCenter` + 연결선 + 오른쪽 여백.
     static var fixedWidth: CGFloat { leftOfCenter + connectorWidth + rightInset }

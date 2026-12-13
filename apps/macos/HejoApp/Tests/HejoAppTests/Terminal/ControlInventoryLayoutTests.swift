@@ -21,7 +21,7 @@ import Testing
         #expect(TerminalControlMap.actions["L2"] == [.setChatWidth, .resetChatWidth, .adjustChatWidth])
     }
 
-    // L1: 창 정책 — 크기를 바꿀 수 있는 제목 있는 패널이고, 최소 내용 크기는 (1228, 680)이다.
+    // L1: 창 정책 — 크기를 바꿀 수 있는 제목 있는 패널이고, 최소 내용 크기는 (1252, 680)이다.
     @Test func l1_windowPolicyIsResizableWithTheMinimumContentSize() {
         let mask = TerminalWindowPolicy.styleMask
         #expect(mask.contains(.resizable) && mask.contains(.titled) && mask.contains(.fullSizeContentView) && mask.contains(.nonactivatingPanel))
@@ -42,13 +42,17 @@ import Testing
         let h = await TerminalHarness.make()
         defer { h.cleanup() }
         let m = await model(h, window: 1280)
-        #expect(m.columns == TerminalColumnLayout.Columns(chat: 448, center: 476))
+        #expect(m.columns == TerminalColumnLayout.Columns(chat: 448, center: 452))
         await m.perform(.setChatWidth(480))
-        #expect(m.columns.chat == 480 && m.columns.center == 1280 - 356 - 480)
+        #expect(m.columns == TerminalColumnLayout.Columns(chat: 476, center: 424))
+        await m.perform(.resizeTerminal(contentWidth: 1320))
+        #expect(m.columns.chat == 476)
+        await m.perform(.setChatWidth(480))
+        #expect(m.columns == TerminalColumnLayout.Columns(chat: 480, center: 460))
         await m.perform(.resizeTerminal(contentWidth: 1600))
-        #expect(m.columns.chat == 480 && m.columns.center == 1600 - 356 - 480)
+        #expect(m.columns.chat == 480 && m.columns.center == 1600 - 380 - 480)
         await m.perform(.resizeTerminal(contentWidth: 1260))   // 가운데가 424 밑으로 가려 한다
-        #expect(m.columns.center == 424 && m.columns.chat == 1260 - 356 - 424)
+        #expect(m.columns.center == 424 && m.columns.chat == 1260 - 380 - 424)
         await m.perform(.resizeTerminal(contentWidth: TerminalColumnLayout.minimumWindowWidth))
         #expect(m.columns == TerminalColumnLayout.Columns(chat: 448, center: 424))
         // 선호값은 그대로라 다시 넓히면 돌아온다. 요청·저장 변화는 없다.
@@ -83,7 +87,7 @@ import Testing
         // 한도: 가운데가 최소가 될 때까지.
         await m.perform(.setChatWidth(5000))
         #expect(m.columns.center == TerminalColumnLayout.centerMinimum)
-        #expect(m.columns.chat == 1600 - 356 - TerminalColumnLayout.centerMinimum)
+        #expect(m.columns.chat == 1600 - 380 - TerminalColumnLayout.centerMinimum)
     }
 
     // L2: 새 모델이 저장된 채팅 너비로 시작한다(다음에 열 때).
