@@ -95,6 +95,8 @@ struct AgentsTabView: View {
     @EnvironmentObject private var navigation: SettingsNavigation
     @SettingsLocal private var section = AgentSection.basic
     @SettingsLocal private var showingDevelopment = false
+    @SettingsLocal private var split: CGFloat = 0.47
+    @GestureState private var drag: CGFloat = 0
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
     @ObservedObject var activity: EmployeeSettingsActivity
@@ -112,7 +114,9 @@ struct AgentsTabView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let compact = width < 890
-            let leftWidth = compact ? width : max(425, (width - 24) * 0.47)
+            let available = width - 24
+            let base = min(available - 440, max(425, available * split))
+            let leftWidth = compact ? width : min(available - 440, max(425, base + drag))
             let rightWidth = compact ? width : width - leftWidth - 24
             VStack(spacing: 0) {
                 if compact {
@@ -124,14 +128,32 @@ struct AgentsTabView: View {
                     .accessibilityIdentifier("settings.agents.pane")
                 }
                 // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
-                HStack(spacing: compact ? 0 : 24) {
+                HStack(spacing: 0) {
                     management
                         .frame(width: leftWidth)
                         .studioPaneHidden(compact && showingDevelopment)
+                    if !compact {
+                        Divider()
+                            .overlay { Capsule().fill(.secondary).frame(width: 4, height: 36) }
+                            .frame(width: 24)
+                            .contentShape(Rectangle())
+                            .gesture(DragGesture(coordinateSpace: .global)
+                                .updating($drag) { value, state, _ in state = value.translation.width }
+                                .onEnded { split = min(available - 440, max(425, base + $0.translation.width)) / available })
+                            .onTapGesture(count: 2) { split = 0.47 }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("에이전트 관리 너비")
+                            .accessibilityValue("\(Int(leftWidth))포인트")
+                            .accessibilityAdjustableAction { direction in
+                                let step: CGFloat = direction == .increment ? 24 : -24
+                                split = min(available - 440, max(425, base + step)) / available
+                            }
+                    }
                     StudioDevelopmentView(model: model)
                         .id(model.profile)
                         .settingsAnchor(.studioDevelopment)
                         .padding(12)
+                        .overlay { RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.3)).allowsHitTesting(false) }
                         .frame(width: rightWidth)
                         .studioPaneHidden(compact && !showingDevelopment)
                 }
@@ -172,6 +194,7 @@ struct AgentsTabView: View {
                     if model.agents.isEmpty {
                         Text(activity.busy ? "불러오는 중이에요." : "선택할 수 있는 에이전트가 없어요.")
                             .foregroundStyle(.secondary)
+                            .studioControl("settings.agents.empty", activity.busy ? "불러오는 중이에요." : "선택할 수 있는 에이전트가 없어요.")
                     } else {
                         Picker("에이전트 선택", selection: Binding(
                             get: { model.profile ?? "" },
@@ -179,10 +202,11 @@ struct AgentsTabView: View {
                             ForEach(model.agents) { Text($0.displayName).tag($0.profile) }
                         }
                         .labelsHidden()
+                        .accessibilityIdentifier("settings.agents.profile")
                     }
                     Spacer()
                     Button(HireText.button) { activity.run { await hire.begin() } }
-                        .accessibilityIdentifier("settings.agents.hire")
+                        .studioControl("settings.agents.hire", "에이전트 추가, 새 직원 고용")
                 }
                 .settingsAnchor(.employee)
                 if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
@@ -199,6 +223,10 @@ struct AgentsTabView: View {
                 if !model.agents.isEmpty, let config = model.config {
                     approval(config)
                     defaults(config)
+                } else if !activity.busy, let target = navigation.target,
+                          [.approval, .timeout, .model, .reasoning, .agentFormat].contains(target) {
+                    Text("에이전트를 선택하면 ‘\(target.title)’ 항목을 확인할 수 있어요.")
+                        .settingsAnchor(target)
                 }
             case .library:
                 if !model.agents.isEmpty, let config = model.config {
@@ -324,6 +352,12 @@ struct AgentsTabView: View {
                 Toggle(skill.name, isOn: Binding(get: { skill.enabled }, set: { on in activity.run { await model.setSkill(skill.name, enabled: on) } }))
             }
         }
+    }
+}
+
+extension View {
+    func studioControl(_ id: String, _ label: String) -> some View {
+        accessibilityLabel(Text(label)).accessibilityIdentifier(id)
     }
 }
 
