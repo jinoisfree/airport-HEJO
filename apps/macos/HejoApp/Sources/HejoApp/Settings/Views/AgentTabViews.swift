@@ -85,7 +85,16 @@ private struct HireSheet: View {
     }
 }
 
+private enum AgentSection: String, CaseIterable {
+    case basic = "기본 설정"
+    case library = "공유 라이브러리"
+    case accounts = "계정 연결"
+}
+
 struct AgentsTabView: View {
+    @EnvironmentObject private var navigation: SettingsNavigation
+    @SettingsLocal private var section = AgentSection.basic
+    @SettingsLocal private var showingDevelopment = false
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
     @ObservedObject var activity: EmployeeSettingsActivity
@@ -100,35 +109,43 @@ struct AgentsTabView: View {
     }
 
     var body: some View {
-        SettingsPage {
-            SettingsCard("직원") {
-                HStack {
-                    if model.agents.isEmpty {
-                        Text(activity.busy ? "직원을 불러오는 중이에요." : "선택할 수 있는 직원이 없어요.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Picker("직원", selection: Binding(
-                            get: { model.profile ?? "" },
-                            set: { value in activity.run { await model.select(value) } })) {
-                            ForEach(model.agents) { Text($0.displayName).tag($0.profile) }
-                        }
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let compact = width < 890
+            let leftWidth = compact ? width : max(425, (width - 24) * 0.47)
+            let rightWidth = compact ? width : width - leftWidth - 24
+            VStack(spacing: 0) {
+                if compact {
+                    Picker("작업 화면", selection: $showingDevelopment) {
+                        Text(SettingsTab.agents.menuTitle).tag(false)
+                        Text("AI 개발실").tag(true)
                     }
-                    Spacer()
-                    Button(HireText.button) { activity.run { await hire.begin() } }
-                        .accessibilityIdentifier("settings.agents.hire")
+                    .labelsHidden().pickerStyle(.segmented).padding(12)
+                    .accessibilityIdentifier("settings.agents.pane")
                 }
-                .settingsAnchor(.employee)
-                if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
+                // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
+                HStack(spacing: compact ? 0 : 24) {
+                    management
+                        .frame(width: leftWidth)
+                        .studioPaneHidden(compact && showingDevelopment)
+                    StudioDevelopmentView(model: model)
+                        .id(model.profile)
+                        .settingsAnchor(.studioDevelopment)
+                        .padding(12)
+                        .frame(width: rightWidth)
+                        .studioPaneHidden(compact && !showingDevelopment)
+                }
             }
-            if !model.agents.isEmpty, let config = model.config {
-                approval(config)
-                defaults(config)
-                capabilities(config)
-            }
-            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
         }
-        .disabled(activity.busy || model.busy || hire.busy)
+        .onChange(of: navigation.revision, initial: true) {
+            showingDevelopment = navigation.target == .studioDevelopment
+            switch navigation.target {
+            case .tools, .skills: section = .library
+            case .studioAccounts: section = .accounts
+            case .studioDevelopment: break
+            default: section = .basic
+            }
+        }
         .onAppear {
             activity.run {
                 await model.loadAgents()
@@ -146,6 +163,58 @@ struct AgentsTabView: View {
             timeoutText = seconds.map { String($0) } ?? ""
         }
         .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
+    }
+
+    private var management: some View {
+        SettingsPage {
+            SettingsCard("Hermes 프로필") {
+                HStack {
+                    if model.agents.isEmpty {
+                        Text(activity.busy ? "불러오는 중이에요." : "선택할 수 있는 에이전트가 없어요.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("에이전트 선택", selection: Binding(
+                            get: { model.profile ?? "" },
+                            set: { value in activity.run { await model.select(value) } })) {
+                            ForEach(model.agents) { Text($0.displayName).tag($0.profile) }
+                        }
+                        .labelsHidden()
+                    }
+                    Spacer()
+                    Button(HireText.button) { activity.run { await hire.begin() } }
+                        .accessibilityIdentifier("settings.agents.hire")
+                }
+                .settingsAnchor(.employee)
+                if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("관리 항목", selection: $section) {
+                ForEach(AgentSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .labelsHidden().pickerStyle(.segmented)
+            .accessibilityIdentifier("settings.agents.section")
+            if let message = model.message { Text(message).font(.caption).foregroundStyle(.orange) }
+            switch section {
+            case .basic:
+                if !model.agents.isEmpty, let config = model.config {
+                    approval(config)
+                    defaults(config)
+                }
+            case .library:
+                if !model.agents.isEmpty, let config = model.config {
+                    capabilities(config)
+                } else if !activity.busy {
+                    Text("에이전트를 선택하면 도구를 관리할 수 있어요.").settingsAnchor(.tools)
+                    Text("에이전트를 선택하면 스킬을 관리할 수 있어요.").settingsAnchor(.skills)
+                }
+                StudioLibraryView(model: model).id(model.profile)
+            case .accounts:
+                Text("선택한 에이전트에 허용할 서비스와 권한을 확인하세요.")
+                    .font(.callout).settingsAnchor(.studioAccounts)
+                StudioAccountsView(model: model).id(model.profile)
+            }
+        }
+        .disabled(activity.busy || model.busy || hire.busy)
     }
 
     private func approval(_ config: SettingsAgentConfig) -> some View {
@@ -255,6 +324,16 @@ struct AgentsTabView: View {
                 Toggle(skill.name, isOn: Binding(get: { skill.enabled }, set: { on in activity.run { await model.setSkill(skill.name, enabled: on) } }))
             }
         }
+    }
+}
+
+private extension View {
+    func studioPaneHidden(_ hidden: Bool) -> some View {
+        frame(width: hidden ? 0 : nil)
+            .clipped()
+            .allowsHitTesting(!hidden)
+            .disabled(hidden)
+            .accessibilityHidden(hidden)
     }
 }
 

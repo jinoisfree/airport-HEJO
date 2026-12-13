@@ -48,11 +48,15 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 
 | 칸 | 원본 위치 | 둘 것 | 두지 않을 것 | 쓰기 주체 | 수명 |
 | --- | --- | --- | --- | --- | --- |
-| 앱 코드 (공용) | `apps/macos/HejoCore/`, `apps/macos/HejoApp/Sources/HejoApp/{Terminal,App,Pet}/` | Swift 소스, 패키지 정의, 시험, 가짜 값 픽스처 | 실제 주소·계정·토큰, 개인 경로, 실제 키체인 항목 이름(개인 식별자 포함) | 개발자(커밋) | 저장소와 같음 |
+| 앱 코드 (공용) | `apps/macos/HejoCore/`, `apps/macos/HejoApp/Sources/HejoApp/{Terminal,App,Pet,Settings,Studio}/` | Swift 소스, 패키지 정의, 시험, 가짜 값 픽스처 | 실제 주소·계정·토큰, 개인 경로, 실제 키체인 항목 이름(개인 식별자 포함) | 개발자(커밋) | 저장소와 같음 |
 | 플러그인 코드 (공용) | `plugin/` | Python 소스, `plugin.yaml`·`dashboard/manifest.json`, 역할 템플릿(`templates.yaml`), 시험, `uv.lock` | `$HERMES_HOME` 실제 값, 사용자 프로필 이름·세션 내용, 실제 DB | 개발자(커밋) | 저장소와 같음 |
 | 문서·시안 (공용) | `docs/`, `design-drafts/`, `README.md`, `AGENTS.md` | 구조·계약 문서, 가상 값 예시(`docs/api-examples/`), 확정 시안 | 실제 홈 경로·계정·이메일, 사설/CGNAT IP, 토큰 형태 문자열 | 개발자(커밋) | 저장소와 같음 |
 | 펫 그림 (공용, 기존 LICENSE 동봉) | `apps/macos/HejoApp/Sources/HejoApp/Resources/Pet/` | spritesheet·approval-phone·doze·wave 그림과 그 `LICENSE`(내용 변경 없음) | 그림 밖의 개인 자료 | 개발자(커밋, E 갈래가 1회 복사) | 저장소와 같음. 라이선스는 이 폴더의 `LICENSE`를 따름 |
 | 도구와 픽스처 (공용) | `scripts/` (`check-private.sh`, `check-examples.py`, `private-allow.txt`, `fixtures/private-samples.txt`) | 검사 스크립트, 검사기 시험용 가짜 개인정보 줄 | 실제 개인정보, 허용 목록의 펫 `LICENSE` 외 경로 | 개발자(커밋) | 저장소와 같음 |
+| 개발실 카탈로그·부여 (개인) | 플러그인 DB의 studio_packages·studio_history | 불변 버전과 해시, 프로필별 리비전·허용 범위 | 키·쿠키·입력 원문 | 플러그인 | 해제·철회 시 권한 종료, 이전 버전은 복구 참고용 |
+| 개발실 계정 (개인) | macOS 키체인 | 서버·프로필·서비스별 로컬 키 | 채팅, 서비스 응답 | 앱 보안 입력창 | 사용자가 삭제할 때까지. 저장과 권한 부여는 별개 |
+| 개발실 실행 (개인) | 서버 Application Support 아래 Studio/Images와 일회용 VM | 검증된 읽기 전용 이미지, 실행 중에만 게스트 작업 파일 | 실제 홈·운영 DB·제공자 자격 | 서명 헬퍼와 게스트 제어 서비스 | 이미지 교체 전까지, 게스트 작업은 종료·취소 시 폐기 |
+| 개발실 게시 후보 (개인) | 서버 Application Support 아래 HEJO/Studio/Repositories | 도구와 스킬별 검증 대상 복제본 | 개발 채팅·고객 정보·인증 정보 | 저장소 관리 담당, 앱은 읽기 전용 | 연결 해제 때 제거 |
 | 앱 인증 정보 (개인, 키체인) | macOS 키체인(서비스 이름은 개인 식별자 없는 상수) | Hermes 로그인 세션·토큰 | UserDefaults·파일·로그·크래시 리포트·환경 변수 | 앱(HejoCore `CredentialStore`) | 사용자가 연결을 끊거나 키체인에서 지울 때까지 |
 | 앱 화면 페이지 캐시 (개인, 메모리만) | 앱 프로세스 메모리(HejoCore `PageLoader`) | 프로젝트·주제·메시지 페이지, 커서 | 디스크(파일·UserDefaults·SQLite), 로그의 본문 | 앱(HejoCore) | 앱 실행 동안. 보관 상한을 넘으면 화면에서 먼 페이지부터 버림 |
 | 펫 설정 (개인, UserDefaults) | 앱 UserDefaults 도메인 | 세 손가락 탭 켬/끔, 펫 위치·크기, 말풍선 표시 같은 화면 설정 | 인증 정보, Hermes 주소 속 계정, 메시지 본문 | 앱(HejoApp/Pet) | 사용자가 앱 설정을 지울 때까지 |

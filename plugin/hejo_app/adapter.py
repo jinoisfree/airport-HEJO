@@ -109,6 +109,8 @@ class GatewayRunner:
                 self._verbose_warned = True
             log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
+    studio = None
+
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
     def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
         """규칙 1: 이미 아는 세션이면 그대로 둔다. 모르는 세션이고 `message_count`가 0이면 시작값 0, 아니면 '모름'."""
@@ -188,12 +190,15 @@ class GatewayRunner:
         translator = FrameTranslator(answered=self._was_answered)
         submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
         measured = False
+        token = None
         reconnects = 0
         try:
             state, snapshot = await self.pool.wait(self.pool.subscribe(profile, stored, sink))
             if snapshot is not None:
                 self._start_from_resume(stored, snapshot)
                 await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
+            if self.studio is not None:
+                token = self.studio.bind(profile, stored, state.effective_id, request.delivery_id)
             submitted = True
             try:
                 await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
@@ -203,6 +208,9 @@ class GatewayRunner:
             while True:
                 params = await queue.get()
                 if params.get("type") == "_disconnected":
+                    if token is not None:
+                        self.studio.unbind(token)
+                        token = None
                     reconnects += 1
                     if reconnects > GATEWAY_RECONNECT_ATTEMPTS:
                         yield {"type": "completed", "status": "error", "text": "", "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다.",
@@ -226,6 +234,8 @@ class GatewayRunner:
                     if event["type"] == "completed":
                         return
         finally:
+            if token is not None:
+                self.studio.unbind(token)
             try:
                 await self.pool.wait(self.pool.unsubscribe(profile, stored, sink))
             except Exception:  # noqa: BLE001 - 정리 실패는 무시한다
@@ -407,3 +417,15 @@ class GatewayRunner:
                     provider_name=provider.get("name") or provider["slug"], current=is_current,
                 ))
         return options
+
+def studio_home_profile() -> str:
+    """프로세스 홈이 표준 프로필 위치와 일치할 때만 이름을 반환한다."""
+    from .hermes_gateway import profile_home
+
+    home = process_hermes_home().resolve(strict=True)
+    root = profile_home("default").resolve(strict=True)
+    if home == root:
+        return "default"
+    if home.parent == root / "profiles" and profile_home(home.name) == home:
+        return home.name
+    raise HermesUnavailable("개발실 프로필 문맥을 확인하지 못했습니다.")

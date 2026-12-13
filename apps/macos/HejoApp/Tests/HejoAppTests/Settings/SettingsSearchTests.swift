@@ -8,7 +8,7 @@ import Testing
         #expect(groups.map(\.title) == ["사용 환경", "업무 관리", "앱 및 연결"])
         #expect(groups.map { $0.tabs.map(\.menuTitle) } == [
             ["채팅", "알림", "데스크톱 펫"],
-            ["직원 및 승인", "프로젝트"],
+            ["에이전트 관리", "프로젝트"],
             ["실행 및 화면", "서버 및 계정", "업데이트 및 진단"]
         ])
     }
@@ -17,6 +17,13 @@ import Testing
         let navigation = SettingsNavigation()
         let examples: [(String, SettingsTab, SettingsAnchor)] = [
             ("승인", .agents, .approval),
+            ("직원 및 승인", .agents, .employee),
+            ("에이전트 관리", .agents, .employee),
+            ("에이전트 추가", .agents, .employee),
+            ("공유 라이브러리", .agents, .tools),
+            ("툴셋", .agents, .tools),
+            ("계정 연결", .agents, .studioAccounts),
+            ("AI 개발실", .agents, .studioDevelopment),
             ("글자", .chat, .bodySize),
             ("단축키", .general, .hotKey)
         ]

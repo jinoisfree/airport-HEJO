@@ -378,3 +378,55 @@ async def events(request: Request) -> Response:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/studio/packages", include_in_schema=False)
+async def get_studio_packages(request: Request) -> Response:
+    svc = _svc()
+    return JSONResponse(svc.studio.packages(), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/studio/packages", include_in_schema=False)
+async def post_studio_packages(request: Request) -> Response:
+    svc = _svc()
+    return JSONResponse(svc.studio.register(await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/agents/{agent_profile}/studio/grants", include_in_schema=False)
+async def get_studio_grants(request: Request) -> Response:
+    svc = _svc()
+    profile = _p(request, "agent_profile")
+    await svc._known_profile(profile)
+    return JSONResponse(svc.studio.grants(profile), headers={"Cache-Control": "no-store"})
+
+
+@router.put("/agents/{agent_profile}/studio/grants", include_in_schema=False)
+async def put_studio_grants(request: Request) -> Response:
+    svc = _svc()
+    profile = _p(request, "agent_profile")
+    await svc._known_profile(profile)
+    return JSONResponse(svc.studio.change_grant(profile, await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/agents/{agent_profile}/studio/connections", include_in_schema=False)
+async def get_studio_connections(request: Request) -> Response:
+    svc = _svc()
+    profile = _p(request, "agent_profile")
+    await svc._known_profile(profile)
+    return JSONResponse(svc.studio.connections(profile), headers={"Cache-Control": "no-store"})
+
+
+@router.put("/agents/{agent_profile}/studio/connections", include_in_schema=False)
+async def put_studio_connections(request: Request) -> Response:
+    svc = _svc()
+    profile = _p(request, "agent_profile")
+    await svc._known_profile(profile)
+    return JSONResponse(svc.studio.change_connection(profile, await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/agents/{agent_profile}/studio/connections", include_in_schema=False)
+async def delete_studio_connections(request: Request) -> Response:
+    svc = _svc()
+    profile = _p(request, "agent_profile")
+    await svc._known_profile(profile)
+    return JSONResponse(svc.studio.change_connection(profile, await _body(request), revoke=True), headers={"Cache-Control": "no-store"})

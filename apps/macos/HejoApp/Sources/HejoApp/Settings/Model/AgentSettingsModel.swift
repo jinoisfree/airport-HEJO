@@ -1,6 +1,7 @@
 // HEJO v1 7단계 신규(갈래 S). 직원 탭(S18–S20)과 안전 탭(S21·S22). 설정은 그 직원의 Hermes 프로필 설정에 저장된다
 // (Slack·Discord 같은 다른 경로에도 적용된다). 바꾼 뒤에는 서버에서 다시 읽어 화면 값을 정한다.
 import Foundation
+import HejoCore
 
 enum AgentSettingsText {
     static let otherPathsNotice = "이 설정은 Hermes 프로필에 저장되어 Slack·Discord 같은 다른 경로에도 똑같이 적용돼요."
@@ -33,6 +34,12 @@ final class AgentSettingsModel: ObservableObject {
         self.confirmation = confirmation
     }
 
+    func studioClient() async -> PluginClient? {
+        await (api as? PluginSettingsAPI)?.plugin()
+    }
+
+    private var selection = UUID()
+
     func loadAgents() async {
         do {
             agents = try await api.agents()
@@ -45,16 +52,27 @@ final class AgentSettingsModel: ObservableObject {
     }
 
     func select(_ newProfile: String?) async {
+        selection = UUID()
+        let token = selection
         profile = newProfile
         config = nil; modelOptions = nil; message = nil
         guard let newProfile else { return }
         await reread(newProfile)
-        modelOptions = try? await api.modelOptions(profile: newProfile)
+        guard token == selection else { return }
+        let options = try? await api.modelOptions(profile: newProfile)
+        if token == selection { modelOptions = options }
     }
 
     /// 서버에서 다시 읽어 화면 값을 맞춘다.
     private func reread(_ profile: String) async {
-        do { config = try await api.agentConfig(profile: profile) } catch { message = Self.text(error) }
+        guard self.profile == profile else { return }
+        let token = selection
+        do {
+            let value = try await api.agentConfig(profile: profile)
+            if token == selection { config = value }
+        } catch {
+            if token == selection { message = Self.text(error) }
+        }
     }
 
     // MARK: S18 모델 · S19 추론 · S21 승인 모드 · S22 시간 제한
@@ -95,21 +113,25 @@ final class AgentSettingsModel: ObservableObject {
     /// 보내고, 확인 요구(409)면 질문한 뒤 `confirm: true`로 다시 보내고, 끝나면 다시 읽어 `expected`가 맞는지 본다.
     private func apply(_ update: SettingsAgentConfigUpdate, preConfirmed: Bool = false, expected: (SettingsAgentConfig) -> Bool) async -> Bool {
         guard let profile, !update.isEmpty else { return false }
+        let token = selection
         busy = true; defer { busy = false }
         do {
             do {
                 _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: preConfirmed)
             } catch SettingsAPIError.confirmationRequired(let question) {
                 let ok = await confirmation.confirm(title: "확인이 필요해요", message: question, confirmTitle: "계속")
+                guard token == selection else { return false }
                 guard ok else { await reread(profile); message = nil; return false }
                 _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: true)
             }
             let fresh = try await api.agentConfig(profile: profile)
+            guard token == selection else { return false }
             config = fresh
             guard expected(fresh) else { message = "서버에 저장했지만 값이 그대로예요. 다시 확인해 주세요."; return false }
             message = nil
             return true
         } catch {
+            guard token == selection else { return false }
             message = Self.text(error)
             await reread(profile)
             return false

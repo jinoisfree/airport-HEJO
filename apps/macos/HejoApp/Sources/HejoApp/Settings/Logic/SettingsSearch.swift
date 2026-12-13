@@ -5,7 +5,7 @@ extension SettingsTab {
         switch self {
         case .chat, .notifications, .projects: title
         case .pet: "데스크톱 펫"
-        case .agents, .safety: "직원 및 승인"
+        case .agents, .safety: "에이전트 관리"
         case .general: "실행 및 화면"
         case .connection: "서버 및 계정"
         case .about: "업데이트 및 진단"
@@ -28,7 +28,8 @@ enum SettingsSearch {
         for anchor in SettingsAnchor.allCases {
             if ([anchor.title] + synonyms(for: anchor)).contains(where: { normalized($0).contains(term) }) {
                 direct.append(anchor)
-            } else if normalized(anchor.tab.menuTitle).contains(term) {
+            } else if normalized(anchor.tab.menuTitle).contains(term)
+                        || (anchor.tab == .agents && normalized("직원 및 승인").contains(term)) {
                 related.append(anchor)
             }
         }
@@ -42,13 +43,15 @@ enum SettingsSearch {
 
     private static func synonyms(for anchor: SettingsAnchor) -> [String] {
         switch anchor {
-        case .employee: ["직원 고용", "에이전트", "프로필"]
+        case .employee: ["직원 고용", "에이전트 추가", "프로필", "기본 설정"]
         case .approval: ["작업 승인", "허락", "안전", "허용 정도"]
         case .timeout: ["시간 제한", "타임아웃"]
         case .model: ["AI 모델", "LLM"]
         case .reasoning: ["추론 강도", "생각"]
-        case .tools: ["툴셋", "도구"]
+        case .tools: ["툴셋", "도구", "공유 라이브러리"]
         case .skills: ["스킬", "기술"]
+        case .studioAccounts: ["서비스 연결", "계정 권한"]
+        case .studioDevelopment: ["개발실", "새 대화"]
         case .agentFormat: ["직원 서식"]
         case .petName: ["펫 이름", "별명"]
         case .petSize: ["펫 크기", "확대"]

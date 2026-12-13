@@ -136,6 +136,22 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
         ok = public and defined
         reason = "" if ok else ("공개 API 목록(plugin_api.json)에 없음" if not public else "후보 소스에 정의가 없음")
         report.add(ok or not item.get("required", True), label, reason if not ok else "")
+    context = surface.get("plugin_context")
+    if context:
+        source = _module_file(src, "hermes_cli.plugins_context")
+        members = {}
+        if source is not None:
+            for node in ast.parse(source.read_text(encoding="utf-8")).body:
+                if isinstance(node, ast.ClassDef) and node.name == "PluginContext":
+                    members = {child.name: child for child in node.body if isinstance(child, ast.FunctionDef)}
+        exposed = ("hermes_cli.plugins", "PluginContext") in names or "hermes_cli.plugins" in modules
+        for key in context["members"]:
+            ok = exposed and key in members
+            if ok and key == "register_tool":
+                args = {a.arg for a in members[key].args.args + members[key].args.kwonlyargs}
+                ok = {"name", "toolset", "schema", "handler"} <= args
+            report.add(ok or not context["required"], "PluginContext." + key,
+                       "" if ok else "선택 표면 미확인. 개발실 실행 차단")
     openrpc = json.loads((src / "apps" / "shared" / "src" / "gateway-contract.openrpc.json").read_text(encoding="utf-8"))
     canonical = {m["name"]: m for m in openrpc.get("x-canonical-methods", [])}
     legacy = {m["name"]: m for m in openrpc.get("methods", [])}

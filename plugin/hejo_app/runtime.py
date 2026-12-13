@@ -176,3 +176,13 @@ def get_runtime() -> Runtime:
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
+
+def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
+    """같은 프로세스에 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
+    from . import errors
+
+    with _lock:
+        current = _current
+    if current is None:
+        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+    return current.service.studio.dispatch(profile, session_id, args)

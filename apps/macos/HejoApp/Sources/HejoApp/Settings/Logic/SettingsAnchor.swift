@@ -4,6 +4,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
     case permission, events, display, sound
     case petName, petSize, bubble, reply, threeTap, preview, resetPet
     case employee, approval, timeout, model, reasoning, tools, skills, agentFormat
+    case studioAccounts, studioDevelopment
     case folder, archive
     case loginItem, menuBar, hotKey, keyCombo, theme, motion
     case servers, status, login
@@ -39,6 +40,8 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .tools: (.agents, "툴셋")
         case .skills: (.agents, "스킬")
         case .agentFormat: (.agents, "직원별 답 서식")
+        case .studioAccounts: (.agents, "계정 연결")
+        case .studioDevelopment: (.agents, "AI 개발실")
         case .folder: (.projects, "새 프로젝트 기본 폴더")
         case .archive: (.projects, "보관한 주제")
         case .loginItem: (.general, "로그인할 때 HEJO 열기")

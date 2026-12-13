@@ -32,6 +32,7 @@ enum ExpectedFailure {
     case attachmentTooLarge
     case tooManyAttachments
     case notFound(NotFoundResource)
+    case studioUnavailable
     case hermesUnavailable
     case databaseUnavailable
     case pluginNotEnabled
@@ -47,6 +48,7 @@ enum ExpectedFailure {
              (.hermesUnavailable, .hermesUnavailable), (.databaseUnavailable, .databaseUnavailable),
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
+        case (.studioUnavailable, .http(status: 503, let detail)): return detail.code == "studio_unavailable"
         case (.conflict(let a), .conflict(let b, _)): return a == b
         case (.cursorExpired(let a), .cursorExpired(let b, _)): return a == b
         case (.notFound(let a), .notFound(let b, _)): return a == b
@@ -116,7 +118,12 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(157개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+private struct PackageItems: Encodable { let items: [StudioPackage] }
+private let samplePackage = StudioPackage(kind: "tool", name: "daily-report", version: "1.0.0",
+    description: "일일 보고", features: ["보고"], dependencies: [], service: "reports", scopes: ["read"],
+    sha256: String(repeating: "a", count: 64), commit: String(repeating: "b", count: 40))
+
+/// `plugin/` 안의 HTTP 예시(171개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -458,6 +465,48 @@ let pluginCases: [String: ExampleCase] = [
     "agent-config-put-reasoning-null.json": .plugin {
         .model(try await $0.updateAgentConfig(profile: "atlas", update: .clearReasoning))
     },
+    "studio-packages-get-ok.json": .plugin {
+        .model(PackageItems(items: try await $0.studioPackages()))
+    },
+    "studio-packages-get-error.json": .plugin(.studioUnavailable) {
+        .model(PackageItems(items: try await $0.studioPackages()))
+    },
+    "studio-packages-post-ok.json": .plugin {
+        .model(PackageItems(items: try await $0.registerStudioPackage(samplePackage)))
+    },
+    "studio-packages-post-error.json": .plugin(.studioUnavailable) {
+        .model(PackageItems(items: try await $0.registerStudioPackage(samplePackage)))
+    },
+    "studio-grants-get-ok.json": .plugin {
+        .model(try await $0.studioGrants(profile: "atlas"))
+    },
+    "studio-grants-get-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.studioGrants(profile: "atlas"))
+    },
+    "studio-grants-put-ok.json": .plugin {
+        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0))
+    },
+    "studio-grants-put-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.changeStudioGrant(profile: "atlas", package: samplePackage, action: "grant", revision: 0))
+    },
+    "studio-connections-get-ok.json": .plugin {
+        .model(try await $0.studioConnections(profile: "atlas"))
+    },
+    "studio-connections-get-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.studioConnections(profile: "atlas"))
+    },
+    "studio-connections-put-ok.json": .plugin {
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0))
+    },
+    "studio-connections-put-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: ["read"], revision: 0))
+    },
+    "studio-connections-delete-ok.json": .plugin {
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1))
+    },
+    "studio-connections-delete-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.changeStudioConnection(profile: "atlas", service: "reports", scopes: nil, revision: 1))
+    },
     "agent-toolset-put-ok.json": .plugin {
         .model(try await $0.setToolset(profile: "atlas", name: "browser", enabled: false))
     },
@@ -763,7 +812,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 157개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 171개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -773,7 +822,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 157)
+        #expect(checked == 171)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -792,14 +841,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 170: HTTP 157 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 184: HTTP 171 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 170)
+        #expect(onDisk.count == 184)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 157)
+        #expect(pluginCases.count == 171)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -817,7 +866,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(48행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(55행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -831,7 +880,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 48, "경로 표 행 수")
+        #expect(rows.count == 55, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

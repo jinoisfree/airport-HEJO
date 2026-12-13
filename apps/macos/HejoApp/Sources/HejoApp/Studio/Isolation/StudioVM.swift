@@ -1,0 +1,205 @@
+import Foundation
+import CryptoKit
+import Security
+import Virtualization
+
+enum IsolationError: Error { case unsupported, signature, image, devices, protocolViolation, timeout }
+
+struct GuestJob: Codable {
+    let id: UUID
+    let phase, prompt, model, reasoning, mode: String
+    let files: [String: Data]
+
+    static func check(_ files: [String: Data]) throws {
+        var seen = Set<String>()
+        guard files.count <= 128 else { throw IsolationError.protocolViolation }
+        for (path, bytes) in files {
+            guard bytes.count <= 512 * 1024, path.utf8.count <= 240,
+                  seen.insert(path.lowercased()).inserted,
+                  path.components(separatedBy: "/").allSatisfy({
+                      $0.range(of: #"\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z"#, options: .regularExpression) != nil
+                  }) else { throw IsolationError.protocolViolation }
+        }
+    }
+
+    static func parse(_ data: Data) throws -> GuestJob {
+        guard data.count <= StudioVM.limit else { throw IsolationError.protocolViolation }
+        let job = try JSONDecoder().decode(Self.self, from: data)
+        guard ["plan","plan-review","implement","test","result-review"].contains(job.phase),
+              ["read-only","approval","full-access"].contains(job.mode),
+              job.phase == "implement" || job.mode == "read-only",
+              job.prompt.utf8.count <= 65536,
+              [job.model, job.reasoning].allSatisfy({
+                  $0.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_./:-]{0,95}\z"#, options: .regularExpression) != nil
+              }) else { throw IsolationError.protocolViolation }
+        try check(job.files)
+        return job
+    }
+}
+
+private struct ImageManifest: Decodable {
+    struct Component: Decodable {
+        let source, version, sha256: String
+    }
+    let kernel, root, paseo, provider: Component
+
+    static func digest(_ url: URL) throws -> String {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard fd >= 0 else { throw IsolationError.image }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_mode & 0o222 == 0, info.st_nlink == 1 else { throw IsolationError.image }
+        var hash = SHA256()
+        while let chunk = try file.read(upToCount: 1 << 20), !chunk.isEmpty {
+            try Task.checkCancellation()
+            hash.update(data: chunk)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func verified() throws -> (URL, URL) {
+        let app = Bundle.main.executableURL!.deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        var bundle: SecStaticCode?
+        var helper: SecCode?
+        let flags = SecCSFlags(rawValue: 0)
+        guard app.pathExtension == "app",
+              SecStaticCodeCreateWithPath(app as CFURL, flags, &bundle) == errSecSuccess,
+              let bundle, SecStaticCodeCheckValidity(bundle, flags, nil) == errSecSuccess,
+              SecCodeCopySelf(flags, &helper) == errSecSuccess, let helper,
+              SecCodeCheckValidity(helper, flags, nil) == errSecSuccess,
+              let task = SecTaskCreateFromSelf(nil),
+              SecTaskCopyValueForEntitlement(task, "com.apple.security.virtualization" as CFString, nil) as? Bool == true
+        else { throw IsolationError.signature }
+        let pin = try String(contentsOf: app.appendingPathComponent("Contents/Resources/StudioImage.sha256"),
+                             encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                appropriateFor: nil, create: false)
+            .appendingPathComponent("Studio/Images")
+        let descriptor = base.appendingPathComponent("manifest.json")
+        let data = try Data(contentsOf: descriptor)
+        guard data.count <= 16384, SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == pin
+        else { throw IsolationError.image }
+        let manifest = try JSONDecoder().decode(Self.self, from: data)
+        for item in [manifest.kernel, manifest.root, manifest.paseo, manifest.provider] {
+            guard !item.source.isEmpty, !item.version.isEmpty, item.sha256.count == 64
+            else { throw IsolationError.image }
+        }
+        let kernel = base.appendingPathComponent("Image"), root = base.appendingPathComponent("root.img")
+        guard try digest(kernel) == manifest.kernel.sha256, try digest(root) == manifest.root.sha256
+        else { throw IsolationError.image }
+        return (kernel, root)
+    }
+}
+
+public enum StudioVM {
+    static let limit = 2 << 20
+
+    @MainActor public static func run(_ request: Data) async throws -> Data {
+        let job = try GuestJob.parse(request)
+        #if arch(arm64)
+        guard VZVirtualMachine.isSupported else { throw IsolationError.unsupported }
+        let (kernel, root) = try ImageManifest.verified()
+        let configuration = VZVirtualMachineConfiguration()
+        let loader = VZLinuxBootLoader(kernelURL: kernel)
+        loader.commandLine = "root=/dev/vda ro quiet panic=1"
+        configuration.bootLoader = loader
+        configuration.cpuCount = 2
+        configuration.memorySize = 4096 << 20
+        configuration.storageDevices = [VZVirtioBlockDeviceConfiguration(
+            attachment: try VZDiskImageStorageDeviceAttachment(url: root, readOnly: true))]
+        configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
+        configuration.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
+        guard configuration.networkDevices.isEmpty, configuration.directorySharingDevices.isEmpty,
+              configuration.consoleDevices.isEmpty, configuration.serialPorts.isEmpty,
+              configuration.graphicsDevices.isEmpty else { throw IsolationError.devices }
+        if #available(macOS 15, *), !configuration.usbControllers.isEmpty { throw IsolationError.devices }
+        try configuration.validate()
+        let vm = VZVirtualMachine(configuration: configuration)
+        try Task.checkCancellation()
+        try await vm.start()
+        do {
+            guard let socket = vm.socketDevices.first as? VZVirtioSocketDevice else { throw IsolationError.devices }
+            let deadline = ContinuousClock.now + .seconds(30)
+            var connection: VZVirtioSocketConnection?
+            while connection == nil && ContinuousClock.now < deadline {
+                try Task.checkCancellation()
+                connection = try? await socket.connect(toPort: 4050)
+                if connection == nil { try await Task.sleep(for: .milliseconds(250)) }
+            }
+            guard let connection else { throw IsolationError.timeout }
+            let result = try await exchange(job, fd: connection.fileDescriptor)
+            withExtendedLifetime(connection) {}
+            try await vm.stop()
+            try Task.checkCancellation()
+            return result
+        } catch {
+            if vm.canStop { try await vm.stop() }
+            throw error
+        }
+        #else
+        throw IsolationError.unsupported
+        #endif
+    }
+
+    private struct Hello: Codable {
+        let kind: String
+        let id: UUID
+        let mode, phase, model, reasoning: String
+    }
+    private struct Reply: Codable {
+        let id: UUID
+        let passed: Bool
+        let output: String
+        let files: [String: Data]
+    }
+
+    private static func exchange(_ job: GuestJob, fd: Int32) async throws -> Data {
+        var one: Int32 = 1
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4) == 0 else { throw IsolationError.devices }
+        let end = ContinuousClock.now + .seconds(60)
+        func transfer(_ bytes: Data, writing: Bool) async throws -> Data {
+            var buffer = bytes
+            var offset = 0
+            while offset < buffer.count {
+                try Task.checkCancellation()
+                guard ContinuousClock.now < end else { throw IsolationError.timeout }
+                let n = buffer.withUnsafeMutableBytes { (ptr: UnsafeMutableRawBufferPointer) -> Int in
+                    let start = ptr.baseAddress!.advanced(by: offset)
+                    return writing ? write(fd, start, ptr.count-offset) : read(fd, start, ptr.count-offset)
+                }
+                if n > 0 { offset += n }
+                else if n < 0 && (errno == EAGAIN || errno == EINTR) { try await Task.sleep(for: .milliseconds(10)) }
+                else { throw IsolationError.protocolViolation }
+            }
+            return buffer
+        }
+        func send(_ data: Data) async throws {
+            guard data.count <= limit else { throw IsolationError.protocolViolation }
+            let prefix = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
+            _ = try await transfer(prefix + data, writing: true)
+        }
+        func receive() async throws -> Data {
+            let header = try await transfer(Data(count: 4), writing: false)
+            let length = header.reduce(0) { $0 * 256 + Int($1) }
+            guard (1...limit).contains(length) else { throw IsolationError.protocolViolation }
+            return try await transfer(Data(count: length), writing: false)
+        }
+        let encoder = JSONEncoder()
+        try await send(encoder.encode(Hello(kind: "probe", id: job.id, mode: job.mode,
+                                           phase: job.phase, model: job.model, reasoning: job.reasoning)))
+        let ready = try JSONDecoder().decode(Hello.self, from: await receive())
+        guard ready.kind == "ready", ready.id == job.id, ready.mode == job.mode,
+              ready.phase == job.phase, ready.model == job.model, ready.reasoning == job.reasoning
+        else { throw IsolationError.protocolViolation }
+        try await send(encoder.encode(job))
+        let reply = try JSONDecoder().decode(Reply.self, from: await receive())
+        guard reply.id == job.id, reply.files.isEmpty || (job.mode != "read-only" && job.phase == "implement")
+        else { throw IsolationError.protocolViolation }
+        try GuestJob.check(reply.files)
+        return try encoder.encode(reply)
+    }
+}

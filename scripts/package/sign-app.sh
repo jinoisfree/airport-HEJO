@@ -52,6 +52,14 @@ matching_hashes() {
       done | sort -u
 }
 
+sign_helper() {
+  local helper="$APP/Contents/Helpers/HejoStudioHelper"
+  [ -f "$helper" ] || return 0
+  codesign --force --sign "$1" ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} --entitlements "$(dirname "$0")/studio.entitlements" "$helper" || die "개발실 헬퍼 서명 실패"
+  codesign --verify --strict "$helper" || die "개발실 헬퍼 검증 실패"
+  codesign -d --entitlements - "$helper" 2>/dev/null | grep -q 'com.apple.security.virtualization' || die "가상화 권한 누락"
+}
+
 if [ -n "$IDENTITY" ]; then
   hashes="$(matching_hashes)" || hashes=""
   count=$(printf '%s' "$hashes" | grep -c . || true)
@@ -60,10 +68,12 @@ if [ -n "$IDENTITY" ]; then
   SHA1="$hashes"
   REQUIREMENT="identifier \"$BUNDLE_ID\" and certificate leaf = H\"$(printf '%s' "$SHA1" | tr 'A-F' 'a-f')\""
   # 이름 대신 찾은 인증서의 SHA-1로 서명한다(codesign의 이름 찾기는 부분 일치라 다른 인증서를 고를 수 있다).
-  codesign --force --deep --sign "$SHA1" ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} \
+  sign_helper "$SHA1"
+  codesign --force --sign "$SHA1" ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} \
     --requirements "=designated => $REQUIREMENT" "$APP" >/dev/null 2>&1 || die "codesign 서명 실패(첫 사용이면 키체인 접근 허용 창을 확인한다)"
 else
-  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || die "codesign ad-hoc 서명 실패"
+  sign_helper -
+  codesign --force --sign - "$APP" >/dev/null 2>&1 || die "codesign ad-hoc 서명 실패"
 fi
 codesign --verify --deep --strict "$APP" >/dev/null 2>&1 || die "codesign 검증 실패"
 

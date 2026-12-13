@@ -206,6 +206,11 @@ class Service:
         customers: Any = None,
         hermes_status: Any = None,
     ):
+        from .studio import StudioService
+
+        self.studio = StudioService(store)
+        if hasattr(runner, "studio"):
+            runner.studio = self.studio
         self.hermes_status = hermes_status  # `GET /health`의 `hermes`(계약 6절)를 주는 함수
         self.customers = customers  # `customer_channel.CustomerChannelSync`(없으면 고객 채널 발견·가져오기를 하지 않는다)
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin

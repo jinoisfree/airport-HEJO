@@ -27,6 +27,11 @@
     {"module": "persistence.conversation.messages", "name": "TranscriptView", "required": true},
     {"module": "persistence", "name": "PersistenceError", "required": true}
   ],
+  "plugin_context": {
+    "required": false,
+    "members": ["register_tool", "profile_name"],
+    "handler_kwargs": ["session_id"]
+  },
   "cli": [
     {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}
   ],

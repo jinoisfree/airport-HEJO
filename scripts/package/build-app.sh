@@ -83,6 +83,8 @@ echo "==> 번들 조립: $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$EXEC_NAME"
+mkdir -p "$APP/Contents/Helpers"
+cp "$BIN_DIR/HejoStudioHelper" "$APP/Contents/Helpers/HejoStudioHelper"
 # 리소스 번들 위치 근거: SwiftPM이 생성한 resource_bundle_accessor.swift의 Bundle.module은
 # 후보 경로 중 Bundle.main.resourceURL(앱 번들이면 Contents/Resources)을 가장 먼저 찾는다.
 cp -R "$RES_BUNDLE" "$APP/Contents/Resources/"

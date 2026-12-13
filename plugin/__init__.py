@@ -1,8 +1,8 @@
 """hejo_app 플러그인 루트(`$HERMES_HOME/plugins/hejo_app/`로 복사되는 폴더).
 
 백엔드 API는 `dashboard/manifest.json`의 `api` 파일(`dashboard/plugin_api.py`)이 `router`를 내놓아 마운트된다.
-에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬 하나만 등록한다(10단계 추가 7):
-`ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 도구·훅은 등록하지 않는다.
+에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
+`ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구는 공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
 
@@ -30,3 +30,24 @@ def register(ctx) -> None:
         ctx.register_skill(FORMAT_SKILL_NAME, format_skill_path(), description=FORMAT_SKILL_DESCRIPTION)
     except Exception as exc:  # noqa: BLE001 - 어떤 실패도 플러그인(대시보드 API) 시작을 막지 않는다
         _log.warning("hejo_app 서식 스킬을 등록하지 못했습니다: %s", type(exc).__name__)
+
+    if not callable(getattr(ctx, "register_tool", None)):
+        return
+    try:
+        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.studio import TOOL_SCHEMA, make_handler
+        # 대시보드가 불러온 런타임만 쓴다. 프로필 플러그인의 별도 모듈 인스턴스에는
+        # 활성 전달이 없고 별도 DB를 열면 권한의 원본이 둘이 된다.
+        import sys
+
+        def dispatch_studio(profile, session, args):
+            runtime = sys.modules.get("hejo_app.runtime")
+            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() != expected:
+                raise RuntimeError("개발실 중계가 연결되지 않았습니다.")
+            return runtime.dispatch_studio(profile, session, args)
+
+        ctx.register_tool(name=TOOL_SCHEMA["name"], toolset="hejo_studio",
+                          schema=TOOL_SCHEMA, handler=make_handler(ctx, studio_home_profile, dispatch_studio))
+    except Exception as exc:
+        _log.warning("개발실 도구를 등록하지 못했습니다: %s", type(exc).__name__)
