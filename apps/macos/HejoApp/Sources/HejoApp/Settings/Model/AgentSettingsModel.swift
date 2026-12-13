@@ -29,16 +29,19 @@ final class AgentSettingsModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var busy = false
 
-    init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting) {
+    let studioConsent: StudioConsentSession?
+
+    init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting, studioConsent: StudioConsentSession? = nil) {
         self.api = api
         self.confirmation = confirmation
+        self.studioConsent = studioConsent
     }
 
     func studioClient() async -> PluginClient? {
         await (api as? PluginSettingsAPI)?.plugin()
     }
 
-    private var selection = UUID()
+    @Published private(set) var selection = UUID()
 
     func loadAgents() async {
         do {

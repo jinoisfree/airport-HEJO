@@ -4,13 +4,81 @@ import Testing
 @testable import HejoApp
 
 struct StudioLibraryTests {
-    private func package(_ kind: String, _ version: String) throws -> StudioPackage {
+    private func package(_ kind: String, _ version: String, service: String = "", scopes: [String] = []) throws -> StudioPackage {
         let json = """
         {"kind":"\(kind)","name":"daily-report","version":"\(version)","description":"요약",
-         "features":["결산"],"dependencies":["tool:ledger@1.0.0"],"service":"","scopes":[],
+         "features":["결산"],"dependencies":["tool:ledger@1.0.0"],"service":"\(service)","scopes":\(scopes),
          "sha256":"\(String(repeating: "a", count: 64))","commit":"\(String(repeating: "b", count: 40))"}
         """
         return try JSONDecoder().decode(StudioPackage.self, from: Data(json.utf8))
+    }
+
+    private func catalog(profile: String = "alpha") throws -> StudioLibraryState.Catalog {
+        let json = """
+        {"revision":8,"items":[{"kind":"tool","name":"daily-report","version":"1.2.0","previous":"1.1.0"}]}
+        """
+        let grants = try JSONDecoder().decode(StudioList<StudioGrant>.self, from: Data(json.utf8))
+        let items = try [package("tool", "1.1.0"), package("tool", "1.2.0"),
+                         package("tool", "1.3.0", service: "ledger", scopes: ["read", "export"]),
+                         package("skill", "1.2.0")]
+        return .init(profile: profile, serverID: "server", packages: items, grants: grants)
+    }
+
+    @Test func confirmationDetails() throws {
+        let list = try catalog()
+        let changes = list.packages.compactMap { list.change(for: $0) }
+        try #require(changes.map(\.action) == [.rollback, .revoke, .update, .grant])
+        #expect(changes.allSatisfy { $0.details.contains("프로필  alpha") && $0.details.contains("daily-report") })
+        #expect(changes.map(\.previous) == ["1.2.0", "1.2.0", "1.2.0", nil])
+        #expect(changes[0].details.contains("대상 버전  1.1.0"))
+        #expect(changes[1].details.contains("대상 버전  없음 (해제)"))
+        #expect(changes[2].details.contains("대상 버전  1.3.0"))
+        #expect(changes[2].details.contains("ledger · read · export"))
+        #expect(changes[3].details.contains("패키지 필요 권한  없음"))
+    }
+
+    @Test func selectionInvalidatesConfirmationAndLateResponses() throws {
+        let alpha = try catalog(), beta = try catalog(profile: "beta")
+        let first = UUID(), second = UUID(), third = UUID()
+        var state = StudioLibraryState()
+        let initialID = state.begin(selection: first, profile: "alpha", change: nil)
+        let initial = try #require(initialID)
+        state.finish(initial, catalog: alpha)
+        let change = try #require(alpha.change(for: alpha.packages[2]))
+        state.pending = change
+        let switchID = state.begin(selection: second, profile: "beta", change: nil)
+        let switched = try #require(switchID)
+        #expect(state.pending == nil)
+        #expect(state.catalog == nil)
+        state.finish(switched, catalog: beta)
+        #expect(state.begin(selection: second, profile: "beta", change: change) == nil)
+        let oldID = state.begin(selection: second, profile: "beta", change: nil)
+        let old = try #require(oldID)
+        #expect(!state.isCurrent(old, selection: third))
+        let backID = state.begin(selection: third, profile: "alpha", change: nil)
+        let back = try #require(backID)
+        state.finish(old, catalog: beta, message: "stale")
+        #expect(state.isCurrent(back, selection: third))
+        #expect(state.catalog == nil)
+        #expect(state.message == nil)
+        state.finish(back, catalog: try catalog())
+        #expect(state.begin(selection: third, profile: "alpha", change: change) == nil)
+    }
+
+    @Test func duplicateConfirmationBlocked() throws {
+        let list = try catalog(), selection = UUID()
+        var state = StudioLibraryState()
+        let initialID = state.begin(selection: selection, profile: "alpha", change: nil)
+        let initial = try #require(initialID)
+        state.finish(initial, catalog: list)
+        let change = try #require(list.change(for: list.packages[0]))
+        let requestID = state.begin(selection: selection, profile: "alpha", change: change)
+        let request = try #require(requestID)
+        #expect(state.begin(selection: selection, profile: "alpha", change: change) == nil)
+        #expect(state.begin(selection: selection, profile: "alpha", change: nil) == nil)
+        #expect(state.isCurrent(request, selection: selection))
+        state.finish(request, catalog: try catalog())
+        #expect(state.begin(selection: selection, profile: "alpha", change: change) == nil)
     }
 
     @Test func catalogSearch() throws {

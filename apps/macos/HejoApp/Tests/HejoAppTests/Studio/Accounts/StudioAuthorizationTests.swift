@@ -45,6 +45,63 @@ struct StudioAuthorizationTests {
     let account = StudioAccount(serverID: "a", profile: "atlas", service: "reports")
     let other = StudioAccount(serverID: "a", profile: "nova", service: "reports")
 
+    @Test func confirmationCanOnlyBeSubmittedOnceAndExpiresWithSelection() {
+        let selection = UUID()
+        let request = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: ["read"], action: .disconnect)
+        var flow = StudioAccountFlow(pending: request)
+        func current(_ selection: UUID, profile: String = "atlas", server: String = "a", revision: Int = 4) -> Bool {
+            flow.isCurrent(request, selection: selection, profile: profile, serverID: server, revision: revision)
+        }
+        #expect(!current(selection))
+        let first = flow.begin(request)
+        let second = flow.begin(request)
+        #expect(first && !second)
+        #expect(current(selection))
+        #expect(!current(selection, profile: "nova"))
+        #expect(!current(selection, server: "b"))
+        #expect(!current(selection, revision: 5))
+        #expect(!current(UUID()))
+        flow = StudioAccountFlow()
+        #expect(!current(selection))
+        let reopened = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: ["read"], action: .disconnect)
+        flow.pending = reopened
+        let staleClick = flow.begin(request)
+        #expect(!staleClick)
+        let submitted = flow.begin(reopened)
+        #expect(submitted && !current(selection))
+    }
+
+    @Test func confirmationBindsVerifiedScopesAndRejectsLocalKeyAsConsent() throws {
+        let session = FakeLogin()
+        let auth = StudioAuthorization(store: FakeKeys(), makeSession: { session })
+        let selection = UUID()
+        let local = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: [], action: .localKey(stored: true))
+        #expect(throws: StudioAuthError.denied) { try local.authorizedScopes(using: auth) }
+
+        let login = try auth.begin(account, scopes: ["read"])
+        let request = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: ["read"], action: .connect(login))
+        session.returnedByUser = true
+        session.windowClosed = true
+        session.valid = true
+        #expect(try request.authorizedScopes(using: auth) == ["read"])
+        #expect(session.discarded)
+        #expect(throws: StudioAuthError.denied) { try request.authorizedScopes(using: auth) }
+
+        let revoke = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: ["read"], action: .disconnect)
+        #expect(revoke.scopes == ["read"])
+        #expect(try revoke.authorizedScopes(using: auth) == nil)
+
+        let freshLogin = try auth.begin(account, scopes: ["read"])
+        let expanded = StudioAccountConfirmation(selection: selection, account: account,
+            revision: 4, scopes: ["read", "write"], action: .connect(freshLogin))
+        #expect(throws: StudioAuthError.denied) { try expanded.authorizedScopes(using: auth) }
+    }
+
     @Test func localOnly() throws {
         let keys = FakeKeys()
         let auth = StudioAuthorization(store: keys)

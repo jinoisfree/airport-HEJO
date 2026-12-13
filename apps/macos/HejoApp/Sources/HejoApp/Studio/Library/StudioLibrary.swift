@@ -65,22 +65,79 @@ enum StudioGrantAction: String {
     }
 }
 
-struct StudioLibraryView: View {
-    @ObservedObject var model: AgentSettingsModel
-    private struct Change: Identifiable {
+struct StudioLibraryState {
+    struct Catalog {
         let profile, serverID: String
+        let packages: [StudioPackage]
+        let grants: StudioList<StudioGrant>
+        let id = UUID()
+
+        func change(for item: StudioPackage) -> Change? {
+            guard let action = StudioGrantAction.action(for: item, grants: grants.items) else { return nil }
+            let current = grants.items.first { $0.kind == item.kind && $0.name == item.name }
+            return Change(catalogID: id, package: item, action: action, profile: profile, previous: current?.version)
+        }
+    }
+
+    struct Change: Identifiable {
+        let catalogID: UUID
         let package: StudioPackage
         let action: StudioGrantAction
-        let revision: Int
+        let profile: String
+        let previous: String?
         let id = UUID()
+
+        var details: String {
+            let target = action == .revoke ? "없음 (해제)" : package.version
+            let permissions = ([package.service] + package.scopes).filter { !$0.isEmpty }
+            return """
+            프로필  \(profile)
+            \(package.kind == "tool" ? "도구" : "스킬")  \(package.name)
+            이전 버전  \(previous ?? "없음")
+            대상 버전  \(target)
+            패키지 필요 권한  \(permissions.isEmpty ? "없음" : permissions.joined(separator: " · "))
+            계정 연결 권한은 변경되지 않아요.
+            """
+        }
     }
+
+    private(set) var selection: UUID?
+    private(set) var catalog: Catalog?
+    private(set) var request: UUID?
+    var pending: Change?
+    var message: String?
+
+    mutating func begin(selection: UUID, profile: String, change: Change?) -> UUID? {
+        if self.selection != selection {
+            guard change == nil else { return nil }
+            self = Self(selection: selection)
+        }
+        guard request == nil else { return nil }
+        if let change {
+            guard change.catalogID == catalog?.id, profile == change.profile else { return nil }
+        }
+        pending = nil
+        message = nil
+        request = UUID()
+        return request
+    }
+
+    func isCurrent(_ id: UUID, selection: UUID) -> Bool {
+        request == id && self.selection == selection
+    }
+
+    mutating func finish(_ id: UUID, catalog: Catalog?, message: String? = nil) {
+        guard request == id else { return }
+        request = nil
+        self.catalog = catalog
+        self.message = message
+    }
+}
+
+struct StudioLibraryView: View {
+    @ObservedObject var model: AgentSettingsModel
     @SettingsLocal private var query = ""
-    @SettingsLocal private var serverID: String? = nil
-    @SettingsLocal private var pending: Change? = nil
-    @SettingsLocal private var packages: [StudioPackage] = []
-    @SettingsLocal private var grants: StudioList<StudioGrant>? = nil
-    @SettingsLocal private var message: String? = nil
-    @SettingsLocal private var busy = false
+    @SettingsLocal private var library = StudioLibraryState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -88,16 +145,16 @@ struct StudioLibraryView: View {
                 Text("선택한 에이전트에만 적용돼요. 계정 연결은 별도로 승인해 주세요.")
                     .foregroundStyle(.secondary)
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                if library.request != nil { ProgressView().controlSize(.small) }
                 Button("새로고침") { Task { await load() } }
             }
-            if let message { Text(message).foregroundStyle(.secondary) }
-            if let grants, let profile = model.profile, let serverID {
+            if let message = library.message { Text(message).foregroundStyle(.secondary) }
+            if let catalog = library.catalog, catalog.profile == model.profile, library.selection == model.selection {
                 TextField("공유 패키지 이름·기능·서비스 검색", text: $query)
                     .textFieldStyle(.roundedBorder)
-                if packages.isEmpty { Text("등록된 공유 도구와 스킬이 없어요.") }
+                if catalog.packages.isEmpty { Text("등록된 공유 도구와 스킬이 없어요.") }
                 ForEach(["tool", "skill"], id: \.self) { kind in
-                    let items = packages.filter { item in
+                    let items = catalog.packages.filter { item in
                         guard item.kind == kind else { return false }
                         let terms = [item.name, item.description, item.service] + item.features + item.dependencies
                         return query.isEmpty || terms.joined(separator: " ").localizedCaseInsensitiveContains(query)
@@ -117,10 +174,12 @@ struct StudioLibraryView: View {
                                     }
                                 }
                                 Spacer()
-                                if let action = StudioGrantAction.action(for: item, grants: grants.items) {
-                                    if action == .revoke { Text("적용됨").foregroundStyle(.secondary) }
-                                    Button(action.title) {
-                                        pending = Change(profile: profile, serverID: serverID, package: item, action: action, revision: grants.revision)
+                                if let change = catalog.change(for: item) {
+                                    if change.action == .revoke { Text("적용됨").foregroundStyle(.secondary) }
+                                    Button(change.action.title) {
+                                        guard library.pending == nil, library.request == nil,
+                                              library.catalog?.id == catalog.id, library.selection == model.selection else { return }
+                                        library.pending = change
                                     }
                                 }
                             }
@@ -130,40 +189,53 @@ struct StudioLibraryView: View {
                 }
             }
         }
-        .disabled(busy)
-        .task(id: model.profile) { await load() }
-        .alert(item: $pending) { change in
+        .disabled(library.request != nil)
+        .task(id: model.selection) {
+            guard !Task.isCancelled else { return }
+            if model.profile == nil { library = StudioLibraryState() }
+            else { await load() }
+        }
+        .onDisappear { library = StudioLibraryState() }
+        .alert(item: $library.pending) { change in
             Alert(title: Text("\(change.action.title)할까요?"),
-                  message: Text("\(change.profile) · \(change.package.kind) · \(change.package.name) \(change.package.version)"),
+                  message: Text(verbatim: change.details),
                   primaryButton: .default(Text(change.action.title)) { Task { await load(change) } },
                   secondaryButton: .cancel(Text("취소")))
         }
     }
 
-    private func load(_ change: Change? = nil) async {
-        guard !busy, let profile = model.profile, change == nil || change?.profile == profile else { return }
-        busy = true
-        defer { busy = false }
-        message = nil
+    private func load(_ change: StudioLibraryState.Change? = nil) async {
+        guard !Task.isCancelled, let profile = model.profile,
+              let id = library.begin(selection: model.selection, profile: profile, change: change) else { return }
+        let isCurrent: @MainActor () -> Bool = {
+            !Task.isCancelled && model.profile == profile && library.isCurrent(id, selection: model.selection)
+        }
         do {
-            guard let client = await model.studioClient(), profile == model.profile else { throw StudioSearch.Failure.unavailable }
-            if let change {
-                guard change.serverID == client.studioServerID else { throw StudioSearch.Failure.unavailable }
-                let result = try await client.changeStudioGrant(profile: profile, package: change.package,
-                    action: change.action.rawValue, revision: change.revision)
-                if model.profile == profile { grants = result }
+            if let change, let catalog = library.catalog {
+                let result = try await model.confirmStudioGrant(profile: profile, serverID: catalog.serverID,
+                    package: change.package, action: change.action.rawValue, revision: catalog.grants.revision,
+                    isCurrent: isCurrent)
+                guard isCurrent() else { return }
+                library.finish(id, catalog: .init(profile: profile, serverID: catalog.serverID,
+                                                  packages: catalog.packages, grants: result))
             } else {
+                guard let client = await model.studioClient() else { throw StudioSearch.Failure.unavailable }
+                guard isCurrent() else { return }
                 let catalog = try await client.studioPackages()
+                guard isCurrent() else { return }
                 let current = try await client.studioGrants(profile: profile)
-                guard model.profile == profile, !Task.isCancelled else { return }
-                serverID = client.studioServerID
-                packages = catalog
-                grants = current
+                guard isCurrent() else { return }
+                library.finish(id, catalog: .init(profile: profile, serverID: client.studioServerID,
+                                                  packages: catalog, grants: current))
             }
+        } catch StudioConsentError.unavailable {
+            guard isCurrent() else { return }
+            library.finish(id, catalog: library.catalog, message: "승인 중계를 사용할 수 없어 변경하지 못했어요.")
         } catch {
-            grants = nil
-            message = change == nil ? "공유 라이브러리를 불러올 수 없어요. 서버 연결과 지원 버전을 확인해 주세요."
-                : "변경을 확인하지 못했어요. 새로고침으로 현재 상태를 확인해 주세요."
+            guard isCurrent() else { return }
+            library.finish(id, catalog: nil, message: change == nil
+                ? "공유 라이브러리를 불러올 수 없어요. 서버 연결과 지원 버전을 확인해 주세요."
+                : "변경을 확인하지 못했어요. 새로고침으로 현재 상태를 확인해 주세요.")
         }
     }
 }
