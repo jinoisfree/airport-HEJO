@@ -10,21 +10,42 @@ struct StudioPublication: Equatable, Sendable {
 }
 
 struct StudioPublisher: Sendable {
-    enum Block: Error { case unavailable, privacy, scope, changed }
+    enum Block: Error { case unavailable, privacy, scope, changed, destination }
     typealias Command = @Sendable (URL, [String]) throws -> Data
     let root: URL
     let owner: String
     var run: Command = Self.command
+    var effectiveURL: @Sendable (URL, Bool) throws -> Data = { folder, push in
+        try Self.readEffectiveURL(folder, push: push, environment: ProcessInfo.processInfo.environment)
+    }
+
+    // 설정을 상속하는 프로세스는 주소 조회만 허용한다. 전송과 인증은 수행하지 않는다.
+    static func readEffectiveURL(_ folder: URL, push: Bool, environment: [String: String]) throws -> Data {
+        let args = ["git", "remote", "get-url", "--all"] + (push ? ["--push"] : []) + ["origin"]
+        var env = environment.filter { key, _ in
+            ["HOME", "XDG_CONFIG_HOME", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS"].contains(key)
+                || key.hasPrefix("GIT_CONFIG_")
+        }
+        env["PATH"] = "/usr/bin:/bin"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return try execute(folder, args, environment: env)
+    }
 
     private static func command(_ folder: URL, _ args: [String]) throws -> Data {
+        try execute(folder, args, environment: [
+            "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(),
+            "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com",
+            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
+        ])
+    }
+
+    private static func execute(_ folder: URL, _ args: [String], environment: [String: String]) throws -> Data {
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: args[0] == "gh" ? "/opt/homebrew/bin/gh" : "/usr/bin/git")
         task.arguments = Array(args.dropFirst())
         task.currentDirectoryURL = folder
-        task.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(),
-                            "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com",
-                            "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
-                            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"]
+        task.environment = environment
         task.standardOutput = pipe
         task.standardError = FileHandle.nullDevice
         task.standardInput = FileHandle.nullDevice
@@ -71,7 +92,8 @@ struct StudioPublisher: Sendable {
         let remote = "https://github.com/" + id + ".git"
         for options in [[], ["--push"]] {
             let value = try run(folder, ["git", "remote", "get-url", "--all"] + options + ["origin"])
-            guard value == Data((remote + "\n").utf8) else { throw Block.scope }
+            guard value == Data((remote + "\n").utf8),
+                  try effectiveURL(folder, options.contains("--push")) == value else { throw Block.destination }
         }
         struct Repo: Decodable { let nameWithOwner, visibility, url: String }
         let response = try run(root, ["gh", "repo", "view", id, "--json", "nameWithOwner,visibility,url"])
@@ -144,8 +166,13 @@ struct StudioPublisher: Sendable {
     }
 
     func revalidate(_ files: [String: Data], approved: StudioPublication?) throws -> StudioPublication {
-        guard let approved, try prepare(files) == approved else { throw Block.changed }
-        return approved
+        guard let approved else { throw Block.changed }
+        return try revalidate(files, against: approved)
+    }
+
+    func revalidate(_ files: [String: Data], against snapshot: StudioPublication) throws -> StudioPublication {
+        guard try prepare(files) == snapshot else { throw Block.changed }
+        return snapshot
     }
 }
 
@@ -154,30 +181,44 @@ struct StudioPublishingView: View {
     @SettingsLocal private var status = ""
     @SettingsLocal private var checking = false
     @SettingsLocal private var generation = UUID()
+    @SettingsLocal private var snapshot: StudioPublication? = nil
 
     var body: some View {
         if !files.isEmpty {
             VStack(alignment: .leading) {
-                Button("비공개 저장소와 게시 파일 검사") {
+                Button(snapshot == nil ? "비공개 저장소와 게시 파일 검사" : "승인 전 게시 대상 다시 검사") {
                     let id = UUID()
                     generation = id
                     checking = true
                     status = "커밋과 과거 이력을 검사하고 있어요."
                     let root = URL.applicationSupportDirectory.appending(path: "HEJO/Studio/Repositories")
                     Task {
-                        let result = await Task.detached { [files] in try? StudioPublisher.local(root: root).prepare(files) }.value
+                        let result = await Task.detached { [files, snapshot] in
+                            Result {
+                                let publisher = try StudioPublisher.local(root: root)
+                                if let snapshot { return try publisher.revalidate(files, against: snapshot) }
+                                return try publisher.prepare(files)
+                            }
+                        }.value
                         guard generation == id else { return }
                         checking = false
-                        if let result {
-                            status = "\(result.repository) · main · \(result.commit)\n검사 통과 · 게시 플러그인에서 별도 승인 필요 · 미전송"
-                        } else {
+                        snapshot = nil
+                        switch result {
+                        case .success(let checked):
+                            snapshot = checked
+                            status = "\(checked.repository) · main · \(checked.commit)\n검사 통과 · 게시 플러그인에서 별도 승인 필요 · 미전송"
+                        case .failure(StudioPublisher.Block.destination):
+                            status = "Git의 실제 조회 또는 푸시 주소가 지정된 저장소와 달라 게시를 차단했어요."
+                        case .failure(StudioPublisher.Block.changed):
+                            status = "커밋이나 파일이 검사 대상과 달라졌어요. 게시 전에 다시 검사해 주세요."
+                        case .failure:
                             status = "저장소 설정, 비공개 상태 또는 파일 검사를 확인할 수 없어 게시가 차단됐어요."
                         }
                     }
                 }.disabled(checking)
                 Text(verbatim: status).textSelection(.enabled)
             }
-            .onChange(of: files) { generation = UUID(); status = ""; checking = false }
+            .onChange(of: files) { generation = UUID(); status = ""; checking = false; snapshot = nil }
         }
     }
 }

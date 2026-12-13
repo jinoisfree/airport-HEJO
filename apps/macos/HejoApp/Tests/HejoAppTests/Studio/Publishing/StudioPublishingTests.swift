@@ -6,7 +6,7 @@ struct StudioPublishingTests {
     private let files = ["manifest.json": Data(#"{"kind":"tool"}"#.utf8)]
 
     private func fake(_ fault: String = "") -> StudioPublisher {
-        StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example") { folder, args in
+        StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example", run: { folder, args in
             let head = String(repeating: fault == "changed" ? "c" : "a", count: 40)
             let past = String(repeating: "b", count: 40)
             let response: String
@@ -34,7 +34,44 @@ struct StudioPublishingTests {
             default: throw StudioPublisher.Block.scope
             }
             return Data(response.utf8)
+        }, effectiveURL: { folder, push in
+            let expected = "https://github.com/example/\(folder.lastPathComponent).git\n"
+            if push && fault == "rewrite" && folder.lastPathComponent.contains("skills") {
+                return Data(("redirect:" + expected).utf8)
+            }
+            if !push && fault == "fetch" { return Data() }
+            if push && fault == "multiple" { return Data((expected + expected).utf8) }
+            if push && fault == "missing" { throw StudioPublisher.Block.unavailable }
+            return Data(expected.utf8)
+        })
+    }
+
+    @Test func effectiveDestinationMustMatchAtBothChecks() throws {
+        let first = try fake().prepare(files)
+        for fault in ["rewrite", "fetch", "multiple", "missing"] {
+            #expect(throws: StudioPublisher.Block.self) { try fake(fault).prepare(files) }
+            #expect(throws: StudioPublisher.Block.self) { try fake(fault).revalidate(files, approved: first) }
         }
+    }
+
+    @Test func gitResolvesPushInsteadOfInTemporaryHome() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repo = home.appendingPathComponent("fixture")
+        let git = repo.appendingPathComponent(".git")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for name in ["objects", "refs"] {
+            try FileManager.default.createDirectory(at: git.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try Data("ref: refs/heads/main\n".utf8).write(to: git.appendingPathComponent("HEAD"))
+        let address = "https://example.com/demo.git"
+        try Data("[remote \"origin\"]\nurl = \(address)\n".utf8).write(to: git.appendingPathComponent("config"))
+        let env = ["HOME": home.path]
+        let expected = Data((address + "\n").utf8)
+        #expect(try StudioPublisher.readEffectiveURL(repo, push: true, environment: env) == expected)
+        try Data("[url \"redirect:\"]\npushInsteadOf = https://example.com/\n".utf8)
+            .write(to: home.appendingPathComponent(".gitconfig"))
+        #expect(try StudioPublisher.readEffectiveURL(repo, push: false, environment: env) == expected)
+        #expect(try StudioPublisher.readEffectiveURL(repo, push: true, environment: env) == Data("redirect:demo.git\n".utf8))
     }
 
     @Test func publicationBoundToApprovalAndVerifiedFiles() throws {
