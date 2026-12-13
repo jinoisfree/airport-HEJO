@@ -7,8 +7,12 @@
 
 from __future__ import annotations
 
-from fake_hermes import Approval, Complete, Delta, FakeHermes
+import pytest
+
+from fake_hermes import Approval, Complete, Delta, FakeHermes, example
 from harness import async_test, make_env, new_topic, wait_for
+from hejo_app.gateway_frames import FrameTranslator
+from hejo_app.views import approval_choices
 from stage6_util import ok_message
 
 ONE_SHOT = ("once", "deny")
@@ -19,13 +23,29 @@ async def _pending(env, tid):
     return data["items"]
 
 
+def test_only_legacy_pending_rows_without_the_offers_key_keep_the_old_default():
+    assert approval_choices({}) == ["allow_once", "allow_always_topic", "deny"]
+    assert approval_choices({"offers": None}) == ["allow_once", "deny"]
+
+
+@pytest.mark.parametrize("choices", [[], None, {"session": True}], ids=["empty", "null", "object"])
+def test_malformed_choices_never_offer_topic_grant(choices):
+    frame = example("hermes/ws-push-approval-request.json")["response"]
+    params = frame["params"]
+    payload = {**params["payload"], "choices": choices}
+    (event,) = FrameTranslator().translate({**frame, "params": {**params, "payload": payload}})
+    assert event["offers"] == []
+    assert approval_choices(event) == ["allow_once", "deny"]
+
+
+@pytest.mark.parametrize("offers", [ONE_SHOT, ()], ids=["once", "empty"])
 @async_test
-async def test_one_shot_request_offers_two_choices_and_refuses_topic_grant(hermes_home):
+async def test_one_shot_request_offers_two_choices_and_refuses_topic_grant(hermes_home, offers):
     fake = FakeHermes.with_team()
     fake.add_profile("atlas", "Atlas", "developer")
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env, members=("atlas",), lead="atlas")
-        fake.script("atlas", Approval(request_id="r_once", pattern_key="terminal:rm", offers=ONE_SHOT), Delta("끝"), Complete())
+        fake.script("atlas", Approval(request_id="r_once", pattern_key="terminal:rm", offers=offers), Delta("끝"), Complete())
         await ok_message(env, tid, text="지워", to=["atlas"])
         await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending WHERE state = 'pending'") == 1)
         (item,) = await _pending(env, tid)
@@ -41,8 +61,9 @@ async def test_one_shot_request_offers_two_choices_and_refuses_topic_grant(herme
         await env.idle()
 
 
+@pytest.mark.parametrize("offers", [ONE_SHOT, ()], ids=["once", "empty"])
 @async_test
-async def test_existing_topic_grant_does_not_auto_answer_a_one_shot_request(hermes_home):
+async def test_existing_topic_grant_does_not_auto_answer_a_one_shot_request(hermes_home, offers):
     fake = FakeHermes.with_team()
     fake.add_profile("atlas", "Atlas", "developer")
     async with make_env(hermes_home, fake=fake) as env:
@@ -62,7 +83,7 @@ async def test_existing_topic_grant_does_not_auto_answer_a_one_shot_request(herm
         await env.idle()
         assert env.runtime.store.scalar("SELECT resolved_by FROM pending WHERE hermes_request_id = 'r2'") == "auto"
         # 3) 같은 키, 한 번만 허락하게 한 요청 → 자동 응답하지 않고 묻는다(AC-03)
-        fake.script("atlas", Approval(request_id="r3", pattern_key="terminal:rm", offers=ONE_SHOT), Delta("끝"), Complete())
+        fake.script("atlas", Approval(request_id="r3", pattern_key="terminal:rm", offers=offers), Delta("끝"), Complete())
         await ok_message(env, tid, text="한 번 더", to=["atlas"])
         await wait_for(lambda: env.runtime.store.scalar("SELECT state FROM pending WHERE hermes_request_id = 'r3'") == "pending")
         assert env.runtime.store.scalar("SELECT resolved_by FROM pending WHERE hermes_request_id = 'r3'") is None

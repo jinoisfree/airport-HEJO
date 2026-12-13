@@ -268,3 +268,29 @@
       - 같은 프로세스에서 병렬로 도는 다른 시험이 임시 폴더에 파일을 만들거나 CPU 부하(load 10~12)가 원인이다. `t03_09`는 D1 전 실행(`hejo-v1-5/swift-hejoapp-dev.log`)에서도 한 번 실패했다.
       - 단독 실행과 `--no-parallel` 전체 실행은 통과했다.
       - 시험 자체를 고치는 일(임시 폴더 대신 시험 전용 폴더를 보게 하기)은 이번 범위 밖의 기술 부채로 남긴다.
+
+## 독립 검증 지적 처분
+
+기준은 `49ed636`, 수정 브랜치는 `hejo/hermes-compat-fix`다. `abdc98c`에 독립 판정 원문을 보존했다. A~G는 병렬개발 하위 에이전트가 구현하고 통합 담당이 자체 점검했다. 동시성과 승인 권한이 걸린 고위험 변경으로 독립 재검증이 남았다. 로그는 저장소 밖에 보관한다.
+
+| 지적 | 수정 위치와 동작 | 재현 및 회귀 시험 |
+| --- | --- | --- |
+| I-1 | adapter.py와 hermes_gateway.py에서 진행 중인 턴의 구독 상태를 교체된 연결에 넘긴다. 실시간과 재생 이벤트에 같은 중복 제거 규칙을 적용한다. | test_hermes_gateway.py에서 다른 세션이 먼저 연결을 바꾸면 A·C만 수신했다. 수정 후 A·B·C 순서 및 제출·재생·완료 각 1회 확인. 26건 통과(I1-red.log, I1-green.log). |
+| I-2 | check-compat.sh와 check_compat.py에서 하위 검사 종료와 실패 항목을 함께 확인한다. attach 원문을 폐기하고 진단에는 요약만 남긴다. | test-check-compat.sh에서 빈 후보의 잘못된 종료 0을 재현했다. 수정 후 종료 1, 안전한 실패 사유, 중간 중단과 가짜 자격 증명 비노출 확인(I2-red.log, I2-green.log). |
+| I-3 | hermes_surface.json에 기존 압축 후 조회 RPC session.info를 선언했다. | test_hermes_boundary.py가 rpc·call·request의 문자열을 선언과 대조한다. 수정 전 adapter.py 누락 검출, 수정 후 경계 시험 5건 통과(i3-missing.log, i3-green.log). |
+| I-4 | gateway_frames.py, engine.py, views.py에서 빈 선택지와 null을 한 번 허용과 거절로 제한한다. offers 키가 없는 옛 저장 행만 기존 동작을 유지한다. | test_hv15_one_shot_approval.py 등 수정 전 5건 실패, 수정 후 28건 통과. 주제 허용 400 및 기존 허용 자동 사용 금지 확인(I4-red.log, I4-green.log). |
+| I-5 | MessageListScrollTests.swift에서 대상 창의 A 화면 전환을 확인한 뒤 B의 마지막 행과 재시도 버튼 한 개를 함께 확인한다. | 원래 간헐 실패의 단일 원인은 미확정이다. 기존 체류 150ms를 제거한 실험에서 8회 중 6회 실패했다(E-focused.log). 체류를 유지한 최종 스크롤 시험 7건 통과(E-suite.log). 빠른 전환의 앱 동작은 추가 검토가 필요하다. |
+| V-4 | TopicStartTests.swift에서 UUID별 첨부 폴더의 하위 목록과 원본 내용을 비교한다. 전송 본문과 소스 검사도 유지했다. | 외부 파일 추가 시 수정 전 실패, 수정 후 통과. 전용 폴더 쓰기 주입 시 실패, 주입 제거 후 통과(F-red.log, F-unrelated.log, F-mutation.log, F-green.log). |
+
+### 설치와 기동
+
+install.sh는 기본 및 설정이 있는 각 프로필에서 활성화된 옛 hejo만 끈다. service.sh는 기존 서비스를 내리기 전에 UI 번들을 확인한다. e2e-gate.sh는 임시 홈에서 가짜 모델과 공유 게이트웨이 API를 쓴다. test-install.sh와 test-service-race.sh는 수정 전 실패하고 수정 후 통과했다(install.log, service.log). 실제 호스트 배포는 수행하지 않았다.
+
+### 통합 점검
+
+- 플러그인 전체 pytest는 736건 통과, 실제 Hermes 스킬 조회 2건은 환경 미설정으로 건너뛰었다(pytest.log). HejoCore는 205건 통과(core.log). 예시 216건과 개인정보 검사기 자체 시험이 통과했다(examples.log, private-self.log).
+- 기본 호환 검사 첫 시도에서는 압축 요청이 HTTP 409로 실패했고 해당 항목이 기본 출력에 나타났다(default.log). 이전 턴의 완료 응답을 새 전달의 응답으로 인정하던 검사기 문제를 발견했다. check_compat.py는 이제 전송 결과의 delivery_id와 일치하는 완료 답변을 기다린다. 이전 응답·진행 중·실패 응답을 구분하는 시험을 추가했다(delivery-red.log, delivery-green.log). 과거 독립 검증 첫 실패의 원인이 같았는지는 확인되지 않았다.
+- 공식 v1.0.2 후보 `750c82d8c6ea`를 임시 홈, 임의 포트, 가짜 모델로 실행했다(증거 수준 3). 기본 명령과 --report 명령 모두 종료 0이다(default-final.log, report-run.log). report.txt는 115개 항목을 통과했다. session.info의 표본과 장부, 새 전달 완료, 압축, 세션 연속성을 포함한다. 게이트웨이 외부 연결은 2초 간격 표본에서 0건이다.
+- 연속성 시험은 옛 stdio 처리기로 만든 세션의 두 턴을 확인한다. 기준 어댑터와 legacy 설정을 직접 실행한 동등성 증거는 없다. 전 프로세스의 키체인·홈 접근을 시스템 수준에서 관측하지 않았다. 회선 단절은 가짜 게이트웨이로 검증했다(수준 2).
+- ARCHITECTURE 3절의 공개 표면 원칙을 유지한다. 계약 1.1절 표에 조회 RPC가 빠져 있고 압축 후 사용량 설명에도 차이가 있다. 선언 복구 외 계약·예시는 변경하지 않았다. 독립 재검증까지 적용 표시를 보류한다.
+- HejoApp은 변이 시험 빌드가 섞인 첫 실행에서 주입 파일을 검출했다(app-mutation-build.log). 변이 코드 제거를 확인하고 별도 빈 빌드 폴더에서 최종 소스로 `swift test --parallel`을 3회 연속 실행해 매회 946건 통과, 종료 0을 확인했다(app-1.log, app-2.log, app-3.log).

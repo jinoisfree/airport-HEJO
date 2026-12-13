@@ -48,6 +48,25 @@ def test_every_hermes_import_is_declared_in_the_surface_file():
     assert undeclared == []
 
 
+def test_literal_gateway_methods_are_declared_in_the_surface_file():
+    declared = {entry["name"] for entry in _surface()["gateway"]["methods"]}
+    method_index = {"rpc": 1, "call": 1, "request": 0}
+    undeclared = []
+    for path in PACKAGE.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            index = method_index.get(node.func.attr)
+            if index is None:
+                continue
+            method = node.args[index] if len(node.args) > index else next(
+                (kw.value for kw in node.keywords if kw.arg == "method"), None
+            )
+            if isinstance(method, ast.Constant) and isinstance(method.value, str) and method.value not in declared:
+                undeclared.append(f"{path.name}:{node.lineno} {method.value}")
+    assert not undeclared, undeclared
+
+
 def test_module_imports_only_touch_declared_names_and_no_underscore_names_or_assignments():
     """`import persistence`·`from persistence.conversation import messages as msgs` 뒤의 속성 접근은 선언된 이름만, 밑줄 이름은 없다,
     Hermes 모듈 속성에 대입하지 않는다(core override 금지)."""

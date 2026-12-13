@@ -60,6 +60,13 @@ if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$S/port_lag"; echo "COMMAND PID"; exi
 exit 1
 FAKE
 chmod +x "$BIN/launchctl" "$BIN/lsof"
+cat > "$BIN/hermes" <<'FAKE'
+#!/bin/bash
+[ "$HERMES_DASHBOARD_BASIC_AUTH_USERNAME" = tester ] &&
+  [ -f "$HERMES_WEB_DIST/index.html" ] &&
+  [ "$*" = "dashboard --no-open --isolated --host 127.0.0.1 --port 59999" ]
+FAKE
+chmod +x "$BIN/hermes"
 
 FAILS=0
 pass() { echo "통과: $1"; }
@@ -76,7 +83,7 @@ run() {
   done
   # 서비스가 이미 등록돼 있는 시나리오는 'registered' 로 표시하고 plist 파일도 만든다(restart 가 요구한다).
   OUT=$(PATH="$BIN:/usr/bin:/bin:/usr/sbin:/sbin" FAKE_STATE="$STATE" HOME="$TMP/home" HERMES_HOME="$TMP/home/.hermes" \
-    HERMES_BIN=/usr/bin/true HEJO_PORT=59999 \
+    HERMES_BIN="$BIN/hermes" HEJO_PORT=59999 \
     HEJO_BOOTOUT_WAIT_SECONDS="${WAIT:-5}" HEJO_POLL_INTERVAL=0.05 HEJO_BOOTSTRAP_RETRY_DELAY=0.1 \
     bash "$SERVICE" "$sub" 2>&1)
   RC=$?
@@ -91,12 +98,26 @@ run "게이트 없음" install
 [ "$RC" -ne 0 ] && [ "$BOOTSTRAPS" -eq 0 ] && [ ! -e "$TMP/home/Library/LaunchAgents/app.hejo.hermes-web.plist" ] && printf '%s' "$OUT" | grep -q '비밀번호 로그인만 지원' \
   && pass "게이트 없음: install 거부(plist·bootstrap 없음, 안내 출력)" || fail "게이트 없음 rc=$RC bootstrap=$BOOTSTRAPS"
 seed_gate
+export HERMES_WEB_DIST="$TMP/web dist"
+run "UI 없음" install registered
+[ "$RC" -ne 0 ] && [ "$BOOTSTRAPS" -eq 0 ] && [ "$BOOTOUTS" -eq 0 ] && printf '%s' "$OUT" | grep -q HERMES_WEB_DIST \
+  && pass "UI 미준비: 기존 서비스를 내리기 전에 거부" || fail "UI 미준비: install rc=$RC"
+mkdir -p "$HERMES_WEB_DIST"; touch "$HERMES_WEB_DIST/index.html"
 
 # 1. 등록 안 됨: bootout 없이 bootstrap 한 번.
 run "첫 설치" install
 [ "$RC" -eq 0 ] && [ "$BOOTSTRAPS" -eq 1 ] && [ "$BOOTOUTS" -eq 0 ] && pass "첫 설치: bootout 없이 bootstrap 1회" || fail "첫 설치 rc=$RC bootstrap=$BOOTSTRAPS bootout=$BOOTOUTS"
 printf '%s' "$OUT" | grep -q '모드: 게이트(비밀번호 로그인)' && grep -q 'gate.env' "$TMP/home/Library/LaunchAgents/app.hejo.hermes-web.plist" \
   && pass "첫 설치: 게이트 모드 plist(gate.env를 읽어 실행)" || fail "첫 설치: 게이트 모드 plist가 아니다"
+plist="$TMP/home/Library/LaunchAgents/app.hejo.hermes-web.plist"
+python3 -I -c '
+import plistlib, subprocess, sys
+with open(sys.argv[1], "rb") as src:
+    p = plistlib.load(src)
+if sys.argv[2] not in p["ProgramArguments"]:
+    sys.exit(1)
+sys.exit(subprocess.call(p["ProgramArguments"], env=p["EnvironmentVariables"]))
+' "$plist" "$BIN/hermes" && pass "전용 대시보드에 준비된 UI 경로 전달" || fail "대시보드 실행 인자·UI 경로"
 
 # 2. 재설치 + 등록이 늦게 사라짐 + 포트가 늦게 풀림: 기다린 뒤 첫 bootstrap 이 성공해야 한다(가짜는 아직 내려가는 중이면 실패시킨다).
 run "재설치 경합" install registered print_lag=4 port_lag=3

@@ -648,11 +648,12 @@ final class TopicStartWindow {
         await m.perform(.attachToTopicStart([PendingFile(name: "붙여넣은 이미지.png", mime: "image/png", data: image)]))
         await m.perform(.attachURLsToTopicStart([note]))
 
-        // 보낼 때 함께 간다(name·mime·data_base64). 그동안 임시 폴더에 새 파일이 생기지 않는다.
-        let tempBefore = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        // 보낼 때 함께 간다(name·mime·data_base64). 병렬 시험이 쓰는 공용 임시 폴더 대신 이 시험의 첨부 폴더만 확인한다.
+        let tempBefore = Set(try FileManager.default.subpathsOfDirectory(atPath: folder.path))
         #expect(await m.perform(.sendTopicStart) == nil)
-        let tempAfter = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
-        #expect(tempAfter.subtracting(tempBefore).isEmpty, "보내는 동안 임시 폴더에 파일이 생겼다")
+        let tempAfter = Set(try FileManager.default.subpathsOfDirectory(atPath: folder.path))
+        #expect(tempAfter == tempBefore, "보내는 동안 첨부 폴더의 파일 목록이 바뀌었다")
+        #expect(try Data(contentsOf: note) == Data("메모 내용".utf8))
         let post = try #require(h.server.sent("POST", StartFixture.path).last)
         #expect(post.json["attachments"] == .array([
             .object(["name": .string("붙여넣은 이미지.png"), "mime": .string("image/png"), "data_base64": .string(image.base64EncodedString())]),

@@ -150,12 +150,12 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
             continue
         params_schema = spec["params"][0]["schema"] if spec.get("params") else {"type": "object", "additionalProperties": False}
         errors = validate(method["sample_params"], params_schema, openrpc)
-        report.add(not errors, f"method {name} 표본 파라미터", "; ".join(errors[:3]))
+        report.add(not errors, f"method {name} 표본 파라미터", f"OpenRPC 명세 불일치 {len(errors)}건")
         decision = ledger.get(name)
         if required:
-            report.add(decision in DECIDED, f"method {name} 장부", f"결정이 {decision!r}(authority·keep-host-wide여야 함)" if decision not in DECIDED else "")
+            report.add(decision in DECIDED, f"method {name} 장부", "authority·keep-host-wide 결정 없음")
         else:
-            report.add(True, f"method {name} 장부", f"선택 표면, 결정 {decision!r}", always=True)
+            report.add(True, f"method {name} 장부", "선택 표면, " + ("결정됨" if decision in DECIDED else "미결정"), always=True)
     gateway_src = "\n".join(p.read_text(encoding="utf-8", errors="replace") for folder in ("gateway", "tui_gateway")
                             for p in (src / folder).rglob("*.py"))
     for capability in surface["gateway"]["required_capabilities"]:
@@ -206,7 +206,7 @@ def login(base: str, username: str, password: str) -> str:
                                      headers={"Content-Type": "application/json", "Accept": "application/json"})
     with opener.open(request, timeout=30) as response:
         if response.status != 200:
-            raise SystemExit("로그인 실패")
+            raise ValueError("로그인 실패")
     return "; ".join(f"{c.name}={c.value}" for c in jar)
 
 
@@ -220,11 +220,16 @@ def wait_until(check: Callable[[], Any], timeout: float, interval: float = 0.5) 
     return None
 
 
+def completed_reply(items: list[dict], delivery_id: str) -> dict | None:
+    return next((m for m in items if m.get("delivery_id") == delivery_id
+                 and m.get("author_kind") == "agent" and m.get("state") == "completed"), None)
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
     status, hired = api.call("POST", "/hire", {"template": "developer", "name": employee, "display_name": "시험 직원"})
-    report.add(status == 201, "관리: 고용(profiles.create·툴셋·스킬)", f"HTTP {status} {(hired or {}).get('error', {}).get('code', '') if isinstance(hired, dict) else ''}")
+    report.add(status == 201, "관리: 고용(profiles.create·툴셋·스킬)", f"HTTP {status}")
     status, agents = api.call("GET", "/agents")
     report.add(status == 200 and employee in [a["profile"] for a in (agents or {}).get("items", [])], "관리: 직원 목록(profiles.list)", f"HTTP {status}")
     workspace.mkdir(parents=True, exist_ok=True)
@@ -237,12 +242,11 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
         return
     tid = started["topic"]["id"]
 
-    def reply_done() -> dict[str, Any] | None:
+    def reply_done(sent: dict) -> dict[str, Any] | None:
         status_, page = api.call("GET", f"/topics/{tid}/messages", query={"limit": "50"})
         if status_ != 200:
             return None
-        replies = [m for m in page.get("items", []) if m.get("author_kind") != "user" and m.get("state") in ("completed", "failed", "cancelled")]
-        return replies[0] if replies else None
+        return completed_reply(page.get("items", []), sent["deliveries"][0]["id"])
 
     def pending(kind: str) -> dict[str, Any] | None:
         status_, data = api.call("GET", "/pending", query={"topic_id": tid, "kind": kind})
@@ -256,8 +260,8 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     def idle() -> bool:
         return wait_until(lambda: not running(), 120) is not None or not running()
 
-    first = wait_until(reply_done, 120)
-    report.add(bool(first) and first.get("state") == "completed", "스트리밍 답 완료", f"상태 {first.get('state') if first else '없음'}")
+    first = wait_until(lambda: reply_done(started), 120)
+    report.add(bool(first) and first.get("state") == "completed", "스트리밍 답 완료", "완료 응답 없음")
     activities = (first or {}).get("activities") or []
     report.add(any(a.get("name") == "terminal" for a in activities), "도구 활동(tool.start·tool.complete)", f"활동 {len(activities)}개")
 
@@ -296,9 +300,9 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     if other:
         status, applied = api.call("PUT", f"/topics/{tid}/agents/{employee}/settings", {"model": {"provider": other["provider"], "id": other["id"]}})
         report.add(status == 200, "설정 저장(모델)", f"HTTP {status}")
-    status, _ = send("설정 뒤 한 번 더")
-    idle()
-    after = wait_until(reply_done, 60)
+    status, sent = send("설정 뒤 한 번 더")
+    after = status == 201 and wait_until(lambda: reply_done(sent), 120)
+    report.add(bool(after), "설정 뒤 새 전달 완료", f"HTTP {status}, 새 전달 완료 미확인")
     status, settings = api.call("GET", f"/topics/{tid}/agents/{employee}/settings")
     applied_ok = status == 200 and all((settings or {}).get(k, {}).get("applied") is not False for k in ("model", "reasoning"))
     report.add(applied_ok, "설정 적용(session.mutate model·reasoning, config.set yolo)", f"HTTP {status}")
@@ -307,14 +311,13 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     status, _ = api.call("PATCH", f"/projects/{pid}", {"workspace_path": str(moved)})
     report.add(status == 200, "작업 폴더 이동(session.mutate workspace)", f"HTTP {status}")
     status, compressed = api.call("POST", f"/topics/{tid}/agents/{employee}/compress", {})
-    report.add(status == 200, "대화 압축(session.mutate compress)", f"HTTP {status} compressed={(compressed or {}).get('compressed')}")
+    report.add(status == 200, "대화 압축(session.mutate compress)", f"HTTP {status}")
     png = base64.b64encode(bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6300010000000500010d0a2db40000000049454e44ae426082")).decode()
     status, image = api.call("POST", f"/topics/{tid}/attachments", {"name": "a.png", "mime": "image/png", "data_base64": png})
     status2, doc = api.call("POST", f"/topics/{tid}/attachments", {"name": "n.txt", "mime": "text/plain", "data_base64": base64.b64encode(b"hello").decode()})
     if report.add(status == 201 and status2 == 201, "첨부 올리기", f"HTTP {status}/{status2}"):
-        status, _ = send("첨부를 보세요", attachments=[image["id"], doc["id"]])
-        idle()
-        last = wait_until(reply_done, 60)
+        status, sent = send("첨부를 보세요", attachments=[image["id"], doc["id"]])
+        last = status == 201 and wait_until(lambda: reply_done(sent), 120)
         report.add(status == 201 and bool(last), "첨부 전달(image.attach_bytes·file.attach)", f"HTTP {status}")
     status, context = api.call("GET", f"/topics/{tid}/agents/{employee}/context")
     report.add(status == 200, "컨텍스트 사용량", f"HTTP {status}")
@@ -341,18 +344,17 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     if model_items:
         # 직원 기본 모델은 이름 있는 제공자의 모델로 바꾼다(이름 없는 `custom` 끝점은 Hermes가 base_url 없이 프로필에 고정하지 않는다)
         target = next((m for m in model_items if m.get("provider") not in ("custom", current.get("provider"))), other or model_items[0])
-        status, body = api.call("PUT", f"/agents/{employee}/config", {"model": {"provider": target["provider"], "id": target["id"]}})
+        status, _ = api.call("PUT", f"/agents/{employee}/config", {"model": {"provider": target["provider"], "id": target["id"]}})
         if status == 409:
-            status, body = api.call("PUT", f"/agents/{employee}/config", {"model": {"provider": target["provider"], "id": target["id"]}, "confirm": True})
-        code = (body or {}).get("error", {}).get("code") if isinstance(body, dict) else None
-        report.add(status == 200, "관리: 직원 기본 모델(profiles.configure, 비싼 모델 확인)", f"HTTP {status} {code or ''}".strip())
+            status, _ = api.call("PUT", f"/agents/{employee}/config", {"model": {"provider": target["provider"], "id": target["id"]}, "confirm": True})
+        report.add(status == 200, "관리: 직원 기본 모델(profiles.configure, 비싼 모델 확인)", f"HTTP {status}")
     # 고객 채널(공개 저장 인터페이스로 만든 가짜 메시징 세션)
     if seed_cmd:
         status, _ = api.call("PUT", f"/projects/{pid}/customer-channel", {"profile": employee, "sources": ["instagram"]})
         report.add(status == 200, "고객 채널 연결", f"HTTP {status}")
         time.sleep(1.2)  # connected_at(초 단위) 뒤의 행이 되게
         seeded = subprocess.run([*seed_cmd, str(moved)], capture_output=True, text=True, timeout=120)
-        report.add(seeded.returncode == 0, "고객 세션 씨앗(공개 저장 API, 압축 계보 2구간·요약 행·중복 uid·카드)", seeded.stdout.strip()[-200:] if seeded.returncode else "")
+        report.add(seeded.returncode == 0, "고객 세션 씨앗(공개 저장 API, 압축 계보 2구간·요약 행·중복 uid·카드)", f"종료 {seeded.returncode}")
 
         def customer_topic() -> dict[str, Any] | None:
             status_, page = api.call("GET", f"/projects/{pid}/topics", query={"filter": "all", "limit": "50"})
@@ -374,8 +376,8 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     status, health = api.call("GET", "/health")
     hermes = (health or {}).get("hermes") if isinstance(health, dict) else None
     report.add(status == 200 and isinstance(hermes, dict) and hermes.get("status") == "ok", "/health hermes.status == ok",
-               f"status={hermes.get('status') if isinstance(hermes, dict) else None} missing={hermes.get('missing') if isinstance(hermes, dict) else None}")
-    report.add(isinstance(hermes, dict) and isinstance(hermes.get("version"), str), "/health hermes.version", f"version={hermes.get('version') if isinstance(hermes, dict) else None}")
+               f"HTTP {status}, 호환 상태 미확인")
+    report.add(isinstance(hermes, dict) and isinstance(hermes.get("version"), str), "/health hermes.version", "버전 문자열 없음")
 
 
 def main() -> int:
@@ -391,19 +393,36 @@ def main() -> int:
     scenario.add_argument("--workspace", required=True, type=Path)
     scenario.add_argument("--employee", default="hejo-compat")
     scenario.add_argument("--seed-cmd", default="", help="JSON 배열: 고객 세션 씨앗 명령(작업 폴더 경로가 마지막 인자로 붙는다)")
+    sub.add_parser("attach", help="후보 가상 환경에서 gateway attach 종료 코드만 확인")
     validate_cmd = sub.add_parser("validate-params", help="자체 시험: 선언 파일의 표본 파라미터만 후보 OpenRPC로 검사")
     validate_cmd.add_argument("--hermes-src", required=True, type=Path)
     validate_cmd.add_argument("--surface", required=True, type=Path)
     args = parser.parse_args()
     report = Report()
-    if args.command in ("static", "validate-params"):
-        run_static(args.hermes_src, args.surface, report)
-    else:
-        if not args.base.startswith(("http://127.0.0.1:", "http://localhost:")):
-            raise SystemExit("대상은 루프백만 허용한다")
-        cookie = login(args.base, args.username, args.password_file.read_text(encoding="utf-8").strip())
-        seed = json.loads(args.seed_cmd) if args.seed_cmd else None
-        run_scenario(Api(args.base, cookie), report, seed, args.workspace, args.employee)
+    stage = "정적 검사"
+    try:
+        if args.command == "attach":
+            stage = "gateway attach"
+            from hermes_cli.chat_launch import hermes_command
+            argv = hermes_command(["gateway", "attach", "--json"])
+            return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode
+        if args.command in ("static", "validate-params"):
+            run_static(args.hermes_src, args.surface, report)
+        else:
+            stage = "HEJO 로그인"
+            if not args.base.startswith(("http://127.0.0.1:", "http://localhost:")):
+                raise SystemExit("대상은 루프백만 허용한다")
+            cookie = login(args.base, args.username, args.password_file.read_text(encoding="utf-8").strip())
+            stage = "HEJO 시나리오"
+            seed = json.loads(args.seed_cmd) if args.seed_cmd else None
+            run_scenario(Api(args.base, cookie), report, seed, args.workspace, args.employee)
+    except FileNotFoundError as exc:
+        name = Path(exc.filename or "").name
+        public = {"plugin_api.json", "gateway-contract.openrpc.json", "serve_handler_ledger.json", "hermes_surface.json"}
+        report.add(False, stage, f"{name} 누락" if name in public else "필수 파일 누락")
+    except Exception as exc:
+        # CLI 경계에서는 경로·응답 본문을 포함할 수 있는 예외 메시지와 traceback을 출력하지 않는다.
+        report.add(False, stage, f"검사 중단({type(exc).__name__})")
     print(f"SUMMARY {len(report.items) - report.failed()} passed, {report.failed()} failed", flush=True)
     return 1 if report.failed() else 0
 

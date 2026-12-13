@@ -25,6 +25,7 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
   5. `hermes plugins validate`(종료 0, 비공개 import 경고 0건, core override 지적 0건).
   6. 외부 호출: 프록시를 닫힌 루프백 포트로 돌려 막고, 게이트웨이 프로세스의 루프백 밖 연결을 `lsof`로 2초마다 기록한다(0건이어야 통과).
 - 보고서는 항목마다 `PASS|FAIL <항목>: <이유>`이고 비밀·토큰·실제 경로는 쓰지 않는다. 하나라도 실패하면 종료 1, 사용법 오류는 2. 임시 폴더와 프로세스는 `trap`으로 지운다.
+- `--log-dir`에 남기는 `diagnostics.log`에는 보고서와 파일별 오류·경고·시간 초과 건수를 담는다. 후보 프로그램의 표준 출력과 오류 원문은 보관하지 않는다.
 - 설치 단계(의존성·도구 내려받기)는 네트워크를 쓴다. Hermes 실행 중의 외부 호출만 막고 센다.
 
 ### Hermes 업데이트 절차(운영자)
@@ -36,6 +37,13 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
 5. **상태 확인:** `bash scripts/hermes/health.sh --username <이름> --password-file <권한 600 파일>`(비밀번호 로그인)과 앱 설정 창의 연결 탭('Hermes 호환')에서
    `hermes.status`가 `ok`이고 `missing`이 비었는지 본다(`health.sh`는 `incompatible`이면 종료 9).
 6. **되돌리기:** 문제가 있으면 Hermes를 이전 버전으로 되돌리고 `bash scripts/hermes/rollback.sh`로 플러그인을 되돌린다(플러그인 DB는 지우지 않는다).
+
+### v1.0.2 설치 및 서비스 준비
+
+- `install.sh`는 기본 프로필에 `hejo_app`을 설치하고 기본 및 각 프로필에서 활성화된 옛 `hejo`만 비활성화한다. 플러그인 목록 조회나 비활성화가 실패하면 원인을 해결한 뒤 다시 실행한다. 옛 플러그인 파일은 남겨 둔다.
+- 직원 세션에는 실행 중인 공식 공유 게이트웨이가 필요하다. `hermes gateway status`로 먼저 확인한다. HEJO의 `service.sh`가 관리하는 범위는 비밀번호 로그인을 적용한 별도 웹 UI다.
+- 웹 서비스에는 빌드된 UI가 필요하다. 배포본에 포함되어 있으면 다시 빌드할 필요가 없다. 없으면 해당 버전의 Hermes 소스에서 `pnpm install --frozen-lockfile --filter web...`과 `pnpm --dir web run build`를 실행한다. `HERMES_WEB_DIST`에 `index.html`이 있는 절대 경로를 지정한다. 기본값은 `$HERMES_HOME/hermes-agent/hermes_cli/web_dist`다.
+- API만 쓰는 격리 게이트 시험에는 브라우저 UI 번들이 필요 없다. `bash scripts/hermes/test-install.sh`와 `bash scripts/hermes/test-service-race.sh`는 명령 대역으로 설치 및 기동 조건을 확인한다.
 
 ## 게이트 모드 켜기(다른 Mac에서 Tailscale HTTPS로 접속)
 

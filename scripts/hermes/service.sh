@@ -2,7 +2,7 @@
 # Hermes 웹앱(대시보드)을 127.0.0.1에만 바인드하는 사용자 LaunchAgent 하나로 등록·해제한다.
 #   bash scripts/hermes/service.sh install | restart | uninstall | status
 # install·restart는 bootout 완료(등록 사라짐·포트 해제)를 최대 30초 기다린 뒤 bootstrap하고, 실패하면 2초씩 쉬며 최대 3회 다시 시도한다.
-# 공식 서비스 등록 명령이 없어(`hermes dashboard`는 서비스 관리자·PID 파일 없음) 직접 plist를 만든다.
+# 공식 gateway 서비스와 별도로 게이트 인증을 적용한 브라우저 UI만 관리한다. 직원 세션은 실행 중인 공유 게이트웨이에 붙는다.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -20,11 +20,16 @@ write_plist() {
   local args
   # 게이트 모드만: sh가 gate.env를 환경 변수로 읽어 hermes를 exec한다(plist에는 경로만 있다). gate.env가 없으면 install이 먼저 멈춘다.
   [ -f "$GATE_ENV" ] || die "게이트 설정이 없다(gate.env)"
-  local cmd
-  cmd="set -a; . \"$GATE_ENV\"; set +a; exec \"$HERMES_BIN\" dashboard --no-open --skip-build --isolated --host $HEJO_HOST --port $HEJO_PORT"
+  # 준비된 번들을 명시하면 launchd에서 패키지 설치·빌드가 일어나지 않는다.
+  local cmd='set -ea; . "$1"; set +a; exec "$2" dashboard --no-open --isolated --host "$3" --port "$4"'
   args="    <string>/bin/sh</string>
     <string>-c</string>
-    <string>$(xml_escape "$cmd")</string>"
+    <string>$(xml_escape "$cmd")</string>
+    <string>hejo</string>
+    <string>$(xml_escape "$GATE_ENV")</string>
+    <string>$(xml_escape "$HERMES_BIN")</string>
+    <string>$HEJO_HOST</string>
+    <string>$(xml_escape "$HEJO_PORT")</string>"
   ( umask 077; cat > "$HEJO_SERVICE_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -35,11 +40,16 @@ write_plist() {
   <array>
 $args
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HERMES_HOME</key><string>$(xml_escape "$HERMES_HOME")</string>
+    <key>HERMES_WEB_DIST</key><string>$(xml_escape "$HERMES_WEB_DIST")</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>$HEJO_SERVICE_LOG</string>
-  <key>StandardErrorPath</key><string>$HEJO_SERVICE_LOG</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$HEJO_SERVICE_LOG")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$HEJO_SERVICE_LOG")</string>
 </dict>
 </plist>
 PLIST
@@ -104,6 +114,7 @@ case "${1:-}" in
     if port_in_use && ! is_registered; then
       die "포트 $HEJO_PORT 를 다른 프로세스가 쓰고 있다"
     fi
+    [[ "$HERMES_WEB_DIST" = /* ]] && [ -f "$HERMES_WEB_DIST/index.html" ] || die "HERMES_WEB_DIST/index.html 없음. Hermes 소스에서 pnpm install --frozen-lockfile --filter web... && pnpm --dir web run build 후 HERMES_WEB_DIST를 빌드한 hermes_cli/web_dist 절대 경로로 지정한다"
     write_plist
     reregister || exit 1
     echo "모드: 게이트(비밀번호 로그인)"

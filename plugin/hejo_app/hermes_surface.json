@@ -39,6 +39,7 @@
       {"name": "client.capabilities", "required": false, "sample_params": {"server_requests": true}},
       {"name": "session.create", "required": true, "sample_params": {"source": "gui", "request_id": "tsess_example_1", "cwd": "/example/workspace", "client": {"name": "hejo"}}},
       {"name": "session.resume", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "omit_messages": true}},
+      {"name": "session.info", "required": true, "sample_params": {"session_id": "local-example0000000000000001"}},
       {"name": "session.events.since", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "last_sequence": 3, "replay_epoch": "rep_example_1"}},
       {"name": "prompt.submit", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "text": "안녕하세요", "submission_id": "dlv_example_1", "attachments": [{"path": "/example/cache/images/a.png", "mime": "image/png"}]}},
       {"name": "approval.respond", "required": true, "sample_params": {"session_id": "local-example0000000000000001", "execution_generation": 1, "prompt_id": "prm_example_1", "choice": "once"}},

@@ -222,7 +222,7 @@ class HermesCompat:
 # -- 연결 --------------------------------------------------------------------------------------------------------
 @dataclass
 class SessionState:
-    """한 연결에서 본 세션 하나의 상태. `effective_id`는 그 연결에서 호출에 쓰는 id(스냅숏의 `session_id`)다."""
+    """세션 구독 상태. 진행 중인 턴은 연결 교체 뒤에도 이 객체의 수신 위치와 호출용 `effective_id`를 이어 쓴다."""
 
     effective_id: str
     replay_epoch: str | None = None
@@ -316,18 +316,18 @@ class Connection:
         if _int(result.get("execution_generation")) is not None:
             state.generation = result["execution_generation"]
 
-    def accept_event(self, params: dict[str, Any]) -> tuple[SessionState | None, bool]:
-        """이벤트 하나를 세션 상태에 반영한다. (상태, 새 이벤트인지). 같은 `seq`를 두 번 받으면 새 이벤트가 아니다."""
+    def accept_event(self, params: dict[str, Any]) -> None:
+        """실시간·재생 이벤트를 같은 순번 기준으로 한 번만 반영하고 구독자에게 전달한다."""
         state = self._by_effective.get(str(params.get("session_id") or ""))
         if state is None:
-            return None, False
+            return
         seq = _int(params.get("seq"))
         epoch = params.get("replay_epoch")
         if isinstance(epoch, str) and epoch != state.replay_epoch:
             state.replay_epoch, state.last_seq = epoch, 0
         if seq is not None:
             if seq <= state.last_seq:
-                return state, False
+                return
             state.last_seq = seq
         gen = _int(params.get("execution_generation"))
         payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
@@ -337,7 +337,8 @@ class Connection:
             state.generation = gen
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
-        return state, True
+        for sink in list(state.sinks):
+            sink(params)
 
     async def _read(self) -> None:
         try:
@@ -355,10 +356,7 @@ class Connection:
                     continue
                 if frame.get("method") == "event":
                     params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
-                    state, fresh = self.accept_event(params)
-                    if state is not None and fresh:
-                        for sink in list(state.sinks):
-                            sink(params)
+                    self.accept_event(params)
                     continue
                 if "id" in frame and isinstance(frame.get("method"), str):  # 서버→클라이언트 요청: HEJO는 답하지 않는다
                     await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "error": {
@@ -552,21 +550,16 @@ class GatewayPool:
         if state is not None and sink in state.sinks:
             state.sinks.remove(sink)
 
-    async def recover(self, profile: str, stored_id: str, sink: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    async def recover(self, profile: str, stored_id: str, state: SessionState) -> dict[str, Any] | None:
         """끊긴 뒤 다시 붙는다: 새 티켓 → `session.events.since`(놓친 이벤트) → `session.resume`(그 뒤 따라잡기 프레임).
 
         구독 콜백을 먼저 붙이고 놓친 이벤트를 차례대로 그 콜백에 넘긴다. resume 중에 서버가 다시 쓰는 따라잡기 프레임은 같은 `seq`면 버리고
         그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없으면(`snapshot_required`) 스냅숏을 돌려준다."""
-        old = self._conns.get(profile)
-        old_state = old.state(stored_id) if old is not None else None
-        last_seq = old_state.last_seq if old_state else 0
-        epoch = old_state.replay_epoch if old_state else None
         conn = await self.connection(profile)
-        state = conn.sessions.setdefault(stored_id, SessionState(effective_id=old_state.effective_id if old_state else stored_id))
-        state.last_seq, state.replay_epoch = last_seq, epoch
+        # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
+        conn.sessions[stored_id] = state
         conn._by_effective[state.effective_id] = state  # noqa: SLF001 - 같은 모듈
-        if sink not in state.sinks:
-            state.sinks.append(sink)
+        last_seq, epoch = state.last_seq, state.replay_epoch
         snapshot_needed = True
         if epoch:
             since = await self.rpc(profile, "session.events.since", {"session_id": state.effective_id, "last_sequence": last_seq, "replay_epoch": epoch})
@@ -574,14 +567,10 @@ class GatewayPool:
                 snapshot_needed = False
                 for params in since.get("events") or []:
                     if isinstance(params, dict):
-                        _, fresh = conn.accept_event(params)
-                        if fresh:
-                            sink(params)
+                        conn.accept_event(params)
         snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": not snapshot_needed})
         snapshot = snapshot if isinstance(snapshot, dict) else {}
-        keep_seq = state.last_seq
         conn.bind(stored_id, snapshot)
-        state.last_seq = max(state.last_seq, keep_seq)
         return snapshot if snapshot_needed else None
 
     async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:

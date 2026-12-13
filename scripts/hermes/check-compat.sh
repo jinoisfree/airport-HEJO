@@ -2,7 +2,7 @@
 # 업데이트 전 Hermes 호환 검사기(계약 1.7절, REQ-HV15-06).
 #
 #   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--hermes-src <폴더>] [--static-only] [--report <파일>] [--log-dir <폴더>]
-#   (--log-dir: 끝날 때 진단 기록(게이트웨이·모델·시나리오 오류 출력)을 그 폴더에 남긴다. 저장소 밖 폴더를 준다)
+#   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
 # 2. 정적 검사(check_compat.py static): 선언 파일(plugin/hejo_app/hermes_surface.json) 대 후보의 공개 API·OpenRPC·메서드 장부·소스.
@@ -32,45 +32,78 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
-T="$(mktemp -d /tmp/hcc.XXXXXX)"   # 짧은 경로: 게이트웨이 제어 소켓 경로가 100자를 넘지 않게
+T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
 PIDS=()
 cleanup() {
-  if [ -n "$LOGDIR" ]; then  # 진단 기록만 남긴다(비밀번호 파일·DB·설정은 옮기지 않는다)
-    mkdir -p "$LOGDIR"
-    for f in "$T"/*.log "$T"/*.err "$T"/validate.json "$T/h/.hermes/logs/agent.log" "$T/h/.hermes/logs/errors.log"; do [ -f "$f" ] && cp "$f" "$LOGDIR/" 2>/dev/null; done
-  fi
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
   # 안전망: 이 실행의 임시 폴더를 명령 줄에 가진 프로세스(게이트웨이가 띄운 자식 포함)만 끝낸다
   pkill -f "$T/" 2>/dev/null
   sleep 2
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null; done
   pkill -9 -f "$T/" 2>/dev/null
+  if [ -n "$LOGDIR" ]; then
+    # 후보가 출력한 경로와 자격 증명이 섞일 수 있으므로 원문 대신 고정 항목별 건수만 남긴다.
+    if ! (mkdir -p "$LOGDIR" && {
+      for f in "$T"/{clone.err,build.log,gateway.log,model.log,legacy.err,resume.err,validate.err,net.log} "$T/h/.hermes/logs/"{agent,errors}.log; do
+        [ -f "$f" ] || continue
+        LC_ALL=C awk -v name="${f##*/}" '
+          /ERROR|Error|Traceback/ {errors++} /WARN/ {warnings++} /[Tt]imeout/ {timeouts++}
+          END {printf "%s lines=%d errors=%d warnings=%d timeouts=%d\n", name, NR, errors, warnings, timeouts}
+        ' "$f" || exit 1
+      done
+      cat "$OUT"
+    } > "$LOGDIR/diagnostics.log") 2>/dev/null; then
+      echo "진단 요약 저장 실패" >&2
+    fi
+  fi
   rm -rf "$T"
 }
 trap cleanup EXIT INT TERM
 
 OUT="$T/report.txt"
-note() { echo "$*" | tee -a "$OUT"; }
+note() { printf '%s\n' "$*" | tee -a "$OUT" || exit 1; }
 finish() {
   local code=$1
-  local failed; failed=$(grep -c '^FAIL ' "$OUT" 2>/dev/null || true)
-  [ "${failed:-0}" -gt 0 ] && code=1
-  note "RESULT $([ "$code" -eq 0 ] && echo PASS || echo FAIL) (실패 ${failed:-0}개)"
-  [ -n "$REPORT" ] && cp "$OUT" "$REPORT"
+  local failed
+  failed=$(awk '/^FAIL / {n++} END {print n+0}' "$OUT") || exit 1
+  [ "$failed" -gt 0 ] && code=1
+  note "RESULT $([ "$code" -eq 0 ] && echo PASS || echo FAIL) (실패 ${failed}개)"
+  if [ -n "$REPORT" ] && ! cp "$OUT" "$REPORT" 2>/dev/null; then
+    echo "보고서 저장 실패" >&2
+    exit 1
+  fi
   exit "$code"
 }
 
-note "check-compat: ref=${REF:-local} static_only=$STATIC_ONLY"
+# 검사 프로세스가 결과를 쓰기 전에 중단돼도 실패로 처리한다.
+run_check() {
+  local stage=$1 rc=0
+  shift
+  "$@" > "$T/items" 2>/dev/null || rc=$?
+  if ! grep -E '^(PASS|FAIL) ' "$T/items" >> "$OUT"; then
+    note "FAIL $stage: 검사 결과 없음(종료 $rc)"
+    return 1
+  fi
+  if grep '^FAIL ' "$T/items"; then
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    note "FAIL $stage: 검사 중단(종료 $rc)"
+    return 1
+  fi
+}
+
+note "check-compat: static_only=$STATIC_ONLY"
 if [ -z "$SRC" ]; then
   if ! git clone --quiet --depth 1 --branch "$REF" "$REPO_URL" "$T/hermes" 2>"$T/clone.err"; then
-    note "FAIL 후보 받기: git clone 실패($REF)"; finish 1
+    note "FAIL 후보 받기: git clone 실패"; finish 1
   fi
   SRC="$T/hermes"
 fi
 note "PASS 후보 받기: $(git -C "$SRC" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 
-python3 -I "$ROOT/scripts/hermes/check_compat.py" static --hermes-src "$SRC" --surface "$SURFACE" | tee -a "$OUT" >/dev/null
-grep -q '^FAIL ' "$OUT" && { note "정적 검사 실패: 실제 시험을 건너뜁니다"; finish 1; }
+run_check "정적 검사" python3 -I "$ROOT/scripts/hermes/check_compat.py" static --hermes-src "$SRC" --surface "$SURFACE" ||
+  { note "정적 검사 실패: 실제 시험을 건너뜁니다"; finish 1; }
 [ "$STATIC_ONLY" -eq 1 ] && finish 0
 
 # -- 실제 시험 ----------------------------------------------------------------------------------------------------
@@ -99,11 +132,12 @@ PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
 MP="$(cat "$T/model.port" 2>/dev/null)"; GP="$(free_port)"
 [ "$GP" = "9119" ] && GP="$(free_port)"
-CFGV="$(grep -o '"_config_version": [0-9]*' "$SRC/hermes_cli/config_defaults.py" | grep -o '[0-9]*$' | head -1)"
+CFGV="$(awk '/"_config_version": [0-9]+/ { sub(/^.*"_config_version": /, ""); print int($0); exit }' "$SRC/hermes_cli/config_defaults.py" 2>/dev/null)" &&
+  [ -n "$CFGV" ] || { note "FAIL 실제 시험 준비: 설정 버전 조회 실패"; finish 1; }
 PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
 printf '%s' "$PW" > "$T/pw"; chmod 600 "$T/pw"
 cat > "$HH/config.yaml" <<EOF
-_config_version: ${CFGV:-57}
+_config_version: $CFGV
 model:
   provider: custom
   base_url: http://127.0.0.1:$MP/v1
@@ -152,11 +186,11 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
       http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
 
 # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
-LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)"
+LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""
 LEGACY_ID="$(printf '%s' "$LEGACY" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin)["stored_session_id"])
-except Exception: print("")')"
-if [ -n "$LEGACY_ID" ]; then note "PASS 옛 경로 세션 만들기(tui_gateway 처리기)"; else note "FAIL 옛 경로 세션 만들기: $(tail -c 200 "$T/legacy.err" | tr '\n' ' ' | sed 's#/[^ ]*##g')"; fi
+except Exception: print("")')" || LEGACY_ID=""
+if [ -n "$LEGACY_ID" ]; then note "PASS 옛 경로 세션 만들기(tui_gateway 처리기)"; else note "FAIL 옛 경로 세션 만들기: 저장 세션 ID 없음"; fi
 
 # 2) 공유 게이트웨이(직접 띄움: launchctl을 거치지 않는다). env·nohup은 자기를 그 명령으로 바꾸므로 $!가 게이트웨이 자신이다.
 cd "$H/work" || finish 1
@@ -170,36 +204,43 @@ if ! curl -s "http://127.0.0.1:$GP/api/status" | python3 -c 'import json,sys;d=j
   note "FAIL 게이트웨이 기동(비밀번호 로그인): /api/status가 준비되지 않았거나 auth_required가 거짓"; finish 1
 fi
 note "PASS 게이트웨이 기동(비밀번호 로그인, auth_required: true)"
-GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | tr '\n' ',' | sed 's/,$//')"
-( while :; do [ -n "$GW_PIDS" ] && lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; sleep 2; done ) &
+GW_PIDS="$(pgrep -f "gateway run --listen 127.0.0.1:$GP" | paste -sd, -)" &&
+  [ -n "$GW_PIDS" ] || { note "FAIL 외부 호출: 게이트웨이 프로세스 조회 실패"; finish 1; }
+( while :; do
+    if ! lsof -nP -a -p "$GW_PIDS" -i 2>/dev/null | awk 'NR>1{print $9}' >> "$T/net.log"; then
+      touch "$T/net.failed"
+      break
+    fi
+    sleep 2
+  done ) &
 PIDS+=($!)
 
 # 2-1) 플러그인이 쓰는 attach argv(공개 hermes_command)가 그 게이트웨이에 붙는지 먼저 본다. 성공 출력(티켓)은 남기지 않는다.
-ATTACH_ARGV="$("${ENVV[@]}" "$VPY" -c 'import json; from hermes_cli.chat_launch import hermes_command; print(json.dumps(hermes_command(["gateway", "attach", "--json"])))' 2>>"$T/attach.err")"
-if "${ENVV[@]}" python3 -c 'import json,subprocess,sys; argv=json.loads(sys.argv[1]); p=subprocess.run(argv,capture_output=True,text=True,timeout=60); sys.stderr.write(p.stderr[-2000:]); sys.stderr.write("" if p.returncode==0 else p.stdout[-2000:]); sys.exit(p.returncode)' "$ATTACH_ARGV" 2>>"$T/attach.err"; then
+if "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/check_compat.py" attach >/dev/null 2>&1; then
   note "PASS gateway attach --json(공개 hermes_command argv)"
 else
-  note "FAIL gateway attach --json(공개 hermes_command argv): 종료 코드 0이 아님"
+  note "FAIL gateway attach --json(공개 hermes_command argv): 종료 $?"
 fi
 
 # 3) 세션 연속성: 옛 경로 세션을 새 경로가 이어 쓴다(AC-05)
 if [ -n "$LEGACY_ID" ]; then
-  RES="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" resume "$ROOT/plugin" "$LEGACY_ID" 2>"$T/resume.err" | tail -1)"
+  RES="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" resume "$ROOT/plugin" "$LEGACY_ID" 2>"$T/resume.err" | tail -1)" || RES=""
   if printf '%s' "$RES" | python3 -c 'import json,sys;d=json.load(sys.stdin);sys.exit(0 if d.get("status")=="complete" and d.get("old_turn_in_session") and d.get("new_turn_in_session") else 1)' 2>/dev/null; then
-    note "PASS 세션 연속성(옛 경로 세션을 session.resume으로 이어 씀): $RES"
+    note "PASS 세션 연속성(session.resume 완료, 같은 세션에서 옛 턴과 새 턴 확인)"
   else
-    note "FAIL 세션 연속성(옛 경로 세션을 session.resume으로 이어 씀): ${RES:-결과 없음} $(tail -c 300 "$T/resume.err" | tr '\n' ' ' | sed 's#/[^ ]*##g')"
+    note "FAIL 세션 연속성: session.resume 완료 또는 두 턴의 동일 세션 저장 미확인"
   fi
 fi
 
 # 4) HEJO 시나리오(HEJO REST, 비밀번호 로그인)
+CHECK_RC=0
 SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
-python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
-  --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" 2>"$T/scenario.err" | grep -v '^SUMMARY' | tee -a "$OUT" >/dev/null
+run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
+  --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
 
 # 5) plugins validate
 if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi
-python3 - "$T/validate.json" "$VRC" <<'PY' | tee -a "$OUT" >/dev/null
+run_check "plugins validate" python3 -I - "$T/validate.json" "$VRC" <<'PY' || CHECK_RC=1
 import json, sys
 path, rc = sys.argv[1], int(sys.argv[2])
 try:
@@ -210,13 +251,23 @@ checks = {c.get("name"): c for c in data.get("checks", [])}
 private = [w for w in data.get("warnings", []) if "import" in str(w).lower() and "private" in str(w).lower()]
 core = next((c for n, c in checks.items() if "core override" in str(n).lower()), None)
 failed = [n for n, c in checks.items() if not c.get("ok")]
-print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (f": 실패 {failed}" if failed else ""))
+print(("PASS" if rc == 0 and data.get("ok") else "FAIL") + f" plugins validate 종료 {rc}" + (f": 실패 {len(failed)}건" if failed else ""))
 print(("PASS" if not private else "FAIL") + f" plugins validate 비공개 import 경고 {len(private)}건")
 print(("PASS" if core is None or core.get("ok") else "FAIL") + " plugins validate core override " + ("검사 없음" if core is None else ("0건" if core.get("ok") else "지적 있음")))
 PY
 
 # 6) 외부 호출 기록(루프백 밖 연결)
-EXT="$(grep -v -E '127\.0\.0\.1|localhost|\[::1\]|\*:' "$T/net.log" 2>/dev/null | sort -u | wc -l | tr -d ' ')"
-if [ "${EXT:-0}" -eq 0 ]; then note "PASS 외부 호출 0건(게이트웨이 프로세스의 루프백 밖 연결, lsof 2초 간격)"; else note "FAIL 외부 호출 ${EXT}건(루프백 밖 연결이 보임)"; fi
-note "INFO 가짜 모델 요청 $(wc -l < "$T/model.log" 2>/dev/null | tr -d ' ')건"
-finish 0
+if [ -f "$T/net.failed" ] || [ ! -s "$T/net.log" ] ||
+   ! EXT="$(awk '!/127\.0\.0\.1|localhost|\[::1\]|\*:/ && !seen[$0]++ {n++} END {print n+0}' "$T/net.log" 2>/dev/null)"; then
+  note "FAIL 외부 호출: 연결 관측 또는 집계 실패"
+elif [ "$EXT" -eq 0 ]; then
+  note "PASS 외부 호출 0건(게이트웨이 프로세스의 루프백 밖 연결, lsof 2초 간격)"
+else
+  note "FAIL 외부 호출 ${EXT}건(루프백 밖 연결이 보임)"
+fi
+if REQUESTS="$(awk 'END {print NR}' "$T/model.log" 2>/dev/null)"; then
+  note "INFO 가짜 모델 요청 ${REQUESTS}건"
+else
+  note "FAIL 가짜 모델 요청: 집계 실패"
+fi
+finish "$CHECK_RC"

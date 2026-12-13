@@ -118,6 +118,7 @@ class FrameTranslator:
             prompt_id = str(payload.get("prompt_id") or "")
             self._open.add(prompt_id)
             description = str(payload.get("description") or "")
+            choices = payload.get("choices")
             return [{
                 "type": "approval",
                 "request_id": prompt_id,
@@ -128,7 +129,7 @@ class FrameTranslator:
                 "command": str(payload.get("command") or ""),
                 "description": description,
                 "pattern_key": payload.get("pattern_key") or description or None,
-                "offers": [c for c in (payload.get("choices") or []) if c in APPROVAL_CHOICES],
+                "offers": [c for c in choices if c in APPROVAL_CHOICES] if isinstance(choices, list) else [],
             }]
         if kind == "clarify.request":
             prompt_id = str(payload.get("prompt_id") or "")

@@ -105,5 +105,66 @@ after_9119=$(lsof -nP -iTCP:9119 -sTCP:LISTEN 2>/dev/null | wc -l | tr -d ' ')
 [ "$after_9119" -eq "$before_9119" ] && pass "포트 9119 변화 없음" || fail "포트 9119 상태가 바뀌었다"
 grep -n "9119" "$HERE/check-compat.sh" | grep -v '^\s*#' | grep -qv 'GP" = "9119"\|9119를 쓰지\|9119는 쓰지\|포트 9119' && fail "검사기가 9119를 쓴다" || pass "검사기 설정에 9119 없음(임의 포트, 9119가 나오면 다시 고른다)"
 
+# 5) 후보 필수 파일이 없으면 정적 검사를 중단하고 경로 없이 실패를 보고한다.
+mkdir "$T/empty"
+bash "$HERE/check-compat.sh" --hermes-ref v1.0.2 --hermes-src "$T/empty" --static-only --report "$T/empty.txt" > "$T/empty.out" 2>&1
+RC=$?
+[ "$RC" -eq 1 ] && pass "빈 후보: 종료 1" || fail "빈 후보: 종료 $RC"
+if grep -q '^FAIL .*plugin_api.json' "$T/empty.txt" && grep -q '^RESULT FAIL' "$T/empty.out" &&
+   ! grep -Eq "$T|Traceback|RESULT PASS" "$T/empty.txt" "$T/empty.out"; then
+  pass "빈 후보: 경로 없이 누락 파일과 실패 보고"
+else
+  fail "빈 후보: 실패 항목 누락 또는 경로 노출"
+fi
+
+# 6) FAIL 행 없이 중단된 검사와 후보가 남긴 원문은 보고서·콘솔·진단 요약에서 분리한다.
+(
+  python3() {
+    echo 'PASS 중단 전 항목'
+    echo 'ticket=fixture-out ws://localhost/fixture-url'
+    echo 'Bearer fixture-token password=fixture-password' >&2
+    return 17
+  }
+  export -f python3
+  bash "$HERE/check-compat.sh" --hermes-src "$T/cand" --static-only --report "$T/crash.txt" --log-dir "$T/log"
+) > "$T/crash.out" 2>&1
+RC=$?
+if [ "$RC" -eq 1 ] && grep -q '^FAIL .*17' "$T/crash.out" && grep -q '^RESULT FAIL' "$T/crash.txt" &&
+   grep -q '^RESULT FAIL' "$T/log/diagnostics.log" && ! grep -ERq "$T|fixture-" "$T/crash.out" "$T/crash.txt" "$T/log"; then
+  pass "하위 검사 중단: 종료 1, 원문 없이 실패 보고"
+else
+  fail "하위 검사 중단: 실패 보고 누락 또는 원문 노출"
+fi
+
+# 7) 실제 attach 대신 양쪽 스트림에 가짜 자격 증명을 출력하고 실패하는 명령을 쓴다.
+OUT="$(python3 -I - "$HERE/check_compat.py" 2>&1 <<'PY'
+import runpy, sys, types
+chat = types.ModuleType("hermes_cli.chat_launch")
+chat.hermes_command = lambda args: [sys.executable, "-c", """
+import sys
+print("ticket=fixture-out ws://localhost/fixture-url")
+print("Bearer fixture-token password=fixture-password", file=sys.stderr)
+sys.exit(7)
+"""]
+sys.modules[chat.__name__] = chat
+sys.argv = [sys.argv[1], "attach"]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+)"; RC=$?
+[ "$RC" -eq 7 ] && [ -z "$OUT" ] && pass "attach 실패: 출력 없이 종료 코드 전달" || fail "attach 실패 시 원문 노출 또는 코드 유실"
+
+# 설정 변경 직후에는 이전 턴이 완료돼 있어도 새 전달의 답을 기다려야 한다.
+if python3 -I - "$HERE/check_compat.py" <<'PY'
+import runpy, sys
+select = runpy.run_path(sys.argv[1])["completed_reply"]
+old = dict(delivery_id="old", author_kind="agent", state="completed")
+new = dict(old, delivery_id="new")
+assert select([old], "new") is None
+assert select([old, dict(new, state="streaming")], "new") is None
+assert select([old, new], "new") == new
+assert select([old, dict(new, state="failed")], "new") is None
+PY
+then pass "전달별 완료 응답 구분"; else fail "이전 응답으로 새 턴을 완료 처리"; fi
+
 if [ "$FAILS" -eq 0 ]; then echo "check-compat self-test 통과"; exit 0; fi
 echo "check-compat self-test 실패 ${FAILS}건" >&2; exit 1

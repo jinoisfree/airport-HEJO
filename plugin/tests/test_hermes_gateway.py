@@ -302,6 +302,26 @@ async def test_drop_mid_turn_reconnects_and_finishes_the_same_turn_without_dupli
 
 
 @async_test
+async def test_replay_after_another_session_replaces_the_profile_connection(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref = await asyncio.to_thread(_open, runner)
+    fake_gateway.script("mira", Delta("A"), Drop(), Delta("B"), Sleep(1.5), Delta("C"), Complete(text="ABC"))
+
+    async def on_event(event):
+        if event["type"] == "delta" and event["text"] == "A":
+            await asyncio.sleep(0.1)
+            await asyncio.to_thread(_open, runner, "mira", "tsess_2")
+
+    events = await _collect(runner, TurnRequest(ref, "dlv_1", "일"), on_event)
+    assert [e["text"] for e in events if e["type"] == "delta"] == ["A", "B", "C"]
+    assert [e["text"] for e in events if e["type"] == "completed"] == ["ABC"]
+    assert len(fake_gateway.calls_of("prompt.submit")) == 1
+    since, = fake_gateway.calls_of("session.events.since")
+    assert since["session_id"] == ref.hermes_session_id and since["last_sequence"] >= 1
+    assert fake_gateway.violations == []
+
+
+@async_test
 async def test_reconnect_limit_ends_the_turn_as_one_failure(fake_gateway, gateway_pool, monkeypatch):
     import hejo_app.adapter as adapter_mod
 

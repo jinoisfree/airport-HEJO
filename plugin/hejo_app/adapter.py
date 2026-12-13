@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from .gateway_frames import REASONING_TO_HERMES, FrameTranslator, usage_from_payload, usage_total_from_frame, usage_total_from_info
-from .hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECONDS, GatewayPool, RpcError
+from .hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, RECONNECT_BACKOFF_SECONDS, GatewayPool, RpcError, SessionState
 from .runner import (
     AppliedItem,
     AppliedSettings,
@@ -209,7 +209,7 @@ class GatewayRunner:
                                "usage": None, "tokens": None}
                         measured = True
                         return
-                    done = await self._recover(profile, stored, sink, reconnects)
+                    done = await self._recover(profile, stored, state, sink, reconnects)
                     if done is not None:
                         yield {**done, "tokens": self._measure_turn(stored, None)}
                         measured = True
@@ -242,12 +242,12 @@ class GatewayRunner:
             if not warned:
                 log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
-    async def _recover(self, profile: str, stored: str, sink: Any, attempt: int) -> TurnEvent | None:
+    async def _recover(self, profile: str, stored: str, state: SessionState, sink: Any, attempt: int) -> TurnEvent | None:
         """다시 붙는다(놓친 이벤트는 연결 계층이 `sink`로 차례대로 넘긴다). 스냅숏만 받을 수 있고 턴이 이미 끝났으면 그 끝을 돌려준다.
         다시 붙지 못하면 끊김 표시를 다시 넣어 다음 시도로 넘긴다(시도 수는 `run_turn`이 센다)."""
         await asyncio.sleep(RECONNECT_BACKOFF_SECONDS[min(attempt - 1, len(RECONNECT_BACKOFF_SECONDS) - 1)])
         try:
-            snapshot = await self.pool.wait(self.pool.recover(profile, stored, sink))
+            snapshot = await self.pool.wait(self.pool.recover(profile, stored, state))
         except HermesUnavailable:
             sink({"type": "_disconnected"})
             return None

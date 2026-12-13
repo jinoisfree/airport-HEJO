@@ -41,13 +41,20 @@ import Testing
         return server.gate("GET", "/topics/topic_b/messages")
     }
 
-    /// 이 프로세스 AX 트리에 값(AXValue)이 정확히 `text`인 글자가 있는가. AX 를 쓸 수 없으면 nil.
-    private static func axHasText(_ text: String) -> Bool? {
-        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
-        }
+    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    /// 병렬 시험이 연 다른 창을 제외한다. 창이 아직 그려지지 않은 경우([])와 AX 접근 실패(nil)를 구분한다.
+    private static func axWindows(_ window: NSWindow?) -> [AXUIElement]? {
         guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement] else { return nil }
+        guard let window else { return windows }
+        return windows.filter { attribute($0, kAXTitleAttribute as String) as? String == window.title }
+    }
+
+    private static func axHasText(_ text: String, in window: NSWindow? = nil) -> Bool? {
+        guard let windows = axWindows(window) else { return nil }
         func walk(_ element: AXUIElement, _ depth: Int) -> Bool {
             if attribute(element, kAXValueAttribute as String) as? String == text { return true }
             guard depth < 60 else { return false }
@@ -85,12 +92,8 @@ import Testing
     }
 
     /// 이 프로세스 AX 트리에서 AXIdentifier 가 `id`인 요소 수. AX 를 쓸 수 없으면 nil.
-    private static func axCount(_ id: String) -> Int? {
-        func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
-        }
-        guard let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as String) as? [AXUIElement] else { return nil }
+    private static func axCount(_ id: String, in window: NSWindow? = nil) -> Int? {
+        guard let windows = axWindows(window) else { return nil }
         var count = 0
         func walk(_ element: AXUIElement, _ depth: Int) {
             if attribute(element, kAXIdentifierAttribute as String) as? String == id { count += 1 }
@@ -169,18 +172,27 @@ import Testing
         defer { h.cleanup() }
         gate?.open()
         let window = show(h.model)
+        window.title = UUID().uuidString
         defer { window.orderOut(nil); window.contentView = nil }
         try? await Task.sleep(for: .milliseconds(300))
-        guard Self.axHasText("복사 시험 질문 105") != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
+        guard Self.axWindows(window) != nil else { print("MessageListScrollTests: AX 트리를 읽지 못해 건너뜀"); return }
         let m = h.model
         for round in 0..<8 {
             h.model.submit(.selectTopic("topic_a"))
-            _ = await waitUntil { m.selectedTopicID == "topic_a" && m.messages.hasLoadedInitialPage }
-            try? await Task.sleep(for: .milliseconds(150))
+            // 모델 전환만으로는 화면 전환이 끝나지 않는다. 이전 B의 행이 사라지고 A가 그려졌는지 먼저 확인한다.
+            try #require(await waitUntil {
+                m.selectedTopicID == "topic_a" && m.messages.hasLoadedInitialPage
+                    && Self.axHasText("처음 질문", in: window) == true
+                    && Self.axHasText("복사 시험 질문 105", in: window) == false
+                    && Self.axCount("message.retry", in: window) == 0
+            }, "\(round)번째 열기: 주제 A 화면으로 전환되지 않았다")
+            // 첫 렌더 뒤 비동기 스크롤 보정이 끝나도록 기존 주제 체류 시간을 유지한다.
+            try await Task.sleep(for: .milliseconds(150))
             h.model.submit(.selectTopic("topic_b"))
-            _ = await waitUntil { m.selectedTopicID == "topic_b" && m.messages.items.count >= 30 }
-            #expect(await waitUntil(timeout: .seconds(3)) { Self.axCount("message.retry") == 1 }, "\(round)번째 열기: '다시 시도' 버튼 \(Self.axCount("message.retry") ?? -1)개")
-            #expect(Self.axHasText("복사 시험 질문 105") == true, "\(round)번째 열기: 마지막 메시지(seq 105)가 AX 트리에 없다")
+            try #require(await waitUntil { m.selectedTopicID == "topic_b" && m.messages.hasLoadedInitialPage && m.messages.items.count >= 30 })
+            #expect(await waitUntil(timeout: .seconds(3)) {
+                Self.axCount("message.retry", in: window) == 1 && Self.axHasText("복사 시험 질문 105", in: window) == true
+            }, "\(round)번째 열기: '다시 시도' 버튼 \(Self.axCount("message.retry", in: window) ?? -1)개, 마지막 메시지(seq 105) 표시 \(Self.axHasText("복사 시험 질문 105", in: window) == true)")
         }
     }
 

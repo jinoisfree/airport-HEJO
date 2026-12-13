@@ -19,6 +19,7 @@ HEJO_MEASURE_DIR="$HEJO_STAGE3_DIR/measure"
 HEJO_SERVICE_LABEL=app.hejo.hermes-web
 HEJO_SERVICE_PLIST="$HOME/Library/LaunchAgents/$HEJO_SERVICE_LABEL.plist"
 HEJO_SERVICE_LOG="$HERMES_HOME/logs/$HEJO_SERVICE_LABEL.log"
+HERMES_WEB_DIST=${HERMES_WEB_DIST:-$HERMES_HOME/hermes-agent/hermes_cli/web_dist}
 
 die() { echo "오류: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 이(가) 필요하다"; }

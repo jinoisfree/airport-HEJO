@@ -10,14 +10,12 @@ from . import routing, status
 from .store import Store
 
 
-
-FULL_HERMES_OFFERS = ("once", "session", "always", "deny")
-
-
 def topic_grant_offered(payload: dict[str, Any]) -> bool:
-    """Hermes가 그 허락에 `session`을 제공했는지(REQ-HV15-09). 없으면 Hermes가 한 번만 허락하게 한 요청이라 주제 허용으로 넘기지 않는다.
-    선택지를 기록하지 않은 옛 대기 항목은 제공한 것으로 본다(엔진이 기본값을 전체 선택지로 둔다)."""
-    return "session" in (payload.get("offers") or FULL_HERMES_OFFERS)
+    """새 요청은 명시된 session만 인정한다. offers 키 자체가 없는 옛 대기 항목만 기존 동작을 유지한다."""
+    if "offers" not in payload:
+        return True
+    offers = payload["offers"]
+    return isinstance(offers, (list, tuple)) and "session" in offers
 
 
 def approval_choices(payload: dict[str, Any]) -> list[str]:

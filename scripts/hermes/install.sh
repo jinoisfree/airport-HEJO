@@ -4,7 +4,7 @@
 #   bash scripts/hermes/install.sh [커밋]      (기본 HEAD)
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-need git; need tar
+need git; need tar; need python3
 
 REV=${1:-HEAD}
 [ -f "$HEJO_BACKUP_DIR/SHA256SUMS" ] || die "백업이 먼저 필요하다: bash scripts/hermes/backup.sh"
@@ -27,8 +27,28 @@ echo "설치됨: $DEST (커밋 $(cat "$DEST/.installed-commit"))"
 
 # R2: 플러그인 켜기·끄기 앞뒤로 Hermes 환경의 패키지 목록을 기록한다(읽기 전용, 저장소 밖 stage4 폴더).
 bash "$(dirname "${BASH_SOURCE[0]}")/deps-snapshot.sh" before
-"$HERMES_BIN" plugins enable "$HEJO_PLUGIN_NAME"
-# 기존 hejo는 삭제하지 않고 비활성화만 한다. 이미 꺼져 있거나 없으면 명령이 실패해도 설치는 계속한다.
-"$HERMES_BIN" plugins disable "$HEJO_OLD_PLUGIN_NAME" || echo "경고: 기존 hejo 비활성화 명령이 실패했다(이미 꺼져 있거나 없음)"
+"$HERMES_BIN" -p default plugins enable "$HEJO_PLUGIN_NAME"
+# 프로필마다 실제로 활성화된 hejo만 끈다. 조회 실패를 미설치로 간주하지 않는다.
+disable_old_plugin() {
+  local profile=$1 active
+  active=$("$HERMES_BIN" -p "$profile" plugins list --json | python3 -I -c '
+import json, sys
+plugins = json.load(sys.stdin)
+if not isinstance(plugins, list):
+    sys.exit(1)
+print(int(any(p["name"] == sys.argv[1] and p["status"] == "enabled" for p in plugins)))
+' "$HEJO_OLD_PLUGIN_NAME") || die "기존 플러그인 상태 조회 실패"
+  if [ "$active" = 1 ]; then
+    "$HERMES_BIN" -p "$profile" plugins disable "$HEJO_OLD_PLUGIN_NAME"
+  fi
+}
+disable_old_plugin default
+for directory in "$HERMES_HOME"/profiles/*; do
+  # 설정이 없는 빈 디렉터리를 CLI 호출로 프로필로 만들지 않는다.
+  [ -f "$directory/config.yaml" ] && [ ! -L "$directory" ] || continue
+  profile=${directory##*/}
+  [[ "$profile" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] && [ "$profile" != default ] || continue
+  disable_old_plugin "$profile"
+done
 bash "$(dirname "${BASH_SOURCE[0]}")/deps-snapshot.sh" after
-echo "다음: bash scripts/hermes/service.sh install   (웹앱 시작·재시작)"
+echo "공유 게이트웨이가 실행 중인지 확인하고 웹 UI를 준비한 뒤 bash scripts/hermes/service.sh install"
