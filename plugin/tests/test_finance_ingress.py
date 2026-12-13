@@ -1,6 +1,8 @@
 """가계부 수신기의 기기 권한 수명과 실제 루프백 HTTP 경계."""
 
+import hashlib
 import json
+import secrets
 import socket
 from http.client import HTTPConnection
 
@@ -33,7 +35,39 @@ def test_key_lifecycle():
     assert ingress.authenticate(devices, second["token"]) == second["id"]
 
 
+def test_legacy_key_upgrades_only_on_rotation():
+    token = secrets.token_urlsafe(32)
+    device = dict(id=secrets.token_hex(16), name="기존", revoked="false",
+                  hash=hashlib.sha256(token.encode()).hexdigest())
+    assert ingress.authenticate([device], token) == device["id"]
+    assert "scheme" not in device
+    new, = ingress.device_command([device], {"action": "device_rotate", "id": device["id"]})
+    assert device["scheme"] == "sha256-v2"
+    assert device["hash"] != hashlib.sha256(new["token"].encode()).hexdigest()
+    assert ingress.authenticate([device], new["token"]) == device["id"]
+    with pytest.raises(PermissionError):
+        ingress.authenticate([device], token)
+
+
+def test_device_binding_and_invalid_credentials():
+    devices, other = [], []
+    token = register(devices)["token"]
+    register(other)
+    assert devices[0]["scheme"] == "sha256-v2"
+    for record in (other[0], dict(other[0], hash=devices[0]["hash"]),
+                   dict(devices[0], scheme="unknown"), dict(devices[0], hash=None),
+                   dict(devices[0], id=None), {}):
+        with pytest.raises(PermissionError):
+            ingress.authenticate([record], token)
+    for invalid in (None, "", "한" * 43, "x" * 8192, devices[0]["hash"]):
+        with pytest.raises(PermissionError):
+            ingress.authenticate(devices, invalid)
+
+
 @pytest.mark.parametrize("cmd", [
+    None,
+    {"action": "device_add", "name": "x" * 1025},
+    {"action": "device_add", "name": "기기\n"},
     {"action": "device_add", "name": " "},
     {"action": "device_add", "name": 1},
     {"action": "device_rotate"},
@@ -107,6 +141,7 @@ def test_ingest(receiver, capsys):
 
 
 def test_rejected_before_callback(receiver):
+    assert post(receiver, b"broken", headers={"Authorization": "Bearer " + "x" * 8192}) == (401, {})
     for data in (b"[]", b"null", b"broken", b'{"a":1}', b'{"a":"x","a":"y"}',
                  b'{"a":"\\ud800"}', b'{"text":"' + b"x" * 16384 + b'"}'):
         assert post(receiver, data) == (400, {})
@@ -114,6 +149,25 @@ def test_rejected_before_callback(receiver):
                     {"Content-Type": "text/plain"}):
         assert post(receiver, b"{}", headers=headers) == (400, {})
     assert not receiver[2]
+
+
+def test_failure_keeps_credentials_out_of_logs(monkeypatch, caplog, capsys):
+    devices = []
+    token = register(devices)["token"]
+    digest = devices[0]["hash"]
+
+    def fail(key, body):
+        raise RuntimeError(key, digest)
+
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    server = ingress.start(fail)
+    try:
+        assert post((server.server_address, token, []), b"{}") == (500, {})
+    finally:
+        ingress.stop(server)
+    output = caplog.text + "".join(capsys.readouterr())
+    assert "finance ingestion failed" in output
+    assert token not in output and digest not in output
 
 
 def test_stalled_request_releases_listener(receiver, monkeypatch):

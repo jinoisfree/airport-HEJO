@@ -6,3 +6,10 @@ __pycache__/
 .DS_Store
 .private-patterns
 dist/
+# 설치별 개인 SQLite 파일과 복구 저널
+hejo.db
+hejo.db-*
+ledger.db
+ledger.db-*
+devices.db
+devices.db-*

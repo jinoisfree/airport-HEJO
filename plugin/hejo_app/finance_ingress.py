@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import threading
@@ -14,23 +15,34 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 _BODY_LIMIT = 16 * 1024
 _READ_SECONDS = 5
+_SCHEME = "sha256-v2"
+_DEVICE_ID = re.compile(r"[0-9a-f]{32}")
+# token_urlsafe(32)는 패딩을 제외한 43자다. 이전 발급분도 같은 형식이다.
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
-def _digest(token: str) -> str:
-    return hashlib.sha256(token.encode("ascii")).hexdigest()
+def _digest(token: str, device_id: str) -> str:
+    return hashlib.sha256(
+        b"hejo_app/finance/device/v2\0" + device_id.encode("ascii") + b"\0" + token.encode("ascii")
+    ).hexdigest()
 
 
 def device_command(devices: list[dict], cmd: dict) -> list[dict]:
     """호출자의 저장 트랜잭션 안에서 기기를 변경한다. 원키는 응답에만 넣는다."""
+    if not isinstance(cmd, dict):
+        raise ValueError
     action = cmd.get("action")
     if action == "device_add":
         name = cmd.get("name")
-        if not isinstance(name, str) or not name.strip() or not name.isprintable():
+        if not isinstance(name, str) or len(name) > 1024 or not name.strip() or not name.isprintable():
             raise ValueError
         device = {"id": secrets.token_hex(16), "name": name.strip(), "revoked": "false"}
         devices.append(device)
     elif action in ("device_rotate", "device_revoke"):
-        device = next((d for d in devices if d["id"] == cmd.get("id")), None)
+        device_id = cmd.get("id")
+        if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
+            raise ValueError
+        device = next((d for d in devices if d["id"] == device_id), None)
         if device is None or device["revoked"] != "false":
             raise ValueError
         if action == "device_revoke":
@@ -40,17 +52,31 @@ def device_command(devices: list[dict], cmd: dict) -> list[dict]:
         raise ValueError
 
     token = secrets.token_urlsafe(32)
-    device["hash"] = _digest(token)
+    device.update(scheme=_SCHEME, hash=_digest(token, device["id"]))
     return [{"type": "secret", "id": device["id"], "token": token}]
 
 
 def authenticate(devices: list[dict], token: str) -> str:
-    if not isinstance(token, str) or not token or not token.isascii():
+    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise PermissionError
-    digest = _digest(token)
     for device in devices:
-        if device["revoked"] == "false" and secrets.compare_digest(device["hash"], digest):
-            return device["id"]
+        if not isinstance(device, dict) or device.get("revoked") != "false":
+            continue
+        device_id, stored = device.get("id"), device.get("hash")
+        if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
+            continue
+        if not isinstance(stored, str) or len(stored) != 64 or not stored.isascii():
+            continue
+        scheme = device.get("scheme", "sha256")
+        if scheme == _SCHEME:
+            digest = _digest(token, device_id)
+        elif scheme == "sha256":
+            # 기존 발급분만 교체·폐기 전까지 지원한다.
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        else:
+            continue
+        if secrets.compare_digest(stored, digest):
+            return device_id
     raise PermissionError
 
 
@@ -107,7 +133,7 @@ class _Ingest(BaseHTTPRequestHandler):
         if len(auth) != 1:
             return self.send_error(401)
         scheme, _, token = auth[0].partition(" ")
-        if scheme.lower() != "bearer" or not token or not token.isascii() or " " in token:
+        if scheme.lower() != "bearer" or not _TOKEN.fullmatch(token):
             return self.send_error(401)
         try:
             body = self._read_body()

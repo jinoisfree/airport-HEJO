@@ -2,45 +2,19 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+from .finance_store import authenticated_state, state_for
 from . import finance_ingress as ingress, finance_ledger as ledger
 from . import finance_inbox as inbox, finance_summary as summary, finance_reports as reports
 
 KST = timezone(timedelta(hours=9))
 
 
-@contextmanager
-def state_for(store, *, read_only=False):
-    # 기존 meta 키 공간에 구획별로 보관한다. 읽기와 쓰기 사이에 await하지 않는다.
-    with store.txn():
-        state = dict(devices=[], inbox=[], transactions=[], rules={}, budgets={}, receipts={},
-                     reports=[], settings=dict(profile="", daily="false", weekly="false",
-                                               monthly="false", budget_alert="false"))
-        old = {}
-        for r in store.all("SELECT key,value FROM meta WHERE key GLOB 'finance:*'"):
-            name = r["key"].split(":", 1)[1]
-            old[name] = r["value"]
-            state[name] = json.loads(r["value"])
-        yield state
-        if read_only:
-            return
-        for key, value in state.items():
-            encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-            if old.get(key) != encoded:
-                store.run("INSERT OR REPLACE INTO meta(key,value) VALUES (?,?)", ("finance:" + key, encoded))
-
-
 def accept(store, token: str, body: dict) -> dict:
-    with store.txn():
-        # 잘못된 기기 키 요청은 거래 내역 전체를 읽기 전에 거부한다.
-        devices = store.scalar("SELECT value FROM meta WHERE key='finance:devices'", default="[]")
-        device = ingress.authenticate(json.loads(devices), token)
-        with state_for(store) as state:
-            return inbox.ingest(state, device, body)
+    with authenticated_state(store, token) as (state, device):
+        return inbox.ingest(state, device, body)
 
 
 def _snapshot(state, month, now):

@@ -1,5 +1,11 @@
 """계약 17절. 대시보드와 별도 HTTP 수신기가 같은 임시 장부를 사용하는지 확인한다."""
 
+import hashlib
+import json
+import sqlite3
+import stat
+from contextlib import closing
+
 import httpx
 
 from fake_hermes import Complete
@@ -28,6 +34,12 @@ async def command(env: Env, action, **fields):
 
 def select(rows, kind):
     return [row for row in rows if row["type"] == kind]
+
+
+def finance_meta(path):
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM meta")}
 
 
 async def ingest(env, token, body, expected=200):
@@ -73,7 +85,23 @@ async def test_receipt_survives_restart_rotation_dismissal_and_revocation(hermes
         await command(env, "dismiss", id=item["id"])
 
     # 교체로 원키가 덮어쓰기 전에 SQLite를 닫고 실제 저장 내용을 검사한다.
-    data = db_path_for(hermes_home).read_bytes()
+    main = db_path_for(hermes_home)
+    folder = main.parent / "finance"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    ledger, devices = folder / "ledger.db", folder / "devices.db"
+    with closing(sqlite3.connect(main.as_uri() + "?mode=ro", uri=True)) as db:
+        assert not db.execute("SELECT key FROM meta WHERE key GLOB 'finance:*'").fetchall()
+    state = finance_meta(ledger)
+    assert state["transactions"] == [transaction]
+    assert "devices" not in state
+    keys = finance_meta(devices)
+    assert set(keys) == {"devices"}
+    digest = hashlib.sha256(f"hejo_app/finance/device/v2\0{device['id']}\0{token}".encode()).hexdigest()
+    assert keys["devices"] == [dict(id=device["id"], name="시험 기기", revoked="false",
+                                    scheme="sha256-v2", hash=digest)]
+    data = main.read_bytes() + ledger.read_bytes()
+    assert digest.encode() not in data
+    data += devices.read_bytes()
     for private in (token, sensitive, "98,765"):
         assert private.encode() not in data and private not in str(rows) and private not in caplog.text
 
@@ -91,6 +119,36 @@ async def test_receipt_survives_restart_rotation_dismissal_and_revocation(hermes
         assert select(rows, "device") == [dict(type="device", id=device["id"], name="시험 기기", revoked="true")]
         assert not select(rows, "inbox")
         assert select(rows, "transaction") == [transaction]
+
+
+@async_test
+async def test_installations_keep_separate_ledgers_and_device_keys(hermes_home, monkeypatch):
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    other = hermes_home.parent / "other_home"
+    other.mkdir()
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        first, = await command(env, "device_add", name="첫 기기")
+        receipt = await ingest(env, first["token"], APPROVAL)
+
+    with monkeypatch.context() as local:
+        local.setenv("HERMES_HOME", str(other))
+        async with make_env(other) as env:
+            env.runtime.auto_poll = True
+            rows = await command(env, "snapshot")
+            assert not select(rows, "device") and not select(rows, "transaction")
+            second, = await command(env, "device_add", name="둘째 기기")
+            await ingest(env, first["token"], APPROVAL, 401)
+            other_receipt = await ingest(env, second["token"], APPROVAL)
+            assert other_receipt["status"] == "posted" and other_receipt["id"] != receipt["id"]
+
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        rows = await command(env, "snapshot")
+        assert [d["id"] for d in select(rows, "device")] == [first["id"]]
+        assert [t["inbox_id"] for t in select(rows, "transaction")] == [receipt["id"]]
+        await ingest(env, second["token"], APPROVAL, 401)
+        assert await ingest(env, first["token"], APPROVAL) == receipt
 
 
 @async_test
