@@ -54,6 +54,18 @@ def _svc():
     return runtime.get_runtime().service
 
 
+@router.post("/finance")
+async def finance(request: Request):
+    from .finance import command
+
+    svc = _svc()
+    try:
+        result = await command(svc.store, svc.runner, await _body(request))
+    except ValueError:
+        raise errors.invalid_request("가계부 입력값과 거래 상태를 확인해 주세요.") from None
+    return JSONResponse({"rows": result}, headers={"Cache-Control": "no-store"})
+
+
 async def _body(request: Request) -> Any:
     raw = await request.body()
     if not raw.strip():

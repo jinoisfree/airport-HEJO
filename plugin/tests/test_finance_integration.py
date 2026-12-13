@@ -1,0 +1,168 @@
+"""계약 17절. 대시보드와 별도 HTTP 수신기가 같은 임시 장부를 사용하는지 확인한다."""
+
+import httpx
+
+from fake_hermes import Complete
+from harness import Env, async_test, make_env
+from hejo_app.runtime import db_path_for
+from hejo_app.finance import tick
+
+
+# 시험 시계는 한국 기준 1월 1일 09시다.
+APPROVAL = dict(event_id="demo-1", source="현대카드", occurred_at="2025-12-31T15:00:00Z",
+                text="현대카드 승인 8,400원 일시불 구름별문구 누적 98,765원")
+
+
+async def command(env: Env, action, **fields):
+    response = await env.post("/finance", {"action": action, **fields})
+    assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
+    payload = response.json()
+    assert set(payload) == {"rows"} and isinstance(payload["rows"], list)
+    for row in payload["rows"]:
+        assert row["type"] and all(isinstance(value, str) for value in row.values())
+        if action not in ("device_add", "device_rotate"):
+            assert row["type"] != "secret" and not {"hash", "token"} & row.keys()
+    return payload["rows"]
+
+
+def select(rows, kind):
+    return [row for row in rows if row["type"] == kind]
+
+
+async def ingest(env, token, body, expected=200):
+    host, port = env.runtime.receiver.server_address
+    assert host == "127.0.0.1"
+    async with httpx.AsyncClient(trust_env=False) as client:
+        response = await client.post(f"http://{host}:{port}/ingest", json=body,
+                                     headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == expected
+    assert "no-store" in response.headers["cache-control"]
+    result = response.json()
+    if expected == 200:
+        assert set(result) == {"id", "status"} and result["id"]
+    else:
+        assert token not in response.text
+        if "text" in body:
+            assert body["text"] not in str(result)
+    return result
+
+
+@async_test
+async def test_receipt_survives_restart_rotation_dismissal_and_revocation(hermes_home, monkeypatch, caplog):
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    sensitive = "로그인 인증번호 000000"
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        device, = await command(env, "device_add", name="시험 기기")
+        assert device["type"] == "secret"
+        token = device["token"]
+        await ingest(env, token, dict(APPROVAL, text=sensitive), 400)
+        await ingest(env, token, dict(APPROVAL, occurred_at="2026-01-01"), 400)
+        assert not select(await command(env, "snapshot"), "inbox")
+        receipt = await ingest(env, token, APPROVAL)
+        assert receipt["status"] == "posted"
+        assert await ingest(env, token, APPROVAL) == receipt
+        await ingest(env, token, dict(APPROVAL, text="승인 900원 다른가게"), 409)
+        rows = await command(env, "snapshot")
+        item, = select(rows, "inbox")
+        transaction, = select(rows, "transaction")
+        assert receipt["id"] == item["id"] == transaction["inbox_id"]
+        assert item["transaction_id"] == transaction["id"]
+        assert transaction["amount"] == "8400"
+        await command(env, "dismiss", id=item["id"])
+
+    # 교체로 원키가 덮어쓰기 전에 SQLite를 닫고 실제 저장 내용을 검사한다.
+    data = db_path_for(hermes_home).read_bytes()
+    for private in (token, sensitive, "98,765"):
+        assert private.encode() not in data and private not in str(rows) and private not in caplog.text
+
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        await command(env, "snapshot")
+        assert await ingest(env, token, APPROVAL) == receipt
+        replacement, = await command(env, "device_rotate", id=device["id"])
+        assert replacement["id"] == device["id"] and replacement["token"] != token
+        await ingest(env, token, APPROVAL, 401)
+        assert await ingest(env, replacement["token"], APPROVAL) == receipt
+        await command(env, "device_revoke", id=device["id"])
+        await ingest(env, replacement["token"], APPROVAL, 401)
+        rows = await command(env, "snapshot")
+        assert select(rows, "device") == [dict(type="device", id=device["id"], name="시험 기기", revoked="true")]
+        assert not select(rows, "inbox")
+        assert select(rows, "transaction") == [transaction]
+
+
+@async_test
+async def test_net_spending_review_and_opt_in_report(hermes_home, monkeypatch):
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        device, = await command(env, "device_add", name="시험 기기")
+        token = device["token"]
+        await command(env, "rule", merchant="구름별문구", category="학용품")
+        await command(env, "budget", month="2026-01", amount="10000")
+        await ingest(env, token, APPROVAL)
+        approval, = select(await command(env, "snapshot"), "transaction")
+        assert approval["category"] == "학용품" and approval["kind"] == "approve"
+        duplicate = await ingest(env, token, dict(APPROVAL, event_id="demo-2"))
+        assert duplicate["status"] == "review"
+        cancel = dict(event_id="demo-3", source="현대카드", occurred_at="2026-01-01T08:00:00+09:00",
+                      kind="cancel", original_id=approval["id"], amount="2000")
+        assert (await ingest(env, token, cancel))["status"] == "posted"
+        excess = await ingest(env, token, dict(cancel, event_id="demo-4", amount="6401"))
+        assert excess["status"] == "review"
+        for invalid in [dict(action="delete", id=approval["id"]), dict(action="save", id=approval["id"], amount="1"),
+                        dict(action="budget", month="2026-01", amount=0)]:
+            response = await env.post("/finance", invalid)
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+
+        rows = await command(env, "snapshot", month="2026-01")
+        transactions = select(rows, "transaction")
+        assert len(transactions) == 2 and approval in transactions
+        refund, = [row for row in transactions if row["kind"] == "cancel"]
+        assert refund["original_id"] == approval["id"] and refund["amount"] == "2000"
+        assert select(rows, "summary") == [dict(type="summary", month="2026-01", currency="KRW",
+                                               total="6400", today="6400", previous="0", budget="10000")]
+        for kind, name in [("category", "학용품"), ("card", "현대카드")]:
+            assert select(rows, kind) == [dict(type=kind, name=name, currency="KRW", total="6400")]
+        following = await command(env, "snapshot", month="2026-02")
+        assert not select(following, "transaction")
+        assert select(following, "summary")[0]["previous"] == "6400"
+
+        local, = await command(env, "report", period="monthly")
+        assert local["status"] == "local" and "6,400원" in local["text"] and "3,600원" in local["text"]
+        assert not env.fake.calls_of("run_turn")
+        await command(env, "configure", profile="nova")
+        env.fake.script("nova", Complete("분석 완료"))
+        report, = await command(env, "report", period="daily")
+        call, = env.fake.calls_of("run_turn")
+        assert call["profile"] == "nova" and "6,400원" in call["text"]
+        for private in (token, approval["id"], "구름별문구", "현대카드", "학용품"):
+            assert private not in str(call)
+        assert report["status"] == "analyzed" and report["text"].endswith("분석 완료")
+        snapshot = await command(env, "snapshot")
+        assert local in select(snapshot, "report") and report in select(snapshot, "report")
+        assert select(snapshot, "inbox") == select(rows, "inbox")
+        assert not env.runtime.store.all("SELECT * FROM messages")
+        assert not env.runtime.store.all("SELECT * FROM events")
+
+
+@async_test
+async def test_scheduler_time_and_repeated_ticks(hermes_home):
+    async with make_env(hermes_home) as env:
+        await command(env, "configure", daily="true", weekly="true", monthly="true")
+        env.clock.advance(12 * 3600 - 1)
+        await tick(env.runtime.store, env.fake)
+        assert not select(await command(env, "snapshot"), "report")
+        env.clock.advance(1)
+        for _ in range(2):
+            await tick(env.runtime.store, env.fake)
+        assert [r["period"] for r in select(await command(env, "snapshot"), "report")] == ["daily"]
+        env.clock.advance(3 * 86400)  # 일요일
+        await tick(env.runtime.store, env.fake)
+        env.clock.advance(27 * 86400)  # 1월 말일
+        await tick(env.runtime.store, env.fake)
+        rows = select(await command(env, "snapshot"), "report")
+        assert [r["period"] for r in rows] == ["monthly", "daily", "weekly", "daily", "daily"]
+        assert not env.fake.calls_of("run_turn")

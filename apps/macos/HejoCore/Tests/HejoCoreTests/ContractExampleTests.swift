@@ -118,7 +118,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(152개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(154개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin { .model(try await $0.health()) },
     "health-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.health()) },
@@ -565,6 +565,8 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.hire(template: "developer", name: "Atlas Two"))
     },
 
+    "finance-ok.json": .plugin { .model(try await $0.finance(["action":"snapshot", "month":"2026-01"])) },
+    "finance-invalid.json": .plugin(.invalidRequest) { .model(try await $0.finance(["action":"unknown"])) },
     "summary-ok.json": .plugin { .model(try await $0.summary(utcOffsetMinutes: 0)) },
     "summary-invalid-offset.json": .plugin(.invalidRequest) { .model(try await $0.summary(utcOffsetMinutes: 9999)) },
 
@@ -752,7 +754,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 152개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 154개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -762,7 +764,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 152)
+        #expect(checked == 154)
     }
 
     @Test("hermes/ 예시 16개를 HermesClient·PluginClient로 재생")
@@ -781,14 +783,14 @@ struct ContractExampleTests {
         #expect(checked == 16)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 165: HTTP 152 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 167: HTTP 154 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 165)
+        #expect(onDisk.count == 167)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 152)
+        #expect(pluginCases.count == 154)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -806,7 +808,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(47행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(48행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -820,7 +822,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 47, "경로 표 행 수")
+        #expect(rows.count == 48, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

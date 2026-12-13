@@ -4,6 +4,7 @@ import SwiftUI
 
 /// 가운데: 프로젝트 이름·설명, 직원 카드(＋ 고용), 출발 안내판(필터·글자판·스크롤), 새 주제.
 struct CenterView: View {
+    @Local private var showFinance = false
     let model: TerminalModel
     @Environment(\.palette) private var palette
 
@@ -17,6 +18,7 @@ struct CenterView: View {
                 DashedButton(title: DashedButton.newTopicTitle) { model.submit(.showOverlay(.newTopic)) }
                     .padding(.top, 12)
             } else {
+                financeButton
                 Spacer()
                 Text(model.projects.hasLoadedInitialPage ? "왼쪽에서 프로젝트를 고르세요" : "프로젝트를 불러오는 중…")
                     .font(.system(size: 13)).foregroundStyle(palette.dim).frame(maxWidth: .infinity)
@@ -25,6 +27,27 @@ struct CenterView: View {
         }
         .padding(EdgeInsets(top: 20, leading: CenterMetrics.cardPadding, bottom: CenterMetrics.cardBottomPadding, trailing: CenterMetrics.cardPadding))
         .roomBox(radius: 16)
+        .sheet(isPresented: $showFinance) {
+            if let client = model.pluginClient {
+                FinancePanel(client: client, profiles: model.selectedProject?.members.map(\.profile) ?? []) { draft in
+                    showFinance = false
+                    Task {
+                        _ = await model.perform(.showOverlay(.newTopic))
+                        _ = await model.perform(.setTopicStartText(draft))
+                    }
+                }
+            }
+        }
+        .onChange(of: model.phase) { _, _ in showFinance = false }
+        .onChange(of: model.selectedProject?.id) { _, _ in showFinance = false }
+    }
+
+    private var financeButton: some View {
+        Button { showFinance = true } label: {
+            Label("가계부", systemImage: "creditcard")
+        }
+        .disabled(model.pluginClient == nil)
+        .fixedSize()
     }
 
     private func header(_ project: Project) -> some View {
@@ -42,6 +65,7 @@ struct CenterView: View {
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
                 CustomerChannelChip(project: project, model: model).fixedSize()
+                financeButton
             }
             if !line.isEmpty {
                 Text(line).font(.system(size: 12)).foregroundStyle(palette.dim).lineLimit(1).padding(.leading, 46)

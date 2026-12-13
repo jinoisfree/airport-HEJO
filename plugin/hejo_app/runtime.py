@@ -44,6 +44,8 @@ class Runtime:
     keepalive_seconds: float = SSE_KEEPALIVE_SECONDS
     retry_ms: int = SSE_RETRY_MS
     auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
+    finance_task: asyncio.Task | None = None
+    receiver: object | None = None
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
@@ -54,8 +56,24 @@ class Runtime:
         except RuntimeError:
             return
         self.customers.start()
+        if self.finance_task is None:
+            from . import finance
+            self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
+            try:
+                self.receiver = finance.ingress.start(lambda token, body: finance.accept(self.store, token, body))
+            except (OSError, ValueError):
+                import logging
+                logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
 
     async def shutdown(self) -> None:
+        if self.receiver is not None:
+            from .finance_ingress import stop
+            await asyncio.to_thread(stop, self.receiver)
+            self.receiver = None
+        if self.finance_task is not None:
+            self.finance_task.cancel()
+            await asyncio.gather(self.finance_task, return_exceptions=True)
+            self.finance_task = None
         if self.customers is not None:
             await self.customers.stop()
         await self.engine.shutdown()

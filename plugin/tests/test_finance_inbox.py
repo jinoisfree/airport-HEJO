@@ -1,0 +1,89 @@
+"""가상 수신부터 실제 파서와 장부까지의 경계."""
+
+import json
+
+import pytest
+
+from hejo_app.finance_inbox import change, ingest
+
+
+NOW = "2026-01-01T03:00:00Z"
+DEMO = dict(event_id="demo-event", source="현대카드", occurred_at=NOW,
+            text="현대카드 승인 8,400원 일시불 구름별문구")
+
+
+@pytest.fixture
+def state():
+    return dict(inbox=[], transactions=[], rules={"구름별문구": "문구"}, receipts={})
+
+
+def test_replay_after_dismiss_and_conflict(state):
+    result = ingest(state, "phone", DEMO)
+    item, = state["inbox"]
+    row, = state["transactions"]
+    assert result == {"id": item["id"], "status": "posted"}
+    assert item["transaction_id"] == row["id"] and row["inbox_id"] == item["id"]
+    assert (row["category"], row["amount"]) == ("문구", "8400")
+    assert item["type"] == "inbox" and all(isinstance(v, str) for v in item.values())
+    stored = json.dumps(state, ensure_ascii=False)
+    for raw in (DEMO["event_id"], DEMO["text"], "phone"):
+        assert raw not in stored
+    assert change(state, dict(action="dismiss", id=item["id"]), NOW) == []
+    assert ingest(state, "phone", dict(reversed(list(DEMO.items())))) == result
+    with pytest.raises(FileExistsError):
+        ingest(state, "phone", dict(DEMO, text="변경된 내용"))
+    assert state["inbox"] == [] and state["transactions"] == [row]
+
+
+@pytest.mark.parametrize("patch", [
+    {"text": "로그인 인증번호 000000"}, {"source": "비밀번호"}, {"source": " "},
+    {"event_id": ""}, {"occurred_at": "2026-01-01"}, {"text": 1}, {"memo": "별도 필드"},
+])
+def test_rejected_before_storage(state, patch):
+    with pytest.raises(ValueError):
+        ingest(state, "phone", dict(DEMO, **patch))
+    assert not state["receipts"] and not state["transactions"] and not state["inbox"]
+
+
+def test_near_duplicate_across_devices_and_time_zones(state):
+    ingest(state, "phone", DEMO)
+    event = dict(event_id="demo-event", source="가상", occurred_at="2026-01-01T12:01:00+09:00",
+                 amount="08400", currency="KRW", kind="approve", merchant="구름별문구")
+    suspect = ingest(state, "tablet", event)
+    assert suspect["status"] == "review"
+    assert change(state, dict(action="retry", id=suspect["id"]), NOW)[0]["status"] == "review"
+    assert len(state["transactions"]) == 1
+    later = dict(event, event_id="later", occurred_at="2026-01-01T03:01:01Z")
+    assert ingest(state, "tablet", later)["status"] == "posted"
+
+
+def test_retry_after_original_arrives(state):
+    cancel = ingest(state, "phone", dict(DEMO, event_id="cancel", text="현대카드 취소 2,000원 구름별문구"))
+    assert cancel["status"] == "review" and not state["transactions"]
+    ingest(state, "phone", DEMO)
+    cmd = dict(action="retry", id=cancel["id"])
+    assert change(state, cmd, NOW)[0]["status"] == "posted"
+    original, reversal = state["transactions"]
+    assert reversal["original_id"] == original["id"] and reversal["category"] == "문구"
+    with pytest.raises(ValueError):
+        change(state, cmd, NOW)
+
+
+@pytest.mark.parametrize(("text", "status"), [("별도 알림", "failed"), ("승인 8,400원", "review")])
+def test_unresolved_never_uses_ledger_defaults(state, text, status):
+    result = ingest(state, "phone", dict(DEMO, text=text))
+    assert result["status"] == status
+    assert change(state, dict(action="retry", id=result["id"]), NOW)[0]["status"] == status
+    assert not state["transactions"] and text not in json.dumps(state, ensure_ascii=False)
+
+
+def test_test_and_read(state):
+    item, = change(state, {"action": "test"}, NOW)
+    assert (item["status"], item["read"], item["occurred_at"]) == ("test", "false", NOW)
+    for value in ("true", "false"):
+        change(state, dict(action="read", id=item["id"], read=value), NOW)
+        assert state["inbox"][0]["read"] == value
+    for action in ("retry", "read"):
+        with pytest.raises(ValueError):
+            change(state, dict(action=action, id=item["id"], read="yes"), NOW)
+    assert not state["transactions"]
