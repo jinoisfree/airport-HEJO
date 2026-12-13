@@ -1090,6 +1090,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/summary-invalid-offset.json` | http | false | 범위를 벗어난 utc_offset_minutes(400) |
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
+| `plugin/finance-allocation-ok.json` | http | false | 실수령액과 월별 배분 등록 |
+| `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
 | `plugin/finance-transfer-invalid.json` | http | false | 존재하지 않는 입금의 본인 이체 요청 |
@@ -1218,6 +1220,22 @@ source는 단축어 출처다. 신한 SOL뱅크는 신한은행, 토스 앱은 �
 은행 inbox의 bank는 실제 은행(미확인 시 빈 문자열), direction은 deposit·withdraw 또는 빈 문자열이다. 직접 알림은 계좌 출처와 bank가 유일하게 맞아야 반영한다. 타행·미식별은 먼저 도착해도 review로 보류한다. 동일 계좌의 같은 방향·금액·인접 시각만으로 거래를 합치지 않는다. snapshot의 duplicate_candidate 행은 id(보류 inbox), peer_id(기장된 movement)를 포함한다. 같은 은행·방향·금액의 5분 이내 후보를 제시한다. duplicate 명령은 id와 peer_id를 다시 검증해 해당 보류 건을 duplicate 상태로 표시하고 duplicate_id에 상대 이동을 기록한다. unduplicate 명령은 id로 review로 복원한다. 두 명령은 잔액을 바꾸지 않는다. 별개 거래는 기존 movement로 확인한다.
 
 income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)를 받는다. 예시 입력은 {"action":"income","id":"demo-deposit","income_kind":"salary"}다. 명시적 급여 입금만 salary로 자동 분류하며 기존 입금과 일반 입금은 unclassified다. 연결된 이체나 중복 입금은 분류를 거부하고 수입에서 제외한다. 연결 해제 시 이전 분류로 계산한다. 입금 movement는 income_kind를 표시하고 asset_summary에 선택 월의 salary, other_income, income(두 항목 합계), unclassified(미분류 입금액)를 원화 정수 문자열로 추가한다. 예를 들어 급여 300,000원과 미분류 500원이면 income은 "300000", unclassified는 "500"이다. 새 명령은 기존과 같이 성공 시 빈 rows, 유효하지 않은 대상·분류는 400 invalid_request다.
+
+### 금융 작업공간 (V7.1)
+
+기존 명령과 저장 자료를 유지한다. 다음 명령도 같은 인증 및 문자열 사전 규칙을 따른다. 변경은 한 트랜잭션에서 처리하고 별도 응답이 없으면 rows는 빈 배열이다. 대상이 없거나 충돌하면 400 invalid_request로 전체를 거부한다. 집계는 한국 시각의 선택 월 기준이고 기존 snapshot의 행 뒤에 필요한 행만 추가한다.
+
+| action | 입력과 결과 |
+| --- | --- |
+| allocation | month, salary(양수), allowance·living·fixed·investment(각각 0 이상)의 합은 salary와 일치해야 한다. 기존 총예산과 별개다. allocation_copy는 month만 받아 전월 배분액 전체를 복사한다. snapshot의 allocation 행은 입력과 네 항목별 _used 접미 필드, unassigned(미지정 소비)를 포함한다. |
+| movement | 기존 필드 외에 bucket(allowance, living, fixed, investment, 빈 값)과 eligible(true 또는 false, 기본 true)를 선택할 수 있다. purchase·withdraw의 소비는 investment로 배정할 수 없고 투자 이체는 transfer에 investment를 지정한다. 취소는 원거래의 배분을 따른다. |
+| account | 신용카드에 threshold(0 이상 월 실적 기준, 0은 미설정), weekend_early(true면 토·일 결제일을 직전 금요일로 이동, 기본 false)를 추가한다. benefit 행은 account_id, month, threshold, actual, remaining을 반환한다. 구매 총액을 승인월에 한 번, 인정 구매에 대한 환불을 취소월에 차감한다. |
+| account_archive / account_restore / account_delete | id로 보관·복원·삭제한다. 보관 계좌는 archived=true로 과거 내역과 잔액을 유지하고 새 거래 및 자동 연결에서 제외한다. 연결 해제 전 결제계좌 보관 및 참조나 잔액이 남은 계좌 삭제를 거부한다. |
+| question_count | 한 행 {"type":"question_count","count":"0"}처럼 미분류 입금 질문 수만 반환한다. snapshot question 행은 id(입금 movement), account_id, amount, occurred_at을 포함한다. |
+| answer | id와 answer(salary, other, refund, transfer)로 미분류 입금을 한 번만 처리한다. transfer는 account_id(출금 은행)도 필요하며 deposit_transfer와 같다. refund는 수입 집계에서 제외한다. 같은 질문에 대한 재응답은 거부한다. 예시 {"action":"answer","id":"demo-in","answer":"transfer","account_id":"demo-out"}. |
+| import_preview / import_apply | 계좌 account_id, format(csv 또는 xlsx), content(최대 1 MiB 파일의 base64). 은행 거래일시·입출금 구분·금액만 정규화한다. preview는 저장 없이 import 행으로 index(0부터), occurred_at, kind(deposit 또는 withdraw), amount, status(new, duplicate, review)를 돌려준다. apply는 같은 파일과 선택한 indices(쉼표로 구분한 index)를 받아 다시 대조하고 new만 원자적으로 반영한다. 예시 {"action":"import_preview","account_id":"demo-bank","format":"csv","content":"YWJj"}는 잘못된 표라 400이다. 원본·파일명·인증정보는 저장하지 않는다. |
+
+snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 채팅에 전달하지 않는다.
 
 ### 휴대폰 접수 경계
 

@@ -1,0 +1,6 @@
+{
+  "method": "POST", "path": "/api/plugins/hejo_app/finance",
+  "request": {"headers": {"Content-Type": "application/json", "Cookie": "hermes_session_at=tok_example_1"}, "body": {"action":"allocation","month":"2026-01","salary":"3000000","allowance":"300000","living":"1000000","fixed":"700000","investment":"1000000"}},
+  "status": 200,
+  "response": {"rows":[]}
+}
