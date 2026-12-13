@@ -376,7 +376,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
-| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -1092,6 +1092,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
+| `plugin/finance-transfer-invalid.json` | http | false | 존재하지 않는 입금의 본인 이체 요청 |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
@@ -1197,7 +1198,10 @@ snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이�
 | movement | account_id, kind, amount(양수), occurred_at, 선택 필드 peer_id, merchant, installments, original_id, points_id, points_amount, inbox_id. id 지정 시 미연결 수동 거래 수정. deposit·withdraw는 입출금, purchase는 소비, refund는 원거래 부분·전체 취소, transfer는 은행 간 이체, topup은 은행에서 페이 충전, payment는 카드대금 납부(출발 계좌에서 peer_id로 이동), earn·redeem·expire는 포인트 적립·사용·소멸. 복합 구매는 amount가 유상 결제액이며 points_amount를 따로 차감한다 |
 | movement_delete | id로 미연결 수동 거래 삭제. 연결된 거래와 원거래를 참조하는 취소가 있으면 거부 |
 | link / unlink | id와 peer_id로 같은 자금 이동을 나타내는 두 movement를 연결, 해제는 id. 계좌·금액·방향이 호환되어야 하며 중복 반영을 제거하거나 되돌린다 |
+| deposit_transfer | 기장된 미연결 입금 movement의 id와 다른 은행 계좌 account_id(출금 계좌)만 받는다. 입금의 금액·시각으로 출금을 생성하고 두 건을 한 트랜잭션에서 연결한다. 예시 `{"action":"deposit_transfer","id":"demo-deposit","account_id":"demo-bank"}` |
 | reconcile | account_id, actual(현재 확인 잔액), expected(화면에 표시된 계산 잔액). 계산 잔액이 바뀌었으면 거부하고 일치하면 차이만 조정 이력으로 기록한다 |
+
+생성한 출금에는 `generated_from`으로 입금 id를 표시한다. 같은 요청 재시도는 추가 차감 없이 성공한다. 다른 연결이 있거나 같은 출금 계좌·금액의 기존 출금이 5분 이내에 있으면 거부한다. 뒤늦은 동일 조건의 출금 알림은 보류하고 중복 후보로 표시한다. 기존 unlink로 어느 쪽이든 연결을 해제하면 생성된 출금만 제거하고 입금의 원래 분류를 복원한다. 생성된 출금을 참조하는 중복 표시가 있으면 먼저 중복을 해제한다. 성공 시 빈 rows, 부적합한 요청은 400 invalid_request다.
 
 snapshot은 기존 행을 보존하고 계좌가 있을 때 다음 type을 추가한다. 모든 값은 문자열이다.
 
