@@ -1,19 +1,17 @@
+import Darwin
 import Foundation
+import StudioIPC
 import StudioIsolation
 
 @main
 struct Helper {
     static func main() async {
+        // stdout 수신자가 먼저 닫아도 복구 요청을 받을 수 있어야 한다.
+        signal(SIGPIPE, SIG_IGN)
         do {
-            let limit = 1024 * 1024
-            var data = Data()
-            while let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
-                guard data.count + chunk.count <= limit else { exit(2) }
-                data.append(chunk)
-            }
-            let response = try await StudioVM.run(data)
-            guard response.count <= limit else { exit(2) }
-            try FileHandle.standardOutput.write(contentsOf: response)
+            try await StudioRecoveryChannel.serve(
+                input: .standardInput, output: .standardOutput, run: StudioVM.run
+            )
         } catch {
             exit(1)
         }

@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import Observation
 
 struct DevelopmentOptions: Sendable, Equatable {
@@ -219,10 +218,9 @@ final class StudioDevelopment {
         catch let error as URLError where error.code == .networkConnectionLost {
             try Task.checkCancellation()
             guard let recovery = executor as? any StudioRecovery else { throw error }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let digest = SHA256.hash(data: try encoder.encode(job))
-            result = try await recovery.recover(id: job.id, inputHash: Data(digest))
+            let inputHash = try job.inputHash()
+            try Task.checkCancellation()
+            result = try await recovery.recover(id: job.id, inputHash: inputHash)
         }
         try Task.checkCancellation()
         guard result.id == job.id, result.passed else { throw DevelopmentFailure.rejected }

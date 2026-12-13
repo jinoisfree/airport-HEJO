@@ -50,7 +50,11 @@ import Testing
         #expect(throws: (any Error).self) { try tool.checkedResult(Data(bad.utf8)) }
     }
     try host.write(contentsOf: result + Data([10]))
-    child.waitUntilExit()
+    let deadline = ContinuousClock.now + .seconds(12)
+    while child.isRunning {
+        guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
+        try await Task.sleep(for: .milliseconds(10))
+    }
     #expect(child.terminationStatus == 0)
 }
 

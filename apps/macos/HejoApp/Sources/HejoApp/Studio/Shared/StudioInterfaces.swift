@@ -1,9 +1,20 @@
 import Foundation
+import CryptoKit
 import HejoCore
 struct StudioJob: Codable, Sendable {
     let id: UUID
     let phase, prompt, model, reasoning, mode: String
     let files: [String: Data]
+
+    func encodedInput() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let bytes = try encoder.encode(self)
+        guard bytes.count <= 1 << 20 else { throw StudioFailure.invalidResponse }
+        return bytes
+    }
+
+    func inputHash() throws -> Data { Data(SHA256.hash(data: try encodedInput())) }
 }
 struct StudioResult: Codable, Sendable {
     let id: UUID
@@ -21,7 +32,8 @@ import Virtualization
 enum StudioFailure: Error { case unavailable, invalidResponse }
 
 /// 호스트 Paseo로 재시도하지 않는다. 서명된 번들 안의 전용 실행 파일만 호출한다.
-struct StudioHelperExecutor: StudioExecutor {
+struct StudioHelperExecutor: StudioRecovery {
+    private let jobs = StudioJobRegistry()
     private var helper: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/HejoStudioHelper") }
     var isAvailable: Bool {
         guard VZVirtualMachine.isSupported, Bundle.main.bundleURL.pathExtension == "app",
@@ -35,43 +47,14 @@ struct StudioHelperExecutor: StudioExecutor {
 
     func execute(_ job: StudioJob) async throws -> StudioResult {
         guard isAvailable else { throw StudioFailure.unavailable }
-        let input = try JSONEncoder().encode(job)
-        guard input.count <= 1 << 20 else { throw StudioFailure.invalidResponse }
         let process = Process()
         process.executableURL = helper
         process.environment = [:]
-        let stdin = Pipe(), stdout = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-        try Task.checkCancellation()
-        try process.run()
-        let deadline = Task {
-            try await Task.sleep(for: .seconds(120))
-            if process.isRunning { process.terminate() }
-        }
-        defer { deadline.cancel() }
-        return try await withTaskCancellationHandler {
-            let result = try await Task.detached {
-                defer { if process.isRunning { process.terminate() } }
-                try stdin.fileHandleForWriting.write(contentsOf: input)
-                try stdin.fileHandleForWriting.close()
-                var bytes = Data()
-                while let chunk = try stdout.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
-                    guard bytes.count + chunk.count <= 1 << 20 else { throw StudioFailure.invalidResponse }
-                    bytes.append(chunk)
-                }
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else { throw StudioFailure.unavailable }
-                let reply = try JSONDecoder().decode(StudioResult.self, from: bytes)
-                guard reply.id == job.id else { throw StudioFailure.invalidResponse }
-                return reply
-            }.value
-            try Task.checkCancellation()
-            return result
-        } onCancel: {
-            if process.isRunning { process.terminate() }
-        }
+        return try await jobs.execute(job, process: process)
+    }
+
+    func recover(id: UUID, inputHash: Data) async throws -> StudioResult {
+        try await jobs.recover(id: id, inputHash: inputHash)
     }
 }
 

@@ -7,7 +7,7 @@ private actor Guest: StudioRecovery {
     var jobs: [StudioJob] = []
     var concurrent = 0
     var peak = 0
-    var recovered = false
+    var recoveries: [UUID] = []
     let fault: String
     init(_ fault: String = "") { self.fault = fault }
 
@@ -26,15 +26,28 @@ private actor Guest: StudioRecovery {
         if job.phase == "result-review", fault == "cancel-review" {
             withUnsafeCurrentTask { $0?.cancel() }
         }
+        if job.phase == "result-review", fault.hasPrefix("recover-review-") {
+            throw URLError(.networkConnectionLost)
+        }
         return reply(job)
     }
 
     func recover(id: UUID, inputHash: Data) async throws -> StudioResult {
+        recoveries.append(id)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let job = jobs.first, job.id == id,
-              Data(SHA256.hash(data: try encoder.encode(job))) == inputHash else { throw URLError(.badServerResponse) }
-        recovered = true
+        let job = try #require(jobs.last)
+        #expect(job.id == id)
+        let digest = Data(SHA256.hash(data: try encoder.encode(job)))
+        #expect(digest == inputHash)
+        switch fault {
+        case "recover-review-lost": throw URLError(.networkConnectionLost)
+        case "recover-review-cancel": withUnsafeCurrentTask { $0?.cancel() }
+        case "recover-review-stale":
+            guard let previous = jobs.dropLast().last else { throw URLError(.badServerResponse) }
+            return reply(previous)
+        default: break
+        }
         return reply(job)
     }
 
@@ -64,9 +77,9 @@ struct StudioDevelopmentTests {
         #expect(state.stage == .ready)
         await state.implement()?.value
         #expect(state.stage == .reviewed)
-        #expect(await guest.recovered)
         #expect(await guest.peak == 2)
         let jobs = await guest.jobs
+        #expect(await guest.recoveries == jobs.prefix(1).map(\.id))
         #expect(jobs.map(\.phase) == ["plan", "plan-review", "implement", "implement", "test", "result-review"])
         #expect(Set(jobs.map(\.id)).count == 6)
         #expect(jobs.allSatisfy { $0.model == "example" && $0.reasoning == "medium"
@@ -85,6 +98,26 @@ struct StudioDevelopmentTests {
         #expect(state.stage == (fault == "disconnect" ? .interrupted : .failed))
         let jobs = await guest.jobs
         #expect(jobs.filter { $0.phase == "implement" }.count == (["wrong", "plan-review"].contains(fault) ? 0 : 1))
+    }
+
+    @Test(arguments: ["recover-review-lost", "recover-review-cancel", "recover-review-stale"])
+    func failedRecoveryCannotRerunOrPublish(_ fault: String) async {
+        let guest = Guest(fault)
+        let state = room(guest)
+        state.options.parallel = false
+        await state.search(available: true) { _ in [] }?.value
+        await state.implement()?.value
+        let jobs = await guest.jobs
+        #expect(jobs.map(\.phase) == ["plan", "plan-review", "implement", "test", "result-review"])
+        #expect(await guest.recoveries == jobs.suffix(1).map(\.id))
+        let expected: StudioDevelopment.Stage = switch fault {
+        case "recover-review-lost": .interrupted
+        case "recover-review-cancel": .cancelled
+        default: .failed
+        }
+        #expect(state.stage == expected)
+        #expect(state.files.isEmpty)
+        #expect(!state.busy)
     }
 
     @Test func cancelledReviewCannotPublishLateApproval() async {

@@ -33,7 +33,7 @@ let package = Package(
     targets: [
         .target(name: "StudioIPC", path: "Sources/HejoApp/Studio/Shared/IPC"),
         .target(name: "StudioIsolation", dependencies: ["StudioIPC"], path: "Sources/HejoApp/Studio/Isolation"),
-        .executableTarget(name: "HejoStudioHelper", dependencies: ["StudioIsolation"],
+        .executableTarget(name: "HejoStudioHelper", dependencies: ["StudioIsolation", "StudioIPC"],
                           path: "Sources/HejoApp/Studio/Shared/Helper"),
         .executableTarget(
             name: "HejoApp",
