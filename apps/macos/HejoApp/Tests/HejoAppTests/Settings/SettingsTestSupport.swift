@@ -109,7 +109,7 @@ final class MockCredentials: @unchecked Sendable {
 
     func seed(_ address: String) throws {
         let target = try ConnectionTarget(parsing: address)
-        lock.withLock { secrets[ConnectorProvider.keychainAccount(for: target)] = .sessionToken("test-token") }
+        lock.withLock { secrets[ConnectorProvider.keychainAccount(for: target)] = .sessionCookie("hermes_session_at=test-token") }
     }
     func has(_ address: String) throws -> Bool {
         let target = try ConnectionTarget(parsing: address)
@@ -147,7 +147,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     var agentConfigWriteFailure: SettingsAPIError?
     private var archived: [ArchivedTopic]
     private var requestLog: [String] = []
-    var status = ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "loopback")
+    var status = ServerStatusInfo(hermesVersion: "9.9.9", contractVersion: "1.4", loginMode: "gate")
     var statusFailure: SettingsAPIError?
     /// 고용 템플릿 읽기·고용이 실패하는 경우(S26).
     var hireTemplatesFailure: SettingsAPIError?

@@ -1,0 +1,35 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 13,
+      "method": "session.mutate",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "request_id": "mut_example_3",
+        "expected_revision": 4,
+        "expected_generation": 3,
+        "operation": "workspace",
+        "payload": {
+          "cwd": "/example/workspace-2"
+        }
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 13,
+    "result": {
+      "session_id": "local-example0000000000000001",
+      "revision": 5,
+      "execution_generation": 4,
+      "operation": "workspace",
+      "cwd": "/example/workspace-2",
+      "branch": null,
+      "git_repo_root": null
+    }
+  }
+}

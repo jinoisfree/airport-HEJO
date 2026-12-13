@@ -1,0 +1,52 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 24,
+      "method": "profiles.describe",
+      "params": {
+        "name": "atlas"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 24,
+    "result": {
+      "name": "atlas",
+      "description": "프론트엔드 개발자",
+      "soul": "",
+      "model": {
+        "provider": "example-provider",
+        "default": "model-example-1"
+      },
+      "skills": [
+        {
+          "name": "plan",
+          "enabled": true
+        }
+      ],
+      "toolsets": [
+        {
+          "name": "terminal",
+          "label": "Terminal",
+          "description": "",
+          "tool_count": 1,
+          "enabled": true
+        },
+        {
+          "name": "web",
+          "label": "Web",
+          "description": "",
+          "tool_count": 2,
+          "enabled": false
+        }
+      ],
+      "toolsets_pinned": false,
+      "mcp_servers": []
+    }
+  }
+}

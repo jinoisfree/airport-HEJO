@@ -11,7 +11,6 @@ import pytest
 
 from fake_customers import card_board
 from harness import async_test, attached, make_env
-from hejo_app.adapter import GatewayAdapter
 from hejo_app.runner import SessionRef, TurnRequest
 from fake_hermes import Complete, Delta
 from test_stage10_sync import connect, messages_of, sid, topics_of
@@ -106,50 +105,3 @@ async def test_mentioning_another_member_opens_that_members_own_session(tmp_path
 
 
 # -- 어댑터: session.resume {session_id: <뿌리 id>, profile} ---------------------------------------------------------
-class _Gateway:
-    def __init__(self) -> None:
-        self.requests: list[dict] = []
-
-    def dispatch(self, req: dict, transport):
-        self.requests.append(req)
-        method, params, rid = req["method"], req["params"], req["id"]
-        if method == "client.capabilities":
-            return {"jsonrpc": "2.0", "id": rid, "result": {}}
-        if method == "session.resume":
-            if not params.get("profile"):
-                return {"jsonrpc": "2.0", "id": rid, "error": {"code": 4007, "message": "session not found"}}
-            # 실제 Hermes: 응답의 resumed·session_key는 압축 tip id, session_id는 새 런타임 세션 id(1.9절)
-            return {"jsonrpc": "2.0", "id": rid, "result": {"session_id": "rt_new", "resumed": "tip_of_root", "session_key": "tip_of_root"}}
-        if method == "prompt.submit":
-            def push() -> None:
-                sid_ = params["session_id"]
-                for kind, payload in [("message.start", {}), ("message.complete", {"text": "ok", "status": "complete"})]:
-                    transport.write({"jsonrpc": "2.0", "method": "event", "params": {"type": kind, "session_id": sid_, "payload": payload}})
-            threading.Thread(target=push).start()
-            return {"jsonrpc": "2.0", "id": rid, "result": {"status": "streaming"}}
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}
-
-
-@pytest.fixture
-def gateway(monkeypatch):
-    fake = _Gateway()
-    server = types.ModuleType("tui_gateway.server")
-    server.dispatch = fake.dispatch
-    package = types.ModuleType("tui_gateway")
-    package.server = server
-    monkeypatch.setitem(sys.modules, "tui_gateway", package)
-    monkeypatch.setitem(sys.modules, "tui_gateway.server", server)
-    return fake
-
-
-@async_test
-async def test_adapter_resumes_a_customer_session_with_root_id_and_profile_and_never_swaps_in_the_tip(gateway):
-    adapter = GatewayAdapter()
-    ref = SessionRef(profile="black-cow", hermes_session_id=sid(1))
-    events = [e async for e in adapter.run_turn(TurnRequest(ref, "dlv_1", "승인"))]
-    assert events[-1]["type"] == "completed"
-    resumes = [r for r in gateway.requests if r["method"] == "session.resume"]
-    assert [r["params"] for r in resumes] == [{"session_id": sid(1), "profile": "black-cow"}]  # 뿌리 id 그대로 + 프로필
-    assert not [r for r in gateway.requests if r["method"] in ("session.create", "session.history")]
-    submit = [r for r in gateway.requests if r["method"] == "prompt.submit"][0]
-    assert submit["params"]["session_id"] == "rt_new"  # 런타임 id로만 제출(tip id를 저장 id처럼 쓰지 않는다)

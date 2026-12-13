@@ -1,0 +1,47 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 21,
+      "method": "profiles.list",
+      "params": {
+        "include_sessions": false
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 21,
+    "result": {
+      "profiles": [
+        {
+          "name": "default",
+          "path": "$HERMES_HOME",
+          "is_default": true,
+          "model": "model-example-1",
+          "provider": "example-provider",
+          "description": "",
+          "display_name": "",
+          "skill_count": 12,
+          "has_avatar": false
+        },
+        {
+          "name": "atlas",
+          "path": "$HERMES_HOME/profiles/atlas",
+          "is_default": false,
+          "model": "model-example-1",
+          "provider": "example-provider",
+          "description": "프론트엔드 개발자",
+          "display_name": "Atlas",
+          "skill_count": 12,
+          "has_avatar": false
+        }
+      ],
+      "bot_mode_protocol": true,
+      "install_id": "inst_example_2"
+    }
+  }
+}

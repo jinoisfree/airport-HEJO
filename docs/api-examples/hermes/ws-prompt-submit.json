@@ -2,25 +2,32 @@
   "method": "WS",
   "path": "/api/ws",
   "request": {
-    "query": {
-      "token": "tok_example_1"
-    },
     "body": {
       "jsonrpc": "2.0",
-      "id": "r3",
+      "id": 7,
       "method": "prompt.submit",
       "params": {
-        "session_id": "sess_rt_1",
-        "text": "프리뷰 페이지를 띄워줘"
+        "session_id": "local-example0000000000000001",
+        "text": "프리뷰를 띄워 주세요",
+        "submission_id": "dlv_example_1"
       }
     }
   },
   "status": 200,
   "response": {
     "jsonrpc": "2.0",
-    "id": "r3",
+    "id": 7,
     "result": {
-      "status": "streaming"
+      "admission_id": "adm_example_1",
+      "ref": {
+        "profile_id": "$HERMES_HOME/profiles/atlas",
+        "session_id": "local-example0000000000000001"
+      },
+      "sequence": 1,
+      "status": "queued",
+      "outcome": null,
+      "authority_epoch": 1,
+      "execution_generation": null
     }
   }
 }

@@ -10,6 +10,18 @@ from . import routing, status
 from .store import Store
 
 
+def topic_grant_offered(payload: dict[str, Any]) -> bool:
+    """새 요청은 명시된 session만 인정한다. offers 키 자체가 없는 옛 대기 항목만 기존 동작을 유지한다."""
+    if "offers" not in payload:
+        return True
+    offers = payload["offers"]
+    return isinstance(offers, (list, tuple)) and "session" in offers
+
+
+def approval_choices(payload: dict[str, Any]) -> list[str]:
+    """대기 항목의 `choices`(계약 5절): `session`이 있으면 세 개, 없으면 `allow_once`·`deny` 두 개."""
+    return ["allow_once", "allow_always_topic", "deny"] if topic_grant_offered(payload) else ["allow_once", "deny"]
+
 class Views:
     def __init__(self, store: Store):
         self.store = store
@@ -89,7 +101,7 @@ class Views:
                 "command": payload.get("command", ""),
                 "description": payload.get("description", ""),
                 "pattern_key": payload.get("pattern_key"),
-                "choices": ["allow_once", "allow_always_topic", "deny"],
+                "choices": approval_choices(payload),
             })
         else:
             base["questions"] = payload.get("questions", [])

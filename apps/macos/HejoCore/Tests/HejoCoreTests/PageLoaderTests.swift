@@ -391,7 +391,7 @@ struct PageLoaderFactoryTests {
         let example = try ExampleFiles.load("plugin", "messages-list-ok.json")
         let server = MockServer()
         server.stub(example.mockOutcome())
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let loader = PageLoader.messages(client: client, topicID: "topic_example_5")
         await loader.loadInitial()
         var state = await loader.state
@@ -411,7 +411,7 @@ struct PageLoaderFactoryTests {
         let projects = try ExampleFiles.load("plugin", "projects-list-ok.json")
         let server = MockServer()
         server.stub(projects.mockOutcome())
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let projectLoader = PageLoader.projects(client: client)
         await projectLoader.loadInitial()
         await projectLoader.loadBelow()
@@ -421,7 +421,7 @@ struct PageLoaderFactoryTests {
         let topics = try ExampleFiles.load("plugin", "topics-list-ok.json")
         let topicServer = MockServer()
         topicServer.stub(topics.mockOutcome())
-        let topicClient = PluginClient(credential: .sessionToken("tok_example_1"), transport: topicServer.transport)
+        let topicClient = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: topicServer.transport)
         let topicLoader = PageLoader.topics(client: topicClient, projectID: "proj_example_4", filter: .active, includeArchived: true)
         await topicLoader.loadInitial()
         let state = await topicLoader.state
@@ -440,7 +440,7 @@ struct PageLoaderFactoryTests {
         server.stub { request in
             request.queryItems["after"] != nil ? expired.mockOutcome() : ok.mockOutcome()
         }
-        let client = PluginClient(credential: .sessionToken("tok_example_1"), transport: server.transport)
+        let client = PluginClient(credential: .sessionCookie("hermes_session_at=tok_example_1"), transport: server.transport)
         let loader = PageLoader.projects(client: client)
         await loader.loadInitial()
         await loader.loadBelow()

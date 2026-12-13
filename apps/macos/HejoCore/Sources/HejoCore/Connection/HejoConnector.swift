@@ -17,7 +17,7 @@ public struct AuthRequirement: Sendable, Equatable {
     }
 
     public let mode: AuthMode
-    /// 게이트 모드의 로그인 방식 목록(루프백이면 빈 목록).
+    /// 로그인 방식 목록.
     public let providers: [AuthProvider]
     public let reason: Reason
 }
@@ -44,7 +44,7 @@ public struct ConnectionResult: Sendable {
     public let clients: HejoClients?
 }
 
-/// 감지 → 저장된 인증 정보 확인 → (루프백이면) 토큰 읽기 → 플러그인 확인을 한 번에 하는 진입점.
+/// 감지 → 게이트(비밀번호 로그인) 확인 → 저장된 인증 정보 확인 → 플러그인 확인을 한 번에 하는 진입점.
 /// 한 번의 `connect()`는 각 단계를 한 번씩만 시도하며, 실패는 숨기지 않고 `ConnectionState`에 담는다.
 public struct HejoConnector: Sendable {
     public let baseURL: URL
@@ -106,39 +106,26 @@ public struct HejoConnector: Sendable {
     // MARK: 내부
 
     private func resolve(status: HermesStatus) async throws -> ConnectionResult {
-        let mode = status.authMode
+        // 비밀번호 로그인만 지원한다(계약 1.2절): 게이트가 꺼진 Hermes에는 어떤 인증 경로도 시도하지 않는다.
+        guard status.authRequired else { return Self.disconnected(.passwordLoginRequired) }
+        let mode = AuthMode.gatedLogin
         let stored = try store.load()
-        var credential = stored.flatMap { Self.credential($0, matches: mode) ? $0 : nil }
+        var credential = stored
         var reason: AuthRequirement.Reason = .noCredential
 
         if let current = credential {
-            switch try await verify(current, mode: mode) {
+            switch try await verify(current) {
             case .ok: break
             case .rejected:
                 credential = nil
                 reason = .credentialRejected
             }
-        } else if stored != nil {
-            reason = .credentialRejected
         }
 
         if credential == nil {
-            switch mode {
-            case .loopbackToken:
-                // 루프백 모드의 토큰은 서버가 다시 시작하면 바뀐다. 페이지에서 다시 읽는 것이 정해진 복구 방법이다.
-                let fresh = try await HermesClient(baseURL: baseURL, credential: nil, transport: transport).fetchSessionToken()
-                switch try await verify(fresh, mode: mode) {
-                case .ok:
-                    try store.save(fresh)
-                    credential = fresh
-                case .rejected:
-                    return Self.authRequired(mode: mode, providers: [], reason: .credentialRejected)
-                }
-            case .gatedLogin:
-                if reason == .credentialRejected { try store.delete() }
-                let providers = try await HermesClient(baseURL: baseURL, credential: nil, transport: transport).authProviders()
-                return Self.authRequired(mode: mode, providers: providers, reason: reason)
-            }
+            if reason == .credentialRejected { try store.delete() }
+            let providers = try await HermesClient(baseURL: baseURL, credential: nil, transport: transport).authProviders()
+            return Self.authRequired(mode: mode, providers: providers, reason: reason)
         }
 
         let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: transport)
@@ -156,20 +143,13 @@ public struct HejoConnector: Sendable {
     private enum Verdict { case ok, rejected }
 
     /// 401은 `.rejected`, 그 밖의 오류(403·연결 실패)는 그대로 던진다.
-    private func verify(_ credential: HermesCredential, mode: AuthMode) async throws -> Verdict {
+    private func verify(_ credential: HermesCredential) async throws -> Verdict {
         let hermes = HermesClient(baseURL: baseURL, credential: credential, transport: transport)
         do {
-            try await hermes.verifyAuthentication(mode: mode)
+            try await hermes.verifyAuthentication()
             return .ok
         } catch HejoError.unauthorized {
             return .rejected
-        }
-    }
-
-    private static func credential(_ credential: HermesCredential, matches mode: AuthMode) -> Bool {
-        switch (credential, mode) {
-        case (.sessionToken, .loopbackToken), (.sessionCookie, .gatedLogin): return true
-        default: return false
         }
     }
 

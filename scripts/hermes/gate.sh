@@ -2,7 +2,8 @@
 # 게이트 모드(다른 Mac에서 Tailscale HTTPS로 접속) 켜기·끄기·점검. 비밀번호·해시·호스트 이름을 화면·로그에 남기지 않는다.
 #   bash scripts/hermes/gate.sh hash
 #   bash scripts/hermes/gate.sh enable --credentials-file <파일(권한 600)>
-#   bash scripts/hermes/gate.sh disable | status | probe
+#   bash scripts/hermes/gate.sh status | probe
+#   (disable 은 거부한다: HEJO는 비밀번호 로그인만 지원한다. 노출 중단은 service.sh uninstall, 전체 되돌리기는 rollback.sh)
 # 설정은 우리 LaunchAgent 프로세스에만 환경 변수로 준다($HERMES_HOME/hejo_app/gate.env). config.yaml·Tailscale 설정은 바꾸지 않는다.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -141,14 +142,13 @@ for k, v in (("HERMES_DASHBOARD_PUBLIC_URL", url), ("HERMES_DASHBOARD_BASIC_AUTH
 }
 
 cmd_disable() {
-  rm -f "$GATE_ENV"
-  echo "gate.env 삭제됨"
-  # 서비스가 등록돼 있으면 루프백 모드로 다시 등록한다(등록이 없으면 건드리지 않는다).
-  if launchctl print "gui/$(id -u)/$HEJO_SERVICE_LABEL" >/dev/null 2>&1; then
-    bash "$SCRIPT_DIR/service.sh" install
-  else
-    echo "서비스가 등록돼 있지 않아 다시 등록하지 않았다"
-  fi
+  # 게이트를 끄는 것은 지원하지 않는다: HEJO는 비밀번호 로그인(게이트 모드)만 지원하고(계약 1.2절) 앱은 게이트가 꺼진 Hermes에 접속하지 않는다.
+  # 게이트 없이 서비스를 다시 등록하면 인증 없는 웹앱만 남는다. 노출을 멈추려면 서비스를 내리고, 전체 되돌리기는 rollback.sh를 쓴다.
+  echo "거부: HEJO는 비밀번호 로그인(게이트 모드)만 지원하므로 게이트를 끄지 않는다(아무것도 바꾸지 않았다)." >&2
+  echo "  웹앱 노출을 멈추려면: bash scripts/hermes/service.sh uninstall" >&2
+  echo "  HEJO를 모두 되돌리려면: bash scripts/hermes/rollback.sh --yes" >&2
+  echo "  자격을 바꾸려면: bash scripts/hermes/gate.sh enable --credentials-file <새 파일>" >&2
+  return 2
 }
 
 cmd_enable() {
@@ -175,10 +175,13 @@ cmd_enable() {
   mkdir -p "$HERMES_HOME/hejo_app"
   tmp=$(mktemp "$HERMES_HOME/hejo_app/.gate.env.XXXXXX")
   chmod 600 "$tmp"
-  local old=
-  [ -f "$GATE_ENV" ] && old="$GATE_ENV"
+  local old= backup=
+  if [ -f "$GATE_ENV" ]; then
+    old="$GATE_ENV"
+    backup=$(mktemp "$HERMES_HOME/hejo_app/.gate.env.prev.XXXXXX"); chmod 600 "$backup"; cp -p "$GATE_ENV" "$backup"
+  fi
   if ! render_gate_env "$cred" "$url" "$old" > "$tmp"; then
-    rm -f "$tmp"; exit 1
+    rm -f "$tmp" ${backup:+"$backup"}; exit 1
   fi
   mv -f "$tmp" "$GATE_ENV"
   chmod 600 "$GATE_ENV"
@@ -202,10 +205,19 @@ cmd_enable() {
   fi
   if [ -n "$fail" ]; then
     echo "실패: $fail" >&2
-    echo "자동 되돌림: gate.sh disable" >&2
-    cmd_disable >&2 || echo "되돌림도 실패했다. 직접: bash scripts/hermes/gate.sh disable" >&2
+    # 자동 되돌림(루프백 서비스는 만들지 않는다): 이전 게이트 설정이 있었으면 그것으로 되돌려 다시 등록하고, 없었으면 서비스를 내린다.
+    if [ -n "$backup" ]; then
+      echo "자동 되돌림: 이전 gate.env 로 복원하고 서비스를 다시 등록한다" >&2
+      mv -f "$backup" "$GATE_ENV"; chmod 600 "$GATE_ENV"
+      bash "$SCRIPT_DIR/service.sh" install >&2 || echo "다시 등록도 실패했다. 직접: bash scripts/hermes/service.sh install" >&2
+    else
+      echo "자동 되돌림: 새 gate.env 를 지우고 서비스를 내린다(게이트 없는 서비스는 두지 않는다)" >&2
+      rm -f "$GATE_ENV"
+      bash "$SCRIPT_DIR/service.sh" uninstall >&2 || echo "서비스 해제도 실패했다. 직접: bash scripts/hermes/service.sh uninstall" >&2
+    fi
     exit 1
   fi
+  [ -z "$backup" ] || rm -f "$backup"
   echo "게이트 모드 켜짐: /api/status auth_required=true. 다음: bash scripts/hermes/gate.sh probe"
 }
 
@@ -247,8 +259,8 @@ cmd_probe() {
 case "${1:-}" in
   hash) cmd_hash ;;
   enable) shift; cmd_enable "$@" ;;
-  disable) cmd_disable ;;
+  disable) cmd_disable || exit $? ;;
   status) cmd_status ;;
   probe) cmd_probe ;;
-  *) echo "사용법: gate.sh hash | enable --credentials-file <파일> | disable | status | probe" >&2; exit 2 ;;
+  *) echo "사용법: gate.sh hash | enable --credentials-file <파일> | status | probe (disable 은 거부)" >&2; exit 2 ;;
 esac

@@ -1,14 +1,14 @@
-"""Hermes `tui_gateway` JSON-RPC 프레임 ↔ `TurnEvent`·설정 호출 변환(순수 함수, Hermes import 없음).
+"""Hermes 공유 게이트웨이(`hermes-gateway-v1`) 이벤트 프레임 → `TurnEvent` 변환(순수 함수, Hermes import 없음).
 
-계약 1.5·1.6·2절의 대응을 한 곳에 둔다. 실제 어댑터(`adapter.py`)와 시험용 `FakeHermes`가 같은 변환을 쓰므로
-`docs/api-examples/hermes/`의 프레임으로 이 변환을 시험할 수 있다. 실제 Hermes에서의 동작은 `[미확인 U3]`이다.
+계약 1.5·2절의 대응을 한 곳에 둔다. 실제 어댑터(`adapter.py`)와 시험용 `FakeHermes`가 같은 변환을 쓰므로
+`docs/api-examples/hermes/ws-push-*.json`의 프레임으로 이 변환을 시험할 수 있다.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
-from .runner import RunnerSettings, TurnEvent
+from .runner import TurnEvent
 
 # 계약 1.6절: HEJO 추론 수준 → Hermes `reasoning` 값
 REASONING_TO_HERMES = {"low": "low", "medium": "medium", "high": "high", "max": "max"}
@@ -28,7 +28,7 @@ def usage_from_payload(usage: Any) -> dict[str, int | None] | None:
 
 
 def _usage_total(usage: Any) -> int | None:
-    """Hermes `usage`의 `total`(런타임 세션의 누적 토큰). 0 이상의 정수가 아니면 `None`. 세부 항목은 읽지 않는다."""
+    """Hermes `usage`의 `total`(세션 에이전트의 누적 토큰). 0 이상의 정수가 아니면 `None`. 세부 항목은 읽지 않는다."""
     if not isinstance(usage, dict):
         return None
     total = usage.get("total")
@@ -36,7 +36,7 @@ def _usage_total(usage: Any) -> int | None:
 
 
 def usage_total_from_info(info: Any) -> int | None:
-    """`session.resume` 응답 `info.usage.total`(계약 2절 '턴 토큰 측정' 규칙 2). 없으면 `None`(모름)."""
+    """`session.resume` 스냅숏 `info.usage.total`(계약 2절 '턴 토큰 측정' 규칙 2). 없으면 `None`(모름)."""
     return _usage_total(info.get("usage")) if isinstance(info, dict) else None
 
 
@@ -57,8 +57,8 @@ def activity_kind(name: str) -> str:
 
 
 def _tool_failed(payload: dict[str, Any]) -> bool:
-    """`tool.complete`가 오류 결과를 담았는지. 결과 원문은 보지 않고 오류 표시 키만 본다(`args`·결과는 저장하지 않는다)."""
-    if payload.get("error"):
+    """`tool.complete`가 오류 결과를 담았는지. `is_error`(공유 게이트웨이)와 오류 표시 키만 본다(`args`·결과 원문은 저장하지 않는다)."""
+    if payload.get("is_error") is True or payload.get("error"):
         return True
     result = payload.get("result")
     if isinstance(result, dict):
@@ -71,66 +71,42 @@ def _context(payload: dict[str, Any]) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-class FrameTranslator:
-    """서버가 보낸 프레임 하나를 0개 이상의 `TurnEvent`로 바꾼다.
+APPROVAL_CHOICES = ("once", "session", "always", "deny")
+SINGLE_QUESTION_ID = "q1"  # `clarify.request` 하나는 문항 하나다. 앱이 보는 문항 id는 늘 이것이다
 
-    서버 요청 프레임의 JSON-RPC `id`와 허락의 `request_id`가 다르므로(`request.cancel`은 RPC id를 가리킴)
-    둘의 대응을 기억한다.
+
+class FrameTranslator:
+    """서버가 보낸 이벤트 프레임 하나를 0개 이상의 `TurnEvent`로 바꾼다.
+
+    허락·질문은 이벤트(`approval.request`·`clarify.request`)로 오고 `prompt_id`가 요청 id다. 풀림(`*.settled`)은 HEJO가 답하지 않은
+    요청일 때만 `request_cancelled`가 된다(`answered(prompt_id)`가 참이면 HEJO가 답한 것이라 알릴 것이 없다).
     """
 
-    def __init__(self) -> None:
-        self._rpc_to_request: dict[str, str] = {}
+    def __init__(self, answered: Callable[[str], bool] | None = None) -> None:
+        self._answered = answered or (lambda _prompt_id: False)
+        self._open: set[str] = set()
+        self._running_tool: str | None = None  # 마지막으로 시작했고 아직 끝나지 않은 도구 이름(허락 요청의 도구 이름)
 
     def translate(self, frame: dict[str, Any]) -> list[TurnEvent]:
-        method = frame.get("method")
+        if frame.get("method") != "event":
+            return []
         params = frame.get("params") if isinstance(frame.get("params"), dict) else {}
-        if method == "event":
-            return self._event(params)
-        if method == "approval" and "id" in frame:
-            request_id = str(params.get("request_id") or frame["id"])
-            self._rpc_to_request[str(frame["id"])] = request_id
-            return [{
-                "type": "approval",
-                "request_id": request_id,
-                "tool_name": params.get("tool_name"),
-                "command": params.get("command") or "",
-                "description": params.get("description") or "",
-                "pattern_key": params.get("pattern_key"),
-                "offers": [c for c in (params.get("choices") or []) if c in ("once", "session", "always", "deny")],
-            }]
-        if method == "clarify" and "id" in frame:
-            request_id = str(frame["id"])
-            self._rpc_to_request[request_id] = request_id
-            return [{
-                "type": "question",
-                "request_id": request_id,
-                "questions": [
-                    {
-                        "qid": str(q.get("qid")),
-                        "question": str(q.get("question", "")),
-                        "choices": list(q["choices"]) if isinstance(q.get("choices"), list) else None,
-                        "multi_select": bool(q.get("multi_select", False)),
-                    }
-                    for q in (params.get("questions") or [])
-                    if isinstance(q, dict)
-                ],
-            }]
-        return []
-
-    def _event(self, params: dict[str, Any]) -> list[TurnEvent]:
         kind = params.get("type")
         payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
         if kind == "message.start":
             return [{"type": "started"}]
         if kind == "message.delta":
-            return [{"type": "delta", "text": str(payload.get("text", ""))}]
+            text = payload.get("text")
+            return [{"type": "delta", "text": text}] if isinstance(text, str) and text else []
         if kind in ("tool.start", "tool.complete"):
             name = str(payload.get("name") or "tool")
             key = str(payload.get("tool_id") or f"anon:{name}")
             if kind == "tool.start":
                 state, context = "running", _context(payload)
+                self._running_tool = name
             else:
                 state, context = ("failed" if _tool_failed(payload) else "done"), None
+                self._running_tool = None
             # `args`와 결과 원문은 읽지 않는다(SPEC 4절: 저장·전송하지 않는다).
             return [{"type": "activity", "key": key, "kind": activity_kind(name), "name": name, "context": context, "state": state}]
         if kind == "tool.generating":
@@ -138,40 +114,61 @@ class FrameTranslator:
             return [{"type": "activity", "key": f"gen:{name}", "kind": activity_kind(name), "name": name, "context": None, "state": "running"}]
         if kind in ("thinking.delta", "reasoning.available"):
             return [{"type": "activity", "key": "thinking", "kind": "thinking", "name": "thinking", "context": None, "state": "running"}]
-        if kind == "request.cancel":
-            rpc_id = str(payload.get("id", ""))
+        if kind == "approval.request":
+            prompt_id = str(payload.get("prompt_id") or "")
+            self._open.add(prompt_id)
+            description = str(payload.get("description") or "")
+            choices = payload.get("choices")
             return [{
-                "type": "request_cancelled",
-                "request_id": self._rpc_to_request.get(rpc_id, rpc_id),
-                "reason": str(payload.get("reason") or "cancelled"),
+                "type": "approval",
+                "request_id": prompt_id,
+                # 공유 게이트웨이의 허락 요청에는 도구 이름·패턴 키가 없다(계약 13절). 도구 이름은 바로 앞에 시작한 도구(`tool.start`)에서,
+                # 패턴 키는 위험 패턴 설명(`description`)에서 온다(옛 Hermes도 이 값을 패턴 키로 보냈고 주제 허용 `allow_always_topic`이 이것으로 맞춘다).
+                # Hermes가 두 값을 싣게 되면 그 값을 쓴다.
+                "tool_name": payload.get("tool_name") or self._running_tool,
+                "command": str(payload.get("command") or ""),
+                "description": description,
+                "pattern_key": payload.get("pattern_key") or description or None,
+                "offers": [c for c in choices if c in APPROVAL_CHOICES] if isinstance(choices, list) else [],
             }]
+        if kind == "clarify.request":
+            prompt_id = str(payload.get("prompt_id") or "")
+            self._open.add(prompt_id)
+            choices = payload.get("choices")
+            return [{
+                "type": "question",
+                "request_id": prompt_id,
+                "questions": [{
+                    "qid": SINGLE_QUESTION_ID,  # 한 이벤트에 한 문항이다(요청 id는 `prompt_id`)
+                    "question": str(payload.get("question") or ""),
+                    "choices": [str(c) for c in choices] if isinstance(choices, list) else None,
+                    "multi_select": bool(payload.get("multi_select", False)),
+                }],
+            }]
+        if kind in ("approval.settled", "clarify.settled"):
+            prompt_id = str(payload.get("prompt_id") or "")
+            if prompt_id not in self._open:
+                return []
+            self._open.discard(prompt_id)
+            if self._answered(prompt_id):
+                return []
+            return [{"type": "request_cancelled", "request_id": prompt_id, "reason": "cancelled"}]
+        if kind == "request.cancel":
+            request_id = str(payload.get("id", ""))
+            return [{"type": "request_cancelled", "request_id": request_id, "reason": str(payload.get("reason") or "cancelled")}]
         if kind == "session.usage":
             usage = usage_from_payload(payload.get("usage"))
-            if usage is None:
-                return []
-            return [{"type": "usage", **usage}]
+            return [{"type": "usage", **usage}] if usage is not None else []
         if kind == "message.complete":
             status = payload.get("status")
             if status not in ("complete", "error", "interrupted"):
                 status = "complete"
-            error = payload.get("error")
+            error = payload.get("error") or payload.get("failure_reason") or (payload.get("warning") if status == "error" else None)
             return [{
                 "type": "completed",
                 "status": status,
-                "text": str(payload.get("text", "")),
+                "text": str(payload.get("text") or ""),
                 "error": str(error) if error else None,
                 "usage": usage_from_payload(payload.get("usage")),
             }]
         return []
-
-
-def config_set_calls(settings: RunnerSettings) -> list[tuple[str, str]]:
-    """`RunnerSettings` → Hermes `config.set`의 (key, value) 목록(계약 1.6절). `None` 항목은 부르지 않는다."""
-    calls: list[tuple[str, str]] = []
-    if settings.model is not None:
-        calls.append(("model", f"{settings.model.id} --provider {settings.model.provider}"))
-    if settings.reasoning is not None:
-        calls.append(("reasoning", REASONING_TO_HERMES[settings.reasoning]))
-    if settings.yolo is not None:
-        calls.append(("yolo", "on" if settings.yolo else "off"))
-    return calls

@@ -10,7 +10,7 @@ import asyncio
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from . import CONTRACT_VERSION, PLUGIN_VERSION
 from . import attachments as attachments_mod, workspace as workspace_mod
@@ -96,11 +96,13 @@ def build_runtime(
     customers: CustomerSessionReader | None = None,
     poll: bool = False,
     poll_seconds: float | None = None,
+    hermes_status: Callable[[], dict[str, Any]] | None = None,
 ) -> Runtime:
     """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다.
 
     `customers`는 고객 세션 읽기 구현(10단계). 없으면 고객 채널 발견·가져오기를 하지 않는다. `poll`이 참이면 첫 `get_runtime()`에서
-    주기 작업이 시작된다(시험은 거짓으로 두고 `runtime.customers.run_once()`를 직접 부른다)."""
+    주기 작업이 시작된다(시험은 거짓으로 두고 `runtime.customers.run_once()`를 직접 부른다). `hermes_status`는 `GET /health`의
+    `hermes`(계약 6절)를 주는 함수다. 없으면 `runner.compat_report`, 그것도 없으면 `unknown`."""
     clock = clock or SystemClock()
     store = Store(db_path_for(home), clock)
     bus = EventBus(store, retention=retention)
@@ -111,6 +113,7 @@ def build_runtime(
     service = Service(
         store=store, bus=bus, views=views, runner=runner, admin=admin, engine=engine, announcer=announcer,
         templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION, customers=sync,
+        hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
@@ -119,6 +122,10 @@ def build_runtime(
         engine.recover()
     return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
                    keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None)
+
+
+def _unknown_hermes() -> dict[str, Any]:
+    return {"status": "unknown", "version": None, "missing": []}
 
 
 _lock = threading.Lock()
@@ -154,10 +161,18 @@ def get_runtime() -> Runtime:
         if _current is None and _factory is not None:
             _current = _factory()
         if _current is None:
-            from .adapter import GatewayAdapter, HermesCustomerSessions, process_hermes_home  # 어댑터만 Hermes를 (지연) import한다
+            # 어댑터만 Hermes를 (지연) import한다(계약 2절). 시작 때 필수 공개 import와 버전을 확인한다(계약 1.7절).
+            from .adapter import GatewayRunner, process_hermes_home
+            from .customer_reader import PersistenceCustomerSessions
+            from .hermes_admin import HermesAdminAdapter
+            from .hermes_gateway import GatewayPool, HermesCompat
 
-            adapter = GatewayAdapter()
-            _current = build_runtime(process_hermes_home(), adapter, adapter, customers=HermesCustomerSessions(), poll=True)
+            compat = HermesCompat()
+            compat.check_imports()
+            compat.read_version()
+            pool = GatewayPool(compat=compat)
+            _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
+                                     customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current

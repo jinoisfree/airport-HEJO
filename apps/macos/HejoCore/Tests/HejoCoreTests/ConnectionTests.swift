@@ -4,14 +4,12 @@ import Testing
 
 @testable import HejoCore
 
-// 보호하는 계약: AC10 주소 자동 감지·로그인·키체인 저장, 계약 1.2절 인증 모드(루프백 토큰 / 게이트 쿠키), 401·403·연결 실패의 구별.
+// 보호하는 계약: AC10 주소 자동 감지·로그인·키체인 저장, 계약 1.2절 인증(비밀번호 로그인 쿠키만, 게이트가 꺼진 Hermes는 안내 오류), 401·403·연결 실패의 구별.
 
-private let loopbackStatus = "{\"version\":\"0.21.5\",\"auth_required\":false,\"profiles\":[\"default\"]}"
+private let gateOffStatus = "{\"version\":\"0.21.5\",\"auth_required\":false,\"profiles\":[\"default\"]}"
 private let gatedStatus = "{\"version\":\"0.21.5\",\"auth_required\":true,\"profiles\":[\"default\"]}"
-private let indexHTML = "<html><script>window.__HERMES_SESSION_TOKEN__=\"tok_example_2\";</script></html>"
 private let healthJSON = "{\"plugin\":\"hejo_app\",\"version\":\"1.0.0\",\"contract_version\":\"1\",\"schema_version\":1,\"db_epoch\":\"a1b2\"}"
 private let providersJSON = "{\"providers\":[{\"name\":\"example-password\",\"display_name\":\"Example Password\",\"supports_password\":true}]}"
-private let profilesJSON = "{\"profiles\":[{\"name\":\"default\",\"is_default\":true}]}"
 private let meJSON = "{\"user_id\":\"user_example_1\"}"
 
 @Suite("HermesDiscovery", .serialized)
@@ -20,13 +18,13 @@ struct HermesDiscoveryTests {
     func defaultAddressAndRequest() async throws {
         #expect(HermesDiscovery.defaultBaseURL.absoluteString == "http://127.0.0.1:9119")
         let server = MockServer()
-        server.stub(.json(200, loopbackStatus))
+        server.stub(.json(200, gateOffStatus))
         let result = await HermesDiscovery(transport: server.transport).probe()
         #expect(result == .connectable(HermesStatus(version: "0.21.5", authRequired: false, profiles: ["default"])))
         let request = try #require(server.requests.first)
         #expect(request.method == "GET" && request.path == "/api/status")
         #expect(request.url.host == "127.0.0.1" && request.url.port == 9119)
-        #expect(request.header("X-Hermes-Session-Token") == nil && request.header("Cookie") == nil)
+        #expect(request.header("Cookie") == nil)
     }
 
     @Test("게이트 모드(auth_required: true)는 인증 필요")
@@ -35,7 +33,7 @@ struct HermesDiscoveryTests {
         server.stub(.json(200, gatedStatus))
         let result = await HermesDiscovery(transport: server.transport).probe()
         guard case .authRequired(let status?) = result else { Issue.record("\(result)"); return }
-        #expect(status.authMode == .gatedLogin)
+        #expect(status.authRequired)
     }
 
     @Test("상태 점검이 401이면 인증 필요, 403이면 권한 문제로 연결 실패 쪽에 담긴다")
@@ -76,8 +74,8 @@ struct CredentialStoreTests {
     func inMemoryRoundTrip() throws {
         let store = InMemoryCredentialStore()
         #expect(try store.load() == nil)
-        try store.save(.sessionToken("tok_example_1"))
-        #expect(try store.load() == .sessionToken("tok_example_1"))
+        try store.save(.sessionCookie("hermes_session_at=tok_example_1"))
+        #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_1"))
         try store.save(.sessionCookie("hermes_session_at=tok_example_1"))
         #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_1"))
         try store.delete()
@@ -97,7 +95,7 @@ struct CredentialStoreTests {
 
     @Test("자격 값은 문자열로 찍어도 드러나지 않고, 저장 형식은 값을 그대로 보존한다")
     func credentialIsRedactedButRoundTrips() throws {
-        let credential = HermesCredential.sessionToken("tok_example_1")
+        let credential = HermesCredential.sessionCookie("hermes_session_at=tok_example_1")
         #expect(!String(describing: credential).contains("tok_example_1"))
         #expect(!String(reflecting: credential).contains("tok_example_1"))
         let decoded = try JSONDecoder().decode(HermesCredential.self, from: JSONEncoder().encode(credential))
@@ -109,11 +107,10 @@ struct CredentialStoreTests {
 private final class FakeHermes: @unchecked Sendable {
     let server = MockServer()
     private let lock = NSLock()
-    var validToken: String? = "tok_example_2"
     var validCookie: String? = "hermes_session_at=tok_example_1"
     var gated: Bool
     var pluginInstalled = true
-    var forbidProfiles = false
+    var forbidMe = false
 
     init(gated: Bool) {
         self.gated = gated
@@ -121,17 +118,12 @@ private final class FakeHermes: @unchecked Sendable {
     }
 
     private func respond(_ request: RecordedRequest) -> MockOutcome {
-        let token = request.header("X-Hermes-Session-Token")
         let cookie = request.header("Cookie")
-        let authorized = gated ? (cookie != nil && cookie == validCookie) : (token != nil && token == validToken)
+        let authorized = gated && cookie != nil && cookie == validCookie
         switch (request.method, request.path) {
-        case ("GET", "/api/status"): return .json(200, gated ? gatedStatus : loopbackStatus)
-        case ("GET", "/"):
-            return .response(status: 200, headers: ["Content-Type": "text/html"], body: Data(indexHTML.utf8))
-        case ("GET", "/api/profiles"):
-            if forbidProfiles { return .json(403, "{\"detail\":\"forbidden\"}") }
-            return authorized ? .json(200, profilesJSON) : .json(401, "{\"detail\":\"Unauthorized\"}")
+        case ("GET", "/api/status"): return .json(200, gated ? gatedStatus : gateOffStatus)
         case ("GET", "/api/auth/me"):
+            if forbidMe { return .json(403, "{\"detail\":\"forbidden\"}") }
             return authorized ? .json(200, meJSON) : .json(401, "{\"error\":\"unauthenticated\",\"detail\":\"Unauthorized\"}")
         case ("GET", "/api/auth/providers"): return .json(200, providersJSON)
         case ("POST", "/auth/password-login"):
@@ -158,47 +150,22 @@ struct HejoConnectorTests {
         HejoConnector(transport: fake.server.transport, credentialStore: store)
     }
 
-    @Test("루프백: 저장된 토큰이 없으면 페이지에서 읽어 인증을 확인하고 저장한 뒤 연결된다")
-    func loopbackFreshToken() async throws {
+    @Test("게이트가 꺼진 Hermes(auth_required: false)에는 어떤 인증 경로도 시도하지 않고 비밀번호 로그인 안내 오류로 멈춘다(계약 1.2절)")
+    func gateOffIsPasswordLoginRequired() async throws {
         let fake = FakeHermes(gated: false)
-        let store = InMemoryCredentialStore()
+        let store = InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))
         let result = await connector(fake, store).connect()
-        guard case .connected(let info) = result.state else { Issue.record("\(result.state)"); return }
-        #expect(info == ConnectionInfo(hermesVersion: "0.21.5", authMode: .loopbackToken, pluginVersion: "1.0.0"))
-        #expect(try store.load() == .sessionToken("tok_example_2"))
-        #expect(fake.paths() == ["GET /api/status", "GET /", "GET /api/profiles", "GET /api/plugins/hejo_app/health"])
-        #expect(result.clients != nil)
-        // 플러그인 호출에도 같은 토큰이 실린다(인증 공유, 계약 1.2절).
-        #expect(fake.server.requests.last?.header("X-Hermes-Session-Token") == "tok_example_2")
-    }
-
-    @Test("루프백: 저장된 토큰이 유효하면 페이지를 다시 읽지 않는다")
-    func loopbackStoredTokenIsReused() async throws {
-        let fake = FakeHermes(gated: false)
-        let store = InMemoryCredentialStore(.sessionToken("tok_example_2"))
-        let result = await connector(fake, store).connect()
-        guard case .connected = result.state else { Issue.record("\(result.state)"); return }
-        #expect(!fake.paths().contains("GET /"))
-    }
-
-    @Test("루프백: 서버가 다시 시작해 토큰이 바뀌면(401) 페이지에서 새 토큰을 읽어 교체한다")
-    func loopbackStaleTokenIsRefreshed() async throws {
-        let fake = FakeHermes(gated: false)
-        let store = InMemoryCredentialStore(.sessionToken("tok_old_1"))
-        let result = await connector(fake, store).connect()
-        guard case .connected = result.state else { Issue.record("\(result.state)"); return }
-        #expect(try store.load() == .sessionToken("tok_example_2"))
-        #expect(fake.paths().filter { $0 == "GET /api/profiles" }.count == 2)
-    }
-
-    @Test("루프백: 새 토큰도 거부되면 인증 필요(거부됨)")
-    func loopbackFreshTokenRejected() async {
-        let fake = FakeHermes(gated: false)
-        fake.validToken = "tok_never_1"
-        let result = await connector(fake, InMemoryCredentialStore()).connect()
-        guard case .authRequired(let requirement) = result.state else { Issue.record("\(result.state)"); return }
-        #expect(requirement.mode == .loopbackToken && requirement.reason == .credentialRejected)
+        #expect(result.state == .disconnected(.passwordLoginRequired))
         #expect(result.clients == nil)
+        #expect(fake.paths() == ["GET /api/status"])  // HTML 토큰 읽기·프로필 조회·플러그인 호출이 없다
+        #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_1"))  // 저장된 쿠키는 건드리지 않는다
+        #expect(HejoError.passwordLoginRequired.description == "Hermes에서 비밀번호 로그인을 켜야 합니다")
+    }
+
+    @Test("옛 루프백 세션 토큰이 키체인 형식으로 남아 있으면 없는 인증 정보로 본다(복호 실패로 연결을 막지 않는다)")
+    func legacyLoopbackTokenJSONIsIgnored() throws {
+        let legacy = Data("{\"sessionToken\":{\"_0\":\"tok_old_1\"}}".utf8)
+        #expect((try? JSONDecoder().decode(HermesCredential.self, from: legacy)) == nil)
     }
 
     @Test("게이트: 저장된 쿠키가 없으면 로그인 방식 목록과 함께 인증 필요(저장 없음)")
@@ -240,32 +207,32 @@ struct HejoConnectorTests {
         #expect(try store.load() == .sessionCookie("hermes_session_at=tok_example_1"))
         let health = try #require(fake.server.requests.last)
         #expect(health.header("Cookie") == "hermes_session_at=tok_example_1")
-        #expect(health.header("X-Hermes-Session-Token") == nil)
+        #expect(health.header("Cookie") == "hermes_session_at=tok_example_1")
     }
 
-    @Test("연결 거부는 연결 끊김, 프로필 목록 403은 권한 문제(연결 끊김에 담긴 forbidden), 플러그인 미활성은 따로 구별된다")
+    @Test("연결 거부는 연결 끊김, 인증 확인 403은 권한 문제(연결 끊김에 담긴 forbidden), 플러그인 미활성은 따로 구별된다")
     func disconnectedReasonsAreDistinct() async {
         let refused = MockServer()
         refused.stub(.failure(.cannotConnectToHost))
         let r1 = await HejoConnector(transport: refused.transport, credentialStore: InMemoryCredentialStore()).connect()
         #expect(r1.state == .disconnected(.connectionFailed(.refused)))
 
-        let forbidden = FakeHermes(gated: false)
-        forbidden.forbidProfiles = true
-        let r2 = await connector(forbidden, InMemoryCredentialStore(.sessionToken("tok_example_2"))).connect()
+        let forbidden = FakeHermes(gated: true)
+        forbidden.forbidMe = true
+        let r2 = await connector(forbidden, InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))).connect()
         guard case .disconnected(.forbidden) = r2.state else { Issue.record("\(r2.state)"); return }
 
-        let noPlugin = FakeHermes(gated: false)
+        let noPlugin = FakeHermes(gated: true)
         noPlugin.pluginInstalled = false
-        let r3 = await connector(noPlugin, InMemoryCredentialStore(.sessionToken("tok_example_2"))).connect()
+        let r3 = await connector(noPlugin, InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))).connect()
         #expect(r3.state == .disconnected(.pluginNotEnabled))
         #expect(r1.clients == nil && r2.clients == nil && r3.clients == nil)
     }
 
     @Test("연결 해제는 저장된 인증 정보를 지운다")
     func disconnectClearsCredential() throws {
-        let store = InMemoryCredentialStore(.sessionToken("tok_example_2"))
-        try connector(FakeHermes(gated: false), store).disconnect()
+        let store = InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1"))
+        try connector(FakeHermes(gated: true), store).disconnect()
         #expect(try store.load() == nil)
     }
 }

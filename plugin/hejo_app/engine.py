@@ -22,7 +22,7 @@ from .events import EventBus
 from .ids import new_id
 from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerAttachment, SessionRef, TurnRequest
 from .store import Store
-from .views import Views
+from .views import Views, topic_grant_offered
 
 log = logging.getLogger("hejo_app")
 
@@ -446,9 +446,10 @@ class Engine:
         key = ev.get("pattern_key") or ev.get("tool_name")
         payload = {
             "tool_name": ev.get("tool_name"), "command": ev.get("command", ""), "description": ev.get("description", ""),
-            "pattern_key": ev.get("pattern_key"), "offers": ev.get("offers") or ["once", "session", "always", "deny"],
+            "pattern_key": ev.get("pattern_key"), "offers": ev.get("offers") or [],
         }
-        granted = bool(key) and self.store.one("SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)) is not None
+        # 한 번만 허락하게 한 요청(선택지에 `session` 없음)은 기록된 주제 허용이 있어도 사람에게 묻는다(REQ-HV15-09 AC-03).
+        granted = bool(key) and topic_grant_offered(payload) and self.store.one("SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)) is not None
         pending_id = new_id("pending")
         now = self.store.now_ts()
         if granted:

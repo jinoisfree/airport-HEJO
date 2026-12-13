@@ -126,9 +126,12 @@ struct ArchivedTopic: Equatable, Sendable, Identifiable {
 struct ServerStatusInfo: Equatable, Sendable {
     var hermesVersion: String
     var contractVersion: String
-    /// 로그인 모드: 예 `loopback`·`gate`.
+    /// 로그인 모드: 비밀번호 로그인(`gate`)만 지원한다(계약 1.2절).
     var loginMode: String
+    /// Hermes 호환 확인(플러그인 `/health`의 `hermes`, 계약 6절)을 화면 글로 옮긴 것. 맞지 않으면 빠진 항목을 함께 보인다.
+    var hermesCompat: String = "—"
 }
+
 
 /// 설정 서버 호출 오류. 어댑터가 HejoError를 이 값으로 바꾼다.
 enum SettingsAPIError: Error, Equatable, Sendable {

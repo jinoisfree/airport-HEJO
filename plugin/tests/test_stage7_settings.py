@@ -225,14 +225,22 @@ async def test_model_null_is_rejected_for_unknown_profile_validation_first(herme
 
 
 @async_test
-async def test_no_put_config_path_ever_sends_a_model_key_to_hermes(hermes_home, hermes_app):
-    """구조 시험: 실제 어댑터가 `PUT /api/config`로 보낸 모든 본문에 `model` 키가 없다(모델 변경, 추론·승인 변경, 같은 모델 다시 보내기,
-    확인 필요, 모델 null 거절, 추론 null을 모두 거친다). 가짜 Hermes HTTP 앱이 받은 본문으로 단정한다."""
-    from hejo_app.adapter import GatewayAdapter
+async def test_no_put_config_path_ever_sends_a_model_key_to_hermes(hermes_home, tmp_path, monkeypatch, gateway_pool):
+    """구조 시험: 실제 관리 어댑터가 프로필 `config.yaml`에 쓴 모든 내용에서 `model` 섹션이 바뀌지 않는다(모델 변경, 추론·승인 변경, 같은 모델 다시
+    보내기, 확인 필요, 모델 null 거절, 추론 null을 모두 거친다). 공개 `hermes_cli.config` 대역이 받은 쓰기로 단정한다."""
+    from hejo_app.hermes_admin import HermesAdminAdapter
+    from test_hermes_admin import PublicModules
+
+    public = PublicModules(tmp_path / "hroot")
+    public.install(monkeypatch)
+    path = str(public.root / "profiles" / "atlas" / "config.yaml")
+    original = {"provider": "example-provider", "default": "model-example-1", "base_url": "http://127.0.0.1:1"}
+    public.configs[path] = {"model": dict(original)}
+    admin = HermesAdminAdapter(gateway_pool)
 
     class Bridged(FakeHermes):
-        def update_config(self, profile, patch):  # 서비스가 낸 patch를 실제 어댑터로 HTTP 앱에 보낸다
-            GatewayAdapter().update_config(profile, patch)
+        def update_config(self, profile, patch):  # 서비스가 낸 patch를 실제 관리 어댑터로 쓴다
+            admin.update_config(profile, patch)
             super().update_config(profile, patch)
 
     fake = Bridged.with_team()
@@ -251,10 +259,10 @@ async def test_no_put_config_path_ever_sends_a_model_key_to_hermes(hermes_home, 
         assert (await put_config(env, "atlas", model=None)).status_code == 400
         assert (await put_config(env, "atlas", model=None, reasoning="max")).status_code == 400
         await env.ok(await put_config(env, "atlas"))
-    puts = [item for item in hermes_app["seen"] if item[0] == "PUT /api/config"]
-    assert len(puts) == 5 and len(fake.calls_of("update_config")) == 5  # 추론·승인이 있는 요청만 나갔다
-    for _kind, _profile, body in puts:
-        assert "model" not in body["config"], body
+    writes = [data for p, data in public.writes if p == path]
+    assert len(writes) == 5 and len(fake.calls_of("update_config")) == 5  # 추론·승인이 있는 요청만 나갔다
+    for data in writes:
+        assert data["model"] == original, data  # model 섹션은 한 번도 바뀌지 않았다
     assert len(fake.calls_of("set_model")) == 3  # 모델 변경은 set_model만(변경 1 + 확인 필요 시도 1 + 확인 후 1)
 
 
@@ -488,121 +496,3 @@ async def test_unarchive_on_a_never_archived_topic_changes_nothing_and_unknown_t
 
 
 # -- 어댑터: 실제 Hermes 라우터 모양에 맞춘 호출 ------------------------------------------------------------------------------
-def _fake_hermes_app(state: dict):
-    app = FastAPI()
-
-    @app.get("/api/config")
-    async def get_config(profile: str = ""):
-        state.setdefault("seen", []).append(("GET /api/config", profile))
-        return state["config"]  # 실제처럼 `model`은 문자열로 납작하다
-
-    @app.get("/api/model/auxiliary")
-    async def aux(profile: str = ""):
-        state["seen"].append(("GET /api/model/auxiliary", profile))
-        return {"tasks": [], "main": state["main"]}
-
-    @app.post("/api/model/set")
-    async def model_set(request: Request, profile: str = ""):
-        body = await request.json()
-        state["seen"].append(("POST /api/model/set", profile, body))
-        if body["model"] in state.get("expensive", ()) and not body["confirm_expensive_model"]:
-            return {"ok": False, "scope": "main", "provider": body["provider"], "model": body["model"],
-                    "confirm_required": True, "confirm_message": WARNING}  # 실제 Hermes: HTTP 200
-        return state.get("model_set_result", {"ok": True, "scope": "main", "provider": body["provider"], "model": body["model"]})
-
-    @app.put("/api/config")
-    async def put_config_route(request: Request, profile: str = ""):
-        state["seen"].append(("PUT /api/config", profile, await request.json()))
-        return {"ok": True}
-
-    return app
-
-
-@pytest.fixture
-def hermes_app(monkeypatch):
-    import sys
-    import types
-
-    state: dict = {"config": {}, "main": {"provider": "", "model": ""}, "seen": []}
-    module = types.ModuleType("hermes_cli.web_server")
-    module.app = _fake_hermes_app(state)
-    monkeypatch.setitem(sys.modules, "hermes_cli", types.ModuleType("hermes_cli"))
-    monkeypatch.setitem(sys.modules, "hermes_cli.web_server", module)
-    return state
-
-
-def test_adapter_reads_model_from_auxiliary_and_normalizes_reasoning_and_approvals(hermes_app):
-    from hejo_app.adapter import GatewayAdapter
-
-    adapter = GatewayAdapter()
-    cfg = adapter.get_agent_config("atlas")  # 설정이 비어 있으면 Hermes 기본
-    assert (cfg.model, cfg.reasoning, cfg.approvals_mode, cfg.approvals_timeout) == (None, None, "smart", 300)
-    hermes_app["main"] = {"provider": "example-provider", "model": "model-example-1"}
-    hermes_app["config"] = {"model": "model-example-1", "agent": {"reasoning_effort": " High "},
-                            "approvals": {"mode": False, "timeout": 45}}  # 맨 `off`는 YAML에서 False
-    cfg = adapter.get_agent_config("atlas")
-    assert (cfg.model.provider, cfg.model.id) == ("example-provider", "model-example-1")
-    assert cfg.reasoning == "high" and cfg.approvals_mode == "off" and cfg.approvals_timeout == 45
-    hermes_app["config"] = {"agent": {"reasoning_effort": False}, "approvals": {"mode": "bogus", "timeout": True}}
-    cfg = adapter.get_agent_config("atlas")
-    assert cfg.reasoning == "none" and cfg.approvals_mode == "manual" and cfg.approvals_timeout == 300  # Hermes처럼 모르면 manual
-    assert ("GET /api/config", "atlas") in hermes_app["seen"] and ("GET /api/model/auxiliary", "atlas") in hermes_app["seen"]
-
-
-def test_adapter_set_model_sends_main_scope_and_turns_confirm_required_into_the_exception(hermes_app):
-    from hejo_app.adapter import GatewayAdapter
-    from hejo_app.runner import HermesConfirmationRequired
-
-    hermes_app["expensive"] = ["model-example-premium"]
-    adapter = GatewayAdapter()
-    adapter.set_model("atlas", "example-provider", "model-example-2")
-    assert hermes_app["seen"][-1] == ("POST /api/model/set", "atlas", {
-        "scope": "main", "provider": "example-provider", "model": "model-example-2", "confirm_expensive_model": False, "profile": "atlas"})
-    with pytest.raises(HermesConfirmationRequired, match="비용이 높습니다"):
-        adapter.set_model("atlas", "example-provider", "model-example-premium")
-    adapter.set_model("atlas", "example-provider", "model-example-premium", confirm=True)
-    assert hermes_app["seen"][-1][2]["confirm_expensive_model"] is True
-    hermes_app["model_set_result"] = {"ok": False}
-    with pytest.raises(HermesError):
-        adapter.set_model("atlas", "example-provider", "model-example-2")
-
-
-def test_adapter_update_config_sends_a_nested_patch_and_blanks_cleared_keys(hermes_app):
-    from hejo_app.adapter import GatewayAdapter
-
-    adapter = GatewayAdapter()
-    adapter.update_config("atlas", {"approvals": {"mode": "manual", "timeout": 5}, "agent": {"reasoning_effort": "low"}})
-    assert hermes_app["seen"][-1] == ("PUT /api/config", "atlas", {
-        "config": {"approvals": {"mode": "manual", "timeout": 5}, "agent": {"reasoning_effort": "low"}}, "profile": "atlas"})
-    adapter.update_config("atlas", {"agent": {"reasoning_effort": None}})
-    assert hermes_app["seen"][-1][2]["config"] == {"agent": {"reasoning_effort": ""}}  # 지우기 = 빈 값(Hermes 기본), `agent`의 다른 키는 건드리지 않는다
-
-
-@pytest.mark.parametrize("patch", [
-    {"model": None}, {"model": ""}, {"model": {"provider": "example-provider", "default": "model-example-1"}}, {"model": "model-example-1"},
-    {"model": None, "agent": {"reasoning_effort": "low"}}, {"approvals": {"mode": "off"}, "model": None},
-])
-def test_adapter_update_config_never_sends_a_model_key_and_sends_nothing_at_all(hermes_app, patch):
-    """B1: `model: ""`는 Hermes가 model 섹션 전체를 덮어쓴다. 구조적으로 막아 어떤 입력도 PUT 본문에 model을 싣지 못한다."""
-    from hejo_app.adapter import GatewayAdapter
-
-    adapter = GatewayAdapter()
-    with pytest.raises(ValueError):
-        adapter.update_config("atlas", patch)
-    assert [item for item in hermes_app["seen"] if item[0] == "PUT /api/config"] == []  # 아무것도 나가지 않았다
-    adapter.update_config("atlas", {"agent": {"reasoning_effort": "none"}, "approvals": {"mode": "off"}})
-    for item in hermes_app["seen"]:
-        if item[0] == "PUT /api/config":
-            assert "model" not in item[2]["config"]
-
-
-def test_unavailable_hermes_raises_from_the_new_admin_calls(monkeypatch):
-    import sys
-
-    from hejo_app.adapter import GatewayAdapter
-
-    monkeypatch.setitem(sys.modules, "hermes_cli", None)
-    adapter = GatewayAdapter()
-    for call in (lambda: adapter.get_agent_config("a"), lambda: adapter.set_model("a", "p", "m"), lambda: adapter.update_config("a", {})):
-        with pytest.raises(HermesUnavailable):
-            call()

@@ -9,9 +9,8 @@ from __future__ import annotations
 from fake_hermes import Complete, Delta, FakeHermes
 from harness import async_test, make_env, new_topic, send
 from hejo_app import constants, format_guide
-from hejo_app.adapter import GatewayAdapter
 from hejo_app.runner import SessionRef, TurnRequest
-from test_stage10_resume import _customer_topic, gateway  # noqa: F401 - pytest 픽스처
+from test_stage10_resume import _customer_topic
 from test_stage10_sync import sid
 
 
@@ -51,16 +50,6 @@ async def test_other_member_joining_a_customer_topic_gets_no_guide_either(tmp_pa
         (atlas,) = turns(env, "atlas")
         assert constants.FORMAT_GUIDE_MARKER not in (atlas["context_block"] or "")
         assert sent_at(env, tid, "atlas") is None
-
-
-@async_test
-async def test_adapter_submits_the_button_word_byte_for_byte_when_no_block_is_given(gateway):  # noqa: F811
-    adapter = GatewayAdapter()
-    ref = SessionRef(profile="mira", hermes_session_id=sid(1))
-    events = [e async for e in adapter.run_turn(TurnRequest(ref, "dlv_1", "승인", context_block=None))]
-    assert events[-1]["type"] == "completed"
-    (submit,) = [r for r in gateway.requests if r["method"] == "prompt.submit"]
-    assert submit["params"]["text"] == "승인"
 
 
 @async_test

@@ -75,11 +75,9 @@ public enum HejoError: Error, Sendable, Equatable {
     case connectionFailed(ConnectionFailure)
     /// 404 `Plugin not found`: `hejo_app`이 `plugins.enabled`에 없다.
     case pluginNotEnabled
-    /// 루프백 모드의 `GET /`가 404: 웹 화면이 빌드되지 않아 세션 토큰을 얻을 수 없다.
-    case frontendNotBuilt
-    /// 메인 페이지 HTML에서 세션 토큰을 찾지 못했다.
-    case sessionTokenNotFound
-    /// 503 `no auth providers registered`: 로그인 제공자가 없다(루프백 모드).
+    /// `/api/status`의 `auth_required`가 거짓: 게이트(비밀번호 로그인)가 꺼진 Hermes. 앱은 접속하지 않는다(계약 1.2절).
+    case passwordLoginRequired
+    /// 503 `no auth providers registered`: 로그인 제공자가 없다.
     case noAuthProviders
 
     // 요청 오류
@@ -260,8 +258,7 @@ extension HejoError: CustomStringConvertible {
         case .connectionFailed(.timeout): return "Hermes 응답이 없습니다(시간 초과)"
         case .connectionFailed(.other(let code)): return "Hermes에 연결할 수 없습니다(네트워크 오류 \(code))"
         case .pluginNotEnabled: return "hejo_app 플러그인이 켜져 있지 않습니다"
-        case .frontendNotBuilt: return "Hermes 웹 화면이 빌드되지 않아 세션 토큰을 읽을 수 없습니다"
-        case .sessionTokenNotFound: return "Hermes 페이지에서 세션 토큰을 찾지 못했습니다"
+        case .passwordLoginRequired: return "Hermes에서 비밀번호 로그인을 켜야 합니다"
         case .noAuthProviders: return "Hermes에 로그인 제공자가 없습니다"
         case .invalidRequest(let m), .invalidWorkspace(let m), .invalidValue(let m), .unsupportedSetting(let m), .invalidCursor(let m),
              .noRecipient(let m), .attachmentTooLarge(let m), .tooManyAttachments(let m),

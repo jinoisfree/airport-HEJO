@@ -1,0 +1,204 @@
+"""관리 어댑터(HV15-04.T1·T2): 공개 모듈(`hermes_constants`·`hermes_cli.config`·`tools.skills_tool`·`tools.registry`)과 공유 게이트웨이
+RPC(`profiles.create`·`profiles.describe`·`profiles.configure`·`projects.*`)로 `HermesAdmin`을 구현한다.
+
+공개 모듈은 시험용 대역 모듈(`sys.modules`)로 끼운다. 대역은 공개 이름과 시그니처만 흉내 내고, 홈 범위는 `set_hermes_home_override`가
+문맥 변수에 두는 것처럼 스레드별로 둔다(어댑터가 별도 스레드에서 범위를 지정하는지 본다).
+"""
+
+from __future__ import annotations
+
+import contextvars
+import copy
+import re
+import sys
+import threading
+import types
+from pathlib import Path
+
+import pytest
+
+from harness import async_test, make_env
+from fake_hermes import FakeHermes
+from hejo_app.hermes_admin import HermesAdminAdapter
+from hejo_app.runner import HermesConfirmationRequired, HermesError, HermesProfileExists, HermesUnsupported, ModelRef
+
+_HOME: contextvars.ContextVar[str | None] = contextvars.ContextVar("fake_hermes_home", default=None)
+
+
+class PublicModules:
+    """공개 모듈 대역. `configs`는 경로 → 저장된 설정(있는 그대로), `skills`는 홈 → 스킬 이름 목록."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.configs: dict[str, dict] = {}
+        self.skills: dict[str, list[str]] = {}
+        self.available = {"terminal": True, "web": False}
+        self.override_threads: list[str] = []
+        self.writes: list[tuple[str, dict]] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        state = self
+        constants = types.ModuleType("hermes_constants")
+        constants.PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+        constants.get_default_hermes_root = lambda: state.root
+
+        def set_override(path):
+            state.override_threads.append(threading.current_thread().name)
+            return _HOME.set(str(path))
+
+        constants.set_hermes_home_override = set_override
+        constants.reset_hermes_home_override = lambda token: _HOME.reset(token)
+        config = types.ModuleType("hermes_cli.config")
+
+        def current() -> str:
+            home = _HOME.get()
+            assert home is not None, "프로필 범위 밖에서 설정을 읽었다"
+            return str(Path(home) / "config.yaml")
+
+        def load_config():
+            base = {"approvals": {"mode": "smart", "timeout": 300}, "model": {"provider": "", "default": ""}, "agent": {}}
+            raw = copy.deepcopy(state.configs.get(current(), {}))
+            for key, value in raw.items():
+                base[key] = {**base[key], **value} if isinstance(value, dict) and isinstance(base.get(key), dict) else value
+            return base
+
+        config.load_config = load_config
+        config.read_user_config_raw = lambda path=None: copy.deepcopy(state.configs.get(str(path or current()), {}))
+
+        def atomic_config_write(path, data):
+            state.writes.append((str(path), copy.deepcopy(data)))
+            state.configs[str(path)] = copy.deepcopy(data)
+
+        config.atomic_config_write = atomic_config_write
+        cli = types.ModuleType("hermes_cli")
+        cli.config = config
+        skills_tool = types.ModuleType("tools.skills_tool")
+        skills_tool.find_all_skills = lambda *, skip_disabled=False: [{"name": n, "description": "", "category": ""} for n in state.skills.get(_HOME.get() or "", [])]
+        registry_mod = types.ModuleType("tools.registry")
+        registry_mod.registry = types.SimpleNamespace(get_available_toolsets=lambda: {k: {"available": v} for k, v in state.available.items()})
+        tools = types.ModuleType("tools")
+        for name, module in {"hermes_constants": constants, "hermes_cli": cli, "hermes_cli.config": config, "tools": tools,
+                             "tools.skills_tool": skills_tool, "tools.registry": registry_mod}.items():
+            monkeypatch.setitem(sys.modules, name, module)
+
+
+@pytest.fixture
+def public(tmp_path, monkeypatch):
+    modules = PublicModules(tmp_path / "hroot")
+    modules.install(monkeypatch)
+    return modules
+
+
+def _cfg_path(public: PublicModules, profile: str) -> str:
+    home = public.root if profile == "default" else public.root / "profiles" / profile
+    return str(home / "config.yaml")
+
+
+# -- 공개 모듈 ----------------------------------------------------------------------------------------------------
+def test_agent_config_defaults_and_normalization_in_the_profile_home(public, gateway_pool):
+    admin = HermesAdminAdapter(gateway_pool)
+    cfg = admin.get_agent_config("atlas")
+    assert (cfg.model, cfg.reasoning, cfg.approvals_mode, cfg.approvals_timeout) == (None, None, "smart", 300)
+    public.configs[_cfg_path(public, "atlas")] = {"model": {"provider": "anthropic", "default": "claude-x"}, "agent": {"reasoning_effort": False},
+                                                  "approvals": {"mode": "WEIRD", "timeout": 120}}
+    cfg = admin.get_agent_config("atlas")
+    assert cfg == type(cfg)(model=ModelRef("anthropic", "claude-x"), reasoning="none", approvals_mode="manual", approvals_timeout=120)
+    public.configs[_cfg_path(public, "atlas")]["approvals"] = {"mode": False}
+    assert admin.get_agent_config("atlas").approvals_mode == "off"
+    assert all(name == "hejo-profile-scope" for name in public.override_threads)  # 요청 스레드가 아니라 별도 스레드에서 범위를 바꾼다
+
+
+def test_update_config_merges_blanks_cleared_keys_and_refuses_model(public, gateway_pool):
+    admin = HermesAdminAdapter(gateway_pool)
+    path = _cfg_path(public, "atlas")
+    public.configs[path] = {"model": {"provider": "p", "default": "m", "base_url": "http://127.0.0.1:1"}, "agent": {"max_turns": 9}}
+    admin.update_config("atlas", {"agent": {"reasoning_effort": None}, "approvals": {"mode": "off", "timeout": 60}})
+    assert public.configs[path] == {"model": {"provider": "p", "default": "m", "base_url": "http://127.0.0.1:1"},
+                                    "agent": {"max_turns": 9, "reasoning_effort": ""}, "approvals": {"mode": "off", "timeout": 60}}
+    writes = len(public.writes)
+    with pytest.raises(ValueError):
+        admin.update_config("atlas", {"model": "x"})
+    assert len(public.writes) == writes  # 아무것도 쓰지 않았다
+
+
+def test_skills_list_and_toggle_through_skills_disabled(public, gateway_pool):
+    admin = HermesAdminAdapter(gateway_pool)
+    home = str(public.root / "profiles" / "atlas")
+    public.skills[home] = ["plan", "arxiv"]
+    assert [(s.name, s.enabled) for s in admin.list_skills("atlas")] == [("arxiv", True), ("plan", True)]
+    admin.set_skill("atlas", "plan", False)
+    assert public.configs[_cfg_path(public, "atlas")]["skills"] == {"disabled": ["plan"]}
+    assert [(s.name, s.enabled) for s in admin.list_skills("atlas")] == [("arxiv", True), ("plan", False)]
+    admin.set_skill("atlas", "plan", True)
+    assert public.configs[_cfg_path(public, "atlas")]["skills"] == {"disabled": []}
+
+
+def test_bad_profile_name_is_a_hermes_error(public, gateway_pool):
+    with pytest.raises(HermesError):
+        HermesAdminAdapter(gateway_pool).get_agent_config("Bad Name")
+
+
+# -- 게이트웨이 RPC -----------------------------------------------------------------------------------------------
+def test_create_profile_clones_default_and_maps_exists(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    admin.create_profile("kai", description="프론트엔드")
+    assert fake_gateway.calls_of("profiles.create")[0] == {"name": "kai", "clone_from": "default", "description": "프론트엔드"}
+    with pytest.raises(HermesProfileExists):
+        admin.create_profile("kai", description=None)
+    assert fake_gateway.violations == []
+
+
+def test_toolsets_read_describe_and_write_configure(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    assert [(t.name, t.enabled, t.configured) for t in admin.list_toolsets("mira")] == [("terminal", True, True), ("web", False, False)]
+    admin.set_toolset("mira", "web", True)
+    assert fake_gateway.calls_of("profiles.configure")[-1] == {"name": "mira", "enabled_toolsets": ["terminal", "web"]}
+    assert [t.enabled for t in admin.list_toolsets("mira")] == [True, True]
+    assert fake_gateway.violations == []
+
+
+def test_set_model_confirmation_and_failure(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    fake_gateway.expensive.add("model-example-2")
+    with pytest.raises(HermesConfirmationRequired) as caught:
+        admin.set_model("mira", "example-provider", "model-example-2")
+    assert str(caught.value) == "비싼 모델입니다."
+    assert fake_gateway.models["mira"] == ("example-provider", "model-example-1")  # 아무것도 바뀌지 않았다
+    admin.set_model("mira", "example-provider", "model-example-2", confirm=True)
+    assert fake_gateway.models["mira"] == ("example-provider", "model-example-2")
+    assert fake_gateway.calls_of("profiles.configure")[-1]["confirm_expensive_model"] is True
+    assert fake_gateway.violations == []
+
+
+def test_register_project_creates_once_per_folder(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    for _ in range(2):
+        admin.register_project("mira", "웹", "/work/a")
+    assert len(fake_gateway.calls_of("projects.create")) == 1
+    assert fake_gateway.violations == []
+
+
+def test_optional_surfaces_unknown_are_unsupported_only_for_that_feature(fake_gateway, gateway_pool, public):
+    fake_gateway.unknown |= {"profiles.describe", "profiles.configure", "projects.for_cwd"}
+    admin = HermesAdminAdapter(gateway_pool)
+    with pytest.raises(HermesUnsupported):
+        admin.list_toolsets("mira")
+    with pytest.raises(HermesUnsupported):
+        admin.set_model("mira", "example-provider", "model-example-2")
+    with pytest.raises(HermesUnsupported):
+        admin.register_project("mira", "웹", "/work/a")
+    admin.create_profile("kai", description=None)  # 다른 기능은 그대로
+    assert gateway_pool.compat.report()["status"] == "ok"  # 선택 표면은 호환 실패가 아니다
+
+
+@async_test
+async def test_service_views_show_empty_toolsets_and_toolset_put_is_hermes_error_when_unsupported(hermes_home):
+    fake = FakeHermes.with_team()
+    fake.toolsets_unsupported = True
+    async with make_env(hermes_home, fake=fake) as env:
+        info = await env.ok(await env.get("/agents/mira"))
+        assert info["toolsets"] == [] and info["skills"]  # 스킬은 그대로 보인다
+        config = await env.ok(await env.get("/agents/mira/config"))
+        assert config["toolsets"] == [] and config["approvals"]["mode"]
+        resp = await env.put("/agents/mira/toolsets/web", {"enabled": True})
+        assert resp.status_code == 502 and resp.json()["error"]["code"] == "hermes_error"

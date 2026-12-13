@@ -1,0 +1,51 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "runtime.describe",
+      "params": {}
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "instance_id": "inst_example_1",
+      "profile_id": "$HERMES_HOME/profiles/atlas",
+      "authority_epoch": 1,
+      "capabilities": [
+        "durable-admission-v1",
+        "event-replay-v1",
+        "clarify-batch-v1",
+        "session-client-v1",
+        "client-identity-v1"
+      ],
+      "session_create": {
+        "sources": [
+          "acp",
+          "cli",
+          "gui",
+          "oneshot",
+          "tool",
+          "tui"
+        ],
+        "parameters": [
+          "client",
+          "cwd",
+          "model",
+          "provider",
+          "reasoning",
+          "request_id",
+          "title"
+        ]
+      },
+      "skin": {
+        "name": "default"
+      }
+    }
+  }
+}

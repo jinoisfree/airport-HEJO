@@ -1,6 +1,6 @@
 # hejo-v1-5 인계서: Hermes 업데이트에 깨지지 않는 연결부와 업데이트 전 검사
 
-- 작업 ID: hejo-v1-5. 작성일 2026-12-12. 상태: 계획 승인 대기(사용자 결정 4건은 [spec.md](spec.md) 4절에 기록).
+- 작업 ID: hejo-v1-5. 작성일 2026-12-12. 상태: 적용. [독립 검증 완료](verdict-independent.md#2회차-독립-재검증--hejo-v1-5-수정분).
 - 진행 방식: 현재 계획 대화의 단일 위임 개발(호스트 작업 ID `70ff95e3-afb0-4de9-b601-715e22a5e33a`). 자식 하나(갈래 `HV15`)가 모든 제품 파일을 고친다. 계획 검증은 다른 모델이 맡는다. 호스트 승인 범위 칸에는 첫 요청(Conduit 받은편지함 조사) 문장만 있다. 그 요청의 산출물은 계획 담당이 쓴 [conduit-inbox.md](conduit-inbox.md)(REQ-HV15-08)이고 구현할 것이 없다. 구현 범위는 같은 대화의 최신 사용자 지시다. 근거는 [spec.md](spec.md) 0절, 처분은 [plan-review.md](plan-review.md) R1.
 - base_commit: 이 인계서를 담은 `docs:` 커밋(브랜치 `hejo/v1`, 부모 `c6225724be26508a039145e2f9c7a7401b86ffde`). 착수 때 `git rev-parse HEAD`와 `git status --short`를 기록한다.
 - 기준 Hermes: 공식 `v1.0.2`(커밋 `750c82d8c6ea29fe0d431cd71d4baef86692eb64`).

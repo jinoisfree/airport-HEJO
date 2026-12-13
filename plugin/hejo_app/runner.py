@@ -1,5 +1,6 @@
 """계약 2절: 플러그인 ↔ Hermes 인터페이스. 플러그인의 나머지 코드는 Hermes를 직접 import하지 않고
-이 모듈의 `HermesRunner`·`HermesAdmin`만 쓴다. 실제 구현은 `adapter.py`(지연 import), 시험용은 `tests/fake_hermes.py`."""
+이 모듈의 `HermesRunner`·`HermesAdmin`·`CustomerSessionReader`만 쓴다. 실제 구현은 `adapter.py`·`hermes_admin.py`·`customer_reader.py`
+(연결 계층 `hermes_gateway.py`, 지연 import), 시험용은 `tests/fake_hermes.py`."""
 
 from __future__ import annotations
 
@@ -23,6 +24,11 @@ class HermesError(Exception):
 
 class HermesConfirmationRequired(HermesError):
     """Hermes가 변경에 확인을 요구함(비싼 모델 등). `str(exc)`가 Hermes가 준 확인 문구다. HTTP 409 `confirmation_required`."""
+
+
+class HermesUnsupported(HermesError):
+    """선택 표면(Hermes 메서드 장부 `undecided`)이 이 Hermes에 없음(`-32601`). 그 기능만 '이 Hermes에서 지원 안 함'(HTTP 502
+    `hermes_error`)으로 끝나고 다른 기능은 영향이 없다(계약 1.1절)."""
 
 
 class HermesProfileExists(HermesError):
@@ -158,7 +164,7 @@ class HermesRunner(Protocol):
     def steer(self, session: SessionRef, text: str, attachments: tuple[RunnerAttachment, ...] = ()) -> None: ...
 
     def set_cwd(self, session: SessionRef, path: str) -> None:
-        """쉬고 있는 세션의 작업 폴더를 옮긴다(Hermes `session.cwd.set`). 진행 중이면 Hermes가 거절한다."""
+        """쉬고 있는 세션의 작업 폴더를 옮긴다(Hermes `session.mutate operation=workspace`). 진행 중이면 Hermes가 거절한다."""
         ...
 
     def compress(self, session: SessionRef) -> dict[str, int | None] | None:
@@ -180,27 +186,27 @@ class HermesAdmin(Protocol):
     def set_skill(self, profile: str, name: str, enabled: bool) -> None: ...
 
     def register_project(self, profile: str, name: str, path: str) -> None:
-        """작업 폴더를 그 프로필의 Hermes 프로젝트(`hermes_cli.projects_db`)로 등록한다. 같은 폴더가 이미 있으면 건너뛴다."""
+        """작업 폴더를 그 프로필의 Hermes 프로젝트로 등록한다(선택 표면 `projects.for_cwd`·`projects.create`). 같은 폴더가 이미 있으면 건너뛴다."""
         ...
 
     def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
-        """그 프로필의 모델·추론·승인 설정을 읽는다(Hermes `GET /api/config`·`GET /api/model/auxiliary`, 프로필 범위)."""
+        """그 프로필의 모델·추론·승인 설정을 읽는다(공개 `hermes_cli.config`, 그 프로필 홈 범위)."""
         ...
 
     def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
-        """그 프로필의 기본 모델을 바꾼다(Hermes `POST /api/model/set {scope: "main"}`, 새 세션부터 적용). Hermes가 확인을 요구하면(비싼 모델)
+        """그 프로필의 기본 모델을 바꾼다(선택 표면 `profiles.configure`, 새 세션부터 적용). Hermes가 확인을 요구하면(비싼 모델)
         `confirm=True`가 아닌 한 아무것도 바꾸지 않고 `HermesConfirmationRequired(확인 문구)`를 올린다."""
         ...
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
-        """그 프로필 설정에 `patch`를 깊게 합쳐 저장한다(Hermes `PUT /api/config?profile=`). 값 `None`은 그 키를 지운다(기본으로 되돌림).
-        **`model` 키는 받지 않는다**(`ValueError`): 모델은 `set_model`로만 바꾼다(Hermes가 `model` 섹션 전체를 덮어쓰는 결함)."""
+        """그 프로필 설정에 `patch`를 깊게 합쳐 저장한다(공개 `hermes_cli.config`). 값 `None`은 Hermes 기본값 표기로 보낸다(기본으로 되돌림).
+        **`model` 키는 받지 않는다**(`ValueError`): 모델은 `set_model`로만 바꾼다."""
         ...
 
 
 # -- 고객 세션 읽기(10단계, 계약 2절). 쓰기 메서드는 없다 ---------------------------------------------------------------
 class CustomerSessionsUnavailable(Exception):
-    """연결 프로필의 `state.db`를 읽지 못함(라이브러리 없음·DB 없음·잠김·손상·Hermes 이름 바뀜). 발견 주기는 이를 잡아 그 주기만 건너뛴다.
+    """연결 프로필의 세션 저장소를 읽지 못함(라이브러리 없음·잠김·손상·Hermes 이름 바뀜). 발견 주기는 이를 잡아 그 주기만 건너뛴다.
     `reason`은 로그용 사유 코드이고 경로·고객 정보를 담지 않는다."""
 
     def __init__(self, reason: str):
@@ -230,10 +236,10 @@ class CustomerRow:
 
 
 class CustomerSessionReader(Protocol):
-    """연결 프로필의 Hermes `state.db`를 **읽기 전용**으로 본다. 읽기 실패는 `CustomerSessionsUnavailable`."""
+    """연결 프로필의 Hermes 세션 저장소를 **읽기 전용**으로 본다(공개 저장 인터페이스). 읽기 실패는 `CustomerSessionsUnavailable`."""
 
     def list_root_sessions(self, profile: str, sources: tuple[str, ...]) -> list[CustomerSession]:
-        """`source`가 `sources`에 있는 압축 계보의 **뿌리** 세션만(보관·숨김 표시 세션 포함), 오래된 것부터. `state.db`가 없으면 `[]`."""
+        """`source`가 `sources`에 있는 압축 계보의 **뿌리** 세션만(보관·숨김 표시 세션 포함), 오래된 것부터. 저장소가 없으면 `[]`."""
         ...
 
     def read_history(self, profile: str, root_session_id: str) -> list[CustomerRow]:

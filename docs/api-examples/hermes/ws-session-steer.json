@@ -1,0 +1,27 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 16,
+      "method": "session.steer",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "execution_generation": 1,
+        "text": "짧게 해 주세요"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 16,
+    "result": {
+      "status": "queued",
+      "text": "짧게 해 주세요",
+      "execution_generation": 1,
+      "authority_epoch": 1
+    }
+  }
+}

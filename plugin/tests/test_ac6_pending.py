@@ -132,7 +132,8 @@ async def test_allow_always_topic_is_not_asked_again_for_the_same_kind_in_the_sa
 
 
 @async_test
-async def test_allow_always_topic_falls_back_to_once_when_session_is_not_offered(hermes_home):
+async def test_allow_always_topic_is_refused_when_session_is_not_offered(hermes_home):
+    """REQ-HV15-09(D1)이 옛 동작(선택지에 session이 없으면 once로 보내고 주제 허용을 기록)을 바꿨다: 400이고 아무것도 보내지 않는다."""
     fake = FakeHermes.with_team()
     async with make_env(hermes_home, fake=fake) as env:
         _, tid = await new_topic(env, ("atlas",))
@@ -140,7 +141,11 @@ async def test_allow_always_topic_falls_back_to_once_when_session_is_not_offered
         await send(env, tid, "허락", ["atlas"])
         await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending WHERE state='pending'") == 1)
         item = (await pending_items(env))[0]
-        await env.ok(await env.post(f"/pending/{item['id']}/respond", {"choice": "allow_always_topic"}))
+        assert item["choices"] == ["allow_once", "deny"]
+        resp = await env.post(f"/pending/{item['id']}/respond", {"choice": "allow_always_topic"})
+        assert resp.status_code == 400 and resp.json()["error"]["details"] == {"field": "choice"}
+        assert fake.calls_of("respond_approval") == []
+        await env.ok(await env.post(f"/pending/{item['id']}/respond", {"choice": "allow_once"}))
         await env.idle()
         assert fake.calls_of("respond_approval")[0]["choice"] == "once"
 

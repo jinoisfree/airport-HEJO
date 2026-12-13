@@ -1,0 +1,33 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 11,
+      "method": "session.mutate",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "request_id": "mut_example_1",
+        "expected_revision": 3,
+        "expected_generation": 2,
+        "operation": "model",
+        "payload": {
+          "model": "model-example-2",
+          "provider": "example-provider"
+        }
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 11,
+    "result": {
+      "status": "confirmation_required",
+      "confirm_required": true,
+      "confirm": "cfm_example_1",
+      "confirm_message": "이 모델은 비쌉니다. 계속할까요?"
+    }
+  }
+}

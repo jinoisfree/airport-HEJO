@@ -1,0 +1,26 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 5,
+      "method": "config.set",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "key": "verbose",
+        "value": "all"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "result": {
+      "key": "verbose",
+      "value": "all",
+      "scope": "session"
+    }
+  }
+}

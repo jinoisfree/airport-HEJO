@@ -1,6 +1,6 @@
 {
   "method": "POST", "path": "/api/plugins/hejo_app/finance",
-  "request": {"headers": {"Content-Type": "application/json", "X-Hermes-Session-Token": "tok_example_1"}, "body": {"action": "snapshot", "month": "2026-01"}},
+  "request": {"headers": {"Content-Type": "application/json", "Cookie": "hermes_session_at=tok_example_1"}, "body": {"action": "snapshot", "month": "2026-01"}},
   "status": 200,
   "response": {"rows": [{"type":"summary","month":"2026-01","currency":"KRW","total":"0","today":"0","previous":"0","budget":"0"},{"type":"settings","profile":"","daily":"false","weekly":"false","monthly":"false","budget_alert":"false"}]}
 }

@@ -1,0 +1,33 @@
+{
+  "method": "WS",
+  "path": "/api/ws",
+  "request": {
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 12,
+      "method": "session.mutate",
+      "params": {
+        "session_id": "local-example0000000000000001",
+        "request_id": "mut_example_2",
+        "expected_revision": 3,
+        "expected_generation": 2,
+        "operation": "reasoning",
+        "payload": {
+          "effort": "high"
+        }
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "jsonrpc": "2.0",
+    "id": 12,
+    "result": {
+      "session_id": "local-example0000000000000001",
+      "revision": 4,
+      "execution_generation": 3,
+      "operation": "reasoning",
+      "effort": "high"
+    }
+  }
+}

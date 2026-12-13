@@ -47,6 +47,9 @@ class HejoRoute(APIRoute):
         return handler
 
 
+# 경로 변수 이름에 `profile`을 쓰지 않는다: Hermes가 플러그인 라우트마다 붙이는 범위 의존성(`_plugin_route_secret_scope(profile=…)`)이
+# 같은 이름의 경로 변수를 프로필 범위로 읽어, 직원 이름을 프로필 범위로 바꾸고 그 프로필에서 플러그인이 꺼져 있으면 404를 낸다(v1.0.2 실행 확인).
+# URL 모양은 계약 그대로다(`/agents/<직원>/config`). 계약 표의 `{profile}`은 이 `{agent_profile}`이다.
 router = APIRouter(route_class=HejoRoute)
 
 
@@ -135,9 +138,9 @@ async def add_members(request: Request) -> Response:
     return _ok(await _svc().add_members(_p(request, "project_id"), await _body(request)))
 
 
-@router.delete("/projects/{project_id}/members/{profile}", include_in_schema=False)
+@router.delete("/projects/{project_id}/members/{agent_profile}", include_in_schema=False)
 async def remove_member(request: Request) -> Response:
-    return _ok(_svc().remove_member(_p(request, "project_id"), _p(request, "profile")))
+    return _ok(_svc().remove_member(_p(request, "project_id"), _p(request, "agent_profile")))
 
 
 @router.put("/projects/{project_id}/lead", include_in_schema=False)
@@ -239,14 +242,14 @@ async def respond_pending(request: Request) -> Response:
 
 
 # -- 설정·모델·컨텍스트 ---------------------------------------------------------------------------------------------
-@router.get("/topics/{topic_id}/agents/{profile}/settings", include_in_schema=False)
+@router.get("/topics/{topic_id}/agents/{agent_profile}/settings", include_in_schema=False)
 async def get_settings(request: Request) -> Response:
-    return _ok(_svc().get_settings(_p(request, "topic_id"), _p(request, "profile")))
+    return _ok(_svc().get_settings(_p(request, "topic_id"), _p(request, "agent_profile")))
 
 
-@router.put("/topics/{topic_id}/agents/{profile}/settings", include_in_schema=False)
+@router.put("/topics/{topic_id}/agents/{agent_profile}/settings", include_in_schema=False)
 async def put_settings(request: Request) -> Response:
-    return _ok(await _svc().put_settings(_p(request, "topic_id"), _p(request, "profile"), await _body(request)))
+    return _ok(await _svc().put_settings(_p(request, "topic_id"), _p(request, "agent_profile"), await _body(request)))
 
 
 @router.get("/models", include_in_schema=False)
@@ -254,9 +257,9 @@ async def models(request: Request) -> Response:
     return _ok(await _svc().models(_query(request)))
 
 
-@router.post("/topics/{topic_id}/agents/{profile}/compress", include_in_schema=False)
+@router.post("/topics/{topic_id}/agents/{agent_profile}/compress", include_in_schema=False)
 async def compress(request: Request) -> Response:
-    return _ok(await _svc().compress(_p(request, "topic_id"), _p(request, "profile"), await _optional_body(request)))
+    return _ok(await _svc().compress(_p(request, "topic_id"), _p(request, "agent_profile"), await _optional_body(request)))
 
 
 @router.get("/agents", include_in_schema=False)
@@ -264,34 +267,34 @@ async def agents(request: Request) -> Response:
     return _ok(await _svc().list_agents())
 
 
-@router.get("/agents/{profile}/config", include_in_schema=False)
+@router.get("/agents/{agent_profile}/config", include_in_schema=False)
 async def agent_config(request: Request) -> Response:
-    return _ok(await _svc().agent_config(_p(request, "profile")))
+    return _ok(await _svc().agent_config(_p(request, "agent_profile")))
 
 
-@router.put("/agents/{profile}/config", include_in_schema=False)
+@router.put("/agents/{agent_profile}/config", include_in_schema=False)
 async def put_agent_config(request: Request) -> Response:
-    return _ok(await _svc().put_agent_config(_p(request, "profile"), await _optional_body(request)))
+    return _ok(await _svc().put_agent_config(_p(request, "agent_profile"), await _optional_body(request)))
 
 
-@router.put("/agents/{profile}/toolsets/{name}", include_in_schema=False)
+@router.put("/agents/{agent_profile}/toolsets/{name}", include_in_schema=False)
 async def put_agent_toolset(request: Request) -> Response:
-    return _ok(await _svc().put_agent_toolset(_p(request, "profile"), _p(request, "name"), await _body(request)))
+    return _ok(await _svc().put_agent_toolset(_p(request, "agent_profile"), _p(request, "name"), await _body(request)))
 
 
-@router.put("/agents/{profile}/skills/{name}", include_in_schema=False)
+@router.put("/agents/{agent_profile}/skills/{name}", include_in_schema=False)
 async def put_agent_skill(request: Request) -> Response:
-    return _ok(await _svc().put_agent_skill(_p(request, "profile"), _p(request, "name"), await _body(request)))
+    return _ok(await _svc().put_agent_skill(_p(request, "agent_profile"), _p(request, "name"), await _body(request)))
 
 
-@router.get("/agents/{profile}", include_in_schema=False)
+@router.get("/agents/{agent_profile}", include_in_schema=False)
 async def agent_info(request: Request) -> Response:
-    return _ok(await _svc().agent_info(_p(request, "profile")))
+    return _ok(await _svc().agent_info(_p(request, "agent_profile")))
 
 
-@router.get("/topics/{topic_id}/agents/{profile}/context", include_in_schema=False)
+@router.get("/topics/{topic_id}/agents/{agent_profile}/context", include_in_schema=False)
 async def context(request: Request) -> Response:
-    return _ok(await _svc().context(_p(request, "topic_id"), _p(request, "profile")))
+    return _ok(await _svc().context(_p(request, "topic_id"), _p(request, "agent_profile")))
 
 
 # -- 고용·요약 --------------------------------------------------------------------------------------------------
