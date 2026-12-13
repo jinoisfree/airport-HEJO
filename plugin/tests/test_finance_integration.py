@@ -207,6 +207,50 @@ async def test_net_spending_review_and_opt_in_report(hermes_home, monkeypatch):
 
 
 @async_test
+async def test_kb_bank_notifications_cannot_duplicate_card_spending(hermes_home, monkeypatch, caplog):
+    monkeypatch.setenv("HEJO_FINANCE_PORT", "0")
+    async with make_env(hermes_home) as env:
+        env.runtime.auto_poll = True
+        device, = await command(env, "device_add", name="시험 기기")
+        token = device["token"]
+        approval = dict(APPROVAL, source="KB국민카드", text="[KB Pay] 승인 8,400원 일시불 구름별문구")
+        cancel = dict(approval, event_id="demo-2", occurred_at="2026-01-01T09:02:00+09:00",
+                      text="KB국민카드 승인취소 2,000원 구름별문구")
+        for body in (approval, cancel):
+            assert (await ingest(env, token, body))["status"] == "posted"
+
+        bank = dict(source="KB국민은행", occurred_at=approval["occurred_at"])
+        await ingest(env, token, dict(bank, event_id="auth", text="출금 8,400원 인증번호 000000"), 400)
+        for direction, amount in [("출금", "8,400"), ("입금", "2,000"), ("이체", "3,000")]:
+            notice = dict(bank, event_id=direction, text=f"{direction} {amount}원 잔액 9,876,543,210원")
+            receipt = await ingest(env, token, notice)
+            assert receipt["status"] == "review"
+            assert await ingest(env, token, notice) == receipt
+            item, = await command(env, "retry", id=receipt["id"])
+            assert item["status"] == "review" and item["transaction_id"] == ""
+            assert item["reason"] == f"{direction} · 자동 합산 제외"
+            assert item["amount"] == amount.replace(",", "") and item["currency"] == "KRW"
+            response = await env.post("/finance", dict(
+                action="save", inbox_id=item["id"], kind="approve", merchant="구름별문구",
+                amount=item["amount"], currency="KRW", occurred_at=item["occurred_at"],
+            ))
+            assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+
+        rows = await command(env, "snapshot")
+        assert len(select(rows, "inbox")) == 5
+        refund, purchase = select(rows, "transaction")
+        assert purchase["card"] == refund["card"] == "KB국민카드"
+        assert purchase["kind"] == "approve" and refund["kind"] == "cancel"
+        assert refund["original_id"] == purchase["id"]
+        assert select(rows, "summary")[0]["total"] == "6400"
+
+    ledger = db_path_for(hermes_home).parent / "finance" / "ledger.db"
+    data = ledger.read_bytes()
+    for private in ("9,876,543,210", "9876543210", "인증번호"):
+        assert private.encode() not in data and private not in str(rows) and private not in caplog.text
+
+
+@async_test
 async def test_scheduler_time_and_repeated_ticks(hermes_home):
     async with make_env(hermes_home) as env:
         await command(env, "configure", daily="true", weekly="true", monthly="true")

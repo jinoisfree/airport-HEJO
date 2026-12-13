@@ -20,7 +20,12 @@ _MONEY = re.compile(
 )
 _KIND = re.compile(r"(?:승인\s*)?(?:부분\s*)?취소|승인")
 _INSTALLMENT = re.compile(r"(?:무이자\s*)?([0-9]+)\s*개월(?:\s*할부)?|일시불")
-_ISSUER = re.compile(r"현대\s*카드(?:\s*(?:\([0-9*]{4}\)|[0-9*]{4}(?![\d.,]|\s*원)))?")
+_ISSUER = re.compile(
+    r"(?P<kb>(?:KB\s*)?국민\s*(?:(?:체크|신용)\s*)?카드|KB\s*(?:Pay|페이|카드|국민(?:체크|신용)?(?=\s|[\d(]|승인|취소)))"
+    r"|(?P<other>현대|신한|삼성|하나|우리|롯데|BC|비씨|(?:NH\s*)?농협)\s*(?:(?:체크|신용)\s*)?카드",
+    re.I,
+)
+_SUFFIX = re.compile(r"\s*(\([0-9*]{4}\)|[0-9*]{4}(?![\d.,-]|\s*(?:원|엔|달러|유로|[a-z])))", re.I)
 _LABELS = re.compile(
     r"\[Web발신\]|국내|해외|체크카드|신용카드|[가-힣*]{1,6}님|"
     r"(?:[0-9]{4}[-./])?[0-9]{1,2}[-./][0-9]{1,2}\s+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?|"
@@ -43,10 +48,25 @@ def _amount(match: re.Match[str]) -> dict[str, str]:
 def _notification(text: str, source: str) -> dict[str, str]:
     fields = {}
     # 누적액·잔액을 거래액 후보로 사용하지 않는다.
-    text = re.split(r"누적|잔액|이용가능|잔여한도|합계", text, maxsplit=1)[0]
-    issuer = _ISSUER.search(text) or _ISSUER.search(source)
-    if issuer:
-        fields["card"] = re.sub(r"\s", "", issuer[0])
+    text = re.split(r"누\s*적|잔\s*[액고]|이용\s*가능|잔여\s*한도|합계", text, maxsplit=1)[0]
+    issuers = set()
+    for value in (text, source):
+        for match in _ISSUER.finditer(value):
+            name = "KB국민" if match["kb"] else re.sub(r"\s", "", match["other"]).upper()
+            issuers.add({"비씨": "BC", "농협": "NH농협"}.get(name, name) + "카드")
+    if len(issuers) > 1 or re.search(r"계좌|입금|출금|송금|이체|주민등록|연락처|전화번호", text):
+        return fields
+    if issuers:
+        fields["card"] = issuers.pop()
+        issuer = _ISSUER.search(text)
+        if issuer:
+            end = issuer.end()
+            suffix = _SUFFIX.match(text, end)
+            if suffix:
+                if fields["card"] != "KB국민카드":
+                    fields["card"] += suffix[1]
+                end = suffix.end()
+            text = text[:issuer.start()] + "\n" + text[end:]
     if re.search(r"거절|실패|예정|요청|보류|불가|대기|차단|미승인|한도초과", text):
         return fields
     kinds = _KIND.findall(text)
@@ -72,13 +92,14 @@ def _notification(text: str, source: str) -> dict[str, str]:
         parts = [part.strip(" \t[]:") for part in remainder.splitlines()]
         names = [part for part in parts if part]
         if len(names) == 1 and len(names[0]) <= 60 and re.search("[가-힣a-zA-Z]", names[0]):
-            if re.fullmatch(r"[\w&().'-]+(?: +[\w&().'-]+){0,4}", names[0]):
+            if (re.fullmatch(r"[\w&().'-]+(?: +[\w&().'-]+){0,4}", names[0])
+                    and not re.search(r"(?:\d[ .()-]*){7}", names[0])):
                 fields["merchant"] = names[0]
     return fields
 
 
-def parse(body: dict[str, str]) -> dict[str, str]:
-    """민감 알림은 거부하고, 거래로 확정하기 어려우면 검토 사유를 반환한다."""
+def validate_sensitive(body: dict[str, str]) -> None:
+    """알림 종류에 관계없이 원문 전체와 출처를 먼저 검사한다."""
     for key, value in body.items():
         normalized = unicodedata.normalize("NFKC", value)
         if _SENSITIVE.search(re.sub(r"[\W_]", "", normalized)):
@@ -86,10 +107,15 @@ def parse(body: dict[str, str]) -> dict[str, str]:
         if key in {"text", "source", "merchant", "card"} and re.search(r"(?:\d[ -]?){13}", normalized):
             raise ValueError("민감 알림")
 
+
+def parse(body: dict[str, str]) -> dict[str, str]:
+    """민감 알림은 거부하고, 거래로 확정하기 어려우면 검토 사유를 반환한다."""
+    validate_sensitive(body)
     if "text" in body:
         if not body["text"].strip() or _FIELDS.intersection(body):
             raise ValueError("알림 형식")
-        fields = _notification(unicodedata.normalize("NFKC", body["text"]), body.get("source", ""))
+        fields = _notification(unicodedata.normalize("NFKC", body["text"]),
+                               unicodedata.normalize("NFKC", body.get("source", "")))
     else:
         fields = {k: v.strip() for k, v in body.items() if k in _FIELDS and v.strip()}
         if not fields:

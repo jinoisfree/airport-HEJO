@@ -13,6 +13,35 @@ def test_contract_example():
     }
 
 
+@pytest.mark.parametrize("issuer", ["KB국민카드", "국민카드", "KB Pay", "kbpay", "KB국민체크카드(12**)"])
+def test_kb_aliases(issuer):
+    fields = parse({"text": f"[{issuer}] 승인 8,400원 일시불 구름별문구", "source": "KB국민카드"})
+    assert fields == {"kind": "approve", "merchant": "구름별문구", "amount": "8400",
+                      "currency": "KRW", "card": "KB국민카드", "installments": "1"}
+
+
+@pytest.mark.parametrize("issuer", ["신한카드", "삼성카드", "하나카드", "우리카드", "롯데카드", "BC카드", "NH농협카드"])
+def test_distinct_card_issuers(issuer):
+    assert parse({"text": f"{issuer} 승인취소 8400원 3개월 할부 구름별문구"}) == {
+        "kind": "cancel", "merchant": "구름별문구", "amount": "8400", "currency": "KRW",
+        "card": issuer, "installments": "3",
+    }
+
+
+@pytest.mark.parametrize("label", ["잔액", "잔고", "잔 고"])
+def test_source_only_and_balance(label):
+    assert parse({"source": "KB Pay", "text": f"승인 8400원 구름별문구 {label} 9000원"}) == {
+        "kind": "approve", "merchant": "구름별문구", "amount": "8400", "currency": "KRW", "card": "KB국민카드",
+    }
+
+
+@pytest.mark.parametrize("text", ["삼성카드 승인 8400원 구름별문구", "승인 8400원 계좌 가상",
+                                  "승인 8400원 가상 000-0000-0000", "승인 잔액 8400원 구름별문구"])
+def test_conflicting_issuer_or_private_details_require_review(text):
+    fields = parse({"source": "KB국민카드", "text": text})
+    assert fields["reason"] and "merchant" not in fields
+
+
 def test_installments_total_only():
     text = ("[Web발신]\n현대카드(12**)\n가*나님 90,000원 무이자 03개월 할부 승인\n"
             "01/02 12:30 별빛 상점\n누적 200,000원")

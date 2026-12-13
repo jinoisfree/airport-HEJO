@@ -8,11 +8,23 @@ struct FinanceInboxView: View {
     @Local private var editor: Entry? = nil
     @Local private var deleting: Entry? = nil
 
-    private struct Entry: Identifiable {
+    struct Entry: Identifiable {
         let row: [String: String]
         var id: String { row["id"] ?? "" }
         var read: Bool { row["read"] == "true" }
         var pending: Bool { row["status"] == "review" || row["status"] == "failed" }
+        // finance_bank.is_bank와 같은 출처에만 원장 작업을 숨긴다.
+        private var isBank: Bool {
+            let name = (row["source"] ?? "").filter { !$0.isWhitespace }.lowercased()
+            return name.hasSuffix("은행") || ["kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크"].contains(name)
+        }
+        var canProcess: Bool { pending && !isBank }
+        var reason: String {
+            let text = row["reason"] ?? ""
+            let notice = "자동 합산 제외"
+            guard pending, isBank, !text.contains(notice) else { return text }
+            return text.isEmpty ? notice : "\(text) · \(notice)"
+        }
         var status: String {
             switch row["status"] {
             case "posted": "기장 완료"
@@ -75,7 +87,8 @@ struct FinanceInboxView: View {
                 Spacer()
                 Text(LedgerDate.stamp(item)).font(.caption.monospaced()).foregroundStyle(palette.dim)
             }.lineLimit(1)
-            if let reason = item["reason"], !reason.isEmpty {
+            let reason = entry.reason
+            if !reason.isEmpty {
                 Text(reason).font(.callout)
             }
             HStack {
@@ -88,7 +101,7 @@ struct FinanceInboxView: View {
                 Button(entry.read ? "안 읽음으로" : "읽음으로") {
                     Task { await model.run(["action": "read", "id": entry.id, "read": String(!entry.read)]) }
                 }
-                if entry.pending {
+                if entry.canProcess {
                     Button("재처리") {
                         Task { await model.run(["action": "retry", "id": entry.id]) }
                     }

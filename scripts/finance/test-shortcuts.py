@@ -1,0 +1,115 @@
+"""미서명 plist 구조와 합성 입력의 정규식 결과만 검사한다. iOS 실행 시험은 별도다."""
+
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+def fields(dictionary):
+    return {entry["WFKey"]["Value"]["string"]: entry["WFValue"]["Value"]
+            for entry in dictionary["Value"]["WFDictionaryFieldValueItems"]}
+
+
+def references(token):
+    return [item["OutputUUID"] for item in token["attachmentsByRange"].values()]
+
+
+class Shortcuts(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as home:
+            out = Path(home) / "unsigned"
+            subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("build-shortcuts.py")),
+                            "--out", str(out)], check=True, env=dict(os.environ, HOME=home, HERMES_HOME=home))
+            cls.workflows = {path.stem: plistlib.loads(path.read_bytes()) for path in out.iterdir()}
+
+    def test_wiring(self):
+        sources = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행"}
+        self.assertEqual(self.workflows.keys(), sources.keys())
+        for name, workflow in self.workflows.items():
+            actions = workflow["WFWorkflowActions"]
+            params = [a["WFWorkflowActionParameters"] for a in actions]
+            kinds = [a["WFWorkflowActionIdentifier"].split("actions.")[1] for a in actions]
+            questions = workflow["WFWorkflowImportQuestions"]
+            self.assertEqual([q["ActionIndex"] for q in questions], [0, 3])
+            for q in questions:
+                self.assertEqual(q["DefaultValue"], "")
+                self.assertEqual(params[q["ActionIndex"]][q["ParameterKey"]], "")
+            last = 9 if name == "HEJO-KBBank" else 11
+            if last == 11:
+                self.assertEqual(kinds[9:11], ["gettext", "text.replace"])
+                self.assertEqual(params[10]["WFInput"]["Value"]["OutputUUID"], params[9]["UUID"])
+                self.assertEqual(references(params[11]["WFTextActionText"]["Value"]), [params[10]["UUID"]])
+            for group, index in enumerate((0, 3, 6, last)):
+                self.assertEqual(kinds[index:index+3], ["gettext", "text.match", "conditional"])
+                text, match, guard = params[index:index+3]
+                self.assertEqual(match["WFInput"]["Value"]["OutputUUID"], text["UUID"])
+                self.assertEqual(guard["WFInput"]["Variable"]["Value"]["OutputUUID"], match["UUID"])
+                self.assertEqual(guard["WFCondition"], 100)
+                self.assertEqual(guard["GroupingIdentifier"], params[-1-group]["GroupingIdentifier"])
+            self.assertEqual(references(params[9]["WFTextActionText"]["Value"]), [params[7]["UUID"]])
+            self.assertEqual(kinds[-8:-4], ["date", "format.date", "number.random", "downloadurl"])
+            now, stamp, nonce, post = params[-8:-4]
+            self.assertEqual(now["WFDateActionMode"], "Current Date")
+            self.assertEqual(stamp["WFInput"]["Value"]["OutputUUID"], now["UUID"])
+            self.assertEqual(stamp["WFDateFormatStyle"], "ISO 8601")
+            self.assertTrue(stamp["WFISO8601IncludeTime"])
+            self.assertEqual(kinds.count("downloadurl"), 1)
+            self.assertEqual(post["WFHTTPMethod"], "POST")
+            self.assertEqual(references(post["WFURL"]["Value"]), [params[0]["UUID"]])
+            self.assertEqual(references(fields(post["WFHTTPHeaders"])["Authorization"]), [params[3]["UUID"]])
+            body = fields(post["WFJSONValues"])
+            self.assertEqual(set(body), {"source", "occurred_at", "event_id", "text"})
+            self.assertEqual(body["source"]["string"], sources[name])
+            self.assertEqual(references(body["occurred_at"]), [stamp["UUID"]])
+            self.assertEqual(references(body["event_id"]), [stamp["UUID"], nonce["UUID"]])
+            self.assertEqual(references(body["text"]), [params[last+1]["UUID"]])
+
+    def extract(self, name, text):
+        for action in self.workflows[name]["WFWorkflowActions"][6:]:
+            p = action["WFWorkflowActionParameters"]
+            if p.get("WFReplaceTextRegularExpression"):
+                text = re.sub(p["WFReplaceTextFind"], p["WFReplaceTextReplace"], text)
+            pattern = action["WFWorkflowActionParameters"].get("WFMatchTextPattern")
+            if pattern:
+                matches = re.findall(pattern.replace(r"\z", r"\Z"), text)
+                if not matches:
+                    return None
+                self.assertEqual(len(matches), 1)
+                text = matches[0]
+        return text
+
+    def test_bank(self):
+        for trade in ("입금: 8,400원", "8,400원 출금", "이체 500원", "8,400원이 출금"):
+            message = f"KB국민은행 계좌 000-0000 가*나님\n{trade} 예시상점 잔액 90,000원"
+            self.assertEqual(self.extract("HEJO-KBBank", message), trade)
+        for message in ("입금 잔액 100원", "출금 0원", "이체 100원 입금 200원", "입금 500원 800원",
+                        "미입금 100원", "대출금 500원", "입출금 500원", "1,000원 입금 시 증정"):
+            self.assertIsNone(self.extract("HEJO-KBBank", message))
+
+    def test_cards(self):
+        for name in ("HEJO-Hyundai", "HEJO-KBCard"):
+            trade = "승인 8,400원 일시불 구름별문구"
+            self.assertEqual(self.extract(name, trade), trade)
+            self.assertEqual(self.extract(name, "KB국민카드(1234) 가*나님 " + trade).strip(), trade)
+            self.assertEqual(self.extract(name, "승인 가*나님 8,400원 구름별문구").split(),
+                             ["승인", "8,400원", "구름별문구"])
+            self.assertEqual(self.extract(name, "취소 800원 잔액 500원").strip(), "취소 800원")
+            for bad in ("계좌 000-0000", "0" * 16, "0000-0000-0000-0000", "1234567"):
+                self.assertIsNone(self.extract(name, trade + " " + bad))
+            self.assertIsNone(self.extract(name, "승인 누적 800원"))
+
+    def test_sensitive(self):
+        for name in self.workflows:
+            trade = "입금 100원" if name == "HEJO-KBBank" else "승인 100원"
+            for bad in ("인 증", "광고", "O-T-P", "ＯＴＰ", "거절", "로그인", "비밀번호", "sign-in", "security code"):
+                self.assertIsNone(self.extract(name, trade + "\n잔액 200원 " + bad))
+
+
+if __name__ == "__main__":
+    unittest.main()

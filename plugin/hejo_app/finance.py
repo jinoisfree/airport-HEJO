@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from .finance_store import authenticated_state, state_for
+from .finance_bank import is_bank
 from . import finance_ingress as ingress, finance_ledger as ledger
 from . import finance_inbox as inbox, finance_summary as summary, finance_reports as reports
 
@@ -42,7 +43,8 @@ def _save(state, cmd):
         cmd.pop("inbox_id", None)
     elif cmd.get("inbox_id"):
         item = next((i for i in state["inbox"] if i["id"] == cmd["inbox_id"]), None)
-        if not item or item["status"] not in ("review", "failed"):
+        # 은행 입출금은 승인·취소 전용 원장으로 확정하지 않는다. 구버전 앱도 동일하다.
+        if not item or item["status"] not in ("review", "failed") or is_bank(item["source"]):
             raise ValueError
     if not cmd.get("category") and not cmd.get("id") and cmd.get("kind") != "cancel":
         cmd["category"] = state["rules"].get(cmd.get("merchant"), "미분류")

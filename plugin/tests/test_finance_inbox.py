@@ -57,6 +57,31 @@ def test_near_duplicate_across_devices_and_time_zones(state):
     assert ingest(state, "tablet", later)["status"] == "posted"
 
 
+@pytest.mark.parametrize("bank_first", [True, False])
+def test_bank_withdrawal_and_card_approval_count_once(state, bank_first):
+    bank = dict(DEMO, event_id="bank", source="KB스타뱅킹", text="출금 8,400원 잔액 30,000원")
+    events = (bank, DEMO) if bank_first else (DEMO, bank)
+    results = {body["event_id"]: ingest(state, "phone", body) for body in events}
+    receipt = results["bank"]
+    assert receipt["status"] == "review"
+    assert results[DEMO["event_id"]]["status"] == "posted"
+    assert ingest(state, "phone", bank) == receipt
+    item, = change(state, dict(action="retry", id=receipt["id"]), NOW)
+    assert (item["status"], item["transaction_id"], item["amount"], item["currency"]) == (
+        "review", "", "8400", "KRW")
+    assert "kind" not in item and "출금" in item["reason"]
+    row, = state["transactions"]
+    assert (row["kind"], row["amount"], row["merchant"]) == ("approve", "8400", "구름별문구")
+
+
+def test_bank_retry_does_not_post_existing_card_fields(state):
+    item = dict(id="old", source="국민은행", status="review", reason="확인 필요",
+                kind="approve", merchant="구름별문구", amount="8400", currency="KRW", occurred_at=NOW)
+    state["inbox"].append(item.copy())
+    assert change(state, dict(action="retry", id=item["id"]), NOW) == [item]
+    assert not state["transactions"]
+
+
 def test_retry_after_original_arrives(state):
     cancel = ingest(state, "phone", dict(DEMO, event_id="cancel", text="현대카드 취소 2,000원 구름별문구"))
     assert cancel["status"] == "review" and not state["transactions"]

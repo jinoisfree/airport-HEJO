@@ -5,7 +5,7 @@ import json
 import secrets
 from datetime import datetime, timedelta
 
-from . import finance_ledger, finance_parser
+from . import finance_bank, finance_ledger, finance_parser
 
 
 _TRADE = {"kind", "merchant", "amount", "currency", "card", "installments", "original_id"}
@@ -72,13 +72,16 @@ def ingest(state, device: str, body: dict) -> dict:
         return {"id": previous["id"], "status": previous["status"]}
     if datetime.fromisoformat(body["occurred_at"]).tzinfo is None or len(body["source"]) > 100:
         raise ValueError
-    fields = finance_parser.parse(body)
     item = _item(body["source"].strip(), body["occurred_at"])
-    item.update(fields)
-    if item["reason"]:
-        item["status"] = "review" if fields.keys() & {"kind", "amount", "merchant"} else "failed"
+    if finance_bank.is_bank(item["source"]):
+        item.update(finance_bank.parse(body), status="review")
     else:
-        _post(state, item)
+        fields = finance_parser.parse(body)
+        item.update(fields)
+        if item["reason"]:
+            item["status"] = "review" if fields.keys() & {"kind", "amount", "merchant"} else "failed"
+        else:
+            _post(state, item)
     state["inbox"].append(item)
     # 수신함에서 삭제한 뒤에도 최초 응답을 재현한다.
     result = {"id": item["id"], "status": item["status"]}
@@ -101,7 +104,8 @@ def change(state, cmd: dict, now_ts: str) -> list[dict]:
     if action == "read" and cmd.get("read") in ("true", "false"):
         item["read"] = cmd["read"]
     elif action == "retry" and item["status"] in ("failed", "review"):
-        _post(state, item)
+        if not finance_bank.is_bank(item["source"]):
+            _post(state, item)
     else:
         raise ValueError
     return [item]
