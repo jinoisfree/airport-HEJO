@@ -3,12 +3,31 @@ import HejoCore
 
 enum StudioSearch {
     enum Failure: Error { case unavailable }
+    static let incomplete = "원격 저장소 조회에 실패해 내장 항목과 등록된 패키지만 표시해요."
+
+    static func unregistered(_ remote: [StudioPackage], registered: [StudioPackage]) -> [StudioPackage] {
+        // 같은 이름·버전이라도 커밋이나 내용이 다르면 별개의 후보로 남긴다.
+        var seen = Set(registered)
+        return remote.filter { seen.insert($0).inserted }
+    }
+
+    static func combinedMatches(_ prompt: String, tools: [String], skills: [String],
+                                packages: [StudioPackage], remote: [StudioPackage]?) throws -> [String] {
+        let known = matches(prompt, tools: tools, skills: skills, packages: packages)
+        guard let remote else {
+            guard !known.isEmpty else { throw Failure.unavailable }
+            return known + [incomplete]
+        }
+        let candidates = unregistered(remote, registered: packages)
+        return known + matches(prompt, tools: [], skills: [], packages: candidates, registered: false)
+    }
 
     private static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
-    static func matches(_ prompt: String, tools: [String], skills: [String], packages: [StudioPackage]) -> [String] {
+    static func matches(_ prompt: String, tools: [String], skills: [String], packages: [StudioPackage],
+                        registered: Bool = true) -> [String] {
         let filler = Set(["새", "도구", "스킬", "만들기", "만들어", "줘", "주세요", "해", "연결", "tool", "skill"])
         let terms = words(prompt).filter { !filler.contains($0) }
         let aliases = ["web": "웹 검색 인터넷", "browser": "브라우저 웹페이지", "search": "검색",
@@ -29,21 +48,29 @@ enum StudioSearch {
         let builtins = tools.compactMap { match("내장 도구", $0, []) } + skills.compactMap { match("내장 스킬", $0, []) }
         return builtins + packages.compactMap { item in
             let source = item.kind == "tool" ? "HEJO-tools-private" : "HEJO-skills-private"
+            let suffix = registered ? "" : " · \(item.commit.prefix(12)) · 원격 미등록 · 부여 불가"
             return match(source, item.name, [item.description, item.service] + item.features + item.dependencies)
-                .map { "\($0) · \(item.version)" }
+                .map { "\($0) · \(item.version)\(suffix)" }
         }
     }
 }
 
 extension AgentSettingsModel {
     func studioMatches(_ prompt: String) async throws -> [String] {
+        let token = selection
         guard let selected = profile, let client = await studioClient() else { throw StudioSearch.Failure.unavailable }
         let builtins = try await client.agentConfig(profile: selected)
         let packages = try await client.studioPackages()
         try Task.checkCancellation()
-        guard selected == profile, builtins.profile == selected else { throw StudioSearch.Failure.unavailable }
-        return StudioSearch.matches(prompt, tools: builtins.toolsets.map(\.name),
-                                    skills: builtins.skills.map(\.name), packages: packages)
+        guard token == selection, selected == profile, builtins.profile == selected else {
+            throw StudioSearch.Failure.unavailable
+        }
+        let remote = try? await StudioPublisher.remoteCatalog()
+        guard await studioClient()?.studioServerID == client.studioServerID,
+              token == selection, selected == profile else { throw StudioSearch.Failure.unavailable }
+        try Task.checkCancellation()
+        return try StudioSearch.combinedMatches(prompt, tools: builtins.toolsets.map(\.name),
+            skills: builtins.skills.map(\.name), packages: packages, remote: remote)
     }
 }
 
@@ -72,10 +99,12 @@ struct StudioLibraryState {
         let profile, serverID: String
         let packages: [StudioPackage]
         let grants: StudioList<StudioGrant>
+        var unregistered: [StudioPackage]? = nil
         let id = UUID()
 
         func change(for item: StudioPackage) -> Change? {
-            guard let action = StudioGrantAction.action(for: item, grants: grants.items) else { return nil }
+            guard packages.contains(item),
+                  let action = StudioGrantAction.action(for: item, grants: grants.items) else { return nil }
             let current = grants.items.first { $0.kind == item.kind && $0.name == item.name }
             return Change(catalogID: id, package: item, action: action, profile: profile, previous: current?.version)
         }
@@ -148,6 +177,7 @@ struct StudioLibraryView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if library.request != nil { ProgressView().controlSize(.small) }
+                Button("원격 저장소 조회") { Task { await load(includeRemote: true) } }
                 Button("새로고침") { Task { await load() } }
             }
             if let message = library.message { Text(message).foregroundStyle(.secondary) }
@@ -155,8 +185,9 @@ struct StudioLibraryView: View {
                 TextField("공유 패키지 이름·기능·서비스 검색", text: $query)
                     .textFieldStyle(.roundedBorder)
                 if catalog.packages.isEmpty { Text("등록된 공유 도구와 스킬이 없어요.") }
+                if catalog.unregistered?.isEmpty == true { Text("원격 저장소에 미등록 패키지가 없어요.") }
                 ForEach(["tool", "skill"], id: \.self) { kind in
-                    let items = catalog.packages.filter { item in
+                    let items = (catalog.packages + (catalog.unregistered ?? [])).filter { item in
                         guard item.kind == kind else { return false }
                         let terms = [item.name, item.description, item.service] + item.features + item.dependencies
                         return query.isEmpty || terms.joined(separator: " ").localizedCaseInsensitiveContains(query)
@@ -167,6 +198,9 @@ struct StudioLibraryView: View {
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text("\(item.name) · \(item.version)").fontWeight(.medium)
+                                    if !catalog.packages.contains(item) {
+                                        Text("원격 미등록 · 부여 불가 · \(item.commit.prefix(12))").font(.caption)
+                                    }
                                     Text(item.description).foregroundStyle(.secondary)
                                     if !item.dependencies.isEmpty {
                                         Text("필요 항목  \(item.dependencies.joined(separator: ", "))").font(.caption)
@@ -206,7 +240,7 @@ struct StudioLibraryView: View {
         }
     }
 
-    private func load(_ change: StudioLibraryState.Change? = nil) async {
+    private func load(_ change: StudioLibraryState.Change? = nil, includeRemote: Bool = false) async {
         guard !Task.isCancelled, let profile = model.profile,
               let id = library.begin(selection: model.selection, profile: profile, change: change) else { return }
         let isCurrent: @MainActor () -> Bool = {
@@ -219,7 +253,7 @@ struct StudioLibraryView: View {
                     isCurrent: isCurrent)
                 guard isCurrent() else { return }
                 library.finish(id, catalog: .init(profile: profile, serverID: catalog.serverID,
-                                                  packages: catalog.packages, grants: result))
+                    packages: catalog.packages, grants: result, unregistered: catalog.unregistered))
             } else {
                 guard let client = await model.studioClient() else { throw StudioSearch.Failure.unavailable }
                 guard isCurrent() else { return }
@@ -227,8 +261,22 @@ struct StudioLibraryView: View {
                 guard isCurrent() else { return }
                 let current = try await client.studioGrants(profile: profile)
                 guard isCurrent() else { return }
-                library.finish(id, catalog: .init(profile: profile, serverID: client.studioServerID,
-                                                  packages: catalog, grants: current))
+                var snapshot = StudioLibraryState.Catalog(profile: profile, serverID: client.studioServerID,
+                    packages: catalog, grants: current)
+                var message: String?
+                if includeRemote {
+                    do {
+                        let remote = try await StudioPublisher.remoteCatalog()
+                        snapshot.unregistered = StudioSearch.unregistered(remote, registered: catalog)
+                    } catch {
+                        message = "원격 저장소 조회에 실패해 등록된 패키지만 표시해요."
+                    }
+                }
+                guard await model.studioClient()?.studioServerID == client.studioServerID else {
+                    throw StudioSearch.Failure.unavailable
+                }
+                guard isCurrent() else { return }
+                library.finish(id, catalog: snapshot, message: message)
             }
         } catch StudioConsentError.unavailable {
             guard isCurrent() else { return }

@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import SwiftUI
+import HejoCore
 
 struct StudioPublication: Equatable, Sendable {
     let repository: String
@@ -32,9 +33,10 @@ struct StudioPublisher: Sendable {
     }
 
     private static func command(_ folder: URL, _ args: [String]) throws -> Data {
-        try execute(folder, args, environment: [
+        try Task.checkCancellation()
+        return try execute(folder, args, environment: [
             "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(),
-            "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com",
+            "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com", "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
         ])
@@ -86,11 +88,12 @@ struct StudioPublisher: Sendable {
         }
     }
 
-    private func verify(_ name: String) throws -> String {
+    private func verify(_ name: String, publishing: Bool = true) throws -> String {
+        guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
         let folder = root.appendingPathComponent(name)
         let id = owner + "/" + name
         let remote = "https://github.com/" + id + ".git"
-        for options in [[], ["--push"]] {
+        for options in publishing ? [[], ["--push"]] : [[String]()] {
             let value = try run(folder, ["git", "remote", "get-url", "--all"] + options + ["origin"])
             guard value == Data((remote + "\n").utf8),
                   try effectiveURL(folder, options.contains("--push")) == value else { throw Block.destination }
@@ -176,11 +179,15 @@ struct StudioPublisher: Sendable {
         return (kind, SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
     }
 
+    private static let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
+    private static var repositories: URL {
+        URL.applicationSupportDirectory.appending(path: "HEJO/Studio/Repositories")
+    }
+
     func prepare(_ files: [String: Data]) throws -> StudioPublication {
         guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
         let (kind, digest) = try Self.artifact(files)
-        let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
-        guard let name = destinations[kind] else { throw Block.scope }
+        guard let name = Self.destinations[kind] else { throw Block.scope }
         let folder = root.appendingPathComponent(name)
         func git(_ args: String...) throws -> Data { try run(folder, ["git"] + args) }
         func head() throws -> String {
@@ -190,10 +197,24 @@ struct StudioPublisher: Sendable {
             return value
         }
         let commit = try head()
+        _ = try history(folder, kind: kind, commit: commit, expected: files)
+        var remote = ""
+        for repo in Self.destinations.values.sorted() {
+            let address = try verify(repo)
+            if repo == name { remote = address }
+        }
+        guard try head() == commit else { throw Block.changed }
+        return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest)
+    }
+
+    private func history(_ folder: URL, kind: String, commit: String,
+                         expected files: [String: Data]?) throws -> [StudioPackage] {
+        func git(_ args: String...) throws -> Data { try run(folder, ["git"] + args) }
+        var packages = [StudioPackage]()
         guard try git("rev-parse", "--is-shallow-repository") == Data("false\n".utf8) else { throw Block.scope }
         let history = try git("rev-list", commit)
         let revisions = String(decoding: history, as: UTF8.self).split(separator: "\n").map(String.init)
-        guard revisions.first == commit else { throw Block.scope }
+        guard revisions.first == commit, files != nil || revisions.count <= 512 else { throw Block.scope }
         let included = Set(revisions)
         var seen = Set<String>()
         for revision in revisions {
@@ -216,6 +237,8 @@ struct StudioPublisher: Sendable {
             try Self.inspect(Data((other.joined(separator: "\n") + metadata[split.lowerBound...]).utf8))
             let tree = try git("ls-tree", "-rz", revision)
             var paths = Set<String>()
+            var bundle = [String: Data]()
+            var size = 0
             for entry in tree.split(separator: 0) {
                 guard let line = String(data: entry, encoding: .utf8),
                       let match = line.wholeMatch(of: /100(?:644|755) blob ([a-f0-9]{40})\t(.+)/) else {
@@ -224,22 +247,100 @@ struct StudioPublisher: Sendable {
                 let hash = String(match.1), path = String(match.2)
                 guard Self.allowedPath(path), paths.insert(path).inserted else { throw Block.scope }
                 try Self.inspect(Data(path.utf8))
-                if seen.insert(hash).inserted || revision == commit || path == "manifest.json" {
+                if files == nil || seen.insert(hash).inserted || revision == commit || path == "manifest.json" {
                     let data = try git("cat-file", "blob", hash)
                     try Self.inspect(data)
                     if path == "manifest.json", try Self.manifestKind(data) != kind { throw Block.scope }
-                    if revision == commit && files[path] != data { throw Block.changed }
+                    if let files {
+                        if revision == commit && files[path] != data { throw Block.changed }
+                    } else {
+                        size += data.count
+                        guard size <= 1 << 20, paths.count <= 128 else { throw Block.scope }
+                        bundle[path] = data
+                    }
                 }
             }
-            if revision == commit && paths != Set(files.keys) { throw Block.changed }
+            if let files {
+                if revision == commit && paths != Set(files.keys) { throw Block.changed }
+            } else if !bundle.isEmpty {
+                packages.append(try Self.package(bundle, commit: revision))
+            }
         }
-        var remote = ""
-        for repo in destinations.values.sorted() {
-            let address = try verify(repo)
-            if repo == name { remote = address }
+        return packages
+    }
+
+    private static func package(_ files: [String: Data], commit: String) throws -> StudioPackage {
+        let artifact = try artifact(files)
+        guard let data = files["manifest.json"],
+              var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Block.scope }
+        fields["commit"] = commit
+        fields["sha256"] = artifact.digest
+        return try JSONDecoder().decode(StudioPackage.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    // 검색어와 프로필은 원격으로 보내지 않는다. 원격에 있는 객체가 로컬에 없으면 조회 실패다.
+    private func remoteHead(_ name: String) throws -> String? {
+        _ = try verify(name, publishing: false)
+        let endpoint = "repos/" + owner + "/" + name
+        func read(_ suffix: String) throws -> Data {
+            try run(root, ["gh", "api", "--method", "GET", endpoint + suffix])
         }
-        guard try head() == commit else { throw Block.changed }
-        return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest)
+        struct Branch: Decodable { let name: String }
+        if try JSONDecoder().decode([Branch].self, from: read("/branches?per_page=1")).isEmpty { return nil }
+        struct Ref: Decodable {
+            struct Object: Decodable { let type, sha: String }
+            let ref: String
+            let object: Object
+        }
+        let result = try JSONDecoder().decode(Ref.self, from: read("/git/ref/heads/main"))
+        guard result.ref == "refs/heads/main", result.object.type == "commit",
+              result.object.sha.wholeMatch(of: /[a-f0-9]{40}/) != nil else { throw Block.destination }
+        return result.object.sha
+    }
+
+    func catalog() throws -> [StudioPackage] {
+        var items = [StudioPackage]()
+        var heads = [(String, String?)]()
+        for (kind, name) in Self.destinations.sorted(by: { $0.key < $1.key }) {
+            try Task.checkCancellation()
+            let head = try remoteHead(name)
+            heads.append((name, head))
+            if let head {
+                items += try history(root.appendingPathComponent(name), kind: kind, commit: head, expected: nil)
+            }
+        }
+        for (name, head) in heads {
+            guard try remoteHead(name) == head else { throw Block.changed }
+        }
+        return items
+    }
+
+    private static func readLocal<T: Sendable>(_ action: @escaping @Sendable (Self) throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let worker = Task.detached { try action(local(root: repositories)) }
+        return try await withTaskCancellationHandler {
+            let result = try await worker.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: { worker.cancel() }
+    }
+
+    static func remoteCatalog() async throws -> [StudioPackage] {
+        try await readLocal { try $0.catalog() }
+    }
+
+    func published(_ files: [String: Data], snapshot: StudioPublication) throws -> StudioPackage {
+        let checked = try revalidate(files, against: snapshot)
+        let ref = "refs/heads/main"
+        let response = try run(root.appendingPathComponent(checked.repository),
+                               ["git", "ls-remote", "origin", ref])
+        guard response == Data("\(checked.commit)\t\(ref)\n".utf8),
+              try remoteHead(checked.repository) == checked.commit else { throw Block.changed }
+        return try Self.package(files, commit: checked.commit)
+    }
+
+    static func publishedPackage(_ files: [String: Data], snapshot: StudioPublication) async throws -> StudioPackage {
+        try await readLocal { try $0.published(files, snapshot: snapshot) }
     }
 
     func revalidate(_ files: [String: Data], approved: StudioPublication?) throws -> StudioPublication {
@@ -254,6 +355,7 @@ struct StudioPublisher: Sendable {
 }
 
 struct StudioPublishingView: View {
+    @ObservedObject var model: AgentSettingsModel
     let files: [String: Data]
     @SettingsLocal private var status = ""
     @SettingsLocal private var checking = false
@@ -294,6 +396,11 @@ struct StudioPublishingView: View {
                     }
                 }.disabled(checking)
                 Text(verbatim: status).textSelection(.enabled)
+                if let snapshot {
+                    StudioRegistrationView(model: model, files: files, snapshot: snapshot)
+                        .id(model.selection)
+                        .disabled(checking)
+                }
             }
             .onChange(of: files) { generation = UUID(); status = ""; checking = false; snapshot = nil }
         }

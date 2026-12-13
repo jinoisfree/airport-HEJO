@@ -4,11 +4,12 @@ import Testing
 @testable import HejoApp
 
 struct StudioLibraryTests {
-    private func package(_ kind: String, _ version: String, service: String = "", scopes: [String] = []) throws -> StudioPackage {
+    private func package(_ kind: String, _ version: String, service: String = "", scopes: [String] = [],
+                         commit: String = "b") throws -> StudioPackage {
         let json = """
         {"kind":"\(kind)","name":"daily-report","version":"\(version)","description":"요약",
          "features":["결산"],"dependencies":["tool:ledger@1.0.0"],"service":"\(service)","scopes":\(scopes),
-         "sha256":"\(String(repeating: "a", count: 64))","commit":"\(String(repeating: "b", count: 40))"}
+         "sha256":"\(String(repeating: "a", count: 64))","commit":"\(String(repeating: commit, count: 40))"}
         """
         return try JSONDecoder().decode(StudioPackage.self, from: Data(json.utf8))
     }
@@ -93,6 +94,40 @@ struct StudioLibraryTests {
         }
         #expect(search("결산 알림").first?.contains("확인 필요 알림") == true)
         #expect(search("번역").isEmpty)
+    }
+
+    @Test func remoteHistoryIsSearchableButCannotGrantOrRevoke() throws {
+        var list = try catalog()
+        let registered = list.packages[1]
+        let alternate = try package("tool", "1.2.0", commit: "c")
+        let newSkill = try package("skill", "2.0.0", service: "billing")
+        let remote = [alternate, registered, alternate, newSkill]
+        list.unregistered = StudioSearch.unregistered(remote, registered: list.packages)
+        #expect(list.unregistered == [alternate, newSkill])
+        #expect(list.change(for: alternate) == nil)
+        #expect(list.change(for: newSkill) == nil)
+        #expect(list.change(for: registered)?.action == .revoke)
+
+        let hits = try StudioSearch.combinedMatches("결산", tools: ["결산"], skills: [],
+            packages: [registered], remote: remote)
+        try #require(hits.count == 4)
+        #expect(hits[0] == "내장 도구 결산")
+        #expect(hits[1] == "HEJO-tools-private daily-report · 1.2.0")
+        #expect(hits[2].contains("cccccccccccc"))
+        #expect(hits.suffix(2).allSatisfy { $0.contains("미등록") && $0.contains("부여 불가") })
+        let remoteOnly = try StudioSearch.combinedMatches("billing", tools: [], skills: [],
+            packages: list.packages, remote: remote)
+        #expect(remoteOnly == [hits[3]])
+    }
+
+    @Test func remoteFailureNeverAllowsNewDevelopment() throws {
+        let known = try StudioSearch.combinedMatches("웹", tools: ["web"], skills: [], packages: [], remote: nil)
+        #expect(known.first == "내장 도구 web")
+        #expect(known.last?.contains("조회에 실패") == true)
+        #expect(throws: StudioSearch.Failure.unavailable) {
+            try StudioSearch.combinedMatches("번역", tools: ["web"], skills: [], packages: [], remote: nil)
+        }
+        #expect(try StudioSearch.combinedMatches("번역", tools: ["web"], skills: [], packages: [], remote: []).isEmpty)
     }
 
     @Test func singleCharacterAliasWithParticlePreventsDuplicateDevelopment() {

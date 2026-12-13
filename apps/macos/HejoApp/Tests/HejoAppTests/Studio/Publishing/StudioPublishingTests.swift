@@ -18,6 +18,21 @@ struct StudioPublishingTests {
             let past = String(repeating: "b", count: 40)
             let response: String
             switch args[1] {
+            case "api":
+                guard args.prefix(4) == ["gh", "api", "--method", "GET"], let path = args.last,
+                      path.hasPrefix("repos/example/HEJO-") else { throw StudioPublisher.Block.scope }
+                if path.hasSuffix("/branches?per_page=1") {
+                    if fault == "offline" && path.contains("skills") { throw StudioPublisher.Block.unavailable }
+                    response = (path.contains("skills") && fault != "both") || fault == "empty" ? "[]" : #"[{"name":"main"}]"#
+                } else if path.hasSuffix("/git/ref/heads/main") {
+                    let sha = fault == "ref" ? past : head
+                    response = #"{"ref":"refs/heads/main","object":{"type":"commit","sha":"\#(sha)"}}"#
+                } else { throw StudioPublisher.Block.scope }
+            case "ls-remote":
+                guard args == ["git", "ls-remote", "origin", "refs/heads/main"] else {
+                    throw StudioPublisher.Block.scope
+                }
+                response = (fault == "unpublished" ? past : head) + "\trefs/heads/main\n"
             case "repo":
                 guard args[0] == "gh", args[2] == "view" else { throw StudioPublisher.Block.scope }
                 let id = args[3]
@@ -29,8 +44,12 @@ struct StudioPublishingTests {
             case "rev-parse": response = args.last == "--is-shallow-repository" ? "false\n" : head
             case "rev-list": response = fault == "omitted" ? head : head + "\n" + past
             case "ls-tree":
+                if fault == "missingObject" { throw StudioPublisher.Block.unavailable }
+                if folder.lastPathComponent.contains("skills") {
+                    return Data("100644 blob \(head)\tmanifest.json\0100644 blob \(past)\tSKILL.md\0".utf8)
+                }
                 let path = fault == "path" ? ".env" : "manifest.json"
-                response = args.last == past ? "100644 blob \(past)\t\(path)\0" :
+                response = args.last == past ? "100644 blob \(past)\t\(path)\0" + "100644 blob \(head)\tsrc/old.py\0" :
                     blobs.map { "100644 blob \($0.key)\t\($0.value)\0" }.joined()
             case "cat-file":
                 if args[2] == "commit" {
@@ -38,6 +57,9 @@ struct StudioPublishingTests {
                     let author = fault == "personal" && args.last == past ? "Private Name" : "HEJO"
                     let parent = args.last == head ? "parent \(past)\n" : ""
                     response = "\(parent)author \(author) <\(address)> 0 +0000\ncommitter HEJO <user@example.com> 0 +0000\n\nmessage"
+                }
+                else if folder.lastPathComponent.contains("skills") {
+                    response = args.last == head ? manifest.replacingOccurrences(of: "tool", with: "skill") : "guide"
                 }
                 else if fault == "escaped" && args.last == past {
                     response = manifest.replacingOccurrences(of: #""description":"""#, with: #""description":"private\u0040example.com""#)
@@ -67,6 +89,29 @@ struct StudioPublishingTests {
         // Python bridge._digest(_canonical({k: base64.b64encode(v).decode() for k, v in files.items()}))
         let result = try fake().prepare(files)
         #expect(result.sha256 == "4a4834258710c9a002e6af649b3a3dbeca2f20f9b1120e23b2e21412c07fca6d")
+    }
+
+    @Test func readOnlyHistoryIncludesUnregisteredVersionsAndFailsClosed() throws {
+        let packages = try fake().catalog()
+        #expect(packages.map(\.commit) == [String(repeating: "a", count: 40), String(repeating: "b", count: 40)])
+        let checked = try fake().prepare(files)
+        #expect(packages.first?.sha256 == checked.sha256)
+        #expect(try fake("empty").catalog().isEmpty)
+        let both = try fake("both").catalog()
+        #expect(both.map(\.kind) == ["skill", "skill", "tool", "tool"])
+        #expect(try fake("rewrite").catalog() == packages)
+        for failure in ["public", "offline", "fetch", "missingObject", "history", "escaped", "kind"] {
+            #expect(throws: StudioPublisher.Block.self) { try fake(failure).catalog() }
+        }
+    }
+
+    @Test func registrationRequiresMatchingPublishedHead() throws {
+        let snapshot = try fake().prepare(files)
+        let item = try fake().published(files, snapshot: snapshot)
+        #expect(item.commit == snapshot.commit && item.sha256 == snapshot.sha256 && item.name == "demo")
+        for failure in ["unpublished", "ref", "empty", "rewrite", "changed", "public"] {
+            #expect(throws: StudioPublisher.Block.self) { try fake(failure).published(files, snapshot: snapshot) }
+        }
     }
 
     @Test func manifestAndRequiredContent() throws {

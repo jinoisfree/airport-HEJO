@@ -54,7 +54,7 @@ struct StudioDevelopmentView: View {
                 }
                 Divider()
                 if room.stage == .reviewed {
-                    StudioPublishingView(files: room.files)
+                    StudioPublishingView(model: model, files: room.files)
                 }
                 composer.disabled(room.busy || room.stage == .ready)
                 if !helper.isAvailable || helper.models.isEmpty || helper.reasoningLevels.isEmpty {

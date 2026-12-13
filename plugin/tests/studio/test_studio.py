@@ -1,4 +1,4 @@
-"""AC4. 계약 예제와 임시 DB, 검증 기록·격리 실행 대역."""
+"""AC4·AC8. 계약 예제와 임시 DB, 검증 기록·격리 실행 대역."""
 
 import base64
 import json
@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -90,6 +91,43 @@ def published(studio, hermes_home, monkeypatch):
         records[_digest(_canonical(key)) + ".json"] = receipt
         return manifest, receipt, path
     return install
+
+
+@pytest.mark.parametrize("fault,status", [
+    ("missing", 503), ("missing_approval", 403), ("unapproved", 403),
+    ("review", 403), ("commit", 403), ("tampered", 403),
+])
+def test_register_requires_independent_approval_and_intact_install(studio, published, monkeypatch, fault, status):
+    manifest, receipt, path = published("skill", "1.0.0")
+    if fault == "missing":
+        monkeypatch.setattr(evidence, "_read", Mock(side_effect=FileNotFoundError))
+    elif fault == "missing_approval":
+        del receipt["approved"]
+    elif fault == "unapproved":
+        receipt["approved"] = False
+    elif fault == "review":
+        receipt["checks"]["review"] = False
+    elif fault == "commit":
+        receipt["commit"] = "a" * 40
+    elif fault == "tampered":
+        files = json.loads(path.read_bytes())
+        files["SKILL.md"] = base64.b64encode(b"other").decode()
+        path.unlink()
+        path.write_bytes(_canonical(files))
+        path.chmod(0o400)
+    denied(status, studio.register, manifest)
+    assert studio.packages() == {"items": []}
+    assert studio.store.scalar("SELECT COUNT(*) FROM studio_history") == 0
+
+
+def test_register_rechecks_withdrawn_approval_without_granting(studio, published):
+    manifest, receipt, _ = published("tool", "1.0.0")
+    assert studio.register(manifest) == {"items": [manifest]}
+    assert studio.store.scalar("SELECT COUNT(*) FROM studio_history") == 0
+    receipt["approved"] = False
+    denied(403, studio.register, manifest)
+    assert studio.packages() == {"items": [manifest]}
+    assert studio.store.scalar("SELECT COUNT(*) FROM studio_history") == 0
 
 
 def test_verified_install_versions_and_withdrawal(studio, published):
