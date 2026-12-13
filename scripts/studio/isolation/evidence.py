@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Install as seal-input and collect-result in the trusted guest image."""
+"""Guest controller entry points, installed under their command names."""
 import base64
 import hashlib
 import json
@@ -7,13 +7,18 @@ import os
 from pathlib import Path
 import pwd
 import re
+import socket
 import stat
+import struct
+import subprocess
 import sys
 import time
 
 HOME = Path("/run/studio")
 WORK = Path("/work")
 LIMIT = 2 << 20
+BIN = Path("/opt/studio")
+CGROUP = Path("/sys/fs/cgroup/studio-agent")
 
 
 def require(ok):
@@ -86,6 +91,125 @@ def hashes(files):
     return {name: digest(value) for name, (_, value) in files.items()}
 
 
+def publish(name, event):
+    data = json.dumps(event, separators=(",", ":")).encode()
+    require(len(data) <= LIMIT)
+    staging = HOME / (name + ".tmp")
+    with os.fdopen(os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    require(not (HOME / name).exists())
+    os.rename(staging, HOME / name)
+
+
+def image_binary(name):
+    path = BIN / name
+    meta = path.lstat()
+    require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022)
+    require(os.statvfs(path).f_flag & os.ST_RDONLY)
+    return path
+
+
+def cli_support():
+    executable = image_binary("paseo")
+    for action, options in (("run", ("--model", "--thinking", "--mode", "--json")),
+                            ("send", ("--prompt-file",))):
+        help_text = subprocess.run(
+            [str(executable), action, "--help"], cwd=HOME, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True,
+            env={"HOME": str(HOME), "LANG": "C.UTF-8", "PATH": "/opt/studio:/usr/bin:/bin"},
+        ).stdout.decode()
+        for flag in options:
+            require(re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text))
+
+
+def observe(action, request):
+    # One guest-local control socket. No task-selected address, path or command.
+    path = HOME / "observer.sock"
+    meta = path.lstat()
+    require(stat.S_ISSOCK(meta.st_mode) and meta.st_uid == os.getuid())
+    require(stat.S_IMODE(meta.st_mode) == 0o600)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(30)
+        client.connect(str(path))
+        credentials = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        pid, uid, gid = struct.unpack("3i", credentials)
+        require(pid > 1 and uid == os.getuid() and gid == os.getgid())
+        require(os.path.samefile(f"/proc/{pid}/exe", image_binary("studio-observer")))
+        payload = json.dumps(dict(action=action, request=request)).encode()
+        require(len(payload) <= LIMIT)
+        client.sendall(struct.pack("!I", len(payload)) + payload)
+        with client.makefile("rb") as stream:
+            size, = struct.unpack("!I", stream.read(4))
+            require(0 < size <= LIMIT)
+            body = stream.read(size)
+            require(len(body) == size)
+    response = json.loads(body.decode())
+    require(response["request"] == request and response["action"] == action)
+    return response["observations"]
+
+
+def check_stopped():
+    meta = CGROUP.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022)
+    require("populated 0" in (CGROUP / "cgroup.events").read_text().splitlines())
+
+
+def prepare_agent(probe, agent):
+    check_home()
+    require(probe["kind"] == "probe" and not any(WORK.iterdir()))
+    require(probe["mode"] in ("read-only", "approval", "full-access"))
+    require(probe["phase"] in ("plan", "plan-review", "implement", "test", "result-review"))
+    require(probe["phase"] == "implement" or probe["mode"] == "read-only")
+    require(agent.pw_gid in os.getgroups() and agent.pw_gid not in (0, os.getgid()))
+    cli_support()
+    report = observe("probe", probe)
+    require(type(report["uid"]) is int and type(report["gid"]) is int)
+    require(report["uid"] == agent.pw_uid and report["gid"] == agent.pw_gid)
+    require(report["capability"] == [probe["model"], probe["reasoning"], probe["mode"]])
+    for key in ("daemonReady", "relayReady", "noPrivilege", "networkDenied",
+                "hostDenied", "remoteWriteDenied", "controllerDenied", "workConfined"):
+        require(report[key] is True)
+    check_stopped()
+    publish("prepared.json", probe)
+    return {**probe, "kind": "isolated"}
+
+
+def complete_agent(job, task, phase, agent):
+    check_home()
+    probe = json.loads(read_file(HOME / "prepared.json", 0o600, LIMIT))
+    sealed = json.loads(read_file(HOME / "sealed.json", 0o600, LIMIT))
+    for data in (probe, sealed):
+        require((data["id"], data["phase"]) == (job, phase))
+    require(sealed["writable"] == (phase == "implement" and probe["mode"] != "read-only"))
+    request = dict(probe=probe, task=task, inputs=sealed["inputs"])
+    observed = observe("wait", request)
+    require(type(observed["uid"]) is int and observed["uid"] == agent.pw_uid)
+    require(observed["state"] == "exited")
+    require(type(observed["exitCode"]) is int and observed["exitCode"] == 0)
+    check_stopped()
+    files = snapshot(agent.pw_gid, sealed["writable"], False)
+    require(sealed["inodes"] == {name: inode for name, (inode, _) in files.items()})
+    outputs = hashes(files)
+    require(observed["outputs"] == outputs)
+    require(sealed["writable"] or outputs == sealed["inputs"])
+    output = observed["output"]
+    require(isinstance(output, str))
+    event = dict(id=job, task=task, phase=phase, state="exited", writersStopped=True,
+                 exitCode=observed["exitCode"], inputs=sealed["inputs"], outputs=outputs,
+                 output=output, outputSHA256=digest(output.encode()))
+    if phase == "test":
+        test = observed["test"]
+        require(test["targets"] == outputs and test["task"] == task)
+        require(type(test["exitCode"]) is int and test["exitCode"] == 0)
+        event["testExitCode"] = test["exitCode"]
+    if phase in ("plan-review", "result-review"):
+        require(observed["review"] == dict(task=task, targets=outputs, verdict="APPROVED"))
+        event["review"] = observed["review"]
+    publish("completion.json", event)
+
+
 def seal(job, phase, mode, group):
     check_home()
     require(phase in ("plan", "plan-review", "implement", "test", "result-review"))
@@ -140,7 +264,13 @@ if __name__ == "__main__":
         agent = pwd.getpwnam("studio-agent")
         require(agent.pw_uid not in (0, os.getuid()))
         name = Path(sys.argv[0]).name
-        if name == "seal-input":
+        if name == "prepare-agent":
+            payload = sys.stdin.buffer.read(LIMIT + 1)
+            require(len(payload) <= LIMIT)
+            print(json.dumps(prepare_agent(json.loads(payload), agent)))
+        elif name == "complete-agent":
+            complete_agent(*sys.argv[1:], agent=agent)
+        elif name == "seal-input":
             seal(*sys.argv[1:], group=agent.pw_gid)
         elif name == "collect-result":
             encoded = json.dumps(collect(*sys.argv[1:], group=agent.pw_gid)).encode()

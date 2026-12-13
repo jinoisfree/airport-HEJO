@@ -54,7 +54,7 @@ struct StudioAccountsView: View {
                     }
                     if connections.items.isEmpty { Text("연결된 서비스가 없어요.") }
                     if !auth.supportsEGO {
-                        Text("인증 화면 보호와 서비스 확인이 준비될 때까지 새 연결을 제한해요.")
+                        Text("EGO에서 사용자에게 제어권을 넘겨도 세션 폐기와 자동화 차단을 확인할 수 없어 로그인을 제한해요. 보안 입력으로 저장한 키는 이 기기의 키체인에만 보관해요.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

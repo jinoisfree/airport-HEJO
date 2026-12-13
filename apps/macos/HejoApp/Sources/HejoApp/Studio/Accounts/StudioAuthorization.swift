@@ -48,9 +48,16 @@ struct StudioServiceKeychain: StudioKeyStore {
     }
 }
 
-/// 전용 비영속 세션을 만들고 모든 자동화 경로를 잠근 뒤에만 로그인 창을 열 수 있다.
+/// EGO handOff는 제어권 위임만 나타낸다. 격리는 전용 중계가 별도로 확인해야 한다.
+enum StudioLoginProtection: CaseIterable {
+    case ephemeralSession, userControl, navigationBlocked, captureBlocked, domBlocked
+    case cdpBlocked, inputBlocked, recordingBlocked, otherTasksBlocked
+}
+
 @MainActor
 protocol StudioLoginSession: AnyObject {
+    /// 잠금 이후 계속 유지된 보호만 보고한다. 확인할 수 없는 항목은 제외한다.
+    var sustainedProtections: Set<StudioLoginProtection> { get }
     func lockEphemeralSession() throws
     func presentToUser(_ account: StudioAccount) throws
     var returnedByUser: Bool { get }
@@ -67,6 +74,10 @@ final class StudioAuthorization {
         let scopes: Set<String>
         let deadline: ContinuousClock.Instant
         let session: any StudioLoginSession
+
+        @MainActor func protected(at instant: ContinuousClock.Instant) -> Bool {
+            instant < deadline && session.sustainedProtections.isSuperset(of: StudioLoginProtection.allCases)
+        }
     }
     private var login: Login?
     private var timeout: Task<Void, Never>?
@@ -90,16 +101,19 @@ final class StudioAuthorization {
         guard login == nil, let makeSession, !scopes.isEmpty else { throw StudioAuthError.denied }
         let session = makeSession()
         let id = UUID()
-        login = Login(id: id, account: account, scopes: scopes, deadline: now() + .seconds(180), session: session)
+        let attempt = Login(id: id, account: account, scopes: scopes, deadline: now() + .seconds(180), session: session)
+        login = attempt
         do {
             try session.lockEphemeralSession()
+            guard attempt.protected(at: now()) else { throw StudioAuthError.denied }
             try session.presentToUser(account)
+            guard attempt.protected(at: now()) else { throw StudioAuthError.denied }
         } catch {
             cancel()
             throw StudioAuthError.denied
         }
         timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(180)) } catch { return }
+            do { try await Task.sleep(until: attempt.deadline, clock: .continuous) } catch { return }
             if self?.login?.id == id { self?.cancel() }
         }
         return id
@@ -108,9 +122,10 @@ final class StudioAuthorization {
     func finish(_ id: UUID, account: StudioAccount, scopes: Set<String>) throws {
         guard let login, login.id == id else { throw StudioAuthError.denied }
         defer { cancel() }
-        guard login.account == account, login.scopes == scopes, now() < login.deadline,
+        guard login.account == account, login.scopes == scopes, login.protected(at: now()),
               login.session.returnedByUser, login.session.windowClosed,
-              login.session.verified(account, scopes: scopes) else { throw StudioAuthError.denied }
+              login.session.verified(account, scopes: scopes),
+              login.protected(at: now()) else { throw StudioAuthError.denied }
     }
 
     func cancel() {

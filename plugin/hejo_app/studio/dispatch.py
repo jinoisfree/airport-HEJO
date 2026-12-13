@@ -118,9 +118,15 @@ class Dispatcher:
                 current = self.grants(profile)
                 connections = self.connections(profile)
                 require(revision == (current["revision"], connections["revision"]), 403)
-                return self._checked(key,
-                    grants={(i["kind"], i["name"], i["version"]) for i in current["items"]},
-                    connections={i["service"]: i["scopes"] for i in connections["items"]})
+            verified = self._checked(
+                key, grants={(i["kind"], i["name"], i["version"]) for i in current["items"]},
+                connections={i["service"]: i["scopes"] for i in connections["items"]})
+
+            with self.store.txn():
+                require(time.monotonic() < deadline, 503)
+                require(token == self._session(profile, session), 403)
+                require(revision == (self.grants(profile)["revision"], self.connections(profile)["revision"]), 403)
+            return verified
 
         manifest = check_access()
         require(self.execute is not None, 503)

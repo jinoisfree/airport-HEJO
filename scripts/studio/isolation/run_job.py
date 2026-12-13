@@ -56,6 +56,7 @@ def launch(job):
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
             f.write(job["prompt"].encode())
         command("paseo", "send", task, "--prompt-file", str(path))
+    command("complete-agent", job["id"], task, job["phase"])
     return command("collect-result", job["id"], task, job["phase"])
 
 

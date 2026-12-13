@@ -46,6 +46,17 @@ class Runtime:
     auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
     finance_task: asyncio.Task | None = None
     receiver: object | None = None
+    studio_listener: Any = None
+
+    def attach_studio(self, bridge) -> None:
+        """시작 중 신원 정책을 가진 로컬 중계를 한 번만 결합한다."""
+        if self.studio_listener is not None:
+            raise RuntimeError("개발실 중계가 이미 연결되어 있습니다.")
+        studio = self.service.studio
+        verified, consent, execute = bridge.verified, bridge.consent, bridge.execute
+        listener = bridge.listen(studio)
+        self.studio_listener = listener
+        studio.verified, studio.consent, studio.execute = verified, consent, execute
 
     def ensure_background(self) -> None:
         """고객 채널 발견·가져오기 주기 작업을 (아직 없으면) 이벤트 루프 안에서 시작한다. 루프 밖에서 부르면 아무것도 하지 않는다."""
@@ -66,6 +77,11 @@ class Runtime:
                 logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
 
     async def shutdown(self) -> None:
+        if self.studio_listener is not None:
+            studio = self.service.studio
+            studio.verified = studio.consent = studio.execute = None
+            await asyncio.to_thread(self.studio_listener.close)
+            self.studio_listener = None
         if self.receiver is not None:
             from .finance_ingress import stop
             await asyncio.to_thread(stop, self.receiver)
@@ -97,6 +113,7 @@ def build_runtime(
     poll: bool = False,
     poll_seconds: float | None = None,
     hermes_status: Callable[[], dict[str, Any]] | None = None,
+    studio_bridge=None,
 ) -> Runtime:
     """`home`(시작 프로필의 `$HERMES_HOME`) 아래 DB를 열어(없으면 만들고, 있으면 이행) 실행 환경을 만든다.
 
@@ -120,8 +137,16 @@ def build_runtime(
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
     if recover:
         engine.recover()
-    return Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
-                   keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None)
+    runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
+                      keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None)
+    if studio_bridge is not None:
+        from .errors import ApiError
+        try:
+            runtime.attach_studio(studio_bridge)
+        except (OSError, ApiError):
+            import logging
+            logging.getLogger("hejo_app").warning("개발실 중계가 준비되지 않아 실행을 차단했습니다.")
+    return runtime
 
 
 def _unknown_hermes() -> dict[str, Any]:

@@ -35,6 +35,8 @@ def trusted(callback, *args):
     require(callback is not None, 503)
     try:
         return callback(*args)
+    except ApiError:
+        raise
     except Exception:
         raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {}) from None
 
@@ -43,7 +45,7 @@ class StudioService(Dispatcher):
     """verified(kind,name,version)는 설치 해시까지 확인된 매니페스트를 반환한다.
 
     consent(profile,operation,body)는 그 변경에 대한 별도 동의를 검사한다.
-    두 콜백은 DB 잠금 안에서 로컬 증거만 읽는다.
+    두 콜백을 기다리는 중에는 운영 DB를 잠그지 않는다. 저장 직전 리비전을 다시 검사한다.
     """
 
     def __init__(self, store, *, verified=None, consent=None, execute=None):
@@ -100,10 +102,12 @@ class StudioService(Dispatcher):
         strings(body["dependencies"], DEPENDENCY)
         strings(body["scopes"], NAME)
         require(matches(body["service"], NAME) or (body["service"] == "" and not body["scopes"]))
+        old = self._lookup(key)
+        require(old is None or old == body, 409)
+        self._checked(key, candidate=body)
         with self.store.txn():
             old = self._lookup(key)
             require(old is None or old == body, 409)
-            self._checked(key, candidate=body)
             if old is None:
                 self.store.run("INSERT INTO studio_packages VALUES (?,?,?,?)", (*key, json.dumps(body)))
             return self.packages()
@@ -129,6 +133,7 @@ class StudioService(Dispatcher):
         return current
 
     def _save(self, profile, collection, result):
+        require(self._read(profile, collection)["revision"] == result["revision"], 409)
         result["revision"] += 1
         self.store.run("INSERT INTO studio_history VALUES (?,?,?,?)",
                        (profile, collection, result["revision"], json.dumps(result["items"])))
@@ -139,26 +144,26 @@ class StudioService(Dispatcher):
         kind, name, version = identity(body, {"action", "revision"})
         action = body["action"]
         require(action in ("grant", "update", "rollback", "revoke"))
-        with self.store.txn():
-            result = self._change(profile, "grants", body)
-            items = result["items"]
-            old = next((i for i in items if (i["kind"], i["name"]) == (kind, name)), None)
-            if action == "grant":
-                require(old is None, 409)
+        result = self._change(profile, "grants", body)
+        items = result["items"]
+        old = next((i for i in items if (i["kind"], i["name"]) == (kind, name)), None)
+        if action == "grant":
+            require(old is None, 409)
+        else:
+            require(old, 404)
+            if action == "rollback":
+                require(version == old["previous"], 409)
+            elif action == "update":
+                require(tuple(map(int, version.split("."))) >
+                        tuple(map(int, old["version"].split("."))), 409)
             else:
-                require(old, 404)
-                if action == "rollback":
-                    require(version == old["previous"], 409)
-                elif action == "update":
-                    require(tuple(map(int, version.split("."))) >
-                            tuple(map(int, old["version"].split("."))), 409)
-                else:
-                    require(version == old["version"], 409)
-                items.remove(old)
-            if action != "revoke":
-                self._checked((kind, name, version))
-                items.append(dict(kind=kind, name=name, version=version,
-                                  previous=old["version"] if old else None))
+                require(version == old["version"], 409)
+            items.remove(old)
+        if action != "revoke":
+            self._checked((kind, name, version))
+            items.append(dict(kind=kind, name=name, version=version,
+                              previous=old["version"] if old else None))
+        with self.store.txn():
             return self._save(profile, "grants", result)
 
     def change_connection(self, profile, body, revoke=False):
@@ -167,13 +172,13 @@ class StudioService(Dispatcher):
         require(isinstance(body, dict) and body.keys() == fields and matches(body["service"], NAME))
         if not revoke:
             strings(body["scopes"], NAME)
+        result = self._change(profile, "connections", body, revoke)
+        items = result["items"]
+        old = next((i for i in items if i["service"] == body["service"]), None)
+        require(old or not revoke, 404)
+        if old:
+            items.remove(old)
+        if not revoke:
+            items.append(dict(service=body["service"], scopes=body["scopes"]))
         with self.store.txn():
-            result = self._change(profile, "connections", body, revoke)
-            items = result["items"]
-            old = next((i for i in items if i["service"] == body["service"]), None)
-            require(old or not revoke, 404)
-            if old:
-                items.remove(old)
-            if not revoke:
-                items.append(dict(service=body["service"], scopes=body["scopes"]))
             return self._save(profile, "connections", result)

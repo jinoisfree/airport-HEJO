@@ -19,6 +19,10 @@ private final class FakeLogin: StudioLoginSession {
     var locked = false
     var presented = false
     var discarded = false
+    var protections = Set(StudioLoginProtection.allCases)
+    var sustainedProtections: Set<StudioLoginProtection> { locked ? protections : [] }
+    var onVerify: (() -> Void)?
+    var verificationRequested = false
     var instant = ContinuousClock.now
     func lockEphemeralSession() throws {
         guard isolated else { throw StudioAuthError.denied }
@@ -28,7 +32,11 @@ private final class FakeLogin: StudioLoginSession {
         guard locked else { throw StudioAuthError.denied }
         presented = true
     }
-    func verified(_ account: StudioAccount, scopes: Set<String>) -> Bool { valid && locked }
+    func verified(_ account: StudioAccount, scopes: Set<String>) -> Bool {
+        verificationRequested = true
+        onVerify?()
+        return valid
+    }
     func closeAndDiscard() { discarded = true; locked = false }
 }
 
@@ -57,6 +65,38 @@ struct StudioAuthorizationTests {
         let auth = StudioAuthorization(store: FakeKeys(), makeSession: { session })
         #expect(throws: StudioAuthError.denied) { try auth.begin(account, scopes: ["read"]) }
         #expect(!session.presented && session.discarded)
+    }
+
+    @Test func missingProtectionBlocksPresentationAndServiceVerification() throws {
+        for protection in StudioLoginProtection.allCases {
+            let before = FakeLogin()
+            before.protections.remove(protection)
+            let blocked = StudioAuthorization(store: FakeKeys(), makeSession: { before })
+            #expect(throws: StudioAuthError.denied) { try blocked.begin(account, scopes: ["read"]) }
+            #expect(!before.presented && before.discarded)
+
+            let during = FakeLogin()
+            let auth = StudioAuthorization(store: FakeKeys(), makeSession: { during })
+            let id = try auth.begin(account, scopes: ["read"])
+            during.protections.remove(protection)
+            during.returnedByUser = true
+            during.windowClosed = true
+            during.valid = true
+            #expect(throws: StudioAuthError.denied) { try auth.finish(id, account: account, scopes: ["read"]) }
+            #expect(!during.verificationRequested && during.discarded)
+        }
+    }
+
+    @Test func expirationDuringVerificationDeniesConnection() throws {
+        let session = FakeLogin()
+        let auth = StudioAuthorization(store: FakeKeys(), now: { session.instant }, makeSession: { session })
+        let id = try auth.begin(account, scopes: ["read"])
+        session.returnedByUser = true
+        session.windowClosed = true
+        session.valid = true
+        session.onVerify = { [weak session] in session?.instant += .seconds(180) }
+        #expect(throws: StudioAuthError.denied) { try auth.finish(id, account: account, scopes: ["read"]) }
+        #expect(session.verificationRequested && session.discarded)
     }
 
     @Test func handoff() throws {
