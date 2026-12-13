@@ -227,19 +227,28 @@ struct DeparturesBoard: View {
 
     private var list: some View {
         let state = model.topics
-        return ScrollView(showsIndicators: false) {
-            LazyVStack(spacing: 0) {
-                ForEach(state.items) { topic in
-                    // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
-                    Button { model.submit(.selectTopic(topic.id)) } label: {
-                        DepartureRow(topic: topic, isSelected: topic.id == model.selectedTopicID)
+        let topics = model.displayedTopics
+        return ScrollViewReader { proxy in
+            ScrollView(showsIndicators: false) {
+                LazyVStack(spacing: 0) {
+                    ForEach(topics) { topic in
+                        // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
+                        Button { model.submit(.selectTopic(topic.id)) } label: {
+                            DepartureRow(
+                                topic: topic, isSelected: topic.id == model.selectedTopicID,
+                                isUnread: model.isInstagramUnread(topic.id)
+                            )
+                        }
+                        .buttonStyle(.hejo(.row))
+                        .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                     }
-                    .buttonStyle(.hejo(.row))
-                    .onAppear { model.submit(.topicRowAppeared(topic.id)) }
+                    footer(state)
                 }
-                footer(state)
+                .padding(.bottom, 16)
             }
-            .padding(.bottom, 16)
+            .onChange(of: model.instagramArrivalRevision) { _, _ in
+                if let first = topics.first { proxy.scrollTo(first.id, anchor: .top) }
+            }
         }
         .mask(LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
     }
@@ -249,7 +258,7 @@ struct DeparturesBoard: View {
             RetryRow(message: "주제를 불러오지 못했어요 · \(failure.error.description)") { model.submit(.retryTopics) }.padding(.top, 8)
         } else if state.phase == .loadingInitial || state.phase == .loadingBelow {
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(10)
-        } else if state.items.isEmpty && state.hasLoadedInitialPage {
+        } else if model.displayedTopics.isEmpty && state.hasLoadedInitialPage {
             Text(model.topicFilter == .all ? "아직 주제가 없어요 · OPEN" : "이 필터에 맞는 주제가 없어요")
                 .font(.system(size: 12)).foregroundStyle(TerminalPalette.boardDim).frame(maxWidth: .infinity).padding(16)
         }
@@ -259,6 +268,12 @@ struct DeparturesBoard: View {
 struct DepartureRow: View {
     let topic: Topic
     let isSelected: Bool
+    var isUnread = false
+
+    var rowLabel: String {
+        let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)", topic: topic)
+        return isUnread ? label + ", 읽지 않음" : label
+    }
 
     var body: some View {
         let tone = StatusTone(topic.status)
@@ -270,6 +285,10 @@ struct DepartureRow: View {
             )
             .frame(width: CenterMetrics.flightColumn, alignment: .leading)
             HStack(spacing: 6) {
+                if isUnread {
+                    Circle().fill(TerminalPalette.boardAmber).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin, onBoard: true) }
@@ -293,7 +312,7 @@ struct DepartureRow: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)", topic: topic))
+        .accessibilityLabel(rowLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

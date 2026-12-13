@@ -76,6 +76,13 @@ final class TerminalModel {
     private(set) var eventStream: EventStreamStatus = .idle
     private(set) var projects = ListState<Project>()
     private(set) var topics = ListState<Topic>()
+    private var instagram = InstagramActivity()
+    private(set) var instagramArrivalRevision = 0
+    // 아직 페이지에 없는 주제도 표시한다. 서버의 편명 순서와 페이지 커서는 그대로 둔다.
+    private var arrivalTopics: [String: Topic] = [:]
+    @ObservationIgnored private var arrivalOrder = 0
+    @ObservationIgnored private var awaitingTopic: [String: (message: Message, order: Int)] = [:]
+    @ObservationIgnored private var topicLookups: [String: Task<Void, Never>] = [:]
     private(set) var messages = ListState<Message>()
     private(set) var pending = PendingBoard()
     private(set) var selectedProjectID: String?
@@ -271,9 +278,22 @@ final class TerminalModel {
 
     var selectedProject: Project? { projects.items.first { $0.id == selectedProjectID } }
 
+    var displayedTopics: [Topic] {
+        guard !arrivalTopics.isEmpty else { return topics.items }
+        let listed = Set(topics.items.map(\.id))
+        let extra = arrivalTopics.values.filter {
+            !listed.contains($0.id) && $0.projectID == selectedProjectID && topicFilter.includes($0.status)
+        }
+        return instagram.ordered(topics.items + extra)
+    }
+
+    func isInstagramUnread(_ topicID: String) -> Bool {
+        instagram.isUnread(topicID: topicID)
+    }
+
     var selectedTopic: Topic? {
         guard let id = selectedTopicID else { return nil }
-        return topics.items.first { $0.id == id } ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
+        return topics.items.first { $0.id == id } ?? arrivalTopics[id] ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
     }
 
     var connectionText: ConnectionStatusText { ConnectionStatusText.make(phase: phase, stream: eventStream) }
@@ -391,6 +411,11 @@ final class TerminalModel {
     }
 
     private func stopSession() {
+        for task in topicLookups.values { task.cancel() }
+        topicLookups.removeAll()
+        awaitingTopic.removeAll()
+        arrivalTopics.removeAll()
+        instagram = InstagramActivity()
         eventTask?.cancel()
         eventTask = nil
         composerTask?.cancel()
@@ -466,13 +491,16 @@ final class TerminalModel {
     private func topicsChanged(_ snapshot: PageLoaderState<Topic>) {
         let state = ListState(snapshot)
         topics = state
+        for topic in state.items where arrivalTopics[topic.id] != nil || awaitingTopic[topic.id] != nil {
+            reconcileArrival(topic)
+        }
         if state.generation != topicsGeneration {
             topicsGeneration = state.generation
             takeoff.record(snapshot: state.items)
             runway.snapshot(state.items)
         }
         if selectedTopicID == nil, let first = state.items.first {
-            selectTopic(first.id)
+            selectTopic(first.id, markRead: false)
         }
     }
 
@@ -506,8 +534,10 @@ final class TerminalModel {
 
     /// 주제를 고른다. 목록(`topics`)에 아직 없으면 `GET /topics/{id}`로 읽어 채팅 머리에 쓴다.
     /// `known`은 방금 목록에 넣어 그 값을 이미 아는 주제(질문창 성공)다: 목록이 갱신되기 전까지 그 값을 쓰고 다시 읽지 않는다.
-    func selectTopic(_ id: String, known: Topic? = nil) {
-        guard let clients, selectedTopicID != id else { return }
+    func selectTopic(_ id: String, known: Topic? = nil, markRead: Bool = true) {
+        guard let clients else { return }
+        if markRead && instagram.isUnread(topicID: id) { instagram.markRead(topicID: id) }
+        guard selectedTopicID != id else { return }
         selectedTopicID = id
         messages = ListState()
         observers["messages"]?.cancel()
@@ -525,7 +555,7 @@ final class TerminalModel {
         settingsChangedWhileRunning = false
         if let known, known.id == id {
             if !topics.items.contains(where: { $0.id == id }) { fallbackTopic = known }
-        } else if !topics.items.contains(where: { $0.id == id }) {
+        } else if arrivalTopics[id] == nil && !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
                 guard let topic = try? await clients.plugin.topic(id: id) else { return }
                 await MainActor.run { if self?.selectedTopicID == id { self?.fallbackTopic = topic } }
@@ -577,7 +607,15 @@ final class TerminalModel {
 
     func topicRowAppeared(_ id: String) {
         guard let loader = topicsLoader else { return }
-        Task { await loader.itemAppeared(id) }
+        guard !arrivalTopics.isEmpty else {
+            Task { await loader.itemAppeared(id) }
+            return
+        }
+        // 화면의 아래쪽 행이 편명 순서에서도 아래쪽이라는 보장이 없다.
+        let rows = displayedTopics
+        guard let index = rows.firstIndex(where: { $0.id == id }), !topics.items.isEmpty else { return }
+        let anchor = topics.items[max(0, index - (rows.count - topics.items.count))].id
+        Task { await loader.itemAppeared(anchor) }
     }
 
     func messageRowAppeared(_ id: String) {
@@ -1376,6 +1414,7 @@ final class TerminalModel {
         notice = nil
         do {
             _ = try await plugin.archiveTopic(id: id)
+            discardArrivalTopic(id)
             // 보관한 주제를 먼저 목록에서 빼고(보고 있었다면 선택도 풀고) 서버 기준으로 다시 맞춘다(카운트 포함).
             _ = await topicsLoader?.remove(id: id)
             if selectedTopicID == id { clearTopicSelection() }
@@ -1397,6 +1436,7 @@ final class TerminalModel {
         notice = nil
         do {
             let topic = try await plugin.renameTopic(id: id, title: NameRules.trimmed(title))
+            reconcileArrival(topic)
             await topicsLoader?.replace(topic)
             if fallbackTopic?.id == id { fallbackTopic = topic }
             return true
@@ -1577,6 +1617,7 @@ final class TerminalModel {
                     await reloadAll(plugin: plugin)
                 }
                 verifyRunwayTopics(plugin: plugin)
+                for id in awaitingTopic.keys { lookupArrivalTopic(id) }
                 for try await streamed in stream {
                     if Task.isCancelled { return }
                     if let id = streamed.id { since = id }
@@ -1621,12 +1662,76 @@ final class TerminalModel {
         await loadPendingAndSummary(plugin: plugin)
     }
 
+    // message.created에는 프로젝트·출처가 없다. 조회 중에도 이벤트 스트림은 계속 소비한다.
+    private func receiveCustomerMessage(_ message: Message) {
+        let id = message.topicID
+        guard InstagramActivity.isCandidate(message), message.seq > (awaitingTopic[id]?.message.seq ?? 0) else { return }
+        arrivalOrder += 1
+        awaitingTopic[id] = (message, arrivalOrder)
+        if let topic = topics.items.first(where: { $0.id == id }) ?? arrivalTopics[id] {
+            reconcileArrival(topic)
+        } else {
+            lookupArrivalTopic(id)
+        }
+    }
+
+    private func lookupArrivalTopic(_ id: String) {
+        guard topicLookups[id] == nil, let plugin = clients?.plugin else { return }
+        topicLookups[id] = Task { @MainActor [weak self] in
+            for attempt in 0...1 {
+                do {
+                    let topic = try await plugin.topic(id: id)
+                    guard !Task.isCancelled else { return }
+                    guard topic.id == id else { break }
+                    self?.reconcileArrival(topic)
+                    return
+                } catch HejoError.notFound(.topic, _) {
+                    if !Task.isCancelled { self?.discardArrivalTopic(id) }
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if attempt == 0 {
+                        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    }
+                }
+            }
+            // 다음 목록 갱신이나 재연결에서도 출처를 확인할 수 있다.
+            self?.topicLookups[id] = nil
+        }
+    }
+
+    private func discardArrivalTopic(_ id: String) {
+        topicLookups.removeValue(forKey: id)?.cancel()
+        awaitingTopic[id] = nil
+        arrivalTopics[id] = nil
+    }
+
+    private func reconcileArrival(_ topic: Topic) {
+        let id = topic.id
+        guard !topic.archived else { discardArrivalTopic(id); return }
+        if let previous = arrivalTopics[id], previous != topic {
+            arrivalTopics[id] = topic
+            if topic.projectID == selectedProjectID, instagram.isUnread(topicID: id),
+               !topicFilter.includes(previous.status), topicFilter.includes(topic.status) {
+                instagramArrivalRevision += 1
+            }
+        }
+        guard let pending = awaitingTopic.removeValue(forKey: id) else { return }
+        topicLookups.removeValue(forKey: id)?.cancel()
+        guard instagram.observe(topic: topic, message: pending.message, arrival: pending.order) else { return }
+        arrivalTopics[id] = topic
+        if topic.projectID == selectedProjectID && topicFilter.includes(topic.status) {
+            instagramArrivalRevision += 1
+        }
+    }
+
     private func handle(_ streamed: StreamedEvent) async {
         let event = streamed.event
         pending.apply(event)
         onEvent?(event)
         switch event {
         case .topicUpdated(let data):
+            reconcileArrival(data.topic)
             // 같은 이벤트 id의 재생은 이륙·활주로에 다시 반영하지 않는다.
             if let observed = takeoff.observe(data, eventID: streamed.id) {
                 runway.topicUpdated(data.topic, takeoff: observed.takeoff != nil)
@@ -1640,6 +1745,7 @@ final class TerminalModel {
         case .agentStatus:
             await projectsLoader?.apply(event)
         case .messageCreated(let data):
+            if data.topicID == data.message.topicID { receiveCustomerMessage(data.message) }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if data.message.authorKind == .agent, let deliveryID = data.message.deliveryID {
                 advanceDelivery(topicID: data.topicID, deliveryID: deliveryID, to: .running)
