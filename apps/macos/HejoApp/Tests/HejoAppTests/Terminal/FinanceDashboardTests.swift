@@ -2,6 +2,20 @@ import Testing
 @testable import HejoApp
 
 struct FinanceDashboardTests {
+    @Test func selectedMonthShowsClassifiedIncomeSeparatelyFromUnclassifiedDeposits() throws {
+        let rows = [
+            ["month": "2026-10", "income": "0"],
+            ["month": "2026-11", "inflow": "321500", "salary": "300000",
+             "other_income": "20000", "income": "320000", "unclassified": "500"]
+        ]
+        let summary = try #require(FinanceAssetSummary(rows: rows, month: "2026-11"))
+        let income = Dictionary(uniqueKeysWithValues: summary.income.map { ($0.title, $0.value) })
+        #expect(income == ["급여": "300,000원", "기타 수입": "20,000원",
+                           "수입 합계": "320,000원", "미분류 입금": "500원"])
+        let previous = try #require(FinanceAssetSummary(rows: rows, month: "2026-10"))
+        #expect(previous.income.map { $0.value } == ["—", "—", "0원", "—"])
+    }
+
     @Test func selectedMonthSeparatesBankFlowsFromSpendingAndPointsFromNet() throws {
         let rows = [
             ["month": "2026-10", "spending": "100"],

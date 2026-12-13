@@ -7,8 +7,8 @@ from uuid import uuid4
 
 
 PAY_SOURCES = {"HEJO-NaverPay": "네이버페이", "HEJO-KakaoPay": "카카오페이"}
-SOURCES = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행",
-           **PAY_SOURCES}
+BANK_SOURCES = {"HEJO-KBBank": "KB국민은행", "HEJO-Shinhan": "신한은행", "HEJO-Toss": "토스"}
+SOURCES = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", **BANK_SOURCES, **PAY_SOURCES}
 URL = r"\Ahttps://[a-zA-Z0-9-]+\.[a-zA-Z0-9.-]+\.ts\.net:9319/ingest\z"
 KEY = r"\A[A-Za-z0-9_-]{43}\z"
 VALUE = r"(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8})\s*"
@@ -34,8 +34,14 @@ CARD_TRADE = (
 DIRECTION = r"(?:입금|출금|이체)"
 BILL = r"(?:(?:KB\s*)?국민|현대|신한|삼성|하나|우리|롯데|BC|비씨|(?:NH\s*)?농협)\s*카드\s*(?:결제\s*)?대금"
 WITHDRAWAL = rf"(?:출금\s*[:：]?\s*{AMOUNT}|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*출금)"
-BANK_TRADE = (rf"(?:{BILL}\s+{WITHDRAWAL}|{WITHDRAWAL}\s+{BILL}|"
-              rf"{DIRECTION}\s*[:：]?\s*{AMOUNT}|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*{DIRECTION})")
+TRANSFER = (rf"(?:(?:(?<!\w)급여\s*입금|{DIRECTION})\s*[:：]?\s*{AMOUNT}"
+            rf"|(?<![\d.,-]){AMOUNT}\s*[이가을를]?\s*{DIRECTION})")
+BANK_TRADE = rf"(?:{BILL}\s+{WITHDRAWAL}|{WITHDRAWAL}\s+{BILL}|{TRANSFER})"
+# 토스는 알림 머리의 명시된 은행명만 보존한다. 송금인·메모에 섞인 이름은 근거로 쓰지 않는다.
+BANK_NAME = (r"(?:토스뱅크|카카오뱅크|케이뱅크|(?:KB국민|국민|신한|하나|우리|NH농협|농협|"
+             r"IBK기업|기업|SC제일|한국씨티|부산|경남|광주|전북|제주|수협|산업)은행)")
+TOSS_TRADE = (rf"(?:(?:\A|(?<=\A\[토스\])|(?<=\A토스 ))\s*(?:{BANK_NAME}|\[{BANK_NAME}\])\s+"
+              rf"{TRANSFER}|{BANK_TRADE})")
 BANK = (
     GUARD + r"(?!.*(?:승인|취소|한도|가능|수수료|입출금|대출금|미입금|미출금|미이체))"
     rf"(?!.*{DIRECTION}\s*(?:시|하면))"
@@ -109,9 +115,9 @@ def build(name, source):
     url = checked("HEJO 서버 주소", "", URL, "관리자 서버 HTTPS 주소를 /ingest까지 입력하세요")
     key = checked("HEJO 기기 키", "", KEY, "HEJO 기기 키만 입력하세요. Bearer는 자동 추가됩니다.")
     incoming = token({"Type": "ExtensionInput"})
-    if source == "KB국민은행":
+    if source in BANK_SOURCES.values():
         prefix = checked("은행 알림", incoming, BANK)
-        trade = checked("거래 구간", token(prefix), BANK_TRADE)
+        trade = checked("거래 구간", token(prefix), TOSS_TRADE if source == "토스" else BANK_TRADE)
     elif source in PAY_SOURCES.values():
         prefix = checked("페이 알림", incoming, PAY)
         raw = action("gettext", WFTextActionText=token(prefix))

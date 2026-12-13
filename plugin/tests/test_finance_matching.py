@@ -2,6 +2,7 @@
 
 import pytest
 
+from hejo_app import finance_duplicates, finance_income
 from hejo_app import finance_journal as journal
 from hejo_app.finance_matching import auto_link, candidates, link, unlink
 
@@ -50,12 +51,49 @@ def test_bank_duplicate_is_reversible(state, account, kind, peer, bank, directio
         unlink(state, main["id"])
 
 
-def test_bank_transfer_keeps_both_legs(state):
-    outgoing = add(state, "a", "withdraw")
-    incoming = add(state, "b", "deposit")
+@pytest.mark.parametrize("kind,balance", [("withdraw", 1100), ("transfer", 1200)])
+def test_transfer_excludes_income_until_unlinked(state, kind, balance):
+    outgoing = add(state, "a", kind, "b" if kind == "transfer" else "", inbox_id="first")
+    incoming = add(state, "b", "deposit", inbox_id="second")
+    cmd = dict(id=incoming["id"], income_kind="salary")
+    finance_income.change(state, cmd)
     link(state, outgoing["id"], incoming["id"])
     totals = journal.balances(state)
     assert (totals["a"], totals["b"]) == (900, 1100)
+    assert finance_income.totals(state, "2026-02")["income"] == "0"
+    with pytest.raises(ValueError):
+        finance_income.change(state, cmd | {"income_kind": "other"})
+    unlink(state, incoming["id"])
+    assert finance_income.totals(state, "2026-02")["salary"] == "100"
+    assert journal.balances(state)["b"] == balance
+
+
+def test_transfer_candidate_time_window(state):
+    outgoing = add(state, "a", "withdraw")
+    near = add(state, "b", "deposit", occurred_at="2026-02-04T14:00:00+09:00")
+    add(state, "b", "deposit", occurred_at="2026-02-04T14:00:01+09:00")
+    candidate, = candidates(state)
+    assert (candidate["id"], candidate["peer_id"]) == (outgoing["id"], near["id"])
+
+
+def test_duplicate_target_cannot_be_suppressed(state):
+    for account in state["accounts"]:
+        account["source"] = account["id"]
+    incoming = add(state, "b", "deposit")
+    state["inbox"] = [dict(id="notice", status="review", bank="b", amount="100",
+                           direction="deposit", occurred_at=incoming["occurred_at"])]
+    finance_duplicates.change(state, dict(action="duplicate", id="notice", peer_id=incoming["id"]))
+    transfer = add(state, "a", "transfer", "b")
+    assert not candidates(state)
+    with pytest.raises(ValueError):
+        link(state, incoming["id"], transfer["id"])
+    outgoing = add(state, "a", "withdraw")
+    link(state, outgoing["id"], incoming["id"])
+    assert incoming["suppressed"] == "false"
+    unlink(state, outgoing["id"])
+    finance_duplicates.change(state, dict(action="unduplicate", id="notice"))
+    link(state, incoming["id"], transfer["id"])
+    assert incoming["suppressed"] == "true"
 
 
 @pytest.mark.parametrize("bank,direction,amount", [

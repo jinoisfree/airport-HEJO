@@ -8,6 +8,13 @@ struct FinanceInboxView: View {
     @Local private var editor: Entry? = nil
     @Local private var movement: Entry? = nil
     @Local private var deleting: Entry? = nil
+    @Local private var confirming: Duplicate? = nil
+
+    struct Duplicate {
+        let command: [String: String]
+        let summary: String
+        var restoring: Bool { command["action"] == "unduplicate" }
+    }
 
     struct Entry: Identifiable {
         let row: [String: String]
@@ -16,7 +23,37 @@ struct FinanceInboxView: View {
         var pending: Bool { row["status"] == "review" || row["status"] == "failed" }
         private var name: String { (row["source"] ?? "").filter { !$0.isWhitespace }.lowercased() }
         var isBank: Bool {
-            return name.hasSuffix("은행") || ["kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크"].contains(name)
+            name.hasSuffix("은행") || ["kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스", "토스뱅크", "케이뱅크"].contains(name)
+        }
+        var origin: String {
+            let source = row["source"] ?? ""
+            guard isBank else { return source }
+            let bank = row["bank"] ?? ""
+            return "출처 \(source) · 실제 은행 \(bank.isEmpty ? "미확인" : bank)"
+        }
+        var kind: String? {
+            if isBank {
+                switch row["direction"] {
+                case "deposit": return "입금"
+                case "withdraw": return "출금"
+                default: return nil
+                }
+            }
+            return row["kind"].map { $0 == "cancel" ? "취소" : "승인" }
+        }
+        @MainActor func duplicates(candidates: [[String: String]], movements: [String: [String: String]],
+                        accounts: [[String: String]]) -> [Duplicate] {
+            guard !id.isEmpty else { return [] }
+            if row["status"] == "duplicate", let peer = row["duplicate_id"], !peer.isEmpty {
+                return [Duplicate(command: ["action": "unduplicate", "id": id], summary: "중복 대상 ID  \(peer)")]
+            }
+            guard canAssign else { return [] }
+            return candidates.compactMap { candidate in
+                guard candidate["id"] == id, let peer = candidate["peer_id"], !peer.isEmpty,
+                      let movement = movements[peer] else { return nil }
+                return Duplicate(command: ["action": "duplicate", "id": id, "peer_id": peer],
+                                 summary: FinanceInboxLinks.summary(movement, accounts) + " · ID \(peer)")
+            }
         }
         var canProcess: Bool { pending && !isBank && !["네이버페이", "카카오페이", "npay", "kakaopay"].contains(name) }
         var canAssign: Bool {
@@ -32,6 +69,7 @@ struct FinanceInboxView: View {
         var status: String {
             switch row["status"] {
             case "posted": "기장 완료"
+            case "duplicate": "중복 처리됨"
             case "review": "보류"
             case "failed": "처리 실패"
             case "test": "수신 시험"
@@ -43,6 +81,8 @@ struct FinanceInboxView: View {
     var body: some View {
         let rows = model.items("inbox")
         let accounts = model.items("account")
+        let candidates = Dictionary(grouping: model.items("duplicate_candidate")) { $0["id"] ?? "" }
+        let movements = Dictionary(grouping: model.items("movement")) { $0["id"] ?? "" }.compactMapValues(\.first)
         let sources = Set(rows.compactMap { $0["source"] } + [source]).filter { !$0.isEmpty }.sorted()
         let entries = rows.map { Entry(row: $0) }.filter {
             (source.isEmpty || $0.row["source"] == source) && (!unreadOnly || !$0.read)
@@ -64,13 +104,26 @@ struct FinanceInboxView: View {
                         ContentUnavailableView(rows.isEmpty ? "받은 알림이 없습니다" : "조건에 맞는 알림이 없습니다",
                                                systemImage: "tray")
                     } else {
-                        ForEach(entries) { entry in card(entry, accounts: accounts) }
+                        ForEach(entries) { entry in
+                            card(entry, accounts: accounts, duplicates: entry.duplicates(
+                                candidates: candidates[entry.id] ?? [], movements: movements, accounts: accounts))
+                        }
                     }
                 }
             }
         }
         .sheet(item: $editor) { FinanceEditView(model: model, row: $0.row) }
         .sheet(item: $movement) { FinanceMovementEditor(model: model, row: $0.row) }
+        .alert(confirming?.restoring == true ? "보류로 되돌릴까요?" : "이미 기장한 거래와 같은 알림인가요?",
+               isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+               presenting: confirming) { choice in
+            Button(choice.restoring ? "중복 해제" : "중복 처리") {
+                Task { await model.run(choice.command) }
+            }
+            Button("취소", role: .cancel) {}
+        } message: { choice in
+            Text("\(choice.summary)\n잔액은 바뀌지 않습니다.")
+        }
         .alert("수신 내용을 삭제할까요?", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
         ), presenting: deleting) { entry in
@@ -83,13 +136,13 @@ struct FinanceInboxView: View {
         }
     }
 
-    private func card(_ entry: Entry, accounts: [[String: String]]) -> some View {
+    private func card(_ entry: Entry, accounts: [[String: String]], duplicates: [Duplicate]) -> some View {
         let item = entry.row
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: entry.read ? "envelope.open" : "envelope.fill")
                     .accessibilityLabel(entry.read ? "읽음" : "안 읽음")
-                Text(item["source"] ?? "").fontWeight(entry.read ? .regular : .bold)
+                Text(entry.origin).fontWeight(entry.read ? .regular : .bold)
                 Text(entry.status).font(.caption).fixedSize()
                 Spacer()
                 Text(LedgerDate.stamp(item)).font(.caption.monospaced()).foregroundStyle(palette.dim)
@@ -99,7 +152,7 @@ struct FinanceInboxView: View {
                 Text(reason).font(.callout)
             }
             HStack {
-                if let kind = item["kind"] { Text(kind == "cancel" ? "취소" : "승인") }
+                if let kind = entry.kind { Text(kind) }
                 Text(item["merchant"] ?? "").lineLimit(1)
                 if let amount = item["amount"] {
                     Text(item["currency"] == nil ? "\(amount) (통화 미확인)" : payment(item)).monospacedDigit()
@@ -119,6 +172,13 @@ struct FinanceInboxView: View {
                     Button("계좌 지정…") { movement = entry }
                 }
                 Button("삭제…", role: .destructive) { deleting = entry }
+            }
+            ForEach(duplicates, id: \.command) { choice in
+                HStack {
+                    Text(choice.restoring ? choice.summary : "중복 후보 · \(choice.summary)").font(.caption)
+                    Spacer()
+                    Button(choice.restoring ? "중복 해제…" : "중복 처리…") { confirming = choice }
+                }
             }
             DisclosureGroup("상세 정보") {
                 VStack(alignment: .leading, spacing: 4) {

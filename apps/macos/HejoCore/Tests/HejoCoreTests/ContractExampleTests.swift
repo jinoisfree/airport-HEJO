@@ -116,7 +116,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시(158개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시(159개). 이벤트 `event-*.json`(12: 표 10 + 변형 2)과 `events.sse`(1)는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -585,6 +585,7 @@ let pluginCases: [String: ExampleCase] = [
 
     "finance-account-ok.json": .plugin { .model(try await $0.finance(["action":"account", "name":"생활비", "kind":"bank", "source":"가상은행", "opening":"120000", "opened_at":"2026-01-01T00:00:00+09:00"])) },
     "finance-ok.json": .plugin { .model(try await $0.finance(["action":"snapshot", "month":"2026-01"])) },
+    "finance-income-invalid.json": .plugin(.invalidRequest) { .model(try await $0.finance(["action":"income","id":"demo-deposit","income_kind":"salary"])) },
     "finance-invalid.json": .plugin(.invalidRequest) { .model(try await $0.finance(["action":"unknown"])) },
     "summary-ok.json": .plugin { .model(try await $0.summary(utcOffsetMinutes: 0)) },
     "summary-invalid-offset.json": .plugin(.invalidRequest) { .model(try await $0.summary(utcOffsetMinutes: 9999)) },
@@ -764,7 +765,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 158개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
+    @Test("plugin/ HTTP 예시 159개를 PluginClient로 재생: 요청·응답 재인코드·오류 타입")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -774,7 +775,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 158)
+        #expect(checked == 159)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -793,14 +794,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 171: HTTP 158 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(plugin 172: HTTP 159 + 이벤트 12(표 10 + 변형 2) + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 171)
+        #expect(onDisk.count == 172)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 158)
+        #expect(pluginCases.count == 159)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

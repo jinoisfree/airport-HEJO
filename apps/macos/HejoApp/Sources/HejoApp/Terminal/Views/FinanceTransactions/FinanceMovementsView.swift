@@ -59,6 +59,24 @@ struct FinanceMovementsView: View {
             }
             Spacer()
             Text(amount(row, accounts: accounts)).monospacedDigit().strikethrough(suppressed)
+            if let income = DepositIncome(row) {
+                if income.excluded {
+                    Text("수입 제외").font(.caption).foregroundStyle(palette.dim)
+                } else {
+                    Picker("수입 분류", selection: Binding(
+                        get: { income.kind },
+                        set: { selection in
+                            guard let request = income.request(selection) else { return }
+                            Task { await model.run(request) }
+                        }
+                    )) {
+                        ForEach(DepositIncome.Kind.allCases, id: \.self) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize().disabled(model.busy)
+                }
+            }
             if kind == .purchase && !suppressed {
                 Button("환불") {
                     editor = Editor(row: ["kind": "refund", "original_id": row["id"] ?? "",

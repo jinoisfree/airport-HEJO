@@ -59,6 +59,33 @@ struct FinanceTransactionTests {
         #expect(draft.request(accounts: accounts) == nil)
     }
 
+    @Test func depositClassification() throws {
+        var row = ["type": "movement", "kind": "deposit", "id": "receipt",
+                   "inbox_id": "notice", "income_kind": "unclassified"]
+        let income = try #require(DepositIncome(row))
+        #expect(income.kind == .unclassified)
+        #expect(income.request(.salary) == ["action": "income", "id": "receipt", "income_kind": "salary"])
+        #expect(income.request(.other)?["income_kind"] == "other")
+        #expect(income.request(.unclassified) == nil)
+        row["income_kind"] = "salary"
+        #expect(DepositIncome(row)?.request(.unclassified)?["income_kind"] == "unclassified")
+        for field in ["link_id", "suppressed"] {
+            var excluded = row
+            excluded[field] = field == "link_id" ? "transfer" : "true"
+            let linked = try #require(DepositIncome(excluded))
+            #expect(linked.excluded)
+            #expect(linked.request(.other) == nil)
+        }
+        row["kind"] = "withdraw"
+        #expect(DepositIncome(row) == nil)
+    }
+
+    @Test func bankDirectionControlsChoices() {
+        let row = ["direction": "deposit", "reason": "은행 확인 필요"]
+        #expect(MovementDraft(row: row, month: "2026-01", bank: true).kinds == [.deposit])
+        #expect(!MovementKind.choices(bank: true, row: ["direction": "withdraw"]).contains(.deposit))
+    }
+
     @Test func protectedMovements() {
         for field in ["link_id", "inbox_id"] {
             #expect(!MovementDraft.editable(["type": "movement", "kind": "purchase", field: "reference"]))

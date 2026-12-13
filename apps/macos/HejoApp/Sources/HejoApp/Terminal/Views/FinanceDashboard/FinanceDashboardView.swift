@@ -5,6 +5,7 @@ private typealias DashboardRow = [String: String]
 struct FinanceAssetSummary {
     let current: [(title: String, value: String)]
     let monthly: [(title: String, value: String)]
+    let income: [(title: String, value: String)]
 
     init?(rows: [[String: String]], month: String) {
         guard let row = rows.first(where: { $0["month"] == month }) else { return nil }
@@ -19,6 +20,10 @@ struct FinanceAssetSummary {
         monthly = [
             ("은행 입금", amount("inflow")), ("은행 출금", amount("outflow")),
             ("순소비", amount("spending")), ("카드 결제 예정", amount("due"))
+        ]
+        income = [
+            ("급여", amount("salary")), ("기타 수입", amount("other_income")),
+            ("수입 합계", amount("income")), ("미분류 입금", amount("unclassified"))
         ]
     }
 }
@@ -44,6 +49,14 @@ struct FinanceDashboardView: View {
                             metric(item.title, item.value)
                         }
                     }
+                    Text("\(model.month) 수입").font(.headline)
+                    HStack(spacing: 12) {
+                        ForEach(assets.income, id: \.title) { item in
+                            metric(item.title, item.value)
+                        }
+                    }
+                    Text("수입 합계에는 급여와 기타 수입만 포함됩니다.")
+                        .font(.caption).foregroundStyle(palette.dim)
                 }
                 ForEach(model.items("summary"), id: \.self) { row in
                     if let currency = row["currency"] {

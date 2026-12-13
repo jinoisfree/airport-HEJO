@@ -3,6 +3,41 @@ import Testing
 
 @MainActor
 struct FinanceInboxTests {
+    @Test func tossSourceDoesNotDetermineBank() {
+        let row = ["source": "토스", "status": "review", "direction": "deposit"]
+        let entry = FinanceInboxView.Entry(row: row)
+        #expect(!entry.canProcess)
+        #expect(entry.origin == "출처 토스 · 실제 은행 미확인")
+        #expect(entry.kind == "입금")
+        let indirect = FinanceInboxView.Entry(row: row.merging(["bank": "신한은행", "direction": "withdraw"]) { _, new in new })
+        #expect(indirect.origin == "출처 토스 · 실제 은행 신한은행")
+        #expect(indirect.kind == "출금")
+    }
+
+    @Test func duplicateChoicesIdentifyExistingMovements() {
+        let entry = FinanceInboxView.Entry(row: ["id": "notice", "status": "review", "source": "토스"])
+        let candidates = ["a", "b", "missing"].map { ["id": "notice", "peer_id": $0] }
+        let movement = ["kind": "deposit", "amount": "500", "account_id": "bank"]
+        let choices = entry.duplicates(candidates: candidates + [["id": "other", "peer_id": "a"]],
+                                       movements: ["a": movement, "b": movement],
+                                       accounts: [["id": "bank", "name": "생활비"]])
+        #expect(choices.map(\.command) == [
+            ["action": "duplicate", "id": "notice", "peer_id": "a"],
+            ["action": "duplicate", "id": "notice", "peer_id": "b"]
+        ])
+        #expect(choices.first?.summary.contains("생활비 · 입금 · 500 KRW · ID a") == true)
+        #expect(entry.canAssign)
+    }
+
+    @Test func duplicateCanOnlyBeRestoredEvenIfMovementIsAbsent() {
+        let entry = FinanceInboxView.Entry(row: ["id": "notice", "status": "duplicate", "duplicate_id": "a"])
+        #expect(entry.status == "중복 처리됨")
+        #expect(!entry.canAssign)
+        #expect(!entry.canProcess)
+        let choices = entry.duplicates(candidates: [], movements: [:], accounts: [])
+        #expect(choices.map(\.command) == [["action": "unduplicate", "id": "notice"]])
+    }
+
     @Test func assignUnpostedWonReceipt() {
         let row = ["id": "receipt", "source": "예시은행", "status": "review", "currency": "KRW"]
         #expect(FinanceInboxView.Entry(row: row).canAssign)

@@ -2,7 +2,7 @@
 public struct FinanceResponse: Codable, Sendable {
     public let rows: [[String: String]]
 
-    /// 기존 거래와 알 수 없는 행은 rows에 그대로 두고 자산 행만 분류한다.
+    /// 기존 거래와 알 수 없는 행은 rows에 그대로 두고 자산과 알림 행을 분류한다.
     public var assetRows: [FinanceRowType: [[String: String]]] {
         var result: [FinanceRowType: [[String: String]]] = [:]
         for row in rows {
@@ -14,7 +14,8 @@ public struct FinanceResponse: Codable, Sendable {
 }
 
 public enum FinanceRowType: String, Sendable {
-    case account, movement, candidate, due
+    case account, movement, candidate, due, inbox
+    case duplicateCandidate = "duplicate_candidate"
     case assetSummary = "asset_summary"
 }
 
@@ -24,6 +25,10 @@ public enum FinanceAccountKind: String, Sendable, CaseIterable {
 
 public enum FinanceMovementKind: String, Sendable, CaseIterable {
     case deposit, withdraw, purchase, refund, transfer, topup, payment, earn, redeem, expire
+}
+
+public enum FinanceIncomeKind: String, Sendable, CaseIterable {
+    case salary, other, unclassified
 }
 
 public enum FinanceCommand: Sendable {
@@ -38,6 +43,9 @@ public enum FinanceCommand: Sendable {
     case movementDelete(id: String)
     case link(id: String, peerID: String)
     case unlink(id: String)
+    case duplicate(id: String, peerID: String)
+    case unduplicate(id: String)
+    case income(id: String, kind: FinanceIncomeKind)
     case reconcile(accountID: String, actual: String, expected: String)
 
     public var fields: [String: String] {
@@ -65,6 +73,12 @@ public enum FinanceCommand: Sendable {
             values = ["action": "link", "id": id, "peer_id": peer]
         case let .unlink(id):
             values = ["action": "unlink", "id": id]
+        case let .duplicate(id, peer):
+            values = ["action": "duplicate", "id": id, "peer_id": peer]
+        case let .unduplicate(id):
+            values = ["action": "unduplicate", "id": id]
+        case let .income(id, kind):
+            values = ["action": "income", "id": id, "income_kind": kind.rawValue]
         case let .reconcile(account, actual, expected):
             values = ["action": "reconcile", "account_id": account, "actual": actual, "expected": expected]
         }

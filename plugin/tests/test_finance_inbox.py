@@ -34,6 +34,20 @@ def test_registration_never_backfills_ambiguous_or_old_receipts(state):
     assert [row["delta"] for row in state["movements"]] == ["500"]
 
 
+def test_direct_after_manual_open_banking_confirmation(state):
+    from hejo_app.finance import _movement
+    from hejo_app.finance_accounts import save
+
+    state.update(accounts=[], movements=[])
+    bank = save(state, dict(kind="bank", name="은행", source="신한은행", opening="0", opened_at=NOW))
+    receipt = ingest(state, "phone", dict(DEMO, source="토스", text="신한은행 급여 입금 500원"))
+    _movement(state, dict(account_id=bank["id"], kind="deposit", amount="500", inbox_id=receipt["id"]))
+    direct = dict(DEMO, source="신한은행", event_id="late", text="급여 입금 500원",
+                  occurred_at="2026-01-01T03:04:00Z")
+    assert ingest(state, "phone", direct)["status"] == "review"
+    assert [r["income_kind"] for r in state["movements"]] == ["salary"]
+
+
 def test_card_movement_and_refund_without_legacy_duplicate(state):
     from hejo_app.finance_accounts import save
 

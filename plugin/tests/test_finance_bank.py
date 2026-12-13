@@ -2,19 +2,36 @@
 
 import pytest
 
-from hejo_app.finance_bank import is_bank, parse
+from hejo_app.finance_bank import is_bank, metadata, parse
 
 
 @pytest.mark.parametrize("source", [
-    "KB국민은행", " 가상 은행 ", "kb 스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크",
+    "KB국민은행", " 가상 은행 ", "kb 스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크", "토스",
 ])
 def test_bank_sources(source):
     assert is_bank(source)
 
 
-@pytest.mark.parametrize("source", ["KB국민카드", "은행카드", "토스", "스타뱅킹알림", ""])
+@pytest.mark.parametrize("source", ["KB국민카드", "은행카드", "스타뱅킹알림", ""])
 def test_other_sources(source):
     assert not is_bank(source)
+
+
+@pytest.mark.parametrize("source,text,bank,direction,income,indirect", [
+    ("토스", "신한은행 급여 입금 300,000원", "신한은행", "deposit", "salary", "true"),
+    ("토스", "토스뱅크 입금 500원", "토스뱅크", "deposit", "unclassified", "false"),
+    ("토스", "입금 500원 토스뱅크", "", "deposit", "unclassified", "true"),
+    ("토스", "토스뱅크 신한은행 출금 500원", "", "withdraw", "", "true"),
+    ("토스", "카카오뱅크 500원이 출금", "카카오뱅크", "withdraw", "", "true"),
+    ("신한은행", "급여입금 300,000원", "신한은행", "deposit", "salary", "false"),
+    ("신한은행", "비급여 입금 500원", "신한은행", "deposit", "unclassified", "false"),
+    ("KB스타뱅킹", "자동이체 500원", "KB국민은행", "", "", "false"),
+])
+def test_bank_metadata(source, text, bank, direction, income, indirect):
+    body = {"source": source, "text": text}
+    assert metadata(body, parse(body)) == {
+        "bank": bank, "direction": direction, "income_kind": income, "indirect": indirect,
+    }
 
 
 @pytest.mark.parametrize(("text", "direction"), [

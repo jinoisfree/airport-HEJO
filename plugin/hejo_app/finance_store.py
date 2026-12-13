@@ -98,6 +98,9 @@ def _state(store, *, read_only=False, token=None):
                                                        monthly="false", budget_alert="false"))
                 for key, value in (legacy or old).items():
                     state[key] = json.loads(value)
+                for row in state["movements"]:
+                    if row["kind"] == "deposit":
+                        row.setdefault("income_kind", "unclassified")
                 if not legacy:
                     yield state, device_id
                     if not read_only:

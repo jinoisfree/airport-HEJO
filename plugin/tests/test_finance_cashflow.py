@@ -27,7 +27,7 @@ async def account(env, kind, source, opening="0", **fields):
     assert await command(env, "account", name=kind, kind=kind, source=source,
                          opening=opening, opened_at="2026-01-01T08:00:00+09:00", **fields) == []
     rows = await command(env, "snapshot")
-    row, = [a for a in select(rows, "account") if a["kind"] == kind]
+    row, = [a for a in select(rows, "account") if a["kind"] == kind and a["source"] == source]
     return row["id"]
 
 

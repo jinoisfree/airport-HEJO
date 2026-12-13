@@ -37,11 +37,49 @@ enum MovementKind: String, CaseIterable {
         }
     }
 
-    static func choices(bank: Bool, reason: String) -> [Self] {
+    static func choices(bank: Bool, row: MovementDraft.Row) -> [Self] {
         guard bank else { return allCases.filter { $0 != .adjustment } }
-        if reason.hasPrefix("입금") { return [.deposit] }
         let outgoing: [Self] = [.withdraw, .transfer, .topup, .payment]
-        return reason.hasPrefix("출금") ? outgoing : [.deposit] + outgoing
+        if let direction = row["direction"] {
+            if direction == "deposit" { return [.deposit] }
+            if direction == "withdraw" { return outgoing }
+        } else if let reason = row["reason"] {
+            if reason.hasPrefix("입금") { return [.deposit] }
+            if reason.hasPrefix("출금") { return outgoing }
+        }
+        return [.deposit] + outgoing
+    }
+}
+
+struct DepositIncome {
+    enum Kind: String, CaseIterable {
+        case salary, other, unclassified
+
+        var title: String {
+            switch self {
+            case .salary: "급여"
+            case .other: "기타 수입"
+            case .unclassified: "미분류"
+            }
+        }
+    }
+
+    let id: String
+    let kind: Kind
+    let excluded: Bool
+
+    init?(_ row: MovementDraft.Row) {
+        guard row["type"] == "movement", row["kind"] == "deposit",
+              let id = row["id"], !id.isEmpty,
+              let kind = Kind(rawValue: row["income_kind"] ?? "unclassified") else { return nil }
+        self.id = id
+        self.kind = kind
+        excluded = !(row["link_id"] ?? "").isEmpty || row["suppressed"] == "true"
+    }
+
+    func request(_ selection: Kind) -> MovementDraft.Row? {
+        guard !excluded, selection != kind else { return nil }
+        return ["action": "income", "id": id, "income_kind": selection.rawValue]
     }
 }
 
@@ -62,7 +100,7 @@ struct MovementDraft {
 
     init(row: Row, month: String, bank: Bool = false) {
         self.row = row
-        let choices = MovementKind.choices(bank: bank, reason: row["reason"] ?? "")
+        let choices = MovementKind.choices(bank: bank, row: row)
         kinds = choices
         let existing = row["kind"] == "cancel" ? MovementKind.refund : MovementKind(rawValue: row["kind"] ?? "")
         kind = existing.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0]

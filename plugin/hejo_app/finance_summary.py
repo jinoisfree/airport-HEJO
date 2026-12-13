@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from fractions import Fraction
 
+from . import finance_income
 from .finance_accounts import _instant
 from .finance_parser import MINOR_DIGITS
 
@@ -89,7 +90,8 @@ def asset_summary(state: dict, month: str, balances: dict[str, int],
     due = sum(int(row["amount"]) for row in dues if row["date"][:7] == month)
     return dict(type="asset_summary", month=month, assets=str(assets), debt=str(debt),
                 net=str(assets - debt), points=str(totals["points"]), inflow=str(inflow),
-                outflow=str(outflow), spending=rounded(spending), due=str(due))
+                outflow=str(outflow), spending=rounded(spending), due=str(due),
+                **finance_income.totals(state, month))
 
 
 def expense_rows(state: dict) -> list[dict]:

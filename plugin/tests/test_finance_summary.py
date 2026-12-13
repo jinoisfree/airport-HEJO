@@ -56,7 +56,21 @@ def test_current_balances_and_monthly_bank_flows(assets):
     dues = [dict(date="2026-01-10", amount="30"), dict(date="2026-02-10", amount="50")]
     assert asset_summary(assets, "2026-01", journal.balances(assets), dues) == dict(
         type="asset_summary", month="2026-01", assets="1075", debt="30", net="1045",
-        points="70", inflow="200", outflow="330", spending="100", due="30")
+        points="70", inflow="200", outflow="330", spending="100", due="30",
+        salary="0", other_income="0", income="0", unclassified="0")
+
+
+def test_asset_summary_separates_income_from_bank_inflow(assets):
+    fields = dict(account_id="a", kind="deposit", occurred_at=NOW.isoformat())
+    journal.save(assets, dict(fields, amount="300000"))["income_kind"] = "salary"
+    journal.save(assets, dict(fields, amount="20"))["income_kind"] = "other"
+    journal.save(assets, dict(fields, amount="500"))
+    summary = asset_summary(assets, "2026-01", journal.balances(assets), [])
+    assert summary["inflow"] == "300520"
+    assert summary["salary"] == "300000"
+    assert summary["other_income"] == "20"
+    assert summary["income"] == "300020"
+    assert summary["unclassified"] == "500"
 
 
 def test_expenses_combine_legacy_and_net_movement_once(assets):

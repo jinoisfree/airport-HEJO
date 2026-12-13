@@ -29,6 +29,7 @@ struct FinanceAccountDraft: Identifiable {
     var unit: String { kind == "points" ? "P" : "원" }
     var balanceLabel: String { kind == "credit" ? "미결제액" : "잔액" }
     var canLink: Bool { ["credit", "debit", "wallet"].contains(kind) }
+    var bankSources: [String] { kind == "bank" ? ["토스뱅크", "신한은행", "KB국민은행"] : [] }
 
     private func amount(_ value: String) -> Int? {
         guard let number = Int(value), value.range(of: #"^-?[0-9]{1,18}$"#, options: .regularExpression) != nil,
@@ -94,7 +95,9 @@ struct FinanceAccountsView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 5) {
                             Text("\(labels[account.kind] ?? account.kind) · \(account.name)").font(.headline)
-                            if !account.source.isEmpty { Text("단축어 출처 \(account.source)") }
+                            if !account.source.isEmpty {
+                                Text(account.kind == "bank" ? "계좌 출처 \(account.source)" : "단축어 출처 \(account.source)")
+                            }
                             if let bank = banks.first(where: { $0["id"] == account.linked }) {
                                 Text("연결 은행 \(bank["name"] ?? "")")
                             }
@@ -169,7 +172,18 @@ private struct AccountEditor: View {
                 }
             }.disabled(!isNew)
             TextField("별칭", text: $draft.name)
-            TextField("단축어 출처 (선택)", text: $draft.source)
+            if draft.kind == "bank" {
+                HStack {
+                    TextField("계좌 출처 (선택)", text: $draft.source)
+                    Menu("은행 선택") {
+                        ForEach(draft.bankSources, id: \.self) { bank in
+                            Button(bank) { draft.source = bank }
+                        }
+                    }.fixedSize()
+                }
+            } else {
+                TextField("단축어 출처 (선택)", text: $draft.source)
+            }
             if isNew {
                 DatePicker("기준 시각", selection: $draft.openedAt, displayedComponents: [.date, .hourAndMinute])
                 if draft.kind != "debit" {
@@ -188,6 +202,10 @@ private struct AccountEditor: View {
                 Stepper("매월 \(draft.closeDay)일 마감", value: $draft.closeDay, in: 1...31)
                 Stepper("다음 달 \(draft.dueDay)일 납부", value: $draft.dueDay, in: 1...31)
             }
+        }
+        if draft.kind == "bank" {
+            Text("계좌 출처에는 실제 은행명을 선택하거나 입력하세요. 같은 출처의 계좌가 여럿이면 자동으로 반영되지 않습니다.\n단축어에서 신한 SOL뱅크의 출처는 ‘신한은행’, 토스 앱의 출처는 ‘토스’로 설정하세요. 토스 알림은 실제 은행명이 확인될 때만 입출금 내용 앞에 은행명을 붙이세요.")
+                .font(.callout).foregroundStyle(palette.dim).fixedSize(horizontal: false, vertical: true)
         }
         if draft.kind == "debit" && banks.isEmpty {
             Text("체크카드를 연결할 은행 계좌를 먼저 등록하세요.")

@@ -92,6 +92,8 @@ def save(state: dict, cmd: dict) -> dict:
     row = {key: cmd.get(key, old.get(key, "")).strip() for key in _FIELDS}
     row.update(type="movement", id=old.get("id") or secrets.token_hex(16),
                suppressed="false", link_id="")
+    if row["kind"] == "deposit":
+        row["income_kind"] = old.get("income_kind", "unclassified")
     accounts = {item["id"]: item for item in state["accounts"]}
     account = accounts.get(row["account_id"])
     if not account or (old and row["inbox_id"]):

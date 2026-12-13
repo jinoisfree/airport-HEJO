@@ -3,6 +3,19 @@ import Testing
 @testable import HejoApp
 
 struct FinanceAccountTests {
+    @Test func bankChoicesUseActualBankAndPreserveCustomSource() {
+        var draft = FinanceAccountDraft(["id": "bank", "kind": "bank", "name": "생활비", "source": "카카오뱅크"])
+        #expect(draft.command?["source"] == "카카오뱅크")
+        #expect(draft.bankSources == ["토스뱅크", "신한은행", "KB국민은행"])
+        for bank in draft.bankSources {
+            draft.source = bank
+            #expect(draft.command?["source"] == bank)
+        }
+        draft.source = ""
+        #expect(draft.command?["source"] == "")
+        #expect(FinanceAccountDraft(["kind": "credit"]).bankSources.isEmpty)
+    }
+
     @Test func debitRequiresBankAndHasNoOpeningOfItsOwn() {
         var draft = FinanceAccountDraft()
         draft.kind = "debit"

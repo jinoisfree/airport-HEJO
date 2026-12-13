@@ -4,6 +4,66 @@ import Testing
 
 @Suite("개인 가계부 명령")
 struct FinanceClientTests {
+    @Test("중복 확인과 해제는 알림을 대상으로 하고 수입 분류는 입금을 대상으로 한다")
+    func bankCommands() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        let commands: [FinanceCommand] = [
+            .duplicate(id: "i", peerID: "m"), .unduplicate(id: "i"),
+            .income(id: "m", kind: .salary), .income(id: "m", kind: .other),
+            .income(id: "m", kind: .unclassified),
+        ]
+        for command in commands {
+            server.stub(.json(200, #"{"rows":[]}"#))
+            let result = try await client.finance(command)
+            #expect(result.rows.isEmpty)
+        }
+        #expect(server.requests.map(\.bodyJSON) == [
+            .object(["action": .string("duplicate"), "id": .string("i"), "peer_id": .string("m")]),
+            .object(["action": .string("unduplicate"), "id": .string("i")]),
+            .object(["action": .string("income"), "id": .string("m"), "income_kind": .string("salary")]),
+            .object(["action": .string("income"), "id": .string("m"), "income_kind": .string("other")]),
+            .object(["action": .string("income"), "id": .string("m"), "income_kind": .string("unclassified")]),
+        ])
+    }
+
+    @Test("수입 분류 거부를 호출자에게 전달한다")
+    func rejectedIncome() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(400, #"{"error":{"code":"invalid_request","message":"분류할 수 없는 입금입니다."}}"#))
+        await #expect {
+            _ = try await client.finance(.income(id: "m", kind: .salary))
+        } throws: { error in
+            if case .invalidRequest? = error as? HejoError { return true }
+            return false
+        }
+    }
+
+    @Test("출처와 실제 은행을 구분하고 중복 후보와 월 수입을 보존한다")
+    func bankSnapshot() async throws {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(.json(200, """
+        {"rows":[{"type":"inbox","id":"i","source":"토스","bank":"신한은행","direction":"deposit"},
+        {"type":"duplicate_candidate","id":"i","peer_id":"m"},
+        {"type":"movement","id":"m","kind":"deposit","income_kind":"salary"},
+        {"type":"asset_summary","salary":"300000","other_income":"0","income":"300000","unclassified":"500"}]}
+        """))
+        let response = try await client.finance(.snapshot())
+        let assets = response.assetRows
+        #expect(assets[.inbox]?.first?["source"] == "토스")
+        #expect(assets[.inbox]?.first?["bank"] == "신한은행")
+        #expect(assets[.inbox]?.first?["direction"] == "deposit")
+        #expect(assets[.duplicateCandidate]?.first?["id"] == "i")
+        #expect(assets[.duplicateCandidate]?.first?["peer_id"] == "m")
+        #expect(assets[.movement]?.first?["income_kind"] == "salary")
+        #expect(assets[.assetSummary]?.first?["salary"] == "300000")
+        #expect(assets[.assetSummary]?.first?["other_income"] == "0")
+        #expect(assets[.assetSummary]?.first?["income"] == "300000")
+        #expect(assets[.assetSummary]?.first?["unclassified"] == "500")
+    }
+
     @Test("계좌와 복합 구매는 지정한 선택 필드만 문자열로 전송한다")
     func assetWrites() async throws {
         let server = MockServer()

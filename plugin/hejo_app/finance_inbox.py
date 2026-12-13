@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from . import finance_bank, finance_ledger, finance_parser
 from . import finance_accounts, finance_journal, finance_matching, finance_pay
+from . import finance_duplicates
 
 
 _TRADE = {"kind", "merchant", "amount", "currency", "card", "installments", "original_id"}
@@ -108,6 +109,8 @@ def _record(state, item, kind, account, via):
     # 연결로 기존 행까지 바뀔 수 있으므로 검증이 끝날 때까지 격리한다.
     proposed = dict(state, movements=[r.copy() for r in rows])
     row = finance_journal.save(proposed, fields)
+    if kind == "deposit":
+        row["income_kind"] = item.get("income_kind", "unclassified")
     if via:
         row["pay_via"] = "true"
     finance_matching.auto_link(proposed, row)
@@ -130,6 +133,15 @@ def _route(state, item):
         return
     via = pay and item.get("funding") == "card"
     if bank:
+        if item.get("indirect") == "true" or not item.get("bank"):
+            return
+        # 타행 알림을 먼저 수동 기장한 경우 늦게 도착한 직접 알림을 다시 기장하지 않는다.
+        manual = {i["transaction_id"] for i in state["inbox"]
+                  if i.get("indirect") == "true" and i.get("transaction_id")}
+        if manual and any(c["peer_id"] in manual for c in
+                          finance_duplicates.candidates(dict(state, inbox=[item]))):
+            return
+        source = item["bank"]
         kind = {"입금": "deposit", "출금": "withdraw"}.get(item["reason"].split(" ")[0])
         kinds = {"bank"}
     elif pay:
@@ -169,7 +181,9 @@ def ingest(state, device: str, body: dict) -> dict:
         raise ValueError
     item = _item(body["source"].strip(), body["occurred_at"])
     if finance_bank.is_bank(item["source"]):
-        item.update(finance_bank.parse(body), status="review")
+        parsed = finance_bank.parse(body)
+        item.update(parsed, status="review")
+        item.update(finance_bank.metadata(body, parsed))
         _route(state, item)
     elif finance_pay.is_pay(item["source"]):
         item.update(finance_pay.parse(body), status="review")

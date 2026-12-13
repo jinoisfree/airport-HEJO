@@ -30,6 +30,7 @@ class Shortcuts(unittest.TestCase):
 
     def test_wiring(self):
         sources = {"HEJO-Hyundai": "현대카드", "HEJO-KBCard": "KB국민카드", "HEJO-KBBank": "KB국민은행",
+                   "HEJO-Shinhan": "신한은행", "HEJO-Toss": "토스",
                    "HEJO-NaverPay": "네이버페이", "HEJO-KakaoPay": "카카오페이"}
         self.assertEqual(self.workflows.keys(), sources.keys())
         for name, workflow in self.workflows.items():
@@ -41,7 +42,7 @@ class Shortcuts(unittest.TestCase):
             for q in questions:
                 self.assertEqual(q["DefaultValue"], "")
                 self.assertEqual(params[q["ActionIndex"]][q["ParameterKey"]], "")
-            last = 9 if name == "HEJO-KBBank" else 11
+            last = 9 if name in ("HEJO-KBBank", "HEJO-Shinhan", "HEJO-Toss") else 11
             if last == 11:
                 self.assertEqual(kinds[9:11], ["gettext", "text.replace"])
                 self.assertEqual(params[10]["WFInput"]["Value"]["OutputUUID"], params[9]["UUID"])
@@ -98,6 +99,20 @@ class Shortcuts(unittest.TestCase):
                         "미입금 100원", "대출금 500원", "입출금 500원", "1,000원 입금 시 증정"):
             self.assertIsNone(self.extract("HEJO-KBBank", message))
 
+    def test_salary_and_toss_bank(self):
+        for name in ("HEJO-KBBank", "HEJO-Shinhan", "HEJO-Toss"):
+            self.assertEqual(self.extract(name, "가*나님 계좌 000-0000 급여 입금 300,000원 잔액 400원"),
+                             "급여 입금 300,000원")
+            self.assertEqual(self.extract(name, "비급여 입금 500원"), "입금 500원")
+            self.assertIsNone(self.extract(name, "급여 입금 300,000원 예정"))
+        for trade in ("신한은행 급여 입금 300,000원", "토스뱅크 입금 500원",
+                      "[KB국민은행] 500원 출금", "카카오뱅크 이체 500원"):
+            for prefix in ("", "[토스] ", "토스 "):
+                self.assertEqual(self.extract("HEJO-Toss", prefix + trade + " 가*나님 잔액 100원").strip(), trade)
+        for message in ("토스 입금 500원", "입금 500원 토스뱅크", "신한은행 토스뱅크 입금 500원",
+                        "가나다은행 입금 500원", "송금인 토스뱅크 입금 500원"):
+            self.assertEqual(self.extract("HEJO-Toss", message), "입금 500원")
+
     def test_cards(self):
         for name in ("HEJO-Hyundai", "HEJO-KBCard"):
             trade = "승인 8,400원 일시불 구름별문구"
@@ -128,7 +143,7 @@ class Shortcuts(unittest.TestCase):
 
     def test_sensitive(self):
         for name in self.workflows:
-            trade = "입금 100원" if name == "HEJO-KBBank" else "승인 100원"
+            trade = "입금 100원" if name in ("HEJO-KBBank", "HEJO-Shinhan", "HEJO-Toss") else "승인 100원"
             if name in ("HEJO-NaverPay", "HEJO-KakaoPay"):
                 trade = "머니 결제 100원"
             for bad in ("인 증", "광고", "O-T-P", "ＯＴＰ", "거절", "로그인", "비밀번호", "sign-in", "security code"):

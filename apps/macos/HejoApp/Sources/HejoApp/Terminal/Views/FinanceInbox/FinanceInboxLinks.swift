@@ -41,8 +41,8 @@ struct FinanceInboxLinks: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(pair.reason ?? "연결됨").font(.caption).foregroundStyle(.secondary)
-                            Text(summary(pair.first, accounts))
-                            Text(summary(pair.second, accounts))
+                            Text(Self.summary(pair.first, accounts))
+                            Text(Self.summary(pair.second, accounts))
                         }
                         Spacer()
                         Button(pair.reason == nil ? "연결 해제…" : "연결…") { selection = pair }
@@ -58,12 +58,12 @@ struct FinanceInboxLinks: View {
                 }
                 Button("취소", role: .cancel) {}
             } message: { pair in
-                Text("\(summary(pair.first, accounts))\n\(summary(pair.second, accounts))")
+                Text("\(Self.summary(pair.first, accounts))\n\(Self.summary(pair.second, accounts))")
             }
         }
     }
 
-    private func summary(_ row: [String: String], _ accounts: [[String: String]]) -> String {
+    static func summary(_ row: [String: String], _ accounts: [[String: String]]) -> String {
         let name = accounts.first { $0["id"] == row["account_id"] }?["name"]
         let peer = accounts.first { $0["id"] == row["peer_id"] }?["name"]
         let kind = MovementKind(rawValue: row["kind"] ?? "")?.title ?? row["kind"]

@@ -1,7 +1,7 @@
 """자금 이동의 한쪽을 다시 보고한 알림을 찾고, 원래 증감액을 보존해 연결한다."""
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 def _legs(row):
@@ -18,9 +18,15 @@ def _legs(row):
             yield (peer, "withdraw", amount)
 
 
+def _nearby(main, extra):
+    return abs(datetime.fromisoformat(main["occurred_at"]) -
+               datetime.fromisoformat(extra["occurred_at"])) <= timedelta(days=3)
+
+
 def _pairs(state, *, ids=None, purchase=None):
     rows = state["movements"]
     originals = {r["original_id"] for r in rows if r.get("original_id")}
+    referenced = {i["duplicate_id"] for i in state.get("inbox", ()) if i.get("duplicate_id")}
     duplicates = defaultdict(list)
     deposits = defaultdict(list)
     primary = []
@@ -42,27 +48,29 @@ def _pairs(state, *, ids=None, purchase=None):
     for main in primary:
         if main["kind"] == "withdraw":
             for deposit in deposits[main["amount"]]:
-                if main["account_id"] != deposit["account_id"]:
+                if main["account_id"] != deposit["account_id"] and (ids is not None or _nearby(main, deposit)):
                     yield main, deposit
             continue
         for leg in _legs(main):
             for extra in duplicates.get(leg, ()):
-                if ids is None and abs((datetime.fromisoformat(main["occurred_at"]) -
-                                        datetime.fromisoformat(extra["occurred_at"])).total_seconds()) > 3 * 86400:
+                if ids is None and not _nearby(main, extra):
                     continue
                 # 페이 쪽에만 있는 포인트 차감이나 다른 결제 계좌를 없애지 않는다.
                 if extra["kind"] == "purchase":
                     if extra.get("peer_id", "") != main.get("peer_id", ""):
                         continue
                     if extra.get("points_id") and not main.get("points_id"):
-                        if main["id"] not in originals and main["installments"] == extra["installments"]:
+                        if (main["id"] not in originals and main["id"] not in referenced
+                                and main["installments"] == extra["installments"]):
                             yield extra, main
                         continue
                     if extra.get("points_id") and any(
                         extra.get(k) != main.get(k) for k in ("points_id", "points_amount")
                     ):
                         continue
-                yield main, extra
+                # 중복 알림이 참조하는 원거래는 잔액에서 제거할 수 없다.
+                if extra["id"] not in referenced:
+                    yield main, extra
 
 
 def candidates(state):

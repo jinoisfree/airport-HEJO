@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from .finance_store import authenticated_state, state_for
 from .finance_bank import is_bank
 from .finance_pay import is_pay
+from . import finance_income, finance_duplicates
 from . import finance_accounts as accounts, finance_journal as journal
 from . import finance_matching as matching, finance_reconciliation as reconciliation
 from . import finance_billing as billing
@@ -33,6 +34,7 @@ def _snapshot(state, month, now):
         rows.extend(dict(a, balance=str(balances[a["id"]])) for a in state["accounts"])
         rows.extend(sorted(state["movements"], key=lambda r: datetime.fromisoformat(r["occurred_at"]), reverse=True))
         rows.extend(matching.candidates(state))
+        rows.extend(finance_duplicates.candidates(state))
         rows.extend(dues)
         rows.append(summary.asset_summary(state, month, balances, dues))
     rows.append(dict(type="settings", **state["settings"]))
@@ -84,6 +86,11 @@ def _movement(state, cmd):
         if item.get("currency", "KRW") != "KRW":
             raise ValueError
         if is_bank(item["source"]):
+            if item.get("bank") and not any(
+                a["id"] == cmd.get("account_id") and a["kind"] == "bank"
+                and a["source"] in ("", item["bank"]) for a in state["accounts"]
+            ):
+                raise ValueError
             direction = item["reason"].split(" ")[0]
             allowed = {"withdraw", "payment", "transfer", "topup"}
             if direction == "입금":
@@ -95,6 +102,8 @@ def _movement(state, cmd):
         cmd = dict(cmd, occurred_at=item["occurred_at"])
     row = journal.save(state, cmd)
     if item:
+        if row["kind"] == "deposit":
+            row["income_kind"] = item.get("income_kind") or "unclassified"
         if item.get("funding") == "card":
             row["pay_via"] = "true"
         item.update(transaction_id=row["id"], status="posted", reason="")
@@ -104,6 +113,9 @@ def _movement(state, cmd):
 def _asset_command(state, cmd, now):
     action = cmd["action"]
     key = cmd.get("id", "")
+    if action in ("movement", "movement_delete") and key and any(
+            i.get("duplicate_id") == key for i in state["inbox"]):
+        raise ValueError
     if action == "account":
         accounts.save(state, cmd)
     elif action == "movement":
@@ -116,6 +128,10 @@ def _asset_command(state, cmd, now):
         matching.unlink(state, key)
     elif action == "reconcile":
         reconciliation.reconcile(state, cmd, now)
+    elif action == "income":
+        finance_income.change(state, cmd)
+    elif action in ("duplicate", "unduplicate"):
+        finance_duplicates.change(state, cmd)
     journal.validate(state)
     return []
 
@@ -134,7 +150,8 @@ async def command(store, runner, cmd):
     with state_for(store, read_only=action == "snapshot") as state:
         if action == "snapshot":
             return _snapshot(state, cmd.get("month", now.strftime("%Y-%m")), now)
-        if action in ("account", "movement", "movement_delete", "link", "unlink", "reconcile"):
+        if action in ("account", "movement", "movement_delete", "link", "unlink", "reconcile",
+                      "income", "duplicate", "unduplicate"):
             return _asset_command(state, cmd, now)
         if action in ("device_add", "device_rotate", "device_revoke"):
             return ingress.device_command(state["devices"], cmd)

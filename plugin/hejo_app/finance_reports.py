@@ -96,6 +96,8 @@ def _asset_text(summary: dict[str, str]) -> str:
         f"현재 자산 {won('assets')} · 부채 {won('debt')} · 순자산 {won('net')}\n"
         f"포인트 {int(summary['points']):,}P (순자산 제외)\n"
         f"{summary['month']} 은행 현금흐름 · 입금 {won('inflow')} · 출금 {won('outflow')}\n"
+        f"같은 달 수입 합계 {won('income')} · 급여 {won('salary')} · 기타 수입 {won('other_income')}\n"
+        f"미분류 입금 {won('unclassified')} (수입 합계 제외)\n"
         f"같은 달 순소비 {won('spending')} · 카드 결제 예정 {won('due')}"
     )
 
