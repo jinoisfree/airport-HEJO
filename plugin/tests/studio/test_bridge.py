@@ -14,30 +14,37 @@ from hejo_app.studio.ipc import StudioListener, UnixRelay, receive, send
 
 
 class Helper:
-    def __init__(self, folder):
-        files = {"SKILL.md": base64.b64encode(b"example").decode()}
-        data = json.dumps(files, separators=(",", ":")).encode()
+    def __init__(self, folder, kind="skill"):
+        metadata = dict(kind=kind, name="demo", version="1.0.0", features=[], scopes=[],
+                        service="", dependencies=[], description="test")
+        source = "SKILL.md" if kind == "skill" else "src/demo.py"
+        files = {source: base64.b64encode(b"example").decode(),
+                 "manifest.json": base64.b64encode(json.dumps(metadata).encode()).decode()}
+        data = json.dumps(files, sort_keys=True, separators=(",", ":")).encode()
         sha = hashlib.sha256(data).hexdigest()
         self.path = folder / "Artifacts" / sha
         self.path.parent.mkdir(mode=0o700)
         self.path.write_bytes(data)
         self.path.chmod(0o400)
-        self.manifest = dict(kind="skill", name="demo", version="1.0.0", sha256=sha, commit="c" * 40,
-                             features=[], scopes=[], service="", dependencies=[], description="test")
+        self.manifest = dict(metadata, sha256=sha, commit="c" * 40)
         self.permits = set()
         self.approved = True
-        self.repo = "HEJO-skills-private"
+        self.repo = f"HEJO-{kind}s-private"
 
     def serve_peer(self, sock, policy):
         request = receive(sock)
         if request["action"] == "verification":
-            result = dict(approved=self.approved, repository=self.repo, manifest=self.manifest)
+            result = dict(approved=self.approved, repository=self.repo, manifest=self.manifest, private=True,
+                          commit=self.manifest["commit"], sha256=self.manifest["sha256"],
+                          checks=dict(privacy=True, history=True, tests=True, review=True))
         elif request["action"] == "consume-consent":
             digest = request["payload"]["sha256"]
             result = dict(consumed=digest if digest in self.permits else None)
             self.permits.discard(digest)
         else:
-            result = dict(sha256=request["payload"]["sha256"], output="done")
+            job = request["payload"]
+            result = dict(id=job["id"], commit=job["commit"], sha256=job["sha256"], output="done",
+                          outputSHA256=hashlib.sha256(b"done").hexdigest(), writersStopped=True, exitCode=0)
         send(sock, dict(id=request["id"], status=200, result=result))
 
 
@@ -100,7 +107,7 @@ async def test_bound_skill_and_explicit_consent(hermes_home):
 def test_local_tool_only_and_untrusted_peer():
     with TemporaryDirectory(dir="/tmp") as tmp:
         folder = Path(tmp)
-        helper = Helper(folder)
+        helper = Helper(folder, "tool")
         signed = lambda pid: pid == os.getpid()
         bridge = StudioBridge(folder, signed, lambda _: None)
         server = StudioListener(folder / "IPC/helper.sock", helper, signed).start()
@@ -110,7 +117,7 @@ def test_local_tool_only_and_untrusted_peer():
             assert bridge.execute(tool, args, lambda: tool) == {"version": tool["version"], "output": "done"}
             with pytest.raises(ApiError) as denied:
                 bridge.execute(dict(tool, service="reports", scopes=["read"]), args, lambda: tool)
-            assert denied.value.status == 503
+            assert denied.value.status == 403
             with pytest.raises(ApiError) as denied:
                 StudioBridge(folder, lambda _: False, lambda _: None).verified("skill", "demo", "1.0.0")
             assert denied.value.status == 403

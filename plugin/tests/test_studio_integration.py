@@ -60,3 +60,26 @@ async def test_local_consent_is_checked_per_change_without_enabling_execution(he
         assert service.connections("atlas")["revision"] == 1
         assert service.execute is None and service.verified is None
         assert env.runtime.studio_listener is None
+
+
+@async_test
+async def test_local_package_startup_requires_trust_and_evidence(hermes_home, monkeypatch):
+    from hejo_app import runtime
+    from hejo_app.studio import evidence, trust
+    from unittest.mock import Mock
+
+    # 임시 홈은 루트 소유가 아니므로 파일 부재와 상위 경로의 권한 오류를 구분한다.
+    monkeypatch.setattr(trust, "_snapshot", Mock(side_effect=FileNotFoundError))
+    monkeypatch.setattr(evidence, "_read", Mock(side_effect=FileNotFoundError))
+    async with make_env(hermes_home) as env:
+        runtime._attach_local_studio(env.runtime)
+        package = example("packages-post")["request"]["body"]
+        response = await env.post("/studio/packages", package)
+        assert response.status_code == 503
+        evidence._read.assert_not_called()
+        assert (await env.get("/studio/packages")).json() == {"items": []}
+        monkeypatch.setattr(trust, "_snapshot", lambda: (hermes_home, "fixture"))
+        assert (await env.post("/studio/packages", package)).status_code == 503
+        evidence._read.assert_called_once()
+        assert (await env.get("/studio/packages")).json() == {"items": []}
+        assert env.runtime.studio_listener is None

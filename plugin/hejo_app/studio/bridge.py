@@ -12,7 +12,6 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from ..errors import ApiError
 from .consent import fingerprint
 from .guard import require
 from .identity import pinned_peer
@@ -90,14 +89,13 @@ class StudioBridge:
             require(False, 503)
 
     def verified(self, kind, name, version):
+        from .bundle import read_bundle
+        from .evidence import validate_record
+
         key = dict(kind=kind, name=name, version=version)
         evidence = self._request("verification", key)
-        require(isinstance(evidence, dict) and evidence.keys() == {"manifest", "approved", "repository"}, 403)
-        require(evidence["approved"] is True, 403)
-        require(evidence["repository"] == {"skill": "HEJO-skills-private", "tool": "HEJO-tools-private"}[kind], 403)
-        manifest = evidence["manifest"]
-        require(isinstance(manifest, dict) and key.items() <= manifest.items(), 403)
-        _artifact(self.directory / "Artifacts", manifest["sha256"])
+        manifest = validate_record(_canonical(evidence), (kind, name, version))
+        read_bundle(self.directory / "Artifacts", manifest)
         return manifest
 
     def consent(self, profile, operation, body):
@@ -107,22 +105,13 @@ class StudioBridge:
         return result == {"consumed": digest}
 
     def execute(self, manifest, args, check_access):
-        try:
-            check_access()
-            if args["action"] == "read_skill":
-                files = _artifact(self.directory / "Artifacts", manifest["sha256"])
-                require("SKILL.md" in files, 403)
-                return {"version": manifest["version"], "instructions": base64.b64decode(
-                    files["SKILL.md"], validate=True).decode("utf-8")}
-            require(args["action"] == "invoke", 403)
-            # 개인 서비스 호출에는 별도의 실시간 재인가 중계가 필요하다.
-            require(not manifest["service"] and not manifest["scopes"], 503)
-            result = self._request("invoke", {"sha256": manifest["sha256"], "input": args.get("input", "")},
-                                   before_send=check_access)
-            require(isinstance(result, dict) and result.keys() == {"sha256", "output"}
-                    and result["sha256"] == manifest["sha256"] and isinstance(result["output"], str), 403)
-            return {"version": manifest["version"], "output": result["output"]}
-        except ApiError:
-            raise
-        except (OSError, ValueError, KeyError, TypeError):
-            require(False, 503)
+        from .bundle import read_bundle
+        from .packages import LocalPackages
+
+        def invoke(job):
+            # 헬퍼가 승인된 설치 사본을 직접 대조한다. 소스 경로와 실행 명령은 받지 않는다.
+            return self._request("invoke", dict(id=job.id, commit=job.commit, sha256=job.sha256, input=job.input),
+                                 before_send=check_access)
+
+        files = read_bundle(self.directory / "Artifacts", manifest)
+        return LocalPackages(invoke).run_verified(manifest, files, args, check_access)

@@ -1,5 +1,6 @@
 """AC4. 계약 예제와 임시 DB, 검증 기록·격리 실행 대역."""
 
+import base64
 import json
 import os
 import socket
@@ -15,6 +16,9 @@ from hejo_app.errors import ApiError
 from hejo_app.store import Store
 from hejo_app.studio import StudioService, make_handler
 from hejo_app.studio.ipc import receive, send
+from hejo_app.studio import evidence, trust
+from hejo_app.studio.bridge import _canonical, _digest
+from hejo_app.studio.packages import LocalPackages
 
 
 def example(name):
@@ -53,6 +57,101 @@ def denied(status, fn, *args):
     with pytest.raises(ApiError) as exc:
         fn(*args)
     assert exc.value.status == status
+
+
+@pytest.fixture
+def published(studio, hermes_home, monkeypatch):
+    folder = hermes_home / "session" / "Artifacts"
+    folder.mkdir(mode=0o700, parents=True)
+    records = {}
+    monkeypatch.setattr(trust, "_snapshot", lambda: (hermes_home, "fixture"))
+    monkeypatch.setattr(evidence, "_read", lambda filename: _canonical(records[filename]))
+    packages = LocalPackages()
+    studio.verified = packages.verified
+    studio.execute = packages.execute
+
+    def install(kind, version, **fields):
+        key = dict(kind=kind, name="demo", version=version)
+        meta = dict(key, description="demo", service="", scopes=[], features=[], dependencies=[])
+        meta.update(fields)
+        content = {"manifest.json": _canonical(meta)}
+        if kind == "skill":
+            content["SKILL.md"] = version.encode()
+        else:
+            content["src/demo.py"] = b"raise AssertionError"
+        data = _canonical({k: base64.b64encode(v).decode() for k, v in content.items()})
+        manifest = dict(meta, sha256=_digest(data), commit="c" * 40)
+        path = folder / manifest["sha256"]
+        path.write_bytes(data)
+        path.chmod(0o400)
+        receipt = dict(manifest=manifest, repository=f"HEJO-{kind}s-private", approved=True, private=True,
+                       checks=dict(privacy=True, history=True, tests=True, review=True),
+                       commit=manifest["commit"], sha256=manifest["sha256"])
+        records[_digest(_canonical(key)) + ".json"] = receipt
+        return manifest, receipt, path
+    return install
+
+
+def test_verified_install_versions_and_withdrawal(studio, published):
+    first, receipt, path = published("skill", "1.0.0")
+    second, newer, _ = published("skill", "2.0.0")
+    denied(403, studio.register, dict(first, description="different"))
+    assert not studio.packages()["items"]
+    studio.register(first)
+    studio.register(second)
+    grant = dict(action="grant", kind="skill", name="demo", version="1.0.0", revision=0)
+    read = dict(action="read_skill", name="demo")
+    for profile in ("atlas", "mira"):
+        studio.change_grant(profile, grant)
+    update = dict(grant, version="2.0.0", action="update", revision=1)
+    newer["checks"]["review"] = False
+    denied(403, studio.change_grant, "atlas", update)
+    assert studio.grants("atlas")["revision"] == 1
+    newer["checks"]["review"] = True
+    studio.change_grant("atlas", update)
+    assert studio.dispatch("atlas", "atlas-active", read)["instructions"] == "2.0.0"
+    assert studio.dispatch("mira", "mira-active", read)["instructions"] == "1.0.0"
+    studio.change_grant("atlas", dict(grant, action="rollback", revision=2))
+    assert studio.dispatch("atlas", "atlas-active", read)["instructions"] == "1.0.0"
+    receipt["approved"] = False
+    denied(403, studio.dispatch, "atlas", "atlas-active", read)
+    receipt["approved"] = True
+    path.unlink()
+    path.write_bytes(b"changed")
+    path.chmod(0o400)
+    denied(403, studio.dispatch, "atlas", "atlas-active", read)
+    studio.change_grant("atlas", dict(grant, action="revoke", revision=3))
+    assert not studio.grants("atlas")["items"]
+
+
+def test_tool_requires_isolation_and_matching_result(studio, published):
+    manifest, receipt, _ = published("tool", "1.0.0")
+    studio.register(manifest)
+    studio.change_grant("atlas", dict(action="grant", kind="tool", name="demo", version="1.0.0", revision=0))
+    invoke = dict(action="invoke", name="demo", input="example")
+    call = ("atlas", "atlas-active", invoke)
+    denied(503, studio.dispatch, *call)
+    fault = {}
+
+    def runner(job):
+        assert dict(job.files)["src/demo.py"] == b"raise AssertionError"
+        assert job.input == "example" and job.sha256 == manifest["sha256"]
+        return dict(dict(id=job.id, sha256=job.sha256, commit=job.commit, exitCode=0, writersStopped=True,
+                         output="done", outputSHA256=_digest(b"done")), **fault)
+
+    studio.execute = LocalPackages(runner).execute
+    assert studio.dispatch(*call) == dict(output="done", version="1.0.0")
+    for fault in [dict(id="old"), dict(writersStopped=False), dict(commit="a"*40),
+                  dict(sha256="b"*64), dict(exitCode=False), dict(output="changed")]:
+        denied(503, studio.dispatch, *call)
+    fault = {}
+
+    def revoked(job):
+        receipt["approved"] = False
+        return runner(job)
+
+    studio.execute = LocalPackages(revoked).execute
+    denied(403, studio.dispatch, *call)
 
 
 def test_examples_and_live_versions(studio):

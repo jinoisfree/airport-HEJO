@@ -104,11 +104,81 @@ struct StudioPublisher: Sendable {
         return remote
     }
 
+    private static func allowedPath(_ path: String) -> Bool {
+        path.utf8.count <= 240 && path.utf8.allSatisfy { $0 < 128 }
+            && path.wholeMatch(of: /(?:manifest\.json|README\.md|SKILL\.md|(?:src|tests\/fake|docs)\/(?:[\w-]+\/)*[\w-]+\.(?:py|js|ts|swift|md))/) != nil
+    }
+
+    private static func manifestKind(_ data: Data) throws -> String {
+        let name = #"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"#
+        let version = #"[0-9]{1,12}(?:\.[0-9]{1,12}){2}"#
+        func matches(_ value: String, _ pattern: String) -> Bool {
+            value.range(of: #"\A"# + pattern + #"\z"#, options: .regularExpression) != nil
+        }
+        func validList(_ values: [String], _ check: (String) -> Bool) -> Bool {
+            values.count <= 256 && Set(values.map { Data($0.utf8) }).count == values.count
+                && values.allSatisfy(check)
+        }
+        // JSONSerialization은 중복 키를 합친다. 객체가 하나뿐인 규격이라 문자열 밖의
+        // 키 구분자 수와 파싱한 키 수를 대조하면 이스케이프한 중복 키도 걸러진다.
+        var quoted = false, escaped = false, separators = 0
+        for byte in data {
+            if escaped { escaped = false }
+            else if byte == 0x5c { escaped = true }
+            else if byte == 0x22 { quoted.toggle() }
+            else if byte == 0x3a && !quoted { separators += 1 }
+        }
+        // commit과 sha256은 게시본을 검사한 뒤에만 결정된다.
+        guard !data.starts(with: [0xef, 0xbb, 0xbf]),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              separators == fields.count,
+              fields.count == 8, let kind = fields["kind"] as? String,
+              let package = fields["name"] as? String, matches(package, name),
+              let release = fields["version"] as? String, matches(release, version),
+              let description = fields["description"] as? String,
+              description.unicodeScalars.count <= 4096, !description.utf8.contains(0),
+              let features = fields["features"] as? [String],
+              validList(features, { (1...256).contains($0.unicodeScalars.count) && !$0.utf8.contains(0) }),
+              let dependencies = fields["dependencies"] as? [String],
+              validList(dependencies, { matches($0, "(?:tool|skill):" + name + "@" + version) }),
+              !dependencies.contains("\(kind):\(package)@\(release)"),
+              let service = fields["service"] as? String, let scopes = fields["scopes"] as? [String],
+              validList(scopes, { matches($0, name) }),
+              service.isEmpty ? scopes.isEmpty : matches(service, name) else { throw Block.scope }
+        try inspect(JSONSerialization.data(withJSONObject: fields, options: .withoutEscapingSlashes))
+        return kind
+    }
+
+    static func artifact(_ files: [String: Data]) throws -> (kind: String, digest: String) {
+        guard files.count <= 128, let manifest = files["manifest.json"] else { throw Block.scope }
+        var paths = Set<String>()
+        var canonical = Data("{".utf8)
+        var hasSource = false, hasSkill = false
+        // bridge._canonical의 키 순서는 숫자 비교나 로케일을 적용하지 않는다.
+        // 허용된 ASCII 경로와 base64에는 JSON 이스케이프가 필요한 문자가 없다.
+        for path in files.keys.sorted() {
+            guard allowedPath(path), paths.insert(path.lowercased()).inserted,
+                  let data = files[path], data.count <= 512 * 1024 else { throw Block.scope }
+            if path == "SKILL.md" || (path.hasPrefix("src/") && !path.hasSuffix(".md")),
+               let text = String(data: data, encoding: .utf8),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if path == "SKILL.md" { hasSkill = true } else { hasSource = true }
+            }
+            if paths.count > 1 { canonical.append(0x2c) }
+            canonical.append(contentsOf: #""\#(path)":"\#(data.base64EncodedString())""#.utf8)
+            guard canonical.count < 1024 * 1024 else { throw Block.scope }
+        }
+        canonical.append(0x7d)
+        let kind = try manifestKind(manifest)
+        guard (kind == "skill" && hasSkill) || (kind == "tool" && hasSource) else {
+            throw Block.scope
+        }
+        return (kind, SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
+    }
+
     func prepare(_ files: [String: Data]) throws -> StudioPublication {
-        struct Manifest: Decodable { let kind: String }
-        guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil,
-              let manifest = files["manifest.json"] else { throw Block.scope }
-        let kind = try JSONDecoder().decode(Manifest.self, from: manifest).kind
+        guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
+        let (kind, digest) = try Self.artifact(files)
         let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
         guard let name = destinations[kind] else { throw Block.scope }
         let folder = root.appendingPathComponent(name)
@@ -142,8 +212,7 @@ struct StudioPublisher: Sendable {
                     throw Block.scope
                 }
                 let hash = String(match.1), path = String(match.2)
-                guard path.wholeMatch(of: /(?:manifest\.json|README\.md|SKILL\.md|(?:src|tests\/fake|docs)\/(?:[\w-]+\/)*[\w-]+\.(?:py|js|ts|swift|md))/) != nil,
-                      paths.insert(path).inserted else { throw Block.scope }
+                guard Self.allowedPath(path), paths.insert(path).inserted else { throw Block.scope }
                 try Self.inspect(Data(path.utf8))
                 if seen.insert(hash).inserted || revision == commit {
                     let data = try git("cat-file", "blob", hash)
@@ -159,9 +228,6 @@ struct StudioPublisher: Sendable {
             if repo == name { remote = address }
         }
         guard try head() == commit else { throw Block.changed }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let digest = SHA256.hash(data: try encoder.encode(files)).map { String(format: "%02x", $0) }.joined()
         return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest)
     }
 

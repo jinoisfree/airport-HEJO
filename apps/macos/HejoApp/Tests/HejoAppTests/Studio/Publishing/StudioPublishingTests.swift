@@ -3,10 +3,17 @@ import Testing
 @testable import HejoApp
 
 struct StudioPublishingTests {
-    private let files = ["manifest.json": Data(#"{"kind":"tool"}"#.utf8)]
+    private let manifest = #"{"kind":"tool","name":"demo","version":"1.0.0","description":"","features":[],"dependencies":[],"service":"","scopes":[]}"#
+    private var files: [String: Data] {
+        ["manifest.json": Data(manifest.utf8), "src/a10.py": Data("print(10)".utf8),
+         "src/a2.py": Data("print(2)".utf8), "src/Z.py": Data("print(3)".utf8)]
+    }
 
     private func fake(_ fault: String = "") -> StudioPublisher {
-        StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example", run: { folder, args in
+        let blobs = Dictionary(uniqueKeysWithValues: files.keys.sorted().enumerated().map {
+            (String(repeating: String($0.offset), count: 40), $0.element)
+        })
+        return StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example", run: { folder, args in
             let head = String(repeating: fault == "changed" ? "c" : "a", count: 40)
             let past = String(repeating: "b", count: 40)
             let response: String
@@ -23,14 +30,16 @@ struct StudioPublishingTests {
             case "rev-list": response = head + "\n" + past
             case "ls-tree":
                 let path = fault == "path" ? ".env" : "manifest.json"
-                response = "100644 blob \(args.last!)\t\(path)\0"
+                response = args.last == past ? "100644 blob \(past)\t\(path)\0" :
+                    blobs.map { "100644 blob \($0.key)\t\($0.value)\0" }.joined()
             case "cat-file":
                 if args[2] == "commit" {
                     let address = fault == "identity" ? "private" + "@example.com" : "user@example.com"
                     response = "author HEJO <\(address)> 0 +0000\ncommitter HEJO <user@example.com> 0 +0000\n\nmessage"
                 }
                 else if fault == "history" && args.last == past { response = "Bearer " + String(repeating: "x", count: 32) }
-                else { response = #"{"kind":"tool"}"# }
+                else if let path = blobs[args.last!] { return files[path]! }
+                else { response = manifest }
             default: throw StudioPublisher.Block.scope
             }
             return Data(response.utf8)
@@ -44,6 +53,54 @@ struct StudioPublishingTests {
             if push && fault == "missing" { throw StudioPublisher.Block.unavailable }
             return Data(expected.utf8)
         })
+    }
+
+    @Test func canonicalDigestMatchesPythonBridge() throws {
+        // Python bridge._digest(_canonical({k: base64.b64encode(v).decode() for k, v in files.items()}))
+        let result = try fake().prepare(files)
+        #expect(result.sha256 == "4a4834258710c9a002e6af649b3a3dbeca2f20f9b1120e23b2e21412c07fca6d")
+    }
+
+    @Test func manifestAndRequiredContent() throws {
+        for (original, replacement) in [
+            ("}", #","commit":"a"}"#), ("}", #","sha256":"a"}"#),
+            ("}", #","k\u0069nd":"tool"}"#),
+            ("1.0.0", "1.0"), ("1.0.0", "1234567890123.1.0"),
+            (#""scopes":[]"#, #""scopes":["read"]"#),
+            (#""dependencies":[]"#, #""dependencies":["tool:demo@1.0.0"]"#),
+            (#""features":[]"#, #""features":["a","a"]"#)
+        ] {
+            var invalid = files
+            invalid["manifest.json"] = Data(manifest.replacingOccurrences(of: original, with: replacement).utf8)
+            #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(invalid) }
+        }
+        var package = ["manifest.json": Data(manifest.utf8), "src/info.md": Data("doc".utf8)]
+        #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(package) }
+        package["manifest.json"] = Data(manifest.replacingOccurrences(of: "tool", with: "skill").utf8)
+        package["SKILL.md"] = Data("  \n".utf8)
+        #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(package) }
+        package["SKILL.md"] = Data("사용법".utf8)
+        #expect(try StudioPublisher.artifact(package).kind == "skill")
+    }
+
+    @Test func artifactLimitsAndPaths() throws {
+        for path in ["src/z.py", "src/한.py", "src/" + String(repeating: "a", count: 234) + ".py"] {
+            var invalid = files
+            invalid[path] = Data()
+            #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(invalid) }
+        }
+        var package = files
+        for index in package.count..<128 { package["docs/\(index).md"] = Data() }
+        package["docs/5.md"] = Data(repeating: 65, count: 512 * 1024)
+        _ = try StudioPublisher.artifact(package)
+        package["docs/129.md"] = Data()
+        #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(package) }
+        package["docs/129.md"] = nil
+        package["docs/5.md"]?.append(65)
+        #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(package) }
+        package["docs/5.md"] = Data(repeating: 65, count: 400 * 1024)
+        package["docs/6.md"] = package["docs/5.md"]
+        #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.artifact(package) }
     }
 
     @Test func effectiveDestinationMustMatchAtBothChecks() throws {

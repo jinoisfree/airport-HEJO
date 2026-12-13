@@ -31,6 +31,18 @@ def identity(body, extra):
     return body["kind"], body["name"], body["version"]
 
 
+def validate_manifest(body):
+    key = identity(body, {"description", "features", "dependencies", "service",
+                          "scopes", "sha256", "commit"})
+    require(matches(body["sha256"], "[a-f0-9]{64}") and matches(body["commit"], "[a-f0-9]{40}"))
+    require(matches(body["description"], r"[^\x00]{0,4096}"))
+    strings(body["features"], r"[^\x00]{1,256}")
+    strings(body["dependencies"], DEPENDENCY)
+    strings(body["scopes"], NAME)
+    require(matches(body["service"], NAME) or (body["service"] == "" and not body["scopes"]))
+    return key
+
+
 def trusted(callback, *args):
     require(callback is not None, 503)
     try:
@@ -94,14 +106,7 @@ class StudioService(Dispatcher):
 
     def register(self, body):
         body = copy.deepcopy(body)
-        key = identity(body, {"description", "features", "dependencies", "service",
-                              "scopes", "sha256", "commit"})
-        require(matches(body["sha256"], "[a-f0-9]{64}") and matches(body["commit"], "[a-f0-9]{40}"))
-        require(matches(body["description"], r"[^\x00]{0,4096}"))
-        strings(body["features"], r"[^\x00]{1,256}")
-        strings(body["dependencies"], DEPENDENCY)
-        strings(body["scopes"], NAME)
-        require(matches(body["service"], NAME) or (body["service"] == "" and not body["scopes"]))
+        key = validate_manifest(body)
         old = self._lookup(key)
         require(old is None or old == body, 409)
         self._checked(key, candidate=body)
