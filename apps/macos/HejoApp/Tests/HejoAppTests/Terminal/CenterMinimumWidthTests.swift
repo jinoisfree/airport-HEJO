@@ -1,6 +1,5 @@
 // HEJO v1 10단계 추가 3(갈래 D). 가운데 영역 최소 너비(`CenterMetrics.minimumWidth` = 424)가 실제 뷰를 재어 정한 값인지 다시 잰다.
-// v1-1 REQ-HV11-05: 안내판에서 받는 직원 열을 없앴다. 그 폭(26 + 간격 12)은 주제 열 최소(96 → 134)가 넘겨받아 최소 너비는 그대로다.
-// 방법: ① 고정 칸 글자(FLIGHT·STATUS·DEPARTURES·필터·카드)의 자연 너비를 재서 칸에 들어가는지, ② 실제 `CenterView`에 너비를 제안해
+// 방법: ① 고정 칸 글자(FLIGHT·ALERT·STATUS·DEPARTURES·필터·카드)의 자연 너비를 재서 칸에 들어가는지, ② 실제 `CenterView`에 너비를 제안해
 // 스스로 답한 너비(`ViewProbe.reportedSize`)가 제안보다 크면 넘침(잘림·겹침)이라는 뜻이므로 최소 너비에서 넘치지 않고 그보다 좁으면 넘치는지 본다.
 import Foundation
 import HejoCore
@@ -12,9 +11,9 @@ import Testing
 @Suite @MainActor struct CenterMinimumWidthTests {
     static let minimum = TerminalColumnLayout.centerMinimum
 
-    // 상수: 안내판 줄 360 = 78+134+116+24+8, 안내판 좌우 여백 24를 더해 384, 카드 좌우 40을 더해 424(직원 줄은 328이라 더 좁다).
+    // 안내판 줄 360 = 66+90+64+108+24+8, 안내판 좌우 여백 24를 더해 384, 카드 좌우 40을 더해 424.
     @Test func minimumIsBuiltFromTheMeasuredParts() {
-        #expect(CenterMetrics.topicColumnMinimum == CGFloat(134))
+        #expect(CenterMetrics.topicColumnMinimum == CGFloat(90))
         #expect(CenterMetrics.boardRowMinimum == CGFloat(360))
         #expect(CenterMetrics.boardMinimum == CGFloat(384))
         #expect(CenterMetrics.crewRowMinimum == CGFloat(328))
@@ -26,9 +25,26 @@ import Testing
     @Test func boardColumnLabelsFitTheirColumns() {
         func width(_ title: String) -> CGFloat { ViewProbe.naturalWidth(of: DeparturesBoard.columnLabel(title)) }
         #expect(width("FLIGHT") <= CenterMetrics.flightColumn)
+        #expect(width("ALERT") <= CenterMetrics.alertColumn)
         #expect(width("STATUS") <= CenterMetrics.statusColumn)
         // 주제 열 최소 안에 '주제' 글자가 들어간다.
         #expect(width("주제") <= CenterMetrics.topicColumnMinimum)
+    }
+
+    @Test func tilesAndAlertsFitTheirFixedColumns() {
+        let flight = FlapTiles(cells: BoardText.flightCells(flightNo: 1), ink: .white)
+        #expect(ViewProbe.naturalWidth(of: flight) <= CenterMetrics.flightColumn)
+        let cases: [(TopicStatus, Bool, Bool)] = [
+            (.holding, false, false), (.boarding, false, false), (.delayed, false, false),
+            (.departed, false, false), (.departed, true, false), (.departed, false, true)
+        ]
+        for (status, reply, instagram) in cases {
+            let display = BoardPresentation(status: status, hasUnreadReply: reply, isInstagramUnread: instagram)
+            let alert = ViewProbe.naturalWidth(of: BoardAlertText(presentation: display))
+            let tiles = ViewProbe.naturalWidth(of: BoardStatusTiles(presentation: display))
+            #expect(alert <= CenterMetrics.alertColumn, "\(display.alert) 너비 \(alert)")
+            #expect(tiles <= CenterMetrics.statusColumn, "\(display.kind.rawValue) 너비 \(tiles)")
+        }
     }
 
     // 안내판 머리(DEPARTURES + ALL·ACTIVE·DONE): 세 자리 수 개수여도 최소 너비 안에 한 줄로 들어간다.
@@ -93,7 +109,7 @@ import Testing
     }
 
     // REQ-HV11-05: 출발 안내판에 받는 직원 열(열 머리 'CREW'와 줄마다의 동그란 아바타)이 없고, 그 폭 상수도 없다.
-    // 줄은 FLIGHT·주제·STATUS 세 칸이며 주제 열이 남는 폭을 다 쓴다.
+    // 줄은 FLIGHT·주제·ALERT·STATUS 네 칸이며 주제 열이 남는 폭을 다 쓴다.
     @Test func departuresBoardHasNoCrewColumn() throws {
         let view = try SourceFiles.terminalView("CenterView.swift")
         #expect(!view.contains("columnLabel(\"CREW\")"))
@@ -104,12 +120,12 @@ import Testing
         let metrics = try String(contentsOf: RepositoryFiles.root.appendingPathComponent(
             "apps/macos/HejoApp/Sources/HejoApp/Terminal/Logic/CenterMetrics.swift"), encoding: .utf8)
         #expect(!metrics.contains("crewColumn"))
-        // 실제 줄: 넓은 폭에서 주제 열이 FLIGHT·STATUS를 뺀 나머지를 다 쓴다(줄 = 고정 두 칸 + 간격 둘 + 주제).
+        // 실제 줄: 넓은 폭에서 주제 열이 고정 세 칸과 간격을 뺀 나머지를 다 쓴다.
         let wide: CGFloat = 600
         let topic = try JSONDecoder().decode(Topic.self, from: Data(Fixture.topic("topic_a", title: "짧은 제목", no: 1).utf8))
         let row = ViewProbe.reportedSize(of: DepartureRow(topic: topic, isSelected: false), proposedWidth: wide, height: 40)
         #expect(row.width == wide, "줄 너비 \(row.width)")
-        #expect(CenterMetrics.boardRowMinimum == CenterMetrics.flightColumn + CenterMetrics.topicColumnMinimum + CenterMetrics.statusColumn
-            + CenterMetrics.columnSpacing * 2 + CenterMetrics.boardRowPadding * 2)
+        #expect(CenterMetrics.boardRowMinimum == CenterMetrics.flightColumn + CenterMetrics.topicColumnMinimum
+            + CenterMetrics.alertColumn + CenterMetrics.statusColumn + CenterMetrics.columnSpacing * 3 + CenterMetrics.boardRowPadding * 2)
     }
 }

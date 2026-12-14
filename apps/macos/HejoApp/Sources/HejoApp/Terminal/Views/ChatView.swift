@@ -129,6 +129,29 @@ struct ConversationCopiedToast: View {
 
 // MARK: 메시지 목록
 
+/// 미리 만들어진 행이나 가려진 창은 읽음으로 세지 않는다.
+private struct ReplyVisibility: ViewModifier {
+    let model: TerminalModel
+    let message: Message
+    @Environment(\.appearsActive) private var active
+    @Local private var inViewport = false
+
+    func body(content: Content) -> some View {
+        if message.authorKind == .agent, message.state == .completed, message.deliveryID != nil {
+            content
+                .onGeometryChange(for: Bool.self) { proxy in
+                    guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                    return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+                } action: { inViewport = $0 }
+                .onChange(of: inViewport && active && model.overlay == nil, initial: true) { _, visible in
+                    if visible { model.replyDisplayed(message) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 struct MessageList: View {
     let model: TerminalModel
     let topic: Topic
@@ -152,6 +175,7 @@ struct MessageList: View {
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
                             cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [])
+                            .modifier(ReplyVisibility(model: model, message: message))
                             .id(message.id)
                             .onAppear {
                                 if MessageScrollPolicy.forwardsRowAppearance(topicID: topic.id, settledTopicID: settledTopicID) {

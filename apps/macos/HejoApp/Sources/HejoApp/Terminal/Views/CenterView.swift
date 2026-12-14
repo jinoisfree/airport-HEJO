@@ -162,8 +162,25 @@ struct CrewCard: View {
 
 // MARK: 출발 안내판
 
+/// 머리와 주제 행이 열 너비와 정렬을 공유한다.
+private struct BoardColumns<Flight: View, Subject: View, Alert: View, Status: View>: View {
+    @ViewBuilder let flight: Flight
+    @ViewBuilder let subject: Subject
+    @ViewBuilder let alert: Alert
+    @ViewBuilder let status: Status
+
+    var body: some View {
+        HStack(spacing: CenterMetrics.columnSpacing) {
+            flight.frame(width: CenterMetrics.flightColumn, alignment: .leading)
+            subject.frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
+            alert.frame(width: CenterMetrics.alertColumn)
+            status.frame(width: CenterMetrics.statusColumn, alignment: .trailing)
+        }
+        .padding(.horizontal, CenterMetrics.boardRowPadding)
+    }
+}
+
 /// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명 5칸·상태 8칸 글자판, BOARDING 줄 진행선, 스크롤.
-/// 열은 FLIGHT·주제·STATUS 셋이다.
 struct DeparturesBoard: View {
     let model: TerminalModel
 
@@ -216,13 +233,17 @@ struct DeparturesBoard: View {
     }
 
     var columns: some View {
-        HStack(spacing: CenterMetrics.columnSpacing) {
-            Self.columnLabel("FLIGHT").frame(width: CenterMetrics.flightColumn, alignment: .leading)
-            Self.columnLabel("주제").frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
-            Self.columnLabel("STATUS").frame(width: CenterMetrics.statusColumn, alignment: .trailing)
+        BoardColumns {
+            Self.columnLabel("FLIGHT")
+        } subject: {
+            Self.columnLabel("주제")
+        } alert: {
+            Self.columnLabel("ALERT")
+        } status: {
+            Self.columnLabel("STATUS")
         }
         .foregroundStyle(TerminalPalette.boardDim)
-        .padding(.horizontal, CenterMetrics.boardRowPadding).frame(height: 26)
+        .frame(height: 26)
     }
 
     private var list: some View {
@@ -236,7 +257,8 @@ struct DeparturesBoard: View {
                         Button { model.submit(.selectTopic(topic.id)) } label: {
                             DepartureRow(
                                 topic: topic, isSelected: topic.id == model.selectedTopicID,
-                                isUnread: model.isInstagramUnread(topic.id)
+                                hasUnreadReply: model.hasUnreadReply(topic.id),
+                                isInstagramUnread: model.isInstagramUnread(topic.id)
                             )
                         }
                         .buttonStyle(.hejo(.row))
@@ -268,37 +290,42 @@ struct DeparturesBoard: View {
 struct DepartureRow: View {
     let topic: Topic
     let isSelected: Bool
-    var isUnread = false
+    var hasUnreadReply = false
+    var isInstagramUnread = false
+
+    private var presentation: BoardPresentation {
+        BoardPresentation(status: topic.status, hasUnreadReply: hasUnreadReply, isInstagramUnread: isInstagramUnread)
+    }
 
     var rowLabel: String {
-        let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(topic.status.rawValue)", topic: topic)
-        return isUnread ? label + ", 읽지 않음" : label
+        let display = presentation
+        let label = CustomerOriginText.accessibilityLabel("\(topic.flightCode) \(topic.title) \(display.kind.rawValue)", topic: topic)
+        return label + ", " + display.alert + (hasUnreadReply || isInstagramUnread ? ", 읽지 않음" : "")
     }
 
     var body: some View {
-        let tone = StatusTone(topic.status)
-        let past = topic.status == .departed
-        HStack(spacing: CenterMetrics.columnSpacing) {
+        let display = presentation
+        let past = display.kind == .departed
+        BoardColumns {
             FlapTiles(
                 cells: BoardText.flightCells(flightNo: topic.flightNo),
                 ink: past ? TerminalPalette.boardDim : TerminalPalette.boardFlightInk
             )
-            .frame(width: CenterMetrics.flightColumn, alignment: .leading)
+        } subject: {
             HStack(spacing: 6) {
-                if isUnread {
-                    Circle().fill(TerminalPalette.boardAmber).frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                }
                 Text(topic.title).font(.system(size: 13)).lineLimit(1)
                     .foregroundStyle(past ? Color(hex: 0x6B7280) : TerminalPalette.boardText)
                 if let origin = CustomerOriginText.badge(for: topic) { OriginBadge(text: origin, onBoard: true) }
-                Spacer(minLength: 0)
             }
-            .frame(minWidth: CenterMetrics.topicColumnMinimum, maxWidth: .infinity, alignment: .leading)
-            FlapTiles(cells: BoardText.statusCells(topic.status.rawValue), ink: TerminalPalette.tileInk(tone))
-                .frame(width: CenterMetrics.statusColumn, alignment: .trailing)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) {
+                if display.kind == .boarding { RunLine().padding(.bottom, 4) }
+            }
+        } alert: {
+            BoardAlertText(presentation: display)
+        } status: {
+            BoardStatusTiles(presentation: display)
         }
-        .padding(.horizontal, CenterMetrics.boardRowPadding)
         .frame(height: 40)
         .background(isSelected ? TerminalPalette.boardAmber.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .overlay(alignment: .leading) {
@@ -306,9 +333,6 @@ struct DepartureRow: View {
                 UnevenRoundedRectangle(bottomTrailingRadius: 2, topTrailingRadius: 2)
                     .fill(TerminalPalette.boardAmber).frame(width: 3).padding(.vertical, 10).offset(x: -12)
             }
-        }
-        .overlay(alignment: .bottom) {
-            if topic.status == .boarding { RunLine().padding(.leading, 90).padding(.trailing, 140).padding(.bottom, 4) }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
