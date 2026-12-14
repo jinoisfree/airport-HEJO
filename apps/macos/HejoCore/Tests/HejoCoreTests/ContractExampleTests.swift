@@ -123,7 +123,14 @@ private let samplePackage = StudioPackage(kind: "tool", name: "daily-report", ve
     description: "일일 보고", features: ["보고"], dependencies: [], service: "reports", scopes: ["read"],
     sha256: String(repeating: "a", count: 64), commit: String(repeating: "b", count: 40))
 
-/// `plugin/` 안의 HTTP 예시 180개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+private let photoAccess = Data(repeating: 0x41, count: 32)
+
+private func readPhotoExample(_ client: PluginClient, profile: String) async throws -> ExampleValue {
+    let sealed = try await client.readAgentPhoto(profile: profile, access: photoAccess)
+    return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
+}
+
+/// `plugin/` 안의 HTTP 예시 187개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -425,6 +432,26 @@ let pluginCases: [String: ExampleCase] = [
     // 7단계: 설정 창(직원 설정·도구·스킬·작업 폴더 루트·보관 해제).
     "agents-list-ok.json": .plugin { .model(ItemsBox(items: try await $0.agents())) },
     "agents-list-hermes-unavailable.json": .plugin(.hermesUnavailable) { .model(ItemsBox(items: try await $0.agents())) },
+    "agent-photo-read-ok.json": .plugin { try await readPhotoExample($0, profile: "atlas") },
+    "agent-photo-read-empty.json": .plugin { try await readPhotoExample($0, profile: "atlas") },
+    "agent-photo-read-not-found.json": .plugin(.notFound(.profile)) { try await readPhotoExample($0, profile: "ghost") },
+    "agent-photo-put-ok.json": .plugin {
+        try await $0.putAgentPhoto(profile: "atlas", access: photoAccess, sealed: Data(repeating: 0x42, count: 32))
+        return .model(["ok": true])
+    },
+    "agent-photo-put-invalid.json": .plugin(.invalidValue) {
+        _ = try await $0.core.execute(
+            method: "PUT", path: "/agents/atlas/photo", body: try exampleBody("agent-photo-put-invalid.json"))
+        return .verified
+    },
+    "agent-photo-delete-ok.json": .plugin {
+        try await $0.deleteAgentPhoto(profile: "atlas", access: photoAccess)
+        return .model(["ok": true])
+    },
+    "agent-photo-delete-not-found.json": .plugin(.notFound(.profile)) {
+        try await $0.deleteAgentPhoto(profile: "ghost", access: photoAccess)
+        return .verified
+    },
     "agent-config-get-ok.json": .plugin { .model(try await $0.agentConfig(profile: "atlas")) },
     "agent-config-get-not-found.json": .plugin(.notFound(.profile)) {
         .model(try await $0.agentConfig(profile: "ghost"))
@@ -816,6 +843,13 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
+        if example.name.hasPrefix("agent-photo-"), let message = hejo.serverMessage {
+            let error = example.response["error"]
+            if message.code != error?["code"]?.stringValue || message.message != error?["message"]?.stringValue
+                || JSONValue.object(message.details) != error?["details"] {
+                problems.append("\(label): 사진 오류 응답이 예시와 다르다")
+            }
+        }
     }
     return problems
 }
@@ -824,7 +858,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 180개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 187개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -834,7 +868,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 180)
+        #expect(checked == 187)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -853,14 +887,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 180 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 187 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 193)
+        #expect(onDisk.count == 200)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 180)
+        #expect(pluginCases.count == 187)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -878,7 +912,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(55행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(58행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -892,7 +926,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 55, "경로 표 행 수")
+        #expect(rows.count == 58, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

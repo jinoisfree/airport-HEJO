@@ -19,6 +19,10 @@ enum AgentSettingsText {
 
 @MainActor
 final class AgentSettingsModel: ObservableObject {
+    enum ModelOptionsState: Equatable {
+        case idle, loading, loaded, failed(String)
+    }
+
     private let api: any SettingsServerAPI
     private let confirmation: any ConfirmationPrompting
     private let center: NotificationCenter
@@ -27,6 +31,7 @@ final class AgentSettingsModel: ObservableObject {
     @Published private(set) var profile: String?
     @Published private(set) var config: SettingsAgentConfig?
     @Published private(set) var modelOptions: ModelOptions?
+    @Published private(set) var modelOptionsState: ModelOptionsState = .idle
     @Published private(set) var message: String?
     @Published private(set) var busy = false
 
@@ -106,11 +111,20 @@ final class AgentSettingsModel: ObservableObject {
         let token = selection
         profile = newProfile
         config = nil; modelOptions = nil; message = nil
+        modelOptionsState = .idle
         guard let newProfile else { return }
         await reread(newProfile)
-        guard token == selection else { return }
-        let options = try? await api.modelOptions(profile: newProfile)
-        if token == selection { modelOptions = options }
+        guard token == selection, config != nil else { return }
+        modelOptionsState = .loading
+        do {
+            let options = try await api.modelOptions(profile: newProfile)
+            guard token == selection else { return }
+            modelOptions = options
+            modelOptionsState = .loaded
+        } catch {
+            guard token == selection else { return }
+            modelOptionsState = .failed(Self.text(error))
+        }
     }
 
     /// 서버에서 다시 읽어 화면 값을 맞춘다.
@@ -169,9 +183,10 @@ final class AgentSettingsModel: ObservableObject {
             do {
                 _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: preConfirmed)
             } catch SettingsAPIError.confirmationRequired(let question) {
+                guard token == selection else { return false }
                 let ok = await confirmation.confirm(title: "확인이 필요해요", message: question, confirmTitle: "계속")
                 guard token == selection else { return false }
-                guard ok else { await reread(profile); message = nil; return false }
+                guard ok else { message = nil; await reread(profile); return false }
                 _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: true)
             }
             center.post(name: .hejoAgentConfigDidChange, object: nil,

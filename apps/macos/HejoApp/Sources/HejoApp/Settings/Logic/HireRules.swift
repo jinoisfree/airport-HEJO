@@ -4,6 +4,12 @@
 import Foundation
 
 enum HireRules {
+    /// 이 창의 고용 시트에서 받은 프로필과 실제 선택이 일치해야 기본 설정으로 이동한다.
+    static func shouldShowModel(hired: String?, selected: String?) -> Bool {
+        guard let hired, !hired.isEmpty else { return false }
+        return hired == selected
+    }
+
     static func normalizedName(_ text: String) -> String { text.trimmingCharacters(in: .whitespaces) }
 
     /// 표시 이름은 선택 입력. 앞뒤 공백을 떼고 비면 `nil`(본문에서 뺀다).

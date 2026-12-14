@@ -69,8 +69,9 @@ struct ModelChoiceTests {
         let options = ModelOptions(current: nil, models: [Self.option("anthropic", "claude-opus-8-1"), Self.option("openai-codex", "gpt-7.2-codex")])
         let choice = AgentModelChoice(options: options, current: nil)
         #expect(choice.groups.map(\.title) == ["최신"])
-        // 현재 모델을 모르면 첫 줄이 선택돼 보인다(기존과 같다).
-        #expect(choice.selection == .model(AgentModelRef(provider: "anthropic", id: "claude-opus-8-1")))
+        #expect(choice.selection == nil)
+        let first = AgentModelRef(provider: "anthropic", id: "claude-opus-8-1")
+        #expect(choice.reference(for: .model(first)) == first)
     }
 
     @Test func choosingGivesThatReferenceOnce() {
@@ -117,10 +118,18 @@ struct ModelChoiceTests {
         #expect(choice.selection == .outside(current), "선택 표시가 비지 않는다")
         #expect(!choice.groups.flatMap(\.entries).contains { $0.agentRef == current }, "다른 제공자 모델은 줄로 보이지 않는다")
         #expect(choice.reference(for: .outside(current)) == nil)
+    }
 
-        // 설정에 모델이 없으면 options.current를 쓴다.
-        let fromOptions = AgentModelChoice(options: ModelOptions(current: current, models: Self.mixed.models), current: nil)
-        #expect(fromOptions.outsideLine == "현재: other-model-9")
+    @Test func candidateDefaultNeverSelectsAnUnsetProfileModel() {
+        let first = AgentModelRef(provider: "anthropic", id: "claude-opus-8-1")
+        for hint in [first, AgentModelRef(provider: "openrouter", id: "other-model-9")] {
+            let options = ModelOptions(current: hint, models: Self.mixed.models)
+            let choice = AgentModelChoice(options: options, current: nil)
+            #expect(choice.selection == nil)
+            #expect(choice.outsideLine == nil)
+            #expect(choice.reference(for: .model(first)) == first)
+            #expect(AgentModelChoiceText.currentLine(nil, options: options) == "지금: 미지정")
+        }
     }
 
     @Test func noTwoProviderModelsShowsNoticeInsteadOfPicker() {
@@ -147,7 +156,6 @@ struct ModelChoiceTests {
     }
 
     @Test func currentLineIncludesModelAndProviderNames() {
-        #expect(AgentModelChoiceText.currentLine(nil, options: Self.mixed) == "지금: 프로필 기본")
         for (provider, label) in [("anthropic", "Claude 구독"), ("openai-codex", "ChatGPT 구독"), ("example-provider", "example-provider")] {
             let model = AgentModelRef(provider: provider, id: "claude-sonnet-5-5")
             #expect(AgentModelChoiceText.currentLine(model, options: nil) == "지금: Sonnet 5.5 · \(label)")

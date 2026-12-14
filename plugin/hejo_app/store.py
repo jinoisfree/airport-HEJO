@@ -282,6 +282,11 @@ class Store:
             "UNIQUE(topic_id, profile, prompt, due))"
         )
         self.conn.execute("CREATE INDEX IF NOT EXISTS daily_due ON daily_jobs(due)")
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_photos ("
+            "profile TEXT NOT NULL, access_hash BLOB NOT NULL, sealed BLOB NOT NULL, "
+            "PRIMARY KEY (profile, access_hash))"
+        )
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고

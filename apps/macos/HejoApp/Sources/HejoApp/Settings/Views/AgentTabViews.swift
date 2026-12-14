@@ -239,6 +239,7 @@ struct AgentsTabView: View {
     @SettingsLocal private var modelID = ""
     @SettingsLocal private var timeoutText = ""
     @SettingsLocal private var requestedHire = false
+    @SettingsLocal private var pendingHire: String?
 
     init(model: AgentSettingsModel, hire: AgentHireModel, activity: EmployeeSettingsActivity = EmployeeSettingsActivity()) {
         self.model = model
@@ -317,7 +318,26 @@ struct AgentsTabView: View {
         .onChange(of: model.config?.approvals.timeout) { _, seconds in
             timeoutText = seconds.map { String($0) } ?? ""
         }
-        .background { HireSheetPresenter(hire: hire, requested: $requestedHire) }
+        .background {
+            HireSheetPresenter(hire: hire, requested: $requestedHire) {
+                pendingHire = hire.result?.profile
+                showHiredAgent()
+            }
+        }
+        .onChange(of: hire.busy) { _, busy in
+            if !busy { showHiredAgent() }
+        }
+        .onChange(of: model.studioServerGeneration) { pendingHire = nil }
+    }
+
+    private func showHiredAgent() {
+        guard let pendingHire, !hire.busy else { return }
+        self.pendingHire = nil
+        guard HireRules.shouldShowModel(hired: pendingHire, selected: model.profile),
+              hire.result?.profile == pendingHire else { return }
+        showingDevelopment = false
+        section = .basic
+        navigation.select(.agents, target: .model)
     }
 
     private func adjust(_ steps: Int, available: CGFloat) {
@@ -358,6 +378,11 @@ struct AgentsTabView: View {
                 if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
             }
+            if let profile = model.profile {
+                AgentPhotoEditor(model: model)
+                    .id(profile)
+                    .id(model.studioServerGeneration)
+            }
             StudioTabs(name: "관리 항목", identifier: "settings.agents.section", items: AgentSection.allCases,
                        title: { $0.rawValue }, selection: Binding(get: { section }, set: { value in
                            section = value
@@ -367,8 +392,17 @@ struct AgentsTabView: View {
             switch section {
             case .basic:
                 if !model.agents.isEmpty, let config = model.config {
-                    approval(config)
                     defaults(config)
+                    approval(config)
+                } else if let profile = model.profile, !activity.busy, !hire.busy {
+                    Button("기본 설정 다시 불러오기") {
+                        activity.run { await model.select(profile) }
+                    }
+                    .settingsAnchor(.model)
+                } else if model.agents.isEmpty, !activity.busy, model.message != nil {
+                    Button("에이전트 목록 다시 불러오기") {
+                        activity.run { await model.loadAgents() }
+                    }
                 } else if !activity.busy, let target = navigation.target,
                           [.approval, .timeout, .model, .reasoning, .agentFormat].contains(target) {
                     Text("에이전트를 선택하면 ‘\(target.title)’ 항목을 확인할 수 있어요.")
@@ -419,40 +453,61 @@ struct AgentsTabView: View {
             Text(AgentModelChoiceText.currentLine(config.model, options: model.modelOptions))
             let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
             VStack(alignment: .leading) {
-                switch choice.mode {
-                case .picker:
-                    Picker("모델 고르기", selection: Binding(
-                        get: { choice.selection },
-                        set: { tag in
-                            guard let tag, let ref = choice.reference(for: tag) else { return }
-                            activity.run { await model.setModel(ref) }
-                        })) {
-                        if let line = choice.outsideLine, let tag = choice.outsideTag {
-                            Text(line).tag(Optional(tag)).selectionDisabled()
-                        }
-                        ForEach(choice.groups) { group in
-                            Section(group.title) {
-                                ForEach(group.entries) { entry in
-                                    Text(entry.displayName).tag(Optional(AgentModelChoice.Tag.model(entry.agentRef)))
-                                }
-                            }
-                        }
+                switch model.modelOptionsState {
+                case .idle, .loading:
+                    ProgressView("모델 목록을 불러오는 중이에요.").controlSize(.small)
+                case .failed(let reason):
+                    Text(reason).foregroundStyle(.orange)
+                    Button("모델 목록 다시 불러오기") {
+                        activity.run { await model.select(model.profile) }
                     }
-                case .notice(let text):
-                    Text(text).foregroundStyle(.secondary)
-                case .directEntry:
-                    HStack {
-                        TextField("제공자", text: $provider)
-                        TextField("모델 id", text: $modelID)
-                        Button("적용") { activity.run { await model.setModel(AgentModelRef(provider: provider, id: modelID)) } }
-                            .disabled(provider.isEmpty || modelID.isEmpty)
-                    }
+                case .loaded:
+                    modelPicker(choice)
                 }
             }
             .settingsAnchor(.model)
             Text(AgentSettingsText.modelNotClearableNotice).font(.caption).foregroundStyle(.secondary)
             Text("새 세션부터 적용돼요.").font(.caption).foregroundStyle(.secondary)
         }
+        sessionDefaults(config)
+    }
+
+    @ViewBuilder private func modelPicker(_ choice: AgentModelChoice) -> some View {
+        switch choice.mode {
+        case .picker:
+            Picker("모델 고르기", selection: Binding(
+                get: { choice.selection },
+                set: { tag in
+                    guard let tag, let ref = choice.reference(for: tag) else { return }
+                    activity.run { await model.setModel(ref) }
+                })) {
+                if choice.selection == nil {
+                    Text("기본 모델을 선택하세요").tag(nil as AgentModelChoice.Tag?).selectionDisabled()
+                }
+                if let line = choice.outsideLine, let tag = choice.outsideTag {
+                    Text(line).tag(Optional(tag)).selectionDisabled()
+                }
+                ForEach(choice.groups) { group in
+                    Section(group.title) {
+                        ForEach(group.entries) { entry in
+                            Text(entry.displayName).tag(Optional(AgentModelChoice.Tag.model(entry.agentRef)))
+                        }
+                    }
+                }
+            }
+        case .notice(let text):
+            Text(text).foregroundStyle(.secondary)
+        case .directEntry:
+            HStack {
+                TextField("제공자", text: $provider)
+                TextField("모델 id", text: $modelID)
+                Button("적용") { activity.run { await model.setModel(AgentModelRef(provider: provider, id: modelID)) } }
+                    .disabled(provider.isEmpty || modelID.isEmpty)
+            }
+        }
+    }
+
+    @ViewBuilder private func sessionDefaults(_ config: SettingsAgentConfig) -> some View {
         SettingsCard("기본 추론") {
             Picker("추론 단계", selection: Binding(
                 get: { config.reasoning ?? "" },

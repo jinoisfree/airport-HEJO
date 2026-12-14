@@ -10,7 +10,7 @@ enum AgentModelChoiceText {
     static let noTwoProviders = "Claude·Codex 모델이 없습니다"
 
     static func currentLine(_ model: AgentModelRef?, options: ModelOptions?) -> String {
-        guard let model else { return "지금: 프로필 기본" }
+        guard let model else { return "지금: 미지정" }
         let sources = options?.models.map { ModelRef(provider: $0.ref.provider, id: $0.ref.id) } ?? []
         let name = ModelCatalog.displayName(for: ModelRef(provider: model.provider, id: model.id), among: sources)
         return "지금: \(name) · \(ModelCatalog.providerLabel(for: model.provider))"
@@ -43,10 +43,9 @@ struct AgentModelChoice: Equatable {
 
     let catalog: ModelCatalog
 
-    /// `current`는 그 직원 설정의 모델(`config.model`)이다. 없으면 `options.current`를 쓴다.
+    /// 직원의 명시적 기본값은 config.model만 사용한다. 후보 응답의 current는 지정 여부를 나타내지 않는다.
     init(options: ModelOptions?, current: AgentModelRef?) {
-        let options = options ?? ModelOptions(current: nil, models: [])
-        catalog = ModelCatalog(options: ModelOptions(current: current ?? options.current, models: options.models))
+        catalog = ModelCatalog(options: ModelOptions(current: current, models: options?.models ?? []))
     }
 
     var mode: Mode {
@@ -68,11 +67,10 @@ struct AgentModelChoice: Equatable {
         catalog.outsideCurrent.map { .outside(AgentModelRef(provider: $0.provider, id: $0.id)) }
     }
 
-    /// 선택 상자에 표시될 값. 현재 모델이 보이면 그 줄, 밖이면 `현재: <표시 이름>` 줄, 모르면 첫 줄.
+    /// 기본값이 없으면 미지정 줄을 선택해 첫 후보도 직접 고를 수 있게 한다.
     var selection: Tag? {
         if let entry = catalog.currentEntry { return .model(entry.agentRef) }
-        if let outsideTag { return outsideTag }
-        return catalog.entries.first.map { .model($0.agentRef) }
+        return outsideTag
     }
 
     /// 선택 상자에서 고른 항목을 `setModel`에 보낼 값으로. 고를 수 없는 줄이나 이미 선택된 항목이면 `nil`(아무것도 보내지 않는다).

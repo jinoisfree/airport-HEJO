@@ -147,7 +147,7 @@ struct StudioComposerView: View {
             Button("보내기", systemImage: "arrow.up.circle.fill", action: send)
                 .buttonStyle(.borderedProminent)
                 .studioControl("settings.studio.send", "개발 요청 보내기")
-                .accessibilityHint("기존 기능을 검색한 뒤 계획을 작성합니다.")
+                .accessibilityHint(available ? "기존 기능을 검색한 뒤 계획을 작성합니다." : "기존 기능만 검색합니다.")
                 .help(ComposerSendHints.help(preferences, running: false))
                 .disabled(!canSend)
         }
@@ -157,16 +157,18 @@ struct StudioComposerView: View {
         @Bindable var room = room
         return VStack(alignment: .leading, spacing: 6) {
             Picker("개발 모델", selection: $room.options.model) {
-                if models.isEmpty { Text("연동 불가").tag("") }
+                if models.isEmpty { Text("선택 불가").tag("") }
                 let sources = models.map { ModelRef(provider: "", id: $0) }
                 ForEach(models, id: \.self) { Text(StudioOptionLabel.model($0, among: sources)).tag($0) }
             }
             .studioControl("settings.studio.model", "개발 모델")
+            .disabled(models.isEmpty)
             Picker("추론 단계", selection: $room.options.reasoning) {
-                if reasoning.isEmpty { Text("연동 불가").tag("") }
+                if reasoning.isEmpty { Text("선택 불가").tag("") }
                 ForEach(reasoning, id: \.self) { Text(StudioOptionLabel.reasoning($0)).tag($0) }
             }
             .studioControl("settings.studio.reasoning", "추론 단계")
+            .disabled(reasoning.isEmpty)
             Picker("개발 권한", selection: $room.options.mode) {
                 Text("읽기 전용").tag("read-only")
                 Text("승인 후 실행").tag("approval")

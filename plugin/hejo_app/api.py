@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
 
-from . import errors, runtime
+from . import agent_photo, errors, runtime
 from .store import StoreError
 
 log = logging.getLogger("hejo_app")
@@ -31,19 +31,23 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
+            photo = self.endpoint is agent_photo_request
             try:
-                return await original(request)
+                response = await original(request)
             except errors.ApiError as exc:
-                return JSONResponse(exc.body(), status_code=exc.status)
+                response = JSONResponse(exc.body(), status_code=exc.status)
             except (StoreError, sqlite3.Error):
-                log.exception("플러그인 DB 오류")
+                log.error("플러그인 DB 오류", exc_info=not photo)
                 err = errors.db_unavailable()
-                return JSONResponse(err.body(), status_code=err.status)
+                response = JSONResponse(err.body(), status_code=err.status)
             except Exception:
-                log.exception("플러그인 내부 오류")
-                return JSONResponse(
+                log.error("플러그인 내부 오류", exc_info=not photo)
+                response = JSONResponse(
                     {"error": {"code": "internal_error", "message": "플러그인 내부 오류가 났습니다."}}, status_code=500
                 )
+            if photo:
+                response.headers["Cache-Control"] = "no-store"
+            return response
 
         return handler
 
@@ -266,6 +270,18 @@ async def compress(request: Request) -> Response:
 @router.get("/agents", include_in_schema=False)
 async def agents(request: Request) -> Response:
     return _ok(await _svc().list_agents())
+
+
+@router.post("/agents/{agent_profile}/photo/read", include_in_schema=False)
+@router.put("/agents/{agent_profile}/photo", include_in_schema=False)
+@router.delete("/agents/{agent_profile}/photo", include_in_schema=False)
+async def agent_photo_request(request: Request) -> Response:
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > agent_photo.MAX_BODY_BYTES:
+            raise agent_photo.invalid("body")
+        raw.extend(chunk)
+    return _ok(await _svc().agent_photo(_p(request, "agent_profile"), request.method, raw))
 
 
 @router.get("/agents/{agent_profile}/config", include_in_schema=False)

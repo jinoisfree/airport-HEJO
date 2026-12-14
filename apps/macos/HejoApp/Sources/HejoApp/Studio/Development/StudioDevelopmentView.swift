@@ -1,6 +1,20 @@
 import SwiftUI
 import HejoCore
 
+extension StudioReadiness {
+    var limitation: String? {
+        switch environment {
+        case .unavailable: return "이 환경에서는 개발실의 격리 실행을 사용할 수 없어요."
+        case .imageUnapproved: return "이 앱에는 승인된 개발실 이미지 정보가 없어요."
+        case .available:
+            if models.isEmpty && reasoningLevels.isEmpty { return "개발실에서 지원하는 모델과 추론 단계가 없어요." }
+            if models.isEmpty { return "개발실에서 지원하는 모델이 없어요." }
+            if reasoningLevels.isEmpty { return "개발실에서 지원하는 추론 단계가 없어요." }
+            return nil
+        }
+    }
+}
+
 enum StudioOptionLabel {
     static func model(_ id: String, among sources: [ModelRef]) -> String {
         ModelCatalog.displayName(for: ModelRef(provider: "", id: id), among: sources)
@@ -28,7 +42,8 @@ struct StudioDevelopmentView: View {
     private var generation: UUID { model.studioAssignment.generation }
 
     var body: some View {
-        ScrollView {
+        let readiness = helper.readiness
+        return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -62,7 +77,13 @@ struct StudioDevelopmentView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 Label("HEJO 개발실", systemImage: "sparkle").font(.headline)
-                Text(room.stage.rawValue).fontWeight(.medium)
+                if room.stage != .unavailable || readiness.canDevelop {
+                    Text(room.stage.rawValue).fontWeight(.medium)
+                }
+                if let reason = readiness.limitation {
+                    Text("\(reason) 직원의 기본 모델 설정과는 별개로, 여기서는 기존 기능만 검색할 수 있어요.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if room.stage == .idle {
                     Text("이미 쓸 수 있는 도구부터 확인하고, 필요한 기능을 함께 만들게요.")
                     ViewThatFits(in: .horizontal) {
@@ -81,7 +102,7 @@ struct StudioDevelopmentView: View {
                 } else if room.stage == .ready {
                     HStack {
                         Button(room.options.parallel ? "병렬개발 시작" : "단독개발 시작") { room.implement() }
-                            .disabled(room.options.mode == "read-only")
+                            .disabled(!readiness.canDevelop || room.options.mode == "read-only")
                             .buttonStyle(.borderedProminent)
                         Button("계획 수정") { room.cancel() }
                     }
@@ -90,11 +111,7 @@ struct StudioDevelopmentView: View {
                 if room.stage == .reviewed, let assigned, let baseline {
                     StudioPublishingView(model: assigned, files: room.files, baseline: baseline)
                 }
-                composer
-                if !helper.isAvailable || helper.models.isEmpty || helper.reasoningLevels.isEmpty {
-                    Text("격리 환경과 지원 모델을 확인하기 전에는 기존 기능 검색만 사용할 수 있어요.")
-                        .foregroundStyle(.secondary)
-                }
+                composer(readiness)
             }
             .padding(8)
         }
@@ -163,8 +180,9 @@ struct StudioDevelopmentView: View {
               !Task.isCancelled, !room.busy, room.stage != .ready else { return }
         assigned = agent
         configuration = config
-        if let id = config.model?.id, helper.models.contains(id) { room.options.model = id }
-        if let level = config.reasoning, helper.reasoningLevels.contains(level) { room.options.reasoning = level }
+        let readiness = helper.readiness
+        if let id = config.model?.id, readiness.models.contains(id) { room.options.model = id }
+        if let level = config.reasoning, readiness.reasoningLevels.contains(level) { room.options.reasoning = level }
     }
 
     private func send(_ current: StudioDevelopment) {
@@ -177,7 +195,7 @@ struct StudioDevelopmentView: View {
         })
         guard let payload = attachments.payload else { return }
         current.options.attachments = payload.isEmpty ? nil : payload
-        current.search(available: helper.isAvailable) { prompt in
+        current.search(available: helper.readiness.canDevelop) { prompt in
             let base = try? await StudioPublisher.developmentBase()
             try Task.checkCancellation()
             guard current === room, token == generation else { throw CancellationError() }
@@ -190,8 +208,9 @@ struct StudioDevelopmentView: View {
     }
 
     private func defaults() {
-        if room.options.model.isEmpty { room.options.model = helper.models.first ?? "" }
-        if room.options.reasoning.isEmpty { room.options.reasoning = helper.reasoningLevels.first ?? "" }
+        let readiness = helper.readiness
+        if room.options.model.isEmpty { room.options.model = readiness.models.first ?? "" }
+        if room.options.reasoning.isEmpty { room.options.reasoning = readiness.reasoningLevels.first ?? "" }
     }
 
     @ViewBuilder private var suggestions: some View {
@@ -207,7 +226,7 @@ struct StudioDevelopmentView: View {
             .studioControl("settings.studio.resultReview", "결과 검증")
     }
 
-    private var composer: some View {
+    private func composer(_ readiness: StudioReadiness) -> some View {
         @Bindable var room = room
         return VStack(alignment: .leading, spacing: 10) {
             Group {
@@ -240,8 +259,8 @@ struct StudioDevelopmentView: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             let current = room
-            StudioComposerView(room: current, models: helper.models, reasoning: helper.reasoningLevels,
-                available: helper.isAvailable, agents: model.agents, profile: assigned?.profile,
+            StudioComposerView(room: current, models: readiness.models, reasoning: readiness.reasoningLevels,
+                available: readiness.canDevelop, agents: model.agents, profile: assigned?.profile,
                 preferences: model.studioPreferences, attachmentNames: attachments.names,
                 onAttach: { urls in
                     if current === self.room && !current.busy && current.stage != .ready { attachments.add(urls) }

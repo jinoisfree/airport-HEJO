@@ -23,6 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
+from . import agent_photo
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
@@ -1274,6 +1275,26 @@ class Service:
         """`GET /agents`: Hermes 프로필 전부(이름·표시 이름·역할)."""
         known = await self._profiles()
         return {"items": [{"profile": name, **self._identity(info)} for name, info in known.items()]}
+
+    async def agent_photo(self, profile: str, method: str, raw: bytearray) -> dict[str, Any]:
+        digest, sealed = agent_photo.parse(raw, upload=method == "PUT")
+        if profile not in await self._profiles():
+            raise errors.ApiError(404, "profile_not_found", "Hermes에 없는 직원입니다.", {"profiles": [profile]})
+        key = (profile, digest)
+        if method == "POST":
+            value = self.store.scalar("SELECT sealed FROM agent_photos WHERE profile = ? AND access_hash = ?", key)
+            return {"sealed": base64.b64encode(value).decode("ascii") if value is not None else None}
+        if method == "PUT":
+            self.store.run(
+                "INSERT INTO agent_photos(profile, access_hash, sealed) VALUES (?, ?, ?) "
+                "ON CONFLICT(profile, access_hash) DO UPDATE SET sealed = excluded.sealed",
+                (*key, sealed),
+            )
+        elif method == "DELETE":
+            self.store.run("DELETE FROM agent_photos WHERE profile = ? AND access_hash = ?", key)
+        else:
+            raise agent_photo.invalid("body")
+        return {"ok": True}
 
     async def _agent_config_view(self, profile: str) -> dict[str, Any]:
         config = await self._hermes(self.admin.get_agent_config, profile)
