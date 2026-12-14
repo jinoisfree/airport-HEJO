@@ -1091,6 +1091,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-allocation-ok.json` | http | false | 실수령액과 월별 배분 등록 |
+| `plugin/finance-chat-state-ok.json` | http | false | 금융 담당자와 대화 조회 |
+| `plugin/finance-chat-assign-ok.json` | http | false | 금융 담당자 지정 |
+| `plugin/finance-chat-ask-ok.json` | http | false | 금융 질문 등록 |
 | `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
@@ -1183,7 +1186,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | rule / unrule | merchant에 category 지정 또는 제거. 새 거래 자동 분류에 우선 사용 |
 | budget | month, amount로 원화 월 예산 지정 |
 | configure | profile, daily, weekly, monthly, budget_alert (스위치는 true 또는 false). 빈 profile은 직원 전달 해제 |
-| report | period(daily, weekly, monthly)별 집계 보고 생성. 직원에게는 명시적으로 지정한 경우에만 집계 전달 |
+| report | period(daily, weekly, monthly)별 로컬 집계 보고 생성. 기존 configure.profile은 보고서 표시에만 사용하며 일반 직원 세션으로 전달하지 않는다 |
 
 snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이후 snapshot을 다시 조회한다. 거래와 수신 원문을 AI에 자동 전달하지 않는다.
 
@@ -1236,6 +1239,21 @@ income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)
 | import_preview / import_apply | 계좌 account_id, format(csv 또는 xlsx), content(최대 1 MiB 파일의 base64). 은행 거래일시·입출금 구분·금액만 정규화한다. preview는 저장 없이 import 행으로 index(0부터), occurred_at, kind(deposit 또는 withdraw), amount, status(new, duplicate, review)를 돌려준다. apply는 같은 파일과 선택한 indices(쉼표로 구분한 index)를 받아 다시 대조하고 new만 원자적으로 반영한다. 예시 {"action":"import_preview","account_id":"demo-bank","format":"csv","content":"YWJj"}는 잘못된 표라 400이다. 원본·파일명·인증정보는 저장하지 않는다. |
 
 snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 채팅에 전달하지 않는다.
+
+### 금융 담당 대화 (V7.2)
+
+같은 인증의 POST /finance로만 접근한다. 모든 값은 문자열이며 아래에 없는 입력 필드는 거부한다. 일반 프로젝트·주제·메시지·이벤트·첨부 저장소와 분리한다. 담당자 지정은 일반 고용 화면에서 만든 프로필을 금융창의 담당자로 선택한다. 프로필의 일반 세션·도구·기억·서비스 자격 증명을 가져오지 않는다. 설정의 기존 결산 profile은 대화 권한이 아니다.
+
+| action | 요청과 결과 |
+| --- | --- |
+| chat_state | 추가 필드 없음. 첫 행은 type=chat_state, profile(미지정은 빈 값), revision(초기 0), consent=false, engine=local. 이후 chat_agent 행(profile, name), 현재 담당자의 현재 대화 chat_message 행(id, role=user 또는 assistant, text, month) 순이다. |
+| chat_assign | revision과 profile. 등록된 프로필만 지정한다. 빈 값은 해제한다. 변경 시 revision을 증가시키고 이전 기록과 진행 중 답변은 새 담당자에게 노출하지 않는다. |
+| chat_new | revision. 현재 담당자의 빈 대화로 전환하고 revision을 증가시킨다. |
+| chat_ask | revision, request_id(영문·숫자·밑줄·하이픈 1~64자), month(YYYY-MM), text(공백 제외 본문 필요, 최대 1000자). 현재 담당자의 금융 질문과 서버가 계산한 답변 한 쌍을 한 번만 저장한다. 같은 요청 재시도는 중복 저장하지 않는다. 다른 내용에 같은 ID는 거부한다. |
+| chat_stop | revision, request_id. 미완료 요청의 저장을 막는다. 이미 저장한 답변은 지우지 않는다. |
+| chat_consent | revision, consent=false로 외부 전송 거부를 재확인하고 진행 중 답변을 무효화한다. true는 지원하지 않는다. |
+
+변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 최근 대화 최대 50쌍을 유지한다. 금융 대화와 자동·수동 결산은 계좌번호·키·원문 대신 필요한 집계만 사용한다. 도구 없는 실행이 보장되지 않는 일반 Hermes 경로와 외부 모델은 호출하지 않는다. 현재는 로컬 집계 답변을 제공하며 기기 내 모델을 사용할 수 있으면 보조 분석에 한해 사용할 수 있다. 외부 추론은 별도 동의와 기술적 격리 둘 다 지원하기 전까지 비활성이다. 첨부, 타 직원 호출, 도구 실행, 금융 원장 변경, 금융기관 직접 접근과 자금 집행은 허용하지 않는다.
 
 ### 휴대폰 접수 경계
 

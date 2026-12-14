@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/finance",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "body": {
+      "action": "chat_ask",
+      "revision": "1",
+      "request_id": "demo-1",
+      "month": "2026-01",
+      "text": "이번 달 현금흐름은?"
+    }
+  },
+  "status": 200,
+  "response": {
+    "rows": []
+  }
+}
