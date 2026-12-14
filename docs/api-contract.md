@@ -395,7 +395,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 ## 5. 리소스 모양
 
-타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 아래 모든 필드는 항상 존재하며 값이 없으면 `null`이다(키 생략 없음).
+타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
 `id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
