@@ -191,6 +191,14 @@
 - **잘못 닫힌 서식은 원문 글자로 둔다**(사라지지 않는다). 스트리밍 중에는 조각마다 다시 그리고, 닫히지 않은 코드 블록은 끝까지 코드로 본다.
 - **큰 글(`RENDER_PLAIN_THRESHOLD_CHARS`=20000자 이상)은 서식 없이 일반 글로** 그린다(성능). 글자 선택과 복사는 된다.
 
+### 1.12 채팅 관리와 매일 예약
+
+일반 주제의 로그인 사용자 원문 한 건을 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부, 고객 채널, 직원 답변, 자동 실행은 관리 입력이 아니다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다.
+
+1.7절 공개 표면에는 예약 생성·조회와 HEJO 주제 전달이 없다. 1.8절 fire는 사용하지 않는다. HEJO가 플러그인 DB에 주제·직원별 매일 예약을 보관하고 Hermes의 기존 직원 턴으로 실행한다. 서울 시각으로 첫 실행일과 시각, 작업, 수신 주제와 직원을 보여 주고 확인 후 등록한다. 같은 주제·직원에서 ‘예약 목록’, ‘예약 취소 번호’를 쓴다. 검색 작업은 직원의 웹 도구 연결과 활성 여부를 확인한다. 권한을 자동으로 확대하지 않는다.
+
+플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
+
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
 플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 인터페이스만 쓴다. 실제 구현(어댑터: `adapter.py`·`hermes_gateway.py`·`hermes_admin.py`·`customer_reader.py`)만 Hermes 공개 표면(1장)을 쓰고 Hermes 모듈은 함수 안에서 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)와 `hermes-gateway-v1`을 흉내 내는 가짜 게이트웨이를 쓴다. 실제 Hermes 실행은 업데이트 전 검사기(1.7절)만 한다.
@@ -354,7 +362,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json` | `plugin/pending-list-invalid.json` |
@@ -1043,6 +1051,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `plugin/messages-send-no-recipient.json` | http | false | 받는 직원 없음(422) |
 | `plugin/messages-send-not-a-member.json` | http | false | 멘션한 직원이 멤버 아님(422) |
 | `plugin/messages-send-ok.json` | http | false | 두 직원 멘션 → 사용자 메시지 1·전달 2 |
+| `plugin/messages-send-daily.json` | http | false | 일일 예약 요청 접수. 등록은 후속 확인 뒤에만 한다 |
 | `plugin/messages-send-replay.json` | http | false | 같은 client_message_id 재전송 → 처음과 같은 201 본문 |
 | `plugin/messages-send-steer.json` | http | false | mode steer: 진행 중인 답에 끼워 넣기(전달이 바로 running, reply_message_id 채워짐) |
 | `plugin/messages-send-too-many-attachments.json` | http | false | 이미지 10개 초과(400) |
