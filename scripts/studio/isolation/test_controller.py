@@ -1,154 +1,240 @@
-"""Controller boundary tests use no live daemon, guest, account or CLI."""
+"""Host readiness and evidence tests. A real executor (FakeOps, temporary /work) produces the
+responses; observer lines are built from observer.scan_files over the same directory, with the
+kernel accounting record synthesised because the build host has no guest kernel."""
+import contextlib
+import copy
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
-import runpy
-import struct
+import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
 
 
-class ControllerTests(unittest.TestCase):
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ev = load("studio_test_evidence", HERE / "evidence.py")
+ex = ev.guest
+ob = load("studio_test_observer_c", HERE / "guest" / "observer.py")
+tg = load("studio_test_guest_c", HERE / "test_guest.py")
+
+READY = {"event": "ready", "executor": ex.VERSION,
+         "identity": {"uid": 100, "gid": 100, "cap_eff": "00000000000000c0", "cap_bnd": "00000000000000c0",
+                      "no_new_privs": "1", "securebits": ex.LOCKED_SECUREBITS, "cgroup": "0::/studio/control"}}
+TEST = ("import unittest\nfrom mod import VALUE\nclass T(unittest.TestCase):\n"
+        "    def test_value(self):\n        self.assertEqual(VALUE, 1)\n")
+
+
+class Session:
+    def __init__(self, work, plan, ops):
+        self.work, self.plan, self.ops = work, plan, ops
+        self.executor = ex.Executor(ops, work=work, python=sys.executable, run_timeout=20)
+        self.records, self.exchanges, self.count = [], [], 0
+
+    def observe(self, exits=(), agent=()):
+        files, unreadable, special = ob.scan_files(self.work)
+        self.records.append({"seq": len(self.records) + 1, "t": len(self.records) / 10, "observer": ob.VERSION,
+                             "files": files, "unreadable": unreadable, "special": special, "agent": list(agent),
+                             "accounts": {"control": 1, "agent": len(agent), "observer": 1, "other": 0},
+                             "exits": list(exits), "ifaces": ["lo"], "root_ro": True, "dev_sessions": 0})
+
+    def send(self, cmd, **fields):
+        self.count += 1
+        request = ev.make_request(self.plan, cmd, "q%d" % self.count, **fields)
+        self.observe()
+        start = len(self.records)
+        response = self.executor.handle(request)
+        exits = []
+        if cmd == "run" and response.get("ok"):
+            exits = [{"pid": response["pid"], "ppid": 1, "uid": 200, "gid": 200, "status": response["exit_code"],
+                      "signal": None, "comm": "python3"}]
+        self.observe(exits=exits)
+        self.observe()
+        self.exchanges.append({"request": request, "response": response, "from_seq": start,
+                               "to_seq": len(self.records)})
+        return response
+
+    def document(self):
+        return {"plan": self.plan, "ready": copy.deepcopy(READY), "exchanges": self.exchanges}
+
+
+class EvidenceTests(unittest.TestCase):
     def setUp(self):
-        module = runpy.run_path(str(Path(__file__).with_name("evidence.py")))
-        self.code = module["prepare_agent"].__globals__
-        root = tempfile.TemporaryDirectory()
-        self.addCleanup(root.cleanup)
-        self.home = Path(root.name) / "controller"
-        self.work = Path(root.name) / "work"
-        self.home.mkdir(mode=0o700)
-        self.work.mkdir(mode=0o700)
-        self.addCleanup(self.work.chmod, 0o700)
-        self.agent = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=self.work.stat().st_gid)
-        self.probe = dict(kind="probe", id="sample", phase="test", model="demo",
-                          reasoning="high", mode="read-only")
-        self.capability = dict(
-            uid=self.agent.pw_uid, gid=self.agent.pw_gid, capability=["demo", "high", "read-only"],
-            daemonReady=True, relayReady=True, noPrivilege=True, networkDenied=True,
-            hostDenied=True, remoteWriteDenied=True, controllerDenied=True, workConfined=True,
-        )
-        self.finish = dict(
-            uid=self.agent.pw_uid, state="exited", exitCode=0, outputs={}, output="APPROVED",
-            test=dict(targets={}, task="task", exitCode=0),
-        )
-        self.stopped = Mock()
-        self.observe = Mock(side_effect=lambda name, _: self.capability if name == "probe" else self.finish)
-        changes = patch.dict(self.code, HOME=self.home, WORK=self.work, cli_support=Mock(),
-                             check_stopped=self.stopped, observe=self.observe)
-        self.original_cli = self.code["cli_support"]
-        self.original_observe = self.code["observe"]
-        self.original_stopped = self.code["check_stopped"]
-        changes.start()
-        self.addCleanup(changes.stop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = temp.name
+        work = os.path.join(temp.name, "work")
+        os.mkdir(work)
+        self.addCleanup(tg.ExecutorBase.unlock, work)
+        self.plan = {"executor": ex.VERSION, "observer": ob.VERSION,
+                     "assignments": {"asg-impl": {"step": "implement", "files": ["mod.py", "test_mod.py"]},
+                                     "asg-review": {"step": "result-review", "files": ["review.md"]}}}
+        self.ops = tg.FakeOps()
+        self.session = Session(work, self.plan, self.ops)
+        s = self.session
+        s.observe()
+        self.assertTrue(s.send("configure", assignments=self.plan["assignments"])["ok"])
+        self.assertTrue(s.send("write", assignment="asg-impl", step="implement", path="mod.py", content="VALUE = 1\n")["ok"])
+        self.assertTrue(s.send("write", assignment="asg-impl", step="implement", path="test_mod.py", content=TEST)["ok"])
+        self.run = s.send("run", assignment="asg-impl", step="implement", test="test_mod.py")
+        self.assertTrue(self.run["ok"], self.run)
+        self.assertTrue(s.send("export", assignment="asg-impl", step="implement")["ok"])
 
-    def prepare(self):
-        with patch.object(self.agent, "pw_gid", 1234), patch.dict(self.capability, gid=1234), \
-                patch.object(os, "getgroups", return_value=[1234]), patch.object(os, "getgid", return_value=1235):
-            self.code["prepare_agent"](self.probe, self.agent)
-        self.code["seal"]("sample", self.probe["phase"], "read-only", self.agent.pw_gid)
+    def verify(self, document=None, records=None):
+        return ev.verify_session(document or self.session.document(), records or self.session.records,
+                                 python=sys.executable, work=self.session.work)
 
-    def complete(self):
-        self.code["complete_agent"]("sample", "task", self.probe["phase"], self.agent)
+    def assertDiscard(self, reason, document=None, records=None):
+        with self.assertRaises(ev.Discard) as caught:
+            self.verify(document, records)
+        self.assertEqual(str(caught.exception), reason)
 
-    def test_controller_to_collector(self):
-        self.prepare()
-        self.complete()
-        record = self.home / "completion.json"
-        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads(record.read_text())["testExitCode"], 0)
-        result = self.code["collect"]("sample", "task", "test", self.agent.pw_gid)
-        self.assertTrue(result["passed"])
+    def exchange(self, document, cmd):
+        return next(e for e in document["exchanges"] if e["request"]["cmd"] == cmd)
+
+    def run_window(self, records):
+        exchange = self.exchange(self.session.document(), "run")
+        return [r for r in records if exchange["from_seq"] <= r["seq"] <= exchange["to_seq"]]
+
+    def test_accepted_session(self):
+        results = self.verify()
+        run = next(r["result"] for r in results if r["cmd"] == "run")
+        self.assertEqual(run["exit_code"], 0)
+        export = next(r["result"] for r in results if r["cmd"] == "export")
+        self.assertEqual(export, {"mod.py": "VALUE = 1\n", "test_mod.py": TEST})
+
+    def test_observation_mismatch_discards(self):
+        def change(mutate):
+            records = copy.deepcopy(self.session.records)
+            mutate(records)
+            return records
+
+        def exit_record(records):
+            return next(e for r in self.run_window(records) for e in r["exits"])
+
+        cases = {
+            "observed_exit_code": lambda r: exit_record(r).update(status=3),
+            "process_identity": lambda r: exit_record(r).update(uid=0),
+            "observed_exit_missing": lambda r: [line["exits"].clear() for line in self.run_window(r)],
+            "leftover_processes": lambda r: self.run_window(r)[-1]["agent"].append(
+                {"pid": 99, "ppid": 1, "cgroup": "0::/studio/agent", "cmd": "sleep 30"}),
+            "agent_outside_cgroup": lambda r: r[-1]["agent"].append({"pid": 99, "ppid": 1, "cgroup": "0::/", "cmd": "x"}),
+            "observed_hashes": lambda r: self.run_window(r)[-1]["files"].update({"mod.py": "0" * 64}),
+            "network_interface": lambda r: r[3].update(ifaces=["eth0", "lo"]),
+            "root_writable": lambda r: r[3].update(root_ro=False),
+            "guest_dev_session": lambda r: r[-1].update(dev_sessions=1),
+            "observer_unreadable": lambda r: r[-1]["unreadable"].append({"path": "pkg", "errno": 13}),
+            "special_file": lambda r: r[-1]["special"].append({"path": "x", "kind": "symlink"}),
+            "unknown_account": lambda r: r[-1]["accounts"].update(other=1),
+            "unassigned_file": lambda r: r[-1]["files"].update({"extra.py": "0" * 64}),
+            "observer_gap": lambda r: r.pop(5),
+            "observer_version": lambda r: r[-1].update(observer="1.0.0"),
+            "accounting": lambda r: r[-1]["exits"].append({"error": "acct_format"}),
+            "observer_format": lambda r: r[-1].pop("special"),
+        }
+        for reason, mutate in cases.items():
+            with self.subTest(reason=reason):
+                self.assertDiscard(reason, records=change(mutate))
+
+    def test_response_mismatch_discards(self):
+        def change(cmd, mutate):
+            document = copy.deepcopy(self.session.document())
+            mutate(self.exchange(document, cmd))
+            return document
+
+        cases = [
+            ("input_hash", "run", lambda e: e["response"].update(input="0" * 64)),
+            ("input_hash", "write", lambda e: e["request"].update(content="other")),
+            ("response_id", "run", lambda e: e["response"].update(id="q99")),
+            ("output_hash", "run", lambda e: e["response"].update(output="forged OK")),
+            ("run_command", "run", lambda e: e["response"]["argv"].append("--extra")),
+            ("run_changed_files", "run", lambda e: e["response"]["outputs"].update({"mod.py": "0" * 64})),
+            ("leftover_processes", "run", lambda e: e["response"].update(leftover=1)),
+            ("run_limit", "run", lambda e: e["response"].update(timed_out=True)),
+            ("observed_exit_code", "run", lambda e: e["response"].update(exit_code=1)),
+            ("export_hash", "export", lambda e: e["response"]["files"]["mod.py"].update(content="VALUE = 2\n")),
+            ("configure_response", "configure",
+             lambda e: e["response"]["assignments"]["asg-impl"]["files"].update({"extra.py": ex.EMPTY_SHA256})),
+            ("response_binding", "write", lambda e: e["response"].update(step="test")),
+        ]
+        for reason, cmd, mutate in cases:
+            with self.subTest(reason=reason, cmd=cmd):
+                self.assertDiscard(reason, document=change(cmd, mutate))
+
+    def test_readiness_checks(self):
+        document = self.session.document()
+        for reason, key, value in (("controller_securebits", "securebits", 0),
+                                   ("controller_caps", "cap_bnd", "000001ffffffffff"),
+                                   ("controller_uid", "uid", 0),
+                                   ("controller_cgroup", "cgroup", "0::/"),
+                                   ("controller_no_new_privs", "no_new_privs", "0")):
+            with self.subTest(reason=reason):
+                changed = copy.deepcopy(document)
+                changed["ready"]["identity"][key] = value
+                self.assertDiscard(reason, document=changed)
+        changed = copy.deepcopy(document)
+        changed["ready"]["executor"] = "1.0.0"
+        self.assertDiscard("executor_version", document=changed)
+        changed = copy.deepcopy(document)
+        changed["plan"]["assignments"]["asg-impl"]["files"].append("mod.py/x")
+        self.assertDiscard("plan_assignments", document=changed)
+        changed = copy.deepcopy(document)
+        changed["exchanges"] = changed["exchanges"][1:]
+        self.assertDiscard("not_prepared", document=changed)
+        self.assertEqual(ev.plan_from_manifest({"executor": {"version": "2.0.0"}, "observer": {"version": "2.0.1"}},
+                                               {})["observer"], "2.0.1")
+
+    def test_refusals_are_recorded_not_accepted(self):
+        self.ops.is_alive = False
+        response = self.session.send("read", assignment="asg-review", step="result-review", path="review.md")
+        self.assertEqual(response["reason"], "observer_lost")
+        results = self.verify()
+        self.assertEqual(results[-1], {"cmd": "read", "refused": "observer_lost"})
+
+    def test_results_are_single_use(self):
+        store_dir = os.path.join(self.temp, "results")
+        os.mkdir(store_dir, 0o700)
+        store = ev.Results(store_dir)
+        run = next(r["result"] for r in self.verify() if r["cmd"] == "run")
+        store.publish("q4", run)
         with self.assertRaises(FileExistsError):
-            self.code["collect"]("sample", "task", "test", self.agent.pw_gid)
+            store.publish("q4", run)
+        self.assertEqual(store.consume("q4")["exit_code"], 0)
+        with self.assertRaises(ev.Discard):
+            store.consume("q4")
+        with self.assertRaises(ev.Discard):
+            store.consume("../q4")
+        os.chmod(store_dir, 0o755)
+        with self.assertRaises(ev.Discard):
+            ev.Results(store_dir)
 
-    def test_runner_completes_after_prompt_cleanup(self):
-        runner = runpy.run_path(str(Path(__file__).with_name("run_job.py")))
-        calls = []
-        prompts = []
-
-        def command(name, *args):
-            calls.append(name)
-            if name == "paseo" and args[0] == "run":
-                self.assertEqual(args[args.index("--thinking") + 1], "high")
-                return b'{"id":"task"}'
-            if name == "paseo" and args[0] == "send":
-                prompts.append(Path(args[args.index("--prompt-file") + 1]))
-                self.assertTrue(prompts[-1].exists())
-            if name == "complete-agent":
-                self.assertFalse(prompts[-1].exists())
-                self.assertEqual(args, ("sample", "task", "test"))
-
-        with patch.dict(runner["launch"].__globals__, HOME=self.home, WORK=self.work, command=command):
-            runner["launch"]({**self.probe, "prompt": "demo", "files": {}})
-        self.assertEqual(calls, ["seal-input", "paseo", "paseo", "complete-agent", "collect-result"])
-
-    def test_identity_capability_and_isolation_failure(self):
-        for change in (dict(uid=os.getuid()), dict(networkDenied=False),
-                       dict(capability=["demo", "high", "full-access"]), dict(relayReady=False)):
-            with patch.dict(self.capability, change), self.assertRaises(ValueError):
-                self.prepare()
-        self.assertFalse((self.home / "prepared.json").exists())
-
-    def test_no_record_on_failure(self):
-        self.prepare()
-        for change in (dict(uid=os.getuid()), dict(exitCode=1), dict(state="running"),
-                       dict(test=dict(targets={}, task="task", exitCode=2)),
-                       dict(test=dict(targets={}, task="another", exitCode=0))):
-            with patch.dict(self.finish, change), self.assertRaises(ValueError):
-                self.complete()
-        self.stopped.side_effect = ValueError
-        with self.assertRaises(ValueError):
-            self.complete()
-        self.assertFalse((self.home / "completion.json").exists())
-
-    def test_review_needs_structured_verdict(self):
-        self.probe["phase"] = "plan-review"
-        self.prepare()
-        with self.assertRaises(KeyError):
-            self.complete()
-        self.assertFalse((self.home / "completion.json").exists())
-        self.finish["review"] = dict(task="task", targets={}, verdict="APPROVED")
-        self.complete()
-        self.assertTrue((self.home / "completion.json").exists())
-
-    def test_exact_cli_options(self):
-        run = b"--thinking --model --mode --json"
-        send = b"--prompt-file"
-        with patch.dict(self.code, image_binary=Mock(return_value="paseo")), \
-                patch.object(self.code["subprocess"], "run") as cli:
-            for action, delivery in [(run + b"-extra", send), (run, send + b"-suffix"),
-                                     (run.replace(b"--thinking", b"--reasoning"), send)]:
-                cli.side_effect = [Mock(stdout=action), Mock(stdout=delivery)]
-                with self.assertRaises(ValueError):
-                    self.original_cli()
-            cli.side_effect = [Mock(stdout=run), Mock(stdout=send)]
-            self.original_cli()
-
-    def test_observer_identity_precedes_transmission(self):
-        socket = self.code["socket"]
-        meta = SimpleNamespace(st_uid=os.getuid(), st_mode=0o140600)
-        with patch.object(Path, "lstat", return_value=meta), \
-                patch.object(socket, "SO_PEERCRED", 17, create=True), \
-                patch.object(socket, "socket") as factory, \
-                patch.dict(self.code, image_binary=Mock(return_value="studio-observer")), \
-                patch.object(os.path, "samefile", return_value=False):
-            client = factory.return_value.__enter__.return_value
-            for uid in (os.getuid() + 1, os.getuid()):
-                client.getsockopt.return_value = struct.pack("3i", 123, uid, os.getgid())
-                with self.assertRaises(ValueError):
-                    self.original_observe("probe", self.probe)
-            client.sendall.assert_not_called()
-
-    def test_agent_cgroup_must_be_empty(self):
-        meta = SimpleNamespace(st_uid=0, st_mode=0o040755)
-        with patch.object(Path, "lstat", return_value=meta), patch.object(Path, "read_text") as contents:
-            contents.return_value = "populated 1\nfrozen 0\n"
-            with self.assertRaises(ValueError):
-                self.original_stopped()
-            contents.return_value = "populated 0\nfrozen 0\n"
-            self.original_stopped()
+    def test_command_line(self):
+        session_path = os.path.join(self.temp, "session.json")
+        records_path = os.path.join(self.temp, "observer.jsonl")
+        document = self.session.document()  # the command line checks the guest runner path, so no run
+        document["exchanges"] = [e for e in document["exchanges"] if e["request"]["cmd"] != "run"]
+        Path(session_path).write_text(json.dumps(document))
+        Path(records_path).write_text("".join(json.dumps(r) + "\n" for r in self.session.records))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ev.main(["evidence.py", session_path, records_path]), 0)
+        self.assertTrue(out.getvalue().startswith("EVIDENCE_OK"))
+        records = copy.deepcopy(self.session.records)
+        records[-1]["dev_sessions"] = 2
+        Path(records_path).write_text("".join(json.dumps(r) + "\n" for r in records))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ev.main(["evidence.py", session_path, records_path]), 1)
+        self.assertEqual(out.getvalue().strip(), "EVIDENCE_DISCARD guest_dev_session")
 
 
 if __name__ == "__main__":

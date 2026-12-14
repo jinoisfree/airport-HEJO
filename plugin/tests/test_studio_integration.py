@@ -1,5 +1,8 @@
 """개발실 요청과 응답을 계약 예제와 대조한다."""
 import json
+import os
+
+import pytest
 from harness import REPO_ROOT, async_test, make_env
 
 
@@ -83,3 +86,60 @@ async def test_local_package_startup_requires_trust_and_evidence(hermes_home, mo
         evidence._read.assert_called_once()
         assert (await env.get("/studio/packages")).json() == {"items": []}
         assert env.runtime.studio_listener is None
+
+
+def _git(cwd, *args):
+    import subprocess
+
+    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_push_executor_sends_exact_commit_once_and_never_forces(tmp_path, monkeypatch):
+    """확인된 푸시의 실제 실행기. 임시 로컬 원격에만 보낸다."""
+    from hejo_app.studio.service import git_push
+
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    remote, work = tmp_path / "remote.git", tmp_path / "work"
+    remote.mkdir(), work.mkdir()
+    _git(remote, "init", "--bare", "-b", "main")
+    _git(work, "init", "-b", "main")
+    _git(work, "remote", "add", "origin", str(remote))
+    (work / "a.txt").write_text("1")
+    _git(work, "add", "a.txt"), _git(work, "commit", "-m", "one")
+    first = _git(work, "rev-parse", "HEAD")
+    request = dict(job_id="job", approval_id="ap", target="tool", remote="origin", branch="main", commit=first, base="", checkout=str(work))
+    assert git_push(request) == {"state": "pushed", "commit": first}
+    assert _git(remote, "rev-parse", "refs/heads/main") == first
+    # 원격이 앞서 나간 뒤에는 강제 옵션이 없으므로 거절되고 원격은 그대로다.
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "clone", str(remote), ".")
+    (other / "b.txt").write_text("2")
+    _git(other, "add", "b.txt"), _git(other, "commit", "-m", "two"), _git(other, "push", "origin", "HEAD:refs/heads/main")
+    ahead = _git(remote, "rev-parse", "refs/heads/main")
+    (work / "c.txt").write_text("3")
+    _git(work, "add", "c.txt"), _git(work, "commit", "-m", "three")
+    with pytest.raises(RuntimeError):
+        git_push(dict(request, commit=_git(work, "rev-parse", "HEAD")))
+    assert _git(remote, "rev-parse", "refs/heads/main") == ahead
+    for bad in (dict(commit="HEAD"), dict(branch="--force"), dict(remote="-x"), dict(checkout="relative")):
+        with pytest.raises(ValueError):
+            git_push(dict(request, **bad))
+
+
+def test_jobs_are_unavailable_until_the_session_host_is_configured(tmp_path):
+    """운영자가 개발 세션 위치를 지정하기 전에는 기본 데몬에 붙지 않는다."""
+    from hejo_app.errors import ApiError
+    from hejo_app.studio.development import Caller
+    from hejo_app.studio.service import build_jobs
+
+    jobs = build_jobs(tmp_path / "hejo.db", lambda *a: False, environ={})
+    caller = Caller(server_id="local", profiles=frozenset({"atlas"}))
+    assert jobs.command(caller, {"command": "list", "developer": "atlas"}) == {"items": [], "models": []}
+    with pytest.raises(ApiError) as failure:
+        jobs.command(caller, dict(command="create", request_id="r1", developer="atlas", beneficiary="atlas", target="tool",
+                                  title="t", prompt="p"))
+    assert failure.value.status in (403, 503)

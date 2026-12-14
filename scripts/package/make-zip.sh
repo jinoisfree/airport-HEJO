@@ -26,10 +26,20 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 APP="$OUT/HEJO.app"
 
+# 개발실 릴리스(STUDIO_IMAGE_* 환경, build-app.sh 참고)를 요청하면 이미 있는 HEJO.app을 쓰지 않고 항상 새로 빌드한다
+# (승인 검사 없이 만든 일반 앱을 대신 묶는 일이 없게). 빌드가 실패하면 묶지 않는다.
+STUDIO_REQUESTED=0
+[ -z "${STUDIO_IMAGE_DIR:-}${STUDIO_IMAGE_APPROVAL:-}${STUDIO_IMAGE_TRUST:-}${STUDIO_IMAGE_REVOCATIONS:-}" ] || STUDIO_REQUESTED=1
+if [ "$STUDIO_REQUESTED" -eq 1 ]; then
+  rm -rf "$APP"
+fi
 if [ ! -d "$APP" ]; then
   bash "$SCRIPT_DIR/build-app.sh" --out "$OUT" ${SOURCE_ARGS[@]+"${SOURCE_ARGS[@]}"} || die "앱 빌드 실패"
 fi
 [ -d "$APP" ] || die "HEJO.app이 없다: $APP"
+if [ "$STUDIO_REQUESTED" -eq 1 ]; then
+  [ -f "$APP/Contents/Resources/StudioImage.sha256" ] || die "개발실 릴리스인데 승인된 StudioImage.sha256이 없다"
+fi
 
 VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP/Contents/Info.plist")" \
   || die "Info.plist에서 버전을 읽지 못했다"

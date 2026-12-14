@@ -55,6 +55,75 @@ private struct ConsentTransport: HTTPTransport {
         }
     }
 
+    private func pushConsent(developer: String = "atlas", revision: Int = 3, approval: String = "ap_1",
+                             target: String = "tool", commit: String = PushFixtures.commit, base: String = "",
+                             remote: String = "origin", branch: String = "hejo/job-1") -> StudioPushConsent {
+        StudioPushConsent(job: PushFixtures.job(revision: revision, developer: developer), requestID: "req-1",
+                          push: PushFixtures.push(approval: approval, target: target, commit: commit, base: base,
+                                                  remote: remote, branch: branch))
+    }
+
+    private static func sha256(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    @Test func pushFingerprintMatchesPythonFormat() throws {
+        // plugin studio/consent.py fingerprint: json.dumps({profile, operation, body}, sort_keys=True,
+        // ensure_ascii=False, separators=(",", ":")) → UTF-8 → sha256. 원문을 그대로 적어 형식 차이를 잡는다.
+        let first = #"{"body":{"approval_id":"ap_1","base":"","branch":"hejo/job-1","checks_sha256":"# +
+            #""bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","commit":"# +
+            #""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job_id":"job_1","remote":"origin","request_id":"req-1","# +
+            #""revision":3,"target":"tool"},"operation":"push","profile":"atlas"}"#
+        let change = StudioConsentChange.push(pushConsent())
+        #expect(String(decoding: try change.canonicalJSON(), as: UTF8.self) == first)
+        #expect(try change.digest() == Self.sha256(first))
+        // Python consent.fingerprint("atlas", "push", 같은 본문)의 값.
+        #expect(try change.digest() == "bf977f5c97b053eec2b86940fd84c0e374bab177f91de3dbd344bfba0ee575c0")
+
+        let second = #"{"body":{"approval_id":"ap_1","base":"cccccccccccccccccccccccccccccccccccccccc","# +
+            #""branch":"feature/x_1","checks_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","# +
+            #""commit":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","job_id":"job_1","# +
+            #""remote":"up.stream","request_id":"req-1","revision":0,"target":"public"},"operation":"push","profile":"dev-1"}"#
+        let other = StudioConsentChange.push(pushConsent(developer: "dev-1", revision: 0, target: "public",
+            commit: String(repeating: "d", count: 64), base: String(repeating: "c", count: 40),
+            remote: "up.stream", branch: "feature/x_1"))
+        #expect(String(decoding: try other.canonicalJSON(), as: UTF8.self) == second)
+        #expect(try other.digest() == Self.sha256(second))
+        #expect(try other.digest() == "b0a6e2c02eca701c0b8f2c7eaca818ed9d2f1e81044e71894cac93ee569664e4")
+    }
+
+    @Test func pushFingerprintRejectsInvalidFields() {
+        for consent in [
+            pushConsent(developer: "Atlas"), pushConsent(approval: "bad id"), pushConsent(target: "fourth"),
+            pushConsent(commit: "abc"), pushConsent(base: "xyz"), pushConsent(remote: "bad/remote"),
+            pushConsent(branch: "a..b"), pushConsent(branch: "a//b"), pushConsent(branch: "main/"),
+            pushConsent(branch: "main."), pushConsent(branch: "-main")
+        ] {
+            #expect(throws: StudioConsentError.changed) { try StudioConsentChange.push(consent).digest() }
+        }
+        // 일반 생성자로 push 지문을 만들 수 없다.
+        let forged = StudioConsentChange(profile: "atlas", operation: "push", body: .init(revision: 3))
+        #expect(throws: StudioConsentError.changed) { try forged.digest() }
+    }
+
+    @Test func pushRegistersOnlyThroughPushConsent() async throws {
+        let session = StudioConsentSession(serverID: "one")
+        let consent = pushConsent()
+        var sent = false
+        do {
+            try await session.perform(.push(consent), serverID: "one", current: { true }) { sent = true }
+            Issue.record("일반 등록 경로로 push 동의가 등록됨")
+        } catch StudioConsentError.changed {}
+        #expect(!sent)
+        let digest = try StudioConsentChange.push(consent).digest()
+        #expect(!session.consume(serverID: "one", digest: digest))
+        try await session.performPush(consent, serverID: "one", current: { true }) {
+            #expect(session.consume(serverID: "one", digest: digest))
+            #expect(!session.consume(serverID: "one", digest: digest))
+        }
+        #expect(!session.consume(serverID: "one", digest: digest))
+    }
+
     @Test func singleUse() async throws {
         let session = StudioConsentSession(serverID: "one")
         let digest = try change.digest()

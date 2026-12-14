@@ -448,3 +448,30 @@ async def delete_studio_connections(request: Request) -> Response:
     profile = _p(request, "agent_profile")
     await svc._known_profile(profile)
     return JSONResponse(await asyncio.to_thread(svc.studio.change_connection, profile, await _body(request), revoke=True), headers={"Cache-Control": "no-store"})
+
+
+async def _studio_caller(svc):
+    from .studio.development import Caller
+
+    return Caller(server_id="local", profiles=frozenset(await svc._profiles()))
+
+
+def _studio_jobs(svc):
+    from .studio.guard import require
+
+    require(getattr(svc, "studio_jobs", None) is not None, 503)
+    return svc.studio_jobs
+
+
+@router.post("/studio/jobs", include_in_schema=False)
+async def post_studio_jobs(request: Request) -> Response:
+    svc = _svc()
+    jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
+    return JSONResponse(await asyncio.to_thread(jobs.command, caller, await _body(request)), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/studio/jobs/push", include_in_schema=False)
+async def post_studio_jobs_push(request: Request) -> Response:
+    svc = _svc()
+    jobs, caller = _studio_jobs(svc), await _studio_caller(svc)
+    return JSONResponse(await asyncio.to_thread(jobs.push, caller, await _body(request)), headers={"Cache-Control": "no-store"})

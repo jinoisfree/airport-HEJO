@@ -63,6 +63,17 @@ def is_archive_name(name: str) -> bool:
     return ARCHIVE_NAME_RE.fullmatch(name) is not None
 
 
+# 개발실 배포 묶음(make-bundle.sh) 폴더 이름: HEJO-Studio-<버전>-<빌드 12자리>. 개발용 빌드 0은 묶지 않는다.
+BUNDLE_NAME_RE = re.compile(r"HEJO-Studio-(?P<version>%s)-(?P<build>[0-9]{12})" % VERSION_PATTERN)
+
+
+def bundle_name(version: str, build: str) -> str:
+    name = "HEJO-Studio-%s-%s" % (version, build)
+    if not BUNDLE_NAME_RE.fullmatch(name) or build_problem(build):
+        raise ValueError("bundle name")
+    return name
+
+
 def _main(argv: list[str]) -> int:
     if len(argv) not in (2, 3) or argv[0] != "check-build" or (len(argv) == 3 and argv[2] != "--allow-dev"):
         print("사용법: release_rules.py check-build <값> [--allow-dev]", file=sys.stderr)

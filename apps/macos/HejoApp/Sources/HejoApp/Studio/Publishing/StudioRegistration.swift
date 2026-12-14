@@ -55,14 +55,14 @@ struct StudioRegistrationView: View {
         }
         let package = try await published()
         guard package.commit == snapshot.commit, package.sha256 == snapshot.sha256,
-              ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"][package.kind] == snapshot.repository
+              StudioTargets.packageKeys.contains(package.kind), package.kind == snapshot.target
         else { throw StudioPublisher.Block.changed }
         try await checkTarget()
         let message = """
         선택한 프로필  \(profile)
         서버 ID  \(server.studioServerID)
         \(package.kind) · \(package.name) · \(package.version)
-        \(snapshot.remote) · main
+        \(StudioTargets.label(for: snapshot.target) ?? snapshot.target) · \(snapshot.remote) · main
         커밋  \(snapshot.commit)
         SHA-256  \(snapshot.sha256)
 

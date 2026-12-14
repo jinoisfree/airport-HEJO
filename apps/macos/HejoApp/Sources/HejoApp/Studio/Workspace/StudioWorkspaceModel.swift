@@ -1,0 +1,568 @@
+import Foundation
+import HejoCore
+import Observation
+
+/// 수동 대화 압축의 진행. 요청은 유휴 작업에서 한 번만 하고 결과는 status의 timeline으로만 판정한다.
+enum StudioCompaction: Equatable, Sendable {
+    case idle
+    case requested(at: Date, after: Int)
+    case completed, failed, cancelled, expired
+
+    var pending: Bool {
+        if case .requested = self { return true }
+        return false
+    }
+
+    var notice: String? {
+        switch self {
+        case .idle: nil
+        case .requested: "대화 압축을 요청했어요. 완료를 확인하는 중이에요."
+        case .completed: "대화를 압축했어요."
+        case .failed: "대화 압축에 실패했어요."
+        case .cancelled: "대화 압축이 취소됐어요."
+        case .expired: "180초 안에 압축 완료를 확인하지 못했어요."
+        }
+    }
+}
+
+/// 아직 서버 작업이 없는 New Project. 첫 전송이 create가 되고, 응답을 받으면 서버 작업으로 바뀐다.
+struct StudioDraftTopic: Equatable, Sendable {
+    let id: String
+    var beneficiary: String?
+    var target = "tool"
+}
+
+enum StudioPickerKind: String, Identifiable, Sendable {
+    case model, reasoning
+    var id: String { rawValue }
+}
+
+/// AI 개발실 화면 모델. 서버의 /studio/jobs만 `StudioSessionClient`로 부른다.
+/// 모델·추론·사용률·허용 동작은 모두 서버 응답에서만 오고, 앱이 대신 채우지 않는다.
+@Observable @MainActor
+final class StudioWorkspaceModel {
+    static let compactionTimeout: TimeInterval = 180
+    static let targets: [(id: String, label: String)] = [("tool", "도구"), ("skill", "스킬")]
+
+    struct Choice: Equatable {
+        var model: String?
+        var reasoning: String?
+    }
+
+    @ObservationIgnored private(set) var client: any StudioSessionClient
+    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let makeID: @Sendable () -> String
+    /// 응답을 받지 못한 요청의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
+    @ObservationIgnored private var pendingIDs: [String: String] = [:]
+    @ObservationIgnored private var ticks = 0
+
+    private(set) var developer: String?
+    private(set) var server = ""
+    /// 담당·서버가 바뀌면 새 값이 된다. 이전 값으로 시작한 응답은 버린다.
+    private(set) var generation = UUID()
+    private(set) var jobs: [StudioDevJob] = []
+    private(set) var drafts: [StudioDraftTopic] = []
+    private(set) var selectedID: String?
+    private(set) var timeline: [StudioDevTimelineItem] = []
+    private(set) var changes: StudioDevChanges?
+    /// 가장 최근 목록·상태 응답의 모델 목록. 아직 작업이 없는 New Project에만 쓴다.
+    private(set) var catalog: [StudioDevModel] = []
+    private(set) var loading = false
+    private(set) var error: String?
+    private(set) var compaction: [String: StudioCompaction] = [:]
+    /// 요청이 오가는 주제. 같은 주제에서 겹쳐 보내지 않는다.
+    private(set) var inFlight: Set<String> = []
+    private var texts: [String: String] = [:]
+    private var choices: [String: Choice] = [:]
+    var search = ""
+    var filter = TopicListFilter.all
+    var agents: [SettingsAgentSummary] = []
+
+    init(client: any StudioSessionClient, now: @escaping @Sendable () -> Date = { Date() },
+         makeID: @escaping @Sendable () -> String = { UUID().uuidString }) {
+        self.client = client
+        self.now = now
+        self.makeID = makeID
+    }
+
+    // MARK: 담당·서버
+
+    /// 담당이나 서버가 바뀌면 모든 화면 상태를 비우고 다시 불러온다. 이전 응답은 세대 값으로 무시한다.
+    func configure(developer: String?, server: String, client: (any StudioSessionClient)? = nil) async {
+        if let client { self.client = client }
+        guard developer != self.developer || server != self.server else { return }
+        self.developer = developer
+        self.server = server
+        generation = UUID()
+        pendingIDs = [:]
+        jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []
+        error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]
+        search = ""; filter = .all; loading = false
+        await reload()
+    }
+
+    var hasUnsentWork: Bool {
+        texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    // MARK: 목록
+
+    var rows: [TopicRowData] {
+        drafts.map { draft in
+            let text = texts[draft.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return TopicRowData(id: draft.id, title: "새 프로젝트",
+                                preview: text.isEmpty ? "첫 메시지를 보내면 작업이 만들어져요." : Self.title(text),
+                                completed: false, busy: inFlight.contains(draft.id))
+        } + jobs.map {
+            TopicRowData(id: $0.jobID, title: $0.title, preview: $0.preview, completed: $0.completed, busy: $0.busy)
+        }
+    }
+
+    var selectedJob: StudioDevJob? { jobs.first { $0.jobID == selectedID } }
+    var selectedDraft: StudioDraftTopic? { drafts.first { $0.id == selectedID } }
+
+    func reload() async {
+        guard let developer else { return }
+        let token = generation
+        loading = true
+        do {
+            let list = try await client.jobs(developer: developer)
+            guard token == generation else { return }
+            loading = false
+            let first = apply(list)
+            if catalog.isEmpty, let models = try? await client.catalog(developer: developer), token == generation, !models.isEmpty {
+                catalog = models
+            }
+            if first { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            loading = false
+            self.error = Self.message(error)
+        }
+    }
+
+    /// 처음 고른 작업이 생기면 참을 돌려 상태를 불러오게 한다.
+    private func apply(_ list: [StudioDevJob]) -> Bool {
+        jobs = list
+        if let models = list.first(where: { !$0.models.isEmpty })?.models { catalog = models }
+        // 응답을 잃은 create가 실제로 만들어졌으면 같은 request_id의 작업으로 바꾼다.
+        for draft in drafts {
+            if let id = pendingIDs["create|" + draft.id], let job = list.first(where: { $0.requestID == id }) {
+                pendingIDs["create|" + draft.id] = nil
+                adopt(draft: draft.id, job: job)
+            }
+        }
+        if selectedID == nil, drafts.isEmpty, let first = jobs.first {
+            selectedID = first.jobID
+            return true
+        } else if selectedID != nil, selectedJob == nil, selectedDraft == nil {
+            selectedID = nil
+            timeline = []
+            changes = nil
+        }
+        return false
+    }
+
+    func select(_ id: String) async {
+        guard id != selectedID, rows.contains(where: { $0.id == id }) else { return }
+        selectedID = id
+        timeline = []
+        changes = nil
+        error = nil
+        if selectedJob != nil { await refreshStatus() }
+    }
+
+    /// 비어 있는 새 주제가 이미 있으면 그것을 고른다. 서버 호출은 첫 전송 때 한 번만 한다.
+    func newProject() {
+        guard developer != nil else { return }
+        if let empty = drafts.first(where: { (texts[$0.id] ?? "").isEmpty }) {
+            selectedID = empty.id
+        } else {
+            let draft = StudioDraftTopic(id: "draft-" + makeID())
+            drafts.insert(draft, at: 0)
+            selectedID = draft.id
+        }
+        timeline = []
+        changes = nil
+        error = nil
+    }
+
+    // MARK: 초안
+
+    /// 주제마다 따로 두는 보내지 않은 글. 메모리에만 있다.
+    var text: String {
+        get { selectedID.flatMap { texts[$0] } ?? "" }
+        set { if let selectedID { texts[selectedID] = newValue } }
+    }
+
+    func draftText(_ id: String) -> String { texts[id] ?? "" }
+
+    func setBeneficiary(_ profile: String) {
+        guard let index = drafts.firstIndex(where: { $0.id == selectedID }),
+              agents.contains(where: { $0.profile == profile }) else { return }
+        drafts[index].beneficiary = profile
+    }
+
+    func setTarget(_ target: String) {
+        guard let index = drafts.firstIndex(where: { $0.id == selectedID }),
+              Self.targets.contains(where: { $0.id == target }) else { return }
+        drafts[index].target = target
+    }
+
+    // MARK: 모델·추론·사용률
+
+    /// 작업의 models, 아직 작업이 없으면 가장 최근 서버 응답의 models. 앱에 내장한 목록은 없다.
+    var availableModels: [StudioDevModel] {
+        if let job = selectedJob { return job.models }
+        return selectedDraft == nil ? [] : catalog
+    }
+
+    var selectedModel: StudioDevModel? {
+        let models = availableModels
+        let id = selectedID.flatMap { choices[$0]?.model } ?? selectedJob?.model
+        return models.first { $0.id == id } ?? models.first
+    }
+
+    var availableReasoning: [StudioDevModel.Reasoning] { selectedModel?.reasoning ?? [] }
+
+    var selectedReasoning: StudioDevModel.Reasoning? {
+        let levels = availableReasoning
+        let choice = selectedID.flatMap { choices[$0] }
+        let fallback = choice?.model == nil || choice?.model == selectedJob?.model ? selectedJob?.reasoning : nil
+        let id = choice?.reasoning ?? fallback ?? selectedModel?.defaultReasoning
+        return levels.first { $0.id == id } ?? levels.first { $0.id == selectedModel?.defaultReasoning } ?? levels.first
+    }
+
+    func chooseModel(_ id: String) {
+        guard let selectedID, availableModels.contains(where: { $0.id == id }) else { return }
+        choices[selectedID] = Choice(model: id, reasoning: nil)
+    }
+
+    func chooseReasoning(_ id: String) {
+        guard let selectedID, availableReasoning.contains(where: { $0.id == id }) else { return }
+        choices[selectedID] = Choice(model: selectedModel?.id, reasoning: id)
+    }
+
+    /// 검증된 사용량만. 원본이 없거나 분모가 0이면 nil이고 숫자를 보이지 않는다.
+    var usage: Double? { selectedJob?.usage?.fraction }
+
+    // MARK: 허용 여부와 이유
+
+    var sendBlocker: String? {
+        guard developer != nil else { return "개발 담당 직원을 먼저 선택하세요." }
+        guard let selectedID else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
+        if let draft = selectedDraft {
+            if catalog.isEmpty { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
+            if draft.beneficiary == nil { return "만든 결과를 쓸 직원을 고르세요." }
+            return nil
+        }
+        guard let job = selectedJob else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        if job.completed { return "완료된 작업이에요. 다시 열면 이어서 보낼 수 있어요." }
+        if !job.can("message") {
+            return switch job.state {
+            case "paused": "일시정지된 작업이에요. 재개하면 보낼 수 있어요."
+            case "cancelled": "취소된 작업이에요."
+            case "unknown": "작업 상태를 확인할 수 없어 보낼 수 없어요."
+            default: "지금은 이 작업에 메시지를 보낼 수 없어요."
+            }
+        }
+        if job.models.isEmpty { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
+        return nil
+    }
+
+    var canSend: Bool {
+        sendBlocker == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var stopCommand: StudioJobControl? {
+        guard let job = selectedJob else { return nil }
+        if job.can("pause") { return .pause }
+        if job.can("cancel") { return .cancel }
+        return nil
+    }
+
+    var completionBlocker: String? {
+        guard let job = selectedJob else { return "작업이 만들어진 뒤에 완료 처리할 수 있어요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if job.completed { return job.can("reopen") ? nil : "지금은 다시 열 수 없어요." }
+        if job.can("complete") { return nil }
+        return job.busy ? "진행 중인 작업은 멈춘 뒤 완료 처리할 수 있어요." : "지금 상태에서는 완료 처리할 수 없어요."
+    }
+
+    var compactBlocker: String? {
+        guard let job = selectedJob else { return "작업이 만들어진 뒤에 압축할 수 있어요." }
+        if compaction[job.jobID]?.pending == true { return "대화 압축을 기다리는 중이에요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if job.busy { return "작업이 쉬고 있을 때만 대화를 압축할 수 있어요." }
+        if !job.can("compact") { return "지금 상태에서는 서버가 대화 압축을 받지 않아요." }
+        return nil
+    }
+
+    var pushBlocker: String? {
+        guard let job = selectedJob else { return "작업을 고르면 푸시를 검토할 수 있어요." }
+        if job.conflict != nil { return "충돌이 있어 푸시를 준비할 수 없어요." }
+        return job.can("prepare_push") ? nil : "지금 상태에서는 푸시를 준비할 수 없어요."
+    }
+
+    var canResume: Bool { selectedJob?.can("resume") == true && !inFlight.contains(selectedID ?? "") }
+
+    var notice: String? {
+        guard let job = selectedJob else { return nil }
+        if let text = compaction[job.jobID]?.notice { return text }
+        if job.conflict != nil { return "충돌이 있어 확인이 필요해요." }
+        return switch job.state {
+        case "failed": "작업이 실패했어요."
+        case "unknown": "작업 상태를 확인할 수 없어요. 새 요청은 막아 두었어요."
+        default: nil
+        }
+    }
+
+    // MARK: 전송
+
+    func send() async {
+        guard let topic = selectedID, let developer, sendBlocker == nil else { return }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let token = generation
+        let model = selectedModel?.id
+        let reasoning = selectedReasoning?.id
+        inFlight.insert(topic)
+        error = nil
+        if let draft = selectedDraft, let beneficiary = draft.beneficiary {
+            let key = "create|" + draft.id
+            let requestID = pendingIDs[key] ?? makeID()
+            pendingIDs[key] = requestID
+            do {
+                let job = try await client.create(requestID: requestID, developer: developer, beneficiary: beneficiary,
+                                                  target: draft.target, title: Self.title(body), prompt: body,
+                                                  model: model, reasoning: reasoning)
+                guard token == generation else { return }
+                pendingIDs[key] = nil
+                inFlight.remove(topic)
+                if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = nil }
+                adopt(draft: draft.id, job: job)
+                if selectedID == job.jobID { await refreshStatus() }
+            } catch {
+                guard token == generation else { return }
+                inFlight.remove(topic)
+                self.error = Self.message(error)
+                if Self.answered(error) {
+                    if Self.isConflict(error) { await reload() }
+                    pendingIDs[key] = nil
+                }
+            }
+        } else if let job = selectedJob {
+            let key = "message|\(job.jobID)|\(job.revision)|\(body)"
+            let requestID = pendingIDs[key] ?? makeID()
+            pendingIDs[key] = requestID
+            do {
+                let updated = try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning)
+                guard token == generation else { return }
+                pendingIDs[key] = nil
+                inFlight.remove(topic)
+                if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = "" }
+                replace(updated)
+                if selectedID == updated.jobID { await refreshStatus() }
+            } catch {
+                guard token == generation else { return }
+                inFlight.remove(topic)
+                await failed(error, key: key, jobID: job.jobID)
+            }
+        } else {
+            inFlight.remove(topic)
+        }
+    }
+
+    // MARK: 제어
+
+    func stop() async {
+        guard let job = selectedJob else { return }
+        guard let command = stopCommand else {
+            error = "지금은 이 작업을 멈출 수 없어요."
+            return
+        }
+        await control(command, job)
+    }
+
+    func resume() async {
+        guard let job = selectedJob, job.can("resume") else { return }
+        await control(.resume, job)
+    }
+
+    func toggleCompletion() async {
+        guard let job = selectedJob, completionBlocker == nil else { return }
+        await control(job.completed ? .reopen : .complete, job)
+    }
+
+    private func control(_ command: StudioJobControl, _ job: StudioDevJob) async {
+        guard job.can(command.rawValue), !inFlight.contains(job.jobID) else { return }
+        let token = generation
+        let key = "\(command.rawValue)|\(job.jobID)|\(job.revision)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.control(command, requestID: requestID, job: job)
+            guard token == generation else { return }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+        }
+    }
+
+    func compact() async {
+        guard let job = selectedJob, compactBlocker == nil else { return }
+        let token = generation
+        let key = "compact|\(job.jobID)|\(job.revision)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        compaction[job.jobID] = .requested(at: now(), after: timeline.map(\.seq).max() ?? 0)
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.compact(requestID: requestID, job: job)
+            guard token == generation else { return }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            inFlight.remove(job.jobID)
+            // 서버가 거절했으면 실패, 응답을 잃었으면 결과가 오거나 180초가 지날 때까지 기다린다.
+            if Self.answered(error) { compaction[job.jobID] = .failed }
+            await failed(error, key: key, jobID: job.jobID)
+        }
+    }
+
+    private func failed(_ failure: Error, key: String, jobID: String) async {
+        error = Self.message(failure)
+        guard Self.answered(failure) else { return }
+        pendingIDs[key] = nil
+        if Self.isConflict(failure), selectedID == jobID { await refreshStatus() }
+    }
+
+    // MARK: 상태 갱신
+
+    /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
+    func refreshStatus() async {
+        guard let jobID = selectedJob?.jobID else { return }
+        let token = generation
+        do {
+            let status = try await client.status(jobID: jobID)
+            guard token == generation, selectedID == jobID, status.job.jobID == jobID else { return }
+            replace(status.job)
+            timeline = status.timeline
+            changes = status.changes
+            if !status.job.models.isEmpty { catalog = status.job.models }
+            resolveCompaction(status)
+        } catch {
+            guard token == generation, selectedID == jobID else { return }
+            self.error = Self.message(error)
+        }
+        expireCompaction()
+    }
+
+    /// 주기 갱신 한 번. 고른 작업은 매번, 진행 중인 다른 작업은 네 번에 한 번 목록으로 확인한다.
+    func tick() async {
+        ticks += 1
+        await refreshStatus()
+        if ticks % 4 == 0, jobs.contains(where: \.busy) { await reload() }
+        expireCompaction()
+    }
+
+    func expireCompaction() {
+        let current = now()
+        for (id, state) in compaction {
+            if case .requested(let at, _) = state, current.timeIntervalSince(at) >= Self.compactionTimeout {
+                compaction[id] = .expired
+            }
+        }
+    }
+
+    private func resolveCompaction(_ status: StudioDevStatus) {
+        let id = status.job.jobID
+        guard case .requested(_, let after) = compaction[id] else { return }
+        let outcome = status.timeline
+            .filter { $0.seq > after && $0.kind.lowercased().contains("compact") }
+            .compactMap(Self.compactionOutcome).last
+        if let outcome {
+            compaction[id] = outcome
+        } else if status.job.state == "cancelled" {
+            compaction[id] = .cancelled
+        } else if status.job.state == "failed" {
+            compaction[id] = .failed
+        }
+    }
+
+    /// 압축 타임라인 항목의 결과. 시작·진행 중 항목은 nil(아직 기다림)이다.
+    nonisolated static func compactionOutcome(_ item: StudioDevTimelineItem) -> StudioCompaction? {
+        let text = (item.kind + " " + item.summary).lowercased()
+        if ["fail", "error", "실패"].contains(where: text.contains) { return .failed }
+        if ["cancel", "취소"].contains(where: text.contains) { return .cancelled }
+        if ["loading", "start", "request", "running", "진행", "요청", "시작"].contains(where: text.contains) { return nil }
+        return .completed
+    }
+
+    // MARK: 내부
+
+    private func replace(_ job: StudioDevJob) {
+        if let index = jobs.firstIndex(where: { $0.jobID == job.jobID }) {
+            jobs[index] = job
+        } else {
+            jobs.insert(job, at: 0)
+        }
+        if !job.models.isEmpty { catalog = job.models }
+    }
+
+    private func adopt(draft id: String, job: StudioDevJob) {
+        drafts.removeAll { $0.id == id }
+        replace(job)
+        if let rest = texts.removeValue(forKey: id), !rest.isEmpty { texts[job.jobID] = rest }
+        if let choice = choices.removeValue(forKey: id) { choices[job.jobID] = choice }
+        if selectedID == id { selectedID = job.jobID }
+    }
+
+    nonisolated static func title(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.count > 60 ? String(trimmed.prefix(60)) + "…" : trimmed
+    }
+
+    /// 서버가 답한 오류인가. 연결 실패·응답 해석 실패는 결과를 모르므로 같은 request_id를 남긴다.
+    nonisolated static func answered(_ error: Error) -> Bool {
+        guard let error = error as? HejoError else { return false }
+        switch error {
+        case .connectionFailed, .decoding, .unexpected: return false
+        default: return true
+        }
+    }
+
+    nonisolated static func isConflict(_ error: Error) -> Bool {
+        if case .conflict? = error as? HejoError { return true }
+        if case .http(409, _)? = error as? HejoError { return true }
+        return false
+    }
+
+    nonisolated static func message(_ error: Error) -> String {
+        guard let error = error as? HejoError else { return "요청 결과를 확인하지 못했어요. 다시 보내면 같은 요청으로 확인해요." }
+        switch error {
+        case .connectionFailed, .decoding, .unexpected:
+            return "요청 결과를 확인하지 못했어요. 다시 보내면 같은 요청으로 확인해요."
+        case .unauthorized: return "다시 로그인해야 해요."
+        case .forbidden: return "이 작업을 할 권한이 없어요."
+        case .notFound: return "작업을 찾지 못했어요."
+        case .conflict, .http(409, _): return "작업 상태가 바뀌었어요. 최신 상태를 확인해 주세요."
+        case .hermesUnavailable, .http(503, _): return "개발 세션에 연결할 수 없어요."
+        case .invalidRequest, .invalidValue, .http(422, _): return "서버가 이 요청을 받지 않았어요."
+        default: return "요청을 처리하지 못했어요."
+        }
+    }
+}

@@ -40,7 +40,7 @@ struct ToolRequest: Sendable {
         let manifest = try JSONDecoder().decode(Manifest.self, from: descriptor)
         guard manifest.kind == "tool", manifest.service.isEmpty, manifest.scopes.isEmpty,
               manifest.dependencies.isEmpty else { throw IsolationError.protocolViolation }
-        try GuestJob.check(job.files)
+        try GuestFiles.check(job.files)
         // Foundation의 숫자 정렬 대신 게시 검사기와 같은 ASCII 경로 정렬을 쓴다.
         var files = Data("{".utf8)
         var source = false

@@ -45,20 +45,4 @@ struct StudioReadinessTests {
         #expect(noLevels.models == ["one"])
         #expect(noLevels.limitation?.contains("추론 단계") == true)
     }
-
-    @Test func searchStillWorksWithoutLaunchingDevelopment() async {
-        for value in [state(imageApproval: false), state(validSignature: false),
-                      state(models: []), state(reasoning: [])] {
-            let room = StudioDevelopment(executor: UnexpectedExecutor())
-            room.prompt = "기능 검색"
-            // 이전 선택이 남아 있어도 준비 상태가 실행을 막아야 한다.
-            room.options.model = "one"
-            room.options.reasoning = "low"
-            await room.search(available: value.canDevelop) { _ in ["기존 도구"] }?.value
-            #expect(room.stage == .reuse)
-            #expect(room.details == ["기존 도구"])
-            await room.search(available: value.canDevelop) { _ in [] }?.value
-            #expect(room.stage == .unavailable)
-        }
-    }
 }

@@ -5,7 +5,8 @@ import Testing
 
 @MainActor
 private final class RegistrationFixture: ConfirmationPrompting, HTTPTransport {
-    let snapshot = StudioPublication(repository: "HEJO-tools-private", remote: "https://example.com/tools",
+    var target = "tool"
+    lazy var snapshot = StudioPublication(target: target, repository: "demo-tools-repo", remote: "https://example.com/tools",
         commit: String(repeating: "b", count: 40), sha256: String(repeating: "a", count: 64))
     var accepted = true
     var changedSelection = false
@@ -71,10 +72,13 @@ struct StudioRegistrationTests {
 
     @Test func staleTargetsNeverPost() async {
         let stale = RegistrationFixture(), switched = RegistrationFixture(), changed = RegistrationFixture()
+        let otherTarget = RegistrationFixture(), publicTarget = RegistrationFixture()
         stale.changedSelection = true
         switched.changedServer = true
         changed.changedArtifact = true
-        for fixture in [stale, switched, changed] {
+        otherTarget.target = "skill"
+        publicTarget.target = "public"
+        for fixture in [stale, switched, changed, otherTarget, publicTarget] {
             let result = try? await fixture.register()
             #expect(result == nil && fixture.posts == 0)
         }

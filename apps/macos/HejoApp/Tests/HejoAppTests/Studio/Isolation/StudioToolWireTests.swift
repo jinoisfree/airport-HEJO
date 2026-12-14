@@ -29,7 +29,6 @@ import Testing
     }
     request.removeLast()
     let tool = try ToolRequest.parse(request)
-    #expect(throws: (any Error).self) { try GuestJob.parse(request) }
     let raw = String(decoding: request, as: UTF8.self)
     for bad in [raw.replacingOccurrences(of: "tool-v1", with: "full-access"),
                 raw.replacingOccurrences(of: "src/a2.py", with: "src/a3.py"),

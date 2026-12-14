@@ -1,282 +1,291 @@
-#!/usr/bin/python3 -I
-"""Guest controller entry points, installed under their command names."""
-import base64
+"""Host-side readiness and result evidence for the development-v2 guest.
+
+The host fixes a plan before boot: executor and observer versions (from the approved
+manifest) and, per assignment id, the step and the allowed files. Every request carries a
+request id, the assignment id, the step, the executor version and its input hash. This module
+checks the executor's answers against the plan and against the independent observer record
+(observer.py lines, recorded by the host as they arrive). Any mismatch raises Discard and the
+result must be thrown away; nothing is retried. Accepted results are single-use (Results).
+
+usage: python3 -I evidence.py <session.json> <observer.jsonl>
+  session.json = {"plan": {...}, "ready": {...},
+                  "exchanges": [{"request": {...}, "response": {...}, "from_seq": n, "to_seq": m}]}
+  where lines from_seq..to_seq are the observer lines recorded around that exchange (the last
+  one received after the response). Prints EVIDENCE_OK or EVIDENCE_DISCARD <reason>.
+"""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
-import pwd
 import re
-import socket
-import stat
-import struct
-import subprocess
 import sys
-import time
 
-HOME = Path("/run/studio")
-WORK = Path("/work")
-LIMIT = 2 << 20
-BIN = Path("/opt/studio")
-CGROUP = Path("/sys/fs/cgroup/studio-agent")
+_spec = importlib.util.spec_from_file_location("studio_guest_executor",
+                                               str(Path(__file__).resolve().parent / "guest" / "executor.py"))
+guest = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(guest)
 
-
-def require(ok):
-    if not ok:
-        raise ValueError("invalid job evidence")
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
+LINE_KEYS = {"seq", "t", "observer", "files", "unreadable", "special", "agent", "accounts", "exits",
+             "ifaces", "root_ro", "dev_sessions"}
+ACCOUNT_KEYS = {"control", "agent", "observer", "other"}
+AGENT_CGROUP = "0::/studio/agent"
+CONTROL_CGROUP = "0::/studio/control"
+CAPS = "%016x" % guest.CONTROLLER_CAPS
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
-def read_file(path, mode, maximum, group=None):
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
-        meta = os.fstat(fd)
-        require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1)
-        require(meta.st_uid == os.getuid() and stat.S_IMODE(meta.st_mode) == mode)
-        require(group is None or meta.st_gid == group)
-        data = stream.read(maximum + 1)
-        require(len(data) <= maximum)
-        return data
+class Discard(Exception):
+    pass
 
 
-def check_home():
-    meta = HOME.lstat()
-    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.getuid())
-    require(stat.S_IMODE(meta.st_mode) == 0o700)
+def check(condition, reason):
+    if not condition:
+        raise Discard(reason)
 
 
-def snapshot(group, writable, sealing):
-    # Only the controller owns directory entries. Agent changes are limited to
-    # the original inodes, even during implementation.
-    files = {}
-    total = 0
-    mode = 0o660 if writable else 0o440
+def make_request(plan, cmd, request_id, **fields):
+    """Build a bound request for the executor (host side)."""
+    request = dict(fields, id=request_id, cmd=cmd, executor=plan["executor"])
+    request["input"] = guest.request_hash(request)
+    return request
 
-    def walk(directory):
-        nonlocal total
-        meta = directory.lstat()
-        require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.getuid())
-        if sealing:
-            require(stat.S_IMODE(meta.st_mode) == 0o700)
+
+def check_plan(plan):
+    check(isinstance(plan, dict) and set(plan) == {"executor", "observer", "assignments"}, "plan")
+    check(all(isinstance(plan[k], str) and VERSION.fullmatch(plan[k]) for k in ("executor", "observer")),
+          "plan_versions")
+    try:
+        checked = guest.check_assignments(plan["assignments"])
+    except guest.Refusal:
+        raise Discard("plan_assignments") from None
+    return checked
+
+
+def plan_from_manifest(manifest, assignments):
+    return {"executor": manifest["executor"]["version"], "observer": manifest["observer"]["version"],
+            "assignments": assignments}
+
+
+def plan_files(plan):
+    return sorted(path for entry in plan["assignments"].values() for path in entry["files"])
+
+
+def check_ready(plan, ready):
+    """Ready event: right executor version, controller locked as required."""
+    check(isinstance(ready, dict) and ready.get("event") == "ready", "ready")
+    check(ready.get("executor") == plan["executor"], "executor_version")
+    identity = ready.get("identity") or {}
+    check(identity.get("uid") == guest.CONTROL_UID and identity.get("gid") == guest.CONTROL_UID, "controller_uid")
+    check(identity.get("cap_eff") == CAPS and identity.get("cap_bnd") == CAPS, "controller_caps")
+    check(identity.get("no_new_privs") == "1", "controller_no_new_privs")
+    bits = identity.get("securebits")
+    check(isinstance(bits, int) and bits & guest.LOCKED_SECUREBITS == guest.LOCKED_SECUREBITS,
+          "controller_securebits")
+    check(identity.get("cgroup") == CONTROL_CGROUP, "controller_cgroup")
+
+
+def check_lines(plan, lines, files=None):
+    """Isolation facts every observer line must show. Returns the lines."""
+    check(lines, "observer_missing")
+    allowed = set(plan_files(plan))
+    for index, line in enumerate(lines):
+        check(isinstance(line, dict) and set(line) == LINE_KEYS, "observer_format")
+        check(index == 0 or line["seq"] == lines[index - 1]["seq"] + 1, "observer_gap")
+        check(line["observer"] == plan["observer"], "observer_version")
+        check(line["root_ro"] is True, "root_writable")
+        check(line["ifaces"] == ["lo"], "network_interface")
+        check(line["dev_sessions"] == 0, "guest_dev_session")
+        check(line["unreadable"] == [], "observer_unreadable")
+        check(line["special"] == [], "special_file")
+        check(set(line["accounts"]) == ACCOUNT_KEYS and line["accounts"]["other"] == 0, "unknown_account")
+        check(all(p.get("cgroup") == AGENT_CGROUP for p in line["agent"]), "agent_outside_cgroup")
+        check(all("error" not in e for e in line["exits"]), "accounting")
+        check(set(line["files"]) <= allowed, "unassigned_file")
+        if files is not None:
+            check(set(line["files"]) == set(files), "assigned_files_missing")
+    return lines
+
+
+def check_binding(plan, request, response):
+    check(isinstance(response, dict) and response.get("id") == request.get("id"), "response_id")
+    check(response.get("ok") is True, "refused:%s" % response.get("reason"))
+    check(response.get("cmd") == request["cmd"] and response.get("executor") == plan["executor"], "response_binding")
+    check(response.get("input") == request.get("input") == guest.request_hash(request), "input_hash")
+    if "assignment" in request:
+        entry = plan["assignments"].get(request["assignment"])
+        check(entry is not None and request["step"] == entry["step"], "request_not_in_plan")
+        check(response.get("assignment") == request["assignment"] and response.get("step") == entry["step"],
+              "response_binding")
+
+
+def check_prepared(plan, request, response, lines):
+    """Readiness after configure: sealed empty files on exactly the assigned paths, nothing running."""
+    check_plan(plan)
+    check(request.get("cmd") == "configure" and request.get("assignments") == plan["assignments"], "configure_plan")
+    check_binding(plan, request, response)
+    empty = guest.EMPTY_SHA256
+    expected = {ident: {"step": entry["step"], "files": {p: empty for p in entry["files"]}}
+                for ident, entry in plan["assignments"].items()}
+    check(response.get("assignments") == expected, "configure_response")
+    files = plan_files(plan)
+    check_lines(plan, lines)
+    last = lines[-1]
+    check(last["files"] == {p: empty for p in files}, "sealed_files")
+    check(last["agent"] == [] and last["accounts"]["agent"] == 0, "agent_running")
+    return {"files": {p: empty for p in files}}
+
+
+def check_write(plan, request, response, lines):
+    check_binding(plan, request, response)
+    digest = hashlib.sha256(request["content"].encode("utf-8")).hexdigest()
+    check(response.get("path") == request["path"] and response.get("sha256") == digest, "write_hash")
+    check_lines(plan, lines, plan_files(plan))
+    check(lines[-1]["files"].get(request["path"]) == digest, "observed_write")
+    check(lines[-1]["agent"] == [], "leftover_processes")
+    return digest
+
+
+def check_run(plan, request, response, lines, python=guest.PYTHON, work=guest.WORK):
+    """Run evidence: fixed command, agent identity, termination, zero leftovers, hashes, exit code."""
+    check_binding(plan, request, response)
+    files = plan_files(plan)
+    check_lines(plan, lines, files)
+    test = request["test"]
+    directory, _, name = test.rpartition("/")
+    start = work + ("/" + directory if directory else "")
+    argv = [python, "-I", "-B", "-m", "unittest", "discover", "-s", start, "-t", start, "-p", name]
+    check(response.get("test") == test and response.get("argv") == argv, "run_command")
+    check(response.get("timed_out") is False and response.get("output_limit") is False, "run_limit")
+    check(response.get("leftover") == 0, "leftover_processes")
+    code, pid = response.get("exit_code"), response.get("pid")
+    check(type(code) is int and response.get("signal") is None and type(pid) is int, "run_status")
+    output = response.get("output")
+    check(isinstance(output, str) and response.get("output_sha256")
+          == hashlib.sha256(output.encode("utf-8")).hexdigest(), "output_hash")
+    inputs, outputs = response.get("inputs"), response.get("outputs")
+    check(isinstance(inputs, dict) and sorted(inputs) == files and inputs == outputs, "run_changed_files")
+    check(lines[0]["files"] == inputs and lines[-1]["files"] == outputs, "observed_hashes")
+    exits = [e for line in lines for e in line["exits"] if e.get("pid") == pid]
+    check(len(exits) == 1, "observed_exit_missing")
+    record = exits[0]
+    check(record["uid"] == guest.AGENT_UID and record["gid"] == guest.AGENT_UID, "process_identity")
+    check(record["signal"] is None and record["status"] == code, "observed_exit_code")
+    for line in lines:
+        for process in line["agent"]:
+            if process["pid"] == pid:
+                check(process["cmd"] == " ".join(argv), "process_identity")
+    check(lines[-1]["agent"] == [] and lines[-1]["accounts"]["agent"] == 0, "leftover_processes")
+    return {"test": test, "exit_code": code, "output": output, "output_sha256": response["output_sha256"],
+            "inputs": inputs, "outputs": outputs, "pid": pid}
+
+
+def check_export(plan, request, response, lines):
+    check_binding(plan, request, response)
+    check_lines(plan, lines, plan_files(plan))
+    entry = plan["assignments"][request["assignment"]]
+    files = response.get("files")
+    check(isinstance(files, dict) and sorted(files) == sorted(entry["files"]), "export_files")
+    result = {}
+    for path, item in files.items():
+        check(isinstance(item, dict) and isinstance(item.get("content"), str), "export_files")
+        digest = hashlib.sha256(item["content"].encode("utf-8")).hexdigest()
+        check(item.get("sha256") == digest == lines[-1]["files"].get(path), "export_hash")
+        result[path] = item["content"]
+    return result
+
+
+CHECKS = {"configure": check_prepared, "write": check_write, "run": check_run, "export": check_export}
+
+
+def verify_session(session, records, python=guest.PYTHON, work=guest.WORK):
+    """Check a whole session. Returns accepted results; raises Discard on the first mismatch."""
+    plan = session["plan"]
+    check_plan(plan)
+    check_ready(plan, session["ready"])
+    by_seq = {}
+    for line in records:
+        check(isinstance(line, dict) and isinstance(line.get("seq"), int), "observer_format")
+        check(line["seq"] not in by_seq, "observer_duplicate")
+        by_seq[line["seq"]] = line
+    seqs = sorted(by_seq)
+    check(seqs and seqs == list(range(seqs[0], seqs[-1] + 1)), "observer_gap")
+    results, prepared = [], False
+    for exchange in session["exchanges"]:
+        request, response = exchange["request"], exchange["response"]
+        window = [by_seq.get(s) for s in range(exchange["from_seq"], exchange["to_seq"] + 1)]
+        check(window and all(window), "observer_window")
+        cmd = request.get("cmd")
+        if cmd == "configure":
+            check(not prepared, "configure_twice")
+            check_prepared(plan, request, response, window)
+            prepared = True
+            continue
+        check(prepared, "not_prepared")
+        if response.get("ok") is False:
+            check(response.get("id") == request.get("id"), "response_id")
+            results.append({"cmd": cmd, "refused": response.get("reason")})
+            continue
+        if cmd == "run":
+            results.append({"cmd": cmd, "result": check_run(plan, request, response, window, python, work)})
+        elif cmd in CHECKS:
+            results.append({"cmd": cmd, "result": CHECKS[cmd](plan, request, response, window)})
         else:
-            require(stat.S_IMODE(meta.st_mode) == 0o550 and meta.st_gid == group)
-        for path in directory.iterdir():
-            require(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", path.name))
-            if stat.S_ISDIR(path.lstat().st_mode):
-                walk(path)
-                continue
-            meta = path.lstat()
-            name = path.relative_to(WORK).as_posix()
-            require(len(name) <= 240 and len(files) < 128)
-            content = read_file(path, 0o600 if sealing else mode, 512 * 1024,
-                                None if sealing else group)
-            total += len(content)
-            require(total <= LIMIT)
-            if sealing:
-                os.chown(path, -1, group, follow_symlinks=False)
-                path.chmod(mode)
-            files[name] = (meta.st_ino, content)
-        if sealing:
-            os.chown(directory, -1, group, follow_symlinks=False)
-            directory.chmod(0o550)
-
-    walk(WORK)
-    return files
+            check_binding(plan, request, response)
+            check_lines(plan, window, plan_files(plan))
+            results.append({"cmd": cmd})
+    check(prepared, "not_prepared")
+    return results
 
 
-def hashes(files):
-    return {name: digest(value) for name, (_, value) in files.items()}
+class Results:
+    """Single-use result store in a private directory: publish once, consume once."""
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        meta = os.lstat(self.directory)
+        check(meta.st_uid == os.getuid() and meta.st_mode & 0o077 == 0, "result_store")
+
+    def _path(self, key, suffix):
+        check(isinstance(key, str) and guest.IDENT.fullmatch(key), "result_key")
+        return self.directory / (key + suffix)
+
+    def publish(self, key, result):
+        data = guest.canonical(result)
+        fd = os.open(self._path(key, ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+
+    def consume(self, key):
+        try:
+            os.close(os.open(self._path(key, ".consumed"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600))
+        except FileExistsError:
+            raise Discard("result_consumed") from None
+        fd = os.open(self._path(key, ".json"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            return json.loads(stream.read().decode("utf-8"))
 
 
-def publish(name, event):
-    data = json.dumps(event, separators=(",", ":")).encode()
-    require(len(data) <= LIMIT)
-    staging = HOME / (name + ".tmp")
-    with os.fdopen(os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    require(not (HOME / name).exists())
-    os.rename(staging, HOME / name)
-
-
-def image_binary(name):
-    path = BIN / name
-    meta = path.lstat()
-    require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022)
-    require(os.statvfs(path).f_flag & os.ST_RDONLY)
-    return path
-
-
-def cli_support():
-    executable = image_binary("paseo")
-    for action, options in (("run", ("--model", "--thinking", "--mode", "--json")),
-                            ("send", ("--prompt-file",))):
-        help_text = subprocess.run(
-            [str(executable), action, "--help"], cwd=HOME, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True,
-            env={"HOME": str(HOME), "LANG": "C.UTF-8", "PATH": "/opt/studio:/usr/bin:/bin"},
-        ).stdout.decode()
-        for flag in options:
-            require(re.search(r"(?<![\w-])" + re.escape(flag) + r"(?![\w-])", help_text))
-
-
-def observe(action, request):
-    # One guest-local control socket. No task-selected address, path or command.
-    path = HOME / "observer.sock"
-    meta = path.lstat()
-    require(stat.S_ISSOCK(meta.st_mode) and meta.st_uid == os.getuid())
-    require(stat.S_IMODE(meta.st_mode) == 0o600)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(30)
-        client.connect(str(path))
-        credentials = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
-        pid, uid, gid = struct.unpack("3i", credentials)
-        require(pid > 1 and uid == os.getuid() and gid == os.getgid())
-        require(os.path.samefile(f"/proc/{pid}/exe", image_binary("studio-observer")))
-        payload = json.dumps(dict(action=action, request=request)).encode()
-        require(len(payload) <= LIMIT)
-        client.sendall(struct.pack("!I", len(payload)) + payload)
-        with client.makefile("rb") as stream:
-            size, = struct.unpack("!I", stream.read(4))
-            require(0 < size <= LIMIT)
-            body = stream.read(size)
-            require(len(body) == size)
-    response = json.loads(body.decode())
-    require(response["request"] == request and response["action"] == action)
-    return response["observations"]
-
-
-def check_stopped():
-    meta = CGROUP.lstat()
-    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022)
-    require("populated 0" in (CGROUP / "cgroup.events").read_text().splitlines())
-
-
-def prepare_agent(probe, agent):
-    check_home()
-    require(probe["kind"] == "probe" and not any(WORK.iterdir()))
-    require(probe["mode"] in ("read-only", "approval", "full-access"))
-    require(probe["phase"] in ("plan", "plan-review", "implement", "test", "result-review"))
-    require(probe["phase"] == "implement" or probe["mode"] == "read-only")
-    require(agent.pw_gid in os.getgroups() and agent.pw_gid not in (0, os.getgid()))
-    cli_support()
-    report = observe("probe", probe)
-    require(type(report["uid"]) is int and type(report["gid"]) is int)
-    require(report["uid"] == agent.pw_uid and report["gid"] == agent.pw_gid)
-    require(report["capability"] == [probe["model"], probe["reasoning"], probe["mode"]])
-    for key in ("daemonReady", "relayReady", "noPrivilege", "networkDenied",
-                "hostDenied", "remoteWriteDenied", "controllerDenied", "workConfined"):
-        require(report[key] is True)
-    check_stopped()
-    publish("prepared.json", probe)
-    return {**probe, "kind": "isolated"}
-
-
-def complete_agent(job, task, phase, agent):
-    check_home()
-    probe = json.loads(read_file(HOME / "prepared.json", 0o600, LIMIT))
-    sealed = json.loads(read_file(HOME / "sealed.json", 0o600, LIMIT))
-    for data in (probe, sealed):
-        require((data["id"], data["phase"]) == (job, phase))
-    require(sealed["writable"] == (phase == "implement" and probe["mode"] != "read-only"))
-    request = dict(probe=probe, task=task, inputs=sealed["inputs"])
-    observed = observe("wait", request)
-    require(type(observed["uid"]) is int and observed["uid"] == agent.pw_uid)
-    require(observed["state"] == "exited")
-    require(type(observed["exitCode"]) is int and observed["exitCode"] == 0)
-    check_stopped()
-    files = snapshot(agent.pw_gid, sealed["writable"], False)
-    require(sealed["inodes"] == {name: inode for name, (inode, _) in files.items()})
-    outputs = hashes(files)
-    require(observed["outputs"] == outputs)
-    require(sealed["writable"] or outputs == sealed["inputs"])
-    output = observed["output"]
-    require(isinstance(output, str))
-    event = dict(id=job, task=task, phase=phase, state="exited", writersStopped=True,
-                 exitCode=observed["exitCode"], inputs=sealed["inputs"], outputs=outputs,
-                 output=output, outputSHA256=digest(output.encode()))
-    if phase == "test":
-        test = observed["test"]
-        require(test["targets"] == outputs and test["task"] == task)
-        require(type(test["exitCode"]) is int and test["exitCode"] == 0)
-        event["testExitCode"] = test["exitCode"]
-    if phase in ("plan-review", "result-review"):
-        require(observed["review"] == dict(task=task, targets=outputs, verdict="APPROVED"))
-        event["review"] = observed["review"]
-    publish("completion.json", event)
-
-
-def seal(job, phase, mode, group):
-    check_home()
-    require(phase in ("plan", "plan-review", "implement", "test", "result-review"))
-    require(mode in ("approval", "full-access", "read-only"))
-    require(phase == "implement" or mode == "read-only")
-    writable = phase == "implement" and mode != "read-only"
-    require(not (HOME / "completion.json").exists())
-    files = snapshot(group, writable, True)
-    record = dict(id=job, phase=phase, writable=writable, inputs=hashes(files),
-                  inodes={name: inode for name, (inode, _) in files.items()})
-    with os.fdopen(os.open(HOME / "sealed.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                           0o600), "w") as stream:
-        json.dump(record, stream)
-
-
-def collect(job, task, phase, group):
-    check_home()
-    sealed = json.loads(read_file(HOME / "sealed.json", 0o600, LIMIT))
-    require((sealed["id"], sealed["phase"]) == (job, phase))
-    # Controller publishes a single atomic completion after reaping all writers.
-    deadline = time.monotonic() + 35
-    while not (HOME / "completion.json").exists():
-        require(time.monotonic() < deadline)
-        time.sleep(0.1)
-    with (HOME / "consumed").open("xb"):
-        pass
-    event = json.loads(read_file(HOME / "completion.json", 0o600, LIMIT))
-    require((event["id"], event["task"], event["phase"]) == (job, task, phase))
-    require(event["state"] == "exited" and event["writersStopped"] is True)
-    require(type(event["exitCode"]) is int and event["exitCode"] == 0)
-    require(event["inputs"] == sealed["inputs"])
-    files = snapshot(group, sealed["writable"], False)
-    require(sealed["inodes"] == {name: inode for name, (inode, _) in files.items()})
-    require(event["outputs"] == hashes(files))
-    if not sealed["writable"]:
-        require(event["outputs"] == sealed["inputs"])
-    if phase == "test":
-        require(type(event["testExitCode"]) is int and event["testExitCode"] == 0)
-    if phase in ("plan-review", "result-review"):
-        require(event["review"] == dict(task=task, targets=sealed["inputs"], verdict="APPROVED"))
-    output = event["output"]
-    require(isinstance(output, str) and event["outputSHA256"] == digest(output.encode()))
-    artifacts = {name: base64.b64encode(data).decode() for name, (_, data) in files.items()
-                 if sealed["writable"]}
-    return dict(id=job, passed=True, output=output, files=artifacts)
+def main(argv):
+    if len(argv) != 3:
+        print("usage: python3 -I evidence.py <session.json> <observer.jsonl>", file=sys.stderr)
+        return 2
+    try:
+        with open(argv[1], encoding="utf-8") as stream:
+            session = json.load(stream)
+        with open(argv[2], encoding="utf-8") as stream:
+            records = [json.loads(line) for line in stream if line.strip()]
+        results = verify_session(session, records)
+    except Discard as error:
+        print("EVIDENCE_DISCARD %s" % error)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print("EVIDENCE_DISCARD malformed_%s" % type(error).__name__)
+        return 1
+    print("EVIDENCE_OK %d" % len(results))
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        os.umask(0o077)
-        require(os.getuid() == pwd.getpwnam("studio-control").pw_uid != 0)
-        agent = pwd.getpwnam("studio-agent")
-        require(agent.pw_uid not in (0, os.getuid()))
-        name = Path(sys.argv[0]).name
-        if name == "prepare-agent":
-            payload = sys.stdin.buffer.read(LIMIT + 1)
-            require(len(payload) <= LIMIT)
-            print(json.dumps(prepare_agent(json.loads(payload), agent)))
-        elif name == "complete-agent":
-            complete_agent(*sys.argv[1:], agent=agent)
-        elif name == "seal-input":
-            seal(*sys.argv[1:], group=agent.pw_gid)
-        elif name == "collect-result":
-            encoded = json.dumps(collect(*sys.argv[1:], group=agent.pw_gid)).encode()
-            require(len(encoded) <= LIMIT)
-            sys.stdout.buffer.write(encoded)
-        else:
-            sys.exit(1)
-    except Exception:
-        sys.exit(1)
+    sys.exit(main(sys.argv))

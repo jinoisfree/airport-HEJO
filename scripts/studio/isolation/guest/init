@@ -1,0 +1,79 @@
+#!/bin/busybox sh
+# Development guest /init (PID 1, purpose development-v2). Output goes to the kernel console
+# only, which must not be the control or observer port. Any failed check powers the guest off.
+#
+# Channel layout (kernel command line):
+#   default                 control = vsock port 4050 (host CID 2 only), observer = /dev/hvc0
+#   hejo.control=console    control = /dev/hvc0, observer = /dev/hvc1 (raw virtio consoles; used
+#                           by the offline test runner, which has no vsock listener)
+export PATH=/usr/bin:/usr/sbin
+umask 022
+log() { echo "BOOT $*"; }
+die() { echo "BOOT FAIL $*"; sync; poweroff -f; sleep 5; exit 1; }
+
+mount -t proc -o nosuid,nodev,noexec proc /proc || die proc
+mount -t sysfs -o nosuid,nodev,noexec sysfs /sys || die sysfs
+mount -t devtmpfs -o nosuid,noexec,mode=0755 devtmpfs /dev || die devtmpfs
+mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup || die cgroup2
+mount -t tmpfs -o nosuid,nodev,noexec,mode=0755,size=8m tmpfs /run || die run
+mount -t tmpfs -o nosuid,nodev,noexec,mode=2755,uid=100,gid=200,size=64m tmpfs /work || die work
+mount -t tmpfs -o nosuid,nodev,noexec,mode=1777,size=32m tmpfs /tmp || die tmp
+log "arch=$(uname -m) kernel=$(uname -r)"
+
+M=/usr/lib/modules/studio
+for m in vsock vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport; do
+  insmod "$M/$m.ko" || die "insmod $m"
+done
+insmod "$M/virtio-rng.ko" || log "virtio-rng unavailable"
+
+mount -o remount,ro / || die remount_ro
+if touch /.rw-probe 2>/dev/null; then die root_writable; fi
+log "root_ro=true"
+for i in $(ls /sys/class/net); do [ "$i" = lo ] || die "interface $i"; done
+for b in $(ls /sys/class/block 2>/dev/null); do
+  case "$b" in vd*|sd*|nvme*|xvd*) die "storage device $b";; esac
+done
+log "ifaces=lo"
+
+if grep -q 'hejo.control=console' /proc/cmdline; then
+  CTL=/dev/hvc0; OBS=/dev/hvc1
+else
+  CTL=vsock:4050; OBS=/dev/hvc0
+fi
+[ -c "$OBS" ] || die "observer port missing"
+for c in $(cut -d' ' -f1 /proc/consoles 2>/dev/null); do
+  [ "/dev/$c" = "$OBS" ] && die "observer port is the kernel console"
+  [ "/dev/$c" = "$CTL" ] && die "control port is the kernel console"
+done
+
+CG=/sys/fs/cgroup
+echo "+pids +memory" > $CG/cgroup.subtree_control || die cg_root
+mkdir $CG/studio || die cg_studio
+echo "+pids +memory" > $CG/studio/cgroup.subtree_control || die cg_studio_controllers
+mkdir $CG/studio/control $CG/studio/agent || die cg_children
+echo 256 > $CG/studio/agent/pids.max || die cg_pids
+echo 536870912 > $CG/studio/agent/memory.max || die cg_memory
+chown 100 $CG/studio/cgroup.procs $CG/studio/control/cgroup.procs \
+  $CG/studio/agent/cgroup.procs $CG/studio/agent/cgroup.kill || die cg_delegate
+
+chown 300:300 "$OBS" && chmod 0600 "$OBS" || die observer_port
+if [ "$CTL" != vsock:4050 ]; then chown 100:100 "$CTL" && chmod 0600 "$CTL" || die control_port; fi
+: > /run/observer.alive && chown 300:300 /run/observer.alive && chmod 0644 /run/observer.alive || die alive
+mkdir -m 0700 /run/observer && chown 300:300 /run/observer || die observer_dir
+
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+python3 -I -B /opt/studio/observer.py "$OBS" &
+OBSERVER=$!
+python3 -I -B /opt/studio/executor.py "$CTL" &
+EXECUTOR=$!
+log "observer_pid=$OBSERVER executor_pid=$EXECUTOR"
+
+running() { [ -r "/proc/$1/stat" ] && [ "$(cut -d' ' -f3 "/proc/$1/stat")" != Z ]; }
+while running $EXECUTOR && running $OBSERVER; do sleep 1; done
+running $EXECUTOR || log "executor exited"
+running $OBSERVER || log "observer exited"
+echo 1 > $CG/studio/agent/cgroup.kill
+kill $EXECUTOR $OBSERVER 2>/dev/null
+sync
+log "poweroff"
+poweroff -f

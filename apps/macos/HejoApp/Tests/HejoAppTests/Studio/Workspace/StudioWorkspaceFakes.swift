@@ -1,0 +1,203 @@
+import Foundation
+import HejoCore
+@testable import HejoApp
+
+/// 열릴 때까지 기다리게 하는 문. 응답 지연·늦은 응답을 흉내 낸다.
+actor StudioGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+/// 호출을 기록하고 결과·실패·지연을 미리 정해 두는 가짜 개발 작업 서버.
+actor FakeStudioSessionClient: StudioSessionClient {
+    struct Call: Equatable, Sendable {
+        var command: String
+        var requestID: String? = nil
+        var jobID: String? = nil
+        var model: String? = nil
+        var reasoning: String? = nil
+        var text: String? = nil
+        var developer: String? = nil
+        var beneficiary: String? = nil
+        var target: String? = nil
+    }
+
+    private(set) var calls: [Call] = []
+    private var lists: [String: [StudioDevJob]] = [:]
+    private var results: [String: [Result<StudioDevJob, any Error>]] = [:]
+    private var statuses: [String: [Result<StudioDevStatus, any Error>]] = [:]
+    private var gates: [String: [StudioGate]] = [:]
+
+    func setJobs(_ jobs: [StudioDevJob], developer: String = "dev") { lists[developer] = jobs }
+    /// command는 create, message, compact 또는 제어 명령 이름이다. 결과는 차례로 한 번씩 쓴다.
+    func script(_ command: String, _ result: Result<StudioDevJob, any Error>) { results[command, default: []].append(result) }
+    func scriptStatus(_ jobID: String, _ result: Result<StudioDevStatus, any Error>) { statuses[jobID, default: []].append(result) }
+    /// 다음 한 번의 호출을 문이 열릴 때까지 붙잡는다. 키는 명령 이름 또는 "status:<job_id>", "list:<developer>".
+    func hold(_ key: String, _ gate: StudioGate) { gates[key, default: []].append(gate) }
+
+    func count(_ command: String) -> Int { calls.filter { $0.command == command }.count }
+
+    private func pass(_ key: String) async {
+        guard var queue = gates[key], !queue.isEmpty else { return }
+        let gate = queue.removeFirst()
+        gates[key] = queue
+        await gate.wait()
+    }
+
+    private func next(_ command: String) throws -> StudioDevJob {
+        guard var queue = results[command], !queue.isEmpty else { throw HejoError.http(status: 500, ServerMessage()) }
+        let result = queue.removeFirst()
+        results[command] = queue
+        let job = try result.get()
+        known[job.jobID] = job
+        return job
+    }
+
+    /// 명령이 마지막으로 돌려준 작업. 정해 둔 status가 없으면 이 값으로 상태를 만든다.
+    private var known: [String: StudioDevJob] = [:]
+
+    func jobs(developer: String) async throws -> [StudioDevJob] {
+        calls.append(Call(command: "list", developer: developer))
+        await pass("list:" + developer)
+        return lists[developer] ?? []
+    }
+
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        calls.append(Call(command: "create", requestID: requestID, model: model, reasoning: reasoning, text: prompt,
+                          developer: developer, beneficiary: beneficiary, target: target))
+        await pass("create")
+        return try next("create")
+    }
+
+    func status(jobID: String) async throws -> StudioDevStatus {
+        calls.append(Call(command: "status", jobID: jobID))
+        await pass("status:" + jobID)
+        guard var queue = statuses[jobID], !queue.isEmpty else {
+            let job = known[jobID] ?? lists.values.flatMap { $0 }.first { $0.jobID == jobID }
+            guard let job else { throw HejoError.notFound(.topic, ServerMessage()) }
+            return StudioFixture.status(job)
+        }
+        let result = queue.count > 1 ? queue.removeFirst() : queue[0]
+        statuses[jobID] = queue
+        return try result.get()
+    }
+
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        calls.append(Call(command: "message", requestID: requestID, jobID: job.jobID, model: model, reasoning: reasoning, text: text))
+        await pass("message")
+        return try next("message")
+    }
+
+    func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        calls.append(Call(command: "compact", requestID: requestID, jobID: job.jobID))
+        await pass("compact")
+        return try next("compact")
+    }
+
+    func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        calls.append(Call(command: command.rawValue, requestID: requestID, jobID: job.jobID))
+        await pass(command.rawValue)
+        return try next(command.rawValue)
+    }
+}
+
+/// 실제 응답 모양(JSON)에서 만든 작업 값. HejoCore의 공개 타입은 디코딩으로만 만든다.
+enum StudioFixture {
+    static let modelA = StudioDevModel(id: "model-a", label: "Model A",
+        reasoning: [.init(id: "low", label: "Low"), .init(id: "high", label: "High")], defaultReasoning: "high")
+    static let modelB = StudioDevModel(id: "model-b", label: "Model B", reasoning: [.init(id: "medium", label: "Medium")],
+                                       defaultReasoning: nil)
+    static let waiting = ["status", "message", "cancel", "compact", "complete", "prepare_push"]
+    static let running = ["status", "message", "pause", "cancel"]
+
+    private struct Seed: Encodable {
+        let job_id, request_id: String
+        let revision: Int
+        let developer, beneficiary, target, title, preview, state: String
+        let busy, completed: Bool
+        let capabilities: [String]
+        let model, reasoning: String?
+        let models: [StudioDevModel]
+        let usage: StudioDevUsage?
+        let session, workflow, conflict: String?
+        let updated_at: String
+    }
+
+    static func job(_ id: String, revision: Int = 0, requestID: String? = nil, title: String? = nil,
+                    state: String = "waiting", busy: Bool = false, completed: Bool = false,
+                    capabilities: [String] = waiting, model: String? = "model-a", reasoning: String? = nil,
+                    models: [StudioDevModel] = [modelA, modelB], usage: StudioDevUsage? = nil,
+                    conflict: String? = nil, developer: String = "dev") -> StudioDevJob {
+        let seed = Seed(job_id: id, request_id: requestID ?? "req-" + id, revision: revision, developer: developer,
+                        beneficiary: "helper", target: "tool", title: title ?? "작업 " + id, preview: "미리보기 " + id,
+                        state: state, busy: busy, completed: completed, capabilities: capabilities, model: model,
+                        reasoning: reasoning, models: models, usage: usage, session: nil, workflow: nil,
+                        conflict: conflict, updated_at: "2026-01-01T00:00:00Z")
+        // swiftlint:disable:next force_try
+        return try! JSONDecoder().decode(StudioDevJob.self, from: JSONEncoder().encode(seed))
+    }
+
+    private struct StatusSeed: Encodable {
+        struct Item: Encodable { let seq: Int; let kind, actor, summary: String }
+        struct Changes: Encodable { let files, commits: [String] }
+        let job: StudioDevJob
+        let timeline: [Item]
+        let changes: Changes
+    }
+
+    static func status(_ job: StudioDevJob, timeline: [(Int, String, String, String)] = [],
+                       files: [String] = [], commits: [String] = []) -> StudioDevStatus {
+        let seed = StatusSeed(job: job, timeline: timeline.map { .init(seq: $0.0, kind: $0.1, actor: $0.2, summary: $0.3) },
+                              changes: .init(files: files, commits: commits))
+        // swiftlint:disable:next force_try
+        return try! JSONDecoder().decode(StudioDevStatus.self, from: JSONEncoder().encode(seed))
+    }
+
+    static let lost: any Error = URLError(.networkConnectionLost)
+    static let conflict: any Error = HejoError.conflict(.agentBusy, ServerMessage(code: "conflict"))
+    static let refused: any Error = HejoError.forbidden(ServerMessage(code: "forbidden"))
+
+    static let agents = [SettingsAgentSummary(profile: "dev", displayName: "개발자"),
+                         SettingsAgentSummary(profile: "helper", displayName: "도우미"),
+                         SettingsAgentSummary(profile: "other", displayName: "다른 직원")]
+}
+
+/// 순서대로 다른 값을 내는 request_id 생성기.
+final class StudioIDs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counter = 0
+    func next() -> String {
+        lock.lock(); defer { lock.unlock() }
+        counter += 1
+        return "rid-\(counter)"
+    }
+}
+
+/// 시험에서 옮길 수 있는 시계.
+final class StudioClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_000_000)
+    var now: Date { lock.lock(); defer { lock.unlock() }; return current }
+    func advance(_ seconds: TimeInterval) { lock.lock(); current += seconds; lock.unlock() }
+}
+
+@MainActor
+func waitFor(_ condition: () async -> Bool) async -> Bool {
+    for _ in 0..<500 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return await condition()
+}

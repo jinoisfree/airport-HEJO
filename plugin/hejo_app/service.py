@@ -216,6 +216,7 @@ class Service:
         from .studio import StudioService
 
         self.studio = StudioService(store)
+        self.studio_jobs = None  # 로컬 개발실 연결 뒤에만 생긴다(runtime._attach_local_studio)
         if hasattr(runner, "studio"):
             runner.studio = self.studio
         self.hermes_status = hermes_status  # `GET /health`의 `hermes`(계약 6절)를 주는 함수

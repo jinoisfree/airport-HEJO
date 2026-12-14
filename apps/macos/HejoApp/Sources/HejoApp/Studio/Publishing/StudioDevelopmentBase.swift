@@ -4,7 +4,7 @@ import HejoCore
 struct StudioDevelopmentBase: Equatable, Sendable {
     let packages: [StudioPackage]
     let owner: String
-    // 키가 없으면 두 번 확인한 빈 원격이다. 조회 오류는 빈 원격으로 취급하지 않는다.
+    // 키는 논리 대상(tool, skill)이다. 키가 없으면 두 번 확인한 빈 원격이다. 조회 오류는 빈 원격으로 취급하지 않는다.
     let heads: [String: String]
 }
 
@@ -21,11 +21,11 @@ extension StudioPublisher {
 
     private func checkCopies(_ baseline: StudioDevelopmentBase, publishing: Bool = true) throws {
         guard owner == baseline.owner else { throw Block.destination }
-        for name in Self.destinations.values.sorted() {
+        for (key, name) in try packageTargets() {
             let folder = root.appendingPathComponent(name)
             if publishing { _ = try verify(name) }
-            guard try remoteHead(name) == baseline.heads[name] else { throw Block.changed }
-            try cleanMain(folder, expected: baseline.heads[name])
+            guard try remoteHead(name) == baseline.heads[key] else { throw Block.changed }
+            try cleanMain(folder, expected: baseline.heads[key])
         }
     }
 
@@ -72,13 +72,13 @@ extension StudioPublisher {
 
     func commit(_ files: [String: Data], from baseline: StudioDevelopmentBase) throws -> StudioPublication {
         let artifact = try Self.artifact(files)
-        guard let name = Self.destinations[artifact.kind] else { throw Block.scope }
+        let name = try repository(for: artifact.kind)
         for (path, data) in files {
             try Self.inspect(Data(path.utf8))
             try Self.inspect(data)
         }
         try checkCopies(baseline)
-        let parent = baseline.heads[name]
+        let parent = baseline.heads[artifact.kind]
         let folder = root.appendingPathComponent(name)
         let manager = FileManager.default
         let scratch = manager.temporaryDirectory.appending(path: UUID().uuidString)
@@ -126,7 +126,7 @@ extension StudioPublisher {
                         baseline: StudioDevelopmentBase) throws -> StudioPublication {
         let checked = try revalidate(files, against: snapshot)
         try checkCopies(baseline)
-        let parent = baseline.heads[checked.repository]
+        let parent = baseline.heads[checked.target]
         if checked.pending {
             let folder = root.appendingPathComponent(checked.repository)
             let lineage = try run(folder, ["git", "rev-list", "--parents", "-n", "1", checked.commit])

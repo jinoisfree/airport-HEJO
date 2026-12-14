@@ -65,3 +65,153 @@ extension PluginClient {
             path: studioPath(profile, "connections"), body: Body(service: service, scopes: scopes, revision: revision))
     }
 }
+
+// MARK: - 개발 작업 (/studio/jobs)
+
+public struct StudioDevModel: Codable, Sendable, Hashable, Identifiable {
+    public struct Reasoning: Codable, Sendable, Hashable, Identifiable {
+        public let id, label: String
+        public init(id: String, label: String) { self.id = id; self.label = label }
+    }
+    public let id, label: String
+    public let reasoning: [Reasoning]
+    public let defaultReasoning: String?
+    enum CodingKeys: String, CodingKey { case id, label, reasoning; case defaultReasoning = "default_reasoning" }
+    public init(id: String, label: String, reasoning: [Reasoning], defaultReasoning: String?) {
+        self.id = id; self.label = label; self.reasoning = reasoning; self.defaultReasoning = defaultReasoning
+    }
+}
+public struct StudioDevUsage: Codable, Sendable, Hashable {
+    public let used, max: Int
+    public init(used: Int, max: Int) { self.used = used; self.max = max }
+    /// 분모가 0이거나 값이 범위를 벗어나면 비율을 만들지 않는다.
+    public var fraction: Double? { max > 0 && used >= 0 && used <= max ? Double(used) / Double(max) : nil }
+}
+public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
+    public let jobID, requestID: String
+    public let revision: Int
+    public let developer, beneficiary, target, title, preview, state: String
+    public let busy, completed: Bool
+    public let capabilities: [String]
+    public let model, reasoning: String?
+    public let models: [StudioDevModel]
+    public let usage: StudioDevUsage?
+    public let session, workflow, conflict: String?
+    public let updatedAt: String
+    public var id: String { jobID }
+    public func can(_ command: String) -> Bool { capabilities.contains(command) }
+    enum CodingKeys: String, CodingKey {
+        case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
+        case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict
+        case updatedAt = "updated_at"
+    }    /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(jobID, forKey: .jobID); try v.encode(requestID, forKey: .requestID); try v.encode(revision, forKey: .revision)
+        try v.encode(developer, forKey: .developer); try v.encode(beneficiary, forKey: .beneficiary); try v.encode(target, forKey: .target)
+        try v.encode(title, forKey: .title); try v.encode(preview, forKey: .preview); try v.encode(state, forKey: .state)
+        try v.encode(busy, forKey: .busy); try v.encode(completed, forKey: .completed); try v.encode(capabilities, forKey: .capabilities)
+        try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning); try v.encode(models, forKey: .models)
+        try v.encode(usage, forKey: .usage); try v.encode(session, forKey: .session); try v.encode(workflow, forKey: .workflow)
+        try v.encode(conflict, forKey: .conflict); try v.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
+    public let seq: Int
+    public let kind, actor, summary: String
+    public var id: Int { seq }
+}
+public struct StudioDevChanges: Codable, Sendable, Hashable {
+    public let files, commits: [String]
+}
+public struct StudioDevStatus: Codable, Sendable {
+    public let job: StudioDevJob
+    public let timeline: [StudioDevTimelineItem]
+    public let changes: StudioDevChanges
+}
+public struct StudioDevCheck: Codable, Sendable, Hashable {
+    public let name: String
+    public let passed: Bool
+}
+/// prepare_push 응답의 검토 대상. 이 값 자체는 승인이 아니다.
+public struct StudioDevPush: Codable, Sendable, Hashable {
+    public let approvalID, target, remote, branch, commit, base: String
+    public let files: [String]
+    public let summary: String
+    public let checks: [StudioDevCheck]
+    public let checksSHA256: String
+    public let conflicts: [String]
+    public let expiresAt: String
+    enum CodingKeys: String, CodingKey {
+        case approvalID = "approval_id", target, remote, branch, commit, base, files, summary, checks
+        case checksSHA256 = "checks_sha256", conflicts, expiresAt = "expires_at"
+    }
+}
+public struct StudioDevPushState: Codable, Sendable, Hashable {
+    public let state: String          // pushed, not_pushed, unknown
+    public let commit: String?
+}
+public struct StudioDevPrepared: Codable, Sendable { public let job: StudioDevJob; public let push: StudioDevPush }
+public struct StudioDevJobBox: Codable, Sendable { public let job: StudioDevJob }
+public struct StudioDevPushResult: Codable, Sendable { public let job: StudioDevJob; public let push: StudioDevPushState }
+
+extension PluginClient {
+    private struct JobBox: Decodable { let job: StudioDevJob }
+    private struct JobItems: Decodable { let items: [StudioDevJob]; let models: [StudioDevModel]? }
+    private struct JobCommand: Encodable {
+        let command: String
+        var requestID, jobID, developer, beneficiary, target, title, prompt, text, model, reasoning: String?
+        var revision: Int?
+        enum CodingKeys: String, CodingKey {
+            case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
+        }
+    }
+    private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
+        try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body)
+    }
+    public func createStudioJob(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                                prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        try await studioJob(JobBox.self, JobCommand(command: "create", requestID: requestID, developer: developer, beneficiary: beneficiary,
+            target: target, title: title, prompt: prompt, model: model, reasoning: reasoning)).job
+    }
+    public func studioJobs(developer: String) async throws -> [StudioDevJob] {
+        try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer)).items
+    }
+    /// 작업이 아직 없어도 고를 수 있도록 목록 응답이 함께 싣는 실제 모델 목록.
+    public func studioJobCatalog(developer: String) async throws -> (jobs: [StudioDevJob], models: [StudioDevModel]) {
+        let list = try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer))
+        return (list.items, list.models ?? [])
+    }
+    public func studioJobStatus(jobID: String) async throws -> StudioDevStatus {
+        try await studioJob(StudioDevStatus.self, JobCommand(command: "status", jobID: jobID))
+    }
+    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
+                                     model: String?, reasoning: String?) async throws -> StudioDevJob {
+        try await studioJob(JobBox.self, JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
+            model: model, reasoning: reasoning, revision: revision)).job
+    }
+    /// command는 pause, resume, cancel, compact, complete, reopen 중 하나다. 실행·승인 명령은 없다.
+    public func controlStudioJob(_ command: String, requestID: String, jobID: String, revision: Int) async throws -> StudioDevJob {
+        try await studioJob(JobBox.self, JobCommand(command: command, requestID: requestID, jobID: jobID, revision: revision)).job
+    }
+    public func prepareStudioJobPush(requestID: String, jobID: String, revision: Int) async throws -> StudioDevPrepared {
+        try await studioJob(StudioDevPrepared.self, JobCommand(command: "prepare_push", requestID: requestID, jobID: jobID, revision: revision))
+    }
+    public func recheckStudioJobPush(jobID: String) async throws -> StudioDevPushResult {
+        try await studioJob(StudioDevPushResult.self, JobCommand(command: "recheck", jobID: jobID))
+    }
+    /// 승인 여부를 보내지 않는다. 서버가 같은 값의 지문을 사용자 확인 일회 동의에서 소비해야만 실행된다.
+    public func confirmStudioJobPush(requestID: String, jobID: String, revision: Int, push: StudioDevPush) async throws -> StudioDevPushResult {
+        struct Body: Encodable {
+            let requestID, jobID: String; let revision: Int
+            let approvalID, target, remote, branch, commit, base, checksSHA256: String
+            enum CodingKeys: String, CodingKey {
+                case requestID = "request_id", jobID = "job_id", revision, approvalID = "approval_id", target, remote, branch, commit, base
+                case checksSHA256 = "checks_sha256"
+            }
+        }
+        return try await core.sendJSON(StudioDevPushResult.self, method: "POST", path: "/studio/jobs/push",
+            body: Body(requestID: requestID, jobID: jobID, revision: revision, approvalID: push.approvalID, target: push.target,
+                       remote: push.remote, branch: push.branch, commit: push.commit, base: push.base, checksSHA256: push.checksSHA256))
+    }
+}

@@ -11,13 +11,33 @@ from .guard import require
 from .service import NAME, identity, matches, strings
 
 
+PUSH_FIELDS = frozenset({"job_id", "request_id", "approval_id", "target", "remote", "branch",
+                         "commit", "base", "checks_sha256", "revision"})
+PUSH_TARGETS = ("tool", "skill", "public")
+IDENTIFIER = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+BRANCH = r"(?!.*\.\.)(?!.*//)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}(?<![./])"
+OBJECT = r"[a-f0-9]{40}|[a-f0-9]{64}"
+
+
+def _push(body: dict) -> None:
+    """푸시 지문 본문은 정확히 이 필드만 갖는다. 승인 여부 같은 필드가 있으면 지문을 만들지 않는다."""
+    require(body.keys() == PUSH_FIELDS)
+    require(all(matches(body[k], IDENTIFIER) for k in ("job_id", "request_id", "approval_id")))
+    require(body["target"] in PUSH_TARGETS and matches(body["remote"], NAME))
+    require(matches(body["branch"], BRANCH) and matches(body["commit"], OBJECT))
+    require(body["base"] == "" or matches(body["base"], OBJECT))
+    require(matches(body["checks_sha256"], r"[a-f0-9]{64}"))
+
+
 def fingerprint(profile: str, operation: str, body: dict) -> str:
     require(matches(profile, PROFILE_NAME_PATTERN))
-    require(operation in ("grants", "connections", "disconnect"))
+    require(operation in ("grants", "connections", "disconnect", "push"))
     require(isinstance(body, dict))
     body = copy.deepcopy(body)
     require(type(body.get("revision")) is int and 0 <= body["revision"] < 2**63)
-    if operation == "grants":
+    if operation == "push":
+        _push(body)
+    elif operation == "grants":
         identity(body, {"action", "revision"})
         require(body["action"] in ("grant", "update", "rollback", "revoke"))
     else:

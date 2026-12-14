@@ -3,14 +3,16 @@ import Testing
 @testable import HejoApp
 
 struct StudioDevelopmentBaseTests {
-    private let tools = "HEJO-tools-private"
+    // 가상 저장소 이름(소유자 정책 조회 결과 대역).
+    private let tools = "demo-tools-repo"
+    private let targets = ["tool": "demo-tools-repo", "skill": "demo-skills-repo"]
     private var files: [String: Data] {
         let manifest = #"{"kind":"tool","name":"demo","version":"1.0.0","description":"","features":[],"dependencies":[],"service":"","scopes":[]}"#
         return ["manifest.json": Data(manifest.utf8), "src/demo.py": Data("print(1)\n".utf8)]
     }
 
     private func makeCopy(_ root: URL) throws {
-        for name in ["HEJO-tools-private", "HEJO-skills-private"] {
+        for name in targets.values.sorted() {
             let folder = root.appending(path: name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             _ = try StudioPublisher.command(folder, ["git", "init", "--initial-branch=main"])
@@ -19,7 +21,7 @@ struct StudioDevelopmentBaseTests {
 
     // Only local plumbing reaches Git. Remote responses are immutable and independent of the two copies.
     private func publisher(_ root: URL, remote: String? = nil, redirect: Bool = false) -> StudioPublisher {
-        StudioPublisher(root: root, owner: "example", run: { folder, args in
+        StudioPublisher(root: root, owner: "example", targets: targets, run: { folder, args in
             switch (args[0], args[1]) {
             case ("gh", "repo"):
                 let id = args[3]
@@ -58,6 +60,7 @@ struct StudioDevelopmentBaseTests {
         unsafe["src/demo.py"] = Data(("Bearer " + String(repeating: "x", count: 32)).utf8)
         #expect(throws: StudioPublisher.Block.privacy) { try first.commit(unsafe, from: start) }
         let snapshot = try first.commit(files, from: start)
+        #expect(snapshot.target == "tool")
         let folder = a.appending(path: tools)
         let source = folder.appending(path: "src/demo.py")
         #expect(snapshot.pending)
@@ -82,6 +85,7 @@ struct StudioDevelopmentBaseTests {
         _ = try StudioPublisher.command(folder, ["git", "switch", "-c", "main", snapshot.commit])
         let next = try published.startDevelopment()
         #expect(next.packages == [item])
+        #expect(next.heads == ["tool": snapshot.commit])
         var updated = files
         updated["src/demo.py"] = Data("print(2)\n".utf8)
         try Data("local".utf8).write(to: source)

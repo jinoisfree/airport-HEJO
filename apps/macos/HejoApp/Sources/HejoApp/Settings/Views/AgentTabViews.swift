@@ -265,6 +265,12 @@ struct AgentsTabView: View {
                                }))
                         .padding(12)
                 }
+                if !compact {
+                    // 에이전트 관리 / AI 개발실 주제 / 채팅의 3분할. 두 경계는 각각 따로 움직인다.
+                    StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
+                                    push: SettingsPushReviewClient(model: model)) { management }
+                        .settingsAnchor(.studioDevelopment)
+                } else {
                 // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
                 HStack(spacing: 0) {
                     management
@@ -284,12 +290,13 @@ struct AgentsTabView: View {
                                     range: 425...(available - 440),
                                     adjust: { adjust($0, available: available) })))
                     }
-                    StudioDevelopmentView(model: model)
+                    // 좁은 창에서는 탭으로 나뉘므로 가운데 주제와 채팅만 보인다.
+                    StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
+                                    push: SettingsPushReviewClient(model: model)) { EmptyView() }
                         .settingsAnchor(.studioDevelopment)
-                        .padding(12)
-                        .overlay { RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.3)).allowsHitTesting(false) }
                         .frame(width: rightWidth)
                         .studioPaneHidden(compact && !showingDevelopment)
+                }
                 }
             }
         }

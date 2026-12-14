@@ -47,7 +47,7 @@ enum StudioSearch {
         }
         let builtins = tools.compactMap { match("내장 도구", $0, []) } + skills.compactMap { match("내장 스킬", $0, []) }
         return builtins + packages.compactMap { item in
-            let source = item.kind == "tool" ? "HEJO-tools-private" : "HEJO-skills-private"
+            let source = StudioTargets.label(for: item.kind) ?? item.kind
             let suffix = registered ? "" : " · \(item.commit.prefix(12)) · 원격 미등록 · 부여 불가"
             return match(source, item.name, [item.description, item.service] + item.features + item.dependencies)
                 .map { "\($0) · \(item.version)\(suffix)" }
@@ -111,6 +111,15 @@ struct StudioLibraryState {
                   let action = StudioGrantAction.action(for: item, grants: grants.items) else { return nil }
             let current = grants.items.first { $0.kind == item.kind && $0.name == item.name }
             return Change(catalogID: id, package: item, action: action, profile: profile, previous: current?.version)
+        }
+
+        /// 게시 검증·등록을 마친 작업 결과를 그 작업의 수혜자에게 부여하는 변경.
+        /// 이 목록이 수혜자의 것이고 패키지가 등록돼 있으며 부여·업데이트일 때만 만든다.
+        /// 실제 변경은 기존 confirmStudioGrant(사용자 확인 일회 동의)로만 일어난다.
+        func grantTarget(beneficiary: String, package: StudioPackage) -> Change? {
+            guard profile == beneficiary, let change = change(for: package),
+                  [.grant, .update].contains(change.action) else { return nil }
+            return change
         }
     }
 
@@ -197,7 +206,7 @@ struct StudioLibraryView: View {
                         return query.isEmpty || terms.joined(separator: " ").localizedCaseInsensitiveContains(query)
                     }
                     if !items.isEmpty {
-                        Text(kind == "tool" ? "도구 · HEJO-tools-private" : "스킬 · HEJO-skills-private").font(.headline)
+                        Text(StudioTargets.label(for: kind) ?? kind).font(.headline)
                         ForEach(items, id: \.self) { item in
                             HStack {
                                 VStack(alignment: .leading) {
@@ -272,6 +281,8 @@ struct StudioLibraryView: View {
                     do {
                         let remote = try await StudioPublisher.remoteCatalog()
                         snapshot.unregistered = StudioSearch.unregistered(remote, registered: catalog)
+                    } catch StudioPublisher.Block.policy {
+                        message = "소유자 정책에 대상 저장소가 지정되지 않아 원격 조회를 차단했어요. 등록된 패키지만 표시해요."
                     } catch {
                         message = "원격 저장소 조회에 실패해 등록된 패키지만 표시해요."
                     }

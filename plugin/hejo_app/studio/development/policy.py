@@ -1,0 +1,123 @@
+"""개발 작업 명령의 유일한 판정자. 거절은 guard.require의 상태 코드로만 알린다."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ...constants import PROFILE_NAME_PATTERN
+from ..consent import BRANCH, IDENTIFIER, OBJECT, PUSH_FIELDS, PUSH_TARGETS
+from ..guard import require
+from ..service import NAME, matches
+
+TARGETS = PUSH_TARGETS
+COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
+            "complete", "reopen", "prepare_push", "recheck")
+STATES = ("queued", "running", "waiting", "paused", "completed", "cancelled", "failed", "unknown")
+TEXT_LIMIT = 32768
+TITLE_LIMIT = 200
+
+_CONTROL = {"command", "request_id", "job_id", "revision"}
+# 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
+_FIELDS = {
+    "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
+               {"model", "reasoning"}),
+    "list": ({"command", "developer"}, set()),
+    "status": ({"command", "job_id"}, set()),
+    "recheck": ({"command", "job_id"}, set()),
+    "message": (_CONTROL | {"text"}, {"model", "reasoning"}),
+    **{name: (_CONTROL, set()) for name in
+       ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
+    "push": (set(PUSH_FIELDS), set()),
+}
+# 상태별로 지금 가능한 명령. 응답의 capabilities와 판정이 같은 표를 쓴다.
+_BY_STATE = {
+    "queued": ("status", "message", "cancel"),
+    "running": ("status", "message", "pause", "cancel"),
+    "waiting": ("status", "message", "cancel", "compact", "complete", "prepare_push"),
+    "paused": ("status", "resume", "cancel"),
+    "completed": ("status", "reopen"),
+    "cancelled": ("status",),
+    "failed": ("status", "message", "cancel"),
+    "unknown": ("status", "cancel"),
+}
+# 정책 파일에서 대상이 빠져도 볼 수 있는 읽기 명령.
+_READ_ONLY = {"status", "recheck"}
+
+
+@dataclass(frozen=True)
+class Caller:
+    server_id: str            # 서버가 확인한 앱 신원 범위
+    profiles: frozenset[str]  # 이 호출자가 개발 담당으로 배정받은 프로필
+
+
+def capabilities(job: dict) -> list[str]:
+    """job은 저장 행에 화면 상태(state)를 더한 내부 사전이다."""
+    if job.get("push_state") == "unknown":
+        return [] if job.get("pushing") else ["status", "recheck"]
+    if job.get("session") is None and job["state"] not in ("completed", "cancelled"):
+        return ["status", "cancel"]
+    return list(_BY_STATE.get(job["state"], ("status",)))
+
+
+def _optional(value, pattern):
+    return value is None or matches(value, pattern)
+
+
+def _shape(command: str, body: dict) -> None:
+    require(isinstance(body, dict))
+    required, optional = _FIELDS[command]
+    keys = set(body)
+    require(required <= keys and keys <= required | optional)
+    for key in ("request_id", "job_id", "approval_id"):
+        if key in body:
+            require(matches(body[key], IDENTIFIER))
+    for key in ("developer", "beneficiary"):
+        if key in body:
+            require(matches(body[key], PROFILE_NAME_PATTERN))
+    if "revision" in body:
+        require(type(body["revision"]) is int and 0 <= body["revision"] < 2**63)
+    if "title" in body:
+        require(isinstance(body["title"], str) and body["title"].strip() and len(body["title"]) <= TITLE_LIMIT
+                and "\x00" not in body["title"])
+    for key in ("prompt", "text"):
+        if key in body:
+            require(isinstance(body[key], str) and body[key].strip() and len(body[key]) <= TEXT_LIMIT
+                    and "\x00" not in body[key])
+    require(_optional(body.get("model"), r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,199}"))
+    require(_optional(body.get("reasoning"), NAME))
+    if command == "push":
+        require(matches(body["remote"], NAME) and matches(body["branch"], BRANCH))
+        require(matches(body["commit"], OBJECT) and (body["base"] == "" or matches(body["base"], OBJECT)))
+        require(matches(body["checks_sha256"], r"[a-f0-9]{64}"))
+    if "target" in body:
+        require(isinstance(body["target"], str))
+
+
+def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict) -> None:
+    """모든 명령은 이 함수를 지나야 한다. job은 저장 행과 현재 상태(state)를 담은 사전이다."""
+    require(isinstance(caller, Caller) and isinstance(caller.server_id, str) and caller.server_id, 403)
+    require(command in COMMANDS or command == "push")
+    _shape(command, body)
+    if command == "list":
+        require(body["developer"] in caller.profiles, 403)
+        return
+    if command == "create":
+        require(job is None, 409)
+        require(body["developer"] in caller.profiles, 403)
+        require(body["target"] in TARGETS and body["target"] in targets, 403)
+        return
+    require(job is not None, 404)
+    require(job["server_id"] == caller.server_id, 404)
+    require(job["developer"] in caller.profiles, 403)
+    if command == "push":
+        require(body["target"] == job["target"], 403)
+    if command not in _READ_ONLY:
+        require(job["target"] in TARGETS and job["target"] in targets, 403)
+    if "revision" in body:
+        require(body["revision"] == job["revision"], 409)
+    if command == "push":
+        # 최종 실행은 준비된 승인이 있고 세션이 유휴이며 결과 불명이 아닐 때만 판정한다.
+        require(job.get("push_state") is None and not job.get("pushing"), 409)
+        require(job["state"] == "waiting", 409)
+        return
+    require(command in capabilities(job), 409)

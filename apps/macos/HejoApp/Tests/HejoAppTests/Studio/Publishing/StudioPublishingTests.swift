@@ -9,18 +9,21 @@ struct StudioPublishingTests {
          "src/a2.py": Data("print(2)".utf8), "src/Z.py": Data("print(3)".utf8)]
     }
 
-    private func fake(_ fault: String = "") -> StudioPublisher {
+    // 가상 저장소 이름. 실제 이름은 소스·시험에 두지 않는다.
+    static let targets = ["tool": "demo-tools-repo", "skill": "demo-skills-repo"]
+
+    private func fake(_ fault: String = "", targets: [String: String] = Self.targets) -> StudioPublisher {
         let blobs = Dictionary(uniqueKeysWithValues: files.keys.sorted().enumerated().map {
             (String(repeating: String($0.offset), count: 40), $0.element)
         })
-        return StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example", run: { folder, args in
+        return StudioPublisher(root: URL(fileURLWithPath: "/"), owner: "example", targets: targets, run: { folder, args in
             let head = String(repeating: fault == "changed" ? "c" : "a", count: 40)
             let past = String(repeating: "b", count: 40)
             let response: String
             switch args[1] {
             case "api":
                 guard args.prefix(4) == ["gh", "api", "--method", "GET"], let path = args.last,
-                      path.hasPrefix("repos/example/HEJO-") else { throw StudioPublisher.Block.scope }
+                      path.hasPrefix("repos/example/demo-") else { throw StudioPublisher.Block.scope }
                 if path.hasSuffix("/branches?per_page=1") {
                     if fault == "offline" && path.contains("skills") { throw StudioPublisher.Block.unavailable }
                     response = (path.contains("skills") && fault != "both") || fault == "empty" ? "[]" : #"[{"name":"main"}]"#
@@ -186,7 +189,7 @@ struct StudioPublishingTests {
 
     @Test func publicationBoundToApprovalAndVerifiedFiles() throws {
         let prepared = try fake().prepare(files)
-        #expect(prepared.repository == "HEJO-tools-private")
+        #expect(prepared.target == "tool" && prepared.repository == "demo-tools-repo")
         #expect(try fake().revalidate(files, approved: prepared) == prepared)
         #expect(throws: StudioPublisher.Block.self) { try fake().revalidate(files, approved: nil) }
         #expect(throws: StudioPublisher.Block.self) { try fake("changed").revalidate(files, approved: prepared) }
@@ -194,5 +197,73 @@ struct StudioPublishingTests {
         for fault in ["public", "remote", "history", "path", "identity", "personal", "escaped", "kind", "omitted"] {
             #expect(throws: StudioPublisher.Block.self) { try fake(fault).prepare(files) }
         }
+    }
+
+    @Test func missingOwnerPolicyBlocksEveryAction() throws {
+        let prepared = try fake().prepare(files)
+        for targets in [[:], ["tool": "demo-tools-repo"], ["tool": "same", "skill": "same"],
+                        ["tool": "../escape", "skill": "demo-skills-repo"]] {
+            let blocked = fake(targets: targets)
+            #expect(throws: StudioPublisher.Block.policy) { try blocked.prepare(files) }
+            #expect(throws: StudioPublisher.Block.policy) { try blocked.catalog() }
+            #expect(throws: StudioPublisher.Block.policy) { try blocked.published(files, snapshot: prepared) }
+        }
+        // 정책에서 다른 저장소를 가리키면 같은 승인 대상이 아니다.
+        let moved = fake(targets: ["tool": "demo-tools-moved", "skill": "demo-skills-repo"])
+        #expect(throws: StudioPublisher.Block.self) { try moved.revalidate(files, approved: prepared) }
+    }
+
+    @Test func localCommandsNeverWriteToRemote() {
+        for args in [["git", "push", "origin", "main"], ["git", "send-pack", "x"], ["git", "-c", "a=b", "push"],
+                     ["git", "fetch", "origin"], ["git", "remote", "push"], ["gh", "repo", "sync"],
+                     ["gh", "api", "--method", "POST", "repos"], ["gh", "api", "repos"], ["sh", "-c", "git push"]] {
+            #expect(!StudioPublisher.readOnly(args))
+            #expect(throws: StudioPublisher.Block.scope) { try StudioPublisher.command(URL(fileURLWithPath: "/"), args) }
+        }
+        for args in [["git", "remote", "get-url", "--all", "--push", "origin"], ["git", "ls-remote", "origin", "refs/heads/main"],
+                     ["gh", "api", "--method", "GET", "user"], ["gh", "repo", "view", "example/demo"]] {
+            #expect(StudioPublisher.readOnly(args))
+        }
+    }
+
+    @Test func ownerPolicyFileResolvesLogicalKeys() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o755])
+        let file = folder.appending(path: "targets.json")
+        let me = Set([UInt32(getuid())])
+        func write(_ text: String, mode: Int = 0o644) throws {
+            try? FileManager.default.removeItem(at: file)
+            try Data(text.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+        }
+        let valid = #"{"tool":{"repository":"demo-tools-repo","visibility":"private","checkout":"/srv/a"},"# +
+            #""skill":{"repository":"demo-skills-repo","visibility":"private","checkout":"/srv/b","branch":"main"},"# +
+            #""public":{"repository":"demo-public-repo","visibility":"public","checkout":"/srv/c"}}"#
+        try write(valid)
+        let directory = StudioPolicyTargetDirectory(file: file, trustedOwners: me)
+        #expect(directory.repositoryName(for: "tool") == "demo-tools-repo")
+        #expect(directory.repositoryName(for: "public") == "demo-public-repo")
+        #expect(directory.repositoryName(for: "other") == nil)
+        // 기본 신뢰 소유자는 관리자뿐이다. 사용자 소유 파일은 거부한다.
+        #expect(StudioPolicyTargetDirectory(file: file).repositoryName(for: "tool") == nil || getuid() == 0)
+        #expect(StudioPolicyTargetDirectory(file: nil).repositoryName(for: "tool") == nil)
+        try write(valid, mode: 0o666)
+        #expect(directory.repositoryName(for: "tool") == nil)
+        for invalid in [
+            #"{"tool":{"repository":"demo","visibility":"public","checkout":"/a"}}"#,
+            #"{"tool":{"repository":"same","visibility":"private","checkout":"/a"},"skill":{"repository":"same","visibility":"private","checkout":"/b"}}"#,
+            #"{"fourth":{"repository":"demo","visibility":"private","checkout":"/a"}}"#,
+            #"{"tool":{"repository":"..","visibility":"private","checkout":"/a"}}"#,
+            #"{"tool":{"repository":"demo","visibility":"private","checkout":"/a","token":"x"}}"#
+        ] {
+            try write(invalid)
+            #expect(directory.repositoryName(for: "tool") == nil)
+        }
+        let link = folder.appending(path: "link.json")
+        try write(valid)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        #expect(StudioPolicyTargetDirectory(file: link, trustedOwners: me).repositoryName(for: "tool") == nil)
     }
 }

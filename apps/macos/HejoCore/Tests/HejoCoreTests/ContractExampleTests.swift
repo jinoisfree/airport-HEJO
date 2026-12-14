@@ -130,7 +130,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 192개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 196개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -495,6 +495,20 @@ let pluginCases: [String: ExampleCase] = [
     },
     "agent-config-put-reasoning-null.json": .plugin {
         .model(try await $0.updateAgentConfig(profile: "atlas", update: .clearReasoning))
+    },
+    "studio-jobs-post-ok.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
+            target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
+    },
+    "studio-jobs-post-error.json": .plugin(.studioUnavailable) {
+        .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
+            target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
+    },
+    "studio-jobs-push-post-ok.json": .plugin {
+        .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
+    },
+    "studio-jobs-push-post-error.json": .plugin(.studioUnavailable) {
+        .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
     },
     "studio-packages-get-ok.json": .plugin {
         .model(PackageItems(items: try await $0.studioPackages()))
@@ -869,7 +883,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 192개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 196개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -879,7 +893,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 192)
+        #expect(checked == 196)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -898,14 +912,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 192 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 196 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 205)
+        #expect(onDisk.count == 209)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 192)
+        #expect(pluginCases.count == 196)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -923,7 +937,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(58행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(60행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -937,7 +951,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 58, "경로 표 행 수")
+        #expect(rows.count == 60, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {
@@ -1100,3 +1114,12 @@ func encodedPayload(_ event: HejoEvent) throws -> JSONValue {
     case .unknown(let name): throw HejoError.decoding("알 수 없는 이벤트 \(name)")
     }
 }
+
+private let sampleStudioPush: StudioDevPush = {
+    let json = """
+    {"approval_id":"apr_example_1","target":"tool","remote":"origin","branch":"main","commit":"\(String(repeating: "b", count: 40))",
+     "base":"\(String(repeating: "c", count: 40))","files":[],"summary":"","checks":[],"checks_sha256":"\(String(repeating: "a", count: 64))",
+     "conflicts":[],"expires_at":"2026-01-01T00:00:30Z"}
+    """
+    return try! JSONDecoder().decode(StudioDevPush.self, from: Data(json.utf8))
+}()

@@ -1,0 +1,291 @@
+import HejoCore
+import SwiftUI
+
+/// AI 개발실: 왼쪽 에이전트 관리 본문(content) · 가운데 주제 · 오른쪽 개발 채팅. 금융의 FinanceWorkspace와 같은 틀을 쓴다.
+struct StudioWorkspace<Content: View>: View {
+    @ObservedObject var model: AgentSettingsModel
+    let client: any StudioSessionClient
+    let push: any PushReviewClient
+    @ViewBuilder let content: () -> Content
+    @Local private var workspace: StudioWorkspaceModel
+    @AppStorage("studio.chat.width") private var chatWidth = 0.0
+    @AppStorage("studio.topic.width") private var topicWidth = 0.0
+
+    init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
+         content: @escaping () -> Content) {
+        self.init(model: model, client: client, push: push, workspace: StudioWorkspaceModel(client: client), content: content)
+    }
+
+    /// 시험에서 미리 채운 화면 모델을 넣을 때 쓴다.
+    init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
+         workspace: StudioWorkspaceModel, content: @escaping () -> Content) {
+        self.model = model
+        self.client = client
+        self.push = push
+        self.content = content
+        _workspace = Local(wrappedValue: workspace)
+    }
+
+    private var selection: TopicSelection {
+        let workspace = workspace
+        return TopicSelection(
+            rows: workspace.rows, selectedID: workspace.selectedID,
+            search: Binding(get: { workspace.search }, set: { workspace.search = $0 }),
+            filter: Binding(get: { workspace.filter }, set: { workspace.filter = $0 }),
+            select: { id in Task { await workspace.select(id) } },
+            create: { workspace.newProject() },
+            toggleCompletion: { Task { await workspace.toggleCompletion() } })
+    }
+
+    private var contextKey: String {
+        (model.studioAssignment.profile ?? "") + "|" + model.studioServerGeneration.uuidString
+    }
+
+    var body: some View {
+        TopicSplit(title: "AI 개발실", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
+            content()
+        } chat: {
+            StudioWorkspaceChat(model: model, workspace: workspace, push: push)
+        }
+        .onChange(of: model.agents, initial: true) {
+            workspace.agents = model.agents
+            model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
+                                             profiles: model.agents.map(\.profile), preferred: model.profile)
+        }
+        .onChange(of: model.studioServerGeneration) {
+            model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
+                                             profiles: model.agents.map(\.profile), preferred: model.profile)
+        }
+        .task(id: contextKey) {
+            await workspace.configure(developer: model.studioAssignment.profile,
+                                      server: model.studioServerGeneration.uuidString, client: client)
+        }
+        .task(id: workspace.selectedID.map { $0 + workspace.generation.uuidString }) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                if Task.isCancelled { break }
+                await workspace.tick()
+            }
+        }
+    }
+}
+
+/// 오른쪽 채팅 칸: 위 Push 하나, 진행 기록, 입력창 바로 위 오른쪽 완료 처리, 공통 입력창.
+struct StudioWorkspaceChat: View {
+    @ObservedObject var model: AgentSettingsModel
+    let workspace: StudioWorkspaceModel
+    let push: any PushReviewClient
+    @Local private var reviewing: StudioDevJob? = nil
+    @Local private var pendingDeveloper: String? = nil
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.padding(12)
+            Divider()
+            StudioTimelineView(workspace: workspace)
+            Divider()
+            controls.padding(12)
+        }
+        .foregroundStyle(palette.cardInk)
+        .background(palette.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder))
+        .padding(.vertical, 10)
+        .padding(.trailing, 10)
+        .sheet(item: Binding(get: { reviewing }, set: { reviewing = $0 })) { job in
+            VStack(alignment: .trailing, spacing: 0) {
+                StudioPushReviewView(job: job, client: push, onDone: { _ in
+                    reviewing = nil
+                    Task { await workspace.refreshStatus() }
+                })
+                Button("닫기") {
+                    reviewing = nil
+                    Task { await workspace.refreshStatus() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .padding([.horizontal, .bottom])
+            }
+        }
+        .alert("개발 담당자를 바꿀까요?", isPresented: Binding(
+            get: { pendingDeveloper != nil }, set: { if !$0 { pendingDeveloper = nil } })) {
+            Button("바꾸기", role: .destructive) {
+                if let next = pendingDeveloper { model.studioAssignment.assign(next) }
+                pendingDeveloper = nil
+            }
+            Button("취소", role: .cancel) { pendingDeveloper = nil }
+        } message: {
+            Text("보내지 않은 초안은 사라져요. 서버의 작업은 그대로 남아요.")
+        }
+    }
+
+    private var developerName: String {
+        let profile = model.studioAssignment.profile
+        return model.agents.first { $0.profile == profile }?.displayName ?? "개발 담당 선택"
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            if let profile = model.studioAssignment.profile {
+                AvatarView(profile: profile, name: developerName, size: 28)
+            }
+            Menu {
+                ForEach(model.agents) { agent in
+                    Button(agent.displayName) { chooseDeveloper(agent.profile) }
+                }
+            } label: {
+                Text(developerName).lineLimit(1)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .disabled(model.agents.isEmpty)
+            .accessibilityLabel("개발 담당")
+            .accessibilityIdentifier("studio.developer")
+            Spacer(minLength: 4)
+            Button {
+                reviewing = workspace.selectedJob
+            } label: {
+                Label("Push", systemImage: "arrow.up.circle")
+            }
+            .disabled(workspace.pushBlocker != nil)
+            .help(workspace.pushBlocker ?? "변경 내용을 검토한 뒤 푸시해요")
+            .accessibilityIdentifier("studio.push")
+        }
+    }
+
+    private func chooseDeveloper(_ profile: String) {
+        guard profile != model.studioAssignment.profile else { return }
+        if workspace.hasUnsentWork { pendingDeveloper = profile } else { model.studioAssignment.assign(profile) }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if let error = workspace.error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else if let notice = workspace.notice {
+                Text(notice).font(.caption).foregroundStyle(palette.dim)
+            }
+            HStack(spacing: 8) {
+                if let draft = workspace.selectedDraft { draftControls(draft) }
+                Spacer(minLength: 0)
+                if workspace.canResume {
+                    Button("재개", systemImage: "play.fill") { Task { await workspace.resume() } }
+                        .accessibilityIdentifier("studio.topic.resume")
+                }
+                completion
+            }
+            .font(.caption).controlSize(.small)
+            StudioComposer(workspace: workspace)
+                .id(workspace.selectedID)
+        }
+    }
+
+    @ViewBuilder private func draftControls(_ draft: StudioDraftTopic) -> some View {
+        Picker("쓸 직원", selection: Binding(
+            get: { draft.beneficiary ?? "" }, set: { workspace.setBeneficiary($0) })) {
+            if draft.beneficiary == nil { Text("쓸 직원 선택").tag("") }
+            ForEach(workspace.agents) { Text($0.displayName).tag($0.profile) }
+        }
+        .labelsHidden().fixedSize()
+        .help("만든 결과를 쓸 직원")
+        .accessibilityLabel("쓸 직원")
+        .accessibilityIdentifier("studio.beneficiary")
+        Picker("종류", selection: Binding(get: { draft.target }, set: { workspace.setTarget($0) })) {
+            ForEach(StudioWorkspaceModel.targets, id: \.id) { Text($0.label).tag($0.id) }
+        }
+        .labelsHidden().fixedSize()
+        .accessibilityLabel("만들 종류")
+        .accessibilityIdentifier("studio.target")
+    }
+
+    private var completion: some View {
+        let completed = workspace.selectedJob?.completed == true
+        return Button(completed ? "다시 열기" : "완료 처리",
+                      systemImage: completed ? "arrow.uturn.backward" : "checkmark.circle") {
+            Task { await workspace.toggleCompletion() }
+        }
+        .disabled(workspace.completionBlocker != nil)
+        .help(workspace.completionBlocker ?? (completed ? "작업을 다시 열어요" : "작업을 완료로 표시해요"))
+        .accessibilityIdentifier("studio.topic.completion")
+    }
+}
+
+/// status의 표시용 항목만 그린다. 대화 원문·경로·자격은 서버가 넣지 않는다.
+struct StudioTimelineView: View {
+    let workspace: StudioWorkspaceModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if workspace.timeline.isEmpty {
+                        Text(emptyText).font(.callout).foregroundStyle(palette.dim)
+                            .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
+                    }
+                    ForEach(workspace.timeline) { item($0) }
+                    if let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
+                        summary(changes)
+                    }
+                    Color.clear.frame(height: 1).id("studio-end")
+                }
+                .padding(14)
+            }
+            .onChange(of: workspace.timeline.last?.seq, initial: true) { _, seq in
+                if seq != nil { proxy.scrollTo("studio-end", anchor: .bottom) }
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var emptyText: String {
+        if workspace.developer == nil { return "개발 담당 직원을 고르면 작업 목록이 보여요." }
+        if workspace.selectedDraft != nil { return "첫 메시지를 보내면 개발 작업이 만들어져요." }
+        if workspace.selectedJob == nil { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        return "아직 표시할 진행 기록이 없어요."
+    }
+
+    @ViewBuilder private func item(_ item: StudioDevTimelineItem) -> some View {
+        let kind = item.kind.lowercased()
+        if kind.contains("compact") {
+            Label("대화 압축 · " + item.summary, systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.caption).foregroundStyle(palette.dim)
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else if kind.contains("tool") {
+            Label((item.actor == "child" ? "하위 작업 · " : "") + item.summary, systemImage: "wrench.and.screwdriver")
+                .font(.caption).foregroundStyle(palette.cardSubtle)
+                .lineLimit(3)
+        } else {
+            let mine = item.actor == "user"
+            let shape = UnevenRoundedRectangle(
+                topLeadingRadius: 15, bottomLeadingRadius: mine ? 15 : 4,
+                bottomTrailingRadius: mine ? 4 : 15, topTrailingRadius: 15)
+            VStack(alignment: .leading, spacing: 4) {
+                if !mine {
+                    Text(item.actor == "child" ? "하위 작업" : "개발 담당")
+                        .font(.caption.bold()).foregroundStyle(palette.cardSubtle)
+                }
+                Text(verbatim: item.summary).textSelection(.enabled)
+                    .font(.system(size: 14)).lineSpacing(4)
+                    .foregroundStyle(mine ? palette.userBubbleInk : palette.cardInk)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(mine ? palette.userBubble : palette.agentBubble, in: shape)
+                    .overlay { if !mine { shape.strokeBorder(palette.agentBubbleBorder) } }
+            }
+            .padding(mine ? .leading : .trailing, 30)
+            .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        }
+    }
+
+    private func summary(_ changes: StudioDevChanges) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("변경 파일 \(changes.files.count)개 · 커밋 \(changes.commits.count)개").font(.caption.bold())
+            ForEach(Array(changes.commits.suffix(3).enumerated()), id: \.offset) { _, commit in
+                Text(verbatim: commit).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .foregroundStyle(palette.cardSubtle)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.agentBubble, in: RoundedRectangle(cornerRadius: 10))
+    }
+}

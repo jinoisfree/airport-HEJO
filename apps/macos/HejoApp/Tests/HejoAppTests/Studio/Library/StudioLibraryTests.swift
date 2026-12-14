@@ -112,7 +112,7 @@ struct StudioLibraryTests {
             packages: [registered], remote: remote)
         try #require(hits.count == 4)
         #expect(hits[0] == "내장 도구 결산")
-        #expect(hits[1] == "HEJO-tools-private daily-report · 1.2.0")
+        #expect(hits[1] == "도구 저장소 daily-report · 1.2.0")
         #expect(hits[2].contains("cccccccccccc"))
         #expect(hits.suffix(2).allSatisfy { $0.contains("미등록") && $0.contains("부여 불가") })
         let remoteOnly = try StudioSearch.combinedMatches("billing", tools: [], skills: [],
@@ -137,6 +137,26 @@ struct StudioLibraryTests {
         #expect(search("웹을 만들어 줘") == ["내장 도구 web"])
         #expect(search("웹을 번역") == ["내장 도구 web · 부분 일치, 확인 필요 번역"])
         #expect(search("웹툰").isEmpty)
+    }
+
+    @Test func verifiedJobGrantGoesOnlyToBeneficiary() throws {
+        let list = try catalog(profile: "beneficiary")
+        let registered = list.packages[2]                // 1.3.0: 현재 1.2.0 부여 → 업데이트
+        let fresh = list.packages[3]                     // 스킬: 미부여 → 부여
+        #expect(list.grantTarget(beneficiary: "beneficiary", package: fresh)?.action == .grant)
+        #expect(list.grantTarget(beneficiary: "beneficiary", package: registered)?.action == .update)
+        #expect(list.grantTarget(beneficiary: "beneficiary", package: registered)?.profile == "beneficiary")
+        #expect(list.grantTarget(beneficiary: "developer", package: fresh) == nil)
+        #expect(list.grantTarget(beneficiary: "beneficiary", package: list.packages[1]) == nil)   // 이미 부여: 해제는 아님
+        #expect(list.grantTarget(beneficiary: "beneficiary", package: try package("tool", "9.0.0", commit: "d")) == nil)
+        // 수혜자별 목록: 다른 프로필의 목록으로는 만들 수 없다.
+        let other = try catalog(profile: "other")
+        #expect(other.grantTarget(beneficiary: "beneficiary", package: fresh) == nil)
+    }
+
+    @Test func labelsUseLogicalTargetsOnly() {
+        #expect(StudioTargets.keys.compactMap(StudioTargets.label(for:)) == ["도구 저장소", "스킬 저장소", "공개 저장소"])
+        #expect(StudioTargets.label(for: "fourth") == nil)
     }
 
     @Test func versionActions() throws {

@@ -29,7 +29,7 @@ class Helper:
         self.manifest = dict(metadata, sha256=sha, commit="c" * 40)
         self.permits = set()
         self.approved = True
-        self.repo = f"HEJO-{kind}s-private"
+        self.repo = f"example-{kind}s"
 
     def serve_peer(self, sock, policy):
         request = receive(sock)
@@ -49,7 +49,10 @@ class Helper:
 
 
 @async_test
-async def test_bound_skill_and_explicit_consent(hermes_home):
+async def test_bound_skill_and_explicit_consent(hermes_home, monkeypatch):
+    from hejo_app.studio import evidence
+    targets = {k: evidence.Target(k, f"example-{k}s", "private", "main", (), "/tmp/example") for k in ("tool", "skill")}
+    monkeypatch.setattr(evidence, "load_targets", lambda root=None: targets)
     with TemporaryDirectory(dir="/tmp") as tmp:
         folder = Path(tmp)
         helper = Helper(folder)
@@ -66,9 +69,9 @@ async def test_bound_skill_and_explicit_consent(hermes_home):
                 helper.approved = False
                 assert (await env.post("/studio/packages", helper.manifest)).status_code == 403
                 helper.approved = True
-                helper.repo = "HEJO-tools-private"
+                helper.repo = "example-tools"
                 assert (await env.post("/studio/packages", helper.manifest)).status_code == 403
-                helper.repo = "HEJO-skills-private"
+                helper.repo = "example-skills"
                 assert (await env.post("/studio/packages", helper.manifest)).status_code == 200
                 body = dict(action="grant", kind="skill", name="demo", version="1.0.0", revision=0)
                 url = "/agents/atlas/studio/grants"

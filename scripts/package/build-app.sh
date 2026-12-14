@@ -5,6 +5,15 @@
 # 출력 폴더의 이전 HEJO.app은 이 스크립트가 만든 것이므로 덮어쓴다.
 # 서명(sign-app.sh): HEJO_SIGNING_IDENTITY(+ HEJO_SIGNING_KEYCHAIN)가 있으면 그 고정 인증서로, 없으면 ad-hoc(개발용)으로 한다.
 # 출력에는 서명 종류만 쓴다. --show-signer를 주면 서명 인증서의 SHA-1도 쓴다.
+#
+# 개발실 지원 릴리스(선택): 아래 셋 중 하나라도 주면 개발실 릴리스로 본다. 셋 모두(+ 선택 철회 목록) 있어야 하고
+# image_approval.py가 외부 승인 서명·버전·빌드·manifest·구성요소 해시를 고정 신뢰 기준으로 대조해 통과해야만, 그 승인된 manifest
+# sha256을 앱 서명 전에 Contents/Resources/StudioImage.sha256으로 넣는다. 승인이 없거나 틀리면 빌드는 실패한다(일반 앱으로 대체하지
+# 않는다). 아무것도 주지 않으면 지금과 똑같은 일반 앱(StudioImage.sha256 없음)을 만든다.
+#   --studio-images <이미지 세트 폴더>   (또는 STUDIO_IMAGE_DIR)       Image·root.img·manifest.json
+#   --studio-approval <승인 파일>        (또는 STUDIO_IMAGE_APPROVAL)
+#   --studio-trust <신뢰 파일>           (또는 STUDIO_IMAGE_TRUST)      이미지 세트와 따로 보관한 고정 공개 키·지문
+#   --studio-revocations <철회 목록>     (또는 STUDIO_IMAGE_REVOCATIONS, 선택)
 set -euo pipefail
 
 APP_NAME="HEJO"
@@ -14,7 +23,7 @@ APP_VERSION="${HEJO_VERSION:-0.1.0}"
 MIN_MACOS="14.0"
 
 die() { echo "build-app.sh: 오류: $*" >&2; exit 1; }
-usage() { echo "사용법: build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>] [--show-signer]" >&2; }
+usage() { echo "사용법: build-app.sh [--source <저장소 사본 경로>] [--out <출력 폴더>] [--show-signer] [--studio-images <폴더> --studio-approval <파일> --studio-trust <파일> [--studio-revocations <파일>]]" >&2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -27,6 +36,10 @@ while [ $# -gt 0 ]; do
     --source) [ $# -ge 2 ] || { usage; die "--source 값이 없다"; }; SOURCE="$2"; shift 2 ;;
     --out)    [ $# -ge 2 ] || { usage; die "--out 값이 없다"; };    OUT="$2";    shift 2 ;;
     --show-signer) SIGN_ARGS=(--show-signer); shift ;;
+    --studio-images)      [ $# -ge 2 ] || { usage; die "--studio-images 값이 없다"; };      STUDIO_IMAGE_DIR="$2";         shift 2 ;;
+    --studio-approval)    [ $# -ge 2 ] || { usage; die "--studio-approval 값이 없다"; };    STUDIO_IMAGE_APPROVAL="$2";    shift 2 ;;
+    --studio-trust)       [ $# -ge 2 ] || { usage; die "--studio-trust 값이 없다"; };       STUDIO_IMAGE_TRUST="$2";       shift 2 ;;
+    --studio-revocations) [ $# -ge 2 ] || { usage; die "--studio-revocations 값이 없다"; }; STUDIO_IMAGE_REVOCATIONS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "알 수 없는 인자: $1" ;;
   esac
@@ -58,6 +71,32 @@ if [ -n "${HEJO_BUILD:-}" ]; then
 elif [ "$BUILD_NUMBER" != "0" ]; then
   python3 -I "$SCRIPT_DIR/release_rules.py" check-build "$BUILD_NUMBER" \
     || die "소스 HEAD의 커밋 시각으로 만든 빌드 번호가 올바르지 않다(HEJO_BUILD로 정할 수 있다)"
+fi
+
+# 개발실 지원 릴리스: 빌드 전에 한 번(빠른 실패), 서명 직전에 한 번 더(그 사이 바뀐 파일 차단) 검사한다.
+STUDIO_IMAGE_DIR="${STUDIO_IMAGE_DIR:-}"
+STUDIO_IMAGE_APPROVAL="${STUDIO_IMAGE_APPROVAL:-}"
+STUDIO_IMAGE_TRUST="${STUDIO_IMAGE_TRUST:-}"
+STUDIO_IMAGE_REVOCATIONS="${STUDIO_IMAGE_REVOCATIONS:-}"
+STUDIO_RELEASE=0
+APPROVED_IMAGE_SHA=""
+if [ -n "$STUDIO_IMAGE_DIR$STUDIO_IMAGE_APPROVAL$STUDIO_IMAGE_TRUST$STUDIO_IMAGE_REVOCATIONS" ]; then
+  STUDIO_RELEASE=1
+fi
+studio_image_check() {
+  local args=(verify --images "$STUDIO_IMAGE_DIR" --version "$APP_VERSION" --build "$BUILD_NUMBER")
+  [ -n "$STUDIO_IMAGE_APPROVAL" ] && args+=(--approval "$STUDIO_IMAGE_APPROVAL")
+  [ -n "$STUDIO_IMAGE_TRUST" ] && args+=(--trust "$STUDIO_IMAGE_TRUST")
+  [ -n "$STUDIO_IMAGE_REVOCATIONS" ] && args+=(--revocations "$STUDIO_IMAGE_REVOCATIONS")
+  python3 -I "$SCRIPT_DIR/image_approval.py" "${args[@]}"
+}
+if [ "$STUDIO_RELEASE" -eq 1 ]; then
+  [ -n "$STUDIO_IMAGE_DIR" ] || die "개발실 릴리스에 이미지 세트(--studio-images)가 없다"
+  [ -n "$STUDIO_IMAGE_APPROVAL" ] || die "개발실 릴리스에 외부 승인 파일(--studio-approval)이 없다(rejected: approval-missing)"
+  [ -n "$STUDIO_IMAGE_TRUST" ] || die "개발실 릴리스에 고정 신뢰 파일(--studio-trust)이 없다(rejected: trust-missing)"
+  echo "==> 개발실 이미지 승인 검사"
+  APPROVED_IMAGE_SHA="$(studio_image_check)" || die "개발실 이미지 승인 검사를 통과하지 못했다(위 사유 코드). 개발실 릴리스를 만들지 않는다"
+  [[ "$APPROVED_IMAGE_SHA" =~ ^[0-9a-f]{64}$ ]] || die "승인 검사 결과가 올바르지 않다"
 fi
 
 [ -n "$OUT" ] || OUT="$REPO_ROOT/dist"
@@ -110,6 +149,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" || die "Info.plist 검사 실패"
+
+if [ "$STUDIO_RELEASE" -eq 1 ]; then
+  # 승인된 값만 넣는다. 서명 직전에 다시 검사해 첫 검사와 같은 값일 때만 쓴다(스스로 계산한 해시를 쓰는 길은 없다).
+  recheck="$(studio_image_check)" || { rm -rf "$APP"; die "서명 직전 개발실 이미지 재검사 실패(위 사유 코드)"; }
+  [ "$recheck" = "$APPROVED_IMAGE_SHA" ] || { rm -rf "$APP"; die "서명 직전 개발실 이미지 승인 값이 바뀌었다"; }
+  printf '%s\n' "$APPROVED_IMAGE_SHA" > "$APP/Contents/Resources/StudioImage.sha256"
+  echo "개발실 이미지: 외부 승인 확인(StudioImage.sha256 포함)"
+fi
 
 echo "==> 서명"
 bash "$SCRIPT_DIR/sign-app.sh" ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} "$APP" || die "서명하지 못했다"

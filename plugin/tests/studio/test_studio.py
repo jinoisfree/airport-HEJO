@@ -67,6 +67,8 @@ def published(studio, hermes_home, monkeypatch):
     records = {}
     monkeypatch.setattr(trust, "_snapshot", lambda: (hermes_home, "fixture"))
     monkeypatch.setattr(evidence, "_read", lambda filename: _canonical(records[filename]))
+    targets = {k: evidence.Target(k, f"example-{k}s", "private", "main", (), "/tmp/example") for k in ("tool", "skill")}
+    monkeypatch.setattr(evidence, "load_targets", lambda root=None: targets)
     packages = LocalPackages()
     studio.verified = packages.verified
     studio.execute = packages.execute
@@ -85,7 +87,7 @@ def published(studio, hermes_home, monkeypatch):
         path = folder / manifest["sha256"]
         path.write_bytes(data)
         path.chmod(0o400)
-        receipt = dict(manifest=manifest, repository=f"HEJO-{kind}s-private", approved=True, private=True,
+        receipt = dict(manifest=manifest, repository=f"example-{kind}s", approved=True, private=True,
                        checks=dict(privacy=True, history=True, tests=True, review=True),
                        commit=manifest["commit"], sha256=manifest["sha256"])
         records[_digest(_canonical(key)) + ".json"] = receipt

@@ -1,0 +1,11 @@
+{
+ "format": "hejo-image-trust-v1",
+ "namespace": "hejo-studio-image",
+ "signers": [
+  {
+   "key_id": "release-approver-1",
+   "public_key": "ssh-ed25519 REPLACE_WITH_THE_RELEASE_APPROVER_PUBLIC_KEY",
+   "fingerprint": "SHA256:REPLACE_WITH_THE_FINGERPRINT_FROM_ssh-keygen_-lf_43ch"
+  }
+ ]
+}

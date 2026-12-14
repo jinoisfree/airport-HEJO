@@ -3,70 +3,46 @@ import SwiftUI
 import Testing
 @testable import HejoApp
 
+/// 개발실 입력창의 키보드 흐름: 주제를 오가도 초안이 주제별로 남고, Return 연타는 한 번만 보낸다.
 @MainActor
 @Suite(.serialized) struct StudioKeyboardTests {
-    private func descendants(_ view: NSView) -> [NSView] {
-        view.subviews + view.subviews.flatMap { descendants($0) }
-    }
-
-    private func arrow(_ window: NSWindow, right: Bool) throws {
-        let key = right ? "\u{f703}" : "\u{f702}"
-        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
-            modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: key,
-            charactersIgnoringModifiers: key, isARepeat: false, keyCode: right ? 124 : 123))
+    private func press(_ window: NSWindow, _ code: UInt16, _ text: String, repeat again: Bool = false) throws {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: text, charactersIgnoringModifiers: text, isARepeat: again, keyCode: code))
         window.sendEvent(event)
     }
 
-    @Test func switchesAndSearchKeepDraft() async throws {
-        if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
-        let (defaults, cleanup) = makeDefaults()
-        defer { cleanup() }
-        let (context, _) = StudioNavigationTests.fixture(defaults, hasProfile: true)
-        let navigation = context.navigation
-        navigation.select(.agents, target: .tools)
-        let host = NSHostingView(rootView: SettingsRootView(context: context)
-            .environment(\.palette, TerminalPalette.make(isDark: true)))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 720),
-                              styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
-        window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(120))
-            host.layoutSubtreeIfNeeded()
-        }
-        try await settle()
-        let controls = descendants(host).compactMap { $0 as? NSSegmentedControl }
-        let tabs = try #require(controls.first { $0.segmentCount == 3 })
-        #expect(tabs.selectedSegment == 1)
-        try #require(window.makeFirstResponder(tabs))
-        try arrow(window, right: true)
-        try await settle()
-        #expect(tabs.selectedSegment == 2)
-        #expect(navigation.target == nil)
-        let panes = try #require(controls.first { $0.label(forSegment: 1) == "AI 개발실" })
-        try #require(window.makeFirstResponder(panes))
-        try arrow(window, right: true)
-        try await settle()
-        #expect(panes.selectedSegment == 1)
-        let prompt = try #require(descendants(host).compactMap { $0 as? ComposerNSTextView }
-            .first { $0.accessibilityIdentifier() == "settings.studio.prompt" })
-        try #require(window.makeFirstResponder(prompt))
-        prompt.insertText("모의 도구 초안", replacementRange: NSRange(location: NSNotFound, length: 0))
-        try #require(window.makeFirstResponder(panes))
-        try arrow(window, right: false)
-        try await settle()
-        #expect(tabs.selectedSegment == 2)
-        navigation.select(.agents, target: .approval)
-        try await settle()
-        #expect(tabs.selectedSegment == 0)
-        navigation.select(.agents, target: .studioDevelopment)
-        try await settle()
-        #expect(panes.selectedSegment == 1)
-        #expect(prompt.string == "모의 도구 초안")
-        #expect(prompt.window === window)
+    @Test func draftsFollowTopicsAndReturnSendsOnce() async throws {
+        let studio = try await StudioHost()
+        defer { studio.close() }
+        await studio.workspace.select("b")
+        await studio.settle { studio.workspace.selectedID == "b" && studio.editor != nil }
+        var editor = try #require(studio.editor)
+        try #require(studio.window.makeFirstResponder(editor))
+        editor.insertText("회의록 형식 바꿔 줘", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(studio.workspace.text == "회의록 형식 바꿔 줘")
+
+        await studio.workspace.select("a")
+        await studio.settle { studio.editor?.string.isEmpty == true }
+        #expect(studio.editor?.string == "")
+        await studio.workspace.select("b")
+        await studio.settle { studio.editor?.string == "회의록 형식 바꿔 줘" }
+        editor = try #require(studio.editor)
+        #expect(editor.string == "회의록 형식 바꿔 줘")
+
+        let gate = StudioGate()
+        await studio.fake.hold("message", gate)
+        await studio.fake.script("message", .success(StudioFixture.job("b", revision: 1)))
+        try #require(studio.window.makeFirstResponder(editor))
+        try press(studio.window, 36, "\r")
+        try press(studio.window, 36, "\r", repeat: true)
+        #expect(await waitFor { await studio.fake.count("message") == 1 })
+        try press(studio.window, 36, "\r")
+        await gate.open()
+        #expect(await waitFor { studio.workspace.inFlight.isEmpty })
+        await studio.settle()
+        #expect(await studio.fake.count("message") == 1)
+        #expect(studio.workspace.text.isEmpty)
     }
 }

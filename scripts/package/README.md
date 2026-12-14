@@ -78,3 +78,103 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 | 앱이 열리지 않는다 | 3절의 우클릭 → 열기를 다시 시도한다. |
 
 서버 쪽 상태는 서버 Mac에서 `bash scripts/hermes/gate.sh probe`로 확인한다.
+
+## 7. 개발실 배포 묶음(이미지 승인·설치·갱신·되돌리기·제거)
+
+개발실(Studio)은 앱 안의 `Contents/Resources/StudioImage.sha256`(승인된 이미지 manifest의 sha256)과 설치된 이미지 캐시
+`~/Library/Application Support/Studio/Images`(`Image`, `root.img`, `manifest.json`)가 맞을 때만 동작한다. 이 값은 **릴리스 승인
+주체의 외부 서명**을 통과한 경우에만 앱에 들어가고, 빌드가 스스로 계산한 해시로는 절대 들어가지 않는다. 아래 1~6을 생략하면
+일반 앱(개발실 차단 표시)이다. 일반 앱의 차단 표시는 개발실 정상 동작으로 치지 않는다.
+
+### 7.1 형식과 신뢰 기준
+
+- 이미지 세트 폴더: 정확히 `Image`·`root.img`·`manifest.json` 세 일반 파일. manifest는 `purpose: "development-v2"`와
+  `kernel`·`root`·`executor`·`observer` 네 구성요소(각 `source`·`version`·`sha256`)만 받는다. 구형(`paseo`·`provider`)·혼합·추가 키·
+  `tool-v1`은 거절한다. `kernel`·`root`는 파일 해시를, `executor`·`observer`(루트 안에 있음)는 승인 진술의 해시와 대조한다.
+- 서명 방식: OpenSSH 서명(SSHSIG, Ed25519, `ssh-keygen -Y`). macOS 기본 `/usr/bin/ssh-keygen`으로 오프라인 검사되고, 이름공간
+  `hejo-studio-image`(승인)·`hejo-studio-revocation`(철회 목록)이 서명에 묶인다. 하드웨어 보안 키(`sk-ssh-ed25519`)도 받는다.
+- 신뢰 파일(`image-trust.example.json` 형식): 승인 주체의 `key_id`, 공개 키 한 줄, 그 지문(`ssh-keygen -lf <공개 키>`의
+  `SHA256:…`). 검사기는 지문을 공개 키에서 다시 계산해 대조하고, 그 키 하나로 만든 allowed_signers로만 서명을 검사한다. 신뢰 파일은
+  **이미지 세트·승인 파일과 따로** 릴리스 담당이 보관한다(이미지 세트 안에 있으면 `trust-inside-image-set`). 저장소의 예시에는 실제
+  키가 없어 그대로 쓰면 `trust-invalid`다. 실제 신뢰 파일·키는 저장소에 넣지 않는다.
+- 승인 파일: `{"format": "hejo-image-approval-v1", "statement": "<진술 JSON 문자열>", "signature": "<SSH SIGNATURE>"}`. 진술은 앱
+  버전·빌드(12자리), manifest sha256, `purpose`, 네 구성요소 해시, 승인 키 id, 승인 id, 발급 시각, 필요한 최소 철회 목록 serial을 묶는다.
+- 철회 목록: 같은 신뢰 키로 서명한 누적 목록(serial이 클수록 최신, 이전 항목 모두 포함). 승인 id나 manifest sha256 단위로 철회한다.
+
+사유 코드(값·경로는 출력하지 않는다): `approval-missing`, `signature-missing`, `signature-invalid`, `signer-unpinned`,
+`trust-missing`, `trust-invalid`, `trust-inside-image-set`, `approval-format`, `purpose-mismatch`, `version-mismatch`,
+`build-mismatch`, `build-not-release`, `manifest-format`, `manifest-hash-mismatch`, `component-mismatch`, `image-set-invalid`,
+`revoked`, `revocations-stale`, `revocations-invalid`.
+
+### 7.2 릴리스 승인 주체가 하는 일(사람만, 에이전트는 키를 받거나 승인을 대행하지 않는다)
+
+1. 이미지 제작 기록과 독립 검토 증거를 보고, 검토된 manifest 원본과 이번 앱 버전·빌드 번호를 확인한다.
+2. 진술을 만든다(서명 아님): `python3 -I scripts/package/image_approval.py statement --manifest <manifest.json> --version <버전> --build <빌드> --key-id <신뢰 파일의 key_id> > statement.json`
+3. 자기 키로 서명한다: `ssh-keygen -Y sign -f <자기 개인 키> -n hejo-studio-image statement.json` → `statement.json.sig`
+4. 묶는다: `python3 -I scripts/package/image_approval.py assemble --statement statement.json --signature statement.json.sig > approval.json`
+5. 철회가 필요하면 `revocation-statement --serial <N> --approval-id <id>…`로 진술을 만들고 `-n hejo-studio-revocation`으로 서명한 뒤
+   `assemble-revocations`로 묶는다. serial은 계속 늘린다.
+
+승인 키(개인 키)는 승인 주체만 보관한다. 배포 코드·빌드 Mac의 저장소·에이전트에 주지 않는다.
+
+### 7.3 빌드(승인 검사 → 앱 서명)
+
+```bash
+bash scripts/package/build-app.sh --studio-images <이미지 세트> --studio-approval approval.json --studio-trust <신뢰 파일> [--studio-revocations <철회 목록>]
+# 또는 STUDIO_IMAGE_DIR / STUDIO_IMAGE_APPROVAL / STUDIO_IMAGE_TRUST / STUDIO_IMAGE_REVOCATIONS 환경 변수 + make-zip.sh
+```
+
+- 셋 중 하나라도 주면 개발실 릴리스다. 승인이 없거나 틀리면 빌드는 **실패**한다(종료 1, 일반 앱으로 대체하지 않음). 빌드 번호는
+  실제 릴리스 번호(12자리)여야 한다(개발용 0은 `build-not-release`). 검사는 swift 빌드 전과 서명 직전에 두 번 하고 두 값이 같을 때만
+  `StudioImage.sha256`을 넣은 뒤 서명한다. 이 파일을 쓰는 곳은 build-app.sh의 그 한 줄뿐이다.
+- 아무것도 주지 않으면 지금과 같은 일반 앱이다(`StudioImage.sha256` 없음). `make-zip.sh`는 개발실 릴리스 요청 시 기존 HEJO.app을
+  재사용하지 않고 항상 새로 빌드한다.
+- 확인만: `python3 -I scripts/package/image_approval.py verify --images … --approval … --trust … --version … --build …`
+  (성공 시 승인된 manifest sha256 한 줄, 실패 시 `rejected: <코드>`).
+
+### 7.4 배포 묶음
+
+```bash
+bash scripts/package/make-bundle.sh --app-zip dist/HEJO-<버전>-<빌드>.zip --images <이미지 세트> --approval approval.json --trust <신뢰 파일> --out <출력>
+```
+
+결과는 `<출력>/HEJO-Studio-<버전>-<빌드>/`(앱 zip, `images/`, `approval.json`, `bundle-manifest.json`)와 그 옆의
+`.bundle-manifest.sha256`. 승인·앱 안의 `StudioImage.sha256`·앱 서명(고정 인증서, 시험용만 `--allow-adhoc`)을 모두 대조한 뒤에만
+만든다. bundle-manifest에는 시각이 없어 같은 입력이면 같은 해시다(재현 빌드 두 번의 해시를 기록에 남긴다).
+
+### 7.5 설치·갱신·검사·되돌리기·복구·제거
+
+모든 명령은 명시한 대상에만 동작하고 기본 대상이 없다. 실제 Mac에서 P는 `~/Library/Application Support`, A는 앱을 둘 폴더다.
+작업 중 표식(`--job-marker`)은 개발실 작업이 도는 동안 있는 파일 경로다.
+
+```bash
+bash scripts/package/install-bundle.sh install  --bundle <묶음> --prefix <P> --app-dir <A> --trust <신뢰 파일> --job-marker <표식> [--revocations <목록>]
+bash scripts/package/install-bundle.sh verify   --prefix <P> --app-dir <A> --trust <신뢰 파일>      # ok: <sha> 또는 blocked: <코드>
+bash scripts/package/install-bundle.sh rollback --prefix <P> --app-dir <A> --trust <신뢰 파일> --job-marker <표식>
+bash scripts/package/install-bundle.sh recover  --prefix <P>                                         # 중단된 설치 마무리
+bash scripts/package/install-bundle.sh uninstall --prefix <P> --job-marker <표식>
+```
+
+- 설치·갱신: 작업 중이면 거절(종료 3). 묶음의 모든 해시, 승인, 앱 서명(codesign 엄격 검사, 고정 인증서, 이미 설치된 앱이 고정
+  인증서면 같은 인증서)을 검사한 뒤 같은 볼륨의 임시 칸에 펼쳐 읽기 전용(0444)으로 만들고 다시 해시를 본다. 이미지와 앱을 각각
+  원자 교체(macOS `renamex_np` 맞바꾸기)하고 교체 뒤 전체 해시·읽기 전용·링크를 다시 검사한다. 링크·이 설치기가 만들지 않은
+  `Studio/Images`는 덮지 않는다(`path-symlink`, `unmanaged-images`).
+- 중단·실패: 커밋 전이면 직전 승인 쌍(앱+이미지)을 바이트 그대로 되돌린다. 프로세스가 죽었으면 다음 명령(또는 `recover`)이 기록과
+  실제 내용(digest)을 대조해 되돌린다. 커밋 뒤면 새 쌍이 활성이고 직전 쌍은 이전 칸(`.hejo-install/previous-Images`,
+  `A/.hejo-previous-HEJO.app`)에 남는다.
+- 되돌리기: 이전 칸의 쌍을 다시 검사(승인·철회·해시·서명)해 맞바꾼다. 철회된 승인은 설치와 되돌리기 모두 거절한다(`revoked`).
+  받은 철회 목록 중 serial이 가장 큰 것을 설치 기록에 남겨, 다음에 목록 없이 실행해도 철회가 유지된다.
+- 제거: 이 설치기가 넣은 이미지 캐시(`Studio/Images`, 이전·임시 칸, 승인 사본, 상태)만 지운다. 앱과 철회 기록은 남긴다(앱은
+  사용자가 직접 지운다).
+
+### 7.6 시험과 남은 일
+
+자동 시험(합성 소형 이미지, 임시 폴더의 일회용 키, ad-hoc 서명, 임시 대상만 씀):
+
+```bash
+cd plugin && HOME=$(mktemp -d) HERMES_HOME=$(mktemp -d) .venv/bin/python -m pytest -q -p no:cacheprovider ../scripts/package
+```
+
+AT05-PKG의 F(승인 누락·다른 버전·변조·구형/혼합 manifest·고정되지 않은 키·자체 해시 거절, 설치 후 훼손 차단)와 B(작업 중 교체 거절,
+모든 단계의 중단에서 이전 쌍 보존, 철회 재사용 거절, 재현 묶음 해시)를 덮는다. **AT05-PKG N은 자동화하지 않는다**: 릴리스 승인
+주체의 실제 승인 서명과 고정 인증서로 서명한 실물 묶음을 깨끗한 시험용 Mac에 표준 설치해야 하며, 그 결과가 없으면 AC05는 미충족이다.

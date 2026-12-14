@@ -1,0 +1,616 @@
+"""개발 작업의 유일한 진입점. 저장은 studio_jobs 표 하나이고 판정은 policy.authorize만 한다.
+
+대화 원문, 실제 저장소 이름·주소, 인증 정보는 저장하지 않는다. 연결부 결과를 확인하지 못하면
+자동으로 다시 보내지 않고, 소비된 승인은 어떤 경우에도 다시 실행하지 않는다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from ...errors import ApiError
+from ..consent import PUSH_FIELDS
+from ..guard import require
+from . import git
+from .policy import COMMANDS, Caller, authorize, capabilities
+
+REMOTE = "origin"
+APPROVAL_SECONDS = 30
+PREVIEW = 120
+SUMMARY = 200
+_COMMAND_HISTORY = 200
+_RUNNING = {"running"}
+_STATUS = {"initializing": "queued", "running": "running", "idle": "waiting", "error": "failed"}
+_TERMINAL = ("completed", "cancelled")
+
+_SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
+    server_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    developer TEXT NOT NULL,
+    beneficiary TEXT NOT NULL,
+    target TEXT NOT NULL,
+    title TEXT NOT NULL,
+    preview TEXT NOT NULL,
+    model TEXT,
+    reasoning TEXT,
+    state TEXT NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    session TEXT,
+    started INTEGER NOT NULL DEFAULT 0,
+    base TEXT,
+    paths TEXT NOT NULL,
+    conflict TEXT,
+    approval TEXT,
+    consumed TEXT NOT NULL DEFAULT '[]',
+    last_push TEXT,
+    push_state TEXT,
+    commands TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (server_id, job_id),
+    UNIQUE (server_id, request_id))"""
+
+
+def _canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _iso(seconds: float) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _unavailable() -> ApiError:
+    return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+
+
+def _call(fn, *args, **kwargs):
+    """연결부·주입 함수 호출. 판정 오류는 그대로, 그 밖의 실패는 503으로 닫는다."""
+    require(fn is not None, 503)
+    try:
+        return fn(*args, **kwargs)
+    except ApiError:
+        raise
+    except Exception:
+        raise _unavailable() from None
+
+
+def _attr(target, name):
+    return target.get(name) if isinstance(target, dict) else getattr(target, name, None)
+
+
+def _usage(value):
+    if not isinstance(value, dict):
+        return None
+    used, top = value.get("used"), value.get("max")
+    if type(used) is int and type(top) is int and 0 < top and 0 <= used <= top:
+        return {"used": used, "max": top}
+    return None
+
+
+def _models(catalog) -> list[dict]:
+    """연결부가 준 실제 목록을 계약 모양으로만 바꾼다. 형식이 틀린 항목은 버리고 채워 넣지 않는다."""
+    result = []
+    for item in catalog if isinstance(catalog, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        levels = [dict(id=r["id"], label=r["label"] if isinstance(r.get("label"), str) else r["id"])
+                  for r in item.get("reasoning") or [] if isinstance(r, dict) and isinstance(r.get("id"), str)]
+        default = item.get("default_reasoning")
+        result.append(dict(id=item["id"], label=item["label"] if isinstance(item.get("label"), str) else item["id"],
+                           reasoning=levels,
+                           default_reasoning=default if default in {r["id"] for r in levels} else None))
+    return result
+
+
+class JobService:
+    def __init__(self, db_path: Path, *, connector, targets: Callable[[], dict], inspect: Callable[..., list[str]],
+                 consent: Callable[[str, str, dict], bool], pusher: Callable[[dict], dict],
+                 guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time):
+        self.db_path = Path(db_path)
+        self.connector = connector
+        self.targets = targets
+        self.inspect = inspect
+        self.consent = consent
+        self.pusher = pusher
+        self.guest_tool = guest_tool
+        self.clock = clock
+        # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
+        self.read_head = git.head
+        self.read_changes = git.changes
+        self._guard = threading.Lock()
+        self._locks: dict[tuple, threading.Lock] = {}
+        self._pushing: set[tuple[str, str]] = set()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._txn() as db:
+            db.execute(_SCHEMA)
+
+    # ---- 저장 ----
+
+    @contextmanager
+    def _txn(self):
+        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None, check_same_thread=False)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+        finally:
+            db.close()
+
+    @contextmanager
+    def _lock(self, *key):
+        with self._guard:
+            lock = self._locks.setdefault(key, threading.Lock())
+        with lock:
+            yield
+
+    @staticmethod
+    def _row(db, server_id, *, job_id=None, request_id=None):
+        column, value = ("job_id", job_id) if job_id is not None else ("request_id", request_id)
+        row = db.execute(f"SELECT * FROM studio_jobs WHERE server_id=? AND {column}=?", (server_id, value)).fetchone()
+        if row is None:
+            return None
+        job = dict(row)
+        for key, empty in (("paths", []), ("approval", None), ("consumed", []), ("last_push", None),
+                           ("commands", {})):
+            job[key] = json.loads(job[key]) if job[key] else empty
+        return job
+
+    def _update(self, db, job, **values):
+        values.setdefault("updated_at", _iso(self.clock()))
+        for key in ("paths", "approval", "consumed", "last_push", "commands"):
+            if key in values and values[key] is not None:
+                values[key] = json.dumps(values[key], sort_keys=True)
+        sets = ",".join(f"{k}=?" for k in values)
+        db.execute(f"UPDATE studio_jobs SET {sets} WHERE server_id=? AND job_id=?",
+                   (*values.values(), job["server_id"], job["job_id"]))
+
+    def _load(self, caller, job_id):
+        with self._txn() as db:
+            job = self._row(db, caller.server_id, job_id=job_id)
+        require(job is not None, 404)
+        return job
+
+    # ---- 표시 ----
+
+    def _catalog(self) -> list[dict]:
+        try:
+            return _models(self.connector.catalog())
+        except Exception:
+            return []
+
+    def _live(self, job: dict) -> dict:
+        """저장 행에 연결부의 현재 상태를 더한다. 연결부를 읽지 못하면 unknown이다."""
+        view = dict(job, pushing=(job["server_id"], job["job_id"]) in self._pushing, snapshot=None)
+        if job["state"] in _TERMINAL or job["state"] == "paused":
+            return view
+        if job["session"] is None:
+            view["state"] = "queued"
+            return view
+        try:
+            snap = self.connector.snapshot(job["session"])
+        except Exception:
+            snap = None
+        if not isinstance(snap, dict) or not snap.get("exists"):
+            view["state"] = "unknown"
+            return view
+        view["snapshot"] = snap
+        state = _STATUS.get(snap.get("status"), "unknown")
+        view["state"] = "running" if snap.get("compacting") else state
+        return view
+
+    def _render(self, view: dict, models: list[dict]) -> dict:
+        snap = view.get("snapshot") or {}
+        workflow = None
+        if view["session"] and view["state"] not in _TERMINAL:
+            try:
+                flow = self.connector.workflow(view["session"])
+            except Exception:
+                flow = None
+            if isinstance(flow, dict) and isinstance(flow.get("id"), str):
+                workflow = flow["id"]
+        model = snap.get("model") if isinstance(snap.get("model"), str) else view["model"]
+        reasoning = snap.get("reasoning") if isinstance(snap.get("reasoning"), str) else view["reasoning"]
+        return dict(
+            job_id=view["job_id"], request_id=view["request_id"], revision=view["revision"],
+            developer=view["developer"], beneficiary=view["beneficiary"], target=view["target"],
+            title=view["title"], preview=view["preview"], state=view["state"],
+            busy=view["state"] in ("queued", "running") and view["session"] is not None,
+            completed=view["state"] == "completed",
+            capabilities=[c for c in capabilities(view) if c != "compact" or self._compactable()],
+            model=model, reasoning=reasoning, models=models, usage=_usage(snap.get("usage")),
+            session=view["session"], workflow=workflow, conflict=view["conflict"], updated_at=view["updated_at"])
+
+    def _compactable(self) -> bool:
+        """연결부가 실제로 확인된 압축 경로를 밝힌 경우에만 압축을 내놓는다."""
+        try:
+            return getattr(self.connector, "supports_compact", False) is True
+        except Exception:
+            return False
+
+    def _job(self, job: dict) -> dict:
+        return self._render(self._live(job), self._catalog())
+
+    # ---- 공용 진입점 ----
+
+    def command(self, caller: Caller, body: dict) -> dict:
+        require(isinstance(body, dict) and body.get("command") in COMMANDS)
+        return getattr(self, "_cmd_" + body["command"])(caller, body)
+
+    def _targets(self) -> dict:
+        try:
+            value = self.targets()
+        except Exception:
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _target(self, targets, key):
+        target = targets.get(key)
+        checkout, branch = _attr(target, "checkout"), _attr(target, "branch") or "main"
+        paths = _attr(target, "paths") or ()
+        require(isinstance(checkout, str) and os.path.isabs(checkout) and isinstance(branch, str), 403)
+        return checkout, branch, tuple(paths)
+
+    # ---- 생성·목록·상태 ----
+
+    def _cmd_create(self, caller, body):
+        targets = self._targets()
+        authorize(caller, None, "create", body, targets)
+        request = dict(command="create", developer=body["developer"], beneficiary=body["beneficiary"],
+                       target=body["target"], title=body["title"], prompt=body["prompt"],
+                       model=body.get("model"), reasoning=body.get("reasoning"))
+        digest = _sha(request)
+        with self._txn() as db:
+            existing = self._row(db, caller.server_id, request_id=body["request_id"])
+        if existing is not None:
+            require(existing["digest"] == digest, 409)
+            require(existing["developer"] in caller.profiles, 403)
+        checkout, branch, paths = self._target(targets, body["target"])
+        with self._lock("create", caller.server_id, body["request_id"]):
+            with self._txn() as db:
+                job = self._row(db, caller.server_id, request_id=body["request_id"])
+                if job is None:
+                    models = self._catalog()
+                    require(models, 503)
+                    self._check_model(models, body.get("model"), body.get("reasoning"))
+                    require(os.path.isdir(checkout), 503)
+                    now = _iso(self.clock())
+                    job_id = "job_" + secrets.token_hex(16)
+                    db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision,
+                        developer, beneficiary, target, title, preview, model, reasoning, state, paths, base,
+                        updated_at) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?)""",
+                               (caller.server_id, job_id, body["request_id"], digest, body["developer"],
+                                body["beneficiary"], body["target"], body["title"].strip(),
+                                body["prompt"].strip()[:PREVIEW], body.get("model"), body.get("reasoning"),
+                                json.dumps(list(paths)), self.read_head(checkout, branch), now))
+                    job = self._row(db, caller.server_id, job_id=job_id)
+                require(job["digest"] == digest, 409)
+            if job["state"] == "active" and not job["started"]:
+                job = self._start(job, body, checkout)
+        return {"job": self._job(job)}
+
+    def _check_model(self, models, model, reasoning):
+        if model is None:
+            require(reasoning is None or any(reasoning in {r["id"] for r in m["reasoning"]} for m in models))
+            return
+        chosen = next((m for m in models if m["id"] == model), None)
+        require(chosen is not None)
+        require(reasoning is None or reasoning in {r["id"] for r in chosen["reasoning"]})
+
+    def _message_id(self, server_id, *parts):
+        return "hejo-" + _sha([server_id, *parts])[:32]
+
+    def _start(self, job, body, checkout):
+        """세션 생성(첫 요청 없음) → 첫 요청 한 번. 같은 request_id로 다시 와도 연결부의 중복 방지 키로 닫힌다."""
+        if job["session"] is None:
+            tool = _call(self.guest_tool, dict(job_id=job["job_id"], target=job["target"], paths=list(job["paths"])))
+            result = _call(self.connector.ensure_session, job["request_id"], cwd=checkout, title=job["title"],
+                           model=job["model"], reasoning=job["reasoning"], guest_tool=tool)
+            require(isinstance(result, dict) and isinstance(result.get("session"), str) and result["session"], 503)
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current["session"] in (None, result["session"]), 503)
+                self._update(db, current, session=result["session"])
+                job = self._row(db, job["server_id"], job_id=job["job_id"])
+        _call(self.connector.send, job["session"], body["prompt"],
+              message_id=self._message_id(job["server_id"], "create", job["request_id"]),
+              model=job["model"], reasoning=job["reasoning"])
+        with self._txn() as db:
+            self._update(db, job, started=1)
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _cmd_list(self, caller, body):
+        authorize(caller, None, "list", body, self._targets())
+        with self._txn() as db:
+            rows = db.execute("""SELECT job_id FROM studio_jobs WHERE server_id=? AND developer=?
+                ORDER BY updated_at DESC, job_id""", (caller.server_id, body["developer"])).fetchall()
+            jobs = [self._row(db, caller.server_id, job_id=r["job_id"]) for r in rows]
+        models = self._catalog()
+        return {"items": [self._render(self._live(job), models) for job in jobs], "models": models}
+
+    def _cmd_status(self, caller, body):
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        view = self._live(job) if job else None
+        authorize(caller, view, "status", body, self._targets())
+        timeline = []
+        if job["session"]:
+            items = _call(self.connector.timeline, job["session"])
+            require(isinstance(items, list), 503)
+            for item in items:
+                if isinstance(item, dict) and type(item.get("seq")) is int:
+                    timeline.append(dict(seq=item["seq"], kind=str(item.get("kind") or ""),
+                                         actor=item.get("actor") if item.get("actor") in ("user", "parent", "child")
+                                         else "parent", summary=str(item.get("summary") or "")[:SUMMARY]))
+        changes = {"files": [], "commits": []}
+        target = self._targets().get(job["target"])
+        if target is not None:
+            checkout, branch, _ = self._target(self._targets(), job["target"])
+            commit = self.read_head(checkout, branch)
+            if commit and commit != job["base"]:
+                found = self.read_changes(checkout, job["base"], commit)
+                changes = {"files": found["files"], "commits": found["commits"]}
+        return {"job": self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
+
+    # ---- 상태를 바꾸는 명령 ----
+
+    def _replay(self, caller, body, command, extra=None):
+        """같은 request_id의 같은 명령은 한 번만 수행한다. 다른 본문은 409."""
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        digest = _sha(dict(command=command, job_id=body.get("job_id"), **(extra or {})))
+        if job is not None:
+            seen = job["commands"].get(body.get("request_id"))
+            if seen is not None:
+                require(seen["digest"] == digest, 409)
+                view = self._live(job)
+                if seen["status"] == "done":
+                    # 이미 끝난 요청은 다시 수행하지 않고 현재 작업을 돌려준다. 호출자 배정만 다시 본다.
+                    authorize(caller, view, "status", dict(command="status", job_id=job["job_id"]), self._targets())
+                    return job, digest, seen
+                # 끝나지 않은 요청은 당시 revision으로 다시 판정받는다(배정·대상·상태 재검사는 그대로).
+                authorize(caller, dict(view, revision=seen["revision"]), command, body, self._targets())
+                return job, digest, seen
+        view = self._live(job) if job else None
+        authorize(caller, view, command, body, self._targets())
+        return job, digest, None
+
+    def _record(self, db, job, request_id, digest, status, revision):
+        commands = dict(job["commands"])
+        commands[request_id] = dict(digest=digest, status=status, revision=revision, at=self.clock())
+        if len(commands) > _COMMAND_HISTORY:
+            for key in sorted(commands, key=lambda k: commands[k]["at"])[:len(commands) - _COMMAND_HISTORY]:
+                del commands[key]
+        return commands
+
+    def _mutate(self, caller, body, command, act, *, extra=None, values=None):
+        """판정 → 명령 기록(대기) → 연결부 호출 → 완료 기록과 revision+1. 실패하면 상태를 바꾸지 않는다."""
+        with self._lock("job", caller.server_id, body.get("job_id")):
+            job, digest, seen = self._replay(caller, body, command, extra)
+            if seen is not None and seen["status"] == "done":
+                return {"job": self._job(job)}
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                require(current["revision"] == job["revision"], 409)
+                if seen is None:
+                    self._update(db, current, commands=self._record(db, current, body["request_id"], digest,
+                                                                    "pending", current["revision"]))
+            if act is not None:
+                act(job)
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                commands = self._record(db, current, body["request_id"], digest, "done",
+                                        current["commands"][body["request_id"]]["revision"])
+                self._update(db, current, revision=current["revision"] + 1, commands=commands, **(values or {}))
+                job = self._row(db, caller.server_id, job_id=job["job_id"])
+        return {"job": self._job(job)}
+
+    def _cmd_message(self, caller, body):
+        extra = dict(text=body.get("text"), model=body.get("model"), reasoning=body.get("reasoning"))
+
+        def act(job):
+            models = self._catalog()
+            require(models, 503)
+            self._check_model(models, body.get("model"), body.get("reasoning"))
+            _call(self.connector.send, job["session"], body["text"],
+                  message_id=self._message_id(job["server_id"], "message", job["job_id"], body["request_id"]),
+                  model=body.get("model"), reasoning=body.get("reasoning"))
+
+        values = {k: body[k] for k in ("model", "reasoning") if body.get(k) is not None}
+        return self._mutate(caller, body, "message", act, extra=extra, values=values)
+
+    def _cmd_pause(self, caller, body):
+        return self._mutate(caller, body, "pause", lambda job: _call(self.connector.interrupt, job["session"]),
+                            values=dict(state="paused"))
+
+    def _cmd_resume(self, caller, body):
+        return self._mutate(caller, body, "resume", None, values=dict(state="active"))
+
+    def _cmd_cancel(self, caller, body):
+        def act(job):
+            if job["session"] and self._live(job)["state"] in ("queued", "running"):
+                _call(self.connector.interrupt, job["session"])
+
+        return self._mutate(caller, body, "cancel", act, values=dict(state="cancelled", approval=None))
+
+    def _cmd_compact(self, caller, body):
+        def act(job):
+            # 판정 직후 다시 유휴인지 확인하고 요청마다 한 번만 보낸다.
+            require(self._compactable(), 409)
+            require(self._live(job)["state"] == "waiting", 409)
+            _call(self.connector.compact, job["session"],
+                  message_id=self._message_id(job["server_id"], "compact", job["job_id"], body["request_id"]))
+
+        return self._mutate(caller, body, "compact", act)
+
+    def _cmd_complete(self, caller, body):
+        return self._mutate(caller, body, "complete", None, values=dict(state="completed", completed=1, approval=None))
+
+    def _cmd_reopen(self, caller, body):
+        return self._mutate(caller, body, "reopen", None,
+                            values=dict(state="active", completed=0, push_state=None, approval=None))
+
+    # ---- 푸시 준비·재확인·실행 ----
+
+    def _others(self, db, job, checkout, targets):
+        rows = db.execute("""SELECT job_id, target FROM studio_jobs WHERE server_id=? AND job_id<>?
+            AND state NOT IN ('completed','cancelled')""", (job["server_id"], job["job_id"])).fetchall()
+        result = []
+        for row in rows:
+            other = targets.get(row["target"])
+            if _attr(other, "checkout") == checkout:
+                result.append(checkout)
+        return result
+
+    def _review(self, job, targets, db):
+        """정책·충돌·검증을 다시 계산한다. 아무것도 보내지 않는다."""
+        checkout, branch, paths = self._target(targets, job["target"])
+        commit = self.read_head(checkout, branch)
+        require(commit is not None, 409)
+        base = job["base"] or ""
+        conflicts = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=REMOTE,
+                          others=self._others(db, job, checkout, targets))
+        require(isinstance(conflicts, list) and all(isinstance(c, str) for c in conflicts), 503)
+        found = self.read_changes(checkout, job["base"], commit)
+        inside = all(not paths or any(f == p or f.startswith(p.rstrip("/") + "/") for p in paths)
+                     for f in found["files"])
+        checks = [dict(name="policy", passed=True), dict(name="conflicts", passed=not conflicts),
+                  dict(name="paths", passed=found["ok"] and inside),
+                  dict(name="changes", passed=found["ok"] and bool(found["commits"]))]
+        review = dict(target=job["target"], remote=REMOTE, branch=branch, commit=commit, base=base,
+                      files=found["files"], summary=f"커밋 {len(found['commits'])}개, 파일 {len(found['files'])}개",
+                      checks=checks, conflicts=sorted(set(conflicts)))
+        review["checks_sha256"] = _sha({k: review[k] for k in ("target", "remote", "branch", "commit", "base",
+                                                               "files", "checks", "conflicts")})
+        return review
+
+    @staticmethod
+    def _seal(values: dict) -> str:
+        return _sha({k: values[k] for k in ("target", "remote", "branch", "commit", "base", "checks_sha256",
+                                            "revision")})
+
+    def _cmd_prepare_push(self, caller, body):
+        with self._lock("job", caller.server_id, body.get("job_id")):
+            job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+            targets = self._targets()
+            authorize(caller, self._live(job) if job else None, "prepare_push", body, targets)
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                require(current["revision"] == job["revision"] and current["push_state"] is None, 409)
+                review = self._review(current, targets, db)
+                now = self.clock()
+                approval = dict(review, approval_id="apr_" + secrets.token_hex(16), revision=current["revision"],
+                                expires=now + APPROVAL_SECONDS, request_id=body["request_id"])
+                approval["seal"] = self._seal(approval)
+                self._update(db, current, approval=approval,
+                             conflict=review["conflicts"][0] if review["conflicts"] else None)
+                job = self._row(db, caller.server_id, job_id=job["job_id"])
+        push = {k: review[k] for k in ("target", "remote", "branch", "commit", "base", "files", "summary", "checks",
+                                       "checks_sha256", "conflicts")}
+        push.update(approval_id=approval["approval_id"], expires_at=_iso(approval["expires"]))
+        return {"job": self._job(job), "push": push}
+
+    def _cmd_recheck(self, caller, body):
+        with self._lock("job", caller.server_id, body.get("job_id")):
+            job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+            targets = self._targets()
+            authorize(caller, self._live(job) if job else None, "recheck", body, targets)
+            last = job["last_push"] or {}
+            state = "unknown"
+            target = targets.get(job["target"])
+            if target is not None and last.get("commit"):
+                checkout, _, paths = self._target(targets, job["target"])
+                try:
+                    codes = self.inspect(checkout, last["branch"], last["commit"], list(paths), remote=last["remote"])
+                except Exception:
+                    codes = None
+                if isinstance(codes, list):
+                    if "not_a_repository" in codes or "remote_unknown" in codes or "wrong_branch" in codes:
+                        state = "unknown"
+                    elif "remote_moved" in codes:
+                        state = "not_pushed"
+                    elif last.get("base"):
+                        state = "pushed"
+                    # 기준이 없는 최초 커밋은 원격 반영과 실패를 구분할 수 없어 불명으로 둔다.
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                require(current["push_state"] == "unknown", 409)
+                if state == "pushed":
+                    self._update(db, current, push_state="pushed", state="completed", completed=1, approval=None,
+                                 revision=current["revision"] + 1)
+                elif state == "not_pushed":
+                    # 기존 승인은 폐기한다. 다시 하려면 새 준비와 새 사용자 확인이 필요하다.
+                    self._update(db, current, push_state=None, approval=None, revision=current["revision"] + 1)
+                job = self._row(db, caller.server_id, job_id=job["job_id"])
+        return {"job": self._job(job), "push": {"state": state, "commit": last.get("commit")}}
+
+    def push(self, caller: Caller, body: dict) -> dict:
+        """사용자 확인 일회 동의를 소비한 경우에만 pusher를 정확히 한 번 부른다."""
+        # 정확히 계약 필드만 받는다. 승인 여부 같은 필드가 하나라도 있으면 422다.
+        require(isinstance(body, dict) and set(body) == PUSH_FIELDS and isinstance(body["job_id"], str))
+        key = (caller.server_id, body["job_id"])
+        with self._lock("job", *key):
+            job = self._load(caller, body["job_id"])
+            targets = self._targets()
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                view = self._live(current)
+                if body["approval_id"] in current["consumed"]:
+                    # 소비된 승인은 어떤 경우에도 다시 실행하지 않는다. 미배정이면 403이 먼저다.
+                    authorize(caller, view, "status", dict(command="status", job_id=current["job_id"]), targets)
+                    require(False, 409)
+                authorize(caller, view, "push", body, targets)
+                approval = current["approval"]
+                require(approval is not None and approval["approval_id"] == body["approval_id"], 403)
+                require(self.clock() < approval["expires"], 403)
+                require(self._seal(body) == approval["seal"], 403)
+                review = self._review(current, targets, db)
+                require(review["commit"] == approval["commit"] and review["base"] == approval["base"], 409)
+                require(not review["conflicts"] and all(c["passed"] for c in review["checks"]), 409)
+                require(review["checks_sha256"] == approval["checks_sha256"], 409)
+                change = {k: body[k] for k in ("job_id", "request_id", "approval_id", "target", "remote", "branch",
+                                               "commit", "base", "checks_sha256", "revision")}
+                require(_call(self.consent, current["developer"], "push", change) is True, 403)
+                last = {k: approval[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
+                self._update(db, current, approval=None, consumed=current["consumed"] + [approval["approval_id"]],
+                             push_state="unknown", last_push=last, conflict=None, revision=current["revision"] + 1)
+                checkout, branch, _ = self._target(targets, job["target"])
+            with self._guard:
+                self._pushing.add(key)
+            try:
+                try:
+                    result = self.pusher(dict(job_id=job["job_id"], approval_id=approval["approval_id"],
+                                              target=job["target"], remote=approval["remote"], branch=branch,
+                                              commit=approval["commit"], base=approval["base"], checkout=checkout))
+                except Exception:
+                    result = None
+                pushed = (isinstance(result, dict) and result.get("state") == "pushed"
+                          and result.get("commit") == approval["commit"])
+                with self._txn() as db:
+                    current = self._row(db, caller.server_id, job_id=job["job_id"])
+                    if pushed:
+                        self._update(db, current, push_state="pushed", state="completed", completed=1)
+                    job = self._row(db, caller.server_id, job_id=job["job_id"])
+            finally:
+                with self._guard:
+                    self._pushing.discard(key)
+        return {"job": self._job(job), "push": {"state": "pushed" if pushed else "unknown",
+                                                "commit": approval["commit"]}}

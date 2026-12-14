@@ -1,0 +1,36 @@
+import HejoCore
+
+/// 설정 화면의 현재 서버 연결을 요청마다 다시 얻어 `ServerStudioSessionClient`로 넘긴다.
+/// 연결이 없거나 담당·서버가 바뀐 중이면 아무것도 보내지 않고 결과 불명 오류를 낸다(같은 request_id를 남긴다).
+struct SettingsStudioSessionClient: StudioSessionClient {
+    let resolve: @Sendable () async -> PluginClient?
+
+    init(resolve: @escaping @Sendable () async -> PluginClient?) { self.resolve = resolve }
+
+    @MainActor init(model: AgentSettingsModel) {
+        resolve = { [weak model] in await model?.studioClient() }
+    }
+
+    private func server() async throws -> ServerStudioSessionClient {
+        guard let client = await resolve() else { throw HejoError.unexpected("개발 서버 연결 없음") }
+        return ServerStudioSessionClient(server: client)
+    }
+
+    func jobs(developer: String) async throws -> [StudioDevJob] { try await server().jobs(developer: developer) }
+    func catalog(developer: String) async throws -> [StudioDevModel] { try await server().catalog(developer: developer) }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        try await server().create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                  title: title, prompt: prompt, model: model, reasoning: reasoning)
+    }
+    func status(jobID: String) async throws -> StudioDevStatus { try await server().status(jobID: jobID) }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
+    }
+    func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        try await server().compact(requestID: requestID, job: job)
+    }
+    func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        try await server().control(command, requestID: requestID, job: job)
+    }
+}

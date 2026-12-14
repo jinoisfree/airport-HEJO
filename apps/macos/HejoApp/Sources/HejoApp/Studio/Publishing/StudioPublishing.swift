@@ -4,6 +4,9 @@ import SwiftUI
 import HejoCore
 
 struct StudioPublication: Equatable, Sendable {
+    /// 논리 대상 키(tool, skill). 화면에는 StudioTargets.label만 쓴다.
+    let target: String
+    /// 소유자 정책에서 읽은 실제 저장소 이름. 로컬 작업 사본 폴더 이름으로만 쓴다.
     let repository: String
     let remote: String
     let commit: String
@@ -15,11 +18,15 @@ struct StudioPublication: Equatable, Sendable {
     }
 }
 
+/// 로컬 git·gh는 조회·검사·후보 커밋 작성에만 쓴다. 이 형식에는 원격으로 보내는(push) 경로가 없다.
+/// 실제 푸시는 서버의 /studio/jobs/push와 사용자 최종 버튼의 일회 동의로만 일어난다.
 struct StudioPublisher: Sendable {
-    enum Block: Error { case unavailable, privacy, scope, changed, destination }
+    enum Block: Error { case unavailable, privacy, scope, changed, destination, policy }
     typealias Command = @Sendable (URL, [String]) throws -> Data
     let root: URL
     let owner: String
+    /// 논리 키(tool, skill) → 소유자 정책의 실제 저장소 이름. 없으면 Block.policy로 차단한다.
+    var targets: [String: String] = [:]
     var run: Command = Self.command
     var effectiveURL: @Sendable (URL, Bool) throws -> Data = { folder, push in
         try Self.readEffectiveURL(folder, push: push, environment: ProcessInfo.processInfo.environment)
@@ -55,7 +62,24 @@ struct StudioPublisher: Sendable {
         return try execute(folder, args, environment: environment)
     }
 
+    /// 원격에 쓰는 명령은 실행하지 않는다. gh는 GET 조회와 repo view만, git은 전송 명령을 거절한다.
+    static func readOnly(_ args: [String]) -> Bool {
+        guard let tool = args.first, args.count > 1 else { return false }
+        switch tool {
+        case "git":
+            let verb = args[1]
+            return !["push", "send-pack", "http-push", "receive-pack", "fetch", "pull", "clone", "submodule",
+                     "-c", "--exec-path", "-C", "--git-dir", "--work-tree"].contains(verb)
+                && !verb.hasPrefix("-") && !args.dropFirst().contains("push")
+        case "gh":
+            return args.prefix(4) == ["gh", "api", "--method", "GET"] || args.prefix(3) == ["gh", "repo", "view"]
+        default:
+            return false
+        }
+    }
+
     private static func execute(_ folder: URL, _ args: [String], environment: [String: String]) throws -> Data {
+        guard readOnly(args) else { throw Block.scope }
         let task = Process(), pipe = Pipe()
         task.executableURL = URL(fileURLWithPath: args[0] == "gh" ? "/opt/homebrew/bin/gh" : "/usr/bin/git")
         task.arguments = Array(args.dropFirst())
@@ -82,10 +106,29 @@ struct StudioPublisher: Sendable {
     }
 
     /// 소유자 이름은 번들·설정에 넣지 않고 로그인된 계정과 두 원격을 대조한다.
-    static func local(root: URL) throws -> Self {
+    /// 실제 저장소 이름은 소스에 두지 않고 소유자 관리 정책(StudioTargetDirectory)에서만 읽는다.
+    static func local(root: URL, directory: any StudioTargetDirectory = StudioTargets.directory) throws -> Self {
+        let targets = StudioTargets.packageKeys.reduce(into: [String: String]()) { $0[$1] = directory.repositoryName(for: $1) }
+        let publisher = Self(root: root, owner: "", targets: targets)
+        _ = try publisher.packageTargets()
         let data = try command(root, ["gh", "api", "--method", "GET", "user", "--jq", ".login"])
         let login = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
-        return Self(root: root, owner: login)
+        return Self(root: root, owner: login, targets: targets)
+    }
+
+    /// 두 비공개 패키지 대상(skill, tool 순)의 실제 저장소 이름. 하나라도 없거나 겹치면 차단한다.
+    func packageTargets() throws -> [(key: String, repository: String)] {
+        let pairs = try StudioTargets.packageKeys.map { key in
+            guard let name = targets[key], StudioTargets.isRepositoryName(name) else { throw Block.policy }
+            return (key: key, repository: name)
+        }
+        guard Set(pairs.map(\.repository)).count == pairs.count else { throw Block.policy }
+        return pairs
+    }
+
+    func repository(for key: String) throws -> String {
+        guard let pair = try packageTargets().first(where: { $0.key == key }) else { throw Block.scope }
+        return pair.repository
     }
 
     static func inspect(_ data: Data) throws {
@@ -192,7 +235,6 @@ struct StudioPublisher: Sendable {
         return (kind, SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
     }
 
-    static let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
     private static var repositories: URL {
         URL.applicationSupportDirectory.appending(path: "HEJO/Studio/Repositories")
     }
@@ -200,7 +242,7 @@ struct StudioPublisher: Sendable {
     func prepare(_ files: [String: Data], candidate: String? = nil) throws -> StudioPublication {
         guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
         let (kind, digest) = try Self.artifact(files)
-        guard let name = Self.destinations[kind] else { throw Block.scope }
+        let name = try repository(for: kind)
         let folder = root.appendingPathComponent(name)
         func git(_ args: String...) throws -> Data { try run(folder, ["git"] + args) }
         if let candidate, candidate.wholeMatch(of: /[a-f0-9]{40}/) == nil { throw Block.scope }
@@ -215,12 +257,12 @@ struct StudioPublisher: Sendable {
         if let candidate, commit != candidate { throw Block.changed }
         _ = try history(folder, kind: kind, commit: commit, expected: files)
         var remote = ""
-        for repo in Self.destinations.values.sorted() {
-            let address = try verify(repo)
-            if repo == name { remote = address }
+        for target in try packageTargets() {
+            let address = try verify(target.repository)
+            if target.key == kind { remote = address }
         }
         guard try head() == commit else { throw Block.changed }
-        return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest,
+        return StudioPublication(target: kind, repository: name, remote: remote, commit: commit, sha256: digest,
                                  pending: candidate != nil)
     }
 
@@ -321,16 +363,18 @@ struct StudioPublisher: Sendable {
 
     func catalogSnapshot() throws -> StudioDevelopmentBase {
         var items = [StudioPackage]()
+        // heads의 키는 논리 대상(tool, skill)이다.
         var heads = [(String, String?)]()
-        for (kind, name) in Self.destinations.sorted(by: { $0.key < $1.key }) {
+        let targets = try packageTargets()
+        for (kind, name) in targets {
             try Task.checkCancellation()
             let head = try remoteHead(name)
-            heads.append((name, head))
+            heads.append((kind, head))
             if let head {
                 items += try history(root.appendingPathComponent(name), kind: kind, commit: head, expected: nil)
             }
         }
-        for (name, head) in heads {
+        for ((_, name), (_, head)) in zip(targets, heads) {
             guard try remoteHead(name) == head else { throw Block.changed }
         }
         return StudioDevelopmentBase(packages: items, owner: owner,
@@ -416,7 +460,9 @@ struct StudioPublishingView: View {
                         switch result {
                         case .success(let checked):
                             self.snapshot = checked
-                            status = "\(checked.remote) · main · \(checked.commit)\nSHA-256  \(checked.sha256)\n검사 통과 · 공식 승인 플러그인 연결을 확인할 수 없어 미전송"
+                            status = "\(StudioTargets.label(for: checked.target) ?? checked.target) · \(checked.remote) · main · \(checked.commit)\nSHA-256  \(checked.sha256)\n검사 통과 · 공식 승인 플러그인 연결을 확인할 수 없어 미전송"
+                        case .failure(StudioPublisher.Block.policy):
+                            status = "소유자 정책에 게시 대상 저장소가 지정되지 않아 게시를 차단했어요."
                         case .failure(StudioPublisher.Block.destination):
                             status = "Git의 실제 조회 또는 푸시 주소가 지정된 저장소와 달라 게시를 차단했어요."
                         case .failure(StudioPublisher.Block.changed):

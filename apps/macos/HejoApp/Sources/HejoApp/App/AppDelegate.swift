@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onMenuBarChange: nil,
             updater: updater,
             studioConsentProvider: { StudioRuntimeTrust.session() })
+        // 대상 저장소의 실제 이름은 관리자 소유 정책 파일에서만 읽는다. 없으면 게시 동작이 사유와 함께 막힌다.
+        StudioTargets.configure(StudioPolicyTargetDirectory(file: URL(fileURLWithPath:
+            "/private/var/db/hejo-studio/\(geteuid())/Targets/targets.json")))
         let context = SettingsContext(environment)
         settingsContext = context
         terminal.bindSettings(context, open: { [weak pet] in pet?.openTerminal() })

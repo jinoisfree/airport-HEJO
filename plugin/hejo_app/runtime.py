@@ -198,6 +198,9 @@ def _attach_local_studio(runtime: Runtime) -> None:
     studio.consent = _local_studio_consent
     studio.verified = packages.verified
     studio.execute = packages.execute
+    from .studio.service import build_jobs
+
+    runtime.service.studio_jobs = build_jobs(runtime.service.store.path, _local_studio_consent)
 
 
 def get_runtime() -> Runtime:

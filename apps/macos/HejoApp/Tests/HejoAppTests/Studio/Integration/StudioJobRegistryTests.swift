@@ -1,92 +1,185 @@
+import Darwin
 import Foundation
+import StudioIPC
 import Testing
 @testable import HejoApp
 
+/// 작업 VM 헬퍼 대신 통로 규약만 말하는 임시 자식. 실제 VM·서명은 쓰지 않는다.
 struct StudioJobRegistryTests {
-    private func job(_ id: UUID = UUID(), text: String = "검토") -> StudioJob {
-        StudioJob(id: id, phase: "test", prompt: text, model: "fixture",
-                  reasoning: "medium", mode: "read-only", files: ["src/a.py": Data([1])])
+    private let launch = StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src/a.py", "a2": "src/b.py"])
+
+    private final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: T
+        init(_ value: T) { stored = value }
+        var value: T { lock.withLock { stored } }
+        func update(_ change: (inout T) -> Void) { lock.withLock { change(&stored) } }
     }
 
-    // 임시 자식은 입력을 실행하지 않고, 수신한 프레임으로만 고정 응답을 만든다.
-    private func peer(_ fault: String) -> Process {
+    private func helper(_ mode: String, report: URL? = nil) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.environment = [:]
         process.arguments = ["-IB", "-c", #"""
-        import hashlib, json, os, signal, socket, sys, uuid
-        signal.alarm(8)
+        import json, signal, socket, struct, sys, time
+        signal.alarm(20)
+        mode, report = sys.argv[1], sys.argv[2]
         sock = socket.socket(fileno=0)
-        source = sock.makefile('rb')
-        fault = sys.argv[1]
-        data = source.read(int.from_bytes(source.read(4), 'big'))
-        key = json.loads(data)['id']
-        digest = hashlib.sha256(data).digest()
-        body = json.dumps(dict(id=key, passed=True, output='done', files={})).encode()
-        frame = digest + hashlib.sha256(body).digest() + len(body).to_bytes(4,'big') + body
-        if fault == 'gone':
+        def readn(n):
+            data = b''
+            while len(data) < n:
+                chunk = sock.recv(n - len(data))
+                if not chunk:
+                    sys.exit(3)
+                data += chunk
+            return data
+        def recv():
+            return json.loads(readn(struct.unpack('!I', readn(4))[0]))
+        def send(obj):
+            body = json.dumps(obj, separators=(',', ':')).encode()
+            sock.sendall(struct.pack('!I', len(body)) + body)
+        start = recv()
+        assert start['kind'] == 'start' and start['job'] == 'job-1', start
+        if mode == 'gone':
             sys.exit(1)
-        if fault == 'ok':
-            os.write(1,frame)
-            assert source.read(1) == b'\0'
-        else:
-            os.write(1,frame[:20])
-            os.close(1)
-            assert source.read(49) == b'\1' + uuid.UUID(key).bytes + digest
-            if fault == 'input':
-                frame = bytes(32) + frame[32:]
-            if fault == 'output':
-                frame = frame[:32] + bytes(32) + frame[64:]
-            sock.sendall(frame)
-            if fault == 'exit':
-                sys.exit(1)
-        """#, fault]
+        if mode == 'stubborn':
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        send({'kind': 'observed', 'line': '{"seq":0}'})
+        send({'kind': 'ready'})
+        if mode == 'crash':
+            sys.exit(1)
+        if mode == 'resolve':
+            caller = {'job': start['job'], 'generation': start['generation'], 'session': 'agent-1', 'toolUse': 't1'}
+            send({'kind': 'resolve', 'seq': 1, 'caller': caller})
+            send({'kind': 'resolve', 'seq': 2, 'caller': dict(caller, generation='g0', toolUse='t2')})
+            send({'kind': 'resolve', 'seq': 3, 'caller': dict(caller, toolUse='t3')})
+            send({'kind': 'exported', 'assignment': 'a1', 'sha256': '0' * 64, 'content': 'x'})
+            answers = {}
+            while len(answers) < 3:
+                message = recv()
+                answers[message['seq']] = message.get('assignment')
+            with open(report, 'w') as handle:
+                json.dump(answers, handle)
+        message = recv()
+        assert message['kind'] == 'stop', message
+        if mode == 'stubborn':
+            while True:
+                time.sleep(1)
+        send({'kind': 'ended', 'reason': 'stopped'})
+        """#, mode, report?.path ?? "-"]
         return process
     }
 
-    @Test(arguments: ["ok", "recover", "input", "output", "gone", "exit", "expired", "changed", "cancel"])
-    func oneProcessOneResult(_ fault: String) async throws {
-        let registry = StudioJobRegistry(grace: fault == "expired" ? .zero : .seconds(5))
-        let request = job()
-        let process = peer(fault)
-        let digest = try request.inputHash()
-        if fault == "ok" {
-            let result = try await registry.execute(request, process: process)
-            #expect(result.id == request.id && result.output == "done")
-        } else {
-            do {
-                _ = try await registry.execute(request, process: process)
-                Issue.record("끊긴 응답을 성공으로 처리함")
-            } catch let error as URLError {
-                #expect(error.code == .networkConnectionLost)
-            }
-            let key = fault == "changed" ? try job(request.id, text: "변경").inputHash() : digest
-            let foreign = try? await registry.recover(id: UUID(), inputHash: digest)
-            #expect(foreign == nil)
-            let restore = Task {
-                if fault == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
-                return try await registry.recover(id: request.id, inputHash: key)
-            }
-            let restored = try? await restore.value
-            if fault == "recover" {
-                #expect(restored?.id == request.id && restored?.output == "done")
-            } else { #expect(restored == nil) }
+    private func gone(_ process: Process) -> Bool {
+        process.processIdentifier > 0 && !process.isRunning && kill(process.processIdentifier, 0) != 0
+    }
+
+    @Test func resolvesOnlyCurrentGenerationAndAssignedIDs() async throws {
+        let registry = StudioJobRegistry(grace: .seconds(2))
+        let report = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: report) }
+        let asked = Box<[StudioToolCaller]>([])
+        let events = Box<[StudioJobEvent]>([])
+        let process = helper("resolve", report: report)
+        try await registry.start(launch, process: process, resolve: { caller in
+            asked.update { $0.append(caller) }
+            return caller.toolUse == "t1" ? "a2" : "z9"
+        }, events: { event in events.update { $0.append(event) } })
+        #expect(await registry.generation(of: "job-1") == "g1")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while (try? Data(contentsOf: report)) == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
         }
-        let repeated = try? await registry.recover(id: request.id, inputHash: digest)
-        #expect(repeated == nil)
-        let duplicate = peer("ok")
-        let second = try? await registry.execute(job(request.id, text: "다른 입력"), process: duplicate)
-        #expect(second == nil && duplicate.processIdentifier == 0)
+        let answers = try JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any]
+        // t1: 판별기가 배정된 a2를 줌. t2: 옛 세대라 판별기에 묻지도 않음. t3: 배정에 없는 ID라 거절.
+        #expect(answers?["1"] as? String == "a2")
+        #expect(answers?["2"] is NSNull && answers?["3"] is NSNull)
+        #expect(asked.value.map(\.toolUse).sorted() == ["t1", "t3"])
+        await registry.stop(job: "job-1")
+        #expect(gone(process))
+        #expect(await registry.running.isEmpty)
+        #expect(events.value.contains(.observed(#"{"seq":0}"#)))
+        #expect(events.value.contains(.exported(assignment: "a1", sha256: String(repeating: "0", count: 64), content: "x")))
+        #expect(events.value.last == .ended("stopped"))
+    }
+
+    @Test(arguments: ["gone", "crash", "stubborn", "revoke", "generation", "appExit", "sameGeneration"])
+    func lifecycleMatrix(_ fault: String) async throws {
+        let registry = StudioJobRegistry(grace: .milliseconds(300), readyTimeout: .seconds(10))
+        let events = Box<[StudioJobEvent]>([])
+        let process = helper(fault == "gone" || fault == "crash" || fault == "stubborn" ? fault : "idle")
+        let started: Bool
+        do {
+            try await registry.start(launch, process: process, resolve: { _ in "a1" },
+                                     events: { event in events.update { $0.append(event) } })
+            started = true
+        } catch { started = false }
+        #expect(started == (fault != "gone"))
+        switch fault {
+        case "crash":
+            // 헬퍼가 사라지면 작업을 끝낸 것으로 보고 다시 보내지 않는다.
+            let deadline = ContinuousClock.now + .seconds(5)
+            while await !registry.running.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(events.value.last == .ended("helper_gone"))
+        case "stubborn": await registry.stop(job: "job-1")
+        case "revoke": await registry.revoke(job: "job-1", current: nil)
+        case "generation":
+            await registry.revoke(job: "job-1", current: "g1")
+            #expect(await registry.running == ["job-1"])
+            await registry.revoke(job: "job-1", current: "g2")
+        case "appExit": await registry.stopAll()
+        case "sameGeneration":
+            let second = helper("idle")
+            await #expect(throws: (any Error).self) {
+                try await registry.start(launch, process: second, resolve: { _ in nil })
+            }
+            #expect(second.processIdentifier == 0)
+            await registry.stop(job: "job-1")
+        default: break
+        }
+        #expect(await registry.running.isEmpty)
+        #expect(gone(process))
+        // 끝난 (작업, 세대)는 다시 시작하지 않는다. 재개는 새 세대(새 소켓)로만 한다.
+        let again = helper("idle")
+        await #expect(throws: (any Error).self) { try await registry.start(launch, process: again, resolve: { _ in nil }) }
+        #expect(again.processIdentifier == 0)
+        if fault == "revoke" {
+            let fresh = helper("idle")
+            try await registry.start(StudioJobLaunch(job: "job-1", generation: "g2", assignments: launch.assignments),
+                                     process: fresh, resolve: { _ in nil })
+            await registry.stopAll()
+            #expect(gone(fresh))
+        }
     }
 
     @Test func concurrentDuplicateStartsOnlyOneProcess() async {
-        let registry = StudioJobRegistry()
-        let request = job()
-        let first = peer("ok"), second = peer("ok")
-        async let a = try? registry.execute(request, process: first)
-        async let b = try? registry.execute(request, process: second)
-        let results = await [a, b].compactMap { $0 }
-        #expect(results.map(\.id) == [request.id])
+        let registry = StudioJobRegistry(grace: .milliseconds(300))
+        let first = helper("idle"), second = helper("idle")
+        async let a: Bool = (try? await registry.start(launch, process: first, resolve: { _ in nil })) != nil
+        async let b: Bool = (try? await registry.start(launch, process: second, resolve: { _ in nil })) != nil
+        let results = await [a, b]
+        #expect(results.filter { $0 }.count == 1)
         #expect([first, second].filter { $0.processIdentifier > 0 }.count == 1)
+        await registry.stopAll()
+    }
+
+    @Test func invalidLaunchAndLegacyPathNeverStartAProcess() async {
+        let registry = StudioJobRegistry()
+        for bad in [StudioJobLaunch(job: "../x", generation: "g1", assignments: ["a1": "src/a.py"]),
+                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: [:]),
+                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src", "a2": "src/a.py"]),
+                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src/A.py", "a2": "src/a.py"])] {
+            let process = helper("idle")
+            await #expect(throws: (any Error).self) { try await registry.start(bad, process: process, resolve: { _ in nil }) }
+            #expect(process.processIdentifier == 0)
+        }
+        let legacy = helper("idle")
+        let job = StudioJob(id: UUID(), phase: "test", prompt: "검토", model: "fixture", reasoning: "medium",
+                            mode: "read-only", files: [:])
+        await #expect(throws: StudioFailure.self) { try await registry.execute(job, process: legacy) }
+        await #expect(throws: StudioFailure.self) { try await registry.recover(id: job.id, inputHash: Data()) }
+        #expect(legacy.processIdentifier == 0)
     }
 }
