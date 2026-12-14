@@ -18,6 +18,7 @@ struct SettingsStudioSessionClient: StudioSessionClient {
 
     func jobs(developer: String) async throws -> [StudioDevJob] { try await server().jobs(developer: developer) }
     func catalog(developer: String) async throws -> [StudioDevModel] { try await server().catalog(developer: developer) }
+    func overview(developer: String) async throws -> StudioDevCatalog { try await server().overview(developer: developer) }
     func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
                 prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
         try await server().create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,

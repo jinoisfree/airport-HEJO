@@ -460,6 +460,9 @@ def _studio_jobs(svc):
     from .studio.guard import require
 
     require(getattr(svc, "studio_jobs", None) is not None, 503)
+    chat = getattr(svc, "studio_chat", None)
+    if chat is not None:  # 대화 모드는 일반 채팅 서비스를 이 이벤트 루프에서 부른다.
+        chat.loop = asyncio.get_running_loop()
     return svc.studio_jobs
 
 

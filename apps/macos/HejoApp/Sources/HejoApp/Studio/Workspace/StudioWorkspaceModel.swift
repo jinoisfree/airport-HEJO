@@ -67,6 +67,8 @@ final class StudioWorkspaceModel {
     private(set) var changes: StudioDevChanges?
     /// 가장 최근 목록·상태 응답의 모델 목록. 아직 작업이 없는 New Project에만 쓴다.
     private(set) var catalog: [StudioDevModel] = []
+    /// 가장 최근 목록 응답의 개발 준비 상태. readiness가 없는 이전 서버면 nil(모름)이고 동작을 바꾸지 않는다.
+    private(set) var readiness: StudioDevReadiness?
     private(set) var loading = false
     private(set) var error: String?
     private(set) var compaction: [String: StudioCompaction] = [:]
@@ -95,7 +97,7 @@ final class StudioWorkspaceModel {
         self.server = server
         generation = UUID()
         pendingIDs = [:]
-        jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []
+        jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]
         search = ""; filter = .all; loading = false
         await reload()
@@ -126,13 +128,13 @@ final class StudioWorkspaceModel {
         let token = generation
         loading = true
         do {
-            let list = try await client.jobs(developer: developer)
+            // 목록·모델·준비 상태를 한 번의 list로 받는다.
+            let overview = try await client.overview(developer: developer)
             guard token == generation else { return }
             loading = false
-            let first = apply(list)
-            if catalog.isEmpty, let models = try? await client.catalog(developer: developer), token == generation, !models.isEmpty {
-                catalog = models
-            }
+            readiness = overview.readiness
+            let first = apply(overview.jobs)
+            if catalog.isEmpty, !overview.models.isEmpty { catalog = overview.models }
             if first { await refreshStatus() }
         } catch {
             guard token == generation else { return }
@@ -187,6 +189,33 @@ final class StudioWorkspaceModel {
         error = nil
     }
 
+    // MARK: 개발 준비 상태와 대화 모드
+
+    static let chatModeNote = "대화 모드는 직원 기본 설정을 써요"
+    static let chatPushBlocker = "개발 준비가 안 돼 대화 모드에서는 푸시할 수 없어요"
+
+    /// 서버가 준비되지 않았다고 알린 경우만 참. readiness가 없으면(이전 서버) 모름으로 보고 거짓이다.
+    var notReady: Bool { readiness.map { !$0.isReady } ?? false }
+
+    /// 고른 주제가 대화 모드인가. 작업은 서버의 mode를, 아직 작업이 없는 새 주제는 준비 상태를 따른다.
+    var chatMode: Bool {
+        if let job = selectedJob { return job.isChat }
+        return selectedDraft != nil && notReady
+    }
+
+    /// 서버가 준 안내 주소 중 https이고 호스트가 있는 것만. 앱이 주소를 만들거나 바꾸지 않는다.
+    var guideURL: URL? {
+        guard let text = readiness?.guideURL, let url = URL(string: text),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false else { return nil }
+        return url
+    }
+
+    /// "다시 확인": 목록과 준비 상태를 다시 받는다.
+    func recheckReadiness() async {
+        error = nil
+        await reload()
+    }
+
     // MARK: 초안
 
     /// 주제마다 따로 두는 보내지 않은 글. 메모리에만 있다.
@@ -214,7 +243,7 @@ final class StudioWorkspaceModel {
     /// 작업의 models, 아직 작업이 없으면 가장 최근 서버 응답의 models. 앱에 내장한 목록은 없다.
     var availableModels: [StudioDevModel] {
         if let job = selectedJob { return job.models }
-        return selectedDraft == nil ? [] : catalog
+        return selectedDraft == nil || chatMode ? [] : catalog
     }
 
     var selectedModel: StudioDevModel? {
@@ -253,7 +282,8 @@ final class StudioWorkspaceModel {
         guard let selectedID else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
         if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
         if let draft = selectedDraft {
-            if catalog.isEmpty { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
+            // 대화 모드 생성은 모델 목록을 요구하지 않는다(모델·추론은 직원 기본 설정).
+            if catalog.isEmpty, !notReady { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
             if draft.beneficiary == nil { return "만든 결과를 쓸 직원을 고르세요." }
             return nil
         }
@@ -267,7 +297,7 @@ final class StudioWorkspaceModel {
             default: "지금은 이 작업에 메시지를 보낼 수 없어요."
             }
         }
-        if job.models.isEmpty { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
+        if job.models.isEmpty, !job.isChat { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
         return nil
     }
 
@@ -301,6 +331,7 @@ final class StudioWorkspaceModel {
 
     var pushBlocker: String? {
         guard let job = selectedJob else { return "작업을 고르면 푸시를 검토할 수 있어요." }
+        if job.isChat { return Self.chatPushBlocker }
         if job.conflict != nil { return "충돌이 있어 푸시를 준비할 수 없어요." }
         return job.can("prepare_push") ? nil : "지금 상태에서는 푸시를 준비할 수 없어요."
     }
@@ -325,8 +356,10 @@ final class StudioWorkspaceModel {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let token = generation
-        let model = selectedModel?.id
-        let reasoning = selectedReasoning?.id
+        // 대화 모드는 model·reasoning을 null로 보낸다(서버가 mode를 정하고 직원 기본 설정을 쓴다).
+        let chat = chatMode
+        let model = chat ? nil : selectedModel?.id
+        let reasoning = chat ? nil : selectedReasoning?.id
         inFlight.insert(topic)
         error = nil
         if let draft = selectedDraft, let beneficiary = draft.beneficiary {
@@ -348,7 +381,7 @@ final class StudioWorkspaceModel {
                 inFlight.remove(topic)
                 self.error = Self.message(error)
                 if Self.answered(error) {
-                    if Self.isConflict(error) { await reload() }
+                    if Self.isConflict(error) || Self.isUnavailable(error) { await reload() }
                     pendingIDs[key] = nil
                 }
             }
@@ -447,6 +480,8 @@ final class StudioWorkspaceModel {
         guard Self.answered(failure) else { return }
         pendingIDs[key] = nil
         if Self.isConflict(failure), selectedID == jobID { await refreshStatus() }
+        // 개발 세션 연결 불가(503)면 준비 상태가 바뀌었을 수 있어 목록을 다시 받는다.
+        if Self.isUnavailable(failure) { await reload() }
     }
 
     // MARK: 상태 갱신
@@ -549,6 +584,13 @@ final class StudioWorkspaceModel {
         if case .conflict? = error as? HejoError { return true }
         if case .http(409, _)? = error as? HejoError { return true }
         return false
+    }
+
+    nonisolated static func isUnavailable(_ error: Error) -> Bool {
+        switch error as? HejoError {
+        case .hermesUnavailable?, .http(503, _)?: return true
+        default: return false
+        }
     }
 
     nonisolated static func message(_ error: Error) -> String {

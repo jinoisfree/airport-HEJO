@@ -130,7 +130,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 196개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 199개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -503,6 +503,16 @@ let pluginCases: [String: ExampleCase] = [
     "studio-jobs-post-error.json": .plugin(.studioUnavailable) {
         .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
             target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
+    },
+    "studio-jobs-post-list-chat.json": .plugin {
+        .model(try await $0.studioJobOverview(developer: "dev").contractValue)
+    },
+    "studio-jobs-post-create-chat.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_2", developer: "dev", beneficiary: "helper",
+            target: "tool", title: "Paseo 설치 문의", prompt: "Paseo는 어떻게 설치해?", model: nil, reasoning: nil)))
+    },
+    "studio-jobs-post-not-ready.json": .plugin(.conflict(.other)) {
+        .model(try await $0.prepareStudioJobPush(requestID: "req_example_3", jobID: "job_example_2", revision: 1))
     },
     "studio-jobs-push-post-ok.json": .plugin {
         .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
@@ -883,7 +893,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 196개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 199개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -893,7 +903,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 196)
+        #expect(checked == 199)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -912,14 +922,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 196 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 199 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 209)
+        #expect(onDisk.count == 212)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 196)
+        #expect(pluginCases.count == 199)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1123,3 +1133,13 @@ private let sampleStudioPush: StudioDevPush = {
     """
     return try! JSONDecoder().decode(StudioDevPush.self, from: Data(json.utf8))
 }()
+
+/// list 응답 전체(items·models·readiness)를 계약 모양으로 다시 인코드한다.
+private struct StudioOverviewBody: Encodable {
+    let items: [StudioDevJob]
+    let models: [StudioDevModel]
+    let readiness: StudioDevReadiness?
+}
+private extension StudioDevCatalog {
+    var contractValue: StudioOverviewBody { StudioOverviewBody(items: jobs, models: models, readiness: readiness) }
+}

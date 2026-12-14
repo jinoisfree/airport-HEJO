@@ -1,0 +1,262 @@
+"""Paseo 데몬 위치와 개발 준비 상태 판정.
+
+Paseo 파일(`paseo.pid`, `local-credential`)은 읽기만 하고 쓰거나 고치지 않는다. 설치·데몬 시작·설정 변경도
+하지 않는다. 판정 결과(state, message, guide_url)에는 경로·포트·호스트 이름·인증 정보를 싣지 않는다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .connector import PaseoConnector, PaseoUnavailable
+from .ws import WebSocketError, parse_endpoint
+
+GUIDE_DOWNLOAD = "https://paseo.sh/download"
+GUIDE_PROVIDER = "https://paseo.sh/docs/supported-providers/claude-code"
+GUIDE_UPDATES = "https://paseo.sh/docs/updates"
+DEFAULT_HELPER = "/Applications/HEJO.app/Contents/Helpers/HejoStudioHelper"
+# 계약의 판정 순서와 같다. 첫 실패 하나만 알린다.
+STATES = ("paseo_missing", "daemon_stopped", "paseo_denied", "paseo_unsupported", "provider_missing",
+          "isolation_unavailable", "targets_missing", "ready")
+
+# 상태별 한국어 안내 한 문장. 경로·주소·인증 정보는 넣지 않는다.
+MESSAGES = {
+    "paseo_missing": "Paseo가 설치되어 있지 않아 일반 대화로 도와드려요.",
+    "daemon_stopped": "Paseo가 실행 중이 아니어서 Paseo를 켤 때까지 일반 대화로 도와드려요.",
+    "paseo_denied": "Paseo 연결 권한을 확인할 수 없어 일반 대화로 도와드려요.",
+    "paseo_unsupported": "Paseo 버전이 맞지 않아 업데이트 전까지 일반 대화로 도와드려요.",
+    "provider_missing": "Paseo에서 쓸 수 있는 모델이 없어 일반 대화로 도와드려요.",
+    "isolation_unavailable": "격리 실행 도구를 찾을 수 없어 일반 대화로 도와드려요.",
+    "targets_missing": "개발 대상 정책이 없어 일반 대화로 도와드려요.",
+    "ready": "개발 준비가 됐어요.",
+}
+GUIDES = {
+    "paseo_missing": GUIDE_DOWNLOAD,
+    "daemon_stopped": GUIDE_DOWNLOAD,
+    "paseo_unsupported": GUIDE_UPDATES,
+    "provider_missing": GUIDE_PROVIDER,
+}
+# 연결부 오류 코드 → 준비 상태. 목록에 없는 코드는 daemon_stopped다.
+_BY_CODE = {
+    "unavailable": "daemon_stopped",
+    "timeout": "daemon_stopped",
+    "not_configured": "daemon_stopped",
+    "endpoint": "daemon_stopped",
+    "auth": "paseo_denied",
+    "unsupported": "paseo_unsupported",
+    "protocol": "paseo_unsupported",
+    # 모델 목록 요청 자체를 데몬이 거절하면 제공자를 쓸 수 없는 것으로 본다.
+    "rejected": "provider_missing",
+}
+_PID_FILE_LIMIT = 65536
+
+
+def status(state: str) -> dict:
+    """계약 모양의 readiness 객체. 알 수 없는 상태는 daemon_stopped로 닫는다."""
+    if state not in STATES:
+        state = "daemon_stopped"
+    return {"state": state, "message": MESSAGES[state], "guide_url": GUIDES.get(state)}
+
+
+def _pid_alive(pid: int) -> bool:
+    # 0과 음수는 프로세스 묶음 신호가 되므로 부르기 전에 거른다.
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Location:
+    home: Path
+    endpoint: str   # "ws://127.0.0.1:PORT" 또는 "ws://[::1]:PORT"
+
+
+def _loopback(listen: Any) -> str | None:
+    """`host:port`, `[::1]:port`, `localhost:port`만 받아 루프백 ws 주소로 바꾼다. 그 밖은 None."""
+    if not isinstance(listen, str) or "://" in listen or listen.strip().startswith("/"):
+        return None
+    try:
+        endpoint = parse_endpoint(listen)
+    except WebSocketError:
+        return None
+    if endpoint.kind != "tcp":
+        return None
+    host = f"[{endpoint.host}]" if ":" in endpoint.host else endpoint.host
+    return f"ws://{host}:{endpoint.port}"
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _PID_FILE_LIMIT:
+            return None
+        data = os.read(fd, _PID_FILE_LIMIT + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _credential_ok(home: Path) -> bool:
+    """`local-credential`이 이 사용자 소유의 일반 파일이고 다른 사용자에게 열려 있지 않은지만 본다. 내용은 읽지 않는다."""
+    try:
+        st = os.lstat(home / "local-credential")
+    except OSError:
+        return False
+    mode = stat.S_IMODE(st.st_mode)
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not mode & 0o077 and bool(mode & 0o400)
+            and st.st_size > 0)
+
+
+class Discovery:
+    def __init__(self, environ: Mapping[str, str], *, user_home: Path, targets: Callable[[], dict],
+                 connect: Callable[[Path, str], Any] = PaseoConnector,
+                 paseo_apps: Sequence[Path] = (Path("/Applications/Paseo.app"),),
+                 which: Callable[[str], str | None] = shutil.which,
+                 pid_alive: Callable[[int], bool] = _pid_alive,
+                 clock: Callable[[], float] = time.monotonic, ttl: float = 10.0):
+        self.environ = environ
+        self.user_home = Path(user_home)
+        self.targets = targets
+        self._connect = connect
+        self.paseo_apps = tuple(Path(p) for p in paseo_apps)
+        self.which = which
+        self.pid_alive = pid_alive
+        self.clock = clock
+        self.ttl = float(ttl)
+        self._cache: tuple[float, dict] | None = None
+        self._lock = threading.Lock()
+
+    # ---- 위치 ----
+
+    def _override(self) -> tuple[str, str] | None:
+        home, endpoint = self.environ.get("HEJO_PASEO_HOME"), self.environ.get("HEJO_PASEO_ENDPOINT")
+        return (home, endpoint) if home and endpoint else None
+
+    def _home(self) -> Path:
+        override = self._override()
+        if override is not None:
+            return Path(override[0])
+        env = self.environ.get("PASEO_HOME")
+        return Path(env) if env else self.user_home / ".paseo"
+
+    def locate(self) -> Location | None:
+        """운영자 지정 값이 둘 다 있으면 그대로 쓰고, 없으면 `<home>/paseo.pid`에서 살아 있는 루프백 데몬을 찾는다."""
+        override = self._override()
+        if override is not None:
+            home, endpoint = override
+            try:
+                parsed = parse_endpoint(endpoint)
+            except WebSocketError:
+                return None
+            if parsed.kind != "tcp" or not os.path.isabs(home):
+                return None
+            return Location(Path(home), endpoint)
+        home = self._home()
+        record = _read_json(home / "paseo.pid")
+        if not isinstance(record, dict):
+            return None
+        endpoint = _loopback(record.get("listen"))
+        pid = record.get("pid")
+        if endpoint is None or type(pid) is not int or pid <= 0:
+            return None
+        if "uid" in record and (type(record["uid"]) is not int or record["uid"] != os.getuid()):
+            return None
+        try:
+            if not self.pid_alive(pid):
+                return None
+        except Exception:
+            return None
+        return Location(home, endpoint)
+
+    def helper(self) -> str | None:
+        """서명된 격리 실행 도구 위치. 절대 경로의 일반 파일(심볼릭 링크 아님)일 때만 돌려준다."""
+        path = self.environ.get("HEJO_STUDIO_HELPER") or DEFAULT_HELPER
+        if not os.path.isabs(path):
+            return None
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        return path if stat.S_ISREG(st.st_mode) else None
+
+    def connector(self):
+        location = self.locate()
+        if location is None:
+            raise PaseoUnavailable("paseo daemon is not located", code="not_configured")
+        return self._connect(location.home, location.endpoint)
+
+    # ---- 준비 상태 ----
+
+    def readiness(self, *, fresh: bool = False) -> dict:
+        with self._lock:
+            now = self.clock()
+            if not fresh and self._cache is not None and now - self._cache[0] < self.ttl:
+                return dict(self._cache[1])
+            try:
+                result = status(self._check())
+            except Exception:
+                result = status("daemon_stopped")
+            self._cache = (self.clock(), result)
+            return dict(result)
+
+    def _installed(self, home: Path) -> bool:
+        if home.is_dir():
+            return True
+        if any(app.is_dir() for app in self.paseo_apps):
+            return True
+        try:
+            return self.which("paseo") is not None
+        except Exception:
+            return False
+
+    def _check(self) -> str:
+        home = self._home()
+        if not self._installed(home):
+            return "paseo_missing"
+        location = self.locate()
+        if location is None:
+            return "daemon_stopped"
+        if not _credential_ok(location.home):
+            return "paseo_denied"
+        try:
+            models = self._connect(location.home, location.endpoint).catalog()
+        except PaseoUnavailable as exc:
+            return _BY_CODE.get(getattr(exc, "code", None), "daemon_stopped")
+        except Exception:
+            return "daemon_stopped"
+        if not isinstance(models, list) or not models:
+            return "provider_missing"
+        if self.helper() is None:
+            return "isolation_unavailable"
+        try:
+            targets = self.targets()
+        except Exception:
+            return "targets_missing"
+        if not isinstance(targets, dict) or not targets:
+            return "targets_missing"
+        return "ready"

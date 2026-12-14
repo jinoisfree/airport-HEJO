@@ -1,4 +1,41 @@
-# 작업 순서와 연결 경계 v5
+# 작업 순서와 연결 경계 v6
+
+## 3차 계획 v6 · U8 Paseo 없는 사용자: 안내·일반 대화·자동 연결
+
+기준 7e78546a61736a4ab467f4832c09f8dcff77b89e. 계약12 병렬개발, 같은 작업 6ceda608에 이어서 한다. 대상은 [REQ10·AC10](spec.md)뿐이다. v5의 미완 항목(격리 실행 연결 등)은 이번 범위가 아니다.
+
+### 확인한 사실
+
+- [확인] 지금은 개발 세션 위치를 환경 값 HEJO_PASEO_HOME·HEJO_PASEO_ENDPOINT로 지정해야 하고, 없으면 목록은 빈 결과, 생성은 503이다(plugin/hejo_app/studio/service.py build_jobs). 원인 구분이 없다.
+- [확인] Paseo 데몬은 `<홈>/paseo.pid`에 pid·uid·listen·heartbeat를 JSON으로 둔다. 로컬 자격은 `<홈>/local-credential`(소유자 전용 0600)이다. 기본 홈은 `~/.paseo`이고 PASEO_HOME으로 바뀐다.
+- [확인] 일반 채팅은 플러그인의 프로젝트·주제·메시지 경로(plugin/hejo_app/api.py 122–234행과 service.py의 해당 메서드)가 Hermes 세션으로 처리한다. 금융 채팅은 규칙 기반이라 이 용도에 맞지 않는다.
+
+### 설계
+
+1. **준비 상태 판정**은 플러그인의 새 `studio/paseo/discovery.py` 한 곳이 맡고 첫 실패만 돌려준다. `paseo_missing`(홈·앱·CLI 모두 없음), `daemon_stopped`(pid 파일 없음·프로세스 없음·listen이 루프백 아님), `paseo_denied`(자격 없음·권한 불일치·인증 거절), `paseo_unsupported`(필요한 기능 표시·프로토콜 불일치), `provider_missing`(모델 목록 빔), `isolation_unavailable`(서명 헬퍼 없음), `targets_missing`(대상 정책 없음), 모두 통과하면 `ready`. 자격은 연결에만 쓰고 결과·로그에 넣지 않는다. 결과는 메모리에 10초만 둔다.
+2. **자동 연결**: 환경 값이 있으면 그대로 쓰고, 없으면 PASEO_HOME 또는 서버 계정 홈의 `.paseo`, listen은 pid 파일에서 읽는다. 헬퍼는 HEJO_STUDIO_HELPER, 없으면 `/Applications/HEJO.app/Contents/Helpers/HejoStudioHelper`의 정규 파일. 비루프백 주소에는 붙지 않는다. 설정 파일은 고치지 않는다.
+3. **일반 대화 모드**: 준비 상태가 `ready`가 아닐 때 만든 작업은 `mode: "chat"`이다. 서버가 개발 담당 직원과의 일반 주제를 하나 만들어 작업에 연결하고, 메시지는 기존 일반 채팅 경로(같은 서비스 메서드)로 그 직원에게 보낸다. 주제는 서버가 관리하는 프로젝트 "AI 개발실 대화"에 두므로 일반 채팅에서도 이어 볼 수 있다. 첫 메시지 앞에는 사용자에게도 보이는 한 줄 안내를 붙인다: 현재 개발 준비 상태의 이유와 Paseo 공식 안내 주소. 이 모드는 Paseo·VM·게시·푸시를 부르지 않고 capabilities는 status, message, cancel(진행 중 응답 중단), complete, reopen뿐이다. 모델·추론은 그 직원의 기존 일반 채팅 설정을 그대로 쓰고 개발실에서 바꾸지 않는다. 준비가 된 뒤 새로 만든 주제는 `mode: "develop"`이고, 이미 있는 대화 주제는 대화 모드로 남는다.
+4. **계약**(계약 전용 커밋): `/studio/jobs` list 응답에 `readiness`(`state`는 위 코드 중 하나, `message`는 한국어 안내 한 문장, `guide_url`은 공식 안내 주소 또는 null)를 더한다. job에 `mode`(develop, chat)와 `topic_id`(대화 모드의 일반 주제, 아니면 null)를 더한다. 대화 모드의 status timeline은 그 주제의 메시지로 채운다. develop 전용 명령(prepare_push, compact 등)은 대화 모드에서 409, 준비 미충족으로 develop 명령이 실패하면 503 studio_unavailable의 `details.reason`에 같은 코드를 싣는다.
+5. **앱**: 개발실 채팅 영역 위쪽에 준비 상태 안내 한 줄을 보인다. 미설치는 "Paseo가 설치되어 있지 않아 일반 대화로 도와드려요"와 공식 사이트 열기 버튼, 그 밖은 코드별 이유와 "다시 확인" 버튼. 입력창은 대화 모드에서도 공통 입력창 그대로 쓰며 모델·추론 칩은 직원 기본 설정을 읽기 전용으로 보이고 이유를 표시한다. 대화 모드 주제에는 Push 버튼을 비활성으로 두고 이유를 보인다. 승인 시안의 배치와 금지 요소 목록을 지킨다. 공식 주소는 서버가 준 `guide_url`만 쓴다.
+6. **안 하는 것**: Paseo 자동 설치·데몬 자동 시작, Paseo 설정 수정, 임의 모델 목록, 대화 모드에서의 개발·파일 실행·푸시.
+
+### 갈래
+
+|갈래|담당|완료 조건|
+|---|---|---|
+|R|`plugin/hejo_app/studio/paseo/discovery.py`, `plugin/tests/studio/paseo/test_discovery.py`, `plugin/hejo_app/studio/development/`, `plugin/tests/studio/test_development.py`|가짜 홈 폴더로 일곱 상태와 ready 재현, 자격이 응답·예외 문구에 없음, 대화 모드 생성·메시지·중단·완료가 일반 채팅 서비스 대역으로 동작하고 Paseo·푸시 호출 0회, 같은 request_id 재전송 시 주제 1개·메시지 1회, 기존 시험 통과|
+|U|`apps/macos/HejoApp/Sources/HejoApp/Studio/Workspace/`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Workspace/`|코드별 안내 문구·버튼, 다시 확인, 대화 모드의 입력·칩·Push 상태와 이유, 금지 요소 0 시험|
+
+통합 담당(sharedFiles): 계약과 예제, HejoCore 자료형과 계약 재생 시험, `studio/service.py`의 build_jobs 자동 연결과 일반 채팅 서비스 연결, `api.py` 필요 시, 문서. 두 갈래는 선행 없이 동시에 시작한다. 계약 형식은 위 4에 고정한다.
+
+### 검증
+
+플러그인·HejoCore·앱 전체 시험, 계약 예제·개인정보 검사. 실제 확인: (1) 빈 임시 홈(미설치), 홈만 있고 데몬 없음(꺼짐), 격리 데몬 실행 상태에서 판정이 각각 맞는지. (2) 미설치 상태에서 대화 모드 주제를 만들고 메시지를 보내 일반 채팅 대역이 한 번 받는지, Paseo 연결 시도가 없는지. (3) 이 기기의 운영 Paseo에는 판정만 읽기 전용으로 확인하고 세션을 만들지 않는다.
+
+### 미룬 사용자 결정(이번 계획)
+
+- 대화 모드 주제를 일반 채팅의 "AI 개발실 대화" 프로젝트에도 보이게 한 결정.
+- Paseo가 설치돼 있지만 꺼짐·권한·제공자 문제인 경우에도 대화 모드로 동작하게 한 결정(지시는 "없으면"이었으나 같은 안내 흐름으로 묶었다).
 
 ## 2차 재계획 v5 · 작업 6ceda608-e94b-40fa-93ea-d4c4015d304e
 

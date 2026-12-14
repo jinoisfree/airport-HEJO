@@ -97,14 +97,38 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let models: [StudioDevModel]
     public let usage: StudioDevUsage?
     public let session, workflow, conflict: String?
+    /// develop(개발 세션) 또는 chat(개발 준비가 안 된 동안의 일반 대화). 이전 서버 응답에 없으면 develop이다.
+    public let mode: String
+    /// chat이면 연결된 일반 주제 id, develop이면 nil.
+    public let topicID: String?
     public let updatedAt: String
     public var id: String { jobID }
+    public var isChat: Bool { mode == "chat" }
     public func can(_ command: String) -> Bool { capabilities.contains(command) }
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
-        case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict
-        case updatedAt = "updated_at"
-    }    /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
+        case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
+        case topicID = "topic_id", updatedAt = "updated_at"
+    }
+    public init(from decoder: Decoder) throws {
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        jobID = try v.decode(String.self, forKey: .jobID); requestID = try v.decode(String.self, forKey: .requestID)
+        revision = try v.decode(Int.self, forKey: .revision)
+        developer = try v.decode(String.self, forKey: .developer); beneficiary = try v.decode(String.self, forKey: .beneficiary)
+        target = try v.decode(String.self, forKey: .target); title = try v.decode(String.self, forKey: .title)
+        preview = try v.decode(String.self, forKey: .preview); state = try v.decode(String.self, forKey: .state)
+        busy = try v.decode(Bool.self, forKey: .busy); completed = try v.decode(Bool.self, forKey: .completed)
+        capabilities = try v.decode([String].self, forKey: .capabilities)
+        model = try v.decodeIfPresent(String.self, forKey: .model); reasoning = try v.decodeIfPresent(String.self, forKey: .reasoning)
+        models = try v.decode([StudioDevModel].self, forKey: .models)
+        usage = try v.decodeIfPresent(StudioDevUsage.self, forKey: .usage)
+        session = try v.decodeIfPresent(String.self, forKey: .session); workflow = try v.decodeIfPresent(String.self, forKey: .workflow)
+        conflict = try v.decodeIfPresent(String.self, forKey: .conflict)
+        mode = try v.decodeIfPresent(String.self, forKey: .mode) ?? "develop"
+        topicID = try v.decodeIfPresent(String.self, forKey: .topicID)
+        updatedAt = try v.decode(String.self, forKey: .updatedAt)
+    }
+    /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
     public func encode(to encoder: Encoder) throws {
         var v = encoder.container(keyedBy: CodingKeys.self)
         try v.encode(jobID, forKey: .jobID); try v.encode(requestID, forKey: .requestID); try v.encode(revision, forKey: .revision)
@@ -113,7 +137,32 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(busy, forKey: .busy); try v.encode(completed, forKey: .completed); try v.encode(capabilities, forKey: .capabilities)
         try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning); try v.encode(models, forKey: .models)
         try v.encode(usage, forKey: .usage); try v.encode(session, forKey: .session); try v.encode(workflow, forKey: .workflow)
-        try v.encode(conflict, forKey: .conflict); try v.encode(updatedAt, forKey: .updatedAt)
+        try v.encode(conflict, forKey: .conflict); try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
+        try v.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+/// 개발 준비 상태. state는 paseo_missing, daemon_stopped, paseo_denied, paseo_unsupported, provider_missing,
+/// isolation_unavailable, targets_missing, ready 중 하나다. guideURL은 서버가 준 공식 안내 주소만 쓴다.
+public struct StudioDevReadiness: Codable, Sendable, Hashable {
+    public let state, message: String
+    public let guideURL: String?
+    public var isReady: Bool { state == "ready" }
+    enum CodingKeys: String, CodingKey { case state, message, guideURL = "guide_url" }
+    public init(state: String, message: String, guideURL: String?) {
+        self.state = state; self.message = message; self.guideURL = guideURL
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(state, forKey: .state); try v.encode(message, forKey: .message); try v.encode(guideURL, forKey: .guideURL)
+    }
+}
+/// list 응답 전체. readiness가 없는 이전 서버 응답이면 nil이다.
+public struct StudioDevCatalog: Sendable {
+    public let jobs: [StudioDevJob]
+    public let models: [StudioDevModel]
+    public let readiness: StudioDevReadiness?
+    public init(jobs: [StudioDevJob], models: [StudioDevModel], readiness: StudioDevReadiness?) {
+        self.jobs = jobs; self.models = models; self.readiness = readiness
     }
 }
 public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
@@ -157,13 +206,26 @@ public struct StudioDevPushResult: Codable, Sendable { public let job: StudioDev
 
 extension PluginClient {
     private struct JobBox: Decodable { let job: StudioDevJob }
-    private struct JobItems: Decodable { let items: [StudioDevJob]; let models: [StudioDevModel]? }
+    private struct JobItems: Decodable { let items: [StudioDevJob]; let models: [StudioDevModel]?; let readiness: StudioDevReadiness? }
     private struct JobCommand: Encodable {
         let command: String
         var requestID, jobID, developer, beneficiary, target, title, prompt, text, model, reasoning: String?
         var revision: Int?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
+        }
+        /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
+        func encode(to encoder: Encoder) throws {
+            var v = encoder.container(keyedBy: CodingKeys.self)
+            try v.encode(command, forKey: .command)
+            try v.encodeIfPresent(requestID, forKey: .requestID); try v.encodeIfPresent(jobID, forKey: .jobID)
+            try v.encodeIfPresent(developer, forKey: .developer); try v.encodeIfPresent(beneficiary, forKey: .beneficiary)
+            try v.encodeIfPresent(target, forKey: .target); try v.encodeIfPresent(title, forKey: .title)
+            try v.encodeIfPresent(prompt, forKey: .prompt); try v.encodeIfPresent(text, forKey: .text)
+            if command == "create" || command == "message" {
+                try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning)
+            }
+            try v.encodeIfPresent(revision, forKey: .revision)
         }
     }
     private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
@@ -181,6 +243,11 @@ extension PluginClient {
     public func studioJobCatalog(developer: String) async throws -> (jobs: [StudioDevJob], models: [StudioDevModel]) {
         let list = try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer))
         return (list.items, list.models ?? [])
+    }
+    /// 목록·모델·개발 준비 상태를 한 번에 받는다.
+    public func studioJobOverview(developer: String) async throws -> StudioDevCatalog {
+        let list = try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer))
+        return StudioDevCatalog(jobs: list.items, models: list.models ?? [], readiness: list.readiness)
     }
     public func studioJobStatus(jobID: String) async throws -> StudioDevStatus {
         try await studioJob(StudioDevStatus.self, JobCommand(command: "status", jobID: jobID))

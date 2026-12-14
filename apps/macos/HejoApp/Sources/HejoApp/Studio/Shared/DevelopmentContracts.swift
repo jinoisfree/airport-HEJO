@@ -12,11 +12,18 @@ protocol StudioSessionClient: Sendable {
     /// 유휴 세션에서 한 번만 요청한다. 완료·실패는 status의 timeline과 usage로 확인한다.
     func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob
+    /// 요구 사항으로 선언해야 `any StudioSessionClient`에서도 구현체의 값이 쓰인다(기본 구현은 아래 확장).
+    func catalog(developer: String) async throws -> [StudioDevModel]
+    func overview(developer: String) async throws -> StudioDevCatalog
 }
 
 extension StudioSessionClient {
     /// 작업이 아직 없는 담당도 고를 수 있게 서버가 목록 응답에 함께 싣는 실제 모델 목록. 기본 구현은 모른다고 답한다.
     func catalog(developer: String) async throws -> [StudioDevModel] { [] }
+    /// 목록·모델·개발 준비 상태. 기본 구현은 준비 상태를 모른다(nil)고 답한다.
+    func overview(developer: String) async throws -> StudioDevCatalog {
+        StudioDevCatalog(jobs: try await jobs(developer: developer), models: try await catalog(developer: developer), readiness: nil)
+    }
 }
 
 enum StudioJobControl: String, Sendable { case pause, resume, cancel, complete, reopen }
@@ -47,6 +54,7 @@ struct ServerStudioSessionClient: StudioSessionClient {
     let server: PluginClient
     func jobs(developer: String) async throws -> [StudioDevJob] { try await server.studioJobs(developer: developer) }
     func catalog(developer: String) async throws -> [StudioDevModel] { try await server.studioJobCatalog(developer: developer).models }
+    func overview(developer: String) async throws -> StudioDevCatalog { try await server.studioJobOverview(developer: developer) }
     func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
                 prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
         try await server.createStudioJob(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,

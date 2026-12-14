@@ -40,6 +40,14 @@ _BY_STATE = {
     "failed": ("status", "message", "cancel"),
     "unknown": ("status", "cancel"),
 }
+# 대화 모드(chat) 작업의 상태별 명령. 개발 세션·푸시 명령(compact, resume, prepare_push, recheck)은 없다.
+_CHAT_BY_STATE = {
+    "running": ("status", "message", "pause", "cancel"),
+    "waiting": ("status", "message", "complete", "cancel"),
+    "completed": ("status", "reopen"),
+    "cancelled": ("status",),
+    "unknown": ("status", "cancel"),
+}
 # 정책 파일에서 대상이 빠져도 볼 수 있는 읽기 명령.
 _READ_ONLY = {"status", "recheck"}
 
@@ -52,6 +60,8 @@ class Caller:
 
 def capabilities(job: dict) -> list[str]:
     """job은 저장 행에 화면 상태(state)를 더한 내부 사전이다."""
+    if job.get("mode") == "chat":
+        return list(_CHAT_BY_STATE.get(job["state"], ("status",)))
     if job.get("push_state") == "unknown":
         return [] if job.get("pushing") else ["status", "recheck"]
     if job.get("session") is None and job["state"] not in ("completed", "cancelled"):
@@ -93,8 +103,12 @@ def _shape(command: str, body: dict) -> None:
         require(isinstance(body["target"], str))
 
 
-def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict) -> None:
-    """모든 명령은 이 함수를 지나야 한다. job은 저장 행과 현재 상태(state)를 담은 사전이다."""
+def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict, *,
+              mode: str = "develop") -> None:
+    """모든 명령은 이 함수를 지나야 한다. job은 저장 행과 현재 상태(state)를 담은 사전이다.
+
+    mode는 create에서만 쓴다(만들 작업의 방식). 기존 작업은 저장 행의 mode를 따른다.
+    """
     require(isinstance(caller, Caller) and isinstance(caller.server_id, str) and caller.server_id, 403)
     require(command in COMMANDS or command == "push")
     _shape(command, body)
@@ -104,15 +118,24 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     if command == "create":
         require(job is None, 409)
         require(body["developer"] in caller.profiles, 403)
-        require(body["target"] in TARGETS and body["target"] in targets, 403)
+        require(body["target"] in TARGETS, 403)
+        if mode == "chat":
+            # 대화 모드는 개발 대상 정책을 요구하지 않고, 모델·추론은 직원의 기본 설정을 쓴다.
+            require(body.get("model") is None and body.get("reasoning") is None)
+        else:
+            require(body["target"] in targets, 403)
         return
     require(job is not None, 404)
     require(job["server_id"] == caller.server_id, 404)
     require(job["developer"] in caller.profiles, 403)
+    chat = job.get("mode") == "chat"
     if command == "push":
+        require(not chat, 409)
         require(body["target"] == job["target"], 403)
-    if command not in _READ_ONLY:
+    if command not in _READ_ONLY and not chat:
         require(job["target"] in TARGETS and job["target"] in targets, 403)
+    if chat and command == "message":
+        require(body.get("model") is None and body.get("reasoning") is None)
     if "revision" in body:
         require(body["revision"] == job["revision"], 409)
     if command == "push":

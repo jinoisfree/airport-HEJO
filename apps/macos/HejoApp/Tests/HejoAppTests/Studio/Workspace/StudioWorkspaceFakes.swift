@@ -39,7 +39,14 @@ actor FakeStudioSessionClient: StudioSessionClient {
     private var statuses: [String: [Result<StudioDevStatus, any Error>]] = [:]
     private var gates: [String: [StudioGate]] = [:]
 
+    /// list 응답의 개발 준비 상태. nil이면 readiness가 없는 이전 서버 응답이다.
+    private var readiness: StudioDevReadiness?
+    /// list 응답의 models(작업이 없어도 고를 수 있는 목록).
+    private var listModels: [StudioDevModel] = []
+
     func setJobs(_ jobs: [StudioDevJob], developer: String = "dev") { lists[developer] = jobs }
+    func setReadiness(_ value: StudioDevReadiness?) { readiness = value }
+    func setListModels(_ models: [StudioDevModel]) { listModels = models }
     /// command는 create, message, compact 또는 제어 명령 이름이다. 결과는 차례로 한 번씩 쓴다.
     func script(_ command: String, _ result: Result<StudioDevJob, any Error>) { results[command, default: []].append(result) }
     func scriptStatus(_ jobID: String, _ result: Result<StudioDevStatus, any Error>) { statuses[jobID, default: []].append(result) }
@@ -71,6 +78,10 @@ actor FakeStudioSessionClient: StudioSessionClient {
         calls.append(Call(command: "list", developer: developer))
         await pass("list:" + developer)
         return lists[developer] ?? []
+    }
+
+    func overview(developer: String) async throws -> StudioDevCatalog {
+        StudioDevCatalog(jobs: try await jobs(developer: developer), models: listModels, readiness: readiness)
     }
 
     func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
@@ -132,6 +143,8 @@ enum StudioFixture {
         let models: [StudioDevModel]
         let usage: StudioDevUsage?
         let session, workflow, conflict: String?
+        /// nil이면 싣지 않는다(이전 서버 응답, develop으로 읽힌다).
+        let mode, topic_id: String?
         let updated_at: String
     }
 
@@ -139,12 +152,13 @@ enum StudioFixture {
                     state: String = "waiting", busy: Bool = false, completed: Bool = false,
                     capabilities: [String] = waiting, model: String? = "model-a", reasoning: String? = nil,
                     models: [StudioDevModel] = [modelA, modelB], usage: StudioDevUsage? = nil,
-                    conflict: String? = nil, developer: String = "dev") -> StudioDevJob {
+                    conflict: String? = nil, developer: String = "dev", mode: String? = nil,
+                    topicID: String? = nil) -> StudioDevJob {
         let seed = Seed(job_id: id, request_id: requestID ?? "req-" + id, revision: revision, developer: developer,
                         beneficiary: "helper", target: "tool", title: title ?? "작업 " + id, preview: "미리보기 " + id,
                         state: state, busy: busy, completed: completed, capabilities: capabilities, model: model,
                         reasoning: reasoning, models: models, usage: usage, session: nil, workflow: nil,
-                        conflict: conflict, updated_at: "2026-01-01T00:00:00Z")
+                        conflict: conflict, mode: mode, topic_id: topicID, updated_at: "2026-01-01T00:00:00Z")
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONEncoder().encode(seed))
     }
@@ -163,6 +177,18 @@ enum StudioFixture {
                               changes: .init(files: files, commits: commits))
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(StudioDevStatus.self, from: JSONEncoder().encode(seed))
+    }
+
+    /// 계약 예시(studio-jobs-post-list-chat.json) 모양의 대화 모드 작업. models는 비고 모델·추론·사용률은 null이다.
+    static func chat(_ id: String, title: String? = nil, state: String = "waiting", busy: Bool = false,
+                     capabilities: [String] = ["status", "message", "complete", "cancel"]) -> StudioDevJob {
+        job(id, title: title, state: state, busy: busy, capabilities: capabilities, model: nil, reasoning: nil,
+            models: [], usage: nil, mode: "chat", topicID: "topic-" + id)
+    }
+
+    static func readiness(_ state: String, message: String = "개발 준비가 안 돼 일반 대화로 도와드려요.",
+                          guide: String? = "https://example.com/guide") -> StudioDevReadiness {
+        StudioDevReadiness(state: state, message: message, guideURL: guide)
     }
 
     static let lost: any Error = URLError(.networkConnectionLost)

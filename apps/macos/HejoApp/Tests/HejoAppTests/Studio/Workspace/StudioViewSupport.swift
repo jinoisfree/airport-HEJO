@@ -90,7 +90,8 @@ final class StudioHost {
     let settings: AgentSettingsModel
     private let cleanup: () -> Void
 
-    init(width: CGFloat = 1520, jobs: [StudioDevJob] = StudioHost.sample, stored: [String: Double] = [:]) async throws {
+    init(width: CGFloat = 1520, jobs: [StudioDevJob] = StudioHost.sample, stored: [String: Double] = [:],
+         prepare: (FakeStudioSessionClient) async -> Void = { _ in }) async throws {
         if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }
         let (defaults, cleanup) = makeDefaults()
         for (key, value) in stored { defaults.set(value, forKey: key) }
@@ -101,6 +102,7 @@ final class StudioHost {
         await settings.loadAgents()
         fake = FakeStudioSessionClient()
         await fake.setJobs(jobs)
+        await prepare(fake)
         workspace = StudioWorkspaceModel(client: fake)
         let view = StudioWorkspace(model: settings, client: fake, push: FakePushReviewClient(), workspace: workspace) {
             Text("에이전트 관리 본문")
@@ -148,6 +150,14 @@ final class StudioHost {
     }
 
     var editor: ComposerNSTextView? { descendants().compactMap { $0 as? ComposerNSTextView }.first }
+}
+
+/// openURL로 연 주소의 기록. 실제 브라우저를 열지 않는다.
+final class StudioOpenedURLs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [URL] = []
+    var urls: [URL] { lock.lock(); defer { lock.unlock() }; return items }
+    func append(_ url: URL) { lock.lock(); items.append(url); lock.unlock() }
 }
 
 /// 이 갈래 소스 파일 읽기(금지 요소·옛 경로 검사).

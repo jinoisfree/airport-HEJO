@@ -212,31 +212,137 @@ def git_push(request: dict) -> dict:
     return {"state": "pushed", "commit": commit}
 
 
-def build_jobs(db_path, consent, environ=None):
-    """개발 작업 서비스. 개발 세션 연결과 서명된 헬퍼 위치는 운영자가 명시한 환경 값으로만 정한다."""
+CHAT_PROJECT = "AI 개발실 대화"
+_CHAT_WAIT = 30.0
+_CHAT_HISTORY = 500
+
+
+class ServiceChat:
+    """개발 준비가 안 된 동안의 대화 모드 작업을 일반 채팅 서비스 메서드로 처리한다.
+
+    주제는 서버가 관리하는 프로젝트 "AI 개발실 대화"에 두므로 일반 채팅에서도 이어 볼 수 있다. 일반 채팅은
+    이벤트 루프 위에서 도는 서비스라 작업 스레드에서 부르면 루프로 넘겨 기다린다. 루프는 요청 경로가 알려 준다.
+    """
+
+    def __init__(self, service):
+        import threading
+
+        self.service = service
+        self.loop = None
+        self._lock = threading.Lock()
+
+    def _run(self, fn, *args):
+        import asyncio
+        import inspect
+
+        async def call():
+            result = fn(*args)
+            return await result if inspect.isawaitable(result) else result
+
+        loop = self.loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        require(loop is not None and not loop.is_closed() and running is not loop, 503)
+        return asyncio.run_coroutine_threadsafe(call(), loop).result(_CHAT_WAIT)
+
+    def _schema(self):
+        self.service.store.run("CREATE TABLE IF NOT EXISTS studio_chat_topics ("
+                               "key TEXT PRIMARY KEY, topic_id TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+    async def _project(self, developer):
+        store = self.service.store
+        row = store.one("SELECT value FROM meta WHERE key = 'studio_chat_project'")
+        project = store.one("SELECT id FROM projects WHERE id = ?", (row["value"],)) if row else None
+        if project is None:
+            made = await self.service.create_project(dict(name=CHAT_PROJECT, members=[developer], lead=developer))
+            project_id = made["id"]
+            store.run("INSERT INTO meta(key, value) VALUES ('studio_chat_project', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (project_id,))
+            return project_id
+        project_id = project["id"]
+        member = store.one("SELECT 1 FROM project_members WHERE project_id = ? AND profile = ?", (project_id, developer))
+        if member is None:
+            await self.service.add_members(project_id, dict(profiles=[developer]))
+        return project_id
+
+    async def _open(self, developer, title, key):
+        self._schema()
+        store = self.service.store
+        found = store.one("SELECT topic_id FROM studio_chat_topics WHERE key = ?", (key,))
+        if found is not None:
+            return found["topic_id"]
+        project_id = await self._project(developer)
+        topic = self.service.create_topic(project_id, dict(title=title[:200]))
+        store.run("INSERT INTO studio_chat_topics(key, topic_id, created_at) VALUES (?, ?, ?)",
+                  (key, topic["id"], store.now_ts()))
+        return topic["id"]
+
+    def open(self, developer: str, title: str, key: str) -> str:
+        with self._lock:  # 같은 key의 동시 요청이 주제를 두 번 만들지 않게 한다.
+            return self._run(self._open, developer, title, key)
+
+    def send(self, topic_id: str, developer: str, text: str, client_message_id: str) -> None:
+        self._run(self.service.send_message, topic_id,
+                  dict(text=text, to=[developer], client_message_id=client_message_id))
+
+    def interrupt(self, topic_id: str, developer: str) -> None:
+        self._run(self.service.interrupt, topic_id, dict(profiles=[developer]))
+
+    def _busy(self, topic_id):
+        return self.service.store.one("SELECT 1 FROM deliveries WHERE topic_id = ? AND state IN ('queued','running') "
+                                      "LIMIT 1", (topic_id,)) is not None
+
+    def busy(self, topic_id: str) -> bool:
+        return bool(self._run(self._busy, topic_id))
+
+    def _messages(self, topic_id):
+        rows = self.service.store.all(
+            "SELECT seq, author_kind, text FROM (SELECT seq, author_kind, text FROM messages WHERE topic_id = ? "
+            "ORDER BY seq DESC LIMIT ?) ORDER BY seq", (topic_id, _CHAT_HISTORY))
+        return [dict(seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent", text=r["text"] or "")
+                for r in rows]
+
+    def messages(self, topic_id: str) -> list[dict]:
+        return self._run(self._messages, topic_id)
+
+
+def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, discovery=None):
+    """개발 작업 서비스. 개발 세션 위치는 운영자 환경 값, 없으면 이 계정의 Paseo 홈에서 찾는다(설정은 고치지 않는다).
+
+    준비가 안 됐으면 새 작업은 chat 모드로 일반 채팅 서비스(chat)에 보낸다. Paseo를 설치하거나 시작하지 않는다.
+    """
     import os
     from pathlib import Path
 
     from . import conflicts, evidence
     from .development import JobService
-    from .guard import require
-    from .paseo import PaseoConnector, PaseoUnavailable
+    from .paseo import PaseoUnavailable
+    from .paseo.discovery import Discovery
 
     environ = os.environ if environ is None else environ
+    if discovery is None:
+        discovery = Discovery(environ, user_home=Path(user_home) if user_home else Path.home(),
+                              targets=evidence.load_targets)
 
     class _Lazy:
-        """설정이 없으면 모든 호출이 연결 불가다. 기본 데몬으로 조용히 붙지 않는다."""
+        """찾은 루프백 데몬에만 붙는다. 못 찾으면 모든 호출이 연결 불가다."""
 
         def __getattr__(self, name):
-            home, endpoint = environ.get("HEJO_PASEO_HOME"), environ.get("HEJO_PASEO_ENDPOINT")
-            if not home or not endpoint:
-                raise PaseoUnavailable("development session host is not configured", code="endpoint")
-            return getattr(PaseoConnector(Path(home), endpoint), name)
+            if name == "supports_compact":
+                return False
+            try:
+                return getattr(discovery.connector(), name)
+            except PaseoUnavailable:
+                raise
+            except Exception:
+                raise PaseoUnavailable("development session host is unavailable", code="not_configured") from None
 
     def guest_tool(job):
-        helper = environ.get("HEJO_STUDIO_HELPER", "")
-        require(os.path.isabs(helper) and os.path.isfile(helper) and not os.path.islink(helper), 503)
+        helper = discovery.helper()
+        require(helper is not None, 503)
         return {"command": helper, "args": ["tool-bridge", job["job_id"]], "env": {}}
 
     return JobService(Path(db_path), connector=_Lazy(), targets=evidence.load_targets, inspect=conflicts.inspect,
-                      consent=consent, pusher=git_push, guest_tool=guest_tool)
+                      consent=consent, pusher=git_push, guest_tool=guest_tool, readiness=discovery.readiness, chat=chat)

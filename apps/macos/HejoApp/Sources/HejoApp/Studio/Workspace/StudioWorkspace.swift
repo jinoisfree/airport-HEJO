@@ -83,6 +83,10 @@ struct StudioWorkspaceChat: View {
         VStack(spacing: 0) {
             header.padding(12)
             Divider()
+            if workspace.readinessNotice != nil {
+                StudioReadinessNotice(workspace: workspace)
+                Divider()
+            }
             StudioTimelineView(workspace: workspace)
             Divider()
             controls.padding(12)
@@ -174,8 +178,15 @@ struct StudioWorkspaceChat: View {
                 completion
             }
             .font(.caption).controlSize(.small)
-            StudioComposer(workspace: workspace)
-                .id(workspace.selectedID)
+            Group {
+                // 대화 모드도 같은 공통 입력창이고, 모델·추론 칩만 고를 수 없다.
+                if workspace.chatMode {
+                    StudioChatComposer(workspace: workspace)
+                } else {
+                    StudioComposer(workspace: workspace)
+                }
+            }
+            .id(workspace.selectedID)
         }
     }
 
@@ -239,7 +250,9 @@ struct StudioTimelineView: View {
 
     private var emptyText: String {
         if workspace.developer == nil { return "개발 담당 직원을 고르면 작업 목록이 보여요." }
-        if workspace.selectedDraft != nil { return "첫 메시지를 보내면 개발 작업이 만들어져요." }
+        if workspace.selectedDraft != nil {
+            return workspace.chatMode ? "첫 메시지를 보내면 개발 담당과 대화가 시작돼요." : "첫 메시지를 보내면 개발 작업이 만들어져요."
+        }
         if workspace.selectedJob == nil { return "주제를 고르거나 새 프로젝트를 시작하세요." }
         return "아직 표시할 진행 기록이 없어요."
     }

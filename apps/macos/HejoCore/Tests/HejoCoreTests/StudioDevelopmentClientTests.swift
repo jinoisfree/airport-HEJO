@@ -45,4 +45,28 @@ struct StudioDevelopmentClientTests {
         let full = try JSONDecoder().decode(Items.self, from: Data(#"{"items":[],"models":[{"id":"m","label":"M","reasoning":[],"default_reasoning":null}]}"#.utf8))
         #expect(full.models?.first?.id == "m")
     }
+
+    @Test("대화 모드 작업과 준비 상태가 복원되고 다시 싣을 때 같은 모양이다")
+    func chatModeRoundTrip() throws {
+        let response = try #require(try example("studio-jobs-post-list-chat.json")["response"] as? [String: Any])
+        let items = try #require(response["items"] as? [[String: Any]])
+        let job = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: items[0]))
+        #expect(job.isChat && job.topicID == "topic_example_1" && job.models.isEmpty && job.model == nil)
+        #expect(!job.can("prepare_push") && !job.can("compact"))
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? NSDictionary)
+        #expect(again == items[0] as NSDictionary)
+        let readiness = try JSONDecoder().decode(StudioDevReadiness.self,
+            from: JSONSerialization.data(withJSONObject: try #require(response["readiness"])))
+        #expect(!readiness.isReady && readiness.state == "paseo_missing" && readiness.guideURL == "https://paseo.sh/download")
+        let none = try JSONDecoder().decode(StudioDevReadiness.self, from: Data(#"{"state":"ready","message":"m","guide_url":null}"#.utf8))
+        #expect(none.isReady && none.guideURL == nil)
+    }
+
+    @Test("mode가 없는 이전 서버 응답은 개발 모드로 복원된다")
+    func legacyJobIsDevelop() throws {
+        var job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        job.removeValue(forKey: "mode"); job.removeValue(forKey: "topic_id")
+        let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+        #expect(decoded.mode == "develop" && !decoded.isChat && decoded.topicID == nil)
+    }
 }

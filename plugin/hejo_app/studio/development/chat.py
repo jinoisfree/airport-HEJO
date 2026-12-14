@@ -1,0 +1,33 @@
+"""대화 모드 연결 규약. 개발 준비가 안 됐을 때 개발 담당과의 일반 주제를 일반 채팅과 같은 경로로 쓴다.
+
+구현은 서버 조립부가 일반 채팅 서비스 위에 만든다. 개발 작업 서비스는 이 규약만 부른다.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+
+class ChatPort(Protocol):
+    def open(self, developer: str, title: str, key: str) -> str:
+        """서버 관리 프로젝트 "AI 개발실 대화"에 개발 담당과의 주제를 만들고 topic_id를 돌려준다. key마다 하나다."""
+
+    def send(self, topic_id: str, developer: str, text: str, client_message_id: str) -> None:
+        """일반 채팅과 같은 경로로 보낸다. client_message_id마다 한 번만 보낸다."""
+
+    def interrupt(self, topic_id: str, developer: str) -> None:
+        """진행 중인 답만 멈춘다."""
+
+    def busy(self, topic_id: str) -> bool:
+        """지금 답하는 중인지."""
+
+    def messages(self, topic_id: str) -> list[dict]:
+        """[{"seq": int, "author": "user" | "agent", "text": str}]"""
+
+
+def notice(readiness: dict) -> str:
+    """첫 요청 앞에 붙이는 한 줄 안내. 준비 상태 이유와 공식 안내 주소만 싣는다."""
+    line = f"[개발 준비 안내] {readiness['message']}"
+    if readiness.get("guide_url"):
+        line += f" 안내: {readiness['guide_url']}"
+    return line

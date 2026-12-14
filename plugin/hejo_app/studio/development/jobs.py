@@ -21,8 +21,11 @@ from typing import Callable
 from ...errors import ApiError
 from ..consent import PUSH_FIELDS
 from ..guard import require
+from ..paseo.discovery import STATES as READINESS_STATES
+from ..paseo.discovery import status as readiness_status
 from . import git
-from .policy import COMMANDS, Caller, authorize, capabilities
+from .chat import notice as chat_notice
+from .policy import COMMANDS, TEXT_LIMIT, Caller, authorize, capabilities
 
 REMOTE = "origin"
 APPROVAL_SECONDS = 30
@@ -59,8 +62,14 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
     push_state TEXT,
     commands TEXT NOT NULL DEFAULT '{}',
     updated_at TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'develop',
+    topic_id TEXT,
+    notice TEXT,
     PRIMARY KEY (server_id, job_id),
     UNIQUE (server_id, request_id))"""
+# 이전 표에 없던 열. 기존 DB는 열을 더하기만 하고 행은 그대로 둔다(기존 작업은 develop).
+# notice는 대화 모드 첫 요청 앞 안내 한 줄이다. 재전송 때 같은 본문을 보내려고 생성 때 정한 값을 남긴다.
+_COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), ("notice", "TEXT"))
 
 
 def _canonical(value) -> bytes:
@@ -79,6 +88,13 @@ def _unavailable() -> ApiError:
     return ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
 
 
+class _ChatUnavailable(ApiError):
+    """대화 모드 연결(일반 채팅) 실패. 개발 준비 상태와 무관하므로 details.reason을 붙이지 않는다."""
+
+    def __init__(self):
+        super().__init__(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+
+
 def _call(fn, *args, **kwargs):
     """연결부·주입 함수 호출. 판정 오류는 그대로, 그 밖의 실패는 503으로 닫는다."""
     require(fn is not None, 503)
@@ -88,6 +104,18 @@ def _call(fn, *args, **kwargs):
         raise
     except Exception:
         raise _unavailable() from None
+
+
+def _readiness(value) -> dict:
+    """주입된 준비 상태를 계약 모양(state, message, guide_url)으로만 남긴다. 틀리면 daemon_stopped다."""
+    if not isinstance(value, dict) or value.get("state") not in READINESS_STATES:
+        return readiness_status("daemon_stopped")
+    message, guide = value.get("message"), value.get("guide_url")
+    if not isinstance(message, str) or not message.strip():
+        message = readiness_status(value["state"])["message"]
+    if not (guide is None or (isinstance(guide, str) and guide.startswith("https://"))):
+        guide = None
+    return {"state": value["state"], "message": message, "guide_url": guide}
 
 
 def _attr(target, name):
@@ -121,7 +149,8 @@ def _models(catalog) -> list[dict]:
 class JobService:
     def __init__(self, db_path: Path, *, connector, targets: Callable[[], dict], inspect: Callable[..., list[str]],
                  consent: Callable[[str, str, dict], bool], pusher: Callable[[dict], dict],
-                 guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time):
+                 guest_tool: Callable[[dict], dict], clock: Callable[[], float] = time.time,
+                 readiness: Callable[[], dict] | None = None, chat=None):
         self.db_path = Path(db_path)
         self.connector = connector
         self.targets = targets
@@ -130,6 +159,9 @@ class JobService:
         self.pusher = pusher
         self.guest_tool = guest_tool
         self.clock = clock
+        # 개발 준비 상태(없으면 항상 ready)와 대화 모드 연결(ChatPort, 없으면 대화 모드 생성은 503).
+        self._readiness = readiness
+        self.chat = chat
         # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
         self.read_head = git.head
         self.read_changes = git.changes
@@ -139,6 +171,44 @@ class JobService:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._txn() as db:
             db.execute(_SCHEMA)
+            present = {row["name"] for row in db.execute("PRAGMA table_info(studio_jobs)")}
+            for name, kind in _COLUMNS:
+                if name not in present:
+                    db.execute(f"ALTER TABLE studio_jobs ADD COLUMN {name} {kind}")
+
+    def readiness(self) -> dict:
+        """현재 개발 준비 상태. 판정 함수가 실패하면 daemon_stopped로 닫는다."""
+        if self._readiness is None:
+            return readiness_status("ready")
+        try:
+            return _readiness(self._readiness())
+        except Exception:
+            return readiness_status("daemon_stopped")
+
+    def _chat(self, name, *args, **kwargs):
+        """대화 모드 연결 호출. 판정 오류는 그대로, 그 밖의 실패는 503(준비 사유 없음)으로 닫는다."""
+        fn = getattr(self.chat, name, None) if self.chat is not None else None
+        if fn is None:
+            raise _ChatUnavailable()
+        try:
+            return fn(*args, **kwargs)
+        except ApiError:
+            raise
+        except Exception:
+            raise _ChatUnavailable() from None
+
+    def _with_reason(self, run):
+        """develop 작업이 연결 불가(503)로 실패했고 지금 준비가 안 됐으면 details.reason에 준비 상태를 싣는다."""
+        try:
+            return run()
+        except _ChatUnavailable:
+            raise
+        except ApiError as exc:
+            if exc.status == 503 and exc.code == "studio_unavailable" and not exc.details:
+                state = self.readiness()["state"]
+                if state != "ready":
+                    raise ApiError(503, exc.code, exc.message, {"reason": state}) from None
+            raise
 
     # ---- 저장 ----
 
@@ -202,6 +272,8 @@ class JobService:
     def _live(self, job: dict) -> dict:
         """저장 행에 연결부의 현재 상태를 더한다. 연결부를 읽지 못하면 unknown이다."""
         view = dict(job, pushing=(job["server_id"], job["job_id"]) in self._pushing, snapshot=None)
+        if job["mode"] == "chat":
+            return self._live_chat(view)
         if job["state"] in _TERMINAL or job["state"] == "paused":
             return view
         if job["session"] is None:
@@ -219,7 +291,31 @@ class JobService:
         view["state"] = "running" if snap.get("compacting") else state
         return view
 
+    def _live_chat(self, view: dict) -> dict:
+        """대화 모드 상태: 종료 상태는 그대로, 아니면 답하는 중이면 running, 아니면 waiting. 모르면 unknown."""
+        if view["state"] in _TERMINAL:
+            return view
+        if view["topic_id"] is None:
+            view["state"] = "unknown"
+            return view
+        try:
+            busy = self.chat.busy(view["topic_id"])
+        except Exception:
+            busy = None
+        view["state"] = "unknown" if not isinstance(busy, bool) else ("running" if busy else "waiting")
+        return view
+
     def _render(self, view: dict, models: list[dict]) -> dict:
+        if view["mode"] == "chat":
+            # 대화 모드는 개발 세션 정보가 없다. 모델·추론은 직원의 기본 설정을 쓴다.
+            return dict(
+                job_id=view["job_id"], request_id=view["request_id"], revision=view["revision"],
+                developer=view["developer"], beneficiary=view["beneficiary"], target=view["target"],
+                title=view["title"], preview=view["preview"], state=view["state"],
+                busy=view["state"] == "running", completed=view["state"] == "completed",
+                capabilities=capabilities(view), model=None, reasoning=None, models=[], usage=None,
+                session=None, workflow=None, conflict=None, mode="chat", topic_id=view["topic_id"],
+                updated_at=view["updated_at"])
         snap = view.get("snapshot") or {}
         workflow = None
         if view["session"] and view["state"] not in _TERMINAL:
@@ -239,7 +335,8 @@ class JobService:
             completed=view["state"] == "completed",
             capabilities=[c for c in capabilities(view) if c != "compact" or self._compactable()],
             model=model, reasoning=reasoning, models=models, usage=_usage(snap.get("usage")),
-            session=view["session"], workflow=workflow, conflict=view["conflict"], updated_at=view["updated_at"])
+            session=view["session"], workflow=workflow, conflict=view["conflict"], mode="develop", topic_id=None,
+            updated_at=view["updated_at"])
 
     def _compactable(self) -> bool:
         """연결부가 실제로 확인된 압축 경로를 밝힌 경우에만 압축을 내놓는다."""
@@ -249,13 +346,13 @@ class JobService:
             return False
 
     def _job(self, job: dict) -> dict:
-        return self._render(self._live(job), self._catalog())
+        return self._render(self._live(job), [] if job["mode"] == "chat" else self._catalog())
 
     # ---- 공용 진입점 ----
 
     def command(self, caller: Caller, body: dict) -> dict:
         require(isinstance(body, dict) and body.get("command") in COMMANDS)
-        return getattr(self, "_cmd_" + body["command"])(caller, body)
+        return self._with_reason(lambda: getattr(self, "_cmd_" + body["command"])(caller, body))
 
     def _targets(self) -> dict:
         try:
@@ -273,19 +370,88 @@ class JobService:
 
     # ---- 생성·목록·상태 ----
 
+    @staticmethod
+    def _digest(body) -> str:
+        return _sha(dict(command="create", developer=body["developer"], beneficiary=body["beneficiary"],
+                         target=body["target"], title=body["title"], prompt=body["prompt"],
+                         model=body.get("model"), reasoning=body.get("reasoning")))
+
     def _cmd_create(self, caller, body):
+        """새 요청이면 준비 상태로 방식을 정한다(ready면 develop, 아니면 chat). 재전송은 저장된 방식을 따른다."""
+        existing = None
+        if isinstance(body.get("request_id"), str):
+            with self._txn() as db:
+                existing = self._row(db, caller.server_id, request_id=body["request_id"])
+        if existing is not None:
+            mode, readiness = existing["mode"], None
+        else:
+            readiness = self.readiness()
+            mode = "develop" if readiness["state"] == "ready" else "chat"
+        if mode == "chat":
+            return self._create_chat(caller, body, existing, readiness)
+        return self._create_develop(caller, body, existing)
+
+    def _create_chat(self, caller, body, existing, readiness):
+        """대화 모드 작업: 행 → 일반 주제 하나(open) → 안내를 붙인 첫 요청 한 번(send). 끊긴 단계부터만 다시 한다."""
+        authorize(caller, None, "create", body, {}, mode="chat")
+        digest = self._digest(body)
+        if existing is not None:
+            require(existing["digest"] == digest, 409)
+            require(existing["developer"] in caller.profiles, 403)
+        redirect = False
+        with self._lock("create", caller.server_id, body["request_id"]):
+            with self._txn() as db:
+                job = self._row(db, caller.server_id, request_id=body["request_id"])
+                if job is None:
+                    readiness = readiness or self.readiness()
+                    if self.chat is None:
+                        raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.",
+                                       {"reason": readiness["state"]})
+                    job_id = "job_" + secrets.token_hex(16)
+                    db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision,
+                        developer, beneficiary, target, title, preview, model, reasoning, state, paths, base,
+                        updated_at, mode, notice) VALUES (?,?,?,?,0,?,?,?,?,?,NULL,NULL,'active','[]',NULL,?,
+                        'chat',?)""",
+                               (caller.server_id, job_id, body["request_id"], digest, body["developer"],
+                                body["beneficiary"], body["target"], body["title"].strip(),
+                                body["prompt"].strip()[:PREVIEW], _iso(self.clock()), chat_notice(readiness)))
+                    job = self._row(db, caller.server_id, job_id=job_id)
+                require(job["digest"] == digest, 409)
+            if job["mode"] != "chat":
+                redirect = True                       # 동시에 들어온 같은 요청이 develop으로 먼저 만들었다
+            elif job["state"] == "active" and not job["started"]:
+                job = self._start_chat(job, body)
+        if redirect:
+            return self._create_develop(caller, body, job)
+        return {"job": self._job(job)}
+
+    def _start_chat(self, job, body):
+        if job["topic_id"] is None:
+            topic = self._chat("open", job["developer"], job["title"],
+                               key=f"{job['server_id']}:{job['job_id']}")
+            if not isinstance(topic, str) or not topic:
+                raise _ChatUnavailable()
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                if current["topic_id"] not in (None, topic):
+                    raise _ChatUnavailable()
+                self._update(db, current, topic_id=topic)
+                job = self._row(db, job["server_id"], job_id=job["job_id"])
+        self._chat("send", job["topic_id"], job["developer"], f"{job['notice']}\n\n{body['prompt']}",
+                   client_message_id=self._message_id(job["server_id"], "create", job["request_id"]))
+        with self._txn() as db:
+            self._update(db, job, started=1)
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _create_develop(self, caller, body, existing):
         targets = self._targets()
         authorize(caller, None, "create", body, targets)
-        request = dict(command="create", developer=body["developer"], beneficiary=body["beneficiary"],
-                       target=body["target"], title=body["title"], prompt=body["prompt"],
-                       model=body.get("model"), reasoning=body.get("reasoning"))
-        digest = _sha(request)
-        with self._txn() as db:
-            existing = self._row(db, caller.server_id, request_id=body["request_id"])
+        digest = self._digest(body)
         if existing is not None:
             require(existing["digest"] == digest, 409)
             require(existing["developer"] in caller.profiles, 403)
         checkout, branch, paths = self._target(targets, body["target"])
+        redirect = False
         with self._lock("create", caller.server_id, body["request_id"]):
             with self._txn() as db:
                 job = self._row(db, caller.server_id, request_id=body["request_id"])
@@ -305,8 +471,12 @@ class JobService:
                                 json.dumps(list(paths)), self.read_head(checkout, branch), now))
                     job = self._row(db, caller.server_id, job_id=job_id)
                 require(job["digest"] == digest, 409)
-            if job["state"] == "active" and not job["started"]:
+            if job["mode"] == "chat":
+                redirect = True                       # 동시에 들어온 같은 요청이 chat으로 먼저 만들었다
+            elif job["state"] == "active" and not job["started"]:
                 job = self._start(job, body, checkout)
+        if redirect:
+            return self._create_chat(caller, body, job, None)
         return {"job": self._job(job)}
 
     def _check_model(self, models, model, reasoning):
@@ -345,13 +515,18 @@ class JobService:
             rows = db.execute("""SELECT job_id FROM studio_jobs WHERE server_id=? AND developer=?
                 ORDER BY updated_at DESC, job_id""", (caller.server_id, body["developer"])).fetchall()
             jobs = [self._row(db, caller.server_id, job_id=r["job_id"]) for r in rows]
-        models = self._catalog()
-        return {"items": [self._render(self._live(job), models) for job in jobs], "models": models}
+        readiness = self.readiness()
+        # 준비가 안 됐으면 새 작업은 chat이고 모델을 고를 수 없으므로 목록도 비운다.
+        models = self._catalog() if readiness["state"] == "ready" else []
+        return {"items": [self._render(self._live(job), [] if job["mode"] == "chat" else models) for job in jobs],
+                "models": models, "readiness": readiness}
 
     def _cmd_status(self, caller, body):
         job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
         view = self._live(job) if job else None
         authorize(caller, view, "status", body, self._targets())
+        if job["mode"] == "chat":
+            return self._status_chat(view)
         timeline = []
         if job["session"]:
             items = _call(self.connector.timeline, job["session"])
@@ -370,6 +545,20 @@ class JobService:
                 found = self.read_changes(checkout, job["base"], commit)
                 changes = {"files": found["files"], "commits": found["commits"]}
         return {"job": self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
+
+    def _status_chat(self, view):
+        """대화 모드 timeline은 그 주제의 메시지다. 개발 세션·작업 사본은 보지 않으므로 changes는 비어 있다."""
+        timeline = []
+        if view["topic_id"] is not None:
+            items = self._chat("messages", view["topic_id"])
+            if not isinstance(items, list):
+                raise _ChatUnavailable()
+            for item in items:
+                if isinstance(item, dict) and type(item.get("seq")) is int:
+                    timeline.append(dict(seq=item["seq"], kind="message",
+                                         actor="user" if item.get("author") == "user" else "parent",
+                                         summary=str(item.get("text") or "")[:TEXT_LIMIT]))
+        return {"job": self._render(view, []), "timeline": timeline, "changes": {"files": [], "commits": []}}
 
     # ---- 상태를 바꾸는 명령 ----
 
@@ -427,6 +616,13 @@ class JobService:
         extra = dict(text=body.get("text"), model=body.get("model"), reasoning=body.get("reasoning"))
 
         def act(job):
+            if job["mode"] == "chat":
+                # 모델·추론 지정은 판정에서 이미 422로 막았다. 직원의 기본 설정으로 일반 채팅 경로에 보낸다.
+                require(job["topic_id"] is not None, 503)
+                self._chat("send", job["topic_id"], job["developer"], body["text"],
+                           client_message_id=self._message_id(job["server_id"], "message", job["job_id"],
+                                                              body["request_id"]))
+                return
             models = self._catalog()
             require(models, 503)
             self._check_model(models, body.get("model"), body.get("reasoning"))
@@ -438,6 +634,11 @@ class JobService:
         return self._mutate(caller, body, "message", act, extra=extra, values=values)
 
     def _cmd_pause(self, caller, body):
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        if job is not None and job["mode"] == "chat":
+            # 대화 모드의 일시정지는 진행 중인 답만 멈춘다. 작업은 멈춤 상태가 되지 않고 waiting으로 돌아간다.
+            return self._mutate(caller, body, "pause",
+                                lambda job: self._chat("interrupt", job["topic_id"], job["developer"]))
         return self._mutate(caller, body, "pause", lambda job: _call(self.connector.interrupt, job["session"]),
                             values=dict(state="paused"))
 
@@ -446,6 +647,10 @@ class JobService:
 
     def _cmd_cancel(self, caller, body):
         def act(job):
+            if job["mode"] == "chat":
+                if job["topic_id"] is not None and self._live(job)["state"] == "running":
+                    self._chat("interrupt", job["topic_id"], job["developer"])
+                return
             if job["session"] and self._live(job)["state"] in ("queued", "running"):
                 _call(self.connector.interrupt, job["session"])
 
@@ -472,7 +677,9 @@ class JobService:
 
     def _others(self, db, job, checkout, targets):
         rows = db.execute("""SELECT job_id, target FROM studio_jobs WHERE server_id=? AND job_id<>?
-            AND state NOT IN ('completed','cancelled')""", (job["server_id"], job["job_id"])).fetchall()
+            AND state NOT IN ('completed','cancelled') AND mode<>'chat'""",
+                          (job["server_id"], job["job_id"])).fetchall()
+        # 대화 모드 작업은 작업 사본을 쓰지 않으므로 같은 사본을 쓰는 다른 작업으로 세지 않는다.
         result = []
         for row in rows:
             other = targets.get(row["target"])
@@ -563,7 +770,10 @@ class JobService:
         return {"job": self._job(job), "push": {"state": state, "commit": last.get("commit")}}
 
     def push(self, caller: Caller, body: dict) -> dict:
-        """사용자 확인 일회 동의를 소비한 경우에만 pusher를 정확히 한 번 부른다."""
+        """사용자 확인 일회 동의를 소비한 경우에만 pusher를 정확히 한 번 부른다. chat 작업은 판정에서 409다."""
+        return self._with_reason(lambda: self._push(caller, body))
+
+    def _push(self, caller: Caller, body: dict) -> dict:
         # 정확히 계약 필드만 받는다. 승인 여부 같은 필드가 하나라도 있으면 422다.
         require(isinstance(body, dict) and set(body) == PUSH_FIELDS and isinstance(body["job_id"], str))
         key = (caller.server_id, body["job_id"])

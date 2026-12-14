@@ -217,6 +217,7 @@ class Service:
 
         self.studio = StudioService(store)
         self.studio_jobs = None  # 로컬 개발실 연결 뒤에만 생긴다(runtime._attach_local_studio)
+        self.studio_chat = None  # 개발 준비가 안 된 동안의 대화 모드 연결(같은 시점에 생긴다)
         if hasattr(runner, "studio"):
             runner.studio = self.studio
         self.hermes_status = hermes_status  # `GET /health`의 `hermes`(계약 6절)를 주는 함수

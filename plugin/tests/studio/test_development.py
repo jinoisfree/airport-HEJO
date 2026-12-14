@@ -519,3 +519,322 @@ def test_compact_not_offered_when_connector_cannot_compact(env):
     assert "compact" not in env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["capabilities"]
     denied(409, control, env, job, "compact", "c9")
     assert env.connector.compacts == []
+
+
+# ---- 준비 상태와 대화 모드 ----
+
+CHAT_CREATE = json.loads((EXAMPLES / "studio-jobs-post-create-chat.json").read_text())["request"]["body"]
+CHAT_JOB = json.loads((EXAMPLES / "studio-jobs-post-create-chat.json").read_text())["response"]["job"]
+LIST_CHAT = json.loads((EXAMPLES / "studio-jobs-post-list-chat.json").read_text())["response"]
+MISSING = LIST_CHAT["readiness"]
+READY = {"state": "ready", "message": "개발 준비가 됐어요.", "guide_url": None}
+STOPPED = {"state": "daemon_stopped", "message": "Paseo가 실행 중이 아니어서 Paseo를 켤 때까지 일반 대화로 도와드려요.",
+           "guide_url": "https://paseo.sh/download"}
+
+
+class FakeChat:
+    """대화 모드 연결 가짜. open은 key마다, send는 client_message_id마다 하나다."""
+
+    def __init__(self):
+        self.topics = {}
+        self.opened = []
+        self.sent = []
+        self.interrupts = []
+        self.is_busy = False
+        self.fail_open = 0
+        self.fail_send = 0
+        self.history = []
+
+    def open(self, developer, title, key):
+        self.opened.append((developer, title, key))
+        if self.fail_open:
+            self.fail_open -= 1
+            raise TimeoutError("lost")
+        return self.topics.setdefault(key, f"topic_{len(self.topics) + 1}")
+
+    def send(self, topic_id, developer, text, client_message_id):
+        if self.fail_send:
+            self.fail_send -= 1
+            raise TimeoutError("lost")
+        self.sent.append((topic_id, developer, text, client_message_id))
+
+    def interrupt(self, topic_id, developer):
+        self.interrupts.append((topic_id, developer))
+
+    def busy(self, topic_id):
+        if isinstance(self.is_busy, Exception):
+            raise self.is_busy
+        return self.is_busy
+
+    def messages(self, topic_id):
+        return list(self.history)
+
+
+class Forbidden:
+    """대화 모드에서 불리면 안 되는 의존성. 속성 접근·호출을 모두 기록하고 실패한다."""
+
+    def __init__(self, name, calls):
+        self._name, self._calls = name, calls
+
+    def __getattr__(self, attr):
+        self._calls.append(f"{self._name}.{attr}")
+        raise AssertionError(f"{self._name}.{attr} must not be used")
+
+    def __call__(self, *args, **kwargs):
+        self._calls.append(self._name)
+        raise AssertionError(f"{self._name} must not be called")
+
+
+@pytest.fixture
+def chat_env(env, tmp_path):
+    env.ready = [dict(MISSING)]
+    env.chat = FakeChat()
+    env.calls = []
+
+    def make_chat(chat=env.chat, **real):
+        service = JobService(tmp_path / "hermes_home" / "hejo.db",
+                             connector=real.get("connector", Forbidden("connector", env.calls)),
+                             targets=lambda: dict(env.targets),
+                             inspect=real.get("inspect", Forbidden("inspect", env.calls)),
+                             consent=Forbidden("consent", env.calls),
+                             pusher=real.get("pusher", Forbidden("pusher", env.calls)),
+                             guest_tool=real.get("guest_tool", Forbidden("guest_tool", env.calls)),
+                             clock=lambda: env.clock[0], readiness=lambda: env.ready[0], chat=chat)
+        if not real:
+            service.read_head = Forbidden("git.head", env.calls)
+            service.read_changes = Forbidden("git.changes", env.calls)
+        return service
+
+    env.make_chat = make_chat
+    env.service = make_chat()
+    return env
+
+
+def chat_create(env, caller=DEV, **changes):
+    return env.service.command(caller, dict(CHAT_CREATE, **changes))["job"]
+
+
+def test_chat_create_one_topic_one_send_with_notice(chat_env):
+    env = chat_env
+    job = chat_create(env)
+    assert set(job) == JOB_KEYS == set(CHAT_JOB)
+    assert job["mode"] == "chat" and job["topic_id"] == "topic_1" and job["revision"] == 0
+    assert job["state"] == "waiting" and job["busy"] is False
+    assert job["capabilities"] == ["status", "message", "complete", "cancel"]
+    for key in ("model", "reasoning", "usage", "session", "workflow", "conflict"):
+        assert job[key] is None
+    assert job["models"] == []
+    assert env.chat.opened == [("dev", CHAT_CREATE["title"], f"server-a:{job['job_id']}")]
+    [(topic, developer, text, message_id)] = env.chat.sent
+    assert topic == "topic_1" and developer == "dev"
+    notice, prompt = text.split("\n\n", 1)
+    assert notice == f"[개발 준비 안내] {MISSING['message']} 안내: {MISSING['guide_url']}"
+    assert prompt == CHAT_CREATE["prompt"]
+    # 같은 request_id 재전송은 주제 하나, 전송 한 번이다(재시작 뒤에도).
+    assert chat_create(env)["job_id"] == job["job_id"]
+    assert env.make_chat().command(DEV, dict(CHAT_CREATE))["job"]["job_id"] == job["job_id"]
+    assert len(env.chat.opened) == 1 and len(env.chat.sent) == 1
+    env.chat.is_busy = True
+    running = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
+    assert {k: running[k] for k in ("state", "busy", "capabilities")} == \
+           {k: CHAT_JOB[k] for k in ("state", "busy", "capabilities")}
+    assert env.calls == []
+
+
+def test_chat_create_rejections(chat_env):
+    env = chat_env
+    job = chat_create(env)
+    denied(409, chat_create, env, title="다른 제목")
+    denied(422, chat_create, env, request_id="req_m", model="model-example")
+    denied(422, chat_create, env, request_id="req_r", reasoning="medium")
+    denied(403, chat_create, env, request_id="req_t", target="docs")
+    denied(403, chat_create, env, OTHER, request_id="req_o")
+    env.targets.clear()                                                # 대화 모드는 대상 정책을 요구하지 않는다
+    other = chat_create(env, request_id="req_no_policy")
+    assert other["mode"] == "chat" and other["job_id"] != job["job_id"]
+    assert len(env.chat.opened) == 2 and len(env.chat.sent) == 2 and env.calls == []
+
+
+def test_chat_create_resumes_from_missing_step(chat_env):
+    env = chat_env
+    env.chat.fail_open = 1
+    error = denied(503, chat_create, env)
+    assert error.code == "studio_unavailable" and error.details == {}
+    env.chat.fail_send = 1
+    denied(503, chat_create, env)
+    assert len(env.chat.opened) == 2 and env.chat.sent == []          # 주제는 두 번째 시도에서 생겼다
+    env.ready[0] = dict(STOPPED)                                       # 재전송 중 준비 상태가 바뀌어도 같은 본문
+    job = chat_create(env)
+    assert len(env.chat.opened) == 2 and len(env.chat.topics) == 1 and len(env.chat.sent) == 1
+    assert env.chat.sent[0][2].startswith(f"[개발 준비 안내] {MISSING['message']}")
+    assert chat_create(env)["job_id"] == job["job_id"] and len(env.chat.sent) == 1
+    assert env.calls == []
+
+
+def test_chat_unavailable_port_reports_reason(chat_env):
+    env = chat_env
+    env.service = env.make_chat(chat=None)
+    error = denied(503, chat_create, env)
+    assert error.details == {"reason": "paseo_missing"}
+    assert env.service.command(DEV, dict(command="list", developer="dev"))["items"] == []
+    assert env.calls == []
+
+
+def test_chat_commands(chat_env):
+    env = chat_env
+    job = chat_create(env)
+    denied(422, control, env, job, "message", "m0", text="계속", model="model-example")
+    denied(422, control, env, job, "message", "m0b", text="계속", reasoning="medium")
+    env.targets.clear()
+    message = control(env, job, "message", "m1", text="Paseo 설치 순서를 알려 줘")
+    assert message["revision"] == 1 and message["model"] is None
+    assert control(env, job, "message", "m1", text="Paseo 설치 순서를 알려 줘")["revision"] == 1
+    assert len(env.chat.sent) == 2 and env.chat.sent[-1][2] == "Paseo 설치 순서를 알려 줘"
+    assert env.chat.sent[-1][3] not in {s[3] for s in env.chat.sent[:-1]}
+    denied(409, control, env, message, "pause", "p0")                  # 답하는 중이 아니면 멈출 것이 없다
+    env.chat.is_busy = True
+    paused = control(env, message, "pause", "p1")
+    assert env.chat.interrupts == [("topic_1", "dev")] and paused["revision"] == 2
+    env.chat.is_busy = False
+    after = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
+    assert after["state"] == "waiting" and "resume" not in after["capabilities"]
+    completed = control(env, after, "complete", "c1")
+    assert completed["state"] == "completed" and completed["capabilities"] == ["status", "reopen"]
+    reopened = control(env, completed, "reopen", "r1")
+    assert reopened["state"] == "waiting" and reopened["mode"] == "chat"
+    env.chat.is_busy = True
+    cancelled = control(env, reopened, "cancel", "x1")
+    assert cancelled["state"] == "cancelled" and cancelled["capabilities"] == ["status"]
+    assert len(env.chat.interrupts) == 2
+    env.chat.is_busy = RuntimeError("down")
+    other = chat_create(env, request_id="req_unknown")
+    assert other["state"] == "unknown" and other["capabilities"] == ["status", "cancel"]
+    env.chat.is_busy = False
+    assert control(env, other, "cancel", "x2")["state"] == "cancelled" and len(env.chat.interrupts) == 2
+    assert env.calls == []
+
+
+def test_chat_rejects_develop_only_commands_and_push(chat_env):
+    env = chat_env
+    job = chat_create(env)
+    for command in ("compact", "resume", "prepare_push"):
+        denied(409, control, env, job, command, f"{command}_1")
+    denied(409, env.service.command, DEV, dict(command="recheck", job_id=job["job_id"]))
+    body = dict(request_id="push_1", job_id=job["job_id"], revision=job["revision"], approval_id="apr_x",
+                target="tool", remote="origin", branch="main", commit="b" * 40, base="", checks_sha256="a" * 64)
+    assert set(body) == PUSH_KEYS
+    denied(409, env.service.push, DEV, body)
+    denied(403, env.service.push, OTHER, body)
+    assert env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]["revision"] == 0
+    assert env.calls == []
+
+
+def test_chat_status_timeline_from_messages(chat_env):
+    env = chat_env
+    job = chat_create(env)
+    long = "나" * 40000
+    env.chat.history = [dict(seq=1, author="user", text="Paseo는 어떻게 설치해?"),
+                        dict(seq=2, author="agent", text=long), dict(seq="x", author="user", text="버림"),
+                        "버림"]
+    status = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))
+    assert status["timeline"] == [dict(seq=1, kind="message", actor="user", summary="Paseo는 어떻게 설치해?"),
+                                  dict(seq=2, kind="message", actor="parent", summary=long[:32768])]
+    assert status["changes"] == {"files": [], "commits": []}
+    assert status["job"]["mode"] == "chat" and env.calls == []
+
+
+def test_list_includes_readiness(chat_env):
+    env = chat_env
+    chat_create(env)
+    listed = env.service.command(DEV, dict(command="list", developer="dev"))
+    assert set(listed) == set(LIST_CHAT) and listed["readiness"] == MISSING and listed["models"] == []
+    assert set(listed["items"][0]) == set(LIST_CHAT["items"][0]) and listed["items"][0]["mode"] == "chat"
+    for broken, state in (({"state": "fine"}, "daemon_stopped"), (None, "daemon_stopped"),
+                          ({"state": "paseo_denied", "message": 3, "guide_url": "http://example.com"}, "paseo_denied")):
+        env.ready[0] = broken
+        readiness = env.service.command(DEV, dict(command="list", developer="dev"))["readiness"]
+        assert readiness["state"] == state and readiness["guide_url"] in (None, STOPPED["guide_url"])
+        assert isinstance(readiness["message"], str) and readiness["message"]
+
+    def boom():
+        raise RuntimeError("secret " + SECRET)
+
+    env.service._readiness = boom
+    readiness = env.service.command(DEV, dict(command="list", developer="dev"))["readiness"]
+    assert readiness["state"] == "daemon_stopped" and SECRET not in json.dumps(readiness)
+    assert env.calls == []
+
+
+def test_chat_job_stays_chat_and_new_job_is_develop_when_ready(chat_env):
+    env = chat_env
+    chatted = chat_create(env)
+    env.ready[0] = dict(READY)
+    others = []
+
+    def inspect(*args, **kwargs):
+        others.append(kwargs.get("others"))
+        return env.inspect(*args, **kwargs)
+
+    service = env.make_chat(connector=env.connector, inspect=inspect, guest_tool=lambda job: {
+        "command": "guest-helper", "args": ["tool-bridge", job["job_id"]], "env": {}})
+    env.service = service
+    assert chat_create(env)["mode"] == "chat"                         # 같은 요청 재전송은 저장된 방식을 따른다
+    develop = create(env)
+    assert develop["mode"] == "develop" and develop["topic_id"] is None and develop["session"] == "session_1"
+    listed = service.command(DEV, dict(command="list", developer="dev"))
+    modes = {i["job_id"]: i["mode"] for i in listed["items"]}
+    assert modes == {chatted["job_id"]: "chat", develop["job_id"]: "develop"}
+    assert listed["readiness"] == READY and listed["models"]
+    message = control(env, chatted, "message", "m1", text="계속")
+    assert message["mode"] == "chat" and env.chat.sent[-1][0] == chatted["topic_id"]
+    assert len(env.connector.sent) == 1                                # 대화 모드 메시지는 연결부로 가지 않는다
+    # 대화 모드 작업은 같은 사본을 쓰는 다른 작업으로 세지 않는다.
+    prepared(env, develop)
+    assert others == [[]]
+
+
+def test_develop_failure_reports_readiness_reason(env):
+    job = create(env)
+    ready = [dict(READY)]
+    service = JobService(env.service.db_path, connector=env.connector, targets=lambda: dict(env.targets),
+                         inspect=env.inspect, consent=lambda *a: False, pusher=lambda r: {}, guest_tool=lambda j: {},
+                         clock=lambda: env.clock[0], readiness=lambda: ready[0])
+    env.connector.fail_send = 1
+    error = denied(503, control, SimpleNamespace(service=service), job, "message", "m1", text="계속")
+    assert error.details == {}
+    ready[0] = dict(STOPPED)
+    env.connector.fail_send = 1
+    error = denied(503, control, SimpleNamespace(service=service), job, "message", "m2", text="계속")
+    assert error.details == {"reason": "daemon_stopped"} and error.code == "studio_unavailable"
+    env.connector.models = []
+    error = denied(503, control, SimpleNamespace(service=service), job, "message", "m3", text="계속")
+    assert error.details == {"reason": "daemon_stopped"}
+
+
+def test_schema_migration_from_old_table(tmp_path, env):
+    import sqlite3
+    path = tmp_path / "old" / "hejo.db"
+    path.parent.mkdir()
+    old = """CREATE TABLE studio_jobs (server_id TEXT NOT NULL, job_id TEXT NOT NULL, request_id TEXT NOT NULL,
+        digest TEXT NOT NULL, revision INTEGER NOT NULL, developer TEXT NOT NULL, beneficiary TEXT NOT NULL,
+        target TEXT NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL, model TEXT, reasoning TEXT,
+        state TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, session TEXT, started INTEGER NOT NULL DEFAULT 0,
+        base TEXT, paths TEXT NOT NULL, conflict TEXT, approval TEXT, consumed TEXT NOT NULL DEFAULT '[]',
+        last_push TEXT, push_state TEXT, commands TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL,
+        PRIMARY KEY (server_id, job_id), UNIQUE (server_id, request_id))"""
+    with sqlite3.connect(path) as db:
+        db.execute(old)
+        db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision, developer,
+            beneficiary, target, title, preview, state, paths, updated_at)
+            VALUES ('server-a','job_old','req_old','d',0,'dev','helper','tool','이전 작업','이전','completed','[]',
+            '2026-01-01T00:00:00Z')""")
+    for _ in range(2):                                                 # 두 번 열어도 열을 한 번만 더한다
+        service = JobService(path, connector=env.connector, targets=lambda: dict(env.targets),
+                             inspect=env.inspect, consent=lambda *a: False, pusher=lambda r: {},
+                             guest_tool=lambda j: {}, clock=lambda: env.clock[0])
+    with sqlite3.connect(path) as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(studio_jobs)")}
+    assert {"mode", "topic_id", "notice"} <= columns
+    [item] = service.command(DEV, dict(command="list", developer="dev"))["items"]
+    assert item["job_id"] == "job_old" and item["mode"] == "develop" and item["topic_id"] is None
+    assert set(item) == JOB_KEYS

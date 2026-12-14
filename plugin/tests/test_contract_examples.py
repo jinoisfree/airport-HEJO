@@ -31,7 +31,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가, 앱 압축 파일
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
-EXPECTED_HTTP_EXAMPLES = 196  # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외)
+EXPECTED_HTTP_EXAMPLES = 199  # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외)
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -126,9 +126,10 @@ async def _prepare(env: Env, name: str) -> None:
 
             class Jobs:  # 계약 형식 재생만 확인한다. 동작은 tests/studio/test_development.py가 다룬다.
                 def _reply(self, caller, body):
-                    if name.endswith("-error.json"):
-                        raise ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
                     assert body == example["request"]["body"] and caller.server_id == "local"
+                    if example["status"] != 200:
+                        error = example["response"]["error"]
+                        raise ApiError(example["status"], error["code"], error["message"], error["details"])
                     return example["response"]
                 command = push = _reply
             env.runtime.service.studio_jobs = Jobs()
