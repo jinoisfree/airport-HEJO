@@ -51,7 +51,10 @@ def _request_id(value: str) -> str:
 
 
 def stop(state: dict, request_id: str) -> None:
-    _chat(state)["requests"].setdefault(_request_id(request_id), None)
+    requests = _chat(state)["requests"]
+    entry = requests.get(_request_id(request_id))
+    if entry is None or (isinstance(entry, dict) and not entry["engine"]):
+        requests[request_id] = None
 
 
 def _fingerprint(cmd: dict) -> str:
@@ -69,18 +72,44 @@ def ready(state: dict, cmd: dict) -> bool:
     requests = _chat(state)["requests"]
     if request_id not in requests:
         return True
-    if requests[request_id] not in (None, _fingerprint(cmd)):
+    entry = requests[request_id]
+    fingerprint = entry["fingerprint"] if isinstance(entry, dict) else entry
+    if fingerprint not in (None, _fingerprint(cmd)):
         raise ValueError("conflicting chat request")
     return False
 
 
-def append(state: dict, cmd: dict, answer: str) -> None:
-    if not ready(state, cmd):
-        return
+def duplicate_engine(state: dict, cmd: dict) -> str | None:
+    if ready(state, cmd):
+        return None
+    entry = _chat(state)["requests"][cmd["request_id"]]
+    if (not isinstance(entry, dict) or entry["digest"] != cmd["digest"]
+            or entry["revision"] != cmd["revision"]):
+        raise ValueError
+    # 전송 중이거나 결과가 불명확해도 이미 사용한 동의로 재시도하지 않는다.
+    return entry["engine"] or "local"
+
+
+def reserve(state: dict, cmd: dict) -> None:
+    # 호출자가 같은 쓰기 트랜잭션에서 중복과 중단 여부를 먼저 확인한다.
+    _chat(state)["requests"][cmd["request_id"]] = dict(
+        fingerprint=_fingerprint(cmd), digest=cmd["digest"], revision=cmd["revision"], engine=""
+    )
+
+
+def append(state: dict, cmd: dict, answer: str, *, engine: str = "") -> None:
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("invalid chat answer")
     chat = _chat(state)
-    chat["requests"][cmd["request_id"]] = _fingerprint(cmd)
+    if engine:
+        entry = chat["requests"].get(cmd["request_id"])
+        if not isinstance(entry, dict) or entry["digest"] != cmd["digest"] or entry["engine"]:
+            raise ValueError
+        entry["engine"] = engine
+    elif ready(state, cmd):
+        chat["requests"][cmd["request_id"]] = _fingerprint(cmd)
+    else:
+        return
     chat["pairs"].append(dict(id=cmd["request_id"], month=cmd["month"],
                               user=cmd["text"], assistant=answer))
     del chat["pairs"][:-_PAIR_LIMIT]

@@ -47,6 +47,13 @@ struct FinanceChatView: View {
             Divider()
             controls.padding(12)
         }.background(palette.room)
+        .onChange(of: model.month) { chat.cancelPreview() }
+        .onDisappear { chat.cancelPreview() }
+        .sheet(item: Binding(get: { chat.preview }, set: { if $0 == nil { chat.cancelPreview() } })) { review in
+            FinanceAnalysisReview(request: review, name: chat.name, cancel: chat.cancelPreview) {
+                Task { await chat.approve(id: review.id, month: model.month) }
+            }
+        }
     }
 
     private var conversation: some View {
@@ -85,13 +92,36 @@ struct FinanceChatView: View {
         }
     }
 
+    private var externalStatus: String {
+        guard let caps = chat.capabilities else { return "외부 모델 확인 불가 · 로컬 집계 사용" }
+        let target = [caps.provider, caps.model].filter { !$0.isEmpty }.joined(separator: " / ")
+        let reason = switch caps.reason {
+        case "ready": "전송 전 동의 필요"
+        case "unset": "모델 미설정"
+        case "unsupported": "지원하지 않는 모델"
+        case "missing_key": "인증 키 없음"
+        case "unassigned": "담당자 미지정"
+        default: "외부 분석 사용 불가"
+        }
+        return target.isEmpty ? reason : "\(target) · \(reason)"
+    }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let error = chat.error {
                 Text(error).foregroundStyle(.red)
-                Button("새로고침") { Task { await chat.refresh() } }.disabled(chat.busy)
+            } else if let notice = chat.notice {
+                Text(notice).font(.caption)
             } else if !assigned && !chat.busy {
                 Text("위에서 금융 담당자를 선택하세요.")
+            }
+            if assigned || chat.error != nil {
+                HStack {
+                    Text(externalStatus).font(.caption).foregroundStyle(palette.dim)
+                    Spacer()
+                    Button("새로고침", systemImage: "arrow.clockwise") { Task { await chat.refresh() } }
+                        .labelStyle(.iconOnly).disabled(chat.busy)
+                }
             }
             HStack {
                 Label("\(model.month) · 로컬 집계", systemImage: "lock")
@@ -109,6 +139,17 @@ struct FinanceChatView: View {
                                 send: { Task { await chat.send(month: model.month) } },
                                 stop: { Task { await chat.stop() } })
                 .disabled(!assigned || (chat.busy && !chat.sending))
+            if assigned {
+                HStack {
+                    Button("외부 AI 전송 미리보기…") { Task { await chat.prepare(month: model.month) } }
+                        .disabled(chat.busy || chat.capabilities?.ready != true ||
+                                  chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Spacer()
+                    Button("동의 철회") { Task { await chat.revoke() } }
+                        .disabled(chat.busy && !chat.sending)
+                        .help("진행 중인 답변 저장을 막습니다. 이미 보낸 자료는 회수할 수 없습니다.")
+                }.controlSize(.small)
+            }
         }
     }
 }

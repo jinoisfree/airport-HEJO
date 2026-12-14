@@ -154,7 +154,7 @@ def _asset_command(state, cmd, now):
     return []
 
 
-async def command(store, runner, cmd):
+async def command(store, runner, cmd, *, ai=None):
     if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
         raise ValueError
     action = cmd["action"]
@@ -164,7 +164,7 @@ async def command(store, runner, cmd):
     if any(not isinstance(v, str) or len(v) > limits.get(k, 1024) for k, v in cmd.items()):
         raise ValueError
     if action.startswith("chat_"):
-        return await finance_chat.command(store, runner, cmd)
+        return await finance_chat.command(store, runner, cmd, ai=ai)
     now = store.clock.now().astimezone(KST)
     if action == "report":
         return await make_report(store, runner, cmd.get("period", ""), now)

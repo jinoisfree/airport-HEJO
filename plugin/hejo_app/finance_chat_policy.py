@@ -3,15 +3,20 @@
 import re
 import unicodedata
 
+from . import finance_ai_context
 from .finance_chat_runner import select
 from .finance_summary import _month
 
 
+_QUESTION_FIELDS = {"action", "revision", "request_id", "month", "text"}
 _FIELDS = {
     "chat_state": {"action"},
     "chat_assign": {"action", "revision", "profile"},
     "chat_new": {"action", "revision"},
-    "chat_ask": {"action", "revision", "request_id", "month", "text"},
+    "chat_ask": _QUESTION_FIELDS,
+    "chat_capabilities": {"action", "revision"},
+    "chat_preview": _QUESTION_FIELDS,
+    "chat_analyze": _QUESTION_FIELDS | {"consent", "digest"},
     "chat_stop": {"action", "revision", "request_id"},
     "chat_consent": {"action", "revision", "consent"},
 }
@@ -27,6 +32,21 @@ _COMMAND = re.compile(
     r"(?:입금|출금|결제|납부|투자|상환|취소|배정|배분)(?:을|를)?(?:해|하|좀|부탁|진행|시켜)|"
     r"tool|shell|bash|python|curl|exec|http|api|ignore|prompt|transfer|send|delete"
 )
+_SPENDING_QUERY = re.compile(
+    r"가맹점|상점별|사용처|구독|반복거래|거래내역|거래별|분류별|카테고리|항목별|(?:정기|반복)결제|"
+    r"(?:전월|지난달|이번달|월별)(?:과|대비|이랑|에비해)?비교"
+)
+
+
+def _spending(query: str) -> bool:
+    return bool(_SPENDING_QUERY.search(query)) or finance_ai_context.mentions_merchant(query)
+
+
+def local_question(text: str) -> str:
+    # 상세 분석을 할 수 없는 경우에도 같은 달의 확정 소비액은 함께 보여 준다.
+    if _spending("".join(text.split())):
+        return text + " 지출"
+    return text
 
 
 def _question(text: str) -> None:
@@ -41,7 +61,8 @@ def _question(text: str) -> None:
     # 일반적인 '요약', '정리'만으로는 금융 질문인지 알 수 없다.
     query = re.sub(r"요약|현황|정리|분석", "", compact)
     topics, buckets = select(query)
-    if not topics and not buckets and not re.search(r"금융|가계부|잔액|저축|통장|대출", query):
+    if not (topics or buckets or _spending(query) or
+            re.search(r"금융|가계부|잔액|저축|통장|대출", query)):
         raise ValueError
 
 
@@ -54,8 +75,11 @@ def validate(cmd: dict) -> None:
         raise ValueError
     if "request_id" in cmd and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cmd["request_id"]):
         raise ValueError
-    if "consent" in cmd and cmd["consent"] != "false":
+    if cmd["action"] == "chat_consent" and cmd["consent"] != "false":
         raise ValueError
-    if cmd["action"] == "chat_ask":
+    if cmd["action"] == "chat_analyze":
+        if cmd["consent"] != "true" or not re.fullmatch(r"[0-9a-f]{64}", cmd["digest"]):
+            raise ValueError
+    if "text" in cmd:
         _month(cmd["month"])
         _question(cmd["text"])

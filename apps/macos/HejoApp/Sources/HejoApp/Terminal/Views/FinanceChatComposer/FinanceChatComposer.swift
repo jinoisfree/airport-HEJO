@@ -53,8 +53,8 @@ struct FinanceChatComposer: View {
                     .background(busy || canSend ? Color(hex: 0xF2A900) : palette.composerVoice, in: Circle())
             }
             .buttonStyle(.hejo).disabled(!busy && !canSend)
-            .help(busy ? "답 멈추기 (Esc)" : "Return 보내기 · Shift+Return 줄바꿈")
-            .accessibilityLabel(busy ? "정지" : "보내기")
+            .help(busy ? "답 멈추기 (Esc)" : "Return 로컬 집계로 질문 · Shift+Return 줄바꿈")
+            .accessibilityLabel(busy ? "정지" : "로컬 집계로 질문")
             .accessibilityIdentifier(busy ? "finance.composer.stop" : "finance.composer.send")
         }
         .padding(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 12))

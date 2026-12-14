@@ -130,7 +130,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 187개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 190개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -664,6 +664,13 @@ let pluginCases: [String: ExampleCase] = [
     },
 
     "finance-chat-state-ok.json": .plugin { .model(try await $0.financeChat(.state)) },
+    "finance-chat-capabilities.json": .plugin { .model(try await $0.financeChat(.capabilities(revision: "0"))) },
+    "finance-chat-preview.json": .plugin(.invalidRequest) {
+        .model(try await $0.financeChat(.preview(revision: "0", requestID: "demo-2", month: "2026-01", text: "이번 달 지출은?")))
+    },
+    "finance-chat-analyze.json": .plugin(.invalidRequest) {
+        .model(try await $0.financeChat(.analyze(revision: "0", requestID: "demo-2", month: "2026-01", text: "이번 달 지출은?", digest: "invalid")))
+    },
     "finance-chat-assign-ok.json": .plugin { .model(try await $0.financeChat(.assign(revision: "0", profile: "nova"))) },
     "finance-chat-ask-ok.json": .plugin { .model(try await $0.financeChat(.ask(revision: "1", requestID: "demo-1", month: "2026-01", text: "이번 달 현금흐름은?"))) },
     "finance-allocation-ok.json": .plugin { .model(try await $0.finance(["action":"allocation","month":"2026-01","salary":"3000000","allowance":"300000","living":"1000000","fixed":"700000","investment":"1000000"])) },
@@ -858,7 +865,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 187개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 190개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -868,7 +875,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 187)
+        #expect(checked == 190)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -887,14 +894,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 187 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 190 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 200)
+        #expect(onDisk.count == 203)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 187)
+        #expect(pluginCases.count == 190)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

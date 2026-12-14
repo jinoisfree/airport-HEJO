@@ -31,21 +31,21 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            photo = self.endpoint is agent_photo_request
+            sensitive = self.endpoint in (agent_photo_request, finance)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
                 response = JSONResponse(exc.body(), status_code=exc.status)
             except (StoreError, sqlite3.Error):
-                log.error("플러그인 DB 오류", exc_info=not photo)
+                log.error("플러그인 DB 오류", exc_info=not sensitive)
                 err = errors.db_unavailable()
                 response = JSONResponse(err.body(), status_code=err.status)
             except Exception:
-                log.error("플러그인 내부 오류", exc_info=not photo)
+                log.error("플러그인 내부 오류", exc_info=not sensitive)
                 response = JSONResponse(
                     {"error": {"code": "internal_error", "message": "플러그인 내부 오류가 났습니다."}}, status_code=500
                 )
-            if photo:
+            if sensitive:
                 response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -65,13 +65,14 @@ def _svc():
 @router.post("/finance")
 async def finance(request: Request):
     from .finance import command
+    from .finance_ai import FinanceAI
 
     svc = _svc()
     try:
-        result = await command(svc.store, svc.runner, await _body(request))
+        result = await command(svc.store, svc.runner, await _body(request), ai=FinanceAI(svc.admin))
     except ValueError:
         raise errors.invalid_request("가계부 입력값과 거래 상태를 확인해 주세요.") from None
-    return JSONResponse({"rows": result}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"rows": result})
 
 
 async def _body(request: Request) -> Any:
