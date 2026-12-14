@@ -1,20 +1,16 @@
 """계약 17절. 거래 원문과 자유 입력 필드는 집계 단계 밖으로 내보내지 않는다."""
 
-import asyncio
 import secrets
 from collections import defaultdict
-from contextlib import aclosing, suppress
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from statistics import median
 
+from . import finance_chat_runner
 from .finance_parser import MINOR_DIGITS
 from .finance_summary import money, rounded
-from .ids import new_id
-from .runner import HermesError, HermesRunner, HermesUnavailable, RunnerSettings, SessionRef, TurnRequest
 
 _KST = timezone(timedelta(hours=9))
-_TIMEOUT = 60
 
 
 def _display(currency: str, amount: Fraction) -> str:
@@ -88,45 +84,33 @@ def _aggregate(transactions: list[dict], period: str, now: datetime, budget: str
     return "\n".join(lines)
 
 
-async def _analyze(runner: HermesRunner, profile: str, key: str, text: str) -> str:
-    opened = await asyncio.to_thread(runner.open_session, profile, idempotency_key=key)
-    session = SessionRef(profile, opened.hermes_session_id)
-    settings = await asyncio.to_thread(runner.apply_settings, session, RunnerSettings(yolo=False))
-    if not settings.yolo or not settings.yolo.applied:
-        return ""
-    prompt = "도구나 추가 질문 없이 다음 집계만으로 소비 패턴과 예산을 간단히 분석하세요.\n" + text
-    request = TurnRequest(session, new_id("delivery"), prompt)
-    completed = False
-    try:
-        async with aclosing(runner.run_turn(request)) as events:
-            async for event in events:
-                if event["type"] in ("approval", "question"):
-                    return ""
-                if event["type"] == "completed":
-                    completed = True
-                    if event["status"] == "complete" and not event.get("error"):
-                        return (event.get("text") or "").strip()
-                    return ""
-        return ""
-    finally:
-        if not completed:
-            with suppress(HermesError, HermesUnavailable, TimeoutError):
-                await asyncio.wait_for(asyncio.to_thread(runner.interrupt, session), timeout=5)
+def _asset_text(summary: dict[str, str]) -> str:
+    def won(field: str) -> str:
+        return f"{int(summary[field]):,}원"
+
+    return (
+        f"현재 자산 {won('assets')} · 부채 {won('debt')} · 순자산 {won('net')}\n"
+        f"포인트 {int(summary['points']):,}P (순자산 제외)\n"
+        f"{summary['month']} 은행 현금흐름 · 입금 {won('inflow')} · 출금 {won('outflow')}\n"
+        f"같은 달 수입 합계 {won('income')} · 급여 {won('salary')} · 기타 수입 {won('other_income')}\n"
+        f"미분류 입금 {won('unclassified')} (수입 합계 제외)\n"
+        f"같은 달 순소비 {won('spending')} · 카드 결제 예정 {won('due')}"
+    )
 
 
-async def generate(runner: HermesRunner, transactions: list[dict], profile: str, period: str,
-                   now: datetime, budget: str) -> dict[str, str]:
+# 기존 호출부의 runner 인자는 호환용이다. 금융 집계는 일반 세션에 전달하지 않는다.
+async def generate(runner, transactions: list[dict], profile: str, period: str,
+                   now: datetime, budget: str, *, assets: dict[str, str] | None = None) -> dict[str, str]:
     now = now.astimezone(_KST)
-    text = _aggregate(transactions, period, now, budget)
+    spending = _aggregate(transactions, period, now, budget)
+    text = spending
+    if assets is not None:
+        text += "\n\n" + _asset_text(assets)
     key = secrets.token_hex(16)
     status = "local"
     if profile:
-        try:
-            async with asyncio.timeout(_TIMEOUT):
-                analysis = await _analyze(runner, profile, key, text)
-        except (HermesError, HermesUnavailable, TimeoutError):
-            analysis = ""
+        analysis = (await finance_chat_runner.report(spending)).strip()
         status = "analyzed" if analysis else "failed"
-        text += "\n\n직원 분석\n" + analysis if analysis else "\n\n직원 분석을 받지 못했습니다."
+        text += "\n\n로컬 분석\n" + analysis if analysis else "\n\n로컬 분석 결과가 없습니다."
     return dict(type="report", id=key, period=period, created_at=now.isoformat(),
                 text=text, profile=profile, status=status)

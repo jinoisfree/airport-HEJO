@@ -1,4 +1,4 @@
-"""은행 알림은 방향과 원화 거래액만 확인하고 자동 기장하지 않는다."""
+"""은행 알림에서 거래액과 기장에 필요한 분류만 추출한다."""
 
 import re
 import unicodedata
@@ -6,7 +6,11 @@ import unicodedata
 from . import finance_parser
 
 
-_BANK_APPS = {"kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크"}
+_BANK_APPS = {"kb스타뱅킹", "스타뱅킹", "카카오뱅크", "토스뱅크", "케이뱅크", "토스"}
+_BANK_PREFIX = re.compile(
+    r"^\s*\[?([A-Za-z가-힣]{1,12}은행|토스뱅크|카카오뱅크|케이뱅크)\]?\s+"
+    r"(?=(?:급여\s*)?(?:입금|출금|이체|자동이체|[₩0-9]))"
+)
 _DIRECTION = re.compile(r"입금|출금|이체")
 _EXCLUDE = re.compile(
     r"광고|이벤트|혜택|계좌번호|거절|실패|취소|예정|예약|요청|보류|불가|대기|차단|한도|"
@@ -17,6 +21,28 @@ _EXCLUDE = re.compile(
 def is_bank(source: str) -> bool:
     name = "".join(source.split()).lower()
     return name.endswith("은행") or name in _BANK_APPS
+
+
+def metadata(body: dict[str, str], parsed: dict[str, str]) -> dict[str, str]:
+    """파싱이 끝난 거래의 출처와 실제 은행을 구분한다."""
+    text = unicodedata.normalize("NFKC", body["text"])
+    source = body["source"].strip()
+    toss = "".join(source.split()) == "토스"
+    if toss:
+        prefix = _BANK_PREFIX.match(text)
+        bank = prefix[1] if prefix else ""
+    elif "".join(source.split()).lower() in {"kb스타뱅킹", "스타뱅킹"}:
+        bank = "KB국민은행"
+    else:
+        bank = source
+    direction = {"입금": "deposit", "출금": "withdraw"}.get(parsed["reason"].split()[0], "")
+    income = ""
+    if direction == "deposit":
+        income = "salary" if re.search(r"(?<!\w)급여\s*입금", text) else "unclassified"
+    return {
+        "bank": bank, "direction": direction, "income_kind": income,
+        "indirect": "true" if toss and bank != "토스뱅크" else "false",
+    }
 
 
 def parse(body: dict[str, str]) -> dict[str, str]:
@@ -41,4 +67,11 @@ def parse(body: dict[str, str]) -> dict[str, str]:
     fields = finance_parser._amount(payment)
     if not linked or fields.get("currency") != "KRW":
         raise ValueError("은행 거래 금액 불명확")
+    # 출금 알림에 카드사와 대금 납부라는 용도가 모두 명시된 경우만 연결 단서로 쓴다.
+    issuers = list(finance_parser._ISSUER.finditer(trade))
+    if (direction[0] == "출금" and len(issuers) == 1
+            and re.match(r"\s*(?:결제\s*)?대금", trade[issuers[0].end():])):
+        issuer = finance_parser._notification(issuers[0][0], "").get("card")
+        if issuer:
+            fields["card"] = issuer
     return {**fields, "reason": f"{direction[0]} · 자동 합산 제외"}

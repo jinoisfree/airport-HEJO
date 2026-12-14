@@ -31,7 +31,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가, 앱 압축 파일
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
-EXPECTED_HTTP_EXAMPLES = 171  # plugin/ 폴더의 http 예시 수(event-*.json 10개와 events.sse 제외). 폴더가 바뀌면 이 수도 바꿔야 한다.
+EXPECTED_HTTP_EXAMPLES = 180  # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외)
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -176,6 +176,13 @@ async def _prepare(env: Env, name: str) -> None:
             "atlas": HermesProfile("atlas", "Atlas", "developer"), "mira": HermesProfile("mira", "Mira", "writer"),
             "nova": HermesProfile("nova", "Nova", None),
         }
+    elif name.startswith("finance-chat-"):
+        from hejo_app.runner import HermesProfile
+        env.fake.profiles = {"nova": HermesProfile("nova", "Nova")}
+        if name == "finance-chat-ask-ok.json":
+            assign = json.loads((PLUGIN_EXAMPLES / "finance-chat-assign-ok.json").read_text())
+            result = await env.request("POST", assign["path"], body=assign["request"]["body"])
+            assert result.status_code == 200
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000

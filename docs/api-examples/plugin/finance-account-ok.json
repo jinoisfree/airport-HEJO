@@ -1,0 +1,6 @@
+{
+  "method": "POST", "path": "/api/plugins/hejo_app/finance",
+  "request": {"headers": {"Content-Type": "application/json", "Cookie": "hermes_session_at=tok_example_1"}, "body": {"action":"account","name":"생활비","kind":"bank","source":"가상은행","opening":"120000","opened_at":"2026-01-01T00:00:00+09:00"}},
+  "status": 200,
+  "response": {"rows":[]}
+}

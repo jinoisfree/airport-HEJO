@@ -1078,6 +1078,12 @@ final class TerminalModel {
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let recipients = composerRecipient.explicitRecipients
         let ids = snapshot.uploadedAttachmentIDs
+        if ids.isEmpty, recipients?.isEmpty != false, let context = navigation.context,
+           let response = NaturalControl.handle(body, context: context) {
+            notice = response
+            mutateDraft(topicID) { $0.didSend(snapshot) }
+            return true
+        }
         let attachments = ids.isEmpty ? nil : ids
         let mode: SendMode? = isRunning ? requested : nil
         let fingerprint = SubmissionTracker.fingerprint(text: body, to: recipients, attachments: attachments, mode: mode)

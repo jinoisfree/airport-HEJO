@@ -34,18 +34,57 @@ struct ChatWidthHandle: View {
     let model: TerminalModel
     /// 지금 창 내용 너비(분배 계산용). 모델의 값은 한 박자 늦을 수 있어 화면의 실제 값을 받는다.
     let windowWidth: CGFloat
+    var body: some View {
+        let chat = model.columns(windowWidth: windowWidth).chat
+        ChatWidthControl(
+            accessibility: ChatWidthAccessibility(
+                label: Self.accessibilityName, chat: chat,
+                range: TerminalColumnLayout.chatMinimum...TerminalColumnLayout.maximumChat(windowWidth: windowWidth),
+                adjust: { [model] steps in model.adjustChatWidth(steps: steps) }),
+            drag: { start, translation in
+                model.setChatWidth(TerminalColumnLayout.dragged(startChat: start, translation: translation, windowWidth: windowWidth))
+            },
+            reset: { model.resetChatWidth() })
+    }
+
+    static func accessibilityValue(_ chat: CGFloat) -> String { "\(Int(chat.rounded()))pt" }
+}
+
+struct FinanceChatWidthHandle: View {
+    @Binding var width: CGFloat
+    let windowWidth: CGFloat
+
+    var body: some View {
+        ChatWidthControl(
+            accessibility: ChatWidthAccessibility(
+                label: "금융 채팅 너비 조절", chat: FinanceChatLayout.clamped(width, windowWidth: windowWidth),
+                range: FinanceChatLayout.range(windowWidth: windowWidth),
+                adjust: { steps in
+                    let current = FinanceChatLayout.clamped(width, windowWidth: windowWidth)
+                    width = FinanceChatLayout.clamped(current + CGFloat(steps) * TerminalColumnLayout.adjustStep, windowWidth: windowWidth)
+                }),
+            drag: { start, translation in
+                width = FinanceChatLayout.clamped(start - translation, windowWidth: windowWidth)
+            },
+            reset: { width = FinanceChatLayout.defaultWidth })
+    }
+}
+
+private struct ChatWidthControl: View {
+    let accessibility: ChatWidthAccessibility
+    let drag: (CGFloat, CGFloat) -> Void
+    let reset: () -> Void
     @Environment(\.palette) private var palette
     @Local private var dragStart: CGFloat?
     @Local private var hovering = false
 
     var body: some View {
-        let chat = model.columns(windowWidth: windowWidth).chat
         ZStack(alignment: .top) {
             Capsule().fill(palette.accent.opacity(dragStart != nil ? 0.9 : 0.55))
                 .frame(width: 4, height: 56)
                 .opacity(hovering || dragStart != nil ? 1 : 0)
                 .frame(maxHeight: .infinity)
-            ConnectorWire().padding(.top, Self.wireTopInset)
+            ConnectorWire().padding(.top, ChatWidthHandle.wireTopInset)
         }
         .frame(width: TerminalColumnLayout.connectorWidth)
         .frame(maxHeight: .infinity)
@@ -58,28 +97,15 @@ struct ChatWidthHandle: View {
         .gesture(
             DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
-                    let start = dragStart ?? chat
+                    let start = dragStart ?? accessibility.chat
                     if dragStart == nil { dragStart = start }
-                    model.setChatWidth(TerminalColumnLayout.dragged(startChat: start, translation: value.translation.width, windowWidth: windowWidth))
+                    drag(start, value.translation.width)
                 }
                 .onEnded { _ in dragStart = nil }
         )
-        .onTapGesture(count: 2) { model.resetChatWidth() }
+        .onTapGesture(count: 2) { reset() }
         .help("끌어서 가운데·채팅 너비 조절, 두 번 누르면 기본 너비")
-        .background(
-            ResizeCursorArea(
-                cursor: Self.cursor,
-                accessibility: ChatWidthAccessibility(
-                    label: Self.accessibilityName, chat: chat, range: accessibilityRange,
-                    adjust: { [model] steps in model.adjustChatWidth(steps: steps) })))
-    }
-
-    /// 접근성 값 설명 글(`448pt`). AX 값(AXValue)은 같은 정수(448)다.
-    static func accessibilityValue(_ chat: CGFloat) -> String { "\(Int(chat.rounded()))pt" }
-
-    /// 접근성 슬라이더 범위: 채팅 최소(448)…지금 창에서의 최대.
-    private var accessibilityRange: ClosedRange<CGFloat> {
-        TerminalColumnLayout.chatMinimum...TerminalColumnLayout.maximumChat(windowWidth: windowWidth)
+        .background(ResizeCursorArea(cursor: ChatWidthHandle.cursor, accessibility: accessibility))
     }
 }
 

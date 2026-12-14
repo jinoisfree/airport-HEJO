@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .hermes_gateway import GatewayPool, RpcError, profile_home, unavailable
+from .hire import valid_profile_name
 from .runner import (
     AgentConfigSnapshot,
     HermesConfirmationRequired,
@@ -90,26 +91,54 @@ class HermesAdminAdapter:
 
     def __init__(self, pool: GatewayPool) -> None:
         self.pool = pool
+        # 툴셋과 설정은 전체 목록·문서를 다시 쓰므로 같은 어댑터의 변경을 직렬화한다.
+        self._writes = threading.Lock()
 
     # -- 고용 --------------------------------------------------------------------------------------------------
     def create_profile(self, name: str, *, description: str | None) -> None:
+        if not valid_profile_name(name) or name != name.strip() or name == "default":
+            raise HermesError("새 프로필 이름이 Hermes 규칙에 맞지 않습니다.")
         params: dict[str, Any] = {"name": name, "clone_from": "default"}
         if description:
             params["description"] = description
         try:
-            self.pool.call("default", "profiles.create", params)
+            result = self.pool.call("default", "profiles.create", params)
         except RpcError as exc:
             if str(exc.data.get("type") or "") == "FileExistsError":
-                raise HermesProfileExists(str(exc)) from exc
+                raise HermesProfileExists("같은 이름의 프로필이 이미 있습니다.") from exc
             raise
+        if not isinstance(result, dict) or result.get("ok") is not True or result.get("name") != name:
+            raise HermesError("Hermes가 프로필 생성을 확인하지 못했습니다.")
+        listing = self.pool.call("default", "profiles.list", {"include_sessions": False})
+        rows = listing.get("profiles") if isinstance(listing, dict) else None
+        if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("name") == name for row in rows):
+            raise HermesError("생성한 프로필을 Hermes 목록에서 확인하지 못했습니다.")
 
     # -- 툴셋(선택 표면) -----------------------------------------------------------------------------------------
-    def _describe(self, profile: str) -> dict[str, Any]:
+    def _toolset_states(self, profile: str) -> dict[str, bool]:
         data = self.pool.call("default", "profiles.describe", {"name": profile})
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict) or data.get("name") != profile or not isinstance(data.get("toolsets"), list):
+            raise HermesError("Hermes 툴셋 목록을 확인하지 못했습니다.")
+        states = {}
+        for row in data["toolsets"]:
+            name = row.get("name") if isinstance(row, dict) else None
+            if not isinstance(name, str) or not name.strip() or name in states or not isinstance(row.get("enabled"), bool):
+                raise HermesError("Hermes 툴셋 상태가 불분명합니다.")
+            states[name] = row["enabled"]
+        return states
+
+    def _configure(self, params: dict[str, Any], field: str) -> None:
+        result = self.pool.call("default", "profiles.configure", params)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HermesError("Hermes가 프로필 변경을 확인하지 못했습니다.")
+        if field == "model" and result.get("confirm_required") is True:
+            raise HermesConfirmationRequired(str(result.get("confirm_message") or "확인이 필요한 변경입니다."))
+        applied = result.get("applied")
+        if not isinstance(applied, dict) or applied.get(field) is not True:
+            raise HermesError("Hermes가 프로필 변경을 적용하지 못했습니다.")
 
     @staticmethod
-    def _available_toolsets() -> dict[str, bool]:
+    def _available_toolsets(_home: Path) -> dict[str, bool]:
         """연결 여부(`configured`): 공개 `tools.registry.registry.get_available_toolsets()`의 `available`."""
         try:
             from tools.registry import registry  # type: ignore[import-not-found]
@@ -117,20 +146,25 @@ class HermesAdminAdapter:
             table = registry.get_available_toolsets()
         except Exception:  # noqa: BLE001 - 보조 정보: 모르면 연결됐다고 보지 않는다
             return {}
-        return {str(k): bool(v.get("available")) for k, v in table.items() if isinstance(v, dict)} if isinstance(table, dict) else {}
+        return {str(k): v.get("available") is True for k, v in table.items() if isinstance(v, dict)} if isinstance(table, dict) else {}
 
     def list_toolsets(self, profile: str) -> list[Toolset]:
-        rows = self._describe(profile).get("toolsets") or []
-        available = self._available_toolsets()
-        return [Toolset(name=str(t["name"]), configured=available.get(str(t["name"]), False), enabled=bool(t.get("enabled")))
-                for t in rows if isinstance(t, dict) and t.get("name")]
+        states = self._toolset_states(profile)
+        available = self._public(profile, self._available_toolsets)
+        return [Toolset(name=name, configured=available.get(name, False), enabled=enabled) for name, enabled in states.items()]
 
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
-        current = {str(t["name"]) for t in self._describe(profile).get("toolsets") or [] if isinstance(t, dict) and t.get("enabled")}
-        wanted = (current | {name}) if enabled else (current - {name})
-        result = self.pool.call("default", "profiles.configure", {"name": profile, "enabled_toolsets": sorted(wanted)}) or {}
-        if not (result.get("applied") or {}).get("toolsets", False):
-            raise HermesError("Hermes가 툴셋 변경을 적용하지 못했습니다.")
+        with self._writes:
+            states = self._toolset_states(profile)
+            if name not in states or not isinstance(enabled, bool):
+                raise HermesError("변경할 툴셋을 확인하지 못했습니다.")
+            if states[name] is enabled:
+                return
+            states[name] = enabled
+            wanted = sorted(key for key, value in states.items() if value)
+            self._configure({"name": profile, "enabled_toolsets": wanted}, "toolsets")
+            if self._toolset_states(profile) != states:
+                raise HermesError("저장한 툴셋 상태가 요청과 다릅니다.")
 
     # -- 스킬(공개 모듈) -----------------------------------------------------------------------------------------
     def list_skills(self, profile: str) -> list[Skill]:
@@ -152,15 +186,25 @@ class HermesAdminAdapter:
             path = home / "config.yaml"
             raw = read_user_config_raw(path)
             data = copy.deepcopy(dict(raw))
-            skills = data.get("skills") if isinstance(data.get("skills"), dict) else {}
-            disabled = [str(s) for s in skills.get("disabled") or [] if isinstance(skills.get("disabled"), list)]
+            skills = data.get("skills", {})
+            disabled = skills.get("disabled", []) if isinstance(skills, dict) else None
+            if not isinstance(disabled, list) or not all(isinstance(s, str) for s in disabled):
+                raise HermesError("Hermes 스킬 설정을 확인하지 못했습니다.")
             keep = [s for s in disabled if s.lower() != name.lower()]
             if not enabled:
                 keep.append(name)
             data["skills"] = {**skills, "disabled": sorted(set(keep))}
             atomic_config_write(path, data)
 
-        self._public(profile, work)
+        with self._writes:
+            current = {s.name: s.enabled for s in self.list_skills(profile)}
+            if name not in current or not isinstance(enabled, bool):
+                raise HermesError("변경할 스킬을 확인하지 못했습니다.")
+            if current[name] is enabled:
+                return
+            self._public(profile, work)
+            if not any(s.name == name and s.enabled is enabled for s in self.list_skills(profile)):
+                raise HermesError("저장한 스킬 상태가 요청과 다릅니다.")
 
     # -- 직원 설정(공개 모듈 + 선택 표면) ---------------------------------------------------------------------------
     def get_agent_config(self, profile: str) -> AgentConfigSnapshot:
@@ -187,14 +231,14 @@ class HermesAdminAdapter:
         return self._public(profile, work)
 
     def set_model(self, profile: str, provider: str, model: str, *, confirm: bool = False) -> None:
+        if not all(isinstance(s, str) and s.strip() for s in (provider, model)) or not isinstance(confirm, bool):
+            raise HermesError("모델 변경 요청을 확인하지 못했습니다.")
         params: dict[str, Any] = {"name": profile, "model": model, "provider": provider}
         if confirm:
             params["confirm_expensive_model"] = True
-        result = self.pool.call("default", "profiles.configure", params) or {}
-        if result.get("confirm_required"):
-            raise HermesConfirmationRequired(str(result.get("confirm_message") or "확인이 필요한 변경입니다."))
-        if not (result.get("applied") or {}).get("model", False):
-            raise HermesError("Hermes가 모델을 바꾸지 못했습니다.")
+        with self._writes:
+            if self.get_agent_config(profile).model != ModelRef(provider, model):
+                self._configure(params, "model")
 
     def update_config(self, profile: str, patch: dict[str, Any]) -> None:
         """그 프로필 `config.yaml`을 있는 그대로 읽어 `patch`를 깊게 합쳐 저장한다(공개 `atomic_config_write`, 주석 보존).
@@ -211,10 +255,18 @@ class HermesAdminAdapter:
             from hermes_cli.config import atomic_config_write, read_user_config_raw  # type: ignore[import-not-found]
 
             path = home / "config.yaml"
-            data = _deep_merge(copy.deepcopy(dict(read_user_config_raw(path))), blank(patch))
+            raw = dict(read_user_config_raw(path))
+            changes = blank(patch)
+            data = _deep_merge(copy.deepcopy(raw), changes)
+            if data == raw:
+                return
             atomic_config_write(path, data)
+            stored = dict(read_user_config_raw(path))
+            if _deep_merge(stored, changes) != stored:
+                raise HermesError("저장한 프로필 설정이 요청과 다릅니다.")
 
-        self._public(profile, work)
+        with self._writes:
+            self._public(profile, work)
 
     # -- Hermes 프로젝트 등록(선택 표면) ------------------------------------------------------------------------------
     def register_project(self, profile: str, name: str, path: str) -> None:

@@ -69,23 +69,18 @@ struct TerminalNavigationRailTests {
         #expect(TerminalFinanceSheet(harness.model) == nil)
     }
 
-    @Test func financeDraftIsDeliveredOnceAndCannotReplaceAnotherProjectOrModal() async throws {
+    @Test func financeDraftIsIndependentOfProjectAndGeneralChat() async throws {
         let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
         let model = harness.model
         let sheet = try #require(TerminalFinanceSheet(model))
         #expect(sheet.profiles == ["mira", "nova", "atlas"])
         #expect(model.overlay == nil)
-        sheet.startTopic("결산 질문", in: model)
-        sheet.startTopic("중복", in: model)
-        #expect(model.overlay == .newTopic)
-        #expect(model.topicStart?.text == "결산 질문")
-        model.overlay = .newProject
-        sheet.startTopic("다른 모달", in: model)
-        #expect(model.overlay == .newProject)
-        model.overlay = nil
+        let chat = FinanceChatModel(client: sheet.client)
+        chat.draft = "결산 질문"
+        #expect(model.overlay == nil && model.topicStart == nil)
         model.selectProject("proj_b")
-        sheet.startTopic("이전 프로젝트", in: model)
+        #expect(FinanceChatModel(client: sheet.client).draft.isEmpty)
         #expect(model.overlay == nil && model.topicStart == nil)
     }
 }

@@ -195,6 +195,14 @@
 - **잘못 닫힌 서식은 원문 글자로 둔다**(사라지지 않는다). 스트리밍 중에는 조각마다 다시 그리고, 닫히지 않은 코드 블록은 끝까지 코드로 본다.
 - **큰 글(`RENDER_PLAIN_THRESHOLD_CHARS`=20000자 이상)은 서식 없이 일반 글로** 그린다(성능). 글자 선택과 복사는 된다.
 
+### 1.12 채팅 관리와 매일 예약
+
+일반 주제의 로그인 사용자 원문 한 건을 직원 한 명에게 보낼 때만 관리 요청을 해석한다. 첨부, 고객 채널, 직원 답변, 자동 실행은 관리 입력이 아니다. 직원 설정은 기존 관리 API와 같은 서비스에서 조회하고 변경 대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인을 받는다. 기기 설정은 앱 안에서 확인하고 적용한다. 메시지 전송의 201은 접수만 뜻하며 결과는 기존 직원 답변으로 확인한다.
+
+1.7절 공개 표면에는 예약 생성·조회와 HEJO 주제 전달이 없다. 1.8절 fire는 사용하지 않는다. HEJO가 플러그인 DB에 주제·직원별 매일 예약을 보관하고 Hermes의 기존 직원 턴으로 실행한다. 서울 시각으로 첫 실행일과 시각, 작업, 수신 주제와 직원을 보여 주고 확인 후 등록한다. 같은 주제·직원에서 ‘예약 목록’, ‘예약 취소 번호’를 쓴다. 검색 작업은 직원의 웹 도구 연결과 활성 여부를 확인한다. 권한을 자동으로 확대하지 않는다.
+
+플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
+
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
 플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 인터페이스만 쓴다. 실제 구현(어댑터: `adapter.py`·`hermes_gateway.py`·`hermes_admin.py`·`customer_reader.py`)만 Hermes 공개 표면(1장)을 쓰고 Hermes 모듈은 함수 안에서 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)와 `hermes-gateway-v1`을 흉내 내는 가짜 게이트웨이를 쓴다. 실제 Hermes 실행은 업데이트 전 검사기(1.7절)만 한다.
@@ -358,7 +366,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json` | `plugin/pending-list-invalid.json` |
@@ -387,7 +395,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
-| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json` | `plugin/finance-invalid.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -1075,6 +1083,7 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/messages-send-no-recipient.json` | http | false | 받는 직원 없음(422) |
 | `plugin/messages-send-not-a-member.json` | http | false | 멘션한 직원이 멤버 아님(422) |
 | `plugin/messages-send-ok.json` | http | false | 두 직원 멘션 → 사용자 메시지 1·전달 2 |
+| `plugin/messages-send-daily.json` | http | false | 일일 예약 요청 접수. 등록은 후속 확인 뒤에만 한다 |
 | `plugin/messages-send-replay.json` | http | false | 같은 client_message_id 재전송 → 처음과 같은 201 본문 |
 | `plugin/messages-send-steer.json` | http | false | mode steer: 진행 중인 답에 끼워 넣기(전달이 바로 running, reply_message_id 채워짐) |
 | `plugin/messages-send-too-many-attachments.json` | http | false | 이미지 10개 초과(400) |
@@ -1121,7 +1130,15 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/settings-put-unsupported.json` | http | true | 허용 Plan은 저장되지만 Hermes가 지원하지 않아 applied:false |
 | `plugin/summary-invalid-offset.json` | http | false | 범위를 벗어난 utc_offset_minutes(400) |
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
+| `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
+| `plugin/finance-allocation-ok.json` | http | false | 실수령액과 월별 배분 등록 |
+| `plugin/finance-chat-state-ok.json` | http | false | 금융 담당자와 대화 조회 |
+| `plugin/finance-chat-assign-ok.json` | http | false | 금융 담당자 지정 |
+| `plugin/finance-chat-ask-ok.json` | http | false | 금융 질문 등록 |
+| `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
+| `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
+| `plugin/finance-transfer-invalid.json` | http | false | 존재하지 않는 입금의 본인 이체 요청 |
 | `plugin/summary-ok.json` | http | false | 오늘 DEPARTED(이륙) 수 |
 | `plugin/topics-archive-busy.json` | http | false | 진행 중인 일이 있어 보관 불가(409) |
 | `plugin/topics-archive-ok.json` | http | false | 주제 보관 |
@@ -1210,12 +1227,74 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | rule / unrule | merchant에 category 지정 또는 제거. 새 거래 자동 분류에 우선 사용 |
 | budget | month, amount로 원화 월 예산 지정 |
 | configure | profile, daily, weekly, monthly, budget_alert (스위치는 true 또는 false). 빈 profile은 직원 전달 해제 |
-| report | period(daily, weekly, monthly)별 집계 보고 생성. 직원에게는 명시적으로 지정한 경우에만 집계 전달 |
+| report | period(daily, weekly, monthly)별 로컬 집계 보고 생성. 기존 configure.profile은 보고서 표시에만 사용하며 일반 직원 세션으로 전달하지 않는다 |
 
 snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이후 snapshot을 다시 조회한다. 거래와 수신 원문을 AI에 자동 전달하지 않는다.
 
 - transaction 행은 id, kind(approve 또는 cancel), merchant, card, amount, currency, occurred_at, category, memo, installments(개월), rate, original_id(취소 원거래), inbox_id를 사용한다. 취소액은 양수로 보내고 잔액 이내에서만 차감한다.
 - inbox 행은 id, source, occurred_at, status(posted, review, failed, test), read, reason, transaction_id 및 추출한 거래 필드를 사용한다. device는 id, name, revoked. rule은 merchant, category. summary는 month, currency, total, today, previous, budget. category와 card 행은 name, currency, total. settings는 configure 입력 필드, report는 id, period, created_at, text, profile, status.
+
+### 자산과 자금 이동
+
+기존 인증·문자열 사전·오류 규칙을 그대로 사용한다. 새 명령은 성공하면 빈 rows를 반환하며 snapshot으로 다시 조회한다. 새 원장은 KRW와 포인트 단위 정수만 취급한다. 기존 외화 거래는 기존 통화별 장부에 유지한다. 계좌 식별자는 서버에서 생성하고 실제 계좌번호 대신 별칭을 사용한다.
+
+| action | 입력과 동작 |
+| --- | --- |
+| account | name, kind(bank, credit, debit, wallet, points), source(선택, 단축어 출처), opening(기초 잔액, credit은 미결제액), opened_at(시간대 포함 기준 시각), linked_id(연결 은행, debit 필수), close_day와 due_day(credit 마감일·다음 달 납부일 1~31). id 지정 시 기존 연결·별칭과 일정 변경. 이미 기록된 거래를 다른 계좌로 옮기지 않는다 |
+| movement | account_id, kind, amount(양수), occurred_at, 선택 필드 peer_id, merchant, installments, original_id, points_id, points_amount, inbox_id. id 지정 시 미연결 수동 거래 수정. deposit·withdraw는 입출금, purchase는 소비, refund는 원거래 부분·전체 취소, transfer는 은행 간 이체, topup은 은행에서 페이 충전, payment는 카드대금 납부(출발 계좌에서 peer_id로 이동), earn·redeem·expire는 포인트 적립·사용·소멸. 복합 구매는 amount가 유상 결제액이며 points_amount를 따로 차감한다 |
+| movement_delete | id로 미연결 수동 거래 삭제. 연결된 거래와 원거래를 참조하는 취소가 있으면 거부 |
+| link / unlink | id와 peer_id로 같은 자금 이동을 나타내는 두 movement를 연결, 해제는 id. 계좌·금액·방향이 호환되어야 하며 중복 반영을 제거하거나 되돌린다 |
+| deposit_transfer | 기장된 미연결 입금 movement의 id와 다른 은행 계좌 account_id(출금 계좌)만 받는다. 입금의 금액·시각으로 출금을 생성하고 두 건을 한 트랜잭션에서 연결한다. 예시 `{"action":"deposit_transfer","id":"demo-deposit","account_id":"demo-bank"}` |
+| reconcile | account_id, actual(현재 확인 잔액), expected(화면에 표시된 계산 잔액). 계산 잔액이 바뀌었으면 거부하고 일치하면 차이만 조정 이력으로 기록한다 |
+
+생성한 출금에는 `generated_from`으로 입금 id를 표시한다. 같은 요청 재시도는 추가 차감 없이 성공한다. 다른 연결이 있거나 같은 출금 계좌·금액의 기존 출금이 5분 이내에 있으면 거부한다. 뒤늦은 동일 조건의 출금 알림은 보류하고 중복 후보로 표시한다. 기존 unlink로 어느 쪽이든 연결을 해제하면 생성된 출금만 제거하고 입금의 원래 분류를 복원한다. 생성된 출금을 참조하는 중복 표시가 있으면 먼저 중복을 해제한다. 성공 시 빈 rows, 부적합한 요청은 400 invalid_request다.
+
+snapshot은 기존 행을 보존하고 계좌가 있을 때 다음 type을 추가한다. 모든 값은 문자열이다.
+
+- account는 등록 필드와 id, balance(현재 잔액 또는 미결제액)를 포함한다. debit은 연결 은행을 참조하며 자산에 더하지 않는다.
+- movement는 id와 입력 필드, link_id(상대 이동 id), inbox_id, delta(해당 계좌 증감), peer_delta(상대 증감), spending(순소비)을 포함한다. adjustment는 대조 조정이다. 연결된 두 알림은 한 사건으로만 계산한다. candidate는 id, peer_id, reason으로 연결 후보를 나타낸다.
+- asset_summary는 month, assets(은행과 페이머니), debt, net, points, inflow, outflow, spending, due를 포함한다. 자산과 부채는 현재 기준, 은행 입출금·소비·결제 예정은 선택 월 기준이다. due 행은 account_id, date, amount, movement_id, installment로 월별 청구 예상을 표시한다.
+
+기초 시각 이전 거래는 기존 내역에만 보존한다. 연결 전의 알림과 모호한 후보는 소급해 자동 확정하지 않는다. 계좌가 하나로 확정된 은행 입출금은 즉시 증감하되 소비로 간주하지 않는다. 카드 구매는 소비를 한 번만 기록하고 신용카드 미결제액을 늘린다. 카드대금 납부·충전·본인 이체는 추가 소비가 아니다. 포인트는 순자산에서 제외한다. 명시적 연결 또는 유일하고 확실한 증거가 있을 때만 중복을 제거한다. 변경은 수신·원장·연결을 한 트랜잭션에서 검증한다.
+
+### 은행 알림과 수입
+
+source는 단축어 출처다. 신한 SOL뱅크는 신한은행, 토스 앱은 토스를 보낸다. 토스의 text에는 확인된 실제 은행명만 방향·금액 앞에 붙인다. 예를 들어 신한은행 급여 입금 300,000원은 신한은행이 실제 은행인 타행 알림이다. 토스뱅크 입금 500원은 자체 알림이다. 토스 출처만으로 토스뱅크라고 추정하지 않는다. 기존 출처는 유지한다.
+
+은행 inbox의 bank는 실제 은행(미확인 시 빈 문자열), direction은 deposit·withdraw 또는 빈 문자열이다. 직접 알림은 계좌 출처와 bank가 유일하게 맞아야 반영한다. 타행·미식별은 먼저 도착해도 review로 보류한다. 동일 계좌의 같은 방향·금액·인접 시각만으로 거래를 합치지 않는다. snapshot의 duplicate_candidate 행은 id(보류 inbox), peer_id(기장된 movement)를 포함한다. 같은 은행·방향·금액의 5분 이내 후보를 제시한다. duplicate 명령은 id와 peer_id를 다시 검증해 해당 보류 건을 duplicate 상태로 표시하고 duplicate_id에 상대 이동을 기록한다. unduplicate 명령은 id로 review로 복원한다. 두 명령은 잔액을 바꾸지 않는다. 별개 거래는 기존 movement로 확인한다.
+
+income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)를 받는다. 예시 입력은 {"action":"income","id":"demo-deposit","income_kind":"salary"}다. 명시적 급여 입금만 salary로 자동 분류하며 기존 입금과 일반 입금은 unclassified다. 연결된 이체나 중복 입금은 분류를 거부하고 수입에서 제외한다. 연결 해제 시 이전 분류로 계산한다. 입금 movement는 income_kind를 표시하고 asset_summary에 선택 월의 salary, other_income, income(두 항목 합계), unclassified(미분류 입금액)를 원화 정수 문자열로 추가한다. 예를 들어 급여 300,000원과 미분류 500원이면 income은 "300000", unclassified는 "500"이다. 새 명령은 기존과 같이 성공 시 빈 rows, 유효하지 않은 대상·분류는 400 invalid_request다.
+
+### 금융 작업공간 (V7.1)
+
+기존 명령과 저장 자료를 유지한다. 다음 명령도 같은 인증 및 문자열 사전 규칙을 따른다. 변경은 한 트랜잭션에서 처리하고 별도 응답이 없으면 rows는 빈 배열이다. 대상이 없거나 충돌하면 400 invalid_request로 전체를 거부한다. 집계는 한국 시각의 선택 월 기준이고 기존 snapshot의 행 뒤에 필요한 행만 추가한다.
+
+| action | 입력과 결과 |
+| --- | --- |
+| allocation | month, salary(양수), allowance·living·fixed·investment(각각 0 이상)의 합은 salary와 일치해야 한다. 기존 총예산과 별개다. allocation_copy는 month만 받아 전월 배분액 전체를 복사한다. snapshot의 allocation 행은 입력과 네 항목별 _used 접미 필드, unassigned(미지정 소비)를 포함한다. |
+| movement | 기존 필드 외에 bucket(allowance, living, fixed, investment, 빈 값)과 eligible(true 또는 false, 기본 true)를 선택할 수 있다. purchase·withdraw의 소비는 investment로 배정할 수 없고 투자 이체는 transfer에 investment를 지정한다. 취소는 원거래의 배분을 따른다. |
+| account | 신용카드에 threshold(0 이상 월 실적 기준, 0은 미설정), weekend_early(true면 토·일 결제일을 직전 금요일로 이동, 기본 false)를 추가한다. benefit 행은 account_id, month, threshold, actual, remaining을 반환한다. 구매 총액을 승인월에 한 번, 인정 구매에 대한 환불을 취소월에 차감한다. |
+| account_archive / account_restore / account_delete | id로 보관·복원·삭제한다. 보관 계좌는 archived=true로 과거 내역과 잔액을 유지하고 새 거래 및 자동 연결에서 제외한다. 연결 해제 전 결제계좌 보관 및 참조나 잔액이 남은 계좌 삭제를 거부한다. |
+| question_count | 한 행 {"type":"question_count","count":"0"}처럼 미분류 입금 질문 수만 반환한다. snapshot question 행은 id(입금 movement), account_id, amount, occurred_at을 포함한다. |
+| answer | id와 answer(salary, other, refund, transfer)로 미분류 입금을 한 번만 처리한다. transfer는 account_id(출금 은행)도 필요하며 deposit_transfer와 같다. refund는 수입 집계에서 제외한다. 같은 질문에 대한 재응답은 거부한다. 예시 {"action":"answer","id":"demo-in","answer":"transfer","account_id":"demo-out"}. |
+| import_preview / import_apply | 계좌 account_id, format(csv 또는 xlsx), content(최대 1 MiB 파일의 base64). 은행 거래일시·입출금 구분·금액만 정규화한다. preview는 저장 없이 import 행으로 index(0부터), occurred_at, kind(deposit 또는 withdraw), amount, status(new, duplicate, review)를 돌려준다. apply는 같은 파일과 선택한 indices(쉼표로 구분한 index)를 받아 다시 대조하고 new만 원자적으로 반영한다. 예시 {"action":"import_preview","account_id":"demo-bank","format":"csv","content":"YWJj"}는 잘못된 표라 400이다. 원본·파일명·인증정보는 저장하지 않는다. |
+
+snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 채팅에 전달하지 않는다.
+
+### 금융 담당 대화 (V7.2)
+
+같은 인증의 POST /finance로만 접근한다. 모든 값은 문자열이며 아래에 없는 입력 필드는 거부한다. 일반 프로젝트·주제·메시지·이벤트·첨부 저장소와 분리한다. 담당자 지정은 일반 고용 화면에서 만든 프로필을 금융창의 담당자로 선택한다. 프로필의 일반 세션·도구·기억·서비스 자격 증명을 가져오지 않는다. 설정의 기존 결산 profile은 대화 권한이 아니다.
+
+| action | 요청과 결과 |
+| --- | --- |
+| chat_state | 추가 필드 없음. 첫 행은 type=chat_state, profile(미지정은 빈 값), revision(초기 0), consent=false, engine=local. 이후 chat_agent 행(profile, name), 현재 담당자의 현재 대화 chat_message 행(id, role=user 또는 assistant, text, month) 순이다. |
+| chat_assign | revision과 profile. 등록된 프로필만 지정한다. 빈 값은 해제한다. 변경 시 revision을 증가시키고 이전 기록과 진행 중 답변은 새 담당자에게 노출하지 않는다. |
+| chat_new | revision. 현재 담당자의 빈 대화로 전환하고 revision을 증가시킨다. |
+| chat_ask | revision, request_id(영문·숫자·밑줄·하이픈 1~64자), month(YYYY-MM), text(공백 제외 본문 필요, 최대 1000자). 현재 담당자의 금융 질문과 서버가 계산한 답변 한 쌍을 한 번만 저장한다. 같은 요청 재시도는 중복 저장하지 않는다. 다른 내용에 같은 ID는 거부한다. |
+| chat_stop | revision, request_id. 미완료 요청의 저장을 막는다. 이미 저장한 답변은 지우지 않는다. |
+| chat_consent | revision, consent=false로 외부 전송 거부를 재확인하고 진행 중 답변을 무효화한다. true는 지원하지 않는다. |
+
+변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 최근 대화 최대 50쌍을 유지한다. 금융 대화와 자동·수동 결산은 계좌번호·키·원문 대신 필요한 집계만 사용한다. 도구 없는 실행이 보장되지 않는 일반 Hermes 경로와 외부 모델은 호출하지 않는다. 현재는 로컬 집계 답변을 제공하며 기기 내 모델을 사용할 수 있으면 보조 분석에 한해 사용할 수 있다. 외부 추론은 별도 동의와 기술적 격리 둘 다 지원하기 전까지 비활성이다. 첨부, 타 직원 호출, 도구 실행, 금융 원장 변경, 금융기관 직접 접근과 자금 집행은 허용하지 않는다.
 
 ### 휴대폰 접수 경계
 

@@ -58,8 +58,9 @@ struct StudioComposerTests {
         let editor = try #require(find(ComposerNSTextView.self, in: host))
         #expect(editor.accessibilityIdentifier() == "settings.studio.prompt")
         try #require(window.makeFirstResponder(editor))
-        #expect(editor.preferences.resolve(.init(key: .returnKey, hasMarkedText: true), context: editor.keyContext) == .passThrough)
-        #expect(editor.preferences.resolve(.init(key: .returnKey), context: editor.keyContext) == .insertNewline)
+        let preferences = try #require(editor.preferences)
+        #expect(preferences.resolve(.init(key: .returnKey, hasMarkedText: true), context: editor.keyContext) == .passThrough)
+        #expect(preferences.resolve(.init(key: .returnKey), context: editor.keyContext) == .insertNewline)
         editor.insertText("첫 줄\n둘째 줄 @작", replacementRange: NSRange(location: 0, length: 0))
         try #require(await waitUntil(timeout: .seconds(2)) {
             host.layoutSubtreeIfNeeded()

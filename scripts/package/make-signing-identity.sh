@@ -111,6 +111,21 @@ EOF
 }
 
 # -- 자체 시험 ------------------------------------------------------------------------------------------------------
+# 격리된 시험 홈은 기본·로그인 키체인이 없을 수 있다. 이 상태도 전후 비교한다.
+keychain_snapshot() {
+  local result
+  if result=$(LC_ALL=C security "$1" 2>&1); then
+    printf 'present:%s\n' "$result"
+  else
+    case "$1:$result" in
+      "default-keychain:security: SecKeychainCopyDefault: A default keychain could not be found."|\
+      "login-keychain:security: SecKeychainCopyLogin: The specified keychain could not be found.")
+        printf 'absent\n' ;;
+      *) return 1 ;;
+    esac
+  fi
+}
+
 self_test() {
   # t·kc는 끝날 때 도는 정리(trap)가 읽으므로 local이 아니다.
   local fails=0 pw out rc before_list before_default before_login name1 name2 hash1 dr
@@ -119,15 +134,16 @@ self_test() {
   kc="$t/self-test.keychain-db"
   pass() { echo "통과: $1"; }
   bad() { echo "실패: $1" >&2; fails=$((fails + 1)); }
-  before_list="$(security list-keychains)"
-  before_default="$(security default-keychain)"
-  before_login="$(security login-keychain)"
   cleanup_test() {
     if [ -e "${kc:-}" ]; then security delete-keychain "$kc" >/dev/null 2>&1 || true; fi
     if [ -n "${t:-}" ]; then rm -rf "$t"; fi
   }
   trap cleanup_test EXIT
   trap 'cleanup_test; exit 1' INT TERM
+
+  before_list="$(security list-keychains)"
+  before_default="$(keychain_snapshot default-keychain)"
+  before_login="$(keychain_snapshot login-keychain)"
 
   pw="$("$OPENSSL" rand -hex 24)"
   security create-keychain -p "$pw" "$kc" >/dev/null 2>&1 || { echo "임시 키체인을 만들지 못했다" >&2; return 1; }
@@ -224,8 +240,8 @@ PLIST
 
   security delete-keychain "$kc" >/dev/null 2>&1 || bad "임시 키체인을 지우지 못했다"
   [ ! -e "$kc" ] && pass "임시 키체인을 지움" || bad "임시 키체인 파일이 남았다"
-  if [ "$(security list-keychains)" = "$before_list" ] && [ "$(security default-keychain)" = "$before_default" ] \
-      && [ "$(security login-keychain)" = "$before_login" ]; then
+  if [ "$(security list-keychains)" = "$before_list" ] && [ "$(keychain_snapshot default-keychain)" = "$before_default" ] \
+      && [ "$(keychain_snapshot login-keychain)" = "$before_login" ]; then
     pass "검색 목록·기본 키체인·로그인 키체인이 시험 전과 같다"; else bad "검색 목록 또는 기본·로그인 키체인이 바뀌었다"; fi
 
   if [ "$fails" -eq 0 ]; then echo "make-signing-identity.sh 자체 시험 통과"; return 0; fi

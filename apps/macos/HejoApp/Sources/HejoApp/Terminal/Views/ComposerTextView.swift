@@ -16,7 +16,8 @@ struct ComposerTextView: NSViewRepresentable {
     var text: String
     var isEditable: Bool
     var keyContext: ComposerKeyContext
-    var preferences = ChatPreferences()
+    /// nil이면 채팅 설정과 단축키 없이 기본 전송·줄바꿈·정지만 사용한다.
+    var preferences: ChatPreferences? = ChatPreferences()
     var caretRequest: CaretRequest
     var font: NSFont = .systemFont(ofSize: 14)
     var textColor: NSColor = .labelColor
@@ -24,8 +25,8 @@ struct ComposerTextView: NSViewRepresentable {
     var onTextChange: (_ text: String, _ caret: Int) -> Void
     var onCaretChange: (_ caret: Int) -> Void
     var onKeyAction: (ComposerKeyAction) -> Void
-    var onPasteImage: (PendingFile) -> Void
-    var onPasteURLs: ([URL]) -> Void
+    var onPasteImage: ((PendingFile) -> Void)?
+    var onPasteURLs: (([URL]) -> Void)?
     /// 붙여넣기·복사·잘라내기가 쓰는 클립보드(시험은 이름 있는 시험용 클립보드를 넣는다).
     var pasteboard: NSPasteboard = .general
     /// 손쉬운 사용 이름·식별자(같은 부품을 쓰는 질문창은 자기 이름을 넣는다).
@@ -131,7 +132,7 @@ struct ComposerTextView: NSViewRepresentable {
 final class ComposerNSTextView: NSTextView {
     var keyContext = ComposerKeyContext()
     /// 설정 창의 채팅 값(S13 보내기 키·S14 기본 mode). 키를 누를 때마다 읽는다.
-    var preferences = ChatPreferences()
+    var preferences: ChatPreferences? = ChatPreferences()
     var onKeyAction: ((ComposerKeyAction) -> Void)?
     var onPasteImage: ((PendingFile) -> Void)?
     var onPasteURLs: (([URL]) -> Void)?
@@ -160,9 +161,15 @@ final class ComposerNSTextView: NSTextView {
             command: flags.contains(.command), control: flags.contains(.control), hasMarkedText: hasMarkedText())
     }
 
+    func resolve(_ event: ComposerKeyEvent) -> ComposerKeyAction {
+        if let preferences { return preferences.resolve(event, context: keyContext) }
+        guard event.key == .returnKey || event.key == .escape else { return .passThrough }
+        return ComposerKeyPolicy.decide(event, context: keyContext)
+    }
+
     override func keyDown(with event: NSEvent) {
         let keyEvent = keyEvent(for: event)
-        let action = preferences.resolve(keyEvent, context: keyContext)
+        let action = resolve(keyEvent)
         if action == .passThrough {
             swallowNewline = keyEvent.hasMarkedText && keyEvent.key == .returnKey
             super.keyDown(with: event)
@@ -177,7 +184,7 @@ final class ComposerNSTextView: NSTextView {
         guard event.type == .keyDown, window?.firstResponder === self, event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
         }
-        let action = preferences.resolve(keyEvent(for: event), context: keyContext)
+        let action = resolve(keyEvent(for: event))
         guard action != .passThrough else { return super.performKeyEquivalent(with: event) }
         perform(action)
         return true
@@ -201,12 +208,13 @@ final class ComposerNSTextView: NSTextView {
     override func paste(_ sender: Any?) {
         guard isEditable else { return }
         let board = pasteboard
-        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-            onPasteURLs?(urls)
+        if onPasteURLs == nil, board.types?.contains(.fileURL) == true { return }
+        if let onPasteURLs, let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            onPasteURLs(urls)
             return
         }
         guard let text = board.string(forType: .string) else {
-            if let file = Self.imageFile(from: board) { onPasteImage?(file) }
+            if let onPasteImage, let file = Self.imageFile(from: board) { onPasteImage(file) }
             return
         }
         insertText(text, replacementRange: selectedRange())
@@ -243,7 +251,9 @@ final class ComposerNSTextView: NSTextView {
         switch item.action {
         case #selector(paste(_:)), #selector(pasteAsPlainText(_:)):
             let types = pasteboard.types ?? []
-            return isEditable && !Set(types).isDisjoint(with: [.string, .fileURL, .png, .tiff])
+            guard isEditable else { return false }
+            if types.contains(.fileURL) { return onPasteURLs != nil }
+            return types.contains(.string) || (onPasteImage != nil && !Set(types).isDisjoint(with: [.png, .tiff]))
         case #selector(copy(_:)): return selectedText != nil
         case #selector(cut(_:)): return isEditable && selectedText != nil
         default: return super.validateUserInterfaceItem(item)

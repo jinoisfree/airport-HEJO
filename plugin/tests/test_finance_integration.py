@@ -8,7 +8,6 @@ from contextlib import closing
 
 import httpx
 
-from fake_hermes import Complete
 from harness import Env, async_test, make_env
 from hejo_app.runtime import db_path_for
 from hejo_app.finance import tick
@@ -192,13 +191,11 @@ async def test_net_spending_review_and_opt_in_report(hermes_home, monkeypatch):
         assert local["status"] == "local" and "6,400원" in local["text"] and "3,600원" in local["text"]
         assert not env.fake.calls_of("run_turn")
         await command(env, "configure", profile="nova")
-        env.fake.script("nova", Complete("분석 완료"))
         report, = await command(env, "report", period="daily")
-        call, = env.fake.calls_of("run_turn")
-        assert call["profile"] == "nova" and "6,400원" in call["text"]
+        assert not env.fake.calls_of("run_turn")
+        assert "6,400원" in report["text"]
         for private in (token, approval["id"], "구름별문구", "현대카드", "학용품"):
-            assert private not in str(call)
-        assert report["status"] == "analyzed" and report["text"].endswith("분석 완료")
+            assert private not in report["text"]
         snapshot = await command(env, "snapshot")
         assert local in select(snapshot, "report") and report in select(snapshot, "report")
         assert select(snapshot, "inbox") == select(rows, "inbox")

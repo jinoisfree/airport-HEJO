@@ -42,8 +42,11 @@ def test_manifest_declares_api_file_inside_dashboard_folder():
 def test_plugin_yaml_is_valid_and_named_hejo_app():
     data = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert data["name"] == "hejo_app" and data["version"]
-    # 대시보드 API 전용: 에이전트 도구·훅을 등록하지 않는다
-    assert "provides_tools" not in data and "provides_hooks" not in data
+    # 계약에 정의된 개발실 도구 하나만 등록하며 별도 훅은 제공하지 않는다.
+    from hejo_app.studio import TOOL_SCHEMA
+
+    assert data["provides_tools"] == [TOOL_SCHEMA["name"]] == ["hejo_studio"]
+    assert "provides_hooks" not in data
 
 
 def test_loader_emulation_mounts_router_under_plugin_prefix(tmp_path):
