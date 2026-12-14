@@ -31,7 +31,9 @@ enum FinancePage: String, CaseIterable {
 
 struct FinanceWorkspace: View {
     let model: FinanceModel
-    let followUp: (String) -> Void
+    let chat: FinanceChatModel
+    let hire: AgentHireModel?
+    @AppStorage("finance.chat.width") private var chatWidth = Double(FinanceChatLayout.defaultWidth)
     @Environment(\.palette) private var palette
     @Local private var search = ""
     @Local private var billingRequested = false
@@ -39,8 +41,14 @@ struct FinanceWorkspace: View {
     private var page: FinancePage { FinancePage(rawValue: model.section) ?? .home }
 
     var body: some View {
+        GeometryReader { geometry in
+            columns(width: geometry.size.width)
+        }
+    }
+
+    private func columns(width: CGFloat) -> some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 174)
+            sidebar.frame(width: FinanceChatLayout.sidebarWidth)
             Divider()
             VStack(spacing: 14) {
                 header
@@ -55,8 +63,10 @@ struct FinanceWorkspace: View {
             }
             .padding(18)
             .background(palette.background)
-            Divider()
-            FinanceMoaView(model: model).frame(width: 294)
+            FinanceChatWidthHandle(width: Binding(get: { CGFloat(chatWidth) },
+                                                  set: { chatWidth = Double($0) }), windowWidth: width)
+            FinanceChatView(model: model, chat: chat, hire: hire)
+                .frame(width: FinanceChatLayout.clamped(CGFloat(chatWidth), windowWidth: width))
         }
         .background(palette.room)
         .foregroundStyle(palette.ink)
@@ -162,7 +172,7 @@ struct FinanceWorkspace: View {
         case .goals:
             VStack(alignment: .leading, spacing: 14) {
                 FinanceInvestmentGoal(model: model)
-                FinanceReportsView(model: model, followUp: followUp)
+                FinanceReportsView(model: model) { chat.draft = $0 }
             }
         case .inbox: FinanceInboxView(model: model)
         case .accounts: FinanceAccountsView(model: model)

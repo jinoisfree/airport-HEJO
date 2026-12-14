@@ -1,4 +1,8 @@
 extension PluginClient {
+    public func financeChat(_ command: FinanceChatCommand) async throws -> FinanceResponse {
+        try await finance(command.fields)
+    }
+
     /// 변경이 성공하면 호출자가 선택한 월의 snapshot을 다시 요청한다.
     public func finance(_ command: FinanceCommand) async throws -> FinanceResponse {
         try await finance(command.fields)

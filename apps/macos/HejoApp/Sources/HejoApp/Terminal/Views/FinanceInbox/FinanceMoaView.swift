@@ -42,43 +42,27 @@ struct FinanceMoaView: View {
     var body: some View {
         let data = FinanceOverviewData(rows: model.rows, month: model.month)
         let questions = model.items("question").compactMap { FinanceDepositQuestion($0, accounts: data.accounts) }
-        VStack(spacing: 0) {
-            HStack {
-                Image(systemName: "cat.fill").font(.title).foregroundStyle(.orange)
-                Text("모아").font(.title3.bold())
-                Text("· 금융 담당").foregroundStyle(palette.dim)
-                Spacer()
-            }.padding()
-            Divider()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if model.loaded {
-                        Text("답변 대기 \(questions.count)건").font(.subheadline.bold())
-                        ForEach(questions) { question in
-                            MoaQuestionCard(model: model, question: question)
-                        }
-                        Text("모아의 브리핑").font(.headline).padding(.top, 6)
-                        if let first = data.dues.first, let date = first["date"] {
-                            link("결제 예정 \(data.dues.count)건", "\(date) · \(payment(first))", .ledger)
-                        }
-                        if let remaining = data.remaining {
-                            link("\(model.month) 생활비 · 용돈 잔액", "\(remaining.formatted())원", .ledger)
-                        }
-                        ForEach(model.items("benefit"), id: \.self) { row in
-                            if row["month"] == model.month, let raw = row["remaining"], let value = Int(raw),
-                               let name = data.accounts.first(where: { $0["id"] == row["account_id"] })?["name"] {
-                                link("\(name) 실적", value > 0 ? "\(value.formatted())원 부족" : "기준 충족", .ledger)
-                            }
-                        }
-                        let pending = model.items("inbox").filter { FinanceInboxView.Entry(row: $0).pending }
-                        link("받은편지함", "확인할 알림 \(pending.count)건 · 연결 내역", .inbox)
-                    }
-                }.padding(14)
+        if model.loaded {
+            Text("답변 대기 \(questions.count)건").font(.subheadline.bold())
+            ForEach(questions) { question in
+                MoaQuestionCard(model: model, question: question)
             }
-            Divider()
-            Label("금융 질문은 일반 채팅에 보내지 않아요.", systemImage: "lock")
-                .font(.caption).foregroundStyle(palette.dim).padding(12)
-        }.frame(width: 294).background(palette.room)
+            Text("금융 브리핑").font(.headline).padding(.top, 6)
+            if let first = data.dues.first, let date = first["date"] {
+                link("결제 예정 \(data.dues.count)건", "\(date) · \(payment(first))", .ledger)
+            }
+            if let remaining = data.remaining {
+                link("\(model.month) 생활비 · 용돈 잔액", "\(remaining.formatted())원", .ledger)
+            }
+            ForEach(model.items("benefit"), id: \.self) { row in
+                if row["month"] == model.month, let raw = row["remaining"], let value = Int(raw),
+                   let name = data.accounts.first(where: { $0["id"] == row["account_id"] })?["name"] {
+                    link("\(name) 실적", value > 0 ? "\(value.formatted())원 부족" : "기준 충족", .ledger)
+                }
+            }
+            let pending = model.items("inbox").filter { FinanceInboxView.Entry(row: $0).pending }
+            link("받은편지함", "확인할 알림 \(pending.count)건 · 연결 내역", .inbox)
+        }
     }
 
     private func link(_ title: String, _ detail: String, _ page: FinancePage) -> some View {

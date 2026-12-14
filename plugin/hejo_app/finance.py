@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from .finance_store import authenticated_state, state_for
 from .finance_bank import is_bank
 from .finance_pay import is_pay
-from . import finance_income, finance_duplicates
+from . import finance_income, finance_duplicates, finance_chat
 from . import finance_budget, finance_benefits, finance_questions, finance_import_review
 from . import finance_accounts as accounts, finance_journal as journal
 from . import finance_matching as matching, finance_reconciliation as reconciliation
@@ -163,6 +163,8 @@ async def command(store, runner, cmd):
         limits = {"content": 4 * ((1024 * 1024 + 2) // 3), "indices": 25000}
     if any(not isinstance(v, str) or len(v) > limits.get(k, 1024) for k, v in cmd.items()):
         raise ValueError
+    if action.startswith("chat_"):
+        return await finance_chat.command(store, runner, cmd)
     now = store.clock.now().astimezone(KST)
     if action == "report":
         return await make_report(store, runner, cmd.get("period", ""), now)

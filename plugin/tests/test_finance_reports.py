@@ -1,13 +1,13 @@
-"""한국 시간 결산과 선택한 직원에게 전달되는 집계 경계."""
+"""한국 시간 결산과 로컬 분석의 집계 경계."""
 
 import asyncio
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
-from fake_hermes import Approval, Complete, FakeHermes, Gate, Question, Wait
-from hejo_app import finance_reports
-from hejo_app.runner import AppliedItem
+from fake_hermes import FakeHermes
+from hejo_app import finance_chat_runner, finance_reports
 
 NOW = datetime.fromisoformat("2026-04-01T16:00:00Z")  # 한국 목요일 새벽
 
@@ -38,26 +38,24 @@ def test_period_and_month_budget(period, total):
     assert all(isinstance(value, str) for value in row.values())
 
 
-def test_only_aggregates_reach_selected_profile():
+def test_configured_profile_uses_local_analysis_only():
     runner = FakeHermes.with_team()
-    runner.script("nova", Complete("분석 결과"))
     rows = [purchase(f"2026-03-{day}T00:00:00Z", amount)
             for day, amount in [(21, 100), (22, 150), (23, 450)]]
     rows.extend([purchase(NOW.isoformat(), 450), purchase(NOW.isoformat(), 125, currency="USD")])
     row = report(runner, rows[::-1], "nova")
-    assert row["status"] == "analyzed" and row["text"].endswith("분석 결과")
-    call, = runner.calls_of("run_turn")
-    assert call["profile"] == "nova" and not call["context_block"] and not call["attachments"]
-    assert runner.calls_of("apply_settings")[0]["settings"].yolo is False
-    assert "비공개" not in call["text"]
+    assert row["status"] == "analyzed" and row["profile"] == "nova"
+    assert not runner.calls and "비공개" not in row["text"]
+    assert "승인 금액" in row["text"] and "정기 결제" in row["text"]
     for phrase in ("반복 결제 후보 1건", "이상 지출 후보 1건", "USD 1.25"):
-        assert phrase in call["text"]
+        assert phrase in row["text"]
 
 
 @pytest.mark.parametrize("profile", ["", "nova"])
-def test_assets_and_monthly_cash_flow_stay_local(profile):
+def test_assets_and_monthly_cash_flow_stay_local(profile, monkeypatch):
+    analyzer = AsyncMock(wraps=finance_chat_runner.report)
+    monkeypatch.setattr(finance_chat_runner, "report", analyzer)
     runner = FakeHermes.with_team()
-    runner.script("nova", Complete("분석 결과"))
     assets = dict(month="2026-04", assets="8900", debt="9000", net="-100", points="1234",
                   inflow="7654", outflow="5432", spending="1357", due="2345", name="비공개계좌",
                   salary="3200", other_income="1478", income="4678", unclassified="1123")
@@ -71,13 +69,11 @@ def test_assets_and_monthly_cash_flow_stay_local(profile):
     assert "미분류 입금 1,123원 (수입 합계 제외)" in row["text"]
     assert "같은 달 순소비 1,357원 · 카드 결제 예정 2,345원" in row["text"]
     assert "비공개" not in row["text"]
+    assert not runner.calls
     if profile:
-        call, = runner.calls_of("run_turn")
-        baseline = report(None, rows, budget="500")["text"]
-        assert call["text"].split("\n", 1)[1] == baseline
-        assert not call["context_block"] and not call["attachments"]
+        analyzer.assert_awaited_once_with(report(None, rows, budget="500")["text"])
     else:
-        assert not runner.calls
+        analyzer.assert_not_called()
 
 
 def test_round_once_after_currency_conversion():
@@ -85,31 +81,9 @@ def test_round_once_after_currency_conversion():
     assert "잔액 5원" in report(None, rows, budget="30")["text"]
 
 
-@pytest.mark.parametrize("step", [Approval(), Question(), Complete("비공개", status="error")])
-def test_no_automatic_answer_or_error_content(step):
+def test_empty_analysis_preserves_aggregate_without_external_fallback(monkeypatch):
     runner = FakeHermes.with_team()
-    runner.script("nova", step)
+    monkeypatch.setattr(finance_chat_runner, "report", AsyncMock(return_value="  "))
     row = report(runner, [purchase(NOW.isoformat(), 500)], "nova")
-    assert row["status"] == "failed" and "500원" in row["text"] and "비공개" not in row["text"]
-    assert not runner.calls_of("answer_question") and not runner.calls_of("respond_approval")
-    if not isinstance(step, Complete):
-        assert runner.calls_of("interrupt")
-
-
-def test_unavailable_or_unsafe_session():
-    runner = FakeHermes.with_team()
-    runner.unavailable = True
-    assert report(runner, [], "nova")["status"] == "failed"
-    runner.unavailable = False
-    runner.apply_overrides["yolo"] = AppliedItem(False)
-    assert report(runner, [], "nova")["status"] == "failed"
-    assert not runner.calls_of("run_turn")
-
-
-def test_timeout_preserves_aggregate(monkeypatch):
-    runner = FakeHermes.with_team()
-    runner.script("nova", Wait(Gate()))
-    monkeypatch.setattr(finance_reports, "_TIMEOUT", 0.2)
-    row = report(runner, [], "nova")
-    assert row["status"] == "failed" and "거래 없음" in row["text"]
-    assert runner.calls_of("interrupt") and not runner.active_turns
+    assert row["status"] == "failed" and "500원" in row["text"]
+    assert not runner.calls

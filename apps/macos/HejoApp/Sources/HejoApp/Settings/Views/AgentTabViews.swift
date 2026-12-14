@@ -85,6 +85,26 @@ private struct HireSheet: View {
     }
 }
 
+/// 직원 설정과 금융 창이 고용 모델을 공유하므로 요청한 창에서만 시트를 연다.
+struct HireSheetPresenter: View {
+    @ObservedObject var hire: AgentHireModel
+    @Binding var requested: Bool
+    var onHired: () -> Void = {}
+
+    var body: some View {
+        Group {
+            if requested {
+                Color.clear.sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
+            }
+        }
+        .onChange(of: hire.isPresented) { _, open in
+            guard requested, !open else { return }
+            requested = false
+            if hire.result != nil { onHired() }
+        }
+    }
+}
+
 struct AgentsTabView: View {
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
@@ -92,6 +112,7 @@ struct AgentsTabView: View {
     @SettingsLocal private var provider = ""
     @SettingsLocal private var modelID = ""
     @SettingsLocal private var timeoutText = ""
+    @SettingsLocal private var requestedHire = false
 
     init(model: AgentSettingsModel, hire: AgentHireModel, activity: EmployeeSettingsActivity = EmployeeSettingsActivity()) {
         self.model = model
@@ -114,7 +135,14 @@ struct AgentsTabView: View {
                         }
                     }
                     Spacer()
-                    Button(HireText.button) { activity.run { await hire.begin() } }
+                    Button(HireText.button) {
+                        activity.run {
+                            guard !hire.isPresented else { return }
+                            requestedHire = true
+                            await hire.begin()
+                        }
+                    }
+                        .disabled(hire.isPresented)
                         .accessibilityIdentifier("settings.agents.hire")
                 }
                 .settingsAnchor(.employee)
@@ -145,7 +173,7 @@ struct AgentsTabView: View {
         .onChange(of: model.config?.approvals.timeout) { _, seconds in
             timeoutText = seconds.map { String($0) } ?? ""
         }
-        .sheet(isPresented: $hire.isPresented) { HireSheet(hire: hire) }
+        .background { HireSheetPresenter(hire: hire, requested: $requestedHire) }
     }
 
     private func approval(_ config: SettingsAgentConfig) -> some View {

@@ -37,11 +37,8 @@ struct TerminalRootView: View {
                                 .allowsHitTesting(!hidden && model.phase.isConnected)
                                 .accessibilityHidden(hidden || !model.phase.isConnected)
                             if let sheet = finance {
-                                FinancePanel(client: sheet.client, profiles: sheet.profiles) { draft in
-                                    guard finance?.id == sheet.id else { return }
-                                    finance = nil
-                                    sheet.startTopic(draft, in: model)
-                                }.id(sheet.id)
+                                FinancePanel(client: sheet.client, profiles: sheet.profiles,
+                                             hire: model.navigation.context?.hire).id(sheet.id)
                             } else if settings, let context = model.navigation.context {
                                 SettingsRootView(context: context)
                                     .padding(.top, 16)
@@ -103,25 +100,16 @@ struct TerminalRootView: View {
     }
 }
 
-/// 금융 화면을 연 프로젝트와 연결을 고정해 이전 결산이 다른 프로젝트로 넘어가지 않게 한다.
+/// 금융 화면에는 연결과 담당 후보만 전달한다.
 struct TerminalFinanceSheet: Identifiable {
     let id = UUID()
     let client: PluginClient
     let profiles: [String]
-    private let projectID: String?
 
     @MainActor init?(_ model: TerminalModel) {
         guard model.phase.isConnected, let client = model.pluginClient else { return nil }
         self.client = client
-        projectID = model.selectedProject?.id
         profiles = model.selectedProject?.members.map(\.profile) ?? []
-    }
-
-    @MainActor func startTopic(_ draft: String, in model: TerminalModel) {
-        guard model.phase.isConnected, model.selectedProject?.id == projectID, model.overlay == nil else { return }
-        model.navigation.showChat()
-        model.overlay = .newTopic
-        model.setTopicStartText(draft)
     }
 }
 

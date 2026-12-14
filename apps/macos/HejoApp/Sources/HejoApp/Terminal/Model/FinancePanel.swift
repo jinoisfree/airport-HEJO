@@ -95,16 +95,19 @@ final class FinanceModel {
 }
 
 struct FinancePanel: View {
-    let followUp: (String) -> Void
+    let hire: AgentHireModel?
+    @Local private var chat: FinanceChatModel
     @Local private var model: FinanceModel
 
-    init(client: PluginClient, profiles: [String], followUp: @escaping (String) -> Void) {
-        self.followUp = followUp
+    init(client: PluginClient, profiles: [String], hire: AgentHireModel?) {
+        self.hire = hire
+        _chat = Local(wrappedValue: FinanceChatModel(client: client))
         _model = Local(wrappedValue: FinanceModel(client: client, profiles: profiles))
     }
 
     var body: some View {
-        FinanceWorkspace(model: model, followUp: followUp)
+        FinanceWorkspace(model: model, chat: chat, hire: hire)
+        .task { await chat.refresh() }
         .disabled(model.busy)
         .overlay(alignment: .top) { if model.busy { ProgressView().controlSize(.small) } }
         .task {
@@ -128,13 +131,13 @@ struct FinanceReportsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("결산 설정").font(.headline)
-                Picker("담당 직원", selection: $profile) {
+                Picker("결산 표시 이름", selection: $profile) {
                     Text("집계만 보기").tag("")
                     ForEach(Array(Set(model.profiles + [profile])).filter { !$0.isEmpty }.sorted(), id: \.self) {
                         Text($0).tag($0)
                     }
                 }.frame(maxWidth: 400)
-                Text("직원을 지정하면 결산 시 지출 집계가 해당 직원의 Hermes 세션으로 전송됩니다. 가계부는 이 서버 전체에서 공유됩니다.")
+                Text("결산은 로컬에서 분석합니다. 금융 대화 담당자는 오른쪽에서 지정하세요. 가계부는 이 서버 전체에서 공유됩니다.")
                     .font(.callout).foregroundStyle(palette.dim)
                 HStack {
                     Toggle("매일", isOn: $daily)
@@ -163,16 +166,12 @@ struct FinanceReportsView: View {
                 }
                 ForEach(model.items("report"), id: \.self) { row in
                     VStack(alignment: .leading, spacing: 8) {
-                        let status = ["local": "장부 집계", "analyzed": "직원 분석 완료", "failed": "직원 분석 실패"][row["status"] ?? ""]
+                        let status = ["local": "장부 집계", "analyzed": "분석 완료", "failed": "분석 실패"][row["status"] ?? ""]
                         Text([row["created_at"], row["profile"], status].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption.monospaced()).foregroundStyle(palette.dim)
                         Text(row["text"] ?? "").textSelection(.enabled)
-                        if !model.profiles.isEmpty {
-                            Button("새 주제에서 보고서로 질문 작성…") {
-                                let name = row["profile"] ?? ""
-                                let recipient = model.profiles.contains(name) ? "@\(name) " : ""
-                                followUp(recipient + "다음 결산 자료를 참고해 주세요.\n\n" + (row["text"] ?? "") + "\n\n질문: ")
-                            }
+                        Button("금융 담당에게 질문 작성…") {
+                            followUp("선택한 달의 수입과 지출, 현금흐름을 알려줘")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

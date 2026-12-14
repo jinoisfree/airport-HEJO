@@ -116,7 +116,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시 162개. 이벤트와 events.sse는 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 165개. 이벤트와 events.sse는 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -583,6 +583,9 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.hire(template: "developer", name: "Atlas Two"))
     },
 
+    "finance-chat-state-ok.json": .plugin { .model(try await $0.financeChat(.state)) },
+    "finance-chat-assign-ok.json": .plugin { .model(try await $0.financeChat(.assign(revision: "0", profile: "nova"))) },
+    "finance-chat-ask-ok.json": .plugin { .model(try await $0.financeChat(.ask(revision: "1", requestID: "demo-1", month: "2026-01", text: "이번 달 현금흐름은?"))) },
     "finance-allocation-ok.json": .plugin { .model(try await $0.finance(["action":"allocation","month":"2026-01","salary":"3000000","allowance":"300000","living":"1000000","fixed":"700000","investment":"1000000"])) },
     "finance-questions-ok.json": .plugin { .model(try await $0.finance(["action":"question_count"])) },
     "finance-account-ok.json": .plugin { .model(try await $0.finance(["action":"account", "name":"생활비", "kind":"bank", "source":"가상은행", "opening":"120000", "opened_at":"2026-01-01T00:00:00+09:00"])) },
@@ -768,7 +771,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 162개를 PluginClient로 재생")
+    @Test("plugin/ HTTP 예시 165개를 PluginClient로 재생")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -778,7 +781,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 162)
+        #expect(checked == 165)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -797,14 +800,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 162 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 165 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 175)
+        #expect(onDisk.count == 178)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 162)
+        #expect(pluginCases.count == 165)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
