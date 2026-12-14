@@ -78,6 +78,19 @@ class Engine:
         self._acts: dict[str, _ActivityState] = {}
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
+        self.daily_task: asyncio.Task | None = None
+
+    def start_daily(self) -> None:
+        if self.daily_task is None or self.daily_task.done():
+            self.daily_task = asyncio.create_task(self._daily_loop())
+
+    async def _daily_loop(self) -> None:
+        while True:
+            try:
+                await self.tick_daily()
+            except Exception:
+                log.exception("매일 예약 확인 실패")
+            await asyncio.sleep(15)
 
     # -- 작업 관리 ----------------------------------------------------------------------------------------------
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
@@ -95,6 +108,10 @@ class Engine:
             await asyncio.gather(*running, return_exceptions=True)
 
     async def shutdown(self) -> None:
+        if self.daily_task is not None:
+            self.daily_task.cancel()
+            await asyncio.gather(self.daily_task, return_exceptions=True)
+            self.daily_task = None
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
@@ -202,6 +219,11 @@ class Engine:
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
         workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
+        result, guidance = await self.natural(topic, profile, user_msg)
+        if result is not None:
+            self._finish(d["id"], message_state="completed", delivery_state="done",
+                         error_code=None, error_message=None, text=result)
+            return
 
         # 1) (주제, 직원) Hermes 세션: 저장된 id가 있으면 그것을 쓰고(영구 고정의 근거), 없을 때만 새로 연다.
         hermes_session_id = session["hermes_session_id"]
@@ -238,6 +260,8 @@ class Engine:
         guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
         title_guide = topic_title.guide_needed(self.store, topic_id, user_msg)  # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절)
         block = topic_title.with_guide(plan.block) if title_guide else plan.block
+        if guidance:
+            block = guidance + "\n\n" + (block or "")
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,

@@ -275,6 +275,13 @@ class Store:
         self._ensure_customer_connected_at()
         self._ensure_format_guide_sent_at()
         self._ensure_delivery_tokens()
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS daily_jobs ("
+            "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
+            "profile TEXT NOT NULL, prompt TEXT NOT NULL, due TEXT NOT NULL, "
+            "UNIQUE(topic_id, profile, prompt, due))"
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS daily_due ON daily_jobs(due)")
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고

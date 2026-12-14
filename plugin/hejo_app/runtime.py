@@ -55,6 +55,7 @@ class Runtime:
             asyncio.get_running_loop()
         except RuntimeError:
             return
+        self.engine.start_daily()
         self.customers.start()
         if self.finance_task is None:
             from . import finance

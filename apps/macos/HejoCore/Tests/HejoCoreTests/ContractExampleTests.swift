@@ -116,7 +116,7 @@ private func downloadExampleArchive(_ client: PluginClient, build: String) async
 
 // MARK: - 예시 → 호출 표
 
-/// `plugin/` 안의 HTTP 예시 165개. 이벤트와 events.sse는 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 166개. 이벤트와 events.sse는 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -312,6 +312,10 @@ let pluginCases: [String: ExampleCase] = [
     "messages-list-ok.json": .plugin { .model(try await $0.messages(topicID: "topic_example_5", limit: 3)) },
     "messages-list-cursor-expired.json": .plugin(.cursorExpired(.epoch)) {
         .model(try await $0.messages(topicID: "topic_example_1", limit: 3, before: "cur_example_old"))
+    },
+    "messages-send-daily.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "내일부터 오전9시에 매일 국내스포츠관련기사 검색해서 정보 파악하고 요약해서 나한테 알려줘", to: ["mira"]))
     },
     "messages-send-ok.json": .plugin {
         .model(try await $0.sendMessage(
@@ -771,7 +775,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 165개를 PluginClient로 재생")
+    @Test("plugin/ HTTP 예시 166개를 PluginClient로 재생")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -781,7 +785,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 165)
+        #expect(checked == 166)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -800,14 +804,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 165 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 166 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 178)
+        #expect(onDisk.count == 179)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 165)
+        #expect(pluginCases.count == 166)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

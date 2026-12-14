@@ -11,6 +11,12 @@ import base64
 import os
 import binascii
 import json
+import re
+import secrets
+from zoneinfo import ZoneInfo
+from .natural_control import NaturalControl
+from .natural_schedule import parse_daily
+from .hire import capability_guide
 from datetime import datetime, timedelta
 from typing import Any, AsyncIterator, Callable
 
@@ -210,6 +216,10 @@ class Service:
         self.customers = customers  # `customer_channel.CustomerChannelSync`(없으면 고객 채널 발견·가져오기를 하지 않는다)
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
+        self.control = NaturalControl()
+        self.daily_offers = {}
+        engine.natural = self.natural
+        engine.tick_daily = self.tick_daily
         self.plugin_version, self.contract_version = plugin_version, contract_version
         self.app_releases = AppReleases(store.path.parent / APP_RELEASES_DIR_NAME)  # 게시 스크립트 소유 폴더, 읽기만
 
@@ -229,6 +239,111 @@ class Service:
 
     def _now_epoch(self) -> int:
         return int(self.clock.now().timestamp())
+
+    async def _web(self, profile: str):
+        return next((t for t in await self._toolsets(profile) if t.name == "web"), None)
+
+    async def natural(self, topic, profile, message):
+        """원문만 관리 입력으로 쓴다. 예약 실행은 일반 직원 턴으로 보낸다."""
+        if (topic["origin"] or topic["archived"] or message["author_kind"] != "user"
+                or message["attachment_ids"] or json.loads(message["recipients"]) != [profile]):
+            return None, ""
+        text = message["text"].strip()
+        key = topic["id"], profile
+        self._require_member(topic["project_id"], profile)
+        if text.startswith("[HEJO 매일 실행 "):
+            if re.search("검색|뉴스|기사", text):
+                web = await self._web(profile)
+                if not web or not web.enabled or not web.configured:
+                    return "web 도구가 꺼져 있거나 연결되지 않아 오늘 검색을 실행하지 못했습니다.", ""
+            return None, ("원래 주제에만 답하세요. 외부 전송이나 새 예약은 하지 마세요. "
+                          "기사나 뉴스는 웹 검색 도구로 확인하고 날짜와 출처 링크를 함께 요약하세요. "
+                          "검색에 실패하면 실패를 알리고 추측하지 마세요.")
+        now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
+        self.daily_offers = {k: v for k, v in self.daily_offers.items() if v[1] > now}
+        if re.fullmatch(r"(?:내\s*)?예약(?:된\s*작업)?\s*(?:목록|조회)?\s*(?:보여|알려)?\s*(?:줘|주세요)?[.!?]?", text):
+            jobs = self.store.all("SELECT * FROM daily_jobs WHERE topic_id=? AND profile=? ORDER BY due", key)
+            return "\n".join(f"{j['id']} · 매일 {parse_ts(j['due']).astimezone(now.tzinfo):%Y-%m-%d %H:%M}부터 (한국) · {j['prompt']}"
+                             for j in jobs) or "이 직원에게 등록한 예약이 없습니다.", ""
+        if re.fullmatch(r"예약\s*취소(?:해)?\s*(?:줘|주세요)?", text):
+            if self.daily_offers.pop(key, None):
+                return "확인 대기 중인 예약을 취소했습니다.", ""
+            return "예약 목록에서 번호를 확인한 뒤 ‘예약 취소 번호’로 요청해 주세요.", ""
+        cancel = re.fullmatch(r"예약\s*취소\s*([0-9a-f]{10})", text)
+        if cancel:
+            count = self.store.run("DELETE FROM daily_jobs WHERE topic_id=? AND profile=? AND id=?",
+                                   (*key, cancel[1])).rowcount
+            return ("다음 실행부터 취소했습니다." if count else "해당 예약이 없습니다."), ""
+        if text.startswith("예약 확인"):
+            offer = self.daily_offers.get(key)
+            if not offer or text != "예약 확인 " + offer[0] or now >= offer[1]:
+                return "예약 확인 번호가 다르거나 만료됐습니다.", ""
+            _, _, daily, enable_web = self.daily_offers.pop(key)
+            if now >= daily.first:
+                return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
+            if re.search("검색|뉴스|기사", daily.prompt):
+                web = await self._web(profile)
+                if not web or not web.configured or (not web.enabled and not enable_web):
+                    return "web 도구 상태가 달라졌습니다. 연결을 확인하고 다시 요청해 주세요.", ""
+                if not web.enabled:
+                    state = await self.put_agent_toolset(profile, "web", {"enabled": True})
+                    if not state["enabled"] or not state["configured"]:
+                        return "web 도구를 켰는지 확인할 수 없어 예약하지 않았습니다.", ""
+            if self.clock.now() >= daily.first:
+                return "첫 실행 시각이 지났습니다. 시각을 다시 지정해 주세요.", ""
+            self._require_member(topic["project_id"], profile)
+            args = (*key, daily.prompt, format_ts(daily.first))
+            self.store.run("INSERT OR IGNORE INTO daily_jobs(id,topic_id,profile,prompt,due) VALUES(?,?,?,?,?)",
+                           (secrets.token_hex(5), *args))
+            job = self.store.scalar("SELECT id FROM daily_jobs WHERE topic_id=? AND profile=? AND prompt=? AND due=?", args)
+            if not job:
+                return "저장을 확인하지 못했습니다. 예약 목록을 조회해 주세요.", ""
+            return f"매일 예약 {job} · 첫 실행 {daily.first:%Y-%m-%d %H:%M} (한국). 취소하려면 ‘예약 취소 {job}’", ""
+        try:
+            daily = parse_daily(text, now)
+        except ValueError as exc:
+            return str(exc), ""
+        if daily:
+            self.daily_offers.pop(key, None)
+            enable_web = False
+            if re.search("검색|뉴스|기사", daily.prompt):
+                web = await self._web(profile)
+                if not web or not web.configured:
+                    return "web 검색 도구 연결이 필요해 예약하지 않았습니다.", ""
+                enable_web = not web.enabled
+            notice = "확인하면 이 직원의 web 도구도 모든 주제에서 켭니다.\n" if enable_web else ""
+            code = f"{secrets.randbelow(1000000):06d}"
+            self.daily_offers[key] = (code, now + timedelta(minutes=5), daily, enable_web)
+            return (f"{profile} · 이 주제에 {daily.first:%Y-%m-%d %H:%M} (한국)부터 매일 답합니다.\n"
+                    f"{daily.prompt}\n{notice}5분 안에 ‘예약 확인 {code}’라고 입력해 주세요."), ""
+        result = await self.control.handle(self, *key, text)
+        if result is None and re.search(r"검색|뉴스|기사|예약|도구", text):
+            try:
+                return None, capability_guide(await self._toolsets(profile))
+            except errors.ApiError:
+                return None, capability_guide(None)
+        return result, ""
+
+    async def tick_daily(self):
+        now = self.clock.now().astimezone(ZoneInfo("Asia/Seoul"))
+        for job in self.store.all("SELECT * FROM daily_jobs WHERE due<=?", (format_ts(now),)):
+            due = parse_ts(job["due"]).astimezone(now.tzinfo)
+            today = due.replace(year=now.year, month=now.month, day=now.day)
+            fire = today <= now
+            next_due = today + timedelta(days=int(fire))
+            profile, topic_id = job["profile"], job["topic_id"]
+            with self.store.txn():
+                if not self.store.run("UPDATE daily_jobs SET due=? WHERE id=? AND due=?",
+                                      (format_ts(next_due), job["id"], job["due"])).rowcount:
+                    continue
+                topic = self.store.one("SELECT * FROM topics WHERE id=?", (topic_id,))
+                if (not fire or not topic or topic["origin"] or topic["archived"]
+                        or profile not in routing.project_members(self.store, topic["project_id"])):
+                    continue
+                prompt = f"[HEJO 매일 실행 {job['id']}] {job['prompt']}"
+                message, deliveries = self._insert_user_message(
+                    topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now))
+            self.engine.schedule_after_send(message, deliveries)
 
     # -- 조회 보조 ------------------------------------------------------------------------------------------------
     def _project_row(self, project_id: str) -> Any:
@@ -1245,6 +1360,9 @@ class Service:
                     raise errors.invalid_value("model은 /models 목록에 있는 모델이어야 합니다.", "model")
                 # 모델을 먼저: 확인이 필요하면 여기서 409로 멈춰 이 요청의 나머지도 바꾸지 않는다
                 await self._hermes(self.admin.set_model, profile, provider, model_id, confirm=confirm)
+                saved = (await self._hermes(self.admin.get_agent_config, profile)).model
+                if saved is None or (saved.provider, saved.id) != (provider, model_id):
+                    raise errors.hermes_error("저장된 모델이 요청과 다릅니다.")
         if "reasoning" in update:
             patch["agent"] = {"reasoning_effort": update["reasoning"]}  # None이면 지우기
         if "approvals" in update:
