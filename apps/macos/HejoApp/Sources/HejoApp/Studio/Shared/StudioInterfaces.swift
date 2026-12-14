@@ -5,6 +5,8 @@ struct StudioJob: Codable, Sendable {
     let id: UUID
     let phase, prompt, model, reasoning, mode: String
     let files: [String: Data]
+    var assignment: UUID? = nil
+    var attachments: [String: Data]? = nil
 
     func encodedInput() throws -> Data {
         let encoder = JSONEncoder()

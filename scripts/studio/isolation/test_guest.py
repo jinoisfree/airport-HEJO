@@ -1,4 +1,5 @@
 import io
+import base64
 import json
 import hashlib
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 
 
@@ -84,7 +86,7 @@ class IsolationTests(unittest.TestCase):
     def test_probe_failure(self):
         guest = runpy.run_path(str(Path(__file__).with_name("guest.py")))
         stream = io.BytesIO()
-        guest["send_frame"](stream, dict(kind="probe", id="sample", phase="implement",
+        guest["send_frame"](stream, dict(kind="probe", id="sample", assignment=str(uuid.uuid4()).upper(), phase="implement",
                                          mode="full-access", model="demo", reasoning="high"))
         stream.seek(0)
         invoke = Mock()
@@ -92,6 +94,61 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guest["serve"](stream)
         invoke.assert_not_called()
+
+    def test_assignment_is_bound_before_run(self):
+        serve = runpy.run_path(str(Path(__file__).with_name("guest.py")))["serve"]
+        probe = dict(kind="probe", id="sample", assignment=str(uuid.uuid4()).upper(),
+                     phase="test", mode="read-only", model="demo", reasoning="high")
+        job = {key: value for key, value in probe.items() if key != "kind"}
+        job.update(prompt="demo", files={}, attachments={"input-1.txt": "YWJj"})
+        invoke = Mock(return_value={"id": "sample"})
+        send = Mock()
+        with patch.dict(serve.__globals__, prepare=Mock(), invoke=invoke, send_frame=send,
+                        read_frame=Mock(side_effect=[probe, dict(job, assignment=str(uuid.uuid4()).upper()),
+                                                     probe, job])):
+            with self.assertRaises(ValueError):
+                serve(None)
+            invoke.assert_not_called()
+            serve(None)
+            invoke.assert_called_once_with("run-job", job)
+            self.assertEqual(send.call_args.args[1]["assignment"], probe["assignment"])
+
+    def test_attachment_failure_precedes_any_command(self):
+        launch = runpy.run_path(str(Path(__file__).with_name("run_job.py")))["launch"]
+        command = Mock()
+        with tempfile.TemporaryDirectory() as home, patch.dict(
+                launch.__globals__, HOME=Path(home), WORK=Path(home), command=command):
+            for payload in (b"", b"\xff", b"a\0b", b"password=sample", b"x" * 65537):
+                attachments = {"input-1.txt": "YWJj", "input-2.txt": base64.b64encode(payload).decode()}
+                with self.assertRaises(ValueError):
+                    launch(dict(prompt="demo", files={}, attachments=attachments))
+            with self.assertRaises(ValueError):
+                launch(dict(prompt="demo", files={}, attachments={"../input-1.txt": "YWJj"}))
+            command.assert_not_called()
+            self.assertFalse(os.listdir(home))
+
+    def test_attachment_is_only_in_private_prompt(self):
+        launch = runpy.run_path(str(Path(__file__).with_name("run_job.py")))["launch"]
+        job = dict(id="sample", phase="implement", mode="approval", model="demo",
+                   reasoning="high", files={}, prompt="demo", attachments={"input-1.txt": "YWJj"})
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root) / "work"
+            work.mkdir()
+            seen = []
+
+            def command(*args):
+                self.assertFalse(os.listdir(work))
+                self.assertNotIn("abc", str(args))
+                if args[:2] == ("paseo", "run"):
+                    return b'{"id":"sample"}'
+                if args[:2] == ("paseo", "send"):
+                    seen.append(Path(args[-1]).read_text())
+
+            with patch.dict(launch.__globals__, HOME=Path(root), WORK=work, command=command):
+                launch(job)
+            self.assertEqual(len(seen), 1)
+            self.assertIn('"input-1.txt": "abc"', seen[0])
+            self.assertEqual(os.listdir(root), ["work"])
 
     def test_prompt_cleanup(self):
         runner = runpy.run_path(str(Path(__file__).with_name("run_job.py")))

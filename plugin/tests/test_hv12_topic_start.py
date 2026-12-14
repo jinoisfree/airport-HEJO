@@ -87,6 +87,7 @@ async def test_t01_01_text_only_creates_topic_first_message_and_one_lead_deliver
         assert topic["default_recipient"] == {"profile": "mira", "reason": "lead"}
         assert (message["seq"], message["author_kind"], message["text"], message["topic_id"]) == (1, "user", "메일 확인해 줘\n급한 것부터", topic["id"])
         assert message["recipients"] == ["mira"]
+        assert "attachments" not in message
         assert data["recipient_rule"] == "lead"
         assert [(d["recipient_profile"], d["state"], d["message_id"]) for d in data["deliveries"]] == [("mira", "queued", message["id"])]
         assert env.runtime.store.scalar("SELECT value FROM meta WHERE key = ?", (pending_key(topic["id"]),)) == "1"
@@ -132,6 +133,10 @@ async def test_t01_03_attachments_belong_to_the_new_topic_and_reach_the_employee
             assert attachments_mod.attachment_path(store, r["id"]).read_bytes() == (PNG if r["kind"] == "image" else TXT)
         linked = json.loads(store.scalar("SELECT attachment_ids FROM messages WHERE id = ?", (mid,)))
         assert sorted(linked) == sorted(r["id"] for r in rows)
+        assert data["message"]["attachments"] == [
+            {"id": linked[0], "name": "화면.png", "mime": "image/png", "size": len(PNG), "kind": "image"},
+            {"id": linked[1], "name": "메모.txt", "mime": "text/plain", "size": len(TXT), "kind": "file"},
+        ]
         await env.idle()
         turn = env.fake.calls_of("run_turn")[0]
         assert sorted((a["kind"], a["name"], a["size"]) for a in turn["attachments"]) == [
@@ -562,6 +567,10 @@ async def test_t01_09_start_examples_replay_with_values(tmp_path, name):
             assert got["topic"][key] == want["topic"][key], key
         for key in ("seq", "author_kind", "text", "state", "recipients", "cleared", "error", "activities", "card"):
             assert got["message"][key] == want["message"][key], key
+        if "attachments" in want["message"]:
+            [attachment] = got["message"]["attachments"]
+            [expected] = want["message"]["attachments"]
+            assert attachment == {**expected, "id": attachment["id"]}
         assert [(d["recipient_profile"], d["state"]) for d in got["deliveries"]] == [
             (d["recipient_profile"], d["state"]) for d in want["deliveries"]]
         assert got["recipient_rule"] == want["recipient_rule"]

@@ -52,11 +52,10 @@ import Testing
         try arrow(window, right: true)
         try await settle()
         #expect(panes.selectedSegment == 1)
-        let prompt = try #require(descendants(host).compactMap { $0 as? NSTextField }
-            .first { $0.placeholderString?.contains("스킬") == true })
+        let prompt = try #require(descendants(host).compactMap { $0 as? ComposerNSTextView }
+            .first { $0.accessibilityIdentifier() == "settings.studio.prompt" })
         try #require(window.makeFirstResponder(prompt))
-        let editor = try #require(prompt.currentEditor())
-        editor.insertText("모의 도구 초안")
+        prompt.insertText("모의 도구 초안", replacementRange: NSRange(location: NSNotFound, length: 0))
         try #require(window.makeFirstResponder(panes))
         try arrow(window, right: false)
         try await settle()
@@ -67,6 +66,7 @@ import Testing
         navigation.select(.agents, target: .studioDevelopment)
         try await settle()
         #expect(panes.selectedSegment == 1)
-        #expect(prompt.stringValue == "모의 도구 초안")
+        #expect(prompt.string == "모의 도구 초안")
+        #expect(prompt.window === window)
     }
 }

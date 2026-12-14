@@ -40,7 +40,23 @@
       "completed_at": "2026-01-01T00:20:00Z",
       "activities": [],
       "activities_truncated": false,
-      "card": null
+      "card": null,
+      "attachments": [
+        {
+          "id": "att_example_1",
+          "name": "screenshot.png",
+          "mime": "image/png",
+          "size": 8,
+          "kind": "image"
+        },
+        {
+          "id": "att_example_2",
+          "name": "report.pdf",
+          "mime": "application/pdf",
+          "size": 16,
+          "kind": "file"
+        }
+      ]
     },
     "deliveries": [
       {

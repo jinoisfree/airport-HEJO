@@ -85,6 +85,7 @@ final class TerminalModel {
     private(set) var projects = ListState<Project>()
     private(set) var topics = ListState<Topic>()
     private var instagram = InstagramActivity()
+    private var replyReads = ReplyReadTracker()
     private(set) var instagramArrivalRevision = 0
     // 아직 페이지에 없는 주제도 표시한다. 서버의 편명 순서와 페이지 커서는 그대로 둔다.
     private var arrivalTopics: [String: Topic] = [:]
@@ -309,6 +310,17 @@ final class TerminalModel {
         instagram.isUnread(topicID: topicID)
     }
 
+    func hasUnreadReply(_ topicID: String) -> Bool {
+        replyReads.hasUnreadReply(topicID)
+    }
+
+    func replyDisplayed(_ message: Message) {
+        guard message.topicID == selectedTopicID, overlay == nil,
+              message.authorKind == .agent, message.state == .completed,
+              message.deliveryID != nil else { return }
+        replyReads.markRead(topicID: message.topicID, through: message.seq)
+    }
+
     var selectedTopic: Topic? {
         guard let id = selectedTopicID else { return nil }
         return topics.items.first { $0.id == id } ?? arrivalTopics[id] ?? (fallbackTopic?.id == id ? fallbackTopic : nil)
@@ -434,6 +446,7 @@ final class TerminalModel {
         awaitingTopic.removeAll()
         arrivalTopics.removeAll()
         instagram = InstagramActivity()
+        replyReads = ReplyReadTracker()
         eventTask?.cancel()
         eventTask = nil
         composerTask?.cancel()
@@ -1077,10 +1090,7 @@ final class TerminalModel {
             text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID)
         else { return false }
         mutateDraft(topicID) { draft in
-            let keepsNewText = draft.text != snapshot.text
-            let typed = draft.text
-            draft.didSend()
-            if keepsNewText { draft.text = typed }
+            draft.didSend(snapshot)
             draft.deliveries = result.deliveries
             draft.deliveryMode = mode
         }
@@ -1791,6 +1801,7 @@ final class TerminalModel {
         case .messageDelta, .messageActivity:
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
         case .messageCompleted(let data):
+            if data.topicID == data.message.topicID { replyReads.observe(data.message) }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
             if let profile = data.message.authorProfile { stopRequested.remove(profile) }
             settingsChangedWhileRunning = false

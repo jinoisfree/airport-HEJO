@@ -1,4 +1,4 @@
-"""계약 5절 리소스 모양. DB 행 → API 딕셔너리(모든 필드는 항상 존재하고 값이 없으면 `null`)."""
+"""계약 5절 리소스 모양. DB 행 → API 딕셔너리."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Views:
         if row["error_code"]:
             error = {"code": row["error_code"], "message": row["error_message"] or ""}
         recipients = json.loads(row["recipients"]) if row["recipients"] else None
-        return {
+        message = {
             "id": row["id"],
             "topic_id": row["topic_id"],
             "seq": row["seq"],
@@ -50,6 +50,23 @@ class Views:
             "activities_truncated": bool(row["activities_truncated"]),
             "card": json.loads(row["card"]) if row["card"] else None,
         }
+        if row["author_kind"] == "user" and row["attachment_ids"]:
+            attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
+            if attachments:
+                message["attachments"] = attachments
+        return message
+
+    def _message_attachments(self, topic_id: str, ids: list[str]) -> list[dict[str, Any]]:
+        """같은 주제에 남은 메타데이터만 한 번에 읽고 전송 순서로 돌려준다."""
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.store.all(
+            f"SELECT id, name, mime, size, kind FROM attachments WHERE topic_id = ? AND id IN ({placeholders})",
+            (topic_id, *ids),
+        )
+        by_id = {r["id"]: dict(r) for r in rows}
+        return [by_id[aid] for aid in ids if aid in by_id]
 
     def activity(self, row: sqlite3.Row) -> dict[str, Any]:
         return {

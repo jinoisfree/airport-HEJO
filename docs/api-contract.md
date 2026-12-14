@@ -395,7 +395,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 ## 5. 리소스 모양
 
-타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 아래 모든 필드는 항상 존재하며 값이 없으면 `null`이다(키 생략 없음).
+타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
 `id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
@@ -414,6 +414,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **Message**
 `id`, `topic_id`, `seq int`(주제 안에서 1부터 늘어나는 순번, 재사용 안 함), `author_kind`(`user` 또는 `agent`), `author_profile str | null`(직원 답이면 작성 직원), `delivery_id str | null`(직원 답이면 자기 전달), `text str`, `state`(`completed`·`streaming`·`failed`·`cancelled`), `recipients str[] | null`(사용자 메시지의 받는 직원들, 직원 답이면 `null`), `cleared bool`(그 답을 만드는 동안 사용자가 허락한 일이 있으면 `true`. CLEARED 도장용), `error {code, message} | null`, `created_at`, `completed_at ts | null`, `activities Activity[]`(직원 답이 하는 일의 기록. 직원 답이 아니면 `[]`, 최대 `ACTIVITIES_MAX`(50)개, 시작 시각 순), `activities_truncated bool`(50개를 넘겨 오래된 것을 버렸으면 `true`), `card CustomerCard | null`(고객 채널이 붙인 카드, 10단계. 가져온 직원 메시지 중 카드가 있는 것만 채워지고 그 밖의 모든 메시지는 `null`. 채워진 메시지의 `text`는 `card.markdown`과 같다). 사용자 메시지는 수신자 수와 관계없이 한 줄이고 `state`는 항상 `completed`다. 스트리밍 중인 직원 답은 지금까지의 본문을 `text`에 담는다. **고객 채널에서 가져온 직원 메시지(10단계)**는 `author_profile` = 연결 프로필, `delivery_id: null`, `state: "completed"`, `recipients: null`, `completed_at` = `created_at`이고 처음부터 `text`가 채워져 있다(스트리밍 단계가 없다). 전달 없이 들어온 직원 메시지라는 점(`author_kind: "agent"`이고 `delivery_id: null`)이 가져온 메시지의 표지다.
+
+**메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
 
 **Activity** (6단계)
 `id str`(플러그인이 만든 불투명 문자열, `act_` + 짧은 무작위 16진 문자열), `kind`(`tool`·`skill`·`thinking`), `name str`(도구 이름. `thinking`이면 `"thinking"`. 이름이 `skill`로 시작하면 `kind`는 `skill`), `label str`(화면용 짧은 문구. `tool`·`skill`은 `name`과 같고 `thinking`은 `"생각 중"`), `context str | null`(Hermes `context`를 공백 정리 뒤 최대 120자로 자른 값, 넘으면 119자와 `…`, 없으면 `null`), `state`(`running`·`done`·`failed`), `started_at ts`, `ended_at ts | null`. **도구 `args` 원문은 저장도 전송도 하지 않는다.** `thinking`의 내용은 저장하지 않는다.

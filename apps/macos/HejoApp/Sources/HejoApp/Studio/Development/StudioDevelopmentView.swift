@@ -1,4 +1,5 @@
 import SwiftUI
+import HejoCore
 
 enum StudioOptionLabel {
     static func model(_ id: String) -> String { ModelCatalog.displayName(for: id) }
@@ -10,6 +11,20 @@ struct StudioDevelopmentView: View {
     private let helper = StudioHelperExecutor()
     @SettingsLocal private var room = StudioDevelopment(executor: StudioHelperExecutor())
 
+    private struct Change {
+        let name: String
+        let generation: UUID
+    }
+    @SettingsLocal private var pending: Change?
+    @SettingsLocal private var configuration: AgentConfig?
+    @SettingsLocal private var preparation = UUID()
+    @SettingsLocal private var assigned: AgentSettingsModel?
+    @SettingsLocal private var baseline: StudioDevelopmentBase?
+    @SettingsLocal private var attachments = StudioAttachments()
+
+    private var profile: String? { model.studioAssignment.profile }
+    private var generation: UUID { model.studioAssignment.generation }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -20,15 +35,23 @@ struct StudioDevelopmentView: View {
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button("새 대화", systemImage: "plus") {
-                            room.cancel()
-                            room = StudioDevelopment(executor: helper)
-                            defaults()
+                            resetRoom()
                         }
                         .studioControl("settings.studio.new", "새 대화")
                     }
-                    Text(model.profile.map { "\($0) · 도구 및 스킬 개발" } ?? "개발 요청을 보내려면 에이전트를 선택해 주세요.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Picker("개발 담당", selection: Binding(
+                        get: { profile ?? "" }, set: requestAssignment
+                    )) {
+                        if profile == nil { Text("담당자 선택").tag("") }
+                        ForEach(model.agents) { agent in
+                            Text(agent.displayName).tag(agent.profile)
+                        }
+                    }
+                    .disabled(model.agents.isEmpty)
+                    .accessibilityIdentifier("settings.studio.assignee")
+                    if profile == nil {
+                        Text("개발 요청을 보내려면 담당 에이전트를 선택해 주세요.").foregroundStyle(.secondary)
+                    }
                 }
                 Divider()
                 if room.stage != .idle && StudioDevelopment.safe(room.prompt) {
@@ -62,10 +85,10 @@ struct StudioDevelopmentView: View {
                     }
                 }
                 Divider()
-                if room.stage == .reviewed {
-                    StudioPublishingView(model: model, files: room.files)
+                if room.stage == .reviewed, let assigned, let baseline {
+                    StudioPublishingView(model: assigned, files: room.files, baseline: baseline)
                 }
-                composer.disabled(room.busy || room.stage == .ready)
+                composer
                 if !helper.isAvailable || helper.models.isEmpty || helper.reasoningLevels.isEmpty {
                     Text("격리 환경과 지원 모델을 확인하기 전에는 기존 기능 검색만 사용할 수 있어요.")
                         .foregroundStyle(.secondary)
@@ -73,8 +96,95 @@ struct StudioDevelopmentView: View {
             }
             .padding(8)
         }
-        .onAppear { defaults() }
+        .onChange(of: model.agents, initial: true) { reconcile() }
+        .onChange(of: model.studioServerGeneration) { reconcile() }
+        .task(id: generation) { await prepareAgent() }
+        .alert("개발 담당자를 교체할까요?", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { next in
+            Button("교체", role: .destructive) {
+                if generation == next.generation { assign(next.name) }
+            }
+            Button("취소", role: .cancel) { pending = nil }
+        } message: { _ in
+            Text("진행 중인 작업을 중단하고 초안, 첨부와 결과를 비워요. 새 담당자에게 기존 대화와 권한은 전달되지 않아요.")
+        }
         .onDisappear { if room.busy { room.cancel() } }
+    }
+
+    private func reconcile() {
+        let previous = generation
+        model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
+            profiles: model.agents.map(\.profile), preferred: model.profile)
+        if previous != generation { resetRoom(changingAgent: true) }
+    }
+
+    private func requestAssignment(_ next: String) {
+        guard next != profile, model.agents.contains(where: { $0.profile == next }) else { return }
+        if room.stage != .idle || !room.prompt.isEmpty || !attachments.names.isEmpty {
+            pending = Change(name: next, generation: generation)
+        }
+        else { assign(next) }
+    }
+
+    private func assign(_ next: String) {
+        guard model.agents.contains(where: { $0.profile == next }), profile != next else { return }
+        model.studioAssignment.assign(next)
+        resetRoom(changingAgent: true)
+    }
+
+    private func resetRoom(changingAgent: Bool = false) {
+        room.cancel()
+        room = StudioDevelopment(executor: helper)
+        if changingAgent {
+            assigned = nil
+            configuration = nil
+        }
+        attachments = StudioAttachments()
+        baseline = nil
+        pending = nil
+        defaults()
+    }
+
+    private func prepareAgent() async {
+        let token = generation
+        let request = UUID()
+        preparation = request
+        assigned = nil
+        configuration = nil
+        defaults()
+        guard let profile, let server = await model.studioClient()?.studioServerID,
+              token == generation, !Task.isCancelled,
+              let agent = model.studioAgent(profile, server: server),
+              let config = await agent.studioDefaults(),
+              await agent.studioClient() != nil, token == generation, request == preparation,
+              !Task.isCancelled, !room.busy, room.stage != .ready else { return }
+        assigned = agent
+        configuration = config
+        if let id = config.model?.id, helper.models.contains(id) { room.options.model = id }
+        if let level = config.reasoning, helper.reasoningLevels.contains(level) { room.options.reasoning = level }
+    }
+
+    private func send(_ current: StudioDevelopment) {
+        guard current === room, !room.busy, room.stage != .ready, !attachments.blocked,
+              let assigned, let configuration, assigned.profile == profile else { return }
+        let token = generation
+        baseline = nil
+        current.bind(AssignedStudioExecutor(base: helper, generation: token) {
+            await assigned.studioDefaults() == configuration
+        })
+        guard let payload = attachments.payload else { return }
+        current.options.attachments = payload.isEmpty ? nil : payload
+        current.search(available: helper.isAvailable) { prompt in
+            let base = try? await StudioPublisher.developmentBase()
+            try Task.checkCancellation()
+            guard current === room, token == generation else { throw CancellationError() }
+            let found = try await assigned.studioMatches(prompt, baseline: base)
+            try Task.checkCancellation()
+            guard current === room, token == generation else { throw CancellationError() }
+            baseline = base
+            return found
+        }
     }
 
     private func defaults() {
@@ -98,51 +208,49 @@ struct StudioDevelopmentView: View {
     private var composer: some View {
         @Bindable var room = room
         return VStack(alignment: .leading, spacing: 10) {
-            Picker("개발 방식", selection: $room.options.parallel) {
-                Text("병렬개발").tag(true)
-                Text("단독개발").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .studioControl("settings.studio.parallel", "개발 방식")
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    reviews
-                    Spacer()
-                    Text("Paseo").foregroundStyle(.secondary)
+            Group {
+                Picker("개발 방식", selection: $room.options.parallel) {
+                    Text("병렬개발").tag(true)
+                    Text("단독개발").tag(false)
                 }
-                VStack(alignment: .leading) {
-                    reviews
-                    Text("Paseo").foregroundStyle(.secondary)
+                .pickerStyle(.segmented)
+                .studioControl("settings.studio.parallel", "개발 방식")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        reviews
+                        Spacer()
+                        Text("Paseo").foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading) {
+                        reviews
+                        Text("Paseo").foregroundStyle(.secondary)
+                    }
                 }
+            }.disabled(room.busy || room.stage == .ready)
+            if profile != nil && assigned == nil {
+                Text("서버와 담당 설정이 확인될 때까지 요청을 보낼 수 없어요.").font(.caption)
             }
-            TextField("만들거나 연결할 도구와 스킬을 설명해 주세요", text: $room.prompt, axis: .vertical)
-                .lineLimit(3...8).autocorrectionDisabled()
-                .studioControl("settings.studio.prompt", "도구 및 스킬 개발 요청")
-            Text("비밀번호, 인증 정보, 고객 정보는 입력하지 마세요.").font(.caption)
-            Picker("개발 모델", selection: $room.options.model) {
-                if helper.models.isEmpty { Text("연동 불가").tag("") }
-                ForEach(helper.models, id: \.self) { Text(StudioOptionLabel.model($0)).tag($0) }
+            if profile != nil && !room.busy && room.stage != .ready {
+                Button("담당 설정 다시 확인") { Task { await prepareAgent() } }
             }
-            .studioControl("settings.studio.model", "개발 모델")
-            Picker("추론 단계", selection: $room.options.reasoning) {
-                if helper.reasoningLevels.isEmpty { Text("연동 불가").tag("") }
-                ForEach(helper.reasoningLevels, id: \.self) { Text(StudioOptionLabel.reasoning($0)).tag($0) }
+            if attachments.blocked {
+                Text("검사할 수 없는 첨부를 제거해 주세요. 검증된 텍스트 파일만 전송할 수 있어요.")
+                    .font(.caption).foregroundStyle(.orange)
             }
-            .studioControl("settings.studio.reasoning", "추론 단계")
-            Picker("개발 권한", selection: $room.options.mode) {
-                Text("읽기 전용").tag("read-only")
-                Text("승인 후 실행").tag("approval")
-                Text("Full Access").tag("full-access").disabled(!helper.isAvailable)
-            }
-            .studioControl("settings.studio.mode", "개발 권한")
-            .disabled(!helper.isAvailable)
-            Button("검색 후 계획 작성", systemImage: "arrow.up.circle.fill") {
-                room.search(available: helper.isAvailable) { try await model.studioMatches($0) }
-            }
-            .buttonStyle(.borderedProminent)
-            .studioControl("settings.studio.send", "개발 요청 보내기")
-            .accessibilityHint("기존 기능을 검색한 뒤 계획을 작성합니다.")
-            .disabled(room.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.profile == nil)
+            let current = room
+            StudioComposerView(room: current, models: helper.models, reasoning: helper.reasoningLevels,
+                available: helper.isAvailable, agents: model.agents, profile: assigned?.profile,
+                preferences: model.studioPreferences, attachmentNames: attachments.names,
+                onAttach: { urls in
+                    if current === self.room && !current.busy && current.stage != .ready { attachments.add(urls) }
+                }, onImage: { image in
+                    if current === self.room && !current.busy && current.stage != .ready { attachments.add(image) }
+                }, onRemove: { index in
+                    if current === self.room && !current.busy && current.stage != .ready { attachments.remove(index) }
+                }, onAssign: { if current === self.room { requestAssignment($0) } },
+                onSend: { send(current) }, blocked: attachments.blocked)
+                .id(ObjectIdentifier(current))
+                .disabled(current.stage == .ready)
         }
     }
 }

@@ -56,7 +56,7 @@ enum StudioSearch {
 }
 
 extension AgentSettingsModel {
-    func studioMatches(_ prompt: String) async throws -> [String] {
+    func studioMatches(_ prompt: String, baseline: StudioDevelopmentBase?) async throws -> [String] {
         let token = selection
         guard let selected = profile, let client = await studioClient() else { throw StudioSearch.Failure.unavailable }
         let builtins = try await client.agentConfig(profile: selected)
@@ -65,12 +65,16 @@ extension AgentSettingsModel {
         guard token == selection, selected == profile, builtins.profile == selected else {
             throw StudioSearch.Failure.unavailable
         }
-        let remote = try? await StudioPublisher.remoteCatalog()
+        let remote: [StudioPackage]?
+        if let baseline { remote = baseline.packages }
+        else { remote = try? await StudioPublisher.remoteCatalog() }
         guard await studioClient()?.studioServerID == client.studioServerID,
               token == selection, selected == profile else { throw StudioSearch.Failure.unavailable }
         try Task.checkCancellation()
-        return try StudioSearch.combinedMatches(prompt, tools: builtins.toolsets.map(\.name),
+        let matches = try StudioSearch.combinedMatches(prompt, tools: builtins.toolsets.map(\.name),
             skills: builtins.skills.map(\.name), packages: packages, remote: remote)
+        guard !matches.isEmpty || baseline != nil else { throw StudioSearch.Failure.unavailable }
+        return matches
     }
 }
 

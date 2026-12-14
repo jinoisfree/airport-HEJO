@@ -9,6 +9,33 @@ struct GuestJob: Codable {
     let id: UUID
     let phase, prompt, model, reasoning, mode: String
     let files: [String: Data]
+    let assignment: UUID
+    var attachments: [String: Data]? = nil
+
+    private func checkAttachments() throws {
+        guard let attachments else { return }
+        guard (1...20).contains(attachments.count),
+              attachments.values.reduce(0, { $0 + $1.count }) <= 256 * 1024
+        else { throw IsolationError.protocolViolation }
+        let denied = #"(?i)api[\s_-]*key|api\s*키|비밀\s*번호|인증\s*키|토큰|쿠키|password|passwd|authorization|bearer|cookie|secret|token|private\s+key|sk-|gh[pousr]_|github_pat_|[a-z0-9_+=/-]{28,}|@|://|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"#
+        for index in 1...attachments.count {
+            guard let bytes = attachments["input-\(index).txt"],
+                  (1...64 * 1024).contains(bytes.count),
+                  let text = String(data: bytes, encoding: .utf8),
+                  text.precomposedStringWithCompatibilityMapping.range(of: denied, options: .regularExpression) == nil
+            else { throw IsolationError.protocolViolation }
+        }
+        try checkArtifacts(files)
+    }
+
+    func checkArtifacts(_ artifacts: [String: Data]) throws {
+        guard let attachments else { return }
+        for (name, bytes) in artifacts {
+            guard !name.lowercased().split(separator: "/").contains(where: { attachments[String($0)] != nil }),
+                  !attachments.values.contains(where: { bytes.range(of: $0) != nil })
+            else { throw IsolationError.protocolViolation }
+        }
+    }
 
     static func check(_ files: [String: Data]) throws {
         var seen = Set<String>()
@@ -25,7 +52,9 @@ struct GuestJob: Codable {
     static func parse(_ data: Data) throws -> GuestJob {
         guard data.count <= StudioVM.limit,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == ["id", "phase", "prompt", "model", "reasoning", "mode", "files"]
+              Set(object.keys).subtracting(["attachments"]) ==
+                  ["id", "phase", "prompt", "model", "reasoning", "mode", "files", "assignment"],
+              !(object["attachments"] is NSNull)
         else { throw IsolationError.protocolViolation }
         let job = try JSONDecoder().decode(Self.self, from: data)
         guard ["plan","plan-review","implement","test","result-review"].contains(job.phase),
@@ -36,6 +65,7 @@ struct GuestJob: Codable {
                   $0.range(of: #"\A[A-Za-z0-9][A-Za-z0-9_./:-]{0,95}\z"#, options: .regularExpression) != nil
               }) else { throw IsolationError.protocolViolation }
         try check(job.files)
+        try job.checkAttachments()
         return job
     }
 }
@@ -205,6 +235,7 @@ public enum StudioVM {
     private struct Hello: Codable {
         let kind: String
         let id: UUID
+        let assignment: UUID
         let mode, phase, model, reasoning: String
     }
     private struct Reply: Codable {
@@ -226,17 +257,25 @@ public enum StudioVM {
         }
         guard case .development(let job) = request else { throw IsolationError.protocolViolation }
         let encoder = JSONEncoder()
-        try await channel.send(encoder.encode(Hello(kind: "probe", id: job.id, mode: job.mode,
+        try await channel.send(encoder.encode(Hello(kind: "probe", id: job.id, assignment: job.assignment, mode: job.mode,
                                            phase: job.phase, model: job.model, reasoning: job.reasoning)))
         let ready = try JSONDecoder().decode(Hello.self, from: await channel.receive())
-        guard ready.kind == "ready", ready.id == job.id, ready.mode == job.mode,
+        guard ready.kind == "ready", ready.id == job.id, ready.assignment == job.assignment, ready.mode == job.mode,
               ready.phase == job.phase, ready.model == job.model, ready.reasoning == job.reasoning
         else { throw IsolationError.protocolViolation }
         try await channel.send(encoder.encode(job))
-        let reply = try JSONDecoder().decode(Reply.self, from: await channel.receive())
+        return try checkedReply(await channel.receive(), job: job)
+    }
+
+    static func checkedReply(_ data: Data, job: GuestJob) throws -> Data {
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["assignment"] as? String == job.assignment.uuidString
+        else { throw IsolationError.protocolViolation }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard reply.id == job.id, reply.files.isEmpty || (job.mode != "read-only" && job.phase == "implement")
         else { throw IsolationError.protocolViolation }
         try GuestJob.check(reply.files)
-        return try encoder.encode(reply)
+        try job.checkArtifacts(reply.files)
+        return try JSONEncoder().encode(reply)
     }
 }

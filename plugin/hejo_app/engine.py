@@ -343,15 +343,17 @@ class Engine:
         return state in ("queued", "running")
 
     def _runner_attachments(self, user_msg: Any) -> tuple[RunnerAttachment, ...]:
-        """사용자 메시지에 연결된 첨부를 `HermesRunner`용으로 바꾼다. 정리되어 파일이 없는 첨부는 건너뛴다."""
+        """보관 기간이 지나 행까지 정리된 첨부만 건너뛴다. 보관 중 파일이 사라지면 전달을 중단한다."""
         raw = user_msg["attachment_ids"]
         if not raw:
             return ()
         items: list[RunnerAttachment] = []
         for attachment_id in json.loads(raw):
             row = self.store.one("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
-            if row is None or not Path(row["path"]).is_file():
+            if row is None:
                 continue
+            if not Path(row["path"]).is_file():
+                raise HermesError("보관 중인 첨부 파일을 찾을 수 없습니다.")
             items.append(RunnerAttachment(kind=row["kind"], name=row["name"], mime=row["mime"], path=row["path"]))
         return tuple(items)
 

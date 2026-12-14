@@ -1,5 +1,6 @@
 // HEJO v1 7단계 신규(갈래 S). 설정 창이 쓰는 모델 묶음. `App/`가 `SettingsEnvironment`를 채워 만든다.
 import AppKit
+import Combine
 import Foundation
 import HejoCore
 
@@ -85,6 +86,9 @@ final class SettingsContext {
         let agents = AgentSettingsModel(api: environment.api, confirmation: environment.services.confirmation,
                                         studioConsentProvider: environment.studioConsentProvider)
         self.agents = agents
+        agents.studioPreferences = store.chat
+        connection.$activeAddress.removeDuplicates().dropFirst()
+            .map { _ in UUID() }.assign(to: &agents.$studioServerGeneration)
         hire = AgentHireModel(api: environment.api, agents: agents)
         let projects = ProjectSettingsModel(api: environment.api, homeDirectory: { [connection] in
             connection.activeIsThisMac ? environment.homeDirectory() : nil
