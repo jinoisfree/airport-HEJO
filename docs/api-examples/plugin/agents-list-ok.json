@@ -13,17 +13,20 @@
       {
         "profile": "atlas",
         "display_name": "Atlas",
-        "role": "developer"
+        "role": "developer",
+        "avatar_version": "3f9a1c0b7d2e4a65"
       },
       {
         "profile": "mira",
         "display_name": "Mira",
-        "role": "writer"
+        "role": "writer",
+        "avatar_version": null
       },
       {
         "profile": "nova",
         "display_name": "Nova",
-        "role": null
+        "role": null,
+        "avatar_version": null
       }
     ]
   }

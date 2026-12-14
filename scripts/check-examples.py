@@ -420,8 +420,28 @@ def check_stage7_shapes(where, d):
     elif base == "/agents":
         items = resp.get("items")
         if set(resp.keys()) != {"items"} or not isinstance(items, list) or any(
-                not (isinstance(i, dict) and set(i) == {"profile", "display_name", "role"}) for i in items):
-            fail(where, "직원 목록이 {items: [{profile, display_name, role}]}가 아니다")
+                not (isinstance(i, dict) and set(i) == AGENT_SUMMARY_KEYS) for i in items):
+            fail(where, "직원 목록이 {items: [{profile, display_name, role, avatar_version}]}가 아니다")
+        elif any(not (i["avatar_version"] is None or (isinstance(i["avatar_version"], str) and i["avatar_version"]))
+                 for i in items):
+            fail(where, "AgentSummary.avatar_version이 null 또는 비지 않은 문자열이 아니다")
+
+
+AGENT_SUMMARY_KEYS = {"profile", "display_name", "role", "avatar_version"}
+AVATAR_HEADERS = {"Cache-Control": "private, no-store"}
+
+
+def check_avatar_shape(where, d):
+    """직원 사진: 성공 예시는 바이너리 응답이라 `response: null`, `response_content_type: image/png`, `Cache-Control: private, no-store`(계약 0.3절·6절)."""
+    st, path = d.get("status"), d.get("path")
+    if not (is_int(st) and 200 <= st <= 299 and isinstance(path, str)):
+        return
+    base = path[len(MOUNT_PREFIX):] if path.startswith(MOUNT_PREFIX) else path
+    if not re.fullmatch(r"/agents/[^/]+/avatar", base):
+        return
+    if (d.get("response") is not None or d.get("response_content_type") != "image/png"
+            or d.get("response_headers") != AVATAR_HEADERS):
+        fail(where, "직원 사진 성공 예시가 response null·response_content_type image/png·Cache-Control private, no-store가 아니다")
 
 
 # ---------------------------------------------------------------- 10단계(고객 채널) 모양 검사
@@ -969,6 +989,7 @@ def main():
                 check_customer_shapes(w, examples[rel])
                 if listed[rel][0] == "http":
                     check_stage7_shapes(w, examples[rel])
+                    check_avatar_shape(w, examples[rel])
                     check_customer_channel_route(w, examples[rel])
                     check_health_schema(w, examples[rel])
                     check_no_loopback_token(w, examples[rel])

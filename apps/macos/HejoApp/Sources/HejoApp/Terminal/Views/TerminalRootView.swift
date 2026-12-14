@@ -60,6 +60,7 @@ struct TerminalRootView: View {
         .onChange(of: model.phase) { _, _ in finance = nil }
         .onChange(of: model.selectedProject?.id) { _, _ in finance = nil }
         .environment(\.palette, palette)
+        .environment(\.agentAvatars, model.avatars)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
         .foregroundStyle(palette.ink)
         .clipShape(RoundedRectangle(cornerRadius: 12))

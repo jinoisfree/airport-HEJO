@@ -27,6 +27,7 @@ ACTIVITIES_MAX = 50
 CLIENT_MESSAGE_ID_MAX_CHARS = 64
 CLIENT_MESSAGE_TTL_SECONDS = 24 * 3600
 FS_COMPLETE_MAX_ITEMS = 20
+AVATAR_MAX_BYTES = 1024 * 1024  # 직원 사진 파일 크기 상한. 넘으면 사진이 없는 것으로 본다(계약 6절 직원 사진)
 
 # hejo-v1-2(주제와 첫 글 한 번에 만들기, 계약 3절·6절·9.5절)
 TOPIC_DERIVED_TITLE_MAX_CHARS = 40   # 시작 경로의 임시 제목 최대 글자 수(유니코드 코드포인트)

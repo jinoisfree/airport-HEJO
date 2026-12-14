@@ -106,11 +106,14 @@ struct DashedButtonFrames: PreferenceKey {
 
 // MARK: 아바타
 
+/// 직원 아바타: 사진이 있으면 사진을, 없거나 못 읽으면 색 동그라미와 첫 글자를 같은 크기·같은 원 모양으로 그린다.
+/// 사진은 환경의 `AgentAvatarStore`에서만 온다(없으면 늘 첫 글자). 사진이 와도 크기는 그대로다.
 struct AvatarView: View {
     let profile: String
     let name: String
     var size: CGFloat = 22
     var dimmed = false
+    @Environment(\.agentAvatars) private var avatars
 
     var body: some View {
         Text(AvatarPalette.initial(for: name))
@@ -118,8 +121,31 @@ struct AvatarView: View {
             .foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(TerminalPalette.avatar(profile), in: Circle())
+            .overlay {
+                if let picture = avatars?.image(for: profile) {
+                    Image(decorative: picture, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                }
+            }
             .opacity(dimmed ? 0.5 : 1)
             .accessibilityHidden(true)
+            .task(id: avatars?.loadID(for: profile)) { await avatars?.load(profile) }
+    }
+}
+
+private struct AgentAvatarsKey: EnvironmentKey {
+    static let defaultValue: AgentAvatarStore? = nil
+}
+
+extension EnvironmentValues {
+    /// 직원 사진 저장소(터미널 화면이 넣는다). `nil`이면 아바타는 첫 글자만 그린다.
+    var agentAvatars: AgentAvatarStore? {
+        get { self[AgentAvatarsKey.self] }
+        set { self[AgentAvatarsKey.self] = newValue }
     }
 }
 

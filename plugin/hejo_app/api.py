@@ -288,6 +288,12 @@ async def put_agent_skill(request: Request) -> Response:
     return _ok(await _svc().put_agent_skill(_p(request, "agent_profile"), _p(request, "name"), await _body(request)))
 
 
+@router.get("/agents/{agent_profile}/avatar", include_in_schema=False)
+async def agent_avatar(request: Request) -> Response:
+    data = await _svc().agent_avatar(_p(request, "agent_profile"))
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/agents/{agent_profile}", include_in_schema=False)
 async def agent_info(request: Request) -> Response:
     return _ok(await _svc().agent_info(_p(request, "agent_profile")))

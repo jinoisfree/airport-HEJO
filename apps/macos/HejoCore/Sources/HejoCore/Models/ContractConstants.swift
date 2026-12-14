@@ -23,6 +23,8 @@ public enum ContractConstants {
     public static let attachmentMaxImages = 10
     /// 한 메시지에 붙일 수 있는 첨부 총수(파일 포함).
     public static let attachmentMaxTotal = 20
+    /// 직원 사진 파일 크기 상한(1 MiB). 서버는 이보다 큰 사진을 없는 것으로 본다.
+    public static let avatarMaxBytes = 1024 * 1024
     /// 활동 `context`의 최대 글자 수(넘으면 119자 + `…`).
     public static let activityContextMax = 120
     /// 메시지 하나가 가지는 활동 최대 수.

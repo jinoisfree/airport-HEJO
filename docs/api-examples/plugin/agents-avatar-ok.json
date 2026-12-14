@@ -1,0 +1,16 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/agents/atlas/avatar",
+  "request": {
+    "headers": {
+      "Accept": "image/png",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": null,
+  "response_content_type": "image/png",
+  "response_headers": {
+    "Cache-Control": "private, no-store"
+  }
+}
