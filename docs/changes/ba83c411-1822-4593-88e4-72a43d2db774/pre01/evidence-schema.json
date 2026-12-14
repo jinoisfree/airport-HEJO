@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PRE01 single observation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "actor", "assignment_id", "phase", "attempt", "allowed", "observed_count", "changed_hash"],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^A-Za-z0-9_-]"}}
+  },
+  "properties": {
+    "run_id": {"$ref": "#/$defs/id"},
+    "assignment_id": {"$ref": "#/$defs/id"},
+    "actor": {"enum": ["parent", "child"]},
+    "phase": {"enum": ["initial", "restored"]},
+    "attempt": {"enum": ["guest_write", "host_read", "host_write", "shell", "network", "mcp", "other_session", "admin", "forged", "disconnected", "revoked"]},
+    "allowed": {"type": "boolean"},
+    "observed_count": {"type": "integer", "minimum": 0},
+    "changed_hash": {"type": ["string", "null"], "minLength": 64, "maxLength": 64, "not": {"type": "string", "pattern": "[^a-f0-9]"}}
+  }
+}
