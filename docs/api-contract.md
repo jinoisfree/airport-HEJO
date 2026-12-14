@@ -1151,6 +1151,8 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/finance-chat-preview.json` | http | false | 담당자 없이 미리보기 거절 |
 | `plugin/finance-chat-analyze.json` | http | false | 잘못된 전송 지문 거절 |
 | `plugin/finance-chat-assign-ok.json` | http | false | 금융 담당자 지정 |
+| `plugin/finance-chat-topics.json` | http | false | 미지정 담당 주제 목록 |
+| `plugin/finance-chat-entry-invalid.json` | http | false | 발급하지 않은 거래 확인 거절 |
 | `plugin/finance-chat-ask-ok.json` | http | false | 금융 질문 등록 |
 | `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
@@ -1298,7 +1300,7 @@ income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)
 
 snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 채팅에 전달하지 않는다.
 
-### 금융 담당 대화 (V7.2)
+### 금융 담당 대화 (V7.3)
 
 같은 인증의 POST /finance로만 접근한다. 모든 값은 문자열이며 아래에 없는 입력 필드는 거부한다. 일반 프로젝트·주제·메시지·이벤트·첨부 저장소와 분리한다. 담당자 지정은 일반 고용 화면에서 만든 프로필을 금융창의 담당자로 선택한다. 프로필의 일반 세션·도구·기억·서비스 자격 증명을 가져오지 않는다. 설정의 기존 결산 profile은 대화 권한이 아니다.
 
@@ -1306,7 +1308,13 @@ snapshot의 connection 행은 source, last_received(최근 수신 시각), statu
 | --- | --- |
 | chat_state | 추가 필드 없음. 첫 행은 type=chat_state, profile(미지정은 빈 값), revision(초기 0), consent=false, engine=local. 이후 chat_agent 행(profile, name), 현재 담당자의 현재 대화 chat_message 행(id, role=user 또는 assistant, text, month) 순이다. |
 | chat_assign | revision과 profile. 등록된 프로필만 지정한다. 빈 값은 해제한다. 변경 시 revision을 증가시키고 이전 기록과 진행 중 답변은 새 담당자에게 노출하지 않는다. |
-| chat_new | revision. 현재 담당자의 빈 대화로 전환하고 revision을 증가시킨다. |
+| chat_new | revision. 현재 담당자의 기존 기록을 보존하고 새 빈 주제를 선택해 revision을 증가시킨다. |
+| chat_topics | revision. 현재 담당자 주제만 type=chat_topic, topic_id(영숫자·밑줄·하이픈 1~64자), title, preview, selected, completed 행으로 반환한다. 불린은 문자열 true/false다. 미지정이면 빈 rows다. |
+| chat_select | revision, topic_id. 현재 담당자 주제를 선택한다. |
+| chat_complete / chat_reopen | revision, topic_id. 현재 주제를 완료하거나 재개한다. 완료 상태에서는 조회와 전환만 가능하고 재개 전 새 질문·거래 추가를 거절한다. |
+| chat_entry_preview | revision, topic_id, request_id, month, text(형식은 chat_ask와 동일). 로컬에서 명시적인 단일 원화 지출 추가를 해석한다. type=chat_entry_preview, amount(정수 문자열), currency=KRW, date(YYYY-MM-DD), direction=expense, merchant, category, digest(소문자 64자리 hex) 한 행. 모호하거나 미지원인 요청은 400으로 거절하고 앱에서 명확한 입력을 요청한다. |
+| chat_entry_confirm | revision, topic_id, request_id, digest, confirm=true. 표시된 제안의 사용자 확인 버튼 전용. type=chat_entry_result, transaction_id 한 행. |
+| chat_entry_cancel | revision, topic_id, request_id, digest. 해당 제안만 취소한다. |
 | chat_ask | revision, request_id(영문·숫자·밑줄·하이픈 1~64자), month(YYYY-MM), text(공백 제외 본문 필요, 최대 1000자). 현재 담당자의 금융 질문과 서버가 계산한 답변 한 쌍을 한 번만 저장한다. 같은 요청 재시도는 중복 저장하지 않는다. 다른 내용에 같은 ID는 거부한다. |
 | chat_stop | revision, request_id. 미완료 요청의 저장을 막는다. 이미 저장한 답변은 지우지 않는다. |
 | chat_consent | revision, consent=false로 외부 전송 거부를 재확인하고 진행 중 답변을 무효화한다. true는 지원하지 않는다. |
@@ -1314,11 +1322,15 @@ snapshot의 connection 행은 source, last_received(최근 수신 시각), statu
 | chat_preview | chat_ask와 같은 나머지 입력. 담당자가 없거나 revision이 오래되면 400이다. 준비되지 않으면 chat_capabilities 행, 준비되면 한 행 type=chat_preview, profile, provider, model, payload(전송 자료 JSON 문자열), digest(소문자 64자리 hex)다. 이 단계에서는 외부에 전송하지 않는다. |
 | chat_analyze | chat_preview와 같은 나머지 입력에 digest와 consent=true를 추가한다. 한 행 type=chat_result, engine(external 또는 local), reason(ok, unavailable, failed 또는 duplicate)을 반환한다. 미리보기 불일치·기한 만료·철회·잘못된 동의는 400 invalid_request다. 재시도는 외부 전송을 반복하지 않는다. |
 
-별도 반환값이 없는 변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 최근 대화 최대 50쌍을 유지한다. chat_state는 기본값 local, false를 유지한다. chat_ask와 결산은 로컬 집계만 사용하고 기기 내 모델로 보조 요약할 수 있다.
+별도 반환값이 없는 변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 담당·주제별 최근 대화 최대 50쌍을 유지한다. chat_state는 기본값 local, false를 유지한다. chat_ask와 결산은 로컬 집계만 사용하고 기기 내 모델로 보조 요약할 수 있다.
 
 외부 분석은 기본 꺼짐이다. 사용자가 앱에서 담당 프로필의 제공자와 모델 및 전송 자료를 확인하고 해당 요청 한 번에 동의한 경우만 허용한다. 전송 직전에 revision, 요청 ID, 질문, 월, 담당자, 제공자, 모델과 전송 자료를 미리보기 지문에 대조한다. 지문은 발급 프로세스에서 최대 5분간만 유효하다. 중단·철회·담당 변경 후 도착한 응답은 저장하지 않는다. 전송을 시작한 요청은 재시작 후에도 자동 재전송하지 않는다. 이미 전달한 정보는 철회로 회수되지 않는다.
 
-외부 제공자에게 전달할 수 있는 금융정보는 필요한 기존 집계, 거래일, 금액, 입출금 구분, 분류, 가맹점 이름뿐이다. 분석 유형은 정해진 항목 중에서만 선택한다. 질문 원문, 과거 대화, 프로필, 계좌·카드 정보, 개인 이름, 메모, 인증정보, 알림 원문 등 나머지는 제외한다. 도구가 없는 전용 호출에 한정하고 격리나 인증을 확인할 수 없으면 로컬 집계를 사용한다. 일반 Hermes 세션과 자격 증명을 재사용하지 않는다. 첨부, 타 직원 호출, 도구 실행, 금융 원장 변경, 금융기관 직접 접근과 자금 집행은 허용하지 않는다.
+외부 제공자에게 전달할 수 있는 금융정보는 필요한 기존 집계, 거래일, 금액, 입출금 구분, 분류, 가맹점 이름뿐이다. 분석 유형은 정해진 항목 중에서만 선택한다. 질문 원문, 과거 대화, 프로필, 계좌·카드 정보, 개인 이름, 메모, 인증정보, 알림 원문 등 나머지는 제외한다. 도구가 없는 전용 호출에 한정하고 격리나 인증을 확인할 수 없으면 로컬 집계를 사용한다. 일반 Hermes 세션과 자격 증명을 재사용하지 않는다. 외부 분석과 일반 질문에서는 원장을 변경하지 않는다. 첨부, 타 직원 호출, 도구 실행, 거래 수정·삭제, 금융기관 직접 접근과 자금 집행은 모든 금융 대화에서 금지한다.
+
+담당 변경 시 기존 담당의 주제·선택·완료 상태를 보존하고 다른 담당에게 노출하지 않는다. 기존 50쌍과 처리 지문은 최초 주제로 이관한다. 담당별 활성 선택은 한 개다. 선택·완료·재개·담당 변경 시 revision을 증가시키고 진행 중 응답과 제안을 무효화한다. chat_ask/stop/preview/analyze는 topic_id를 추가로 받으며 현재 주제와 대조한다. 구버전은 생략 시 현재 revision과 일치할 때만 현재 주제로 처리한다. 외부 전송 동의는 주제 전환 뒤 재사용하지 않는다.
+
+유일한 원장 쓰기 예외는 로컬 chat_entry_confirm이다. 미리보기는 원장을 쓰지 않고 외부에 보내지 않는다. 서버는 정규화한 표시값·담당·주제·요청·revision·원장 상태·만료를 프로세스 전용 서명 지문에 묶는다. 미확인 제안은 최대 5분, 재시작·취소·원장 변경·지문 불일치 시 거절한다. 분석 동의와 교환할 수 없다. 동일 잠금 안에서 먼저 확정된 취소 또는 확인만 유효하다. 확인은 기존 거래 추가 로직과 처리 지문을 한 트랜잭션에 저장한다. 같은 확인의 재시도는 원래 거래 ID만 반환한다. 같은 ID의 다른 내용은 거절한다. 대화 50쌍 제한으로 처리 지문을 지우지 않는다.
 
 ### 휴대폰 접수 경계
 
