@@ -1147,6 +1147,9 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-allocation-ok.json` | http | false | 실수령액과 월별 배분 등록 |
 | `plugin/finance-chat-state-ok.json` | http | false | 금융 담당자와 대화 조회 |
+| `plugin/finance-chat-capabilities.json` | http | false | 담당자 미지정 상태 확인 |
+| `plugin/finance-chat-preview.json` | http | false | 담당자 없이 미리보기 거절 |
+| `plugin/finance-chat-analyze.json` | http | false | 잘못된 전송 지문 거절 |
 | `plugin/finance-chat-assign-ok.json` | http | false | 금융 담당자 지정 |
 | `plugin/finance-chat-ask-ok.json` | http | false | 금융 질문 등록 |
 | `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
@@ -1307,8 +1310,15 @@ snapshot의 connection 행은 source, last_received(최근 수신 시각), statu
 | chat_ask | revision, request_id(영문·숫자·밑줄·하이픈 1~64자), month(YYYY-MM), text(공백 제외 본문 필요, 최대 1000자). 현재 담당자의 금융 질문과 서버가 계산한 답변 한 쌍을 한 번만 저장한다. 같은 요청 재시도는 중복 저장하지 않는다. 다른 내용에 같은 ID는 거부한다. |
 | chat_stop | revision, request_id. 미완료 요청의 저장을 막는다. 이미 저장한 답변은 지우지 않는다. |
 | chat_consent | revision, consent=false로 외부 전송 거부를 재확인하고 진행 중 답변을 무효화한다. true는 지원하지 않는다. |
+| chat_capabilities | revision. 한 행 type=chat_capabilities, profile, provider, model, ready(true/false), reason(ready, unassigned, unset, unavailable, unsupported, missing_key). 빈 값은 빈 문자열이다. 준비 상태는 구성 확인이며 통신 성공을 뜻하지 않는다. |
+| chat_preview | chat_ask와 같은 나머지 입력. 담당자가 없거나 revision이 오래되면 400이다. 준비되지 않으면 chat_capabilities 행, 준비되면 한 행 type=chat_preview, profile, provider, model, payload(전송 자료 JSON 문자열), digest(소문자 64자리 hex)다. 이 단계에서는 외부에 전송하지 않는다. |
+| chat_analyze | chat_preview와 같은 나머지 입력에 digest와 consent=true를 추가한다. 한 행 type=chat_result, engine(external 또는 local), reason(ok, unavailable, failed 또는 duplicate)을 반환한다. 미리보기 불일치·기한 만료·철회·잘못된 동의는 400 invalid_request다. 재시도는 외부 전송을 반복하지 않는다. |
 
-변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 최근 대화 최대 50쌍을 유지한다. 금융 대화와 자동·수동 결산은 계좌번호·키·원문 대신 필요한 집계만 사용한다. 도구 없는 실행이 보장되지 않는 일반 Hermes 경로와 외부 모델은 호출하지 않는다. 현재는 로컬 집계 답변을 제공하며 기기 내 모델을 사용할 수 있으면 보조 분석에 한해 사용할 수 있다. 외부 추론은 별도 동의와 기술적 격리 둘 다 지원하기 전까지 비활성이다. 첨부, 타 직원 호출, 도구 실행, 금융 원장 변경, 금융기관 직접 접근과 자금 집행은 허용하지 않는다.
+별도 반환값이 없는 변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 최근 대화 최대 50쌍을 유지한다. chat_state는 기본값 local, false를 유지한다. chat_ask와 결산은 로컬 집계만 사용하고 기기 내 모델로 보조 요약할 수 있다.
+
+외부 분석은 기본 꺼짐이다. 사용자가 앱에서 담당 프로필의 제공자와 모델 및 전송 자료를 확인하고 해당 요청 한 번에 동의한 경우만 허용한다. 전송 직전에 revision, 요청 ID, 질문, 월, 담당자, 제공자, 모델과 전송 자료를 미리보기 지문에 대조한다. 지문은 발급 프로세스에서 최대 5분간만 유효하다. 중단·철회·담당 변경 후 도착한 응답은 저장하지 않는다. 전송을 시작한 요청은 재시작 후에도 자동 재전송하지 않는다. 이미 전달한 정보는 철회로 회수되지 않는다.
+
+외부 제공자에게 전달할 수 있는 금융정보는 필요한 기존 집계, 거래일, 금액, 입출금 구분, 분류, 가맹점 이름뿐이다. 분석 유형은 정해진 항목 중에서만 선택한다. 질문 원문, 과거 대화, 프로필, 계좌·카드 정보, 개인 이름, 메모, 인증정보, 알림 원문 등 나머지는 제외한다. 도구가 없는 전용 호출에 한정하고 격리나 인증을 확인할 수 없으면 로컬 집계를 사용한다. 일반 Hermes 세션과 자격 증명을 재사용하지 않는다. 첨부, 타 직원 호출, 도구 실행, 금융 원장 변경, 금융기관 직접 접근과 자금 집행은 허용하지 않는다.
 
 ### 휴대폰 접수 경계
 
