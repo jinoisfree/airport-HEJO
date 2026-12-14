@@ -1,0 +1,25 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/agents/atlas/photo",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "access": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=",
+      "sealed": "QQ=="
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_value",
+      "message": "사진 필드가 올바르지 않습니다.",
+      "details": {
+        "field": "sealed"
+      }
+    }
+  }
+}

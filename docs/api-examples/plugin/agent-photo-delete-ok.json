@@ -1,0 +1,18 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/agents/atlas/photo",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "access": "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE="
+    }
+  },
+  "status": 200,
+  "response": {
+    "ok": true
+  }
+}

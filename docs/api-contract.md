@@ -379,6 +379,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/config` | GET | 직원 기본 설정 조회(기본 모델·추론·승인 모드·시간 제한·툴셋·스킬) | `plugin/agent-config-get-ok.json` | `plugin/agent-config-get-not-found.json` |
+| `/agents/{profile}/photo/read` | POST | 이 기기의 사진 조회 | `plugin/agent-photo-read-ok.json`, `plugin/agent-photo-read-empty.json` | `plugin/agent-photo-read-not-found.json` |
+| `/agents/{profile}/photo` | PUT | 이 기기의 사진 등록·교체 | `plugin/agent-photo-put-ok.json` | `plugin/agent-photo-put-invalid.json` |
+| `/agents/{profile}/photo` | DELETE | 이 기기의 사진 삭제 | `plugin/agent-photo-delete-ok.json` | `plugin/agent-photo-delete-not-found.json` |
 | `/agents/{profile}/config` | PUT | 직원 기본 설정 부분 저장 `{model?, reasoning?, approvals?, format_guide?, confirm?}` → 같은 모양(확인이 필요하면 409 `confirmation_required`) | `plugin/agent-config-put-ok.json`, `plugin/agent-config-put-reasoning-none.json`, `plugin/agent-config-put-reasoning-null.json`, `plugin/agent-config-put-format-guide-off.json`, `plugin/agent-config-put-format-guide-null.json` | `plugin/agent-config-put-confirmation-required.json`, `plugin/agent-config-put-invalid.json`, `plugin/agent-config-put-model-null.json`, `plugin/agent-config-put-format-guide-invalid.json` |
 | `/studio/packages` | GET | 공유 패키지 목록 | `plugin/studio-packages-get-ok.json` | `plugin/studio-packages-get-error.json` |
 | `/studio/packages` | POST | 검증된 버전 등록 | `plugin/studio-packages-post-ok.json` | `plugin/studio-packages-post-error.json` |
@@ -578,6 +581,8 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 
 **전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
 
+**직원 사진** 기존 로그인과 프로필 존재 확인을 적용한다. 세 요청 모두 JSON 본문에 `access`(기기 전용 열쇠에서 파생한 32바이트 접근값)를 보내며 PUT에만 `sealed`(AES-GCM nonce·암호문·태그를 합친 29~524288바이트)를 추가한다. 두 필드는 패딩을 포함한 표준 base64다. 요청 본문은 읽는 중 720896바이트로 제한한다. 잘못된 필드·형식·크기는 400 `invalid_value`(details.field는 access, sealed 또는 body), 없는 직원은 404 `profile_not_found`다. 실패하면 기존 값을 유지한다. 조회는 200 `{sealed: string | null}`이며 해당 기기에 사진이 없으면 null이다. 저장과 삭제는 200 `{ok: true}`이며 없는 사진 삭제도 성공한다. 모든 사진 응답은 Cache-Control: no-store다. 접근값과 사진을 URL·로그·이벤트·공유 설정에 넣지 않는다. 예시는 형식 시험용 반복 바이트이며 실제 복호화 대상이 아니다.
+
 **고용**
 - `GET /hire/templates` → `{templates: [{id, label, description, toolsets: [{name, configured}], skills: [name]}]}`. `id`는 `researcher`(리서처)·`writer`(작가)·`developer`(개발자)·`assistant`(비서)·`analyst`(분석가) 다섯 개다. 템플릿의 툴셋·스킬 이름은 Hermes `GET /api/tools/toolsets`·`GET /api/skills`의 이름과 맞춘다(이름의 출처는 Hermes이고 `configured`는 그 호스트의 실제 값).
 - `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile` → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`.
@@ -744,6 +749,8 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 9. **실패·중단.** 표식을 다 받기 전에 답이 실패·중단되면 그때까지 받은 글을 그대로 남기고(완성된 표식 줄이 있으면 떼고 (나)에 따라 적용한다) 기존 실패·중단 처리와 같게 끝난다.
 
 ## 10. 저장 관계
+
+직원 사진은 시작 시 스키마 3에 `CREATE TABLE IF NOT EXISTS`로 추가하는 `agent_photos` 표에 둔다. `profile`과 접근값의 SHA-256 해시 `access_hash`가 복합 기본 키이고 `sealed`에 암호화된 바이트만 저장한다. 같은 키의 사진만 원자 교체·삭제하며 기기 목록은 제공하지 않는다. 스키마 번호와 기존 행은 유지한다. 열쇠를 잃으면 재등록하며 이전 암호문은 남는다.
 
 `$HERMES_HOME/hejo_app/hejo.db`(SQLite, 시작 프로필 기준 고정). 스키마 버전 테이블 `schema_version(version, applied_at)`와 `meta(key, value)`(`db_epoch` 포함)를 둔다. 이름이 확정된 컬럼은 아래와 같다(`*`가 붙은 표는 계약, 나머지는 권장). 컬럼을 더하는 것은 자유이나 이름을 바꾸면 계약 변경이다.
 
@@ -979,6 +986,13 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/agent-compress-ok.json` | http | false | 대화 압축 후 갱신된 컨텍스트 사용량(compressed: true) |
 | `plugin/agent-config-get-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/agent-config-get-ok.json` | http | false | 직원 기본 설정 조회: 모델·추론·승인 모드·시간 제한·툴셋·스킬 |
+| `plugin/agent-photo-read-ok.json` | http | false | 직원 사진 조회 |
+| `plugin/agent-photo-read-empty.json` | http | false | 직원 사진 미등록 |
+| `plugin/agent-photo-read-not-found.json` | http | false | 직원 사진 없는 직원 조회 |
+| `plugin/agent-photo-put-ok.json` | http | false | 직원 사진 저장 |
+| `plugin/agent-photo-put-invalid.json` | http | false | 직원 사진 크기 오류 |
+| `plugin/agent-photo-delete-ok.json` | http | false | 직원 사진 삭제 |
+| `plugin/agent-photo-delete-not-found.json` | http | false | 직원 사진 없는 직원 삭제 |
 | `plugin/agent-config-put-confirmation-required.json` | http | false | 비싼 모델 변경에 Hermes가 확인을 요구함(409 confirmation_required) |
 | `plugin/agent-config-put-format-guide-invalid.json` | http | false | `format_guide`가 불리언도 null도 아님(400 invalid_value, `details.field` format_guide) |
 | `plugin/agent-config-put-format-guide-null.json` | http | false | 직원별 서식 안내 값 지우기 null(200, 앱 공통 설정을 따름: `format_guide_set` false) |
