@@ -8,6 +8,8 @@ struct DevelopmentOptions: Sendable, Equatable {
     var model = ""
     var reasoning = ""
     var mode = "approval"
+    var assignment: UUID? = nil
+    var attachments: [String: Data]? = nil
 }
 
 private enum DevelopmentFailure: Error {
@@ -77,15 +79,21 @@ final class StudioDevelopment {
     private var plannedOptions: DevelopmentOptions?
     private var plannedRequest = ""
     private var running: (id: UUID, task: Task<Void, Never>)?
-    private let executor: any StudioExecutor
+    private var executor: any StudioExecutor
+
+    func bind(_ assigned: AssignedStudioExecutor) {
+        guard !busy, stage != .ready else { return }
+        executor = assigned
+        options.assignment = assigned.generation
+    }
     var busy: Bool { running != nil }
 
     init(executor: any StudioExecutor) { self.executor = executor }
 
-    nonisolated static func safe(_ text: String) -> Bool {
+    nonisolated static func safe(_ text: String, maxBytes: Int = 8192) -> Bool {
         let denied = #"(?i)api[\s_-]*key|api\s*키|비밀\s*번호|인증\s*키|토큰|쿠키|password|passwd|authorization|bearer|cookie|secret|token|private\s+key|sk-|gh[pousr]_|github_pat_|[a-z0-9_+=/-]{28,}|@|://|\x00"#
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && text.utf8.count <= 8192
+            && text.utf8.count <= maxBytes
             && text.precomposedStringWithCompatibilityMapping.range(of: denied, options: .regularExpression) == nil
     }
 
@@ -212,7 +220,8 @@ final class StudioDevelopment {
         try Task.checkCancellation()
         let writing = phase == "implement"
         let job = StudioJob(id: UUID(), phase: phase, prompt: prompt, model: settings.model,
-                            reasoning: settings.reasoning, mode: writing ? settings.mode : "read-only", files: files)
+                            reasoning: settings.reasoning, mode: writing ? settings.mode : "read-only", files: files,
+                            assignment: settings.assignment, attachments: settings.attachments)
         let result: StudioResult
         do { result = try await executor.execute(job) }
         catch let error as URLError where error.code == .networkConnectionLost {

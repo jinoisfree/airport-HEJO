@@ -8,6 +8,11 @@ struct StudioPublication: Equatable, Sendable {
     let remote: String
     let commit: String
     let sha256: String
+    var pending = false
+
+    static func pendingRef(_ commit: String) -> String {
+        "refs/hejo-studio/pending/" + commit
+    }
 }
 
 struct StudioPublisher: Sendable {
@@ -32,14 +37,22 @@ struct StudioPublisher: Sendable {
         return try execute(folder, args, environment: env)
     }
 
-    private static func command(_ folder: URL, _ args: [String]) throws -> Data {
+    static func command(_ folder: URL, _ args: [String]) throws -> Data {
+        try command(folder, args, index: nil)
+    }
+
+    static func command(_ folder: URL, _ args: [String], index: URL?) throws -> Data {
         try Task.checkCancellation()
-        return try execute(folder, args, environment: [
+        var environment = [
             "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(),
             "GH_PROMPT_DISABLED": "1", "GH_HOST": "github.com", "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1",
-            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"
-        ])
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_AUTHOR_NAME": "HEJO", "GIT_COMMITTER_NAME": "HEJO",
+            "GIT_AUTHOR_EMAIL": "user@example.com", "GIT_COMMITTER_EMAIL": "user@example.com"
+        ]
+        environment["GIT_INDEX_FILE"] = index?.path
+        return try execute(folder, args, environment: environment)
     }
 
     private static func execute(_ folder: URL, _ args: [String], environment: [String: String]) throws -> Data {
@@ -88,7 +101,7 @@ struct StudioPublisher: Sendable {
         }
     }
 
-    private func verify(_ name: String, publishing: Bool = true) throws -> String {
+    func verify(_ name: String, publishing: Bool = true) throws -> String {
         guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
         let folder = root.appendingPathComponent(name)
         let id = owner + "/" + name
@@ -179,24 +192,27 @@ struct StudioPublisher: Sendable {
         return (kind, SHA256.hash(data: canonical).map { String(format: "%02x", $0) }.joined())
     }
 
-    private static let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
+    static let destinations = ["tool": "HEJO-tools-private", "skill": "HEJO-skills-private"]
     private static var repositories: URL {
         URL.applicationSupportDirectory.appending(path: "HEJO/Studio/Repositories")
     }
 
-    func prepare(_ files: [String: Data]) throws -> StudioPublication {
+    func prepare(_ files: [String: Data], candidate: String? = nil) throws -> StudioPublication {
         guard owner.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9-]{0,38}/) != nil else { throw Block.scope }
         let (kind, digest) = try Self.artifact(files)
         guard let name = Self.destinations[kind] else { throw Block.scope }
         let folder = root.appendingPathComponent(name)
         func git(_ args: String...) throws -> Data { try run(folder, ["git"] + args) }
+        if let candidate, candidate.wholeMatch(of: /[a-f0-9]{40}/) == nil { throw Block.scope }
+        let source = candidate.map(StudioPublication.pendingRef) ?? "refs/heads/main"
         func head() throws -> String {
-            let ref = try git("rev-parse", "--verify", "refs/heads/main")
+            let ref = try git("rev-parse", "--verify", source)
             let value = String(decoding: ref, as: UTF8.self).trimmingCharacters(in: .newlines)
             guard value.wholeMatch(of: /[a-f0-9]{40}/) != nil else { throw Block.scope }
             return value
         }
         let commit = try head()
+        if let candidate, commit != candidate { throw Block.changed }
         _ = try history(folder, kind: kind, commit: commit, expected: files)
         var remote = ""
         for repo in Self.destinations.values.sorted() {
@@ -204,10 +220,11 @@ struct StudioPublisher: Sendable {
             if repo == name { remote = address }
         }
         guard try head() == commit else { throw Block.changed }
-        return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest)
+        return StudioPublication(repository: name, remote: remote, commit: commit, sha256: digest,
+                                 pending: candidate != nil)
     }
 
-    private func history(_ folder: URL, kind: String, commit: String,
+    func history(_ folder: URL, kind: String, commit: String,
                          expected files: [String: Data]?) throws -> [StudioPackage] {
         func git(_ args: String...) throws -> Data { try run(folder, ["git"] + args) }
         var packages = [StudioPackage]()
@@ -279,7 +296,7 @@ struct StudioPublisher: Sendable {
     }
 
     // 검색어와 프로필은 원격으로 보내지 않는다. 원격에 있는 객체가 로컬에 없으면 조회 실패다.
-    private func remoteHead(_ name: String) throws -> String? {
+    func remoteHead(_ name: String) throws -> String? {
         _ = try verify(name, publishing: false)
         let endpoint = "repos/" + owner + "/" + name
         func read(_ suffix: String) throws -> Data {
@@ -299,6 +316,10 @@ struct StudioPublisher: Sendable {
     }
 
     func catalog() throws -> [StudioPackage] {
+        try catalogSnapshot().packages
+    }
+
+    func catalogSnapshot() throws -> StudioDevelopmentBase {
         var items = [StudioPackage]()
         var heads = [(String, String?)]()
         for (kind, name) in Self.destinations.sorted(by: { $0.key < $1.key }) {
@@ -312,10 +333,11 @@ struct StudioPublisher: Sendable {
         for (name, head) in heads {
             guard try remoteHead(name) == head else { throw Block.changed }
         }
-        return items
+        return StudioDevelopmentBase(packages: items, owner: owner,
+                                     heads: Dictionary(uniqueKeysWithValues: heads).compactMapValues { $0 })
     }
 
-    private static func readLocal<T: Sendable>(_ action: @escaping @Sendable (Self) throws -> T) async throws -> T {
+    static func readLocal<T: Sendable>(_ action: @escaping @Sendable (Self) throws -> T) async throws -> T {
         try Task.checkCancellation()
         let worker = Task.detached { try action(local(root: repositories)) }
         return try await withTaskCancellationHandler {
@@ -349,7 +371,9 @@ struct StudioPublisher: Sendable {
     }
 
     func revalidate(_ files: [String: Data], against snapshot: StudioPublication) throws -> StudioPublication {
-        guard try prepare(files) == snapshot else { throw Block.changed }
+        guard try prepare(files, candidate: snapshot.pending ? snapshot.commit : nil) == snapshot else {
+            throw Block.changed
+        }
         return snapshot
     }
 }
@@ -357,39 +381,46 @@ struct StudioPublisher: Sendable {
 struct StudioPublishingView: View {
     @ObservedObject var model: AgentSettingsModel
     let files: [String: Data]
+    var baseline: StudioDevelopmentBase? = nil
     @SettingsLocal private var status = ""
     @SettingsLocal private var checking = false
     @SettingsLocal private var generation = UUID()
     @SettingsLocal private var snapshot: StudioPublication? = nil
+    @SettingsLocal private var worker: Task<Void, Never>? = nil
 
     var body: some View {
         if !files.isEmpty {
             VStack(alignment: .leading) {
-                Button(snapshot == nil ? "비공개 저장소와 게시 파일 검사" : "승인 전 게시 대상 다시 검사") {
+                Button(snapshot == nil ? (baseline == nil ? "기존 게시본 검사" : "검사 후 로컬 후보 커밋 만들기") : "승인 전 게시 대상 다시 검사") {
                     let id = UUID()
                     generation = id
                     checking = true
                     status = "커밋과 과거 이력을 검사하고 있어요."
-                    let root = URL.applicationSupportDirectory.appending(path: "HEJO/Studio/Repositories")
-                    Task {
-                        let result = await Task.detached { [files, snapshot] in
-                            Result {
-                                let publisher = try StudioPublisher.local(root: root)
+                    worker = Task { [files, baseline, snapshot] in
+                        let result: Result<StudioPublication, Error>
+                        do {
+                            result = .success(try await StudioPublisher.readLocal { publisher in
+                                if let baseline {
+                                    if let snapshot {
+                                        return try publisher.approvalTarget(files, snapshot: snapshot, baseline: baseline)
+                                    }
+                                    return try publisher.commit(files, from: baseline)
+                                }
                                 if let snapshot { return try publisher.revalidate(files, against: snapshot) }
                                 return try publisher.prepare(files)
-                            }
-                        }.value
-                        guard generation == id else { return }
+                            })
+                        } catch { result = .failure(error) }
+                        guard generation == id, !Task.isCancelled else { return }
                         checking = false
-                        snapshot = nil
+                        self.snapshot = nil
                         switch result {
                         case .success(let checked):
-                            snapshot = checked
-                            status = "\(checked.repository) · main · \(checked.commit)\n검사 통과 · 게시 플러그인에서 별도 승인 필요 · 미전송"
+                            self.snapshot = checked
+                            status = "\(checked.remote) · main · \(checked.commit)\nSHA-256  \(checked.sha256)\n검사 통과 · 공식 승인 플러그인 연결을 확인할 수 없어 미전송"
                         case .failure(StudioPublisher.Block.destination):
                             status = "Git의 실제 조회 또는 푸시 주소가 지정된 저장소와 달라 게시를 차단했어요."
                         case .failure(StudioPublisher.Block.changed):
-                            status = "커밋이나 파일이 검사 대상과 달라졌어요. 게시 전에 다시 검사해 주세요."
+                            status = "작업 사본이나 원격이 개발 기준과 달라졌어요. 미커밋 변경과 main 동기화 상태를 확인해 주세요."
                         case .failure:
                             status = "저장소 설정, 비공개 상태 또는 파일 검사를 확인할 수 없어 게시가 차단됐어요."
                         }
@@ -402,7 +433,19 @@ struct StudioPublishingView: View {
                         .disabled(checking)
                 }
             }
-            .onChange(of: files) { generation = UUID(); status = ""; checking = false; snapshot = nil }
+            .onChange(of: files) { reset() }
+            .onChange(of: baseline) { reset() }
+            .onChange(of: model.selection) { reset() }
+            .onDisappear { reset() }
         }
+    }
+
+    private func reset() {
+        worker?.cancel()
+        worker = nil
+        generation = UUID()
+        status = ""
+        checking = false
+        snapshot = nil
     }
 }

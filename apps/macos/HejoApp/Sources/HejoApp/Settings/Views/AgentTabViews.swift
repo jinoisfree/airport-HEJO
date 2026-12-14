@@ -251,7 +251,6 @@ struct AgentsTabView: View {
                                     adjust: { adjust($0, available: available) })))
                     }
                     StudioDevelopmentView(model: model)
-                        .id(model.profile)
                         .settingsAnchor(.studioDevelopment)
                         .padding(12)
                         .overlay { RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.3)).allowsHitTesting(false) }

@@ -39,8 +39,41 @@ final class AgentSettingsModel: ObservableObject {
         self.studioConsentProvider = studioConsentProvider ?? { nil }
     }
 
+    var studioPreferences = ChatPreferences()
+    @Published var studioAssignment = StudioAssignment()
+    @Published var studioServerGeneration = UUID()
+    private var pinnedServer: String?
+    private var assignmentValid: () -> Bool = { true }
+
     func studioClient() async -> PluginClient? {
-        await (api as? PluginSettingsAPI)?.plugin()
+        let client = await (api as? PluginSettingsAPI)?.plugin()
+        guard assignmentValid(), pinnedServer == nil || client?.studioServerID == pinnedServer else { return nil }
+        return client
+    }
+
+    /// 개발실의 검색과 등록은 왼쪽 설정 선택을 변경하지 않는다.
+    func studioAgent(_ name: String, server: String) -> AgentSettingsModel? {
+        guard !server.isEmpty, studioAssignment.profile == name,
+              agents.contains(where: { $0.profile == name }) else { return nil }
+        let agent = AgentSettingsModel(api: api, confirmation: confirmation, studioConsentProvider: studioConsentProvider)
+        agent.pinnedServer = server
+        agent.profile = name
+        let generation = studioAssignment.generation
+        let serverGeneration = studioServerGeneration
+        agent.assignmentValid = { [weak self] in
+            guard let self else { return false }
+            return self.studioAssignment.generation == generation &&
+                self.studioServerGeneration == serverGeneration &&
+                self.agents.contains(where: { $0.profile == name })
+        }
+        return agent
+    }
+
+    func studioDefaults() async -> AgentConfig? {
+        guard let profile, let client = await studioClient(),
+              let config = try? await client.agentConfig(profile: profile), config.profile == profile,
+              await studioClient()?.studioServerID == client.studioServerID else { return nil }
+        return config
     }
 
     @Published private(set) var selection = UUID()
@@ -49,15 +82,16 @@ final class AgentSettingsModel: ObservableObject {
     func loadAgents() async {
         let request = UUID()
         listRequest = request
+        let server = studioServerGeneration
         let selected = selection
         do {
             let list = try await api.agents()
-            guard request == listRequest, selection == selected else { return }
+            guard request == listRequest, selection == selected, server == studioServerGeneration else { return }
             agents = list
             message = nil
             if profile == nil || !agents.contains(where: { $0.profile == profile }) { await select(agents.first?.profile) }
         } catch {
-            guard request == listRequest, selection == selected else { return }
+            guard request == listRequest, selection == selected, server == studioServerGeneration else { return }
             agents = []
             await select(nil)
             message = Self.text(error)

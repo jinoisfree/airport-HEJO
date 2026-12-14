@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import uuid
 
 LIMIT = 2 << 20
 BIN = Path("/opt/studio")
@@ -67,18 +68,19 @@ def prepare(probe):
 
 def serve(stream):
     probe = read_frame(stream)
-    require(set(probe) == {"kind", "id", "mode", "phase", "model", "reasoning"})
+    require(set(probe) == {"kind", "id", "assignment", "mode", "phase", "model", "reasoning"})
+    require(str(uuid.UUID(probe["assignment"])).upper() == probe["assignment"])
     require(probe["kind"] == "probe" and probe["mode"] in ("read-only", "approval", "full-access"))
     require(probe["phase"] in ("plan", "plan-review", "implement", "test", "result-review"))
     require(probe["phase"] == "implement" or probe["mode"] == "read-only")
     prepare(probe)
     send_frame(stream, {**probe, "kind": "ready"})
     job = read_frame(stream)
-    require(set(job) == (set(probe) - {"kind"}) | {"prompt", "files"})
+    require(set(job) - {"attachments"} == (set(probe) - {"kind"}) | {"prompt", "files"})
     require(all(job[k] == v for k, v in probe.items() if k != "kind"))
     result = invoke("run-job", job)
     require(result["id"] == job["id"])
-    send_frame(stream, result)
+    send_frame(stream, {**result, "assignment": probe["assignment"]})
 
 
 if __name__ == "__main__":

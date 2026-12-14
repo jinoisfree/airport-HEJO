@@ -51,7 +51,10 @@ struct ComposerView: View {
             attachmentRow
             inputField(recipient)
             HStack(spacing: 6) {
-                attachButton
+                ComposerAttachButton(identifier: "composer.attach") { urls in
+                    Task { @MainActor in await model.perform(.attachURLs(urls)) }
+                }
+                .disabled(topic.archived)
                 chip(.model, pickers.modelChip)
                 chip(.reasoning, pickers.reasoningChip)
                 chip(.permission, pickers.permissionChip)
@@ -68,7 +71,12 @@ struct ComposerView: View {
         .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(palette.composerBorder, lineWidth: 1))
         .overlay(alignment: .topLeading) {
-            if let mention { mentionList(mention.members, query: mention.query).alignmentGuide(.top) { $0[.bottom] + 6 } }
+            if let mention {
+                ComposerMentionList(members: mention.members, mentionIndex: mentionIndex) {
+                    accept($0, mention.query)
+                }
+                .alignmentGuide(.top) { $0[.bottom] + 6 }
+            }
         }
         .foregroundStyle(palette.composerInk)
         .padding(EdgeInsets(top: 0, leading: 12, bottom: 12, trailing: 12))
@@ -138,13 +146,24 @@ struct ComposerView: View {
         }
     }
 
-    private var attachButton: some View {
+}
+
+struct ComposerAttachButton: View {
+    let identifier: String
+    let onAttach: ([URL]) -> Void
+
+    var body: some View {
         Button(action: pickFiles) { attachLabel }
             .buttonStyle(.hejo)
-            .disabled(topic.archived)
             .help("파일·이미지 첨부 (한 개 \(AttachmentRules.limitText)까지, 이미지 \(ContractConstants.attachmentMaxImages)개까지)")
             .accessibilityLabel("파일 첨부")
-            .accessibilityIdentifier("composer.attach")
+            .accessibilityIdentifier(identifier)
+    }
+
+    private var attachLabel: some View {
+        Image(systemName: "plus").font(.system(size: 13))
+            .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
+            .contentShape(Rectangle())
     }
 
     /// 파일 선택창. 시트 대신 독립 창으로 띄운다(포커스를 빼앗지 않는 패널에서 시트가 막히는 것을 피한다).
@@ -154,14 +173,14 @@ struct ComposerView: View {
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
-        let model = model
         panel.begin { response in
             guard response == .OK else { return }
-            let urls = panel.urls
-            Task { @MainActor in await model.perform(.attachURLs(urls)) }
+            onAttach(panel.urls)
         }
     }
+}
 
+extension ComposerView {
     // MARK: 입력칸
 
     private func inputField(_ recipient: RecipientDisplay) -> some View {
@@ -216,11 +235,19 @@ struct ComposerView: View {
         mentionIndex = 0
     }
 
-    /// @ 자동완성 목록(↑↓ Enter Tab Esc는 `ComposerKeyPolicy`). 눌러서 고를 수도 있다.
-    private func mentionList(_ members: [Member], query: MentionQuery) -> some View {
+}
+
+/// @ 자동완성 목록(↑↓ Enter Tab Esc는 `ComposerKeyPolicy`). 눌러서 고를 수도 있다.
+struct ComposerMentionList: View {
+    let members: [Member]
+    let mentionIndex: Int
+    let accept: (Member) -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
-                Button { accept(member, query) } label: {
+                Button { accept(member) } label: {
                     HStack(spacing: 8) {
                         AvatarView(profile: member.profile, name: member.displayNameOrProfile, size: 18)
                         Text(member.displayNameOrProfile).font(.system(size: 12, weight: .medium))
@@ -241,6 +268,9 @@ struct ComposerView: View {
         .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
     }
 
+}
+
+extension ComposerView {
     // MARK: 보내기·정지
 
     /// 보내기와 정지는 한 자리다. 진행 중이면 정지 버튼이 되고(Esc도 같다), 그때 보낼 글이 있으면 대기 보내기 버튼이 그 옆에 선다.
@@ -273,12 +303,6 @@ struct ComposerView: View {
     }
 
     // MARK: 칩과 선택 창
-
-    private var attachLabel: some View {
-        Image(systemName: "plus").font(.system(size: 13))
-            .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
-            .contentShape(Rectangle())
-    }
 
     /// 모델·추론·허용 칩: `기호 + 값 + 펼침 표시`. 누르면 칩 위로 선택 창이 뜬다.
     private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip) -> some View {

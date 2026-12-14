@@ -6,6 +6,8 @@
 
 게스트는 /run/studio와 /work를 일회용 tmpfs로 구성한다. studio-control 전용 홈은 0700으로 설정한다. 이 사용자로 guest.py를 Python 격리 모드에서 실행하고 run_job.py는 /opt/studio/run-job에 실행 가능하게 설치한다.
 
+개발 요청의 assignment는 담당 교체 시 바뀌는 불투명 UUID다. 준비 질문, 준비 응답, 작업, 결과에서 같은 값을 확인한다. 첨부가 있으면 attachments에 input-1.txt부터 순서대로 최대 20개의 UTF-8 텍스트를 Base64로 담는다. 디코딩한 크기는 각각 64 KiB, 합계 256 KiB까지 허용한다. 첨부는 제어 사용자의 임시 요청 파일에서만 전달하고 /work에 풀지 않는다. 준비 질문과 작업이 일치하지 않거나 첨부 하나라도 검사에 실패하면 에이전트를 시작하지 않는다.
+
 evidence.py는 /opt/studio 아래 prepare-agent, seal-input, complete-agent, collect-result 네 이름으로 설치한다. /work는 처음에 studio-control 소유의 빈 0700 디렉터리여야 한다. studio-agent의 기본 그룹은 전용 그룹으로 두고 studio-control에 해당 보조 그룹을 부여한다. seal-input은 디렉터리를 0550, 검토 파일을 0440으로 설정하고 구현 작업에서만 배정된 기존 파일을 0660으로 설정한다. 따라서 해당 파일에 직접 쓸 수 있으며 새 파일 생성이나 이름 교체는 거부된다.
 
 collect-result는 제어 사용자의 전용 홈에 원자적으로 게시한 0600 completion.json을 한 번만 소비한다. 제어 서비스는 에이전트와 하위 프로세스 종료 후 직접 관측한 id, task, phase, state(exited), writersStopped, exitCode, inputs와 outputs(각각 경로별 SHA256), output과 outputSHA256을 기록해야 한다. 시험에는 testExitCode, 검토에는 review 객체의 task, targets(입력 해시 목록), verdict(APPROVED 여부)가 추가로 필요하다. 모델 응답에서는 종료 상태나 판정을 가져오지 않는다.

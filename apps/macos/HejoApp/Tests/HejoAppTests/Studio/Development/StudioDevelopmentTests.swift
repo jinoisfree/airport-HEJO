@@ -70,6 +70,54 @@ struct StudioDevelopmentTests {
         return room
     }
 
+    @Test func assignmentAndInputsFollowOnlyTheirOwnPlan() async throws {
+        let guest = Guest("recover")
+        let state = room(guest)
+        let token = UUID()
+        state.options.assignment = token
+        let reference = ["input-1.txt": Data("모의 자료".utf8)]
+        state.options.attachments = reference
+        await state.search(available: true) { _ in [] }?.value
+        #expect(state.stage == .ready)
+        state.options.assignment = UUID()
+        #expect(state.implement() == nil)
+        state.options.assignment = token
+        state.options.attachments = nil
+        #expect(state.implement() == nil)
+        state.options.attachments = reference
+        await state.implement()?.value
+        #expect(state.stage == .reviewed)
+        let jobs = await guest.jobs
+        #expect(jobs.count == 6)
+        for job in jobs {
+            #expect(job.assignment == token && job.attachments == reference)
+            #expect(job.files["input-1.txt"] == nil)
+        }
+        let first = try #require(jobs.first)
+        var changed = first
+        changed.assignment = UUID()
+        #expect(try changed.inputHash() != first.inputHash())
+        changed = first
+        changed.attachments = nil
+        #expect(try changed.inputHash() != first.inputHash())
+    }
+
+    @Test func changedProfileCannotStartOrRecover() async throws {
+        for validChecks in [0, 1] {
+            let guest = Guest("recover")
+            let state = room(guest)
+            var checks = 0
+            state.bind(AssignedStudioExecutor(base: guest, generation: UUID()) {
+                checks += 1
+                return checks <= validChecks
+            })
+            await state.search(available: true) { _ in [] }?.value
+            #expect(state.stage == .failed)
+            #expect(await guest.jobs.count == validChecks)
+            #expect(await guest.recoveries.isEmpty)
+        }
+    }
+
     @Test func parallelWithRecovery() async {
         let guest = Guest("recover")
         let state = room(guest)
