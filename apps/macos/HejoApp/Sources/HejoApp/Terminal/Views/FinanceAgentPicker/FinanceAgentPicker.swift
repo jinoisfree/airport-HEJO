@@ -35,11 +35,11 @@ struct FinanceAgentPicker: View {
         .popover(isPresented: $showingChoices) {
             if let pendingProfile {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("현재 금융 대화와 작성 중인 질문이 지워집니다.")
+                    Text("현재 대화는 이 담당자에게 보관됩니다. 다시 지정하면 이어갈 수 있어요.")
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("취소") { self.pendingProfile = nil }
-                        Button(pendingProfile.isEmpty ? "담당자 해제" : "담당자 변경", role: .destructive) {
+                        Button(pendingProfile.isEmpty ? "담당자 해제" : "담당자 변경") {
                             assign(pendingProfile)
                         }.disabled(chat.busy)
                     }

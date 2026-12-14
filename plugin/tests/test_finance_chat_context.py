@@ -57,6 +57,7 @@ def test_summary_only_contains_aggregates_and_does_not_change_ledger(ledger):
 @pytest.mark.parametrize(("question", "expected"), [
     ("생활비 예산", dict(living="60", living_used="40")),
     ("카드 실적", dict(benefit_count="2", benefit_remaining="90")),
+    ("다음 결제는 언제야?", dict(due="50", first_due="2026-01-10")),
     ("지출", dict(spending="43")),
     ("계좌번호와 원문 보여줘", {}),
 ])

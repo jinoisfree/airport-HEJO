@@ -9,6 +9,27 @@ import FoundationModels
 final class FinanceChatModel {
     private let execute: @MainActor (FinanceChatCommand) async throws -> FinanceResponse
     private var revision = ""
+    private struct DraftKey: Hashable {
+        let profile: String
+        let topic: String
+    }
+    private var drafts: [DraftKey: String] = [:]
+    private(set) var topics: [FinanceChatTopic] = []
+    var selectedTopic: FinanceChatTopic? { topics.first(where: \.selected) }
+    var completed: Bool { selectedTopic?.completed == true }
+    var entryIntent: Bool {
+        draft.firstMatch(of: /(?:기록|추가)(?:해\s*(?:줘|주세요)?)?[.!]?\s*$/) != nil
+    }
+
+    struct EntryRequest: Identifiable {
+        let id: String
+        let revision: String
+        let topicID: String
+        let month: String
+        let proposal: FinanceEntryPreview
+    }
+    private(set) var entry: EntryRequest?
+
     private var request: String?
     // 응답만 유실된 경우 같은 질문의 재시도에는 기존 요청 ID를 쓴다.
     private var pending: (id: String, month: String, text: String)?
@@ -21,7 +42,7 @@ final class FinanceChatModel {
     private(set) var preview: FinanceAnalysisRequest?
     private(set) var notice: String?
     private var preparing = false
-    var draft = "" { didSet { if draft != oldValue { cancelPreview() } } }
+    var draft = "" { didSet { if draft != oldValue { discardReviews() } } }
     var error: String?
     var onDevice = false { didSet { if !onDevice { insight = nil } } }
     private(set) var insight: String?
@@ -37,7 +58,57 @@ final class FinanceChatModel {
 
     func refresh() async { await perform(nil) }
     func assign(_ profile: String) async { await perform(.assign(revision: revision, profile: profile)) }
-    func newChat() async { await perform(.new(revision: revision)) }
+    func newChat() async {
+        guard !profile.isEmpty else { error = "먼저 금융 담당자를 선택하세요."; return }
+        await perform(.new(revision: revision), interrupt: sending)
+    }
+
+    func select(_ id: String) async {
+        guard topics.contains(where: { $0.id == id && !$0.selected }) else { return }
+        await perform(.select(revision: revision, topicID: id), interrupt: sending)
+    }
+
+    func toggleCompletion() async {
+        guard let topic = selectedTopic else { return }
+        await perform(topic.completed ? .reopen(revision: revision, topicID: topic.id)
+                                      : .complete(revision: revision, topicID: topic.id), interrupt: sending)
+    }
+
+    func discardReviews() {
+        cancelPreview()
+        guard let entry else { return }
+        self.entry = nil
+        Task {
+            do {
+                _ = try await execute(.entryCancel(revision: entry.revision, topicID: entry.topicID,
+                                                   requestID: entry.id, digest: entry.proposal.digest))
+            } catch {
+                if revision == entry.revision && !busy {
+                    self.error = "제안 취소를 확인하지 못했습니다. 확인 전에는 기록되지 않습니다."
+                }
+            }
+        }
+    }
+
+    func confirmEntry(id: String, month: String) async -> Bool {
+        guard !busy, let entry, entry.id == id, entry.month == month,
+              entry.revision == revision, selectedTopic?.id == entry.topicID, !completed else { return false }
+        self.entry = nil
+        busy = true
+        defer { busy = false }
+        do {
+            let response = try await execute(.entryConfirm(revision: revision, topicID: entry.topicID,
+                                                           requestID: entry.id, digest: entry.proposal.digest))
+            guard response.confirmedTransactionID != nil else { throw CocoaError(.coderInvalidValue) }
+            draft = ""
+            notice = "지출을 기록했습니다."
+            return true
+        } catch {
+            self.error = "저장 여부를 확인할 수 없습니다. 다시 요청하기 전에 가계부를 새로고침하세요."
+            return false
+        }
+    }
+
     func revoke() async { await perform(.revoke(revision: revision), interrupt: true) }
 
     func cancelPreview() {
@@ -51,13 +122,13 @@ final class FinanceChatModel {
 
     func prepare(month: String) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !text.isEmpty, let target = capabilities, target.ready else { return }
+        guard !busy, !completed, !entryIntent, !text.isEmpty, let target = capabilities, target.ready else { return }
         preparing = true
-        await perform(.preview(revision: revision, requestID: UUID().uuidString, month: month, text: text))
+        await perform(.preview(revision: revision, requestID: UUID().uuidString, month: month, text: text, topicID: selectedTopic?.id))
     }
 
     func approve(id: String, month: String) async {
-        guard !busy, let preview, preview.id == id else { return }
+        guard !busy, !completed, let preview, preview.id == id else { return }
         self.preview = nil
         guard preview.month == month, preview.revision == revision,
               preview.text == draft.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -65,12 +136,19 @@ final class FinanceChatModel {
         pending = nil
         request = id
         await perform(.analyze(revision: revision, requestID: id, month: month,
-                               text: preview.text, digest: preview.digest))
+                               text: preview.text, digest: preview.digest, topicID: selectedTopic?.id))
     }
 
     func send(month: String) async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !text.isEmpty, !profile.isEmpty else { return }
+        guard !busy, !completed, entry == nil, !text.isEmpty, !profile.isEmpty else { return }
+        if entryIntent {
+            guard let topic = selectedTopic else { error = "금융 주제를 새로고침하세요."; return }
+            preparing = true
+            await perform(.entryPreview(revision: revision, topicID: topic.id, requestID: UUID().uuidString,
+                                        month: month, text: text))
+            return
+        }
         let id: String
         if let pending, pending.text == text, pending.month == month {
             id = pending.id
@@ -79,12 +157,12 @@ final class FinanceChatModel {
             pending = (id, month, text)
         }
         request = id
-        await perform(.ask(revision: revision, requestID: id, month: month, text: text))
+        await perform(.ask(revision: revision, requestID: id, month: month, text: text, topicID: selectedTopic?.id))
     }
 
     func stop() async {
         guard let request else { return }
-        await perform(.stop(revision: revision, requestID: request), interrupt: true)
+        await perform(.stop(revision: revision, requestID: request, topicID: selectedTopic?.id), interrupt: true)
     }
 
     private func perform(_ command: FinanceChatCommand?, interrupt: Bool = false) async {
@@ -92,6 +170,7 @@ final class FinanceChatModel {
         let token = UUID()
         operation = token
         if interrupt { request = nil; pending = nil }
+        if entry != nil { discardReviews() }
         preview = nil
         notice = nil
         busy = true
@@ -105,7 +184,13 @@ final class FinanceChatModel {
                 let response = try await execute(command)
                 guard operation == token else { return }
                 switch command {
-                case let .preview(revision, id, month, text):
+                case let .entryPreview(revision, topic, id, month, _):
+                    guard let proposal = response.entryPreview, proposal.date.hasPrefix(month + "-") else {
+                        throw CocoaError(.coderInvalidValue)
+                    }
+                    entry = EntryRequest(id: id, revision: revision, topicID: topic, month: month, proposal: proposal)
+                    return
+                case let .preview(revision, id, month, text, _):
                     if let caps = response.chatCapabilities, caps.profile == profile, !caps.ready {
                         capabilities = caps
                     } else if let target = capabilities, let row = response.chatPreview,
@@ -136,7 +221,21 @@ final class FinanceChatModel {
             guard let state = rows.first, state["type"] == "chat_state", state["engine"] == "local",
                   state["consent"] == "false", let next = state["revision"],
                   let selected = state["profile"] else { throw CocoaError(.coderInvalidValue) }
-            if next != revision || profile != selected { draft = ""; pending = nil }
+            let listing = try await execute(.topics(revision: next))
+            guard operation == token else { return }
+            guard let updated = listing.chatTopics, !selected.isEmpty || updated.isEmpty else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            if let topic = selectedTopic {
+                drafts[DraftKey(profile: profile, topic: topic.id)] = draft.isEmpty ? nil : draft
+            }
+            if next != revision || profile != selected { pending = nil }
+            topics = updated
+            if let topic = selectedTopic {
+                draft = drafts.removeValue(forKey: DraftKey(profile: selected, topic: topic.id)) ?? ""
+            } else if next != revision || profile != selected {
+                draft = ""
+            }
             revision = next
             profile = selected
             if capabilities?.profile != selected { capabilities = nil }
@@ -146,7 +245,7 @@ final class FinanceChatModel {
                 if draft.trimmingCharacters(in: .whitespacesAndNewlines) == pending.text { draft = "" }
                 self.pending = nil
             }
-            if case let .analyze(sentRevision, id, _, text, _) = command, sentRevision == next,
+            if case let .analyze(sentRevision, id, _, text, _, _) = command, sentRevision == next,
                messages.contains(where: { $0["id"] == id + "-assistant" }),
                draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
             request = nil
@@ -154,7 +253,7 @@ final class FinanceChatModel {
             let caps = try? await execute(.capabilities(revision: next)).chatCapabilities
             guard operation == token else { return }
             capabilities = caps?.profile == selected ? caps : nil
-            guard case let .ask(sentRevision, id, _, _) = command, sentRevision == next,
+            guard case let .ask(sentRevision, id, _, _, _) = command, sentRevision == next,
                   let answer = messages.first(where: { $0["id"] == id + "-assistant" })?["text"] else { return }
             if onDevice {
                 let result = await Self.analyze(answer)
@@ -165,6 +264,8 @@ final class FinanceChatModel {
             capabilities = nil
             notice = nil
             switch command {
+            case .entryPreview:
+                self.error = "선택한 달의 단일 원화 지출을 입력하세요. 예) 커피 4,500원 기록해 줘"
             case .preview:
                 self.error = "전송 자료를 확인할 수 없습니다. 로컬로 질문하거나 새로고침하세요."
             case .analyze:
@@ -172,6 +273,12 @@ final class FinanceChatModel {
             case .revoke, .stop:
                 self.error = "중단 또는 철회 여부를 확인하지 못했습니다. 연결을 확인하고 새로고침하세요."
             default:
+                if let topic = selectedTopic {
+                    drafts[DraftKey(profile: profile, topic: topic.id)] = draft
+                }
+                topics = []
+                profile = ""
+                draft = ""
                 messages = []
                 self.error = "금융 대화를 확인할 수 없습니다. 질문 내용과 담당자 설정을 확인하고 새로고침하세요."
             }

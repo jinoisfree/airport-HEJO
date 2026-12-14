@@ -379,9 +379,11 @@ struct AgentsTabView: View {
                 Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
             }
             if let profile = model.profile {
-                AgentPhotoEditor(model: model)
-                    .id(profile)
-                    .id(model.studioServerGeneration)
+                SettingsCard("직원 사진") {
+                    AgentPhotoEditor(model: model)
+                        .id(profile)
+                        .id(model.studioServerGeneration)
+                }
             }
             StudioTabs(name: "관리 항목", identifier: "settings.agents.section", items: AgentSection.allCases,
                        title: { $0.rawValue }, selection: Binding(get: { section }, set: { value in

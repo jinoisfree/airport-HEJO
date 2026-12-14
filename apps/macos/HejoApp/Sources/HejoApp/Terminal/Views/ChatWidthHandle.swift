@@ -50,26 +50,6 @@ struct ChatWidthHandle: View {
     static func accessibilityValue(_ chat: CGFloat) -> String { "\(Int(chat.rounded()))pt" }
 }
 
-struct FinanceChatWidthHandle: View {
-    @Binding var width: CGFloat
-    let windowWidth: CGFloat
-
-    var body: some View {
-        ChatWidthControl(
-            accessibility: ChatWidthAccessibility(
-                label: "금융 채팅 너비 조절", chat: FinanceChatLayout.clamped(width, windowWidth: windowWidth),
-                range: FinanceChatLayout.range(windowWidth: windowWidth),
-                adjust: { steps in
-                    let current = FinanceChatLayout.clamped(width, windowWidth: windowWidth)
-                    width = FinanceChatLayout.clamped(current + CGFloat(steps) * TerminalColumnLayout.adjustStep, windowWidth: windowWidth)
-                }),
-            drag: { start, translation in
-                width = FinanceChatLayout.clamped(start - translation, windowWidth: windowWidth)
-            },
-            reset: { width = FinanceChatLayout.defaultWidth })
-    }
-}
-
 private struct ChatWidthControl: View {
     let accessibility: ChatWidthAccessibility
     let drag: (CGFloat, CGFloat) -> Void

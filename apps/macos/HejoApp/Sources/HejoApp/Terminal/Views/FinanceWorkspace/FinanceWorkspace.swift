@@ -33,23 +33,32 @@ struct FinanceWorkspace: View {
     let model: FinanceModel
     let chat: FinanceChatModel
     let hire: AgentHireModel?
-    @AppStorage("finance.chat.width") private var chatWidth = Double(FinanceChatLayout.defaultWidth)
+    @AppStorage("finance.chat.width") private var chatWidth = 0.0
+    @AppStorage("finance.topic.width") private var topicWidth = 0.0
+    @Local private var topicSearch = ""
+    @Local private var topicFilter = TopicListFilter.all
+    @Local private var showMenu = false
     @Environment(\.palette) private var palette
     @Local private var search = ""
     @Local private var billingRequested = false
 
     private var page: FinancePage { FinancePage(rawValue: model.section) ?? .home }
 
-    var body: some View {
-        GeometryReader { geometry in
-            columns(width: geometry.size.width)
-        }
+    private var selection: TopicSelection {
+        TopicSelection(rows: chat.topics.map {
+            TopicRowData(id: $0.id, title: $0.title, preview: $0.preview, completed: $0.completed,
+                         busy: $0.selected && chat.sending)
+        }, selectedID: chat.selectedTopic?.id, search: $topicSearch, filter: $topicFilter,
+        select: { id in Task { await chat.select(id) } },
+        create: {
+            topicSearch = ""
+            topicFilter = .all
+            Task { await chat.newChat() }
+        }, toggleCompletion: { Task { await chat.toggleCompletion() } })
     }
 
-    private func columns(width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: FinanceChatLayout.sidebarWidth)
-            Divider()
+    var body: some View {
+        TopicSplit(title: "금융 채팅", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
             VStack(spacing: 14) {
                 header
                 if let error = model.error { Text(error).foregroundStyle(.red) }
@@ -58,15 +67,28 @@ struct FinanceWorkspace: View {
                         .foregroundStyle(.red)
                 }
                 Group {
-                    if model.loaded { content } else { Spacer() }
+                    if !model.loaded {
+                        Spacer()
+                    } else if page == .home {
+                        content
+                    } else {
+                        GeometryReader { bounds in
+                            ScrollView(.horizontal) {
+                                content.frame(width: max(560, bounds.size.width), height: bounds.size.height)
+                            }
+                        }
+                    }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             .padding(18)
             .background(palette.background)
-            FinanceChatWidthHandle(width: Binding(get: { CGFloat(chatWidth) },
-                                                  set: { chatWidth = Double($0) }), windowWidth: width)
+        } chat: {
             FinanceChatView(model: model, chat: chat, hire: hire)
-                .frame(width: FinanceChatLayout.clamped(CGFloat(chatWidth), windowWidth: width))
+                .environment(\.agentPhotoClient, model.client)
+        }
+        .onChange(of: chat.profile) {
+            topicSearch = ""
+            topicFilter = .all
         }
         .background(palette.room)
         .foregroundStyle(palette.ink)
@@ -86,6 +108,7 @@ struct FinanceWorkspace: View {
                     if matches.isEmpty { Text("검색 결과가 없어요").foregroundStyle(palette.dim) }
                     ForEach(matches, id: \.self) { item in
                         Button {
+                            showMenu = false
                             search = ""
                             model.section = item.rawValue
                         } label: {
@@ -119,33 +142,46 @@ struct FinanceWorkspace: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(page.rawValue).font(.title2.bold())
-            Spacer()
-            Button { Task { await model.move(-1) } } label: { Image(systemName: "chevron.left") }
-                .accessibilityLabel("이전 달")
-            Text(model.month).monospacedDigit()
-            Button { Task { await model.move(1) } } label: { Image(systemName: "chevron.right") }
-                .accessibilityLabel("다음 달")
-            Button { Task { await model.run() } } label: { Image(systemName: "arrow.clockwise") }
-                .accessibilityLabel("새로고침")
-            Button {
-                if model.items("account").contains(where: { $0["archived"] != "true" }) {
-                    model.section = FinancePage.ledger.rawValue
-                    model.showAddTransaction = true
-                } else {
-                    model.section = FinancePage.accounts.rawValue
-                }
-            } label: {
-                Label("거래 추가", systemImage: "plus").font(.headline).padding(.horizontal, 12).padding(.vertical, 8)
-                    .foregroundStyle(TerminalPalette.amberInk)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 9))
-            }.disabled(!model.loaded)
+        VStack(spacing: 10) {
+            HStack {
+                Button { showMenu.toggle() } label: { Image(systemName: "sidebar.left") }
+                    .accessibilityLabel("금융 메뉴")
+                    .popover(isPresented: $showMenu) { sidebar.frame(width: 220, height: 420) }
+                Text(page.rawValue).font(.title2.bold())
+                Spacer()
+                addButton
+            }
+            HStack(spacing: 12) {
+                Spacer()
+                Button { Task { await model.move(-1) } } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("이전 달")
+                Text(model.month).monospacedDigit()
+                Button { Task { await model.move(1) } } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("다음 달")
+                Button { Task { await model.run() } } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("새로고침")
+            }
         }.buttonStyle(.plain)
+    }
+
+    private var addButton: some View {
+        Button {
+            if model.items("account").contains(where: { $0["archived"] != "true" }) {
+                model.section = FinancePage.ledger.rawValue
+                model.showAddTransaction = true
+            } else {
+                model.section = FinancePage.accounts.rawValue
+            }
+        } label: {
+            Label("거래 추가", systemImage: "plus").font(.headline).padding(.horizontal, 12).padding(.vertical, 8)
+                .foregroundStyle(TerminalPalette.amberInk)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 9))
+        }.disabled(!model.loaded)
     }
 
     private func openBilling() {
         model.section = FinancePage.ledger.rawValue
+        showMenu = false
         billingRequested = true
     }
 

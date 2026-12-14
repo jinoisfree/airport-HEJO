@@ -27,6 +27,15 @@ struct FinanceChatClientTests {
         let client = PluginClient(transport: server.transport)
         let cases: [(FinanceChatCommand, [String: String])] = [
             (.assign(revision: "0", profile: "a"), ["action": "chat_assign", "revision": "0", "profile": "a"]),
+            (.topics(revision: "1"), ["action": "chat_topics", "revision": "1"]),
+            (.select(revision: "1", topicID: "a"), ["action": "chat_select", "revision": "1", "topic_id": "a"]),
+            (.complete(revision: "1", topicID: "a"), ["action": "chat_complete", "revision": "1", "topic_id": "a"]),
+            (.reopen(revision: "1", topicID: "a"), ["action": "chat_reopen", "revision": "1", "topic_id": "a"]),
+            (.entryCancel(revision: "1", topicID: "a", requestID: "q", digest: "d"),
+             ["action": "chat_entry_cancel", "revision": "1", "topic_id": "a", "request_id": "q", "digest": "d"]),
+            (.entryConfirm(revision: "1", topicID: "a", requestID: "q", digest: "d"),
+             ["action": "chat_entry_confirm", "revision": "1", "topic_id": "a", "request_id": "q",
+              "digest": "d", "confirm": "true"]),
             (.new(revision: "1"), ["action": "chat_new", "revision": "1"]),
             (.ask(revision: "2", requestID: "q-1", month: "2026-01", text: "합계?"),
              ["action": "chat_ask", "revision": "2", "request_id": "q-1", "month": "2026-01", "text": "합계?"]),

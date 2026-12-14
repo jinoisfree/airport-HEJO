@@ -11,6 +11,33 @@ from test_finance_integration import command, select
 
 
 @async_test
+async def test_entry_confirmation_is_bound_to_topic_and_local_preview(hermes_home, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("거래 제안 중 외부 호출")
+
+    async with make_env(hermes_home) as env:
+        await command(env, "chat_assign", revision="0", profile="nova")
+        topic, = await command(env, "chat_topics", revision="1")
+        key = dict(revision="1", topic_id=topic["topic_id"], request_id="expense-1")
+        question = dict(key, month="2026-01", text="커피 4,500원 기록해 줘")
+        monkeypatch.setattr(socket.socket, "connect", forbidden)
+        monkeypatch.setattr(subprocess, "Popen", forbidden)
+        before = await command(env, "snapshot")
+        preview, = await command(env, "chat_entry_preview", **question)
+        confirm = dict(key, action="chat_entry_confirm", digest=preview["digest"], confirm="true")
+        for extra in (dict(amount="1"), dict(confirm="false"), dict(consent="true"),
+                      dict(digest="0" * 64), dict(request_id="different"), dict(topic_id="other")):
+            await invalid(env, **dict(confirm, **extra))
+        await invalid(env, action="chat_analyze", **question, digest=preview["digest"], consent="true")
+        await command(env, "chat_new", revision="1")
+        await invalid(env, **confirm)
+        await command(env, "chat_select", revision="2", topic_id=topic["topic_id"])
+        await invalid(env, **dict(confirm, revision="3"))
+        assert await command(env, "snapshot") == before
+        assert not env.fake.sessions
+
+
+@async_test
 async def test_forbidden_requests_do_not_change_ledger_or_invoke_tools(hermes_home, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("금융 대화에서 외부 연결 또는 프로세스 실행")

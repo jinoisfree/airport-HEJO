@@ -1,6 +1,6 @@
 extension PluginClient {
     public func financeChat(_ command: FinanceChatCommand) async throws -> FinanceResponse {
-        if case .analyze = command { try Task.checkCancellation() }
+        try Task.checkCancellation()
         return try await finance(command.fields)
     }
 

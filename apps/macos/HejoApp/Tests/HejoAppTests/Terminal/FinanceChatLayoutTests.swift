@@ -5,14 +5,16 @@ import Testing
 
 @Suite struct FinanceChatLayoutTests {
     @Test func defaultAndInvalidPreference() {
-        #expect(FinanceChatLayout.defaultWidth == 354)
-        #expect(FinanceChatLayout.clamped(.nan, windowWidth: 1280) == 354)
-        #expect(FinanceChatLayout.clamped(-1, windowWidth: 1280) == 294)
+        let layout = TopicLayout(width: 1520, topics: 0, chat: .nan)
+        #expect(layout.content == 486)
+        #expect(layout.topics == 357)
+        #expect(layout.chat == 657)
     }
 
-    @Test func roomForContentAndHandleWhenWindowShrinks() {
-        #expect(FinanceChatLayout.clamped(500, windowWidth: 1280) == 500)
-        #expect(FinanceChatLayout.clamped(500, windowWidth: 1200) == 433)
-        #expect(FinanceChatLayout.clamped(500, windowWidth: 0) == 294)
+    @Test func roomForContentAndHandlesWhenWindowShrinks() {
+        let layout = TopicLayout(width: 1024, topics: 300, chat: 500)
+        #expect(layout.content == 280)
+        #expect(layout.chat == 424)
+        #expect(TopicLayout(width: 0, topics: 300, chat: -1).chat == 380)
     }
 }

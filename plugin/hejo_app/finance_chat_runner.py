@@ -56,6 +56,10 @@ async def answer(question: str, context: dict[str, str]) -> str:
         amounts(("spending", "순소비"))
     if "due" in topics:
         amounts(("due", "카드 결제 예정"))
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", context.get("first_due", "")):
+            lines.append(f"미납 금액의 가장 이른 결제일은 {context['first_due']}입니다.")
+        elif context.get("due") == "0":
+            lines.append("해당 월에 남은 결제 일정이 없어요.")
     if "benefit" in topics and "benefit_count" in context:
         count = int(context["benefit_count"])
         if count:

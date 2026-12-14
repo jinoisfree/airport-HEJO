@@ -10,6 +10,51 @@ protocol AgentPhotoService: Sendable {
 
 extension PluginClient: AgentPhotoService {}
 
+private enum AgentPhotoClientKey: EnvironmentKey {
+    static let defaultValue: PluginClient? = nil
+}
+
+private enum AgentPhotoStoreKey: EnvironmentKey {
+    static let defaultValue: AgentPhotoStore? = nil
+}
+
+extension EnvironmentValues {
+    var agentPhotoClient: PluginClient? {
+        get { self[AgentPhotoClientKey.self] }
+        set { self[AgentPhotoClientKey.self] = newValue }
+    }
+
+    var agentPhotoStore: AgentPhotoStore? {
+        get { self[AgentPhotoStoreKey.self] }
+        set { self[AgentPhotoStoreKey.self] = newValue }
+    }
+}
+
+/// 같은 직원을 표시하는 행끼리만 조회를 공유한다. 마지막 행이 사라지면 사진도 해제된다.
+@MainActor
+final class AgentPhotoStore {
+    static let shared = AgentPhotoStore(keys: AgentPhotoKeychain())
+    let keys: any AgentPhotoKeys
+    private let sessions = NSMapTable<NSString, AgentPhotoSession>.strongToWeakObjects()
+
+    init(keys: any AgentPhotoKeys) { self.keys = keys }
+
+    func session(for scope: AgentPhotoScope) -> AgentPhotoSession {
+        let account = scope.account as NSString
+        if let existing = sessions.object(forKey: account) { return existing }
+        let session = AgentPhotoSession()
+        sessions.setObject(session, forKey: account)
+        return session
+    }
+
+    func edit(_ action: AgentPhotoSession.Action, session: AgentPhotoSession, profile: String,
+              service: () async -> (any AgentPhotoService)?, current: () -> Bool) async {
+        await session.run(action, profile: profile, keys: keys, service: service, current: current) { scope, image in
+            self.sessions.object(forKey: scope.account as NSString)?.replacePreview(image)
+        }
+    }
+}
+
 enum PhotoFailure: String, Error {
     case keychain = "이 Mac의 키체인에서 사진 열쇠를 사용할 수 없어요."
     case image = "16MB 이하, 6,400만 화소 이하의 JPEG·PNG·HEIC 사진을 선택해 주세요."
@@ -25,16 +70,33 @@ final class AgentPhotoSession: ObservableObject {
     @Published private(set) var failure: PhotoFailure?
     @Published private(set) var busy = false
     private var request = UUID()
+    private var loaded = false
+
+    fileprivate func replacePreview(_ image: NSImage?) {
+        request = UUID()
+        busy = false
+        failure = nil
+        loaded = true
+        preview = image
+    }
+
+    func loadAvatar(profile: String, keys: any AgentPhotoKeys, client: any AgentPhotoService) async {
+        guard !loaded, !busy else { return }
+        await run(.load, profile: profile, keys: keys, service: { client }, current: { true })
+        if !Task.isCancelled, failure == nil { loaded = true }
+    }
 
     func reset() {
         request = UUID()
+        loaded = false
         preview = nil
         failure = nil
         busy = false
     }
 
     func run(_ action: Action, profile: String, keys: any AgentPhotoKeys,
-             service: () async -> (any AgentPhotoService)?, current: () -> Bool) async {
+             service: () async -> (any AgentPhotoService)?, current: () -> Bool,
+             didWrite: (AgentPhotoScope, NSImage?) -> Void = { _, _ in }) async {
         if case .save(nil) = action { return }
         if case .load = action { reset() }
         guard !busy, current() else { return }
@@ -83,6 +145,10 @@ final class AgentPhotoSession: ObservableObject {
             guard await connected() else { return }
             preview = photo.flatMap { NSImage(data: $0) }
             if photo != nil && preview == nil { failure = .integrity }
+            switch action {
+            case .load: break
+            case .save, .remove: didWrite(scope, preview)
+            }
         } catch {
             guard await connected() else { return }
             failure = error as? PhotoFailure ?? .connection
@@ -92,12 +158,11 @@ final class AgentPhotoSession: ObservableObject {
 
 struct AgentPhotoEditor: View {
     @ObservedObject var model: AgentSettingsModel
-    let keys: any AgentPhotoKeys
+    @Environment(\.agentPhotoStore) private var store
     @SettingsLocal private var session = AgentPhotoSession()
 
-    init(model: AgentSettingsModel, keys: any AgentPhotoKeys = AgentPhotoKeychain()) {
+    init(model: AgentSettingsModel) {
         self.model = model
-        self.keys = keys
     }
 
     var body: some View {
@@ -105,7 +170,7 @@ struct AgentPhotoEditor: View {
             let selection = model.selection
             let generation = model.studioServerGeneration
             PhotoControls(session: session) { action in
-                await session.run(action, profile: profile, keys: keys, service: { await model.studioClient() }) {
+                await (store ?? .shared).edit(action, session: session, profile: profile, service: { await model.studioClient() }) {
                     model.profile == profile && model.selection == selection && model.studioServerGeneration == generation
                 }
             }
@@ -137,7 +202,7 @@ private struct PhotoControls: View {
             .frame(width: 52, height: 52).clipShape(Circle()).accessibilityLabel("직원 사진")
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Button(session.preview == nil ? "사진 추가" : "사진 교체") {
+                    Button(session.preview == nil && session.failure != .integrity ? "사진 추가" : "사진 변경") {
                         let panel = NSOpenPanel()
                         panel.allowedContentTypes = AgentPhotoImage.types
                         let url = panel.runModal() == .OK ? panel.url : nil
@@ -146,7 +211,8 @@ private struct PhotoControls: View {
                     .accessibilityIdentifier("settings.agents.photo")
                     .disabled(session.failure == .connection || session.failure == .keychain)
                     if session.preview != nil || session.failure == .integrity {
-                        Button("삭제", role: .destructive) { confirmRemoval = true }
+                        Button("사진 삭제", role: .destructive) { confirmRemoval = true }
+                            .accessibilityIdentifier("settings.agents.photo.remove")
                             .confirmationDialog("이 Mac의 직원 사진을 삭제할까요?", isPresented: $confirmRemoval) {
                                 Button("사진 삭제", role: .destructive) { Task { await run(.remove) } }
                             }

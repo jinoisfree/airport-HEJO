@@ -17,7 +17,6 @@ struct ComposerView: View {
     @Local private var caretRequest = CaretRequest()
     @Local private var mentionIndex = 0
     @Local private var dismissedMentionStart: Int?
-    @Local private var showsContext = false
     @Local private var pickers: ComposerPickerSession
 
     init(model: TerminalModel, topic: Topic) {
@@ -45,31 +44,38 @@ struct ComposerView: View {
 
     var body: some View {
         let recipient = recipient
-        VStack(alignment: .leading, spacing: 6) {
+        let summary = ContextSummary.make(context: model.composer.context)
+        let running = model.isRunning
+        let preferences = model.chatPreferences
+        let enabled = model.composer.profile != nil
+        let bindings = ComposerBindings(
+            text: Binding(get: { draft.text }, set: { model.setDraftText($0) }),
+            placeholder: topic.archived ? "보관된 주제예요" : recipient.placeholder,
+            running: running, canSend: model.canSendDraft,
+            model: pickers.modelChip.title, reasoning: pickers.reasoningChip.title,
+            permission: pickers.permissionChip.title, disabledReason: "",
+            send: { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) },
+            stop: { model.submit(.stopAll) },
+            usage: summary.percent.map { Double($0) / 100 },
+            chooseModel: enabled ? { pickers.toggle(.model) } : nil,
+            chooseReasoning: enabled ? { pickers.toggle(.reasoning) } : nil,
+            choosePermission: enabled ? { pickers.toggle(.permission) } : nil)
+        SharedComposer(
+            bindings: bindings, editor: inputField(bindings), allowsQueuedSend: true, pickers: pickers,
+            notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
+            sendHelp: ComposerSendHints.help(preferences, running: running)
+        ) {
             recipientNotice(recipient)
             deliveryLines
             attachmentRow
-            inputField(recipient)
-            HStack(spacing: 6) {
-                ComposerAttachButton(identifier: "composer.attach") { urls in
-                    Task { @MainActor in await model.perform(.attachURLs(urls)) }
-                }
-                .disabled(topic.archived)
-                chip(.model, pickers.modelChip)
-                chip(.reasoning, pickers.reasoningChip)
-                chip(.permission, pickers.permissionChip)
-                if let notice = Self.nextTurnNotice(model) {
-                    Text(notice).font(.system(size: 11)).foregroundStyle(palette.composerDim)
-                }
-                Spacer(minLength: 0)
-                contextButton
-                sendOrStop
+        } attachment: {
+            ComposerAttachButton(identifier: "composer.attach") { urls in
+                Task { @MainActor in await model.perform(.attachURLs(urls)) }
             }
+            .disabled(topic.archived)
+        } context: {
+            ContextPopover(model: model, summary: summary, flightCode: topic.flightCode, agent: recipient.title)
         }
-        // 시안 v23 여백(위 12·바깥 아래 12). 10단계 보완 2: 목록 비율 기준을 60%로 바꾸면서 D5가 줄였던 여백(10)을 되돌렸다.
-        .padding(EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 12))
-        .background(palette.composerBackground, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(palette.composerBorder, lineWidth: 1))
         .overlay(alignment: .topLeading) {
             if let mention {
                 ComposerMentionList(members: mention.members, mentionIndex: mentionIndex) {
@@ -183,28 +189,18 @@ struct ComposerAttachButton: View {
 extension ComposerView {
     // MARK: 입력칸
 
-    private func inputField(_ recipient: RecipientDisplay) -> some View {
+    private func inputField(_ bindings: ComposerBindings) -> ComposerTextView {
         ComposerTextView(
-            text: draft.text, isEditable: !topic.archived, keyContext: keyContext, preferences: model.chatPreferences, caretRequest: caretRequest,
-            textColor: NSColor(palette.composerInk),
+            text: bindings.text.wrappedValue, isEditable: !topic.archived, keyContext: keyContext, preferences: model.chatPreferences, caretRequest: caretRequest,
             onTextChange: { text, newCaret in
                 caret = newCaret
                 dismissedMentionStart = nil
-                model.setDraftText(text)
+                bindings.text.wrappedValue = text
             },
             onCaretChange: { caret = $0 },
             onKeyAction: handle,
             onPasteImage: { file in Task { @MainActor in await model.perform(.attach([file])) } },
             onPasteURLs: { urls in Task { @MainActor in await model.perform(.attachURLs(urls)) } })
-            .frame(minHeight: 44)
-            .overlay(alignment: .topLeading) {
-                if draft.text.isEmpty {
-                    Text(topic.archived ? "보관된 주제예요" : recipient.placeholder)
-                        .font(.system(size: 14)).foregroundStyle(palette.composerDim)
-                        .padding(.top, ComposerTextView.verticalInset)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
     }
 
     /// 키 규칙(`ComposerKeyPolicy`)이 정한 동작을 실행한다.
@@ -270,84 +266,6 @@ struct ComposerMentionList: View {
 
 }
 
-extension ComposerView {
-    // MARK: 보내기·정지
-
-    /// 보내기와 정지는 한 자리다. 진행 중이면 정지 버튼이 되고(Esc도 같다), 그때 보낼 글이 있으면 대기 보내기 버튼이 그 옆에 선다.
-    @ViewBuilder private var sendOrStop: some View {
-        let canSend = model.canSendDraft
-        if model.isRunning {
-            if canSend { sendButton(enabled: true, size: 26, running: true) }
-            Button { model.submit(.stopAll) } label: {
-                Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(TerminalPalette.amberInk)
-                    .frame(width: 32, height: 32).background(Color(hex: 0xF2A900), in: Circle())
-            }
-            .buttonStyle(.hejo).help("답 멈추기 (Esc)")
-            .accessibilityLabel("정지").accessibilityIdentifier("composer.stop")
-        } else {
-            sendButton(enabled: canSend, size: 32, running: false)
-        }
-    }
-
-    private func sendButton(enabled: Bool, size: CGFloat, running: Bool) -> some View {
-        let preferences = model.chatPreferences   // S13·S14: 설정이 바뀌면 도움말과 보내는 mode가 바뀐다
-        return Button { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) } label: {
-            Image(systemName: "arrow.up").font(.system(size: size * 0.44, weight: .bold))
-                .foregroundStyle(enabled ? TerminalPalette.amberInk : palette.composerDim)
-                .frame(width: size, height: size)
-                .background(enabled ? Color(hex: 0xF2A900) : palette.composerVoice, in: Circle())
-        }
-        .buttonStyle(.hejo).disabled(!enabled).help(ComposerSendHints.help(preferences, running: running))
-        .accessibilityLabel("보내기").accessibilityIdentifier("composer.send")
-    }
-
-    // MARK: 칩과 선택 창
-
-    /// 모델·추론·허용 칩: `기호 + 값 + 펼침 표시`. 누르면 칩 위로 선택 창이 뜬다.
-    private func chip(_ kind: ComposerPickerKind, _ chip: ComposerChip) -> some View {
-        let palette = palette
-        return Button { pickers.toggle(kind) } label: {
-            HStack(spacing: 5) {
-                ComposerGlyphView(glyph: chip.glyph, size: 13)
-                Text(chip.title).font(.system(size: 13)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(palette.composerDim)
-            }
-            .padding(.horizontal, 6).frame(height: 28).frame(minWidth: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.hejo).fixedSize()
-        .disabled(model.composer.profile == nil)
-        .help(chip.help)
-        .accessibilityLabel(chip.accessibilityLabel)
-        .popover(isPresented: Binding(
-            get: { pickers.openKind == kind },
-            set: { if !$0, pickers.openKind == kind { pickers.close() } }), arrowEdge: .top) {
-            ComposerPickerView(session: pickers, kind: kind, palette: palette)
-        }
-    }
-
-    // MARK: 컨텍스트
-
-    private var contextButton: some View {
-        let summary = ContextSummary.make(context: model.composer.context)
-        return Button { showsContext.toggle() } label: {
-            ZStack {
-                Circle().stroke(palette.composerTrack, lineWidth: 2.2)
-                Circle().trim(from: 0, to: CGFloat(summary.percent ?? 0) / 100)
-                    .stroke(palette.composerArc, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .frame(width: 16, height: 16).padding(6)
-        }
-        .buttonStyle(.hejo)
-        .help(summary.helpText)
-        .accessibilityLabel("컨텍스트 \(summary.percentText)")
-        .popover(isPresented: $showsContext, arrowEdge: .top) {
-            ContextPopover(model: model, summary: summary, flightCode: topic.flightCode, agent: recipient.title)
-        }
-    }
-}
 
 private struct AttachmentChipView: View {
     let chip: AttachmentChip

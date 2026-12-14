@@ -1,11 +1,15 @@
 """금융 대화의 담당자 전환과 재시도, 처리 중 취소를 HTTP 경계에서 확인한다."""
 
 import asyncio
+import threading
+from contextlib import closing, contextmanager
 
 import pytest
 
 from harness import async_test, make_env
 from hejo_app import finance_chat_runner
+from hejo_app import finance_chat
+from hejo_app.store import Store
 from test_finance_integration import command, select
 
 
@@ -17,6 +21,99 @@ async def invalid(env, **body):
     response = await env.post("/finance", body)
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "invalid_request"
+
+
+@async_test
+async def test_topics_survive_completion_switch_and_restart(hermes_home):
+    async with make_env(hermes_home) as env:
+        await command(env, "chat_assign", revision="0", profile="nova")
+        first, = await command(env, "chat_topics", revision="1")
+        topic = first["topic_id"]
+        await command(env, **ASK, topic_id=topic)
+        messages = select(await command(env, "chat_state"), "chat_message")
+        await command(env, "chat_complete", revision="1", topic_id=topic)
+        await invalid(env, **dict(ASK, revision="2", topic_id=topic, request_id="closed"))
+        await command(env, "chat_new", revision="2")
+        rows = await command(env, "chat_topics", revision="3")
+        assert len(rows) == 2
+        assert [r["topic_id"] for r in rows if r["completed"] == "true"] == [topic]
+        await invalid(env, **dict(ASK, revision="3", topic_id=topic))
+        await command(env, "chat_select", revision="3", topic_id=topic)
+    async with make_env(hermes_home) as env:
+        assert select(await command(env, "chat_state"), "chat_message") == messages
+        await command(env, "chat_reopen", revision="4", topic_id=topic)
+        await command(env, "chat_assign", revision="5", profile="mira")
+        assert all(r["topic_id"] != topic for r in await command(env, "chat_topics", revision="6"))
+        await invalid(env, action="chat_select", revision="6", topic_id=topic)
+        await command(env, "chat_assign", revision="6", profile="nova")
+        assert select(await command(env, "chat_state"), "chat_message") == messages
+
+
+@pytest.mark.parametrize("first", ["cancel", "confirm", "both"])
+@async_test
+async def test_concurrent_proposal_resolution(hermes_home, monkeypatch, first):
+    """두 연결을 쓰고 쓰기 잠금 획득 순서만 제어한다."""
+    async with make_env(hermes_home) as env:
+        await command(env, "budget", month="2026-01", amount="350000")
+        await command(env, "chat_assign", revision="0", profile="nova")
+        topic, = await command(env, "chat_topics", revision="1")
+        key = dict(topic_id=topic["topic_id"], revision="1", request_id="coffee")
+        preview, = await command(env, "chat_entry_preview", **key, month="2026-01", text="커피 4,500원 기록해 줘")
+        assert preview["amount"] == "4500" and preview["direction"] == "expense"
+        assert not select(await command(env, "snapshot"), "transaction")
+        confirm = dict(key, action="chat_entry_confirm", digest=preview["digest"], confirm="true")
+        cancel = dict(key, action="chat_entry_cancel", digest=preview["digest"])
+        main = env.runtime.store
+        barrier = threading.Barrier(2, timeout=10)
+        locked = threading.Event()
+        contender = threading.Event()
+        original = finance_chat.state_for
+
+        with closing(Store(main.path, main.clock)) as second:
+            @contextmanager
+            def synchronized(store, **options):
+                if options.get("read_only"):
+                    with original(store, **options) as state:
+                        yield state
+                    return
+                barrier.wait()
+                if store is second:
+                    assert locked.wait(10)
+                    contender.set()
+                with original(store, **options) as state:
+                    if store is main:
+                        locked.set()
+                        assert contender.wait(10)
+                    yield state
+
+            def submit(store, body):
+                try:
+                    return asyncio.run(finance_chat.command(store, env.fake, body))
+                except ValueError:
+                    return None
+
+            with monkeypatch.context() as patch:
+                patch.setattr(finance_chat, "state_for", synchronized)
+                a, b = await asyncio.gather(
+                    asyncio.to_thread(submit, main, cancel if first == "cancel" else confirm),
+                    asyncio.to_thread(submit, second, cancel if first == "confirm" else confirm))
+        if first == "cancel":
+            assert a == [] and b is None
+        else:
+            assert a[0]["type"] == "chat_entry_result"
+            if first == "both":
+                assert a == b
+        assert not env.fake.sessions
+    async with make_env(hermes_home) as env:
+        if first != "cancel":
+            assert await command(env, **confirm) == a
+        rows = await command(env, "snapshot", month="2026-01")
+        transactions = select(rows, "transaction")
+        assert len(transactions) == (0 if first == "cancel" else 1)
+        if transactions:
+            assert transactions[0]["id"] == a[0]["transaction_id"]
+        summary, = select(rows, "summary")
+        assert int(summary["budget"]) - int(summary["total"]) == (350000 if first == "cancel" else 345500)
 
 
 @async_test

@@ -5,6 +5,7 @@ import json
 import pytest
 
 from hejo_app import finance_chat_history as history
+from hejo_app import finance_chat_topics as topics
 
 
 ASK = dict(request_id="ask_A-1", month="2026-01", text="이번 달 지출은?")
@@ -15,7 +16,7 @@ def state():
     data = dict(settings=dict(profile="report"))
     assert history.status(data) == dict(type="chat_state", profile="", revision="0",
                                         consent="false", engine="local")
-    history.assign(data, "first")
+    topics.assign(data, "first")
     return data
 
 
@@ -48,20 +49,20 @@ def test_stop_while_answering(state):
 
 def test_profile_change_and_new_thread(state):
     history.append(state, ASK, "집계 답변")
-    history.assign(state, "first")
+    topics.assign(state, "first")
     assert history.status(state)["revision"] == "1"
     history.revoke(state)
     assert history.status(state)["revision"] == "2"
     assert len(history.rows(state)) == 2
-    history.assign(state, "second")
+    topics.assign(state, "second")
     assert history.rows(state) == []
     assert history.ready(state, ASK)
-    history.assign(state, "")
+    topics.assign(state, "")
     assert history.status(state)["profile"] == ""
-    history.assign(state, "first")
-    assert history.rows(state) == []
-    history.append(state, ASK, "새 답변")
-    history.reset(state)
+    topics.assign(state, "first")
+    assert history.rows(state)[-1]["text"] == "집계 답변"
+    assert not history.ready(state, ASK)
+    topics.change(state, "chat_new")
     assert history.rows(state) == []
     assert history.ready(state, ASK)
     assert history.status(state) == dict(type="chat_state", profile="first", revision="6",

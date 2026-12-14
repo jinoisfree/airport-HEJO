@@ -3,6 +3,7 @@ import asyncio
 
 from . import finance_chat_context as context, finance_chat_history as history
 from . import finance_chat_policy as policy, finance_chat_runner as local
+from . import finance_chat_commands, finance_chat_topics as topics
 from .finance_store import state_for
 
 
@@ -15,11 +16,16 @@ def _current(state, cmd):
     status = history.status(state)
     if status["revision"] != cmd["revision"]:
         raise ValueError
+    if (cmd["action"] in ("chat_ask", "chat_stop", "chat_preview", "chat_analyze")
+            or cmd["action"].startswith("chat_entry_")):
+        topics.require_selected(state, cmd.get("topic_id"), open_only=True)
     return status["profile"]
 
 
 async def _capabilities(runner, ai, profile):
     if ai is None:
+        if profile and profile not in await _agents(runner):
+            raise ValueError
         return dict(type="chat_capabilities", profile=profile, provider="", model="",
                     ready="false", reason="unavailable" if profile else "unassigned")
     caps = await ai.capabilities(profile)
@@ -107,9 +113,9 @@ async def command(store, runner, cmd, *, ai=None):
     if action in ("chat_capabilities", "chat_preview", "chat_analyze"):
         return await _analysis(store, runner, cmd, ai)
     agents = {}
-    if action in ("chat_state", "chat_ask") or (action == "chat_assign" and cmd["profile"]):
+    if action not in ("chat_consent", "chat_stop") and not (action == "chat_assign" and not cmd["profile"]):
         agents = await _agents(runner)
-    with state_for(store, read_only=action in ("chat_state", "chat_ask")) as state:
+    with state_for(store, read_only=action in ("chat_state", "chat_topics", "chat_ask")) as state:
         if action == "chat_state":
             status = history.status(state)
             options = [dict(type="chat_agent", profile=k, name=v) for k, v in agents.items()]
@@ -120,16 +126,22 @@ async def command(store, runner, cmd, *, ai=None):
         if action == "chat_assign":
             if cmd["profile"] and cmd["profile"] not in agents:
                 raise ValueError
-            history.assign(state, cmd["profile"])
-        elif action == "chat_new":
-            history.reset(state)
+            topics.assign(state, cmd["profile"])
         elif action == "chat_consent":
             history.revoke(state)
         elif action == "chat_stop":
             history.stop(state, cmd["request_id"])
+        elif action == "chat_topics" and not profile:
+            return []
+        elif profile not in agents:
+            raise ValueError
+        elif action == "chat_topics":
+            return topics.rows(state)
+        elif action in ("chat_new", "chat_select", "chat_complete", "chat_reopen"):
+            topics.change(state, action, cmd.get("topic_id"))
+        elif action.startswith("chat_entry_"):
+            return finance_chat_commands.command(state, cmd, store.clock.now())
         elif action == "chat_ask":
-            if profile not in agents:
-                raise ValueError
             if not history.ready(state, cmd):
                 return []
             question = policy.local_question(cmd["text"])

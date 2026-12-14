@@ -60,6 +60,40 @@ struct AgentPhotoEditorTests {
         return url
     }
 
+    @Test func openAvatarsFollowOnlySuccessfulWritesInTheirScope() async throws {
+        let store = AgentPhotoStore(keys: keys)
+        let scope = AgentPhotoScope(serverID: "one", profile: "atlas")
+        let general = store.session(for: scope)
+        let finance = store.session(for: scope)
+        let elsewhere = store.session(for: AgentPhotoScope(serverID: "two", profile: "atlas"))
+        let colleague = store.session(for: AgentPhotoScope(serverID: "one", profile: "nova"))
+        let device = AgentPhotoStore(keys: PhotoTestKeys())
+        let remote = device.session(for: scope)
+        let url = try fixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        func edit(_ action: AgentPhotoSession.Action) async {
+            await store.edit(action, session: session, profile: "atlas", service: { server }, current: { true })
+        }
+        await edit(.save(url))
+        let original = try #require(general.preview)
+        #expect(finance.preview === original)
+        await remote.loadAvatar(profile: "atlas", keys: device.keys, client: server)
+        #expect(remote.preview == nil && elsewhere.preview == nil && colleague.preview == nil)
+        let fresh = AgentPhotoStore(keys: keys)
+        let reopened = fresh.session(for: scope)
+        await reopened.loadAvatar(profile: "atlas", keys: keys, client: server)
+        await fresh.session(for: scope).loadAvatar(profile: "atlas", keys: keys, client: server)
+        #expect(reopened.preview != nil && server.reads == 1)
+        server.offline = true
+        await edit(.remove)
+        #expect(general.preview === original)
+        server.offline = false
+        await edit(.save(url))
+        #expect(finance.preview != nil && finance.preview !== original)
+        await edit(.remove)
+        #expect(general.preview == nil && finance.preview == nil)
+    }
+
     @Test func restartReplacementAndIndependentDevices() async throws {
         let url = try fixture()
         defer { try? FileManager.default.removeItem(at: url) }

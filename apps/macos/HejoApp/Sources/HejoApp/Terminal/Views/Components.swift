@@ -107,19 +107,52 @@ struct DashedButtonFrames: PreferenceKey {
 // MARK: 아바타
 
 struct AvatarView: View {
+    @Environment(\.agentPhotoClient) private var client
+    @Environment(\.agentPhotoStore) private var store
     let profile: String
     let name: String
     var size: CGFloat = 22
     var dimmed = false
 
     var body: some View {
-        Text(AvatarPalette.initial(for: name))
-            .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(.white)
+        Group {
+            if let client {
+                let scope = AgentPhotoScope(serverID: client.studioServerID, profile: profile)
+                let photos = store ?? .shared
+                let session = photos.session(for: scope)
+                AvatarPhoto(session: session, fallback: initial)
+                    .task(id: scope.account) {
+                        // 먼저 나타난 행이 사라져도 다른 행이 공유하는 조회는 끝까지 유지한다.
+                        await Task { await session.loadAvatar(profile: profile, keys: photos.keys, client: client) }.value
+                    }
+            } else {
+                initial
+            }
+        }
             .frame(width: size, height: size)
+            .clipShape(Circle())
             .background(TerminalPalette.avatar(profile), in: Circle())
             .opacity(dimmed ? 0.5 : 1)
             .accessibilityHidden(true)
+    }
+
+    private var initial: some View {
+        Text(AvatarPalette.initial(for: name))
+            .font(.system(size: size * 0.42, weight: .semibold))
+            .foregroundStyle(.white)
+    }
+}
+
+private struct AvatarPhoto<Fallback: View>: View {
+    @ObservedObject var session: AgentPhotoSession
+    let fallback: Fallback
+
+    var body: some View {
+        if let image = session.preview {
+            Image(nsImage: image).resizable().scaledToFill()
+        } else {
+            fallback
+        }
     }
 }
 

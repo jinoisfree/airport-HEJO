@@ -1,4 +1,4 @@
-"""금융 대화에 필요한 월과 원화 집계 숫자만 공개한다."""
+"""금융 대화에 필요한 월, 결제일과 원화 집계 숫자만 공개한다."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -20,9 +20,11 @@ def build(state: dict, month: str, question: str) -> dict[str, str]:
     topics, buckets = select(question)
     fields = [key for topic, keys in _ASSET_FIELDS.items() if topic in topics for key in keys]
     if fields and state["accounts"]:
-        assets = finance_summary.asset_summary(
-            state, month, finance_journal.balances(state), finance_billing.schedule(state, month)
-        )
+        dues = finance_billing.schedule(state, month)
+        assets = finance_summary.asset_summary(state, month, finance_journal.balances(state), dues)
+        if "due" in topics and any(word in question for word in ("다음", "언제", "결제일", "납부일")):
+            if dues:
+                context["first_due"] = dues[0]["date"]
         for key in fields:
             context[key] = str(int(assets[key]))
 

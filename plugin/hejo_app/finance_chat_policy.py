@@ -9,10 +9,19 @@ from .finance_summary import _month
 
 
 _QUESTION_FIELDS = {"action", "revision", "request_id", "month", "text"}
+_TOPIC_FIELDS = {"action", "revision", "topic_id"}
+_OPTIONAL_TOPIC = {"chat_ask", "chat_stop", "chat_preview", "chat_analyze"}
 _FIELDS = {
     "chat_state": {"action"},
     "chat_assign": {"action", "revision", "profile"},
     "chat_new": {"action", "revision"},
+    "chat_topics": {"action", "revision"},
+    "chat_select": _TOPIC_FIELDS,
+    "chat_complete": _TOPIC_FIELDS,
+    "chat_reopen": _TOPIC_FIELDS,
+    "chat_entry_preview": _QUESTION_FIELDS | {"topic_id"},
+    "chat_entry_confirm": _TOPIC_FIELDS | {"request_id", "digest", "confirm"},
+    "chat_entry_cancel": _TOPIC_FIELDS | {"request_id", "digest"},
     "chat_ask": _QUESTION_FIELDS,
     "chat_capabilities": {"action", "revision"},
     "chat_preview": _QUESTION_FIELDS,
@@ -69,17 +78,29 @@ def _question(text: str) -> None:
 def validate(cmd: dict) -> None:
     if not isinstance(cmd, dict) or not all(isinstance(v, str) for v in cmd.values()):
         raise ValueError
-    if cmd.keys() != _FIELDS.get(cmd.get("action")):
+    action = cmd.get("action")
+    fields = _FIELDS.get(action)
+    if action in _OPTIONAL_TOPIC and "topic_id" in cmd:
+        fields = fields | {"topic_id"}
+    if cmd.keys() != fields:
         raise ValueError
     if "revision" in cmd and not re.fullmatch(r"0|[1-9][0-9]*", cmd["revision"]):
         raise ValueError
-    if "request_id" in cmd and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cmd["request_id"]):
-        raise ValueError
-    if cmd["action"] == "chat_consent" and cmd["consent"] != "false":
-        raise ValueError
-    if cmd["action"] == "chat_analyze":
-        if cmd["consent"] != "true" or not re.fullmatch(r"[0-9a-f]{64}", cmd["digest"]):
+    for key in ("request_id", "topic_id"):
+        if key in cmd and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cmd[key]):
             raise ValueError
+    if "digest" in cmd and not re.fullmatch(r"[0-9a-f]{64}", cmd["digest"]):
+        raise ValueError
+    if action == "chat_entry_confirm" and cmd["confirm"] != "true":
+        raise ValueError
+    if action == "chat_consent" and cmd["consent"] != "false":
+        raise ValueError
+    if action == "chat_analyze" and cmd["consent"] != "true":
+        raise ValueError
     if "text" in cmd:
         _month(cmd["month"])
-        _question(cmd["text"])
+        if action == "chat_entry_preview":
+            if len(cmd["text"]) > 1000 or not cmd["text"].strip():
+                raise ValueError
+        else:
+            _question(cmd["text"])

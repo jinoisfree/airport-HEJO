@@ -5,6 +5,16 @@ import UniformTypeIdentifiers
 @testable import HejoApp
 
 struct AgentPhotoCryptoTests {
+    @Test func sealedSizeIncludesNonceAndTag() throws {
+        let crypto = try AgentPhotoCrypto(root: Data(repeating: 3, count: 32),
+                                          scope: AgentPhotoScope(serverID: "one", profile: "atlas"))
+        let maximum = Data(repeating: 1, count: 524_288 - 12 - 16)
+        let sealed = try crypto.seal(maximum)
+        #expect(sealed.count == 524_288)
+        #expect(try crypto.open(sealed) == maximum)
+        #expect(throws: PhotoFailure.image) { try crypto.seal(maximum + Data([1])) }
+    }
+
     @Test func scopeAndNonceIsolation() throws {
         let root = Data(repeating: 7, count: 32)
         let scope = AgentPhotoScope(serverID: "one", profile: "atlas")

@@ -60,3 +60,9 @@ def test_no_external_calls_or_free_text_echo(monkeypatch):
 def test_report_does_not_warn_for_zero_candidates():
     notes = asyncio.run(report("반복 결제 후보 0건\n이상 지출 후보 0건 (기준)\n월 예산 100원 · 잔액 0원"))
     assert "없어요" in notes
+
+
+def test_due_question_shows_only_a_date():
+    facts = dict(month="2026-01", due="50", first_due="2026-01-10")
+    assert "2026-01-10" in asyncio.run(answer("다음 결제는 언제야?", facts))
+    assert "비공개" not in asyncio.run(answer("결제일", dict(facts, first_due="비공개")))

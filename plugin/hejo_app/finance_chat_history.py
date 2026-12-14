@@ -3,16 +3,14 @@
 import hashlib
 import re
 
+from . import finance_chat_topics as topics
+
 
 _PAIR_LIMIT = 50
 
 
-def _chat(state: dict) -> dict:
-    return state.setdefault("finance_chat", dict(profile="", revision=0, pairs=[], requests={}))
-
-
 def status(state: dict) -> dict[str, str]:
-    chat = _chat(state)
+    chat = topics.initialize(state)
     return dict(type="chat_state", profile=chat["profile"], revision=str(chat["revision"]),
                 consent="false", engine="local")
 
@@ -21,27 +19,13 @@ def rows(state: dict) -> list[dict[str, str]]:
     return [
         dict(type="chat_message", id=f"{pair['id']}-{role}", role=role,
              text=pair[role], month=pair["month"])
-        for pair in _chat(state)["pairs"]
+        for pair in state["finance_chat"]["pairs"]
         for role in ("user", "assistant")
     ]
 
 
-def assign(state: dict, profile: str) -> None:
-    chat = _chat(state)
-    if chat["profile"] != profile:
-        reset(state)
-        chat["profile"] = profile
-
-
-def reset(state: dict) -> None:
-    chat = _chat(state)
-    chat["revision"] += 1
-    chat["pairs"].clear()
-    chat["requests"].clear()
-
-
 def revoke(state: dict) -> None:
-    _chat(state)["revision"] += 1
+    state["finance_chat"]["revision"] += 1
 
 
 def _request_id(value: str) -> str:
@@ -51,7 +35,7 @@ def _request_id(value: str) -> str:
 
 
 def stop(state: dict, request_id: str) -> None:
-    requests = _chat(state)["requests"]
+    requests = state["finance_chat"]["requests"]
     entry = requests.get(_request_id(request_id))
     if entry is None or (isinstance(entry, dict) and not entry["engine"]):
         requests[request_id] = None
@@ -69,7 +53,7 @@ def ready(state: dict, cmd: dict) -> bool:
         raise ValueError("invalid chat month")
     if not isinstance(text, str) or len(text) > 1000 or not text.strip():
         raise ValueError("invalid chat question")
-    requests = _chat(state)["requests"]
+    requests = state["finance_chat"]["requests"]
     if request_id not in requests:
         return True
     entry = requests[request_id]
@@ -82,7 +66,7 @@ def ready(state: dict, cmd: dict) -> bool:
 def duplicate_engine(state: dict, cmd: dict) -> str | None:
     if ready(state, cmd):
         return None
-    entry = _chat(state)["requests"][cmd["request_id"]]
+    entry = state["finance_chat"]["requests"][cmd["request_id"]]
     if (not isinstance(entry, dict) or entry["digest"] != cmd["digest"]
             or entry["revision"] != cmd["revision"]):
         raise ValueError
@@ -92,7 +76,7 @@ def duplicate_engine(state: dict, cmd: dict) -> str | None:
 
 def reserve(state: dict, cmd: dict) -> None:
     # 호출자가 같은 쓰기 트랜잭션에서 중복과 중단 여부를 먼저 확인한다.
-    _chat(state)["requests"][cmd["request_id"]] = dict(
+    state["finance_chat"]["requests"][cmd["request_id"]] = dict(
         fingerprint=_fingerprint(cmd), digest=cmd["digest"], revision=cmd["revision"], engine=""
     )
 
@@ -100,7 +84,7 @@ def reserve(state: dict, cmd: dict) -> None:
 def append(state: dict, cmd: dict, answer: str, *, engine: str = "") -> None:
     if not isinstance(answer, str) or not answer.strip():
         raise ValueError("invalid chat answer")
-    chat = _chat(state)
+    chat = state["finance_chat"]
     if engine:
         entry = chat["requests"].get(cmd["request_id"])
         if not isinstance(entry, dict) or entry["digest"] != cmd["digest"] or entry["engine"]:
