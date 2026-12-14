@@ -5,7 +5,7 @@ import HejoCore
 /// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
 ///
 /// - 제공자 계열: Hermes 제공자 식별자(slug)만 보고 정한다(`Provider.family(of:)` 한 곳).
-///   - Claude는 anthropic, Codex는 openai-codex만 받는다. 모델 ID로 제공자를 추정하지 않는다.
+///   - 직원별 Claude·Codex 제공자도 포함한다. 모델 ID로 제공자를 추정하지 않는다.
 /// - 구역마다 제공자는 하나: 한 계열의 제공자가 여럿이면 그중 하나의 모델만 보인다. 고르면 그 제공자 slug가 모델 ID와 함께 간다.
 ///   1. 현재 모델의 제공자가 그 계열이고 목록에 있으면 그 제공자(이름이 같은 모델이 있어도 직원을 다른 제공자로 옮기지 않는다).
 ///   2. 아니면(현재가 다른 계열·모름·목록에 없음) 그 계열에서 모델을 가장 많이 준 제공자, 개수가 같으면 Hermes 목록에 먼저 나온 제공자.
@@ -30,11 +30,9 @@ struct ModelCatalog: Equatable, Sendable {
 
         /// Hermes 제공자 slug의 계열. 어느 계열도 아니면 `nil`. 규칙은 타입 설명에 있다.
         static func family(of slug: String) -> Provider? {
-            switch slug {
-            case "anthropic": .claude
-            case "openai-codex": .codex
-            default: nil
-            }
+            if slug == "anthropic" || slug == "claude" || slug.hasPrefix("claude-") { return .claude }
+            if slug == "openai-codex" || slug == "codex" || slug.hasPrefix("codex-") { return .codex }
+            return nil
         }
     }
 
@@ -75,8 +73,8 @@ struct ModelCatalog: Equatable, Sendable {
         /// 설정 창(`setModel`)에 넘기는 같은 값.
         var agentRef: AgentModelRef { AgentModelRef(provider: ref.provider, id: ref.id) }
         /// 줄의 이름(규칙 밖 ID는 그대로).
-        var displayName: String { ModelCatalog.displayName(for: ref.id) }
-        /// 날짜 꼬리와 문맥 한도 중 알려진 것만 표시한다.
+        let displayName: String
+        /// 별칭 여부와 알려진 날짜 꼬리·문맥 한도를 표시한다.
         var subtitle: String { ModelCatalog.subtitle(id: ref.id, contextWindow: contextWindow) }
 
         /// 검색어가 표시 이름이나 ID에 대소문자 구분 없이 들어 있으면 참. 빈 검색어(공백만 포함)는 모두 참.
@@ -108,19 +106,23 @@ struct ModelCatalog: Equatable, Sendable {
     let sections: [Section]
     /// 직원의 현재 모델(보이지 않는 제공자일 수도 있다). 모르면 `nil`.
     let current: ModelRef?
+    let currentTitle: String?
     /// Hermes가 모델을 하나라도 줬는지(두 제공자 밖 포함). 설정 창의 직접 입력 칸과 `Claude·Codex 모델이 없습니다` 안내를 가른다.
     let sourceCount: Int
 
     init(sources: [Source], current: ModelRef?) {
         self.current = current
         self.sourceCount = sources.count
+        let refs = sources.map { ModelRef(provider: $0.provider, id: $0.id) }
+        currentTitle = current.map { Self.displayName(for: $0, among: refs) }
         sections = Provider.allCases.compactMap { provider in
             guard let slug = ModelCatalog.chosenSlug(for: provider, sources: sources, current: current) else { return nil }
             let mine = sources.filter { $0.provider == slug }
             let latest = ModelCatalog.latestIndices(ids: mine.map(\.id))
             let entries = mine.enumerated().map { index, source in
-                Entry(provider: provider, ref: ModelRef(provider: source.provider, id: source.id),
-                      contextWindow: source.contextWindow, isLatest: latest.contains(index))
+                let ref = ModelRef(provider: source.provider, id: source.id)
+                return Entry(provider: provider, ref: ref, contextWindow: source.contextWindow,
+                             isLatest: latest.contains(index), displayName: Self.displayName(for: ref, among: refs))
             }
             let section = Section(provider: provider, slug: slug, latest: entries.filter(\.isLatest), previous: entries.filter { !$0.isLatest })
             return section.isEmpty ? nil : section
@@ -179,9 +181,7 @@ struct ModelCatalog: Equatable, Sendable {
         return current
     }
 
-    var outsideCurrentLine: String? { outsideCurrent.map { "현재: " + Self.displayName(for: $0.id) } }
-
-    var currentTitle: String? { current.map { Self.displayName(for: $0.id) } }
+    var outsideCurrentLine: String? { outsideCurrent == nil ? nil : currentTitle.map { "현재: " + $0 } }
 
     /// 현재 모델이 이전 모델인 구역의 제공자(그 구역은 펼친 채로 연다). 해당 없으면 `nil`.
     var expandedProviderForCurrent: Provider? {
@@ -209,6 +209,26 @@ struct ModelCatalog: Equatable, Sendable {
 
     // MARK: 규칙
 
+    /// 별칭의 버전은 같은 제공자에서 먼저 찾고, 없으면 구역에 보이지 않는 제공자까지 포함한다.
+    static func displayName(for ref: ModelRef, among sources: [ModelRef]) -> String {
+        let (alias, variant) = splitVariant(ref.id)
+        guard isAlias(alias) else { return displayName(for: ref.id) }
+        var best: (name: String, local: Bool, key: VersionKey)?
+        for source in sources where source.id.hasPrefix("claude-\(alias)-") {
+            let (base, date) = splitDate(Substring(source.id))
+            if let date, !source.id.hasSuffix("-" + date) { continue }
+            guard let name = claudeVersion(base) else { continue }
+            let local = source.provider == ref.provider
+            let key = VersionKey(source.id)
+            if let best {
+                if best.local && !local { continue }
+                if best.local == local && !key.isNewer(than: best.key) { continue }
+            }
+            best = (name, local, key)
+        }
+        return (best?.name ?? alias.capitalized) + (variant.map { " " + $0 } ?? "")
+    }
+
     /// 표시 이름. 규칙에 맞지 않으면 ID 그대로(이름을 지어내지 않는다).
     static func displayName(for id: String) -> String {
         let (base, variant) = splitVariant(id)
@@ -227,28 +247,40 @@ struct ModelCatalog: Equatable, Sendable {
         return (base[..<match.range.lowerBound], String(match.1))
     }
 
+    private static func isAlias(_ id: Substring) -> Bool { id.wholeMatch(of: /[A-Za-z]+/) != nil }
+
+    private static func claudeVersion(_ id: Substring) -> String? {
+        guard let match = id.wholeMatch(of: /claude-([A-Za-z]+)-([0-9]{1,3}(?:-[0-9]{1,3})*)/) else { return nil }
+        return match.1.capitalized + " " + match.2.replacingOccurrences(of: "-", with: ".")
+    }
+
     private static func baseDisplayName(for id: Substring) -> String? {
-        if id.wholeMatch(of: /[A-Za-z]+/) != nil { return id.capitalized }
-        if let match = id.wholeMatch(of: /claude-([A-Za-z]+)-([0-9]{1,3}(?:-[0-9]{1,3})*)/) {
-            return match.1.capitalized + " " + match.2.replacingOccurrences(of: "-", with: ".")
-        }
+        if isAlias(id) { return id.capitalized }
+        if let name = claudeVersion(id) { return name }
         if let match = id.wholeMatch(of: /claude-([0-9]{1,3}(?:-[0-9]{1,3})*)-([A-Za-z]+)/) {
             return match.2.capitalized + " " + match.1.replacingOccurrences(of: "-", with: ".")
         }
-        if let match = id.wholeMatch(of: /gpt-([0-9]{1,3}(?:\.[0-9]{1,3})*[a-z]?)(?:-([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z][A-Za-z0-9]*)*))?/) {
-            let version = "GPT-" + String(match.1)
-            guard let tail = match.2 else { return version }
-            return version + " " + tail.replacingOccurrences(of: "-", with: " ").capitalized
+        guard let match = id.wholeMatch(of: /(gpt-[0-9]{1,3}(?:\.[0-9]{1,3})*[a-z]?|codex)((?:-[A-Za-z0-9.]+)*)/) else { return nil }
+        var words = [match.1 == "codex" ? "Codex" : "GPT-" + String(match.1.dropFirst(4))]
+        for token in match.2.split(separator: "-") {
+            if token.wholeMatch(of: /[A-Za-z][A-Za-z0-9]*/) != nil {
+                words.append(token.capitalized)
+            } else if token.wholeMatch(of: /[0-9]+(?:\.[0-9]+)?[kKmM]/) != nil {
+                words.append(token.uppercased())
+            } else if token.wholeMatch(of: /[0-9]+(?:\.[0-9]+)*[A-Za-z0-9]*/) != nil {
+                words.append(String(token))
+            } else {
+                return nil
+            }
         }
-        if id.wholeMatch(of: /codex(?:-[A-Za-z][A-Za-z0-9]*)+/) != nil {
-            return id.replacingOccurrences(of: "-", with: " ").capitalized
-        }
-        return nil
+        return words.joined(separator: " ")
     }
 
     static func subtitle(id: String, contextWindow: Int?) -> String {
         var parts: [String] = []
-        if let date = splitDate(splitVariant(id).base).date {
+        let base = splitVariant(id).base
+        if isAlias(base) { parts.append("자동 최신") }
+        if let date = splitDate(base).date {
             parts.append("\(date.prefix(4)).\(date.dropFirst(4).prefix(2)).\(date.suffix(2))")
         }
         if let contextWindow, contextWindow > 0 { parts.append(TerminalFormat.tokens(contextWindow)) }

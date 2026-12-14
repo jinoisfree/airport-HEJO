@@ -11,7 +11,7 @@ import Testing
 private let settingsPath = "/topics/topic_a/agents/atlas/settings"
 
 /// `GET /models?agent=atlas` 응답(제공자, ID, 문맥 한도).
-private func modelsJSON(current: (String, String), _ models: [(String, String, Int?)]) -> String {
+func modelsJSON(current: (String, String), _ models: [(String, String, Int?)]) -> String {
     let items = models.map { provider, id, window in
         #"{"provider":"\#(provider)","provider_name":"\#(provider)","id":"\#(id)","label":"\#(id)","context_window":\#(window.map(String.init) ?? "null")}"#
     }
@@ -88,6 +88,31 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
 }
 
 @Suite @MainActor struct ComposerPickerTests {
+    // AC-12: 표시 이름이 같아도 별칭과 고정 버전의 선택 값은 다르다.
+    @Test func aliasAndVersionSendOriginalIDs() async {
+        let provider = "claude-example"
+        let version = "claude-sonnet-5-5"
+        let h = await scene(current: (provider, "sonnet"), models: [
+            (provider, "sonnet", 200_000), (provider, version, nil),
+        ])
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(session.modelChip.title == "Sonnet 5.5")
+        #expect(describe(session.rows) == ["[Claude]", "Sonnet 5.5 ✓", "Sonnet 5.5"])
+        #expect(session.rows.compactMap(\.option).map(\.subtitle) == ["자동 최신 · 200K", ""])
+        session.press(.down)
+        session.press(.select)
+        let first = await expectPuts(h, 1)
+        #expect(first.first?.json == ["model": .object(["provider": .string(provider), "id": .string(version)])])
+        #expect(await waitUntil { h.model.composer.settings?.model.value?.id == version })
+        await openModelPicker(h, session)
+        session.press(.up)
+        session.press(.select)
+        let both = await expectPuts(h, 2)
+        #expect(both.last?.json == ["model": .object(["provider": .string(provider), "id": .string("sonnet")])])
+    }
+
     // MARK: 줄 구성(AC-05)
 
     // 구역(Claude → Codex, 흐린 이름)·현재 모델 체크·접힌 `이전 모델 (N)`. 두 제공자 밖 모델은 없다. 누르면 그 자리에서 펼쳐지고 PUT은 없다.

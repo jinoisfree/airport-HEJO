@@ -8,8 +8,8 @@ private let configPath = "/agents/atlas/config"
 private let topicSettingsPath = "/topics/topic_a/agents/atlas/settings"
 private let inheritedSettings = #"{"topic_id":"topic_a","profile":"atlas","model":{"value":null,"applied":true},"reasoning":{"value":null,"applied":true},"permission":{"value":"Ask","applied":true},"updated_at":"2026-01-01T00:00:00Z"}"#
 
-private func config(_ id: String, _ reasoning: String, profile: String = "atlas") -> String {
-    #"{"profile":"\#(profile)","model":{"provider":"anthropic","id":"\#(id)"},"reasoning":"\#(reasoning)","approvals":{"mode":"manual","timeout":60},"toolsets":[],"skills":[],"format_guide":true,"format_guide_set":false}"#
+private func config(_ id: String, _ reasoning: String, profile: String = "atlas", provider: String = "anthropic") -> String {
+    #"{"profile":"\#(profile)","model":{"provider":"\#(provider)","id":"\#(id)"},"reasoning":"\#(reasoning)","approvals":{"mode":"manual","timeout":60},"toolsets":[],"skills":[],"format_guide":true,"format_guide_set":false}"#
 }
 
 @MainActor
@@ -48,6 +48,26 @@ struct DefaultNameDisplayTests {
         #expect(h.model.agentInfoPanel?.profileConfig == nil)
         #expect(h.model.agentInfoSummary?.reasoning == "Hermes 기본")
         #expect(session.reasoningChip.title == "Extra High (기본)")
+    }
+
+    // AC-12: 직원 제공자의 기본 별칭을 입력창과 직원 정보에서 같은 목록으로 해석한다.
+    @Test func inheritedAliasUsesEmployeeModels() async {
+        let provider = "claude-example"
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", topicSettingsPath, .ok(inheritedSettings))
+            $0.plugin("GET", configPath, .ok(config("sonnet", "high", provider: provider)))
+            $0.plugin("GET", "/agents/atlas", .ok(#"{"profile":"atlas","display_name":"Atlas","role":"developer","toolsets":[],"skills":[]}"#))
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: (provider, "sonnet"), [
+                (provider, "sonnet", nil), (provider, "claude-sonnet-5-5", nil),
+            ])))
+        }
+        defer { h.cleanup() }
+        await h.loadComposer()
+        let chip = ComposerPickerSession(model: h.model).modelChip
+        #expect(chip.title == "Sonnet 5.5 (기본)")
+        #expect(chip.glyph == .provider(.claude))
+        await h.model.showAgentInfo(profile: "atlas")
+        #expect(h.model.agentInfoSummary?.model == "Sonnet 5.5 (기본)")
     }
 
     @Test func missingConfigUsesModelListWithoutFailure() async {

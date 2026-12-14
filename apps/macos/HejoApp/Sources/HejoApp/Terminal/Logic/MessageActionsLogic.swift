@@ -104,7 +104,8 @@ struct AgentSelectionDisplay {
         let override = settings?.model.value
         model = override ?? profileConfig?.model ?? models?.current
         if let model {
-            modelTitle = ModelCatalog.displayName(for: model.id) + (override == nil ? ReasoningName.defaultSuffix : "")
+            let name = ModelCatalog.displayName(for: model, among: models?.models.map(\.ref) ?? [])
+            modelTitle = name + (override == nil ? ReasoningName.defaultSuffix : "")
         } else {
             modelTitle = "모델"
         }

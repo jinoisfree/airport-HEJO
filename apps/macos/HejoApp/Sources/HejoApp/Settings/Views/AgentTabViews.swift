@@ -388,7 +388,7 @@ struct AgentsTabView: View {
 
     @ViewBuilder private func defaults(_ config: SettingsAgentConfig) -> some View {
         SettingsCard("기본 모델") {
-            Text(AgentModelChoiceText.currentLine(config.model))
+            Text(AgentModelChoiceText.currentLine(config.model, options: model.modelOptions))
             let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
             VStack(alignment: .leading) {
                 switch choice.mode {

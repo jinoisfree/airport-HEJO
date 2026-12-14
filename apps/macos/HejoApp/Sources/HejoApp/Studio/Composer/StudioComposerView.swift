@@ -158,7 +158,8 @@ struct StudioComposerView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Picker("개발 모델", selection: $room.options.model) {
                 if models.isEmpty { Text("연동 불가").tag("") }
-                ForEach(models, id: \.self) { Text(StudioOptionLabel.model($0)).tag($0) }
+                let sources = models.map { ModelRef(provider: "", id: $0) }
+                ForEach(models, id: \.self) { Text(StudioOptionLabel.model($0, among: sources)).tag($0) }
             }
             .studioControl("settings.studio.model", "개발 모델")
             Picker("추론 단계", selection: $room.options.reasoning) {

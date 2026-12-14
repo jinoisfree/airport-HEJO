@@ -9,9 +9,11 @@ enum AgentModelChoiceText {
     /// Hermes가 모델을 줬지만 Claude·Codex 것이 하나도 없을 때 선택 상자 대신 보이는 한 줄.
     static let noTwoProviders = "Claude·Codex 모델이 없습니다"
 
-    static func currentLine(_ model: AgentModelRef?) -> String {
+    static func currentLine(_ model: AgentModelRef?, options: ModelOptions?) -> String {
         guard let model else { return "지금: 프로필 기본" }
-        return "지금: \(ModelCatalog.displayName(for: model.id)) · \(ModelCatalog.providerLabel(for: model.provider))"
+        let sources = options?.models.map { ModelRef(provider: $0.ref.provider, id: $0.ref.id) } ?? []
+        let name = ModelCatalog.displayName(for: ModelRef(provider: model.provider, id: model.id), among: sources)
+        return "지금: \(name) · \(ModelCatalog.providerLabel(for: model.provider))"
     }
 }
 

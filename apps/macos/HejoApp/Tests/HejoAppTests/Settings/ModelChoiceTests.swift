@@ -147,16 +147,16 @@ struct ModelChoiceTests {
     }
 
     @Test func currentLineIncludesModelAndProviderNames() {
-        #expect(AgentModelChoiceText.currentLine(nil) == "지금: 프로필 기본")
+        #expect(AgentModelChoiceText.currentLine(nil, options: Self.mixed) == "지금: 프로필 기본")
         for (provider, label) in [("anthropic", "Claude 구독"), ("openai-codex", "ChatGPT 구독"), ("example-provider", "example-provider")] {
             let model = AgentModelRef(provider: provider, id: "claude-sonnet-5-5")
-            #expect(AgentModelChoiceText.currentLine(model) == "지금: Sonnet 5.5 · \(label)")
+            #expect(AgentModelChoiceText.currentLine(model, options: nil) == "지금: Sonnet 5.5 · \(label)")
         }
     }
 
-    // AC-1: 앞부분만 같은 제공자는 현재 모델이어도 고를 수 없다.
-    @Test func customClaudeProviderCannotReplaceAnthropic() {
-        let sub = "claude-subscription-example"
+    // AC-1 개정·AC-12: 직원의 제공자를 유지하고 같은 이름의 별칭과 버전을 원본 태그로 구분한다.
+    @Test func customClaudeProviderKeepsAliasAndVersionTags() {
+        let sub = "claude-example"
         let options = ModelOptions(current: nil, models: [
             Self.option("anthropic", "claude-sonnet-5-5"), Self.option("anthropic", "claude-opus-5-5"),
             Self.option(sub, "claude-sonnet-5-5"), Self.option(sub, "claude-sonnet-5-5[1m]"), Self.option(sub, "claude-opus-5-5"),
@@ -165,10 +165,16 @@ struct ModelChoiceTests {
         let current = AgentModelRef(provider: sub, id: "sonnet")
         let choice = AgentModelChoice(options: options, current: current)
         let shown = choice.groups.flatMap(\.entries).map(\.agentRef)
-        #expect(Set(shown.map(\.provider)) == ["anthropic", "openai-codex"])
-        #expect(choice.selection == .outside(current) && choice.outsideLine == "현재: Sonnet")
-        #expect(choice.reference(for: .model(AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))) == nil)
-        let allowed = AgentModelRef(provider: "anthropic", id: "claude-sonnet-5-5")
-        #expect(choice.reference(for: .model(allowed)) == allowed)
+        #expect(Set(shown.map(\.provider)) == [sub, "openai-codex"])
+        #expect(AgentModelChoiceText.currentLine(current, options: options) == "지금: Sonnet 5.5 · Claude 구독")
+        #expect(AgentModelChoiceText.currentLine(current, options: nil) == "지금: Sonnet · Claude 구독")
+        #expect(choice.selection == .model(current) && choice.outsideLine == nil)
+        let version = AgentModelRef(provider: sub, id: "claude-sonnet-5-5")
+        let matching = choice.groups.flatMap(\.entries).filter { $0.displayName == "Sonnet 5.5" }
+        #expect(Set(matching.map(\.agentRef)) == [current, version])
+        #expect(choice.reference(for: .model(version)) == version)
+        let pinned = AgentModelChoice(options: options, current: version)
+        #expect(pinned.reference(for: .model(current)) == current)
+        #expect(choice.reference(for: .model(AgentModelRef(provider: "anthropic", id: version.id))) == nil)
     }
 }

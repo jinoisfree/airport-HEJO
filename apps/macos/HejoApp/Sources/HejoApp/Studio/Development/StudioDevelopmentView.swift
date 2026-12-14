@@ -2,7 +2,9 @@ import SwiftUI
 import HejoCore
 
 enum StudioOptionLabel {
-    static func model(_ id: String) -> String { ModelCatalog.displayName(for: id) }
+    static func model(_ id: String, among sources: [ModelRef]) -> String {
+        ModelCatalog.displayName(for: ModelRef(provider: "", id: id), among: sources)
+    }
     static func reasoning(_ value: String) -> String { ReasoningName.display(value) }
 }
 

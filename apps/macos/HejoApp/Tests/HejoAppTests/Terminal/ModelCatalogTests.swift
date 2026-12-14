@@ -74,7 +74,7 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(catalog.latestEntries.map(\.modelID) == ["shared-1-2", "shared-1-1"])
     }
 
-    // 제공자 거르기: anthropic → Claude, openai-codex → Codex만. 구역 순서는 Claude, Codex. 빈 구역은 없다.
+    // 구역 순서는 Claude, Codex. 빈 구역은 없다.
     @Test func filtersProvidersAndOrdersSections() {
         let sources = codex("gpt-5.6") + [source("model-example-1", "example-provider")] + claude("claude-opus-5-5")
         let catalog = ModelCatalog(sources: sources, current: nil)
@@ -105,6 +105,9 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
             ("gpt-5", "GPT-5"), ("gpt-5.6", "GPT-5.6"), ("gpt-5-codex", "GPT-5 Codex"),
             ("gpt-5.6-codex", "GPT-5.6 Codex"), ("gpt-5.1-codex-max", "GPT-5.1 Codex Max"),
             ("gpt-6.1-sol-pro", "GPT-6.1 Sol Pro"), ("gpt-6-astra", "GPT-6 Astra"),
+            ("gpt-6.1-terra-900k", "GPT-6.1 Terra 900K"), ("gpt-6-luna-900k", "GPT-6 Luna 900K"),
+            ("gpt-6-astra-900k", "GPT-6 Astra 900K"), ("gpt-6-sol-900k", "GPT-6 Sol 900K"),
+            ("codex-mini-1.5m-12", "Codex Mini 1.5M 12"), ("gpt-6-1m-3b", "GPT-6 1M 3b"),
             ("gpt-4o", "GPT-4o"), ("gpt-4o-mini", "GPT-4o Mini"), ("gpt-5.6-20260101", "GPT-5.6"),
             ("gpt-5.6-codex[fast]", "GPT-5.6 Codex [fast]"), ("codex-mini", "Codex Mini"),
             ("codex-mini-latest", "Codex Mini Latest"), ("claude-new-123-456", "New 123.456"),
@@ -222,31 +225,32 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
     }
 
     // 같은 계열의 제공자가 여럿일 때 구역에 보일 제공자 하나.
-    private static let subscription = "claude-subscription-example"
+    private static let subscription = "claude-example"
     private static let twoClaudeProviders: [ModelCatalog.Source] =
         claude("claude-sonnet-5-5", "claude-opus-5-5")
         + ["claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "claude-opus-5-5", "sonnet", "opus"].map { source($0, subscription) }
         + codex("gpt-5.6-codex", "gpt-5.5-codex")
 
-    // AC-1·2: 현재가 별칭이어도 허용하지 않은 제공자는 목록·순환에서 빠진다.
-    @Test func currentProviderCannotBypassFilter() throws {
+    // AC-1 개정·AC-12: 직원의 제공자와 별칭을 선택·순환에서 그대로 유지한다.
+    @Test func currentAliasKeepsEmployeeProvider() throws {
         let current = ref("sonnet", Self.subscription)
         let catalog = ModelCatalog(sources: Self.twoClaudeProviders, current: current)
         let section = try #require(catalog.sections.first { $0.provider == .claude })
-        #expect(section.slug == "anthropic" && section.id == "anthropic")
-        #expect(section.entries.allSatisfy { $0.ref.provider == "anthropic" })
-        #expect(section.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-opus-5-5"])
-        #expect(catalog.currentEntry == nil && catalog.outsideCurrent == current)
-        #expect(catalog.currentTitle == "Sonnet")
-        #expect(catalog.entry(for: ref("claude-sonnet-5-5")) != nil)
-        #expect(catalog.entry(for: ref("claude-sonnet-5-5", Self.subscription)) == nil)
+        #expect(section.slug == Self.subscription && section.id == Self.subscription)
+        #expect(section.entries.allSatisfy { $0.ref.provider == Self.subscription })
+        #expect(section.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "claude-opus-5-5", "sonnet", "opus"])
+        #expect(catalog.currentEntry?.ref == current && catalog.outsideCurrent == nil)
+        #expect(catalog.currentEntry?.provider == .claude)
+        #expect(catalog.currentTitle == "Sonnet 5.5")
+        #expect(catalog.entry(for: ref("claude-sonnet-5-5")) == nil)
+        #expect(catalog.entry(for: ref("claude-sonnet-5-5", Self.subscription)) != nil)
         var seen: Set<String> = []
         var cursor: ModelRef? = current
         for _ in 0..<10 {
             cursor = ModelCatalog(sources: Self.twoClaudeProviders, current: cursor).nextForCycle()
             if let cursor { seen.insert(cursor.provider) }
         }
-        #expect(seen == ["anthropic", "openai-codex"])
+        #expect(seen == [Self.subscription, "openai-codex"])
     }
 
     // 현재가 `anthropic`이면 그 직원은 `anthropic` 그대로.
@@ -256,35 +260,69 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(catalog.currentEntry?.ref == ref("claude-opus-5-5"))
     }
 
-    // AC-1: 허용하지 않은 제공자는 모델 수나 순서에 관계없이 빠진다.
+    // AC-1 개정: 현재 제공자가 없으면 모델 수, 그다음 목록 순서로 고른다.
     @Test func otherFamilyCurrentUsesDeterministicChoice() {
         for current in [ref("gpt-5.6-codex", "openai-codex"), nil, ref("claude-x-1-0", "claude-missing")] {
             let catalog = ModelCatalog(sources: Self.twoClaudeProviders, current: current)
-            #expect(catalog.sections.map(\.slug) == ["anthropic", "openai-codex"])
+            #expect(catalog.sections.map(\.slug) == [Self.subscription, "openai-codex"])
         }
         let a = [source("claude-opus-5-5"), source("claude-opus-5-5", Self.subscription)]
         #expect(ModelCatalog(sources: a, current: nil).sections.map(\.slug) == ["anthropic"])
-        #expect(ModelCatalog(sources: a.reversed(), current: nil).sections.map(\.slug) == ["anthropic"])
+        #expect(ModelCatalog(sources: a.reversed(), current: nil).sections.map(\.slug) == [Self.subscription])
         let next = ModelCatalog(sources: Self.twoClaudeProviders, current: ref("gpt-5.6-codex", "openai-codex")).nextForCycle()
-        #expect(next?.provider == "anthropic")
+        #expect(next?.provider == Self.subscription)
     }
 
-    // AC-1: 정확히 일치하는 slug만 허용한다.
+    // AC-1 개정: 직원별 제공자도 같은 계열의 구역과 구독 이름을 쓴다.
     @Test func familyRuleUsesSlug() {
-        #expect(ModelCatalog.Provider.family(of: "anthropic") == .claude)
-        #expect(ModelCatalog.Provider.family(of: "openai-codex") == .codex)
-        for slug in ["claude", "claude-x", Self.subscription, "codex", "codex-x", "codex-example",
-                     "openrouter", "openai", "example-provider", "claudex", "my-claude", "anthropic-x"] {
+        for slug in ["anthropic", "claude", "claude-x", Self.subscription] {
+            let catalog = ModelCatalog(sources: [source("sonnet", slug)], current: nil)
+            #expect(catalog.sections.map(\.provider) == [.claude])
+            #expect(ModelCatalog.providerLabel(for: slug) == "Claude 구독")
+        }
+        for slug in ["openai-codex", "codex", "codex-x", "codex-example"] {
+            let catalog = ModelCatalog(sources: [source("gpt-5", slug)], current: nil)
+            #expect(catalog.sections.map(\.provider) == [.codex])
+            #expect(ModelCatalog.providerLabel(for: slug) == "ChatGPT 구독")
+        }
+        for slug in ["openrouter", "openai", "example-provider", "claudex", "my-claude", "anthropic-x"] {
             #expect(ModelCatalog.Provider.family(of: slug) == nil)
+            #expect(ModelCatalog.providerLabel(for: slug) == slug)
             let catalog = ModelCatalog(sources: [source("claude-opus-5-5", slug)], current: nil)
             #expect(catalog.isEmpty && catalog.sourceCount == 1)
         }
     }
 
-    @Test func providerLabels() {
-        #expect(ModelCatalog.providerLabel(for: "anthropic") == "Claude 구독")
-        #expect(ModelCatalog.providerLabel(for: "openai-codex") == "ChatGPT 구독")
-        #expect(ModelCatalog.providerLabel(for: "example-provider") == "example-provider")
+    // AC-12: 별칭은 표시·검색에 최신 버전을 쓰고 선택에는 원래 ID를 쓴다.
+    @Test func aliasesShowLatestVersion() {
+        let sources = claude("sonnet", "claude-sonnet-5-5", "claude-sonnet-4-6", "opus", "claude-opus-5-5")
+        let catalog = ModelCatalog(sources: sources, current: ref("sonnet"))
+        #expect(catalog.currentEntry?.displayName == "Sonnet 5.5")
+        #expect(catalog.currentEntry?.subtitle == "자동 최신")
+        #expect(catalog.entry(for: ref("opus"))?.displayName == "Opus 5.5")
+        for query in ["sonnet", "Sonnet 5.5"] {
+            #expect(catalog.search(query).flatMap(\.entries).contains { $0.ref == ref("sonnet") })
+        }
+        #expect(ModelCatalog.displayName(for: ref("sonnet"), among: []) == "Sonnet")
+    }
+
+    @Test func aliasesPreferLocalVersionsThenUseAllSources() {
+        let current = ref("sonnet[1m]", Self.subscription)
+        let sources = claude("claude-sonnet-5-5", "claude-sonnet-4-6") + [
+            source(current.id, Self.subscription, context: 200_000),
+            source("claude-sonnet-8[1m]", Self.subscription),
+            source("claude-9-sonnet", Self.subscription),
+        ]
+        let catalog = ModelCatalog(sources: sources, current: current)
+        #expect(catalog.currentEntry?.displayName == "Sonnet 5.5 [1m]")
+        #expect(catalog.currentEntry?.ref == current)
+        #expect(catalog.currentEntry?.subtitle == "자동 최신 · 200K")
+        let local = [source("claude-sonnet-4-9", Self.subscription), source("claude-sonnet-4-10-20260101", Self.subscription)]
+        for list in [local + sources, sources + local] {
+            #expect(ModelCatalog(sources: list, current: current).currentTitle == "Sonnet 4.10 [1m]")
+        }
+        let outside = ModelCatalog(sources: sources, current: ref("sonnet", "example-provider"))
+        #expect(outside.outsideCurrentLine == "현재: Sonnet 5.5")
     }
 
     // AC-1·2: 허용된 제공자에서 별칭·변형의 최신·이전 분류를 확인한다.
