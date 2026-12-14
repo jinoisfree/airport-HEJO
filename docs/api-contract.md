@@ -390,7 +390,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/studio/connections` | GET | 사용 범위 | `plugin/studio-connections-get-ok.json` | `plugin/studio-connections-get-error.json` |
 | `/agents/{profile}/studio/connections` | PUT | 범위 동의 | `plugin/studio-connections-put-ok.json` | `plugin/studio-connections-put-error.json` |
 | `/agents/{profile}/studio/connections` | DELETE | 연결 철회 | `plugin/studio-connections-delete-ok.json` | `plugin/studio-connections-delete-error.json` |
-| `/studio/jobs` | POST | 개발 작업 명령 | `plugin/studio-jobs-post-ok.json` | `plugin/studio-jobs-post-error.json` |
+| `/studio/jobs` | POST | 개발 작업 명령 | `plugin/studio-jobs-post-ok.json`, `plugin/studio-jobs-post-list-chat.json`, `plugin/studio-jobs-post-create-chat.json` | `plugin/studio-jobs-post-error.json`, `plugin/studio-jobs-post-not-ready.json` |
 | `/studio/jobs/push` | POST | 확인된 푸시 실행 | `plugin/studio-jobs-push-post-ok.json` | `plugin/studio-jobs-push-post-error.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
@@ -479,7 +479,9 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 
 **개발 작업.** `/studio/jobs`는 본문의 command 하나를 처리한다. create, list, status, message, pause, resume, cancel, compact, complete, reopen, prepare_push, recheck만 받는다. 실행·승인 명령은 없다. create는 request_id, developer(개발 담당 프로필), beneficiary(결과를 쓸 프로필), target(tool, skill, public 중 하나), title, prompt와 선택 model, reasoning을 보낸다. 서버가 job_id와 revision(0부터)을 만든다. 같은 서버에서 같은 request_id와 같은 본문은 같은 작업을 돌려주고, 같은 request_id에 다른 본문은 409다. list는 developer를 보내 items 배열과 models(작업의 models와 같은 형식, 아직 작업이 없는 담당이 고를 수 있는 실제 목록)를 받는다. status와 recheck는 job_id만 보낸다. 나머지는 request_id, job_id, revision을 보내고 message는 text와 선택 model, reasoning을 더한다. 상태를 바꾸는 명령이 성공하면 revision이 1 증가한다. 오래된 revision은 409다.
 
-응답은 job 객체다. job_id, request_id, revision, developer, beneficiary, target, title, preview, state(queued, running, waiting, paused, completed, cancelled, failed, unknown), busy, completed, capabilities(이 작업에서 지금 가능한 명령 이름 목록), model, reasoning, models(id, label, reasoning 목록, default_reasoning), usage(used와 max 정수, 원본이 없으면 null), session과 workflow(개발 세션 식별자, 없으면 null), conflict(충돌 사유 문자열, 없으면 null), updated_at을 가진다. models는 개발 세션 제공자의 실제 목록과 실행 허용 범위의 교집합이며 비어 있으면 create와 message를 받지 않는다. usage를 0으로 채우지 않는다. status는 timeline(순번, 종류, 주체, 요약 문자열의 표시용 항목)과 changes(files, commits)를 더한다. 대화 원문과 인증 정보는 응답에 넣지 않는다. 대상의 실제 저장소 이름과 주소는 응답과 요청에 쓰지 않는다.
+응답은 job 객체다. job_id, request_id, revision, developer, beneficiary, target, title, preview, state(queued, running, waiting, paused, completed, cancelled, failed, unknown), busy, completed, capabilities(이 작업에서 지금 가능한 명령 이름 목록), model, reasoning, models(id, label, reasoning 목록, default_reasoning), usage(used와 max 정수, 원본이 없으면 null), session과 workflow(개발 세션 식별자, 없으면 null), conflict(충돌 사유 문자열, 없으면 null), mode, topic_id, updated_at을 가진다. models는 개발 세션 제공자의 실제 목록과 실행 허용 범위의 교집합이며 비어 있으면 create와 message를 받지 않는다. usage를 0으로 채우지 않는다. status는 timeline(순번, 종류, 주체, 요약 문자열의 표시용 항목)과 changes(files, commits)를 더한다. 대화 원문과 인증 정보는 응답에 넣지 않는다. 대상의 실제 저장소 이름과 주소는 응답과 요청에 쓰지 않는다.
+
+**개발 준비 상태와 대화 모드.** list 응답은 readiness 객체를 더한다. state는 paseo_missing(개발 세션 프로그램 없음), daemon_stopped(개발 세션 데몬이 꺼짐), paseo_denied(연결 권한 없음), paseo_unsupported(버전·기능 불일치), provider_missing(사용 가능한 모델 없음), isolation_unavailable(격리 실행 도구 없음), targets_missing(개발 대상 정책 없음), ready 중 첫 실패 하나다. message는 한국어 안내 한 문장, guide_url은 공식 안내 주소(https) 또는 null이다. 인증 정보·경로·주소는 싣지 않는다. 모든 job은 mode(develop 또는 chat)와 topic_id(chat이면 연결된 일반 주제 id, develop이면 null)를 가진다. readiness가 ready가 아닐 때 create는 mode chat 작업을 만든다. 이때 target 정책과 모델 목록을 요구하지 않고 model, reasoning은 null이어야 한다(아니면 422). 서버는 개발 담당과의 일반 주제를 서버 관리 프로젝트 "AI 개발실 대화"에 만들고, 첫 요청 앞에 준비 상태 이유와 guide_url을 담은 한 줄 안내를 붙여 일반 채팅과 같은 경로로 보낸다. 같은 request_id 재전송은 주제 하나, 전송 한 번이다. chat 작업의 models는 빈 배열, model·reasoning·usage·session·workflow·conflict는 null이고 모델·추론은 그 직원의 기본 설정을 쓴다. chat 작업의 state는 응답 중이면 running, 아니면 waiting(종료 뒤 completed, cancelled)이고 capabilities는 running에서 status, message, pause, cancel, waiting에서 status, message, complete, cancel, completed에서 status, reopen이다. pause는 진행 중 답만 멈추고 waiting으로 돌아간다. status의 timeline은 그 주제의 메시지(kind message, actor user 또는 parent, summary는 메시지 본문)이고 changes는 비어 있다. compact, resume, prepare_push, recheck와 `/studio/jobs/push`는 chat 작업에 409다. 준비된 뒤 새로 만든 작업은 develop이고 기존 chat 작업은 chat으로 남는다. develop 작업 명령이 준비 미충족으로 실패하면 503 studio_unavailable의 details.reason에 readiness state를 싣는다.
 
 prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더한다. approval_id, target, remote, branch, commit(40자리), base, files, summary, checks(이름과 passed), checks_sha256, conflicts, expires_at이다. 이 명령은 아무것도 보내지 않는다. `/studio/jobs/push`는 request_id, job_id, revision, approval_id, target, remote, branch, commit, base, checks_sha256만 받는다. 승인 여부 필드는 없고 있으면 422다. 서버는 같은 값으로 만든 지문을 신뢰된 앱의 사용자 확인 일회 동의에서 소비한 경우에만 한 번 실행한다. 동의 없음·만료·대상 불일치는 403, 준비 이후 대상·revision 변경과 이미 소비된 approval_id는 409다. 소비된 approval_id로는 다시 실행하지 않는다. 결과를 확인하지 못하면 push.state를 unknown으로 돌려주고 그 뒤에는 recheck만 받는다. recheck의 push.state는 pushed, not_pushed, unknown이다. pushed면 실행 없이 완료로 처리하고 not_pushed면 prepare_push부터 다시 한다. 미배정·범위 밖 403, 대상 없음 404, 입력 오류 422, 개발 세션 연결 불가 503 studio_unavailable. 실패 시 기존 상태를 유지한다.
 
@@ -905,7 +907,8 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
-| `studio_unavailable` | 503 | 개발실 중계 불가 | 개발실 연결 확인 |
+| `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령 포함) | 목록 다시 확인 |
+| `studio_unavailable` | 503 | 개발실 중계 불가(개발 작업은 `details.reason`에 개발 준비 상태) | 개발실 연결 확인 |
 | `hermes_unavailable` | 503 | 플러그인이 Hermes 표준 API·세션에 연결 못 함 | 서버 연결 문제 |
 | `hermes_error` | 502 | Hermes가 오류로 응답 | 서버 오류 |
 | `db_unavailable` | 503 | 플러그인 DB를 열 수 없음 | 서버 오류 |
@@ -1028,6 +1031,9 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | `plugin/studio-connections-delete-error.json` | http | false | 연결 철회 연동 불가 |
 | `plugin/studio-jobs-post-ok.json` | http | false | 개발 작업 생성 성공 |
 | `plugin/studio-jobs-post-error.json` | http | false | 개발 작업 연동 불가 |
+| `plugin/studio-jobs-post-list-chat.json` | http | false | 개발 준비 안 됨: 목록의 readiness와 대화 모드 작업 |
+| `plugin/studio-jobs-post-create-chat.json` | http | false | 개발 준비 안 됨: 대화 모드 작업 생성 |
+| `plugin/studio-jobs-post-not-ready.json` | http | false | 개발 전용 명령을 대화 모드 작업에 보냄(409) |
 | `plugin/studio-jobs-push-post-ok.json` | http | false | 확인된 푸시 실행 성공 |
 | `plugin/studio-jobs-push-post-error.json` | http | false | 확인된 푸시 연동 불가 |
 | `plugin/agent-toolset-put-invalid.json` | http | false | Hermes 목록에 없는 툴셋 이름(400 invalid_value, details.field name) |

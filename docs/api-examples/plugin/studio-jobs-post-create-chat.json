@@ -1,0 +1,54 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "create",
+      "request_id": "req_example_2",
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "Paseo 설치 문의",
+      "prompt": "Paseo는 어떻게 설치해?",
+      "model": null,
+      "reasoning": null
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_2",
+      "request_id": "req_example_2",
+      "revision": 0,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "Paseo 설치 문의",
+      "preview": "Paseo는 어떻게 설치해?",
+      "state": "running",
+      "busy": true,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "pause",
+        "cancel"
+      ],
+      "model": null,
+      "reasoning": null,
+      "models": [],
+      "usage": null,
+      "session": null,
+      "workflow": null,
+      "conflict": null,
+      "mode": "chat",
+      "topic_id": "topic_example_1",
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  }
+}

@@ -60,6 +60,8 @@
       "session": "session_example_1",
       "workflow": null,
       "conflict": null,
+      "mode": "develop",
+      "topic_id": null,
       "updated_at": "2026-01-01T00:00:00Z"
     },
     "push": {

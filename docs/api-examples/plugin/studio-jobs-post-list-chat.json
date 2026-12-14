@@ -1,0 +1,55 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "list",
+      "developer": "dev"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "job_id": "job_example_2",
+        "request_id": "req_example_2",
+        "revision": 1,
+        "developer": "dev",
+        "beneficiary": "helper",
+        "target": "tool",
+        "title": "Paseo 설치 문의",
+        "preview": "Paseo는 어떻게 설치해?",
+        "state": "waiting",
+        "busy": false,
+        "completed": false,
+        "capabilities": [
+          "status",
+          "message",
+          "complete",
+          "cancel"
+        ],
+        "model": null,
+        "reasoning": null,
+        "models": [],
+        "usage": null,
+        "session": null,
+        "workflow": null,
+        "conflict": null,
+        "mode": "chat",
+        "topic_id": "topic_example_1",
+        "updated_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "models": [],
+    "readiness": {
+      "state": "paseo_missing",
+      "message": "Paseo가 설치되어 있지 않아 일반 대화로 도와드려요.",
+      "guide_url": "https://paseo.sh/download"
+    }
+  }
+}
