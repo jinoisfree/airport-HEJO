@@ -8,10 +8,15 @@ struct ComposerState: Equatable {
     /// 설정을 읽어 온 직원. 받는 직원이 바뀌면 다시 읽는다.
     var profile: String?
     var settings: AgentSettings?
+    var profileConfig: AgentConfig?
     var models: ModelList?
     var context: AgentContext?
     /// 설정·모델·컨텍스트를 읽지 못했을 때의 안내(값은 이전 것을 그대로 둔다).
     var failure: String?
+
+    var selection: AgentSelectionDisplay {
+        AgentSelectionDisplay(settings: settings, profileConfig: profileConfig, models: models)
+    }
 }
 
 /// 화면 전체에 겹쳐 뜨는 입력 카드.
@@ -45,11 +50,13 @@ struct CrewManagerState: Equatable {
 
 /// 직원 정보 팝오버(C8)가 보여 줄 내용과 불러오는 상태.
 struct AgentInfoPanel: Equatable {
+    let requestID = UUID()
     enum Phase: Equatable { case loading, loaded, failed(String) }
     var profile: String
     var phase: Phase = .loading
     var info: AgentInfo?
     var settings: AgentSettings?
+    var profileConfig: AgentConfig?
 }
 
 /// GATES 검색(G4) 상태. 불러온 목록만 걸러 보이므로 요청이 나가지 않는다.
@@ -169,6 +176,7 @@ final class TerminalModel {
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
+    @ObservationIgnored private var modelReadGeneration = 0
     /// 고객 카드 버튼 재시도가 같은 `client_message_id`를 쓰게 하는 주제별 추적기(성공하면 지운다).
     @ObservationIgnored private var cardButtonTrackers: [String: SubmissionTracker] = [:]
     /// 터미널 창 닫기(T2). 창 컨트롤러가 닫기 동작을 건다(없으면 아무 일도 없다).
@@ -189,6 +197,7 @@ final class TerminalModel {
     @ObservationIgnored private let settingsDefaults: UserDefaults
     @ObservationIgnored private let settingsCenter: NotificationCenter
     @ObservationIgnored nonisolated(unsafe) private var settingsObserver: (any NSObjectProtocol)?
+    @ObservationIgnored nonisolated(unsafe) private var agentConfigObserver: (any NSObjectProtocol)?
     /// 설정이 바뀔 때마다 올라간다. 화면이 `chatPreferences`·`isMotionReduced(system:)`를 읽으면 이 값을 함께 관찰해 다시 그려진다.
     private(set) var settingsRevision = 0
 
@@ -209,6 +218,13 @@ final class TerminalModel {
                 Task { @MainActor [weak self] in self?.settingsRevision += 1 }
             }
         }
+        agentConfigObserver = settingsCenter.addObserver(forName: .hejoAgentConfigDidChange, object: nil, queue: nil) { [weak self] notice in
+            guard let profile = notice.userInfo?[AgentConfigChangeNotice.profileKey] as? String else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.composer.profile == profile else { return }
+                await self.reloadComposerModels()
+            }
+        }
         // 읽을 때마다 지금의 연결을 쓴다(다시 연결·주소 변경으로 클라이언트가 바뀌어도 그대로 동작). 연결이 없으면 실패 → 조용히 0.
         beltUsage = BeltUsageStore(fetch: { [weak self] projectID, since in
             guard let plugin = await self?.pluginClient else { throw HejoError.unexpected("not connected") }
@@ -218,6 +234,7 @@ final class TerminalModel {
 
     deinit {
         if let settingsObserver { settingsCenter.removeObserver(settingsObserver) }
+        if let agentConfigObserver { settingsCenter.removeObserver(agentConfigObserver) }
     }
 
     // MARK: 설정 창 값(7단계 S13–S16·S5)
@@ -562,6 +579,7 @@ final class TerminalModel {
                 await MainActor.run { if self?.selectedTopicID == id { self?.fallbackTopic = topic } }
             }
         }
+        composer = ComposerState()
         composerKey = nil
     }
 
@@ -919,11 +937,17 @@ final class TerminalModel {
 
     /// 입력창이 가리키는 직원(받는 직원)이 바뀌었거나 주제가 바뀌었다. 모델·추론·허용·컨텍스트를 다시 읽는다.
     func composerTargetChanged(profile: String?) {
-        guard let clients, let topicID = selectedTopicID, let profile else { return }
+        guard let clients, let topicID = selectedTopicID, let profile else {
+            composerTask?.cancel()
+            composerKey = nil
+            composer = ComposerState()
+            return
+        }
         let key = topicID + "|" + profile
         guard key != composerKey else { return }
         composerKey = key
         composerTask?.cancel()
+        modelReadGeneration += 1
         composer = ComposerState(profile: profile)
         composerTask = Task { @MainActor [weak self] in
             let plugin = clients.plugin
@@ -931,23 +955,32 @@ final class TerminalModel {
             async let settings = Self.attempt { try await plugin.settings(topicID: topicID, profile: profile) }
             async let models = Self.fetchModels(plugin, profile: profile)
             async let context = Self.attempt { try await plugin.context(topicID: topicID, profile: profile) }
-            let (s, m, c) = await (settings, models, context)
-            guard let self, !Task.isCancelled, self.composerKey == key else { return }
+            async let config = try? await plugin.agentConfig(profile: profile)
+            let (s, m, c, defaults) = await (settings, models, context, config)
+            guard let self, !Task.isCancelled, self.composerKey == key, self.composer.profile == profile else { return }
             if case .failure(let error) = s { failure = error.description }
-            if case .failure(let error) = m, failure == nil { failure = error.description }
+            // 초기 요청보다 먼저 완료된 재조회 결과를 보존한다.
+            if case .failure(let error) = m, failure == nil, self.composer.models == nil { failure = error.description }
             self.composer = ComposerState(
-                profile: profile, settings: try? s.get(), models: try? m.get(), context: try? c.get(), failure: failure)
+                profile: profile, settings: try? s.get(), profileConfig: self.composer.profileConfig ?? defaults,
+                models: self.composer.models ?? (try? m.get()), context: try? c.get(), failure: failure)
         }
     }
 
-    /// 지금 입력창 직원의 모델 목록을 다시 읽는다(선택 창을 열 때마다). 읽는 동안에는 앞 목록을 그대로 둔다.
+    /// 선택 창을 열거나 직원 설정이 바뀌면 목록과 기본값을 함께 읽는다. 각 요청이 실패하면 해당 사본을 보존한다.
     /// 성공하면 `composer.models`를 바꿔 `composerModelCatalog`(분류·⌘/ 대상)가 새 목록으로 다시 계산되고 `true`.
     /// 실패하거나, 읽는 사이 입력창 대상(주제·직원)이 바뀌었거나, 읽을 대상이 없으면 앞 목록을 그대로 두고 `false`.
     @discardableResult
     func reloadComposerModels() async -> Bool {
         guard let plugin = clients?.plugin, let profile = composer.profile, let key = composerKey else { return false }
-        let result = await Self.fetchModels(plugin, profile: profile)
-        guard composerKey == key, composer.profile == profile, case .success(let list) = result else { return false }
+        modelReadGeneration += 1
+        let generation = modelReadGeneration
+        async let models = Self.fetchModels(plugin, profile: profile)
+        async let config = try? await plugin.agentConfig(profile: profile)
+        let (result, defaults) = await (models, config)
+        guard composerKey == key, composer.profile == profile, generation == modelReadGeneration else { return false }
+        if let defaults { composer.profileConfig = defaults }
+        guard case .success(let list) = result else { return false }
         composer.models = list
         return true
     }
@@ -1155,7 +1188,7 @@ final class TerminalModel {
     /// 모델 목록을 아직 읽지 못했으면 `nil`.
     var composerModelCatalog: ModelCatalog? {
         guard let list = composer.models else { return nil }
-        return ModelCatalog(list: list, current: composer.settings?.model.value ?? list.current)
+        return ModelCatalog(list: list, current: composer.selection.model)
     }
 
     /// ⌘/: 다음 최신 모델. 보이는 최신 모델이 둘 미만이면 아무것도 하지 않는다(`PUT` 없음).
@@ -1452,19 +1485,22 @@ final class TerminalModel {
     /// 직원 카드를 눌렀다: 정보 팝오버를 열고 `GET /agents/{profile}`와 이 주제의 설정을 읽는다.
     func showAgentInfo(profile: String) async {
         guard let plugin = clients?.plugin else { return }
-        agentInfoPanel = AgentInfoPanel(profile: profile)
+        let panel = AgentInfoPanel(profile: profile)
+        agentInfoPanel = panel
+        async let config = plugin.agentConfig(profile: profile)
         let topicID = selectedTopicID
         let info = await Self.attempt { try await plugin.agentInfo(profile: profile) }
         var settings: Result<AgentSettings, HejoError>?
         if let topicID { settings = await Self.attempt { try await plugin.settings(topicID: topicID, profile: profile) } }
-        guard agentInfoPanel?.profile == profile else { return }
+        let defaults = try? await config
+        guard agentInfoPanel?.requestID == panel.requestID else { return }
+        agentInfoPanel?.profileConfig = defaults
+        agentInfoPanel?.settings = try? settings?.get()
         switch info {
         case .success(let value):
             agentInfoPanel?.info = value
-            agentInfoPanel?.settings = try? settings?.get()
             agentInfoPanel?.phase = .loaded
         case .failure(let error):
-            agentInfoPanel?.settings = try? settings?.get()
             agentInfoPanel?.phase = .failed(TerminalErrorText.text(error))
         }
     }
@@ -1476,7 +1512,8 @@ final class TerminalModel {
         guard let panel = agentInfoPanel else { return nil }
         return AgentInfoSummary.make(
             member: crew.first { $0.profile == panel.profile }, info: panel.info, settings: panel.settings,
-            models: composer.profile == panel.profile ? composer.models : nil, workspacePath: selectedProject?.workspacePath ?? "")
+            profileConfig: panel.profileConfig, models: composer.profile == panel.profile ? composer.models : nil,
+            workspacePath: selectedProject?.workspacePath ?? "")
     }
 
     // MARK: 메시지 동작(H6·H7·H8)

@@ -1,5 +1,10 @@
 import SwiftUI
 
+enum StudioOptionLabel {
+    static func model(_ id: String) -> String { ModelCatalog.displayName(for: id) }
+    static func reasoning(_ value: String) -> String { ReasoningName.display(value) }
+}
+
 struct StudioDevelopmentView: View {
     @ObservedObject var model: AgentSettingsModel
     private let helper = StudioHelperExecutor()
@@ -116,12 +121,12 @@ struct StudioDevelopmentView: View {
             Text("비밀번호, 인증 정보, 고객 정보는 입력하지 마세요.").font(.caption)
             Picker("개발 모델", selection: $room.options.model) {
                 if helper.models.isEmpty { Text("연동 불가").tag("") }
-                ForEach(helper.models, id: \.self) { Text($0) }
+                ForEach(helper.models, id: \.self) { Text(StudioOptionLabel.model($0)).tag($0) }
             }
             .studioControl("settings.studio.model", "개발 모델")
             Picker("추론 단계", selection: $room.options.reasoning) {
                 if helper.reasoningLevels.isEmpty { Text("연동 불가").tag("") }
-                ForEach(helper.reasoningLevels, id: \.self) { Text($0) }
+                ForEach(helper.reasoningLevels, id: \.self) { Text(StudioOptionLabel.reasoning($0)).tag($0) }
             }
             .studioControl("settings.studio.reasoning", "추론 단계")
             Picker("개발 권한", selection: $room.options.mode) {

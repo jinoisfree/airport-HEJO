@@ -281,6 +281,8 @@ private final class ModelListPhase: @unchecked Sendable {
 
         phase.value = 1
         #expect(await m.reloadComposerModels())
+        // AC-11: 최초 읽기와 목록 재조회에서 직원 설정도 각각 한 번 읽는다.
+        #expect(h.server.sent("GET", "/agents/atlas/config").count == 2)
         #expect(h.server.sent("GET", "/models").last?.query["agent"] == "atlas")
         #expect(m.composer.models?.models.map(\.id) == ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5"])
         let catalog = m.composerModelCatalog

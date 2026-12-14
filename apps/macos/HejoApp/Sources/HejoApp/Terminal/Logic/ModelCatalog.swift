@@ -5,16 +5,13 @@ import HejoCore
 /// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
 ///
 /// - 제공자 계열: Hermes 제공자 식별자(slug)만 보고 정한다(`Provider.family(of:)` 한 곳).
-///   - Claude 계열: `anthropic`이거나, `claude`이거나 `claude-`로 시작한다.
-///   - Codex 계열: `openai-codex`이거나, `codex`이거나 `codex-`로 시작한다.
-///   - 그 밖은 보이지 않는다. 모델 ID로는 정하지 않는다(여러 회사 모델을 섞어 주는 중개 제공자를 한 계열로 잘못 넣지 않으려고).
+///   - Claude는 anthropic, Codex는 openai-codex만 받는다. 모델 ID로 제공자를 추정하지 않는다.
 /// - 구역마다 제공자는 하나: 한 계열의 제공자가 여럿이면 그중 하나의 모델만 보인다. 고르면 그 제공자 slug가 모델 ID와 함께 간다.
 ///   1. 현재 모델의 제공자가 그 계열이고 목록에 있으면 그 제공자(이름이 같은 모델이 있어도 직원을 다른 제공자로 옮기지 않는다).
 ///   2. 아니면(현재가 다른 계열·모름·목록에 없음) 그 계열에서 모델을 가장 많이 준 제공자, 개수가 같으면 Hermes 목록에 먼저 나온 제공자.
 /// - 구역 순서는 Claude, Codex이고 모델이 없는 구역은 없다.
 /// - 최신·이전: 구역 제공자 안에서 같은 계열(`VersionKey`) 중 버전이 가장 큰 하나가 최신, 나머지는 이전이다.
-/// - 표시 이름: `claude-<계열>-<a>-<b>` → `<계열> a.b`, `gpt-<a.b>[-<꼬리>]` → `GPT-a.b <꼬리>`. 끝의 `[...]` 변형 표시는
-///   떼고 이름을 지은 뒤 그대로 붙인다(`claude-sonnet-5-5[1m]` → `Sonnet 5.5 [1m]`). 그 밖(별칭 `sonnet` 등)은 ID 그대로.
+/// - 표시 이름은 계열·버전·별칭을 읽고 날짜는 보조 글에만 쓴다. 규칙 밖은 ID 그대로다.
 ///
 /// 앱은 모델 이름·버전을 적어 두지 않는다. 목록이 바뀌면 이 값을 새로 만들면 분류도 새로 계산된다.
 struct ModelCatalog: Equatable, Sendable {
@@ -33,9 +30,19 @@ struct ModelCatalog: Equatable, Sendable {
 
         /// Hermes 제공자 slug의 계열. 어느 계열도 아니면 `nil`. 규칙은 타입 설명에 있다.
         static func family(of slug: String) -> Provider? {
-            if slug == "anthropic" || slug == "claude" || slug.hasPrefix("claude-") { return .claude }
-            if slug == "openai-codex" || slug == "codex" || slug.hasPrefix("codex-") { return .codex }
-            return nil
+            switch slug {
+            case "anthropic": .claude
+            case "openai-codex": .codex
+            default: nil
+            }
+        }
+    }
+
+    static func providerLabel(for slug: String) -> String {
+        switch Provider.family(of: slug) {
+        case .claude: "Claude 구독"
+        case .codex: "ChatGPT 구독"
+        case nil: slug
         }
     }
 
@@ -69,7 +76,7 @@ struct ModelCatalog: Equatable, Sendable {
         var agentRef: AgentModelRef { AgentModelRef(provider: ref.provider, id: ref.id) }
         /// 줄의 이름(규칙 밖 ID는 그대로).
         var displayName: String { ModelCatalog.displayName(for: ref.id) }
-        /// 줄의 흐린 보조 글: 모델 ID와, 알 때만 문맥 한도(`claude-x-1-2 · 200K`).
+        /// 날짜 꼬리와 문맥 한도 중 알려진 것만 표시한다.
         var subtitle: String { ModelCatalog.subtitle(id: ref.id, contextWindow: contextWindow) }
 
         /// 검색어가 표시 이름이나 ID에 대소문자 구분 없이 들어 있으면 참. 빈 검색어(공백만 포함)는 모두 참.
@@ -120,7 +127,7 @@ struct ModelCatalog: Equatable, Sendable {
         }
     }
 
-    /// 입력창: 플러그인 `GET /models?agent=`의 목록. `current`는 설정의 값이 있으면 그것, 없으면 `list.current`를 넘긴다.
+    /// 입력창의 주제 지정 모델이나 직원 기본 모델을 현재 모델로 받는다.
     init(list: ModelList, current: ModelRef?) {
         self.init(sources: list.models.map { Source(provider: $0.provider, id: $0.id, contextWindow: $0.contextWindow) }, current: current)
     }
@@ -172,14 +179,9 @@ struct ModelCatalog: Equatable, Sendable {
         return current
     }
 
-    /// 고를 수 없는 맨 위 줄의 글(`현재: <ID>`). 해당 없으면 `nil`.
-    var outsideCurrentLine: String? { outsideCurrent.map { "현재: " + $0.id } }
+    var outsideCurrentLine: String? { outsideCurrent.map { "현재: " + Self.displayName(for: $0.id) } }
 
-    /// 칩에 보일 이름: 보이는 모델이면 표시 이름, 아니면 ID 그대로. 현재 모델을 모르면 `nil`.
-    var currentTitle: String? {
-        if let currentEntry { return currentEntry.displayName }
-        return current?.id
-    }
+    var currentTitle: String? { current.map { Self.displayName(for: $0.id) } }
 
     /// 현재 모델이 이전 모델인 구역의 제공자(그 구역은 펼친 채로 연다). 해당 없으면 `nil`.
     var expandedProviderForCurrent: Provider? {
@@ -210,9 +212,8 @@ struct ModelCatalog: Equatable, Sendable {
     /// 표시 이름. 규칙에 맞지 않으면 ID 그대로(이름을 지어내지 않는다).
     static func displayName(for id: String) -> String {
         let (base, variant) = splitVariant(id)
-        guard let variant else { return baseDisplayName(for: id) }
-        let name = baseDisplayName(for: String(base))
-        return name == String(base) ? id : name + " " + variant
+        guard let name = baseDisplayName(for: splitDate(base).base) else { return id }
+        return name + (variant.map { " " + $0 } ?? "")
     }
 
     /// 끝의 `[...]` 변형 표시를 뗀 ID와 그 표시. 없으면 `(id, nil)`.
@@ -221,24 +222,37 @@ struct ModelCatalog: Equatable, Sendable {
         return (id[..<match.range.lowerBound], String(id[match.range]))
     }
 
-    private static func baseDisplayName(for id: String) -> String {
-        // 꼴: claude-<영문 계열>-<a>-<b>. a·b는 짧은 숫자만(8자리 날짜를 버전으로 읽지 않는다).
-        if let match = id.wholeMatch(of: /claude-([A-Za-z]+)-(\d{1,3})-(\d{1,3})/) {
-            return capitalizedFirst(String(match.1)) + " " + match.2 + "." + match.3
-        }
-        // 꼴: gpt-<a.b>[-<영문으로 시작하는 꼬리>].
-        if let match = id.wholeMatch(of: /gpt-(\d+\.\d+)(?:-([A-Za-z][A-Za-z0-9-]*))?/) {
-            let base = "GPT-" + match.1
-            guard let tail = match.2 else { return base }
-            return base + " " + capitalizedFirst(String(tail))
-        }
-        return id
+    fileprivate static func splitDate(_ base: Substring) -> (base: Substring, date: String?) {
+        guard let match = base.firstMatch(of: /[-_.](\d{8})$/) else { return (base, nil) }
+        return (base[..<match.range.lowerBound], String(match.1))
     }
 
-    /// 보조 글: ID, 그리고 알 때만 `· 200K` 모양의 문맥 한도.
+    private static func baseDisplayName(for id: Substring) -> String? {
+        if id.wholeMatch(of: /[A-Za-z]+/) != nil { return id.capitalized }
+        if let match = id.wholeMatch(of: /claude-([A-Za-z]+)-([0-9]{1,3}(?:-[0-9]{1,3})*)/) {
+            return match.1.capitalized + " " + match.2.replacingOccurrences(of: "-", with: ".")
+        }
+        if let match = id.wholeMatch(of: /claude-([0-9]{1,3}(?:-[0-9]{1,3})*)-([A-Za-z]+)/) {
+            return match.2.capitalized + " " + match.1.replacingOccurrences(of: "-", with: ".")
+        }
+        if let match = id.wholeMatch(of: /gpt-([0-9]{1,3}(?:\.[0-9]{1,3})*[a-z]?)(?:-([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z][A-Za-z0-9]*)*))?/) {
+            let version = "GPT-" + String(match.1)
+            guard let tail = match.2 else { return version }
+            return version + " " + tail.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+        if id.wholeMatch(of: /codex(?:-[A-Za-z][A-Za-z0-9]*)+/) != nil {
+            return id.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+        return nil
+    }
+
     static func subtitle(id: String, contextWindow: Int?) -> String {
-        guard let contextWindow, contextWindow > 0 else { return id }
-        return id + " · " + TerminalFormat.tokens(contextWindow)
+        var parts: [String] = []
+        if let date = splitDate(splitVariant(id).base).date {
+            parts.append("\(date.prefix(4)).\(date.dropFirst(4).prefix(2)).\(date.suffix(2))")
+        }
+        if let contextWindow, contextWindow > 0 { parts.append(TerminalFormat.tokens(contextWindow)) }
+        return parts.joined(separator: " · ")
     }
 
     /// 한 제공자 안의 ID 목록에서 최신인 위치들.
@@ -252,10 +266,6 @@ struct ModelCatalog: Equatable, Sendable {
         return Set(best.values)
     }
 
-    private static func capitalizedFirst(_ text: String) -> String {
-        guard let first = text.first else { return text }
-        return first.uppercased() + text.dropFirst()
-    }
 }
 
 /// 모델 ID 하나의 계열·버전·날짜 꼬리.
@@ -271,12 +281,7 @@ struct VersionKey: Equatable {
 
     init(_ id: String) {
         let (base, variant) = ModelCatalog.splitVariant(id)
-        var rest = base
-        var date: String?
-        if let match = base.firstMatch(of: /[-_.](\d{8})$/) {
-            date = String(match.1)
-            rest = base[..<match.range.lowerBound]
-        }
+        let (rest, date) = ModelCatalog.splitDate(base)
         var version: [Int] = []
         var family = ""
         var cursor = rest.startIndex

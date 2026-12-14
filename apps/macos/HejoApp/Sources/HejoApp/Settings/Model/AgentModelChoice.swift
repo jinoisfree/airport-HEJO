@@ -8,6 +8,11 @@ enum AgentModelChoiceText {
     static let previousSection = "이전 모델"
     /// Hermes가 모델을 줬지만 Claude·Codex 것이 하나도 없을 때 선택 상자 대신 보이는 한 줄.
     static let noTwoProviders = "Claude·Codex 모델이 없습니다"
+
+    static func currentLine(_ model: AgentModelRef?) -> String {
+        guard let model else { return "지금: 프로필 기본" }
+        return "지금: \(ModelCatalog.displayName(for: model.id)) · \(ModelCatalog.providerLabel(for: model.provider))"
+    }
 }
 
 struct AgentModelChoice: Equatable {
@@ -55,13 +60,13 @@ struct AgentModelChoice: Equatable {
             .filter { !$0.entries.isEmpty }
     }
 
-    /// 현재 모델이 보이는 목록 밖이면 선택 상자 맨 위의 고를 수 없는 줄(`현재: <ID>`)과 그 항목.
+    /// 현재 모델이 보이는 목록 밖이면 선택 상자 맨 위의 고를 수 없는 줄과 그 항목.
     var outsideLine: String? { catalog.outsideCurrentLine }
     var outsideTag: Tag? {
         catalog.outsideCurrent.map { .outside(AgentModelRef(provider: $0.provider, id: $0.id)) }
     }
 
-    /// 선택 상자에 표시될 값. 현재 모델이 보이면 그 줄, 밖이면 `현재: <ID>` 줄, 모르면 첫 줄.
+    /// 선택 상자에 표시될 값. 현재 모델이 보이면 그 줄, 밖이면 `현재: <표시 이름>` 줄, 모르면 첫 줄.
     var selection: Tag? {
         if let entry = catalog.currentEntry { return .model(entry.agentRef) }
         if let outsideTag { return outsideTag }

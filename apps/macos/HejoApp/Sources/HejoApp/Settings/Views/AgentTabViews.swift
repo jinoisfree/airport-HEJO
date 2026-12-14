@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct AgentReasoningOption {
+    let tag: String
+    var title: String { tag.isEmpty ? ReasoningName.hermesDefault : ReasoningName.display(tag) }
+
+    static func options(current: String?) -> [Self] {
+        var values = ReasoningChoices.all
+        let selected = current ?? ""
+        if !values.contains(selected) { values.insert(selected, at: 0) }
+        return values.map { Self(tag: $0) }
+    }
+}
+
 /// 직원별 요청이 끝나기 전에 다른 직원의 설정을 읽거나 변경하지 않는다.
 @MainActor
 final class EmployeeSettingsActivity: ObservableObject {
@@ -377,7 +389,7 @@ struct AgentsTabView: View {
 
     @ViewBuilder private func defaults(_ config: SettingsAgentConfig) -> some View {
         SettingsCard("기본 모델") {
-            Text("지금: " + (config.model.map { "\($0.provider) / \($0.id)" } ?? "프로필 기본"))
+            Text(AgentModelChoiceText.currentLine(config.model))
             let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
             VStack(alignment: .leading) {
                 switch choice.mode {
@@ -418,10 +430,9 @@ struct AgentsTabView: View {
             Picker("추론 단계", selection: Binding(
                 get: { config.reasoning ?? "" },
                 set: { value in activity.run { await model.setReasoning(value) } })) {
-                if config.reasoning == nil || !ReasoningChoices.all.contains(config.reasoning ?? "") {
-                    Text(config.reasoning ?? "프로필 기본").tag(config.reasoning ?? "")
+                ForEach(AgentReasoningOption.options(current: config.reasoning), id: \.tag) { option in
+                    Text(option.title).tag(option.tag)
                 }
-                ForEach(ReasoningChoices.all, id: \.self) { Text($0).tag($0) }
             }
             .settingsAnchor(.reasoning)
             if config.reasoning != nil && config.reasoningClearable {

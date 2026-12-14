@@ -3,6 +3,16 @@ import Testing
 
 @MainActor
 @Suite struct EmployeeSettingsViewTests {
+    @Test func reasoningPickerUsesFullNamesAndOriginalTags() {
+        let options = AgentReasoningOption.options(current: "xhigh")
+        #expect(options.map(\.tag) == ["none", "minimal", "low", "medium", "high", "xhigh"])
+        #expect(options.map(\.title) == ["추론 끔", "Minimal", "Low", "Medium", "High", "Extra High"])
+        let missing = AgentReasoningOption.options(current: nil).first
+        #expect(missing?.title == "Hermes 기본" && missing?.tag == "")
+        let extra = AgentReasoningOption.options(current: "ultra").first
+        #expect(extra?.title == "Ultra" && extra?.tag == "ultra")
+    }
+
     @Test func listFailureInvalidatesSelectionButLateFailureCannotClearANewerProfile() async throws {
         let api = FakeSettingsAPI(configs: ["mira": FakeSettingsAPI.sampleConfig(), "writer": FakeSettingsAPI.sampleConfig()])
         let model = AgentSettingsModel(api: api, confirmation: MockConfirmation())

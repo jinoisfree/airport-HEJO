@@ -145,6 +145,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     var formatGuideWriteFailure: SettingsAPIError?
     /// `PUT /agents/{profile}/config`가 실패하는 경우(요청은 기록되고 값은 그대로).
     var agentConfigWriteFailure: SettingsAPIError?
+    var agentConfigReadFailure: SettingsAPIError?
     var agentListOverride: (@Sendable () async throws -> [SettingsAgentSummary])?
     private var archived: [ArchivedTopic]
     private var requestLog: [String] = []
@@ -188,6 +189,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
 
     func agentConfig(profile: String) async throws -> SettingsAgentConfig {
         log("GET /agents/\(profile)/config")
+        if let agentConfigReadFailure { throw agentConfigReadFailure }
         return try lock.withLock {
             guard let config = configs[profile] else { throw SettingsAPIError.profileNotFound }
             return config

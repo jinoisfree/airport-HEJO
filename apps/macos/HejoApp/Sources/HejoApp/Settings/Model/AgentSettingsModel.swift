@@ -21,6 +21,7 @@ enum AgentSettingsText {
 final class AgentSettingsModel: ObservableObject {
     private let api: any SettingsServerAPI
     private let confirmation: any ConfirmationPrompting
+    private let center: NotificationCenter
 
     @Published private(set) var agents: [SettingsAgentSummary] = []
     @Published private(set) var profile: String?
@@ -33,9 +34,11 @@ final class AgentSettingsModel: ObservableObject {
     var studioConsent: StudioConsentSession? { studioConsentProvider() }
 
     init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting,
+         center: NotificationCenter = .default,
          studioConsentProvider: (@MainActor () -> StudioConsentSession?)? = nil) {
         self.api = api
         self.confirmation = confirmation
+        self.center = center
         self.studioConsentProvider = studioConsentProvider ?? { nil }
     }
 
@@ -137,6 +140,8 @@ final class AgentSettingsModel: ObservableObject {
                 guard ok else { await reread(profile); message = nil; return false }
                 _ = try await api.updateAgentConfig(profile: profile, update: update, confirm: true)
             }
+            center.post(name: .hejoAgentConfigDidChange, object: nil,
+                        userInfo: [AgentConfigChangeNotice.profileKey: profile])
             let fresh = try await api.agentConfig(profile: profile)
             guard token == selection else { return false }
             config = fresh

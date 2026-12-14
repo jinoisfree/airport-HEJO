@@ -40,12 +40,13 @@ struct ComposerPickerRow: Equatable, Identifiable {
         var title: String
         var subtitle: String
         var isCurrent: Bool
+        var accessibilityLabel: String { subtitle.isEmpty ? title : title + ", " + subtitle }
     }
 
     enum Kind: Equatable {
         /// 구역 이름(흐린 글, 고를 수 없음).
         case section(String)
-        /// 두 제공자 밖의 현재 모델(`현재: <ID>`, 고를 수 없음).
+        /// 목록 밖의 현재 모델(고를 수 없음).
         case outsideCurrent(String)
         /// 고를 수 있는 값.
         case option(Option)
@@ -162,16 +163,15 @@ struct ComposerChip: Equatable {
     /// Hermes가 지원하지 않아 적용되지 않은 항목의 표시(저장은 됨).
     static func unappliedMark(_ applied: Bool?) -> String { applied == false ? " (미적용)" : "" }
 
-    /// 모델 칩: 보이는 모델이면 제공자 기호와 표시 이름, 두 제공자 밖이면 ID 그대로.
-    static func model(catalog: ModelCatalog?, settings: AgentSettings?) -> ComposerChip {
-        let title = catalog?.currentTitle ?? settings?.model.value?.id ?? "모델"
+    static func model(catalog: ModelCatalog?, composer: ComposerState) -> ComposerChip {
+        let title = composer.selection.modelTitle
         let glyph: ComposerGlyph = catalog?.currentEntry.map { .provider($0.provider) } ?? .otherModel
-        return ComposerChip(glyph: glyph, title: title + unappliedMark(settings?.model.applied), help: "AI 모델 (⌘/ 로 순환)")
+        return ComposerChip(glyph: glyph, title: title + unappliedMark(composer.settings?.model.applied), help: "AI 모델 (⌘/ 로 순환)")
     }
 
-    static func reasoning(settings: AgentSettings?) -> ComposerChip {
+    static func reasoning(composer: ComposerState) -> ComposerChip {
         ComposerChip(
-            glyph: .reasoning, title: (settings?.reasoning.value?.rawValue ?? "기본") + unappliedMark(settings?.reasoning.applied),
+            glyph: .reasoning, title: composer.selection.reasoningTitle + unappliedMark(composer.settings?.reasoning.applied),
             help: "추론 능력 (⌘⇧/ 로 순환)")
     }
 
@@ -213,8 +213,8 @@ final class ComposerPickerSession {
     /// 화면이 쓰는 모델 목록(입력창 모델의 목록 그대로).
     var catalog: ModelCatalog? { model.composerModelCatalog }
 
-    var modelChip: ComposerChip { ComposerChip.model(catalog: catalog, settings: model.composer.settings) }
-    var reasoningChip: ComposerChip { ComposerChip.reasoning(settings: model.composer.settings) }
+    var modelChip: ComposerChip { ComposerChip.model(catalog: catalog, composer: model.composer) }
+    var reasoningChip: ComposerChip { ComposerChip.reasoning(composer: model.composer) }
     var permissionChip: ComposerChip { ComposerChip.permission(settings: model.composer.settings) }
 
     /// 지금 열린 선택 창의 줄. 닫혀 있으면 빈 배열.
@@ -398,7 +398,9 @@ struct ComposerPickerView: View {
                 HStack(spacing: 8) {
                     ComposerGlyphView(glyph: option.glyph, size: 13).frame(width: 16)
                     Text(option.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Text(option.subtitle).font(.system(size: 11)).foregroundStyle(palette.composerDim).lineLimit(1)
+                    if !option.subtitle.isEmpty {
+                        Text(option.subtitle).font(.system(size: 11)).foregroundStyle(palette.composerDim).lineLimit(1)
+                    }
                     Spacer(minLength: 4)
                     if option.isCurrent { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
                 }
@@ -408,7 +410,7 @@ struct ComposerPickerView: View {
             }
             .buttonStyle(.hejo(.row))
             .onHover { if $0 { session.highlight(row.id) } }
-            .accessibilityLabel(option.title + ", " + option.subtitle)
+            .accessibilityLabel(option.accessibilityLabel)
             .accessibilityAddTraits(option.isCurrent ? .isSelected : [])
         case .previousToggle(_, let title, let expanded):
             Button { session.activate(row) } label: {

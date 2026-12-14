@@ -608,6 +608,7 @@ enum RepositoryFiles {
         let m = h.model
         await m.perform(.showAgentInfo(profile: "atlas"))
         #expect(h.server.sent("GET", "/agents/atlas").count == 1)
+        #expect(h.server.sent("GET", "/agents/atlas/config").count == 1) // AC-7
         #expect(h.server.sent("GET", "/topics/topic_a/agents/atlas/settings").count == 1)
         #expect(m.agentInfoPanel?.phase == .loaded)
         let summary = m.agentInfoSummary

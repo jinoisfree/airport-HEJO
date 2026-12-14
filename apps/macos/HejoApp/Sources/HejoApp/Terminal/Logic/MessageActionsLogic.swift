@@ -94,6 +94,30 @@ enum QuestionAnswers {
     }
 }
 
+/// 입력창과 직원 정보가 같은 우선순위로 보여 주는 모델과 추론.
+struct AgentSelectionDisplay {
+    let model: ModelRef?
+    let modelTitle: String
+    let reasoningTitle: String
+
+    init(settings: AgentSettings?, profileConfig: AgentConfig?, models: ModelList?) {
+        let override = settings?.model.value
+        model = override ?? profileConfig?.model ?? models?.current
+        if let model {
+            modelTitle = ModelCatalog.displayName(for: model.id) + (override == nil ? ReasoningName.defaultSuffix : "")
+        } else {
+            modelTitle = "모델"
+        }
+        if let level = settings?.reasoning.value {
+            reasoningTitle = level.rawValue
+        } else if let level = profileConfig?.reasoning, !level.isEmpty {
+            reasoningTitle = ReasoningName.display(level) + ReasoningName.defaultSuffix
+        } else {
+            reasoningTitle = ReasoningName.hermesDefault
+        }
+    }
+}
+
 /// 직원 정보 팝오버(C8) 글.
 struct AgentInfoSummary: Equatable {
     var name: String
@@ -112,18 +136,17 @@ struct AgentInfoSummary: Equatable {
     var workspacePath: String
 
     static func make(
-        member: Member?, info: AgentInfo?, settings: AgentSettings?, models: ModelList? = nil, workspacePath: String = ""
+        member: Member?, info: AgentInfo?, settings: AgentSettings?, profileConfig: AgentConfig?, models: ModelList?, workspacePath: String
     ) -> AgentInfoSummary {
         let profile = info?.profile ?? member?.profile ?? ""
         let name = [info?.displayName, member?.displayName].compactMap { $0 }.first { !$0.isEmpty } ?? profile
-        let modelRef = settings?.model.value ?? models?.current
-        let modelText = models?.models.first { $0.ref == modelRef }?.label ?? modelRef?.id ?? "기본"
+        let selection = AgentSelectionDisplay(settings: settings, profileConfig: profileConfig, models: models)
         return AgentInfoSummary(
             name: name,
             role: RoleLabel.text(for: info?.role ?? member?.role),
             status: member?.status.rawValue ?? "알 수 없음",
-            model: modelText,
-            reasoning: settings?.reasoning.value?.rawValue ?? "기본",
+            model: selection.modelTitle,
+            reasoning: selection.reasoningTitle,
             permission: (settings?.permission.value ?? .ask).rawValue,
             enabledToolsets: (info?.toolsets ?? []).filter { $0.enabled && $0.configured }.map(\.name),
             enabledSkills: (info?.skills ?? []).filter(\.enabled).map(\.name),

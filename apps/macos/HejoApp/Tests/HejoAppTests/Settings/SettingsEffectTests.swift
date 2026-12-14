@@ -5,6 +5,7 @@
 import AppKit
 import Foundation
 import HejoCore
+import os
 import Testing
 @testable import HejoApp
 
@@ -569,6 +570,55 @@ private func activity(_ kind: ActivityKind, name: String, context: String? = nil
     }
 
     // MARK: 직원·안전
+
+    // AC-11: 저장 성공마다 해당 직원 알림 한 번. 확인 거절과 저장 오류에는 보내지 않는다.
+    @Test func configNotificationsFollowSuccessfulWrites() async {
+        let center = NotificationCenter()
+        let profiles = OSAllocatedUnfairLock(initialState: [String]())
+        let observer = center.addObserver(forName: .hejoAgentConfigDidChange, object: nil, queue: nil) { note in
+            let profile = note.userInfo?[AgentConfigChangeNotice.profileKey] as? String
+            profiles.withLock { $0.append(profile ?? "") }
+        }
+        defer { center.removeObserver(observer) }
+        func received() -> [String] {
+            profiles.withLock { values in
+                defer { values.removeAll() }
+                return values
+            }
+        }
+        let api = FakeSettingsAPI(configs: ["atlas": FakeSettingsAPI.sampleConfig(), "nova": FakeSettingsAPI.sampleConfig()])
+        let prompt = MockConfirmation()
+        let model = AgentSettingsModel(api: api, confirmation: prompt, center: center)
+        await model.loadAgents()
+        #expect(received().isEmpty)
+        await model.setModel(AgentModelRef(provider: "anthropic", id: "claude-sonnet-5-5"))
+        #expect(received() == ["atlas"])
+        await model.setReasoning("xhigh")
+        #expect(received() == ["atlas"])
+        await model.clearReasoning()
+        #expect(received() == ["atlas"])
+
+        await model.select("nova")
+        prompt.answers = [false, true]
+        let expensive = AgentModelRef(provider: "openai", id: "gpt-expensive")
+        await model.setModel(expensive)
+        #expect(received().isEmpty)
+        await model.setModel(expensive)
+        #expect(received() == ["nova"])
+        api.agentConfigWriteFailure = .failed(message: "저장 실패")
+        await model.setReasoning("low")
+        #expect(model.message == "저장 실패")
+        #expect(received().isEmpty)
+
+        api.agentConfigWriteFailure = nil
+        await model.setApprovalMode(.manual)
+        #expect(received() == ["nova"])
+        // 저장 후 별도의 조회가 실패해도 저장 알림은 이미 전달돼야 한다.
+        api.agentConfigReadFailure = .failed(message: "조회 실패")
+        await model.setFormatGuide(true)
+        #expect(model.message == "조회 실패")
+        #expect(received() == ["nova"])
+    }
 
     // S18: 모델을 고르면 PUT이 나가고 다시 읽은 값이 바뀐다. 비싼 모델은 확인 질문 뒤 confirm: true로 다시 보낸다. 거절하면 그대로.
     @Test func S18_defaultModelUpdatesViaPutAndConfirmsExpensive() async throws {

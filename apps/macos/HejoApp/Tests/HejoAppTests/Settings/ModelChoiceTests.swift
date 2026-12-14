@@ -136,8 +136,26 @@ struct ModelChoiceTests {
         #expect(empty.mode == .directEntry)
     }
 
-    // 사고 재현(설정 창): 구독 제공자의 직원에게 Claude 줄을 고르면 구독 제공자 slug가 가고 `anthropic`은 보이지 않는다.
-    @Test func agentOnSubscriptionProviderNeverGetsAnthropic() {
+    // AC-4: 목록 밖 모델도 표시 이름을 쓰고 원래 참조를 유지한다.
+    @Test func outsideModelUsesDisplayNameWhenRecognized() {
+        for (id, name) in [("claude-sonnet-5-5", "Sonnet 5.5"), ("model-example-1", "model-example-1")] {
+            let current = AgentModelRef(provider: "example-provider", id: id)
+            let choice = AgentModelChoice(options: Self.mixed, current: current)
+            #expect(choice.outsideLine == "현재: \(name)")
+            #expect(choice.selection == .outside(current))
+        }
+    }
+
+    @Test func currentLineIncludesModelAndProviderNames() {
+        #expect(AgentModelChoiceText.currentLine(nil) == "지금: 프로필 기본")
+        for (provider, label) in [("anthropic", "Claude 구독"), ("openai-codex", "ChatGPT 구독"), ("example-provider", "example-provider")] {
+            let model = AgentModelRef(provider: provider, id: "claude-sonnet-5-5")
+            #expect(AgentModelChoiceText.currentLine(model) == "지금: Sonnet 5.5 · \(label)")
+        }
+    }
+
+    // AC-1: 앞부분만 같은 제공자는 현재 모델이어도 고를 수 없다.
+    @Test func customClaudeProviderCannotReplaceAnthropic() {
         let sub = "claude-subscription-example"
         let options = ModelOptions(current: nil, models: [
             Self.option("anthropic", "claude-sonnet-5-5"), Self.option("anthropic", "claude-opus-5-5"),
@@ -147,9 +165,10 @@ struct ModelChoiceTests {
         let current = AgentModelRef(provider: sub, id: "sonnet")
         let choice = AgentModelChoice(options: options, current: current)
         let shown = choice.groups.flatMap(\.entries).map(\.agentRef)
-        #expect(Set(shown.map(\.provider)) == [sub, "openai-codex"])
-        #expect(choice.selection == .model(current) && choice.outsideLine == nil)
-        #expect(choice.reference(for: .model(AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))) == AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))
-        #expect(choice.reference(for: .model(AgentModelRef(provider: "anthropic", id: "claude-sonnet-5-5"))) == nil)
+        #expect(Set(shown.map(\.provider)) == ["anthropic", "openai-codex"])
+        #expect(choice.selection == .outside(current) && choice.outsideLine == "현재: Sonnet")
+        #expect(choice.reference(for: .model(AgentModelRef(provider: sub, id: "claude-sonnet-5-5"))) == nil)
+        let allowed = AgentModelRef(provider: "anthropic", id: "claude-sonnet-5-5")
+        #expect(choice.reference(for: .model(allowed)) == allowed)
     }
 }

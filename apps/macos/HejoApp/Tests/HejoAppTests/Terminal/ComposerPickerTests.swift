@@ -102,7 +102,11 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
             "[Codex]", "GPT-5.6 Codex", "> 이전 모델 (1)",
         ])
         let opus = try #require(session.rows.compactMap(\.option).first)
-        #expect(opus.glyph == .provider(.claude) && opus.subtitle == "claude-opus-5-5 · 200K")
+        // AC-3: 보조 글에서 ID를 빼고, 보조 글이 없으면 제목만 읽는다.
+        #expect(opus.glyph == .provider(.claude) && opus.subtitle == "200K")
+        #expect(opus.accessibilityLabel == "Opus 5.5, 200K")
+        let sonnet = try #require(session.rows.compactMap(\.option).first { $0.title == "Sonnet 5.5" })
+        #expect(sonnet.subtitle.isEmpty && sonnet.accessibilityLabel == "Sonnet 5.5")
         #expect(session.rows.compactMap(\.option).last?.glyph == .provider(.codex))
         #expect(session.rows.filter { !$0.isFocusable }.allSatisfy { if case .section = $0.kind { true } else { false } })
         #expect(session.highlightedRowID == "model:anthropic/claude-opus-5-5")   // 열면 현재 모델 줄이 강조된다
@@ -146,6 +150,16 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
         #expect(session.highlightedRowID == "model:anthropic/claude-opus-5-5")   // 고를 수 없는 줄로는 가지 않는다
     }
 
+    // AC-4
+    @Test func p_outsideCurrentUsesDisplayName() async {
+        let h = await scene(current: ("example-provider", "claude-sonnet-5-5"))
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        #expect(session.modelChip.title == "Sonnet 5.5")
+        await openModelPicker(h, session)
+        #expect(session.rows.first?.kind == .outsideCurrent("현재: Sonnet 5.5"))
+    }
+
     // MARK: 검색(AC-05)
 
     // 검색어는 표시 이름과 ID에 대소문자 없이 걸리고, 이전 모델도 결과에 나온다. 결과가 없으면 `맞는 모델이 없습니다`.
@@ -156,6 +170,10 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
         await openModelPicker(h, session)
         session.query = "SONNET"
         #expect(describe(session.rows) == ["[Claude]", "Sonnet 5.5"])
+        for query in ["claude-sonnet-5-5", "5-5", "5.5"] {
+            session.query = query
+            #expect(describe(session.rows).contains("Sonnet 5.5"))
+        }
         session.query = "Opus 5"
         #expect(describe(session.rows) == ["[Claude]", "Opus 5.5 ✓", "Opus 5.1"])        // 이전 모델이 접힌 줄 없이 나온다
         session.query = "CLAUDE-HAIKU"
