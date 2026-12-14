@@ -390,6 +390,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/studio/connections` | GET | 사용 범위 | `plugin/studio-connections-get-ok.json` | `plugin/studio-connections-get-error.json` |
 | `/agents/{profile}/studio/connections` | PUT | 범위 동의 | `plugin/studio-connections-put-ok.json` | `plugin/studio-connections-put-error.json` |
 | `/agents/{profile}/studio/connections` | DELETE | 연결 철회 | `plugin/studio-connections-delete-ok.json` | `plugin/studio-connections-delete-error.json` |
+| `/studio/jobs` | POST | 개발 작업 명령 | `plugin/studio-jobs-post-ok.json` | `plugin/studio-jobs-post-error.json` |
+| `/studio/jobs/push` | POST | 확인된 푸시 실행 | `plugin/studio-jobs-push-post-ok.json` | `plugin/studio-jobs-push-post-error.json` |
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
@@ -474,6 +476,12 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
 grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반환한다. 변경 시 현재 revision 필수, 변경 성공 시 1 증가한 전체 목록을 반환한다. grants PUT의 action은 grant, update, rollback, revoke다. version은 목표 버전이며 revoke는 현재 버전이다. previous는 직전 버전 또는 null이다. connections PUT은 service별 scopes를 별도 동의로 교체한다. DELETE는 예제처럼 JSON 본문에 service와 revision을 보내 해당 연결을 철회한다. 변경은 인증과 별도로 서버가 확인한 사용자 동의에 묶는다. 도구 부여로 계정 접근을 얻지 않는다. 충돌 409, 입력 오류 422, 권한 부족 403, 대상 없음 404, 중계 불가 503 studio_unavailable. 실패 시 기존 상태를 유지한다.
+
+**개발 작업.** `/studio/jobs`는 본문의 command 하나를 처리한다. create, list, status, message, pause, resume, cancel, compact, complete, reopen, prepare_push, recheck만 받는다. 실행·승인 명령은 없다. create는 request_id, developer(개발 담당 프로필), beneficiary(결과를 쓸 프로필), target(tool, skill, public 중 하나), title, prompt와 선택 model, reasoning을 보낸다. 서버가 job_id와 revision(0부터)을 만든다. 같은 서버에서 같은 request_id와 같은 본문은 같은 작업을 돌려주고, 같은 request_id에 다른 본문은 409다. list는 developer를 보내 items 배열을 받는다. status와 recheck는 job_id만 보낸다. 나머지는 request_id, job_id, revision을 보내고 message는 text와 선택 model, reasoning을 더한다. 상태를 바꾸는 명령이 성공하면 revision이 1 증가한다. 오래된 revision은 409다.
+
+응답은 job 객체다. job_id, request_id, revision, developer, beneficiary, target, title, preview, state(queued, running, waiting, paused, completed, cancelled, failed, unknown), busy, completed, capabilities(이 작업에서 지금 가능한 명령 이름 목록), model, reasoning, models(id, label, reasoning 목록, default_reasoning), usage(used와 max 정수, 원본이 없으면 null), session과 workflow(개발 세션 식별자, 없으면 null), conflict(충돌 사유 문자열, 없으면 null), updated_at을 가진다. models는 개발 세션 제공자의 실제 목록과 실행 허용 범위의 교집합이며 비어 있으면 create와 message를 받지 않는다. usage를 0으로 채우지 않는다. status는 timeline(순번, 종류, 주체, 요약 문자열의 표시용 항목)과 changes(files, commits)를 더한다. 대화 원문과 인증 정보는 응답에 넣지 않는다. 대상의 실제 저장소 이름과 주소는 응답과 요청에 쓰지 않는다.
+
+prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더한다. approval_id, target, remote, branch, commit(40자리), base, files, summary, checks(이름과 passed), checks_sha256, conflicts, expires_at이다. 이 명령은 아무것도 보내지 않는다. `/studio/jobs/push`는 request_id, job_id, revision, approval_id, target, remote, branch, commit, base, checks_sha256만 받는다. 승인 여부 필드는 없고 있으면 422다. 서버는 같은 값으로 만든 지문을 신뢰된 앱의 사용자 확인 일회 동의에서 소비한 경우에만 한 번 실행한다. 동의 없음·만료·대상 불일치는 403, 준비 이후 대상·revision 변경과 이미 소비된 approval_id는 409다. 소비된 approval_id로는 다시 실행하지 않는다. 결과를 확인하지 못하면 push.state를 unknown으로 돌려주고 그 뒤에는 recheck만 받는다. recheck의 push.state는 pushed, not_pushed, unknown이다. pushed면 실행 없이 완료로 처리하고 not_pushed면 prepare_push부터 다시 한다. 미배정·범위 밖 403, 대상 없음 404, 입력 오류 422, 개발 세션 연결 불가 503 studio_unavailable. 실패 시 기존 상태를 유지한다.
 
 요청·응답의 정확한 예는 경로 표의 예시 파일이 원본이다. 여기에는 규칙만 적는다. 오류 코드는 12절.
 
@@ -1018,6 +1026,10 @@ grants와 connections는 각 프로필별 독립 revision(0부터 시작)을 반
 | `plugin/studio-connections-put-error.json` | http | false | 범위 동의 연동 불가 |
 | `plugin/studio-connections-delete-ok.json` | http | false | 연결 철회 성공 |
 | `plugin/studio-connections-delete-error.json` | http | false | 연결 철회 연동 불가 |
+| `plugin/studio-jobs-post-ok.json` | http | false | 개발 작업 생성 성공 |
+| `plugin/studio-jobs-post-error.json` | http | false | 개발 작업 연동 불가 |
+| `plugin/studio-jobs-push-post-ok.json` | http | false | 확인된 푸시 실행 성공 |
+| `plugin/studio-jobs-push-post-error.json` | http | false | 확인된 푸시 연동 불가 |
 | `plugin/agent-toolset-put-invalid.json` | http | false | Hermes 목록에 없는 툴셋 이름(400 invalid_value, details.field name) |
 | `plugin/agent-toolset-put-ok.json` | http | false | 툴셋 끄기(configured 함께 돌려줌) |
 | `plugin/agents-get-not-found.json` | http | false | Hermes에 없는 직원(404) |

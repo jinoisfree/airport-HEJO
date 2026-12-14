@@ -1,0 +1,63 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "create",
+      "request_id": "req_example_1",
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "prompt": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "model": "model-example",
+      "reasoning": "medium"
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 0,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "queued",
+      "busy": true,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "cancel"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": null,
+      "session": null,
+      "workflow": null,
+      "conflict": null,
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  }
+}

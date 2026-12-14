@@ -1,0 +1,31 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs/push",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "request_id": "req_example_2",
+      "job_id": "job_example_1",
+      "revision": 3,
+      "approval_id": "apr_example_1",
+      "target": "tool",
+      "remote": "origin",
+      "branch": "main",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "base": "cccccccccccccccccccccccccccccccccccccccc",
+      "checks_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "status": 503,
+  "response": {
+    "error": {
+      "code": "studio_unavailable",
+      "message": "개발실 연결을 확인하세요.",
+      "details": {}
+    }
+  }
+}
