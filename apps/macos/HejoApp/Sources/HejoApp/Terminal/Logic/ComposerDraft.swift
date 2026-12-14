@@ -45,6 +45,11 @@ struct TopicDraft: Equatable, Sendable {
     var hasUploading: Bool { attachments.contains { $0.isUploading } }
     var hasFailedAttachment: Bool { attachments.contains { $0.isFailed } }
     var uploadedAttachmentIDs: [String] { attachments.compactMap(\.uploadedID) }
+    var attachmentTextHint: String? {
+        guard !attachments.isEmpty, !hasUploading, !hasFailedAttachment,
+              text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return "파일과 함께 보낼 메시지를 입력해 주세요."
+    }
 
     /// 아무것도 담지 않았다(저장소에서 치워도 된다).
     var isEmpty: Bool { text.isEmpty && attachments.isEmpty && deliveries.isEmpty }
@@ -82,10 +87,11 @@ struct TopicDraft: Equatable, Sendable {
         return true
     }
 
-    /// 보내기에 성공했다. 입력·첨부를 비우고 재시도 값도 지운다.
-    mutating func didSend() {
-        text = ""
-        attachments = []
+    /// 전송 요청 이후 새로 입력한 글과 추가한 첨부는 다음 전송을 위해 남긴다.
+    mutating func didSend(_ snapshot: TopicDraft) {
+        if text == snapshot.text { text = "" }
+        let sent = Set(snapshot.attachments.map(\.id))
+        attachments.removeAll { sent.contains($0.id) }
         historyOffset = nil
         stashed = ""
         tracker.reset()

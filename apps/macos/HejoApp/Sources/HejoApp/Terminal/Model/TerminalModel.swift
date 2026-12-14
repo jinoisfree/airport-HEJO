@@ -1044,10 +1044,7 @@ final class TerminalModel {
             text: body, to: recipients, topicID: topicID, mode: mode, attachments: attachments, clientMessageID: clientID)
         else { return false }
         mutateDraft(topicID) { draft in
-            let keepsNewText = draft.text != snapshot.text
-            let typed = draft.text
-            draft.didSend()
-            if keepsNewText { draft.text = typed }
+            draft.didSend(snapshot)
             draft.deliveries = result.deliveries
             draft.deliveryMode = mode
         }

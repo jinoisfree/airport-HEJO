@@ -223,6 +223,9 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
         problems += _compare(ex, response)
+        if name in {"messages-send-with-attachments.json", "messages-send-replay.json"} and response.status_code == 201:
+            if response.json()["message"].get("attachments") != ex["response"]["message"]["attachments"]:
+                problems.append("첨부 메타데이터의 값 또는 순서가 예시와 다르다")
         if name == "messages-send-replay.json" and response.status_code == 201 and response.json() != env.replay_first:  # type: ignore[attr-defined]
             problems.append("재전송 응답이 처음 응답과 같지 않다")
         if ex["status"] < 400 or name.startswith("messages-send"):

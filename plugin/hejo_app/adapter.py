@@ -159,15 +159,18 @@ class GatewayRunner:
             encoded = base64.b64encode(raw).decode("ascii")
             if item.kind == "image":
                 result = await self.pool.rpc(profile, "image.attach_bytes", {"session_id": session_id, "content_base64": encoded, "filename": item.name})
-                if isinstance(result, dict) and isinstance(result.get("path"), str):
-                    images.append({"path": result["path"], "mime": str(result.get("mime") or item.mime)})
+                path = result.get("path") if isinstance(result, dict) else None
+                if not isinstance(path, str) or not path.strip() or result.get("attached") is False:
+                    raise HermesError("이미지 업로드 결과에 유효한 경로가 없습니다.")
+                images.append({"path": path, "mime": str(result.get("mime") or item.mime)})
             else:
                 result = await self.pool.rpc(profile, "file.attach", {
                     "session_id": session_id, "name": item.name,
                     "data_url": f"data:{item.mime or 'application/octet-stream'};base64,{encoded}"})
                 ref = result.get("ref_text") if isinstance(result, dict) else None
-                if isinstance(ref, str) and ref:
-                    refs.append(ref)
+                if not isinstance(ref, str) or not ref.strip() or result.get("attached") is False:
+                    raise HermesError("파일 업로드 결과에 유효한 참조가 없습니다.")
+                refs.append(ref)
         return refs, images
 
     async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> None:

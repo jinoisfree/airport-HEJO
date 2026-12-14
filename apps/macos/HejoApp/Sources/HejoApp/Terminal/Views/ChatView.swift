@@ -26,6 +26,10 @@ struct ChatView: View {
                     Text(notice)
                         .font(.system(size: 12)).foregroundStyle(TerminalPalette.error)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+                } else if !topic.archived, let hint = model.draft.attachmentTextHint {
+                    Text(hint)
+                        .font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
                 }
                 ComposerView(model: model, topic: topic)
             } else {
@@ -285,8 +289,13 @@ struct MessageRow: View {
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: 2) {
             // 검은 말풍선(라이트 테마)은 바탕이 어두우니 서식 색도 다크 계열로 맞춘다.
-            MessageBodyText(
-                source: message.text, isStreaming: false, scheme: palette.isDark ? nil : .dark, members: members, model: model)
+            VStack(alignment: .leading, spacing: 6) {
+                MessageBodyText(
+                    source: message.text, isStreaming: false, scheme: palette.isDark ? nil : .dark, members: members, model: model)
+                if let attachments = message.attachments, !attachments.isEmpty {
+                    MessageAttachmentsView(attachments: attachments)
+                }
+            }
                 .foregroundStyle(palette.userBubbleInk)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(

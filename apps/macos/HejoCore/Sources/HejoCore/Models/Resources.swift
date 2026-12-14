@@ -304,6 +304,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var activitiesTruncated: Bool
     /// 고객 채널이 붙인 카드(10단계). 가져온 직원 메시지 중 카드가 있는 것만 채워지고 나머지는 `nil`(카드를 읽지 못해도 `nil`, `text`가 대신 보인다).
     public var card: CustomerCard?
+    /// 사용자 메시지에 연결된 첨부 메타데이터(전송 순서). 표시할 첨부가 없거나 이전 서버 응답이면 nil.
+    public var attachments: [Attachment]?
 
     public init(
         id: String, topicID: String, seq: Int, authorKind: AuthorKind,
@@ -311,7 +313,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         state: MessageState, recipients: [String]? = nil, cleared: Bool = false,
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
-        card: CustomerCard? = nil
+        card: CustomerCard? = nil, attachments: [Attachment]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -329,10 +331,11 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.activities = activities
         self.activitiesTruncated = activitiesTruncated
         self.card = card
+        self.attachments = attachments
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error, activities, card
+        case id, seq, text, state, recipients, cleared, error, activities, card, attachments
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -362,6 +365,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         activitiesTruncated = try c.decodeIfPresent(Bool.self, forKey: .activitiesTruncated) ?? false
         // 카드는 관대하게 읽는다: `card` 키가 없거나 `null`이면 `nil`, 객체가 아니면 `nil`(그래도 메시지는 `text`로 보인다).
         card = (try? c.decodeIfPresent(CustomerCard.self, forKey: .card)).flatMap { $0 }
+        attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -382,6 +386,9 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         try c.encode(activities, forKey: .activities)
         try c.encode(activitiesTruncated, forKey: .activitiesTruncated)
         try c.encode(card, forKey: .card)
+        if let attachments, !attachments.isEmpty {
+            try c.encode(attachments, forKey: .attachments)
+        }
     }
 }
 

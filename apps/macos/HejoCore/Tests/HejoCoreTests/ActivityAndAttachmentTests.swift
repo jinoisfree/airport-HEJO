@@ -59,6 +59,9 @@ struct SendAttachmentInterruptTests {
             "attachments": .array([.string("att_1"), .string("att_2")]), "mode": .string("steer"),
         ]))
         #expect(result.message.id == "msg_1")
+        // 이전 서버는 첨부 ID를 받아도 응답에 메타데이터를 넣지 않는다.
+        #expect(result.message.attachments == nil)
+        #expect(try encodedJSON(result.message)["attachments"] == nil)
         #expect(result.recipientRule == .mention)
     }
 
@@ -145,6 +148,22 @@ struct SendAttachmentInterruptTests {
 
 @Suite("활동·첨부 모델(6단계)")
 struct ActivityModelTests {
+    @Test("Message는 첨부를 전송 순서대로 유지하고 빈 목록은 생략한다")
+    func messageAttachments() throws {
+        let files = [
+            Attachment(id: "att_2", name: "z.pdf", mime: "application/pdf", size: 16, kind: .file),
+            Attachment(id: "att_1", name: "a.png", mime: "image/png", size: 8, kind: .image),
+        ]
+        var message = Message(
+            id: "m", topicID: "t", seq: 1, authorKind: .user, text: "비교해줘", state: .completed,
+            createdAt: "2026-01-01T00:00:00Z", attachments: files)
+        let data = try JSONEncoder().encode(message)
+        let decoded = try JSONDecoder().decode(Message.self, from: data)
+        #expect(decoded.attachments == files)
+        message.attachments = []
+        #expect(try encodedJSON(message)["attachments"] == nil)
+    }
+
     @Test("Message: activities·activities_truncated 키가 없으면 []/false로 읽는다")
     func messageDecodesWithoutActivityKeys() throws {
         let json = """

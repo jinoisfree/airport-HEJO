@@ -6,6 +6,40 @@ import Testing
 @testable import HejoApp
 
 @Suite struct ComposerLogicTests {
+    @MainActor @Test func attachmentRequiresTextAndSurvivesOverlappingSend() async {
+        let route = "/topics/topic_a/messages"
+        let reply = Fixture.sendResult(
+            message: Fixture.message("msg_u9", seq: 9, user: true, text: "읽어 줘"),
+            deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: "running")])
+        let h = await TerminalHarness.make { server in
+            server.plugin("POST", "/topics/topic_a/attachments") { request in
+                guard case .string(let name)? = request.json["name"] else { return .error(400, code: "invalid_request") }
+                return .created(#"{"id":"att_\#(name)","name":"\#(name)","mime":"text/plain","size":1,"kind":"file"}"#)
+            }
+            server.plugin("POST", route, .created(reply))
+        }
+        defer { h.cleanup() }
+        let model = h.model
+        await model.attach([PendingFile(name: "a.txt", mime: "text/plain", data: Data([65]))])
+        for body in ["", "  \n"] {
+            model.setDraftText(body)
+            #expect(!model.canSendDraft && model.draft.attachmentTextHint != nil)
+            #expect(await model.sendDraft() == false)
+            #expect(h.server.sent("POST", route).isEmpty)
+            #expect(model.draft.uploadedAttachmentIDs == ["att_a.txt"])
+        }
+        model.setDraftText("읽어 줘")
+        #expect(model.canSendDraft && model.draft.attachmentTextHint == nil)
+        let gate = h.server.gate("POST", route)
+        let send = Task { await model.sendDraft() }
+        #expect(await waitUntil { !h.server.sent("POST", route).isEmpty })
+        await model.attach([PendingFile(name: "b.txt", mime: "text/plain", data: Data([66]))])
+        gate.open()
+        #expect(await send.value)
+        #expect(h.server.sent("POST", route).first?.json["attachments"] == .array([.string("att_a.txt")]))
+        #expect(model.draft.uploadedAttachmentIDs == ["att_b.txt"])
+    }
+
     // 규칙: 키 코드는 물리 키로 구별한다(Return 36·키패드 Enter 76, Esc 53, ↑126 ↓125, Tab 48, / 44).
     @Test func keyCodesMapToComposerKeys() {
         #expect([36, 76, 53, 126, 125, 48, 44, 0].map { ComposerKey(keyCode: $0) } == [.returnKey, .returnKey, .escape, .up, .down, .tab, .slash, .other])
