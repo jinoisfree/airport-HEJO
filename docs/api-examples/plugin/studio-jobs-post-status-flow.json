@@ -96,7 +96,7 @@
       "flow_note": null,
       "questions": [],
       "lead": null,
-      "attention": null,
+      "attention": "start",
       "recommendation": null,
       "proposals": [],
       "updated_at": "2026-01-01T00:00:00Z"
