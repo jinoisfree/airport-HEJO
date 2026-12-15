@@ -268,7 +268,8 @@ struct AgentsTabView: View {
                 if !compact {
                     // 에이전트 관리 / AI 개발실 주제 / 채팅의 3분할. 두 경계는 각각 따로 움직인다.
                     StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
-                                    push: SettingsPushReviewClient(model: model)) { management }
+                                    push: SettingsPushReviewClient(model: model),
+                                    runner: StudioDevelopmentHost.runner(for: model)) { management }
                         .settingsAnchor(.studioDevelopment)
                 } else {
                 // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
@@ -292,7 +293,8 @@ struct AgentsTabView: View {
                     }
                     // 좁은 창에서는 탭으로 나뉘므로 가운데 주제와 채팅만 보인다.
                     StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
-                                    push: SettingsPushReviewClient(model: model)) { EmptyView() }
+                                    push: SettingsPushReviewClient(model: model),
+                                    runner: StudioDevelopmentHost.runner(for: model)) { EmptyView() }
                         .settingsAnchor(.studioDevelopment)
                         .frame(width: rightWidth)
                         .studioPaneHidden(compact && !showingDevelopment)

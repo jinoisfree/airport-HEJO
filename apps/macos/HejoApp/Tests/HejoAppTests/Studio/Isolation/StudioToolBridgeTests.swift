@@ -58,7 +58,7 @@ struct StudioToolBridgeTests {
     }
 
     private func server(_ job: String = "job-a", generation: String = "g1", in directory: URL,
-                        peer: any StudioPeerVerifier = Trusting(), resolver: String? = "a1",
+                        peer: any StudioPeerVerifier = Trusting(), resolver: String? = "work",
                         executor: RecordingExecutor = RecordingExecutor(),
                         available: @escaping @Sendable () -> StudioToolRefusal? = { nil }) throws -> StudioJobServer {
         let server = try StudioJobServer(job: job, generation: generation, directory: directory, peer: peer,
@@ -79,14 +79,54 @@ struct StudioToolBridgeTests {
         let tools = (list["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
         #expect(tools.compactMap { $0["name"] as? String } == ["guest"])
         let schema = tools.first?["inputSchema"] as? [String: Any]
-        let ops = ((schema?["properties"] as? [String: Any])?["op"] as? [String: Any])?["enum"] as? [String]
-        #expect(ops == ["write", "read", "list", "run", "export"])
+        let properties = schema?["properties"] as? [String: Any]
+        let ops = (properties?["op"] as? [String: Any])?["enum"] as? [String]
+        #expect(ops == ["write", "read", "list", "run", "export", "propose_scope"])
+        #expect(properties?.keys.sorted() == ["assignment", "content", "files", "op", "path", "reason", "test"])
+        #expect((properties?["files"] as? [String: Any])?["type"] as? String == "array")
+        #expect(schema?["additionalProperties"] as? Bool == false)
         let unknown = object(await bridge.respond(to: rpc(3, "resources/list")))
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
         let wrongTool = object(await bridge.respond(to: toolCall(["op": "list"], name: "shell")))
         #expect((wrongTool["error"] as? [String: Any])?["code"] as? Int == -32602)
         let garbage = object(await bridge.respond(to: Data("not json".utf8)))
         #expect((garbage["error"] as? [String: Any])?["code"] as? Int == -32700)
+    }
+
+    /// propose_scope는 소켓·호출자·실행 없이 안내 문장만 돌려준다. 형식이 틀리면 bad_request.
+    @Test func proposeScopeAnswersLocallyAndExecutesNothing() async throws {
+        let sockets = try directory()
+        defer { try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
+        let proposal: [String: Any] = ["op": "propose_scope", "files": ["src/a.py", "tests/test_a.py"], "reason": "기능 추가"]
+        // 소켓·서명 확인기·세션이 없어도 같은 답이다.
+        for bridge in [StudioToolBridge(job: "job-a", session: nil, directory: nil, peer: nil),
+                       StudioToolBridge(job: "job-a", session: "agent-1", directory: sockets, peer: Rejecting())] {
+            let line = await bridge.respond(to: toolCall(proposal, toolUse: nil))
+            let result = object(line)["result"] as? [String: Any]
+            let text = (result?["content"] as? [[String: Any]])?.first?["text"] as? String
+            #expect(text == StudioToolBridge.proposalRecorded && result?["isError"] as? Bool == false)
+        }
+        // 작업 소켓이 살아 있어도 접속하지 않는다.
+        let executor = RecordingExecutor()
+        let live = try server(in: sockets, executor: executor)
+        defer { live.stop() }
+        let bridge = StudioToolBridge(job: "job-a", session: "agent-1", directory: sockets, peer: Trusting())
+        #expect(toolReply(await bridge.respond(to: toolCall(proposal))).isError == false)
+        for (index, bad) in [["op": "propose_scope", "files": "src/a.py", "reason": "x"],
+                             ["op": "propose_scope", "files": [String](), "reason": "x"],
+                             ["op": "propose_scope", "files": ["src/a.py"]],
+                             ["op": "propose_scope", "files": [1], "reason": "x"],
+                             ["op": "propose_scope", "files": ["src/a.py"], "reason": "x", "path": "src/a.py"]]
+            .enumerated() {
+            let reply = toolReply(await bridge.respond(to: toolCall(bad, toolUse: "toolu_p\(index)")))
+            #expect(reply.isError == true && reply.reply["reason"] as? String == "bad_request")
+        }
+        #expect(executor.calls.isEmpty)
+        // 소켓에 직접 넣어도 propose_scope는 게스트 명령이 아니다.
+        let direct = try JSONSerialization.data(withJSONObject: [
+            "job": "job-a", "generation": "g1", "session": "agent-1", "toolUse": "x9", "arguments": proposal])
+        #expect(object(await live.answer(direct) {})["reason"] as? String == "bad_request")
+        #expect(executor.calls.isEmpty)
     }
 
     @Test func toolCallFailsClosedWithoutSocketOrCaller() async throws {
@@ -120,24 +160,35 @@ struct StudioToolBridgeTests {
         let bridge = StudioToolBridge(job: "job-a", session: "agent-1", directory: sockets, peer: Trusting())
         let ok = toolReply(await bridge.respond(to: toolCall(["op": "write", "path": "src/a.py", "content": "x"])))
         #expect(ok.isError == false && ok.reply["ok"] as? Bool == true)
-        #expect(executor.calls == [StudioGuestCall(operation: .write, assignment: "a1", path: "src/a.py", content: "x")])
+        // assignment를 생략하면 중계가 `work`로 채운다.
+        #expect(executor.calls == [StudioGuestCall(operation: .write, assignment: "work", path: "src/a.py", content: "x")])
         let replay = toolReply(await bridge.respond(to: toolCall(["op": "write", "path": "src/a.py", "content": "y"])))
         #expect(replay.reply["reason"] as? String == "duplicate_call")
         let forged = toolReply(await bridge.respond(to: toolCall(["op": "list", "assignment": "a2"], toolUse: "toolu_2")))
         #expect(forged.reply["reason"] as? String == "forged_assignment")
+        // run은 test(또는 path)로 배정된 test*.py 하나를 고른다.
+        let ran = toolReply(await bridge.respond(to: toolCall(["op": "run", "test": "tests/test_a.py"], toolUse: "toolu_r")))
+        #expect(ran.reply["ok"] as? Bool == true)
+        #expect(executor.calls.last == StudioGuestCall(operation: .run, assignment: "work", path: "tests/test_a.py"))
+        let deep = Array(repeating: "d", count: 8).joined(separator: "/")
         for (index, bad) in [["op": "shell"], ["op": "read", "path": "../x"], ["op": "read", "path": "/etc/hosts"],
                              ["op": "list", "path": "a"], ["op": "write", "path": "a"], ["op": "export", "cwd": "/"],
-                             ["op": "read", "path": ".git/config"]].enumerated() {
+                             ["op": "read", "path": ".git/config"], ["op": "read", "path": deep + "/x"],
+                             ["op": "read", "path": String(repeating: "s", count: 129)],
+                             ["op": "run", "test": "src/a.py"], ["op": "run", "test": "t/test_a.py", "path": "t/test_a.py"],
+                             ["op": "read", "test": "t/test_a.py"],
+                             ["op": "write", "path": "a", "content": String(repeating: "x", count: 512 * 1024 + 1)]]
+            .enumerated() {
             let reply = toolReply(await bridge.respond(to: toolCall(bad, toolUse: "toolu_bad\(index)")))
             #expect(reply.reply["reason"] as? String == "bad_request")
         }
-        #expect(executor.calls.count == 1)
+        #expect(executor.calls.count == 2)
         // 작업 끝: 소켓이 사라지고 이후 호출은 실행 없이 실패한다.
         live.stop()
         #expect(!FileManager.default.fileExists(atPath: live.path))
         let after = toolReply(await bridge.respond(to: toolCall(["op": "list"], toolUse: "toolu_3")))
         #expect(after.reply["reason"] as? String == "socket_unavailable")
-        #expect(executor.calls.count == 1)
+        #expect(executor.calls.count == 2)
     }
 
     @Test func jobSocketRefusesWrongJobStaleGenerationAndUnresolvedCaller() async throws {
@@ -184,8 +235,8 @@ struct StudioToolBridgeTests {
         let sockets = try directory()
         defer { try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         let first = RecordingExecutor(), second = RecordingExecutor()
-        let a = try server("job-a", in: sockets, resolver: "a1", executor: first)
-        let b = try server("job-b", in: sockets, resolver: "b1", executor: second)
+        let a = try server("job-a", in: sockets, executor: first)
+        let b = try server("job-b", in: sockets, executor: second)
         defer { a.stop(); b.stop() }
         #expect(a.path != b.path)
         // job-a의 요청을 job-b의 소켓에 직접 넣어도 job-b는 거절한다.
@@ -201,7 +252,7 @@ struct StudioToolBridgeTests {
         // 각 중계는 자기 작업 소켓에만 닿는다.
         let bridgeA = StudioToolBridge(job: "job-a", session: "agent-1", directory: sockets, peer: Trusting())
         #expect(toolReply(await bridgeA.respond(to: toolCall(["op": "export"]))).reply["ok"] as? Bool == true)
-        #expect(first.calls.map(\.assignment) == ["a1"] && second.calls.isEmpty)
+        #expect(first.calls.map(\.assignment) == ["work"] && second.calls.isEmpty)
         // 같은 작업의 두 번째 소유자는 소켓을 가로챌 수 없다.
         #expect(throws: StudioJobSocket.Failure.busy) {
             _ = try StudioJobServer(job: "job-a", generation: "g2", directory: sockets, peer: Trusting(),

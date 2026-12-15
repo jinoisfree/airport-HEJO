@@ -15,6 +15,24 @@ protocol StudioSessionClient: Sendable {
     /// 요구 사항으로 선언해야 `any StudioSessionClient`에서도 구현체의 값이 쓰인다(기본 구현은 아래 확장).
     func catalog(developer: String) async throws -> [StudioDevModel]
     func overview(developer: String) async throws -> StudioDevCatalog
+    /// 권한 모드(approve, auto)를 함께 싣는 생성·전송. 기본 구현은 권한 모드 없이 보낸다.
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob
+    /// 권한 칩 변경. 이미 확정된 범위는 그대로다.
+    func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob
+    /// 사용자가 승인 카드의 버튼을 누른 직후에만 부른다. job.scope.proposalSHA256을 그대로 보낸다.
+    func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
+}
+
+/// 작업 VM 실행 조정자가 쓰는 서버 경계. 앱만 부르며 모델에는 노출되지 않는다.
+protocol StudioExecutionClient: Sendable {
+    /// 확정 범위 파일의 현재 내용(generation은 job.scope.generation).
+    func seed(jobID: String, generation: String) async throws -> StudioDevSeed
+    /// 도구 호출자 확인. 배정 ID(work) 또는 nil(실행 안 함).
+    func caller(jobID: String, generation: String, session: String, toolUse: String) async throws -> String?
+    /// 반출물 커밋. 같은 requestID는 같은 커밋이다. 실패하면 자동으로 다시 보내지 않는다.
+    func apply(requestID: String, jobID: String, generation: String, files: [StudioDevFile]) async throws -> StudioDevApplied
 }
 
 extension StudioSessionClient {
@@ -23,6 +41,20 @@ extension StudioSessionClient {
     /// 목록·모델·개발 준비 상태. 기본 구현은 준비 상태를 모른다(nil)고 답한다.
     func overview(developer: String) async throws -> StudioDevCatalog {
         StudioDevCatalog(jobs: try await jobs(developer: developer), models: try await catalog(developer: developer), readiness: nil)
+    }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target, title: title,
+                         prompt: prompt, model: model, reasoning: reasoning)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
+    }
+    func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob {
+        throw HejoError.unexpected("권한 모드를 바꿀 수 없음")
+    }
+    func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        throw HejoError.unexpected("범위를 승인할 수 없음")
     }
 }
 
@@ -70,6 +102,36 @@ struct ServerStudioSessionClient: StudioSessionClient {
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
         try await server.controlStudioJob(command.rawValue, requestID: requestID, jobID: job.jobID, revision: job.revision)
     }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await server.createStudioJob(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                         title: title, prompt: prompt, model: model, reasoning: reasoning, access: access)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
+                                              model: model, reasoning: reasoning, access: access)
+    }
+    func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob {
+        try await server.setStudioJobAccess(requestID: requestID, jobID: job.jobID, revision: job.revision, access: access)
+    }
+    func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        guard let proposal = job.scope.proposalSHA256 else { throw HejoError.unexpected("승인할 제안 없음") }
+        return try await server.approveStudioJobScope(requestID: requestID, jobID: job.jobID, revision: job.revision, proposalSHA256: proposal)
+    }
+}
+
+/// PluginClient를 그대로 감싼 실행 경계.
+struct ServerStudioExecutionClient: StudioExecutionClient {
+    let server: PluginClient
+    func seed(jobID: String, generation: String) async throws -> StudioDevSeed {
+        try await server.studioJobSeed(jobID: jobID, generation: generation)
+    }
+    func caller(jobID: String, generation: String, session: String, toolUse: String) async throws -> String? {
+        try await server.studioJobCaller(jobID: jobID, generation: generation, session: session, toolUseID: toolUse)
+    }
+    func apply(requestID: String, jobID: String, generation: String, files: [StudioDevFile]) async throws -> StudioDevApplied {
+        try await server.applyStudioJob(requestID: requestID, jobID: jobID, generation: generation, files: files)
+    }
 }
 
 /// 설정 화면의 현재 서버 연결로 푸시 검토를 수행한다. 연결이 없으면 아무것도 보내지 않는다.
@@ -91,4 +153,46 @@ struct SettingsPushReviewClient: PushReviewClient {
         try await server().confirm(requestID: requestID, job: job, push: push)
     }
     func recheck(job: StudioDevJob) async throws -> StudioDevPushResult { try await server().recheck(job: job) }
+}
+
+/// 앱 전체에서 하나인 작업 VM 실행 조정자. 설정 창이 다시 그려지거나 닫혀도 실행 중인 VM을 그대로 둔다.
+/// 서버 연결은 호출마다 지금 설정 화면의 연결을 다시 얻는다. 연결이 없으면 아무것도 보내지 않고 실패한다.
+@MainActor enum StudioDevelopmentHost {
+    static let registry = StudioJobRegistry()
+    static let connection = StudioConnectionSlot()
+    static let runner = StudioDevelopmentRunner(launcher: StudioRegistryLauncher(registry: registry),
+                                                execution: SlotStudioExecutionClient(slot: connection))
+
+    /// 설정 화면의 연결을 실행 조정자에 알리고 그 조정자를 돌려준다(같은 값으로 여러 번 불러도 된다).
+    static func runner(for model: AgentSettingsModel) -> StudioDevelopmentRunner {
+        connection.set { [weak model] in await model?.studioClient() }
+        return runner
+    }
+
+    /// 앱 종료. 모든 작업 VM을 끝낸다.
+    static func stopAll() async { await runner.stopAll() }
+}
+
+final class StudioConnectionSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolve: (@Sendable () async -> PluginClient?)?
+    func set(_ value: @escaping @Sendable () async -> PluginClient?) { lock.withLock { resolve = value } }
+    func client() async -> PluginClient? { await lock.withLock({ resolve })?() }
+}
+
+struct SlotStudioExecutionClient: StudioExecutionClient {
+    let slot: StudioConnectionSlot
+    private func server() async throws -> ServerStudioExecutionClient {
+        guard let client = await slot.client() else { throw HejoError.unexpected("개발 서버 연결 없음") }
+        return ServerStudioExecutionClient(server: client)
+    }
+    func seed(jobID: String, generation: String) async throws -> StudioDevSeed {
+        try await server().seed(jobID: jobID, generation: generation)
+    }
+    func caller(jobID: String, generation: String, session: String, toolUse: String) async throws -> String? {
+        try await server().caller(jobID: jobID, generation: generation, session: session, toolUse: toolUse)
+    }
+    func apply(requestID: String, jobID: String, generation: String, files: [StudioDevFile]) async throws -> StudioDevApplied {
+        try await server().apply(requestID: requestID, jobID: jobID, generation: generation, files: files)
+    }
 }

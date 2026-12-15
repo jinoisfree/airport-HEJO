@@ -50,6 +50,8 @@ final class StudioWorkspaceModel {
     }
 
     @ObservationIgnored private(set) var client: any StudioSessionClient
+    /// 확정 범위의 격리 실행 조정자. 없으면(nil) 격리 실행을 하지 않는다.
+    @ObservationIgnored let runner: StudioDevelopmentRunner?
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let makeID: @Sendable () -> String
     /// 응답을 받지 못한 요청의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
@@ -76,15 +78,23 @@ final class StudioWorkspaceModel {
     private(set) var inFlight: Set<String> = []
     private var texts: [String: String] = [:]
     private var choices: [String: Choice] = [:]
+    /// 아직 작업이 없는 새 주제의 권한 모드. 없으면 사용자 승인(approve)이다.
+    private var accessChoices: [String: String] = [:]
     var search = ""
     var filter = TopicListFilter.all
     var agents: [SettingsAgentSummary] = []
 
-    init(client: any StudioSessionClient, now: @escaping @Sendable () -> Date = { Date() },
+    init(client: any StudioSessionClient, runner: StudioDevelopmentRunner? = nil,
+         now: @escaping @Sendable () -> Date = { Date() },
          makeID: @escaping @Sendable () -> String = { UUID().uuidString }) {
         self.client = client
+        self.runner = runner
         self.now = now
         self.makeID = makeID
+        runner?.refresh = { [weak self] in
+            await self?.reload()
+            await self?.refreshStatus()
+        }
     }
 
     // MARK: 담당·서버
@@ -98,7 +108,7 @@ final class StudioWorkspaceModel {
         generation = UUID()
         pendingIDs = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
-        error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]
+        error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
         search = ""; filter = .all; loading = false
         await reload()
     }
@@ -135,6 +145,7 @@ final class StudioWorkspaceModel {
             readiness = overview.readiness
             let first = apply(overview.jobs)
             if catalog.isEmpty, !overview.models.isEmpty { catalog = overview.models }
+            syncRunner()
             if first { await refreshStatus() }
         } catch {
             guard token == generation else { return }
@@ -366,10 +377,12 @@ final class StudioWorkspaceModel {
             let key = "create|" + draft.id
             let requestID = pendingIDs[key] ?? makeID()
             pendingIDs[key] = requestID
+            // 대화 모드 생성은 권한 모드를 싣지 않는다(파일 범위가 없다).
+            let access = chat ? nil : selectedAccess
             do {
                 let job = try await client.create(requestID: requestID, developer: developer, beneficiary: beneficiary,
                                                   target: draft.target, title: Self.title(body), prompt: body,
-                                                  model: model, reasoning: reasoning)
+                                                  model: model, reasoning: reasoning, access: access)
                 guard token == generation else { return }
                 pendingIDs[key] = nil
                 inFlight.remove(topic)
@@ -484,6 +497,135 @@ final class StudioWorkspaceModel {
         if Self.isUnavailable(failure) { await reload() }
     }
 
+    // MARK: 권한 모드와 파일 범위
+
+    static let accessOptions: [(id: String, label: String)] = [("approve", "사용자 승인"), ("auto", "자동 허용")]
+
+    /// 공통 입력창 권한 칩의 값. 작업은 서버의 access, 새 주제는 고른 값(기본 사용자 승인). 대화 모드는 nil.
+    var selectedAccess: String? {
+        guard !chatMode else { return nil }
+        if let job = selectedJob { return job.access }
+        if let draft = selectedDraft { return accessChoices[draft.id] ?? "approve" }
+        return nil
+    }
+
+    var accessLabel: String {
+        let id = selectedAccess ?? "approve"
+        return Self.accessOptions.first { $0.id == id }?.label ?? Self.accessOptions[0].label
+    }
+
+    /// 권한 칩을 고를 수 없는 이유. nil이면 고를 수 있다.
+    var accessBlocker: String? {
+        if chatMode { return Self.chatModeNote }
+        guard let selectedID, selectedAccess != nil else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
+        if let job = selectedJob, job.completed { return "완료된 작업이에요. 다시 열면 바꿀 수 있어요." }
+        return nil
+    }
+
+    /// 권한 칩 선택. 새 주제는 다음 create에 싣고, 작업은 서버 access 명령으로 바꾼다(확정된 범위는 그대로다).
+    func chooseAccess(_ access: String) async {
+        guard Self.accessOptions.contains(where: { $0.id == access }), accessBlocker == nil else { return }
+        if let draft = selectedDraft {
+            accessChoices[draft.id] = access
+            return
+        }
+        guard let job = selectedJob, job.access != access else { return }
+        let token = generation
+        let key = "access|\(job.jobID)|\(job.revision)|\(access)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.setAccess(requestID: requestID, job: job, access: access)
+            guard token == generation else { return }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+        }
+    }
+
+    /// 채팅 칸 아래(입력창 위)의 파일 범위 표시.
+    enum ScopeDisplay: Equatable {
+        /// 사용자 승인 모드에서 확정을 기다리는 제안. 버튼으로만 승인한다.
+        case proposal(reason: String?, files: [String])
+        /// 확정할 수 없는 제안. 버튼이 없다.
+        case problem(String)
+        /// 확정된 범위.
+        case approved(count: Int)
+    }
+
+    static func problemText(_ code: String) -> String {
+        switch code {
+        case "outside_paths": "허용 폴더 밖 파일이 있어 열 수 없어요"
+        case "too_many_files": "파일이 64개를 넘어요"
+        case "invalid_path": "허용되지 않는 경로가 있어요"
+        default: "이 파일 범위로는 시작할 수 없어요"
+        }
+    }
+
+    var scopeDisplay: ScopeDisplay? {
+        guard let job = selectedJob, !job.isChat else { return nil }
+        let scope = job.scope
+        if let problem = scope.problem { return .problem(Self.problemText(problem)) }
+        if scope.isApproved { return .approved(count: scope.files.count) }
+        if scope.awaitsApproval, job.access == "approve" { return .proposal(reason: scope.reason, files: scope.files) }
+        return nil
+    }
+
+    var approveBlocker: String? {
+        guard let job = selectedJob, case .proposal = scopeDisplay else { return "승인할 파일 범위가 없어요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        return nil
+    }
+
+    /// "이 파일들로 개발 시작" 버튼을 누른 직후에만 부른다. 제안 지문은 서버가 준 값 그대로 보낸다.
+    func approveScope() async {
+        guard let job = selectedJob, approveBlocker == nil, let proposal = job.scope.proposalSHA256 else { return }
+        let token = generation
+        let key = "approve_scope|\(job.jobID)|\(job.revision)|\(proposal)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.approveScope(requestID: requestID, job: job)
+            guard token == generation else { return }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+        } catch {
+            guard token == generation else { return }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+        }
+    }
+
+    /// 고른 작업의 격리 실행 상태 글(실행 중·시작 실패 등). 없으면 nil.
+    var runnerNote: String? {
+        guard let job = selectedJob else { return nil }
+        return runner?.state(of: job.jobID)?.label
+    }
+
+    var runnerFailed: Bool {
+        guard let job = selectedJob else { return false }
+        return runner?.state(of: job.jobID)?.isFailure == true
+    }
+
+    /// 목록·상태를 받은 뒤 격리 실행을 맞춘다. VM 준비를 기다리느라 화면 갱신을 막지 않도록 따로 돈다.
+    private func syncRunner() {
+        guard let runner else { return }
+        let list = jobs
+        Task { await runner.sync(list) }
+    }
+
     // MARK: 상태 갱신
 
     /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
@@ -498,6 +640,7 @@ final class StudioWorkspaceModel {
             changes = status.changes
             if !status.job.models.isEmpty { catalog = status.job.models }
             resolveCompaction(status)
+            syncRunner()
         } catch {
             guard token == generation, selectedID == jobID else { return }
             self.error = Self.message(error)
@@ -562,6 +705,7 @@ final class StudioWorkspaceModel {
         replace(job)
         if let rest = texts.removeValue(forKey: id), !rest.isEmpty { texts[job.jobID] = rest }
         if let choice = choices.removeValue(forKey: id) { choices[job.jobID] = choice }
+        accessChoices[id] = nil
         if selectedID == id { selectedID = job.jobID }
     }
 

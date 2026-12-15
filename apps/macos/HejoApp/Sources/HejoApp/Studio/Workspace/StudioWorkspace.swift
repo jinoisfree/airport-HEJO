@@ -11,9 +11,11 @@ struct StudioWorkspace<Content: View>: View {
     @AppStorage("studio.chat.width") private var chatWidth = 0.0
     @AppStorage("studio.topic.width") private var topicWidth = 0.0
 
+    /// runner가 있으면 확정된 파일 범위의 작업을 격리 실행한다(없으면 격리 실행 없이 동작한다).
     init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
-         content: @escaping () -> Content) {
-        self.init(model: model, client: client, push: push, workspace: StudioWorkspaceModel(client: client), content: content)
+         runner: StudioDevelopmentRunner? = nil, content: @escaping () -> Content) {
+        self.init(model: model, client: client, push: push,
+                  workspace: StudioWorkspaceModel(client: client, runner: runner), content: content)
     }
 
     /// 시험에서 미리 채운 화면 모델을 넣을 때 쓴다.
@@ -163,6 +165,8 @@ struct StudioWorkspaceChat: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
+            // 파일 범위는 새 칸이 아니라 입력창 위 이 자리에만 보인다.
+            if workspace.scopeDisplay != nil { StudioScopeCard(workspace: workspace) }
             if let error = workspace.error {
                 Text(error).font(.caption).foregroundStyle(.red)
             } else if let notice = workspace.notice {
@@ -179,11 +183,11 @@ struct StudioWorkspaceChat: View {
             }
             .font(.caption).controlSize(.small)
             Group {
-                // 대화 모드도 같은 공통 입력창이고, 모델·추론 칩만 고를 수 없다.
+                // 대화 모드도 같은 공통 입력창이고, 모델·추론·권한 칩만 고를 수 없다.
                 if workspace.chatMode {
                     StudioChatComposer(workspace: workspace)
                 } else {
-                    StudioComposer(workspace: workspace)
+                    StudioAccessComposer(workspace: workspace)
                 }
             }
             .id(workspace.selectedID)

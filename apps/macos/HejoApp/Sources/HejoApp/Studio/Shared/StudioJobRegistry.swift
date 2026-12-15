@@ -3,15 +3,20 @@ import Foundation
 import StudioIPC
 
 /// 앱이 작업 VM 헬퍼(`HejoStudioHelper job`)를 작업마다 하나 띄우는 요청.
+/// files는 확정 범위(배정 `work`, 단계 `implement`, 정규화된 경로 1–64개)이고
+/// seed는 files의 경로마다 정확히 하나씩 현재 내용(없는 파일은 빈 content)이다.
+/// 형식·해시·상한(파일당 512 KiB, 합계 8 MiB)이 맞지 않으면 헬퍼를 띄우지 않는다.
 struct StudioJobLaunch: Sendable, Equatable {
     let job: String
     let generation: String
-    let assignments: [String: String]
+    let files: [String]
+    let seed: [StudioSeedFile]
 }
 
+/// exported는 헬퍼가 해시를 확인하고 이 앱이 범위 안인지 다시 확인한 반출 파일들이다.
 enum StudioJobEvent: Sendable, Equatable {
     case observed(String)
-    case exported(assignment: String, sha256: String, content: String)
+    case exported(files: [StudioSeedFile])
     case ended(String)
 }
 
@@ -46,8 +51,9 @@ actor StudioJobRegistry {
     func start(_ launch: StudioJobLaunch, process: Process, resolve: @escaping Resolver,
                events: @escaping @Sendable (StudioJobEvent) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
-        let start = StudioJobMessage.start(job: launch.job, generation: launch.generation, assignments: launch.assignments)
-        guard start.isValid, active[launch.job] == nil,
+        let start = StudioJobMessage.start(job: launch.job, generation: launch.generation, files: launch.files,
+                                           seed: launch.seed)
+        guard (try? StudioJobChannel.frame(start)) != nil, active[launch.job] == nil,
               used.insert(launch.job + "#" + launch.generation).inserted
         else { throw StudioFailure.invalidResponse }
         let session = try Session(launch: launch, process: process, resolve: resolve, events: events)
@@ -213,9 +219,9 @@ actor StudioJobRegistry {
                 switch message.kind {
                 case .observed: if let line = message.line { events(.observed(line)) }
                 case .exported:
-                    if let assignment = message.assignment, let sha256 = message.sha256, let content = message.content,
-                       launch.assignments[assignment] != nil {
-                        events(.exported(assignment: assignment, sha256: sha256, content: content))
+                    // 해시·상한은 프레임 검사에서 확인했다. 범위 밖 경로가 하나라도 있으면 통째로 버린다.
+                    if let outputs = message.outputs, Set(outputs.map(\.path)).isSubset(of: Set(launch.files)) {
+                        events(.exported(files: outputs))
                     }
                 case .resolve:
                     guard let seq = message.seq, let caller = message.caller,
@@ -225,7 +231,7 @@ actor StudioJobRegistry {
                         if caller.job == launch.job, caller.generation == launch.generation {
                             answer = await resolve(caller)
                         }
-                        if let value = answer, launch.assignments[value] == nil { answer = nil }
+                        if let value = answer, value != StudioWorkScope.assignment { answer = nil }
                         try? send(.resolved(seq: seq, assignment: answer))
                     }
                 case .ended: return message.reason ?? "ended"

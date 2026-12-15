@@ -6,7 +6,7 @@ import Testing
 
 /// 작업 VM 헬퍼 대신 통로 규약만 말하는 임시 자식. 실제 VM·서명은 쓰지 않는다.
 struct StudioJobRegistryTests {
-    private let launch = StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src/a.py", "a2": "src/b.py"])
+    private let launch = StudioJobLaunch(job: "job-1", generation: "g1", files: ["src/a.py", "src/b.py"], seed: [StudioSeedFile(path: "src/a.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: ""), StudioSeedFile(path: "src/b.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: "")])
 
     private final class Box<T>: @unchecked Sendable {
         private let lock = NSLock()
@@ -53,7 +53,7 @@ struct StudioJobRegistryTests {
             send({'kind': 'resolve', 'seq': 1, 'caller': caller})
             send({'kind': 'resolve', 'seq': 2, 'caller': dict(caller, generation='g0', toolUse='t2')})
             send({'kind': 'resolve', 'seq': 3, 'caller': dict(caller, toolUse='t3')})
-            send({'kind': 'exported', 'assignment': 'a1', 'sha256': '0' * 64, 'content': 'x'})
+            send({'kind': 'exported', 'outputs': [{'path': 'src/a.py', 'sha256': '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881', 'content': 'x'}]})
             answers = {}
             while len(answers) < 3:
                 message = recv()
@@ -83,7 +83,7 @@ struct StudioJobRegistryTests {
         let process = helper("resolve", report: report)
         try await registry.start(launch, process: process, resolve: { caller in
             asked.update { $0.append(caller) }
-            return caller.toolUse == "t1" ? "a2" : "z9"
+            return caller.toolUse == "t1" ? "work" : "z9"
         }, events: { event in events.update { $0.append(event) } })
         #expect(await registry.generation(of: "job-1") == "g1")
         let deadline = ContinuousClock.now + .seconds(10)
@@ -91,15 +91,15 @@ struct StudioJobRegistryTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         let answers = try JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any]
-        // t1: 판별기가 배정된 a2를 줌. t2: 옛 세대라 판별기에 묻지도 않음. t3: 배정에 없는 ID라 거절.
-        #expect(answers?["1"] as? String == "a2")
+        // t1: 판별기가 배정 work를 줌. t2: 옛 세대라 판별기에 묻지도 않음. t3: 배정에 없는 ID라 거절.
+        #expect(answers?["1"] as? String == "work")
         #expect(answers?["2"] is NSNull && answers?["3"] is NSNull)
         #expect(asked.value.map(\.toolUse).sorted() == ["t1", "t3"])
         await registry.stop(job: "job-1")
         #expect(gone(process))
         #expect(await registry.running.isEmpty)
         #expect(events.value.contains(.observed(#"{"seq":0}"#)))
-        #expect(events.value.contains(.exported(assignment: "a1", sha256: String(repeating: "0", count: 64), content: "x")))
+        #expect(events.value.contains(.exported(files: [StudioSeedFile(path: "src/a.py", sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881", content: "x")])))
         #expect(events.value.last == .ended("stopped"))
     }
 
@@ -110,7 +110,7 @@ struct StudioJobRegistryTests {
         let process = helper(fault == "gone" || fault == "crash" || fault == "stubborn" ? fault : "idle")
         let started: Bool
         do {
-            try await registry.start(launch, process: process, resolve: { _ in "a1" },
+            try await registry.start(launch, process: process, resolve: { _ in "work" },
                                      events: { event in events.update { $0.append(event) } })
             started = true
         } catch { started = false }
@@ -147,7 +147,7 @@ struct StudioJobRegistryTests {
         #expect(again.processIdentifier == 0)
         if fault == "revoke" {
             let fresh = helper("idle")
-            try await registry.start(StudioJobLaunch(job: "job-1", generation: "g2", assignments: launch.assignments),
+            try await registry.start(StudioJobLaunch(job: "job-1", generation: "g2", files: launch.files, seed: launch.seed),
                                      process: fresh, resolve: { _ in nil })
             await registry.stopAll()
             #expect(gone(fresh))
@@ -167,10 +167,10 @@ struct StudioJobRegistryTests {
 
     @Test func invalidLaunchAndLegacyPathNeverStartAProcess() async {
         let registry = StudioJobRegistry()
-        for bad in [StudioJobLaunch(job: "../x", generation: "g1", assignments: ["a1": "src/a.py"]),
-                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: [:]),
-                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src", "a2": "src/a.py"]),
-                    StudioJobLaunch(job: "job-1", generation: "g1", assignments: ["a1": "src/A.py", "a2": "src/a.py"])] {
+        for bad in [StudioJobLaunch(job: "../x", generation: "g1", files: ["src/a.py"], seed: [StudioSeedFile(path: "src/a.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: "")]),
+                    StudioJobLaunch(job: "job-1", generation: "g1", files: [], seed: []),
+                    StudioJobLaunch(job: "job-1", generation: "g1", files: ["src", "src/a.py"], seed: [StudioSeedFile(path: "src", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: ""), StudioSeedFile(path: "src/a.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: "")]),
+                    StudioJobLaunch(job: "job-1", generation: "g1", files: ["src/A.py", "src/a.py"], seed: [StudioSeedFile(path: "src/A.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: ""), StudioSeedFile(path: "src/a.py", sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", content: "")])] {
             let process = helper("idle")
             await #expect(throws: (any Error).self) { try await registry.start(bad, process: process, resolve: { _ in nil }) }
             #expect(process.processIdentifier == 0)

@@ -22,6 +22,7 @@ PROTOCOL_VERSION = 1
 ROLE_WORKFLOW_PLUGIN_ID = "role-workflow"
 SUMMARY_CHARS = 200
 MAX_CREDENTIAL_BYTES = 4096
+_GUEST_TOOL_ID = f"mcp__{_policy.GUEST_SERVER}__{_policy.GUEST_TOOL}"
 _AGENT_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.IGNORECASE)
 
 # 이 연결부가 이해하는 것만 광고한다. frame_codecs·binary_chunking_v1·plugin_binary_payloads는 넣지 않는다.
@@ -492,6 +493,17 @@ class PaseoConnector:
             return None
         return self._with(run)
 
+    def scope_proposal(self, session: str) -> dict | None:
+        """상위 세션(개발 담당 본인) 기록에서 마지막 guest 도구 호출 중 op == "propose_scope"인 것.
+        반환: {"files": list | None, "reason": str | None, "tool_use_id": str, "seq": int}. 없으면 None.
+        하위 에이전트(provider subagent) 기록의 호출은 무시한다. files가 문자열 목록이 아니면 None을 싣는다(판정은 서버가 한다)."""
+        _check_agent_id(session)
+
+        def run(conn: _Connection) -> dict | None:
+            # 하위 에이전트 기록은 읽지 않는다. 읽기 전용이다.
+            return _latest_scope_proposal(self._parent_entries(conn, session, 0))
+        return self._with(run)
+
     def workflow(self, session: str) -> dict | None:
         _check_agent_id(session)
 
@@ -586,6 +598,68 @@ def _call_ids(rows: list[dict]) -> set[str]:
             for v in o.values():
                 walk(v)
     walk(rows)
+    return found
+
+
+def _is_guest_tool(item: dict) -> bool:
+    """tool_call 항목이 MCP 서버 guest의 도구 guest인지. 이름이 합쳐진 꼴(mcp__guest__guest)과
+    서버·도구가 나뉜 꼴(name == "guest" + server/serverName == "guest", 항목 또는 metadata) 둘 다 받는다."""
+    name = item.get("name")
+    if name == _GUEST_TOOL_ID:
+        return True
+    if name != _policy.GUEST_TOOL:
+        return False
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    for src in (item, meta):
+        for key in ("server", "serverName", "mcpServer"):
+            if src.get(key) == _policy.GUEST_SERVER:
+                return True
+    return False
+
+
+def _tool_input(item: dict) -> dict | None:
+    """도구 입력. 원본 위치는 detail.input(detail.type == "unknown")이고, 없으면 item.input·item.arguments를 본다.
+    문자열이면 JSON으로 푼다. 객체가 아니거나 깨졌으면 None."""
+    raw: Any = None
+    detail = item.get("detail")
+    if isinstance(detail, dict) and "input" in detail:
+        raw = detail.get("input")
+    if raw is None:
+        raw = item.get("input") if item.get("input") is not None else item.get("arguments")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _latest_scope_proposal(entries: list[dict]) -> dict | None:
+    best: tuple[int, int] | None = None
+    found: dict | None = None
+    for idx, e in enumerate(entries):
+        item = e.get("item") if isinstance(e, dict) else None
+        if not isinstance(item, dict) or item.get("type") != "tool_call" or not _is_guest_tool(item):
+            continue
+        call_id = item.get("callId")
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        args = _tool_input(item)
+        if args is None or args.get("op") != "propose_scope":
+            continue
+        seq = e.get("seqStart") if isinstance(e.get("seqStart"), int) and not isinstance(e.get("seqStart"), bool) else 0
+        key = (seq, idx)
+        if best is not None and key < best:
+            continue
+        files = args.get("files")
+        reason = args.get("reason")
+        best = key
+        found = {
+            "files": list(files) if isinstance(files, list) and all(isinstance(f, str) for f in files) else None,
+            "reason": reason if isinstance(reason, str) else None,
+            "tool_use_id": call_id,
+            "seq": seq,
+        }
     return found
 
 

@@ -1,4 +1,46 @@
-# 작업 순서와 연결 경계 v6
+# 작업 순서와 연결 경계 v7
+
+## 4차 계획 v7 · U9 격리 개발 실행 경로 완성
+
+기준 4f2e5034d7f4f93f791b9a257e46fb78cca21e47(원격 포함 확인). 계약12 병렬개발, 같은 작업 6ceda608. 대상은 [REQ11·AC11](spec.md)과 v5 미완료 "격리 실행 연결"이다.
+
+### 확인한 사실
+
+- [확인] 부품은 있다: 앱 StudioJobRegistry.start(작업·세대·배정, 호출자 판별기, 사건 수신), 헬퍼 job 모드(VM 부팅·configure·관측·작업 소켓), 도구 중계(MCP, `claudecode/toolUseId`로 호출 ID 전달), 연결부 caller_of(세션의 상위·하위 기록에서 호출 ID 찾기), 게스트 실행기(write·read·list·run·export, 배정당 파일 64·전체 128·파일 512KB·반출 1.5MB).
+- [확인] 빠진 것: 아무도 registry.start를 부르지 않는다. 배정 파일 목록을 정하는 곳이 없다. 게스트는 configure 때 받은 파일만 다루고 현재 내용을 받지 않는다. 앱 판별기가 서버에 물을 경로가 없다. 반출물이 커밋으로 이어지지 않는다.
+- [확인] ComposerBindings에 권한 옵션·선택 칸이 이미 있다.
+
+### 설계
+
+1. **권한 모드(access).** 작업마다 `approve`(사용자 승인, 기본) 또는 `auto`(자동 허용). 공통 입력창 권한 칩에서 고르고 create·message와 새 명령 access로 바꾼다. 바꾸면 revision+1, 이미 열린 범위는 그대로다.
+2. **범위 제안.** 도구 중계에 VM 없이 답하는 `propose_scope(files, reason)` 도구를 더한다. 중계는 "사용자 승인 뒤 개발 도구가 열린다"는 결과만 돌려주고 아무것도 실행하지 않는다. 서버는 status 때 세션 기록(연결부 timeline 원본)에서 상위 세션의 마지막 propose_scope 호출 인자를 읽어 job.scope.proposed로 둔다. 하위 에이전트의 제안은 무시한다.
+3. **범위 확정.** 서버가 제안을 대상 정책의 허용 경로·정규화·상한(64파일, 깊이 8, 숨김·링크·`..` 거절)으로 검사한다. auto면 통과한 제안을 바로 확정하고, approve면 사용자가 채팅의 승인 카드(파일 목록·이유·"이 파일들로 개발 시작")를 눌러 approve_scope(제안 해시 포함)를 보낼 때만 확정한다. 확정 때 새 세대(generation)를 만들고 이전 세대는 회수한다. 범위 밖 파일이 하나라도 있으면 확정하지 않고 이유를 보인다.
+4. **VM 시작과 내용 넣기.** 앱의 새 실행 조정자(StudioDevelopmentRunner)가 develop 작업의 범위가 확정되고 일시정지·완료·취소가 아닐 때 seed 명령으로 범위 파일의 현재 내용(없으면 빈 새 파일)을 받아 registry.start에 넘긴다. 헬퍼는 configure 직후 제어 채널 write로 내용을 넣고 해시를 대조한 뒤에만 작업 소켓을 연다. 일시정지·취소·완료·세대 변경·앱 종료에서 VM을 끝낸다. 같은 작업·세대는 한 번만 시작한다.
+5. **호출자 확인.** 앱 판별기는 caller 명령(job_id, generation, session, tool_use_id)을 서버에 묻는다. 서버는 세대가 현재이고 session이 작업 세션이며 연결부 caller_of가 상위 또는 그 하위 에이전트로 찾을 때만 배정 ID `work`를 돌려준다. 그 밖은 null(실행 0회).
+6. **반출과 커밋.** 반출 사건을 받으면 앱이 apply 명령(job_id, generation, files{path: sha256, content})을 보낸다. 서버는 세대·범위·해시를 다시 확인하고, 작업 사본의 그 파일들에 다른 미커밋 변경이 없을 때만 써서 그 파일만 add 후 커밋한다(메시지는 작업 제목, 강제·훅 우회 없음). 같은 apply 재전송은 같은 커밋을 돌려준다. 충돌이면 409와 사유를 보이고 아무것도 쓰지 않는다. 이후 기존 prepare_push → 버튼 승인 → 전용 푸시 경로를 그대로 쓴다.
+7. **계약**(계약 전용 커밋): job에 access, scope{state none·proposed·approved, files, reason, generation, proposal_sha256}. 명령 access, approve_scope, seed, caller, apply. 대화 모드에서는 모두 409. caller·seed·apply는 앱만 보낸다(모델은 HTTP에 접근하지 못한다).
+8. **안 하는 것.** 게스트 이미지·실행기 변경(기존 write로 내용 넣기), 실행 중 범위 확장, 자동 푸시, 운영 데몬 설정 변경.
+
+### 갈래
+
+|갈래|담당|완료 조건|
+|---|---|---|
+|P|`plugin/hejo_app/studio/development/`, `plugin/tests/studio/test_development.py`, `plugin/tests/studio/test_development_scope.py`|제안 읽기·검사·auto/approve 확정·세대, seed(범위 안만, 경로 탈출 거절), caller(세대·세션·상위/하위 판별), apply(해시·범위·미커밋 보호·재전송 같은 커밋·커밋 1개), 대화 모드 409, 기존 시험 통과|
+|X|`plugin/hejo_app/studio/paseo/`, `plugin/tests/studio/paseo/`|timeline 원본에서 상위 세션의 propose_scope 호출 인자 추출 함수, 하위 에이전트 구분, 가짜 데몬 시험|
+|B|`apps/macos/HejoApp/Sources/HejoApp/Studio/Shared/IPC/`, `apps/macos/HejoApp/Sources/HejoApp/Studio/Isolation/`, `apps/macos/HejoApp/Sources/HejoApp/Studio/Shared/StudioJobRegistry.swift`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Isolation/`|도구 중계 propose_scope(실행 0회), start 메시지의 seed 내용과 헬퍼의 configure 뒤 write·해시 대조, 실패 시 소켓 미개방, 기존 격리 시험 통과|
+|A|`apps/macos/HejoApp/Sources/HejoApp/Studio/Workspace/`, `apps/macos/HejoApp/Sources/HejoApp/Studio/Development/`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Workspace/`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Development/`|권한 칩(사용자 승인·자동 허용), 범위 승인 카드, StudioDevelopmentRunner(시작 조건·seed·판별기→caller·반출→apply·정지 조건·세대당 1회), 금지 요소 0|
+
+통합 담당(sharedFiles): 계약·예제, HejoCore 자료형·클라이언트·계약 재생 시험, DevelopmentContracts.swift, api.py·studio/service.py 연결, 앱 조립(AppDelegate 등), 문서. 네 갈래는 선행 없이 동시에 시작한다. 계약과 공유 선언을 먼저 넣는다.
+
+### 검증
+
+플러그인·HejoCore·HejoApp 전체 시험, 계약 예제·개인정보 검사. 실측(저장소 밖 일회용 폴더): 임시 서명 앱과 헬퍼, PASEO_LISTEN 격리 데몬, 합성 모델 서버가 propose_scope → (approve 버튼 대역·auto 각각) → write·run·export를 순서대로 호출하게 하고, 임시 대상 저장소에 커밋 1개가 생기는지, 범위 밖 쓰기·다른 세션 호출·이전 세대 호출이 거절되는지, prepare_push가 그 커밋을 보이는지 확인한다. 실제 원격 푸시는 임시 로컬 원격에만 한다.
+
+### 미룬 사용자 결정(이번 계획)
+
+- 권한 모드 기본값을 사용자 승인으로 둔 결정.
+- 범위 승인에 푸시처럼 일회 동의 소켓을 쓰지 않은 결정(HTTP는 앱만 보내고 모델은 접근하지 못한다).
+- 하위 에이전트도 같은 배정 `work`를 공유하게 한 결정(배정 분리는 후속).
 
 ## 3차 계획 v6 · U8 Paseo 없는 사용자: 안내·일반 대화·자동 연결
 

@@ -7,9 +7,11 @@ import Foundation
 package enum StudioJobSocket {
     package enum Failure: Error, Equatable { case invalidIdentifier, unavailable, busy, timeout, closed, oversized }
 
-    package static let frameLimit = 1 << 20
+    /// 요청·응답 한 건의 상한. 쓰기 내용과 읽기 결과는 512 KiB이고, JSON 이스케이프(제어 문자는 6배)를 넣어도
+    /// 3 MiB 남짓이므로 4 MiB로 둔다. 받는 쪽은 길이를 먼저 확인한다.
+    package static let frameLimit = 4 << 20
 
-    /// 작업 ID·세대·배정 ID 형식. 게스트 실행기와 같은 규칙이다.
+    /// 작업 ID·세대·배정 ID 형식. 게스트 실행기(IDENT)와 같은 규칙이다.
     package static func isIdentifier(_ value: String) -> Bool {
         (1...64).contains(value.utf8.count) && value.utf8.allSatisfy {
             (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95

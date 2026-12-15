@@ -834,7 +834,8 @@ def test_schema_migration_from_old_table(tmp_path, env):
                              guest_tool=lambda j: {}, clock=lambda: env.clock[0])
     with sqlite3.connect(path) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(studio_jobs)")}
-    assert {"mode", "topic_id", "notice"} <= columns
+    assert {"mode", "topic_id", "notice", "access", "scope", "applies"} <= columns
     [item] = service.command(DEV, dict(command="list", developer="dev"))["items"]
     assert item["job_id"] == "job_old" and item["mode"] == "develop" and item["topic_id"] is None
+    assert item["access"] == "approve" and item["scope"]["state"] == "none"
     assert set(item) == JOB_KEYS

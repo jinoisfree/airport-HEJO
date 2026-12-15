@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import StudioIPC
 
-/// `HejoStudioHelper job`: 앱이 작업마다 띄우는 소유 헬퍼. 작업 VM·관측 확인·작업 소켓을 소유하고
+/// `HejoStudioHelper job`: 앱이 작업마다 띄우는 소유 헬퍼. 작업 VM·관측 확인·seed 넣기·작업 소켓을 소유하고
 /// 작업 종료·취소·앱 종료(입력 닫힘)·배정 회수·신호에서 모두 정리한다.
 @MainActor package enum StudioJobHost {
     @MainActor final class Parts {
@@ -63,8 +63,9 @@ import StudioIPC
         }
         let first = await iterator.next()
         timer.cancel()
-        guard case .message(let start) = first, start.kind == .start,
-              let job = start.job, let generation = start.generation, let assignments = start.assignments else {
+        // start는 프레임 검사(StudioJobMessage.isValid)에서 범위·seed 해시·상한을 이미 통과했다.
+        guard case .message(let start) = first, start.kind == .start, let job = start.job,
+              let generation = start.generation, let files = start.files, let seed = start.seed else {
             link.send(.ended("bad_start"))
             link.finish()
             return "bad_start"
@@ -73,7 +74,8 @@ import StudioIPC
         let resolver = AppResolver(link: link, job: job, generation: generation)
         link.onResolved = { seq, assignment in Task { await resolver.fulfil(seq, assignment) } }
         let parts = Parts()
-        // 시작(봉인·부팅·구성)은 따로 돌린다. 그동안에도 중지·앱 종료·신호를 받아 바로 정리한다.
+        // 시작(봉인·부팅·관측 확인·구성·seed 넣기)은 따로 돌린다. 그동안에도 중지·앱 종료·신호를 받아 바로 정리한다.
+        // 작업 소켓은 seed를 모두 넣고 해시를 대조한 뒤에만 연다. 어느 단계든 실패하면 소켓 없이 끝난다.
         let startup = Task { @MainActor in
             do {
                 let channels = try await backend.launch(stopped: { sink.yield(.ended($0)) })
@@ -85,12 +87,15 @@ import StudioIPC
                 let guest = try StudioGuestControl(fd: channels.control)
                 parts.control = guest
                 try await guest.awaitReady(timeout: .seconds(60))
-                try await guest.configure(assignments)
+                // 실행기는 configure·write를 관측 확인(1.5초 안의 ack)이 있을 때만 받는다.
                 guard await observer.waitFirstReport(timeout: .seconds(10)) else { throw IsolationError.timeout }
+                try await guest.configure(files: files)
+                try Task.checkCancellation()
+                try await guest.seed(seed)
                 try Task.checkCancellation()
                 try StudioJobSocket.prepareDirectory(socketDirectory)
-                let executor = StudioJobGuest(control: guest, observer: observer) { assignment, sha256, content in
-                    link.send(.exported(assignment: assignment, sha256: sha256, content: content))
+                let executor = StudioJobGuest(control: guest, files: Set(files), gate: { observer.refusal }) { outputs in
+                    link.send(.exported(files: outputs))
                 }
                 let listener = try StudioJobServer(job: job, generation: generation, directory: socketDirectory,
                                                    peer: peer, callerResolver: resolver, executor: executor,
@@ -98,6 +103,8 @@ import StudioIPC
                 parts.server = listener
                 try listener.start()
                 sink.yield(.started)
+            } catch is StudioSeedFailure {
+                sink.yield(.ended("seed_failed"))
             } catch {
                 sink.yield(.ended("start_failed"))
             }

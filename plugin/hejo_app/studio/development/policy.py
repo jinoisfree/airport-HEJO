@@ -11,24 +11,42 @@ from ..service import NAME, matches
 
 TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
-            "complete", "reopen", "prepare_push", "recheck")
+            "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply")
 STATES = ("queued", "running", "waiting", "paused", "completed", "cancelled", "failed", "unknown")
+ACCESS = ("approve", "auto")
 TEXT_LIMIT = 32768
 TITLE_LIMIT = 200
+APPLY_FILES = 64
 
 _CONTROL = {"command", "request_id", "job_id", "revision"}
 # 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
 _FIELDS = {
     "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
-               {"model", "reasoning"}),
+               {"model", "reasoning", "access"}),
     "list": ({"command", "developer"}, set()),
     "status": ({"command", "job_id"}, set()),
     "recheck": ({"command", "job_id"}, set()),
-    "message": (_CONTROL | {"text"}, {"model", "reasoning"}),
+    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access"}),
     **{name: (_CONTROL, set()) for name in
        ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
+    "access": (_CONTROL | {"access"}, set()),
+    "approve_scope": (_CONTROL | {"proposal_sha256"}, set()),
+    "seed": ({"command", "job_id", "generation"}, set()),
+    "caller": ({"command", "job_id", "generation", "session", "tool_use_id"}, set()),
+    "apply": ({"command", "request_id", "job_id", "generation", "files"}, set()),
     "push": (set(PUSH_FIELDS), set()),
 }
+# 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
+SCOPE_COMMANDS = ("access", "approve_scope", "seed", "caller", "apply")
+# 범위 명령을 받지 않는 작업 상태(409). caller는 상태로 거절하지 않고 배정 없음(null)으로 닫는다.
+_SCOPE_BLOCKED = {
+    "access": ("completed", "cancelled"),
+    "approve_scope": ("completed", "cancelled"),
+    "seed": ("paused", "completed", "cancelled"),
+    "caller": (),
+    "apply": ("completed", "cancelled"),
+}
+_TOOL_USE = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}"
 # 상태별로 지금 가능한 명령. 응답의 capabilities와 판정이 같은 표를 쓴다.
 _BY_STATE = {
     "queued": ("status", "message", "cancel"),
@@ -101,6 +119,23 @@ def _shape(command: str, body: dict) -> None:
         require(matches(body["checks_sha256"], r"[a-f0-9]{64}"))
     if "target" in body:
         require(isinstance(body["target"], str))
+    if "access" in body:
+        require(body["access"] in ACCESS)
+    if "proposal_sha256" in body:
+        require(matches(body["proposal_sha256"], r"[a-f0-9]{64}"))
+    for key in ("generation", "session"):
+        if key in body:
+            require(matches(body[key], IDENTIFIER))
+    if "tool_use_id" in body:
+        require(matches(body["tool_use_id"], _TOOL_USE))
+    if "files" in body:
+        files = body["files"]
+        require(isinstance(files, list) and 1 <= len(files) <= APPLY_FILES)
+        for item in files:
+            require(isinstance(item, dict) and set(item) == {"path", "sha256", "content"})
+            require(isinstance(item["path"], str) and isinstance(item["content"], str))
+            require(matches(item["sha256"], r"[a-f0-9]{64}"))
+        require(len({item["path"] for item in files}) == len(files))
 
 
 def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict, *,
@@ -129,6 +164,9 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     require(job["server_id"] == caller.server_id, 404)
     require(job["developer"] in caller.profiles, 403)
     chat = job.get("mode") == "chat"
+    if command in SCOPE_COMMANDS:
+        # 대화 모드에는 개발 세션·작업 사본이 없다.
+        require(not chat, 409)
     if command == "push":
         require(not chat, 409)
         require(body["target"] == job["target"], 403)
@@ -142,5 +180,10 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         # 최종 실행은 준비된 승인이 있고 세션이 유휴이며 결과 불명이 아닐 때만 판정한다.
         require(job.get("push_state") is None and not job.get("pushing"), 409)
         require(job["state"] == "waiting", 409)
+        return
+    if command in SCOPE_COMMANDS:
+        require(job["state"] not in _SCOPE_BLOCKED[command], 409)
+        if command == "approve_scope":
+            require(job.get("session") is not None, 409)
         return
     require(command in capabilities(job), 409)

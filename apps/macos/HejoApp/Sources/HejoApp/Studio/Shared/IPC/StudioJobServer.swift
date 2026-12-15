@@ -34,6 +34,7 @@ package protocol StudioCallerResolver: Sendable {
     func assignment(for caller: StudioToolCaller) async -> String?
 }
 
+/// 판정을 통과해 게스트로 갈 호출 한 건. run의 path는 실행기 요청의 `test`(배정된 `test*.py`)다.
 package struct StudioGuestCall: Sendable, Equatable {
     package enum Operation: String, Sendable, CaseIterable { case write, read, list, run, export }
 
@@ -49,18 +50,10 @@ package struct StudioGuestCall: Sendable, Equatable {
         self.content = content
     }
 
-    /// 배정 경로 기준 상대 경로. 절대 경로·`..`·숨김 시작·빈 구성요소를 받지 않는다.
-    package static func isPath(_ path: String) -> Bool {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        return (1...240).contains(path.utf8.count) && (1...16).contains(parts.count) && parts.allSatisfy { part in
-            guard let first = part.utf8.first, first != 46 else { return false }
-            return part.utf8.allSatisfy {
-                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
-            }
-        }
-    }
+    /// 배정 경로 기준 상대 경로. 실행기 normalise와 같은 규칙(StudioWorkScope.isPath)이다.
+    package static func isPath(_ path: String) -> Bool { StudioWorkScope.isPath(path) }
 
-    static let contentLimit = 512 * 1024
+    static let contentLimit = StudioWorkScope.contentLimit
 }
 
 /// 작업 VM의 게스트 실행기로만 전달한다. 응답은 "ok"를 가진 JSON 객체다. 호스트에서는 아무것도 실행하지 않는다.
@@ -219,8 +212,10 @@ package final class StudioJobServer: @unchecked Sendable {
         let assignment, path, content: String?
     }
 
+    /// 도구 인자. run은 `test`(또는 같은 뜻의 `path`, 둘 중 하나만)로 배정된 `test*.py`를 고른다.
+    /// propose_scope는 도구 중계가 소켓 없이 답하므로 여기까지 오면 형식 오류다.
     private static func parse(_ arguments: [String: Any]) -> Parsed? {
-        guard Set(arguments.keys).isSubset(of: ["op", "assignment", "path", "content"]),
+        guard Set(arguments.keys).isSubset(of: ["op", "assignment", "path", "content", "test"]),
               let raw = arguments["op"] as? String, let operation = StudioGuestCall.Operation(rawValue: raw)
         else { return nil }
         var assignment: String?
@@ -228,15 +223,21 @@ package final class StudioJobServer: @unchecked Sendable {
             guard let text = value as? String, StudioJobSocket.isIdentifier(text) else { return nil }
             assignment = text
         }
-        let path = arguments["path"] as? String
+        var path = arguments["path"] as? String
         let content = arguments["content"] as? String
-        guard (arguments["path"] == nil) == (path == nil), (arguments["content"] == nil) == (content == nil)
-        else { return nil }
+        let test = arguments["test"] as? String
+        guard (arguments["path"] == nil) == (path == nil), (arguments["content"] == nil) == (content == nil),
+              (arguments["test"] == nil) == (test == nil) else { return nil }
+        if let test {
+            guard operation == .run, path == nil else { return nil }
+            path = test
+        }
         if let path, !StudioGuestCall.isPath(path) { return nil }
         if let content, content.utf8.count > StudioGuestCall.contentLimit { return nil }
         switch operation {
         case .write: guard path != nil, content != nil else { return nil }
-        case .read, .run: guard path != nil, content == nil else { return nil }
+        case .read: guard path != nil, content == nil else { return nil }
+        case .run: guard let path, content == nil, StudioWorkScope.isTestPath(path) else { return nil }
         case .list, .export: guard path == nil, content == nil else { return nil }
         }
         return Parsed(operation: operation, assignment: assignment, path: path, content: content)

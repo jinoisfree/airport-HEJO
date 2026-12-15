@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CryptoKit
 @testable import HejoCore
 
 @Suite("개발 작업 자료형(계약 개발 작업 문단)")
@@ -68,5 +69,33 @@ struct StudioDevelopmentClientTests {
         job.removeValue(forKey: "mode"); job.removeValue(forKey: "topic_id")
         let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
         #expect(decoded.mode == "develop" && !decoded.isChat && decoded.topicID == nil)
+    }
+
+    @Test("범위 승인 응답: 확정 범위와 세대가 복원되고 다시 싣을 때 같은 모양이다")
+    func scopeRoundTrip() throws {
+        let response = try #require(try example("studio-jobs-post-approve-scope.json")["response"] as? [String: Any])
+        let box = try JSONDecoder().decode(StudioDevJobBox.self, from: JSONSerialization.data(withJSONObject: response))
+        #expect(box.job.scope.isApproved && box.job.scope.files.count == 2 && box.job.access == "approve")
+        #expect(!box.job.scope.awaitsApproval)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(box)) as? NSDictionary)
+        #expect(again == response as NSDictionary)
+    }
+
+    @Test("access·scope가 없는 이전 서버 응답은 사용자 승인·범위 없음으로 복원된다")
+    func legacyScope() throws {
+        var job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        job.removeValue(forKey: "access"); job.removeValue(forKey: "scope")
+        let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+        #expect(decoded.access == "approve" && decoded.scope == .none)
+    }
+
+    @Test("seed 응답의 각 파일 해시가 본문과 같다")
+    func seedHashes() throws {
+        let response = try #require(try example("studio-jobs-post-seed.json")["response"] as? [String: Any])
+        let seed = try JSONDecoder().decode(StudioDevSeed.self, from: JSONSerialization.data(withJSONObject: response))
+        for file in seed.files {
+            let hex = SHA256.hash(data: Data(file.content.utf8)).map { String(format: "%02x", $0) }.joined()
+            #expect(hex == file.sha256)
+        }
     }
 }

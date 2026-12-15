@@ -23,7 +23,8 @@ from ..consent import PUSH_FIELDS
 from ..guard import require
 from ..paseo.discovery import STATES as READINESS_STATES
 from ..paseo.discovery import status as readiness_status
-from . import git
+from . import git, gitwrite
+from . import scope as scopes
 from .chat import notice as chat_notice
 from .policy import COMMANDS, TEXT_LIMIT, Caller, authorize, capabilities
 
@@ -31,6 +32,8 @@ REMOTE = "origin"
 APPROVAL_SECONDS = 30
 PREVIEW = 120
 SUMMARY = 200
+FILE_BYTES = 512 * 1024
+SEED_BYTES = 8 * 1024 * 1024
 _COMMAND_HISTORY = 200
 _RUNNING = {"running"}
 _STATUS = {"initializing": "queued", "running": "running", "idle": "waiting", "error": "failed"}
@@ -65,11 +68,17 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
     mode TEXT NOT NULL DEFAULT 'develop',
     topic_id TEXT,
     notice TEXT,
+    access TEXT NOT NULL DEFAULT 'approve',
+    scope TEXT,
+    applies TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (server_id, job_id),
     UNIQUE (server_id, request_id))"""
-# 이전 표에 없던 열. 기존 DB는 열을 더하기만 하고 행은 그대로 둔다(기존 작업은 develop).
+# 이전 표에 없던 열. 기존 DB는 열을 더하기만 하고 행은 그대로 둔다(기존 작업은 develop, 사용자 승인, 범위 없음).
 # notice는 대화 모드 첫 요청 앞 안내 한 줄이다. 재전송 때 같은 본문을 보내려고 생성 때 정한 값을 남긴다.
-_COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), ("notice", "TEXT"))
+# scope는 파일 범위 저장 모양(scope.py), applies는 반영 요청 ID → 지문·커밋 기록이다.
+_COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), ("notice", "TEXT"),
+            ("access", "TEXT NOT NULL DEFAULT 'approve'"), ("scope", "TEXT"),
+            ("applies", "TEXT NOT NULL DEFAULT '{}'"))
 
 
 def _canonical(value) -> bytes:
@@ -165,6 +174,10 @@ class JobService:
         # 작업 사본 읽기(시험에서 바꿀 수 있다). 쓰기·네트워크는 하지 않는다.
         self.read_head = git.head
         self.read_changes = git.changes
+        self.read_entries = git.entries
+        self.read_blob = git.blob
+        # 확정 범위 파일 쓰기와 커밋(apply에서만). 푸시는 하지 않는다.
+        self.write_commit = gitwrite.commit_files
         self._guard = threading.Lock()
         self._locks: dict[tuple, threading.Lock] = {}
         self._pushing: set[tuple[str, str]] = set()
@@ -242,13 +255,14 @@ class JobService:
             return None
         job = dict(row)
         for key, empty in (("paths", []), ("approval", None), ("consumed", []), ("last_push", None),
-                           ("commands", {})):
+                           ("commands", {}), ("applies", {})):
             job[key] = json.loads(job[key]) if job[key] else empty
+        job["scope"] = dict(scopes.empty(), **json.loads(job["scope"])) if job["scope"] else scopes.empty()
         return job
 
     def _update(self, db, job, **values):
         values.setdefault("updated_at", _iso(self.clock()))
-        for key in ("paths", "approval", "consumed", "last_push", "commands"):
+        for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
         sets = ",".join(f"{k}=?" for k in values)
@@ -315,7 +329,7 @@ class JobService:
                 busy=view["state"] == "running", completed=view["state"] == "completed",
                 capabilities=capabilities(view), model=None, reasoning=None, models=[], usage=None,
                 session=None, workflow=None, conflict=None, mode="chat", topic_id=view["topic_id"],
-                updated_at=view["updated_at"])
+                access="approve", scope=scopes.view(None), updated_at=view["updated_at"])
         snap = view.get("snapshot") or {}
         workflow = None
         if view["session"] and view["state"] not in _TERMINAL:
@@ -336,7 +350,8 @@ class JobService:
             capabilities=[c for c in capabilities(view) if c != "compact" or self._compactable()],
             model=model, reasoning=reasoning, models=models, usage=_usage(snap.get("usage")),
             session=view["session"], workflow=workflow, conflict=view["conflict"], mode="develop", topic_id=None,
-            updated_at=view["updated_at"])
+            access=view["access"] if view["access"] in ("approve", "auto") else "approve",
+            scope=scopes.view(view["scope"]), updated_at=view["updated_at"])
 
     def _compactable(self) -> bool:
         """연결부가 실제로 확인된 압축 경로를 밝힌 경우에만 압축을 내놓는다."""
@@ -372,9 +387,12 @@ class JobService:
 
     @staticmethod
     def _digest(body) -> str:
-        return _sha(dict(command="create", developer=body["developer"], beneficiary=body["beneficiary"],
-                         target=body["target"], title=body["title"], prompt=body["prompt"],
-                         model=body.get("model"), reasoning=body.get("reasoning")))
+        value = dict(command="create", developer=body["developer"], beneficiary=body["beneficiary"],
+                     target=body["target"], title=body["title"], prompt=body["prompt"],
+                     model=body.get("model"), reasoning=body.get("reasoning"))
+        if body.get("access") is not None:
+            value["access"] = body["access"]           # 없으면 이전 지문과 같게 둔다(이전 요청 재전송 호환)
+        return _sha(value)
 
     def _cmd_create(self, caller, body):
         """새 요청이면 준비 상태로 방식을 정한다(ready면 develop, 아니면 chat). 재전송은 저장된 방식을 따른다."""
@@ -464,11 +482,12 @@ class JobService:
                     job_id = "job_" + secrets.token_hex(16)
                     db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision,
                         developer, beneficiary, target, title, preview, model, reasoning, state, paths, base,
-                        updated_at) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?)""",
+                        updated_at, access) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?,?)""",
                                (caller.server_id, job_id, body["request_id"], digest, body["developer"],
                                 body["beneficiary"], body["target"], body["title"].strip(),
                                 body["prompt"].strip()[:PREVIEW], body.get("model"), body.get("reasoning"),
-                                json.dumps(list(paths)), self.read_head(checkout, branch), now))
+                                json.dumps(list(paths)), self.read_head(checkout, branch), now,
+                                body.get("access") or "approve"))
                     job = self._row(db, caller.server_id, job_id=job_id)
                 require(job["digest"] == digest, 409)
             if job["mode"] == "chat":
@@ -527,6 +546,11 @@ class JobService:
         authorize(caller, view, "status", body, self._targets())
         if job["mode"] == "chat":
             return self._status_chat(view)
+        with self._lock("job", caller.server_id, job["job_id"]):
+            refreshed = self._refresh(self._load(caller, job["job_id"]))
+        if refreshed is not None:
+            job = refreshed
+            view = self._live(job)
         timeline = []
         if job["session"]:
             items = _call(self.connector.timeline, job["session"])
@@ -608,12 +632,16 @@ class JobService:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 commands = self._record(db, current, body["request_id"], digest, "done",
                                         current["commands"][body["request_id"]]["revision"])
-                self._update(db, current, revision=current["revision"] + 1, commands=commands, **(values or {}))
+                # values가 함수면 잠금 안의 최신 행으로 계산한다(범위 확정·세대 교체).
+                changes = values(current) if callable(values) else (values or {})
+                self._update(db, current, revision=current["revision"] + 1, commands=commands, **changes)
                 job = self._row(db, caller.server_id, job_id=job["job_id"])
         return {"job": self._job(job)}
 
     def _cmd_message(self, caller, body):
         extra = dict(text=body.get("text"), model=body.get("model"), reasoning=body.get("reasoning"))
+        if body.get("access") is not None:
+            extra["access"] = body["access"]           # 없으면 이전 지문과 같게 둔다
 
         def act(job):
             if job["mode"] == "chat":
@@ -631,7 +659,14 @@ class JobService:
                   model=body.get("model"), reasoning=body.get("reasoning"))
 
         values = {k: body[k] for k in ("model", "reasoning") if body.get(k) is not None}
-        return self._mutate(caller, body, "message", act, extra=extra, values=values)
+
+        def changes(current):
+            # 대화 모드는 권한 모드가 없다(사용자 승인 고정). 같은 입력창에서 오므로 거절하지 않고 무시한다.
+            if current["mode"] == "chat" or body.get("access") is None:
+                return values
+            return dict(values, **self._access_values(current, body["access"]))
+
+        return self._mutate(caller, body, "message", act, extra=extra, values=changes)
 
     def _cmd_pause(self, caller, body):
         job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
@@ -643,7 +678,9 @@ class JobService:
                             values=dict(state="paused"))
 
     def _cmd_resume(self, caller, body):
-        return self._mutate(caller, body, "resume", None, values=dict(state="active"))
+        # 확정 범위가 있으면 새 세대로 바꾼다. 앱은 멈출 때 끝낸 격리 환경을 새 내용으로 다시 시작한다.
+        return self._mutate(caller, body, "resume", None,
+                            values=lambda current: dict(state="active", scope=scopes.rotate(current["scope"])))
 
     def _cmd_cancel(self, caller, body):
         def act(job):
@@ -672,6 +709,190 @@ class JobService:
     def _cmd_reopen(self, caller, body):
         return self._mutate(caller, body, "reopen", None,
                             values=dict(state="active", completed=0, push_state=None, approval=None))
+
+    # ---- 파일 범위와 격리 실행 ----
+    # 제안은 개발 세션 기록(연결부)에서만 읽고, 확정·세대·반영은 모두 작업 잠금 안에서 바꾼다. 푸시는 하지 않는다.
+
+    def _tree(self, checkout, commit):
+        def read(paths):
+            found = self.read_entries(checkout, commit, paths)
+            require(isinstance(found, dict), 503)
+            return found
+        return read
+
+    def _check(self, job, files):
+        """제안 파일을 지금 대상 정책과 대상 브랜치 끝 커밋으로 검사한다. 대상이 없으면 403, 읽지 못하면 503."""
+        checkout, branch, paths = self._target(self._targets(), job["target"])
+        commit = self.read_head(checkout, branch)
+        require(commit is not None, 503)
+        return scopes.check(files, paths, self._tree(checkout, commit))
+
+    def _refresh(self, job):
+        """개발 세션의 마지막 범위 제안을 읽어 저장한다. 작업 잠금을 쥔 채 부른다. 바뀌면 새 행, 아니면 None.
+
+        하위 에이전트의 제안은 연결부가 돌려주지 않는다. 연결부·대상 사본을 읽지 못하면 아무것도 바꾸지 않고
+        다음 조회 때 다시 읽는다. auto면 문제없는 제안을 바로 확정한다(새 세대, revision+1).
+        """
+        if job["mode"] != "develop" or job["session"] is None or job["state"] in _TERMINAL:
+            return None
+        try:
+            raw = self.connector.scope_proposal(job["session"])
+        except Exception:
+            return None
+        if not (isinstance(raw, dict) and isinstance(raw.get("tool_use_id"), str) and raw["tool_use_id"]
+                and type(raw.get("seq")) is int):
+            return None
+        stored = job["scope"]
+        # 연결부는 마지막 제안만 준다. 이미 받은 호출(되돌아온 이전 제안 포함)은 다시 받지 않는다.
+        # 순번은 기록 압축 등으로 줄 수 있어 판정에 쓰지 않는다.
+        if scopes.seen(stored, raw["tool_use_id"]):
+            return None
+        try:
+            files, problem = self._check(job, raw.get("files"))
+        except ApiError:
+            return None
+        updated = scopes.receive(stored, files, scopes.reason(raw.get("reason")), problem, raw["tool_use_id"],
+                                 raw["seq"])
+        values = dict(scope=updated)
+        if job["access"] == "auto" and updated["proposal"] is not None and updated["proposal"]["problem"] is None:
+            values.update(scope=scopes.approve(updated), revision=job["revision"] + 1)
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            if current["revision"] != job["revision"] or current["scope"] != stored:
+                return None
+            self._update(db, current, **values)
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _access_values(self, current, access):
+        """권한 모드를 바꾼다. auto로 바꾸면 기다리던 문제없는 제안을 지금 정책으로 다시 확인해 바로 확정한다."""
+        stored = current["scope"]
+        proposal = stored["proposal"]
+        if access != "auto" or proposal is None or proposal["problem"] is not None:
+            return dict(access=access)
+        try:
+            _, problem = self._check(current, proposal["files"])
+        except ApiError:
+            return dict(access=access)                 # 확인하지 못하면 제안으로 두고 다음 조회 때 다시 본다
+        if problem is not None:
+            return dict(access=access, scope=dict(stored, proposal=dict(proposal, problem=problem)))
+        return dict(access=access, scope=scopes.approve(stored))
+
+    def _cmd_access(self, caller, body):
+        return self._mutate(caller, body, "access", None, extra=dict(access=body.get("access")),
+                            values=lambda current: self._access_values(current, body["access"]))
+
+    def _cmd_approve_scope(self, caller, body):
+        def act(job):
+            # 확정 직전에 제안을 다시 읽는다. 더 새 제안이 왔거나 지문이 다르면 확정하지 않는다.
+            current = self._load(caller, job["job_id"])
+            current = self._refresh(current) or current
+            require(current["revision"] == job["revision"], 409)
+            proposal = current["scope"]["proposal"]
+            require(proposal is not None and proposal["problem"] is None
+                    and proposal["sha256"] == body["proposal_sha256"], 409)
+            _, problem = self._check(current, proposal["files"])
+            if problem is not None:
+                # 그사이 정책·대상 사본이 바뀌어 확정할 수 없게 됐다. 이유를 남기고 거절한다.
+                with self._txn() as db:
+                    row = self._row(db, caller.server_id, job_id=job["job_id"])
+                    self._update(db, row, scope=dict(row["scope"], proposal=dict(proposal, problem=problem)))
+                require(False, 409)
+
+        return self._mutate(caller, body, "approve_scope", act,
+                            extra=dict(proposal_sha256=body.get("proposal_sha256")),
+                            values=lambda current: dict(scope=scopes.approve(current["scope"])))
+
+    def _scoped(self, caller, body, command):
+        """seed·caller·apply 공통 판정: 작업·배정·대상·대화 모드(409)·상태. 저장 행을 돌려준다."""
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        targets = self._targets()
+        authorize(caller, job, command, body, targets)
+        return job, targets
+
+    def _cmd_seed(self, caller, body):
+        """확정 범위 파일의 대상 브랜치 끝 커밋 내용(작업 트리 아님). 없는 파일은 빈 문자열이다."""
+        job, targets = self._scoped(caller, body, "seed")
+        approved = scopes.current(job["scope"], body["generation"])
+        require(approved is not None, 409)
+        checkout, branch, paths = self._target(targets, job["target"])
+        files = approved["files"]
+        require(all(scopes.inside(path, paths) for path in files), 403)
+        commit = self.read_head(checkout, branch)
+        require(commit is not None, 503)
+        entries = self._tree(checkout, commit)(sorted({*files, *(p for f in files for p in scopes.prefixes(f))}))
+        result, total = [], 0
+        for path in files:
+            # 확정 뒤 대상 브랜치에서 경로가 링크·폴더로 바뀌었으면 내용을 주지 않는다.
+            require(all(entries[p][1] == "tree" for p in scopes.prefixes(path) if p in entries), 409)
+            entry = entries.get(path)
+            if entry is None:
+                data = b""
+            else:
+                require(entry[1] == "blob" and entry[0] in scopes.FILE_MODES, 409)
+                data = self.read_blob(checkout, entry[2])
+                require(isinstance(data, bytes), 503)
+            total += len(data)
+            require(len(data) <= FILE_BYTES and total <= SEED_BYTES, 422)
+            try:
+                content = data.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ApiError(422, "invalid_value", "개발실 입력을 확인하세요.", {}) from None
+            result.append(dict(path=path, sha256=hashlib.sha256(data).hexdigest(), content=content))
+        return {"generation": approved["generation"], "files": result}
+
+    def _cmd_caller(self, caller, body):
+        """격리 도구 호출자 확인. 지금 세대·이 작업의 개발 세션·진행 중이고 그 호출이 개발 세션 또는 하위
+        에이전트 기록에 있을 때만 work다. 연결부 실패는 언제나 null(실행 0회)로 닫는다."""
+        job, _ = self._scoped(caller, body, "caller")
+        require(scopes.current(job["scope"], body["generation"]) is not None, 409)
+        if job["state"] != "active" or job["session"] is None or body["session"] != job["session"]:
+            return {"assignment": None}
+        try:
+            found = self.connector.caller_of(job["session"], body["tool_use_id"])
+        except Exception:
+            found = None
+        allowed = isinstance(found, dict) and found.get("actor") in ("parent", "child")
+        return {"assignment": "work" if allowed else None}
+
+    def _cmd_apply(self, caller, body):
+        """격리 실행 결과를 확정 범위 파일에만 써서 커밋 하나로 남긴다. 같은 request_id는 같은 커밋이다."""
+        with self._lock("job", caller.server_id, body.get("job_id")):
+            job, targets = self._scoped(caller, body, "apply")
+            digest = _sha(dict(command="apply", job_id=job["job_id"], generation=body["generation"],
+                               files=sorted([f["path"], f["sha256"]] for f in body["files"])))
+            seen = job["applies"].get(body["request_id"])
+            if seen is not None:
+                # 이미 반영한 요청은 다시 쓰지 않는다(그 뒤 세대가 바뀌었어도 같은 커밋을 돌려준다).
+                require(seen["digest"] == digest, 409)
+                return {"job": self._job(job), "commit": seen["commit"]}
+            approved = scopes.current(job["scope"], body["generation"])
+            require(approved is not None, 409)
+            checkout, branch, paths = self._target(targets, job["target"])
+            allowed = set(approved["files"])
+            require(all(f["path"] in allowed and scopes.inside(f["path"], paths) for f in body["files"]), 403)
+            payload = {}
+            for item in body["files"]:
+                try:
+                    data = item["content"].encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ApiError(422, "invalid_value", "개발실 입력을 확인하세요.", {}) from None
+                require(len(data) <= FILE_BYTES and hashlib.sha256(data).hexdigest() == item["sha256"], 422)
+                payload[item["path"]] = data
+            with self._lock("checkout", checkout):
+                commit = _call(self.write_commit, checkout, branch, payload, job["title"])
+            require(isinstance(commit, str) and len(commit) == 40, 503)
+            with self._txn() as db:
+                current = self._row(db, caller.server_id, job_id=job["job_id"])
+                applies = dict(current["applies"])
+                applies[body["request_id"]] = dict(digest=digest, commit=commit, at=self.clock())
+                if len(applies) > _COMMAND_HISTORY:
+                    for key in sorted(applies, key=lambda k: applies[k]["at"])[:len(applies) - _COMMAND_HISTORY]:
+                        del applies[key]
+                # 게스트는 한 번 반출한 배정을 닫으므로 같은 범위로 새 세대를 만든다(앱이 새 내용으로 다시 시작).
+                self._update(db, current, applies=applies, scope=scopes.rotate(current["scope"]),
+                             revision=current["revision"] + 1)
+                job = self._row(db, caller.server_id, job_id=job["job_id"])
+        return {"job": self._job(job), "commit": commit}
 
     # ---- 푸시 준비·재확인·실행 ----
 

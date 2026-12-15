@@ -427,6 +427,138 @@ def test_caller_of(conn, daemon):
     assert conn.caller_of(aid, "toolu_unknown") is None
 
 
+# ---- 파일 범위 제안(propose_scope) ----
+def _guest_call(call_id, inp, *, name="mcp__guest__guest", status="completed", **extra):
+    # 실제 0.21.1 형태: 도구 입력은 detail.input(detail.type == "unknown")에 실린다.
+    return dict({"type": "tool_call", "callId": call_id, "name": name, "status": status, "error": None,
+                 "detail": {"type": "unknown", "input": inp, "output": None}}, **extra)
+
+
+def _scope(files, reason="고칠 곳"):
+    return {"op": "propose_scope", "files": files, "reason": reason}
+
+
+def test_scope_proposal_none(conn, daemon):
+    aid, _ = _seed_timeline(daemon)
+    assert conn.scope_proposal(aid) is None
+    assert conn.scope_proposal(daemon.add_agent()) is None
+
+
+def test_scope_proposal_one(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [
+        _entry(1, {"type": "user_message", "text": "시작"}),
+        _entry(2, _guest_call("toolu_p1", _scope(["src/a.py", "docs/b.md"], "a와 b를 고친다"))),
+    ]
+    assert conn.scope_proposal(aid) == {"files": ["src/a.py", "docs/b.md"], "reason": "a와 b를 고친다",
+                                        "tool_use_id": "toolu_p1", "seq": 2}
+    # 하위 에이전트 조회는 하지 않는다.
+    assert "agent.provider_subagents.list.request" not in daemon.types()
+    assert "agent.provider_subagents.timeline.get.request" not in daemon.types()
+
+
+def test_scope_proposal_latest_wins(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [
+        _entry(5, _guest_call("toolu_new", _scope(["b.py"], "둘째")), "2026-12-15T00:00:05Z"),
+        _entry(2, _guest_call("toolu_old", _scope(["a.py"], "첫째")), "2026-12-15T00:00:02Z"),
+        _entry(7, _guest_call("toolu_other", {"op": "status"}), "2026-12-15T00:00:07Z"),
+    ]
+    got = conn.scope_proposal(aid)
+    assert got["tool_use_id"] == "toolu_new" and got["files"] == ["b.py"] and got["seq"] == 5
+
+
+def test_scope_proposal_subagent_ignored(conn, daemon):
+    aid, sub = _seed_timeline(daemon)
+    daemon.sub_rows[(aid, sub)].append(
+        {"item": _guest_call("toolu_child_scope", _scope(["x.py"])), "timestamp": "2026-12-15T00:00:10Z", "seq": 9})
+    assert conn.scope_proposal(aid) is None
+    daemon.timelines[aid].append(_entry(8, _guest_call("toolu_parent_scope", _scope(["y.py"]))))
+    assert conn.scope_proposal(aid)["tool_use_id"] == "toolu_parent_scope"
+
+
+@pytest.mark.parametrize("name, extra", [
+    ("mcp__other__guest", {}),
+    ("mcp__guest__other", {}),
+    ("Bash", {}),
+    ("guest", {}),
+    ("guest", {"server": "other"}),
+])
+def test_scope_proposal_non_guest_ignored(conn, daemon, name, extra):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [_entry(1, _guest_call("toolu_x", _scope(["a.py"]), name=name, **extra))]
+    assert conn.scope_proposal(aid) is None
+
+
+@pytest.mark.parametrize("extra", [{"server": "guest"}, {"serverName": "guest"},
+                                   {"metadata": {"serverName": "guest"}}])
+def test_scope_proposal_split_name(conn, daemon, extra):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [_entry(1, _guest_call("toolu_s", _scope(["a.py"]), name="guest", **extra))]
+    assert conn.scope_proposal(aid)["tool_use_id"] == "toolu_s"
+
+
+@pytest.mark.parametrize("files", ["a.py", ["a.py", 3], None, {"a": 1}, [["a.py"]]])
+def test_scope_proposal_malformed_files(conn, daemon, files):
+    aid = daemon.add_agent()
+    inp = _scope(files)
+    if files is None:
+        inp.pop("files")
+    daemon.timelines[aid] = [_entry(1, _guest_call("toolu_m", inp))]
+    got = conn.scope_proposal(aid)
+    assert got == {"files": None, "reason": "고칠 곳", "tool_use_id": "toolu_m", "seq": 1}
+
+
+def test_scope_proposal_reason_not_string(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [_entry(1, _guest_call("toolu_r", {"op": "propose_scope", "files": []}))]
+    assert conn.scope_proposal(aid) == {"files": [], "reason": None, "tool_use_id": "toolu_r", "seq": 1}
+
+
+def test_scope_proposal_other_ops_ignored(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [
+        _entry(1, _guest_call("toolu_a", _scope(["a.py"]))),
+        _entry(2, _guest_call("toolu_b", {"op": "read", "files": ["z.py"]})),
+        _entry(3, _guest_call("toolu_c", {"files": ["z.py"]})),
+        _entry(4, _guest_call("toolu_d", None)),
+    ]
+    assert conn.scope_proposal(aid)["tool_use_id"] == "toolu_a"
+
+
+def test_scope_proposal_json_string_input(conn, daemon):
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [
+        _entry(1, _guest_call("toolu_j", json.dumps(_scope(["a.py"])))),
+        _entry(2, _guest_call("toolu_bad", '{"op": "propose_scope", "files": [')),
+    ]
+    assert conn.scope_proposal(aid)["tool_use_id"] == "toolu_j"
+
+
+def test_scope_proposal_input_fallbacks(conn, daemon):
+    aid = daemon.add_agent()
+    item = {"type": "tool_call", "callId": "toolu_f", "name": "mcp__guest__guest", "status": "completed",
+            "error": None, "arguments": json.dumps(_scope(["a.py"]))}
+    daemon.timelines[aid] = [_entry(1, item)]
+    assert conn.scope_proposal(aid)["files"] == ["a.py"]
+    item.pop("arguments")
+    item["input"] = _scope(["b.py"])
+    assert conn.scope_proposal(aid)["files"] == ["b.py"]
+
+
+def test_scope_proposal_session_checked(conn, daemon):
+    with pytest.raises(ValueError):
+        conn.scope_proposal("abc")
+    assert daemon.requests == []
+
+
+def test_scope_proposal_missing_session(conn, daemon):
+    import uuid
+    with pytest.raises(PaseoUnavailable) as exc:
+        conn.scope_proposal(str(uuid.uuid4()))
+    assert exc.value.code == "not_found"
+
+
 # ---- role-workflow ----
 def test_workflow_absent(conn, daemon):
     aid = daemon.add_agent()

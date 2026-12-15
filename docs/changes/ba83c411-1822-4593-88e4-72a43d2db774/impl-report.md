@@ -1,5 +1,15 @@
 # 구현 선행 확인
 
+## 4차 v7 통합 결과(U9 격리 개발 실행 경로) · 작업 6ceda608 · 2026-12-15
+
+계약 커밋 39b1f93(access, scope, approve_scope, seed, caller, apply, 예제 4개). 갈래 P(서버 범위·세대·seed·caller·apply 커밋), X(세션 기록에서 propose_scope 추출), B(도구 중계 propose_scope, 앱↔게스트 실행기 규약 정렬, 범위 내용 넣기), A(권한 칩·범위 승인 카드·실행 조정자)를 같은 모델 하위 에이전트로 동시 구현했다. 통합 담당이 HejoCore 자료형·클라이언트, 공유 선언, 앱 전체 실행 조정자(StudioDevelopmentHost)와 종료 정리, 옛 등록부 시험 이관, 접근성 시험 문구를 맡았다.
+
+- 발견·수정: 앱이 게스트 실행기에 보내던 배정 형식(id→경로 하나)·step 누락·반출 형식이 제품 실행기(scripts/studio/isolation/guest/executor.py)와 달라 실제로는 configure부터 거절될 상태였다. B가 앱 쪽을 실행기 규약(배정 work·step implement·files 맵 반출)에 맞췄고 실제 executor.py를 띄워 configure·seed·read·write·list·run·export와 반출 뒤 쓰기 거절을 확인하는 시험을 더했다. 게스트 이미지는 바꾸지 않았다.
+- 시험: 플러그인 1826 통과·2 건너뜀. HejoCore 238 통과. HejoApp 직렬 실행 1276 통과(알려진 문제 2). 병렬 실행에서는 작업 호스트·푸시 만료 묶음이 부하로 시간 초과됐고 직렬 전체 실행에서 통과했다. scripts/studio/isolation 단위 시험 통과. 계약 예제 264개.
+- 실측(저장소 밖 일회용 폴더, 끝난 뒤 삭제): Paseo 0.21.1 격리 데몬(네트워크 차단 샌드박스, 임의 루프백 포트)과 합성 모델로 실제 세션을 만들었다. 세션에 노출된 도구는 Agent·SendMessage·mcp__guest__guest뿐이었고 propose_scope 호출은 정상 결과를 받았다. 서버는 세션 기록에서 제안 파일 2개를 읽어 proposed로 두었고, approve_scope로 세대를 만들고, seed는 브랜치 끝 커밋 내용을 돌려줬다. caller는 세션 자신의 호출에 work, 위조 호출 ID에 null을 돌려줬다. apply는 범위 파일 하나만 담은 커밋 1개를 만들었고 같은 요청 재전송은 같은 커밋, 이전 세대는 409였다. 이어서 prepare_push가 그 커밋을 대상으로 모든 검사 통과·충돌 없음으로 준비됐다(푸시 실행 0회).
+- 미실측: 서명한 앱이 실제 VM을 띄워 게스트 안에서 write·run·export까지 하는 한 줄 실측은 이번에 하지 않았다. 개발 이미지 재제작·승인과 서명 앱 빌드가 필요하다. 앱↔실행기 규약은 실제 executor.py 시험, 서버 경로는 실제 데몬 실측으로 나눠 확인했다.
+- 미룬 사용자 결정 추가: 권한 기본값 사용자 승인, 범위 승인에 일회 동의 미사용, 하위 에이전트 배정 공유([작업 순서 v7](tasks.md)). 이전 세대 caller는 계약대로 409(앱은 거절로 처리).
+
 ## 3차 v6 통합 결과(U8 Paseo 없는 사용자) · 작업 6ceda608 · 2026-12-15
 
 계약 커밋 365e08c(readiness, mode, topic_id, 예제 3개, 409 conflict 코드). 갈래 R(플러그인 준비 판정·대화 모드)과 U(앱 안내 줄·대화 모드 화면)를 같은 모델 하위 에이전트로 동시 구현하고 통합 담당이 일반 채팅 연결(ServiceChat), 자동 연결(build_jobs + Discovery), HejoCore 자료형을 맡았다.

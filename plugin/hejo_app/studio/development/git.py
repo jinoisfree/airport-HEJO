@@ -1,4 +1,4 @@
-"""작업 사본의 커밋과 변경 목록을 읽기만 한다. 네트워크·쓰기·외부 프로그램 호출 없음."""
+"""작업 사본의 커밋과 변경 목록, 커밋 트리의 파일을 읽기만 한다. 네트워크·쓰기 없음."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _CONFIG = ("-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c"
 _LIMIT = 500
 
 
-def _run(checkout: str, *args: str) -> str | None:
+def _exec(checkout: str, *args: str) -> bytes | None:
     git = shutil.which("git", path="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
     if not git or not isinstance(checkout, str) or not os.path.isabs(checkout) or not os.path.isdir(checkout):
         return None
@@ -26,7 +26,12 @@ def _run(checkout: str, *args: str) -> str | None:
                               timeout=_TIMEOUT, stdin=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _run(checkout: str, *args: str) -> str | None:
+    out = _exec(checkout, *args)
+    return out.decode("utf-8", "replace") if out is not None else None
 
 
 def head(checkout: str, branch: str) -> str | None:
@@ -48,3 +53,34 @@ def changes(checkout: str, base: str | None, commit: str) -> dict:
         return {"files": [], "commits": [], "ok": False}
     return {"files": sorted(f for f in files.split("\0") if f)[:_LIMIT],
             "commits": [c for c in commits.split() if _OBJECT.match(c)], "ok": True}
+
+
+def entries(checkout: str, commit: str, paths: list[str]) -> dict[str, tuple[str, str, str]] | None:
+    """커밋 트리에서 정확히 그 경로들의 항목 {경로: (모드, 종류, 개체)}. 없는 경로는 빠진다. 읽지 못하면 None.
+
+    경로는 글자 그대로 맞춘다(--literal-pathspecs). -t로 상위 폴더 항목도 받는다.
+    """
+    if not _OBJECT.match(commit or ""):
+        return None
+    if not paths:
+        return {}
+    out = _exec(checkout, "--literal-pathspecs", "ls-tree", "-r", "-t", "-z", "--full-tree", commit, "--", *paths)
+    if out is None:
+        return None
+    wanted, found = set(paths), {}
+    for record in out.split(b"\0"):
+        meta, tab, name = record.partition(b"\t")
+        fields = meta.split(b" ")
+        if not tab or len(fields) != 3:
+            continue
+        path = name.decode("utf-8", "replace")
+        if path in wanted:
+            found[path] = (fields[0].decode(), fields[1].decode(), fields[2].decode())
+    return found
+
+
+def blob(checkout: str, obj: str) -> bytes | None:
+    """개체 하나의 원래 바이트(변환·필터 없음). 읽지 못하면 None."""
+    if not _OBJECT.match(obj or ""):
+        return None
+    return _exec(checkout, "cat-file", "blob", obj)

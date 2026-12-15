@@ -31,6 +31,7 @@ actor FakeStudioSessionClient: StudioSessionClient {
         var developer: String? = nil
         var beneficiary: String? = nil
         var target: String? = nil
+        var access: String? = nil
     }
 
     private(set) var calls: [Call] = []
@@ -86,10 +87,28 @@ actor FakeStudioSessionClient: StudioSessionClient {
 
     func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
                 prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
+        try await create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target, title: title,
+                         prompt: prompt, model: model, reasoning: reasoning, access: nil)
+    }
+
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
         calls.append(Call(command: "create", requestID: requestID, model: model, reasoning: reasoning, text: prompt,
-                          developer: developer, beneficiary: beneficiary, target: target))
+                          developer: developer, beneficiary: beneficiary, target: target, access: access))
         await pass("create")
         return try next("create")
+    }
+
+    func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "access", requestID: requestID, jobID: job.jobID, access: access))
+        await pass("access")
+        return try next("access")
+    }
+
+    func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        calls.append(Call(command: "approve_scope", requestID: requestID, jobID: job.jobID, text: job.scope.proposalSHA256))
+        await pass("approve_scope")
+        return try next("approve_scope")
     }
 
     func status(jobID: String) async throws -> StudioDevStatus {
@@ -145,6 +164,9 @@ enum StudioFixture {
         let session, workflow, conflict: String?
         /// nil이면 싣지 않는다(이전 서버 응답, develop으로 읽힌다).
         let mode, topic_id: String?
+        /// nil이면 싣지 않는다(이전 서버 응답, approve·none으로 읽힌다).
+        let access: String?
+        let scope: StudioDevScope?
         let updated_at: String
     }
 
@@ -153,12 +175,13 @@ enum StudioFixture {
                     capabilities: [String] = waiting, model: String? = "model-a", reasoning: String? = nil,
                     models: [StudioDevModel] = [modelA, modelB], usage: StudioDevUsage? = nil,
                     conflict: String? = nil, developer: String = "dev", mode: String? = nil,
-                    topicID: String? = nil) -> StudioDevJob {
+                    topicID: String? = nil, access: String? = nil, scope: StudioDevScope? = nil) -> StudioDevJob {
         let seed = Seed(job_id: id, request_id: requestID ?? "req-" + id, revision: revision, developer: developer,
                         beneficiary: "helper", target: "tool", title: title ?? "작업 " + id, preview: "미리보기 " + id,
                         state: state, busy: busy, completed: completed, capabilities: capabilities, model: model,
                         reasoning: reasoning, models: models, usage: usage, session: nil, workflow: nil,
-                        conflict: conflict, mode: mode, topic_id: topicID, updated_at: "2026-01-01T00:00:00Z")
+                        conflict: conflict, mode: mode, topic_id: topicID, access: access, scope: scope,
+                        updated_at: "2026-01-01T00:00:00Z")
         // swiftlint:disable:next force_try
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONEncoder().encode(seed))
     }
@@ -189,6 +212,19 @@ enum StudioFixture {
     static func readiness(_ state: String, message: String = "개발 준비가 안 돼 일반 대화로 도와드려요.",
                           guide: String? = "https://example.com/guide") -> StudioDevReadiness {
         StudioDevReadiness(state: state, message: message, guideURL: guide)
+    }
+
+    /// 파일 범위. proposed는 지문을 갖고, approved는 세대를 갖는다.
+    static func proposed(_ files: [String] = ["tools/excel/analyze.py", "tools/excel/test_analyze.py"],
+                         reason: String? = "엑셀 분석 도구와 시험", problem: String? = nil) -> StudioDevScope {
+        StudioDevScope(state: "proposed", files: files, reason: reason, generation: nil,
+                       proposalSHA256: String(repeating: "e", count: 64), problem: problem)
+    }
+
+    static func approved(_ files: [String] = ["tools/excel/analyze.py", "tools/excel/test_analyze.py"],
+                         generation: String = "gen-1") -> StudioDevScope {
+        StudioDevScope(state: "approved", files: files, reason: "엑셀 분석 도구와 시험", generation: generation,
+                       proposalSHA256: String(repeating: "e", count: 64), problem: nil)
     }
 
     static let lost: any Error = URLError(.networkConnectionLost)

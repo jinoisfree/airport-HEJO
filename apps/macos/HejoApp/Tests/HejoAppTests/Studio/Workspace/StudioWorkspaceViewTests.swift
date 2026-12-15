@@ -46,8 +46,14 @@ import Testing
     @Test func sourceKeepsApprovedLayout() throws {
         let view = try StudioSources.read("Studio/Workspace/StudioWorkspace.swift")
         #expect(view.contains("TopicSplit(title: \"AI 개발실\""))
-        #expect(view.contains("SharedComposer") == false)     // 입력창은 어댑터(StudioComposer) 한 곳
-        #expect(view.contains("StudioComposer(workspace:"))
+        #expect(view.contains("SharedComposer") == false)     // 입력창은 어댑터(StudioAccessComposer) 한 곳
+        #expect(view.contains("StudioAccessComposer(workspace:"))
+        // 파일 범위는 채팅 칸 안(입력창 위)의 카드이고 새 칸을 만들지 않는다.
+        #expect(view.contains("StudioScopeCard(workspace:"))
+        #expect(view.components(separatedBy: "TopicSplit(").count == 2)
+        let scope = try StudioSources.read("Studio/Workspace/StudioScopeViews.swift")
+        #expect(scope.contains("SharedComposer(bindings: workspace.accessComposerBindings("))
+        #expect(scope.components(separatedBy: "Button(\"이 파일들로 개발 시작\")").count == 2)
         #expect(view.contains("@AppStorage(\"studio.chat.width\")") && view.contains("@AppStorage(\"studio.topic.width\")"))
         // 플립 효과·자체 주제 카드·두 번째 새 대화 버튼을 만들지 않는다(주제 칸은 공통 TopicSplit이 그린다).
         for effect in ["rotation3DEffect", "flip", "TopicCard(", "DashedButton", "New Project"] {

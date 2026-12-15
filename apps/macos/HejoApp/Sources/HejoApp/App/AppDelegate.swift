@@ -98,6 +98,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         pet?.tearDown()
+        // 작업 VM 헬퍼를 남기지 않는다. 종료 처리는 정해진 유예 안에서 끝난다.
+        let done = DispatchSemaphore(value: 0)
+        // 주 스레드가 기다리는 동안에도 끝나도록 주 행위자를 거치지 않고 등록부에서 바로 끝낸다.
+        let registry = StudioDevelopmentHost.registry
+        Task.detached { await registry.stopAll(); done.signal() }
+        _ = done.wait(timeout: .now() + 15)
     }
 
     /// 상태 막대 메뉴. 제목·단축키·동작은 `MenuBarCommand`·`MenuBarRouter`(M1)가 한곳에서 정하고, 설정 창 진입점을 하나 더 둔다.

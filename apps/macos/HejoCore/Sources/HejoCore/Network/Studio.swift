@@ -101,6 +101,10 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let mode: String
     /// chat이면 연결된 일반 주제 id, develop이면 nil.
     public let topicID: String?
+    /// approve(사용자 승인) 또는 auto(자동 허용). 이전 서버 응답에 없으면 approve다.
+    public let access: String
+    /// 격리 개발의 파일 범위. 이전 서버 응답에 없으면 none이다.
+    public let scope: StudioDevScope
     public let updatedAt: String
     public var id: String { jobID }
     public var isChat: Bool { mode == "chat" }
@@ -108,7 +112,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
-        case topicID = "topic_id", updatedAt = "updated_at"
+        case topicID = "topic_id", access, scope, updatedAt = "updated_at"
     }
     public init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
@@ -126,6 +130,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         conflict = try v.decodeIfPresent(String.self, forKey: .conflict)
         mode = try v.decodeIfPresent(String.self, forKey: .mode) ?? "develop"
         topicID = try v.decodeIfPresent(String.self, forKey: .topicID)
+        access = try v.decodeIfPresent(String.self, forKey: .access) ?? "approve"
+        scope = try v.decodeIfPresent(StudioDevScope.self, forKey: .scope) ?? .none
         updatedAt = try v.decode(String.self, forKey: .updatedAt)
     }
     /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
@@ -138,9 +144,40 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning); try v.encode(models, forKey: .models)
         try v.encode(usage, forKey: .usage); try v.encode(session, forKey: .session); try v.encode(workflow, forKey: .workflow)
         try v.encode(conflict, forKey: .conflict); try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
+        try v.encode(access, forKey: .access); try v.encode(scope, forKey: .scope)
         try v.encode(updatedAt, forKey: .updatedAt)
     }
 }
+/// 격리 개발의 파일 범위. state는 none, proposed, approved. problem은 확정할 수 없는 이유 코드.
+public struct StudioDevScope: Codable, Sendable, Hashable {
+    public let state: String
+    public let files: [String]
+    public let reason, generation, proposalSHA256, problem: String?
+    public static let none = StudioDevScope(state: "none", files: [], reason: nil, generation: nil, proposalSHA256: nil, problem: nil)
+    public var isApproved: Bool { state == "approved" && generation != nil }
+    public var awaitsApproval: Bool { state == "proposed" && proposalSHA256 != nil && problem == nil }
+    enum CodingKeys: String, CodingKey { case state, files, reason, generation, proposalSHA256 = "proposal_sha256", problem }
+    public init(state: String, files: [String], reason: String?, generation: String?, proposalSHA256: String?, problem: String?) {
+        self.state = state; self.files = files; self.reason = reason; self.generation = generation
+        self.proposalSHA256 = proposalSHA256; self.problem = problem
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(state, forKey: .state); try v.encode(files, forKey: .files); try v.encode(reason, forKey: .reason)
+        try v.encode(generation, forKey: .generation); try v.encode(proposalSHA256, forKey: .proposalSHA256)
+        try v.encode(problem, forKey: .problem)
+    }
+}
+/// seed·apply가 주고받는 파일 하나. content는 UTF-8 본문이다.
+public struct StudioDevFile: Codable, Sendable, Hashable {
+    public let path, sha256, content: String
+    public init(path: String, sha256: String, content: String) { self.path = path; self.sha256 = sha256; self.content = content }
+}
+public struct StudioDevSeed: Codable, Sendable, Hashable {
+    public let generation: String
+    public let files: [StudioDevFile]
+}
+public struct StudioDevApplied: Codable, Sendable { public let job: StudioDevJob; public let commit: String }
 /// 개발 준비 상태. state는 paseo_missing, daemon_stopped, paseo_denied, paseo_unsupported, provider_missing,
 /// isolation_unavailable, targets_missing, ready 중 하나다. guideURL은 서버가 준 공식 안내 주소만 쓴다.
 public struct StudioDevReadiness: Codable, Sendable, Hashable {
@@ -211,8 +248,11 @@ extension PluginClient {
         let command: String
         var requestID, jobID, developer, beneficiary, target, title, prompt, text, model, reasoning: String?
         var revision: Int?
+        var access, generation, session, toolUseID, proposalSHA256: String?
+        var files: [StudioDevFile]?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
+            case access, generation, session, toolUseID = "tool_use_id", proposalSHA256 = "proposal_sha256", files
         }
         /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
         func encode(to encoder: Encoder) throws {
@@ -226,15 +266,51 @@ extension PluginClient {
                 try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning)
             }
             try v.encodeIfPresent(revision, forKey: .revision)
+            try v.encodeIfPresent(access, forKey: .access); try v.encodeIfPresent(generation, forKey: .generation)
+            try v.encodeIfPresent(session, forKey: .session); try v.encodeIfPresent(toolUseID, forKey: .toolUseID)
+            try v.encodeIfPresent(proposalSHA256, forKey: .proposalSHA256); try v.encodeIfPresent(files, forKey: .files)
         }
     }
     private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
         try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body)
     }
     public func createStudioJob(requestID: String, developer: String, beneficiary: String, target: String, title: String,
-                                prompt: String, model: String?, reasoning: String?) async throws -> StudioDevJob {
-        try await studioJob(JobBox.self, JobCommand(command: "create", requestID: requestID, developer: developer, beneficiary: beneficiary,
-            target: target, title: title, prompt: prompt, model: model, reasoning: reasoning)).job
+                                prompt: String, model: String?, reasoning: String?, access: String? = nil) async throws -> StudioDevJob {
+        var body = JobCommand(command: "create", requestID: requestID, developer: developer, beneficiary: beneficiary,
+            target: target, title: title, prompt: prompt, model: model, reasoning: reasoning)
+        body.access = access
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 권한 모드(approve, auto)를 바꾼다. 이미 확정된 범위는 그대로다.
+    public func setStudioJobAccess(requestID: String, jobID: String, revision: Int, access: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "access", requestID: requestID, jobID: jobID, revision: revision)
+        body.access = access
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 사용자가 승인 카드에서 누른 제안만 확정한다. 제안 해시가 다르면 409다.
+    public func approveStudioJobScope(requestID: String, jobID: String, revision: Int, proposalSHA256: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "approve_scope", requestID: requestID, jobID: jobID, revision: revision)
+        body.proposalSHA256 = proposalSHA256
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 확정 범위 파일의 현재 내용. 앱이 격리 VM에 넣는 데만 쓴다.
+    public func studioJobSeed(jobID: String, generation: String) async throws -> StudioDevSeed {
+        var body = JobCommand(command: "seed", jobID: jobID)
+        body.generation = generation
+        return try await studioJob(StudioDevSeed.self, body)
+    }
+    /// 도구 호출자 확인. 이 작업 세션(또는 그 하위 에이전트)의 호출이면 배정 ID, 아니면 nil.
+    public func studioJobCaller(jobID: String, generation: String, session: String, toolUseID: String) async throws -> String? {
+        struct Answer: Decodable { let assignment: String? }
+        var body = JobCommand(command: "caller", jobID: jobID)
+        body.generation = generation; body.session = session; body.toolUseID = toolUseID
+        return try await studioJob(Answer.self, body).assignment
+    }
+    /// 격리 VM 반출물을 서버가 다시 검사해 대상 작업 사본에 커밋한다. 같은 request_id는 같은 커밋이다.
+    public func applyStudioJob(requestID: String, jobID: String, generation: String, files: [StudioDevFile]) async throws -> StudioDevApplied {
+        var body = JobCommand(command: "apply", requestID: requestID, jobID: jobID)
+        body.generation = generation; body.files = files
+        return try await studioJob(StudioDevApplied.self, body)
     }
     public func studioJobs(developer: String) async throws -> [StudioDevJob] {
         try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer)).items
@@ -256,6 +332,13 @@ extension PluginClient {
                                      model: String?, reasoning: String?) async throws -> StudioDevJob {
         try await studioJob(JobBox.self, JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
             model: model, reasoning: reasoning, revision: revision)).job
+    }
+    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
+                                     model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
+            model: model, reasoning: reasoning, revision: revision)
+        body.access = access
+        return try await studioJob(JobBox.self, body).job
     }
     /// command는 pause, resume, cancel, compact, complete, reopen 중 하나다. 실행·승인 명령은 없다.
     public func controlStudioJob(_ command: String, requestID: String, jobID: String, revision: Int) async throws -> StudioDevJob {
