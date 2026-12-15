@@ -16,7 +16,7 @@
     "kind": "finance",
     "lead_profile": "nova",
     "customer_channel": null,
-    "status": "STANDBY",
+    "status": "DEPARTED",
     "topic_count": 1,
     "members": [
       {
