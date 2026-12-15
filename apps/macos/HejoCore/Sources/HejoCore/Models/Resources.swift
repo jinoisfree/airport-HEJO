@@ -51,6 +51,16 @@ public struct Member: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
+/// 프로젝트 종류(`Project.kind`, V7.4). `finance`는 내장 금융 공간 하나뿐이다.
+/// 키가 없는 옛 응답과 모르는 값은 `general`로 읽는다.
+public enum ProjectKind: String, Sendable, Codable, CaseIterable {
+    case general, finance
+
+    public init(from decoder: Decoder) throws {
+        self = ProjectKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .general
+    }
+}
+
 public struct Project: Sendable, Equatable, Codable, Identifiable {
     public var id: String
     public var name: String
@@ -66,13 +76,16 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
     public var workspacePath: String
     /// 고객 채널 연결(10단계). 연결이 없거나 키가 없는 응답은 `nil`.
     public var customerChannel: CustomerChannel?
+    /// 종류(V7.4). `finance`는 내장 금융 공간이고 일반 프로젝트 목록에 보이지 않는다. 키가 없는 응답은 `general`.
+    public var kind: ProjectKind
 
     public init(
         id: String, name: String, description: String = "", leadProfile: String? = nil,
         status: ProjectStatus, topicCount: Int, members: [Member] = [],
         createdAt: String, updatedAt: String, workspacePath: String = "",
-        customerChannel: CustomerChannel? = nil
+        customerChannel: CustomerChannel? = nil, kind: ProjectKind = .general
     ) {
+        self.kind = kind
         self.id = id
         self.name = name
         self.description = description
@@ -87,7 +100,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, status, members
+        case id, name, description, status, members, kind
         case customerChannel = "customer_channel"
         case leadProfile = "lead_profile"
         case topicCount = "topic_count"
@@ -110,6 +123,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath) ?? ""
         customerChannel = try c.decodeIfPresent(CustomerChannel.self, forKey: .customerChannel)
+        kind = try c.decodeIfPresent(ProjectKind.self, forKey: .kind) ?? .general
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -125,6 +139,7 @@ public struct Project: Sendable, Equatable, Codable, Identifiable {
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(workspacePath, forKey: .workspacePath)
         try c.encode(customerChannel, forKey: .customerChannel)
+        try c.encode(kind, forKey: .kind)
     }
 }
 

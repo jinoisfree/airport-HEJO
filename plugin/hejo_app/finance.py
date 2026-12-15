@@ -1,14 +1,19 @@
-"""개인 가계부의 저장 경계. 수신기와 대시보드는 같은 Store 트랜잭션을 사용한다."""
+"""개인 가계부의 저장 경계. 수신기와 대시보드는 같은 Store 트랜잭션을 사용한다.
+
+`command`는 화면(`POST /finance`)과 금융 총괄 도구(hejo_finance)가 함께 쓰는 단일 장부 경로다. 도구가 부를 때만 `actor`(호출
+프로필)가 있고, 그때는 같은 트랜잭션에서 호출자가 금융 총괄인지 다시 보고 장부가 바뀌면 변경 기록을 남긴다.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from .finance_store import authenticated_state, state_for
 from .finance_bank import is_bank
 from .finance_pay import is_pay
-from . import finance_income, finance_duplicates, finance_chat
+from . import finance_income, finance_duplicates, finance_changes as changes, finance_lead
 from . import finance_budget, finance_benefits, finance_questions, finance_import_review
 from . import finance_accounts as accounts, finance_journal as journal
 from . import finance_matching as matching, finance_reconciliation as reconciliation
@@ -154,7 +159,28 @@ def _asset_command(state, cmd, now):
     return []
 
 
-async def command(store, runner, cmd, *, ai=None):
+def _validate_books(state):
+    """행을 통째로 되돌린 장부의 검증: 승인·취소 거래와 자산 원장 둘 다 본다."""
+    ledger.validate(state["transactions"])
+    journal.validate(state)
+
+
+@contextmanager
+def _ledger(store, cmd, now, actor, *, read_only=False):
+    """명령 하나의 장부 트랜잭션. 도구 호출(`actor`)이면 호출자가 지금의 금융 총괄인지 같은 트랜잭션에서 확인하고,
+    명령이 성공해 장부 자료가 실제로 바뀌었을 때 변경 기록 한 건을 함께 저장한다. 화면 경로(`actor` 없음)는 기록하지 않는다."""
+    with state_for(store, read_only=read_only) as state:
+        if actor is not None:
+            finance_lead.require(state, actor)
+        recording = actor is not None and not read_only and cmd["action"] != "change_undo"
+        before = changes.snapshot(state) if recording else None
+        yield state
+        if recording:
+            changes.record(state, before, actor=actor, cmd=cmd, at=now.replace(microsecond=0).isoformat())
+
+
+async def command(store, runner, cmd, *, lead=None, actor=None):
+    """`lead`는 금융 총괄 지정 명령(chat_state·chat_assign) 처리기(`finance_lead.FinanceLead`)이고 화면 경로만 준다."""
     if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str):
         raise ValueError
     action = cmd["action"]
@@ -164,10 +190,12 @@ async def command(store, runner, cmd, *, ai=None):
     if any(not isinstance(v, str) or len(v) > limits.get(k, 1024) for k, v in cmd.items()):
         raise ValueError
     if action.startswith("chat_"):
-        return await finance_chat.command(store, runner, cmd, ai=ai)
+        if lead is None or action not in finance_lead.ACTIONS:
+            raise ValueError
+        return await lead.command(cmd)
     now = store.clock.now().astimezone(KST)
     if action == "report":
-        return await make_report(store, runner, cmd.get("period", ""), now)
+        return await make_report(store, runner, cmd.get("period", ""), now, cmd=cmd, actor=actor)
     if action == "configure" and cmd.get("profile"):
         profiles = await asyncio.to_thread(runner.list_profiles)
         if not any(p.name == cmd["profile"] for p in profiles):
@@ -178,9 +206,18 @@ async def command(store, runner, cmd, *, ai=None):
             with state_for(store, read_only=action == "import_preview") as state:
                 return finance_import_review.command(state, cmd)
         return await asyncio.to_thread(review)
-    with state_for(store, read_only=action in ("snapshot", "question_count")) as state:
+    with _ledger(store, cmd, now, actor, read_only=action in ("snapshot", "question_count", "changes")) as state:
         if action == "snapshot":
             return _snapshot(state, cmd.get("month", now.strftime("%Y-%m")), now)
+        if action == "changes":
+            if cmd.keys() != {"action"}:
+                raise ValueError
+            return changes.rows(state)
+        if action == "change_undo":
+            if cmd.keys() != {"action", "id"}:
+                raise ValueError
+            changes.undo(state, cmd["id"], _validate_books)
+            return []
         if action == "question_count":
             return [dict(type="question_count", count=str(len(finance_questions.rows(state))))]
         if action == "answer":
@@ -222,10 +259,11 @@ async def command(store, runner, cmd, *, ai=None):
         raise ValueError
 
 
-async def make_report(store, runner, period, now, *, scheduled=False):
+async def make_report(store, runner, period, now, *, scheduled=False, cmd=None, actor=None):
     if period not in ("daily", "weekly", "monthly"):
         raise ValueError
-    with state_for(store, read_only=True) as state:
+    cmd = cmd or dict(action="report", period=period)
+    with _ledger(store, cmd, now, actor, read_only=True) as state:
         if scheduled and (state["settings"][period] != "true" or any(
             r["period"] == period and datetime.fromisoformat(r["created_at"]).astimezone(KST).date() == now.date()
             for r in state["reports"]
@@ -241,7 +279,7 @@ async def make_report(store, runner, period, now, *, scheduled=False):
                                                       billing.schedule(state, month))
     # Hermes 호출 중에는 SQLite 트랜잭션을 열어 두지 않는다.
     row = await reports.generate(runner, transactions, profile, period, now, budget, **options)
-    with state_for(store) as state:
+    with _ledger(store, cmd, now, actor) as state:  # 보고 행 추가만 이 트랜잭션에 들어 있다(도구가 만든 보고는 변경 기록 한 건)
         state["reports"].append(row)
     return [row]
 

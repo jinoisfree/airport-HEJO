@@ -63,3 +63,13 @@ def gateway_pool(fake_gateway):
     pool = GatewayPool(attach=fake_gateway.attach, compat=HermesCompat())
     yield pool
     pool.close()
+
+
+@pytest.fixture
+def finance_tools(tmp_path, monkeypatch):
+    """플러그인 루트의 `register(ctx)`가 등록한 도구 핸들러(임시 Hermes 루트, 프로필별 문맥)."""
+    from finance_agent_util import RegisteredTools
+
+    tools = RegisteredTools(tmp_path, monkeypatch)
+    yield tools
+    tools.close()

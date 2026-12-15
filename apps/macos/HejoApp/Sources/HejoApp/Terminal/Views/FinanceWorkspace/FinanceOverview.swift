@@ -142,6 +142,12 @@ struct FinanceOverview: View {
                         }
                         FinanceInvestmentGoal(model: model)
                     }
+                    if FinanceComposition.home.contains(.briefing) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            FinanceMoaView(model: model)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }

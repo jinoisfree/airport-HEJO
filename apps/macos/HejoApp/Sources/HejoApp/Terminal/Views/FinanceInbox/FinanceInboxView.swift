@@ -182,6 +182,8 @@ struct FinanceInboxView: View {
                     DepositTransferMenu(model: model, deposit: deposit, accounts: accounts)
                 }
                 Button("삭제…", role: .destructive) { deleting = entry }
+                FinanceAskMenu(kind: .inbox, id: entry.id,
+                               label: "받은편지함 · \(LedgerDate.stamp(item).prefix(10)) · \(entry.origin)")
             }
             ForEach(duplicates, id: \.command) { choice in
                 HStack {

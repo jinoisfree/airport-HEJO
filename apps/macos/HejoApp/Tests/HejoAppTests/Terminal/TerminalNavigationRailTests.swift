@@ -69,18 +69,22 @@ struct TerminalNavigationRailTests {
         #expect(TerminalFinanceSheet(harness.model) == nil)
     }
 
-    @Test func financeDraftIsIndependentOfProjectAndGeneralChat() async throws {
+    /// 금융 대화는 일반 채팅 경로(내장 금융 공간)를 쓴다. 그 공간에 들어가기 전에는 결산 초안이 일반 프로젝트의 입력창·질문창으로 새지 않는다.
+    @Test func financeDraftDoesNotLeakIntoAGeneralProjectBeforeEnteringTheFinanceSpace() async throws {
         let harness = await TerminalHarness.make()
         defer { harness.cleanup() }
         let model = harness.model
         let sheet = try #require(TerminalFinanceSheet(model))
         #expect(sheet.profiles == ["mira", "nova", "atlas"])
         #expect(model.overlay == nil)
-        let chat = FinanceChatModel(client: sheet.client)
-        chat.draft = "결산 질문"
+        let desk = FinanceDesk(ledger: FinanceModel(client: sheet.client, profiles: sheet.profiles), terminal: model)
+        #expect(!desk.chatReady)
+        desk.draft("결산 질문")
+        desk.newTopic()
         #expect(model.overlay == nil && model.topicStart == nil)
+        #expect(model.selectedProjectID == "proj_a" && model.draft.text.isEmpty)
         model.selectProject("proj_b")
-        #expect(FinanceChatModel(client: sheet.client).draft.isEmpty)
+        #expect(model.draft.text.isEmpty)
         #expect(model.overlay == nil && model.topicStart == nil)
     }
 }

@@ -33,8 +33,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
-# tab-stop·status-tab·archived-message 409·tab-not-found 404)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 221
+# tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 223
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -200,11 +200,34 @@ async def _prepare(env: Env, name: str) -> None:
         env.fake.avatars["atlas"] = FAKE_PNG
     elif name.startswith("finance-chat-"):
         from hejo_app.runner import HermesProfile
-        env.fake.profiles = {"nova": HermesProfile("nova", "Nova")}
-        if name == "finance-chat-ask-ok.json":
-            assign = json.loads((PLUGIN_EXAMPLES / "finance-chat-assign-ok.json").read_text())
-            result = await env.request("POST", assign["path"], body=assign["request"]["body"])
-            assert result.status_code == 200
+        env.fake.profiles = {"nova": HermesProfile("nova", "Nova")}  # 예시의 후보 직원은 nova 하나
+        env.fake.toolset_configured["hejo_finance"] = True  # 예시의 tool이 ready(도구가 등록된 Hermes)
+    elif name in ("finance-changes-ok.json", "finance-change-undo-ok.json"):  # 금융 총괄 nova가 도구 경로로 바꾼 기록 두 건
+        from hejo_app import finance
+        from hejo_app.finance_store import state_for
+
+        with state_for(store) as state:
+            state["finance_chat"] = {"profile": "nova", "revision": 1}
+        for amount in ("8400", "300000"):
+            command = dict(action="save", kind="approve", amount=amount, currency="KRW", merchant="구름별문구",
+                           occurred_at="2026-01-02T09:00:00+09:00")
+            await finance.command(store, env.runtime.runner, command, actor="nova")
+        with state_for(store) as state:
+            for item, example_id in zip(state["finance_changes"], ("chg_example_1", "chg_example_2")):
+                item["id"] = example_id
+    elif name in ("projects-get-finance.json", "projects-delete-finance.json", "messages-send-finance-context.json"):
+        import os
+
+        from hejo_app.constants import FINANCE_PROJECT_META_KEY
+
+        # 내장 금융 공간 proj_example_fin(금융 총괄 nova가 유일한 구성원·담당)과 그 주제 topic_example_fin
+        seed = Seeder(env.runtime)
+        seed.project("proj_example_fin", "금융", lead="nova", members=[("nova", "Nova", "researcher")],
+                     workspace=os.path.join(os.path.realpath(os.path.expanduser("~")), "HEJO", "금융"))
+        store.run("UPDATE projects SET kind = 'finance' WHERE id = 'proj_example_fin'")
+        store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_fin')", (FINANCE_PROJECT_META_KEY,))
+        seed.topic("topic_example_fin", "proj_example_fin", 1, "가계 점검")
+        seed.baseline()
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000

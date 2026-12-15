@@ -71,6 +71,13 @@ struct ProjectSearch: Equatable {
     var query = ""
 }
 
+/// 금융 창에 들어가기 전에 보던 일반 채팅 자리.
+struct GeneralSelection: Equatable {
+    var projectID: String?
+    var topicID: String?
+    var filter: TopicFilter = .all
+}
+
 /// 터미널 주 화면의 상태 모델. HejoCore의 연결·페이지 로더·`PendingBoard`·이벤트 스트림을 소비한다.
 /// 순수 판단(편명 글자판, 받는 직원, 이륙 중복, 재구독)은 `Logic/`의 값 타입이 맡고 이 모델은 그것들을 이어 붙인다.
 @MainActor
@@ -133,6 +140,14 @@ final class TerminalModel {
     @ObservationIgnored var now: @Sendable () -> Date = { Date() }
     /// 목록에 없는 주제로 바로 이동했을 때(내 답 필요) 읽어 온 주제.
     private(set) var fallbackTopic: Topic?
+    /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
+    private(set) var financeProject: Project?
+    /// 입력창 위에 붙인 금융 항목("금융 총괄에게 묻기"). 금융 주제로 보내면 `finance_context.focus`로 실리고 지워진다.
+    private(set) var financeFocus: FinanceFocus?
+    /// 열려 있는 금융 창이 거는 연결(지금 달·탭 알려 주기, 금융 주제 턴 완료 알림). 금융 창이 걸고 닫을 때 뗀다.
+    @ObservationIgnored var financeWindow: FinanceWindow?
+    /// 금융 공간으로 넘어가기 직전에 보던 일반 채팅 자리(프로젝트·주제·목록 필터). 금융 창을 나갈 때 여기로 돌아간다.
+    @ObservationIgnored private var generalReturn = GeneralSelection()
     private(set) var projectSearch = ProjectSearch()
     /// 고정한 프로젝트 ID(고정한 순서, 최대 3개). 이 Mac의 UserDefaults(`hejo.terminal.pinnedProjects`)에 남는다.
     private(set) var pinnedProjectIDs: [String] = []
@@ -297,7 +312,12 @@ final class TerminalModel {
 
     // MARK: 계산된 값
 
-    var selectedProject: Project? { projects.items.first { $0.id == selectedProjectID } }
+    var selectedProject: Project? {
+        projects.items.first { $0.id == selectedProjectID } ?? (isFinanceSelected ? financeProject : nil)
+    }
+
+    /// 지금 고른 프로젝트가 내장 금융 공간인가(금융 창이 일반 채팅 화면을 금융 주제로 쓰는 중).
+    var isFinanceSelected: Bool { selectedProjectID != nil && selectedProjectID == financeProject?.id }
 
     var displayedTopics: [Topic] {
         guard !arrivalTopics.isEmpty else { return topics.items }
@@ -469,6 +489,9 @@ final class TerminalModel {
         selectedProjectID = nil
         selectedTopicID = nil
         fallbackTopic = nil
+        financeProject = nil
+        financeFocus = nil
+        generalReturn = GeneralSelection()
         composer = ComposerState()
         composerKey = nil
         topicsGeneration = -1
@@ -518,7 +541,8 @@ final class TerminalModel {
         let state = ListState(snapshot)
         projects = state
         prunePinnedProjectsIfComplete(state)
-        if selectedProjectID == nil, let first = state.items.first {
+        // 내장 금융 공간은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
+        if selectedProjectID == nil, let first = state.items.first(where: { $0.kind != .finance }) {
             selectProject(first.id)
         }
     }
@@ -546,6 +570,7 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
         if projectChanged {
             beltUsage.selectProject(id)
@@ -563,8 +588,101 @@ final class TerminalModel {
             }
             Task { await loader.loadInitial() }
             clearTopicSelection()
+            if financeProject?.id != id, !projects.items.contains(where: { $0.id == id }) { lookupUnlistedProject(id) }
         }
         if let topicID { selectTopic(topicID) }
+    }
+
+    // MARK: 금융 창(내장 금융 공간, V7.4)
+
+    /// 금융 창에 들어간다: 내장 금융 공간(`chat_state`의 `project_id`)을 읽어 고른다. 금융 창의 대화 칸은 일반 채팅 화면이
+    /// 이 프로젝트의 주제를 보여 주는 것이다. 이미 들어와 있으면 구성원(금융 총괄)만 새로 읽는다(지정을 바꾼 뒤).
+    /// 들어가기 전에 보던 프로젝트·주제·필터는 `selectProject`가 적어 두고 `leaveFinance`가 되돌린다.
+    @discardableResult
+    func enterFinance(projectID: String) async -> Bool {
+        guard let plugin = clients?.plugin, !projectID.isEmpty else { return false }
+        let generation = avatars.generation
+        do {
+            let project = try await plugin.project(id: projectID)
+            guard avatars.generation == generation, clients != nil, project.kind == .finance else { return false }
+            let refreshing = isFinanceSelected
+            financeProject = project
+            selectProject(project.id)
+            // 총괄이 바뀌면 주제의 받는 직원도 바뀐다(계약 6절): 이미 보고 있던 목록을 서버 기준으로 다시 맞춘다.
+            if refreshing { await topicsLoader?.reload() }
+            return true
+        } catch {
+            if avatars.generation == generation { notice = "금융 대화를 열지 못했어요: \(describe(error))" }
+            return false
+        }
+    }
+
+    /// 금융 창을 나간다: 일반 채팅을 들어가기 전에 보던 프로젝트·주제로 되돌린다(그 프로젝트가 없어졌으면 첫 프로젝트).
+    func leaveFinance() {
+        financeFocus = nil
+        guard isFinanceSelected else { return }
+        let target = generalReturn
+        if let id = target.projectID, projects.items.contains(where: { $0.id == id }) {
+            selectProject(id, topic: target.topicID)
+        } else if let first = projects.items.first(where: { $0.kind != .finance }) {
+            selectProject(first.id)
+        } else {
+            topicFilter = target.filter
+            deselectProject()
+        }
+    }
+
+    /// "금융 총괄에게 묻기": 금융 항목 하나를 입력창 위에 붙인다(한 번에 하나, 새로 붙이면 바뀐다).
+    func attachFinanceFocus(_ focus: FinanceFocus) {
+        guard (1...FinanceFocus.idMaxChars).contains(focus.id.count) else { return }
+        financeFocus = focus
+    }
+
+    func clearFinanceFocus() { financeFocus = nil }
+
+    /// 금융 공간과 일반 프로젝트 사이를 넘을 때: 들어가면 돌아올 자리를 적고 주제 목록을 전체로, 나오면 필터를 되돌린다.
+    private func crossFinanceBoundary(to id: String) {
+        let wasFinance = isFinanceSelected
+        if !wasFinance {
+            generalReturn = GeneralSelection(projectID: selectedProjectID, topicID: selectedTopicID, filter: topicFilter)
+        }
+        if id == financeProject?.id {
+            topicFilter = .all
+        } else if wasFinance {
+            topicFilter = generalReturn.filter
+            financeFocus = nil
+        }
+    }
+
+    /// 목록에 없는 프로젝트를 골랐다('내 답 필요'로 금융 주제에 바로 왔을 때). 내장 금융 공간이면 기억해서 금융 창이 열리게 한다.
+    private func lookupUnlistedProject(_ id: String) {
+        guard let plugin = clients?.plugin else { return }
+        Task { @MainActor [weak self] in
+            guard let project = try? await plugin.project(id: id), project.kind == .finance,
+                  let self, self.selectedProjectID == id, self.financeProject?.id != id else { return }
+            self.financeProject = project
+            if self.topicFilter != .all { self.setFilter(.all) }
+        }
+    }
+
+    /// 금융 창에서 금융 공간으로 보내는 글에 실을 화면 맥락. 금융 창이 닫혀 있거나 금융 공간이 아니면 `nil`이다
+    /// (일반 프로젝트에 실으면 서버가 400으로 거절한다).
+    private func financeContext(projectID: String?) -> FinanceContext? {
+        guard let projectID, projectID == financeProject?.id, let screen = financeWindow?.screen() else { return nil }
+        return FinanceContext(
+            month: screen.month, page: screen.page,
+            focus: financeFocus.map { FinanceContext.Focus(kind: $0.kind, id: $0.id) })
+    }
+
+    private func financeContext(topicID: String) -> FinanceContext? {
+        guard topicID == selectedTopicID else { return nil }
+        return financeContext(projectID: selectedTopic?.projectID ?? selectedProjectID)
+    }
+
+    /// 맥락을 실어 보낸 글이 받아들여졌다: 붙였던 항목 표시를 지운다(그 사이 다른 항목을 붙였으면 둔다).
+    private func financeContextSent(_ context: FinanceContext?) {
+        guard let sent = context?.focus, financeFocus?.kind == sent.kind, financeFocus?.id == sent.id else { return }
+        financeFocus = nil
     }
 
     /// 주제를 고른다. 목록(`topics`)에 아직 없으면 `GET /topics/{id}`로 읽어 채팅 머리에 쓴다.
@@ -726,10 +844,12 @@ final class TerminalModel {
     ) async -> SendResult? {
         guard let clients, let topicID = explicitTopicID ?? selectedTopicID else { return nil }
         notice = nil
+        let context = financeContext(topicID: topicID)
         do {
             let result = try await clients.plugin.sendMessage(
                 topicID: topicID, text: text, to: recipients, clientMessageID: clientMessageID,
-                attachments: attachments, mode: mode)
+                attachments: attachments, mode: mode, financeContext: context)
+            financeContextSent(context)
             if selectedTopicID == topicID { await messagesLoader?.insertAtEnd(result.message) }
             return result
         } catch {
@@ -899,12 +1019,14 @@ final class TerminalModel {
             return topicStart?.notice
         }
         let key = request.clientMessageID
+        let context = financeContext(projectID: request.projectID)
         let outcome: Result<TopicStartResult, TopicStartFailure>
         do {
             outcome = .success(try await plugin.startTopic(
                 projectID: request.projectID, text: request.text, to: request.to,
                 attachments: request.files.map { TopicStartAttachment(name: $0.name, mime: $0.mime, data: $0.data) },
-                clientMessageID: key))
+                clientMessageID: key, financeContext: context))
+            financeContextSent(context)
         } catch let failure as TopicStartFailure {
             outcome = .failure(failure)
         } catch {
@@ -1263,7 +1385,8 @@ final class TerminalModel {
     /// 불러온 프로젝트 중 검색어에 맞는 것(요청 없음). 고정한 프로젝트가 고정한 순서대로 맨 위, 나머지는 서버 순서다.
     /// 게이트 번호는 이 순서가 아니라 서버 목록 순번(`projects.items`)에서 나온다.
     var visibleProjects: [Project] {
-        let items = ProjectPins.sorted(projects.items, pinned: pinnedProjectIDs, id: \.id)
+        // 내장 금융 공간은 일반 채팅의 프로젝트 목록에 보이지 않는다(금융 창에서만 쓴다).
+        let items = ProjectPins.sorted(projects.items.filter { $0.kind != .finance }, pinned: pinnedProjectIDs, id: \.id)
         guard projectSearch.isActive, !projectSearch.query.isEmpty else { return items }
         return items.filter { $0.name.localizedCaseInsensitiveContains(projectSearch.query) }
     }
@@ -1833,6 +1956,11 @@ final class TerminalModel {
             if let projectID = completedProject, projectID == selectedProjectID {
                 beltUsage.deliveryFinished(projectID: projectID)
             }
+            // 금융 주제의 턴이 끝났다: 직원이 장부를 바꿨을 수 있으니 금융 창이 자료를 다시 읽게 한다(AC-3.5).
+            if let financeID = financeProject?.id,
+               (completedProject ?? (data.topicID == selectedTopicID ? selectedProjectID : nil)) == financeID {
+                financeWindow?.turnCompleted()
+            }
             if let usage = data.context, data.topicID == selectedTopicID, composer.profile == data.message.authorProfile {
                 var context = composer.context ?? AgentContext(topicID: data.topicID, profile: data.message.authorProfile ?? "")
                 context.used = usage.used
@@ -1856,6 +1984,8 @@ final class TerminalModel {
                 do {
                     let project = try await plugin.project(id: id)
                     await loader.replace(project)
+                    // 내장 금융 공간은 목록에 없으므로 따로 든 값을 바꾼다(구성원 상태 표시).
+                    await MainActor.run { if self?.financeProject?.id == id { self?.financeProject = project } }
                 } catch {
                     await MainActor.run { self?.notice = "프로젝트 상태를 새로 읽지 못했어요: \(self?.describe(error) ?? "")" }
                 }

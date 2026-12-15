@@ -165,7 +165,7 @@ private struct TopicPanel: View {
                 selection.search.wrappedValue = ""
                 selection.create()
             } label: {
-                Text("＋ New Project").font(.system(size: 14, weight: .medium))
+                Text(selection.createTitle).font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Color(hex: 0xa6b7ce)).frame(maxWidth: .infinity).frame(height: 41)
                     .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x405570), style: .init(lineWidth: 1.5, dash: [5, 3])) }
                     .contentShape(Rectangle())

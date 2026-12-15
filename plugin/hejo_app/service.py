@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo
+from . import agent_photo, finance_guide, finance_space
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
@@ -41,6 +41,7 @@ from .constants import (
     CLIENT_MESSAGE_ID_MAX_CHARS,
     CLIENT_MESSAGE_TTL_SECONDS,
     CUSTOMER_CHANNEL_SOURCES,
+    FINANCE_PROJECT_KIND,
     MEMBERS_ADD_MAX,
     MESSAGES_LIMIT_DEFAULT,
     MESSAGES_LIMIT_MAX,
@@ -426,7 +427,7 @@ class Service:
         limit = pages.parse_limit(query.get("limit"), PROJECTS_LIMIT_DEFAULT, PROJECTS_LIMIT_MAX)
         return pages.build_page(
             self.store,
-            pages.SqlSource(self.store, "projects", "seq"),
+            pages.SqlSource(self.store, "projects", "seq", "kind <> ?", (FINANCE_PROJECT_KIND,)),  # 내장 금융 공간은 목록에 없다
             pages.CursorScope("projects", ""),
             limit=limit, before=query.get("before"), after=query.get("after"),
             default_to_end=False, render=self.views.project, now=self._now_epoch(),
@@ -539,6 +540,7 @@ class Service:
 
     async def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)
+        finance_space.reject_change(row)
         body = _require_object(body)
         _only_fields(body, {"name", "description", "workspace_path"})
         if not body:
@@ -592,7 +594,7 @@ class Service:
         return deliveries, pending
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
-        self._project_row(project_id)
+        finance_space.reject_change(self._project_row(project_id))
         active, pending = self._busy_counts(project_id)
         if active or pending:
             raise errors.ApiError(
@@ -611,6 +613,7 @@ class Service:
 
     async def add_members(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)
+        finance_space.reject_change(row)
         body = _require_object(body)
         _only_fields(body, {"profiles"})
         profiles = _profile_list(body, "profiles", minimum=1, maximum=MEMBERS_ADD_MAX)
@@ -626,6 +629,7 @@ class Service:
 
     def remove_member(self, project_id: str, profile: str) -> dict[str, Any]:
         row = self._project_row(project_id)
+        finance_space.reject_change(row)
         if profile in routing.project_members(self.store, project_id):
             active, pending = self._busy_counts(project_id, profile)
             if active or pending:
@@ -644,7 +648,7 @@ class Service:
         return self.views.project_by_id(project_id)
 
     def set_lead(self, project_id: str, body: Any) -> dict[str, Any]:
-        self._project_row(project_id)
+        finance_space.reject_change(self._project_row(project_id))
         body = _require_object(body)
         _only_fields(body, {"profile"})
         profile = body.get("profile")
@@ -655,7 +659,7 @@ class Service:
         return self.views.project_by_id(project_id)
 
     def clear_lead(self, project_id: str) -> dict[str, Any]:
-        self._project_row(project_id)
+        finance_space.reject_change(self._project_row(project_id))
         self.store.run("UPDATE projects SET lead_profile = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
@@ -663,7 +667,7 @@ class Service:
     def put_customer_channel(self, project_id: str, body: Any) -> dict[str, Any]:
         """`PUT /projects/{id}/customer-channel`. 검사 순서: 없는 프로젝트 404 → 본문 형식 400 → `sources` 값 400 → 멤버 422 → 사용 중 409.
         모두 아무것도 저장하기 전에 한다. 멱등(같은 프로젝트에 한해 통째로 바꾼다)."""
-        self._project_row(project_id)
+        finance_space.reject_change(self._project_row(project_id))
         body = _require_object(body)
         _only_fields(body, {"profile", "sources"})
         profile = body.get("profile")
@@ -698,6 +702,7 @@ class Service:
     def clear_customer_channel(self, project_id: str) -> dict[str, Any]:
         """`DELETE /projects/{id}/customer-channel`(멱등). 만든 주제·가져온 메시지는 그대로 둔다."""
         row = self._project_row(project_id)
+        finance_space.reject_change(row)
         if row["customer_channel"]:
             self.store.run(
                 "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL, updated_at = ? WHERE id = ?",
@@ -785,7 +790,7 @@ class Service:
         지우고 예외를 다시 올린다(DB는 트랜잭션이 되돌린다). 커밋 뒤에는 어떤 경우에도 전달 실행이 예약된다.
         """
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "attachments", "client_message_id"})
+        _only_fields(body, {"text", "to", "attachments", "client_message_id", "finance_context"})
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -800,6 +805,7 @@ class Service:
             fields.append(_attachment_fields(item))
         # 프로젝트 확인을 멱등 조회보다 먼저 한다: 없는 프로젝트는 키 모양과 무관하게 404다(만든 프로젝트 id에는 `:`가 없다, ids.py).
         project = self._project_row(project_id)
+        finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
         # 멱등 조회: 24시간 안의 기록이 있으면 처음 응답 그대로(이벤트 없음). 만료된 기록은 없는 것으로 취급한다(지우기는 쓰기 단계에서).
         if client_message_id is not None:
             saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
@@ -826,7 +832,8 @@ class Service:
                 self._insert_topic(topic_id, project["id"], topic_title.derive_title(text), now)
                 for attachment_id, (name, mime, _encoded), data, kind in zip(written, fields, decoded, kinds):
                     attachments_mod.insert_row(self.store, attachment_id, topic_id, name, mime, len(data), kind)
-                message_id, delivery_ids = self._insert_user_message(topic_id, project["id"], text, recipients, written, "queue", now)
+                message_id, delivery_ids = self._insert_user_message(
+                    topic_id, project["id"], text, recipients, written, "queue", now, finance_context=finance_context)
                 topic_title.mark_pending(self.store, topic_id)
                 response = {"topic": self.views.topic_by_id(topic_id), **self._message_response(message_id, delivery_ids, rule)}
                 if client_message_id is not None:
@@ -910,7 +917,8 @@ class Service:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
-        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode"})
+        _only_fields(body, {"text", "to", "client_message_id", "attachments", "mode", "finance_context"})
+        finance_context = finance_guide.parse(body, finance_project=project["kind"] == FINANCE_PROJECT_KIND)
         text = _text_field(body, "text", SEND_TEXT_MAX_CHARS)
         to = _profile_list(body, "to") if "to" in body else []
         client_message_id = _client_message_id(body)
@@ -939,7 +947,8 @@ class Service:
         self._attachment_rows(topic_id, attachment_ids)
         recipients, rule = routing.resolve_recipients(self.store, topic, project, to)  # 실패하면 아무것도 저장하지 않는다
         with self.store.txn():  # 사용자 메시지 한 줄 + 수신자마다 전달 한 줄 + (주제, 직원) 세션 행: 한 트랜잭션
-            message_id, delivery_ids = self._insert_user_message(topic_id, project["id"], text, recipients, attachment_ids, mode, now)
+            message_id, delivery_ids = self._insert_user_message(
+                topic_id, project["id"], text, recipients, attachment_ids, mode, now, finance_context=finance_context)
             response = self._message_response(message_id, delivery_ids, rule)
             if client_message_id is not None:
                 self.store.run(
@@ -951,16 +960,19 @@ class Service:
 
     def _insert_user_message(
         self, topic_id: str, project_id: str, text: str, recipients: list[str], attachment_ids: list[str], mode: str, now: str,
+        *, finance_context: str | None = None,
     ) -> tuple[str, list[str]]:
         """사용자 메시지 한 줄 + 수신자마다 (주제, 직원) 세션 행과 전달 한 줄을 만든다(부르는 쪽의 트랜잭션 안, 메시지 전송·주제 시작 공통).
+        `finance_context`는 검사를 마친 금융 화면 맥락(JSON 문자열)이며 전달의 맥락으로만 쓰인다(리소스에는 나타나지 않는다).
         (메시지 id, 전달 id들)을 돌려준다."""
         message_id = new_id("message")
         delivery_ids: list[str] = []
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
         self.store.run(
-            "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids) "
-            "VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?)",
-            (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None),
+            "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids, "
+            "finance_context) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?)",
+            (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None,
+             finance_context),
         )
         for profile in recipients:
             self.store.run(
@@ -1484,6 +1496,7 @@ class Service:
                 compressed = True
                 self.engine._store_usage(session["id"], result.get("used"), result.get("limit"))
                 format_guide.clear_mark(self.store, session["id"])  # 압축 뒤 첫 전달에 서식 안내를 다시 붙인다
+                finance_guide.clear_mark(self.store, session["id"])  # 금융 역할 안내도 같다(금융 주제가 아니면 쓰이지 않는 표시)
         ctx = await self.context(topic_id, profile)
         return {"topic_id": ctx.pop("topic_id"), "profile": ctx.pop("profile"), "compressed": compressed, **ctx}
 
@@ -1520,7 +1533,7 @@ class Service:
         if template is None:
             raise errors.ApiError(404, "template_not_found", "역할 템플릿을 찾을 수 없습니다.", {"template": template_id})
         if project_id is not None:
-            self._project_row(project_id)
+            finance_space.reject_change(self._project_row(project_id))  # 금융 공간의 구성원은 금융 총괄 지정만 따른다
         if name in await self._profiles():
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})
 

@@ -76,6 +76,10 @@ public enum FinanceCommand: Sendable {
     case answer(id: String, answer: FinanceAnswer, accountID: String? = nil)
     case importPreview(accountID: String, format: FinanceImportFormat, content: String)
     case importApply(accountID: String, format: FinanceImportFormat, content: String, indices: [Int])
+    /// 금융 총괄이 도구로 장부를 바꾼 기록(새 것부터).
+    case changes
+    /// 그 변경이 건드린 자료만 바뀌기 전 값으로 되돌린다. 그 뒤에 바뀐 내용이 있으면 `invalid_request`.
+    case changeUndo(id: String)
 
     public var fields: [String: String] {
         let values: [String: String?]
@@ -136,6 +140,10 @@ public enum FinanceCommand: Sendable {
             values = ["action": "import_apply", "account_id": account,
                       "format": format.rawValue, "content": content,
                       "indices": indices.map(String.init).joined(separator: ",")]
+        case .changes:
+            values = ["action": "changes"]
+        case let .changeUndo(id):
+            values = ["action": "change_undo", "id": id]
         }
         return values.compactMapValues { $0 }
     }

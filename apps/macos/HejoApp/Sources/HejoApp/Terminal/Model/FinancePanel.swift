@@ -44,15 +44,33 @@ final class FinanceModel {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
             guard !busy, loaded, error == nil else { continue }
-            let expected = revision
-            do {
-                let snapshot = try await client.finance(["action": "snapshot", "month": month])
-                guard !Task.isCancelled, revision == expected else { continue }
-                if rows != snapshot.rows { rows = snapshot.rows }
-            } catch {
-                if revision == expected && !Task.isCancelled {
-                    self.error = "자동 갱신이 중단됐습니다. 마지막으로 확인한 내역입니다. 새로고침하세요."
-                }
+            await readQuietly()
+        }
+    }
+
+    /// 화면을 막지 않고 선택한 달의 장부를 다시 읽는다(금융 주제의 턴 완료, 되돌리기 뒤).
+    /// 진행 중인 명령이 있으면 끝나기를 기다린다. 아직 처음 읽기 전이면 처음 읽기를 한다.
+    func reread() async {
+        while busy {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
+        guard loaded else {
+            await run()
+            return
+        }
+        await readQuietly()
+    }
+
+    /// 그 사이 달을 옮기거나 다른 명령이 돌았으면(그쪽이 다시 읽는다) 결과를 버린다.
+    private func readQuietly() async {
+        let expected = revision
+        do {
+            let snapshot = try await client.finance(["action": "snapshot", "month": month])
+            guard !Task.isCancelled, revision == expected else { return }
+            if rows != snapshot.rows { rows = snapshot.rows }
+        } catch {
+            if revision == expected && !Task.isCancelled {
+                self.error = "자동 갱신이 중단됐습니다. 마지막으로 확인한 내역입니다. 새로고침하세요."
             }
         }
     }
@@ -94,25 +112,27 @@ final class FinanceModel {
     }
 }
 
+/// 금융 창: 왼쪽 금융 화면, 가운데 "금융 채팅" 주제 목록, 오른쪽 일반 채팅 화면(내장 금융 공간의 주제).
 struct FinancePanel: View {
+    let terminal: TerminalModel
     let hire: AgentHireModel?
-    @Local private var chat: FinanceChatModel
-    @Local private var model: FinanceModel
+    @Local private var desk: FinanceDesk
 
-    init(client: PluginClient, profiles: [String], hire: AgentHireModel?) {
+    init(terminal: TerminalModel, client: PluginClient, profiles: [String], hire: AgentHireModel?) {
+        self.terminal = terminal
         self.hire = hire
-        _chat = Local(wrappedValue: FinanceChatModel(client: client))
-        _model = Local(wrappedValue: FinanceModel(client: client, profiles: profiles))
+        _desk = Local(wrappedValue: FinanceDesk(
+            ledger: FinanceModel(client: client, profiles: profiles), terminal: terminal))
     }
 
     var body: some View {
-        FinanceWorkspace(model: model, chat: chat, hire: hire)
-        .task { await chat.refresh() }
-        .disabled(model.busy)
-        .overlay(alignment: .top) { if model.busy { ProgressView().controlSize(.small) } }
+        FinanceWorkspace(desk: desk, terminal: terminal, hire: hire)
+        .overlay(alignment: .top) { if desk.ledger.busy { ProgressView().controlSize(.small) } }
+        .task { await desk.open() }
+        .onDisappear { desk.close() }
         .task {
-            await model.run()
-            await model.observeReceipts()
+            await desk.ledger.run()
+            await desk.ledger.observeReceipts()
         }
     }
 }
@@ -137,7 +157,7 @@ struct FinanceReportsView: View {
                         Text($0).tag($0)
                     }
                 }.frame(maxWidth: 400)
-                Text("결산은 로컬에서 분석합니다. 금융 대화 담당자는 오른쪽에서 지정하세요. 가계부는 이 서버 전체에서 공유됩니다.")
+                Text("결산은 로컬에서 분석합니다. 금융 총괄은 오른쪽에서 지정하세요. 가계부는 이 서버 전체에서 공유됩니다.")
                     .font(.callout).foregroundStyle(palette.dim)
                 HStack {
                     Toggle("매일", isOn: $daily)
@@ -170,7 +190,7 @@ struct FinanceReportsView: View {
                         Text([row["created_at"], row["profile"], status].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption.monospaced()).foregroundStyle(palette.dim)
                         Text(row["text"] ?? "").textSelection(.enabled)
-                        Button("금융 담당에게 질문 작성…") {
+                        Button("금융 총괄에게 질문 작성…") {
                             followUp("선택한 달의 수입과 지출, 현금흐름을 알려줘")
                         }
                     }

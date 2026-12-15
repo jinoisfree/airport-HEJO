@@ -1,0 +1,36 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/finance",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "body": {
+      "action": "changes"
+    }
+  },
+  "status": 200,
+  "response": {
+    "rows": [
+      {
+        "type": "change",
+        "id": "chg_example_2",
+        "at": "2026-01-02T09:05:00+09:00",
+        "profile": "nova",
+        "action": "deposit_transfer",
+        "summary": "입금 300,000원을 내 계좌 간 이체로 처리",
+        "status": "undoable"
+      },
+      {
+        "type": "change",
+        "id": "chg_example_1",
+        "at": "2026-01-02T09:00:00+09:00",
+        "profile": "nova",
+        "action": "save",
+        "summary": "거래 추가: 구름별문구 8,400원",
+        "status": "undone"
+      }
+    ]
+  }
+}

@@ -69,6 +69,18 @@ FORMAT_GUIDE_MARKER = "[HEJO 서식 안내]"   # 첫 전달 서식 안내의 첫
 FORMAT_GUIDE_MAX_LINES = 8                  # 마커 줄 포함 최대 줄 수
 FORMAT_SKILL_NAME = "hejo_app:format"       # 공용 서식 스킬의 부르는 이름(`register_skill`에는 접두 없는 `format`을 넘긴다)
 
+# 금융 총괄 대화(계약 1.9.1절·6절·9.6절·17절)
+FINANCE_TOOLSET = "hejo_finance"                 # 도구·툴셋 이름(금융 총괄로 지정된 프로필에만 켠다)
+FINANCE_PROJECT_KIND = "finance"                 # 내장 금융 공간의 `projects.kind`
+FINANCE_PROJECT_NAME = "금융"
+FINANCE_PROJECT_META_KEY = "finance_project_id"  # 내장 금융 공간의 프로젝트 id(`meta`)
+FINANCE_GUIDE_MARKER = "[HEJO 금융 안내]"        # 금융 역할 안내의 첫 줄(9.6절)
+FINANCE_GUIDE_MAX_LINES = 8
+FINANCE_CONTEXT_MARKER = "[금융 화면]"           # 화면 맥락 한 줄의 시작(9.6절)
+FINANCE_FOCUS_ID_MAX_CHARS = 128
+FINANCE_CHANGE_UNDO_MAX = 20                     # 바뀌기 전 값을 함께 보관하는(되돌릴 수 있는) 최근 변경 기록 수
+FINANCE_CHANGE_LOG_MAX = 200                     # 요약만 남은 것을 포함한 변경 기록 전체 수
+
 # 10단계(고객 채널, 계약 3절)
 CUSTOMER_POLL_SECONDS = 5
 CUSTOMER_TITLE_ID_CHARS = 6

@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/finance",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "body": {
+      "action": "change_undo",
+      "id": "chg_example_0"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "가계부 입력값과 거래 상태를 확인해 주세요."
+    }
+  }
+}

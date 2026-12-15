@@ -153,6 +153,8 @@ private struct CardTransactionsView: View {
                         editor = Editor(row: draft)
                     }
                 }
+                FinanceAskButton(kind: .transaction, id: item["id"],
+                                 label: "거래 · \(LedgerDate.stamp(item).prefix(10)) · \(item["merchant"] ?? "")")
                 Button("삭제…", role: .destructive) { deleting = item }
             } label: { Image(systemName: "ellipsis") }.fixedSize()
         }

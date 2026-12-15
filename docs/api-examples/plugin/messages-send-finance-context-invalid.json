@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/messages",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "이번 달 어때?",
+      "finance_context": {
+        "month": "2026-01",
+        "page": "home"
+      }
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "finance_context는 금융 주제에만 보낼 수 있습니다.",
+      "details": {
+        "field": "finance_context"
+      }
+    }
+  }
+}

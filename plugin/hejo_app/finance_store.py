@@ -1,15 +1,11 @@
 """가계부와 수신 기기 데이터의 원자적 저장 및 기존 meta 이관."""
 
-import hashlib
 import json
 import os
 import sqlite3
 import stat
-import tempfile
 from contextlib import closing, contextmanager
-from pathlib import Path
 
-from . import finance_chat_topics
 from .finance_ingress import authenticate
 from .store import StoreError
 
@@ -61,56 +57,10 @@ def _save(db, key, encoded):
         raise StoreError("finance write failed")
 
 
-def _signature(db, schema):
-    if db.execute(f"PRAGMA {schema}.integrity_check").fetchall() != [("ok",)]:
-        raise StoreError("finance migration integrity check failed")
-    digest = hashlib.sha256()
-    count = 0
-    for row in db.execute(f"SELECT key,value FROM {schema}.meta ORDER BY key"):
-        digest.update(json.dumps(row, ensure_ascii=False).encode())
-        count += 1
-    return count, digest.digest()
-
-
-def _backup(db, directory):
-    # BEGIN IMMEDIATE가 두 DB의 쓰기를 막는다. 원본 연결의 쓰기 잠금과
-    # sqlite3_backup이 충돌하지 않도록 별도의 읽기 연결에서 복사한다.
-    backup = Path(tempfile.mkdtemp(prefix=".pending-", dir=directory))
-    for schema, name in (("main", "ledger.db"), ("devices", "devices.db")):
-        target = backup / name
-        _private_file(target)
-        uri = (directory / name).resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as source, closing(sqlite3.connect(target)) as copy:
-            source.backup(copy)
-        with closing(sqlite3.connect(target)) as copy:
-            if _signature(db, schema) != _signature(copy, "main"):
-                raise StoreError("finance migration backup mismatch")
-    backup.rename(directory / backup.name.replace(".pending-", "before-topics-"))
-
-
-def _migrate_topics(db, directory, state):
-    if "finance_topics" in state:
-        if (not isinstance(state["finance_topics"], dict)
-                or state["finance_topics"].get("version") != 1 or "finance_chat" not in state):
-            raise StoreError("unsupported finance topics")
-        return False
-    if "finance_chat" not in state:
-        return False
-    try:
-        chat = state["finance_chat"]
-        if not (isinstance(chat["profile"], str) and type(chat["revision"]) is int
-                and chat["revision"] >= 0 and isinstance(chat["pairs"], list)
-                and isinstance(chat["requests"], dict)):
-            raise StoreError("invalid finance chat")
-        _backup(db, directory)
-        finance_chat_topics.initialize(state)
-        _save(db, "finance_topics", _encode(state["finance_topics"]))
-        return True
-    except (OSError, sqlite3.Error, KeyError, TypeError, StoreError) as exc:
-        raise StoreError("finance topic migration failed") from exc
-
-
-_NON_LEDGER = {"finance_topics", "finance_chat", "finance_entry_results", "devices"}
+# 장부 판 번호(ledger_version)를 올리지 않는 키. `finance_chat`은 금융 총괄 지정(profile·revision)의 원본이고,
+# `finance_topics`·`finance_entry_results`와 `finance_chat`의 나머지 값은 옛 금융 대화 기록이다(읽지 않고 그대로 보존한다).
+# `finance_changes`는 금융 총괄이 도구로 한 장부 변경의 기록이다.
+NON_LEDGER = frozenset({"finance_topics", "finance_chat", "finance_entry_results", "finance_changes", "devices"})
 
 
 def _encode(value):
@@ -125,7 +75,7 @@ def _write_changes(db, state, old, defaults):
         encoded = _encode(value)
         if old.get(key) != encoded:
             _save(db, key, encoded)
-            if key not in _NON_LEDGER and defaults.get(key) != encoded:
+            if key not in NON_LEDGER and defaults.get(key) != encoded:
                 changed = True
     if changed:
         _save(db, "ledger_version", _encode(state["ledger_version"] + 1))
@@ -177,9 +127,6 @@ def _state(store, *, read_only=False, token=None):
                     if row["kind"] == "deposit":
                         row.setdefault("income_kind", "unclassified")
                 if not legacy:
-                    if _migrate_topics(db, directory, state):
-                        # 후속 요청이 거부돼도 검증·이관이 끝난 백업을 다시 만들지 않는다.
-                        continue
                     if not read_only:
                         # 첫 저장 시 기본 행 생성만으로 미리보기 지문을 만료시키지 않는다.
                         defaults = {k: _encode(v) for k, v in state.items() if k not in old}

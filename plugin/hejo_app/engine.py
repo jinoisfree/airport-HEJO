@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, format_guide, routing, settings as settings_mod, topic_title
+from . import context_attach, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -233,9 +233,10 @@ class Engine:
                 cwd=workspace or None,
             )
             hermes_session_id = opened.hermes_session_id
-            # 새 Hermes 세션이면 그 세션 기록에는 서식 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b)
-            self.store.run("UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL WHERE id = ?",
-                           (hermes_session_id, workspace or None, session["id"]))
+            # 새 Hermes 세션이면 그 세션 기록에는 서식 안내·금융 역할 안내가 없다 → 표시도 지운다(계약 9.4절 6항 b, 9.6절)
+            self.store.run(
+                "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL "
+                "WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
         ref = SessionRef(profile=profile, hermes_session_id=hermes_session_id)
         if workspace and session["cwd"] != workspace:
@@ -259,7 +260,14 @@ class Engine:
         self._plans[d["id"]] = plan
         guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
         title_guide = topic_title.guide_needed(self.store, topic_id, user_msg)  # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절)
-        block = topic_title.with_guide(plan.block) if title_guide else plan.block
+        # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
+        finance_topic = finance_space.is_finance(self.store, topic["project_id"])
+        finance_pending = finance_topic and finance_guide.needed(session)
+        block = plan.block
+        if finance_topic:
+            block = finance_guide.with_finance(block, guide=finance_pending, context_line=finance_guide.line(user_msg["finance_context"]))
+        if title_guide:
+            block = topic_title.with_guide(block)
         if guidance:
             block = guidance + "\n\n" + (block or "")
         request = TurnRequest(
@@ -282,6 +290,9 @@ class Engine:
                 if guide_pending:  # Hermes가 턴을 받은 뒤에만 '붙였음'으로 적는다(받기 전에 실패하면 다음 전달에 다시 붙는다)
                     format_guide.mark_sent(self.store, session["id"])
                     guide_pending = False
+                if finance_pending:  # 금융 역할 안내도 같은 때에 적는다
+                    finance_guide.mark_sent(self.store, session["id"])
+                    finance_pending = False
                 if kind == "delta":
                     text = str(ev.get("text", ""))
                     if st.mark is not None:  # 표식인지 정해질 때까지 앞부분을 붙잡아 둔다

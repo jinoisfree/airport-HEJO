@@ -37,7 +37,7 @@ struct TerminalRootView: View {
                                 .allowsHitTesting(!hidden && model.phase.isConnected)
                                 .accessibilityHidden(hidden || !model.phase.isConnected)
                             if let sheet = finance {
-                                FinancePanel(client: sheet.client, profiles: sheet.profiles,
+                                FinancePanel(terminal: model, client: sheet.client, profiles: sheet.profiles,
                                              hire: model.navigation.context?.hire).id(sheet.id)
                             } else if settings, let context = model.navigation.context {
                                 SettingsRootView(context: context)
@@ -58,7 +58,10 @@ struct TerminalRootView: View {
             Button("확인", role: .cancel) {}
         }
         .onChange(of: model.phase) { _, _ in finance = nil }
-        .onChange(of: model.selectedProject?.id) { _, _ in finance = nil }
+        // 금융 창은 일반 채팅 모델이 내장 금융 공간을 고른 상태로 돈다. 일반 프로젝트로 넘어가면('내 답 필요' 이동 등) 닫고,
+        // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다.
+        .onChange(of: model.selectedProjectID) { _, _ in syncFinance() }
+        .onChange(of: model.isFinanceSelected) { _, _ in syncFinance() }
         .environment(\.palette, palette)
         .environment(\.agentAvatars, model.avatars)
         .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
@@ -68,10 +71,27 @@ struct TerminalRootView: View {
         .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width, minHeight: TerminalWindowPolicy.minimumContentSize().height)
     }
 
+    private func syncFinance() {
+        if model.isFinanceSelected {
+            if finance == nil {
+                model.navigation.showChat()
+                finance = TerminalFinanceSheet(model)
+            }
+        } else {
+            finance = nil
+        }
+    }
+
+    /// 금융 창을 닫는다: 일반 채팅을 금융 창에 들어가기 전에 보던 프로젝트·주제로 되돌린다.
+    private func closeFinance() {
+        finance = nil
+        model.leaveFinance()
+    }
+
     private func select(_ item: TerminalNavigationRail.Item) {
         switch item {
-        case .chat: finance = nil; model.navigation.showChat()
-        case .settings: finance = nil; model.navigation.openSettings()
+        case .chat: closeFinance(); model.navigation.showChat()
+        case .settings: closeFinance(); model.navigation.openSettings()
         case .finance:
             guard finance == nil else { return }
             model.navigation.showChat()

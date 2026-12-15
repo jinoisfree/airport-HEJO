@@ -111,6 +111,21 @@ def save(transactions: list[dict], fields: dict) -> dict:
     return row
 
 
+def validate(transactions: list[dict]) -> None:
+    """취소가 가리키는 원거래가 있고 서로 맞으며 취소 합계가 원거래 금액을 넘지 않는지. 행을 통째로 되돌린 뒤에 쓴다."""
+    by_id = {row["id"]: row for row in transactions}
+    used: dict[str, int] = {}
+    for row in transactions:
+        if row["kind"] != "cancel":
+            continue
+        original = by_id.get(row["original_id"])
+        if original is None or not _matches(original, row) or original["rate"] != row["rate"]:
+            raise ValueError("invalid original")
+        used[original["id"]] = used.get(original["id"], 0) + int(row["amount"])
+        if used[original["id"]] > int(original["amount"]):
+            raise ValueError("insufficient balance")
+
+
 def delete(transactions: list[dict], id: str) -> None:
     index = _index(transactions, id)
     if any(row["original_id"] == id for row in transactions):

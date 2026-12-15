@@ -31,6 +31,8 @@ struct TopicSelection {
     var select: (String) -> Void
     var create: () -> Void
     var toggleCompletion: () -> Void
+    /// 목록 아래 만들기 단추 문구(금융 창만 "＋ New Topic"으로 바꾼다).
+    var createTitle = "＋ New Project"
 }
 
 struct TopicSplit<Content: View, Chat: View>: View {

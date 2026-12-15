@@ -132,6 +132,8 @@ struct FinanceMovementsView: View {
                     .disabled(archived).help(archived ? "보관한 금융수단을 먼저 복원하세요" : "거래 수정")
                 Button("삭제…", role: .destructive) { deleting = row }
             }
+            FinanceAskMenu(kind: .movement, id: row["id"],
+                           label: "자금 이동 · \(LedgerDate.stamp(row).prefix(10)) · \(kind?.title ?? row["kind"] ?? "") \(amount(row, accounts: accounts))")
         }
         .padding(10).background(palette.cardBackground, in: RoundedRectangle(cornerRadius: 8))
     }

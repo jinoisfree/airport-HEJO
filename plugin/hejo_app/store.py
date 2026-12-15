@@ -275,6 +275,7 @@ class Store:
         self._ensure_customer_connected_at()
         self._ensure_format_guide_sent_at()
         self._ensure_delivery_tokens()
+        self._ensure_finance_columns()
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS daily_jobs ("
             "id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE, "
@@ -330,6 +331,26 @@ class Store:
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(전달 토큰 열): {type(exc).__name__}") from exc
+
+    def _ensure_finance_columns(self) -> None:
+        """계약 10절 '스키마 3 안의 열 추가(금융 총괄 대화)': 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.kind`(기존 행은
+        `general`), `topic_sessions.finance_guide_sent_at`(금융 역할 안내를 붙인 시각, NULL=아직 안 붙임),
+        `messages.finance_context`(그 사용자 글의 금융 화면 맥락 JSON, 없으면 NULL)가 있는지 열 유무로 보고 없으면 더한다."""
+        wanted = (
+            ("projects", "kind", "TEXT NOT NULL DEFAULT 'general'"),
+            ("topic_sessions", "finance_guide_sent_at", "TEXT"),
+            ("messages", "finance_context", "TEXT"),
+        )
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for table, column, definition in wanted:
+                columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column not in columns:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(금융 총괄 대화 열): {type(exc).__name__}") from exc
 
     # -- 기본 접근 ----------------------------------------------------------------------------------------
     @contextmanager

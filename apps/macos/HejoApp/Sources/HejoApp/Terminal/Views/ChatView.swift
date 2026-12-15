@@ -6,6 +6,8 @@ import SwiftUI
 /// 파일·글 끌어다 놓기는 카드 전체(메시지 목록과 입력창 어디든)가 한 곳(`chatDrop`)에서 받는다.
 struct ChatView: View {
     let model: TerminalModel
+    /// 다른 창(금융 창)이 이 채팅 화면을 쓸 때 입력창 위에 얹는 자리. 일반 채팅은 비워 둔다.
+    var composerSlot = ChatComposerSlot()
     @Environment(\.palette) private var palette
     @Environment(\.chatDropProbe) private var dropProbe
     /// 끌어다 놓은 것 중 받지 않은 폴더 안내(한 줄). 다음 놓기·주제 바꾸기·글 입력·모델의 새 안내가 오면 지운다.
@@ -32,7 +34,16 @@ struct ChatView: View {
                         .font(.system(size: 12)).foregroundStyle(palette.cardSubtle)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
                 }
+                if let lock = composerSlot.lock {
+                    Text(lock)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardSubtle)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 6)
+                        .accessibilityIdentifier("chat.composer.lock")
+                } else if let accessory = composerSlot.accessory {
+                    accessory.padding(.horizontal, 20).padding(.bottom, 6)
+                }
                 ComposerView(model: model, topic: topic)
+                    .disabled(composerSlot.lock != nil)
             } else {
                 emptyState
             }
@@ -70,6 +81,14 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity)
     }
+}
+
+/// 채팅 화면의 입력창 위 자리. 채팅 화면을 복제하지 않고 다른 창이 끼워 넣을 수 있는 것은 이 둘뿐이다.
+struct ChatComposerSlot {
+    /// 입력을 막는 이유. 값이 있으면 그 글을 보이고 입력창을 쓸 수 없게 한다.
+    var lock: String?
+    /// 입력창 바로 위에 붙이는 표시(금융 창의 "금융 총괄에게 묻기" 항목).
+    var accessory: AnyView?
 }
 
 // MARK: 탑승권 머리

@@ -136,7 +136,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 221개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 223개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -797,20 +797,42 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.hire(template: "developer", name: "Atlas Two"))
     },
 
-    "finance-chat-state-ok.json": .plugin { .model(try await $0.financeChat(.state)) },
-    "finance-chat-topics.json": .plugin { .model(try await $0.financeChat(.topics(revision: "0"))) },
-    "finance-chat-entry-invalid.json": .plugin(.invalidRequest) {
-        .model(try await $0.financeChat(.entryConfirm(revision: "0", topicID: "demo", requestID: "demo-3", digest: "invalid")))
-    },
-    "finance-chat-capabilities.json": .plugin { .model(try await $0.financeChat(.capabilities(revision: "0"))) },
-    "finance-chat-preview.json": .plugin(.invalidRequest) {
-        .model(try await $0.financeChat(.preview(revision: "0", requestID: "demo-2", month: "2026-01", text: "이번 달 지출은?")))
-    },
-    "finance-chat-analyze.json": .plugin(.invalidRequest) {
-        .model(try await $0.financeChat(.analyze(revision: "0", requestID: "demo-2", month: "2026-01", text: "이번 달 지출은?", digest: "invalid")))
+    // V7.4 금융 총괄 대화: 지정 명령 둘만 남고 옛 금융 채팅 명령은 400이다.
+    "finance-chat-state-ok.json": .plugin {
+        let response = try await $0.financeChat(.state)
+        let state = try #require(response.chatState, "finance-chat-state-ok: chat_state 행 해석")
+        #expect(state.profile.isEmpty && state.revision == "0" && state.projectID == "proj_example_fin" && state.tool == .ready)
+        #expect(state.agents.map(\.profile) == ["nova"] && state.agents.map(\.name) == ["Nova"])
+        return .model(response)
     },
     "finance-chat-assign-ok.json": .plugin { .model(try await $0.financeChat(.assign(revision: "0", profile: "nova"))) },
-    "finance-chat-ask-ok.json": .plugin { .model(try await $0.financeChat(.ask(revision: "1", requestID: "demo-1", month: "2026-01", text: "이번 달 현금흐름은?"))) },
+    // 없어진 명령은 타입 있는 인자로 만들 수 없어 예시의 필드를 그대로 보낸다.
+    "finance-chat-removed.json": .plugin(.invalidRequest) {
+        .model(try await $0.finance(["action": "chat_ask", "revision": "1", "request_id": "demo-1", "month": "2026-01", "text": "이번 달 현금흐름은?"]))
+    },
+    "finance-changes-ok.json": .plugin {
+        let response = try await $0.finance(.changes)
+        #expect(response.changes.map(\.id) == ["chg_example_2", "chg_example_1"], "finance-changes-ok: 새 것부터")
+        #expect(response.changes.map(\.status) == [.undoable, .undone])
+        return .model(response)
+    },
+    "finance-change-undo-ok.json": .plugin { .model(try await $0.finance(.changeUndo(id: "chg_example_2"))) },
+    "finance-change-undo-invalid.json": .plugin(.invalidRequest) { .model(try await $0.finance(.changeUndo(id: "chg_example_0"))) },
+    "projects-get-finance.json": .plugin {
+        let project = try await $0.project(id: "proj_example_fin")
+        #expect(project.kind == .finance, "projects-get-finance: kind")
+        return .model(project)
+    },
+    "projects-delete-finance.json": .plugin(.invalidRequest) { .model(try await $0.deleteProject(id: "proj_example_fin")) },
+    "messages-send-finance-context.json": .plugin {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_fin", text: "이 거래 분류가 맞아?",
+            financeContext: FinanceContext(month: "2026-01", page: .ledger, focus: .init(kind: .transaction, id: "demo-1"))))
+    },
+    "messages-send-finance-context-invalid.json": .plugin(.invalidRequest) {
+        .model(try await $0.sendMessage(
+            topicID: "topic_example_1", text: "이번 달 어때?", financeContext: FinanceContext(month: "2026-01", page: .home)))
+    },
     "finance-allocation-ok.json": .plugin { .model(try await $0.finance(["action":"allocation","month":"2026-01","salary":"3000000","allowance":"300000","living":"1000000","fixed":"700000","investment":"1000000"])) },
     "finance-questions-ok.json": .plugin { .model(try await $0.finance(["action":"question_count"])) },
     "finance-account-ok.json": .plugin { .model(try await $0.finance(["action":"account", "name":"생활비", "kind":"bank", "source":"가상은행", "opening":"120000", "opened_at":"2026-01-01T00:00:00+09:00"])) },
@@ -1007,7 +1029,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 221개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 223개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1017,7 +1039,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 221)
+        #expect(checked == 223)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1036,14 +1058,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 221 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 223 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 234)
+        #expect(onDisk.count == 236)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 221)
+        #expect(pluginCases.count == 223)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
