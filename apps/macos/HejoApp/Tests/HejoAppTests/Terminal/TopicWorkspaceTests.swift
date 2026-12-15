@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import HejoApp
 
@@ -44,6 +45,58 @@ struct TopicWorkspaceTests {
         let result = TopicResults(rows, search: " memo ")
         #expect(result.rows(.all).map(\.id) == ["1"])
         #expect(result.rows(.completed).isEmpty)
+    }
+
+    // T-A1
+    @Test func archivedRowsHaveTheirOwnTab() {
+        func row(_ id: String, completed: Bool, archived: Bool) -> TopicRowData {
+            TopicRowData(id: id, title: "주제 \(id)", preview: "", completed: completed, busy: true, archived: archived)
+        }
+        let rows = [row("a", completed: false, archived: false), row("b", completed: true, archived: false),
+                    row("c", completed: false, archived: true), row("d", completed: true, archived: true)]
+        let results = TopicResults(rows, search: "")
+        #expect(results.rows(.all).map(\.id) == ["a", "b"])
+        #expect(results.rows(.active).map(\.id) == ["a"])
+        #expect(results.rows(.completed).map(\.id) == ["b"])
+        #expect(results.rows(.archived).map(\.id) == ["c", "d"])
+        #expect(TopicListFilter.allCases.map { results.rows($0).count } == [2, 1, 1, 2])
+
+        let plain = Array(rows.prefix(2))
+        let unarchived = TopicResults(plain, search: "")
+        #expect(unarchived.rows(.all) == plain)
+        #expect(unarchived.rows(.active) == plain.filter { !$0.completed })
+        #expect(unarchived.rows(.completed) == plain.filter(\.completed))
+        #expect(unarchived.rows(.archived).isEmpty)
+    }
+
+    // T-A1
+    @Test func tabsFollowSelection() {
+        let standard = TopicSelection(rows: [], selectedID: nil, search: .constant(""), filter: .constant(.archived),
+                                      select: { _ in }, create: {}, toggleCompletion: {})
+        #expect(standard.filters.map(standard.label) == ["전체", "진행 중", "완료"])
+        #expect(standard.current == .all)
+
+        var studio = standard
+        studio.filters = TopicListFilter.allCases
+        studio.shortLabels = true
+        #expect(studio.filters.map(studio.label) == ["전체", "진행", "완료", "보관"])
+        #expect(studio.current == .archived)
+    }
+
+    // T-A2
+    @Test func archivedCardIsQuiet() {
+        let archived = TopicCard(row: TopicRowData(id: "1", title: "주제", preview: "", completed: false,
+                                                   busy: true, archived: true),
+                                 selected: false, compact: false, narrow: false)
+        #expect(archived.statusText == "보관")
+        #expect(archived.statusAccessibilityLabel == "보관")
+        #expect(!archived.working)
+
+        let busy = TopicCard(row: TopicRowData(id: "2", title: "주제", preview: "", completed: false, busy: true),
+                             selected: false, compact: false, narrow: false)
+        #expect(busy.statusText == "진행 중")
+        #expect(busy.statusAccessibilityLabel == "작업 중")
+        #expect(busy.working)
     }
 
     @Test func linkTracksOnlyVisibleSelection() {

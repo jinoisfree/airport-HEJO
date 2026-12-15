@@ -120,6 +120,15 @@ class FakeDaemon:
         self.plugin_outputs: dict = {}            # 호출 이름 → output(또는 input을 받는 함수)
         self.plugin_errors: dict[str, str] = {}   # 호출 이름 → rpc_error 원문
         self.workspaces: dict[str, str] = {}
+        # 작업 공간 기록(workspace.create·보관·해제): id → {"id", "workspaceKind", "directory", "title",
+        # "archivedAt", "archivingAt", "archivedAgents"}
+        self.ws_info: dict[str, dict] = {}
+        self.ws_creations: dict[str, dict] = {}   # creation.subscribe kind workspace의 기록
+        self.ws_create_reply: dict | None = None  # workspace.create.response payload를 이것으로 바꾼다
+        self.archive_ws_reply: dict | None = None  # archive_workspace_response payload(보관하지 않음)
+        self.undo_reply: dict | None = None        # workspace.archive.undo.response payload(되살리지 않음)
+        self.errors: dict[str, str] = {}           # 요청 종류 → rpc_error 원문
+        self._created_seq = 0
         self.permission_responses: list[dict] = []
         self.silent_permission_resolved = False   # 권한 해결 알림을 보내지 않는다
         self.models = [
@@ -155,23 +164,50 @@ class FakeDaemon:
             pass
 
     # ---- 시나리오 도우미 ----
-    def add_agent(self, *, status: str = "idle", last_usage: dict | None = None, model: str = "opus") -> str:
+    def add_agent(self, *, status: str = "idle", last_usage: dict | None = None, model: str = "opus",
+                  workspace: str | None = None, title: str | None = None, archived: bool = False,
+                  subagent: bool = False) -> str:
         aid = str(uuid.uuid4())
         with self.lock:
-            self.agents[aid] = self._agent(aid, {"provider": "claude", "cwd": "/w", "model": model}, status)
+            self.agents[aid] = self._agent(aid, {"provider": "claude", "cwd": "/w", "model": model, "title": title},
+                                           status)
             if last_usage is not None:
                 self.agents[aid]["lastUsage"] = last_usage
+            if workspace is not None:
+                self.agents[aid]["workspaceId"] = workspace
+            if archived:
+                self.agents[aid]["archivedAt"] = "2026-12-15T01:00:00.000Z"
+            if subagent:
+                # 실제 데몬은 상위 에이전트 표시가 붙은 세션을 하위 에이전트로 본다.
+                self.agents[aid]["labels"] = {"paseo.parent-agent-id": "parent"}
+                self.agents[aid]["_subagent"] = True
             self.timelines[aid] = []
         return aid
+
+    def add_workspace(self, *, kind: str = "directory", archived: bool = False, archiving: bool = False,
+                      directory: str = "/work/tool") -> str:
+        wid = "wks_" + uuid.uuid4().hex[:16]
+        with self.lock:
+            self.ws_info[wid] = {"id": wid, "workspaceKind": kind, "directory": directory, "title": None,
+                                 "archivedAt": "2026-12-15T01:00:00.000Z" if archived else None,
+                                 "archivingAt": "2026-12-15T01:00:00.000Z" if archiving else None,
+                                 "archivedAgents": []}
+        return wid
 
     def types(self) -> list[str]:
         return [r["type"] for r in self.requests]
 
+    def of_type(self, typ: str) -> list[dict]:
+        return [r for r in self.requests if r["type"] == typ]
+
     def _agent(self, aid: str, config: dict, status: str = "idle") -> dict:
         now = "2026-12-15T00:00:00.000Z"
+        self._created_seq += 1
+        n = self._created_seq     # 만든 순서대로 커지는 시각(3600개까지)
+        created = f"2026-12-15T00:{n // 60 % 60:02d}:{n % 60:02d}.000Z"
         return {"id": aid, "provider": config.get("provider", "claude"), "cwd": config.get("cwd", "/"),
                 "model": config.get("model"), "thinkingOptionId": config.get("thinkingOptionId"),
-                "createdAt": now, "updatedAt": now, "lastUserMessageAt": None, "status": status,
+                "createdAt": created, "updatedAt": now, "lastUserMessageAt": None, "status": status,
                 "capabilities": {}, "currentModeId": config.get("modeId"), "availableModes": [],
                 "pendingPermissions": [], "persistence": None, "title": config.get("title"), "labels": {},
                 "_config": config}
@@ -289,6 +325,9 @@ class FakeDaemon:
         t = m.get("type")
         rid = m.get("requestId")
         h = getattr(self, "_h_" + str(t).replace(".", "_"), None)
+        if t in self.errors:
+            return self._reply(peer, "rpc_error", {"requestId": rid, "requestType": t, "code": "handler_error",
+                                                   "error": self.errors[t]}, t)
         if h is None:
             return self._reply(peer, "rpc_error", {"requestId": rid, "requestType": t, "error": "unknown"}, t)
         typ, payload = h(m)
@@ -303,9 +342,143 @@ class FakeDaemon:
 
     def _h_creation_subscribe_request(self, m):
         with self.lock:
-            rec = self.creations.get(m["idempotencyKey"])
+            table = self.ws_creations if m.get("kind") == "workspace" else self.creations
+            rec = table.get(m["idempotencyKey"])
             snap = dict(rec["snapshot"]) if rec else None
         return "creation.subscribe.response", {"snapshot": snap, "error": None}
+
+    # ---- 작업 공간(0.21.1 workspace.create·archive·undo·archive.list·fetch_workspace) ----
+    def _descriptor(self, w: dict) -> dict:
+        return {"id": w["id"], "projectId": "prj_1", "projectDisplayName": "tool", "projectRootPath": w["directory"],
+                "workspaceDirectory": w["directory"], "projectKind": "git", "workspaceKind": w["workspaceKind"],
+                "name": w["title"] or "main", "title": w["title"], "archivingAt": w["archivingAt"],
+                "status": "done"}
+
+    def _h_workspace_create_request(self, m):
+        key = m.get("idempotencyKey") or m["requestId"]
+        intent = {k: v for k, v in m.items() if k not in ("requestId", "type", "subscribe", "idempotencyKey")}
+        fp = digest(intent)
+        if self.ws_create_reply is not None:
+            return "workspace.create.response", dict(self.ws_create_reply)
+        with self.lock:
+            rec = self.ws_creations.get(key)
+            if rec and rec["fingerprint"] != fp:
+                return "workspace.create.response", {"workspace": None, "setupTerminalId": None,
+                                                     "error": "workspace_request_key_conflict"}
+            if not rec:
+                src = m["source"]
+                wid = "wks_" + uuid.uuid4().hex[:16]
+                self.ws_info[wid] = {"id": wid, "workspaceKind": "checkout", "directory": src["path"],
+                                     "title": m.get("title"), "archivedAt": None, "archivingAt": None,
+                                     "archivedAgents": []}
+                agent_in = m.get("agent") or {}
+                aid = str(uuid.uuid4())
+                self.agents[aid] = self._agent(aid, agent_in["config"])
+                self.agents[aid]["workspaceId"] = wid
+                self.timelines[aid] = []
+                if agent_in.get("initialPrompt"):
+                    self.delivered.append({"agentId": aid, "text": agent_in["initialPrompt"],
+                                           "messageId": agent_in.get("clientMessageId")})
+                rec = {"fingerprint": fp, "snapshot": {"kind": "workspace", "idempotencyKey": key, "revision": 5,
+                                                       "phase": "completed", "workspaceId": wid, "agentId": aid,
+                                                       "error": None}}
+                self.ws_creations[key] = rec
+            snap = rec["snapshot"]
+            w = self.ws_info.get(snap["workspaceId"])
+            agent = self.public(self.agents[snap["agentId"]])
+            workspace = self._descriptor(w) if w else None
+        return "workspace.create.response", {"workspace": workspace, "agent": agent,
+                                             "creation": dict(snap, agent=agent, workspace=workspace),
+                                             "setupTerminalId": None, "error": None}
+
+    def _h_fetch_workspace_request(self, m):
+        # 실제 데몬은 보관되지 않은 작업 공간만 돌려준다(없으면 workspace null).
+        w = self.ws_info.get(m["workspaceId"])
+        live = w is not None and not w["archivedAt"]
+        return "fetch_workspace_response", {"workspace": self._descriptor(w) if live else None, "error": None}
+
+    def _h_workspace_archive_list_request(self, m):
+        rows = [{"workspaceId": w["id"], "projectId": "prj_1", "projectName": "tool", "name": w["title"] or "main",
+                 "branch": None, "archivedAt": w["archivedAt"], "agents": []}
+                for w in self.ws_info.values() if w["archivedAt"]
+                and (m.get("workspaceId") is None or w["id"] == m["workspaceId"])]
+        return "workspace.archive.list.response", {"workspaces": rows[:m["limit"]], "hasMore": len(rows) > m["limit"]}
+
+    def _h_archive_workspace_request(self, m):
+        wid = m["workspaceId"]
+        if self.archive_ws_reply is not None:
+            return "archive_workspace_response", dict(self.archive_ws_reply, workspaceId=wid)
+        with self.lock:
+            w = self.ws_info.get(wid)
+            if w is None:
+                return "archive_workspace_response", {"workspaceId": wid, "archivedAt": None,
+                                                      "error": f"Workspace not found: {wid}"}
+            at = "2026-12-15T02:00:00.000Z"
+            w["archivedAt"] = at
+            w["archivedAgents"] = []
+            for a in self.agents.values():
+                if a.get("workspaceId") == wid and not a.get("archivedAt"):
+                    a["archivedAt"] = at
+                    a["status"] = "closed"     # 보관은 세션을 닫는다. 보관 취소 뒤에도 닫힌 채다(0.21.1 실측)
+                    w["archivedAgents"].append(a["id"])
+        return "archive_workspace_response", {"workspaceId": wid, "archivedAt": at, "error": None,
+                                              "removedDirectory": False}
+
+    def _h_workspace_archive_undo_request(self, m):
+        wid = m["workspaceId"]
+        if self.undo_reply is not None:
+            return "workspace.archive.undo.response", dict(self.undo_reply, workspaceId=wid)
+        with self.lock:
+            w = self.ws_info.get(wid)
+            if w is None or not w["archivedAt"]:
+                return "workspace.archive.undo.response", {"workspaceId": wid, "accepted": False,
+                                                           "error": "Workspace is not archived"}
+            w["archivedAt"] = None
+            for aid in w["archivedAgents"]:
+                if aid in self.agents:
+                    self.agents[aid]["archivedAt"] = None
+            w["archivedAgents"] = []
+        return "workspace.archive.undo.response", {"workspaceId": wid, "accepted": True, "error": None}
+
+    # ---- 세션 보관·다시 불러오기·목록 ----
+    def _h_archive_agent_request(self, m):
+        a = self.agents.get(m["agentId"])
+        if a is None:
+            return "rpc_error", {"requestType": m["type"], "code": "handler_error",
+                                 "error": f"Agent not found: {m['agentId']}"}
+        a["archivedAt"] = "2026-12-15T03:00:00.000Z"
+        a["status"] = "closed"
+        return "agent_archived", {"agentId": a["id"], "archivedAt": a["archivedAt"]}
+
+    def _h_refresh_agent_request(self, m):
+        a = self.agents.get(m["agentId"])
+        if a is None:
+            return "rpc_error", {"requestType": m["type"], "code": "handler_error",
+                                 "error": f"Agent not found: {m['agentId']}"}
+        a["archivedAt"] = None
+        a["status"] = "idle"     # 다시 불러오기는 실행 중인 세션을 멈춘다
+        return "status", {"status": "agent_refreshed", "agentId": a["id"], "timelineSize": 0}
+
+    def _h_fetch_agents_request(self, m):
+        f = m.get("filter") or {}
+        rows = [a for a in self.agents.values()
+                if (f.get("workspaceId") is None or a.get("workspaceId") == f["workspaceId"])
+                and (not f.get("excludeSubagents") or not a.get("_subagent"))
+                and (f.get("includeArchived") is True or not a.get("archivedAt"))]
+        if m.get("sort"):
+            rows.sort(key=lambda a: a["createdAt"])
+        else:
+            rows.sort(key=lambda a: a["createdAt"], reverse=True)
+        page = m.get("page") or {}
+        limit = page.get("limit") or 200
+        start = int(page.get("cursor") or 0)
+        chunk = rows[start:start + limit]
+        more = start + limit < len(rows)
+        entries = [{"agent": self.public(a), "project": {"workspaceId": a.get("workspaceId")}} for a in chunk]
+        return "fetch_agents_response", {"entries": entries,
+                                         "pageInfo": {"nextCursor": str(start + limit) if more else None,
+                                                      "prevCursor": None, "hasMore": more,
+                                                      "totalCount": len(rows)}}
 
     def _h_agent_create_request(self, m):
         key = m.get("idempotencyKey") or m["requestId"]

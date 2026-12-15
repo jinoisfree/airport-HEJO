@@ -50,6 +50,17 @@ struct TopicWorkspace<Content: View, Chat: View>: View {
     }
 }
 
+extension TopicSelection {
+    /// 지금 보이는 탭. 고른 탭이 이 화면의 탭 줄에 없으면 전체 탭이다.
+    var current: TopicListFilter {
+        let chosen = filter.wrappedValue
+        return filters.contains(chosen) ? chosen : .all
+    }
+
+    /// 탭 줄에 쓰는 글자.
+    func label(_ filter: TopicListFilter) -> String { filter.label(short: shortLabels) }
+}
+
 private struct TopicGrip: View {
     let layout: TopicLayout
     let chatEdge: Bool
@@ -95,6 +106,8 @@ private struct TopicPanel: View {
 
     private var compact: Bool { width <= 270 }
     private var narrow: Bool { width <= 205 }
+    /// 고른 탭이 이 화면의 탭 줄에 없으면 전체 탭처럼 다룬다.
+    private var current: TopicListFilter { selection.current }
 
     var body: some View {
         let results = TopicResults(selection.rows, search: selection.search.wrappedValue)
@@ -122,7 +135,7 @@ private struct TopicPanel: View {
                 Divider()
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        let visible = results.rows(selection.filter.wrappedValue)
+                        let visible = results.rows(current)
                         if visible.isEmpty {
                             Text(selection.search.wrappedValue.isEmpty ? "해당하는 주제가 없어요." : "검색 결과가 없어요.")
                                 .foregroundStyle(Color(hex: 0x92a0b3)).padding(.vertical)
@@ -140,7 +153,7 @@ private struct TopicPanel: View {
                     }
                     .padding(compact ? 4 : 7)
                 }
-                .id(selection.filter.wrappedValue)
+                .id(current)
                 .transformAnchorPreference(key: TopicAnchor.self, value: .bounds) { anchors, viewport in
                     anchors[.viewport] = viewport
                 }
@@ -174,11 +187,11 @@ private struct TopicPanel: View {
 
     private func filters(_ results: TopicResults) -> some View {
         HStack(spacing: compact ? 1 : 4) {
-            ForEach(TopicListFilter.allCases, id: \.self) { filter in
-                let active = filter == selection.filter.wrappedValue
+            ForEach(selection.filters, id: \.self) { filter in
+                let active = filter == current
                 Button { selection.filter.wrappedValue = filter } label: {
                     HStack(spacing: compact ? 1 : 3) {
-                        Text(filter.rawValue)
+                        Text(selection.label(filter))
                         if !narrow { Text("\(results.rows(filter).count)").monospacedDigit() }
                     }
                     .font(.system(size: compact ? 12 : 13, weight: .medium))

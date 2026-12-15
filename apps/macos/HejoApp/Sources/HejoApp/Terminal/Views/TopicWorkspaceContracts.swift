@@ -6,10 +6,18 @@ struct TopicRowData: Identifiable, Equatable {
     let preview: String
     let completed: Bool
     let busy: Bool
+    /// 보관된 주제(개발실만 쓴다). 보관 탭에만 보이고 진행 표시가 없다.
+    var archived: Bool = false
 }
 
 enum TopicListFilter: String, CaseIterable {
-    case all = "전체", active = "진행 중", completed = "완료"
+    case all = "전체", active = "진행 중", completed = "완료", archived = "보관"
+
+    /// 보관 탭이 없는 기본 탭 줄(금융·일반 채팅).
+    static let standard: [TopicListFilter] = [.all, .active, .completed]
+
+    /// 탭 글자. 탭이 넷인 화면(개발실)은 짧은 표기를 쓴다.
+    func label(short: Bool) -> String { short && self == .active ? "진행" : rawValue }
 }
 
 struct TopicSelection {
@@ -17,6 +25,9 @@ struct TopicSelection {
     var selectedID: String?
     var search: Binding<String>
     var filter: Binding<TopicListFilter>
+    /// 이 화면이 보이는 탭. 기본은 보관 없는 세 탭이다.
+    var filters: [TopicListFilter] = TopicListFilter.standard
+    var shortLabels = false
     var select: (String) -> Void
     var create: () -> Void
     var toggleCompletion: () -> Void

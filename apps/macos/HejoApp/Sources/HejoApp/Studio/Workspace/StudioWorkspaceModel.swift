@@ -80,6 +80,23 @@ final class StudioWorkspaceModel {
     private var choices: [String: Choice] = [:]
     /// 아직 작업이 없는 새 주제의 권한 모드. 없으면 사용자 승인(approve)이다.
     private var accessChoices: [String: String] = [:]
+
+    // MARK: 세션 탭·보관 상태
+
+    /// 주제마다 고른 탭. 없거나 그 탭이 목록에서 사라졌으면 주 탭이다.
+    private var tabChoices: [String: String] = [:]
+    /// 주 탭이 아닌 탭의 진행 기록과 그 세션의 대기 요청. tabTimelineID가 그 탭이다.
+    private(set) var tabTimeline: [StudioDevTimelineItem] = []
+    private(set) var tabQuestions: [StudioDevQuestionRequest] = []
+    private(set) var tabTimelineID: String?
+    /// 입력창이 새 탭(새 세션)의 첫 글을 받는 중인 주제.
+    private(set) var composingTab: String?
+    /// "진행 중인 작업을 멈추고 보관할까요?" 확인을 기다리는 주제.
+    private(set) var archiveConfirmation: String?
+    /// "개발팀장으로 고정" 확인을 기다리는 직원.
+    var pinCandidate: SettingsAgentSummary?
+    /// 마지막으로 성공한 팀장 고정. 화면은 이 값이 바뀌면 담당을 새 팀장으로 바꾼다.
+    private(set) var pinned: StudioPin?
     /// 열려 있는 푸시 검토 화면의 작업. 상단 Push 버튼과 흐름의 푸시 승인 카드가 같은 값을 연다.
     var reviewing: StudioDevJob?
     var search = ""
@@ -136,6 +153,7 @@ final class StudioWorkspaceModel {
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
         search = ""; filter = .all; loading = false; reviewing = nil
         lead = nil; leadSetupDismissed = false; leadBusy = false; recipients = [:]; granting = nil; attentions = [:]
+        tabChoices = [:]; clearTabTimeline(); composingTab = nil; archiveConfirmation = nil; pinCandidate = nil
         await reload()
     }
 
@@ -152,13 +170,18 @@ final class StudioWorkspaceModel {
                                 preview: text.isEmpty ? "첫 메시지를 보내면 작업이 만들어져요." : Self.title(text),
                                 completed: false, busy: inFlight.contains(draft.id))
         } + jobs.map { job in
-            // 사용자 결정이 필요한 작업은 목록의 진행 표시(맥박)와 미리보기 앞 글로 드러낸다.
-            let mark = Self.attentionLabel(job.attention)
+            // 사용자 결정이 필요한 작업은 목록의 진행 표시(맥박)와 미리보기 앞 글로 드러낸다. 보관된 주제는 진행 표시가 없다.
+            let archived = job.isArchived
+            let mark = archived ? nil : Self.attentionLabel(job.attention)
             return TopicRowData(id: job.jobID, title: job.title,
                                 preview: mark.map { $0 + " · " + job.preview } ?? job.preview,
-                                completed: job.completed, busy: job.busy || (mark != nil && !job.completed))
+                                completed: job.completed, busy: !archived && (job.busy || (mark != nil && !job.completed)),
+                                archived: archived)
         }
     }
+
+    /// 개발실 목록의 탭: 전체·진행·완료·보관(짧은 표기).
+    static let topicFilters: [TopicListFilter] = [.all, .active, .completed, .archived]
 
     var selectedJob: StudioDevJob? { jobs.first { $0.jobID == selectedID } }
     var selectedDraft: StudioDraftTopic? { drafts.first { $0.id == selectedID } }
@@ -189,6 +212,7 @@ final class StudioWorkspaceModel {
     private func apply(_ list: [StudioDevJob]) -> Bool {
         jobs = list
         list.forEach(observeAttention)
+        list.forEach(pruneTab)
         if let models = list.first(where: { !$0.models.isEmpty })?.models { catalog = models }
         // 응답을 잃은 create가 실제로 만들어졌으면 같은 request_id의 작업으로 바꾼다.
         for draft in drafts {
@@ -197,13 +221,15 @@ final class StudioWorkspaceModel {
                 adopt(draft: draft.id, job: job)
             }
         }
-        if selectedID == nil, drafts.isEmpty, let first = jobs.first {
+        // 저절로 고르는 첫 주제는 보관되지 않은 것이다(보관된 주제는 보관 탭에서 직접 고른다).
+        if selectedID == nil, drafts.isEmpty, let first = jobs.first(where: { !$0.isArchived }) {
             selectedID = first.jobID
             return true
         } else if selectedID != nil, selectedJob == nil, selectedDraft == nil {
             selectedID = nil
             timeline = []
             changes = nil
+            clearTabTimeline()
         }
         return false
     }
@@ -213,6 +239,8 @@ final class StudioWorkspaceModel {
         selectedID = id
         timeline = []
         changes = nil
+        clearTabTimeline()
+        composingTab = nil
         error = nil
         if selectedJob != nil { await refreshStatus() }
     }
@@ -229,6 +257,8 @@ final class StudioWorkspaceModel {
         }
         timeline = []
         changes = nil
+        clearTabTimeline()
+        composingTab = nil
         error = nil
     }
 
@@ -261,10 +291,18 @@ final class StudioWorkspaceModel {
 
     // MARK: 초안
 
-    /// 주제마다 따로 두는 보내지 않은 글. 메모리에만 있다.
+    /// 주제(그리고 그 주제의 탭·새 탭)마다 따로 두는 보내지 않은 글. 메모리에만 있다.
     var text: String {
-        get { selectedID.flatMap { texts[$0] } ?? "" }
-        set { if let selectedID { texts[selectedID] = newValue } }
+        get { textKey.flatMap { texts[$0] } ?? "" }
+        set { if let textKey { texts[textKey] = newValue } }
+    }
+
+    /// 입력창 글의 자리. 주 탭은 주제 id, 다른 탭은 주제와 탭, 새 탭의 첫 글은 따로 둔다.
+    var textKey: String? {
+        guard let selectedID else { return nil }
+        if composingNewTab { return selectedID + "|new" }
+        if let tab = otherTab { return selectedID + "|tab|" + tab.id }
+        return selectedID
     }
 
     func draftText(_ id: String) -> String { texts[id] ?? "" }
@@ -334,6 +372,8 @@ final class StudioWorkspaceModel {
             return nil
         }
         guard let job = selectedJob else { return Self.noTopicNote }
+        if job.isArchived { return Self.archivedNote }
+        if composingNewTab { return tabCreateBlocker }
         if job.completed { return "완료된 작업이에요. 다시 열면 이어서 보낼 수 있어요." }
         if !job.can("message") {
             return switch job.state {
@@ -343,7 +383,8 @@ final class StudioWorkspaceModel {
             default: "지금은 이 작업에 메시지를 보낼 수 없어요."
             }
         }
-        // 팀장에게 보내는 글은 개발 모델 목록이 필요 없다(팀장은 직원 기본 설정으로 답한다).
+        // 다른 탭에는 글만 보낸다(그 세션 설정 그대로). 팀장에게 보내는 글도 개발 모델 목록이 필요 없다.
+        if otherTab != nil { return nil }
         if job.models.isEmpty, !job.isChat, !(job.isLead && recipient(for: job) == "lead") {
             return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요."
         }
@@ -364,6 +405,7 @@ final class StudioWorkspaceModel {
     var completionBlocker: String? {
         guard let job = selectedJob else { return "작업이 만들어진 뒤에 완료 처리할 수 있어요." }
         if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if job.isArchived { return Self.archivedNote }
         if job.completed { return job.can("reopen") ? nil : "지금은 다시 열 수 없어요." }
         if job.can("complete") { return nil }
         return job.busy ? "진행 중인 작업은 멈춘 뒤 완료 처리할 수 있어요." : "지금 상태에서는 완료 처리할 수 없어요."
@@ -380,12 +422,65 @@ final class StudioWorkspaceModel {
 
     var pushBlocker: String? {
         guard let job = selectedJob else { return "작업을 고르면 푸시를 검토할 수 있어요." }
+        if job.isArchived { return Self.archivedNote }
         if job.isChat { return Self.chatPushBlocker }
         if job.conflict != nil { return "충돌이 있어 푸시를 준비할 수 없어요." }
         return job.can("prepare_push") ? nil : "지금 상태에서는 푸시를 준비할 수 없어요."
     }
 
-    var canResume: Bool { selectedJob?.can("resume") == true && !inFlight.contains(selectedID ?? "") }
+    var resumeBlocker: String? {
+        guard let job = selectedJob else { return "작업을 고르면 재개할 수 있어요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if job.isArchived { return Self.archivedNote }
+        return job.can("resume") ? nil : "지금 상태에서는 재개할 수 없어요."
+    }
+
+    var canResume: Bool { resumeBlocker == nil }
+
+    // MARK: 보관(계약 archive·unarchive)
+
+    static let archivedNote = "보관된 작업이에요. 보관 해제하면 이어서 할 수 있어요."
+    static let archiveOldServerNote = "서버 플러그인을 업데이트하면 보관할 수 있어요"
+    static let archivePushNote = "푸시 결과를 확인한 뒤 보관할 수 있어요"
+    static let archiveRefusedNote = "지금 상태에서는 보관할 수 없어요"
+
+    /// 보관 버튼을 누를 수 없는 이유(AC-3.8, 위에서부터 먼저 맞는 것 하나). nil이면 누를 수 있다.
+    var archiveBlocker: String? {
+        guard let job = selectedJob else { return "작업이 만들어진 뒤에 보관할 수 있어요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if job.archived == true { return job.can("unarchive") ? nil : "지금은 보관 해제할 수 없어요." }
+        if job.archived == nil { return Self.archiveOldServerNote }
+        if job.capabilities.isEmpty || job.can("recheck") { return Self.archivePushNote }
+        if job.can("archive") { return nil }
+        return Self.archiveRefusedNote
+    }
+
+    /// 진행 중이거나 실행 중인 탭이 있으면 보관 전에 확인을 받는다.
+    nonisolated static func archiveNeedsConfirmation(_ job: StudioDevJob) -> Bool {
+        job.busy || job.tabs?.contains(where: \.isRunning) == true
+    }
+
+    /// 보관 처리·보관 해제. 진행 중인 주제는 확인 알림을 먼저 띄우고 아무것도 보내지 않는다.
+    func toggleArchive() async {
+        guard let job = selectedJob, archiveBlocker == nil else { return }
+        if job.isArchived {
+            await control(.unarchive, job)
+        } else if Self.archiveNeedsConfirmation(job) {
+            archiveConfirmation = job.jobID
+        } else {
+            await control(.archive, job)
+        }
+    }
+
+    /// 확인 알림의 "멈추고 보관". 알림을 띄운 그 주제만 보관한다.
+    func confirmArchive(_ jobID: String) async {
+        guard archiveConfirmation == jobID || archiveConfirmation == nil else { return }
+        archiveConfirmation = nil
+        guard let job = jobs.first(where: { $0.jobID == jobID }), !job.isArchived, job.can("archive") else { return }
+        await control(.archive, job)
+    }
+
+    func cancelArchive() { archiveConfirmation = nil }
 
     var notice: String? {
         guard let job = selectedJob else { return nil }
@@ -404,6 +499,14 @@ final class StudioWorkspaceModel {
         guard let topic = selectedID, let developer, sendBlocker == nil else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        if let job = selectedJob, composingNewTab {
+            await createTab(job, body: body)
+            return
+        }
+        if let job = selectedJob, let tab = otherTab {
+            await sendToTab(job, tab: tab, body: body)
+            return
+        }
         let token = generation
         // 대화 모드와 팀장에게 보내는 글은 model·reasoning을 null로 보낸다(직원 기본 설정을 쓴다).
         let chat = chatMode || selectedJob.map { $0.isLead && recipient(for: $0) == "lead" } == true
@@ -468,6 +571,11 @@ final class StudioWorkspaceModel {
 
     func stop() async {
         guard let job = selectedJob else { return }
+        // 다른 탭은 그 세션만 멈춘다(tab_stop). 주 세션은 tab_stop을 받지 않으므로 기존 pause·cancel이다.
+        if let tab = otherTab, !tab.main {
+            await stopTab(job, tab: tab)
+            return
+        }
         guard let command = stopCommand else {
             error = "지금은 이 작업을 멈출 수 없어요."
             return
@@ -499,11 +607,209 @@ final class StudioWorkspaceModel {
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
             replace(updated)
-            if selectedID == updated.jobID { await refreshStatus() }
+            if command == .archive, updated.isArchived, selectedID == updated.jobID {
+                // 보관된 주제는 선택이 풀리고 보관 탭에서만 보인다.
+                selectedID = nil
+                timeline = []
+                changes = nil
+                clearTabTimeline()
+                composingTab = nil
+            } else if selectedID == updated.jobID {
+                await refreshStatus()
+            }
         } catch {
             guard token == generation else { return }
             inFlight.remove(job.jobID)
             await failed(error, key: key, jobID: job.jobID)
+        }
+    }
+
+    // MARK: 세션 탭(계약 job.tabs, tab_create, tab_stop)
+
+    /// 다른 탭에 글만 보낸다(그 세션 설정 그대로).
+    private func sendToTab(_ job: StudioDevJob, tab: StudioTabItem, body: String) async {
+        let textKey = textKey
+        let key = "tab_message|\(job.jobID)|\(job.revision)|\(tab.id)|\(body)"
+        let sent = await perform(key, job: job) { [client] requestID in
+            try await client.send(requestID: requestID, job: job, text: body, tab: tab.id)
+        }
+        guard sent != nil, let textKey else { return }
+        if texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = "" }
+    }
+
+    /// 그 탭 세션의 실행만 멈춘다. 주제 state는 서버가 바꾸지 않는다.
+    private func stopTab(_ job: StudioDevJob, tab: StudioTabItem) async {
+        guard job.can("tab_stop") else {
+            error = "지금은 이 탭을 멈출 수 없어요."
+            return
+        }
+        let key = "tab_stop|\(job.jobID)|\(job.revision)|\(tab.id)"
+        await perform(key, job: job) { [client] requestID in
+            try await client.stopTab(requestID: requestID, job: job, tab: tab.id)
+        }
+    }
+
+    /// 새 탭: 그 주제의 작업 공간에 새 세션을 만들며 첫 글을 보낸다. 주 탭에서 고른 모델·추론을 싣는다.
+    private func createTab(_ job: StudioDevJob, body: String) async {
+        let textKey = textKey
+        let model = selectedModel?.id
+        let reasoning = selectedReasoning?.id
+        let key = "tab_create|\(job.jobID)|\(job.revision)|\(body)"
+        var created: String?
+        let updated = await perform(key, job: job, refresh: false) { [client] requestID in
+            let answer = try await client.createTab(requestID: requestID, job: job, prompt: body, model: model, reasoning: reasoning)
+            created = answer.tab
+            return answer.job
+        }
+        guard let updated, let created else { return }
+        if let textKey, texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = nil }
+        if composingTab == job.jobID { composingTab = nil }
+        tabChoices[job.jobID] = created
+        if selectedID == updated.jobID {
+            clearTabTimeline()
+            await refreshStatus()
+        }
+    }
+
+    /// 탭 명령 공통: 같은 열쇠의 요청은 결과를 알 때까지 같은 request_id를 쓰고, 담당·서버가 바뀐 뒤의 응답은 버린다.
+    @discardableResult
+    private func perform(_ key: String, job: StudioDevJob, refresh: Bool = true,
+                         _ call: (String) async throws -> StudioDevJob) async -> StudioDevJob? {
+        guard !inFlight.contains(job.jobID) else { return nil }
+        let token = generation
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await call(requestID)
+            guard token == generation else { return nil }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if refresh, selectedID == updated.jobID { await refreshStatus() }
+            return updated
+        } catch {
+            guard token == generation else { return nil }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+            return nil
+        }
+    }
+
+    /// 고른 주제의 탭 목록. 이전 서버(tabs 없음)는 비어 있다. 팀장 주제는 앱이 첫 탭 "팀장"을 더한다.
+    var tabItems: [StudioTabItem] { selectedJob.map(Self.tabItems) ?? [] }
+
+    nonisolated static let leadTabID = "hejo-lead"
+    nonisolated static let leadTabTitle = "팀장"
+
+    nonisolated static func tabItems(_ job: StudioDevJob) -> [StudioTabItem] {
+        guard let tabs = job.tabs else { return [] }
+        let sessions = tabs.map {
+            StudioTabItem(id: $0.id, title: $0.title, running: $0.isRunning, pending: $0.pending, main: $0.main, lead: false)
+        }
+        guard job.isLead else { return sessions }
+        let lead = StudioTabItem(id: leadTabID, title: leadTabTitle, running: job.busy, pending: job.questions.count,
+                                 main: false, lead: true)
+        return [lead] + sessions
+    }
+
+    /// 주 탭: 팀장 주제는 "팀장" 탭, 그 밖은 main 탭. 탭이 없으면 nil(지금 화면 그대로).
+    nonisolated static func primaryTab(_ job: StudioDevJob) -> String? {
+        guard let tabs = job.tabs else { return nil }
+        return job.isLead ? leadTabID : tabs.first(where: \.main)?.id
+    }
+
+    /// 탭 줄을 보이는가. 이전 서버면 없고, 탭이 하나뿐이고 새 탭을 만들 수 없으면 없다.
+    var showsTabs: Bool {
+        guard let job = selectedJob, job.tabs != nil else { return false }
+        let items = Self.tabItems(job)
+        return !items.isEmpty && (items.count > 1 || job.can("tab_create"))
+    }
+
+    /// 고른 탭 id. 주제마다 기억하고, 고른 탭이 목록에 없으면 주 탭이다.
+    var selectedTab: String? {
+        guard let job = selectedJob else { return nil }
+        if let choice = tabChoices[job.jobID], Self.tabItems(job).contains(where: { $0.id == choice }) { return choice }
+        return Self.primaryTab(job)
+    }
+
+    /// 주 탭이 아닌 탭을 보고 있으면 그 탭. 이때 흐름 카드·흐름 머리말·푸시·변경 요약은 없다.
+    var otherTab: StudioTabItem? {
+        guard let job = selectedJob, let id = selectedTab, id != Self.primaryTab(job) else { return nil }
+        return Self.tabItems(job).first { $0.id == id }
+    }
+
+    /// 지금 탭의 기록(다른 탭을 보고 있을 때만).
+    var visibleTabTimeline: [StudioDevTimelineItem] { otherTab != nil && tabTimelineID == selectedTab ? tabTimeline : [] }
+    var visibleTabQuestions: [StudioDevQuestionRequest] { otherTab != nil && tabTimelineID == selectedTab ? tabQuestions : [] }
+
+    func selectTab(_ id: String) async {
+        guard let job = selectedJob, id != selectedTab, Self.tabItems(job).contains(where: { $0.id == id }) else { return }
+        tabChoices[job.jobID] = id == Self.primaryTab(job) ? nil : id
+        clearTabTimeline()
+        composingTab = nil
+        error = nil
+        await refreshStatus()
+    }
+
+    /// 새 탭 "+"를 누를 수 없는 이유. nil이면 누를 수 있다.
+    var tabCreateBlocker: String? {
+        guard let job = selectedJob else { return "작업을 고르면 새 탭을 만들 수 있어요." }
+        if job.isArchived { return Self.archivedNote }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        return job.can("tab_create") ? nil : "지금 상태에서는 새 탭을 만들 수 없어요."
+    }
+
+    var composingNewTab: Bool { composingTab != nil && composingTab == selectedJob?.jobID }
+
+    /// 입력창이 새 세션의 첫 글을 받게 한다. 보내기 전에는 아무것도 보내지 않는다.
+    func beginNewTab() {
+        guard let job = selectedJob, tabCreateBlocker == nil else { return }
+        composingTab = job.jobID
+        error = nil
+    }
+
+    /// 새 탭 취소: 적던 첫 글도 버린다(보낸 것은 없다).
+    func cancelNewTab() {
+        if let id = composingTab { texts[id + "|new"] = nil }
+        composingTab = nil
+    }
+
+    private func clearTabTimeline() {
+        tabTimeline = []
+        tabQuestions = []
+        tabTimelineID = nil
+    }
+
+    /// 고른 탭이 목록에서 사라졌으면 주 탭으로 돌아간다.
+    private func pruneTab(_ job: StudioDevJob) {
+        guard let choice = tabChoices[job.jobID], !Self.tabItems(job).contains(where: { $0.id == choice }) else { return }
+        tabChoices[job.jobID] = nil
+        if selectedID == job.jobID, tabTimelineID == choice { clearTabTimeline() }
+    }
+
+    /// 다른 탭의 기록. 다른 주제·탭을 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
+    private func refreshTab(_ jobID: String, tab: String) async {
+        let token = generation
+        do {
+            let status = try await client.status(jobID: jobID, tab: tab)
+            guard token == generation, selectedID == jobID, selectedTab == tab, status.job.jobID == jobID else { return }
+            replace(status.job)
+            guard selectedTab == tab else { return }
+            tabTimeline = status.timeline
+            tabQuestions = status.tabQuestions ?? []
+            tabTimelineID = tab
+        } catch {
+            guard token == generation, selectedID == jobID, selectedTab == tab else { return }
+            // 그 탭이 서버 목록에 없으면(404) 주 탭으로 돌아가 다시 읽는다.
+            if case .notFound? = error as? HejoError {
+                tabChoices[jobID] = nil
+                clearTabTimeline()
+                await refreshStatus()
+            } else {
+                self.error = Self.message(error)
+            }
         }
     }
 
@@ -742,14 +1048,21 @@ final class StudioWorkspaceModel {
         }
         let token = generation
         let body = actionID.map { "action:" + $0 } ?? Self.canonical((answers ?? [:]).mapValues(JSONValue.string))
-        let key = "question|\(job.jobID)|\(job.revision)|\(questionID)|\(body)"
+        // 다른 탭의 질문은 그 탭(세션)으로 답한다.
+        let tab = otherTab?.id
+        let key = "question|\(job.jobID)|\(job.revision)|\(tab ?? "")|\(questionID)|\(body)"
         let requestID = pendingIDs[key] ?? makeID()
         pendingIDs[key] = requestID
         inFlight.insert(job.jobID)
         error = nil
         do {
-            let updated = try await client.answer(requestID: requestID, job: job, questionID: questionID,
-                                                  answers: answers, actionID: actionID)
+            let updated = if let tab {
+                try await client.answer(requestID: requestID, job: job, questionID: questionID,
+                                        answers: answers, actionID: actionID, tab: tab)
+            } else {
+                try await client.answer(requestID: requestID, job: job, questionID: questionID,
+                                        answers: answers, actionID: actionID)
+            }
             guard token == generation else { return false }
             pendingIDs[key] = nil
             inFlight.remove(job.jobID)
@@ -786,8 +1099,9 @@ final class StudioWorkspaceModel {
 
     /// 기존 직원을 개발팀장으로 지정한다(계약 lead_set). 결과를 모르면 같은 직원을 다시 고를 때 같은 request_id를 쓴다.
     /// 성공하면 지정된 팀장을 돌려주고 목록을 다시 받는다.
+    /// 담당이 아직 없어도(서버 전환 뒤 팀장이 없을 때) 지정할 수 있다.
     func designateLead(_ profile: String) async -> StudioDevLead? {
-        guard developer != nil, !leadBusy, agents.contains(where: { $0.profile == profile }) else { return nil }
+        guard !leadBusy, agents.contains(where: { $0.profile == profile }) else { return nil }
         let token = generation
         let key = "lead_set|\(profile)"
         let requestID = pendingIDs[key] ?? makeID()
@@ -810,6 +1124,25 @@ final class StudioWorkspaceModel {
             return nil
         }
     }
+
+    /// 담당 메뉴의 "개발팀장으로 고정": 확인 알림을 띄울 직원을 정한다. 아무것도 보내지 않는다.
+    func requestPin(_ profile: String) {
+        guard !leadBusy, let agent = agents.first(where: { $0.profile == profile }) else { return }
+        pinCandidate = agent
+    }
+
+    /// 확인 알림의 "바꾸기". lead_set을 한 번 보내고, 성공하면 pinned가 새 팀장으로 바뀐다(화면이 담당을 옮긴다).
+    @discardableResult
+    func confirmPin(_ profile: String) async -> StudioDevLead? {
+        pinCandidate = nil
+        guard let designated = await designateLead(profile) else { return nil }
+        pinned = StudioPin(lead: designated)
+        return designated
+    }
+
+    static func pinTitle(_ name: String) -> String { "개발팀장을 \(name)(으)로 바꿀까요?" }
+    static let pinWarning = "이전 팀장과의 대화에서는 발주·진행 도구를 더 쓸 수 없어요."
+    static let pinSuffix = " · 고정"
 
     /// 팀장 제안 카드의 수락·닫기(계약 proposal). 버튼을 누른 직후에만 부르고 스스로 다시 보내지 않는다.
     func proposal(_ proposalID: String, action: String) async -> Bool {
@@ -847,6 +1180,11 @@ final class StudioWorkspaceModel {
     /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
     func refreshStatus() async {
         guard let jobID = selectedJob?.jobID else { return }
+        if let tab = otherTab {
+            await refreshTab(jobID, tab: tab.id)
+            expireCompaction()
+            return
+        }
         let token = generation
         do {
             let status = try await client.status(jobID: jobID)
@@ -864,17 +1202,19 @@ final class StudioWorkspaceModel {
         expireCompaction()
     }
 
-    /// 주기 갱신 한 번. 고른 작업은 매번, 진행 중인 다른 작업은 네 번에 한 번 목록으로 확인한다.
+    /// 주기 갱신 한 번. 고른 작업(다른 탭을 보고 있으면 그 탭)은 매번, 진행 중인 다른 작업은 네 번에 한 번 목록으로 확인한다.
     /// Paseo 작업은 흐름이 살아 있거나 답을 기다리는 동안에도 진행 중으로 보아 카드가 따라 바뀌게 한다.
+    /// 보관된 주제는 주기 확인 대상이 아니다.
     func tick() async {
         ticks += 1
-        await refreshStatus()
+        if selectedJob?.isArchived != true { await refreshStatus() }
         if ticks % 4 == 0, jobs.contains(where: Self.needsPolling) { await reload() }
         expireCompaction()
     }
 
-    /// 주기 확인이 필요한 작업: 진행 중이거나, Paseo 흐름이 끝나지 않았거나, 질문에 답을 기다린다.
+    /// 주기 확인이 필요한 작업: 진행 중이거나, Paseo 흐름이 끝나지 않았거나, 질문에 답을 기다린다. 보관된 주제는 아니다.
     nonisolated static func needsPolling(_ job: StudioDevJob) -> Bool {
+        if job.isArchived { return false }
         if job.busy { return true }
         guard job.isPaseo, !job.completed else { return false }
         // 팀장 대화는 팀장 답과 진행 알림이 언제든 올 수 있어 끝나기 전까지 확인한다.
@@ -921,6 +1261,7 @@ final class StudioWorkspaceModel {
 
     private func replace(_ job: StudioDevJob) {
         observeAttention(job)
+        pruneTab(job)
         if let index = jobs.firstIndex(where: { $0.jobID == job.jobID }) {
             jobs[index] = job
         } else {

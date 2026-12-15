@@ -8,8 +8,20 @@ struct TopicCard: View {
     @EffectiveReduceMotion private var reduceMotion
     @Local private var hover = false
 
+    /// 진행 표시(맥박)를 그리는지. 완료·보관된 주제는 busy여도 그리지 않는다.
+    var working: Bool { row.busy && !row.completed && !row.archived }
+    /// 완료·보관 행은 흐린 색으로 그린다.
+    private var dimmed: Bool { row.completed || row.archived }
+
+    /// 상태 글자.
+    var statusText: String { row.archived ? "보관" : row.completed ? "완료" : "진행 중" }
+    /// 상태의 접근성 이름.
+    var statusAccessibilityLabel: String {
+        row.archived ? "보관" : row.completed ? "완료" : working ? "작업 중" : "진행 중"
+    }
+
     var body: some View {
-        if row.busy && !row.completed && !reduceMotion {
+        if working && !reduceMotion {
             TimelineView(.animation) { tick in
                 card(time: tick.date.timeIntervalSinceReferenceDate)
             }
@@ -19,9 +31,9 @@ struct TopicCard: View {
     }
 
     private func card(time: Double?) -> some View {
-        let working = row.busy && !row.completed
+        let working = self.working
         let shape = RoundedRectangle(cornerRadius: 8, style: .circular)
-        let titleColor: UInt32 = selected ? 0xffcf76 : (row.completed ? 0x8a97aa : 0xe1e7f0)
+        let titleColor: UInt32 = selected ? 0xffcf76 : (dimmed ? 0x8a97aa : 0xe1e7f0)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 9) {
                 Text(row.title).font(.system(size: 14, weight: .medium))
@@ -63,14 +75,15 @@ struct TopicCard: View {
 
     private func status(working: Bool, time: Double?) -> some View {
         HStack(spacing: 5) {
-            if row.completed { Image(systemName: "checkmark") }
+            if row.archived { Image(systemName: "archivebox") }
+            else if row.completed { Image(systemName: "checkmark") }
             else { Circle().frame(width: 5, height: 5) }
-            Text(row.completed ? "완료" : "진행 중")
+            Text(statusText)
         }
         .fixedSize()
         .font(.system(size: 11, weight: working ? .semibold : .regular))
-        .foregroundStyle(Color(hex: row.completed ? 0x8a97aa : working ? 0x74fab5 : 0x74d9b0))
+        .foregroundStyle(Color(hex: dimmed ? 0x8a97aa : working ? 0x74fab5 : 0x74d9b0))
         .opacity(time.map { TopicActivity.opacity(at: $0) } ?? 1)
-        .accessibilityLabel(row.completed ? "완료" : working ? "작업 중" : "진행 중")
+        .accessibilityLabel(statusAccessibilityLabel)
     }
 }

@@ -104,7 +104,7 @@ struct StudioStartForm: View {
         let discussion = flow.brainstorm || discussing
         let numbers = boxNumbers(d)
         let before = d.before(catalog, reviews)
-        let ready = d.ready(catalog, reviews) && flow.start.wait.isEmpty
+        let ready = StudioStartBegin.enabled(d, catalog, reviews, busy: false)
         let missing = d.missing(catalog, reviews)
         return StudioFlowBox(identifier: "studio.flow.start") {
             if let recommendation = job.recommendation {
@@ -243,9 +243,6 @@ struct StudioStartForm: View {
             if !busy && !missing.isEmpty {
                 StudioFlowNote(text: "먼저 고를 것: " + missing.joined(separator: ", "), warning: true, identifier: "studio.flow.start.missing")
             }
-            if !flow.start.wait.isEmpty {
-                StudioFlowNote(text: "기다리는 중: " + flow.start.wait.joined(separator: ", "), identifier: "studio.flow.start.wait")
-            }
             HStack(spacing: 6) {
                 StudioFlowPrimary(label: busy ? "확인 중…" : "개발 시작", disabled: busy || !ready, identifier: "studio.flow.start.begin") { begin() }
                 if d.method != nil {
@@ -300,21 +297,39 @@ struct StudioStartForm: View {
     }
 
     private func begin() {
-        guard !busy, flow.start.wait.isEmpty, let input = value.input(catalog, reviews) else { return }
-        let d = value
+        guard StudioStartBegin.enabled(value, catalog, reviews, busy: busy) else { return }
+        let d = value, catalog = catalog, reviews = reviews
         busy = true
         Task {
-            let result = await StudioFlowCommands.begin(input, actions)
-            message = result?.detail ?? ""
+            let outcome = await StudioStartBegin.send(d, catalog, reviews, actions)
+            message = outcome?.message ?? ""
             busy = false
-            if result?.ok == true, let method = d.method {
-                let model = d.delegated ? d.model.map { StudioDevWorker(provider: $0.provider, model: $0.model, thinking: $0.thinking) } : nil
-                let review = d.delegated && d.review.enabled == true
-                    ? StudioDevWorker(provider: d.review.provider ?? "", model: d.review.model, thinking: d.review.thinking) : nil
-                onSaved(StudioDevFlowChoice(method: method, build: method == "cross" ? d.build : nil, model: model, review: review,
-                                            placement: method == "cross" ? (d.placement ?? "wait") : "wait"))
-            }
+            if let choice = outcome?.choice { onSaved(choice) }
         }
+    }
+}
+
+/// 계약 12 '개발 시작' 단추. flow.start.wait는 이전 카드(구현 담당 선택)용 판정이라 보지 않는다.
+/// 시작해도 되는지는 플러그인이 begin_development 결과(ok·detail)로 판정한다.
+@MainActor
+enum StudioStartBegin {
+    /// 앞 상자를 다 골랐고 보내는 중이 아니면 켜진다.
+    static func enabled(_ d: StudioStartDraft, _ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?, busy: Bool) -> Bool {
+        !busy && d.ready(catalog, reviews)
+    }
+
+    /// begin_development를 한 번 보낸다. 받아들여지면 저장할 선택을, 거절이면 사유만 돌려준다(단추는 다시 켜진다).
+    static func send(_ d: StudioStartDraft, _ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?,
+                     _ actions: StudioFlowActions) async -> (message: String, choice: StudioDevFlowChoice?)? {
+        guard let input = d.input(catalog, reviews) else { return nil }
+        let result = await StudioFlowCommands.begin(input, actions)
+        let message = result?.detail ?? ""
+        guard result?.ok == true, let method = d.method else { return (message, nil) }
+        let model = d.delegated ? d.model.map { StudioDevWorker(provider: $0.provider, model: $0.model, thinking: $0.thinking) } : nil
+        let review = d.delegated && d.review.enabled == true
+            ? StudioDevWorker(provider: d.review.provider ?? "", model: d.review.model, thinking: d.review.thinking) : nil
+        return (message, StudioDevFlowChoice(method: method, build: method == "cross" ? d.build : nil, model: model, review: review,
+                                             placement: method == "cross" ? (d.placement ?? "wait") : "wait"))
     }
 }
 

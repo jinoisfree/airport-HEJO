@@ -43,6 +43,61 @@ actor FakeStudioSessionClient: StudioSessionClient {
         var to: String? = nil
         var profile: String? = nil
         var proposalID: String? = nil
+        var tab: String? = nil
+    }
+
+    // MARK: 세션 탭
+
+    /// 탭 status의 결과. 키는 "<job_id>#<tab>"이고 마지막 하나는 계속 쓴다. 없으면 알려진 작업으로 빈 기록을 만든다.
+    func scriptTabStatus(_ jobID: String, tab: String, _ result: Result<StudioDevStatus, any Error>) {
+        statuses[jobID + "#" + tab, default: []].append(result)
+    }
+
+    /// tab_create가 돌려줄 새 탭 id. 작업은 script("tab_create", …)다.
+    private var createdTabs: [String] = []
+    func scriptCreatedTab(_ id: String) { createdTabs.append(id) }
+
+    func status(jobID: String, tab: String) async throws -> StudioDevStatus {
+        calls.append(Call(command: "status", jobID: jobID, tab: tab))
+        let key = jobID + "#" + tab
+        await pass("status:" + key)
+        guard var queue = statuses[key], !queue.isEmpty else {
+            let job = known[jobID] ?? lists.values.flatMap { $0 }.first { $0.jobID == jobID }
+            guard let job else { throw HejoError.notFound(.topic, ServerMessage()) }
+            return StudioFixture.tabStatus(job, tab: tab)
+        }
+        let result = queue.count > 1 ? queue.removeFirst() : queue[0]
+        statuses[key] = queue
+        return try result.get()
+    }
+
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "message", requestID: requestID, jobID: job.jobID, text: text, revision: job.revision, tab: tab))
+        await pass("message")
+        return try next("message")
+    }
+
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?,
+                tab: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "question", requestID: requestID, jobID: job.jobID, revision: job.revision,
+                          questionID: questionID, answers: answers, actionID: actionID, tab: tab))
+        await pass("question")
+        return try next("question")
+    }
+
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?,
+                   reasoning: String?) async throws -> (job: StudioDevJob, tab: String) {
+        calls.append(Call(command: "tab_create", requestID: requestID, jobID: job.jobID, model: model, reasoning: reasoning,
+                          text: prompt, revision: job.revision))
+        await pass("tab_create")
+        let updated = try next("tab_create")
+        return (updated, createdTabs.isEmpty ? "tab-new" : createdTabs.removeFirst())
+    }
+
+    func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "tab_stop", requestID: requestID, jobID: job.jobID, revision: job.revision, tab: tab))
+        await pass("tab_stop")
+        return try next("tab_stop")
     }
 
     // MARK: 개발팀장
@@ -364,6 +419,50 @@ enum StudioFixture {
         if let models { object["models"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(models)) }
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
         // swiftlint:enable force_try force_cast
+    }
+
+    // MARK: 보관과 세션 탭(계약 archived, tabs)
+
+    /// 계약 job.tabs 항목 하나.
+    static func tab(_ id: String, title: String? = nil, main: Bool = false, state: String = "waiting",
+                    pending: Int = 0) -> [String: Any] {
+        ["id": id, "title": title ?? "세션 " + id, "main": main, "state": state, "pending": pending]
+    }
+
+    /// 작업에 보관 여부와 탭을 싣는다. archived가 nil이면 칸을 싣지 않는다(이전 서버), tabs도 같다.
+    static func amend(_ job: StudioDevJob, archived: Bool?, tabs: [[String: Any]]? = nil,
+                      busy: Bool? = nil, attention: String? = nil) -> StudioDevJob {
+        // swiftlint:disable force_try force_cast
+        var object = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as! [String: Any]
+        object["archived"] = archived
+        object["tabs"] = tabs
+        if let busy { object["busy"] = busy }
+        if let attention { object["attention"] = attention }
+        return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
+        // swiftlint:enable force_try force_cast
+    }
+
+    /// 소유 작업 공간이 있는 Paseo 작업: 주 세션 main과 다른 세션들, 새 탭 가능.
+    static let workspaceCapabilities = paseoCapabilities + ["archive", "tab_create", "tab_stop"]
+
+    static func workspaceJob(_ id: String, revision: Int = 0, title: String? = nil, busy: Bool = false,
+                             completed: Bool = false, capabilities: [String] = workspaceCapabilities,
+                             archived: Bool? = false, tabs: [[String: Any]]? = nil, flowNote: String? = nil,
+                             questions: [[String: Any]] = []) -> StudioDevJob {
+        amend(paseo(id, revision: revision, title: title, busy: busy, completed: completed, capabilities: capabilities,
+                    flowNote: flowNote, questions: questions),
+              archived: archived, tabs: tabs ?? [tab("main-" + id, title: "계획", main: true)])
+    }
+
+    /// 탭 status: 그 세션 기록과 대기 요청(tab_questions).
+    static func tabStatus(_ job: StudioDevJob, tab: String, _ items: [StudioDevTimelineItem] = [],
+                          questions: [[String: Any]] = []) -> StudioDevStatus {
+        // swiftlint:disable:next force_try
+        try! JSONDecoder().decode(StudioDevStatus.self, from: JSONSerialization.data(withJSONObject: [
+            "job": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(job)),
+            "timeline": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(items)),
+            "changes": ["files": [String](), "commits": [String]()],
+            "tab": tab, "tab_questions": questions] as [String: Any]))
     }
 
     static func flowResult(ok: Bool, detail: String) -> StudioDevFlowResult {

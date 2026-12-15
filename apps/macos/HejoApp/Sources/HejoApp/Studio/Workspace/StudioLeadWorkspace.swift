@@ -51,12 +51,12 @@ extension StudioWorkspaceModel {
     }
 
     /// 작업의 attention을 기록하고, 바뀌어 새 값이 생겼으면 한 번 알린다.
-    /// 처음 본 작업은 기준만 잡고, 지금 보고 있는 주제는 알리지 않는다.
+    /// 처음 본 작업은 기준만 잡고, 지금 보고 있는 주제와 보관된 주제는 알리지 않는다.
     func observeAttention(_ job: StudioDevJob) {
         let current = job.attention ?? ""
         let before = attentions[job.jobID]
         attentions[job.jobID] = current
-        guard let before, before != current, !current.isEmpty, !job.completed else { return }
+        guard let before, before != current, !current.isEmpty, !job.completed, !job.isArchived else { return }
         if visible && selectedID == job.jobID { return }
         notifier.notify(StudioAttentionNotice(jobID: job.jobID, title: job.title, attention: current,
                                               label: Self.attentionLabel(current) ?? "확인이 필요해요"))
@@ -118,7 +118,8 @@ extension StudioWorkspaceModel {
     enum LeadSetup: Equatable {
         /// 안내 없음(팀장이 담당이거나, 준비 전이거나, 이전 서버이거나, 닫았다).
         case hidden
-        /// 팀장이 없다: 고용 또는 기존 직원 지정을 권한다. 그동안 개발실은 Paseo 직접(v8)으로 동작한다.
+        /// 팀장이 없다: 고용을 권하고, 기존 직원은 담당 메뉴의 "개발팀장으로 고정"으로 지정한다고 알린다.
+        /// 그동안 개발실은 Paseo 직접(v8)으로 동작한다.
         case offer
         /// 팀장은 있지만 지금 담당이 아니다.
         case elsewhere(StudioDevLead)
@@ -160,16 +161,17 @@ extension StudioWorkspaceModel {
 
 // MARK: 화면
 
-/// 채팅 칸 위쪽의 작은 팀장 안내. 고용은 기존 고용 시트(템플릿 dev_lead), 지정은 직원 목록에서 고른다.
+/// 채팅 칸 위쪽의 작은 팀장 안내. 고용은 기존 고용 시트(템플릿 dev_lead)로 하고, 이미 있는 직원은 담당 메뉴의 "개발팀장으로 고정" 하나로 정한다.
 struct StudioLeadSetupNotice: View {
     let workspace: StudioWorkspaceModel
-    let agents: [SettingsAgentSummary]
     /// 기존 고용 시트를 여는 동작. 없으면(고용 모델이 연결되지 않음) 버튼을 끄고 이유를 보인다.
     let hire: (() -> Void)?
     let designated: (StudioDevLead) -> Void
     @Environment(\.palette) private var palette
 
     static let hireUnavailable = "설정의 직원 탭에서 '개발팀장' 템플릿으로 고용할 수 있어요."
+    static let offerText = "개발팀장을 두면 요청서 작성과 진행 설명을 맡길 수 있어요. "
+        + "기존 직원은 위 담당 메뉴의 '개발팀장으로 고정'에서 지정해요. 결정은 계속 카드로 직접 해요."
 
     var body: some View {
         HStack(spacing: 8) {
@@ -178,25 +180,13 @@ struct StudioLeadSetupNotice: View {
             case .hidden:
                 EmptyView()
             case .offer:
-                Text("개발팀장을 두면 요청서 작성과 진행 설명을 맡길 수 있어요. 결정은 계속 카드로 직접 해요.")
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                Text(Self.offerText)
+                    .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("studio.lead.offer")
                 Button("개발팀장 고용") { hire?() }
                     .disabled(hire == nil || workspace.leadBusy)
                     .help(hire == nil ? Self.hireUnavailable : "기존 고용 화면을 '개발팀장' 템플릿으로 열어요")
                     .accessibilityIdentifier("studio.lead.hire")
-                Menu("기존 직원 지정") {
-                    ForEach(agents) { agent in
-                        Button(agent.displayName) {
-                            Task {
-                                if let lead = await workspace.designateLead(agent.profile) { designated(lead) }
-                            }
-                        }
-                    }
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                .disabled(agents.isEmpty || workspace.leadBusy)
-                .accessibilityIdentifier("studio.lead.designate")
             case .elsewhere(let lead):
                 Text("개발팀장은 \(lead.displayName)이에요. 팀장과 대화하려면 담당을 바꾸세요.")
                     .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)

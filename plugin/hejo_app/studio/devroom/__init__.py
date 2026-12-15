@@ -293,7 +293,9 @@ def refuse_api(exc: ApiError) -> str:
     return _dumps(body)
 
 
-NO_LEAD_JOB = "이 대화는 진행 중인 개발팀장 작업과 연결되어 있지 않습니다. 사용자가 개발실에서 팀장과 대화를 시작해야 합니다."
+# 취소·보관된 lead 작업은 살아 있는 작업이 아니다(lead_job_for가 None). 보관·탭 op는 없다(사용자만 한다).
+NO_LEAD_JOB = ("이 대화는 진행 중인 개발팀장 작업과 연결되어 있지 않습니다(작업이 취소되었거나 보관되었을 수 있습니다). "
+               "사용자가 개발실에서 팀장과 대화를 시작하거나 보관을 해제해야 합니다.")
 
 
 class DevroomOps:

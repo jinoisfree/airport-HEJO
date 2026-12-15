@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import time
 
 import pytest
 
@@ -149,6 +150,10 @@ def test_ping_and_fragmented_responses(conn, daemon):
     daemon.ping_first = True
     daemon.fragment = True
     assert [m["id"] for m in conn.catalog()] == ["opus", "sonnet"]
+    # pong은 가짜 데몬 스레드가 따로 센다. 응답을 받은 뒤 그 스레드가 pong을 읽을 때까지 잠깐 기다린다.
+    deadline = time.monotonic() + 2.0
+    while daemon.pongs < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert daemon.pongs >= 1
 
 
@@ -340,7 +345,7 @@ def test_usage_of_nan():
 def test_snapshot_missing(conn):
     snap = conn.snapshot("3b7f6e2e-0000-4000-8000-00000000abcd")
     assert snap == {"exists": False, "status": "missing", "model": None, "reasoning": None, "usage": None,
-                    "compacting": False}
+                    "compacting": False, "archived": None}
 
 
 def _entry(seq, item, ts="2026-12-15T00:00:00Z"):

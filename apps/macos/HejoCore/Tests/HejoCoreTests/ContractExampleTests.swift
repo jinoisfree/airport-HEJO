@@ -34,6 +34,8 @@ enum ExpectedFailure {
     case tooManyAttachments
     case notFound(NotFoundResource)
     case studioUnavailable
+    /// 개발실 404(`not_found`): 없는 작업·없는 탭.
+    case studioNotFound
     case hermesUnavailable
     case databaseUnavailable
     case pluginNotEnabled
@@ -52,6 +54,7 @@ enum ExpectedFailure {
              (.pluginNotEnabled, .pluginNotEnabled), (.noAuthProviders, .noAuthProviders):
             return true
         case (.studioUnavailable, .http(status: 503, let detail)): return detail.code == "studio_unavailable"
+        case (.studioNotFound, .http(status: 404, let detail)): return detail.code == "not_found"
         case (.conflict(let a), .conflict(let b, _)): return a == b
         case (.cursorExpired(let a), .cursorExpired(let b, _)): return a == b
         case (.notFound(let a), .notFound(let b, _)): return a == b
@@ -133,7 +136,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 214개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 221개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -569,6 +572,38 @@ let pluginCases: [String: ExampleCase] = [
         .model(StudioDevJobBox(job: try await $0.answerStudioJobQuestion(requestID: "req_example_4", jobID: "job_example_1", revision: 2,
             questionID: "perm_example_1", answers: ["어느 시트를 분석할까요?": "첫 시트"], actionID: nil)))
     },
+    "studio-jobs-post-archive.json": .plugin {
+        let job = try await $0.controlStudioJob("archive", requestID: "req_example_10", jobID: "job_example_1", revision: 4)
+        #expect(job.isArchived && job.capabilities == ["status", "unarchive"] && job.tabs == [], "archive: 보관된 작업")
+        return .model(StudioDevJobBox(job: job))
+    },
+    "studio-jobs-post-unarchive.json": .plugin {
+        let job = try await $0.controlStudioJob("unarchive", requestID: "req_example_11", jobID: "job_example_1", revision: 5)
+        #expect(job.archived == false && job.can("archive") && job.tabs?.count == 2, "unarchive: 탭이 돌아온다")
+        return .model(StudioDevJobBox(job: job))
+    },
+    "studio-jobs-post-tab-create.json": .plugin {
+        let a = try await $0.createStudioJobTab(requestID: "req_example_8", jobID: "job_example_1", revision: 2,
+            prompt: "시험 코드를 따로 검토해 줘", title: "시험 검토")
+        #expect(a.tab == "ses_example_2" && a.job.tabs?.map(\.main) == [true, false], "tab-create: 새 탭은 주 세션이 아니다")
+        return .model(StudioTabBody(job: a.job, tab: a.tab))
+    },
+    "studio-jobs-post-tab-stop.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.stopStudioJobTab(requestID: "req_example_9", jobID: "job_example_1", revision: 3,
+            tab: "ses_example_2")))
+    },
+    "studio-jobs-post-status-tab.json": .plugin {
+        let status = try await $0.studioJobStatus(jobID: "job_example_1", tab: "ses_example_2")
+        #expect(status.tab == "ses_example_2" && status.tabQuestions == [], "status-tab: 조회한 탭과 그 세션의 대기 요청")
+        return .model(status)
+    },
+    "studio-jobs-post-archived-message.json": .plugin(.conflict(.other)) {
+        .model(StudioDevJobBox(job: try await $0.sendStudioJobMessage(requestID: "req_example_12", jobID: "job_example_1", revision: 5,
+            text: "이어서 해 줘", model: nil, reasoning: nil)))
+    },
+    "studio-jobs-post-tab-not-found.json": .plugin(.studioNotFound) {
+        .model(try await $0.studioJobStatus(jobID: "job_example_1", tab: "ses_example_9"))
+    },
     "studio-jobs-post-lead.json": .plugin {
         .model(StudioLeadBody(lead: try await $0.studioJobLead()))
     },
@@ -972,7 +1007,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 214개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 221개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -982,7 +1017,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 214)
+        #expect(checked == 221)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1001,14 +1036,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 214 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 221 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 227)
+        #expect(onDisk.count == 234)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 214)
+        #expect(pluginCases.count == 221)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1239,6 +1274,7 @@ private struct StudioLeadBody: Encodable {
 }
 
 private struct StudioFlowBody: Encodable { let job: StudioDevJob; let result: StudioDevFlowResult }
+private struct StudioTabBody: Encodable { let job: StudioDevJob; let tab: String }
 private struct StudioFlowOptionsBody: Encodable { let options: StudioDevFlowOptions }
 private struct StudioCallerBody: Encodable {
     let assignment: String?

@@ -545,3 +545,32 @@ enum FlowFixture {
         #expect(StudioRelayLine(item: item).item.summary == "시작 카드가 도착했어요")
     }
 }
+
+/// T-A11(REQ-5): 계약 12 시작 화면의 '개발 시작'은 flow.start.wait(이전 카드용 판정)를 보지 않는다.
+@MainActor
+@Suite struct StudioFlowStartButtonTests {
+    typealias F = FlowFixture
+    static let alreadyStarted = "구현이 이미 시작됐습니다"
+
+    @Test func startButtonIgnoresWaitSendsOnceAndRetriesAfterRejection() async throws {
+        let fake = FakeFlowActions()
+        let flow = F.flow(wait: [Self.alreadyStarted])
+        let draft = StudioStartDraft.initial(scope: flow.start.scope, recommendation: F.recommendation(method: "solo"))
+        #expect(StudioStartBegin.enabled(draft, nil, nil, busy: false))      // 앞 상자를 다 골랐으면 wait와 무관하게 켜진다
+        #expect(!StudioStartBegin.enabled(draft, nil, nil, busy: true))
+        #expect(!StudioStartBegin.enabled(StudioStartDraft(scope: flow.start.scope), nil, nil, busy: false))
+
+        fake.result = F.decode(StudioDevFlowResult.self, #"{"ok":false,"detail":"같은 폴더에서 다른 구현이 진행 중입니다."}"#)
+        let rejected = try #require(await StudioStartBegin.send(draft, nil, nil, fake))
+        #expect(fake.flows.map(\.action) == ["begin_development"])            // 한 번만 보냈다
+        #expect(rejected.message == "같은 폴더에서 다른 구현이 진행 중입니다." && rejected.choice == nil)
+        #expect(StudioStartBegin.enabled(draft, nil, nil, busy: false))      // 거절 뒤 다시 누를 수 있다
+
+        fake.result = F.decode(StudioDevFlowResult.self, #"{"ok":true,"detail":"시작했습니다."}"#)
+        let accepted = try #require(await StudioStartBegin.send(draft, nil, nil, fake))
+        #expect(fake.flows.map(\.action) == ["begin_development", "begin_development"])
+        #expect(accepted.choice?.method == "solo" && accepted.choice?.placement == "wait")
+        #expect(await StudioStartBegin.send(StudioStartDraft(scope: "범위"), nil, nil, fake) == nil)   // 다 고르지 않으면 보내지 않는다
+        #expect(fake.flows.count == 2)
+    }
+}

@@ -67,4 +67,17 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
         try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, to: to)
     }
+    func status(jobID: String, tab: String) async throws -> StudioDevStatus { try await server().status(jobID: jobID, tab: tab) }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, tab: tab)
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?, tab: String) async throws -> StudioDevJob {
+        try await server().answer(requestID: requestID, job: job, questionID: questionID, answers: answers, actionID: actionID, tab: tab)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?) async throws -> (job: StudioDevJob, tab: String) {
+        try await server().createTab(requestID: requestID, job: job, prompt: prompt, model: model, reasoning: reasoning)
+    }
+    func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
+        try await server().stopTab(requestID: requestID, job: job, tab: tab)
+    }
 }

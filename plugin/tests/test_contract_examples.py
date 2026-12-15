@@ -32,7 +32,9 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # (구독 요청 자체와 SSE 출력은 `test_events_subscribe_example_request`·`test_sse_scenario_emits_all_nine_events`가, 앱 압축 파일
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
-EXPECTED_HTTP_EXAMPLES = 214  # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외)
+# plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
+# tab-stop·status-tab·archived-message 409·tab-not-found 404)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 221
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 

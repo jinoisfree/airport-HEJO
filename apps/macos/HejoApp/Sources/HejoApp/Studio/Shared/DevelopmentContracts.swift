@@ -37,6 +37,15 @@ protocol StudioSessionClient: Sendable {
     func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob
     /// lead 작업의 전송. to는 lead(팀장) 또는 paseo(세션에 직접).
     func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob
+    // 세션 탭(계약 job.tabs). tab은 그 주제의 job.tabs 중 하나의 id이고, 주 세션이 아닌 탭에는 글만 보낸다.
+    /// 탭 하나의 진행 기록과 그 세션의 대기 요청(StudioDevStatus.tabQuestions).
+    func status(jobID: String, tab: String) async throws -> StudioDevStatus
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String) async throws -> StudioDevJob
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?, tab: String) async throws -> StudioDevJob
+    /// 그 주제의 작업 공간에 새 세션을 만든다(계약 tab_create). 새 탭 id를 함께 돌려준다.
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?) async throws -> (job: StudioDevJob, tab: String)
+    /// 주 세션이 아닌 탭의 실행을 멈춘다(계약 tab_stop).
+    func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob
 }
 
 /// 작업 VM 실행 조정자가 쓰는 서버 경계. 앱만 부르며 모델에는 노출되지 않는다.
@@ -89,9 +98,25 @@ extension StudioSessionClient {
     func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
         try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
     }
+    func status(jobID: String, tab: String) async throws -> StudioDevStatus {
+        throw HejoError.unexpected("탭 기록을 읽을 수 없음")
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String) async throws -> StudioDevJob {
+        throw HejoError.unexpected("탭에 보낼 수 없음")
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?, tab: String) async throws -> StudioDevJob {
+        throw HejoError.unexpected("탭의 질문에 답할 수 없음")
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?) async throws -> (job: StudioDevJob, tab: String) {
+        throw HejoError.unexpected("새 탭을 만들 수 없음")
+    }
+    func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
+        throw HejoError.unexpected("탭을 멈출 수 없음")
+    }
 }
 
-enum StudioJobControl: String, Sendable { case pause, resume, cancel, complete, reopen }
+/// archive·unarchive는 주제 보관과 보관 해제(계약 archive, unarchive)다.
+enum StudioJobControl: String, Sendable { case pause, resume, cancel, complete, reopen, archive, unarchive }
 
 /// 푸시 검토 경계. prepare와 recheck는 아무것도 보내지 않는다.
 /// confirm은 사용자가 검토 화면의 최종 버튼을 누른 직후에만 호출하며, 같은 값의 지문을
@@ -172,6 +197,21 @@ struct ServerStudioSessionClient: StudioSessionClient {
     func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
         try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
                                               model: model, reasoning: reasoning, to: to)
+    }
+    func status(jobID: String, tab: String) async throws -> StudioDevStatus { try await server.studioJobStatus(jobID: jobID, tab: tab) }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text, tab: tab)
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?, tab: String) async throws -> StudioDevJob {
+        try await server.answerStudioJobQuestion(requestID: requestID, jobID: job.jobID, revision: job.revision, questionID: questionID,
+                                                 answers: answers, actionID: actionID, tab: tab)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?) async throws -> (job: StudioDevJob, tab: String) {
+        try await server.createStudioJobTab(requestID: requestID, jobID: job.jobID, revision: job.revision, prompt: prompt,
+                                            model: model, reasoning: reasoning)
+    }
+    func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
+        try await server.stopStudioJobTab(requestID: requestID, jobID: job.jobID, revision: job.revision, tab: tab)
     }
 }
 

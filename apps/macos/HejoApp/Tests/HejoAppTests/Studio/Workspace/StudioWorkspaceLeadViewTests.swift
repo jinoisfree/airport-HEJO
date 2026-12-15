@@ -60,7 +60,8 @@ import Testing
         #expect(labels.contains { $0.contains("Paseo 앱에서 직접 지시했어요") }, "\(labels)")
     }
 
-    @Test func setupNoticeOffersHireAndDesignateWhenNoLead() async throws {
+    /// 기존 직원 지정은 담당 메뉴의 "개발팀장으로 고정" 하나로 옮겼다(REQ-2). 안내 줄에는 고용만 남는다.
+    @Test func setupNoticeOffersHireWhenNoLead() async throws {
         let studio = try await StudioHost(jobs: [F.paseo("p")]) { fake in
             await fake.setReadiness(F.readiness("ready", message: "준비됐어요.", guide: nil))
         }
@@ -69,7 +70,7 @@ import Testing
         let nodes = studio.nodes
         let hire = nodes.first { $0.identifier == "studio.lead.hire" }
         #expect(hire != nil && hire?.enabled == false)                  // 고용 모델이 연결되지 않으면 버튼을 끈다
-        #expect(nodes.contains { $0.identifier == "studio.lead.designate" })
+        #expect(!nodes.contains { $0.identifier == "studio.lead.designate" })
         #expect(studio.workspace.paseoJob?.jobID == "p")                // 그동안 개발실은 Paseo 직접 그대로
         studio.workspace.leadSetupDismissed = true
         await studio.settle { !studio.nodes.contains { $0.identifier == "studio.lead.offer" } }

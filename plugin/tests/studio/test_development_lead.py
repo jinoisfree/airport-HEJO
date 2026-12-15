@@ -72,12 +72,12 @@ class Native:
     def catalog(self):
         return [dict(m) for m in self.models]
 
-    def ensure_native_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
+    def ensure_workspace_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
         self.native.append(dict(request_id=request_id, cwd=cwd, title=title, model=model, reasoning=reasoning,
                                 prompt=prompt, message_id=message_id))
         if self.raw is None:
             self.raw = raw_view("ses_example_1", self.repo)
-        return {"session": "ses_example_1", "created": len(self.native) == 1}
+        return {"workspace": "ws_example_1", "session": "ses_example_1", "created": len(self.native) == 1}
 
     def send(self, session, text, *, message_id, model=None, reasoning=None):
         self.sent.append((session, text, message_id))
@@ -304,8 +304,9 @@ def test_lead_create_opens_topic_and_sends_guide_once(env):
     assert set(job) == JOB_KEYS
     assert job["mode"] == "lead" and job["runtime"] == "paseo" and job["session"] is None and job["flow"] is None
     assert job["lead"] == LEAD_EXAMPLE["response"]["lead"] and job["topic_id"] == "topic_1"
-    assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel"]
+    assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel", "archive"]
     assert job["attention"] is None and job["recommendation"] is None and job["proposals"] == []
+    assert job["archived"] is False and job["tabs"] == []                # 발주 전 팀장 대화는 탭이 아니다
     assert env.chat.opened == [(LEAD, CREATE["title"], f"server-a:{job['job_id']}")]
     [(topic, profile, text, message_id)] = env.chat.sent
     assert topic == "topic_1" and profile == LEAD and message_id.startswith("hejo-")
@@ -407,14 +408,14 @@ def test_lead_order_once_and_validation(env):
     shown = status(env, job)["job"]
     assert shown["session"] == "ses_example_1" and shown["flow"]["workflow_id"] == WORKFLOW
     assert shown["beneficiary"] == "helper" and shown["attention"] == "start"
-    assert shown["capabilities"] == STATUS_LEAD["job"]["capabilities"][:-1]
+    assert shown["capabilities"] == [c for c in STATUS_LEAD["job"]["capabilities"] if c != "proposal"]
     denied(404, service.lead_order, "job_missing", title="t", target="tool", brief="b")
 
 
 def test_lead_order_retries_same_body_after_lost_connection(env):
     designate(env)
     job = create(env)
-    real = env.connector.ensure_native_session
+    real = env.connector.ensure_workspace_session
     calls = []
 
     def flaky(*args, **kwargs):
@@ -423,7 +424,7 @@ def test_lead_order_retries_same_body_after_lost_connection(env):
             raise ConnectionError("lost")
         return real(*args, **kwargs)
 
-    env.connector.ensure_native_session = flaky
+    env.connector.ensure_workspace_session = flaky
     denied(503, order, env, job)
     # 결과 불명(연결 끊김): 지문을 남긴다. 다른 요청서는 409, 같은 본문 재시도만 받는다(같은 생성 키·같은 메시지 id).
     denied(409, order, env, job, brief="고친 요청서")
@@ -441,7 +442,7 @@ def test_lead_order_reverts_only_on_definite_failure(env, code, reverted):
     """세션이 만들어지지 않았음이 확실한 실패(연결부 code)만 발주 지문을 되돌려 고친 요청서·대상을 받는다."""
     designate(env)
     job = create(env)
-    real = env.connector.ensure_native_session
+    real = env.connector.ensure_workspace_session
     calls = []
 
     def failing(*args, **kwargs):
@@ -450,7 +451,7 @@ def test_lead_order_reverts_only_on_definite_failure(env, code, reverted):
             raise PaseoUnavailable("x", code=code)
         return real(*args, **kwargs)
 
-    env.connector.ensure_native_session = failing
+    env.connector.ensure_workspace_session = failing
     denied(503, order, env, job)
     if reverted:
         order(env, job, brief="고친 요청서", title="고친 제목")
@@ -468,7 +469,7 @@ def test_lead_order_connect_phase_failure_allows_corrected_order(env, code):
     세션이 없는 것이 확실하다 → 발주 지문을 되돌려 고친 요청서를 받는다(남은 한계 해소)."""
     designate(env)
     job = create(env)
-    real = env.connector.ensure_native_session
+    real = env.connector.ensure_workspace_session
     calls = []
 
     def failing(*args, **kwargs):
@@ -479,7 +480,7 @@ def test_lead_order_connect_phase_failure_allows_corrected_order(env, code):
             raise exc
         return real(*args, **kwargs)
 
-    env.connector.ensure_native_session = failing
+    env.connector.ensure_workspace_session = failing
     denied(503, order, env, job)
     order(env, job, brief="고친 요청서", title="고친 제목")
     assert env.connector.native[0]["prompt"] == "고친 요청서" and len(env.connector.native) == 1
@@ -490,7 +491,7 @@ def test_lead_order_lost_response_reuses_created_session(env):
     도구 결과에 '처음 요청서로 이미 발주됨' 표지를 싣는다."""
     designate(env)
     job = create(env)
-    real = env.connector.ensure_native_session
+    real = env.connector.ensure_workspace_session
     keys = []
 
     def lost(request_id, **kwargs):
@@ -500,7 +501,7 @@ def test_lead_order_lost_response_reuses_created_session(env):
             raise PaseoUnavailable("timed out", code="timeout")
         return result
 
-    env.connector.ensure_native_session = lost
+    env.connector.ensure_workspace_session = lost
     denied(503, order, env, job)
     assert status(env, job)["job"]["session"] is None
     denied(409, order, env, job, brief="고친 요청서", target="tool")
@@ -614,7 +615,8 @@ def test_lead_propose_and_proposal_command(env):
     expected = STATUS_LEAD["job"]["proposals"][0]
     assert dict(trial, id=expected["id"]) == expected and trial["id"].startswith("prop_")
     job = status(env, job)["job"]
-    assert job["capabilities"][-1] == "proposal" and [p["id"] for p in job["proposals"]] == [trial["id"], grant["id"]]
+    assert job["capabilities"][-2:] == ["proposal", "archive"]      # 새 이름은 기존 목록 뒤(발주 전: 탭 없음)
+    assert [p["id"] for p in job["proposals"]] == [trial["id"], grant["id"]]
     denied(404, run, env, job, "proposal", "req_p0", proposal_id="prop_missing", action="accept")
     denied(422, run, env, job, "proposal", "req_p0", proposal_id=trial["id"], action="maybe")
     accepted = run(env, job, "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]

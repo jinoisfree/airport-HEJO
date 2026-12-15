@@ -111,6 +111,34 @@ struct StudioDevelopmentClientTests {
         #expect(chat.runtime == nil)
     }
 
+    @Test("archived·tabs가 없는 이전 서버 응답은 nil이고 다시 싣을 때도 칸이 없다")
+    func legacyArchiveAndTabs() throws {
+        var job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        job.removeValue(forKey: "archived"); job.removeValue(forKey: "tabs")
+        let decoded = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+        #expect(decoded.archived == nil && decoded.tabs == nil && !decoded.isArchived)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+        #expect(again == job as NSDictionary)
+    }
+
+    @Test("보관·탭 응답: archived와 tabs가 복원되고 탭 조회에만 tab·tab_questions가 있다")
+    func archiveAndTabs() throws {
+        let archived = try #require(try example("studio-jobs-post-archive.json")["response"] as? [String: Any])
+        let box = try JSONDecoder().decode(StudioDevJobBox.self, from: JSONSerialization.data(withJSONObject: archived))
+        #expect(box.job.isArchived && box.job.tabs == [] && !box.job.can("message"))
+        let response = try #require(try example("studio-jobs-post-status-tab.json")["response"] as? [String: Any])
+        let status = try JSONDecoder().decode(StudioDevStatus.self, from: JSONSerialization.data(withJSONObject: response))
+        #expect(status.tab == "ses_example_2" && status.tabQuestions == [])
+        let tabs = try #require(status.job.tabs)
+        #expect(tabs.map(\.id) == ["ses_example_1", "ses_example_2"] && tabs[0].main && !tabs[1].main)
+        #expect(tabs[0].isRunning && !tabs[1].isRunning && tabs[1].pending == 0)
+        let plain = try #require(try example("studio-jobs-post-status-flow.json")["response"] as? [String: Any])
+        let main = try JSONDecoder().decode(StudioDevStatus.self, from: JSONSerialization.data(withJSONObject: plain))
+        #expect(main.tab == nil && main.tabQuestions == nil)
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(main)) as? NSDictionary)
+        #expect(again == plain as NSDictionary)
+    }
+
     @Test("seed 응답의 각 파일 해시가 본문과 같다")
     func seedHashes() throws {
         let response = try #require(try example("studio-jobs-post-seed.json")["response"] as? [String: Any])

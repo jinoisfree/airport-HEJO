@@ -251,7 +251,7 @@ def test_connector_unavailable_without_duplicate_session(env):
     error = denied(503, create, env)
     assert error.code == "studio_unavailable"
     queued = env.service.command(DEV, dict(command="list", developer="dev"))["items"][0]
-    assert queued["session"] is None and queued["capabilities"] == ["status", "cancel"]
+    assert queued["session"] is None and queued["capabilities"] == ["status", "cancel", "archive"]
     env.connector.fail_send = 1
     denied(503, create, env)
     job = create(env)
@@ -362,7 +362,8 @@ def test_push_success_once(env):
     done = env.service.push(DEV, body)
     assert done["push"] == {"state": "pushed", "commit": push["commit"]}
     assert done["job"]["state"] == "completed" and done["job"]["completed"] is True
-    assert done["job"]["capabilities"] == ["status", "reopen"] and done["job"]["revision"] == job["revision"] + 1
+    assert done["job"]["capabilities"] == ["status", "reopen", "archive"]
+    assert done["job"]["revision"] == job["revision"] + 1
     assert len(env.pushes) == 1 and env.pushes[0]["commit"] == push["commit"]
     approve(env, body)
     denied(409, env.service.push, DEV, body)
@@ -420,7 +421,8 @@ def test_lost_response_no_reexecution(env, outcome):
     assert len(env.pushes) == 1
     env.push_result = "pushed"
     if outcome == "pushed":
-        assert checked["job"]["state"] == "completed" and checked["job"]["capabilities"] == ["status", "reopen"]
+        assert checked["job"]["state"] == "completed"
+        assert checked["job"]["capabilities"] == ["status", "reopen", "archive"]
         denied(409, service.command, DEV, dict(command="recheck", job_id=job["job_id"]))
     elif outcome == "unknown":
         assert checked["job"]["capabilities"] == ["status", "recheck"]
@@ -628,7 +630,8 @@ def test_chat_create_one_topic_one_send_with_notice(chat_env):
     assert set(job) == JOB_KEYS == set(CHAT_JOB)
     assert job["mode"] == "chat" and job["topic_id"] == "topic_1" and job["revision"] == 0
     assert job["state"] == "waiting" and job["busy"] is False
-    assert job["capabilities"] == ["status", "message", "complete", "cancel"]
+    assert job["capabilities"] == ["status", "message", "complete", "cancel", "archive"]
+    assert job["archived"] is False and job["tabs"] == []
     for key in ("model", "reasoning", "usage", "session", "workflow", "conflict"):
         assert job[key] is None
     assert job["models"] == []
@@ -707,16 +710,16 @@ def test_chat_commands(chat_env):
     after = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
     assert after["state"] == "waiting" and "resume" not in after["capabilities"]
     completed = control(env, after, "complete", "c1")
-    assert completed["state"] == "completed" and completed["capabilities"] == ["status", "reopen"]
+    assert completed["state"] == "completed" and completed["capabilities"] == ["status", "reopen", "archive"]
     reopened = control(env, completed, "reopen", "r1")
     assert reopened["state"] == "waiting" and reopened["mode"] == "chat"
     env.chat.is_busy = True
     cancelled = control(env, reopened, "cancel", "x1")
-    assert cancelled["state"] == "cancelled" and cancelled["capabilities"] == ["status"]
+    assert cancelled["state"] == "cancelled" and cancelled["capabilities"] == ["status", "archive"]
     assert len(env.chat.interrupts) == 2
     env.chat.is_busy = RuntimeError("down")
     other = chat_create(env, request_id="req_unknown")
-    assert other["state"] == "unknown" and other["capabilities"] == ["status", "cancel"]
+    assert other["state"] == "unknown" and other["capabilities"] == ["status", "cancel", "archive"]
     env.chat.is_busy = False
     assert control(env, other, "cancel", "x2")["state"] == "cancelled" and len(env.chat.interrupts) == 2
     assert env.calls == []

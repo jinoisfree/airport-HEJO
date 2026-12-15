@@ -94,7 +94,7 @@ class Native:
     def catalog(self):
         return [dict(m) for m in self.models]
 
-    def ensure_native_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
+    def ensure_workspace_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
         self.native.append(dict(request_id=request_id, cwd=cwd, title=title, model=model, reasoning=reasoning,
                                 prompt=prompt, message_id=message_id))
         created = request_id not in self.sessions
@@ -104,7 +104,8 @@ class Native:
             raise ConnectionError("lost")
         if created and self.raw is None:
             self.raw = raw_view(self.sessions[request_id], self.repo)
-        return {"session": self.sessions[request_id], "created": created}
+        session = self.sessions[request_id]
+        return {"workspace": "ws_" + session, "session": session, "created": created}
 
     def ensure_session(self, *args, **kwargs):
         raise AssertionError("paseo 작업은 격리 세션을 만들지 않는다")
@@ -259,7 +260,8 @@ def test_status_matches_example_shape(env):
     for key in ("runtime", "flow", "flow_note", "questions", "workflow", "scope", "usage", "models", "session"):
         assert shown[key] == STATUS_FLOW["job"][key], key
     assert shown["capabilities"] == ["status", "message", "cancel", "compact", "complete", "prepare_push", "flow",
-                                     "flow_options"]
+                                     "flow_options", "archive", "tab_create"]
+    assert shown["archived"] is False and shown["tabs"] == STATUS_FLOW["job"]["tabs"]
     assert all(set(item) == TIMELINE_KEYS for item in result["timeline"])
     # 예시와 순번만 다르다(원본의 두 배).
     assert [dict(i, seq=None) for i in result["timeline"]] == [dict(i, seq=None) for i in STATUS_FLOW["timeline"]]
@@ -367,7 +369,7 @@ def test_questions_and_capabilities(env):
         dict(kind="tool"),
     ]
     shown = status(env, job)["job"]
-    assert shown["capabilities"][-3:] == ["flow", "flow_options", "question"]
+    assert shown["capabilities"][-5:] == ["flow", "flow_options", "question", "archive", "tab_create"]
     assert shown["questions"] == [
         dict(id="perm_example_1", kind="question", title="질문", questions=[
             dict(question="어느 시트를 분석할까요?", header="시트", multi_select=False,
@@ -689,7 +691,7 @@ def test_flow_push_executes_plugin_once(env):
     env.connector.replies["workflow.push-execute"] = executed(env)
     done = env.service.push(DEV, body)
     assert done["push"] == {"state": "pushed", "commit": push["commit"]}
-    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == ["status", "reopen"]
+    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == ["status", "reopen", "archive"]
     [call] = env.connector.calls("workflow.push-execute")
     # 플러그인은 requestId로 승인에 묶인 푸시 기록 id만 받는다(0.21.1 실측).
     assert call == {"id": WORKFLOW, "approved": True, "requestId": PUSH_ID}
@@ -809,7 +811,8 @@ def test_external_push_completes_job_once_without_running_push(env):
     before = stored(env, job)
     assert before["approval"] is not None and before["state"] == "active"
     shown = status(env, job)["job"]
-    assert shown["state"] == "completed" and shown["completed"] is True and shown["capabilities"] == ["status", "reopen"]
+    assert shown["state"] == "completed" and shown["completed"] is True
+    assert shown["capabilities"] == ["status", "reopen", "archive"]
     assert shown["revision"] == before["revision"] + 1
     after = stored(env, job)
     assert after["approval"] is None and after["push_state"] == "pushed" and after["completed"] == 1

@@ -87,6 +87,19 @@ public struct StudioDevUsage: Codable, Sendable, Hashable {
     /// 분모가 0이거나 값이 범위를 벗어나면 비율을 만들지 않는다.
     public var fraction: Double? { max > 0 && used >= 0 && used <= max ? Double(used) / Double(max) : nil }
 }
+/// 주제의 세션 탭 하나(계약 job.tabs). id는 세션 식별자이고 main은 주 세션(개발 흐름의 계획 대화)이다.
+public struct StudioDevTab: Codable, Sendable, Hashable, Identifiable {
+    public let id, title: String
+    public let main: Bool
+    /// queued, running, waiting, failed, unknown.
+    public let state: String
+    /// 그 세션이 기다리는 질문·권한 요청 수.
+    public let pending: Int
+    public init(id: String, title: String, main: Bool, state: String, pending: Int) {
+        self.id = id; self.title = title; self.main = main; self.state = state; self.pending = pending
+    }
+    public var isRunning: Bool { state == "running" || state == "queued" }
+}
 public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let jobID, requestID: String
     public let revision: Int
@@ -121,8 +134,13 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let recommendation: StudioDevRecommendation?
     /// 팀장 제안(grant 등록·부여, trial 시험 과제).
     public let proposals: [StudioDevProposal]
+    /// 보관 여부. 응답에 필드가 없으면(이전 서버) nil이다.
+    public let archived: Bool?
+    /// 주제의 세션 탭. 응답에 필드가 없으면(이전 서버) nil이다.
+    public let tabs: [StudioDevTab]?
     public let updatedAt: String
     public var id: String { jobID }
+    public var isArchived: Bool { archived == true }
     public var isChat: Bool { mode == "chat" }
     public var isPaseo: Bool { runtime == "paseo" }
     public var isLead: Bool { mode == "lead" }
@@ -131,6 +149,7 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
         case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, recommendation, proposals
+        case archived, tabs
         case updatedAt = "updated_at"
     }
     public init(from decoder: Decoder) throws {
@@ -160,6 +179,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         attention = try v.decodeIfPresent(String.self, forKey: .attention)
         recommendation = try v.decodeIfPresent(StudioDevRecommendation.self, forKey: .recommendation)
         proposals = try v.decodeIfPresent([StudioDevProposal].self, forKey: .proposals) ?? []
+        archived = try v.decodeIfPresent(Bool.self, forKey: .archived)
+        tabs = try v.decodeIfPresent([StudioDevTab].self, forKey: .tabs)
         updatedAt = try v.decode(String.self, forKey: .updatedAt)
     }
     /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
@@ -177,6 +198,8 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(questions, forKey: .questions); try v.encode(lead, forKey: .lead)
         try v.encode(attention, forKey: .attention); try v.encode(recommendation, forKey: .recommendation)
         try v.encode(proposals, forKey: .proposals)
+        // 이전 서버 응답에는 없는 칸이라 값이 있을 때만 싣는다.
+        try v.encodeIfPresent(archived, forKey: .archived); try v.encodeIfPresent(tabs, forKey: .tabs)
         try v.encode(updatedAt, forKey: .updatedAt)
     }
 }
@@ -476,6 +499,14 @@ public struct StudioDevStatus: Codable, Sendable {
     public let job: StudioDevJob
     public let timeline: [StudioDevTimelineItem]
     public let changes: StudioDevChanges
+    /// tab을 준 조회에서만: 조회한 탭 id와 그 세션이 기다리는 요청. 그 밖에는 nil이다.
+    public let tab: String?
+    public let tabQuestions: [StudioDevQuestionRequest]?
+    enum CodingKeys: String, CodingKey { case job, timeline, changes, tab, tabQuestions = "tab_questions" }
+    public init(job: StudioDevJob, timeline: [StudioDevTimelineItem], changes: StudioDevChanges,
+                tab: String? = nil, tabQuestions: [StudioDevQuestionRequest]? = nil) {
+        self.job = job; self.timeline = timeline; self.changes = changes; self.tab = tab; self.tabQuestions = tabQuestions
+    }
 }
 public struct StudioDevCheck: Codable, Sendable, Hashable {
     public let name: String
@@ -516,11 +547,12 @@ extension PluginClient {
         var input: [String: JSONValue]?
         var answers: [String: String]?
         var to, profile, proposalID: String?
+        var tab: String?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
             case access, generation, session, toolUseID = "tool_use_id", proposalSHA256 = "proposal_sha256", files
             case action, what, provider, questionID = "question_id", actionID = "action_id", input, answers
-            case to, profile, proposalID = "proposal_id"
+            case to, profile, proposalID = "proposal_id", tab
         }
         /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
         func encode(to encoder: Encoder) throws {
@@ -532,6 +564,9 @@ extension PluginClient {
             try v.encodeIfPresent(prompt, forKey: .prompt); try v.encodeIfPresent(text, forKey: .text)
             if command == "create" || command == "message" {
                 try v.encode(model, forKey: .model); try v.encode(reasoning, forKey: .reasoning)
+            } else {
+                // tab_create의 선택 모델·추론. 다른 명령은 값이 없어 싣지 않는다.
+                try v.encodeIfPresent(model, forKey: .model); try v.encodeIfPresent(reasoning, forKey: .reasoning)
             }
             try v.encodeIfPresent(revision, forKey: .revision)
             try v.encodeIfPresent(access, forKey: .access); try v.encodeIfPresent(generation, forKey: .generation)
@@ -543,6 +578,7 @@ extension PluginClient {
             try v.encodeIfPresent(actionID, forKey: .actionID)
             try v.encodeIfPresent(to, forKey: .to); try v.encodeIfPresent(profile, forKey: .profile)
             try v.encodeIfPresent(proposalID, forKey: .proposalID)
+            try v.encodeIfPresent(tab, forKey: .tab)
         }
     }
     private struct LeadBox: Decodable { let lead: StudioDevLead? }
@@ -594,6 +630,42 @@ extension PluginClient {
                                         answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         var body = JobCommand(command: "question", requestID: requestID, jobID: jobID, revision: revision)
         body.questionID = questionID; body.answers = answers; body.actionID = actionID
+        return try await studioJob(JobBox.self, body).job
+    }
+    // MARK: 세션 탭(계약 job.tabs, 선택 필드 tab, tab_create, tab_stop)
+
+    /// 탭 하나의 진행 기록. tab은 그 주제의 job.tabs 중 하나의 id다.
+    public func studioJobStatus(jobID: String, tab: String) async throws -> StudioDevStatus {
+        var body = JobCommand(command: "status", jobID: jobID)
+        body.tab = tab
+        return try await studioJob(StudioDevStatus.self, body)
+    }
+    /// 주 세션이 아닌 탭에 글만 보낸다(모델·추론·권한은 그 세션 설정 그대로).
+    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String, tab: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text, revision: revision)
+        body.tab = tab
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 탭 세션의 질문·권한 요청에 답한다.
+    public func answerStudioJobQuestion(requestID: String, jobID: String, revision: Int, questionID: String,
+                                        answers: [String: String]?, actionID: String?, tab: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "question", requestID: requestID, jobID: jobID, revision: revision)
+        body.questionID = questionID; body.answers = answers; body.actionID = actionID; body.tab = tab
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 그 주제의 작업 공간에 새 세션을 만들고 prompt를 첫 요청으로 보낸다. 새 탭 id를 함께 돌려준다.
+    public func createStudioJobTab(requestID: String, jobID: String, revision: Int, prompt: String, title: String? = nil,
+                                   model: String? = nil, reasoning: String? = nil) async throws -> (job: StudioDevJob, tab: String) {
+        struct Answer: Decodable { let job: StudioDevJob; let tab: String }
+        let body = JobCommand(command: "tab_create", requestID: requestID, jobID: jobID, title: title, prompt: prompt,
+            model: model, reasoning: reasoning, revision: revision)
+        let a = try await studioJob(Answer.self, body)
+        return (a.job, a.tab)
+    }
+    /// 주 세션이 아닌 탭의 실행을 멈춘다. 주제 상태는 바뀌지 않는다.
+    public func stopStudioJobTab(requestID: String, jobID: String, revision: Int, tab: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "tab_stop", requestID: requestID, jobID: jobID, revision: revision)
+        body.tab = tab
         return try await studioJob(JobBox.self, body).job
     }
     private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
@@ -665,7 +737,7 @@ extension PluginClient {
         body.access = access
         return try await studioJob(JobBox.self, body).job
     }
-    /// command는 pause, resume, cancel, compact, complete, reopen 중 하나다. 실행·승인 명령은 없다.
+    /// command는 pause, resume, cancel, compact, complete, reopen, archive, unarchive 중 하나다. 실행·승인 명령은 없다.
     public func controlStudioJob(_ command: String, requestID: String, jobID: String, revision: Int) async throws -> StudioDevJob {
         try await studioJob(JobBox.self, JobCommand(command: command, requestID: requestID, jobID: jobID, revision: revision)).job
     }

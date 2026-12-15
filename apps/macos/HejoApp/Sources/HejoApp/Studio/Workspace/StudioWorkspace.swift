@@ -10,6 +10,8 @@ struct StudioWorkspace<Content: View>: View {
     let hire: AgentHireModel?
     @ViewBuilder let content: () -> Content
     @Local private var workspace: StudioWorkspaceModel
+    /// 이 서버의 팀장 조회 결과(첫 배정 후보). 서버가 바뀌면 다시 조회하고 그동안은 조회 중이다.
+    @Local private var leadLookup: StudioLeadLookup? = nil
     @AppStorage("studio.chat.width") private var chatWidth = 0.0
     @AppStorage("studio.topic.width") private var topicWidth = 0.0
 
@@ -38,6 +40,7 @@ struct StudioWorkspace<Content: View>: View {
             rows: workspace.rows, selectedID: workspace.selectedID,
             search: Binding(get: { workspace.search }, set: { workspace.search = $0 }),
             filter: Binding(get: { workspace.filter }, set: { workspace.filter = $0 }),
+            filters: StudioWorkspaceModel.topicFilters, shortLabels: true,
             select: { id in Task { await workspace.select(id) } },
             create: { workspace.newProject() },
             toggleCompletion: { Task { await workspace.toggleCompletion() } })
@@ -47,11 +50,50 @@ struct StudioWorkspace<Content: View>: View {
         (model.studioAssignment.profile ?? "") + "|" + model.studioServerGeneration.uuidString
     }
 
+    /// 지금 서버의 팀장 조회 결과. 다른 서버의 결과거나 아직 없으면 조회 중이다.
+    private var leadCandidate: StudioLeadCandidate {
+        guard let leadLookup, leadLookup.server == model.studioServerGeneration else { return .unknown }
+        return leadLookup.candidate
+    }
+
+    /// 고정 표시와 고정 메뉴의 선택 표시에 쓰는 팀장. 목록 응답의 팀장이 먼저이고, 없으면 조회 결과다.
+    private var leadProfile: String? {
+        if let lead = workspace.lead { return lead.profile }
+        if case .profile(let profile) = leadCandidate { return profile }
+        return nil
+    }
+
+    /// 직원 목록이 생긴 뒤에 서버마다 한 번 팀장을 조회한다.
+    private var leadLookupKey: String {
+        model.studioServerGeneration.uuidString + (model.agents.isEmpty ? "|empty" : "|agents")
+    }
+
+    private func reconcileAssignment() {
+        model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
+                                         profiles: model.agents.map(\.profile), preferred: model.profile,
+                                         lead: leadCandidate)
+    }
+
+    /// 첫 배정 후보인 팀장 조회(기존 lead 명령). 실패·이전 서버는 팀장 없음으로 보고 지금 규칙을 따른다.
+    private func lookUpLead() async {
+        let server = model.studioServerGeneration
+        guard !model.agents.isEmpty, leadLookup?.server != server else { return }
+        let candidate: StudioLeadCandidate
+        do {
+            candidate = try await client.lead().map { .profile($0.profile) } ?? .none
+        } catch {
+            candidate = .none
+        }
+        guard !Task.isCancelled, server == model.studioServerGeneration else { return }
+        leadLookup = StudioLeadLookup(server: server, candidate: candidate)
+        reconcileAssignment()
+    }
+
     var body: some View {
         TopicSplit(title: "AI 개발실", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
             content()
         } chat: {
-            StudioWorkspaceChat(model: model, workspace: workspace, push: push, hire: hire)
+            StudioWorkspaceChat(model: model, workspace: workspace, push: push, hire: hire, leadProfile: leadProfile)
         }
         .onAppear { workspace.visible = true }
         .onDisappear { workspace.visible = false }
@@ -61,12 +103,13 @@ struct StudioWorkspace<Content: View>: View {
         }
         .onChange(of: model.agents, initial: true) {
             workspace.agents = model.agents
-            model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
-                                             profiles: model.agents.map(\.profile), preferred: model.profile)
+            reconcileAssignment()
         }
-        .onChange(of: model.studioServerGeneration) {
-            model.studioAssignment.reconcile(serverID: model.studioServerGeneration.uuidString,
-                                             profiles: model.agents.map(\.profile), preferred: model.profile)
+        .onChange(of: model.studioServerGeneration) { reconcileAssignment() }
+        .task(id: leadLookupKey) { await lookUpLead() }
+        // 팀장을 바꾸면 조회 결과도 새 팀장이다(고정 표시가 옮겨 간다).
+        .onChange(of: workspace.pinned) { _, pin in
+            if let pin { leadLookup = StudioLeadLookup(server: model.studioServerGeneration, candidate: .profile(pin.lead.profile)) }
         }
         .task(id: contextKey) {
             await workspace.configure(developer: model.studioAssignment.profile,
@@ -91,12 +134,14 @@ struct StudioWorkspace<Content: View>: View {
     }
 }
 
-/// 오른쪽 채팅 칸: 위 Push 하나, 진행 기록, 입력창 바로 위 오른쪽 완료 처리, 공통 입력창.
+/// 오른쪽 채팅 칸: 위 Push 하나, 세션 탭 줄, 진행 기록, 입력창 바로 위 오른쪽 완료 처리·보관, 공통 입력창.
 struct StudioWorkspaceChat: View {
     @ObservedObject var model: AgentSettingsModel
     let workspace: StudioWorkspaceModel
     let push: any PushReviewClient
     var hire: AgentHireModel? = nil
+    /// 이 서버의 개발팀장. 담당이 팀장이면 이름 옆에 고정 표시가 선다.
+    var leadProfile: String? = nil
     @Local private var pendingDeveloper: String? = nil
     @Local private var requestedHire = false
     @Environment(\.palette) private var palette
@@ -105,19 +150,24 @@ struct StudioWorkspaceChat: View {
         VStack(spacing: 0) {
             header.padding(12)
             Divider()
+            // 주제(작업 공간)의 세션 탭. 이전 서버이거나 탭이 하나뿐이고 새 탭을 만들 수 없으면 없다.
+            if workspace.showsTabs {
+                StudioTabBar(workspace: workspace)
+                Divider()
+            }
             if workspace.readinessNotice != nil {
                 StudioReadinessNotice(workspace: workspace)
                 Divider()
             }
-            // 팀장이 없으면 고용·지정을 권하는 작은 안내(그동안은 Paseo 직접으로 동작한다).
+            // 팀장이 없으면 고용을 권하는 작은 안내(그동안은 Paseo 직접으로 동작한다).
             if workspace.leadSetup != .hidden {
-                StudioLeadSetupNotice(workspace: workspace, agents: model.agents,
+                StudioLeadSetupNotice(workspace: workspace,
                                       hire: hire == nil ? nil : { beginHire() },
                                       designated: { talk(to: $0) })
                 Divider()
             }
-            // Paseo 작업은 흐름 상태 한 줄과 흐름 안내를 채팅 위에 둔다.
-            if let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
+            // Paseo 작업은 흐름 상태 한 줄과 흐름 안내를 채팅 위에 둔다(주 탭만).
+            if workspace.otherTab == nil, let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
                 StudioPaseoFlowHeader(job: job)
                 Divider()
             }
@@ -166,11 +216,23 @@ struct StudioWorkspaceChat: View {
         } message: {
             Text("보내지 않은 초안은 사라져요. 서버의 작업은 그대로 남아요.")
         }
+        .modifier(StudioPinAlert(workspace: workspace, hasLead: leadProfile != nil))
+        .modifier(StudioArchiveAlert(workspace: workspace))
+        // 팀장 고정이 성공하면 담당도 새 팀장으로 바꾼다(보내지 않은 글이 있으면 위 확인을 거친다).
+        .onChange(of: workspace.pinned) { _, pin in
+            if let pin { talk(to: pin.lead) }
+        }
     }
 
     private var developerName: String {
         let profile = model.studioAssignment.profile
         return model.agents.first { $0.profile == profile }?.displayName ?? "개발 담당 선택"
+    }
+
+    /// 담당이 이 서버의 개발팀장인가.
+    private var pinned: Bool {
+        guard let profile = model.studioAssignment.profile else { return false }
+        return profile == leadProfile
     }
 
     private var header: some View {
@@ -180,8 +242,26 @@ struct StudioWorkspaceChat: View {
             }
             Menu {
                 ForEach(model.agents) { agent in
-                    Button(agent.displayName) { chooseDeveloper(agent.profile) }
+                    Button(agent.displayName + (agent.profile == leadProfile ? StudioWorkspaceModel.pinSuffix : "")) {
+                        chooseDeveloper(agent.profile)
+                    }
                 }
+                Divider()
+                Menu("개발팀장으로 고정") {
+                    ForEach(model.agents) { agent in
+                        Button {
+                            if agent.profile != leadProfile { workspace.requestPin(agent.profile) }
+                        } label: {
+                            if agent.profile == leadProfile {
+                                Label(agent.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(agent.displayName)
+                            }
+                        }
+                        .disabled(workspace.leadBusy)
+                    }
+                }
+                .disabled(workspace.leadBusy)
             } label: {
                 Text(developerName).lineLimit(1)
             }
@@ -189,15 +269,25 @@ struct StudioWorkspaceChat: View {
             .disabled(model.agents.isEmpty)
             .accessibilityLabel("개발 담당")
             .accessibilityIdentifier("studio.developer")
-            Spacer(minLength: 4)
-            Button {
-                workspace.openPushReview()
-            } label: {
-                Label("Push", systemImage: "arrow.up.circle")
+            if pinned {
+                Image(systemName: "pin.fill")
+                    .font(.caption).foregroundStyle(palette.accent)
+                    .help("개발팀장으로 고정된 담당이에요")
+                    .accessibilityLabel("개발팀장 고정")
+                    .accessibilityIdentifier("studio.developer.pinned")
             }
-            .disabled(workspace.pushBlocker != nil)
-            .help(workspace.pushBlocker ?? "변경 내용을 검토한 뒤 푸시해요")
-            .accessibilityIdentifier("studio.push")
+            Spacer(minLength: 4)
+            // 푸시는 주 탭에만 있다.
+            if workspace.otherTab == nil {
+                Button {
+                    workspace.openPushReview()
+                } label: {
+                    Label("Push", systemImage: "arrow.up.circle")
+                }
+                .disabled(workspace.pushBlocker != nil)
+                .help(workspace.pushBlocker ?? "변경 내용을 검토한 뒤 푸시해요")
+                .accessibilityIdentifier("studio.push")
+            }
         }
     }
 
@@ -225,10 +315,13 @@ struct StudioWorkspaceChat: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
-            // 세션이 기다리는 질문·권한 요청은 입력창 바로 위에 쌓인다(Paseo 작업만).
-            if let job = workspace.paseoJob, !job.questions.isEmpty {
+            // 세션이 기다리는 질문·권한 요청은 입력창 바로 위에 쌓인다(Paseo 작업만). 다른 탭은 그 세션의 요청이다.
+            if workspace.otherTab != nil {
+                if !workspace.visibleTabQuestions.isEmpty { StudioTabQuestions(workspace: workspace) }
+            } else if let job = workspace.paseoJob, !job.questions.isEmpty {
                 StudioPaseoQuestions(workspace: workspace, job: job)
             }
+            if workspace.composingNewTab { StudioNewTabNotice(workspace: workspace) }
             // 파일 범위는 새 칸이 아니라 입력창 위 이 자리에만 보인다(격리 작업만).
             if workspace.scopeDisplay != nil { StudioScopeCard(workspace: workspace) }
             if let error = workspace.error {
@@ -244,12 +337,16 @@ struct StudioWorkspaceChat: View {
                         .accessibilityIdentifier("studio.topic.resume")
                 }
                 completion
+                archive
             }
             .font(.caption).controlSize(.small)
             Group {
                 // 대화 모드도 같은 공통 입력창이고, 모델·추론·권한 칩만 고를 수 없다.
                 if workspace.chatMode {
                     StudioChatComposer(workspace: workspace)
+                } else if workspace.composingNewTab || workspace.otherTab != nil {
+                    // 다른 탭·새 탭은 글만 보낸다(그 세션 설정 그대로).
+                    StudioTabComposer(workspace: workspace)
                 } else if workspace.paseoJob != nil {
                     // Paseo 작업은 권한 칩을 고르지 않는다(그 서버 Paseo 세션 설정 그대로).
                     StudioPaseoComposer(workspace: workspace)
@@ -257,7 +354,7 @@ struct StudioWorkspaceChat: View {
                     StudioAccessComposer(workspace: workspace)
                 }
             }
-            .id(workspace.selectedID)
+            .id(workspace.textKey)
         }
         // grant 제안 수락 뒤: 기존 공유 라이브러리 부여(일회 동의) 화면을 개발실 안 시트로 연다.
         .sheet(item: Binding(get: { workspace.granting }, set: { workspace.granting = $0 })) { proposal in
@@ -296,6 +393,54 @@ struct StudioWorkspaceChat: View {
         .help(workspace.completionBlocker ?? (completed ? "작업을 다시 열어요" : "작업을 완료로 표시해요"))
         .accessibilityIdentifier("studio.topic.completion")
     }
+
+    private var archive: some View {
+        let archived = workspace.selectedJob?.isArchived == true
+        return Button(archived ? "보관 해제" : "보관 처리", systemImage: archived ? "tray.and.arrow.up" : "archivebox") {
+            Task { await workspace.toggleArchive() }
+        }
+        .disabled(workspace.archiveBlocker != nil)
+        .help(workspace.archiveBlocker ?? (archived ? "보관을 풀고 이어서 할 수 있게 해요" : "작업을 보관해요. Paseo에서도 보관돼요."))
+        .accessibilityIdentifier("studio.topic.archive")
+    }
+}
+
+/// "개발팀장으로 고정" 확인 알림. 팀장이 이미 있으면 이전 팀장 대화의 도구가 꺼진다고 알린다.
+private struct StudioPinAlert: ViewModifier {
+    let workspace: StudioWorkspaceModel
+    let hasLead: Bool
+
+    func body(content: Content) -> some View {
+        let candidate = workspace.pinCandidate
+        content.alert(StudioWorkspaceModel.pinTitle(candidate?.displayName ?? ""), isPresented: Binding(
+            get: { workspace.pinCandidate != nil }, set: { if !$0 { workspace.pinCandidate = nil } })) {
+            Button("바꾸기") {
+                if let profile = candidate?.profile { Task { await workspace.confirmPin(profile) } }
+            }
+            .accessibilityIdentifier("studio.pin.confirm")
+            Button("취소", role: .cancel) { workspace.pinCandidate = nil }
+        } message: {
+            if hasLead { Text(StudioWorkspaceModel.pinWarning) }
+        }
+    }
+}
+
+/// 진행 중인 주제의 보관 확인 알림. 취소하면 아무것도 보내지 않는다.
+private struct StudioArchiveAlert: ViewModifier {
+    let workspace: StudioWorkspaceModel
+
+    func body(content: Content) -> some View {
+        let pending = workspace.archiveConfirmation
+        content.alert("진행 중인 작업을 멈추고 보관할까요?", isPresented: Binding(
+            get: { workspace.archiveConfirmation != nil }, set: { if !$0 { workspace.cancelArchive() } })) {
+            Button("멈추고 보관", role: .destructive) {
+                if let pending { Task { await workspace.confirmArchive(pending) } }
+            }
+            Button("취소", role: .cancel) { workspace.cancelArchive() }
+        } message: {
+            Text("멈춘 실행은 보관 해제해도 다시 이어지지 않아요. 작업 폴더는 지우지 않아요.")
+        }
+    }
 }
 
 /// status의 표시용 항목만 그린다. 대화 원문·경로·자격은 서버가 넣지 않는다.
@@ -305,24 +450,32 @@ struct StudioTimelineView: View {
 
     var body: some View {
         let paseo = workspace.paseoJob
+        let tab = workspace.otherTab
+        let items = tab == nil ? workspace.timeline : workspace.visibleTabTimeline
         // lead 작업은 팀장 대화·진행 알림·접힌 Paseo 메시지를 합친 기록, 다른 Paseo 작업은 v8 그대로다.
-        let rows = paseo.map {
-            $0.isLead ? StudioWorkspaceModel.leadRows(workspace.timeline) : StudioWorkspaceModel.paseoRows(workspace.timeline)
-        } ?? []
+        // 다른 탭은 그 세션의 기록을 Paseo 작업과 같게 그리되 흐름 카드는 없다.
+        let rows: [StudioChatRow] = if tab != nil {
+            StudioWorkspaceModel.paseoRows(items).filter { if case .card = $0 { false } else { true } }
+        } else {
+            paseo.map {
+                $0.isLead ? StudioWorkspaceModel.leadRows(items) : StudioWorkspaceModel.paseoRows(items)
+            } ?? []
+        }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if workspace.timeline.isEmpty {
+                    if items.isEmpty {
                         Text(emptyText).font(.callout).foregroundStyle(palette.dim)
                             .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
                     }
-                    if let paseo {
-                        // Paseo 작업: 메시지 전문·접힌 생각·한 줄 도구 호출·흐름 카드.
-                        StudioPaseoRows(workspace: workspace, job: paseo, rows: rows)
+                    if let job = tab == nil ? paseo : workspace.selectedJob {
+                        // Paseo 작업: 메시지 전문·접힌 생각·한 줄 도구 호출·흐름 카드(주 탭만).
+                        StudioPaseoRows(workspace: workspace, job: job, rows: rows)
                     } else {
-                        ForEach(workspace.timeline) { item($0) }
+                        ForEach(items) { item($0) }
                     }
-                    if let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
+                    // 변경 요약은 주 탭에만 있다.
+                    if tab == nil, let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
                         summary(changes)
                     }
                     Color.clear.frame(height: 1).id("studio-end")
@@ -330,17 +483,18 @@ struct StudioTimelineView: View {
                 .padding(14)
             }
             // 새 줄이 오거나 마지막 줄이 자라면(전문·도구 상태) 맨 아래로 내린다.
-            .onChange(of: growth(rows), initial: true) { _, signature in
+            .onChange(of: growth(items, rows), initial: true) { _, signature in
                 if !signature.isEmpty { proxy.scrollTo("studio-end", anchor: .bottom) }
             }
         }
         .frame(maxHeight: .infinity)
     }
 
-    private func growth(_ rows: [StudioChatRow]) -> String {
-        guard let last = workspace.timeline.last else { return "" }
+    private func growth(_ items: [StudioDevTimelineItem], _ rows: [StudioChatRow]) -> String {
+        guard let last = items.last else { return "" }
         let tail = rows.last?.signature ?? ""
-        return "\(last.seq)|\(tail)|\(workspace.paseoJob?.questions.count ?? 0)"
+        let waiting = workspace.otherTab == nil ? workspace.paseoJob?.questions.count ?? 0 : workspace.visibleTabQuestions.count
+        return "\(workspace.selectedTab ?? "")|\(last.seq)|\(tail)|\(waiting)"
     }
 
     private var emptyText: String {

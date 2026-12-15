@@ -13,7 +13,14 @@ from ..service import NAME, matches
 TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
-            "flow", "flow_options", "question", "lead", "lead_set", "proposal")
+            "flow", "flow_options", "question", "lead", "lead_set", "proposal",
+            "archive", "unarchive", "tab_create", "tab_stop")
+# 보관(archive)된 작업이 받는 명령. 그 밖의 명령은 모두 409다.
+ARCHIVED_COMMANDS = ("status", "unarchive")
+# 탭(세션) 상태와 한 작업이 싣는 탭 수 한도.
+TAB_STATES = ("queued", "running", "waiting", "failed", "unknown")
+TAB_LIMIT = 20
+TAB_ID_LIMIT = 512
 # 개발팀장 지정 명령(작업이 아니라 서버 단위). 작업 판정 없이 모양·프로필만 본다.
 LEAD_COMMANDS = ("lead", "lead_set")
 # message의 선택 필드 to: lead(기본, 팀장에게) 또는 paseo(Paseo 세션에 직접).
@@ -52,9 +59,9 @@ _FIELDS = {
     "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
                {"model", "reasoning", "access"}),
     "list": ({"command", "developer"}, set()),
-    "status": ({"command", "job_id"}, set()),
+    "status": ({"command", "job_id"}, {"tab"}),
     "recheck": ({"command", "job_id"}, set()),
-    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to"}),
+    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to", "tab"}),
     **{name: (_CONTROL, set()) for name in
        ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
     "access": (_CONTROL | {"access"}, set()),
@@ -64,10 +71,14 @@ _FIELDS = {
     "apply": ({"command", "request_id", "job_id", "generation", "files"}, set()),
     "flow": (_CONTROL | {"action", "input"}, set()),
     "flow_options": ({"command", "job_id", "what"}, {"provider"}),
-    "question": (_CONTROL | {"question_id"}, {"answers", "action_id"}),
+    "question": (_CONTROL | {"question_id"}, {"answers", "action_id", "tab"}),
     "lead": ({"command"}, set()),
     "lead_set": ({"command", "request_id", "profile"}, set()),
     "proposal": (_CONTROL | {"proposal_id", "action"}, set()),
+    "archive": (_CONTROL, set()),
+    "unarchive": (_CONTROL, set()),
+    "tab_create": (_CONTROL | {"prompt"}, {"title", "model", "reasoning"}),
+    "tab_stop": (_CONTROL | {"tab"}, set()),
     "push": (set(PUSH_FIELDS), set()),
 }
 # 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
@@ -118,12 +129,28 @@ def capabilities(job: dict) -> list[str]:
 
     개발팀장 작업(mode lead)은 발주 전(세션 없음)에는 팀장 대화 상태로 대화 모드 표를 쓰고, 발주 뒤에는 paseo 작업
     표에 팀장에게 말 걸기(message)를 늘 남긴다. 열린 팀장 제안이 있으면 proposal을 맨 뒤에 더한다.
+
+    보관(archived)된 작업은 status·unarchive뿐이다. 보관되지 않은 작업은 기존 목록 뒤에 archive(푸시 실행·결과 확인
+    중이 아닐 때), tab_create(소유 작업 공간 workspace가 있고 종료·푸시 확인 중이 아닐 때), tab_stop(화면 사전의 tabs가
+    둘 이상일 때)을 이 순서로 붙인다. 기존 이름의 순서는 바꾸지 않는다.
     """
+    if job.get("archived"):
+        return list(ARCHIVED_COMMANDS)
     if job.get("mode") == "chat":
-        return list(_CHAT_BY_STATE.get(job["state"], ("status",)))
-    if job.get("mode") == "lead":
-        return _lead_capabilities(job)
-    return _develop_capabilities(job)
+        result = list(_CHAT_BY_STATE.get(job["state"], ("status",)))
+    elif job.get("mode") == "lead":
+        result = _lead_capabilities(job)
+    else:
+        result = _develop_capabilities(job)
+    checking = job.get("push_state") == "unknown" or bool(job.get("pushing"))
+    if not checking:
+        result.append("archive")
+    if (job.get("mode") != "chat" and job.get("workspace") and not checking
+            and job["state"] not in ("completed", "cancelled")):
+        result.append("tab_create")
+    if len(job.get("tabs") or ()) >= 2:
+        result.append("tab_stop")
+    return result
 
 
 def _develop_capabilities(job: dict) -> list[str]:
@@ -190,6 +217,10 @@ def _shape(command: str, body: dict) -> None:
         require(body["access"] in ACCESS)
     if "to" in body:
         require(body["to"] in MESSAGE_TO)
+    if "tab" in body and (body["tab"] is not None or command == "tab_stop"):
+        # 탭 id는 그 작업의 현재 탭 목록과 대조한다(서비스, 없으면 404). 여기서는 모양만 본다. null은 탭 없음(주 세션)이다.
+        tab = body["tab"]
+        require(isinstance(tab, str) and 0 < len(tab) <= TAB_ID_LIMIT and tab.strip() == tab and "\x00" not in tab)
     if command == "proposal":
         require(matches(body["proposal_id"], IDENTIFIER) and body["action"] in PROPOSAL_ACTIONS)
     if "proposal_sha256" in body:
@@ -285,6 +316,18 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     require(job["server_id"] == caller.server_id, 404)
     require(job["developer"] in caller.profiles, 403)
     chat = job.get("mode") == "chat"
+    # 보관된 작업은 조회와 보관 해제만 받는다(범위·흐름·푸시 명령 포함, 그 밖은 409).
+    require(not job.get("archived") or command in ARCHIVED_COMMANDS, 409)
+    tab = body.get("tab")
+    lead_main = job.get("mode") == "lead" and tab is not None and tab == job.get("session")
+    if tab is not None and command == "message" and (tab != job.get("session") or lead_main):
+        # 주 세션이 아닌 탭(팀장 작업은 주 세션 탭도)에는 글만 보낸다(그 세션 설정 그대로). 멈춤·종료된 작업에는
+        # 보내지 않는다. 팀장 작업의 주 세션 탭은 to paseo와 같은 곳이라 to는 없거나 paseo다.
+        require(all(body.get(k) is None for k in ("model", "reasoning", "access")))
+        require(body.get("to") is None or (lead_main and body["to"] == "paseo"))
+        require(job["state"] not in ("paused", "completed", "cancelled"), 409)
+    if command == "tab_stop":
+        require(tab != job.get("session"), 422)       # 주 세션은 pause로 멈춘다
     if command in SCOPE_COMMANDS:
         # 대화 모드에는 개발 세션·작업 사본이 없다. Paseo 세션을 그대로 쓰는 작업은 파일 범위·격리 실행이 없다.
         require(not chat and job.get("runtime") != "paseo", 409)

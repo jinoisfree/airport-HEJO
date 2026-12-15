@@ -53,9 +53,10 @@ struct TopicResults {
 
     func rows(_ filter: TopicListFilter) -> [TopicRowData] {
         switch filter {
-        case .all: matches
-        case .active: matches.filter { !$0.completed }
-        case .completed: matches.filter(\.completed)
+        case .all: matches.filter { !$0.archived }
+        case .active: matches.filter { !$0.completed && !$0.archived }
+        case .completed: matches.filter { $0.completed && !$0.archived }
+        case .archived: matches.filter(\.archived)
         }
     }
 }

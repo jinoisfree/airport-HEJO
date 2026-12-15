@@ -63,8 +63,19 @@ WORKFLOW_HEADS = (
     "직전 계획 응답은 전달 연관성을", "현재 대화의 상태와 이미 끝낸 작업을 확인하고 사용 한도에 막힌 지점부터",
 )
 WORKFLOW_DELIVERY_MARK = "\n전달 ID: "
-# Paseo 세션 그대로 쓰는 개발 세션의 생성 키 이름공간. 격리 세션(요청 ID 그대로)과 겹치지 않는다.
-_NATIVE_KEY_PREFIX = "hejo-native-"
+# 주제마다 새로 만드는 작업 공간(+주 세션)과 그 작업 공간의 새 탭(세션)의 생성 키 이름공간. 격리 세션(요청 ID
+# 그대로)과 겹치지 않는다.
+_WORKSPACE_KEY_PREFIX = "hejo-workspace-"
+_TAB_KEY_PREFIX = "hejo-tab-"
+# 세션 상태 → 계약 state(jobs.py의 대응표와 같은 값). 그 밖은 unknown.
+TAB_STATES = {"initializing": "queued", "running": "running", "idle": "waiting", "error": "failed"}
+# tabs()가 읽는 세션 수 상한(여러 쪽이어도 여기까지만).
+TABS_READ_LIMIT = 200
+TAB_TITLE_CHARS = 200
+# 보관·해제·작업 공간 생성은 데몬이 실행 중단·정리를 함께 하므로 기본보다 오래 기다린다.
+_SLOW_TIMEOUT = 60.0
+# 보관 취소 뒤 다시 불러오는 닫힌 세션 수 상한(한 주제의 탭 수 한도와 같다).
+_RELOAD_LIMIT = 20
 # 질문(AskUserQuestion) 닫기. Paseo 앱의 질문 양식 닫기와 같은 응답을 보낸다.
 DISMISS_ACTION = {"id": "dismiss", "label": "닫기", "behavior": "deny"}
 _QUESTION_ANSWER_CHARS = 4000
@@ -76,7 +87,8 @@ class PaseoUnavailable(Exception):
     """데몬에 닿지 못했거나 결과를 확인하지 못했다. 메시지에 자격·본문을 넣지 않는다.
 
     code: unavailable | not_configured | endpoint | auth | unsupported | protocol | timeout |
-          not_found | busy | pending | outcome_unknown | conflict | rejected
+          not_found | busy | pending | outcome_unknown | conflict | rejected |
+          refused(보내지 않고 거절: worktree 작업 공간 보관)
     phase: "connect"이면 연결·인사(hello)가 끝나기 전에 실패해 데몬에 어떤 요청도 보내지 않았다(세션 생성 등
            부작용이 없었음이 확실하다). 그 밖은 None(요청을 보낸 뒤일 수 있다).
     """
@@ -100,6 +112,52 @@ def _check_key(name: str, value: str) -> str:
     if not isinstance(value, str) or not 1 <= len(value) <= 512:
         raise ValueError(f"{name} must be 1..512 characters")
     return value
+
+
+def _check_target(target: Any) -> tuple[str, str]:
+    """보관 대상: ("workspace", 작업 공간 id) 또는 ("session", 세션 id)."""
+    if not isinstance(target, tuple) or len(target) != 2:
+        raise ValueError("target must be (kind, id)")
+    kind, tid = target
+    if kind == "session":
+        return kind, _check_agent_id(tid)
+    if kind == "workspace":
+        return kind, _check_key("workspace", tid)
+    raise ValueError("target kind must be workspace or session")
+
+
+def _native_config(*, cwd: str, title: str, model: str | None, reasoning: str | None,
+                   prompt: str, message_id: str) -> dict:
+    """Paseo 앱에서 직접 만든 세션과 같은 조건의 세션 설정(provider, cwd, title, 선택 model·thinkingOptionId만).
+    도구 제한·추가 MCP 서버·시스템 지시·모드는 넣지 않는다. 입력 오류는 연결 전에 ValueError."""
+    _check_key("message_id", message_id)
+    if not isinstance(cwd, str) or not cwd.startswith("/"):
+        raise ValueError("cwd must be an absolute path")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("title must be non-empty")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt must be non-empty")
+    config: dict = {"provider": _policy.SESSION_POLICY["provider"], "cwd": cwd,
+                    "title": title.strip()[:_policy.MAX_TITLE_CHARS]}
+    if model is not None:
+        if not isinstance(model, str) or not model:
+            raise ValueError("model must be a non-empty string")
+        config["model"] = model
+    if reasoning is not None:
+        if not isinstance(reasoning, str) or not reasoning:
+            raise ValueError("reasoning must be a non-empty string")
+        config["thinkingOptionId"] = reasoning
+    return config
+
+
+def _creation_error(error: Any, creation: dict, what: str) -> PaseoUnavailable:
+    """생성 응답의 error·outcomeUnknown → 기존 _create_once와 같은 코드 분류."""
+    text = str(error or "")
+    if "outcome_unknown" in text or creation.get("outcomeUnknown"):
+        return PaseoUnavailable(f"{what} creation outcome is unknown", code="outcome_unknown")
+    if "key_conflict" in text:
+        return PaseoUnavailable(f"request id was used with a different {what} config", code="conflict")
+    return PaseoUnavailable(f"{what} creation failed", code="rejected")
 
 
 class _Connection:
@@ -376,43 +434,260 @@ class PaseoConnector:
             return self._create_once(conn, key, lambda: {"config": config})
         return self._with(run)
 
-    def ensure_native_session(self, request_id: str, *, cwd: str, title: str, model: str | None,
-                              reasoning: str | None, prompt: str, message_id: str) -> dict:
-        """Paseo 앱에서 직접 만든 세션과 같은 조건의 개발 세션. cwd 폴더의 Paseo 작업 공간 안에 만들고
-        첫 요청(prompt)을 함께 보낸다. 도구 제한·추가 MCP 서버·시스템 지시·모드는 넣지 않는다
-        (그 데몬의 기본값과 플러그인이 그대로 붙는다). 같은 request_id는 세션 하나·첫 요청 한 번이다.
-        모델·추론은 생성 설정에 실으며 0.21.1에서 그대로 반영되는 것을 확인했다."""
+    def ensure_workspace_session(self, request_id: str, *, cwd: str, title: str, model: str | None,
+                                 reasoning: str | None, prompt: str, message_id: str) -> dict:
+        """cwd 폴더를 가리키는 **새** Paseo 작업 공간(제목 title)과 그 안의 주 세션을 만들고 첫 요청을 함께 보낸다.
+        세션 설정은 Paseo 앱에서 직접 만든 세션과 같다(_native_config). 같은 request_id는 작업 공간 하나·세션 하나·첫 요청 한 번이다.
+        반환 {"workspace": id, "session": id, "created": bool}. 실패 code는 _create_once와 같은 분류
+        (rejected, pending, outcome_unknown, conflict, not_found)."""
         _check_key("request_id", request_id)
-        _check_key("message_id", message_id)
-        if not isinstance(cwd, str) or not cwd.startswith("/"):
-            raise ValueError("cwd must be an absolute path")
-        if not isinstance(title, str) or not title.strip():
-            raise ValueError("title must be non-empty")
-        if not isinstance(prompt, str) or not prompt.strip():
-            raise ValueError("prompt must be non-empty")
-        config: dict = {"provider": _policy.SESSION_POLICY["provider"], "cwd": cwd,
-                        "title": title.strip()[:_policy.MAX_TITLE_CHARS]}
-        if model is not None:
-            if not isinstance(model, str) or not model:
-                raise ValueError("model must be a non-empty string")
-            config["model"] = model
-        if reasoning is not None:
-            if not isinstance(reasoning, str) or not reasoning:
-                raise ValueError("reasoning must be a non-empty string")
-            config["thinkingOptionId"] = reasoning
-        key = native_key(request_id)
+        config = _native_config(cwd=cwd, title=title, model=model, reasoning=reasoning, prompt=prompt,
+                                message_id=message_id)
+        key = workspace_key(request_id)
+        agent = {"config": config, "initialPrompt": prompt, "clientMessageId": message_id, "labels": {}}
 
         def run(conn: _Connection) -> dict:
-            # 같은 폴더는 같은 작업 공간이다(데몬이 폴더로 중복을 없앤다).
-            p = conn.request({"type": "open_project_request", "cwd": cwd}, "open_project_response")
-            ws = p.get("workspace")
-            workspace_id = ws.get("id") if isinstance(ws, dict) else None
-            if p.get("error") or not isinstance(workspace_id, str) or not workspace_id:
-                raise PaseoUnavailable("workspace open failed", code="rejected")
+            # 1) 같은 키의 생성 기록부터 조회한다.
+            look = conn.request({"type": "creation.subscribe.request", "kind": "workspace", "idempotencyKey": key,
+                                 "subscribe": False}, "creation.subscribe.response")
+            if look.get("error"):
+                raise PaseoUnavailable("creation lookup failed", code="rejected")
+            snap = look.get("snapshot")
+            if isinstance(snap, dict):
+                if snap.get("outcomeUnknown"):
+                    raise PaseoUnavailable("workspace creation outcome is unknown", code="outcome_unknown")
+                if snap.get("phase") == "completed":
+                    wid, aid = snap.get("workspaceId"), snap.get("agentId")
+                    if not (isinstance(wid, str) and wid and isinstance(aid, str) and aid):
+                        raise PaseoUnavailable("workspace creation record lacks ids", code="outcome_unknown")
+                    if self._fetch_agent(conn, _check_agent_id(aid)) is None:
+                        raise PaseoUnavailable("created session no longer exists", code="not_found")
+                    return {"workspace": wid, "session": aid, "created": False}
+                if snap.get("phase") != "failed":
+                    raise PaseoUnavailable("workspace creation is still in progress", code="pending")
+                # 확정 실패: 같은 키로 다시 내면 데몬이 같은 기록으로 재시도한다.
+            # 2) 생성. 폴더로 중복을 없애지 않고 항상 새 작업 공간을 만든다(force·worktree 없음).
+            p = conn.request({"type": "workspace.create.request", "source": {"kind": "directory", "path": cwd},
+                              "title": config["title"], "idempotencyKey": key, "agent": agent},
+                             "workspace.create.response", timeout=max(self._timeout, _SLOW_TIMEOUT))
+            creation = p.get("creation") if isinstance(p.get("creation"), dict) else {}
+            if p.get("error") or creation.get("outcomeUnknown"):
+                raise _creation_error(p.get("error"), creation, "workspace")
+            ws, ag = p.get("workspace"), p.get("agent")
+            wid = ws.get("id") if isinstance(ws, dict) else None
+            aid = ag.get("id") if isinstance(ag, dict) else None
+            if not (isinstance(wid, str) and wid and isinstance(aid, str) and aid):
+                raise PaseoUnavailable("workspace creation returned no workspace or session", code="outcome_unknown")
+            if creation.get("workspaceId") not in (None, wid) or creation.get("agentId") not in (None, aid):
+                raise PaseoUnavailable("workspace creation returned mismatched ids", code="protocol")
+            _check_agent_id(aid)
+            return {"workspace": wid, "session": aid, "created": True}
+        return self._with(run)
+
+    def ensure_tab(self, request_id: str, *, workspace: str, cwd: str, title: str, model: str | None,
+                   reasoning: str | None, prompt: str, message_id: str) -> dict:
+        """작업 공간 workspace 안에 새 세션(탭)을 만들고 첫 요청을 함께 보낸다. 세션 설정은 주 세션과 같다.
+        같은 request_id는 세션 하나·첫 요청 한 번. 반환 {"session": id, "created": bool}."""
+        _check_key("request_id", request_id)
+        _check_key("workspace", workspace)
+        config = _native_config(cwd=cwd, title=title, model=model, reasoning=reasoning, prompt=prompt,
+                                message_id=message_id)
+        key = tab_key(request_id)
+
+        def run(conn: _Connection) -> dict:
             return self._create_once(conn, key, lambda: {
-                "workspaceId": workspace_id, "config": config, "initialPrompt": prompt,
+                "workspaceId": workspace, "config": config, "initialPrompt": prompt,
                 "clientMessageId": message_id, "labels": {}})
         return self._with(run)
+
+    def tabs(self, workspace: str) -> list[dict] | None:
+        """작업 공간의 보관되지 않은 세션(하위 에이전트 제외)을 만든 순서로, TABS_READ_LIMIT개까지.
+        항목 {"id", "title", "state", "pending", "created_at"}. 읽기 실패는 None(예외를 던지지 않는다)."""
+        if not isinstance(workspace, str) or not 1 <= len(workspace) <= 512:
+            return None
+
+        def run(conn: _Connection) -> list[dict]:
+            found: list[dict] = []
+            cursor: str | None = None
+            while len(found) < TABS_READ_LIMIT:
+                req: dict = {"type": "fetch_agents_request",
+                             "filter": {"workspaceId": workspace, "excludeSubagents": True, "includeArchived": False},
+                             "sort": [{"key": "created_at", "direction": "asc"}],
+                             "page": {"limit": TABS_READ_LIMIT}}
+                if cursor:
+                    req["page"]["cursor"] = cursor
+                p = conn.request(req, "fetch_agents_response")
+                entries = p.get("entries")
+                if not isinstance(entries, list):
+                    raise PaseoUnavailable("agent list is malformed", code="protocol")
+                for e in entries:
+                    agent = e.get("agent") if isinstance(e, dict) else None
+                    if not isinstance(agent, dict) or not isinstance(agent.get("id"), str):
+                        continue
+                    if agent.get("archivedAt"):
+                        continue
+                    if agent.get("workspaceId") not in (None, workspace):
+                        continue
+                    found.append(agent)
+                info = p.get("pageInfo") if isinstance(p.get("pageInfo"), dict) else {}
+                nxt = info.get("nextCursor")
+                if not info.get("hasMore") or not isinstance(nxt, str) or not nxt or nxt == cursor:
+                    break
+                cursor = nxt
+            seen: set[str] = set()
+            out = []
+            for agent in found:
+                if agent["id"] in seen:
+                    continue
+                seen.add(agent["id"])
+                out.append(agent)
+            out.sort(key=lambda a: str(a.get("createdAt") or ""))   # 안정 정렬: 같은 시각은 받은 순서
+            return [_tab_of(a) for a in out[:TABS_READ_LIMIT]]
+        try:
+            return self._with(run)
+        except PaseoUnavailable:
+            return None
+
+    # ---- 보관 ----
+    @staticmethod
+    def _fetch_workspace(conn: _Connection, workspace: str) -> dict | None:
+        p = conn.request({"type": "fetch_workspace_request", "workspaceId": workspace}, "fetch_workspace_response")
+        if p.get("error"):
+            raise PaseoUnavailable("workspace lookup failed", code="rejected")
+        ws = p.get("workspace")
+        return ws if isinstance(ws, dict) else None
+
+    @staticmethod
+    def _in_archive_list(conn: _Connection, workspace: str) -> bool:
+        p = conn.request({"type": "workspace.archive.list.request", "workspaceId": workspace, "limit": 1},
+                         "workspace.archive.list.response")
+        rows = p.get("workspaces")
+        return isinstance(rows, list) and any(isinstance(w, dict) and w.get("workspaceId") == workspace for w in rows)
+
+    def _workspace_state(self, conn: _Connection, workspace: str) -> tuple[bool | None, dict | None]:
+        """(보관 여부, 살아 있는 작업 공간 정보). 살아 있고 보관 진행 중이 아니면 False, 보관 목록에 있으면 True,
+        어느 쪽도 아니면 None."""
+        ws = self._fetch_workspace(conn, workspace)
+        if ws is not None and not ws.get("archivingAt"):
+            return False, ws
+        return (True if self._in_archive_list(conn, workspace) else None), ws
+
+    def _archived_one(self, conn: _Connection, kind: str, tid: str) -> bool | None:
+        if kind == "session":
+            agent = self._fetch_agent(conn, tid)
+            return None if agent is None else bool(agent.get("archivedAt"))
+        return self._workspace_state(conn, tid)[0]
+
+    def archived_of(self, targets: Any) -> dict:
+        """대상마다 보관 여부(True/False/None). 연결 하나로 읽는다. 대상 하나의 읽기 실패는 그 대상만 None,
+        연결이 안 되면 전부 None. 키는 받은 target 그대로."""
+        targets = list(targets)
+        out: dict = {}
+        checked: list[tuple[Any, str, str]] = []
+        for t in targets:
+            try:
+                out[t] = None
+            except TypeError:       # 해시할 수 없는 대상은 결과에 넣을 수 없다
+                continue
+            try:
+                kind, tid = _check_target(t)
+            except ValueError:
+                continue
+            checked.append((t, kind, tid))
+        if not checked:
+            return out
+
+        def run(conn: _Connection) -> None:
+            for t, kind, tid in checked:
+                try:
+                    out[t] = self._archived_one(conn, kind, tid)
+                except PaseoUnavailable as exc:
+                    out[t] = None
+                    if exc.code in ("timeout", "unavailable", "protocol"):
+                        return      # 연결이 끊겼거나 응답이 없다: 나머지도 None으로 둔다
+        try:
+            self._with(run)
+        except PaseoUnavailable:
+            for t, _, _ in checked:
+                out[t] = None
+        return out
+
+    def archive(self, target: tuple[str, str]) -> None:
+        """대상을 보관한다. 이미 보관됐으면 아무 요청도 보내지 않는다. 작업 공간 보관에는 force를 넣지 않고,
+        worktree 종류면 보내지 않고 code refused. 실패는 PaseoUnavailable."""
+        kind, tid = _check_target(target)
+
+        def run(conn: _Connection) -> None:
+            if kind == "session":
+                agent = self._fetch_agent(conn, tid)
+                if agent is None:
+                    raise PaseoUnavailable("session not found", code="not_found")
+                if agent.get("archivedAt"):
+                    return
+                conn.request({"type": "archive_agent_request", "agentId": tid}, "agent_archived",
+                             timeout=max(self._timeout, _SLOW_TIMEOUT))
+                return
+            state, ws = self._workspace_state(conn, tid)
+            if state is True:
+                return
+            if state is None:
+                raise PaseoUnavailable("workspace not found", code="busy" if ws is not None else "not_found")
+            if ws.get("workspaceKind") == "worktree":
+                raise PaseoUnavailable("worktree workspaces are not archived", code="refused")
+            p = conn.request({"type": "archive_workspace_request", "workspaceId": tid}, "archive_workspace_response",
+                             timeout=max(self._timeout, _SLOW_TIMEOUT))
+            if p.get("error") or p.get("canceled"):
+                raise PaseoUnavailable("workspace archive failed", code="rejected")
+        self._with(run)
+
+    def unarchive(self, target: tuple[str, str]) -> None:
+        """보관을 푼다. 보관되지 않았으면 아무 요청도 보내지 않는다. 세션은 다시 불러오기(refresh)로 풀며
+        실행 중인 세션을 멈추므로 보관된 세션에만 보낸다. 실패는 PaseoUnavailable."""
+        kind, tid = _check_target(target)
+
+        def run(conn: _Connection) -> None:
+            if kind == "session":
+                agent = self._fetch_agent(conn, tid)
+                if agent is None:
+                    raise PaseoUnavailable("session not found", code="not_found")
+                if not agent.get("archivedAt"):
+                    return
+                conn.request({"type": "refresh_agent_request", "agentId": tid}, "status",
+                             timeout=max(self._timeout, _SLOW_TIMEOUT),
+                             match=lambda p: p.get("status") == "agent_refreshed")
+                return
+            state, ws = self._workspace_state(conn, tid)
+            if state is False:
+                return
+            if state is None:
+                raise PaseoUnavailable("workspace not found", code="busy" if ws is not None else "not_found")
+            p = conn.request({"type": "workspace.archive.undo.request", "workspaceId": tid},
+                             "workspace.archive.undo.response", timeout=max(self._timeout, _SLOW_TIMEOUT))
+            if p.get("accepted") is not True:
+                raise PaseoUnavailable("workspace unarchive rejected", code="rejected")
+            self._reload_closed(conn, tid)
+        self._with(run)
+
+    def _reload_closed(self, conn: _Connection, workspace: str) -> None:
+        """보관 취소로 돌아온 세션은 닫힌(closed) 채라 상태를 알 수 없다(0.21.1 실측). 닫힌 세션만 다시 불러와 유휴로
+        돌린다(실행 중인 세션에는 보내지 않는다). 보관은 이미 풀렸으므로 여기서의 실패는 무시한다(다음에 그 세션에
+        글을 보내면 Paseo가 불러온다)."""
+        try:
+            p = conn.request({"type": "fetch_agents_request",
+                              "filter": {"workspaceId": workspace, "excludeSubagents": True, "includeArchived": False},
+                              "page": {"limit": _RELOAD_LIMIT}}, "fetch_agents_response")
+            entries = p.get("entries") if isinstance(p.get("entries"), list) else []
+            for e in entries[:_RELOAD_LIMIT]:
+                agent = e.get("agent") if isinstance(e, dict) else None
+                if not isinstance(agent, dict) or agent.get("status") != "closed" or agent.get("archivedAt"):
+                    continue
+                if not isinstance(agent.get("id"), str) or agent.get("workspaceId") not in (None, workspace):
+                    continue
+                conn.request({"type": "refresh_agent_request", "agentId": agent["id"]}, "status",
+                             timeout=max(self._timeout, _SLOW_TIMEOUT),
+                             match=lambda r: r.get("status") == "agent_refreshed")
+        except PaseoUnavailable:
+            return
 
     def _create_once(self, conn: _Connection, key: str, body: Callable[[], dict]) -> dict:
         # 1) 같은 키의 생성 기록부터 조회한다(재시작 뒤에도 데몬이 디스크에 남긴다).
@@ -531,10 +806,11 @@ class PaseoConnector:
             agent = self._fetch_agent(conn, session)
             if agent is None:
                 return {"exists": False, "status": "missing", "model": None, "reasoning": None,
-                        "usage": None, "compacting": False}
+                        "usage": None, "compacting": False, "archived": None}
             reasoning = agent.get("effectiveThinkingOptionId") or agent.get("thinkingOptionId")
             return {
                 "exists": True,
+                "archived": bool(agent.get("archivedAt")),
                 "status": str(agent.get("status") or "unknown"),
                 "model": agent.get("model") if isinstance(agent.get("model"), str) else None,
                 "reasoning": reasoning if isinstance(reasoning, str) else None,
@@ -840,9 +1116,26 @@ def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
     return out
 
 
-def native_key(request_id: str) -> str:
-    """Paseo 세션 그대로 쓰는 개발 세션의 생성 키. 요청 ID 길이와 무관하게 512자 안이다."""
-    return _NATIVE_KEY_PREFIX + hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+def workspace_key(request_id: str) -> str:
+    """주제마다 새로 만드는 작업 공간(+주 세션)의 생성 키. tab_key·격리 세션 키와 겹치지 않는다."""
+    return _WORKSPACE_KEY_PREFIX + hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+
+
+def tab_key(request_id: str) -> str:
+    """작업 공간에 새 탭(세션)을 만드는 생성 키. workspace_key·격리 세션 키와 겹치지 않는다."""
+    return _TAB_KEY_PREFIX + hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+
+
+def _tab_of(agent: dict) -> dict:
+    title = agent.get("title")
+    created = agent.get("createdAt")
+    return {
+        "id": agent["id"],
+        "title": " ".join(title.split())[:TAB_TITLE_CHARS] if isinstance(title, str) else "",
+        "state": TAB_STATES.get(agent.get("status"), "unknown") if isinstance(agent.get("status"), str) else "unknown",
+        "pending": len(pending_of(agent)),
+        "created_at": created if isinstance(created, str) and created else None,
+    }
 
 
 def _plan_workflow(output: Any, session: str) -> dict | None:

@@ -8,7 +8,7 @@ import secrets
 import pytest
 
 from hejo_app.studio.paseo import PaseoConnector, PaseoUnavailable
-from hejo_app.studio.paseo.connector import FLOW_METHODS, TEXT_CHARS, native_key, safe_rpc_message
+from hejo_app.studio.paseo.connector import FLOW_METHODS, TEXT_CHARS, safe_rpc_message
 from paseo_fake_daemon import FakeDaemon
 
 RUNNING = [{"id": "role-workflow", "path": "/p", "enabled": True, "status": "running"}]
@@ -39,122 +39,12 @@ def conn(home, daemon):
     return PaseoConnector(home, daemon.endpoint, timeout=3.0)
 
 
-def _native(c, rid="req-n1", **kw):
-    args = dict(cwd="/work/tool", title="엑셀 분석 도구", model="opus", reasoning="high",
-                prompt="엑셀 파일을 분석하는 도구를 만들어 줘", message_id="msg-1")
-    args.update(kw)
-    return c.ensure_native_session(rid, **args)
-
-
-def _creates(daemon):
-    return [r for r in daemon.requests if r["type"] == "agent.create.request"]
-
-
 # ---- hello ----
 def test_hello_advertises_plugin_timeline_items(conn, daemon):
     conn.catalog()
     caps = daemon.hellos[-1]["capabilities"]
     assert caps["plugin_timeline_items"] is True and caps["timeline_notifications"] is True
     assert "frame_codecs" not in caps and "binary_chunking_v1" not in caps
-
-
-# ---- 세션 생성 ----
-def test_native_session_request_shape(conn, daemon):
-    out = _native(conn)
-    assert out["created"] is True
-    types = daemon.types()
-    assert types.index("open_project_request") < types.index("creation.subscribe.request") \
-        < types.index("agent.create.request")
-    opened = [r for r in daemon.requests if r["type"] == "open_project_request"][0]
-    assert opened["cwd"] == "/work/tool"
-    req = _creates(daemon)[0]
-    assert req["workspaceId"] == daemon.workspaces["/work/tool"]
-    assert req["idempotencyKey"] == native_key("req-n1") and req["idempotencyKey"] != "req-n1"
-    assert req["initialPrompt"] == "엑셀 파일을 분석하는 도구를 만들어 줘"
-    assert req["clientMessageId"] == "msg-1" and req["labels"] == {}
-    assert req["config"] == {"provider": "claude", "cwd": "/work/tool", "title": "엑셀 분석 도구",
-                             "model": "opus", "thinkingOptionId": "high"}
-    for banned in ("toolPolicy", "mcpServers", "systemPrompt", "modeId", "providerOptions"):
-        assert banned not in req["config"] and banned not in req
-    assert daemon.agents[out["session"]]["workspaceId"] == req["workspaceId"]
-    assert daemon.delivered == [{"agentId": out["session"], "text": req["initialPrompt"], "messageId": "msg-1"}]
-
-
-def test_native_without_model_or_reasoning(conn, daemon):
-    _native(conn, model=None, reasoning=None)
-    cfg = _creates(daemon)[0]["config"]
-    assert "model" not in cfg and "thinkingOptionId" not in cfg
-    assert "set_agent_model_request" not in daemon.types()
-
-
-def test_native_same_request_twice_one_session_one_prompt(conn, daemon):
-    a = _native(conn)
-    b = _native(conn)
-    assert a["session"] == b["session"] and a["created"] is True and b["created"] is False
-    assert len(daemon.agents) == 1 and len(daemon.delivered) == 1
-    assert len(_creates(daemon)) == 1
-    assert len(set(daemon.workspaces.values())) == 1
-
-
-def test_native_same_folder_same_workspace(conn, daemon):
-    _native(conn, rid="a")
-    _native(conn, rid="b", message_id="msg-2")
-    creates = _creates(daemon)
-    assert len(creates) == 2 and creates[0]["workspaceId"] == creates[1]["workspaceId"]
-
-
-def test_native_key_namespace_differs_from_isolated(conn, daemon):
-    _native(conn, rid="req-x")
-    assert "req-x" not in daemon.creations and native_key("req-x") in daemon.creations
-    assert len(native_key("r" * 512)) <= 512
-
-
-def test_native_lost_response_then_retry(conn, daemon):
-    daemon.drop_response["agent.create.request"] = 1
-    with pytest.raises(PaseoUnavailable):
-        _native(conn)
-    again = _native(conn)
-    assert again == {"session": next(iter(daemon.agents)), "created": False}
-    assert len(_creates(daemon)) == 1 and len(daemon.delivered) == 1
-
-
-@pytest.mark.parametrize("snap,code", [
-    ({"phase": "failed", "agentId": "3b7f6e2e-0000-4000-8000-000000000001", "outcomeUnknown": True,
-      "error": "agent_request_outcome_unknown"}, "outcome_unknown"),
-    ({"phase": "accepted", "agentId": None, "error": None}, "pending"),
-])
-def test_native_lookup_blocks_recreate(conn, daemon, snap, code):
-    key = native_key("req-n1")
-    daemon.creations[key] = {"fingerprint": "x", "snapshot": dict(snap, kind="agent", idempotencyKey=key,
-                                                                  revision=1, workspaceId=None)}
-    with pytest.raises(PaseoUnavailable) as exc:
-        _native(conn)
-    assert exc.value.code == code
-    assert "agent.create.request" not in daemon.types()
-
-
-def test_native_completed_but_gone(conn, daemon):
-    out = _native(conn)
-    del daemon.agents[out["session"]]
-    with pytest.raises(PaseoUnavailable) as exc:
-        _native(conn)
-    assert exc.value.code == "not_found"
-
-
-def test_native_key_conflict(conn, daemon):
-    _native(conn)
-    daemon.creations[native_key("req-n1")]["snapshot"]["phase"] = "failed"
-    with pytest.raises(PaseoUnavailable) as exc:
-        _native(conn, prompt="다른 첫 요청")
-    assert exc.value.code == "conflict"
-
-
-@pytest.mark.parametrize("kw", [dict(cwd="relative"), dict(title=" "), dict(prompt=""), dict(message_id=""),
-                                dict(model=""), dict(reasoning="")])
-def test_native_validates_before_connecting(conn, daemon, kw):
-    with pytest.raises(ValueError):
-        _native(conn, **kw)
-    assert daemon.requests == []
 
 
 # ---- 흐름 상태 ----
