@@ -13,7 +13,7 @@ HEJO. 터미널 앱이 부르는 Hermes 대시보드 플러그인이다. 프로�
 
 ```
 plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/plugins/hejo_app/ 로 복사(또는 링크)한다
-  plugin.yaml, __init__.py    에이전트 쪽에 등록할 것이 없는 API 전용 플러그인(빈 register)
+  plugin.yaml, __init__.py    register(ctx): 공용 서식 스킬과 도구 hejo_studio·hejo_devroom·hejo_finance 등록(provides_tools)
   dashboard/
     manifest.json             name=hejo_app, api=plugin_api.py (화면 탭 없음)
     plugin_api.py             로더가 단독 모듈로 읽는 파일. 플러그인 루트를 sys.path에 넣고 hejo_app.api의 router를 내놓는다
@@ -35,6 +35,12 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     gateway_frames.py         hermes-gateway-v1 이벤트 ↔ TurnEvent 변환(순수 함수)
     customer_channel.py       고객 채널(10단계): 연결 프로필의 Hermes 고객 세션 발견 → 주제, 카드·글 가져오기, 5초 주기 작업
     format_guide.py           직원 답 서식 안내(10단계 추가 7): 첫 전달 안내 문구·`format_guide` 설정·표시 열
+    finance.py finance_*.py   개인 가계부(계약 17절). `finance.command`가 화면(`POST /finance`)과 도구가 함께 쓰는 단일 장부 경로
+    finance_lead.py           금융 총괄 지정(chat_state·chat_assign), 툴셋 hejo_finance 켜기·끄기
+    finance_space.py          내장 금융 공간(`projects.kind = 'finance'` 한 행): 자동 생성, 구성원·담당이 지정을 따라감
+    finance_tool.py           금융 총괄 도구 hejo_finance(신원 확인 → `finance.command`, 제외 명령 거절)
+    finance_changes.py        도구로 한 장부 변경의 기록과 되돌리기(금융 DB 키 `finance_changes`)
+    finance_guide.py          금융 주제 전달의 역할 안내와 화면 맥락(`finance_context`)
     skills/format/SKILL.md    공용 서식 스킬(`hejo_app:format`). 루트 `__init__.py`의 `register(ctx)`가 `ctx.register_skill`로 등록
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
@@ -93,6 +99,20 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests
   `Store._ensure_format_guide_sent_at`)에 Hermes가 턴을 받은 뒤(첫 이벤트) 시각을 적고, `POST …/compress`가 `compressed: true`면 지운다. Hermes가 턴 도중 자동으로 압축하는 것은 알 수 없다.
 - 서버 설정 `format_guide`(기본 true)는 `meta`의 `format_guide`("1"·"0")이고 `GET·PUT /settings`가 읽고 쓴다(PUT은 부분 저장, 불리언이 아니면 400 `invalid_value`).
 - 실제 Hermes 라이브러리로 스킬 조회를 보려면 `HEJO_HERMES_AGENT_DIR`(Hermes 소스 루트)를 주고 `uv run --directory plugin --with pytest --with ruamel.yaml --with pyyaml ...`로 돌린다(없으면 건너뜀).
+
+## 금융 총괄 대화 동작 요약
+
+- 금융 창의 대화는 일반 채팅 경로 그대로다. 주제는 내장 금융 공간(`projects.kind = 'finance'`, 이름 "금융", id는 `meta`의 `finance_project_id`)에
+  생긴다. 이 행은 `POST /finance`의 chat_state·chat_assign이 처음 불릴 때 하나만 만들고, `GET /projects` 목록에 나오지 않으며 수정·삭제·구성원·
+  담당·고객 채널 경로는 400이다. 금융 전용 채팅 구현과 금융 전용 API 키 경로는 없다.
+- 금융 총괄 지정의 원본은 금융 DB의 키 `finance_chat`(`profile`·`revision`, 옛 대화 기록 값은 그대로 둔다)이다. 지정하면 그 직원이 금융 공간의
+  유일한 구성원이자 담당이 되고 툴셋 `hejo_finance`가 켜진다. 바꾸거나 해제하면 이전 직원에게서 끈다. chat_state의 `tool`은 Hermes의 툴셋 목록에
+  `hejo_finance`가 보이면(플러그인 도구가 등록되고 툴셋을 켜고 끌 수 있으면) `ready`다.
+- 도구 `hejo_finance`(루트 `register(ctx)`가 `register_tool`로 등록)는 호출 프로필이 지금의 금융 총괄이고 핸들러의 `session_id`가 금융 공간 주제의
+  그 직원 세션일 때만 `finance.command`로 넘긴다. 기기 키·파일 가져오기·가상 수신·`chat_*`는 거절한다. 도구로 장부가 실제로 바뀌면 같은 금융 DB
+  트랜잭션에서 변경 기록 한 건(`finance_changes`, 판 번호 계산에서 제외)을 남긴다. 최근 20건만 되돌릴 수 있고 기록은 200건까지 둔다.
+- 금융 주제의 (주제, 직원) 세션 첫 전달에는 금융 역할 안내(`topic_sessions.finance_guide_sent_at`)가, 화면 맥락(`finance_context`, `messages.finance_context`)이
+  있는 글의 전달에는 `[금융 화면]` 한 줄이 맥락 블록 앞에 붙는다. 둘 다 저장 메시지·이벤트에는 나타나지 않는다.
 
 ## 기준 Hermes와 업데이트 전 검사
 

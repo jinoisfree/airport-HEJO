@@ -65,11 +65,11 @@ def _svc():
 @router.post("/finance")
 async def finance(request: Request):
     from .finance import command
-    from .finance_ai import FinanceAI
+    from .finance_lead import FinanceLead
 
     svc = _svc()
     try:
-        result = await command(svc.store, svc.runner, await _body(request), ai=FinanceAI(svc.admin))
+        result = await command(svc.store, svc.runner, await _body(request), lead=FinanceLead(svc))
     except ValueError:
         raise errors.invalid_request("가계부 입력값과 거래 상태를 확인해 주세요.") from None
     return JSONResponse({"rows": result})

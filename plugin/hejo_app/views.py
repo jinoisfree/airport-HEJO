@@ -184,6 +184,7 @@ class Views:
             "name": row["name"],
             "description": row["description"],
             "workspace_path": row["workspace_path"] or "",
+            "kind": row["kind"],
             "lead_profile": row["lead_profile"],
             "customer_channel": (
                 {**json.loads(row["customer_channel"]), "connected_at": row["customer_connected_at"]} if row["customer_channel"] else None

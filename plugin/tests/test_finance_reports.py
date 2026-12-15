@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from fake_hermes import FakeHermes
-from hejo_app import finance_chat_runner, finance_reports
+from hejo_app import finance_reports
 
 NOW = datetime.fromisoformat("2026-04-01T16:00:00Z")  # 한국 목요일 새벽
 
@@ -53,8 +53,8 @@ def test_configured_profile_uses_local_analysis_only():
 
 @pytest.mark.parametrize("profile", ["", "nova"])
 def test_assets_and_monthly_cash_flow_stay_local(profile, monkeypatch):
-    analyzer = AsyncMock(wraps=finance_chat_runner.report)
-    monkeypatch.setattr(finance_chat_runner, "report", analyzer)
+    analyzer = AsyncMock(wraps=finance_reports.analyze)
+    monkeypatch.setattr(finance_reports, "analyze", analyzer)
     runner = FakeHermes.with_team()
     assets = dict(month="2026-04", assets="8900", debt="9000", net="-100", points="1234",
                   inflow="7654", outflow="5432", spending="1357", due="2345", name="비공개계좌",
@@ -83,7 +83,7 @@ def test_round_once_after_currency_conversion():
 
 def test_empty_analysis_preserves_aggregate_without_external_fallback(monkeypatch):
     runner = FakeHermes.with_team()
-    monkeypatch.setattr(finance_chat_runner, "report", AsyncMock(return_value="  "))
+    monkeypatch.setattr(finance_reports, "analyze", AsyncMock(return_value="  "))
     row = report(runner, [purchase(NOW.isoformat(), 500)], "nova")
     assert row["status"] == "failed" and "500원" in row["text"]
     assert not runner.calls

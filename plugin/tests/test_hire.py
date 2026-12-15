@@ -31,11 +31,11 @@ def test_six_templates_and_dev_lead_matches_contract_example():
 
 
 def test_plugin_toolsets_come_from_plugin_manifest(tmp_path):
-    assert {"hejo_studio", "hejo_devroom"} <= plugin_toolsets()
+    assert {"hejo_studio", "hejo_devroom", "hejo_finance"} <= plugin_toolsets()
     manifest = tmp_path / "plugin.yaml"
     manifest.write_text('name: x\nprovides_tools:\n  - "alpha"\n  - beta\n# 주석\nother:\n  - gamma\n', encoding="utf-8")
     assert plugin_toolsets(manifest) == {"alpha", "beta"}
-    assert plugin_toolsets(tmp_path / "missing.yaml") == {"hejo_studio", "hejo_devroom"}
+    assert plugin_toolsets(tmp_path / "missing.yaml") == {"hejo_studio", "hejo_devroom", "hejo_finance"}
 
 
 def test_plugin_toolset_is_configured_when_hermes_lists_it():

@@ -1,12 +1,12 @@
 """계약 17절. 거래 원문과 자유 입력 필드는 집계 단계 밖으로 내보내지 않는다."""
 
+import re
 import secrets
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from statistics import median
 
-from . import finance_chat_runner
 from .finance_parser import MINOR_DIGITS
 from .finance_summary import money, rounded
 
@@ -98,7 +98,21 @@ def _asset_text(summary: dict[str, str]) -> str:
     )
 
 
-# 기존 호출부의 runner 인자는 호환용이다. 금융 집계는 일반 세션에 전달하지 않는다.
+async def analyze(text: str) -> str:
+    """결산 집계에서 검토할 항목을 찾는다. 원본 문자열은 반환하지 않는다."""
+    notes = []
+    if re.search(r"^월 예산 [0-9,]+원 · 초과 ", text, re.MULTILINE):
+        notes.append("월 예산을 초과했어요.")
+    if re.search(r"^이상 지출 후보 [1-9][0-9]*건 ", text, re.MULTILINE):
+        notes.append("평소보다 큰 승인 금액을 확인해 보세요.")
+    if re.search(r"반복 결제 후보 [1-9][0-9]*건$", text, re.MULTILINE):
+        notes.append("반복 결제 후보가 정기 결제인지 확인해 보세요.")
+    if not notes:
+        return "집계에 표시된 예산 초과나 이상 지출·반복 결제 후보가 없어요."
+    return " ".join(notes)
+
+
+# 기존 호출부의 runner 인자는 호환용이다. 결산은 로컬 집계만 쓰고 직원 세션에 전달하지 않는다.
 async def generate(runner, transactions: list[dict], profile: str, period: str,
                    now: datetime, budget: str, *, assets: dict[str, str] | None = None) -> dict[str, str]:
     now = now.astimezone(_KST)
@@ -109,7 +123,7 @@ async def generate(runner, transactions: list[dict], profile: str, period: str,
     key = secrets.token_hex(16)
     status = "local"
     if profile:
-        analysis = (await finance_chat_runner.report(spending)).strip()
+        analysis = (await analyze(spending)).strip()
         status = "analyzed" if analysis else "failed"
         text += "\n\n로컬 분석\n" + analysis if analysis else "\n\n로컬 분석 결과가 없습니다."
     return dict(type="report", id=key, period=period, created_at=now.isoformat(),

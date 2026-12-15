@@ -268,6 +268,17 @@ def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
     return current.service.studio.dispatch(profile, session_id, args)
 
 
+def dispatch_finance(profile: str, session_id: str, args: dict) -> str:
+    """금융 총괄 도구 hejo_finance. 같은 프로세스의 실행 환경(같은 저장소·장부)만 쓴다(별도 DB를 열지 않는다)."""
+    from .finance_tool import UNAVAILABLE, FinanceOps, refuse
+
+    with _lock:
+        current = _current
+    if current is None:
+        return refuse(UNAVAILABLE)
+    return FinanceOps(current.store, current.runner).handle(profile, session_id, args)
+
+
 def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
     """개발팀장 도구 hejo_devroom. 같은 프로세스의 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
     from . import errors

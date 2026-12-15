@@ -77,11 +77,11 @@ def load_templates(path: Path | None = None) -> dict[str, RoleTemplate]:
     return result
 
 
-# -- 플러그인이 제공하는 툴셋(hejo_studio, hejo_devroom) ------------------------------------------------------------
+# -- 플러그인이 제공하는 툴셋(hejo_studio, hejo_devroom, hejo_finance) ---------------------------------------------
 # 이 툴셋들은 Hermes 기본 툴셋이 아니라 이 플러그인이 register_tool로 등록한다. 연결할 외부 서비스가 없으므로
 # Hermes 목록에 보이기만 하면 연결된 것(configured)으로 본다. Hermes 목록에 없으면(플러그인이 아직 안 올라왔거나
 # 등록 실패) 켤 수 없으므로 다른 툴셋처럼 `toolsets_unavailable`이다.
-_FALLBACK_PLUGIN_TOOLSETS = ("hejo_studio", "hejo_devroom")
+_FALLBACK_PLUGIN_TOOLSETS = ("hejo_studio", "hejo_devroom", "hejo_finance")
 
 
 def plugin_toolsets(manifest: Path | None = None) -> frozenset[str]:
