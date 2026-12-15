@@ -109,6 +109,98 @@ struct ErrorMappingTests {
         guard case .http(418, _)? = other else { Issue.record("\(String(describing: other))"); return }
     }
 
+    static func unsupportedText(_ status: Int) -> String {
+        "서버가 이 기능을 아직 지원하지 않아요(HTTP \(status)). 서버의 Hermes와 hejo_app 플러그인을 최신으로 업데이트해 주세요."
+    }
+
+    @Test("코드 없는 404·405는 서버 미지원이고 새 안내 문구를 낸다(detail 내용·빈 본문 무관)", arguments: [
+        (404, "{\"detail\":\"Not Found\"}"), (404, ""), (404, "{\"detail\":\"Session not found\"}"),
+        (405, "{\"detail\":\"Method Not Allowed\"}"), (405, ""),
+    ])
+    func unsupportedByServer(status: Int, body: String) async {
+        let outcome: MockOutcome = body.isEmpty ? .response(status: status) : .json(status, body)
+        let (error, count) = await thrown(outcome)
+        #expect(count == 1)
+        guard let error, case .http(let got, let m) = error else { Issue.record("\(String(describing: error))"); return }
+        #expect(got == status)
+        #expect(m.code == nil)
+        #expect(error.isUnsupportedByServer)
+        #expect(error.description == Self.unsupportedText(status))
+    }
+
+    @Test("Plugin not found 404는 서버 미지원이 아니라 pluginNotEnabled이고 기존 문구 그대로다")
+    func pluginNotFoundIsNotUnsupported() async {
+        let (error, _) = await thrown(.json(404, "{\"detail\":\"Plugin not found\"}"))
+        #expect(error == .pluginNotEnabled)
+        #expect(error?.isUnsupportedByServer == false)
+        #expect(error?.description == "hejo_app 플러그인이 켜져 있지 않습니다")
+    }
+
+    @Test("고유 코드 404(profile_not_found·avatar_not_found)는 notFound이고 서버가 준 문구 그대로다", arguments: [
+        ("profile_not_found", NotFoundResource.profile), ("avatar_not_found", .avatar),
+    ])
+    func codedNotFoundIsNotUnsupported(code: String, resource: NotFoundResource) async {
+        let (error, _) = await thrown(.json(404, "{\"error\":{\"code\":\"\(code)\",\"message\":\"m\"}}"))
+        guard let error, case .notFound(let got, _) = error else { Issue.record("\(String(describing: error))"); return }
+        #expect(got == resource)
+        #expect(!error.isUnsupportedByServer)
+        #expect(error.description == "m")
+    }
+
+    @Test("표에 없는 고유 코드 404는 http(404)로 남지만 서버 미지원이 아니고 기존 문구 그대로다")
+    func unknownCodedNotFoundIsNotUnsupported() async {
+        let (error, _) = await thrown(.json(404, "{\"error\":{\"code\":\"future_not_found\",\"message\":\"m\"}}"))
+        guard let error, case .http(404, let m) = error else { Issue.record("\(String(describing: error))"); return }
+        #expect(m.code == "future_not_found")
+        #expect(!error.isUnsupportedByServer)
+        #expect(error.description == "HTTP 404: m")
+    }
+
+    @Test("문자열 error가 있는 404는 http(404)로 남지만 서버 미지원이 아니고 기존 문구 그대로다")
+    func stringErrorNotFoundIsNotUnsupported() async {
+        let (error, _) = await thrown(.json(404, "{\"error\":\"x\",\"detail\":\"d\"}"))
+        guard let error, case .http(404, let m) = error else { Issue.record("\(String(describing: error))"); return }
+        #expect(m.code == "x")
+        #expect(!error.isUnsupportedByServer)
+        #expect(error.description == "HTTP 404: d")
+    }
+
+    @Test("코드 없는 400·413·500은 서버 미지원이 아니고 HTTP <상태> 문구 그대로다", arguments: [
+        (400, "{\"detail\":\"bad\"}", "HTTP 400: bad"), (400, "", "HTTP 400: 오류"),
+        (413, "", "HTTP 413: 오류"), (413, "{\"detail\":\"too big\"}", "HTTP 413: too big"),
+        (500, "", "HTTP 500: 오류"), (500, "not json at all", "HTTP 500: 오류"),
+    ])
+    func otherCodelessStatusesAreNotUnsupported(status: Int, body: String, expected: String) async {
+        let outcome: MockOutcome = body.isEmpty ? .response(status: status) : .json(status, body)
+        let (error, _) = await thrown(outcome)
+        guard let error, case .http(let got, _) = error else { Issue.record("\(String(describing: error))"); return }
+        #expect(got == status)
+        #expect(!error.isUnsupportedByServer)
+        #expect(error.description == expected)
+    }
+
+    @Test("401·403·409·410·503(no auth providers)은 기존 분류·문구 그대로이고 서버 미지원이 아니다")
+    func otherStatusesKeepClassification() async {
+        let (a, _) = await thrown(.json(401, "{\"detail\":\"Unauthorized\"}"))
+        guard case .unauthorized? = a else { Issue.record("401 -> \(String(describing: a))"); return }
+        #expect(a?.description == "인증이 필요하거나 만료됐습니다(401)")
+        let (b, _) = await thrown(.json(403, "{\"detail\":\"Forbidden\"}"))
+        guard case .forbidden? = b else { Issue.record("403 -> \(String(describing: b))"); return }
+        #expect(b?.description == "권한이 없습니다(403)")
+        let (c, _) = await thrown(.json(409, "{\"detail\":\"x\"}"))
+        guard case .conflict(.other, _)? = c else { Issue.record("409 -> \(String(describing: c))"); return }
+        #expect(c?.description == "x")
+        let (d, _) = await thrown(.json(410, "{}"))
+        guard case .cursorExpired(nil, _)? = d else { Issue.record("410 -> \(String(describing: d))"); return }
+        #expect(d?.description == "오류")
+        let (e, _) = await thrown(.json(503, "{\"detail\":\"no auth providers registered\"}"))
+        #expect(e == .noAuthProviders)
+        #expect(e?.description == "Hermes에 로그인 제공자가 없습니다")
+        for error in [a, b, c, d, e] {
+            #expect(error?.isUnsupportedByServer == false)
+        }
+    }
+
     @Test("2xx인데 본문이 계약 모양이 아니면 빈 결과가 아니라 decoding 오류")
     func malformedSuccessBodyThrows() async {
         let (error, _) = await thrown(.json(200, "{\"plugin\":\"hejo_app\"}"))

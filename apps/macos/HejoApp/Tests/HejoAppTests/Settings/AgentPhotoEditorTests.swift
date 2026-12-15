@@ -1,4 +1,5 @@
 import AppKit
+import HejoCore
 import Testing
 @testable import HejoApp
 
@@ -25,21 +26,26 @@ private final class PhotoTestServer: AgentPhotoService {
     var items = [Data: Data]()
     var reads = 0
     var offline = false
+    /// 지정하면 저장·삭제·읽기가 이 오류를 던진다.
+    var error: (any Error)?
     var beforeReply: (() -> Void)?
 
     func readAgentPhoto(profile: String, access: Data) async throws -> Data? {
         reads += 1
         beforeReply?()
+        if let error { throw error }
         return items[access]
     }
 
     func putAgentPhoto(profile: String, access: Data, sealed: Data) async throws {
         if offline { throw URLError(.timedOut) }
+        if let error { throw error }
         items[access] = sealed
     }
 
     func deleteAgentPhoto(profile: String, access: Data) async throws {
         if offline { throw URLError(.timedOut) }
+        if let error { throw error }
         items[access] = nil
     }
 }
@@ -183,4 +189,86 @@ struct AgentPhotoEditorTests {
         #expect(session.failure == .integrity)
         #expect(session.preview == nil)
     }
+
+    @Test func errorsMapToOneFailureKind() {
+        let none = ServerMessage()
+        let cases: [(any Error, PhotoFailure)] = [
+            (HejoError.http(status: 404, none), .unsupported),
+            (HejoError.http(status: 404, ServerMessage(message: "Not Found")), .unsupported),
+            (HejoError.http(status: 405, ServerMessage(message: "Method Not Allowed")), .unsupported),
+            (HejoError.notFound(.profile, ServerMessage(code: "profile_not_found", message: "m")), .missingAgent),
+            (HejoError.invalidValue(ServerMessage(code: "invalid_value")), .input),
+            (HejoError.invalidRequest(ServerMessage(code: "invalid_request")), .input),
+            (HejoError.internalError(ServerMessage(code: "internal_error")), .server),
+            (HejoError.hermesUnavailable(ServerMessage(code: "hermes_unavailable")), .server),
+            (HejoError.decoding("m"), .server),
+            (HejoError.unauthorized(none), .server),
+            (HejoError.http(status: 500, none), .server),
+            (HejoError.http(status: 404, ServerMessage(code: "future_not_found", message: "m")), .server),
+            (HejoError.connectionFailed(.timeout), .connection),
+            (HejoError.connectionFailed(.refused), .connection),
+            (URLError(.timedOut), .connection),
+            (PhotoFailure.keychain, .keychain),
+            (PhotoFailure.image, .image),
+            (PhotoFailure.integrity, .integrity),
+        ]
+        for (error, kind) in cases {
+            #expect(PhotoFailure(error) == kind)
+        }
+        #expect(PhotoFailure.allBlocking == [.keychain, .connection])
+    }
+
+    @Test func onlyConnectionAndKeychainFailuresBlockAdding() async throws {
+        let url = try fixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        server.error = HejoError.http(status: 404, ServerMessage(message: "Not Found"))
+        await run(.save(url))
+        #expect(session.failure == .unsupported)
+        #expect(session.failure?.blocksAdding == false)
+        #expect(server.items.isEmpty)
+        let reasons: [(any Error, PhotoFailure)] = [
+            (HejoError.invalidValue(ServerMessage(code: "invalid_value")), .input),
+            (HejoError.notFound(.profile, ServerMessage(code: "profile_not_found")), .missingAgent),
+            (HejoError.internalError(ServerMessage(code: "internal_error")), .server),
+        ]
+        for (error, kind) in reasons {
+            server.error = error
+            await run(.save(url))
+            #expect(session.failure == kind)
+            #expect(session.failure?.blocksAdding == false)
+        }
+        server.error = nil
+        await run(.save(url))
+        #expect(session.failure == nil)
+        #expect(session.preview != nil)
+        #expect(server.items.count == 1)
+        server.offline = true
+        await run(.save(url))
+        #expect(session.failure == .connection)
+        #expect(session.failure?.blocksAdding == true)
+        server.offline = false
+        let denied = PhotoTestKeys()
+        denied.denyInsert = true
+        await run(.save(url), device: denied)
+        #expect(session.failure == .keychain)
+        #expect(session.failure?.blocksAdding == true)
+    }
+
+    @Test func screensShowUnsupportedNoticeOnlyForCodelessNotFound() {
+        let notice = "서버가 이 기능을 아직 지원하지 않아요(HTTP 404). 서버의 Hermes와 hejo_app 플러그인을 최신으로 업데이트해 주세요."
+        let old = "HTTP 500: 오류"
+        let missing = HejoError.http(status: 404, ServerMessage())
+        let broken = HejoError.http(status: 500, ServerMessage())
+        #expect(PluginSettingsAPI.map(missing) == .failed(message: notice))
+        #expect(PluginSettingsAPI.map(broken) == .failed(message: old))
+        #expect(TerminalErrorText.text(missing) == notice)
+        #expect(TerminalErrorText.text(broken) == old)
+        #expect(AppUpdater.message(for: missing) == notice)
+        #expect(AppUpdater.message(for: broken) == old)
+    }
+}
+
+private extension PhotoFailure {
+    static let every: [PhotoFailure] = [.keychain, .image, .integrity, .connection, .unsupported, .missingAgent, .input, .server]
+    static var allBlocking: [PhotoFailure] { every.filter(\.blocksAdding) }
 }

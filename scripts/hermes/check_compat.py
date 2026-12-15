@@ -4,7 +4,8 @@
 - `static --hermes-src <후보 복제본> --surface <hermes_surface.json>`: 선언 파일을 후보의 공개 API(`hermes_cli/data/plugin_api.json`),
   OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`), 메서드 장부(`tests/hermes_cli/serve_handler_ledger.json`), 소스와 대조한다.
 - `scenario --base <http://127.0.0.1:포트> --cookie-file <파일>`: 띄운 후보 게이트웨이의 HEJO REST(`/api/plugins/hejo_app/…`)로 설계 5절 시나리오를
-  돈다. 고객 세션 씨앗은 `--seed-cmd`(후보 Hermes 파이썬으로 도는 `compat_seed.py`)로 만든다.
+  돈다. 고객 세션 씨앗은 `--seed-cmd`(후보 Hermes 파이썬으로 도는 `compat_seed.py`)로 만든다. 직원 사진(저장·조회·교체·삭제)은
+  메모리에서 만든 무작위 접근값·봉인값으로 확인하고 끝에 지운다.
 
 출력은 항목마다 `PASS|FAIL <항목>: <이유>` 한 줄이다. 비밀·토큰·실제 경로·응답 본문은 출력하지 않는다. 하나라도 실패하면 종료 1.
 """
@@ -16,6 +17,7 @@ import ast
 import base64
 import http.cookiejar
 import json
+import secrets
 import subprocess
 import sys
 import time
@@ -241,6 +243,49 @@ def completed_reply(items: list[dict], delivery_id: str) -> dict | None:
                  and m.get("author_kind") == "agent" and m.get("state") == "completed"), None)
 
 
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _error_code(body: Any) -> Any:
+    error = body.get("error") if isinstance(body, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
+
+
+def check_agent_photo(api: Api, report: Report, employee: str) -> None:
+    """직원 사진 저장·조회·교체·삭제(계약 6절 직원 사진). 접근값·봉인값은 메모리의 무작위 바이트이고 출력하지 않는다."""
+    path = f"/agents/{employee}/photo"
+    access = _b64(secrets.token_bytes(32))
+    first = _b64(secrets.token_bytes(64))
+    second = _b64(secrets.token_bytes(96))
+
+    def read() -> tuple[int, Any]:
+        status_, body = api.call("POST", path + "/read", {"access": access})
+        return status_, (body.get("sealed", "missing") if isinstance(body, dict) else "missing")
+
+    status, sealed = read()
+    report.add(status == 200 and sealed is None, "직원 사진: 빈 조회", f"HTTP {status}")
+    status, body = api.call("PUT", path, {"access": access, "sealed": first})
+    report.add(status == 200 and isinstance(body, dict) and body.get("ok") is True, "직원 사진: 저장", f"HTTP {status}")
+    status, sealed = read()
+    report.add(status == 200 and sealed == first, "직원 사진: 조회(저장한 값과 일치)", f"HTTP {status}")
+    status, body = api.call("PUT", path, {"access": access, "sealed": second})
+    report.add(status == 200 and isinstance(body, dict) and body.get("ok") is True, "직원 사진: 교체", f"HTTP {status}")
+    status, sealed = read()
+    report.add(status == 200 and sealed == second, "직원 사진: 조회(교체한 값과 일치)", f"HTTP {status}")
+    status, body = api.call("DELETE", path, {"access": access})
+    report.add(status == 200 and isinstance(body, dict) and body.get("ok") is True, "직원 사진: 삭제", f"HTTP {status}")
+    status, sealed = read()
+    report.add(status == 200 and sealed is None, "직원 사진: 삭제 뒤 빈 조회", f"HTTP {status}")
+    if status != 200 or sealed is not None:
+        api.call("DELETE", path, {"access": access})  # 남은 사진이 없게 한 번 더 지운다
+    missing = "hejo-compat-missing-" + secrets.token_hex(4)
+    status, body = api.call("POST", f"/agents/{missing}/photo/read", {"access": access})
+    report.add(status == 404 and _error_code(body) == "profile_not_found", "직원 사진: 없는 직원 404 profile_not_found", f"HTTP {status}")
+    status, body = api.call("POST", path + "/read", {"access": _b64(secrets.token_bytes(31))})
+    report.add(status == 400 and _error_code(body) == "invalid_value", "직원 사진: 잘못된 접근값 400 invalid_value", f"HTTP {status}")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -364,6 +409,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
         if status == 409:
             status, _ = api.call("PUT", f"/agents/{employee}/config", {"model": {"provider": target["provider"], "id": target["id"]}, "confirm": True})
         report.add(status == 200, "관리: 직원 기본 모델(profiles.configure, 비싼 모델 확인)", f"HTTP {status}")
+    check_agent_photo(api, report, employee)
     # 고객 채널(공개 저장 인터페이스로 만든 가짜 메시징 세션)
     if seed_cmd:
         status, _ = api.call("PUT", f"/projects/{pid}/customer-channel", {"profile": employee, "sources": ["instagram"]})

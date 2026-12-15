@@ -35,6 +35,8 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 
 서버 Mac에서 `bash scripts/package/publish-app.sh`를 돌리면 zip을 만들고(또는 `--zip <파일>`로 받은 zip을) `$HERMES_HOME/hejo_app/app-releases/`에 현재 릴리스로 게시한다. 앱은 같은 로그인으로 `/api/plugins/hejo_app/app/release`를 물어 더 큰 빌드가 있으면 받아 스스로 바꾼다. 옵션: `--home <HERMES_HOME>`(기본 `$HERMES_HOME`, 없으면 `~/.hermes`), `--out`, `--source`, `--force`, `--allow-adhoc`(위 서명 절). 자체 시험은 `bash scripts/package/publish-app.sh --self-test`.
 
+**게시 전 같은 커밋 확인.** 게시는 릴리스 폴더에 잠금을 걸거나 무엇이든 쓰기 전에 앱과 서버 플러그인이 **같은 커밋**인지 확인한다. 앱 쪽은 압축 파일의 `HejoBuildCommit`(짧은 해시)을 저장소(`--source`가 있으면 그 사본, 없으면 스크립트의 저장소)에서 `git rev-parse`로 푼 전체 해시 하나, 서버 쪽은 `install.sh`가 남기는 `$HERMES_HOME/plugins/hejo_app/.installed-commit`의 첫 줄(40자리 16진수, 일반 파일)이며 읽기만 한다. 두 값이 글자 그대로 같을 때만 게시하고 "설치 뒤 Hermes 웹 서비스를 다시 시작했는지 확인하라"를 한 줄 알린다. 다른 커밋은 `plugin/` 내용이 같아도 거부하고, 빈 커밋, 저장소에 없거나 모호한 짧은 해시, git 저장소가 아닌 `--source`, 설치 기록 없음·심볼릭 링크·형식 오류도 거부한다(종료 6). 출력에는 앱의 짧은 해시와 사유 종류(`commit-mismatch`, `app-commit-empty`, `app-commit-unknown`, `repo-unreadable`, `record-missing`, `record-link`, `record-invalid`)만 쓴다. 거부는 쓰기 전이라 이미 게시된 `latest.json`과 zip은 그대로 남는다. 조치: `bash scripts/hermes/install.sh <앱 커밋>` → Hermes 웹 서비스 다시 시작 → 다시 게시. 확인을 건너뛰는 옵션·환경 변수는 없다. 한계: 설치 파일은 최신인데 서비스를 다시 시작하지 않은 경우는 이 확인으로 잡히지 않는다(앱의 "서버가 이 기능을 아직 지원하지 않아요" 안내가 마지막 안전망이다).
+
 **릴리스는 하나만 남는다.** 새 zip을 지금 기록과 다른 이름으로 둔 뒤 `latest.json`을 원자적으로 바꾸고, 폴더 바로 안의 일반 파일 중 `HEJO-<버전>-<빌드 12자리>[-<sha256 앞 8자>].zip` 이름인 이전 zip만 지운다. 그 밖의 항목은 건드리지 않고 개수만 알린다.
 
 거부하는 경우(앱은 자기보다 작은 빌드를 받지 않으므로, 잘못된 빌드가 한 번 게시되면 그 뒤 갱신이 영영 막힌다):
@@ -46,6 +48,7 @@ bash scripts/package/make-zip.sh        # 결과: dist/HEJO.app, dist/HEJO-<버�
 | 이미 더 큰 빌드가 게시됨 (종료 3) | 되돌리기는 의도할 때만 | `--force` |
 | 같은 빌드가 다른 바이트로 이미 게시됨 (종료 4, 같은 바이트면 바꾸지 않고 0) | 그 빌드를 받는 앱이 해시 불일치를 겪는다. 새 커밋으로 빌드한다 | `--force`(새 zip은 `-<sha8>`를 붙인 다른 이름) |
 | 고정 인증서 서명이 없음(ad-hoc·서명 없음·깨짐) (종료 1) | 고정 서명으로 설치된 앱은 그 빌드를 받지 않는다 | `--allow-adhoc` |
+| 서버 플러그인이 이 앱과 같은 커밋이 아님 (종료 6) | 앱과 맞지 않는 서버 코드로 새 앱이 퍼지면 새 기능이 서버에서 404·405가 된다. 위 '게시 전 같은 커밋 확인' | 없음(`install.sh <앱 커밋>` → 서비스 재시작 → 다시 게시) |
 | 다른 게시가 진행 중 (종료 5) | 게시는 폴더의 `.publish.lock`을 잠그고 한 번에 하나만 돈다(기본 60초, `HEJO_PUBLISH_LOCK_WAIT`초까지 기다림) | 끝난 뒤 다시 |
 | 홈·`hejo_app`·`app-releases`가 심볼릭 링크이거나 내 소유 폴더가 아님 (종료 1) | 링크 너머의 다른 폴더를 바꾸거나 지우지 않게 | 없음 |
 

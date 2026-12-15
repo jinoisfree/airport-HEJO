@@ -132,6 +132,13 @@ public enum HejoError: Error, Sendable, Equatable {
         return false
     }
 
+    /// 서버가 이 경로·메서드를 모른다(앱보다 옛 판의 서버). 오류 코드가 있는 응답은 해당하지 않는다.
+    /// 코드 없는 404·405만 참이다(`detail` 내용·빈 본문 무관). `Plugin not found`는 먼저 `.pluginNotEnabled`로 분류되므로 여기 오지 않는다.
+    public var isUnsupportedByServer: Bool {
+        if case .http(let status, let m) = self, status == 404 || status == 405, m.code == nil { return true }
+        return false
+    }
+
     /// 서버가 알려 준 내용(있으면).
     public var serverMessage: ServerMessage? {
         switch self {
@@ -270,6 +277,8 @@ extension HejoError: CustomStringConvertible {
             return m.message ?? m.code ?? "오류"
         case .notFound(_, let m), .conflict(_, let m), .notAMember(_, let m), .cursorExpired(_, let m):
             return m.message ?? m.code ?? "오류"
+        case .http(let status, _) where isUnsupportedByServer:
+            return "서버가 이 기능을 아직 지원하지 않아요(HTTP \(status)). 서버의 Hermes와 hejo_app 플러그인을 최신으로 업데이트해 주세요."
         case .http(let status, let m): return "HTTP \(status): \(m.message ?? "오류")"
         case .invalidAddress(let s): return "주소가 올바르지 않다: \(s)"
         case .decoding(let s): return "응답 해석 실패: \(s)"

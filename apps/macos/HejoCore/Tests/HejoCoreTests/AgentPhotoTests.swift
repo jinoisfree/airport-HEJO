@@ -93,4 +93,54 @@ struct AgentPhotoTests {
             try await client.readAgentPhoto(profile: "atlas", access: access)
         }
     }
+
+    private enum PhotoCall: CaseIterable { case read, put, delete }
+
+    private func photoError(_ call: PhotoCall, _ outcome: MockOutcome) async -> HejoError? {
+        let server = MockServer()
+        let client = PluginClient(transport: server.transport)
+        server.stub(outcome)
+        do {
+            switch call {
+            case .read: _ = try await client.readAgentPhoto(profile: "atlas", access: access)
+            case .put: try await client.putAgentPhoto(profile: "atlas", access: access, sealed: Data(count: 32))
+            case .delete: try await client.deleteAgentPhoto(profile: "atlas", access: access)
+            }
+            return nil
+        } catch let error as HejoError {
+            return error
+        } catch {
+            return .unexpected(String(describing: type(of: error)))
+        }
+    }
+
+    @Test("사진 조회·저장·삭제가 코드 없는 404를 받으면 서버 미지원으로 판정된다")
+    func unsupportedServerOnPhotoRequests() async {
+        for call in PhotoCall.allCases {
+            for outcome in [MockOutcome.json(404, #"{"detail":"Not Found"}"#), .response(status: 404)] {
+                guard let error = await photoError(call, outcome) else { Issue.record("\(call): 오류 없음"); continue }
+                guard case .http(404, _) = error else { Issue.record("\(call): 분류 \(Self.kind(error))"); continue }
+                #expect(error.isUnsupportedByServer, "\(call)")
+            }
+        }
+    }
+
+    @Test("사진 요청이 profile_not_found 404를 받으면 없는 직원이고 서버 미지원이 아니다")
+    func missingProfileOnPhotoRequests() async {
+        for call in PhotoCall.allCases {
+            let outcome = MockOutcome.json(404, #"{"error":{"code":"profile_not_found","message":"m"}}"#)
+            guard let error = await photoError(call, outcome) else { Issue.record("\(call): 오류 없음"); continue }
+            guard case .notFound(.profile, _) = error else { Issue.record("\(call): 분류 \(Self.kind(error))"); continue }
+            #expect(!error.isUnsupportedByServer, "\(call)")
+        }
+    }
+
+    /// 실패 기록용 분류 이름(본문·접근값은 담지 않는다).
+    private static func kind(_ error: HejoError) -> String {
+        switch error {
+        case .http(let status, _): return "http(\(status))"
+        case .notFound(let r, _): return "notFound(\(r))"
+        default: return String(describing: error).prefix(while: { $0 != "(" }).description
+        }
+    }
 }

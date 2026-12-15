@@ -59,7 +59,31 @@ enum PhotoFailure: String, Error {
     case keychain = "이 Mac의 키체인에서 사진 열쇠를 사용할 수 없어요."
     case image = "16MB 이하, 6,400만 화소 이하의 JPEG·PNG·HEIC 사진을 선택해 주세요."
     case integrity = "저장된 사진을 확인할 수 없어요. 다시 등록해 주세요."
-    case connection = "사진 요청 결과를 확인하지 못했어요. 연결을 확인하고 다시 불러오세요."
+    /// 실제 연결 끊김(응답 없음), 서비스 없음, 도중에 서버가 바뀜.
+    case connection = "서버에 연결하지 못했어요. 연결을 확인하고 다시 불러오세요."
+    /// 서버가 사진 경로를 모른다(코드 없는 404·405, 옛 판 플러그인).
+    case unsupported = "서버가 직원 사진을 아직 지원하지 않아요. 서버의 hejo_app 플러그인을 업데이트해 주세요."
+    case missingAgent = "서버에서 이 직원을 찾지 못했어요. 직원 목록을 새로 고쳐 주세요."
+    case input = "서버가 사진 요청을 받아들이지 않았어요. 다른 사진으로 다시 시도해 주세요."
+    case server = "서버에서 사진 요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+
+    /// 사진 요청 중 난 오류를 화면의 실패 종류로 바꾸는 유일한 곳.
+    init(_ error: any Error) {
+        if let failure = error as? PhotoFailure { self = failure; return }
+        // 작업 취소가 아닌 전송 취소(`URLError.cancelled` → `CancellationError`)는 예전처럼 연결 문제로 둔다.
+        if error is URLError || error is CancellationError { self = .connection; return }
+        guard let error = error as? HejoError else { self = .server; return }
+        if error.isUnsupportedByServer { self = .unsupported; return }
+        switch error {
+        case .connectionFailed: self = .connection
+        case .notFound(.profile, _): self = .missingAgent
+        case .invalidValue, .invalidRequest: self = .input
+        default: self = .server
+        }
+    }
+
+    /// "사진 추가/변경"을 끄는 실패. 연결과 이 Mac의 열쇠가 없으면 다시 시도해도 소용없다.
+    var blocksAdding: Bool { self == .connection || self == .keychain }
 }
 
 @MainActor
@@ -151,7 +175,7 @@ final class AgentPhotoSession: ObservableObject {
             }
         } catch {
             guard await connected() else { return }
-            failure = error as? PhotoFailure ?? .connection
+            failure = PhotoFailure(error)
         }
     }
 }
@@ -209,7 +233,7 @@ private struct PhotoControls: View {
                         Task { await run(.save(url)) }
                     }
                     .accessibilityIdentifier("settings.agents.photo")
-                    .disabled(session.failure == .connection || session.failure == .keychain)
+                    .disabled(session.failure?.blocksAdding == true)
                     if session.preview != nil || session.failure == .integrity {
                         Button("사진 삭제", role: .destructive) { confirmRemoval = true }
                             .accessibilityIdentifier("settings.agents.photo.remove")
