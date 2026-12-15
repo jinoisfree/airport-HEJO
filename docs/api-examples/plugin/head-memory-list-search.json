@@ -1,0 +1,74 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "q": "정산",
+      "status": "all"
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "mem_example_7",
+        "kind": "decision",
+        "line": "카드 정산은 매달 25일에 한다",
+        "body": "카드 결제일에 맞춰 정산을 25일로 옮기기로 했다.",
+        "keywords": [
+          "정산",
+          "카드",
+          "결제일",
+          "25일"
+        ],
+        "project_id": "proj_example_fin",
+        "topic_id": "topic_example_fin1",
+        "sensitive": true,
+        "status": "active",
+        "valid_from": "2026-01-01T10:00:00Z",
+        "valid_to": null,
+        "superseded_by": null,
+        "user_confirmed": false,
+        "use_count": 1,
+        "last_used_at": "2026-01-02T08:00:00Z",
+        "version": 1,
+        "gen": 1,
+        "created_at": "2026-01-01T10:00:20Z",
+        "updated_at": "2026-01-01T10:00:20Z"
+      },
+      {
+        "id": "mem_example_8",
+        "kind": "open_item",
+        "line": "지난달 정산 내역을 표로 정리하기",
+        "body": "지난달 카드 사용 내역을 분류별 표로 정리해 달라는 요청. 정리를 마쳐 닫혔다.",
+        "keywords": [
+          "정산",
+          "내역",
+          "표",
+          "분류"
+        ],
+        "project_id": "proj_example_fin",
+        "topic_id": "topic_example_fin1",
+        "sensitive": true,
+        "status": "superseded",
+        "valid_from": "2026-01-01T09:00:00Z",
+        "valid_to": "2026-01-01T10:00:00Z",
+        "superseded_by": null,
+        "user_confirmed": false,
+        "use_count": 1,
+        "last_used_at": "2026-01-02T08:00:00Z",
+        "version": 2,
+        "gen": 1,
+        "created_at": "2026-01-01T09:00:20Z",
+        "updated_at": "2026-01-01T10:00:20Z"
+      }
+    ],
+    "total": 2,
+    "limit": 30,
+    "offset": 0
+  }
+}

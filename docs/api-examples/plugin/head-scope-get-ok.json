@@ -1,0 +1,39 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/scope",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "agents": [
+      {
+        "profile": "default",
+        "display_name": "Default",
+        "managed": true,
+        "head": true
+      },
+      {
+        "profile": "atlas",
+        "display_name": "Atlas",
+        "managed": true,
+        "head": false
+      },
+      {
+        "profile": "mira",
+        "display_name": "Mira",
+        "managed": false,
+        "head": false
+      },
+      {
+        "profile": "nova",
+        "display_name": "Nova",
+        "managed": true,
+        "head": false
+      }
+    ]
+  }
+}

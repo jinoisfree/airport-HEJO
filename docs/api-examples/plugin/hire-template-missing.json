@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/hire",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "template": "writer",
+      "name": "luna"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "hire_template_missing",
+      "message": "지정된 고용 템플릿 프로필이 Hermes에 없습니다.",
+      "details": {
+        "profile": "blank"
+      }
+    }
+  }
+}

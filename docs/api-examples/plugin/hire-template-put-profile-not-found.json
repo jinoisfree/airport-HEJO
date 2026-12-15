@@ -1,0 +1,26 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/hire-template",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "ghost"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "profile_not_found",
+      "message": "Hermes에 없는 프로필입니다.",
+      "details": {
+        "profiles": [
+          "ghost"
+        ]
+      }
+    }
+  }
+}

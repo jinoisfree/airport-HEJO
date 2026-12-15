@@ -1,0 +1,21 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/scope/mira",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "managed": false
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "mira",
+    "display_name": "Mira",
+    "managed": false,
+    "head": false
+  }
+}

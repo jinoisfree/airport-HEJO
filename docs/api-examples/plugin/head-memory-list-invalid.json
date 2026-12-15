@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "status": "removed"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "status는 current 또는 all이어야 합니다.",
+      "details": {
+        "field": "status"
+      }
+    }
+  }
+}

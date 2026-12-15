@@ -1,0 +1,15 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/memory/consolidations/c_example_1/revert",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "run_id": "c_example_1",
+    "reverted": 3
+  }
+}

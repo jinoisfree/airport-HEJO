@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/memory/rebuild",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "scope": "all",
+      "request_id": "req_example_1"
+    }
+  },
+  "status": 202,
+  "response": {
+    "job": {
+      "id": "hjob_example_1",
+      "kind": "rebuild",
+      "target": "all",
+      "state": "queued",
+      "attempts": 0,
+      "error_code": null,
+      "created_at": "2026-01-02T10:00:00Z",
+      "updated_at": "2026-01-02T10:00:00Z"
+    }
+  }
+}

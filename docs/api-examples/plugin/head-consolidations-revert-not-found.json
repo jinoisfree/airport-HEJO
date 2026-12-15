@@ -1,0 +1,20 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/memory/consolidations/c_example_404/revert",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "consolidation_not_found",
+      "message": "되돌릴 수 있는 정리 시간 실행이 아닙니다.",
+      "details": {
+        "run_id": "c_example_404"
+      }
+    }
+  }
+}

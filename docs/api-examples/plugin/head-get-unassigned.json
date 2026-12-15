@@ -1,0 +1,27 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "",
+    "memory_profile": "",
+    "revision": 0,
+    "tool": "ready",
+    "memory": {
+      "items": 0,
+      "queued": 0,
+      "failed": 0,
+      "last_summary_at": null,
+      "last_consolidated_at": null,
+      "gen": 1,
+      "paused": false,
+      "pause_reason": null
+    }
+  }
+}

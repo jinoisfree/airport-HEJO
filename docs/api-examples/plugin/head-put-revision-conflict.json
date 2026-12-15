@@ -1,0 +1,25 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "atlas",
+      "revision": 1
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "revision_conflict",
+      "message": "그 사이 지정이 바뀌었습니다. 다시 읽어 주세요.",
+      "details": {
+        "revision": 3
+      }
+    }
+  }
+}

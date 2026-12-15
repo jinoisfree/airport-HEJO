@@ -1,0 +1,24 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/head/memory/mem_example_2",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "status": "archived"
+    }
+  },
+  "status": 422,
+  "response": {
+    "error": {
+      "code": "invalid_memory",
+      "message": "고칠 수 없는 필드입니다.",
+      "details": {
+        "field": "status"
+      }
+    }
+  }
+}

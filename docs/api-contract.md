@@ -98,7 +98,7 @@
 ### 1.4 프로필·툴셋·스킬·모델 (소스·실행)
 
 - **직원 목록:** 게이트웨이 `profiles.list {include_sessions: false}` → `{profiles:[{name, path, is_default, model, provider, description, display_name, …}]}`. 프로필 이름 규칙은 `^[a-z0-9][a-z0-9_-]{0,63}$`(`default`는 만들 수 없음, 공개 `hermes_constants.PROFILE_ID_RE`).
-- **고용(프로필 생성):** `profiles.create {name, clone_from: "default", description?}` → `{ok, name, path, model_set, mirrored, warnings}`. 이름 규칙 위반은 오류 `4062`(`data.type`), 이미 있는 이름은 같은 처리기의 거절이고 어댑터가 `HermesProfileExists`로 바꾼다.
+- **고용(프로필 생성):** `profiles.create {name, clone_from: <복제 원본 프로필>, description?}` → `{ok, name, path, model_set, mirrored, warnings}`. 복제 원본은 고용 템플릿(6절 **고용 템플릿**, V7.5)이 지정돼 있으면 그 프로필, 아니면 `"default"`다(`clone_from`은 Hermes `tui_gateway/methods_profiles.py`에 이미 있는 인자다). 이름 규칙 위반은 오류 `4062`(`data.type`), 이미 있는 이름은 같은 처리기의 거절이고 어댑터가 `HermesProfileExists`로 바꾼다.
 - **툴셋(선택 표면):** 켬 상태는 `profiles.describe {name}`의 `toolsets[{name, enabled}]`(Hermes `hermes tools` 체크리스트와 같은 목록), 켜기·끄기는 `profiles.configure {name, enabled_toolsets: [이름…]}`(그 프로필의 `platform_toolsets.cli`를 그 목록으로 바꾼다). 연결 여부 `configured`는 공개 `tools.registry.registry.get_available_toolsets()`의 `available`이다(키·요구 사항이 갖춰졌는지).
 - **스킬:** 목록은 공개 `tools.skills_tool.find_all_skills(skip_disabled=True)`(그 프로필 홈 범위에서), 켬 상태는 그 프로필 설정 `skills.disabled`에 없으면 켬. 켜기·끄기는 공개 `hermes_cli.config`로 `skills.disabled`를 고쳐 저장한다.
 - **모델 목록:** `model.options {}`(직원 프로필의 연결에서) → `{providers:[{slug, name, models:[id…], is_current, capabilities?}], model, provider}`. 모델별 컨텍스트 한도는 `capabilities[<id>].context_window`가 있을 때만 쓰고 없으면 `hejo_app /models`의 `context_window`는 `null`이다.
@@ -170,6 +170,24 @@
 
 **금융 총괄 도구 hejo_finance (V7.4).** 같은 register_tool로 툴셋 hejo_finance의 도구 hejo_finance 하나를 등록한다. 툴셋은 금융 총괄로 지정된 프로필에만 켠다(17절 chat_assign). 인자는 `{"command": {"action": …, 그 밖의 문자열 필드}}` 하나이고 command는 17절 `POST /finance` 본문과 같은 문자열 사전이다. 인자로 프로필·세션을 받지 않는다. 호출 프로필이 현재 금융 총괄이고 핸들러의 session_id가 내장 금융 공간(Project `kind: "finance"`) 주제의 그 직원 (주제, 직원) 세션일 때만 동작한다. 그 밖(다른 직원, 다른 프로젝트의 세션, 세션 없음, 총괄 미지정)은 거절한다. 신원 확인 뒤 화면과 같은 단일 장부 경로(17절 명령 처리기)로 넘기므로 검증·거부 규칙이 화면과 같다. 제외 명령: device_add·device_rotate·device_revoke(비밀 토큰이 결과에 나온다), import_preview·import_apply(파일 본문), test, chat_로 시작하는 모든 명령. 제외 명령은 실행하지 않고 화면에서 하라는 사유로 거절한다. 그 밖의 17절 명령(조회, 장부 명령, account_delete, report·configure, changes·change_undo)은 모두 허용한다. 결과는 JSON 문자열 `{"ok": true, "rows": [...]}`(rows는 같은 명령의 `POST /finance` 결과 행과 같다) 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다. 사유에 경로·토큰·내부 id를 담지 않는다. 이 도구로 장부가 실제로 바뀌면 같은 트랜잭션에서 변경 기록 한 건을 남긴다(17절 **변경 기록과 되돌리기**). 이 Hermes가 register_tool을 지원하지 않으면 도구 없이 대화만 되고 chat_state의 tool이 unsupported다. 기존 기능은 유지한다. 금융 탭 전체(계좌 이름·잔액·거래·가맹점·메모 포함)가 이 직원의 모델 제공자로 전달될 수 있다(사용자 결정 2026-12-15).
 
+**헤드 도구 hejo_head (V7.5).** 같은 register_tool로 툴셋 `hejo_head`(`HEAD_TOOLSET`)의 도구 `hejo_head` 하나를 등록한다. 툴셋은 헤드로 지정된 프로필에만 켠다(6절 **헤드 에이전트**의 `PUT /head`). 인자는 `{"command": {"action": …, 그 밖의 필드}}` 하나이고 인자로 프로필·세션을 받지 않는다. 결과는 JSON 문자열 `{"ok": true, "rows": [...]}` 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다(금융 도구와 같은 틀). 사유에 경로·내부 id·오류 내용을 담지 않는다.
+
+- **신원.** 등록 프로필 == 핸들러의 `profile_name` == 홈 프로필 판정(개발팀장·금융 총괄 도구와 같은 틀)이고, 그 프로필이 **지금의 헤드**이며, 핸들러의 `session_id`가 헤드의 HEJO (주제, 직원) 세션(`topic_sessions` 행)일 때만 동작한다. 그 밖(헤드가 아닌 프로필, 툴셋은 켜져 있지만 헤드가 아닌 프로필(예: 헤드가 된 기본 프로필을 복제한 새 직원), HEJO 주제 세션이 아닌 세션, 정리 전용 세션, 헤드 미지정)은 거절한다.
+- **범위.** 모든 동작은 헤드 관리 범위(6절 **헤드 관리 범위**) 안에서만 읽고 쓴다. 범위 밖 글과 그 글에서 나온 기억은 어느 결과에도 나오지 않는다.
+- **동작.**
+
+  | action | 인자 | 결과 `rows` |
+  | --- | --- | --- |
+  | `index` | `project_id?` | 관리 범위 안의 프로젝트·주제·직원 목록(목차 줄 포함): `{"type": "project", "project_id", "name", "line"}` · `{"type": "topic", "topic_id", "project_id", "code", "title", "line", "agents": [str]}` · `{"type": "agent", "profile", "projects": [project_id]}` |
+  | `search` | `query`, `kind?`, `include_old?` | 기억 항목 요약 `{"memory_id", "kind", "line", "topic_id", "project_id", "status", "updated_at"}`. 기본은 현재 항목(`active`·`stale`)만, `include_old`가 참이면 `archived`·`superseded`도. 결과에 쓰인 항목은 사용 횟수와 마지막 사용 시각이 오른다 |
+  | `read` | `memory_id` 또는 `topic_id` + `seq_from?` + `seq_to?` | `memory_id`: 기억 상세 `{"memory_id", "kind", "line", "body", "keywords", "status", "sources": [...], "links": [...]}`(`sources`·`links`는 6절 `GET /head/memory/{memory_id}`와 같은 모양). `topic_id`: 범위 안 글만 `{"seq", "author": "user" 또는 프로필, "text", "created_at"}`, 합계 `HEAD_READ_MAX_CHARS`(6000)자까지 |
+  | `connect` | `profile`, `topic_id` 또는 `project_id` + `title`, `memory_ids?`, `note?` | 연결된 주제·메시지 `{"topic_id", "message_id", "profile", "created_topic": bool}` |
+  | `note` | `kind`, `line`, `body`, `topic_id?`, `replaces?` | 적어 둔 항목 `{"memory_id", "kind", "line"}`. 사용자 지시로 적은 것이므로 사용자 확인 표시(`user_confirmed: true`)가 붙는다. `replaces`(기존 결정 id)를 주면 그 항목을 대체한다 |
+  | `forget` | `memory_id` | 제거된 항목 `{"memory_id", "status": "removed"}` |
+
+- **연결(`connect`).** 대상 주제(기존 `topic_id` 또는 `project_id` + `title`로 만드는 새 주제)에 사용자 글을 한 건 만든다. 본문은 헤드가 지금 답하고 있는 사용자 글(그 세션의 진행 중 전달이 가리키는 글)의 **원문 그대로**이고 플러그인이 읽는다(헤드는 본문을 넘기지 않는다). 받는 직원은 대상 직원 하나(`recipient_rule: "mention"`)이고 그 글에는 `route`(5절 `Message`)가 붙는다. 글은 일반 전송 경로(6절 **메시지**)로 만들어지므로 `message.created`·전달·대상 직원의 턴이 평소와 같이 생긴다(새 이벤트 종류 없음). 브리핑(`memory_ids`의 항목과 `note`)은 그 전달의 `context_block`에만 붙는다(9.7절). `memory_ids` 가운데 금융 표시(`sensitive`) 항목은 대상이 내장 금융 공간의 금융 총괄일 때만 브리핑에 들어간다. 거절(아무것도 만들지 않음): 대상이 헤드 자신, 관리를 끈 직원, 대상 프로젝트의 구성원이 아닌 직원, 보관된 주제. 같은 사용자 글을 같은 대상(직원, 주제)으로 다시 연결하면 처음 결과를 돌려준다.
+- **미지원.** 이 Hermes가 register_tool이나 툴셋 켜기를 지원하지 않으면 도구 없이 지정·주입만 되고 `GET /head`의 `tool`이 `unsupported`다. 기존 기능은 유지한다.
+
 ### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
 
 근거는 Hermes 소스다(`hermes_cli/plugins.py`, `hermes_cli/plugins_discovery.py`, `tools/skills_tool.py`, `tools/skills_tool_plugin.py`). 경로는 그 저장소 루트 기준이다.
@@ -209,6 +227,8 @@
 
 플러그인이 가동 중일 때만 실행한다. 같은 날 늦게 기동하면 한 번 실행하고 지난 날짜는 건너뛴다. 발송 시점에 주제와 멤버십을 재확인하고 원래 주제에만 전달한다. 취소는 미래 실행에만 적용된다. 실행 요청과 다음 시각을 같은 트랜잭션에 기록한다. 외부 메시지를 보내는 기능은 제공하지 않는다.
 
+헤드(V7.5)도 같은 방식(대상·범위를 보여 준 뒤 같은 주제·직원의 일회성 확인 뒤 실행)으로 네 가지를 관리 요청으로 받는다: 헤드 지정·해제, 직원의 헤드 관리 켬/끔, 헤드 상태 조회, 기억 다시 만들기. 각각 6절 `PUT /head`, `PUT /head/scope/{profile}`, `GET /head`, `POST /head/memory/rebuild`와 같은 서비스로 처리한다. 고용 템플릿은 관리 요청으로 받지 않는다(`PUT /hire-template`으로만 정한다). 문구가 맞지 않으면 일반 직원 턴이다.
+
 ## 2. HermesRunner 인터페이스 (플러그인 ↔ Hermes)
 
 플러그인의 나머지 코드는 Hermes를 직접 import하지 않고 아래 인터페이스만 쓴다. 실제 구현(어댑터: `adapter.py`·`hermes_gateway.py`·`hermes_admin.py`·`customer_reader.py`)만 Hermes 공개 표면(1장)을 쓰고 Hermes 모듈은 함수 안에서 지연 import한다. 시험은 가짜 `FakeHermes`(두 인터페이스를 모두 구현, `docs/api-examples/hermes/`의 프레임·응답으로 대답)와 `hermes-gateway-v1`을 흉내 내는 가짜 게이트웨이를 쓴다. 실제 Hermes 실행은 업데이트 전 검사기(1.7절)만 한다.
@@ -233,7 +253,8 @@ class HermesRunner(Protocol):
     def list_models(self, profile: str) -> list[ModelOption]: ...   # provider, id, label, context_window|None
 
 class HermesAdmin(Protocol):                                       # 고용·템플릿용
-    def create_profile(self, name: str, *, description: str | None) -> None: ...
+    def create_profile(self, name: str, *, description: str | None,
+                       clone_from: str = "default") -> None: ...  # 복제 원본 프로필(V7.5 고용 템플릿, 기본 "default")
     def list_toolsets(self, profile: str) -> list[Toolset]: ...      # name, configured, enabled
     def set_toolset(self, profile: str, name: str, enabled: bool) -> None: ...
     def list_skills(self, profile: str) -> list[Skill]: ...          # name
@@ -289,7 +310,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 - **마운트·인증:** 모든 경로는 `/api/plugins/hejo_app` 아래이고(이 문서의 경로 표는 접두를 뺀 값) Hermes의 인증을 그대로 쓴다. `Host`는 `127.0.0.1:9119`.
 - **본문:** 요청·응답은 `application/json`(UTF-8), 필드 이름은 `snake_case`. 예외는 직원 사진 `GET /agents/{profile}/avatar`의 `200` 응답(`image/png` 바이트, 6절 **직원 사진**)과 앱 압축 파일 `GET /app/release/archive`의 `200` 응답(`application/zip` 바이트, 6절 **앱 자체 갱신**) 둘이다(두 경로의 오류는 JSON이다). 요청 본문은 플러그인이 직접 검사해 위반은 항상 `400 invalid_request`로 돌려준다(FastAPI의 422 형식이 새어 나가면 안 된다). 모르는 필드는 `400 invalid_request`(설정 본문만 `unsupported_setting`).
-- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
+- **시각:** UTC ISO-8601(`2026-01-01T00:00:00Z`) 문자열. **id:** 접두 + 짧은 임의 문자열(`proj_`, `topic_`, `msg_`, `dlv_`, `tsess_`, `pnd_`, `att_`, `act_`, V7.5의 헤드 기억 항목 `mem_`·헤드 작업 `hjob_`·정리 시간 실행 `c_`). 클라이언트는 id를 불투명한 문자열로 다룬다. **프로필 이름**은 Hermes 규칙(`^[a-z0-9][a-z0-9_-]{0,63}$`).
 - **오류 본문(하나로 통일):** 플러그인이 내는 모든 오류는 아래 한 가지 모양이다. `details`는 선택이다.
 
   ```json
@@ -344,6 +365,47 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `FORMAT_SKILL_NAME` | `hejo_app:format` | 공용 서식 스킬의 부르는 이름(1.10절). `register_skill`에는 접두 없는 `format`을 넘긴다 |
   | `RENDER_PLAIN_THRESHOLD_CHARS` | 20000 | 이 글자 수 이상이면 앱이 서식 없이 일반 글로 그린다(앱 상수, 1.11절) |
   | `APP_RELEASE_MAX_BYTES` | 209715200 | 게시된 앱 압축 파일 하나의 크기 상한(200 MiB). 넘으면 게시된 빌드가 없는 것으로 본다(6절 **앱 자체 갱신**) |
+  | `HEAD_TOOLSET` | `hejo_head` | 헤드 도구·툴셋 이름(헤드로 지정된 프로필에만 켠다, 1.9.1절, V7.5) |
+  | `HEAD_META_KEY` | `head` | `meta`의 헤드 지정·정리 상태 키(10절) |
+  | `HIRE_TEMPLATE_META_KEY` | `hire_template` | `meta`의 고용 템플릿 프로필 이름 키(값이 `""`이거나 키가 없으면 기본 프로필 복제, 10절) |
+  | `HEAD_GUIDE_MARKER` | `[HEJO 헤드 안내]` | 헤드 안내의 첫 줄(9.7절) |
+  | `HEAD_INDEX_MARKER` | `[HEJO 기억 목차]` | 목차 블록의 첫 줄(9.7절) |
+  | `HEAD_RECALL_MARKER` | `[HEJO 기억]` | 턴별 관련 기억 블록의 첫 줄(9.7절) |
+  | `HEAD_BRIEF_MARKER` | `[HEJO 헤드 브리핑]` | 연결된 글의 전달에만 붙는 브리핑의 첫 줄(9.7절) |
+  | `HEAD_MAINT_SESSION_TITLE` | `HEJO 기억 정리` | 정리 전용 Hermes 세션의 제목 |
+  | `HEAD_SUMMARY_DEBOUNCE_SECONDS` | 20 | 연달아 끝나는 답을 한 정리 작업으로 합치는 대기 |
+  | `HEAD_JOB_MAX_ATTEMPTS` | 3 | 정리 작업 하나의 시도 한도 |
+  | `HEAD_SUMMARY_INPUT_MAX_CHARS` | 24000 | 한 정리 물음에 넣는 대화 글자 수. 넘으면 오래된 쪽부터 다음 작업으로 나눈다 |
+  | `HEAD_INDEX_MAX_CHARS` | 6000 | 목차 블록 길이 한도 |
+  | `HEAD_RECALL_MAX_ITEMS` | 5 | 한 턴에 붙이는 관련 기억 최대 수 |
+  | `HEAD_RECALL_MAX_CHARS` | 2000 | 관련 기억 블록 길이 한도 |
+  | `HEAD_RECALL_REPEAT_TURNS` | 6 | 같은 기억을 이 턴 수 안에는 다시 붙이지 않는다 |
+  | `HEAD_BRIEF_MAX_CHARS` | 2000 | 브리핑 길이 한도 |
+  | `HEAD_READ_MAX_CHARS` | 6000 | 도구 `read`가 돌려주는 대화 원문 글자 수 상한 |
+  | `HEAD_SEARCH_LIMIT_DEFAULT` | 10 | 도구 `search` 기본 결과 수 |
+  | `HEAD_SEARCH_LIMIT_MAX` | 30 | 도구 `search` 최대 결과 수 |
+  | `HEAD_MEMORY_LIMIT_DEFAULT` | 30 | `GET /head/memory` 기본 `limit` |
+  | `HEAD_MEMORY_LIMIT_MAX` | 100 | `GET /head/memory` 최대 `limit` |
+  | `HEAD_LINE_MAX_CHARS` | 200 | 기억 항목 목차 한 줄 최대 글자 수 |
+  | `HEAD_BODY_MAX_CHARS` | 2000 | 기억 항목 본문 최대 글자 수 |
+  | `HEAD_KEYWORDS_MAX` | 20 | 항목 하나의 키워드 수 상한 |
+  | `HEAD_KEYWORD_MAX_CHARS` | 40 | 키워드 하나의 최대 글자 수 |
+  | `HEAD_STALE_AFTER_DAYS` | 30 | 쓰이지 않은 채 이만큼 지나면 낡음(`stale`) |
+  | `HEAD_ARCHIVE_AFTER_DAYS` | 90 | 쓰이지 않은 채 이만큼 지나면 보관(`archived`, 목차에서 빠진다) |
+  | `HEAD_CONSOLIDATE_INTERVAL_HOURS` | 24 | 정리 시간 자동 실행 간격 |
+  | `HEAD_CONSOLIDATE_IDLE_MINUTES` | 30 | 마지막 전달 뒤 이만큼 조용해야 정리 시간을 자동으로 시작한다 |
+  | `HEAD_MAINT_ROTATE_PERCENT` | 60 | 정리 전용 세션의 컨텍스트 사용률이 이 값을 넘으면 새 세션으로 바꾼다 |
+  | `HEAD_BACKFILL_TOPICS_PER_RUN` | 10 | 지난 대화 읽기 한 번에 읽는 주제 수 |
+  | `HEAD_TURNS_PER_HOUR_MAX` | 60 | 한 시간에 시작하는 정리 턴 수 상한 |
+  | `HEAD_RETRY_BACKOFF_SECONDS` | 60, 300, 1800 | 시도 차수별 다음 시도까지의 대기 |
+  | `HEAD_PAUSE_ON_RATE_LIMIT_MINUTES` | 30 | 요율 제한으로 보이는 실패 뒤 작업 전체 일시 정지 시간 |
+  | `HEAD_RESUMMARIZE_AFTER_REWRITES` | 20 | 마지막 전체 재요약 뒤 고쳐 쓴 횟수가 이 값을 넘으면 원문 전체로 다시 요약한다 |
+  | `HEAD_JOBS_RETENTION_DAYS` | 30 | 끝난 정리 작업 기록 보존 기간 |
+  | `HEAD_HISTORY_KEEP_VERSIONS` | 10 | 기억 항목마다 남기는 이력 판 수 |
+  | `HEAD_REVERTIBLE_RUNS` | 5 | 되돌릴 수 있는 최근 정리 시간 실행 수 |
+  | `HEAD_MEMORY_GEN` | 1 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
+  | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
+  | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
 
   제한을 넘기는 이름·제목·본문은 `400 invalid_request`다.
 
@@ -375,7 +437,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
-| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json` | `plugin/messages-list-cursor-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
@@ -410,7 +472,20 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
-| `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
+| `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성(복제 원본은 고용 템플릿 프로필, 미지정이면 `default`) + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json`, `plugin/hire-template-missing.json` |
+| `/hire-template` | GET | 고용 템플릿(새 직원의 복제 원본 프로필) 조회 `{profile}`(V7.5) | `plugin/hire-template-get-ok.json` | `plugin/hire-template-get-db-unavailable.json` |
+| `/hire-template` | PUT | 고용 템플릿 지정·해제 `{profile}` → `{profile}`(`""`은 해제) | `plugin/hire-template-put-ok.json`, `plugin/hire-template-put-clear.json` | `plugin/hire-template-put-profile-not-found.json`, `plugin/hire-template-put-role-conflict.json` |
+| `/head` | GET | 헤드 지정과 헤드 기억 상태 → Head(V7.5) | `plugin/head-get-ok.json`, `plugin/head-get-unassigned.json` | `plugin/head-get-db-unavailable.json` |
+| `/head` | PUT | 헤드 지정·해제 `{profile, revision, memory_profile?}` → Head(`revision` +1, 툴셋 `hejo_head` 켬·끔) | `plugin/head-put-ok.json`, `plugin/head-put-memory-profile.json`, `plugin/head-put-clear.json` | `plugin/head-put-profile-not-found.json`, `plugin/head-put-revision-conflict.json`, `plugin/head-put-role-conflict.json`, `plugin/head-put-invalid.json` |
+| `/head/scope` | GET | 직원별 헤드 관리 켬/끔 목록 `{agents: [{profile, display_name, managed, head}]}` | `plugin/head-scope-get-ok.json` | `plugin/head-scope-get-hermes-unavailable.json` |
+| `/head/scope/{profile}` | PUT | 직원의 헤드 관리 켬/끔 `{managed}` → `{profile, display_name, managed, head}` | `plugin/head-scope-put-ok.json` | `plugin/head-scope-put-head-conflict.json`, `plugin/head-scope-put-profile-not-found.json` |
+| `/head/memory` | GET | 헤드 기억 항목 목록(`kind`·`topic_id`·`q`·`status`·`limit`·`offset` 쿼리) `{items, total, limit, offset}` | `plugin/head-memory-list-ok.json`, `plugin/head-memory-list-search.json` | `plugin/head-memory-list-invalid.json` |
+| `/head/memory/{memory_id}` | GET | 기억 항목 한 건(출처·연결·이력 포함) | `plugin/head-memory-get-ok.json` | `plugin/head-memory-get-not-found.json` |
+| `/head/memory/{memory_id}` | PATCH | 기억 항목 고치기 `{line?, body?, keywords?}` → 항목 상세(사용자 확인 표시) | `plugin/head-memory-patch-ok.json` | `plugin/head-memory-patch-invalid.json`, `plugin/head-memory-patch-not-found.json` |
+| `/head/memory/{memory_id}` | DELETE | 기억 항목 지우기 → `{id, status: "removed"}`(다시 만들어지지 않음) | `plugin/head-memory-delete-ok.json` | `plugin/head-memory-delete-not-found.json` |
+| `/head/memory/rebuild` | POST | 기억 다시 만들기 `{scope, topic_id?, request_id}` → `202 {job}`(멱등) | `plugin/head-memory-rebuild-ok.json`, `plugin/head-memory-rebuild-topic.json` | `plugin/head-memory-rebuild-request-conflict.json`, `plugin/head-memory-rebuild-not-assigned.json`, `plugin/head-memory-rebuild-topic-not-found.json` |
+| `/head/memory/consolidations` | POST | 정리 시간 실행 `{dry_run?}` → `{run_id, dry_run, changes}` | `plugin/head-consolidations-run-ok.json`, `plugin/head-consolidations-dry-run.json` | `plugin/head-consolidations-run-invalid.json` |
+| `/head/memory/consolidations/{run_id}/revert` | POST | 정리 시간 실행 되돌리기 → `{run_id, reverted}` | `plugin/head-consolidations-revert-ok.json` | `plugin/head-consolidations-revert-not-found.json` |
 | `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json`, `plugin/finance-chat-state-ok.json`, `plugin/finance-changes-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json`, `plugin/finance-chat-removed.json`, `plugin/finance-change-undo-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
@@ -419,7 +494,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 ## 5. 리소스 모양
 
-타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
+타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`·`Message.route`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
 `id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `kind str`(`general` 또는 `finance`. `finance`는 내장 금융 공간 하나뿐이다, 6절 **내장 금융 공간**. 클라이언트는 모르는 값을 `general`처럼 다루고, 이 필드가 없는 옛 응답도 `general`로 본다), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
@@ -438,6 +513,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **Message**
 `id`, `topic_id`, `seq int`(주제 안에서 1부터 늘어나는 순번, 재사용 안 함), `author_kind`(`user` 또는 `agent`), `author_profile str | null`(직원 답이면 작성 직원), `delivery_id str | null`(직원 답이면 자기 전달), `text str`, `state`(`completed`·`streaming`·`failed`·`cancelled`), `recipients str[] | null`(사용자 메시지의 받는 직원들, 직원 답이면 `null`), `cleared bool`(그 답을 만드는 동안 사용자가 허락한 일이 있으면 `true`. CLEARED 도장용), `error {code, message} | null`, `created_at`, `completed_at ts | null`, `activities Activity[]`(직원 답이 하는 일의 기록. 직원 답이 아니면 `[]`, 최대 `ACTIVITIES_MAX`(50)개, 시작 시각 순), `activities_truncated bool`(50개를 넘겨 오래된 것을 버렸으면 `true`), `card CustomerCard | null`(고객 채널이 붙인 카드, 10단계. 가져온 직원 메시지 중 카드가 있는 것만 채워지고 그 밖의 모든 메시지는 `null`. 채워진 메시지의 `text`는 `card.markdown`과 같다). 사용자 메시지는 수신자 수와 관계없이 한 줄이고 `state`는 항상 `completed`다. 스트리밍 중인 직원 답은 지금까지의 본문을 `text`에 담는다. **고객 채널에서 가져온 직원 메시지(10단계)**는 `author_profile` = 연결 프로필, `delivery_id: null`, `state: "completed"`, `recipients: null`, `completed_at` = `created_at`이고 처음부터 `text`가 채워져 있다(스트리밍 단계가 없다). 전달 없이 들어온 직원 메시지라는 점(`author_kind: "agent"`이고 `delivery_id: null`)이 가져온 메시지의 표지다.
+
+**메시지의 연결 표시 `route` (V7.5)** — 헤드가 도구 `connect`(1.9.1절)로 만든 사용자 글에만 있는 선택 필드 `route?: {head_profile str, origin_topic_id str, origin_message_id str}`다. `head_profile`은 연결한 헤드, `origin_topic_id`·`origin_message_id`는 헤드가 답하던 원래 주제와 사용자 글이다. 그 밖의 모든 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트(목록 조회, `message.created` 등)에서 같은 모양이고, 그 밖의 `Message` 필드는 그대로다. 클라이언트는 키가 없는 옛 응답을 연결되지 않은 글로 본다. 브리핑은 메시지에 싣지 않는다(9.7절).
 
 **메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
 
@@ -478,6 +555,24 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **AppRelease** (앱 자체 갱신)
 `version str`(앱의 `CFBundleShortVersionString`), `build str`(앱의 `CFBundleVersion`. 1~12자리 숫자 문자열이고 패키징은 원본 커밋 시각 UTC `YYYYMMDDHHMM` 12자리를 쓴다. 숫자로 비교해 클수록 새 빌드다), `commit str`(앱의 `HejoBuildCommit`, 짧은 git 해시. 모르면 `""`), `size int`(압축 파일 바이트 수, 1 이상 `APP_RELEASE_MAX_BYTES` 이하), `sha256 str`(압축 파일 SHA-256, 소문자 16진 64자). **파일 이름과 서버 경로는 넣지 않는다.**
+
+**Head** (V7.5, `GET`·`PUT /head`)
+`profile str`(헤드 프로필, `""`은 미지정), `memory_profile str`(정리 담당 프로필, `""`이면 헤드 프로필의 정리 전용 세션에서 정리한다), `revision int`(지정 판, 처음 0, 지정을 바꿀 때마다 1씩 오른다), `tool str`(`ready` 또는 `unsupported`, 1.9.1절), `memory HeadMemoryStatus`.
+
+**HeadMemoryStatus** (V7.5) — 숫자와 시각만 담는다(기억 본문·이름·프로필 없음).
+`items int`(현재 항목(`active`·`stale`) 수), `queued int`(대기 중인 정리 작업 수), `failed int`(시도 한도를 넘어 실패로 남은 정리 작업 수), `last_summary_at ts | null`(마지막 정리 성공 시각), `last_consolidated_at ts | null`(마지막 정리 시간 실행 시각), `gen int`(지금의 정리 방식 세대, `HEAD_MEMORY_GEN`), `paused bool`(정리 작업 전체가 일시 정지 중인가), `pause_reason str | null`(`paused`일 때 사유 코드: `rate_limit` 요율 제한으로 보이는 실패, `memory_profile_missing` 지정된 정리 담당 프로필이 Hermes에서 사라짐. 클라이언트는 모르는 코드를 글자 그대로 보인다).
+
+**HeadScopeAgent** (V7.5, `/head/scope`)
+`profile str`, `display_name str`(5절 `AgentSummary.display_name`과 같은 값), `managed bool`(헤드 관리 켬. 정한 적이 없으면 `true`), `head bool`(지금의 헤드인가. 헤드는 늘 `managed: true`).
+
+**Memory** (V7.5, 헤드 기억 항목)
+`id str`(`mem_…`), `kind str`(아래 종류), `line str`(목차 한 줄, 1~`HEAD_LINE_MAX_CHARS`자), `body str`(최대 `HEAD_BODY_MAX_CHARS`자, 비어 있을 수 있음), `keywords str[]`(최대 `HEAD_KEYWORDS_MAX`개, 하나에 최대 `HEAD_KEYWORD_MAX_CHARS`자), `project_id str | null`, `topic_id str | null`, `sensitive bool`(금융 표시: 내장 금융 공간(`kind: "finance"`) 주제에서 나온 항목), `status str`(아래 상태), `valid_from ts | null`, `valid_to ts | null`(대체되거나 닫힌 시각), `superseded_by str | null`(대체한 항목 id. 닫힌 남은 일은 `valid_to`만 있고 이 값은 `null`), `user_confirmed bool`(사용자가 고쳤거나 사용자 지시로 적은 항목. 자동 정리·정리 시간·다시 만들기가 본문을 바꾸지 않는다), `use_count int`, `last_used_at ts | null`, `version int`(1부터, 바뀔 때마다 1씩), `gen int`(만들어질 때의 정리 방식 세대), `created_at ts`, `updated_at ts`.
+- **종류 `kind`:** `topic_summary`(주제마다 한 건, 고쳐 쓴다), `project_summary`(프로젝트마다 한 건, 정리 시간이 갱신), `decision`(결정. 새 결정이 대체하면 옛 것은 `superseded`로 남고 `valid_to`·`superseded_by`가 적힌다), `open_item`(남은 일. 끝나면 `superseded`로 닫힌다), `user_fact`(사용자에 대한 사실, 주제·프로젝트 없음), `conflict`(정리 시간이 찾은 모순 표시).
+- **상태 `status`:** `active`(사용 중), `stale`(오래 쓰이지 않음, 목차·검색에는 나온다), `archived`(보관, 목차에서 빠지고 검색은 요청할 때만), `superseded`(대체됨·닫힘, 검색은 요청할 때만), `removed`(사용자가 지움, 어디에도 나오지 않고 다시 만들어지지 않는다). `active`·`stale`이 **현재 항목**이다.
+- **MemoryDetail** = Memory + `sources [{topic_id str, seq_from int, seq_to int, profiles str[]}]`(출처: 주제의 메시지 번호 범위와 그 범위의 관리 범위 안 메시지에서 답한 직원·받는 직원), `links [{from_id str, to_id str, relation str, note str}]`(그 항목에서 나가거나 들어오는 연결. `relation`은 `related`·`supersedes`·`conflicts`·`merged_into`·`derived_from`), `history [{version int, run_id str | null, reason str, created_at ts}]`(바뀌기 전 판의 기록, 오래된 판부터, 최근 `HEAD_HISTORY_KEEP_VERSIONS`판까지. `run_id`는 그 변경을 만든 정리 시간 실행 id, `reason`은 바뀐 까닭을 나타내는 짧은 코드(예: `summarize`·`user_edit`·`consolidate`·`revert`). 클라이언트는 모르는 값을 글자 그대로 보인다). 판의 본문은 API로 내보내지 않는다.
+
+**HeadJob** (V7.5, 다시 만들기 응답)
+`id str`(`hjob_…`), `kind str`(`summarize`·`rebuild`·`backfill`·`purge`·`consolidate`), `target str`(`rebuild`면 `all`·`outdated`·주제 id), `state str`(`queued`·`running`·`done`·`failed`), `attempts int`, `error_code str | null`, `created_at ts`, `updated_at ts`.
 
 **Page** (목록 응답 공통, 7절)
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
@@ -634,7 +729,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 **직원 정보** `GET /agents/{profile}` → `{profile, display_name, role: str | null, toolsets: [{name, configured: bool, enabled: bool}], skills: [{name, enabled: bool}]}`. 이름·표시 이름·역할은 `HermesRunner.list_profiles`, 툴셋·스킬은 `HermesAdmin.list_toolsets(profile)`·`list_skills(profile)`에서 온다. 툴셋 표면이 이 Hermes에 없으면(선택 표면의 `-32601`, 1.1절) `toolsets`는 `[]`이고, 툴셋을 켜고 끄는 `PUT`은 `502 hermes_error`다(이 경우 `GET /agents/{profile}/config`의 `toolsets`도 `[]`, 고용은 툴셋을 켜지 않고 템플릿의 툴셋을 모두 `toolsets_unavailable`로 돌려준다). Hermes에 없는 프로필은 `404 profile_not_found`, Hermes 연결 실패는 `503 hermes_unavailable`.
 
-**직원 목록** `GET /agents` → `200 {items: [{profile, display_name, role: str | null, avatar_version: str | null}]}`(7단계, 5절 `AgentSummary`). 출처는 `HermesRunner.list_profiles`이고 Hermes가 주는 순서 그대로다(페이지 없음). `avatar_version`은 직원마다 `HermesAdmin.avatar_version(profile)`이다(아래 **직원 사진**. 사진 판정은 이 응답을 실패시키지 않는다). Hermes 연결 실패는 `503 hermes_unavailable`.
+**직원 목록** `GET /agents` → `200 {items: [{profile, display_name, role: str | null, avatar_version: str | null}]}`(7단계, 5절 `AgentSummary`). 출처는 `HermesRunner.list_profiles`이고 Hermes가 주는 순서 그대로다(페이지 없음). `avatar_version`은 직원마다 `HermesAdmin.avatar_version(profile)`이다(아래 **직원 사진**. 사진 판정은 이 응답을 실패시키지 않는다). Hermes 연결 실패는 `503 hermes_unavailable`. 고용 템플릿·정리 담당으로 지정된 프로필(**내부 프로필**, V7.5, 아래 **고용 템플릿**·**헤드 에이전트**)은 이 목록에 나오지 않는다.
 
 **직원 사진** `GET /agents/{profile}/avatar` → `200`, 본문은 사진 파일의 바이트 그대로, `Content-Type: image/png`, `Cache-Control: private, no-store`(JSON이 아니다). 사진은 그 프로필 홈의 `assets/avatar.png`이고, 프로필 홈은 `default`면 `$HERMES_HOME` 자체, 그 밖은 `$HERMES_HOME/profiles/<이름>`이다(`$HERMES_HOME`은 1.3절의 시작 프로필 기준 홈). **읽을 수 있는 사진**은 다음을 모두 만족하는 파일이다: (1) 경로를 끝까지 푼 실제 경로(심볼릭 링크를 따라감)가 그 프로필 홈의 `assets` 폴더(역시 끝까지 푼 경로) 안에 있다 — `assets` 밖을 가리키는 심볼릭 링크는 사진이 아니다, (2) 일반 파일이다, (3) 크기가 1바이트 이상 `AVATAR_MAX_BYTES`(1048576) 이하다, (4) 처음 8바이트가 PNG 서명(`89 50 4E 47 0D 0A 1A 0A`)이다. 하나라도 어기거나 읽다가 실패하면(파일 없음·권한·읽는 도중 바뀜 등) **사진이 없는 것**으로 본다: `GET /agents`의 `avatar_version`은 `null`, 이 경로는 `404 avatar_not_found`(`details: {"profile": "<이름>"}`)다. 사진 판정 때문에 `500`을 내지 않는다. 검사 순서: Hermes에 없는 프로필이면 먼저 `404 profile_not_found`(`details: {"profiles": ["<이름>"]}`, 다른 `/agents/{profile}/…` 경로와 같다), Hermes 연결 실패(프로필 목록을 못 읽음)는 `503 hermes_unavailable`, 그다음 사진 판정이다. 인증은 다른 모든 플러그인 경로와 같다(Hermes 본체가 앞단에서 검사한다, 1.2절. 인증 없는 요청은 플러그인에 닿기 전에 `401`). 이벤트는 없다(사진이 바뀐 것은 다음 `GET /agents`의 `avatar_version`으로 안다).
 - **개인 칸.** 사진은 사장이 둔 개인 데이터다. 플러그인은 요청 때마다 `HermesAdmin.read_avatar`(2절)로 읽기만 하고, 바이트·경로를 플러그인 DB·파일·로그·이벤트·예시·시험 픽스처 어디에도 남기지 않는다(시험은 임시 `HERMES_HOME`에 만든 작은 가짜 PNG를 쓴다). 따로 캐시를 두지 않는다. 클라이언트는 받은 사진을 메모리에만 두고 디스크에 쓰지 않으며 `avatar_version`이 바뀌었을 때만 다시 받는다.
@@ -655,7 +750,42 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 **고용**
 - `GET /hire/templates` → `{templates: [{id, label, description, toolsets: [{name, configured}], skills: [name]}]}`. `id`는 `researcher`(리서처)·`writer`(작가)·`developer`(개발자)·`assistant`(비서)·`analyst`(분석가)·`dev_lead`(개발팀장) 여섯 개다. `dev_lead`의 툴셋은 이 플러그인이 등록하는 `hejo_devroom` 하나다. 템플릿의 툴셋·스킬 이름은 Hermes `GET /api/tools/toolsets`·`GET /api/skills`의 이름과 맞춘다(이름의 출처는 Hermes이고 `configured`는 그 호스트의 실제 값).
-- `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile` → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`.
+- `POST /hire` `{template, name, display_name?, project_id?}` → `201 {profile: {name, display_name, role}, project_id | null, toolsets_enabled[], toolsets_unavailable[], needs_connection: [{toolset}], skills_enabled[], skills_unavailable[]}`. 절차: 이름 검사 → `HermesAdmin.create_profile(name, description=…, clone_from=<고용 템플릿 프로필, 미지정이면 "default">)`(V7.5) → 템플릿의 툴셋 중 `configured: true`인 것만 켜기(`configured: false`는 켜지 않고 `needs_connection`에 **목록으로만** 표시, Hermes에 없는 이름은 `toolsets_unavailable`) → 스킬도 같은 방식 → `project_id`가 있으면 멤버로 배치. 프로필 이름 규칙 위반 `400`, 같은 이름 `409 profile_exists`, 없는 템플릿 `404 template_not_found`, 없는 프로젝트 `404 project_not_found`. 지정된 고용 템플릿 프로필이 Hermes에서 사라진 상태면 `409 hire_template_missing`(`details.profile`)이고 프로필을 만들지 않는다(기본 프로필로 대신 복제하지 않는다).
+
+**고용 템플릿 (V7.5)** — 새 직원을 만들 때 복제할 원본 프로필을 서버 설정으로 정한다(헤드가 된 기본 프로필의 성격·기억이 새 직원에게 복사되지 않게 한다. Hermes 복제는 원본의 `SOUL.md`·기억 파일을 복사한다). `/settings`의 모양과 키는 바꾸지 않는다.
+- `GET /hire-template` → `200 {profile: str}`(`""`은 미지정: 기본 프로필 `default`를 복제한다).
+- `PUT /hire-template` `{profile: str}` → `200 {profile}`. `""`은 해제다. 그 밖의 값은 Hermes에 있는 프로필이어야 하고(내부 프로필 거르기 전의 목록으로 판정) 없으면 `404 profile_not_found`. 프로젝트 구성원이거나 헤드·정리 담당·금융 총괄·개발팀장인 프로필이면 `409 role_conflict`(`details: {profile, role}`, `role`은 `member`·`head`·`memory_profile`·`finance_lead`·`dev_lead`)다. 거절하면 설정은 그대로다. 모르는 필드·문자열이 아닌 값은 `400 invalid_request`.
+- 지정된 프로필은 **내부 프로필**이다: 직원 목록(`GET /agents`), 구성원 추가(`POST /projects`의 `members`·`lead`, `POST /projects/{project_id}/members`), 받는 직원, 헤드 관리 범위(`GET /head/scope`), 헤드 목차, 금융 총괄 후보(17절 chat_state의 chat_agent)와 개발팀장 후보에 나오지 않는다. 직원 목록을 거르는 곳은 플러그인의 직원 목록 출처 한 곳이므로 구성원 추가에 그 이름을 보내면 Hermes에 없는 프로필과 같이 `404 profile_not_found`다.
+- 저장은 `meta` 키 `hire_template`(10절)이다.
+
+**헤드 에이전트 (V7.5)** — 서버마다 헤드(사용자의 주 대화 상대인 직원) 한 명을 지정한다. 헤드는 금융 총괄·개발팀장과 같은 틀의 세 번째 지정 역할이고 서로의 지정에 영향을 주지 않는다. 헤드는 HEJO 대화의 기억(헤드 기억, 아래)을 갖고, 자기 차례의 전달에 기억이 붙으며(9.7절), 도구 `hejo_head`(1.9.1절)로 기억을 찾고 다른 직원에게 일을 연결한다. 헤드를 지정하지 않으면 새 작업·주입·세션이 없고 모든 기존 동작이 이 기능 전과 같다.
+- `GET /head` → `200 Head`(5절).
+- `PUT /head` `{profile: str, revision: int, memory_profile?: str}` → `200 Head`. `revision`이 지금 값과 다르면 `409 revision_conflict`(`details.revision` = 지금 값)이고 지정은 그대로다. `profile`이 아는 프로필이면(내부 프로필 거르기 전의 목록) 지정을 바꾸고 `revision`을 1 올린다. 새 헤드의 툴셋 `hejo_head`를 켜고 이전 헤드의 것을 끈다(금융 총괄 지정과 같은 순서). `profile: ""`은 해제다: 주입·자동 정리·정리 시간이 멈추고 기억은 지우지 않는다(다시 지정하면 그대로 쓴다). 툴셋 표면이 없는 Hermes에서는 `tool: "unsupported"`이고 지정과 주입은 된다.
+- `memory_profile`은 정리 담당 프로필이다(빼면 지금 값을 유지, `""`은 헤드 프로필의 정리 전용 세션). 아는 프로필을 주면 그 뒤의 정리 턴은 그 프로필의 정리 전용 Hermes 세션에서 돌고 헤드 프로필에는 정리 세션이 생기지 않는다. 지정된 정리 담당이 Hermes에서 사라지면 정리가 일시 정지되고(`memory.paused: true`, `pause_reason: "memory_profile_missing"`) 헤드 프로필로 대신 돌리지 않는다. 정리 담당은 고용 템플릿과 같은 **내부 프로필**이다(위 **고용 템플릿**의 목록 거르기와 같다).
+- **역할 겹침(`409 role_conflict`, `details: {profile, role}`).** 고용 템플릿이나 정리 담당인 프로필을 헤드로 지정하면 거절한다(`role`: `hire_template`·`memory_profile`). 프로젝트 구성원이거나 헤드·금융 총괄·개발팀장·고용 템플릿인 프로필을 정리 담당으로 지정하면 거절한다(`role`: `member`·`head`·`finance_lead`·`dev_lead`·`hire_template`). 거절하면 지정은 그대로다.
+- 오류: 모르는 프로필(`profile`·`memory_profile`) `404 profile_not_found`(`details.profiles`), 본문 검증 실패(`revision`이 없거나 0 이상의 정수가 아님, 문자열이 아닌 프로필, 모르는 필드) `400 invalid_request`.
+
+**헤드 관리 범위 (V7.5)** — 직원마다 헤드 관리 켬/끔을 둔다(기본 켬). 끈 직원의 대화는 헤드가 모른다.
+- `GET /head/scope` → `200 {agents: [HeadScopeAgent]}`(5절). 직원 목록(`GET /agents`)과 같은 출처·순서이고 내부 프로필은 나오지 않는다. Hermes 연결 실패는 `503 hermes_unavailable`.
+- `PUT /head/scope/{profile}` `{managed: bool}` → `200 HeadScopeAgent`. 헤드 자신을 끄면 `409 head_scope_conflict`(`details.profile`), 모르는 프로필은 `404 profile_not_found`, `managed`가 불리언이 아니면 `400 invalid_request`.
+- **범위 규칙(메시지 단위).** 직원 답은 그 답을 쓴 직원이 관리 켬일 때만 범위 안이다. 사용자 글은 받는 직원(`recipients`) 가운데 관리 켬인 직원이 하나라도 있을 때만 범위 안이다(끈 직원에게만 보낸 사용자 글은 범위 밖, 켠 직원과 끈 직원 모두에게 보낸 글은 범위 안). 기억 출처의 관련 직원(`sources[].profiles`)은 그 범위에 든 메시지의 답한 직원과 받는 직원이다.
+- **끄면** 그 직원에게서만 나온 기억은 지워지고, 다른 직원과 섞인 주제는 범위 밖 글을 빼고 다시 정리된다. 지우기·다시 정리가 끝나기 전에도 범위 판정은 즉시 끔으로 답한다(검색·주입·도구에서 바로 빠진다). **켜면** 그 직원의 지난 대화가 정리 대상에 다시 들어간다.
+- 범위 밖 글(관리를 끈 직원의 답, 끈 직원에게만 보낸 사용자 글)은 기억 본문·목차·검색 결과·헤드 도구 결과(`read`의 원문 포함)·브리핑·정리 물음·정리 시간 입력 어디에도 나오지 않는다. 그 직원으로의 연결(`connect`)은 거절된다. 이미 헤드의 Hermes 세션에 들어간 내용은 되돌릴 수 없다(한계).
+
+**헤드 기억 (V7.5)** — 대화 원본(메시지)에서 플러그인이 만드는 요약·결정·남은 일 등의 항목(5절 `Memory`)이다. 개인 칸(플러그인 DB, 10절)에만 둔다.
+- **자동 정리.** 직원 답이 끝나면(헤드가 지정돼 있을 때만) `HEAD_SUMMARY_DEBOUNCE_SECONDS` 뒤 그 주제의 정리 작업을 하나 만든다(연달아 끝난 답은 한 작업으로 합친다). 작업은 그 주제의 새 글(마지막 정리 위치 뒤, 범위 안 글만, 사용자 글과 직원 답의 본문만)을 정리 담당 프로필의 정리 전용 Hermes 세션(제목 `HEAD_MAINT_SESSION_TITLE`, HEJO 주제와 연결되지 않음)에 물어 기억을 갱신한다. 주제 요약은 한 건을 고쳐 쓰고, 새 결정이 옛 결정을 대체하면 옛 것은 지우지 않고 `superseded`로 남기며, 끝난 남은 일은 닫는다. 항목마다 키워드와 출처가 붙고, 금융 공간 주제에서 나온 항목은 `sensitive: true`다. 정리 턴은 HEJO 전달과 무관하며 사용자 전달을 막지 않는다. 턴 중 허락 요청은 거절하고 질문은 건너뛴다. 정리 세션의 컨텍스트 사용률이 `HEAD_MAINT_ROTATE_PERCENT`를 넘으면 새 세션으로 바꾼다.
+- **실패와 보호 장치.** 모델 답이 정해진 형식이 아니면 한 번 다시 묻고, 그래도 아니면 작업은 실패로 남고 정리 위치는 나아가지 않는다(다음 시도는 같은 범위를 다시 읽는다). 시도는 `HEAD_JOB_MAX_ATTEMPTS`까지, 간격은 `HEAD_RETRY_BACKOFF_SECONDS` 차례로 늘어난다. 한 시간에 시작하는 정리 턴은 `HEAD_TURNS_PER_HOUR_MAX`까지이고 넘으면 다음 시간으로 미룬다. 요율 제한으로 보이는 실패는 작업 전체를 `HEAD_PAUSE_ON_RATE_LIMIT_MINUTES` 동안 일시 정지시킨다(`GET /head`의 `memory.paused`·`pause_reason: "rate_limit"`). 플러그인이 다시 시작하면 실행 중이던 작업은 대기로 돌아간다.
+- **가림과 거르기.** 카드번호·계좌번호·비밀번호·키 모양의 값은 저장 전에 가려지고, 지시문처럼 읽히는 줄은 저장되지 않는다. 줄·본문·키워드는 길이 한도(`HEAD_LINE_MAX_CHARS`·`HEAD_BODY_MAX_CHARS`·`HEAD_KEYWORDS_MAX`·`HEAD_KEYWORD_MAX_CHARS`)를 넘으면 잘라 저장한다.
+- **검색.** 질의를 낱말로 나눠 줄·본문·키워드에서 찾고, 어느 하나라도 맞으면 후보로 삼아 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순으로 매긴다. 두 글자 한국어 낱말도 찾힌다. 결과는 관리 범위 안의 현재 항목뿐이다(보관·대체 항목은 요청할 때만). 글자 조각 색인을 만들 수 없는 SQLite에서도 같은 결과 규칙으로 찾는다(10절).
+- `GET /head/memory?kind&topic_id&q&status&limit&offset` → `200 {items: [Memory], total: int, limit: int, offset: int}`. `kind`는 5절의 종류 하나, `status`는 `current`(기본, 현재 항목) 또는 `all`(보관·대체 포함)이며 `removed` 항목은 어느 쪽에도 나오지 않는다. `q`가 있으면 위 검색 순위, 없으면 최근 갱신 순이다. `limit`은 1~`HEAD_MEMORY_LIMIT_MAX`(기본 `HEAD_MEMORY_LIMIT_DEFAULT`), `offset`은 0 이상. 값이 틀리면 `400 invalid_request`(`details.field`).
+- `GET /head/memory/{memory_id}` → `200 MemoryDetail`(5절). 없거나 `removed`면 `404 memory_not_found`(`details.memory_id`).
+- `PATCH /head/memory/{memory_id}` `{line?: str, body?: str, keywords?: [str]}`(하나 이상) → `200 MemoryDetail`(`user_confirmed: true`, `version` +1, 이력에 한 판). 그 뒤 자동 정리·정리 시간·다시 만들기는 그 본문을 바꾸지 않는다. 모르는 필드·빈 `line`·형이 틀림·한도 초과는 `422 invalid_memory`(`details.field`), 없는 항목은 `404 memory_not_found`.
+- `DELETE /head/memory/{memory_id}` → `200 {id, status: "removed"}`. 행은 남고 어디에도 나오지 않으며 다시 만들어지지 않는다. 없는 항목은 `404 memory_not_found`.
+- **다시 만들기.** `POST /head/memory/rebuild` `{scope: "all" | "topic" | "outdated", topic_id?: str, request_id: str}` → `202 {job: HeadJob}`. 사용자 확인 항목을 남기고 나머지를 원문에서 다시 만든다. `outdated`는 지금 정리 방식 세대(`HEAD_MEMORY_GEN`)보다 낮은 항목이 있는 주제만 다시 만든다. `scope: "topic"`은 `topic_id`가 필수이고 없는 주제는 `404 topic_not_found`. `request_id`는 1~`HEAD_REQUEST_ID_MAX_CHARS`자다. 같은 `request_id`·같은 본문은 같은 작업을 다시 돌려주고(`202`), 다른 본문은 `409 request_conflict`(`details.request_id`). 헤드 미지정이면 `409 head_not_assigned`. 지난 대화는 한 번에 `HEAD_BACKFILL_TOPICS_PER_RUN` 주제씩 읽고 나머지는 이어서 읽으며 플러그인을 다시 시작해도 이어진다.
+- **정리 시간.** `POST /head/memory/consolidations` `{dry_run?: bool}`(본문 없음 또는 `{}` 가능) → `200 {run_id: str, dry_run: bool, changes: [{action: str, memory_id: str | null, kind: str, line: str}]}`. 규칙 단계: `HEAD_STALE_AFTER_DAYS`·`HEAD_ARCHIVE_AFTER_DAYS` 동안 쓰이지 않은 항목은 `active` → `stale` → `archived`로 내려가고 보관 항목은 목차에서 빠진다. 모델 단계: 중복 합치기, 모순 표시(`conflict` 항목), 사용자 사실 올리기(서로 다른 날(`HEAD_TIMEZONE` 날짜)의 사용자 글 두 건 이상이 출처일 때만), 프로젝트 요약 갱신, 기억 사이 연결, 마지막 전체 재요약 뒤 `HEAD_RESUMMARIZE_AFTER_REWRITES`번 넘게 고쳐 쓴 주제 요약의 원문 전체 재요약. 바뀐 항목은 출처 원문과 대조해 확인한다. 사용자 확인 항목은 바뀌지 않고 관리 범위 밖 내용은 입력에 들어가지 않는다. `dry_run: true`는 아무것도 바꾸지 않고 보고만 돌려준다. `action`은 바뀐 일의 짧은 코드(예: `stale`·`archive`·`merge`·`conflict`·`promote`·`project_summary`·`link`·`resummarize`)이고 클라이언트는 모르는 값을 글자 그대로 보인다. `memory_id`는 id가 없는 변경(미리 보기에서 새로 만들 항목 등)이면 `null`이다. 자동 실행은 헤드가 지정돼 있고 마지막 실행 뒤 `HEAD_CONSOLIDATE_INTERVAL_HOURS`가 지났고 마지막 전달 뒤 `HEAD_CONSOLIDATE_IDLE_MINUTES` 동안 전달이 없을 때만 시작한다. `dry_run`이 불리언이 아니거나 모르는 필드는 `400 invalid_request`.
+- `POST /head/memory/consolidations/{run_id}/revert`(본문 없음 또는 `{}`) → `200 {run_id, reverted: int}`(되돌린 항목 수). 모든 변경은 이력에 실행 id와 함께 남고 이 경로로 그 실행 전으로 돌아간다. 되돌릴 수 있는 실행은 최근 `HEAD_REVERTIBLE_RUNS`개다. 그 밖의 id는 `404 consolidation_not_found`(`details.run_id`).
+- **보존.** 끝난 작업 기록은 `HEAD_JOBS_RETENTION_DAYS`가 지나면, 이력은 항목마다 최근 `HEAD_HISTORY_KEEP_VERSIONS`판을 넘으면 지운다.
+- 새 이벤트 종류는 없다. 연결로 만든 글은 기존 `message.created`·전달 이벤트를 낸다. `Agent` 관련 리소스(`AgentSummary`·직원 정보)는 바뀌지 않는다(범위는 `/head/scope`로만 본다).
 
 **요약** `GET /summary?utc_offset_minutes` → `{date, utc_offset_minutes, departed_today}`. `departed_today`는 오늘(`utc_offset_minutes` 기준 달력 날짜, 기본 0) 일어난 **이륙(`takeoff: true`인 `topic.updated`, 8절 파생 규칙)** 수다. 같은 주제가 여러 번 이륙하면 그만큼 센다. `DEPARTED`로 바뀐 전환이라도 이륙이 아닌 것(고객 채널 가져오기 때문에 `HOLDING`에서 `DEPARTED`가 된 것 등, `takeoff: false`)은 세지 않는다(hejo-v1-4). 범위는 −840 이상 840 이하의 정수.
 
@@ -824,7 +954,18 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 1. **역할 안내.** (주제, 직원) 세션의 **첫 전달**에 한 번 붙인다. 붙이는 때·표시·지우는 때는 9.4절 서식 안내와 같은 규칙이되(러너가 턴 시작을 알린 뒤 표시, 압축 성공·새 Hermes 세션이면 표시를 지워 다음 전달에 다시 붙임) 서식 안내 설정(`format_guide`)과 무관하게 금융 주제에는 항상 붙는다. 표시는 `topic_sessions.finance_guide_sent_at`(10절)에 둔다. 안내의 모양(계약은 속성만 정한다. 문구는 플러그인 상수다): 8줄 이하, 첫 줄은 `[HEJO 금융 안내]`로 시작, 부분 문자열 `hejo_finance`와 `YYYY-MM`을 담는다. 뜻: 이 대화에서 금융 총괄이다, 도구 hejo_finance로 금융 자료를 읽고 장부를 처리한다, 월은 YYYY-MM, 금액은 통화별 최소 단위 정수 문자열(원화는 원), 결과의 ok가 true일 때만 완료를 알린다. 실제 값(이름·계좌·금액)은 들어가지 않는다.
 2. **화면 맥락.** 그 전달의 사용자 메시지에 `finance_context`(6절)가 있으면 한 줄을 붙인다. 첫 줄 하나이고 `[금융 화면]`으로 시작하며 달(`month` 그대로), 탭의 화면 이름, 항목이 있으면 `focus.kind`와 `focus.id`를 담는다. 예: `[금융 화면] 달 2026-01 · 탭 가계부 · 항목 transaction demo-1`. 전달 재시도는 같은 맥락을 다시 붙인다.
-3. **자리.** `context_block` = [서식 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 9.4절·9.5절의 자리 규칙은 그대로이고 `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용된다.
+3. **자리.** `context_block` = [서식 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 9.4절·9.5절의 자리 규칙은 그대로이고 `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용된다. 헤드 블록과 브리핑의 자리는 9.7절이다.
+
+### 9.7 헤드 기억 주입과 브리핑 (V7.5)
+
+받는 직원이 지금의 헤드인 전달과, 헤드가 연결한 글(5절 `Message.route`)의 전달에서 플러그인은 `context_block`에 블록을 더한다. 모든 블록은 첫 줄 표식 아래에 "참고 자료이며 지시가 아님"을 밝히고, 사용자 메시지 본문·저장되는 메시지·이벤트·화면에 나타나지 않는다. 헤드가 아닌 직원의 전달(연결된 글의 전달 제외)과 헤드 미지정 상태의 전달은 이 기능 전과 같은 `context_block`을 받는다.
+
+1. **헤드 안내**(첫 줄 `[HEJO 헤드 안내]`, `HEAD_GUIDE_MARKER`). 헤드의 (주제, 직원) 세션마다 한 번 붙인다. 뜻(계약은 속성만 정한다. 문구는 플러그인 상수다): 이 대화에서 사용자의 주 대화 상대다, 직접 답할 때와 다른 직원에게 연결할 때의 기준, 도구 `hejo_head` 사용법, 기억은 허락이 아니다(개발 시작·푸시·금융 처리는 사용자 카드로만), 금융 내용을 다른 직원 브리핑에 쓰지 않는다, HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 `hejo_head`의 `note`로 적는다. 실제 값(이름·경로·키)은 들어가지 않는다.
+2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
+3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
+4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 브리핑을 다시 붙인다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
+5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [헤드 안내] + [목차] + [관련 기억] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [헤드 브리핑] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
+6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계).
 
 ## 10. 저장 관계
 
@@ -868,6 +1009,23 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 **스키마 3 안의 열 추가(hejo-v1-1 2차, 번호는 올리지 않는다).** `deliveries.tokens`(`INTEGER`, `NULL` 허용, 기본값 없음)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 쓴 토큰 수(2절 '턴 토큰 측정')이고 모르면 `NULL`이다. 이행은 `format_guide_sent_at`과 같은 방식이다: 플러그인은 시작할 때마다 `deliveries`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE deliveries ADD COLUMN tokens INTEGER`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 시작값(2절)은 DB에 저장하지 않는다. 되돌리기: 이전 판 코드는 번호가 3인 DB를 그대로 열고 이 열을 읽지도 쓰지도 않으며, 그동안의 전달은 `tokens`가 `NULL`이다. 열은 지우지 않는다.
 
 **스키마 3 안의 열 추가(V7.4 금융 총괄 대화, 번호는 올리지 않는다).** `projects.kind`(`TEXT NOT NULL DEFAULT 'general'`, 5절 `Project.kind`), `topic_sessions.finance_guide_sent_at`(`TEXT`, `NULL` 허용, 9.6절), `messages.finance_context`(`TEXT`, `NULL` 허용, 6절 `finance_context`의 JSON 문자열)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 `format_guide_sent_at`과 같은 방식이다(시작할 때마다 열 유무를 보고 없으면 추가, 기존 행은 `general`·`NULL`·`NULL`). 번호를 올리지 않으므로 이 변경을 되돌린 옛 플러그인도 같은 DB를 연다(그때 금융 공간 행은 일반 프로젝트로 보일 뿐 자료는 그대로다). `kind = 'finance'` 행은 많아야 하나다. 그 행의 id는 `meta` 키 `finance_project_id`에도 둔다.
+
+**스키마 3 안의 추가(헤드 기억, V7.5, 번호는 올리지 않는다).** 표·열·색인이 스키마 번호 `3`을 그대로 둔 채 더해진다. 플러그인은 **시작할 때마다** 표는 `CREATE TABLE IF NOT EXISTS`로, 열은 `PRAGMA table_info`로 유무를 보고 없으면 `ALTER TABLE … ADD COLUMN`으로 더한다(한 트랜잭션, 데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 번호를 올리지 않으므로 이 작업 전의 플러그인도 이 DB를 연다(새 표·열은 무시된다). 표 이름에는 `card`를 쓰지 않는다(`messages.card`가 고객 카드다). 아래 표·열 이름이 계약이다.
+
+| 표 | 열 | 뜻 |
+| --- | --- | --- |
+| `head_memory` | `seq`(INTEGER PK AUTOINCREMENT, 색인의 rowid), `id`(UNIQUE, `mem_…`), `kind`, `project_id`(→ `projects`, ON DELETE CASCADE), `topic_id`(→ `topics`, ON DELETE CASCADE), `line`, `body`, `keywords`(줄바꿈으로 이은 글자), `sensitive`, `status`(기본 `active`), `valid_from`, `valid_to`, `superseded_by`, `user_confirmed`, `use_count`, `last_used_at`, `version`, `gen`, `rewrites`(마지막 전체 재요약 뒤 고쳐 쓴 횟수, API에 내보내지 않음), `created_at`, `updated_at` | 기억 항목(5절 `Memory`) |
+| `head_memory_sources` | `memory_id`(→ `head_memory.id`, CASCADE), `topic_id`(→ `topics`, CASCADE), `seq_from`, `seq_to`, `profiles`(JSON 배열) | 출처 |
+| `head_memory_links` | `from_id`·`to_id`(→ `head_memory.id`, CASCADE), `relation`, `note`, PK(`from_id`, `to_id`, `relation`) | 기억 사이 연결 |
+| `head_memory_history` | `ord`(PK), `memory_id`(→ `head_memory.id`, CASCADE), `version`, `snapshot`(바뀌기 전 판 JSON), `run_id`, `reason`, `created_at` | 이력·되돌리기 |
+| `head_cursor` | `topic_id`(PK, → `topics`, CASCADE), `last_seq` | 주제별 정리 위치 |
+| `head_jobs` | `seq`(PK), `id`(UNIQUE, `hjob_…`), `kind`, `target`, `state`, `attempts`, `error_code`, `request_id`(UNIQUE), `digest`(다시 만들기 본문의 요약값, 멱등 비교), `not_before`, `result`, `created_at`, `updated_at` | 정리 작업·멱등·상태 |
+| `head_scope` | `profile`(PK), `managed`, `updated_at` | 직원별 헤드 관리 켬/끔(행이 없으면 켬) |
+
+- **열 추가.** `messages.head_route`(`TEXT`, 연결된 글의 `route` JSON, API의 `Message.route`), `messages.head_brief`(`TEXT`, 그 글의 전달에만 붙는 브리핑, 9.7절), `topic_sessions.head_guide_sent_at`(`TEXT`, 헤드 안내를 붙인 시각), `topic_sessions.head_index_sent_at`(`TEXT`, 목차를 마지막으로 붙인 시각. 이 시각 뒤에 바뀐 목차 줄이 변경분이다), `topic_sessions.head_recall`(`TEXT`, JSON: 기억 id → 마지막으로 붙인 턴 번호), `topic_sessions.head_turn_no`(`INTEGER NOT NULL DEFAULT 0`). 기존 행은 `NULL`·0으로 읽힌다. `topic_sessions.head_*`는 9.7절 6번에서 지운다.
+- **글자 조각 색인.** FTS5 가상 표 `head_memory_fts(line, body, keywords, tokenize='trigram')`와 `head_memory` 행의 추가·수정(`line`·`body`·`keywords`)·삭제에 맞춰 색인을 고치는 트리거 세 개를 둔다(FTS5 가상 표는 CASCADE로 지워지지 않는다). 세 글자 이상 낱말은 색인(`MATCH`)으로, 세 글자 미만 낱말은 `LIKE`로 찾는다. 색인을 만들 수 없는 SQLite에서는 색인과 트리거 없이 시작하고(시작이 실패하지 않는다) 모든 낱말을 `LIKE`로 찾는다. 두 경로의 결과 규칙과 순위는 같다.
+- **`meta` 키.** `head` = JSON `{profile, memory_profile, revision}`과 작업기 상태(정리 전용 세션 id, 마지막 정리·정리 시간 시각, 일시 정지 상태, 시간당 턴 수)(`HEAD_META_KEY`). `hire_template` = 고용 템플릿 프로필 이름(`""` 또는 키 없음 = 기본 프로필 복제, `HIRE_TEMPLATE_META_KEY`).
+- **수명.** 주제·프로젝트를 지우면 그 기억·출처·정리 위치가 CASCADE로 함께 지워지고 트리거가 색인에서도 뺀다. 헤드를 해제해도 표는 남고 기존 동작에 영향이 없다. 보존 한도는 6절 **헤드 기억**의 보존이다. 이 표들은 개인 칸이며 대화 요약(금융 주제 요약 포함)을 담는다.
 
 **hejo-v1-2에서 더해진 저장(표·열은 더하지 않는다, 스키마 번호 그대로).** 기존 `meta(key, value)` 표에 키 두 종류를 둔다(직원별 서식 안내 값 `format_guide:<profile>`과 같은 방식).
 
@@ -957,7 +1115,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `unsupported_setting` | 400 | 설정에 모르는 필드 | 요청 오류 |
 | `invalid_cursor` | 400 | 커서·`since` 형식 오류, 다른 목록의 커서, 필터 불일치 | 첫 페이지부터 다시 |
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
-| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진) | 요청 오류 |
+| `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진·헤드 지정·헤드 관리 범위·고용 템플릿) | 요청 오류 |
 | `avatar_not_found` | 404 | 그 직원에게 읽을 수 있는 사진이 없음(`assets/avatar.png`가 없음·비었음·`AVATAR_MAX_BYTES` 초과·PNG 아님·`assets` 밖을 가리키는 링크·읽기 실패, `details.profile`). 아무것도 저장 안 함 | 사진 없음(색 이니셜로 그림) |
 | `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함 | 요청 오류(첨부 다시 올리기) |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
@@ -975,6 +1133,15 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `app_release_changed` | 409 | 내려받기 요청의 `build`가 지금 게시된 빌드와 다름(`details.field: "build"`, `details.current_build`) | 충돌(`/app/release`를 다시 읽고 처음부터) |
 | `workspace_in_use` | 409 | 다른 HEJO 프로젝트가 같은 실제 경로를 작업 폴더로 씀(`details.project_id`) | 충돌 |
 | `profile_exists` | 409 | 같은 이름의 Hermes 프로필이 이미 있음(고용) | 충돌 |
+| `hire_template_missing` | 409 | 지정된 고용 템플릿 프로필이 Hermes에 없어 고용할 수 없음(`details.profile`). 프로필을 만들지 않는다(V7.5) | 충돌(고용 템플릿 다시 고르기) |
+| `revision_conflict` | 409 | 헤드 지정의 `revision`이 지금 값과 다름(`details.revision` = 지금 값). 아무것도 바꾸지 않음(V7.5) | 충돌(`GET /head`를 다시 읽기) |
+| `role_conflict` | 409 | 지정하려는 프로필이 겹칠 수 없는 다른 역할을 맡고 있음(헤드·정리 담당·고용 템플릿 지정, `details: {profile, role}`, `role`: `head`·`memory_profile`·`hire_template`·`finance_lead`·`dev_lead`·`member`). 아무것도 바꾸지 않음(V7.5) | 충돌 |
+| `head_scope_conflict` | 409 | 헤드 자신의 헤드 관리를 끄려 함(`details.profile`)(V7.5) | 요청 오류 |
+| `head_not_assigned` | 409 | 헤드가 지정되지 않은 상태에서 기억 다시 만들기(V7.5) | 충돌(헤드 먼저 지정) |
+| `request_conflict` | 409 | 같은 `request_id`로 다른 본문의 다시 만들기가 이미 있음(`details.request_id`)(V7.5) | 요청 오류(새 `request_id`) |
+| `memory_not_found` | 404 | 없거나 지워진(`removed`) 헤드 기억 항목(`details.memory_id`)(V7.5) | 없음(목록 새로 고침) |
+| `consolidation_not_found` | 404 | 되돌릴 수 있는 정리 시간 실행이 아님(`details.run_id`)(V7.5) | 없음(목록 새로 고침) |
+| `invalid_memory` | 422 | 기억 항목 고치기 본문이 틀림(모르는 필드·빈 `line`·형이 틀림·한도 초과, `details.field`). 아무것도 바꾸지 않음(V7.5) | 요청 오류 |
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
@@ -1177,13 +1344,55 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/events.sse` | sse | false | 이벤트 10종이 계약 순서대로 한 번씩, 여러 줄 `data:` 포함(표준 SSE) |
 | `plugin/fs-complete-invalid.json` | http | false | 홈 밖 경로(400 invalid_workspace) |
 | `plugin/fs-complete-ok.json` | http | false | 폴더 이름 자동완성(이름순, `~`는 절대 경로로 펼침) |
+| `plugin/head-consolidations-dry-run.json` | http | false | 정리 시간 미리 보기(`dry_run: true`, 바꾸지 않고 보고만: 보관 전이 1·모순 표시 1, V7.5) |
+| `plugin/head-consolidations-revert-not-found.json` | http | false | 되돌릴 수 없는 정리 시간 실행 id(404 consolidation_not_found) |
+| `plugin/head-consolidations-revert-ok.json` | http | false | 정리 시간 실행 되돌리기(되돌린 항목 3) |
+| `plugin/head-consolidations-run-invalid.json` | http | false | 불리언이 아닌 `dry_run`(400 invalid_request) |
+| `plugin/head-consolidations-run-ok.json` | http | false | 정리 시간 실행(낡음 전이·중복 합치기·프로젝트 요약 갱신) |
+| `plugin/head-get-db-unavailable.json` | http | false | 헤드 상태 조회 중 DB를 열 수 없음(503) |
+| `plugin/head-get-ok.json` | http | false | 기본 프로필이 헤드, 정리 담당 미지정, 툴셋 ready, 기억 상태(항목 수·대기·실패·시각·세대·일시 정지 아님) |
+| `plugin/head-get-unassigned.json` | http | false | 헤드 미지정(profile 빈 값, revision 0, 기억 없음) |
+| `plugin/head-memory-delete-not-found.json` | http | false | 없는 기억 항목 지우기(404 memory_not_found) |
+| `plugin/head-memory-delete-ok.json` | http | false | 기억 항목 지우기(status removed) |
+| `plugin/head-memory-get-not-found.json` | http | false | 없는 기억 항목(404 memory_not_found) |
+| `plugin/head-memory-get-ok.json` | http | false | 주제 요약 항목 상세(출처·연결·이력 3판) |
+| `plugin/head-memory-list-invalid.json` | http | false | `status`가 current·all이 아님(400 invalid_request) |
+| `plugin/head-memory-list-ok.json` | http | false | 기억 목록 첫 쪽(최근 갱신 순, limit 2, total 42) |
+| `plugin/head-memory-list-search.json` | http | false | 두 글자 검색어 `정산`, `status: all`(금융 표시 결정 1·닫힌 남은 일 1) |
+| `plugin/head-memory-patch-invalid.json` | http | false | 고칠 수 없는 필드 `status`(422 invalid_memory) |
+| `plugin/head-memory-patch-not-found.json` | http | false | 없는 기억 항목 고치기(404 memory_not_found) |
+| `plugin/head-memory-patch-ok.json` | http | false | 결정 항목의 줄·키워드 고치기(user_confirmed true, version 2, 이력 user_edit) |
+| `plugin/head-memory-rebuild-not-assigned.json` | http | false | 헤드 미지정 상태의 다시 만들기(409 head_not_assigned) |
+| `plugin/head-memory-rebuild-ok.json` | http | false | 전체 다시 만들기 접수(202, 작업 queued) |
+| `plugin/head-memory-rebuild-request-conflict.json` | http | false | 같은 request_id에 다른 본문(409 request_conflict) |
+| `plugin/head-memory-rebuild-topic-not-found.json` | http | false | 없는 주제의 다시 만들기(404 topic_not_found) |
+| `plugin/head-memory-rebuild-topic.json` | http | false | 주제 하나 다시 만들기 접수(202, target 주제 id) |
+| `plugin/head-put-clear.json` | http | false | 헤드 해제와 정리 담당 해제(revision 5, 기억은 그대로) |
+| `plugin/head-put-invalid.json` | http | false | `revision` 없음(400 invalid_request) |
+| `plugin/head-put-memory-profile.json` | http | false | 정리 담당 프로필 지정(revision 4) |
+| `plugin/head-put-ok.json` | http | false | 기본 프로필을 헤드로 지정(revision 2 → 3) |
+| `plugin/head-put-profile-not-found.json` | http | false | 없는 프로필을 헤드로(404 profile_not_found) |
+| `plugin/head-put-revision-conflict.json` | http | false | 오래된 revision(409 revision_conflict, 지금 값 3) |
+| `plugin/head-put-role-conflict.json` | http | false | 고용 템플릿 프로필을 헤드로(409 role_conflict, role hire_template) |
+| `plugin/head-scope-get-hermes-unavailable.json` | http | false | 헤드 관리 범위 조회 중 Hermes 연결 실패(503) |
+| `plugin/head-scope-get-ok.json` | http | false | 직원 4명의 헤드 관리 켬/끔(헤드는 default, mira는 끔) |
+| `plugin/head-scope-put-head-conflict.json` | http | false | 헤드 자신의 관리 끄기(409 head_scope_conflict) |
+| `plugin/head-scope-put-ok.json` | http | false | mira의 헤드 관리 끄기 |
+| `plugin/head-scope-put-profile-not-found.json` | http | false | 없는 프로필(404 profile_not_found) |
 | `plugin/health-db-unavailable.json` | http | false | DB를 열 수 없음(503) |
 | `plugin/health-hermes-incompatible.json` | http | false | Hermes 호환 확인 실패: hermes.status incompatible, 빠진 표면 목록, 버전 모름(null) |
 | `plugin/health-ok.json` | http | false | 플러그인 상태·계약 버전·DB 스키마 버전(3)·Hermes 호환 확인(ok) |
 | `plugin/hire-invalid-name.json` | http | false | 프로필 이름 규칙 위반(400) |
 | `plugin/hire-ok.json` | http | false | 개발자 고용 + 프로젝트 배치(연결 필요한 도구는 목록으로만) |
 | `plugin/hire-profile-exists.json` | http | false | 이미 있는 프로필 이름(409) |
+| `plugin/hire-template-get-db-unavailable.json` | http | false | 고용 템플릿 조회 중 DB를 열 수 없음(503, V7.5) |
+| `plugin/hire-template-get-ok.json` | http | false | 고용 템플릿 조회(blank 프로필) |
+| `plugin/hire-template-missing.json` | http | false | 지정된 고용 템플릿 프로필이 Hermes에 없어 고용 거절(409 hire_template_missing, 프로필 만들지 않음) |
 | `plugin/hire-template-not-found.json` | http | false | 없는 템플릿(404) |
+| `plugin/hire-template-put-clear.json` | http | false | 고용 템플릿 해제(빈 값, 기본 프로필 복제로 돌아감) |
+| `plugin/hire-template-put-ok.json` | http | false | 고용 템플릿 지정(blank) |
+| `plugin/hire-template-put-profile-not-found.json` | http | false | 없는 프로필을 고용 템플릿으로(404 profile_not_found) |
+| `plugin/hire-template-put-role-conflict.json` | http | false | 프로젝트 구성원을 고용 템플릿으로(409 role_conflict, role member) |
 | `plugin/hire-templates-hermes-unavailable.json` | http | false | Hermes 표준 API를 못 부름(503) |
 | `plugin/hire-templates-ok.json` | http | false | 역할 템플릿 5종 |
 | `plugin/interrupt-none.json` | http | false | 중단할 진행 중 전달이 없음(200, 빈 배열) |
@@ -1200,6 +1409,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/messages-list-card-unreadable.json` | http | false | 보드를 읽지 못한 가져온 메시지(text 카드를 읽지 못했어요, card null) |
 | `plugin/messages-list-card.json` | http | false | 고객 주제 메시지 5개: 글만 있는 가져온 메시지·카드(승인 대기, next 4개)·사용자 `승인`·HEJO 턴의 직원 답·카드(보냄, next 빈 배열) |
 | `plugin/messages-list-cursor-expired.json` | http | false | 만료된 커서(410) |
+| `plugin/messages-list-route.json` | http | false | 헤드가 연결한 주제의 메시지: `route`가 붙은 사용자 글(받는 직원 atlas 하나)과 atlas의 답(`route` 없음, V7.5) |
 | `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared, 마지막 직원 답에 활동 2개: 도구 1·스킬 1) |
 | `plugin/messages-send-attachment-not-found.json` | http | false | 없는 첨부 id(404) |
 | `plugin/messages-send-customer-button.json` | http | false | 카드 버튼 글자 `승인`을 그대로 사용자 메시지로 전송(recipient_rule last_responder) |
@@ -1326,6 +1536,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 - **직원 사진.** `AgentSummary.avatar_version str | null`(`GET /agents`, 5절·6절), 경로 1행 `GET /agents/{profile}/avatar`(경로 표 44행 → 45행, `200 image/png`·`Cache-Control: private, no-store`), 오류 코드 `avatar_not_found` 404(12절), 상수 `AVATAR_MAX_BYTES`(1048576), `HermesAdmin.avatar_version`·`read_avatar`(2절, 읽기 전용), 1.1절·16절 행, 0.3절 바이너리 응답 예시 규칙, 예시: `agents-list-ok`에 `avatar_version`(atlas는 문자열, mira·nova는 `null`)을 더하고 `agents-avatar-ok.json`·`agents-avatar-not-found.json`·`agents-avatar-profile-not-found.json`을 더했다(예시 개수 197 → 200, `plugin/` http 예시 142 → 145). `check-examples.py`는 직원 목록 원소의 키 집합 `{profile, display_name, role, avatar_version}`·`avatar_version`이 `null` 또는 비지 않은 문자열인지, 사진 성공 예시가 `response: null`·`response_content_type: image/png`·`response_headers`의 `Cache-Control: private, no-store`인지 검사한다.
 - **devroom-lead-pin-archive(작업 보관·세션 탭).** 6절 **개발 작업**에 명령 `archive`·`unarchive`·`tab_create`·`tab_stop`, job의 `archived`·`tabs`, 선택 필드 `tab`(status·message·question), **작업 보관과 세션 탭** 문단을 더했고, **Paseo 개발 흐름**의 create를 작업마다 새 작업 공간으로, 대화 모드 capabilities에 `archive` 규칙을, **개발팀장과 외주**·1.9.1절에 보관된 lead 작업과 order의 새 작업 공간 문장을 더했다. 12절에 개발실 404 코드 `not_found`(서버가 이미 쓰던 코드)를 적었다. 예시: job이 든 기존 예시 11개에 `archived`·`tabs`와 새 capabilities를 반영하고 7개(`studio-jobs-post-archive`, `-unarchive`, `-tab-create`, `-tab-stop`, `-status-tab`, `-archived-message`, `-tab-not-found`)를 더했다. 예시 파일은 모두 282개(`hermes/` 48, `plugin/` 234)다. 경로 표 행 수와 이벤트는 그대로다. 명세 원본은 `docs/changes/devroom-lead-pin-archive/handoff.md` 4.1절이다.
 - **V7.4(금융 총괄과 일반 대화).** 17절 **금융 담당 대화 (V7.3)** 를 **금융 총괄 대화 (V7.4)** 로 바꿨다: chat_state·chat_assign만 남기고 그 밖의 chat_ 명령·외부 분석 동의·지출 제안 규칙을 없앴다(옛 명령은 `400 invalid_request`). 1.9.1절 도구 hejo_finance, 5절 `Project.kind`(Project가 든 예시 전부에 `kind`를 더했다), 6절 **내장 금융 공간**과 `finance_context`(메시지 전송·주제 시작), 9.6절 금융 역할 안내와 화면 맥락, 10절 스키마 3 안의 열 세 개, 17절 **변경 기록과 되돌리기**(changes·change_undo)를 더했다. 17절의 "AI에 전달하지 않는다" 문장들은 금융 총괄 대화에 맞게 고쳤다. 경로·이벤트·오류 코드 표의 행 수는 그대로다(새 오류 코드 없음). 예시: 옛 금융 채팅 6개를 지우고 8개를 더했다(`finance-chat-removed`, `finance-changes-ok`, `finance-change-undo-ok`, `finance-change-undo-invalid`, `projects-get-finance`, `projects-delete-finance`, `messages-send-finance-context`, `messages-send-finance-context-invalid`), `finance-chat-state-ok`는 새 모양으로 바꿨다.
+- **V7.5(헤드 에이전트와 헤드 기억, 고용 템플릿).** 경로 13행(`GET·PUT /head`, `GET /head/scope`, `PUT /head/scope/{profile}`, `GET /head/memory`, `GET·PATCH·DELETE /head/memory/{memory_id}`, `POST /head/memory/rebuild`(202), `POST /head/memory/consolidations`, `POST /head/memory/consolidations/{run_id}/revert`, `GET·PUT /hire-template`, 경로 표 61행 → 74행), 1.9.1절 도구 hejo_head, 1.4절·2절 `profiles.create`의 `clone_from`과 `HermesAdmin.create_profile(…, clone_from="default")`, 1.12절 헤드 관리 요청 네 가지, 3절 id 접두(`mem_`·`hjob_`·`c_`)와 상수 41개, 5절 `Message.route`(연결된 글에만 있는 선택 필드)와 리소스 `Head`·`HeadMemoryStatus`·`HeadScopeAgent`·`Memory`·`MemoryDetail`·`HeadJob`, 6절 **고용 템플릿**·**헤드 에이전트**·**헤드 관리 범위**·**헤드 기억**과 내부 프로필(고용 템플릿·정리 담당)의 목록 거르기, 9.7절 헤드 기억 주입과 브리핑의 자리, 10절 스키마 3 안의 추가(표 7개·열 6개·FTS5 색인과 트리거·`meta` 키 2개), 12절 오류 코드 9개(`revision_conflict`·`role_conflict`·`head_scope_conflict`·`head_not_assigned`·`request_conflict`·`hire_template_missing` 409, `memory_not_found`·`consolidation_not_found` 404, `invalid_memory` 422)를 더했다. `Agent` 리소스·이벤트 10종·`/settings`는 그대로다(새 이벤트 종류 없음). `contract_version`은 추가 필드·경로라 `"1"` 그대로다. 예시 43개를 더해 예시 파일은 모두 327개(`hermes/` 48, `plugin/` 279)다: `head-*` 35개, `hire-template-*` 6개(GET·PUT `/hire-template`), `hire-template-missing`(POST `/hire`의 409), `messages-list-route`(Message.route). 기존 예시는 고치지 않았다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 

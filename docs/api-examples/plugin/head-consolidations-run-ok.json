@@ -1,0 +1,37 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/memory/consolidations",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {}
+  },
+  "status": 200,
+  "response": {
+    "run_id": "c_example_1",
+    "dry_run": false,
+    "changes": [
+      {
+        "action": "stale",
+        "memory_id": "mem_example_5",
+        "kind": "open_item",
+        "line": "로고 시안 세 가지 받기"
+      },
+      {
+        "action": "merge",
+        "memory_id": "mem_example_6",
+        "kind": "decision",
+        "line": "보고서는 매주 금요일에 보낸다"
+      },
+      {
+        "action": "project_summary",
+        "memory_id": "mem_example_9",
+        "kind": "project_summary",
+        "line": "웹사이트 개편: 레이아웃 확정, 색상·로고 작업 남음"
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/memory/consolidations",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "dry_run": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "run_id": "c_example_2",
+    "dry_run": true,
+    "changes": [
+      {
+        "action": "archive",
+        "memory_id": "mem_example_4",
+        "kind": "topic_summary",
+        "line": "HJ001 첫 회의: 일정과 역할 정리"
+      },
+      {
+        "action": "conflict",
+        "memory_id": null,
+        "kind": "conflict",
+        "line": "발송 요일이 금요일과 목요일로 서로 다르게 적혀 있음"
+      }
+    ]
+  }
+}

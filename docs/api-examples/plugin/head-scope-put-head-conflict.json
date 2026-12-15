@@ -1,0 +1,24 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/scope/default",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "managed": false
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "head_scope_conflict",
+      "message": "헤드 자신은 헤드 관리에서 뺄 수 없습니다.",
+      "details": {
+        "profile": "default"
+      }
+    }
+  }
+}

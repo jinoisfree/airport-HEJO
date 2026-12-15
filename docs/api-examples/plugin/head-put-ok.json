@@ -1,0 +1,32 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "profile": "default",
+      "revision": 2
+    }
+  },
+  "status": 200,
+  "response": {
+    "profile": "default",
+    "memory_profile": "",
+    "revision": 3,
+    "tool": "ready",
+    "memory": {
+      "items": 42,
+      "queued": 1,
+      "failed": 0,
+      "last_summary_at": "2026-01-02T09:30:00Z",
+      "last_consolidated_at": "2026-01-02T03:00:00Z",
+      "gen": 1,
+      "paused": false,
+      "pause_reason": null
+    }
+  }
+}

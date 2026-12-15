@@ -1,0 +1,73 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "limit": 2
+    }
+  },
+  "status": 200,
+  "response": {
+    "items": [
+      {
+        "id": "mem_example_1",
+        "kind": "topic_summary",
+        "line": "HJ005 경쟁 사이트 분석: 레이아웃 비교표 완성, 색상 조사 남음",
+        "body": "경쟁 사이트 세 곳의 레이아웃을 표로 비교했다. Mira가 표를 만들었고 Atlas가 화면 캡처를 저장했다. 색상 조사는 아직 하지 않았다.",
+        "keywords": [
+          "경쟁사",
+          "레이아웃",
+          "비교표",
+          "벤치마크"
+        ],
+        "project_id": "proj_example_1",
+        "topic_id": "topic_example_5",
+        "sensitive": false,
+        "status": "active",
+        "valid_from": "2026-01-01T00:05:00Z",
+        "valid_to": null,
+        "superseded_by": null,
+        "user_confirmed": false,
+        "use_count": 3,
+        "last_used_at": "2026-01-02T08:00:00Z",
+        "version": 4,
+        "gen": 1,
+        "created_at": "2026-01-01T00:05:20Z",
+        "updated_at": "2026-01-02T09:30:00Z"
+      },
+      {
+        "id": "mem_example_2",
+        "kind": "decision",
+        "line": "랜딩 페이지는 2단 레이아웃으로 간다",
+        "body": "3단 레이아웃은 모바일에서 읽기 어렵다는 이유로 2단으로 바꾸기로 했다.",
+        "keywords": [
+          "랜딩",
+          "레이아웃",
+          "2단",
+          "모바일"
+        ],
+        "project_id": "proj_example_1",
+        "topic_id": "topic_example_5",
+        "sensitive": false,
+        "status": "active",
+        "valid_from": "2026-01-02T09:20:00Z",
+        "valid_to": null,
+        "superseded_by": null,
+        "user_confirmed": false,
+        "use_count": 0,
+        "last_used_at": null,
+        "version": 1,
+        "gen": 1,
+        "created_at": "2026-01-02T09:30:00Z",
+        "updated_at": "2026-01-02T09:30:00Z"
+      }
+    ],
+    "total": 42,
+    "limit": 2,
+    "offset": 0
+  }
+}

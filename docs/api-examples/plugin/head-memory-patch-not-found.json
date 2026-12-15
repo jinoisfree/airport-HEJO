@@ -1,0 +1,24 @@
+{
+  "method": "PATCH",
+  "path": "/api/plugins/hejo_app/head/memory/mem_example_404",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "body": "고친 본문"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "memory_not_found",
+      "message": "기억 항목을 찾을 수 없습니다.",
+      "details": {
+        "memory_id": "mem_example_404"
+      }
+    }
+  }
+}
