@@ -1274,9 +1274,26 @@ class Service:
 
     # -- 직원 설정(7단계 설정 창, SPEC 12절) -------------------------------------------------------------------------------
     async def list_agents(self) -> dict[str, Any]:
-        """`GET /agents`: Hermes 프로필 전부(이름·표시 이름·역할)."""
+        """`GET /agents`: Hermes 프로필 전부(이름·표시 이름·역할·사진 판)."""
         known = await self._profiles()
-        return {"items": [{"profile": name, **self._identity(info)} for name, info in known.items()]}
+        return {"items": [
+            {"profile": name, **self._identity(info), "avatar_version": await self._avatar_version(name)} for name, info in known.items()
+        ]}
+
+    async def _avatar_version(self, profile: str) -> str | None:
+        """사진 판정은 직원 목록을 실패시키지 않는다(계약 6절 직원 사진)."""
+        try:
+            return await self._hermes(self.admin.avatar_version, profile)
+        except errors.ApiError:
+            return None
+
+    async def agent_avatar(self, profile: str) -> bytes:
+        """`GET /agents/{profile}/avatar`: 그 프로필 홈의 `assets/avatar.png` 바이트. 읽기만 하고 바이트·경로는 저장·기록하지 않는다."""
+        await self._known_profile(profile)
+        data = await self._hermes(self.admin.read_avatar, profile)
+        if data is None:
+            raise errors.avatar_not_found(profile)
+        return data
 
     async def agent_photo(self, profile: str, method: str, raw: bytearray) -> dict[str, Any]:
         digest, sealed = agent_photo.parse(raw, upload=method == "PUT")

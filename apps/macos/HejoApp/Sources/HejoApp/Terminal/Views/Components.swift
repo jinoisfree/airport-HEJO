@@ -106,9 +106,12 @@ struct DashedButtonFrames: PreferenceKey {
 
 // MARK: 아바타
 
+/// 직원 아바타: 이 기기에서 올린 사진(설정의 직원 사진, 기기 전용 암호화) → 그 직원 Hermes 프로필의 사진
+/// (`assets/avatar.png`, 환경의 `AgentAvatarStore`) → 색 동그라미와 첫 글자 순으로 같은 크기·같은 원 모양으로 그린다.
 struct AvatarView: View {
     @Environment(\.agentPhotoClient) private var client
     @Environment(\.agentPhotoStore) private var store
+    @Environment(\.agentAvatars) private var avatars
     let profile: String
     let name: String
     var size: CGFloat = 22
@@ -120,13 +123,13 @@ struct AvatarView: View {
                 let scope = AgentPhotoScope(serverID: client.studioServerID, profile: profile)
                 let photos = store ?? .shared
                 let session = photos.session(for: scope)
-                AvatarPhoto(session: session, fallback: initial)
+                AvatarPhoto(session: session, fallback: serverOrInitial)
                     .task(id: scope.account) {
                         // 먼저 나타난 행이 사라져도 다른 행이 공유하는 조회는 끝까지 유지한다.
                         await Task { await session.loadAvatar(profile: profile, keys: photos.keys, client: client) }.value
                     }
             } else {
-                initial
+                serverOrInitial
             }
         }
             .frame(width: size, height: size)
@@ -134,12 +137,37 @@ struct AvatarView: View {
             .background(TerminalPalette.avatar(profile), in: Circle())
             .opacity(dimmed ? 0.5 : 1)
             .accessibilityHidden(true)
+            .task(id: avatars?.loadID(for: profile)) { await avatars?.load(profile) }
+    }
+
+    /// 기기 사진이 없을 때: 프로필 사진이 있으면 그것, 없으면 첫 글자.
+    @ViewBuilder private var serverOrInitial: some View {
+        if let picture = avatars?.image(for: profile) {
+            Image(decorative: picture, scale: 1)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFill()
+        } else {
+            initial
+        }
     }
 
     private var initial: some View {
         Text(AvatarPalette.initial(for: name))
             .font(.system(size: size * 0.42, weight: .semibold))
             .foregroundStyle(.white)
+    }
+}
+
+private struct AgentAvatarsKey: EnvironmentKey {
+    static let defaultValue: AgentAvatarStore? = nil
+}
+
+extension EnvironmentValues {
+    /// 직원 프로필 사진 저장소(터미널 화면이 넣는다). `nil`이면 프로필 사진 없이 기기 사진·첫 글자만 그린다.
+    var agentAvatars: AgentAvatarStore? {
+        get { self[AgentAvatarsKey.self] }
+        set { self[AgentAvatarsKey.self] = newValue }
     }
 }
 

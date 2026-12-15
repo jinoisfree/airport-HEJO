@@ -9,6 +9,9 @@ enum AvatarPalette {
     /// 사용자 본인(`me`) 색.
     static let userHex: UInt32 = 0x6B6B70
 
+    /// 화면이 그리는 가장 큰 아바타 지름(pt). 직원 사진은 이 크기의 2배 화소로 줄여 둔다.
+    static let largestSize: CGFloat = 28
+
     /// FNV-1a(32비트)로 프로필 이름을 색 번호로 바꾼다.
     static func index(for profile: String) -> Int {
         var hash: UInt32 = 2_166_136_261

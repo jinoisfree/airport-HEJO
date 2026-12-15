@@ -49,10 +49,10 @@ async def test_agents_list_is_hermes_order_with_hired_names_over_hermes_names(he
         env.fake.add_profile("atlas", "Atlas", "developer")
         data = await env.ok(await env.get("/agents"))
         assert [i["profile"] for i in data["items"]] == list(env.fake.profiles)
-        assert data["items"][list(env.fake.profiles).index("mira")] == {"profile": "mira", "display_name": "Mira", "role": "writer"}
+        assert data["items"][list(env.fake.profiles).index("mira")] == {"profile": "mira", "display_name": "Mira", "role": "writer", "avatar_version": None}
         env.runtime.store.run("INSERT INTO hired_profiles(name, display_name, role, created_at) VALUES ('mira', '미라', 'researcher', 'x')")
         mira = next(i for i in (await env.ok(await env.get("/agents")))["items"] if i["profile"] == "mira")
-        assert mira == {"profile": "mira", "display_name": "미라", "role": "researcher"}
+        assert mira == {"profile": "mira", "display_name": "미라", "role": "researcher", "avatar_version": None}
 
 
 @async_test

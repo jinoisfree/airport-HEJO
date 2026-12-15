@@ -12,10 +12,16 @@ Hermes 모듈은 함수 안에서만 지연 import한다.
 from __future__ import annotations
 
 import copy
+import hashlib
+import os
+import re
+import stat
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from .adapter import process_hermes_home
+from .constants import AVATAR_MAX_BYTES, PROFILE_NAME_PATTERN
 from .hermes_gateway import GatewayPool, RpcError, profile_home, unavailable
 from .hire import valid_profile_name
 from .runner import (
@@ -23,6 +29,7 @@ from .runner import (
     HermesConfirmationRequired,
     HermesError,
     HermesProfileExists,
+    HermesUnavailable,
     ModelRef,
     Skill,
     Toolset,
@@ -86,6 +93,52 @@ def _normalize_mode(mode: Any) -> str:
     return "manual"
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def avatar_profile_home(hermes_home: Path, profile: str) -> Path | None:
+    """계약 6절 직원 사진의 프로필 홈: `default`는 `$HERMES_HOME` 자체, 그 밖은 `$HERMES_HOME/profiles/<이름>`. 이름 규칙에 안 맞으면 `None`."""
+    if profile == "default":
+        return hermes_home
+    if not re.fullmatch(PROFILE_NAME_PATTERN, profile):
+        return None
+    return hermes_home / "profiles" / profile
+
+
+def read_avatar_file(profile_home: Path, *, whole: bool) -> tuple[os.stat_result, bytes] | None:
+    """`<profile_home>/assets/avatar.png`가 읽을 수 있는 사진이면 `(stat, 바이트)`, 아니면 `None`(예외를 올리지 않는다).
+
+    실제 경로가 `assets`(실제 경로) 안의 일반 파일이고 크기가 1..`AVATAR_MAX_BYTES`이며 PNG 서명으로 시작해야 한다.
+    `whole`이 거짓이면 서명만 읽는다. 읽기만 하고, 경로·바이트는 로그에 남기지 않는다."""
+    try:
+        assets = os.path.realpath(profile_home / "assets")
+        target = os.path.realpath(profile_home / "assets" / "avatar.png")
+        if target == assets or os.path.commonpath([assets, target]) != assets:
+            return None
+        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= AVATAR_MAX_BYTES:
+                return None
+            want = AVATAR_MAX_BYTES + 1 if whole else len(_PNG_SIGNATURE)
+            chunks: list[bytes] = []
+            size = 0
+            while size < want:
+                chunk = os.read(fd, want - size)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+    data = b"".join(chunks)
+    if not data.startswith(_PNG_SIGNATURE) or len(data) > AVATAR_MAX_BYTES:
+        return None
+    return info, data
+
+
 class HermesAdminAdapter:
     """`HermesAdmin` 구현. 세션 어댑터와 같은 연결 계층(`GatewayPool`)을 쓴다."""
 
@@ -93,6 +146,25 @@ class HermesAdminAdapter:
         self.pool = pool
         # 툴셋과 설정은 전체 목록·문서를 다시 쓰므로 같은 어댑터의 변경을 직렬화한다.
         self._writes = threading.Lock()
+
+    def _avatar(self, profile: str, *, whole: bool) -> tuple[os.stat_result, bytes] | None:
+        """직원 사진(계약 6절): Hermes 모듈 없이 파일만 읽는다. 홈을 모르거나 판정에 걸리면 `None`."""
+        try:
+            home = avatar_profile_home(process_hermes_home(), profile)
+        except HermesUnavailable:
+            return None
+        return read_avatar_file(home, whole=whole) if home is not None else None
+
+    def avatar_version(self, profile: str) -> str | None:
+        found = self._avatar(profile, whole=False)
+        if found is None:
+            return None
+        info = found[0]
+        return hashlib.sha256(f"{info.st_size}:{info.st_mtime_ns}".encode()).hexdigest()[:16]
+
+    def read_avatar(self, profile: str) -> bytes | None:
+        found = self._avatar(profile, whole=True)
+        return found[1] if found is not None else None
 
     # -- 고용 --------------------------------------------------------------------------------------------------
     def create_profile(self, name: str, *, description: str | None) -> None:

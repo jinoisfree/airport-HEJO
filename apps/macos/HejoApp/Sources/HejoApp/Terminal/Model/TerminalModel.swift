@@ -112,6 +112,8 @@ final class TerminalModel {
     @ObservationIgnored private var runwayLookupTask: Task<Void, Never>?
     /// 선택한 프로젝트의 오늘 토큰 사용량(무빙워크 사람 수). 기본은 그때그때의 연결로 읽는 `BeltUsageStore`이고, 시험은 바꿔 넣을 수 있다.
     @ObservationIgnored var beltUsage: any BeltUsageProviding = NoBeltUsage()
+    /// 직원 사진(지금 연결의 서버에서만 읽고 메모리에만 둔다). 화면은 환경으로 받는다.
+    @ObservationIgnored let avatars = AgentAvatarStore()
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
@@ -426,6 +428,7 @@ final class TerminalModel {
     private func beginSession(_ clients: HejoClients) {
         stopSession()
         self.clients = clients
+        avatars.connect(clients.plugin)
         notice = nil
         let loader = PageLoader.projects(client: clients.plugin)
         projectsLoader = loader
@@ -453,6 +456,7 @@ final class TerminalModel {
         for task in observers.values { task.cancel() }
         observers.removeAll()
         clients = nil
+        avatars.reset()
         projectsLoader = nil
         topicsLoader = nil
         messagesLoader = nil
@@ -795,7 +799,15 @@ final class TerminalModel {
     /// 새 프로젝트 창이 보여 줄 직원 목록(`GET /agents`, G3m).
     func loadProjectAgents() async -> Result<[AgentSummary], HejoError> {
         guard let plugin = clients?.plugin else { return .failure(.unexpected("연결되어 있지 않음")) }
-        do { return .success(try await plugin.agents()) } catch { return .failure(hejoError(error)) }
+        let generation = avatars.generation
+        do {
+            let agents = try await plugin.agents()
+            guard avatars.generation == generation else { return .failure(.unexpected("서버 연결이 변경됨")) }
+            avatars.update(agents)
+            return .success(agents)
+        } catch {
+            return .failure(hejoError(error))
+        }
     }
 
     // MARK: 질문창 "무엇을 할까요?"(C4, hejo-v1-2)
@@ -1335,11 +1347,15 @@ final class TerminalModel {
     /// ＋를 눌렀다: 팝오버를 열고 Hermes의 모든 직원(`GET /agents`)을 읽는다.
     func showCrewManager() async {
         guard selectedProjectID != nil, let plugin = clients?.plugin else { return }
+        let generation = avatars.generation
         crewManager = CrewManagerState()
         do {
             let agents = try await plugin.agents()
+            guard avatars.generation == generation else { return }
+            avatars.update(agents)
             if crewManager != nil { crewManager?.phase = .loaded(agents) }
         } catch {
+            guard avatars.generation == generation else { return }
             if crewManager != nil { crewManager?.phase = .failed(describe(error)) }
         }
     }
