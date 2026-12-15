@@ -101,8 +101,10 @@ import Testing
 
     // 이륙 3개가 연달아 온 직후 같은 서버로 세션을 새로 시작(다시 로그인·다시 연결)해도 이미 받은 알림 3개가 도착 순서대로
     // 한 번씩 나온다(아직 보이지 않은 것이 빠지거나, 이미 나온 것이 다시 나오지 않는다).
+    // 알림 차례는 실제 시계로 넘어가고 이 시험은 다시 연결(connectAndLoad)이 끝난 뒤에야 펫을 본다. 전체 시험을 병렬로 돌릴 때
+    // 다시 연결이 알림 두 개의 시간보다 오래 걸리면 가운데 알림이 보이지 않은 채 지나가므로, 알림 시간을 다시 연결보다 넉넉히 둔다.
     @Test func pendingNoticesSurviveASessionResetToTheSameServer() async {
-        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .milliseconds(600) })
+        let h = await RunwayHarness.make(configure: { $0.takeoffNoticeDuration = .seconds(2) })
         defer { h.terminal.cleanup() }
         let model = h.model
         var engine = PetNoticeEngine()
