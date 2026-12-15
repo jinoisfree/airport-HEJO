@@ -47,6 +47,20 @@ FLOW_METHODS = frozenset({
     "workflow.push-prepare", "workflow.push-execute", "workflow.push-recheck",
 })
 TEXT_CHARS = 20000
+# user_message 보낸 곳 판별(message_origin). HEJO 서버가 보내는 모든 메시지 id의 접두와 개발 흐름 플러그인의 표시.
+ORIGINS = ("hejo", "workflow", "paseo")
+HEJO_MESSAGE_PREFIX = "hejo-"
+WORKFLOW_MESSAGE_PREFIX = "role-workflow-"
+# role-workflow가 세션에 보내는 지시의 머리말(플러그인 소스 server/engine.ts·start-instructions.ts·general-mode.ts·
+# delivery-exits.ts에서 확인한 것만). 추적 전달은 본문 끝에 "\n전달 ID: <id>"를 붙인다.
+WORKFLOW_HEADS = (
+    "작업 ID:", "역할:", "단독개발을 시작합니다. 진행 방식:", "진행 방식: 병렬개발.", "진행 방식: 교차개발",
+    "[병렬개발 · 시작 지시]", "[교차개발", "[다시 보냄] 이전 지시(전달 ID:", "단순 개발을 시작합니다.",
+    "현재 대화에서 하위 에이전트에게 맡길 개발 계획", "병렬개발 계획을 작성하고", "단일 개발 계획을 작성하세요.",
+    "승인 범위 안의 조정 항목을 확인하세요.", "사용자가 일반개발로 전환했습니다.", "중단된 지점부터 이어서 진행하세요.",
+    "직전 계획 응답은 전달 연관성을", "현재 대화의 상태와 이미 끝낸 작업을 확인하고 사용 한도에 막힌 지점부터",
+)
+WORKFLOW_DELIVERY_MARK = "\n전달 ID: "
 # Paseo 세션 그대로 쓰는 개발 세션의 생성 키 이름공간. 격리 세션(요청 ID 그대로)과 겹치지 않는다.
 _NATIVE_KEY_PREFIX = "hejo-native-"
 # 질문(AskUserQuestion) 닫기. Paseo 앱의 질문 양식 닫기와 같은 응답을 보낸다.
@@ -764,10 +778,36 @@ def display_item(item: dict, seq: int, actor: str) -> dict:
     return {"seq": seq, "kind": kind, "actor": actor, "summary": summary, "call_id": call_id, "status": status}
 
 
+def message_origin(item: Any, actor: str = "user") -> str | None:
+    """user_message 기록 항목을 보낸 곳: hejo | workflow | paseo. 다른 항목은 None(사용자 지시 U13).
+
+    Paseo 기록은 보낸 곳을 남기지 않는다(0.21.1 실측: type, text, clientMessageId, messageId뿐). 그래서
+    (1) 메시지 id가 `hejo-`로 시작하면 HEJO가 보낸 것이다(서버의 모든 전송이 이 접두를 쓴다).
+    (2) 하위 에이전트 기록의 user_message는 상위 대화가 준 지시라 사람의 글이 아니므로 workflow로 둔다.
+    (3) id가 `role-workflow-`로 시작하거나, 본문이 플러그인 지시의 정해진 머리말로 시작하거나, 본문에 플러그인 추적
+        전달 표시("\n전달 ID: ")가 있으면 개발 흐름 플러그인의 자동 지시다(플러그인도 `작업 ID:` 머리말로 사람 글과 구분한다).
+    (4) 그 밖은 paseo(대개 사용자가 Paseo 앱에서 같은 세션에 직접 보낸 글)다.
+    """
+    if not isinstance(item, dict) or item.get("type") != "user_message":
+        return None
+    ids = [v for v in (item.get("clientMessageId"), item.get("messageId")) if isinstance(v, str)]
+    if any(v.startswith(HEJO_MESSAGE_PREFIX) for v in ids):
+        return "hejo"
+    if actor == "child":
+        return "workflow"
+    if any(v.startswith(WORKFLOW_MESSAGE_PREFIX) for v in ids):
+        return "workflow"
+    text = item.get("text") if isinstance(item.get("text"), str) else ""
+    if text.startswith(WORKFLOW_HEADS) or WORKFLOW_DELIVERY_MARK in text:
+        return "workflow"
+    return "paseo"
+
+
 def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
-    """display_item에 전문(text)과 플러그인 항목 필드, 기록 시각(at)을 더한다.
+    """display_item에 전문(text)과 플러그인 항목 필드, 기록 시각(at), 보낸 곳(origin)을 더한다.
     text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지), 그 밖은 None.
     at: Paseo 기록 항목의 timestamp 문자열 그대로(없거나 문자열이 아니면 None). 개발팀장 작업 타임라인 합치기에 쓴다.
+    origin: user_message면 message_origin(hejo, workflow, paseo), 그 밖은 None. 메시지 id 자체는 싣지 않는다.
     플러그인 항목(type plugin): kind "plugin", plugin_id, plugin_kind, plugin_item_id, data(원본 객체).
     다른 항목의 플러그인 필드는 None이다. `<paseo-workflow>` 블록은 여기서 가공하지 않는다."""
     out = display_item(item, seq, actor)
@@ -775,7 +815,7 @@ def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
     text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
     out["text"] = text[:TEXT_CHARS] if isinstance(text, str) else None
     out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None,
-               at=at if isinstance(at, str) and at else None)
+               at=at if isinstance(at, str) and at else None, origin=message_origin(item, actor))
     if kind == "plugin":
         pkind = item.get("kind") if isinstance(item.get("kind"), str) else None
         out.update(

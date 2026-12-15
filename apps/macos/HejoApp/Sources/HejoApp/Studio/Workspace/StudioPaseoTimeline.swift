@@ -42,11 +42,16 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
     case relay(StudioDevTimelineItem)
     /// lead 작업: Paseo 세션 메시지. 기본은 접힌 한 줄이고 펼치면 전문이다.
     case paseo(seq: Int, actor: String, text: String)
+    /// 사용자가 Paseo 앱에서 같은 세션에 직접 보낸 지시(origin paseo, 사용자 지시 U13).
+    /// 사용자가 한 말이므로 lead 작업에서도 접지 않고 "Paseo 앱에서" 라벨을 단 사용자 말풍선이다.
+    case fromPaseoApp(seq: Int, text: String)
+    /// 개발 흐름 플러그인이 보낸 자동 지시(origin workflow). 긴 지시문이라 접힌 한 줄이다.
+    case instruction(seq: Int, text: String)
 
     var id: Int {
         switch self {
         case .message(let seq, _, _), .reasoning(let seq, _), .tools(let seq, _), .event(let seq, _, _), .card(let seq, _),
-             .lead(let seq, _, _), .paseo(let seq, _, _): seq
+             .lead(let seq, _, _), .paseo(let seq, _, _), .fromPaseoApp(let seq, _), .instruction(let seq, _): seq
         case .relay(let item): item.seq
         }
     }
@@ -55,7 +60,8 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
     var signature: String {
         switch self {
         case .message(let seq, _, let text), .reasoning(let seq, let text), .event(let seq, _, let text),
-             .lead(let seq, _, let text), .paseo(let seq, _, let text):
+             .lead(let seq, _, let text), .paseo(let seq, _, let text),
+             .fromPaseoApp(let seq, let text), .instruction(let seq, let text):
             "\(seq)|\(text.count)"
         case .relay(let item): "\(item.seq)|\(item.summary.count)"
         case .tools(let seq, let lines): "\(seq)|" + lines.map { $0.id + ($0.status ?? "") }.joined(separator: ",")
@@ -72,6 +78,7 @@ extension StudioWorkspaceModel {
 
     /// lead 작업의 합친 기록(서버가 시각순으로 준 그대로): 팀장 대화는 말풍선, relay는 흐린 한 줄,
     /// Paseo 메시지는 접힌 줄, 도구 묶음·카드(제안 카드 포함)는 Paseo 작업과 같다.
+    /// 다만 Paseo 앱에서 사용자가 직접 보낸 지시(origin paseo)는 접지 않은 사용자 말풍선이다.
     nonisolated static func leadRows(_ timeline: [StudioDevTimelineItem]) -> [StudioChatRow] {
         chatRows(timeline, lead: true)
     }
@@ -93,7 +100,15 @@ extension StudioWorkspaceModel {
             case "user_message", "assistant_message", "message":
                 guard !blank else { continue }
                 let actor = kind == "user_message" ? "user" : item.actor
-                rows.append(lead ? .paseo(seq: item.seq, actor: actor, text: body) : .message(seq: item.seq, actor: actor, text: body))
+                // 출처(origin, U13): Paseo 앱에서 사용자가 직접 한 말은 라벨 단 말풍선, 플러그인 자동 지시는 접힌 줄.
+                // hejo·null은 그대로(일반 작업은 전문 말풍선, lead 작업은 접힌 Paseo 줄)다.
+                if kind == "user_message", item.origin == "paseo" {
+                    rows.append(.fromPaseoApp(seq: item.seq, text: body))
+                } else if kind == "user_message", item.origin == "workflow" {
+                    rows.append(.instruction(seq: item.seq, text: body))
+                } else {
+                    rows.append(lead ? .paseo(seq: item.seq, actor: actor, text: body) : .message(seq: item.seq, actor: actor, text: body))
+                }
             case "reasoning":
                 guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 rows.append(.reasoning(seq: item.seq, text: body))
@@ -265,6 +280,10 @@ struct StudioPaseoRows: View {
                 StudioPaseoMessage(actor: actor, text: text, name: actor == "user" ? nil : job.lead?.displayName ?? "개발팀장")
             case .relay(let item): StudioRelayLine(item: item)
             case .paseo(_, let actor, let text): StudioPaseoFolded(actor: actor, text: text)
+            case .fromPaseoApp(_, let text): StudioPaseoMessage(actor: "user", text: text, source: StudioPaseoMessage.paseoAppLabel)
+            case .instruction(_, let text):
+                StudioPaseoFolded(actor: "user", text: text, title: StudioPaseoFolded.instructionHeading,
+                                  identifier: "studio.paseo.instruction")
             }
         }
     }
@@ -276,18 +295,29 @@ struct StudioPaseoMessage: View {
     let text: String
     /// 말풍선 위에 붙이는 보낸 이 이름(팀장 대화). 없으면 붙이지 않는다.
     var name: String? = nil
+    /// 사용자 말풍선 위에 붙이는 출처 라벨(Paseo 앱에서 직접 보낸 지시). 없으면 붙이지 않는다.
+    var source: String? = nil
     @Environment(\.palette) private var palette
+
+    static let paseoAppLabel = "Paseo 앱에서"
+    /// VoiceOver가 읽는 출처. 말풍선 앞에서 읽힌다.
+    static let paseoAppAccessibility = "Paseo 앱에서 보낸 메시지"
 
     var body: some View {
         let mine = actor == "user"
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 15, bottomLeadingRadius: mine ? 15 : 4,
             bottomTrailingRadius: mine ? 4 : 15, topTrailingRadius: 15)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
             if actor == "child" {
                 Text("하위 작업").font(.caption.bold()).foregroundStyle(palette.cardSubtle)
             } else if let name, !mine {
                 Text(verbatim: name).font(.caption.bold()).foregroundStyle(palette.cardSubtle)
+            } else if let source, mine {
+                Text(verbatim: source)
+                    .font(.caption.bold()).foregroundStyle(palette.cardSubtle)
+                    .accessibilityLabel(Text(verbatim: source == Self.paseoAppLabel ? Self.paseoAppAccessibility : source))
+                    .accessibilityIdentifier("studio.paseo.source")
             }
             ShrinkWrapLayout {
                 FormattedMessageText(source: text, style: MessageTextStyle(scheme: mine && !palette.isDark ? .dark : nil),
@@ -350,6 +380,9 @@ struct StudioPaseoReasoning: View {
 struct StudioPaseoFolded: View {
     let actor: String
     let text: String
+    /// 머리 글 대신 쓸 제목(개발 흐름 자동 지시). 없으면 actor로 정한다.
+    var title: String? = nil
+    var identifier: String = "studio.paseo.folded"
     @Local private var expanded = false
     @Environment(\.palette) private var palette
 
@@ -361,6 +394,15 @@ struct StudioPaseoFolded: View {
         }
     }
 
+    /// 개발 흐름 플러그인의 자동 지시(origin workflow) 머리 글.
+    static let instructionHeading = "개발 흐름 자동 지시"
+
+    /// VoiceOver 글. 자동 지시는 출처가 읽히게 제목을 쓴다.
+    static func accessibility(title: String?, expanded: Bool) -> String {
+        let subject = title ?? "Paseo 메시지"
+        return subject + (expanded ? " 접기" : " 펼치기")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
@@ -368,7 +410,7 @@ struct StudioPaseoFolded: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
-                    Text(verbatim: Self.heading(actor)).font(.caption.bold())
+                    Text(verbatim: title ?? Self.heading(actor)).font(.caption.bold())
                     if !expanded {
                         Text(verbatim: firstLine).font(.caption).lineLimit(1).truncationMode(.tail)
                     }
@@ -376,8 +418,8 @@ struct StudioPaseoFolded: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(expanded ? "Paseo 메시지 접기" : "Paseo 메시지 펼치기")
-            .accessibilityIdentifier("studio.paseo.folded")
+            .accessibilityLabel(Self.accessibility(title: title, expanded: expanded))
+            .accessibilityIdentifier(identifier)
             if expanded {
                 FormattedMessageText(source: text, style: MessageTextStyle(scheme: nil), onMention: { _ in }, onFlight: { _ in })
                     .foregroundStyle(palette.cardInk)

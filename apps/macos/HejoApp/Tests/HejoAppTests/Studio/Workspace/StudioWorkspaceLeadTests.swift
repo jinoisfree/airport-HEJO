@@ -205,17 +205,44 @@ struct StudioWorkspaceLeadTests {
         let status = try JSONDecoder().decode(Example.self, from: data).response
         #expect(status.job.isLead && status.job.lead?.displayName == "개발팀장")
         let rows = StudioWorkspaceModel.leadRows(status.timeline)
-        #expect(rows.count == 6)
+        #expect(rows.count == 8)
         #expect(rows[0] == .lead(seq: 1, actor: "user", text: "엑셀 파일을 분석하는 도구를 만들어 줘"))
         if case .lead(_, "lead", let text) = rows[1] { #expect(text.contains("단독개발을 추천")) } else { Issue.record("\(rows)") }
-        #expect(rows[2] == .paseo(seq: 3, actor: "user", text: "엑셀 분석 도구 요청서"))     // Paseo 메시지는 접힌 줄
+        #expect(rows[2] == .paseo(seq: 3, actor: "user", text: "엑셀 분석 도구 요청서"))     // HEJO 발주서(origin hejo)는 접힌 줄
         if case .card(_, let card) = rows[3] { #expect(card.kind == "mode-picker") } else { Issue.record("\(rows)") }
         if case .relay(let item) = rows[4] { #expect(item.summary == "시작 카드가 도착했어요") } else { Issue.record("\(rows)") }
         if case .card(_, let card) = rows[5] { #expect(card.kind == "proposal") } else { Issue.record("\(rows)") }
+        #expect(rows[6] == .fromPaseoApp(seq: 7, text: "시트 이름도 같이 보여 줘"))          // Paseo 앱에서 직접 한 지시는 말풍선
+        if case .relay(let item) = rows[7] { #expect(item.summary == "Paseo 앱에서 직접 지시했어요") } else { Issue.record("\(rows)") }
         // 같은 기록을 v8 규칙으로 읽으면 팀장 대화·relay는 그리지 않고 Paseo 메시지는 전문 말풍선이다(바뀌지 않음).
         let v8 = StudioWorkspaceModel.paseoRows(status.timeline)
-        #expect(v8.count == 3)
+        #expect(v8.count == 4)
         #expect(v8[0] == .message(seq: 3, actor: "user", text: "엑셀 분석 도구 요청서"))
+        #expect(v8[3] == .fromPaseoApp(seq: 7, text: "시트 이름도 같이 보여 줘"))
+    }
+
+    /// 출처(origin, U13): Paseo 앱 지시는 접지 않은 말풍선, 자동 지시는 접힌 줄, hejo·null과 답은 접힌 Paseo 줄.
+    @Test func leadRowsSplitPaseoMessagesByOrigin() {
+        let rows = StudioWorkspaceModel.leadRows([
+            Item(seq: 1, kind: "user_message", actor: "user", summary: "발주서", text: "발주서 전문", origin: "hejo"),
+            Item(seq: 2, kind: "user_message", actor: "user", summary: "직접", text: "버튼 색도 바꿔 줘", origin: "paseo"),
+            Item(seq: 3, kind: "user_message", actor: "user", summary: "자동", text: "다음 단계를 진행하세요\n긴 지시", origin: "workflow"),
+            Item(seq: 4, kind: "user_message", actor: "user", summary: "이전", text: "이전 서버 요청", origin: nil),
+            Item(seq: 5, kind: "assistant_message", actor: "parent", summary: "답", text: "바꿨어요", origin: nil),
+            Item(seq: 6, kind: "user_message", actor: "user", summary: "", text: "  ", origin: "paseo")
+        ])
+        #expect(rows == [
+            .paseo(seq: 1, actor: "user", text: "발주서 전문"),
+            .fromPaseoApp(seq: 2, text: "버튼 색도 바꿔 줘"),
+            .instruction(seq: 3, text: "다음 단계를 진행하세요\n긴 지시"),
+            .paseo(seq: 4, actor: "user", text: "이전 서버 요청"),
+            .paseo(seq: 5, actor: "parent", text: "바꿨어요")
+        ])
+        #expect(rows.map(\.id) == [1, 2, 3, 4, 5])
+        #expect(rows[1].signature == "2|\("버튼 색도 바꿔 줘".count)")
+        #expect(StudioPaseoFolded.instructionHeading == "개발 흐름 자동 지시")
+        #expect(StudioPaseoFolded.accessibility(title: StudioPaseoFolded.instructionHeading, expanded: false) == "개발 흐름 자동 지시 펼치기")
+        #expect(StudioPaseoFolded.accessibility(title: nil, expanded: true) == "Paseo 메시지 접기")
     }
 
     @Test func leadRowsKeepToolGroupingAndDropBlankRelays() {

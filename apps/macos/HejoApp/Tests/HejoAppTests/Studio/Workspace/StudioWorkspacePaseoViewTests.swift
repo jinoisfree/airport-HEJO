@@ -40,6 +40,29 @@ import Testing
         }
     }
 
+    /// 출처(U13): Paseo 앱에서 직접 보낸 지시는 라벨과 함께 전문, 플러그인 자동 지시는 접힌 한 줄.
+    @Test func paseoChatShowsOriginLabelAndFoldsWorkflowInstruction() async throws {
+        let job = F.paseo("p", title: "엑셀 분석 도구")
+        let studio = try await StudioHost(jobs: [job]) { fake in
+            await fake.scriptStatus("p", .success(F.richStatus(job, [
+                Item(seq: 1, kind: "user_message", actor: "user", summary: "요약", text: "시트별 합계를 내 줘", origin: "hejo"),
+                Item(seq: 2, kind: "user_message", actor: "user", summary: "요약", text: "자동 지시 첫 줄\n숨은 지시 전문", origin: "workflow"),
+                Item(seq: 3, kind: "user_message", actor: "user", summary: "요약", text: "시트 이름도 같이 보여 줘", origin: "paseo"),
+                Item(seq: 4, kind: "assistant_message", actor: "parent", summary: "요약", text: "이름도 넣었어요")
+            ])))
+        }
+        defer { studio.close() }
+        await studio.settle { studio.labels.contains { $0.contains("이름도 넣었어요") } }
+        let labels = studio.labels
+        #expect(labels.contains { $0.contains("시트별 합계를 내 줘") }, "\(labels)")
+        #expect(labels.contains { $0.contains("시트 이름도 같이 보여 줘") }, "\(labels)")
+        #expect(labels.filter { $0 == StudioPaseoMessage.paseoAppAccessibility }.count == 1, "\(labels)")   // 라벨은 Paseo 앱 지시에만
+        #expect(labels.contains("개발 흐름 자동 지시 펼치기"), "\(labels)")
+        #expect(!labels.contains { $0.contains("숨은 지시 전문") }, "\(labels)")                              // 접혀 있으면 전문을 보이지 않는다
+        #expect(studio.nodes.contains { $0.identifier == "studio.paseo.instruction" })
+        #expect(studio.nodes.filter { $0.identifier == "studio.paseo.source" }.count == 1)
+    }
+
     @Test func sourceRoutesPaseoJobsThroughCardsAndOnePushPath() throws {
         let view = try StudioSources.read("Studio/Workspace/StudioWorkspace.swift")
         // 상단 Push와 푸시 승인 카드는 같은 길(openPushReview)을 쓴다.

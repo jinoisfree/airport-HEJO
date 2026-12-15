@@ -1,3 +1,37 @@
+# 작업 순서와 연결 경계 v10
+
+## 7차 계획 v10 · U13 HEJO와 Paseo 앱을 오가는 개발의 유기적 연결
+
+기준 bd5d8fa(원격 포함 확인). 사용자 지시 U13.
+
+### 확인한 사실(코드)
+
+- [확인] HEJO status의 Paseo 항목은 그 세션의 데몬 기록을 읽으므로 Paseo 앱에서 친 메시지·도구 실행·카드도 이미 HEJO 타임라인에 나온다. 흐름 카드(시작 선택·질문·검토)는 플러그인 상태를 읽으므로 Paseo 앱에서 누른 결과도 반영된다.
+- [확인] 빠진 것: (1) 메시지 출처 구분이 없다(HEJO가 보낸 것은 메시지 id가 hejo- 로 시작, 플러그인 자동 지시와 Paseo 앱 사용자 입력은 구분 안 됨). (2) 팀장 relay에 Paseo 앱 쪽 행동이 없다. (3) Paseo 앱에서 플러그인 푸시를 하면 HEJO 작업은 HEJO 승인 기록이 없어 완료·푸시됨으로 바뀌지 않는다.
+
+### 실측(2026-12-15, 격리 Paseo 0.21.1 데몬·role-workflow 사본·합성 모델)
+
+- [실측] user_message 기록 항목은 type, text, clientMessageId, messageId만 가진다. 보낸 곳 정보는 없다. HEJO가 보낸 것은 id가 `hejo-`, Paseo 앱처럼 직접 보낸 것과 플러그인 단독개발 시작 지시는 둘 다 임의 uuid였다. workflow.status에도 전달 id는 나오지 않는다.
+- [확인] role-workflow 소스는 "Messages this plugin delivers start with the flow id"(`작업 ID:`)로 사람 글과 자기 지시를 가르고, 시작 지시(단독·병렬·교차 머리말)와 `role-workflow-…` 메시지 id가 예외다. 그래서 판별은 id 접두와 정해진 머리말로 한다(계약에 추정 규칙임을 적음).
+
+### 설계
+
+1. 출처: Paseo 항목 중 user_message에 origin(hejo, paseo, workflow) 추가. hejo = HEJO가 보낸 메시지 id, workflow = role-workflow 자동 지시(실측으로 판별 규칙 확정: 플러그인 메시지의 표식·형식), paseo = 그 밖(Paseo 앱 등 사용자 직접 입력). 다른 항목은 null.
+2. 팀장 relay 추가 사건: Paseo 앱에서 직접 보낸 지시(앞부분 요약), Paseo 앱에서 시작 선택·질문 답·검토 선택(HEJO 명령 기록에 없는 상태 변화), Paseo 앱에서 푸시됨. 팀장은 사용자에게 "Paseo에서 ○○하셨네요"처럼 이어서 설명한다.
+3. 바깥 푸시 맞추기: flow의 플러그인 푸시 기록이 pushed이고 HEJO가 실행하지 않은 경우 작업을 완료·push_state pushed로 바꾸고(실행하지 않음, 읽기만) attention을 비운다. 사건 키로 한 번만.
+4. 앱: origin paseo 메시지에 "Paseo 앱에서" 표시, lead 작업에서는 Paseo 앱 사용자 지시를 접지 않고 보인다. workflow 자동 지시는 접힌 줄.
+5. 하지 않는 것: HEJO 밖에서 새로 만든 Paseo 세션을 자동으로 HEJO 작업으로 들이기(사용자 요청 범위 밖, 필요하면 다음 단계), Paseo 앱 쪽 수정.
+
+### 갈래
+
+- S 서버: plugin/hejo_app/studio/development, plugin/hejo_app/studio/paseo, 관련 시험(test_development*.py, tests/studio/paseo). 출처 판별(격리 데몬 실측 포함), relay 사건, 바깥 푸시 맞추기.
+- A 앱: Studio/Workspace(+ 시험). 출처 표시와 lead 작업의 Paseo 앱 지시 표시.
+- 통합 담당: 계약(origin, relay 사건 문구, 바깥 푸시 규칙)·예시, HejoCore origin 필드, 실측(Paseo 클라이언트로 직접 메시지·카드·푸시를 보낸 뒤 HEJO status·relay 확인), 커밋.
+
+### 그다음(최종 완료 조건 중 남은 것)
+
+구현에 참여하지 않은 다른 모델의 독립 검증, 사용자의 실제 앱 조작 확인, 릴리스 서명(사용자 권한).
+
 # 작업 순서와 연결 경계 v9
 
 ## 6차 계획 v9 · U11·U12 개발팀장(개발 담당 에이전트)이 개발실 채팅에서 Paseo에 외주

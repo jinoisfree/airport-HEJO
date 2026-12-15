@@ -34,6 +34,27 @@ struct StudioWorkspacePaseoTests {
         ])
     }
 
+    /// 출처(origin, U13): Paseo 앱 지시는 라벨 단 말풍선, 플러그인 자동 지시는 접힌 줄, hejo·null은 그대로 전문 말풍선.
+    @Test func userMessagesSplitByOrigin() {
+        let rows = StudioWorkspaceModel.paseoRows([
+            Item(seq: 1, kind: "user_message", actor: "user", summary: "요약", text: "엑셀 도구를 만들어 줘", origin: "hejo"),
+            Item(seq: 2, kind: "user_message", actor: "user", summary: "요약", text: "자동 지시 첫 줄\n긴 둘째 줄", origin: "workflow"),
+            Item(seq: 3, kind: "user_message", actor: "user", summary: "요약", text: "시트 이름도 보여 줘", origin: "paseo"),
+            Item(seq: 4, kind: "user_message", actor: "user", summary: "이전 서버", text: nil, origin: nil),
+            Item(seq: 5, kind: "assistant_message", actor: "parent", summary: "답", text: "보여 줄게요", origin: nil)
+        ])
+        #expect(rows == [
+            .message(seq: 1, actor: "user", text: "엑셀 도구를 만들어 줘"),
+            .instruction(seq: 2, text: "자동 지시 첫 줄\n긴 둘째 줄"),
+            .fromPaseoApp(seq: 3, text: "시트 이름도 보여 줘"),
+            .message(seq: 4, actor: "user", text: "이전 서버"),
+            .message(seq: 5, actor: "parent", text: "보여 줄게요")
+        ])
+        #expect(rows[1].id == 2 && rows[2].id == 3)
+        #expect(rows[1].signature != StudioChatRow.instruction(seq: 2, text: "자동 지시 첫 줄").signature)  // 자라면 자동 내림
+        #expect(StudioPaseoMessage.paseoAppLabel == "Paseo 앱에서")
+    }
+
     @Test func toolCallsGroupAndMergeByCallID() {
         let rows = StudioWorkspaceModel.paseoRows([
             Item(seq: 1, kind: "reasoning", actor: "parent", summary: "생각 요약", text: "생각 전문"),

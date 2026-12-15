@@ -10,6 +10,8 @@ import json
 import re
 from datetime import datetime, timezone
 
+from ..paseo.connector import ORIGINS, message_origin
+
 FLOW_NOTE = "이 서버의 Paseo에는 개발 흐름 플러그인이 없어 일반 채팅으로 진행해요"
 PLUGIN_ID = "role-workflow"
 TEXT_CHARS = 20000
@@ -226,8 +228,19 @@ def summary(text: str, limit: int) -> str:
     return collapsed if len(collapsed) <= limit else collapsed[:limit - 1] + "…"
 
 
+def origin(item: dict, kind: str, actor: str, text) -> str | None:
+    """timeline 항목의 origin. user_message만 값이 있다. 연결부가 판별한 값(메시지 id 기준)을 쓰고, 없으면(이전 연결부)
+    본문 머리말로만 판별한다(id가 없으므로 hejo는 알 수 없다)."""
+    if kind != "user_message":
+        return None
+    found = item.get("origin")
+    if found in ORIGINS:
+        return found
+    return message_origin({"type": "user_message", "text": text if isinstance(text, str) else ""}, actor)
+
+
 def timeline(items, limit: int) -> list[dict]:
-    """연결부 항목 → 계약 timeline 항목(seq, kind, actor, summary, call_id, status, text, card, at).
+    """연결부 항목 → 계약 timeline 항목(seq, kind, actor, summary, call_id, status, text, card, at, origin).
 
     순번: 원본 seq의 두 배를 쓰고 상태 블록에서 뗀 report 카드는 바로 뒤 홀수(2n+1)를 쓴다. 원본 순번이 겹치거나
     거꾸로면(하위 에이전트 기록 등) 직전 값 + 1로 올려 한 응답 안에서 항상 유일·증가한다. 같은 원본은 다음 조회에서도
@@ -247,7 +260,7 @@ def timeline(items, limit: int) -> list[dict]:
         if kind == "plugin":
             shown = card(item, seq)
             result.append(dict(seq=seq, kind="card", actor=actor, summary=shown["kind"], call_id=None, status=None,
-                               text=None, card=shown, at=at))
+                               text=None, card=shown, at=at, origin=None))
             last = seq
             continue
         text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
@@ -259,12 +272,14 @@ def timeline(items, limit: int) -> list[dict]:
             if found is not None:
                 text, brief = stripped, summary(stripped, limit)
         result.append(dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
-                           text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at))
+                           text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at,
+                           origin=origin(item, kind, actor, text)))
         last = seq
         if found is not None:
             last = seq + 1
             result.append(dict(seq=last, kind="card", actor=actor, summary="report", call_id=None, status=None,
-                               text=None, card={"kind": "report", "id": f"report_{last}", "data": found}, at=at))
+                               text=None, card={"kind": "report", "id": f"report_{last}", "data": found}, at=at,
+                               origin=None))
     return result
 
 

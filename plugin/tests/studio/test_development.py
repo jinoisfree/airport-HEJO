@@ -195,7 +195,8 @@ def test_create_contract_shape_and_usage_passthrough(env):
     assert status["job"]["usage"] == {"used": 25, "max": 100}
     # 순번은 원본의 두 배(상태 블록 report 카드가 2n+1을 쓴다). 그 밖의 항목은 text·card가 null이다.
     assert status["timeline"] == [dict(seq=2, kind="tool_call", actor="child", summary="guest write", call_id="c1",
-                                       status="done", text=None, card=None, at=None)]   # 시각을 모르면 null
+                                       status="done", text=None, card=None, at=None,   # 시각을 모르면 null
+                                       origin=None)]                                    # user_message가 아니면 null
     assert job["runtime"] == "isolated" and job["flow"] is None and job["flow_note"] is None and job["questions"] == []
     assert status["changes"] == {"files": [], "commits": []}
     for bad in ({"used": 0, "max": 0}, {"used": 5}, {"used": 101, "max": 100}, {"used": True, "max": 100}):
@@ -744,7 +745,7 @@ def test_chat_status_timeline_from_messages(chat_env):
                         dict(seq=2, author="agent", text=long), dict(seq="x", author="user", text="버림"),
                         "버림"]
     status = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))
-    empty = dict(call_id=None, status=None, text=None, card=None)
+    empty = dict(call_id=None, status=None, text=None, card=None, origin=None)
     # at은 메시지 시각(있으면 UTC 초 단위로 맞춘 값), 모르면 null이다.
     assert status["timeline"] == [dict(seq=1, kind="message", actor="user", summary="Paseo는 어떻게 설치해?", **empty,
                                        at="2026-01-01T00:00:00Z"),

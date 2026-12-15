@@ -37,6 +37,29 @@ import Testing
         }
     }
 
+    /// 출처(U13): Paseo 앱에서 직접 한 지시는 접지 않은 말풍선과 라벨, 자동 지시는 접힌 줄, HEJO 발주서는 기존대로 접힌 줄.
+    @Test func leadChatShowsPaseoAppInstructionUnfolded() async throws {
+        let job = F.leadJob("L", title: "엑셀 분석 도구", session: "ses-1")
+        let studio = try await StudioHost(jobs: [job]) { fake in
+            await fake.setLead(F.leadPerson)
+            await fake.scriptStatus("L", .success(F.richStatus(job, [
+                Item(seq: 1, kind: "user_message", actor: "user", summary: "요청서", text: "요청서 첫 줄\n숨은 발주 전문", origin: "hejo"),
+                Item(seq: 2, kind: "user_message", actor: "user", summary: "자동", text: "흐름 지시 첫 줄\n숨은 흐름 전문", origin: "workflow"),
+                Item(seq: 3, kind: "user_message", actor: "user", summary: "직접", text: "시트 이름도 같이 보여 줘\n둘째 줄도 보여요", origin: "paseo"),
+                Item(seq: 4, kind: "relay", actor: "system", summary: "Paseo 앱에서 직접 지시했어요")
+            ])))
+        }
+        defer { studio.close() }
+        await studio.settle { studio.labels.contains { $0.contains("둘째 줄도 보여요") } }
+        let labels = studio.labels
+        #expect(labels.contains { $0.contains("둘째 줄도 보여요") }, "\(labels)")                          // 접지 않은 전문
+        #expect(labels.contains(StudioPaseoMessage.paseoAppAccessibility), "\(labels)")
+        #expect(labels.contains("Paseo 메시지 펼치기"), "\(labels)")
+        #expect(labels.contains("개발 흐름 자동 지시 펼치기"), "\(labels)")
+        #expect(!labels.contains { $0.contains("숨은 발주 전문") || $0.contains("숨은 흐름 전문") }, "\(labels)")
+        #expect(labels.contains { $0.contains("Paseo 앱에서 직접 지시했어요") }, "\(labels)")
+    }
+
     @Test func setupNoticeOffersHireAndDesignateWhenNoLead() async throws {
         let studio = try await StudioHost(jobs: [F.paseo("p")]) { fake in
             await fake.setReadiness(F.readiness("ready", message: "준비됐어요.", guide: nil))

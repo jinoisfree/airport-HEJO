@@ -244,7 +244,7 @@ def test_status_matches_example_shape(env):
     job = create(env)
     env.connector.items = [
         dict(seq=1, kind="user_message", actor="user", summary=CREATE["prompt"], call_id=None, status=None,
-             text=CREATE["prompt"], at="2026-01-01T00:00:00Z"),
+             text=CREATE["prompt"], at="2026-01-01T00:00:00Z", origin="hejo"),   # 연결부가 id 접두로 판별한 값
         dict(seq=2, kind="tool_call", actor="parent", summary="Read", call_id="call_example_1", status="completed",
              text=None, at="2026-01-01T00:00:01.500Z"),                # 소수 초는 초 단위로 맞춘다
         dict(seq=3, kind="assistant_message", actor="parent", summary="어떤 방식으로 진행할지 골라 주세요.",
@@ -265,6 +265,24 @@ def test_status_matches_example_shape(env):
     assert [dict(i, seq=None) for i in result["timeline"]] == [dict(i, seq=None) for i in STATUS_FLOW["timeline"]]
     assert [i["seq"] for i in result["timeline"]] == [2, 4, 6, 8]
     assert WORKFLOW not in json.dumps(result["timeline"]) and str(env.repo) not in json.dumps(result)
+
+
+def test_timeline_origin_values_and_fallback():
+    """origin: user_message만 hejo·workflow·paseo, 다른 항목(상태 블록 report 카드 포함)은 null. 연결부 값이 없으면
+    본문 머리말로만 판별한다."""
+    items = [
+        dict(seq=1, kind="user_message", actor="user", summary="a", text="요청", origin="hejo"),
+        dict(seq=2, kind="user_message", actor="user", summary="b", text="작업 ID: wf\n이번 지시"),
+        dict(seq=3, kind="user_message", actor="user", summary="c", text="직접 지시"),
+        dict(seq=4, kind="user_message", actor="user", summary="d", text="x", origin="bogus"),
+        dict(seq=5, kind="assistant_message", actor="parent", summary="e", origin="paseo",
+             text='끝<paseo-workflow>{"status":"done"}</paseo-workflow>'),
+        dict(seq=6, kind="plugin", actor="parent", plugin_kind="mode-picker", plugin_id="role-workflow", data={}),
+    ]
+    shown = flows.timeline(items, 200)
+    assert [(i["kind"], i["origin"]) for i in shown] == [
+        ("user_message", "hejo"), ("user_message", "workflow"), ("user_message", "paseo"), ("user_message", "paseo"),
+        ("assistant_message", None), ("card", None), ("card", None)]
 
 
 def test_flow_note_and_connector_failures(env):
@@ -765,6 +783,93 @@ def test_flow_push_unknown_then_recheck(env, reply, outcome):
     approve(env, body)
     denied(409, env.service.push, DEV, body)
     assert len(env.connector.calls("workflow.push-execute")) == 1 and env.pushes == []
+
+
+EXTERNAL_PUSH = "8d0f6b1e-0000-4000-8000-00000000e001"
+
+
+def stored(env, job):
+    db = sqlite3.connect(env.service.db_path)
+    try:
+        row = db.execute("SELECT state, completed, approval, push_state, last_push, revision FROM studio_jobs "
+                         "WHERE job_id=?", (job["job_id"],)).fetchone()
+    finally:
+        db.close()
+    return dict(zip(("state", "completed", "approval", "push_state", "last_push", "revision"), row))
+
+
+def test_external_push_completes_job_once_without_running_push(env):
+    """U13: Paseo 앱에서 푸시(HEJO가 실행하지 않은 managedPush가 pushed)하면 status에서 한 번 completed로 반영한다."""
+    job = create(env)
+    result = prepare(env, job)                                        # 열려 있던 HEJO 푸시 준비(승인)
+    body = push_body(result)
+    approve(env, body)
+    head = result["push"]["commit"]
+    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
+    before = stored(env, job)
+    assert before["approval"] is not None and before["state"] == "active"
+    shown = status(env, job)["job"]
+    assert shown["state"] == "completed" and shown["completed"] is True and shown["capabilities"] == ["status", "reopen"]
+    assert shown["revision"] == before["revision"] + 1
+    after = stored(env, job)
+    assert after["approval"] is None and after["push_state"] == "pushed" and after["completed"] == 1
+    last = json.loads(after["last_push"])
+    assert last == {"managed": {"workflow_id": WORKFLOW, "id": EXTERNAL_PUSH, "epoch": 1}, "commit": head,
+                    "external": True}
+    assert str(env.repo) not in after["last_push"]                    # 경로 값은 남기지 않는다
+    # 한 번만: 다시 조회해도 revision이 그대로다. 푸시 실행·재확인·동의 소비는 없다.
+    assert status(env, job)["job"]["revision"] == shown["revision"]
+    listed = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+    assert [i["revision"] for i in listed] == [shown["revision"]]
+    assert env.connector.calls("workflow.push-execute") == [] and env.connector.calls("workflow.push-recheck") == []
+    assert env.pushes == []
+    assert env.store.consume(fingerprint("dev", "push", body)) is True   # 사용자 동의는 그대로 남아 있다
+    denied(409, env.service.push, DEV, body)                          # 폐기된 준비로는 실행하지 않는다
+    # 다시 열어도 같은 바깥 푸시를 두 번 반영하지 않는다.
+    reopened = run(env, shown, "reopen", "r1")["job"]
+    assert reopened["state"] != "completed"
+    assert status(env, job)["job"]["revision"] == reopened["revision"]
+
+
+def test_external_push_reflected_from_list(env):
+    job = create(env)
+    head = git(env.repo, "rev-parse", "HEAD")
+    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
+    [item] = env.service.command(DEV, dict(command="list", developer="dev"))["items"]
+    assert item["state"] == "completed" and item["revision"] == job["revision"] + 1
+    assert env.connector.invokes == []
+
+
+@pytest.mark.parametrize("shape", ["prepared", "running", "failed", "unknown", "no_id", "missing_plugin", "down"])
+def test_external_push_needs_pushed_state(env, shape):
+    job = create(env)
+    head = git(env.repo, "rev-parse", "HEAD")
+    if shape == "no_id":
+        env.connector.raw["managedPush"] = {k: v for k, v in managed(env, head, state="pushed").items() if k != "id"}
+    elif shape == "missing_plugin":
+        env.connector.raw["managedPush"] = managed(env, head, state="pushed")
+        env.connector.plugin = "missing"
+    elif shape == "down":
+        env.connector.raw["managedPush"] = managed(env, head, state="pushed")
+        env.connector.fail_state = True
+    else:
+        env.connector.raw["managedPush"] = managed(env, head, state=shape)
+    shown = status(env, job)["job"]
+    assert shown["state"] != "completed" and shown["revision"] == job["revision"]
+
+
+def test_own_unknown_push_stays_on_recheck_path(env):
+    """HEJO가 실행해 결과가 불명인 같은 푸시(id)는 바깥 푸시로 반영하지 않고 recheck로만 확인한다."""
+    job = create(env)
+    result = prepare(env, job)
+    body = push_body(result)
+    approve(env, body)
+    env.connector.replies["workflow.push-execute"] = PaseoUnavailable("lost", code="timeout")
+    lost = env.service.push(DEV, body)
+    env.connector.raw["managedPush"] = dict(env.connector.raw["managedPush"], state="pushed")
+    shown = status(env, job)["job"]
+    assert shown["capabilities"] == ["status", "recheck"] and shown["revision"] == lost["job"]["revision"]
+    assert env.connector.calls("workflow.push-recheck") == []
 
 
 def test_paseo_job_without_flow_uses_local_git_push(env):

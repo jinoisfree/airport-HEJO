@@ -99,15 +99,20 @@ _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), (
             ("applies", "TEXT NOT NULL DEFAULT '{}'"), ("runtime", "TEXT"), ("lead", "TEXT"),
             ("recommendation", "TEXT"), ("proposals", "TEXT NOT NULL DEFAULT '[]'"),
             ("relays", "TEXT NOT NULL DEFAULT '{}'"), ("order_digest", "TEXT"),
-            ("seqmap", "TEXT NOT NULL DEFAULT '{}'"))
+            ("seqmap", "TEXT NOT NULL DEFAULT '{}'"), ("decisions", "TEXT NOT NULL DEFAULT '{}'"))
+# decisions(lead 작업, 사용자 지시 U13): {"ordered_at": 발주 시각(서버 시계 초), "keys": {결정 키: 시각}}. 결정 키는 HEJO가
+# 직접 처리한 결정이다. start:{workflow_id}(begin_development), review:{mark}(검토 대기 중 보낸 flow 명령),
+# question:{id}(question 명령, 또는 HEJO pause로 끊긴 대기 질문). 이 키가 없는데 풀린 결정은 Paseo 앱에서 한 것으로 본다.
 # 서버마다 개발팀장 한 명(지정)과 지정 요청 기록(같은 request_id 다른 본문은 409).
 _LEAD_SCHEMA = ("""CREATE TABLE IF NOT EXISTS studio_leads (
     server_id TEXT PRIMARY KEY, profile TEXT NOT NULL, display_name TEXT, updated_at TEXT NOT NULL)""",
                 """CREATE TABLE IF NOT EXISTS studio_lead_requests (
     server_id TEXT NOT NULL, request_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
 _JSON = (("paths", []), ("approval", None), ("consumed", []), ("last_push", None), ("commands", {}), ("applies", {}),
-         ("recommendation", None), ("proposals", []), ("relays", {}), ("seqmap", {}))
+         ("recommendation", None), ("proposals", []), ("relays", {}), ("seqmap", {}), ("decisions", {}))
 _RELAY_KEEP = 500
+_DIRECT_RECENT = 3        # Paseo 앱 직접 지시 알림은 아직 보내지 않은 최근 몇 개만(한꺼번에 몰아 보내지 않는다)
+_UNREAD = object()        # _render가 흐름 상태를 직접 읽어야 한다는 표시
 
 
 def _canonical(value) -> bytes:
@@ -368,7 +373,7 @@ class JobService:
     def _update(self, db, job, **values):
         values.setdefault("updated_at", _iso(self.clock()))
         for key in ("paths", "approval", "consumed", "last_push", "commands", "scope", "applies", "recommendation",
-                    "proposals", "relays", "seqmap"):
+                    "proposals", "relays", "seqmap", "decisions"):
             if key in values and values[key] is not None:
                 values[key] = json.dumps(values[key], sort_keys=True)
         sets = ",".join(f"{k}=?" for k in values)
@@ -427,7 +432,12 @@ class JobService:
         view["state"] = "unknown" if not isinstance(busy, bool) else ("running" if busy else "waiting")
         return view
 
-    def _render(self, view: dict, models: list[dict]) -> dict:
+    def _render(self, view: dict, models: list[dict], state=_UNREAD) -> dict:
+        """view → 계약 job. state는 이미 읽은 flow_state 결과(_absorb), _UNREAD면 여기서 읽는다.
+
+        view["read_ok"]에 흐름·대기 요청을 실제로 읽었는지({"flow": bool, "questions": bool})를 남긴다(진행 알림 판정용).
+        """
+        view["read_ok"] = {"flow": False, "questions": False}
         if view["mode"] == "chat":
             # 대화 모드는 개발 세션 정보가 없다. 모델·추론은 직원의 기본 설정을 쓴다.
             return dict(
@@ -447,11 +457,15 @@ class JobService:
             # 흐름·대기 요청을 읽지 못하면 null·빈 목록으로 둔다(다음 조회 때 다시 읽는다).
             if live:
                 try:
-                    shown, note, raw = self._flow_of(self.connector.flow_state(view["session"]))
+                    if state is _UNREAD:
+                        state = self.connector.flow_state(view["session"])
+                    shown, note, raw = self._flow_of(state)
+                    view["read_ok"]["flow"] = isinstance(state, dict)
                 except Exception:
                     shown, note = None, None
                 try:
                     questions = flows.questions(self.connector.pending_questions(view["session"]))
+                    view["read_ok"]["questions"] = True
                 except Exception:
                     questions = []
             workflow = shown["workflow_id"] if shown is not None else None
@@ -766,8 +780,12 @@ class JobService:
         readiness = self.readiness()
         # 준비가 안 됐으면 새 작업은 chat이고 모델을 고를 수 없으므로 목록도 비운다.
         models = self._catalog() if readiness["state"] == "ready" else []
-        return {"items": [self._render(self._live(job), [] if job["mode"] == "chat" else models) for job in jobs],
-                "models": models, "readiness": readiness, "lead": self._lead_info(caller.server_id, refresh=True)}
+        items = []
+        for job in jobs:
+            job, state = self._absorb(job)            # 바깥 푸시 완료 반영(흐름을 한 번만 읽는다)
+            items.append(self._render(self._live(job), [] if job["mode"] == "chat" else models, state))
+        return {"items": items, "models": models, "readiness": readiness,
+                "lead": self._lead_info(caller.server_id, refresh=True)}
 
     def _cmd_status(self, caller, body):
         job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
@@ -775,8 +793,11 @@ class JobService:
         authorize(caller, view, "status", body, self._targets())
         if job["mode"] == "chat":
             return self._status_chat(view)
+        absorbed, state = self._absorb(job)
+        if absorbed is not job:
+            job, view = absorbed, self._live(absorbed)
         if job["mode"] == "lead":
-            return self._status_lead(job, view)
+            return self._status_lead(job, view, state)
         with self._lock("job", caller.server_id, job["job_id"]):
             refreshed = self._refresh(self._load(caller, job["job_id"]))
         if refreshed is not None:
@@ -789,7 +810,7 @@ class JobService:
             # 플러그인 항목은 card, 상태 블록은 뒤따르는 report card로 옮긴다(순번 규칙은 flow.timeline).
             timeline = flows.timeline(items, SUMMARY)
         timeline, changes = self._redacted(job, timeline)
-        return {"job": self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
+        return {"job": self._render(view, self._catalog(), state), "timeline": timeline, "changes": changes}
 
     def _redacted(self, job, timeline):
         """작업 사본 경로를 논리 대상으로 바꾼 timeline과 기준 커밋 이후 변경(files, commits)."""
@@ -817,7 +838,8 @@ class JobService:
                     timeline.append(dict(seq=item["seq"], kind="message",
                                          actor="user" if item.get("author") == "user" else "parent",
                                          summary=str(item.get("text") or "")[:TEXT_LIMIT], call_id=None,
-                                         status=None, text=None, card=None, at=flows.stamp(item.get("at"))))
+                                         status=None, text=None, card=None, at=flows.stamp(item.get("at")),
+                                         origin=None))
         return {"job": self._render(view, []), "timeline": timeline, "changes": {"files": [], "commits": []}}
 
     def _history(self, topic_id) -> list:
@@ -829,7 +851,7 @@ class JobService:
             raise _ChatUnavailable()
         return items
 
-    def _status_lead(self, job, view):
+    def _status_lead(self, job, view, state=_UNREAD):
         """팀장 작업 timeline: 팀장 대화(lead_message·relay) + Paseo 항목(v8 그대로) + 제안 카드를 합친다(lead.merge)."""
         entries = []
         if job["topic_id"] is not None:
@@ -848,7 +870,55 @@ class JobService:
                     db.execute("UPDATE studio_jobs SET seqmap=? WHERE server_id=? AND job_id=?",
                                (json.dumps(seqmap, sort_keys=True), job["server_id"], job["job_id"]))
         timeline, changes = self._redacted(job, timeline)
-        return {"job": self._render(view, self._catalog()), "timeline": timeline, "changes": changes}
+        return {"job": self._render(view, self._catalog(), state), "timeline": timeline, "changes": changes}
+
+    # ---- 바깥 푸시 완료 반영(사용자 지시 U13) ----
+
+    @staticmethod
+    def _own_push(job, managed) -> bool:
+        """그 플러그인 푸시가 이 작업이 이미 아는 푸시(HEJO /studio/jobs/push로 실행했거나 이미 반영한 것)인지."""
+        bound = (job["last_push"] or {}).get("managed")
+        return isinstance(bound, dict) and bound.get("id") == managed["id"]
+
+    def _absorb(self, job):
+        """runtime paseo 작업의 흐름 푸시(managedPush)가 pushed인데 HEJO가 실행한 푸시가 아니면 한 번 completed로 바꾼다.
+
+        (작업, 읽은 flow_state 결과 또는 _UNREAD)를 돌려준다. 반영하면 새 행이다. 플러그인 상태를 읽기만 하고
+        푸시 실행·재확인 호출과 동의 소비를 하지 않는다. 열려 있던 HEJO 푸시 준비(approval)는 폐기한다.
+        명령이 작업을 쥐고 있으면(잠금) 이번에는 건너뛰고 다음 조회·주기에 다시 본다.
+        """
+        if (job is None or job["mode"] == "chat" or job.get("runtime") != "paseo" or not job["session"]
+                or job["state"] in _TERMINAL):
+            return job, _UNREAD
+        try:
+            state = self.connector.flow_state(job["session"])
+        except Exception:
+            return job, _UNREAD                       # 읽지 못하면 표시 쪽이 다시 읽고 실패를 null로 둔다
+        _, _, raw = self._flow_of(state)
+        managed = flows.managed(raw.get("managedPush")) if isinstance(raw, dict) else None
+        if managed is None or managed["state"] != "pushed" or self._own_push(job, managed):
+            return job, state
+        with self._guard:
+            lock = self._locks.setdefault(("job", job["server_id"], job["job_id"]), threading.Lock())
+        if not lock.acquire(blocking=False):
+            return job, state
+        try:
+            with self._txn() as db:
+                current = self._row(db, job["server_id"], job_id=job["job_id"])
+                if (current is None or current["state"] in _TERMINAL or current["session"] != job["session"]
+                        or self._own_push(current, managed)):
+                    return job, state
+                commits = [t["commit"] for t in managed["targets"]]
+                commit = commits[0] if len(commits) == 1 and isinstance(commits[0], str) \
+                    and re.fullmatch(OBJECT, commits[0]) else None
+                # 경로 값(대상 저장소)은 남기지 않는다. 같은 id는 _own_push로 다시 반영하지 않는다.
+                last = {"managed": {"workflow_id": raw["id"], "id": managed["id"], "epoch": managed["epoch"]},
+                        "commit": commit, "external": True}
+                self._update(db, current, state="completed", completed=1, approval=None, push_state="pushed",
+                             conflict=None, last_push=last, revision=current["revision"] + 1)
+                return self._row(db, job["server_id"], job_id=job["job_id"]), _UNREAD
+        finally:
+            lock.release()
 
     # ---- 상태를 바꾸는 명령 ----
 
@@ -964,8 +1034,12 @@ class JobService:
             # 발주 전 팀장 작업도 팀장의 진행 중인 답만 멈춘다.
             return self._mutate(caller, body, "pause",
                                 lambda job: self._chat("interrupt", job["topic_id"], job["lead"]))
-        return self._mutate(caller, body, "pause", lambda job: _call(self.connector.interrupt, job["session"]),
-                            values=dict(state="paused"))
+        def act(job):
+            # 멈추면 세션의 대기 질문도 끊긴다. 팀장에게 알린 질문이 사라져도 Paseo 앱의 답으로 알리지 않는다.
+            self._note(job, relayed="question:")
+            _call(self.connector.interrupt, job["session"])
+
+        return self._mutate(caller, body, "pause", act, values=dict(state="paused"))
 
     def _cmd_resume(self, caller, body):
         # 확정 범위가 있으면 새 세대로 바꾼다. 앱은 멈출 때 끝낸 격리 환경을 새 내용으로 다시 시작한다.
@@ -1195,13 +1269,42 @@ class JobService:
     # ---- Paseo 개발 흐름·응답 요청 ----
     # 흐름 명령은 그 작업 세션이 등록된 흐름(workflow_id)에만 보낸다. 플러그인 거절은 result.ok false로 기록한다.
 
+    def _note(self, job, keys=(), *, relayed: str | None = None):
+        """HEJO가 직접 처리한 결정을 lead 작업 행(decisions.keys)에 남긴다. 플러그인·연결부 호출 전에 부른다
+        (그 사이 진행 알림 주기가 같은 결정을 Paseo 앱의 결정으로 오인하지 않게). relayed가 접두("review:" 등)면
+        이미 팀장에게 알린 그 종류의 대기 사건도 HEJO가 처리한 것으로 남긴다. updated_at·revision은 그대로다."""
+        if job["mode"] != "lead":
+            return
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            if current is None:
+                return
+            decisions = dict(current["decisions"])
+            found = dict(decisions.get("keys") or {})
+            wanted = list(keys)
+            if relayed:
+                wanted += [k for k in current["relays"] if k.startswith(relayed)]
+            for key in wanted:
+                found.setdefault(key, self.clock())
+            if len(found) > _RELAY_KEEP:
+                found = dict(sorted(found.items(), key=lambda kv: kv[1])[-_RELAY_KEEP:])
+            decisions["keys"] = found
+            db.execute("UPDATE studio_jobs SET decisions=? WHERE server_id=? AND job_id=?",
+                       (json.dumps(decisions, sort_keys=True), job["server_id"], job["job_id"]))
+
     def _cmd_flow(self, caller, body):
         def check(job):
             shown, _ = self._flow_now(job["session"])
             require(shown is not None, 409)
-            return shown["workflow_id"]
+            return shown
 
-        def act(job, workflow_id):
+        def act(job, shown):
+            workflow_id = shown["workflow_id"]
+            # 흐름 명령은 지금 기다리는 검토 선택을 HEJO에서 처리한 것이다. 시작 선택은 begin_development만이다.
+            keys = [f"review:{leads.review_mark(shown)}"]
+            if body["action"] == "begin_development":
+                keys.append(f"start:{workflow_id}")
+            self._note(job, keys, relayed="review:")
             payload = dict(body["input"])
             if body["action"] == "begin_development":
                 # 시작 선택의 version·requestId는 서버가 채운다. 플러그인은 requestId로 같은 시작을 한 번만 받는다.
@@ -1247,6 +1350,7 @@ class JobService:
             return None
 
         def act(job, _):
+            self._note(job, [f"question:{body['question_id']}"])
             self._port("answer_question", job["session"], body["question_id"], answers=body.get("answers"),
                        action_id=body.get("action_id"))
 
@@ -1713,6 +1817,9 @@ class JobService:
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
                 values = dict(order_digest=digest)
+                if "ordered_at" not in current["decisions"]:
+                    # 발주 시각. 이보다 이른 Paseo 기록은 팀장에게 Paseo 앱 직접 지시로 알리지 않는다.
+                    values["decisions"] = dict(current["decisions"], ordered_at=self.clock())
                 if current["order_digest"] is None:
                     values.update(title=title, target=target, beneficiary=beneficiary, paths=list(paths),
                                   base=self.read_head(checkout, branch), model=model, reasoning=reasoning)
@@ -1730,8 +1837,8 @@ class JobService:
 
     def lead_status(self, job_id: str) -> dict:
         """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·추천·제안. 경로 값은 싣지 않는다."""
-        job = self._lead_job(job_id)
-        shown = self._render(self._live(job), [])
+        job, state = self._absorb(self._lead_job(job_id))
+        shown = self._render(self._live(job), [], state)
         flow = {k: v for k, v in shown["flow"].items() if k != "workflow_id"} if shown["flow"] else None
         report = None
         if job["session"] and job["state"] not in _TERMINAL:
@@ -1769,6 +1876,8 @@ class JobService:
         shown = []
         for item in items:
             entry = dict(kind=item["kind"], actor=item["actor"], summary=item["summary"], at=item["at"])
+            if item["origin"] is not None:
+                entry["origin"] = item["origin"]          # 보낸 곳(hejo·workflow·paseo). paseo는 사용자의 Paseo 앱 직접 지시
             if item["text"] is not None:
                 entry["text"] = item["text"][:2000]
             if item["card"] is not None:
@@ -1885,6 +1994,10 @@ class JobService:
             job = self._row(db, server_id, job_id=job_id)
         if job is None or not job["started"]:
             return 0
+        if job["session"]:
+            job, _ = self._absorb(job)                # 바깥 푸시 완료 반영(그러면 아래 사건은 Paseo 앱 푸시 알림)
+            if "ordered_at" not in job["decisions"]:
+                job = self._prime(job)
         events = [(k, t) for k, t in self._events(job) if k not in job["relays"]]
         sent = 0
         for key, text in events:
@@ -1906,6 +2019,13 @@ class JobService:
         """이 작업의 지금 사건들(사건 키, 알림 글). 키가 같으면 같은 사건이다."""
         if job["state"] == "completed":
             last = job["last_push"] or {}
+            if job["push_state"] == "pushed" and last.get("external") is True:
+                managed = last.get("managed") or {}
+                return [(f"pushed:external:{managed.get('id') or job['revision']}",
+                         leads.relay_text("Paseo 앱에서 푸시했어요",
+                                          "사용자가 Paseo 앱에서 직접 푸시해 결과가 대상 저장소에 올라갔고, 이 작업을 완료로 "
+                                          "표시했어요. 사용자에게 결과를 알려 주고, 필요하면 propose로 라이브러리 등록·부여나 "
+                                          "시험 과제를 제안하세요."))]
             if job["push_state"] == "pushed":
                 return [(f"pushed:{last.get('approval_id') or job['revision']}",
                          leads.relay_text("푸시가 끝났어요", "결과가 대상 저장소에 올라갔어요. 사용자에게 알려 주고, "
@@ -1939,7 +2059,7 @@ class JobService:
                                             "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. "
                                             "recommend로 추천과 이유를 남기고 사용자에게 쉽게 설명하세요.")))
         if shown["attention"] == "review" and flow is not None:
-            mark = leads.key_hash([flow["workflow_id"], flow["follow_up"], flow["plan_review"]])
+            mark = leads.review_mark(flow)
             events.append((f"review:{mark}",
                            leads.relay_text("검토 선택을 기다려요", "사용자가 검토 카드에서 골라야 진행돼요. 무엇을 고르는지 "
                                             "쉽게 설명해 주세요.")))
@@ -1954,9 +2074,11 @@ class JobService:
                            leads.relay_text("푸시 준비가 됐어요", "사용자가 푸시 카드에서 확인해야 보내져요. 바뀐 내용을 "
                                             "짧게 정리해 주세요.")))
         try:
-            items = flows.timeline(self.connector.timeline(job["session"]), SUMMARY)
+            raw_items = self.connector.timeline(job["session"])
+            items = flows.timeline(raw_items, SUMMARY) if isinstance(raw_items, list) else []
+            items_ok = isinstance(raw_items, list)
         except Exception:
-            items = []
+            items, items_ok = [], False
         reports = [i for i in items if i["kind"] == "card" and i["card"]["kind"] == "report"]
         if reports:
             # 마지막 보고만 알린다(다시 켜졌을 때 지난 보고를 한꺼번에 보내지 않는다).
@@ -1965,7 +2087,87 @@ class JobService:
                                             f"다음: {data['next']}" if data["next"] else "") if x)
             events.append((f"report:{reports[-1]['card']['id']}:{leads.key_hash(data)}",
                            leads.relay_text("새 보고가 왔어요", self._clean(job, detail))))
+        events += self._paseo_events(job, view, shown, items if items_ok else None)
         return events
+
+    def _paseo_events(self, job, view, shown, items) -> list[tuple[str, str]]:
+        """Paseo 앱에서 한 일(사용자 지시 U13): 직접 지시, HEJO 명령 없이 처리된 시작 선택·질문 답·검토 선택.
+
+        HEJO가 한 결정은 decisions.keys(_note)에 있다. 질문·검토가 "있었다"는 근거는 이미 보낸 진행 알림 키
+        (question:{id}, review:{mark})다. 흐름·대기 요청·기록을 실제로 읽지 못했으면 그 판정은 건너뛴다.
+        """
+        events: list[tuple[str, str]] = []
+        decided = job["decisions"].get("keys") or {}
+        if items is not None:
+            since = job["decisions"].get("ordered_at")
+            since = since if isinstance(since, (int, float)) and not isinstance(since, bool) else 0.0
+            direct = []
+            for item in items:
+                text = item["text"]
+                if (item["kind"] != "user_message" or item["actor"] != "user" or item["origin"] != "paseo"
+                        or not isinstance(text, str) or not text.strip()):
+                    continue
+                moment = flows.instant(item["at"])
+                if moment is not None and moment < since:
+                    continue                           # 발주(팀장 작업의 세션) 전 기록은 알리지 않는다
+                direct.append((item, text))
+            # 최근 몇 개만 본다. 그보다 앞선 글은 뒤에 와도 알리지 않는다(한꺼번에 몰아 보내지 않는다).
+            for item, text in direct[-_DIRECT_RECENT:]:
+                key = f"direct:{item['seq']}:{leads.key_hash(text)}"
+                if key not in job["relays"]:
+                    events.append((key, leads.direct_relay(self._clean(job, text))))
+        if view["state"] not in ("waiting", "running"):
+            return events                              # 실패·불명·멈춤에서는 결정이 풀렸는지 판단하지 않는다
+        read_ok = view.get("read_ok") or {}
+        flow = shown["flow"]
+        if read_ok.get("flow") and flow is not None:
+            choice = flow["start"]["choice"]
+            if choice is not None and f"start:{flow['workflow_id']}" not in decided:
+                events.append((f"paseo-start:{flow['workflow_id']}",
+                               leads.relay_text("Paseo 앱에서 진행 방식을 골랐어요",
+                                                f"고른 방식: {leads.method_name(choice['method'])}. 사용자가 Paseo 앱의 "
+                                                "시작 카드에서 직접 골라 개발이 시작됐어요. status로 진행을 확인해 "
+                                                "사용자에게 쉽게 설명하세요.")))
+            if not leads.review_pending(flow):
+                for key in sorted(job["relays"]):
+                    if key.startswith("review:") and key not in decided:
+                        events.append((f"paseo-{key}",
+                                       leads.relay_text("Paseo 앱에서 검토를 골랐어요",
+                                                        "사용자가 Paseo 앱에서 검토 선택을 직접 처리했어요. status·read로 "
+                                                        "이어진 진행을 확인해 사용자에게 설명하세요.")))
+        if read_ok.get("questions"):
+            pending = {q["id"] for q in shown["questions"]}
+            for key in sorted(job["relays"]):
+                if key.startswith("question:") and key[len("question:"):] not in pending and key not in decided:
+                    events.append((f"paseo-answer:{key[len('question:'):]}",
+                                   leads.relay_text("Paseo 앱에서 질문에 답했어요",
+                                                    "사용자가 Paseo 앱에서 대기 질문에 직접 답했어요. status·read로 이어진 "
+                                                    "진행을 확인해 사용자에게 설명하세요.")))
+        return events
+
+    _PRIMED = ("direct:", "paseo-", "pushed:external:")
+
+    def _prime(self, job):
+        """이 기능 이전에 발주한 lead 작업: 지금 이미 있는 Paseo 앱 사건(직접 지시·결정)은 알리지 않은 채 보낸 것으로
+        남기고 발주 시각을 지금으로 둔다. 업데이트 직후 지난 기록·HEJO가 했던 결정을 한꺼번에 알리지 않는다."""
+        try:
+            keys = [k for k, _ in self._events(job) if k.startswith(self._PRIMED)]
+        except Exception:
+            return job                                 # 읽지 못하면 다음 주기에 다시 한다
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            if current is None or "ordered_at" in current["decisions"]:
+                return current or job
+            relays = dict(current["relays"])
+            for key in keys:
+                relays.setdefault(key, self.clock())
+            if len(relays) > _RELAY_KEEP:
+                relays = dict(sorted(relays.items(), key=lambda kv: kv[1])[-_RELAY_KEEP:])
+            decisions = dict(current["decisions"], ordered_at=self.clock())
+            db.execute("UPDATE studio_jobs SET relays=?, decisions=? WHERE server_id=? AND job_id=?",
+                       (json.dumps(relays, sort_keys=True), json.dumps(decisions, sort_keys=True),
+                        job["server_id"], job["job_id"]))
+            return self._row(db, job["server_id"], job_id=job["job_id"])
 
     def _trial_events(self, job) -> list[tuple[str, str]]:
         events = []

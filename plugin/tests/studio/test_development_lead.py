@@ -66,6 +66,8 @@ class Native:
         self.items = []
         self.pending = []
         self.down = False
+        self.fail_pending = False
+        self.invokes = []
 
     def catalog(self):
         return [dict(m) for m in self.models]
@@ -103,12 +105,16 @@ class Native:
         return {"plugin": "running", "workflow": json.loads(json.dumps(self.raw)) if self.raw else None}
 
     def flow_invoke(self, method, payload):
+        self.invokes.append(method)
         return {"ok": True, "detail": "완료했습니다."}
 
     def pending_questions(self, session):
-        if self.down:
+        if self.down or self.fail_pending:
             raise PaseoUnavailable("down", code="timeout")
         return json.loads(json.dumps(self.pending))
+
+    def answer_question(self, session, question_id, *, answers, action_id):
+        self.pending = [q for q in self.pending if q["id"] != question_id]
 
 
 class Chat:
@@ -533,7 +539,7 @@ def test_merged_timeline_matches_example_and_is_stable(env):
     order(env, job)
     env.connector.items = [
         dict(seq=1, kind="user_message", actor="user", summary="엑셀 분석 도구 요청서", call_id=None, status=None,
-             text="엑셀 분석 도구 요청서", at="2026-01-01T00:00:02Z"),
+             text="엑셀 분석 도구 요청서", at="2026-01-01T00:00:02Z", origin="hejo"),
         dict(seq=2, kind="plugin", actor="parent", summary="", call_id=None, status=None, text=None,
              plugin_id="role-workflow", plugin_kind="mode-picker", plugin_item_id="card_example_1",
              data={"workflowId": WORKFLOW}, at="2026-01-01T00:00:03.400Z"),
@@ -544,6 +550,11 @@ def test_merged_timeline_matches_example_and_is_stable(env):
     proposal = env.service.lead_propose(job["job_id"], kind="trial", title="helper에게 시험 과제 보내기",
                                         data={"beneficiary": "helper", "task": "예시 엑셀 파일의 시트 목록을 알려 줘"})
     pid = proposal["proposal"]["id"]
+    # 사용자가 Paseo 앱에서 같은 세션에 직접 보낸 글(origin paseo)과 그 진행 알림.
+    env.connector.items.append(dict(seq=3, kind="user_message", actor="user", summary="시트 이름도 같이 보여 줘",
+                                    call_id=None, status=None, text="시트 이름도 같이 보여 줘",
+                                    at="2026-01-01T00:00:06Z", origin="paseo"))
+    env.chat.add("topic_1", "user", leads.direct_relay("시트 이름도 같이 보여 줘"), at="2026-01-01T00:00:07Z")
     result = status(env, job)
     timeline = result["timeline"]
     assert all(set(i) == TIMELINE_KEYS for i in timeline)
@@ -551,13 +562,13 @@ def test_merged_timeline_matches_example_and_is_stable(env):
     assert timeline == expected
     assert lead_guide() not in json.dumps(result)                      # 역할 안내는 보이지 않는다
     # 다음 조회에서도 같은 순번이고, 늦게 온 항목(더 이른 시각이어도)은 뒤에 붙는다.
-    env.chat.add("topic_1", "agent", f"{env.repo}/src 를 보고 있어요", at="2026-01-01T00:00:06Z", profile=LEAD)
-    env.connector.items.append(dict(seq=3, kind="tool_call", actor="parent", summary="Read", call_id="c1",
+    env.chat.add("topic_1", "agent", f"{env.repo}/src 를 보고 있어요", at="2026-01-01T00:00:08Z", profile=LEAD)
+    env.connector.items.append(dict(seq=4, kind="tool_call", actor="parent", summary="Read", call_id="c1",
                                     status="completed", text=None, at="2026-01-01T00:00:00Z"))
     again = status(env, job)["timeline"]
-    assert again[:6] == timeline
-    assert [(i["seq"], i["kind"]) for i in again[6:]] == [(7, "tool_call"), (8, "lead_message")]
-    assert again[7]["text"] == "[tool]/src 를 보고 있어요" and str(env.repo) not in json.dumps(again)
+    assert again[:8] == timeline
+    assert [(i["seq"], i["kind"]) for i in again[8:]] == [(9, "tool_call"), (10, "lead_message")]
+    assert again[9]["text"] == "[tool]/src 를 보고 있어요" and str(env.repo) not in json.dumps(again)
     assert status(env, job)["timeline"] == again
     assert [i["seq"] for i in again] == sorted({i["seq"] for i in again})
 
@@ -708,6 +719,182 @@ def test_tick_is_exception_safe(env):
 
     assert env.make(chat=Broken(env.clock)).tick() == 0
     assert env.make(chat=None).tick() == 0
+
+
+# ---- Paseo 앱과 함께 쓰기(사용자 지시 U13) ----
+
+T0 = 1767225600                                                         # 2026-01-01T00:00:00Z
+START = example("studio-jobs-post-flow.json")["request"]["body"]["input"]
+CHOICE = dict(version=12, method="solo", build=None, model=None, review=None, placement="worktree", scope="s")
+
+
+def stamp(second):
+    return "2026-01-01T00:%02d:%02dZ" % divmod(second, 60)
+
+
+def said(seq, text, second, origin="paseo", actor="user"):
+    """연결부 timeline 항목(user_message). origin은 연결부가 메시지 id·머리말로 판별한 값이다."""
+    return dict(seq=seq, kind="user_message", actor=actor, summary=text, call_id=None, status=None, text=text,
+                at=stamp(second), origin=origin)
+
+
+def ordered(env):
+    designate(env)
+    env.clock[0] = T0 + 10                                             # 발주 시각 00:00:10
+    job = create(env)
+    order(env, job)
+    return job
+
+
+def titled(env, title):
+    return [r for r in relays(env) if r.startswith(f"{leads.RELAY_PREFIX} {title}")]
+
+
+def test_direct_paseo_instructions_relayed_once_recent_only(env):
+    job = ordered(env)
+    service = env.service
+    env.connector.items = [
+        said(1, "발주 전에 남긴 글", 5),                                   # 팀장 작업의 발주 전 기록은 알리지 않는다
+        said(2, "엑셀 분석 도구 요청서", 11, origin="hejo"),
+        said(3, "작업 ID: wf\n이번 지시", 12, origin="workflow"),
+        said(4, "하위 에이전트 지시", 13, origin="workflow", actor="child"),
+        *[said(10 + i, f"직접 지시 {i}", 20 + i) for i in range(5)],
+    ]
+    service.tick()
+    direct = titled(env, "Paseo 앱에서 직접 지시했어요")
+    assert [r.rsplit("\n", 1)[-1] for r in direct] == ["직접 지시 2", "직접 지시 3", "직접 지시 4"]
+    assert "진행 상황을 설명하세요" in direct[0]
+    assert not any("발주 전에 남긴 글" in r or "요청서" in r.rsplit("\n", 1)[-1] for r in relays(env))
+    count = len(relays(env))
+    assert service.tick() == 0 and env.make().tick() == 0                # 재시작 뒤에도 같은 글을 다시 보내지 않는다
+    assert len(relays(env)) == count
+    env.connector.items.append(said(40, f"{env.repo}/src/a.py 도 고쳐 줘", 40))
+    assert service.tick() == 1
+    assert len(titled(env, "Paseo 앱에서 직접 지시했어요")) == 4 and str(env.repo) not in json.dumps(relays(env))
+    timeline = status(env, job)["timeline"]
+    assert [i["origin"] for i in timeline if i["kind"] == "user_message"][:3] == ["paseo", "hejo", "workflow"]
+    assert all(i["origin"] is None for i in timeline if i["kind"] != "user_message")
+    assert "Paseo 앱에서 직접 지시했어요" in [i["summary"] for i in timeline if i["kind"] == "relay"]
+
+
+def test_start_chosen_in_paseo_app_relayed_once(env):
+    job = ordered(env)
+    service = env.service
+    service.tick()
+    assert titled(env, "시작 카드가 도착했어요")
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=dict(CHOICE, method="cross", build="single"),
+                                 phase="execute")
+    service.tick()
+    [chosen] = titled(env, "Paseo 앱에서 진행 방식을 골랐어요")
+    assert "교차개발" in chosen
+    assert service.tick() == 0 and env.make().tick() == 0
+    assert status(env, job)["job"]["revision"] == 0                     # 알림만 보낸다(작업 상태는 그대로)
+
+
+def test_start_chosen_in_hejo_is_not_relayed_as_paseo(env):
+    job = ordered(env)
+    job = status(env, job)["job"]
+    run(env, job, "flow", "req_start", action="begin_development", input=START)
+    assert env.connector.invokes == ["workflow.begin-development"]
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    env.service.tick()
+    assert titled(env, "Paseo 앱에서 진행 방식을 골랐어요") == []
+
+
+def test_question_answered_in_paseo_app_vs_hejo(env):
+    job = ordered(env)
+    service = env.service
+    question = lambda qid: dict(id=qid, kind="question", title="형식", actions=[], questions=[
+        dict(question="출력 형식은?", options=[dict(label="표")])])
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    env.connector.pending = [question("q1")]
+    service.tick()
+    assert len(titled(env, "Paseo가 질문했어요")) == 1
+    env.connector.pending = []                                           # Paseo 앱에서 답했다
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+    assert service.tick() == 0 and env.make().tick() == 0
+    # HEJO question 명령으로 답한 질문은 Paseo 앱의 답으로 알리지 않는다.
+    env.connector.pending = [question("q2")]
+    service.tick()
+    job = status(env, job)["job"]
+    run(env, job, "question", "req_q2", question_id="q2", answers={"출력 형식은?": "표"})
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+    # 대기 요청을 읽지 못하면 사라졌다고 보지 않는다.
+    env.connector.pending = [question("q3")]
+    service.tick()
+    env.connector.fail_pending = True
+    service.tick()
+    env.connector.fail_pending = False
+    assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+    # HEJO에서 멈추면(세션 중단) 사라진 질문도 Paseo 앱의 답이 아니다.
+    env.connector.status = "running"
+    job = run(env, status(env, job)["job"], "pause", "req_pause")["job"]
+    env.connector.pending = []
+    run(env, job, "resume", "req_resume")
+    env.connector.status = "idle"
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+
+
+def test_review_chosen_in_paseo_app_vs_hejo(env):
+    job = ordered(env)
+    service = env.service
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    waiting = lambda round_: dict(generation=1, stage="scope", round=round_, maxRounds=5, hash=f"h{round_}",
+                                  waiting=False)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute",
+                                 followUp=waiting(1))
+    service.tick()
+    assert len(titled(env, "검토 선택을 기다려요")) == 1
+    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", waiting=False)   # Paseo 앱에서 골랐다
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == 1
+    assert service.tick() == 0 and env.make().tick() == 0
+    env.connector.raw["followUp"] = waiting(2)
+    service.tick()
+    assert len(titled(env, "검토 선택을 기다려요")) == 2
+    job = status(env, job)["job"]
+    run(env, job, "flow", "req_follow", action="follow_up", input={"generation": 1, "action": "skip"})
+    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", waiting=False)
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == 1
+
+
+def test_external_push_on_lead_job_relays_once_without_running_push(env):
+    job = ordered(env)
+    service = env.service
+    head = git(env.repo, "rev-parse", "HEAD")
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute", managedPush=dict(
+        id="push_external_1", workflowId=WORKFLOW, epoch=1, state="pushed",
+        targets=[dict(repository=str(env.repo), remote="origin", branch="main", commit=head)]))
+    service.tick()
+    shown = status(env, job)["job"]
+    assert shown["state"] == "completed" and shown["revision"] == 1 and shown["attention"] is None
+    [pushed] = titled(env, "Paseo 앱에서 푸시했어요")
+    assert "propose" in pushed
+    assert titled(env, "푸시가 끝났어요") == [] and titled(env, "작업이 완료로 표시됐어요") == []
+    assert service.tick() == 0 and env.make().tick() == 0
+    assert status(env, job)["job"]["revision"] == 1
+    assert not any(m.startswith("workflow.push-") for m in env.connector.invokes)
+
+
+def test_legacy_lead_job_primes_without_flooding(env):
+    """이 기능 이전에 발주한 작업(decisions 없음)은 지금 있는 기록·결정을 알리지 않고, 그 뒤의 일만 알린다."""
+    job = ordered(env)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    env.connector.items = [said(10 + i, f"예전 직접 지시 {i}", 20 + i) for i in range(3)]
+    db = __import__("sqlite3").connect(env.service.db_path)
+    db.execute("UPDATE studio_jobs SET decisions='{}' WHERE job_id=?", (job["job_id"],))
+    db.commit()
+    db.close()
+    env.clock[0] = T0 + 100
+    env.service.tick()
+    assert titled(env, "Paseo 앱에서 직접 지시했어요") == [] and titled(env, "Paseo 앱에서 진행 방식을 골랐어요") == []
+    env.connector.items.append(said(50, "새 직접 지시", 110))
+    assert env.service.tick() == 1 and len(titled(env, "Paseo 앱에서 직접 지시했어요")) == 1
 
 
 def test_completed_lead_job_still_takes_grant_proposals(env):

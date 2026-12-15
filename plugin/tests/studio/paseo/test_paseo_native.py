@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 
 import pytest
@@ -281,8 +282,54 @@ def test_timeline_text_and_plugin_items(conn, daemon):
     assert items[3] == {"seq": 4, "kind": "plugin", "actor": "parent", "summary": "mode-picker", "call_id": None,
                         "status": None, "text": None, "plugin_id": "role-workflow", "plugin_kind": "mode-picker",
                         "plugin_item_id": "role-workflow-mode-picker:wf1", "data": {"workflowId": "wf1"},
-                        "at": "2026-12-15T00:00:04Z"}
+                        "at": "2026-12-15T00:00:04Z", "origin": None}
     assert [i["at"] for i in items[:3]] == ["2026-12-15T00:00:01Z", "2026-12-15T00:00:02Z", "2026-12-15T00:00:03Z"]
+    assert [i["origin"] for i in items] == ["paseo", None, None, None]
+    assert "m1" not in json.dumps(items)                                # 메시지 id 자체는 싣지 않는다
+
+
+def test_timeline_origin_from_message_ids(conn, daemon):
+    """0.21.1 실측: user_message 기록은 {type, text, clientMessageId, messageId}뿐이다. id 접두·머리말로 판별한다."""
+    aid = daemon.add_agent()
+    daemon.timelines[aid] = [
+        _entry(1, {"type": "user_message", "text": "요청서", "clientMessageId": "hejo-abc", "messageId": "hejo-abc"},
+               "2026-12-15T00:00:01Z"),
+        _entry(2, {"type": "user_message", "text": "작업 ID: wf1\n이번 지시:\n계획하세요",
+                   "messageId": "3f1b2c4d-0000-4000-8000-000000000001"}, "2026-12-15T00:00:02Z"),
+        _entry(3, {"type": "user_message", "text": "시트 이름도 보여 줘",
+                   "clientMessageId": "3f1b2c4d-0000-4000-8000-000000000002"}, "2026-12-15T00:00:03Z"),
+        _entry(4, {"type": "user_message", "text": "/compact", "messageId": "role-workflow-compact:x"},
+               "2026-12-15T00:00:04Z"),
+    ]
+    assert [i["origin"] for i in conn.timeline(aid)] == ["hejo", "workflow", "paseo", "workflow"]
+
+
+@pytest.mark.parametrize("item, actor, expected", [
+    ({"type": "user_message", "text": "x", "messageId": "hejo-1"}, "user", "hejo"),
+    ({"type": "user_message", "text": "작업 ID: wf", "clientMessageId": "hejo-1"}, "user", "hejo"),
+    ({"type": "user_message", "text": "x", "messageId": "role-workflow-mode:wf"}, "user", "workflow"),
+    ({"type": "user_message", "text": "단독개발을 시작합니다. 진행 방식: 단독개발.\n…", "messageId": "u"}, "user",
+     "workflow"),
+    ({"type": "user_message", "text": "진행 방식: 병렬개발. 지금은 계획만", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "진행 방식: 교차개발 · 단일모델구현.", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "[병렬개발 · 시작 지시] 이 대화가", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "단순 개발을 시작합니다. 현재 대화에서", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "역할: 계획", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "[다시 보냄] 이전 지시(전달 ID: d1)가", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "중단된 지점부터 이어서 진행하세요. 이미 끝낸", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "조정 지시\n전달 ID: d1", "messageId": "u"}, "user", "workflow"),
+    ({"type": "user_message", "text": "하위 지시", "messageId": "u"}, "child", "workflow"),
+    ({"type": "user_message", "text": "하위 지시", "messageId": "hejo-9"}, "child", "hejo"),
+    ({"type": "user_message", "text": "이거 고쳐 줘 작업 ID: 없음", "messageId": "u"}, "user", "paseo"),
+    ({"type": "user_message", "text": "그냥 글"}, "user", "paseo"),
+    ({"type": "user_message", "text": None, "messageId": 3}, "user", "paseo"),
+    ({"type": "assistant_message", "text": "작업 ID: wf", "messageId": "hejo-1"}, "parent", None),
+    ({"type": "tool_call"}, "parent", None),
+    ("not a dict", "user", None),
+])
+def test_message_origin_pure(item, actor, expected):
+    from hejo_app.studio.paseo.connector import message_origin
+    assert message_origin(item, actor) == expected
 
 
 def test_display_item_unchanged():

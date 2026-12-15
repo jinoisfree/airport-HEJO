@@ -118,15 +118,49 @@ def attention(flow: dict | None, raw: dict | None, questions: list, state: str, 
     if (flow["start"]["choice"] is None and flow.get("phase") == "plan" and flow.get("status") != "error"
             and state == "waiting"):
         return "start"
-    follow = flow.get("follow_up")
-    if follow and follow["stage"] not in _FOLLOW_UP_ENDED and (follow["stage"] in _FOLLOW_UP_ASKING or follow["waiting"]):
-        return "review"
-    review = flow.get("plan_review")
-    if review and review.get("stage") == "limit":
+    if review_pending(flow):
         return "review"
     if "prepare_push" in offered and push_targets(raw) and flow.get("push_state") in _PUSH_OPEN:
         return "push"
     return None
+
+
+def review_pending(flow: dict | None) -> bool:
+    """계획·후속 검토 선택을 기다리는지(대기 질문과 무관하게). attention의 review 조건과 같다."""
+    if flow is None:
+        return False
+    follow = flow.get("follow_up")
+    if follow and follow["stage"] not in _FOLLOW_UP_ENDED and (follow["stage"] in _FOLLOW_UP_ASKING or follow["waiting"]):
+        return True
+    review = flow.get("plan_review")
+    return bool(review and review.get("stage") == "limit")
+
+
+def review_mark(flow: dict) -> str:
+    """검토 대기 사건의 표시(진행 알림 키 review:{mark}). 같은 검토 대기는 같은 값이다."""
+    return key_hash([flow["workflow_id"], flow["follow_up"], flow["plan_review"]])
+
+
+# ---- Paseo 앱과 함께 쓰기(사용자 지시 U13) ----
+
+METHOD_NAMES = {"solo": "단독개발", "parallel": "병렬개발", "cross": "교차개발"}
+DIRECT_CHARS = 1500
+
+
+def method_name(method) -> str:
+    if method in METHOD_NAMES:
+        return METHOD_NAMES[method]
+    return flows.line(method, 40) or "알 수 없는 방식"
+
+
+def direct_relay(text: str) -> str:
+    """사용자가 Paseo 앱에서 같은 세션에 직접 보낸 지시를 팀장에게 알리는 글. 본문은 앞부분만 싣는다."""
+    body = text.strip()
+    if len(body) > DIRECT_CHARS:
+        body = body[:DIRECT_CHARS - 1] + "…"
+    return relay_text("Paseo 앱에서 직접 지시했어요",
+                      "사용자가 Paseo 앱에서 개발 세션에 직접 지시했어요. 내용을 확인해 주고 이어서 진행 상황을 설명하세요.\n"
+                      f"지시 내용:\n{body}")
 
 
 # ---- 추천·제안 검사(틀리면 None: 서비스가 422로 닫는다) ----
@@ -204,11 +238,11 @@ def lead_items(history, limit: int) -> list[tuple[str, dict]]:
         relay = relay_summary(text) if user else None
         if relay is not None:
             item = dict(kind="relay", actor="system", summary=relay, call_id=None, status=None, text=None, card=None,
-                        at=at)
+                        at=at, origin=None)
         else:
             body = strip_guide(text) if user else text
             item = dict(kind="lead_message", actor="user" if user else "lead", summary=headline(body, limit),
-                        call_id=None, status=None, text=body[:flows.TEXT_CHARS], card=None, at=at)
+                        call_id=None, status=None, text=body[:flows.TEXT_CHARS], card=None, at=at, origin=None)
         result.append((f"m:{message['seq']}", item))
     return result
 
@@ -216,7 +250,7 @@ def lead_items(history, limit: int) -> list[tuple[str, dict]]:
 def proposal_items(proposals) -> list[tuple[str, dict]]:
     return [(f"x:{p['id']}", dict(kind="card", actor="lead", summary="proposal", call_id=None, status=None, text=None,
                                    card={"kind": "proposal", "id": p["id"], "data": {"proposal_id": p["id"]}},
-                                   at=flows.stamp(p.get("at"))))
+                                   at=flows.stamp(p.get("at")), origin=None))
             for p in proposals if isinstance(p, dict) and isinstance(p.get("id"), str)]
 
 
@@ -259,4 +293,5 @@ def merge(entries: list[tuple[str, dict]], seqmap: dict) -> tuple[list[dict], di
         result.append(dict(item, seq=seq))
     result.sort(key=lambda i: i["seq"])
     return [dict(seq=i["seq"], kind=i["kind"], actor=i["actor"], summary=i["summary"], call_id=i["call_id"],
-                 status=i["status"], text=i["text"], card=i["card"], at=i["at"]) for i in result], table, changed
+                 status=i["status"], text=i["text"], card=i["card"], at=i["at"], origin=i.get("origin"))
+            for i in result], table, changed
