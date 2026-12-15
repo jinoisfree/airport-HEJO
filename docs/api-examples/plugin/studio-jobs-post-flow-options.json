@@ -1,0 +1,37 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "flow_options",
+      "job_id": "job_example_1",
+      "what": "models",
+      "provider": "claude"
+    }
+  },
+  "status": 200,
+  "response": {
+    "options": {
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "is_default": true,
+          "thinking": [
+            {
+              "id": "medium",
+              "label": "medium",
+              "is_default": true
+            }
+          ]
+        }
+      ],
+      "error": null
+    }
+  }
+}

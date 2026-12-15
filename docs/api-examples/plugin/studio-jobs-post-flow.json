@@ -1,0 +1,122 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "flow",
+      "request_id": "req_example_3",
+      "job_id": "job_example_1",
+      "revision": 1,
+      "action": "begin_development",
+      "input": {
+        "method": "solo",
+        "build": null,
+        "model": null,
+        "review": null,
+        "placement": "wait",
+        "scope": "엑셀 파일을 분석하는 도구를 만들어 줘"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 2,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "running",
+      "busy": true,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "pause",
+        "cancel",
+        "compact",
+        "flow",
+        "flow_options",
+        "question"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": {
+        "used": 25000,
+        "max": 200000
+      },
+      "session": "ses_example_1",
+      "workflow": "wf_example_1",
+      "conflict": null,
+      "mode": "develop",
+      "topic_id": null,
+      "access": "approve",
+      "scope": {
+        "state": "none",
+        "files": [],
+        "reason": null,
+        "generation": null,
+        "proposal_sha256": null,
+        "problem": null
+      },
+      "runtime": "paseo",
+      "flow": {
+        "workflow_id": "wf_example_1",
+        "contract": 12,
+        "mode": "general",
+        "method": "solo",
+        "phase": "plan",
+        "status": "active",
+        "progress": "active",
+        "detail": "현재 대화에서 단독개발을 시작했습니다.",
+        "brainstorm": false,
+        "federation_available": true,
+        "start": {
+          "scope": "엑셀 파일을 분석하는 도구를 만들어 줘",
+          "wait": [],
+          "choice": {
+            "method": "solo",
+            "build": null,
+            "model": null,
+            "review": null,
+            "placement": "wait"
+          }
+        },
+        "selection": null,
+        "held": null,
+        "plan_review": null,
+        "review_selection": null,
+        "follow_up": null,
+        "push_state": null
+      },
+      "flow_note": null,
+      "questions": [],
+      "updated_at": "2026-01-01T00:00:00Z"
+    },
+    "result": {
+      "ok": true,
+      "detail": "현재 대화에서 단독개발을 시작했습니다."
+    }
+  }
+}
