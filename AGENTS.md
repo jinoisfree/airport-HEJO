@@ -9,7 +9,7 @@
 
 ## 작업 규칙
 
-- Hermes 본체 코드는 수정하지 않는다. 플러그인은 Hermes의 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws` `hermes-gateway-v1`)만 소비한다(목록 원본 `plugin/hejo_app/hermes_surface.json`, 경계 원칙은 ARCHITECTURE 3절). 새 플러그인 id는 `hejo_app`. 이 호스트의 기존 플러그인 중 `hejo`는 `hejo_app` 설치 뒤 **비활성화만** 한다(삭제하지 않는다, 3단계). `conduit_push` 등 다른 기존 플러그인은 건드리지 않는다.
+- Hermes 본체 코드는 수정하지 않는다. 플러그인은 Hermes의 문서화된 공개 표면(공개 플러그인 API, `hermes gateway attach --json`과 `/api/ws` `hermes-gateway-v1`)만 소비한다(목록 원본 `plugin/hejo_app/hermes_surface.json`, 경계 원칙은 ARCHITECTURE 3절). 새 플러그인 id는 `hejo_app`. 이 호스트의 옛 플러그인 `hejo`(옛 배포 폴더를 가리키던 링크)는 2026-12-15 사용자 지시로 삭제했다. 다시 설치하거나 되살리지 않는다(`install.sh`의 옛 `hejo` 비활성화 단계는 다른 기기에 남아 있을 때만 동작한다). `conduit_push` 등 다른 기존 플러그인은 건드리지 않는다.
 - `design-drafts/hejo-mockup-v23.html`은 확정 시안이다. 고치지 않는다. 상태 단어는 HOLDING·PAGING·BOARDING·DEPARTED·DELAYED·STANDBY·OPEN.
 - `docs/changes/hejo-v1/`의 `brainstorm.md`, `handoff.md`는 구현 담당이 고치지 않는다.
 - 저장소 최상위 `LICENSE` 파일은 만들지 않는다(README 라이선스 절로 밝힌다).
