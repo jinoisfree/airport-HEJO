@@ -131,7 +131,8 @@
         "status": null,
         "text": "엑셀 파일을 분석하는 도구를 만들어 줘",
         "card": null,
-        "at": "2026-01-01T00:00:00Z"
+        "at": "2026-01-01T00:00:00Z",
+        "origin": null
       },
       {
         "seq": 2,
@@ -142,7 +143,8 @@
         "status": null,
         "text": "요청서를 정리해 Paseo에 맡겼어요. 작은 작업이라 단독개발을 추천해요.",
         "card": null,
-        "at": "2026-01-01T00:00:01Z"
+        "at": "2026-01-01T00:00:01Z",
+        "origin": null
       },
       {
         "seq": 3,
@@ -153,7 +155,8 @@
         "status": null,
         "text": "엑셀 분석 도구 요청서",
         "card": null,
-        "at": "2026-01-01T00:00:02Z"
+        "at": "2026-01-01T00:00:02Z",
+        "origin": "hejo"
       },
       {
         "seq": 4,
@@ -168,7 +171,8 @@
           "id": "card_example_1",
           "data": {}
         },
-        "at": "2026-01-01T00:00:03Z"
+        "at": "2026-01-01T00:00:03Z",
+        "origin": null
       },
       {
         "seq": 5,
@@ -179,7 +183,8 @@
         "status": null,
         "text": null,
         "card": null,
-        "at": "2026-01-01T00:00:04Z"
+        "at": "2026-01-01T00:00:04Z",
+        "origin": null
       },
       {
         "seq": 6,
@@ -196,7 +201,32 @@
             "proposal_id": "prop_example_1"
           }
         },
-        "at": "2026-01-01T00:00:05Z"
+        "at": "2026-01-01T00:00:05Z",
+        "origin": null
+      },
+      {
+        "seq": 7,
+        "kind": "user_message",
+        "actor": "user",
+        "summary": "시트 이름도 같이 보여 줘",
+        "call_id": null,
+        "status": null,
+        "text": "시트 이름도 같이 보여 줘",
+        "card": null,
+        "at": "2026-01-01T00:00:06Z",
+        "origin": "paseo"
+      },
+      {
+        "seq": 8,
+        "kind": "relay",
+        "actor": "system",
+        "summary": "Paseo 앱에서 직접 지시했어요",
+        "call_id": null,
+        "status": null,
+        "text": null,
+        "card": null,
+        "at": "2026-01-01T00:00:07Z",
+        "origin": null
       }
     ],
     "changes": {

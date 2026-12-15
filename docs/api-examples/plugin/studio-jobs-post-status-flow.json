@@ -111,7 +111,8 @@
         "status": null,
         "text": "엑셀 파일을 분석하는 도구를 만들어 줘",
         "card": null,
-        "at": "2026-01-01T00:00:00Z"
+        "at": "2026-01-01T00:00:00Z",
+        "origin": "hejo"
       },
       {
         "seq": 2,
@@ -122,7 +123,8 @@
         "status": "completed",
         "text": null,
         "card": null,
-        "at": "2026-01-01T00:00:01Z"
+        "at": "2026-01-01T00:00:01Z",
+        "origin": null
       },
       {
         "seq": 3,
@@ -133,7 +135,8 @@
         "status": null,
         "text": "어떤 방식으로 진행할지 골라 주세요.",
         "card": null,
-        "at": "2026-01-01T00:00:02Z"
+        "at": "2026-01-01T00:00:02Z",
+        "origin": null
       },
       {
         "seq": 4,
@@ -148,7 +151,8 @@
           "id": "card_example_1",
           "data": {}
         },
-        "at": "2026-01-01T00:00:03Z"
+        "at": "2026-01-01T00:00:03Z",
+        "origin": null
       }
     ],
     "changes": {
