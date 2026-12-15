@@ -95,6 +95,10 @@
       },
       "flow_note": null,
       "questions": [],
+      "lead": null,
+      "attention": null,
+      "recommendation": null,
+      "proposals": [],
       "updated_at": "2026-01-01T00:00:00Z"
     },
     "timeline": [
@@ -106,7 +110,8 @@
         "call_id": null,
         "status": null,
         "text": "엑셀 파일을 분석하는 도구를 만들어 줘",
-        "card": null
+        "card": null,
+        "at": "2026-01-01T00:00:00Z"
       },
       {
         "seq": 2,
@@ -116,7 +121,8 @@
         "call_id": "call_example_1",
         "status": "completed",
         "text": null,
-        "card": null
+        "card": null,
+        "at": "2026-01-01T00:00:01Z"
       },
       {
         "seq": 3,
@@ -126,7 +132,8 @@
         "call_id": null,
         "status": null,
         "text": "어떤 방식으로 진행할지 골라 주세요.",
-        "card": null
+        "card": null,
+        "at": "2026-01-01T00:00:02Z"
       },
       {
         "seq": 4,
@@ -140,7 +147,8 @@
           "kind": "mode-picker",
           "id": "card_example_1",
           "data": {}
-        }
+        },
+        "at": "2026-01-01T00:00:03Z"
       }
     ],
     "changes": {

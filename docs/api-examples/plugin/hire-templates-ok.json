@@ -107,6 +107,18 @@
           }
         ],
         "skills": []
+      },
+      {
+        "id": "dev_lead",
+        "label": "개발팀장",
+        "description": "개발 요청을 정리해 Paseo에 맡기고 진행을 챙깁니다.",
+        "toolsets": [
+          {
+            "name": "hejo_devroom",
+            "configured": true
+          }
+        ],
+        "skills": []
       }
     ]
   }

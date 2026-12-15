@@ -1,0 +1,21 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "lead"
+    }
+  },
+  "status": 200,
+  "response": {
+    "lead": {
+      "profile": "devlead",
+      "display_name": "개발팀장"
+    }
+  }
+}

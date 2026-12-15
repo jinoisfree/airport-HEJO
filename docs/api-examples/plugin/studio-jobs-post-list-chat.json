@@ -55,6 +55,10 @@
         "flow": null,
         "flow_note": null,
         "questions": [],
+        "lead": null,
+        "attention": null,
+        "recommendation": null,
+        "proposals": [],
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ],
@@ -63,6 +67,7 @@
       "state": "paseo_missing",
       "message": "Paseo가 설치되어 있지 않아 일반 대화로 도와드려요.",
       "guide_url": "https://paseo.sh/download"
-    }
+    },
+    "lead": null
   }
 }

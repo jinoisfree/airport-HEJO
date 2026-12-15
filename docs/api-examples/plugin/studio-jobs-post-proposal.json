@@ -1,0 +1,128 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "proposal",
+      "request_id": "req_example_7",
+      "job_id": "job_example_1",
+      "revision": 2,
+      "proposal_id": "prop_example_1",
+      "action": "accept"
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 3,
+      "developer": "devlead",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "waiting",
+      "busy": false,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "cancel",
+        "compact",
+        "complete",
+        "prepare_push",
+        "flow",
+        "flow_options"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": {
+        "used": 25000,
+        "max": 200000
+      },
+      "session": "ses_example_1",
+      "workflow": "wf_example_1",
+      "conflict": null,
+      "mode": "lead",
+      "topic_id": "topic_example_2",
+      "access": "approve",
+      "scope": {
+        "state": "none",
+        "files": [],
+        "reason": null,
+        "generation": null,
+        "proposal_sha256": null,
+        "problem": null
+      },
+      "runtime": "paseo",
+      "flow": {
+        "workflow_id": "wf_example_1",
+        "contract": 12,
+        "mode": "undecided",
+        "method": null,
+        "phase": "plan",
+        "status": "active",
+        "progress": "active",
+        "detail": "첫 작업을 기다리고 있습니다.",
+        "brainstorm": false,
+        "federation_available": true,
+        "start": {
+          "scope": "엑셀 파일을 분석하는 도구를 만들어 줘",
+          "wait": [],
+          "choice": null
+        },
+        "selection": null,
+        "held": null,
+        "plan_review": null,
+        "review_selection": null,
+        "follow_up": null,
+        "push_state": null
+      },
+      "flow_note": null,
+      "questions": [],
+      "lead": {
+        "profile": "devlead",
+        "display_name": "개발팀장"
+      },
+      "attention": "start",
+      "recommendation": {
+        "method": "solo",
+        "build": null,
+        "model": null,
+        "reason": "파일 한두 개를 고치는 작은 작업이라 단독개발이 빠릅니다."
+      },
+      "proposals": [
+        {
+          "id": "prop_example_1",
+          "kind": "trial",
+          "state": "accepted",
+          "title": "helper에게 시험 과제 보내기",
+          "data": {
+            "beneficiary": "helper",
+            "task": "예시 엑셀 파일의 시트 목록을 알려 줘"
+          }
+        }
+      ],
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  }
+}
