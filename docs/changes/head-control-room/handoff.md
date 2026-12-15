@@ -315,5 +315,9 @@
 **남은 한계**
 - 독립 최종 검증이 아직 없다(고위험). 결과는 부분 완료다.
 - 실제 Hermes 실행(수준 3)은 하지 않았다. `scripts/hermes/check-compat.sh`는 '업데이트 전 호환 검사' 전용 예외라 쓰지 않았다. 독립 검증 담당이 사용자 승인을 받아 임시 HOME과 가짜 모델 서버로 돌리는 선택지가 있다.
-- 기록부의 다시 만들기는 누를 때마다 새 `request_id`를 만든다. 그래서 연결이 끊긴 뒤 다시 누르면 같은 작업이 아니라 새 작업이 된다.
+- [해결 2026-12-16, 사용자 요청] 다시 만들기의 `request_id`를 '결과를 모르는 실패' 뒤에 다시 쓴다(`Terminal/Logic/HeadRebuildRequests.swift`, 관제 기록부와 설정 > 관제실 둘 다).
+  - 결과를 모르는 실패(연결 끊김, 서버 쪽 5xx 계열)였으면 같은 범위로 다시 누를 때 같은 번호를 보낸다. 서버가 같은 작업을 돌려준다(계약 6절).
+  - 성공이나 서버의 분명한 거절(409·404 등) 뒤에는 번호를 버린다. 범위(전체·구버전·주제별)마다 따로 든다.
+  - 시험: `HeadMemoryModelTests.rebuildRetryAfterUnknownOutcomeReusesRequestID`, `ControlRoomSettingsTests.rebuildRetryAfterUnknownOutcomeReusesRequestID`
+  - 번호는 앱 메모리에만 있다. 앱을 다시 켜면 새 번호가 된다.
 - 손 흔들기·오류·점프 그림은 사용자가 그림을 준 뒤 더한다.

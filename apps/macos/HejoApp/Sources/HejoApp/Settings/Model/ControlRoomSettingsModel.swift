@@ -130,6 +130,8 @@ final class ControlRoomSettingsModel: ObservableObject {
     private let confirmation: any ConfirmationPrompting
     /// 다시 만들기 요청 id(1~64자). 시험은 고정값을 넣는다.
     var makeRequestID: () -> String = { "settings-rebuild-" + UUID().uuidString.lowercased() }
+    /// 결과를 모르는 지난 다시 만들기 요청 번호(연결이 끊긴 뒤 다시 누르면 같은 번호를 보낸다).
+    private var rebuildRequests = HeadRebuildRequests()
 
     @Published private(set) var head: Head?
     @Published private(set) var agents: [SettingsAgentSummary] = []
@@ -351,12 +353,15 @@ final class ControlRoomSettingsModel: ObservableObject {
         guard ok else { return false }
         busy = true
         defer { busy = false }
+        let requestID = rebuildRequests.requestID(for: .all, make: makeRequestID)
         do {
-            _ = try await api.rebuildHeadMemory(requestID: makeRequestID())
+            _ = try await api.rebuildHeadMemory(requestID: requestID)
+            rebuildRequests.finish(.all, outcomeKnown: true)
             memoryMessage = ControlRoomSettingsText.rebuildStarted
             await loadHead()
             return true
         } catch let error as SettingsAPIError {
+            rebuildRequests.finish(.all, outcomeKnown: !HeadRebuildRequests.outcomeUnknown(error))
             switch error {
             case .conflict("head_not_assigned", _, _):
                 memoryMessage = ControlRoomSettingsText.headNotAssigned

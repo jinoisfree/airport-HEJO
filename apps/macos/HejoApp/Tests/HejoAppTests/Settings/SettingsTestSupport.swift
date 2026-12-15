@@ -195,6 +195,8 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
         memory: HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false))
     /// 정한 적이 없는 직원은 관리 켬.
     var managedState: [String: Bool] = [:]
+    /// 다시 만들기에서 차례로 던질 오류(비면 정상 처리).
+    var rebuildFailures: [SettingsAPIError] = []
     var hireTemplateState = ""
     /// 프로젝트 구성원(정리 담당·고용 템플릿이 될 수 없다).
     var members: Set<String> = []
@@ -272,6 +274,7 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     func rebuildHeadMemory(requestID: String) async throws -> HeadJob {
         log("POST /head/memory/rebuild {scope=all, request_id=\(requestID)}")
         return try lock.withLock {
+            if !rebuildFailures.isEmpty { throw rebuildFailures.removeFirst() }
             guard !headState.profile.isEmpty else {
                 throw SettingsAPIError.conflict(code: "head_not_assigned", message: "헤드가 없습니다.")
             }

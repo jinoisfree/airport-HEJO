@@ -375,6 +375,39 @@ private func makeModel(_ server: FakeHeadMemoryServer, log: HeadConsolidationLog
         #expect(model.notice?.contains("이 주제") == true)
     }
 
+    // 결과를 모르는 실패(연결 끊김·5xx) 뒤 같은 범위로 다시 누르면 같은 request_id를 보낸다. 성공·분명한 거절 뒤에는 새 번호,
+    // 범위가 다르면 따로 센다(계약 6절: 같은 request_id·같은 본문은 같은 작업).
+    @Test func rebuildRetryAfterUnknownOutcomeReusesRequestID() async {
+        let server = FakeHeadMemoryServer(memories: sample)
+        let model = makeModel(server)
+        await model.start()
+        await server.fail("rebuild", with: .connectionFailed(.timeout))
+        await model.rebuild(.all)
+        #expect(model.error != nil && model.lastJob == nil)
+        await model.rebuild(.outdated)  // 다른 범위는 새 번호
+        await server.fail("rebuild", with: .http(status: 502, ServerMessage()))
+        await model.rebuild(.all)  // 같은 범위·결과 모름 → 같은 번호
+        await server.fail("rebuild", with: nil)
+        await model.rebuild(.all)  // 같은 번호로 성공
+        await model.rebuild(.all)  // 성공 뒤에는 새 번호
+        await server.fail("rebuild", with: .conflict(.other, ServerMessage(code: "head_not_assigned")))
+        await model.rebuild(.all)
+        await server.fail("rebuild", with: nil)
+        await model.rebuild(.all)  // 분명한 거절 뒤에는 새 번호
+
+        let calls = await server.rebuildCalls
+        #expect(calls == [
+            .init(scope: .all, requestID: "req-1"),
+            .init(scope: .outdated, requestID: "req-2"),
+            .init(scope: .all, requestID: "req-1"),
+            .init(scope: .all, requestID: "req-1"),
+            .init(scope: .all, requestID: "req-3"),
+            .init(scope: .all, requestID: "req-4"),
+            .init(scope: .all, requestID: "req-5"),
+        ])
+        #expect(model.lastJob != nil && model.error == nil)
+    }
+
     // 기본 `request_id`는 UUID이고 매번 다르다.
     @Test func defaultRequestIDIsFreshUUID() async {
         let server = FakeHeadMemoryServer(memories: sample)

@@ -129,8 +129,9 @@ final class HeadMemoryModel {
     @ObservationIgnored let log: HeadConsolidationLog
     /// 헤드 기억 수·상태가 바뀌었을 수 있을 때(지우기·다시 만들기·정리 시간·되돌리기 뒤). 터미널 위쪽 막대를 다시 읽게 한다.
     @ObservationIgnored var onHeadChanged: (@MainActor () -> Void)?
-    /// 다시 만들기의 `request_id`. 누를 때마다 새로 만든다.
+    /// 다시 만들기의 새 `request_id`. 결과를 모르는 지난 요청이 있으면 그 번호를 다시 쓴다(`HeadRebuildRequests`).
     @ObservationIgnored var makeRequestID: @MainActor () -> String = { UUID().uuidString.lowercased() }
+    @ObservationIgnored private var rebuildRequests = HeadRebuildRequests()
     @ObservationIgnored var now: @MainActor () -> Date = { Date() }
 
     /// 헤드 지정과 기억 상태(`GET /head`). 모르면 `nil`.
@@ -388,17 +389,21 @@ final class HeadMemoryModel {
 
     // MARK: 다시 만들기
 
-    /// 다시 만들기(전체·이 주제·구버전). 사용자 확인 항목은 남는다. `request_id`는 누를 때마다 새로 만든다.
+    /// 다시 만들기(전체·이 주제·구버전). 사용자 확인 항목은 남는다. `request_id`는 새로 만들되, 연결이 끊기는 등
+    /// 결과를 모르는 지난 요청이 같은 범위에 있으면 그 번호를 다시 보내 서버가 같은 작업을 돌려주게 한다.
     func rebuild(_ scope: HeadRebuildScope) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        let requestID = rebuildRequests.requestID(for: scope, make: makeRequestID)
         do {
-            let job = try await service.rebuildHeadMemory(scope: scope, requestID: makeRequestID())
+            let job = try await service.rebuildHeadMemory(scope: scope, requestID: requestID)
+            rebuildRequests.finish(scope, outcomeKnown: true)
             lastJob = job
             error = nil
             notice = "\(Self.scopeName(scope)) 다시 만들기를 시작했어요(\(HeadMemoryText.jobState(job.state))). 원문을 읽으며 차례로 바뀌어요."
         } catch {
+            rebuildRequests.finish(scope, outcomeKnown: !HeadRebuildRequests.outcomeUnknown(error))
             self.error = Self.message(for: error)
             return
         }

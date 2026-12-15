@@ -211,6 +211,34 @@ import Testing
         #expect(model.head?.memory.queued == 1)
     }
 
+    // 연결이 끊겨 결과를 모르면 다음 누름에 같은 request_id를 다시 보내고(서버가 같은 작업을 돌려줌), 분명한 답 뒤에는 새 번호.
+    @Test func rebuildRetryAfterUnknownOutcomeReusesRequestID() async throws {
+        let (api, confirmation, model) = fixture()
+        var next = 0
+        model.makeRequestID = { next += 1; return "req-\(next)" }
+        api.headState.profile = "default"
+        await model.loadHead()
+        api.rebuildFailures = [.failed(message: "연결이 끊겼어요.")]
+        confirmation.answers = [true, true, true]
+        #expect(!(await model.rebuildMemory()))
+        #expect(await model.rebuildMemory())
+        #expect(await model.rebuildMemory())
+        #expect(api.requests(containing: "POST /head/memory/rebuild") == [
+            "POST /head/memory/rebuild {scope=all, request_id=req-1}",
+            "POST /head/memory/rebuild {scope=all, request_id=req-1}",
+            "POST /head/memory/rebuild {scope=all, request_id=req-2}",
+        ])
+        // 서버의 분명한 거절(409) 뒤에는 번호를 버린다.
+        api.rebuildFailures = [.conflict(code: "head_not_assigned", message: "헤드가 없습니다.")]
+        confirmation.answers = [true, true]
+        #expect(!(await model.rebuildMemory()))
+        #expect(await model.rebuildMemory())
+        #expect(api.requests(containing: "POST /head/memory/rebuild").suffix(2) == [
+            "POST /head/memory/rebuild {scope=all, request_id=req-3}",
+            "POST /head/memory/rebuild {scope=all, request_id=req-4}",
+        ])
+    }
+
     @Test func openHeadMemoryGoesThroughNavigationCallback() {
         let navigation = SettingsNavigation()
         var opened = 0
