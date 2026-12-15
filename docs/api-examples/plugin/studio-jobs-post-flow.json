@@ -42,10 +42,8 @@
         "message",
         "pause",
         "cancel",
-        "compact",
         "flow",
-        "flow_options",
-        "question"
+        "flow_options"
       ],
       "model": "model-example",
       "reasoning": "medium",

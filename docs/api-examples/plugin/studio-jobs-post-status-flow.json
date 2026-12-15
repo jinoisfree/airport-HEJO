@@ -29,12 +29,12 @@
       "capabilities": [
         "status",
         "message",
-        "pause",
         "cancel",
         "compact",
+        "complete",
+        "prepare_push",
         "flow",
-        "flow_options",
-        "question"
+        "flow_options"
       ],
       "model": "model-example",
       "reasoning": "medium",
