@@ -164,7 +164,7 @@
 
 공개 PluginContext.register_tool로 hejo_studio 도구 하나를 등록한다. list, read_skill, invoke는 핸들러의 session_id 문맥과 profile_name, 홈, 활성 전달을 대조한 뒤 현재 부여 버전을 읽는다. 호출 인자에 프로필이나 세션을 받지 않는다. 신원 확인 실패 시 거부하며 미지원 시 기존 기능은 유지한다.
 
-**개발팀장 도구 hejo_devroom.** 같은 register_tool로 툴셋 hejo_devroom의 도구 hejo_devroom 하나를 등록한다. 호출 프로필이 지정된 개발팀장이고 핸들러의 session_id가 살아 있는 lead 작업의 팀장 대화 세션일 때만 그 작업에 작용한다(인자로 작업·프로필·세션을 받지 않는다). op는 order(title, target tool·skill·public, beneficiary, brief, 선택 model·reasoning: 이 작업의 Paseo 세션을 한 번 만든다), status, read(limit), tell(text: Paseo 세션에 메시지), recommend(method, build, model, reason), library(라이브러리·부여 현황과 진행 중 작업), history(query), propose(kind grant·trial, title, data)다. 시작 선택·질문 답·검토 선택·푸시·부여·동의 op는 없다. 결과는 경로·저장소 주소·인증 정보 없는 JSON 문자열이다. 신원 불일치는 거부한다.
+**개발팀장 도구 hejo_devroom.** 같은 register_tool로 툴셋 hejo_devroom의 도구 hejo_devroom 하나를 등록한다. 호출 프로필이 지정된 개발팀장이고 핸들러의 session_id가 살아 있는 lead 작업의 팀장 대화 세션일 때만 그 작업에 작용한다(인자로 작업·프로필·세션을 받지 않는다). op는 order(title, target tool·skill·public, beneficiary, brief, 선택 model·reasoning: 이 작업의 Paseo 세션을 한 번 만든다), status, read(limit), tell(text: Paseo 세션에 메시지), recommend(method, build, model, reason), library(라이브러리·부여 현황과 진행 중 작업), history(query), propose(kind grant·trial, title, data)다. 그 작업의 attention이 start·question·review·push(사용자 결정 대기)이거나 작업이 paused이면 tell은 거절된다(사용자 결정 2026-12-15: 결정 대기 중 팀장의 Paseo 전송 차단, 결정은 사용자가 카드로만 한다). 흐름·대기 요청을 읽지 못하면 보내지 않는다. order는 세션이 만들어지지 않은 것이 확실한 실패 뒤에만 다른 본문의 재발주를 받고, 결과를 알 수 없으면 같은 본문 재시도만 받는다(다른 본문 409). 같은 생성 키의 기존 세션을 찾으면 처음 발주 값을 유지하고 결과에 already_ordered true를 싣는다. 시작 선택·질문 답·검토 선택·푸시·부여·동의 op는 없다. 결과는 경로·저장소 주소·인증 정보 없는 JSON 문자열이다. 신원 불일치는 거부한다.
 
 ### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
 
