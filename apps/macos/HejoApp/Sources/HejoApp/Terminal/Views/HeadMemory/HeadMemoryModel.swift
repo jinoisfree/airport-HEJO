@@ -75,6 +75,9 @@ final class HeadConsolidationLog {
         guard let index = runs[server]?.firstIndex(where: { $0.runID == runID }) else { return }
         runs[server]?[index].state = state
     }
+
+    /// 그 서버의 결과를 모르는 다시 만들기 요청 번호. 기록부를 닫았다 열어도 남는다(앱 메모리만, 본문 없음).
+    var rebuildRequests: [String: HeadRebuildRequests] = [:]
 }
 
 // MARK: 고치기 초안
@@ -131,7 +134,11 @@ final class HeadMemoryModel {
     @ObservationIgnored var onHeadChanged: (@MainActor () -> Void)?
     /// 다시 만들기의 새 `request_id`. 결과를 모르는 지난 요청이 있으면 그 번호를 다시 쓴다(`HeadRebuildRequests`).
     @ObservationIgnored var makeRequestID: @MainActor () -> String = { UUID().uuidString.lowercased() }
-    @ObservationIgnored private var rebuildRequests = HeadRebuildRequests()
+    /// 결과를 모르는 다시 만들기 번호는 실행 기록처럼 서버별로 `log`에 둔다(패널을 닫았다 열어도 남는다).
+    private var rebuildRequests: HeadRebuildRequests {
+        get { log.rebuildRequests[service.memoryServerKey] ?? HeadRebuildRequests() }
+        set { log.rebuildRequests[service.memoryServerKey] = newValue }
+    }
     @ObservationIgnored var now: @MainActor () -> Date = { Date() }
 
     /// 헤드 지정과 기억 상태(`GET /head`). 모르면 `nil`.

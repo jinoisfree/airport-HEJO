@@ -113,28 +113,31 @@ class HeadDesk:
         return any(t.name == HEAD_TOOLSET for t in await self.service._toolsets(profile))
 
     async def get(self) -> dict[str, Any]:
-        """`Head`(계약 5절). 헤드가 지정돼 있으면 관제실을 지정에 맞춘 뒤(없으면 만든 뒤) 그 id를 싣는다(V7.6)."""
-        profile = self.head.mem.state().profile
-        if profile:
-            project = await self._sync_space(profile)
-        else:
-            project = head_space.project_id(self.service.store)
+        """`Head`(계약 5절). 관제실을 지금 지정에 맞춘 뒤(지정돼 있는데 없으면 만든 뒤) 그 id를 싣는다(V7.6)."""
+        project = await self._sync_space()
         return {**self.head.api.head_view(await self._tool()), "project_id": project}
 
-    async def _sync_space(self, profile: str, known: dict | None = None) -> str | None:
-        """관제실(계약 6절 **관제실**)의 구성원·담당을 헤드 지정에 맞춘다. 지정된 헤드의 표시 이름·역할은 Hermes 프로필에서 읽고,
-        Hermes를 읽지 못하면 지금 구성원을 그대로 둔다(`builtin_space.follow`의 `identity: None`)."""
+    async def _sync_space(self, known: dict | None = None) -> str | None:
+        """관제실(계약 6절 **관제실**)의 구성원·담당을 **지금** 헤드 지정에 맞추고 관제실 id(없으면 `None`)를 돌려준다.
+
+        - 지정된 헤드의 표시 이름·역할은 Hermes 프로필에서 읽는다. 읽지 못하면 지금 구성원을 그대로 둔다(`identity: None`).
+        - Hermes를 기다린 뒤 지정을 다시 읽는다. 그 사이 `PUT /head`가 지정을 바꿨으면 바뀐 지정으로 맞춘다(옛 헤드로 덮어쓰지 않는다).
+          맞추기는 기다림 없이 한 번에 끝나므로 다른 요청이 끼어들지 못한다. 해제 상태도 구성원을 비워 맞춘다.
+        - 관제실을 맞추지 못해도(작업 폴더를 만들 수 없음 등) 헤드 지정·응답은 막지 않는다: 기록하고 있는 관제실 id(없으면 `None`)를 돌려준다."""
         svc = self.service
-        identity = None
-        if profile:
-            if known is None:
-                try:
-                    known = await svc._profiles(internal=True)
-                except errors.ApiError:
-                    known = {}
-            info = known.get(profile)
-            identity = svc._identity(info) if info is not None else None
-        return head_space.sync(svc.store, profile, identity)
+        if known is None and self.head.mem.state().profile:
+            try:
+                known = await svc._profiles(internal=True)
+            except errors.ApiError:
+                known = {}
+        profile = self.head.mem.state().profile
+        info = (known or {}).get(profile) if profile else None
+        identity = svc._identity(info) if info is not None else None
+        try:
+            return head_space.sync(svc.store, profile, identity)
+        except Exception as exc:  # noqa: BLE001 — 관제실 실패가 헤드 기능을 막지 않는다
+            log.warning("관제실을 헤드 지정에 맞추지 못했습니다: %s", type(exc).__name__)
+            return head_space.project_id(svc.store)
 
     async def put(self, body: Any) -> dict[str, Any]:
         svc, scope = self.service, self.head.scope
@@ -178,7 +181,7 @@ class HeadDesk:
         except BaseException:
             await self._revert(profile if turned_on else "", previous if turned_off else "")
             raise
-        await self._sync_space(profile, known)
+        await self._sync_space(known)
         return await self.get()
 
     async def _revert(self, off: str, on: str) -> None:

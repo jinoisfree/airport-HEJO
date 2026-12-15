@@ -12,9 +12,10 @@ enum ControlRoomScene {
     static let projectID = "proj_twr"
     static let topicID = "topic_twr"
 
-    static func head(assigned: Bool = true) -> String {
+    /// `keepsSpace`: 헤드를 해제했지만 관제실 행은 남은 상태(해제 뒤에도 `project_id`가 온다, 예시 head-put-clear).
+    static func head(assigned: Bool = true, keepsSpace: Bool = false) -> String {
         let profile = assigned ? "default" : ""
-        let project = assigned ? "\"\(projectID)\"" : "null"
+        let project = assigned || keepsSpace ? "\"\(projectID)\"" : "null"
         return #"{"profile":"\#(profile)","memory_profile":"","revision":\#(assigned ? 1 : 0),"tool":"ready","memory":{"items":3,"queued":0,"failed":0,"last_summary_at":null,"last_consolidated_at":null,"gen":1,"paused":false,"pause_reason":null},"project_id":\#(project)}"#
     }
 
@@ -23,9 +24,15 @@ enum ControlRoomScene {
         return #"{"kind":"head","# + base.dropFirst()
     }()
 
-    static func install(_ server: MockHejoServer, assigned: Bool = true) {
-        server.plugin("GET", "/head", .ok(head(assigned: assigned)))
-        server.plugin("GET", "/projects/\(projectID)", .ok(project))
+    /// 해제 뒤 남은 관제실(담당·구성원 없음).
+    static let clearedProject: String = {
+        let base = Fixture.project(projectID, "관제실", lead: nil, members: [], topics: 1)
+        return #"{"kind":"head","# + base.dropFirst()
+    }()
+
+    static func install(_ server: MockHejoServer, assigned: Bool = true, keepsSpace: Bool = false) {
+        server.plugin("GET", "/head", .ok(head(assigned: assigned, keepsSpace: keepsSpace)))
+        server.plugin("GET", "/projects/\(projectID)", .ok(assigned ? project : clearedProject))
         server.plugin("GET", "/projects/\(projectID)/topics", .ok(Fixture.page(
             [Fixture.topic(topicID, project: projectID, title: "오늘 할 일", no: 1, recipient: "default")],
             counts: #"{"all":1,"active":0,"done":1}"#)))
@@ -89,6 +96,24 @@ struct ControlRoomFlowTests {
         await model.openRouteOrigin(MessageRoute(headProfile: "default", originTopicID: "topic_z", originMessageID: "msg_2"))
         #expect(model.selectedProjectID == "proj_b")
         #expect(await waitUntil { model.selectedTopicID == "topic_z" })
+    }
+
+    @Test("헤드를 해제해 관제실 행만 남았으면 우클릭·환승 띠로도 관제실을 열지 않고 관제실 설정으로 간다")
+    func clearedHeadWithLeftoverSpaceDoesNotEnter() async {
+        let harness = await TerminalHarness.make { ControlRoomScene.install($0, assigned: false, keepsSpace: true) }
+        defer { harness.cleanup() }
+        let model = harness.model
+        let (defaults, cleanup) = makeDefaults()
+        defer { cleanup() }
+        let context = navigationFixture(defaults)
+        model.navigation.context = context
+        #expect(await waitUntil { model.headProject != nil }, "해제 뒤에도 관제실 행은 알고 있다")
+        #expect(model.head?.isAssigned == false)
+        #expect(await model.enterHead() == false)
+        await model.perform(.chat)
+        await model.openRouteOrigin(MessageRoute(headProfile: "default", originTopicID: ControlRoomScene.topicID, originMessageID: "msg_1"))
+        #expect(!model.isHeadSelected && model.selectedProjectID == "proj_a")
+        #expect(model.navigation.showingSettings && context.navigation.selected == .controlRoom)
     }
 
     // MARK: 관제실 칸 누르기·우클릭·숨기기(REQ-TWR-02 AC-04~06, T-APP-03~05)

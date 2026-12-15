@@ -714,7 +714,8 @@ final class TerminalModel {
     func enterHead(topic topicID: String? = nil) async -> Bool {
         showingHeadMemory = false
         await refreshHead()
-        guard let project = headProject else {
+        // 헤드를 해제해도 관제실 행은 남지만(계약 6절) 받을 헤드가 없으므로 열지 않고 관제실 설정으로 간다(REQ-TWR-03 AC-03).
+        guard head?.isAssigned == true, let project = headProject else {
             navigation.openSettings(.controlRoom)
             return false
         }
@@ -864,6 +865,7 @@ final class TerminalModel {
     func jumpToNextAttention() {
         let targets = AttentionNavigator.targets(from: pending)
         guard let target = AttentionNavigator.next(after: selectedTopicID, in: targets) else { return }
+        showingHeadMemory = false  // 기록부가 채팅을 덮고 있으면 닫고 그 주제를 보인다
         selectProject(target.projectID, topic: target.topicID)
     }
 

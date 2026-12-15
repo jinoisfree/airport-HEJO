@@ -7,6 +7,7 @@ V7.5 DB(헤드는 지정됐는데 관제실이 없음)는 `GET /head`가 만든�
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from fake_hermes import Complete, FakeHermes
@@ -141,3 +142,51 @@ async def test_head_connect_cannot_target_the_space(tmp_path):
                         dict(profile=HEAD, project_id=space_id, title="새 주제"), dict(profile=HEAD, topic_id=own["id"])):
             assert tool(env, session, action="connect", **refused)["ok"] is False
         assert (store.scalar("SELECT COUNT(*) FROM topics"), store.scalar("SELECT COUNT(*) FROM messages")) == counts
+
+
+@async_test
+async def test_space_failure_does_not_block_the_head(tmp_path, monkeypatch):
+    """관제실 작업 폴더를 만들 수 없어도 헤드 지정·조회는 된다(관제실만 없음). 폴더가 다시 되면 다음 조회가 만든다."""
+    from hejo_app import workspace as workspace_mod
+
+    async with make_env(tmp_path, fake=team()) as env:
+        def refuse(store, name):
+            raise PermissionError("읽기 전용")
+
+        monkeypatch.setattr(workspace_mod, "create_default", refuse)
+        assigned = await assign(env)
+        assert (assigned["profile"], assigned["project_id"]) == (HEAD, None)
+        view = await head_view(env)
+        assert (view["profile"], view["project_id"]) == (HEAD, None)
+        assert env.runtime.store.scalar("SELECT COUNT(*) FROM projects WHERE kind = 'head'") == 0
+
+        monkeypatch.undo()
+        space_id = (await head_view(env))["project_id"]
+        assert space_id and (await project(env, space_id))["lead_profile"] == HEAD
+
+
+@async_test
+async def test_get_waiting_on_hermes_does_not_restore_a_cleared_head(tmp_path):
+    """`GET /head`가 Hermes 프로필을 기다리는 사이 헤드를 해제하면, 깨어난 조회는 옛 헤드가 아니라 해제 상태로 맞춘다."""
+    async with make_env(tmp_path, fake=team()) as env:
+        space_id = (await assign(env))["project_id"]
+        service = env.runtime.service
+        original = service._profiles
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_profiles(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original(*args, **kwargs)
+
+        service._profiles = slow_profiles
+        pending = asyncio.ensure_future(env.get("/head"))
+        await entered.wait()
+        service._profiles = original
+        revision = env.runtime.head.mem.state().revision
+        cleared = await env.ok(await env.put("/head", {"profile": "", "revision": revision}))
+        assert cleared["profile"] == ""
+        release.set()
+        assert (await pending).status_code == 200
+        space = await project(env, space_id)
+        assert (space["lead_profile"], space["members"]) == (None, [])

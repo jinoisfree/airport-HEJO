@@ -2,7 +2,7 @@
 
 ## 0. 기준
 
-- base_commit: `e27e250` (브랜치 `hejo/v1`, 헤드 백엔드 완료 시점). 그 뒤 이 작업의 커밋은 `7e69891`(계약), `a317ccf`(플러그인·HejoCore)다.
+- base_commit: `e27e250` (브랜치 `hejo/v1`, 헤드 백엔드 완료 시점). 이 작업의 커밋은 `7e69891`(계약), `a317ccf`(플러그인·HejoCore), `fa3c3a5`(앱), `a5d1961`(다시 만들기 번호), 그리고 독립 검증 지적 수정 커밋(14절)이다. `7aed123`은 다른 작업의 시험 안정화 커밋이다.
 - 문서 버전: v2(계획 검증 1회차 B1~B3, R1~R5 반영, 2회차 APPROVED. 처분은 [`plan-review.md`](plan-review.md)) · 구현 결과는 12·13절 · 작성일 2026-12-16 · 승인 상태: 계획 검증 통과, 시작 지시 2026-12-16
 - 진행 방식: 병렬개발(계약12). 이 대화가 계획, 공유 기반, 통합, 자체 점검, 커밋을 맡는다. 화면 갈래 셋은 하위 에이전트가 맡는다.
 - 결정 요약: [`brainstorm.md`](brainstorm.md)
@@ -168,33 +168,33 @@
 | 01.AC-01·02·06 | T-SRV-01 `plugin/tests/head/test_head_space.py::test_space_is_created_on_first_assign_follows_the_head_and_survives_clear` | 자동 | 통과 |
 | 01.AC-03 | T-SRV-02 같은 시험 + `test_contract_examples.py`(head-get-*, head-put-*) + HejoCore `ContractExampleTests` | 자동 | 통과 |
 | 01.AC-04 | T-SRV-03 `test_v75_database_gets_its_space_on_get_head` | 자동 | 통과 |
-| 01.AC-05 | T-SRV-04 `test_general_project_routes_cannot_change_or_delete_the_space` — 담당 지정·해제, 고객 채널 연결·해제, `project_id`를 준 고용을 더해 경로 9개 전부 400이고 아무것도 바뀌지 않음 | 자동 | 예정(보강) |
+| 01.AC-05 | T-SRV-04 `test_general_project_routes_cannot_change_or_delete_the_space` — 담당 지정·해제, 고객 채널 연결·해제, `project_id`를 준 고용을 더해 경로 9개 전부 400이고 아무것도 바뀌지 않음 | 자동 | 통과 |
 | 01.AC-07 | T-SRV-05 `test_messages_in_the_space_go_to_the_head_and_become_head_memory` | 자동 | 통과 |
-| 01.AC-07 | T-SRV-06 새 `test_connect_cannot_target_the_space`: 헤드 도구 `connect`에 `project_id=관제실, profile=mira`이면 거절(NOT_MEMBER), 주제·전달 0 | 자동 | 예정 |
+| 01.AC-07 | T-SRV-06 새 `test_connect_cannot_target_the_space`: 헤드 도구 `connect`에 `project_id=관제실, profile=mira`이면 거절(NOT_MEMBER), 주제·전달 0 | 자동 | 통과 |
 | 금융 보존 | T-SRV-07 금융 시험 전부(7절) | 자동 | 통과(2622) |
-| 02.AC-01 | T-APP-01 `ViewProbe.fittingHeight(ControlRoomBox, width: 216) == 138`. `OfficeLayout.imageRect(inBox: 216×138)`: 폭 216, 아래 변이 칸 아래 변과 같음, 위로 넘친 부분만 잘림(높이 = 216×1062/1482) | 자동 | 예정 |
+| 02.AC-01 | T-APP-01 `ViewProbe.fittingHeight(ControlRoomBox, width: 216) == 138`. `OfficeLayout.imageRect(inBox: 216×138)`: 폭 216, 아래 변이 칸 아래 변과 같음, 위로 넘친 부분만 잘림(높이 = 216×1062/1482) | 자동 | 통과 |
 | 02.AC-02·03 | T-APP-02 `Pet/OfficeMotionTests.swift` 11개(우선순위, 타임라인, 졸기·깨기, 시선 경계, 기준점, 2.5초, 동작 줄이기), `OfficeAtlasTests.swift` 3개 | 자동 | 통과(14) |
-| 02.AC-04 | T-APP-03 `ControlRoomFlowTests`의 `openControlRoom`: 미지정이면 설정 열림·탭 `.controlRoom`·선택 그대로, chat이면 `isHeadSelected`, memory면 `showingHeadMemory` | 자동 | 예정 |
-| 02.AC-05 | T-APP-04 우클릭 항목 열거형 `ControlRoomMenuItem.allCases`(4개)와 각 항목의 모델 결과(대화, 기록부, 설정 `.controlRoom`, 설정 `.pet` 앵커 `.controlRoomBox`) | 자동 | 예정 |
-| 02.AC-06 | T-APP-05 격리 defaults에 `visible=false`를 쓰고 `.hejoSettingsDidChange`를 올리면 `model.controlRoomVisible == false`. 기본값은 true | 자동 | 예정 |
-| 02.AC-01·06 | T-APP-07 680 배치: `GatesView`를 216×(680 − 위쪽 막대)에 놓았을 때 칸 높이 138이고 목록 영역이 게이트 한 줄(`GateBox`) 이상. 숨기면 칸 높이 0 | 자동(ViewProbe) | 예정 |
-| 02 전체 | M-01 모의 서버로 앱을 띄워 칸(그림, 상태 글, 미지정 흐림, 우클릭 메뉴)을 화면 캡처로 확인. 증거 수준 2 | 수동 | 예정 |
+| 02.AC-04 | T-APP-03 `ControlRoomFlowTests`의 `openControlRoom`: 미지정이면 설정 열림·탭 `.controlRoom`·선택 그대로, chat이면 `isHeadSelected`, memory면 `showingHeadMemory` | 자동 | 통과 |
+| 02.AC-05 | T-APP-04 우클릭 항목 열거형 `ControlRoomMenuItem.allCases`(4개)와 각 항목의 모델 결과(대화, 기록부, 설정 `.controlRoom`, 설정 `.pet` 앵커 `.controlRoomBox`) | 자동 | 통과 |
+| 02.AC-06 | T-APP-05 격리 defaults에 `visible=false`를 쓰고 `.hejoSettingsDidChange`를 올리면 `model.controlRoomVisible == false`. 기본값은 true | 자동 | 통과 |
+| 02.AC-01·06 | T-APP-07 680 배치: `GatesView`를 216×(680 − 위쪽 막대)에 놓았을 때 칸 높이 138이고 목록 영역이 게이트 한 줄(`GateBox`) 이상. 숨기면 칸 높이 0 | 자동(ViewProbe) | 통과 |
+| 02 전체 | M-01 모의 서버로 앱을 띄워 칸(그림, 상태 글, 미지정 흐림, 우클릭 메뉴)을 화면 캡처로 확인. 증거 수준 2 | 수동 | 통과(캡처 3장, 13절) |
 | 03.AC-01·03 | T-APP-08 `ControlRoomFlowTests` 4개 | 자동 | 통과(4) |
-| 03.AC-02 | T-APP-09 머리줄 문구 함수 `CenterView.headLine(head:)`(지정·미지정 두 문구). 관제실이면 `fixedCrew == true` | 자동 | 예정 |
+| 03.AC-02 | T-APP-09 머리줄 문구 함수 `CenterView.headLine(head:)`(지정·미지정 두 문구). 관제실이면 `fixedCrew == true` | 자동 | 통과 |
 | 04.AC-01 | T-APP-10 `routeOriginNavigates` | 자동 | 통과 |
-| 04.AC-02 | T-APP-11 `RouteRibbon.shows(for:)`: route가 있는 사용자 글만 참, route 없는 글과 직원 답은 거짓 | 자동 | 예정 |
-| 05.AC-01~05 | T-MEM-01 `Tests/HejoAppTests/Terminal/HeadMemoryModelTests.swift`(MEMORY 갈래). 통합에서 AC별로 대조하고 빠진 것을 더한다. 확인할 것: 거르기·검색·페이지 질의 모양 / 상세 / 고친 뒤 확인 표시 / 지운 뒤 빠짐 / 다시 만들기 세 범위와 새 `request_id` / `dry_run`은 목록 불변 / 되돌리기는 받은 `run_id`만 / 오류 문구 / 모르는 값 그대로 / 확인 취소면 요청 0 / 미지정 안내 | 자동 | 작성(대조 예정) |
-| 05.AC-05 | T-MEM-02 본문이 UserDefaults·파일에 없음: `HeadMemoryModel` 소스에 `UserDefaults`·`FileManager`·`write(to:`·`print(`·`Logger`가 없음(소스 검사, 증거 수준 1) | 자동 | 예정 |
-| 06.AC-01~03 | T-SET-01 `Tests/HejoAppTests/Settings/ControlRoomSettingsTests.swift`(SETTINGS 갈래). 통합에서 AC별로 대조하고 빠진 것을 더한다. 확인할 것: 지정·해제 / 409 재읽기 / 정리 담당 409 안내 / 관리 끄기 확인·취소 / 헤드 자신 비활성 / 고용 템플릿 지정·비우기·409·404 / 칸 설정 저장과 변경 알림 | 자동 | 작성(대조 예정) |
-| 06.AC-04 | T-SET-02 `SettingsSearchTests`·`SettingsSupportTests`(탭 순서, 묶음, 앵커 검색) | 자동 | 작성(대조 예정) |
+| 04.AC-02 | T-APP-11 `RouteRibbon.shows(for:)`: route가 있는 사용자 글만 참, route 없는 글과 직원 답은 거짓 | 자동 | 통과 |
+| 05.AC-01~05 | T-MEM-01 `Tests/HejoAppTests/Terminal/HeadMemoryModelTests.swift`(MEMORY 갈래). 통합에서 AC별로 대조하고 빠진 것을 더한다. 확인할 것: 거르기·검색·페이지 질의 모양 / 상세 / 고친 뒤 확인 표시 / 지운 뒤 빠짐 / 다시 만들기 세 범위와 새 `request_id` / `dry_run`은 목록 불변 / 되돌리기는 받은 `run_id`만 / 오류 문구 / 모르는 값 그대로 / 확인 취소면 요청 0 / 미지정 안내 | 자동 | 통과(대조 완료, 13절) |
+| 05.AC-05 | T-MEM-02 본문이 UserDefaults·파일에 없음: `HeadMemoryModel` 소스에 `UserDefaults`·`FileManager`·`write(to:`·`print(`·`Logger`가 없음(소스 검사, 증거 수준 1) | 자동 | 통과 |
+| 06.AC-01~03 | T-SET-01 `Tests/HejoAppTests/Settings/ControlRoomSettingsTests.swift`(SETTINGS 갈래). 통합에서 AC별로 대조하고 빠진 것을 더한다. 확인할 것: 지정·해제 / 409 재읽기 / 정리 담당 409 안내 / 관리 끄기 확인·취소 / 헤드 자신 비활성 / 고용 템플릿 지정·비우기·409·404 / 칸 설정 저장과 변경 알림 | 자동 | 통과(대조 완료, 13절) |
+| 06.AC-04 | T-SET-02 `SettingsSearchTests`·`SettingsSupportTests`(탭 순서, 묶음, 앵커 검색) | 자동 | 통과(대조 완료, 13절) |
 
 ## 9. 작업 범위와 갈래
 
 **순서**
 1. 계약 커밋 — 완료(`7e69891`)
 2. 플러그인·HejoCore 커밋 — 완료(`a317ccf`)
-3. 앱 공유 기반(이 대화) — 완료, 미커밋
-4. 화면 3갈래 동시 진행(하위 에이전트) — OFFICE 완료, MEMORY·SETTINGS 진행 중
+3. 앱 공유 기반(이 대화) — 완료(`fa3c3a5`)
+4. 화면 3갈래 동시 진행(하위 에이전트) — 셋 모두 완료(`fa3c3a5`)
 5. 통합(이 대화)
 6. 자체 점검과 앱 커밋(이 대화)
 7. 보고: 부분 완료, 다른 모델의 독립 최종 검증 요청(input). 푸시 승인은 검증 뒤에 요청한다.
@@ -321,3 +321,21 @@
   - 시험: `HeadMemoryModelTests.rebuildRetryAfterUnknownOutcomeReusesRequestID`, `ControlRoomSettingsTests.rebuildRetryAfterUnknownOutcomeReusesRequestID`
   - 번호는 앱 메모리에만 있다. 앱을 다시 켜면 새 번호가 된다.
 - 손 흔들기·오류·점프 그림은 사용자가 그림을 준 뒤 더한다.
+
+## 14. 독립 최종 검증(2026-12-16)
+
+구현에 참여하지 않은 다른 모델(Fable)이 `e27e250..a5d1961`을 검증했다. 판정은 **조건부 통과**였고, 주요 3건과 경미 6건을 지적했다. 차단급(확인 없는 삭제, 관제실 중복, 개인정보 유출)은 없었다. 검증자가 직접 돌린 전체 검사는 모두 통과했다(플러그인 2623, HejoCore 263, HejoApp 1465, 예시 329, 개인정보 검사).
+
+| ID | 지적 | 처분 |
+| --- | --- | --- |
+| 주요 1 | 관제실 폴더를 못 만들면 `GET`·`PUT /head`가 500이고, PUT은 지정을 이미 저장한 뒤 실패한다 | 수정. `HeadDesk._sync_space`가 관제실 실패를 기록만 하고 있는 관제실 id(없으면 `null`)로 답한다. 시험 `test_space_failure_does_not_block_the_head`(고치기 전 코드에서 실패 확인) |
+| 주요 2 | `GET /head`가 Hermes를 기다리는 사이 헤드가 바뀌면 옛 헤드로 관제실 구성원을 덮어쓴다 | 수정. 기다린 뒤 지정을 다시 읽어 그 값으로 한 번에 맞춘다. 해제 상태의 GET도 구성원을 비워 맞춘다. 시험 `test_get_waiting_on_hermes_does_not_restore_a_cleared_head`(고치기 전 코드에서 실패 확인) |
+| 주요 3 | 헤드를 해제한 뒤에도 우클릭·환승 띠로 관제실 대화가 열린다(REQ-TWR-03 AC-03) | 수정. `enterHead`가 `head.isAssigned`를 확인하고, 아니면 관제실 설정을 연다. 시험 `clearedHeadWithLeftoverSpaceDoesNotEnter`(해제됐지만 관제실은 있는 장면) |
+| 경미 1 | '내 답 필요' 이동 때 기록부가 계속 덮고 있다 | 수정. `jumpToNextAttention`이 기록부를 닫는다(`CardHoldingFlowTests`에 단정 추가) |
+| 경미 2 | 기록부를 닫았다 열면 결과를 모르는 번호가 사라진다 | 수정. 번호를 실행 기록과 같은 서버별 기록(`HeadConsolidationLog`)에 둔다. 시험 `unknownRebuildSurvivesReopeningThePanel` |
+| 경미 3 | 기록부의 '전체 다시 만들기'는 확인 없이 보낸다 | 유지. 요구(REQ-TWR-05 AC-04)는 지우기·되돌리기만 확인을 요구한다. 다시 만들기는 사용자 확인 항목을 남기는 비파괴 작업이다 |
+| 경미 4 | '확인 취소면 요청 0'에 자동 시험이 없다 | 유지(증거 수준 1, 13절에 적음). SwiftUI `.alert` 버튼은 창 없는 시험으로 누를 수 없다 |
+| 경미 5 | 앱과 플러그인을 끝에서 끝까지 잇는 시험이 없다 | 유지. 전송 모양은 HejoCore 계약 예시 시험이 확인한다. 끝에서 끝까지(수준 3)는 설치 뒤 사용자 확인 항목이다 |
+| 경미 6 | handoff 0·8·9절이 낡았다 | 수정(이번 개정) |
+
+남은 것: 수정분은 같은 검증자가 다시 확인한다(재검증 결과는 보고에 적는다). 실제 Hermes 확인(수준 3)은 설치 뒤로 남는다. `check-private.sh --history`는 푸시 전에 이 대화가 돌려 통과했다.

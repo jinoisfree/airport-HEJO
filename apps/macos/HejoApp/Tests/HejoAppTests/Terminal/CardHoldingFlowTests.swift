@@ -54,8 +54,10 @@ private enum CardFixture {
         #expect(m.petSnapshot.cardTopicIDs == ["topic_z"])
         #expect(m.petSnapshot.attentionCount == 1)
         #expect(PetSignals(m.petSnapshot).asked == false)
+        m.openHeadMemory()  // 관제 기록부가 채팅을 덮고 있어도 '내 답 필요'는 기록부를 닫고 그 주제를 보인다(head-control-room)
         m.jumpToNextAttention()
         #expect(m.selectedProjectID == "proj_b" && m.selectedTopicID == "topic_z")
+        #expect(!m.showingHeadMemory)
 
         // 그 주제가 BOARDING이 되면 빠진다.
         h.server.emit("topic.updated", id: "e-card-1", data: CardFixture.updated(

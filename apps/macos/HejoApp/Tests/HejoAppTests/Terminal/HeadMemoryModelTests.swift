@@ -408,6 +408,22 @@ private func makeModel(_ server: FakeHeadMemoryServer, log: HeadConsolidationLog
         #expect(model.lastJob != nil && model.error == nil)
     }
 
+    // 결과를 모르는 번호는 기록부를 닫았다 다시 열어도(새 모델, 같은 서버 기록) 남는다.
+    @Test func unknownRebuildSurvivesReopeningThePanel() async {
+        let server = FakeHeadMemoryServer(memories: sample)
+        let log = HeadConsolidationLog()
+        let first = makeModel(server, log: log)
+        await server.fail("rebuild", with: .connectionFailed(.timeout))
+        await first.rebuild(.all)
+        await server.fail("rebuild", with: nil)
+        let reopened = makeModel(server, log: log)
+        reopened.makeRequestID = { "req-new" }
+        await reopened.rebuild(.all)
+        #expect(await server.rebuildCalls.map(\.requestID) == ["req-1", "req-1"])
+        await reopened.rebuild(.all)
+        #expect(await server.rebuildCalls.last?.requestID == "req-new")
+    }
+
     // 기본 `request_id`는 UUID이고 매번 다르다.
     @Test func defaultRequestIDIsFreshUUID() async {
         let server = FakeHeadMemoryServer(memories: sample)
