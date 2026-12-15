@@ -121,6 +121,18 @@ _NOTE_KEEP = 100          # decisions의 질문 호출 짝·검토 대기 사본
 _UNREAD = object()        # _render가 흐름 상태를 직접 읽어야 한다는 표시
 
 
+# 세션 생성이 일어나지 않았음이 확실한 연결부 실패 코드(paseo/connector.py PaseoUnavailable.code).
+# not_configured·endpoint(설정·주소 없음), auth·unsupported(hello 단계 거절)는 생성 요청 전에 끝난다. rejected는 데몬이
+# 요청을 rpc_error·error로 거절했거나(작업 공간 열기·생성 기록 조회·생성 응답의 error 중 outcome_unknown·key_conflict가
+# 아닌 것) 그 앞 단계에서 끝난 경우다. timeout·unavailable(연결 끊김·보내기 실패)·outcome_unknown·pending·conflict·
+# protocol·not_found는 생성이 일어났을 수 있으므로 불명으로 본다.
+_CREATION_NOT_STARTED = frozenset({"not_configured", "endpoint", "auth", "unsupported", "rejected"})
+
+
+def _creation_failed(exc) -> bool:
+    return getattr(exc, "code", None) in _CREATION_NOT_STARTED
+
+
 def _capped(found: dict, keep: set, limit: int) -> dict:
     """키 → 시각 표를 limit개 안팎으로 줄인다. keep(지금도 생기는 사건 키 등, 지우면 같은 사건이 다시 알려질 키)은
     지우지 않고, 나머지 중 오래된 것부터 지운다. keep만으로 limit을 넘으면 keep은 모두 남긴다."""
@@ -908,6 +920,10 @@ class JobService:
             if commit and commit != job["base"]:
                 found = self.read_changes(checkout, job["base"], commit)
                 changes = {"files": found["files"], "commits": found["commits"]}
+        else:
+            # 대상이 정책에서 빠졌으면 작업 사본 경로를 모른다. 글(text·summary)의 절대·홈 경로를 모두 "…"로 가린다.
+            timeline = [dict(i, **{k: flows.mask_paths(i[k]) for k in ("text", "summary") if isinstance(i.get(k), str)})
+                        for i in timeline]
         return timeline, changes
 
     def _status_chat(self, view):
@@ -1984,26 +2000,45 @@ class JobService:
                                   base=base, model=model, reasoning=reasoning)
                 self._update(db, current, **values)
                 job = self._row(db, job["server_id"], job_id=job["job_id"])
+            # 세션 생성 키는 작업의 request_id라 몇 번을 다시 불러도 세션은 하나다(응답이 끊겨 이미 만들어졌으면
+            # 같은 키로 그 세션을 찾는다. 그때 첫 요청은 처음 보낸 것 그대로다).
+            definite = False
             try:
-                # 세션 생성 키는 작업의 request_id라 몇 번을 다시 불러도 세션은 하나다(응답이 끊겨 이미 만들어졌으면
-                # 같은 키로 그 세션을 찾는다. 그때 첫 요청은 처음 보낸 것 그대로다).
-                result = self._port("ensure_native_session", job["request_id"], cwd=checkout, title=job["title"],
-                                    model=job["model"], reasoning=job["reasoning"], prompt=brief,
-                                    message_id=self._lead_message_id(job["server_id"], "order", job["job_id"]))
-                require(isinstance(result, dict) and isinstance(result.get("session"), str) and result["session"],
-                        503)
-            except BaseException:
-                if restore is not None:
+                fn = getattr(self.connector, "ensure_native_session", None)
+                require(fn is not None, 503)
+                result = fn(job["request_id"], cwd=checkout, title=job["title"], model=job["model"],
+                            reasoning=job["reasoning"], prompt=brief,
+                            message_id=self._lead_message_id(job["server_id"], "order", job["job_id"]))
+            except ApiError:
+                raise
+            except PaseoUnavailable as exc:
+                definite = _creation_failed(exc)
+                raise _unavailable() from None
+            except (ValueError, TypeError):
+                definite = True                       # 연결 전 입력 검사에서 막혔다
+                raise _unavailable() from None
+            except Exception:
+                raise _unavailable() from None
+            finally:
+                if definite and restore is not None:
+                    # 세션이 만들어지지 않았음이 확실할 때만 되돌린다: 고친 요청서·대상으로 다시 발주할 수 있다.
+                    # 결과 불명(응답 유실·시간 초과·연결 끊김)이면 지문을 남겨 같은 본문 재시도만 받는다(다른 본문 409).
                     with self._txn() as db:
                         current = self._row(db, job["server_id"], job_id=job["job_id"])
                         if current is not None and current["session"] is None and current["order_digest"] == digest:
                             self._update(db, current, order_digest=None, **restore)
-                raise
+            require(isinstance(result, dict) and isinstance(result.get("session"), str) and result["session"], 503)
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
                 require(current["session"] in (None, result["session"]), 503)
                 self._update(db, current, session=result["session"])
-        return dict(self.lead_status(job_id), ordered_now=True)
+        out = dict(self.lead_status(job_id), ordered_now=True)
+        if result.get("created") is False:
+            # 같은 생성 키의 세션이 이미 있었다: 그 세션의 첫 요청은 처음 보낸 요청서다(이번 요청서는 보내지 않았다).
+            out.update(ordered_now=False, already_ordered=True,
+                       note="이 작업의 Paseo 세션이 이미 있어 처음 보낸 요청서로 발주된 상태예요. 이번 요청서는 보내지 "
+                            "않았어요. 더 알릴 것은 tell로 보내세요.")
+        return out
 
     def lead_status(self, job_id: str) -> dict:
         """상태·흐름 요약·주의 필요·대기 질문·마지막 보고·변경 파일·푸시 준비·추천·제안. 경로 값은 싣지 않는다."""
@@ -2064,6 +2099,13 @@ class JobService:
         require(isinstance(text, str) and text.strip() and len(text) <= TEXT_LIMIT and "\x00" not in text)
         require(isinstance(key, str) and key and len(key) <= 512)
         require(job["session"] is not None and job["state"] != "paused", 409)
+        # 사용자 결정 대기 중(attention start·question·review·push)에는 팀장이 세션에 보내지 않는다(사용자 결정
+        # 2026-12-15). status와 같은 _render 결과로 판정하고, 흐름·대기 요청을 읽지 못하면 보내지 않는다(503).
+        view = self._live(job)
+        shown = self._render(view, [])
+        read_ok = view.get("read_ok") or {}
+        require(read_ok.get("flow") and read_ok.get("questions"), 503)
+        require(shown["attention"] not in leads.DECISION_ATTENTIONS, 409)
         self._port("send", job["session"], text,
                    message_id=self._lead_message_id(job["server_id"], "tell", job["job_id"], key), model=None,
                    reasoning=None)
@@ -2200,7 +2242,7 @@ class JobService:
             job, _ = self._absorb(job)                # 바깥 푸시 완료 반영(그러면 아래 사건은 Paseo 앱 푸시 알림)
             if "ordered_at" not in job["decisions"]:
                 job = self._prime(job)
-        notes = {"calls": {}, "reviews": {}}
+        notes = {"calls": {}, "reviews": {}, "failed": None, "silent": []}
         found = self._events(job, notes)
         self._remember(job, notes)
         events = [(k, t) for k, t in found if k not in job["relays"]]
@@ -2261,12 +2303,23 @@ class JobService:
             keyed, items_ok = [], False
         items = [i for _, i in keyed]
         relays = job["relays"]
-        if view["state"] == "failed" and items_ok:
-            # 실패 사건은 세션과 그때의 마지막 기록 항목(원본 키)으로 가린다. 같은 실패는 revision이 올라도 한 번이다.
-            if f"failed:{job['session']}:{job['revision']}" not in relays:     # 이전 키 형식으로 이미 보낸 실패
-                events.append((f"failed:{job['session']}:{keyed[-1][0] if keyed else '-'}",
-                               leads.relay_text("개발 세션이 실패했어요",
-                                                "status·read로 원인을 확인해 사용자에게 쉽게 설명하세요.")))
+        decisions = job["decisions"]
+        failures = decisions.get("failures") if type(decisions.get("failures")) is int else 0
+        if view["state"] == "failed":
+            # 실패 사건은 세션과 실패 진입 횟수(실패가 아닌 상태에서 failed로 넘어온 횟수, decisions.failures)로 가린다.
+            # 실패 상태가 이어지는 동안에는 revision이 오르거나 기록이 붙어도 같은 사건이다.
+            count = failures if decisions.get("failing") is True else failures + 1
+            key = f"failed:{job['session']}:n{count}"
+            legacy = "failures" not in decisions and any(k.startswith(f"failed:{job['session']}:") for k in relays)
+            if notes is not None:
+                notes["failed"] = True
+                if legacy:
+                    notes["silent"].append(key)           # 이전 키 형식으로 이미 알린 실패: 보낸 것으로만 남긴다
+            if not legacy:
+                events.append((key, leads.relay_text("개발 세션이 실패했어요",
+                                                     "status·read로 원인을 확인해 사용자에게 쉽게 설명하세요.")))
+        elif view["state"] in ("queued", "running", "waiting") and notes is not None:
+            notes["failed"] = False
         for q in shown["questions"]:
             lines = [q["title"]] if q["title"] else []
             for x in q["questions"]:
@@ -2392,8 +2445,13 @@ class JobService:
 
     def _remember(self, job, notes: dict) -> None:
         """대기 중에 본 판별용 관측을 lead 작업 행(decisions.calls·reviews)에 처음 것만 남긴다. updated_at·revision은
-        그대로다. 저장 실패는 이번 주기의 알림을 막지 않는다(다음 주기에 다시 본다)."""
-        if job["mode"] != "lead" or not (notes["calls"] or notes["reviews"]):
+        그대로다. 저장 실패는 이번 주기의 알림을 막지 않는다(다음 주기에 다시 본다).
+
+        실패 진입도 센다: failed를 봤는데 직전이 실패가 아니었으면 failures를 하나 올리고 failing을 켠다. 실패가 아닌
+        상태(queued·running·waiting)를 보면 failing을 끈다. silent 키는 알리지 않은 채 보낸 것(relays)으로 남긴다."""
+        failed = notes.get("failed")
+        silent = notes.get("silent") or []
+        if job["mode"] != "lead" or not (notes["calls"] or notes["reviews"] or failed is not None or silent):
             return
         try:
             with self._txn() as db:
@@ -2402,6 +2460,20 @@ class JobService:
                     return
                 decisions = dict(current["decisions"])
                 changed = False
+                failing = decisions.get("failing") is True
+                if failed is True and not failing:
+                    count = decisions.get("failures")
+                    decisions.update(failures=(count if type(count) is int else 0) + 1, failing=True)
+                    changed = True
+                elif failed is False and failing:
+                    decisions["failing"] = False
+                    changed = True
+                if silent:
+                    relays = dict(current["relays"])
+                    for key in silent:
+                        relays.setdefault(key, self.clock())
+                    db.execute("UPDATE studio_jobs SET relays=? WHERE server_id=? AND job_id=?",
+                               (json.dumps(relays, sort_keys=True), job["server_id"], job["job_id"]))
                 for field, values, name in (("calls", notes["calls"], "call"), ("reviews", notes["reviews"], "snap")):
                     stored = dict(decisions.get(field) or {})
                     for key, value in values.items():

@@ -425,15 +425,46 @@ def test_lead_order_retries_same_body_after_lost_connection(env):
 
     env.connector.ensure_native_session = flaky
     denied(503, order, env, job)
-    # 세션 생성이 실패하면 발주 지문을 되돌린다: 고친 요청서로 다시 발주할 수 있다(같은 생성 키·같은 메시지 id).
-    order(env, job, brief="고친 요청서")
+    # 결과 불명(연결 끊김): 지문을 남긴다. 다른 요청서는 409, 같은 본문 재시도만 받는다(같은 생성 키·같은 메시지 id).
+    denied(409, order, env, job, brief="고친 요청서")
+    order(env, job)
     assert calls[0] == calls[1] and status(env, job)["job"]["session"] == "ses_example_1"
-    assert len(env.connector.native) == 1 and env.connector.native[0]["prompt"] == "고친 요청서"
+    assert len(env.connector.native) == 1 and env.connector.native[0]["prompt"] == "엑셀 분석 도구 요청서"
     denied(409, order, env, job, brief="또 다른 요청서")               # 세션이 생긴 뒤에는 두 번째 발주가 409
 
 
+@pytest.mark.parametrize("code, reverted", [
+    ("rejected", True), ("not_configured", True), ("endpoint", True), ("auth", True), ("unsupported", True),
+    ("timeout", False), ("unavailable", False), ("outcome_unknown", False), ("pending", False), ("conflict", False),
+    ("protocol", False), ("not_found", False)])
+def test_lead_order_reverts_only_on_definite_failure(env, code, reverted):
+    """세션이 만들어지지 않았음이 확실한 실패(연결부 code)만 발주 지문을 되돌려 고친 요청서·대상을 받는다."""
+    designate(env)
+    job = create(env)
+    real = env.connector.ensure_native_session
+    calls = []
+
+    def failing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PaseoUnavailable("x", code=code)
+        return real(*args, **kwargs)
+
+    env.connector.ensure_native_session = failing
+    denied(503, order, env, job)
+    if reverted:
+        order(env, job, brief="고친 요청서", title="고친 제목")
+        assert env.connector.native[0]["prompt"] == "고친 요청서"
+        assert status(env, job)["job"]["title"] == "고친 제목"
+    else:
+        denied(409, order, env, job, brief="고친 요청서")
+        order(env, job)
+        assert env.connector.native[0]["prompt"] == "엑셀 분석 도구 요청서"
+
+
 def test_lead_order_lost_response_reuses_created_session(env):
-    """세션은 만들어졌는데 응답이 끊긴 경우: 다시 발주하면 같은 생성 키로 그 세션을 찾는다(새 세션 없음)."""
+    """세션은 만들어졌는데 응답이 끊긴 경우: 같은 본문으로 다시 발주하면 같은 생성 키로 그 세션을 찾고(새 세션 없음),
+    도구 결과에 '처음 요청서로 이미 발주됨' 표지를 싣는다."""
     designate(env)
     job = create(env)
     real = env.connector.ensure_native_session
@@ -443,14 +474,16 @@ def test_lead_order_lost_response_reuses_created_session(env):
         keys.append(request_id)
         result = real(request_id, **kwargs)
         if len(keys) == 1:
-            raise ConnectionError("lost after create")
+            raise PaseoUnavailable("timed out", code="timeout")
         return result
 
     env.connector.ensure_native_session = lost
     denied(503, order, env, job)
     assert status(env, job)["job"]["session"] is None
-    order(env, job, brief="고친 요청서")
+    denied(409, order, env, job, brief="고친 요청서", target="tool")
+    result = order(env, job)
     assert keys[0] == keys[1] == job["request_id"]
+    assert result["already_ordered"] is True and result["ordered_now"] is False and "처음 보낸 요청서" in result["note"]
     assert status(env, job)["job"]["session"] == "ses_example_1"
 
 
@@ -467,6 +500,7 @@ def test_lead_paused_refuses_paseo_sends_but_talks_to_lead(env):
     run(env, paused, "message", "req_m2", text="팀장님 상황 알려 주세요")            # 팀장에게는 보낸다
     assert len(env.connector.sent) == sent
     env.connector.status = "idle"
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")   # 결정 대기 없음
     resumed = run(env, status(env, job)["job"], "resume", "req_resume")["job"]
     env.service.lead_tell(job["job_id"], "계속해 주세요", "k1")
     [(_, text, message_id)] = env.connector.sent[sent:]
@@ -503,6 +537,9 @@ def test_lead_status_read_tell(env):
     assert [i["kind"] for i in read["items"]] == ["assistant_message", "card"]
     assert read["items"][1]["report"]["summary"] == "끝" and str(env.repo) not in json.dumps(read)
     denied(422, service.lead_read, job["job_id"], limit=0)
+    denied(409, service.lead_tell, job["job_id"], "테스트도 돌려 주세요", "key-1")   # 질문 결정 대기 중
+    env.connector.pending = []
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
     assert service.lead_tell(job["job_id"], "테스트도 돌려 주세요", "key-1") == {"sent": True}
     service.lead_tell(job["job_id"], "테스트도 돌려 주세요", "key-1")
     first, second = env.connector.sent
@@ -1155,9 +1192,16 @@ def test_completed_and_failed_relays_survive_revision_bumps(env):
     assert len(titled(env, "개발 세션이 실패했어요")) == 1
     run(env, status(env, job)["job"], "message", "req_f1", text="팀장님 왜 멈췄나요?")   # revision만 오른다
     assert service.tick() == 0
-    env.connector.items.append(dict(said(3, "다시 해 봐", 20), origin="hejo"))       # 다시 돌다 또 실패했다
+    env.connector.items.append(dict(said(3, "기록 한 줄", 20), origin="hejo"))       # 실패 상태에서 기록만 붙었다
+    assert service.tick() == 0 and len(titled(env, "개발 세션이 실패했어요")) == 1
+    env.connector.status = "running"                                            # 다시 돌다
+    service.tick()
+    env.connector.status = "error"                                              # 또 실패했다
     service.tick()
     assert len(titled(env, "개발 세션이 실패했어요")) == 2
+    assert service.tick() == 0 and env.make().tick() == 0
+    stored = json.loads(_decisions(env, job))
+    assert stored["failures"] == 2 and stored["failing"] is True
     env.connector.status = "idle"
     done = run(env, status(env, job)["job"], "complete", "req_done")["job"]
     service.tick()
@@ -1223,3 +1267,70 @@ def test_relay_cap_keeps_keys_that_would_fire_again(env):
     assert set(kept) == {"trial:p:1", "paseo-start:wf", "old:7", "old:8", "old:9"}
     assert _capped({"a": 1.0}, set(), 5) == {"a": 1.0}
     assert set(_capped({"a": 1.0, "b": 2.0}, {"a", "b"}, 1)) == {"a", "b"}
+
+
+# ---- 3차: 결정 대기 중 tell 차단, 실패 진입 횟수, 대상 없는 경로 가림 ----
+
+PUSH_TARGET = [{"repository": "x", "remote": "origin", "branch": "main"}]
+
+
+@pytest.mark.parametrize("attention", ["start", "question", "review", "push"])
+def test_lead_tell_blocked_while_user_decision_pending(env, attention):
+    """사용자 결정 대기(attention start·question·review·push) 동안 팀장 tell은 409, 풀리면 보낸다."""
+    job = ordered(env)
+    shapes = {
+        "start": dict(),
+        "question": dict(startChoice=CHOICE, phase="execute"),
+        "review": dict(startChoice=CHOICE, phase="execute", followUp=dict(FOLLOW, stage="scope", hash="h1")),
+        "push": dict(startChoice=CHOICE, phase="execute", pushTargets=PUSH_TARGET),
+    }
+    env.connector.raw = raw_view("ses_example_1", env.repo, **shapes[attention])
+    if attention == "question":
+        env.connector.pending = [dict(id="q1", kind="question", title="형식", actions=[], questions=[])]
+    assert status(env, job)["job"]["attention"] == attention
+    denied(409, env.service.lead_tell, job["job_id"], "계속해 주세요", "k1")
+    assert env.connector.sent == []
+    # 사용자의 HEJO message(to paseo)는 막지 않는다.
+    run(env, status(env, job)["job"], "message", "req_user", text="제가 직접 지시할게요", to="paseo")
+    assert len(env.connector.sent) == 1
+    env.connector.pending = []
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    assert status(env, job)["job"]["attention"] is None
+    assert env.service.lead_tell(job["job_id"], "계속해 주세요", "k1") == {"sent": True}
+    assert len(env.connector.sent) == 2
+
+
+def test_lead_tell_not_sent_when_decisions_unreadable(env):
+    job = ordered(env)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    env.connector.fail_pending = True
+    denied(503, env.service.lead_tell, job["job_id"], "계속해 주세요", "k1")
+    env.connector.fail_pending = False
+    real = env.connector.flow_state
+    env.connector.flow_state = lambda s: (_ for _ in ()).throw(PaseoUnavailable("down", code="timeout"))
+    denied(503, env.service.lead_tell, job["job_id"], "계속해 주세요", "k1")
+    assert env.connector.sent == []
+    env.connector.flow_state = real
+    assert env.service.lead_tell(job["job_id"], "계속해 주세요", "k1") == {"sent": True}
+
+
+def test_legacy_failed_relay_is_not_repeated(env):
+    """이전 키 형식으로 이미 알린 실패는 실패 진입 횟수로 바뀌어도 다시 알리지 않는다."""
+    job = ordered(env)
+    db = __import__("sqlite3").connect(env.service.db_path)
+    db.execute("UPDATE studio_jobs SET relays=? WHERE job_id=?",
+               (json.dumps({"failed:ses_example_1:3": 1.0}), job["job_id"]))
+    db.commit()
+    db.close()
+    env.connector.status = "error"
+    assert env.service.tick() == 0 and env.service.tick() == 0
+    assert titled(env, "개발 세션이 실패했어요") == []
+
+
+def test_timeline_paths_masked_when_target_left_policy(env):
+    job = ordered(env)
+    env.connector.items = [said(2, f"{env.repo}/src/a.py 와 ~/notes/x.md 를 봐 줘", 13)]
+    env.targets.clear()                                                # 대상이 정책에서 빠졌다
+    timeline = env.service.command(ME, dict(command="status", job_id=job["job_id"]))["timeline"]
+    dumped = json.dumps(timeline, ensure_ascii=False)
+    assert str(env.repo) not in dumped and "~/notes" not in dumped and "… 와 … 를 봐 줘" in dumped

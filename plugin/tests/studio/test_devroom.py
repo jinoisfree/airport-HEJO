@@ -271,6 +271,34 @@ def test_results_mask_paths_inside_text_and_keep_origin():
     assert body["result"]["note"] == "tools/demo/a.py 그대로"
 
 
+def test_tell_conflict_explains_waiting_for_user_decision():
+    # 사용자 결정 2026-12-15(결정 대기 중 팀장 tell 차단): 거절 사유를 팀장이 알 수 있게 알린다.
+    class Busy(FakeJobs):
+        def lead_tell(self, *a, **k):
+            raise ApiError(409, "conflict", "/private/example 상태", {})
+    body, _ = run({"op": "tell", "text": "단독개발로 진행해"}, jobs=Busy())
+    assert body["ok"] is False and "사용자 결정" in body["error"] and "/private" not in json.dumps(body, ensure_ascii=False)
+
+
+_HOME = "/" + "Users"   # 개인정보 검사가 실제 홈 경로로 보지 않게 나눠 쓴다(시험 값은 가짜 이름).
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("경로는" + _HOME + "/me/proj/x.py입니다", "경로는…"),
+    ("cwd:" + _HOME + "/me/proj", "cwd:…"),
+    (_HOME + "/John Doe/proj/a.py 끝", "… 끝"),
+    ("github.com/acme/private-repo 참고", "… 참고"),
+    ("me@host:proj/repo.git 원격", "… 원격"),
+    ("%2FUsers%2Fme 인코딩", "… 인코딩"),
+    ("tools/demo/a.py 그대로", "tools/demo/a.py 그대로"),
+    ("버전 1.2/3 비율", "버전 1.2/3 비율"),
+])
+def test_inline_masking_covers_reviewed_forms(text, expected):
+    # 독립 재검증 지적 B: 한글·콜론에 붙은 경로, 공백 든 홈 경로, 스킴 없는 저장소 주소, URL 인코딩.
+    body, _ = run({"op": "status"}, jobs=FakeJobs(result={"note": text}))
+    assert body["result"]["note"] == expected
+
+
 @pytest.mark.parametrize("status,code", [(403, "forbidden"), (404, "not_found"), (409, "conflict"), (422, "invalid_value"), (503, "studio_unavailable")])
 def test_service_errors_become_short_refusals_without_paths(status, code):
     error = ApiError(status, code, "/private/example/hejo.db 잠김", {"path": "/private/example", "job_id": JOB})

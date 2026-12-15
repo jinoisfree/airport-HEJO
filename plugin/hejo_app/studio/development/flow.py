@@ -34,6 +34,11 @@ def safe(value, limit: int = LINE_CHARS) -> str:
     return text[:limit]
 
 
+def mask_paths(text: str) -> str:
+    """글 안의 절대 경로(두 조각 이상)와 홈 기준 경로를 "…"로 바꾼다(길이·제어 문자는 그대로)."""
+    return _PATH.sub("…", text) if isinstance(text, str) else text
+
+
 def line(value, limit: int = LINE_CHARS) -> str:
     """한국어 한 줄 안내: 첫 줄만 남긴다."""
     text = safe(value, limit * 4).strip()

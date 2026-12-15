@@ -95,6 +95,8 @@ def key_hash(value) -> str:
 # ---- 주의 필요 ----
 
 _FOLLOW_UP_ENDED = ("delivered", "canceled", "expired")
+# 사용자 결정을 기다리는 attention 값. 이 동안 팀장 tell은 409다(사용자 결정 2026-12-15 "결정 대기 중 차단").
+DECISION_ATTENTIONS = ("start", "question", "review", "push")
 _FOLLOW_UP_ASKING = ("scope", "limit", "blocked")
 _PUSH_OPEN = (None, "prepared", "failed")
 

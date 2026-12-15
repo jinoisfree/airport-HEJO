@@ -64,6 +64,7 @@ TOOL_SCHEMA = {
         "kind trial=수혜 직원 시험 과제 제안 data{beneficiary,task}). "
         "규칙: 개발 시작 선택, 질문 답, 계획·후속 검토 선택, 푸시, 부여·동의는 모두 사용자가 카드로 직접 합니다. "
         "이 도구로 대신하거나 tell로 Paseo에 대신 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요. "
+        "사용자 결정(시작 선택·질문·검토·푸시)을 기다리는 동안과 일시정지 중에는 tell이 거절됩니다. "
         "결과의 ok가 true일 때만 완료를 알리세요."
     ),
     "parameters": {
@@ -223,9 +224,15 @@ _HIDDEN_KEYS = frozenset({
 })
 _LOOKS_PRIVATE = re.compile(r"^(?:/|~/|[A-Za-z]:\\|file:|https?://|ssh://|git@)\S*$")
 # 글 안에 섞인 절대 경로·주소(작업 사본 밖 경로, worktree, 홈 등). 값 전체가 경로인 경우는 _LOOKS_PRIVATE가 뺀다.
+# 앞 글자 검사는 ASCII만 본다(한글에 바로 붙은 경로, "cwd:/…"도 가린다). 홈 아래 경로는 이름에 공백이 있어도 통째로,
+# 스킴 없는 저장소 주소(host/owner/repo, user@host:path)와 URL 인코딩된 경로도 가린다(독립 재검증 지적).
 _INLINE_PRIVATE = re.compile(
-    r"(?<![\w.:/~-])(?:~|/[^\s/'\"`<>()\[\]{},;]+)(?:/[^\s'\"`<>()\[\]{},;]*)+"
-    r"|(?:file:|https?://|ssh://|git@)[^\s'\"`<>()\[\]{},;]+")
+    r"/(?:Users|home)/[^/\n]{1,80}/[^\s'\"`<>()\[\]{},;]*"
+    r"|(?<![A-Za-z0-9_./~-])(?:~|/[^\s/'\"`<>()\[\]{},;]+)(?:/[^\s'\"`<>()\[\]{},;]*)+"
+    r"|(?:file:|https?://|ssh://|git@)[^\s'\"`<>()\[\]{},;]+"
+    r"|\b(?:github\.com|gitlab\.com|bitbucket\.org)[/:][^\s'\"`<>()\[\]{},;]+"
+    r"|\b[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:[^\s'\"`<>()\[\]{},;]+"
+    r"|[^\s'\"`<>()\[\]{},;]*%2[Ff][^\s'\"`<>()\[\]{},;]*")
 _MAX_ITEMS = 50
 _MAX_DEPTH = 6
 
@@ -272,6 +279,9 @@ _STATUS_MESSAGES = {
     422: "입력을 확인하세요.",
     503: "개발실 연결을 확인하세요.",
 }
+# 사용자 결정 2026-12-15: 결정 대기(시작 선택·질문·검토·푸시)·일시정지·세션 없음일 때 tell 거절 안내.
+TELL_BLOCKED = ("지금은 Paseo에 보낼 수 없어요. 사용자 결정(시작 선택·질문·검토·푸시)을 기다리는 중이거나 일시정지·발주 전입니다. "
+                "결정은 사용자가 카드로 직접 하니, 사용자에게 무엇을 고르면 되는지 쉽게 설명하세요.")
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
@@ -301,7 +311,12 @@ class DevroomOps:
             job = self.jobs.lead_job_for(self.server_id, profile, session)
             if not job:
                 raise Refusal(NO_LEAD_JOB)
-            return ok(op, self._run(op, a, job, session))
+            try:
+                return ok(op, self._run(op, a, job, session))
+            except ApiError as exc:
+                if op == "tell" and exc.status == 409:
+                    raise Refusal(TELL_BLOCKED) from None
+                raise
         except Refusal as exc:
             return refuse(str(exc))
         except ApiError as exc:
