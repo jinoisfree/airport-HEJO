@@ -194,22 +194,40 @@ def test_provider_missing(setup, result):
     assert state["state"] == "provider_missing" and state["guide_url"] == GUIDE_PROVIDER
 
 
-def test_isolation_unavailable(setup):
+def test_helper_absence_never_isolation_unavailable(setup):
+    # U10: 새 개발 작업은 Paseo 세션을 그대로 쓰므로 격리 실행 도구가 없어도 준비 실패가 아니다.
     setup.install()
     setup.helper.unlink()
-    assert setup.state()["state"] == "isolation_unavailable"
+    assert setup.state()["state"] == "ready"
     real = setup.tmp / "real-helper"
     real.write_text("#!/bin/sh\n")
     setup.helper.symlink_to(real)
     assert setup.discovery().helper() is None
-    assert setup.state()["state"] == "isolation_unavailable"
+    assert setup.state()["state"] == "ready"
     setup.environ["HEJO_STUDIO_HELPER"] = "relative/HejoStudioHelper"
-    assert setup.state()["state"] == "isolation_unavailable"
+    assert setup.discovery().helper() is None
+    assert setup.state()["state"] == "ready"
     setup.environ["HEJO_STUDIO_HELPER"] = str(setup.tmp)               # 폴더
-    assert setup.state()["state"] == "isolation_unavailable"
+    assert setup.discovery().helper() is None
+    assert setup.state()["state"] == "ready"
     setup.environ["HEJO_STUDIO_HELPER"] = str(real)
     assert setup.discovery().helper() == str(real)
     assert setup.state()["state"] == "ready"
+    # 이전 서버 값은 표에 남아 그대로 그릴 수 있다.
+    assert "isolation_unavailable" in STATES
+
+
+@pytest.mark.parametrize("helper", [True, False])
+@pytest.mark.parametrize("targets", [{"tool": object()}, {}])
+@pytest.mark.parametrize("result", [[dict(id="opus")], [], PaseoUnavailable("x", code="auth"),
+                                    PaseoUnavailable("x", code="unsupported")])
+def test_readiness_never_isolation_unavailable(setup, helper, targets, result):
+    setup.install()
+    if not helper:
+        setup.helper.unlink()
+    setup.targets = targets
+    setup.result = result
+    assert setup.state()["state"] != "isolation_unavailable"
 
 
 @pytest.mark.parametrize("targets", [{}, None, RuntimeError("policy file broken")])

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 모양을 미리 알 수 없는 JSON 값(오류 `details` 등)을 담는 값 타입.
-public enum JSONValue: Sendable, Equatable, Codable {
+public enum JSONValue: Sendable, Hashable, Codable {
     case null
     case bool(Bool)
     case number(Double)

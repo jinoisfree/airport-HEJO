@@ -34,4 +34,27 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
         try await server().control(command, requestID: requestID, job: job)
     }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await server().create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                  title: title, prompt: prompt, model: model, reasoning: reasoning, access: access)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, access: access)
+    }
+    func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob {
+        try await server().setAccess(requestID: requestID, job: job, access: access)
+    }
+    func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
+        try await server().approveScope(requestID: requestID, job: job)
+    }
+    func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult) {
+        try await server().flow(requestID: requestID, job: job, action: action, input: input)
+    }
+    func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
+        try await server().flowOptions(job: job, what: what, provider: provider)
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
+        try await server().answer(requestID: requestID, job: job, questionID: questionID, answers: answers, actionID: actionID)
+    }
 }

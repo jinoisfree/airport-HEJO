@@ -32,6 +32,42 @@ actor FakeStudioSessionClient: StudioSessionClient {
         var beneficiary: String? = nil
         var target: String? = nil
         var access: String? = nil
+        var revision: Int? = nil
+        var action: String? = nil
+        var input: [String: JSONValue]? = nil
+        var what: String? = nil
+        var provider: String? = nil
+        var questionID: String? = nil
+        var answers: [String: String]? = nil
+        var actionID: String? = nil
+    }
+
+    /// flow 명령의 result. 차례로 한 번씩 쓴다(job은 script("flow", …)).
+    private var flowResults: [StudioDevFlowResult] = []
+    private var options: [Result<StudioDevFlowOptions, any Error>] = []
+    func scriptFlowResult(_ result: StudioDevFlowResult) { flowResults.append(result) }
+    func scriptOptions(_ result: Result<StudioDevFlowOptions, any Error>) { options.append(result) }
+
+    func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult) {
+        calls.append(Call(command: "flow", requestID: requestID, jobID: job.jobID, revision: job.revision, action: action, input: input))
+        await pass("flow")
+        let updated = try next("flow")
+        let result = flowResults.isEmpty ? StudioFixture.flowResult(ok: true, detail: "") : flowResults.removeFirst()
+        return (updated, result)
+    }
+
+    func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
+        calls.append(Call(command: "flow_options", jobID: job.jobID, what: what, provider: provider))
+        await pass("flow_options")
+        guard !options.isEmpty else { throw HejoError.http(status: 500, ServerMessage()) }
+        return try options.removeFirst().get()
+    }
+
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
+        calls.append(Call(command: "question", requestID: requestID, jobID: job.jobID, revision: job.revision,
+                          questionID: questionID, answers: answers, actionID: actionID))
+        await pass("question")
+        return try next("question")
     }
 
     private(set) var calls: [Call] = []
@@ -225,6 +261,58 @@ enum StudioFixture {
                          generation: String = "gen-1") -> StudioDevScope {
         StudioDevScope(state: "approved", files: files, reason: "엑셀 분석 도구와 시험", generation: generation,
                        proposalSHA256: String(repeating: "e", count: 64), problem: nil)
+    }
+
+    // MARK: Paseo 작업(runtime paseo)
+
+    static let paseoCapabilities = ["status", "message", "pause", "cancel", "compact", "prepare_push", "flow", "flow_options", "question"]
+
+    /// 계약 예시(studio-jobs-post-status-flow.json) 모양의 흐름. 값은 시험용 합성 값이다.
+    static func flowObject(status: String = "active", detail: String = "첫 작업을 기다리고 있습니다.") -> [String: Any] {
+        ["workflow_id": "wf-1", "contract": 12, "mode": "undecided", "method": NSNull(), "phase": "plan",
+         "status": status, "progress": "active", "detail": detail, "brainstorm": false, "federation_available": true,
+         "start": ["scope": "엑셀 분석", "wait": [String](), "choice": NSNull()] as [String: Any],
+         "selection": NSNull(), "held": NSNull(), "plan_review": NSNull(), "review_selection": NSNull(),
+         "follow_up": NSNull(), "push_state": NSNull()]
+    }
+
+    static func question(_ id: String = "q-1", kind: String = "question") -> [String: Any] {
+        ["id": id, "kind": kind, "title": "확인이 필요해요",
+         "questions": kind == "question" ? [["question": "어느 시트를 분석할까요?", "header": "시트", "multi_select": false,
+                                             "options": [["label": "첫 시트", "description": NSNull()]]] as [String: Any]] : [],
+         "actions": kind == "question" ? [] : [["id": "allow", "label": "허용", "behavior": "allow"]]]
+    }
+
+    /// Paseo 작업. flow가 nil이면 흐름 플러그인이 없는 서버(flow_note가 있을 수 있다)다.
+    static func paseo(_ id: String, revision: Int = 0, title: String? = nil, state: String = "waiting", busy: Bool = false,
+                      completed: Bool = false, capabilities: [String] = paseoCapabilities,
+                      flow: [String: Any]? = flowObject(), flowNote: String? = nil,
+                      questions: [[String: Any]] = []) -> StudioDevJob {
+        let base = job(id, revision: revision, title: title, state: state, busy: busy, completed: completed,
+                       capabilities: capabilities, mode: "develop", access: "approve", scope: nil)
+        // swiftlint:disable force_try force_cast
+        var object = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(base)) as! [String: Any]
+        object["runtime"] = "paseo"
+        object["flow"] = flow ?? NSNull()
+        object["flow_note"] = flowNote ?? NSNull()
+        object["questions"] = questions
+        return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
+        // swiftlint:enable force_try force_cast
+    }
+
+    static func flowResult(ok: Bool, detail: String) -> StudioDevFlowResult {
+        // swiftlint:disable:next force_try
+        try! JSONDecoder().decode(StudioDevFlowResult.self, from: JSONSerialization.data(withJSONObject: ["ok": ok, "detail": detail]))
+    }
+
+    static func card(_ kind: String, id: String = "card-1") -> StudioDevCard { StudioDevCard(kind: kind, id: id, data: [:]) }
+
+    static func richStatus(_ job: StudioDevJob, _ items: [StudioDevTimelineItem]) -> StudioDevStatus {
+        // swiftlint:disable:next force_try
+        try! JSONDecoder().decode(StudioDevStatus.self, from: JSONSerialization.data(withJSONObject: [
+            "job": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(job)),
+            "timeline": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(items)),
+            "changes": ["files": [String](), "commits": [String]()]]))
     }
 
     static let lost: any Error = URLError(.networkConnectionLost)

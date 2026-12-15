@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from ...constants import PROFILE_NAME_PATTERN
@@ -11,12 +12,34 @@ from ..service import NAME, matches
 
 TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
-            "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply")
+            "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
+            "flow", "flow_options", "question")
 STATES = ("queued", "running", "waiting", "paused", "completed", "cancelled", "failed", "unknown")
 ACCESS = ("approve", "auto")
 TEXT_LIMIT = 32768
 TITLE_LIMIT = 200
 APPLY_FILES = 64
+INPUT_BYTES = 32 * 1024
+# Paseo 개발 흐름 명령과 플러그인 호출. 이 밖의 플러그인 호출(푸시 실행·조정 답변 등)은 이 명령으로 보낼 수 없다.
+FLOW_ACTIONS = {
+    "select_mode": "workflow.select-mode",
+    "begin_development": "workflow.begin-development",
+    "select_placement": "workflow.select-placement",
+    "select_executor": "workflow.select-executor",
+    "select_plan_review": "workflow.select-plan-review",
+    "follow_up": "workflow.follow-up-action",
+    "control": "workflow.control",
+    "cancel_reservation": "workflow.cancel-implementation-reservation",
+}
+CONTROL_ACTIONS = ("pause", "resume", "general", "resend", "retry_compaction", "abandon", "resend_anyway",
+                   "accept_result", "answer_executor", "accept_plan_response", "replan")
+# 서버가 채우거나(id, requestId, version) 이 명령으로 줄 수 없는(approved) 입력 키.
+FORBIDDEN_INPUT = ("id", "requestId", "version", "approved")
+_START_KEYS = {"method", "build", "model", "review", "placement", "scope"}
+FLOW_OPTIONS = ("models", "review_options")
+PROVIDERS = ("claude", "codex")
+# Paseo 개발 흐름 명령. capabilities 판정 대신 runtime·흐름·대기 요청으로 판정한다(흐름 유무는 서비스가 본다).
+FLOW_COMMANDS = ("flow", "flow_options", "question")
 
 _CONTROL = {"command", "request_id", "job_id", "revision"}
 # 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
@@ -34,6 +57,9 @@ _FIELDS = {
     "seed": ({"command", "job_id", "generation"}, set()),
     "caller": ({"command", "job_id", "generation", "session", "tool_use_id"}, set()),
     "apply": ({"command", "request_id", "job_id", "generation", "files"}, set()),
+    "flow": (_CONTROL | {"action", "input"}, set()),
+    "flow_options": ({"command", "job_id", "what"}, {"provider"}),
+    "question": (_CONTROL | {"question_id"}, {"answers", "action_id"}),
     "push": (set(PUSH_FIELDS), set()),
 }
 # 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
@@ -67,7 +93,7 @@ _CHAT_BY_STATE = {
     "unknown": ("status", "cancel"),
 }
 # 정책 파일에서 대상이 빠져도 볼 수 있는 읽기 명령.
-_READ_ONLY = {"status", "recheck"}
+_READ_ONLY = {"status", "recheck", "flow_options"}
 
 
 @dataclass(frozen=True)
@@ -77,14 +103,24 @@ class Caller:
 
 
 def capabilities(job: dict) -> list[str]:
-    """job은 저장 행에 화면 상태(state)를 더한 내부 사전이다."""
+    """job은 저장 행에 화면 상태(state)를 더한 내부 사전이다.
+
+    runtime paseo 작업은 화면 사전에 flow(계약 flow 객체 또는 None)와 questions(대기 요청 목록)가 있으면
+    flow·flow_options(흐름이 있을 때)와 question(대기 요청이 있을 때)을 뒤에 더한다.
+    """
     if job.get("mode") == "chat":
         return list(_CHAT_BY_STATE.get(job["state"], ("status",)))
     if job.get("push_state") == "unknown":
         return [] if job.get("pushing") else ["status", "recheck"]
     if job.get("session") is None and job["state"] not in ("completed", "cancelled"):
         return ["status", "cancel"]
-    return list(_BY_STATE.get(job["state"], ("status",)))
+    result = list(_BY_STATE.get(job["state"], ("status",)))
+    if job.get("runtime") == "paseo" and job["state"] not in ("completed", "cancelled"):
+        if job.get("flow") is not None:
+            result += ["flow", "flow_options"]
+        if job.get("questions"):
+            result.append("question")
+    return result
 
 
 def _optional(value, pattern):
@@ -136,6 +172,52 @@ def _shape(command: str, body: dict) -> None:
             require(isinstance(item["path"], str) and isinstance(item["content"], str))
             require(matches(item["sha256"], r"[a-f0-9]{64}"))
         require(len({item["path"] for item in files}) == len(files))
+    if command == "flow":
+        _flow_input(body["action"], body["input"])
+    if command == "flow_options":
+        require(body["what"] in FLOW_OPTIONS)
+        require("provider" not in body or (body["what"] == "models" and body["provider"] in PROVIDERS))
+    if command == "question":
+        require(matches(body["question_id"], _TOOL_USE))
+        require(("answers" in body) != ("action_id" in body))
+        if "action_id" in body:
+            require(matches(body["action_id"], _TOOL_USE))
+        else:
+            answers = body["answers"]
+            require(isinstance(answers, dict) and answers and _size(answers) <= INPUT_BYTES)
+            require(all(isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in answers.items()))
+
+
+def _size(value) -> int:
+    try:
+        return len(json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode())
+    except (TypeError, ValueError):
+        return INPUT_BYTES + 1
+
+
+def _worker(value) -> bool:
+    if value is None:
+        return True
+    return (isinstance(value, dict) and set(value) <= {"provider", "model", "thinking"}
+            and value.get("provider") in PROVIDERS and isinstance(value.get("model"), str) and value["model"].strip()
+            and isinstance(value.get("thinking", ""), str))
+
+
+def _flow_input(action, value) -> None:
+    """flow 명령 입력. 키 이름은 플러그인 호출 입력 그대로이고 서버가 채우는 키·승인 키는 422다.
+    세부 조합 규칙(단독개발이면 build·model·review 없음 등)은 플러그인이 다시 판정한다."""
+    require(action in FLOW_ACTIONS and isinstance(value, dict) and _size(value) <= INPUT_BYTES)
+    require(not any(key in value for key in FORBIDDEN_INPUT))
+    if action == "select_mode":
+        require(value == {"mode": "brainstorm"})
+    elif action == "begin_development":
+        require(set(value) == _START_KEYS)
+        require(value["method"] in ("solo", "parallel", "cross") and value["build"] in (None, "single", "parallel"))
+        require(_worker(value["model"]) and _worker(value["review"]) and value["placement"] in ("worktree", "wait"))
+        require(isinstance(value["scope"], str) and value["scope"].strip() and len(value["scope"]) <= 16000)
+    elif action == "control":
+        require(set(value) <= {"action", "message"} and value.get("action") in CONTROL_ACTIONS)
+        require(isinstance(value.get("message", ""), str))
 
 
 def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict, *,
@@ -165,8 +247,11 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     require(job["developer"] in caller.profiles, 403)
     chat = job.get("mode") == "chat"
     if command in SCOPE_COMMANDS:
-        # 대화 모드에는 개발 세션·작업 사본이 없다.
-        require(not chat, 409)
+        # 대화 모드에는 개발 세션·작업 사본이 없다. Paseo 세션을 그대로 쓰는 작업은 파일 범위·격리 실행이 없다.
+        require(not chat and job.get("runtime") != "paseo", 409)
+    if command in FLOW_COMMANDS:
+        # 개발 흐름은 runtime paseo 작업에만 있다(대화 모드·이전 격리 실행 작업은 409).
+        require(not chat and job.get("runtime") == "paseo", 409)
     if command == "push":
         require(not chat, 409)
         require(body["target"] == job["target"], 403)
@@ -185,5 +270,10 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         require(job["state"] not in _SCOPE_BLOCKED[command], 409)
         if command == "approve_scope":
             require(job.get("session") is not None, 409)
+        return
+    if command in FLOW_COMMANDS:
+        # 흐름 유무(409)와 대기 요청(409)은 서비스가 연결부에서 읽어 판정한다.
+        require(job.get("session") is not None and job["state"] not in ("completed", "cancelled")
+                and job.get("push_state") != "unknown" and not job.get("pushing"), 409)
         return
     require(command in capabilities(job), 409)

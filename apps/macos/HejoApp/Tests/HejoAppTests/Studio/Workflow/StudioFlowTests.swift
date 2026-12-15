@@ -1,0 +1,384 @@
+import AppKit
+import Foundation
+import HejoCore
+import SwiftUI
+import Testing
+@testable import HejoApp
+
+/// 호출을 기록하는 가짜 조작 경계. 네트워크·키체인을 쓰지 않는다.
+@MainActor
+final class FakeFlowActions: StudioFlowActions {
+    var flows: [(action: String, input: [String: JSONValue])] = []
+    var options: [(what: String, provider: String?)] = []
+    var answers: [(id: String, answers: [String: String]?, action: String?)] = []
+    var pushOpened = 0
+    var result: StudioDevFlowResult? = FlowFixture.decode(StudioDevFlowResult.self, #"{"ok":true,"detail":"처리했습니다."}"#)
+    var models: [String: StudioDevFlowOptions] = [:]
+    var reviewOptions: StudioDevFlowOptions?
+
+    func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult? {
+        flows.append((action, input)); return result
+    }
+    func flowOptions(what: String, provider: String?) async -> StudioDevFlowOptions? {
+        options.append((what, provider))
+        return what == "models" ? models[provider ?? ""] : reviewOptions
+    }
+    func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool {
+        self.answers.append((questionID, answers, actionID)); return true
+    }
+    func openPushReview() { pushOpened += 1 }
+}
+
+enum FlowFixture {
+    static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
+        // swiftlint:disable:next force_try
+        try! JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    static func flow(contract: Int = 12, mode: String = "undecided", method: String? = nil, status: String = "active",
+                     progress: String = "active", brainstorm: Bool = false, wait: [String] = [], choice: String = "null",
+                     held: String = "null", planReview: String = "null", reviewSelection: String = "null",
+                     followUp: String = "null", pushState: String? = nil) -> StudioDevFlow {
+        let method = method.map { "\"\($0)\"" } ?? "null"
+        let push = pushState.map { "\"\($0)\"" } ?? "null"
+        let waitJSON = String(decoding: try! JSONEncoder().encode(wait), as: UTF8.self)
+        return decode(StudioDevFlow.self, """
+        {"workflow_id":"wf_example_1","contract":\(contract),"mode":"\(mode)","method":\(method),"phase":"plan",
+         "status":"\(status)","progress":"\(progress)","detail":"첫 작업을 기다리고 있습니다.","brainstorm":\(brainstorm),
+         "federation_available":true,"start":{"scope":"엑셀 파일을 분석하는 도구를 만들어 줘","wait":\(waitJSON),"choice":\(choice)},
+         "selection":null,"held":\(held),"plan_review":\(planReview),"review_selection":\(reviewSelection),
+         "follow_up":\(followUp),"push_state":\(push)}
+        """)
+    }
+
+    static func job(_ flow: StudioDevFlow?) -> StudioDevJob {
+        let flowJSON = flow.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
+        return decode(StudioDevJob.self, """
+        {"job_id":"job_example_1","request_id":"req_example_1","revision":1,"developer":"dev","beneficiary":"helper",
+         "target":"tool","title":"엑셀 분석 도구","preview":"미리보기","state":"waiting","busy":false,"completed":false,
+         "capabilities":["status","flow","flow_options","question"],"model":"claude-model-example","reasoning":null,"models":[],
+         "usage":null,"session":"ses_example_1","workflow":"wf_example_1","conflict":null,"mode":"develop","topic_id":null,
+         "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],"updated_at":"2026-01-01T00:00:00Z"}
+        """)
+    }
+
+    static let model = decode(StudioDevFlowModel.self, """
+    {"id":"model-example","label":"Model Example","is_default":true,
+     "thinking":[{"id":"low","label":"Low","is_default":false},{"id":"medium","label":"Medium","is_default":true}]}
+    """)
+    static let plain = decode(StudioDevFlowModel.self, #"{"id":"plain","label":"Plain","is_default":false,"thinking":[]}"#)
+    static func catalog(_ provider: String) -> StudioFlowCatalog { StudioFlowCatalog(provider: provider, models: [model, plain], error: nil) }
+    static let reviews = decode([StudioDevReviewProvider].self, """
+    [{"provider":"codex","mode":"read-only","reason":null,"models":[{"id":"rev","label":"Rev","is_default":true,
+      "thinking":[{"id":"high","label":"High","is_default":true}]}]},
+     {"provider":"claude","mode":"default","reason":"읽기 전용 권한 모드가 아닙니다.","models":[]}]
+    """)
+}
+
+@MainActor
+@Suite struct StudioWorkflowLogicTests {
+    typealias F = FlowFixture
+
+    @Test func soloInputHasNoWorkersAndWaitPlacement() {
+        var draft = StudioStartDraft(scope: "  엑셀 도구  ")
+        #expect(draft.input(nil, nil) == nil)
+        #expect(draft.missing(nil, nil) == ["진행 방식"])
+        draft.choose("solo")
+        let input = draft.input(nil, nil)
+        #expect(input == ["method": .string("solo"), "build": .null, "model": .null, "review": .null,
+                          "placement": .string("wait"), "scope": .string("엑셀 도구")])
+        #expect(input?.keys.contains("id") == false && input?.keys.contains("requestId") == false && input?.keys.contains("version") == false)
+    }
+
+    @Test func emptyOrLongScopeBlocksStart() {
+        var draft = StudioStartDraft(scope: "   ")
+        draft.choose("solo")
+        #expect(draft.input(nil, nil) == nil)
+        #expect(draft.missing(nil, nil) == ["요청 범위"])
+        draft.scope = String(repeating: "가", count: 16001)
+        #expect(draft.scopeTooLong && draft.input(nil, nil) == nil)
+    }
+
+    @Test func parallelNeedsModelOfChosenProductAndReviewDecision() {
+        var draft = StudioStartDraft(scope: "범위")
+        draft.choose("parallel")
+        #expect(draft.missing(nil, nil) == ["구현 제품", "구현 모델", "검증"])
+        draft.chooseProvider("claude")
+        draft.model = StudioModelDraft(provider: "claude", model: "model-example", thinking: nil)
+        // 다른 제품의 목록이면 모델이 유효하지 않다.
+        #expect(!draft.modelValid(F.catalog("codex")))
+        #expect(!draft.modelValid(F.catalog("claude")))      // 추론 미선택
+        draft.model?.thinking = "medium"
+        #expect(draft.modelValid(F.catalog("claude")))
+        #expect(draft.missing(F.catalog("claude"), F.reviews) == ["검증"])
+        draft.review.enabled = false
+        let input = draft.input(F.catalog("claude"), F.reviews)
+        #expect(input?["method"] == .string("parallel"))
+        #expect(input?["build"] == .null)
+        #expect(input?["model"] == .object(["provider": .string("claude"), "model": .string("model-example"), "thinking": .string("medium")]))
+        #expect(input?["review"] == .null)
+        #expect(input?["placement"] == .string("wait"))
+    }
+
+    @Test func crossNeedsBuildModelAndPlacementAndCarriesReview() {
+        var draft = StudioStartDraft(scope: "범위")
+        draft.choose("cross")
+        draft.chooseProvider("codex")
+        draft.model = StudioModelDraft(provider: "codex", model: "plain", thinking: "")
+        draft.review = StudioReviewDraft(enabled: true, provider: "codex", model: "rev", thinking: "high")
+        let catalog = F.catalog("codex")
+        #expect(draft.missing(catalog, F.reviews) == ["구현 방식", "다른 작업과 겹칠 때"])
+        #expect(draft.input(catalog, F.reviews) == nil)
+        draft.build = "parallel"
+        #expect(draft.before(catalog, F.reviews) && !draft.ready(catalog, F.reviews))
+        draft.placement = "worktree"
+        let input = draft.input(catalog, F.reviews)
+        #expect(input?["build"] == .string("parallel"))
+        #expect(input?["model"] == .object(["provider": .string("codex"), "model": .string("plain"), "thinking": .string("")]))
+        #expect(input?["review"] == .object(["provider": .string("codex"), "model": .string("rev"), "thinking": .string("high")]))
+        #expect(input?["placement"] == .string("worktree"))
+    }
+
+    @Test func reviewModelMustBeListedAndProviderEnabled() {
+        var review = StudioReviewDraft(enabled: true, provider: "claude", model: "rev", thinking: "high")
+        #expect(!review.complete(F.reviews))                 // 꺼진 제품
+        review.provider = "codex"
+        #expect(review.complete(F.reviews))
+        review.thinking = "none"
+        #expect(!review.complete(F.reviews))
+        #expect(StudioReviewDraft.available(F.reviews))
+        #expect(!StudioReviewDraft.available([]))
+        #expect(StudioReviewDraft(enabled: false).complete(nil))
+    }
+
+    @Test func newMethodClearsChoicesButKeepsScope() {
+        var draft = StudioStartDraft(scope: "범위")
+        draft.choose("cross"); draft.build = "single"; draft.chooseProvider("codex"); draft.placement = "wait"
+        draft.choose("solo")
+        #expect(draft.build == nil && draft.provider == nil && draft.placement == nil && draft.scope == "범위")
+    }
+
+    @Test func thinkingChoicesMirrorPlugin() {
+        #expect(StudioFlowThinkingOptions.choices(F.plain) == [.init(id: "", label: "추론 없음", isDefault: true)])
+        #expect(StudioFlowThinkingOptions.choices(F.model).map(\.label) == ["Low", "Medium (기본)"])
+        #expect(StudioFlowThinkingOptions.defaultID(F.model) == "medium")
+        #expect(StudioFlowThinkingOptions.choices(nil).isEmpty)
+    }
+
+    @Test func labels() {
+        let cross = StudioDevFlowChoice(method: "cross", build: "parallel", model: nil, review: nil, placement: "wait")
+        #expect(StudioFlowNames.choiceLabel(cross) == "교차개발 · 병렬모델구현")
+        #expect(StudioFlowNames.workerLabel(StudioDevWorker(provider: "claude", model: "", thinking: nil)) == "Claude Code · 현재 모델 · 모델 기본값")
+        #expect(StudioFlowNames.methodLabel(F.flow()) == "방식 미정")
+        #expect(StudioFlowNames.methodLabel(F.flow(brainstorm: true)) == "브레인스토밍")
+        #expect(StudioFlowNames.methodLabel(F.flow(mode: "federated", method: "parallel")) == "병렬개발")
+        #expect(StudioFlowNames.statusLine(F.flow()) == "방식 미정 · 방식 선택 전 · 첫 작업을 기다리고 있습니다.")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", status: "needs_input")) == "답변 필요")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated", progress: "pushed")) == "푸시 완료")
+        #expect(StudioFlowNames.stateLabel(F.flow(mode: "federated")) == "기획·설계")
+        #expect(StudioStartDraft.guessProvider(model: "claude-model-example") == "claude")
+        #expect(StudioStartDraft.guessProvider(model: "unknown") == nil)
+    }
+
+    @Test func planReviewDecisionsAndProgress() {
+        let choice = StudioDevFlowChoice(method: "cross", build: "single",
+                                         model: StudioDevWorker(provider: "codex", model: "m", thinking: "low"),
+                                         review: StudioDevWorker(provider: "claude", model: "r", thinking: "high"), placement: "wait")
+        let reviewing = F.flow(mode: "federated", method: "cross", held: #"{"id":3,"summary":"계획"}"#,
+                               planReview: #"{"stage":"reviewing","round":1,"max_rounds":20,"verdict":null,"outcome":null,"error":null}"#)
+        #expect(StudioPlanReviewLogic.skippable(reviewing, choice: choice))
+        #expect(!StudioPlanReviewLogic.limit(reviewing))
+        #expect(StudioPlanReviewLogic.progress(reviewing.planReview!, selection: nil, hasPlan: true)
+                == "검증 1/20회 · 검증 중 · 판정: 아직 없음\n최종 결과: 아직 없음")
+        #expect(StudioPlanReviewLogic.input(kind: "extra", held: reviewing.held)
+                == ["enabled": .bool(true), "extra": .bool(true), "holdId": .number(3)])
+        let passed = F.flow(mode: "federated", method: "cross",
+                            planReview: #"{"stage":"passed","round":2,"max_rounds":20,"verdict":"APPROVED","outcome":"passed","error":null}"#)
+        #expect(!StudioPlanReviewLogic.skippable(passed, choice: choice))
+        let solo = StudioDevFlowChoice(method: "solo", build: nil, model: nil, review: nil, placement: "wait")
+        #expect(StudioPlanReviewLogic.review(reviewing, choice: solo) == nil)
+    }
+
+    @Test func executorInputForStartCard() {
+        let flow = F.flow(contract: 8, mode: "federated", held: #"{"id":2,"summary":"계획"}"#)
+        var draft = StudioExecutorDraft(selection: nil, reviewSelection: nil)
+        #expect(draft.provider == "codex")
+        #expect(draft.chooses(flow, reviews: F.reviews) == ["계획 검증 받을지", "구현 모델", "다른 작업과 겹칠 때 방법"])
+        draft.model = "plain"; draft.thinking = ""; draft.placement = "wait"; draft.review.enabled = false
+        #expect(draft.chooses(flow, reviews: F.reviews).isEmpty)
+        #expect(draft.input(flow) == ["provider": .string("codex"), "model": .string("plain"), "thinking": .string(""),
+                                      "holdId": .number(2), "start": .bool(true), "placement": .string("wait"),
+                                      "review": .object(["enabled": .bool(false)])])
+        #expect(draft.input(flow, unverified: true)["unverified"] == .bool(true))
+    }
+
+    @Test func followUpButtonsAndInput() {
+        let flow = F.flow(mode: "federated", status: "needs_input", followUp: """
+        {"generation":2,"stage":"scope","round":1,"max_rounds":5,"hash":"abcdef0123456789","reason":"범위가 바뀜","action":"",
+         "step":1,"steps":["재검토 요청 저장","검토자 수신","계획 보완 중","통과 기록","구현 담당 수신"],
+         "waiting":true,"skippable":false,"renewable":true,"blocked_verdict":false}
+        """)
+        let pin = StudioFollowUpPin(data: ["generation": .number(2), "stage": .string("scope"), "hash": .string("abcdef0123456789")])!
+        #expect(pin.matches(flow.followUp))
+        #expect(StudioFollowUpLogic.result(flow, pin: pin) == nil)
+        #expect(StudioFollowUpLogic.buttons(flow.followUp!).map(\.action) == ["approve", "reject", "retry", "renew", "cancel"])
+        #expect(StudioFollowUpLogic.title(flow.followUp!) == "후속 계획 검토 · 세대 2 · 1/5회 · abcdef012345")
+        #expect(StudioFollowUpLogic.input(action: "approve", pin: pin)
+                == ["action": .string("approve"),
+                    "expect": .object(["generation": .number(2), "stage": .string("scope"), "hash": .string("abcdef0123456789")])])
+        let old = StudioFollowUpPin(data: ["generation": .number(1), "stage": .string("limit"), "hash": .string("x")])
+        #expect(StudioFollowUpLogic.result(flow, pin: old) == "이 카드의 대기는 끝났습니다(현재 세대 2). 최신 카드나 자동 작업 화면에서 확인하세요.")
+        #expect(StudioFollowUpLogic.result(F.flow(), pin: pin) == "후속 계획 검토가 끝났습니다.")
+        #expect(StudioFollowUpLogic.result(nil, pin: pin) == "작업을 찾을 수 없습니다.")
+        #expect(StudioFollowUpPin(data: [:]) == nil)
+    }
+
+    @Test func reportGeneralAndPlacementData() {
+        let report = StudioFlowReport(data: ["status": .string("result"), "summary": .string("요약"), "next": .string("다음"),
+                                             "checks": .array([.string("a"), .string("b"), .string("c"), .string("d")])])
+        #expect(report.label == "실행 결과 · 검토 대기")
+        #expect(report.checksPreview == "검증 4건\na\nb\nc\n나머지 검증은 상세에서 확인")
+        let empty = StudioFlowReport(data: ["checks": .number(1)])
+        #expect(empty.label == "안내" && empty.checks.isEmpty && empty.checksPreview == nil)
+        let general = StudioGeneralAgentCard(data: [
+            "choice": .object(["provider": .string("codex"), "model": .string("m"), "thinking": .string("low")]),
+            "message": .string("일반개발로 진행합니다."),
+        ])
+        #expect(general.lines == ["일반개발 · Codex · m · low"])
+        #expect(StudioPlacementCard(data: ["number": .number(7), "title": .string("앞 작업")]).head == "#7")
+        #expect(StudioPlacementCard(data: [:]).number == nil)
+    }
+
+    @Test func questionAnswersMapQuestionToLabels() {
+        let questions = F.decode([StudioDevQuestion].self, """
+        [{"question":"어떤 형식?","header":"형식","multi_select":false,"options":[{"label":"CSV","description":null},{"label":"XLSX","description":"엑셀"}]},
+         {"question":"무엇을 포함?","header":null,"multi_select":true,"options":[{"label":"합계","description":null},{"label":"평균","description":null}]}]
+        """)
+        var draft = StudioQuestionDraft(count: 2)
+        #expect(draft.answers(questions) == nil)
+        draft.toggle(0, label: "CSV", multi: false)
+        draft.toggle(0, label: "XLSX", multi: false)
+        draft.toggle(1, label: "평균", multi: true)
+        draft.toggle(1, label: "합계", multi: true)
+        #expect(draft.answers(questions) == ["어떤 형식?": "XLSX", "무엇을 포함?": "합계, 평균"])
+        draft.toggle(0, label: StudioQuestionDraft.otherLabel, multi: false)
+        #expect(draft.answers(questions) == nil)            // 기타를 골랐는데 글이 없다
+        draft.other[0] = " JSON "
+        #expect(draft.answers(questions)?["어떤 형식?"] == "JSON")
+    }
+}
+
+@MainActor
+@Suite struct StudioWorkflowCommandTests {
+    typealias F = FlowFixture
+
+    @Test func brainstormUsesSelectMode() async {
+        let fake = FakeFlowActions()
+        _ = await StudioFlowCommands.brainstorm(fake)
+        #expect(fake.flows.count == 1)
+        #expect(fake.flows[0].action == "select_mode" && fake.flows[0].input == ["mode": .string("brainstorm")])
+    }
+
+    @Test func beginAndPlacementAndFollowUpSendAllowlistedActions() async {
+        let fake = FakeFlowActions()
+        var draft = StudioStartDraft(scope: "범위")
+        draft.choose("solo")
+        _ = await StudioFlowCommands.begin(draft.input(nil, nil)!, fake)
+        _ = await StudioFlowCommands.placement("worktree", fake)
+        _ = await StudioFlowCommands.planReview("skip", held: nil, fake)
+        let pin = StudioFollowUpPin(data: ["generation": .number(1), "stage": .string("limit"), "hash": .string("h")])!
+        _ = await StudioFlowCommands.followUp("extra", pin: pin, fake)
+        #expect(fake.flows.map(\.action) == ["begin_development", "select_placement", "select_plan_review", "follow_up"])
+        #expect(fake.flows[1].input == ["placement": .string("worktree")])
+        #expect(fake.flows[2].input == ["enabled": .bool(true), "skip": .bool(true)])
+        let forbidden: Set<String> = ["id", "requestId", "version", "approved"]
+        #expect(fake.flows.allSatisfy { Set($0.input.keys).isDisjoint(with: forbidden) })
+    }
+
+    @Test func pushCardOnlyOpensReview() {
+        let fake = FakeFlowActions()
+        StudioFlowCommands.openPush(fake)
+        #expect(fake.pushOpened == 1 && fake.flows.isEmpty)
+    }
+
+    @Test func modelOptionsAreReadLazilyPerProvider() async {
+        let fake = FakeFlowActions()
+        fake.models["claude"] = F.decode(StudioDevFlowOptions.self, """
+        {"models":[{"id":"model-example","label":"Model Example","is_default":true,"thinking":[]}],"error":null}
+        """)
+        let catalog = await StudioFlowCommands.models("claude", fake)
+        #expect(catalog.ready && catalog.provider == "claude")
+        let missing = await StudioFlowCommands.models("codex", fake)
+        #expect(!missing.ready && missing.error != nil)
+        _ = await StudioFlowCommands.reviewOptions(fake)
+        #expect(fake.options.map(\.what) == ["models", "models", "review_options"])
+        #expect(fake.options.map(\.provider) == ["claude", "codex", nil])
+    }
+
+    @Test func questionAnswersAndActions() async {
+        let fake = FakeFlowActions()
+        let request = F.decode(StudioDevQuestionRequest.self, """
+        {"id":"q1","kind":"question","title":"질문","questions":[{"question":"어떤 형식?","header":null,"multi_select":false,
+          "options":[{"label":"CSV","description":null}]}],"actions":[]}
+        """)
+        var draft = StudioQuestionDraft(count: 1)
+        #expect(await StudioFlowCommands.answer(request, draft: draft, fake) == false)   // 답이 없으면 보내지 않는다
+        draft.toggle(0, label: "CSV", multi: false)
+        #expect(await StudioFlowCommands.answer(request, draft: draft, fake))
+        let tool = F.decode(StudioDevQuestionRequest.self, """
+        {"id":"t1","kind":"tool","title":null,"questions":[],"actions":[{"id":"allow","label":"허용","behavior":"allow"},
+          {"id":"deny","label":"거부","behavior":"deny"}]}
+        """)
+        #expect(await StudioFlowCommands.act(tool, action: "deny", fake))
+        #expect(await StudioFlowCommands.act(tool, action: "other", fake) == false)
+        #expect(fake.answers.count == 2)
+        #expect(fake.answers[0].id == "q1" && fake.answers[0].answers == ["어떤 형식?": "CSV"] && fake.answers[0].action == nil)
+        #expect(fake.answers[1].id == "t1" && fake.answers[1].answers == nil && fake.answers[1].action == "deny")
+        #expect(StudioQuestionNames.title(tool) == "도구 사용 권한")
+    }
+}
+
+/// 카드가 어떤 kind·data에도 그려지는지(멈추지 않는지) 본다. 버튼을 누르지 않는다.
+@MainActor
+@Suite struct StudioWorkflowCardRenderTests {
+    typealias F = FlowFixture
+
+    private func render(_ view: some View) {
+        let host = NSHostingView(rootView: view.frame(width: 420))
+        host.frame = NSRect(x: 0, y: 0, width: 420, height: 800)
+        host.layoutSubtreeIfNeeded()
+        _ = host.fittingSize
+    }
+
+    @Test func everyKindRenders() {
+        let fake = FakeFlowActions()
+        let flows: [StudioDevFlow?] = [
+            nil, F.flow(), F.flow(brainstorm: true), F.flow(contract: 5), F.flow(wait: ["구현이 이미 시작됐습니다"]),
+            F.flow(mode: "general", method: "solo",
+                   choice: #"{"method":"solo","build":null,"model":null,"review":null,"placement":"wait"}"#),
+            F.flow(contract: 8, mode: "federated", planReview: #"{"stage":"limit","round":20,"max_rounds":20,"verdict":"BLOCKED","outcome":null,"error":null}"#),
+        ]
+        let cards: [StudioDevCard] = [
+            .init(kind: "mode-picker", id: "c1", data: [:]),
+            .init(kind: "executor-picker", id: "c2", data: [:]),
+            .init(kind: "placement-picker", id: "c3", data: ["number": .number(3), "title": .string("앞 작업")]),
+            .init(kind: "follow-up-wait", id: "c4", data: ["generation": .number(1), "stage": .string("limit"), "hash": .string("h")]),
+            .init(kind: "push-approval", id: "c5", data: [:]),
+            .init(kind: "general-agent", id: "c6", data: ["choice": .string("이상한 값"), "message": .null]),
+            .init(kind: "executor-coordination", id: "c7", data: [:]),
+            .init(kind: "report", id: "c8", data: ["status": .string("input"), "summary": .string("요약"), "next": .string("답해 주세요")]),
+            .init(kind: "unknown", id: "c9", data: ["plugin_kind": .string("future-card")]),
+            .init(kind: "brand-new-kind", id: "c10", data: ["x": .array([.null])]),
+        ]
+        for flow in flows {
+            let job = F.job(flow)
+            for card in cards { render(StudioFlowCardView(card: card, job: job, actions: fake)) }
+            if let flow { render(StudioFlowStatusLine(flow: flow)) }
+        }
+        let request = F.decode(StudioDevQuestionRequest.self, """
+        {"id":"q1","kind":"plan","title":null,"questions":[],"actions":[{"id":"allow","label":"승인","behavior":"allow"}]}
+        """)
+        render(StudioQuestionCardView(request: request, actions: fake))
+        #expect(fake.flows.isEmpty && fake.answers.isEmpty && fake.pushOpened == 0)   // 그리기만으로는 아무것도 보내지 않는다
+    }
+}

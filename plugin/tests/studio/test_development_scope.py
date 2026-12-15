@@ -117,11 +117,14 @@ def env(tmp_path, monkeypatch):
         raise AssertionError("pusher must not be called")
 
     def make(path=None):
-        return JobService(path or tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
-                          targets=lambda: dict(state.targets), inspect=lambda *a, **k: [],
-                          consent=lambda *a: False, pusher=pusher,
-                          guest_tool=lambda job: {"command": "guest-helper", "args": [], "env": {}},
-                          clock=lambda: state.clock[0])
+        service = JobService(path or tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
+                             targets=lambda: dict(state.targets), inspect=lambda *a, **k: [],
+                             consent=lambda *a: False, pusher=pusher,
+                             guest_tool=lambda job: {"command": "guest-helper", "args": [], "env": {}},
+                             clock=lambda: state.clock[0])
+        # 이 파일은 이전 격리 실행(runtime isolated) 작업의 판정을 시험한다. Paseo 세션 작업은 test_development_flow.py.
+        service.new_runtime = "isolated"
+        return service
 
     state.make = make
     state.service = make()

@@ -131,7 +131,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 203개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 207개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -532,6 +532,25 @@ let pluginCases: [String: ExampleCase] = [
         return .model(try await $0.applyStudioJob(requestID: "req_example_5", jobID: "job_example_1", generation: "gen_example_1",
             files: [StudioDevFile(path: "tools/excel/analyze.py", sha256: sha, content: content)]))
     },
+    "studio-jobs-post-status-flow.json": .plugin {
+        let status = try await $0.studioJobStatus(jobID: "job_example_1")
+        #expect(status.job.isPaseo && status.job.flow?.awaitsStart == true, "status-flow: 시작 카드 대기")
+        #expect(status.timeline.last?.card?.kind == "mode-picker", "status-flow: 마지막 항목은 개발 시작 카드")
+        return .model(status)
+    },
+    "studio-jobs-post-flow.json": .plugin {
+        let a = try await $0.studioJobFlow(requestID: "req_example_3", jobID: "job_example_1", revision: 1, action: "begin_development",
+            input: ["method": .string("solo"), "build": .null, "model": .null, "review": .null, "placement": .string("wait"),
+                    "scope": .string("엑셀 파일을 분석하는 도구를 만들어 줘")])
+        return .model(StudioFlowBody(job: a.job, result: a.result))
+    },
+    "studio-jobs-post-flow-options.json": .plugin {
+        .model(StudioFlowOptionsBody(options: try await $0.studioJobFlowOptions(jobID: "job_example_1", what: "models", provider: "claude")))
+    },
+    "studio-jobs-post-question.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.answerStudioJobQuestion(requestID: "req_example_4", jobID: "job_example_1", revision: 2,
+            questionID: "perm_example_1", answers: ["어느 시트를 분석할까요?": "첫 시트"], actionID: nil)))
+    },
     "studio-jobs-push-post-ok.json": .plugin {
         .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
     },
@@ -911,7 +930,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 203개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 207개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -921,7 +940,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 203)
+        #expect(checked == 207)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -940,14 +959,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 203 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 207 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 216)
+        #expect(onDisk.count == 220)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 203)
+        #expect(pluginCases.count == 207)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1162,6 +1181,8 @@ private extension StudioDevCatalog {
     var contractValue: StudioOverviewBody { StudioOverviewBody(items: jobs, models: models, readiness: readiness) }
 }
 
+private struct StudioFlowBody: Encodable { let job: StudioDevJob; let result: StudioDevFlowResult }
+private struct StudioFlowOptionsBody: Encodable { let options: StudioDevFlowOptions }
 private struct StudioCallerBody: Encodable {
     let assignment: String?
     func encode(to encoder: Encoder) throws {

@@ -77,7 +77,6 @@ struct StudioWorkspaceChat: View {
     @ObservedObject var model: AgentSettingsModel
     let workspace: StudioWorkspaceModel
     let push: any PushReviewClient
-    @Local private var reviewing: StudioDevJob? = nil
     @Local private var pendingDeveloper: String? = nil
     @Environment(\.palette) private var palette
 
@@ -87,6 +86,11 @@ struct StudioWorkspaceChat: View {
             Divider()
             if workspace.readinessNotice != nil {
                 StudioReadinessNotice(workspace: workspace)
+                Divider()
+            }
+            // Paseo 작업은 흐름 상태 한 줄과 흐름 안내를 채팅 위에 둔다.
+            if let job = workspace.paseoJob, job.flow != nil || job.flowNote?.isEmpty == false {
+                StudioPaseoFlowHeader(job: job)
                 Divider()
             }
             StudioTimelineView(workspace: workspace)
@@ -99,14 +103,14 @@ struct StudioWorkspaceChat: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.cardBorder))
         .padding(.vertical, 10)
         .padding(.trailing, 10)
-        .sheet(item: Binding(get: { reviewing }, set: { reviewing = $0 })) { job in
+        .sheet(item: Binding(get: { workspace.reviewing }, set: { workspace.reviewing = $0 })) { job in
             VStack(alignment: .trailing, spacing: 0) {
                 StudioPushReviewView(job: job, client: push, onDone: { _ in
-                    reviewing = nil
+                    workspace.reviewing = nil
                     Task { await workspace.refreshStatus() }
                 })
                 Button("닫기") {
-                    reviewing = nil
+                    workspace.reviewing = nil
                     Task { await workspace.refreshStatus() }
                 }
                 .keyboardShortcut(.cancelAction)
@@ -148,7 +152,7 @@ struct StudioWorkspaceChat: View {
             .accessibilityIdentifier("studio.developer")
             Spacer(minLength: 4)
             Button {
-                reviewing = workspace.selectedJob
+                workspace.openPushReview()
             } label: {
                 Label("Push", systemImage: "arrow.up.circle")
             }
@@ -165,7 +169,11 @@ struct StudioWorkspaceChat: View {
 
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
-            // 파일 범위는 새 칸이 아니라 입력창 위 이 자리에만 보인다.
+            // 세션이 기다리는 질문·권한 요청은 입력창 바로 위에 쌓인다(Paseo 작업만).
+            if let job = workspace.paseoJob, !job.questions.isEmpty {
+                StudioPaseoQuestions(workspace: workspace, job: job)
+            }
+            // 파일 범위는 새 칸이 아니라 입력창 위 이 자리에만 보인다(격리 작업만).
             if workspace.scopeDisplay != nil { StudioScopeCard(workspace: workspace) }
             if let error = workspace.error {
                 Text(error).font(.caption).foregroundStyle(.red)
@@ -186,6 +194,9 @@ struct StudioWorkspaceChat: View {
                 // 대화 모드도 같은 공통 입력창이고, 모델·추론·권한 칩만 고를 수 없다.
                 if workspace.chatMode {
                     StudioChatComposer(workspace: workspace)
+                } else if workspace.paseoJob != nil {
+                    // Paseo 작업은 권한 칩을 고르지 않는다(그 서버 Paseo 세션 설정 그대로).
+                    StudioPaseoComposer(workspace: workspace)
                 } else {
                     StudioAccessComposer(workspace: workspace)
                 }
@@ -230,6 +241,8 @@ struct StudioTimelineView: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
+        let paseo = workspace.paseoJob
+        let rows = paseo == nil ? [] : StudioWorkspaceModel.paseoRows(workspace.timeline)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -237,7 +250,12 @@ struct StudioTimelineView: View {
                         Text(emptyText).font(.callout).foregroundStyle(palette.dim)
                             .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
                     }
-                    ForEach(workspace.timeline) { item($0) }
+                    if let paseo {
+                        // Paseo 작업: 메시지 전문·접힌 생각·한 줄 도구 호출·흐름 카드.
+                        StudioPaseoRows(workspace: workspace, job: paseo, rows: rows)
+                    } else {
+                        ForEach(workspace.timeline) { item($0) }
+                    }
                     if let changes = workspace.changes, !(changes.files.isEmpty && changes.commits.isEmpty) {
                         summary(changes)
                     }
@@ -245,11 +263,18 @@ struct StudioTimelineView: View {
                 }
                 .padding(14)
             }
-            .onChange(of: workspace.timeline.last?.seq, initial: true) { _, seq in
-                if seq != nil { proxy.scrollTo("studio-end", anchor: .bottom) }
+            // 새 줄이 오거나 마지막 줄이 자라면(전문·도구 상태) 맨 아래로 내린다.
+            .onChange(of: growth(rows), initial: true) { _, signature in
+                if !signature.isEmpty { proxy.scrollTo("studio-end", anchor: .bottom) }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    private func growth(_ rows: [StudioChatRow]) -> String {
+        guard let last = workspace.timeline.last else { return "" }
+        let tail = rows.last?.signature ?? ""
+        return "\(last.seq)|\(tail)|\(workspace.paseoJob?.questions.count ?? 0)"
     }
 
     private var emptyText: String {

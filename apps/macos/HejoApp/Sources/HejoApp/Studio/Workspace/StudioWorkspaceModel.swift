@@ -80,6 +80,8 @@ final class StudioWorkspaceModel {
     private var choices: [String: Choice] = [:]
     /// 아직 작업이 없는 새 주제의 권한 모드. 없으면 사용자 승인(approve)이다.
     private var accessChoices: [String: String] = [:]
+    /// 열려 있는 푸시 검토 화면의 작업. 상단 Push 버튼과 흐름의 푸시 승인 카드가 같은 값을 연다.
+    var reviewing: StudioDevJob?
     var search = ""
     var filter = TopicListFilter.all
     var agents: [SettingsAgentSummary] = []
@@ -109,7 +111,7 @@ final class StudioWorkspaceModel {
         pendingIDs = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
-        search = ""; filter = .all; loading = false
+        search = ""; filter = .all; loading = false; reviewing = nil
         await reload()
     }
 
@@ -504,7 +506,7 @@ final class StudioWorkspaceModel {
     /// 공통 입력창 권한 칩의 값. 작업은 서버의 access, 새 주제는 고른 값(기본 사용자 승인). 대화 모드는 nil.
     var selectedAccess: String? {
         guard !chatMode else { return nil }
-        if let job = selectedJob { return job.access }
+        if let job = selectedJob { return job.isPaseo ? nil : job.access }
         if let draft = selectedDraft { return accessChoices[draft.id] ?? "approve" }
         return nil
     }
@@ -517,6 +519,7 @@ final class StudioWorkspaceModel {
     /// 권한 칩을 고를 수 없는 이유. nil이면 고를 수 있다.
     var accessBlocker: String? {
         if chatMode { return Self.chatModeNote }
+        if selectedJob?.isPaseo == true { return Self.paseoAccessNote }
         guard let selectedID, selectedAccess != nil else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
         if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
         if let job = selectedJob, job.completed { return "완료된 작업이에요. 다시 열면 바꿀 수 있어요." }
@@ -570,8 +573,9 @@ final class StudioWorkspaceModel {
         }
     }
 
+    /// Paseo 작업(runtime paseo)은 파일 범위가 없어(scope none) 카드를 그리지 않는다. 격리 작업만 보인다.
     var scopeDisplay: ScopeDisplay? {
-        guard let job = selectedJob, !job.isChat else { return nil }
+        guard let job = selectedJob, !job.isChat, !job.isPaseo else { return nil }
         let scope = job.scope
         if let problem = scope.problem { return .problem(Self.problemText(problem)) }
         if scope.isApproved { return .approved(count: scope.files.count) }
@@ -626,6 +630,116 @@ final class StudioWorkspaceModel {
         Task { await runner.sync(list) }
     }
 
+    // MARK: Paseo 개발 흐름(카드 조작)
+
+    static let paseoAccessNote = "Paseo 세션의 권한 설정을 그대로 써요"
+    static let paseoPermissionLabel = "Paseo 권한"
+
+    /// 흐름 카드·질문 카드를 누를 수 없는 이유. nil이면 보낼 수 있다.
+    func flowBlocker(_ command: String) -> String? {
+        guard let job = selectedJob, job.isPaseo else { return "Paseo 개발 작업에서만 쓸 수 있어요." }
+        if inFlight.contains(job.jobID) { return "요청을 처리하는 중이에요." }
+        if !job.can(command) { return "지금 상태에서는 서버가 이 요청을 받지 않아요." }
+        return nil
+    }
+
+    /// 카드 버튼을 누른 직후에만 부른다. 결과를 모르면 같은 조작을 다시 누를 때 같은 request_id를 쓴다(자동 재전송 없음).
+    func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult? {
+        guard let job = selectedJob else { return nil }
+        if let blocker = flowBlocker("flow") { error = blocker; return nil }
+        let token = generation
+        let key = "flow|\(job.jobID)|\(job.revision)|\(action)|\(Self.canonical(input))"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let answer = try await client.flow(requestID: requestID, job: job, action: action, input: input)
+            guard token == generation else { return nil }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(answer.job)
+            // 플러그인이 받지 않은 조작은 서버가 준 한 줄을 그대로 보인다.
+            if !answer.result.ok { error = answer.result.detail }
+            if selectedID == answer.job.jobID { await refreshStatus() }
+            return answer.result
+        } catch {
+            guard token == generation else { return nil }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+            return nil
+        }
+    }
+
+    /// 카드 선택지 읽기. 아무것도 바꾸지 않으므로 request_id와 revision이 없다.
+    func flowOptions(what: String, provider: String?) async -> StudioDevFlowOptions? {
+        guard let job = selectedJob, job.isPaseo else { return nil }
+        guard job.can("flow_options") else {
+            error = "지금 상태에서는 서버가 선택지를 주지 않아요."
+            return nil
+        }
+        let token = generation
+        do {
+            let options = try await client.flowOptions(job: job, what: what, provider: provider)
+            guard token == generation else { return nil }
+            return options
+        } catch {
+            guard token == generation else { return nil }
+            self.error = Self.message(error)
+            return nil
+        }
+    }
+
+    /// 세션의 질문·권한 요청에 답한다. answers와 actionID 중 하나만 보낸다.
+    func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool {
+        guard let job = selectedJob else { return false }
+        if let blocker = flowBlocker("question") { error = blocker; return false }
+        guard (answers == nil) != (actionID == nil) else {
+            error = "답이나 허용 여부 중 하나만 골라 주세요."
+            return false
+        }
+        let token = generation
+        let body = actionID.map { "action:" + $0 } ?? Self.canonical((answers ?? [:]).mapValues(JSONValue.string))
+        let key = "question|\(job.jobID)|\(job.revision)|\(questionID)|\(body)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.answer(requestID: requestID, job: job, questionID: questionID,
+                                                  answers: answers, actionID: actionID)
+            guard token == generation else { return false }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+            return true
+        } catch {
+            guard token == generation else { return false }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+            return false
+        }
+    }
+
+    /// 상단 Push 버튼과 푸시 승인 카드가 함께 쓰는 길. 검토 화면만 열고 아무것도 보내지 않는다.
+    func openPushReview() {
+        guard let job = selectedJob else { return }
+        if let blocker = pushBlocker {
+            error = blocker
+            return
+        }
+        reviewing = job
+    }
+
+    /// 같은 조작인지 가리는 열쇠. 키 순서와 관계없이 같은 값이면 같은 글이다.
+    nonisolated static func canonical(_ input: [String: JSONValue]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(input) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: 상태 갱신
 
     /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
@@ -649,11 +763,21 @@ final class StudioWorkspaceModel {
     }
 
     /// 주기 갱신 한 번. 고른 작업은 매번, 진행 중인 다른 작업은 네 번에 한 번 목록으로 확인한다.
+    /// Paseo 작업은 흐름이 살아 있거나 답을 기다리는 동안에도 진행 중으로 보아 카드가 따라 바뀌게 한다.
     func tick() async {
         ticks += 1
         await refreshStatus()
-        if ticks % 4 == 0, jobs.contains(where: \.busy) { await reload() }
+        if ticks % 4 == 0, jobs.contains(where: Self.needsPolling) { await reload() }
         expireCompaction()
+    }
+
+    /// 주기 확인이 필요한 작업: 진행 중이거나, Paseo 흐름이 끝나지 않았거나, 질문에 답을 기다린다.
+    nonisolated static func needsPolling(_ job: StudioDevJob) -> Bool {
+        if job.busy { return true }
+        guard job.isPaseo, !job.completed else { return false }
+        if !job.questions.isEmpty { return true }
+        guard let flow = job.flow else { return false }
+        return !["completed", "error"].contains(flow.status)
     }
 
     func expireCompaction() {
@@ -752,3 +876,6 @@ final class StudioWorkspaceModel {
         }
     }
 }
+
+/// 흐름 카드(Studio/Workflow)는 개발실 화면 모델을 조작 경계로 받는다.
+extension StudioWorkspaceModel: StudioFlowActions {}

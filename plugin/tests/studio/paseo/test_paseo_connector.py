@@ -414,9 +414,12 @@ def test_timeline_flattening(conn, daemon):
     ]
     assert len(items[1]["summary"]) == 200
     assert items[2] == {"seq": 3, "kind": "tool_call", "actor": "parent", "summary": "mcp__guest__guest",
-                        "call_id": "toolu_parent", "status": "completed"}
+                        "call_id": "toolu_parent", "status": "completed", "text": None, "plugin_id": None,
+                        "plugin_kind": None, "plugin_item_id": None, "data": None}
     assert items[4]["call_id"] == "toolu_child" and items[4]["status"] == "failed"
-    assert set(items[0]) == {"seq", "kind", "actor", "summary", "call_id", "status"}
+    assert set(items[0]) == {"seq", "kind", "actor", "summary", "call_id", "status", "text", "plugin_id",
+                             "plugin_kind", "plugin_item_id", "data"}
+    assert len(items[1]["text"]) > 200 and items[1]["summary"] != items[1]["text"]
     assert len(conn.timeline(aid, limit=2)) == 2
 
 

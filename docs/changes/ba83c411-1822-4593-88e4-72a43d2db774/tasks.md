@@ -1,4 +1,63 @@
-# 작업 순서와 연결 경계 v7
+# 작업 순서와 연결 경계 v8
+
+## 5차 계획 v8 · U10 Paseo 개발 흐름(role-workflow) 그대로 쓰기
+
+기준 33c62fe7b447f45e2434b968e95a8ede896db3fc(원격 포함 확인). 계약12 병렬개발, 같은 작업 6ceda608. 대상은 U10: HEJO 개발실 채팅이 Paseo 채팅·role-workflow 흐름(브레인스토밍·단독/병렬/교차개발 선택 → 계획 → 계획 검토 → 구현 → 검증 → 푸시 카드)을 그대로 보이고 조작한다. 사용자 보충: "어차피 paseo도 서버에설치되어서 HEJO를 paseo로 만들고있다" — Paseo 직접 사용과 같은 신뢰 수준이다.
+
+### 확인한 사실(플러그인 소스 읽기)
+
+- [확인] role-workflow는 데몬의 agent.create.before 훅으로 claude·codex 최상위 세션에 붙는다. 호출 클라이언트를 가리지 않는다. 등록(enroll)은 세션에 workspaceId가 있고 부모가 없을 때만이다. 시스템 프롬프트·시작 모드를 플러그인이 정하므로 HEJO가 덮어쓰면 안 된다.
+- [확인] 시작 화면은 계획 대화 타임라인의 플러그인 항목(type plugin, kind mode-picker, data workflowId)이고, 화면 자체는 앱이 workflow.status·workflow.models·workflow.review-options로 그린다. 계약 12의 선택은 브레인스토밍(workflow.select-mode) 또는 개발 시작(workflow.begin-development, choice {version 12, method solo·parallel·cross, build, model, review, placement, scope, requestId}).
+- [확인] 그 밖의 카드: executor-picker(workflow.select-executor), 계획 검토·후속(workflow.select-plan-review, workflow.follow-up-action), push-approval(workflow.push-prepare → 승인 화면 → workflow.push-execute {id, requestId, approved:true}), 진행 제어(workflow.control). 보고 카드는 앱이 <paseo-workflow> 블록을 읽어 만든다. workflow.answer-coordination은 앱에서도 항상 거절된다.
+- [확인] 플러그인 RPC 처리기는 호출자 신원을 보지 않는다. 에이전트의 셸 git push는 플러그인 푸시 가드가 막는다.
+
+### 실측(2026-12-15, 격리 데몬 0.21.1 + role-workflow 사본 + 합성 모델, 외부 네트워크 차단)
+
+- [실행] 외부 클라이언트의 open_project_request(cwd) → 작업 공간 id, agent.create.request(workspaceId, config provider·cwd·title, initialPrompt, clientMessageId)로 만든 세션이 흐름에 등록됐다(workflow.status의 planAgentId = 세션 id, contract 12, mode undecided). 첫 응답 턴 뒤 mode-picker 플러그인 항목이 타임라인에 붙었다.
+- [실행] 플러그인 타임라인 항목은 hello capabilities에 plugin_timeline_items가 있을 때만 fetch_agent_timeline_request로 내려온다(없으면 조용히 빠짐).
+- [실행] 외부 plugin.rpc.invoke로 workflow.status·workflow.models·workflow.begin-development가 동작했다. 단독개발 시작은 "현재 대화에서 단독개발을 시작했습니다", 같은 requestId 재호출은 "같은 시작 요청을 이미 접수했습니다"(중복 없음). 플러그인이 같은 대화에 단독개발 시작 지시 메시지를 넣고 세션이 이어서 응답했다. 세션 도구는 Paseo 앱 세션과 같은 전체 목록이었다.
+- 계약 커밋 78d4ca2(runtime, flow, flow_note, questions, 타임라인 text·card, flow·flow_options·question 명령, paseo 푸시 경로). HejoCore 자료형·앱 공유 경계(StudioFlowActions)와 갈래 K 화면 이름 고정 뒤 갈래 N·W·V·K 동시 시작.
+
+### v8 통합과 실측 결과
+
+- 갈래 N(연결부: ensure_native_session, flow_state, flow_invoke 허용 목록, timeline text·플러그인 항목, pending_questions·answer_question, readiness에서 isolation_unavailable 제거), W(runtime 열·이전 행 isolated, flow 보기·카드·report 변환, flow·flow_options·question, 플러그인 푸시 경로), V(Paseo식 타임라인·질문 카드·흐름 줄, paseo 작업의 범위·권한 칩 숨김), K(계약 12 시작 화면과 카드들) 완료.
+- [실행] N 실측: create 설정의 model·thinkingOptionId가 반영됨. AskUserQuestion은 bypassPermissions에서도 kind question 대기 요청으로 남고, Paseo 앱과 같은 응답(behavior allow, updatedInput에 answers)이 모델에 도구 결과로 전달됨.
+- 통합 수정: flow_state가 최상위 federation을 싣는다. 예시 capabilities를 상태표에 맞춤(계약 fc43098). 실측에서 플러그인 push-execute·push-recheck의 requestId는 현재 푸시 기록 id여야 함을 확인해 W 경로를 고치고 계약 문구를 고침(f4ab061). 세션 메시지에 적힌 작업 사본 경로(푸시대상 줄)가 응답에 나오는 것을 실측에서 발견해 논리 대상([tool])으로 바꾸는 처리와 시험 추가.
+- [실행] 격리 데몬 0.21.1 + role-workflow 사본 + 합성 모델, 외부 네트워크 차단, JobService와 실제 PaseoConnector: create(runtime paseo, 같은 request_id 재전송은 같은 작업) → mode-picker 카드 → flow begin_development solo(ok) → 세션이 Bash로 커밋·푸시대상과 상태 블록 보고(report 카드) → prepare_push(대상 tool·origin·main, 커밋 = 작업 사본 HEAD, 변경 파일 1, 충돌 없음) → 일회 동의 소비 1회 → workflow.push-execute → push.state pushed, 임시 bare 원격 main = 승인 커밋 → 같은 승인 재사용 409. status 응답에 경로 문자열 없음.
+- 미실행: 에이전트 셸 git push 차단(플러그인 푸시 가드)의 이번 실측, 병렬·교차개발의 하위 에이전트 실측, 서명 앱 화면 실조작.
+- [미확정] 0.21.1이 외부 클라이언트의 plugin.rpc.invoke와 외부 생성 세션의 훅 실행을 그대로 허용하는지, 작업 공간 생성 요청 형식. 통합 담당이 격리 데몬에 플러그인 사본을 올려 먼저 실측한다.
+
+### 설계
+
+1. **세션 생성(Paseo 그대로).** 개발 작업 생성은 허용 대상의 작업 사본 폴더로 Paseo 작업 공간을 만들고(또는 같은 폴더의 기존 작업 공간 재사용) 그 안에 claude 세션을 만든다. HEJO의 도구 차단·MCP·시스템 프롬프트 정책은 넣지 않고 첫 요청은 initialPrompt로 보내 플러그인의 goal이 되게 한다. 중복 방지 키·같은 요청 재전송 규칙은 유지한다. 대상 밖 폴더에는 만들지 않는다. 기존 격리 VM 경로(scope·seed·caller·apply)는 새 작업에 쓰지 않고 코드에 남긴다.
+2. **흐름 상태.** 서버가 workflow.status에서 이 작업 세션이 planAgentId·executeAgentId인 흐름을 찾아 job.flow(id, mode, phase, status, contract, 구성원, pushTargets, managedPush 요약)로 싣는다.
+3. **카드.** 세션 타임라인의 플러그인 항목과 <paseo-workflow> 블록을 서버가 카드로 바꿔 status timeline에 싣는다(kind mode_picker, executor_picker, plan_review, follow_up, push_approval, report). 앱이 Paseo 앱과 같은 선택지를 그린다: 개발 시작 카드(브레인스토밍 / 단독·병렬·교차, 교차의 구현 방식, 모델·추론은 workflow.models 실제 목록, 계획 검토와 검토 모델, 배치, 범위), 실행 담당 선택, 계획 검토·후속 승인, 보고.
+4. **동작.** 새 명령 flow(job_id, request_id, action, input)가 허용 목록(select_mode, begin_development, select_executor, select_plan_review, follow_up, control, push_prepare, push_recheck)만 해당 플러그인 RPC로 넘긴다. 흐름 id는 서버가 작업에서 찾는다. 읽기 명령 flow_options(models, review_options)는 목록만 돌려준다.
+5. **푸시.** 푸시 카드는 기존 HEJO 검토 화면을 쓴다. 최종 버튼은 기존 일회 동의를 소비한 경우에만 서버가 workflow.push-execute를 한 번 부른다(/studio/jobs/push 경로 재사용, 승인 불리언은 HTTP에 없음). 결과 불명은 push-recheck만.
+6. **질문 도구.** 에이전트가 사용자에게 묻는 질문(권한 요청)을 채팅에 질문 카드로 보이고 답을 세션에 돌려준다(question 명령).
+7. **채팅 표시.** develop 작업의 채팅은 Paseo 채팅처럼 사용자·에이전트 메시지 전문, 도구 실행 요약, 카드를 시간 순서로 보인다. 구현·검토 대화의 보고는 흐름 카드로 같은 주제 안에 보인다.
+8. **준비 판정과 다른 사용자.** 사용자 보충: "다른 누군가도 HEJO를 쓴다면 자기 서버컴에 paseo를 연결해서 사용하겠지". 그래서 이 기기의 경로·설정·플러그인 위치를 가정하지 않고, 각 사용자 서버의 Paseo를 기존 자동 탐색으로 찾는다. 개발 준비에서 격리 헬퍼 조건을 뺀다. role-workflow 플러그인이 없거나 꺼져 있으면 개발을 막지 않고 Paseo 일반 채팅으로 개발 세션을 진행하며, 흐름 카드 대신 "이 서버의 Paseo에는 개발 흐름 플러그인이 없어 일반 채팅으로 진행해요" 한 줄을 보인다(readiness는 ready, job.flow는 null). 플러그인 계약 버전이 12가 아니면 그 버전이 주는 카드만 보이고 모르는 카드는 원문 보고로 둔다. Paseo 자체가 없으면 기존 대화 모드 안내.
+9. **안 하는 것.** 플러그인 수정, Paseo 설정 변경, 운영 데몬에서의 시험 세션 생성, 에이전트의 직접 푸시.
+
+### 갈래
+
+|갈래|담당|완료 조건|
+|---|---|---|
+|N|`plugin/hejo_app/studio/paseo/`, `plugin/tests/studio/paseo/`|작업 공간 생성·재사용, 정책 없는 세션 생성(initialPrompt), 일반 plugin RPC 호출, 플러그인 항목 포함 타임라인 원본, 권한 요청 목록·응답, 준비 판정 workflow_missing, 가짜 데몬 시험|
+|W|`plugin/hejo_app/studio/development/`, `plugin/tests/studio/test_development*.py`|native 생성, job.flow, 카드 변환(<paseo-workflow> 파싱 포함), flow·flow_options·question 명령 허용 목록, 푸시 동의 소비 후 push-execute 1회, 기존 시험 통과|
+|V|`apps/macos/HejoApp/Sources/HejoApp/Studio/Workspace/`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Workspace/`|Paseo 채팅 같은 타임라인(전문·도구 요약·카드 자리), 흐름 상태 표시, 카드 배치, 승인 시안·금지 요소 유지|
+|K|`apps/macos/HejoApp/Sources/HejoApp/Studio/Workflow/`, `apps/macos/HejoApp/Tests/HejoAppTests/Studio/Workflow/`|개발 시작 카드(계약 12 선택지·검증 규칙), 실행 담당·계획 검토·후속·질문·보고 카드, 동작 클로저 경계|
+
+통합 담당(sharedFiles): 계약·예제, HejoCore 자료형·클라이언트·재생 시험, DevelopmentContracts.swift(카드 자료형·동작 경계), 푸시 검토 연결(Studio/Publishing), api·service 연결, 문서. 네 갈래는 선행 없이 동시에 시작한다.
+
+### 검증
+
+전체 시험·계약·개인정보 검사. 실측: 격리 Paseo 0.21.1 데몬(네트워크 차단 샌드박스)에 role-workflow 플러그인 사본을 디렉터리 플러그인으로 올리고 합성 모델로 HEJO 서버 경로를 돌린다. 생성 → 시작 카드 표시 → 단독개발 시작 → 계획·구현 보고 카드 → 푸시 카드 → 승인 동의 소비 → 임시 로컬 원격에만 push-execute, 브레인스토밍 선택과 질문 카드 응답도 확인한다. 운영 데몬에는 읽기 전용 상태 조회만 한다.
+
+### 미룬 사용자 결정(이번 계획)
+
+- 기존 격리 VM 경로 코드를 지우지 않고 남긴 결정(정리는 후속).
+- 구현·검토 대화의 전체 대화는 HEJO에서 카드·보고로만 보이고 전문은 Paseo 앱에서 보는 결정.
 
 ## 4차 계획 v7 · U9 격리 개발 실행 경로 완성
 

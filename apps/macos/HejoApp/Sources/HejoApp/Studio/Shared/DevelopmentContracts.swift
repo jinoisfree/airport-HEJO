@@ -23,6 +23,12 @@ protocol StudioSessionClient: Sendable {
     func setAccess(requestID: String, job: StudioDevJob, access: String) async throws -> StudioDevJob
     /// 사용자가 승인 카드의 버튼을 누른 직후에만 부른다. job.scope.proposalSHA256을 그대로 보낸다.
     func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
+    /// Paseo 개발 흐름 카드 조작(계약 flow). 사용자가 카드 버튼을 누른 직후에만 부른다. 서버가 workflow id를 채운다.
+    func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult)
+    /// 카드 선택지(계약 flow_options). what은 models 또는 review_options. 읽기 전용이다.
+    func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions
+    /// 세션의 질문·권한 요청에 답한다(계약 question). answers와 actionID 중 하나만 보낸다.
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob
 }
 
 /// 작업 VM 실행 조정자가 쓰는 서버 경계. 앱만 부르며 모델에는 노출되지 않는다.
@@ -55,6 +61,15 @@ extension StudioSessionClient {
     }
     func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
         throw HejoError.unexpected("범위를 승인할 수 없음")
+    }
+    func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult) {
+        throw HejoError.unexpected("개발 흐름을 조작할 수 없음")
+    }
+    func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
+        throw HejoError.unexpected("개발 흐름 선택지를 읽을 수 없음")
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
+        throw HejoError.unexpected("질문에 답할 수 없음")
     }
 }
 
@@ -117,6 +132,16 @@ struct ServerStudioSessionClient: StudioSessionClient {
     func approveScope(requestID: String, job: StudioDevJob) async throws -> StudioDevJob {
         guard let proposal = job.scope.proposalSHA256 else { throw HejoError.unexpected("승인할 제안 없음") }
         return try await server.approveStudioJobScope(requestID: requestID, jobID: job.jobID, revision: job.revision, proposalSHA256: proposal)
+    }
+    func flow(requestID: String, job: StudioDevJob, action: String, input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult) {
+        try await server.studioJobFlow(requestID: requestID, jobID: job.jobID, revision: job.revision, action: action, input: input)
+    }
+    func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions {
+        try await server.studioJobFlowOptions(jobID: job.jobID, what: what, provider: provider)
+    }
+    func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
+        try await server.answerStudioJobQuestion(requestID: requestID, jobID: job.jobID, revision: job.revision, questionID: questionID,
+                                                 answers: answers, actionID: actionID)
     }
 }
 
@@ -195,4 +220,18 @@ struct SlotStudioExecutionClient: StudioExecutionClient {
     func apply(requestID: String, jobID: String, generation: String, files: [StudioDevFile]) async throws -> StudioDevApplied {
         try await server().apply(requestID: requestID, jobID: jobID, generation: generation, files: files)
     }
+}
+
+/// Paseo 개발 흐름 카드(Studio/Workflow)가 쓰는 조작 경계. 개발실 화면 모델(Studio/Workspace)이 구현한다.
+/// 각 함수는 사용자가 카드의 버튼을 누른 직후에만 불린다. 실패하면 nil·false를 돌려주고 화면 모델이 오류를 표시한다.
+@MainActor
+protocol StudioFlowActions: AnyObject {
+    /// 계약 flow 명령. action·input은 계약의 허용 목록과 플러그인 입력 키 그대로다.
+    func flow(_ action: String, input: [String: JSONValue]) async -> StudioDevFlowResult?
+    /// 계약 flow_options(읽기 전용).
+    func flowOptions(what: String, provider: String?) async -> StudioDevFlowOptions?
+    /// 계약 question. answers와 actionID 중 하나만 보낸다.
+    func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool
+    /// 푸시 승인 카드의 버튼: 채팅창 상단 푸시 버튼과 같은 검토 화면을 연다(카드는 직접 푸시하지 않는다).
+    func openPushReview()
 }

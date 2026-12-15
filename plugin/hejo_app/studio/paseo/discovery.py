@@ -23,7 +23,7 @@ GUIDE_DOWNLOAD = "https://paseo.sh/download"
 GUIDE_PROVIDER = "https://paseo.sh/docs/supported-providers/claude-code"
 GUIDE_UPDATES = "https://paseo.sh/docs/updates"
 DEFAULT_HELPER = "/Applications/HEJO.app/Contents/Helpers/HejoStudioHelper"
-# 계약의 판정 순서와 같다. 첫 실패 하나만 알린다.
+# 계약의 판정 순서와 같다. 첫 실패 하나만 알린다. isolation_unavailable은 이전 값 표시용으로만 남고 판정하지 않는다.
 STATES = ("paseo_missing", "daemon_stopped", "paseo_denied", "paseo_unsupported", "provider_missing",
           "isolation_unavailable", "targets_missing", "ready")
 
@@ -251,8 +251,8 @@ class Discovery:
             return "daemon_stopped"
         if not isinstance(models, list) or not models:
             return "provider_missing"
-        if self.helper() is None:
-            return "isolation_unavailable"
+        # 새 개발 작업은 Paseo 세션을 그대로 쓰므로 격리 실행 도구 여부는 준비 조건이 아니다
+        # (isolation_unavailable은 이전 서버 값으로만 표에 남는다). 개발 흐름 플러그인이 없는 것도 준비 실패가 아니다.
         try:
             targets = self.targets()
         except Exception:

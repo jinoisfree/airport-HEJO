@@ -9,24 +9,28 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from ...errors import ApiError
-from ..consent import PUSH_FIELDS
+from ..consent import OBJECT, PUSH_FIELDS
 from ..guard import require
+from ..paseo import PaseoUnavailable
 from ..paseo.discovery import STATES as READINESS_STATES
 from ..paseo.discovery import status as readiness_status
+from . import flow as flows
 from . import git, gitwrite
 from . import scope as scopes
 from .chat import notice as chat_notice
-from .policy import COMMANDS, TEXT_LIMIT, Caller, authorize, capabilities
+from .policy import COMMANDS, FLOW_ACTIONS, TEXT_LIMIT, Caller, authorize, capabilities
 
 REMOTE = "origin"
 APPROVAL_SECONDS = 30
@@ -38,6 +42,14 @@ _COMMAND_HISTORY = 200
 _RUNNING = {"running"}
 _STATUS = {"initializing": "queued", "running": "running", "idle": "waiting", "error": "failed"}
 _TERMINAL = ("completed", "cancelled")
+START_CONTRACT = 12
+# 플러그인이 흐름 요청을 거절했을 때(PaseoUnavailable code rejected) flow 결과로 돌려주는 안내.
+# 거절은 플러그인의 확정 답이므로 503이 아니라 result.ok false로 기록하고 같은 request_id는 같은 결과를 받는다.
+FLOW_REJECTED = "개발 흐름이 이 요청을 받지 않았어요. 화면을 새로 고친 뒤 다시 골라 주세요."
+FLOW_DONE = "개발 흐름에 전달했어요."
+# 플러그인 푸시 상태 → 재확인 결과. prepared는 실행 요청이 플러그인에 닿지 않은 경우다.
+_RECHECK = {"pushed": "pushed", "failed": "not_pushed", "prepared": "not_pushed"}
+_REJECTED = object()
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
     server_id TEXT NOT NULL,
@@ -71,14 +83,16 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS studio_jobs (
     access TEXT NOT NULL DEFAULT 'approve',
     scope TEXT,
     applies TEXT NOT NULL DEFAULT '{}',
+    runtime TEXT,
     PRIMARY KEY (server_id, job_id),
     UNIQUE (server_id, request_id))"""
 # 이전 표에 없던 열. 기존 DB는 열을 더하기만 하고 행은 그대로 둔다(기존 작업은 develop, 사용자 승인, 범위 없음).
 # notice는 대화 모드 첫 요청 앞 안내 한 줄이다. 재전송 때 같은 본문을 보내려고 생성 때 정한 값을 남긴다.
 # scope는 파일 범위 저장 모양(scope.py), applies는 반영 요청 ID → 지문·커밋 기록이다.
+# runtime은 develop 작업의 실행 방식(paseo, isolated)이고 chat은 NULL이다. 값이 없는 이전 develop 행은 isolated다.
 _COLUMNS = (("mode", "TEXT NOT NULL DEFAULT 'develop'"), ("topic_id", "TEXT"), ("notice", "TEXT"),
             ("access", "TEXT NOT NULL DEFAULT 'approve'"), ("scope", "TEXT"),
-            ("applies", "TEXT NOT NULL DEFAULT '{}'"))
+            ("applies", "TEXT NOT NULL DEFAULT '{}'"), ("runtime", "TEXT"))
 
 
 def _canonical(value) -> bytes:
@@ -102,6 +116,28 @@ class _ChatUnavailable(ApiError):
 
     def __init__(self):
         super().__init__(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+
+
+def _redact(value, checkout, label: str):
+    """작업 사본 경로(적힌 그대로와 실제 경로)를 논리 대상 표시로 바꾼다. 문자열·목록·사전 안의 문자열에만 적용한다."""
+    paths = {str(checkout).rstrip("/")}
+    try:
+        paths.add(os.path.realpath(str(checkout)).rstrip("/"))
+    except OSError:
+        pass
+    paths = sorted((p for p in paths if len(p) > 1), key=len, reverse=True)
+
+    def walk(v):
+        if isinstance(v, str):
+            for p in paths:
+                v = v.replace(p, label)
+            return v
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        return v
+    return walk(value)
 
 
 def _call(fn, *args, **kwargs):
@@ -178,6 +214,8 @@ class JobService:
         self.read_blob = git.blob
         # 확정 범위 파일 쓰기와 커밋(apply에서만). 푸시는 하지 않는다.
         self.write_commit = gitwrite.commit_files
+        # 새 develop 작업의 실행 방식. 계약(U10) 뒤에는 paseo다. 이전 격리 실행 경로 시험에서만 isolated로 바꾼다.
+        self.new_runtime = "paseo"
         self._guard = threading.Lock()
         self._locks: dict[tuple, threading.Lock] = {}
         self._pushing: set[tuple[str, str]] = set()
@@ -188,6 +226,8 @@ class JobService:
             for name, kind in _COLUMNS:
                 if name not in present:
                     db.execute(f"ALTER TABLE studio_jobs ADD COLUMN {name} {kind}")
+            # 새 행은 언제나 runtime을 정해 넣으므로 비어 있는 develop 행은 이 열 이전의 격리 실행 작업이다.
+            db.execute("UPDATE studio_jobs SET runtime='isolated' WHERE runtime IS NULL AND mode<>'chat'")
 
     def readiness(self) -> dict:
         """현재 개발 준비 상태. 판정 함수가 실패하면 daemon_stopped로 닫는다."""
@@ -222,6 +262,49 @@ class JobService:
                 if state != "ready":
                     raise ApiError(503, exc.code, exc.message, {"reason": state}) from None
             raise
+
+    # ---- Paseo 개발 흐름 연결 ----
+
+    def _port(self, name, *args, **kwargs):
+        """연결부 메서드 호출. 메서드가 없거나(이전 연결부) 실패하면 503이다."""
+        try:
+            fn = getattr(self.connector, name)
+        except Exception:
+            raise _unavailable() from None
+        return _call(fn, *args, **kwargs)
+
+    def _invoke(self, method: str, payload: dict):
+        """플러그인 호출. 플러그인의 거절(code rejected)은 _REJECTED로, 그 밖의 실패는 503으로 돌려준다."""
+        try:
+            return self.connector.flow_invoke(method, payload)
+        except ApiError:
+            raise
+        except PaseoUnavailable as exc:
+            if getattr(exc, "code", None) == "rejected":
+                return _REJECTED
+            raise _unavailable() from None
+        except Exception:
+            raise _unavailable() from None
+
+    @staticmethod
+    def _flow_of(state) -> tuple[dict | None, str | None, dict | None]:
+        """flow_state 결과 → (계약 flow, flow_note, 이 세션의 원본 흐름). 플러그인이 없으면 안내만 있다."""
+        if not isinstance(state, dict):
+            return None, None, None
+        if state.get("plugin") == "missing":
+            return None, flows.FLOW_NOTE, None
+        if state.get("plugin") != "running":
+            return None, None, None
+        raw = state.get("workflow")
+        shown = flows.view(raw, federation=flows.federation_available(state))
+        return shown, None, raw if shown is not None else None
+
+    def _flow_now(self, session) -> tuple[dict | None, dict | None]:
+        """명령용 흐름 조회. 연결부를 읽지 못하면 503이다. (계약 flow, 원본 흐름)."""
+        state = self._port("flow_state", session)
+        require(isinstance(state, dict), 503)
+        shown, _, raw = self._flow_of(state)
+        return shown, raw
 
     # ---- 저장 ----
 
@@ -329,29 +412,46 @@ class JobService:
                 busy=view["state"] == "running", completed=view["state"] == "completed",
                 capabilities=capabilities(view), model=None, reasoning=None, models=[], usage=None,
                 session=None, workflow=None, conflict=None, mode="chat", topic_id=view["topic_id"],
-                access="approve", scope=scopes.view(None), updated_at=view["updated_at"])
+                access="approve", scope=scopes.view(None), runtime=None, flow=None, flow_note=None, questions=[],
+                updated_at=view["updated_at"])
         snap = view.get("snapshot") or {}
-        workflow = None
-        if view["session"] and view["state"] not in _TERMINAL:
+        runtime = view.get("runtime") or "isolated"
+        live = bool(view["session"]) and view["state"] not in _TERMINAL
+        workflow, shown, note, questions = None, None, None, []
+        if runtime == "paseo":
+            # 흐름·대기 요청을 읽지 못하면 null·빈 목록으로 둔다(다음 조회 때 다시 읽는다).
+            if live:
+                try:
+                    shown, note, _ = self._flow_of(self.connector.flow_state(view["session"]))
+                except Exception:
+                    shown, note = None, None
+                try:
+                    questions = flows.questions(self.connector.pending_questions(view["session"]))
+                except Exception:
+                    questions = []
+            workflow = shown["workflow_id"] if shown is not None else None
+        elif live:
             try:
-                flow = self.connector.workflow(view["session"])
+                found = self.connector.workflow(view["session"])
             except Exception:
-                flow = None
-            if isinstance(flow, dict) and isinstance(flow.get("id"), str):
-                workflow = flow["id"]
+                found = None
+            if isinstance(found, dict) and isinstance(found.get("id"), str):
+                workflow = found["id"]
         model = snap.get("model") if isinstance(snap.get("model"), str) else view["model"]
         reasoning = snap.get("reasoning") if isinstance(snap.get("reasoning"), str) else view["reasoning"]
+        offered = capabilities(dict(view, runtime=runtime, flow=shown, questions=questions))
         return dict(
             job_id=view["job_id"], request_id=view["request_id"], revision=view["revision"],
             developer=view["developer"], beneficiary=view["beneficiary"], target=view["target"],
             title=view["title"], preview=view["preview"], state=view["state"],
             busy=view["state"] in ("queued", "running") and view["session"] is not None,
             completed=view["state"] == "completed",
-            capabilities=[c for c in capabilities(view) if c != "compact" or self._compactable()],
+            capabilities=[c for c in offered if c != "compact" or self._compactable()],
             model=model, reasoning=reasoning, models=models, usage=_usage(snap.get("usage")),
             session=view["session"], workflow=workflow, conflict=view["conflict"], mode="develop", topic_id=None,
             access=view["access"] if view["access"] in ("approve", "auto") else "approve",
-            scope=scopes.view(view["scope"]), updated_at=view["updated_at"])
+            scope=scopes.view(view["scope"]), runtime=runtime, flow=shown, flow_note=note, questions=questions,
+            updated_at=view["updated_at"])
 
     def _compactable(self) -> bool:
         """연결부가 실제로 확인된 압축 경로를 밝힌 경우에만 압축을 내놓는다."""
@@ -482,12 +582,12 @@ class JobService:
                     job_id = "job_" + secrets.token_hex(16)
                     db.execute("""INSERT INTO studio_jobs (server_id, job_id, request_id, digest, revision,
                         developer, beneficiary, target, title, preview, model, reasoning, state, paths, base,
-                        updated_at, access) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?,?)""",
+                        updated_at, access, runtime) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,'active',?,?,?,?,?)""",
                                (caller.server_id, job_id, body["request_id"], digest, body["developer"],
                                 body["beneficiary"], body["target"], body["title"].strip(),
                                 body["prompt"].strip()[:PREVIEW], body.get("model"), body.get("reasoning"),
                                 json.dumps(list(paths)), self.read_head(checkout, branch), now,
-                                body.get("access") or "approve"))
+                                body.get("access") or "approve", self.new_runtime))
                     job = self._row(db, caller.server_id, job_id=job_id)
                 require(job["digest"] == digest, 409)
             if job["mode"] == "chat":
@@ -510,7 +610,28 @@ class JobService:
         return "hejo-" + _sha([server_id, *parts])[:32]
 
     def _start(self, job, body, checkout):
-        """세션 생성(첫 요청 없음) → 첫 요청 한 번. 같은 request_id로 다시 와도 연결부의 중복 방지 키로 닫힌다."""
+        if job["runtime"] == "paseo":
+            return self._start_native(job, body, checkout)
+        return self._start_isolated(job, body, checkout)
+
+    def _start_native(self, job, body, checkout):
+        """작업 사본 폴더의 Paseo 작업 공간에 일반 세션을 만들며 첫 요청을 함께 보낸다(도구 제한·추가 도구 없음).
+
+        같은 request_id·같은 메시지 ID로만 다시 부르므로 연결부의 중복 방지 키로 세션 하나·첫 요청 한 번이다.
+        """
+        result = self._port("ensure_native_session", job["request_id"], cwd=checkout, title=job["title"],
+                            model=job["model"], reasoning=job["reasoning"], prompt=body["prompt"],
+                            message_id=self._message_id(job["server_id"], "create", job["request_id"]))
+        require(isinstance(result, dict) and isinstance(result.get("session"), str) and result["session"], 503)
+        with self._txn() as db:
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current["session"] in (None, result["session"]), 503)
+            self._update(db, current, session=result["session"], started=1)
+            return self._row(db, job["server_id"], job_id=job["job_id"])
+
+    def _start_isolated(self, job, body, checkout):
+        """이전 격리 실행 작업: 세션 생성(첫 요청 없음) → 첫 요청 한 번. 같은 request_id로 다시 와도 연결부의 중복
+        방지 키로 닫힌다. 새 작업은 만들지 않지만 시작이 끊긴 이전 행의 재전송을 위해 남긴다."""
         if job["session"] is None:
             tool = _call(self.guest_tool, dict(job_id=job["job_id"], target=job["target"], paths=list(job["paths"])))
             result = _call(self.connector.ensure_session, job["request_id"], cwd=checkout, title=job["title"],
@@ -555,15 +676,14 @@ class JobService:
         if job["session"]:
             items = _call(self.connector.timeline, job["session"])
             require(isinstance(items, list), 503)
-            for item in items:
-                if isinstance(item, dict) and type(item.get("seq")) is int:
-                    timeline.append(dict(seq=item["seq"], kind=str(item.get("kind") or ""),
-                                         actor=item.get("actor") if item.get("actor") in ("user", "parent", "child")
-                                         else "parent", summary=str(item.get("summary") or "")[:SUMMARY]))
+            # 플러그인 항목은 card, 상태 블록은 뒤따르는 report card로 옮긴다(순번 규칙은 flow.timeline).
+            timeline = flows.timeline(items, SUMMARY)
         changes = {"files": [], "commits": []}
         target = self._targets().get(job["target"])
         if target is not None:
             checkout, branch, _ = self._target(self._targets(), job["target"])
+            # 대상의 실제 저장소 위치는 응답에 쓰지 않는다(계약). 세션 메시지에 나온 작업 사본 경로는 논리 대상으로 바꾼다.
+            timeline = _redact(timeline, checkout, "[" + job["target"] + "]")
             commit = self.read_head(checkout, branch)
             if commit and commit != job["base"]:
                 found = self.read_changes(checkout, job["base"], commit)
@@ -581,7 +701,8 @@ class JobService:
                 if isinstance(item, dict) and type(item.get("seq")) is int:
                     timeline.append(dict(seq=item["seq"], kind="message",
                                          actor="user" if item.get("author") == "user" else "parent",
-                                         summary=str(item.get("text") or "")[:TEXT_LIMIT]))
+                                         summary=str(item.get("text") or "")[:TEXT_LIMIT], call_id=None,
+                                         status=None, text=None, card=None))
         return {"job": self._render(view, []), "timeline": timeline, "changes": {"files": [], "commits": []}}
 
     # ---- 상태를 바꾸는 명령 ----
@@ -606,37 +727,46 @@ class JobService:
         authorize(caller, view, command, body, self._targets())
         return job, digest, None
 
-    def _record(self, db, job, request_id, digest, status, revision):
+    def _record(self, db, job, request_id, digest, status, revision, result=None):
         commands = dict(job["commands"])
         commands[request_id] = dict(digest=digest, status=status, revision=revision, at=self.clock())
+        if result is not None:
+            commands[request_id]["result"] = result    # flow 결과. 같은 요청 재전송은 이 값을 그대로 돌려준다
         if len(commands) > _COMMAND_HISTORY:
             for key in sorted(commands, key=lambda k: commands[k]["at"])[:len(commands) - _COMMAND_HISTORY]:
                 del commands[key]
         return commands
 
-    def _mutate(self, caller, body, command, act, *, extra=None, values=None):
-        """판정 → 명령 기록(대기) → 연결부 호출 → 완료 기록과 revision+1. 실패하면 상태를 바꾸지 않는다."""
+    def _mutate(self, caller, body, command, act, *, extra=None, values=None, check=None, keep=False):
+        """판정 → (check) → 명령 기록(대기) → 연결부 호출 → 완료 기록과 revision+1. 실패하면 상태를 바꾸지 않는다.
+
+        check는 기록 전에 부르는 추가 판정(입력 오류를 같은 request_id로 고쳐 보낼 수 있게 한다)이고 그 반환값을
+        act의 두 번째 인자로 넘긴다. keep이면 act의 반환값을 명령 기록에 남겨 응답 result로 돌려준다.
+        """
         with self._lock("job", caller.server_id, body.get("job_id")):
             job, digest, seen = self._replay(caller, body, command, extra)
             if seen is not None and seen["status"] == "done":
-                return {"job": self._job(job)}
+                return dict({"job": self._job(job)}, **({"result": seen.get("result")} if keep else {}))
+            context = check(job) if check is not None else None
             with self._txn() as db:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 require(current["revision"] == job["revision"], 409)
                 if seen is None:
                     self._update(db, current, commands=self._record(db, current, body["request_id"], digest,
                                                                     "pending", current["revision"]))
+            outcome = None
             if act is not None:
-                act(job)
+                outcome = act(job, context) if check is not None else act(job)
             with self._txn() as db:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 commands = self._record(db, current, body["request_id"], digest, "done",
-                                        current["commands"][body["request_id"]]["revision"])
+                                        current["commands"][body["request_id"]]["revision"],
+                                        result=outcome if keep else None)
                 # values가 함수면 잠금 안의 최신 행으로 계산한다(범위 확정·세대 교체).
                 changes = values(current) if callable(values) else (values or {})
                 self._update(db, current, revision=current["revision"] + 1, commands=commands, **changes)
                 job = self._row(db, caller.server_id, job_id=job["job_id"])
-        return {"job": self._job(job)}
+        return dict({"job": self._job(job)}, **({"result": outcome} if keep else {}))
 
     def _cmd_message(self, caller, body):
         extra = dict(text=body.get("text"), model=body.get("model"), reasoning=body.get("reasoning"))
@@ -661,8 +791,8 @@ class JobService:
         values = {k: body[k] for k in ("model", "reasoning") if body.get(k) is not None}
 
         def changes(current):
-            # 대화 모드는 권한 모드가 없다(사용자 승인 고정). 같은 입력창에서 오므로 거절하지 않고 무시한다.
-            if current["mode"] == "chat" or body.get("access") is None:
+            # 대화 모드와 Paseo 세션 작업은 권한 모드가 없다. 같은 입력창에서 오므로 거절하지 않고 무시한다.
+            if current["mode"] == "chat" or current["runtime"] == "paseo" or body.get("access") is None:
                 return values
             return dict(values, **self._access_values(current, body["access"]))
 
@@ -733,8 +863,9 @@ class JobService:
         하위 에이전트의 제안은 연결부가 돌려주지 않는다. 연결부·대상 사본을 읽지 못하면 아무것도 바꾸지 않고
         다음 조회 때 다시 읽는다. auto면 문제없는 제안을 바로 확정한다(새 세대, revision+1).
         """
-        if job["mode"] != "develop" or job["session"] is None or job["state"] in _TERMINAL:
-            return None
+        if (job["mode"] != "develop" or job["runtime"] != "isolated" or job["session"] is None
+                or job["state"] in _TERMINAL):
+            return None                               # Paseo 세션 작업은 파일 범위를 쓰지 않는다(state none)
         try:
             raw = self.connector.scope_proposal(job["session"])
         except Exception:
@@ -894,6 +1025,68 @@ class JobService:
                 job = self._row(db, caller.server_id, job_id=job["job_id"])
         return {"job": self._job(job), "commit": commit}
 
+    # ---- Paseo 개발 흐름·응답 요청 ----
+    # 흐름 명령은 그 작업 세션이 등록된 흐름(workflow_id)에만 보낸다. 플러그인 거절은 result.ok false로 기록한다.
+
+    def _cmd_flow(self, caller, body):
+        def check(job):
+            shown, _ = self._flow_now(job["session"])
+            require(shown is not None, 409)
+            return shown["workflow_id"]
+
+        def act(job, workflow_id):
+            payload = dict(body["input"])
+            if body["action"] == "begin_development":
+                # 시작 선택의 version·requestId는 서버가 채운다. 플러그인은 requestId로 같은 시작을 한 번만 받는다.
+                payload = {"id": workflow_id,
+                           "choice": dict(payload, version=START_CONTRACT, requestId=body["request_id"])}
+            else:
+                payload["id"] = workflow_id
+            output = self._invoke(FLOW_ACTIONS[body["action"]], payload)
+            if output is _REJECTED:
+                return {"ok": False, "detail": FLOW_REJECTED}
+            output = output if isinstance(output, dict) else {}
+            ok = output.get("ok") is True
+            return {"ok": ok, "detail": flows.line(output.get("detail")) or (FLOW_DONE if ok else FLOW_REJECTED)}
+
+        return self._mutate(caller, body, "flow", act, extra=dict(action=body.get("action"), input=body.get("input")),
+                            check=check, keep=True)
+
+    def _cmd_flow_options(self, caller, body):
+        """흐름 선택지(읽기 전용). 흐름이 없으면 409, 연결부·플러그인 실패는 503이다."""
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        authorize(caller, self._live(job) if job else None, "flow_options", body, self._targets())
+        shown, _ = self._flow_now(job["session"])
+        require(shown is not None, 409)
+        if body["what"] == "models":
+            output = self._invoke("workflow.models", {"provider": body["provider"]} if "provider" in body else {})
+            require(output is not _REJECTED, 503)
+            return {"options": flows.models(output)}
+        output = self._invoke("workflow.review-options", {"id": shown["workflow_id"]})
+        require(output is not _REJECTED, 503)
+        return {"options": flows.review_options(output)}
+
+    def _cmd_question(self, caller, body):
+        def check(job):
+            # 지금 대기 중인 요청인지, 답이 그 요청의 모양에 맞는지 기록 전에 본다.
+            pending = flows.questions(self._port("pending_questions", job["session"]))
+            found = next((q for q in pending if q["id"] == body["question_id"]), None)
+            require(found is not None, 409)
+            if "action_id" in body:
+                require(body["action_id"] in {a["id"] for a in found["actions"]})
+            else:
+                require(found["kind"] == "question")
+                require(set(body["answers"]) <= {q["question"] for q in found["questions"]})
+            return None
+
+        def act(job, _):
+            self._port("answer_question", job["session"], body["question_id"], answers=body.get("answers"),
+                       action_id=body.get("action_id"))
+
+        return self._mutate(caller, body, "question", act, check=check,
+                            extra=dict(question_id=body.get("question_id"), answers=body.get("answers"),
+                                       action_id=body.get("action_id")))
+
     # ---- 푸시 준비·재확인·실행 ----
 
     def _others(self, db, job, checkout, targets):
@@ -908,15 +1101,42 @@ class JobService:
                 result.append(checkout)
         return result
 
-    def _review(self, job, targets, db):
-        """정책·충돌·검증을 다시 계산한다. 아무것도 보내지 않는다."""
+    @staticmethod
+    def _flow_target(managed: dict, checkout: str, branch: str) -> tuple[str | None, list[str]]:
+        """플러그인 푸시 준비의 대상을 이 작업의 대상과 맞춘다. (대상 커밋 또는 None, 충돌 코드).
+
+        대상은 정확히 하나(아니면 multiple_targets)이고 그 저장소의 실제 경로가 이 작업 target의 작업 사본이며
+        원격·브랜치가 대상 정책과 같아야 한다(아니면 outside_target). 저장소 경로는 비교에만 쓰고 싣지 않는다.
+        """
+        found = managed["targets"]
+        if len(found) != 1:
+            return None, ["multiple_targets"]
+        target = found[0]
+        repository = target["repository"]
+        inside = (isinstance(repository, str) and os.path.isabs(repository)
+                  and os.path.realpath(repository) == os.path.realpath(checkout)
+                  and target["remote"] == REMOTE and target["branch"] == branch
+                  and isinstance(target["commit"], str) and re.fullmatch(OBJECT, target["commit"]) is not None)
+        return (target["commit"], []) if inside else (None, ["outside_target"])
+
+    def _review(self, job, targets, db, managed=None):
+        """정책·충돌·검증을 다시 계산한다. 아무것도 보내지 않는다.
+
+        managed(플러그인 푸시 준비)가 있으면 그 대상 커밋을 검사하고 대상 불일치 코드를 충돌에 더한다.
+        """
         checkout, branch, paths = self._target(targets, job["target"])
-        commit = self.read_head(checkout, branch)
+        extra: list[str] = []
+        commit = None
+        if managed is not None:
+            commit, extra = self._flow_target(managed, checkout, branch)
+        if commit is None:
+            commit = self.read_head(checkout, branch)
         require(commit is not None, 409)
         base = job["base"] or ""
         conflicts = _call(self.inspect, checkout, branch, job["base"], list(paths), remote=REMOTE,
                           others=self._others(db, job, checkout, targets))
         require(isinstance(conflicts, list) and all(isinstance(c, str) for c in conflicts), 503)
+        conflicts = conflicts + extra
         found = self.read_changes(checkout, job["base"], commit)
         inside = all(not paths or any(f == p or f.startswith(p.rstrip("/") + "/") for p in paths)
                      for f in found["files"])
@@ -935,18 +1155,37 @@ class JobService:
         return _sha({k: values[k] for k in ("target", "remote", "branch", "commit", "base", "checks_sha256",
                                             "revision")})
 
+    def _managed_now(self, job, binding: dict) -> dict:
+        """준비 때 묶은 플러그인 푸시가 지금도 그대로(같은 흐름·id·epoch, prepared)인지 본다. 아니면 409."""
+        shown, raw = self._flow_now(job["session"])
+        require(shown is not None and shown["workflow_id"] == binding["workflow_id"], 409)
+        managed = flows.managed(raw.get("managedPush"))
+        require(managed is not None and managed["id"] == binding["id"] and managed["epoch"] == binding["epoch"]
+                and managed["state"] == "prepared", 409)
+        return managed
+
     def _cmd_prepare_push(self, caller, body):
         with self._lock("job", caller.server_id, body.get("job_id")):
             job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
             targets = self._targets()
             authorize(caller, self._live(job) if job else None, "prepare_push", body, targets)
+            managed, binding = None, None
+            if job["runtime"] == "paseo":
+                # 흐름이 있으면 플러그인의 푸시 준비를 만든다(실행하지 않는다). 없으면 작업 사본의 git 상태로 준비한다.
+                shown, _ = self._flow_now(job["session"])
+                if shown is not None:
+                    output = self._invoke("workflow.push-prepare", {"id": shown["workflow_id"]})
+                    require(output is not _REJECTED, 409)     # 푸시 대상이 아직 없는 등 플러그인이 준비를 거절했다
+                    managed = flows.managed(output)
+                    require(managed is not None, 503)
+                    binding = dict(workflow_id=shown["workflow_id"], id=managed["id"], epoch=managed["epoch"])
             with self._txn() as db:
                 current = self._row(db, caller.server_id, job_id=job["job_id"])
                 require(current["revision"] == job["revision"] and current["push_state"] is None, 409)
-                review = self._review(current, targets, db)
+                review = self._review(current, targets, db, managed=managed)
                 now = self.clock()
                 approval = dict(review, approval_id="apr_" + secrets.token_hex(16), revision=current["revision"],
-                                expires=now + APPROVAL_SECONDS, request_id=body["request_id"])
+                                expires=now + APPROVAL_SECONDS, request_id=body["request_id"], managed=binding)
                 approval["seal"] = self._seal(approval)
                 self._update(db, current, approval=approval,
                              conflict=review["conflicts"][0] if review["conflicts"] else None)
@@ -964,7 +1203,9 @@ class JobService:
             last = job["last_push"] or {}
             state = "unknown"
             target = targets.get(job["target"])
-            if target is not None and last.get("commit"):
+            if last.get("managed") and job["push_state"] == "unknown":
+                state = self._recheck_flow(last)
+            elif target is not None and last.get("commit"):
                 checkout, _, paths = self._target(targets, job["target"])
                 try:
                     codes = self.inspect(checkout, last["branch"], last["commit"], list(paths), remote=last["remote"])
@@ -990,8 +1231,41 @@ class JobService:
                 job = self._row(db, caller.server_id, job_id=job["job_id"])
         return {"job": self._job(job), "push": {"state": state, "commit": last.get("commit")}}
 
+    def _recheck_flow(self, last: dict) -> str:
+        """플러그인 푸시 재확인. 같은 푸시(id)의 상태만 믿는다. 플러그인은 requestId로 푸시 기록 id를 받는다
+        (managedPush.id와 다르면 거절, 2026-12-15 0.21.1 실측). 읽지 못하면 unknown이다."""
+        binding = last["managed"]
+        output = None
+        try:
+            output = self.connector.flow_invoke("workflow.push-recheck", {"id": binding["workflow_id"],
+                                                                          "requestId": binding["id"]})
+        except Exception:
+            output = None
+        managed = flows.managed(output)
+        if managed is None or managed["id"] != binding["id"]:
+            return "unknown"
+        state = _RECHECK.get(managed["state"], "unknown")
+        if state == "pushed" and [t["commit"] for t in managed["targets"]] != [last["commit"]]:
+            return "unknown"
+        return state
+
+    def _execute_flow(self, caller, binding: dict, approval: dict) -> bool:
+        """동의를 소비한 뒤 플러그인 푸시를 정확히 한 번 실행한다. requestId는 승인에 묶인 플러그인 푸시 기록 id다
+        (플러그인은 managedPush.id와 같은 requestId만 받는다). 확인된 pushed(같은 푸시·같은 커밋)만 성공이다.
+        실패·거절·응답 유실은 모두 결과 불명(unknown)으로 두고 재확인(workflow.push-recheck)만 받는다."""
+        try:
+            output = self.connector.flow_invoke("workflow.push-execute", {
+                "id": binding["workflow_id"], "requestId": binding["id"],
+                "approved": True})
+        except Exception:
+            return False
+        managed = flows.managed(output)
+        return (managed is not None and managed["id"] == binding["id"] and managed["state"] == "pushed"
+                and [t["commit"] for t in managed["targets"]] == [approval["commit"]])
+
     def push(self, caller: Caller, body: dict) -> dict:
-        """사용자 확인 일회 동의를 소비한 경우에만 pusher를 정확히 한 번 부른다. chat 작업은 판정에서 409다."""
+        """사용자 확인 일회 동의를 소비한 경우에만 pusher(흐름 준비로 만든 승인이면 workflow.push-execute)를
+        정확히 한 번 부른다. chat 작업은 판정에서 409다."""
         return self._with_reason(lambda: self._push(caller, body))
 
     def _push(self, caller: Caller, body: dict) -> dict:
@@ -1013,7 +1287,10 @@ class JobService:
                 require(approval is not None and approval["approval_id"] == body["approval_id"], 403)
                 require(self.clock() < approval["expires"], 403)
                 require(self._seal(body) == approval["seal"], 403)
-                review = self._review(current, targets, db)
+                binding = approval.get("managed")
+                # 플러그인 푸시 준비로 만든 승인은 그 준비(id·epoch)가 지금도 prepared이고 대상이 같아야 한다.
+                managed = self._managed_now(current, binding) if binding else None
+                review = self._review(current, targets, db, managed=managed)
                 require(review["commit"] == approval["commit"] and review["base"] == approval["base"], 409)
                 require(not review["conflicts"] and all(c["passed"] for c in review["checks"]), 409)
                 require(review["checks_sha256"] == approval["checks_sha256"], 409)
@@ -1021,20 +1298,26 @@ class JobService:
                                                "commit", "base", "checks_sha256", "revision")}
                 require(_call(self.consent, current["developer"], "push", change) is True, 403)
                 last = {k: approval[k] for k in ("approval_id", "remote", "branch", "commit", "base")}
+                if binding:
+                    last["managed"] = binding
                 self._update(db, current, approval=None, consumed=current["consumed"] + [approval["approval_id"]],
                              push_state="unknown", last_push=last, conflict=None, revision=current["revision"] + 1)
                 checkout, branch, _ = self._target(targets, job["target"])
             with self._guard:
                 self._pushing.add(key)
             try:
-                try:
-                    result = self.pusher(dict(job_id=job["job_id"], approval_id=approval["approval_id"],
-                                              target=job["target"], remote=approval["remote"], branch=branch,
-                                              commit=approval["commit"], base=approval["base"], checkout=checkout))
-                except Exception:
-                    result = None
-                pushed = (isinstance(result, dict) and result.get("state") == "pushed"
-                          and result.get("commit") == approval["commit"])
+                if binding:
+                    pushed = self._execute_flow(caller, binding, approval)
+                else:
+                    try:
+                        result = self.pusher(dict(job_id=job["job_id"], approval_id=approval["approval_id"],
+                                                  target=job["target"], remote=approval["remote"], branch=branch,
+                                                  commit=approval["commit"], base=approval["base"],
+                                                  checkout=checkout))
+                    except Exception:
+                        result = None
+                    pushed = (isinstance(result, dict) and result.get("state") == "pushed"
+                              and result.get("commit") == approval["commit"])
                 with self._txn() as db:
                     current = self._row(db, caller.server_id, job_id=job["job_id"])
                     if pushed:

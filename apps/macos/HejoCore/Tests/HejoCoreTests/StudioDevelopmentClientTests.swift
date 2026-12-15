@@ -89,6 +89,28 @@ struct StudioDevelopmentClientTests {
         #expect(decoded.access == "approve" && decoded.scope == .none)
     }
 
+    @Test("Paseo 흐름 상태: flow·카드 타임라인이 복원되고 다시 싣을 때 같은 모양이다")
+    func flowRoundTrip() throws {
+        let response = try #require(try example("studio-jobs-post-status-flow.json")["response"] as? [String: Any])
+        let status = try JSONDecoder().decode(StudioDevStatus.self, from: JSONSerialization.data(withJSONObject: response))
+        let flow = try #require(status.job.flow)
+        #expect(status.job.runtime == "paseo" && flow.contract == 12 && flow.awaitsStart && flow.start.choice == nil)
+        #expect(status.timeline.first?.text == "엑셀 파일을 분석하는 도구를 만들어 줘" && status.timeline.last?.card?.kind == "mode-picker")
+        let again = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? NSDictionary)
+        #expect(again == response as NSDictionary)
+    }
+
+    @Test("runtime이 없는 이전 서버 응답: develop은 isolated, chat은 nil이고 flow·questions는 비어 있다")
+    func legacyRuntime() throws {
+        var job = try #require((try example("studio-jobs-post-ok.json")["response"] as? [String: Any])?["job"] as? [String: Any])
+        for k in ["runtime", "flow", "flow_note", "questions"] { job.removeValue(forKey: k) }
+        let dev = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+        #expect(dev.runtime == "isolated" && dev.flow == nil && dev.questions.isEmpty && !dev.isPaseo)
+        job["mode"] = "chat"
+        let chat = try JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: job))
+        #expect(chat.runtime == nil)
+    }
+
     @Test("seed 응답의 각 파일 해시가 본문과 같다")
     func seedHashes() throws {
         let response = try #require(try example("studio-jobs-post-seed.json")["response"] as? [String: Any])

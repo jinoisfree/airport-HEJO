@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,7 +35,23 @@ HELLO_CAPABILITIES = {
     "selective_agent_timeline": True,
     "provider_subagents": True,
     "projected_subagent_timeline": True,
+    # 이 둘이 없으면 데몬은 플러그인 기록 항목(type plugin, 예: role-workflow 카드)을 말없이 걸러 낸다(0.21.1 실측).
+    "plugin_timeline_items": True,
+    "timeline_notifications": True,
 }
+# role-workflow 플러그인 호출 중 HEJO가 부를 수 있는 것만. 그 밖의 이름은 연결 전에 거절한다.
+FLOW_METHODS = frozenset({
+    "workflow.select-mode", "workflow.begin-development", "workflow.select-placement", "workflow.select-executor",
+    "workflow.select-plan-review", "workflow.follow-up-action", "workflow.control",
+    "workflow.cancel-implementation-reservation", "workflow.models", "workflow.review-options", "workflow.status",
+    "workflow.push-prepare", "workflow.push-execute", "workflow.push-recheck",
+})
+TEXT_CHARS = 20000
+# Paseo 세션 그대로 쓰는 개발 세션의 생성 키 이름공간. 격리 세션(요청 ID 그대로)과 겹치지 않는다.
+_NATIVE_KEY_PREFIX = "hejo-native-"
+# 질문(AskUserQuestion) 닫기. Paseo 앱의 질문 양식 닫기와 같은 응답을 보낸다.
+DISMISS_ACTION = {"id": "dismiss", "label": "닫기", "behavior": "deny"}
+_QUESTION_ANSWER_CHARS = 4000
 # 정책이 실제로 강제되려면 데몬이 이 기능을 알려야 한다.
 REQUIRED_FEATURES = ("creationLifecycle", "toolPolicyEvaluation", "providerOptionControls", "nonAgentMessageQueue")
 
@@ -46,9 +63,11 @@ class PaseoUnavailable(Exception):
           not_found | busy | pending | outcome_unknown | conflict | rejected
     """
 
-    def __init__(self, message: str, *, code: str = "unavailable"):
+    def __init__(self, message: str, *, code: str = "unavailable", detail: str | None = None):
         super().__init__(message)
         self.code = code
+        # rpc_error의 데몬 원문(내부 판단용). 사용자에게 그대로 보이지 않는다.
+        self.detail = detail
 
 
 def _check_agent_id(session: str) -> str:
@@ -75,8 +94,11 @@ class _Connection:
         f = self.server_info.get("features")
         return f if isinstance(f, dict) else {}
 
-    def request(self, message: dict, response_type: str, *, timeout: float | None = None) -> dict:
-        rid = str(uuid.uuid4())
+    def request(self, message: dict, response_type: str, *, timeout: float | None = None,
+                request_id: str | None = None, match: Callable[[dict], bool] | None = None) -> dict:
+        """request_id를 주면 새 ID 대신 그 값을 싣는다(권한 응답처럼 요청 ID가 대상 ID인 메시지).
+        match를 주면 response_type 응답 중 그 조건을 만족하는 것만 받는다."""
+        rid = request_id if request_id is not None else str(uuid.uuid4())
         body = dict(message, requestId=rid)
         try:
             self.ws.send_text(json.dumps({"type": "session", "message": body}, ensure_ascii=False))
@@ -115,8 +137,8 @@ class _Connection:
                 continue
             if inner.get("type") == "rpc_error":
                 raise PaseoUnavailable(f"{message['type']} failed: {str(payload.get('error'))[:200]}",
-                                       code="rejected")
-            if inner.get("type") == response_type:
+                                       code="rejected", detail=str(payload.get("error"))[:4000])
+            if inner.get("type") == response_type and (match is None or match(payload)):
                 return payload
 
     def close(self) -> None:
@@ -327,44 +349,85 @@ class PaseoConnector:
         config = _policy.session_config(cwd=cwd, title=title, model=model, reasoning=reasoning, guest_tool=guest_tool)
 
         def run(conn: _Connection) -> dict:
-            # 1) 같은 키의 생성 기록부터 조회한다(재시작 뒤에도 데몬이 디스크에 남긴다).
-            look = conn.request({"type": "creation.subscribe.request", "kind": "agent", "idempotencyKey": key,
-                                 "subscribe": False}, "creation.subscribe.response")
-            if look.get("error"):
-                raise PaseoUnavailable("creation lookup failed", code="rejected")
-            snap = look.get("snapshot")
-            if isinstance(snap, dict):
-                agent_id = snap.get("agentId")
-                if snap.get("outcomeUnknown"):
-                    raise PaseoUnavailable("session creation outcome is unknown", code="outcome_unknown")
-                if snap.get("phase") == "completed" and isinstance(agent_id, str):
-                    if self._fetch_agent(conn, _check_agent_id(agent_id)) is None:
-                        raise PaseoUnavailable("created session no longer exists", code="not_found")
-                    return {"session": agent_id, "created": False}
-                if snap.get("phase") != "failed":
-                    raise PaseoUnavailable("session creation is still in progress", code="pending")
-                # 확정 실패: 같은 키로 다시 내면 데몬이 같은 기록·같은 ID로 재시도한다.
-            # 2) 생성. 첫 요청(initialPrompt)은 넣지 않는다.
-            p = conn.request({"type": "agent.create.request", "idempotencyKey": key, "config": config},
-                             "agent.create.response")
-            error = p.get("error")
-            creation = p.get("creation") if isinstance(p.get("creation"), dict) else {}
-            if error or creation.get("outcomeUnknown"):
-                text = str(error or "")
-                if "outcome_unknown" in text or creation.get("outcomeUnknown"):
-                    raise PaseoUnavailable("session creation outcome is unknown", code="outcome_unknown")
-                if "key_conflict" in text:
-                    raise PaseoUnavailable("request id was used with a different session config", code="conflict")
-                raise PaseoUnavailable("session creation failed", code="rejected")
-            agent = p.get("agent")
-            agent_id = agent.get("id") if isinstance(agent, dict) else None
-            if not isinstance(agent_id, str):
-                raise PaseoUnavailable("session creation returned no agent", code="outcome_unknown")
-            if creation.get("agentId") not in (None, agent_id):
-                raise PaseoUnavailable("session creation returned mismatched ids", code="protocol")
-            _check_agent_id(agent_id)
-            return {"session": agent_id, "created": True}
+            # 첫 요청(initialPrompt)은 넣지 않는다.
+            return self._create_once(conn, key, lambda: {"config": config})
         return self._with(run)
+
+    def ensure_native_session(self, request_id: str, *, cwd: str, title: str, model: str | None,
+                              reasoning: str | None, prompt: str, message_id: str) -> dict:
+        """Paseo 앱에서 직접 만든 세션과 같은 조건의 개발 세션. cwd 폴더의 Paseo 작업 공간 안에 만들고
+        첫 요청(prompt)을 함께 보낸다. 도구 제한·추가 MCP 서버·시스템 지시·모드는 넣지 않는다
+        (그 데몬의 기본값과 플러그인이 그대로 붙는다). 같은 request_id는 세션 하나·첫 요청 한 번이다.
+        모델·추론은 생성 설정에 실으며 0.21.1에서 그대로 반영되는 것을 확인했다."""
+        _check_key("request_id", request_id)
+        _check_key("message_id", message_id)
+        if not isinstance(cwd, str) or not cwd.startswith("/"):
+            raise ValueError("cwd must be an absolute path")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("title must be non-empty")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be non-empty")
+        config: dict = {"provider": _policy.SESSION_POLICY["provider"], "cwd": cwd,
+                        "title": title.strip()[:_policy.MAX_TITLE_CHARS]}
+        if model is not None:
+            if not isinstance(model, str) or not model:
+                raise ValueError("model must be a non-empty string")
+            config["model"] = model
+        if reasoning is not None:
+            if not isinstance(reasoning, str) or not reasoning:
+                raise ValueError("reasoning must be a non-empty string")
+            config["thinkingOptionId"] = reasoning
+        key = native_key(request_id)
+
+        def run(conn: _Connection) -> dict:
+            # 같은 폴더는 같은 작업 공간이다(데몬이 폴더로 중복을 없앤다).
+            p = conn.request({"type": "open_project_request", "cwd": cwd}, "open_project_response")
+            ws = p.get("workspace")
+            workspace_id = ws.get("id") if isinstance(ws, dict) else None
+            if p.get("error") or not isinstance(workspace_id, str) or not workspace_id:
+                raise PaseoUnavailable("workspace open failed", code="rejected")
+            return self._create_once(conn, key, lambda: {
+                "workspaceId": workspace_id, "config": config, "initialPrompt": prompt,
+                "clientMessageId": message_id, "labels": {}})
+        return self._with(run)
+
+    def _create_once(self, conn: _Connection, key: str, body: Callable[[], dict]) -> dict:
+        # 1) 같은 키의 생성 기록부터 조회한다(재시작 뒤에도 데몬이 디스크에 남긴다).
+        look = conn.request({"type": "creation.subscribe.request", "kind": "agent", "idempotencyKey": key,
+                             "subscribe": False}, "creation.subscribe.response")
+        if look.get("error"):
+            raise PaseoUnavailable("creation lookup failed", code="rejected")
+        snap = look.get("snapshot")
+        if isinstance(snap, dict):
+            agent_id = snap.get("agentId")
+            if snap.get("outcomeUnknown"):
+                raise PaseoUnavailable("session creation outcome is unknown", code="outcome_unknown")
+            if snap.get("phase") == "completed" and isinstance(agent_id, str):
+                if self._fetch_agent(conn, _check_agent_id(agent_id)) is None:
+                    raise PaseoUnavailable("created session no longer exists", code="not_found")
+                return {"session": agent_id, "created": False}
+            if snap.get("phase") != "failed":
+                raise PaseoUnavailable("session creation is still in progress", code="pending")
+            # 확정 실패: 같은 키로 다시 내면 데몬이 같은 기록·같은 ID로 재시도한다.
+        # 2) 생성.
+        p = conn.request(dict(body(), type="agent.create.request", idempotencyKey=key), "agent.create.response")
+        error = p.get("error")
+        creation = p.get("creation") if isinstance(p.get("creation"), dict) else {}
+        if error or creation.get("outcomeUnknown"):
+            text = str(error or "")
+            if "outcome_unknown" in text or creation.get("outcomeUnknown"):
+                raise PaseoUnavailable("session creation outcome is unknown", code="outcome_unknown")
+            if "key_conflict" in text:
+                raise PaseoUnavailable("request id was used with a different session config", code="conflict")
+            raise PaseoUnavailable("session creation failed", code="rejected")
+        agent = p.get("agent")
+        agent_id = agent.get("id") if isinstance(agent, dict) else None
+        if not isinstance(agent_id, str):
+            raise PaseoUnavailable("session creation returned no agent", code="outcome_unknown")
+        if creation.get("agentId") not in (None, agent_id):
+            raise PaseoUnavailable("session creation returned mismatched ids", code="protocol")
+        _check_agent_id(agent_id)
+        return {"session": agent_id, "created": True}
 
     def _apply_model(self, conn: _Connection, session: str, agent: dict, model: str | None,
                      reasoning: str | None) -> None:
@@ -468,13 +531,13 @@ class PaseoConnector:
                 if isinstance(item, dict):
                     seq = e.get("seqStart") if isinstance(e.get("seqStart"), int) else 0
                     actor = "user" if item.get("type") == "user_message" else "parent"
-                    rows.append((str(e.get("timestamp") or ""), 0, seq, display_item(item, seq, actor)))
+                    rows.append((str(e.get("timestamp") or ""), 0, seq, timeline_item(item, seq, actor)))
             for sub in self._subagents(conn, session):
                 for r in self._sub_rows(conn, session, sub["id"], limit):
                     item = r.get("item")
                     if isinstance(item, dict):
                         seq = r.get("seq") if isinstance(r.get("seq"), int) else 0
-                        rows.append((str(r.get("timestamp") or ""), 1, seq, display_item(item, seq, "child")))
+                        rows.append((str(r.get("timestamp") or ""), 1, seq, timeline_item(item, seq, "child")))
             rows.sort(key=lambda t: (t[0], t[1], t[2]))
             return [t[3] for t in rows[-limit:]]
         return self._with(run)
@@ -527,6 +590,120 @@ class PaseoConnector:
                     return None
                 raise
             return _workflow_entry(out.get("output"), session)
+        return self._with(run)
+
+    # ---- Paseo 개발 흐름(role-workflow) ----
+    @staticmethod
+    def _flow_plugin_running(conn: _Connection) -> bool:
+        try:
+            listed = conn.request({"type": "plugin.list.request"}, "plugin.list.response")
+        except PaseoUnavailable as exc:
+            if exc.code == "rejected":
+                return False
+            raise
+        plugins = listed.get("plugins") if isinstance(listed.get("plugins"), list) else []
+        return any(isinstance(p, dict) and p.get("id") == ROLE_WORKFLOW_PLUGIN_ID and p.get("enabled") is True
+                   and p.get("status") == "running" for p in plugins)
+
+    def flow_state(self, session: str) -> dict:
+        """{"plugin": "running"|"missing", "workflow": dict|None}. workflow는 workflow.status의 흐름 중
+        planAgentId가 이 세션인 원본 보기(가공하지 않음, 경로 값 포함 — 바깥에 내보내기 전에 걸러야 한다)."""
+        _check_agent_id(session)
+
+        def run(conn: _Connection) -> dict:
+            if not self._flow_plugin_running(conn):
+                return {"plugin": "missing", "workflow": None}
+            try:
+                out = conn.request({"type": "plugin.rpc.invoke.request", "pluginId": ROLE_WORKFLOW_PLUGIN_ID,
+                                    "method": "workflow.status", "input": {}}, "plugin.rpc.invoke.response")
+            except PaseoUnavailable as exc:
+                # 목록과 호출 사이에 플러그인이 내려간 경우("Plugin is not available: …")만 없음으로 본다.
+                if exc.code == "rejected" and "not available" in str(exc.detail or ""):
+                    return {"plugin": "missing", "workflow": None}
+                if exc.code == "rejected":
+                    raise PaseoUnavailable("workflow status failed", code="rejected") from None
+                raise
+            output = out.get("output")
+            result = {"plugin": "running", "workflow": _plan_workflow(output, session)}
+            fed = output.get("federation") if isinstance(output, dict) else None
+            if isinstance(fed, dict) and isinstance(fed.get("available"), bool):
+                reason = fed.get("reason")
+                result["federation"] = {"available": fed["available"], "reason": reason if isinstance(reason, str) else None}
+            return result
+        return self._with(run)
+
+    def flow_invoke(self, method: str, payload: dict) -> Any:
+        """role-workflow 플러그인 호출 하나. 허용 목록(FLOW_METHODS) 밖의 이름은 연결 전에 ValueError.
+        플러그인·데몬 거절은 PaseoUnavailable(code="rejected"), 메시지는 경로 없는 짧은 문장이다.
+        반환은 호출의 output 그대로다(예: {"ok": bool, "detail": str})."""
+        if method not in FLOW_METHODS:
+            raise ValueError("flow method is not allowed")
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+
+        def run(conn: _Connection) -> Any:
+            try:
+                out = conn.request({"type": "plugin.rpc.invoke.request", "pluginId": ROLE_WORKFLOW_PLUGIN_ID,
+                                    "method": method, "input": payload}, "plugin.rpc.invoke.response",
+                                   timeout=max(self._timeout, 60.0))
+            except PaseoUnavailable as exc:
+                if exc.code == "rejected":
+                    raise PaseoUnavailable(safe_rpc_message(exc.detail), code="rejected") from None
+                raise
+            return out.get("output")
+        return self._with(run)
+
+    # ---- 사용자 응답 대기(권한·질문) ----
+    def pending_questions(self, session: str) -> list[dict]:
+        """세션이 사용자 응답을 기다리는 요청 목록(계약 모양). 세션이 없으면 빈 목록."""
+        _check_agent_id(session)
+
+        def run(conn: _Connection) -> list[dict]:
+            agent = self._fetch_agent(conn, session)
+            return pending_of(agent) if agent is not None else []
+        return self._with(run)
+
+    def answer_question(self, session: str, question_id: str, *, answers: dict[str, str] | None = None,
+                        action_id: str | None = None) -> None:
+        """대기 중인 요청 하나에 답한다. answers(질문 문장 → 고른 label, kind question)와 action_id 중 정확히 하나.
+        Paseo 앱과 같은 응답을 보낸다: 질문 답은 {"behavior":"allow","updatedInput":{…input, "answers":{…}}},
+        단추는 {"behavior": allow|deny, "selectedActionId": id}. 대기 중이 아니면 PaseoUnavailable(not_found)."""
+        _check_agent_id(session)
+        if not isinstance(question_id, str) or not 1 <= len(question_id) <= 512:
+            raise ValueError("question_id must be 1..512 characters")
+        if (answers is None) == (action_id is None):
+            raise ValueError("exactly one of answers or action_id is required")
+
+        def run(conn: _Connection) -> None:
+            agent = self._fetch_agent(conn, session)
+            if agent is None:
+                raise PaseoUnavailable("session not found", code="not_found")
+            perm = next((p for p in agent.get("pendingPermissions") or []
+                         if isinstance(p, dict) and p.get("id") == question_id), None)
+            if perm is None:
+                raise PaseoUnavailable("request is not pending", code="not_found")
+            response = permission_response(perm, answers=answers, action_id=action_id)
+            try:
+                conn.request({"type": "agent_permission_response", "agentId": session, "response": response},
+                             "agent_permission_resolved", request_id=question_id,
+                             match=lambda p: p.get("agentId") == session)
+            except PaseoUnavailable as exc:
+                if exc.code == "rejected" and "No pending permission" in str(exc.detail or ""):
+                    raise PaseoUnavailable("request is not pending", code="not_found") from None
+                if exc.code == "rejected":
+                    raise PaseoUnavailable("answer rejected", code="rejected") from None
+                if exc.code != "timeout":
+                    raise
+                # 해결 알림을 못 받았으면 새 연결로 대기 목록을 다시 본다.
+                if self._still_pending(session, question_id):
+                    raise
+        self._with(run)
+
+    def _still_pending(self, session: str, question_id: str) -> bool:
+        def run(conn: _Connection) -> bool:
+            agent = self._fetch_agent(conn, session) or {}
+            return any(isinstance(p, dict) and p.get("id") == question_id
+                       for p in agent.get("pendingPermissions") or [])
         return self._with(run)
 
 
@@ -583,6 +760,174 @@ def display_item(item: dict, seq: int, actor: str) -> dict:
     else:
         summary = kind
     return {"seq": seq, "kind": kind, "actor": actor, "summary": summary, "call_id": call_id, "status": status}
+
+
+def timeline_item(item: dict, seq: int, actor: str) -> dict:
+    """display_item에 전문(text)과 플러그인 항목 필드를 더한다.
+    text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지), 그 밖은 None.
+    플러그인 항목(type plugin): kind "plugin", plugin_id, plugin_kind, plugin_item_id, data(원본 객체).
+    다른 항목의 플러그인 필드는 None이다. `<paseo-workflow>` 블록은 여기서 가공하지 않는다."""
+    out = display_item(item, seq, actor)
+    kind = out["kind"]
+    text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
+    out["text"] = text[:TEXT_CHARS] if isinstance(text, str) else None
+    out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None)
+    if kind == "plugin":
+        pkind = item.get("kind") if isinstance(item.get("kind"), str) else None
+        out.update(
+            summary=_short(pkind or "plugin"),
+            plugin_id=item.get("pluginId") if isinstance(item.get("pluginId"), str) else None,
+            plugin_kind=pkind,
+            plugin_item_id=item.get("id") if isinstance(item.get("id"), str) else None,
+            data=item.get("data") if isinstance(item.get("data"), dict) else {},
+        )
+    return out
+
+
+def native_key(request_id: str) -> str:
+    """Paseo 세션 그대로 쓰는 개발 세션의 생성 키. 요청 ID 길이와 무관하게 512자 안이다."""
+    return _NATIVE_KEY_PREFIX + hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+
+
+def _plan_workflow(output: Any, session: str) -> dict | None:
+    """workflow.status output의 workflows 중 planAgentId == session. 여럿이면 은퇴하지 않은 것, 그다음 최근 것."""
+    flows = output.get("workflows") if isinstance(output, dict) else None
+    if not isinstance(flows, list):
+        return None
+    found = [w for w in flows if isinstance(w, dict) and w.get("planAgentId") == session]
+    if not found:
+        return None
+    found.sort(key=lambda w: (not w.get("retired"), str(w.get("updatedAt") or "")))
+    return found[-1]
+
+
+_PATHISH = re.compile(r"[/\\~]|[A-Za-z]:\\")
+
+
+def safe_rpc_message(detail: Any) -> str:
+    """rpc_error 원문을 짧고 안전한 한 줄로. 입력 검증(zod 목록)이면 틀린 입력 위치만, 경로처럼 보이면 일반 문장."""
+    generic = "개발 흐름 플러그인이 요청을 거절했어요."
+    text = str(detail or "").strip()
+    if text.startswith("Request failed:"):
+        text = text[len("Request failed:"):].strip()
+    if not text:
+        return generic
+    if text.startswith("["):
+        try:
+            issues = json.loads(text)
+        except ValueError:
+            issues = None
+        if isinstance(issues, list):
+            where = []
+            for i in issues:
+                path = i.get("path") if isinstance(i, dict) else None
+                if isinstance(path, list):
+                    dotted = ".".join(str(p) for p in path if isinstance(p, (str, int)) and not isinstance(p, bool))
+                    if dotted and not _PATHISH.search(dotted) and dotted not in where:
+                        where.append(dotted)
+            msg = "입력이 올바르지 않아요" + (f": {', '.join(where)}" if where else ".")
+            return msg if len(msg) <= 200 else msg[:199] + "…"
+        return generic
+    if "\n" in text or len(text) > 200 or _PATHISH.search(text):
+        return generic
+    return text
+
+
+_DEFAULT_ACTIONS = {
+    "reject": {"id": "reject", "label": "거절", "behavior": "deny"},
+    "accept": {"id": "accept", "label": "허용", "behavior": "allow"},
+}
+
+
+def _actions_of(perm: dict) -> list[dict]:
+    """Paseo 앱과 같은 단추: 질문은 닫기 하나, 요청이 단추를 주면 그것, 아니면 거절·허용(계획은 구현)."""
+    if perm.get("kind") == "question":
+        return [dict(DISMISS_ACTION)]
+    raw = perm.get("actions")
+    if isinstance(raw, list) and raw:
+        out = [{"id": a["id"], "label": str(a.get("label") or a["id"])[:SUMMARY_CHARS], "behavior": a["behavior"]}
+               for a in raw if isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"]
+               and a.get("behavior") in ("allow", "deny")]
+        if out:
+            return out
+    accept = dict(_DEFAULT_ACTIONS["accept"])
+    if perm.get("kind") == "plan":
+        accept["label"] = "구현"
+    return [dict(_DEFAULT_ACTIONS["reject"]), accept]
+
+
+def _questions_of(perm: dict) -> list[dict]:
+    """kind question의 input.questions(Paseo 앱 parseQuestionFormQuestions와 같은 조건). 모양이 틀리면 빈 목록."""
+    if perm.get("kind") != "question":
+        return []
+    inp = perm.get("input")
+    raw = inp.get("questions") if isinstance(inp, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for q in raw:
+        if not isinstance(q, dict) or not isinstance(q.get("question"), str) or not isinstance(q.get("header"), str):
+            return []
+        opts = q.get("options")
+        if not isinstance(opts, list):
+            return []
+        options = []
+        for o in opts:
+            if not isinstance(o, dict) or not isinstance(o.get("label"), str):
+                return []
+            options.append({"label": o["label"],
+                            "description": o.get("description") if isinstance(o.get("description"), str) else None})
+        out.append({"question": q["question"], "header": q["header"], "multi_select": q.get("multiSelect") is True,
+                    "options": options})
+    return out
+
+
+def pending_of(agent: dict) -> list[dict]:
+    """에이전트 스냅숏의 pendingPermissions → 계약의 questions 항목."""
+    out = []
+    for perm in agent.get("pendingPermissions") or []:
+        if not isinstance(perm, dict) or not isinstance(perm.get("id"), str) or not perm["id"]:
+            continue
+        kind = perm.get("kind") if perm.get("kind") in ("question", "tool", "plan", "mode", "other") else "other"
+        perm = dict(perm, kind=kind)
+        title = perm.get("title") if isinstance(perm.get("title"), str) and perm["title"].strip() else perm.get("name")
+        out.append({"id": perm["id"], "kind": kind, "title": _short(title or kind),
+                    "questions": _questions_of(perm), "actions": _actions_of(perm)})
+    return out
+
+
+def permission_response(perm: dict, *, answers: dict | None, action_id: str | None) -> dict:
+    """agent_permission_response의 response. 입력 오류는 ValueError."""
+    if answers is not None:
+        if perm.get("kind") != "question":
+            raise ValueError("answers apply only to question requests")
+        questions = _questions_of(perm)
+        if not questions or not isinstance(answers, dict):
+            raise ValueError("request has no answerable questions")
+        known = {q["question"] for q in questions}
+        for k, v in answers.items():
+            if not isinstance(k, str) or k not in known:
+                raise ValueError("answers must be keyed by question text")
+            if not isinstance(v, str) or not v.strip() or len(v) > _QUESTION_ANSWER_CHARS:
+                raise ValueError("answers must be non-empty strings")
+        if set(answers) != known:
+            raise ValueError("every question needs an answer")
+        # Paseo 앱 buildQuestionFormAnswers와 같이 header와 질문 문장 둘 다를 키로 싣는다.
+        out: dict[str, str] = {}
+        for q in questions:
+            out[q["header"]] = answers[q["question"]]
+            out[q["question"]] = answers[q["question"]]
+        base = perm.get("input") if isinstance(perm.get("input"), dict) else {}
+        return {"behavior": "allow", "updatedInput": dict(base, answers=out)}
+    action = next((a for a in _actions_of(perm) if a["id"] == action_id), None)
+    if action is None:
+        raise ValueError("action_id is not one of the request's actions")
+    if perm.get("kind") == "question":
+        # Paseo 앱의 질문 양식 닫기와 같다.
+        return {"behavior": "deny", "message": "Dismissed by user"}
+    if action["behavior"] == "allow":
+        return {"behavior": "allow", "selectedActionId": action["id"]}
+    return {"behavior": "deny", "selectedActionId": action["id"], "message": "Denied by user"}
 
 
 def _call_ids(rows: list[dict]) -> set[str]:
@@ -681,7 +1026,8 @@ def _workflow_entry(output: Any, session: str) -> dict | None:
 
 def _planner_ids(entry: dict) -> set[str]:
     ids: set[str] = set()
-    for key in ("plannerAgentId", "plannerId", "planner"):
+    # role-workflow 0.21.1 보기의 계획 대화 ID는 planAgentId다(실측). 나머지는 이전 모양.
+    for key in ("planAgentId", "plannerAgentId", "plannerId", "planner"):
         v = entry.get(key)
         if isinstance(v, str):
             ids.add(v)

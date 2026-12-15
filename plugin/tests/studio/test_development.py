@@ -131,9 +131,12 @@ def env(tmp_path):
         return {"command": "guest-helper", "args": ["tool-bridge", job["job_id"]], "env": {}}
 
     def make():
-        return JobService(tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
-                          targets=lambda: dict(state.targets), inspect=inspect, consent=consent, pusher=pusher,
-                          guest_tool=guest_tool, clock=lambda: state.clock[0])
+        service = JobService(tmp_path / "hermes_home" / "hejo.db", connector=state.connector,
+                             targets=lambda: dict(state.targets), inspect=inspect, consent=consent, pusher=pusher,
+                             guest_tool=guest_tool, clock=lambda: state.clock[0])
+        # 이 파일은 이전 격리 실행(runtime isolated) 작업의 판정을 시험한다. Paseo 세션 작업은 test_development_flow.py.
+        service.new_runtime = "isolated"
+        return service
 
     state.inspect = inspect
     state.make = make
@@ -190,7 +193,10 @@ def test_create_contract_shape_and_usage_passthrough(env):
     env.connector.usage = {"used": 25, "max": 100}
     status = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))
     assert status["job"]["usage"] == {"used": 25, "max": 100}
-    assert status["timeline"] == [dict(seq=1, kind="tool_call", actor="child", summary="guest write")]
+    # 순번은 원본의 두 배(상태 블록 report 카드가 2n+1을 쓴다). 그 밖의 항목은 text·card가 null이다.
+    assert status["timeline"] == [dict(seq=2, kind="tool_call", actor="child", summary="guest write", call_id="c1",
+                                       status="done", text=None, card=None)]
+    assert job["runtime"] == "isolated" and job["flow"] is None and job["flow_note"] is None and job["questions"] == []
     assert status["changes"] == {"files": [], "commits": []}
     for bad in ({"used": 0, "max": 0}, {"used": 5}, {"used": 101, "max": 100}, {"used": True, "max": 100}):
         env.connector.usage = bad
@@ -603,6 +609,7 @@ def chat_env(env, tmp_path):
         if not real:
             service.read_head = Forbidden("git.head", env.calls)
             service.read_changes = Forbidden("git.changes", env.calls)
+        service.new_runtime = "isolated"
         return service
 
     env.make_chat = make_chat
@@ -737,8 +744,10 @@ def test_chat_status_timeline_from_messages(chat_env):
                         dict(seq=2, author="agent", text=long), dict(seq="x", author="user", text="버림"),
                         "버림"]
     status = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))
-    assert status["timeline"] == [dict(seq=1, kind="message", actor="user", summary="Paseo는 어떻게 설치해?"),
-                                  dict(seq=2, kind="message", actor="parent", summary=long[:32768])]
+    empty = dict(call_id=None, status=None, text=None, card=None)
+    assert status["timeline"] == [dict(seq=1, kind="message", actor="user", summary="Paseo는 어떻게 설치해?", **empty),
+                                  dict(seq=2, kind="message", actor="parent", summary=long[:32768], **empty)]
+    assert status["job"]["runtime"] is None and status["job"]["flow"] is None and status["job"]["questions"] == []
     assert status["changes"] == {"files": [], "commits": []}
     assert status["job"]["mode"] == "chat" and env.calls == []
 
@@ -834,8 +843,9 @@ def test_schema_migration_from_old_table(tmp_path, env):
                              guest_tool=lambda j: {}, clock=lambda: env.clock[0])
     with sqlite3.connect(path) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(studio_jobs)")}
-    assert {"mode", "topic_id", "notice", "access", "scope", "applies"} <= columns
+    assert {"mode", "topic_id", "notice", "access", "scope", "applies", "runtime"} <= columns
     [item] = service.command(DEV, dict(command="list", developer="dev"))["items"]
     assert item["job_id"] == "job_old" and item["mode"] == "develop" and item["topic_id"] is None
+    assert item["runtime"] == "isolated"                              # 이 열 이전의 develop 행은 격리 실행 작업이다
     assert item["access"] == "approve" and item["scope"]["state"] == "none"
     assert set(item) == JOB_KEYS

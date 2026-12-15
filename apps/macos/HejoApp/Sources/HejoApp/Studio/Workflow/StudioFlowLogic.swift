@@ -1,0 +1,585 @@
+import Foundation
+import HejoCore
+
+// Paseo 개발 흐름 플러그인(role-workflow) 카드의 화면 밖 논리. 문구·선택지·켜짐 규칙·입력 키는 플러그인 그대로다.
+// 원본: client/development-start-12.tsx, executor-picker.tsx, placement-picker.tsx, follow-up-card.tsx, wait-cards.tsx,
+// general-agent-card.tsx, executor-coordination-card.tsx, workflow-card.tsx와 shared/development-start.ts,
+// development-start-focus.ts, executor-picker.ts, plan-review.ts, follow-up.ts, general-agent.ts, workflow-list.ts.
+
+// MARK: - 이름
+
+enum StudioFlowNames {
+    static let methods: [String: String] = ["solo": "단독개발", "parallel": "병렬개발", "cross": "교차개발"]
+    static let builds: [String: String] = ["single": "단일모델구현", "parallel": "병렬모델구현"]
+    static let providers: [String: String] = ["claude": "Claude Code", "codex": "Codex"]
+    /// 시작 화면 순서(codex, claude)는 플러그인 그대로다.
+    static let providerOrder = ["codex", "claude"]
+    static let placements: [String: String] = ["worktree": "별도 폴더에서 바로 시작", "wait": "앞 작업이 끝나면 시작"]
+    static let methodNotes: [String: String] = [
+        "solo": "이 대화가 한 모델로 끝까지 합니다",
+        "parallel": "이 대화가 계획하고, 고른 모델의 하위 에이전트들이 동시에 구현합니다",
+        "cross": "계획 대화와 구현 대화가 주고받습니다",
+    ]
+    static let buildNotes: [String: String] = [
+        "single": "구현 대화가 직접 구현합니다",
+        "parallel": "구현 대화가 자기와 같은 모델의 하위 에이전트로 동시에 구현합니다",
+    ]
+    static let reportLabels: [String: String] = [
+        "plan": "실행 계획", "result": "실행 결과 · 검토 대기", "continue": "계속 진행",
+        "complete": "완료", "input": "답변 필요", "note": "안내",
+    ]
+
+    static func provider(_ id: String) -> String { providers[id] ?? id }
+
+    /// "교차개발 · 병렬모델구현", "병렬개발", …
+    static func choiceLabel(_ choice: StudioDevFlowChoice) -> String {
+        if choice.method == "cross", let build = choice.build, let name = builds[build] { return "교차개발 · " + name }
+        return methods[choice.method] ?? choice.method
+    }
+
+    /// "Claude Code · 모델 · 추론"(general-agent.ts generalAgentLabel).
+    static func workerLabel(provider: String, model: String, thinking: String?) -> String {
+        let product = provider == "claude" ? "Claude Code" : "Codex"
+        let model = model.isEmpty ? "현재 모델" : model
+        let thinking = (thinking ?? "").isEmpty ? "모델 기본값" : thinking!
+        return "\(product) · \(model) · \(thinking)"
+    }
+    static func workerLabel(_ worker: StudioDevWorker) -> String {
+        workerLabel(provider: worker.provider, model: worker.model, thinking: worker.thinking)
+    }
+
+    /// 상태 줄 앞머리: 방식(단독개발·병렬개발·교차개발·브레인스토밍·방식 미정).
+    static func methodLabel(_ flow: StudioDevFlow) -> String {
+        if let choice = flow.start.choice { return choiceLabel(choice) }
+        if let method = flow.method, let name = methods[method] { return name }
+        if flow.brainstorm { return "브레인스토밍" }
+        switch flow.mode {
+        case "general": return "일반개발"
+        case "federated": return "연합개발"
+        default: return "방식 미정"
+        }
+    }
+
+    /// workflow-list.ts workflowLabel에서 이 계약이 싣는 값으로 정할 수 있는 부분.
+    static func stateLabel(_ flow: StudioDevFlow) -> String {
+        if flow.status == "needs_input" { return "답변 필요" }
+        if flow.status == "error" { return "확인 필요" }
+        if flow.status == "paused" { return "일시정지" }
+        if flow.progress == "no_push" { return "완료 · 푸시 불필요" }
+        if flow.progress == "pushed" { return "푸시 완료" }
+        if flow.status == "completed" || (flow.mode == "general" && flow.progress == "done") { return "구현 완료 · 미푸시" }
+        if flow.mode == "undecided" { return flow.brainstorm ? "논의 중" : "방식 선택 전" }
+        if flow.progress == "plan" { return "계획" }
+        if flow.mode == "federated" {
+            return ["plan": "기획·설계", "execute": "구현", "review": "검증"][flow.phase] ?? "진행 중"
+        }
+        return "진행 중"
+    }
+
+    /// 상태 줄 한 줄: "방식 · 단계 · 설명".
+    static func statusLine(_ flow: StudioDevFlow) -> String {
+        var parts = [methodLabel(flow), stateLabel(flow)]
+        let detail = flow.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.isEmpty { parts.append(detail) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 추론 선택지(executor-picker.ts pickerThinking)
+
+struct StudioFlowThinkingChoice: Equatable, Sendable {
+    let id, label: String
+    let isDefault: Bool
+}
+
+enum StudioFlowThinkingOptions {
+    /// 모델의 모든 추론 선택지. 선택지가 없는 모델에만 빈 id "추론 없음"을 낸다.
+    static func choices(_ model: StudioDevFlowModel?) -> [StudioFlowThinkingChoice] {
+        guard let model else { return [] }
+        if model.thinking.isEmpty { return [.init(id: "", label: "추론 없음", isDefault: true)] }
+        return model.thinking.map { .init(id: $0.id, label: $0.label + ($0.isDefault ? " (기본)" : ""), isDefault: $0.isDefault) }
+    }
+    /// 미리 고를 기본값(pickerDefaultThinking).
+    static func defaultID(_ model: StudioDevFlowModel?) -> String? {
+        let all = choices(model)
+        return (all.first { $0.isDefault } ?? all.first)?.id
+    }
+}
+
+// MARK: - 계획 검증 선택(PlanReviewPicker)
+
+/// flow_options what models 한 제품의 결과.
+struct StudioFlowCatalog: Equatable, Sendable {
+    let provider: String
+    let models: [StudioDevFlowModel]
+    let error: String?
+    var ready: Bool { error == nil && !models.isEmpty }
+}
+
+struct StudioReviewDraft: Equatable, Sendable {
+    var enabled: Bool?
+    var provider: String?
+    var model = ""
+    var thinking: String?
+
+    /// 검증할 수 있는 제품이 하나라도 있는지(꺼진 이유가 없고 모델이 있는 제품).
+    static func available(_ providers: [StudioDevReviewProvider]?) -> Bool {
+        providers?.contains { $0.reason == nil && !$0.models.isEmpty } ?? false
+    }
+
+    /// 검증 모델 상자가 다 골라졌는지. 검증 안 함은 바로 끝난다.
+    func complete(_ providers: [StudioDevReviewProvider]?) -> Bool {
+        if enabled == false { return true }
+        guard enabled == true, let provider, let row = providers?.first(where: { $0.provider == provider }),
+              row.reason == nil, let selected = row.models.first(where: { $0.id == model }), let thinking
+        else { return false }
+        return StudioFlowThinkingOptions.choices(selected).contains { $0.id == thinking }
+    }
+
+    /// begin_development·select_executor의 review 값. 켜져 있지 않으면 nil(JSON null).
+    var worker: JSONValue {
+        guard enabled == true, let provider else { return .null }
+        return .object(["provider": .string(provider), "model": .string(model), "thinking": .string(thinking ?? "")])
+    }
+}
+
+// MARK: - 계약 12 시작 화면(StartForm12)
+
+struct StudioModelDraft: Equatable, Sendable {
+    var provider: String
+    var model: String
+    /// nil은 아직 고르지 않음, ""은 추론 선택지가 없는 모델.
+    var thinking: String?
+}
+
+struct StudioStartDraft: Equatable, Sendable {
+    var method: String?
+    var scope: String
+    var build: String?
+    /// 교차개발의 구현 제품, 병렬개발의 이 대화 제품.
+    var provider: String?
+    var model: StudioModelDraft?
+    var review = StudioReviewDraft()
+    var placement: String?
+
+    init(scope: String) { self.scope = scope }
+
+    var trimmedScope: String { scope.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var scopeTooLong: Bool { trimmedScope.count > 16000 }
+    var scopeOk: Bool { !trimmedScope.isEmpty && !scopeTooLong }
+    var delegated: Bool { method == "parallel" || method == "cross" }
+    /// 모델 목록을 읽을 제품(단독개발은 없음).
+    var activeProvider: String? { delegated ? provider : nil }
+
+    /// 새 방식을 고르면 그 아래 선택은 모두 지운다. 적은 요청 범위는 남긴다.
+    mutating func choose(_ value: String?) {
+        method = value; build = nil; provider = nil; model = nil; review = StudioReviewDraft(); placement = nil
+    }
+    mutating func chooseProvider(_ value: String) {
+        guard value != provider else { return }
+        provider = value; model = nil
+    }
+
+    private func current(_ catalog: StudioFlowCatalog?) -> StudioFlowCatalog? {
+        guard let catalog, catalog.provider == activeProvider else { return nil }
+        return catalog
+    }
+    /// 고른 모델이 지금 목록의 행이면 그 행.
+    func listed(_ catalog: StudioFlowCatalog?) -> StudioDevFlowModel? {
+        guard let model, model.provider == activeProvider, let current = current(catalog), current.error == nil else { return nil }
+        return current.models.first { $0.id == model.model }
+    }
+    func modelValid(_ catalog: StudioFlowCatalog?) -> Bool {
+        guard let thinking = model?.thinking else { return false }
+        return StudioFlowThinkingOptions.choices(listed(catalog)).contains { $0.id == thinking }
+    }
+
+    /// 위 상자(진행 방식·구현 방식·구현 모델·검증)가 다 골라졌는지.
+    func before(_ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?) -> Bool {
+        guard method != nil, scopeOk else { return false }
+        if method == "solo" { return true }
+        return modelValid(catalog) && review.complete(reviews) && (method != "cross" || build != nil)
+    }
+    func ready(_ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?) -> Bool {
+        before(catalog, reviews) && (method != "cross" || placement != nil)
+    }
+
+    /// '개발 시작' 전에 남은 상자 이름(startMissing12).
+    func missing(_ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?) -> [String] {
+        var out: [String] = []
+        if method == nil { out.append("진행 방식") }
+        if !scopeOk { out.append("요청 범위") }
+        guard let method, method != "solo" else { return out }
+        if method == "cross" && build == nil { out.append("구현 방식") }
+        if method == "parallel" && provider == nil { out.append("구현 제품") }
+        if provider == nil || !(current(catalog)?.ready ?? false) || !modelValid(catalog) { out.append("구현 모델") }
+        if review.enabled == nil { out.append("검증") }
+        else if !review.complete(reviews) { out.append("검증 모델") }
+        if method == "cross" && placement == nil { out.append("다른 작업과 겹칠 때") }
+        return out
+    }
+
+    /// begin_development 입력(플러그인 startChoiceSchema에서 version·requestId를 뺀 것). 준비되지 않았으면 nil.
+    func input(_ catalog: StudioFlowCatalog?, _ reviews: [StudioDevReviewProvider]?) -> [String: JSONValue]? {
+        guard let method, ready(catalog, reviews) else { return nil }
+        var picked: JSONValue = .null
+        if delegated, let model, modelValid(catalog) {
+            picked = .object(["provider": .string(model.provider), "model": .string(model.model), "thinking": .string(model.thinking ?? "")])
+        }
+        return [
+            "method": .string(method),
+            "build": method == "cross" ? (build.map(JSONValue.string) ?? .null) : .null,
+            "model": picked,
+            "review": delegated ? review.worker : .null,
+            "placement": .string(method == "cross" ? (placement ?? "wait") : "wait"),
+            "scope": .string(trimmedScope),
+        ]
+    }
+
+    /// 병렬개발에서 이 대화의 제품을 짐작한다(세션 모델 이름으로만). 모르면 nil이고 사용자가 고른다.
+    static func guessProvider(model: String?) -> String? {
+        guard let id = model?.lowercased(), !id.isEmpty else { return nil }
+        if ["claude", "opus", "sonnet", "haiku"].contains(where: id.contains) { return "claude" }
+        if ["gpt", "codex"].contains(where: id.contains) || id.hasPrefix("o3") || id.hasPrefix("o4") { return "codex" }
+        return nil
+    }
+}
+
+// MARK: - 저장된 시작 선택의 검증 진행(Started12)
+
+enum StudioPlanReviewLogic {
+    private static let stages = [
+        "off": "검증 안 함", "waiting_choice": "검증 설정 필요", "reviewing": "검증 중", "revising": "계획 담당이 반영 중",
+        "passed": "통과", "limit": "횟수 소진", "unverified_approved": "통과 없이 승인", "done": "구현에 넘김",
+    ]
+    private static let outcomes = ["passed": "통과", "unverified_approved": "통과 없이 승인", "off": "검증 안 함"]
+    /// 이 단계 뒤에는 건너뛸 검증이 없다.
+    static let unskippable = ["done", "off", "unverified_approved"]
+
+    /// plan-review.ts reviewProgress에서 이 계약이 싣는 값(기록 파일 경로·차단 지적 수 제외).
+    static func progress(_ review: StudioDevFlowPlanReview, selection: StudioDevFlowSelection?, hasPlan: Bool) -> String {
+        var stage = stages[review.stage] ?? review.stage
+        var guidance = ""
+        if review.stage == "waiting_choice" {
+            if selection?.enabled == false { stage = "검증 안 함" }
+            else if selection?.enabled == true && selection?.stage == "ready" {
+                stage = hasPlan ? "검증 시작 대기" : "첫 계획 기다리는 중"
+                if !hasPlan { guidance = " · 검증 설정이 저장되었습니다. 계획 담당이 첫 계획을 제출하면 자동으로 검증합니다." }
+            }
+        }
+        let verdict: String
+        switch review.verdict {
+        case nil: verdict = "아직 없음"
+        case "APPROVED"?: verdict = "통과"
+        default: verdict = "고칠 점 있음"
+        }
+        let outcome = review.outcome.flatMap { outcomes[$0] } ?? "아직 없음"
+        return "검증 \(review.round)/\(review.maxRounds)회 · \(stage) · 판정: \(verdict)\(guidance)\n최종 결과: \(outcome)"
+    }
+
+    /// 계획 검증을 켠 교차·병렬 선택에서만 진행을 보인다.
+    static func review(_ flow: StudioDevFlow, choice: StudioDevFlowChoice) -> StudioDevFlowPlanReview? {
+        choice.method != "solo" && choice.review != nil ? flow.planReview : nil
+    }
+    static func open(_ flow: StudioDevFlow) -> Bool { flow.status != "completed" }
+    /// '검증 건너뛰기'를 낼 수 있는지.
+    static func skippable(_ flow: StudioDevFlow, choice: StudioDevFlowChoice) -> Bool {
+        guard let review = review(flow, choice: choice), open(flow) else { return false }
+        return !unskippable.contains(review.stage) && review.stage != "passed"
+    }
+    /// 횟수를 다 썼거나 확정하지 못해 멈춘 상태.
+    static func limit(_ flow: StudioDevFlow) -> Bool { flow.planReview?.stage == "limit" && open(flow) }
+
+    /// select_plan_review 입력. kind는 extra, unverified, renew, skip.
+    static func input(kind: String, held: StudioDevFlowHeld?) -> [String: JSONValue] {
+        var input: [String: JSONValue] = ["enabled": .bool(true), kind: .bool(true)]
+        if let held { input["holdId"] = .number(Double(held.id)) }
+        return input
+    }
+}
+
+// MARK: - 이전 계약의 구현 담당 선택(SinglePicker)
+
+struct StudioExecutorDraft: Equatable, Sendable {
+    var provider: String
+    var model = ""
+    var thinking: String?
+    var placement: String?
+    var review = StudioReviewDraft()
+
+    init(selection: StudioDevFlowSelection?, reviewSelection: StudioDevFlowSelection?) {
+        provider = selection?.provider ?? "codex"
+        model = selection?.model ?? ""
+        thinking = model.isEmpty ? nil : selection?.thinking
+        review = StudioReviewDraft(enabled: reviewSelection?.enabled, provider: reviewSelection?.provider,
+                                   model: reviewSelection?.model ?? "", thinking: reviewSelection?.thinking)
+    }
+
+    /// 계약 7 이상은 '검증 통과 시 구현 시작' 한 버튼으로 검증·배치를 함께 보낸다.
+    static func startCard(_ flow: StudioDevFlow) -> Bool { flow.contract >= 7 }
+    static let reviewLocked = ["reviewing", "revising", "passed", "limit", "unverified_approved", "done"]
+
+    /// 먼저 고를 것(startChooses·pickerBlockers).
+    func chooses(_ flow: StudioDevFlow, reviews: [StudioDevReviewProvider]?) -> [String] {
+        var out: [String] = []
+        let stage = flow.planReview?.stage ?? ""
+        if Self.startCard(flow) && !Self.reviewLocked.contains(stage) {
+            if review.enabled == nil { out.append("계획 검증 받을지") }
+            else if review.enabled == true && !review.complete(reviews) { out.append("검증할 AI(제품·모델·추론)") }
+        }
+        if Self.startCard(flow) && stage == "limit" { out.append("검증 횟수 소진 — '검증 통과 없이 구현' 또는 '검증 1회 더'") }
+        if model.isEmpty { out.append("구현 모델") } else if thinking == nil { out.append("구현 추론 수준") }
+        if Self.startCard(flow) && placement == nil { out.append("다른 작업과 겹칠 때 방법") }
+        return out
+    }
+
+    /// select_executor 입력(플러그인 selectExecutor 입력에서 id를 뺀 것).
+    func input(_ flow: StudioDevFlow, unverified: Bool = false) -> [String: JSONValue] {
+        var input: [String: JSONValue] = ["provider": .string(provider), "model": .string(model), "thinking": .string(thinking ?? "")]
+        if let held = flow.held { input["holdId"] = .number(Double(held.id)) }
+        if unverified { input["unverified"] = .bool(true); return input }
+        if Self.startCard(flow) {
+            input["start"] = .bool(true)
+            input["placement"] = placement.map(JSONValue.string) ?? .null
+            let locked = Self.reviewLocked.contains(flow.planReview?.stage ?? "")
+            if !locked, let enabled = review.enabled {
+                var value: [String: JSONValue] = ["enabled": .bool(enabled)]
+                if enabled {
+                    value["provider"] = .string(review.provider ?? ""); value["model"] = .string(review.model)
+                    value["thinking"] = .string(review.thinking ?? "")
+                }
+                input["review"] = .object(value)
+            }
+        }
+        return input
+    }
+}
+
+// MARK: - 후속 계획 검토(FollowUpCard·FollowUpWaitCard)
+
+struct StudioFollowUpPin: Equatable, Sendable {
+    let generation: Int
+    let stage, hash: String
+
+    init?(data: [String: JSONValue]) {
+        guard let generation = data["generation"]?.flowInt, let stage = data["stage"]?.stringValue else { return nil }
+        self.generation = generation; self.stage = stage; hash = data["hash"]?.stringValue ?? ""
+    }
+
+    func matches(_ view: StudioDevFlowFollowUp?) -> Bool {
+        guard let view else { return false }
+        return view.generation == generation && view.stage == stage && view.hash == hash
+    }
+}
+
+enum StudioFollowUpLogic {
+    struct Button: Equatable, Sendable { let label, action: String; let bold: Bool }
+
+    static let skipWarning = "검증하지 않은 계획을 구현 담당에게 전달합니다. 미검증으로 기록됩니다. 범위가 바뀌었으면 승인을 한 번 더 묻습니다."
+    static let blockedPrefix = "검토자가 차단한 계획입니다."
+    static let waitingText = "계획 담당의 새 계획을 기다리는 중입니다. 계획 담당 대화에서 보완 계획을 내게 하거나 아래에서 고르세요."
+    private static let offered: [String: (String, String)] = [
+        "scope": ("이 변경 승인", "approve"), "limit": ("검증 1회 더", "extra"), "blocked": ("다시 시도", "retry"),
+    ]
+    static let ended = [
+        "delivered": "후속 계획이 구현 담당에게 전달됐습니다.",
+        "canceled": "후속 계획 검토가 취소됐습니다.",
+        "expired": "후속 계획 검토가 만료됐습니다.",
+    ]
+
+    static func title(_ view: StudioDevFlowFollowUp) -> String {
+        "후속 계획 검토 · 세대 \(view.generation) · \(view.round)/\(view.maxRounds)회" + (view.hash.isEmpty ? "" : " · " + String(view.hash.prefix(12)))
+    }
+
+    /// 확인 없이 바로 보내는 버튼들(검증 없이 전달은 확인을 거치므로 skippable로 따로 본다).
+    static func buttons(_ view: StudioDevFlowFollowUp) -> [Button] {
+        var out: [Button] = []
+        let offer = offered[view.stage]
+        if let offer { out.append(.init(label: offer.0, action: offer.1, bold: true)) }
+        if view.stage == "scope" { out.append(.init(label: "거절", action: "reject", bold: false)) }
+        if view.waiting && offer?.1 != "retry" { out.append(.init(label: "다시 시도", action: "retry", bold: offer == nil)) }
+        if view.renewable { out.append(.init(label: "새 검증 대화로 다시", action: "renew", bold: false)) }
+        if !["delivered", "canceled", "expired"].contains(view.stage) { out.append(.init(label: "검토 취소", action: "cancel", bold: false)) }
+        return out
+    }
+
+    /// 카드의 대기가 끝났을 때의 한 줄.
+    static func result(_ flow: StudioDevFlow?, pin: StudioFollowUpPin?) -> String? {
+        guard let flow else { return "작업을 찾을 수 없습니다." }
+        guard let view = flow.followUp else { return "후속 계획 검토가 끝났습니다." }
+        if let pin, pin.matches(view) { return nil }
+        return ended[view.stage] ?? "이 카드의 대기는 끝났습니다(현재 세대 \(view.generation)). 최신 카드나 자동 작업 화면에서 확인하세요."
+    }
+
+    /// follow_up 입력. expect는 카드가 걸린 대기다.
+    static func input(action: String, pin: StudioFollowUpPin) -> [String: JSONValue] {
+        ["action": .string(action),
+         "expect": .object(["generation": .number(Double(pin.generation)), "stage": .string(pin.stage), "hash": .string(pin.hash)])]
+    }
+}
+
+// MARK: - 카드 data 읽기
+
+struct StudioFlowReport: Equatable, Sendable {
+    let status, summary, next: String
+    let checks: [String]
+
+    init(data: [String: JSONValue]) {
+        status = data["status"]?.stringValue ?? "note"
+        summary = data["summary"]?.stringValue ?? ""
+        next = data["next"]?.stringValue ?? ""
+        if case .array(let rows)? = data["checks"] { checks = rows.compactMap(\.stringValue) } else { checks = [] }
+    }
+
+    var label: String { StudioFlowNames.reportLabels[status] ?? "안내" }
+    /// 카드에 바로 보이는 검증 요약(처음 세 건).
+    var checksPreview: String? {
+        guard !checks.isEmpty else { return nil }
+        var text = "검증 \(checks.count)건\n" + checks.prefix(3).joined(separator: "\n")
+        if checks.count > 3 { text += "\n나머지 검증은 상세에서 확인" }
+        return text
+    }
+}
+
+struct StudioGeneralAgentCard: Equatable, Sendable {
+    let choice: String
+    let planner: String?
+    let message: String
+
+    init(data: [String: JSONValue]) {
+        choice = Self.label(data["choice"]) ?? "현재 모델"
+        planner = Self.label(data["planner"])
+        message = data["message"]?.stringValue ?? ""
+    }
+
+    private static func label(_ value: JSONValue?) -> String? {
+        guard let value, case .object = value, let provider = value["provider"]?.stringValue else { return value?.stringValue }
+        return StudioFlowNames.workerLabel(provider: provider, model: value["model"]?.stringValue ?? "", thinking: value["thinking"]?.stringValue)
+    }
+
+    var lines: [String] {
+        var out: [String] = []
+        if let planner { out.append("기획·설계·검증 · " + planner) }
+        out.append((planner == nil ? "일반개발" : "구현") + " · " + choice)
+        return out
+    }
+}
+
+struct StudioPlacementCard: Equatable, Sendable {
+    let number: Int?
+    let title: String
+    init(data: [String: JSONValue]) {
+        number = data["number"]?.flowInt
+        title = data["title"]?.stringValue ?? ""
+    }
+    var head: String { number.map { "#\($0)" } ?? "앞" }
+}
+
+// MARK: - 질문 답(AskUserQuestion 모양)
+
+struct StudioQuestionDraft: Equatable, Sendable {
+    static let otherLabel = "기타"
+    /// 질문 순서대로 고른 label.
+    var picked: [Set<String>]
+    var other: [String]
+
+    init(count: Int) { picked = Array(repeating: [], count: count); other = Array(repeating: "", count: count) }
+
+    mutating func toggle(_ index: Int, label: String, multi: Bool) {
+        guard picked.indices.contains(index) else { return }
+        if multi {
+            if picked[index].contains(label) { picked[index].remove(label) } else { picked[index].insert(label) }
+        } else {
+            picked[index] = picked[index] == [label] ? [] : [label]
+        }
+    }
+
+    /// 한 질문의 답. 고른 label을 선택지 순서로, 기타는 적은 글로 잇는다. 비면 nil.
+    func answer(_ index: Int, _ question: StudioDevQuestion) -> String? {
+        guard picked.indices.contains(index) else { return nil }
+        var parts = question.options.map(\.label).filter { picked[index].contains($0) && $0 != Self.otherLabel }
+        if picked[index].contains(Self.otherLabel) {
+            let text = other[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return nil }
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// 계약 question의 answers(질문 문장 → 답). 답하지 않은 질문이 있으면 nil.
+    func answers(_ questions: [StudioDevQuestion]) -> [String: String]? {
+        var out: [String: String] = [:]
+        for (index, question) in questions.enumerated() {
+            guard let answer = answer(index, question) else { return nil }
+            out[question.question] = answer
+        }
+        return out.isEmpty ? nil : out
+    }
+}
+
+enum StudioQuestionNames {
+    static func title(_ request: StudioDevQuestionRequest) -> String {
+        if let title = request.title, !title.isEmpty { return title }
+        switch request.kind {
+        case "question": return "질문"
+        case "tool": return "도구 사용 권한"
+        case "plan": return "계획 승인"
+        case "mode": return "모드 전환"
+        default: return "확인 요청"
+        }
+    }
+}
+
+// MARK: - 카드 조작(뷰와 시험이 같은 경로를 쓴다)
+
+@MainActor
+enum StudioFlowCommands {
+    static func brainstorm(_ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("select_mode", input: ["mode": .string("brainstorm")])
+    }
+    static func begin(_ input: [String: JSONValue], _ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("begin_development", input: input)
+    }
+    static func placement(_ placement: String, _ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("select_placement", input: ["placement": .string(placement)])
+    }
+    static func planReview(_ kind: String, held: StudioDevFlowHeld?, _ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("select_plan_review", input: StudioPlanReviewLogic.input(kind: kind, held: held))
+    }
+    static func executor(_ input: [String: JSONValue], _ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("select_executor", input: input)
+    }
+    static func followUp(_ action: String, pin: StudioFollowUpPin, _ actions: StudioFlowActions) async -> StudioDevFlowResult? {
+        await actions.flow("follow_up", input: StudioFollowUpLogic.input(action: action, pin: pin))
+    }
+    static func models(_ provider: String, _ actions: StudioFlowActions) async -> StudioFlowCatalog {
+        guard let options = await actions.flowOptions(what: "models", provider: provider) else {
+            return StudioFlowCatalog(provider: provider, models: [], error: "모델 목록을 불러오지 못했습니다. 다시 시도하세요.")
+        }
+        return StudioFlowCatalog(provider: provider, models: options.models ?? [], error: options.error)
+    }
+    static func reviewOptions(_ actions: StudioFlowActions) async -> [StudioDevReviewProvider]? {
+        await actions.flowOptions(what: "review_options", provider: nil)?.providers
+    }
+    /// 푸시 승인 카드: 검토 화면만 연다. 카드는 푸시하지 않는다.
+    static func openPush(_ actions: StudioFlowActions) { actions.openPushReview() }
+    static func answer(_ request: StudioDevQuestionRequest, draft: StudioQuestionDraft, _ actions: StudioFlowActions) async -> Bool {
+        guard let answers = draft.answers(request.questions) else { return false }
+        return await actions.answer(questionID: request.id, answers: answers, actionID: nil)
+    }
+    static func act(_ request: StudioDevQuestionRequest, action: String, _ actions: StudioFlowActions) async -> Bool {
+        guard request.actions.contains(where: { $0.id == action }) else { return false }
+        return await actions.answer(questionID: request.id, answers: nil, actionID: action)
+    }
+}
+
+extension JSONValue {
+    /// 정수로 읽히는 수(카드 data의 번호·세대).
+    var flowInt: Int? {
+        switch self {
+        case .number(let value) where value.rounded() == value && abs(value) < 1e15: return Int(value)
+        case .string(let value): return Int(value)
+        default: return nil
+        }
+    }
+}

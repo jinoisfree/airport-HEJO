@@ -105,14 +105,23 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let access: String
     /// 격리 개발의 파일 범위. 이전 서버 응답에 없으면 none이다.
     public let scope: StudioDevScope
+    /// paseo(Paseo 세션 그대로), isolated(이전 격리 실행), chat 작업은 nil. 이전 서버 응답의 develop 작업은 isolated다.
+    public let runtime: String?
+    /// 그 서버 Paseo의 개발 흐름(role-workflow) 상태. 플러그인이 없거나 등록 전이면 nil.
+    public let flow: StudioDevFlow?
+    /// 플러그인이 없어 일반 Paseo 채팅으로 진행할 때의 한 줄 안내.
+    public let flowNote: String?
+    /// 세션이 사용자 응답을 기다리는 요청(질문 도구·권한).
+    public let questions: [StudioDevQuestionRequest]
     public let updatedAt: String
     public var id: String { jobID }
     public var isChat: Bool { mode == "chat" }
+    public var isPaseo: Bool { runtime == "paseo" }
     public func can(_ command: String) -> Bool { capabilities.contains(command) }
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
-        case topicID = "topic_id", access, scope, updatedAt = "updated_at"
+        case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, updatedAt = "updated_at"
     }
     public init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
@@ -132,6 +141,11 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         topicID = try v.decodeIfPresent(String.self, forKey: .topicID)
         access = try v.decodeIfPresent(String.self, forKey: .access) ?? "approve"
         scope = try v.decodeIfPresent(StudioDevScope.self, forKey: .scope) ?? .none
+        if v.contains(.runtime) { runtime = try v.decodeIfPresent(String.self, forKey: .runtime) }
+        else { runtime = mode == "chat" ? nil : "isolated" }
+        flow = try v.decodeIfPresent(StudioDevFlow.self, forKey: .flow)
+        flowNote = try v.decodeIfPresent(String.self, forKey: .flowNote)
+        questions = try v.decodeIfPresent([StudioDevQuestionRequest].self, forKey: .questions) ?? []
         updatedAt = try v.decode(String.self, forKey: .updatedAt)
     }
     /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
@@ -145,7 +159,182 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(usage, forKey: .usage); try v.encode(session, forKey: .session); try v.encode(workflow, forKey: .workflow)
         try v.encode(conflict, forKey: .conflict); try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
         try v.encode(access, forKey: .access); try v.encode(scope, forKey: .scope)
+        try v.encode(runtime, forKey: .runtime); try v.encode(flow, forKey: .flow); try v.encode(flowNote, forKey: .flowNote)
+        try v.encode(questions, forKey: .questions)
         try v.encode(updatedAt, forKey: .updatedAt)
+    }
+}
+
+// MARK: - Paseo 개발 흐름(계약 "Paseo 개발 흐름" 문단). 값은 플러그인 상태를 옮긴 것이고 앱은 모르는 값을 무시한다.
+
+/// 구현·검토 모델 선택. provider는 claude 또는 codex.
+public struct StudioDevWorker: Codable, Sendable, Hashable {
+    public let provider, model: String
+    public let thinking: String?
+    public init(provider: String, model: String, thinking: String?) { self.provider = provider; self.model = model; self.thinking = thinking }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(provider, forKey: .provider); try v.encode(model, forKey: .model); try v.encode(thinking, forKey: .thinking)
+    }
+}
+/// 개발 시작 화면의 선택. method는 solo, parallel, cross. build는 교차개발에서만 single 또는 parallel.
+public struct StudioDevFlowChoice: Codable, Sendable, Hashable {
+    public let method: String
+    public let build: String?
+    public let model, review: StudioDevWorker?
+    public let placement: String
+    public init(method: String, build: String?, model: StudioDevWorker?, review: StudioDevWorker?, placement: String) {
+        self.method = method; self.build = build; self.model = model; self.review = review; self.placement = placement
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(method, forKey: .method); try v.encode(build, forKey: .build); try v.encode(model, forKey: .model)
+        try v.encode(review, forKey: .review); try v.encode(placement, forKey: .placement)
+    }
+}
+public struct StudioDevFlowStart: Codable, Sendable, Hashable {
+    public let scope: String
+    /// 지금 시작할 수 없는 이유(비어 있으면 바로 시작 가능).
+    public let wait: [String]
+    public let choice: StudioDevFlowChoice?
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(scope, forKey: .scope); try v.encode(wait, forKey: .wait); try v.encode(choice, forKey: .choice)
+    }
+}
+/// 실행 담당(selection)·계획 검토(review_selection) 선택 진행. enabled는 검토 선택에만 있다.
+public struct StudioDevFlowSelection: Codable, Sendable, Hashable {
+    public let stage: String
+    public let provider, model, thinking, error: String?
+    public let enabled: Bool?
+}
+public struct StudioDevFlowHeld: Codable, Sendable, Hashable {
+    public let id: Int
+    public let summary: String
+}
+public struct StudioDevFlowPlanReview: Codable, Sendable, Hashable {
+    public let stage: String
+    public let round, maxRounds: Int
+    public let verdict, outcome, error: String?
+    enum CodingKeys: String, CodingKey { case stage, round, maxRounds = "max_rounds", verdict, outcome, error }
+}
+public struct StudioDevFlowFollowUp: Codable, Sendable, Hashable {
+    public let generation: Int
+    public let stage: String
+    public let round, maxRounds: Int
+    public let hash, reason, action: String
+    public let step: Int
+    public let steps: [String]
+    public let waiting, skippable, renewable, blockedVerdict: Bool
+    enum CodingKeys: String, CodingKey {
+        case generation, stage, round, maxRounds = "max_rounds", hash, reason, action, step, steps, waiting, skippable, renewable
+        case blockedVerdict = "blocked_verdict"
+    }
+    public init(from decoder: Decoder) throws {
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        generation = try v.decode(Int.self, forKey: .generation); stage = try v.decode(String.self, forKey: .stage)
+        round = try v.decodeIfPresent(Int.self, forKey: .round) ?? 0; maxRounds = try v.decodeIfPresent(Int.self, forKey: .maxRounds) ?? 0
+        hash = try v.decodeIfPresent(String.self, forKey: .hash) ?? ""; reason = try v.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        action = try v.decodeIfPresent(String.self, forKey: .action) ?? ""; step = try v.decodeIfPresent(Int.self, forKey: .step) ?? 0
+        steps = try v.decodeIfPresent([String].self, forKey: .steps) ?? []
+        waiting = try v.decodeIfPresent(Bool.self, forKey: .waiting) ?? false
+        skippable = try v.decodeIfPresent(Bool.self, forKey: .skippable) ?? false
+        renewable = try v.decodeIfPresent(Bool.self, forKey: .renewable) ?? false
+        blockedVerdict = try v.decodeIfPresent(Bool.self, forKey: .blockedVerdict) ?? false
+    }
+}
+public struct StudioDevFlow: Codable, Sendable, Hashable {
+    public let workflowID: String
+    public let contract: Int
+    /// undecided, general, federated
+    public let mode: String
+    /// solo, parallel, cross 또는 nil
+    public let method: String?
+    public let phase, status, progress, detail: String
+    public let brainstorm, federationAvailable: Bool
+    public let start: StudioDevFlowStart
+    public let selection: StudioDevFlowSelection?
+    public let held: StudioDevFlowHeld?
+    public let planReview: StudioDevFlowPlanReview?
+    public let reviewSelection: StudioDevFlowSelection?
+    public let followUp: StudioDevFlowFollowUp?
+    public let pushState: String?
+    /// 아직 개발 방식을 고르지 않아 시작 카드가 살아 있다.
+    public var awaitsStart: Bool { mode == "undecided" && !brainstorm && start.choice == nil }
+    enum CodingKeys: String, CodingKey {
+        case workflowID = "workflow_id", contract, mode, method, phase, status, progress, detail, brainstorm
+        case federationAvailable = "federation_available", start, selection, held, planReview = "plan_review"
+        case reviewSelection = "review_selection", followUp = "follow_up", pushState = "push_state"
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(workflowID, forKey: .workflowID); try v.encode(contract, forKey: .contract); try v.encode(mode, forKey: .mode)
+        try v.encode(method, forKey: .method); try v.encode(phase, forKey: .phase); try v.encode(status, forKey: .status)
+        try v.encode(progress, forKey: .progress); try v.encode(detail, forKey: .detail); try v.encode(brainstorm, forKey: .brainstorm)
+        try v.encode(federationAvailable, forKey: .federationAvailable); try v.encode(start, forKey: .start)
+        try v.encode(selection, forKey: .selection); try v.encode(held, forKey: .held); try v.encode(planReview, forKey: .planReview)
+        try v.encode(reviewSelection, forKey: .reviewSelection); try v.encode(followUp, forKey: .followUp)
+        try v.encode(pushState, forKey: .pushState)
+    }
+}
+/// 타임라인의 플러그인 카드. kind는 mode-picker, executor-picker, placement-picker, follow-up-wait, push-approval,
+/// general-agent, executor-coordination, report, unknown.
+public struct StudioDevCard: Codable, Sendable, Hashable {
+    public let kind, id: String
+    public let data: [String: JSONValue]
+    public init(kind: String, id: String, data: [String: JSONValue]) { self.kind = kind; self.id = id; self.data = data }
+}
+public struct StudioDevQuestionOption: Codable, Sendable, Hashable {
+    public let label: String
+    public let description: String?
+}
+public struct StudioDevQuestion: Codable, Sendable, Hashable {
+    public let question: String
+    public let header: String?
+    public let multiSelect: Bool
+    public let options: [StudioDevQuestionOption]
+    enum CodingKeys: String, CodingKey { case question, header, multiSelect = "multi_select", options }
+}
+public struct StudioDevQuestionAction: Codable, Sendable, Hashable {
+    public let id, label, behavior: String
+}
+/// kind는 question, tool, plan, mode, other.
+public struct StudioDevQuestionRequest: Codable, Sendable, Hashable, Identifiable {
+    public let id, kind: String
+    public let title: String?
+    public let questions: [StudioDevQuestion]
+    public let actions: [StudioDevQuestionAction]
+}
+public struct StudioDevFlowResult: Codable, Sendable, Hashable {
+    public let ok: Bool
+    public let detail: String
+}
+public struct StudioDevFlowThinking: Codable, Sendable, Hashable {
+    public let id, label: String
+    public let isDefault: Bool
+    enum CodingKeys: String, CodingKey { case id, label, isDefault = "is_default" }
+}
+public struct StudioDevFlowModel: Codable, Sendable, Hashable, Identifiable {
+    public let id, label: String
+    public let isDefault: Bool
+    public let thinking: [StudioDevFlowThinking]
+    enum CodingKeys: String, CodingKey { case id, label, isDefault = "is_default", thinking }
+}
+public struct StudioDevReviewProvider: Codable, Sendable, Hashable {
+    public let provider, mode: String
+    public let reason: String?
+    public let models: [StudioDevFlowModel]
+}
+/// flow_options 응답. what models면 models·error, review_options면 providers.
+public struct StudioDevFlowOptions: Codable, Sendable, Hashable {
+    public let models: [StudioDevFlowModel]?
+    public let error: String?
+    public let providers: [StudioDevReviewProvider]?
+    /// models 응답은 error를 null로라도 싣고, review_options 응답은 providers만 싣는다.
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        if let models { try v.encode(models, forKey: .models); try v.encode(error, forKey: .error) }
+        try v.encodeIfPresent(providers, forKey: .providers)
     }
 }
 /// 격리 개발의 파일 범위. state는 none, proposed, approved. problem은 확정할 수 없는 이유 코드.
@@ -205,7 +394,24 @@ public struct StudioDevCatalog: Sendable {
 public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public let seq: Int
     public let kind, actor, summary: String
+    public let callID, status: String?
+    /// 메시지 전문(user_message, assistant_message, reasoning). 이전 서버 응답이면 nil.
+    public let text: String?
+    /// kind card 항목의 플러그인 카드.
+    public let card: StudioDevCard?
     public var id: Int { seq }
+    enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card }
+    public init(seq: Int, kind: String, actor: String, summary: String, callID: String? = nil, status: String? = nil,
+                text: String? = nil, card: StudioDevCard? = nil) {
+        self.seq = seq; self.kind = kind; self.actor = actor; self.summary = summary
+        self.callID = callID; self.status = status; self.text = text; self.card = card
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(seq, forKey: .seq); try v.encode(kind, forKey: .kind); try v.encode(actor, forKey: .actor)
+        try v.encode(summary, forKey: .summary); try v.encode(callID, forKey: .callID); try v.encode(status, forKey: .status)
+        try v.encode(text, forKey: .text); try v.encode(card, forKey: .card)
+    }
 }
 public struct StudioDevChanges: Codable, Sendable, Hashable {
     public let files, commits: [String]
@@ -250,9 +456,13 @@ extension PluginClient {
         var revision: Int?
         var access, generation, session, toolUseID, proposalSHA256: String?
         var files: [StudioDevFile]?
+        var action, what, provider, questionID, actionID: String?
+        var input: [String: JSONValue]?
+        var answers: [String: String]?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
             case access, generation, session, toolUseID = "tool_use_id", proposalSHA256 = "proposal_sha256", files
+            case action, what, provider, questionID = "question_id", actionID = "action_id", input, answers
         }
         /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
         func encode(to encoder: Encoder) throws {
@@ -269,7 +479,36 @@ extension PluginClient {
             try v.encodeIfPresent(access, forKey: .access); try v.encodeIfPresent(generation, forKey: .generation)
             try v.encodeIfPresent(session, forKey: .session); try v.encodeIfPresent(toolUseID, forKey: .toolUseID)
             try v.encodeIfPresent(proposalSHA256, forKey: .proposalSHA256); try v.encodeIfPresent(files, forKey: .files)
+            try v.encodeIfPresent(action, forKey: .action); try v.encodeIfPresent(input, forKey: .input)
+            try v.encodeIfPresent(what, forKey: .what); try v.encodeIfPresent(provider, forKey: .provider)
+            try v.encodeIfPresent(questionID, forKey: .questionID); try v.encodeIfPresent(answers, forKey: .answers)
+            try v.encodeIfPresent(actionID, forKey: .actionID)
         }
+    }
+    /// 개발 흐름 카드 조작. action은 계약의 허용 목록(select_mode, begin_development, select_placement, select_executor,
+    /// select_plan_review, follow_up, control, cancel_reservation)이고 input 키는 플러그인 호출 입력 그대로다.
+    /// 서버가 workflow id를 채우므로 앱은 보내지 않는다. 푸시 실행은 이 명령으로 할 수 없다.
+    public func studioJobFlow(requestID: String, jobID: String, revision: Int, action: String,
+                              input: [String: JSONValue]) async throws -> (job: StudioDevJob, result: StudioDevFlowResult) {
+        struct Answer: Decodable { let job: StudioDevJob; let result: StudioDevFlowResult }
+        var body = JobCommand(command: "flow", requestID: requestID, jobID: jobID, revision: revision)
+        body.action = action; body.input = input
+        let a = try await studioJob(Answer.self, body)
+        return (a.job, a.result)
+    }
+    /// 읽기 전용 선택지. what은 models(provider 필요) 또는 review_options.
+    public func studioJobFlowOptions(jobID: String, what: String, provider: String? = nil) async throws -> StudioDevFlowOptions {
+        struct Answer: Decodable { let options: StudioDevFlowOptions }
+        var body = JobCommand(command: "flow_options", jobID: jobID)
+        body.what = what; body.provider = provider
+        return try await studioJob(Answer.self, body).options
+    }
+    /// 세션의 질문·권한 요청에 답한다. answers(질문 문장→고른 label)와 actionID 중 정확히 하나를 보낸다.
+    public func answerStudioJobQuestion(requestID: String, jobID: String, revision: Int, questionID: String,
+                                        answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
+        var body = JobCommand(command: "question", requestID: requestID, jobID: jobID, revision: revision)
+        body.questionID = questionID; body.answers = answers; body.actionID = actionID
+        return try await studioJob(JobBox.self, body).job
     }
     private func studioJob<T: Decodable>(_ type: T.Type, _ body: JobCommand) async throws -> T {
         try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body)

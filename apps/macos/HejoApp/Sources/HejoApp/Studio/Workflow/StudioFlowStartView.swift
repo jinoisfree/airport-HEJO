@@ -1,0 +1,462 @@
+import HejoCore
+import SwiftUI
+
+// 계약 12 개발 시작 화면(development-start-12.tsx). 번호 상자 진행 방식·구현 방식·구현 모델·검증·검증 모델·시작을
+// 한 번에 workflow.begin-development로 보낸다(앱은 flow begin_development).
+
+/// mode-picker 카드: 계약 11 이상이면 시작 화면, 저장된 선택이 있으면 그 요약, 그 전 계약은 이전 방식 선택.
+struct StudioFlowStartCard: View {
+    let job: StudioDevJob
+    let actions: StudioFlowActions
+    @Local private var saved: StudioDevFlowChoice? = nil
+
+    var body: some View {
+        if let flow = job.flow {
+            if flow.contract < 11 {
+                StudioLegacyModePicker(flow: flow, actions: actions)
+            } else if let choice = flow.start.choice ?? saved {
+                StudioStartedView(choice: choice, flow: flow, actions: actions)
+            } else if flow.mode != "undecided" || flow.status == "completed" {
+                StudioFlowBox(identifier: "studio.flow.start.closed") {
+                    StudioFlowNote(text: "진행 방식 · " + StudioFlowNames.methodLabel(flow))
+                }
+            } else {
+                StudioStartForm(job: job, flow: flow, actions: actions) { saved = $0 }
+                    .id(flow.workflowID)
+            }
+        } else {
+            StudioFlowBox(identifier: "studio.flow.start.missing") {
+                StudioFlowNote(text: "개발 흐름 상태를 불러오는 중…")
+            }
+        }
+    }
+}
+
+/// 계약 12 이전 흐름의 방식 선택. 개발실은 브레인스토밍만 고를 수 있고 나머지는 Paseo 앱에서 고른다.
+struct StudioLegacyModePicker: View {
+    let flow: StudioDevFlow
+    let actions: StudioFlowActions
+    @Local private var busy = false
+    @Local private var message = ""
+    @Local private var done = false
+
+    var body: some View {
+        StudioFlowBox(identifier: "studio.flow.mode") {
+            Text("진행 방식을 선택하세요")
+            if !done && flow.mode == "undecided" && flow.contract >= 6 && !flow.brainstorm {
+                StudioFlowChip(label: "브레인스토밍", disabled: busy, identifier: "studio.flow.mode.brainstorm") {
+                    guard !busy else { return }
+                    busy = true
+                    Task {
+                        let result = await StudioFlowCommands.brainstorm(actions)
+                        message = result?.detail ?? ""; done = result?.ok ?? false; busy = false
+                    }
+                }
+            }
+            StudioFlowNote(text: "이 작업은 이전 방식이라 연합개발·일반개발은 Paseo 앱에서 고를 수 있어요.")
+            if !message.isEmpty { StudioFlowNote(text: message) }
+        }
+    }
+}
+
+/// 시작 입력 화면(StartForm12).
+struct StudioStartForm: View {
+    let job: StudioDevJob
+    let flow: StudioDevFlow
+    let actions: StudioFlowActions
+    let onSaved: (StudioDevFlowChoice) -> Void
+
+    @Environment(\.palette) private var palette
+    @Local private var draft: StudioStartDraft? = nil
+    @Local private var catalog: StudioFlowCatalog? = nil
+    @Local private var attempt = 0
+    @Local private var reviews: [StudioDevReviewProvider]? = nil
+    @Local private var reviewError = ""
+    @Local private var busy = false
+    @Local private var message = ""
+    @Local private var discussing = false
+    @Local private var transition = false
+
+    private var value: StudioStartDraft { draft ?? StudioStartDraft(scope: flow.start.scope) }
+    private func edit(_ change: (inout StudioStartDraft) -> Void) {
+        var next = value
+        change(&next)
+        draft = next
+        message = ""
+    }
+
+    var body: some View {
+        if (flow.brainstorm || discussing) && !transition {
+            StudioFlowBox(identifier: "studio.flow.start.brainstorm") {
+                Text("브레인스토밍 중")
+                StudioFlowChip(label: "개발로 전환", disabled: busy, identifier: "studio.flow.start.transition") { transition = true }
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
+        let d = value
+        let discussion = flow.brainstorm || discussing
+        let numbers = boxNumbers(d)
+        let before = d.before(catalog, reviews)
+        let ready = d.ready(catalog, reviews) && flow.start.wait.isEmpty
+        let missing = d.missing(catalog, reviews)
+        return StudioFlowBox(identifier: "studio.flow.start") {
+            StudioFlowZone(number: numbers.method, title: "진행 방식", done: d.method != nil && d.scopeOk,
+                           status: d.method != nil && d.scopeOk ? "선택됨" : "선택 필요", identifier: "studio.flow.start.method") {
+                StudioFlowWrap {
+                    if !discussion {
+                        StudioFlowChip(label: "브레인스토밍", disabled: busy, identifier: "studio.flow.start.method.brainstorm") { brainstorm() }
+                    }
+                    ForEach(["solo", "parallel", "cross"], id: \.self) { method in
+                        VStack(alignment: .leading, spacing: 2) {
+                            StudioFlowChip(label: StudioFlowNames.methods[method] ?? method, on: d.method == method, disabled: busy,
+                                           identifier: "studio.flow.start.method." + method) {
+                                guard d.method != method else { return }
+                                edit { $0.choose(method) }
+                                if method == "parallel" { edit { $0.provider = StudioStartDraft.guessProvider(model: job.model) } }
+                            }
+                            StudioFlowNote(text: StudioFlowNames.methodNotes[method] ?? "").frame(maxWidth: 200, alignment: .leading)
+                        }
+                    }
+                }
+                if d.method != nil {
+                    Text("요청 범위").foregroundStyle(palette.cardInk)
+                    TextEditor(text: Binding(get: { value.scope }, set: { text in edit { $0.scope = text } }))
+                        .font(.caption)
+                        .scrollContentBackground(.hidden)
+                        .padding(4)
+                        .frame(minHeight: 54, maxHeight: 110)
+                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(palette.cardBorder) }
+                        .disabled(busy)
+                        .accessibilityLabel("요청 범위")
+                        .accessibilityIdentifier("studio.flow.start.scope")
+                    if d.scopeTooLong { StudioFlowNote(text: "요청 범위를 16,000자 이내로 줄여 주세요.", warning: true) }
+                }
+            }
+            if d.method == "cross" {
+                StudioFlowZone(number: numbers.build, title: "구현 방식", done: d.build != nil, status: d.build != nil ? "선택됨" : "선택 필요",
+                               identifier: "studio.flow.start.build") {
+                    StudioFlowWrap {
+                        ForEach(["single", "parallel"], id: \.self) { build in
+                            VStack(alignment: .leading, spacing: 2) {
+                                StudioFlowChip(label: StudioFlowNames.builds[build] ?? build, on: d.build == build, disabled: busy,
+                                               identifier: "studio.flow.start.build." + build) { edit { $0.build = build } }
+                                StudioFlowNote(text: StudioFlowNames.buildNotes[build] ?? "").frame(maxWidth: 200, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            if d.delegated {
+                modelZone(d, number: numbers.model)
+                reviewToggleZone(d, number: numbers.review)
+                if d.review.enabled == true { reviewModelZone(d, number: numbers.reviewModel) }
+            }
+            startZone(d, number: numbers.start, before: before, ready: ready, missing: missing)
+        }
+        .task(id: d.activeProvider.map { "\($0)#\(attempt)" }) { await loadModels() }
+        .task(id: d.delegated) { if d.delegated && reviews == nil { await loadReviews() } }
+    }
+
+    // MARK: 상자
+
+    private func modelZone(_ d: StudioStartDraft, number: Int) -> some View {
+        let current = catalog?.provider == d.activeProvider ? catalog : nil
+        let listed = d.listed(catalog)
+        return StudioFlowZone(number: number, title: "구현 모델", done: d.modelValid(catalog), status: d.modelValid(catalog) ? "선택됨" : "선택 필요",
+                              identifier: "studio.flow.start.model") {
+            StudioFlowLine(label: "제품") {
+                ForEach(StudioFlowNames.providerOrder, id: \.self) { provider in
+                    StudioFlowChip(label: StudioFlowNames.provider(provider), on: d.provider == provider, disabled: busy,
+                                   identifier: "studio.flow.start.provider." + provider) { edit { $0.chooseProvider(provider) } }
+                }
+            }
+            if d.method == "parallel" {
+                StudioFlowNote(text: "이 대화와 같은 제품을 고르세요. 하위 에이전트 모델·추론을 하나 고르면 모든 갈래에 적용합니다.")
+            } else if d.build == "parallel" {
+                StudioFlowNote(text: "구현 대화의 하위 에이전트도 같은 모델·추론을 씁니다.")
+            }
+            if let provider = d.activeProvider {
+                if current == nil {
+                    StudioFlowNote(text: "모델 목록을 불러오는 중…")
+                } else if let current, !current.ready {
+                    StudioFlowNote(text: current.error ?? "선택할 수 있는 모델이 없습니다.")
+                    StudioFlowChip(label: "목록 다시 읽기", disabled: busy, identifier: "studio.flow.start.catalog-retry") { attempt += 1 }
+                } else if let current {
+                    StudioFlowLine(label: "모델") {
+                        ForEach(current.models) { row in
+                            StudioFlowChip(label: row.label, on: d.model?.model == row.id, disabled: busy,
+                                           identifier: "studio.flow.start.model." + row.id) {
+                                edit { $0.model = StudioModelDraft(provider: provider, model: row.id, thinking: row.thinking.isEmpty ? "" : nil) }
+                            }
+                        }
+                    }
+                    if let listed {
+                        StudioFlowLine(label: "추론") {
+                            ForEach(StudioFlowThinkingOptions.choices(listed), id: \.id) { option in
+                                StudioFlowChip(label: option.label, on: d.model?.thinking == option.id, disabled: busy,
+                                               identifier: "studio.flow.start.thinking." + (option.id.isEmpty ? "none" : option.id)) {
+                                    edit { $0.model?.thinking = option.id }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func reviewToggleZone(_ d: StudioStartDraft, number: Int) -> some View {
+        StudioReviewToggle(review: Binding(get: { value.review }, set: { review in edit { $0.review = review } }),
+                           providers: reviews, error: reviewError, maxRounds: flow.planReview?.maxRounds ?? 20,
+                           number: number, disabled: busy)
+    }
+
+    private func reviewModelZone(_ d: StudioStartDraft, number: Int) -> some View {
+        StudioReviewModelPicker(review: Binding(get: { value.review }, set: { review in edit { $0.review = review } }),
+                                providers: reviews, number: number, disabled: busy)
+    }
+
+    private func startZone(_ d: StudioStartDraft, number: Int, before: Bool, ready: Bool, missing: [String]) -> some View {
+        let choosing = d.method == "cross" && d.placement == nil
+        let status = choosing ? "선택 필요" : before ? "준비됨" : "앞 상자를 먼저 고르세요"
+        return StudioFlowZone(number: number, title: "시작", done: !choosing && before, status: status, identifier: "studio.flow.start.start") {
+            if d.method == "cross" {
+                StudioFlowLine(label: "다른 작업과 겹칠 때") {
+                    ForEach(["worktree", "wait"], id: \.self) { placement in
+                        StudioFlowChip(label: StudioFlowNames.placements[placement] ?? placement, on: d.placement == placement, disabled: busy,
+                                       identifier: "studio.flow.start.placement." + placement) { edit { $0.placement = placement } }
+                    }
+                }
+            } else if d.method != nil {
+                StudioFlowNote(text: "같은 폴더에서 다른 대화가 쓰는 중이면 끝난 뒤 시작합니다.")
+            }
+            if !busy && !missing.isEmpty {
+                StudioFlowNote(text: "먼저 고를 것: " + missing.joined(separator: ", "), warning: true, identifier: "studio.flow.start.missing")
+            }
+            if !flow.start.wait.isEmpty {
+                StudioFlowNote(text: "기다리는 중: " + flow.start.wait.joined(separator: ", "), identifier: "studio.flow.start.wait")
+            }
+            HStack(spacing: 6) {
+                StudioFlowPrimary(label: busy ? "확인 중…" : "개발 시작", disabled: busy || !ready, identifier: "studio.flow.start.begin") { begin() }
+                if d.method != nil {
+                    StudioFlowChip(label: "취소", disabled: busy, identifier: "studio.flow.start.cancel") {
+                        edit { $0.choose(nil) }; transition = false
+                    }
+                }
+            }
+            if !message.isEmpty { StudioFlowNote(text: message, identifier: "studio.flow.start.message") }
+        }
+    }
+
+    // MARK: 번호·동작
+
+    private struct Numbers { var method = 0, build = 0, model = 0, review = 0, reviewModel = 0, start = 0 }
+    /// 보이지 않는 상자는 번호를 갖지 않는다.
+    private func boxNumbers(_ d: StudioStartDraft) -> Numbers {
+        var n = 0
+        var out = Numbers()
+        n += 1; out.method = n
+        if d.method == "cross" { n += 1; out.build = n }
+        if d.delegated { n += 1; out.model = n; n += 1; out.review = n }
+        if d.delegated && d.review.enabled == true { n += 1; out.reviewModel = n }
+        n += 1; out.start = n
+        return out
+    }
+
+    private func loadModels() async {
+        guard let provider = value.activeProvider else { return }
+        catalog = nil
+        let result = await StudioFlowCommands.models(provider, actions)
+        if value.activeProvider == provider { catalog = result }
+    }
+
+    private func loadReviews() async {
+        if let providers = await StudioFlowCommands.reviewOptions(actions) {
+            reviews = providers; reviewError = ""
+        } else {
+            reviewError = "검증 후보를 불러오지 못했습니다."
+        }
+    }
+
+    private func brainstorm() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            let result = await StudioFlowCommands.brainstorm(actions)
+            message = result?.detail ?? ""
+            if result?.ok == true { discussing = true }
+            busy = false
+        }
+    }
+
+    private func begin() {
+        guard !busy, flow.start.wait.isEmpty, let input = value.input(catalog, reviews) else { return }
+        let d = value
+        busy = true
+        Task {
+            let result = await StudioFlowCommands.begin(input, actions)
+            message = result?.detail ?? ""
+            busy = false
+            if result?.ok == true, let method = d.method {
+                let model = d.delegated ? d.model.map { StudioDevWorker(provider: $0.provider, model: $0.model, thinking: $0.thinking) } : nil
+                let review = d.delegated && d.review.enabled == true
+                    ? StudioDevWorker(provider: d.review.provider ?? "", model: d.review.model, thinking: d.review.thinking) : nil
+                onSaved(StudioDevFlowChoice(method: method, build: method == "cross" ? d.build : nil, model: model, review: review,
+                                            placement: method == "cross" ? (d.placement ?? "wait") : "wait"))
+            }
+        }
+    }
+}
+
+/// 검증 상자: 받을지 여부(PlanReviewPicker part toggle).
+struct StudioReviewToggle: View {
+    @Binding var review: StudioReviewDraft
+    let providers: [StudioDevReviewProvider]?
+    let error: String
+    let maxRounds: Int
+    let number: Int
+    let disabled: Bool
+
+    var body: some View {
+        let available = StudioReviewDraft.available(providers)
+        StudioFlowZone(number: number, title: "검증", done: review.enabled != nil, status: review.enabled != nil ? "선택됨" : "선택 필요",
+                       identifier: "studio.flow.start.review") {
+            StudioFlowNote(text: "구현 전에 다른 AI가 계획을 읽고 문제를 찾습니다. 최대 \(maxRounds)회.")
+            StudioFlowWrap {
+                StudioFlowChip(label: "검증 안 함", on: review.enabled == false, disabled: disabled, identifier: "studio.flow.review.off") {
+                    review.enabled = false
+                }
+                StudioFlowChip(label: "검증 받기", on: review.enabled == true, disabled: disabled || !available, identifier: "studio.flow.review.on") {
+                    review.enabled = true
+                }
+            }
+            if providers != nil && !available {
+                StudioFlowNote(text: "검증할 수 있는 AI가 없습니다. 계획 담당과 다른 모델을 켜고 읽기 전용 모드를 확인하세요.")
+            }
+            if !error.isEmpty { StudioFlowNote(text: error) }
+        }
+    }
+}
+
+/// 검증 모델 상자: 제품·모델·추론(PlanReviewPicker part model).
+struct StudioReviewModelPicker: View {
+    @Binding var review: StudioReviewDraft
+    let providers: [StudioDevReviewProvider]?
+    let number: Int
+    let disabled: Bool
+
+    var body: some View {
+        let done = review.complete(providers)
+        let models = providers?.first { $0.provider == review.provider }?.models ?? []
+        let selected = models.first { $0.id == review.model }
+        StudioFlowZone(number: number, title: "검증 모델", done: done, status: done ? "선택됨" : "선택 필요", identifier: "studio.flow.start.review-model") {
+            if providers == nil { StudioFlowNote(text: "검증 후보를 불러오는 중…") }
+            StudioFlowLine(label: "제품") {
+                ForEach(providers ?? [], id: \.provider) { row in
+                    StudioFlowChip(label: StudioFlowNames.provider(row.provider) + (row.reason.map { " · " + $0 } ?? ""),
+                                   on: review.provider == row.provider, disabled: disabled || row.reason != nil,
+                                   identifier: "studio.flow.review.provider." + row.provider) {
+                        review.provider = row.provider; review.model = ""; review.thinking = nil
+                    }
+                }
+            }
+            if !models.isEmpty {
+                StudioFlowLine(label: "모델") {
+                    ForEach(models) { row in
+                        StudioFlowChip(label: row.label, on: review.model == row.id, disabled: disabled,
+                                       identifier: "studio.flow.review.model." + row.id) {
+                            review.model = row.id; review.thinking = StudioFlowThinkingOptions.defaultID(row)
+                        }
+                    }
+                }
+            }
+            if let selected {
+                StudioFlowLine(label: "추론") {
+                    ForEach(StudioFlowThinkingOptions.choices(selected), id: \.id) { option in
+                        StudioFlowChip(label: option.label, on: review.thinking == option.id, disabled: disabled,
+                                       identifier: "studio.flow.review.thinking." + (option.id.isEmpty ? "none" : option.id)) {
+                            review.thinking = option.id
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 저장된 계약 12 선택(Started12). 검증을 켰으면 진행·오류·멈춤 출구와 '검증 건너뛰기'를 보인다.
+struct StudioStartedView: View {
+    let choice: StudioDevFlowChoice
+    let flow: StudioDevFlow
+    let actions: StudioFlowActions
+    @Local private var busy = false
+    @Local private var message = ""
+    @Local private var confirmSkip = false
+
+    var body: some View {
+        let review = StudioPlanReviewLogic.review(flow, choice: choice)
+        let limit = StudioPlanReviewLogic.limit(flow)
+        let hold = flow.held
+        StudioFlowBox(identifier: "studio.flow.start.saved") {
+            Text(verbatim: StudioFlowNames.choiceLabel(choice) + " · 시작 설정").font(.caption.bold())
+            if !flow.start.scope.isEmpty { StudioFlowNote(text: flow.start.scope) }
+            if let model = choice.model {
+                let role = choice.method == "parallel" ? "하위 에이전트" : choice.build == "parallel" ? "구현 담당·하위 에이전트" : "구현 담당"
+                StudioFlowNote(text: role + " · " + StudioFlowNames.workerLabel(model))
+            }
+            if choice.method != "solo" {
+                StudioFlowNote(text: "계획 검증 · " + (choice.review.map(StudioFlowNames.workerLabel) ?? "검증 안 함"))
+            }
+            if choice.method == "cross" {
+                StudioFlowNote(text: "다른 작업과 겹칠 때 · " + (StudioFlowNames.placements[choice.placement] ?? choice.placement))
+            }
+            if let review {
+                StudioFlowNote(text: StudioPlanReviewLogic.progress(review, selection: flow.reviewSelection, hasPlan: hold != nil),
+                               identifier: "studio.flow.start.review-progress")
+            }
+            if StudioPlanReviewLogic.skippable(flow, choice: choice) {
+                if confirmSkip {
+                    StudioFlowNote(text: "검증 없이 진행합니다. 푸시 승인 화면에 '검증 기록 없음'이 표시됩니다.", warning: true)
+                    HStack(spacing: 6) {
+                        StudioFlowChip(label: "건너뛰기 확인", disabled: busy, identifier: "studio.flow.review.skip-confirm") { decide("skip") }
+                        StudioFlowChip(label: "취소", disabled: busy, identifier: "studio.flow.review.skip-cancel") { confirmSkip = false }
+                    }
+                } else {
+                    StudioFlowChip(label: "검증 건너뛰기", disabled: busy, identifier: "studio.flow.review.skip") { message = ""; confirmSkip = true }
+                }
+            }
+            if let review, let error = review.error, !error.isEmpty, !limit {
+                Text(verbatim: error).font(.caption).foregroundStyle(TerminalPalette.error).textSelection(.enabled)
+            }
+            if limit {
+                if let error = flow.planReview?.error, !error.isEmpty {
+                    StudioFlowNote(text: "계획 검증을 확정하지 못했습니다: " + error, warning: true)
+                } else {
+                    StudioFlowNote(text: "계획 검증 횟수를 모두 썼습니다. 검증을 한 번 더 받거나, 새 검증 대화로 다시 받거나, 검증 없이 계속할 수 있습니다.", warning: true)
+                }
+                if hold == nil { StudioFlowNote(text: "보관된 계획을 확인하는 중…") }
+                StudioFlowWrap {
+                    StudioFlowChip(label: "검증 1회 더", disabled: busy || hold == nil, identifier: "studio.flow.review.extra") { decide("extra") }
+                    StudioFlowChip(label: "새 검증 대화로 다시", disabled: busy || hold == nil, identifier: "studio.flow.review.renew") { decide("renew") }
+                    StudioFlowChip(label: "검증 없이 계속", disabled: busy || hold == nil, identifier: "studio.flow.review.unverified") { decide("unverified") }
+                }
+            }
+            if busy { StudioFlowNote(text: "요청을 처리하는 중…") }
+            if !message.isEmpty { StudioFlowNote(text: message) }
+        }
+    }
+
+    private func decide(_ kind: String) {
+        guard !busy, kind == "skip" || flow.held != nil else { return }
+        busy = true
+        Task {
+            let result = await StudioFlowCommands.planReview(kind, held: flow.held, actions)
+            message = result?.detail ?? ""
+            busy = false; confirmSkip = false
+        }
+    }
+}

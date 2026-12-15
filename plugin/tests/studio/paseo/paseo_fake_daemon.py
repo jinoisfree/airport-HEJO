@@ -117,6 +117,11 @@ class FakeDaemon:
         self.sub_rows: dict[tuple[str, str], list[dict]] = {}
         self.plugins: list[dict] = []
         self.plugin_output = None
+        self.plugin_outputs: dict = {}            # 호출 이름 → output(또는 input을 받는 함수)
+        self.plugin_errors: dict[str, str] = {}   # 호출 이름 → rpc_error 원문
+        self.workspaces: dict[str, str] = {}
+        self.permission_responses: list[dict] = []
+        self.silent_permission_resolved = False   # 권한 해결 알림을 보내지 않는다
         self.models = [
             {"provider": "claude", "id": "opus", "label": "Opus", "contextWindowMaxTokens": 200000,
              "thinkingOptions": [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}],
@@ -287,6 +292,8 @@ class FakeDaemon:
         if h is None:
             return self._reply(peer, "rpc_error", {"requestId": rid, "requestType": t, "error": "unknown"}, t)
         typ, payload = h(m)
+        if typ is None:
+            return True
         payload["requestId"] = rid
         return self._reply(peer, typ, payload, t)
 
@@ -311,10 +318,15 @@ class FakeDaemon:
             if not rec:
                 aid = str(uuid.uuid4())
                 self.agents[aid] = self._agent(aid, m["config"])
+                self.agents[aid]["workspaceId"] = m.get("workspaceId")
                 self.timelines[aid] = []
+                if m.get("initialPrompt"):
+                    # 실제 데몬처럼 생성과 함께 첫 요청을 한 번만 보낸다.
+                    self.delivered.append({"agentId": aid, "text": m["initialPrompt"],
+                                           "messageId": m.get("clientMessageId")})
                 rec = {"fingerprint": fp, "snapshot": {"kind": "agent", "idempotencyKey": key, "revision": 3,
-                                                       "phase": "completed", "workspaceId": None, "agentId": aid,
-                                                       "error": None}}
+                                                       "phase": "completed", "workspaceId": m.get("workspaceId"),
+                                                       "agentId": aid, "error": None}}
                 self.creations[key] = rec
             agent = self.public(self.agents[rec["snapshot"]["agentId"]])
             snap = dict(rec["snapshot"], agent=agent)
@@ -391,4 +403,38 @@ class FakeDaemon:
         return "plugin.list.response", {"plugins": self.plugins}
 
     def _h_plugin_rpc_invoke_request(self, m):
-        return "plugin.rpc.invoke.response", {"output": self.plugin_output}
+        if m.get("pluginId") not in {p.get("id") for p in self.plugins if p.get("status") == "running"}:
+            return "rpc_error", {"requestType": m["type"], "code": "handler_error",
+                                 "error": f"Request failed: Plugin is not available: {m.get('pluginId')}"}
+        err = self.plugin_errors.get(m.get("method"))
+        if err is not None:
+            return "rpc_error", {"requestType": m["type"], "code": "handler_error", "error": err}
+        out = self.plugin_outputs.get(m.get("method"), self.plugin_output)
+        return "plugin.rpc.invoke.response", {"output": out(m["input"]) if callable(out) else out}
+
+    def _h_open_project_request(self, m):
+        cwd = m["cwd"]
+        with self.lock:
+            wid = self.workspaces.setdefault(cwd, "wks_" + uuid.uuid4().hex[:16])
+        return "open_project_response", {"workspace": {"id": wid, "workspaceDirectory": cwd, "name": "main"},
+                                         "error": None}
+
+    def add_permission(self, aid: str, perm: dict) -> None:
+        with self.lock:
+            self.agents[aid]["pendingPermissions"].append(perm)
+
+    def _h_agent_permission_response(self, m):
+        # 실제 데몬처럼 요청 ID가 권한 ID이고, 해결되면 agent_permission_resolved, 없으면 rpc_error다.
+        aid, pid = m["agentId"], m["requestId"]
+        with self.lock:
+            agent = self.agents.get(aid)
+            perms = agent["pendingPermissions"] if agent else []
+            hit = next((p for p in perms if p.get("id") == pid), None)
+            if hit is None:
+                return "rpc_error", {"requestType": m["type"], "code": "handler_error",
+                                     "error": f"Request failed: No pending permission request with id '{pid}'"}
+            perms.remove(hit)
+            self.permission_responses.append({"agentId": aid, "requestId": pid, "response": m["response"]})
+        if self.silent_permission_resolved:
+            return None, {}
+        return "agent_permission_resolved", {"agentId": aid, "resolution": m["response"]}
