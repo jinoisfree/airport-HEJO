@@ -65,6 +65,8 @@ enum PhotoFailure: String, Error {
     case unsupported = "서버가 직원 사진을 아직 지원하지 않아요. 서버의 hejo_app 플러그인을 업데이트해 주세요."
     case missingAgent = "서버에서 이 직원을 찾지 못했어요. 직원 목록을 새로 고쳐 주세요."
     case input = "서버가 사진 요청을 받아들이지 않았어요. 다른 사진으로 다시 시도해 주세요."
+    /// 로그인 만료(401)·권한 없음(403).
+    case auth = "로그인이 만료됐거나 권한이 없어요. 다시 로그인한 뒤 시도해 주세요."
     case server = "서버에서 사진 요청을 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요."
 
     /// 사진 요청 중 난 오류를 화면의 실패 종류로 바꾸는 유일한 곳.
@@ -78,6 +80,7 @@ enum PhotoFailure: String, Error {
         case .connectionFailed: self = .connection
         case .notFound(.profile, _): self = .missingAgent
         case .invalidValue, .invalidRequest: self = .input
+        case .unauthorized, .forbidden: self = .auth
         default: self = .server
         }
     }

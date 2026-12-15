@@ -202,7 +202,8 @@ struct AgentPhotoEditorTests {
             (HejoError.internalError(ServerMessage(code: "internal_error")), .server),
             (HejoError.hermesUnavailable(ServerMessage(code: "hermes_unavailable")), .server),
             (HejoError.decoding("m"), .server),
-            (HejoError.unauthorized(none), .server),
+            (HejoError.unauthorized(none), .auth),
+            (HejoError.forbidden(none), .auth),
             (HejoError.http(status: 500, none), .server),
             (HejoError.http(status: 404, ServerMessage(code: "future_not_found", message: "m")), .server),
             (HejoError.connectionFailed(.timeout), .connection),
@@ -230,6 +231,7 @@ struct AgentPhotoEditorTests {
             (HejoError.invalidValue(ServerMessage(code: "invalid_value")), .input),
             (HejoError.notFound(.profile, ServerMessage(code: "profile_not_found")), .missingAgent),
             (HejoError.internalError(ServerMessage(code: "internal_error")), .server),
+            (HejoError.forbidden(ServerMessage(code: "forbidden")), .auth),
         ]
         for (error, kind) in reasons {
             server.error = error
@@ -237,6 +239,12 @@ struct AgentPhotoEditorTests {
             #expect(session.failure == kind)
             #expect(session.failure?.blocksAdding == false)
         }
+        // 401(로그인 만료)로 저장이 실패하면 로그인 안내를 보이고 "사진 추가"는 켜 둔다.
+        server.error = HejoError.unauthorized(ServerMessage())
+        await run(.save(url))
+        #expect(session.failure == .auth)
+        #expect(session.failure?.blocksAdding == false)
+        #expect(server.items.isEmpty)
         server.error = nil
         await run(.save(url))
         #expect(session.failure == nil)
@@ -269,6 +277,6 @@ struct AgentPhotoEditorTests {
 }
 
 private extension PhotoFailure {
-    static let every: [PhotoFailure] = [.keychain, .image, .integrity, .connection, .unsupported, .missingAgent, .input, .server]
+    static let every: [PhotoFailure] = [.keychain, .image, .integrity, .connection, .unsupported, .missingAgent, .input, .auth, .server]
     static var allBlocking: [PhotoFailure] { every.filter(\.blocksAdding) }
 }

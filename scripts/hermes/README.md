@@ -35,6 +35,8 @@ bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # �
 2. **백업:** `bash scripts/hermes/backup.sh`로 플러그인 DB(`$HERMES_HOME/hejo_app/`)와 설정을 백업한다.
 3. **업데이트:** Hermes 공식 절차로 그 태그로 올린다.
 4. **설치:** `plugin/` 폴더를 `$HERMES_HOME/plugins/hejo_app/`로 교체하고 `plugins.enabled`에 `hejo_app`이 있는지 본다(`install.sh`).
+   설치 뒤에는 서비스를 다시 시작한다(`service.sh restart`). 플러그인은 올라올 때 자기 커밋을 실행 기록(`$HERMES_HOME/hejo_app/running.json`)에 적고,
+   앱 게시(`scripts/package/publish-app.sh`)는 설치 기록과 실행 기록이 앱과 같은 커밋일 때만 된다(다르면 종료 6).
 5. **상태 확인:** `bash scripts/hermes/health.sh --username <이름> --password-file <권한 600 파일>`(비밀번호 로그인)과 앱 설정 창의 연결 탭('Hermes 호환')에서
    `hermes.status`가 `ok`이고 `missing`이 비었는지 본다(`health.sh`는 `incompatible`이면 종료 9).
 6. **되돌리기:** 문제가 있으면 Hermes를 이전 버전으로 되돌리고 `bash scripts/hermes/rollback.sh`로 플러그인을 되돌린다(플러그인 DB는 지우지 않는다).

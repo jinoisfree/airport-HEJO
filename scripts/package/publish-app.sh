@@ -15,10 +15,18 @@
 #   4. 같은 커밋 확인: 릴리스 폴더에 잠금을 걸거나 무엇이든 쓰기 전에, 앱과 서버 플러그인이 같은 커밋인지 본다. 앱 쪽은
 #      HejoBuildCommit(짧은 해시)을 저장소(--source가 있으면 그 사본, 없으면 이 스크립트의 저장소)에서
 #      git rev-parse --verify --quiet "<값>^{commit}"으로 푼 전체 해시 하나, 서버 쪽은 <HERMES_HOME>/plugins/hejo_app/.installed-commit
-#      (install.sh가 적는 설치 기록, 심볼릭 링크가 아닌 일반 파일)의 첫 줄인 40자리 16진수다. 읽기만 한다. 두 값이 글자 그대로 같을
-#      때만 통과하고 "설치 뒤 Hermes 웹 서비스를 다시 시작했는지 확인" 한 줄을 알린다. 다른 커밋(plugin/ 내용이 같아도), 빈 커밋,
-#      저장소에 없거나 모호한 짧은 해시, 저장소를 읽지 못함, 설치 기록 없음·링크·형식 오류는 모두 거부한다(종료 6). 건너뛰는
-#      옵션·환경 변수는 없다. 출력에는 앱의 짧은 해시와 사유 종류만 쓴다(설치 기록의 값·경로는 쓰지 않는다).
+#      (install.sh가 적는 설치 기록, 심볼릭 링크가 아닌 일반 파일)의 첫 줄인 40자리 16진수다. 다른 커밋(plugin/ 내용이 같아도), 빈
+#      커밋, 저장소에 없거나 모호한 짧은 해시, 저장소를 읽지 못함, 설치 기록 없음·링크·형식 오류는 모두 거부한다(종료 6, 사유
+#      commit-mismatch·app-commit-empty·app-commit-unknown·repo-unreadable·record-missing·record-link·record-invalid).
+#      설치 기록이 맞으면 이어서 실행 기록 <HERMES_HOME>/hejo_app/running.json(플러그인이 마운트될 때 적는 "지금 도는 커밋")을 본다.
+#      정확히 {"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}이고 commit이 앱의 전체 해시와 글자 그대로
+#      같아야 통과한다(pid 생존 여부는 보지 않는다). 없으면 running-missing, 다른 커밋·null이면 running-mismatch, 링크·일반 파일
+#      아님·JSON 아님·키 모양 오류·지나치게 큼이면 running-invalid로 거부한다(종료 6, 조치는 Hermes 웹 서비스 재시작
+#      bash scripts/hermes/service.sh restart 뒤 다시 게시). 둘 다 읽기만 하고 링크를 따라가지 않으며 이 단계에서 hejo_app 폴더를
+#      만들지 않는다. 통과하면 "설치 기록과 지금 도는 플러그인이 모두 같은 커밋" 한 줄을 알린다. 건너뛰는 옵션·환경 변수는 없다.
+#      출력에는 앱의 짧은 해시와 사유 종류만 쓴다(기록의 값·경로·pid·시각은 쓰지 않는다).
+#      남는 한계: 옛 프로세스가 도는 채 다른 프로세스가 새 코드를 올려 실행 기록을 덮어쓰면 통과할 수 있고, 게시를 거치지 않은
+#      직접 빌드 앱은 이 확인을 지나지 않는다.
 #   5. <HERMES_HOME>/hejo_app/app-releases/(폴더 700, 파일 600)의 잠금 파일 .publish.lock에 배타 잠금(flock)을 걸고(기본 60초,
 #      HEJO_PUBLISH_LOCK_WAIT초까지 기다림) 게시가 끝날 때까지 쥔다. 홈·hejo_app·app-releases가 심볼릭 링크이거나 지금 사용자
 #      소유의 폴더가 아니면 거부한다(홈 폴더 확인은 4보다 먼저 한다).
@@ -30,7 +38,8 @@
 # --home 기본값은 $HERMES_HOME, 없으면 $HOME/.hermes. Hermes 홈 아래 경로는 출력하지 않는다(폴더 이름 app-releases만).
 # 종료 코드: 0 게시함(또는 같은 것이 이미 게시됨), 1 오류·거부(고정 서명 없음, 빌드 번호 규칙, 미래 빌드, 링크·소유자), 2 사용법,
 #   3 더 새 빌드가 이미 게시됨, 4 같은 빌드가 다른 내용으로 이미 게시됨, 5 다른 게시가 잠금을 쥐고 있음,
-#   6 서버 플러그인이 이 앱과 같은 커밋이 아님(조치: bash scripts/hermes/install.sh <앱 커밋> → Hermes 웹 서비스 재시작 → 다시 게시).
+#   6 서버 플러그인이 이 앱과 같은 커밋이 아님(조치: 설치 기록 사유면 bash scripts/hermes/install.sh <앱 커밋> → Hermes 웹 서비스
+#   재시작 → 다시 게시, 실행 기록 사유(running-*)면 bash scripts/hermes/service.sh restart → 다시 게시).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +48,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 die() { echo "publish-app.sh: 오류: $*" >&2; exit 1; }
 usage() {
   echo "사용법: publish-app.sh [--home <HERMES_HOME>] [--out <출력 폴더>] [--source <저장소 사본 경로>] [--zip <압축 파일>] [--force] [--allow-adhoc] | --self-test" >&2
-  echo "  게시 전에 앱(HejoBuildCommit)과 서버 플러그인 설치 기록이 같은 커밋인지 확인한다(아니면 종료 6, 건너뛰는 옵션 없음)." >&2
+  echo "  게시 전에 앱(HejoBuildCommit)이 서버 플러그인 설치 기록(plugins/hejo_app/.installed-commit), 그리고 지금 도는 플러그인의" >&2
+  echo "  실행 기록(hejo_app/running.json)과 같은 커밋인지 확인한다(아니면 종료 6, 건너뛰는 옵션 없음)." >&2
+  echo "  실행 기록이 다르거나 없으면 bash scripts/hermes/service.sh restart 뒤 다시 게시한다." >&2
   echo "  앱 커밋은 --source 저장소(없으면 이 스크립트의 저장소)에서 푼다." >&2
 }
 
@@ -170,6 +181,15 @@ COMMIT_REASONS = {
     "record-link": "서버 플러그인 설치 기록이 심볼릭 링크다",
     "record-invalid": "서버 플러그인 설치 기록이 40자리 16진수 커밋이 아니다",
 }
+# 실행 기록: 플러그인이 마운트될 때 <HERMES_HOME>/hejo_app/running.json에 적는다(그 프로세스가 올린 코드의 커밋).
+RUNNING_DIR = "hejo_app"
+RUNNING_NAME = "running.json"
+RUNNING_MAX_BYTES = 4096
+RUNNING_REASONS = {
+    "running-missing": "지금 도는 플러그인의 실행 기록이 없다(서비스가 새 플러그인을 아직 올리지 않았다)",
+    "running-mismatch": "지금 도는 플러그인이 다른 커밋이거나 커밋을 모르는 설치다(서비스가 옛 코드로 돌고 있다)",
+    "running-invalid": "지금 도는 플러그인의 실행 기록을 확인할 수 없다(링크·일반 파일 아님·JSON 아님·모양 오류·지나치게 큼)",
+}
 # 저장소 선택을 바꾸는 git 환경 변수는 넘기지 않는다(저장소는 -C로만 정한다).
 GIT_REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
                 "GIT_COMMON_DIR", "GIT_NAMESPACE")
@@ -240,14 +260,71 @@ def read_installed_commit(home_fd, commit):
     return first.decode("ascii")
 
 
+def reject_running(reason, commit):
+    """설치 기록은 맞지만 지금 도는 플러그인(실행 기록)이 그 커밋이 아니거나 확인할 수 없을 때. 기록의 값·경로·pid·시각은 쓰지 않는다."""
+    fail("설치 기록은 이 앱(커밋 %s)과 같은 커밋이지만 지금 도는 서버 플러그인이 그 커밋이 아니다(또는 확인할 수 없다)"
+         "(사유 %s: %s). Hermes 웹 서비스를 다시 시작한 뒤(bash scripts/hermes/service.sh restart) 다시 게시한다"
+         "(건너뛰는 옵션 없음)" % (commit, reason, RUNNING_REASONS[reason]), 6)
+
+
+def read_running_commit(home_fd, commit):
+    """<홈>/hejo_app/running.json(플러그인이 마운트될 때 적는 실행 기록)의 commit. 읽기만 하고 링크를 따라가지 않으며
+    hejo_app 폴더를 만들지 않는다. 모양은 정확히 {"commit": 40자리 소문자 16진수 | null, "pid": 정수, "started_at": 문자열}."""
+    fds = []
+    data = b""
+    try:
+        st = os.stat(RUNNING_DIR, dir_fd=home_fd, follow_symlinks=False)
+        if not stat.S_ISDIR(st.st_mode):  # 심볼릭 링크 포함
+            reject_running("running-invalid", commit)
+        fds.append(os.open(RUNNING_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=home_fd))
+        st = os.stat(RUNNING_NAME, dir_fd=fds[-1], follow_symlinks=False)
+        if not stat.S_ISREG(st.st_mode):  # 심볼릭 링크·폴더·그 밖의 특수 파일
+            reject_running("running-invalid", commit)
+        fds.append(os.open(RUNNING_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1]))
+        opened = os.fstat(fds[-1])
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > RUNNING_MAX_BYTES:
+            reject_running("running-invalid", commit)
+        data = os.read(fds[-1], RUNNING_MAX_BYTES + 1)
+    except FileNotFoundError:
+        reject_running("running-missing", commit)
+    except OSError:
+        reject_running("running-invalid", commit)  # 링크(ELOOP)·폴더 아님 등
+    finally:
+        for fd in fds:
+            os.close(fd)
+    if len(data) > RUNNING_MAX_BYTES:
+        reject_running("running-invalid", commit)
+
+    def no_duplicates(pairs):
+        keys = [k for k, _ in pairs]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate key")
+        return dict(pairs)
+
+    try:
+        record = json.loads(data.decode("utf-8"), object_pairs_hook=no_duplicates)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        reject_running("running-invalid", commit)
+    if not isinstance(record, dict) or set(record) != {"commit", "pid", "started_at"}:
+        reject_running("running-invalid", commit)
+    running = record["commit"]
+    if running is not None and not (isinstance(running, str) and re.fullmatch(r"[0-9a-f]{40}", running)):
+        reject_running("running-invalid", commit)
+    if not isinstance(record["pid"], int) or isinstance(record["pid"], bool) or not isinstance(record["started_at"], str):
+        reject_running("running-invalid", commit)
+    return running  # pid 생존 여부는 보지 않는다(보조 프로필 호스트 프로세스가 기록을 덮어쓸 수 있다)
+
+
 def require_same_commit(home_fd, commit):
-    """앱과 서버 플러그인이 같은 커밋일 때만 돌아온다. 그 밖에는 종료 6. plugin/ 내용이 같아도 다른 커밋은 거부한다."""
+    """앱과 서버 플러그인이 같은 커밋일 때만 돌아온다. 그 밖에는 종료 6. plugin/ 내용이 같아도 다른 커밋은 거부한다.
+    설치 기록(.installed-commit)과 실행 기록(running.json)이 모두 앱의 전체 해시와 글자 그대로 같아야 한다."""
     app_full = resolve_app_commit(commit)
     installed = read_installed_commit(home_fd, commit)
     if app_full != installed:
         reject_commit("commit-mismatch", commit)
-    print("확인: 서버 플러그인 설치 기록이 이 앱과 같은 커밋(%s)이다. 설치 뒤 Hermes 웹 서비스를 다시 시작했는지 확인하라"
-          "(설치 파일만 바뀌고 서비스가 옛 코드로 돌고 있으면 이 확인으로 잡히지 않는다)" % commit)
+    if read_running_commit(home_fd, commit) != app_full:
+        reject_running("running-mismatch", commit)
+    print("확인: 서버 플러그인 설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋(%s)이다" % commit)
 
 
 def take_lock(folder_fd):
@@ -465,7 +542,12 @@ self_test() {
   if [ "$(g rev-parse HEAD~1:plugin)" = "$(g rev-parse HEAD:plugin)" ] && [ "$ca_full" != "$cb_full" ]; then same_tree=1; fi
   # record <홈> <내용> : install.sh가 남기는 설치 기록(<홈>/plugins/hejo_app/.installed-commit)을 둔다
   record() { mkdir -p "$1/plugins/hejo_app"; rm -rf "$1/plugins/hejo_app/.installed-commit"; printf '%s\n' "$2" > "$1/plugins/hejo_app/.installed-commit"; }
-  record "$home" "$ca_full"
+  # running_raw <홈> <내용> : 플러그인이 마운트될 때 남기는 실행 기록(<홈>/hejo_app/running.json)을 그 내용 그대로 둔다
+  # running <홈> <commit JSON 값> : 정상 모양의 실행 기록(pid·시각은 출력에 나오면 안 되는 표지 값)
+  local run_pid=987654321 run_at="2026-01-02T03:04:05.678901+00:00"
+  running_raw() { mkdir -p "$1/hejo_app"; rm -rf "$1/hejo_app/running.json"; printf '%s\n' "$2" > "$1/hejo_app/running.json"; }
+  running() { running_raw "$1" "{\"commit\": $2, \"pid\": $run_pid, \"started_at\": \"$run_at\"}"; }
+  record "$home" "$ca_full"; running "$home" "\"$ca_full\""
 
   # fake_zip <파일> <버전> <빌드> <커밋> [바이트 수] : HEJO.app/Contents/Info.plist가 든 가짜 압축 파일
   fake_zip() {
@@ -571,8 +653,8 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
 
   run --home "$home" --zip "$t/a.zip"
   expect_rc 0 "첫 게시"; no_path "첫 게시"; state "$home" 202601010000 "$ca"
-  expect_out "다시 시작했는지 확인하라" "같은 커밋이면 통과하고 서비스 재시작 확인을 알림"
-  case "$out" in *"$ca_full"*) bad "통과 출력에 설치 기록 값(전체 해시)이 있다" ;; *) pass "통과 출력에 설치 기록 값 없음" ;; esac
+  expect_out "설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋" "같은 커밋이면 통과하고 설치·실행 기록 모두 같다고 알림"
+  case "$out" in *"$ca_full"*|*"$run_pid"*|*"$run_at"*) bad "통과 출력에 기록 값(전체 해시·pid·시각)이 있다" ;; *) pass "통과 출력에 기록 값 없음" ;; esac
 
   # 지울 것: 규칙에 맞는 이름의 일반 파일, 끊긴 게시의 임시 파일. 둘 것: 그 밖의 모든 항목(폴더 밖을 가리키는 링크 포함).
   printf 'old' > "$rel/HEJO-0.0.9-202512310000.zip"
@@ -690,11 +772,135 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   run --home "$home" --zip "$t/m-a.zip"
   reject6 "설치 기록이 다른 커밋" "$cb_full"
   record "$home" "$ca_full"
+
+  # 실행 기록: 설치 기록이 맞아도 지금 도는 플러그인의 실행 기록(<홈>/hejo_app/running.json)의 commit이 앱의 전체 해시와
+  # 글자 그대로 같아야 게시한다. 거부(종료 6)는 쓰기 전이라 기존 릴리스는 그대로다.
+  local runrec="$home/hejo_app/running.json" fresh="$t/fresh-home"
+  # run6 <설명> <사유 종류> [기록에 있던 값] : 종료 6, 서비스 재시작 안내, 경로·전체 해시·기록 값(pid·시각) 없음, 기존 릴리스 그대로
+  run6() {
+    expect_rc 6 "$1: 지금 도는 플러그인이 같은 커밋이 아니면 거부"; no_path "$1"
+    expect_out "지금 도는 서버 플러그인이 그 커밋이 아니다" "$1: 거부 이유"; expect_out "커밋 $ca)" "$1: 앱의 짧은 해시를 알림"
+    expect_out "$2" "$1: 사유 종류"
+    expect_out "service.sh restart" "$1: 서비스 재시작 안내"; expect_out "다시 게시" "$1: 다시 게시 안내"
+    case "$out" in *"$ca_full"*|*"$cb_full"*|*"$run_pid"*|*"$run_at"*|*running.json*) bad "$1: 출력에 기록 값 또는 파일 이름이 있다" ;;
+      *) pass "$1: 출력에 전체 해시·pid·시각·파일 이름 없음" ;; esac
+    if [ -n "${3:-}" ]; then case "$out" in *"$3"*) bad "$1: 출력에 기록 값이 있다" ;; *) pass "$1: 출력에 기록 값 없음" ;; esac; fi
+    if [ "$(snap)" = "$before" ]; then pass "$1: 기존 latest.json·압축 파일 그대로"; else bad "$1: 기존 릴리스가 바뀌었다"; fi
+    state "$home" 202601030000 "$ca"
+  }
+  rm -f "$runrec"
   run --home "$home" --zip "$t/m-a.zip"
-  expect_rc 0 "설치 기록을 맞춘 뒤 다시 게시"; expect_out "다시 시작했는지 확인하라" "통과 때 서비스 재시작 확인 알림"
+  run6 "실행 기록 없음" running-missing
+  mkdir -p "$fresh"; record "$fresh" "$ca_full"
+  rc=0; out=$(bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --home "$fresh" --zip "$t/m-a.zip" 2>&1) || rc=$?
+  expect_rc 6 "hejo_app 폴더가 없는 홈은 거부"; expect_out "running-missing" "hejo_app 폴더 없음: 사유 종류"; no_path "hejo_app 폴더 없음"
+  if [ ! -e "$fresh/hejo_app" ]; then pass "확인 단계에서 hejo_app 폴더를 만들지 않는다"; else bad "확인 단계에서 hejo_app 폴더가 생겼다"; fi
+  running "$home" "\"$cb_full\""
+  run --home "$home" --zip "$t/m-a.zip"
+  run6 "실행 기록이 다른 커밋(설치는 맞음)" running-mismatch
+  running "$home" null
+  run --home "$home" --zip "$t/m-a.zip"
+  run6 "실행 기록 commit이 null" running-mismatch
+  rm -f "$runrec"
+  printf '{"commit": "%s", "pid": %s, "started_at": "%s"}\n' "$ca_full" "$run_pid" "$run_at" > "$t/outside/running.json"
+  ln -s "$t/outside/running.json" "$runrec"
+  run --home "$home" --zip "$t/m-a.zip"
+  run6 "실행 기록이 심볼릭 링크(가리키는 값은 맞음)" running-invalid
+  rm -f "$runrec"; mkdir "$runrec"
+  run --home "$home" --zip "$t/m-a.zip"
+  run6 "실행 기록이 폴더(일반 파일 아님)" running-invalid
+  rmdir "$runrec"
+  local i big_pad bad_names=() bad_recs=()
+  big_pad=$(printf '%5000s' '')
+  # bad_case <이름> <내용> : 모양 오류 경우를 목록에 더한다(commit 형식 경우 말고는 commit 값이 맞아 모양만 틀렸다)
+  bad_case() { bad_names+=("$1"); bad_recs+=("$2"); }
+  bad_case "JSON 아님" "not json"
+  bad_case "객체 아님(배열)" "[\"$ca_full\", $run_pid, \"$run_at\"]"
+  bad_case "키 빠짐(started_at)" "{\"commit\": \"$ca_full\", \"pid\": $run_pid}"
+  bad_case "키 더 있음" "{\"commit\": \"$ca_full\", \"pid\": $run_pid, \"started_at\": \"$run_at\", \"extra\": 1}"
+  bad_case "키 중복" "{\"commit\": \"$ca_full\", \"commit\": \"$ca_full\", \"pid\": $run_pid, \"started_at\": \"$run_at\"}"
+  bad_case "commit 형식 오류(대문자)" "{\"commit\": \"$(printf '%s' "$ca_full" | tr 'a-f' 'A-F')\", \"pid\": $run_pid, \"started_at\": \"$run_at\"}"
+  bad_case "commit 형식 오류(짧은 해시)" "{\"commit\": \"$ca\", \"pid\": $run_pid, \"started_at\": \"$run_at\"}"
+  bad_case "commit 형식 오류(뒤 공백)" "{\"commit\": \"$ca_full \", \"pid\": $run_pid, \"started_at\": \"$run_at\"}"
+  bad_case "commit 형식 오류(숫자)" "{\"commit\": 1, \"pid\": $run_pid, \"started_at\": \"$run_at\"}"
+  bad_case "pid가 문자열" "{\"commit\": \"$ca_full\", \"pid\": \"$run_pid\", \"started_at\": \"$run_at\"}"
+  bad_case "pid가 bool" "{\"commit\": \"$ca_full\", \"pid\": true, \"started_at\": \"$run_at\"}"
+  bad_case "pid가 실수" "{\"commit\": \"$ca_full\", \"pid\": 1.5, \"started_at\": \"$run_at\"}"
+  bad_case "started_at이 문자열 아님" "{\"commit\": \"$ca_full\", \"pid\": $run_pid, \"started_at\": 1}"
+  bad_case "지나치게 큰 파일" "{\"commit\": \"$ca_full\", \"pid\": $run_pid, \"started_at\": \"$run_at\"}$big_pad"
+  for i in "${!bad_names[@]}"; do
+    running_raw "$home" "${bad_recs[$i]}"
+    run --home "$home" --zip "$t/m-a.zip"
+    run6 "실행 기록 모양 오류: ${bad_names[$i]}" running-invalid
+  done
+  printf '\377\376{}' > "$runrec"
+  run --home "$home" --zip "$t/m-a.zip"
+  run6 "실행 기록이 UTF-8 아님" running-invalid
+  running "$home" "\"$ca_full\""
+  run --home "$home" --zip "$t/m-a.zip"
+  expect_rc 0 "실행 기록을 맞춘 뒤 다시 게시"
+  expect_out "설치 기록과 지금 도는 플러그인(실행 기록)이 모두 이 앱과 같은 커밋($ca)이다" "통과 때 설치·실행 기록 모두 같다고 알림"
   state "$home" 202601031200 "$ca"
   run --home "$home" --zip "$t/c.zip" --force
   expect_rc 0 "--force로 앞의 빌드로 되돌림"; state "$home" 202601030000 "$ca"
+  before="$(snap)"
+
+  # 짧은 해시가 두 커밋에 걸려 모호함 → app-commit-unknown. 빈 커밋을 git fast-import로 빠르게 만들고(시각을 고정해 해시가
+  # 언제나 같다) 앞 4자리가 겹치는 두 커밋을 찾는다. 상한(2000개) 안에 못 찾으면 실패로 둔다.
+  local amb="$t/amb" amb_prefix="" amb_n=0 amb_batch=250
+  git init -q --template= "$amb" || bad "모호성 시험용 임시 저장소를 만들지 못했다"
+  while [ -z "$amb_prefix" ] && [ "$amb_n" -lt 2000 ]; do
+    python3 -I -c '
+import sys
+start, count = int(sys.argv[1]), int(sys.argv[2])
+out = []
+for i in range(start, start + count):
+    msg = "empty %d\n" % i
+    parent = "from refs/heads/main^0\n" if i == start and start > 0 else ""  # 다음 묶음은 앞 묶음 끝에 잇는다
+    out.append("commit refs/heads/main\ncommitter test <user@example.com> %d +0000\ndata %d\n%s%s\n"
+               % (1767225600 + i, len(msg), msg, parent))
+sys.stdout.write("".join(out))' "$amb_n" "$amb_batch" | git -C "$amb" fast-import --quiet || { bad "빈 커밋을 만들지 못했다"; break; }
+    amb_n=$((amb_n + amb_batch))
+    amb_prefix=$(git -C "$amb" rev-list refs/heads/main | cut -c1-4 | sort | uniq -d | awk 'NR == 1')
+  done
+  local amb_count amb_full
+  amb_count=$(git -C "$amb" rev-list --count refs/heads/main 2>/dev/null || echo 0)
+  if [ -n "$amb_prefix" ] && [ "$amb_count" = "$amb_n" ] \
+      && ! git -C "$amb" rev-parse --verify --quiet "$amb_prefix^{commit}" >/dev/null 2>&1; then
+    pass "준비: 빈 커밋 ${amb_n}개 안에서 앞 4자리가 겹치는 두 커밋을 찾음(git도 모호하다고 봄)"
+    fake_zip "$t/m-amb.zip" 0.2.0 202601031200 "$amb_prefix" 10
+    run --home "$home" --zip "$t/m-amb.zip" --source "$amb"
+    reject6 "짧은 해시가 두 커밋에 걸려 모호함"; expect_out "app-commit-unknown" "모호한 해시: 사유 종류"
+    expect_out "커밋 $amb_prefix)" "모호한 해시: 앱의 짧은 해시를 알림"
+    amb_full=$(git -C "$amb" rev-list refs/heads/main | awk -v p="$amb_prefix" 'index($0, p) == 1')
+    local leaked=0 h
+    for h in $amb_full; do case "$out" in *"$h"*) leaked=1 ;; esac; done
+    if [ "$leaked" -eq 0 ]; then pass "모호한 해시: 출력에 후보 전체 해시 없음"; else bad "모호한 해시: 출력에 후보 전체 해시가 있다"; fi
+  else
+    bad "준비: 빈 커밋 2000개 안에서 앞 4자리가 겹치는 두 커밋을 찾지 못했다"
+  fi
+
+  # --source 없이: 스크립트가 든 저장소에서 앱 커밋을 푼다. 임시 저장소의 scripts/package/에 실행에 필요한 사본만 두고 커밋한다.
+  local self="$t/self" self_home="$t/self-home" s_full s_short s_before
+  mkdir -p "$self/scripts/package" "$self_home"
+  cp "$SCRIPT_DIR/publish-app.sh" "$SCRIPT_DIR/release_rules.py" "$self/scripts/package/"
+  git init -q --template= "$self" \
+    && git -C "$self" -c user.name=test -c user.email=user@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null add -A \
+    && git -C "$self" -c user.name=test -c user.email=user@example.com -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m self \
+    || bad "스크립트 사본 저장소를 만들지 못했다"
+  s_full=$(git -C "$self" rev-parse HEAD); s_short=$(git -C "$self" rev-parse --short HEAD)
+  record "$self_home" "$s_full"; running "$self_home" "\"$s_full\""
+  fake_zip "$t/self.zip" 0.2.0 202601031200 "$s_short" 10
+  rc=0; out=$(bash "$self/scripts/package/publish-app.sh" --allow-adhoc --home "$self_home" --zip "$t/self.zip" 2>&1) || rc=$?
+  expect_rc 0 "--source 없이 스크립트가 든 저장소의 커밋으로 풀어 게시"; no_path "--source 없음 게시"
+  keep="" state "$self_home" 202601031200 "$s_short"  # 이 홈에는 그대로 둘 항목이 없다($keep은 이 줄에서만 비운다)
+  s_before="$(cd "$self_home/hejo_app/app-releases" && ls -A && shasum -a 256 latest.json HEJO-*.zip)"
+  rc=0; out=$(bash "$self/scripts/package/publish-app.sh" --allow-adhoc --home "$self_home" --zip "$t/m-a.zip" 2>&1) || rc=$?
+  expect_rc 6 "--source 없이 그 저장소에 없는 해시는 거부"; expect_out "app-commit-unknown" "--source 없음 없는 해시: 사유 종류"
+  no_path "--source 없음 없는 해시"
+  case "$out" in *"$s_full"*|*"$ca_full"*) bad "--source 없음 거부: 출력에 전체 해시가 있다" ;; *) pass "--source 없음 거부: 출력에 전체 해시 없음" ;; esac
+  if [ "$(cd "$self_home/hejo_app/app-releases" && ls -A && shasum -a 256 latest.json HEJO-*.zip)" = "$s_before" ]; then
+    pass "--source 없음 거부: 기존 릴리스 그대로"; else bad "--source 없음 거부: 기존 릴리스가 바뀌었다"; fi
 
   # 잠금: 다른 게시가 잠금을 쥐고 있으면 정해진 시간만 기다린 뒤 거부하고 아무것도 바꾸지 않는다
   hold_lock "$rel" 30
@@ -716,31 +922,35 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   if [ "$r2" -eq 0 ] && { [ "$r1" -eq 0 ] || [ "$r1" -eq 3 ]; }; then pass "동시 게시 둘(종료 코드 $r1, $r2)"; else bad "동시 게시 종료 코드 $r1, $r2"; fi
   state "$home" 202601050000 "$ca"
 
-  # 심볼릭 링크·폴더 아닌 것은 거부하고 링크 대상을 건드리지 않는다. 같은 커밋 확인은 통과하도록 각 홈에 맞는 설치 기록을 둔다
-  # (홈 자체가 링크인 l4는 홈 확인에서 먼저 거부되므로 링크 대상에 기록을 두지 않는다).
+  # 심볼릭 링크·폴더 아닌 것은 거부하고 링크 대상을 건드리지 않는다. 같은 커밋 확인은 통과하도록 각 홈에 맞는 설치 기록과
+  # 실행 기록을 둔다(홈 자체가 링크인 l4는 홈 확인에서 먼저 거부되므로 링크 대상에 기록을 두지 않는다). hejo_app이 링크인 l2는
+  # 실행 기록을 읽는 단계에서 링크를 따라가지 않고 먼저 거부한다(종료 6, running-invalid. 링크 대상에 실행 기록이 맞게 있어도).
   mkdir -p "$t/target" "$t/l1/hejo_app" "$t/l2" "$t/l3/hejo_app"
   record "$t/l1" "$ca_full"; record "$t/l2" "$ca_full"; record "$t/l3" "$ca_full"
+  running "$t/l1" "\"$ca_full\""; running "$t/l3" "\"$ca_full\""
   chmod 755 "$t/target"
   printf 'keep' > "$t/target/HEJO-0.0.1-202501010000.zip"
-  chmod 644 "$t/target/HEJO-0.0.1-202501010000.zip"
+  printf '{"commit": "%s", "pid": %s, "started_at": "%s"}\n' "$ca_full" "$run_pid" "$run_at" > "$t/target/running.json"
+  chmod 644 "$t/target/HEJO-0.0.1-202501010000.zip" "$t/target/running.json"
   ln -s "$t/target" "$t/l1/hejo_app/app-releases"
   ln -s "$t/target" "$t/l2/hejo_app"
   ln -s "$t/target" "$t/l4"
   printf 'f' > "$t/l3/hejo_app/app-releases"
-  for case_home in l1 l2 l4 l3; do
+  for case_home in l1 l4 l3; do
     run --home "$t/$case_home" --zip "$t/a.zip"
     expect_rc 1 "$case_home: 링크이거나 폴더가 아닌 곳은 거부"; no_path "$case_home 거부"
   done
+  run --home "$t/l2" --zip "$t/a.zip"
+  expect_rc 6 "l2: hejo_app이 링크면 실행 기록 단계에서 거부"; no_path "l2 거부"; expect_out "running-invalid" "hejo_app 링크: 사유 종류"
   run --home "$t/l1" --zip "$t/a.zip"; expect_out "app-releases 폴더가 심볼릭 링크라 거부한다" "릴리스 폴더 링크 거부 이유"
-  run --home "$t/l2" --zip "$t/a.zip"; expect_out "hejo_app 폴더가 심볼릭 링크라 거부한다" "hejo_app 링크 거부 이유"
   run --home "$t/l4" --zip "$t/a.zip"; expect_out "Hermes 홈 폴더(--home)가 심볼릭 링크라 거부한다" "홈 링크 거부 이유"
   run --home "$t/l3" --zip "$t/a.zip"; expect_out "app-releases 폴더가 폴더가 아니다" "폴더 아님 거부 이유"
-  if [ "$(ls -A "$t/target")" = "HEJO-0.0.1-202501010000.zip" ] && [ "$(stat -f %Lp "$t/target")" = 755 ] \
+  if [ "$(ls -A "$t/target" | tr '\n' ' ')" = "HEJO-0.0.1-202501010000.zip running.json " ] && [ "$(stat -f %Lp "$t/target")" = 755 ] \
       && [ "$(stat -f %Lp "$t/target/HEJO-0.0.1-202501010000.zip")" = 644 ]; then
     pass "링크 대상 폴더와 그 안의 압축 파일은 그대로"; else bad "링크 대상 폴더가 바뀌었다"; fi
 
   mkdir -p "$t/env-home"
-  record "$t/env-home" "$ca_full"
+  record "$t/env-home" "$ca_full"; running "$t/env-home" "\"$ca_full\""
   rc=0; out=$(HERMES_HOME="$t/env-home" bash "$SCRIPT_DIR/publish-app.sh" --allow-adhoc --source "$repo" --zip "$t/a.zip" 2>&1) || rc=$?
   keep=""
   expect_rc 0 "--home 없이 \$HERMES_HOME에 게시"; no_path "\$HERMES_HOME"; state "$t/env-home" 202601010000 "$ca"
@@ -754,7 +964,7 @@ time.sleep(float(sys.argv[2]))' "$1" "$2" "$t/ready" &
   # 고정 인증서는 이 시험이 만든 임시 키체인에만 만들고(검색 목록에 넣지 않는다) 끝나면 지운다.
   local sig_home="$t/sig-home" before_list kc pw
   mkdir -p "$sig_home"
-  record "$sig_home" "$ca_full"
+  record "$sig_home" "$ca_full"; running "$sig_home" "\"$ca_full\""
   # signed_zip <파일> <빌드> [서명 인증서 이름] : 진짜 실행 파일이 든 HEJO.app을 sign-app.sh로 서명해 묶는다(이름이 없으면 ad-hoc).
   signed_zip() {
     local stage="$t/stage-$2"

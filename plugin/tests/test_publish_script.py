@@ -1,13 +1,16 @@
 """게시 스크립트 `scripts/package/publish-app.sh`(계약 10절 릴리스 폴더): 자체 시험이 통과하고, 두 번 게시하면 압축 파일이 하나만
 남으며 플러그인이 재시작 없이 그 릴리스를 내준다. 같은 빌드를 --force로 다시 게시하면 다른 이름으로 두고 플러그인이 그것을 내준다.
 빌드 번호 규칙(`release_rules.py`)과 build-app.sh가 그 규칙으로 빌드 전에 거부하는지(swift 빌드 없음). 모든 게시는 임시 `HERMES_HOME`에만 한다(swift 빌드 없음, `--zip`).
-가짜 압축 파일은 서명이 없으므로 `--allow-adhoc`으로 게시한다(서명 확인은 publish-app.sh 자체 시험이 시험한다)."""
+가짜 압축 파일은 서명이 없으므로 `--allow-adhoc`으로 게시한다(서명 확인은 publish-app.sh 자체 시험이 시험한다).
+게시는 앱과 서버 플러그인이 같은 커밋일 때만 되므로, 임시 git 저장소의 커밋으로 가짜 앱을 만들고 임시 홈에 그 커밋의 설치 기록·
+실행 기록을 둔다(같은 커밋 확인의 거절 경우는 publish-app.sh 자체 시험이 시험한다)."""
 
 from __future__ import annotations
 
 import datetime
 import hashlib
 import importlib.util
+import json
 import os
 import plistlib
 import shutil
@@ -33,7 +36,29 @@ def _env(home: Path) -> dict[str, str]:
     return env
 
 
-def _fake_zip(path: Path, build: str, commit: str = "a1b2c3d") -> Path:
+def _same_commit(root: Path, home: Path) -> tuple[Path, str]:
+    """임시 git 저장소에 커밋 하나를 만들고, `home`에 그 커밋의 설치 기록과 실행 기록을 둔다. (저장소, 짧은 해시)를 돌려준다."""
+    repo = root / "repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CEILING_DIRECTORIES": str(root)}
+    (repo / "f").write_text("x")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=user@example.com",
+                               "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+    for args in (("init", "-q"), ("add", "."), ("commit", "-q", "-m", "x")):
+        git(*args)
+    full, short = git("rev-parse", "HEAD"), git("rev-parse", "--short", "HEAD")
+    installed = home / "plugins" / "hejo_app"
+    installed.mkdir(parents=True, exist_ok=True)
+    (installed / ".installed-commit").write_text(full + "\n")
+    (home / "hejo_app").mkdir(parents=True, exist_ok=True)
+    (home / "hejo_app" / "running.json").write_text(json.dumps({"commit": full, "pid": os.getpid(), "started_at": "2026-01-01T00:00:00Z"}))
+    return repo, short
+
+
+def _fake_zip(path: Path, build: str, commit: str) -> Path:
     info = {"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": build, "HejoBuildCommit": commit}
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("HEJO.app/Contents/Info.plist", plistlib.dumps(info))
@@ -51,9 +76,10 @@ def test_publish_script_self_test_passes(tmp_path):
 @async_test
 async def test_two_publishes_keep_one_archive_and_the_plugin_serves_the_newest(tmp_path):
     async with make_env(tmp_path / "h") as env:
+        repo, commit = _same_commit(tmp_path, env.home)
         for build in ("202601010000", "202601020000"):
-            result = subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc",
-                                     "--zip", str(_fake_zip(tmp_path / f"{build}.zip", build))],
+            result = subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--source", str(repo),
+                                     "--zip", str(_fake_zip(tmp_path / f"{build}.zip", build, commit))],
                                     capture_output=True, text=True, timeout=60, env=_env(env.home))
             assert result.returncode == 0, result.stderr
             assert str(env.home) not in result.stdout + result.stderr
@@ -67,15 +93,18 @@ async def test_two_publishes_keep_one_archive_and_the_plugin_serves_the_newest(t
 @async_test
 async def test_same_build_republished_with_force_gets_a_new_name_and_the_plugin_serves_it(tmp_path):
     build = "202601010000"
-    first = _fake_zip(tmp_path / "first.zip", build)
-    second = tmp_path / "second.zip"
-    with zipfile.ZipFile(second, "w") as zf:
-        zf.writestr("HEJO.app/Contents/Info.plist",
-                    plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": build, "HejoBuildCommit": "a1b2c3d"}))
-        zf.writestr("HEJO.app/Contents/MacOS/HejoApp", b"other bytes")
     async with make_env(tmp_path / "h") as env:
+        repo, commit = _same_commit(tmp_path, env.home)
+        first = _fake_zip(tmp_path / "first.zip", build, commit)
+        second = tmp_path / "second.zip"
+        with zipfile.ZipFile(second, "w") as zf:
+            zf.writestr("HEJO.app/Contents/Info.plist",
+                        plistlib.dumps({"CFBundleShortVersionString": "0.1.0", "CFBundleVersion": build, "HejoBuildCommit": commit}))
+            zf.writestr("HEJO.app/Contents/MacOS/HejoApp", b"other bytes")
+
         def publish(path: Path, *extra: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--zip", str(path), *extra],
+            return subprocess.run(["bash", str(SCRIPT), "--home", str(env.home), "--allow-adhoc", "--source", str(repo),
+                                   "--zip", str(path), *extra],
                                   capture_output=True, text=True, timeout=60, env=_env(env.home))
         assert publish(first).returncode == 0
         refused = publish(second)
