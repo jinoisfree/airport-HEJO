@@ -133,3 +133,41 @@ def app_release_not_found() -> ApiError:
 def app_release_changed(current_build: str) -> ApiError:
     return ApiError(409, "app_release_changed", "서버의 앱 빌드가 바뀌었습니다. 빌드 정보를 다시 읽어 주세요.",
                     {"field": "build", "current_build": current_build})
+
+
+# -- 헤드 에이전트·헤드 기억·고용 템플릿(계약 12절) ---------------------------------------------------------------------
+def revision_conflict(current: int) -> ApiError:
+    return ApiError(409, "revision_conflict", "그 사이 지정이 바뀌었습니다. 다시 읽어 주세요.", {"revision": current})
+
+
+def role_conflict(profile: str, role: str) -> ApiError:
+    """`role`: head | memory_profile | hire_template | finance_lead | dev_lead | member."""
+    return ApiError(409, "role_conflict", "이 프로필은 이미 다른 역할을 맡고 있어 지정할 수 없습니다.", {"profile": profile, "role": role})
+
+
+def head_scope_conflict(profile: str) -> ApiError:
+    return ApiError(409, "head_scope_conflict", "헤드 자신은 헤드 관리에서 뺄 수 없습니다.", {"profile": profile})
+
+
+def head_not_assigned() -> ApiError:
+    return ApiError(409, "head_not_assigned", "헤드가 지정되어 있지 않습니다.")
+
+
+def memory_not_found(memory_id: str) -> ApiError:
+    return ApiError(404, "memory_not_found", "기억 항목을 찾을 수 없습니다.", {"memory_id": memory_id})
+
+
+def consolidation_not_found(run_id: str) -> ApiError:
+    return ApiError(404, "consolidation_not_found", "되돌릴 수 있는 정리 시간 실행이 아닙니다.", {"run_id": run_id})
+
+
+def invalid_memory(message: str, field: str) -> ApiError:
+    return ApiError(422, "invalid_memory", message, {"field": field})
+
+
+def request_conflict(request_id: str) -> ApiError:
+    return ApiError(409, "request_conflict", "같은 request_id로 다른 요청이 이미 있습니다.", {"request_id": request_id})
+
+
+def hire_template_missing(profile: str) -> ApiError:
+    return ApiError(409, "hire_template_missing", "지정된 고용 템플릿 프로필이 Hermes에 없습니다.", {"profile": profile})

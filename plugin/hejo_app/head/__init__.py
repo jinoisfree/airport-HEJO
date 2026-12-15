@@ -1,0 +1,310 @@
+"""헤드 에이전트와 헤드 기억(계약 1.9.1절·6절·9.7절·10절). 모듈 사이 약속은 `types.py`다.
+
+이 파일은 조립과 접점이다.
+- `Head`: 헤드 모듈을 한 번 조립하고 `engine`이 부르는 접점(전달 블록, 완료 알림, 세션 표시 지우기)을 준다.
+- `HeadDesk`: `/head…`·`/hire-template` 경로와 채팅 자연어 제어가 부르는 지정·범위·연결 전송. Hermes 호출과 다른 역할과의
+  겹침 판정은 `Service`의 것을 쓴다(헤드 모듈은 Hermes를 모른다).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import json
+import logging
+from typing import Any, Callable
+
+from .. import errors, hire_template, routing
+from ..constants import HEAD_TOOLSET
+from ..ids import new_id
+from . import natural as head_natural, screen
+from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
+from .connect import Connector
+from .consolidate import Consolidator
+from .memory_store import MemoryStore
+from .recall import Recall
+from .scope import Scope
+from .search import Search
+from .summarizer import Summarizer
+from .tool import HeadOps
+from .types import JOB_REBUILD, ConnectRequest, ConnectResult, RecallPlan, SessionFlags
+from .worker import Worker
+
+log = logging.getLogger("hejo_app")
+
+CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루프의 전송을 기다리는 상한
+
+
+class Head:
+    def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str]):
+        self.mem = MemoryStore(store)
+        self.scope = Scope(self.mem)
+        self.search = Search(self.mem, self.scope)
+        self.summarizer = Summarizer(self.mem, screen.clean_item)
+        self.worker = Worker(self.mem, self.scope, runner, self.summarizer, clock=clock)
+        self.consolidator = Consolidator(self.mem, self.scope, self.worker.call_model, self.summarizer, clock=clock,
+                                         clean=screen.clean_item)
+        self.worker.consolidator = self.consolidator
+        self.recall = Recall(self.mem, self.scope, self.search)
+        self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask)
+        self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item)
+        self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
+
+    # -- engine 접점. 어느 것도 예외를 밖으로 내지 않는다(헤드 쪽 고장이 일반 전달을 막지 않는다) -----------------------------
+    def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None) -> tuple[str, RecallPlan | None]:
+        """이 전달의 `context_block` 앞에 둘 글(없으면 "")과, 턴이 받아들여진 뒤 `delivered`에 넘길 계획."""
+        parts: list[str] = []
+        plan: RecallPlan | None = None
+        try:
+            if profile and self.scope.head() == profile:
+                flags = self.mem.session_flags(topic_session_id)
+                if flags is not None:
+                    plan = self.recall.plan(flags, text)
+                    if plan.block:
+                        parts.append(plan.block)
+        except Exception:  # noqa: BLE001
+            log.exception("헤드 기억 블록을 만들지 못했습니다.")
+            plan = None
+        if brief:
+            parts.append(brief)
+        return "\n\n".join(parts), plan
+
+    def delivered(self, topic_session_id: str, plan: RecallPlan | None) -> None:
+        """Hermes가 그 턴을 받았다: 붙인 안내·목차·기억의 표시를 적는다."""
+        if plan is None:
+            return
+        try:
+            flags = self.mem.session_flags(topic_session_id)
+            if flags is not None:
+                self.recall.commit(flags, plan)
+        except Exception:  # noqa: BLE001
+            log.exception("헤드 주입 표시를 적지 못했습니다.")
+
+    def completed(self, topic_id: str) -> None:
+        """직원 답이 끝났다: 그 주제의 정리 작업을 예약한다(헤드가 없으면 아무것도 하지 않는다)."""
+        try:
+            self.worker.notify(topic_id)
+        except Exception:  # noqa: BLE001
+            log.exception("헤드 기억 정리를 예약하지 못했습니다.")
+
+    def reset_session(self, topic_session_id: str) -> None:
+        """새 Hermes 세션·압축: 그 세션 기록에는 헤드 안내와 목차가 없다 → 표시를 지워 다음 전달에 다시 붙인다."""
+        try:
+            flags = self.mem.session_flags(topic_session_id)
+            if flags is not None and (flags.guide_sent_at or flags.index_sent_at or flags.recall or flags.turn_no):
+                self.mem.save_session_flags(SessionFlags(flags.topic_session_id, flags.topic_id, flags.profile, None, None, {}, 0))
+        except Exception:  # noqa: BLE001
+            log.exception("헤드 주입 표시를 지우지 못했습니다.")
+
+
+class HeadDesk:
+    """지정·범위·고용 템플릿·연결 전송. `service`의 Hermes 호출·직원 목록·역할 판정·전송 내부 함수를 쓴다."""
+
+    def __init__(self, service, head: Head):
+        self.service, self.head = service, head
+        self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
+
+    # -- 헤드 지정 ---------------------------------------------------------------------------------------------------------
+    async def _tool(self) -> str:
+        """이 Hermes가 툴셋 hejo_head를 보여 주는가(도구가 등록됐고 켜고 끌 수 있다)."""
+        return "ready" if await self._listed("default") else "unsupported"
+
+    async def _listed(self, profile: str) -> bool:
+        return any(t.name == HEAD_TOOLSET for t in await self.service._toolsets(profile))
+
+    async def get(self) -> dict[str, Any]:
+        return self.head.api.head_view(await self._tool())
+
+    async def put(self, body: Any) -> dict[str, Any]:
+        svc, scope = self.service, self.head.scope
+        profile, memory_profile, revision = parse_head_put(body)
+        state = self.head.mem.state()
+        if memory_profile is None:
+            memory_profile = state.memory_profile
+        known = await svc._profiles(internal=True)
+        missing = [p for p in dict.fromkeys((profile, memory_profile)) if p and p not in known]
+        if missing:
+            raise errors.profile_not_found(missing)
+        if revision != state.revision:
+            raise errors.revision_conflict(state.revision)
+        previous = state.profile
+        if profile:
+            if profile == memory_profile:
+                raise errors.role_conflict(profile, "memory_profile")
+            if profile == hire_template.get(svc.store):
+                raise errors.role_conflict(profile, "hire_template")
+        if memory_profile and memory_profile != state.memory_profile:
+            role = svc._role(memory_profile, skip="memory_profile")
+            if role is not None:
+                raise errors.role_conflict(memory_profile, role)
+        # 툴셋: 새 헤드에 켜고 이전 헤드에서 끈 뒤 지정을 바꾼다(금융 총괄 지정과 같은 순서). 툴셋 표면이 없으면 건너뛴다.
+        turned_on = turned_off = False
+        if profile != previous:
+            turned_on = bool(profile) and await self._listed(profile)
+            if turned_on:
+                await svc._hermes(svc.admin.set_toolset, profile, HEAD_TOOLSET, True)
+            turned_off = bool(previous) and previous in known and await self._listed(previous)
+            if turned_off:
+                try:
+                    await svc._hermes(svc.admin.set_toolset, previous, HEAD_TOOLSET, False)
+                except errors.ApiError:
+                    await self._revert(profile if turned_on else "", "")
+                    raise
+        try:
+            if self.head.mem.state().revision != revision:
+                raise errors.revision_conflict(self.head.mem.state().revision)
+            scope.assign(profile, memory_profile)
+        except BaseException:
+            await self._revert(profile if turned_on else "", previous if turned_off else "")
+            raise
+        return await self.get()
+
+    async def _revert(self, off: str, on: str) -> None:
+        """지정을 저장하지 못했을 때 툴셋을 이전 상태로 돌린다(최선 노력)."""
+        for target, enabled in ((off, False), (on, True)):
+            if target:
+                try:
+                    await asyncio.to_thread(self.service.admin.set_toolset, target, HEAD_TOOLSET, enabled)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    # -- 헤드 관리 범위 ----------------------------------------------------------------------------------------------------
+    async def get_scope(self) -> dict[str, Any]:
+        known = await self.service._profiles()
+        return self.head.api.scope_view([(name, self.service._identity(info)["display_name"]) for name, info in known.items()])
+
+    async def put_scope(self, profile: str, body: Any) -> dict[str, Any]:
+        managed = parse_scope_put(body)
+        info = await self.service._known_profile(profile)
+        scope = self.head.scope
+        if not managed and profile == scope.head():
+            raise errors.head_scope_conflict(profile)
+        if scope.is_managed(profile) != managed:
+            scope.set_managed(profile, managed)
+            if managed:
+                self._reread(profile)
+            else:
+                self.head.worker.request_purge(profile)
+        return self.head.api.scope_item(profile, self.service._identity(info)["display_name"])
+
+    def _reread(self, profile: str) -> None:
+        """관리를 다시 켠 직원이 나온 주제를 다시 정리한다(그 직원의 지난 대화가 정리 대상에 다시 들어간다)."""
+        mem = self.head.mem
+        for topic in mem.topics():
+            if any(m.author_profile == profile or profile in m.recipients for m in mem.messages(topic.id)):
+                mem.enqueue(JOB_REBUILD, topic.id)
+
+    # -- 고용 템플릿 -------------------------------------------------------------------------------------------------------
+    def get_hire_template(self) -> dict[str, Any]:
+        return {"profile": hire_template.get(self.service.store)}
+
+    async def put_hire_template(self, body: Any) -> dict[str, Any]:
+        svc = self.service
+        profile = parse_hire_template(body)
+        if profile and profile != hire_template.get(svc.store):
+            if profile not in await svc._profiles(internal=True):
+                raise errors.profile_not_found([profile])
+            role = svc._role(profile, skip="hire_template")
+            if role is not None:
+                raise errors.role_conflict(profile, role)
+        hire_template.put(svc.store, profile)
+        return self.get_hire_template()
+
+    # -- 연결 전송(`connect.Connector`가 검증을 마치고 부른다) -----------------------------------------------------------------
+    def send(self, request: ConnectRequest) -> ConnectResult:
+        """도구 처리기는 Hermes 스레드에서 동기로 불린다. 전송은 대시보드 이벤트 루프에서 해야 하므로 그 루프로 넘긴다
+        (선례: `studio/service.py`의 `run_coroutine_threadsafe`). 이미 그 루프 안이면 바로 한다."""
+        try:
+            asyncio.get_running_loop()
+            return self._send(request)
+        except RuntimeError:
+            pass
+        loop = self.loop
+        if loop is None or loop.is_closed():
+            raise RuntimeError("연결을 전송할 이벤트 루프가 없습니다.")
+        future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def run() -> None:
+            try:
+                future.set_result(self._send(request))
+            except BaseException as exc:  # noqa: BLE001 - 부른 스레드에서 다시 올린다
+                future.set_exception(exc)
+
+        loop.call_soon_threadsafe(run)
+        return future.result(timeout=CONNECT_TIMEOUT_SECONDS)
+
+    def _send(self, request: ConnectRequest) -> ConnectResult:
+        """기존 전송 경로의 내부 함수로 대상 주제에 사용자 글 한 건을 만든다(두 번째 전송 경로를 두지 않는다)."""
+        svc = self.service
+        store = svc.store
+        project = svc._project_row(request.project_id)
+        now = store.now_ts()
+        created = request.topic_id is None
+        route = {"head_profile": request.head_profile, "origin_topic_id": request.origin_topic_id,
+                 "origin_message_id": request.origin_message_id, "new_topic": created}
+        with store.txn():
+            topic_id = request.topic_id
+            if created:
+                topic_id = new_id("topic")
+                svc._insert_topic(topic_id, project["id"], (request.title or "").strip(), now)
+            topic = svc._topic_row(topic_id)
+            recipients, _rule = routing.resolve_recipients(store, topic, project, [request.target_profile])
+            message_id, delivery_ids = svc._insert_user_message(
+                topic_id, project["id"], request.text, recipients, [], "queue", now,
+                head_route=json.dumps(route, ensure_ascii=False), head_brief=request.brief or None)
+        if created:
+            svc.announcer.topic(topic_id)
+        svc.engine.schedule_after_send(message_id, delivery_ids)
+        return ConnectResult(topic_id=topic_id, message_id=message_id, delivery_id=delivery_ids[0], created_topic=created)
+
+    # -- 채팅 자연어 제어(확인 흐름은 `natural_control`) ----------------------------------------------------------------------
+    async def prepare(self, command: head_natural.HeadCommand) -> tuple[Any, str] | str:
+        """(지금 값, 확인에 보일 설명) 또는 바로 답할 글(바꿀 것이 없거나 할 수 없음)."""
+        scope = self.head.scope
+        if command.kind in ("assign", "clear"):
+            if command.kind == "assign" and command.profile not in await self.service._profiles(internal=True):
+                return "Hermes에 없는 프로필입니다. 직원 목록에서 이름을 확인해 주세요."
+            if scope.head() == command.profile:
+                return "이미 그 상태입니다." if command.profile else "지정된 헤드가 없습니다."
+            return scope.head(), head_natural.describe(command)
+        if command.kind == "scope":
+            if command.profile not in await self.service._profiles():
+                return "Hermes에 없는 프로필입니다. 직원 목록에서 이름을 확인해 주세요."
+            if not command.managed and command.profile == scope.head():
+                return "헤드 자신은 헤드 관리에서 뺄 수 없습니다."
+            if scope.is_managed(command.profile) == command.managed:
+                return "이미 그 상태입니다."
+            return scope.is_managed(command.profile), head_natural.describe(command)
+        if not scope.head():
+            return "헤드가 지정되어 있지 않습니다."
+        return self.head.mem.state().revision, head_natural.describe(command)
+
+    async def apply(self, command: head_natural.HeadCommand) -> str:
+        if command.kind in ("assign", "clear"):
+            view = await self.put({"profile": command.profile, "revision": self.head.mem.state().revision})
+            if view["profile"] != command.profile:
+                return "저장 결과가 요청과 다릅니다. ‘헤드 상태’로 확인해 주세요."
+            return f"헤드를 {command.profile}로 지정했습니다." if command.profile else "헤드 지정을 해제했습니다."
+        if command.kind == "scope":
+            item = await self.put_scope(command.profile, {"managed": command.managed})
+            return f"{command.profile} · 헤드 관리 {'켬' if item['managed'] else '끔'}"
+        job = self.head.api.rebuild({"scope": "all", "request_id": "chat-" + new_id("message")})["job"]
+        return f"헤드 기억 다시 만들기를 시작했습니다(작업 {job['state']})."
+
+    async def status_text(self) -> str:
+        view = await self.get()
+        if not view["profile"]:
+            return "지정된 헤드가 없습니다. ‘<프로필>을 헤드로 지정해줘’로 지정할 수 있습니다."
+        memory = view["memory"]
+        known = await self.service._profiles()
+        off = [name for name in known if not self.head.scope.is_managed(name)]
+        rows = [f"헤드 {view['profile']} · 도구 {'준비됨' if view['tool'] == 'ready' else '이 Hermes에서 지원 안 함'}",
+                f"기억 {memory['items']}건 · 대기 작업 {memory['queued']} · 실패 {memory['failed']}",
+                f"마지막 정리 {memory['last_summary_at'] or '없음'} · 마지막 정리 시간 {memory['last_consolidated_at'] or '없음'}"]
+        if view["memory_profile"]:
+            rows.append(f"정리 담당 {view['memory_profile']}")
+        if memory["paused"]:
+            rows.append(f"정리 일시 정지 중({memory['pause_reason'] or '사유 미상'})")
+        if off:
+            rows.append("헤드 관리 끔: " + ", ".join(off))
+        return "\n".join(rows)

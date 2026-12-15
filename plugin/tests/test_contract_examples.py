@@ -1,7 +1,7 @@
 """공용 예시 시험(핸드오프 8절): `docs/api-examples/plugin/`을 읽는 것만으로 통과하지 못하게, 플러그인이 Hermes에 등록하는 공개
 라우터를 테스트용 앱에 붙여 ASGI 클라이언트로 요청 예시를 실제로 보낸다.
 
-보호하는 계약: 4절 경로 표(61행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
+보호하는 계약: 4절 경로 표(74행)와 라우터의 양방향 일치, 5–7절의 응답 모양(키 집합·값 종류)·상태 코드, 12절 오류 코드, 11절 이벤트 9종.
 핸들러 함수는 직접 부르지 않는다. 확인한 예시 수가 시험 대상 수와 다르면 실패한다(조용한 건너뜀 금지).
 """
 
@@ -33,8 +33,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 # 내려받기는 `test_app_release_archive_example_request`가 따로 확인한다.)
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
-# tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 223
+# tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
+EXPECTED_HTTP_EXAMPLES = 266
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -98,7 +98,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 61
+    assert len(table) == 74
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -236,6 +236,9 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("DELETE FROM messages WHERE topic_id = 'topic_example_11' AND seq > 2")
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
+    elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
+            "hire-template-missing.json", "messages-list-route.json"):
+        await _prepare_head(env, name)
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
         sent = await env.request("POST", first["path"], body=first["request"]["body"])
@@ -244,11 +247,80 @@ async def _prepare(env: Env, name: str) -> None:
     env.runtime.announcer.baseline_topic("topic_example_1")
 
 
+def _head_memory(store: Any, memory_id: str, kind: str, line: str, *, status: str = "active", valid_to: str | None = None,
+                 updated_at: str = "2026-01-01T10:00:20Z", versions: int = 1, used: bool = True, word: str = "레이아웃") -> None:
+    """헤드 기억 예시용 항목 하나(주제 topic_example_5, 출처 seq 1~6의 atlas·mira)와 `versions - 1`개의 이력."""
+    store.run(
+        "INSERT INTO head_memory(id, kind, project_id, topic_id, line, body, keywords, status, valid_from, valid_to, use_count, "
+        "last_used_at, version, created_at, updated_at) VALUES (?, ?, 'proj_example_1', 'topic_example_5', ?, '예시 본문', ?, ?, "
+        "'2026-01-01T00:05:00Z', ?, ?, ?, ?, '2026-01-01T00:05:20Z', ?)",
+        (memory_id, kind, line, f"{word}\n표\n비교\n분류", status, valid_to, int(used), "2026-01-02T08:00:00Z" if used else None,
+         versions, updated_at))
+    store.run("INSERT INTO head_memory_sources(memory_id, topic_id, seq_from, seq_to, profiles) VALUES (?, 'topic_example_5', 1, 6, ?)",
+              (memory_id, json.dumps(["atlas", "mira"])))
+    for version in range(1, versions):
+        store.run("INSERT INTO head_memory_history(memory_id, version, snapshot, reason, created_at) VALUES (?, ?, 'null', 'summarize', ?)",
+                  (memory_id, version, updated_at))
+
+
+async def _prepare_head(env: Env, name: str) -> None:
+    """헤드·고용 템플릿 예시(V7.5)의 앞 상태. 헤드는 default, 도구는 등록된 Hermes(`tool: ready`)다."""
+    from hejo_app import hire_template
+    from hejo_app.head.types import HeadState
+
+    store, head = env.runtime.store, env.runtime.head
+    env.fake.toolset_configured["hejo_head"] = True
+    if name in ("head-put-memory-profile.json",):
+        env.fake.add_profile("scribe", "Scribe")
+    if name in ("head-put-role-conflict.json", "hire-template-put-ok.json"):
+        env.fake.add_profile("blank", "Blank")
+    if name in ("head-put-role-conflict.json", "hire-template-missing.json"):  # 뒤의 것은 지정된 템플릿이 Hermes에서 사라진 상태
+        hire_template.put(store, "blank")
+    if name == "head-scope-get-hermes-unavailable.json":
+        env.fake.unavailable = True
+    if name == "messages-list-route.json":  # 헤드가 연결한 글(id는 다른 예시와 겹치지 않게 따로 둔다. 재생은 모양만 본다)
+        seed = Seeder(env.runtime)
+        seed.topic("topic_example_21", "proj_example_1", 121, "랜딩 페이지 2단 시안")
+        seed.session("tsess_example_r1", "topic_example_21", "atlas")
+        seed.user_message("msg_example_r1", "topic_example_21", 1, "랜딩 페이지 시안을 2단 레이아웃으로 다시 만들어 줘", ["atlas"])
+        seed.agent_message("msg_example_r2", "topic_example_21", 2, "atlas", "dlv_example_r1", "2단 레이아웃 시안을 만들었습니다.")
+        seed.delivery("dlv_example_r1", "msg_example_r1", "topic_example_21", "proj_example_1", "atlas", "tsess_example_r1", "done",
+                      "msg_example_r2")
+        route = {"head_profile": "default", "origin_topic_id": "topic_example_20", "origin_message_id": "msg_example_40", "new_topic": True}
+        store.run("UPDATE messages SET head_route = ?, head_brief = '[HEJO 헤드 브리핑]' WHERE id = 'msg_example_r1'", (json.dumps(route),))
+        return
+    if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json"):
+        return
+    revision = {"head-put-ok.json": 2, "head-put-clear.json": 4}.get(name, 3)
+    head.mem.save_state(HeadState(profile="default", revision=revision, last_summary_at="2026-01-02T09:30:00Z",
+                                  last_consolidated_at="2026-01-02T03:00:00Z"))
+    if name.startswith("head-memory-"):
+        _head_memory(store, "mem_example_8", "open_item", "지난달 정산 내역을 표로 정리하기", status="superseded",
+                     valid_to="2026-01-01T10:00:00Z", versions=2, word="정산")
+        _head_memory(store, "mem_example_7", "decision", "카드 정산은 매달 25일에 한다", updated_at="2026-01-01T10:00:30Z", word="정산")
+        _head_memory(store, "mem_example_3", "open_item", "로고 시안 세 가지 받기", updated_at="2026-01-01T12:00:00Z")
+        _head_memory(store, "mem_example_2", "decision", "랜딩 페이지는 2단 레이아웃", updated_at="2026-01-02T09:00:00Z", used=False)
+        _head_memory(store, "mem_example_1", "topic_summary", "HJ005 경쟁 사이트 분석", updated_at="2026-01-02T09:30:00Z", versions=4)
+        store.run("INSERT INTO head_memory_links(from_id, to_id, relation) VALUES ('mem_example_2', 'mem_example_1', 'related'), "
+                  "('mem_example_2', 'mem_example_3', 'related')")
+    if name == "head-memory-rebuild-request-conflict.json":  # 같은 request_id로 먼저 받은 다른 본문(scope: all)
+        first = json.loads((PLUGIN_EXAMPLES / "head-memory-rebuild-ok.json").read_text(encoding="utf-8"))
+        await env.ok(await env.post(first["path"], first["request"]["body"]), 202)
+    if name.startswith("head-consolidations-") and name.endswith("-ok.json") or name == "head-consolidations-dry-run.json":
+        example = json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))["response"]
+
+        async def report(body: Any) -> Any:  # 계약 형식 재생만 확인한다. 동작은 tests/head/test_consolidate.py와 수락 시험이 다룬다.
+            return example
+        head.api.consolidate = report
+        head.api.revert = lambda run_id: example
+
+
 async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     """예시 하나를 새 환경에서 재생해 문제 목록(비면 통과)을 돌려준다."""
     problems: list[str] = []
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
-    if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json"):
+    if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
+                "hire-template-get-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")

@@ -54,6 +54,9 @@ class Views:
             attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
             if attachments:
                 message["attachments"] = attachments
+        if row["head_route"]:  # 헤드가 연결한 글에만(계약 5절 Message.route). 저장 값의 내부 표시(new_topic)는 내지 않는다
+            route = json.loads(row["head_route"])
+            message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
         return message
 
     def _message_attachments(self, topic_id: str, ids: list[str]) -> list[dict[str, Any]]:

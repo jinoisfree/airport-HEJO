@@ -1,0 +1,572 @@
+"""헤드 기억 작업기(`head.worker.Worker`): 대기열·합치기·보호 장치·정리 전용 세션·다시 만들기·지난 대화 읽기·관리 끔."""
+
+from __future__ import annotations
+
+import asyncio
+
+from fake_hermes import Approval, Complete, Delta, FakeHermes, Question, ToolStart, Usage
+from harness import async_test
+from hejo_app.head.types import (
+    JOB_SUMMARIZE,
+    KIND_DECISION,
+    KIND_TOPIC_SUMMARY,
+    PAUSE_MEMORY_PROFILE_MISSING,
+    PAUSE_RATE_LIMIT,
+    STATUS_REMOVED,
+    FormatError,
+    MemoryOp,
+    MemorySource,
+    PurgePlan,
+)
+from hejo_app.head.worker import Worker
+from hejo_app.runner import HermesError
+
+
+# -- 대역 ------------------------------------------------------------------------------------------------------------
+class StubScope:
+    def __init__(self, head: str = "default", memory_profile: str = "", off: tuple[str, ...] = (),
+                 plan: PurgePlan | None = None):
+        self._head, self._mp, self.off, self.plan = head, memory_profile, set(off), plan
+
+    def head(self) -> str:
+        return self._head
+
+    def memory_profile(self) -> str:
+        return self._mp or self._head
+
+    def in_scope(self, m) -> bool:
+        if m.author_kind == "agent":
+            return m.author_profile not in self.off
+        return any(p not in self.off for p in m.recipients)
+
+    def filter(self, messages):
+        return [m for m in messages if self.in_scope(m)]
+
+    def source_profiles(self, messages) -> tuple[str, ...]:
+        out = set()
+        for m in self.filter(messages):
+            out.update(p for p in (m.author_profile, *m.recipients) if p and p not in self.off)
+        return tuple(sorted(out))
+
+    def purge_plan(self, profile: str) -> PurgePlan:
+        assert self.plan is not None
+        return self.plan
+
+
+class StubSummarizer:
+    """답에 "BAD"가 있으면 형식 오류. 받은 묶음과 반영 출처를 적어 둔다."""
+
+    RETRY_PROMPT = "RETRY"
+
+    def __init__(self):
+        self.batches: list[list] = []
+        self.applied: list[tuple[str, list[MemoryOp], MemorySource]] = []
+
+    def prompt(self, topic, messages, *, full=False) -> str:
+        self.batches.append(list(messages))
+        return "PROMPT " + topic.id + " " + ",".join(str(m.seq) for m in messages)
+
+    def parse(self, text: str) -> list[MemoryOp]:
+        if "BAD" in text:
+            raise FormatError("형식 아님")
+        return [MemoryOp("noop")]
+
+    def apply(self, topic, ops, source, *, full=False, run_id=None) -> list[str]:
+        self.applied.append((topic.id, ops, source))
+        return []
+
+
+class StubConsolidator:
+    def __init__(self):
+        self.runs = 0
+        self.is_due = True
+
+    def due(self) -> bool:
+        return self.is_due
+
+    async def run(self, *, dry_run: bool = False):
+        self.runs += 1
+        self.is_due = False
+        return {"run_id": "c_1", "dry_run": dry_run, "changes": []}
+
+
+def make(mem, clock, scope: StubScope | None = None, fake: FakeHermes | None = None, **kw):
+    fake = fake or FakeHermes()  # 예시 프로필 목록에 default가 있지만 시험이 직접 넣어 둔다
+    fake.add_profile("default", "Default")
+    summ = StubSummarizer()
+    w = Worker(mem, scope or StubScope(), fake, summ, clock=clock, **kw)
+    return w, fake, summ
+
+
+def conversation(seed, n_pairs: int = 1) -> str:
+    tid = seed.topic(seed.project())
+    for i in range(n_pairs):
+        seed.user(tid, f"질문 {i}", ["mira"])
+        seed.agent(tid, "mira", f"답 {i}")
+    return tid
+
+
+OK = (Delta("OK"), Complete())
+BAD = (Delta("BAD"), Complete())
+
+
+# -- 작업 등록 -------------------------------------------------------------------------------------------------------
+def test_notify_without_head_makes_no_job(mem, seed, clock):
+    w, _, _ = make(mem, clock, StubScope(head=""))
+    tid = conversation(seed)
+    w.notify(tid)
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
+
+
+def test_notify_never_raises(mem, clock):
+    class Broken(StubScope):
+        def head(self):
+            raise RuntimeError("고장")
+
+    w, _, _ = make(mem, clock, Broken())
+    w.notify("t_x")  # 예외가 밖으로 나오지 않는다
+
+
+@async_test
+async def test_notifies_merge_into_one_job_and_wait_for_debounce(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    w.notify(tid)
+    clock.advance(5)
+    w.notify(tid)
+    assert mem.job_counts()["queued"] == 1
+    clock.advance(19)
+    assert await w.run_once() is False
+    clock.advance(1)
+    assert await w.run_once() is True
+    assert len(fake.calls_of("run_turn")) == 1
+    assert await w.run_once() is False
+
+
+# -- 정리 ------------------------------------------------------------------------------------------------------------
+@async_test
+async def test_summarize_moves_cursor_and_records_time(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", *OK)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    clock.advance(10)
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 2
+    assert mem.state().last_summary_at == "2026-01-01T00:00:10Z"
+    assert mem.job(job.id).state == "done"
+    assert summ.applied == [(tid, [MemoryOp("noop")], MemorySource(tid, 1, 2, ("mira",)))]
+    opened = fake.calls_of("open_session")
+    assert [(c["profile"], c["title"]) for c in opened] == [("default", "HEJO 기억 정리")]
+    assert opened[0]["idempotency_key"].startswith("hejo-head-maint-")
+    turn = fake.calls_of("run_turn")[0]
+    assert (turn["profile"], turn["text"], turn["context_block"]) == ("default", "PROMPT " + tid + " 1,2", None)
+    assert turn["delivery_id"].startswith("head-maint-")
+
+
+@async_test
+async def test_out_of_scope_messages_are_skipped_but_cursor_moves(mem, seed, clock):
+    w, fake, summ = make(mem, clock, StubScope(off=("atlas",)))
+    tid = seed.topic(seed.project())
+    seed.user(tid, "아틀라스에게", ["atlas"])
+    seed.agent(tid, "atlas", "아틀라스 답")
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 2
+    assert fake.calls_of("run_turn") == []
+    seed.user(tid, "미라에게", ["mira"])
+    seed.agent(tid, "atlas", "아틀라스 답 2")
+    fake.script("default", *OK)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert [m.seq for m in summ.batches[0]] == [3]
+    assert summ.applied[0][2] == MemorySource(tid, 3, 3, ("mira",))
+    assert mem.cursor(tid) == 4
+
+
+@async_test
+async def test_format_error_asks_once_more_then_succeeds(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", *BAD)
+    fake.script("default", *OK)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    turns = fake.calls_of("run_turn")
+    assert [t["text"] for t in turns] == ["PROMPT " + tid + " 1,2", "RETRY"]
+    assert turns[0]["session"] == turns[1]["session"]
+    assert mem.cursor(tid) == 2
+
+
+@async_test
+async def test_format_error_twice_retries_later_and_keeps_cursor(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", *BAD)
+    fake.script("default", *BAD)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    j = mem.job(job.id)
+    assert (j.state, j.error_code, j.attempts, j.not_before) == ("queued", "format", 1, "2026-01-01T00:01:00Z")
+    assert mem.cursor(tid) == 0
+    assert summ.applied == []
+    assert mem.state().last_summary_at is None
+
+
+@async_test
+async def test_backoff_grows_and_job_fails_after_max_attempts(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    for _ in range(6):
+        fake.script("default", Complete(status="error", error="모델 오류"))
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert (mem.job(job.id).error_code, mem.job(job.id).not_before) == ("hermes_error", "2026-01-01T00:01:00Z")
+    clock.advance(59)
+    assert await w.run_once() is False
+    clock.advance(1)
+    assert await w.run_once() is True
+    assert (mem.job(job.id).attempts, mem.job(job.id).not_before) == (2, "2026-01-01T00:06:00Z")
+    clock.advance(300)
+    assert await w.run_once() is True
+    j = mem.job(job.id)
+    assert (j.state, j.error_code, j.attempts) == ("failed", "hermes_error", 3)
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 1}
+    assert mem.cursor(tid) == 0
+
+
+@async_test
+async def test_hourly_turn_cap_defers_until_next_hour(mem, seed, clock):
+    from dataclasses import replace
+
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    mem.save_state(replace(mem.state(), hour_window="2026-01-01T00", hour_turns=60))
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is False
+    clock.advance(3599)
+    assert await w.run_once() is False
+    clock.advance(1)
+    assert await w.run_once() is True
+    s = mem.state()
+    assert (s.hour_window, s.hour_turns) == ("2026-01-01T01", 1)
+
+
+@async_test
+async def test_hour_window_counts_turns(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", *BAD)
+    fake.script("default", *OK)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    await w.run_once()
+    assert (mem.state().hour_window, mem.state().hour_turns) == ("2026-01-01T00", 2)
+
+
+@async_test
+async def test_rate_limit_pauses_everything_and_resumes(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", Complete(status="error", error="HTTP 429 Too Many Requests"))
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    s = mem.state()
+    assert (s.paused_until, s.pause_reason) == ("2026-01-01T00:30:00Z", PAUSE_RATE_LIMIT)
+    j = mem.job(job.id)
+    assert (j.state, j.attempts) == ("queued", 0)
+    clock.advance(1799)
+    assert await w.run_once() is False
+    clock.advance(1)
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    s = mem.state()
+    assert (s.paused_until, s.pause_reason) == (None, None)
+    assert mem.cursor(tid) == 2
+
+
+@async_test
+async def test_hermes_error_exception_with_quota_words_is_rate_limit(mem, seed, clock):
+    from fake_hermes import Raise
+
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", Raise(HermesError("usage limit reached")))
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert mem.state().pause_reason == PAUSE_RATE_LIMIT
+
+
+@async_test
+async def test_hermes_down_releases_job_without_using_attempt(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.unavailable = True
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    j = mem.job(job.id)
+    assert (j.state, j.attempts, j.error_code) == ("queued", 0, None)
+    assert mem.cursor(tid) == 0
+    assert mem.state().pause_reason is None
+    fake.unavailable = False
+    fake.script("default", *OK)
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 2
+
+
+@async_test
+async def test_interrupted_turn_releases_job(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", Complete(status="interrupted"))
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+
+
+# -- 정리 담당 프로필·정리 세션 -----------------------------------------------------------------------------------------
+@async_test
+async def test_memory_profile_runs_turns_there_and_pauses_when_missing(mem, seed, clock):
+    fake = FakeHermes()
+    fake.add_profile("keeper", "Keeper")
+    w, fake, _ = make(mem, clock, StubScope(memory_profile="keeper"), fake)
+    tid = conversation(seed)
+    fake.script("keeper", *OK)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert [c["profile"] for c in fake.calls_of("open_session")] == ["keeper"]
+    assert [c["profile"] for c in fake.calls_of("run_turn")] == ["keeper"]
+    assert mem.state().maint_profile == "keeper"
+
+    del fake.profiles["keeper"]
+    seed.user(tid, "또 질문", ["mira"])
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    s = mem.state()
+    assert (s.pause_reason, s.paused_until) == (PAUSE_MEMORY_PROFILE_MISSING, None)
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+    assert await w.run_once() is False
+    assert len(fake.calls_of("run_turn")) == 1  # 헤드 프로필로 대신 돌리지 않는다
+    assert [c["profile"] for c in fake.calls_of("open_session")] == ["keeper"]
+
+    fake.add_profile("keeper", "Keeper")
+    fake.script("keeper", *OK)
+    assert await w.run_once() is True
+    assert mem.state().pause_reason is None
+    assert mem.cursor(tid) == 3
+
+
+@async_test
+async def test_maint_session_is_reused_and_rotated_over_usage(mem, clock):
+    w, fake, _ = make(mem, clock)
+    fake.script("default", *OK)
+    fake.script("default", Usage(used=130000, limit=200000), Delta("OK"), Complete())
+    fake.script("default", *OK)
+    fake.script("default", Delta("OK"), Complete(used=121000, limit=200000))
+    fake.script("default", *OK)
+    assert await w.call_model("하나") == "OK"
+    first = mem.state().maint_session_id
+    assert first != ""
+    assert await w.call_model("둘") == "OK"  # 같은 세션에서 돌고, 사용률이 65%라 끝난 뒤 비운다
+    assert mem.state().maint_session_id == ""
+    assert await w.call_model("셋") == "OK"
+    second = mem.state().maint_session_id
+    assert await w.call_model("넷") == "OK"  # 완료 이벤트의 사용률 60.5%
+    assert mem.state().maint_session_id == ""
+    await w.call_model("다섯")
+    sessions = [c["session"] for c in fake.calls_of("run_turn")]
+    assert sessions[0] == sessions[1] == first
+    assert sessions[2] == sessions[3] == second != first
+    assert sessions[4] not in (first, second)
+    assert len(fake.calls_of("open_session")) == 3
+
+
+@async_test
+async def test_approval_is_denied_and_question_skipped(mem, clock):
+    w, fake, _ = make(mem, clock)
+    fake.script("default", Approval(request_id="a1", tool_name=None), Question(request_id="q1x"), Delta("OK"), Complete())
+    assert await w.call_model("물음") == "OK"
+    assert [(c["request_id"], c["choice"]) for c in fake.calls_of("respond_approval")] == [("a1", "deny")]
+    assert [(c["request_id"], c["answers"]) for c in fake.calls_of("answer_question")] == [("q1x", {"q1": None})]
+
+
+@async_test
+async def test_turn_that_used_a_tool_fails(mem, seed, clock):
+    w, fake, _ = make(mem, clock)
+    tid = conversation(seed)
+    fake.script("default", ToolStart("t1", "terminal"), Delta("OK"), Complete())
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    j = mem.job(job.id)
+    assert (j.state, j.error_code, j.attempts) == ("queued", "tool_use", 1)
+    assert mem.cursor(tid) == 0
+
+
+# -- 입력 한도 ---------------------------------------------------------------------------------------------------------
+@async_test
+async def test_long_input_is_split_oldest_first(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    tid = seed.topic(seed.project())
+    seed.user(tid, "가" * 15000, ["mira"])
+    seed.agent(tid, "mira", "나" * 15000)
+    seed.user(tid, "다" * 30000, ["mira"])
+    for _ in range(3):
+        fake.script("default", *OK)
+    mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 1
+    assert mem.job_counts()["queued"] == 1
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 2
+    assert await w.run_once() is True
+    assert mem.cursor(tid) == 3
+    assert [[(m.seq, len(m.text)) for m in b] for b in summ.batches] == [[(1, 15000)], [(2, 15000)], [(3, 24000)]]
+    assert [a[2] for a in summ.applied] == [MemorySource(tid, 1, 1, ("mira",)), MemorySource(tid, 2, 2, ("mira",)),
+                                            MemorySource(tid, 3, 3, ("mira",))]
+    assert await w.run_once() is False
+
+
+# -- 다시 만들기·지난 대화 읽기·관리 끔 -------------------------------------------------------------------------------
+def _items(mem, tid, gen: int = 1):
+    keep = mem.add(kind=KIND_DECISION, line="사용자 확인", topic_id=tid, user_confirmed=True, gen=gen)
+    gone = mem.add(kind=KIND_TOPIC_SUMMARY, line="자동 요약", topic_id=tid, gen=gen)
+    removed = mem.add(kind=KIND_DECISION, line="지운 결정", topic_id=tid, gen=gen)
+    mem.update(removed.id, status=STATUS_REMOVED)
+    return keep.id, gone.id, removed.id
+
+
+@async_test
+async def test_rebuild_all_keeps_user_confirmed_and_removed(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    t1, t2 = conversation(seed), conversation(seed)
+    k1, g1, r1 = _items(mem, t1)
+    k2, g2, r2 = _items(mem, t2)
+    mem.set_cursor(t1, 2)
+    mem.set_cursor(t2, 2)
+    job = w.request_rebuild("all", None, "req-1", "digest-1")
+    assert (job.kind, job.target, job.request_id, job.digest) == ("rebuild", "all", "req-1", "digest-1")
+    assert w.request_rebuild("all", None, "req-1", "digest-1").id == job.id
+    assert await w.run_once() is True
+    assert mem.job(job.id).result == {"topics": 2}
+    assert [mem.get(i) is not None for i in (k1, g1, r1, k2, g2, r2)] == [True, False, True, True, False, True]
+    assert mem.get(r1).status == "removed"
+    assert (mem.cursor(t1), mem.cursor(t2)) == (0, 0)
+    assert mem.job_counts()["queued"] == 1  # 지난 대화 읽기 작업 하나(주제별 정리는 그 작업이 정해진 수만큼씩 등록한다)
+    assert await w.run_once() is True
+    assert mem.job_counts()["queued"] == 2  # 두 주제의 정리 작업
+
+
+@async_test
+async def test_rebuild_topic_touches_only_that_topic(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    t1, t2 = conversation(seed), conversation(seed)
+    k1, g1, _ = _items(mem, t1)
+    k2, g2, _ = _items(mem, t2)
+    mem.set_cursor(t1, 2)
+    mem.set_cursor(t2, 2)
+    job = w.request_rebuild("topic", t1, "req-2", "d")
+    assert job.target == t1
+    assert await w.run_once() is True
+    assert mem.job(job.id).result == {"topics": 1}
+    assert [mem.get(i) is not None for i in (k1, g1, k2, g2)] == [True, False, True, True]
+    assert (mem.cursor(t1), mem.cursor(t2)) == (0, 2)
+
+
+@async_test
+async def test_rebuild_outdated_only_topics_with_old_generation(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    t1, t2 = conversation(seed), conversation(seed)
+    k1, g1, _ = _items(mem, t1, gen=0)
+    k2, g2, _ = _items(mem, t2, gen=1)
+    mem.set_cursor(t1, 2)
+    mem.set_cursor(t2, 2)
+    job = w.request_rebuild("outdated", None, "req-3", "d")
+    assert await w.run_once() is True
+    assert mem.job(job.id).result == {"topics": 1}
+    assert [mem.get(i) is not None for i in (k1, g1, k2, g2)] == [True, False, True, True]
+    assert (mem.cursor(t1), mem.cursor(t2)) == (0, 2)
+
+
+@async_test
+async def test_backfill_registers_a_limited_batch_and_continues_after_restart(mem, seed, clock):
+    w, fake, summ = make(mem, clock)
+    pid = seed.project()
+    topics = []
+    for i in range(12):
+        tid = seed.topic(pid, f"주제 {i}")
+        seed.user(tid, f"질문 {i}", ["mira"])
+        clock.advance(1)
+        topics.append(tid)
+    done = topics[0]
+    mem.set_cursor(done, 1)  # 이미 정리된 주제는 고르지 않는다
+    job = w.request_backfill()
+    assert await w.run_once() is True
+    assert mem.job(job.id).result == {"topics": 10, "remaining": 1}
+    assert mem.job_counts()["queued"] == 11
+
+    # 다시 시작: 새 작업기가 이어 간다
+    w2, fake2, summ2 = make(mem, clock)
+    mem.requeue_running()
+    assert await w2.drain() == 12
+    assert [mem.cursor(t) for t in topics] == [1] * 12
+    assert sorted(b[0].topic_id for b in summ2.batches) == sorted(topics[1:])
+    assert summ2.batches[0][0].topic_id == topics[11]  # 최근 활동 순
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
+
+
+@async_test
+async def test_purge_deletes_and_rebuilds_mixed_topics(mem, seed, clock):
+    w, _, _ = make(mem, clock)
+    t1, t2 = conversation(seed), conversation(seed)
+    only = mem.add(kind=KIND_DECISION, line="아틀라스만", topic_id=t1)
+    k2, g2, r2 = _items(mem, t2)
+    mem.set_cursor(t2, 2)
+    w.scope.plan = PurgePlan(delete_ids=(only.id, "m_missing"), rebuild_topics=(t2,))
+    job = w.request_purge("atlas")
+    assert (job.kind, job.target) == ("purge", "atlas")
+    assert await w.run_once() is True
+    assert mem.job(job.id).result == {"deleted": 1, "topics": 1}
+    assert [mem.get(i) is not None for i in (only.id, k2, g2, r2)] == [False, True, False, True]
+    assert mem.cursor(t2) == 0
+    assert mem.job_counts()["queued"] == 1
+
+
+@async_test
+async def test_head_unassigned_leaves_jobs_alone(mem, seed, clock):
+    w, _, _ = make(mem, clock, StubScope(head=""))
+    tid = conversation(seed)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert await w.run_once() is False
+    assert (mem.job(job.id).state, mem.job(job.id).attempts) == ("queued", 0)
+
+
+# -- 시작·멈춤 --------------------------------------------------------------------------------------------------------
+@async_test
+async def test_start_requeues_running_jobs_processes_and_stops(mem, seed, clock):
+    cons = StubConsolidator()
+    w, fake, _ = make(mem, clock, consolidator=cons, poll_seconds=0.01)
+    tid = conversation(seed)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    assert mem.claim().id == job.id  # 지난 실행에서 실행 중으로 남은 작업
+    fake.script("default", *OK)
+    w.start()
+    assert mem.job(job.id).state in ("queued", "running", "done")
+    for _ in range(200):
+        if mem.job(job.id).state == "done" and cons.runs == 1:
+            break
+        await asyncio.sleep(0.01)
+    await w.stop()
+    assert mem.job(job.id).state == "done"
+    assert mem.cursor(tid) == 2
+    assert cons.runs == 1
+    assert mem.job_counts() == {"queued": 0, "running": 0, "failed": 0}
+    await w.stop()  # 두 번 불러도 된다
+
+
+@async_test
+async def test_consolidate_job_without_consolidator_just_finishes(mem, clock):
+    from hejo_app.head.types import JOB_CONSOLIDATE
+
+    w, _, _ = make(mem, clock)
+    job = mem.enqueue(JOB_CONSOLIDATE, "")
+    assert await w.run_once() is True
+    assert mem.job(job.id).state == "done"

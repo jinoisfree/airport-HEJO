@@ -321,6 +321,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var card: CustomerCard?
     /// 사용자 메시지에 연결된 첨부 메타데이터(전송 순서). 표시할 첨부가 없거나 이전 서버 응답이면 nil.
     public var attachments: [Attachment]?
+    /// 헤드가 연결한 사용자 글의 연결 표시(V7.5). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
+    public var route: MessageRoute?
 
     public init(
         id: String, topicID: String, seq: Int, authorKind: AuthorKind,
@@ -328,7 +330,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         state: MessageState, recipients: [String]? = nil, cleared: Bool = false,
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
-        card: CustomerCard? = nil, attachments: [Attachment]? = nil
+        card: CustomerCard? = nil, attachments: [Attachment]? = nil,
+        route: MessageRoute? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -347,10 +350,11 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.activitiesTruncated = activitiesTruncated
         self.card = card
         self.attachments = attachments
+        self.route = route
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error, activities, card, attachments
+        case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -381,6 +385,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         // 카드는 관대하게 읽는다: `card` 키가 없거나 `null`이면 `nil`, 객체가 아니면 `nil`(그래도 메시지는 `text`로 보인다).
         card = (try? c.decodeIfPresent(CustomerCard.self, forKey: .card)).flatMap { $0 }
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
+        route = try c.decodeIfPresent(MessageRoute.self, forKey: .route)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -404,6 +409,29 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         if let attachments, !attachments.isEmpty {
             try c.encode(attachments, forKey: .attachments)
         }
+        // 연결된 글이 아니면 키를 내지 않는다(계약 5절: `null`로 보내지 않는다).
+        try c.encodeIfPresent(route, forKey: .route)
+    }
+}
+
+/// 메시지의 연결 표시 `route`(V7.5): 헤드가 도구 `connect`로 만든 사용자 글에만 있다.
+public struct MessageRoute: Sendable, Equatable, Codable {
+    /// 연결한 헤드 프로필.
+    public var headProfile: String
+    /// 헤드가 답하던 원래 주제와 사용자 글.
+    public var originTopicID: String
+    public var originMessageID: String
+
+    public init(headProfile: String, originTopicID: String, originMessageID: String) {
+        self.headProfile = headProfile
+        self.originTopicID = originTopicID
+        self.originMessageID = originMessageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case headProfile = "head_profile"
+        case originTopicID = "origin_topic_id"
+        case originMessageID = "origin_message_id"
     }
 }
 

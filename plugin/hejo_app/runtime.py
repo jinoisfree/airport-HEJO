@@ -48,6 +48,7 @@ class Runtime:
     studio_task: asyncio.Task | None = None
     receiver: object | None = None
     studio_listener: Any = None
+    head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
 
     def attach_studio(self, bridge) -> None:
         """시작 중 신원 정책을 가진 로컬 중계를 한 번만 결합한다."""
@@ -69,6 +70,9 @@ class Runtime:
             return
         self.engine.start_daily()
         self.customers.start()
+        if self.head is not None:
+            self.service.head_desk.loop = asyncio.get_running_loop()  # 도구 스레드의 연결 전송이 이 루프로 넘어온다
+            self.head.worker.start()
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.finance_task is None:
@@ -100,6 +104,8 @@ class Runtime:
             self.studio_task = None
         if self.customers is not None:
             await self.customers.stop()
+        if self.head is not None:
+            await self.head.worker.stop()
         await self.engine.shutdown()
         self.store.close()
 
@@ -140,13 +146,15 @@ def build_runtime(
         templates=load_templates(), clock=clock, plugin_version=PLUGIN_VERSION, contract_version=CONTRACT_VERSION, customers=sync,
         hermes_status=hermes_status or getattr(runner, "compat_report", None) or _unknown_hermes,
     )
+    head = _build_head(store, runner, clock, service)
+    engine.head = service.head = head
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
     if recover:
         engine.recover()
     runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
-                      keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None)
+                      keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head)
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -155,6 +163,21 @@ def build_runtime(
             import logging
             logging.getLogger("hejo_app").warning("개발실 중계가 준비되지 않아 실행을 차단했습니다.")
     return runtime
+
+
+def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Service):
+    """헤드 모듈을 조립하고 서비스에 지정·범위·연결 전송 창구(`head_desk`)를 건다."""
+    from .finance_lead import current
+    from .finance_store import state_for
+    from .head import Head, HeadDesk
+
+    def finance_lead() -> str:
+        with state_for(store, read_only=True) as state:
+            return current(state)[0]
+
+    head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead)
+    service.head_desk = HeadDesk(service, head)
+    return head
 
 
 def _unknown_hermes() -> dict[str, Any]:
@@ -290,3 +313,14 @@ def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
     if jobs is None:
         raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
     return DevroomOps(jobs).handle(profile, session_id, args)
+
+
+def dispatch_head(profile: str, session_id: str, args: dict) -> str:
+    """헤드 도구 hejo_head. 같은 프로세스의 실행 환경(같은 저장소·기억)만 쓴다(별도 DB를 열지 않는다)."""
+    from .head.tool import UNAVAILABLE, refuse
+
+    with _lock:
+        current = _current
+    if current is None or current.head is None:
+        return refuse(UNAVAILABLE)
+    return current.head.ops.handle(profile, session_id, args)

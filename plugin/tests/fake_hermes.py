@@ -556,11 +556,11 @@ class FakeHermes:
         ]
 
     # -- HermesAdmin --------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None) -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default") -> None:
         self._check_up()
         if name in self.profiles:
             raise HermesProfileExists(name)
-        self._record("create_profile", name=name, description=description)
+        self._record("create_profile", name=name, description=description, clone_from=clone_from)
         self.profiles[name] = HermesProfile(name, name, None, "model-example-1")
         self.profile_toolsets[name] = set()
         self.profile_skills[name] = set()

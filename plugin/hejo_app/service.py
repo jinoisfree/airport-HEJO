@@ -23,7 +23,8 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, finance_guide, finance_space
+from . import agent_photo, finance_guide, finance_lead, finance_space, hire_template
+from .finance_store import state_for
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
@@ -226,6 +227,8 @@ class Service:
         self.store, self.bus, self.views, self.runner, self.admin = store, bus, views, runner, admin
         self.engine, self.announcer, self.templates, self.clock = engine, announcer, templates, clock
         self.control = NaturalControl()
+        self.head = None       # `head.Head`(runtime이 만든 뒤 넣는다). 없으면 헤드 기능 전체가 없다
+        self.head_desk = None  # `head.HeadDesk`
         self.daily_offers = {}
         engine.natural = self.natural
         engine.tick_daily = self.tick_daily
@@ -243,8 +246,43 @@ class Service:
         except HermesError as exc:
             raise errors.hermes_error(str(exc) or "Hermes가 오류로 응답했습니다.") from exc
 
-    async def _profiles(self) -> dict[str, HermesProfile]:
-        return {p.name: p for p in await self._hermes(self.runner.list_profiles)}
+    async def _profiles(self, *, internal: bool = False) -> dict[str, HermesProfile]:
+        """직원 목록의 출처. 내부 프로필(고용 템플릿, 헤드 기억 정리 담당)은 이 한 곳에서 뺀다(직원 목록·구성원 추가·받는 직원·
+        헤드 관리 범위·금융 총괄과 개발팀장 후보에 나오지 않는다). 그 프로필들의 지정을 검증할 때와 고용의 이름 충돌 확인만
+        `internal=True`로 거르지 않은 목록을 본다."""
+        known = {p.name: p for p in await self._hermes(self.runner.list_profiles)}
+        if internal:
+            return known
+        hidden = self._internal_profiles()
+        return {name: info for name, info in known.items() if name not in hidden}
+
+    def _internal_profiles(self) -> set[str]:
+        names = {hire_template.get(self.store)}
+        if self.head is not None:
+            names.add(self.head.mem.state().memory_profile)
+        return names - {""}
+
+    def _role(self, profile: str, *, skip: str = "") -> str | None:
+        """그 프로필이 이미 맡은 역할(내부 프로필 지정을 막는 것) 하나: head | memory_profile | hire_template | finance_lead |
+        dev_lead | member. 없으면 None. `skip`은 지금 지정하려는 역할이다. 헤드·정리 담당·고용 템플릿·금융 총괄·개발팀장·구성원의
+        겹침 판정은 이 한 곳에서 한다(`hire_template.py`와 `head/scope.py`는 자기 값만 안다)."""
+        state = self.head.mem.state() if self.head is not None else None
+        with state_for(self.store, read_only=True) as finance_state:
+            finance = finance_lead.current(finance_state)[0]
+        jobs = self.studio_jobs
+        roles = (
+            ("head", state.profile if state else ""),
+            ("memory_profile", state.memory_profile if state else ""),
+            ("hire_template", hire_template.get(self.store)),
+            ("finance_lead", finance),
+            ("dev_lead", (jobs._designated("local") if jobs is not None else None) or ""),
+        )
+        for role, holder in roles:
+            if role != skip and holder == profile:
+                return role
+        if self.store.one("SELECT 1 FROM project_members WHERE profile = ? LIMIT 1", (profile,)):
+            return "member"
+        return None
 
     def _now_epoch(self) -> int:
         return int(self.clock.now().timestamp())
@@ -960,19 +998,20 @@ class Service:
 
     def _insert_user_message(
         self, topic_id: str, project_id: str, text: str, recipients: list[str], attachment_ids: list[str], mode: str, now: str,
-        *, finance_context: str | None = None,
+        *, finance_context: str | None = None, head_route: str | None = None, head_brief: str | None = None,
     ) -> tuple[str, list[str]]:
         """사용자 메시지 한 줄 + 수신자마다 (주제, 직원) 세션 행과 전달 한 줄을 만든다(부르는 쪽의 트랜잭션 안, 메시지 전송·주제 시작 공통).
         `finance_context`는 검사를 마친 금융 화면 맥락(JSON 문자열)이며 전달의 맥락으로만 쓰인다(리소스에는 나타나지 않는다).
+        `head_route`(JSON)·`head_brief`는 헤드가 연결한 글에만 있다: 앞은 리소스의 `route`, 뒤는 전달에만 붙는 브리핑이다.
         (메시지 id, 전달 id들)을 돌려준다."""
         message_id = new_id("message")
         delivery_ids: list[str] = []
         seq = int(self.store.scalar("SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE topic_id = ?", (topic_id,)))
         self.store.run(
             "INSERT INTO messages(id, topic_id, seq, author_kind, text, state, recipients, created_at, completed_at, attachment_ids, "
-            "finance_context) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?)",
+            "finance_context, head_route, head_brief) VALUES (?, ?, ?, 'user', ?, 'completed', ?, ?, ?, ?, ?, ?, ?)",
             (message_id, topic_id, seq, text, json.dumps(recipients), now, now, json.dumps(attachment_ids) if attachment_ids else None,
-             finance_context),
+             finance_context, head_route, head_brief),
         )
         for profile in recipients:
             self.store.run(
@@ -1497,6 +1536,8 @@ class Service:
                 self.engine._store_usage(session["id"], result.get("used"), result.get("limit"))
                 format_guide.clear_mark(self.store, session["id"])  # 압축 뒤 첫 전달에 서식 안내를 다시 붙인다
                 finance_guide.clear_mark(self.store, session["id"])  # 금융 역할 안내도 같다(금융 주제가 아니면 쓰이지 않는 표시)
+                if self.head is not None:
+                    self.head.reset_session(session["id"])  # 헤드 안내와 목차 전체도 다시 붙인다(9.7절)
         ctx = await self.context(topic_id, profile)
         return {"topic_id": ctx.pop("topic_id"), "profile": ctx.pop("profile"), "compressed": compressed, **ctx}
 
@@ -1534,11 +1575,13 @@ class Service:
             raise errors.ApiError(404, "template_not_found", "역할 템플릿을 찾을 수 없습니다.", {"template": template_id})
         if project_id is not None:
             finance_space.reject_change(self._project_row(project_id))  # 금융 공간의 구성원은 금융 총괄 지정만 따른다
-        if name in await self._profiles():
+        known = await self._profiles(internal=True)
+        if name in known:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})
+        clone_from = hire_template.clone_source(self.store, known)  # 지정된 템플릿이 사라졌으면 409(기본 프로필로 대신하지 않는다)
 
         try:
-            await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description)
+            await self._hermes_exists_aware(self.admin.create_profile, name, description=template.description, clone_from=clone_from)
         except HermesProfileExists:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
         available = {t.name: t for t in await self._toolsets(name)}

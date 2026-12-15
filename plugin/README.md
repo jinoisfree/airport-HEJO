@@ -13,7 +13,7 @@ HEJO. 터미널 앱이 부르는 Hermes 대시보드 플러그인이다. 프로�
 
 ```
 plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/plugins/hejo_app/ 로 복사(또는 링크)한다
-  plugin.yaml, __init__.py    register(ctx): 공용 서식 스킬과 도구 hejo_studio·hejo_devroom·hejo_finance 등록(provides_tools)
+  plugin.yaml, __init__.py    register(ctx): 공용 서식 스킬과 도구 hejo_studio·hejo_devroom·hejo_finance·hejo_head 등록(provides_tools)
   dashboard/
     manifest.json             name=hejo_app, api=plugin_api.py (화면 탭 없음)
     plugin_api.py             로더가 단독 모듈로 읽는 파일. 플러그인 루트를 sys.path에 넣고 hejo_app.api의 router를 내놓는다
@@ -41,6 +41,17 @@ plugin/                       ← 설치 때 이 폴더 전체를 $HERMES_HOME/p
     finance_tool.py           금융 총괄 도구 hejo_finance(신원 확인 → `finance.command`, 제외 명령 거절)
     finance_changes.py        도구로 한 장부 변경의 기록과 되돌리기(금융 DB 키 `finance_changes`)
     finance_guide.py          금융 주제 전달의 역할 안내와 화면 맥락(`finance_context`)
+    hire_template.py          고용 템플릿(새 직원의 복제 원본 프로필, `meta` 키 `hire_template`) 읽기·쓰기와 복제 원본 결정
+    head/                     헤드 에이전트와 헤드 기억(아래 절). 모듈별 책임과 의존 방향은 docs/ARCHITECTURE.md 7절
+      types.py                모듈이 함께 쓰는 자료 모양과 인터페이스
+      memory_store.py         기억·출처·연결·이력·정리 위치·작업 표(DB에 닿는 유일한 헤드 모듈)
+      scope.py                헤드 지정, 직원별 관리 켬/끔, 범위 판정(유일한 자리)
+      screen.py summarizer.py 가림·지시문 거르기·길이 한도 / 정리 물음·답 검증·저장 연산
+      worker.py               정리 작업기(대기열·합치기·재시도·보호 장치·정리 전용 세션·다시 만들기·지난 대화 읽기)
+      search.py recall.py     글자 검색 / 헤드 전달의 안내·목차·관련 기억 블록
+      tool.py connect.py      도구 hejo_head(신원 대조·동작 분기) / 연결과 브리핑
+      consolidate.py          정리 시간(규칙·모델 단계, 원문 대조, 이력·되돌리기, 미리 보기)
+      api_ops.py natural.py   `/head…` 입력 검증·멱등·응답 / 채팅 자연어 문구 해석
     skills/format/SKILL.md    공용 서식 스킬(`hejo_app:format`). 루트 `__init__.py`의 `register(ctx)`가 `ctx.register_skill`로 등록
     runtime.py                실행 환경 조립, 프로세스 안에서 하나
     constants.py              계약 3절 상수 표(이름·값이 계약)
@@ -113,6 +124,65 @@ uv run --directory plugin --with pytest python -m pytest -q -rs tests
   트랜잭션에서 변경 기록 한 건(`finance_changes`, 판 번호 계산에서 제외)을 남긴다. 최근 20건만 되돌릴 수 있고 기록은 200건까지 둔다.
 - 금융 주제의 (주제, 직원) 세션 첫 전달에는 금융 역할 안내(`topic_sessions.finance_guide_sent_at`)가, 화면 맥락(`finance_context`, `messages.finance_context`)이
   있는 글의 전달에는 `[금융 화면]` 한 줄이 맥락 블록 앞에 붙는다. 둘 다 저장 메시지·이벤트에는 나타나지 않는다.
+
+## 헤드 에이전트와 헤드 기억
+
+- 헤드는 사용자의 주 대화 상대다. 서버마다 프로필 하나를 헤드로 지정하면 직원·프로젝트·주제를 고르지 않고 헤드와 이야기할 수 있다.
+  헤드는 직접 답하거나, 도구 `hejo_head`의 연결로 맞는 직원의 주제에 사용자 글을 넘기고 브리핑을 붙인다.
+- 직원 답이 끝나면 플러그인의 기억 작업기가 그 주제의 새 대화를 정리해 헤드 기억(주제 요약·프로젝트 요약·결정·남은 일·사용자 사실·모순 표시)을
+  갱신한다. 비밀 값은 가리고 지시문 같은 줄은 버린다. 금융 대화에서 나온 항목에는 금융 표시가 붙는다.
+- 헤드에게 가는 전달에만 헤드 안내·기억 목차·관련 기억이 맥락 블록 앞에 붙는다(저장 메시지·이벤트에는 없다). 다른 직원의 전달은 그대로다.
+- 기억의 원본은 대화 메시지다. 헤드 기억은 플러그인 DB의 사본이라 언제든 다시 만들 수 있다. 관리를 끈 직원의 대화는 기억에 들어가지 않는다.
+
+켜는 순서:
+
+1. 헤드 지정: `PUT /api/plugins/hejo_app/head {profile, revision}` 또는 채팅에서 "default를 헤드로 지정해줘". 그 프로필에 툴셋 `hejo_head`가 켜진다.
+2. 독립 운영할 직원의 헤드 관리 끄기: `PUT /head/scope/<직원> {managed: false}` 또는 "mira 헤드 관리 꺼줘". 새 직원은 기본이 켬이다.
+   이미 헤드의 Hermes 세션에 들어간 내용은 회수할 수 없으니 지난 대화를 읽기 전에 끈다.
+3. 지난 대화 읽기: `POST /head/memory/rebuild {scope: "all", request_id}` 또는 "헤드 기억 다시 만들어줘". 한 번에 정해진 주제 수만큼 읽고 이어 간다.
+
+채팅 문구는 기존 자연어 제어처럼 확인 뒤 실행된다. 아래 경로는 모두 `/api/plugins/hejo_app` 아래다(계약 6절).
+
+- 상태: `GET /head`(지정, 툴셋 상태, 항목 수·대기·실패 작업 수·마지막 정리 시각·일시 정지 사유)
+- 조회: `GET /head/memory`(종류·주제·검색어·페이지), `GET /head/memory/{memory_id}`(출처·연결·이력)
+- 수정: `PATCH /head/memory/{memory_id}`. 고친 항목은 사용자 확인 표시가 붙고 자동 정리가 본문을 바꾸지 않는다
+- 삭제: `DELETE /head/memory/{memory_id}`. 지운 항목은 다시 만들어지지 않는다
+- 다시 만들기: `POST /head/memory/rebuild {scope: "all"|"topic"|"outdated", topic_id?, request_id}`. 사용자 확인 항목은 남긴다
+- 정리 시간: `POST /head/memory/consolidations {dry_run?}`. 자동으로는 하루 간격, 조용한 시간에 돈다. `dry_run: true`는 보고만 한다
+- 되돌리기: `POST /head/memory/consolidations/{run_id}/revert`. 최근 몇 번의 정리 시간 실행만 되돌릴 수 있다
+
+끄기: 헤드를 해제한다(`PUT /head {profile: "", revision}` 또는 "헤드 해제해줘"). 주입·자동 정리·정리 시간이 모두 멈추고 기억은 남는다.
+
+## 권장 프로필 구성
+
+| 역할 | 프로필 | 정하는 곳 | 지정하지 않으면 |
+| --- | --- | --- | --- |
+| 헤드 | Hermes 기본 프로필(`default`). 가장 좋은 모델을 둔다 | `PUT /head`의 `profile` | 헤드 기능이 꺼져 있다 |
+| 고용 템플릿 | 새 직원이 복제할 깨끗한 프로필 | `PUT /hire-template {profile}` | 기본 프로필을 복제한다. 그러면 헤드의 성격·기억이 새 직원에게 복사된다 |
+| 정리 담당 | 기억 정리 턴만 도는 프로필. Hermes에서 빠른 모델, 도구 끔, 턴 뒤 자동 검토 끔(`auxiliary.background_review.enabled: false`), 기본 기억 끔으로 둔다 | `PUT /head`의 `memory_profile` | 헤드 프로필에서 돈다. 정리 세션이 헤드의 대화 검색에 보이고 가장 비싼 모델을 쓴다 |
+
+- 고용 템플릿과 정리 담당 프로필은 직원 목록·구성원 추가·받는 직원·헤드 관리 범위에 나오지 않는다. 프로젝트 구성원이나 다른 역할(헤드·금융 총괄·개발팀장)인 프로필은 지정할 수 없다.
+- 지정한 프로필이 Hermes에서 사라지면 고용은 `hire_template_missing`으로 거절되고, 정리는 일시 정지된다(`GET /head`에 사유). 다른 프로필로 대신 돌리지 않는다.
+- 이 프로필들의 내용(성격·기억·설정)은 사용자가 Hermes에서 관리한다. 플러그인은 프로필 이름만 저장한다.
+
+## 사용량
+
+- 정리는 구독 모델의 턴을 쓴다. 연달아 끝난 답은 한 작업으로 합친다.
+- 보호 장치: 한 시간에 시작하는 정리 턴 수에 상한이 있다. 실패가 이어지면 다음 시도 간격이 늘어난다. 요율 제한으로 보이는 실패는 작업 전체를 잠시 멈춘다.
+- 값(대기 시간, 시간당 상한, 재시도 간격, 낡음·보관 기준, 정리 시간 간격, 보존 기간)은 `hejo_app/constants.py`의 `HEAD_*` 한 곳에 있다(계약 3절).
+
+## 설치 뒤 확인
+
+설치 전에 `scripts/hermes/backup.sh`로 백업한다. 설치 뒤 실제 Hermes에서 아래를 확인한다.
+
+1. 기본 프로필을 헤드로 지정한다.
+2. 독립 운영할 직원의 헤드 관리를 끈다.
+3. 다시 만들기를 실행한 뒤 헤드에게 프로젝트별 기억을 물어 요약·결정·목차가 맞는지 본다.
+4. 헤드에게 연결을 시켜 대상 주제에 글과 답이 생기는지 본다.
+5. 관리를 끈 직원의 내용을 헤드가 모르는지 본다.
+
+되돌리기: 먼저 헤드를 해제하면 기능 전체가 멈춘다. 그래도 문제가 있으면 `scripts/hermes/rollback.sh`로 이전 플러그인으로 돌아간다.
+스키마 번호를 올리지 않았으므로 이전 플러그인도 같은 DB를 그대로 연다(더한 표와 열은 남지만 쓰이지 않는다).
 
 ## 기준 Hermes와 업데이트 전 검사
 

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from .constants import AGENT_REASONING_VALUES, REASONING_VALUES
 from .errors import ApiError
+from .head import natural as head_natural
 
 if TYPE_CHECKING:
     from .service import Service
@@ -124,6 +125,8 @@ class _Change:
     connection: str = ""
 
     def describe(self, profile: str) -> str:
+        if self.field == "head":
+            return self.connection
         if self.field == "hire":
             return f"프로젝트 {self.before}에 {self.item} 프로필을 새로 만들어 배치합니다.\n{self.connection}"
         if self.field in ("title", "name", "lead_profile"):
@@ -136,6 +139,12 @@ class _Change:
 
 
 async def _prepare(service: Service, topic: str, profile: str, text: str) -> _Change | str | None:
+    command = head_natural.parse(text) if service.head_desk is not None else None
+    if command is not None and command.kind != "status":  # 헤드 지정·해제, 헤드 관리 켬/끔, 기억 다시 만들기(계약 6절)
+        prepared = await service.head_desk.prepare(command)
+        if isinstance(prepared, str):
+            return prepared
+        return _Change("head", prepared[0], command, connection=prepared[1])
     if match := _HIRE.fullmatch(text):
         template, name = match.groups()
         options = (await service.hire_templates())["templates"]
@@ -248,7 +257,10 @@ class NaturalControl:
             if re.fullmatch(r"(?:이\s*주제(?:에서만)?\s*|기본\s*)?(?:승인|허용|허락)(?:\s*모드)?[을를]?\s*"
                             r"(?:꺼|해제|생략|우회|바이패스|Bypass|off).*", text, re.I):
                 return "승인 해제는 앱에서 직접 확인해 주세요."
-            if any(pattern.fullmatch(text) for pattern in (_SET, _TOGGLE, _HIRE, _RENAME, _LEAD)):
+            head_command = head_natural.parse(text) if service.head_desk is not None else None
+            if head_command is not None and head_command.kind == "status":
+                return await service.head_desk.status_text()
+            if head_command is not None or any(pattern.fullmatch(text) for pattern in (_SET, _TOGGLE, _HIRE, _RENAME, _LEAD)):
                 self._pending.pop(key, None)
                 change = await _prepare(service, topic_id, profile, text)
                 if not isinstance(change, _Change):
@@ -264,6 +276,8 @@ class NaturalControl:
         topic, profile = key
         change = pending.change
         field = change.field
+        if field == "head":
+            return await service.head_desk.apply(change.after)
         body = {field: change.after}
         if field in ("hire", "title", "name", "lead_profile"):
             pid = service.get_topic(topic)["project_id"]

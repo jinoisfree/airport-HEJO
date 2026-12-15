@@ -148,6 +148,13 @@ def test_create_profile_clones_default_and_maps_exists(fake_gateway, gateway_poo
     assert fake_gateway.violations == []
 
 
+def test_create_profile_sends_given_clone_source(fake_gateway, gateway_pool, public):
+    admin = HermesAdminAdapter(gateway_pool)
+    admin.create_profile("kai", description=None, clone_from="hire-base")
+    assert fake_gateway.calls_of("profiles.create")[0] == {"name": "kai", "clone_from": "hire-base"}
+    assert fake_gateway.violations == []
+
+
 def test_toolsets_read_describe_and_write_configure(fake_gateway, gateway_pool, public):
     admin = HermesAdminAdapter(gateway_pool)
     assert [(t.name, t.enabled, t.configured) for t in admin.list_toolsets("mira")] == [("terminal", True, True), ("web", False, False)]

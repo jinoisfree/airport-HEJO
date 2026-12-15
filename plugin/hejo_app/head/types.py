@@ -1,0 +1,530 @@
+"""헤드 패키지의 갈래가 함께 쓰는 자료 모양과 인터페이스(공유 기반). 이 파일이 모듈 사이 약속의 원본이다.
+
+의존 방향(거꾸로 부르지 않는다):
+`tool`·`api_ops`·`natural`·`recall`·`worker`·`consolidate` → `search`·`summarizer`·`scope`·`screen` → `memory_store` → `store`.
+
+- DB에 닿는 헤드 모듈은 `memory_store` 하나다. 다른 모듈은 `MemoryStoreP`만 쓴다(SQL을 쓰지 않는다).
+- 범위 판정("이 직원·메시지·기억이 헤드 관리 범위 안인가")은 `scope` 한 곳에서만 한다.
+- 다른 모듈의 구현은 생성자 인자로 받는다(아래 Protocol). 모듈 맨 위에서 형제 모듈을 import하지 않아도 되게 한다.
+- 시각은 모두 `clock.format_ts` 모양의 문자열(UTC, 초 단위)이다. "지금"은 `mem.now()`로 읽는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Protocol
+
+# -- 값 집합 -----------------------------------------------------------------------------------------------------------
+KIND_TOPIC_SUMMARY = "topic_summary"      # 주제마다 한 건. 고쳐 쓴다(덧붙이지 않는다)
+KIND_PROJECT_SUMMARY = "project_summary"  # 프로젝트마다 한 건(정리 시간이 갱신)
+KIND_DECISION = "decision"                # 결정. 새 결정이 대체하면 옛 것은 `superseded`로 남는다
+KIND_OPEN_ITEM = "open_item"              # 남은 일. 끝나면 닫힌다(`superseded`, `valid_to`만 있고 `superseded_by`는 없음)
+KIND_USER_FACT = "user_fact"              # 사용자에 대한 사실(주제·프로젝트 없음)
+KIND_CONFLICT = "conflict"                # 정리 시간이 찾은 모순 표시
+KINDS = (KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY, KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_CONFLICT)
+
+STATUS_ACTIVE = "active"
+STATUS_STALE = "stale"            # 오래 쓰이지 않음. 목차·검색에는 아직 나온다
+STATUS_ARCHIVED = "archived"      # 보관. 목차에서 빠지고 검색은 요청할 때만
+STATUS_SUPERSEDED = "superseded"  # 대체됨·닫힘. 검색은 요청할 때만
+STATUS_REMOVED = "removed"        # 사용자가 지움. 어디에도 나오지 않고 다시 만들어지지 않는다(행은 남는다)
+STATUSES = (STATUS_ACTIVE, STATUS_STALE, STATUS_ARCHIVED, STATUS_SUPERSEDED, STATUS_REMOVED)
+CURRENT_STATUSES = (STATUS_ACTIVE, STATUS_STALE)   # "현재 항목"
+OLD_STATUSES = (STATUS_ARCHIVED, STATUS_SUPERSEDED)  # `include_old`일 때만
+
+JOB_SUMMARIZE = "summarize"      # target = topic_id
+JOB_REBUILD = "rebuild"          # target = "all" | "outdated" | topic_id
+JOB_BACKFILL = "backfill"        # target = ""(지난 대화 읽기. 한 번에 HEAD_BACKFILL_TOPICS_PER_RUN 주제)
+JOB_PURGE = "purge"              # target = 관리를 끈 직원 프로필
+JOB_CONSOLIDATE = "consolidate"  # target = ""
+JOB_KINDS = (JOB_SUMMARIZE, JOB_REBUILD, JOB_BACKFILL, JOB_PURGE, JOB_CONSOLIDATE)
+JOB_QUEUED, JOB_RUNNING, JOB_DONE, JOB_FAILED = "queued", "running", "done", "failed"
+
+RELATIONS = ("related", "supersedes", "conflicts", "merged_into", "derived_from")
+
+# 일시 정지 사유 코드(`GET /head`의 `memory.pause_reason`)
+PAUSE_RATE_LIMIT = "rate_limit"                      # 요율 제한으로 보이는 실패
+PAUSE_MEMORY_PROFILE_MISSING = "memory_profile_missing"  # 지정된 정리 담당 프로필이 Hermes에서 사라짐
+
+
+# -- 자료 모양 ---------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class HeadState:
+    """`meta` 키 `head`의 값. 지정(`profile`·`memory_profile`·`revision`)과 작업기 상태."""
+
+    profile: str = ""               # 헤드 프로필. ""이면 미지정(주입·자동 정리·정리 시간 멈춤, 기억은 남는다)
+    memory_profile: str = ""        # 정리 담당 프로필. ""이면 헤드 프로필의 정리 전용 세션에서 돈다
+    revision: int = 0
+    maint_profile: str = ""         # 지금 정리 전용 세션이 속한 프로필(정리 담당이 바뀌면 세션을 새로 연다)
+    maint_session_id: str = ""      # 정리 전용 Hermes 세션 id
+    last_summary_at: str | None = None        # 마지막 정리 성공 시각
+    last_consolidated_at: str | None = None   # 마지막 정리 시간 실행 시각
+    paused_until: str | None = None  # 이 시각까지 작업 전체 일시 정지(None이면 정지 아님). 사유가 사라질 때까지면 "9999-…"가 아니라 pause_reason으로 판단
+    pause_reason: str | None = None  # PAUSE_* 코드
+    hour_window: str = ""           # 정리 턴 수를 세는 시간 창(UTC "YYYY-MM-DDTHH")
+    hour_turns: int = 0             # 그 창에서 시작한 정리 턴 수
+
+
+@dataclass(frozen=True)
+class MemoryItem:
+    id: str
+    kind: str
+    line: str                       # 목차 한 줄
+    body: str = ""
+    keywords: tuple[str, ...] = ()  # DB에는 줄바꿈으로 이은 글자로 저장
+    project_id: str | None = None
+    topic_id: str | None = None
+    sensitive: bool = False         # 금융 표시(금융 공간 주제에서 나온 항목)
+    status: str = STATUS_ACTIVE
+    valid_from: str | None = None
+    valid_to: str | None = None
+    superseded_by: str | None = None
+    user_confirmed: bool = False    # 사용자가 고쳤거나 사용자 지시로 적은 항목. 자동 정리·정리 시간·다시 만들기가 본문을 바꾸지 않는다
+    use_count: int = 0
+    last_used_at: str | None = None
+    version: int = 1
+    gen: int = 1                    # 만들어질 때의 정리 방식 세대(HEAD_MEMORY_GEN)
+    rewrites: int = 0               # 마지막 전체 재요약 뒤 고쳐 쓴 횟수(topic_summary)
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class MemorySource:
+    """기억의 출처: 주제의 메시지 번호 범위와 관련 직원. `profiles`는 그 범위의 **범위 안** 메시지에서 답한 직원과
+    받는 직원 가운데 그때 관리 켬이던 직원이다(`ScopeP.source_profiles`가 만든다)."""
+
+    topic_id: str
+    seq_from: int
+    seq_to: int
+    profiles: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MemoryLink:
+    from_id: str
+    to_id: str
+    relation: str
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    """바뀌기 **전** 판의 사진. `snapshot`은 `MemoryItem`의 모든 필드(dict, keywords는 list)에 `sources`(list[dict])를 더한 것.
+    새로 만든 항목의 첫 이력은 `snapshot`이 `None`이다(되돌리면 그 항목이 없어진다)."""
+
+    memory_id: str
+    version: int
+    snapshot: dict[str, Any] | None
+    run_id: str | None
+    reason: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class ConvMessage:
+    """끝난 대화 글 하나(사용자 글 또는 완료된 직원 답). 진행 중·실패·지워진(cleared) 글과 빈 글은 읽지 않는다."""
+
+    id: str
+    topic_id: str
+    seq: int
+    author_kind: str                 # "user" | "agent"
+    author_profile: str | None       # 직원 답이면 답한 직원
+    recipients: tuple[str, ...]      # 사용자 글이면 받는 직원들
+    text: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class TopicInfo:
+    id: str
+    project_id: str
+    title: str
+    flight_no: int
+    archived: bool
+    finance: bool                    # projects.kind == 'finance'
+    last_message_at: str | None
+
+
+@dataclass(frozen=True)
+class ProjectInfo:
+    id: str
+    name: str
+    finance: bool
+    lead_profile: str | None
+    members: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Job:
+    id: str
+    kind: str
+    target: str
+    state: str
+    attempts: int
+    error_code: str | None
+    request_id: str | None
+    digest: str | None
+    not_before: str | None
+    result: dict[str, Any] | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class SessionFlags:
+    """헤드의 (주제, 직원) 세션 하나에 붙인 주입 표시(`topic_sessions.head_*`)."""
+
+    topic_session_id: str
+    topic_id: str
+    profile: str
+    guide_sent_at: str | None
+    index_sent_at: str | None
+    recall: dict[str, int] = field(default_factory=dict)  # 기억 id → 마지막으로 붙인 턴 번호
+    turn_no: int = 0
+
+
+@dataclass(frozen=True)
+class MemoryOp:
+    """정리 모델의 답에서 읽은 연산 하나(`summarizer.parse_reply`의 결과)."""
+
+    op: str                          # upsert_summary | add_decision | close_item | add_open_item | noop
+    line: str = ""
+    body: str = ""
+    keywords: tuple[str, ...] = ()
+    replaces: str | None = None      # add_decision: 대체할 기존 결정 id
+    target: str | None = None        # close_item: 닫을 남은 일 id
+
+
+@dataclass(frozen=True)
+class RecallPlan:
+    """헤드 전달 하나에 붙일 블록과, Hermes가 턴을 받은 뒤 적을 표시."""
+
+    block: str                       # "" 이면 붙일 것이 없다
+    guide: bool                      # 헤드 안내를 붙였는가
+    index_full: bool                 # 목차 전체를 붙였는가(거짓이면 변경분 또는 없음)
+    memory_ids: tuple[str, ...]      # 관련 기억으로 붙인 항목
+
+
+@dataclass(frozen=True)
+class ConnectRequest:
+    """`connect.Connector`가 검증을 마치고 통합 코드의 전송 함수에 넘기는 것. 전송 함수는 기존 전송 경로로 사용자 글 한 건을 만든다."""
+
+    head_profile: str
+    target_profile: str
+    topic_id: str | None             # 기존 주제. None이면 project_id+title로 새 주제를 만든다
+    project_id: str
+    title: str | None
+    text: str                        # 원래 사용자 글의 원문 그대로
+    origin_topic_id: str
+    origin_message_id: str
+    brief: str                       # 전달의 context_block에만 붙는 브리핑("" 가능)
+
+
+@dataclass(frozen=True)
+class ConnectResult:
+    topic_id: str
+    message_id: str
+    delivery_id: str
+    created_topic: bool
+
+
+# -- 호출 모양 ---------------------------------------------------------------------------------------------------------
+ModelCaller = Callable[[str], Awaitable[str]]
+"""정리 전용 세션에 물음 한 건을 보내고 답 글자를 돌려주는 함수(`worker.Worker.call_model`). 실패는 `ModelError`."""
+
+ConnectSender = Callable[[ConnectRequest], ConnectResult]
+"""통합 코드가 주는 전송 함수(동기). 도구 스레드에서 불리며 안에서 대시보드 이벤트 루프로 넘긴다."""
+
+
+class HeadError(Exception):
+    """헤드 모듈이 내는 예외의 뿌리."""
+
+
+class FormatError(HeadError):
+    """정리 모델의 답이 정해진 형식이 아니다."""
+
+
+class ModelError(HeadError):
+    """정리 턴이 실패했다. `code`: hermes_unavailable | hermes_error | rate_limit | tool_use | memory_profile_missing | interrupted."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class Refused(HeadError):
+    """도구·연결이 거절한다. `str(exc)`는 모델에게 보여도 되는 짧은 한국어 사유다(경로·내부 id·오류 내용 없음)."""
+
+
+# -- memory_store ------------------------------------------------------------------------------------------------------
+class MemoryStoreP(Protocol):
+    """`memory_store.MemoryStore(store)`가 구현한다. 쓰기 메서드는 각자 한 트랜잭션이다(`store.txn()`, 중첩 가능)."""
+
+    fts: bool  # 글자 조각 색인이 있는가(`store.head_fts`)
+
+    def now(self) -> str: ...
+    def txn(self) -> Any:
+        """`with mem.txn():` 여러 쓰기를 한 트랜잭션으로 묶는다(`store.txn()` 그대로, 중첩 가능). 모델 호출을 기다리는 동안에는 잡지 않는다."""
+        ...
+
+    # 지정·작업기 상태(`meta` 키 `head`)
+    def state(self) -> HeadState: ...
+    def save_state(self, state: HeadState) -> None: ...
+
+    # 관리 켬/끔(`head_scope`). 행이 없으면 켬이다
+    def scope_rows(self) -> dict[str, bool]: ...
+    def set_scope(self, profile: str, managed: bool) -> None: ...
+
+    # 대화 읽기(헤드가 보는 원본)
+    def projects(self) -> list[ProjectInfo]: ...
+    def project(self, project_id: str) -> ProjectInfo | None: ...
+    def topics(self, project_id: str | None = None, *, include_archived: bool = True) -> list[TopicInfo]:
+        """최근 활동 순(last_message_at 내림차순, 없으면 뒤)."""
+        ...
+    def topic(self, topic_id: str) -> TopicInfo | None: ...
+    def messages(self, topic_id: str, *, after_seq: int = 0, upto_seq: int | None = None) -> list[ConvMessage]:
+        """`after_seq < seq <= upto_seq`의 끝난 글, seq 오름차순. 고객 채널에서 온 글(author_kind가 user·agent가 아닌 것)은 뺀다."""
+        ...
+    def message(self, message_id: str) -> ConvMessage | None: ...
+    def max_seq(self, topic_id: str) -> int:
+        """그 주제의 끝난 글 가운데 가장 큰 seq(없으면 0)."""
+        ...
+    def last_activity_at(self) -> str | None:
+        """모든 주제에서 마지막 전달이 만들어지거나 끝난 시각(정리 시간의 "조용한가" 판정)."""
+        ...
+
+    # 정리 위치(`head_cursor`)
+    def cursor(self, topic_id: str) -> int: ...
+    def set_cursor(self, topic_id: str, seq: int) -> None: ...
+    def reset_cursors(self, topic_id: str | None = None) -> None:
+        """정리 위치를 0으로(다시 만들기). None이면 전부."""
+        ...
+
+    # 기억 항목. 바꾸는 메서드는 바뀌기 전 판을 이력에 남기고 `version`을 1 올린다
+    def add(self, *, kind: str, line: str, body: str = "", keywords: tuple[str, ...] = (), project_id: str | None = None,
+            topic_id: str | None = None, sensitive: bool = False, user_confirmed: bool = False, valid_from: str | None = None,
+            gen: int = 1, sources: tuple[MemorySource, ...] = (), run_id: str | None = None, reason: str = "") -> MemoryItem: ...
+    def update(self, memory_id: str, *, run_id: str | None = None, reason: str = "",
+               sources: tuple[MemorySource, ...] | None = None, **fields: Any) -> MemoryItem:
+        """`fields`의 키는 `MemoryItem` 필드 이름(id·version·created_at·updated_at 제외). `sources`를 주면 출처를 통째로 바꾼다.
+        없는 id면 `KeyError`."""
+        ...
+    def get(self, memory_id: str) -> MemoryItem | None: ...
+    def items(self, *, kinds: tuple[str, ...] | None = None, statuses: tuple[str, ...] = CURRENT_STATUSES,
+              topic_id: str | None = None, project_id: str | None = None, updated_after: str | None = None,
+              limit: int | None = None, offset: int = 0) -> list[MemoryItem]:
+        """updated_at 내림차순(같으면 만든 순서의 역순). `topic_id`·`project_id`는 그 값과 같은 행만."""
+        ...
+    def count(self, *, kinds: tuple[str, ...] | None = None, statuses: tuple[str, ...] = CURRENT_STATUSES,
+              topic_id: str | None = None, project_id: str | None = None) -> int: ...
+    def sources(self, memory_id: str) -> tuple[MemorySource, ...]: ...
+    def sources_of(self, memory_ids: list[str]) -> dict[str, tuple[MemorySource, ...]]:
+        """여러 항목의 출처를 한 번에(없는 id는 빈 튜플)."""
+        ...
+    def links(self, memory_id: str) -> tuple[MemoryLink, ...]:
+        """그 항목에서 나가거나 들어오는 연결 모두."""
+        ...
+    def link(self, from_id: str, to_id: str, relation: str, note: str = "") -> None:
+        """같은 (from, to, relation)이 있으면 note만 바꾼다."""
+        ...
+    def history(self, memory_id: str) -> tuple[HistoryEntry, ...]:
+        """오래된 판부터."""
+        ...
+    def delete(self, memory_id: str) -> None:
+        """행을 실제로 지운다(출처·연결·이력 함께). 관리 끔의 삭제와 되돌리기에서만 쓴다. 사용자가 지우는 것은 `update(status=removed)`다."""
+        ...
+    def touch(self, memory_ids: list[str]) -> None:
+        """사용 횟수 +1, 마지막 사용 시각 = 지금. 이력·version·updated_at은 바꾸지 않는다."""
+        ...
+    def match(self, terms: list[str]) -> dict[str, int]:
+        """낱말마다 line·body·keywords에서 찾아 {기억 id: 맞은 낱말 수}를 돌려준다(상태·범위는 거르지 않는다, 대소문자 무시).
+        세 글자 이상 낱말은 색인(`MATCH`, 낱말을 따옴표로 감싼 구문)으로, 세 글자 미만과 색인이 없을 때는 `LIKE`(와일드카드 이스케이프)로 찾는다."""
+        ...
+    def runs(self, limit: int) -> list[str]:
+        """이력에 남은 정리 시간 실행 id(run_id가 "c_"로 시작), 최근 것부터."""
+        ...
+    def run_entries(self, run_id: str) -> tuple[HistoryEntry, ...]: ...
+    def restore(self, entry: HistoryEntry) -> None:
+        """이력의 사진으로 그 항목을 되돌린다(snapshot이 None이면 항목을 지운다). 되돌리기 자체도 이력에 남긴다(reason="revert")."""
+        ...
+    def trim_history(self, keep_versions: int, keep_runs: int) -> int:
+        """항목마다 최근 `keep_versions`판만 남기고, 최근 `keep_runs`개보다 오래된 실행의 run_id를 비운다. 지운 판 수를 돌려준다."""
+        ...
+
+    # 작업(`head_jobs`)
+    def enqueue(self, kind: str, target: str = "", *, not_before: str | None = None, request_id: str | None = None,
+                digest: str | None = None) -> Job:
+        """`request_id`가 없으면 같은 (kind, target)의 대기 작업에 합친다(있으면 그 작업의 not_before만 늦추고 그것을 돌려준다).
+        `request_id`가 있고 이미 있으면 그 작업을 그대로 돌려준다(digest 비교는 부르는 쪽)."""
+        ...
+    def job(self, job_id: str) -> Job | None: ...
+    def job_by_request(self, request_id: str) -> Job | None: ...
+    def claim(self) -> Job | None:
+        """`not_before`가 지났거나 없는 가장 오래된 대기 작업을 실행 중으로 바꾸고(attempts +1) 돌려준다."""
+        ...
+    def finish(self, job_id: str, result: dict[str, Any] | None = None) -> None: ...
+    def retry(self, job_id: str, error_code: str, not_before: str) -> None:
+        """대기로 되돌린다(attempts는 그대로)."""
+        ...
+    def fail(self, job_id: str, error_code: str) -> None: ...
+    def release(self, job_id: str) -> None:
+        """실행 중이던 작업을 시도 수를 되돌려(attempts -1) 대기로 돌린다(Hermes 끊김·일시 정지)."""
+        ...
+    def requeue_running(self) -> int:
+        """실행 중으로 남은 작업을 모두 대기로(플러그인 다시 시작). 돌린 수."""
+        ...
+    def job_counts(self) -> dict[str, int]:
+        """{"queued": n, "running": n, "failed": n}."""
+        ...
+    def trim_jobs(self, before: str) -> int:
+        """`before`보다 먼저 끝난(done·failed) 작업 기록을 지운다. 지운 수."""
+        ...
+
+    # 헤드 세션 표시(`topic_sessions.head_*`)와 연결(`messages.head_route`·`head_brief`)
+    def session_flags(self, topic_session_id: str) -> SessionFlags | None: ...
+    def save_session_flags(self, flags: SessionFlags) -> None: ...
+    def head_session(self, profile: str, hermes_session_id: str) -> SessionFlags | None:
+        """그 프로필의 (주제, 직원) 세션 가운데 Hermes 세션 id가 같은 것."""
+        ...
+    def answering(self, topic_session_id: str) -> ConvMessage | None:
+        """그 세션에서 지금 실행 중인 전달이 답하고 있는 사용자 글(없으면 None)."""
+        ...
+    def routed(self, origin_message_id: str, target_profile: str, topic_id: str | None) -> ConnectResult | None:
+        """같은 사용자 글을 같은 대상(직원, 주제)으로 이미 연결한 결과. `topic_id`가 None이면 그 글에서 새 주제로 연결한 결과."""
+        ...
+
+
+# -- scope -------------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PurgePlan:
+    delete_ids: tuple[str, ...]      # 그 직원에게서만 나온 기억(지운다)
+    rebuild_topics: tuple[str, ...]  # 다른 직원과 섞인 주제(범위 밖 글을 빼고 다시 정리한다)
+
+
+class ScopeP(Protocol):
+    """`scope.Scope(mem)`가 구현한다. 값의 읽기·쓰기와 판정만 한다(Hermes를 부르지 않고 다른 역할과의 겹침을 보지 않는다)."""
+
+    def head(self) -> str:
+        """지금의 헤드 프로필("" = 미지정)."""
+        ...
+    def memory_profile(self) -> str:
+        """정리 턴이 돌 프로필: `state.memory_profile`이 있으면 그것, 없으면 헤드. 헤드가 없으면 ""."""
+        ...
+    def assign(self, profile: str, memory_profile: str) -> HeadState:
+        """지정을 저장하고 revision을 1 올린다(검증은 부르는 쪽). 정리 담당이 바뀌면 정리 세션 표시와 정리 담당 관련 일시 정지를 지운다."""
+        ...
+    def is_managed(self, profile: str) -> bool:
+        """그 직원의 헤드 관리가 켬인가(행이 없으면 켬). 헤드 자신은 늘 켬이다."""
+        ...
+    def set_managed(self, profile: str, managed: bool) -> None: ...
+    def in_scope(self, message: ConvMessage) -> bool:
+        """직원 답은 답한 직원이 관리 켬일 때만, 사용자 글은 받는 직원 가운데 관리 켬이 하나라도 있을 때만 참."""
+        ...
+    def filter(self, messages: list[ConvMessage]) -> list[ConvMessage]: ...
+    def source_profiles(self, messages: list[ConvMessage]) -> tuple[str, ...]:
+        """범위 안 메시지의 답한 직원과 받는 직원 가운데 관리 켬인 직원(중복 없이, 정렬)."""
+        ...
+    def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
+        """그 기억을 헤드에게 보여도 되는가: 출처의 관련 직원이 모두 관리 켬이고 상태가 `removed`가 아니다.
+        (관리를 끈 직후 purge가 끝나기 전에도 바로 빠지게 하는 판정)"""
+        ...
+    def purge_plan(self, profile: str) -> PurgePlan:
+        """그 직원이 출처에 든 기억을 나눈다: 출처의 관련 직원이 그 직원뿐이면 삭제, 다른 직원도 있으면 그 주제를 다시 정리."""
+        ...
+
+
+# -- 그 밖의 형제 모듈 인터페이스 --------------------------------------------------------------------------------------
+class SearchP(Protocol):
+    """`search.Search(mem, scope)`."""
+
+    def search(self, query: str, *, kind: str | None = None, include_old: bool = False, limit: int | None = None,
+               touch: bool = True, topic_id: str | None = None) -> list[MemoryItem]:
+        """범위 안(`scope.visible`)의 항목을 맞은 낱말 수 → 최근 갱신 → 사용 횟수 순으로. 기본은 현재 항목만,
+        `include_old`면 보관·대체 항목도. `touch`면 결과 항목의 사용 횟수를 올린다. 빈 질의는 빈 결과."""
+        ...
+
+
+class WorkerP(Protocol):
+    """`worker.Worker(mem, scope, runner, summarizer=..., clock=...)`."""
+
+    def notify(self, topic_id: str) -> None:
+        """직원 답이 끝났다. 헤드가 지정돼 있으면 HEAD_SUMMARY_DEBOUNCE_SECONDS 뒤의 정리 작업을 등록(합치기)한다. 예외를 내지 않는다."""
+        ...
+    def request_rebuild(self, scope: str, topic_id: str | None, request_id: str, digest: str) -> Job: ...
+    def request_purge(self, profile: str) -> Job: ...
+    def request_backfill(self) -> Job: ...
+    async def call_model(self, prompt: str) -> str: ...
+    async def run_once(self) -> bool:
+        """지금 처리할 수 있는 작업 하나를 처리한다. 한 일이 있으면 참."""
+        ...
+    async def drain(self, limit: int = 100) -> int:
+        """처리할 것이 없을 때까지 `run_once`(시험·수동 실행). 처리한 수."""
+        ...
+    def start(self) -> None: ...
+    async def stop(self) -> None: ...
+
+
+class ConsolidatorP(Protocol):
+    """`consolidate.Consolidator(mem, scope, model, clock=...)`."""
+
+    def due(self) -> bool:
+        """자동 실행 조건: 헤드 지정, 마지막 실행 뒤 HEAD_CONSOLIDATE_INTERVAL_HOURS 경과, 마지막 전달 뒤 HEAD_CONSOLIDATE_IDLE_MINUTES 경과."""
+        ...
+    async def run(self, *, dry_run: bool = False) -> dict[str, Any]:
+        """보고 `{"run_id": str, "dry_run": bool, "changes": [{"action": str, "memory_id": str|None, "kind": str, "line": str}]}`.
+        `dry_run`이면 아무것도 바꾸지 않는다(모델 단계의 물음은 보낼 수 있다)."""
+        ...
+    def revert(self, run_id: str) -> dict[str, Any]:
+        """그 실행 전으로 되돌린다. `{"run_id": str, "reverted": n}`. 되돌릴 수 없는 id면 `KeyError`."""
+        ...
+
+
+class ConnectorP(Protocol):
+    """`connect.Connector(mem, scope, send, finance_lead=...)`."""
+
+    def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
+                title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "") -> ConnectResult:
+        """거절은 `Refused`."""
+        ...
+
+
+# -- 응답 모양(계약 6절과 같다. `api_ops`·통합 코드·계약 예시·HejoCore가 이 모양을 쓴다) --------------------------------
+# GET /head, PUT /head  →  Head
+#   {"profile": str, "memory_profile": str, "revision": int, "tool": "ready"|"unsupported",
+#    "memory": {"items": int, "queued": int, "failed": int, "last_summary_at": ts|null, "last_consolidated_at": ts|null,
+#               "gen": int, "paused": bool, "pause_reason": str|null}}
+#   PUT 본문 {"profile": str, "revision": int, "memory_profile"?: str}  (memory_profile을 빼면 지금 값을 유지)
+#   오류: 404 profile_not_found, 409 revision_conflict, 409 role_conflict, 400 invalid_request
+# GET /head/scope  →  {"agents": [{"profile": str, "display_name": str, "managed": bool, "head": bool}]}
+# PUT /head/scope/{agent_profile} 본문 {"managed": bool}  →  {"profile": str, "display_name": str, "managed": bool, "head": bool}
+#   오류: 404 profile_not_found, 409 head_scope_conflict
+# GET /head/memory?kind=&topic_id=&q=&status=&limit=&offset=  →  {"items": [Memory], "total": int, "limit": int, "offset": int}
+#   status: "current"(기본) | "all"(보관·대체 포함). removed는 나오지 않는다. q가 있으면 검색 순위, 없으면 최근 갱신 순.
+# Memory = {"id","kind","line","body","keywords":[str],"project_id":str|null,"topic_id":str|null,"sensitive":bool,"status",
+#           "valid_from":ts|null,"valid_to":ts|null,"superseded_by":str|null,"user_confirmed":bool,"use_count":int,
+#           "last_used_at":ts|null,"version":int,"gen":int,"created_at":ts,"updated_at":ts}
+# GET /head/memory/{memory_id}  →  Memory + {"sources": [{"topic_id","seq_from","seq_to","profiles":[str]}],
+#           "links": [{"from_id","to_id","relation","note"}], "history": [{"version":int,"run_id":str|null,"reason":str,"created_at":ts}]}
+# PATCH /head/memory/{memory_id} 본문 {"line"?: str, "body"?: str, "keywords"?: [str]} (하나 이상)  →  Memory 상세(user_confirmed=true)
+#   오류: 404 memory_not_found, 422 invalid_memory(모르는 필드·빈 line·형이 틀림·한도 초과)
+# DELETE /head/memory/{memory_id}  →  {"id": str, "status": "removed"}
+# POST /head/memory/rebuild 본문 {"scope": "all"|"topic"|"outdated", "topic_id"?: str, "request_id": str}
+#   →  202 {"job": {"id","kind","target","state","attempts","error_code":str|null,"created_at","updated_at"}}
+#   같은 request_id·같은 본문은 같은 job, 다른 본문은 409 request_conflict. scope=topic은 topic_id 필수(없는 주제는 404 topic_not_found).
+#   헤드 미지정이면 409 head_not_assigned.
+# POST /head/memory/consolidations 본문 {"dry_run"?: bool}  →  {"run_id","dry_run","changes":[{"action","memory_id":str|null,"kind","line"}]}
+# POST /head/memory/consolidations/{run_id}/revert  →  {"run_id": str, "reverted": int}   오류: 404 consolidation_not_found
+# GET /hire-template, PUT /hire-template 본문 {"profile": str}  →  {"profile": str}
+#   오류: 404 profile_not_found, 409 role_conflict
+# Message.route (연결된 글에만):  {"head_profile": str, "origin_topic_id": str, "origin_message_id": str}
+#
+# 도구 hejo_head 결과(JSON 문자열): {"ok": true, "rows": [...]} | {"ok": false, "error": "짧은 한국어 사유"}
+#   index   → rows: [{"type":"project","project_id","name","line"} | {"type":"topic","topic_id","project_id","code","title","line","agents":[str]}
+#                    | {"type":"agent","profile","projects":[project_id]}]
+#   search  → rows: [{"memory_id","kind","line","topic_id","project_id","status","updated_at"}]
+#   read    → memory_id: rows [{"memory_id","kind","line","body","keywords","status","sources":[…],"links":[…]}]
+#             topic_id:  rows [{"seq","author":"user"|프로필,"text","created_at"}] (범위 안 글만, HEAD_READ_MAX_CHARS)
+#   connect → rows: [{"topic_id","message_id","profile","created_topic":bool}]
+#   note    → rows: [{"memory_id","kind","line"}]
+#   forget  → rows: [{"memory_id","status":"removed"}]

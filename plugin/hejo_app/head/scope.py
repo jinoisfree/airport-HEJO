@@ -1,0 +1,128 @@
+"""헤드 지정 값과 헤드 관리 범위 판정(`ScopeP` 구현). 범위 판정은 이 모듈 한 곳에서만 한다.
+
+값의 읽기·쓰기와 판정만 한다. Hermes를 부르지 않고 다른 역할과의 겹침도 보지 않는다(검증은 부르는 쪽).
+저장은 생성자로 받은 `MemoryStoreP`로만 한다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from .types import (
+    PAUSE_MEMORY_PROFILE_MISSING,
+    STATUS_REMOVED,
+    STATUSES,
+    ConvMessage,
+    HeadState,
+    MemoryItem,
+    MemorySource,
+    MemoryStoreP,
+    PurgePlan,
+)
+
+_NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
+
+
+class Scope:
+    """헤드 지정과 관리 켬/끔 판정."""
+
+    def __init__(self, mem: MemoryStoreP):
+        self._mem = mem
+
+    # -- 지정 ----------------------------------------------------------------------------------------------------------
+    def head(self) -> str:
+        return self._mem.state().profile
+
+    def memory_profile(self) -> str:
+        return _maint_owner(self._mem.state())
+
+    def assign(self, profile: str, memory_profile: str) -> HeadState:
+        with self._mem.txn():
+            old = self._mem.state()
+            new = replace(old, profile=profile, memory_profile=memory_profile, revision=old.revision + 1)
+            if _maint_owner(new) != _maint_owner(old):
+                # 정리 담당이 바뀌면 정리 세션을 새로 열고, 정리 담당 때문에 멈춘 것은 푼다
+                new = replace(new, maint_profile="", maint_session_id="")
+                if new.pause_reason == PAUSE_MEMORY_PROFILE_MISSING:
+                    new = replace(new, paused_until=None, pause_reason=None)
+            self._mem.save_state(new)
+            return new
+
+    # -- 관리 켬/끔 ----------------------------------------------------------------------------------------------------
+    def is_managed(self, profile: str) -> bool:
+        return self._managed_fn()(profile)
+
+    def set_managed(self, profile: str, managed: bool) -> None:
+        self._mem.set_scope(profile, managed)
+
+    def _managed_fn(self):
+        """한 번 읽은 값으로 여러 직원을 판정하는 함수."""
+        rows, head = self._mem.scope_rows(), self.head()
+
+        def managed(profile: str | None) -> bool:
+            if not profile:
+                return False
+            if profile == head:
+                return True
+            return rows.get(profile, True)
+
+        return managed
+
+    # -- 메시지 범위 ---------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _in_scope(message: ConvMessage, managed) -> bool:
+        if message.author_kind == "agent":
+            return managed(message.author_profile)
+        if message.author_kind == "user":
+            return any(managed(p) for p in message.recipients)
+        return False
+
+    def in_scope(self, message: ConvMessage) -> bool:
+        return self._in_scope(message, self._managed_fn())
+
+    def filter(self, messages: list[ConvMessage]) -> list[ConvMessage]:
+        managed = self._managed_fn()
+        return [m for m in messages if self._in_scope(m, managed)]
+
+    def source_profiles(self, messages: list[ConvMessage]) -> tuple[str, ...]:
+        managed = self._managed_fn()
+        out: set[str] = set()
+        for m in messages:
+            if not self._in_scope(m, managed):
+                continue
+            for p in (m.author_profile, *m.recipients):
+                if p and managed(p):
+                    out.add(p)
+        return tuple(sorted(out))
+
+    # -- 기억 범위 -----------------------------------------------------------------------------------------------------
+    def visible(self, item: MemoryItem, sources: tuple[MemorySource, ...]) -> bool:
+        if item.status == STATUS_REMOVED:
+            return False
+        managed = self._managed_fn()
+        return all(managed(p) for s in sources for p in s.profiles)
+
+    def purge_plan(self, profile: str) -> PurgePlan:
+        items = self._mem.items(statuses=_NOT_REMOVED)
+        srcs = self._mem.sources_of([i.id for i in items])
+        delete_ids: list[str] = []
+        topics: list[str] = []
+        for item in items:
+            sources = srcs.get(item.id, ())
+            related = {p for s in sources for p in s.profiles}
+            if profile not in related:
+                continue  # 출처가 없거나 그 직원이 없는 항목은 건드리지 않는다
+            if related == {profile}:
+                delete_ids.append(item.id)
+                continue
+            # 섞인 항목: 그 항목의 주제(없으면 그 직원이 든 출처의 주제)를 다시 정리
+            tids = [item.topic_id] if item.topic_id else [s.topic_id for s in sources if profile in s.profiles]
+            for tid in tids:
+                if tid not in topics:
+                    topics.append(tid)
+        return PurgePlan(delete_ids=tuple(delete_ids), rebuild_topics=tuple(topics))
+
+
+def _maint_owner(state: HeadState) -> str:
+    """정리 턴이 실제로 도는 프로필."""
+    return state.memory_profile or state.profile

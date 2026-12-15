@@ -42,6 +42,8 @@ enum ExpectedFailure {
     case noAuthProviders
     /// 오류 응답이지만 클라이언트가 던지지 않고 값으로 돌려준다(사진 없음 → `.noPicture`). 값은 호출 안에서 검증한다.
     case answeredAsValue
+    /// 닫힌 분류 표에 없는 코드(V7.5 헤드 등): 409는 `.conflict(.other, _)`, 그 밖은 `.http(status:_, _)`로 읽히고 코드가 그대로 남는다.
+    case code(Int, String)
 
     func matches(_ error: HejoError) -> Bool {
         switch (self, error) {
@@ -58,6 +60,8 @@ enum ExpectedFailure {
         case (.conflict(let a), .conflict(let b, _)): return a == b
         case (.cursorExpired(let a), .cursorExpired(let b, _)): return a == b
         case (.notFound(let a), .notFound(let b, _)): return a == b
+        case (.code(409, let code), .conflict(.other, let m)): return m.code == code
+        case (.code(let status, let code), .http(let s, let m)): return status != 409 && s == status && m.code == code
         default: return false
         }
     }
@@ -136,7 +140,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 223개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 266개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -329,7 +333,19 @@ let pluginCases: [String: ExampleCase] = [
         .model(try await $0.archiveTopic(id: "topic_example_1"))
     },
 
-    "messages-list-ok.json": .plugin { .model(try await $0.messages(topicID: "topic_example_5", limit: 3)) },
+    "messages-list-ok.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_5", limit: 3)
+        #expect(page.items.allSatisfy { $0.route == nil }, "messages-list-ok: route 키가 없는 옛 메시지")
+        return .model(page)
+    },
+    // V7.5: 헤드가 연결한 사용자 글에만 route가 있고 직원 답에는 키가 없다(재인코드도 키를 내지 않는다).
+    "messages-list-route.json": .plugin {
+        let page = try await $0.messages(topicID: "topic_example_21", limit: 2)
+        #expect(page.items.first?.route == MessageRoute(
+            headProfile: "default", originTopicID: "topic_example_20", originMessageID: "msg_example_40"), "messages-list-route: 연결 표시")
+        #expect(page.items.first?.recipients == ["atlas"] && page.items.last?.route == nil, "messages-list-route: 답에는 route 없음")
+        return .model(page)
+    },
     "messages-list-cursor-expired.json": .plugin(.cursorExpired(.epoch)) {
         .model(try await $0.messages(topicID: "topic_example_1", limit: 3, before: "cur_example_old"))
     },
@@ -796,6 +812,167 @@ let pluginCases: [String: ExampleCase] = [
     "hire-invalid-name.json": .plugin(.invalidRequest) {
         .model(try await $0.hire(template: "developer", name: "Atlas Two"))
     },
+    // V7.5 고용 템플릿(새 직원의 복제 원본 프로필). 새 409 코드는 `.conflict(.other, _)`에 코드 그대로 남는다.
+    "hire-template-missing.json": .plugin(.code(409, "hire_template_missing")) {
+        .model(try await $0.hire(template: "writer", name: "luna"))
+    },
+    "hire-template-get-ok.json": .plugin {
+        let template = try await $0.hireTemplateProfile()
+        #expect(template.isAssigned && template.profile == "blank", "hire-template-get-ok: 지정된 고용 템플릿")
+        return .model(template)
+    },
+    "hire-template-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.hireTemplateProfile()) },
+    "hire-template-put-ok.json": .plugin { .model(try await $0.setHireTemplateProfile("blank")) },
+    "hire-template-put-clear.json": .plugin {
+        let template = try await $0.setHireTemplateProfile("")
+        #expect(!template.isAssigned, "hire-template-put-clear: 해제")
+        return .model(template)
+    },
+    "hire-template-put-profile-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.setHireTemplateProfile("ghost"))
+    },
+    "hire-template-put-role-conflict.json": .plugin(.code(409, "role_conflict")) {
+        .model(try await $0.setHireTemplateProfile("atlas"))
+    },
+
+    // V7.5 헤드 지정.
+    "head-get-ok.json": .plugin {
+        let head = try await $0.head()
+        #expect(head.isAssigned && head.profile == "default" && head.memoryProfile.isEmpty && head.revision == 3 && head.tool == "ready")
+        #expect(head.memory.items == 42 && head.memory.queued == 1 && !head.memory.paused && head.memory.pauseReason == nil)
+        return .model(head)
+    },
+    "head-get-unassigned.json": .plugin {
+        let head = try await $0.head()
+        #expect(!head.isAssigned && head.revision == 0 && head.memory.lastSummaryAt == nil, "head-get-unassigned: 미지정")
+        return .model(head)
+    },
+    "head-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.head()) },
+    // `memoryProfile`이 nil이면 본문에 키가 없다(지금 값 유지).
+    "head-put-ok.json": .plugin { .model(try await $0.setHead(profile: "default", revision: 2)) },
+    "head-put-memory-profile.json": .plugin {
+        .model(try await $0.setHead(profile: "default", revision: 3, memoryProfile: "scribe"))
+    },
+    "head-put-clear.json": .plugin {
+        let head = try await $0.setHead(profile: "", revision: 4, memoryProfile: "")
+        #expect(!head.isAssigned && head.revision == 5 && head.memory.items == 42, "head-put-clear: 해제해도 기억은 그대로")
+        return .model(head)
+    },
+    "head-put-profile-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.setHead(profile: "ghost", revision: 3))
+    },
+    "head-put-revision-conflict.json": .plugin(.code(409, "revision_conflict")) {
+        .model(try await $0.setHead(profile: "atlas", revision: 1))
+    },
+    "head-put-role-conflict.json": .plugin(.code(409, "role_conflict")) {
+        .model(try await $0.setHead(profile: "blank", revision: 3))
+    },
+    // `revision`이 빠진 본문은 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "head-put-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(method: "PUT", path: "/head", body: try exampleBody("head-put-invalid.json"))
+        return .verified
+    },
+
+    // V7.5 헤드 관리 범위.
+    "head-scope-get-ok.json": .plugin {
+        let agents = try await $0.headScope()
+        #expect(agents.map(\.profile) == ["default", "atlas", "mira", "nova"], "head-scope-get-ok: 직원 목록 순서")
+        let heads = agents.filter { $0.head }.map(\.profile)
+        let unmanaged = agents.filter { !$0.managed }.map(\.profile)
+        #expect(heads == ["default"] && unmanaged == ["mira"], "head-scope-get-ok: 헤드와 관리 끈 직원")
+        return .model(HeadScopeList(agents: agents))
+    },
+    "head-scope-get-hermes-unavailable.json": .plugin(.hermesUnavailable) {
+        .model(HeadScopeList(agents: try await $0.headScope()))
+    },
+    "head-scope-put-ok.json": .plugin { .model(try await $0.setHeadScope(profile: "mira", managed: false)) },
+    "head-scope-put-head-conflict.json": .plugin(.code(409, "head_scope_conflict")) {
+        .model(try await $0.setHeadScope(profile: "default", managed: false))
+    },
+    "head-scope-put-profile-not-found.json": .plugin(.notFound(.profile)) {
+        .model(try await $0.setHeadScope(profile: "ghost", managed: true))
+    },
+
+    // V7.5 헤드 기억.
+    "head-memory-list-ok.json": .plugin {
+        let list = try await $0.headMemories(limit: 2)
+        #expect(list.items.map(\.id) == ["mem_example_1", "mem_example_2"] && list.total == 42, "head-memory-list-ok: 첫 쪽")
+        #expect(list.items.allSatisfy { $0.isCurrent })
+        return .model(list)
+    },
+    "head-memory-list-search.json": .plugin {
+        let list = try await $0.headMemories(query: "정산", status: "all")
+        #expect(list.items.map(\.status) == ["active", "superseded"] && list.items.allSatisfy { $0.sensitive }, "head-memory-list-search")
+        #expect(list.items[1].validTo != nil && list.items[1].supersededBy == nil, "head-memory-list-search: 닫힌 남은 일")
+        return .model(list)
+    },
+    "head-memory-list-invalid.json": .plugin(.invalidRequest) { .model(try await $0.headMemories(status: "removed")) },
+    "head-memory-get-ok.json": .plugin {
+        let detail = try await $0.headMemory(id: "mem_example_1")
+        #expect(detail.memory.kind == "topic_summary" && detail.sources.first?.profiles == ["atlas", "mira"])
+        #expect(detail.links.map(\.relation) == ["related"] && detail.history.map(\.version) == [1, 2, 3], "head-memory-get-ok: 이력 3판")
+        return .model(detail)
+    },
+    "head-memory-get-not-found.json": .plugin(.code(404, "memory_not_found")) {
+        .model(try await $0.headMemory(id: "mem_example_404"))
+    },
+    "head-memory-patch-ok.json": .plugin {
+        let detail = try await $0.updateHeadMemory(
+            id: "mem_example_2", line: "랜딩 페이지는 2단 레이아웃, 모바일은 1단", keywords: ["랜딩", "레이아웃", "2단", "모바일", "1단"])
+        #expect(detail.memory.userConfirmed && detail.memory.version == 2 && detail.history.map(\.reason) == ["user_edit"])
+        return .model(detail)
+    },
+    // 고칠 수 없는 필드는 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다(422 invalid_memory).
+    "head-memory-patch-invalid.json": .plugin(.code(422, "invalid_memory")) {
+        _ = try await $0.core.execute(
+            method: "PATCH", path: "/head/memory/mem_example_2", body: try exampleBody("head-memory-patch-invalid.json"))
+        return .verified
+    },
+    "head-memory-patch-not-found.json": .plugin(.code(404, "memory_not_found")) {
+        .model(try await $0.updateHeadMemory(id: "mem_example_404", body: "고친 본문"))
+    },
+    "head-memory-delete-ok.json": .plugin { .model(try await $0.deleteHeadMemory(id: "mem_example_3")) },
+    "head-memory-delete-not-found.json": .plugin(.code(404, "memory_not_found")) {
+        .model(try await $0.deleteHeadMemory(id: "mem_example_404"))
+    },
+    "head-memory-rebuild-ok.json": .plugin {
+        let job = try await $0.rebuildHeadMemory(scope: .all, requestID: "req_example_1")
+        #expect(job.kind == "rebuild" && job.target == "all" && job.state == "queued", "head-memory-rebuild-ok: 202 접수")
+        return .model(HeadRebuildResult(job: job))
+    },
+    "head-memory-rebuild-topic.json": .plugin {
+        .model(HeadRebuildResult(job: try await $0.rebuildHeadMemory(scope: .topic("topic_example_5"), requestID: "req_example_2")))
+    },
+    "head-memory-rebuild-request-conflict.json": .plugin(.code(409, "request_conflict")) {
+        .model(HeadRebuildResult(job: try await $0.rebuildHeadMemory(scope: .outdated, requestID: "req_example_1")))
+    },
+    "head-memory-rebuild-not-assigned.json": .plugin(.code(409, "head_not_assigned")) {
+        .model(HeadRebuildResult(job: try await $0.rebuildHeadMemory(scope: .all, requestID: "req_example_3")))
+    },
+    "head-memory-rebuild-topic-not-found.json": .plugin(.notFound(.topic)) {
+        .model(HeadRebuildResult(job: try await $0.rebuildHeadMemory(scope: .topic("topic_example_404"), requestID: "req_example_4")))
+    },
+    // dryRun이 nil이면 본문 `{}`.
+    "head-consolidations-run-ok.json": .plugin {
+        let report = try await $0.runHeadConsolidation()
+        #expect(!report.dryRun && report.changes.map(\.action) == ["stale", "merge", "project_summary"])
+        return .model(report)
+    },
+    "head-consolidations-dry-run.json": .plugin {
+        let report = try await $0.runHeadConsolidation(dryRun: true)
+        #expect(report.dryRun && report.changes.map(\.memoryID) == ["mem_example_4", nil], "dry-run: id 없는 변경은 nil")
+        return .model(report)
+    },
+    // 불리언이 아닌 dry_run은 타입 있는 인자로 만들 수 없어 예시 본문 그대로 보낸다.
+    "head-consolidations-run-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "POST", path: "/head/memory/consolidations", body: try exampleBody("head-consolidations-run-invalid.json"))
+        return .verified
+    },
+    "head-consolidations-revert-ok.json": .plugin { .model(try await $0.revertHeadConsolidation(runID: "c_example_1")) },
+    "head-consolidations-revert-not-found.json": .plugin(.code(404, "consolidation_not_found")) {
+        .model(try await $0.revertHeadConsolidation(runID: "c_example_404"))
+    },
 
     // V7.4 금융 총괄 대화: 지정 명령 둘만 남고 옛 금융 채팅 명령은 400이다.
     "finance-chat-state-ok.json": .plugin {
@@ -1014,11 +1191,14 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
         guard let thrown else { return problems + ["\(label): 오류 예시인데 성공했다"] }
         guard let hejo = thrown as? HejoError else { return problems + ["\(label): HejoError가 아닌 오류 \(thrown)"] }
         if !expected.matches(hejo) { problems.append("\(label): 오류 타입 \(hejo) != \(expected)") }
-        if example.name.hasPrefix("agent-photo-"), let message = hejo.serverMessage {
+        // 사진·헤드·고용 템플릿(V7.5) 오류는 코드·문구·details가 예시 그대로 남는지도 본다(새 코드는 분류 표에 없어 코드로만 구별된다).
+        let keepsErrorBody = ["agent-photo-", "head-", "hire-template-"].contains { example.name.hasPrefix($0) }
+        if keepsErrorBody, let message = hejo.serverMessage {
             let error = example.response["error"]
+            let details: JSONValue? = message.details.isEmpty && error?["details"] == nil ? nil : .object(message.details)
             if message.code != error?["code"]?.stringValue || message.message != error?["message"]?.stringValue
-                || JSONValue.object(message.details) != error?["details"] {
-                problems.append("\(label): 사진 오류 응답이 예시와 다르다")
+                || details != error?["details"] {
+                problems.append("\(label): 오류 응답이 예시와 다르다")
             }
         }
     }
@@ -1029,7 +1209,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 223개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 266개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1039,7 +1219,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 223)
+        #expect(checked == 266)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1058,14 +1238,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 223 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 266 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 236)
+        #expect(onDisk.count == 279)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 223)
+        #expect(pluginCases.count == 266)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1083,7 +1263,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(61행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(74행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -1097,7 +1277,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 61, "경로 표 행 수")
+        #expect(rows.count == 74, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in pluginCases.keys {

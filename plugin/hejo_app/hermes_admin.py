@@ -167,10 +167,10 @@ class HermesAdminAdapter:
         return found[1] if found is not None else None
 
     # -- 고용 --------------------------------------------------------------------------------------------------
-    def create_profile(self, name: str, *, description: str | None) -> None:
+    def create_profile(self, name: str, *, description: str | None, clone_from: str = "default") -> None:
         if not valid_profile_name(name) or name != name.strip() or name == "default":
             raise HermesError("새 프로필 이름이 Hermes 규칙에 맞지 않습니다.")
-        params: dict[str, Any] = {"name": name, "clone_from": "default"}
+        params: dict[str, Any] = {"name": name, "clone_from": clone_from}
         if description:
             params["description"] = description
         try:

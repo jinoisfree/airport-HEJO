@@ -42,13 +42,14 @@ def test_manifest_declares_api_file_inside_dashboard_folder():
 def test_plugin_yaml_is_valid_and_named_hejo_app():
     data = yaml.safe_load((PLUGIN_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert data["name"] == "hejo_app" and data["version"]
-    # 계약에 정의된 개발실 도구·개발팀장 도구·금융 총괄 도구만 등록하며 별도 훅은 제공하지 않는다.
+    # 계약에 정의된 개발실 도구·개발팀장 도구·금융 총괄 도구·헤드 도구만 등록하며 별도 훅은 제공하지 않는다.
     from hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA
+    from hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA
     from hejo_app.studio import TOOL_SCHEMA
     from hejo_app.studio.devroom import TOOL_SCHEMA as DEVROOM_SCHEMA
 
-    assert data["provides_tools"] == [TOOL_SCHEMA["name"], DEVROOM_SCHEMA["name"], FINANCE_SCHEMA["name"]] == [
-        "hejo_studio", "hejo_devroom", "hejo_finance"]
+    assert data["provides_tools"] == [TOOL_SCHEMA["name"], DEVROOM_SCHEMA["name"], FINANCE_SCHEMA["name"], HEAD_SCHEMA["name"]] == [
+        "hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head"]
     assert "provides_hooks" not in data
 
 

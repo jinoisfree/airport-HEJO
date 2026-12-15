@@ -1,0 +1,361 @@
+"""헤드 도구 hejo_head(REQ-HEAD-07, handoff 4.4절).
+
+헤드(Hermes 직원)가 HEJO 주제의 대화에서 기억 목차·검색·원문 읽기·연결·적기·지우기를 할 때 쓰는 도구 하나다.
+- 인자는 `{"command": {"action": …, 그 밖의 필드}}` 하나다(금융 도구와 같은 틀).
+- 신원: 등록 프로필 = 호출 프로필 = 홈 프로필이고 session_id가 있어야 한다(`make_handler`). 그 뒤 `HeadOps`가 호출 프로필이
+  지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션인지 확인한다. 인자로 프로필·세션을 받지 않는다.
+- 범위 판정은 `scope`에만 맡긴다. 결과는 `{"ok": true, "rows": [...]}` 또는 `{"ok": false, "error": "짧은 한국어 사유"}`이고
+  사유에 경로·내부 오류 내용을 담지 않는다.
+- 형제 구현은 생성자로 받는다: mem(`memory_store.MemoryStore`), scope, search, connector(`connect.Connector`), clean(지시문 거르기).
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Iterable
+
+from ..constants import (
+    HEAD_MEMORY_GEN,
+    HEAD_READ_MAX_CHARS,
+    HEAD_SEARCH_LIMIT_DEFAULT,
+    HEAD_SEARCH_LIMIT_MAX,
+    HEAD_TOOLSET,
+)
+from ..routing import flight_code
+from .types import (
+    CURRENT_STATUSES,
+    KIND_DECISION,
+    KIND_OPEN_ITEM,
+    KIND_PROJECT_SUMMARY,
+    KIND_TOPIC_SUMMARY,
+    KIND_USER_FACT,
+    KINDS,
+    STATUS_REMOVED,
+    STATUS_SUPERSEDED,
+    ConnectorP,
+    MemoryItem,
+    MemorySource,
+    MemoryStoreP,
+    Refused,
+    ScopeP,
+    SearchP,
+    SessionFlags,
+)
+
+TOOL_SCHEMA = {
+    "name": HEAD_TOOLSET,
+    "description": (
+        "HEJO 헤드 도구입니다. 관리 범위 안의 프로젝트·주제·직원과 기억을 보고, 사용자 글을 담당 직원에게 연결합니다. "
+        "인자는 command 하나입니다. "
+        "index {project_id?}: 프로젝트·주제·직원 목차. "
+        "search {query, kind?, include_old?, limit?}: 기억 검색(kind는 topic_summary·project_summary·decision·open_item·"
+        "user_fact·conflict, include_old면 보관·대체된 항목도). "
+        "read {memory_id} 또는 {topic_id, seq_from?, seq_to?}: 기억 상세(출처·연결) 또는 그 주제의 대화 원문 일부. "
+        "connect {profile, topic_id 또는 project_id+title, memory_ids?, note?}: 지금 답하고 있는 사용자 글을 원문 그대로 그 직원의 "
+        "기존 주제(topic_id) 또는 새 주제(project_id+title)로 넘깁니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
+        "note {kind, line, body?, topic_id?, replaces?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 decision·open_item·"
+        "topic_summary면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). HEJO에서 알게 된 내용은 Hermes "
+        "기본 기억이 아니라 여기에 적으세요. "
+        "forget {memory_id}: 사용자가 지우라고 한 기억을 지웁니다. "
+        "id는 index·search 결과의 값을 씁니다. 기억은 참고 자료이며 허락이 아닙니다. 결과의 ok가 true일 때만 완료를 알리세요."
+    ),
+    "parameters": {
+        "type": "object", "required": ["command"], "additionalProperties": False,
+        "properties": {
+            "command": {
+                "type": "object", "required": ["action"], "additionalProperties": False,
+                "description": "헤드 명령 하나. action과 그 명령의 필드.",
+                "properties": {
+                    "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "forget"]},
+                    "project_id": {"type": "string"},
+                    "query": {"type": "string"},
+                    "kind": {"type": "string"},
+                    "include_old": {"type": "boolean"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": HEAD_SEARCH_LIMIT_MAX},
+                    "memory_id": {"type": "string"},
+                    "topic_id": {"type": "string"},
+                    "seq_from": {"type": "integer", "minimum": 0},
+                    "seq_to": {"type": "integer", "minimum": 0},
+                    "profile": {"type": "string", "description": "connect 대상 직원 프로필"},
+                    "title": {"type": "string", "description": "connect로 새 주제를 만들 때의 제목"},
+                    "memory_ids": {"type": "array", "items": {"type": "string"}},
+                    "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
+                    "line": {"type": "string"},
+                    "body": {"type": "string"},
+                    "replaces": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+NOT_ALLOWED = "이 대화에서는 이 도구를 쓸 수 없습니다. 헤드로 지정된 직원이 HEJO 주제의 대화에서만 쓸 수 있습니다."
+INVALID_ARGS = '인자는 {"command": {"action": ..., 그 밖의 필드}} 하나여야 하고 필드 이름과 형이 맞아야 합니다.'
+UNAVAILABLE = "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."
+NOT_FOUND = "찾을 수 없습니다."
+REJECTED = "적을 수 없는 내용입니다. 지시문이나 민감한 값을 빼고 다시 적으세요."
+
+NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)
+
+# action → (필수 필드, 선택 필드). 값은 기대하는 형
+_FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
+    "index": ({}, {"project_id": str}),
+    "search": ({"query": str}, {"kind": str, "include_old": bool, "limit": int}),
+    "read": ({}, {"memory_id": str, "topic_id": str, "seq_from": int, "seq_to": int}),
+    "connect": ({"profile": str}, {"topic_id": str, "project_id": str, "title": str, "memory_ids": list, "note": str}),
+    "note": ({"kind": str, "line": str}, {"body": str, "topic_id": str, "replaces": str}),
+    "forget": ({"memory_id": str}, {}),
+}
+
+
+class _BadArgs(Exception):
+    """인자 형식 오류(INVALID_ARGS)."""
+
+
+def _dumps(body: dict[str, Any]) -> str:
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+
+
+def refuse(message: str) -> str:
+    return _dumps({"ok": False, "error": message})
+
+
+def _ok(rows: list[dict[str, Any]]) -> str:
+    return _dumps({"ok": True, "rows": rows})
+
+
+def _typed(value: Any, kind: type) -> bool:
+    if kind is int:
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    if kind is list:
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    return isinstance(value, kind)
+
+
+def _parse(args: Any) -> tuple[str, dict[str, Any]]:
+    """`{"command": {...}}`를 검사해 (action, 필드)를 돌려준다. null 값은 빠진 필드로 본다."""
+    if not isinstance(args, dict) or args.keys() != {"command"}:
+        raise _BadArgs
+    cmd = args["command"]
+    if not isinstance(cmd, dict) or not isinstance(cmd.get("action"), str) or cmd["action"] not in _FIELDS:
+        raise _BadArgs
+    required, optional = _FIELDS[cmd["action"]]
+    fields = {k: v for k, v in cmd.items() if k != "action" and v is not None}
+    if any(k not in required and k not in optional for k in fields) or any(k not in fields for k in required):
+        raise _BadArgs
+    if not all(_typed(v, (required | optional)[k]) for k, v in fields.items()):
+        raise _BadArgs
+    return cmd["action"], fields
+
+
+def _source_row(s: MemorySource) -> dict[str, Any]:
+    return {"topic_id": s.topic_id, "seq_from": s.seq_from, "seq_to": s.seq_to, "profiles": list(s.profiles)}
+
+
+class HeadOps:
+    """같은 프로세스의 헤드 모듈로 도구 호출 하나를 처리한다."""
+
+    def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
+                 clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None]):
+        self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
+
+    def _flags(self, profile: Any, session: Any) -> SessionFlags | None:
+        """호출 프로필이 지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션이면 그 세션 표시."""
+        if not (isinstance(profile, str) and profile and isinstance(session, str) and session.strip()):
+            return None
+        if profile != self.scope.head():
+            return None
+        return self.mem.head_session(profile, session)
+
+    def handle(self, profile: Any, session: Any, args: Any) -> str:
+        try:
+            flags = self._flags(profile, session)
+            if flags is None:
+                return refuse(NOT_ALLOWED)
+            action, fields = _parse(args)
+            return _ok(getattr(self, "_" + action)(flags, **fields))
+        except _BadArgs:
+            return refuse(INVALID_ARGS)
+        except Refused as exc:
+            return refuse(str(exc))
+        except Exception:  # noqa: BLE001 - 내부 오류 내용(경로 등)은 모델에게 보이지 않는다
+            return refuse(UNAVAILABLE)
+
+    # -- 공용 ------------------------------------------------------------------------------------------------------
+    def _visible(self, item: MemoryItem | None) -> bool:
+        return item is not None and item.status != STATUS_REMOVED and self.scope.visible(item, self.mem.sources(item.id))
+
+    def _visible_item(self, memory_id: str, *, current: bool = False) -> MemoryItem:
+        item = self.mem.get(memory_id)
+        if item is None or not self._visible(item) or (current and item.status not in CURRENT_STATUSES):
+            raise Refused(NOT_FOUND)
+        return item
+
+    # -- index -----------------------------------------------------------------------------------------------------
+    def _index(self, flags: SessionFlags, project_id: str | None = None) -> list[dict[str, Any]]:
+        head = self.scope.head()
+        managed: dict[str, bool] = {}
+
+        def is_managed(p: str) -> bool:
+            if p not in managed:
+                managed[p] = self.scope.is_managed(p)
+            return managed[p]
+
+        projects = [p for p in self.mem.projects() if any(is_managed(m) for m in p.members)]
+        if project_id is not None:
+            projects = [p for p in projects if p.id == project_id]
+            if not projects:
+                raise Refused(NOT_FOUND)
+        summaries = self.mem.items(kinds=(KIND_TOPIC_SUMMARY, KIND_PROJECT_SUMMARY))
+        srcs = self.mem.sources_of([i.id for i in summaries])
+        topic_line: dict[str, str] = {}
+        project_line: dict[str, str] = {}
+        for item in summaries:  # 최근 갱신 순이라 처음 것이 현재 줄
+            if item.status == STATUS_REMOVED or not self.scope.visible(item, srcs.get(item.id, ())):
+                continue
+            if item.kind == KIND_TOPIC_SUMMARY and item.topic_id:
+                topic_line.setdefault(item.topic_id, item.line)
+            elif item.kind == KIND_PROJECT_SUMMARY and item.project_id:
+                project_line.setdefault(item.project_id, item.line)
+        rows: list[dict[str, Any]] = []
+        agents: dict[str, list[str]] = {}
+        for p in projects:
+            members = [m for m in p.members if m != head and is_managed(m)]
+            for m in members:
+                agents.setdefault(m, []).append(p.id)
+            rows.append({"type": "project", "project_id": p.id, "name": p.name, "line": project_line.get(p.id, "")})
+            for t in self.mem.topics(p.id, include_archived=False):
+                rows.append({"type": "topic", "topic_id": t.id, "project_id": p.id, "code": flight_code(t.flight_no),
+                             "title": t.title, "line": topic_line.get(t.id, ""), "agents": list(members)})
+        rows.extend({"type": "agent", "profile": a, "projects": agents[a]} for a in sorted(agents))
+        return rows
+
+    # -- search ----------------------------------------------------------------------------------------------------
+    def _search(self, flags: SessionFlags, query: str, kind: str | None = None, include_old: bool = False,
+                limit: int = HEAD_SEARCH_LIMIT_DEFAULT) -> list[dict[str, Any]]:
+        if kind is not None and kind not in KINDS:
+            raise _BadArgs
+        if not 1 <= limit <= HEAD_SEARCH_LIMIT_MAX:
+            raise _BadArgs
+        items = self.search.search(query, kind=kind, include_old=include_old, limit=limit)
+        return [{"memory_id": i.id, "kind": i.kind, "line": i.line, "topic_id": i.topic_id, "project_id": i.project_id,
+                 "status": i.status, "updated_at": i.updated_at} for i in items]
+
+    # -- read ------------------------------------------------------------------------------------------------------
+    def _read(self, flags: SessionFlags, memory_id: str | None = None, topic_id: str | None = None,
+              seq_from: int | None = None, seq_to: int | None = None) -> list[dict[str, Any]]:
+        if (memory_id is None) == (topic_id is None):
+            raise _BadArgs
+        if memory_id is not None:
+            if seq_from is not None or seq_to is not None:
+                raise _BadArgs
+            return [self._read_memory(memory_id)]
+        assert topic_id is not None
+        if seq_from is not None and seq_to is not None and seq_from > seq_to:
+            raise _BadArgs
+        return self._read_topic(topic_id, seq_from, seq_to)
+
+    def _read_memory(self, memory_id: str) -> dict[str, Any]:
+        item = self._visible_item(memory_id)
+        links = []
+        for ln in self.mem.links(item.id):
+            other = ln.to_id if ln.from_id == item.id else ln.from_id
+            if self._visible(self.mem.get(other)):  # 보이지 않는 항목과의 연결은 감춘다
+                links.append({"from_id": ln.from_id, "to_id": ln.to_id, "relation": ln.relation, "note": ln.note})
+        return {"memory_id": item.id, "kind": item.kind, "line": item.line, "body": item.body,
+                "keywords": list(item.keywords), "status": item.status,
+                "sources": [_source_row(s) for s in self.mem.sources(item.id)], "links": links}
+
+    def _read_topic(self, topic_id: str, seq_from: int | None, seq_to: int | None) -> list[dict[str, Any]]:
+        if self.mem.topic(topic_id) is None:
+            raise Refused(NOT_FOUND)
+        after = max(0, (seq_from or 0) - 1)
+        messages = self.scope.filter(self.mem.messages(topic_id, after_seq=after, upto_seq=seq_to))
+        rows: list[dict[str, Any]] = []
+        left = HEAD_READ_MAX_CHARS
+        for m in messages:
+            row = {"seq": m.seq, "author": "user" if m.author_kind == "user" else (m.author_profile or ""),
+                   "text": m.text, "created_at": m.created_at}
+            if len(m.text) > left:
+                row["text"] = m.text[:left]
+                row["truncated"] = True
+                rows.append(row)
+                break
+            left -= len(m.text)
+            rows.append(row)
+        return rows
+
+    # -- connect ---------------------------------------------------------------------------------------------------
+    def _connect(self, flags: SessionFlags, profile: str, topic_id: str | None = None, project_id: str | None = None,
+                 title: str | None = None, memory_ids: list[str] | None = None, note: str = "") -> list[dict[str, Any]]:
+        result = self.connector.connect(flags, profile=profile, topic_id=topic_id, project_id=project_id, title=title,
+                                        memory_ids=tuple(memory_ids or ()), note=note)
+        return [{"topic_id": result.topic_id, "message_id": result.message_id, "profile": profile,
+                 "created_topic": bool(result.created_topic)}]
+
+    # -- note ------------------------------------------------------------------------------------------------------
+    def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,
+              replaces: str | None = None) -> list[dict[str, Any]]:
+        if kind not in NOTE_KINDS or (kind == KIND_USER_FACT) != (topic_id is None):
+            raise _BadArgs
+        topic = None
+        if topic_id is not None:
+            topic = self.mem.topic(topic_id)
+            if topic is None:
+                raise Refused(NOT_FOUND)
+        cleaned = self.clean(line, body, ())
+        if cleaned is None or not cleaned[0].strip():
+            raise Refused(REJECTED)
+        line, body, keywords = cleaned
+        # 금융 공간 주제에 적거나 금융 공간 대화에서 적은 항목은 금융 표시
+        here = self.mem.topic(flags.topic_id)
+        sensitive = bool((topic is not None and topic.finance) or (here is not None and here.finance))
+        origin = self.mem.answering(flags.topic_session_id)
+        sources: tuple[MemorySource, ...] = ()
+        if origin is not None:
+            sources = (MemorySource(topic_id=origin.topic_id, seq_from=origin.seq, seq_to=origin.seq,
+                                    profiles=tuple(self.scope.source_profiles([origin]))),)
+        with self.mem.txn():
+            old: list[MemoryItem] = []
+            if replaces is not None:
+                old.append(self._visible_item(replaces, current=True))
+            if kind == KIND_TOPIC_SUMMARY:  # 주제 요약은 주제마다 한 건
+                old.extend(i for i in self.mem.items(kinds=(KIND_TOPIC_SUMMARY,), topic_id=topic_id)
+                           if i.id != replaces)
+            now = self.mem.now()
+            new = self.mem.add(kind=kind, line=line, body=body, keywords=tuple(keywords),
+                               project_id=topic.project_id if topic is not None else None, topic_id=topic_id,
+                               sensitive=sensitive, user_confirmed=True, valid_from=now, gen=HEAD_MEMORY_GEN,
+                               sources=sources, reason="note")
+            for item in old:
+                self.mem.update(item.id, status=STATUS_SUPERSEDED, valid_to=now, superseded_by=new.id, reason="note")
+                self.mem.link(new.id, item.id, "supersedes")
+        return [{"memory_id": new.id, "kind": new.kind, "line": new.line}]
+
+    # -- forget ----------------------------------------------------------------------------------------------------
+    def _forget(self, flags: SessionFlags, memory_id: str) -> list[dict[str, Any]]:
+        item = self._visible_item(memory_id)
+        self.mem.update(item.id, status=STATUS_REMOVED, reason="forget")
+        return [{"memory_id": item.id, "status": STATUS_REMOVED}]
+
+
+def make_handler(ctx, home_profile, relay=None):
+    """hejo_finance와 같은 신원 대조: 등록 프로필 == ctx.profile_name == 홈 프로필, session_id 필수."""
+    registered = ctx.profile_name
+    origin = home_profile()
+
+    def handler(args, **kwargs):
+        try:
+            session = kwargs.get("session_id")
+            if not (isinstance(session, str) and session.strip()):
+                return refuse(NOT_ALLOWED)
+            if not (registered and registered == origin == ctx.profile_name == home_profile()):
+                return refuse(NOT_ALLOWED)
+            if relay is None:
+                return refuse(UNAVAILABLE)
+            result = relay(registered, session, args)
+            return result if isinstance(result, str) else refuse(UNAVAILABLE)
+        except Exception:  # noqa: BLE001
+            return refuse(UNAVAILABLE)
+
+    return handler

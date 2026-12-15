@@ -347,6 +347,76 @@ async def put_workspace_settings(request: Request) -> Response:
     return _ok(_svc().put_workspace_settings(await _body(request)))
 
 
+# -- 헤드 에이전트·헤드 기억·고용 템플릿(계약 6절) ---------------------------------------------------------------------------
+def _desk():
+    return _svc().head_desk
+
+
+@router.get("/head", include_in_schema=False)
+async def get_head(request: Request) -> Response:
+    return _ok(await _desk().get())
+
+
+@router.put("/head", include_in_schema=False)
+async def put_head(request: Request) -> Response:
+    return _ok(await _desk().put(await _body(request)))
+
+
+@router.get("/head/scope", include_in_schema=False)
+async def get_head_scope(request: Request) -> Response:
+    return _ok(await _desk().get_scope())
+
+
+@router.put("/head/scope/{agent_profile}", include_in_schema=False)
+async def put_head_scope(request: Request) -> Response:
+    return _ok(await _desk().put_scope(_p(request, "agent_profile"), await _body(request)))
+
+
+@router.get("/head/memory", include_in_schema=False)
+async def list_head_memory(request: Request) -> Response:
+    return _ok(_desk().head.api.list_memory(_query(request)))
+
+
+@router.post("/head/memory/rebuild", include_in_schema=False)
+async def rebuild_head_memory(request: Request) -> Response:
+    return _ok(_desk().head.api.rebuild(await _body(request)), 202)
+
+
+@router.post("/head/memory/consolidations", include_in_schema=False)
+async def consolidate_head_memory(request: Request) -> Response:
+    return _ok(await _desk().head.api.consolidate(await _optional_body(request)))
+
+
+@router.post("/head/memory/consolidations/{run_id}/revert", include_in_schema=False)
+async def revert_head_consolidation(request: Request) -> Response:
+    return _ok(_desk().head.api.revert(_p(request, "run_id")))
+
+
+@router.get("/head/memory/{memory_id}", include_in_schema=False)
+async def get_head_memory(request: Request) -> Response:
+    return _ok(_desk().head.api.get_memory(_p(request, "memory_id")))
+
+
+@router.patch("/head/memory/{memory_id}", include_in_schema=False)
+async def patch_head_memory(request: Request) -> Response:
+    return _ok(_desk().head.api.patch_memory(_p(request, "memory_id"), await _body(request)))
+
+
+@router.delete("/head/memory/{memory_id}", include_in_schema=False)
+async def delete_head_memory(request: Request) -> Response:
+    return _ok(_desk().head.api.delete_memory(_p(request, "memory_id")))
+
+
+@router.get("/hire-template", include_in_schema=False)
+async def get_hire_template(request: Request) -> Response:
+    return _ok(_desk().get_hire_template())
+
+
+@router.put("/hire-template", include_in_schema=False)
+async def put_hire_template(request: Request) -> Response:
+    return _ok(await _desk().put_hire_template(await _body(request)))
+
+
 @router.get("/summary", include_in_schema=False)
 async def summary(request: Request) -> Response:
     return _ok(_svc().summary(_query(request)))

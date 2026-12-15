@@ -79,6 +79,7 @@ class Engine:
         self._plans: dict[str, context_attach.ContextPlan] = {}
         self._streams: dict[str, _ReplyStream] = {}
         self.daily_task: asyncio.Task | None = None
+        self.head = None  # `head.Head`(runtime이 넣는다). 없으면 헤드 기억 주입·정리 알림이 없다
 
     def start_daily(self) -> None:
         if self.daily_task is None or self.daily_task.done():
@@ -237,6 +238,8 @@ class Engine:
             self.store.run(
                 "UPDATE topic_sessions SET hermes_session_id = ?, cwd = ?, format_guide_sent_at = NULL, finance_guide_sent_at = NULL "
                 "WHERE id = ?", (hermes_session_id, workspace or None, session["id"]))
+            if self.head is not None:
+                self.head.reset_session(session["id"])  # 헤드 안내·목차 표시도 같다(9.7절)
             session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (session["id"],))
         ref = SessionRef(profile=profile, hermes_session_id=hermes_session_id)
         if workspace and session["cwd"] != workspace:
@@ -270,6 +273,13 @@ class Engine:
             block = topic_title.with_guide(block)
         if guidance:
             block = guidance + "\n\n" + (block or "")
+        # 헤드에게 가는 전달의 헤드 안내·목차·관련 기억과, 헤드가 연결한 글의 브리핑을 기존 블록 앞에 둔다(9.7절 자리 규칙).
+        # 헤드가 아니고 브리핑도 없는 전달은 여기서 아무것도 바뀌지 않는다.
+        head_plan = None
+        if self.head is not None:
+            extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], user_msg["head_brief"])
+            if extra:
+                block = extra + "\n\n" + block if block else extra
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
@@ -293,6 +303,9 @@ class Engine:
                 if finance_pending:  # 금융 역할 안내도 같은 때에 적는다
                     finance_guide.mark_sent(self.store, session["id"])
                     finance_pending = False
+                if head_plan is not None:  # 헤드 안내·목차·기억의 표시도 같은 때에 적는다
+                    self.head.delivered(session["id"], head_plan)
+                    head_plan = None
                 if kind == "delta":
                     text = str(ev.get("text", ""))
                     if st.mark is not None:  # 표식인지 정해질 때까지 앞부분을 붙잡아 둔다
@@ -584,6 +597,8 @@ class Engine:
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
                          tokens=tokens)
+            if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
+                self.head.completed(d["topic_id"])
         elif status == "interrupted":
             # 이 플러그인이 중단을 보내는 중이면(`interrupt`가 표시해 둠) 그 중단과 같은 결과다: 아직 보내지 않은 steer도 함께 닫는다.
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",

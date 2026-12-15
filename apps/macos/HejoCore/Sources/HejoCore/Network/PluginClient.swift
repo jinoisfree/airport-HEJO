@@ -469,6 +469,7 @@ public struct PluginClient: Sendable {
         try await core.getJSON(HireTemplateList.self, path: "/hire/templates")
     }
 
+    /// 지정된 고용 템플릿 프로필이 Hermes에서 사라졌으면 `.conflict(.other, _)`(코드 `hire_template_missing`)이고 프로필을 만들지 않는다(V7.5).
     public func hire(template: String, name: String, displayName: String? = nil, projectID: String? = nil) async throws -> HireResult {
         struct Body: Encodable {
             let template: String

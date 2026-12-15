@@ -218,6 +218,110 @@ CREATE UNIQUE INDEX topics_origin_session_id ON topics(origin_session_id);
 CREATE UNIQUE INDEX messages_topic_hermes_uid ON messages(topic_id, hermes_message_uid)
 """.strip()
 
+# 헤드 기억(계약 10절 '스키마 3 안의 추가(헤드 기억)'). 번호를 올리지 않고 시작할 때 없으면 만든다(`Store._ensure_head`).
+# 주제·프로젝트가 지워지면 그 기억·출처·정리 위치가 함께 지워진다(CASCADE). `head_memory.seq`는 색인의 rowid다.
+_HEAD_TABLES = """
+CREATE TABLE IF NOT EXISTS head_memory (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  topic_id TEXT REFERENCES topics(id) ON DELETE CASCADE,
+  line TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  keywords TEXT NOT NULL DEFAULT '',
+  sensitive INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  valid_from TEXT,
+  valid_to TEXT,
+  superseded_by TEXT,
+  user_confirmed INTEGER NOT NULL DEFAULT 0,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT,
+  version INTEGER NOT NULL DEFAULT 1,
+  gen INTEGER NOT NULL DEFAULT 1,
+  rewrites INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS head_memory_topic ON head_memory(topic_id);
+CREATE INDEX IF NOT EXISTS head_memory_status ON head_memory(status, kind);
+CREATE TABLE IF NOT EXISTS head_memory_sources (
+  memory_id TEXT NOT NULL REFERENCES head_memory(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  seq_from INTEGER NOT NULL,
+  seq_to INTEGER NOT NULL,
+  profiles TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS head_memory_sources_memory ON head_memory_sources(memory_id);
+CREATE TABLE IF NOT EXISTS head_memory_links (
+  from_id TEXT NOT NULL REFERENCES head_memory(id) ON DELETE CASCADE,
+  to_id TEXT NOT NULL REFERENCES head_memory(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (from_id, to_id, relation)
+);
+CREATE TABLE IF NOT EXISTS head_memory_history (
+  ord INTEGER PRIMARY KEY AUTOINCREMENT,
+  memory_id TEXT NOT NULL REFERENCES head_memory(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  snapshot TEXT NOT NULL,
+  run_id TEXT,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS head_memory_history_memory ON head_memory_history(memory_id);
+CREATE INDEX IF NOT EXISTS head_memory_history_run ON head_memory_history(run_id);
+CREATE TABLE IF NOT EXISTS head_cursor (
+  topic_id TEXT PRIMARY KEY REFERENCES topics(id) ON DELETE CASCADE,
+  last_seq INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS head_jobs (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error_code TEXT,
+  request_id TEXT,
+  digest TEXT,
+  not_before TEXT,
+  result TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS head_jobs_state ON head_jobs(state, not_before);
+CREATE UNIQUE INDEX IF NOT EXISTS head_jobs_request ON head_jobs(request_id);
+CREATE TABLE IF NOT EXISTS head_scope (
+  profile TEXT PRIMARY KEY,
+  managed INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+)
+""".strip()
+
+# (표, 열, 정의). `messages.head_route`는 연결된 글의 `route`(JSON), `messages.head_brief`는 그 글의 전달에만 붙는 브리핑이다.
+# `topic_sessions.head_*`는 헤드 안내·목차를 붙인 시각, 기억별 마지막으로 붙인 턴(JSON), 이 세션의 헤드 턴 번호다.
+_HEAD_COLUMNS = (
+    ("messages", "head_route", "TEXT"),
+    ("messages", "head_brief", "TEXT"),
+    ("topic_sessions", "head_guide_sent_at", "TEXT"),
+    ("topic_sessions", "head_index_sent_at", "TEXT"),
+    ("topic_sessions", "head_recall", "TEXT"),
+    ("topic_sessions", "head_turn_no", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+# 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.
+_HEAD_FTS = "CREATE VIRTUAL TABLE IF NOT EXISTS head_memory_fts USING fts5(line, body, keywords, tokenize='trigram')"
+_HEAD_FTS_TRIGGERS = (
+    "CREATE TRIGGER IF NOT EXISTS head_memory_fts_ai AFTER INSERT ON head_memory BEGIN "
+    "INSERT INTO head_memory_fts(rowid, line, body, keywords) VALUES (new.seq, new.line, new.body, new.keywords); END",
+    "CREATE TRIGGER IF NOT EXISTS head_memory_fts_ad AFTER DELETE ON head_memory BEGIN "
+    "DELETE FROM head_memory_fts WHERE rowid = old.seq; END",
+    "CREATE TRIGGER IF NOT EXISTS head_memory_fts_au AFTER UPDATE OF line, body, keywords ON head_memory BEGIN "
+    "UPDATE head_memory_fts SET line = new.line, body = new.body, keywords = new.keywords WHERE rowid = old.seq; END",
+)
+
 # (버전, SQL). 새 버전은 뒤에 더한다. 이행은 한 트랜잭션이고 실패하면 되돌린다.
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3)]
 
@@ -288,6 +392,7 @@ class Store:
             "profile TEXT NOT NULL, access_hash BLOB NOT NULL, sealed BLOB NOT NULL, "
             "PRIMARY KEY (profile, access_hash))"
         )
+        self._ensure_head()
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고
@@ -351,6 +456,32 @@ class Store:
         except sqlite3.Error as exc:
             self.conn.execute("ROLLBACK")
             raise StoreError(f"스키마 이행 실패(금융 총괄 대화 열): {type(exc).__name__}") from exc
+
+    def _ensure_head(self) -> None:
+        """계약 10절 '스키마 3 안의 추가(헤드 기억)': 번호를 올리지 않는 표·열 추가. 표는 없을 때만 만들고 열은 유무를 보고 더한다.
+        글자 조각 색인(FTS5 trigram)을 만들 수 없는 SQLite에서는 색인과 그 트리거 없이 시작한다(`head_fts`가 거짓, 검색은 `LIKE`)."""
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            for statement in _split_statements(_HEAD_TABLES):
+                self.conn.execute(statement)
+            for table, column, definition in _HEAD_COLUMNS:
+                columns = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if column not in columns:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            self.conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            self.conn.execute("ROLLBACK")
+            raise StoreError(f"스키마 이행 실패(헤드 기억 표): {type(exc).__name__}") from exc
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute(_HEAD_FTS)
+            for statement in _HEAD_FTS_TRIGGERS:
+                self.conn.execute(statement)
+            self.conn.execute("COMMIT")
+            self.head_fts = True
+        except sqlite3.Error:
+            self.conn.execute("ROLLBACK")
+            self.head_fts = False
 
     # -- 기본 접근 ----------------------------------------------------------------------------------------
     @contextmanager
