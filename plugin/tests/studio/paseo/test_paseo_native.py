@@ -306,6 +306,8 @@ def test_timeline_origin_from_message_ids(conn, daemon):
 
 @pytest.mark.parametrize("item, actor, expected", [
     ({"type": "user_message", "text": "x", "messageId": "hejo-1"}, "user", "hejo"),
+    ({"type": "user_message", "text": "요청서", "messageId": "hejo-lead-1"}, "user", "lead"),
+    ({"type": "user_message", "text": "작업 ID: wf", "clientMessageId": "hejo-lead-1"}, "user", "lead"),
     ({"type": "user_message", "text": "작업 ID: wf", "clientMessageId": "hejo-1"}, "user", "hejo"),
     ({"type": "user_message", "text": "x", "messageId": "role-workflow-mode:wf"}, "user", "workflow"),
     ({"type": "user_message", "text": "단독개발을 시작합니다. 진행 방식: 단독개발.\n…", "messageId": "u"}, "user",
@@ -366,7 +368,7 @@ def test_pending_questions_mapping(conn, daemon):
          "questions": [{"question": "어느 시트를 분석할까요?", "header": "시트", "multi_select": False,
                         "options": [{"label": "첫 시트", "description": "맨 앞"},
                                     {"label": "모든 시트", "description": None}]}],
-         "actions": [{"id": "dismiss", "label": "닫기", "behavior": "deny"}]},
+         "actions": [{"id": "dismiss", "label": "닫기", "behavior": "deny"}], "tool_use_id": "toolu_1"},
         {"id": "permission-t1", "kind": "tool", "title": "Run git push", "questions": [],
          "actions": [{"id": "reject", "label": "거절", "behavior": "deny"},
                      {"id": "accept", "label": "허용", "behavior": "allow"}]},

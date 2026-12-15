@@ -8,7 +8,7 @@ import StudioIPC
 @testable import StudioIsolation
 @testable import HejoApp
 
-@MainActor struct StudioConsentWireTests {
+@Suite(.serialized) @MainActor struct StudioConsentWireTests {
     enum Fault: CaseIterable { case none, clientCode, clientInstance, serverCode, serverInstance }
     private enum Failure: Error { case identity, timeout, child }
 
@@ -60,10 +60,13 @@ import StudioIPC
                              "PATH": "/usr/bin:/bin"]
         child.standardInput = input
         child.standardOutput = output
+        // 자식이 먼저 끝났을 때(자체 alarm·시간 제한) 파이프 쓰기가 SIGPIPE로 시험 프로세스 전체를 죽이지 않고 오류가 되게 한다.
+        #expect(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try child.run()
         defer { if child.isRunning { child.terminate() } }
         // 시험에서만 부모가 직접 시작한 자식의 전용 파이프로 양쪽 기준을 전달한다.
-        let deadline = ContinuousClock.now + .seconds(15)
+        // 이 한도는 멈춤 방지용이다. 자식은 자기 시간 제한(alarm·소켓 3초)으로 먼저 끝나고, 그 결과를 아래에서 검사한다.
+        let deadline = ContinuousClock.now + .seconds(60)
         let stdout = output.fileHandleForReading
         var event = pollfd(fd: stdout.fileDescriptor, events: Int16(POLLIN), revents: 0)
         while poll(&event, 1, 0) == 0 {

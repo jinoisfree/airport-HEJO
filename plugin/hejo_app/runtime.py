@@ -247,6 +247,10 @@ async def _studio_ticks(service, every: float = 5.0) -> None:
         jobs = getattr(service, "studio_jobs", None)
         if jobs is None:
             continue
+        chat = getattr(service, "studio_chat", None)
+        if chat is not None and getattr(chat, "loop", None) is None:
+            # 재시작 뒤 앱이 /studio/jobs를 부르기 전에도 relay가 일반 채팅 경로를 쓸 수 있게 이 루프를 걸어 둔다.
+            chat.loop = asyncio.get_running_loop()
         try:
             await asyncio.to_thread(jobs.tick)
         except Exception as exc:  # noqa: BLE001 - 한 번의 실패가 감시를 멈추지 않는다

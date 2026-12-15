@@ -444,7 +444,7 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public let card: StudioDevCard?
     /// 시각(ISO 문자열). 모르면 nil. lead 작업의 timeline은 이 순서다.
     public let at: String?
-    /// user_message의 출처: hejo(HEJO가 보냄), workflow(개발 흐름 플러그인 자동 지시), paseo(그 밖, 대개 Paseo 앱에서 직접).
+    /// user_message의 출처: hejo(HEJO가 보냄), lead(개발팀장이 보냄), workflow(개발 흐름 플러그인 자동 지시), paseo(그 밖, 대개 Paseo 앱에서 직접).
     /// 다른 항목·이전 서버 응답이면 nil. 앱은 모르는 값을 nil처럼 다룬다.
     public let origin: String?
     public var id: Int { seq }
@@ -452,6 +452,8 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public var isFromPaseoApp: Bool { kind == "user_message" && origin == "paseo" }
     /// 개발 흐름 플러그인이 보낸 자동 지시.
     public var isWorkflowInstruction: Bool { kind == "user_message" && origin == "workflow" }
+    /// 개발팀장이 hejo_devroom(order·tell)으로 Paseo 세션에 보낸 메시지.
+    public var isFromLead: Bool { kind == "user_message" && origin == "lead" }
     enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card, at, origin }
     public init(seq: Int, kind: String, actor: String, summary: String, callID: String? = nil, status: String? = nil,
                 text: String? = nil, card: StudioDevCard? = nil, at: String? = nil, origin: String? = nil) {

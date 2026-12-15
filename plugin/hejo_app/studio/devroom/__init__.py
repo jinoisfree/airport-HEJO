@@ -218,10 +218,14 @@ def tell_key(session: str, text: str) -> str:
 # 모델에게 돌려주지 않는 키(경로·저장소 주소·인증 정보·내부 id).
 _HIDDEN_KEYS = frozenset({
     "path", "paths", "cwd", "workspace", "worktree", "workdir", "home", "repo", "repository", "remote", "remote_url",
-    "url", "origin", "token", "secret", "password", "credential", "credentials", "cookie", "api_key", "key",
+    "url", "token", "secret", "password", "credential", "credentials", "cookie", "api_key", "key",
     "server_id", "job_id", "session", "session_id", "hermes_session", "hermes_session_id", "agent_id", "paseo_session",
 })
 _LOOKS_PRIVATE = re.compile(r"^(?:/|~/|[A-Za-z]:\\|file:|https?://|ssh://|git@)\S*$")
+# 글 안에 섞인 절대 경로·주소(작업 사본 밖 경로, worktree, 홈 등). 값 전체가 경로인 경우는 _LOOKS_PRIVATE가 뺀다.
+_INLINE_PRIVATE = re.compile(
+    r"(?<![\w.:/~-])(?:~|/[^\s/'\"`<>()\[\]{},;]+)(?:/[^\s'\"`<>()\[\]{},;]*)+"
+    r"|(?:file:|https?://|ssh://|git@)[^\s'\"`<>()\[\]{},;]+")
 _MAX_ITEMS = 50
 _MAX_DEPTH = 6
 
@@ -241,7 +245,9 @@ def scrub(value: Any, depth: int = 0) -> Any:
         return out
     if isinstance(value, (list, tuple)):
         return [scrub(v, depth + 1) for v in value[:_MAX_ITEMS] if not (isinstance(v, str) and _LOOKS_PRIVATE.match(v))]
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if isinstance(value, str):
+        return _INLINE_PRIVATE.sub("…", value)
+    if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value) if not isinstance(value, (bytes, bytearray)) else None
 

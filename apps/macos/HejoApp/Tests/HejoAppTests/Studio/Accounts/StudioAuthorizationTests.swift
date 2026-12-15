@@ -311,13 +311,15 @@ struct StudioAccountSheetTests {
         window.sendEvent(event)
     }
 
+    // 기다림은 시트의 .task(메인 액터)가 돌 때까지다. 전체 병렬 실행에서는 다른 묶음의 동기 렌더링이 메인 액터를
+    // 수 초씩 잡으므로 짧은 한도를 두지 않고 waitUntil 기본 한도(멈춤 방지용)를 쓴다. 시간 자체는 검증 대상이 아니다.
     @Test func lossDuringHandoffClosesWithoutUserSubmission() async throws {
         let h = Harness()
         let id = try h.auth.begin(h.account, scopes: ["read"])
         let window = h.show(.connect(id))
         defer { window.close() }
         h.session.protections.remove(.captureBlocked)
-        let stopped = await waitUntil(timeout: .seconds(2)) { h.interrupted }
+        let stopped = await waitUntil { h.interrupted }
         #expect(stopped && h.session.discarded)
         #expect(!h.session.verificationRequested && !h.submitted && h.keys.lookups.isEmpty)
     }
@@ -331,11 +333,11 @@ struct StudioAccountSheetTests {
         h.session.windowClosed = true
         h.session.valid = true
         let initial = h.session.checks
-        let polled = await waitUntil(timeout: .seconds(2)) { h.session.checks > initial }
+        let polled = await waitUntil { h.session.checks > initial }
         try #require(polled)
         #expect(!h.submitted && !h.session.verificationRequested)
         try escape(window)
-        let stopped = await waitUntil(timeout: .seconds(1)) { h.cancelled }
+        let stopped = await waitUntil { h.cancelled }
         #expect(stopped && h.session.discarded)
         #expect(throws: StudioAuthError.denied) { try h.auth.finish(id, account: h.account, scopes: ["read"]) }
     }
@@ -353,10 +355,10 @@ struct StudioAccountSheetTests {
         try #require(window.makeFirstResponder(input))
         let editor = try #require(input.currentEditor())
         editor.insertText(UUID().uuidString)
-        let edited = await waitUntil(timeout: .seconds(1)) { !h.draft.isEmpty }
+        let edited = await waitUntil { !h.draft.isEmpty }
         try #require(edited)
         try escape(window)
-        let cleared = await waitUntil(timeout: .seconds(1)) { h.cancelled && h.draft.isEmpty }
+        let cleared = await waitUntil { h.cancelled && h.draft.isEmpty }
         #expect(cleared && !h.submitted && h.keys.values.isEmpty)
     }
 }

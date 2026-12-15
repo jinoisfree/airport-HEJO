@@ -21,8 +21,13 @@ final class SpriteAtlas {
             ?? Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Pet")
         guard let url,
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == width, image.height == height else { return nil }
-        return image
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width == width, image.height == height,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        // 칸마다 잘라 쓰면 ImageIO가 칸마다 시트 전체를 다시 푼다(펫 생성 때 메인 스레드 약 2초). 한 번만 풀어 둔다.
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     init(resourceDirectory: URL? = nil) throws {

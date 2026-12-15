@@ -217,10 +217,13 @@ actor StudioGuestControl {
             }
             guard buffer.count <= Self.lineLimit else { throw IsolationError.protocolViolation }
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
+            // 먼저 읽어 보고 기다릴 때만 시한을 본다(늦게 깨어나도 이미 온 줄은 받는다).
             let n = read(fd, &chunk, chunk.count)
             if n > 0 { buffer.append(contentsOf: chunk[0..<n]) }
-            else if n < 0 && (errno == EAGAIN || errno == EINTR) { try await Task.sleep(for: .milliseconds(5)) }
+            else if n < 0 && (errno == EAGAIN || errno == EINTR) {
+                guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
+                try await Task.sleep(for: .milliseconds(5))
+            }
             else { throw IsolationError.protocolViolation }
         }
     }

@@ -47,11 +47,15 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
     case fromPaseoApp(seq: Int, text: String)
     /// 개발 흐름 플러그인이 보낸 자동 지시(origin workflow). 긴 지시문이라 접힌 한 줄이다.
     case instruction(seq: Int, text: String)
+    /// 개발팀장이 hejo_devroom(order·tell)으로 Paseo 세션에 보낸 메시지(origin lead). 팀장이 무엇을 시켰는지 사용자가
+    /// 바로 볼 수 있게 접지 않고 "팀장 → Paseo" 이름을 단 말풍선이다(독립 검증 지적: 팀장 지시가 눈에 띄어야 한다).
+    case fromLead(seq: Int, text: String)
 
     var id: Int {
         switch self {
         case .message(let seq, _, _), .reasoning(let seq, _), .tools(let seq, _), .event(let seq, _, _), .card(let seq, _),
-             .lead(let seq, _, _), .paseo(let seq, _, _), .fromPaseoApp(let seq, _), .instruction(let seq, _): seq
+             .lead(let seq, _, _), .paseo(let seq, _, _), .fromPaseoApp(let seq, _), .instruction(let seq, _),
+             .fromLead(let seq, _): seq
         case .relay(let item): item.seq
         }
     }
@@ -61,7 +65,7 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
         switch self {
         case .message(let seq, _, let text), .reasoning(let seq, let text), .event(let seq, _, let text),
              .lead(let seq, _, let text), .paseo(let seq, _, let text),
-             .fromPaseoApp(let seq, let text), .instruction(let seq, let text):
+             .fromPaseoApp(let seq, let text), .instruction(let seq, let text), .fromLead(let seq, let text):
             "\(seq)|\(text.count)"
         case .relay(let item): "\(item.seq)|\(item.summary.count)"
         case .tools(let seq, let lines): "\(seq)|" + lines.map { $0.id + ($0.status ?? "") }.joined(separator: ",")
@@ -104,6 +108,8 @@ extension StudioWorkspaceModel {
                 // hejo·null은 그대로(일반 작업은 전문 말풍선, lead 작업은 접힌 Paseo 줄)다.
                 if kind == "user_message", item.origin == "paseo" {
                     rows.append(.fromPaseoApp(seq: item.seq, text: body))
+                } else if kind == "user_message", item.origin == "lead" {
+                    rows.append(.fromLead(seq: item.seq, text: body))
                 } else if kind == "user_message", item.origin == "workflow" {
                     rows.append(.instruction(seq: item.seq, text: body))
                 } else {
@@ -284,6 +290,9 @@ struct StudioPaseoRows: View {
             case .instruction(_, let text):
                 StudioPaseoFolded(actor: "user", text: text, title: StudioPaseoFolded.instructionHeading,
                                   identifier: "studio.paseo.instruction")
+            case .fromLead(_, let text):
+                StudioPaseoMessage(actor: "lead", text: text,
+                                   name: (job.lead?.displayName ?? "개발팀장") + StudioPaseoMessage.leadToPaseoSuffix)
             }
         }
     }
@@ -300,6 +309,8 @@ struct StudioPaseoMessage: View {
     @Environment(\.palette) private var palette
 
     static let paseoAppLabel = "Paseo 앱에서"
+    /// 팀장이 Paseo 세션에 보낸 메시지의 이름 뒤에 붙인다("개발팀장 → Paseo").
+    static let leadToPaseoSuffix = " → Paseo"
     /// VoiceOver가 읽는 출처. 말풍선 앞에서 읽힌다.
     static let paseoAppAccessibility = "Paseo 앱에서 보낸 메시지"
 

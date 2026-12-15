@@ -66,12 +66,15 @@ actor FakePushServer {
     var failingCheck = false
     var conflicts = [String]()
     var expiresIn: TimeInterval = 30
+    /// 만료 시각의 기준 시계. nil이면 실제 시각. 만료 시험은 모델과 같은 시계를 넣어 실제 경과 시간과 무관하게 한다.
+    var now: Date?
     /// 두 창이 같은 대기 승인을 받는 경우를 흉내 낸다.
     var sameApproval = false
 
     func configure(loseResponse: Bool? = nil, recheckState: String? = nil, changedTarget: Bool? = nil,
                    failingCheck: Bool? = nil, conflicts: [String]? = nil, expiresIn: TimeInterval? = nil,
-                   sameApproval: Bool? = nil) {
+                   now: Date? = nil, sameApproval: Bool? = nil) {
+        if let now { self.now = now }
         if let sameApproval { self.sameApproval = sameApproval }
         if let loseResponse { self.loseResponse = loseResponse }
         if let recheckState { self.recheckState = recheckState }
@@ -85,7 +88,7 @@ actor FakePushServer {
         prepares += 1
         if sameApproval, let first = pushes.first { return PushFixtures.prepared(first, job: job) }
         let push = PushFixtures.push(approval: "ap_\(prepares)", checks: [("unit", !failingCheck)], conflicts: conflicts,
-                                     expiresAt: Date().addingTimeInterval(expiresIn))
+                                     expiresAt: (now ?? Date()).addingTimeInterval(expiresIn))
         pushes.append(push)
         return PushFixtures.prepared(push, job: job)
     }

@@ -562,7 +562,8 @@ let pluginCases: [String: ExampleCase] = [
         #expect(status.job.isLead && status.job.lead?.profile == "devlead" && status.job.attention == "start", "status-lead: 팀장 작업")
         #expect(status.timeline.map(\.kind) == ["lead_message", "lead_message", "user_message", "card", "relay", "card",
                                                 "user_message", "relay"], "status-lead: 시각순 합친 타임라인")
-        #expect(status.timeline.map(\.origin) == [nil, nil, "hejo", nil, nil, nil, "paseo", nil], "status-lead: user_message 출처")
+        #expect(status.timeline.map(\.origin) == [nil, nil, "lead", nil, nil, nil, "paseo", nil], "status-lead: user_message 출처")
+        #expect(status.timeline[2].isFromLead, "status-lead: 팀장이 보낸 요청서")
         #expect(status.timeline[6].isFromPaseoApp && !status.timeline[2].isFromPaseoApp, "status-lead: Paseo 앱 직접 지시")
         return .model(status)
     },

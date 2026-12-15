@@ -252,9 +252,8 @@ private func near(_ a: CGFloat, _ b: CGFloat, _ tolerance: CGFloat = 1) -> Bool 
         #expect(rig.terminal.isVisible)                                                // 입력 직후 실제 창이 있다
         #expect(rig.pet.flow.isAnimating && rig.terminal.appearanceState.opacity < 1 && rig.terminal.appearanceState.scale < 1)
         #expect(rig.pet.panel.level.rawValue > rig.terminal.windowLevel.rawValue)      // 나타나는 동안에도 펫이 창 위다
-        rig.spin(0.05)
-        #expect(rig.terminal.panel.isKeyWindow)                                         // 다음 프레임에 키 창이 된다
-        #expect(rig.pet.flow.isAnimating)
+        // 키 창은 프로세스에 하나라 병렬로 도는 다른 실제 창 시험과 겨룬다. 고정 50ms 대신 키 창이 될 때까지(한도 2초) 기다린다.
+        #expect(rig.spin(until: { rig.terminal.panel.isKeyWindow }, timeout: 2))        // 곧 키 창이 된다
         rig.settle()
         #expect(!rig.pet.flow.isAnimating && rig.terminal.appearanceState.opacity == 1 && rig.terminal.appearanceState.scale == 1)
         #expect(rig.panel == rig.sprite.insetBy(dx: -12, dy: -12).integral)              // 1:1 붙기 배치

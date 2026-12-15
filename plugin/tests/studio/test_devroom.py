@@ -259,6 +259,18 @@ def test_results_hide_paths_urls_tokens_and_internal_ids():
         assert leak not in text
 
 
+def test_results_mask_paths_inside_text_and_keep_origin():
+    # 독립 검증 지적: 글 안에 섞인 작업 사본 밖 경로(worktree·홈)·주소도 가리고, 메시지 출처(origin)는 팀장에게 남긴다.
+    result = {"timeline": [{"kind": "user_message", "origin": "paseo",
+                            "text": "worktree /private/example/wt/tools/a.py 와 ~/work/b 를 봤고 https://example.com/x 참고"}],
+              "note": "tools/demo/a.py 그대로"}
+    body, _ = run({"op": "read"}, jobs=FakeJobs(result=result))
+    item = body["result"]["timeline"][0]
+    assert item["origin"] == "paseo"
+    assert item["text"] == "worktree … 와 … 를 봤고 … 참고"
+    assert body["result"]["note"] == "tools/demo/a.py 그대로"
+
+
 @pytest.mark.parametrize("status,code", [(403, "forbidden"), (404, "not_found"), (409, "conflict"), (422, "invalid_value"), (503, "studio_unavailable")])
 def test_service_errors_become_short_refusals_without_paths(status, code):
     error = ApiError(status, code, "/private/example/hejo.db 잠김", {"path": "/private/example", "job_id": JOB})

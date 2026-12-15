@@ -208,7 +208,7 @@ struct StudioWorkspaceLeadTests {
         #expect(rows.count == 8)
         #expect(rows[0] == .lead(seq: 1, actor: "user", text: "엑셀 파일을 분석하는 도구를 만들어 줘"))
         if case .lead(_, "lead", let text) = rows[1] { #expect(text.contains("단독개발을 추천")) } else { Issue.record("\(rows)") }
-        #expect(rows[2] == .paseo(seq: 3, actor: "user", text: "엑셀 분석 도구 요청서"))     // HEJO 발주서(origin hejo)는 접힌 줄
+        #expect(rows[2] == .fromLead(seq: 3, text: "엑셀 분석 도구 요청서"))     // 팀장이 보낸 요청서(origin lead)는 접지 않음
         if case .card(_, let card) = rows[3] { #expect(card.kind == "mode-picker") } else { Issue.record("\(rows)") }
         if case .relay(let item) = rows[4] { #expect(item.summary == "시작 카드가 도착했어요") } else { Issue.record("\(rows)") }
         if case .card(_, let card) = rows[5] { #expect(card.kind == "proposal") } else { Issue.record("\(rows)") }
@@ -217,7 +217,7 @@ struct StudioWorkspaceLeadTests {
         // 같은 기록을 v8 규칙으로 읽으면 팀장 대화·relay는 그리지 않고 Paseo 메시지는 전문 말풍선이다(바뀌지 않음).
         let v8 = StudioWorkspaceModel.paseoRows(status.timeline)
         #expect(v8.count == 4)
-        #expect(v8[0] == .message(seq: 3, actor: "user", text: "엑셀 분석 도구 요청서"))
+        #expect(v8[0] == .fromLead(seq: 3, text: "엑셀 분석 도구 요청서"))
         #expect(v8[3] == .fromPaseoApp(seq: 7, text: "시트 이름도 같이 보여 줘"))
     }
 
@@ -243,6 +243,19 @@ struct StudioWorkspaceLeadTests {
         #expect(StudioPaseoFolded.instructionHeading == "개발 흐름 자동 지시")
         #expect(StudioPaseoFolded.accessibility(title: StudioPaseoFolded.instructionHeading, expanded: false) == "개발 흐름 자동 지시 펼치기")
         #expect(StudioPaseoFolded.accessibility(title: nil, expanded: true) == "Paseo 메시지 접기")
+    }
+
+    /// 독립 검증 지적: 팀장이 Paseo에 보낸 메시지(origin lead)는 사용자가 바로 볼 수 있게 접지 않는다(두 작업 모두).
+    @Test func leadOriginMessagesAreShownUnfoldedAsLeadToPaseo() {
+        let items = [
+            Item(seq: 1, kind: "user_message", actor: "user", summary: "발주", text: "엑셀 도구 요청서", origin: "lead"),
+            Item(seq: 2, kind: "user_message", actor: "user", summary: "추가", text: "시험도 넣어 주세요", origin: "lead")
+        ]
+        let expected: [StudioChatRow] = [.fromLead(seq: 1, text: "엑셀 도구 요청서"), .fromLead(seq: 2, text: "시험도 넣어 주세요")]
+        #expect(StudioWorkspaceModel.leadRows(items) == expected)
+        #expect(StudioWorkspaceModel.paseoRows(items) == expected)
+        #expect(expected[1].id == 2 && expected[1].signature == "2|\("시험도 넣어 주세요".count)")
+        #expect(StudioPaseoMessage.leadToPaseoSuffix == " → Paseo")
     }
 
     @Test func leadRowsKeepToolGroupingAndDropBlankRelays() {

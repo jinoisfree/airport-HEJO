@@ -202,37 +202,74 @@ final class FakeGuest: @unchecked Sendable {
 }
 
 /// 시험에서 앱 역할: 헬퍼 통로의 앱 쪽 끝.
+/// 실제 앱(StudioJobRegistry.pumpUntilEnd)처럼 전용 스레드가 통로를 계속 비운다. 시험 본문이 다른 일을 기다리는 동안
+/// 관측 프레임(50ms마다)이 소켓 버퍼에 쌓이면 헬퍼의 관측 스레드가 쓰기에서 막혀 ack가 끊기고(observer_lost),
+/// 헬퍼 메인 액터도 같은 쓰기 잠금에서 멈춘다. 그래서 읽기를 시험 본문의 진행에 묶지 않는다.
 final class AppEnd: @unchecked Sendable {
     let fd: Int32
-    private var reader = StudioJobChannel.Reader()
+    private let lock = NSLock()
     private var queued: [StudioJobMessage] = []
-    private(set) var observed = 0
+    private var finished = false
+    private var closing = false
+    private var exited = false
+    private var observedCount = 0
 
     init(_ fd: Int32) {
         self.fd = fd
-        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, 4)
+        Thread.detachNewThread { [self] in drain() }
     }
+
+    var observed: Int { lock.withLock { observedCount } }
 
     func send(_ message: StudioJobMessage) throws {
         let frame = try StudioJobChannel.frame(message)
         _ = frame.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
     }
 
-    /// observed는 세기만 하고 건너뛴다.
-    func next(timeout: Duration = .seconds(10)) async throws -> StudioJobMessage {
-        let deadline = ContinuousClock.now + timeout
+    /// 앱이 사라진 것처럼 통로를 끊는다. 헬퍼는 바로 EOF를 본다. 기술자는 읽기 스레드와 이 호출 중 나중 쪽이 닫는다.
+    func close() {
+        lock.withLock {
+            guard !closing else { return }
+            closing = true
+            if exited { _ = Darwin.close(fd) } else { shutdown(fd, SHUT_RDWR) }
+        }
+    }
+
+    private func drain() {
+        var reader = StudioJobChannel.Reader()
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
-            while !queued.isEmpty {
-                let message = queued.removeFirst()
-                if message.kind == .observed { observed += 1; continue }
-                return message
-            }
-            guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
             let n = read(fd, &chunk, chunk.count)
-            if n > 0 { queued += try reader.append(Data(chunk[0..<n])) }
-            else if n == 0 { throw IsolationError.protocolViolation }
-            else { try await Task.sleep(for: .milliseconds(5)) }
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0, let messages = try? reader.append(Data(chunk[0..<n])) else { break }
+            lock.withLock {
+                for message in messages {
+                    if message.kind == .observed { observedCount += 1 } else { queued.append(message) }
+                }
+            }
+        }
+        lock.withLock {
+            finished = true
+            exited = true
+            if closing { _ = Darwin.close(fd) }
+        }
+    }
+
+    /// observed 외의 다음 메시지. 이미 받은 메시지는 제한 시간과 상관없이 먼저 돌려준다.
+    /// 제한 시간은 헬퍼가 멈췄을 때 시험이 끝나지 않는 것만 막는다. 전체 병렬 실행에서는 다른 묶음의 동기 렌더링이
+    /// 메인 액터(헬퍼 수명 루프가 도는 곳)를 수 초씩 잡으므로 시간 자체를 검증하지 않는다.
+    func next(timeout: Duration = .seconds(90)) async throws -> StudioJobMessage {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let (message, ended) = lock.withLock { () -> (StudioJobMessage?, Bool) in
+                queued.isEmpty ? (nil, finished) : (queued.removeFirst(), false)
+            }
+            if let message { return message }
+            if ended { throw IsolationError.protocolViolation }
+            guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
+            try await Task.sleep(for: .milliseconds(5))
         }
     }
 }
@@ -269,7 +306,7 @@ final class AppEnd: @unchecked Sendable {
 
     @Test func jobVMLifecycleSeedsThenResolvesCallerBeforeExecuting() async throws {
         let (host, app, backend, sockets, _) = try launch()
-        defer { close(app.fd); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
+        defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         try app.send(start("job-1"))
         #expect(try await app.next().kind == .ready)
         let path = try StudioJobSocket.path(job: "job-1", in: sockets)
@@ -332,7 +369,7 @@ final class AppEnd: @unchecked Sendable {
     /// 실행기가 돌려준 write 해시가 seed와 다르면 작업 소켓을 열지 않고 끝낸다.
     @Test func seedMismatchNeverOpensJobSocket() async throws {
         let (host, app, backend, sockets, _) = try launch()
-        defer { close(app.fd); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
+        defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         backend.guest.corruptWrite = "src/test_child.py"
         try app.send(start("job-5"))
         let ended = try await app.next()
@@ -347,7 +384,7 @@ final class AppEnd: @unchecked Sendable {
     /// 반출에 범위 밖 경로가 섞이면 앱에 보내지 않고 모델에는 guest_unavailable만 간다.
     @Test func exportOutsideScopeIsDropped() async throws {
         let (host, app, backend, sockets, _) = try launch()
-        defer { close(app.fd); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
+        defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         backend.guest.exportExtra = true
         try app.send(start("job-6"))
         #expect(try await app.next().kind == .ready)
@@ -364,7 +401,7 @@ final class AppEnd: @unchecked Sendable {
 
     @Test func observerSilenceRefusesBeforeReachingGuest() async throws {
         let (host, app, backend, sockets, _) = try launch(stale: .milliseconds(300))
-        defer { close(app.fd); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
+        defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         try app.send(start("job-2"))
         #expect(try await app.next().kind == .ready)
         backend.guest.pauseObserver()
@@ -390,10 +427,8 @@ final class AppEnd: @unchecked Sendable {
             backend.guest.injectViolation()
             let ended = try await app.next()
             #expect(ended.kind == .ended && ended.reason == "observer_violation")
-            close(app.fd)
-        } else {
-            close(app.fd)
         }
+        app.close()
         let reason = await host.value
         #expect(reason == (trigger == "violation" ? "observer_violation" : "app_gone"))
         #expect(!FileManager.default.fileExists(atPath: path))
@@ -408,13 +443,13 @@ final class AppEnd: @unchecked Sendable {
             if start.kind == .start {
                 // 겹치는 배정은 프레임으로도 만들 수 없다. 앱이 닫히면 게스트를 띄우지 않고 끝난다.
                 #expect(throws: StudioJobChannel.Failure.self) { try app.send(start) }
-                shutdown(app.fd, SHUT_RDWR)
+                app.close()
             } else {
                 try app.send(start)
             }
             let reason = await host.value
             #expect(reason == "bad_start" && backend.shutdowns == 0)
-            close(app.fd)  // 헬퍼 쪽 끝은 읽기 스레드가 끝날 때까지 닫지 않는다.
+            app.close()  // 헬퍼 쪽 끝은 읽기 스레드가 끝날 때까지 닫지 않는다.
             try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent())
         }
     }

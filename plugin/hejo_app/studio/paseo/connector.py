@@ -48,8 +48,10 @@ FLOW_METHODS = frozenset({
 })
 TEXT_CHARS = 20000
 # user_message 보낸 곳 판별(message_origin). HEJO 서버가 보내는 모든 메시지 id의 접두와 개발 흐름 플러그인의 표시.
-ORIGINS = ("hejo", "workflow", "paseo")
+ORIGINS = ("hejo", "lead", "workflow", "paseo")
 HEJO_MESSAGE_PREFIX = "hejo-"
+# 개발팀장이 hejo_devroom order·tell로 보낸 메시지 id 접두(HEJO 접두의 하위 이름공간).
+LEAD_MESSAGE_PREFIX = "hejo-lead-"
 WORKFLOW_MESSAGE_PREFIX = "role-workflow-"
 # role-workflow가 세션에 보내는 지시의 머리말(플러그인 소스 server/engine.ts·start-instructions.ts·general-mode.ts·
 # delivery-exits.ts에서 확인한 것만). 추적 전달은 본문 끝에 "\n전달 ID: <id>"를 붙인다.
@@ -779,10 +781,11 @@ def display_item(item: dict, seq: int, actor: str) -> dict:
 
 
 def message_origin(item: Any, actor: str = "user") -> str | None:
-    """user_message 기록 항목을 보낸 곳: hejo | workflow | paseo. 다른 항목은 None(사용자 지시 U13).
+    """user_message 기록 항목을 보낸 곳: hejo | lead | workflow | paseo. 다른 항목은 None(사용자 지시 U13).
 
     Paseo 기록은 보낸 곳을 남기지 않는다(0.21.1 실측: type, text, clientMessageId, messageId뿐). 그래서
-    (1) 메시지 id가 `hejo-`로 시작하면 HEJO가 보낸 것이다(서버의 모든 전송이 이 접두를 쓴다).
+    (1) 메시지 id가 `hejo-lead-`로 시작하면 개발팀장이 hejo_devroom(order·tell)으로 보낸 것(lead), 그 밖의
+        `hejo-`는 HEJO가 보낸 것이다(서버의 모든 전송이 이 접두를 쓴다).
     (2) 하위 에이전트 기록의 user_message는 상위 대화가 준 지시라 사람의 글이 아니므로 workflow로 둔다.
     (3) id가 `role-workflow-`로 시작하거나, 본문이 플러그인 지시의 정해진 머리말로 시작하거나, 본문에 플러그인 추적
         전달 표시("\n전달 ID: ")가 있으면 개발 흐름 플러그인의 자동 지시다(플러그인도 `작업 ID:` 머리말로 사람 글과 구분한다).
@@ -791,6 +794,8 @@ def message_origin(item: Any, actor: str = "user") -> str | None:
     if not isinstance(item, dict) or item.get("type") != "user_message":
         return None
     ids = [v for v in (item.get("clientMessageId"), item.get("messageId")) if isinstance(v, str)]
+    if any(v.startswith(LEAD_MESSAGE_PREFIX) for v in ids):
+        return "lead"
     if any(v.startswith(HEJO_MESSAGE_PREFIX) for v in ids):
         return "hejo"
     if actor == "child":
@@ -927,7 +932,11 @@ def _questions_of(perm: dict) -> list[dict]:
 
 
 def pending_of(agent: dict) -> list[dict]:
-    """에이전트 스냅숏의 pendingPermissions → 계약의 questions 항목."""
+    """에이전트 스냅숏의 pendingPermissions → 계약의 questions 항목.
+
+    요청에 그 요청을 일으킨 도구 호출 id(metadata.toolUseId, Claude 제공자)가 있으면 내부용 tool_use_id를 더한다.
+    기록(timeline)의 tool_call call_id와 같은 값이라 서버가 그 질문의 결과(답·닫기)를 기록에서 확인하는 데만 쓴다.
+    계약 출력(질문 목록 응답)에는 싣지 않는다(개발 작업 서비스가 flow.questions로 걸러 낸다)."""
     out = []
     for perm in agent.get("pendingPermissions") or []:
         if not isinstance(perm, dict) or not isinstance(perm.get("id"), str) or not perm["id"]:
@@ -935,8 +944,13 @@ def pending_of(agent: dict) -> list[dict]:
         kind = perm.get("kind") if perm.get("kind") in ("question", "tool", "plan", "mode", "other") else "other"
         perm = dict(perm, kind=kind)
         title = perm.get("title") if isinstance(perm.get("title"), str) and perm["title"].strip() else perm.get("name")
-        out.append({"id": perm["id"], "kind": kind, "title": _short(title or kind),
-                    "questions": _questions_of(perm), "actions": _actions_of(perm)})
+        item = {"id": perm["id"], "kind": kind, "title": _short(title or kind),
+                "questions": _questions_of(perm), "actions": _actions_of(perm)}
+        meta = perm.get("metadata")
+        tool_use = meta.get("toolUseId") if isinstance(meta, dict) else None
+        if isinstance(tool_use, str) and tool_use and len(tool_use) <= 512:
+            item["tool_use_id"] = tool_use
+        out.append(item)
     return out
 
 

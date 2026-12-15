@@ -30,9 +30,11 @@ struct StudioPushReviewTests {
     }
 
     @Test func expiryBlocksAndRequiresPrepare() async {
-        var clock = Date()
+        // 서버 대역과 모델이 같은 주입 시계를 쓴다. 실제 경과 시간(전체 병렬 실행의 부하)은 결과에 끼어들지 않는다.
+        // 승인 만료 표기(ISO8601)는 소수 초를 버리므로 정수 초에서 시작한다.
+        var clock = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         let server = FakePushServer()
-        await server.configure(expiresIn: 3600)
+        await server.configure(expiresIn: 3600, now: clock)
         let model = StudioPushReviewModel(job: PushFixtures.job(), client: FakePushClient(server: server), now: { clock })
         await model.prepare()
         #expect(model.canConfirm())
@@ -44,11 +46,11 @@ struct StudioPushReviewTests {
         #expect(await server.confirms.isEmpty)
         await model.prepare()
         #expect(model.push?.approvalID == "ap_2" && model.canConfirm())
-        // 서버 만료가 30초보다 이르면 서버 값을 따른다.
-        // 가짜 서버는 실제 시각 기준이고 모델 시계는 31초 앞서 있다. 서버 만료는 모델 기준 약 5초 뒤.
-        await server.configure(expiresIn: 36)
+        // 서버 만료가 30초보다 이르면 서버 값을 따른다(모델 자체 한도는 30초 뒤).
+        await server.configure(expiresIn: 5, now: clock)
         await model.prepare()
-        #expect(model.canConfirm() && model.remaining() <= 5)
+        #expect(model.canConfirm() && model.remaining() == 5)
+        #expect(model.canConfirm(at: clock + 4))
         clock += 6
         #expect(!model.canConfirm())
     }

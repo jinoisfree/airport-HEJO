@@ -28,10 +28,11 @@ import StudioIPC
         let client: Int32
         while true {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
+            // 먼저 받아 보고 기다릴 때만 시한을 본다(늦게 깨어나도 이미 온 연결은 받는다).
             let fd = accept(listener, nil, nil)
             if fd >= 0 { client = fd; break }
             guard errno == EAGAIN || errno == EINTR else { throw IsolationError.devices }
+            guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
             try await Task.sleep(for: .milliseconds(5))
         }
         defer { close(client) }

@@ -70,13 +70,16 @@ final class StudioConsentListener {
             var offset = 0
             while offset < buffer.count {
                 try Task.checkCancellation()
-                guard ContinuousClock.now < deadline else { throw StudioConsentError.unavailable }
+                // 먼저 주고받아 보고 기다릴 때만 시한을 본다(늦게 깨어나도 이미 온 바이트는 처리한다).
                 let n = buffer.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Int in
                     let start = bytes.baseAddress!.advanced(by: offset)
                     return writing ? write(fd, start, bytes.count - offset) : read(fd, start, bytes.count - offset)
                 }
                 if n > 0 { offset += n }
-                else if n < 0 && (errno == EAGAIN || errno == EINTR) { try await Task.sleep(for: .milliseconds(5)) }
+                else if n < 0 && (errno == EAGAIN || errno == EINTR) {
+                    guard ContinuousClock.now < deadline else { throw StudioConsentError.unavailable }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
                 else { throw StudioConsentError.unavailable }
             }
             return buffer

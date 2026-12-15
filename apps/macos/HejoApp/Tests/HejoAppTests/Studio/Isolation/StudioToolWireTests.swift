@@ -11,6 +11,9 @@ import Testing
     defer { try? FileManager.default.removeItem(at: base) }
     var pair = [Int32](repeating: -1, count: 2)
     try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    // 자식이 자기 alarm으로 먼저 끝나도 쓰기가 SIGPIPE로 시험 프로세스 전체를 죽이지 않게 한다.
+    var one: Int32 = 1
+    try #require(setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &one, 4) == 0)
     let host = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
     let peer = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
     let child = Process()
@@ -49,7 +52,8 @@ import Testing
         #expect(throws: (any Error).self) { try tool.checkedResult(Data(bad.utf8)) }
     }
     try host.write(contentsOf: result + Data([10]))
-    let deadline = ContinuousClock.now + .seconds(12)
+    // 멈춤 방지용 한도. 자식은 자기 alarm(10초)으로 먼저 끝나고 종료 코드로 결과를 알린다.
+    let deadline = ContinuousClock.now + .seconds(60)
     while child.isRunning {
         guard ContinuousClock.now < deadline else { throw IsolationError.timeout }
         try await Task.sleep(for: .milliseconds(10))

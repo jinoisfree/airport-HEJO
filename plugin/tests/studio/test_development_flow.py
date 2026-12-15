@@ -858,6 +858,162 @@ def test_external_push_needs_pushed_state(env, shape):
     assert shown["state"] != "completed" and shown["revision"] == job["revision"]
 
 
+class Counting(Native):
+    """flow_state를 세션마다 센다. broken 세션은 읽기에 실패한다."""
+
+    def __init__(self, repo):
+        super().__init__(repo)
+        self.reads = []
+        self.broken = set()
+
+    def flow_state(self, session):
+        self.reads.append(session)
+        if session in self.broken:
+            raise TimeoutError("down")
+        return super().flow_state(session)
+
+
+def test_tick_reflects_external_push_of_develop_jobs_once_with_cap(env):
+    """U13: 런타임 주기도 lead 아닌 paseo 작업의 바깥 푸시를 반영한다. 주기마다 오래 안 본 것부터 최대 3개, 한 번만."""
+    env.connector = Counting(env.repo)
+    service = env.service = env.make()                                # 대화 연결이 없어도 반영은 돈다
+    jobs = []
+    for i in range(5):
+        env.clock[0] += 1                                              # updated_at 순서를 정한다
+        jobs.append(create(env, request_id=f"req_tick_{i}"))
+    sessions = [stored_session(env, job) for job in jobs]
+    assert len(set(sessions)) == 5
+    env.connector.reads = []                                           # 생성 응답의 표시 읽기는 세지 않는다
+    assert service.tick() == 0
+    assert env.connector.reads == sessions[:3]                         # 한 번도 안 본 것은 updated_at 순
+    env.connector.reads = []
+    service.tick()
+    assert env.connector.reads == sessions[3:] + sessions[:1]          # 그다음은 가장 오래 안 본 것부터
+    env.connector.reads = []
+    status(env, jobs[2])                                               # 조회도 '본 것'이다
+    env.connector.reads = []
+    service.tick()
+    assert env.connector.reads == [sessions[1], sessions[3], sessions[4]]
+    # 바깥 푸시: 한 주기에 셋, 다음 주기에 나머지. 반영된 작업은 더 읽지 않는다.
+    head = git(env.repo, "rev-parse", "HEAD")
+    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
+    service.tick()
+    assert sum(stored(env, job)["state"] == "completed" for job in jobs) == 3
+    service.tick()
+    assert all(stored(env, job)["state"] == "completed" and stored(env, job)["revision"] == job["revision"] + 1
+               for job in jobs)
+    env.connector.reads = []
+    service.tick()
+    assert env.connector.reads == []
+    assert all(stored(env, job)["revision"] == job["revision"] + 1 for job in jobs)   # 한 번만 반영
+    assert env.connector.invokes == [] and env.pushes == []
+
+
+def test_tick_absorb_skips_locked_job_and_swallows_errors(env):
+    env.connector = Counting(env.repo)
+    service = env.service = env.make()
+    first, second = create(env, request_id="req_lock_1"), create(env, request_id="req_lock_2")
+    env.connector.broken.add(stored_session(env, first))               # 한 작업의 읽기 실패는 다른 작업을 막지 않는다
+    head = git(env.repo, "rev-parse", "HEAD")
+    env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed"), id=EXTERNAL_PUSH)
+    with service._lock("job", DEV.server_id, second["job_id"]):         # 명령이 작업을 쥐고 있다
+        assert service.tick() == 0                                     # 잠금을 기다리지 않고 끝난다
+        assert stored(env, second)["state"] != "completed" and stored(env, first)["state"] != "completed"
+    assert service._locks == {}                                        # 쓰는 쪽이 없으면 잠금 표에 남지 않는다
+    service.tick()
+    assert stored(env, second)["state"] == "completed" and stored(env, second)["revision"] == second["revision"] + 1
+    assert stored(env, first)["state"] != "completed"
+    env.connector.broken.clear()
+    service.tick()
+    assert stored(env, first)["state"] == "completed"
+
+
+def test_timeline_seq_stable_when_child_rows_leave_window(env):
+    """하위 에이전트 행이 조회 창에서 빠져도 같은 원본 항목의 seq는 조회마다 같다(작업별 순번표)."""
+    job = create(env)
+    parent = lambda seq, text: dict(seq=seq, kind="assistant_message", actor="parent", summary=text, text=text)
+    kid = lambda seq, second: dict(seq=seq, kind="tool_call", actor="child", summary="Read", call_id=f"c{seq}",
+                                   status="completed", at="2026-01-01T00:00:%02dZ" % second)
+    env.connector.items = [parent(1, "가"), kid(5, 1), kid(6, 2), parent(2, "나"), parent(3, "다")]
+    first = {i["text"]: i["seq"] for i in status(env, job)["timeline"] if i["text"]}
+    assert first["가"] == 2                                            # 이전과 같은 규칙으로 시작한다(원본 seq의 두 배)
+    env.connector.items = [parent(2, "나"), parent(3, "다"), parent(4, "라")]
+    again = status(env, job)["timeline"]
+    seqs = {i["text"]: i["seq"] for i in again if i["text"]}
+    assert seqs["나"] == first["나"] and seqs["다"] == first["다"]
+    assert seqs["라"] > seqs["다"] and [i["seq"] for i in again] == sorted({i["seq"] for i in again})
+    assert flows.timeline_keyed([kid(5, 1), kid(5, 2), kid(5, 2)], 100)[1][0] == "c5@2026-01-01T00:00:02Z"
+    assert flows.timeline_keyed([kid(5, 1), kid(5, 2), kid(5, 2)], 100)[2][0] == "c5@2026-01-01T00:00:02Z#2"
+
+
+def _locked_write(env):
+    """다른 저장소(같은 DB 파일의 일반 채팅 Store 등)의 쓰기. 쓰기 잠금을 기다리지 않는다."""
+    db = sqlite3.connect(env.service.db_path, timeout=0.05)
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS other_store (v INTEGER)")
+        db.execute("INSERT INTO other_store VALUES (1)")
+        db.commit()
+        return True
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        db.close()
+
+
+def test_external_reads_happen_outside_write_transaction(env):
+    """생성의 모델 목록, 푸시 준비·실행의 세션·흐름·git 검사 동안 다른 저장소가 같은 DB에 쓸 수 있다."""
+    seen = []
+    real_catalog, real_snapshot, real_state = env.connector.catalog, env.connector.snapshot, env.connector.flow_state
+    env.connector.catalog = lambda: (seen.append(("catalog", _locked_write(env))), real_catalog())[1]
+    job = create(env)
+    result = prepare(env, job)
+    env.connector.snapshot = lambda s: (seen.append(("snapshot", _locked_write(env))), real_snapshot(s))[1]
+    env.connector.flow_state = lambda s: (seen.append(("flow", _locked_write(env))), real_state(s))[1]
+    inspected = env.service.inspect
+    env.service.inspect = lambda *a, **k: (seen.append(("inspect", _locked_write(env))), inspected(*a, **k))[1]
+    body = push_body(result)
+    approve(env, body)
+    env.connector.replies["workflow.push-execute"] = executed(env)
+    assert env.service.push(DEV, body)["push"]["state"] == "pushed"
+    assert {name for name, _ in seen} >= {"catalog", "snapshot", "flow", "inspect"}
+    assert all(ok for _, ok in seen), seen
+
+
+@pytest.mark.parametrize("value", [["job"], {"x": 1}, 7])
+def test_non_string_job_id_is_422_before_lock(env, value):
+    job = create(env)
+    for command in ("message", "prepare_push", "recheck", "cancel"):
+        body = dict(command=command, request_id="req_bad", job_id=value, revision=job["revision"], text="x")
+        if command in ("prepare_push", "recheck"):
+            body.pop("text")
+        denied(422, env.service.command, DEV, body)
+    denied(404, env.service.command, DEV, dict(command="cancel", request_id="r", job_id="job_missing", revision=0))
+    assert env.service._locks == {}                                    # 없는 작업의 잠금도 남지 않는다
+
+
+def test_external_push_to_other_target_is_not_reflected(env, tmp_path):
+    job = create(env)
+    head = git(env.repo, "rev-parse", "HEAD")
+    other = tmp_path / "other"
+    other.mkdir()
+    shapes = [[dict(repository=str(other), remote="origin", branch="main", commit=head)],
+              [dict(repository=str(env.repo), remote="origin", branch="dev", commit=head)],
+              [dict(repository=str(env.repo), remote="origin", branch="main", commit=head)] * 2]
+    for targets in shapes:
+        env.connector.raw["managedPush"] = dict(managed(env, head, state="pushed", targets=targets), id=EXTERNAL_PUSH)
+        assert status(env, job)["job"]["state"] != "completed"
+        env.service.tick()
+        assert stored(env, job)["state"] != "completed"
+
+
+def stored_session(env, job):
+    db = sqlite3.connect(env.service.db_path)
+    try:
+        return db.execute("SELECT session FROM studio_jobs WHERE job_id=?", (job["job_id"],)).fetchone()[0]
+    finally:
+        db.close()
+
+
 def test_own_unknown_push_stays_on_recheck_path(env):
     """HEJO가 실행해 결과가 불명인 같은 푸시(id)는 바깥 푸시로 반영하지 않고 recheck로만 확인한다."""
     job = create(env)

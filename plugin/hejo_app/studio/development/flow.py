@@ -243,14 +243,35 @@ def timeline(items, limit: int) -> list[dict]:
     """연결부 항목 → 계약 timeline 항목(seq, kind, actor, summary, call_id, status, text, card, at, origin).
 
     순번: 원본 seq의 두 배를 쓰고 상태 블록에서 뗀 report 카드는 바로 뒤 홀수(2n+1)를 쓴다. 원본 순번이 겹치거나
-    거꾸로면(하위 에이전트 기록 등) 직전 값 + 1로 올려 한 응답 안에서 항상 유일·증가한다. 같은 원본은 다음 조회에서도
-    같은 값이라 앱의 "이 순번 뒤" 비교가 유지된다. at은 연결부 항목의 at(Paseo 기록 시각)을 맞춘 값, 없으면 null이다.
+    거꾸로면(하위 에이전트 기록 등) 직전 값 + 1로 올려 한 응답 안에서 항상 유일·증가한다. 이 값은 조회 창(최근 N개)에
+    따라 달라질 수 있으므로 조회마다 같아야 하는 곳(작업 타임라인 순번표, 진행 알림 키)은 timeline_keyed의 원본 키를
+    쓴다. at은 연결부 항목의 at(Paseo 기록 시각)을 맞춘 값, 없으면 null이다.
     """
-    result: list[dict] = []
+    return [item for _, item in timeline_keyed(items, limit)]
+
+
+def source_key(item: dict) -> str:
+    """연결부 항목의 원본 키(조회 창과 무관). 상위 세션 행은 원본 seq, 하위 에이전트 행은 원본 seq와 기록 시각이다
+    (하위 에이전트마다 seq가 따로 1부터 늘어 seq만으로는 겹친다. 연결부는 하위 에이전트 id를 싣지 않는다)."""
+    if item.get("actor") == "child":
+        at = item.get("at") if isinstance(item.get("at"), str) else ""
+        return f"c{item['seq']}@{at}"
+    return f"p{item['seq']}"
+
+
+def timeline_keyed(items, limit: int) -> list[tuple[str, dict]]:
+    """timeline과 같은 항목에 원본 키를 붙인 (키, 항목) 목록. 같은 원본 키가 겹치면 두 번째부터 "#n"을 붙인다.
+    report 카드의 키는 그 assistant_message 키 + "/report"다."""
+    result: list[tuple[str, dict]] = []
+    counts: dict[str, int] = {}
     last = 0
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or type(item.get("seq")) is not int:
             continue
+        key = source_key(item)
+        counts[key] = counts.get(key, 0) + 1
+        if counts[key] > 1:
+            key = f"{key}#{counts[key]}"
         seq = max(item["seq"] * 2, last + 1)
         kind = str(item.get("kind") or "")
         actor = item.get("actor") if item.get("actor") in ("user", "parent", "child") else "parent"
@@ -259,8 +280,8 @@ def timeline(items, limit: int) -> list[dict]:
         at = stamp(item.get("at"))
         if kind == "plugin":
             shown = card(item, seq)
-            result.append(dict(seq=seq, kind="card", actor=actor, summary=shown["kind"], call_id=None, status=None,
-                               text=None, card=shown, at=at, origin=None))
+            result.append((key, dict(seq=seq, kind="card", actor=actor, summary=shown["kind"], call_id=None,
+                                     status=None, text=None, card=shown, at=at, origin=None)))
             last = seq
             continue
         text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
@@ -271,15 +292,16 @@ def timeline(items, limit: int) -> list[dict]:
             stripped, found = report(text)
             if found is not None:
                 text, brief = stripped, summary(stripped, limit)
-        result.append(dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
-                           text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at,
-                           origin=origin(item, kind, actor, text)))
+        result.append((key, dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
+                                 text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at,
+                                 origin=origin(item, kind, actor, text))))
         last = seq
         if found is not None:
             last = seq + 1
-            result.append(dict(seq=last, kind="card", actor=actor, summary="report", call_id=None, status=None,
-                               text=None, card={"kind": "report", "id": f"report_{last}", "data": found}, at=at,
-                               origin=None))
+            result.append((key + "/report",
+                           dict(seq=last, kind="card", actor=actor, summary="report", call_id=None, status=None,
+                                text=None, card={"kind": "report", "id": f"report_{last}", "data": found}, at=at,
+                                origin=None)))
     return result
 
 

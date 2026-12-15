@@ -125,15 +125,20 @@ def attention(flow: dict | None, raw: dict | None, questions: list, state: str, 
     return None
 
 
+def _follow_waiting(follow) -> bool:
+    return bool(follow) and follow["stage"] not in _FOLLOW_UP_ENDED and (
+        follow["stage"] in _FOLLOW_UP_ASKING or follow["waiting"])
+
+
+def _plan_waiting(review) -> bool:
+    return bool(review) and review.get("stage") == "limit"
+
+
 def review_pending(flow: dict | None) -> bool:
     """계획·후속 검토 선택을 기다리는지(대기 질문과 무관하게). attention의 review 조건과 같다."""
     if flow is None:
         return False
-    follow = flow.get("follow_up")
-    if follow and follow["stage"] not in _FOLLOW_UP_ENDED and (follow["stage"] in _FOLLOW_UP_ASKING or follow["waiting"]):
-        return True
-    review = flow.get("plan_review")
-    return bool(review and review.get("stage") == "limit")
+    return _follow_waiting(flow.get("follow_up")) or _plan_waiting(flow.get("plan_review"))
 
 
 def review_mark(flow: dict) -> str:
@@ -161,6 +166,138 @@ def direct_relay(text: str) -> str:
     return relay_text("Paseo 앱에서 직접 지시했어요",
                       "사용자가 Paseo 앱에서 개발 세션에 직접 지시했어요. 내용을 확인해 주고 이어서 진행 상황을 설명하세요.\n"
                       f"지시 내용:\n{body}")
+
+
+# HEJO 명령 없이 풀린 대기 질문·검토 대기의 알림. 사용자가 Paseo 앱에서 했다는 근거가 확인될 때만 "Paseo 앱에서 …"라고
+# 쓰고, 아니면(만료·중단·거절·흐름의 자동 진행일 수 있으면) 중립 문구로 알린다. 사건 키는 같다(한 번만 보낸다).
+ANSWERED_HEADLINE = "Paseo 앱에서 질문에 답했어요"
+QUESTION_CLOSED_HEADLINE = "질문이 닫혔어요"
+REVIEW_CHOSEN_HEADLINE = "Paseo 앱에서 검토를 골랐어요"
+REVIEW_MOVED_HEADLINE = "검토 단계가 넘어갔어요"
+
+
+def answered_relay(answered: bool) -> str:
+    if answered:
+        return relay_text(ANSWERED_HEADLINE, "사용자가 Paseo 앱에서 대기 질문에 직접 답했어요. status·read로 이어진 "
+                                             "진행을 확인해 사용자에게 설명하세요.")
+    return relay_text(QUESTION_CLOSED_HEADLINE,
+                      "Paseo가 기다리던 질문이 HEJO 밖에서 닫혔어요. 답했는지, 만료·중단·거절로 닫혔는지는 확인되지 "
+                      "않았어요. 답했는지는 Paseo 앱에서 확인해 달라고 사용자에게 안내하고, status·read로 이어진 진행을 "
+                      "확인하세요.")
+
+
+def review_relay(chosen: bool) -> str:
+    if chosen:
+        return relay_text(REVIEW_CHOSEN_HEADLINE, "사용자가 Paseo 앱에서 검토 선택을 직접 처리했어요. status·read로 "
+                                                  "이어진 진행을 확인해 사용자에게 설명하세요.")
+    return relay_text(REVIEW_MOVED_HEADLINE,
+                      "기다리던 검토 선택이 HEJO 밖에서 풀렸어요. 사용자가 Paseo 앱에서 골랐는지 개발 흐름이 스스로 "
+                      "넘어갔는지는 확인되지 않았어요. status·read로 이어진 진행을 확인해 사용자에게 설명하세요.")
+
+
+# ---- 대기 질문: 기록의 도구 호출 결과로 판별 ----
+# Paseo의 대기 요청(pendingPermissions)은 도구 호출 하나가 사용자 응답을 기다리는 것이다. 연결부가 대기 질문에 내부용
+# tool_use_id(요청의 metadata.toolUseId)를 실어 주면 그 id로 정확히 짝짓는다(jobs). 없을 때만(다른 제공자 등) 대기 중에
+# 기록(timeline)에서 실행 중인 도구 호출이 하나로 정해지면 짝을 지어 둔다(question_binds). 답(allow + answers)이면 그 호출이 completed로 끝나고, 닫기·거절(deny)은 failed, 중단은 canceled다.
+QUESTION_TOOLS = ("AskUserQuestion",)
+
+
+def question_binds(questions: list, items: list) -> dict:
+    """대기 질문 id → 그 질문이 기다리게 한 도구 호출 id. 하나로 정해지지 않으면 넣지 않는다."""
+    running = [i for i in items if i.get("kind") == "tool_call" and i.get("status") == "running"
+               and isinstance(i.get("call_id"), str) and i["call_id"]]
+    found: dict = {}
+    asks = [i for i in running if i.get("summary") in QUESTION_TOOLS]
+    forms = [q for q in questions if q.get("kind") == "question"]
+    if len(forms) == 1 and len(asks) == 1:
+        found[forms[0]["id"]] = asks[0]["call_id"]
+    if len(questions) == 1 and len(running) == 1:
+        found.setdefault(questions[0]["id"], running[0]["call_id"])
+    return found
+
+
+def question_outcome(call_id, items: list) -> bool | None:
+    """사라진 대기 질문이 실제로 답해졌는지. True 답함(호출 completed), False 확인 안 됨, None 아직 끝나지 않음."""
+    if not isinstance(call_id, str) or not call_id:
+        return False
+    found = [i for i in items if i.get("kind") == "tool_call" and i.get("call_id") == call_id]
+    if not found:
+        return False
+    state = found[-1].get("status")
+    if state == "running":
+        return None
+    return state == "completed"
+
+
+# ---- 검토 대기: 흐름 상태로 판별(role-workflow 소스 근거는 각 줄) ----
+# 후속 검토 act()의 cancel·reject만 이 사유 문장과 그 단계를 쓴다(server/follow-up.ts act). 다른 만료
+# (implementation-retirement.ts expireReviewedFollowUp)는 다른 사유다.
+_FOLLOW_UP_USER_ENDS = {"canceled": "사용자가 후속 검토를 취소했습니다.",
+                        "expired": "사용자가 범위를 벗어난 후속 계획을 거절했습니다."}
+_FOLLOW_UP_PASSED = ("passed", "delivered")
+# 계획 검증 한도에서 사용자가 고른 '검증 없이 계속'·'검증 건너뛰기'의 사유(server/engine.ts selectPlanReview,
+# server/plan-review.ts skip). 자동 복구(continueUnverified)는 "검증 담당을 쓸 수 없어 …"다.
+_PLAN_USER_REASON = re.compile(r"사용자가 검증 (?:없이 계속을|건너뛰기를) 골랐습니다")
+
+
+def review_snapshot(flow: dict | None) -> dict | None:
+    """검토 대기 중인 흐름의 판별용 사본(후속 검토·계획 검증 중 기다리는 쪽만). 대기가 아니면 None."""
+    if flow is None:
+        return None
+    snap = {}
+    follow, review = flow.get("follow_up"), flow.get("plan_review")
+    if _follow_waiting(follow):
+        snap["follow"] = {k: follow[k] for k in ("generation", "stage", "hash", "round", "max_rounds")}
+    if _plan_waiting(review):
+        snap["plan"] = {k: review.get(k) for k in ("stage", "round", "max_rounds")}
+    return snap or None
+
+
+def _follow_by_user(before: dict, now) -> bool:
+    if not now or now["generation"] != before.get("generation"):
+        return False
+    if _FOLLOW_UP_USER_ENDS.get(now["stage"]) == now["reason"]:
+        return True                                    # 사용자 취소·범위 거절
+    if not before.get("hash") or now["hash"] != before["hash"]:
+        return False                                   # 계획 담당이 새 버전을 냈다(자동 재검토)
+    if before.get("stage") == "scope":
+        # 범위 승인 대기는 approve(사용자)로만 같은 버전이 passed·delivered가 된다.
+        return now["stage"] in _FOLLOW_UP_PASSED
+    if before.get("stage") == "limit":
+        # 한도 대기에는 검증 담당 대기가 없어 자동 복구(renewOrSkip)가 닿지 않는다. 같은 버전이 넘어가면 skip(사용자),
+        # 한도가 늘었으면 extra·renew(사용자)다.
+        before_max = before.get("max_rounds")
+        return now["stage"] in _FOLLOW_UP_PASSED or (
+            now["stage"] != "limit" and type(before_max) is int and now["max_rounds"] > before_max)
+    return False                                       # blocked·응답 대기: 재시도·자동 복구와 구별되지 않는다
+
+
+def _plan_by_user(before: dict, now, raw) -> bool:
+    if not now:
+        return False
+    if now.get("stage") == "unverified_approved" or now.get("outcome") == "unverified_approved":
+        original = raw.get("planReview") if isinstance(raw, dict) else None
+        if not isinstance(original, dict):
+            return False
+        reason = original.get("unverifiedReason")
+        if reason is None or reason == "":
+            # 사유 없는 unverified_approved는 사용자의 구현 승인(selectExecutor unverified)뿐이다(engine.ts approveExecutor).
+            return True
+        return isinstance(reason, str) and bool(_PLAN_USER_REASON.search(reason))
+    before_max = before.get("max_rounds")
+    # 검증 1회 더·새 검증 대화(사용자)만 한도를 늘린다(plan-review.ts choose). 새 계획 제출은 늘리지 않는다.
+    return (now.get("stage") != "limit" and type(before_max) is int and type(now.get("max_rounds")) is int
+            and now["max_rounds"] > before_max)
+
+
+def review_by_user(before, flow: dict | None, raw) -> bool:
+    """풀린 검토 대기(before = review_snapshot)가 사용자 선택으로 풀렸다고 흐름 상태로 드러나는지."""
+    if not isinstance(before, dict) or flow is None:
+        return False
+    follow, plan = before.get("follow"), before.get("plan")
+    if isinstance(follow, dict) and _follow_by_user(follow, flow.get("follow_up")):
+        return True
+    return isinstance(plan, dict) and _plan_by_user(plan, flow.get("plan_review"), raw)
 
 
 # ---- 추천·제안 검사(틀리면 None: 서비스가 422로 닫는다) ----
@@ -259,12 +396,14 @@ _NEXT = "#"
 _KEEP = 4000
 
 
-def merge(entries: list[tuple[str, dict]], seqmap: dict) -> tuple[list[dict], dict, bool]:
+def merge(entries: list[tuple[str, dict]], seqmap: dict, *, prefer: bool = False) -> tuple[list[dict], dict, bool]:
     """여러 원본 항목을 한 타임라인으로 합친다. (항목, 새 순번표, 순번표가 바뀌었는지).
 
     순번은 작업마다 저장하는 순번표(원본 키 → seq)로 정한다. 처음 보는 항목은 그 조회에서 시각순(같으면 팀장 대화 →
     Paseo → 제안, 원본 순서)으로 지금까지의 가장 큰 순번 뒤에 붙는다. 그래서 seq는 응답 안에서 유일·증가하고 다음
     조회에서도 같은 항목은 같은 값이며, 응답은 seq 순(= 처음 본 순서이자 대개 시각순)이다.
+    prefer면(작업 하나의 Paseo 기록만, 이미 기록 순서일 때) 처음 보는 항목을 받은 순서대로 붙이고, 그 항목의 seq가
+    다음 순번보다 크면 그 값을 쓴다.
     """
     table = dict(seqmap) if isinstance(seqmap, dict) else {}
     nxt = table.get(_NEXT) if type(table.get(_NEXT)) is int else 0
@@ -276,8 +415,10 @@ def merge(entries: list[tuple[str, dict]], seqmap: dict) -> tuple[list[dict], di
         seconds = flows.instant(item.get("at"))
         return (seconds is None, seconds or 0.0, _RANK.get(key[:1], 9), index)
 
-    for _, key, _ in sorted(fresh, key=order):
+    for _, key, item in (fresh if prefer else sorted(fresh, key=order)):
         nxt += 1
+        if prefer and type(item.get("seq")) is int and item["seq"] > nxt:
+            nxt = item["seq"]
         table[key] = nxt
     table[_NEXT] = nxt
     present = {key for key, _ in entries}

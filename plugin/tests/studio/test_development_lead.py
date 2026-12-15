@@ -425,9 +425,54 @@ def test_lead_order_retries_same_body_after_lost_connection(env):
 
     env.connector.ensure_native_session = flaky
     denied(503, order, env, job)
-    denied(409, order, env, job, brief="다른 요청서")                 # 끊긴 발주는 같은 값으로만 다시
-    order(env, job)
+    # 세션 생성이 실패하면 발주 지문을 되돌린다: 고친 요청서로 다시 발주할 수 있다(같은 생성 키·같은 메시지 id).
+    order(env, job, brief="고친 요청서")
     assert calls[0] == calls[1] and status(env, job)["job"]["session"] == "ses_example_1"
+    assert len(env.connector.native) == 1 and env.connector.native[0]["prompt"] == "고친 요청서"
+    denied(409, order, env, job, brief="또 다른 요청서")               # 세션이 생긴 뒤에는 두 번째 발주가 409
+
+
+def test_lead_order_lost_response_reuses_created_session(env):
+    """세션은 만들어졌는데 응답이 끊긴 경우: 다시 발주하면 같은 생성 키로 그 세션을 찾는다(새 세션 없음)."""
+    designate(env)
+    job = create(env)
+    real = env.connector.ensure_native_session
+    keys = []
+
+    def lost(request_id, **kwargs):
+        keys.append(request_id)
+        result = real(request_id, **kwargs)
+        if len(keys) == 1:
+            raise ConnectionError("lost after create")
+        return result
+
+    env.connector.ensure_native_session = lost
+    denied(503, order, env, job)
+    assert status(env, job)["job"]["session"] is None
+    order(env, job, brief="고친 요청서")
+    assert keys[0] == keys[1] == job["request_id"]
+    assert status(env, job)["job"]["session"] == "ses_example_1"
+
+
+def test_lead_paused_refuses_paseo_sends_but_talks_to_lead(env):
+    designate(env)
+    job = create(env)
+    order(env, job)
+    env.connector.status = "running"
+    paused = run(env, status(env, job)["job"], "pause", "req_pause")["job"]
+    assert paused["state"] == "paused"
+    denied(409, run, env, paused, "message", "req_m1", text="Paseo에 직접", to="paseo")
+    denied(409, env.service.lead_tell, job["job_id"], "계속해 주세요", "k1")
+    sent = len(env.connector.sent)
+    run(env, paused, "message", "req_m2", text="팀장님 상황 알려 주세요")            # 팀장에게는 보낸다
+    assert len(env.connector.sent) == sent
+    env.connector.status = "idle"
+    resumed = run(env, status(env, job)["job"], "resume", "req_resume")["job"]
+    env.service.lead_tell(job["job_id"], "계속해 주세요", "k1")
+    [(_, text, message_id)] = env.connector.sent[sent:]
+    assert text == "계속해 주세요" and message_id.startswith("hejo-lead-")
+    env.service.lead_tell(job["job_id"], "계속해 주세요", "k1")                    # 같은 key는 같은 id
+    assert env.connector.sent[-1][2] == message_id and resumed["state"] != "paused"
 
 
 def test_lead_status_read_tell(env):
@@ -537,9 +582,11 @@ def test_merged_timeline_matches_example_and_is_stable(env):
     job = create(env)                                                  # 첫 전달: 00:00:00
     env.chat.add("topic_1", "agent", STATUS_LEAD["timeline"][1]["text"], at="2026-01-01T00:00:01Z", profile=LEAD)
     order(env, job)
+    # 팀장의 발주(order) 첫 요청은 hejo-lead- 메시지 id라 연결부가 origin lead로 판별한다.
+    assert env.connector.native[0]["message_id"].startswith("hejo-lead-")
     env.connector.items = [
         dict(seq=1, kind="user_message", actor="user", summary="엑셀 분석 도구 요청서", call_id=None, status=None,
-             text="엑셀 분석 도구 요청서", at="2026-01-01T00:00:02Z", origin="hejo"),
+             text="엑셀 분석 도구 요청서", at="2026-01-01T00:00:02Z", origin="lead"),
         dict(seq=2, kind="plugin", actor="parent", summary="", call_id=None, status=None, text=None,
              plugin_id="role-workflow", plugin_kind="mode-picker", plugin_item_id="card_example_1",
              data={"workflowId": WORKFLOW}, at="2026-01-01T00:00:03.400Z"),
@@ -738,6 +785,12 @@ def said(seq, text, second, origin="paseo", actor="user"):
                 at=stamp(second), origin=origin)
 
 
+def asked(seq, call_id, state, second=30, name="AskUserQuestion"):
+    """연결부 timeline 항목(tool_call). summary는 도구 이름, status는 running·completed·failed·canceled다."""
+    return dict(seq=seq, kind="tool_call", actor="parent", summary=name, call_id=call_id, status=state, text=None,
+                at=stamp(second), origin=None)
+
+
 def ordered(env):
     designate(env)
     env.clock[0] = T0 + 10                                             # 발주 시각 00:00:10
@@ -809,9 +862,12 @@ def test_question_answered_in_paseo_app_vs_hejo(env):
     env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
     run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
     env.connector.pending = [question("q1")]
+    env.connector.items = [asked(5, "toolu_1", "running")]             # 질문이 기다리게 한 도구 호출
     service.tick()
     assert len(titled(env, "Paseo가 질문했어요")) == 1
     env.connector.pending = []                                           # Paseo 앱에서 답했다
+    assert service.tick() == 0                                           # 도구 호출이 아직 끝나지 않았으면 기다린다
+    env.connector.items = [asked(5, "toolu_1", "completed")]
     service.tick()
     assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
     assert service.tick() == 0 and env.make().tick() == 0
@@ -837,6 +893,52 @@ def test_question_answered_in_paseo_app_vs_hejo(env):
     env.connector.status = "idle"
     service.tick()
     assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+    assert titled(env, "질문이 닫혔어요") == []
+
+
+def test_question_closed_without_confirmed_answer_is_neutral(env):
+    """만료·중단·거절(닫기)로 사라진 질문, 도구 호출을 하나로 짝짓지 못한 질문은 답했다고 하지 않는다."""
+    job = ordered(env)
+    service = env.service
+    question = lambda qid: dict(id=qid, kind="question", title="형식", actions=[], questions=[
+        dict(question="출력 형식은?", options=[dict(label="표")])])
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    # 닫기(거절)·중단: 짝지은 호출이 failed·canceled로 끝났다.
+    for qid, call, end in (("q1", "toolu_1", "failed"), ("q2", "toolu_2", "canceled")):
+        env.connector.pending = [question(qid)]
+        env.connector.items = [asked(5, call, "running")]
+        service.tick()
+        env.connector.pending = []
+        env.connector.items = [asked(5, call, end)]
+        service.tick()
+    # 짝짓지 못함: 실행 중인 도구 호출이 둘이라 어느 것이 질문인지 모른다(뒤에 completed가 돼도 답이라 하지 않는다).
+    env.connector.pending = [dict(question("q3"), kind="tool", title="Run git push")]
+    env.connector.items = [asked(6, "toolu_3", "running", name="Bash"), asked(7, "toolu_4", "running", name="Read")]
+    service.tick()
+    env.connector.pending = []
+    env.connector.items = [asked(6, "toolu_3", "completed", name="Bash"), asked(7, "toolu_4", "completed", name="Read")]
+    service.tick()
+    # 기록에서 짝지은 호출이 사라졌다.
+    env.connector.pending = [question("q4")]
+    env.connector.items = [asked(8, "toolu_5", "running")]
+    service.tick()
+    env.connector.pending, env.connector.items = [], []
+    service.tick()
+    closed = titled(env, "질문이 닫혔어요")
+    assert len(closed) == 4 and all("Paseo 앱에서 확인" in r for r in closed)
+    assert titled(env, "Paseo 앱에서 질문에 답했어요") == []
+    assert service.tick() == 0 and env.make().tick() == 0
+    stored = json.loads(_decisions(env, job))
+    assert {k: v["call"] for k, v in stored["calls"].items()} == {"q1": "toolu_1", "q2": "toolu_2", "q4": "toolu_5"}
+
+
+def _decisions(env, job):
+    db = __import__("sqlite3").connect(env.service.db_path)
+    try:
+        return db.execute("SELECT decisions FROM studio_jobs WHERE job_id=?", (job["job_id"],)).fetchone()[0]
+    finally:
+        db.close()
 
 
 def test_review_chosen_in_paseo_app_vs_hejo(env):
@@ -849,7 +951,8 @@ def test_review_chosen_in_paseo_app_vs_hejo(env):
                                  followUp=waiting(1))
     service.tick()
     assert len(titled(env, "검토 선택을 기다려요")) == 1
-    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", waiting=False)   # Paseo 앱에서 골랐다
+    # 범위 승인 대기의 같은 버전이 전달됐다: approve(사용자)로만 그렇게 된다.
+    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", hash="h1", waiting=False)
     service.tick()
     assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == 1
     assert service.tick() == 0 and env.make().tick() == 0
@@ -858,9 +961,117 @@ def test_review_chosen_in_paseo_app_vs_hejo(env):
     assert len(titled(env, "검토 선택을 기다려요")) == 2
     job = status(env, job)["job"]
     run(env, job, "flow", "req_follow", action="follow_up", input={"generation": 1, "action": "skip"})
-    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", waiting=False)
+    env.connector.raw["followUp"] = dict(generation=1, stage="delivered", hash="h2", waiting=False)
     service.tick()
     assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == 1
+    assert titled(env, "검토 단계가 넘어갔어요") == []
+
+
+FOLLOW = dict(generation=1, round=1, maxRounds=3, reason="", action="", waiting=False)
+
+
+@pytest.mark.parametrize("before, after, chosen", [
+    # 후속 검토(role-workflow server/follow-up.ts)
+    (dict(FOLLOW, stage="scope", hash="h1"), dict(FOLLOW, stage="passed", hash="h1"), True),        # approve
+    (dict(FOLLOW, stage="scope", hash="h1"),
+     dict(FOLLOW, stage="expired", hash="h1", reason="사용자가 범위를 벗어난 후속 계획을 거절했습니다."), True),   # reject
+    (dict(FOLLOW, stage="blocked", hash="h1", reason="검증 담당 응답 실패", waiting=True),
+     dict(FOLLOW, stage="canceled", hash="h1", reason="사용자가 후속 검토를 취소했습니다."), True),         # cancel
+    (dict(FOLLOW, stage="limit", round=3, hash="h1"), dict(FOLLOW, stage="passed", round=3, hash="h1"), True),  # skip
+    (dict(FOLLOW, stage="limit", round=3, hash="h1"),
+     dict(FOLLOW, stage="saved", round=3, maxRounds=4, hash="h1"), True),                                 # extra·renew
+    (dict(FOLLOW, stage="limit", round=3, hash="h1"), dict(FOLLOW, stage="saved", round=3, hash="h2"), False),  # 새 버전
+    (dict(FOLLOW, stage="blocked", hash="h1", reason="검증 담당 응답 실패", waiting=True),
+     dict(FOLLOW, stage="saved", hash="h1"), False),                     # 재시도와 자동 복구(renewOrSkip)는 구별 못 함
+    (dict(FOLLOW, stage="blocked", hash="h1", reason="검증 담당 응답 실패", waiting=True),
+     dict(FOLLOW, stage="passed", hash="h1"), False),                    # 검증 없이 전달: 자동(C-5)일 수 있다
+    (dict(FOLLOW, stage="scope", hash="h1"),
+     dict(FOLLOW, stage="expired", hash="h1", reason="검증된 결과의 인계를 종료해 미전달 후속 계획을 만료했습니다."), False),
+    (dict(FOLLOW, stage="scope", hash="h1"), dict(FOLLOW, generation=2, stage="saved", hash="h1"), False),
+])
+def test_follow_up_review_user_choice_vs_automatic(env, before, after, chosen):
+    job = ordered(env)
+    service = env.service
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute", followUp=before)
+    service.tick()
+    assert len(titled(env, "검토 선택을 기다려요")) == 1
+    env.connector.raw["followUp"] = after
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == (1 if chosen else 0)
+    assert len(titled(env, "검토 단계가 넘어갔어요")) == (0 if chosen else 1)
+    assert service.tick() == 0 and env.make().tick() == 0
+
+
+PLAN_LIMIT = dict(stage="limit", round=3, maxRounds=3, verdict=None, outcome=None, error="")
+
+
+@pytest.mark.parametrize("after, chosen", [
+    (dict(PLAN_LIMIT, stage="unverified_approved", unverifiedReason="검증 횟수를 다 쓴 뒤 사용자가 검증 없이 계속을 골랐습니다."),
+     True),
+    (dict(PLAN_LIMIT, stage="unverified_approved", unverifiedReason="사용자가 검증 건너뛰기를 골랐습니다."), True),
+    (dict(PLAN_LIMIT, stage="unverified_approved"), True),               # 사용자의 구현 승인(unverified)
+    (dict(PLAN_LIMIT, stage="reviewing", round=4, maxRounds=4), True),   # 검증 1회 더·새 검증 대화
+    (dict(PLAN_LIMIT, stage="unverified_approved",
+          unverifiedReason="검증 담당을 쓸 수 없어 검증 없이 계속합니다: 모델 없음"), False),   # 자동 복구
+    (dict(PLAN_LIMIT, stage="reviewing", round=3, maxRounds=3), False),  # 한도가 그대로: 새 계획 제출과 구별 못 함
+])
+def test_plan_review_user_choice_vs_automatic(env, after, chosen):
+    job = ordered(env)
+    service = env.service
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="plan", planReview=PLAN_LIMIT)
+    service.tick()
+    assert len(titled(env, "검토 선택을 기다려요")) == 1
+    env.connector.raw["planReview"] = after
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 검토를 골랐어요")) == (1 if chosen else 0)
+    assert len(titled(env, "검토 단계가 넘어갔어요")) == (0 if chosen else 1)
+
+
+def test_review_resolved_without_snapshot_is_neutral(env):
+    """대기 사본이 없는 검토(이 판별 이전에 알린 대기 등)는 사용자 선택이라 하지 않는다."""
+    job = ordered(env)
+    service = env.service
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute",
+                                 followUp=dict(FOLLOW, stage="scope", hash="h1"))
+    service.tick()
+    db = __import__("sqlite3").connect(env.service.db_path)
+    stored = json.loads(_decisions(env, job))
+    stored.pop("reviews")
+    db.execute("UPDATE studio_jobs SET decisions=? WHERE job_id=?", (json.dumps(stored), job["job_id"]))
+    db.commit()
+    db.close()
+    env.connector.raw = None                                             # 흐름을 읽지 못한 주기에는 판단하지 않는다
+    service.tick()
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute",
+                                 followUp=dict(FOLLOW, stage="passed", hash="h1"))
+    service.tick()
+    assert titled(env, "Paseo 앱에서 검토를 골랐어요") == [] and len(titled(env, "검토 단계가 넘어갔어요")) == 1
+
+
+def test_relay_judgement_units():
+    items = [dict(kind="tool_call", status="running", call_id="c1", summary="AskUserQuestion"),
+             dict(kind="tool_call", status="running", call_id="c2", summary="Bash"),
+             dict(kind="tool_call", status="completed", call_id="c0", summary="AskUserQuestion")]
+    form = dict(id="q", kind="question")
+    tool = dict(id="t", kind="tool")
+    assert leads.question_binds([form], items) == {"q": "c1"}                     # 질문 도구 이름으로 정해진다
+    assert leads.question_binds([tool], items) == {}                              # 실행 중 호출이 둘
+    assert leads.question_binds([tool], items[1:]) == {"t": "c2"}
+    assert leads.question_binds([form, tool], items[:1]) == {"q": "c1"}
+    assert leads.question_binds([], items) == {}
+    assert leads.question_outcome("c0", items) is True
+    assert leads.question_outcome("c1", items) is None
+    assert leads.question_outcome("c9", items) is False and leads.question_outcome(None, items) is False
+    assert leads.question_outcome("c1", [dict(items[0], status="failed")]) is False
+    assert leads.relay_summary(leads.answered_relay(True)) == "Paseo 앱에서 질문에 답했어요"
+    assert leads.relay_summary(leads.answered_relay(False)) == "질문이 닫혔어요"
+    assert leads.relay_summary(leads.review_relay(True)) == "Paseo 앱에서 검토를 골랐어요"
+    assert leads.relay_summary(leads.review_relay(False)) == "검토 단계가 넘어갔어요"
+    assert leads.review_by_user(None, {"follow_up": None, "plan_review": None}, None) is False
+    assert leads.review_snapshot(None) is None
 
 
 def test_external_push_on_lead_job_relays_once_without_running_push(env):
@@ -912,3 +1123,103 @@ def test_completed_lead_job_still_takes_grant_proposals(env):
     accepted = run(env, done, "proposal", "req_pg", proposal_id=grant["id"], action="accept")["job"]
     assert accepted["proposals"][0]["state"] == "accepted"
     denied(409, env.service.lead_tell, job["job_id"], "더 해 줘", "k1")          # 진행 중이어야 하는 op는 막는다
+
+
+# ---- 독립 검증 보완: 사건 키·순번 안정성, 결정 되돌리기, 질문 짝짓기, 알림 표 상한 ----
+
+def child(seq, second, kind="tool_call"):
+    return dict(seq=seq, kind=kind, actor="child", summary="Read", call_id=f"k{seq}", status="completed", text=None,
+                at=stamp(second), origin=None)
+
+
+def test_direct_relay_key_survives_child_rows_leaving_window(env):
+    """하위 에이전트 행이 조회 창에서 빠져 표시 순번이 바뀌어도 같은 직접 지시를 다시 알리지 않고, 타임라인 순번도 같다."""
+    job = ordered(env)
+    service = env.service
+    env.connector.items = [child(30, 11), child(31, 12), said(2, "직접 지시", 13), said(3, "또 지시", 14)]
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 직접 지시했어요")) == 2
+    first = {i["text"]: i["seq"] for i in status(env, job)["timeline"] if i["kind"] == "user_message"}
+    env.connector.items = env.connector.items[2:]                     # 창이 줄어 하위 에이전트 행이 빠졌다
+    assert service.tick() == 0 and len(titled(env, "Paseo 앱에서 직접 지시했어요")) == 2
+    again = {i["text"]: i["seq"] for i in status(env, job)["timeline"] if i["kind"] == "user_message"}
+    assert again == first
+
+
+def test_completed_and_failed_relays_survive_revision_bumps(env):
+    job = ordered(env)
+    service = env.service
+    env.connector.status = "error"
+    env.connector.items = [said(2, "요청", 11, origin="hejo")]
+    service.tick()
+    assert len(titled(env, "개발 세션이 실패했어요")) == 1
+    run(env, status(env, job)["job"], "message", "req_f1", text="팀장님 왜 멈췄나요?")   # revision만 오른다
+    assert service.tick() == 0
+    env.connector.items.append(dict(said(3, "다시 해 봐", 20), origin="hejo"))       # 다시 돌다 또 실패했다
+    service.tick()
+    assert len(titled(env, "개발 세션이 실패했어요")) == 2
+    env.connector.status = "idle"
+    done = run(env, status(env, job)["job"], "complete", "req_done")["job"]
+    service.tick()
+    assert len(titled(env, "작업이 완료로 표시됐어요")) == 1
+    grant = service.lead_propose(job["job_id"], kind="grant", title="등록",
+                                 data={"beneficiary": "helper", "target": "엑셀 도구", "summary": "등록"})["proposal"]
+    run(env, status(env, job)["job"], "proposal", "req_p1", proposal_id=grant["id"], action="dismiss")
+    assert service.tick() == 0                                          # 제안 처리로 revision이 올라도 다시 알리지 않는다
+    reopened = run(env, status(env, job)["job"], "reopen", "req_reopen")["job"]
+    run(env, reopened, "complete", "req_done2")
+    service.tick()
+    assert len(titled(env, "작업이 완료로 표시됐어요")) == 2 and done["state"] == "completed"
+
+
+def test_rejected_hejo_start_does_not_hide_paseo_app_choice(env):
+    """HEJO 시작 선택이 거절(ok false)·연결 실패면 결정 기록을 되돌린다. 뒤의 Paseo 앱 선택은 알린다."""
+    job = ordered(env)
+    service = env.service
+    replies = iter([{"ok": False, "detail": "다시 고르세요"}, PaseoUnavailable("down", code="timeout")])
+
+    def invoke(method, payload):
+        env.connector.invokes.append(method)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    env.connector.flow_invoke = invoke
+    result = run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    assert result["result"]["ok"] is False
+    denied(503, run, env, status(env, job)["job"], "flow", "req_start2", action="begin_development", input=START)
+    assert "keys" not in json.loads(_decisions(env, job)) or json.loads(_decisions(env, job))["keys"] == {}
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 진행 방식을 골랐어요")) == 1
+
+
+def test_question_bound_by_tool_use_id_from_connector(env):
+    """연결부가 대기 질문에 tool_use_id를 실어 주면 그 id로 정확히 짝짓는다(추정 없음). 응답에는 싣지 않는다."""
+    job = ordered(env)
+    service = env.service
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=CHOICE, phase="execute")
+    run(env, status(env, job)["job"], "flow", "req_start", action="begin_development", input=START)
+    env.connector.pending = [dict(id="q1", kind="question", title="형식", actions=[], tool_use_id="toolu_9",
+                                  questions=[dict(question="출력 형식은?", options=[dict(label="표")])])]
+    # 실행 중인 도구 호출이 둘이라 추정으로는 짝짓지 못하는 상황
+    env.connector.items = [asked(5, "toolu_8", "running"), asked(6, "toolu_9", "running")]
+    service.tick()
+    shown = status(env, job)
+    assert "tool_use_id" not in json.dumps(shown) and "toolu_9" not in json.dumps(shown["job"])
+    assert {k: v["call"] for k, v in json.loads(_decisions(env, job))["calls"].items()} == {"q1": "toolu_9"}
+    env.connector.pending = []
+    env.connector.items = [asked(5, "toolu_8", "running"), asked(6, "toolu_9", "completed")]
+    service.tick()
+    assert len(titled(env, "Paseo 앱에서 질문에 답했어요")) == 1
+
+
+def test_relay_cap_keeps_keys_that_would_fire_again(env):
+    from hejo_app.studio.development.jobs import _capped
+    found = {f"old:{i}": float(i) for i in range(10)}
+    found.update({"trial:p:1": 0.0, "paseo-start:wf": 0.5})
+    kept = _capped(found, {"trial:p:1", "paseo-start:wf"}, 5)
+    assert set(kept) == {"trial:p:1", "paseo-start:wf", "old:7", "old:8", "old:9"}
+    assert _capped({"a": 1.0}, set(), 5) == {"a": 1.0}
+    assert set(_capped({"a": 1.0, "b": 2.0}, {"a", "b"}, 1)) == {"a", "b"}

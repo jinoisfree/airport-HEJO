@@ -304,6 +304,8 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
             require(job.get("mode") == "lead", 409)
         else:
             require(not chat and job.get("runtime") == "paseo" and job.get("session") is not None, 409)
+            # 멈춘 작업의 Paseo 세션에는 보내지 않는다(팀장에게 보내는 to lead는 멈춘 동안에도 받는다).
+            require(job["state"] != "paused", 409)
     if "revision" in body:
         require(body["revision"] == job["revision"], 409)
     if command == "push":
