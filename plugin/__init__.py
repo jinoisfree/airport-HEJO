@@ -51,3 +51,21 @@ def register(ctx) -> None:
                           schema=TOOL_SCHEMA, handler=make_handler(ctx, studio_home_profile, dispatch_studio))
     except Exception as exc:
         _log.warning("개발실 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+
+    try:
+        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.studio.devroom import TOOL_SCHEMA as DEVROOM_SCHEMA, make_handler as make_devroom_handler
+        import sys
+
+        def dispatch_devroom(profile, session, args):
+            runtime = sys.modules.get("hejo_app.runtime")
+            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() != expected:
+                raise RuntimeError("개발실 중계가 연결되지 않았습니다.")
+            return runtime.dispatch_devroom(profile, session, args)
+
+        # 개발팀장 도구(계약 1.9.1 "개발팀장 도구 hejo_devroom"). 툴셋은 팀장으로 지정된 직원에게만 켠다.
+        ctx.register_tool(name=DEVROOM_SCHEMA["name"], toolset="hejo_devroom",
+                          schema=DEVROOM_SCHEMA, handler=make_devroom_handler(ctx, studio_home_profile, dispatch_devroom))
+    except Exception as exc:
+        _log.warning("개발팀장 도구를 등록하지 못했습니다: %s", type(exc).__name__)

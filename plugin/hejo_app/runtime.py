@@ -45,6 +45,7 @@ class Runtime:
     retry_ms: int = SSE_RETRY_MS
     auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
     finance_task: asyncio.Task | None = None
+    studio_task: asyncio.Task | None = None
     receiver: object | None = None
     studio_listener: Any = None
 
@@ -68,6 +69,8 @@ class Runtime:
             return
         self.engine.start_daily()
         self.customers.start()
+        if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
+            self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -91,6 +94,10 @@ class Runtime:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
             self.finance_task = None
+        if self.studio_task is not None:
+            self.studio_task.cancel()
+            await asyncio.gather(self.studio_task, return_exceptions=True)
+            self.studio_task = None
         if self.customers is not None:
             await self.customers.stop()
         await self.engine.shutdown()
@@ -198,11 +205,14 @@ def _attach_local_studio(runtime: Runtime) -> None:
     studio.consent = _local_studio_consent
     studio.verified = packages.verified
     studio.execute = packages.execute
-    from .studio.service import ServiceChat, build_jobs
+    from .studio.service import ServiceChat, StudioAdmin, build_jobs, studio_library
 
-    runtime.service.studio_chat = ServiceChat(runtime.service)
-    runtime.service.studio_jobs = build_jobs(runtime.service.store.path, _local_studio_consent,
-                                             chat=runtime.service.studio_chat)
+    chat = runtime.service.studio_chat = ServiceChat(runtime.service)
+    jobs = runtime.service.studio_jobs = build_jobs(runtime.service.store.path, _local_studio_consent, chat=chat,
+                                                    admin=StudioAdmin(runtime.service, chat),
+                                                    library=studio_library(runtime.service, chat))
+    # dev_lead 고용 뒤 지정된 팀장이 없으면 새 팀장으로 삼는다(계약 '개발팀장과 외주').
+    runtime.service.on_hired = lambda template, profile: jobs.adopt_hired_lead("local", profile)
 
 
 def get_runtime() -> Runtime:
@@ -229,6 +239,20 @@ def get_runtime() -> Runtime:
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
 
+async def _studio_ticks(service, every: float = 5.0) -> None:
+    """개발팀장 진행 알림(relay) 감시. JobService.tick은 일반 채팅 경로를 쓰므로 루프 밖 스레드에서 부른다."""
+    import logging
+    while True:
+        await asyncio.sleep(every)
+        jobs = getattr(service, "studio_jobs", None)
+        if jobs is None:
+            continue
+        try:
+            await asyncio.to_thread(jobs.tick)
+        except Exception as exc:  # noqa: BLE001 - 한 번의 실패가 감시를 멈추지 않는다
+            logging.getLogger(__name__).warning("개발팀장 진행 알림 감시 실패: %s", type(exc).__name__)
+
+
 def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
     """같은 프로세스에 이미 있는 실행 환경만 사용한다. 부재 시 별도 DB를 열지 않는다."""
     from . import errors
@@ -238,3 +262,16 @@ def dispatch_studio(profile: str, session_id: str, args: dict) -> dict:
     if current is None:
         raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
     return current.service.studio.dispatch(profile, session_id, args)
+
+
+def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
+    """개발팀장 도구 hejo_devroom. 같은 프로세스의 실행 환경과 개발 작업 서비스만 쓴다(별도 DB를 열지 않는다)."""
+    from . import errors
+    from .studio.devroom import DevroomOps
+
+    with _lock:
+        current = _current
+    jobs = getattr(current.service, "studio_jobs", None) if current is not None else None
+    if jobs is None:
+        raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
+    return DevroomOps(jobs).handle(profile, session_id, args)

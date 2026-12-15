@@ -57,7 +57,7 @@ from .constants import (
 )
 from .engine import Engine
 from .events import EventBus
-from .hire import RoleTemplate, valid_profile_name
+from .hire import RoleTemplate, notify_hired, plan_toolsets, toolset_configured, valid_profile_name
 from .ids import new_id
 from .runner import (
     HermesAdmin, HermesConfirmationRequired, HermesError, HermesProfile, HermesProfileExists, HermesRunner, HermesUnavailable, HermesUnsupported,
@@ -1477,7 +1477,7 @@ class Service:
             "templates": [
                 {
                     "id": t.id, "label": t.label, "description": t.description,
-                    "toolsets": [{"name": n, "configured": bool(toolsets[n].configured) if n in toolsets else False} for n in t.toolsets],
+                    "toolsets": [{"name": n, "configured": toolset_configured(n, toolsets.get(n))} for n in t.toolsets],
                     "skills": list(t.skills),
                 }
                 for t in self.templates.values()
@@ -1512,16 +1512,12 @@ class Service:
         except HermesProfileExists:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name}) from None
         available = {t.name: t for t in await self._toolsets(name)}
-        toolsets_enabled, toolsets_unavailable, needs_connection = [], [], []
-        for ts in template.toolsets:
-            if ts not in available:
-                toolsets_unavailable.append(ts)
-            elif not available[ts].configured:
-                needs_connection.append({"toolset": ts})  # 켜지 않고 목록으로만 알린다
-            else:
-                if not available[ts].enabled:
-                    await self._hermes(self.admin.set_toolset, name, ts, True)
-                toolsets_enabled.append(ts)
+        # 플러그인 툴셋(hejo_devroom 등)은 Hermes 목록에 있으면 연결된 것으로 보고 켠다(hire.plan_toolsets).
+        plan = plan_toolsets(template, available)
+        for ts in plan.to_enable:
+            await self._hermes(self.admin.set_toolset, name, ts, True)
+        toolsets_enabled, toolsets_unavailable = list(plan.enabled), list(plan.unavailable)
+        needs_connection = [{"toolset": ts} for ts in plan.needs_connection]  # 켜지 않고 목록으로만 알린다
         skills = {s.name: s for s in await self._hermes(self.admin.list_skills, name)}
         skills_enabled, skills_unavailable = [], []
         for sk in template.skills:
@@ -1540,6 +1536,8 @@ class Service:
             if project_id is not None:
                 self._insert_member(project_id, name, (shown, template.id), now)
                 self.store.run("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+        # dev_lead 고용이면 지정된 팀장이 없을 때 개발실이 새 팀장으로 삼는다(계약 '개발팀장과 외주'). 실패해도 고용은 유지한다.
+        await asyncio.to_thread(notify_hired, getattr(self, "on_hired", None), template.id, name)
         return {
             "profile": {"name": name, "display_name": shown, "role": template.id},
             "project_id": project_id,

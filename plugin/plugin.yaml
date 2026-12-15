@@ -3,3 +3,4 @@ version: 1.0.0
 description: "HEJO. 터미널 앱용 대시보드 API와 개발실 도구."
 provides_tools:
   - hejo_studio
+  - hejo_devroom

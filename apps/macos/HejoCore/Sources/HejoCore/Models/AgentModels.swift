@@ -304,7 +304,7 @@ public struct ToolsetRef: Sendable, Equatable, Codable, Hashable {
 }
 
 public struct HireTemplate: Sendable, Equatable, Codable, Identifiable {
-    /// `researcher`·`writer`·`developer`·`assistant`·`analyst`.
+    /// `researcher`·`writer`·`developer`·`assistant`·`analyst`·`dev_lead`.
     public var id: String
     public var label: String
     public var description: String

@@ -113,15 +113,25 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
     public let flowNote: String?
     /// 세션이 사용자 응답을 기다리는 요청(질문 도구·권한).
     public let questions: [StudioDevQuestionRequest]
+    /// lead 작업의 개발팀장. 다른 작업은 nil.
+    public let lead: StudioDevLead?
+    /// 사용자 결정이 필요한 것: start, question, review, push 또는 nil.
+    public let attention: String?
+    /// 팀장 추천(시작 카드가 미리 고를 뿐 사용자가 눌러야 시작한다).
+    public let recommendation: StudioDevRecommendation?
+    /// 팀장 제안(grant 등록·부여, trial 시험 과제).
+    public let proposals: [StudioDevProposal]
     public let updatedAt: String
     public var id: String { jobID }
     public var isChat: Bool { mode == "chat" }
     public var isPaseo: Bool { runtime == "paseo" }
+    public var isLead: Bool { mode == "lead" }
     public func can(_ command: String) -> Bool { capabilities.contains(command) }
     enum CodingKeys: String, CodingKey {
         case jobID = "job_id", requestID = "request_id", revision, developer, beneficiary, target, title, preview, state
         case busy, completed, capabilities, model, reasoning, models, usage, session, workflow, conflict, mode
-        case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, updatedAt = "updated_at"
+        case topicID = "topic_id", access, scope, runtime, flow, flowNote = "flow_note", questions, lead, attention, recommendation, proposals
+        case updatedAt = "updated_at"
     }
     public init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
@@ -146,6 +156,10 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         flow = try v.decodeIfPresent(StudioDevFlow.self, forKey: .flow)
         flowNote = try v.decodeIfPresent(String.self, forKey: .flowNote)
         questions = try v.decodeIfPresent([StudioDevQuestionRequest].self, forKey: .questions) ?? []
+        lead = try v.decodeIfPresent(StudioDevLead.self, forKey: .lead)
+        attention = try v.decodeIfPresent(String.self, forKey: .attention)
+        recommendation = try v.decodeIfPresent(StudioDevRecommendation.self, forKey: .recommendation)
+        proposals = try v.decodeIfPresent([StudioDevProposal].self, forKey: .proposals) ?? []
         updatedAt = try v.decode(String.self, forKey: .updatedAt)
     }
     /// 계약은 값이 없는 칸을 null로 싣는다. 생략하지 않는다.
@@ -160,9 +174,36 @@ public struct StudioDevJob: Codable, Sendable, Hashable, Identifiable {
         try v.encode(conflict, forKey: .conflict); try v.encode(mode, forKey: .mode); try v.encode(topicID, forKey: .topicID)
         try v.encode(access, forKey: .access); try v.encode(scope, forKey: .scope)
         try v.encode(runtime, forKey: .runtime); try v.encode(flow, forKey: .flow); try v.encode(flowNote, forKey: .flowNote)
-        try v.encode(questions, forKey: .questions)
+        try v.encode(questions, forKey: .questions); try v.encode(lead, forKey: .lead)
+        try v.encode(attention, forKey: .attention); try v.encode(recommendation, forKey: .recommendation)
+        try v.encode(proposals, forKey: .proposals)
         try v.encode(updatedAt, forKey: .updatedAt)
     }
+}
+
+// MARK: - 개발팀장(계약 "개발팀장과 외주" 문단)
+
+public struct StudioDevLead: Codable, Sendable, Hashable {
+    public let profile, displayName: String
+    enum CodingKeys: String, CodingKey { case profile, displayName = "display_name" }
+    public init(profile: String, displayName: String) { self.profile = profile; self.displayName = displayName }
+}
+public struct StudioDevRecommendation: Codable, Sendable, Hashable {
+    public let method: String
+    public let build: String?
+    public let model: StudioDevWorker?
+    public let reason: String
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(method, forKey: .method); try v.encode(build, forKey: .build); try v.encode(model, forKey: .model)
+        try v.encode(reason, forKey: .reason)
+    }
+}
+/// kind는 grant 또는 trial, state는 open, accepted, dismissed.
+public struct StudioDevProposal: Codable, Sendable, Hashable, Identifiable {
+    public let id, kind, state, title: String
+    public let data: [String: JSONValue]
+    public var isOpen: Bool { state == "open" }
 }
 
 // MARK: - Paseo 개발 흐름(계약 "Paseo 개발 흐름" 문단). 값은 플러그인 상태를 옮긴 것이고 앱은 모르는 값을 무시한다.
@@ -387,8 +428,10 @@ public struct StudioDevCatalog: Sendable {
     public let jobs: [StudioDevJob]
     public let models: [StudioDevModel]
     public let readiness: StudioDevReadiness?
-    public init(jobs: [StudioDevJob], models: [StudioDevModel], readiness: StudioDevReadiness?) {
-        self.jobs = jobs; self.models = models; self.readiness = readiness
+    /// 지정된 개발팀장. 이전 서버 응답이거나 없으면 nil.
+    public let lead: StudioDevLead?
+    public init(jobs: [StudioDevJob], models: [StudioDevModel], readiness: StudioDevReadiness?, lead: StudioDevLead? = nil) {
+        self.jobs = jobs; self.models = models; self.readiness = readiness; self.lead = lead
     }
 }
 public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
@@ -399,18 +442,20 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public let text: String?
     /// kind card 항목의 플러그인 카드.
     public let card: StudioDevCard?
+    /// 시각(ISO 문자열). 모르면 nil. lead 작업의 timeline은 이 순서다.
+    public let at: String?
     public var id: Int { seq }
-    enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card }
+    enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card, at }
     public init(seq: Int, kind: String, actor: String, summary: String, callID: String? = nil, status: String? = nil,
-                text: String? = nil, card: StudioDevCard? = nil) {
+                text: String? = nil, card: StudioDevCard? = nil, at: String? = nil) {
         self.seq = seq; self.kind = kind; self.actor = actor; self.summary = summary
-        self.callID = callID; self.status = status; self.text = text; self.card = card
+        self.callID = callID; self.status = status; self.text = text; self.card = card; self.at = at
     }
     public func encode(to encoder: Encoder) throws {
         var v = encoder.container(keyedBy: CodingKeys.self)
         try v.encode(seq, forKey: .seq); try v.encode(kind, forKey: .kind); try v.encode(actor, forKey: .actor)
         try v.encode(summary, forKey: .summary); try v.encode(callID, forKey: .callID); try v.encode(status, forKey: .status)
-        try v.encode(text, forKey: .text); try v.encode(card, forKey: .card)
+        try v.encode(text, forKey: .text); try v.encode(card, forKey: .card); try v.encode(at, forKey: .at)
     }
 }
 public struct StudioDevChanges: Codable, Sendable, Hashable {
@@ -449,7 +494,7 @@ public struct StudioDevPushResult: Codable, Sendable { public let job: StudioDev
 
 extension PluginClient {
     private struct JobBox: Decodable { let job: StudioDevJob }
-    private struct JobItems: Decodable { let items: [StudioDevJob]; let models: [StudioDevModel]?; let readiness: StudioDevReadiness? }
+    private struct JobItems: Decodable { let items: [StudioDevJob]; let models: [StudioDevModel]?; let readiness: StudioDevReadiness?; let lead: StudioDevLead? }
     private struct JobCommand: Encodable {
         let command: String
         var requestID, jobID, developer, beneficiary, target, title, prompt, text, model, reasoning: String?
@@ -459,10 +504,12 @@ extension PluginClient {
         var action, what, provider, questionID, actionID: String?
         var input: [String: JSONValue]?
         var answers: [String: String]?
+        var to, profile, proposalID: String?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
             case access, generation, session, toolUseID = "tool_use_id", proposalSHA256 = "proposal_sha256", files
             case action, what, provider, questionID = "question_id", actionID = "action_id", input, answers
+            case to, profile, proposalID = "proposal_id"
         }
         /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
         func encode(to encoder: Encoder) throws {
@@ -483,7 +530,35 @@ extension PluginClient {
             try v.encodeIfPresent(what, forKey: .what); try v.encodeIfPresent(provider, forKey: .provider)
             try v.encodeIfPresent(questionID, forKey: .questionID); try v.encodeIfPresent(answers, forKey: .answers)
             try v.encodeIfPresent(actionID, forKey: .actionID)
+            try v.encodeIfPresent(to, forKey: .to); try v.encodeIfPresent(profile, forKey: .profile)
+            try v.encodeIfPresent(proposalID, forKey: .proposalID)
         }
+    }
+    private struct LeadBox: Decodable { let lead: StudioDevLead? }
+    /// 지정된 개발팀장(없으면 nil).
+    public func studioJobLead() async throws -> StudioDevLead? {
+        try await studioJob(LeadBox.self, JobCommand(command: "lead")).lead
+    }
+    /// 기존 직원을 개발팀장으로 지정한다(그 직원에게 hejo_devroom 툴셋을 켠다).
+    public func setStudioJobLead(requestID: String, profile: String) async throws -> StudioDevLead? {
+        var body = JobCommand(command: "lead_set", requestID: requestID)
+        body.profile = profile
+        return try await studioJob(LeadBox.self, body).lead
+    }
+    /// 팀장 제안 수락·닫기. action은 accept 또는 dismiss.
+    public func answerStudioJobProposal(requestID: String, jobID: String, revision: Int, proposalID: String,
+                                        action: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "proposal", requestID: requestID, jobID: jobID, revision: revision)
+        body.proposalID = proposalID; body.action = action
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// lead 작업에서 받는 쪽(to: lead 또는 paseo)을 고르는 전송.
+    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
+                                     model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+        var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
+            model: model, reasoning: reasoning, revision: revision)
+        body.to = to
+        return try await studioJob(JobBox.self, body).job
     }
     /// 개발 흐름 카드 조작. action은 계약의 허용 목록(select_mode, begin_development, select_placement, select_executor,
     /// select_plan_review, follow_up, control, cancel_reservation)이고 input 키는 플러그인 호출 입력 그대로다.
@@ -562,7 +637,7 @@ extension PluginClient {
     /// 목록·모델·개발 준비 상태를 한 번에 받는다.
     public func studioJobOverview(developer: String) async throws -> StudioDevCatalog {
         let list = try await studioJob(JobItems.self, JobCommand(command: "list", developer: developer))
-        return StudioDevCatalog(jobs: list.items, models: list.models ?? [], readiness: list.readiness)
+        return StudioDevCatalog(jobs: list.items, models: list.models ?? [], readiness: list.readiness, lead: list.lead)
     }
     public func studioJobStatus(jobID: String) async throws -> StudioDevStatus {
         try await studioJob(StudioDevStatus.self, JobCommand(command: "status", jobID: jobID))

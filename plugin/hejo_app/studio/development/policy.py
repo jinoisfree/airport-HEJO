@@ -13,7 +13,12 @@ from ..service import NAME, matches
 TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
-            "flow", "flow_options", "question")
+            "flow", "flow_options", "question", "lead", "lead_set", "proposal")
+# 개발팀장 지정 명령(작업이 아니라 서버 단위). 작업 판정 없이 모양·프로필만 본다.
+LEAD_COMMANDS = ("lead", "lead_set")
+# message의 선택 필드 to: lead(기본, 팀장에게) 또는 paseo(Paseo 세션에 직접).
+MESSAGE_TO = ("lead", "paseo")
+PROPOSAL_ACTIONS = ("accept", "dismiss")
 STATES = ("queued", "running", "waiting", "paused", "completed", "cancelled", "failed", "unknown")
 ACCESS = ("approve", "auto")
 TEXT_LIMIT = 32768
@@ -49,7 +54,7 @@ _FIELDS = {
     "list": ({"command", "developer"}, set()),
     "status": ({"command", "job_id"}, set()),
     "recheck": ({"command", "job_id"}, set()),
-    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access"}),
+    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to"}),
     **{name: (_CONTROL, set()) for name in
        ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
     "access": (_CONTROL | {"access"}, set()),
@@ -60,6 +65,9 @@ _FIELDS = {
     "flow": (_CONTROL | {"action", "input"}, set()),
     "flow_options": ({"command", "job_id", "what"}, {"provider"}),
     "question": (_CONTROL | {"question_id"}, {"answers", "action_id"}),
+    "lead": ({"command"}, set()),
+    "lead_set": ({"command", "request_id", "profile"}, set()),
+    "proposal": (_CONTROL | {"proposal_id", "action"}, set()),
     "push": (set(PUSH_FIELDS), set()),
 }
 # 파일 범위와 격리 실행 명령. capabilities에는 넣지 않고(앱 실행 조정자·승인 카드가 보낸다) 여기서 따로 판정한다.
@@ -107,9 +115,18 @@ def capabilities(job: dict) -> list[str]:
 
     runtime paseo 작업은 화면 사전에 flow(계약 flow 객체 또는 None)와 questions(대기 요청 목록)가 있으면
     flow·flow_options(흐름이 있을 때)와 question(대기 요청이 있을 때)을 뒤에 더한다.
+
+    개발팀장 작업(mode lead)은 발주 전(세션 없음)에는 팀장 대화 상태로 대화 모드 표를 쓰고, 발주 뒤에는 paseo 작업
+    표에 팀장에게 말 걸기(message)를 늘 남긴다. 열린 팀장 제안이 있으면 proposal을 맨 뒤에 더한다.
     """
     if job.get("mode") == "chat":
         return list(_CHAT_BY_STATE.get(job["state"], ("status",)))
+    if job.get("mode") == "lead":
+        return _lead_capabilities(job)
+    return _develop_capabilities(job)
+
+
+def _develop_capabilities(job: dict) -> list[str]:
     if job.get("push_state") == "unknown":
         return [] if job.get("pushing") else ["status", "recheck"]
     if job.get("session") is None and job["state"] not in ("completed", "cancelled"):
@@ -120,6 +137,20 @@ def capabilities(job: dict) -> list[str]:
             result += ["flow", "flow_options"]
         if job.get("questions"):
             result.append("question")
+    return result
+
+
+def _lead_capabilities(job: dict) -> list[str]:
+    ended = job["state"] in ("completed", "cancelled")
+    if job.get("session") is None:
+        result = list(_CHAT_BY_STATE.get(job["state"], ("status",)))
+    else:
+        result = _develop_capabilities(job)
+        if not ended and job.get("push_state") != "unknown" and "message" not in result:
+            result.insert(1, "message")                # Paseo가 멈춰도 팀장과는 이야기할 수 있다
+    # 등록·부여 제안은 푸시가 끝난 완료 작업에서도 받는다(취소된 작업은 아님).
+    if job["state"] != "cancelled" and any(isinstance(p, dict) and p.get("state") == "open" for p in job.get("proposals") or ()):
+        result.append("proposal")
     return result
 
 
@@ -135,7 +166,7 @@ def _shape(command: str, body: dict) -> None:
     for key in ("request_id", "job_id", "approval_id"):
         if key in body:
             require(matches(body[key], IDENTIFIER))
-    for key in ("developer", "beneficiary"):
+    for key in ("developer", "beneficiary", "profile"):
         if key in body:
             require(matches(body[key], PROFILE_NAME_PATTERN))
     if "revision" in body:
@@ -157,6 +188,10 @@ def _shape(command: str, body: dict) -> None:
         require(isinstance(body["target"], str))
     if "access" in body:
         require(body["access"] in ACCESS)
+    if "to" in body:
+        require(body["to"] in MESSAGE_TO)
+    if command == "proposal":
+        require(matches(body["proposal_id"], IDENTIFIER) and body["action"] in PROPOSAL_ACTIONS)
     if "proposal_sha256" in body:
         require(matches(body["proposal_sha256"], r"[a-f0-9]{64}"))
     for key in ("generation", "session"):
@@ -232,6 +267,10 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     if command == "list":
         require(body["developer"] in caller.profiles, 403)
         return
+    if command in LEAD_COMMANDS:
+        # 팀장 지정은 이 서버의 직원 중에서만 한다. 모르는 직원은 404다(실제 존재 확인은 서비스가 관리 연결로 한다).
+        require(command == "lead" or body["profile"] in caller.profiles, 404)
+        return
     if command == "create":
         require(job is None, 409)
         require(body["developer"] in caller.profiles, 403)
@@ -259,6 +298,12 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         require(job["target"] in TARGETS and job["target"] in targets, 403)
     if chat and command == "message":
         require(body.get("model") is None and body.get("reasoning") is None)
+    if command == "message" and "to" in body:
+        # to lead는 팀장 작업에만, to paseo는 Paseo 세션이 있을 때만(대화 모드·발주 전 팀장 작업은 409) 받는다.
+        if body["to"] == "lead":
+            require(job.get("mode") == "lead", 409)
+        else:
+            require(not chat and job.get("runtime") == "paseo" and job.get("session") is not None, 409)
     if "revision" in body:
         require(body["revision"] == job["revision"], 409)
     if command == "push":

@@ -1,0 +1,262 @@
+"""개발팀장 작업(mode lead, 사용자 결정 U11·U12)의 순수 함수: 역할 안내, 진행 알림 문구, 주의 필요 판정,
+제안·추천 검사, 팀장 대화·Paseo 기록·제안 카드를 한 타임라인으로 합치기.
+
+저장·연결부 호출은 jobs.JobService가 한다. 여기서는 값만 바꾸고 경로·인증 정보를 만들지 않는다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+from ...constants import PROFILE_NAME_PATTERN
+from . import flow as flows
+
+DEVROOM_TOOLSET = "hejo_devroom"
+# 서버가 팀장 대화에 보내는 진행 알림의 머리말. 타임라인에서는 이 머리말로 relay 항목을 알아본다.
+RELAY_PREFIX = "[개발 진행 알림]"
+# 첫 전달의 역할 안내와 사용자 요청 사이 구분. 타임라인에서는 안내를 떼고 요청만 보인다.
+GUIDE_HEAD = "[개발팀장 안내]"
+REQUEST_HEAD = "[사용자 요청]"
+METHODS = ("solo", "parallel", "cross")
+BUILDS = ("single", "parallel")
+PROVIDERS = ("claude", "codex")
+PROPOSAL_KINDS = ("grant", "trial")
+PROPOSAL_LIMIT = 30
+REASON_CHARS = 2000
+SUMMARY_CHARS = 2000
+NAME_CHARS = 200
+TASK_CHARS = 8000
+RELAY_DETAIL = 4000
+_PROFILE = re.compile(PROFILE_NAME_PATTERN)
+_SENTENCE = re.compile(r"^(.+?[.?!。])\s")
+
+
+def lead_guide() -> str:
+    """첫 전달 앞에 붙이는 팀장 역할 안내(한국어). 팀장 도구(devroom)도 같은 문구를 쓸 수 있다."""
+    return "\n".join((
+        GUIDE_HEAD,
+        "당신은 이 개발실 대화의 개발팀장입니다. 사용자의 요청을 받아 개발을 Paseo 개발 세션에 맡기고 진행을 돕습니다.",
+        "할 일:",
+        "1. 요청을 이해하고 필요한 것만 짧게 되물은 뒤 요청서(brief)를 씁니다.",
+        "2. 발주 전에 hejo_devroom의 library·history로 이미 있거나 진행 중인 비슷한 작업이 없는지 확인합니다.",
+        "3. hejo_devroom의 order로 이 작업의 Paseo 세션에 한 번 발주합니다(제목, 대상 tool·skill·public, 결과를 쓸 직원, 요청서).",
+        "4. 진행은 status·read로 확인하고 사용자에게 쉬운 한국어로 짧게 설명합니다. 원문 대신 요약을 전합니다.",
+        "5. 진행 방식(단독·병렬·교차)과 모델은 recommend로 이유와 함께 추천합니다. 추천은 카드에 미리 표시될 뿐입니다.",
+        "6. 끝나면 라이브러리 등록·부여(grant)나 결과를 쓸 직원의 시험 과제(trial)를 propose로 제안합니다.",
+        f"7. 대화에 '{RELAY_PREFIX}'로 시작하는 글은 서버가 보낸 진행 알림입니다. 사용자에게 무엇을 해야 하는지 쉽게 알려 주세요.",
+        "하지 않을 일: 시작 방법 선택, Paseo 질문에 대한 답, 계획·후속 검토 선택, 푸시, 등록·부여·동의는 모두 사용자가 "
+        "카드에서 직접 합니다. 도구나 tell로 대신 고르거나 답하지 말고, 사용자에게 카드를 눌러 달라고 안내하세요.",
+    ))
+
+
+def first_delivery(prompt: str) -> str:
+    """팀장에게 가는 첫 메시지: 역할 안내 + 사용자 요청."""
+    return f"{lead_guide()}\n\n{REQUEST_HEAD}\n{prompt}"
+
+
+def strip_guide(text: str) -> str:
+    """첫 메시지에서 역할 안내를 떼고 사용자 요청만 남긴다. 안내가 없으면 그대로다."""
+    if isinstance(text, str) and text.startswith(GUIDE_HEAD):
+        marker = f"\n{REQUEST_HEAD}\n"
+        at = text.find(marker)
+        if at >= 0:
+            return text[at + len(marker):]
+    return text
+
+
+def relay_text(headline: str, detail: str | None = None) -> str:
+    """팀장 대화로 보내는 진행 알림. 첫 줄은 머리말과 한 줄 제목이고 그 뒤에 팀장이 읽을 설명을 붙인다."""
+    text = f"{RELAY_PREFIX} {headline}"
+    if detail:
+        text += "\n" + flows.safe(detail, RELAY_DETAIL)
+    return text
+
+
+def relay_summary(text) -> str | None:
+    """진행 알림이면 한 줄 제목, 아니면 None."""
+    if not isinstance(text, str) or not text.startswith(RELAY_PREFIX):
+        return None
+    return text[len(RELAY_PREFIX):].split("\n", 1)[0].strip()[:flows.LINE_CHARS]
+
+
+def headline(text: str, limit: int) -> str:
+    """대화 메시지의 요약: 첫 줄의 첫 문장(없으면 첫 줄)을 한 줄로."""
+    first = text.strip().split("\n", 1)[0]
+    found = _SENTENCE.match(first + " ")
+    return flows.summary(found.group(1) if found else first, limit)
+
+
+def key_hash(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+
+
+# ---- 주의 필요 ----
+
+_FOLLOW_UP_ENDED = ("delivered", "canceled", "expired")
+_FOLLOW_UP_ASKING = ("scope", "limit", "blocked")
+_PUSH_OPEN = (None, "prepared", "failed")
+
+
+def push_targets(raw) -> list:
+    found = raw.get("pushTargets") if isinstance(raw, dict) else None
+    return found if isinstance(found, list) else []
+
+
+def attention(flow: dict | None, raw: dict | None, questions: list, state: str, offered: list[str]) -> str | None:
+    """사용자 결정이 필요한 것 하나. 순서: 대기 질문 → 시작 선택 → 계획·후속 검토 → 푸시 준비됨.
+
+    flow는 계약 flow, raw는 플러그인 원본(푸시 대상 확인용), offered는 지금 capabilities다.
+    """
+    if state in ("completed", "cancelled"):
+        return None
+    if questions:
+        return "question"
+    if flow is None or flow.get("status") == "completed" or flow.get("progress") in ("pushed", "no_push"):
+        return None
+    if (flow["start"]["choice"] is None and flow.get("phase") == "plan" and flow.get("status") != "error"
+            and state == "waiting"):
+        return "start"
+    follow = flow.get("follow_up")
+    if follow and follow["stage"] not in _FOLLOW_UP_ENDED and (follow["stage"] in _FOLLOW_UP_ASKING or follow["waiting"]):
+        return "review"
+    review = flow.get("plan_review")
+    if review and review.get("stage") == "limit":
+        return "review"
+    if "prepare_push" in offered and push_targets(raw) and flow.get("push_state") in _PUSH_OPEN:
+        return "push"
+    return None
+
+
+# ---- 추천·제안 검사(틀리면 None: 서비스가 422로 닫는다) ----
+
+def _text(value, limit: int) -> str | None:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\x00" in value:
+        return None
+    return value.strip()
+
+
+def profile_name(value) -> str | None:
+    return value if isinstance(value, str) and _PROFILE.fullmatch(value) else None
+
+
+def worker(value) -> tuple[bool, dict | None]:
+    """추천 모델: null 또는 {provider, model, thinking}. (올바른지, 정규화 값)."""
+    if value is None:
+        return True, None
+    if not isinstance(value, dict) or not {"provider", "model"} <= set(value) <= {"provider", "model", "thinking"}:
+        return False, None
+    thinking = value.get("thinking")
+    if value["provider"] not in PROVIDERS or _text(value["model"], 120) is None:
+        return False, None
+    if thinking is not None and _text(thinking, 40) is None:
+        return False, None
+    return True, {"provider": value["provider"], "model": value["model"].strip(),
+                  "thinking": thinking.strip() if isinstance(thinking, str) else None}
+
+
+def recommendation(method, build, model, reason) -> dict | None:
+    ok, chosen = worker(model)
+    reason = _text(reason, REASON_CHARS)
+    if method not in METHODS or build not in (None, *BUILDS) or not ok or reason is None:
+        return None
+    return {"method": method, "build": build, "model": chosen, "reason": reason}
+
+
+def proposal_data(kind, data) -> dict | None:
+    """grant: {beneficiary, target, summary}, trial: {beneficiary, task}. 키가 정확히 맞아야 한다."""
+    if kind not in PROPOSAL_KINDS or not isinstance(data, dict):
+        return None
+    keys = {"beneficiary", "target", "summary"} if kind == "grant" else {"beneficiary", "task"}
+    if set(data) != keys or profile_name(data["beneficiary"]) is None:
+        return None
+    if kind == "grant":
+        target, summary = _text(data["target"], NAME_CHARS), _text(data["summary"], SUMMARY_CHARS)
+        if target is None or summary is None:
+            return None
+        return {"beneficiary": data["beneficiary"], "target": target, "summary": summary}
+    task = _text(data["task"], TASK_CHARS)
+    return None if task is None else {"beneficiary": data["beneficiary"], "task": task}
+
+
+def title_of(value) -> str | None:
+    return _text(value, NAME_CHARS)
+
+
+def proposal_view(stored: dict) -> dict:
+    """저장된 제안 → 계약 proposals 항목(id, kind, state, title, data). 내부 값(주제 id 등)은 싣지 않는다."""
+    return {"id": stored["id"], "kind": stored["kind"], "state": stored["state"], "title": stored["title"],
+            "data": dict(stored["data"])}
+
+
+# ---- 타임라인 합치기 ----
+
+def lead_items(history, limit: int) -> list[tuple[str, dict]]:
+    """팀장 대화 메시지 → (원본 키, 항목). 사용자·팀장 글은 lead_message(전문), 서버 진행 알림은 relay(한 줄)다."""
+    result = []
+    for message in history if isinstance(history, list) else []:
+        if not isinstance(message, dict) or type(message.get("seq")) is not int:
+            continue
+        text = message.get("text") if isinstance(message.get("text"), str) else ""
+        at = flows.stamp(message.get("at"))
+        user = message.get("author") == "user"
+        relay = relay_summary(text) if user else None
+        if relay is not None:
+            item = dict(kind="relay", actor="system", summary=relay, call_id=None, status=None, text=None, card=None,
+                        at=at)
+        else:
+            body = strip_guide(text) if user else text
+            item = dict(kind="lead_message", actor="user" if user else "lead", summary=headline(body, limit),
+                        call_id=None, status=None, text=body[:flows.TEXT_CHARS], card=None, at=at)
+        result.append((f"m:{message['seq']}", item))
+    return result
+
+
+def proposal_items(proposals) -> list[tuple[str, dict]]:
+    return [(f"x:{p['id']}", dict(kind="card", actor="lead", summary="proposal", call_id=None, status=None, text=None,
+                                   card={"kind": "proposal", "id": p["id"], "data": {"proposal_id": p["id"]}},
+                                   at=flows.stamp(p.get("at"))))
+            for p in proposals if isinstance(p, dict) and isinstance(p.get("id"), str)]
+
+
+_RANK = {"m": 0, "p": 1, "x": 2}
+_NEXT = "#"
+_KEEP = 4000
+
+
+def merge(entries: list[tuple[str, dict]], seqmap: dict) -> tuple[list[dict], dict, bool]:
+    """여러 원본 항목을 한 타임라인으로 합친다. (항목, 새 순번표, 순번표가 바뀌었는지).
+
+    순번은 작업마다 저장하는 순번표(원본 키 → seq)로 정한다. 처음 보는 항목은 그 조회에서 시각순(같으면 팀장 대화 →
+    Paseo → 제안, 원본 순서)으로 지금까지의 가장 큰 순번 뒤에 붙는다. 그래서 seq는 응답 안에서 유일·증가하고 다음
+    조회에서도 같은 항목은 같은 값이며, 응답은 seq 순(= 처음 본 순서이자 대개 시각순)이다.
+    """
+    table = dict(seqmap) if isinstance(seqmap, dict) else {}
+    nxt = table.get(_NEXT) if type(table.get(_NEXT)) is int else 0
+    fresh = [(index, key, item) for index, (key, item) in enumerate(entries) if type(table.get(key)) is not int]
+    changed = bool(fresh)
+
+    def order(row):
+        index, key, item = row
+        seconds = flows.instant(item.get("at"))
+        return (seconds is None, seconds or 0.0, _RANK.get(key[:1], 9), index)
+
+    for _, key, _ in sorted(fresh, key=order):
+        nxt += 1
+        table[key] = nxt
+    table[_NEXT] = nxt
+    present = {key for key, _ in entries}
+    if len(table) > _KEEP:
+        table = {k: v for k, v in table.items() if k in present or k == _NEXT}
+    seen: set[int] = set()
+    result = []
+    for key, item in entries:
+        seq = table[key]
+        if seq in seen:
+            continue                                   # 같은 원본 키가 두 번 오면 처음 것만 쓴다
+        seen.add(seq)
+        result.append(dict(item, seq=seq))
+    result.sort(key=lambda i: i["seq"])
+    return [dict(seq=i["seq"], kind=i["kind"], actor=i["actor"], summary=i["summary"], call_id=i["call_id"],
+                 status=i["status"], text=i["text"], card=i["card"], at=i["at"]) for i in result], table, changed

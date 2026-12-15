@@ -531,13 +531,15 @@ class PaseoConnector:
                 if isinstance(item, dict):
                     seq = e.get("seqStart") if isinstance(e.get("seqStart"), int) else 0
                     actor = "user" if item.get("type") == "user_message" else "parent"
-                    rows.append((str(e.get("timestamp") or ""), 0, seq, timeline_item(item, seq, actor)))
+                    rows.append((str(e.get("timestamp") or ""), 0, seq,
+                                 timeline_item(item, seq, actor, at=e.get("timestamp"))))
             for sub in self._subagents(conn, session):
                 for r in self._sub_rows(conn, session, sub["id"], limit):
                     item = r.get("item")
                     if isinstance(item, dict):
                         seq = r.get("seq") if isinstance(r.get("seq"), int) else 0
-                        rows.append((str(r.get("timestamp") or ""), 1, seq, timeline_item(item, seq, "child")))
+                        rows.append((str(r.get("timestamp") or ""), 1, seq,
+                                     timeline_item(item, seq, "child", at=r.get("timestamp"))))
             rows.sort(key=lambda t: (t[0], t[1], t[2]))
             return [t[3] for t in rows[-limit:]]
         return self._with(run)
@@ -762,16 +764,18 @@ def display_item(item: dict, seq: int, actor: str) -> dict:
     return {"seq": seq, "kind": kind, "actor": actor, "summary": summary, "call_id": call_id, "status": status}
 
 
-def timeline_item(item: dict, seq: int, actor: str) -> dict:
-    """display_item에 전문(text)과 플러그인 항목 필드를 더한다.
+def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
+    """display_item에 전문(text)과 플러그인 항목 필드, 기록 시각(at)을 더한다.
     text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지), 그 밖은 None.
+    at: Paseo 기록 항목의 timestamp 문자열 그대로(없거나 문자열이 아니면 None). 개발팀장 작업 타임라인 합치기에 쓴다.
     플러그인 항목(type plugin): kind "plugin", plugin_id, plugin_kind, plugin_item_id, data(원본 객체).
     다른 항목의 플러그인 필드는 None이다. `<paseo-workflow>` 블록은 여기서 가공하지 않는다."""
     out = display_item(item, seq, actor)
     kind = out["kind"]
     text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
     out["text"] = text[:TEXT_CHARS] if isinstance(text, str) else None
-    out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None)
+    out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None,
+               at=at if isinstance(at, str) and at else None)
     if kind == "plugin":
         pkind = item.get("kind") if isinstance(item.get("kind"), str) else None
         out.update(

@@ -27,6 +27,15 @@ final class FakeFlowActions: StudioFlowActions {
         self.answers.append((questionID, answers, actionID)); return true
     }
     func openPushReview() { pushOpened += 1 }
+    var proposals: [(id: String, action: String)] = []
+    var grants: [String] = []
+    var proposalOK = true
+    /// 수락·부여 화면 열기가 일어난 순서.
+    var events: [String] = []
+    func proposal(_ proposalID: String, action: String) async -> Bool {
+        proposals.append((proposalID, action)); events.append("proposal:" + action); return proposalOK
+    }
+    func openGrant(_ proposal: StudioDevProposal) { grants.append(proposal.id); events.append("grant") }
 }
 
 enum FlowFixture {
@@ -51,16 +60,28 @@ enum FlowFixture {
         """)
     }
 
-    static func job(_ flow: StudioDevFlow?) -> StudioDevJob {
+    static func job(_ flow: StudioDevFlow?, recommendation: String = "null", proposals: String = "[]",
+                    attention: String = "null") -> StudioDevJob {
         let flowJSON = flow.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) } ?? "null"
         return decode(StudioDevJob.self, """
         {"job_id":"job_example_1","request_id":"req_example_1","revision":1,"developer":"dev","beneficiary":"helper",
          "target":"tool","title":"엑셀 분석 도구","preview":"미리보기","state":"waiting","busy":false,"completed":false,
          "capabilities":["status","flow","flow_options","question"],"model":"claude-model-example","reasoning":null,"models":[],
          "usage":null,"session":"ses_example_1","workflow":"wf_example_1","conflict":null,"mode":"develop","topic_id":null,
-         "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],"updated_at":"2026-01-01T00:00:00Z"}
+         "access":"approve","runtime":"paseo","flow":\(flowJSON),"flow_note":null,"questions":[],
+         "recommendation":\(recommendation),"proposals":\(proposals),"attention":\(attention),"updated_at":"2026-01-01T00:00:00Z"}
         """)
     }
+
+    static func recommendation(method: String, build: String? = nil, model: String = "null", reason: String = "작은 작업입니다.") -> StudioDevRecommendation {
+        decode(StudioDevRecommendation.self, """
+        {"method":"\(method)","build":\(build.map { "\"\($0)\"" } ?? "null"),"model":\(model),"reason":"\(reason)"}
+        """)
+    }
+
+    static let grantJSON = #"{"id":"prop_grant","kind":"grant","state":"open","title":"helper에게 도구 등록·부여","data":{"beneficiary":"helper","target":"tool","summary":"엑셀 분석 도구"}}"#
+    static let trialJSON = #"{"id":"prop_trial","kind":"trial","state":"open","title":"helper에게 시험 과제 보내기","data":{"beneficiary":"helper","task":"시트 목록을 알려 줘"}}"#
+    static func proposal(_ json: String) -> StudioDevProposal { decode(StudioDevProposal.self, json) }
 
     static let model = decode(StudioDevFlowModel.self, """
     {"id":"model-example","label":"Model Example","is_default":true,
@@ -380,5 +401,147 @@ enum FlowFixture {
         """)
         render(StudioQuestionCardView(request: request, actions: fake))
         #expect(fake.flows.isEmpty && fake.answers.isEmpty && fake.pushOpened == 0)   // 그리기만으로는 아무것도 보내지 않는다
+    }
+
+    @Test func leadViewsRenderWithoutSending() {
+        let fake = FakeFlowActions()
+        let accepted = F.grantJSON.replacingOccurrences(of: #""state":"open""#, with: #""state":"accepted""#)
+        let job = F.job(F.flow(), recommendation: #"{"method":"cross","build":"single","model":{"provider":"codex","model":"model-example","thinking":"medium"},"reason":"검증이 필요합니다."}"#,
+                        proposals: "[\(accepted),\(F.trialJSON)]", attention: #""start""#)
+        let cards: [StudioDevCard] = [
+            .init(kind: "mode-picker", id: "c1", data: [:]),
+            .init(kind: "proposal", id: "p1", data: ["proposal_id": .string("prop_grant")]),
+            .init(kind: "proposal", id: "p2", data: ["proposal_id": .string("prop_trial")]),
+            .init(kind: "proposal", id: "p3", data: ["proposal_id": .string("prop_missing")]),
+            .init(kind: "proposal", id: "p4", data: [:]),
+        ]
+        for card in cards { render(StudioFlowCardView(card: card, job: job, actions: fake)) }
+        render(StudioRelayLine(item: StudioDevTimelineItem(seq: 5, kind: "relay", actor: "system", summary: "시작 카드가 도착했어요")))
+        for value in ["start", "question", "review", "push", "unknown"] { render(StudioAttentionBadge(attention: value)) }
+        render(StudioAttentionBadge(attention: nil))
+        #expect(fake.flows.isEmpty && fake.proposals.isEmpty && fake.grants.isEmpty)
+    }
+}
+
+@MainActor
+@Suite struct StudioWorkflowLeadTests {
+    typealias F = FlowFixture
+
+    @Test func noRecommendationStartsEmpty() {
+        let draft = StudioStartDraft.initial(scope: "범위", recommendation: nil)
+        #expect(draft == StudioStartDraft(scope: "범위"))
+    }
+
+    @Test func soloRecommendationPicksMethodOnly() {
+        let draft = StudioStartDraft.initial(scope: "범위", recommendation: F.recommendation(method: "solo",
+            model: #"{"provider":"codex","model":"model-example","thinking":"medium"}"#))
+        #expect(draft.method == "solo" && draft.provider == nil && draft.model == nil && draft.build == nil)
+        #expect(draft.input(nil, nil)?["method"] == .string("solo"))     // 사용자가 누르면 바로 시작할 수 있다
+    }
+
+    @Test func crossRecommendationPicksBuildProviderModelButNotReviewOrPlacement() {
+        let draft = StudioStartDraft.initial(scope: "범위", recommendation: F.recommendation(method: "cross", build: "parallel",
+            model: #"{"provider":"codex","model":"model-example","thinking":"medium"}"#))
+        #expect(draft.method == "cross" && draft.build == "parallel" && draft.provider == "codex")
+        #expect(draft.model == StudioModelDraft(provider: "codex", model: "model-example", thinking: "medium"))
+        #expect(draft.modelValid(F.catalog("codex")))
+        #expect(draft.review.enabled == nil && draft.placement == nil)
+        #expect(draft.missing(F.catalog("codex"), F.reviews) == ["검증", "다른 작업과 겹칠 때"])
+    }
+
+    @Test func unknownValuesAreDropped() {
+        #expect(StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "magic")).method == nil)
+        let odd = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "cross", build: "weird",
+            model: #"{"provider":"other","model":"m","thinking":null}"#))
+        #expect(odd.method == "cross" && odd.build == nil && odd.provider == nil && odd.model == nil)
+        // 모델 없는 병렬개발 추천은 칩을 누른 것처럼 세션 모델로 제품을 짐작한다.
+        let parallel = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "parallel"), sessionModel: "claude-model-example")
+        #expect(parallel.provider == "claude" && parallel.model == nil)
+        // 추론이 없으면 사용자가 고르게 남긴다.
+        let noThinking = StudioStartDraft.initial(scope: "s", recommendation: F.recommendation(method: "parallel",
+            model: #"{"provider":"claude","model":"model-example","thinking":null}"#))
+        #expect(noThinking.model?.thinking == nil && !noThinking.modelValid(F.catalog("claude")))
+    }
+
+    @Test func recommendationLine() {
+        #expect(StudioLeadNames.recommendation(F.recommendation(method: "solo", reason: "작은 작업입니다."))
+                == "개발팀장 추천: 단독개발 — 작은 작업입니다.")
+        #expect(StudioLeadNames.recommendation(F.recommendation(method: "cross", build: "single",
+            model: #"{"provider":"claude","model":"m","thinking":"high"}"#, reason: " "))
+                == "개발팀장 추천: 교차개발 · 단일모델구현 · Claude Code · m · high")
+    }
+
+    @Test func attentionLabels() {
+        #expect(StudioLeadNames.attention("start") == "시작 선택 필요")
+        #expect(StudioLeadNames.attention("question") == "질문 답변 필요")
+        #expect(StudioLeadNames.attention("review") == "검토 선택 필요")
+        #expect(StudioLeadNames.attention("push") == "푸시 승인 대기")
+        #expect(StudioLeadNames.attention("other") == nil && StudioLeadNames.attention(nil) == nil)
+    }
+
+    @Test func proposalLookupAndDetails() {
+        let job = F.job(F.flow(), proposals: "[\(F.grantJSON),\(F.trialJSON)]")
+        let grant = StudioProposalLogic.find(StudioDevCard(kind: "proposal", id: "x", data: ["proposal_id": .string("prop_grant")]), in: job)
+        #expect(grant?.id == "prop_grant")
+        #expect(StudioProposalLogic.find(StudioDevCard(kind: "proposal", id: "x", data: ["proposal_id": .string("nope")]), in: job) == nil)
+        #expect(StudioProposalLogic.find(StudioDevCard(kind: "proposal", id: "x", data: [:]), in: job) == nil)
+        #expect(StudioProposalLogic.kindLabel(grant!) == "등록·부여 제안")
+        #expect(StudioProposalLogic.details(grant!).map(\.label) == ["받는 직원", "대상", "요약"])
+        let trial = F.proposal(F.trialJSON)
+        #expect(StudioProposalLogic.kindLabel(trial) == "시험 과제 제안")
+        #expect(StudioProposalLogic.details(trial) == [.init(label: "받는 직원", value: "helper"), .init(label: "과제", value: "시트 목록을 알려 줘")])
+        #expect(StudioProposalLogic.acceptLabel(grant!) == "등록·부여 진행")
+        #expect(StudioProposalLogic.acceptLabel(trial) == "시험 과제 보내기")
+        #expect(StudioProposalLogic.stateLine(trial) == nil)
+    }
+
+    @Test func grantAcceptThenOpensGrant() async {
+        let fake = FakeFlowActions()
+        #expect(await StudioFlowCommands.acceptProposal(F.proposal(F.grantJSON), fake))
+        #expect(fake.events == ["proposal:accept", "grant"])
+        #expect(fake.proposals.map(\.id) == ["prop_grant"] && fake.grants == ["prop_grant"])
+    }
+
+    @Test func failedGrantAcceptDoesNotOpenGrant() async {
+        let fake = FakeFlowActions()
+        fake.proposalOK = false
+        #expect(await StudioFlowCommands.acceptProposal(F.proposal(F.grantJSON), fake) == false)
+        #expect(fake.events == ["proposal:accept"] && fake.grants.isEmpty)
+    }
+
+    @Test func trialAcceptOnlyAccepts() async {
+        let fake = FakeFlowActions()
+        #expect(await StudioFlowCommands.acceptProposal(F.proposal(F.trialJSON), fake))
+        #expect(fake.events == ["proposal:accept"] && fake.grants.isEmpty)
+    }
+
+    @Test func dismissSendsDismissOnly() async {
+        let fake = FakeFlowActions()
+        #expect(await StudioFlowCommands.dismissProposal(F.proposal(F.grantJSON), fake))
+        #expect(fake.proposals.count == 1 && fake.proposals[0].id == "prop_grant" && fake.proposals[0].action == "dismiss")
+        #expect(fake.grants.isEmpty)
+    }
+
+    @Test func closedProposalsAreReadOnly() async {
+        let fake = FakeFlowActions()
+        let accepted = F.proposal(F.grantJSON.replacingOccurrences(of: #""state":"open""#, with: #""state":"accepted""#))
+        let dismissed = F.proposal(F.trialJSON.replacingOccurrences(of: #""state":"open""#, with: #""state":"dismissed""#))
+        #expect(StudioProposalLogic.acceptLabel(accepted) == nil && StudioProposalLogic.acceptLabel(dismissed) == nil)
+        #expect(StudioProposalLogic.stateLine(accepted)?.hasPrefix("수락함") == true)
+        #expect(StudioProposalLogic.stateLine(dismissed) == "닫은 제안")
+        #expect(await StudioFlowCommands.acceptProposal(accepted, fake) == false)
+        #expect(await StudioFlowCommands.dismissProposal(dismissed, fake) == false)
+        let unknown = F.proposal(#"{"id":"p9","kind":"future","state":"open","title":"t","data":{}}"#)
+        #expect(await StudioFlowCommands.acceptProposal(unknown, fake) == false)   // 모르는 종류는 닫기만
+        #expect(fake.events.isEmpty)
+    }
+
+    @Test func relayLineShowsSummary() {
+        let item = StudioDevTimelineItem(seq: 5, kind: "relay", actor: "system", summary: "시작 카드가 도착했어요")
+        let host = NSHostingView(rootView: StudioRelayLine(item: item).frame(width: 300))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 40)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height > 0)
+        #expect(StudioRelayLine(item: item).item.summary == "시작 카드가 도착했어요")
     }
 }

@@ -2,6 +2,7 @@
 
 from .chat import ChatPort
 from .jobs import JobService
+from .lead import lead_guide
 from .policy import Caller, authorize
 
-__all__ = ["Caller", "ChatPort", "JobService", "authorize"]
+__all__ = ["Caller", "ChatPort", "JobService", "authorize", "lead_guide"]

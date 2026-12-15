@@ -280,7 +280,9 @@ def test_timeline_text_and_plugin_items(conn, daemon):
     assert items[2]["text"] is None and items[2]["data"] is None
     assert items[3] == {"seq": 4, "kind": "plugin", "actor": "parent", "summary": "mode-picker", "call_id": None,
                         "status": None, "text": None, "plugin_id": "role-workflow", "plugin_kind": "mode-picker",
-                        "plugin_item_id": "role-workflow-mode-picker:wf1", "data": {"workflowId": "wf1"}}
+                        "plugin_item_id": "role-workflow-mode-picker:wf1", "data": {"workflowId": "wf1"},
+                        "at": "2026-12-15T00:00:04Z"}
+    assert [i["at"] for i in items[:3]] == ["2026-12-15T00:00:01Z", "2026-12-15T00:00:02Z", "2026-12-15T00:00:03Z"]
 
 
 def test_display_item_unchanged():

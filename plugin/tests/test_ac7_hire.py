@@ -16,12 +16,16 @@ KNOWN_TOOLSETS = {"web", "file", "browser", "terminal", "code_execution", "memor
 KNOWN_SKILLS = {"arxiv"}
 
 
+PLUGIN_TOOLSETS = {"hejo_devroom"}  # 이 플러그인이 등록하는 툴셋(plugin.yaml provides_tools)
+
+
 def test_five_templates_use_only_names_confirmed_in_hermes_source():
     templates = load_templates()
-    assert tuple(templates) == TEMPLATE_IDS == ("researcher", "writer", "developer", "assistant", "analyst")
-    assert [t.label for t in templates.values()] == ["리서처", "작가", "개발자", "비서", "분석가"]
+    assert tuple(templates) == TEMPLATE_IDS == ("researcher", "writer", "developer", "assistant", "analyst", "dev_lead")
+    assert [t.label for t in templates.values()] == ["리서처", "작가", "개발자", "비서", "분석가", "개발팀장"]
     for t in templates.values():
-        assert t.toolsets and set(t.toolsets) <= KNOWN_TOOLSETS and len(set(t.toolsets)) == len(t.toolsets)
+        known = KNOWN_TOOLSETS | (PLUGIN_TOOLSETS if t.id == "dev_lead" else set())
+        assert t.toolsets and set(t.toolsets) <= known and len(set(t.toolsets)) == len(t.toolsets)
         assert set(t.skills) <= KNOWN_SKILLS
     raw = json.loads((REPO_ROOT / "plugin" / "hejo_app" / "templates.json").read_text(encoding="utf-8"))
     assert [t["id"] for t in raw["templates"]] == list(TEMPLATE_IDS)  # 파일이 원본이다

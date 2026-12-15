@@ -244,14 +244,14 @@ def test_status_matches_example_shape(env):
     job = create(env)
     env.connector.items = [
         dict(seq=1, kind="user_message", actor="user", summary=CREATE["prompt"], call_id=None, status=None,
-             text=CREATE["prompt"]),
+             text=CREATE["prompt"], at="2026-01-01T00:00:00Z"),
         dict(seq=2, kind="tool_call", actor="parent", summary="Read", call_id="call_example_1", status="completed",
-             text=None),
+             text=None, at="2026-01-01T00:00:01.500Z"),                # 소수 초는 초 단위로 맞춘다
         dict(seq=3, kind="assistant_message", actor="parent", summary="어떤 방식으로 진행할지 골라 주세요.",
-             call_id=None, status=None, text="어떤 방식으로 진행할지 골라 주세요."),
+             call_id=None, status=None, text="어떤 방식으로 진행할지 골라 주세요.", at="2026-01-01T09:00:02+09:00"),
         dict(seq=4, kind="plugin", actor="parent", summary="", call_id=None, status=None, text=None,
              plugin_id="role-workflow", plugin_kind="mode-picker", plugin_item_id="card_example_1",
-             data={"workflowId": WORKFLOW}),
+             data={"workflowId": WORKFLOW}, at="2026-01-01T00:00:03Z"),
     ]
     result = status(env, job)
     shown = result["job"]

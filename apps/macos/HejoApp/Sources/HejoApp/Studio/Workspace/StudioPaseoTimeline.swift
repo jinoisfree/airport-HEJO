@@ -36,18 +36,28 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
     /// 압축·오류·알림·할 일 같은 한 줄 알림. kind는 timeline의 kind 그대로다.
     case event(seq: Int, kind: String, text: String)
     case card(seq: Int, StudioDevCard)
+    /// lead 작업: 팀장 대화 메시지(actor user 또는 lead). 일반 말풍선이다.
+    case lead(seq: Int, actor: String, text: String)
+    /// lead 작업: 서버가 팀장에게 보낸 진행 알림 한 줄.
+    case relay(StudioDevTimelineItem)
+    /// lead 작업: Paseo 세션 메시지. 기본은 접힌 한 줄이고 펼치면 전문이다.
+    case paseo(seq: Int, actor: String, text: String)
 
     var id: Int {
         switch self {
-        case .message(let seq, _, _), .reasoning(let seq, _), .tools(let seq, _), .event(let seq, _, _), .card(let seq, _): seq
+        case .message(let seq, _, _), .reasoning(let seq, _), .tools(let seq, _), .event(let seq, _, _), .card(let seq, _),
+             .lead(let seq, _, _), .paseo(let seq, _, _): seq
+        case .relay(let item): item.seq
         }
     }
 
     /// 화면 갱신(자동 내림) 판단용. 마지막 줄이 자라거나 상태가 바뀌면 값이 바뀐다.
     var signature: String {
         switch self {
-        case .message(let seq, _, let text), .reasoning(let seq, let text), .event(let seq, _, let text):
+        case .message(let seq, _, let text), .reasoning(let seq, let text), .event(let seq, _, let text),
+             .lead(let seq, _, let text), .paseo(let seq, _, let text):
             "\(seq)|\(text.count)"
+        case .relay(let item): "\(item.seq)|\(item.summary.count)"
         case .tools(let seq, let lines): "\(seq)|" + lines.map { $0.id + ($0.status ?? "") }.joined(separator: ",")
         case .card(let seq, let card): "\(seq)|\(card.kind)|\(card.id)"
         }
@@ -57,15 +67,33 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
 extension StudioWorkspaceModel {
     /// timeline → 채팅 줄. 메시지는 전문(text), 없으면 요약(summary)이다. 모르는 kind는 그리지 않는다.
     nonisolated static func paseoRows(_ timeline: [StudioDevTimelineItem]) -> [StudioChatRow] {
+        chatRows(timeline, lead: false)
+    }
+
+    /// lead 작업의 합친 기록(서버가 시각순으로 준 그대로): 팀장 대화는 말풍선, relay는 흐린 한 줄,
+    /// Paseo 메시지는 접힌 줄, 도구 묶음·카드(제안 카드 포함)는 Paseo 작업과 같다.
+    nonisolated static func leadRows(_ timeline: [StudioDevTimelineItem]) -> [StudioChatRow] {
+        chatRows(timeline, lead: true)
+    }
+
+    private nonisolated static func chatRows(_ timeline: [StudioDevTimelineItem], lead: Bool) -> [StudioChatRow] {
         var rows: [StudioChatRow] = []
         var calls: [String: (row: Int, line: Int)] = [:]
         for item in timeline {
             let kind = item.kind.lowercased()
             let body = item.text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? item.summary
+            let blank = body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             switch kind {
+            case "lead_message" where lead:
+                guard !blank else { continue }
+                rows.append(.lead(seq: item.seq, actor: item.actor == "user" ? "user" : "lead", text: body))
+            case "relay" where lead:
+                guard !item.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                rows.append(.relay(item))
             case "user_message", "assistant_message", "message":
-                guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                rows.append(.message(seq: item.seq, actor: kind == "user_message" ? "user" : item.actor, text: body))
+                guard !blank else { continue }
+                let actor = kind == "user_message" ? "user" : item.actor
+                rows.append(lead ? .paseo(seq: item.seq, actor: actor, text: body) : .message(seq: item.seq, actor: actor, text: body))
             case "reasoning":
                 guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 rows.append(.reasoning(seq: item.seq, text: body))
@@ -130,15 +158,57 @@ extension StudioWorkspaceModel {
 }
 
 /// Paseo 작업 입력창. 모양은 공통 `SharedComposer`, 모델·추론 목록은 `StudioPickerList` 그대로다.
+/// lead 작업은 권한 칩 자리가 받는 쪽(팀장·Paseo) 칩이 된다.
 struct StudioPaseoComposer: View {
     let workspace: StudioWorkspaceModel
     @Local private var picker: StudioPickerKind? = nil
+    @Local private var choosingRecipient = false
 
     var body: some View {
-        SharedComposer(bindings: workspace.paseoComposerBindings { picker = $0 })
+        let bindings = workspace.leadJob == nil
+            ? workspace.paseoComposerBindings { picker = $0 }
+            : workspace.leadComposerBindings(open: { picker = $0 }, chooseRecipient: { choosingRecipient = true })
+        SharedComposer(bindings: bindings)
             .popover(item: $picker, arrowEdge: .top) { kind in
                 StudioPickerList(workspace: workspace, kind: kind) { picker = nil }
             }
+            .background {
+                Color.clear.popover(isPresented: $choosingRecipient, arrowEdge: .top) {
+                    StudioRecipientList(workspace: workspace) { choosingRecipient = false }
+                }
+            }
+    }
+}
+
+/// 받는 쪽 고르기. Paseo는 이 작업에 세션이 있을 때만 고를 수 있다.
+struct StudioRecipientList: View {
+    let workspace: StudioWorkspaceModel
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(StudioWorkspaceModel.recipientOptions, id: \.id) { option in
+                let blocker = workspace.recipientBlocker(option.id)
+                Button {
+                    workspace.chooseRecipient(option.id)
+                    done()
+                } label: {
+                    HStack {
+                        Text(verbatim: option.label)
+                        Spacer(minLength: 12)
+                        if workspace.selectedRecipient == option.id { Image(systemName: "checkmark") }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .disabled(blocker != nil)
+                .help(blocker ?? option.help)
+                .accessibilityIdentifier("studio.recipient." + option.id)
+            }
+        }
+        .padding(6)
+        .frame(minWidth: 180)
     }
 }
 
@@ -191,6 +261,10 @@ struct StudioPaseoRows: View {
             case .tools(_, let lines): StudioPaseoTools(lines: lines)
             case .event(_, let kind, let text): StudioPaseoEvent(kind: kind, text: text)
             case .card(_, let card): StudioFlowCardView(card: card, job: job, actions: workspace)
+            case .lead(_, let actor, let text):
+                StudioPaseoMessage(actor: actor, text: text, name: actor == "user" ? nil : job.lead?.displayName ?? "개발팀장")
+            case .relay(let item): StudioRelayLine(item: item)
+            case .paseo(_, let actor, let text): StudioPaseoFolded(actor: actor, text: text)
             }
         }
     }
@@ -200,6 +274,8 @@ struct StudioPaseoRows: View {
 struct StudioPaseoMessage: View {
     let actor: String
     let text: String
+    /// 말풍선 위에 붙이는 보낸 이 이름(팀장 대화). 없으면 붙이지 않는다.
+    var name: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -210,6 +286,8 @@ struct StudioPaseoMessage: View {
         VStack(alignment: .leading, spacing: 4) {
             if actor == "child" {
                 Text("하위 작업").font(.caption.bold()).foregroundStyle(palette.cardSubtle)
+            } else if let name, !mine {
+                Text(verbatim: name).font(.caption.bold()).foregroundStyle(palette.cardSubtle)
             }
             ShrinkWrapLayout {
                 FormattedMessageText(source: text, style: MessageTextStyle(scheme: mine && !palette.isDark ? .dark : nil),
@@ -260,6 +338,55 @@ struct StudioPaseoReasoning: View {
             }
         }
         .foregroundStyle(palette.dim)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var firstLine: String {
+        text.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+}
+
+/// lead 작업의 Paseo 세션 메시지. 기본은 "Paseo" 접힌 한 줄이고 누르면 전문을 펼친다.
+struct StudioPaseoFolded: View {
+    let actor: String
+    let text: String
+    @Local private var expanded = false
+    @Environment(\.palette) private var palette
+
+    static func heading(_ actor: String) -> String {
+        switch actor {
+        case "user": "Paseo · 요청"
+        case "child": "Paseo · 하위 작업"
+        default: "Paseo"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    Text(verbatim: Self.heading(actor)).font(.caption.bold())
+                    if !expanded {
+                        Text(verbatim: firstLine).font(.caption).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "Paseo 메시지 접기" : "Paseo 메시지 펼치기")
+            .accessibilityIdentifier("studio.paseo.folded")
+            if expanded {
+                FormattedMessageText(source: text, style: MessageTextStyle(scheme: nil), onMention: { _ in }, onFlight: { _ in })
+                    .foregroundStyle(palette.cardInk)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.agentBubble.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .foregroundStyle(palette.cardSubtle)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

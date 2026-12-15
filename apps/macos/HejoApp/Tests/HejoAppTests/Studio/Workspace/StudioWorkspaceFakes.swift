@@ -40,6 +40,42 @@ actor FakeStudioSessionClient: StudioSessionClient {
         var questionID: String? = nil
         var answers: [String: String]? = nil
         var actionID: String? = nil
+        var to: String? = nil
+        var profile: String? = nil
+        var proposalID: String? = nil
+    }
+
+    // MARK: 개발팀장
+
+    private var currentLead: StudioDevLead?
+    private var leadResults: [Result<StudioDevLead?, any Error>] = []
+    func setLead(_ value: StudioDevLead?) { currentLead = value }
+    /// lead_set의 결과. 성공하면 list의 lead도 그 값이 된다.
+    func scriptLead(_ result: Result<StudioDevLead?, any Error>) { leadResults.append(result) }
+
+    func lead() async throws -> StudioDevLead? { currentLead }
+
+    func setLead(requestID: String, profile: String) async throws -> StudioDevLead? {
+        calls.append(Call(command: "lead_set", requestID: requestID, profile: profile))
+        await pass("lead_set")
+        guard !leadResults.isEmpty else { throw HejoError.http(status: 500, ServerMessage()) }
+        let value = try leadResults.removeFirst().get()
+        currentLead = value
+        return value
+    }
+
+    func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "proposal", requestID: requestID, jobID: job.jobID, revision: job.revision,
+                          action: action, proposalID: proposalID))
+        await pass("proposal")
+        return try next("proposal")
+    }
+
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+        calls.append(Call(command: "message", requestID: requestID, jobID: job.jobID, model: model, reasoning: reasoning,
+                          text: text, to: to))
+        await pass("message")
+        return try next("message")
     }
 
     /// flow 명령의 result. 차례로 한 번씩 쓴다(job은 script("flow", …)).
@@ -118,7 +154,7 @@ actor FakeStudioSessionClient: StudioSessionClient {
     }
 
     func overview(developer: String) async throws -> StudioDevCatalog {
-        StudioDevCatalog(jobs: try await jobs(developer: developer), models: listModels, readiness: readiness)
+        StudioDevCatalog(jobs: try await jobs(developer: developer), models: listModels, readiness: readiness, lead: currentLead)
     }
 
     func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
@@ -296,6 +332,36 @@ enum StudioFixture {
         object["flow"] = flow ?? NSNull()
         object["flow_note"] = flowNote ?? NSNull()
         object["questions"] = questions
+        return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
+        // swiftlint:enable force_try force_cast
+    }
+
+    // MARK: 개발팀장 작업(mode lead)
+
+    static let leadPerson = StudioDevLead(profile: "dev", displayName: "개발팀장")
+    static let leadCapabilities = paseoCapabilities + ["proposal"]
+
+    static func proposal(_ id: String = "prop-1", kind: String = "grant", state: String = "open") -> [String: Any] {
+        ["id": id, "kind": kind, "state": state, "title": kind == "grant" ? "도우미에게 도구 부여" : "도우미에게 시험 과제",
+         "data": kind == "grant" ? ["beneficiary": "helper", "target": "tool", "summary": "엑셀 분석 도구"]
+                                 : ["beneficiary": "helper", "task": "시트 목록을 알려 줘"]]
+    }
+
+    /// 계약 예시(studio-jobs-post-status-lead.json) 모양의 lead 작업. session이 nil이면 아직 발주 전이다.
+    static func leadJob(_ id: String, revision: Int = 0, title: String? = nil, completed: Bool = false,
+                        capabilities: [String] = leadCapabilities, session: String? = nil, attention: String? = nil,
+                        proposals: [[String: Any]] = [], models: [StudioDevModel]? = nil) -> StudioDevJob {
+        let base = paseo(id, revision: revision, title: title, completed: completed, capabilities: capabilities,
+                         flow: session == nil ? nil : flowObject())
+        // swiftlint:disable force_try force_cast
+        var object = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(base)) as! [String: Any]
+        object["mode"] = "lead"
+        object["session"] = session ?? NSNull()
+        object["lead"] = ["profile": leadPerson.profile, "display_name": leadPerson.displayName]
+        object["attention"] = attention ?? NSNull()
+        object["recommendation"] = NSNull()
+        object["proposals"] = proposals
+        if let models { object["models"] = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(models)) }
         return try! JSONDecoder().decode(StudioDevJob.self, from: JSONSerialization.data(withJSONObject: object))
         // swiftlint:enable force_try force_cast
     }

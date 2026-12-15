@@ -415,10 +415,12 @@ def test_timeline_flattening(conn, daemon):
     assert len(items[1]["summary"]) == 200
     assert items[2] == {"seq": 3, "kind": "tool_call", "actor": "parent", "summary": "mcp__guest__guest",
                         "call_id": "toolu_parent", "status": "completed", "text": None, "plugin_id": None,
-                        "plugin_kind": None, "plugin_item_id": None, "data": None}
+                        "plugin_kind": None, "plugin_item_id": None, "data": None, "at": items[2]["at"]}
+    assert isinstance(items[2]["at"], str) and items[2]["at"]           # 기록 시각(timestamp)을 그대로 싣는다
     assert items[4]["call_id"] == "toolu_child" and items[4]["status"] == "failed"
+    assert items[3]["at"] == "2026-12-15T00:00:04Z"                     # 하위 에이전트 항목도 시각을 싣는다
     assert set(items[0]) == {"seq", "kind", "actor", "summary", "call_id", "status", "text", "plugin_id",
-                             "plugin_kind", "plugin_item_id", "data"}
+                             "plugin_kind", "plugin_item_id", "data", "at"}
     assert len(items[1]["text"]) > 200 and items[1]["summary"] != items[1]["text"]
     assert len(conn.timeline(aid, limit=2)) == 2
 

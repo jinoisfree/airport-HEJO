@@ -29,6 +29,14 @@ protocol StudioSessionClient: Sendable {
     func flowOptions(job: StudioDevJob, what: String, provider: String?) async throws -> StudioDevFlowOptions
     /// 세션의 질문·권한 요청에 답한다(계약 question). answers와 actionID 중 하나만 보낸다.
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob
+    /// 지정된 개발팀장(계약 lead). 없으면 nil.
+    func lead() async throws -> StudioDevLead?
+    /// 기존 직원을 개발팀장으로 지정(계약 lead_set). 새로 고용은 기존 고용 화면(POST /hire, 템플릿 dev_lead)으로 한다.
+    func setLead(requestID: String, profile: String) async throws -> StudioDevLead?
+    /// 팀장 제안 수락·닫기(계약 proposal). action은 accept 또는 dismiss.
+    func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob
+    /// lead 작업의 전송. to는 lead(팀장) 또는 paseo(세션에 직접).
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob
 }
 
 /// 작업 VM 실행 조정자가 쓰는 서버 경계. 앱만 부르며 모델에는 노출되지 않는다.
@@ -70,6 +78,16 @@ extension StudioSessionClient {
     }
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         throw HejoError.unexpected("질문에 답할 수 없음")
+    }
+    func lead() async throws -> StudioDevLead? { nil }
+    func setLead(requestID: String, profile: String) async throws -> StudioDevLead? {
+        throw HejoError.unexpected("개발팀장을 지정할 수 없음")
+    }
+    func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob {
+        throw HejoError.unexpected("제안을 처리할 수 없음")
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+        try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
     }
 }
 
@@ -142,6 +160,18 @@ struct ServerStudioSessionClient: StudioSessionClient {
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         try await server.answerStudioJobQuestion(requestID: requestID, jobID: job.jobID, revision: job.revision, questionID: questionID,
                                                  answers: answers, actionID: actionID)
+    }
+    func lead() async throws -> StudioDevLead? { try await server.studioJobLead() }
+    func setLead(requestID: String, profile: String) async throws -> StudioDevLead? {
+        try await server.setStudioJobLead(requestID: requestID, profile: profile)
+    }
+    func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob {
+        try await server.answerStudioJobProposal(requestID: requestID, jobID: job.jobID, revision: job.revision,
+                                                 proposalID: proposalID, action: action)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
+                                              model: model, reasoning: reasoning, to: to)
     }
 }
 
@@ -234,4 +264,14 @@ protocol StudioFlowActions: AnyObject {
     func answer(questionID: String, answers: [String: String]?, actionID: String?) async -> Bool
     /// 푸시 승인 카드의 버튼: 채팅창 상단 푸시 버튼과 같은 검토 화면을 연다(카드는 직접 푸시하지 않는다).
     func openPushReview()
+    /// 팀장 제안 카드의 수락·닫기(계약 proposal). 성공하면 true.
+    func proposal(_ proposalID: String, action: String) async -> Bool
+    /// grant 제안 수락 뒤: 기존 라이브러리 등록·부여(일회 동의) 화면을 개발실 안 시트로 연다. 카드가 직접 부여하지 않는다.
+    func openGrant(_ proposal: StudioDevProposal)
+}
+
+/// 기본 구현: 제안을 처리하지 못한다. 개발실 화면 모델이 실제 구현으로 덮는다(요구 사항이므로 동적 호출된다).
+extension StudioFlowActions {
+    func proposal(_ proposalID: String, action: String) async -> Bool { false }
+    func openGrant(_ proposal: StudioDevProposal) {}
 }

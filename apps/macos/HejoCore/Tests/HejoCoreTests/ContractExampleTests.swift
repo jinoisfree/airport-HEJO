@@ -131,7 +131,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 207개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 211개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -551,6 +551,22 @@ let pluginCases: [String: ExampleCase] = [
         .model(StudioDevJobBox(job: try await $0.answerStudioJobQuestion(requestID: "req_example_4", jobID: "job_example_1", revision: 2,
             questionID: "perm_example_1", answers: ["어느 시트를 분석할까요?": "첫 시트"], actionID: nil)))
     },
+    "studio-jobs-post-lead.json": .plugin {
+        .model(StudioLeadBody(lead: try await $0.studioJobLead()))
+    },
+    "studio-jobs-post-lead-set.json": .plugin {
+        .model(StudioLeadBody(lead: try await $0.setStudioJobLead(requestID: "req_example_6", profile: "devlead")))
+    },
+    "studio-jobs-post-status-lead.json": .plugin {
+        let status = try await $0.studioJobStatus(jobID: "job_example_1")
+        #expect(status.job.isLead && status.job.lead?.profile == "devlead" && status.job.attention == "start", "status-lead: 팀장 작업")
+        #expect(status.timeline.map(\.kind) == ["lead_message", "lead_message", "user_message", "card", "relay", "card"], "status-lead: 시각순 합친 타임라인")
+        return .model(status)
+    },
+    "studio-jobs-post-proposal.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.answerStudioJobProposal(requestID: "req_example_7", jobID: "job_example_1", revision: 2,
+            proposalID: "prop_example_1", action: "accept")))
+    },
     "studio-jobs-push-post-ok.json": .plugin {
         .model(try await $0.confirmStudioJobPush(requestID: "req_example_2", jobID: "job_example_1", revision: 3, push: sampleStudioPush))
     },
@@ -930,7 +946,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 207개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 211개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -940,7 +956,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 207)
+        #expect(checked == 211)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -959,14 +975,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 207 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 211 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 220)
+        #expect(onDisk.count == 224)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 207)
+        #expect(pluginCases.count == 211)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1176,9 +1192,24 @@ private struct StudioOverviewBody: Encodable {
     let items: [StudioDevJob]
     let models: [StudioDevModel]
     let readiness: StudioDevReadiness?
+    let lead: StudioDevLead?
+    func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(items, forKey: .items); try v.encode(models, forKey: .models)
+        try v.encodeIfPresent(readiness, forKey: .readiness); try v.encode(lead, forKey: .lead)
+    }
+    enum CodingKeys: String, CodingKey { case items, models, readiness, lead }
 }
 private extension StudioDevCatalog {
-    var contractValue: StudioOverviewBody { StudioOverviewBody(items: jobs, models: models, readiness: readiness) }
+    var contractValue: StudioOverviewBody { StudioOverviewBody(items: jobs, models: models, readiness: readiness, lead: lead) }
+}
+private struct StudioLeadBody: Encodable {
+    let lead: StudioDevLead?
+    func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(lead, forKey: .lead)
+    }
+    enum CodingKeys: String, CodingKey { case lead }
 }
 
 private struct StudioFlowBody: Encodable { let job: StudioDevJob; let result: StudioDevFlowResult }

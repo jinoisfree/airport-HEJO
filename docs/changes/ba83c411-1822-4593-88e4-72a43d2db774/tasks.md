@@ -1,3 +1,50 @@
+# 작업 순서와 연결 경계 v9
+
+## 6차 계획 v9 · U11·U12 개발팀장(개발 담당 에이전트)이 개발실 채팅에서 Paseo에 외주
+
+기준 b198c02(원격 포함 확인). 사용자 결정: U11(개발 담당 에이전트가 Paseo 세션에 외주), U12(역할 11가지 전부, 모든 진행을 개발실 채팅 안에서), 팀장 생성은 "둘 다 가능"(HEJO가 새로 고용 권장, 기존 직원 지정도 가능), 화면은 "한 채팅에 섞어 보기".
+
+### 확인한 사실
+
+- [확인] 플러그인은 공개 PluginContext.register_tool로 Hermes 도구를 이미 등록한다(plugin/__init__.py, hejo_studio; 핸들러가 session_id·profile_name으로 신원 대조). 같은 방식으로 새 툴셋 hejo_devroom을 등록할 수 있다.
+- [확인] Hermes 프로필 생성 profiles.create는 이미 승인된 게이트웨이 표면이고 HEJO에는 고용(GET /hire/templates, POST /hire, 템플릿 5개)과 툴셋 켜기(PUT /agents/{profile}/toolsets/{name})가 있다. 새 Hermes 경계는 필요 없다.
+- [확인] 일반 대화 경로(ServiceChat: 서버 관리 프로젝트 "AI 개발실 대화"의 주제 열기·전송·중단·메시지 읽기)가 v8의 chat 모드에 있다. 팀장 대화는 이 경로를 그대로 쓴다.
+- [확인] v8 /studio/jobs의 paseo 작업(흐름 카드·질문·푸시)은 그대로 팀장 작업의 Paseo 쪽이 된다.
+
+### 설계
+
+1. 팀장 지정: 고용 템플릿 dev_lead("개발팀장", 툴셋 hejo_devroom) 추가 → 기존 POST /hire로 새로 만든다. 기존 직원 지정은 /studio/jobs 명령 lead_set {request_id, profile}(그 프로필에 hejo_devroom 켜기, 서버당 한 명). lead 명령은 {lead: {profile, display_name} | null}. list 응답에 lead를 더한다. 팀장이 없으면 개발실은 v8 그대로(Paseo 직접)다.
+2. 팀장 작업(job.mode lead): 팀장이 있을 때 create는 팀장과의 대화 주제를 만들고 prompt를 팀장에게 보낸다(Paseo 세션은 아직 없음). message의 선택 필드 to(lead 기본, paseo는 세션이 있을 때 Paseo에 직접). 첫 전달에는 팀장 역할 안내(규칙: 승인·진행 방식 선택·질문 답·푸시는 사용자가 카드로, 도구로 대행 금지, 쉬운 한국어, 원문 대신 요약)를 붙인다.
+3. 팀장 도구 hejo_devroom(하나의 도구, op로 구분). 신원: 호출 프로필 = 지정 팀장이고 Hermes 세션 = 살아 있는 lead 작업의 팀장 대화 세션일 때만(그 작업에만 작용). op: order(제목·대상 tool/skill/public·수혜 직원·요청서·선택 모델/추론 → 그 작업의 Paseo 세션을 한 번 만든다), status(상태·흐름·대기 질문·최근 보고·변경 파일·푸시 준비 여부 요약), read(최근 Paseo 기록 요약), tell(Paseo 세션에 메시지; 질문 카드·시작 선택·푸시는 못 함), recommend(진행 방식·모델 추천과 이유 → 시작 카드에 표시·미리 선택, 누르는 것은 사용자), library(라이브러리·부여 현황과 진행 중 작업 → 중복 확인), history(지난 작업 이력), propose(grant: 등록·부여 제안 카드, trial: 수혜 직원에게 시험 과제 제안 카드). 실행·승인·푸시 op는 없다.
+4. 팀장 알림(relay): 서버 감시(런타임 5초 주기)가 lead 작업의 사건을 팀장 대화에 한 번씩 보낸다: 시작 카드 도착, 새 질문, 새 보고, 계획 검토 대기, 푸시 준비됨, 실패·완료·푸시됨, 시험 과제 답. 같은 사건은 한 번(사건 키). 팀장이 그것을 사용자에게 쉬운 말로 설명·추천한다.
+5. 타임라인 합치기: 항목에 at(시각)을 더하고 팀장 대화 메시지(kind lead_message, actor user·lead)·relay(kind relay, 작은 줄)·Paseo 항목(v8 그대로, 앱은 Paseo 메시지를 접어서 보이고 펼치면 원문)·제안 카드(card.kind proposal)를 시각순으로 합친다.
+6. 제안 처리: proposal 명령 {request_id, job_id, revision, proposal_id, action accept|dismiss}. trial accept는 서버가 수혜 직원과의 대화로 과제를 보내고 답을 relay로 팀장에게 넘긴다. grant accept는 앱이 기존 라이브러리 등록·부여 확인 화면(일회 동의)을 개발실 채팅 안 시트로 연다(서버 명령으로 부여하지 않는다).
+7. 주의 필요(attention): job.attention = start, question, review, push 중 하나 또는 null. 앱은 바뀔 때 macOS 알림과 펫 표시를 낸다(개발실 해당 주제를 보고 있으면 생략).
+8. 일반 채팅에서 발주(아이디어 10): 일반 채팅 직원 메시지의 "개발실에 맡기기" 동작이 그 글을 인용해 팀장 작업을 만든다(다른 직원에게 도구를 주지 않는다).
+9. 하지 않는 것: 팀장이 시작 선택·질문 답·검토 선택·푸시·부여를 대행하는 경로, Hermes 본체 수정, 실제 ~/.hermes·운영 Paseo 데몬 사용.
+
+### 갈래(동시 시작, 공유 경계는 통합 담당이 먼저 고정)
+
+- L 서버 팀장 흐름: plugin/hejo_app/studio/development, plugin/hejo_app/studio/paseo(타임라인 at), 해당 시험. lead·lead_set·proposal 명령, lead 작업 생성·전송(to), 타임라인 합치기, relay 감시 tick, attention, JobService 팀장 경계 함수(아래).
+- T 팀장 도구: plugin/hejo_app/studio/devroom(새 패키지: TOOL_SCHEMA, make_handler, op 검증·신원 대조), plugin/hejo_app/templates.json·hire.py(dev_lead 템플릿), 첫 전달 팀장 안내 문구, plugin/tests/studio/test_devroom*.py.
+- V 앱 개발실: Studio/Workspace — 팀장 대화 합친 타임라인, 입력 대상(팀장/Paseo) 칩, 팀장 없을 때 만들기·지정 화면, attention 알림, 일반 채팅의 "개발실에 맡기기" 진입(일반 채팅 쪽 파일은 통합 담당이 연결).
+- K 앱 카드: Studio/Workflow — 추천 표시(시작 카드 미리 선택), 제안 카드(grant 시트 열기·trial 수락), relay 줄.
+- 통합 담당(공유): 계약·예시, HejoCore, Shared 경계, plugin/__init__.py 도구 등록·plugin.yaml, service.py·runtime.py(tick 연결), api.py, 일반 채팅 진입 연결, 문서.
+- L→T 고정 경계(JobService): lead_job_for(server_id, profile, hermes_session) → job_id|None, lead_order(job_id, title, target, beneficiary, brief, model, reasoning), lead_status(job_id), lead_read(job_id, limit), lead_tell(job_id, text, key), lead_recommend(job_id, method, build, model, reason), lead_library(server_id), lead_history(server_id, query), lead_propose(job_id, kind, data).
+
+### 검증
+
+전체 시험(plugin pytest, HejoCore, HejoApp --no-parallel), check-examples, check-private(작업 사본·--history). 실측: 격리 Paseo 데몬 + role-workflow 사본 + 합성 모델에서 팀장 도구 핸들러를 가짜 Hermes 세션 문맥으로 호출해 order → 시작 카드 relay → 사용자 begin_development → 커밋 보고 relay → 푸시 준비 relay → 동의 소비 푸시 → propose grant까지. 실제 Hermes 실행은 금지라 팀장 모델 응답은 가짜 Hermes로 대신한다(실측 범위에 명시).
+
+### v9 통합과 실측 결과
+
+- 갈래 L(lead·lead_set·proposal, lead 작업, 합친 타임라인 at·seq 표, relay 감시 tick, attention), T(hejo_devroom 도구·신원 대조·op 검증, dev_lead 템플릿, 플러그인 툴셋 고용 처리), V(팀장 대화 타임라인·팀장/Paseo 입력 칩·팀장 고용·지정 안내·제안 시트·attention 알림·개발실에 맡기기 초안), K(시작 카드 추천 미리 선택, 제안 카드, relay 줄, attention 배지) 완료.
+- 통합: 계약 c6f53e2·4444b41, HejoCore 자료형, Shared 경계·StudioDevRoomInbox, 일반 채팅 "개발실에 맡기기", plugin/__init__.py 도구 등록·plugin.yaml, runtime.dispatch_devroom·5초 tick·hire 훅(on_hired → adopt_hired_lead), StudioAdmin·studio_library, 고용의 plan_toolsets, attention 알림을 기존 NotificationDispatcher(사용자 알림 설정·펫 말풍선 경로)로 보냄, AgentTabViews에서 고용 모델 전달.
+- [확인] Hermes 소스(읽기): profiles.describe의 툴셋 목록은 _get_effective_configurable_toolsets로 플러그인 툴셋을 포함한다. 그래서 dev_lead 고용 때 hejo_devroom을 켤 수 있다.
+- [실행] 격리 데몬(0.21.1 + role-workflow 사본 + 합성 모델) + 실제 JobService·PaseoConnector·hejo_devroom 처리기, 팀장 Hermes는 가짜 채팅(실제 Hermes 실행 금지): lead_set(툴셋 켬) → lead 작업 생성(안내 붙음, 세션 없음) → 금지 op·다른 직원 거절 → order(두 번째 409) → recommend → tick으로 시작 카드 relay, attention start → 사용자 begin_development → attention push, relay(푸시 준비·새 보고·푸시 끝) → 동의 소비 푸시 pushed, 임시 원격 반영 → 완료 뒤 grant 제안·수락 → history·library → 응답에 경로 없음.
+- 실측에서 고친 것: 완료된 lead 작업에서 팀장 도구가 거절돼 등록·부여 제안을 못 하던 문제(취소만 거절, 발주·전달은 진행 중만), 시험 추가.
+- 미실행: 실제 Hermes 팀장 모델의 도구 사용(가짜 Hermes로만), 서명 앱 화면 실조작, 병렬·교차개발 하위 에이전트 실측, 셸 git push 차단 재실측.
+
 # 작업 순서와 연결 경계 v8
 
 ## 5차 계획 v8 · U10 Paseo 개발 흐름(role-workflow) 그대로 쓰기

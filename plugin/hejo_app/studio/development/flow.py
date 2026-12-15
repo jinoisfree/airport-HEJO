@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 FLOW_NOTE = "이 서버의 Paseo에는 개발 흐름 플러그인이 없어 일반 채팅으로 진행해요"
 PLUGIN_ID = "role-workflow"
@@ -35,6 +36,33 @@ def line(value, limit: int = LINE_CHARS) -> str:
     """한국어 한 줄 안내: 첫 줄만 남긴다."""
     text = safe(value, limit * 4).strip()
     return text.split("\n", 1)[0].strip()[:limit]
+
+
+def instant(value) -> float | None:
+    """원본 시각 문자열(ISO 8601, Z·오프셋·소수 초 허용) → UTC 초. 읽지 못하면 None."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 64:
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        found = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if found.tzinfo is None:
+        found = found.replace(tzinfo=timezone.utc)      # 시간대가 없는 값은 UTC로 읽는다(서버 저장 형식)
+    try:
+        return found.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def stamp(value) -> str | None:
+    """timeline 항목의 at: 원본 시각을 UTC "YYYY-MM-DDTHH:MM:SSZ"로 맞춘다. 모르면 None."""
+    seconds = instant(value)
+    if seconds is None:
+        return None
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _str(value, default=None):
@@ -199,11 +227,11 @@ def summary(text: str, limit: int) -> str:
 
 
 def timeline(items, limit: int) -> list[dict]:
-    """연결부 항목 → 계약 timeline 항목(seq, kind, actor, summary, call_id, status, text, card).
+    """연결부 항목 → 계약 timeline 항목(seq, kind, actor, summary, call_id, status, text, card, at).
 
     순번: 원본 seq의 두 배를 쓰고 상태 블록에서 뗀 report 카드는 바로 뒤 홀수(2n+1)를 쓴다. 원본 순번이 겹치거나
     거꾸로면(하위 에이전트 기록 등) 직전 값 + 1로 올려 한 응답 안에서 항상 유일·증가한다. 같은 원본은 다음 조회에서도
-    같은 값이라 앱의 "이 순번 뒤" 비교가 유지된다.
+    같은 값이라 앱의 "이 순번 뒤" 비교가 유지된다. at은 연결부 항목의 at(Paseo 기록 시각)을 맞춘 값, 없으면 null이다.
     """
     result: list[dict] = []
     last = 0
@@ -215,10 +243,11 @@ def timeline(items, limit: int) -> list[dict]:
         actor = item.get("actor") if item.get("actor") in ("user", "parent", "child") else "parent"
         call_id = item.get("call_id") if isinstance(item.get("call_id"), str) else None
         status = item.get("status") if isinstance(item.get("status"), str) else None
+        at = stamp(item.get("at"))
         if kind == "plugin":
             shown = card(item, seq)
             result.append(dict(seq=seq, kind="card", actor=actor, summary=shown["kind"], call_id=None, status=None,
-                               text=None, card=shown))
+                               text=None, card=shown, at=at))
             last = seq
             continue
         text = item.get("text") if kind in ("user_message", "assistant_message", "reasoning") else None
@@ -230,12 +259,12 @@ def timeline(items, limit: int) -> list[dict]:
             if found is not None:
                 text, brief = stripped, summary(stripped, limit)
         result.append(dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
-                           text=text[:TEXT_CHARS] if text is not None else None, card=None))
+                           text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at))
         last = seq
         if found is not None:
             last = seq + 1
             result.append(dict(seq=last, kind="card", actor=actor, summary="report", call_id=None, status=None,
-                               text=None, card={"kind": "report", "id": f"report_{last}", "data": found}))
+                               text=None, card={"kind": "report", "id": f"report_{last}", "data": found}, at=at))
     return result
 
 

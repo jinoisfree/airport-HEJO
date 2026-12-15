@@ -24,6 +24,7 @@ struct StudioFlowCardView: View {
         case "general-agent": StudioGeneralAgentView(card: StudioGeneralAgentCard(data: card.data))
         case "executor-coordination": StudioCoordinationNotice()
         case "report": StudioReportCard(report: StudioFlowReport(data: card.data))
+        case "proposal": StudioProposalCard(card: card, job: job, actions: actions)
         default:
             StudioFlowNote(text: "개발실에서 그리지 않는 카드 · " + (card.data["plugin_kind"]?.stringValue ?? card.kind),
                            identifier: "studio.flow.card.unknown")

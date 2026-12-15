@@ -1,0 +1,727 @@
+"""U11·U12 개발팀장 작업(mode lead)의 서버 흐름. 가짜 연결부·가짜 대화·가짜 직원 관리, 실제 SQLite·임시 git 저장소."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from hejo_app.errors import ApiError
+from hejo_app.studio.development import Caller, JobService, lead_guide
+from hejo_app.studio.development import lead as leads
+from hejo_app.studio.paseo import PaseoUnavailable
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "docs/api-examples/plugin"
+
+
+def example(name):
+    return json.loads((EXAMPLES / name).read_text())
+
+
+CREATE = example("studio-jobs-post-ok.json")["request"]["body"]
+STATUS_LEAD = example("studio-jobs-post-status-lead.json")["response"]
+LEAD_EXAMPLE = example("studio-jobs-post-lead.json")
+LEAD_SET_EXAMPLE = example("studio-jobs-post-lead-set.json")
+PROPOSAL_EXAMPLE = example("studio-jobs-post-proposal.json")
+LIST_CHAT = example("studio-jobs-post-list-chat.json")["response"]
+JOB_KEYS = set(STATUS_LEAD["job"])
+TIMELINE_KEYS = set(STATUS_LEAD["timeline"][0])
+LEAD = "devlead"
+ME = Caller("server-a", frozenset({"dev", LEAD, "helper", "other"}))
+WORKFLOW = "wf_example_1"
+
+
+def git(repo, *args):
+    env = dict(PATH=os.environ.get("PATH", "/usr/bin:/bin"), HOME=str(repo), GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="Example", GIT_AUTHOR_EMAIL="user@example.com",
+               GIT_COMMITTER_NAME="Example", GIT_COMMITTER_EMAIL="user@example.com")
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def raw_view(session, repo, **changes):
+    value = dict(id=WORKFLOW, number=1, title="엑셀 분석 도구", cwd=str(repo), contract=12, mode="undecided",
+                 phase="plan", status="active", progress="active", detail="첫 작업을 기다리고 있습니다.",
+                 brainstorm=False, startScope=CREATE["prompt"], startWait=[], startChoice=None, selection=None,
+                 followUp=None, heldApproval=None, managedPush=None, planAgentId=session, executeAgentId=None,
+                 pushTargets=[], repositories=[str(repo)], verification=[], cycles=0, turns=1)
+    value.update(changes)
+    return value
+
+
+class Native:
+    """runtime paseo 가짜 연결부."""
+
+    supports_compact = True
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.models = [dict(id="model-example", label="Model Example",
+                            reasoning=[dict(id="medium", label="Medium")], default_reasoning="medium")]
+        self.native, self.sent, self.interrupts = [], [], []
+        self.status = "idle"
+        self.raw = None
+        self.items = []
+        self.pending = []
+        self.down = False
+
+    def catalog(self):
+        return [dict(m) for m in self.models]
+
+    def ensure_native_session(self, request_id, *, cwd, title, model, reasoning, prompt, message_id):
+        self.native.append(dict(request_id=request_id, cwd=cwd, title=title, model=model, reasoning=reasoning,
+                                prompt=prompt, message_id=message_id))
+        if self.raw is None:
+            self.raw = raw_view("ses_example_1", self.repo)
+        return {"session": "ses_example_1", "created": len(self.native) == 1}
+
+    def send(self, session, text, *, message_id, model=None, reasoning=None):
+        self.sent.append((session, text, message_id))
+
+    def interrupt(self, session):
+        self.interrupts.append(session)
+
+    def compact(self, session, *, message_id):
+        pass
+
+    def snapshot(self, session):
+        if self.down:
+            raise PaseoUnavailable("down", code="timeout")
+        return dict(exists=True, status=self.status, model="model-example", reasoning="medium",
+                    usage={"used": 25000, "max": 200000}, compacting=False)
+
+    def timeline(self, session, limit=200):
+        if self.down:
+            raise PaseoUnavailable("down", code="timeout")
+        return [dict(i) for i in self.items]
+
+    def flow_state(self, session):
+        if self.down:
+            raise PaseoUnavailable("down", code="timeout")
+        return {"plugin": "running", "workflow": json.loads(json.dumps(self.raw)) if self.raw else None}
+
+    def flow_invoke(self, method, payload):
+        return {"ok": True, "detail": "완료했습니다."}
+
+    def pending_questions(self, session):
+        if self.down:
+            raise PaseoUnavailable("down", code="timeout")
+        return json.loads(json.dumps(self.pending))
+
+
+class Chat:
+    """대화 연결 가짜. open은 key마다 주제 하나, send는 client_message_id마다 한 번(기록에도 남긴다)."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.topics, self.opened, self.sent, self.interrupts = {}, [], [], []
+        self.logs: dict[str, list] = {}
+        self.ids: set[str] = set()
+        self.busy_topics: set[str] = set()
+        self.sessions: dict[tuple, str] = {}
+        self.respond = False                            # 켜면 보낸 주제는 받는 직원이 답하는 중(busy)이 된다
+
+    def open(self, developer, title, key):
+        self.opened.append((developer, title, key))
+        return self.topics.setdefault(key, f"topic_{len(self.topics) + 1}")
+
+    def send(self, topic_id, developer, text, client_message_id):
+        self.sent.append((topic_id, developer, text, client_message_id))
+        if client_message_id in self.ids:
+            return
+        self.ids.add(client_message_id)
+        self.add(topic_id, "user", text)
+        if self.respond:
+            self.busy_topics.add(topic_id)
+
+    def add(self, topic_id, author, text, at=None, profile=None):
+        log = self.logs.setdefault(topic_id, [])
+        log.append(dict(seq=len(log) + 1, author=author, profile=profile, text=text,
+                        at=at or "2026-01-01T00:00:%02dZ" % (int(self.clock[0]) % 60)))
+
+    def interrupt(self, topic_id, developer):
+        self.interrupts.append((topic_id, developer))
+
+    def busy(self, topic_id):
+        return topic_id in self.busy_topics
+
+    def messages(self, topic_id):
+        return [dict(seq=m["seq"], author=m["author"], text=m["text"]) for m in self.logs.get(topic_id, [])]
+
+    def history(self, topic_id):
+        return [dict(m) for m in self.logs.get(topic_id, [])]
+
+    def topic_of_session(self, profile, hermes_session_id):
+        return self.sessions.get((profile, hermes_session_id))
+
+
+class Admin:
+    def __init__(self):
+        self.names = {LEAD: "개발팀장", "dev": "개발자", "helper": "도우미", "other": "다른 직원"}
+        self.toolsets = []
+        self.fail = False
+
+    def display_name(self, profile):
+        if self.fail:
+            raise TimeoutError("down")
+        return self.names.get(profile)
+
+    def set_toolset(self, profile, name, enabled):
+        if self.fail:
+            raise TimeoutError("down")
+        self.toolsets.append((profile, name, enabled))
+
+
+@pytest.fixture
+def env(tmp_path):
+    repo = tmp_path / "work" / "tool"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "README.md").write_text("base\n")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "base")
+    state = SimpleNamespace(repo=repo, clock=[1000.0], ready=["ready"], library_calls=[])
+    state.targets = {"tool": SimpleNamespace(key="tool", repository="example-tools-repository", visibility="private",
+                                             branch="main", paths=("src",), checkout=str(repo))}
+    state.connector = Native(repo)
+    state.chat = Chat(state.clock)
+    state.admin = Admin()
+
+    def library():
+        state.library_calls.append(1)
+        return {"packages": [{"name": "엑셀 도구", "granted": ["helper"]}]}
+
+    def readiness():
+        return {"state": state.ready[0], "message": "", "guide_url": None}
+
+    def make(**changes):
+        options = dict(connector=state.connector, targets=lambda: dict(state.targets),
+                       inspect=lambda *a, **k: [], consent=lambda *a: False, pusher=lambda r: {},
+                       guest_tool=lambda job: {}, clock=lambda: state.clock[0], readiness=readiness,
+                       chat=state.chat, admin=state.admin, library=library)
+        options.update(changes)
+        return JobService(tmp_path / "hermes_home" / "hejo.db", **options)
+
+    state.make = make
+    state.service = make()
+    return state
+
+
+def denied(status, fn, *args, **kwargs):
+    with pytest.raises(ApiError) as exc:
+        fn(*args, **kwargs)
+    assert exc.value.status == status, exc.value.code
+    return exc.value
+
+
+def command(env, body, caller=ME):
+    return env.service.command(caller, body)
+
+
+def designate(env, request_id="req_lead_1", profile=LEAD):
+    return command(env, dict(command="lead_set", request_id=request_id, profile=profile))
+
+
+def create(env, **changes):
+    return command(env, dict(CREATE, developer=LEAD, **changes))["job"]
+
+
+def status(env, job):
+    return command(env, dict(command="status", job_id=job["job_id"]))
+
+
+def run(env, job, name, request_id, **extra):
+    return command(env, dict(command=name, request_id=request_id, job_id=job["job_id"], revision=job["revision"],
+                             **extra))
+
+
+def session_of(env, job, hermes="hermes_session_1"):
+    env.chat.sessions[(LEAD, hermes)] = job["topic_id"]
+    return hermes
+
+
+def order(env, job, **changes):
+    values = dict(title="엑셀 분석 도구", target="tool", beneficiary="helper", brief="엑셀 분석 도구 요청서")
+    values.update(changes)
+    return env.service.lead_order(job["job_id"], **values)
+
+
+# ---- 팀장 지정 ----
+
+def test_lead_designation_and_toolset_switch(env):
+    assert command(env, dict(command="lead")) == {"lead": None}
+    assert command(env, dict(command="list", developer="dev"))["lead"] is None
+    denied(404, designate, env, profile="ghost")                       # 이 서버의 직원이 아니다
+    env.admin.names.pop("other")
+    denied(404, designate, env, "req_lead_x", "other")                # 관리 연결이 모르는 직원
+    assert env.admin.toolsets == []
+    assert designate(env) == LEAD_SET_EXAMPLE["response"]
+    assert command(env, dict(command="lead")) == LEAD_EXAMPLE["response"]
+    assert env.admin.toolsets == [(LEAD, "hejo_devroom", True)]
+    assert designate(env) == LEAD_SET_EXAMPLE["response"]             # 같은 요청은 다시 하지 않는다
+    assert env.admin.toolsets == [(LEAD, "hejo_devroom", True)]
+    denied(409, designate, env, "req_lead_1", "dev")                  # 같은 request_id 다른 본문
+    denied(422, command, env, dict(command="lead_set", request_id="req_lead_2", profile=LEAD, extra=1))
+    assert designate(env, "req_lead_2", "dev") == {"lead": {"profile": "dev", "display_name": "개발자"}}
+    assert env.admin.toolsets[1:] == [("dev", "hejo_devroom", True), (LEAD, "hejo_devroom", False)]
+    listed = command(env, dict(command="list", developer="dev"))
+    assert listed["lead"] == {"profile": "dev", "display_name": "개발자"} and set(listed) == set(LIST_CHAT)
+    env.admin.names.pop("dev")                                        # 지정된 직원이 없어지면 null
+    assert command(env, dict(command="lead")) == {"lead": None}
+
+
+def test_lead_set_failure_keeps_designation(env):
+    designate(env)
+    env.admin.fail = True
+    denied(503, designate, env, "req_lead_2", "dev")
+    env.admin.fail = False
+    assert command(env, dict(command="lead"))["lead"]["profile"] == LEAD
+    assert env.make(admin=None).command(ME, dict(command="lead"))["lead"]["profile"] == LEAD
+    denied(503, env.make(admin=None).command, ME, dict(command="lead_set", request_id="req_lead_3", profile="dev"))
+
+
+def test_adopt_hired_lead_only_when_none(env):
+    assert env.service.adopt_hired_lead("server-a", LEAD) == {"profile": LEAD, "display_name": "개발팀장"}
+    assert env.service.adopt_hired_lead("server-a", "dev") is None                # 이미 팀장이 있다
+    assert env.service.adopt_hired_lead("server-b", "../bad") is None
+    assert command(env, dict(command="lead"))["lead"]["profile"] == LEAD
+    assert env.admin.toolsets == []                                               # 툴셋은 고용 템플릿이 켠다
+
+
+# ---- 팀장 작업 생성·메시지 ----
+
+def test_lead_create_opens_topic_and_sends_guide_once(env):
+    designate(env)
+    job = create(env)
+    assert set(job) == JOB_KEYS
+    assert job["mode"] == "lead" and job["runtime"] == "paseo" and job["session"] is None and job["flow"] is None
+    assert job["lead"] == LEAD_EXAMPLE["response"]["lead"] and job["topic_id"] == "topic_1"
+    assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel"]
+    assert job["attention"] is None and job["recommendation"] is None and job["proposals"] == []
+    assert env.chat.opened == [(LEAD, CREATE["title"], f"server-a:{job['job_id']}")]
+    [(topic, profile, text, message_id)] = env.chat.sent
+    assert topic == "topic_1" and profile == LEAD and message_id.startswith("hejo-")
+    assert text.startswith(lead_guide()) and text.endswith(CREATE["prompt"])
+    for word in ("요청서", "order", "recommend", "propose", "카드", "푸시"):
+        assert word in lead_guide()
+    assert env.connector.native == []                                 # Paseo 세션은 발주 때 만든다
+    assert create(env)["job_id"] == job["job_id"] and len(env.chat.sent) == 1
+    denied(409, create, env, prompt="다른 요청")
+    env.chat.busy_topics.add("topic_1")
+    assert status(env, job)["job"]["state"] == "running" and status(env, job)["job"]["busy"] is True
+
+
+def test_create_modes_by_developer_and_readiness(env):
+    designate(env)
+    develop = command(env, dict(CREATE, request_id="req_dev"))["job"]
+    assert develop["mode"] == "develop" and develop["lead"] is None and develop["session"] == "ses_example_1"
+    env.ready[0] = "daemon_stopped"
+    chat = create(env, request_id="req_chat", model=None, reasoning=None)   # 준비가 안 되면 팀장이어도 대화 모드
+    assert chat["mode"] == "chat" and chat["lead"] is None and chat["attention"] is None
+
+
+def test_message_to_lead_and_paseo(env):
+    designate(env)
+    job = create(env)
+    denied(409, run, env, job, "message", "req_m0", text="바로", to="paseo")    # 발주 전에는 Paseo 세션이 없다
+    denied(422, run, env, job, "message", "req_m0", text="x", to="nobody")
+    # 팀장에게 가는 글은 직원의 기본 모델을 쓴다. 지정한 모델은 판정·저장하지 않는다.
+    job = run(env, job, "message", "req_m1", text="표로 보여 줘", model="other-model")["job"]
+    assert env.chat.sent[-1][:3] == ("topic_1", LEAD, "표로 보여 줘") and job["model"] == "model-example"
+    assert job["revision"] == 1
+    again = run(env, dict(job, revision=0), "message", "req_m1", text="표로 보여 줘", model="other-model")
+    assert again["job"]["revision"] == 1 and len(env.chat.sent) == 2
+    order(env, job)
+    job = status(env, job)["job"]
+    job = run(env, job, "message", "req_m2", text="직접 Paseo에", to="paseo")["job"]
+    assert env.connector.sent[-1][:2] == ("ses_example_1", "직접 Paseo에")
+    job = run(env, job, "message", "req_m3", text="팀장에게", to="lead")["job"]
+    assert env.chat.sent[-1][2] == "팀장에게" and len(env.connector.sent) == 1
+    develop = command(env, dict(CREATE, request_id="req_dev"))["job"]
+    denied(409, run, env, develop, "message", "req_m4", text="x", to="lead")
+    assert run(env, develop, "message", "req_m5", text="x", to="paseo")["job"]["mode"] == "develop"
+
+
+def test_lead_pause_and_cancel_before_order(env):
+    designate(env)
+    job = create(env)
+    env.chat.busy_topics.add("topic_1")
+    job = status(env, job)["job"]
+    assert "pause" in job["capabilities"]
+    job = run(env, job, "pause", "req_p")["job"]
+    assert env.chat.interrupts == [("topic_1", LEAD)]
+    job = run(env, job, "cancel", "req_c")["job"]
+    assert job["state"] == "cancelled" and env.chat.interrupts[-1] == ("topic_1", LEAD)
+
+
+# ---- 팀장 도구 경계 ----
+
+def test_lead_job_for_identity(env):
+    designate(env)
+    job = create(env)
+    hermes = session_of(env, job)
+    assert env.service.lead_job_for("server-a", LEAD, hermes) == job["job_id"]
+    assert env.service.lead_job_for("server-a", "dev", hermes) is None              # 지정된 팀장이 아니다
+    assert env.service.lead_job_for("server-b", LEAD, hermes) is None
+    assert env.service.lead_job_for("server-a", LEAD, "unknown") is None
+    assert env.service.lead_job_for("server-a", LEAD, "") is None
+    designate(env, "req_lead_2", "dev")                                            # 팀장이 바뀌면 이전 팀장은 거절
+    assert env.service.lead_job_for("server-a", LEAD, hermes) is None
+    designate(env, "req_lead_3", LEAD)
+    run(env, job, "cancel", "req_c")
+    assert env.service.lead_job_for("server-a", LEAD, hermes) is None              # 끝난 작업
+
+
+def test_lead_order_once_and_validation(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    denied(422, order, env, job, target="elsewhere")
+    denied(422, order, env, job, title=" ")
+    denied(422, order, env, job, brief="")
+    denied(422, order, env, job, beneficiary="../x")
+    denied(404, order, env, job, beneficiary="ghost")
+    denied(403, order, env, job, target="skill")                     # 정책에 없는 대상
+    denied(422, order, env, job, model="nope")
+    denied(422, order, env, job, model={"provider": "claude", "model": "model-example", "thinking": "ultra"})
+    env.ready[0] = "daemon_stopped"
+    assert denied(503, order, env, job).details == {"reason": "daemon_stopped"}
+    env.ready[0] = "ready"
+    assert env.connector.native == []
+    result = order(env, job, model={"provider": "claude", "model": "model-example", "thinking": "medium"})
+    [call] = env.connector.native
+    assert call["prompt"] == "엑셀 분석 도구 요청서" and call["cwd"] == str(env.repo) and call["model"] == "model-example"
+    assert call["reasoning"] == "medium" and call["request_id"] == CREATE["request_id"]
+    assert result["ordered"] is True and result["attention"] == "start" and str(env.repo) not in json.dumps(result)
+    denied(409, order, env, job, model={"provider": "claude", "model": "model-example", "thinking": "medium"})
+    denied(409, order, env, job)
+    assert len(env.connector.native) == 1
+    shown = status(env, job)["job"]
+    assert shown["session"] == "ses_example_1" and shown["flow"]["workflow_id"] == WORKFLOW
+    assert shown["beneficiary"] == "helper" and shown["attention"] == "start"
+    assert shown["capabilities"] == STATUS_LEAD["job"]["capabilities"][:-1]
+    denied(404, service.lead_order, "job_missing", title="t", target="tool", brief="b")
+
+
+def test_lead_order_retries_same_body_after_lost_connection(env):
+    designate(env)
+    job = create(env)
+    real = env.connector.ensure_native_session
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        if len(calls) == 1:
+            raise ConnectionError("lost")
+        return real(*args, **kwargs)
+
+    env.connector.ensure_native_session = flaky
+    denied(503, order, env, job)
+    denied(409, order, env, job, brief="다른 요청서")                 # 끊긴 발주는 같은 값으로만 다시
+    order(env, job)
+    assert calls[0] == calls[1] and status(env, job)["job"]["session"] == "ses_example_1"
+
+
+def test_lead_status_read_tell(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    assert service.lead_read(job["job_id"]) == {"ordered": False, "items": []}
+    denied(409, service.lead_tell, job["job_id"], "안녕", "k1")
+    before = service.lead_status(job["job_id"])
+    assert before["ordered"] is False and before["flow"] is None and before["questions"] == []
+    order(env, job)
+    env.connector.pending = [dict(id="q1", kind="question", title="어떤 형식?", questions=[
+        dict(question="출력 형식은?", header="형식", options=[dict(label="표"), dict(label="그래프")])], actions=[])]
+    env.connector.items = [
+        dict(seq=1, kind="user_message", actor="user", summary="요청서", text="요청서", at="2026-01-01T00:00:02Z"),
+        dict(seq=2, kind="assistant_message", actor="parent", summary="", at="2026-01-01T00:00:03Z",
+             text=f"{env.repo}/src/a.py 를 고쳤어요\n<paseo-workflow>{{\"status\":\"done\",\"summary\":\"끝\","
+                  f"\"next\":\"검토\",\"checks\":[\"pytest\"]}}</paseo-workflow>"),
+    ]
+    shown = service.lead_status(job["job_id"])
+    assert shown["attention"] == "question" and "workflow_id" not in shown["flow"]
+    assert shown["questions"] == [{"id": "q1", "kind": "question", "title": "어떤 형식?", "actions": [],
+                                   "questions": [{"question": "출력 형식은?", "header": "형식",
+                                                  "options": ["표", "그래프"]}]}]
+    assert shown["last_report"] == {"status": "done", "summary": "끝", "next": "검토", "checks": ["pytest"]}
+    assert set(shown["push"]) == {"ready", "can_prepare", "state"} and shown["changes"]["commits"] == 0
+    read = service.lead_read(job["job_id"], limit=2)
+    assert [i["kind"] for i in read["items"]] == ["assistant_message", "card"]
+    assert read["items"][1]["report"]["summary"] == "끝" and str(env.repo) not in json.dumps(read)
+    denied(422, service.lead_read, job["job_id"], limit=0)
+    assert service.lead_tell(job["job_id"], "테스트도 돌려 주세요", "key-1") == {"sent": True}
+    service.lead_tell(job["job_id"], "테스트도 돌려 주세요", "key-1")
+    first, second = env.connector.sent
+    assert first == second and first[0] == "ses_example_1" and first[2].startswith("hejo-")
+    denied(422, service.lead_tell, job["job_id"], "", "key-2")
+
+
+def test_lead_recommend_library_history(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    denied(422, service.lead_recommend, job["job_id"], method="fast", reason="x")
+    denied(422, service.lead_recommend, job["job_id"], method="solo", build="many", reason="x")
+    denied(422, service.lead_recommend, job["job_id"], method="solo", reason=" ")
+    denied(422, service.lead_recommend, job["job_id"], method="solo", reason="x", model={"provider": "x", "model": "m"})
+    reason = STATUS_LEAD["job"]["recommendation"]["reason"]
+    result = service.lead_recommend(job["job_id"], method="solo", reason=reason)
+    assert result == {"recommendation": STATUS_LEAD["job"]["recommendation"]}
+    assert status(env, job)["job"]["recommendation"] == STATUS_LEAD["job"]["recommendation"]
+    service.lead_recommend(job["job_id"], method="cross", build="single", reason="큰 작업",
+                           model={"provider": "codex", "model": "model-x", "thinking": "high"})
+    assert status(env, job)["job"]["recommendation"]["model"] == {"provider": "codex", "model": "model-x",
+                                                                 "thinking": "high"}
+    command(env, dict(CREATE, request_id="req_dev", title="차트 도구"))
+    library = service.lead_library("server-a")
+    assert library["library"] == {"packages": [{"name": "엑셀 도구", "granted": ["helper"]}]}
+    assert {j["title"] for j in library["jobs"]} == {CREATE["title"], "차트 도구"}
+    assert service.lead_library("server-b") == {"jobs": [], "library": library["library"]}
+    assert [i["title"] for i in service.lead_history("server-a", query="차트")["items"]] == ["차트 도구"]
+    assert service.lead_history("server-a")["total"] == 2
+    denied(422, service.lead_history, "server-a", query="x" * 201)
+    assert env.make(library=None).lead_library("server-a")["library"] is None
+    run(env, status(env, job)["job"], "cancel", "req_c")
+    denied(409, service.lead_recommend, job["job_id"], method="solo", reason="x")
+
+
+def test_lead_propose_and_proposal_command(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    denied(422, service.lead_propose, job["job_id"], kind="buy", title="x", data={})
+    denied(422, service.lead_propose, job["job_id"], kind="trial", title="x", data={"beneficiary": "helper"})
+    denied(404, service.lead_propose, job["job_id"], kind="trial", title="x",
+           data={"beneficiary": "ghost", "task": "t"})
+    trial = service.lead_propose(job["job_id"], kind="trial", title="helper에게 시험 과제 보내기",
+                                 data={"beneficiary": "helper", "task": "예시 엑셀 파일의 시트 목록을 알려 줘"})["proposal"]
+    grant = service.lead_propose(job["job_id"], kind="grant", title="엑셀 도구 등록",
+                                 data={"beneficiary": "helper", "target": "엑셀 도구", "summary": "등록 후 부여"})["proposal"]
+    expected = STATUS_LEAD["job"]["proposals"][0]
+    assert dict(trial, id=expected["id"]) == expected and trial["id"].startswith("prop_")
+    job = status(env, job)["job"]
+    assert job["capabilities"][-1] == "proposal" and [p["id"] for p in job["proposals"]] == [trial["id"], grant["id"]]
+    denied(404, run, env, job, "proposal", "req_p0", proposal_id="prop_missing", action="accept")
+    denied(422, run, env, job, "proposal", "req_p0", proposal_id=trial["id"], action="maybe")
+    accepted = run(env, job, "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]
+    assert accepted["revision"] == job["revision"] + 1
+    assert accepted["proposals"][0] == dict(PROPOSAL_EXAMPLE["response"]["job"]["proposals"][0], id=trial["id"])
+    assert env.chat.opened[-1] == ("helper", "시험 과제: helper에게 시험 과제 보내기",
+                                   f"server-a:{job['job_id']}:trial:{trial['id']}")
+    trial_topic = env.chat.topics[env.chat.opened[-1][2]]
+    assert env.chat.sent[-1][:3] == (trial_topic, "helper", "예시 엑셀 파일의 시트 목록을 알려 줘")
+    sends = len(env.chat.sent)
+    assert run(env, job, "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]["revision"] == \
+        accepted["revision"] and len(env.chat.sent) == sends
+    denied(409, run, env, accepted, "proposal", "req_p2", proposal_id=trial["id"], action="dismiss")
+    dismissed = run(env, accepted, "proposal", "req_p3", proposal_id=grant["id"], action="dismiss")["job"]
+    assert dismissed["proposals"][1]["state"] == "dismissed" and "proposal" not in dismissed["capabilities"]
+    assert len(env.chat.sent) == sends                                # grant는 상태만 바꾼다
+    denied(409, run, env, dismissed, "proposal", "req_p4", proposal_id=grant["id"], action="accept")
+
+
+# ---- 합친 타임라인 ----
+
+def test_merged_timeline_matches_example_and_is_stable(env):
+    designate(env)
+    env.clock[0] = 0
+    job = create(env)                                                  # 첫 전달: 00:00:00
+    env.chat.add("topic_1", "agent", STATUS_LEAD["timeline"][1]["text"], at="2026-01-01T00:00:01Z", profile=LEAD)
+    order(env, job)
+    env.connector.items = [
+        dict(seq=1, kind="user_message", actor="user", summary="엑셀 분석 도구 요청서", call_id=None, status=None,
+             text="엑셀 분석 도구 요청서", at="2026-01-01T00:00:02Z"),
+        dict(seq=2, kind="plugin", actor="parent", summary="", call_id=None, status=None, text=None,
+             plugin_id="role-workflow", plugin_kind="mode-picker", plugin_item_id="card_example_1",
+             data={"workflowId": WORKFLOW}, at="2026-01-01T00:00:03.400Z"),
+    ]
+    env.chat.add("topic_1", "user", leads.relay_text("시작 카드가 도착했어요", "카드에서 고르세요."),
+                 at="2026-01-01T00:00:04Z")
+    env.clock[0] = 1767225605                                           # 2026-01-01T00:00:05Z
+    proposal = env.service.lead_propose(job["job_id"], kind="trial", title="helper에게 시험 과제 보내기",
+                                        data={"beneficiary": "helper", "task": "예시 엑셀 파일의 시트 목록을 알려 줘"})
+    pid = proposal["proposal"]["id"]
+    result = status(env, job)
+    timeline = result["timeline"]
+    assert all(set(i) == TIMELINE_KEYS for i in timeline)
+    expected = json.loads(json.dumps(STATUS_LEAD["timeline"]).replace("prop_example_1", pid))
+    assert timeline == expected
+    assert lead_guide() not in json.dumps(result)                      # 역할 안내는 보이지 않는다
+    # 다음 조회에서도 같은 순번이고, 늦게 온 항목(더 이른 시각이어도)은 뒤에 붙는다.
+    env.chat.add("topic_1", "agent", f"{env.repo}/src 를 보고 있어요", at="2026-01-01T00:00:06Z", profile=LEAD)
+    env.connector.items.append(dict(seq=3, kind="tool_call", actor="parent", summary="Read", call_id="c1",
+                                    status="completed", text=None, at="2026-01-01T00:00:00Z"))
+    again = status(env, job)["timeline"]
+    assert again[:6] == timeline
+    assert [(i["seq"], i["kind"]) for i in again[6:]] == [(7, "tool_call"), (8, "lead_message")]
+    assert again[7]["text"] == "[tool]/src 를 보고 있어요" and str(env.repo) not in json.dumps(again)
+    assert status(env, job)["timeline"] == again
+    assert [i["seq"] for i in again] == sorted({i["seq"] for i in again})
+
+
+def test_merge_scheme_unit():
+    a = dict(kind="relay", actor="system", summary="x", call_id=None, status=None, text=None, card=None,
+             at="2026-01-01T00:00:02Z")
+    b = dict(a, kind="lead_message", at="2026-01-01T00:00:01Z")
+    c = dict(a, kind="tool_call", at=None)
+    items, table, changed = leads.merge([("m:2", a), ("m:1", b), ("p:9", c)], {})
+    assert [(i["seq"], i["kind"]) for i in items] == [(1, "lead_message"), (2, "relay"), (3, "tool_call")]
+    assert changed and table["#"] == 3
+    again, table2, changed2 = leads.merge([("m:1", b), ("m:2", a), ("p:9", c), ("m:3", b)], table)
+    assert [i["seq"] for i in again] == [1, 2, 3, 4] and changed2 and table2["m:3"] == 4
+    _, _, changed3 = leads.merge([("m:1", b)], table2)
+    assert changed3 is False
+
+
+# ---- 주의 필요 ----
+
+def test_attention_values(env):
+    designate(env)
+    job = create(env)
+    order(env, job)
+    assert status(env, job)["job"]["attention"] == "start"
+    env.connector.status = "running"
+    assert status(env, job)["job"]["attention"] is None
+    env.connector.status = "idle"
+    env.connector.pending = [dict(id="q1", kind="tool", title="도구 허용?", actions=[
+        dict(id="allow", label="허용", behavior="allow")])]
+    assert status(env, job)["job"]["attention"] == "question"
+    env.connector.pending = []
+    choice = dict(version=12, method="solo", build=None, model=None, review=None, placement="worktree", scope="s")
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=choice, phase="execute",
+                                 followUp=dict(generation=1, stage="scope", round=1, maxRounds=5, hash="h",
+                                               waiting=False))
+    assert status(env, job)["job"]["attention"] == "review"
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=choice, phase="execute",
+                                 followUp=dict(generation=1, stage="delivered", waiting=False),
+                                 pushTargets=[{"repository": str(env.repo)}])
+    shown = status(env, job)["job"]
+    assert shown["attention"] == "push" and str(env.repo) not in json.dumps(shown)
+    env.connector.raw["managedPush"] = dict(id="p", epoch=1, state="running", targets=[])
+    assert status(env, job)["job"]["attention"] is None
+    env.connector.raw = raw_view("ses_example_1", env.repo, startChoice=choice, progress="pushed",
+                                 pushTargets=[{"repository": "x"}])
+    assert status(env, job)["job"]["attention"] is None
+    env.ready[0] = "daemon_stopped"
+    chat = create(env, request_id="req_chat", model=None, reasoning=None)
+    assert chat["attention"] is None
+
+
+def test_attention_unit():
+    flow = dict(start=dict(choice=None), phase="plan", status="active", progress="active", follow_up=None,
+                plan_review=None, push_state=None)
+    assert leads.attention(flow, {}, [], "waiting", []) == "start"
+    assert leads.attention(flow, {}, [], "completed", []) is None
+    assert leads.attention(None, None, [{"id": "q"}], "waiting", []) == "question"
+    chosen = dict(flow, start=dict(choice={"method": "solo"}), plan_review={"stage": "limit"})
+    assert leads.attention(chosen, {}, [], "waiting", []) == "review"
+    assert leads.attention(dict(chosen, plan_review=None), {"pushTargets": [{}]}, [], "waiting",
+                           ["prepare_push"]) == "push"
+    assert leads.attention(dict(chosen, plan_review=None), {"pushTargets": [{}]}, [], "waiting", []) is None
+
+
+# ---- 진행 알림 감시 ----
+
+def relays(env, topic="topic_1"):
+    return [m["text"] for m in env.chat.logs.get(topic, []) if m["author"] == "user"
+            and m["text"].startswith(leads.RELAY_PREFIX)]
+
+
+def test_tick_relays_each_event_once_and_waits_while_busy(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    assert service.tick() == 0                                         # 발주 전에는 사건이 없다
+    order(env, job)
+    env.chat.respond = True
+    env.chat.busy_topics.add("topic_1")
+    assert service.tick() == 0 and relays(env) == []                  # 팀장이 답하는 중이면 다음 주기에
+    env.chat.busy_topics.clear()
+    assert service.tick() == 1
+    assert relays(env) == [leads.relay_text("시작 카드가 도착했어요",
+                                            "사용자가 카드에서 진행 방식(단독·병렬·교차)을 골라야 시작돼요. "
+                                            "recommend로 추천과 이유를 남기고 사용자에게 쉽게 설명하세요.")]
+    env.chat.busy_topics.clear()
+    assert service.tick() == 0 and env.make().tick() == 0             # 보낸 사건은 저장돼 다시 보내지 않는다
+    env.connector.pending = [dict(id="q1", kind="question", title="형식", questions=[
+        dict(question="출력 형식은?", options=[dict(label="표")])], actions=[])]
+    env.connector.items = [dict(seq=5, kind="assistant_message", actor="parent", summary="", at=None,
+                                text='<paseo-workflow>{"status":"done","summary":"구현 끝","next":"검토"}'
+                                     '</paseo-workflow>')]
+    assert service.tick() == 1                                         # 한 번 보내면 팀장이 답하는 동안 멈춘다
+    assert service.tick() == 0
+    env.chat.busy_topics.clear()
+    assert service.tick() == 1
+    sent = relays(env)
+    assert len(sent) == 3 and "Paseo가 질문했어요" in sent[1] and "출력 형식은? (선택지: 표)" in sent[1]
+    assert "새 보고가 왔어요" in sent[2] and "구현 끝" in sent[2]
+    status_timeline = status(env, job)["timeline"]
+    assert [i["summary"] for i in status_timeline if i["kind"] == "relay"] == [
+        "시작 카드가 도착했어요", "Paseo가 질문했어요", "새 보고가 왔어요"]
+    assert all(i["text"] is None for i in status_timeline if i["kind"] == "relay")
+    ids = [s[3] for s in env.chat.sent if s[2].startswith(leads.RELAY_PREFIX)]
+    assert len(set(ids)) == 3 and all(i.startswith("hejo-") for i in ids)
+
+
+def test_tick_trial_reply_failed_and_completed(env):
+    designate(env)
+    job = create(env)
+    service = env.service
+    trial = service.lead_propose(job["job_id"], kind="trial", title="시험",
+                                 data={"beneficiary": "helper", "task": "시트 목록"})["proposal"]
+    job = run(env, status(env, job)["job"], "proposal", "req_p1", proposal_id=trial["id"], action="accept")["job"]
+    trial_topic = env.chat.topics[f"server-a:{job['job_id']}:trial:{trial['id']}"]
+    assert service.tick() == 0
+    env.chat.add(trial_topic, "agent", "시트는 둘입니다.", profile="helper")
+    env.chat.busy_topics.add(trial_topic)
+    assert service.tick() == 0                                         # 수혜 직원이 아직 답하는 중
+    env.chat.busy_topics.clear()
+    assert service.tick() == 1 and "시험 과제 답이 왔어요(helper)" in relays(env)[0]
+    assert "시트는 둘입니다." in relays(env)[0]
+    order(env, job)
+    env.connector.status = "error"
+    service.tick()
+    assert any("개발 세션이 실패했어요" in r for r in relays(env))
+    env.connector.status = "idle"
+    job = status(env, job)["job"]
+    run(env, job, "complete", "req_done")
+    count = len(relays(env))
+    service.tick()
+    assert len(relays(env)) == count + 1 and "작업이 완료로 표시됐어요" in relays(env)[-1]
+    assert service.tick() == 0
+
+
+def test_tick_is_exception_safe(env):
+    designate(env)
+    job = create(env)
+    order(env, job)
+    env.connector.down = True
+    assert env.service.tick() == 0
+    env.connector.down = False
+
+    class Broken(Chat):
+        def busy(self, topic_id):
+            raise TimeoutError("down")
+
+    assert env.make(chat=Broken(env.clock)).tick() == 0
+    assert env.make(chat=None).tick() == 0
+
+
+def test_completed_lead_job_still_takes_grant_proposals(env):
+    """푸시가 끝나 완료된 작업에서도 팀장이 등록·부여를 제안하고 사용자가 수락할 수 있다(실측에서 발견). 취소된 작업은 아니다."""
+    designate(env)
+    job = create(env)
+    hermes = session_of(env, job)
+    done = run(env, status(env, job)["job"], "complete", "req_done")["job"]
+    assert done["state"] == "completed"
+    assert env.service.lead_job_for("server-a", LEAD, hermes) == job["job_id"]
+    grant = env.service.lead_propose(job["job_id"], kind="grant", title="엑셀 도구 등록",
+                                     data={"beneficiary": "helper", "target": "엑셀 도구", "summary": "등록 후 부여"})["proposal"]
+    done = status(env, job)["job"]
+    assert "proposal" in done["capabilities"]
+    accepted = run(env, done, "proposal", "req_pg", proposal_id=grant["id"], action="accept")["job"]
+    assert accepted["proposals"][0]["state"] == "accepted"
+    denied(409, env.service.lead_tell, job["job_id"], "더 해 줘", "k1")          # 진행 중이어야 하는 op는 막는다

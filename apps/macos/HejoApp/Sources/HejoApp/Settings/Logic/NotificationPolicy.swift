@@ -109,12 +109,23 @@ final class NotificationDispatcher {
         self.notifications = notifications
         self.activity = activity
         self.showInApp = showInApp
+        Self.current = self
     }
+
+    /// 앱이 만든 알림 경로(설정 창 문맥). 이벤트 스트림 밖의 알림(개발실 attention)이 같은 설정·경로를 쓰게 한다.
+    private(set) static weak var current: NotificationDispatcher?
 
     /// 이벤트 하나를 처리하고 어디로 보냈는지 돌려준다(알림거리가 아니거나 이미 다룬 것이면 `nil`).
     @discardableResult
     func handle(_ event: HejoEvent) async -> NotificationRoute? {
-        guard let notice = NotificationEventMapper.notice(for: event), !handled.contains(notice.id) else { return nil }
+        guard let notice = NotificationEventMapper.notice(for: event) else { return nil }
+        return await deliver(notice)
+    }
+
+    /// 이미 만든 알림 하나를 사용자 설정(종류 켜기·표시 방식·소리)에 따라 보낸다. 같은 id는 한 번만.
+    @discardableResult
+    func deliver(_ notice: NotificationNotice) async -> NotificationRoute? {
+        guard !handled.contains(notice.id) else { return nil }
         handled.append(notice.id)
         if handled.count > Self.memory { handled.removeFirst(handled.count - Self.memory) }
         let preferences = store.notificationPreferences

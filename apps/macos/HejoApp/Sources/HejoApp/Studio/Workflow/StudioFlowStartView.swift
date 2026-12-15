@@ -77,7 +77,10 @@ struct StudioStartForm: View {
     @Local private var discussing = false
     @Local private var transition = false
 
-    private var value: StudioStartDraft { draft ?? StudioStartDraft(scope: flow.start.scope) }
+    /// 사용자가 아직 아무것도 바꾸지 않았으면(draft nil) 개발팀장 추천을 미리 고른 값이다. 시작은 사용자가 누른다.
+    private var value: StudioStartDraft {
+        draft ?? StudioStartDraft.initial(scope: flow.start.scope, recommendation: job.recommendation, sessionModel: job.model)
+    }
     private func edit(_ change: (inout StudioStartDraft) -> Void) {
         var next = value
         change(&next)
@@ -104,6 +107,9 @@ struct StudioStartForm: View {
         let ready = d.ready(catalog, reviews) && flow.start.wait.isEmpty
         let missing = d.missing(catalog, reviews)
         return StudioFlowBox(identifier: "studio.flow.start") {
+            if let recommendation = job.recommendation {
+                StudioRecommendationLine(recommendation: recommendation)
+            }
             StudioFlowZone(number: numbers.method, title: "진행 방식", done: d.method != nil && d.scopeOk,
                            status: d.method != nil && d.scopeOk ? "선택됨" : "선택 필요", identifier: "studio.flow.start.method") {
                 StudioFlowWrap {

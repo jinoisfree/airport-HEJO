@@ -57,4 +57,14 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     func answer(requestID: String, job: StudioDevJob, questionID: String, answers: [String: String]?, actionID: String?) async throws -> StudioDevJob {
         try await server().answer(requestID: requestID, job: job, questionID: questionID, answers: answers, actionID: actionID)
     }
+    func lead() async throws -> StudioDevLead? { try await server().lead() }
+    func setLead(requestID: String, profile: String) async throws -> StudioDevLead? {
+        try await server().setLead(requestID: requestID, profile: profile)
+    }
+    func proposal(requestID: String, job: StudioDevJob, proposalID: String, action: String) async throws -> StudioDevJob {
+        try await server().proposal(requestID: requestID, job: job, proposalID: proposalID, action: action)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, to: to)
+    }
 }

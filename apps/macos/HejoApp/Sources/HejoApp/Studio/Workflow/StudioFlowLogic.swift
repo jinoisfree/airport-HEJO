@@ -236,6 +236,29 @@ struct StudioStartDraft: Equatable, Sendable {
         ]
     }
 
+    /// 시작 화면의 처음 값. 개발팀장 추천(job.recommendation)이 있으면 그 방식·구현 방식·제품·모델을 미리 고른다.
+    /// 화면은 사용자가 아무것도 바꾸지 않은 동안에만 이 값을 쓴다. 검증·겹칠 때 방법은 고르지 않고, 시작은 사용자가 누른다.
+    /// 모르는 값은 버린다(모르는 방식이면 추천 없이 시작한다).
+    static func initial(scope: String, recommendation: StudioDevRecommendation?, sessionModel: String? = nil) -> StudioStartDraft {
+        var draft = StudioStartDraft(scope: scope)
+        guard let recommendation, StudioFlowNames.methods[recommendation.method] != nil else { return draft }
+        draft.choose(recommendation.method)
+        if recommendation.method == "cross", let build = recommendation.build, StudioFlowNames.builds[build] != nil {
+            draft.build = build
+        }
+        guard draft.delegated else { return draft }
+        if let worker = recommendation.model, StudioFlowNames.providers[worker.provider] != nil {
+            draft.provider = worker.provider
+            if !worker.model.isEmpty {
+                draft.model = StudioModelDraft(provider: worker.provider, model: worker.model, thinking: worker.thinking)
+            }
+        } else if recommendation.method == "parallel" {
+            // 사용자가 병렬개발 칩을 누른 것과 같다.
+            draft.provider = guessProvider(model: sessionModel)
+        }
+        return draft
+    }
+
     /// 병렬개발에서 이 대화의 제품을 짐작한다(세션 모델 이름으로만). 모르면 nil이고 사용자가 고른다.
     static func guessProvider(model: String?) -> String? {
         guard let id = model?.lowercased(), !id.isEmpty else { return nil }
@@ -530,6 +553,83 @@ enum StudioQuestionNames {
     }
 }
 
+// MARK: - 개발팀장(계약 "개발팀장과 외주")
+
+enum StudioLeadNames {
+    /// "개발팀장 추천: 단독개발 · Claude Code · 모델 · 추론 — 이유". 모델이 없으면 모델 부분을 뺀다.
+    static func recommendation(_ value: StudioDevRecommendation) -> String {
+        var head = StudioFlowNames.methods[value.method] ?? value.method
+        if value.method == "cross", let build = value.build, let name = StudioFlowNames.builds[build] { head += " · " + name }
+        if let model = value.model { head += " · " + StudioFlowNames.workerLabel(model) }
+        let reason = value.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "개발팀장 추천: " + head + (reason.isEmpty ? "" : " — " + reason)
+    }
+
+    /// job.attention 값의 이름. 모르는 값은 nil(그리지 않는다).
+    static let attentions: [String: String] = [
+        "start": "시작 선택 필요", "question": "질문 답변 필요", "review": "검토 선택 필요", "push": "푸시 승인 대기",
+    ]
+    static func attention(_ value: String?) -> String? { value.flatMap { attentions[$0] } }
+}
+
+/// 팀장 제안 카드의 화면 밖 논리. 카드는 수락·닫기만 보내고, 등록·부여는 기존 화면이 사용자 동의로 한다.
+enum StudioProposalLogic {
+    struct Detail: Equatable, Sendable { let label, value: String }
+
+    /// 카드 data.proposal_id로 job.proposals에서 찾는다. 없으면 nil.
+    static func find(_ card: StudioDevCard, in job: StudioDevJob) -> StudioDevProposal? {
+        guard let id = card.data["proposal_id"]?.stringValue, !id.isEmpty else { return nil }
+        return job.proposals.first { $0.id == id }
+    }
+
+    static func kindLabel(_ proposal: StudioDevProposal) -> String {
+        switch proposal.kind {
+        case "grant": return "등록·부여 제안"
+        case "trial": return "시험 과제 제안"
+        default: return "제안"
+        }
+    }
+
+    /// 보여 줄 내용(비어 있는 값은 뺀다).
+    static func details(_ proposal: StudioDevProposal) -> [Detail] {
+        let keys: [(String, String)]
+        switch proposal.kind {
+        case "grant": keys = [("beneficiary", "받는 직원"), ("target", "대상"), ("summary", "요약")]
+        case "trial": keys = [("beneficiary", "받는 직원"), ("task", "과제")]
+        default: keys = []
+        }
+        return keys.compactMap { key, label in
+            guard let value = proposal.data[key]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return Detail(label: label, value: value)
+        }
+    }
+
+    /// 열린 제안의 수락 버튼 이름. 모르는 종류는 수락할 수 없다(닫기만).
+    static func acceptLabel(_ proposal: StudioDevProposal) -> String? {
+        guard proposal.isOpen else { return nil }
+        switch proposal.kind {
+        case "grant": return "등록·부여 진행"
+        case "trial": return "시험 과제 보내기"
+        default: return nil
+        }
+    }
+
+    /// 끝난 제안의 한 줄. 열린 제안은 nil.
+    static func stateLine(_ proposal: StudioDevProposal) -> String? {
+        switch proposal.state {
+        case "open": return nil
+        case "accepted":
+            switch proposal.kind {
+            case "grant": return "수락함 · 등록·부여는 등록·부여 화면에서 진행해요."
+            case "trial": return "수락함 · 시험 과제를 보냈어요. 답은 팀장 대화로 전해져요."
+            default: return "수락함"
+            }
+        case "dismissed": return "닫은 제안"
+        default: return "처리된 제안"
+        }
+    }
+}
+
 // MARK: - 카드 조작(뷰와 시험이 같은 경로를 쓴다)
 
 @MainActor
@@ -570,6 +670,17 @@ enum StudioFlowCommands {
     static func act(_ request: StudioDevQuestionRequest, action: String, _ actions: StudioFlowActions) async -> Bool {
         guard request.actions.contains(where: { $0.id == action }) else { return false }
         return await actions.answer(questionID: request.id, answers: nil, actionID: action)
+    }
+    /// 제안 수락. 수락이 성공한 grant만 기존 등록·부여 화면을 연다(카드는 직접 부여하지 않는다).
+    static func acceptProposal(_ proposal: StudioDevProposal, _ actions: StudioFlowActions) async -> Bool {
+        guard StudioProposalLogic.acceptLabel(proposal) != nil else { return false }
+        let ok = await actions.proposal(proposal.id, action: "accept")
+        if ok && proposal.kind == "grant" { actions.openGrant(proposal) }
+        return ok
+    }
+    static func dismissProposal(_ proposal: StudioDevProposal, _ actions: StudioFlowActions) async -> Bool {
+        guard proposal.isOpen else { return false }
+        return await actions.proposal(proposal.id, action: "dismiss")
     }
 }
 

@@ -86,13 +86,36 @@ final class StudioWorkspaceModel {
     var filter = TopicListFilter.all
     var agents: [SettingsAgentSummary] = []
 
+    // MARK: 개발팀장(계약 "개발팀장과 외주")
+
+    /// 이 서버의 개발팀장. 목록 응답의 lead 그대로이고, 없거나 이전 서버면 nil이다.
+    private(set) var lead: StudioDevLead?
+    /// 팀장 만들기 안내를 이 서버에서 닫았는가. 메모리에만 있다.
+    var leadSetupDismissed = false
+    /// 팀장 지정 요청이 오가는 중.
+    private(set) var leadBusy = false
+    /// lead 작업마다 고른 받는 쪽(lead 또는 paseo). 없으면 팀장이다.
+    var recipients: [String: String] = [:]
+    /// 열려 있는 등록·부여 시트의 제안.
+    var granting: StudioDevProposal?
+    /// 개발실 화면이 보이는 중인가. 보이는 주제의 주의 변화는 알리지 않는다.
+    var visible = true
+    /// 작업마다 마지막으로 본 attention(""은 없음). 처음 본 값은 기준으로만 쓰고 알리지 않는다.
+    @ObservationIgnored var attentions: [String: String] = [:]
+    @ObservationIgnored let notifier: any StudioAttentionNotifier
+    /// 일반 채팅의 "개발실에 맡기기" 초안함.
+    @ObservationIgnored let inbox: StudioDevRoomInbox
+
     init(client: any StudioSessionClient, runner: StudioDevelopmentRunner? = nil,
          now: @escaping @Sendable () -> Date = { Date() },
-         makeID: @escaping @Sendable () -> String = { UUID().uuidString }) {
+         makeID: @escaping @Sendable () -> String = { UUID().uuidString },
+         notifier: (any StudioAttentionNotifier)? = nil, inbox: StudioDevRoomInbox? = nil) {
         self.client = client
         self.runner = runner
         self.now = now
         self.makeID = makeID
+        self.notifier = notifier ?? StudioSilentAttentionNotifier()
+        self.inbox = inbox ?? .shared
         runner?.refresh = { [weak self] in
             await self?.reload()
             await self?.refreshStatus()
@@ -112,6 +135,7 @@ final class StudioWorkspaceModel {
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
         search = ""; filter = .all; loading = false; reviewing = nil
+        lead = nil; leadSetupDismissed = false; leadBusy = false; recipients = [:]; granting = nil; attentions = [:]
         await reload()
     }
 
@@ -127,8 +151,12 @@ final class StudioWorkspaceModel {
             return TopicRowData(id: draft.id, title: "새 프로젝트",
                                 preview: text.isEmpty ? "첫 메시지를 보내면 작업이 만들어져요." : Self.title(text),
                                 completed: false, busy: inFlight.contains(draft.id))
-        } + jobs.map {
-            TopicRowData(id: $0.jobID, title: $0.title, preview: $0.preview, completed: $0.completed, busy: $0.busy)
+        } + jobs.map { job in
+            // 사용자 결정이 필요한 작업은 목록의 진행 표시(맥박)와 미리보기 앞 글로 드러낸다.
+            let mark = Self.attentionLabel(job.attention)
+            return TopicRowData(id: job.jobID, title: job.title,
+                                preview: mark.map { $0 + " · " + job.preview } ?? job.preview,
+                                completed: job.completed, busy: job.busy || (mark != nil && !job.completed))
         }
     }
 
@@ -145,6 +173,7 @@ final class StudioWorkspaceModel {
             guard token == generation else { return }
             loading = false
             readiness = overview.readiness
+            lead = overview.lead
             let first = apply(overview.jobs)
             if catalog.isEmpty, !overview.models.isEmpty { catalog = overview.models }
             syncRunner()
@@ -159,6 +188,7 @@ final class StudioWorkspaceModel {
     /// 처음 고른 작업이 생기면 참을 돌려 상태를 불러오게 한다.
     private func apply(_ list: [StudioDevJob]) -> Bool {
         jobs = list
+        list.forEach(observeAttention)
         if let models = list.first(where: { !$0.models.isEmpty })?.models { catalog = models }
         // 응답을 잃은 create가 실제로 만들어졌으면 같은 request_id의 작업으로 바꾼다.
         for draft in drafts {
@@ -310,7 +340,10 @@ final class StudioWorkspaceModel {
             default: "지금은 이 작업에 메시지를 보낼 수 없어요."
             }
         }
-        if job.models.isEmpty, !job.isChat { return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요." }
+        // 팀장에게 보내는 글은 개발 모델 목록이 필요 없다(팀장은 직원 기본 설정으로 답한다).
+        if job.models.isEmpty, !job.isChat, !(job.isLead && recipient(for: job) == "lead") {
+            return "서버에서 개발 모델 목록을 받지 못해 보낼 수 없어요."
+        }
         return nil
     }
 
@@ -369,8 +402,8 @@ final class StudioWorkspaceModel {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let token = generation
-        // 대화 모드는 model·reasoning을 null로 보낸다(서버가 mode를 정하고 직원 기본 설정을 쓴다).
-        let chat = chatMode
+        // 대화 모드와 팀장에게 보내는 글은 model·reasoning을 null로 보낸다(직원 기본 설정을 쓴다).
+        let chat = chatMode || selectedJob.map { $0.isLead && recipient(for: $0) == "lead" } == true
         let model = chat ? nil : selectedModel?.id
         let reasoning = chat ? nil : selectedReasoning?.id
         inFlight.insert(topic)
@@ -401,11 +434,17 @@ final class StudioWorkspaceModel {
                 }
             }
         } else if let job = selectedJob {
-            let key = "message|\(job.jobID)|\(job.revision)|\(body)"
+            // lead 작업은 받는 쪽(팀장·Paseo)을 함께 싣는다. 받는 쪽이 다르면 다른 요청이다.
+            let to = job.isLead ? recipient(for: job) : nil
+            let key = "message|\(job.jobID)|\(job.revision)|\(to ?? "")|\(body)"
             let requestID = pendingIDs[key] ?? makeID()
             pendingIDs[key] = requestID
             do {
-                let updated = try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning)
+                let updated = if let to {
+                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning, to: to)
+                } else {
+                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning)
+                }
                 guard token == generation else { return }
                 pendingIDs[key] = nil
                 inFlight.remove(topic)
@@ -740,6 +779,66 @@ final class StudioWorkspaceModel {
         return String(decoding: data, as: UTF8.self)
     }
 
+    // MARK: 개발팀장 지정과 제안
+
+    /// 기존 직원을 개발팀장으로 지정한다(계약 lead_set). 결과를 모르면 같은 직원을 다시 고를 때 같은 request_id를 쓴다.
+    /// 성공하면 지정된 팀장을 돌려주고 목록을 다시 받는다.
+    func designateLead(_ profile: String) async -> StudioDevLead? {
+        guard developer != nil, !leadBusy, agents.contains(where: { $0.profile == profile }) else { return nil }
+        let token = generation
+        let key = "lead_set|\(profile)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        leadBusy = true
+        error = nil
+        do {
+            let designated = try await client.setLead(requestID: requestID, profile: profile)
+            guard token == generation else { return nil }
+            pendingIDs[key] = nil
+            leadBusy = false
+            lead = designated
+            await reload()
+            return designated
+        } catch {
+            guard token == generation else { return nil }
+            leadBusy = false
+            self.error = Self.message(error)
+            if Self.answered(error) { pendingIDs[key] = nil }
+            return nil
+        }
+    }
+
+    /// 팀장 제안 카드의 수락·닫기(계약 proposal). 버튼을 누른 직후에만 부르고 스스로 다시 보내지 않는다.
+    func proposal(_ proposalID: String, action: String) async -> Bool {
+        guard let job = selectedJob, ["accept", "dismiss"].contains(action) else { return false }
+        guard job.proposals.contains(where: { $0.id == proposalID && $0.isOpen }) else {
+            error = "이미 처리된 제안이에요."
+            return false
+        }
+        if inFlight.contains(job.jobID) { error = "요청을 처리하는 중이에요."; return false }
+        guard job.can("proposal") else { error = "지금 상태에서는 서버가 이 요청을 받지 않아요."; return false }
+        let token = generation
+        let key = "proposal|\(job.jobID)|\(job.revision)|\(proposalID)|\(action)"
+        let requestID = pendingIDs[key] ?? makeID()
+        pendingIDs[key] = requestID
+        inFlight.insert(job.jobID)
+        error = nil
+        do {
+            let updated = try await client.proposal(requestID: requestID, job: job, proposalID: proposalID, action: action)
+            guard token == generation else { return false }
+            pendingIDs[key] = nil
+            inFlight.remove(job.jobID)
+            replace(updated)
+            if selectedID == updated.jobID { await refreshStatus() }
+            return true
+        } catch {
+            guard token == generation else { return false }
+            inFlight.remove(job.jobID)
+            await failed(error, key: key, jobID: job.jobID)
+            return false
+        }
+    }
+
     // MARK: 상태 갱신
 
     /// 고른 작업의 상태. 다른 주제를 고르거나 담당·서버가 바뀐 뒤 도착한 응답은 버린다.
@@ -775,6 +874,8 @@ final class StudioWorkspaceModel {
     nonisolated static func needsPolling(_ job: StudioDevJob) -> Bool {
         if job.busy { return true }
         guard job.isPaseo, !job.completed else { return false }
+        // 팀장 대화는 팀장 답과 진행 알림이 언제든 올 수 있어 끝나기 전까지 확인한다.
+        if job.isLead || job.attention != nil { return true }
         if !job.questions.isEmpty { return true }
         guard let flow = job.flow else { return false }
         return !["completed", "error"].contains(flow.status)
@@ -816,6 +917,7 @@ final class StudioWorkspaceModel {
     // MARK: 내부
 
     private func replace(_ job: StudioDevJob) {
+        observeAttention(job)
         if let index = jobs.firstIndex(where: { $0.jobID == job.jobID }) {
             jobs[index] = job
         } else {

@@ -16,6 +16,15 @@ final class TerminalNavigation {
         Task { await context.refreshAll() }
     }
 
+    /// 개발실(설정 > 에이전트 > AI 개발실)을 연다. "개발실에 맡기기"가 초안을 둔 뒤 부른다.
+    func openStudioDevelopment() {
+        guard let context, prepareSettings() else { return }
+        clearFocus()
+        context.navigation.select(.agents, target: .studioDevelopment)
+        showingSettings = true
+        Task { await context.refreshAll() }
+    }
+
     func showChat() {
         clearFocus()
         showingSettings = false

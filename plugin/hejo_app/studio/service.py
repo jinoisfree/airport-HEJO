@@ -307,8 +307,64 @@ class ServiceChat:
     def messages(self, topic_id: str) -> list[dict]:
         return self._run(self._messages, topic_id)
 
+    def _history(self, topic_id):
+        rows = self.service.store.all(
+            "SELECT seq, author_kind, author_profile, text, created_at FROM (SELECT seq, author_kind, author_profile, text, "
+            "created_at FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq", (topic_id, _CHAT_HISTORY))
+        return [dict(seq=int(r["seq"]), author="user" if r["author_kind"] == "user" else "agent",
+                     profile=r["author_profile"], text=r["text"] or "", at=r["created_at"]) for r in rows]
 
-def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, discovery=None):
+    def history(self, topic_id: str) -> list[dict]:
+        """팀장 대화 합치기용: seq, author(user·agent), profile, text, at(생성 시각)."""
+        return self._run(self._history, topic_id)
+
+    def _topic_of_session(self, profile, hermes_session_id):
+        row = self.service.store.one("SELECT topic_id FROM topic_sessions WHERE profile = ? AND hermes_session_id = ?",
+                                     (profile, hermes_session_id))
+        return row["topic_id"] if row else None
+
+    def topic_of_session(self, profile: str, hermes_session_id: str) -> str | None:
+        """Hermes 세션(도구 핸들러의 session_id)이 속한 HEJO 주제. 팀장 도구의 신원 대조에 쓴다."""
+        if not (isinstance(profile, str) and isinstance(hermes_session_id, str) and profile and hermes_session_id):
+            return None
+        return self._run(self._topic_of_session, profile, hermes_session_id)
+
+
+class StudioAdmin:
+    """개발팀장 지정용 직원 확인·툴셋 켜기(JobService의 admin). 이벤트 루프 밖에서만 부른다(ServiceChat과 같은 규칙)."""
+
+    def __init__(self, service, chat):
+        self.service, self.chat = service, chat
+
+    def display_name(self, profile: str) -> str | None:
+        async def find():
+            info = (await self.service._profiles()).get(profile)
+            return None if info is None else self.service._identity(info)["display_name"]
+        return self.chat._run(find)
+
+    def set_toolset(self, profile: str, name: str, enabled: bool) -> None:
+        self.service.admin.set_toolset(profile, name, enabled)
+
+
+def studio_library(service, chat):
+    """개발팀장 도구 library op의 라이브러리 현황: 등록된 꾸러미(종류·이름·버전·설명)와 직원별 부여. 경로·비밀은 싣지 않는다."""
+    def read() -> dict:
+        studio = service.studio
+        packages = [{k: m.get(k) for k in ("kind", "name", "version", "description") if k in m}
+                    for m in studio.packages()["items"]]
+
+        async def names():
+            return sorted(await service._profiles())
+        grants = {}
+        for profile in chat._run(names):
+            items = studio.grants(profile)["items"]
+            if items:
+                grants[profile] = [{k: g.get(k) for k in ("name", "version", "kind") if k in g} for g in items]
+        return {"packages": packages, "grants": grants}
+    return read
+
+
+def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, discovery=None, admin=None, library=None):
     """개발 작업 서비스. 개발 세션 위치는 운영자 환경 값, 없으면 이 계정의 Paseo 홈에서 찾는다(설정은 고치지 않는다).
 
     준비가 안 됐으면 새 작업은 chat 모드로 일반 채팅 서비스(chat)에 보낸다. Paseo를 설치하거나 시작하지 않는다.
@@ -345,4 +401,5 @@ def build_jobs(db_path, consent, environ=None, *, chat=None, user_home=None, dis
         return {"command": helper, "args": ["tool-bridge", job["job_id"]], "env": {}}
 
     return JobService(Path(db_path), connector=_Lazy(), targets=evidence.load_targets, inspect=conflicts.inspect,
-                      consent=consent, pusher=git_push, guest_tool=guest_tool, readiness=discovery.readiness, chat=chat)
+                      consent=consent, pusher=git_push, guest_tool=guest_tool, readiness=discovery.readiness, chat=chat,
+                      admin=admin, library=library)

@@ -6,6 +6,8 @@ struct StudioWorkspace<Content: View>: View {
     @ObservedObject var model: AgentSettingsModel
     let client: any StudioSessionClient
     let push: any PushReviewClient
+    /// 기존 고용 시트의 모델. 있으면 팀장 안내의 "개발팀장 고용"이 그 시트를 템플릿 dev_lead로 연다.
+    let hire: AgentHireModel?
     @ViewBuilder let content: () -> Content
     @Local private var workspace: StudioWorkspaceModel
     @AppStorage("studio.chat.width") private var chatWidth = 0.0
@@ -13,17 +15,19 @@ struct StudioWorkspace<Content: View>: View {
 
     /// runner가 있으면 확정된 파일 범위의 작업을 격리 실행한다(없으면 격리 실행 없이 동작한다).
     init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
-         runner: StudioDevelopmentRunner? = nil, content: @escaping () -> Content) {
+         runner: StudioDevelopmentRunner? = nil, hire: AgentHireModel? = nil, content: @escaping () -> Content) {
         self.init(model: model, client: client, push: push,
-                  workspace: StudioWorkspaceModel(client: client, runner: runner), content: content)
+                  workspace: StudioWorkspaceModel(client: client, runner: runner, notifier: StudioSystemAttentionNotifier()),
+                  hire: hire, content: content)
     }
 
     /// 시험에서 미리 채운 화면 모델을 넣을 때 쓴다.
     init(model: AgentSettingsModel, client: any StudioSessionClient, push: any PushReviewClient,
-         workspace: StudioWorkspaceModel, content: @escaping () -> Content) {
+         workspace: StudioWorkspaceModel, hire: AgentHireModel? = nil, content: @escaping () -> Content) {
         self.model = model
         self.client = client
         self.push = push
+        self.hire = hire
         self.content = content
         _workspace = Local(wrappedValue: workspace)
     }
@@ -47,7 +51,13 @@ struct StudioWorkspace<Content: View>: View {
         TopicSplit(title: "AI 개발실", selection: selection, topicWidth: $topicWidth, chatWidth: $chatWidth) {
             content()
         } chat: {
-            StudioWorkspaceChat(model: model, workspace: workspace, push: push)
+            StudioWorkspaceChat(model: model, workspace: workspace, push: push, hire: hire)
+        }
+        .onAppear { workspace.visible = true }
+        .onDisappear { workspace.visible = false }
+        // 일반 채팅의 "개발실에 맡기기" 초안: 담당·목록을 맞춘 뒤 새 프로젝트 입력창에 넣는다(보내지 않는다).
+        .onChange(of: workspace.inbox.draft) { _, draft in
+            if draft != nil { receiveInbox() }
         }
         .onChange(of: model.agents, initial: true) {
             workspace.agents = model.agents
@@ -61,6 +71,7 @@ struct StudioWorkspace<Content: View>: View {
         .task(id: contextKey) {
             await workspace.configure(developer: model.studioAssignment.profile,
                                       server: model.studioServerGeneration.uuidString, client: client)
+            if !Task.isCancelled { receiveInbox() }
         }
         .task(id: workspace.selectedID.map { $0 + workspace.generation.uuidString }) {
             while !Task.isCancelled {
@@ -70,6 +81,14 @@ struct StudioWorkspace<Content: View>: View {
             }
         }
     }
+
+    /// 팀장이 있으면 먼저 담당을 팀장으로 바꾸고(바뀐 뒤 다시 불림), 바꿀 수 없으면 지금 담당의 새 프로젝트에 넣는다.
+    private func receiveInbox() {
+        guard let profile = workspace.receiveInbox() else { return }
+        let before = model.studioAssignment.profile
+        model.studioAssignment.assign(profile)
+        if model.studioAssignment.profile == before { _ = workspace.receiveInbox(allowSwitch: false) }
+    }
 }
 
 /// 오른쪽 채팅 칸: 위 Push 하나, 진행 기록, 입력창 바로 위 오른쪽 완료 처리, 공통 입력창.
@@ -77,7 +96,9 @@ struct StudioWorkspaceChat: View {
     @ObservedObject var model: AgentSettingsModel
     let workspace: StudioWorkspaceModel
     let push: any PushReviewClient
+    var hire: AgentHireModel? = nil
     @Local private var pendingDeveloper: String? = nil
+    @Local private var requestedHire = false
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -86,6 +107,13 @@ struct StudioWorkspaceChat: View {
             Divider()
             if workspace.readinessNotice != nil {
                 StudioReadinessNotice(workspace: workspace)
+                Divider()
+            }
+            // 팀장이 없으면 고용·지정을 권하는 작은 안내(그동안은 Paseo 직접으로 동작한다).
+            if workspace.leadSetup != .hidden {
+                StudioLeadSetupNotice(workspace: workspace, agents: model.agents,
+                                      hire: hire == nil ? nil : { beginHire() },
+                                      designated: { talk(to: $0) })
                 Divider()
             }
             // Paseo 작업은 흐름 상태 한 줄과 흐름 안내를 채팅 위에 둔다.
@@ -115,6 +143,17 @@ struct StudioWorkspaceChat: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 .padding([.horizontal, .bottom])
+            }
+        }
+        .background {
+            if let hire {
+                HireSheetPresenter(hire: hire, requested: $requestedHire) {
+                    // 팀장이 없을 때 처음 고용된 dev_lead 직원은 서버가 팀장으로 정한다. 목록을 다시 받아 확인한다.
+                    Task {
+                        await workspace.reload()
+                        if let lead = workspace.lead { talk(to: lead) }
+                    }
+                }
             }
         }
         .alert("개발 담당자를 바꿀까요?", isPresented: Binding(
@@ -167,6 +206,23 @@ struct StudioWorkspaceChat: View {
         if workspace.hasUnsentWork { pendingDeveloper = profile } else { model.studioAssignment.assign(profile) }
     }
 
+    /// 팀장과 대화: 담당을 팀장으로 바꾼다(보내지 않은 글이 있으면 기존 확인을 거친다).
+    private func talk(to lead: StudioDevLead) {
+        chooseDeveloper(lead.profile)
+    }
+
+    /// 기존 고용 시트를 열고, 템플릿 목록에 dev_lead가 있으면 그것을 미리 고른다(고용은 사용자가 누른다).
+    private func beginHire() {
+        guard let hire else { return }
+        requestedHire = true
+        Task {
+            await hire.begin()
+            if hire.templates.contains(where: { $0.id == StudioWorkspaceModel.leadTemplate }) {
+                hire.selectedTemplate = StudioWorkspaceModel.leadTemplate
+            }
+        }
+    }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
             // 세션이 기다리는 질문·권한 요청은 입력창 바로 위에 쌓인다(Paseo 작업만).
@@ -202,6 +258,13 @@ struct StudioWorkspaceChat: View {
                 }
             }
             .id(workspace.selectedID)
+        }
+        // grant 제안 수락 뒤: 기존 공유 라이브러리 부여(일회 동의) 화면을 개발실 안 시트로 연다.
+        .sheet(item: Binding(get: { workspace.granting }, set: { workspace.granting = $0 })) { proposal in
+            StudioGrantSheet(model: model, proposal: proposal) {
+                workspace.granting = nil
+                Task { await workspace.refreshStatus() }
+            }
         }
     }
 
@@ -242,7 +305,10 @@ struct StudioTimelineView: View {
 
     var body: some View {
         let paseo = workspace.paseoJob
-        let rows = paseo == nil ? [] : StudioWorkspaceModel.paseoRows(workspace.timeline)
+        // lead 작업은 팀장 대화·진행 알림·접힌 Paseo 메시지를 합친 기록, 다른 Paseo 작업은 v8 그대로다.
+        let rows = paseo.map {
+            $0.isLead ? StudioWorkspaceModel.leadRows(workspace.timeline) : StudioWorkspaceModel.paseoRows(workspace.timeline)
+        } ?? []
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
@@ -280,6 +346,7 @@ struct StudioTimelineView: View {
     private var emptyText: String {
         if workspace.developer == nil { return "개발 담당 직원을 고르면 작업 목록이 보여요." }
         if workspace.selectedDraft != nil {
+            if workspace.talksToLead { return "첫 메시지를 보내면 개발팀장과 대화가 시작돼요." }
             return workspace.chatMode ? "첫 메시지를 보내면 개발 담당과 대화가 시작돼요." : "첫 메시지를 보내면 개발 작업이 만들어져요."
         }
         if workspace.selectedJob == nil { return "주제를 고르거나 새 프로젝트를 시작하세요." }
