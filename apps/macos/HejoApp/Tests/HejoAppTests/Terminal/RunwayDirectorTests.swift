@@ -213,7 +213,7 @@ struct RunwayHarness {
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: link,
             credentialStore: InMemoryCredentialStore(.sessionCookie("hermes_session_at=tok_example_1")))
-        let name = "hejo.test.runway." + UUID().uuidString
+        let name = TestDefaults.name("runway")
         let settings = UserDefaults(suiteName: name)!
         let center = NotificationCenter()
         let address = HarnessAddress()
@@ -234,7 +234,7 @@ struct RunwayHarness {
         model.start()
         let terminal = TerminalHarness(
             server: server, model: model, settings: settings, center: center,
-            cleanup: { settings.removePersistentDomain(forName: name) })
+            cleanup: { TestDefaults.remove(name) })
         await terminal.waitReady()
         // 서버 요약(3)이 반영된 뒤에 시작한다(늦게 온 요약이 시험 중의 이륙 수를 되돌리지 않게).
         if !(await waitUntil { model.takeoff.todayCount == 3 }) { Issue.record("오늘 이륙 수를 읽지 못했다") }

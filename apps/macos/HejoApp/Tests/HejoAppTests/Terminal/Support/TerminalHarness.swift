@@ -189,9 +189,7 @@ struct TerminalHarness {
         customize(server)
         let connector = HejoConnector(
             baseURL: URL(string: "http://127.0.0.1:9119")!, transport: server, credentialStore: InMemoryCredentialStore(credential))
-        let name = "hejo.test.terminal." + UUID().uuidString
-        let settings = UserDefaults(suiteName: name)!
-        let cleanup = { settings.removePersistentDomain(forName: name) }
+        let (settings, _, cleanup) = TestDefaults.make("terminal")
         let center = NotificationCenter()
         let model = TerminalModel(dependencies: TerminalDependencies(
             connect: { await connector.connect() },

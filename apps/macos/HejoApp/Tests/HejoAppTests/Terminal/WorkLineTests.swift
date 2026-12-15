@@ -19,10 +19,9 @@ private func step(
 
 /// 시험마다 따로 쓰는 UserDefaults(실제 설정을 건드리지 않는다).
 private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Void) {
-    let suite = "hejo.test.workline.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
+    let (defaults, _, cleanup) = TestDefaults.make("workline")
     defaults.set(mode.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
-    return (ChatPreferences(defaults: defaults), { defaults.removePersistentDomain(forName: suite) })
+    return (ChatPreferences(defaults: defaults), cleanup)
 }
 
 @MainActor @Suite struct WorkLineTests {

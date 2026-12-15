@@ -320,9 +320,12 @@ final class StudioWorkspaceModel {
 
     // MARK: 허용 여부와 이유
 
+    /// 주제도 새 프로젝트 초안도 고르지 않았을 때의 입력창 안내.
+    static let noTopicNote = "왼쪽에서 주제를 고르거나 + New Project로 시작하세요."
+
     var sendBlocker: String? {
         guard developer != nil else { return "개발 담당 직원을 먼저 선택하세요." }
-        guard let selectedID else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        guard let selectedID else { return Self.noTopicNote }
         if inFlight.contains(selectedID) { return "요청을 처리하는 중이에요." }
         if let draft = selectedDraft {
             // 대화 모드 생성은 모델 목록을 요구하지 않는다(모델·추론은 직원 기본 설정).
@@ -330,7 +333,7 @@ final class StudioWorkspaceModel {
             if draft.beneficiary == nil { return "만든 결과를 쓸 직원을 고르세요." }
             return nil
         }
-        guard let job = selectedJob else { return "주제를 고르거나 새 프로젝트를 시작하세요." }
+        guard let job = selectedJob else { return Self.noTopicNote }
         if job.completed { return "완료된 작업이에요. 다시 열면 이어서 보낼 수 있어요." }
         if !job.can("message") {
             return switch job.state {

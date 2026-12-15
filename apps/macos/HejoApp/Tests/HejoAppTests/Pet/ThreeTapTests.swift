@@ -104,9 +104,8 @@ private final class FakeReader: ThreeTapReading, @unchecked Sendable {
 
 @Suite @MainActor struct ThreeTapSilentFailureTests {
     private func settings() -> (PetSettings, () -> Void) {
-        let name = "hejo.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
-        return (PetSettings(defaults: defaults), { defaults.removePersistentDomain(forName: name) })
+        let (defaults, _, cleanup) = TestDefaults.make("threetap")
+        return (PetSettings(defaults: defaults), cleanup)
     }
 
     // 규칙: 비공개 프레임워크를 못 열면(로더 실패) 상태가 실패가 되고 조용히 꺼진다. 알림 콜백은 아예 없다.

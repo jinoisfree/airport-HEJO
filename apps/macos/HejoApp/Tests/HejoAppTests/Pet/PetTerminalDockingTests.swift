@@ -53,7 +53,7 @@ import Testing
     static let standard = [PetDisplay(frame: CGRect(x: 0, y: 0, width: 1800, height: 1200), visible: CGRect(x: 0, y: 30, width: 1800, height: 1140))]
 
     init(pet origin: CGPoint, size: CGSize = CGSize(width: 800, height: 500), screens: [PetDisplay] = DockRig.standard, reduced: Bool = false) {
-        let suite = "hejo.test." + UUID().uuidString
+        let suite = TestDefaults.name("dock")
         self.suite = suite
         defaults = UserDefaults(suiteName: suite)!
         settings = PetSettings(defaults: defaults)
@@ -79,7 +79,7 @@ import Testing
         flow.onWillOpen = { [unowned self] in self.docking.placeForOpening() }
         host.onFrameChanged = { [unowned self] in self.docking.hostFrameChanged($0) }
     }
-    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    deinit { TestDefaults.remove(suite) }
 
     /// 터미널을 열어 끝까지 간다(변형이 있으면 시간을 흘린다).
     func open() {
@@ -659,9 +659,8 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
 
     // 규칙(핵심 1·2·3·5): 컨트롤러로 열기 → 펫 끌기 → 창 끌기. 펫 패널이 창보다 한 단계 위에 떠서 머리에 걸터앉는다.
     @Test func controllerOpensDragsAndFollows() throws {
-        let suite = "hejo.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (defaults, _, cleanup) = TestDefaults.make("dock-controller")
+        defer { cleanup() }
         let host = DockHost()
         host.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
         let screens = DockRig.standard
@@ -709,9 +708,8 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
 
     // 규칙(원본 T2): 실제 PetView 입력(마우스 누름·끌기·뗌)으로 끌어도 창이 포인터 이동량만큼 따라온다. 끌고 놓아도 터미널은 닫히지 않는다(클릭이 아니다).
     @Test func realPetViewDragMovesTheWindow() throws {
-        let suite = "hejo.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (defaults, _, cleanup) = TestDefaults.make("dock-controller")
+        defer { cleanup() }
         let host = DockHost()
         host.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
         let controller = try makeController(host: host, screens: DockRig.standard, defaults: defaults)
@@ -747,9 +745,8 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
 
     // 규칙(핵심 6): 컨트롤러 경로에서도 전체 화면 창은 따라가지 않는다.
     @Test func controllerDoesNotDockFullScreen() throws {
-        let suite = "hejo.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let (defaults, _, cleanup) = TestDefaults.make("dock-controller")
+        defer { cleanup() }
         let host = DockHost()
         host.frame = CGRect(x: 0, y: 0, width: 800, height: 500)
         let controller = try makeController(host: host, screens: DockRig.standard, defaults: defaults)

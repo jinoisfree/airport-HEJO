@@ -8,7 +8,7 @@ import Testing
 @testable import HejoApp
 
 @MainActor private struct MinimumRig {
-    let suite = "hejo.test.terminal-minimum.\(UUID().uuidString)"
+    let suite = TestDefaults.name("terminal-minimum")
     let settings: PetSettings
     let controller: TerminalWindowController
 
@@ -21,7 +21,7 @@ import Testing
 
     func cleanUp() {
         controller.hide()
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
     }
 
     /// 내용 뷰가 배치·제약 갱신을 한 번 돌게 한다(여기서 `NSHostingView`가 창 크기 한계를 덮어쓴다).

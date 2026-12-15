@@ -85,7 +85,7 @@ private struct Sample {
 private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
 
 @MainActor private final class TimingRig {
-    let suite = "hejo.test.pet-timing." + UUID().uuidString
+    let suite = TestDefaults.name("pet-timing")
     let defaults: UserDefaults
     let settings: PetSettings
     let server = MockHejoServer()
@@ -174,7 +174,7 @@ private enum Path: String, CaseIterable { case click, threeTap, menu, hotKey }
         pet.tearDown()
         terminal.hide()
         probe.removeFromSuperview()
-        defaults.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
         settingsDefaults.1()
     }
 

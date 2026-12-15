@@ -24,7 +24,8 @@ import Testing
     }
 
     @Test func helpUsesOnlyTheSteerBehavior() {
-        let defaults = UserDefaults(suiteName: "hejo.test.steer." + UUID().uuidString)!
+        let (defaults, _, cleanup) = TestDefaults.make("steer")
+        defer { cleanup() }
         let queueDefault = ChatPreferences(defaults: defaults)
         #expect(ComposerSendHints.help(queueDefault, running: true, steer: .unknown)
             == "대기열에 보내기 (⌥↩ 끼워 넣기를 시도 · 현재 답에 반영되지 않을 수 있어요)")

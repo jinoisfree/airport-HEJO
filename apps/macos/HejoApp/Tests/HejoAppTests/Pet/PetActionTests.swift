@@ -39,9 +39,8 @@ private final class ActionReader: ThreeTapReading, @unchecked Sendable {
 }
 
 private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
-    let name = "hejo.test." + UUID().uuidString
-    let defaults = UserDefaults(suiteName: name)!
-    return (PetSettings(defaults: defaults), defaults, { defaults.removePersistentDomain(forName: name) })
+    let (defaults, _, cleanup) = TestDefaults.make("pet-action")
+    return (PetSettings(defaults: defaults), defaults, cleanup)
 }
 
 /// 터미널 창 토글 모의: 실제 `PetTerminalFlow`가 모의 창을 보이고 숨긴다(동작 줄이기로 변형 없이 바로).

@@ -6,16 +6,25 @@ extension StudioWorkspaceModel {
     static let permissionLabel = "격리 실행"
     static let unsupportedNote = "첨부와 권한 변경은 개발실에서 지원하지 않아요."
 
+    /// 주제(작업)도 새 프로젝트 초안도 고르지 않았을 때 모델 칩에 쓰는 짧은 안내. 칩이 좁아 짧게 둔다.
+    static let pickTopicChip = "주제 먼저 선택"
+    /// 같은 상태의 추론 칩. 고장처럼 보이지 않게 값 대신 줄표만 둔다.
+    static let pickTopicReasoning = "—"
+
     func composerBindings(open: @escaping (StudioPickerKind) -> Void) -> ComposerBindings {
         let model = availableModels
         let levels = availableReasoning
+        // 아무 주제도 고르지 않은 상태와, 고른 주제에 서버 모델 목록이 없는 진짜 '모델 없음'을 구분한다.
+        let noTopic = selectedJob == nil && selectedDraft == nil
+        let placeholder = noTopic ? Self.noTopicNote
+            : selectedDraft == nil ? "개발 담당에게 이어서 요청하기" : "만들 도구나 스킬을 설명해 주세요"
         return ComposerBindings(
             text: Binding(get: { self.text }, set: { self.text = $0 }),
-            placeholder: selectedDraft == nil ? "개발 담당에게 이어서 요청하기" : "만들 도구나 스킬을 설명해 주세요",
+            placeholder: placeholder,
             running: selectedJob?.busy == true,
             canSend: canSend,
-            model: selectedModel?.label ?? "모델 없음",
-            reasoning: selectedReasoning?.label ?? "추론 없음",
+            model: noTopic ? Self.pickTopicChip : selectedModel?.label ?? "모델 없음",
+            reasoning: noTopic ? Self.pickTopicReasoning : selectedReasoning?.label ?? "추론 없음",
             permission: Self.permissionLabel,
             disabledReason: sendBlocker ?? Self.unsupportedNote,
             send: { Task { await self.send() } },

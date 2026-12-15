@@ -16,7 +16,7 @@ import Testing
     let controller: TerminalWindowController
 
     init(saved: CGSize? = nil, frame: CGRect? = nil) {
-        suite = "hejo.test.terminal-resize.\(UUID().uuidString)"
+        suite = TestDefaults.name("terminal-resize")
         defaults = UserDefaults(suiteName: suite)!
         settings = PetSettings(defaults: defaults)
         settings.terminalSize = saved
@@ -27,7 +27,7 @@ import Testing
 
     func cleanUp() {
         controller.hide()
-        defaults.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
     }
 
     static var minimum: CGSize { TerminalWindowPolicy.minimumContentSize() }

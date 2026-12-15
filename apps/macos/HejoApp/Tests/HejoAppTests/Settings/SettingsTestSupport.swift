@@ -337,9 +337,8 @@ let remoteAddress = "https://remote.example.com"
 let otherRemoteAddress = "https://other.example.com:8443"
 
 func makeDefaults() -> (UserDefaults, () -> Void) {
-    let name = "hejo.test.settings." + UUID().uuidString
-    let defaults = UserDefaults(suiteName: name)!
-    return (defaults, { defaults.removePersistentDomain(forName: name) })
+    let made = TestDefaults.make("settings")
+    return (made.defaults, made.cleanup)
 }
 
 @MainActor struct SettingsRig {

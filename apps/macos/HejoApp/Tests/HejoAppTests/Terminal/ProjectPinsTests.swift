@@ -9,10 +9,10 @@ import Testing
 
 /// 시험 전용 UserDefaults 묶음(실제 `UserDefaults.standard`를 쓰지 않는다). 끝나면 지운다.
 private struct IsolatedDefaults {
-    let name = "hejo.test.pins." + UUID().uuidString
+    let name = TestDefaults.name("pins")
     let defaults: UserDefaults
     init() { defaults = UserDefaults(suiteName: name)! }
-    func cleanup() { defaults.removePersistentDomain(forName: name) }
+    func cleanup() { TestDefaults.remove(name) }
 }
 
 // MARK: 순수 규칙

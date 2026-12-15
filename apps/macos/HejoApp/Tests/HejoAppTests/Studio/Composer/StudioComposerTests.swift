@@ -46,6 +46,26 @@ struct StudioComposerTests {
         #expect(bindings.usage == nil)
     }
 
+    /// 주제도 초안도 고르지 않은 상태는 고장('모델 없음')이 아니라 안내를 보인다.
+    @Test func noTopicShowsGuideInsteadOfMissingModel() async {
+        let (model, _) = await make([])
+        #expect(model.selectedJob == nil && model.selectedDraft == nil)
+        let bindings = model.composerBindings { _ in }
+        #expect(bindings.model == StudioWorkspaceModel.pickTopicChip)
+        #expect(bindings.reasoning == StudioWorkspaceModel.pickTopicReasoning)
+        #expect(bindings.model != "모델 없음" && bindings.reasoning != "추론 없음")
+        #expect(bindings.placeholder == StudioWorkspaceModel.noTopicNote)
+        #expect(bindings.disabledReason == StudioWorkspaceModel.noTopicNote)
+        #expect(bindings.disabledReason.contains("New Project"))
+        #expect(bindings.canSend == false)
+
+        // 새 프로젝트를 시작하면 안내가 사라지고 초안 문구로 바뀐다.
+        model.newProject()
+        let draft = model.composerBindings { _ in }
+        #expect(draft.model != StudioWorkspaceModel.pickTopicChip)
+        #expect(draft.placeholder != StudioWorkspaceModel.noTopicNote)
+    }
+
     @Test func pickerListShowsOnlyServerEntries() async {
         let (model, _) = await make([F.job("j1")])
         if !NSApplication.shared.isRunning { NSApplication.shared.finishLaunching() }

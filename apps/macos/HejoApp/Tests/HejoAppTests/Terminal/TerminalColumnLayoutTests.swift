@@ -111,9 +111,8 @@ import Testing
 
     // 저장: 값을 쓰고 읽고, 지우면 기본으로. 448 미만·숫자 아님 같은 쓸 수 없는 값은 무시한다.
     @Test func preferencesRoundTripAndIgnoreUnusableValues() {
-        let name = "hejo.test.layout." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+        let (defaults, _, cleanup) = TestDefaults.make("layout")
+        defer { cleanup() }
         let store = TerminalLayoutPreferences(defaults: defaults)
         #expect(store.chatWidth == nil)
         store.chatWidth = 560

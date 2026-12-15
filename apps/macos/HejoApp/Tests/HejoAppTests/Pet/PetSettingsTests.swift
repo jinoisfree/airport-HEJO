@@ -5,9 +5,8 @@ import Testing
 
 @Suite struct PetSettingsTests {
     private func make() -> (PetSettings, UserDefaults, () -> Void) {
-        let name = "hejo.test." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
-        return (PetSettings(defaults: defaults), defaults, { defaults.removePersistentDomain(forName: name) })
+        let (defaults, _, cleanup) = TestDefaults.make("pet-settings")
+        return (PetSettings(defaults: defaults), defaults, cleanup)
     }
 
     // 규칙: 값이 없으면 기본값 — 이름 hejo, 크기 100%, 말풍선 항상 보이기 꺼짐, 바로 답하기 켬, 세 손가락 탭 켬, 쉬기 꺼짐, 위치 없음.

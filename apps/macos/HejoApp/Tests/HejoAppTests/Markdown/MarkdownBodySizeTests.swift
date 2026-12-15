@@ -13,9 +13,8 @@ import Testing
     private let reference = MarkdownMetrics.referenceBodySize
 
     private func isolatedDefaults() -> (UserDefaults, () -> Void) {
-        let name = "hejo.test.markdown.bodySize." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: name)!
-        return (defaults, { defaults.removePersistentDomain(forName: name) })
+        let made = TestDefaults.make("markdown.bodySize")
+        return (made.defaults, made.cleanup)
     }
 
     private func text(_ source: String, _ sizes: BodyTextSizeSource) -> FormattedMessageText {

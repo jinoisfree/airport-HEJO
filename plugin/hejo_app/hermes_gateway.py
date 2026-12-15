@@ -9,6 +9,12 @@
 - 연결 계층은 자기 스레드의 이벤트 루프에서 돈다. 동기 호출(`call`)은 그 루프에 넘겨 기다리고, 세션 이벤트는 구독한 쪽의
   콜백으로 넘긴다(콜백은 자기 루프로 옮길 책임을 진다). 소켓 하나당 읽기 작업 하나가 응답은 요청 id로, 이벤트는 `session_id`로 나눈다.
 - 서버→클라이언트 요청(`sudo`·`secret` 등)은 HEJO가 처리하지 않으므로 즉시 `-32601`로 답한다(에이전트가 기다리지 않게).
+- 게이트웨이 재시작(`hermes gateway restart`) 뒤에도 웹 서비스를 다시 켜지 않고 이어지도록, 다음 경우에 그 연결을 죽은 것으로 표시하고
+  소켓을 닫는다(다음 호출이 새 티켓으로 다시 연다): 읽기 작업이 끊김을 봄, 소켓 상태가 열림이 아님, 보내기 실패, 응답 시간 초과
+  (Hermes 자체 클라이언트도 '응답 없음'을 잃은 연결로 본다), Hermes의 재시작 거절(`runtime_draining`·`runtime_retired`: "다시 붙어라",
+  접수된 것 없음). 세션에 묶이지 않은 요청은 보내지 못했거나 재시작 거절을 받았으면 새 연결로 한 번만 다시 보낸다.
+- 새로 열기에 실패하면 상태로 남기지 않고 다음 호출이 다시 시도한다. 다만 같은 프로필에서 그 시도를 기다리던 호출들은 그 실패를
+  그대로 받는다(동시에 몰린 호출이 attach를 줄줄이 다시 부르지 않게).
 
 Hermes 모듈은 함수 안에서만 지연 import한다(`hermes_cli.chat_launch`, `hermes_constants`).
 """
@@ -22,6 +28,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +43,8 @@ RPC_TIMEOUT_SECONDS = 120.0        # 요청 하나의 응답 대기
 GATEWAY_RECONNECT_ATTEMPTS = 3     # 턴 도중 끊긴 연결을 다시 붙는 최대 횟수(계약 2절). 넘으면 그 턴을 실패로 끝낸다
 RECONNECT_BACKOFF_SECONDS = (0.5, 1.0, 2.0)
 UNKNOWN_METHOD = -32601
+# Hermes가 "이 연결의 주인이 재시작 중이니 새로 붙어라"로 답하는 거절 사유(`hermes_cli.gateway_owner_restart.OWNER_RESTART_REASONS`와 같다).
+OWNER_RESTART_REASONS = frozenset({"runtime_draining", "runtime_retired"})
 SURFACE_PATH = Path(__file__).with_name("hermes_surface.json")
 
 log = logging.getLogger("hejo_app")
@@ -57,11 +66,17 @@ class RpcError(HermesError):
         self.method = method
         self.code = code
         self.reason = reason or None
+        self.message = message
         self.data = data or {}
 
     @property
     def unknown_method(self) -> bool:
         return self.code == UNKNOWN_METHOD
+
+    @property
+    def owner_restarting(self) -> bool:
+        """이 연결의 게이트웨이 주인이 재시작 중이거나 물러났다(다시 붙으면 후임이 받는다, 접수된 것 없음)."""
+        return self.reason in OWNER_RESTART_REASONS or self.message in OWNER_RESTART_REASONS
 
 
 def unavailable(message: str, reason: str) -> HermesUnavailable:
@@ -250,9 +265,32 @@ class Connection:
         self.sessions: dict[str, SessionState] = {}    # 저장 id → 상태
         self._by_effective: dict[str, SessionState] = {}
         self._reader: asyncio.Task | None = None
+        self._closer: asyncio.Task | None = None
 
     def start_reader(self) -> None:
         self._reader = asyncio.get_running_loop().create_task(self._read())
+
+    def check_alive(self) -> bool:
+        """아직 쓸 수 있는 연결인지. 읽기 작업이 끊김을 처리하기 전이라도 소켓이 닫히는 중·닫힘이면 지금 죽은 것으로 표시한다."""
+        if not self.alive:
+            return False
+        state = getattr(getattr(self.ws, "state", None), "name", None)
+        if state is not None and state != "OPEN":
+            self.discard()
+            return False
+        return True
+
+    def discard(self) -> None:
+        """이 연결을 죽은 것으로 표시하고(`close_now`) 소켓을 닫는다. 다음 호출은 새 티켓으로 다시 연다."""
+        self.close_now()
+        if self._closer is None:
+            self._closer = asyncio.get_running_loop().create_task(self._close_socket())
+
+    async def _close_socket(self) -> None:
+        try:
+            await asyncio.wait_for(self.ws.close(), CONNECT_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 - 이미 끊긴 소켓의 닫기 실패는 무시한다
+            pass
 
     async def request(self, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
         if not self.alive:
@@ -261,16 +299,19 @@ class Connection:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
         try:
-            await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}, ensure_ascii=False))
-            frame = await asyncio.wait_for(fut, timeout)
-        except asyncio.TimeoutError:
-            raise unavailable(f"Hermes 응답 시간 초과: {method}", "rpc_timeout") from None
-        except HermesUnavailable:
-            raise
-        except Exception as exc:  # noqa: BLE001 - 보내기 실패는 연결 실패다
-            if isinstance(exc, HermesError):
+            try:
+                await self.ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}, ensure_ascii=False))
+            except HermesError:
                 raise
-            raise unavailable("Hermes 게이트웨이 연결이 끊겼습니다.", f"send_{type(exc).__name__}") from exc
+            except Exception as exc:  # noqa: BLE001 - 보내기 실패는 연결 실패다(보내지 못했으므로 접수된 것 없음)
+                self.discard()
+                raise unavailable("Hermes 게이트웨이 연결이 끊겼습니다.", f"send_{type(exc).__name__}") from exc
+            try:
+                frame = await asyncio.wait_for(fut, timeout)
+            except asyncio.TimeoutError:
+                # 답이 없는 연결(반쯤 열린 소켓, 멈춘 옛 게이트웨이)을 붙잡고 있으면 매 호출이 시간 초과만 되풀이한다.
+                self.discard()
+                raise unavailable(f"Hermes 응답 시간 초과: {method}", "rpc_timeout") from None
         finally:
             self._pending.pop(rid, None)
         if "error" in frame:
@@ -390,6 +431,8 @@ class GatewayPool:
         self._start_lock = threading.Lock()
         self._conns: dict[str, Connection] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._failed: dict[str, tuple[float, HermesUnavailable]] = {}  # 프로필 → (마지막 열기 실패 시각, 그 오류)
+        self.connect_timeout = CONNECT_TIMEOUT_SECONDS  # 연결·`gateway.ready`·첫 확인 요청 각각의 대기(시험은 줄일 수 있다)
 
     # -- 루프 ------------------------------------------------------------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -434,11 +477,21 @@ class GatewayPool:
     # -- 연결 ------------------------------------------------------------------------------------------------
     async def connection(self, profile: str) -> Connection:
         lock = self._locks.setdefault(profile, asyncio.Lock())
+        asked = time.monotonic()
         async with lock:
             conn = self._conns.get(profile)
-            if conn is not None and conn.alive:
+            if conn is not None and conn.check_alive():
                 return conn
-            conn = await self._open(profile)
+            failed = self._failed.get(profile)
+            if failed is not None and failed[0] > asked:
+                # 이 호출이 기다리는 동안 다른 호출의 열기 시도가 방금 실패했다: 같은 실패를 준다(attach를 줄줄이 다시 부르지 않는다).
+                raise unavailable(str(failed[1]), failed[1].reason)  # type: ignore[arg-type]
+            try:
+                conn = await self._open(profile)
+            except HermesUnavailable as exc:
+                self._failed[profile] = (time.monotonic(), exc)  # 영구 상태가 아니다: 다음 호출은 다시 시도한다
+                raise
+            self._failed.pop(profile, None)
             self._conns[profile] = conn
             return conn
 
@@ -448,18 +501,18 @@ class GatewayPool:
         if self.compat.imports_missing():
             raise unavailable("Hermes에 HEJO가 쓰는 공개 이름이 없습니다.", "hermes_incompatible")
         info = await asyncio.get_running_loop().run_in_executor(None, self._attach, profile)
+        wait = self.connect_timeout
         try:
             ws = await asyncio.wait_for(
-                websockets.connect(info.url, subprotocols=list(info.protocols), max_size=None, open_timeout=CONNECT_TIMEOUT_SECONDS,
-                                   logger=_ws_log),
-                CONNECT_TIMEOUT_SECONDS)
+                websockets.connect(info.url, subprotocols=list(info.protocols), max_size=None, open_timeout=wait, logger=_ws_log),
+                wait)
         except Exception as exc:  # noqa: BLE001 - 연결 실패의 종류만 남긴다
             raise unavailable("Hermes 게이트웨이에 연결하지 못했습니다.", f"connect_{type(exc).__name__}") from exc
         if ws.subprotocol != GATEWAY_PROTOCOL:
             await ws.close()
             raise unavailable("Hermes 게이트웨이가 hermes-gateway-v1을 고르지 않았습니다.", "hermes_incompatible")
         try:
-            first = json.loads(await asyncio.wait_for(ws.recv(), CONNECT_TIMEOUT_SECONDS))
+            first = json.loads(await asyncio.wait_for(ws.recv(), wait))
         except Exception as exc:  # noqa: BLE001
             await ws.close()
             raise unavailable("Hermes 게이트웨이가 준비되지 않았습니다.", f"ready_{type(exc).__name__}") from exc
@@ -470,16 +523,21 @@ class GatewayPool:
         conn.start_reader()
         try:
             try:  # 선택 표면(장부 undecided): 없으면 서버 요청 알림만 빠진다(HEJO는 서버 요청을 처리하지 않는다)
-                await conn.request("client.capabilities", {"server_requests": True})
+                await conn.request("client.capabilities", {"server_requests": True}, wait)
             except RpcError as exc:
                 if not exc.unknown_method:
                     raise
-            describe = await conn.request("runtime.describe", {})
+            describe = await conn.request("runtime.describe", {}, wait)
         except RpcError as exc:
-            await ws.close()
+            conn.discard()
+            if exc.owner_restarting:  # 재시작을 기다리는 옛 주인에 붙었다: 다음 호출이 후임에 다시 붙는다
+                raise unavailable("Hermes 게이트웨이가 다시 시작하는 중입니다.", "gateway_draining") from exc
             if exc.unknown_method:
                 self.compat.note_method_missing(profile, exc.method)
             raise unavailable("Hermes 게이트웨이가 HEJO가 쓰는 기능을 갖추지 않았습니다.", "hermes_incompatible") from exc
+        except BaseException:
+            conn.discard()  # 시간 초과·끊김: 읽기 작업과 소켓을 남기지 않는다
+            raise
         conn.describe = describe if isinstance(describe, dict) else {}
         if self.compat.check_describe(profile, conn.describe):
             await ws.close()
@@ -488,16 +546,28 @@ class GatewayPool:
         return conn
 
     async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
-        conn = await self.connection(profile)
-        try:
-            return await conn.request(method, params, timeout)
-        except RpcError as exc:
-            if exc.unknown_method:
-                if self._required(method):
-                    self.compat.note_method_missing(profile, method)
-                    raise unavailable("Hermes 게이트웨이에 필요한 메서드가 없습니다.", "hermes_incompatible") from exc
-                raise HermesUnsupported(f"{method}: 이 Hermes에서 지원하지 않습니다.") from exc
-            raise
+        # 세션에 묶이지 않은 요청만 새 연결로 다시 보낼 수 있다(세션 요청은 그 연결의 구독이 있어야 하고, 다시 붙기는 호출한 쪽이 한다).
+        resendable = "session_id" not in params and not method.startswith("session.")
+        for attempt in range(2):
+            conn = await self.connection(profile)
+            try:
+                return await conn.request(method, params, timeout)
+            except RpcError as exc:
+                if exc.unknown_method:
+                    if self._required(method):
+                        self.compat.note_method_missing(profile, method)
+                        raise unavailable("Hermes 게이트웨이에 필요한 메서드가 없습니다.", "hermes_incompatible") from exc
+                    raise HermesUnsupported(f"{method}: 이 Hermes에서 지원하지 않습니다.") from exc
+                if exc.owner_restarting:
+                    conn.discard()  # 물러난(재시작 중인) 주인의 연결: Hermes는 "다시 붙어라"로 답한다(접수된 것 없음)
+                    if resendable and attempt == 0:
+                        continue
+                raise
+            except HermesUnavailable as exc:
+                if resendable and attempt == 0 and str(exc.reason or "").startswith("send_"):
+                    continue  # 보내지 못했다(접수된 것 없음): 새 연결로 한 번 더
+                raise
+        raise HermesError(f"{method}: 다시 보내도 응답이 없습니다.")  # pragma: no cover - 위 루프가 돌려주거나 올린다
 
     def call(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
         return self.run(self.rpc(profile, method, params, timeout))

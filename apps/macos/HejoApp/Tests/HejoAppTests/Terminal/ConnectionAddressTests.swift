@@ -56,9 +56,9 @@ private func makeProvider(
 @Suite struct ConnectionAddressTests {
     // 규칙: 서버 주소는 UserDefaults(자격이 아닌 설정)에 정해진 키로 저장·읽힌다. 키 이름은 패키징 검증이 쓰므로 바뀌면 안 된다.
     @Test func userDefaultsStoreRoundTrips() throws {
-        let suite = "hejo.test.address.\(UUID().uuidString)"
+        let suite = TestDefaults.name("address")
         let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { TestDefaults.remove(suite) }
         let store = UserDefaultsAddressStore(defaults: defaults)
 
         #expect(UserDefaultsAddressStore.key == "hejo.connection.address")

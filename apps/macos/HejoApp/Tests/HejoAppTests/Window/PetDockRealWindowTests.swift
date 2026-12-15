@@ -20,7 +20,7 @@ import Testing
 
 /// 진짜 터미널 창과 진짜 펫 패널. 창 이동 알림(`NSWindow.didMoveNotification`)과 펫 쪽 창 알림 횟수를 센다.
 @MainActor private final class RealRig {
-    let suite = "hejo.test.pet-real-dock." + UUID().uuidString
+    let suite = TestDefaults.name("pet-real-dock")
     let defaults: UserDefaults
     let settings: PetSettings
     let terminal: TerminalWindowController
@@ -55,7 +55,7 @@ import Testing
     func cleanUp() {
         if let token { NotificationCenter.default.removeObserver(token) }
         pet.tearDown(); terminal.hide()
-        defaults.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
     }
 
     /// 실제 펫 클릭과 같은 경로로 연다(나타남이 끝날 때까지 기다린다).
