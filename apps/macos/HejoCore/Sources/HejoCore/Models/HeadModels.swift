@@ -15,13 +15,17 @@ public struct Head: Sendable, Equatable, Codable {
     /// `ready` 또는 `unsupported`(모르는 값은 글자 그대로).
     public var tool: String
     public var memory: HeadMemoryStatus
+    /// 관제실(헤드 전용 내장 프로젝트, V7.6)의 프로젝트 id. 헤드를 한 번도 지정하지 않았거나 옛 응답이면 `nil`.
+    public var projectID: String?
 
-    public init(profile: String, memoryProfile: String, revision: Int, tool: String, memory: HeadMemoryStatus) {
+    public init(profile: String, memoryProfile: String, revision: Int, tool: String, memory: HeadMemoryStatus,
+                projectID: String? = nil) {
         self.profile = profile
         self.memoryProfile = memoryProfile
         self.revision = revision
         self.tool = tool
         self.memory = memory
+        self.projectID = projectID
     }
 
     /// 헤드가 지정돼 있는가.
@@ -30,6 +34,17 @@ public struct Head: Sendable, Equatable, Codable {
     enum CodingKeys: String, CodingKey {
         case profile, revision, tool, memory
         case memoryProfile = "memory_profile"
+        case projectID = "project_id"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(memoryProfile, forKey: .memoryProfile)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(tool, forKey: .tool)
+        try c.encode(memory, forKey: .memory)
+        try c.encode(projectID, forKey: .projectID)  // 없으면 `null`(계약 5절: 항상 존재)
     }
 }
 

@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, finance_guide, finance_lead, finance_space, hire_template
+from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template
 from .finance_store import state_for
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
@@ -465,7 +465,7 @@ class Service:
         limit = pages.parse_limit(query.get("limit"), PROJECTS_LIMIT_DEFAULT, PROJECTS_LIMIT_MAX)
         return pages.build_page(
             self.store,
-            pages.SqlSource(self.store, "projects", "seq", "kind <> ?", (FINANCE_PROJECT_KIND,)),  # 내장 금융 공간은 목록에 없다
+            pages.SqlSource(self.store, "projects", "seq", "kind NOT IN (?, ?)", builtin_space.KINDS),  # 내장 공간(금융·관제실)은 목록에 없다
             pages.CursorScope("projects", ""),
             limit=limit, before=query.get("before"), after=query.get("after"),
             default_to_end=False, render=self.views.project, now=self._now_epoch(),
@@ -578,7 +578,7 @@ class Service:
 
     async def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)
-        finance_space.reject_change(row)
+        builtin_space.reject_change(row)
         body = _require_object(body)
         _only_fields(body, {"name", "description", "workspace_path"})
         if not body:
@@ -632,7 +632,7 @@ class Service:
         return deliveries, pending
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
-        finance_space.reject_change(self._project_row(project_id))
+        builtin_space.reject_change(self._project_row(project_id))
         active, pending = self._busy_counts(project_id)
         if active or pending:
             raise errors.ApiError(
@@ -651,7 +651,7 @@ class Service:
 
     async def add_members(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)
-        finance_space.reject_change(row)
+        builtin_space.reject_change(row)
         body = _require_object(body)
         _only_fields(body, {"profiles"})
         profiles = _profile_list(body, "profiles", minimum=1, maximum=MEMBERS_ADD_MAX)
@@ -667,7 +667,7 @@ class Service:
 
     def remove_member(self, project_id: str, profile: str) -> dict[str, Any]:
         row = self._project_row(project_id)
-        finance_space.reject_change(row)
+        builtin_space.reject_change(row)
         if profile in routing.project_members(self.store, project_id):
             active, pending = self._busy_counts(project_id, profile)
             if active or pending:
@@ -686,7 +686,7 @@ class Service:
         return self.views.project_by_id(project_id)
 
     def set_lead(self, project_id: str, body: Any) -> dict[str, Any]:
-        finance_space.reject_change(self._project_row(project_id))
+        builtin_space.reject_change(self._project_row(project_id))
         body = _require_object(body)
         _only_fields(body, {"profile"})
         profile = body.get("profile")
@@ -697,7 +697,7 @@ class Service:
         return self.views.project_by_id(project_id)
 
     def clear_lead(self, project_id: str) -> dict[str, Any]:
-        finance_space.reject_change(self._project_row(project_id))
+        builtin_space.reject_change(self._project_row(project_id))
         self.store.run("UPDATE projects SET lead_profile = NULL, updated_at = ? WHERE id = ?", (self.store.now_ts(), project_id))
         return self.views.project_by_id(project_id)
 
@@ -705,7 +705,7 @@ class Service:
     def put_customer_channel(self, project_id: str, body: Any) -> dict[str, Any]:
         """`PUT /projects/{id}/customer-channel`. 검사 순서: 없는 프로젝트 404 → 본문 형식 400 → `sources` 값 400 → 멤버 422 → 사용 중 409.
         모두 아무것도 저장하기 전에 한다. 멱등(같은 프로젝트에 한해 통째로 바꾼다)."""
-        finance_space.reject_change(self._project_row(project_id))
+        builtin_space.reject_change(self._project_row(project_id))
         body = _require_object(body)
         _only_fields(body, {"profile", "sources"})
         profile = body.get("profile")
@@ -740,7 +740,7 @@ class Service:
     def clear_customer_channel(self, project_id: str) -> dict[str, Any]:
         """`DELETE /projects/{id}/customer-channel`(멱등). 만든 주제·가져온 메시지는 그대로 둔다."""
         row = self._project_row(project_id)
-        finance_space.reject_change(row)
+        builtin_space.reject_change(row)
         if row["customer_channel"]:
             self.store.run(
                 "UPDATE projects SET customer_channel = NULL, customer_connected_at = NULL, updated_at = ? WHERE id = ?",
@@ -1574,7 +1574,7 @@ class Service:
         if template is None:
             raise errors.ApiError(404, "template_not_found", "역할 템플릿을 찾을 수 없습니다.", {"template": template_id})
         if project_id is not None:
-            finance_space.reject_change(self._project_row(project_id))  # 금융 공간의 구성원은 금융 총괄 지정만 따른다
+            builtin_space.reject_change(self._project_row(project_id))  # 내장 공간의 구성원은 지정 역할만 따른다
         known = await self._profiles(internal=True)
         if name in known:
             raise errors.ApiError(409, "profile_exists", "같은 이름의 Hermes 프로필이 이미 있습니다.", {"name": name})

@@ -29,7 +29,7 @@ HEAD = "default"
 SCRIBE = "scribe"   # 정리 담당 프로필(시험의 정리 턴 대본이 헤드의 대화 턴 대본과 섞이지 않게 따로 둔다)
 DAY = 86400
 FIXTURE = Path(__file__).parent / "fixtures" / "routing_cases.json"
-HEAD_KEYS = {"profile", "memory_profile", "revision", "tool", "memory"}
+HEAD_KEYS = {"profile", "memory_profile", "revision", "tool", "memory", "project_id"}  # project_id: 관제실(V7.6)
 STATUS_KEYS = {"items", "queued", "failed", "last_summary_at", "last_consolidated_at", "gen", "paused", "pause_reason"}
 
 
@@ -589,7 +589,7 @@ async def test_t07_1_six_actions_work_inside_the_scope(tmp_path):
         await wait_for(lambda: any(c["text"] == "배포 건 아틀라스에게 넘겨줘" for c in turns(env, HEAD)))
         session = head_session(env)
         index = tool(env, session, action="index")
-        assert {"type": "project", "project_id": project} .items() <= next(r for r in index["rows"] if r["type"] == "project").items()
+        assert any(r["type"] == "project" and r["project_id"] == project for r in index["rows"])  # 관제실 행도 함께 나온다(V7.6)
         assert next(r for r in index["rows"] if r["type"] == "topic")["line"] == "도구 주제 요약"
         found = tool(env, session, action="search", query="배포")
         memory_id = found["rows"][0]["memory_id"]

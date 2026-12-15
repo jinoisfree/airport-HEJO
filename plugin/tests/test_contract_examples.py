@@ -34,7 +34,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 266
+EXPECTED_HTTP_EXAMPLES = 268
 EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
 
 
@@ -228,6 +228,19 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_fin')", (FINANCE_PROJECT_META_KEY,))
         seed.topic("topic_example_fin", "proj_example_fin", 1, "가계 점검")
         seed.baseline()
+    elif name in ("projects-get-head.json", "projects-delete-head.json"):
+        import os
+
+        from hejo_app.constants import HEAD_PROJECT_META_KEY
+
+        # 관제실 proj_example_head(헤드 default가 유일한 구성원·담당, V7.6)
+        seed = Seeder(env.runtime)
+        seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)],
+                     workspace=os.path.join(os.path.realpath(os.path.expanduser("~")), "HEJO", "관제실"))
+        store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
+        store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
+        seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")
+        seed.baseline()
     elif name == "agents-list-hermes-unavailable.json":
         env.fake.unavailable = True
     elif name in ("app-release-ok.json", "app-release-archive-changed.json"):  # 게시된 빌드 202601010000
@@ -291,6 +304,9 @@ async def _prepare_head(env: Env, name: str) -> None:
         return
     if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json"):
         return
+    if name == "head-put-clear.json":  # 해제 전에 지정돼 있던 헤드의 관제실이 있다(해제해도 남는다, V7.6)
+        from hejo_app import head_space
+        head_space.ensure(store)
     revision = {"head-put-ok.json": 2, "head-put-clear.json": 4}.get(name, 3)
     head.mem.save_state(HeadState(profile="default", revision=revision, last_summary_at="2026-01-02T09:30:00Z",
                                   last_consolidated_at="2026-01-02T03:00:00Z"))

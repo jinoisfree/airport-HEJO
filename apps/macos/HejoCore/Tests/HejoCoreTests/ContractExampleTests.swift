@@ -140,7 +140,7 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
     return .model(["sealed": sealed.map { JSONValue.string($0.base64EncodedString()) } ?? .null])
 }
 
-/// `plugin/` 안의 HTTP 예시 266개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
+/// `plugin/` 안의 HTTP 예시 268개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
     "health-ok.json": .plugin {
         let health = try await $0.health()
@@ -840,11 +840,12 @@ let pluginCases: [String: ExampleCase] = [
         let head = try await $0.head()
         #expect(head.isAssigned && head.profile == "default" && head.memoryProfile.isEmpty && head.revision == 3 && head.tool == "ready")
         #expect(head.memory.items == 42 && head.memory.queued == 1 && !head.memory.paused && head.memory.pauseReason == nil)
+        #expect(head.projectID == "proj_example_head", "head-get-ok: 관제실 id(V7.6)")
         return .model(head)
     },
     "head-get-unassigned.json": .plugin {
         let head = try await $0.head()
-        #expect(!head.isAssigned && head.revision == 0 && head.memory.lastSummaryAt == nil, "head-get-unassigned: 미지정")
+        #expect(!head.isAssigned && head.revision == 0 && head.memory.lastSummaryAt == nil && head.projectID == nil, "head-get-unassigned: 미지정")
         return .model(head)
     },
     "head-get-db-unavailable.json": .plugin(.databaseUnavailable) { .model(try await $0.head()) },
@@ -1001,6 +1002,12 @@ let pluginCases: [String: ExampleCase] = [
         return .model(project)
     },
     "projects-delete-finance.json": .plugin(.invalidRequest) { .model(try await $0.deleteProject(id: "proj_example_fin")) },
+    "projects-get-head.json": .plugin {
+        let project = try await $0.project(id: "proj_example_head")
+        #expect(project.kind == .head && project.kind.isBuiltIn && project.leadProfile == "default", "projects-get-head: kind(V7.6)")
+        return .model(project)
+    },
+    "projects-delete-head.json": .plugin(.invalidRequest) { .model(try await $0.deleteProject(id: "proj_example_head")) },
     "messages-send-finance-context.json": .plugin {
         .model(try await $0.sendMessage(
             topicID: "topic_example_fin", text: "이 거래 분류가 맞아?",
@@ -1209,7 +1216,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    @Test("plugin/ HTTP 예시 266개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 268개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1219,7 +1226,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 266)
+        #expect(checked == 268)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1238,14 +1245,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 266 + 이벤트 12 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 268 + 이벤트 12 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 279)
+        #expect(onDisk.count == 281)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 12)
-        #expect(pluginCases.count == 266)
+        #expect(pluginCases.count == 268)
         #expect(pluginCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

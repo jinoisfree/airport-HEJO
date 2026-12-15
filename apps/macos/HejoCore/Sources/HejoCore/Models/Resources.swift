@@ -51,10 +51,13 @@ public struct Member: Sendable, Equatable, Codable, Identifiable {
     }
 }
 
-/// 프로젝트 종류(`Project.kind`, V7.4). `finance`는 내장 금융 공간 하나뿐이다.
+/// 프로젝트 종류(`Project.kind`, V7.4). `finance`는 내장 금융 공간, `head`는 관제실(V7.6) 하나뿐이다.
 /// 키가 없는 옛 응답과 모르는 값은 `general`로 읽는다.
 public enum ProjectKind: String, Sendable, Codable, CaseIterable {
-    case general, finance
+    case general, finance, head
+
+    /// 서버가 만드는 내장 공간(GATES 목록에 나오지 않고 일반 프로젝트 경로로 바꿀 수 없다).
+    public var isBuiltIn: Bool { self != .general }
 
     public init(from decoder: Decoder) throws {
         self = ProjectKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .general

@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from .. import errors, hire_template, routing
+from .. import errors, head_space, hire_template, routing
 from ..constants import HEAD_TOOLSET
 from ..ids import new_id
 from . import natural as head_natural, screen
@@ -113,7 +113,28 @@ class HeadDesk:
         return any(t.name == HEAD_TOOLSET for t in await self.service._toolsets(profile))
 
     async def get(self) -> dict[str, Any]:
-        return self.head.api.head_view(await self._tool())
+        """`Head`(계약 5절). 헤드가 지정돼 있으면 관제실을 지정에 맞춘 뒤(없으면 만든 뒤) 그 id를 싣는다(V7.6)."""
+        profile = self.head.mem.state().profile
+        if profile:
+            project = await self._sync_space(profile)
+        else:
+            project = head_space.project_id(self.service.store)
+        return {**self.head.api.head_view(await self._tool()), "project_id": project}
+
+    async def _sync_space(self, profile: str, known: dict | None = None) -> str | None:
+        """관제실(계약 6절 **관제실**)의 구성원·담당을 헤드 지정에 맞춘다. 지정된 헤드의 표시 이름·역할은 Hermes 프로필에서 읽고,
+        Hermes를 읽지 못하면 지금 구성원을 그대로 둔다(`builtin_space.follow`의 `identity: None`)."""
+        svc = self.service
+        identity = None
+        if profile:
+            if known is None:
+                try:
+                    known = await svc._profiles(internal=True)
+                except errors.ApiError:
+                    known = {}
+            info = known.get(profile)
+            identity = svc._identity(info) if info is not None else None
+        return head_space.sync(svc.store, profile, identity)
 
     async def put(self, body: Any) -> dict[str, Any]:
         svc, scope = self.service, self.head.scope
@@ -157,6 +178,7 @@ class HeadDesk:
         except BaseException:
             await self._revert(profile if turned_on else "", previous if turned_off else "")
             raise
+        await self._sync_space(profile, known)
         return await self.get()
 
     async def _revert(self, off: str, on: str) -> None:
