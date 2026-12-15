@@ -155,9 +155,10 @@ public struct PluginClient: Sendable {
     /// 같은 `(project_id, clientMessageID)`의 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
     /// 실패는 **`TopicStartFailure`로만** 던진다: 4xx + 계약 오류 본문은 `.rejected`, 그 밖(응답 없음·본문 없는 4xx·모든 5xx·
     /// 2xx 해석 실패·취소)은 `.unknown`.
+    /// `financeContext`(V7.4)는 내장 금융 공간에서 시작할 때만 싣는다. `nil`이면 키가 없다.
     public func startTopic(
         projectID: String, text: String, to: [String]? = nil, attachments: [TopicStartAttachment] = [],
-        clientMessageID: String? = nil
+        clientMessageID: String? = nil, financeContext: FinanceContext? = nil
     ) async throws -> TopicStartResult {
         struct File: Encodable {
             let name: String
@@ -173,9 +174,11 @@ public struct PluginClient: Sendable {
             let to: [String]?
             let attachments: [File]?
             let clientMessageID: String?
+            let financeContext: FinanceContext?
             enum CodingKeys: String, CodingKey {
                 case text, to, attachments
                 case clientMessageID = "client_message_id"
+                case financeContext = "finance_context"
             }
         }
         let files = attachments.map { File(name: $0.name, mime: $0.mime, dataBase64: $0.data.base64EncodedString()) }
@@ -183,7 +186,7 @@ public struct PluginClient: Sendable {
         do {
             body = try HTTPCore.encodeBody(Body(
                 text: text, to: (to?.isEmpty ?? true) ? nil : to, attachments: files.isEmpty ? nil : files,
-                clientMessageID: clientMessageID))
+                clientMessageID: clientMessageID, financeContext: financeContext))
         } catch {
             // 요청을 보내기 전의 실패다(서버는 아무것도 받지 않았다).
             throw TopicStartFailure.rejected((error as? HejoError) ?? .unexpected("요청 본문을 만들지 못했다"))
@@ -248,9 +251,10 @@ public struct PluginClient: Sendable {
     /// 받을 직원이 없으면 `.noRecipient`, 멤버가 아니면 `.notAMember`가 던져지고 아무것도 저장되지 않는다.
     /// `clientMessageID`(1~64자)가 같은 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
     /// `attachments`는 `uploadAttachment`가 돌려준 id들이다. `mode` 기본은 서버의 `queue`.
+    /// `financeContext`(V7.4)는 내장 금융 공간의 주제에만 싣는다(일반 주제에 보내면 `.invalidRequest`). `nil`이면 키가 없다.
     public func sendMessage(
         topicID: String, text: String, to: [String]? = nil, clientMessageID: String? = nil,
-        attachments: [String]? = nil, mode: SendMode? = nil
+        attachments: [String]? = nil, mode: SendMode? = nil, financeContext: FinanceContext? = nil
     ) async throws -> SendResult {
         struct Body: Encodable {
             let text: String
@@ -258,14 +262,18 @@ public struct PluginClient: Sendable {
             let clientMessageID: String?
             let attachments: [String]?
             let mode: SendMode?
+            let financeContext: FinanceContext?
             enum CodingKeys: String, CodingKey {
                 case text, to, attachments, mode
                 case clientMessageID = "client_message_id"
+                case financeContext = "finance_context"
             }
         }
         return try await core.sendJSON(
             SendResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/messages",
-            body: Body(text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode))
+            body: Body(
+                text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode,
+                financeContext: financeContext))
     }
 
     /// 첨부 올리기. 바이트는 base64로 본문에 담아 보낸다(16 MiB 초과는 `.attachmentTooLarge`).

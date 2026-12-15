@@ -1,23 +1,16 @@
+import HejoCore
 import SwiftUI
 
-struct FinanceAgentChoice: Identifiable {
-    let id: String
-    let name: String
-
-    init?(_ row: [String: String]) {
-        guard let profile = row["profile"], !profile.isEmpty else { return nil }
-        id = profile
-        let display = row["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        name = display.isEmpty ? profile : display
-    }
-}
-
+/// 금융 총괄 지정(`chat_state`의 후보 목록, `chat_assign`). 후보 이름은 서버가 준 `chat_agent.name` 그대로 보인다.
 struct FinanceAgentPicker: View {
-    let chat: FinanceChatModel
+    static let unassignedTitle = "금융 총괄 지정"
+    let desk: FinanceDesk
     let hire: AgentHireModel?
     @Local private var showingChoices = false
     @Local private var requestedHire = false
     @Local private var pendingProfile: String?
+
+    private var profile: String { desk.lead?.profile ?? "" }
 
     var body: some View {
         Button {
@@ -25,23 +18,25 @@ struct FinanceAgentPicker: View {
             showingChoices = true
         } label: {
             HStack(spacing: 4) {
-                Text(chat.profile.isEmpty ? "담당자 지정" : chat.name).lineLimit(1)
+                Text(desk.leadName ?? Self.unassignedTitle).lineLimit(1)
                 Image(systemName: "chevron.down").font(.caption2)
             }
         }
         .controlSize(.small)
-        .disabled(chat.busy)
+        .disabled(desk.leadBusy || desk.lead == nil)
         .accessibilityIdentifier("finance.agent.picker")
         .popover(isPresented: $showingChoices) {
             if let pendingProfile {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("현재 대화는 이 담당자에게 보관됩니다. 다시 지정하면 이어갈 수 있어요.")
+                    Text(pendingProfile.isEmpty
+                         ? "해제하면 금융 대화 입력이 막혀요. 지난 주제와 글은 그대로 남아요."
+                         : "금융 총괄을 바꾸면 새 직원이 금융 대화를 이어받아요. 지난 주제와 글은 그대로 남아요.")
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("취소") { self.pendingProfile = nil }
-                        Button(pendingProfile.isEmpty ? "담당자 해제" : "담당자 변경") {
+                        Button(pendingProfile.isEmpty ? "금융 총괄 해제" : "금융 총괄 변경") {
                             assign(pendingProfile)
-                        }.disabled(chat.busy)
+                        }.disabled(desk.leadBusy)
                     }
                 }.padding().frame(width: 240)
             } else {
@@ -52,7 +47,7 @@ struct FinanceAgentPicker: View {
             if let hire {
                 HireSheetPresenter(hire: hire, requested: $requestedHire) {
                     Task {
-                        await chat.refresh()
+                        await desk.refreshLead()
                         showingChoices = true
                     }
                 }
@@ -61,37 +56,37 @@ struct FinanceAgentPicker: View {
     }
 
     private var choices: some View {
-        let agents = chat.agents.compactMap(FinanceAgentChoice.init)
+        let agents = desk.lead?.agents ?? []
         return VStack(alignment: .leading, spacing: 10) {
-            Text("금융 담당자").font(.headline)
+            Text("금융 총괄").font(.headline)
             if agents.isEmpty {
                 Text("지정할 직원이 없어요.").foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     VStack(spacing: 4) {
                         ForEach(agents) { agent in
-                            Button { select(agent.id) } label: {
+                            Button { select(agent.profile) } label: {
                                 HStack {
                                     VStack(alignment: .leading) {
                                         Text(agent.name)
-                                        if agent.name != agent.id {
-                                            Text(agent.id).font(.caption).foregroundStyle(.secondary)
+                                        if agent.name != agent.profile {
+                                            Text(agent.profile).font(.caption).foregroundStyle(.secondary)
                                         }
                                     }
                                     Spacer()
-                                    if chat.profile == agent.id { Image(systemName: "checkmark") }
+                                    if profile == agent.profile { Image(systemName: "checkmark") }
                                 }
                                 .padding(6).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(chat.profile == agent.id)
+                            .disabled(profile == agent.profile)
                         }
                     }
                 }.frame(maxHeight: 230)
             }
             Divider()
-            if !chat.profile.isEmpty {
-                Button("담당자 해제") { select("") }
+            if !profile.isEmpty {
+                Button("금융 총괄 해제") { select("") }
             }
             if let hire {
                 Button(HireText.button) {
@@ -104,20 +99,21 @@ struct FinanceAgentPicker: View {
                 }
             }
         }
-        .disabled(chat.busy)
+        .disabled(desk.leadBusy)
         .padding(14).frame(width: 240)
     }
 
-    private func select(_ profile: String) {
-        if !chat.messages.isEmpty || !chat.draft.isEmpty {
-            pendingProfile = profile
+    /// 이미 총괄이 있을 때 바꾸거나 해제하는 것은 한 번 더 확인한다. 처음 지정은 바로 한다.
+    private func select(_ next: String) {
+        if profile.isEmpty {
+            assign(next)
         } else {
-            assign(profile)
+            pendingProfile = next
         }
     }
 
-    private func assign(_ profile: String) {
+    private func assign(_ next: String) {
         showingChoices = false
-        Task { await chat.assign(profile) }
+        Task { await desk.assign(next) }
     }
 }
