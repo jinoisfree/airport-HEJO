@@ -62,6 +62,15 @@
       "conflict": null,
       "mode": "develop",
       "topic_id": null,
+      "access": "approve",
+      "scope": {
+        "state": "none",
+        "files": [],
+        "reason": null,
+        "generation": null,
+        "proposal_sha256": null,
+        "problem": null
+      },
       "updated_at": "2026-01-01T00:00:00Z"
     },
     "push": {

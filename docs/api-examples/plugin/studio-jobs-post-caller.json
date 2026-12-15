@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "caller",
+      "job_id": "job_example_1",
+      "generation": "gen_example_1",
+      "session": "session_example_1",
+      "tool_use_id": "toolu_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "assignment": "work"
+  }
+}

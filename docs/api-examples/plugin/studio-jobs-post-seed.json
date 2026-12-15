@@ -1,0 +1,32 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "seed",
+      "job_id": "job_example_1",
+      "generation": "gen_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "generation": "gen_example_1",
+    "files": [
+      {
+        "path": "tools/excel/analyze.py",
+        "sha256": "bd1ceb4ebf136420104279a25f187d4788c35367e33d735ecb41f1485792541a",
+        "content": "def analyze(path):\n    return []\n"
+      },
+      {
+        "path": "tools/excel/test_analyze.py",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "content": ""
+      }
+    ]
+  }
+}

@@ -42,6 +42,15 @@
         "conflict": null,
         "mode": "chat",
         "topic_id": "topic_example_1",
+        "access": "approve",
+        "scope": {
+          "state": "none",
+          "files": [],
+          "reason": null,
+          "generation": null,
+          "proposal_sha256": null,
+          "problem": null
+        },
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ],

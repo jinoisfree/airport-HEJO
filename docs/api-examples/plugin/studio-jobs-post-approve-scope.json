@@ -1,0 +1,75 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "approve_scope",
+      "request_id": "req_example_4",
+      "job_id": "job_example_1",
+      "revision": 2,
+      "proposal_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  },
+  "status": 200,
+  "response": {
+    "job": {
+      "job_id": "job_example_1",
+      "request_id": "req_example_1",
+      "revision": 3,
+      "developer": "dev",
+      "beneficiary": "helper",
+      "target": "tool",
+      "title": "엑셀 분석 도구",
+      "preview": "엑셀 파일을 분석하는 도구를 만들어 줘",
+      "state": "waiting",
+      "busy": false,
+      "completed": false,
+      "capabilities": [
+        "status",
+        "message",
+        "cancel",
+        "complete",
+        "prepare_push"
+      ],
+      "model": "model-example",
+      "reasoning": "medium",
+      "models": [
+        {
+          "id": "model-example",
+          "label": "Model Example",
+          "reasoning": [
+            {
+              "id": "medium",
+              "label": "Medium"
+            }
+          ],
+          "default_reasoning": "medium"
+        }
+      ],
+      "usage": null,
+      "session": "session_example_1",
+      "workflow": null,
+      "conflict": null,
+      "mode": "develop",
+      "topic_id": null,
+      "access": "approve",
+      "scope": {
+        "state": "approved",
+        "files": [
+          "tools/excel/analyze.py",
+          "tools/excel/test_analyze.py"
+        ],
+        "reason": "엑셀 분석 도구와 시험",
+        "generation": "gen_example_1",
+        "proposal_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "problem": null
+      },
+      "updated_at": "2026-01-01T00:00:00Z"
+    }
+  }
+}
