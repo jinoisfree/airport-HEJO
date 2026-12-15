@@ -1,0 +1,17 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/projects/proj_example_head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "관제실은 일반 프로젝트 경로로 바꾸거나 지울 수 없습니다."
+    }
+  }
+}

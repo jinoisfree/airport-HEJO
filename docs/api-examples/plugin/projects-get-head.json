@@ -1,0 +1,33 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/projects/proj_example_head",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "proj_example_head",
+    "name": "관제실",
+    "description": "",
+    "workspace_path": "/srv/example-home/HEJO/관제실",
+    "kind": "head",
+    "lead_profile": "default",
+    "customer_channel": null,
+    "status": "DEPARTED",
+    "topic_count": 2,
+    "members": [
+      {
+        "profile": "default",
+        "display_name": "Hermes",
+        "role": null,
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  }
+}
