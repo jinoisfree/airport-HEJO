@@ -38,7 +38,9 @@
         "complete",
         "prepare_push",
         "flow",
-        "flow_options"
+        "flow_options",
+        "archive",
+        "tab_create"
       ],
       "model": "model-example",
       "reasoning": "medium",
@@ -120,6 +122,16 @@
             "beneficiary": "helper",
             "task": "예시 엑셀 파일의 시트 목록을 알려 줘"
           }
+        }
+      ],
+      "archived": false,
+      "tabs": [
+        {
+          "id": "ses_example_1",
+          "title": "엑셀 분석 도구",
+          "main": true,
+          "state": "waiting",
+          "pending": 0
         }
       ],
       "updated_at": "2026-01-01T00:00:00Z"

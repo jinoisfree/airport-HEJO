@@ -31,7 +31,8 @@
           "status",
           "message",
           "complete",
-          "cancel"
+          "cancel",
+          "archive"
         ],
         "model": null,
         "reasoning": null,
@@ -59,6 +60,8 @@
         "attention": null,
         "recommendation": null,
         "proposals": [],
+        "archived": false,
+        "tabs": [],
         "updated_at": "2026-01-01T00:00:00Z"
       }
     ],

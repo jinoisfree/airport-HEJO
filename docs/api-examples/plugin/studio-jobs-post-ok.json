@@ -36,7 +36,8 @@
       "capabilities": [
         "status",
         "message",
-        "cancel"
+        "cancel",
+        "archive"
       ],
       "model": "model-example",
       "reasoning": "medium",
@@ -76,6 +77,8 @@
       "attention": null,
       "recommendation": null,
       "proposals": [],
+      "archived": false,
+      "tabs": [],
       "updated_at": "2026-01-01T00:00:00Z"
     }
   }

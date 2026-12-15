@@ -34,7 +34,9 @@
         "complete",
         "prepare_push",
         "flow",
-        "flow_options"
+        "flow_options",
+        "archive",
+        "tab_create"
       ],
       "model": "model-example",
       "reasoning": "medium",
@@ -99,6 +101,16 @@
       "attention": "start",
       "recommendation": null,
       "proposals": [],
+      "archived": false,
+      "tabs": [
+        {
+          "id": "ses_example_1",
+          "title": "엑셀 분석 도구",
+          "main": true,
+          "state": "waiting",
+          "pending": 0
+        }
+      ],
       "updated_at": "2026-01-01T00:00:00Z"
     },
     "timeline": [
