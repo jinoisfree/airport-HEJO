@@ -184,7 +184,122 @@ final class FakeSettingsAPI: SettingsServerAPI, @unchecked Sendable {
     func agents() async throws -> [SettingsAgentSummary] {
         log("GET /agents")
         if let agentListOverride { return try await agentListOverride() }
-        return lock.withLock { configs.keys.sorted().map { SettingsAgentSummary(profile: $0, displayName: $0.capitalized) } }
+        return lock.withLock { listedProfiles().map { SettingsAgentSummary(profile: $0, displayName: $0.capitalized) } }
+    }
+
+    // MARK: 관제실(V7.5·V7.6)
+
+    /// 헤드 지정 상태. 시험이 직접 정해 둘 수 있다.
+    var headState = Head(
+        profile: "", memoryProfile: "", revision: 0, tool: "ready",
+        memory: HeadMemoryStatus(items: 0, queued: 0, failed: 0, gen: 1, paused: false))
+    /// 정한 적이 없는 직원은 관리 켬.
+    var managedState: [String: Bool] = [:]
+    var hireTemplateState = ""
+    /// 프로젝트 구성원(정리 담당·고용 템플릿이 될 수 없다).
+    var members: Set<String> = []
+    var headReadFailure: SettingsAPIError?
+    var hireTemplateReadFailure: SettingsAPIError?
+    /// 다음 `PUT /head` 직전에 다른 곳(채팅 등)이 지정을 바꾼 것처럼 판을 올린다.
+    var bumpRevisionBeforeNextPut = false
+
+    /// 내부 프로필(고용 템플릿·정리 담당)을 뺀 직원 목록(계약 6절 **고용 템플릿**의 목록 거르기).
+    private func listedProfiles() -> [String] {
+        configs.keys.sorted().filter { $0 != hireTemplateState && $0 != headState.memoryProfile }
+    }
+
+    func head() async throws -> Head {
+        log("GET /head")
+        if let headReadFailure { throw headReadFailure }
+        return lock.withLock { headState }
+    }
+
+    func setHead(profile: String, revision: Int, memoryProfile: String?) async throws -> Head {
+        log("PUT /head {profile=\(profile), revision=\(revision)\(memoryProfile.map { ", memory_profile=\($0)" } ?? "")}")
+        return try lock.withLock {
+            if bumpRevisionBeforeNextPut {
+                bumpRevisionBeforeNextPut = false
+                headState.profile = "elsewhere"
+                headState.revision += 1
+            }
+            guard revision == headState.revision else {
+                throw SettingsAPIError.conflict(code: "revision_conflict", message: "지정 판이 다릅니다.")
+            }
+            let known = Set(configs.keys)
+            guard profile.isEmpty || known.contains(profile) else { throw SettingsAPIError.profileNotFound }
+            if !profile.isEmpty, profile == hireTemplateState {
+                throw SettingsAPIError.conflict(code: "role_conflict", message: "겹침", role: "hire_template")
+            }
+            if !profile.isEmpty, profile == (memoryProfile ?? headState.memoryProfile) {
+                throw SettingsAPIError.conflict(code: "role_conflict", message: "겹침", role: "memory_profile")
+            }
+            if let memoryProfile, !memoryProfile.isEmpty {
+                guard known.contains(memoryProfile) else { throw SettingsAPIError.profileNotFound }
+                let role: String? = memoryProfile == profile ? "head"
+                    : memoryProfile == hireTemplateState ? "hire_template"
+                    : members.contains(memoryProfile) ? "member" : nil
+                if let role { throw SettingsAPIError.conflict(code: "role_conflict", message: "겹침", role: role) }
+            }
+            if profile != headState.profile { headState.revision += 1 }
+            headState.profile = profile
+            if let memoryProfile { headState.memoryProfile = memoryProfile }
+            if !profile.isEmpty { headState.projectID = "p_head" }
+            return headState
+        }
+    }
+
+    func headScope() async throws -> [HeadScopeAgent] {
+        log("GET /head/scope")
+        return lock.withLock {
+            listedProfiles().map {
+                HeadScopeAgent(profile: $0, displayName: $0.capitalized, managed: managedState[$0] ?? true, head: $0 == headState.profile)
+            }
+        }
+    }
+
+    func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent {
+        log("PUT /head/scope/\(profile) {managed=\(managed)}")
+        return try lock.withLock {
+            guard configs[profile] != nil else { throw SettingsAPIError.profileNotFound }
+            if profile == headState.profile, !managed {
+                throw SettingsAPIError.conflict(code: "head_scope_conflict", message: "헤드는 끌 수 없습니다.")
+            }
+            managedState[profile] = managed
+            return HeadScopeAgent(profile: profile, displayName: profile.capitalized, managed: managed, head: profile == headState.profile)
+        }
+    }
+
+    func rebuildHeadMemory(requestID: String) async throws -> HeadJob {
+        log("POST /head/memory/rebuild {scope=all, request_id=\(requestID)}")
+        return try lock.withLock {
+            guard !headState.profile.isEmpty else {
+                throw SettingsAPIError.conflict(code: "head_not_assigned", message: "헤드가 없습니다.")
+            }
+            headState.memory.queued += 1
+            return HeadJob(id: "hjob_1", kind: "rebuild", target: "all", state: "queued",
+                           createdAt: "2026-12-16T00:00:00Z", updatedAt: "2026-12-16T00:00:00Z")
+        }
+    }
+
+    func hireTemplateProfile() async throws -> String {
+        log("GET /hire-template")
+        if let hireTemplateReadFailure { throw hireTemplateReadFailure }
+        return lock.withLock { hireTemplateState }
+    }
+
+    func setHireTemplateProfile(_ profile: String) async throws -> String {
+        log("PUT /hire-template {profile=\(profile)}")
+        return try lock.withLock {
+            if !profile.isEmpty {
+                guard configs[profile] != nil else { throw SettingsAPIError.profileNotFound }
+                let role: String? = profile == headState.profile ? "head"
+                    : profile == headState.memoryProfile ? "memory_profile"
+                    : members.contains(profile) ? "member" : nil
+                if let role { throw SettingsAPIError.conflict(code: "role_conflict", message: "겹침", role: role) }
+            }
+            hireTemplateState = profile
+            return hireTemplateState
+        }
     }
 
     func agentConfig(profile: String) async throws -> SettingsAgentConfig {

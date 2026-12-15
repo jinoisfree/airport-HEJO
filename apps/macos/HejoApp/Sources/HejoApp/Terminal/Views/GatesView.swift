@@ -2,7 +2,7 @@
 import HejoCore
 import SwiftUI
 
-/// 왼쪽 GATES: 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
+/// 왼쪽 GATES: (맨 위 관제실 칸,) 프로젝트 박스(2줄), 스크롤, 새 프로젝트. 목록은 `PageLoader`로 스크롤에 맞춰 이어 불러온다.
 /// 고정한 프로젝트(최대 3개)가 맨 위에 고정한 순서대로 오고, 고정한 것끼리만 끌어다 놓아 순서를 바꾼다.
 struct GatesView: View {
     let model: TerminalModel
@@ -10,6 +10,10 @@ struct GatesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 관제실 칸은 스크롤 밖 맨 위에 고정한다(작업 head-control-room). 숨기면 GATES가 원래 자리로 올라간다.
+            if model.controlRoomVisible {
+                ControlRoomBox(model: model).padding(.bottom, 12)
+            }
             header
             if model.projectSearch.isActive {
                 TextField("불러온 프로젝트에서 찾기", text: Binding(

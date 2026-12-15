@@ -135,10 +135,12 @@ struct SettingsRootView: View {
         switch navigation.selected {
         case .chat: ChatTabView(store: context.store, model: context.chat)
         case .notifications: NotificationsTabView(model: context.notifications, store: context.store)
-        case .pet: PetTabView(model: context.pet)
+        case .pet: PetTabView(model: context.pet, controlRoomBox: context.controlRoomBox)
         case .agents, .safety:
-            AgentsTabView(model: context.agents, hire: context.hire, activity: context.employeeActivity)
+            AgentsTabView(model: context.agents, hire: context.hire, activity: context.employeeActivity,
+                          controlRoom: context.controlRoom)
         case .projects: ProjectsTabView(model: context.projects)
+        case .controlRoom: ControlRoomTabView(context: context)
         case .general: GeneralTabView(model: context.general, store: context.store)
         case .connection: ConnectionTabView(model: context.connection)
         case .about: AboutTabView(model: context.about, updater: context.updater)

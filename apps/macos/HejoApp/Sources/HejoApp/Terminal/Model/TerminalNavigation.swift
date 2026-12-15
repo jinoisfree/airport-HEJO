@@ -8,10 +8,10 @@ final class TerminalNavigation {
     @ObservationIgnored var prepareSettings: () -> Bool = { true }
     @ObservationIgnored var clearFocus: () -> Void = {}
 
-    func openSettings(_ tab: SettingsTab? = nil) {
+    func openSettings(_ tab: SettingsTab? = nil, target: SettingsAnchor? = nil) {
         guard let context, prepareSettings() else { return }
         clearFocus()
-        context.navigation.select(tab ?? context.navigation.selected)
+        context.navigation.select(tab ?? context.navigation.selected, target: target)
         showingSettings = true
         Task { await context.refreshAll() }
     }

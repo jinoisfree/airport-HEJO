@@ -117,7 +117,7 @@ struct ChatBoardingPass: View {
 
     /// 프로젝트 목록 순서로 매긴 게이트(`G1`…).
     static func gateCode(topic: Topic, model: TerminalModel) -> String {
-        TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == topic.projectID } ?? 0) + 1)
+        model.gateLabel(of: topic.projectID)
     }
 
     /// 머리에 보일 직원: 대기 중인 허락·질문의 직원, 없으면 기본 수신자, 없으면 주제의 첫 직원(프로젝트 구성원에 없으면 `nil`).
@@ -243,7 +243,7 @@ struct MessageList: View {
     }
 
     private var gateCode: String {
-        TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == topic.projectID } ?? 0) + 1)
+        model.gateLabel(of: topic.projectID)
     }
 
     private func growthSignature(_ state: ListState<Message>) -> String {
@@ -332,6 +332,7 @@ struct MessageRow: View {
 
     private var userRow: some View {
         VStack(alignment: .trailing, spacing: 2) {
+            if let route = RouteRibbon.route(for: message) { RouteRibbon(route: route, model: model).padding(.bottom, 4) }
             // 검은 말풍선(라이트 테마)은 바탕이 어두우니 서식 색도 다크 계열로 맞춘다.
             VStack(alignment: .leading, spacing: 6) {
                 MessageBodyText(
@@ -662,5 +663,40 @@ extension View {
     /// 말풍선(·카드) 최대 폭을 행 내용 폭에 비례하게 건다(`BubbleMetrics`).
     func bubbleWidth(_ kind: BubbleWidthLayout.Kind, trailing: Bool = false, probe: BubbleWidthProbe? = nil) -> some View {
         BubbleWidthLayout(kind: kind, trailing: trailing, probe: probe) { self }
+    }
+}
+
+/// 환승 띠: 헤드가 다른 주제에서 연결해 만든 사용자 글(`Message.route`, 계약 V7.5) 위에 붙는다.
+/// 글 본문은 헤드가 답하던 사용자 글 그대로이고, 브리핑은 전달에만 붙어 화면에 없다(계약 9.7절).
+struct RouteRibbon: View {
+    let route: MessageRoute
+    let model: TerminalModel
+    @Environment(\.palette) private var palette
+
+    /// 띠를 붙일 글의 연결 정보: 사용자 글이고 `route`가 있을 때만(직원 답·연결 없는 글은 `nil`).
+    static func route(for message: Message) -> MessageRoute? {
+        message.authorKind == .user ? message.route : nil
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("↘ " + TerminalModel.controlRoomGateLabel)
+                .font(.mono(10, .bold)).foregroundStyle(TerminalPalette.amberInk)
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
+            Text("관제탑이 연결한 글").font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardInk)
+            Spacer(minLength: 8)
+            Button("원래 대화 보기") { Task { await model.openRouteOrigin(route) } }
+                .buttonStyle(.hejo)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .accessibilityIdentifier("chat.route.origin")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(palette.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("관제탑이 연결한 글")
     }
 }

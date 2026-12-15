@@ -240,11 +240,15 @@ struct AgentsTabView: View {
     @SettingsLocal private var timeoutText = ""
     @SettingsLocal private var requestedHire = false
     @SettingsLocal private var pendingHire: String?
+    /// 관제실 설정(고용 템플릿·직원의 '관제탑 관리'). 없으면 두 카드를 그리지 않는다.
+    let controlRoom: ControlRoomSettingsModel?
 
-    init(model: AgentSettingsModel, hire: AgentHireModel, activity: EmployeeSettingsActivity = EmployeeSettingsActivity()) {
+    init(model: AgentSettingsModel, hire: AgentHireModel, activity: EmployeeSettingsActivity = EmployeeSettingsActivity(),
+         controlRoom: ControlRoomSettingsModel? = nil) {
         self.model = model
         self.hire = hire
         self.activity = activity
+        self.controlRoom = controlRoom
     }
 
     var body: some View {
@@ -387,6 +391,11 @@ struct AgentsTabView: View {
                 if let notice = hire.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
                 Text(AgentSettingsText.otherPathsNotice).font(.caption).foregroundStyle(.secondary)
             }
+            if let controlRoom {
+                HireTemplateCard(model: controlRoom, agents: model.agents) {
+                    activity.run { await model.loadAgents() }
+                }
+            }
             if let profile = model.profile {
                 SettingsCard("직원 사진") {
                     AgentPhotoEditor(model: model)
@@ -418,6 +427,12 @@ struct AgentsTabView: View {
                           [.approval, .timeout, .model, .reasoning, .agentFormat].contains(target) {
                     Text("에이전트를 선택하면 ‘\(target.title)’ 항목을 확인할 수 있어요.")
                         .settingsAnchor(target)
+                }
+                if let controlRoom, let profile = model.profile, !model.agents.isEmpty {
+                    HeadManagedCard(model: controlRoom, profile: profile)
+                } else if controlRoom != nil, !activity.busy, navigation.target == .agentHeadManaged {
+                    Text("에이전트를 선택하면 ‘\(SettingsAnchor.agentHeadManaged.title)’ 항목을 확인할 수 있어요.")
+                        .settingsAnchor(.agentHeadManaged)
                 }
             case .library:
                 if !model.agents.isEmpty, let config = model.config {
@@ -634,8 +649,110 @@ struct ProjectsTabView: View {
     }
 }
 
+/// 직원 탭 '고용 템플릿': 새 직원의 복제 원본 프로필(`PUT /hire-template`). 계약 V7.5.
+private struct HireTemplateCard: View {
+    @ObservedObject var model: ControlRoomSettingsModel
+    let agents: [SettingsAgentSummary]
+    /// 정한 뒤(직원 목록에서 그 프로필이 빠진다) 직원 목록을 다시 읽는다.
+    let onChanged: () -> Void
+
+    var body: some View {
+        SettingsCard("고용 템플릿 · 새 직원의 원본") {
+            Group {
+                if let current = model.hireTemplate {
+                    HStack {
+                        Picker("고용 템플릿", selection: Binding(
+                            get: { current },
+                            set: { value in
+                                let name = agents.first { $0.profile == value }?.displayName
+                                Task { if await model.setHireTemplate(value, displayName: name) { onChanged() } }
+                            })) {
+                            ForEach(model.hireTemplateCandidates(agents: agents)) { Text($0.title).tag($0.profile) }
+                        }
+                        .accessibilityIdentifier("settings.agents.hireTemplate")
+                        Spacer()
+                        Button("비우기") { Task { if await model.setHireTemplate("") { onChanged() } } }
+                            .disabled(current.isEmpty)
+                            .accessibilityIdentifier("settings.agents.hireTemplate.clear")
+                    }
+                } else {
+                    HStack {
+                        Text(model.hireTemplateMessage ?? "불러오는 중이에요.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("다시 불러오기") { Task { await model.loadHireTemplate() } }
+                    }
+                }
+            }
+            .settingsAnchor(.hireTemplate)
+            Text(ControlRoomSettingsText.hireTemplateNote).font(.caption).foregroundStyle(.secondary)
+            Text(ControlRoomSettingsText.hiddenRolesNote).font(.caption).foregroundStyle(.secondary)
+            if model.hireTemplate != nil, let message = model.hireTemplateMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .disabled(model.busy)
+        .task { await model.loadHireTemplate() }
+    }
+}
+
+/// 직원 탭 '관제탑 관리': 고른 직원의 헤드 관리 켬/끔(`PUT /head/scope/{profile}`). 헤드 자신은 끌 수 없다.
+private struct HeadManagedCard: View {
+    @ObservedObject var model: ControlRoomSettingsModel
+    let profile: String
+
+    var body: some View {
+        SettingsCard("관제탑 관리") {
+            Group {
+                if let row = model.scopeRow(profile) {
+                    Toggle(ControlRoomSettingsText.agentManagedToggle, isOn: Binding(
+                        get: { row.managed },
+                        set: { on in Task { await model.setManaged(profile, managed: on) } }))
+                        .disabled(row.head)
+                        .accessibilityIdentifier("settings.agents.headManaged")
+                } else {
+                    Text(model.scopeMessage ?? "관리 상태를 불러오는 중이에요.").foregroundStyle(.secondary)
+                }
+            }
+            .settingsAnchor(.agentHeadManaged)
+            if model.scopeRow(profile)?.head == true {
+                Text(ControlRoomSettingsText.agentManagedHeadNote).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text(ControlRoomSettingsText.agentManagedOffNote).font(.caption).foregroundStyle(.secondary)
+            }
+            if model.scopeRow(profile) != nil, let message = model.scopeMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .disabled(model.busy)
+        .task(id: profile) { await model.loadScope() }
+    }
+}
+
+/// 펫 탭 '관제실 칸'(이 Mac 설정): 첫 화면 왼쪽 위 관제실 칸의 보이기와 누르면 갈 곳.
+private struct ControlRoomBoxCard: View {
+    @ObservedObject var model: ControlRoomBoxSettingsModel
+
+    var body: some View {
+        SettingsCard("관제실 칸") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("첫 화면에 관제실 칸 보이기", isOn: Binding(get: { model.visible }, set: { model.setVisible($0) }))
+                    .accessibilityIdentifier("settings.pet.controlRoom.visible")
+                Picker("누르면 갈 곳", selection: Binding(get: { model.clickTarget }, set: { model.setClickTarget($0) })) {
+                    ForEach(ControlRoomClickTarget.allCases) { Text($0.title).tag($0) }
+                }
+                .disabled(!model.visible)
+                .accessibilityIdentifier("settings.pet.controlRoom.clickTarget")
+            }
+            .settingsAnchor(.controlRoomBox)
+            Text("이 Mac에만 저장돼요. 관제실 칸을 숨겨도 헤드와 기억은 그대로예요.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct PetTabView: View {
     @ObservedObject var model: PetSettingsModel
+    /// 관제실 칸 화면 설정. 없으면 카드를 그리지 않는다.
+    var controlRoomBox: ControlRoomBoxSettingsModel?
     @SettingsLocal private var nameText = ""
 
     var body: some View {
@@ -670,6 +787,7 @@ struct PetTabView: View {
                 Button("펫 위치 초기화") { model.resetPosition() }
                     .settingsAnchor(.resetPet)
             }
+            if let controlRoomBox { ControlRoomBoxCard(model: controlRoomBox) }
         }
         .onAppear { nameText = model.name }
     }

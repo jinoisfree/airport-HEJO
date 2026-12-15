@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import os
 
-from fake_hermes import FakeHermes
+from fake_hermes import Complete, FakeHermes
 from harness import Env, async_test, make_env, new_topic, send
 
-from .test_acceptance_head import HEAD, SCRIBE, assign, digest, memory, reply, summary, turns
+from .test_acceptance_head import HEAD, SCRIBE, assign, digest, head_session, memory, reply, summary, tool, turns
 
 HEAD_PROJECT = {"kind": "head", "name": "관제실"}
 
@@ -74,17 +74,25 @@ async def test_space_is_created_on_first_assign_follows_the_head_and_survives_cl
 async def test_general_project_routes_cannot_change_or_delete_the_space(tmp_path):
     async with make_env(tmp_path, fake=team()) as env:
         space_id = (await assign(env))["project_id"]
+        template = (await env.ok(await env.get("/hire/templates")))["templates"][0]["id"]
         refused = [
             await env.request("PATCH", f"/projects/{space_id}", body={"name": "다른 이름"}),
             await env.delete(f"/projects/{space_id}"),
             await env.post(f"/projects/{space_id}/members", {"profiles": ["mira"]}),
             await env.delete(f"/projects/{space_id}/members/{HEAD}"),
+            await env.put(f"/projects/{space_id}/lead", {"profile": HEAD}),
+            await env.delete(f"/projects/{space_id}/lead"),
+            await env.put(f"/projects/{space_id}/customer-channel", {"profile": HEAD, "sources": ["telegram"]}),
+            await env.delete(f"/projects/{space_id}/customer-channel"),
+            await env.post("/hire", {"template": template, "name": "newbie", "project_id": space_id}),
         ]
         for response in refused:
             assert response.status_code == 400
             assert response.json()["error"]["code"] == "invalid_request"
         space = await project(env, space_id)
-        assert (space["name"], [m["profile"] for m in space["members"]]) == ("관제실", [HEAD])
+        assert (space["name"], space["lead_profile"], [m["profile"] for m in space["members"]]) == ("관제실", HEAD, [HEAD])
+        assert space["customer_channel"] is None
+        assert "newbie" not in env.fake.profiles  # 거절된 고용은 프로필을 만들지 않는다
 
 
 @async_test
@@ -115,3 +123,21 @@ async def test_messages_in_the_space_go_to_the_head_and_become_head_memory(tmp_p
         await digest(env)
         lines = [m["line"] for m in await memory(env)]
         assert "관제실: 랜딩 오픈 공지 먼저" in lines
+
+
+@async_test
+async def test_head_connect_cannot_target_the_space(tmp_path):
+    async with make_env(tmp_path, fake=team()) as env:
+        space_id = (await assign(env))["project_id"]
+        own = await env.ok(await env.post(f"/projects/{space_id}/topics", {"title": "오늘 할 일"}), 201)
+        _, general_topic = await new_topic(env, ("default", "mira"))
+        env.fake.script(HEAD, Complete(text="알겠습니다"))
+        await send(env, general_topic, "관제실로 넘겨 봐", ["default"])
+        await env.idle()
+        session = head_session(env)
+        store = env.runtime.store
+        counts = (store.scalar("SELECT COUNT(*) FROM topics"), store.scalar("SELECT COUNT(*) FROM messages"))
+        for refused in (dict(profile="mira", project_id=space_id, title="새 주제"), dict(profile="mira", topic_id=own["id"]),
+                        dict(profile=HEAD, project_id=space_id, title="새 주제"), dict(profile=HEAD, topic_id=own["id"])):
+            assert tool(env, session, action="connect", **refused)["ok"] is False
+        assert (store.scalar("SELECT COUNT(*) FROM topics"), store.scalar("SELECT COUNT(*) FROM messages")) == counts

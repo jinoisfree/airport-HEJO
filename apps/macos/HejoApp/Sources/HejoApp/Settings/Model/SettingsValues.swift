@@ -3,7 +3,7 @@ import Foundation
 
 /// 설정 창의 탭(controls.md '설정 창' 표의 탭 열).
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
-    case general, connection, notifications, chat, pet, agents, safety, projects, about
+    case general, connection, notifications, chat, pet, agents, controlRoom, safety, projects, about
 
     var id: String { rawValue }
 
@@ -15,6 +15,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .chat: return "채팅"
         case .pet: return "펫"
         case .agents: return "직원"
+        case .controlRoom: return "관제실"
         case .safety: return "안전"
         case .projects: return "프로젝트"
         case .about: return "정보"
@@ -29,6 +30,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case .chat: return "bubble.left.and.bubble.right"
         case .pet: return "pawprint"
         case .agents: return "person.2"
+        case .controlRoom: return "antenna.radiowaves.left.and.right"
         case .safety: return "lock.shield"
         case .projects: return "folder"
         case .about: return "info.circle"

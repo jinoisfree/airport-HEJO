@@ -1,7 +1,8 @@
 // HEJO v1 7단계 신규(갈래 S). 설정 창이 서버에 요청하는 모든 호출을 이 프로토콜 하나 뒤에 둔다.
 // HejoCore에 아직 없는 API라 값 타입을 여기에 따로 정의한다. 구현 담당이 `App/`에 HejoCore `PluginClient`를 감싼 어댑터를 둔다.
-// 모양 원본: docs/changes/hejo-v1/handoff.md 7단계 '계약 추가'.
+// 모양 원본: docs/changes/hejo-v1/handoff.md 7단계 '계약 추가'. 관제실(V7.5·V7.6)은 HejoCore의 `Head`·`HeadScopeAgent`·`HeadJob`을 그대로 쓴다.
 import Foundation
+import HejoCore
 
 struct AgentModelRef: Equatable, Hashable, Sendable {
     var provider: String
@@ -143,6 +144,9 @@ enum SettingsAPIError: Error, Equatable, Sendable {
     case profileNotFound
     /// 연결 실패·그 밖의 오류. 화면에 보일 한국어 문구만 담는다.
     case failed(message: String)
+    /// 헤드·고용 템플릿 경로의 409(계약 12절 `revision_conflict`·`role_conflict`·`head_scope_conflict`·`head_not_assigned`·
+    /// `request_conflict`·`hire_template_missing`, V7.5). `role`은 `role_conflict`의 `details.role`(모르는 값은 글자 그대로).
+    case conflict(code: String, message: String, role: String? = nil)
 
     var displayText: String {
         switch self {
@@ -150,6 +154,7 @@ enum SettingsAPIError: Error, Equatable, Sendable {
         case .invalidValue(let message): return message.isEmpty ? "허용되지 않는 값이에요." : message
         case .profileNotFound: return "Hermes에 없는 직원이에요."
         case .failed(let message): return message
+        case .conflict(_, let message, _): return message.isEmpty ? "다른 설정과 겹쳐 바꾸지 못했어요." : message
         }
     }
 }
@@ -189,6 +194,39 @@ protocol SettingsServerAPI: Sendable {
 
     // 연결(S7)
     func serverStatus() async throws -> ServerStatusInfo
+
+    // 관제실(헤드 에이전트·헤드 관리 범위·헤드 기억·고용 템플릿, 계약 V7.5·V7.6)
+    /// `GET /head`
+    func head() async throws -> Head
+    /// `PUT /head {profile, revision, memory_profile?}`. 빈 `profile`은 해제, `memoryProfile`이 `nil`이면 키를 빼서 지금 값을 유지한다.
+    /// `revision`이 다르면 `SettingsAPIError.conflict(code: "revision_conflict", …)`.
+    func setHead(profile: String, revision: Int, memoryProfile: String?) async throws -> Head
+    /// `GET /head/scope`
+    func headScope() async throws -> [HeadScopeAgent]
+    /// `PUT /head/scope/{profile} {managed}`
+    func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent
+    /// `POST /head/memory/rebuild {scope: "all", request_id}`(202). 설정은 전체 다시 만들기만 쓴다.
+    func rebuildHeadMemory(requestID: String) async throws -> HeadJob
+    /// `GET /hire-template` → `profile`(빈 값은 미지정: 기본 프로필 복제).
+    func hireTemplateProfile() async throws -> String
+    /// `PUT /hire-template {profile}` → 서버가 저장한 값(빈 값은 해제).
+    func setHireTemplateProfile(_ profile: String) async throws -> String
+}
+
+/// 관제실 호출의 기본 구현. 어댑터를 연결하기 전에도(그리고 이 기능을 모르는 시험용 모의 서버도) 빌드되도록 둔 안전판이다.
+/// 어댑터가 같은 이름의 메서드를 가지면 그것이 쓰인다.
+extension SettingsServerAPI {
+    private static var headUnavailable: SettingsAPIError {
+        .failed(message: "이 앱은 아직 관제실 설정을 서버에 연결하지 않았어요.")
+    }
+
+    func head() async throws -> Head { throw Self.headUnavailable }
+    func setHead(profile: String, revision: Int, memoryProfile: String?) async throws -> Head { throw Self.headUnavailable }
+    func headScope() async throws -> [HeadScopeAgent] { throw Self.headUnavailable }
+    func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent { throw Self.headUnavailable }
+    func rebuildHeadMemory(requestID: String) async throws -> HeadJob { throw Self.headUnavailable }
+    func hireTemplateProfile() async throws -> String { throw Self.headUnavailable }
+    func setHireTemplateProfile(_ profile: String) async throws -> String { throw Self.headUnavailable }
 }
 
 /// S26 고용 호출의 기본 구현. `App/`의 어댑터(`PluginSettingsAPI`)가 `PluginClient.hireTemplates()`·`hire(template:name:displayName:projectID: nil)`로

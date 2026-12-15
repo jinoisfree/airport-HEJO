@@ -3,7 +3,7 @@ import Foundation
 extension SettingsTab {
     var menuTitle: String {
         switch self {
-        case .chat, .notifications, .projects: title
+        case .chat, .notifications, .projects, .controlRoom: title
         case .pet: "데스크톱 펫"
         case .agents, .safety: "에이전트 관리"
         case .general: "실행 및 화면"
@@ -16,7 +16,7 @@ extension SettingsTab {
 enum SettingsSearch {
     static let groups: [(title: String, tabs: [SettingsTab])] = [
         ("사용 환경", [.chat, .notifications, .pet]),
-        ("업무 관리", [.agents, .projects]),
+        ("업무 관리", [.agents, .controlRoom, .projects]),
         ("앱 및 연결", [.general, .connection, .about])
     ]
 
@@ -85,6 +85,13 @@ enum SettingsSearch {
         case .update: ["업데이트", "자동 설치"]
         case .logs: ["로그 폴더", "기록"]
         case .diagnostics: ["진단 복사", "문제 해결"]
+        case .head: ["헤드", "헤드 에이전트", "관제탑", "주 대화 상대", "default"]
+        case .headMemoryProfile: ["정리 담당", "기억 정리", "메모리"]
+        case .headScope: ["헤드 관리", "관제탑 관리", "독립 운영", "범위"]
+        case .headMemory: ["기억", "메모리", "기록부", "다시 만들기", "정리 시간"]
+        case .hireTemplate: ["템플릿", "고용 원본", "복제", "새 직원"]
+        case .agentHeadManaged: ["헤드 관리", "관제탑", "독립 운영"]
+        case .controlRoomBox: ["관제실 칸", "관제실 표시", "펫 공간"]
         }
     }
 }

@@ -15,7 +15,8 @@ struct TerminalRootView: View {
         GeometryReader { proxy in
             let windowWidth = proxy.size.width
             let settings = model.navigation.showingSettings
-            let hidden = settings || finance != nil
+            let memory = model.showingHeadMemory && model.phase.isConnected
+            let hidden = settings || finance != nil || memory
             let blocked = model.phase.isConnected && model.overlay != nil
             ZStack(alignment: .top) {
                 GridBackground()
@@ -44,6 +45,9 @@ struct TerminalRootView: View {
                                     .padding(.top, 16)
                                     .padding(.trailing, TerminalColumnLayout.rightInset)
                                     .padding(.bottom, 24)
+                            } else if memory {
+                                // 관제 기록부(헤드 기억 화면): 채팅 칸 자리를 덮는다. 닫으면 보던 채팅으로 돌아온다.
+                                HeadMemoryPanel(terminal: model)
                             } else {
                                 ConnectionGateView(model: model)
                             }
@@ -58,6 +62,8 @@ struct TerminalRootView: View {
             Button("확인", role: .cancel) {}
         }
         .onChange(of: model.phase) { _, _ in finance = nil }
+        // 설정(관제실 탭)에서 헤드를 바꾸고 돌아오면 관제실 칸·관제실 구성원을 다시 읽는다.
+        .onChange(of: model.navigation.showingSettings) { _, showing in if !showing { Task { await model.refreshHead() } } }
         // 금융 창은 일반 채팅 모델이 내장 금융 공간을 고른 상태로 돈다. 일반 프로젝트로 넘어가면('내 답 필요' 이동 등) 닫고,
         // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다.
         .onChange(of: model.selectedProjectID) { _, _ in syncFinance() }
@@ -90,10 +96,11 @@ struct TerminalRootView: View {
 
     private func select(_ item: TerminalNavigationRail.Item) {
         switch item {
-        case .chat: closeFinance(); model.navigation.showChat()
+        case .chat: closeFinance(); model.closeHeadMemory(); model.navigation.showChat()
         case .settings: closeFinance(); model.navigation.openSettings()
         case .finance:
             guard finance == nil else { return }
+            model.closeHeadMemory()
             model.navigation.showChat()
             finance = TerminalFinanceSheet(model)
             showConnectionNotice = finance == nil
@@ -214,7 +221,7 @@ struct TopBarView: View {
     private var crumb: some View {
         HStack(spacing: 8) {
             if let project = model.selectedProject {
-                let code = TerminalFormat.gateCode(position: (model.projects.items.firstIndex { $0.id == project.id } ?? 0) + 1)
+                let code = model.gateLabel(of: project.id)
                 (Text(code + " " + project.name).fontWeight(.semibold).foregroundStyle(palette.ink))
                 if let topic = model.selectedTopic {
                     Text("›").foregroundStyle(palette.dim)

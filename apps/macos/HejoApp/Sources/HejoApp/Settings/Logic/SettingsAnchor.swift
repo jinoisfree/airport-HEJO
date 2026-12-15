@@ -9,6 +9,7 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
     case loginItem, menuBar, hotKey, keyCombo, theme, motion
     case servers, status, login
     case version, update, logs, diagnostics
+    case head, headMemoryProfile, headScope, headMemory, hireTemplate, agentHeadManaged, controlRoomBox
 
     var tab: SettingsTab { entry.0 }
     var title: String { entry.1 }
@@ -57,6 +58,13 @@ enum SettingsAnchor: String, CaseIterable, Sendable {
         case .update: (.about, "업데이트 확인")
         case .logs: (.about, "로그 폴더 열기")
         case .diagnostics: (.about, "진단 정보 복사")
+        case .head: (.controlRoom, "헤드 지정")
+        case .headMemoryProfile: (.controlRoom, "기억 정리 담당")
+        case .headScope: (.controlRoom, "직원별 헤드 관리")
+        case .headMemory: (.controlRoom, "관제 기록부")
+        case .hireTemplate: (.agents, "고용 템플릿")
+        case .agentHeadManaged: (.agents, "관제탑 관리")
+        case .controlRoomBox: (.pet, "관제실 칸")
         }
     }
 }

@@ -179,6 +179,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             return model.overlay == nil && panel.attachedSheet == nil
         }
         context.navigation.closeTerminal = { [weak self] in self?.model.closeHandler?() }
+        context.navigation.openHeadMemory = { [weak self] in self?.model.openHeadMemory() }
     }
     /// 창이 줄어들 수 있는 최소 크기(`TerminalWindowPolicy.minimumContentSize()`). 제목 막대가 내용 위에 겹치므로(`fullSizeContentView`) 프레임 크기와 같다.
     var minimumSize: CGSize { panel.sizeLimits.minimum }

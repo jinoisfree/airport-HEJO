@@ -28,20 +28,29 @@ struct CenterView: View {
     }
 
     private func header(_ project: Project) -> some View {
-        let position = model.gatePosition(of: project.id)
-        let lead = project.members.first { $0.profile == project.leadProfile }
-        var line = project.description
-        if let lead { line += (line.isEmpty ? "" : " · ") + "담당 " + lead.displayNameOrProfile }
+        let isControlRoom = project.kind == .head
+        let line = Self.headerLine(project)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text(TerminalFormat.gateCode(position: position))
+                Text(model.gateLabel(of: project.id))
                     .font(.mono(13, .bold)).foregroundStyle(TerminalPalette.amberInk)
                     .fixedSize()
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(palette.accent, in: RoundedRectangle(cornerRadius: 5))
                 Text(project.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                CustomerChannelChip(project: project, model: model).fixedSize()
+                if isControlRoom {
+                    Button { model.openHeadMemory() } label: {
+                        Label("관제 기록부", systemImage: "books.vertical").font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10).frame(height: 26)
+                            .overlay(Capsule().strokeBorder(palette.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.hejo)
+                    .help("헤드가 정리한 기억을 보고 고쳐요")
+                    .accessibilityIdentifier("controlRoom.memory")
+                } else {
+                    CustomerChannelChip(project: project, model: model).fixedSize()
+                }
             }
             if !line.isEmpty {
                 Text(line).font(.system(size: 12)).foregroundStyle(palette.dim).lineLimit(1).padding(.leading, 46)
@@ -52,7 +61,8 @@ struct CenterView: View {
 
     /// 직원 줄: 카드가 3칸 폭으로 이어지고 ＋(직원 입장·퇴장)가 그 흐름의 마지막 칸이다(`CrewFlowLayout`).
     private func crewRow(_ project: Project) -> some View {
-        CrewFlow {
+        let fixedCrew = Self.hasFixedCrew(project)
+        return CrewFlow {
             ForEach(project.members) { member in
                 let isLead = member.profile == project.leadProfile
                 CrewCard(member: member, isLead: isLead)
@@ -64,17 +74,43 @@ struct CenterView: View {
                     ) { AgentInfoPopover(model: model) }
                     .accessibilityAddTraits(.isButton)
                     .contextMenu {
-                        if isLead {
-                            Button("담당 해제") { model.submit(.clearLead) }
-                        } else {
-                            Button("담당으로 지정") { model.submit(.assignLead(profile: member.profile)) }
-                        }
-                        Divider()
-                        Button("프로젝트에서 빼기…", role: .destructive) {
-                            model.submit(.showOverlay(.confirmRemoveMember(member.profile)))
+                        if !fixedCrew {
+                            if isLead {
+                                Button("담당 해제") { model.submit(.clearLead) }
+                            } else {
+                                Button("담당으로 지정") { model.submit(.assignLead(profile: member.profile)) }
+                            }
+                            Divider()
+                            Button("프로젝트에서 빼기…", role: .destructive) {
+                                model.submit(.showOverlay(.confirmRemoveMember(member.profile)))
+                            }
                         }
                     }
             }
+            if fixedCrew {
+                Color.clear.accessibilityHidden(true)  // CrewFlow는 마지막 자식을 ＋ 칸에 놓는다. 내장 공간은 비워 둔다
+            } else {
+                crewManagerButton
+            }
+        }
+        .padding(.bottom, 14)
+    }
+
+    /// 머리줄 둘째 줄: 관제실이면 헤드 안내, 아니면 설명과 담당.
+    static func headerLine(_ project: Project) -> String {
+        let lead = project.members.first { $0.profile == project.leadProfile }
+        if project.kind == .head {
+            return lead.map { "헤드 " + $0.displayNameOrProfile + " · 모든 게이트의 대화를 기억해요" } ?? "헤드가 지정되지 않았어요"
+        }
+        var line = project.description
+        if let lead { line += (line.isEmpty ? "" : " · ") + "담당 " + lead.displayNameOrProfile }
+        return line
+    }
+
+    /// 내장 공간(금융·관제실)의 구성원은 서버가 지정 역할을 따라 맞추므로 화면에서 고치지 않는다(계약 6절).
+    static func hasFixedCrew(_ project: Project) -> Bool { project.kind.isBuiltIn }
+
+    private var crewManagerButton: some View {
             Button { model.submit(.showCrewManager) } label: {
                 Text("＋").font(.system(size: 16)).foregroundStyle(palette.dim)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -90,8 +126,6 @@ struct CenterView: View {
                 get: { model.crewManager != nil },
                 set: { if !$0 { model.submit(.dismissCrewManager) } }), arrowEdge: .bottom
             ) { CrewManagerPopover(model: model) }
-        }
-        .padding(.bottom, 14)
     }
 }
 

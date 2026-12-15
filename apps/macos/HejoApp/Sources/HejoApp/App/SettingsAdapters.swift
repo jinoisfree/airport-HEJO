@@ -112,6 +112,36 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { _ = try await $0.unarchiveTopic(id: topicID) }
     }
 
+    // MARK: 관제실(V7.5·V7.6)
+
+    func head() async throws -> Head {
+        try await call { try await $0.head() }
+    }
+
+    func setHead(profile: String, revision: Int, memoryProfile: String?) async throws -> Head {
+        try await call { try await $0.setHead(profile: profile, revision: revision, memoryProfile: memoryProfile) }
+    }
+
+    func headScope() async throws -> [HeadScopeAgent] {
+        try await call { try await $0.headScope() }
+    }
+
+    func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent {
+        try await call { try await $0.setHeadScope(profile: profile, managed: managed) }
+    }
+
+    func rebuildHeadMemory(requestID: String) async throws -> HeadJob {
+        try await call { try await $0.rebuildHeadMemory(scope: .all, requestID: requestID) }
+    }
+
+    func hireTemplateProfile() async throws -> String {
+        try await call { try await $0.hireTemplateProfile().profile }
+    }
+
+    func setHireTemplateProfile(_ profile: String) async throws -> String {
+        try await call { try await $0.setHireTemplateProfile(profile).profile }
+    }
+
     func serverStatus() async throws -> ServerStatusInfo {
         guard let status = await hermesStatus() else { throw SettingsAPIError.failed(message: "서버에 연결되어 있지 않아요.") }
         let health = try? await client().health()
@@ -131,10 +161,22 @@ struct PluginSettingsAPI: SettingsServerAPI {
         }
     }
 
+    /// 설정 화면이 코드별로 안내하는 409(계약 12절, V7.5).
+    static let headConflictCodes: Set<String> = [
+        "revision_conflict", "role_conflict", "head_scope_conflict", "head_not_assigned", "request_conflict",
+        "hire_template_missing",
+    ]
+
     static func map(_ error: HejoError) -> SettingsAPIError {
         let message = error.serverMessage?.message ?? ""
         switch error {
         case .conflict(.confirmationRequired, _): return .confirmationRequired(message: message)
+        case .conflict(.other, let server):
+            // 헤드·고용 템플릿 경로의 409는 코드별로 화면 안내를 고른다. 그 밖의 모르는 409는 예전처럼 글로만 보인다.
+            guard let code = server.code, headConflictCodes.contains(code) else { return .failed(message: error.description) }
+            var role: String?
+            if case .string(let value)? = server.details["role"] { role = value }
+            return .conflict(code: code, message: message, role: role)
         case .invalidValue(let server): return .invalidValue(message: server.message ?? "")
         case .notFound(.profile, _): return .profileNotFound
         default: return .failed(message: error.description)

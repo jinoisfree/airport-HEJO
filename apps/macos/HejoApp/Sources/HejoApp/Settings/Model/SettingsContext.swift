@@ -12,6 +12,9 @@ final class SettingsNavigation: ObservableObject {
     @Published private(set) var revision = 0
     var closeTerminal: () -> Void = {}
     var quit: () -> Void = {}
+    /// 설정 > 관제실의 '관제 기록부 열기'. 터미널로 돌아가 관제 기록부(헤드 기억 화면)를 연다.
+    /// `App/`(또는 터미널 창의 `bindSettings`)가 `TerminalModel.openHeadMemory()`로 잇는다. 잇기 전에는 아무것도 하지 않는다.
+    var openHeadMemory: () -> Void = {}
 
     func select(_ tab: SettingsTab, target: SettingsAnchor? = nil) {
         query = ""
@@ -61,6 +64,10 @@ final class SettingsContext {
     let agents: AgentSettingsModel
     let hire: AgentHireModel
     let projects: ProjectSettingsModel
+    /// 설정 > 관제실과 직원 탭의 '관제탑 관리'·'고용 템플릿'이 함께 쓰는 서버 상태.
+    let controlRoom: ControlRoomSettingsModel
+    /// 설정 > 펫의 '관제실 칸'(이 Mac 설정).
+    let controlRoomBox: ControlRoomBoxSettingsModel
     let chat: ChatSettingsModel
     let about: AboutModel
     let updater: AppUpdater?
@@ -95,6 +102,8 @@ final class SettingsContext {
         })
         projects.onTopicRestored = environment.onTopicRestored
         self.projects = projects
+        controlRoom = ControlRoomSettingsModel(api: environment.api, confirmation: environment.services.confirmation)
+        controlRoomBox = ControlRoomBoxSettingsModel(store: store)
         chat = ChatSettingsModel(api: environment.api)
         about = AboutModel(
             info: environment.appInfo, store: store, connection: connection, general: general,

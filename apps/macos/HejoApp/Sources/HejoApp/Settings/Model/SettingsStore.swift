@@ -63,6 +63,9 @@ final class SettingsStore: ObservableObject, @unchecked Sendable {
         center.post(name: .hejoSettingsDidChange, object: nil, userInfo: ["key": key])
     }
 
+    /// 이 저장소 밖의 값(예: `ControlRoomPreferences`)을 같은 UserDefaults에 쓴 뒤 터미널·펫에 알린다.
+    func announceChange(_ key: String) { changed(key) }
+
     private func bool(_ key: String, default value: Bool) -> Bool { defaults.object(forKey: key) as? Bool ?? value }
     private func setBool(_ value: Bool, _ key: String) { defaults.set(value, forKey: key); changed(key) }
     private func choice<T: RawRepresentable>(_ key: String, default value: T) -> T where T.RawValue == String {

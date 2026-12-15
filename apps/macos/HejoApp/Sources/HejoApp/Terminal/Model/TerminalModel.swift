@@ -142,6 +142,15 @@ final class TerminalModel {
     private(set) var fallbackTopic: Topic?
     /// 내장 금융 공간(`kind: finance`, V7.4). `GET /projects` 목록에 없어 따로 든다. 이 세션에서 금융 공간을 알기 전에는 `nil`.
     private(set) var financeProject: Project?
+    /// 헤드 지정과 헤드 기억 상태(`GET /head`, V7.5). 연결한 뒤 읽고 관제실을 열 때·설정을 닫을 때 다시 읽는다. 모르면 `nil`.
+    private(set) var head: Head?
+    /// 관제실(`kind: head`, 헤드 전용 내장 프로젝트, V7.6). `GET /projects` 목록에 없어 따로 든다. 아직 없거나 모르면 `nil`.
+    private(set) var headProject: Project?
+    /// 관제 기록부(헤드 기억 화면)를 보는 중. 채팅 칸 대신 그린다.
+    private(set) var showingHeadMemory = false
+    /// 관제실 칸 화면 설정(설정 > 펫, `ControlRoomPreferences`). 설정이 바뀐다는 알림마다 다시 읽는다.
+    private(set) var controlRoomVisible = true
+    private(set) var controlRoomClickTarget: ControlRoomClickTarget = .chat
     /// 입력창 위에 붙인 금융 항목("금융 총괄에게 묻기"). 금융 주제로 보내면 `finance_context.focus`로 실리고 지워진다.
     private(set) var financeFocus: FinanceFocus?
     /// 열려 있는 금융 창이 거는 연결(지금 달·탭 알려 주기, 금융 주제 턴 완료 알림). 금융 창이 걸고 닫을 때 뗀다.
@@ -228,12 +237,15 @@ final class TerminalModel {
         self.settingsCenter = settingsCenter
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
+        let controlRoom = ControlRoomPreferences(defaults: settingsDefaults)
+        controlRoomVisible = controlRoom.visible
+        controlRoomClickTarget = controlRoom.clickTarget
         // 큐를 지정하지 않아 올린 스레드에서 바로 온다. 주 스레드가 아니면 주 스레드로 넘긴다.
         settingsObserver = settingsCenter.addObserver(forName: .hejoSettingsDidChange, object: nil, queue: nil) { [weak self] _ in
             if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.settingsRevision += 1 }
+                MainActor.assumeIsolated { self?.settingsDidChange() }
             } else {
-                Task { @MainActor [weak self] in self?.settingsRevision += 1 }
+                Task { @MainActor [weak self] in self?.settingsDidChange() }
             }
         }
         agentConfigObserver = settingsCenter.addObserver(forName: .hejoAgentConfigDidChange, object: nil, queue: nil) { [weak self] notice in
@@ -313,8 +325,12 @@ final class TerminalModel {
     // MARK: 계산된 값
 
     var selectedProject: Project? {
-        projects.items.first { $0.id == selectedProjectID } ?? (isFinanceSelected ? financeProject : nil)
+        projects.items.first { $0.id == selectedProjectID }
+            ?? (isFinanceSelected ? financeProject : isHeadSelected ? headProject : nil)
     }
+
+    /// 지금 고른 프로젝트가 관제실인가(V7.6).
+    var isHeadSelected: Bool { selectedProjectID != nil && selectedProjectID == headProject?.id }
 
     /// 지금 고른 프로젝트가 내장 금융 공간인가(금융 창이 일반 채팅 화면을 금융 주제로 쓰는 중).
     var isFinanceSelected: Bool { selectedProjectID != nil && selectedProjectID == financeProject?.id }
@@ -461,6 +477,7 @@ final class TerminalModel {
         eventTask = Task { @MainActor [weak self] in await self?.runEventLoop(plugin: clients.plugin) }
         Task { await loader.loadInitial() }
         Task { await loadPendingAndSummary(plugin: clients.plugin) }
+        Task { await refreshHead() }
     }
 
     private func stopSession() {
@@ -490,6 +507,9 @@ final class TerminalModel {
         selectedTopicID = nil
         fallbackTopic = nil
         financeProject = nil
+        head = nil
+        headProject = nil
+        showingHeadMemory = false
         financeFocus = nil
         generalReturn = GeneralSelection()
         composer = ComposerState()
@@ -541,8 +561,8 @@ final class TerminalModel {
         let state = ListState(snapshot)
         projects = state
         prunePinnedProjectsIfComplete(state)
-        // 내장 금융 공간은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
-        if selectedProjectID == nil, let first = state.items.first(where: { $0.kind != .finance }) {
+        // 내장 공간(금융·관제실)은 서버가 목록에서 빼지만, 들어와 있더라도 일반 채팅이 스스로 고르지 않는다.
+        if selectedProjectID == nil, let first = state.items.first(where: { !$0.kind.isBuiltIn }) {
             selectProject(first.id)
         }
     }
@@ -588,7 +608,9 @@ final class TerminalModel {
             }
             Task { await loader.loadInitial() }
             clearTopicSelection()
-            if financeProject?.id != id, !projects.items.contains(where: { $0.id == id }) { lookupUnlistedProject(id) }
+            if financeProject?.id != id, headProject?.id != id, !projects.items.contains(where: { $0.id == id }) {
+                lookupUnlistedProject(id)
+            }
         }
         if let topicID { selectTopic(topicID) }
     }
@@ -624,7 +646,7 @@ final class TerminalModel {
         let target = generalReturn
         if let id = target.projectID, projects.items.contains(where: { $0.id == id }) {
             selectProject(id, topic: target.topicID)
-        } else if let first = projects.items.first(where: { $0.kind != .finance }) {
+        } else if let first = projects.items.first(where: { !$0.kind.isBuiltIn }) {
             selectProject(first.id)
         } else {
             topicFilter = target.filter
@@ -654,14 +676,107 @@ final class TerminalModel {
         }
     }
 
-    /// 목록에 없는 프로젝트를 골랐다('내 답 필요'로 금융 주제에 바로 왔을 때). 내장 금융 공간이면 기억해서 금융 창이 열리게 한다.
+    /// 목록에 없는 프로젝트를 골랐다('내 답 필요'로 금융·관제실 주제에 바로 왔을 때). 내장 금융 공간이면 기억해서 금융 창이
+    /// 열리게 하고, 관제실이면 기억해서 관제실 칸이 고른 것으로 보이게 한다.
     private func lookupUnlistedProject(_ id: String) {
         guard let plugin = clients?.plugin else { return }
         Task { @MainActor [weak self] in
-            guard let project = try? await plugin.project(id: id), project.kind == .finance,
-                  let self, self.selectedProjectID == id, self.financeProject?.id != id else { return }
-            self.financeProject = project
-            if self.topicFilter != .all { self.setFilter(.all) }
+            guard let project = try? await plugin.project(id: id), let self, self.selectedProjectID == id else { return }
+            switch project.kind {
+            case .finance where self.financeProject?.id != id:
+                self.financeProject = project
+                if self.topicFilter != .all { self.setFilter(.all) }
+            case .head where self.headProject?.id != id:
+                self.headProject = project
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: 관제실(헤드 전용 내장 프로젝트, V7.6)
+
+    /// 헤드 지정·관제실을 다시 읽는다(연결 직후, 관제실을 열 때, 설정을 닫을 때). 실패하면 아는 값을 그대로 둔다.
+    func refreshHead() async {
+        guard let plugin = clients?.plugin else { return }
+        let generation = avatars.generation
+        guard let fresh = try? await plugin.head(), avatars.generation == generation, clients != nil else { return }
+        head = fresh
+        guard let projectID = fresh.projectID else { headProject = nil; return }
+        if let project = try? await plugin.project(id: projectID), avatars.generation == generation, project.kind == .head {
+            headProject = project
+            if isHeadSelected, let topicsLoader { await topicsLoader.reload() }  // 헤드가 바뀌면 받는 직원도 바뀐다
+        }
+    }
+
+    /// 관제실을 연다(관제실 칸을 눌렀을 때·환승 띠의 원래 대화). 관제실이 아직 없으면(헤드 미지정) 관제실 설정을 연다.
+    @discardableResult
+    func enterHead(topic topicID: String? = nil) async -> Bool {
+        showingHeadMemory = false
+        await refreshHead()
+        guard let project = headProject else {
+            navigation.openSettings(.controlRoom)
+            return false
+        }
+        navigation.showChat()
+        selectProject(project.id, topic: topicID)
+        return true
+    }
+
+    /// 관제 기록부(헤드 기억 화면)를 열고 닫는다. 연 동안에는 설정·채팅 대신 기록부를 그린다.
+    func openHeadMemory() {
+        navigation.showChat()
+        showingHeadMemory = true
+        Task { await refreshHead() }
+    }
+
+    func closeHeadMemory() { showingHeadMemory = false }
+
+    /// 관제실 칸을 눌렀을 때: 헤드 미지정이면 관제실 설정, 아니면 설정(펫 탭)의 '누르면 갈 곳'.
+    func openControlRoom() async {
+        guard head?.isAssigned == true else {
+            navigation.openSettings(.controlRoom)
+            return
+        }
+        switch controlRoomClickTarget {
+        case .chat: await enterHead()
+        case .memory: openHeadMemory()
+        }
+    }
+
+    /// 관제실 칸의 우클릭 바로가기.
+    func perform(_ item: ControlRoomMenuItem) async {
+        switch item {
+        case .chat: await enterHead()
+        case .memory: openHeadMemory()
+        case .settings: navigation.openSettings(.controlRoom)
+        case .boxSettings: navigation.openSettings(.pet, target: .controlRoomBox)
+        }
+    }
+
+    private func settingsDidChange() {
+        settingsRevision += 1
+        let controlRoom = ControlRoomPreferences(defaults: settingsDefaults)
+        if controlRoomVisible != controlRoom.visible { controlRoomVisible = controlRoom.visible }
+        if controlRoomClickTarget != controlRoom.clickTarget { controlRoomClickTarget = controlRoom.clickTarget }
+    }
+
+    /// 환승 띠의 '원래 대화 보기': 헤드가 연결을 시작한 주제로 간다(관제실 주제면 관제실, 아니면 그 주제의 프로젝트).
+    func openRouteOrigin(_ route: MessageRoute) async {
+        guard let plugin = clients?.plugin else { return }
+        let generation = avatars.generation
+        do {
+            let origin = try await plugin.topic(id: route.originTopicID)
+            guard avatars.generation == generation else { return }
+            if origin.projectID == headProject?.id {
+                await enterHead(topic: origin.id)
+            } else {
+                showingHeadMemory = false
+                navigation.showChat()
+                selectProject(origin.projectID, topic: origin.id)
+            }
+        } catch {
+            if avatars.generation == generation { notice = "원래 대화를 열지 못했어요: \(describe(error))" }
         }
     }
 
@@ -1385,8 +1500,8 @@ final class TerminalModel {
     /// 불러온 프로젝트 중 검색어에 맞는 것(요청 없음). 고정한 프로젝트가 고정한 순서대로 맨 위, 나머지는 서버 순서다.
     /// 게이트 번호는 이 순서가 아니라 서버 목록 순번(`projects.items`)에서 나온다.
     var visibleProjects: [Project] {
-        // 내장 금융 공간은 일반 채팅의 프로젝트 목록에 보이지 않는다(금융 창에서만 쓴다).
-        let items = ProjectPins.sorted(projects.items.filter { $0.kind != .finance }, pinned: pinnedProjectIDs, id: \.id)
+        // 내장 공간은 일반 채팅의 프로젝트 목록에 보이지 않는다(금융은 금융 창, 관제실은 관제실 칸에서 쓴다).
+        let items = ProjectPins.sorted(projects.items.filter { !$0.kind.isBuiltIn }, pinned: pinnedProjectIDs, id: \.id)
         guard projectSearch.isActive, !projectSearch.query.isEmpty else { return items }
         return items.filter { $0.name.localizedCaseInsensitiveContains(projectSearch.query) }
     }
@@ -1397,6 +1512,14 @@ final class TerminalModel {
 
     /// 게이트 번호(G1…의 숫자). 고정·순서 바꾸기·검색과 무관하게 서버 목록 순번이다(목록에 없으면 1).
     func gatePosition(of id: String) -> Int { (projects.items.firstIndex { $0.id == id } ?? 0) + 1 }
+
+    /// 게이트 표시 글자: 관제실이면 `TWR`, 아니면 `G1`… (위쪽 경로·가운데 카드·탑승권이 같은 글자를 쓴다).
+    func gateLabel(of id: String) -> String {
+        id == headProject?.id ? Self.controlRoomGateLabel : TerminalFormat.gateCode(position: gatePosition(of: id))
+    }
+
+    /// 관제실의 게이트 글자.
+    static let controlRoomGateLabel = "TWR"
 
     /// 이 프로젝트의 `고정`을 누를 수 있는가(3개가 차 있으면 아니다).
     func canPinProject(_ id: String) -> Bool { ProjectPins.canPin(id, in: pinnedProjectIDs) }

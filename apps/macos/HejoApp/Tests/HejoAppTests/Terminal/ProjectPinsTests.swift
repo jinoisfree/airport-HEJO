@@ -281,6 +281,7 @@ private struct IsolatedDefaults {
             #expect(source.contains(needle), "GatesView에 \(needle)가 없다")
         }
         let center = try SourceFiles.terminalView("CenterView.swift")
-        #expect(center.contains("model.gatePosition(of: project.id)"))
+        // 머리줄 게이트 표시는 `gateLabel`(관제실은 TWR, 그 밖은 `gatePosition` 순번, ControlRoomFlowTests가 G1을 확인)을 쓴다.
+        #expect(center.contains("model.gateLabel(of: project.id)"))
     }
 }
