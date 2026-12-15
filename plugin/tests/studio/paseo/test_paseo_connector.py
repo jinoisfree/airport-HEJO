@@ -131,8 +131,9 @@ def test_unreachable(home):
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
     s.close()
-    with pytest.raises(PaseoUnavailable):
+    with pytest.raises(PaseoUnavailable) as exc:
         PaseoConnector(home, f"127.0.0.1:{port}", timeout=1.0).catalog()
+    assert exc.value.phase == "connect"          # 요청을 하나도 보내지 않았다(발주 재시도 판단)
 
 
 def test_late_response_times_out(home, daemon):
@@ -141,6 +142,7 @@ def test_late_response_times_out(home, daemon):
     with pytest.raises(PaseoUnavailable) as exc:
         PaseoConnector(home, daemon.endpoint, timeout=0.5).snapshot(aid)
     assert exc.value.code == "timeout"
+    assert exc.value.phase is None               # 요청을 보낸 뒤의 시간 초과는 결과 불명(연결 단계가 아님)
 
 
 def test_ping_and_fragmented_responses(conn, daemon):

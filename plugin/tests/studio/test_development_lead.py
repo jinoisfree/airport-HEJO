@@ -462,6 +462,29 @@ def test_lead_order_reverts_only_on_definite_failure(env, code, reverted):
         assert env.connector.native[0]["prompt"] == "엑셀 분석 도구 요청서"
 
 
+@pytest.mark.parametrize("code", ["timeout", "unavailable"])
+def test_lead_order_connect_phase_failure_allows_corrected_order(env, code):
+    """연결·인사 단계에서 끊긴 실패(phase connect)는 요청을 보내지 않았으므로 코드가 timeout·unavailable이어도
+    세션이 없는 것이 확실하다 → 발주 지문을 되돌려 고친 요청서를 받는다(남은 한계 해소)."""
+    designate(env)
+    job = create(env)
+    real = env.connector.ensure_native_session
+    calls = []
+
+    def failing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            exc = PaseoUnavailable("daemon is unreachable", code=code)
+            exc.phase = "connect"
+            raise exc
+        return real(*args, **kwargs)
+
+    env.connector.ensure_native_session = failing
+    denied(503, order, env, job)
+    order(env, job, brief="고친 요청서", title="고친 제목")
+    assert env.connector.native[0]["prompt"] == "고친 요청서" and len(env.connector.native) == 1
+
+
 def test_lead_order_lost_response_reuses_created_session(env):
     """세션은 만들어졌는데 응답이 끊긴 경우: 같은 본문으로 다시 발주하면 같은 생성 키로 그 세션을 찾고(새 세션 없음),
     도구 결과에 '처음 요청서로 이미 발주됨' 표지를 싣는다."""

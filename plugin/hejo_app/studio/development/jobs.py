@@ -130,7 +130,8 @@ _CREATION_NOT_STARTED = frozenset({"not_configured", "endpoint", "auth", "unsupp
 
 
 def _creation_failed(exc) -> bool:
-    return getattr(exc, "code", None) in _CREATION_NOT_STARTED
+    # 연결·인사 단계 실패(phase connect)는 코드와 상관없이 요청을 보내지 않았으므로 생성되지 않은 것이 확실하다.
+    return getattr(exc, "code", None) in _CREATION_NOT_STARTED or getattr(exc, "phase", None) == "connect"
 
 
 def _capped(found: dict, keep: set, limit: int) -> dict:

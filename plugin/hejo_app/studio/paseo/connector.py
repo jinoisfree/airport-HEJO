@@ -77,11 +77,14 @@ class PaseoUnavailable(Exception):
 
     code: unavailable | not_configured | endpoint | auth | unsupported | protocol | timeout |
           not_found | busy | pending | outcome_unknown | conflict | rejected
+    phase: "connect"이면 연결·인사(hello)가 끝나기 전에 실패해 데몬에 어떤 요청도 보내지 않았다(세션 생성 등
+           부작용이 없었음이 확실하다). 그 밖은 None(요청을 보낸 뒤일 수 있다).
     """
 
     def __init__(self, message: str, *, code: str = "unavailable", detail: str | None = None):
         super().__init__(message)
         self.code = code
+        self.phase: str | None = None
         # rpc_error의 데몬 원문(내부 판단용). 사용자에게 그대로 보이지 않는다.
         self.detail = detail
 
@@ -291,7 +294,11 @@ class PaseoConnector:
             return payload
 
     def _with(self, fn: Callable[[_Connection], Any]) -> Any:
-        conn = self._connect()
+        try:
+            conn = self._connect()
+        except PaseoUnavailable as exc:
+            exc.phase = "connect"      # 요청을 하나도 보내지 않았다(발주 재시도 판단에 쓴다)
+            raise
         try:
             return fn(conn)
         finally:
