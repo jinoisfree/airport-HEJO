@@ -22,6 +22,7 @@
     "name": "블로그 연재",
     "description": "",
     "workspace_path": "/srv/example-home/HEJO/블로그 연재",
+    "kind": "general",
     "lead_profile": "mira",
     "customer_channel": null,
     "status": "OPEN",

@@ -13,6 +13,7 @@
     "name": "랜딩 페이지",
     "description": "",
     "workspace_path": "/srv/example-home/HEJO/랜딩 페이지",
+    "kind": "general",
     "lead_profile": null,
     "customer_channel": null,
     "status": "HOLDING",

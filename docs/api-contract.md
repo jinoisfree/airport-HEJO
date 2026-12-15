@@ -168,6 +168,8 @@
 
 **개발팀장 도구 hejo_devroom.** 같은 register_tool로 툴셋 hejo_devroom의 도구 hejo_devroom 하나를 등록한다. 호출 프로필이 지정된 개발팀장이고 핸들러의 session_id가 살아 있는 lead 작업의 팀장 대화 세션일 때만 그 작업에 작용한다(인자로 작업·프로필·세션을 받지 않는다). op는 order(title, target tool·skill·public, beneficiary, brief, 선택 model·reasoning: 이 작업의 Paseo 세션을 한 번 만든다), status, read(limit), tell(text: Paseo 세션에 메시지), recommend(method, build, model, reason), library(라이브러리·부여 현황과 진행 중 작업), history(query), propose(kind grant·trial, title, data)다. 그 작업의 attention이 start·question·review·push(사용자 결정 대기)이거나 작업이 paused이면 tell은 거절된다(사용자 결정 2026-12-15: 결정 대기 중 팀장의 Paseo 전송 차단, 결정은 사용자가 카드로만 한다). 흐름·대기 요청을 읽지 못하면 보내지 않는다. order는 세션이 만들어지지 않은 것이 확실한 실패 뒤에만 다른 본문의 재발주를 받고, 결과를 알 수 없으면 같은 본문 재시도만 받는다(다른 본문 409). 같은 생성 키의 기존 세션을 찾으면 처음 발주 값을 유지하고 결과에 already_ordered true를 싣는다. 시작 선택·질문 답·검토 선택·푸시·부여·동의 op는 없다. 결과는 경로·저장소 주소·인증 정보 없는 JSON 문자열이다. 신원 불일치는 거부한다.
 
+**금융 총괄 도구 hejo_finance (V7.4).** 같은 register_tool로 툴셋 hejo_finance의 도구 hejo_finance 하나를 등록한다. 툴셋은 금융 총괄로 지정된 프로필에만 켠다(17절 chat_assign). 인자는 `{"command": {"action": …, 그 밖의 문자열 필드}}` 하나이고 command는 17절 `POST /finance` 본문과 같은 문자열 사전이다. 인자로 프로필·세션을 받지 않는다. 호출 프로필이 현재 금융 총괄이고 핸들러의 session_id가 내장 금융 공간(Project `kind: "finance"`) 주제의 그 직원 (주제, 직원) 세션일 때만 동작한다. 그 밖(다른 직원, 다른 프로젝트의 세션, 세션 없음, 총괄 미지정)은 거절한다. 신원 확인 뒤 화면과 같은 단일 장부 경로(17절 명령 처리기)로 넘기므로 검증·거부 규칙이 화면과 같다. 제외 명령: device_add·device_rotate·device_revoke(비밀 토큰이 결과에 나온다), import_preview·import_apply(파일 본문), test, chat_로 시작하는 모든 명령. 제외 명령은 실행하지 않고 화면에서 하라는 사유로 거절한다. 그 밖의 17절 명령(조회, 장부 명령, account_delete, report·configure, changes·change_undo)은 모두 허용한다. 결과는 JSON 문자열 `{"ok": true, "rows": [...]}`(rows는 같은 명령의 `POST /finance` 결과 행과 같다) 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다. 사유에 경로·토큰·내부 id를 담지 않는다. 이 도구로 장부가 실제로 바뀌면 같은 트랜잭션에서 변경 기록 한 건을 남긴다(17절 **변경 기록과 되돌리기**). 이 Hermes가 register_tool을 지원하지 않으면 도구 없이 대화만 되고 chat_state의 tool이 unsupported다. 기존 기능은 유지한다. 금융 탭 전체(계좌 이름·잔액·거래·가맹점·메모 포함)가 이 직원의 모델 제공자로 전달될 수 있다(사용자 결정 2026-12-15).
+
 ### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
 
 근거는 Hermes 소스다(`hermes_cli/plugins.py`, `hermes_cli/plugins_discovery.py`, `tools/skills_tool.py`, `tools/skills_tool_plugin.py`). 경로는 그 저장소 루트 기준이다.
@@ -356,9 +358,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/health` | GET | 플러그인 마운트·계약 버전·DB epoch·Hermes 호환 확인 | `plugin/health-ok.json`, `plugin/health-hermes-incompatible.json` | `plugin/health-db-unavailable.json` |
 | `/projects` | GET | 프로젝트 목록 페이지(생성 순서 오름차순) | `plugin/projects-list-ok.json` | `plugin/projects-list-cursor-expired.json` |
 | `/projects` | POST | 프로젝트 생성(이름, 선택: 멤버·담당·작업 폴더) | `plugin/projects-create-ok.json`, `plugin/projects-create-with-workspace.json` | `plugin/projects-create-invalid.json`, `plugin/projects-create-lead-not-member.json`, `plugin/projects-create-invalid-workspace.json`, `plugin/projects-create-workspace-in-use.json` |
-| `/projects/{project_id}` | GET | 프로젝트 한 건(멤버·직원 상태·고객 채널 포함) | `plugin/projects-get-ok.json`, `plugin/projects-get-customer-channel.json` | `plugin/projects-get-not-found.json` |
+| `/projects/{project_id}` | GET | 프로젝트 한 건(멤버·직원 상태·고객 채널 포함) | `plugin/projects-get-ok.json`, `plugin/projects-get-customer-channel.json`, `plugin/projects-get-finance.json` | `plugin/projects-get-not-found.json` |
 | `/projects/{project_id}` | PATCH | 프로젝트 이름·설명·작업 폴더 수정 | `plugin/projects-update-ok.json`, `plugin/projects-update-workspace-ok.json` | `plugin/projects-update-invalid.json`, `plugin/projects-update-workspace-busy.json` |
-| `/projects/{project_id}` | DELETE | 프로젝트 삭제(주제·메시지 포함, 진행 중이면 409) | `plugin/projects-delete-ok.json` | `plugin/projects-delete-busy.json` |
+| `/projects/{project_id}` | DELETE | 프로젝트 삭제(주제·메시지 포함, 진행 중이면 409) | `plugin/projects-delete-ok.json` | `plugin/projects-delete-busy.json`, `plugin/projects-delete-finance.json` |
 | `/projects/{project_id}/members` | POST | 직원 배치(여러 명, 이미 멤버면 무시) | `plugin/members-add-ok.json` | `plugin/members-add-profile-not-found.json` |
 | `/projects/{project_id}/members/{profile}` | DELETE | 직원 해제(담당이던 직원이면 담당이 비게 됨) | `plugin/members-remove-ok.json` | `plugin/members-remove-busy.json` |
 | `/projects/{project_id}/lead` | PUT | 담당 지정(멤버만 가능) | `plugin/lead-set-ok.json` | `plugin/lead-set-not-a-member.json` |
@@ -374,7 +376,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json` | `plugin/messages-list-cursor-expired.json` |
-| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
+| `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json` | `plugin/pending-list-invalid.json` |
@@ -409,7 +411,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
 | `/hire/templates` | GET | 고용 템플릿 목록(도구 연결 여부 포함) | `plugin/hire-templates-ok.json` | `plugin/hire-templates-hermes-unavailable.json` |
 | `/hire` | POST | 역할 템플릿으로 Hermes 프로필 생성 + 도구·스킬 지급 + (선택) 프로젝트 배치 | `plugin/hire-ok.json` | `plugin/hire-profile-exists.json`, `plugin/hire-template-not-found.json`, `plugin/hire-invalid-name.json` |
-| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json` |
+| `/finance` | POST | 개인 가계부 조회 및 명령(17절) | `plugin/finance-ok.json`, `plugin/finance-account-ok.json`, `plugin/finance-chat-state-ok.json`, `plugin/finance-changes-ok.json` | `plugin/finance-invalid.json`, `plugin/finance-income-invalid.json`, `plugin/finance-transfer-invalid.json`, `plugin/finance-chat-removed.json`, `plugin/finance-change-undo-invalid.json` |
 | `/summary` | GET | 오늘 이륙 수(`takeoff: true`인 DEPARTED 전환) | `plugin/summary-ok.json` | `plugin/summary-invalid-offset.json` |
 | `/app/release` | GET | 서버에 게시된 최신 앱 빌드 정보 → AppRelease(게시된 것이 없거나 올바르지 않으면 404) | `plugin/app-release-ok.json` | `plugin/app-release-not-found.json` |
 | `/app/release/archive` | GET | 게시된 앱 압축 파일 내려받기(`build` 쿼리 필수, 지금 빌드와 같아야 함) → zip 바이트 | `plugin/app-release-archive-ok.json` | `plugin/app-release-archive-changed.json`, `plugin/app-release-archive-invalid-build.json`, `plugin/app-release-archive-not-found.json` |
@@ -420,7 +422,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 타입 표기: `str`, `int`, `bool`, `ts`(UTC 시각 문자열), `T | null`. 선택 필드로 명시한 `Message.attachments`를 제외한 아래 필드는 항상 존재하며 값이 없으면 `null`이다.
 
 **Project**
-`id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
+`id str`, `name str`, `description str`, `workspace_path str`(서버 Mac의 절대 경로, `~`를 펼친 값. 모든 프로젝트가 하나를 가진다, 6단계), `kind str`(`general` 또는 `finance`. `finance`는 내장 금융 공간 하나뿐이다, 6절 **내장 금융 공간**. 클라이언트는 모르는 값을 `general`처럼 다루고, 이 필드가 없는 옛 응답도 `general`로 본다), `lead_profile str | null`, `customer_channel CustomerChannel | null`(고객 채널 연결, 10단계. 연결이 없으면 `null`), `status`(8절 프로젝트 요약 상태), `topic_count int`(보관되지 않은 주제 수), `members Member[]`, `created_at ts`, `updated_at ts`.
 
 **Member**
 `profile str`, `display_name str`(Hermes 프로필의 `display_name`, 없으면 프로필 이름), `role str | null`(`researcher`·`writer`·`developer`·`assistant`·`analyst` 또는 Hermes의 `role`), `status`(직원 상태, 8절), `joined_at ts`.
@@ -527,7 +529,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 - `/health` 자체는 Hermes에 연결하지 않는다(그때까지 확인한 결과만 보인다). Hermes가 맞지 않아도 `/health`는 200이다.
 
 **프로젝트**
-- `GET /projects?limit&before&after` → Page(`Project[]`). 정렬·커서는 7절.
+- `GET /projects?limit&before&after` → Page(`Project[]`). 정렬·커서는 7절. `kind: "finance"`인 내장 금융 공간은 이 목록에 나오지 않는다.
 - `POST /projects` `{name, description?, members?: [profile], lead?: profile, workspace_path?: str}` → `201 Project`. 멤버는 Hermes에 있는 프로필이어야 한다(`404 profile_not_found`). `lead`는 `members`에 있어야 한다(`422 not_a_member`). 이름은 비어 있으면 안 된다(`400`).
 - **작업 폴더(6단계).** 모든 프로젝트는 서버 Mac의 작업 폴더를 하나 가진다(`Project.workspace_path`). 폴더 없는 프로젝트는 허용하지 않는다. 아래의 "홈"은 **플러그인 프로세스의 `~`**다(시험에서는 임시 HOME으로 바꾼다).
   - `workspace_path`가 없으면 기본 폴더 `<workspace_root>/<안전한 이름>`을 플러그인이 만든다. `workspace_root`는 앱 공통 설정(`GET·PUT /settings`, 7단계)이고 저장한 적이 없으면 `~/HEJO`다. 설정을 바꿔도 이미 있는 프로젝트의 폴더는 바뀌지 않고 이후 새 프로젝트부터 반영된다. 안전한 이름 = 프로젝트 이름의 `/`·`:`·제어 문자를 `-`로 바꾸고 앞뒤 공백·점을 없앤 것(비면 `project`). 그 경로가 이미 디스크에 있거나 다른 프로젝트가 쓰면 ` 2`, ` 3`을 붙인다.
@@ -540,6 +542,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 - `PUT /projects/{project_id}/customer-channel` `{profile: str, sources: [str]}` → `200 Project`(10단계). 그 프로젝트의 고객 채널을 `{profile, sources}`로 **통째로 바꾼다**(멱등. 이미 연결돼 있으면 같은 프로젝트에 한해 값만 바뀐다. 첫 연결도 `200`이다). 요청 본문에는 `connected_at`이 없다(모르는 필드이므로 `400 invalid_request`). 응답의 `customer_channel.connected_at`은 **서버가 정한다**(보완 1, 연결 시점 기준): (a) 이 프로젝트에 연결이 없었으면(첫 연결, `DELETE` 뒤, 연결 프로필을 멤버에서 해제해 연결이 끊긴 뒤) **지금 시각**으로 새로 정한다. (b) 이미 연결돼 있고 `profile`이 같으면 **값을 바꾸지 않는다** — `sources`까지 같은 재PUT(멱등)은 물론, `sources`만 바꾼(출처를 더하거나 뺀) PUT도 그대로다 `[가정·에이전트 제안: 출처를 더하는 일을 새 연결로 보지 않는다. 사용자가 고객 채널 연결을 켠 시점이 기준이라는 결정(10단계 보완 1)을 따르되, 출처 추가 때마다 이미 가져온 흐름의 기준이 옮겨 가면 혼란스럽기 때문이다. 한 가지 결과: 나중에 더한 출처에 연결 시점 이후의 고객 행이 이미 있으면 그 세션은 다음 발견 주기에 주제가 된다]`. (c) `profile`이 바뀌면 **지금 시각**으로 새로 정한다. 응답이 `200`이 아니면 아무것도 저장하지 않으므로 `connected_at`도 그대로다. `profile`은 그 프로젝트의 멤버여야 하고 아니면 `422 not_a_member`(`details.profiles`, 기존 코드 재사용). `sources`는 `instagram`·`naver_talk`의 **비지 않은** 부분집합이다: 비었거나 모르는 값이 있으면 `400 invalid_value`(`details.field`: `sources`). 같은 값이 겹치면 처음 것만 남기고 순서를 유지한다 `[가정·에이전트 제안]`. **한 프로필은 한 프로젝트에만 연결된다**: 다른 프로젝트가 이미 그 프로필로 연결돼 있으면 `409 customer_channel_in_use`(`details.profile`, `details.project_id`=이미 연결된 프로젝트). 필드 누락·타입 오류(`profile`이 문자열이 아님, `sources`가 문자열 배열이 아님)·모르는 필드는 `400 invalid_request`(`details.field`). 검사 순서는 없는 프로젝트(`404 project_not_found`) → 본문 형식 → `sources` 값 → 멤버 → 사용 중이고, 모두 아무것도 저장하기 전에 한다. 연결하면 다음 발견 주기(`CUSTOMER_POLL_SECONDS`) 안에 그 프로필의 고객 세션을 찾기 시작한다(아래 **고객 채널**). 이벤트는 없다(담당 지정과 같다. 클라이언트는 응답의 `Project`로 갱신한다).
 - `DELETE /projects/{project_id}/customer-channel`(본문 없음) → `200 Project`(`customer_channel: null`). 이미 연결이 없어도 `200`(멱등). 없는 프로젝트는 `404 project_not_found`. **이미 만들어진 고객 주제와 가져온 메시지는 그대로 둔다.** 끊으면 발견·가져오기만 멈추고 그 주제에 글을 보내는 일은 계속 된다. 다시 연결하면 `connected_at`이 새로 정해지고, 이미 묶인 주제는 그대로 이어지며(`message_uid`로 중복 없이) 그 주제에는 새 `connected_at` 이후의 고객 행만 더 가져온다(끊어 둔 동안 생긴 행은 가져오지 않는다). 새 주제는 새 `connected_at` 이후의 고객 행이 있는 세션에만 생긴다.
 - **연결과 다른 프로젝트 변경의 관계(10단계).** 연결 프로필을 `DELETE /projects/{project_id}/members/{profile}`로 해제하면 **고객 채널도 함께 비게 된다**(`customer_channel: null`, 만든 주제는 그대로. 담당이 비게 되는 것과 같은 방식) `[가정·에이전트 제안]`. `workspace_path`를 바꾸면 이후 발견은 새 폴더 기준이고 이미 묶인 주제는 그대로다. 프로젝트를 삭제하면 고객 주제도 함께 지워지고 연결도 사라진다(Hermes 세션은 지우지 않는다. 같은 프로필을 다시 연결하면 그 세션에 새 주제가 생긴다).
+- **내장 금융 공간 (V7.4).** 금융 주제를 담는 프로젝트 행 하나(`kind: "finance"`, 이름 `금융`)다. 금융 창을 처음 쓸 때(17절 chat_state·chat_assign) 서버가 자동으로 하나만 만들고 (여러 번 불러도 하나), 금융 총괄 지정 여부와 무관하게 있다. 작업 폴더는 다른 프로젝트와 같은 기본 폴더 규칙(`<workspace_root>/금융`)으로 만든다. id는 chat_state의 project_id로만 알린다. `GET /projects` 목록에 나오지 않고 `POST /projects`로 만들 수 없다(`kind`는 요청 필드가 아니다). 구성원은 서버가 금융 총괄 지정을 따라 맞춘다: 지정하면 그 직원 한 명이 유일한 구성원이자 담당(`lead_profile`)이고, 해제하면 구성원과 담당이 빈다(지난 주제와 글은 남는다). 그래서 이 프로젝트의 `PATCH`·`DELETE /projects/{project_id}`, 멤버 추가·해제, 담당 지정·해제, 고객 채널 연결·해제는 `400 invalid_request`로 거절하고 아무것도 바꾸지 않는다. 그 밖의 경로(`GET /projects/{project_id}`, 주제 목록·만들기·시작·이름 바꾸기·보관, 메시지, 전달 재시도, 첨부, 중단, 허락·질문, 주제별 설정, 압축, 사용량, 이벤트)는 일반 프로젝트와 똑같이 동작한다. 금융 주제의 받는 직원은 9.1절 그대로이며 구성원이 금융 총괄 한 명뿐이므로 항상 그 직원이다(총괄을 바꾸면 이전 직원은 구성원이 아니므로 `last_responder`가 되지 못하고 새 총괄이 `lead`로 받는다. 미지정이면 `422 no_recipient`).
 
 **주제**
 - `GET /projects/{project_id}/topics?limit&before&after&filter&include_archived` → Page(`Topic[]`) + `counts`. `filter`는 `all`(기본)·`active`(HOLDING·PAGING·BOARDING·DELAYED)·`done`(DEPARTED). `include_archived`(기본 `false`)가 `true`일 때만 보관된 주제가 나온다. `counts`는 보관되지 않은 주제 기준이고 `filter`와 무관하다(출발 안내판의 `ALL n / ACTIVE n / DONE n`).
@@ -548,7 +551,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 - `GET /topics/{topic_id}` → `Topic`. `POST /topics/{topic_id}/archive` → `archived: true`인 `Topic`(멱등). 진행 중인 일이 있으면 `409 topic_busy`. 고객 카드 대기(8절)는 진행 중인 일이 아니므로 그런 주제도 보관할 수 있다(hejo-v1-4. 주제 상태는 `HOLDING` 그대로이고 직원 상태에서만 빠진다. 8절 파생 규칙).
 - `POST /topics/{topic_id}/unarchive`(본문 없음 또는 `{}`, 7단계) → `200 Topic`(`archived: false`). **멱등**: 이미 보관되지 않은 주제에 불러도 `200`으로 그 주제를 돌려주고 이벤트는 내지 않는다. 실제로 보관이 풀리면 `topic.updated`(`reason: "unarchived"`, `previous_status`는 현재 상태 그대로, `takeoff: false`)가 나간다. 풀린 주제는 다시 주제 목록(보관 제외 기본 조회)·`counts`·`Project.topic_count`에 들어간다. 없는 주제는 `404 topic_not_found`.
 
-**주제와 첫 글 한 번에 만들기(hejo-v1-2)** `POST /projects/{project_id}/topics/start` `{text: str, to?: [profile], attachments?: [{name, mime, data_base64}], client_message_id?: str}` → `201 {topic: Topic, message: Message, deliveries: Delivery[], recipient_rule}`. 새 주제를 다음 편명(9.2절)으로 만들고 `text`를 그 주제의 첫 사용자 메시지(`seq` 1)로 저장하며 받는 직원마다 전달을 하나씩 만들어 실행한다. 기존 `POST /projects/{project_id}/topics {title}`와 `POST /topics/{topic_id}/messages`의 동작·응답은 바뀌지 않는다.
+**주제와 첫 글 한 번에 만들기(hejo-v1-2)** `POST /projects/{project_id}/topics/start` `{text: str, to?: [profile], attachments?: [{name, mime, data_base64}], client_message_id?: str, finance_context?: FinanceContext}` → `201 {topic: Topic, message: Message, deliveries: Delivery[], recipient_rule}`. 새 주제를 다음 편명(9.2절)으로 만들고 `text`를 그 주제의 첫 사용자 메시지(`seq` 1)로 저장하며 받는 직원마다 전달을 하나씩 만들어 실행한다. 기존 `POST /projects/{project_id}/topics {title}`와 `POST /topics/{topic_id}/messages`의 동작·응답은 바뀌지 않는다.
 - **요청.** `text`는 메시지 전송과 같은 규칙이다(공백이 아닌 글자가 있고 `SEND_TEXT_MAX_CHARS` 이하). `client_message_id`도 메시지 전송과 같은 규칙이다(1~`CLIENT_MESSAGE_ID_MAX_CHARS`자 문자열). 모르는 필드는 `400 invalid_request`다. `mode`는 받지 않는다.
 - **응답.** `message`·`deliveries`·`recipient_rule`은 메시지 전송 응답과 같은 모양이다. `topic`은 만든 직후의 주제(5절 `Topic`)다.
 - **받는 직원.** `to`가 있으면 그 직원들(`recipient_rule: "mention"`, 9.1절 1번과 같이 하나라도 멤버가 아니면 `422 not_a_member`), 없으면 프로젝트 담당(`"lead"`), 담당도 없으면 `422 no_recipient`. 없는 프로젝트는 `404 project_not_found`.
@@ -572,7 +575,8 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 
 **메시지**
 - `GET /topics/{topic_id}/messages?limit&before&after` → Page(`Message[]`).
-- `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer"}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
+- `POST /topics/{topic_id}/messages` `{text, to?: [profile], client_message_id?: str, attachments?: [attachment_id], mode?: "queue"|"steer", finance_context?: FinanceContext}` → `201 {message: Message, deliveries: Delivery[], recipient_rule}`. `recipient_rule`은 `mention`·`last_responder`·`lead`(전달 재시도 응답에서만 `retry`). 받는 직원 결정과 실패 규칙은 9.1절. `to`가 **멘션의 유일한 출처**다(앱이 `@이름` 입력을 `to`로 바꿔 보낸다. 본문 `text`의 `@이름` 문자는 파싱하지 않고 그대로 저장한다). 응답 시점의 `deliveries[].state`는 `queued`이고, 이어서 `message.created` 등 이벤트(11절)로 진행이 온다. 한 요청은 사용자 메시지 한 줄과 수신자마다 전달 한 줄을 **한 번의 저장 트랜잭션**으로 만든다.
+- **금융 화면 맥락 `finance_context` (V7.4).** 메시지 전송과 주제 시작의 선택 필드다. `FinanceContext` = `{month: str(YYYY-MM), page: str, focus?: {kind: str, id: str}}`. `page`는 금융 창의 탭 `home`·`ledger`·`assets`·`goals`·`inbox`·`accounts`·`connections`·`changes` 중 하나, `focus.kind`는 `transaction`·`movement`·`inbox` 중 하나, `focus.id`는 1~128자 문자열(그 항목의 금융 행 id)이다. 한 글에 항목은 하나뿐이다. 내장 금융 공간의 주제(6절 **내장 금융 공간**)에만 보낼 수 있다. 일반 프로젝트의 주제·프로젝트에 보내거나 모양이 틀리면(모르는 키, 형식이 틀린 달, 모르는 `page`·`focus.kind`, 빈 id) `400 invalid_request`(`details.field: "finance_context"`)이고 아무것도 저장하지 않는다. 필드가 없는 글은 금융 주제에서도 그대로 전달된다. 값은 그 사용자 메시지의 전달에 붙는 맥락으로만 쓰인다(9.6절). `Message` 리소스·이벤트·메시지 목록 어디에도 나타나지 않고 `text`를 바꾸지 않는다. 서버는 `focus.id`가 실제로 있는 항목인지 검사하지 않는다(직원이 도구로 조회한다). 멱등 재생(`client_message_id`)은 처음 응답 그대로다.
 - 보관된 주제는 `409 topic_archived`.
 - **멱등(`client_message_id`).** 1~64자 문자열(아니면 `400 invalid_request`, `details.field`: `client_message_id`). 같은 `(topic_id, client_message_id)`가 24시간 안에 다시 오면 **처음 응답(`201`과 같은 본문)을 그대로** 돌려주고 아무것도 새로 만들지 않는다(이벤트도 새로 나가지 않는다). 24시간이 지난 뒤는 새 요청으로 본다. 처음 응답 본문은 DB 표 `client_messages`에 둔다.
 - **첨부(`attachments`).** 같은 주제에 올린 첨부 id의 배열. 없는 id이거나 다른 주제의 첨부면 `404 attachment_not_found`(`details.attachment_id`). 이미지(`kind: image`)가 `ATTACHMENT_MAX_IMAGES`(10)개를 넘거나 파일을 포함한 총수가 `ATTACHMENT_MAX_TOTAL`(20)개를 넘으면 `400 too_many_attachments`. 한 첨부를 여러 전송에 다시 써도 된다. **모든 검증(`mode`·`client_message_id`·`attachments`·받는 직원)은 아무것도 저장하기 전에 한다.** 첨부는 전달이 시작될 때 수신자 세션에 붙는다(`TurnRequest.attachments`, 2절. 이미지는 `image.attach_bytes`, 파일은 `file.attach`).
@@ -794,6 +798,14 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 8. **조각.** 조각이 어떻게 나뉘어 와도 저장 본문과 완료 본문은 표식 줄을 뗀 글이다. 조각으로 온 경우 `message.delta`를 이어 붙인 값도 그 글과 같고 `index`는 0부터 빠짐없이 늘어난다(11.3절). 조각 없이 완료 본문만 온 경우 `message.delta`는 0개다(기존 규칙 그대로).
 9. **실패·중단.** 표식을 다 받기 전에 답이 실패·중단되면 그때까지 받은 글을 그대로 남기고(완성된 표식 줄이 있으면 떼고 (나)에 따라 적용한다) 기존 실패·중단 처리와 같게 끝난다.
 
+### 9.6 금융 주제의 역할 안내와 화면 맥락 (V7.4)
+
+내장 금융 공간(6절)의 주제에서 플러그인은 전달의 `context_block`에 두 가지를 더한다. 둘 다 사용자 메시지 본문·저장되는 메시지·이벤트·화면에 나타나지 않는다.
+
+1. **역할 안내.** (주제, 직원) 세션의 **첫 전달**에 한 번 붙인다. 붙이는 때·표시·지우는 때는 9.4절 서식 안내와 같은 규칙이되(러너가 턴 시작을 알린 뒤 표시, 압축 성공·새 Hermes 세션이면 표시를 지워 다음 전달에 다시 붙임) 서식 안내 설정(`format_guide`)과 무관하게 금융 주제에는 항상 붙는다. 표시는 `topic_sessions.finance_guide_sent_at`(10절)에 둔다. 안내의 모양(계약은 속성만 정한다. 문구는 플러그인 상수다): 8줄 이하, 첫 줄은 `[HEJO 금융 안내]`로 시작, 부분 문자열 `hejo_finance`와 `YYYY-MM`을 담는다. 뜻: 이 대화에서 금융 총괄이다, 도구 hejo_finance로 금융 자료를 읽고 장부를 처리한다, 월은 YYYY-MM, 금액은 통화별 최소 단위 정수 문자열(원화는 원), 결과의 ok가 true일 때만 완료를 알린다. 실제 값(이름·계좌·금액)은 들어가지 않는다.
+2. **화면 맥락.** 그 전달의 사용자 메시지에 `finance_context`(6절)가 있으면 한 줄을 붙인다. 첫 줄 하나이고 `[금융 화면]`으로 시작하며 달(`month` 그대로), 탭의 화면 이름, 항목이 있으면 `focus.kind`와 `focus.id`를 담는다. 예: `[금융 화면] 달 2026-01 · 탭 가계부 · 항목 transaction demo-1`. 전달 재시도는 같은 맥락을 다시 붙인다.
+3. **자리.** `context_block` = [서식 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 9.4절·9.5절의 자리 규칙은 그대로이고 `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용된다.
+
 ## 10. 저장 관계
 
 직원 사진은 시작 시 스키마 3에 `CREATE TABLE IF NOT EXISTS`로 추가하는 `agent_photos` 표에 둔다. `profile`과 접근값의 SHA-256 해시 `access_hash`가 복합 기본 키이고 `sealed`에 암호화된 바이트만 저장한다. 같은 키의 사진만 원자 교체·삭제하며 기기 목록은 제공하지 않는다. 스키마 번호와 기존 행은 유지한다. 열쇠를 잃으면 재등록하며 이전 암호문은 남는다.
@@ -834,6 +846,8 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 **스키마 3 안의 열 추가(10단계 추가 7, 번호는 올리지 않는다).** `topic_sessions.format_guide_sent_at`(`TEXT`, `NULL` 허용, 9.4절)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 보완 1의 `customer_connected_at`과 같은 방식이다: 플러그인은 **시작할 때마다** `topic_sessions`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE topic_sessions ADD COLUMN format_guide_sent_at TEXT`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB(1·2에서 올리는 DB 포함)는 3으로 올리는 이행이 이 열을 처음부터 만든다. 새 열은 `NULL` 허용이라 기존 행이 모두 `NULL`로 읽히고 읽기·쓰기를 깨지 않는다. 번호만으로는 '열이 있는 3'과 '없는 3'을 구별할 수 없으므로 반드시 열 유무로 판단한다. 앱 공통 설정 `format_guide`는 새 표·열 없이 기존 `meta(key, value)`의 키 `format_guide`(값 `"1"`·`"0"`)에 둔다. 키가 없으면 `true`다.
 
 **스키마 3 안의 열 추가(hejo-v1-1 2차, 번호는 올리지 않는다).** `deliveries.tokens`(`INTEGER`, `NULL` 허용, 기본값 없음)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 그 전달이 쓴 토큰 수(2절 '턴 토큰 측정')이고 모르면 `NULL`이다. 이행은 `format_guide_sent_at`과 같은 방식이다: 플러그인은 시작할 때마다 `deliveries`에 이 열이 있는지 보고(`PRAGMA table_info`) 없으면 `ALTER TABLE deliveries ADD COLUMN tokens INTEGER`로 더한다(데이터 보존, `db_epoch`·`schema_version`은 그대로, `schema_version` 표에 행을 더하지 않는다). 새로 만드는 DB는 3으로 올리는 이행이 이 열을 처음부터 만든다. 시작값(2절)은 DB에 저장하지 않는다. 되돌리기: 이전 판 코드는 번호가 3인 DB를 그대로 열고 이 열을 읽지도 쓰지도 않으며, 그동안의 전달은 `tokens`가 `NULL`이다. 열은 지우지 않는다.
+
+**스키마 3 안의 열 추가(V7.4 금융 총괄 대화, 번호는 올리지 않는다).** `projects.kind`(`TEXT NOT NULL DEFAULT 'general'`, 5절 `Project.kind`), `topic_sessions.finance_guide_sent_at`(`TEXT`, `NULL` 허용, 9.6절), `messages.finance_context`(`TEXT`, `NULL` 허용, 6절 `finance_context`의 JSON 문자열)가 스키마 번호 `3`을 그대로 둔 채 더해진다. 이행은 `format_guide_sent_at`과 같은 방식이다(시작할 때마다 열 유무를 보고 없으면 추가, 기존 행은 `general`·`NULL`·`NULL`). 번호를 올리지 않으므로 이 변경을 되돌린 옛 플러그인도 같은 DB를 연다(그때 금융 공간 행은 일반 프로젝트로 보일 뿐 자료는 그대로다). `kind = 'finance'` 행은 많아야 하나다. 그 행의 id는 `meta` 키 `finance_project_id`에도 둔다.
 
 **hejo-v1-2에서 더해진 저장(표·열은 더하지 않는다, 스키마 번호 그대로).** 기존 `meta(key, value)` 표에 키 두 종류를 둔다(직원별 서식 안내 값 `format_guide:<profile>`과 같은 방식).
 
@@ -1173,6 +1187,8 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | `plugin/messages-send-too-many-attachments.json` | http | false | 이미지 10개 초과(400) |
 | `plugin/messages-send-topic-archived.json` | http | false | 보관된 주제(409) |
 | `plugin/messages-send-with-attachments.json` | http | false | client_message_id·첨부 2개·mode queue로 전송 |
+| `plugin/messages-send-finance-context.json` | http | false | 금융 주제에 화면 맥락(달·탭·항목)을 실어 전송 |
+| `plugin/messages-send-finance-context-invalid.json` | http | false | 일반 주제에 finance_context를 보내 거절(400) |
 | `plugin/models-agent-not-found.json` | http | false | Hermes에 없는 직원(404) |
 | `plugin/models-invalid.json` | http | false | agent 누락(400) |
 | `plugin/models-ok.json` | http | false | 직원 atlas가 고를 수 있는 모델 |
@@ -1192,8 +1208,10 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | `plugin/projects-create-with-workspace.json` | http | false | 작업 폴더를 지정해 프로젝트 생성(`~`가 펼쳐진 절대 경로가 돌아옴) |
 | `plugin/projects-create-workspace-in-use.json` | http | false | 다른 프로젝트가 쓰는 작업 폴더(409 workspace_in_use) |
 | `plugin/projects-delete-busy.json` | http | false | 진행 중인 일이 있어 삭제 불가(409) |
+| `plugin/projects-delete-finance.json` | http | false | 내장 금융 공간 삭제 거절(400) |
 | `plugin/projects-delete-ok.json` | http | false | 프로젝트 삭제 |
 | `plugin/projects-get-customer-channel.json` | http | false | 고객 채널이 연결된 프로젝트 한 건 |
+| `plugin/projects-get-finance.json` | http | false | 내장 금융 공간 한 건(kind finance) |
 | `plugin/projects-get-not-found.json` | http | false | 없는 프로젝트(404) |
 | `plugin/projects-get-ok.json` | http | false | 프로젝트 한 건 |
 | `plugin/projects-list-cursor-expired.json` | http | false | 만료된 커서(410) |
@@ -1216,14 +1234,12 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | `plugin/finance-ok.json` | http | false | 가계부 조회 |
 | `plugin/finance-account-ok.json` | http | false | 은행 기초 잔액 등록 |
 | `plugin/finance-allocation-ok.json` | http | false | 실수령액과 월별 배분 등록 |
-| `plugin/finance-chat-state-ok.json` | http | false | 금융 담당자와 대화 조회 |
-| `plugin/finance-chat-capabilities.json` | http | false | 담당자 미지정 상태 확인 |
-| `plugin/finance-chat-preview.json` | http | false | 담당자 없이 미리보기 거절 |
-| `plugin/finance-chat-analyze.json` | http | false | 잘못된 전송 지문 거절 |
-| `plugin/finance-chat-assign-ok.json` | http | false | 금융 담당자 지정 |
-| `plugin/finance-chat-topics.json` | http | false | 미지정 담당 주제 목록 |
-| `plugin/finance-chat-entry-invalid.json` | http | false | 발급하지 않은 거래 확인 거절 |
-| `plugin/finance-chat-ask-ok.json` | http | false | 금융 질문 등록 |
+| `plugin/finance-chat-state-ok.json` | http | false | 금융 총괄 지정 상태와 후보 직원 조회 |
+| `plugin/finance-chat-assign-ok.json` | http | false | 금융 총괄 지정 |
+| `plugin/finance-chat-removed.json` | http | false | 없어진 옛 금융 채팅 명령 거절(400) |
+| `plugin/finance-changes-ok.json` | http | false | 직원이 도구로 한 장부 변경 기록 조회 |
+| `plugin/finance-change-undo-ok.json` | http | false | 변경 기록 한 건 되돌리기 |
+| `plugin/finance-change-undo-invalid.json` | http | false | 없는 변경 기록 되돌리기 거절(400) |
 | `plugin/finance-questions-ok.json` | http | false | 금융 질문 건수만 조회 |
 | `plugin/finance-invalid.json` | http | false | 잘못된 금융 명령 |
 | `plugin/finance-income-invalid.json` | http | false | 존재하지 않는 입금 분류 |
@@ -1280,6 +1296,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 - **hejo-v1-2(주제와 첫 글 한 번에 만들기, 담당 직원이 제목을 정함).** 경로 1행(`POST /projects/{project_id}/topics/start`, 경로 표 47행), 6절 **주제와 첫 글 한 번에 만들기**(요청·응답·받는 직원·첨부 합계 16 MiB·처리 순서와 '4xx는 커밋 전에만'·실패 시 아무것도 저장하지 않음·`(project_id, client_message_id)` 24시간 멱등·임시 제목 규칙과 기대값 표), `PATCH /topics/{topic_id}`와 프로젝트 삭제가 제목 대기 표시를 지운다는 한 줄씩, 9.5절 첫 전달 제목 안내(붙이는 조건·자리·안내의 모양·표식 줄·떼는 기준과 제목 적용 기준의 분리), 10절 `meta` 키 두 종류(`topic_title_pending:<topic_id>`, `topic_start:<project_id>:<client_message_id>`, 표·열·스키마 번호 그대로), 11.3절 `renamed` 설명과 11.4절 11항(시작 경로의 이벤트 순서, 멱등 재전송은 이벤트 없음, 직원 제목 적용의 `renamed`), 상수 2개(`TOPIC_DERIVED_TITLE_MAX_CHARS`·`TITLE_MARK_SCAN_MAX_CHARS`), 예시 4개(`plugin/topics-start-ok.json`, `plugin/topics-start-attachment.json`, `plugin/topics-start-no-recipient.json`, `plugin/topics-start-invalid.json`)를 더했다. 새 이벤트 종류·새 `reason`·새 오류 코드·`Topic`·`Message` 필드는 없다. 기존 경로의 동작·응답·예시는 그대로다. 예시 파일은 모두 207개(`hermes/` 42, `plugin/` 165, 그중 `plugin/`의 http 예시 152개)다. 명세 원본은 `docs/changes/hejo-v1-2/handoff.md` 3절이다.
 - **hejo-v1-4(고객 카드 승인 대기를 `HOLDING`으로).** 용어 **고객 카드 대기**(8절, 마지막 메시지의 `card.next`에 `승인`이 정확히 있음, 보관 여부와 무관)와 상수 `CUSTOMER_CARD_APPROVE_LABEL`(3절), 8절 주제 상태·직원 상태 1순위 `HOLDING`에 고객 카드 대기 추가(직원은 보관되지 않은 주제의 카드 작성자만), 파생 규칙의 '내 답 필요 N'·카드 대기 목록 클라이언트 규칙(`status == HOLDING`·`pending_count == 0`)·보관 규칙·이륙 예외(가져오기 경로는 `takeoff: false`)와 "고객 주제" 항목을 새 규칙으로 바꿔 썼다(옛 "상태를 바꾸지 않는다" 문장 삭제). 5절 `Topic.pending_count`(카드 대기는 세지 않음), 6절 `GET /pending`에 `card_topics: [{project_id, topic_id, created_at}]`(주제 `created_at`·`topic_id` 순, 보관 제외, 필터·`kind`·`PENDING_MAX_ITEMS`·`truncated` 규칙, '내 답 필요 N'과 이동 순서, 키가 없으면 `[]`), `GET /summary`의 `departed_today` = `takeoff: true`인 `topic.updated` 수, 주제 보관(카드 대기 주제도 보관 가능), 고객 채널 1항 되살리기 순서·2항 상태 문장, 11.3절 `takeoff`, 11.4절 2·7·10항. 경로 표는 `/pending`·`/summary` 행의 설명만 바꿨다(행 수 47 그대로). 예시: `plugin/pending-list-ok.json`의 응답에 `card_topics` 1개(`proj_example_5`·`topic_example_11`·`2026-01-01T00:00:00Z`)를 더했다. 새 예시 파일은 없다(예시 파일 수 207개 그대로). 다른 예시 중 마지막 메시지가 승인 카드인데 주제 상태가 `DEPARTED`인 것은 없었다(`topic_example_11`의 Topic 예시는 마지막 메시지가 `next: []` 카드인 시점, `topic_example_12`는 읽지 못한 카드, `event-topic-updated-customer.json`은 메시지가 없는 생성 시점). 새 이벤트·상태 단어·오류 코드·스키마 변경은 없고 `contract_version`은 `"1"` 그대로다. 명세 원본은 `docs/changes/hejo-v1-4/handoff.md` 2절·9절이다.
 - **직원 사진.** `AgentSummary.avatar_version str | null`(`GET /agents`, 5절·6절), 경로 1행 `GET /agents/{profile}/avatar`(경로 표 44행 → 45행, `200 image/png`·`Cache-Control: private, no-store`), 오류 코드 `avatar_not_found` 404(12절), 상수 `AVATAR_MAX_BYTES`(1048576), `HermesAdmin.avatar_version`·`read_avatar`(2절, 읽기 전용), 1.1절·16절 행, 0.3절 바이너리 응답 예시 규칙, 예시: `agents-list-ok`에 `avatar_version`(atlas는 문자열, mira·nova는 `null`)을 더하고 `agents-avatar-ok.json`·`agents-avatar-not-found.json`·`agents-avatar-profile-not-found.json`을 더했다(예시 개수 197 → 200, `plugin/` http 예시 142 → 145). `check-examples.py`는 직원 목록 원소의 키 집합 `{profile, display_name, role, avatar_version}`·`avatar_version`이 `null` 또는 비지 않은 문자열인지, 사진 성공 예시가 `response: null`·`response_content_type: image/png`·`response_headers`의 `Cache-Control: private, no-store`인지 검사한다.
+- **V7.4(금융 총괄과 일반 대화).** 17절 **금융 담당 대화 (V7.3)** 를 **금융 총괄 대화 (V7.4)** 로 바꿨다: chat_state·chat_assign만 남기고 그 밖의 chat_ 명령·외부 분석 동의·지출 제안 규칙을 없앴다(옛 명령은 `400 invalid_request`). 1.9.1절 도구 hejo_finance, 5절 `Project.kind`(Project가 든 예시 전부에 `kind`를 더했다), 6절 **내장 금융 공간**과 `finance_context`(메시지 전송·주제 시작), 9.6절 금융 역할 안내와 화면 맥락, 10절 스키마 3 안의 열 세 개, 17절 **변경 기록과 되돌리기**(changes·change_undo)를 더했다. 17절의 "AI에 전달하지 않는다" 문장들은 금융 총괄 대화에 맞게 고쳤다. 경로·이벤트·오류 코드 표의 행 수는 그대로다(새 오류 코드 없음). 예시: 옛 금융 채팅 6개를 지우고 8개를 더했다(`finance-chat-removed`, `finance-changes-ok`, `finance-change-undo-ok`, `finance-change-undo-invalid`, `projects-get-finance`, `projects-delete-finance`, `messages-send-finance-context`, `messages-send-finance-context-invalid`), `finance-chat-state-ok`는 새 모양으로 바꿨다.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
@@ -1302,7 +1319,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 
 ## 17. 개인 가계부
 
-대시보드 소유자 한 명이 쓰는 설치 단위 장부다. 기존 1·3절의 인증을 적용한다. 프로젝트·직원별 권한 분리는 제공하지 않으므로 공유 설치에 금융 기기를 연결하지 않는다. HTTP 캐시 금지. HEJO 전용 SQLite에 저장하고 대화·이벤트 스트림과 분리한다.
+대시보드 소유자 한 명이 쓰는 설치 단위 장부다. 기존 1·3절의 인증을 적용한다. 프로젝트·직원별 권한 분리는 제공하지 않으므로 공유 설치에 금융 기기를 연결하지 않는다. HTTP 캐시 금지. 장부는 HEJO 전용 SQLite(금융 DB)에 저장하고 대화·이벤트 스트림과 분리한다. 금융 총괄 직원과의 대화만 일반 대화 저장소를 쓴다(**금융 총괄 대화 (V7.4)**).
 
 ### 관리 명령
 
@@ -1320,7 +1337,7 @@ prepare_push는 정책·충돌·검증을 다시 검사하고 push 객체를 더
 | configure | profile, daily, weekly, monthly, budget_alert (스위치는 true 또는 false). 빈 profile은 직원 전달 해제 |
 | report | period(daily, weekly, monthly)별 로컬 집계 보고 생성. 기존 configure.profile은 보고서 표시에만 사용하며 일반 직원 세션으로 전달하지 않는다 |
 
-snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이후 snapshot을 다시 조회한다. 거래와 수신 원문을 AI에 자동 전달하지 않는다.
+snapshot 외 변경 성공은 결과 행 또는 빈 배열을 반환하며 이후 snapshot을 다시 조회한다. 서버가 거래와 수신 내용을 스스로 AI에 보내는 일은 없다. 금융 총괄 직원이 도구 hejo_finance로 읽을 때만 그 직원의 모델로 전달된다(1.9.1절). 휴대폰 수신 text 원문은 저장하지 않으므로 전달되지도 않는다.
 
 - transaction 행은 id, kind(approve 또는 cancel), merchant, card, amount, currency, occurred_at, category, memo, installments(개월), rate, original_id(취소 원거래), inbox_id를 사용한다. 취소액은 양수로 보내고 잔액 이내에서만 차감한다.
 - inbox 행은 id, source, occurred_at, status(posted, review, failed, test), read, reason, transaction_id 및 추출한 거래 필드를 사용한다. device는 id, name, revoked. rule은 merchant, category. summary는 month, currency, total, today, previous, budget. category와 card 행은 name, currency, total. settings는 configure 입력 필드, report는 id, period, created_at, text, profile, status.
@@ -1370,39 +1387,37 @@ income 명령은 id(입금 movement)와 income_kind(salary·other·unclassified)
 | answer | id와 answer(salary, other, refund, transfer)로 미분류 입금을 한 번만 처리한다. transfer는 account_id(출금 은행)도 필요하며 deposit_transfer와 같다. refund는 수입 집계에서 제외한다. 같은 질문에 대한 재응답은 거부한다. 예시 {"action":"answer","id":"demo-in","answer":"transfer","account_id":"demo-out"}. |
 | import_preview / import_apply | 계좌 account_id, format(csv 또는 xlsx), content(최대 1 MiB 파일의 base64). 은행 거래일시·입출금 구분·금액만 정규화한다. preview는 저장 없이 import 행으로 index(0부터), occurred_at, kind(deposit 또는 withdraw), amount, status(new, duplicate, review)를 돌려준다. apply는 같은 파일과 선택한 indices(쉼표로 구분한 index)를 받아 다시 대조하고 new만 원자적으로 반영한다. 예시 {"action":"import_preview","account_id":"demo-bank","format":"csv","content":"YWJj"}는 잘못된 표라 400이다. 원본·파일명·인증정보는 저장하지 않는다. |
 
-snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 채팅에 전달하지 않는다.
+snapshot의 connection 행은 source, last_received(최근 수신 시각), status(received 또는 review)로 수신 사실만 알린다. 출처별 수신 설정은 기존 account.source와 기기 관리 명령을 사용한다. 같은 계좌의 수동·파일 기록 뒤 금액과 방향이 같은 알림이 근접 시간에 도착하면 중복 후보로 보류한다. 금융 질문 및 대조 내용은 일반 프로젝트의 채팅에 전달하지 않는다. 금융 총괄 직원이 도구로 조회할 때만 금융 주제의 대화에 쓰인다.
 
-### 금융 담당 대화 (V7.3)
+### 금융 총괄 대화 (V7.4)
 
-같은 인증의 POST /finance로만 접근한다. 모든 값은 문자열이며 아래에 없는 입력 필드는 거부한다. 일반 프로젝트·주제·메시지·이벤트·첨부 저장소와 분리한다. 담당자 지정은 일반 고용 화면에서 만든 프로필을 금융창의 담당자로 선택한다. 프로필의 일반 세션·도구·기억·서비스 자격 증명을 가져오지 않는다. 설정의 기존 결산 profile은 대화 권한이 아니다.
+금융 창의 직원은 금융 총괄 한 명이다. 대화는 금융 전용 구현이 아니라 일반 채팅 경로(프로젝트·주제·메시지·전달·이벤트·첨부·허락·질문·설정, 6~11절)로 돈다. 주제는 내장 금융 공간(6절, Project `kind: "finance"`)에 생기고 대화 원본은 일반 대화 저장소, 직원의 추론 맥락은 그 직원의 Hermes 세션이다. 금융 전용 질문 검사·글자 제한·외부 전송 동의는 없다. 직원은 일반 직원과 같은 모델·도구를 쓰며 금융 자료는 도구 hejo_finance(1.9.1절)로 읽고 처리한다. `POST /finance`에는 금융 총괄 지정 명령 둘만 남는다. 모든 값은 문자열이며 아래에 없는 입력 필드는 거부한다. 설정의 기존 결산 profile은 대화 권한이 아니다.
 
 | action | 요청과 결과 |
 | --- | --- |
-| chat_state | 추가 필드 없음. 첫 행은 type=chat_state, profile(미지정은 빈 값), revision(초기 0), consent=false, engine=local. 이후 chat_agent 행(profile, name), 현재 담당자의 현재 대화 chat_message 행(id, role=user 또는 assistant, text, month) 순이다. |
-| chat_assign | revision과 profile. 등록된 프로필만 지정한다. 빈 값은 해제한다. 변경 시 revision을 증가시키고 이전 기록과 진행 중 답변은 새 담당자에게 노출하지 않는다. |
-| chat_new | revision. 현재 담당자의 기존 기록을 보존하고 새 빈 주제를 선택해 revision을 증가시킨다. |
-| chat_topics | revision. 현재 담당자 주제만 type=chat_topic, topic_id(영숫자·밑줄·하이픈 1~64자), title, preview, selected, completed 행으로 반환한다. 불린은 문자열 true/false다. 미지정이면 빈 rows다. |
-| chat_select | revision, topic_id. 현재 담당자 주제를 선택한다. |
-| chat_complete / chat_reopen | revision, topic_id. 현재 주제를 완료하거나 재개한다. 완료 상태에서는 조회와 전환만 가능하고 재개 전 새 질문·거래 추가를 거절한다. |
-| chat_entry_preview | revision, topic_id, request_id, month, text(형식은 chat_ask와 동일). 로컬에서 명시적인 단일 원화 지출 추가를 해석한다. type=chat_entry_preview, amount(정수 문자열), currency=KRW, date(YYYY-MM-DD), direction=expense, merchant, category, digest(소문자 64자리 hex) 한 행. 모호하거나 미지원인 요청은 400으로 거절하고 앱에서 명확한 입력을 요청한다. |
-| chat_entry_confirm | revision, topic_id, request_id, digest, confirm=true. 표시된 제안의 사용자 확인 버튼 전용. type=chat_entry_result, transaction_id 한 행. |
-| chat_entry_cancel | revision, topic_id, request_id, digest. 해당 제안만 취소한다. |
-| chat_ask | revision, request_id(영문·숫자·밑줄·하이픈 1~64자), month(YYYY-MM), text(공백 제외 본문 필요, 최대 1000자). 현재 담당자의 금융 질문과 서버가 계산한 답변 한 쌍을 한 번만 저장한다. 같은 요청 재시도는 중복 저장하지 않는다. 다른 내용에 같은 ID는 거부한다. |
-| chat_stop | revision, request_id. 미완료 요청의 저장을 막는다. 이미 저장한 답변은 지우지 않는다. |
-| chat_consent | revision, consent=false로 외부 전송 거부를 재확인하고 진행 중 답변을 무효화한다. true는 지원하지 않는다. |
-| chat_capabilities | revision. 한 행 type=chat_capabilities, profile, provider, model, ready(true/false), reason(ready, unassigned, unset, unavailable, unsupported, missing_key). 빈 값은 빈 문자열이다. 준비 상태는 구성 확인이며 통신 성공을 뜻하지 않는다. |
-| chat_preview | chat_ask와 같은 나머지 입력. 담당자가 없거나 revision이 오래되면 400이다. 준비되지 않으면 chat_capabilities 행, 준비되면 한 행 type=chat_preview, profile, provider, model, payload(전송 자료 JSON 문자열), digest(소문자 64자리 hex)다. 이 단계에서는 외부에 전송하지 않는다. |
-| chat_analyze | chat_preview와 같은 나머지 입력에 digest와 consent=true를 추가한다. 한 행 type=chat_result, engine(external 또는 local), reason(ok, unavailable, failed 또는 duplicate)을 반환한다. 미리보기 불일치·기한 만료·철회·잘못된 동의는 400 invalid_request다. 재시도는 외부 전송을 반복하지 않는다. |
+| chat_state | 추가 필드 없음. 내장 금융 공간이 없으면 만든 뒤 답한다. 첫 행은 type=chat_state, profile(금융 총괄 프로필, 미지정은 빈 값), revision(초기 0), project_id(내장 금융 공간의 프로젝트 id. 만들 수 없었으면 빈 값), tool(ready 또는 unsupported). 이후 지정할 수 있는 직원마다 chat_agent 행(profile, name) 순이다. |
+| chat_assign | revision과 profile. Hermes에 있는 프로필만 지정한다. 빈 값은 해제한다. 변경 시 revision을 증가시킨다. |
 
-별도 반환값이 없는 변경 성공은 빈 rows다. 오래된 revision, 허용되지 않은 요청, 미지정 상태의 질문은 400 invalid_request다. 금융 DB에만 담당·주제별 최근 대화 최대 50쌍을 유지한다. chat_state는 기본값 local, false를 유지한다. chat_ask와 결산은 로컬 집계만 사용하고 기기 내 모델로 보조 요약할 수 있다.
+- **이름.** chat_agent의 name은 일반 채팅과 같은 규칙 하나다: 고용 때 정한 이름 → Hermes 표시 이름 → 프로필 id(5절 `AgentSummary.display_name`과 같은 값).
+- **지정의 효과.** 금융 총괄 지정의 원본은 금융 DB 한 곳이고 내장 금융 공간의 구성원·담당은 그 값을 따라간다(6절 **내장 금융 공간**). 지정하면 그 프로필에 툴셋 hejo_finance를 켜고, 바꾸거나 해제하면 이전 프로필에서 끈다(개발팀장 툴셋과 같은 방식). 지정된 프로필이 Hermes에서 사라졌으면 chat_state는 profile을 빈 값으로 알린다. 지난 주제와 글은 총괄을 바꾸거나 해제해도 남는다. 해제 상태에서 금융 주제에 글을 보내면 `422 no_recipient`다.
+- **tool.** 이 Hermes가 도구 등록(register_tool)과 툴셋 켜기를 지원하면 ready, 아니면 unsupported다. unsupported여도 지정과 대화는 되고 도구만 없다.
+- **오류.** 오래된 revision, 없는 프로필, 모르는 필드는 400 invalid_request다. 별도 반환값이 없는 변경 성공은 빈 rows다.
+- **없어진 명령.** chat_new, chat_topics, chat_select, chat_complete, chat_reopen, chat_entry_preview, chat_entry_confirm, chat_entry_cancel, chat_ask, chat_stop, chat_consent, chat_capabilities, chat_preview, chat_analyze는 없다(400 invalid_request). 금융 DB에 남아 있는 옛 금융 대화 기록(V7.3)은 지우지도 옮기지도 않으며 어디에도 보이지 않는다. 금융 전용 API 키 환경 변수는 읽지 않는다. 결산 보고(report)는 로컬 집계 그대로다.
 
-외부 분석은 기본 꺼짐이다. 사용자가 앱에서 담당 프로필의 제공자와 모델 및 전송 자료를 확인하고 해당 요청 한 번에 동의한 경우만 허용한다. 전송 직전에 revision, 요청 ID, 질문, 월, 담당자, 제공자, 모델과 전송 자료를 미리보기 지문에 대조한다. 지문은 발급 프로세스에서 최대 5분간만 유효하다. 중단·철회·담당 변경 후 도착한 응답은 저장하지 않는다. 전송을 시작한 요청은 재시작 후에도 자동 재전송하지 않는다. 이미 전달한 정보는 철회로 회수되지 않는다.
+### 변경 기록과 되돌리기 (V7.4)
 
-외부 제공자에게 전달할 수 있는 금융정보는 필요한 기존 집계, 거래일, 금액, 입출금 구분, 분류, 가맹점 이름뿐이다. 분석 유형은 정해진 항목 중에서만 선택한다. 질문 원문, 과거 대화, 프로필, 계좌·카드 정보, 개인 이름, 메모, 인증정보, 알림 원문 등 나머지는 제외한다. 도구가 없는 전용 호출에 한정하고 격리나 인증을 확인할 수 없으면 로컬 집계를 사용한다. 일반 Hermes 세션과 자격 증명을 재사용하지 않는다. 외부 분석과 일반 질문에서는 원장을 변경하지 않는다. 첨부, 타 직원 호출, 도구 실행, 거래 수정·삭제, 금융기관 직접 접근과 자금 집행은 모든 금융 대화에서 금지한다.
+금융 총괄이 도구 hejo_finance로 장부를 바꾼 일의 기록이다. 화면에서 사람이 `POST /finance`로 직접 한 변경과 휴대폰 수신은 기록하지 않는다.
 
-담당 변경 시 기존 담당의 주제·선택·완료 상태를 보존하고 다른 담당에게 노출하지 않는다. 기존 50쌍과 처리 지문은 최초 주제로 이관한다. 담당별 활성 선택은 한 개다. 선택·완료·재개·담당 변경 시 revision을 증가시키고 진행 중 응답과 제안을 무효화한다. chat_ask/stop/preview/analyze는 topic_id를 추가로 받으며 현재 주제와 대조한다. 구버전은 생략 시 현재 revision과 일치할 때만 현재 주제로 처리한다. 외부 전송 동의는 주제 전환 뒤 재사용하지 않는다.
+| action | 입력과 결과 |
+| --- | --- |
+| changes | 추가 필드 없음. 새 것부터 change 행을 돌려준다. 행은 type=change, id, at(변경 시각, 시간대 포함 ISO 8601), profile(변경한 직원 프로필), action(실행한 명령 이름), summary(사람이 읽는 한 줄 요약), status(undoable·undone·locked)다. |
+| change_undo | id. 그 변경이 건드린 자료만 바뀌기 전 값으로 되돌리고 그 기록의 status를 undone으로 바꾼다. 성공은 빈 rows다. |
 
-유일한 원장 쓰기 예외는 로컬 chat_entry_confirm이다. 미리보기는 원장을 쓰지 않고 외부에 보내지 않는다. 서버는 정규화한 표시값·담당·주제·요청·revision·원장 상태·만료를 프로세스 전용 서명 지문에 묶는다. 미확인 제안은 최대 5분, 재시작·취소·원장 변경·지문 불일치 시 거절한다. 분석 동의와 교환할 수 없다. 동일 잠금 안에서 먼저 확정된 취소 또는 확인만 유효하다. 확인은 기존 거래 추가 로직과 처리 지문을 한 트랜잭션에 저장한다. 같은 확인의 재시도는 원래 거래 ID만 반환한다. 같은 ID의 다른 내용은 거절한다. 대화 50쌍 제한으로 처리 지문을 지우지 않는다.
+- **남기는 때.** 도구의 명령이 성공해 장부 자료가 실제로 바뀐 경우에만 한 건을 남긴다. 조회 명령, 실패한 명령, 성공했지만 장부가 바뀌지 않은 명령(같은 요청 재시도 등)은 남기지 않는다. 장부 변경과 기록은 같은 트랜잭션에 저장된다. 기록은 바뀌기 전 값을 함께 보관한다(응답에는 싣지 않는다).
+- **되돌리기.** 화면과 도구 모두 change_undo를 쓴다. 되돌린 결과는 화면 경로와 같은 장부 검증을 통과해야 한다. 되돌리기는 새 기록을 만들지 않고 원래 기록의 status만 바꾼다.
+- **거절.** 그 변경이 건드린 자료가 그 뒤에 다시 바뀌었으면(다른 변경, 화면 편집, 휴대폰 수신) 거절하고 장부를 바꾸지 않는다. 관련 없는 자료만 바뀐 경우는 되돌린다. 없는 id, 이미 undone, locked도 거절이다. HTTP는 모두 400 invalid_request이고, 도구는 ok false와 사유(그 뒤에 바뀐 경우 "그 뒤에 바뀐 내용이 있어 자동으로 되돌릴 수 없어요")를 돌려준다. 앱은 undoable 행의 되돌리기가 400으로 거절되면 같은 문장을 보이고 목록을 다시 읽는다.
+- **보관.** 되돌릴 수 있는 상태(바뀌기 전 값 포함)는 최근 20건(`FINANCE_CHANGE_UNDO_MAX`)만 보관한다. 넘친 기록은 요약만 남고 locked가 된다. `[가정·에이전트 제안]` 요약만 남은 기록까지 합쳐 최근 200건(`FINANCE_CHANGE_LOG_MAX`)을 넘으면 오래된 것부터 지운다.
+- **저장.** 금융 DB의 키 하나(`finance_changes`)에 두며 장부 판 번호(ledger_version) 계산에서 뺀다. 이 키를 모르는 옛 코드는 무시한다.
 
 ### 휴대폰 접수 경계
 

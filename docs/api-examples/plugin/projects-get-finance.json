@@ -1,0 +1,33 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/projects/proj_example_fin",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "proj_example_fin",
+    "name": "금융",
+    "description": "",
+    "workspace_path": "/srv/example-home/HEJO/금융",
+    "kind": "finance",
+    "lead_profile": "nova",
+    "customer_channel": null,
+    "status": "STANDBY",
+    "topic_count": 1,
+    "members": [
+      {
+        "profile": "nova",
+        "display_name": "Nova",
+        "role": "researcher",
+        "status": "STANDBY",
+        "joined_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "created_at": "2026-01-01T00:00:00Z",
+    "updated_at": "2026-01-01T00:00:00Z"
+  }
+}

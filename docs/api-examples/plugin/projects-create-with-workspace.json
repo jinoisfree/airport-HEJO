@@ -22,6 +22,7 @@
     "name": "포트폴리오 사이트",
     "description": "",
     "workspace_path": "/srv/example-home/Documents/portfolio",
+    "kind": "general",
     "lead_profile": "atlas",
     "customer_channel": null,
     "status": "OPEN",

@@ -7,11 +7,11 @@
       "Cookie": "hermes_session_at=tok_example_1"
     },
     "body": {
-      "action": "chat_preview",
-      "revision": "0",
-      "request_id": "demo-2",
+      "action": "chat_ask",
+      "revision": "1",
+      "request_id": "demo-1",
       "month": "2026-01",
-      "text": "이번 달 지출은?"
+      "text": "이번 달 현금흐름은?"
     }
   },
   "status": 400,

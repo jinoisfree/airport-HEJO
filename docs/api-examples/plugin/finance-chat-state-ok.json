@@ -17,8 +17,8 @@
         "type": "chat_state",
         "profile": "",
         "revision": "0",
-        "consent": "false",
-        "engine": "local"
+        "project_id": "proj_example_fin",
+        "tool": "ready"
       },
       {
         "type": "chat_agent",
