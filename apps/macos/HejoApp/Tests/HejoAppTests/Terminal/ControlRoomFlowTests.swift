@@ -98,8 +98,8 @@ struct ControlRoomFlowTests {
         #expect(await waitUntil { model.selectedTopicID == "topic_z" })
     }
 
-    @Test("헤드를 해제해 관제실 행만 남았으면 우클릭·환승 띠로도 관제실을 열지 않고 관제실 설정으로 간다")
-    func clearedHeadWithLeftoverSpaceDoesNotEnter() async {
+    @Test("헤드를 해제해 관제실만 남았으면 우클릭·환승 띠로 읽기 전용으로 열리고, 칸 누르기는 관제실 설정으로 간다")
+    func clearedHeadOpensLeftoverSpaceReadOnly() async {
         let harness = await TerminalHarness.make { ControlRoomScene.install($0, assigned: false, keepsSpace: true) }
         defer { harness.cleanup() }
         let model = harness.model
@@ -109,11 +109,22 @@ struct ControlRoomFlowTests {
         model.navigation.context = context
         #expect(await waitUntil { model.headProject != nil }, "해제 뒤에도 관제실 행은 알고 있다")
         #expect(model.head?.isAssigned == false)
-        #expect(await model.enterHead() == false)
-        await model.perform(.chat)
+
+        await model.openControlRoom()  // 칸 누르기: 헤드가 없으면 설정
+        #expect(model.navigation.showingSettings && context.navigation.selected == .controlRoom && !model.isHeadSelected)
+        model.navigation.showChat()
+
+        await model.perform(.chat)  // 우클릭 '관제실 대화': 지난 대화를 읽기 전용으로
+        #expect(model.isHeadSelected && model.isHeadSpaceReadOnly)
+        #expect(await waitUntil { model.selectedTopicID == ControlRoomScene.topicID })
+        model.setDraftText("헤드 없이 보내 보기")
+        #expect(!model.canSendDraft, "받을 헤드가 없으니 보내지 않는다")
+        #expect(CenterView.headerLine(model.headProject!) == "헤드가 지정되지 않았어요 · 지난 대화만 볼 수 있어요")
+
+        model.selectProject("proj_b")
+        #expect(!model.isHeadSpaceReadOnly)
         await model.openRouteOrigin(MessageRoute(headProfile: "default", originTopicID: ControlRoomScene.topicID, originMessageID: "msg_1"))
-        #expect(!model.isHeadSelected && model.selectedProjectID == "proj_a")
-        #expect(model.navigation.showingSettings && context.navigation.selected == .controlRoom)
+        #expect(model.isHeadSelected && model.isHeadSpaceReadOnly, "환승 띠의 원래 대화도 읽기 전용으로 연다")
     }
 
     // MARK: 관제실 칸 누르기·우클릭·숨기기(REQ-TWR-02 AC-04~06, T-APP-03~05)
@@ -195,7 +206,7 @@ struct ControlRoomFlowTests {
         #expect(CenterView.hasFixedCrew(space))
         let cleared = #"{"kind":"head","# + Fixture.project("proj_twr", "관제실", lead: nil, members: [], topics: 1).dropFirst()
         let unassigned = try JSONDecoder().decode(Project.self, from: Data(cleared.utf8))
-        #expect(CenterView.headerLine(unassigned) == "헤드가 지정되지 않았어요")
+        #expect(CenterView.headerLine(unassigned) == "헤드가 지정되지 않았어요 · 지난 대화만 볼 수 있어요")
         let general = try #require(model.projects.items.first)
         #expect(!CenterView.hasFixedCrew(general))
         #expect(CenterView.headerLine(general) == "담당 Atlas")

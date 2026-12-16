@@ -35,8 +35,9 @@ def reject_change(row) -> None:
         raise errors.invalid_request(message)
 
 
-def ensure(store: Store, kind: str, name: str, meta_key: str) -> str:
-    """그 종류의 내장 공간 프로젝트 id. 없으면 만든다(여러 번 불러도 하나)."""
+def ensure(store: Store, kind: str, name: str, meta_key: str, *, workspace: bool = True) -> str:
+    """그 종류의 내장 공간 프로젝트 id. 없으면 만든다(여러 번 불러도 하나). `workspace`가 거짓이면 작업 폴더 없이(`""`) 만든다
+    (관제실, 계약 6절 **관제실**)."""
     with store.txn():
         found = project_id(store, kind)
         if found is None:
@@ -45,7 +46,7 @@ def ensure(store: Store, kind: str, name: str, meta_key: str) -> str:
             store.run(
                 "INSERT INTO projects(id, name, description, lead_profile, next_flight_no, workspace_path, kind, created_at, updated_at) "
                 "VALUES (?, ?, '', NULL, 1, ?, ?, ?, ?)",
-                (found, name, workspace_mod.create_default(store, name), kind, now, now),
+                (found, name, workspace_mod.create_default(store, name) if workspace else "", kind, now, now),
             )
         if store.scalar("SELECT value FROM meta WHERE key = ?", (meta_key,)) != found:
             store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

@@ -11,6 +11,7 @@ import asyncio
 import os
 
 from fake_hermes import Complete, FakeHermes
+from hejo_app import head_space, workspace as workspace_mod
 from harness import Env, async_test, make_env, new_topic, send
 
 from .test_acceptance_head import HEAD, SCRIBE, assign, digest, head_session, memory, reply, summary, tool, turns
@@ -47,7 +48,10 @@ async def test_space_is_created_on_first_assign_follows_the_head_and_survives_cl
         assert (space["lead_profile"], [m["profile"] for m in space["members"]]) == (HEAD, [HEAD])
         assert space["members"][0]["display_name"] == "Hermes"
         home = os.path.realpath(os.path.expanduser("~"))
-        assert space["workspace_path"] == os.path.join(home, "HEJO", "관제실") and os.path.isdir(space["workspace_path"])
+        assert space["workspace_path"] == ""  # 관제실은 작업 폴더가 없다
+        assert not os.path.exists(os.path.join(home, "HEJO", "관제실"))
+        assert workspace_mod.ensure_all(env.runtime.store) == 0  # 시작 때 빈 폴더 채우기에서도 빠진다
+        assert (await project(env, space_id))["workspace_path"] == ""
         store = env.runtime.store
         assert store.scalar("SELECT value FROM meta WHERE key = 'head_project_id'") == space_id
 
@@ -146,14 +150,12 @@ async def test_head_connect_cannot_target_the_space(tmp_path):
 
 @async_test
 async def test_space_failure_does_not_block_the_head(tmp_path, monkeypatch):
-    """관제실 작업 폴더를 만들 수 없어도 헤드 지정·조회는 된다(관제실만 없음). 폴더가 다시 되면 다음 조회가 만든다."""
-    from hejo_app import workspace as workspace_mod
-
+    """관제실을 맞추지 못해도(저장소 오류 등) 헤드 지정·조회는 된다(관제실만 없음). 다시 되면 다음 조회가 만든다."""
     async with make_env(tmp_path, fake=team()) as env:
-        def refuse(store, name):
-            raise PermissionError("읽기 전용")
+        def broken(*args, **kwargs):
+            raise RuntimeError("저장소 오류")
 
-        monkeypatch.setattr(workspace_mod, "create_default", refuse)
+        monkeypatch.setattr(head_space, "sync", broken)
         assigned = await assign(env)
         assert (assigned["profile"], assigned["project_id"]) == (HEAD, None)
         view = await head_view(env)

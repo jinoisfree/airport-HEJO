@@ -50,7 +50,7 @@ struct ComposerView: View {
         let enabled = model.composer.profile != nil
         let bindings = ComposerBindings(
             text: Binding(get: { draft.text }, set: { model.setDraftText($0) }),
-            placeholder: topic.archived ? "보관된 주제예요" : recipient.placeholder,
+            placeholder: topic.archived ? "보관된 주제예요" : model.isHeadSpaceReadOnly ? Self.readOnlyPlaceholder : recipient.placeholder,
             running: running, canSend: model.canSendDraft,
             model: pickers.modelChip.title, reasoning: pickers.reasoningChip.title,
             permission: pickers.permissionChip.title, disabledReason: "",
@@ -65,14 +65,14 @@ struct ComposerView: View {
             notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
             sendHelp: ComposerSendHints.help(preferences, running: running)
         ) {
-            recipientNotice(recipient)
+            if model.isHeadSpaceReadOnly { readOnlyNotice } else { recipientNotice(recipient) }
             deliveryLines
             attachmentRow
         } attachment: {
             ComposerAttachButton(identifier: "composer.attach") { urls in
                 Task { @MainActor in await model.perform(.attachURLs(urls)) }
             }
-            .disabled(topic.archived)
+            .disabled(topic.archived || model.isHeadSpaceReadOnly)
         } context: {
             ContextPopover(model: model, summary: summary, flightCode: topic.flightCode, agent: recipient.title)
         }
@@ -100,6 +100,22 @@ struct ComposerView: View {
     }
 
     // MARK: 받는 직원·전달 상태
+
+    static let readOnlyPlaceholder = "헤드가 지정되지 않아 보낼 수 없어요 · 지난 대화는 볼 수 있어요"
+    static let readOnlyNoticeText = "헤드가 없어 관제실은 읽기 전용이에요"
+
+    /// 헤드를 해제해 남은 관제실(읽기 전용)의 안내 줄과 [관제실 설정].
+    private var readOnlyNotice: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "lock").font(.system(size: 10))
+            Text(Self.readOnlyNoticeText)
+            Button("관제실 설정") { model.navigation.openSettings(.controlRoom) }
+                .buttonStyle(.hejo)
+                .foregroundStyle(palette.accent)
+                .accessibilityIdentifier("composer.controlRoomSettings")
+        }
+        .font(.system(size: 11)).foregroundStyle(palette.composerDim)
+    }
 
     /// 보낼 수 없을 때만 보이는 붉은 안내 한 줄(`멤버가 아님`·`받는 직원 없음`). 보낼 수 있으면 줄이 없다.
     @ViewBuilder private func recipientNotice(_ recipient: RecipientDisplay) -> some View {

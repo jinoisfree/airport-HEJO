@@ -331,6 +331,8 @@ final class TerminalModel {
 
     /// 지금 고른 프로젝트가 관제실인가(V7.6).
     var isHeadSelected: Bool { selectedProjectID != nil && selectedProjectID == headProject?.id }
+    /// 헤드를 해제해 남은 관제실을 보는 중: 지난 대화는 읽을 수 있고 보내기·새 주제는 막는다(받을 헤드가 없다, 계약 6절 **관제실**).
+    var isHeadSpaceReadOnly: Bool { isHeadSelected && head?.isAssigned != true }
 
     /// 지금 고른 프로젝트가 내장 금융 공간인가(금융 창이 일반 채팅 화면을 금융 주제로 쓰는 중).
     var isFinanceSelected: Bool { selectedProjectID != nil && selectedProjectID == financeProject?.id }
@@ -714,8 +716,9 @@ final class TerminalModel {
     func enterHead(topic topicID: String? = nil) async -> Bool {
         showingHeadMemory = false
         await refreshHead()
-        // 헤드를 해제해도 관제실 행은 남지만(계약 6절) 받을 헤드가 없으므로 열지 않고 관제실 설정으로 간다(REQ-TWR-03 AC-03).
-        guard head?.isAssigned == true, let project = headProject else {
+        // 관제실이 아직 없으면(헤드를 한 번도 지정하지 않음) 관제실 설정으로 간다. 헤드를 해제해 남은 관제실은 읽기 전용으로 연다
+        // (`isHeadSpaceReadOnly`, REQ-TWR-03 AC-03).
+        guard let project = headProject else {
             navigation.openSettings(.controlRoom)
             return false
         }
@@ -1057,7 +1060,7 @@ final class TerminalModel {
 
     /// `보내기`를 누를 수 있는가: 고칠 수 있는 상태이고, 글이 공백뿐이 아니고 20,000자 이하이며, 받는 직원이 정해졌다(채팅 입력창과 같은 규칙).
     var canSendTopicStart: Bool {
-        guard let card = topicStart, card.isEditable, card.hasSendableText else { return false }
+        guard let card = topicStart, card.isEditable, card.hasSendableText, !isHeadSpaceReadOnly else { return false }
         return topicStartRecipient.canSend
     }
 
@@ -1298,7 +1301,7 @@ final class TerminalModel {
 
     /// 보낼 수 있는가: 받는 직원이 정해졌고, 본문이 있고, 업로드가 끝났고(실패한 첨부도 없고), 보관된 주제가 아니다.
     var canSendDraft: Bool {
-        guard let topic = selectedTopic, !topic.archived, !isSending else { return false }
+        guard let topic = selectedTopic, !topic.archived, !isSending, !isHeadSpaceReadOnly else { return false }
         let draft = draft
         return composerRecipient.canSend && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.hasUploading && !draft.hasFailedAttachment

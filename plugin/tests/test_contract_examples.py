@@ -235,8 +235,7 @@ async def _prepare(env: Env, name: str) -> None:
 
         # 관제실 proj_example_head(헤드 default가 유일한 구성원·담당, V7.6)
         seed = Seeder(env.runtime)
-        seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)],
-                     workspace=os.path.join(os.path.realpath(os.path.expanduser("~")), "HEJO", "관제실"))
+        seed.project("proj_example_head", "관제실", lead="default", members=[("default", "Hermes", None)])  # 작업 폴더 없음
         store.run("UPDATE projects SET kind = 'head' WHERE id = 'proj_example_head'")
         store.run("INSERT INTO meta(key, value) VALUES (?, 'proj_example_head')", (HEAD_PROJECT_META_KEY,))
         seed.topic("topic_example_head", "proj_example_head", 1, "오늘 할 일 정리")

@@ -15,6 +15,7 @@ struct CenterView: View {
                 DeparturesBoard(model: model)
                 // GATES의 `+ New Project`와 같은 단추(높이·모서리·글자)이고 아래 가장자리가 같은 높이에 온다.
                 DashedButton(title: DashedButton.newTopicTitle) { model.submit(.showOverlay(.newTopic)) }
+                    .disabled(model.isHeadSpaceReadOnly)  // 헤드를 해제해 남은 관제실은 읽기 전용
                     .padding(.top, 12)
             } else {
                 Spacer()
@@ -100,7 +101,8 @@ struct CenterView: View {
     static func headerLine(_ project: Project) -> String {
         let lead = project.members.first { $0.profile == project.leadProfile }
         if project.kind == .head {
-            return lead.map { "헤드 " + $0.displayNameOrProfile + " · 모든 게이트의 대화를 기억해요" } ?? "헤드가 지정되지 않았어요"
+            return lead.map { "헤드 " + $0.displayNameOrProfile + " · 모든 게이트의 대화를 기억해요" }
+                ?? "헤드가 지정되지 않았어요 · 지난 대화만 볼 수 있어요"
         }
         var line = project.description
         if let lead { line += (line.isEmpty ? "" : " · ") + "담당 " + lead.displayNameOrProfile }

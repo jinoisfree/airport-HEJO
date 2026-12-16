@@ -123,7 +123,7 @@ class HeadDesk:
         - 지정된 헤드의 표시 이름·역할은 Hermes 프로필에서 읽는다. 읽지 못하면 지금 구성원을 그대로 둔다(`identity: None`).
         - Hermes를 기다린 뒤 지정을 다시 읽는다. 그 사이 `PUT /head`가 지정을 바꿨으면 바뀐 지정으로 맞춘다(옛 헤드로 덮어쓰지 않는다).
           맞추기는 기다림 없이 한 번에 끝나므로 다른 요청이 끼어들지 못한다. 해제 상태도 구성원을 비워 맞춘다.
-        - 관제실을 맞추지 못해도(작업 폴더를 만들 수 없음 등) 헤드 지정·응답은 막지 않는다: 기록하고 있는 관제실 id(없으면 `None`)를 돌려준다."""
+        - 관제실을 맞추지 못해도(저장소 오류 등) 헤드 지정·응답은 막지 않는다: 기록하고 있는 관제실 id(없으면 `None`)를 돌려준다."""
         svc = self.service
         if known is None and self.head.mem.state().profile:
             try:
@@ -136,7 +136,7 @@ class HeadDesk:
         try:
             return head_space.sync(svc.store, profile, identity)
         except Exception as exc:  # noqa: BLE001 — 관제실 실패가 헤드 기능을 막지 않는다
-            log.warning("관제실을 헤드 지정에 맞추지 못했습니다: %s", type(exc).__name__)
+            log.warning("관제실을 헤드 지정에 맞추지 못했습니다: %s", type(exc).__name__, exc_info=True)
             return head_space.project_id(svc.store)
 
     async def put(self, body: Any) -> dict[str, Any]:

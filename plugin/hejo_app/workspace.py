@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import errors
-from .constants import FS_COMPLETE_MAX_ITEMS, WORKSPACE_ROOT_META_KEY
+from .constants import FS_COMPLETE_MAX_ITEMS, HEAD_PROJECT_KIND, WORKSPACE_ROOT_META_KEY
 from .store import Store
 
 DEFAULT_ROOT_NAME = "HEJO"
@@ -124,8 +124,10 @@ def create_default(store: Store, name: str) -> str:
 
 
 def ensure_all(store: Store) -> int:
-    """작업 폴더가 없는 프로젝트마다 기본 폴더를 만든다(스키마 이행 직후·플러그인 시작 때). 채운 프로젝트 수."""
-    rows = store.all("SELECT id, name FROM projects WHERE workspace_path IS NULL OR workspace_path = '' ORDER BY seq")
+    """작업 폴더가 없는 프로젝트마다 기본 폴더를 만든다(스키마 이행 직후·플러그인 시작 때). 채운 프로젝트 수.
+    작업 폴더가 없는 것이 정상인 관제실(`kind = 'head'`, 계약 6절 **관제실**)은 뺀다."""
+    rows = store.all("SELECT id, name FROM projects WHERE (workspace_path IS NULL OR workspace_path = '') AND kind <> ? ORDER BY seq",
+                     (HEAD_PROJECT_KIND,))
     for row in rows:
         path = create_default(store, row["name"])
         store.run("UPDATE projects SET workspace_path = ? WHERE id = ?", (path, row["id"]))
