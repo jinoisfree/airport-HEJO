@@ -12,7 +12,7 @@
     "id": "proj_example_head",
     "name": "관제실",
     "description": "",
-    "workspace_path": "/srv/example-home/HEJO/관제실",
+    "workspace_path": "",
     "kind": "head",
     "lead_profile": "default",
     "customer_channel": null,
