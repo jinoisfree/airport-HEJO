@@ -142,7 +142,33 @@ enum RepositoryFiles {
         #expect(h.server.requests.count == before)
     }
 
-    // T3: 다시 연결 → 상태 재조회(GET /api/status)·성공하면 목록 다시 불러오기. 실패 원인은 문구로 구분된다.
+    // T6: 최대화 → 창 최대화 동작을 정확히 한 번 부르고, 연결·선택·목록 상태는 그대로다. 서버 요청은 없다.
+    @Test func t6_maximizeCallsMaximizeHandlerAndKeepsState() async {
+        let h = await TerminalHarness.make()
+        let m = h.model
+        var calls = 0
+        m.maximizeHandler = { calls += 1 }
+        let before = h.server.requests.count
+        await m.perform(.maximizeTerminal)
+        #expect(calls == 1)
+        #expect(m.phase.isConnected && m.selectedTopicID == "topic_a" && m.projects.items.count == 2)
+        #expect(h.server.requests.count == before)
+    }
+
+    // T7: 이전 크기 → 이전 크기 동작을 정확히 한 번 부르고, 연결·선택·목록 상태는 그대로다. 서버 요청은 없다.
+    @Test func t7_restoreSizeCallsRestoreHandlerAndKeepsState() async {
+        let h = await TerminalHarness.make()
+        let m = h.model
+        var calls = 0
+        m.restoreSizeHandler = { calls += 1 }
+        let before = h.server.requests.count
+        await m.perform(.restoreTerminalSize)
+        #expect(calls == 1)
+        #expect(m.phase.isConnected && m.selectedTopicID == "topic_a" && m.projects.items.count == 2)
+        #expect(h.server.requests.count == before)
+    }
+
+    // T3: 다시 연결 →상태 재조회(GET /api/status)·성공하면 목록 다시 불러오기. 실패 원인은 문구로 구분된다.
     @Test func t3_reconnectRefetchesStatusAndListsAndDistinguishesFailures() async {
         let h = await TerminalHarness.make(ready: false) { $0.route("GET", "/api/status", .failure(.cannotConnectToHost)) }
         let m = h.model

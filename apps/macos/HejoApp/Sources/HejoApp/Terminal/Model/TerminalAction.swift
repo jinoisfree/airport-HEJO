@@ -9,6 +9,9 @@ enum TerminalAction {
     // T: 위쪽 막대·연결·로그인
     case jumpToNextAttention
     case closeTerminal
+    /// 창 최대화(T6)·이전 크기로(T7). 창 컨트롤러가 맡는다(요청 없음).
+    case maximizeTerminal
+    case restoreTerminalSize
     case reconnect
     case changeAddress(String)
     case login(provider: String, username: String, password: String)
@@ -98,7 +101,7 @@ enum TerminalAction {
 
     /// 동작의 이름(인자 없음). ID 대응표와 시험이 쓴다.
     enum Name: String, CaseIterable, Sendable {
-        case jumpToNextAttention, closeTerminal, reconnect, changeAddress, login
+        case jumpToNextAttention, closeTerminal, maximizeTerminal, restoreTerminalSize, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
         case pinProject, unpinProject, movePinnedProject, dropPinnedProject
@@ -118,6 +121,8 @@ enum TerminalAction {
         switch self {
         case .jumpToNextAttention: return .jumpToNextAttention
         case .closeTerminal: return .closeTerminal
+        case .maximizeTerminal: return .maximizeTerminal
+        case .restoreTerminalSize: return .restoreTerminalSize
         case .reconnect: return .reconnect
         case .changeAddress: return .changeAddress
         case .login: return .login
@@ -209,6 +214,9 @@ enum TerminalControlMap {
         "T3": [.reconnect],
         "T4": [.changeAddress],
         "T5": [.login],
+        // 창 최대화(T6, 초록 점)·이전 크기로(T7, 노란 점). 사용자 저장 크기는 최대화가 바꾸지 않는다.
+        "T6": [.maximizeTerminal],
+        "T7": [.restoreTerminalSize],
         "G2": [.projectRowAppeared],
         "G3": [.showOverlay, .dismissOverlay, .createProject],
         "G3+": [.showOverlay, .createProject, .completeFolder],
@@ -286,6 +294,8 @@ extension TerminalModel {
         switch action {
         case .jumpToNextAttention: jumpToNextAttention()
         case .closeTerminal: closeHandler?()
+        case .maximizeTerminal: maximizeHandler?()
+        case .restoreTerminalSize: restoreSizeHandler?()
         case .reconnect: await connectAndLoad()
         case .changeAddress(let address): return await changeAddress(address)
         case .login(let provider, let username, let password): return await login(provider: provider, username: username, password: password)

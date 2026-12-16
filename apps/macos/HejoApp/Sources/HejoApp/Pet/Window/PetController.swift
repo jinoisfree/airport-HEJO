@@ -9,6 +9,8 @@
 // 1:1로 움직인다). 여닫기가 끝나면 말풍선 자리를 다시 맞춘다. 펫은 언제나 화면 안으로 제한해 놓고, 창은 `PetTerminalDocking`이 보이는 영역 안에 둔다.
 // 여닫기는 실제 터미널 창 자체가 펫 몸통 쪽을 기준으로 0.16초 동안 나타나고 사라진다(`PetTerminalFlow`·`PetWindowMotion`).
 // 창이 보이는 순간 펫 높이를 다시 정해 펫이 창 위에 걸터앉은 채로 보인다.
+// 갈래 P: 터미널이 열려 있거나 열리는 중이고 창 안 관제실 칸이 보이면 바깥 펫 패널을 0.25초 페이드로 감추고 누름을 통과시킨다(`PetPresence`).
+// 닫으면 다시 나타난다. 패널은 내리지 않는다(세 손가락 탭 허용 판정이 `panel.isVisible`을 쓴다). 동작 줄이기에서는 바로 바꾼다.
 import AppKit
 import Observation
 import HejoCore
@@ -45,6 +47,8 @@ final class PetController: NSObject {
     private var sendDetector = PetSendDetector()
     private(set) var snapshot = PetSnapshot()
     private(set) var placementTarget: PetPlacement?
+    /// 바깥 펫 숨김 상태(같은 목표면 다시 페이드하지 않는다).
+    private(set) var presence = PetPresence.State()
     private var previewTimer: Timer?
     private var refreshTimer: Timer?
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -53,6 +57,8 @@ final class PetController: NSObject {
     var displays: () -> [PetDisplay] = { PetDisplay.current }
     var reducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// 터미널 창 안 관제실 칸이 보이는지. 편의 생성자가 터미널 모델에 잇는다.
+    var controlRoomVisible: () -> Bool = { false }
     var screenAwake: () -> Bool = {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return !(session?["CGSSessionScreenIsLocked"] as? Bool ?? false) && CGDisplayIsAsleep(CGMainDisplayID()) == 0
@@ -68,6 +74,7 @@ final class PetController: NSObject {
         try self.init(host: terminal, source: terminal.model, actions: actions ?? TerminalModelPetActions(model: terminal.model),
                       settings: settings, atlas: SpriteAtlas(), threeTap: threeTap ?? ThreeTapController(settings: settings))
         terminal.onCloseRequested = { [weak self] in self?.closeTerminal() }
+        controlRoomVisible = { [weak terminal] in terminal?.model.controlRoomVisible ?? false }
     }
 
     init(host: PetTerminalHost, source: PetStateSource, actions: PetActions, settings: PetSettings,
@@ -197,9 +204,10 @@ final class PetController: NSObject {
     /// 세 손가락 탭을 시작한다. 비공개 프레임워크를 열지 못하면 아무 표시 없이 꺼진다.
     func startThreeTap() { threeTap.start() }
 
-    func toggleTerminal() { flow.toggle() }
-    func openTerminal() { flow.open() }
-    func closeTerminal() { flow.close() }
+    // 열 때는 창이 펫 쪽에서 커져 나오는 동안 펫이 사라지고, 닫을 때는 창이 펫 쪽으로 줄어드는 동안 펫이 나타난다.
+    func toggleTerminal() { flow.toggle(); updatePresence() }
+    func openTerminal() { flow.open(); updatePresence() }
+    func closeTerminal() { flow.close(); updatePresence() }
     /// 세 손가락 탭: 펫이 보이고 쉬는 중이 아닐 때만 터미널을 여닫는다(러너의 `gestureAllowed`).
     func threeFingerTapped() { runner.dispatch(.toggleTerminal(.threeFingerTap)) }
 
@@ -210,6 +218,8 @@ final class PetController: NSObject {
         threeTap.stop(); clock.stop()
         host.onFrameChanged = nil
         host.applyAppearance(.identity); panel.orderOut(nil)
+        panel.alphaValue = 1; panel.ignoresMouseEvents = false
+        presence = PetPresence.State()
     }
 
     // MARK: 상태 반영
@@ -238,6 +248,24 @@ final class PetController: NSObject {
         let notice = notices.notice
         let target = notice.kind == .reply ? notice.topicID.map { BubbleReplyTarget(topicID: $0, profile: notice.profile, speaker: notice.sender) } : nil
         pet.bubbleReply?.aim(target)
+        // 1초마다 돌므로 관제실 칸 설정 변경도 따라간다. 여닫기가 끝날 때(`flow.onSettled`)도 여기를 거친다.
+        updatePresence()
+    }
+
+    /// 바깥 펫 숨김·보임을 맞춘다. 목표가 바뀌었을 때만 페이드하고, 패널은 내리지 않는다(`panel.isVisible` 유지).
+    func updatePresence() {
+        let target = PetPresence.hidden(terminalOpen: flow.isOpenOrOpening, controlRoomVisible: controlRoomVisible())
+        guard let fade = presence.update(hidden: target, reducedMotion: reducedMotion()) else { return }
+        panel.ignoresMouseEvents = fade.ignoresMouseEvents
+        if fade.duration > 0 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = fade.duration
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().alphaValue = fade.alpha
+            }
+        } else {
+            panel.alphaValue = fade.alpha
+        }
     }
 
     /// 러너가 부르는 화면 쪽 부수 효과.

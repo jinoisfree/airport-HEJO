@@ -6,6 +6,8 @@
 // 사용자가 바꾼 크기는 `PetSettings.terminalSize`에 저장하고(펫 붙이기와 같은 값) 다음에 열 때 쓴다. 화면에 맞추려 줄어든 크기는 저장하지 않는다.
 // 펫 여닫기는 창 그림을 찍지 않고 창 자체의 나타남 모양(`applyAppearance`)으로 한다. 창은 화면의 보이는 영역(메뉴 막대·Dock 제외) 밖으로 나가지 않는다
 // (`constrainFrameRect`와 펫 붙이기가 같은 계산 `PetDockGeometry.contained`를 쓴다).
+// 창 최대화(T6)·이전 크기로(T7): 위쪽 막대의 초록·노란 점이 `maximize()`·`restoreUserSize()`를 부른다. 최대화는 직접 쓰는 프레임이라
+// 사용자 크기(`terminalSize`)로 저장되지 않고, 이전 크기는 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아간다(`TerminalWindowSizing.restoredFrame`).
 import AppKit
 import HejoCore
 import QuartzCore
@@ -78,6 +80,19 @@ enum TerminalWindowSizing {
         return TerminalWindowPolicy.defaultFrame(visibleFrame: visibleFrame, preferred: size)
     }
 
+    /// 이전 크기로(T7) 돌아갈 프레임: 크기는 사용자 저장 크기(최소 이상), 위치는 `previous`(최대화 전 프레임)가 있으면 그 왼쪽 위 모서리,
+    /// 없으면 `current`(지금 창) 가운데에 맞춘다. 마지막으로 보이는 영역 안에 넣는다(영역보다 크면 영역으로 줄인다).
+    static func restoredFrame(userSize: CGSize, previous: CGRect?, current: CGRect, minimum: CGSize, visibleFrame: CGRect) -> CGRect {
+        let size = atLeast(userSize, minimum)
+        let origin: CGPoint
+        if let previous {
+            origin = CGPoint(x: previous.minX, y: previous.maxY - size.height)
+        } else {
+            origin = CGPoint(x: current.midX - size.width / 2, y: current.midY - size.height / 2)
+        }
+        return PetDockGeometry.contained(CGRect(origin: origin, size: size), minimum: minimum, in: visibleFrame)
+    }
+
     static func atLeast(_ size: CGSize, _ floor: CGSize) -> CGSize { CGSize(width: max(size.width, floor.width), height: max(size.height, floor.height)) }
     static func atMost(_ size: CGSize, _ ceiling: CGSize) -> CGSize { CGSize(width: min(size.width, ceiling.width), height: min(size.height, ceiling.height)) }
 
@@ -122,6 +137,10 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     private var screenObserver: NSObjectProtocol?
     /// 우리가 직접 프레임을 쓰거나 크기 한계를 바꾸는 동안(그때 오는 크기 변경 알림은 사용자가 한 일이 아니다).
     private var isProgrammatic = false
+    /// 최대화(T6) 직전 프레임. 이전 크기로(T7) 돌아갈 위치에 쓰고, 돌아가면 비운다.
+    private(set) var preMaximizeFrame: CGRect?
+    /// 창 단추(T6·T7)가 프레임을 바꾸는 중(펫 붙이기가 이 크기를 사용자 크기로 저장하지 않게 한다, `PetTerminalHost`).
+    private(set) var isWindowCommandResize = false
 
     /// - Parameters:
     ///   - dependencies: 연결을 얻는 방법(`TerminalDependencies(connector:)`).
@@ -141,6 +160,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             guard let self else { return }
             if let onCloseRequested = self.onCloseRequested { onCloseRequested() } else { self.hide() }
         }
+        // 창 최대화(T6)·이전 크기로(T7).
+        model.maximizeHandler = { [weak self] in self?.maximize() }
+        model.restoreSizeHandler = { [weak self] in self?.restoreUserSize() }
         panel.contentView = makeContentView()
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -223,6 +245,31 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         panel.setFrame(frame, display: true, animate: animate)
         isProgrammatic = wasProgrammatic
         refreshLevel()
+    }
+
+    /// 창 최대화(T6): 창이 있는 화면의 보이는 영역 전체로 키운다. 아직 최대화 상태가 아니면 지금 프레임을 기억한다.
+    /// 직접 쓰는 프레임이라 사용자 크기(`terminalSize`)로 저장되지 않는다. 펫 붙이기는 `windowDidResize` → `onFrameChanged`로 따라온다.
+    func maximize() {
+        guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        if panel.frame != visible { preMaximizeFrame = panel.frame }
+        commandSetFrame(visible)
+    }
+
+    /// 창 단추가 쓰는 프레임. 그동안 `isWindowCommandResize`를 켜 둔다.
+    private func commandSetFrame(_ target: CGRect) {
+        isWindowCommandResize = true
+        defer { isWindowCommandResize = false }
+        setFrame(target, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
+    /// 이전 크기로(T7): 사용자 저장 크기(없으면 기본 크기)와 최대화 전 왼쪽 위 모서리(없으면 지금 창 가운데)로 돌아간다.
+    func restoreUserSize() {
+        guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let target = TerminalWindowSizing.restoredFrame(
+            userSize: sizeSettings.terminalSize ?? Self.preferredSize, previous: preMaximizeFrame, current: panel.frame,
+            minimum: panel.sizeLimits.minimum, visibleFrame: visible)
+        preMaximizeFrame = nil
+        commandSetFrame(target)
     }
 
     /// 펫에서 나타나고 펫 쪽으로 사라지는 한 장면을 창에 입힌다. 그림을 찍지 않고 창 불투명도와

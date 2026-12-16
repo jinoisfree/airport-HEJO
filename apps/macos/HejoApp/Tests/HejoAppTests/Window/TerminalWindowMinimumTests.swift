@@ -137,4 +137,93 @@ import Testing
         rig.controller.frame = exact
         #expect(rig.controller.frame == exact)
     }
+
+    // T6: 최대화(초록 점) → 창이 그 화면의 보이는 영역 전체가 되고, 사용자 저장 크기(`terminalSize`)는 그대로다.
+    @Test func t6_maximizeFillsVisibleFrameAndKeepsSavedSize() async throws {
+        let visible = try #require(MinimumRig.visible)
+        let minimum = MinimumRig.minimum
+        guard visible.width >= minimum.width + 80, visible.height >= minimum.height + 80 else { return }
+        let start = MinimumRig.startFrame(in: visible)
+        let rig = MinimumRig(frame: start)
+        defer { rig.cleanUp() }
+        let saved = CGSize(width: minimum.width + 60, height: minimum.height + 40)
+        rig.settings.terminalSize = saved
+        rig.controller.show()
+        rig.layOut()
+        let screenVisible = try #require((rig.controller.panel.screen ?? NSScreen.main)?.visibleFrame)
+
+        await rig.controller.model.perform(.maximizeTerminal)   // 화면 버튼과 같은 길(모델 → 컨트롤러)
+        #expect(rig.controller.frame == screenVisible)
+        #expect(rig.settings.terminalSize == saved)
+        #expect(rig.controller.preMaximizeFrame == start)
+
+        // 이미 최대화된 상태에서 다시 눌러도 최대화 전 프레임을 덮어쓰지 않는다.
+        rig.controller.maximize()
+        #expect(rig.controller.preMaximizeFrame == start)
+        #expect(rig.settings.terminalSize == saved)
+    }
+
+    // T7: 이전 크기(노란 점) → 사용자 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아가고, 기억한 프레임은 비운다.
+    @Test func t7_restoreReturnsToSavedSizeAtPreMaximizeTopLeft() async throws {
+        let visible = try #require(MinimumRig.visible)
+        let minimum = MinimumRig.minimum
+        guard visible.width >= minimum.width + 80, visible.height >= minimum.height + 80 else { return }
+        let start = MinimumRig.startFrame(in: visible)
+        let rig = MinimumRig(frame: start)
+        defer { rig.cleanUp() }
+        let saved = CGSize(width: minimum.width + 60, height: minimum.height + 40)
+        rig.settings.terminalSize = saved
+        rig.controller.show()
+        rig.layOut()
+
+        await rig.controller.model.perform(.maximizeTerminal)
+        await rig.controller.model.perform(.restoreTerminalSize)
+        let frame = rig.controller.frame
+        #expect(frame.size == saved)
+        #expect(frame.minX == start.minX && frame.maxY == start.maxY)
+        #expect(rig.settings.terminalSize == saved)
+        #expect(rig.controller.preMaximizeFrame == nil)
+    }
+
+    // T7 계산(순수): 최대화 전 프레임이 있으면 그 왼쪽 위 모서리, 없으면 지금 창 가운데. 최소 이상, 보이는 영역 안.
+    @Test func t7_restoredFrameUsesPreviousTopLeftOrCurrentCenter() {
+        let visible = CGRect(x: 0, y: 0, width: 2000, height: 1200)
+        let minimum = CGSize(width: 1000, height: 600)
+        let user = CGSize(width: 1300, height: 800)
+        let previous = CGRect(x: 100, y: 200, width: 1100, height: 700)   // 왼쪽 위 (100, 900)
+        let current = visible
+
+        let withPrevious = TerminalWindowSizing.restoredFrame(
+            userSize: user, previous: previous, current: current, minimum: minimum, visibleFrame: visible)
+        #expect(withPrevious == CGRect(x: 100, y: 100, width: 1300, height: 800))
+
+        let centered = TerminalWindowSizing.restoredFrame(
+            userSize: user, previous: nil, current: current, minimum: minimum, visibleFrame: visible)
+        #expect(centered == CGRect(x: 350, y: 200, width: 1300, height: 800))
+
+        // 저장 크기가 최소보다 작으면 최소로 키운다.
+        let tiny = TerminalWindowSizing.restoredFrame(
+            userSize: CGSize(width: 10, height: 10), previous: previous, current: current, minimum: minimum, visibleFrame: visible)
+        #expect(tiny == CGRect(x: 100, y: 300, width: 1000, height: 600))
+
+        // 왼쪽 위 모서리를 지키면 영역 밖으로 나가는 경우 안으로 밀어 넣는다.
+        let low = CGRect(x: 1500, y: 0, width: 1100, height: 300)          // 왼쪽 위 (1500, 300)
+        let pushed = TerminalWindowSizing.restoredFrame(
+            userSize: user, previous: low, current: current, minimum: minimum, visibleFrame: visible)
+        #expect(pushed == CGRect(x: 700, y: 0, width: 1300, height: 800))
+    }
+
+    // T7 계산(순수): 저장 크기가 보이는 영역보다 크면 영역 크기로 줄여 영역 안에 둔다(저장 값은 계산이 바꾸지 않는다).
+    @Test func t7_restoredFrameShrinksSavedSizeLargerThanVisibleFrame() {
+        let visible = CGRect(x: 0, y: 25, width: 1440, height: 875)
+        let minimum = CGSize(width: 1000, height: 600)
+        let huge = CGSize(width: 3000, height: 2000)
+        let previous = CGRect(x: 200, y: 100, width: 1100, height: 700)
+        let restored = TerminalWindowSizing.restoredFrame(
+            userSize: huge, previous: previous, current: visible, minimum: minimum, visibleFrame: visible)
+        #expect(restored == visible)
+        let centered = TerminalWindowSizing.restoredFrame(
+            userSize: huge, previous: nil, current: previous, minimum: minimum, visibleFrame: visible)
+        #expect(centered == visible)
+    }
 }

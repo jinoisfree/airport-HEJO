@@ -184,8 +184,11 @@ final class PetTerminalDocking {
         guard host.isVisible, !host.isFullScreen, let sprite = petSprite() else { return }
         if new.size != old.size {
             // 창 크기 변경: 펫은 머리 위 같은 가로 비율 자리에 다시 앉는다. 사용자가 맞춘 크기로 저장한다.
-            preferredSize = new.size
-            settings.terminalSize = new.size
+            // 창 단추(최대화·이전 크기)가 바꾼 크기는 사용자가 맞춘 크기가 아니므로 저장하지 않는다(이전 크기로 돌아갈 값을 지킨다).
+            if !host.isWindowCommandResize {
+                preferredSize = new.size
+                settings.terminalSize = new.size
+            }
             let below = PetDockGeometry.isBelow(frame: new, sprite: sprite)
             let target = contained(new, pet: sprite)
             if target != new { write(target) }

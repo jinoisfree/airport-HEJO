@@ -20,6 +20,7 @@ import Testing
     var minimumSize = CGSize(width: 400, height: 300)
     var windowLevel = NSWindow.Level.floating
     var isFullScreen = false
+    var isWindowCommandResize = false
     var onFrameChanged: ((CGRect) -> Void)?
     var onCloseRequested: (() -> Void)?
     var frame: CGRect {
@@ -528,6 +529,21 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         rig.placeCalls = []
         rig.docking.hostFrameChanged(frameStart)                       // 옛 프레임을 실은 늦은 알림
         #expect(rig.placeCalls.isEmpty && close(rig.sprite.minX, petStart.x + 30))
+    }
+
+    // 규칙: 창 단추(최대화 T6·이전 크기 T7)가 바꾼 크기는 펫은 따라 앉되 사용자 크기로 저장하지 않는다.
+    @Test func windowCommandResizeDoesNotPersistSize() {
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650))
+        rig.open()
+        let user = CGRect(x: 200, y: 300, width: 1200, height: 500)
+        rig.host.userSetFrame(user)
+        #expect(rig.settings.terminalSize == user.size)
+        let maximized = CGRect(x: 0, y: 30, width: 1800, height: 900)
+        rig.host.isWindowCommandResize = true
+        rig.host.userSetFrame(maximized)
+        rig.host.isWindowCommandResize = false
+        #expect(rig.settings.terminalSize == user.size && rig.docking.preferredSize == user.size)
+        #expect(close(rig.body.minY + PetLayout.headerPerch, maximized.maxY))
     }
 
     // 규칙(핵심 4): 창 크기를 바꾸면 펫이 머리 위 같은 가로 비율 자리에 다시 앉는다. 크기는 저장된다.
