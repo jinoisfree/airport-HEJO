@@ -97,3 +97,8 @@
 - NOTES 갈래: `b55da22..ad6e2f3`의 사용자 변경(헤드 에이전트·헤드 기억·직원별 관리·고용 템플릿·관제실·관제 기록부·관제실 설정, 헤드 해제 뒤 읽기 전용 등)을 노트에 더함. 빌드 번호 `{{BUILD}}`는 1차처럼 GitHub 릴리스 본문을 만들 때 실제 값으로 바꾼다.
 - 시험(기준 `ad6e2f3` + 이 문서·노트 변경, 코드 변경 없음, 로그는 저장소 밖 임시 폴더): T1 `check-private.sh` 0, `--self-test` 0. T2 `check-examples.py` 329개 통과. T3 플러그인 2625 passed·2 skipped. T4 HejoCore 263 통과. T5 HejoApp 1467개 통과(알려진 이슈 표시 2건, 실패 0). 세 묶음은 차례로 돌려 1차의 동시 실행 부하 간헐 실패를 피했다.
 - `--history`와 빌드·서명(AC2.4)은 릴리스 커밋 M 뒤에 실행한다.
+- 푸시: 사용자 승인 뒤 `ls-remote`로 `hejo/v1`·`main` 모두 `713fc63` 확인(AC2.3).
+- 빌드: 처음 실행은 `make-zip.sh`가 1차 때의 `dist/HEJO.app`을 다시 묶어 옛 빌드 번호가 나왔다(스크립트는 앱이 없을 때만 빌드). `dist/HEJO.app`을 지우고 다시 빌드: `서명: 고정 인증서`, 빌드 `202612160506`, `HejoBuildCommit` `713fc63`, `codesign --verify --strict` 0(압축을 푼 앱도 0), `shasum -a 256 -c` OK(AC2.4).
+- 릴리스: 질문 창 확인 뒤 `gh release create v0.4.0 --target 713fc63`(본문은 노트, `{{BUILD}}` → `202612160506`). 자산 2개, Latest, 태그 `v0.4.0` = `713fc63`(AC2.5).
+- 서버 반영: `install.sh 713fc63` 0(의존성 변화 없음) → `service.sh restart` 0(running) → 실행 기록 커밋 `713fc63` 확인 → `publish-app.sh --zip dist/HEJO-0.4.0-202612160506.zip` 0, "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋" 확인, 이전 압축 파일 1개 정리(AC2.6). 우회 옵션은 쓰지 않았다.
+- 남는 확인: 헤드·관제실은 실제 Hermes에서 사용자가 앱으로 확인해야 한다(증거 수준 3·4, 노트 '알려진 사항').
