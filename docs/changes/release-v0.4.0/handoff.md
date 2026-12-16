@@ -66,3 +66,34 @@
 - 병합 커밋 `d364618`: 충돌 3파일을 5번 고정값대로 해소. 자동 병합 화면 파일은 금융 쪽이 `TopicSelection.createTitle` 기본값 필드만 더하고 개발실 쪽이 보관 탭 필드를 더해 의미 충돌 없음(빌드·시험 통과).
 - T1 `check-private.sh` 0, `--self-test` 0 (`--history`는 릴리스 문서 커밋 뒤 실행). T2 `check-examples.py` 통과(284개). T3 플러그인 2158 passed·2 skipped. T4 HejoCore 263 통과. T5 HejoApp 1402개: 첫 전체 실행에서 `PetTakeoffNoticeTests.backToBackTakeoffsEachGetTheirTurn`·`StudioConsentWireTests.pythonPeer(.none)` 실패(플러그인 시험과 동시 실행), 두 번째 전체 실행에서 `pythonPeer(.none)` 1건만 실패(자식 프로세스 `.child`, 3초 소켓 시간 제한), 두 묶음을 단독으로 돌리면 통과(PetTakeoff 1회, ConsentWire 3회 연속). 두 시험 파일은 이번 두 줄기 어느 쪽도 고치지 않았다. 판단: 전체 실행 부하에서의 시간 민감 시험 간헐 실패, 병합 회귀 아님. T6 T11 네 명령 모두 종료 1. T7 `fad47e1`·`6754e1b` 모두 `d364618`의 조상.
 - 릴리스 노트 `release-notes.md`(NOTES 갈래): 시험 수는 실제 값으로 채움. 빌드 번호 `{{BUILD}}`는 마지막 커밋 시각으로 정해지므로 파일에는 자리표시로 두고, GitHub 릴리스 본문을 만들 때 실제 값으로 바꾼다.
+
+## 2차 계획(2026-12-16): 최신 커밋으로 0.4.0 다시 빌드·공개 릴리스·서버 반영
+
+사용자 요청: "미커밋푸시 포함하여 모두 최신버전으로 맞춰서 릴리즈 진행하자". 사용자 결정(질문 창): 버전 0.4.0 유지, 서버 반영까지 진행.
+
+### 0. 기준
+- [확인] 작업 폴더·다른 worktree에 미커밋 변경 없음. `origin/hejo/v1` = 로컬 `hejo/v1` = `ad6e2f3`(미푸시 0). `origin/finance-agent-turn`·`hejo/finance-accounts`·`hejo/natural-control-b8cd99c3` 모두 `hejo/v1`의 조상.
+- [확인] `origin/main` = `b55da22`(1차 릴리스 문서)이고 `hejo/v1`의 조상. GitHub 릴리스는 0.3.0이 마지막이며 `v0.4.0` 태그·릴리스 없음. 1차 빌드 `dist/HEJO-0.4.0-202612151242.zip`은 공개되지 않았다.
+- 추가 반영분: `b55da22..ad6e2f3` 15커밋(헤드 에이전트·헤드 기억·고용 템플릿 V7.5, 관제실 V7.6, 관련 수정, 작업 기록 문서).
+
+### 1. 수락 기준
+- AC2.1 릴리스 노트에 V7.5·V7.6 사용자 변경이 들어가고, 검증 수치·빌드 번호가 실제 값이다.
+- AC2.2 T1~T5(1차 8절과 같은 명령) 통과. HejoApp의 알려진 시간 민감 시험은 1차처럼 단독 재실행으로 판정하고 기록한다.
+- AC2.3 릴리스 커밋 M(노트·기록 커밋)을 `hejo/v1`과 `main`(빨리 감기)에 푸시. 푸시는 사용자 승인 화면으로만 한다. 승인 뒤 `ls-remote`로 둘 다 M 확인.
+- AC2.4 `HEJO_VERSION=0.4.0 HEJO_SIGNING_IDENTITY="HEJO Local Signing" bash scripts/package/make-zip.sh`: `서명: 고정 인증서`, `codesign --verify --strict` 0, `HejoBuildCommit` = M 짧은 해시, `shasum -a 256 -c` 0.
+- AC2.5 실행 직전 질문 창 확인 뒤 `gh release create v0.4.0 --target M` (노트 + zip + sha256). `gh release view v0.4.0` 자산 2개.
+- AC2.6 서버 반영(사용자 승인): `bash scripts/hermes/install.sh M` → `bash scripts/hermes/service.sh restart` → `bash scripts/package/publish-app.sh --zip <zip>` 종료 0("같은 커밋" 한 줄). 실패하면 README 2절 사유표의 조치만 하고, 우회 옵션(`--force`·`--allow-adhoc`)은 쓰지 않는다.
+
+### 2. 갈래
+- NOTES: `docs/changes/release-v0.4.0/release-notes.md`만 고친다. `b55da22..ad6e2f3`의 사용자 관점 변경(헤드 에이전트·헤드 기억·고용 템플릿, 관제실 칸·관제 기록부·관제실 설정, 헤드 해제 뒤 읽기 전용, 수정 사항)을 기존 형식에 맞춰 쉬운 한국어로 더한다. 수치·빌드는 자리표시.
+- 이 대화: 시험, 기록, 커밋, 빌드, 릴리스, 서버 반영.
+
+### 3. 위험·롤백
+- 공개 릴리스·서버 게시는 되돌리기 어렵다. 릴리스는 질문 창 확인 뒤, 게시는 같은 커밋 확인을 통과할 때만 한다.
+- 서비스 재시작 동안 HEJO 연결이 잠깐 끊긴다(사용자 승인 범위).
+- 롤백: 게시 전 실패면 아무것도 바꾸지 않는다. 설치 뒤 문제면 `install.sh <이전 커밋>` → 재시작. 릴리스 삭제는 사용자 결정.
+
+### 2차 실행 기록(2026-12-16)
+- NOTES 갈래: `b55da22..ad6e2f3`의 사용자 변경(헤드 에이전트·헤드 기억·직원별 관리·고용 템플릿·관제실·관제 기록부·관제실 설정, 헤드 해제 뒤 읽기 전용 등)을 노트에 더함. 빌드 번호 `{{BUILD}}`는 1차처럼 GitHub 릴리스 본문을 만들 때 실제 값으로 바꾼다.
+- 시험(기준 `ad6e2f3` + 이 문서·노트 변경, 코드 변경 없음, 로그는 저장소 밖 임시 폴더): T1 `check-private.sh` 0, `--self-test` 0. T2 `check-examples.py` 329개 통과. T3 플러그인 2625 passed·2 skipped. T4 HejoCore 263 통과. T5 HejoApp 1467개 통과(알려진 이슈 표시 2건, 실패 0). 세 묶음은 차례로 돌려 1차의 동시 실행 부하 간헐 실패를 피했다.
+- `--history`와 빌드·서명(AC2.4)은 릴리스 커밋 M 뒤에 실행한다.
