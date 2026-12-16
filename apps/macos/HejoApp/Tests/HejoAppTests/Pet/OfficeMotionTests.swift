@@ -84,16 +84,74 @@ import Testing
                 == OfficeFrame(motion: .sleep, index: 1))
     }
 
-    // 규칙: 포인터가 움직이면 졸기에서 깨어 쉬기로 돌아가고(포인터 쪽을 본다), 다시 180초를 센다.
+    // 규칙: 포인터가 움직이면 졸기에서 깨어 쉬기로 돌아가고(멀리서 깨우면 따라보지는 않는다), 다시 180초를 센다.
     @Test func pointerMoveWakesFromSleep() {
         var playback = OfficePlayback()
         _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: 500, y: 500), box: box, reduceMotion: false)
         #expect(playback.update(now: 200, signals: signals(), pointer: CGPoint(x: 500, y: 500), box: box, reduceMotion: false).motion == .sleep)
         let woke = playback.update(now: 201, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
         #expect(woke.motion == .look)
-        #expect(woke.gazing)
+        #expect(!woke.gazing)
         #expect(playback.update(now: 380, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false).motion == .look)
         #expect(playback.update(now: 381, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false).motion == .sleep)
+        // 칸 근처 범위 안에서 움직여 깨우면 깨면서 포인터 쪽을 본다.
+        var near = OfficePlayback()
+        let start = CGPoint(x: box.maxX + 10, y: box.midY + 30)
+        let moved = CGPoint(x: box.maxX + 10, y: box.midY - 30)
+        _ = near.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
+        #expect(near.update(now: 200, signals: signals(), pointer: start, box: box, reduceMotion: false).motion == .sleep)
+        let nearWoke = near.update(now: 201, signals: signals(), pointer: moved, box: box, reduceMotion: false)
+        #expect(nearWoke.motion == .look && nearWoke.gazing)
+        #expect(nearWoke.index == OfficeLayout.gazeFrame(pointer: moved, box: box))
+    }
+
+    // 규칙: 따라보기 범위는 칸보다 사방 24pt 넓다. 경계선 위는 범위 안, 24.5pt는 범위 밖이다.
+    @Test func gazeRegionIncludesMargin() {
+        let region = OfficeLayout.gazeRegion(inBox: box)
+        #expect(region == CGRect(x: 76, y: 176, width: 264, height: 186))
+        // 칸 안.
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.midY), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX, y: box.minY), box: box))
+        // 사방 24pt 경계.
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 24, y: box.midY), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24, y: box.midY), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 24), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 24), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24, y: box.maxY + 24), box: box))
+        // 24.5pt는 범위 밖.
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 24.5, y: box.midY), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24.5, y: box.midY), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 24.5), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 24.5), box: box))
+    }
+
+    // 규칙: 칸 밖이어도 범위 안에서 움직이면 따라보고, 범위 밖에서 움직이면 따라보지 않는다.
+    @Test func gazeFollowsNearBox() {
+        var near = OfficePlayback()
+        let start = CGPoint(x: box.maxX + 10, y: box.midY + 30)
+        let moved = CGPoint(x: box.maxX + 10, y: box.midY - 30)
+        _ = near.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
+        let following = near.update(now: 1, signals: signals(), pointer: moved, box: box, reduceMotion: false)
+        #expect(following.gazing && following.motion == .look)
+        #expect(following.index == OfficeLayout.gazeFrame(pointer: moved, box: box))
+
+        var far = OfficePlayback()
+        _ = far.update(now: 0, signals: signals(), pointer: CGPoint(x: 500, y: 500), box: box, reduceMotion: false)
+        let ignored = far.update(now: 1, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
+        #expect(!ignored.gazing && ignored.index == OfficeMotion.look.frame(at: 1))
+    }
+
+    // 규칙: 따라보던 중 포인터가 범위 밖으로 나가면 2.5초를 기다리지 않고 같은 갱신에서 바로 타임라인 컷으로 돌아간다.
+    @Test func gazeStopsWhenPointerLeaves() {
+        var playback = OfficePlayback()
+        let anchor = OfficeLayout.gazeAnchor(inBox: box)
+        _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
+        #expect(playback.update(now: 1, signals: signals(), pointer: CGPoint(x: anchor.x + 80, y: anchor.y), box: box, reduceMotion: false).gazing)
+        let left = playback.update(now: 1.5, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false)
+        #expect(!left.gazing)
+        #expect(left == OfficeFrame(motion: .look, index: OfficeMotion.look.frame(at: 1.5)))
+        // 범위 밖에 머무는 동안에도 따라보지 않는다.
+        #expect(!playback.update(now: 2, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false).gazing)
     }
 
     // 규칙: 신호가 바뀌면(쉬기로 남더라도) 조용함이 깨진다. 작업 중에는 졸지 않는다.

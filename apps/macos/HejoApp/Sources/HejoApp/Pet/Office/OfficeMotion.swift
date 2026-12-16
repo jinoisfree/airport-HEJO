@@ -5,7 +5,7 @@ import Foundation
 
 /// 관제실 그림의 동작 다섯 가지. 그림 이름은 `<rawValue>-NN`(NN은 01부터).
 enum OfficeMotion: String, CaseIterable, Sendable {
-    /// 쉬기(둘러보기). 포인터가 움직이면 방향 컷으로 포인터를 본다.
+    /// 쉬기(둘러보기). 포인터가 칸 근처(사방 24pt)에서 움직일 때만 방향 컷으로 포인터를 본다.
     case look
     /// 작업 중(직원이 BOARDING).
     case work
@@ -98,6 +98,20 @@ enum OfficeLayout {
     static let gazeDeadZone: CGFloat = 6
     /// 방향 컷 수(0이 위쪽, 시계 방향으로 22.5도씩).
     static let gazeDirections = 16
+    /// 따라보기 범위의 여백. 칸보다 사방 이만큼 넓은 범위 안의 포인터만 따라본다.
+    static let gazeMargin: CGFloat = 24
+
+    /// 따라보기 범위(칸을 사방 `gazeMargin`만큼 넓힌 사각형). 칸이 216×138이면 264×186이다.
+    static func gazeRegion(inBox box: CGRect) -> CGRect {
+        box.insetBy(dx: -gazeMargin, dy: -gazeMargin)
+    }
+
+    /// 포인터가 따라보기 범위 안인지. 경계선 위도 범위 안으로 친다.
+    static func isInGazeRegion(pointer: CGPoint, box: CGRect) -> Bool {
+        let region = gazeRegion(inBox: box)
+        return pointer.x >= region.minX && pointer.x <= region.maxX
+            && pointer.y >= region.minY && pointer.y <= region.maxY
+    }
 
     /// 칸 안에서 그림이 놓이는 사각형(y가 위로 커지는 좌표: 화면 좌표·AppKit). 아래쪽이 칸 아래쪽에 붙는다.
     static func imageRect(inBox box: CGRect) -> CGRect {
@@ -133,7 +147,8 @@ enum OfficeLayout {
 /// 관제실 펫의 재생 상태. 화면이 그릴 때마다 지금 시각·신호·포인터를 넣으면 그릴 컷을 돌려준다.
 /// - 기본 동작은 `OfficeMotion.base(for:)`, 동작이 바뀌면 타임라인을 처음부터 시작한다.
 /// - 쉬기 상태가 180초(`PetDoze.delay`) 조용하면(포인터 움직임·신호 변화 없음) 졸고, 포인터가 움직이거나 신호가 바뀌면 깬다.
-/// - 쉬기에서 포인터가 최근 2.5초 안에 움직였으면 타임라인 대신 포인터 쪽 방향 컷을 쓴다.
+/// - 쉬기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 타임라인 대신 포인터 쪽 방향 컷을 쓴다.
+/// - 포인터가 칸 근처 범위(`OfficeLayout.gazeRegion`)를 벗어나면 2.5초를 기다리지 않고 따라보기를 즉시 해제한다.
 /// - 동작 줄이기면 각 동작의 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
 struct OfficePlayback {
     static let dozeDelay: TimeInterval = PetDoze.delay
@@ -161,8 +176,11 @@ struct OfficePlayback {
         if let newPointer {
             pointerMoved = pointer != nil && pointer != newPointer
             pointer = newPointer
-            // 기준점 6pt 안의 움직임은 깨우기만 하고 시선은 그대로 둔다(시안과 같다).
-            if pointerMoved, let box, let frame = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
+            // 칸 근처 범위 밖이면 시선을 바로 해제한다(깨우기 판정은 화면 전체 기준이라 멀리서 움직이면 깨기만 한다).
+            // 범위 안이라도 기준점 6pt 안의 움직임은 깨우기만 하고 시선은 그대로 둔다(시안과 같다).
+            if let box, !OfficeLayout.isInGazeRegion(pointer: newPointer, box: box) {
+                gaze = nil
+            } else if pointerMoved, let box, let frame = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
                 gaze = (frame, now)
             }
         }
