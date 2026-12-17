@@ -130,16 +130,32 @@ enum OfficeLayout {
     static var aspectRatio: CGFloat { sourceSize.width / sourceSize.height }
     /// 시선 기준점(그림 폭 30%, 그림 높이 62% — 위에서부터). 시안 HTML과 같다.
     static let gazeAnchorUnit = CGPoint(x: 0.30, y: 0.62)
-    /// 기준점에서 이 거리 안의 포인터는 무시한다.
-    static let gazeDeadZone: CGFloat = 6
+    /// 기준점에서 이 거리 안의 포인터는 무시한다(방향 경계에서 컷이 떨리지 않게 넉넉히 둔다).
+    static let gazeDeadZone: CGFloat = 16
     /// 방향 컷 수(0이 위쪽, 시계 방향으로 11.25도씩. 8이 오른쪽, 16이 아래, 24가 왼쪽).
     static let gazeDirections = 32
-    /// 따라보기 범위의 여백. 칸보다 사방 이만큼 넓은 범위 안의 포인터만 따라본다.
+    /// 따라보기 범위의 여백. 칸을 사방 이만큼 넓힌 사각형이 범위의 바탕이다.
     static let gazeMargin: CGFloat = 24
+    /// 따라보기 범위의 배율. 여백을 더한 사각형을 칸 중심 기준으로 이만큼 키운다.
+    static let gazeRegionScale: CGFloat = 1.5
+    /// 고양이가 등을 돌린 방향 컷(0부터 센 8~13번, `look-09`~`look-14`). 따라보기에서는 보이지 않는다.
+    static let hiddenGazeDirections: ClosedRange<Int> = 8...13
 
-    /// 따라보기 범위(칸을 사방 `gazeMargin`만큼 넓힌 사각형). 칸이 216×138이면 264×186이다.
+    /// 따라보기 범위. 칸을 사방 `gazeMargin`만큼 넓힌 사각형을 칸 중심 기준으로 `gazeRegionScale`배 키운다.
+    /// 칸이 216×138이면 264×186의 1.5배인 396×279다(칸에서 가로 사방 90pt, 세로 사방 70.5pt).
     static func gazeRegion(inBox box: CGRect) -> CGRect {
-        box.insetBy(dx: -gazeMargin, dy: -gazeMargin)
+        let base = box.insetBy(dx: -gazeMargin, dy: -gazeMargin)
+        return base.insetBy(dx: -base.width * (gazeRegionScale - 1) / 2,
+                            dy: -base.height * (gazeRegionScale - 1) / 2)
+    }
+
+    /// 실제로 보일 방향 컷. 등 돌린 컷(8~13)은 가까운 옆 컷으로 바꾼다(8·9·10 → 7, 11·12·13 → 14). 나머지는 그대로다.
+    static func visibleGazeDirection(_ direction: Int) -> Int {
+        switch direction {
+        case 8...10: return 7
+        case 11...13: return 14
+        default: return direction
+        }
     }
 
     /// 포인터가 따라보기 범위 안인지. 경계선 위도 범위 안으로 친다.
@@ -164,16 +180,28 @@ enum OfficeLayout {
                        y: image.maxY - image.height * gazeAnchorUnit.y)
     }
 
-    /// 방향 컷. `dx`는 오른쪽 +, `dy`는 화면 아래쪽 +(시안 HTML의 좌표). 기준점에서 6pt 안이면 `nil`.
-    static func gazeFrame(dx: CGFloat, dy: CGFloat) -> Int? {
+    /// 포인터 쪽 각도(도, 0 이상 360 미만). 0이 위쪽이고 시계 방향이다. `dx`는 오른쪽 +, `dy`는 화면 아래쪽 +
+    /// (시안 HTML의 좌표). 기준점에서 `gazeDeadZone`(16pt) 안이면 `nil`.
+    static func gazeAngle(dx: CGFloat, dy: CGFloat) -> Double? {
         guard dx.isFinite, dy.isFinite, hypot(dx, dy) >= gazeDeadZone else { return nil }
-        var degrees = atan2(Double(dx), Double(-dy)) * 180 / .pi
-        degrees = (degrees + 360).truncatingRemainder(dividingBy: 360)
+        let degrees = atan2(Double(dx), Double(-dy)) * 180 / .pi
+        return (degrees + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// 원래 방향 컷(32방향, 등 돌린 8~13번도 그대로 나온다). `gazeAngle`과 같은 좌표이고 무시 범위 안이면 `nil`.
+    static func gazeFrame(dx: CGFloat, dy: CGFloat) -> Int? {
+        guard let degrees = gazeAngle(dx: dx, dy: dy) else { return nil }
         let step = 360 / Double(gazeDirections)
         return Int((degrees / step).rounded(.toNearestOrAwayFromZero)) % gazeDirections
     }
 
-    /// 화면 좌표(y 위로 +)의 포인터와 칸 사각형으로 방향 컷을 구한다.
+    /// 화면 좌표(y 위로 +)의 포인터와 칸 사각형으로 기준점에서 본 포인터 각도를 구한다.
+    static func gazeAngle(pointer: CGPoint, box: CGRect) -> Double? {
+        let anchor = gazeAnchor(inBox: box)
+        return gazeAngle(dx: pointer.x - anchor.x, dy: anchor.y - pointer.y)
+    }
+
+    /// 화면 좌표(y 위로 +)의 포인터와 칸 사각형으로 원래 방향 컷을 구한다.
     static func gazeFrame(pointer: CGPoint, box: CGRect) -> Int? {
         let anchor = gazeAnchor(inBox: box)
         return gazeFrame(dx: pointer.x - anchor.x, dy: anchor.y - pointer.y)
@@ -389,49 +417,92 @@ struct OfficeIdle {
 /// - 조용한 시간: 포인터 움직임(화면 어디든)·신호 변화가 없는 시간(`quietSince`부터). 작업·안경 동안에도 매번 새로 센다.
 ///   평소 모습의 행동 비율에만 쓴다(오래 조용해도 계속 졸지 않는다).
 /// - 따라보기: 쉬기·허락 대기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 평소 모습 대신 look 그림의
-///   방향 컷을 쓴다. 따라보기를 시작하면 표시 방향은 16번(아래, 휴대폰 보는 방향)에서 시작해 0.05초마다 목표 쪽으로
-///   한 칸씩, 32방향 원에서 가까운 쪽으로 돈다(정반대 16칸이면 시계 방향). 목표가 바뀌면 지금 표시 방향에서 이어서 돈다.
-///   따라보기가 끝나면 평소 모습을 바로 이어 간다(따라보는 동안에도 시간은 흐른다).
+///   방향 컷을 쓴다. 등 돌린 컷(8~13)은 보이지 않고 옆 컷(7·14)으로 바꿔 보인다(`OfficeLayout.visibleGazeDirection`).
+///   - 따라보기를 시작하면 바로 포인터 쪽 표시 방향 컷을 보인다(중간 컷을 거쳐 돌지 않는다).
+///   - 따라보는 중 포인터가 움직이면 각도가 원래 목표 방향(`rawTarget`)에서 0.75칸(8.4375도)을 넘게 벗어날 때만
+///     목표를 바꾼다(방향 경계에서 컷이 떨리지 않게). 기준점 16pt 안의 움직임은 시선을 건드리지 않는다.
+///   - 목표가 바뀌면 지금 표시 방향에서 0.08초마다 한 칸씩 돈다. 등 돌린 컷을 뺀 26칸 원(0…7, 14…31, 7과 14가 이웃)에서
+///     가까운 쪽으로 돌고, 정반대(13칸)면 시계 방향(번호가 커지는 쪽)이다. 표시 방향은 8~13이 되지 않는다.
+///   - 따라보기가 끝나면 평소 모습을 바로 이어 간다(따라보는 동안에도 시간은 흐른다).
 /// - 포인터가 칸 근처 범위(`OfficeLayout.gazeRegion`)를 벗어나면 2.5초를 기다리지 않고 따라보기를 즉시 해제한다.
 /// - 동작 줄이기면 쉬기·허락 대기는 휴대폰 그림 첫 컷 하나(`picture: .phone`, index 0, `motion`은 `.look`·`.phone`),
 ///   작업·안경은 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
 struct OfficePlayback {
     static let gazeHold: TimeInterval = 2.5
     /// 따라보기에서 고개를 한 칸 돌리는 간격(초).
-    static let gazeStep: TimeInterval = 0.05
-    /// 따라보기를 시작할 때의 표시 방향(16번 컷, 아래 — 휴대폰 보는 방향).
-    static let gazeStartDirection = 16
+    static let gazeStep: TimeInterval = 0.08
+    /// 따라보는 중 목표를 바꾸는 여유(칸 단위). 각도가 원래 목표 방향에서 이만큼을 넘게 벗어나야 목표를 바꾼다.
+    static let gazeHysteresis: Double = 0.75
 
-    /// 따라보기 상태. `target`은 포인터 쪽 방향 컷, `shown`은 지금 보이는 방향 컷이다.
+    /// 따라보기 상태. `rawTarget`은 포인터 쪽 원래 방향 컷(32방향), `target`은 그 표시 방향 컷,
+    /// `shown`은 지금 보이는 방향 컷이다(`target`·`shown`은 8~13이 되지 않는다).
     private struct Gaze {
-        var target: Int
+        var rawTarget: Int
         /// 마지막으로 범위 안에서 포인터가 움직인 시각(2.5초 유지 기준).
         var movedAt: TimeInterval
         var shown: Int
         /// 다음 한 칸을 세기 시작하는 시각(목표에 닿아 있으면 마지막으로 확인한 시각).
         var clock: TimeInterval
 
-        /// `now`까지 0.05초마다 한 칸씩 목표 쪽으로 돈다.
+        var target: Int { OfficeLayout.visibleGazeDirection(rawTarget) }
+
+        /// 새로 따라보기 시작. 바로 표시 목표 방향을 보인다.
+        init(rawTarget: Int, now: TimeInterval) {
+            self.rawTarget = rawTarget
+            movedAt = now
+            shown = OfficeLayout.visibleGazeDirection(rawTarget)
+            clock = now
+        }
+
+        /// 등 돌린 컷을 뺀 26칸 원의 칸 수.
+        private static var ringCount: Int {
+            OfficeLayout.gazeDirections - OfficeLayout.hiddenGazeDirections.count
+        }
+
+        /// 표시 방향 컷 → 26칸 원의 자리(0…7은 그대로, 14…31은 8…25).
+        private static func ringPosition(_ direction: Int) -> Int {
+            let hidden = OfficeLayout.hiddenGazeDirections
+            return direction < hidden.lowerBound ? direction : direction - hidden.count
+        }
+
+        /// 26칸 원의 자리 → 표시 방향 컷.
+        private static func direction(atRing position: Int) -> Int {
+            let hidden = OfficeLayout.hiddenGazeDirections
+            return position < hidden.lowerBound ? position : position + hidden.count
+        }
+
+        /// `now`까지 0.08초마다 한 칸씩 26칸 원에서 목표 쪽으로 돈다.
         mutating func turn(to now: TimeInterval) {
             guard now.isFinite, now > clock else { return }
-            let count = OfficeLayout.gazeDirections
-            let clockwise = ((target - shown) % count + count) % count
+            let count = Self.ringCount
+            let from = Self.ringPosition(shown)
+            let clockwise = ((Self.ringPosition(target) - from) % count + count) % count
             guard clockwise != 0 else {
                 clock = now
                 return
             }
+            // 정반대(13칸)면 시계 방향(번호가 커지는 쪽)이다.
             let forward = clockwise <= count / 2
             let distance = forward ? clockwise : count - clockwise
-            // 0.2초가 3.999…칸으로 읽혀 한 칸 덜 돌지 않게 아주 작은 여유를 둔다.
+            // 0.24초가 2.999…칸으로 읽혀 한 칸 덜 돌지 않게 아주 작은 여유를 둔다.
             let steps = Int(((now - clock) / OfficePlayback.gazeStep + 1e-6).rounded(.down))
             guard steps > 0 else { return }
             if steps >= distance {
                 shown = target
                 clock = now
             } else {
-                shown = ((shown + (forward ? steps : -steps)) % count + count) % count
+                let position = ((from + (forward ? steps : -steps)) % count + count) % count
+                shown = Self.direction(atRing: position)
                 clock += TimeInterval(steps) * OfficePlayback.gazeStep
             }
+        }
+
+        /// 포인터 각도가 원래 목표 방향에서 `gazeHysteresis`칸을 넘게 벗어났는지(원형 차이).
+        func isBeyondHysteresis(angle: Double) -> Bool {
+            let step = 360 / Double(OfficeLayout.gazeDirections)
+            var difference = abs(angle - Double(rawTarget) * step).truncatingRemainder(dividingBy: 360)
+            difference = min(difference, 360 - difference)
+            return difference > OfficePlayback.gazeHysteresis * step
         }
     }
 
@@ -466,18 +537,20 @@ struct OfficePlayback {
             pointerMoved = pointer != nil && pointer != newPointer
             pointer = newPointer
             // 칸 근처 범위 밖이면 시선을 바로 해제한다(조용함 판정은 화면 전체 기준이라 멀리서 움직이면 조용함만 깬다).
-            // 범위 안이라도 기준점 6pt 안의 움직임은 조용함만 깨고 시선은 그대로 둔다(시안과 같다).
+            // 범위 안이라도 기준점 16pt 안의 움직임은 조용함만 깨고 시선은 그대로 둔다.
             if let box, !OfficeLayout.isInGazeRegion(pointer: newPointer, box: box) {
                 gaze = nil
-            } else if pointerMoved, let box, let target = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
+            } else if pointerMoved, let box,
+                      let angle = OfficeLayout.gazeAngle(pointer: newPointer, box: box),
+                      let rawTarget = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
                 if var current = gaze, now - current.movedAt < Self.gazeHold {
-                    // 따라보는 중이면 지금 표시 방향까지 돌린 뒤 새 목표로 이어서 돈다.
+                    // 따라보는 중이면 지금 표시 방향까지 돌린 뒤, 여유를 넘게 벗어났을 때만 새 목표로 이어서 돈다.
                     current.turn(to: now)
-                    current.target = target
                     current.movedAt = now
+                    if current.isBeyondHysteresis(angle: angle) { current.rawTarget = rawTarget }
                     gaze = current
                 } else {
-                    gaze = Gaze(target: target, movedAt: now, shown: Self.gazeStartDirection, clock: now)
+                    gaze = Gaze(rawTarget: rawTarget, now: now)
                 }
             }
         }

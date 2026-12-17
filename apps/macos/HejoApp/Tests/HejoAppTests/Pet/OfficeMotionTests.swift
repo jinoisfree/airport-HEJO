@@ -268,37 +268,45 @@ import Testing
         #expect(kinds([0.9, 0.1, 0.8]) == [.scrollHeart, .scrollMusic, .scrollMusic])
     }
 
-    // 규칙: 따라보기 범위는 칸보다 사방 24pt 넓다. 경계선 위는 범위 안, 24.5pt는 범위 밖이다.
+    // 규칙(AC1): 따라보기 범위는 칸을 사방 24pt 넓힌 사각형(264×186)을 칸 중심 기준으로 1.5배 키운 396×279다
+    // (칸에서 가로 사방 90pt, 세로 사방 70.5pt). 경계선 위는 범위 안, 경계 바깥은 범위 밖이다.
     @Test func gazeRegionIncludesMargin() {
+        #expect(OfficeLayout.gazeMargin == 24 && OfficeLayout.gazeRegionScale == 1.5)
         let region = OfficeLayout.gazeRegion(inBox: box)
-        #expect(region == CGRect(x: 76, y: 176, width: 264, height: 186))
+        #expect(region == CGRect(x: 10, y: 129.5, width: 396, height: 279))
+        #expect(region.midX == box.midX && region.midY == box.midY)
         // 칸 안.
         #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.midY), box: box))
         #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX, y: box.minY), box: box))
-        // 사방 24pt 경계.
+        // 옛 범위 경계(사방 24pt)와 그 바깥 +30pt 지점은 이제 범위 안이다.
         #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 24, y: box.midY), box: box))
-        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24, y: box.midY), box: box))
-        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 24), box: box))
-        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 24), box: box))
         #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24, y: box.maxY + 24), box: box))
-        // 24.5pt는 범위 밖.
-        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 24.5, y: box.midY), box: box))
-        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 24.5, y: box.midY), box: box))
-        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 24.5), box: box))
-        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 24.5), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 30, y: box.midY), box: box))
+        // 가로 사방 90pt, 세로 사방 70.5pt 경계.
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 90, y: box.midY), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 90, y: box.midY), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 70.5), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 70.5), box: box))
+        #expect(OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 90, y: box.maxY + 70.5), box: box))
+        // 가로 90.5pt, 세로 71pt는 범위 밖.
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.minX - 90.5, y: box.midY), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.maxX + 90.5, y: box.midY), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.minY - 71), box: box))
+        #expect(!OfficeLayout.isInGazeRegion(pointer: CGPoint(x: box.midX, y: box.maxY + 71), box: box))
     }
 
-    // 규칙: 칸 밖이어도 범위 안에서 움직이면 따라보고(16번에서 시작해 목표까지 돈다), 범위 밖에서 움직이면 따라보지 않는다.
+    // 규칙: 칸 밖이어도 범위 안에서 움직이면 따라보고(바로 표시 목표 방향), 범위 밖에서 움직이면 따라보지 않는다.
     @Test func gazeFollowsNearBox() {
         var near = OfficePlayback()
         let start = CGPoint(x: box.maxX + 10, y: box.midY + 30)
         let moved = CGPoint(x: box.maxX + 10, y: box.midY - 30)
-        let target = OfficeLayout.gazeFrame(pointer: moved, box: box)
+        let target = OfficeLayout.gazeFrame(pointer: moved, box: box).map(OfficeLayout.visibleGazeDirection)
+        #expect(target != nil)
         _ = near.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         let following = near.update(now: 1, signals: signals(), pointer: moved, box: box, reduceMotion: false)
         #expect(following.gazing && following.motion == .look && following.picture == .look)
-        #expect(following.index == 16)
-        // 16칸 넘게 돌 시간(0.8초)이 지나면 목표 방향이다.
+        #expect(following.index == target)
+        // 시간이 지나도 같은 표시 방향이다.
         #expect(near.update(now: 1.85, signals: signals(), pointer: moved, box: box, reduceMotion: false).index == target)
 
         // 범위 밖 움직임은 따라보지 않고 쉬기 무작위 행동(1초는 휴대폰 컷 2, 0.94~1.16초)을 그대로 보인다.
@@ -315,24 +323,32 @@ import Testing
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
         _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
         #expect(playback.update(now: 1, signals: signals(), pointer: CGPoint(x: anchor.x + 80, y: anchor.y), box: box, reduceMotion: false).gazing)
-        let left = playback.update(now: 1.5, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false)
+        let left = playback.update(now: 1.5, signals: signals(), pointer: CGPoint(x: box.maxX + 100, y: anchor.y), box: box, reduceMotion: false)
         #expect(!left.gazing)
         #expect(left == idlePhone(6))
         // 범위 밖에 머무는 동안에도 따라보지 않는다.
-        #expect(!playback.update(now: 2, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false).gazing)
+        #expect(!playback.update(now: 2, signals: signals(), pointer: CGPoint(x: box.maxX + 100, y: anchor.y), box: box, reduceMotion: false).gazing)
     }
 
-    // 규칙(8차): 방향 컷은 32개, 0이 위쪽, 시계 방향 11.25도씩(dy는 화면 아래 +). 8 오른쪽, 16 아래, 24 왼쪽. 6pt 안은 무시한다.
+    // 규칙(8차·AC2): 방향 컷은 32개, 0이 위쪽, 시계 방향 11.25도씩(dy는 화면 아래 +). 8 오른쪽, 16 아래, 24 왼쪽.
+    // `gazeFrame`은 원래 번호(등 돌린 8~13도 그대로)를 돌려준다. 16pt 안은 무시한다.
     @Test func gazeDirectionBoundaries() {
         #expect(OfficeLayout.gazeDirections == 32)
-        #expect(OfficeLayout.gazeFrame(dx: 0, dy: -10) == 0)
-        #expect(OfficeLayout.gazeFrame(dx: 10, dy: 0) == 8)
-        #expect(OfficeLayout.gazeFrame(dx: 0, dy: 10) == 16)
-        #expect(OfficeLayout.gazeFrame(dx: -10, dy: 0) == 24)
-        #expect(OfficeLayout.gazeFrame(dx: 10, dy: -10) == 4)
-        #expect(OfficeLayout.gazeFrame(dx: 10, dy: 10) == 12)
-        #expect(OfficeLayout.gazeFrame(dx: -10, dy: 10) == 20)
-        #expect(OfficeLayout.gazeFrame(dx: -10, dy: -10) == 28)
+        #expect(OfficeLayout.gazeFrame(dx: 0, dy: -100) == 0)
+        #expect(OfficeLayout.gazeFrame(dx: 100, dy: 0) == 8)
+        #expect(OfficeLayout.gazeFrame(dx: 0, dy: 100) == 16)
+        #expect(OfficeLayout.gazeFrame(dx: -100, dy: 0) == 24)
+        #expect(OfficeLayout.gazeFrame(dx: 100, dy: -100) == 4)
+        #expect(OfficeLayout.gazeFrame(dx: 100, dy: 100) == 12)
+        #expect(OfficeLayout.gazeFrame(dx: -100, dy: 100) == 20)
+        #expect(OfficeLayout.gazeFrame(dx: -100, dy: -100) == 28)
+        // 각도: 0 이상 360 미만, 0이 위쪽, 시계 방향.
+        func near(_ value: Double?, _ expected: Double) -> Bool { value.map { abs($0 - expected) < 1e-9 } ?? false }
+        #expect(near(OfficeLayout.gazeAngle(dx: 0, dy: -100), 0))
+        #expect(near(OfficeLayout.gazeAngle(dx: 100, dy: 0), 90))
+        #expect(near(OfficeLayout.gazeAngle(dx: 0, dy: 100), 180))
+        #expect(near(OfficeLayout.gazeAngle(dx: -100, dy: 0), 270))
+        #expect(near(OfficeLayout.gazeAngle(dx: -100, dy: -100), 315))
         // 5.625도(반 칸) 양쪽.
         func at(_ degrees: Double) -> Int? {
             let radians = degrees * .pi / 180
@@ -350,13 +366,30 @@ import Testing
         for direction in 0..<32 {
             #expect(at(Double(direction) * 11.25) == direction, "\(direction)")
         }
-        // 6pt 안은 무시, 6pt부터 쓴다.
-        #expect(OfficeLayout.gazeDeadZone == 6)
+        // 16pt 안은 무시, 16pt부터 쓴다.
+        #expect(OfficeLayout.gazeDeadZone == 16)
         #expect(OfficeLayout.gazeFrame(dx: 0, dy: 0) == nil)
-        #expect(OfficeLayout.gazeFrame(dx: 3, dy: 4) == nil)
-        #expect(OfficeLayout.gazeFrame(dx: 5.9, dy: 0) == nil)
-        #expect(OfficeLayout.gazeFrame(dx: 6, dy: 0) == 8)
-        #expect(OfficeLayout.gazeFrame(dx: 0, dy: 6) == 16)
+        #expect(OfficeLayout.gazeFrame(dx: 9, dy: 12) == nil)
+        #expect(OfficeLayout.gazeFrame(dx: 15.9, dy: 0) == nil)
+        #expect(OfficeLayout.gazeFrame(dx: 16, dy: 0) == 8)
+        #expect(OfficeLayout.gazeFrame(dx: 0, dy: 16) == 16)
+        #expect(OfficeLayout.gazeAngle(dx: 15.9, dy: 0) == nil)
+        #expect(near(OfficeLayout.gazeAngle(dx: 16, dy: 0), 90))
+    }
+
+    // 규칙(AC3): 등 돌린 컷(8~13)은 보이지 않는다. 8·9·10 → 7, 11·12·13 → 14, 나머지는 그대로다.
+    @Test func visibleGazeDirectionSkipsBackFrames() {
+        #expect(OfficeLayout.hiddenGazeDirections == 8...13)
+        for direction in 0..<32 {
+            let expected: Int
+            switch direction {
+            case 8, 9, 10: expected = 7
+            case 11, 12, 13: expected = 14
+            default: expected = direction
+            }
+            #expect(OfficeLayout.visibleGazeDirection(direction) == expected, "\(direction)")
+            #expect(!OfficeLayout.hiddenGazeDirections.contains(OfficeLayout.visibleGazeDirection(direction)), "\(direction)")
+        }
     }
 
     // 규칙: 기준점은 위쪽이 잘리기 전 원본 그림의 (폭 30%, 높이 62%) 지점이다. 그림은 폭에 맞추고 아래쪽에 붙는다.
@@ -378,72 +411,187 @@ import Testing
         #expect(OfficeLayout.gazeFrame(pointer: CGPoint(x: anchor.x + 3, y: anchor.y), box: box) == nil)
     }
 
-    /// 기준점에서 `direction` 방향(0 위, 시계 방향)으로 60pt 떨어진 화면 좌표(y 위로 +). 칸 근처 범위 안이다.
-    private func pointer(toward direction: Int) -> CGPoint {
+    /// 기준점에서 `degrees` 각도(0 위, 시계 방향)로 60pt 떨어진 화면 좌표(y 위로 +). 칸 근처 범위 안이다.
+    private func pointer(atDegrees degrees: Double) -> CGPoint {
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
-        let radians = Double(direction) * 11.25 * .pi / 180
+        let radians = degrees * .pi / 180
         return CGPoint(x: anchor.x + CGFloat(sin(radians) * 60), y: anchor.y + CGFloat(cos(radians) * 60))
     }
 
-    // 규칙(9차): 따라보기는 16번(아래)에서 시작해 0.05초마다 목표 쪽으로 한 칸씩, 32방향 원에서 가까운 쪽으로 돈다.
-    // 목표가 바뀌면 지금 표시 방향에서 이어서 돈다.
+    /// 기준점에서 `direction` 방향(원래 32방향 번호, 0 위, 시계 방향)으로 60pt 떨어진 화면 좌표(y 위로 +).
+    private func pointer(toward direction: Int) -> CGPoint {
+        pointer(atDegrees: Double(direction) * 11.25)
+    }
+
+    /// 따라보기 범위 밖의 포인터. 첫 갱신에 넣어 다음 갱신의 범위 안 포인터가 움직임으로 세어지게 한다.
+    private var outside: CGPoint { CGPoint(x: 500, y: 500) }
+
+    /// 쉬기의 따라보기 방향 컷.
+    private func look(_ index: Int) -> OfficeFrame { OfficeFrame(motion: .look, index: index, gazing: true) }
+
+    /// 범위 밖에서 시작해 `now`에 `direction` 쪽으로 움직여 따라보기를 시작한 재생 상태.
+    private func gazing(toward direction: Int, at now: TimeInterval = 1) -> OfficePlayback {
+        var playback = OfficePlayback(random: { 0.5 })
+        _ = playback.update(now: 0, signals: signals(), pointer: outside, box: box, reduceMotion: false)
+        _ = playback.update(now: now, signals: signals(), pointer: pointer(toward: direction), box: box, reduceMotion: false)
+        return playback
+    }
+
+    /// 쉬기 신호로 한 번 갱신한다.
+    private func step(_ playback: inout OfficePlayback, _ now: TimeInterval, _ pointer: CGPoint) -> OfficeFrame {
+        playback.update(now: now, signals: signals(), pointer: pointer, box: box, reduceMotion: false)
+    }
+
+    // 규칙(AC4): 따라보기의 첫 컷은 바로 표시 목표 방향이다(16번에서 돌지 않는다). hold가 끝난 뒤 다시 움직여도 같다.
+    @Test func gazeStartsAtVisibleTarget() {
+        for direction in 0..<32 {
+            #expect(OfficeLayout.gazeFrame(pointer: pointer(toward: direction), box: box) == direction, "\(direction)")
+            var playback = OfficePlayback(random: { 0.5 })
+            _ = step(&playback, 0, outside)
+            #expect(step(&playback, 1, pointer(toward: direction)) == look(OfficeLayout.visibleGazeDirection(direction)), "\(direction)")
+            // 1초 + 2.5초에 끝난 뒤 반대쪽으로 움직이면 그 표시 방향에서 바로 시작한다.
+            #expect(!step(&playback, 3.5, pointer(toward: direction)).gazing, "\(direction)")
+            let other = (direction + 16) % 32
+            #expect(step(&playback, 4, pointer(toward: other)) == look(OfficeLayout.visibleGazeDirection(other)), "\(direction)")
+        }
+    }
+
+    // 규칙(AC5): 표시 7 → 14, 14 → 7은 한 칸(0.08초)에 넘어간다. 모든 (시작 표시, 원래 목표) 조합에서 회전 중 0.01초 간격의
+    // 표시 컷은 8~13에 들어가지 않고, 26칸 원의 이웃 칸으로만 움직여 표시 목표에 닿는다.
+    @Test func gazeNeverShowsBackFrames() {
+        // 원래 10(표시 7) → 원래 11(표시 14): 0.08초에 한 칸.
+        var across = gazing(toward: 10)
+        #expect(step(&across, 1.2, pointer(toward: 10)) == look(7))
+        #expect(step(&across, 1.5, pointer(toward: 11)) == look(7))
+        #expect(step(&across, 1.579, pointer(toward: 11)) == look(7))
+        #expect(step(&across, 1.58, pointer(toward: 11)) == look(14))
+        // 원래 9(표시 7)로 돌아오면 14 → 7도 한 칸.
+        #expect(step(&across, 2, pointer(toward: 9)) == look(14))
+        #expect(step(&across, 2.079, pointer(toward: 9)) == look(14))
+        #expect(step(&across, 2.08, pointer(toward: 9)) == look(7))
+
+        let ring = Array(0...7) + Array(14...31)
+        #expect(ring.count == 26)
+        for start in ring {
+            for raw in 0..<32 {
+                var playback = gazing(toward: start)
+                var previous = step(&playback, 1.5, pointer(toward: raw)).index
+                var ok = previous == start
+                for tick in 1...120 {
+                    let frame = step(&playback, 1.5 + Double(tick) * 0.01, pointer(toward: raw))
+                    guard frame.gazing, !OfficeLayout.hiddenGazeDirections.contains(frame.index),
+                          let from = ring.firstIndex(of: previous), let to = ring.firstIndex(of: frame.index) else {
+                        ok = false
+                        break
+                    }
+                    let moved = ((to - from) % 26 + 26) % 26
+                    if moved != 0 && moved != 1 && moved != 25 { ok = false }
+                    previous = frame.index
+                }
+                #expect(ok && previous == OfficeLayout.visibleGazeDirection(raw), "시작 \(start), 원래 목표 \(raw)")
+            }
+        }
+    }
+
+    // 규칙(AC6): 목표가 바뀌면 지금 표시 방향에서 0.08초마다 한 칸씩, 등 돌린 컷을 뺀 26칸 원(0…7, 14…31)에서
+    // 가까운 쪽으로 돈다(정반대 13칸이면 번호가 커지는 쪽). 띄엄띄엄 갱신해도 같고, 목표가 바뀌면 이어서 돈다.
     @Test func gazeTurnsOneStepAtATime() {
-        #expect(OfficePlayback.gazeStep == 0.05 && OfficePlayback.gazeStartDirection == 16)
-        for direction in [0, 2, 8, 20, 24, 30] {
+        #expect(OfficePlayback.gazeStep == 0.08)
+        for direction in [0, 1, 2, 16, 19, 20, 24, 30] {
             #expect(OfficeLayout.gazeFrame(pointer: pointer(toward: direction), box: box) == direction, "\(direction)")
         }
-        func look(_ index: Int) -> OfficeFrame { OfficeFrame(motion: .look, index: index, gazing: true) }
-        // 16 → 20: 시계 방향 4칸, 0.2초.
-        var playback = OfficePlayback(random: { 0.5 })
-        _ = playback.update(now: 0, signals: signals(), pointer: pointer(toward: 0), box: box, reduceMotion: false)
-        let toward20 = pointer(toward: 20)
-        #expect(playback.update(now: 1, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(16))
-        #expect(playback.update(now: 1.04, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(16))
-        #expect(playback.update(now: 1.05, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(17))
-        #expect(playback.update(now: 1.1, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(18))
-        #expect(playback.update(now: 1.15, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(19))
-        #expect(playback.update(now: 1.2, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(20))
-        #expect(playback.update(now: 1.5, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(20))
+        // 20 → 24: 시계 방향 4칸, 0.32초. 0.079초는 그대로다.
+        var playback = gazing(toward: 20)
+        #expect(step(&playback, 1.2, pointer(toward: 20)) == look(20))
+        let toward24 = pointer(toward: 24)
+        #expect(step(&playback, 1.5, toward24) == look(20))
+        #expect(step(&playback, 1.579, toward24) == look(20))
+        #expect(step(&playback, 1.58, toward24) == look(21))
+        #expect(step(&playback, 1.66, toward24) == look(22))
+        #expect(step(&playback, 1.74, toward24) == look(23))
+        #expect(step(&playback, 1.82, toward24) == look(24))
+        #expect(step(&playback, 2.2, toward24) == look(24))
         // 띄엄띄엄 갱신해도 같은 방향이다.
-        var sparse = OfficePlayback(random: { 0.5 })
-        _ = sparse.update(now: 0, signals: signals(), pointer: pointer(toward: 0), box: box, reduceMotion: false)
-        _ = sparse.update(now: 1, signals: signals(), pointer: toward20, box: box, reduceMotion: false)
-        #expect(sparse.update(now: 1.1, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(18))
-        #expect(sparse.update(now: 3, signals: signals(), pointer: toward20, box: box, reduceMotion: false) == look(20))
+        var sparse = gazing(toward: 20)
+        _ = step(&sparse, 1.5, toward24)
+        #expect(step(&sparse, 1.74, toward24) == look(23))
+        #expect(step(&sparse, 3, toward24) == look(24))
 
-        // 목표 변경: 1.1초에 18까지 돈 뒤 목표가 8로 바뀌면 18에서 반시계 방향으로 10칸(0.5초) 이어서 돈다.
-        var change = OfficePlayback(random: { 0.5 })
-        _ = change.update(now: 0, signals: signals(), pointer: pointer(toward: 0), box: box, reduceMotion: false)
-        _ = change.update(now: 1, signals: signals(), pointer: toward20, box: box, reduceMotion: false)
-        let toward8 = pointer(toward: 8)
-        #expect(change.update(now: 1.1, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(18))
-        #expect(change.update(now: 1.15, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(17))
-        #expect(change.update(now: 1.2, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(16))
-        #expect(change.update(now: 1.55, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(9))
-        #expect(change.update(now: 1.6, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(8))
+        // 목표 변경: 1.66초에 22까지 돈 뒤 목표가 16으로 바뀌면 22에서 번호가 작아지는 쪽으로 6칸(0.48초) 이어서 돈다.
+        var change = gazing(toward: 20)
+        _ = step(&change, 1.5, toward24)
+        let toward16 = pointer(toward: 16)
+        #expect(step(&change, 1.66, toward16) == look(22))
+        #expect(step(&change, 1.74, toward16) == look(21))
+        #expect(step(&change, 1.82, toward16) == look(20))
+        #expect(step(&change, 2.13, toward16) == look(17))
+        #expect(step(&change, 2.14, toward16) == look(16))
 
-        // 0/31 경계를 넘는 가까운 쪽: 16 → 0은 정반대(16칸)라 시계 방향, 0 → 30은 31을 거쳐 2칸, 30 → 2는 31·0·1을 거쳐 4칸.
-        var wrap = OfficePlayback(random: { 0.5 })
-        _ = wrap.update(now: 0, signals: signals(), pointer: pointer(toward: 16), box: box, reduceMotion: false)
-        let up = pointer(toward: 0)
-        #expect(wrap.update(now: 1, signals: signals(), pointer: up, box: box, reduceMotion: false) == look(16))
-        #expect(wrap.update(now: 1.05, signals: signals(), pointer: up, box: box, reduceMotion: false) == look(17))
-        #expect(wrap.update(now: 1.75, signals: signals(), pointer: up, box: box, reduceMotion: false) == look(31))
-        #expect(wrap.update(now: 1.8, signals: signals(), pointer: up, box: box, reduceMotion: false) == look(0))
+        // 정반대(26칸 원에서 13칸): 0 → 19는 번호가 커지는 쪽으로 7을 지나 14로 넘어간다.
+        var opposite = gazing(toward: 0)
+        let toward19 = pointer(toward: 19)
+        #expect(step(&opposite, 1.5, toward19) == look(0))
+        #expect(step(&opposite, 1.58, toward19) == look(1))
+        #expect(step(&opposite, 2.06, toward19) == look(7))
+        #expect(step(&opposite, 2.14, toward19) == look(14))
+        #expect(step(&opposite, 2.53, toward19) == look(18))
+        #expect(step(&opposite, 2.54, toward19) == look(19))
+        // 20 → 1도 정반대라 번호가 커지는 쪽으로 31·0을 지나 돈다.
+        var oppositeWrap = gazing(toward: 20)
+        let toward1 = pointer(toward: 1)
+        #expect(step(&oppositeWrap, 1.5, toward1) == look(20))
+        #expect(step(&oppositeWrap, 1.58, toward1) == look(21))
+        #expect(step(&oppositeWrap, 2.38, toward1) == look(31))
+        #expect(step(&oppositeWrap, 2.46, toward1) == look(0))
+        #expect(step(&oppositeWrap, 2.54, toward1) == look(1))
+
+        // 0/31 경계를 넘는 가까운 쪽: 2 → 30은 1·0·31을 거쳐 4칸.
+        var wrap = gazing(toward: 2)
         let toward30 = pointer(toward: 30)
-        #expect(wrap.update(now: 2, signals: signals(), pointer: toward30, box: box, reduceMotion: false) == look(0))
-        #expect(wrap.update(now: 2.05, signals: signals(), pointer: toward30, box: box, reduceMotion: false) == look(31))
-        #expect(wrap.update(now: 2.1, signals: signals(), pointer: toward30, box: box, reduceMotion: false) == look(30))
-        let toward2 = pointer(toward: 2)
-        #expect(wrap.update(now: 2.2, signals: signals(), pointer: toward2, box: box, reduceMotion: false) == look(30))
-        #expect(wrap.update(now: 2.25, signals: signals(), pointer: toward2, box: box, reduceMotion: false) == look(31))
-        #expect(wrap.update(now: 2.3, signals: signals(), pointer: toward2, box: box, reduceMotion: false) == look(0))
-        #expect(wrap.update(now: 2.4, signals: signals(), pointer: toward2, box: box, reduceMotion: false) == look(2))
+        #expect(step(&wrap, 1.5, toward30) == look(2))
+        #expect(step(&wrap, 1.58, toward30) == look(1))
+        #expect(step(&wrap, 1.66, toward30) == look(0))
+        #expect(step(&wrap, 1.74, toward30) == look(31))
+        #expect(step(&wrap, 1.82, toward30) == look(30))
 
-        // 따라보기가 끝난 뒤 다시 움직이면 16번부터 새로 시작한다(2.4초 + 2.5초 = 4.9초에 끝남).
-        #expect(!wrap.update(now: 5, signals: signals(), pointer: toward2, box: box, reduceMotion: false).gazing)
-        #expect(wrap.update(now: 5.5, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(16))
-        #expect(wrap.update(now: 5.55, signals: signals(), pointer: toward8, box: box, reduceMotion: false) == look(15))
+        // 따라보기가 끝난 뒤 다시 움직이면 바로 그 표시 방향에서 새로 시작한다(1.5초 + 2.5초 = 4초에 끝남).
+        #expect(!step(&wrap, 4, toward30).gazing)
+        #expect(step(&wrap, 4.5, pointer(toward: 8)) == look(7))
+        #expect(step(&wrap, 4.7, pointer(toward: 8)) == look(7))
+    }
+
+    // 규칙(AC7): 따라보는 중에는 포인터 각도가 원래 목표 방향(표시 방향이 아니다)에서 0.75칸(8.4375도)을 넘게
+    // 벗어날 때만 목표를 바꾼다. 포인터는 기준점에서 60pt이고 단계마다 위치가 달라 움직임으로 센다.
+    @Test func gazeKeepsTargetWithinHysteresis() {
+        #expect(OfficePlayback.gazeHysteresis == 0.75)
+        func angle(_ degrees: Double) -> Double? { OfficeLayout.gazeAngle(pointer: pointer(atDegrees: degrees), box: box) }
+        #expect(angle(356.75).map { abs($0 - 356.75) < 1e-6 } == true)
+        #expect(angle(120.5).map { abs($0 - 120.5) < 1e-6 } == true)
+
+        // (a) 원래 31(348.75도)에서 356.75도(차이 8도)는 유지, 357.75도(차이 9도)는 0으로 바뀐다.
+        var a = gazing(toward: 31)
+        #expect(step(&a, 1.2, pointer(atDegrees: 356.75)) == look(31))
+        #expect(step(&a, 1.4, pointer(atDegrees: 356.75)) == look(31))
+        #expect(step(&a, 1.5, pointer(atDegrees: 357.75)) == look(31))
+        #expect(step(&a, 1.58, pointer(atDegrees: 357.75)) == look(0))
+        #expect(step(&a, 1.8, pointer(atDegrees: 357.75)) == look(0))
+
+        // (b) 원래 0에서 352도(차이 8도)는 유지, 351도(차이 9도)는 31로 바뀐다.
+        var b = gazing(toward: 0)
+        #expect(step(&b, 1.2, pointer(atDegrees: 352)) == look(0))
+        #expect(step(&b, 1.4, pointer(atDegrees: 352)) == look(0))
+        #expect(step(&b, 1.5, pointer(atDegrees: 351)) == look(0))
+        #expect(step(&b, 1.58, pointer(atDegrees: 351)) == look(31))
+
+        // (c) 원래 10(112.5도, 표시 7)에서 120.5도(차이 8도)는 유지(표시 7), 121.5도(차이 9도)는 원래 11(표시 14)로 바뀐다.
+        // 표시 번호 7(78.75도)을 기준으로 재면 120.5도에서 이미 바뀌어 이 시험이 실패한다.
+        var c = gazing(toward: 10)
+        #expect(step(&c, 1.2, pointer(atDegrees: 120.5)) == look(7))
+        #expect(step(&c, 1.4, pointer(atDegrees: 120.5)) == look(7))
+        #expect(step(&c, 1.6, pointer(atDegrees: 120.5)) == look(7))
+        #expect(step(&c, 1.7, pointer(atDegrees: 121.5)) == look(7))
+        #expect(step(&c, 1.78, pointer(atDegrees: 121.5)) == look(14))
+        #expect(step(&c, 2, pointer(atDegrees: 121.5)) == look(14))
     }
 
     // 규칙: 쉬기에서 포인터가 움직이면 2.5초 동안 방향 컷을 쓰고, 그 뒤 쉬기 무작위 행동으로 돌아간다. 작업 중에는 따라보지 않는다.
@@ -454,14 +602,14 @@ import Testing
         _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
         let right = CGPoint(x: anchor.x + 80, y: anchor.y)
         #expect(playback.update(now: 1, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 16, gazing: true))
-        // 16 → 8은 반시계 방향 8칸(0.4초).
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
+        // 오른쪽(원래 8)은 표시 7이고, 시작부터 그 방향을 유지한다.
         #expect(playback.update(now: 1.2, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 12, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         #expect(playback.update(now: 1.4, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 8, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         #expect(playback.update(now: 3.49, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 8, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         let after = playback.update(now: 3.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
         #expect(after == idlePhone(19))
         // 작업 중에는 포인터가 움직여도 작업 컷을 쓴다.
@@ -774,10 +922,10 @@ import Testing
         let right = CGPoint(x: anchor.x + 80, y: anchor.y)
         _ = playback.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         #expect(playback.update(now: 3, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 16, gazing: true))
-        // 졸기 시각(3.96초~)이라도 따라보기가 우선한다(16 → 8은 0.4초).
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
+        // 졸기 시각(3.96초~)이라도 따라보기가 우선한다(오른쪽 원래 8의 표시 7).
         #expect(playback.update(now: 4.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 8, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         // 따라보기가 끝나면(5.5초) 그 시각의 무작위 행동(3.96초에 시작한 졸기의 컷)이다.
         #expect(playback.update(now: 5.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
                 == OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: 5.5 - 3.96)))
@@ -786,21 +934,21 @@ import Testing
         _ = dozing.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         #expect(dozing.update(now: 9, signals: signals(), pointer: start, box: box, reduceMotion: false).motion == .sleep)
         #expect(dozing.update(now: 9.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 16, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         let resumed = dozing.update(now: 12, signals: signals(), pointer: right, box: box, reduceMotion: false)
         #expect(resumed == OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: 12 - 7.92)))
         // 스크롤 중에 따라보면 방향 컷, 끝나면 그 시각의 스크롤 컷(수열 0: 휴대폰 0~3.96, 음표 3.96~8.28).
         var scrolling = OfficePlayback(random: { 0 })
         _ = scrolling.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         #expect(scrolling.update(now: 4.2, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 16, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         #expect(scrolling.update(now: 6.8, signals: signals(), pointer: right, box: box, reduceMotion: false)
                 == OfficeFrame(motion: .look, index: OfficeMotion.scrollMusic.frame(at: 6.8 - 3.96), picture: .scrollMusic))
         // 놓치기 중에 따라보면 방향 컷, 끝나면 그 시각의 phone-drop 컷(수열 0, 0.9: 놓치기 3.96~, phone-drop 9.91~).
         var dropping = OfficePlayback(random: ScriptedRandom([0, 0.9]).next)
         _ = dropping.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         #expect(dropping.update(now: 10, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: 16, gazing: true))
+                == OfficeFrame(motion: .look, index: 7, gazing: true))
         #expect(dropping.update(now: 13, signals: signals(), pointer: right, box: box, reduceMotion: false)
                 == OfficeFrame(motion: .look, index: OfficeMotion.phoneDrop.frame(at: 13 - 9.91), picture: .phoneDrop))
     }
@@ -975,10 +1123,10 @@ import Testing
         _ = gazing.update(now: 0, signals: signals(asked: true), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
         let right = CGPoint(x: anchor.x + 80, y: anchor.y)
         let look = gazing.update(now: 1, signals: signals(asked: true), pointer: right, box: box, reduceMotion: false)
-        #expect(look == OfficeFrame(motion: .phone, index: 16, gazing: true, picture: .look))
-        #expect(look.resourceName == "look-17")
+        #expect(look == OfficeFrame(motion: .phone, index: 7, gazing: true, picture: .look))
+        #expect(look.resourceName == "look-08")
         #expect(gazing.update(now: 1.4, signals: signals(asked: true), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .phone, index: 8, gazing: true, picture: .look))
+                == OfficeFrame(motion: .phone, index: 7, gazing: true, picture: .look))
         #expect(gazing.update(now: 3.5, signals: signals(asked: true), pointer: right, box: box, reduceMotion: false)
                 == OfficeFrame(motion: .phone, index: 19, picture: .phone))
         // 같은 그림·같은 컷이라도 논리 동작이 다르면 다른 컷이다.
