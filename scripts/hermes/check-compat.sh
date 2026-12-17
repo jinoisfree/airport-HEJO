@@ -158,12 +158,16 @@ CFGV="$(awk '/"_config_version": [0-9]+/ { sub(/^.*"_config_version": /, ""); pr
   [ -n "$CFGV" ] || { note "FAIL 실제 시험 준비: 설정 버전 조회 실패"; finish 1; }
 PW="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
 printf '%s' "$PW" > "$T/pw"; chmod 600 "$T/pw"
+# 직접 첨부 모드와 별개로 전송 직전에도 모델의 이미지 지원 여부를 확인한다.
 cat > "$HH/config.yaml" <<EOF
 _config_version: $CFGV
+agent:
+  image_input_mode: native
 model:
   provider: custom
   base_url: http://127.0.0.1:$MP/v1
   default: hejo-fake
+  supports_vision: true
   api_key: fake-model-key
   context_length: 65536
 providers:

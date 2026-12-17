@@ -287,6 +287,32 @@ def check_agent_photo(api: Api, report: Report, employee: str) -> None:
     report.add(status == 400 and _error_code(body) == "invalid_value", "직원 사진: 잘못된 접근값 400 invalid_value", f"HTTP {status}")
 
 
+def check_vision(api: Api, report: Report, tid: str, send: Callable, reply_done: Callable) -> None:
+    # -I 실행에서도 같은 폴더의 대역과 합성 입력을 공유한다.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from fake_model_server import VISION_PNGS, VISION_QUESTION, VISION_REPLY
+    finally:
+        sys.path.pop(0)
+
+    label = "이미지 두 장과 질문 전달(native)"
+    ids = []
+    for index, png in enumerate(VISION_PNGS):
+        status, image = api.call("POST", f"/topics/{tid}/attachments",
+                                 {"name": f"vision-{index}.png", "mime": "image/png", "data_base64": png})
+        if status != 201 or not (image or {}).get("id"):
+            report.add(False, label, f"첨부 올리기 HTTP {status}")
+            return
+        ids.append(image["id"])
+    status, sent = send(VISION_QUESTION, attachments=ids)
+    if status != 201 or not (sent or {}).get("deliveries"):
+        report.add(False, label, f"전달 실패 HTTP {status}")
+        return
+    answer = wait_until(lambda: reply_done(sent), 120)
+    report.add(bool(answer) and (answer.get("text") or "").strip() == VISION_REPLY,
+               label, "이미지 확인 응답 불일치" if answer else "완료 응답 없음")
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -330,6 +356,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     def send(text: str, **extra: Any) -> tuple[int, Any]:
         return api.call("POST", f"/topics/{tid}/messages", {"text": text, "to": [employee], **extra})
 
+    check_vision(api, report, tid, send, reply_done)
     status, _ = send("지워 줘 [[approve]]")
     item = wait_until(lambda: pending("approval"), 90)
     if report.add(bool(item) and status == 201, "허락 요청(approval.request)", f"HTTP {status}"):

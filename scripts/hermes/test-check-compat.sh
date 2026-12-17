@@ -166,5 +166,11 @@ assert select([old, dict(new, state="failed")], "new") is None
 PY
 then pass "전달별 완료 응답 구분"; else fail "이전 응답으로 새 턴을 완료 처리"; fi
 
+if HERMES_HOME="$T/home" python3 -IB "$HERE/test_vision_compat.py"; then
+  pass "이미지 두 장과 질문 전달 판정"
+else
+  fail "이미지 두 장과 질문 전달 판정"
+fi
+
 if [ "$FAILS" -eq 0 ]; then echo "check-compat self-test 통과"; exit 0; fi
 echo "check-compat self-test 실패 ${FAILS}건" >&2; exit 1

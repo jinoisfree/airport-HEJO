@@ -65,6 +65,48 @@ async def test_uploads_before_delivery_to_same_session(hermes_home, team, fake_g
         assert fake_gateway.violations == []
 
 
+@pytest.mark.parametrize("reject_second", [False, True])
+@async_test
+async def test_two_images_submit_together_or_not_at_all(hermes_home, team, fake_gateway, reject_second):
+    async with make_env(hermes_home, fake=team) as env:
+        _, tid = await new_topic(env)
+        await ok_message(env, tid, to=["mira"], text="첫 요청")
+        await env.idle()
+        initial, = fake_gateway.calls_of("prompt.submit")
+        sid = initial["session_id"]
+        start = len(fake_gateway.calls)
+
+        first = await upload(env, tid)
+        second = await upload(env, tid, "b.jpg", "image/jpeg", b"\xff\xd8\xff\xd9")
+        fake_gateway.image_results_by_filename["b.jpg"] = {
+            "attached": not reject_second, "path": "/fake/mira/cache/images/second.jpg", "mime": "image/jpeg",
+        }
+        sent = await ok_message(env, tid, to=["mira"], text="두 사진의 차이는?", attachments=[first["id"], second["id"]])
+        delivery_id = sent["deliveries"][0]["id"]
+        await env.idle()
+
+        calls = [(profile, method, params) for profile, method, params in fake_gateway.calls[start:]
+                 if method in ("image.attach_bytes", "file.attach", "session.steer", "prompt.submit")]
+        expected = [
+            ("mira", "image.attach_bytes", {"session_id": sid, "filename": "a.png", "content_base64": "iVBORw0KGgo="}),
+            ("mira", "image.attach_bytes", {"session_id": sid, "filename": "b.jpg", "content_base64": "/9j/2Q=="}),
+        ]
+        if reject_second:
+            assert delivery_state(env, delivery_id) == "failed"
+            assert env.runtime.store.scalar("SELECT error_code FROM deliveries WHERE id = ?", (delivery_id,)) == "hermes_error"
+        else:
+            assert delivery_state(env, delivery_id) == "done"
+            expected.append(("mira", "prompt.submit", {
+                "session_id": sid, "submission_id": delivery_id, "text": "두 사진의 차이는?",
+                "attachments": [
+                    {"path": "/fake/mira/cache/images/upload_1.png", "mime": "image/png"},
+                    {"path": "/fake/mira/cache/images/second.jpg", "mime": "image/jpeg"},
+                ],
+            }))
+        assert calls == expected
+        assert fake_gateway.violations == []
+
+
 @pytest.mark.parametrize("method,result", [
     ("file.attach", {"ref_text": ""}),
     ("file.attach", {"ref_text": 42}),

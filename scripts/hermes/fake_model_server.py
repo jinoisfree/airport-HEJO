@@ -7,6 +7,7 @@
 - `[[clarify]]`: `clarify` 도구로 단일 선택 질문 하나를 낸다(질문 확인).
 - `[[multi]]`: `clarify` 도구로 다중 선택 질문 하나를 낸다.
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
+- 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - 그 밖: 짧은 글 한 줄.
 
@@ -16,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import socketserver
@@ -25,6 +27,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL_IDS = ("hejo-fake", "hejo-fake-alt")
+VISION_QUESTION = "두 그림의 색을 순서대로 알려 주세요 [[vision]]"
+VISION_REPLY = "HEJO_VISION_RED_BLUE_OK"
+# 1×1 RGB PNG, 빨강과 파랑 순서
+VISION_PNGS = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC",
+)
 SLOW_CHUNKS = 60
 SLOW_DELAY_SECONDS = 0.25
 
@@ -48,14 +57,27 @@ def _log(line: str) -> None:
         handle.write(f"{time.strftime('%H:%M:%S')} {line}\n")
 
 
-def _last_user_text(messages: list) -> str:
-    for message in reversed(messages):
-        if message.get("role") == "user":
-            content = message.get("content")
-            if isinstance(content, list):
-                return " ".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
-            return str(content or "")
-    return ""
+def _vision_matches(content: list) -> bool:
+    images = []
+    question = False
+    for part in content:
+        if not isinstance(part, dict):
+            return False
+        if part.get("type") == "text":
+            question |= VISION_QUESTION in str(part.get("text") or "")
+            continue
+        image = part.get("image_url")
+        if part.get("type") != "image_url" or not isinstance(image, dict):
+            return False
+        url = image.get("url")
+        prefix = "data:image/png;base64,"
+        if not isinstance(url, str) or not url.startswith(prefix):
+            return False
+        try:
+            images.append(base64.b64decode(url[len(prefix):], validate=True))
+        except ValueError:
+            return False
+    return question and images == [base64.b64decode(png) for png in VISION_PNGS]
 
 
 def _child_reply(batch: str, number: str) -> tuple[str, dict]:
@@ -124,7 +146,13 @@ def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
-    text = _last_user_text(messages)
+    content = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), None)
+    if isinstance(content, list):
+        text = " ".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+        if body.get("model") == MODEL_IDS[0] and _vision_matches(content):
+            return "vision", {"text": VISION_REPLY}
+    else:
+        text = str(content or "")
     if _agent_tools and messages:
         plan = _agent_plan(body, text, messages[-1])
         if plan:

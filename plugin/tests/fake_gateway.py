@@ -137,6 +137,7 @@ class FakeGateway:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.upload_results: dict[str, Any] = {}
+        self.image_results_by_filename: dict[str, dict[str, Any]] = {}
         self.violations: list[str] = []
         self.unknown: set[str] = set()             # 이 Hermes에 없는 메서드(-32601)
         self.capabilities = list(CAPABILITIES)
@@ -381,6 +382,8 @@ class FakeGateway:
             return {"desktop_protocol": GATEWAY_PROTOCOL, "usage": {"total": session.usage_total, "context_used": 4200, "context_max": 128000}}
         if method == "image.attach_bytes":
             self._session(ws, profile, params.get("session_id"))
+            if params.get("filename") in self.image_results_by_filename:
+                return self.image_results_by_filename[params["filename"]]
             if method in self.upload_results:
                 return self.upload_results[method]
             name = f"upload_{next(self._seq)}.png"
