@@ -61,5 +61,6 @@ final class OfficeAtlas {
         return images[((index % count) + count) % count]
     }
 
-    func image(_ frame: OfficeFrame) -> NSImage { image(frame.motion, frame: frame.index) }
+    /// 컷의 그림. 논리 동작(`motion`)이 아니라 그림 동작(`picture`)으로 고른다.
+    func image(_ frame: OfficeFrame) -> NSImage { image(frame.picture, frame: frame.index) }
 }
