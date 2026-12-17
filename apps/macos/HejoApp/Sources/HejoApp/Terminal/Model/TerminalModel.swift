@@ -84,6 +84,11 @@ struct GeneralSelection: Equatable {
 @Observable
 final class TerminalModel {
     let navigation = TerminalNavigation()
+    @ObservationIgnored private let vaultWindow = VaultWindow()
+
+    func openVault() {
+        vaultWindow.show(client: pluginClient, head: head?.profile)
+    }
     // MARK: 화면이 읽는 상태
 
     private(set) var phase: TerminalConnectionPhase = .connecting
@@ -502,6 +507,7 @@ final class TerminalModel {
         composerTask?.cancel()
         for task in observers.values { task.cancel() }
         observers.removeAll()
+        vaultWindow.close()
         clients = nil
         avatars.reset()
         projectsLoader = nil

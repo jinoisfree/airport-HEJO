@@ -1,0 +1,98 @@
+import Foundation
+import HejoCore
+import Observation
+
+/// 창을 닫거나 서버를 바꾸면 표시 정보와 진행 중인 요청을 함께 버린다.
+@MainActor @Observable
+final class VaultCoordinator {
+    let client: PluginClient
+    let head: String?
+    private(set) var agents: [AgentSummary] = []
+    private(set) var items: [String: [VaultItem]] = [:]
+    private(set) var loading: Set<String> = []
+    private(set) var errors: [String: String] = [:]
+    private(set) var rosterError: String?
+    private(set) var loadingAgents = false
+    var profile: String?
+    var security = false
+    var favorites: Set<String> = []
+    @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var closed = false
+
+    init(client: PluginClient, head: String?) {
+        self.client = client
+        self.head = head
+    }
+
+    func loadAgents() async {
+        guard !closed, !loadingAgents else { return }
+        loadingAgents = true
+        defer { loadingAgents = false }
+        do {
+            let list = try await client.agents()
+            guard !closed, !Task.isCancelled else { return }
+            let active = Set(list.map(\.profile))
+            for key in Set(items.keys).union(loading).subtracting(active) { invalidate(key) }
+            agents = list
+            if let profile, !active.contains(profile) { self.profile = nil }
+            rosterError = nil
+        } catch {
+            rosterError = "직원 목록을 가져오지 못했습니다."
+        }
+    }
+
+    func loadConfirmed(_ profile: String) {
+        guard !closed, agents.contains(where: { $0.profile == profile }) else { return }
+        cancel(profile)
+        items[profile] = nil
+        errors[profile] = nil
+        loading.insert(profile)
+        requests[profile] = Task { [weak self, client] in
+            do {
+                let list = try await client.vaultItems(profile: profile, confirmed: true)
+                guard !Task.isCancelled else { return }
+                self?.items[profile] = list
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.errors[profile] = Self.message(error)
+            }
+            self?.loading.remove(profile)
+            self?.requests[profile] = nil
+        }
+    }
+
+    static func message(_ error: Error) -> String {
+        switch error as? VaultClientError {
+        case .unsafeConnection: "HTTPS 또는 직접 연결한 로컬 서버에서만 금고를 사용할 수 있습니다."
+        case .unauthorized: "다시 로그인해 주세요."
+        case .timedOut: "응답 시간이 지났습니다. 서버 작업은 계속될 수 있습니다."
+        case .unknownProfile: "직원 목록을 다시 확인해 주세요."
+        case .unavailable: "서버 연결과 금고 지원 여부를 확인해 주세요."
+        default: "처리 결과를 확인할 수 없습니다. 다시 시도하기 전에 상태를 확인해 주세요."
+        }
+    }
+
+    func cancel(_ profile: String) {
+        requests.removeValue(forKey: profile)?.cancel()
+        loading.remove(profile)
+    }
+
+    func invalidate(_ profile: String) {
+        cancel(profile)
+        items[profile] = nil
+        errors[profile] = nil
+        favorites.removeAll()
+    }
+
+    func close() {
+        closed = true
+        profile = nil
+        for task in requests.values { task.cancel() }
+        requests.removeAll()
+        agents = []
+        items = [:]
+        loading = []
+        errors = [:]
+        favorites = []
+    }
+}

@@ -2,6 +2,7 @@
 # 업데이트 전 Hermes 호환 검사기(계약 1.7절, REQ-HV15-06).
 #
 #   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--hermes-src <폴더>] [--static-only] [--report <파일>] [--log-dir <폴더>]
+#   --vault 는 공식 복제본의 격리 금고 시험만 실행한다. --hermes-src, --static-only, --log-dir와 함께 쓸 수 없다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -18,10 +19,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
-REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR=""
+REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
+    --vault) VAULT=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
@@ -32,6 +34,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
+if [ "$VAULT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
+  echo "--vault requires a fresh clone and isolated runtime without raw log export" >&2
+  exit 2
+fi
 T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
 PIDS=()
 cleanup() {
@@ -117,6 +123,10 @@ if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --so
   note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
 fi
 VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
+if [ "$VAULT" = 1 ]; then
+  HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
+    { note "FAIL Vault 검사 도구 설치"; finish 1; }
+fi
 # 문서화된 소스 설치(`source ./activate`, PM 개발 절차)로 설치본 실행 파일(<복제본>/.hermes/bin/hermes)과 의존 환경을 준비한다.
 # 공개 hermes_command가 이 실행 파일을 돌려준다(플러그인이 gateway attach에 쓰는 argv).
 if ! (cd "$SRC" && env -i PATH="/usr/bin:/bin:$(dirname "$PY314")" HOME="$H" HERMES_HOME="$HH" HERMES_RUNTIME_DIR="$HH/tools" \
@@ -184,6 +194,12 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
       HERMES_DASHBOARD_BASIC_AUTH_SECRET="compat-signing-$(python3 -c 'import secrets;print(secrets.token_hex(8))')"
       HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
       http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
+
+if [ "$VAULT" = 1 ]; then
+  run_check "Vault" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault.py" "$SRC" "$HERMES_BIN" || finish 1
+  grep '^PASS Vault' "$T/items"
+  finish 0
+fi
 
 # 1) 옛 경로 세션(공유 게이트웨이가 뜨기 전, 옛 HEJO가 쓰던 tui_gateway 처리기로)
 LEGACY="$(cd "$H/work" && "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_continuity.py" legacy-create "$H/work" 2>"$T/legacy.err" | tail -1)" || LEGACY=""

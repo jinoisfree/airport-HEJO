@@ -112,4 +112,8 @@ def test_surface_file_shape():
     assert len({m["name"] for m in methods}) == len(methods)
     assert all(isinstance(m["required"], bool) and isinstance(m["sample_params"], dict) for m in methods)
     optional = {m["name"] for m in methods if not m["required"]}
-    assert optional == {"client.capabilities", "profiles.describe", "profiles.configure", "projects.for_cwd", "projects.create"}  # 장부 undecided인 선택 경로
+    assert optional == {
+        "client.capabilities", "profiles.describe", "profiles.configure", "projects.for_cwd", "projects.create",
+        "vault.list", "vault.add", "vault.update", "vault.remove", "vault.sources", "vault.source.set",
+        "vault.lock", "vault.unlock",
+    }

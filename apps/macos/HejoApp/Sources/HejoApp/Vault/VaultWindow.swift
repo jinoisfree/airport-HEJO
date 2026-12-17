@@ -1,0 +1,121 @@
+import AppKit
+import HejoCore
+import SwiftUI
+
+@MainActor
+final class VaultWindow: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private var model: VaultCoordinator?
+
+    func show(client: PluginClient?, head: String?) {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        guard let client else {
+            let alert = NSAlert()
+            alert.messageText = "먼저 HEJO에 로그인해 주세요."
+            alert.runModal()
+            return
+        }
+        let model = VaultCoordinator(client: client, head: head)
+        self.model = model
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.title = "HEJO Vault"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: VaultRoot(model: model))
+        window.contentMinSize = NSSize(width: 960, height: 630)
+        window.center()
+        self.window = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func close() {
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        model?.close()
+        model = nil
+        window?.contentView = nil
+        window = nil
+    }
+}
+
+struct VaultRoot: View {
+    @Bindable var model: VaultCoordinator
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("HEJO Vault", systemImage: "lock.shield.fill")
+                    .font(.title2.bold()).padding(.horizontal, 10)
+                Picker("보기", selection: $model.security) {
+                    Text("보관함").tag(false)
+                    Text("보안과 복구").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                Button { model.profile = nil; model.security = false } label: {
+                    Label("전체 보기", systemImage: "tray.2")
+                }.padding(.horizontal, 8)
+                Divider()
+                HStack {
+                    Text("직원별 금고").font(.headline)
+                    Spacer()
+                    if model.loadingAgents { ProgressView().controlSize(.small) }
+                    Button { Task { await model.loadAgents() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }.help("직원 목록 새로고침").accessibilityLabel("직원 목록 새로고침")
+                }
+                if let error = model.rosterError {
+                    Text(error).foregroundStyle(.secondary)
+                } else if !model.loadingAgents && model.agents.isEmpty {
+                    Text("등록된 직원이 없습니다.").foregroundStyle(.secondary)
+                }
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(model.agents) { agent in
+                            Button { model.profile = agent.profile } label: {
+                                HStack {
+                                    Image(systemName: model.head == agent.profile ? "crown" : "person")
+                                    VStack(alignment: .leading) {
+                                        Text(agent.displayName).fontWeight(.medium)
+                                        Text(agent.profile).font(.caption).foregroundStyle(.secondary)
+                                    }.lineLimit(1)
+                                    Spacer()
+                                    if model.loading.contains(agent.profile) { ProgressView().controlSize(.small) }
+                                    if let count = model.items[agent.profile]?.count {
+                                        Text(String(count)).monospacedDigit()
+                                    }
+                                }.padding(9).contentShape(Rectangle())
+                                    .background(Color.teal.opacity(model.profile == agent.profile ? 0.18 : 0),
+                                                in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                    }
+                }
+                Text("Hermes 자체 도구는 HEJO 승인 없이 로그인을 조회하고 입력할 수 있습니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain).padding(16).frame(width: 210).background(.bar)
+            Divider()
+            Group {
+                if model.security {
+                    if let profile = model.profile {
+                        VaultSecurityView(model: model, profile: profile).id(profile)
+                    } else {
+                        ContentUnavailableView("직원을 선택해 주세요", systemImage: "lock.shield",
+                            description: Text("직원별 비밀번호 관리자와 복구 방법을 확인합니다."))
+                    }
+                } else {
+                    VaultLibrary(model: model).id(model.profile)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.tint(.teal).task { await model.loadAgents() }
+    }
+}

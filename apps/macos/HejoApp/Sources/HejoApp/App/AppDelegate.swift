@@ -112,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for command in MenuBarCommand.allCases {
             if command == .quit {
                 updateMenu?.addItems(to: menu)
+                let vault = NSMenuItem(title: "HEJO Vault…", action: #selector(openVault), keyEquivalent: "")
+                vault.target = self
+                menu.addItem(vault)
                 let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: "")
                 settings.target = self
                 menu.addItem(settings)
@@ -123,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(menuItem)
         }
         return menu
+    }
+
+    @objc private func openVault() {
+        terminal?.model.openVault()
     }
 
     private lazy var menuRouter = MenuBarRouter(

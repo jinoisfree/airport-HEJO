@@ -1,0 +1,362 @@
+"""check-compat.sh의 임시 복제본 전용. 공개 Gateway로만 선택 Vault 표면을 검증한다."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, closing, contextmanager
+from itertools import count
+from pathlib import Path
+
+from check_compat import DECIDED, login, validate
+
+
+METHODS = ("vault.add", "vault.list", "vault.update", "vault.remove", "vault.sources",
+           "vault.source.set", "vault.unlock", "vault.lock")
+MANAGERS = {"onepassword": "op", "bitwarden": "bw"}
+ORIGIN = "https://example.com"
+
+
+def require(ok, stage):
+    if not ok:
+        raise ValueError(stage)
+
+
+def candidates(doc, ledger):
+    methods = {m["name"]: m for key in ("methods", "x-canonical-methods") for m in doc.get(key, [])}
+    rows = ledger["handlers"] if isinstance(ledger, dict) else ledger
+    decisions = {r["handler"]: r["decision"] for r in rows if r["kind"] == "rpc"}
+    return {name: methods[name] for name in METHODS
+            if name in methods and decisions.get(name) in (*DECIDED, "undecided")}
+
+
+def secret_markers(canary):
+    value = canary.encode()
+    return (value, base64.b64encode(value), value.hex().encode())
+
+
+def checked_rpc(ws, doc, specs, canary):
+    ids = count(1)
+    markers = secret_markers(canary)
+
+    def call(method, params=None, *, rejected=False):
+        params = params or {}
+        spec = specs[method]
+        require(not validate(params, spec["params"][0]["schema"], doc), "요청 명세")
+        rid = next(ids)
+        ws.send(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=rid)))
+        end = time.monotonic() + 45
+        while True:
+            raw = ws.recv(timeout=end - time.monotonic())
+            encoded = raw.encode() if isinstance(raw, str) else raw
+            require(not any(marker in encoded for marker in markers), "응답 비밀")
+            frame = json.loads(raw)
+            if "id" in frame:
+                break
+        require("method" not in frame and frame["id"] == rid, "응답 대응")
+        if rejected:
+            require(frame.get("error", {}).get("code") == 5095 and "result" not in frame, "거절")
+            return
+        require("error" not in frame, method)
+        result = frame["result"]
+        require(not validate(result, spec["result"]["schema"], doc), "응답 명세")
+        return result
+
+    return call
+
+
+def probe_local(a, b, canary):
+    for kind, fields in (
+        ("login", dict(identifier_type="email", identifier="user@example.com", password=canary)),
+        ("payment", dict(card_number="0000000000000000", exp_month="01", exp_year="2099", cvc="000")),
+        ("address", dict(address_line1="sample", city="sample", postal_code="00000", country="KR")),
+    ):
+        ids = [call("vault.add", dict(kind=kind, label=label, origin=ORIGIN, secret=fields))["id"]
+               for call, label in ((a, "first"), (b, "second"))]
+        require(all(ids) and ids[0] != ids[1], "독립 ID")
+        for own, other, call in ((ids[0], ids[1], a), (ids[1], ids[0], b)):
+            call("vault.update", dict(id=other, label="cross"), rejected=True)
+            require(call("vault.remove", dict(id=other)) == {"removed": False}, "교차 삭제")
+            if kind == "login":
+                call("vault.update", dict(id=own, secret={"password": ""}), rejected=True)
+            require(call("vault.update", dict(id=own, label="edited")) == {"id": own}, "부분 수정")
+            rows = call("vault.list")["items"]
+            require(len(rows) == 1 and rows[0]["id"] == own and rows[0]["kind"] == kind
+                    and rows[0]["label"] == "edited" and rows[0]["backend"] == "local", "프로필별 목록")
+        for call, own in zip((a, b), ids):
+            require(call("vault.remove", dict(id=own)) == {"removed": True}, "삭제")
+            require(call("vault.list")["items"] == [], "삭제 확인")
+
+
+def source(call, name):
+    rows = call("vault.sources")["sources"]
+    require(sorted(r["name"] for r in rows) == sorted(["local", *MANAGERS]), "출처 구성")
+    return next(row for row in rows if row["name"] == name)
+
+
+def probe_manager_lock(a, b, name, canary):
+    for own, other in ((a, b), (b, a)):
+        for enabled in (False, True):
+            change = dict(name=name, enabled=enabled)
+            require(own("vault.source.set", change) == change, "설정 응답")
+            row = source(own, name)
+            require(row["installed"] and row["enabled"] is enabled and not row["unlocked"], "설정 적용")
+            require(source(other, name)["enabled"], "교차 설정")
+        own("vault.unlock", dict(name=name, password=canary + "-wrong"), rejected=True)
+        require(not source(own, name)["unlocked"] and not own("vault.list")["items"], "해제 실패")
+        require(own("vault.unlock", dict(name=name, password=canary)) == dict(name=name, unlocked=True), "해제")
+        require(source(own, name)["unlocked"] and not source(other, name)["unlocked"], "교차 해제")
+        rows = own("vault.list")["items"]
+        require(len(rows) == 1 and rows[0]["backend"] == name and rows[0]["origin"] == ORIGIN
+                and rows[0]["id"] == MANAGERS[name] + ":shared", "관리자 목록")
+        require(not other("vault.list")["items"], "교차 조회")
+        require(own("vault.lock", dict(name=name)) == {"locked": True}, "잠금")
+        require(not source(own, name)["unlocked"] and not own("vault.list")["items"], "재잠금")
+
+
+# 두 대역은 같은 항목 ID를 돌려준다. 대역 파일에는 가상 비밀번호의 해시만 쓴다.
+FAKE = """
+import hashlib, json, os, sys
+op = sys.argv[0].endswith("/op")
+if sys.argv[1] == ("signin" if op else "unlock"):
+    password = sys.stdin.readline().strip() if op else os.getenv("HERMES_BW_MASTER", "")
+    if hashlib.sha256(password.encode()).hexdigest() != DIGEST:
+        sys.exit(1)
+    print("test-session")
+elif sys.argv[1:3] == (["item", "list"] if op else ["list", "items"]):
+    if os.getenv("OP_SESSION" if op else "BW_SESSION") != "test-session":
+        sys.exit(1)
+    origin = "https://example.com"
+    data = dict(title="sample", urls=[dict(href=origin)]) if op else dict(
+        name="sample", type=1, login=dict(uris=[dict(uri=origin)]))
+    print(json.dumps([dict(id="shared", **data)]))
+else:
+    sys.exit(2)
+"""
+
+
+def install_managers(profile, canary):
+    import hashlib
+
+    digest = hashlib.sha256(canary.encode()).hexdigest()
+    for binary in MANAGERS.values():
+        path = profile / binary
+        with path.open("x") as f:
+            f.write(f"#!{sys.executable} -I\nDIGEST = {digest!r}\n" + FAKE)
+        path.chmod(0o700)
+
+
+def sandbox(root):
+    # 자식 프로세스에도 실행 허용 목록을 강제한다. 사용자 자료, 키체인, 앱 실행 서비스는 차단한다.
+    # 소스 설치본의 공개 버전 조회가 임시 복제본 태그를 읽을 수 있어야 한다.
+    executables = [root / "hermes/.hermes/bin/hermes", Path(sys.executable).resolve(),
+                   Path("/Library/Developer/CommandLineTools/usr/bin/git"),
+                   Path(sys.base_prefix).resolve() / "Resources/Python.app/Contents/MacOS/Python"]
+    executables.extend(root / "probe/.hermes/profiles" / profile / command
+                       for profile in ("alpha", "beta") for command in MANAGERS.values())
+    literals = " ".join(f'(literal "{path}")' for path in executables)
+    policy = f"""
+    (version 1)
+    (allow default)
+    (deny file-read* file-write* (subpath "/Users") (subpath "/Volumes")
+          (subpath "/Library/Keychains") (subpath "/Applications"))
+    (deny mach-lookup (global-name-regex #"^com.apple.(securityd|secd|lsd|LaunchServices)"))
+    (deny network-outbound)
+    (allow network-outbound (remote ip "localhost:*") (remote unix-socket (subpath "{root}")))
+    (deny process-exec)
+    (allow process-exec {literals} (literal "/bin/sh") (literal "/bin/bash") (literal "/bin/zsh"))
+    """
+    return ["/usr/bin/sandbox-exec", "-p", policy]
+
+
+@contextmanager
+def gateway(profile, binary, root, canary):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    require(port != 9119, "포트")
+    addr = f"127.0.0.1:{port}"
+    env = dict(os.environ, HOME=str(profile.parent), HERMES_HOME=str(profile),
+               PATH="/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin",
+               HERMES_RUNTIME_DIR=str(root / "h/.hermes/tools"),
+               HERMES_GATEWAY_LOCK_DIR=str(profile / "locks"), PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    (profile / "locks").mkdir()
+    command = sandbox(root) + [str(binary), "gateway"]
+    with tempfile.TemporaryFile(dir=root) as startup, subprocess.Popen(
+            command + ["run", "--listen", addr], cwd=profile, env=env,
+            stdout=startup, stderr=startup) as proc:
+        try:
+            deadline = time.monotonic() + 180
+            while proc.poll() is None and time.monotonic() < deadline:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.25)
+            else:
+                print("FAIL Vault gateway", proc.poll())
+                raise ValueError("기동")
+            yield command, env, addr
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            startup.seek(0)
+            output = startup.read()
+            require(not any(marker in output for marker in secret_markers(canary)), "프로세스 출력")
+
+
+@contextmanager
+def connection(profile, command, env, addr):
+    from websockets.sync.client import connect
+
+    deadline = time.monotonic() + 120
+    while True:
+        attach = subprocess.run(command + ["attach", "--json"], cwd=profile,
+                                env=dict(env, HERMES_HOME=str(profile)),
+                                capture_output=True, timeout=30)
+        if not attach.returncode or time.monotonic() >= deadline:
+            break
+        if not attach.stdout or json.loads(attach.stdout.splitlines()[-1]).get("state") != "starting":
+            break
+        time.sleep(0.5)
+    if attach.returncode:
+        tags = ("inaccessible", "not_running", "missing", "invalid", "starting", "permission", "Permission",
+                "Operation not permitted", "incompatible", "profile_mismatch", "parked", "not_found",
+                "control", "socket", "multiplex", "busy", "unavailable", "environment", "install", "Traceback")
+        print("FAIL Vault attach", attach.returncode, *(t for t in tags if t.encode() in attach.stdout + attach.stderr))
+        raise ValueError("연결 실패")
+    data = json.loads(attach.stdout.splitlines()[-1])
+    require(data["url"] == f"ws://{addr}/api/ws" and data["protocols"][0] == "hermes-gateway-v1", "주소")
+    require(data["endpoint"]["profile_id"] == str(profile), "프로필")
+    with connect(data["url"], subprotocols=data["protocols"], open_timeout=20) as ws:
+        require(ws.subprotocol == "hermes-gateway-v1"
+                and json.loads(ws.recv(timeout=20))["params"]["type"] == "gateway.ready", "연결")
+        yield ws
+
+
+def probe_plugin(addr, canary):
+    """임시 웹앱의 비밀번호 로그인과 실제 HEJO 경계도 같이 검사한다."""
+    import http.client
+
+    cookie = login("http://" + addr, "hejo", os.environ["HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"])
+    require(bool(cookie), "로그인")
+
+    def post(profile, action, params, ticket=None, expected=200):
+        body = dict(profile=profile, action=action, params=params)
+        if ticket:
+            body["ticket"] = ticket
+        with closing(http.client.HTTPConnection(addr, timeout=60)) as client:
+            client.request("POST", "/api/plugins/hejo_app/vault", json.dumps(body).encode(), {
+                "Cookie": cookie, "Content-Type": "application/json", "X-Hejo-Vault": "1"})
+            response = client.getresponse()
+            raw = response.read()
+            require(not any(marker in raw for marker in secret_markers(canary)), "HTTP 비밀")
+            if response.status != expected:
+                stage = "version" if "버전".encode() in raw else "request"
+                print("FAIL Vault HTTP", stage, action, response.status)
+                raise ValueError("HTTP")
+            require(response.getheader("Cache-Control") == "no-store", "캐시")
+            return json.loads(raw)
+
+    def execute(profile, action, **params):
+        ticket = post(profile, "prepare", {"action": action})["ticket"]
+        result = post(profile, action, params, ticket)
+        post(profile, action, params, ticket, 400)
+        return result
+
+    saved = execute("alpha", "add", kind="login", label="sample", origin=ORIGIN,
+                    secret=dict(identifier_type="email", identifier="user@example.com", password=canary))
+    require(execute("beta", "list")["items"] == [], "다른 직원")
+    rows = execute("alpha", "list")["items"]
+    require(len(rows) == 1 and rows[0]["id"] == saved["id"] and "identifier" not in rows[0], "표시 정보")
+    require(execute("alpha", "remove", id=saved["id"])["removed"], "삭제")
+    print("PASS Vault 실제 플러그인 로그인·일회 티켓·직원 격리·삭제", flush=True)
+
+
+def run(src, binary):
+    import yaml
+
+    root = src.parent
+    require(root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name)
+            and src.name == "hermes" and binary == src / ".hermes/bin/hermes"
+            and Path(os.environ["HERMES_HOME"]).resolve() == root / "h/.hermes"
+            and Path(sys.prefix).resolve() == root / "venv", "임시 복제본")
+    doc = json.loads((src / "apps/shared/src/gateway-contract.openrpc.json").read_text())
+    ledger = json.loads((src / "tests/hermes_cli/serve_handler_ledger.json").read_text())
+    specs = candidates(doc, ledger)
+    require(len(specs) == len(METHODS), "후보 누락")
+    print("PASS Vault OpenRPC 및 장부 선택 후보 8개", flush=True)
+    config = yaml.safe_load((root / "h/.hermes/config.yaml").read_text())
+    config["plugins"]["enabled"] = ["hejo_app"]
+    config["browser"] = {"use_real_profile": False}
+    canary = secrets.token_hex(24)
+    profiles = root / "probe/.hermes/profiles"
+    profiles.mkdir(parents=True)
+    profiles.parent.chmod(0o700)
+    import shutil
+    shutil.copytree(root / "h/.hermes/plugins/hejo_app", profiles.parent / "plugins/hejo_app")
+    # 공개 런처가 프로필 루트에서 찾는 이 시험의 설치 기록만 연결한다.
+    (profiles.parent / "installs").symlink_to(root / "h/.hermes/installs", target_is_directory=True)
+    config["gateway"] = {"multiplex_profiles": True}
+    config["vault"] = {"key_storage": "file", **{name: {"enabled": False} for name in MANAGERS}}
+    (profiles.parent / "config.yaml").write_text(yaml.safe_dump(config))
+    calls = []
+    for name in ("alpha", "beta"):
+        home = profiles / name
+        home.mkdir(mode=0o700)
+        config["vault"] = {"key_storage": "file", **{
+            manager: {"binary_path": str(home / command)} for manager, command in MANAGERS.items()}}
+        (home / "config.yaml").write_text(yaml.safe_dump(config))
+    with ExitStack() as stack:
+        server = stack.enter_context(gateway(profiles.parent, binary, root, canary))
+        for name in ("alpha", "beta"):
+            home = profiles / name
+            ws = stack.enter_context(connection(home, *server))
+            call = checked_rpc(ws, doc, specs, canary)
+            for manager in MANAGERS:
+                require(not source(call, manager)["installed"], "미설치")
+            calls.append(call)
+        print("PASS Vault 두 프로필 연결 및 관리자 미설치", flush=True)
+        probe_local(*calls, canary)
+        for name in ("alpha", "beta"):
+            home = profiles / name
+            require((home / "vault/vault.key").is_file() and not (home / "vault/vault.keyref").exists(), "키")
+            install_managers(home, canary)
+        print("PASS Vault 로그인·결제·주소 변경 및 프로필 격리", flush=True)
+        for manager in MANAGERS:
+            probe_manager_lock(*calls, manager, canary)
+            print(f"PASS Vault {manager} 대역 설정·해제·재잠금 및 격리", flush=True)
+        probe_plugin(server[2], canary)
+    markers = secret_markers(canary)
+    for path in profiles.parent.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            contents = path.read_bytes()
+            require(not any(marker in contents for marker in markers), "파일 비밀")
+    print("PASS Vault 가상 비밀 응답·프로필 파일 검사")
+
+
+if __name__ == "__main__":
+    try:
+        binary = Path(sys.argv[2])
+        run(Path(sys.argv[1]).resolve(), binary.parent.resolve() / binary.name)
+    except Exception as exc:
+        # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
+        import traceback
+
+        lines = [str(f.lineno) for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__]
+        reason = next((kind.__name__ for kind in (ImportError, FileNotFoundError, PermissionError,
+                      subprocess.CalledProcessError, subprocess.TimeoutExpired, TimeoutError, ValueError,
+                      KeyError, TypeError, OSError) if isinstance(exc, kind)), "기타")
+        print(f"FAIL Vault {reason} 검사 위치 " + "/".join(lines))
+        sys.exit(1)

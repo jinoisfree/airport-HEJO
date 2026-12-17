@@ -17,6 +17,9 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if let topic = model.selectedTopic {
                 ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
+                if model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                    VaultApprovalEntry(model: model)
+                }
                 MessageList(model: model, topic: topic)
                     .environment(\.agentPhotoClient, model.pluginClient)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)   // 머리·입력창을 뺀 높이를 모두 쓴다

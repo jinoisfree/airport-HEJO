@@ -34,7 +34,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 270  # V7.7(헤드 저장소와 위임 보고)의 2개(messages-list-delegation·pending-list-origin)를 더했다
+EXPECTED_HTTP_EXAMPLES = 272  # Vault 직접 요청 성공과 티켓 누락 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -98,7 +98,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 74
+    assert len(table) == 75
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -389,6 +389,24 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         await _prepare(env, name)
         req = ex["request"]
         body = _with_home(req.get("body"))
+        if name.startswith("vault-"):
+            from unittest.mock import Mock
+
+            @env.app.middleware("http")
+            async def gated(request, call_next):
+                request.state.session = object()
+                return await call_next(request)
+
+            env.fake.compat_report = Mock(return_value={"version": "1.0.2"})
+            env.fake.pool = Mock()
+            env.fake.pool.call.return_value = {"sources": [
+                {"name": "local", "enabled": True, "installed": True, "unlocked": True}
+            ]}
+            if "ticket" in body:
+                issued = await env.request("POST", ex["path"], headers=req["headers"], body={
+                    "action": "prepare", "profile": body["profile"], "params": {"action": body["action"]},
+                })
+                body["ticket"] = issued.json()["ticket"]
         if name == "attachments-upload-too-large.json":  # 자리표시를 디코드 16 MiB 초과 실제 base64로 바꾼다
             import base64
             body = {**body, "data_base64": base64.b64encode(b"\0" * (16 * 1024 * 1024 + 1)).decode()}

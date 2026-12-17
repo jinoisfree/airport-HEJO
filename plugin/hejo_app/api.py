@@ -31,7 +31,7 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (agent_photo_request, finance)
+            sensitive = self.endpoint in (agent_photo_request, finance, vault)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -60,6 +60,13 @@ router = APIRouter(route_class=HejoRoute)
 
 def _svc():
     return runtime.get_runtime().service
+
+
+@router.post("/vault")
+async def vault(request: Request):
+    from .vault_api import dispatch
+
+    return _ok(await dispatch(request, _svc()))
 
 
 @router.post("/finance")

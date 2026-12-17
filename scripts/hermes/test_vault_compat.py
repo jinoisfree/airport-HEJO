@@ -1,0 +1,117 @@
+"""임시 관리자와 Gateway 대역만 사용한다. Hermes 실행은 check-compat.sh 전용."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat_vault as probe
+
+
+class VaultCompatTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        env = patch.dict(os.environ, {"HOME": str(self.home), "HERMES_HOME": str(self.home)}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_optional_profiles(self):
+        names = ("vault.add", "vault.update", "vault.remove", "vault.sources", "vault.preview.fill")
+        doc = {"methods": [{"name": name} for name in names]}
+        ledger = [{"handler": name, "decision": "undecided", "kind": "rpc"}
+                  for name in (*names[:3], "vault.preview.fill", "vault.list")]
+        ledger[1]["decision"] = "remove"
+        ledger[2]["decision"] = "authority"
+        self.assertEqual(set(probe.candidates(doc, ledger)), {"vault.add", "vault.remove"})
+        # 프로필이 같은 저장소를 공유하면 교차 수정 성공부터 거부한다.
+        ws = Mock()
+        ws.recv.side_effect = [json.dumps({"id": rid, "result": {"id": item}})
+                               for rid, item in enumerate(("item-a", "item-b", "item-b"), 1)]
+        spec = {"params": [{"schema": {"type": "object"}}], "result": {"schema": {"type": "object"}}}
+        rpc = probe.checked_rpc(ws, {}, {"vault.add": spec, "vault.update": spec}, "sample")
+        with self.assertRaisesRegex(ValueError, "거절"):
+            probe.probe_local(rpc, rpc, "sample")
+
+    def test_rpc_refuses_secret_wrong_schema_and_unknown_method(self):
+        ws = Mock()
+        schema = {"type": "object", "additionalProperties": False}
+        specs = {"vault.list": {"params": [{"schema": schema}], "result": {"schema": {
+            "type": "object", "required": ["items"], "properties": {"items": {"type": "array"}}}}}}
+        rpc = probe.checked_rpc(ws, {}, specs, "sensitive-marker")
+        with self.assertRaises(ValueError):
+            rpc("vault.list", {"profile": "other"})
+        ws.send.assert_not_called()
+        for rid, response in enumerate(({"result": {"items": ["sensitive-marker"]}},
+                                        {"result": {"items": ["c2Vuc2l0aXZlLW1hcmtlcg=="]}},
+                                        {"result": {"items": {}}}, {"error": {"code": -32601}}), 1):
+            ws.recv.return_value = json.dumps({"id": rid, **response})
+            with self.assertRaises(ValueError) as error:
+                rpc("vault.list")
+            self.assertNotIn("sensitive-marker", str(error.exception))
+        self.assertEqual(ws.send.call_count, 4)
+
+    def test_manager_profiles_cannot_share_unlock(self):
+        # 주입한 결함은 첫 직원의 해제 상태를 다른 직원에게도 복제한다.
+        state = {"enabled": True, "unlocked": False}
+
+        def call(method, params=None, *, rejected=False):
+            if method == "vault.source.set":
+                state["enabled"] = params["enabled"]
+                return params
+            if method == "vault.sources":
+                return {"sources": [dict(name=name, installed=True, **state)
+                                    for name in ("local", "onepassword", "bitwarden")]}
+            if method == "vault.list":
+                return {"items": []}
+            if method == "vault.unlock" and not rejected:
+                state["unlocked"] = True
+                return {"name": "onepassword", "unlocked": True}
+
+        def other(method):
+            result = call(method)
+            for row in result["sources"]:
+                row["enabled"] = True
+            return result
+
+        with self.assertRaisesRegex(ValueError, "교차 해제"):
+            probe.probe_manager_lock(call, other, "onepassword", "sample")
+
+    def test_fake_managers(self):
+        probe.install_managers(self.home, "sample")
+        for binary, unlock, listing, session in (
+            ("op", ["signin", "--raw"], ["item", "list"], "OP_SESSION"),
+            ("bw", ["unlock", "--raw"], ["list", "items"], "BW_SESSION"),
+        ):
+            def cli(args, password="", token=""):
+                env = {session: token}
+                if binary == "bw":
+                    env["HERMES_BW_MASTER"] = password
+                return subprocess.run([str(self.home / binary), *args], env=env, capture_output=True,
+                                      input=password if binary == "op" else "", text=True, timeout=5)
+
+            self.assertNotEqual(cli(unlock, "wrong").returncode, 0)
+            self.assertNotEqual(cli(listing).returncode, 0)
+            token = cli(unlock, "sample").stdout.strip()
+            self.assertEqual(json.loads(cli(listing, token=token).stdout)[0]["id"], "shared")
+            self.assertNotEqual(cli(["get", "password"], token=token).returncode, 0)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS 실행 제한")
+    def test_sandbox_denies_unlisted_executable(self):
+        policy = probe.sandbox(self.home)
+        profile = self.home / "probe/.hermes/profiles/alpha"
+        profile.mkdir(parents=True)
+        probe.install_managers(profile, "sample")
+        allowed = subprocess.run(policy + [str(profile / "op"), "signin"], input=b"sample", capture_output=True)
+        denied = subprocess.run(policy + ["/usr/bin/true"], capture_output=True)
+        self.assertEqual(allowed.returncode, 0)
+        self.assertNotEqual(denied.returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

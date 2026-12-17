@@ -1236,6 +1236,34 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
+    private let vaultCases = ["vault-ok.json", "vault-invalid.json"]
+
+    @Test("금고 출처 조회와 티켓 누락 거절")
+    func vaultExamples() async throws {
+        for name in vaultCases {
+            let example = try ExampleFiles.load("plugin", name)
+            let server = MockServer()
+            let outcome = example.mockOutcome()
+            server.stub { request in
+                if request.bodyJSON?["action"] == .string("prepare") {
+                    return .json(200, #"{"ticket":"ticket_example_1"}"#)
+                }
+                return outcome
+            }
+            let client = PluginClient(credential: example.credential, transport: server.transport)
+            if example.isSuccess {
+                let sources = try await client.vaultSources(profile: "atlas")
+                #expect(sources == [VaultSource(name: "local", enabled: true, installed: true, unlocked: true)])
+                #expect(server.requests.last?.bodyJSON == example.body)
+            } else {
+                // 클라이언트는 티켓을 생략하지 않는다. 서버에서 티켓을 거부한 응답을 확인한다.
+                await #expect(throws: VaultClientError.invalidRequest) {
+                    try await client.vaultSources(profile: "atlas")
+                }
+            }
+            #expect(server.requests.last?.path == example.path)
+        }
+    }
     @Test("plugin/ HTTP 예시 270개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
@@ -1265,15 +1293,15 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 270 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 272 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
-        let covered = Set(pluginCases.keys).union(events).union(["events.sse"])
-        #expect(onDisk.count == 284)
+        let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
+        #expect(onDisk.count == 286)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
         #expect(pluginCases.count == 270)
-        #expect(pluginCases.count + events.count + 1 == onDisk.count)
+        #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
     }
@@ -1290,7 +1318,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(74행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표(75행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -1304,10 +1332,10 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 74, "경로 표 행 수")
+        #expect(rows.count == 75, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
-        for name in pluginCases.keys {
+        for name in Array(pluginCases.keys) + vaultCases {
             let example = try ExampleFiles.load("plugin", name)
             examples.append((example.method, String(example.path.dropFirst(ContractConstants.pluginMountPath.count))))
         }

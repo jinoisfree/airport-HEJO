@@ -82,6 +82,18 @@ extension HTTPTransport {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
+    private final class VaultDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
+    func sendVault(_ request: URLRequest) async throws -> HTTPResponse {
+        let (data, response) = try await session.data(for: request, delegate: VaultDelegate())
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return HTTPResponse(status: http.statusCode, headers: Self.headers(of: http), body: data)
+    }
+
     public init(session: URLSession? = nil) {
         if let session {
             self.session = session

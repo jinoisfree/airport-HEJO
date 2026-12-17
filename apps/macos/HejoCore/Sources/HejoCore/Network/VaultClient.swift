@@ -1,0 +1,137 @@
+import Foundation
+
+private let managers = ["onepassword", "bitwarden"]
+private let backends = ["local"] + managers
+private let kinds = ["login", "payment", "address"]
+
+private struct VaultParams: Encodable {
+    var action: String?
+    var id: String?
+    var kind: String?
+    var label: String?
+    var origin: String?
+    var secret: [String: String]?
+    var name: String?
+    var enabled: Bool?
+    var password: String?
+}
+
+private struct VaultRequest: Encodable {
+    let profile: String
+    let action: String
+    let params: VaultParams
+    let ticket: String?
+}
+
+private struct Ticket: Decodable { let ticket: String }
+private struct SavedItem: Decodable { let id: String }
+private struct VaultProblem: Decodable { let code: String }
+
+extension PluginClient {
+    /// 활성 출처 전체 조회에 대한 직원별 동의 후 한 번만 호출한다.
+    public func vaultItems(profile: String, confirmed: Bool) async throws -> [VaultItem] {
+        guard confirmed else { throw VaultClientError.invalidRequest }
+        struct List: Decodable { let items: [VaultItem] }
+        let result: List = try await vault(profile, "list")
+        return result.items.compactMap { item in
+            guard backends.contains(item.backend), kinds.contains(item.kind), !item.id.isEmpty else { return nil }
+            var bound = item
+            bound.owner = profile
+            return bound
+        }
+    }
+
+    public func vaultAdd(profile: String, kind: String, label: String, origin: String?, secret: [String: String]) async throws {
+        guard kinds.contains(kind) else { throw VaultClientError.invalidRequest }
+        let saved: SavedItem = try await vault(profile, "add", .init(kind: kind, label: label, origin: origin, secret: secret))
+        guard !saved.id.isEmpty else { throw VaultClientError.failed }
+    }
+
+    public func vaultUpdate(
+        profile: String, item: VaultItem, label: String?, origin: String?, secret: [String: String]?
+    ) async throws {
+        guard item.owner == profile, item.backend == "local" else { throw VaultClientError.invalidRequest }
+        let saved: SavedItem = try await vault(profile, "update", .init(id: item.id, label: label, origin: origin, secret: secret))
+        guard saved.id == item.id else { throw VaultClientError.failed }
+    }
+
+    public func vaultRemove(profile: String, item: VaultItem) async throws {
+        guard item.owner == profile, item.backend == "local" else { throw VaultClientError.invalidRequest }
+        struct Removal: Decodable { let removed: Bool }
+        let result: Removal = try await vault(profile, "remove", .init(id: item.id))
+        guard result.removed else { throw VaultClientError.failed }
+    }
+
+    public func vaultSources(profile: String) async throws -> [VaultSource] {
+        struct Sources: Decodable { let sources: [VaultSource] }
+        let result: Sources = try await vault(profile, "sources")
+        return result.sources.filter { backends.contains($0.name) }
+    }
+
+    public func vaultSetSource(profile: String, name: String, enabled: Bool) async throws {
+        struct Setting: Decodable { let name: String; let enabled: Bool }
+        let result: Setting = try await vault(profile, "source.set", .init(name: name, enabled: enabled))
+        guard result.name == name, result.enabled == enabled else { throw VaultClientError.failed }
+    }
+
+    public func vaultUnlock(profile: String, name: String, password: String) async throws {
+        struct Unlock: Decodable { let name: String; let unlocked: Bool }
+        let result: Unlock = try await vault(profile, "unlock", .init(name: name, password: password))
+        guard result.name == name, result.unlocked else { throw VaultClientError.failed }
+    }
+
+    public func vaultLock(profile: String, name: String) async throws {
+        struct Lock: Decodable { let locked: Bool }
+        let result: Lock = try await vault(profile, "lock", .init(name: name))
+        guard result.locked else { throw VaultClientError.failed }
+    }
+
+    private func vault<T: Decodable>(_ profile: String, _ action: String, _ params: VaultParams = .init()) async throws -> T {
+        let url = core.baseURL
+        let loopback = ["127.0.0.1", "localhost", "[::1]"].contains(url.host?.lowercased() ?? "")
+        guard url.scheme == "https" || (url.scheme == "http" && loopback),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil
+        else { throw VaultClientError.unsafeConnection }
+        guard case .sessionCookie(let cookie) = core.credential, !cookie.isEmpty else { throw VaultClientError.unauthorized }
+        guard !profile.isEmpty, params.name.map(managers.contains) ?? true else { throw VaultClientError.invalidRequest }
+
+        let prepared: Ticket = try await postVault(.init(profile: profile, action: "prepare", params: .init(action: action), ticket: nil))
+        guard !prepared.ticket.isEmpty else { throw VaultClientError.failed }
+        return try await postVault(.init(profile: profile, action: action, params: params, ticket: prepared.ticket))
+    }
+
+    private func postVault<T: Decodable>(_ body: VaultRequest) async throws -> T {
+        try Task.checkCancellation()
+        guard let data = try? JSONEncoder().encode(body), data.count <= 32 * 1024 else { throw VaultClientError.invalidRequest }
+        let timeout: TimeInterval = body.action == "list" ? 45 : HTTPCore.requestTimeout
+        guard var request = try? core.makeRequest(method: "POST", path: "/vault", body: data, timeout: timeout)
+        else { throw VaultClientError.unsafeConnection }
+        request.setValue("1", forHTTPHeaderField: "X-Hejo-Vault")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let response: HTTPResponse
+        do {
+            if let transport = core.transport as? URLSessionTransport {
+                response = try await transport.sendVault(request)
+            } else {
+                response = try await core.transport.send(request)
+            }
+        } catch {
+            try Task.checkCancellation()
+            if (error as? URLError)?.code == .timedOut { throw VaultClientError.timedOut }
+            throw VaultClientError.unavailable
+        }
+        try Task.checkCancellation()
+        switch response.status {
+        case 200:
+            guard let result = try? JSONDecoder().decode(T.self, from: response.body) else { throw VaultClientError.failed }
+            return result
+        case 400: throw VaultClientError.invalidRequest
+        case 401, 403: throw VaultClientError.unauthorized
+        case 404:
+            let problem = try? JSONDecoder().decode([String: VaultProblem].self, from: response.body)
+            throw problem?["error"]?.code == "profile_not_found" ? VaultClientError.unknownProfile : VaultClientError.unavailable
+        case 503: throw VaultClientError.unavailable
+        default: throw VaultClientError.failed
+        }
+    }
+}
