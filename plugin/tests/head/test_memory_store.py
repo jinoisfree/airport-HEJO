@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import json
+import sqlite3
 
 import pytest
 
 from hejo_app.head.memory_store import MemoryStore
-from hejo_app.head.types import HeadState, MemorySource, MemoryLink, ConnectResult
+from hejo_app.head.types import HeadState, MemorySource, MemoryLink, ReplyInfo
 
 
 @pytest.fixture
@@ -335,7 +335,7 @@ def test_last_activity_at(ms, seed, store, clock):
     assert ms.last_activity_at() == "2026-01-01T00:09:00Z"
 
 
-# -- 세션 표시·answering·routed ------------------------------------------------------------------------------------
+# -- 세션 표시·answering_turn ------------------------------------------------------------------------------------
 def test_session_flags_and_head_session(ms, seed):
     pid = seed.project("앱")
     tid = seed.topic(pid)
@@ -348,44 +348,290 @@ def test_session_flags_and_head_session(ms, seed):
     assert ms.head_session("atlas", "h-1") is None and ms.session_flags("none") is None
 
 
-def test_answering(ms, seed, store, clock):
+def test_answering_turn(ms, seed, store):
     pid = seed.project("앱")
     tid = seed.topic(pid)
     sid = seed.session(tid, "mira")
-    assert ms.answering(sid) is None
+    assert ms.answering_turn(sid) is None
     m1 = seed.user(tid, "첫 질문", ["mira"])
-    seed.delivery(m1, sid, state="completed")
+    seed.delivery(m1, sid, state="done")
     m2 = seed.user(tid, "둘째 질문", ["mira"])
     d2 = seed.delivery(m2, sid)
     m3 = seed.user(tid, "끼어든 말", ["mira"])
     d3 = seed.delivery(m3, sid)
     store.run("UPDATE deliveries SET steer_of = ? WHERE id = ?", (d2, d3))
-    assert ms.answering(sid).id == m2
-    store.run("UPDATE deliveries SET state = 'completed' WHERE id = ?", (d2,))
-    assert ms.answering(sid) is None
+    turn = ms.answering_turn(sid)
+    assert (turn.delivery_id, turn.session_id, turn.message.id, turn.message.text, turn.relay_id) == (d2, sid, m2, "둘째 질문", None)
+    store.run("UPDATE deliveries SET state = 'done' WHERE id = ?", (d2,))
+    assert ms.answering_turn(sid) is None
+
+    # 보고 전달: relay_id는 deliveries.head_relay. 사용자 글은 끝난 글 조건 없이 읽는다(지운 글이어도)
+    m4 = seed.user(tid, "원래 요청", ["mira"])
+    d4 = seed.delivery(m4, sid)
+    store.run("UPDATE deliveries SET head_relay = 'dlg_x' WHERE id = ?", (d4,))
+    store.run("UPDATE messages SET cleared = 1 WHERE id = ?", (m4,))
+    turn = ms.answering_turn(sid)
+    assert (turn.delivery_id, turn.message.id, turn.relay_id) == (d4, m4, "dlg_x")
+    assert ms.message(m4) is None
 
 
-def test_routed(ms, seed, store):
+# -- 헤드 저장소 ----------------------------------------------------------------------------------------------------
+def test_files_add_get_list_totals_delete(ms, topic, clock):
+    _, tid = topic
+    assert ms.files(10) == [] and ms.file_totals() == (0, 0) and ms.file_ids() == set()
+    a = ms.file_add(name="a.png", mime="image/png", size=100, kind="image", source="upload", origin_topic_id=tid,
+                    origin_message_id="msg_1", attachment_id="att_1")
+    clock.advance(1)
+    b = ms.file_add(name="b.txt", mime="text/plain", size=20, kind="file", source="head")
+    c = ms.file_add(name="c.pdf", mime="application/pdf", size=5, kind="file", source="upload", origin_topic_id=tid,
+                    origin_message_id="msg_1", attachment_id="att_2")
+    assert a.id.startswith("hfile_") and len(a.id) == 18
+    assert (a.name, a.mime, a.size, a.kind, a.source, a.origin_topic_id, a.origin_message_id, a.attachment_id, a.created_at) == (
+        "a.png", "image/png", 100, "image", "upload", tid, "msg_1", "att_1", "2026-01-01T00:00:00Z")
+    assert (b.origin_topic_id, b.origin_message_id, b.attachment_id, b.created_at) == (None, None, None, "2026-01-01T00:00:01Z")
+    assert ms.file_get(a.id) == a and ms.file_get("hfile_none") is None
+    assert ms.file_by_attachment("att_2") == c and ms.file_by_attachment("att_none") is None
+    assert [f.id for f in ms.files(10)] == [c.id, b.id, a.id]
+    assert [f.id for f in ms.files(2)] == [c.id, b.id]
+    assert [f.id for f in ms.files_of_message("msg_1")] == [a.id, c.id] and ms.files_of_message("msg_x") == []
+    assert ms.file_ids() == {a.id, b.id, c.id}
+    assert ms.file_totals() == (3, 125)
+
+    assert ms.file_delete(b.id) is True and ms.file_delete(b.id) is False
+    assert ms.file_get(b.id) is None and ms.file_ids() == {a.id, c.id} and ms.file_totals() == (2, 105)
+
+
+def test_file_attachment_id_is_unique(ms):
+    first = ms.file_add(name="a.png", mime="image/png", size=1, kind="image", source="upload", attachment_id="att_1")
+    with pytest.raises(sqlite3.IntegrityError):
+        ms.file_add(name="a2.png", mime="image/png", size=2, kind="image", source="upload", attachment_id="att_1")
+    assert ms.file_totals() == (1, 1) and ms.file_by_attachment("att_1") == first
+    # attachment_id 없는 행(헤드가 넣은 것)은 여러 개 둘 수 있다
+    ms.file_add(name="x", mime="text/plain", size=1, kind="file", source="head")
+    ms.file_add(name="y", mime="text/plain", size=1, kind="file", source="head")
+    assert ms.file_totals() == (3, 3)
+
+
+# -- 위임 기록 ------------------------------------------------------------------------------------------------------
+@pytest.fixture
+def deleg(seed, store, ms):
+    """헤드(mira)의 원래 주제와 대상(atlas) 주제, 각 세션과 전달을 심고 위임을 만드는 함수를 돌려준다."""
     pid = seed.project("앱")
-    origin_t, other_t, new_t = seed.topic(pid, "헤드"), seed.topic(pid, "기존"), seed.topic(pid, "새 주제")
-    origin = seed.user(origin_t, "atlas에게 물어봐", ["mira"])
+    origin_t, target_t = seed.topic(pid, "관제"), seed.topic(pid, "대상")
+    head_sid, atlas_sid = seed.session(origin_t, "mira"), seed.session(target_t, "atlas")
+    origin_msg = seed.user(origin_t, "atlas에게 맡겨", ["mira"])
+    origin_dlv = seed.delivery(origin_msg, head_sid)
 
-    def routed_msg(tid, to, new_topic):
-        mid = seed.user(tid, "atlas에게 물어봐", to)
-        store.run("UPDATE messages SET head_route = ? WHERE id = ?", (json.dumps(
-            {"head_profile": "mira", "origin_topic_id": origin_t, "origin_message_id": origin, "new_topic": new_topic}), mid))
-        return mid
+    class D:
+        pass
 
-    m_old = routed_msg(other_t, ["atlas"], False)
-    d_old = seed.delivery(m_old, seed.session(other_t, "atlas"))
-    m_new = routed_msg(new_t, ["atlas"], True)
-    sid_new = seed.session(new_t, "atlas")
-    d_new = seed.delivery(m_new, sid_new)
-    seed.delivery(m_new, sid_new, state="queued")
-    routed_msg(other_t, ["atlas", "mira"], False)
+    d = D()
+    d.pid, d.origin_t, d.target_t, d.head_sid, d.atlas_sid = pid, origin_t, target_t, head_sid, atlas_sid
+    d.origin_msg, d.origin_dlv = origin_msg, origin_dlv
 
-    assert ms.routed(origin, "atlas", other_t) == ConnectResult(other_t, m_old, d_old, False)
-    assert ms.routed(origin, "atlas", None) == ConnectResult(new_t, m_new, d_new, True)
-    assert ms.routed(origin, "mira", other_t) is None
-    assert ms.routed(origin, "atlas", origin_t) is None
-    assert ms.routed("msg_none", "atlas", None) is None
+    def make(digest="dg1", origin_delivery=None, round=1):
+        tm = seed.user(target_t, "지시", ["atlas"])
+        td = seed.delivery(tm, atlas_sid)
+        return ms.delegation_add(head_profile="mira", origin_topic_id=origin_t, origin_message_id=origin_msg,
+                                 origin_delivery_id=origin_delivery or origin_dlv, origin_session_id=head_sid,
+                                 target_profile="atlas", target_topic_id=target_t, target_message_id=tm,
+                                 target_delivery_id=td, created_topic=False, digest=digest, round=round)
+
+    def report_delivery(state="running", error_code=None):
+        rd = seed.delivery(origin_msg, head_sid, state=state)
+        store.run("UPDATE deliveries SET error_code = ? WHERE id = ?", (error_code, rd))
+        return rd
+
+    d.make, d.report_delivery = make, report_delivery
+    return d
+
+
+def test_delegation_add_and_lookups(ms, deleg, clock):
+    x = deleg.make()
+    assert x.id.startswith("dlg_") and len(x.id) == 16
+    assert (x.head_profile, x.origin_topic_id, x.origin_message_id, x.origin_delivery_id, x.origin_session_id) == (
+        "mira", deleg.origin_t, deleg.origin_msg, deleg.origin_dlv, deleg.head_sid)
+    assert (x.target_profile, x.target_topic_id, x.created_topic, x.digest, x.round) == ("atlas", deleg.target_t, False, "dg1", 1)
+    assert (x.state, x.report_delivery_id, x.report_attempts, x.stopped_by_user, x.created_at, x.reported_at) == (
+        "sent", None, 0, False, "2026-01-01T00:00:00Z", None)
+    assert ms.delegation(x.id) == x and ms.delegation("dlg_none") is None
+    assert ms.delegation_by_target(x.target_delivery_id) == x and ms.delegation_by_target("dlv_none") is None
+    y = deleg.make(digest="dg2")
+    deleg.make(digest="dg1", origin_delivery="dlv_other")
+    assert ms.delegation_same(deleg.origin_dlv, "dg1") == x
+    assert ms.delegation_same(deleg.origin_dlv, "dg2") == y
+    assert ms.delegation_same(deleg.origin_dlv, "dg3") is None and ms.delegation_same("dlv_none", "dg1") is None
+    # 대상 전달은 위임 하나에만
+    with pytest.raises(sqlite3.IntegrityError):
+        ms.delegation_add(head_profile="mira", origin_topic_id=deleg.origin_t, origin_message_id=deleg.origin_msg,
+                          origin_delivery_id=deleg.origin_dlv, origin_session_id=deleg.head_sid, target_profile="atlas",
+                          target_topic_id=deleg.target_t, target_message_id="m", target_delivery_id=x.target_delivery_id,
+                          created_topic=True, digest="d", round=2)
+
+
+def test_delegation_add_and_claim_join_caller_transaction(ms, deleg, store):
+    rd = deleg.report_delivery()
+    with pytest.raises(RuntimeError):
+        with ms.txn():
+            x = deleg.make()
+            assert ms.delegation_claim(x.id, rd) is True
+            raise RuntimeError("되돌림")
+    assert ms.delegation(x.id) is None and ms.delegations_open() == []
+    # 트랜잭션 밖에서도 동작한다
+    y = deleg.make()
+    assert ms.delegation_claim(y.id, rd) is True and ms.delegation(y.id).state == "reporting"
+    assert not store.conn.in_transaction
+
+
+def test_delegation_claim_only_once_from_sent(ms, deleg):
+    x = deleg.make()
+    r1, r2 = deleg.report_delivery(), deleg.report_delivery()
+    assert ms.delegation_claim(x.id, r1) is True
+    got = ms.delegation(x.id)
+    assert (got.state, got.report_delivery_id) == ("reporting", r1)
+    assert ms.delegation_claim(x.id, r2) is False
+    assert ms.delegation(x.id).report_delivery_id == r1
+    assert ms.delegation_claim("dlg_none", r2) is False
+    z = deleg.make(digest="dg2")
+    assert ms.delegation_skip(z.id) is True
+    assert ms.delegation_claim(z.id, r2) is False and ms.delegation(z.id).state == "skipped"
+
+
+def test_delegation_swap_conditions(ms, deleg, store):
+    x = deleg.make()
+    old = deleg.report_delivery(state="failed", error_code="interrupted")
+    new = deleg.report_delivery(state="queued")
+    # (1) 상태가 reporting이 아님(sent)
+    assert ms.delegation_swap(x.id, old, new, auto=True) is False
+    assert ms.delegation_claim(x.id, old) is True
+    # (2) 기대 전달이 지금 보고 전달과 다름
+    other = deleg.report_delivery(state="failed")
+    assert ms.delegation_swap(x.id, other, new, auto=True) is False
+    # (3) 기대 전달이 failed가 아님
+    store.run("UPDATE deliveries SET state = 'running' WHERE id = ?", (old,))
+    assert ms.delegation_swap(x.id, old, new, auto=True) is False
+    assert ms.delegation(x.id).report_delivery_id == old and ms.delegation(x.id).report_attempts == 0
+    # (4) 정상
+    store.run("UPDATE deliveries SET state = 'failed' WHERE id = ?", (old,))
+    assert ms.delegation_swap(x.id, old, new, auto=True) is True
+    got = ms.delegation(x.id)
+    assert (got.state, got.report_delivery_id, got.report_attempts) == ("reporting", new, 1)
+    # 같은 옛 전달로 두 번째 교체는 거짓(늦은 쪽)
+    later = deleg.report_delivery(state="queued")
+    assert ms.delegation_swap(x.id, old, later, auto=False) is False
+    assert ms.delegation(x.id).report_delivery_id == new
+    # reported·skipped에서는 거짓
+    store.run("UPDATE deliveries SET state = 'failed' WHERE id = ?", (new,))
+    assert ms.delegation_skip(x.id) is True
+    assert ms.delegation_swap(x.id, new, later, auto=True) is False
+    # 없는 전달을 기대하면 거짓(서브쿼리가 NULL)
+    y = deleg.make(digest="dg2")
+    assert ms.delegation_claim(y.id, "dlv_missing") is True
+    assert ms.delegation_swap(y.id, "dlv_missing", later, auto=True) is False
+
+
+def test_delegation_swap_auto_vs_user(ms, deleg, store):
+    x = deleg.make()
+    r1 = deleg.report_delivery(state="failed", error_code="interrupted")
+    assert ms.delegation_claim(x.id, r1) is True
+    assert ms.delegation_stop(r1) is True
+    assert ms.delegation(x.id).stopped_by_user is True
+    # 자동: 시도 +1, stopped_by_user는 그대로
+    r2 = deleg.report_delivery(state="failed", error_code="interrupted")
+    assert ms.delegation_swap(x.id, r1, r2, auto=True) is True
+    got = ms.delegation(x.id)
+    assert (got.report_attempts, got.stopped_by_user) == (1, True)
+    # 사용자: 시도 그대로, stopped_by_user를 0으로
+    r3 = deleg.report_delivery(state="queued")
+    assert ms.delegation_swap(x.id, r2, r3, auto=False) is True
+    got = ms.delegation(x.id)
+    assert (got.report_delivery_id, got.report_attempts, got.stopped_by_user) == (r3, 1, False)
+
+
+def test_delegation_by_report_only_current(ms, deleg):
+    x = deleg.make()
+    r1 = deleg.report_delivery(state="failed", error_code="interrupted")
+    r2 = deleg.report_delivery(state="queued")
+    assert ms.delegation_by_report(r1) is None
+    assert ms.delegation_claim(x.id, r1) is True
+    assert ms.delegation_by_report(r1).id == x.id
+    assert ms.delegation_swap(x.id, r1, r2, auto=True) is True
+    assert ms.delegation_by_report(r1) is None
+    assert ms.delegation_by_report(r2).id == x.id
+
+
+def test_delegation_stop_reported_skip(ms, deleg, clock):
+    x = deleg.make()
+    r1 = deleg.report_delivery()
+    assert ms.delegation_stop(r1) is False  # 아직 보고 전달이 아님
+    assert ms.delegation_reported(x.id) is False  # sent에서는 거짓
+    assert ms.delegation_claim(x.id, r1) is True
+    assert ms.delegation_stop(r1) is True and ms.delegation(x.id).stopped_by_user is True
+    assert ms.delegation_stop(r1, False) is True and ms.delegation(x.id).stopped_by_user is False
+    assert ms.delegation_stop("dlv_none") is False
+    clock.advance(5)
+    assert ms.delegation_reported(x.id) is True
+    got = ms.delegation(x.id)
+    assert (got.state, got.reported_at) == ("reported", "2026-01-01T00:00:05Z")
+    assert ms.delegation_reported(x.id) is False
+    assert ms.delegation_stop(r1) is False  # reported면 표시를 바꾸지 않는다
+    assert ms.delegation_skip(x.id) is False  # reported는 닫힌 상태
+    y, z = deleg.make(digest="dg2"), deleg.make(digest="dg3")
+    assert ms.delegation_skip(y.id) is True and ms.delegation(y.id).state == "skipped"
+    assert ms.delegation_skip(y.id) is False
+    assert ms.delegation_claim(z.id, deleg.report_delivery()) is True
+    assert ms.delegation_skip(z.id) is True and ms.delegation_reported(z.id) is False
+    assert ms.delegation_skip("dlg_none") is False
+
+
+def test_delegations_open_and_linked(ms, deleg):
+    a = deleg.make(digest="a")
+    b = deleg.make(digest="b")
+    c = deleg.make(digest="c")
+    d = deleg.make(digest="d", origin_delivery="dlv_other")
+    ra, rb = deleg.report_delivery(), deleg.report_delivery()
+    assert ms.delegation_claim(a.id, ra) is True
+    assert ms.delegation_claim(b.id, rb) is True and ms.delegation_reported(b.id) is True
+    assert ms.delegation_skip(c.id) is True
+    assert [x.id for x in ms.delegations_open()] == [a.id, d.id]
+
+    # 원래 전달: 그 전달 중에 넘긴 것(만든 순서, 상태 무관)
+    assert [(r, x.id) for r, x in ms.delegations_linked(deleg.origin_dlv)] == [("sent", a.id), ("sent", b.id), ("sent", c.id)]
+    # 보고 전달: reporting·reported만
+    assert [(r, x.id) for r, x in ms.delegations_linked(ra)] == [("report", a.id)]
+    assert [(r, x.id) for r, x in ms.delegations_linked(rb)] == [("report", b.id)]
+    # 보고 턴 안에서 다시 넘기면 sent가 먼저, report가 뒤
+    e = deleg.make(digest="e", origin_delivery=ra, round=2)
+    assert [(r, x.id) for r, x in ms.delegations_linked(ra)] == [("sent", e.id), ("report", a.id)]
+    assert e.round == 2
+    # skipped된 위임의 보고 전달에는 report 줄이 없다
+    assert ms.delegation_skip(a.id) is True
+    assert [(r, x.id) for r, x in ms.delegations_linked(ra)] == [("sent", e.id)]
+    assert ms.delegations_linked("dlv_none") == []
+
+
+def test_delivery_state_and_reply_of(ms, seed, store):
+    pid = seed.project("앱")
+    tid = seed.topic(pid)
+    sid = seed.session(tid, "atlas")
+    m = seed.user(tid, "해줘", ["atlas"])
+    running = seed.delivery(m, sid)
+    done = seed.delivery(m, sid, state="done")
+    failed = seed.delivery(m, sid, state="failed")
+    done_noreply = seed.delivery(m, sid, state="done")
+    reply = seed.agent(tid, "atlas", "끝났어요")
+    partial = seed.agent(tid, "atlas", "", state="failed")
+    store.run("UPDATE deliveries SET reply_message_id = ? WHERE id = ?", (reply, done))
+    store.run("UPDATE deliveries SET reply_message_id = ?, error_code = 'hermes_error' WHERE id = ?", (partial, failed))
+    store.run("UPDATE deliveries SET reply_message_id = ? WHERE id = ?", (reply, running))
+
+    assert ms.delivery_state(running) == ("running", None)
+    assert ms.delivery_state(failed) == ("failed", "hermes_error")
+    assert ms.delivery_state("dlv_none") is None
+
+    assert ms.reply_of(done) == ReplyInfo("done", "끝났어요", None)
+    assert ms.reply_of(failed) == ReplyInfo("failed", "", "hermes_error")
+    assert ms.reply_of(done_noreply) == ReplyInfo("done", "", None)
+    assert ms.reply_of(running) is None
+    assert ms.reply_of(seed.delivery(m, sid, state="queued")) is None
+    assert ms.reply_of("dlv_none") is None

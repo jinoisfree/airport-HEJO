@@ -220,7 +220,19 @@ class Engine:
         session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (d["topic_session"],))
         topic = self.store.one("SELECT * FROM topics WHERE id = ?", (topic_id,))
         workspace = self.store.scalar("SELECT workspace_path FROM projects WHERE id = ?", (topic["project_id"],))
-        result, guidance = await self.natural(topic, profile, user_msg)
+        # 보고 전달(헤드가 넘긴 일의 결과를 헤드에게 돌려주는 전달, 계약 6절 **위임과 자동 보고**): 턴의 글은 원래 사용자 글이 아니라
+        # 보고 글이다. 만들 수 없으면 실패로 닫는다(원래 글로 대신 보내지 않는다). 관리 요청 해석·첨부·브리핑·저장소 줄도 없다.
+        relay_id = d["head_relay"]
+        relay_text: str | None = None
+        if relay_id:
+            relay_text = self.head.relay_text(relay_id) if self.head is not None else None
+            if relay_text is None:
+                self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
+                             error_message="보고 글을 만들 수 없습니다.", text=None)
+                return
+            result, guidance = None, None
+        else:
+            result, guidance = await self.natural(topic, profile, user_msg)
         if result is not None:
             self._finish(d["id"], message_state="completed", delivery_state="done",
                          error_code=None, error_message=None, text=result)
@@ -262,7 +274,8 @@ class Engine:
             return  # 세션을 여는 동안 사용자가 중단함: Hermes 턴을 시작하지 않는다
         self._plans[d["id"]] = plan
         guide_pending = format_guide.needed(self.store, session)  # 첫 전달(또는 압축 뒤 첫 전달)이고 설정이 켜져 있을 때만
-        title_guide = topic_title.guide_needed(self.store, topic_id, user_msg)  # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절)
+        # 제목 대기 표시가 있는 주제의 첫 메시지(9.5절). 보고 전달은 사용자 글의 첫 전달이 아니므로 제목 안내를 붙이지 않는다
+        title_guide = not relay_id and topic_title.guide_needed(self.store, topic_id, user_msg)
         # 금융 공간의 주제: 역할 안내(세션 첫 전달)와 이 사용자 글의 화면 맥락을 맥락 블록 앞에 둔다(9.6절 자리 규칙)
         finance_topic = finance_space.is_finance(self.store, topic["project_id"])
         finance_pending = finance_topic and finance_guide.needed(session)
@@ -277,13 +290,17 @@ class Engine:
         # 헤드가 아니고 브리핑도 없는 전달은 여기서 아무것도 바뀌지 않는다.
         head_plan = None
         if self.head is not None:
-            extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], user_msg["head_brief"])
+            if relay_id:  # 관련 기억 검색은 원래 사용자 글로 한다(9.7절 8번). 브리핑·저장소 줄은 붙이지 않는다
+                extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], None)
+            else:
+                extra, head_plan = self.head.delivery_block(session["id"], profile, user_msg["text"], user_msg["head_brief"],
+                                                            message=user_msg)
             if extra:
                 block = extra + "\n\n" + block if block else extra
         request = TurnRequest(
-            session=ref, delivery_id=d["id"], text=user_msg["text"],
+            session=ref, delivery_id=d["id"], text=relay_text if relay_id else user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
-            attachments=self._runner_attachments(user_msg),
+            attachments=() if relay_id else self._runner_attachments(user_msg),
         )
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
@@ -620,6 +637,7 @@ class Engine:
         plan: context_attach.ContextPlan | None = None,
         close_pending_steers: bool = False,
         tokens: int | None = None,
+        notify_head: bool = True,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
@@ -674,6 +692,13 @@ class Engine:
             live.set()  # 끼워 넣기를 기다리던 작업을 깨운다
         self.announcer.agent(d["project_id"], d["recipient_profile"], d["topic_id"])
         self.announcer.topic(d["topic_id"])
+        # 전달이 끝났다(done·failed): 헤드가 넘긴 일이면 보고 전달을 만들고, 보고 전달이면 위임을 닫는다(6절 **위임과 자동 보고**).
+        # 헤드 쪽 실패는 이 전달의 완료에 영향이 없다. 시작 복구(`recover`)는 이벤트 루프가 없어 부르지 않고 `Head.catch_up`이 맡는다.
+        if notify_head and self.head is not None:
+            try:
+                self.head.finished(delivery_id)
+            except Exception:  # noqa: BLE001
+                log.exception("위임 보고를 처리하지 못했습니다.")
 
     def _close_steered(self, d: Any, delivery_state: str, error_code: str | None, error_message: str | None, *, emit: bool) -> None:
         """끼워 넣은 전달을 닫는다. `emit`이면 같은 답 메시지로 `message.completed`를 한 번 더 낸다(전달만 다르다)."""
@@ -760,11 +785,21 @@ class Engine:
         for primary in targets:
             primary_id = primary["id"]
             self._interrupting.add(primary_id)
+            # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(재시작으로 끊긴 보고와 저장 값만으로 가른다).
+            # 중단 호출이 실패해 전달이 계속 돌면 표시를 되돌린다(6절 **위임과 자동 보고**의 중단과 복구).
+            relay = bool(primary["head_relay"]) and self.head is not None
+            if relay:
+                self.head.stopping(primary_id, True)
             try:
                 session = self.store.one("SELECT * FROM topic_sessions WHERE id = ?", (primary["topic_session"],))
                 if session["hermes_session_id"] is not None:
                     ref = SessionRef(profile=primary["recipient_profile"], hermes_session_id=session["hermes_session_id"])
-                    await self._call(self.runner.interrupt, ref)
+                    try:
+                        await self._call(self.runner.interrupt, ref)
+                    except BaseException:
+                        if relay:
+                            self.head.stopping(primary_id, False)
+                        raise
                 self._finish(
                     primary_id, message_state="cancelled", delivery_state="failed", error_code="interrupted",
                     error_message="사용자가 중단했습니다.", text=None, close_pending_steers=True,
@@ -798,7 +833,7 @@ class Engine:
             if d["reply_message_id"] is None:
                 self._mark_running(d)
             self._finish(d["id"], message_state="cancelled", delivery_state="failed", error_code="interrupted",
-                         error_message="플러그인이 다시 시작되어 중단되었습니다.", text=None)
+                         error_message="플러그인이 다시 시작되어 중단되었습니다.", text=None, notify_head=False)
         for project_id, profile in agents:
             self.announcer.agent(project_id, profile, None)
         for topic_id in topics:

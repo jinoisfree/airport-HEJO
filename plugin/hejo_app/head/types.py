@@ -207,6 +207,98 @@ class RecallPlan:
 
 
 @dataclass(frozen=True)
+class HeadFile:
+    """헤드 저장소의 파일 하나(표 `head_files`). 디스크 경로는 여기에 없다(`FileStoreP.path`만 안다)."""
+
+    id: str
+    name: str
+    mime: str
+    size: int
+    kind: str                        # "image" | "file"
+    source: str                      # "upload"(헤드가 받은 글의 첨부) | "head"(헤드가 `file_save`로 넣음)
+    origin_topic_id: str | None
+    origin_message_id: str | None
+    attachment_id: str | None        # upload로 들어온 원래 첨부 id(첨부 하나에 한 번만 등록)
+    created_at: str
+
+
+DELEGATION_SENT = "sent"            # 넘겼고 보고 전달이 아직 없다
+DELEGATION_REPORTING = "reporting"  # 보고 전달이 있고 아직 done이 아니다
+DELEGATION_REPORTED = "reported"    # 보고 전달이 done으로 끝났다
+DELEGATION_SKIPPED = "skipped"      # 보고하지 않기로 했다(헤드 변경·원래 주제 없음·범위 밖)
+DELEGATION_OPEN = (DELEGATION_SENT, DELEGATION_REPORTING)
+
+
+@dataclass(frozen=True)
+class Delegation:
+    """위임 기록 한 건(표 `head_delegations`): 헤드가 `connect`로 넘긴 글 하나."""
+
+    id: str
+    head_profile: str
+    origin_topic_id: str
+    origin_message_id: str           # 헤드가 답하던 사용자 글
+    origin_delivery_id: str          # 그 넘기기가 일어난 헤드의 전달(보고 턴 안이면 그 보고 전달)
+    origin_session_id: str           # 헤드의 (주제, 직원) 세션. 보고 전달도 이 세션으로 간다
+    target_profile: str
+    target_topic_id: str
+    target_message_id: str
+    target_delivery_id: str
+    created_topic: bool
+    digest: str
+    round: int                       # 1부터. 보고 턴 안에서 다시 넘기면 그 위임의 차수 + 1
+    state: str
+    report_delivery_id: str | None   # 지금 보고 전달
+    report_attempts: int             # 재시작으로 끊겨 자동으로 다시 만든 횟수
+    stopped_by_user: bool            # 사용자가 지금 보고 전달을 중단하려 했다
+    created_at: str
+    reported_at: str | None
+
+
+@dataclass(frozen=True)
+class AnsweringTurn:
+    """헤드의 세션에서 지금 실행 중인 전달."""
+
+    delivery_id: str
+    session_id: str
+    message: "ConvMessage"           # 그 전달이 답하는 사용자 글
+    relay_id: str | None             # 보고 전달이면 그 위임 id(`deliveries.head_relay`)
+
+
+@dataclass(frozen=True)
+class ReplyInfo:
+    """끝난 전달의 결과."""
+
+    state: str                       # "done" | "failed"
+    text: str                        # 직원 답 본문("" 가능)
+    error_code: str | None
+
+
+@dataclass(frozen=True)
+class DelegationLink:
+    """헤드의 답 하나에 붙는 위임 줄(계약 5절 `Message.delegations`의 바탕)."""
+
+    id: str
+    role: str                        # "sent"(그 답의 전달 중에 넘김) | "report"(그 답이 이 위임의 보고)
+    profile: str
+    project_id: str
+    topic_id: str
+
+
+@dataclass(frozen=True)
+class RelayRequest:
+    """`relay.Relay`가 통합 코드(`HeadDesk.report`)에 넘기는 보고 전달 만들기 요청."""
+
+    delegation: Delegation
+    replace: str | None = None       # 바꿀 옛 보고 전달 id. None이면 처음 만들기(sent→reporting)
+    auto: bool = True                # replace일 때: 자동 복구면 참(시도 +1), 사용자의 다시 시도면 거짓
+
+
+RelayPoster = Callable[[RelayRequest], "str | None"]
+"""통합 코드가 주는 함수(동기, 대시보드 이벤트 루프 안에서 불린다). 전달 행 삽입과 위임 전환(claim/swap)을 한 트랜잭션으로 하고
+새 보고 전달 id를 돌려준다. 전환하지 못했으면(이미 누가 가져감·조건 불충족) 아무것도 만들지 않고 None."""
+
+
+@dataclass(frozen=True)
 class ConnectRequest:
     """`connect.Connector`가 검증을 마치고 통합 코드의 전송 함수에 넘기는 것. 전송 함수는 기존 전송 경로로 사용자 글 한 건을 만든다."""
 
@@ -215,10 +307,16 @@ class ConnectRequest:
     topic_id: str | None             # 기존 주제. None이면 project_id+title로 새 주제를 만든다
     project_id: str
     title: str | None
-    text: str                        # 원래 사용자 글의 원문 그대로
+    text: str                        # 넘긴 글의 본문: 지시문이 있으면 지시문, 없으면 원래 사용자 글의 원문 그대로
     origin_topic_id: str
     origin_message_id: str
     brief: str                       # 전달의 context_block에만 붙는 브리핑("" 가능)
+    authored: bool = False           # 참이면 본문이 헤드가 쓴 지시문이다(`route.authored: "head"`)
+    files: tuple[HeadFile, ...] = () # 대상 주제의 첨부로 사본을 만들 저장소 파일(고른 순서)
+    origin_delivery_id: str = ""
+    origin_session_id: str = ""
+    round: int = 1
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -227,6 +325,7 @@ class ConnectResult:
     message_id: str
     delivery_id: str
     created_topic: bool
+    delegation_id: str = ""
 
 
 # -- 호출 모양 ---------------------------------------------------------------------------------------------------------
@@ -387,11 +486,78 @@ class MemoryStoreP(Protocol):
     def head_session(self, profile: str, hermes_session_id: str) -> SessionFlags | None:
         """그 프로필의 (주제, 직원) 세션 가운데 Hermes 세션 id가 같은 것."""
         ...
-    def answering(self, topic_session_id: str) -> ConvMessage | None:
-        """그 세션에서 지금 실행 중인 전달이 답하고 있는 사용자 글(없으면 None)."""
+    def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
+        """그 세션에서 지금 실행 중인 전달(끼워 넣은 것 제외, 가장 먼저 시작한 것)과 그 전달이 답하는 사용자 글(없으면 None).
+        사용자 글은 `messages` 행 그대로 읽는다(끝난 글 조건을 적용하지 않는다)."""
         ...
-    def routed(self, origin_message_id: str, target_profile: str, topic_id: str | None) -> ConnectResult | None:
-        """같은 사용자 글을 같은 대상(직원, 주제)으로 이미 연결한 결과. `topic_id`가 None이면 그 글에서 새 주제로 연결한 결과."""
+
+    def attachments_of(self, topic_id: str, attachment_ids: list[str]) -> list[dict[str, Any]]:
+        """그 주제의 첨부 가운데 id가 맞는 것(`{id, name, mime, size, kind, path}`, 준 순서). 정리된 첨부는 빠진다."""
+        ...
+
+    # 헤드 저장소(`head_files`). 디스크는 `files.HeadFiles`가 맡는다
+    def file_add(self, *, name: str, mime: str, size: int, kind: str, source: str, origin_topic_id: str | None = None,
+                 origin_message_id: str | None = None, attachment_id: str | None = None) -> HeadFile: ...
+    def file_get(self, file_id: str) -> HeadFile | None: ...
+    def file_by_attachment(self, attachment_id: str) -> HeadFile | None: ...
+    def files(self, limit: int) -> list[HeadFile]:
+        """최근에 넣은 것부터 `limit`개."""
+        ...
+    def files_of_message(self, message_id: str) -> list[HeadFile]:
+        """그 사용자 글의 첨부에서 들어온 파일(넣은 순서)."""
+        ...
+    def file_ids(self) -> set[str]: ...
+    def file_delete(self, file_id: str) -> bool:
+        """행을 지운다. 지웠으면 참."""
+        ...
+    def file_totals(self) -> tuple[int, int]:
+        """(파일 수, 바이트 합)."""
+        ...
+
+    # 위임 기록(`head_delegations`)과 전달
+    def delegation_add(self, *, head_profile: str, origin_topic_id: str, origin_message_id: str, origin_delivery_id: str,
+                       origin_session_id: str, target_profile: str, target_topic_id: str, target_message_id: str,
+                       target_delivery_id: str, created_topic: bool, digest: str, round: int) -> Delegation:
+        """상태 `sent`로 한 건을 넣는다. 부르는 쪽의 트랜잭션 안에서 불린다(스스로 트랜잭션을 열지 않는다)."""
+        ...
+    def delegation(self, delegation_id: str) -> Delegation | None: ...
+    def delegation_by_target(self, target_delivery_id: str) -> Delegation | None: ...
+    def delegation_by_report(self, report_delivery_id: str) -> Delegation | None:
+        """그 전달이 **지금** 보고 전달인 위임(옛 보고 전달은 찾지 않는다)."""
+        ...
+    def delegation_same(self, origin_delivery_id: str, digest: str) -> Delegation | None:
+        """같은 원래 전달에서 같은 `digest`로 넘긴 위임(가장 먼저 만든 것)."""
+        ...
+    def delegations_linked(self, delivery_id: str) -> list[tuple[str, Delegation]]:
+        """그 전달에 붙는 위임들: ("sent", 그 전달 중에 넘긴 것)을 만든 순서로, 이어서 ("report", 그 전달이 지금 보고 전달이고
+        상태가 reporting·reported인 것)."""
+        ...
+    def delegations_open(self) -> list[Delegation]:
+        """상태가 sent 또는 reporting인 위임(만든 순서)."""
+        ...
+    def delegation_claim(self, delegation_id: str, report_delivery_id: str) -> bool:
+        """sent → reporting(보고 전달을 적는다). sent가 아니면 아무것도 바꾸지 않고 거짓. 한 UPDATE이고 부르는 쪽 트랜잭션 안."""
+        ...
+    def delegation_swap(self, delegation_id: str, expected_report_delivery_id: str, new_report_delivery_id: str, *,
+                        auto: bool) -> bool:
+        """비교 후 교체(한 UPDATE, 부르는 쪽 트랜잭션 안): 상태가 reporting이고, 지금 보고 전달이 `expected…`이며, 그 전달(표
+        `deliveries`)의 상태가 failed일 때만 지금 보고 전달을 새 것으로 바꾸고 참. `auto`면 `report_attempts`를 1 올리고,
+        아니면(사용자의 다시 시도) `stopped_by_user`를 0으로 돌린다. 조건이 맞지 않으면 아무것도 바꾸지 않고 거짓."""
+        ...
+    def delegation_stop(self, report_delivery_id: str, stopped: bool = True) -> bool:
+        """그 전달이 지금 보고 전달인 reporting 위임의 `stopped_by_user`를 적는다. 바꾼 행이 있으면 참."""
+        ...
+    def delegation_reported(self, delegation_id: str) -> bool:
+        """reporting → reported(`reported_at`을 적는다). reporting이 아니면 거짓."""
+        ...
+    def delegation_skip(self, delegation_id: str) -> bool:
+        """sent·reporting → skipped. 그 밖이면 거짓."""
+        ...
+    def delivery_state(self, delivery_id: str) -> tuple[str, str | None] | None:
+        """전달의 (state, error_code). 없으면 None."""
+        ...
+    def reply_of(self, delivery_id: str) -> ReplyInfo | None:
+        """끝난(done·failed) 전달의 결과. 본문은 그 전달의 답 글(`reply_message_id`)의 text. 끝나지 않았거나 없으면 None."""
         ...
 
 
@@ -484,9 +650,58 @@ class ConnectorP(Protocol):
     """`connect.Connector(mem, scope, send, finance_lead=...)`."""
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
-                title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "") -> ConnectResult:
+                title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
+                instruction: str | None = None, file_ids: tuple[str, ...] = ()) -> ConnectResult:
         """거절은 `Refused`."""
         ...
+
+
+class FileStoreP(Protocol):
+    """`files.HeadFiles(mem, root, private_root)`: 헤드 저장소의 디스크 쪽. `root`는 저장소 폴더, `private_root`는 플러그인 개인
+    폴더(`$HERMES_HOME/hejo_app`, 이 안의 경로는 `save`가 거절한다)."""
+
+    def register_upload(self, topic_id: str, message_id: str, attachments: list[dict[str, Any]]) -> tuple[list[HeadFile], list[str]]:
+        """헤드가 받은 사용자 글의 첨부(`{id, name, mime, size, kind, path}`)를 저장소에 사본으로 넣는다. 이미 넣은 첨부는 그
+        파일을 돌려준다. (들어간 파일들, 한도 때문에 못 들어간 이름들). 예외를 내지 않는다."""
+        ...
+    def save(self, path: str, name: str | None) -> HeadFile:
+        """헤드가 만든 파일을 저장소에 넣는다. 거절은 `Refused`(아무것도 남기지 않는다)."""
+        ...
+    def list(self) -> list[HeadFile]:
+        """최근 것부터 `HEAD_FILES_LIST_MAX`개. 디스크에 파일이 없는 행은 뺀다."""
+        ...
+    def delete(self, file_id: str) -> bool: ...
+    def path(self, file_id: str) -> Any:
+        """그 파일의 디스크 경로(`pathlib.Path`). 행이나 파일이 없으면 `Refused`. 통합 코드(사본 만들기)만 쓴다."""
+        ...
+    def get(self, file_id: str) -> HeadFile:
+        """행과 디스크 파일이 모두 있는 파일. 없으면 `Refused`."""
+        ...
+    def note(self, message_id: str, missed: tuple[str, ...] = ()) -> str:
+        """헤드 전달 맥락에 붙일 저장소 줄(`HEAD_FILES_MARKER`로 시작). 그 글에서 들어온 파일도 못 들어간 것도 없으면 ""."""
+        ...
+    def sweep(self) -> int:
+        """행 없는 디스크 파일을 지운다. 지운 수."""
+        ...
+
+
+class RelayP(Protocol):
+    """`relay.Relay(mem, scope, post, mask)`: 자동 보고의 판정·글·복구. `post`는 `RelayPoster`, `mask`는 비밀 값 가림 함수."""
+
+    def completed(self, delivery_id: str) -> None:
+        """전달 하나가 끝났다(done·failed). 위임의 대상 전달이면 보고를 만들고(또는 건너뛰고), 지금 보고 전달이 done이면
+        reported로 닫는다. 그 밖의 전달이면 아무것도 하지 않는다. 예외를 내지 않는다."""
+        ...
+    def catch_up(self) -> int:
+        """시작 복구(`engine.recover` 뒤). 저장된 상태만 보고 판단한다. 새로 만든 보고 전달 수."""
+        ...
+    def stopped(self, delivery_id: str, stopped: bool = True) -> None:
+        """사용자가 그 전달을 중단하려 한다(거짓이면 중단 실패로 되돌림). 보고 전달이 아니면 아무것도 하지 않는다."""
+        ...
+    def text(self, delegation_id: str) -> str | None:
+        """보고 턴의 글(`HEAD_RELAY_MARKER`로 시작). 만들 수 없으면 None."""
+        ...
+    def links(self, delivery_id: str) -> list[DelegationLink]: ...
 
 
 # -- 응답 모양(계약 6절과 같다. `api_ops`·통합 코드·계약 예시·HejoCore가 이 모양을 쓴다) --------------------------------
@@ -526,5 +741,9 @@ class ConnectorP(Protocol):
 #   read    → memory_id: rows [{"memory_id","kind","line","body","keywords","status","sources":[…],"links":[…]}]
 #             topic_id:  rows [{"seq","author":"user"|프로필,"text","created_at"}] (범위 안 글만, HEAD_READ_MAX_CHARS)
 #   connect → rows: [{"topic_id","message_id","profile","created_topic":bool}]
+#             (V7.7) 인자에 instruction?(헤드가 쓴 지시문), file_ids?(저장소 파일 id들)
+#   files       → rows: [{"file_id","name","mime","size","source":"upload"|"head","created_at"}] (경로 없음)
+#   file_save   → {path, name?}  rows: [파일 행 하나]
+#   file_delete → {file_id}      rows: [{"file_id","status":"deleted"}]
 #   note    → rows: [{"memory_id","kind","line"}]
 #   forget  → rows: [{"memory_id","status":"removed"}]

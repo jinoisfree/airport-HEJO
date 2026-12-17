@@ -39,6 +39,7 @@ from hejo_app.head.types import (
     STATUS_SUPERSEDED,
     ConnectRequest,
     ConnectResult,
+    HeadFile,
     MemorySource,
     Refused,
 )
@@ -125,15 +126,22 @@ class World:
         self.ops = HeadOps(mem, self.scope, self.search, self.connector, clean)
 
     def send(self, req: ConnectRequest) -> ConnectResult:
-        """기존 전송 경로처럼 대상 주제에 사용자 글·전달을 만들고 route를 단다."""
+        """통합 코드(`HeadDesk._send`)처럼 대상 주제에 사용자 글·전달을 만들고 route와 위임 기록 한 건을 단다."""
         self.sent.append(req)
         topic = req.topic_id or self.seed.topic(req.project_id, req.title)
         mid = self.seed.user(topic, req.text, [req.target_profile])
         route = {"head_profile": req.head_profile, "origin_topic_id": req.origin_topic_id,
                  "origin_message_id": req.origin_message_id, "new_topic": req.topic_id is None}
         self.store.run("UPDATE messages SET head_route = ?, head_brief = ? WHERE id = ?", (json.dumps(route), req.brief, mid))
-        did = self.seed.delivery(mid, self.seed.session(topic, req.target_profile), state="queued")
-        return ConnectResult(topic_id=topic, message_id=mid, delivery_id=did, created_topic=req.topic_id is None)
+        ts = self.store.scalar("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic, req.target_profile))
+        did = self.seed.delivery(mid, ts or self.seed.session(topic, req.target_profile), state="queued")
+        dg = self.mem.delegation_add(
+            head_profile=req.head_profile, origin_topic_id=req.origin_topic_id, origin_message_id=req.origin_message_id,
+            origin_delivery_id=req.origin_delivery_id, origin_session_id=req.origin_session_id,
+            target_profile=req.target_profile, target_topic_id=topic, target_message_id=mid, target_delivery_id=did,
+            created_topic=req.topic_id is None, digest=req.digest, round=req.round)
+        return ConnectResult(topic_id=topic, message_id=mid, delivery_id=did, created_topic=req.topic_id is None,
+                             delegation_id=dg.id)
 
     def call(self, command, profile="hera", session="hs-1"):
         return json.loads(self.ops.handle(profile, session, {"command": command}))
@@ -161,8 +169,14 @@ def test_schema_is_one_command_object():
     assert TOOL_SCHEMA["name"] == "hejo_head"
     params = TOOL_SCHEMA["parameters"]
     assert params["required"] == ["command"] and set(params["properties"]) == {"command"}
-    assert params["properties"]["command"]["properties"]["action"]["enum"] == [
-        "index", "search", "read", "connect", "note", "forget"]
+    command = params["properties"]["command"]
+    assert command["properties"]["action"]["enum"] == [
+        "index", "search", "read", "connect", "note", "forget", "files", "file_save", "file_delete"]
+    for field in ("instruction", "file_ids", "path", "name", "file_id"):
+        assert field in command["properties"]
+    assert command["properties"]["file_ids"]["items"] == {"type": "string"}
+    for phrase in ("files", "file_save", "file_delete", "instruction", "file_ids", "[HEJO 위임 결과]", "헤드가 대신 쓴 글"):
+        assert phrase in TOOL_SCHEMA["description"]
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
 
 
@@ -243,6 +257,15 @@ def test_identity_is_checked_before_arguments(w):
     {"command": {"action": "note", "kind": "decision", "topic_id": "t"}},
     {"command": {"action": "forget"}},
     {"command": {"action": "forget", "memory_id": ["m"]}},
+    {"command": {"action": "connect", "profile": "mira", "topic_id": "t", "file_ids": [1]}},
+    {"command": {"action": "connect", "profile": "mira", "topic_id": "t", "file_ids": "head_file_1"}},
+    {"command": {"action": "connect", "profile": "mira", "topic_id": "t", "instruction": 3}},
+    {"command": {"action": "files", "limit": 3}},
+    {"command": {"action": "file_save"}},
+    {"command": {"action": "file_save", "path": 1}},
+    {"command": {"action": "file_save", "path": "/tmp/a", "name": ["a"]}},
+    {"command": {"action": "file_delete"}},
+    {"command": {"action": "file_delete", "file_id": ["f"]}},
 ])
 def test_bad_arguments_are_invalid_args(w, args):
     assert json.loads(w.ops.handle("hera", "hs-1", args)) == {"ok": False, "error": INVALID_ARGS}
@@ -411,9 +434,10 @@ def test_internal_errors_are_hidden(w):
 def test_connect_sends_the_original_text_once(w):
     out = w.call({"action": "connect", "profile": "mira", "topic_id": w.t_work})
     (req,) = w.sent
-    assert req == ConnectRequest(head_profile="hera", target_profile="mira", topic_id=w.t_work, project_id=w.p1,
-                                 title=None, text="견적서 정리해 줘", origin_topic_id=w.t_head,
-                                 origin_message_id=w.origin, brief="")
+    # 지시문·파일 없이 부르면 V7.6과 같다: 원문 그대로, 대신 쓴 글 아님, 첨부 없음(차수·digest 등은 test_connect.py가 본다)
+    assert (req.head_profile, req.target_profile, req.topic_id, req.project_id, req.title, req.text, req.origin_topic_id,
+            req.origin_message_id, req.brief, req.authored, req.files) == (
+        "hera", "mira", w.t_work, w.p1, None, "견적서 정리해 줘", w.t_head, w.origin, "", False, ())
     mid = out["rows"][0]["message_id"]
     assert out == {"ok": True, "rows": [{"topic_id": w.t_work, "message_id": mid, "profile": "mira",
                                          "created_topic": False}]}
@@ -498,3 +522,159 @@ def test_brief_is_cut_at_the_limit(w):
     w.connector.connect(w.flags(), profile="mira", topic_id=w.t_work, memory_ids=(long.id,))
     brief = w.sent[-1].brief
     assert len(brief) == 2000 and brief.startswith(HEADER + "\n- [decision] 긴 항목\n  가") and brief.endswith("가…")
+
+
+# -- connect의 지시문·파일(head-delegation REQ-HDG-02) ----------------------------------------------------------------------
+class FakeConnector:
+    """도구가 Connector에 무엇을 넘기는지만 적는 대역."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def connect(self, flags, **kw):
+        self.calls.append((flags, kw))
+        return ConnectResult(topic_id="t_target", message_id="m_new", delivery_id="d_new", created_topic=False,
+                             delegation_id="dg_1")
+
+
+def test_connect_passes_instruction_and_file_ids(w):
+    conn = FakeConnector()
+    ops = HeadOps(w.mem, w.scope, w.search, conn, clean)
+    out = json.loads(ops.handle("hera", "hs-1", {"command": {
+        "action": "connect", "profile": "mira", "topic_id": w.t_work, "instruction": "견적서를 표로 정리해 주세요",
+        "file_ids": ["head_file_b", "head_file_a"], "memory_ids": ["mem_1"], "note": "급함"}}))
+    assert out == {"ok": True, "rows": [{"topic_id": "t_target", "message_id": "m_new", "profile": "mira",
+                                         "created_topic": False}]}
+    ((flags, kw),) = conn.calls
+    assert flags == w.flags()
+    assert kw == {"profile": "mira", "topic_id": w.t_work, "project_id": None, "title": None, "memory_ids": ("mem_1",),
+                  "note": "급함", "instruction": "견적서를 표로 정리해 주세요", "file_ids": ("head_file_b", "head_file_a")}
+
+
+def test_connect_without_new_fields_passes_defaults(w):
+    conn = FakeConnector()
+    ops = HeadOps(w.mem, w.scope, w.search, conn, clean)
+    ops.handle("hera", "hs-1", {"command": {"action": "connect", "profile": "mira", "project_id": w.p1, "title": "새",
+                                            "instruction": None, "file_ids": None}})
+    ((_, kw),) = conn.calls
+    assert (kw["instruction"], kw["file_ids"], kw["memory_ids"], kw["note"]) == (None, (), (), "")
+
+
+def test_connect_refusal_from_connector_is_passed_through(w):
+    class Refusing:
+        def connect(self, flags, **kw):
+            raise Refused("그 file_id의 파일이 저장소에 없습니다.")
+
+    ops = HeadOps(w.mem, w.scope, w.search, Refusing(), clean)
+    out = json.loads(ops.handle("hera", "hs-1", {"command": {"action": "connect", "profile": "mira",
+                                                             "topic_id": w.t_work, "file_ids": ["head_file_x"]}}))
+    assert out == {"ok": False, "error": "그 file_id의 파일이 저장소에 없습니다."}
+
+
+# -- 헤드 저장소(head-delegation REQ-HDG-01) ------------------------------------------------------------------------------
+ROOT = "/" + "private-root/hejo_app/head_files"  # 대역의 저장소 폴더. 결과·로그에 나오면 안 된다
+
+
+def _hf(fid, name="견적.pdf", source="upload", size=1200, mime="application/pdf"):
+    return HeadFile(id=fid, name=name, mime=mime, size=size, kind="file", source=source, origin_topic_id="t_x",
+                    origin_message_id="m_x", attachment_id="a_x" if source == "upload" else None, created_at=NOW)
+
+
+class FakeFiles:
+    """`FileStoreP` 대역. 부른 메서드를 적고 디스크 경로는 `root`에만 둔다."""
+
+    def __init__(self):
+        self.root = ROOT
+        self.calls: list[tuple] = []
+        self.items = {"head_file_2": _hf("head_file_2", "그림.png", "head", 30, "image/png"), "head_file_1": _hf("head_file_1")}
+        self.error: Exception | None = None
+
+    def list(self):
+        self.calls.append(("list",))
+        return list(self.items.values())
+
+    def save(self, path, name):
+        self.calls.append(("save", path, name))
+        if self.error:
+            raise self.error
+        if path.endswith("없는것"):
+            raise Refused("그 경로에 파일이 없습니다.")
+        f = _hf("head_file_3", name or path.rsplit("/", 1)[-1], "head", 10, "text/plain")
+        self.items[f.id] = f
+        return f
+
+    def delete(self, file_id):
+        self.calls.append(("delete", file_id))
+        return self.items.pop(file_id, None) is not None
+
+    def path(self, file_id):
+        self.calls.append(("path", file_id))
+        return f"{self.root}/{file_id}"
+
+
+@pytest.fixture
+def fw(w):
+    w.files = FakeFiles()
+    w.ops = HeadOps(w.mem, w.scope, w.search, FakeConnector(), clean, files=w.files)
+    return w
+
+
+FILE_KEYS = {"file_id", "name", "mime", "size", "source", "created_at"}
+
+
+def test_files_lists_rows_without_paths(fw):
+    out = fw.call({"action": "files"})
+    assert out == {"ok": True, "rows": [
+        {"file_id": "head_file_2", "name": "그림.png", "mime": "image/png", "size": 30, "source": "head", "created_at": NOW},
+        {"file_id": "head_file_1", "name": "견적.pdf", "mime": "application/pdf", "size": 1200, "source": "upload",
+         "created_at": NOW},
+    ]}
+    assert all(set(r) == FILE_KEYS for r in out["rows"])
+    assert fw.files.calls == [("list",)]
+
+
+def test_file_save_returns_one_row(fw):
+    src = "/" + "work/out/report.txt"
+    out = fw.call({"action": "file_save", "path": src, "name": "보고서.txt"})
+    assert out == {"ok": True, "rows": [{"file_id": "head_file_3", "name": "보고서.txt", "mime": "text/plain", "size": 10,
+                                         "source": "head", "created_at": NOW}]}
+    assert fw.call({"action": "file_save", "path": src})["rows"][0]["name"] == "report.txt"
+    assert fw.files.calls == [("save", src, "보고서.txt"), ("save", src, None)]
+    assert fw.call({"action": "file_save", "path": "/" + "work/없는것"}) == {"ok": False, "error": "그 경로에 파일이 없습니다."}
+
+
+def test_file_delete_and_not_found(fw):
+    assert fw.call({"action": "file_delete", "file_id": "head_file_1"}) == {
+        "ok": True, "rows": [{"file_id": "head_file_1", "status": "deleted"}]}
+    assert fw.call({"action": "file_delete", "file_id": "head_file_1"}) == {"ok": False, "error": NOT_FOUND}
+    assert [r["file_id"] for r in fw.call({"action": "files"})["rows"]] == ["head_file_2"]
+
+
+def test_store_actions_without_files_are_unavailable(w):
+    for command in ({"action": "files"}, {"action": "file_save", "path": "/" + "work/a.txt"},
+                    {"action": "file_delete", "file_id": "head_file_1"}):
+        assert w.call(command) == {"ok": False, "error": UNAVAILABLE}
+
+
+def test_store_actions_are_refused_for_non_head_without_touching_files(fw):
+    fw.seed.session(fw.t_work, "mira", "hs-m")
+    denied = {"ok": False, "error": NOT_ALLOWED}
+    for command in ({"action": "files"}, {"action": "file_save", "path": "/" + "work/a.txt"},
+                    {"action": "file_delete", "file_id": "head_file_1"}):
+        assert fw.call(command, profile="mira", session="hs-m") == denied      # 헤드가 아닌 직원
+        assert fw.call(command, profile="hera", session="hs-free") == denied   # HEJO 주제 세션이 아님
+        assert fw.call(command, profile="hera", session="hs-m") == denied      # 다른 직원의 세션
+    assert fw.files.calls == []
+    assert len(fw.files.items) == 2
+
+
+def test_store_internal_errors_hide_paths_in_result_and_log(fw, caplog):
+    fw.files.error = OSError(f"{ROOT}/head_file_9 권한 없음 비밀내용")
+    with caplog.at_level("DEBUG"):
+        raw = fw.ops.handle("hera", "hs-1", {"command": {"action": "file_save", "path": "/" + "work/a.txt"}})
+    assert json.loads(raw) == {"ok": False, "error": UNAVAILABLE}
+    assert ROOT not in raw and "비밀내용" not in raw
+    assert ROOT not in caplog.text and "비밀내용" not in caplog.text and "/work/a.txt" not in caplog.text
+    # 정상 결과에도 저장소 경로가 없다
+    for command in ({"action": "files"}, {"action": "file_delete", "file_id": "head_file_2"}):
+        assert ROOT not in fw.ops.handle("hera", "hs-1", {"command": command})

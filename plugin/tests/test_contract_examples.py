@@ -34,8 +34,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 268
-EXPECTED_EVENT_EXAMPLES = 12  # 10종 표의 대표 10개 + 10단계 변형 2개(event-topic-updated-customer·event-message-created-card)
+EXPECTED_HTTP_EXAMPLES = 270  # V7.7(헤드 저장소와 위임 보고)의 2개(messages-list-delegation·pending-list-origin)를 더했다
+EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -249,7 +249,7 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
-            "hire-template-missing.json", "messages-list-route.json"):
+            "hire-template-missing.json", "messages-list-route.json", "messages-list-delegation.json", "pending-list-origin.json"):
         await _prepare_head(env, name)
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
@@ -300,6 +300,42 @@ async def _prepare_head(env: Env, name: str) -> None:
                       "msg_example_r2")
         route = {"head_profile": "default", "origin_topic_id": "topic_example_20", "origin_message_id": "msg_example_40", "new_topic": True}
         store.run("UPDATE messages SET head_route = ?, head_brief = '[HEJO 헤드 브리핑]' WHERE id = 'msg_example_r1'", (json.dumps(route),))
+        return
+    if name in ("messages-list-delegation.json", "pending-list-origin.json"):  # 헤드가 넘긴 일(V7.7). 재생은 모양만 본다
+        seed = Seeder(env.runtime)
+        head.mem.save_state(HeadState(profile="default", revision=1))
+        seed.topic("topic_example_20", "proj_example_1", 120, "랜딩 페이지 요청")
+        seed.topic("topic_example_21", "proj_example_1", 121, "랜딩 페이지 2단 시안")
+        seed.session("tsess_example_h1_d", "topic_example_20", "default")
+        seed.session("tsess_example_r1_d", "topic_example_21", "atlas")
+        seed.user_message("msg_example_40_d", "topic_example_20", 1, "랜딩 페이지 시안을 atlas에게 맡겨 줘", ["default"])
+        seed.agent_message("msg_example_43_d", "topic_example_20", 2, "default", "dlv_example_40_d", "atlas에게 넘겼어요.")
+        seed.delivery("dlv_example_40_d", "msg_example_40_d", "topic_example_20", "proj_example_1", "default", "tsess_example_h1_d", "done",
+                      "msg_example_43_d")
+        seed.user_message("msg_example_r1_d", "topic_example_21", 1, "랜딩 페이지 시안을 2단 레이아웃으로 다시 만들어 줘", ["atlas"])
+        route = {"head_profile": "default", "origin_topic_id": "topic_example_20", "origin_message_id": "msg_example_40_d",
+                 "new_topic": True, "authored": "head"}
+        store.run("UPDATE messages SET head_route = ? WHERE id = 'msg_example_r1_d'", (json.dumps(route),))
+        delegation = head.mem.delegation_add(
+            head_profile="default", origin_topic_id="topic_example_20", origin_message_id="msg_example_40_d",
+            origin_delivery_id="dlv_example_40_d", origin_session_id="tsess_example_h1_d", target_profile="atlas",
+            target_topic_id="topic_example_21", target_message_id="msg_example_r1_d", target_delivery_id="dlv_example_r1_d",
+            created_topic=True, digest="d", round=1)
+        if name == "pending-list-origin.json":  # 넘긴 글의 전달이 허락을 기다린다(다른 대기는 치운다)
+            store.run("DELETE FROM pending")
+            seed.agent_message("msg_example_r2_d", "topic_example_21", 2, "atlas", "dlv_example_r1_d", "", state="streaming")
+            seed.delivery("dlv_example_r1_d", "msg_example_r1_d", "topic_example_21", "proj_example_1", "atlas", "tsess_example_r1_d",
+                          "running", "msg_example_r2_d")
+            seed.pending_approval("pnd_example_7_d", "proj_example_1", "topic_example_21", "dlv_example_r1_d", "atlas", created_at="2026-01-02T11:01:00Z")
+            return
+        seed.agent_message("msg_example_r2_d", "topic_example_21", 2, "atlas", "dlv_example_r1_d", "2단 레이아웃 시안을 만들었습니다.")
+        seed.delivery("dlv_example_r1_d", "msg_example_r1_d", "topic_example_21", "proj_example_1", "atlas", "tsess_example_r1_d", "done",
+                      "msg_example_r2_d")
+        seed.agent_message("msg_example_44_d", "topic_example_20", 3, "default", "dlv_example_42_d", "atlas가 시안을 만들었어요.")
+        seed.delivery("dlv_example_42_d", "msg_example_40_d", "topic_example_20", "proj_example_1", "default", "tsess_example_h1_d", "done",
+                      "msg_example_44_d")
+        store.run("UPDATE deliveries SET head_relay = ? WHERE id = 'dlv_example_42_d'", (delegation.id,))
+        assert head.mem.delegation_claim(delegation.id, "dlv_example_42_d") and head.mem.delegation_reported(delegation.id)
         return
     if not name.startswith("head-") or name in ("head-get-unassigned.json", "head-memory-rebuild-not-assigned.json"):
         return

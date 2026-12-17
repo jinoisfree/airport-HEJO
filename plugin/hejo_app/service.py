@@ -1051,6 +1051,25 @@ class Service:
             "recipient_rule": rule,
         }
 
+    def _retry_report(self, old: Any) -> dict[str, Any]:
+        """보고 전달의 다시 시도(계약 6절 **전달 다시 시도**): 그 전달이 위임의 지금 보고 전달이고 위임이 `reporting`이며 그 전달이
+        `failed`일 때만 새 보고 전달로 바꾼다(삽입과 교체는 `HeadDesk.report`의 한 트랜잭션). 아니면 409이고 아무것도 만들지 않는다.
+        원래 사용자 글을 보통 전달로 다시 보내는 길은 없다."""
+        from .head.types import RelayRequest
+
+        new_id_ = None
+        if self.head is not None and self.head_desk is not None:
+            delegation = self.head.mem.delegation(old["head_relay"])
+            if delegation is not None:
+                new_id_ = self.head_desk.report(RelayRequest(delegation, replace=old["id"], auto=False))
+        if new_id_ is None:
+            raise errors.delivery_not_retryable(old["id"], old["state"])
+        return {
+            "message": self.views.message_by_id(old["message_id"]),
+            "deliveries": [self.views.delivery_by_id(new_id_)],
+            "recipient_rule": "retry",
+        }
+
     def retry_delivery(self, delivery_id: str, body: Any) -> dict[str, Any]:
         """실패한 전달을 같은 사용자 메시지·같은 직원으로 다시 시작한다(새 전달 한 줄, `queued`). 사용자 메시지는 새로 만들지 않는다."""
         if body is not None:
@@ -1064,6 +1083,8 @@ class Service:
         if topic["archived"]:
             raise errors.ApiError(409, "topic_archived", "보관된 주제의 전달은 다시 시도할 수 없습니다.")
         self._require_member(topic["project_id"], old["recipient_profile"])
+        if old["head_relay"]:
+            return self._retry_report(old)
         new_id_ = new_id("delivery")
         with self.store.txn():
             self.store.run(

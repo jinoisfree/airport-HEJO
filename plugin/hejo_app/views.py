@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from . import routing, status
 from .store import Store
+
+if TYPE_CHECKING:
+    from .head.types import DelegationLink
+
+
+def topic_flight_code(row: sqlite3.Row) -> str:
+    """주제 행의 편명(계약 5절 `Topic.flight_code`). 주제·대기·위임 줄이 모두 이 한 계산을 쓴다."""
+    return routing.flight_code(row["flight_no"])
 
 
 def topic_grant_offered(payload: dict[str, Any]) -> bool:
@@ -25,6 +33,8 @@ def approval_choices(payload: dict[str, Any]) -> list[str]:
 class Views:
     def __init__(self, store: Store):
         self.store = store
+        # 헤드 답의 위임 줄(계약 5절 `Message.delegations`). 통합 코드가 `relay.links`를 넣는다. 이 파일은 head 표를 읽지 않는다
+        self.head_links: Callable[[str], list[DelegationLink]] | None = None
 
     # -- 메시지·전달 ----------------------------------------------------------------------------------------
     def message(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -57,7 +67,30 @@ class Views:
         if row["head_route"]:  # 헤드가 연결한 글에만(계약 5절 Message.route). 저장 값의 내부 표시(new_topic)는 내지 않는다
             route = json.loads(row["head_route"])
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}
+            if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
+                message["route"]["authored"] = "head"
+        if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
+            delegations = self._delegations(row["delivery_id"])
+            if delegations:
+                message["delegations"] = delegations
         return message
+
+    def _delegations(self, delivery_id: str) -> list[dict[str, Any]]:
+        """헤드 답 하나의 위임 줄(계약 5절 `Message.delegations`). 주제가 지워진 줄은 뺀다. 읽기 실패는 줄 없음으로 본다."""
+        try:
+            links = list(self.head_links(delivery_id) or [])
+        except Exception:  # 위임 줄은 덧붙임이다. 실패해도 메시지 자체는 그대로 낸다
+            return []
+        out: list[dict[str, Any]] = []
+        for link in links:
+            topic = self.store.one("SELECT flight_no, title FROM topics WHERE id = ?", (link.topic_id,))
+            if topic is None:
+                continue
+            out.append({
+                "id": link.id, "role": link.role, "profile": link.profile, "project_id": link.project_id,
+                "topic_id": link.topic_id, "flight_code": topic_flight_code(topic), "title": topic["title"],
+            })
+        return out
 
     def _message_attachments(self, topic_id: str, ids: list[str]) -> list[dict[str, Any]]:
         """같은 주제에 남은 메타데이터만 한 번에 읽고 전송 순서로 돌려준다."""
@@ -111,7 +144,7 @@ class Views:
             "state": row["state"],
             "project_id": row["project_id"],
             "topic_id": row["topic_id"],
-            "flight_code": routing.flight_code(topic["flight_no"]) if topic else "",
+            "flight_code": topic_flight_code(topic) if topic else "",
             "profile": row["profile"],
             "delivery_id": row["delivery_id"],
         }
@@ -126,7 +159,29 @@ class Views:
         else:
             base["questions"] = payload.get("questions", [])
         base["created_at"] = row["created_at"]
+        origin = self._pending_origin(row["delivery_id"])
+        if origin is not None:
+            base["origin"] = origin
         return base
+
+    def _pending_origin(self, delivery_id: str | None) -> dict[str, Any] | None:
+        """넘긴 글의 전달에서 생긴 대기의 원래 대화(계약 5절 `Pending.origin`). 넘긴 글이 아니거나 원래 주제가 없으면 None."""
+        if not delivery_id:
+            return None
+        msg = self.store.one(
+            "SELECT m.head_route FROM deliveries d JOIN messages m ON m.id = d.message_id WHERE d.id = ?", (delivery_id,)
+        )
+        if msg is None or not msg["head_route"]:
+            return None
+        route = json.loads(msg["head_route"])
+        origin_topic = self.store.one("SELECT project_id FROM topics WHERE id = ?", (route.get("origin_topic_id"),))
+        if origin_topic is None:
+            return None
+        return {
+            "topic_id": route["origin_topic_id"],
+            "project_id": origin_topic["project_id"],
+            "message_id": route.get("origin_message_id"),
+        }
 
     def pending_by_id(self, pending_id: str) -> dict[str, Any]:
         return self.pending(self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,)))
@@ -148,7 +203,7 @@ class Views:
             "project_id": row["project_id"],
             "title": row["title"],
             "flight_no": row["flight_no"],
-            "flight_code": routing.flight_code(row["flight_no"]),
+            "flight_code": topic_flight_code(row),
             "status": state,
             "archived": bool(row["archived"]),
             "agents": agents,

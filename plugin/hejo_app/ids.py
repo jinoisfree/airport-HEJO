@@ -13,6 +13,8 @@ PREFIXES = {
     "pending": "pnd_",
     "attachment": "att_",
     "activity": "act_",
+    "head_file": "hfile_",
+    "delegation": "dlg_",
 }
 
 

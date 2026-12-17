@@ -1,17 +1,21 @@
 """헤드 도구 hejo_head(REQ-HEAD-07, handoff 4.4절).
 
-헤드(Hermes 직원)가 HEJO 주제의 대화에서 기억 목차·검색·원문 읽기·연결·적기·지우기를 할 때 쓰는 도구 하나다.
+헤드(Hermes 직원)가 HEJO 주제의 대화에서 기억 목차·검색·원문 읽기·연결(넘기기)·적기·지우기와 헤드 저장소 파일 목록·넣기·
+지우기를 할 때 쓰는 도구 하나다(head-delegation 4.3절).
 - 인자는 `{"command": {"action": …, 그 밖의 필드}}` 하나다(금융 도구와 같은 틀).
 - 신원: 등록 프로필 = 호출 프로필 = 홈 프로필이고 session_id가 있어야 한다(`make_handler`). 그 뒤 `HeadOps`가 호출 프로필이
   지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션인지 확인한다. 인자로 프로필·세션을 받지 않는다.
 - 범위 판정은 `scope`에만 맡긴다. 결과는 `{"ok": true, "rows": [...]}` 또는 `{"ok": false, "error": "짧은 한국어 사유"}`이고
   사유에 경로·내부 오류 내용을 담지 않는다.
-- 형제 구현은 생성자로 받는다: mem(`memory_store.MemoryStore`), scope, search, connector(`connect.Connector`), clean(지시문 거르기).
+- 형제 구현은 생성자로 받는다: mem(`memory_store.MemoryStore`), scope, search, connector(`connect.Connector`), clean(지시문 거르기),
+  files(`files.HeadFiles`, 헤드 저장소. 없으면 저장소 동작은 UNAVAILABLE).
+- 저장소 파일 행은 `{file_id, name, mime, size, source, created_at}`이고 디스크 경로를 넣지 않는다(handoff 4.5절).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable, Iterable
 
 from ..constants import (
@@ -33,6 +37,8 @@ from .types import (
     STATUS_REMOVED,
     STATUS_SUPERSEDED,
     ConnectorP,
+    FileStoreP,
+    HeadFile,
     MemoryItem,
     MemorySource,
     MemoryStoreP,
@@ -45,14 +51,21 @@ from .types import (
 TOOL_SCHEMA = {
     "name": HEAD_TOOLSET,
     "description": (
-        "HEJO 헤드 도구입니다. 관리 범위 안의 프로젝트·주제·직원과 기억을 보고, 사용자 글을 담당 직원에게 연결합니다. "
+        "HEJO 헤드 도구입니다. 관리 범위 안의 프로젝트·주제·직원과 기억을 보고, 사용자 글의 일을 담당 직원에게 넘기고, "
+        "헤드 저장소 파일을 다룹니다. "
         "인자는 command 하나입니다. "
         "index {project_id?}: 프로젝트·주제·직원 목차. "
         "search {query, kind?, include_old?, limit?}: 기억 검색(kind는 topic_summary·project_summary·decision·open_item·"
         "user_fact·conflict, include_old면 보관·대체된 항목도). "
         "read {memory_id} 또는 {topic_id, seq_from?, seq_to?}: 기억 상세(출처·연결) 또는 그 주제의 대화 원문 일부. "
-        "connect {profile, topic_id 또는 project_id+title, memory_ids?, note?}: 지금 답하고 있는 사용자 글을 원문 그대로 그 직원의 "
-        "기존 주제(topic_id) 또는 새 주제(project_id+title)로 넘깁니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
+        "connect {profile, topic_id 또는 project_id+title, instruction?, file_ids?, memory_ids?, note?}: 지금 답하고 있는 사용자 "
+        "글의 일을 그 직원의 기존 주제(topic_id) 또는 새 주제(project_id+title)로 넘깁니다. instruction은 헤드가 쓴 지시문으로, 주면 "
+        "그 직원 주제에 지시문이 글로 가고 '헤드가 대신 쓴 글'로 표시됩니다. 안 주면 사용자 원문 그대로 갑니다. file_ids는 헤드 "
+        "저장소 파일을 그 직원 주제의 첨부로 함께 보냅니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
+        "넘긴 일의 결과는 직원 답이 끝나면 [HEJO 위임 결과] 글로 자동으로 돌아옵니다. "
+        "files {}: 헤드 저장소 파일 목록(최근 것부터). "
+        "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
+        "file_delete {file_id}: 저장소 파일을 지웁니다. "
         "note {kind, line, body?, topic_id?, replaces?}: 사용자가 적어 두라고 한 내용을 기억에 적습니다(kind는 decision·open_item·"
         "topic_summary면 topic_id 필수, user_fact면 topic_id 없음, replaces는 대체할 기존 항목 id). HEJO에서 알게 된 내용은 Hermes "
         "기본 기억이 아니라 여기에 적으세요. "
@@ -66,7 +79,8 @@ TOOL_SCHEMA = {
                 "type": "object", "required": ["action"], "additionalProperties": False,
                 "description": "헤드 명령 하나. action과 그 명령의 필드.",
                 "properties": {
-                    "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "forget"]},
+                    "action": {"type": "string", "enum": ["index", "search", "read", "connect", "note", "forget",
+                                                          "files", "file_save", "file_delete"]},
                     "project_id": {"type": "string"},
                     "query": {"type": "string"},
                     "kind": {"type": "string"},
@@ -80,6 +94,12 @@ TOOL_SCHEMA = {
                     "title": {"type": "string", "description": "connect로 새 주제를 만들 때의 제목"},
                     "memory_ids": {"type": "array", "items": {"type": "string"}},
                     "note": {"type": "string", "description": "connect 브리핑에 붙일 헤드 메모"},
+                    "instruction": {"type": "string", "description": "connect로 보낼 헤드의 지시문(없으면 사용자 원문)"},
+                    "file_ids": {"type": "array", "items": {"type": "string"},
+                                 "description": "connect로 함께 보낼 헤드 저장소 file_id"},
+                    "path": {"type": "string", "description": "file_save로 넣을 파일의 절대 경로"},
+                    "name": {"type": "string", "description": "file_save로 넣을 때의 파일 이름"},
+                    "file_id": {"type": "string", "description": "file_delete로 지울 저장소 file_id"},
                     "line": {"type": "string"},
                     "body": {"type": "string"},
                     "replaces": {"type": "string"},
@@ -102,10 +122,16 @@ _FIELDS: dict[str, tuple[dict[str, type], dict[str, type]]] = {
     "index": ({}, {"project_id": str}),
     "search": ({"query": str}, {"kind": str, "include_old": bool, "limit": int}),
     "read": ({}, {"memory_id": str, "topic_id": str, "seq_from": int, "seq_to": int}),
-    "connect": ({"profile": str}, {"topic_id": str, "project_id": str, "title": str, "memory_ids": list, "note": str}),
+    "connect": ({"profile": str}, {"topic_id": str, "project_id": str, "title": str, "memory_ids": list, "note": str,
+                                   "instruction": str, "file_ids": list}),
     "note": ({"kind": str, "line": str}, {"body": str, "topic_id": str, "replaces": str}),
     "forget": ({"memory_id": str}, {}),
+    "files": ({}, {}),
+    "file_save": ({"path": str}, {"name": str}),
+    "file_delete": ({"file_id": str}, {}),
 }
+
+log = logging.getLogger("hejo_app")
 
 
 class _BadArgs(Exception):
@@ -152,12 +178,20 @@ def _source_row(s: MemorySource) -> dict[str, Any]:
     return {"topic_id": s.topic_id, "seq_from": s.seq_from, "seq_to": s.seq_to, "profiles": list(s.profiles)}
 
 
+def _file_row(f: HeadFile) -> dict[str, Any]:
+    """저장소 파일 한 줄. 디스크 경로는 넣지 않는다."""
+    return {"file_id": f.id, "name": f.name, "mime": f.mime, "size": f.size, "source": f.source,
+            "created_at": f.created_at}
+
+
 class HeadOps:
     """같은 프로세스의 헤드 모듈로 도구 호출 하나를 처리한다."""
 
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
-                 clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None]):
+                 clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None], *,
+                 files: FileStoreP | None = None):  # files.HeadFiles
         self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
+        self.files = files
 
     def _flags(self, profile: Any, session: Any) -> SessionFlags | None:
         """호출 프로필이 지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션이면 그 세션 표시."""
@@ -178,7 +212,8 @@ class HeadOps:
             return refuse(INVALID_ARGS)
         except Refused as exc:
             return refuse(str(exc))
-        except Exception:  # noqa: BLE001 - 내부 오류 내용(경로 등)은 모델에게 보이지 않는다
+        except Exception as exc:  # noqa: BLE001 - 내부 오류 내용(경로 등)은 모델에게도 로그에도 남기지 않는다
+            log.warning("hejo_head 처리 실패: %s", type(exc).__name__)
             return refuse(UNAVAILABLE)
 
     # -- 공용 ------------------------------------------------------------------------------------------------------
@@ -287,11 +322,30 @@ class HeadOps:
 
     # -- connect ---------------------------------------------------------------------------------------------------
     def _connect(self, flags: SessionFlags, profile: str, topic_id: str | None = None, project_id: str | None = None,
-                 title: str | None = None, memory_ids: list[str] | None = None, note: str = "") -> list[dict[str, Any]]:
+                 title: str | None = None, memory_ids: list[str] | None = None, note: str = "",
+                 instruction: str | None = None, file_ids: list[str] | None = None) -> list[dict[str, Any]]:
         result = self.connector.connect(flags, profile=profile, topic_id=topic_id, project_id=project_id, title=title,
-                                        memory_ids=tuple(memory_ids or ()), note=note)
+                                        memory_ids=tuple(memory_ids or ()), note=note, instruction=instruction,
+                                        file_ids=tuple(file_ids or ()))
         return [{"topic_id": result.topic_id, "message_id": result.message_id, "profile": profile,
                  "created_topic": bool(result.created_topic)}]
+
+    # -- 헤드 저장소 -------------------------------------------------------------------------------------------------
+    def _store(self) -> FileStoreP:
+        if self.files is None:
+            raise Refused(UNAVAILABLE)
+        return self.files
+
+    def _files(self, flags: SessionFlags) -> list[dict[str, Any]]:
+        return [_file_row(f) for f in self._store().list()]
+
+    def _file_save(self, flags: SessionFlags, path: str, name: str | None = None) -> list[dict[str, Any]]:
+        return [_file_row(self._store().save(path, name))]
+
+    def _file_delete(self, flags: SessionFlags, file_id: str) -> list[dict[str, Any]]:
+        if not self._store().delete(file_id):
+            raise Refused(NOT_FOUND)
+        return [{"file_id": file_id, "status": "deleted"}]
 
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,
@@ -310,7 +364,8 @@ class HeadOps:
         # 금융 공간 주제에 적거나 금융 공간 대화에서 적은 항목은 금융 표시
         here = self.mem.topic(flags.topic_id)
         sensitive = bool((topic is not None and topic.finance) or (here is not None and here.finance))
-        origin = self.mem.answering(flags.topic_session_id)
+        turn = self.mem.answering_turn(flags.topic_session_id)
+        origin = turn.message if turn is not None else None
         sources: tuple[MemorySource, ...] = ()
         if origin is not None:
             sources = (MemorySource(topic_id=origin.topic_id, seq_from=origin.seq, seq_to=origin.seq,

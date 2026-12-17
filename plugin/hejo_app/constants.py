@@ -143,4 +143,17 @@ HEAD_HISTORY_KEEP_VERSIONS = 10
 HEAD_REVERTIBLE_RUNS = 5
 HEAD_MEMORY_GEN = 1                              # 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다
 HEAD_REQUEST_ID_MAX_CHARS = 64
+# 헤드 저장소와 위임 보고(V7.7, 계약 3절·6절 **헤드 저장소**·**위임과 자동 보고**)
+HEAD_FILES_DIR = "head_files"                    # `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)
+HEAD_FILES_MARKER = "[HEJO 헤드 저장소]"         # 헤드 전달 맥락의 저장소 줄 첫머리
+HEAD_FILE_MAX_BYTES = ATTACHMENT_MAX_BYTES       # 저장소 파일 하나의 상한(사본이 첨부 한도를 넘지 않게)
+HEAD_FILES_MAX_COUNT = 500                       # 저장소 파일 수 상한
+HEAD_FILES_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024  # 저장소 전체 바이트 상한(2 GiB)
+HEAD_FILES_LIST_MAX = 100                        # 도구 `files`가 돌려주는 행 수 상한(최근 것부터)
+HEAD_INSTRUCTION_MAX_CHARS = 4000                # `connect`의 지시문 글자 수 상한
+HEAD_ORIGIN_QUOTE_MAX_CHARS = 1000               # 대신 쓴 글의 브리핑에 넣는 사용자 원문 인용 글자 수 상한
+HEAD_RELAY_MARKER = "[HEJO 위임 결과]"           # 보고 턴 글의 첫 줄
+HEAD_RELAY_MAX_CHARS = 6000                      # 보고 턴에 넣는 직원 답 글자 수 상한
+HEAD_DELEGATE_MAX_ROUNDS = 3                     # 사용자 글 하나에서 자동으로 이어지는 넘기기 차수 상한
+HEAD_RELAY_MAX_ATTEMPTS = 3                      # 재시작으로 끊긴 보고를 자동으로 다시 만드는 횟수 상한
 HEAD_TIMEZONE = "Asia/Seoul"                     # "서로 다른 날"을 세는 시간대(예약 기능과 같다)

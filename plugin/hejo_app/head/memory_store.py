@@ -1,6 +1,8 @@
 """헤드 기억 저장소: 헤드 모듈 가운데 DB에 닿는 유일한 곳(`types.MemoryStoreP` 구현). 표 정의는 `store.py`의 `_HEAD_TABLES`다.
 
-- 쓰기 메서드는 각자 `store.txn()` 하나다(중첩하면 바깥 트랜잭션에 합쳐진다).
+- 쓰기 메서드는 각자 `store.txn()` 하나다(중첩하면 바깥 트랜잭션에 합쳐진다). 예외: `delegation_add`·`delegation_claim`·
+  `delegation_swap`은 부르는 쪽 트랜잭션 안에서 불리므로 스스로 열지 않는다(밖에서 불리면 문장 하나가 바로 커밋된다).
+- 위임 상태 전환은 조건을 WHERE에 넣은 UPDATE 한 문장이고, 바뀐 행 수로 참/거짓을 돌려준다(비교 후 교체).
 - 이력의 `version`은 그 변경으로 생긴 판 번호이고 `snapshot`은 그 변경 **전** 판의 사진이다(새로 만든 항목은 version 1, snapshot None).
 """
 
@@ -12,9 +14,15 @@ from dataclasses import asdict, fields as dc_fields
 from typing import Any
 
 from .. import constants
+from ..ids import new_id
 from ..store import Store
 from .types import (
     CURRENT_STATUSES,
+    DELEGATION_OPEN,
+    DELEGATION_REPORTED,
+    DELEGATION_REPORTING,
+    DELEGATION_SENT,
+    DELEGATION_SKIPPED,
     JOB_DONE,
     JOB_FAILED,
     JOB_QUEUED,
@@ -22,8 +30,10 @@ from .types import (
     KINDS,
     RELATIONS,
     STATUSES,
-    ConnectResult,
+    AnsweringTurn,
     ConvMessage,
+    Delegation,
+    HeadFile,
     HeadState,
     HistoryEntry,
     Job,
@@ -31,6 +41,7 @@ from .types import (
     MemoryLink,
     MemorySource,
     ProjectInfo,
+    ReplyInfo,
     SessionFlags,
     TopicInfo,
 )
@@ -556,28 +567,168 @@ class MemoryStore:
                              "ORDER BY seq DESC LIMIT 1", (profile, hermes_session_id))
         return self._flags(row) if row else None
 
-    def answering(self, topic_session_id: str) -> ConvMessage | None:
-        mid = self.store.scalar("SELECT message_id FROM deliveries WHERE topic_session = ? AND state = 'running' "
-                                "AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))
-        return self.message(mid) if mid else None
+    def attachments_of(self, topic_id: str, attachment_ids: list[str]) -> list[dict[str, Any]]:
+        """그 주제의 첨부 가운데 id가 맞는 것(`{id, name, mime, size, kind, path}`, 준 순서). 정리된 첨부는 빠진다."""
+        rows = []
+        for attachment_id in attachment_ids:
+            row = self.store.one("SELECT id, name, mime, size, kind, path FROM attachments WHERE id = ? AND topic_id = ?",
+                              (attachment_id, topic_id))
+            if row is not None:
+                rows.append(dict(row))
+        return rows
 
-    def routed(self, origin_message_id: str, target_profile: str, topic_id: str | None) -> ConnectResult | None:
-        rows = self.store.all("SELECT m.id, m.topic_id, m.recipients, m.head_route FROM messages m "
-                              "JOIN topics t ON t.id = m.topic_id WHERE m.head_route IS NOT NULL "
-                              "AND json_valid(m.head_route) AND json_extract(m.head_route, '$.origin_message_id') = ? "
-                              "ORDER BY m.created_at, t.seq, m.seq", (origin_message_id,))
-        for r in rows:
-            if _json_list(r["recipients"]) != (target_profile,):
-                continue
-            try:
-                route = json.loads(r["head_route"])
-            except ValueError:
-                continue
-            new_topic = bool(route.get("new_topic")) if isinstance(route, dict) else False
-            if topic_id is not None and r["topic_id"] != topic_id:
-                continue
-            if topic_id is None and not new_topic:
-                continue
-            did = self.store.scalar("SELECT id FROM deliveries WHERE message_id = ? ORDER BY seq LIMIT 1", (r["id"],), "")
-            return ConnectResult(topic_id=r["topic_id"], message_id=r["id"], delivery_id=str(did), created_topic=new_topic)
-        return None
+    def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
+        row = self.store.one("SELECT id, message_id, topic_session, head_relay FROM deliveries WHERE topic_session = ? "
+                             "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))
+        if row is None:
+            return None
+        msg = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ?", (row["message_id"],))
+        if msg is None:
+            return None
+        return AnsweringTurn(delivery_id=row["id"], session_id=row["topic_session"], message=self._conv(msg),
+                             relay_id=row["head_relay"])
+
+    # -- 헤드 저장소(`head_files`) ---------------------------------------------------------------------
+    @staticmethod
+    def _file(row: Any) -> HeadFile:
+        return HeadFile(id=row["id"], name=row["name"], mime=row["mime"], size=int(row["size"]), kind=row["kind"],
+                        source=row["source"], origin_topic_id=row["origin_topic_id"],
+                        origin_message_id=row["origin_message_id"], attachment_id=row["attachment_id"],
+                        created_at=row["created_at"])
+
+    def file_add(self, *, name: str, mime: str, size: int, kind: str, source: str, origin_topic_id: str | None = None,
+                 origin_message_id: str | None = None, attachment_id: str | None = None) -> HeadFile:
+        """같은 `attachment_id`가 이미 있으면 `sqlite3.IntegrityError`(UNIQUE). 먼저 `file_by_attachment`로 확인한다."""
+        fid = new_id("head_file")
+        with self.store.txn():
+            self.store.run("INSERT INTO head_files(id, name, mime, size, kind, source, origin_topic_id, origin_message_id, "
+                           "attachment_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (fid, name, mime, int(size), kind, source, origin_topic_id, origin_message_id, attachment_id,
+                            self.now()))
+        got = self.file_get(fid)
+        assert got is not None
+        return got
+
+    def file_get(self, file_id: str) -> HeadFile | None:
+        row = self.store.one("SELECT * FROM head_files WHERE id = ?", (file_id,))
+        return self._file(row) if row else None
+
+    def file_by_attachment(self, attachment_id: str) -> HeadFile | None:
+        row = self.store.one("SELECT * FROM head_files WHERE attachment_id = ?", (attachment_id,))
+        return self._file(row) if row else None
+
+    def files(self, limit: int) -> list[HeadFile]:
+        return [self._file(r) for r in self.store.all("SELECT * FROM head_files ORDER BY seq DESC LIMIT ?",
+                                                      (max(0, int(limit)),))]
+
+    def files_of_message(self, message_id: str) -> list[HeadFile]:
+        return [self._file(r) for r in self.store.all("SELECT * FROM head_files WHERE origin_message_id = ? ORDER BY seq",
+                                                      (message_id,))]
+
+    def file_ids(self) -> set[str]:
+        return {r["id"] for r in self.store.all("SELECT id FROM head_files")}
+
+    def file_delete(self, file_id: str) -> bool:
+        with self.store.txn():
+            return self.store.run("DELETE FROM head_files WHERE id = ?", (file_id,)).rowcount > 0
+
+    def file_totals(self) -> tuple[int, int]:
+        row = self.store.one("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS b FROM head_files")
+        return (int(row["n"]), int(row["b"])) if row else (0, 0)
+
+    # -- 위임 기록(`head_delegations`)과 전달 ------------------------------------------------------------
+    @staticmethod
+    def _delegation(row: Any) -> Delegation:
+        return Delegation(
+            id=row["id"], head_profile=row["head_profile"], origin_topic_id=row["origin_topic_id"],
+            origin_message_id=row["origin_message_id"], origin_delivery_id=row["origin_delivery_id"],
+            origin_session_id=row["origin_session_id"], target_profile=row["target_profile"],
+            target_topic_id=row["target_topic_id"], target_message_id=row["target_message_id"],
+            target_delivery_id=row["target_delivery_id"], created_topic=bool(row["created_topic"]), digest=row["digest"],
+            round=int(row["round"]), state=row["state"], report_delivery_id=row["report_delivery_id"],
+            report_attempts=int(row["report_attempts"]), stopped_by_user=bool(row["stopped_by_user"]),
+            created_at=row["created_at"], reported_at=row["reported_at"])
+
+    def _delegation_where(self, sql: str, params: tuple) -> Delegation | None:
+        row = self.store.one(f"SELECT * FROM head_delegations WHERE {sql} ORDER BY seq LIMIT 1", params)
+        return self._delegation(row) if row else None
+
+    def delegation_add(self, *, head_profile: str, origin_topic_id: str, origin_message_id: str, origin_delivery_id: str,
+                       origin_session_id: str, target_profile: str, target_topic_id: str, target_message_id: str,
+                       target_delivery_id: str, created_topic: bool, digest: str, round: int) -> Delegation:
+        # 스스로 트랜잭션을 열지 않는다(부르는 쪽이 글·전달과 한 트랜잭션으로 묶는다)
+        did = new_id("delegation")
+        self.store.run(
+            "INSERT INTO head_delegations(id, head_profile, origin_topic_id, origin_message_id, origin_delivery_id, "
+            "origin_session_id, target_profile, target_topic_id, target_message_id, target_delivery_id, created_topic, digest, "
+            "round, state, report_attempts, stopped_by_user, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)",
+            (did, head_profile, origin_topic_id, origin_message_id, origin_delivery_id, origin_session_id, target_profile,
+             target_topic_id, target_message_id, target_delivery_id, int(bool(created_topic)), digest, int(round),
+             DELEGATION_SENT, self.now()))
+        got = self.delegation(did)
+        assert got is not None
+        return got
+
+    def delegation(self, delegation_id: str) -> Delegation | None:
+        return self._delegation_where("id = ?", (delegation_id,))
+
+    def delegation_by_target(self, target_delivery_id: str) -> Delegation | None:
+        return self._delegation_where("target_delivery_id = ?", (target_delivery_id,))
+
+    def delegation_by_report(self, report_delivery_id: str) -> Delegation | None:
+        return self._delegation_where("report_delivery_id = ?", (report_delivery_id,))
+
+    def delegation_same(self, origin_delivery_id: str, digest: str) -> Delegation | None:
+        return self._delegation_where("origin_delivery_id = ? AND digest = ?", (origin_delivery_id, digest))
+
+    def delegations_linked(self, delivery_id: str) -> list[tuple[str, Delegation]]:
+        sent = self.store.all("SELECT * FROM head_delegations WHERE origin_delivery_id = ? ORDER BY seq", (delivery_id,))
+        report = self.store.all("SELECT * FROM head_delegations WHERE report_delivery_id = ? AND state IN (?, ?) ORDER BY seq",
+                                (delivery_id, DELEGATION_REPORTING, DELEGATION_REPORTED))
+        return [("sent", self._delegation(r)) for r in sent] + [("report", self._delegation(r)) for r in report]
+
+    def delegations_open(self) -> list[Delegation]:
+        return [self._delegation(r) for r in self.store.all(
+            f"SELECT * FROM head_delegations WHERE state IN ({','.join('?' * len(DELEGATION_OPEN))}) ORDER BY seq",
+            DELEGATION_OPEN)]
+
+    def delegation_claim(self, delegation_id: str, report_delivery_id: str) -> bool:
+        # 비교 후 교체 한 문장. 스스로 트랜잭션을 열지 않는다
+        return self.store.run("UPDATE head_delegations SET state = ?, report_delivery_id = ? WHERE id = ? AND state = ?",
+                              (DELEGATION_REPORTING, report_delivery_id, delegation_id, DELEGATION_SENT)).rowcount > 0
+
+    def delegation_swap(self, delegation_id: str, expected_report_delivery_id: str, new_report_delivery_id: str, *,
+                        auto: bool) -> bool:
+        # 비교 후 교체 한 문장. 스스로 트랜잭션을 열지 않는다
+        bump = "report_attempts = report_attempts + 1" if auto else "stopped_by_user = 0"
+        return self.store.run(
+            f"UPDATE head_delegations SET report_delivery_id = ?, {bump} WHERE id = ? AND state = ? AND report_delivery_id = ? "
+            "AND (SELECT state FROM deliveries WHERE id = ?) = 'failed'",
+            (new_report_delivery_id, delegation_id, DELEGATION_REPORTING, expected_report_delivery_id,
+             expected_report_delivery_id)).rowcount > 0
+
+    def delegation_stop(self, report_delivery_id: str, stopped: bool = True) -> bool:
+        with self.store.txn():
+            return self.store.run("UPDATE head_delegations SET stopped_by_user = ? WHERE report_delivery_id = ? AND state = ?",
+                                  (int(bool(stopped)), report_delivery_id, DELEGATION_REPORTING)).rowcount > 0
+
+    def delegation_reported(self, delegation_id: str) -> bool:
+        with self.store.txn():
+            return self.store.run("UPDATE head_delegations SET state = ?, reported_at = ? WHERE id = ? AND state = ?",
+                                  (DELEGATION_REPORTED, self.now(), delegation_id, DELEGATION_REPORTING)).rowcount > 0
+
+    def delegation_skip(self, delegation_id: str) -> bool:
+        with self.store.txn():
+            return self.store.run("UPDATE head_delegations SET state = ? WHERE id = ? AND state IN (?, ?)",
+                                  (DELEGATION_SKIPPED, delegation_id, *DELEGATION_OPEN)).rowcount > 0
+
+    def delivery_state(self, delivery_id: str) -> tuple[str, str | None] | None:
+        row = self.store.one("SELECT state, error_code FROM deliveries WHERE id = ?", (delivery_id,))
+        return (row["state"], row["error_code"]) if row else None
+
+    def reply_of(self, delivery_id: str) -> ReplyInfo | None:
+        row = self.store.one("SELECT d.state, d.error_code, m.text FROM deliveries d "
+                             "LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
+        if row is None or row["state"] not in ("done", "failed"):
+            return None
+        return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"])

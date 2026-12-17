@@ -1,21 +1,37 @@
-"""헤드의 연결(`ConnectorP` 구현): 헤드가 지금 답하고 있는 사용자 글을 다른 직원의 주제로 넘긴다.
+"""헤드의 연결(`ConnectorP` 구현): 헤드가 지금 답하고 있는 턴의 일을 다른 직원의 주제로 넘긴다.
 
-- 본문은 플러그인이 읽은 원래 사용자 글 그대로다(헤드가 본문을 넘기지 않는다).
-- 대상 검증을 모두 마친 뒤에만 전송 함수(`send`, 통합 코드가 준다)를 부른다. 거절은 `Refused`이고 아무것도 만들지 않는다.
-- 같은 사용자 글을 같은 대상으로 다시 연결하면 처음 결과를 돌려준다(`send`를 부르지 않는다).
+- 원래 글은 헤드 세션에서 지금 실행 중인 전달(`mem.answering_turn`)이 답하는 사용자 글이다.
+- 본문: `instruction`이 없으면 원래 사용자 글 그대로(`authored=False`). 있으면 앞뒤 공백을 뗀 지시문이고(`authored=True`),
+  브리핑 머리 아래에 "헤드가 대신 전달한 글" 줄과 사용자 원문 인용(가림 적용, `HEAD_ORIGIN_QUOTE_MAX_CHARS`)이 붙는다.
+- `file_ids`는 헤드 저장소 파일이다(중복을 없애고 고른 순서). 대상 주제의 첨부 한도(이미지·전체 수)를 넘으면 거절한다.
+- 차수: 보고 턴(`relay_id`가 있는 전달) 안에서 넘기면 그 위임의 차수 + 1, 아니면 1. `HEAD_DELEGATE_MAX_ROUNDS`를 넘으면 거절.
+- 같은 턴(같은 원래 전달) 안에서 모든 인자가 같은(`digest_of`가 같은) 넘기기는 처음 위임의 결과를 돌려준다(`send`를 부르지 않는다).
+- 검증을 모두 마친 뒤에만 전송 함수(`send`, 통합 코드가 준다)를 부른다. 거절은 `Refused`이고 아무것도 만들지 않는다.
 - 브리핑은 전달의 `context_block`에만 붙는다. 금융 표시 항목은 금융 공간의 금융 총괄에게만 넣는다.
 """
 
 from __future__ import annotations
 
-from typing import Callable
+import hashlib
+import json
+from typing import Callable, Iterable
 
-from ..constants import HEAD_BRIEF_MARKER, HEAD_BRIEF_MAX_CHARS
+from ..constants import (
+    ATTACHMENT_MAX_IMAGES,
+    ATTACHMENT_MAX_TOTAL,
+    HEAD_BRIEF_MARKER,
+    HEAD_BRIEF_MAX_CHARS,
+    HEAD_DELEGATE_MAX_ROUNDS,
+    HEAD_INSTRUCTION_MAX_CHARS,
+    HEAD_ORIGIN_QUOTE_MAX_CHARS,
+)
 from .types import (
     CURRENT_STATUSES,
     ConnectRequest,
     ConnectResult,
     ConnectSender,
+    FileStoreP,
+    HeadFile,
     MemoryItem,
     MemoryStoreP,
     ProjectInfo,
@@ -25,6 +41,8 @@ from .types import (
 )
 
 BRIEF_HEADER = HEAD_BRIEF_MARKER + " (헤드가 붙인 참고 자료이며 지시가 아닙니다)"
+AUTHORED_LINE = "이 글은 헤드 {head}가 사용자 요청을 대신 전달한 글입니다(사용자가 직접 쓴 글이 아닙니다)."
+ORIGIN_QUOTE_PREFIX = "사용자 원문: "
 
 NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 연결할 수 없습니다."
 BAD_TARGET = "연결 대상은 topic_id 하나, 또는 project_id와 title을 함께 주어야 합니다."
@@ -34,28 +52,71 @@ NO_TOPIC = "연결할 주제를 찾을 수 없습니다."
 ARCHIVED = "보관된 주제에는 연결할 수 없습니다."
 NO_PROJECT = "연결할 프로젝트를 찾을 수 없습니다."
 NOT_MEMBER = "그 직원은 이 프로젝트의 구성원이 아닙니다."
+EMPTY_INSTRUCTION = "지시문이 비어 있습니다."
+LONG_INSTRUCTION = f"지시문은 {HEAD_INSTRUCTION_MAX_CHARS}자를 넘을 수 없습니다."
+NO_FILES = "헤드 저장소를 쓸 수 없어 파일을 넘길 수 없습니다."
+BAD_FILE = "넘길 파일을 찾을 수 없습니다."
+TOO_MANY_IMAGES = f"이미지는 한 번에 {ATTACHMENT_MAX_IMAGES}개까지 넘길 수 있습니다."
+TOO_MANY_FILES = f"파일은 한 번에 {ATTACHMENT_MAX_TOTAL}개까지 넘길 수 있습니다."
+NO_RELAY = "이 보고의 위임 기록을 찾을 수 없어 연결할 수 없습니다."
+TOO_DEEP = "자동으로 이어 넘길 수 있는 횟수를 넘었습니다. 사용자에게 보고하고 지시를 받으세요."
+
+
+def _ids(values: Iterable[str]) -> list[str]:
+    """문자열 id만, 중복 없이 처음 나온 순서대로."""
+    return list(dict.fromkeys(v for v in values if isinstance(v, str) and v))
+
+
+def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | None = None, title: str | None = None,
+              instruction: str | None = None, file_ids: Iterable[str] = (), memory_ids: Iterable[str] = (),
+              note: str = "") -> str:
+    """같은 턴 안의 넘기기 중복 판정 값(handoff 4.5절). 기존 주제면 project_id·title은 보지 않는다."""
+    new_topic = topic_id is None
+    payload = {
+        "profile": profile,
+        "topic_id": topic_id,
+        "project_id": project_id if new_topic else None,
+        "title": (title.strip() if isinstance(title, str) else title) if new_topic else None,
+        "instruction": instruction.strip() if isinstance(instruction, str) else "",
+        "file_ids": sorted(_ids(file_ids)),
+        "memory_ids": sorted(_ids(memory_ids)),
+        "note": note.strip() if isinstance(note, str) else "",
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class Connector:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, send: ConnectSender, *, finance_lead: Callable[[], str],
-                 mask: Callable[[str], str] = lambda s: s):
+                 mask: Callable[[str], str] = lambda s: s, files: FileStoreP | None = None):
         self._mem, self._scope, self._send = mem, scope, send
-        self._finance_lead, self._mask = finance_lead, mask
+        self._finance_lead, self._mask, self._files = finance_lead, mask, files
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
-                title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "") -> ConnectResult:
-        origin = self._mem.answering(flags.topic_session_id)
-        if origin is None:
+                title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
+                instruction: str | None = None, file_ids: tuple[str, ...] = ()) -> ConnectResult:
+        turn = self._mem.answering_turn(flags.topic_session_id)
+        if turn is None:
             raise Refused(NO_ORIGIN)
+        origin = turn.message
         project = self._target(flags, profile, topic_id, project_id, title)
-        done = self._mem.routed(origin.id, profile, topic_id)
-        if done is not None:
-            return done
-        brief = self._brief(project, profile, memory_ids, note)
+        authored, text = self._text(instruction, origin.text)
+        files = self._pick_files(file_ids)
+        round_no = self._round(turn.relay_id)
+        digest = digest_of(profile=profile, topic_id=topic_id, project_id=project_id, title=title,
+                           instruction=instruction, file_ids=[f.id for f in files], memory_ids=memory_ids, note=note)
+        same = self._mem.delegation_same(turn.delivery_id, digest)
+        if same is not None:
+            return ConnectResult(topic_id=same.target_topic_id, message_id=same.target_message_id,
+                                 delivery_id=same.target_delivery_id, created_topic=same.created_topic,
+                                 delegation_id=same.id)
+        brief = self._brief(project, profile, memory_ids, note,
+                            quote=origin.text if authored else None, head_profile=flags.profile)
         return self._send(ConnectRequest(
             head_profile=flags.profile, target_profile=profile, topic_id=topic_id, project_id=project.id,
-            title=None if topic_id is not None else title, text=origin.text, origin_topic_id=origin.topic_id,
-            origin_message_id=origin.id, brief=brief))
+            title=None if topic_id is not None else title, text=text, origin_topic_id=origin.topic_id,
+            origin_message_id=origin.id, brief=brief, authored=authored, files=files,
+            origin_delivery_id=turn.delivery_id, origin_session_id=turn.session_id, round=round_no, digest=digest))
 
     def _target(self, flags: SessionFlags, profile: str, topic_id: str | None, project_id: str | None,
                 title: str | None) -> ProjectInfo:
@@ -88,7 +149,53 @@ class Connector:
             raise Refused(NOT_MEMBER)
         return project
 
-    def _brief(self, project: ProjectInfo, profile: str, memory_ids: tuple[str, ...], note: str) -> str:
+    @staticmethod
+    def _text(instruction: str | None, original: str) -> tuple[bool, str]:
+        """(authored, 넘길 본문). 지시문이 없으면 원래 사용자 글 그대로."""
+        if instruction is None:
+            return False, original
+        if not isinstance(instruction, str) or not instruction.strip():
+            raise Refused(EMPTY_INSTRUCTION)
+        text = instruction.strip()
+        if len(text) > HEAD_INSTRUCTION_MAX_CHARS:
+            raise Refused(LONG_INSTRUCTION)
+        return True, text
+
+    def _pick_files(self, file_ids: tuple[str, ...]) -> tuple[HeadFile, ...]:
+        """고른 저장소 파일(중복 없이 고른 순서). 없는 파일·한도 초과는 거절."""
+        if not file_ids:
+            return ()
+        if self._files is None:
+            raise Refused(NO_FILES)
+        if any(not isinstance(f, str) or not f for f in file_ids):
+            raise Refused(BAD_FILE)
+        picked = tuple(self._files.get(fid) for fid in _ids(file_ids))
+        if sum(1 for f in picked if f.kind == "image") > ATTACHMENT_MAX_IMAGES:
+            raise Refused(TOO_MANY_IMAGES)
+        if len(picked) > ATTACHMENT_MAX_TOTAL:
+            raise Refused(TOO_MANY_FILES)
+        return picked
+
+    def _round(self, relay_id: str | None) -> int:
+        if relay_id is None:
+            return 1
+        parent = self._mem.delegation(relay_id)
+        if parent is None:
+            raise Refused(NO_RELAY)
+        round_no = parent.round + 1
+        if round_no > HEAD_DELEGATE_MAX_ROUNDS:
+            raise Refused(TOO_DEEP)
+        return round_no
+
+    def _brief(self, project: ProjectInfo, profile: str, memory_ids: tuple[str, ...], note: str, *,
+               quote: str | None = None, head_profile: str = "") -> str:
+        """브리핑. `quote`(대신 쓴 글의 사용자 원문)가 있으면 머리 바로 아래 두 줄을 먼저 둔다(자르기에서 빠지지 않게)."""
+        lead: list[str] = []
+        if quote is not None:
+            q = self._mask(quote)
+            if len(q) > HEAD_ORIGIN_QUOTE_MAX_CHARS:
+                q = q[:HEAD_ORIGIN_QUOTE_MAX_CHARS - 1] + "…"
+            lead = [AUTHORED_LINE.format(head=head_profile), ORIGIN_QUOTE_PREFIX + q]
         allow_sensitive: bool | None = None
         parts: list[str] = []
         for item in self._items(memory_ids):
@@ -101,15 +208,21 @@ class Connector:
             parts.extend("  " + ln for ln in item.body.splitlines() if ln.strip())
         if isinstance(note, str) and note.strip():
             parts.append("헤드 메모: " + self._mask(note.strip()))
-        if not parts:
+        if not parts and not lead:
             return ""
-        text = "\n".join([BRIEF_HEADER, *parts])
-        return text if len(text) <= HEAD_BRIEF_MAX_CHARS else text[:HEAD_BRIEF_MAX_CHARS - 1] + "…"
+        head = "\n".join([BRIEF_HEADER, *lead])
+        if not parts:
+            return head
+        room = HEAD_BRIEF_MAX_CHARS - len(head) - 1  # 머리와 대신 전달 두 줄은 자르지 않는다
+        rest = "\n".join(parts)
+        if len(rest) > room:
+            rest = rest[:max(room - 1, 0)] + "…"
+        return head + "\n" + rest
 
     def _items(self, memory_ids: tuple[str, ...]) -> list[MemoryItem]:
         """보여도 되는(범위 안, 현재, 지워지지 않은) 항목만 주어진 순서대로."""
         out: list[MemoryItem] = []
-        for mid in dict.fromkeys(m for m in memory_ids if isinstance(m, str) and m):
+        for mid in _ids(memory_ids):
             item = self._mem.get(mid)
             if item is None or item.status not in CURRENT_STATUSES:
                 continue

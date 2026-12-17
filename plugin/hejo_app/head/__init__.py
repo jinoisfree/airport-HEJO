@@ -1,7 +1,8 @@
 """헤드 에이전트와 헤드 기억(계약 1.9.1절·6절·9.7절·10절). 모듈 사이 약속은 `types.py`다.
 
 이 파일은 조립과 접점이다.
-- `Head`: 헤드 모듈을 한 번 조립하고 `engine`이 부르는 접점(전달 블록, 완료 알림, 세션 표시 지우기)을 준다.
+- `Head`: 헤드 모듈을 한 번 조립하고 `engine`이 부르는 접점(전달 블록, 완료 알림, 세션 표시 지우기, 전달 끝남·보고 글·중단
+  표시)을 준다.
 - `HeadDesk`: `/head…`·`/hire-template` 경로와 채팅 자연어 제어가 부르는 지정·범위·연결 전송. Hermes 호출과 다른 역할과의
   겹침 판정은 `Service`의 것을 쓴다(헤드 모듈은 Hermes를 모른다).
 """
@@ -14,20 +15,22 @@ import json
 import logging
 from typing import Any, Callable
 
-from .. import errors, head_space, hire_template, routing
-from ..constants import HEAD_TOOLSET
+from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
+from ..constants import HEAD_FILES_DIR, HEAD_TOOLSET
 from ..ids import new_id
 from . import natural as head_natural, screen
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .connect import Connector
 from .consolidate import Consolidator
+from .files import HeadFiles
 from .memory_store import MemoryStore
 from .recall import Recall
+from .relay import Relay
 from .scope import Scope
 from .search import Search
 from .summarizer import Summarizer
 from .tool import HeadOps
-from .types import JOB_REBUILD, ConnectRequest, ConnectResult, RecallPlan, SessionFlags
+from .types import JOB_REBUILD, ConnectRequest, ConnectResult, RecallPlan, Refused, RelayRequest, SessionFlags
 from .worker import Worker
 
 log = logging.getLogger("hejo_app")
@@ -36,8 +39,11 @@ CONNECT_TIMEOUT_SECONDS = 30  # 도구 스레드가 대시보드 이벤트 루�
 
 
 class Head:
-    def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str]):
+    def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
+                 post: Callable[[RelayRequest], "str | None"] = lambda request: None):
         self.mem = MemoryStore(store)
+        private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
+        self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
         self.scope = Scope(self.mem)
         self.search = Search(self.mem, self.scope)
         self.summarizer = Summarizer(self.mem, screen.clean_item)
@@ -46,17 +52,23 @@ class Head:
                                          clean=screen.clean_item)
         self.worker.consolidator = self.consolidator
         self.recall = Recall(self.mem, self.scope, self.search)
-        self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask)
-        self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item)
+        self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask, files=self.files)
+        self.relay = Relay(self.mem, self.scope, post, screen.mask)
+        self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item, files=self.files)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
 
     # -- engine 접점. 어느 것도 예외를 밖으로 내지 않는다(헤드 쪽 고장이 일반 전달을 막지 않는다) -----------------------------
-    def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None) -> tuple[str, RecallPlan | None]:
-        """이 전달의 `context_block` 앞에 둘 글(없으면 "")과, 턴이 받아들여진 뒤 `delivered`에 넘길 계획."""
+    def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None, *,
+                       message: Any = None) -> tuple[str, RecallPlan | None]:
+        """이 전달의 `context_block` 앞에 둘 글(없으면 "")과, 턴이 받아들여진 뒤 `delivered`에 넘길 계획.
+        `message`(그 전달의 사용자 글 행)를 주면 헤드의 전달에서 그 글의 첨부를 헤드 저장소에 넣고 저장소 줄을 붙인다
+        (계약 6절 **헤드 저장소**, 9.7절 7번). 보고 전달은 `message` 없이 부른다."""
         parts: list[str] = []
         plan: RecallPlan | None = None
+        is_head = False
         try:
             if profile and self.scope.head() == profile:
+                is_head = True
                 flags = self.mem.session_flags(topic_session_id)
                 if flags is not None:
                     plan = self.recall.plan(flags, text)
@@ -65,6 +77,10 @@ class Head:
         except Exception:  # noqa: BLE001
             log.exception("헤드 기억 블록을 만들지 못했습니다.")
             plan = None
+        if is_head and message is not None:
+            note = self._store_uploads(message)
+            if note:
+                parts.append(note)
         if brief:
             parts.append(brief)
         return "\n\n".join(parts), plan
@@ -79,6 +95,41 @@ class Head:
                 self.recall.commit(flags, plan)
         except Exception:  # noqa: BLE001
             log.exception("헤드 주입 표시를 적지 못했습니다.")
+
+    def _store_uploads(self, message: Any) -> str:
+        """헤드가 받은 사용자 글의 첨부를 저장소에 넣고(첨부 하나에 한 번만) 저장소 줄을 돌려준다. 실패는 전달을 막지 않는다."""
+        try:
+            raw = message["attachment_ids"]
+            if not raw or message["author_kind"] != "user":
+                return ""
+            rows = self.mem.attachments_of(message["topic_id"], json.loads(raw))
+            if not rows:
+                return ""
+            _stored, missed = self.files.register_upload(message["topic_id"], message["id"], rows)
+            return self.files.note(message["id"], tuple(missed))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("헤드 저장소에 첨부를 넣지 못했습니다: %s", type(exc).__name__)
+            return ""
+
+    def finished(self, delivery_id: str) -> None:
+        """전달 하나가 끝났다(done·failed): 위임의 대상 전달이면 보고를 만들고, 보고 전달이면 닫는다(6절 **위임과 자동 보고**)."""
+        self.relay.completed(delivery_id)  # 예외를 내지 않는다
+
+    def relay_text(self, delegation_id: str) -> str | None:
+        """보고 전달의 턴 글. 만들 수 없으면 `None`(엔진은 그 전달을 실패로 닫는다. 원래 글로 대신 보내지 않는다)."""
+        try:
+            return self.relay.text(delegation_id)
+        except Exception:  # noqa: BLE001
+            log.exception("보고 글을 만들지 못했습니다.")
+            return None
+
+    def stopping(self, delivery_id: str, stopped: bool = True) -> None:
+        """사용자가 그 전달을 중단하려 한다(Hermes 호출 전). 보고 전달이면 사용자 중단 표시를 적는다."""
+        self.relay.stopped(delivery_id, stopped)
+
+    def catch_up(self) -> int:
+        """시작 복구(`engine.recover` 뒤, 이벤트 루프 안): 저장된 상태만 보고 빠진 보고를 만든다."""
+        return self.relay.catch_up()
 
     def completed(self, topic_id: str) -> None:
         """직원 답이 끝났다: 그 주제의 정리 작업을 예약한다(헤드가 없으면 아무것도 하지 않는다)."""
@@ -267,20 +318,87 @@ class HeadDesk:
         created = request.topic_id is None
         route = {"head_profile": request.head_profile, "origin_topic_id": request.origin_topic_id,
                  "origin_message_id": request.origin_message_id, "new_topic": created}
-        with store.txn():
-            topic_id = request.topic_id
-            if created:
-                topic_id = new_id("topic")
-                svc._insert_topic(topic_id, project["id"], (request.title or "").strip(), now)
-            topic = svc._topic_row(topic_id)
-            recipients, _rule = routing.resolve_recipients(store, topic, project, [request.target_profile])
-            message_id, delivery_ids = svc._insert_user_message(
-                topic_id, project["id"], request.text, recipients, [], "queue", now,
-                head_route=json.dumps(route, ensure_ascii=False), head_brief=request.brief or None)
+        if request.authored:
+            route["authored"] = "head"  # 본문이 헤드가 쓴 지시문이다(계약 5절 `route.authored`)
+        # 고른 저장소 파일의 사본을 첨부 파일로 먼저 쓴다(행은 아래 트랜잭션에서). 어디서든 실패하면 쓴 파일을 모두 지운다.
+        copies: list[tuple[str, Any, int]] = []
+        try:
+            for item in request.files:
+                data = self.head.files.path(item.id).read_bytes()
+                copies.append((attachments_mod.write_file(store, data), item, len(data)))
+        except Refused:
+            attachments_mod.remove_files(store, [c[0] for c in copies])
+            raise
+        except Exception as exc:  # noqa: BLE001 - 경로·내용을 밖으로 내지 않는다
+            attachments_mod.remove_files(store, [c[0] for c in copies])
+            log.warning("넘길 파일의 사본을 만들지 못했습니다: %s", type(exc).__name__)
+            raise Refused("넘길 파일을 준비하지 못했습니다. 잠시 뒤 다시 시도하세요.") from None
+        try:
+            with store.txn():
+                topic_id = request.topic_id
+                if created:
+                    topic_id = new_id("topic")
+                    svc._insert_topic(topic_id, project["id"], (request.title or "").strip(), now)
+                topic = svc._topic_row(topic_id)
+                recipients, _rule = routing.resolve_recipients(store, topic, project, [request.target_profile])
+                for attachment_id, item, size in copies:
+                    attachments_mod.insert_row(store, attachment_id, topic_id, item.name, item.mime, size, item.kind)
+                message_id, delivery_ids = svc._insert_user_message(
+                    topic_id, project["id"], request.text, recipients, [c[0] for c in copies], "queue", now,
+                    head_route=json.dumps(route, ensure_ascii=False), head_brief=request.brief or None)
+                delegation = self.head.mem.delegation_add(
+                    head_profile=request.head_profile, origin_topic_id=request.origin_topic_id,
+                    origin_message_id=request.origin_message_id, origin_delivery_id=request.origin_delivery_id,
+                    origin_session_id=request.origin_session_id, target_profile=request.target_profile,
+                    target_topic_id=topic_id, target_message_id=message_id, target_delivery_id=delivery_ids[0],
+                    created_topic=created, digest=request.digest, round=request.round)
+        except BaseException:
+            attachments_mod.remove_files(store, [c[0] for c in copies])
+            raise
         if created:
             svc.announcer.topic(topic_id)
         svc.engine.schedule_after_send(message_id, delivery_ids)
-        return ConnectResult(topic_id=topic_id, message_id=message_id, delivery_id=delivery_ids[0], created_topic=created)
+        return ConnectResult(topic_id=topic_id, message_id=message_id, delivery_id=delivery_ids[0], created_topic=created,
+                             delegation_id=delegation.id)
+
+    # -- 보고 전달(`relay.Relay`와 전달 다시 시도가 부른다. 이벤트 루프 안에서만) ----------------------------------------------
+    def report(self, request: RelayRequest) -> str | None:
+        """보고 전달 한 건을 만든다: 전달 행 삽입과 위임 전환을 **한 트랜잭션**으로 한다(계약 6절 **위임과 자동 보고**).
+
+        - `replace`가 없으면 처음 만들기(`sent`→`reporting`), 있으면 그 옛 보고 전달을 새 것으로 바꾼다(비교 후 교체).
+        - 전환하지 못하면(이미 누가 가져감·조건 불충족) 아무것도 만들지 않고 `None`.
+        - 전달은 원래 사용자 글에 대한 전달이고 `head_relay`(위임 id)를 갖는다. 그 턴의 글은 엔진이 `Head.relay_text`로 만든다."""
+        svc = self.service
+        store = svc.store
+        d = request.delegation
+        mem = self.head.mem
+        topic = store.one("SELECT project_id FROM topics WHERE id = ?", (d.origin_topic_id,))
+        session = store.one("SELECT id FROM topic_sessions WHERE id = ?", (d.origin_session_id,))
+        message = store.one("SELECT id FROM messages WHERE id = ?", (d.origin_message_id,))
+        if topic is None or session is None or message is None:
+            return None
+        new_delivery = new_id("delivery")
+
+        class _NotClaimed(Exception):
+            pass
+
+        try:
+            with store.txn():
+                store.run(
+                    "INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
+                    "created_at, head_relay) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                    (new_delivery, d.origin_message_id, d.origin_topic_id, topic["project_id"], d.head_profile,
+                     d.origin_session_id, store.now_ts(), d.id))
+                if request.replace is None:
+                    claimed = mem.delegation_claim(d.id, new_delivery)
+                else:
+                    claimed = mem.delegation_swap(d.id, request.replace, new_delivery, auto=request.auto)
+                if not claimed:
+                    raise _NotClaimed()
+        except _NotClaimed:
+            return None
+        svc.engine.schedule_retry(new_delivery)  # 사용자 글 이벤트 없이 상태만 알리고 `queue` 규칙대로 시작한다
+        return new_delivery
 
     # -- 채팅 자연어 제어(확인 흐름은 `natural_control`) ----------------------------------------------------------------------
     async def prepare(self, command: head_natural.HeadCommand) -> tuple[Any, str] | str:

@@ -297,7 +297,46 @@ CREATE TABLE IF NOT EXISTS head_scope (
   profile TEXT PRIMARY KEY,
   managed INTEGER NOT NULL,
   updated_at TEXT NOT NULL
-)
+);
+CREATE TABLE IF NOT EXISTS head_files (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  source TEXT NOT NULL,
+  origin_topic_id TEXT,
+  origin_message_id TEXT,
+  attachment_id TEXT UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS head_files_message ON head_files(origin_message_id);
+CREATE TABLE IF NOT EXISTS head_delegations (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE,
+  head_profile TEXT NOT NULL,
+  origin_topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  origin_message_id TEXT NOT NULL,
+  origin_delivery_id TEXT NOT NULL,
+  origin_session_id TEXT NOT NULL,
+  target_profile TEXT NOT NULL,
+  target_topic_id TEXT NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+  target_message_id TEXT NOT NULL,
+  target_delivery_id TEXT NOT NULL UNIQUE,
+  created_topic INTEGER NOT NULL DEFAULT 0,
+  digest TEXT NOT NULL,
+  round INTEGER NOT NULL DEFAULT 1,
+  state TEXT NOT NULL,
+  report_delivery_id TEXT,
+  report_attempts INTEGER NOT NULL DEFAULT 0,
+  stopped_by_user INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  reported_at TEXT
+);
+CREATE INDEX IF NOT EXISTS head_delegations_origin ON head_delegations(origin_delivery_id);
+CREATE INDEX IF NOT EXISTS head_delegations_report ON head_delegations(report_delivery_id);
+CREATE INDEX IF NOT EXISTS head_delegations_state ON head_delegations(state)
 """.strip()
 
 # (표, 열, 정의). `messages.head_route`는 연결된 글의 `route`(JSON), `messages.head_brief`는 그 글의 전달에만 붙는 브리핑이다.
@@ -309,6 +348,7 @@ _HEAD_COLUMNS = (
     ("topic_sessions", "head_index_sent_at", "TEXT"),
     ("topic_sessions", "head_recall", "TEXT"),
     ("topic_sessions", "head_turn_no", "INTEGER NOT NULL DEFAULT 0"),
+    ("deliveries", "head_relay", "TEXT"),  # 보고 전달에만: 위임 기록 id(V7.7). 그 턴의 글은 `Relay.text`로 만든다
 )
 
 # 글자 조각 색인. FTS5 가상 표는 CASCADE로 지워지지 않으므로 `head_memory` 행의 추가·수정·삭제에 맞춰 트리거가 고친다.

@@ -49,6 +49,7 @@ class Runtime:
     receiver: object | None = None
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
+    head_caught_up: bool = False  # 위임 보고의 시작 복구를 했는가(`head_catch_up`, 한 번만)
 
     def attach_studio(self, bridge) -> None:
         """시작 중 신원 정책을 가진 로컬 중계를 한 번만 결합한다."""
@@ -73,6 +74,7 @@ class Runtime:
         if self.head is not None:
             self.service.head_desk.loop = asyncio.get_running_loop()  # 도구 스레드의 연결 전송이 이 루프로 넘어온다
             self.head.worker.start()
+            self.head_catch_up()
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.finance_task is None:
@@ -83,6 +85,19 @@ class Runtime:
             except (OSError, ValueError):
                 import logging
                 logging.getLogger(__name__).error("가계부 수신기 포트를 확인해 주세요.")
+
+    def head_catch_up(self) -> int:
+        """위임 보고의 시작 복구(계약 6절 **위임과 자동 보고**의 중단과 복구). `engine.recover()`가 끝난 뒤, 전달을 시작할 수 있는
+        이벤트 루프 안에서 한 번만 한다. 저장된 상태만 보므로 이 사이에 다시 꺼져도 다음 시작에서 같은 판단을 한다."""
+        if self.head is None or self.head_caught_up:
+            return 0
+        self.head_caught_up = True
+        try:
+            return self.head.catch_up()
+        except Exception:  # noqa: BLE001 - 헤드 쪽 실패가 시작을 막지 않는다
+            import logging
+            logging.getLogger("hejo_app").warning("위임 보고 복구를 하지 못했습니다.", exc_info=True)
+            return 0
 
     async def shutdown(self) -> None:
         studio = self.service.studio
@@ -175,8 +190,15 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
         with state_for(store, read_only=True) as state:
             return current(state)[0]
 
-    head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead)
+    head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
+                post=lambda request: service.head_desk.report(request))
     service.head_desk = HeadDesk(service, head)
+    service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
+    try:
+        head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
+    except Exception:  # noqa: BLE001 - 저장소 정리 실패가 시작을 막지 않는다
+        import logging
+        logging.getLogger("hejo_app").warning("헤드 저장소를 정리하지 못했습니다.")
     return head
 
 
