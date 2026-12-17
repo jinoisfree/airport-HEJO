@@ -17,6 +17,7 @@ import ast
 import base64
 import http.cookiejar
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -442,6 +443,91 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     report.add(isinstance(hermes, dict) and isinstance(hermes.get("version"), str), "/health hermes.version", "버전 문자열 없음")
 
 
+def run_agent_tools(api: Api, report: Report, workspace: Path, employee: str, binary: Path) -> None:
+    """새 직원·새 주제에서만 검사한다. 모델 로그는 각 호출 구간만 읽는다."""
+    root = Path(os.environ["HOME"]).resolve()
+    home = root / ".hermes/profiles" / employee
+    log = root.parent / "model.log"
+    if (not root.parent.match("hcc.*") or root.parent.parent != Path("/tmp").resolve()
+            or workspace.resolve() != root / "work/agent-tools" or employee != "hejo-tools"
+            or not binary.resolve().is_relative_to(root.parent) or home.exists()):
+        raise ValueError("isolated runtime required")
+    workspace.mkdir()
+    for side in ("left", "right"):
+        (workspace / f"hejo-{side}.txt").write_text("HEJO" + side.upper(), encoding="utf-8")
+    status, _ = api.call("POST", "/hire", {"template": "developer", "name": employee, "display_name": "도구 시험"})
+    if not report.add(status == 201, "도구 시험 직원 고용", f"HTTP {status}"):
+        return
+    # 이 경로만 후보 가상 환경에서 실행한다. 상한은 후보 기본값을 유지한다.
+    import yaml
+    config = home / "config.yaml"
+    if home.is_symlink() or config.is_symlink() or not config.resolve().is_relative_to(root):
+        raise ValueError("profile isolation")
+    settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+    settings.setdefault("delegation", {})["gateway_mode"] = "inline"
+    config.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    status, project = api.call("POST", "/projects", {"name": "직원 도구 검사", "members": [employee],
+                                                    "lead": employee, "workspace_path": str(workspace)})
+    if not report.add(status == 201, "도구 시험 프로젝트", f"HTTP {status}"):
+        return
+
+    def enable(name: str, value: bool) -> bool:
+        code, data = api.call("PUT", f"/agents/{employee}/toolsets/{name}", {"enabled": value})
+        return report.add(code == 200 and data.get("enabled") is value, f"{name} enabled={value}", f"HTTP {code}")
+
+    def hook(step: str) -> bool:
+        command = [sys.executable, "-I", str(Path(__file__).with_name("compat_hooks.py")), step,
+                   str(home), str(workspace), "--hermes-bin", str(binary)]
+        result = subprocess.run(command, env={**os.environ, "HERMES_HOME": str(home)}, timeout=45,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return report.add(result.returncode == 0, f"직원 훅 {step}", f"종료 {result.returncode}")
+
+    def probe(marker: str, hidden: bool = False) -> bool:
+        offset = log.stat().st_size
+        code, sent = api.call("POST", f"/projects/{project['id']}/topics/start",
+                              {"text": "HEJO_" + marker, "to": [employee]})
+        if code != 201:
+            return report.add(False, marker, f"HTTP {code}")
+
+        def reply():
+            status, page = api.call("GET", f"/topics/{sent['topic']['id']}/messages", query={"limit": "50"})
+            if status == 200:
+                return completed_reply(page["items"], sent["deliveries"][0]["id"])
+            return None
+
+        answer = wait_until(reply, 150) or {}
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            fields = stream.read().decode("utf-8").split()
+        expected = marker + ("_HIDDEN" if hidden else "_OK")
+        # 제목 생성 요청에도 같은 사용자 글이 담길 수 있다. 전달 ID에 연결된 답과 대조한다.
+        matched = (answer.get("text") or "").strip() == "HEJO_" + expected
+        valid = matched and "scenario=" + expected.lower() in fields
+        tool = "execute_code" if marker == "CODE_PAIR" else "delegate_task"
+        activities = [a for a in answer.get("activities") or [] if a["name"] == tool]
+        valid &= len(activities) == (0 if hidden else 1)
+        attempts = fields.count("scenario=" + marker.lower())
+        valid &= attempts == (0 if hidden else 1)
+        children = sum(f.startswith("scenario=child_") for f in fields)
+        if marker == "DELEGATE_10":
+            valid &= "overlap=10" in fields and all(
+                f"scenario=child_10_{i:02}" in fields for i in range(1, 11))
+        elif marker == "DELEGATE_11":
+            valid &= children == 0
+        return report.add(valid, expected, f"답 일치={matched}, 활동={len(activities)}, 호출={attempts}, 자식 요청={children}")
+
+    if enable("delegation", True):
+        probe("DELEGATE_10")
+        probe("DELEGATE_11")
+    if enable("code_execution", False):
+        probe("CODE_PAIR", hidden=True)
+    if enable("code_execution", True):
+        prepared = hook("prepare")
+        if probe("CODE_PAIR") and prepared and hook("verify-unapproved") and hook("approve"):
+            if probe("CODE_PAIR"):
+                hook("verify")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -454,6 +540,7 @@ def main() -> int:
     scenario.add_argument("--password-file", required=True, type=Path)
     scenario.add_argument("--workspace", required=True, type=Path)
     scenario.add_argument("--employee", default="hejo-compat")
+    scenario.add_argument("--agent-tools", type=Path)
     scenario.add_argument("--seed-cmd", default="", help="JSON 배열: 고객 세션 씨앗 명령(작업 폴더 경로가 마지막 인자로 붙는다)")
     sub.add_parser("attach", help="후보 가상 환경에서 gateway attach 종료 코드만 확인")
     validate_cmd = sub.add_parser("validate-params", help="자체 시험: 선언 파일의 표본 파라미터만 후보 OpenRPC로 검사")
@@ -477,7 +564,11 @@ def main() -> int:
             cookie = login(args.base, args.username, args.password_file.read_text(encoding="utf-8").strip())
             stage = "HEJO 시나리오"
             seed = json.loads(args.seed_cmd) if args.seed_cmd else None
-            run_scenario(Api(args.base, cookie), report, seed, args.workspace, args.employee)
+            if args.agent_tools:
+                stage = "직원 도구"
+                run_agent_tools(Api(args.base, cookie), report, args.workspace, args.employee, args.agent_tools)
+            else:
+                run_scenario(Api(args.base, cookie), report, seed, args.workspace, args.employee)
     except FileNotFoundError as exc:
         name = Path(exc.filename or "").name
         public = {"plugin_api.json", "gateway-contract.openrpc.json", "serve_handler_ledger.json", "hermes_surface.json"}

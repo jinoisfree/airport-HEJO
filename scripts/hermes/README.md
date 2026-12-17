@@ -2,13 +2,47 @@
 
 Hermes 웹앱 설치·서비스·되돌리기 도구(bash 3.2, python3 표준 라이브러리). 개인 경로·계정·주소는 `$HOME`·`$HERMES_HOME`·명령 출력에서 계산한다.
 
+## 직원 대화에서 작업 위임과 코드 실행 사용하기
+
+HEJO 설정의 **직원**에서 대상 에이전트를 선택하고 **공유 라이브러리 → 툴셋**에서 필요한 항목만 켠다. ‘연결 필요’가 보이면 해당 직원의 Hermes 연결 설정을 먼저 확인한다. 사용을 마치면 같은 곳에서 끈다.
+
+| 툴셋 | 기존 대화에 보낼 요청 예시 | 활동 표시 |
+| --- | --- | --- |
+| `delegation` | “문서 10개를 하나씩 맡겨서 `delegate_task` 한 번으로 병렬 검토해 줘. 모두 끝나면 문서별 요점을 모아 줘.” | 작업 위임 |
+| `code_execution` | “`execute_code` 한 번으로 허용된 읽기 도구를 두 번 써서 두 표의 합계를 구해 줘. 파일은 바꾸지 마.” | 코드 실행 |
+
+도구 선택은 모델이 하며 직원의 권한과 Hermes 승인 정책이 적용된다. 위임의 기본 한도가 10인 버전에서는 한 번에 11개를 보내면 전체 요청이 거절된다. 이때는 10개 이하로 나눠 요청한다. 코드에서 호출할 읽기 도구도 해당 직원이 사용할 수 있어야 한다.
+
+### 도구 전후에 개인 스크립트 실행하기
+
+1. 해당 직원의 Hermes 프로필에 있는 `config.yaml`의 `hooks`에 아래 항목을 병합한다. 예시는 `execute_code`에만 적용된다. 위임에 적용하려면 두 `matcher`를 `^delegate_task$`로 바꾼다. 각 `command`는 직접 검토한 실행 파일의 절대 경로로 교체한다.
+
+   ```yaml
+   hooks:
+     pre_tool_call:
+       - matcher: "^execute_code$"
+         command: "<실행 전 스크립트 절대 경로>"
+     post_tool_call:
+       - matcher: "^execute_code$"
+         command: "<실행 후 스크립트 절대 경로>"
+   ```
+
+2. 스크립트는 사용자 권한으로 실행되고 표준 입력으로 JSON을 받는다. 작동 확인에는 이벤트 이름만 기록하고 코드·인수·결과 원문을 남기지 않는다. 스크립트와 설정은 저장소 밖에 둔다.
+3. 같은 프로필에서 대화형 `hermes chat`을 열어 이벤트와 명령을 하나씩 확인하고 승인한다. `hermes hooks list`로 승인 상태를 확인한다. 게이트웨이는 확인 창을 띄우지 않으며 미승인 훅은 건너뛴다.
+4. 해제하려면 같은 프로필에서 `hermes hooks revoke "<등록한 명령 전체>"`로 해당 명령의 모든 승인을 취소하고 설정에서 해당 항목을 뺀다. 명령이 같으면 스크립트 내용이 바뀌어도 승인이 유지된다. 수정 전에 승인을 취소하고 게이트웨이에 반영된 뒤 수정·검토하고 다시 승인한다. [Hermes v1.0.6 셸 훅 안내](https://github.com/NousResearch/hermes-agent/blob/v1.0.6/apps/docs/content/en/user-guide/features/hooks.md#shell-hooks)에 따르면 반영까지 약 30초가 걸릴 수 있다.
+
 ## Hermes 업데이트 전 호환 검사 — `check-compat.sh`
 
 ```
 bash scripts/hermes/check-compat.sh --hermes-ref v1.0.2 --report <저장소 밖 보고서 파일> [--log-dir <저장소 밖 폴더>]
 bash scripts/hermes/check-compat.sh --hermes-ref <태그> --static-only      # 정적 검사만(Hermes를 실행하지 않는다)
+bash scripts/hermes/check-compat.sh --hermes-ref <태그> --agent-tools      # 직원 도구 추가 검사
 ```
 
+- **직원 도구 검사**는 `--agent-tools`를 지정한 경우에만 실행한다. 공식 복제본을 받는 `--hermes-ref`가 필요하며 `--hermes-src`, `--static-only`, `--vault`, `--log-dir`와 함께 쓸 수 없다.
+  임시 직원과 가짜 모델로 동기 위임 10건의 요청이 시간상 겹치고 서로 다른 결과 10개가 돌아오는지, 11건은 자식 실행 없이 거절되는지 검사한다.
+  코드 실행 한 번으로 두 자료를 읽어 합친 결과와 비활성 상태에서의 도구 노출 여부도 확인한다.
+  시험 훅은 미승인 상태에서 실행되지 않아야 하며 개별 승인 뒤에는 실행 전·후 순서로 표식이 남아야 한다. 실제 직원 설정이나 실제 모델의 도구 선택은 검사하지 않는다.
 - **정적 검사**(`check_compat.py static`, 표준 라이브러리만): 선언 파일 `plugin/hejo_app/hermes_surface.json`의 공개 import가 후보의
   `hermes_cli/data/plugin_api.json`에 있고 정의가 있는지, 게이트웨이 메서드의 표본 파라미터가 후보 OpenRPC 명세(`apps/shared/src/gateway-contract.openrpc.json`)를
   통과하는지, 필수 메서드의 장부 결정(`tests/hermes_cli/serve_handler_ledger.json`)이 `authority`·`keep-host-wide`인지, 필수 기능·프로토콜·`gateway attach --json`·

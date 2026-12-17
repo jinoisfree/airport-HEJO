@@ -3,6 +3,7 @@
 #
 #   bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그> [--hermes-src <폴더>] [--static-only] [--report <파일>] [--log-dir <폴더>]
 #   --vault 는 공식 복제본의 격리 금고 시험만 실행한다. --hermes-src, --static-only, --log-dir와 함께 쓸 수 없다.
+#   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -20,10 +21,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SURFACE="$ROOT/plugin/hejo_app/hermes_surface.json"
 REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
+AGENT_TOOLS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
     --vault) VAULT=1; shift ;;
+    --agent-tools) AGENT_TOOLS=1; shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
@@ -34,6 +37,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$REF" ] || [ -n "$SRC" ] || { echo "--hermes-ref 또는 --hermes-src가 필요합니다" >&2; exit 2; }
 
+if [ "$AGENT_TOOLS" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ]; }; then
+  echo "--agent-tools requires an isolated run with --hermes-ref" >&2
+  exit 2
+fi
 if [ "$VAULT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
   echo "--vault requires a fresh clone and isolated runtime without raw log export" >&2
   exit 2
@@ -126,6 +133,9 @@ VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 �
 if [ "$VAULT" = 1 ]; then
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
     { note "FAIL Vault 검사 도구 설치"; finish 1; }
+elif [ "$AGENT_TOOLS" = 1 ]; then
+  HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
+    { note "FAIL 직원 도구 검사 의존성 설치"; finish 1; }
 fi
 # 문서화된 소스 설치(`source ./activate`, PM 개발 절차)로 설치본 실행 파일(<복제본>/.hermes/bin/hermes)과 의존 환경을 준비한다.
 # 공개 hermes_command가 이 실행 파일을 돌려준다(플러그인이 gateway attach에 쓰는 argv).
@@ -137,7 +147,9 @@ HERMES_BIN="$SRC/.hermes/bin/hermes"
 note "PASS 실제 시험 준비: 임시 가상 환경 설치"
 
 free_port() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" --port-file "$T/model.port" --log "$T/model.log" >/dev/null 2>&1 &
+MODEL_ARGS=(--port-file "$T/model.port" --log "$T/model.log")
+if [ "$AGENT_TOOLS" = 1 ]; then MODEL_ARGS+=(--agent-tools); fi
+nohup python3 -I "$ROOT/scripts/hermes/fake_model_server.py" "${MODEL_ARGS[@]}" >/dev/null 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do [ -s "$T/model.port" ] && break; sleep 0.1; done
 MP="$(cat "$T/model.port" 2>/dev/null)"; GP="$(free_port)"
@@ -253,6 +265,12 @@ CHECK_RC=0
 SEED="[\"$VPY\", \"$ROOT/scripts/hermes/compat_seed.py\", \"$HH/profiles/hejo-compat\"]"
 run_check "HEJO 시나리오" python3 -I "$ROOT/scripts/hermes/check_compat.py" scenario --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
   --workspace "$H/work/project" --employee hejo-compat --seed-cmd "$SEED" || CHECK_RC=1
+if [ "$AGENT_TOOLS" = 1 ]; then
+  run_check "직원 도구" "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/hermes/check_compat.py" scenario \
+    --base "http://127.0.0.1:$GP" --username hejo --password-file "$T/pw" \
+    --workspace "$H/work/agent-tools" --employee hejo-tools --agent-tools "$HERMES_BIN" || CHECK_RC=1
+  grep -E '^PASS ' "$T/items" || true
+fi
 
 # 5) plugins validate
 if "${ENVV[@]}" "$HERMES_BIN" plugins validate "$HH/plugins/hejo_app" --json >"$T/validate.json" 2>"$T/validate.err"; then VRC=0; else VRC=$?; fi

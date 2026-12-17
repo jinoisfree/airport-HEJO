@@ -7,6 +7,7 @@
 - `[[clarify]]`: `clarify` 도구로 단일 선택 질문 하나를 낸다(질문 확인).
 - `[[multi]]`: `clarify` 도구로 다중 선택 질문 하나를 낸다.
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
+- `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - 그 밖: 짧은 글 한 줄.
 
 도구 결과(`role: tool`) 다음 요청에는 마무리 글로 답한다. 요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import socketserver
 import sys
 import threading
@@ -28,6 +30,15 @@ SLOW_DELAY_SECONDS = 0.25
 
 _log_lock = threading.Lock()
 _log_path: str | None = None
+_agent_tools = False
+
+PAIR_CODE = """from hermes_tools import read_file
+left = read_file('hejo-left.txt')['text'].strip()
+right = read_file('hejo-right.txt')['text'].strip()
+print(left + '+' + right)
+"""
+_children = threading.Condition()
+_waiting: set[str] = set()
 
 
 def _log(line: str) -> None:
@@ -47,12 +58,79 @@ def _last_user_text(messages: list) -> str:
     return ""
 
 
+def _child_reply(batch: str, number: str) -> tuple[str, dict]:
+    # 서로 다른 자식 요청이 동시에 진행 중일 때만 기록한다. 직렬 실행도 유한 시간 안에 끝낸다.
+    name = f"child_{batch}_{number}"
+    with _children:
+        sibling = next((key for key in _waiting if key.startswith(f"child_{batch}_") and key != name), None)
+        if sibling:
+            _log(f"overlap={batch}")
+            _waiting.remove(sibling)
+            _children.notify_all()
+        elif name not in _waiting:
+            _waiting.add(name)
+            _children.wait_for(lambda: name not in _waiting, timeout=1)
+            _waiting.discard(name)
+    return name, {"text": f"HEJO_RESULT_{batch}_{number}"}
+
+
+def _agent_result(name: str, content: str) -> bool:
+    try:
+        result = json.loads(content)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(result, dict):
+        return False
+    if name == "code_pair":
+        return (result.get("status") == "success" and result.get("tool_calls_made") == 2
+                and str(result.get("output")).strip() == "HEJOLEFT+HEJORIGHT")
+    if name == "delegate_11":
+        return "Too many tasks: 11 provided, but max_concurrent_children is 10." in str(result.get("error"))
+    results = result.get("results")
+    return (isinstance(results, list) and len(results) == 10
+            and {str(row.get("summary")).strip() for row in results
+                 if isinstance(row, dict) and row.get("status") == "completed"}
+            == {f"HEJO_RESULT_10_{i:02}" for i in range(1, 11)})
+
+
+def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
+    child = re.search(r"\bHEJO_CHILD_(10|11)_(\d{2})\b", text)
+    if child:
+        return _child_reply(*child.groups())
+    marker = re.search(r"\bHEJO_(DELEGATE_10|DELEGATE_11|CODE_PAIR)\b", text)
+    if not marker:
+        return None
+    name = marker.group(1).lower()
+    tool = "execute_code" if name == "code_pair" else "delegate_task"
+    if last.get("role") == "tool":
+        name += "_ok" if _agent_result(name, last.get("content")) else "_failed"
+    else:
+        functions = (item.get("function", {}) for item in body.get("tools") or [])
+        schema = next((fn for fn in functions if fn.get("name") == tool), None)
+        if schema is None:
+            name += "_hidden"
+        elif name == "code_pair":
+            return name, {"tool": (tool, {"code": PAIR_CODE})}
+        elif schema.get("parameters", {}).get("properties", {}).get("tasks", {}).get("maxItems") != 10:
+            name += "_limit_mismatch"
+        else:
+            count = int(name.split("_")[-1])
+            tasks = [{"goal": f"Return only the result marker for HEJO_CHILD_{count}_{i:02}."}
+                     for i in range(1, count + 1)]
+            return name, {"tool": (tool, {"tasks": tasks})}
+    return name, {"text": f"HEJO_{name.upper()}"}
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
+    text = _last_user_text(messages)
+    if _agent_tools and messages:
+        plan = _agent_plan(body, text, messages[-1])
+        if plan:
+            return plan
     if messages and messages[-1].get("role") == "tool":
         return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
-    text = _last_user_text(messages)
     if "[[approve]]" in text:
         return "approve", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
     if "[[tool]]" in text:
@@ -176,13 +254,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
-    global _log_path
+    global _log_path, _agent_tools
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=0, help="0이면 임의 포트")
     parser.add_argument("--port-file", required=True, help="실제 포트를 적을 파일")
     parser.add_argument("--log", default=None)
+    parser.add_argument("--agent-tools", action="store_true", help="위임·코드 실행 검사 각본 사용")
     args = parser.parse_args()
     _log_path = args.log
+    _agent_tools = args.agent_tools
     server = _Server(("127.0.0.1", args.port), Handler)
     with open(args.port_file, "w", encoding="utf-8") as handle:
         handle.write(str(server.server_address[1]))
