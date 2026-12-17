@@ -27,3 +27,10 @@
 - `OfficeFrame.picture`(그릴 그림)를 추가했다. `motion`(상태 글자·강조)과 나눠, 쉬기 중 phone 그림은 '쉬는 중'으로 보이고 허락 대기 강조가 없다. `OfficeAtlas.image(frame)`과 `resourceName`은 picture를 쓴다.
 - 구현: IDLE2 하위 에이전트. 시험 J1~J7과 기존 시험 기대값 갱신.
 - 검증: `swift test` 종료 0, 1494개 통과(이미 알려진 문제 2개). `check-private.sh`는 커밋 직전에 실행했다.
+
+## 5차 — 음표·하트 스크롤을 쉬기에 섞기(plan-5.md)
+
+- 그림: 사용자가 준 `hejo-office-7-actions.bundle`(1bfc087, 원본 c95eeeb에 scroll-music·scroll-heart 각 10컷만 추가)에서 20장을 432×309 HEIC로 만들어 `Resources/Pet/Office`에 넣었다(이 대화). 69장이 됐다.
+- 규칙(SCROLL 하위 에이전트): phone 1~2바퀴 → 무작위 <0.5 스크롤(음표/하트 반반, look 8 0.3초 → 3바퀴 4.32초 → look 8 0.3초), 0.5~0.8 노트북 1초, ≥0.8 졸기 → phone. 스크롤 컷의 motion은 .look('쉬는 중', 강조 없음).
+- 미리보기 GIF(같은 순서를 한 번씩 이어 붙임)는 git 무시 폴더 `dist/office-idle-test.gif`에 있다(커밋 안 함).
+- 검증: `swift test` 종료 0, 1496개 통과(이미 알려진 문제 2개). 하위 에이전트의 전체 실행에서 관계없는 `StudioJobRegistryTests.lifecycleMatrix`가 1회 실패했고 단독 재실행에서는 통과했다. 이 대화의 전체 실행에서는 실패 0이었다.

@@ -3,11 +3,11 @@
 import CoreGraphics
 import Foundation
 
-/// 관제실 그림의 동작 다섯 가지. 그림 이름은 `<rawValue>-NN`(NN은 01부터).
+/// 관제실 그림의 동작 일곱 가지(그림 69장). 그림 이름은 `<rawValue>-NN`(NN은 01부터).
 enum OfficeMotion: String, CaseIterable, Sendable {
     /// 쉬기. 그림은 16방향 고개 컷이지만 타임라인을 그대로 돌리지 않는다. 평소에는 `OfficeIdle`이 고른 컷
-    /// (기본은 `phone` 그림 6컷 반복, 가끔 노트북 look 컷 7·졸기)을 보이고, 포인터가 칸 근처(사방 24pt)에서 움직일 때만
-    /// 방향 컷으로 포인터를 본다. 휴대폰 그림을 써도 논리 동작은 `look`이라 글자는 '쉬는 중'이다.
+    /// (기본은 `phone` 그림 6컷 반복, 그 사이에 음표·하트 스크롤·노트북 look 컷 7·졸기)을 보이고, 포인터가 칸 근처(사방 24pt)에서
+    /// 움직일 때만 방향 컷으로 포인터를 본다. 휴대폰·스크롤 그림을 써도 논리 동작은 `look`이라 글자는 '쉬는 중'이다.
     case look
     /// 작업 중(직원이 BOARDING).
     case work
@@ -17,10 +17,15 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     case phone
     /// 졸기(쉬기 상태로 180초 조용하면).
     case sleep
+    /// 두 손으로 든 휴대폰을 스크롤하고 머리 위로 음표가 뜬다(쉬기 무작위 행동의 그림 전용, 신호로는 나오지 않는다).
+    case scrollMusic = "scroll-music"
+    /// 두 손으로 든 휴대폰을 스크롤하고 머리 위로 하트가 뜬다(쉬기 무작위 행동의 그림 전용, 신호로는 나오지 않는다).
+    case scrollHeart = "scroll-heart"
 
     /// 컷별 표시 시간(밀리초). 원본 `timing-ms.json`.
     var durationsMilliseconds: [Int] {
         switch self {
+        case .scrollMusic, .scrollHeart: [320, 120, 100, 80, 90, 170, 120, 130, 130, 180]
         case .work: [120, 120, 120, 120, 120, 220]
         case .glasses: [150, 150, 150, 150, 150, 280]
         case .phone: [1680, 660, 660, 840, 840, 1920]
@@ -37,7 +42,7 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     /// 칸 왼쪽 위 글자판 옆에 쓰는 상태 글.
     var statusText: String {
         switch self {
-        case .look: "쉬는 중"
+        case .look, .scrollMusic, .scrollHeart: "쉬는 중"
         case .work: "작업 중"
         case .glasses: "답 기다리는 중"
         case .phone: "허락 대기"
@@ -80,7 +85,8 @@ enum OfficeMotion: String, CaseIterable, Sendable {
 
 /// 지금 그릴 한 컷.
 /// - `motion`은 논리 동작(상태 글·강조 테두리·접근성), `picture`는 실제로 그릴 그림 동작이다. 보통 둘은 같고,
-///   쉬기의 휴대폰 구간만 `motion: .look, picture: .phone`이다(글자 '쉬는 중', 허락 대기 강조 없음).
+///   쉬기의 휴대폰 구간은 `motion: .look, picture: .phone`, 스크롤 구간은 `motion: .look, picture: .scrollMusic`·`.scrollHeart`
+///   (앞뒤 고개 숙인 컷은 `picture: .look`, index 8)이다(글자 '쉬는 중', 강조 테두리 없음).
 struct OfficeFrame: Equatable, Sendable {
     var motion: OfficeMotion
     /// 0부터인 컷 번호(`picture` 그림의 컷).
@@ -163,25 +169,47 @@ enum OfficeLayout {
 /// - 휴대폰 구간(쉬기의 기본): 휴대폰을 귀에 댄 `phone` 그림 6컷(한 바퀴 6.6초)을 1바퀴 또는 2바퀴 돌린다
 ///   (무작위 수 0.5 미만이면 1바퀴). 컷은 `motion: .look, picture: .phone`이라 글자는 '쉬는 중'이고
 ///   허락 대기 강조 테두리는 생기지 않는다.
-/// - 휴대폰 구간이 끝나면 무작위로 하나를 고른다. 0.75 미만이면 노트북 보기(look 컷 7, 정확히 1초),
-///   0.75 이상이면 졸기(`sleep` 그림 한 바퀴)다. 끝나면 다시 휴대폰 구간으로 돌아간다.
-/// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 바퀴 수 → 구간 끝의 행동 고르기.
+/// - 휴대폰 구간이 끝나면 무작위로 하나를 고른다.
+///   - 0.5 미만: 스크롤. 다음 무작위 수가 0.5 미만이면 음표(`scrollMusic`), 아니면 하트(`scrollHeart`)다.
+///     고개 숙인 컷(look 컷 8) 0.3초 → 스크롤 그림 3바퀴(4.32초) → 고개 숙인 컷 0.3초(모두 4.92초).
+///     컷은 모두 `motion: .look`이라 글자는 '쉬는 중'이고 강조 테두리가 없다.
+///   - 0.5 이상 0.8 미만: 노트북 보기(look 컷 7, 정확히 1초).
+///   - 0.8 이상: 졸기(`sleep` 그림 한 바퀴).
+///   끝나면 다시 휴대폰 구간으로 돌아간다.
+/// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 바퀴 수 → 구간 끝의 행동 고르기
+///   → (스크롤일 때만) 음표·하트 고르기 → 다음 휴대폰 바퀴 수 → …
 struct OfficeIdle {
     enum Activity: Equatable, Sendable {
         case phone
+        /// 스크롤 구간(앞뒤 고개 숙인 컷 포함). 값은 스크롤 그림(`scrollMusic`·`scrollHeart`).
+        case scroll(OfficeMotion)
         case laptop
         case doze
     }
 
     /// 노트북 보기 컷(look 그림, 아래 오른쪽 노트북 화면).
     static let laptopFrame = 7
+    /// 스크롤 앞뒤의 고개 숙인 컷(look 그림, 아래쪽).
+    static let scrollLookFrame = 8
     /// 휴대폰 그림 한 바퀴 길이(초, 6.6초).
     static var phoneCycle: TimeInterval { TimeInterval(OfficeMotion.phone.cycleMilliseconds) / 1000 }
     /// 이 값 미만이면 휴대폰 1바퀴, 이상이면 2바퀴.
     static let singlePhoneChance = 0.5
+    /// 휴대폰 구간 끝의 행동 고르기: 이 값 미만이면 스크롤.
+    static let scrollChance = 0.5
+    /// 스크롤일 때 이 값 미만이면 음표, 이상이면 하트.
+    static let musicChance = 0.5
+    /// 스크롤 앞뒤 고개 숙인 컷의 길이(밀리초).
+    static let scrollBridgeMilliseconds = 300
+    /// 스크롤 그림을 도는 바퀴 수(한 바퀴 1.44초).
+    static let scrollCycles = 3
+    /// 스크롤 구간 전체 길이(밀리초, 0.3 + 4.32 + 0.3 = 4.92초). 음표·하트는 컷 시간이 같다.
+    static var scrollTotalMilliseconds: Int {
+        scrollBridgeMilliseconds * 2 + OfficeMotion.scrollMusic.cycleMilliseconds * scrollCycles
+    }
     static let laptopDuration: TimeInterval = 1
-    /// 이 값 미만이면 노트북, 이상이면 졸기.
-    static let laptopChance = 0.75
+    /// 휴대폰 구간 끝의 행동 고르기: `scrollChance` 이상 이 값 미만이면 노트북, 이 값 이상이면 졸기.
+    static let laptopChance = 0.8
     /// 졸기 한 바퀴 길이(초).
     static var dozeDuration: TimeInterval { TimeInterval(OfficeMotion.sleep.cycleMilliseconds) / 1000 }
     /// 갱신이 이만큼 넘게 끊겼다가 오면 밀린 행동을 따라 돌리지 않고 휴대폰 구간부터 새로 시작한다.
@@ -198,13 +226,23 @@ struct OfficeIdle {
         beginPhone(at: start, random: random)
     }
 
-    /// `now`까지 행동을 진행하고 그 시각에 그릴 컷을 돌려준다. 휴대폰 구간은 `phone` 그림 컷(논리 동작 `look`),
-    /// 졸기는 `sleep` 그림 컷이다.
+    /// `now`까지 행동을 진행하고 그 시각에 그릴 컷을 돌려준다. 휴대폰 구간은 `phone` 그림 컷, 스크롤 구간은 고개 숙인 컷
+    /// (look 컷 8)과 스크롤 그림 컷(모두 논리 동작 `look`), 졸기는 `sleep` 그림 컷이다.
     mutating func frame(at now: TimeInterval, random: () -> Double) -> OfficeFrame {
         advance(to: now, random: random)
         switch activity {
         case .phone:
             return OfficeFrame(motion: .look, index: OfficeMotion.phone.frame(at: now - activityStart), picture: .phone)
+        case .scroll(let picture):
+            // 가장 가까운 밀리초로 센다(`OfficeMotion.frame(at:)`과 같은 방식).
+            let elapsed = now - activityStart
+            let milliseconds = elapsed.isFinite ? Int((elapsed * 1000).rounded()) : 0
+            let scrollEnd = Self.scrollTotalMilliseconds - Self.scrollBridgeMilliseconds
+            guard milliseconds >= Self.scrollBridgeMilliseconds, milliseconds < scrollEnd else {
+                return OfficeFrame(motion: .look, index: Self.scrollLookFrame)
+            }
+            let inScroll = TimeInterval(milliseconds - Self.scrollBridgeMilliseconds) / 1000
+            return OfficeFrame(motion: .look, index: picture.frame(at: inScroll), picture: picture)
         case .laptop: return OfficeFrame(motion: .look, index: Self.laptopFrame)
         case .doze: return OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: now - activityStart))
         }
@@ -221,12 +259,16 @@ struct OfficeIdle {
             let start = activityEnd
             switch activity {
             case .phone:
-                if Self.unit(random) < Self.laptopChance {
+                let choice = Self.unit(random)
+                if choice < Self.scrollChance {
+                    let picture: OfficeMotion = Self.unit(random) < Self.musicChance ? .scrollMusic : .scrollHeart
+                    begin(.scroll(picture), at: start, duration: TimeInterval(Self.scrollTotalMilliseconds) / 1000)
+                } else if choice < Self.laptopChance {
                     begin(.laptop, at: start, duration: Self.laptopDuration)
                 } else {
                     begin(.doze, at: start, duration: Self.dozeDuration)
                 }
-            case .laptop, .doze:
+            case .scroll, .laptop, .doze:
                 beginPhone(at: start, random: random)
             }
         }
@@ -254,8 +296,9 @@ struct OfficeIdle {
 /// 관제실 펫의 재생 상태. 화면이 그릴 때마다 지금 시각·신호·포인터를 넣으면 그릴 컷을 돌려준다.
 /// - 기본 동작은 `OfficeMotion.base(for:)`, 동작이 바뀌면 타임라인을 처음부터 시작한다.
 /// - 쉬기는 `look` 타임라인(16방향 고개 컷)을 돌리지 않고 `OfficeIdle`의 무작위 행동(휴대폰 그림 6컷 반복이 기본,
-///   가끔 노트북·졸기)을 보인다. 쉬기로 들어올 때(처음 포함)마다 휴대폰 구간부터 새로 시작한다.
-///   휴대폰 구간 컷은 `picture: .phone`이지만 컷 `motion`은 `look`이고, 무작위 졸기는 `sleep` 컷이지만 재생 상태 `motion`은 `look` 그대로다.
+///   그 사이에 음표·하트 스크롤·노트북·졸기)을 보인다. 쉬기로 들어올 때(처음 포함)마다 휴대폰 구간부터 새로 시작한다.
+///   휴대폰·스크롤 구간 컷은 `picture: .phone`·`.scrollMusic`·`.scrollHeart`·`.look`(컷 8)이지만 컷 `motion`은 `look`이고,
+///   무작위 졸기는 `sleep` 컷이지만 재생 상태 `motion`은 `look` 그대로다.
 /// - 진짜 허락 대기(`asked`)는 컷의 `motion`·`picture` 모두 `.phone`이다(글자 '허락 대기'와 강조 테두리로 쉬기와 구분).
 /// - 쉬기 상태가 180초(`PetDoze.delay`) 조용하면(포인터 움직임·신호 변화 없음) 졸고, 포인터가 움직이거나 신호가 바뀌면 깬다.
 /// - 쉬기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 무작위 행동 대신 포인터 쪽 방향 컷을 쓴다.
