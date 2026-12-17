@@ -23,6 +23,8 @@ from hejo_app.constants import (
     HEAD_DELEGATE_MAX_ROUNDS,
     HEAD_FILES_DIR,
     HEAD_FILES_MARKER,
+    HEAD_GUIDE_GEN,
+    HEAD_GUIDE_MARKER,
     HEAD_RELAY_MARKER,
     HEAD_RELAY_MAX_ATTEMPTS,
 )
@@ -927,3 +929,31 @@ async def test_rollback_sql_leaves_no_report_delivery_retryable(tmp_path):
             await settle(rt)
         finally:
             await rt.shutdown()
+
+
+# -- 계약 9.7절 6번: 안내문 판 번호 --------------------------------------------------------------------------------------
+@async_test
+async def test_changed_guide_generation_reattaches_the_guide_to_running_head_sessions(tmp_path):
+    """안내문 판 번호가 저장된 값과 다르면 이미 대화 중인 헤드 세션도 다음 전달에 새 안내를 받는다. 같으면 다시 붙이지 않는다."""
+    async with make_env(tmp_path) as env:
+        _, topic = await stage(env)
+
+        async def guide_on_next(text: str) -> bool:
+            await send(env, topic, text, [HEAD])
+            await asyncio.wait_for(rt_mod.get_runtime().engine.idle(), timeout=10)
+            return HEAD_GUIDE_MARKER in (turns(env, HEAD)[-1]["context_block"] or "")
+
+        assert await guide_on_next("첫 글") is True
+        assert await guide_on_next("둘째 글") is False            # 세션마다 한 번만 붙는다
+        assert store_of(env).scalar("SELECT value FROM meta WHERE key = 'head_guide_gen'") == str(HEAD_GUIDE_GEN)
+        same = reopen(env)                                        # 판 번호가 같은 채 다시 시작: 다시 붙이지 않는다
+        assert await guide_on_next("셋째 글") is False
+        store_of(env).run("UPDATE meta SET value = ? WHERE key = 'head_guide_gen'", (str(HEAD_GUIDE_GEN - 1),))  # 옛 판이 남긴 값
+        upgraded = reopen(env)                                    # 안내문이 바뀐 플러그인으로 올림
+        assert await guide_on_next("넷째 글") is True
+        assert await guide_on_next("다섯째 글") is False
+        session_ids = {c["session"] for c in turns(env, HEAD)}
+        assert len(session_ids) == 1                              # 같은 Hermes 세션에 다시 붙였다(새 세션이 아니다)
+        await same.shutdown()
+        await upgraded.shutdown()
+

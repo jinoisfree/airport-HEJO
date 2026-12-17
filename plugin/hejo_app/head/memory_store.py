@@ -555,6 +555,23 @@ class MemoryStore:
         row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE id = ?", (topic_session_id,))
         return self._flags(row) if row else None
 
+    def guide_gen(self) -> int:
+        raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_GUIDE_GEN_META_KEY,))
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return 0
+
+    def reset_guides(self, gen: int) -> int:
+        with self.store.txn():
+            cleared = self.store.run(
+                "UPDATE topic_sessions SET head_guide_sent_at = NULL, head_index_sent_at = NULL, head_recall = NULL, head_turn_no = 0 "
+                "WHERE head_guide_sent_at IS NOT NULL OR head_index_sent_at IS NOT NULL OR head_recall IS NOT NULL OR head_turn_no != 0"
+            ).rowcount
+            self.store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                           (constants.HEAD_GUIDE_GEN_META_KEY, str(int(gen))))
+        return int(cleared)
+
     def save_session_flags(self, flags: SessionFlags) -> None:
         with self.store.txn():
             self.store.run("UPDATE topic_sessions SET head_guide_sent_at = ?, head_index_sent_at = ?, head_recall = ?, "

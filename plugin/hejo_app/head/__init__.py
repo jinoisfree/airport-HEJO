@@ -16,7 +16,7 @@ import logging
 from typing import Any, Callable
 
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
-from ..constants import HEAD_FILES_DIR, HEAD_TOOLSET
+from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET
 from ..ids import new_id
 from . import natural as head_natural, screen
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
@@ -56,6 +56,16 @@ class Head:
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item, files=self.files)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
+        self._refresh_guides()
+
+    def _refresh_guides(self) -> None:
+        """헤드 안내문의 판 번호가 저장된 값과 다르면(플러그인을 올려 안내문이 바뀜) 모든 세션의 주입 표시를 지운다. 이미 대화 중인
+        헤드 세션도 다음 전달에 새 안내와 목차 전체를 받는다(계약 9.7절 6번). 실패는 시작을 막지 않는다."""
+        try:
+            if self.mem.guide_gen() != HEAD_GUIDE_GEN:
+                self.mem.reset_guides(HEAD_GUIDE_GEN)
+        except Exception:  # noqa: BLE001
+            log.warning("헤드 안내문 판 번호를 맞추지 못했습니다.", exc_info=True)
 
     # -- engine 접점. 어느 것도 예외를 밖으로 내지 않는다(헤드 쪽 고장이 일반 전달을 막지 않는다) -----------------------------
     def delivery_block(self, topic_session_id: str, profile: str, text: str, brief: str | None, *,
