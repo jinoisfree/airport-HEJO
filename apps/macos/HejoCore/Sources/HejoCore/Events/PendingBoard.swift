@@ -38,8 +38,9 @@ public struct PendingBoard: Sendable, Equatable {
     /// '내 답 필요 N'.
     public var needsAnswerCount: Int { topicIDsNeedingAnswer.count }
 
+    /// 그 주제에서 보일 대기 항목: 그 주제의 것과, 헤드가 그 주제에서 넘긴 글에서 생긴 것(`origin.topicID`, V7.7).
     public func items(forTopic topicID: String) -> [Pending] {
-        items.filter { $0.topicID == topicID }
+        items.filter { $0.topicID == topicID || $0.origin?.topicID == topicID }
     }
 
     /// 그 주제의 프로젝트 id(대기 항목이 먼저, 없으면 카드 대기 주제). 목록에 없으면 `nil`.

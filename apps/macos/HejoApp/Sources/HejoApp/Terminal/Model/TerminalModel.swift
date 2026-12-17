@@ -770,20 +770,29 @@ final class TerminalModel {
 
     /// 환승 띠의 '원래 대화 보기': 헤드가 연결을 시작한 주제로 간다(관제실 주제면 관제실, 아니면 그 주제의 프로젝트).
     func openRouteOrigin(_ route: MessageRoute) async {
-        guard let plugin = clients?.plugin else { return }
+        await openTopic(id: route.originTopicID, failure: "원래 대화를 열지 못했어요")
+    }
+
+    /// 주제 id 하나로 그 주제를 연다(V7.7: 위임 줄, 관제실에 보이는 대기 카드, 환승 띠, 기록부 출처가 함께 쓴다).
+    /// 관제실 주제면 관제실로, 아니면 그 주제의 프로젝트와 주제로 간다. 읽지 못하면 `failure` 안내를 띄우고 지금 선택을 그대로 둔다.
+    @discardableResult
+    func openTopic(id topicID: String, failure: String = "그 대화를 열지 못했어요") async -> Bool {
+        guard let plugin = clients?.plugin else { return false }
         let generation = avatars.generation
         do {
-            let origin = try await plugin.topic(id: route.originTopicID)
-            guard avatars.generation == generation else { return }
-            if origin.projectID == headProject?.id {
-                await enterHead(topic: origin.id)
+            let target = try await plugin.topic(id: topicID)
+            guard avatars.generation == generation else { return false }
+            if target.projectID == headProject?.id {
+                await enterHead(topic: target.id)
             } else {
                 showingHeadMemory = false
                 navigation.showChat()
-                selectProject(origin.projectID, topic: origin.id)
+                selectProject(target.projectID, topic: target.id)
             }
+            return true
         } catch {
-            if avatars.generation == generation { notice = "원래 대화를 열지 못했어요: \(describe(error))" }
+            if avatars.generation == generation { notice = "\(failure): \(describe(error))" }
+            return false
         }
     }
 

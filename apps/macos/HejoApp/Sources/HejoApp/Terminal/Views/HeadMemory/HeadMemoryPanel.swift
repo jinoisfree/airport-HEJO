@@ -322,19 +322,9 @@ struct HeadMemoryPanel: View {
 
     // MARK: 이동·이름
 
-    /// 출처 주제로 간다. 관제실 주제면 관제실로, 아니면 그 프로젝트의 주제를 열고 기록부를 닫는다.
+    /// 출처 주제로 간다. 이동 분기는 `TerminalModel.openTopic(id:)` 한 곳이 맡는다(관제실 주제면 관제실, 아니면 그 프로젝트의 주제).
     private func openTopic(_ topicID: String) {
-        guard let model else { return }
-        Task {
-            guard let topic = await model.topic(for: topicID) else { return }
-            let headProjectID = terminal.headProject?.id ?? terminal.head?.projectID
-            if topic.projectID == headProjectID {
-                await terminal.enterHead(topic: topic.id)
-            } else {
-                terminal.selectProject(topic.projectID, topic: topic.id)
-                terminal.closeHeadMemory()
-            }
-        }
+        Task { await terminal.openTopic(id: topicID, failure: "출처 대화를 열지 못했어요") }
     }
 
     private func projectName(_ id: String?) -> String? {

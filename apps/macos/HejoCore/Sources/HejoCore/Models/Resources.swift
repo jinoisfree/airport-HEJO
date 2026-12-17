@@ -326,6 +326,8 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var attachments: [Attachment]?
     /// 헤드가 연결한 사용자 글의 연결 표시(V7.5). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
     public var route: MessageRoute?
+    /// 헤드의 답에 붙는 위임 줄(V7.7). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
+    public var delegations: [DelegationLink]?
 
     public init(
         id: String, topicID: String, seq: Int, authorKind: AuthorKind,
@@ -334,7 +336,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         error: ItemError? = nil, createdAt: String, completedAt: String? = nil,
         activities: [Activity] = [], activitiesTruncated: Bool = false,
         card: CustomerCard? = nil, attachments: [Attachment]? = nil,
-        route: MessageRoute? = nil
+        route: MessageRoute? = nil, delegations: [DelegationLink]? = nil
     ) {
         self.id = id
         self.topicID = topicID
@@ -354,10 +356,11 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         self.card = card
         self.attachments = attachments
         self.route = route
+        self.delegations = delegations
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route
+        case id, seq, text, state, recipients, cleared, error, activities, card, attachments, route, delegations
         case topicID = "topic_id"
         case authorKind = "author_kind"
         case authorProfile = "author_profile"
@@ -389,6 +392,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         card = (try? c.decodeIfPresent(CustomerCard.self, forKey: .card)).flatMap { $0 }
         attachments = try c.decodeIfPresent([Attachment].self, forKey: .attachments)
         route = try c.decodeIfPresent(MessageRoute.self, forKey: .route)
+        delegations = try c.decodeIfPresent([DelegationLink].self, forKey: .delegations)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -414,6 +418,9 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
         }
         // 연결된 글이 아니면 키를 내지 않는다(계약 5절: `null`로 보내지 않는다).
         try c.encodeIfPresent(route, forKey: .route)
+        if let delegations, !delegations.isEmpty {
+            try c.encode(delegations, forKey: .delegations)
+        }
     }
 }
 
@@ -424,17 +431,74 @@ public struct MessageRoute: Sendable, Equatable, Codable {
     /// 헤드가 답하던 원래 주제와 사용자 글.
     public var originTopicID: String
     public var originMessageID: String
+    /// 본문을 누가 썼는가(V7.7). `"head"`면 헤드가 대신 쓴 지시문, 키가 없으면(`nil`) 사용자 원문 그대로.
+    public var authored: String?
 
-    public init(headProfile: String, originTopicID: String, originMessageID: String) {
+    /// 헤드가 대신 쓴 지시문인가.
+    public var isHeadAuthored: Bool { authored == "head" }
+
+    public init(headProfile: String, originTopicID: String, originMessageID: String, authored: String? = nil) {
         self.headProfile = headProfile
         self.originTopicID = originTopicID
         self.originMessageID = originMessageID
+        self.authored = authored
     }
 
     enum CodingKeys: String, CodingKey {
+        case authored
         case headProfile = "head_profile"
         case originTopicID = "origin_topic_id"
         case originMessageID = "origin_message_id"
+    }
+}
+
+/// 헤드의 답에 붙는 위임 줄 하나(V7.7, 계약 5절 `Message.delegations`).
+public struct DelegationLink: Sendable, Equatable, Codable, Identifiable {
+    public var id: String
+    /// `"sent"`(그 답의 전달 중에 넘김) 또는 `"report"`(그 답이 이 위임의 보고). 모르는 값은 글자 그대로 둔다.
+    public var role: String
+    public var profile: String
+    public var projectID: String
+    public var topicID: String
+    public var flightCode: String
+    public var title: String
+
+    public var isReport: Bool { role == "report" }
+
+    public init(id: String, role: String, profile: String, projectID: String, topicID: String, flightCode: String, title: String) {
+        self.id = id
+        self.role = role
+        self.profile = profile
+        self.projectID = projectID
+        self.topicID = topicID
+        self.flightCode = flightCode
+        self.title = title
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, profile, title
+        case projectID = "project_id"
+        case topicID = "topic_id"
+        case flightCode = "flight_code"
+    }
+}
+
+/// 대기 항목의 원래 주제(V7.7, 계약 5절 `Pending.origin`): 헤드가 넘긴 글의 전달에서 생긴 대기에만 있다.
+public struct PendingOrigin: Sendable, Equatable, Codable {
+    public var topicID: String
+    public var projectID: String
+    public var messageID: String
+
+    public init(topicID: String, projectID: String, messageID: String) {
+        self.topicID = topicID
+        self.projectID = projectID
+        self.messageID = messageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case topicID = "topic_id"
+        case projectID = "project_id"
+        case messageID = "message_id"
     }
 }
 
@@ -627,6 +691,8 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
     public var patternKey: String?
     public var choices: [ApprovalChoice]
     public var createdAt: String
+    /// 헤드가 넘긴 글에서 생긴 대기면 원래 주제(V7.7). 그 밖과 옛 응답은 `nil`.
+    public var origin: PendingOrigin? = nil
 
     public init(
         id: String, state: PendingState = .pending, projectID: String, topicID: String,
@@ -650,7 +716,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, state, profile, command, description, choices
+        case id, kind, state, profile, command, description, choices, origin
         case projectID = "project_id"
         case topicID = "topic_id"
         case flightCode = "flight_code"
@@ -679,6 +745,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
         patternKey = try c.decode(String?.self, forKey: .patternKey)
         choices = try c.decode([ApprovalChoice].self, forKey: .choices)
         createdAt = try c.decode(String.self, forKey: .createdAt)
+        origin = try c.decodeIfPresent(PendingOrigin.self, forKey: .origin)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -697,6 +764,7 @@ public struct ApprovalPending: Sendable, Equatable, Codable, Identifiable {
         try c.encode(patternKey, forKey: .patternKey)
         try c.encode(choices, forKey: .choices)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(origin, forKey: .origin)
     }
 }
 
@@ -711,6 +779,8 @@ public struct QuestionPending: Sendable, Equatable, Codable, Identifiable {
     public var deliveryID: String
     public var questions: [PendingQuestion]
     public var createdAt: String
+    /// 헤드가 넘긴 글에서 생긴 대기면 원래 주제(V7.7). 그 밖과 옛 응답은 `nil`.
+    public var origin: PendingOrigin? = nil
 
     public init(
         id: String, state: PendingState = .pending, projectID: String, topicID: String,
@@ -729,7 +799,7 @@ public struct QuestionPending: Sendable, Equatable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, state, profile, questions
+        case id, kind, state, profile, questions, origin
         case projectID = "project_id"
         case topicID = "topic_id"
         case flightCode = "flight_code"
@@ -752,6 +822,7 @@ public struct QuestionPending: Sendable, Equatable, Codable, Identifiable {
         deliveryID = try c.decode(String.self, forKey: .deliveryID)
         questions = try c.decode([PendingQuestion].self, forKey: .questions)
         createdAt = try c.decode(String.self, forKey: .createdAt)
+        origin = try c.decodeIfPresent(PendingOrigin.self, forKey: .origin)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -766,6 +837,7 @@ public struct QuestionPending: Sendable, Equatable, Codable, Identifiable {
         try c.encode(deliveryID, forKey: .deliveryID)
         try c.encode(questions, forKey: .questions)
         try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(origin, forKey: .origin)
     }
 }
 
@@ -820,6 +892,13 @@ public enum Pending: Sendable, Equatable, Codable, Identifiable {
         switch self {
         case .approval(let p): return p.createdAt
         case .question(let p): return p.createdAt
+        }
+    }
+    /// 헤드가 넘긴 글에서 생긴 대기면 원래 주제(V7.7).
+    public var origin: PendingOrigin? {
+        switch self {
+        case .approval(let p): return p.origin
+        case .question(let p): return p.origin
         }
     }
 

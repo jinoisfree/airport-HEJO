@@ -371,6 +371,12 @@ struct MessageRow: View {
                 textBubble
             }
 
+            // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.
+            if let links = message.delegations, !links.isEmpty {
+                DelegationLinksView(links: links, model: model)
+                    .bubbleWidth(.bubble)
+            }
+
             // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5). 폭은 말풍선과 같은 최대 폭(BubbleMetrics).
             VStack(alignment: .leading, spacing: 4) {
                 if message.state == .streaming {
@@ -505,9 +511,26 @@ struct PendingCard: View {
     @Local private var busy = false
     @Local private var answers: [String: String] = [:]
 
+    /// "<직원> · <편명>에서 요청" 줄을 보이는가: 헤드가 넘긴 글에서 생긴 대기(`origin`)를, 그 대기의 주제가 아닌 곳
+    /// (곧 원래 주제)에서 볼 때만(REQ-HDG-05 AC-02). 그 대기의 주제 자체에서는 보이지 않는다.
+    static func showsOrigin(_ item: Pending, selectedTopicID: String?) -> Bool {
+        item.origin != nil && item.topicID != selectedTopicID
+    }
+
+    /// 원래 주제에서 볼 때 카드 위 줄 문구.
+    static func originText(_ item: Pending, displayName: String) -> String {
+        "\(displayName) · \(item.flightCode)에서 요청"
+    }
+
+    static let originButtonTitle = "그 대화 보기"
+
     var body: some View {
-        let name = members.first { $0.profile == item.profile }?.displayNameOrProfile ?? item.profile
+        // 다른 프로젝트 직원의 대기도 원래 주제에 보이므로, 모델이 아는 직원 전부에서 찾는다(모르면 프로필 그대로).
+        let name = StaffNames.displayName(of: item.profile, among: members + StaffNames.knownMembers(model))
         VStack(alignment: .leading, spacing: 6) {
+            if Self.showsOrigin(item, selectedTopicID: model.selectedTopicID) {
+                originLine(name: name)
+            }
             switch item {
             case .approval(let approval): approvalBody(approval, name: name)
             case .question(let question): questionBody(question, name: name)
@@ -521,6 +544,23 @@ struct PendingCard: View {
 
     private func label(_ text: String) -> some View {
         Text(text).font(.mono(10, .semibold)).tracking(1).foregroundStyle(palette.ticketNumber)
+    }
+
+    private func originLine(name: String) -> some View {
+        HStack(spacing: 8) {
+            Text(Self.originText(item, displayName: name))
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardInk)
+            Spacer(minLength: 8)
+            Button(Self.originButtonTitle) {
+                let topicID = item.topicID
+                Task { await model.openTopic(id: topicID) }
+            }
+            .buttonStyle(.hejo)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(palette.accent)
+            .accessibilityIdentifier("chat.pending.origin")
+        }
+        .padding(.bottom, 2)
     }
 
     @ViewBuilder private func approvalBody(_ approval: ApprovalPending, name: String) -> some View {
@@ -678,13 +718,27 @@ struct RouteRibbon: View {
         message.authorKind == .user ? message.route : nil
     }
 
+    /// 띠 앞 표식("↘ TWR").
+    static let badge = "↘ " + TerminalModel.controlRoomGateLabel
+
+    /// 띠 설명: 헤드가 대신 쓴 지시문(`route.authored == "head"`, V7.7)이면 "관제탑이 대신 쓴 지시", 그 밖은 "관제탑이 연결한 글".
+    static func caption(for route: MessageRoute) -> String {
+        route.isHeadAuthored ? "관제탑이 대신 쓴 지시" : "관제탑이 연결한 글"
+    }
+
+    /// 띠 전체 문구(표식 · 설명). 예: "↘ TWR · 관제탑이 대신 쓴 지시".
+    static func text(for route: MessageRoute) -> String {
+        "\(badge) · \(caption(for: route))"
+    }
+
     var body: some View {
+        let caption = Self.caption(for: route)
         HStack(spacing: 8) {
-            Text("↘ " + TerminalModel.controlRoomGateLabel)
+            Text(Self.badge)
                 .font(.mono(10, .bold)).foregroundStyle(TerminalPalette.amberInk)
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
-            Text("관제탑이 연결한 글").font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardInk)
+            Text(caption).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.cardInk)
             Spacer(minLength: 8)
             Button("원래 대화 보기") { Task { await model.openRouteOrigin(route) } }
                 .buttonStyle(.hejo)
@@ -697,6 +751,6 @@ struct RouteRibbon: View {
         .background(palette.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("관제탑이 연결한 글")
+        .accessibilityLabel(caption)
     }
 }
