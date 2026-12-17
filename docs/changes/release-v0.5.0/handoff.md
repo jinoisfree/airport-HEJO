@@ -29,4 +29,10 @@
 ## 실행 기록(2026-12-17, 이 대화)
 - 시험(기준 `b1ae343` + 노트·기록, 코드 변경 없음, 로그는 저장소 밖 임시 폴더, 차례로 실행): T1 `check-private.sh` 0, `--self-test` 0. T2 `check-examples.py` 332개. T3 플러그인 2769 passed·2 skipped. T4 HejoCore 272 통과. T5 HejoApp 1507개 통과(알려진 이슈 표시 2건, 실패 0).
 - `--history`, 푸시(AC3), 빌드·서명(AC4), 릴리스(AC5), 서버 반영(AC6)은 릴리스 커밋 M 뒤에 한다.
+- 릴리스 커밋 M = `8c31b59`. `--history` 0(푸시 전).
+- 푸시: 사용자 승인 뒤 `ls-remote`로 `hejo/v1`·`main` 모두 `8c31b59` 확인(AC3).
+- 빌드: `dist/HEJO.app`을 지운 뒤 빌드. `서명: 고정 인증서`, 빌드 `202612170534`, `HejoBuildCommit` `8c31b59`, `codesign --verify --strict` 0(압축을 푼 앱도 0), `shasum -a 256 -c` OK(AC4). sha256 `718b1832ba8469886d33219a58072caf8340fcf94c4c750e9c6f5f6dded0d9a7`.
+- 릴리스: `gh release create v0.5.0 --target 8c31b59`(본문은 노트, `{{BUILD}}` → `202612170534`). 자산 2개, Latest, 태그 `v0.5.0` = `8c31b59`(AC5).
+- 서버 반영: `install.sh 8c31b59` 0(의존성 변화 없음, `hejo_app` 이미 켜짐) → `service.sh restart` 0 → `publish-app.sh --zip dist/HEJO-0.5.0-202612170534.zip` 첫 시도 0. "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋(8c31b59)" 확인, 이전 압축 파일 1개 정리(AC6). 우회 옵션은 쓰지 않았다.
+- 남는 확인: 앱 업데이트로 0.5.0을 받은 뒤 3절의 사용자 확인(M-01, 관제실 칸 펫).
 
