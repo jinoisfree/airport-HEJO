@@ -40,3 +40,9 @@
 - 사용자 요청: 스크롤 앞뒤 고개 숙임(look 8 0.3초)을 빼고 졸기 확률을 늘린다. 스크롤은 3바퀴(4.32초)만, 확률은 스크롤 40%·노트북 20%·졸기 40%로 했다(TUNE 하위 에이전트).
 - 검증: `swift test` 1·2회차는 각각 관계없는 Studio 시험(`StudioConsentWireTests.pythonPeer(.none)`, `StudioJobRegistryTests.lifecycleMatrix`)이 1건씩 실패했다. 두 시험 모두 이전 릴리스 기록에 있는 시간 민감 간헐 실패이고, 단독 재실행(각 1회, 3회 연속)에서 통과했다. 3회차 전체 실행은 종료 0, 1496개 통과(이미 알려진 문제 2개). Studio 코드는 이번 작업에서 바꾸지 않았다.
 - 미리보기 GIF를 새 순서로 다시 만들었다(`dist/office-idle-test.gif`, 54초, git 무시).
+
+## 7차 — 노트북 보기 제거(plan-7.md)
+
+- 사용자 요청: 노트북 보기(look-08 1초)를 뺀다. phone 1~2바퀴 → 스크롤 50%(음표/하트 반반, 3바퀴) / 졸기 50% → phone. 따라보기 없이는 look 그림이 나오지 않는다(NOLAP 하위 에이전트).
+- 검증: `swift test` 종료 0, 1495개 통과(이미 알려진 문제 2개). 같은 작업 폴더에 다른 작업(head-delegation)의 미커밋 변경이 함께 있는 상태로 돌렸고, 이 커밋에는 OfficeMotion.swift·OfficeMotionTests.swift와 이 문서 폴더만 넣었다.
+- GIF를 노트북 없이 다시 만들었다(`dist/office-idle-test.gif`, git 무시).
