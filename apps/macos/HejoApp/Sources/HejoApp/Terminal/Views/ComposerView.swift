@@ -2,6 +2,7 @@
 import AppKit
 import HejoCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 입력창: ＋ · 모델 · 추론 · 허용 · (여백) · 컨텍스트 · 보내기↔정지(한 자리).
 /// 받는 직원(본문의 @멘션 → 마지막으로 답한 직원 → 프로젝트 담당)은 자리표시 문구와 손쉬운 사용 이름으로 알리고,
@@ -157,14 +158,27 @@ struct ComposerView: View {
     // MARK: 첨부
 
     @ViewBuilder private var attachmentRow: some View {
-        if !draft.attachments.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(draft.attachments) { chip in
-                        AttachmentChipView(chip: chip) { model.removeAttachment(chipID: chip.id) }
-                    }
+        let attachments = draft.attachments
+        if attachments.contains(where: { $0.kind == .file }) {
+            let height = AttachmentChipView.rowHeight
+            let spacing: CGFloat = 6
+            ScrollView {
+                VStack(alignment: .leading, spacing: spacing) {
+                    attachmentChips
                 }
             }
+            .frame(height: min(height * 2.5 + 2 * spacing, (height + spacing) * CGFloat(attachments.count) - spacing))
+        } else if !attachments.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) { attachmentChips }
+            }
+            .frame(height: AttachmentChipView.rowHeight)
+        }
+    }
+
+    private var attachmentChips: some View {
+        ForEach(draft.attachments) { chip in
+            AttachmentChipView(chip: chip) { model.removeAttachment(chipID: chip.id) }
         }
     }
 
@@ -283,27 +297,50 @@ struct ComposerMentionList: View {
 }
 
 
-private struct AttachmentChipView: View {
+struct AttachmentChipView: View {
+    private static let previewHeight: CGFloat = 56
+    static let rowHeight = previewHeight + 12
+
     let chip: AttachmentChip
     let remove: () -> Void
     @Environment(\.palette) private var palette
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10)
         HStack(spacing: 6) {
-            switch chip.state {
-            case .uploading: ProgressView().controlSize(.mini)
-            case .uploaded: Image(systemName: chip.kind == .image ? "photo" : "doc").font(.system(size: 11))
-            case .failed: Image(systemName: "exclamationmark.triangle").font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+            Image(nsImage: preview)
+                .resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .frame(width: chip.kind == .image ? Self.previewHeight : 40, height: Self.previewHeight)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: chip.name).font(.system(size: 12, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle).help(chip.name)
+                HStack(spacing: 4) {
+                    if chip.isUploading { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                    if chip.isFailed { Image(systemName: "exclamationmark.triangle").accessibilityHidden(true) }
+                    Text(verbatim: detail).lineLimit(1).help(detail)
+                }
+                .font(.system(size: 11)).foregroundStyle(detailColor)
             }
-            Text(chip.name).font(.system(size: 11, weight: .medium)).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
-            Text(detail).font(.system(size: 10)).foregroundStyle(detailColor).lineLimit(1)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.hejo).help("첨부 빼기").accessibilityLabel("첨부 빼기 \(chip.name)")
+            .frame(maxWidth: chip.kind == .file ? .infinity : 160, alignment: .leading)
+            Button(action: remove) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                    .frame(width: 22, height: 22).contentShape(Rectangle())
+            }
+            .buttonStyle(.hejo).help("첨부 빼기").accessibilityLabel("첨부 빼기 \(chip.name)")
         }
-        .padding(.horizontal, 8).frame(height: 24)
-        .background(palette.composerHover, in: Capsule())
-        .overlay(Capsule().strokeBorder(chip.isFailed ? TerminalPalette.error : palette.composerBorder, lineWidth: 1))
+        .padding(.horizontal, 6).frame(height: Self.rowHeight)
+        .background(palette.composerHover, in: shape)
+        .overlay(shape.strokeBorder(chip.isFailed ? TerminalPalette.error : palette.composerBorder, lineWidth: 1))
         .accessibilityElement(children: .contain)
+    }
+
+    private var preview: NSImage {
+        if let data = chip.previewPNG, let image = NSImage(data: data) { return image }
+        let type = UTType(filenameExtension: (chip.name as NSString).pathExtension)
+            ?? UTType(mimeType: chip.mime) ?? .data
+        return NSWorkspace.shared.icon(for: type)
     }
 
     private var detail: String {

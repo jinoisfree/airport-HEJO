@@ -215,6 +215,9 @@ final class TerminalModel {
     @ObservationIgnored var restoreSizeHandler: (() -> Void)?
     /// 전송마다 붙는 `client_message_id` 생성기(시험에서 바꾼다).
     @ObservationIgnored var makeClientMessageID: @Sendable () -> String = { UUID().uuidString }
+    @ObservationIgnored var makeAttachmentPreview: @MainActor (PendingFile) async -> Data? = {
+        await AttachmentPreview.make(for: $0)
+    }
     /// 메시지 복사(H6)가 쓰는 클립보드(시험에서 바꾼다).
     @ObservationIgnored var clipboard: any Clipboard = SystemClipboard()
     /// 대화 복사(H9) 글의 시각 시간대(`nil`이면 그때의 기기 시간대. 시험에서 고정한다).
@@ -1433,6 +1436,12 @@ final class TerminalModel {
                 kind: AttachmentRules.kind(forMime: file.mime), state: .uploading)
             mutateDraft(topicID) { $0.attachments.append(chip) }
             accepted.append((chip, file))
+            // 업로드·전송은 미리보기를 기다리지 않는다. 완료 시 원래 초안에 남아 있는 칩만 갱신한다.
+            Task { [weak self, makeAttachmentPreview, chipID = chip.id] in
+                guard let png = await makeAttachmentPreview(file), let self,
+                      let index = self.drafts[topicID]?.attachments.firstIndex(where: { $0.id == chipID }) else { return }
+                self.drafts[topicID]?.attachments[index].previewPNG = png
+            }
         }
         for (chip, file) in accepted {
             do {

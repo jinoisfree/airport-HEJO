@@ -8,9 +8,11 @@ struct PendingFile: Sendable, Equatable {
     var name: String
     var mime: String
     var data: Data
+    /// 문서 미리보기에만 쓰며 서버에 보내지 않는다.
+    var sourceURL: URL? = nil
 }
 
-/// 입력창 첨부 칩 하나(I7). 바이트는 들고 있지 않고 올린 결과(`Attachment`)만 둔다.
+/// 입력창 첨부 칩 하나(I7). 원본 대신 메모리의 축소본과 업로드 상태만 둔다.
 struct AttachmentChip: Identifiable, Equatable, Sendable {
     enum State: Equatable, Sendable {
         case uploading
@@ -24,6 +26,7 @@ struct AttachmentChip: Identifiable, Equatable, Sendable {
     var size: Int
     var kind: AttachmentKind
     var state: State
+    var previewPNG: Data? = nil
 
     var isUploading: Bool { if case .uploading = state { return true } else { return false } }
     var isFailed: Bool { if case .failed = state { return true } else { return false } }
@@ -83,7 +86,7 @@ enum AttachmentRules {
         guard let data = try? Data(contentsOf: url) else { return .failure(.unreadable(name: name)) }
         let mime = values.contentType?.preferredMIMEType
             ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-        return .success(PendingFile(name: name, mime: mime, data: data))
+        return .success(PendingFile(name: name, mime: mime, data: data, sourceURL: url.isFileURL ? url : nil))
     }
 
     /// 칩에 보이는 크기(`1.2MB`).
