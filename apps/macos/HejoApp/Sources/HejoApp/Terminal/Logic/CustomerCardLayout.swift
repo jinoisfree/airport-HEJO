@@ -125,6 +125,70 @@ struct CustomerCardLayout: Equatable, Sendable {
 
 /// 직원 메시지를 카드로 그릴지 글로 그릴지, 카드 아래 버튼을 언제 보일지 정하는 규칙.
 enum CustomerCardRules {
+    /// 카드 칸은 분할 과정에서 공백과 줄바꿈을 잃는다. 대조에만 쓰고 원문은 markdown에서 가져온다.
+    static func instagramReplyText(card: CustomerCard, isInstagram: Bool) -> String? {
+        guard isInstagram else { return nil }
+        var label: String?
+        var body = ""
+        var reason = ""
+        for block in card.cards {
+            var collecting = false
+            for section in block.sections {
+                if section.layout != nil { collecting = false }
+                for item in section.items {
+                    if case .text(.caption, let text, _) = item, text == "보낼 답장" || text == "보낸 답장" {
+                        guard label == nil, section.layout == nil else { return nil }
+                        label = text
+                        collecting = true
+                        continue
+                    }
+                    guard collecting else { continue }
+                    switch item {
+                    case .text(.body, let text, _) where reason.isEmpty:
+                        body += text
+                    case .text(.caption, let text, _) where !reason.isEmpty || text.hasPrefix("근거:"):
+                        reason += text
+                    default:
+                        collecting = false
+                    }
+                }
+            }
+        }
+        let expected = replyComparison(body)
+        guard let label, !expected.isEmpty else { return nil }
+
+        var source = card.markdown[...]
+        if !reason.isEmpty {
+            guard let boundary = source.range(of: "\n\n근거:", options: .backwards),
+                replyComparison(source[boundary.lowerBound...]) == replyComparison(reason)
+            else { return nil }
+            source = source[..<boundary.lowerBound]
+        }
+
+        // 고객 글에도 같은 표지가 있을 수 있어 문단 첫 줄과 뒤따르는 본문 전체를 확인한다.
+        var match: Substring?
+        var remaining = source
+        while let marker = remaining.range(of: label + "\n") {
+            remaining = source[marker.upperBound...]
+            guard marker.lowerBound == source.startIndex || source[..<marker.lowerBound].hasSuffix("\n\n"),
+                replyComparison(remaining) == expected
+            else { continue }
+            guard match == nil else { return nil }
+            match = remaining
+        }
+        return match.map { String($0) }
+    }
+
+    /// 칸 경계에서 사라진 공백을 구분할 수 없어 비교할 때만 모든 공백과 생성기가 지우는 문자를 제외한다.
+    private static func replyComparison(_ text: some StringProtocol) -> [Unicode.Scalar] {
+        text.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0...0x1F, 0x200B, 0x2060, 0xFEFF, 0x202A...0x202E, 0x2066...0x2069: return false
+            default: return !scalar.properties.isWhitespace
+            }
+        }
+    }
+
     /// 카드 모양으로 그릴 메시지의 배치. `card`가 없거나(`nil`) 그릴 수 없는 모양(`isDrawable`이 거짓)이면 `nil`이다(글로 대신 보인다).
     static func layout(for message: Message) -> CustomerCardLayout? {
         guard let card = message.card, card.isDrawable else { return nil }

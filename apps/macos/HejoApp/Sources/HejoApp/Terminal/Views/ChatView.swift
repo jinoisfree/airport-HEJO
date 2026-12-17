@@ -196,7 +196,8 @@ struct MessageList: View {
                     ForEach(SilentReply.visibleMessages(state.items)) { message in
                         MessageRow(
                             message: message, members: members, gate: gateCode, model: model,
-                            cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [])
+                            cardButtons: activeButtons?.messageID == message.id ? (activeButtons?.labels ?? []) : [],
+                            isInstagram: topic.isCustomer && topic.origin?.source == CustomerSource.instagram)
                             .modifier(ReplyVisibility(model: model, message: message))
                             .id(message.id)
                             .onAppear {
@@ -322,6 +323,7 @@ struct MessageRow: View {
     let model: TerminalModel
     /// 이 메시지가 마지막 카드일 때 카드 아래 보일 `next` 버튼 글자(아니면 빈 배열).
     var cardButtons: [String] = []
+    var isInstagram = false
     @Environment(\.palette) private var palette
     @Environment(\.bubbleWidthProbe) private var probe
 
@@ -365,7 +367,11 @@ struct MessageRow: View {
 
             if let layout = CustomerCardRules.layout(for: message) {
                 // 고객 카드: 말풍선 대신 카드 모양(그릴 수 없는 모양이면 아래 글 말풍선으로 대신한다).
-                CustomerCardBubble(message: message, layout: layout, model: model, buttons: cardButtons)
+                CustomerCardBubble(
+                    message: message, layout: layout, model: model, buttons: cardButtons,
+                    replyPreviewText: message.card.flatMap {
+                        CustomerCardRules.instagramReplyText(card: $0, isInstagram: isInstagram)
+                    })
                     .contextMenu { Button("복사") { model.submit(.copyMessage(messageID: message.id)) } }
                     .bubbleWidth(.card)
             } else if AgentRowRules.showsTextBubble(for: message) {

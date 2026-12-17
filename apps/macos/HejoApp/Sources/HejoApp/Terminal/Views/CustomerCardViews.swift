@@ -33,6 +33,7 @@ struct CustomerCardBubble: View {
     let layout: CustomerCardLayout
     let model: TerminalModel
     let buttons: [String]
+    var replyPreviewText: String? = nil
     @Environment(\.palette) private var palette
 
     var body: some View {
@@ -43,6 +44,11 @@ struct CustomerCardBubble: View {
             VStack(alignment: .leading, spacing: 0) {
                 cardBody(folded: folded)
                 if foldable { foldButton(expanded: expanded) }
+                if let replyPreviewText {
+                    InstagramReplyPreview(text: replyPreviewText, clipboard: model.clipboard)
+                        .id(message.id)
+                        .padding(.top, 6)
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)   // 폭은 부르는 쪽의 카드 최대 폭(BubbleMetrics)을 채운다
