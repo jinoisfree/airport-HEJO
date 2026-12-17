@@ -20,9 +20,9 @@ struct ControlRoomBox: View {
     @Local private var tracker = ControlRoomTracker()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? Self.reducedFrameInterval : Self.frameInterval)) { _ in
+        TimelineView(.animation(minimumInterval: reduceMotion ? Self.reducedFrameInterval : Self.frameInterval)) { tick in
             let frame = tracker.frame(signals: PetSignals(model.petSnapshot), reduceMotion: reduceMotion)
-            content(frame)
+            content(frame, date: tick.date)
         }
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
@@ -32,10 +32,10 @@ struct ControlRoomBox: View {
     private var isAssigned: Bool { model.head?.isAssigned == true }
 
     @ViewBuilder
-    private func content(_ frame: OfficeFrame) -> some View {
+    private func content(_ frame: OfficeFrame, date: Date) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius)
         let phone = frame.motion == .phone
-        Button(action: open) { scene(frame) }
+        Button(action: open) { scene(frame, date: date) }
             .buttonStyle(.hejo(.row))
             .clipShape(shape)
             .roomBox(radius: Self.cornerRadius, highlighted: model.isHeadSelected || phone)
@@ -61,15 +61,14 @@ struct ControlRoomBox: View {
             .accessibilityIdentifier(Self.accessibilityIdentifier)
     }
 
-    private func scene(_ frame: OfficeFrame) -> some View {
+    private func scene(_ frame: OfficeFrame, date: Date) -> some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             ZStack(alignment: .bottom) {
                 if let image = OfficeAtlas.shared?.image(frame) {
                     // 폭에 맞춰 늘리고 아래쪽에 붙인다. 칸보다 높은 만큼 위쪽(하늘)만 잘린다.
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
+                    OfficeScenery(image: image, pose: frame.picture, date: date,
+                                  reduced: reduceMotion, visibleHeight: proxy.size.height)
                         .frame(width: width, height: OfficeLayout.imageHeight(forWidth: width))
                         .saturation(isAssigned ? 1 : 0.2)
                         .opacity(isAssigned ? 1 : 0.45)

@@ -24,7 +24,10 @@ public struct PluginClient: Sendable {
     // MARK: health
 
     public func health() async throws -> PluginHealth {
-        try await core.getJSON(PluginHealth.self, path: "/health")
+        let response = try await core.execute(method: "GET", path: "/health")
+        let health = try core.decode(PluginHealth.self, from: response)
+        ServerDisplayClock.observe(response.header("Date"))
+        return health
     }
 
     // MARK: projects
