@@ -135,21 +135,23 @@ import Testing
         #expect(following.gazing && following.motion == .look)
         #expect(following.index == OfficeLayout.gazeFrame(pointer: moved, box: box))
 
-        var far = OfficePlayback()
+        // 범위 밖 움직임은 따라보지 않고 쉬기 무작위 행동(휴대폰 구간 첫 컷 8)을 그대로 보인다.
+        var far = OfficePlayback(random: { 0.5 })
         _ = far.update(now: 0, signals: signals(), pointer: CGPoint(x: 500, y: 500), box: box, reduceMotion: false)
         let ignored = far.update(now: 1, signals: signals(), pointer: CGPoint(x: 520, y: 500), box: box, reduceMotion: false)
-        #expect(!ignored.gazing && ignored.index == OfficeMotion.look.frame(at: 1))
+        #expect(ignored == OfficeFrame(motion: .look, index: 8))
     }
 
-    // 규칙: 따라보던 중 포인터가 범위 밖으로 나가면 2.5초를 기다리지 않고 같은 갱신에서 바로 타임라인 컷으로 돌아간다.
+    // 규칙: 따라보던 중 포인터가 범위 밖으로 나가면 2.5초를 기다리지 않고 같은 갱신에서 바로 쉬기 무작위 행동으로 돌아간다.
     @Test func gazeStopsWhenPointerLeaves() {
-        var playback = OfficePlayback()
+        // 무작위 수 0.5: 휴대폰 구간 10초, 컷 바꿈 2.25초마다.
+        var playback = OfficePlayback(random: { 0.5 })
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
         _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
         #expect(playback.update(now: 1, signals: signals(), pointer: CGPoint(x: anchor.x + 80, y: anchor.y), box: box, reduceMotion: false).gazing)
         let left = playback.update(now: 1.5, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false)
         #expect(!left.gazing)
-        #expect(left == OfficeFrame(motion: .look, index: OfficeMotion.look.frame(at: 1.5)))
+        #expect(left == OfficeFrame(motion: .look, index: 8))
         // 범위 밖에 머무는 동안에도 따라보지 않는다.
         #expect(!playback.update(now: 2, signals: signals(), pointer: CGPoint(x: box.maxX + 30, y: anchor.y), box: box, reduceMotion: false).gazing)
     }
@@ -211,9 +213,10 @@ import Testing
         #expect(OfficeLayout.gazeFrame(pointer: CGPoint(x: anchor.x + 3, y: anchor.y), box: box) == nil)
     }
 
-    // 규칙: 쉬기에서 포인터가 움직이면 2.5초 동안 방향 컷을 쓰고, 그 뒤 타임라인으로 돌아간다. 다른 동작에서는 따라보지 않는다.
+    // 규칙: 쉬기에서 포인터가 움직이면 2.5초 동안 방향 컷을 쓰고, 그 뒤 쉬기 무작위 행동으로 돌아간다. 다른 동작에서는 따라보지 않는다.
     @Test func gazeHoldsForTwoAndHalfSeconds() {
-        var playback = OfficePlayback()
+        // 무작위 수 0.5: 휴대폰 구간 10초, 컷 바꿈 2.25초마다(2.25초에 8 → 9).
+        var playback = OfficePlayback(random: { 0.5 })
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
         _ = playback.update(now: 0, signals: signals(), pointer: CGPoint(x: anchor.x, y: anchor.y + 40), box: box, reduceMotion: false)
         let right = CGPoint(x: anchor.x + 80, y: anchor.y)
@@ -221,7 +224,7 @@ import Testing
                 == OfficeFrame(motion: .look, index: 4, gazing: true))
         #expect(playback.update(now: 3.49, signals: signals(), pointer: right, box: box, reduceMotion: false).gazing)
         let after = playback.update(now: 3.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
-        #expect(!after.gazing && after.index == OfficeMotion.look.frame(at: 3.5))
+        #expect(after == OfficeFrame(motion: .look, index: 9))
         // 작업 중에는 포인터가 움직여도 작업 컷을 쓴다.
         _ = playback.update(now: 4, signals: signals(working: true), pointer: right, box: box, reduceMotion: false)
         let busy = playback.update(now: 4.1, signals: signals(working: true), pointer: CGPoint(x: anchor.x - 80, y: anchor.y), box: box, reduceMotion: false)
@@ -232,7 +235,7 @@ import Testing
         #expect(!unknown.update(now: 1, signals: signals(), pointer: CGPoint(x: 50, y: 50), box: nil, reduceMotion: false).gazing)
     }
 
-    // 규칙: 동작 줄이기면 각 동작의 첫 컷 하나만(방향 컷도 쓰지 않는다). 동작 결정·졸기는 그대로다.
+    // 규칙(I6): 동작 줄이기면 쉬기는 휴대폰 컷 8 하나, 나머지 동작은 첫 컷 하나만(방향 컷도 쓰지 않는다). 동작 결정·졸기는 그대로다.
     @Test func reduceMotionUsesFirstFrame() {
         var playback = OfficePlayback()
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
@@ -240,11 +243,192 @@ import Testing
         #expect(playback.update(now: 0.5, signals: signals(working: true), pointer: anchor, box: box, reduceMotion: true)
                 == OfficeFrame(motion: .work, index: 0))
         #expect(playback.update(now: 1, signals: signals(), pointer: CGPoint(x: anchor.x + 80, y: anchor.y), box: box, reduceMotion: true)
-                == OfficeFrame(motion: .look, index: 0))
+                == OfficeFrame(motion: .look, index: 8))
+        // 쉬기 무작위 행동이 노트북·졸기로 넘어갈 시각에도 컷 8 그대로다.
+        for now in stride(from: 1.0, through: 4.9, by: 0.1) {
+            #expect(playback.update(now: now, signals: signals(), pointer: nil, box: box, reduceMotion: true)
+                    == OfficeFrame(motion: .look, index: 8))
+        }
         #expect(playback.update(now: 5, signals: signals(asked: true), pointer: nil, box: box, reduceMotion: true)
                 == OfficeFrame(motion: .phone, index: 0))
         _ = playback.update(now: 6, signals: signals(), pointer: nil, box: box, reduceMotion: true)
+        #expect(playback.update(now: 30, signals: signals(), pointer: nil, box: box, reduceMotion: true)
+                == OfficeFrame(motion: .look, index: 8))
         #expect(playback.update(now: 190, signals: signals(), pointer: nil, box: box, reduceMotion: true)
                 == OfficeFrame(motion: .sleep, index: 0))
+    }
+
+    // MARK: 쉬기 무작위 행동(OfficeIdle)
+
+    /// 정해진 수열을 차례로 돌려주는 무작위 수(끝나면 처음부터).
+    private final class ScriptedRandom {
+        private let values: [Double]
+        private var position = 0
+        init(_ values: [Double]) { self.values = values }
+        func next() -> Double {
+            defer { position += 1 }
+            return values[position % values.count]
+        }
+    }
+
+    /// 씨앗이 같으면 같은 수열을 내는 무작위 수(선형 합동). 긴 구간 훑기에 쓴다.
+    private final class SeededRandom {
+        private var state: UInt64
+        init(seed: UInt64) { state = seed }
+        func next() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(state >> 11) / Double(UInt64(1) << 53)
+        }
+    }
+
+    private func idleFrame(_ playback: inout OfficePlayback, _ now: TimeInterval) -> OfficeFrame {
+        playback.update(now: now, signals: signals(), pointer: nil, box: box, reduceMotion: false)
+    }
+
+    // 규칙(I1): 쉬기 시작 직후는 휴대폰 컷 8이고, 휴대폰 구간 동안 컷 8과 9만 1.5~3초마다 번갈아 나온다.
+    @Test func idleStartsWithPhone() {
+        // 수열: 휴대폰 구간 6 + 8×0.5 = 10초, 바꿈 간격 1.5 + 1.5×(0, 1, 0.5, …).
+        let random = ScriptedRandom([0.5, 0, 1, 0.5, 0.5, 0.5])
+        var playback = OfficePlayback(random: random.next)
+        #expect(idleFrame(&playback, 0) == OfficeFrame(motion: .look, index: 8))
+        #expect(idleFrame(&playback, 1.49) == OfficeFrame(motion: .look, index: 8))
+        #expect(idleFrame(&playback, 1.5) == OfficeFrame(motion: .look, index: 9))   // 1.5초 뒤
+        #expect(idleFrame(&playback, 4.49) == OfficeFrame(motion: .look, index: 9))
+        #expect(idleFrame(&playback, 4.5) == OfficeFrame(motion: .look, index: 8))   // 3초 뒤
+        #expect(idleFrame(&playback, 6.75) == OfficeFrame(motion: .look, index: 9))  // 2.25초 뒤
+        // 휴대폰 구간(0~10초) 전체에서 8·9만 나오고 둘 다 나온다.
+        var other = OfficePlayback(random: ScriptedRandom([0.5, 0, 1, 0.5, 0.5, 0.5]).next)
+        var seen = Set<Int>()
+        for step in 0..<1000 {
+            let frame = idleFrame(&other, Double(step) * 0.01)
+            #expect(frame.motion == .look && !frame.gazing)
+            seen.insert(frame.index)
+        }
+        #expect(seen == [8, 9])
+    }
+
+    // 규칙(I2): 휴대폰 구간이 끝나고 무작위 수가 0.75 미만이면 노트북 컷 7이 정확히 1초 나오고 다시 휴대폰(컷 8)으로 돌아간다.
+    @Test func idleLaptopLastsOneSecond() {
+        // 무작위 수 0: 휴대폰 구간 6초, 바꿈 1.5초마다, 구간 끝은 노트북(0 < 0.75).
+        var playback = OfficePlayback(random: { 0 })
+        _ = idleFrame(&playback, 0)
+        #expect([8, 9].contains(idleFrame(&playback, 5.999).index))
+        #expect(idleFrame(&playback, 6) == OfficeFrame(motion: .look, index: 7))
+        #expect(idleFrame(&playback, 6.5) == OfficeFrame(motion: .look, index: 7))
+        #expect(idleFrame(&playback, 6.999) == OfficeFrame(motion: .look, index: 7))
+        #expect(idleFrame(&playback, 7) == OfficeFrame(motion: .look, index: 8))
+        #expect(idleFrame(&playback, 8.5) == OfficeFrame(motion: .look, index: 9))
+        // 0.74도 노트북이다(수열: 구간 6초, 바꿈 2.25·4.5초, 다섯째 수가 고르기).
+        var almost = OfficePlayback(random: ScriptedRandom([0, 0.5, 0.5, 0.5, 0.74]).next)
+        _ = idleFrame(&almost, 0)
+        #expect(idleFrame(&almost, 6.2) == OfficeFrame(motion: .look, index: 7))
+        #expect(idleFrame(&almost, 7.2).index == 8)
+        // 따로 띄엄띄엄 갱신해도(한 번에 건너뛰어도) 같은 결과다.
+        var sparse = OfficePlayback(random: { 0 })
+        _ = idleFrame(&sparse, 0)
+        #expect(idleFrame(&sparse, 6.5) == OfficeFrame(motion: .look, index: 7))
+        #expect(idleFrame(&sparse, 7.1) == OfficeFrame(motion: .look, index: 8))
+    }
+
+    // 규칙(I3): 무작위 수가 0.75 이상이면 sleep 한 바퀴(motion .sleep, '조는 중')를 보이고 다시 휴대폰으로 돌아간다.
+    // 재생 상태 motion은 look 그대로다.
+    @Test func idleDozeShowsOneSleepCycle() {
+        // 무작위 수 0.9: 휴대폰 구간 6 + 7.2 = 13.2초, 구간 끝은 졸기(0.9 ≥ 0.75). 졸기 한 바퀴 5.82초(13.2~19.02초).
+        #expect(OfficeMotion.sleep.cycleMilliseconds == 5820)
+        var playback = OfficePlayback(random: { 0.9 })
+        _ = idleFrame(&playback, 0)
+        #expect([8, 9].contains(idleFrame(&playback, 13.15).index))
+        let dozing = idleFrame(&playback, 13.25)
+        #expect(dozing == OfficeFrame(motion: .sleep, index: 0))
+        #expect(dozing.motion.statusText == "조는 중")
+        #expect(playback.motion == .look)
+        #expect(idleFrame(&playback, 13.2 + 0.95) == OfficeFrame(motion: .sleep, index: 1))
+        #expect(idleFrame(&playback, 18.95) == OfficeFrame(motion: .sleep, index: 14))
+        #expect(playback.motion == .look)
+        #expect(idleFrame(&playback, 19.1) == OfficeFrame(motion: .look, index: 8))
+        // 0.75 정확히도 졸기다.
+        var edge = OfficePlayback(random: ScriptedRandom([0, 0.5, 0.5, 0.5, 0.75]).next)
+        _ = idleFrame(&edge, 0)
+        #expect(idleFrame(&edge, 6.1).motion == .sleep)
+        // 180초 동안 조용하면 계속 조는 기존 규칙은 그대로다.
+        _ = idleFrame(&playback, 179.9)
+        #expect(playback.motion == .look)
+        _ = idleFrame(&playback, 180)
+        #expect(playback.motion == .sleep)
+    }
+
+    // 규칙(I4): 쉬기 중 어떤 시점에도 따라보기 없이 고개 돌리기 컷(0~6, 10~15)이 나오지 않는다. 노트북·졸기는 둘 다 나온다.
+    @Test func idleNeverTurnsHeadWithoutGaze() {
+        for seed: UInt64 in [1, 42, 2026] {
+            var playback = OfficePlayback(random: SeededRandom(seed: seed).next)
+            var sawLaptop = false
+            var sawDoze = false
+            // 칸에서 먼 포인터를 계속 움직여 180초 자동 졸기 없이 쉬기를 유지한다(따라보지는 않는다).
+            for step in 0..<12_000 {
+                let now = Double(step) * 0.05
+                let pointer = CGPoint(x: step.isMultiple(of: 2) ? 500 : 520, y: 500)
+                let frame = playback.update(now: now, signals: signals(), pointer: pointer, box: box, reduceMotion: false)
+                #expect(playback.motion == .look)
+                #expect(!frame.gazing)
+                if frame.motion == .look {
+                    #expect([7, 8, 9].contains(frame.index), "seed \(seed), \(now)초: look 컷 \(frame.index)")
+                    if frame.index == 7 { sawLaptop = true }
+                } else {
+                    #expect(frame.motion == .sleep)
+                    sawDoze = true
+                }
+            }
+            #expect(sawLaptop && sawDoze, "seed \(seed)")
+        }
+    }
+
+    // 규칙(I5): 따라보기는 무작위 행동보다 우선하고, 끝나면 휴대폰·노트북·졸기 중 하나로 돌아간다(따라보는 동안에도 시간은 흐른다).
+    @Test func gazeOverridesIdleThenResumes() {
+        // 무작위 수 0: 휴대폰 0~6초, 노트북 6~7초, 휴대폰 7~13초.
+        var playback = OfficePlayback(random: { 0 })
+        let anchor = OfficeLayout.gazeAnchor(inBox: box)
+        let start = CGPoint(x: anchor.x, y: anchor.y + 40)
+        let right = CGPoint(x: anchor.x + 80, y: anchor.y)
+        _ = playback.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
+        #expect(playback.update(now: 5, signals: signals(), pointer: right, box: box, reduceMotion: false)
+                == OfficeFrame(motion: .look, index: 4, gazing: true))
+        // 노트북 시각(6~7초)이라도 따라보기가 우선한다.
+        #expect(playback.update(now: 6.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
+                == OfficeFrame(motion: .look, index: 4, gazing: true))
+        // 따라보기가 끝나면(7.5초) 그 시각의 무작위 행동(휴대폰 구간 첫 컷 8)이다.
+        #expect(playback.update(now: 7.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
+                == OfficeFrame(motion: .look, index: 8))
+        // 졸기 중에 따라보면 방향 컷, 끝나면 남은 졸기 컷.
+        var dozing = OfficePlayback(random: { 0.9 })
+        _ = dozing.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
+        #expect(dozing.update(now: 14, signals: signals(), pointer: start, box: box, reduceMotion: false).motion == .sleep)
+        #expect(dozing.update(now: 14.5, signals: signals(), pointer: right, box: box, reduceMotion: false)
+                == OfficeFrame(motion: .look, index: 4, gazing: true))
+        let resumed = dozing.update(now: 17, signals: signals(), pointer: right, box: box, reduceMotion: false)
+        #expect(resumed == OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: 17 - 13.2)))
+    }
+
+    // 규칙(I7): 작업·답 대기·허락 대기에서 쉬기로 돌아오면 휴대폰 구간부터 다시 시작한다.
+    @Test func returningToIdleRestartsPhone() {
+        for busy in [signals(working: true), signals(awaiting: true), signals(asked: true)] {
+            // 무작위 수 0: 휴대폰 6초(바꿈 1.5초마다) → 노트북 1초.
+            var playback = OfficePlayback(random: { 0 })
+            _ = idleFrame(&playback, 0)
+            #expect(idleFrame(&playback, 6.5) == OfficeFrame(motion: .look, index: 7))
+            #expect(playback.update(now: 6.6, signals: busy, pointer: nil, box: box, reduceMotion: false).motion != .look)
+            // 10초에 쉬기로 돌아오면 휴대폰 컷 8부터, 1.5초 뒤 9, 6초 뒤 노트북.
+            #expect(idleFrame(&playback, 10) == OfficeFrame(motion: .look, index: 8))
+            #expect(idleFrame(&playback, 11.4) == OfficeFrame(motion: .look, index: 8))
+            #expect(idleFrame(&playback, 11.5) == OfficeFrame(motion: .look, index: 9))
+            #expect(idleFrame(&playback, 15.9).motion == .look)
+            #expect([8, 9].contains(idleFrame(&playback, 15.9).index))
+            #expect(idleFrame(&playback, 16.1) == OfficeFrame(motion: .look, index: 7))
+        }
+        // 무작위 졸기 중에 일이 생겼다가 돌아와도 휴대폰부터다.
+        var dozing = OfficePlayback(random: { 0.9 })
+        _ = idleFrame(&dozing, 0)
+        #expect(idleFrame(&dozing, 14).motion == .sleep)
+        #expect(dozing.update(now: 14.5, signals: signals(working: true), pointer: nil, box: box, reduceMotion: false).motion == .work)
+        #expect(idleFrame(&dozing, 15) == OfficeFrame(motion: .look, index: 8))
     }
 }

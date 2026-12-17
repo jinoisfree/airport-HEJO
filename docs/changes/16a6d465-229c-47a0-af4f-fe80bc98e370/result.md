@@ -13,3 +13,10 @@
 - 계획: plan-2.md. P와 W는 하위 에이전트가 구현했다. controls.md T6·T7은 이 대화가 추가했다.
 - 통합 보완(이 대화): 펫 붙이기(`PetTerminalDocking.hostFrameChanged`)가 창 크기가 바뀔 때마다 `terminalSize`를 저장하고 있었다. 그대로 두면 최대화가 사용자 크기를 덮어써 이전 크기 버튼이 쓸모없어진다. `PetTerminalHost.isWindowCommandResize`(기본 false)를 추가했다. 창 단추가 프레임을 바꾸는 동안 `TerminalWindowController`가 이 값을 켜고, 펫 붙이기는 그동안 크기를 저장하지 않는다. 시험 `windowCommandResizeDoesNotPersistSize`를 추가했다.
 - 검증: `swift test` 종료 0, 1483개 통과(이미 알려진 문제 2개). `check-private.sh` 결과는 커밋 직전에 기록한다.
+
+## 3차 — 쉬기 무작위 행동(plan-3.md)
+
+- 원인: 쉬기(`look`) 타임라인 16컷이 곧 16방향 고개 컷이라, 마우스와 상관없이 고개를 계속 돌렸다(0.4.1 설치 뒤 사용자 확인).
+- 구현(IDLE 하위 에이전트): `OfficeIdle`. 휴대폰 컷 8·9를 6~14초 동안 1.5~3초마다 교대 → 75% 노트북 컷 7 1초 / 25% sleep 한 바퀴(5.82초, 계획서의 약 6.4초는 오기) → 다시 휴대폰. 따라보기가 우선하고, 동작 줄이기면 컷 8이다. 추가: 갱신이 60초 넘게 끊기면 휴대폰부터 새로 시작하고, 무작위 수가 범위 밖이면 범위 안으로 맞춘다.
+- 시험: I1~I7(씨앗을 고정한 600초 훑기 3회 포함), 기존 시선 시험의 기대값을 새 규칙으로 바꿨다.
+- 검증: `swift test` 종료 0, 1489개 통과(이미 알려진 문제 2개). `check-private.sh`는 커밋 직전에 실행했다.

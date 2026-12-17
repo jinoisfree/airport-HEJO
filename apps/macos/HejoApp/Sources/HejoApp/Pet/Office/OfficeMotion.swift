@@ -5,7 +5,8 @@ import Foundation
 
 /// 관제실 그림의 동작 다섯 가지. 그림 이름은 `<rawValue>-NN`(NN은 01부터).
 enum OfficeMotion: String, CaseIterable, Sendable {
-    /// 쉬기(둘러보기). 포인터가 칸 근처(사방 24pt)에서 움직일 때만 방향 컷으로 포인터를 본다.
+    /// 쉬기. 그림은 16방향 고개 컷이지만 타임라인을 그대로 돌리지 않는다. 평소에는 `OfficeIdle`이 고른 컷
+    /// (휴대폰 8·9, 노트북 7, 가끔 졸기)을 보이고, 포인터가 칸 근처(사방 24pt)에서 움직일 때만 방향 컷으로 포인터를 본다.
     case look
     /// 작업 중(직원이 BOARDING).
     case work
@@ -144,12 +145,118 @@ enum OfficeLayout {
     }
 }
 
+/// 쉬기(`look`) 동안 보일 컷을 고르는 무작위 행동. 시각만 넣으면 되는 순수 값이라 무작위 수를 넣어 시험한다.
+/// - 휴대폰 구간(6~14초): 휴대폰 컷 8과 9를 1.5~3초마다 번갈아 보인다(컷 8부터).
+/// - 휴대폰 구간이 끝나면 무작위로 하나를 고른다. 0.75 미만이면 노트북 보기(컷 7, 정확히 1초),
+///   0.75 이상이면 졸기(`sleep` 그림 한 바퀴)다. 끝나면 다시 휴대폰 구간으로 돌아간다.
+/// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 구간 길이 → 첫 바꿈 간격 →
+///   (바꿀 때마다) 다음 바꿈 간격 → 구간 끝의 행동 고르기.
+struct OfficeIdle {
+    enum Activity: Equatable, Sendable {
+        case phone
+        case laptop
+        case doze
+    }
+
+    /// 휴대폰 보기 컷(고개 숙여 손의 휴대폰, 아래 왼쪽으로 휴대폰). 쉬기 시작은 첫 컷이다.
+    static let phoneFrames = (first: 8, second: 9)
+    /// 노트북 보기 컷(아래 오른쪽 노트북 화면).
+    static let laptopFrame = 7
+    static let phoneDuration: ClosedRange<TimeInterval> = 6...14
+    static let phoneSwitch: ClosedRange<TimeInterval> = 1.5...3
+    static let laptopDuration: TimeInterval = 1
+    /// 이 값 미만이면 노트북, 이상이면 졸기.
+    static let laptopChance = 0.75
+    /// 졸기 한 바퀴 길이(초).
+    static var dozeDuration: TimeInterval { TimeInterval(OfficeMotion.sleep.cycleMilliseconds) / 1000 }
+    /// 갱신이 이만큼 넘게 끊겼다가 오면 밀린 행동을 따라 돌리지 않고 휴대폰 구간부터 새로 시작한다.
+    static let catchUpLimit: TimeInterval = 60
+
+    private(set) var activity: Activity = .phone
+    private var activityStart: TimeInterval
+    private var activityEnd: TimeInterval
+    private var phoneFrame = phoneFrames.first
+    private var nextSwitch: TimeInterval
+
+    /// `start` 시각부터 휴대폰 구간으로 시작한다.
+    init(start: TimeInterval, random: () -> Double) {
+        activityStart = start
+        activityEnd = start
+        nextSwitch = start
+        beginPhone(at: start, random: random)
+    }
+
+    /// `now`까지 행동을 진행하고 그 시각에 그릴 컷을 돌려준다. 졸기는 `sleep` 그림 컷이다.
+    mutating func frame(at now: TimeInterval, random: () -> Double) -> OfficeFrame {
+        advance(to: now, random: random)
+        switch activity {
+        case .phone: return OfficeFrame(motion: .look, index: phoneFrame)
+        case .laptop: return OfficeFrame(motion: .look, index: Self.laptopFrame)
+        case .doze: return OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: now - activityStart))
+        }
+    }
+
+    private mutating func advance(to now: TimeInterval, random: () -> Double) {
+        guard now.isFinite else { return }
+        if now - activityEnd > Self.catchUpLimit {
+            beginPhone(at: now, random: random)
+            return
+        }
+        while true {
+            if activity == .phone {
+                while nextSwitch < activityEnd, now >= nextSwitch {
+                    phoneFrame = phoneFrame == Self.phoneFrames.first ? Self.phoneFrames.second : Self.phoneFrames.first
+                    nextSwitch += Self.value(in: Self.phoneSwitch, random)
+                }
+            }
+            guard now >= activityEnd else { return }
+            let start = activityEnd
+            switch activity {
+            case .phone:
+                if Self.unit(random) < Self.laptopChance {
+                    begin(.laptop, at: start, duration: Self.laptopDuration)
+                } else {
+                    begin(.doze, at: start, duration: Self.dozeDuration)
+                }
+            case .laptop, .doze:
+                beginPhone(at: start, random: random)
+            }
+        }
+    }
+
+    private mutating func beginPhone(at start: TimeInterval, random: () -> Double) {
+        begin(.phone, at: start, duration: Self.value(in: Self.phoneDuration, random))
+        phoneFrame = Self.phoneFrames.first
+        nextSwitch = start + Self.value(in: Self.phoneSwitch, random)
+    }
+
+    private mutating func begin(_ next: Activity, at start: TimeInterval, duration: TimeInterval) {
+        activity = next
+        activityStart = start
+        activityEnd = start + duration
+    }
+
+    /// 무작위 수를 0..<1로 맞춘다(범위 밖·NaN이 와도 멈추지 않게).
+    private static func unit(_ random: () -> Double) -> Double {
+        let value = random()
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 0.999_999)
+    }
+
+    private static func value(in range: ClosedRange<TimeInterval>, _ random: () -> Double) -> TimeInterval {
+        range.lowerBound + (range.upperBound - range.lowerBound) * unit(random)
+    }
+}
+
 /// 관제실 펫의 재생 상태. 화면이 그릴 때마다 지금 시각·신호·포인터를 넣으면 그릴 컷을 돌려준다.
 /// - 기본 동작은 `OfficeMotion.base(for:)`, 동작이 바뀌면 타임라인을 처음부터 시작한다.
+/// - 쉬기는 `look` 타임라인(16방향 고개 컷)을 돌리지 않고 `OfficeIdle`의 무작위 행동(휴대폰·노트북·졸기)을 보인다.
+///   쉬기로 들어올 때(처음 포함)마다 휴대폰 구간부터 새로 시작한다. 무작위 졸기는 `sleep` 컷으로 보이지만 `motion`은 `look` 그대로다.
 /// - 쉬기 상태가 180초(`PetDoze.delay`) 조용하면(포인터 움직임·신호 변화 없음) 졸고, 포인터가 움직이거나 신호가 바뀌면 깬다.
-/// - 쉬기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 타임라인 대신 포인터 쪽 방향 컷을 쓴다.
+/// - 쉬기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 무작위 행동 대신 포인터 쪽 방향 컷을 쓴다.
+///   따라보기가 끝나면 무작위 행동을 이어 간다(따라보는 동안에도 시간은 흐른다).
 /// - 포인터가 칸 근처 범위(`OfficeLayout.gazeRegion`)를 벗어나면 2.5초를 기다리지 않고 따라보기를 즉시 해제한다.
-/// - 동작 줄이기면 각 동작의 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
+/// - 동작 줄이기면 쉬기는 휴대폰 컷 8 하나, 나머지 동작은 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
 struct OfficePlayback {
     static let dozeDelay: TimeInterval = PetDoze.delay
     static let gazeHold: TimeInterval = 2.5
@@ -160,8 +267,13 @@ struct OfficePlayback {
     private var signals: PetSignals?
     private var pointer: CGPoint?
     private var gaze: (frame: Int, at: TimeInterval)?
+    private var idle: OfficeIdle?
+    private let random: () -> Double
 
-    init() {}
+    /// - Parameter random: 쉬기 무작위 행동에 쓰는 0..<1 수. 시험은 정해진 수열을 넣는다.
+    init(random: @escaping () -> Double = { Double.random(in: 0..<1) }) {
+        self.random = random
+    }
 
     /// - Parameters:
     ///   - now: 단조 증가 시각(초).
@@ -192,12 +304,22 @@ struct OfficePlayback {
         if next != motion || motionStart == nil {
             motion = next
             motionStart = next == .sleep ? (quietSince ?? now) + Self.dozeDelay : now
+            // 쉬기로 들어올 때마다 휴대폰 구간부터 새로 시작한다.
+            idle = next == .look ? OfficeIdle(start: now, random: random) : nil
         }
         if next != .look { gaze = nil }
 
-        if reduceMotion { return OfficeFrame(motion: motion, index: 0) }
+        if reduceMotion {
+            return OfficeFrame(motion: motion, index: motion == .look ? OfficeIdle.phoneFrames.first : 0)
+        }
         if motion == .look, let gaze, now - gaze.at < Self.gazeHold {
             return OfficeFrame(motion: .look, index: gaze.frame, gazing: true)
+        }
+        if motion == .look {
+            var routine = idle ?? OfficeIdle(start: now, random: random)
+            let frame = routine.frame(at: now, random: random)
+            idle = routine
+            return frame
         }
         return OfficeFrame(motion: motion, index: motion.frame(at: now - (motionStart ?? now)))
     }
