@@ -9,6 +9,30 @@ struct VaultClientTests {
                      transport: server.transport)
     }
 
+    @Test func revisionFromListing() async throws {
+        let server = MockServer()
+        let api = client(server)
+        server.stub { request in
+            switch request.bodyJSON?["action"] {
+            case .string("prepare"): return .json(200, #"{"ticket":"once"}"#)
+            case .string("list"): return .json(200, """
+                {"items":[{"id":"vault_000000000001","backend":"local","kind":"login","label":"A","origin":"","revision":7}]}
+                """)
+            default: return .json(409, #"{"error":{"code":"vault_revision_conflict"}}"#)
+            }
+        }
+        let items = try await api.vaultItems(profile: "atlas", confirmed: true)
+        let item = try #require(items.first)
+        #expect(item.revision == 7)
+        await #expect(throws: VaultClientError.revisionConflict) {
+            try await api.vaultUpdate(profile: "atlas", item: item, label: "B", origin: nil, secret: nil)
+        }
+        #expect(server.requests.count == 4)
+        let request = try #require(server.requests.last)
+        #expect(request.bodyJSON?["params"] == .object([
+            "label": .string("B"), "id": .string(item.id), "expected_revision": .number(7)]))
+    }
+
     @Test func testProfileIsolation() async throws {
         let server = MockServer()
         let api = client(server)

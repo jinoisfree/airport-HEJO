@@ -34,8 +34,10 @@ def test_secret_canaries(monkeypatch, caplog):
     }) as client:
         prepare = dict(profile="atlas", action="prepare", params={"action": "unlock"})
         for headers in ({"Origin": "https://example.com"}, {"Cookie": "hermes_session_at=other"},
-                        {"X-Hejo-Vault": "0"}):
+                        {"Authorization": "Bearer example"}, {"X-Hejo-Vault": "0"}):
             assert client.post("/vault", json=prepare, headers=headers).status_code == 400
+        duplicate = [("Cookie", "__Host-hermes_session_at_0000000000000000=test"), ("Cookie", "other=value")]
+        assert client.post("/vault", json=prepare, headers=duplicate).status_code == 400
         ticket = client.post("/vault", json=prepare).json()["ticket"]
         body = dict(profile="atlas", action="unlock", ticket=ticket,
                     params={"name": "bitwarden", "password": marker})

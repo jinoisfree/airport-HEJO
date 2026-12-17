@@ -5,6 +5,32 @@ import Testing
 
 @MainActor
 struct VaultApprovalTests {
+    @Test func chatTextCannotApproveVaultOrPayment() async {
+        let text = "금고 요청과 결제를 한 번 승인합니다"
+        let messages = "/topics/topic_a/messages"
+        let payment = Fixture.approval("pnd_payment", topic: "topic_a")
+            .replacingOccurrences(of: "\"terminal\"", with: "\"browser_vault\"")
+            .replacingOccurrences(of: "\"ls\"", with: "\"payment\"")
+        let harness = await TerminalHarness.make {
+            $0.plugin("GET", "/pending", .ok(Fixture.pendingList([payment])))
+            $0.plugin("POST", messages, .created(Fixture.sendResult(
+                message: Fixture.message("msg_u9", seq: 9, user: true, text: text),
+                deliveries: [Fixture.delivery("dlv_9", message: "msg_u9", state: "running")])))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        #expect(await waitUntil { model.pendingForSelectedTopic.count == 1 })
+        model.setDraftText(text)
+        await model.perform(.sendDraft(.queue))
+        let sent = harness.server.sent("POST", messages)
+        #expect(sent.count == 1)
+        #expect(sent.first?.json["text"] == .string(text))
+        #expect(model.pendingForSelectedTopic.map(\.id) == ["pnd_payment"])
+        #expect(!harness.server.requests.contains {
+            $0.path.contains("/vault") || $0.path.hasSuffix("/respond")
+        })
+    }
+
     @Test func testPaymentAndVaultRouting() async throws {
         let path = "/pending/pnd_payment/respond"
         let payment = Fixture.approval("pnd_payment", topic: "topic_a")

@@ -5,6 +5,16 @@ from concurrent.futures import ThreadPoolExecutor
 from hejo_app.head import vault_approval
 
 
+def test_tampered_ticket_cannot_consume_real_ticket():
+    tickets = vault_approval.VaultTickets()
+    binding = ("session-a", "atlas", "unlock")
+    ticket = tickets.issue(*binding)
+    forged = ("A" if ticket[0] != "A" else "B") + ticket[1:]
+    assert not tickets.consume(forged, *binding)
+    assert tickets.consume(ticket, *binding)
+    assert not tickets.consume(ticket, *binding)
+
+
 def test_single_use_and_revocation(monkeypatch):
     now = 100.0
     monkeypatch.setattr(vault_approval, "monotonic", lambda: now)

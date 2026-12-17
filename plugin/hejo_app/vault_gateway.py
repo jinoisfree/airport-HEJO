@@ -5,6 +5,7 @@ import re
 import time
 
 from . import errors
+from .hermes_gateway import RpcError
 from .runner import HermesUnavailable, HermesUnsupported
 
 
@@ -30,16 +31,25 @@ _PARAMS = {
 ACTIONS = frozenset(_PARAMS)
 
 
-def _valid(action: str, params: dict) -> bool:
+def _revision(value) -> bool:
+    return type(value) is int and 0 <= value <= 2**63 - 1
+
+
+def _valid(action: str, params: dict, revisions: bool) -> bool:
     if not isinstance(action, str) or action not in ACTIONS or not isinstance(params, dict):
         return False
     required, optional = _PARAMS[action]
+    if revisions and action == "update":
+        required = required | {"expected_revision"}
     if not required <= params.keys() <= required | optional:
         return False
     if action == "update" and not optional.intersection(params):
         return False
     for key, value in params.items():
-        if key == "enabled":
+        if key == "expected_revision":
+            if not _revision(value):
+                return False
+        elif key == "enabled":
             if type(value) is not bool:
                 return False
         elif key == "secret":
@@ -59,11 +69,14 @@ def _valid(action: str, params: dict) -> bool:
     return True
 
 
-def _items(rows: list) -> list:
+def _items(rows: list, revisions: bool) -> list:
     items = []
     for row in rows:
         backend, item_id = row["backend"], row["id"]
         if backend == "local":
+            # 설치 버전과 직원 게이트웨이가 다르면 구버전 수정으로 낮추지 않는다.
+            if not revisions and "revision" in row:
+                raise ValueError
             if not _LOCAL_ID.fullmatch(item_id):
                 continue
         elif backend in _MANAGERS:
@@ -77,7 +90,12 @@ def _items(rows: list) -> list:
             continue
         if not isinstance(label, str) or (origin is not None and not isinstance(origin, str)):
             raise ValueError
-        items.append(dict(id=item_id, backend=backend, kind=kind, label=label, origin=origin or ""))
+        item = dict(id=item_id, backend=backend, kind=kind, label=label, origin=origin or "")
+        if revisions and backend == "local":
+            if not _revision(row.get("revision")):
+                raise ValueError
+            item["revision"] = row["revision"]
+        items.append(item)
     return items
 
 
@@ -88,9 +106,9 @@ def _flag(row: dict, field: str) -> bool:
     return value
 
 
-def _result(action: str, params: dict, result: dict) -> dict:
+def _result(action: str, params: dict, result: dict, revisions: bool) -> dict:
     if action == "list" and isinstance(result["items"], list):
-        return {"items": _items(result["items"])}
+        return {"items": _items(result["items"], revisions)}
     if action == "sources" and isinstance(result["sources"], list):
         return {"sources": [
             dict(name=row["name"], enabled=_flag(row, "enabled"), installed=_flag(row, "installed"),
@@ -111,17 +129,22 @@ def _result(action: str, params: dict, result: dict) -> dict:
     raise ValueError
 
 
-def execute(pool, profile: str, action: str, params: dict) -> dict:
-    if not _valid(action, params):
+def execute(pool, profile: str, action: str, params: dict, *, revisions=False) -> dict:
+    if not _valid(action, params, revisions):
         raise errors.invalid_request("금고 요청을 확인해 주세요.")
     deadline = time.monotonic() + _TIMEOUT
     try:
         result = pool.call(profile, "vault." + action, params, timeout=_TIMEOUT)
         if time.monotonic() >= deadline:
             raise TimeoutError
-        return _result(action, params, result)
+        return _result(action, params, result, revisions)
     except (HermesUnavailable, ConnectionError):
         failure = errors.hermes_unavailable()
+    except RpcError as exc:
+        if revisions and action == "update" and exc.method == "vault.update" and exc.code == 5195:
+            failure = errors.ApiError(409, "vault_revision_conflict", "항목이 변경되었습니다. 목록을 다시 조회해 주세요.")
+        else:
+            failure = errors.hermes_error("금고 작업 결과를 확인할 수 없습니다.")
     except HermesUnsupported:
         failure = errors.hermes_error("이 Hermes에서는 해당 금고 작업을 지원하지 않습니다.")
     except Exception:

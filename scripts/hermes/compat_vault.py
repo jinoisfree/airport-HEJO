@@ -15,7 +15,7 @@ from contextlib import ExitStack, closing, contextmanager
 from itertools import count
 from pathlib import Path
 
-from check_compat import DECIDED, login, validate
+from check_compat import DECIDED, _resolve, login, validate
 
 
 METHODS = ("vault.add", "vault.list", "vault.update", "vault.remove", "vault.sources",
@@ -46,7 +46,7 @@ def checked_rpc(ws, doc, specs, canary):
     ids = count(1)
     markers = secret_markers(canary)
 
-    def call(method, params=None, *, rejected=False):
+    def call(method, params=None, *, expected_error=None):
         params = params or {}
         spec = specs[method]
         require(not validate(params, spec["params"][0]["schema"], doc), "요청 명세")
@@ -61,8 +61,8 @@ def checked_rpc(ws, doc, specs, canary):
             if "id" in frame:
                 break
         require("method" not in frame and frame["id"] == rid, "응답 대응")
-        if rejected:
-            require(frame.get("error", {}).get("code") == 5095 and "result" not in frame, "거절")
+        if expected_error is not None:
+            require(frame.get("error", {}).get("code") == expected_error and "result" not in frame, "거절")
             return
         require("error" not in frame, method)
         result = frame["result"]
@@ -72,7 +72,7 @@ def checked_rpc(ws, doc, specs, canary):
     return call
 
 
-def probe_local(a, b, canary):
+def probe_local(a, b, canary, *, revisions=False):
     for kind, fields in (
         ("login", dict(identifier_type="email", identifier="user@example.com", password=canary)),
         ("payment", dict(card_number="0000000000000000", exp_month="01", exp_year="2099", cvc="000")),
@@ -82,14 +82,23 @@ def probe_local(a, b, canary):
                for call, label in ((a, "first"), (b, "second"))]
         require(all(ids) and ids[0] != ids[1], "독립 ID")
         for own, other, call in ((ids[0], ids[1], a), (ids[1], ids[0], b)):
-            call("vault.update", dict(id=other, label="cross"), rejected=True)
+            call("vault.update", dict(id=other, label="cross"), expected_error=5095)
             require(call("vault.remove", dict(id=other)) == {"removed": False}, "교차 삭제")
             if kind == "login":
-                call("vault.update", dict(id=own, secret={"password": ""}), rejected=True)
-            require(call("vault.update", dict(id=own, label="edited")) == {"id": own}, "부분 수정")
+                call("vault.update", dict(id=own, secret={"password": ""}), expected_error=5095)
+            edit = dict(id=own, label="edited")
+            if revisions:
+                draft, = call("vault.list")["items"]
+                require(draft["id"] == own and type(draft["revision"]) is int, "수정 전 버전")
+                edit["expected_revision"] = draft["revision"]
+            require(call("vault.update", edit) == {"id": own}, "부분 수정")
             rows = call("vault.list")["items"]
             require(len(rows) == 1 and rows[0]["id"] == own and rows[0]["kind"] == kind
                     and rows[0]["label"] == "edited" and rows[0]["backend"] == "local", "프로필별 목록")
+            if revisions:
+                require(type(rows[0]["revision"]) is int and rows[0]["revision"] > draft["revision"], "버전 증가")
+                call("vault.update", dict(edit, label="stale"), expected_error=5195)
+                require(call("vault.list")["items"] == rows, "충돌 후 기존 항목 보존")
         for call, own in zip((a, b), ids):
             require(call("vault.remove", dict(id=own)) == {"removed": True}, "삭제")
             require(call("vault.list")["items"] == [], "삭제 확인")
@@ -109,7 +118,7 @@ def probe_manager_lock(a, b, name, canary):
             row = source(own, name)
             require(row["installed"] and row["enabled"] is enabled and not row["unlocked"], "설정 적용")
             require(source(other, name)["enabled"], "교차 설정")
-        own("vault.unlock", dict(name=name, password=canary + "-wrong"), rejected=True)
+        own("vault.unlock", dict(name=name, password=canary + "-wrong"), expected_error=5095)
         require(not source(own, name)["unlocked"] and not own("vault.list")["items"], "해제 실패")
         require(own("vault.unlock", dict(name=name, password=canary)) == dict(name=name, unlocked=True), "해제")
         require(source(own, name)["unlocked"] and not source(other, name)["unlocked"], "교차 해제")
@@ -245,7 +254,7 @@ def connection(profile, command, env, addr):
         yield ws
 
 
-def probe_plugin(addr, canary):
+def probe_plugin(addr, canary, *, revisions):
     """임시 웹앱의 비밀번호 로그인과 실제 HEJO 경계도 같이 검사한다."""
     import http.client
 
@@ -269,9 +278,9 @@ def probe_plugin(addr, canary):
             require(response.getheader("Cache-Control") == "no-store", "캐시")
             return json.loads(raw)
 
-    def execute(profile, action, **params):
+    def execute(profile, action, expected=200, **params):
         ticket = post(profile, "prepare", {"action": action})["ticket"]
-        result = post(profile, action, params, ticket)
+        result = post(profile, action, params, ticket, expected)
         post(profile, action, params, ticket, 400)
         return result
 
@@ -280,11 +289,18 @@ def probe_plugin(addr, canary):
     require(execute("beta", "list")["items"] == [], "다른 직원")
     rows = execute("alpha", "list")["items"]
     require(len(rows) == 1 and rows[0]["id"] == saved["id"] and "identifier" not in rows[0], "표시 정보")
+    if revisions:
+        edit = dict(id=saved["id"], expected_revision=rows[0]["revision"])
+        execute("alpha", "update", label="first", **edit)
+        conflict = execute("alpha", "update", expected=409, label="second", **edit)
+        require(conflict["error"]["code"] == "vault_revision_conflict", "충돌 응답")
+        require(execute("alpha", "list")["items"][0]["label"] == "first", "충돌 후 보존")
+        print("PASS Vault 실제 플러그인 수정 충돌 409·기존 값 유지", flush=True)
     require(execute("alpha", "remove", id=saved["id"])["removed"], "삭제")
     print("PASS Vault 실제 플러그인 로그인·일회 티켓·직원 격리·삭제", flush=True)
 
 
-def run(src, binary):
+def run(src, binary, *, rpc_only=False):
     import yaml
 
     root = src.parent
@@ -296,16 +312,19 @@ def run(src, binary):
     ledger = json.loads((src / "tests/hermes_cli/serve_handler_ledger.json").read_text())
     specs = candidates(doc, ledger)
     require(len(specs) == len(METHODS), "후보 누락")
+    update = _resolve(specs["vault.update"]["params"][0]["schema"], doc)
+    revisions = "expected_revision" in update["properties"]
     print("PASS Vault OpenRPC 및 장부 선택 후보 8개", flush=True)
     config = yaml.safe_load((root / "h/.hermes/config.yaml").read_text())
-    config["plugins"]["enabled"] = ["hejo_app"]
+    config["plugins"]["enabled"] = [] if rpc_only else ["hejo_app"]
     config["browser"] = {"use_real_profile": False}
     canary = secrets.token_hex(24)
     profiles = root / "probe/.hermes/profiles"
     profiles.mkdir(parents=True)
     profiles.parent.chmod(0o700)
     import shutil
-    shutil.copytree(root / "h/.hermes/plugins/hejo_app", profiles.parent / "plugins/hejo_app")
+    if not rpc_only:
+        shutil.copytree(root / "h/.hermes/plugins/hejo_app", profiles.parent / "plugins/hejo_app")
     # 공개 런처가 프로필 루트에서 찾는 이 시험의 설치 기록만 연결한다.
     (profiles.parent / "installs").symlink_to(root / "h/.hermes/installs", target_is_directory=True)
     config["gateway"] = {"multiplex_profiles": True}
@@ -328,7 +347,9 @@ def run(src, binary):
                 require(not source(call, manager)["installed"], "미설치")
             calls.append(call)
         print("PASS Vault 두 프로필 연결 및 관리자 미설치", flush=True)
-        probe_local(*calls, canary)
+        probe_local(*calls, canary, revisions=revisions)
+        if revisions:
+            print("PASS Vault expected_revision 수정·5195 충돌 거절·기존 항목 보존", flush=True)
         for name in ("alpha", "beta"):
             home = profiles / name
             require((home / "vault/vault.key").is_file() and not (home / "vault/vault.keyref").exists(), "키")
@@ -337,7 +358,8 @@ def run(src, binary):
         for manager in MANAGERS:
             probe_manager_lock(*calls, manager, canary)
             print(f"PASS Vault {manager} 대역 설정·해제·재잠금 및 격리", flush=True)
-        probe_plugin(server[2], canary)
+        if not rpc_only:
+            probe_plugin(server[2], canary, revisions=revisions)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -349,7 +371,8 @@ def run(src, binary):
 if __name__ == "__main__":
     try:
         binary = Path(sys.argv[2])
-        run(Path(sys.argv[1]).resolve(), binary.parent.resolve() / binary.name)
+        require(sys.argv[3:] in ([], ["--rpc-only"]), "인수")
+        run(Path(sys.argv[1]).resolve(), binary.parent.resolve() / binary.name, rpc_only=bool(sys.argv[3:]))
     except Exception as exc:
         # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
         import traceback

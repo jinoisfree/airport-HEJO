@@ -38,6 +38,50 @@ class VaultCompatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "거절"):
             probe.probe_local(rpc, rpc, "sample")
 
+    def test_revision_conflict_requires_5195_and_preserves_saved_row(self):
+        schema = {"type": "object"}
+        spec = {"params": [{"schema": schema}], "result": {"schema": schema}}
+        specs = {name: spec for name in probe.METHODS}
+
+        def gateway(item, fault):
+            ws = Mock()
+            rows = []
+
+            def respond(timeout):
+                req = json.loads(ws.send.call_args.args[0])
+                method, params = req["method"], req["params"]
+                frame = {"id": req["id"]}
+                if method == "vault.add":
+                    rows.append(dict(id=item, kind=params["kind"], backend="local", label=params["label"], revision=0))
+                    frame["result"] = {"id": item}
+                elif method == "vault.list":
+                    frame["result"] = {"items": rows}
+                elif method == "vault.remove":
+                    removed = params["id"] == item
+                    if removed:
+                        rows.clear()
+                    frame["result"] = {"removed": removed}
+                elif params["id"] != item or "secret" in params:
+                    frame["error"] = {"code": 5095}
+                else:
+                    self.assertEqual(params["expected_revision"], 0)
+                    if rows[0]["revision"] == 0:
+                        rows[0].update(label=params["label"], revision=1)
+                        frame["result"] = {"id": item}
+                    else:
+                        frame["error"] = {"code": 5095 if fault == "wrong-code" else 5195}
+                        if fault == "overwrite":
+                            rows[0].update(label=params["label"])
+                return json.dumps(frame)
+
+            ws.recv.side_effect = respond
+            return probe.checked_rpc(ws, {}, specs, "sample-canary")
+
+        probe.probe_local(gateway("a", None), gateway("b", None), "sample-canary", revisions=True)
+        for fault, reason in (("wrong-code", "거절"), ("overwrite", "항목 보존")):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, reason):
+                probe.probe_local(gateway("a", None), gateway("b", fault), "sample-canary", revisions=True)
+
     def test_rpc_refuses_secret_wrong_schema_and_unknown_method(self):
         ws = Mock()
         schema = {"type": "object", "additionalProperties": False}
@@ -60,7 +104,7 @@ class VaultCompatTests(unittest.TestCase):
         # 주입한 결함은 첫 직원의 해제 상태를 다른 직원에게도 복제한다.
         state = {"enabled": True, "unlocked": False}
 
-        def call(method, params=None, *, rejected=False):
+        def call(method, params=None, *, expected_error=None):
             if method == "vault.source.set":
                 state["enabled"] = params["enabled"]
                 return params
@@ -69,7 +113,7 @@ class VaultCompatTests(unittest.TestCase):
                                     for name in ("local", "onepassword", "bitwarden")]}
             if method == "vault.list":
                 return {"items": []}
-            if method == "vault.unlock" and not rejected:
+            if method == "vault.unlock" and expected_error is None:
                 state["unlocked"] = True
                 return {"name": "onepassword", "unlocked": True}
 

@@ -25,6 +25,12 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func conflictGuidance() {
+        let message = VaultCoordinator.message(VaultClientError.revisionConflict)
+        #expect(message.contains("저장하지 않았습니다"))
+        #expect(message.contains("다시 조회"))
+    }
+
     @Test func windowLifecycle() async throws {
         let transport = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

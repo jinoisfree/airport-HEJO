@@ -14,6 +14,12 @@ private struct VaultParams: Encodable {
     var name: String?
     var enabled: Bool?
     var password: String?
+    var expectedRevision: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case action, id, kind, label, origin, secret, name, enabled, password
+        case expectedRevision = "expected_revision"
+    }
 }
 
 private struct VaultRequest: Encodable {
@@ -51,7 +57,11 @@ extension PluginClient {
         profile: String, item: VaultItem, label: String?, origin: String?, secret: [String: String]?
     ) async throws {
         guard item.owner == profile, item.backend == "local" else { throw VaultClientError.invalidRequest }
-        let saved: SavedItem = try await vault(profile, "update", .init(id: item.id, label: label, origin: origin, secret: secret))
+        guard label != nil || origin != nil || secret != nil, (item.revision ?? 0) >= 0 else {
+            throw VaultClientError.invalidRequest
+        }
+        let saved: SavedItem = try await vault(profile, "update", .init(
+            id: item.id, label: label, origin: origin, secret: secret, expectedRevision: item.revision))
         guard saved.id == item.id else { throw VaultClientError.failed }
     }
 
@@ -130,6 +140,10 @@ extension PluginClient {
         case 404:
             let problem = try? JSONDecoder().decode([String: VaultProblem].self, from: response.body)
             throw problem?["error"]?.code == "profile_not_found" ? VaultClientError.unknownProfile : VaultClientError.unavailable
+        case 409 where body.action == "update" && body.params.expectedRevision != nil:
+            let problem = try? JSONDecoder().decode([String: VaultProblem].self, from: response.body)
+            guard problem?["error"]?.code == "vault_revision_conflict" else { throw VaultClientError.failed }
+            throw VaultClientError.revisionConflict
         case 503: throw VaultClientError.unavailable
         default: throw VaultClientError.failed
         }

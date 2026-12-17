@@ -63,6 +63,7 @@ final class VaultCoordinator {
 
     static func message(_ error: Error) -> String {
         switch error as? VaultClientError {
+        case .revisionConflict: "다른 곳에서 항목을 변경해 저장하지 않았습니다. 목록을 다시 조회한 뒤 수정해 주세요."
         case .unsafeConnection: "HTTPS 또는 직접 연결한 로컬 서버에서만 금고를 사용할 수 있습니다."
         case .unauthorized: "다시 로그인해 주세요."
         case .timedOut: "응답 시간이 지났습니다. 서버 작업은 계속될 수 있습니다."

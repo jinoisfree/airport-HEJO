@@ -17,7 +17,7 @@ class VaultService:
     def __init__(self):
         self._tickets = VaultTickets()
 
-    async def handle(self, svc, session: str, body: dict) -> dict:
+    async def handle(self, svc, session: str, body: dict, *, revisions: bool = False) -> dict:
         if not isinstance(session, str) or not session or not isinstance(body, dict):
             raise _invalid()
         profile, action, params = body.get("profile"), body.get("action"), body.get("params")
@@ -36,6 +36,7 @@ class VaultService:
         if not isinstance(action, str) or action not in vault_gateway.ACTIONS:
             raise _invalid()
 
+        executing = False
         try:
             # 발급 후 퇴사하거나 내부 역할로 바뀐 직원은 실행 직전 다시 걸러 낸다.
             await svc._known_profile(profile)
@@ -46,8 +47,9 @@ class VaultService:
                 # 스레드 풀에서 기다리는 동안에도 만료될 수 있다.
                 if not self._tickets.consume(ticket, session, profile, action):
                     raise _invalid()
-                return vault_gateway.execute(svc.runner.pool, profile, action, params)
+                return vault_gateway.execute(svc.runner.pool, profile, action, params, revisions=revisions)
 
+            executing = True
             return await asyncio.to_thread(execute_once)
         except errors.ApiError as exc:
             if exc.code == "profile_not_found":
@@ -58,6 +60,9 @@ class VaultService:
                 failure = _invalid()
             elif exc.code == "hermes_unavailable":
                 failure = errors.hermes_unavailable()
+            elif (executing and revisions and action == "update"
+                  and exc.status == 409 and exc.code == "vault_revision_conflict"):
+                failure = errors.ApiError(409, "vault_revision_conflict", "항목이 변경되었습니다. 목록을 다시 조회해 주세요.")
             else:
                 failure = errors.hermes_error()
         except HermesUnavailable:

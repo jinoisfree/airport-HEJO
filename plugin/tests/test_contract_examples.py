@@ -35,7 +35,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 284  # 기존 272건과 클로드 기억 12건
+EXPECTED_HTTP_EXAMPLES = 285  # 기존 284건과 금고 수정 충돌 1건
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -421,11 +421,15 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 request.state.session = object()
                 return await call_next(request)
 
-            env.fake.compat_report = Mock(return_value={"version": "1.0.2"})
+            conflict = name == "vault-update-conflict.json"
+            env.fake.compat_report = Mock(return_value={"version": "1.0.6" if conflict else "1.0.2"})
             env.fake.pool = Mock()
             env.fake.pool.call.return_value = {"sources": [
                 {"name": "local", "enabled": True, "installed": True, "unlocked": True}
             ]}
+            if conflict:
+                from hejo_app.hermes_gateway import RpcError
+                env.fake.pool.call.side_effect = RpcError("vault.update", 5195, None, "internal")
             if "ticket" in body:
                 issued = await env.request("POST", ex["path"], headers=req["headers"], body={
                     "action": "prepare", "profile": body["profile"], "params": {"action": body["action"]},

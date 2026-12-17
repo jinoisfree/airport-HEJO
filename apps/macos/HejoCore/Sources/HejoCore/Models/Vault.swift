@@ -5,17 +5,19 @@ public struct VaultItem: Decodable, Sendable, Hashable {
     public let kind: String
     public let label: String
     public let origin: String
+    public let revision: Int?
 
     // 서버 응답의 임의 필드로 직원 귀속을 바꿀 수 없도록 요청한 직원으로만 채운다.
     var owner: String?
-    private enum CodingKeys: String, CodingKey { case id, backend, kind, label, origin }
+    private enum CodingKeys: String, CodingKey { case id, backend, kind, label, origin, revision }
 
-    public init(id: String, backend: String, kind: String, label: String, origin: String) {
+    public init(id: String, backend: String, kind: String, label: String, origin: String, revision: Int? = nil) {
         self.id = id
         self.backend = backend
         self.kind = kind
         self.label = label
         self.origin = origin
+        self.revision = revision
     }
 }
 
@@ -35,5 +37,5 @@ public struct VaultSource: Decodable, Sendable, Hashable {
 
 /// 전송·디코딩 진단이나 서버 메시지는 비밀을 포함할 수 있어 보관하지 않는다.
 public enum VaultClientError: Error, Equatable, Sendable {
-    case invalidRequest, unavailable, unauthorized, unknownProfile, failed, timedOut, unsafeConnection
+    case revisionConflict, invalidRequest, unavailable, unauthorized, unknownProfile, failed, timedOut, unsafeConnection
 }

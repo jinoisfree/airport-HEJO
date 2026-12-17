@@ -12,6 +12,31 @@ LOCAL = "vault_123456abcdef"
 ITEM = dict(id=LOCAL, backend="local", kind="login", label="sample")
 
 
+@pytest.mark.parametrize("value", [None, True, -1, 1.5, "1", 2**63])
+def test_invalid_revision(value):
+    pool = Mock()
+    pool.call.return_value = {"items": [dict(ITEM, revision=value)]}
+    with pytest.raises(ApiError, match="hermes_error"):
+        gateway.execute(pool, "alpha", "list", {}, revisions=True)
+    for params in (dict(id=LOCAL, label="edited", expected_revision=value),
+                   dict(id=LOCAL, label="edited"), dict(id=LOCAL, expected_revision=1)):
+        with pytest.raises(ApiError, match="invalid_request"):
+            gateway.execute(pool, "alpha", "update", params, revisions=True)
+    pool.call.assert_called_once()
+
+
+def test_revision_only_for_local_and_supported_version():
+    pool = Mock()
+    external = dict(ITEM, backend="bitwarden", id="bw:item")
+    pool.call.return_value = {"items": [dict(ITEM, revision=0), dict(external, revision=2)]}
+    assert gateway.execute(pool, "alpha", "list", {}, revisions=True)["items"] == [
+        dict(ITEM, revision=0, origin=""), dict(external, origin="")]
+    with pytest.raises(ApiError, match="hermes_error"):
+        gateway.execute(pool, "alpha", "list", {})
+    with pytest.raises(ApiError, match="invalid_request"):
+        gateway.execute(pool, "alpha", "update", dict(id=LOCAL, expected_revision=0, label="x"))
+
+
 def test_profile_isolation():
     labels = {"alpha": "first", "beta": "second"}
 
