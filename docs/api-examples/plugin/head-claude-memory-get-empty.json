@@ -1,0 +1,16 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/claude-memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 0,
+    "folders": [],
+    "candidates": []
+  }
+}

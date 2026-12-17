@@ -1,0 +1,30 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/claude-memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "folders": [
+        {
+          "path": "relative",
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid",
+      "message": "기억 폴더를 확인해 주세요.",
+      "details": {
+        "field": "folders"
+      }
+    }
+  }
+}

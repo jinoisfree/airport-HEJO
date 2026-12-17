@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/claude-memory/items",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "cursor": "x"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_cursor",
+      "message": "커서를 해석할 수 없거나 이 목록의 커서가 아닙니다."
+    }
+  }
+}

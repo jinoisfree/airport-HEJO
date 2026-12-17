@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/claude-memory/discover",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "root": "/example/.claude"
+    }
+  },
+  "status": 200,
+  "response": {
+    "candidates": [
+      {
+        "path": "/example/.claude/projects/-Users-example-app/memory",
+        "label": "-Users-example-app",
+        "count": 1
+      }
+    ]
+  }
+}

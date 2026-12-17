@@ -1,0 +1,20 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/head/claude-memory/items/cm_2ddb48215e62",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "cm_2ddb48215e62",
+    "folder_id": "cf_f74aa30437a7",
+    "name": "보고 방식",
+    "description": "결론부터 쓰기",
+    "type": "feedback",
+    "modified_at": "2026-01-02T09:00:00Z",
+    "body": "요약을 먼저 작성합니다."
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "method": "PUT",
+  "path": "/api/plugins/hejo_app/head/claude-memory",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "revision": 0,
+      "folders": [
+        {
+          "path": "/example/.claude/projects/-Users-example-app/memory",
+          "enabled": true
+        }
+      ]
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 1,
+    "folders": [
+      {
+        "path": "/example/.claude/projects/-Users-example-app/memory",
+        "label": "-Users-example-app",
+        "count": 1,
+        "id": "cf_f74aa30437a7",
+        "enabled": true,
+        "state": "ok"
+      }
+    ],
+    "candidates": []
+  }
+}

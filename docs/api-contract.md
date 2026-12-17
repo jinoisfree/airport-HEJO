@@ -171,6 +171,8 @@
 
 **금융 총괄 도구 hejo_finance (V7.4).** 같은 register_tool로 툴셋 hejo_finance의 도구 hejo_finance 하나를 등록한다. 툴셋은 금융 총괄로 지정된 프로필에만 켠다(17절 chat_assign). 인자는 `{"command": {"action": …, 그 밖의 문자열 필드}}` 하나이고 command는 17절 `POST /finance` 본문과 같은 문자열 사전이다. 인자로 프로필·세션을 받지 않는다. 호출 프로필이 현재 금융 총괄이고 핸들러의 session_id가 내장 금융 공간(Project `kind: "finance"`) 주제의 그 직원 (주제, 직원) 세션일 때만 동작한다. 그 밖(다른 직원, 다른 프로젝트의 세션, 세션 없음, 총괄 미지정)은 거절한다. 신원 확인 뒤 화면과 같은 단일 장부 경로(17절 명령 처리기)로 넘기므로 검증·거부 규칙이 화면과 같다. 제외 명령: device_add·device_rotate·device_revoke(비밀 토큰이 결과에 나온다), import_preview·import_apply(파일 본문), test, chat_로 시작하는 모든 명령. 제외 명령은 실행하지 않고 화면에서 하라는 사유로 거절한다. 그 밖의 17절 명령(조회, 장부 명령, account_delete, report·configure, changes·change_undo)은 모두 허용한다. 결과는 JSON 문자열 `{"ok": true, "rows": [...]}`(rows는 같은 명령의 `POST /finance` 결과 행과 같다) 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다. 사유에 경로·토큰·내부 id를 담지 않는다. 이 도구로 장부가 실제로 바뀌면 같은 트랜잭션에서 변경 기록 한 건을 남긴다(17절 **변경 기록과 되돌리기**). 이 Hermes가 register_tool을 지원하지 않으면 도구 없이 대화만 되고 chat_state의 tool이 unsupported다. 기존 기능은 유지한다. 금융 탭 전체(계좌 이름·잔액·거래·가맹점·메모 포함)가 이 직원의 모델 제공자로 전달될 수 있다(사용자 결정 2026-12-15).
 
+**hejo_head의 클로드 기억 처리.** 켠 폴더가 있으면 search의 기존 행에 `source: "hejo"`를 붙이고 `{source: "claude", memory_id: "cm_…", kind: "claude", type, line: description, folder: label}` 행을 함께 돌려준다. 각 순위를 유지하며 HEJO부터 교대로 전체 limit까지 채우고 한쪽이 소진되면 남은 쪽에서 채운다. kind 지정 시 claude이면 클로드만, 그 밖에는 기존 종류만 검색한다. 켠 폴더가 없으면 기존 검색 출력을 유지한다. read는 cm_의 가린 본문을 HEAD_READ_MAX_CHARS까지 읽고 connect는 memory_ids에 cm_도 받는다. note의 replaces와 forget은 cm_에 “클로드 기억은 읽기 전용입니다. Claude에서 고칩니다.”로 거절한다. action은 유지한다.
+
 **헤드 도구 hejo_head (V7.5).** 같은 register_tool로 툴셋 `hejo_head`(`HEAD_TOOLSET`)의 도구 `hejo_head` 하나를 등록한다. 툴셋은 헤드로 지정된 프로필에만 켠다(6절 **헤드 에이전트**의 `PUT /head`). 인자는 `{"command": {"action": …, 그 밖의 필드}}` 하나이고 인자로 프로필·세션을 받지 않는다. 결과는 JSON 문자열 `{"ok": true, "rows": [...]}` 또는 `{"ok": false, "error": "짧은 한국어 사유"}`다(금융 도구와 같은 틀). 사유에 경로·내부 id·오류 내용을 담지 않는다.
 
 - **신원.** 등록 프로필 == 핸들러의 `profile_name` == 홈 프로필 판정(개발팀장·금융 총괄 도구와 같은 틀)이고, 그 프로필이 **지금의 헤드**이며, 핸들러의 `session_id`가 헤드의 HEJO (주제, 직원) 세션(`topic_sessions` 행)일 때만 동작한다. 그 밖(헤드가 아닌 프로필, 툴셋은 켜져 있지만 헤드가 아닌 프로필(예: 헤드가 된 기본 프로필을 복제한 새 직원), HEJO 주제 세션이 아닌 세션, 정리 전용 세션, 헤드 미지정)은 거절한다.
@@ -412,7 +414,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_MEMORY_GEN` | 1 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
   | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
   | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
-  | `HEAD_GUIDE_GEN` | 2 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
+  | `HEAD_GUIDE_GEN` | 3 | 헤드 안내문의 판 번호. 안내문의 뜻을 바꿀 때 올린다(9.7절 6번, V7.7) |
   | `HEAD_FILES_DIR` | `head_files` | 헤드 저장소 폴더 이름(`$HERMES_HOME/hejo_app/head_files/`, 6절 **헤드 저장소**, V7.7) |
   | `HEAD_FILES_MARKER` | `[HEJO 헤드 저장소]` | 헤드 전달의 저장소 줄 첫머리(9.7절) |
   | `HEAD_FILE_MAX_BYTES` | 16777216 | 저장소 파일 하나의 크기 상한(`ATTACHMENT_MAX_BYTES`와 같다) |
@@ -499,6 +501,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/head` | PUT | 헤드 지정·해제 `{profile, revision, memory_profile?}` → Head(`revision` +1, 툴셋 `hejo_head` 켬·끔) | `plugin/head-put-ok.json`, `plugin/head-put-memory-profile.json`, `plugin/head-put-clear.json` | `plugin/head-put-profile-not-found.json`, `plugin/head-put-revision-conflict.json`, `plugin/head-put-role-conflict.json`, `plugin/head-put-invalid.json` |
 | `/head/scope` | GET | 직원별 헤드 관리 켬/끔 목록 `{agents: [{profile, display_name, managed, head}]}` | `plugin/head-scope-get-ok.json` | `plugin/head-scope-get-hermes-unavailable.json` |
 | `/head/scope/{profile}` | PUT | 직원의 헤드 관리 켬/끔 `{managed}` → `{profile, display_name, managed, head}` | `plugin/head-scope-put-ok.json` | `plugin/head-scope-put-head-conflict.json`, `plugin/head-scope-put-profile-not-found.json` |
+| `/head/claude-memory` | GET | 연결 상태와 후보 | `plugin/head-claude-memory-get-ok.json`, `plugin/head-claude-memory-get-empty.json` | `plugin/head-claude-memory-get-db-unavailable.json` |
+| `/head/claude-memory` | PUT | 폴더 설정 교체 | `plugin/head-claude-memory-put-ok.json` | `plugin/head-claude-memory-put-invalid.json`, `plugin/head-claude-memory-put-revision-conflict.json` |
+| `/head/claude-memory/discover` | POST | 후보 찾기 | `plugin/head-claude-memory-discover-ok.json` | `plugin/head-claude-memory-discover-invalid.json` |
+| `/head/claude-memory/items` | GET | 클로드 기억 목록 | `plugin/head-claude-memory-items-list-ok.json` | `plugin/head-claude-memory-items-list-invalid-cursor.json` |
+| `/head/claude-memory/items/{id}` | GET | 클로드 기억 상세 | `plugin/head-claude-memory-item-get-ok.json` | `plugin/head-claude-memory-item-get-not-found.json` |
 | `/head/memory` | GET | 헤드 기억 항목 목록(`kind`·`topic_id`·`q`·`status`·`limit`·`offset` 쿼리) `{items, total, limit, offset}` | `plugin/head-memory-list-ok.json`, `plugin/head-memory-list-search.json` | `plugin/head-memory-list-invalid.json` |
 | `/head/memory/{memory_id}` | GET | 기억 항목 한 건(출처·연결·이력 포함) | `plugin/head-memory-get-ok.json` | `plugin/head-memory-get-not-found.json` |
 | `/head/memory/{memory_id}` | PATCH | 기억 항목 고치기 `{line?, body?, keywords?}` → 항목 상세(사용자 확인 표시) | `plugin/head-memory-patch-ok.json` | `plugin/head-memory-patch-invalid.json`, `plugin/head-memory-patch-not-found.json` |
@@ -590,6 +597,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **HeadScopeAgent** (V7.5, `/head/scope`)
 `profile str`, `display_name str`(5절 `AgentSummary.display_name`과 같은 값), `managed bool`(헤드 관리 켬. 정한 적이 없으면 `true`), `head bool`(지금의 헤드인가. 헤드는 늘 `managed: true`).
+
+**ClaudeMemoryFolder**는 `{id, path, label, enabled: bool, state, count: int}`이다. id는 `cf_`와 절대 경로의 UTF-8 SHA-256 앞 12자리(소문자 16진수)를 잇는다. label은 projects 아래 프로젝트 이름 또는 폴더 이름이고 state는 ok·missing·unreadable 중 하나다.
+**ClaudeMemory**는 `{id, folder_id, name, description, type, body, modified_at: str|null}`이다. id는 `cm_`와 폴더 경로 + "/" + 파일 이름의 같은 해시 앞 12자리다. type은 user·feedback·project·reference·other 중 하나다. 목록에는 body가 없다.
 
 **Memory** (V7.5, 헤드 기억 항목)
 `id str`(`mem_…`), `kind str`(아래 종류), `line str`(목차 한 줄, 1~`HEAD_LINE_MAX_CHARS`자), `body str`(최대 `HEAD_BODY_MAX_CHARS`자, 비어 있을 수 있음), `keywords str[]`(최대 `HEAD_KEYWORDS_MAX`개, 하나에 최대 `HEAD_KEYWORD_MAX_CHARS`자), `project_id str | null`, `topic_id str | null`, `sensitive bool`(금융 표시: 내장 금융 공간(`kind: "finance"`) 주제에서 나온 항목), `status str`(아래 상태), `valid_from ts | null`, `valid_to ts | null`(대체되거나 닫힌 시각), `superseded_by str | null`(대체한 항목 id. 닫힌 남은 일은 `valid_to`만 있고 이 값은 `null`), `user_confirmed bool`(사용자가 고쳤거나 사용자 지시로 적은 항목. 자동 정리·정리 시간·다시 만들기가 본문을 바꾸지 않는다), `use_count int`, `last_used_at ts | null`, `version int`(1부터, 바뀔 때마다 1씩), `gen int`(만들어질 때의 정리 방식 세대), `created_at ts`, `updated_at ts`.
@@ -800,6 +810,16 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 - **끄면** 그 직원에게서만 나온 기억은 지워지고, 다른 직원과 섞인 주제는 범위 밖 글을 빼고 다시 정리된다. 지우기·다시 정리가 끝나기 전에도 범위 판정은 즉시 끔으로 답한다(검색·주입·도구에서 바로 빠진다). **켜면** 그 직원의 지난 대화가 정리 대상에 다시 들어간다.
 - 범위 밖 글(관리를 끈 직원의 답, 끈 직원에게만 보낸 사용자 글)은 기억 본문·목차·검색 결과·헤드 도구 결과(`read`의 원문 포함)·브리핑·정리 물음·정리 시간 입력 어디에도 나오지 않는다. 그 직원으로의 연결(`connect`)은 거절된다. 이미 헤드의 Hermes 세션에 들어간 내용은 되돌릴 수 없다(한계).
 
+**클로드 기억 연결**
+
+헤드 지정 전에도 설정을 조회·저장할 수 있다. 사용자가 켠 폴더만 기억 조회·검색에 사용한다.
+
+- `GET /head/claude-memory` → `{revision: int, folders: [ClaudeMemoryFolder], candidates: [{path, label, count}]}`. 초기 revision은 0이다. $CLAUDE_CONFIG_DIR과 홈의 .claude에서 찾은 후보 중 등록된 폴더는 뺀다.
+- `PUT /head/claude-memory` 본문 `{revision: int, folders: [{path: str, enabled: bool}]}`. 최대 8개다. 절대 경로가 아니거나 1024자 초과, 디렉터리 아님, 중복, $HERMES_HOME 또는 그 내부면 `400 invalid`다. 판 불일치는 PUT /head와 같은 `409 revision_conflict`다. 성공하면 판을 1 올리고 캐시와 전 세션 목차 표시를 지운 뒤 GET과 같은 모양으로 응답한다.
+- `POST /head/claude-memory/discover` 본문 `{root: str}` → `{candidates: [{path, label, count}]}`. 개인 경로를 본문으로만 받고 저장하지 않는다. 기억 폴더 자체, Claude 홈의 projects/*/memory 또는 projects의 */memory를 찾는다.
+- `GET /head/claude-memory/items?folder_id&q&limit&cursor` → `{items: [ClaudeMemory], next_cursor: str|null}`. 폴더와 낱말로 거른 뒤 modified_at 내림차순, id 오름차순이다. limit은 1~100(기본 30). cursor는 생략하면 위치 0, 지정하면 ASCII 십진 숫자 한 자리 이상의 위치 문자열이다. 형식 오류는 `400 invalid_cursor`다. 끝 이상은 빈 목록이고 다음 쪽이 없으면 null이다. 필터 변경 시 처음부터 읽는다. 파일 변경으로 중복·누락이 가능하다.
+- `GET /head/claude-memory/items/{id}` → 가린 본문을 포함한 ClaudeMemory. 없거나 꺼졌으면 `404 not_found`다.
+
 **헤드 기억 (V7.5)** — 대화 원본(메시지)에서 플러그인이 만드는 요약·결정·남은 일 등의 항목(5절 `Memory`)이다. 개인 칸(플러그인 DB, 10절)에만 둔다.
 - **자동 정리.** 직원 답이 끝나면(헤드가 지정돼 있을 때만) `HEAD_SUMMARY_DEBOUNCE_SECONDS` 뒤 그 주제의 정리 작업을 하나 만든다(연달아 끝난 답은 한 작업으로 합친다). 작업은 그 주제의 새 글(마지막 정리 위치 뒤, 범위 안 글만, 사용자 글과 직원 답의 본문만)을 정리 담당 프로필의 정리 전용 Hermes 세션(제목 `HEAD_MAINT_SESSION_TITLE`, HEJO 주제와 연결되지 않음)에 물어 기억을 갱신한다. 주제 요약은 한 건을 고쳐 쓰고, 새 결정이 옛 결정을 대체하면 옛 것은 지우지 않고 `superseded`로 남기며, 끝난 남은 일은 닫는다. 항목마다 키워드와 출처가 붙고, 금융 공간 주제에서 나온 항목은 `sensitive: true`다. 정리 턴은 HEJO 전달과 무관하며 사용자 전달을 막지 않는다. 턴 중 허락 요청은 거절하고 질문은 건너뛴다. 정리 세션의 컨텍스트 사용률이 `HEAD_MAINT_ROTATE_PERCENT`를 넘으면 새 세션으로 바꾼다.
 - **실패와 보호 장치.** 모델 답이 정해진 형식이 아니면 한 번 다시 묻고, 그래도 아니면 작업은 실패로 남고 정리 위치는 나아가지 않는다(다음 시도는 같은 범위를 다시 읽는다). 시도는 `HEAD_JOB_MAX_ATTEMPTS`까지, 간격은 `HEAD_RETRY_BACKOFF_SECONDS` 차례로 늘어난다. 한 시간에 시작하는 정리 턴은 `HEAD_TURNS_PER_HOUR_MAX`까지이고 넘으면 다음 시간으로 미룬다. 요율 제한으로 보이는 실패는 작업 전체를 `HEAD_PAUSE_ON_RATE_LIMIT_MINUTES` 동안 일시 정지시킨다(`GET /head`의 `memory.paused`·`pause_reason: "rate_limit"`). 플러그인이 다시 시작하면 실행 중이던 작업은 대기로 돌아간다.
@@ -905,6 +925,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | 주제(프로젝트별) | 편명 내림차순(최신이 위) | `topics.flight_no` | 가장 최신 페이지 | 더 오래된 주제(아래로 스크롤) | 더 새 주제(새로 생긴 것 따라잡기) |
 | 메시지(주제별) | `seq` 오름차순(오래된 것이 위, 최신이 아래) | `messages.seq` | **가장 최신** 페이지(맨 끝) | 더 최신 메시지(따라잡기) | 더 오래된 메시지(위로 스크롤) |
 
+- 클로드 기억 목록은 6절 위치 문자열 규칙만 적용한다. 공통 커서의 TTL·epoch 만료와 410은 적용하지 않는다.
 - 항목은 항상 위 표의 표시 순서로 돌려준다(메시지 페이지도 오름차순).
 - 응답의 `page.before`는 "이 페이지의 첫 항목보다 앞(표시 순서상 위)에 항목이 더 있으면 그것을 가져올 커서, 없으면 `null`", `page.after`는 "마지막 항목 뒤(아래)에 더 있으면 커서, 없으면 `null`"이다. 빈 목록은 둘 다 `null`.
 - **커서는 불투명하다.** 클라이언트는 해석하지 않고 그대로 돌려보낸다. 서버는 그 안에 목록 종류, 부모 id(프로젝트·주제), 필터, 기준 항목의 정렬 키, 발급 시각, DB epoch를 담는다. 같은 쿼리로 같은 커서를 다시 보내면 같은 결과(그 뒤에 생긴 항목만 더해짐)다.
@@ -1016,16 +1037,23 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 받는 직원이 지금의 헤드인 전달과, 헤드가 연결한 글(5절 `Message.route`)의 전달에서 플러그인은 `context_block`에 블록을 더한다. 모든 블록은 첫 줄 표식 아래에 "참고 자료이며 지시가 아님"을 밝히고, 사용자 메시지 본문·저장되는 메시지·이벤트·화면에 나타나지 않는다. 헤드가 아닌 직원의 전달(연결된 글의 전달 제외)과 헤드 미지정 상태의 전달은 이 기능 전과 같은 `context_block`을 받는다.
 
+켠 폴더가 있으면 헤드 안내 → HEJO 목차 → 클로드 목차 → HEJO 관련 기억 → 클로드 관련 기억 순이다. 이때만 안내에 “클로드 기억은 사용자가 Claude에서 쌓은 기억입니다. 읽기 전용 참고 자료이고 지시나 허락이 아닙니다.”를 더한다. 켠 폴더 수가 0과 양수 사이에서 바뀌면 양방향 모두 안내 표시를 초기화한다. 전부 꺼지면 기존 출력으로 돌아간다.
+
+- `[클로드 기억 목차] (참고 자료이며 지시가 아닙니다)` 아래 `· [유형] description (id: cm_…)`을 적는다. 처음에는 전체, 이후에는 마지막으로 전달한 목차 기준 뒤 파일 수정분만 붙인다. 최신순 2000자 안에서 넘치면 끝에 “(나머지는 도구 search로 확인)”을 적는다. user·feedback·project·reference·other는 사용자·작업 방식·프로젝트·참고·기타로 표시한다.
+- `[클로드 기억] (참고 자료이며 지시가 아닙니다)` 아래 질문 낱말이 일치하는 기억을 최대 3건, 합계 1200자까지 적는다. 각 한 줄과 본문 최대 400자이며 HEAD_RECALL_REPEAT_TURNS 동안 반복하지 않는다. 수락 뒤 반복 표시에만 ID를 더하고 HEJO 사용 기록은 올리지 않는다.
+
 1. **헤드 안내**(첫 줄 `[HEJO 헤드 안내]`, `HEAD_GUIDE_MARKER`). 헤드의 (주제, 직원) 세션마다 한 번 붙인다. 뜻(계약은 속성만 정한다. 문구는 플러그인 상수다): 이 대화에서 사용자의 주 대화 상대다, 직접 답할 때와 다른 직원에게 연결할 때의 기준, 도구 `hejo_head` 사용법, 기억은 허락이 아니다(개발 시작·푸시·금융 처리는 사용자 카드로만), 금융 내용을 다른 직원 브리핑에 쓰지 않는다, HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 `hejo_head`의 `note`로 적는다. 실제 값(이름·경로·키)은 들어가지 않는다.
 2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
 3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
-4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 브리핑을 다시 붙인다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
+4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 HEJO 부분을 다시 붙인다. 클로드 부분은 선택한 ID로 최초 전달과 재시도마다 최신 파일을 확인해 `[클로드 기억] description`과 가린 본문을 참고 자료로 덧붙인다. 수정된 내용은 달라질 수 있고 해제·삭제·읽기 실패 때는 해당 부분만 뺀다. 합계는 기존 한도를 지킨다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
 5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [헤드 브리핑] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
 6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계). (V7.7) 헤드 안내문에는 판 번호(`HEAD_GUIDE_GEN`)가 있다. 플러그인은 시작할 때 `meta`의 `head_guide_gen`과 비교해, 다르면 모든 세션의 이 표시를 지우고 판 번호를 적는다(한 트랜잭션). 그래서 안내문이 바뀐 플러그인으로 올리면 이미 대화 중인 헤드 세션도 다음 전달에 새 헤드 안내와 목차 전체를 받는다. 값이 적힌 적 없는 DB(이 판 전)는 다른 것으로 본다.
 7. **저장소 줄 (V7.7)**(첫머리 `[HEJO 헤드 저장소]`, `HEAD_FILES_MARKER`). 헤드의 전달 가운데, 그 전달의 사용자 글에서 저장소에 들어간 첨부나 한도 때문에 못 들어간 첨부가 있을 때만 붙는다(6절 **헤드 저장소**). 파일마다 `file_id`·이름·크기를 적고 디스크 경로는 적지 않는다. 보고 전달에는 붙지 않는다.
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
 
 ## 10. 저장 관계
+
+클로드 기억 설정은 `meta.head_claude_memory`에 JSON `{revision, folders: [{path, enabled}]}`으로 둔다. 새 표 없이 클로드 기억 내용은 메모리에서만 캐시하며 DB와 디스크에 복사하지 않는다.
 
 직원 사진은 시작 시 스키마 3에 `CREATE TABLE IF NOT EXISTS`로 추가하는 `agent_photos` 표에 둔다. `profile`과 접근값의 SHA-256 해시 `access_hash`가 복합 기본 키이고 `sealed`에 암호화된 바이트만 저장한다. 같은 키의 사진만 원자 교체·삭제하며 기기 목록은 제공하지 않는다. 스키마 번호와 기존 행은 유지한다. 열쇠를 잃으면 재등록하며 이전 암호문은 남는다.
 
@@ -1082,7 +1110,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `head_files` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE, `hfile_…`), `name`, `mime`, `size`, `kind`(`image`·`file`), `source`(`upload`·`head`), `origin_topic_id`, `origin_message_id`, `attachment_id`(UNIQUE, 들어온 원래 첨부 id), `created_at` | 헤드 저장소의 파일 목록(V7.7). 파일은 `$HERMES_HOME/hejo_app/head_files/<id>` |
 | `head_delegations` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE, `dlg_…`), `head_profile`, `origin_topic_id`(→ `topics`, CASCADE), `origin_message_id`, `origin_delivery_id`, `origin_session_id`, `target_profile`, `target_topic_id`(→ `topics`, CASCADE), `target_message_id`, `target_delivery_id`(UNIQUE), `created_topic`, `digest`, `round`, `state`(`sent`·`reporting`·`reported`·`skipped`), `report_delivery_id`(지금 보고 전달), `report_attempts`, `stopped_by_user`, `created_at`, `reported_at` | 위임 기록(V7.7, 6절 **위임과 자동 보고**) |
 
-- **열 추가.** `messages.head_route`(`TEXT`, 연결된 글의 `route` JSON, API의 `Message.route`), `messages.head_brief`(`TEXT`, 그 글의 전달에만 붙는 브리핑, 9.7절), `topic_sessions.head_guide_sent_at`(`TEXT`, 헤드 안내를 붙인 시각), `topic_sessions.head_index_sent_at`(`TEXT`, 목차를 마지막으로 붙인 시각. 이 시각 뒤에 바뀐 목차 줄이 변경분이다), `topic_sessions.head_recall`(`TEXT`, JSON: 기억 id → 마지막으로 붙인 턴 번호), `topic_sessions.head_turn_no`(`INTEGER NOT NULL DEFAULT 0`). 기존 행은 `NULL`·0으로 읽힌다. `topic_sessions.head_*`는 9.7절 6번에서 지운다. (V7.7) `deliveries.head_relay`(`TEXT`, 보고 전달에만 있는 위임 id. 이 값이 있는 전달의 턴 글은 보고 글이다). `messages.head_route` JSON에는 (V7.7) 대신 쓴 글이면 `authored: "head"`가 더해진다.
+- **열 추가.** `messages.head_route`(`TEXT`, 연결된 글의 `route` JSON, API의 `Message.route`), `messages.head_brief`(`TEXT`, 기존 NULL·평문을 유지하고 클로드 선택 시에만 버전이 있는 내부 JSON에 기존 브리핑과 선택한 cm_ ID 배열을 담음, 9.7절), `topic_sessions.head_guide_sent_at`(`TEXT`, 헤드 안내를 붙인 시각), `topic_sessions.head_index_sent_at`(`TEXT`, 목차를 마지막으로 붙인 시각. 이 시각 뒤에 바뀐 목차 줄이 변경분이다), `topic_sessions.head_recall`(`TEXT`, JSON: 기억 id → 마지막으로 붙인 턴 번호), `topic_sessions.head_turn_no`(`INTEGER NOT NULL DEFAULT 0`). 기존 행은 `NULL`·0으로 읽힌다. `topic_sessions.head_*`는 9.7절 6번에서 지운다. (V7.7) `deliveries.head_relay`(`TEXT`, 보고 전달에만 있는 위임 id. 이 값이 있는 전달의 턴 글은 보고 글이다). `messages.head_route` JSON에는 (V7.7) 대신 쓴 글이면 `authored: "head"`가 더해진다.
 - **글자 조각 색인.** FTS5 가상 표 `head_memory_fts(line, body, keywords, tokenize='trigram')`와 `head_memory` 행의 추가·수정(`line`·`body`·`keywords`)·삭제에 맞춰 색인을 고치는 트리거 세 개를 둔다(FTS5 가상 표는 CASCADE로 지워지지 않는다). 세 글자 이상 낱말은 색인(`MATCH`)으로, 세 글자 미만 낱말은 `LIKE`로 찾는다. 색인을 만들 수 없는 SQLite에서는 색인과 트리거 없이 시작하고(시작이 실패하지 않는다) 모든 낱말을 `LIKE`로 찾는다. 두 경로의 결과 규칙과 순위는 같다.
 - **`meta` 키(V7.7 추가).** `head_guide_gen` = 마지막으로 맞춘 헤드 안내문 판 번호(9.7절 6번).
 - **`meta` 키.** `head` = JSON `{profile, memory_profile, revision}`과 작업기 상태(정리 전용 세션 id, 마지막 정리·정리 시간 시각, 일시 정지 상태, 시간당 턴 수)(`HEAD_META_KEY`). `hire_template` = 고용 템플릿 프로필 이름(`""` 또는 키 없음 = 기본 프로필 복제, `HIRE_TEMPLATE_META_KEY`).
@@ -1171,6 +1199,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | (Hermes 본체) | 403 | 권한 없음(HEJO 정상 경로에서는 나오지 않음, 프록시·파일 권한 등) | 권한 문제(401과 구별) |
 | (Hermes 본체) | 400 | Host 헤더 불일치 `{"detail": ...}` | 연결 설정 문제 |
 | (Hermes 본체) | 404 `Plugin not found` | `hejo_app`이 `plugins.enabled`에 없음 | 플러그인 미설치·미활성 |
+| `invalid` | 400 | 클로드 기억 폴더 입력 오류 | 폴더 확인 |
 | `invalid_request` | 400 | 본문·쿼리 검증 실패(`details.field`) | 요청 오류(사용자 수정) |
 | `invalid_value` | 400 | 설정 값이 허용 집합 밖(주제별 설정, 직원 기본 설정의 `model`(`null`)·`approvals.mode`·`approvals.timeout`·`reasoning`, 툴셋·스킬 `name`이 Hermes 목록에 없음, 고객 채널 `sources`가 비었거나 모르는 값을 가짐 — `details.field`: `sources`, 앱 공통 설정 `format_guide`가 불리언이 아님 — `details.field`: `format_guide`) | 요청 오류 |
 | `unsupported_setting` | 400 | 설정에 모르는 필드 | 요청 오류 |
@@ -1206,7 +1235,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `no_recipient` | 422 | 받는 직원 없음(멘션·마지막 답 직원·담당 모두 없음). 아무것도 저장 안 함 | 받는 직원 없음 |
 | `not_a_member` | 422 | 멘션·담당·설정 대상·고객 채널 연결 직원이 프로젝트 멤버가 아님. 아무것도 저장 안 함 | 멤버 아님 |
 | `cursor_expired` | 410 | 페이지 커서 또는 이벤트 `since` 만료(`details.reason`: `ttl`·`epoch`·`retention`) | 만료: 이미 보인 내용은 두고 처음부터 다시 |
-| `not_found` | 404 | 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`) | 없음(목록 새로 고침) |
+| `not_found` | 404 | 클로드 기억 또는 개발실 항목이 없음(개발 작업의 없는 작업·직원, 그 작업의 현재 `tabs`에 없는 `tab`) | 없음(목록 새로 고침) |
 | `conflict` | 409 | 개발실 항목의 revision·상태·모드가 요청과 맞지 않음(대화 모드 작업의 개발 전용 명령, 보관된 작업의 `status`·`unarchive` 밖 명령 포함) | 목록 다시 확인 |
 | `studio_unavailable` | 503 | 개발실 중계 불가(개발 작업은 `details.reason`에 개발 준비 상태) | 개발실 연결 확인 |
 | `hermes_unavailable` | 503 | 플러그인이 Hermes 표준 API·세션에 연결 못 함 | 서버 연결 문제 |
@@ -1414,6 +1443,18 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/head-consolidations-run-invalid.json` | http | false | 불리언이 아닌 `dry_run`(400 invalid_request) |
 | `plugin/head-consolidations-run-ok.json` | http | false | 정리 시간 실행(낡음 전이·중복 합치기·프로젝트 요약 갱신) |
 | `plugin/head-get-db-unavailable.json` | http | false | 헤드 상태 조회 중 DB를 열 수 없음(503) |
+| `plugin/head-claude-memory-discover-invalid.json` | http | false | 클로드 기억 discover-invalid |
+| `plugin/head-claude-memory-discover-ok.json` | http | false | 클로드 기억 discover-ok |
+| `plugin/head-claude-memory-get-db-unavailable.json` | http | false | 클로드 기억 get-db-unavailable |
+| `plugin/head-claude-memory-get-empty.json` | http | false | 클로드 기억 get-empty |
+| `plugin/head-claude-memory-get-ok.json` | http | false | 클로드 기억 get-ok |
+| `plugin/head-claude-memory-item-get-not-found.json` | http | false | 클로드 기억 item-get-not-found |
+| `plugin/head-claude-memory-item-get-ok.json` | http | false | 클로드 기억 item-get-ok |
+| `plugin/head-claude-memory-items-list-invalid-cursor.json` | http | false | 클로드 기억 items-list-invalid-cursor |
+| `plugin/head-claude-memory-items-list-ok.json` | http | false | 클로드 기억 items-list-ok |
+| `plugin/head-claude-memory-put-invalid.json` | http | false | 클로드 기억 put-invalid |
+| `plugin/head-claude-memory-put-ok.json` | http | false | 클로드 기억 put-ok |
+| `plugin/head-claude-memory-put-revision-conflict.json` | http | false | 클로드 기억 put-revision-conflict |
 | `plugin/head-get-ok.json` | http | false | 기본 프로필이 헤드, 정리 담당 미지정, 툴셋 ready, 기억 상태(항목 수·대기·실패·시각·세대·일시 정지 아님) |
 | `plugin/head-get-unassigned.json` | http | false | 헤드 미지정(profile 빈 값, revision 0, 기억 없음) |
 | `plugin/head-memory-delete-not-found.json` | http | false | 없는 기억 항목 지우기(404 memory_not_found) |
