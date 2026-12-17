@@ -104,6 +104,13 @@ def test_guide_text_explains_delegation_flow():
     assert "http" not in GUIDE_TEXT and "$HERMES_HOME" not in GUIDE_TEXT
 
 
+def test_mail_delegation_guide(world):
+    guide = world["rc"].plan(_flags(world), "회사 메일을 확인해 줘").block
+    assert "메일 읽기와 발송은 hejo_head의 connect로 담당 직원에게 위임합니다" in guide
+    assert "터미널에서 hermes -q 또는 --profile을 사용한 단발 실행으로 위임하지 않습니다" in guide
+    assert "발송 요청마다 사용자의 화면 승인을 기다립니다" in guide
+
+
 def test_first_plan_has_guide_index_recall_in_order(world):
     w = world
     w["search"].ids = [w["m"]["dec"].id]

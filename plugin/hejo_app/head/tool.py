@@ -26,6 +26,7 @@ from ..constants import (
     HEAD_TOOLSET,
 )
 from ..routing import flight_code
+from .recall import MAIL_DELEGATION_GUIDE
 from .types import (
     CURRENT_STATUSES,
     KIND_DECISION,
@@ -63,6 +64,7 @@ TOOL_SCHEMA = {
         "그 직원 주제에 지시문이 글로 가고 '헤드가 대신 쓴 글'로 표시됩니다. 안 주면 사용자 원문 그대로 갑니다. file_ids는 헤드 "
         "저장소 파일을 그 직원 주제의 첨부로 함께 보냅니다. memory_ids는 브리핑으로 붙일 기억, note는 짧은 헤드 메모입니다. "
         "넘긴 일의 결과는 직원 답이 끝나면 [HEJO 위임 결과] 글로 자동으로 돌아옵니다. "
+        f"{MAIL_DELEGATION_GUIDE} "
         "files {}: 헤드 저장소 파일 목록(최근 것부터). "
         "file_save {path, name?}: 헤드가 만든 파일(절대 경로)을 저장소에 넣고 file_id를 받습니다. "
         "file_delete {file_id}: 저장소 파일을 지웁니다. "

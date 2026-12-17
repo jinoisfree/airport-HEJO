@@ -180,6 +180,13 @@ def test_schema_is_one_command_object():
     assert refuse("사유") == '{"ok":false,"error":"사유"}'
 
 
+def test_connect_mail_guidance():
+    description = TOOL_SCHEMA["description"]
+    assert "메일 읽기와 발송은 hejo_head의 connect로 담당 직원에게 위임합니다" in description
+    assert "터미널에서 hermes -q 또는 --profile을 사용한 단발 실행으로 위임하지 않습니다" in description
+    assert "발송 요청마다 사용자의 화면 승인을 기다립니다" in description
+
+
 # -- make_handler 신원 대조 ---------------------------------------------------------------------------------------------
 def test_make_handler_checks_registered_profile_and_session():
     calls = []
