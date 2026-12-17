@@ -379,15 +379,10 @@ struct MessageRow: View {
                     .bubbleWidth(.bubble)
             }
 
-            // 진행 중이면 작업 줄(H4), 끝났으면 접힌 사용 목록(H5). 폭은 말풍선과 같은 최대 폭(BubbleMetrics).
+            // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
-                if message.state == .streaming {
-                    WorkLine(
-                        message: message, name: name, stopRequested: model.isStopRequested(profile),
-                        preferences: model.chatPreferences)
-                } else {
-                    ActivityListView(message: message, model: model)
-                }
+                FlightProgressView(message: message, name: name, model: model)
+                    .id(message.id)
                 recoveryButtons
             }
             .bubbleWidth(.bubble)

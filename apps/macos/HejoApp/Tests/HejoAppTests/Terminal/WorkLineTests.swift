@@ -201,12 +201,8 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         #expect(!source.contains("AvatarView"))
     }
 
-    // T-B2 (AC-06): 현재 줄 글은 위에 줄이 있으면 지나간 단계 글과 같은 자리(20), 없으면 0에서 시작한다.
-    @Test func b2_currentLineIndentFollowsRowsAbove() throws {
-        #expect(WorkLineMetrics.stepIndent == 20)
-        #expect(WorkLineMetrics.currentIndent(hasRowsAbove: true) == 20)
-        #expect(WorkLineMetrics.currentIndent(hasRowsAbove: false) == 0)
-
+    // 번호판 다음의 실행·종료 글은 4 + 36 + 8pt에 맞추고, 활동이 없거나 끈 경우 왼쪽에서 시작한다.
+    @Test func b2_gateRowsAlignWhileIdleAndOffStayFlush() throws {
         // (가) 활동이 없는 streaming 메시지: 한 줄, 들여쓰기 0.
         let (detailed, c1) = preferences(.detailed); defer { c1() }
         let (off, c2) = preferences(.off); defer { c2() }
@@ -217,7 +213,7 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
         let idleX = try #require(idleShot.leftmostInkX(), "활동 없는 작업 줄에 글 화소가 있다")
         #expect((3...8).contains(idleX), "활동 없음: 가장 왼쪽 글 화소 x \(idleX)")
 
-        // (나) 활동 5개 + 자세히: 이전 1단계 + 지나간 3단계 + 현재 줄. 맨 아래 10pt 띠가 현재 줄.
+        // (나) 활동 5개 + 자세히: 이전 1단계 + 지나간 3단계 + 현재 줄. 활주로와 번호판은 글 측정에서 제외한다.
         let activities = [
             step("a1", name: "tool_1", second: 1), step("a2", name: "tool_2", second: 3),
             step("a3", name: "tool_3", state: .failed, second: 5), step("a4", name: "tool_4", second: 7),
@@ -227,9 +223,12 @@ private func preferences(_ mode: ToolDisplayMode) -> (ChatPreferences, () -> Voi
             id: "m", topicID: "t", seq: 1, authorKind: .agent, authorProfile: "atlas", text: "", state: .streaming,
             createdAt: "2026-01-01T00:00:00Z", activities: activities)
         let fullShot = try #require(WorkLinePixels.capture(WorkLine(message: busy, name: "Atlas", stopRequested: false, preferences: detailed)))
-        let bandTop = fullShot.heightPoints - 10
-        let fullX = try #require(fullShot.leftmostInkX(fromY: bandTop), "현재 줄 띠에 글 화소가 있다")
-        #expect((22...28).contains(fullX), "자세히: 현재 줄의 가장 왼쪽 글 화소 x \(fullX)")
+        // 하단 활주로 26pt, 간격 5pt, 각 번호판 25pt.
+        for index in 0..<4 {
+            let rowBottom = fullShot.heightPoints - 31 - 30 * index
+            let x = try #require(fullShot.leftmostInkX(fromY: rowBottom - 24, untilY: rowBottom, fromX: 43))
+            #expect((47...51).contains(x), "아래에서 \(index + 1)번째 행 글 시작점 \(x)")
+        }
 
         // (다) 같은 활동 + 끔: 지나간 단계가 없어 들여쓰지 않는다.
         let offShot = try #require(WorkLinePixels.capture(WorkLine(message: busy, name: "Atlas", stopRequested: false, preferences: off)))
@@ -271,11 +270,13 @@ private struct WorkLinePixels {
     }
 
     /// `fromY`(점) 아래 띠에서 글 화소가 있는 가장 왼쪽 x(점). 없으면 nil.
-    func leftmostInkX(fromY: Int = 0) -> Int? {
+    func leftmostInkX(fromY: Int = 0, untilY: Int? = nil, fromX: Int = 0) -> Int? {
         let startRow = max(0, Int((CGFloat(fromY) * scale).rounded(.down)))
         var best: Int?
-        for py in startRow..<rep.pixelsHigh {
-            for px in 0..<rep.pixelsWide {
+        let end = min(rep.pixelsHigh, Int(CGFloat(untilY ?? heightPoints) * scale))
+        guard startRow < end else { return nil }
+        for py in startRow..<end {
+            for px in Int(CGFloat(fromX) * scale)..<rep.pixelsWide {
                 if let best, px >= best { break }
                 guard let level = brightness(px: px, py: py), abs(level - background) >= 30 else { continue }
                 best = px

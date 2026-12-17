@@ -161,7 +161,9 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
         }
         let activity = try SourceFiles.terminalView("ActivityViews.swift")
         let chat = try SourceFiles.terminalView("ChatView.swift")
-        for source in [activity, chat] {
+        let gate = try SourceFiles.terminalView("FlightGate.swift")
+        let runway = try SourceFiles.terminalView("FlightRunway.swift")
+        for source in [activity, chat, gate, runway] {
             #expect(!source.contains("workline.stop"))
             #expect(!source.contains("stop.fill"))
             #expect(!source.contains(".stopAgent"))

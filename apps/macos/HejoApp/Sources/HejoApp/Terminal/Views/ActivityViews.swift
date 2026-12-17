@@ -2,89 +2,162 @@
 import HejoCore
 import SwiftUI
 
-/// 진행 중인 직원 답 아래 작업 줄(H4): 끝난 도구·스킬 단계(최근 3개까지, 흐린 글) 위에 쌓이고, 맨 아래 현재 단계 한 줄
-/// (현재 글 · 경과 초. 직원 그림은 두지 않는다). 위에 지나간 단계나 '이전 N단계' 줄이 있으면 현재 글도 그 글과 같은 자리(20pt)에서
-/// 시작하고, 없으면 들여쓰지 않는다(`WorkLineMetrics.currentIndent`). 보여 주기만 하고 **중지 버튼은 없다**(10단계 사용자 요청). 중지는 입력창 보내기 자리의 정지(I4)로만 한다.
-/// 현재 글은 반짝이고 '동작 줄이기'에서는 멈춘다. 중지를 요청하면(I4) '중지를 요청했어요'로 바뀐다.
-/// 글은 설정 창의 도구·스킬 표시(S15: 자세히·요약·끔)를 따른다. 끔이면 지나간 단계 없이 진행 안내만 보인다.
+/// H4와 H5 사이에서 같은 활동 행을 유지한다. 과거 답에는 시계를 만들지 않는다.
+struct FlightProgressView: View {
+    let message: Message
+    let name: String
+    let model: TerminalModel
+    var clock: Date?
+    @EffectiveReduceMotion private var reduceMotion
+    @Local private var live = false
+    @Local private var finishedAt: Date? = nil
+
+    var body: some View {
+        let preferences = model.chatPreferences
+        let animate = !reduceMotion && preferences.toolDisplay != .off
+        let streaming = message.state == .streaming
+        Group {
+            if streaming || (live && message.state == .completed && animate) {
+                WorkLine(
+                    message: message, name: name, stopRequested: streaming && model.isStopRequested(message.authorProfile ?? ""),
+                    preferences: preferences, finishedAt: finishedAt, clock: clock,
+                    onDepartureEnd: reset)
+            } else {
+                ActivityListView(message: message, model: model)
+            }
+        }
+        .onChange(of: message.state, initial: true) {
+            if streaming {
+                live = true
+                finishedAt = nil
+            } else if live && message.state == .completed && animate {
+                finishedAt = clock ?? .now
+            } else {
+                reset()
+            }
+        }
+        .onChange(of: animate) { if !animate && !streaming { reset() } }
+        .onDisappear(perform: reset)
+    }
+
+    private func reset() {
+        live = false
+        finishedAt = nil
+    }
+}
+
+/// H4. 활동 id별 번호판과 한글 설명, 하단 활주로. 중지는 입력창 I4에서만 한다.
 struct WorkLine: View {
     let message: Message
     let name: String
     let stopRequested: Bool
     var preferences = ChatPreferences()
+    var finishedAt: Date?
+    var clock: Date?
+    var onDepartureEnd: () -> Void = {}
     @Environment(\.palette) private var palette
     @EffectiveReduceMotion private var reduceMotion
+    @Local private var expanded = true
+    @Local private var appeared = Date.now
 
     var body: some View {
-        let steps = preferences.workSteps(activities: message.activities)
-        VStack(alignment: .leading, spacing: 3) {
-            if let earlier = steps.earlierText {
-                Text(earlier)
-                    .font(.system(size: 10)).foregroundStyle(palette.cardSubtle.opacity(0.8))
-                    .padding(.leading, WorkLineMetrics.stepIndent)
-                    .accessibilityIdentifier("workline.earlier")
-            }
-            ForEach(steps.steps) { step in stepRow(step) }
-            let indent = WorkLineMetrics.currentIndent(hasRowsAbove: steps.earlierText != nil || !steps.steps.isEmpty)
-            Group {
-                if reduceMotion {
-                    TimelineView(.periodic(from: .now, by: 1)) { current(date: $0.date, shimmerTime: nil) }
-                } else {
-                    TimelineView(.animation) { current(date: $0.date, shimmerTime: $0.date.timeIntervalSinceReferenceDate) }
+        let rows = FlightStep.rows(message: message, preferences: preferences)
+        let finished = rows.filter { $0.state != .running }
+        let recent = Set(finished.suffix(ActivityText.pastStepLimit).map(\.id))
+        let visible = rows.filter { $0.state == .running || recent.contains($0.id) }
+        let earlier = finished.count - recent.count
+        let active = rows.last { $0.state == .running }
+        let hidden = preferences.toolDisplay == .off
+        let start = Timestamp.date(from: message.createdAt)
+        let status = stopRequested ? ActivityText.stopRequestedText
+            : active == nil && (visible.isEmpty || message.activities.contains { $0.kind == .thinking && $0.state == .running })
+                ? preferences.workLine(activities: message.activities, hasText: !message.text.isEmpty)
+            : "작업 중"
+
+        VStack(alignment: .leading, spacing: 5) {
+            if expanded && !visible.isEmpty {
+                if earlier > 0 || message.activitiesTruncated {
+                    Text(message.activitiesTruncated ? "오래된 활동은 생략됐어요" : "이전 \(earlier)단계")
+                        .font(.system(size: 10)).foregroundStyle(palette.cardSubtle)
+                        .padding(.leading, 44)
+                        .accessibilityIdentifier("workline.earlier")
                 }
+                ForEach(visible) { step in stepRow(step) }
             }
-            .padding(.leading, indent)
+            TimelineView(.animation(minimumInterval: reduceMotion || hidden ? 1 : 1.0 / 30, paused: clock != nil)) { tick in
+                let now = clock ?? tick.date
+                let phase = FlightPhase(now: now, finishedAt: finishedAt)
+                HStack(spacing: 6) {
+                    if visible.isEmpty && finishedAt == nil {
+                        Text(status).lineLimit(1).layoutPriority(1)
+                    }
+                    if !hidden {
+                        FlightRunway(elapsed: max(0, now.timeIntervalSince(appeared)),
+                                      departureElapsed: phase.departure, reduceMotion: reduceMotion)
+                            .accessibilityHidden(true)
+                    }
+                    if !expanded, let active, !stopRequested, finishedAt == nil {
+                        Text(active.text).lineLimit(1)
+                    } else if !visible.isEmpty || finishedAt != nil {
+                        Text(phase.departure != nil ? "DEPARTED" : finishedAt != nil ? "작업 완료" : status)
+                            .lineLimit(1).layoutPriority(1)
+                            .frame(minWidth: 62, alignment: .trailing)
+                    }
+                    if let start {
+                        let seconds = max(0, Int((finishedAt ?? now).timeIntervalSince(start)))
+                        Text(ActivityText.elapsedText(seconds: seconds)).font(.mono(10)).fixedSize()
+                            .frame(minWidth: 38, alignment: .trailing)
+                    }
+                    if !visible.isEmpty {
+                        Button { expanded.toggle() } label: {
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                .frame(width: 20, height: 22).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.hejo)
+                        .accessibilityLabel(expanded ? "단계 접기" : "단계 펼치기")
+                    }
+                }
+                .font(.system(size: 11)).foregroundStyle(palette.cardSubtle)
+                .onChange(of: phase.ended, initial: true) { if phase.ended { onDepartureEnd() } }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
     }
 
-    /// 끝난 단계 한 줄: 상태 표시 · 글 · 걸린 시간. 실패는 빨간 ✕와 `실패`로 구별한다.
-    private func stepRow(_ step: WorkSteps.Step) -> some View {
-        let tint = step.failed ? TerminalPalette.error : palette.cardSubtle
-        return HStack(spacing: 6) {
-            Image(systemName: step.failed ? "xmark" : "checkmark")
-                .font(.system(size: 8, weight: .semibold)).foregroundStyle(tint)
-                .frame(width: 14)
+    private func stepRow(_ step: FlightStep) -> some View {
+        let tint = step.state == .failed ? TerminalPalette.error
+            : step.state == .running ? palette.cardInk : palette.cardSubtle
+        return HStack(spacing: 8) {
+            FlightGate(number: step.number, state: step.state, reduceMotion: reduceMotion)
             TrailingTagLayout {
-                Text(step.text).font(.system(size: 11)).foregroundStyle(palette.cardSubtle.opacity(0.85))
-                    .lineLimit(1).truncationMode(.tail)
+                Text(step.text).font(.system(size: 12)).lineLimit(1)
                 if !step.trailing.isEmpty {
-                    Text(step.trailing).font(.mono(10)).foregroundStyle(step.failed ? tint : palette.cardSubtle.opacity(0.85))
-                        .lineLimit(1)
+                    Text(step.trailing).font(.mono(10)).lineLimit(1)
                 }
             }
+            .foregroundStyle(tint)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(step.text + (step.failed ? ", 실패" : ", 완료"))
+        .accessibilityLabel("\(step.number)단계, \(step.text), \(ActivityText.stateLabel(step.state))")
     }
+}
 
-    private func current(date: Date, shimmerTime: TimeInterval?) -> some View {
-        let text = stopRequested
-            ? ActivityText.stopRequestedText
-            : preferences.workLine(activities: message.activities, hasText: !message.text.isEmpty)
-        let seconds = ActivityText.elapsedSeconds(since: message.createdAt, now: date)
-        return TrailingTagLayout {
-            Text(text)
-                .font(.system(size: 11))
-                .foregroundStyle(style(shimmerTime: stopRequested ? nil : shimmerTime))
-                .lineLimit(1).truncationMode(.tail)
-            if let seconds {
-                Text(ActivityText.elapsedText(seconds: seconds)).font(.mono(10)).foregroundStyle(palette.cardSubtle).lineLimit(1)
-            }
+@MainActor
+struct FlightPhase {
+    let departure: TimeInterval?
+    let ended: Bool
+
+    init(now: Date, finishedAt: Date?) {
+        guard let finishedAt else {
+            departure = nil
+            ended = false
+            return
         }
-    }
-
-    private func style(shimmerTime: TimeInterval?) -> AnyShapeStyle {
-        guard let time = shimmerTime else { return AnyShapeStyle(palette.cardSubtle) }
-        let phase = (time.truncatingRemainder(dividingBy: 1.6)) / 1.6
-        return AnyShapeStyle(LinearGradient(
-            stops: [
-                .init(color: palette.cardSubtle, location: max(0, phase - 0.3)),
-                .init(color: palette.cardInk, location: phase),
-                .init(color: palette.cardSubtle, location: min(1, phase + 0.3)),
-            ],
-            startPoint: .leading, endPoint: .trailing))
+        let lift = finishedAt.addingTimeInterval(FlightGate.flipDuration)
+        departure = now >= lift ? now.timeIntervalSince(lift) : nil
+        ended = now >= lift.addingTimeInterval(FlightRunway.departureDuration)
     }
 }
 

@@ -1,0 +1,73 @@
+import Foundation
+import HejoCore
+import Testing
+
+@testable import HejoApp
+
+@MainActor @Suite struct FlightStepTests {
+    private func message(_ activities: [Activity] = []) -> Message {
+        Message(
+            id: "m", topicID: "t", seq: 1, authorKind: .agent, authorProfile: "atlas",
+            text: "", state: .streaming, createdAt: "2026-01-01T00:00:00Z", activities: activities)
+    }
+
+    private func activity(
+        _ id: String, _ name: String, kind: ActivityKind = .tool, context: String? = nil,
+        state: ActivityState = .running
+    ) -> Activity {
+        Activity(
+            id: id, kind: kind, name: name, label: kind == .thinking ? "생각 중" : name,
+            context: context, state: state, startedAt: "2026-01-01T00:00:00Z",
+            endedAt: state == .running ? nil : "2026-01-01T00:00:02Z")
+    }
+
+    @Test func concurrentStepsKeepIdentityAndStartOrderWhenSecondFinishesFirst() {
+        let (defaults, _, cleanup) = TestDefaults.make("flight-merge")
+        defer { cleanup() }
+        let prefs = ChatPreferences(defaults: defaults)
+        var reply = message()
+        #expect(FlightStep.rows(message: reply, preferences: prefs).isEmpty)
+        ActivityMerge.merging(activity("act_01", "thinking", kind: .thinking), into: &reply)
+        #expect(FlightStep.rows(message: reply, preferences: prefs).isEmpty)
+        ActivityMerge.merging(activity("act_01", "thinking", kind: .thinking, state: .done), into: &reply)
+        ActivityMerge.merging(activity("act_02", "web_search"), into: &reply)
+        ActivityMerge.merging(activity("act_03", "web_search"), into: &reply)
+        let before = FlightStep.rows(message: reply, preferences: prefs)
+        #expect(before.map(\.id) == ["act_02", "act_03"])
+        #expect(before.map(\.number) == [1, 2])
+        #expect(before.map(\.state) == [.running, .running])
+
+        ActivityMerge.merging(activity("act_03", "web_search", state: .done), into: &reply)
+        let after = FlightStep.rows(message: reply, preferences: prefs)
+        #expect(after.map(\.id) == ["act_02", "act_03"])
+        #expect(after.map(\.number) == [1, 2])
+        #expect(after.map(\.state) == [.running, .done])
+        #expect(after.map(\.trailing) == ["", "2초"])
+    }
+
+    @Test func displayModeControlsSummariesWithoutLimitingFinishedRows() {
+        let (defaults, _, cleanup) = TestDefaults.make("flight-modes")
+        defer { cleanup() }
+        let prefs = ChatPreferences(defaults: defaults)
+        let reply = message([
+            activity("act_a", "read_file", context: "notes.md", state: .done),
+            activity("act_b", "skill_view", kind: .skill, context: "alpha → refs/guide.md", state: .done),
+            activity("act_c", "unknown_tool", context: "자료", state: .failed),
+            activity("act_d", "skill_other", kind: .skill, state: .done),
+            activity("act_e", "web_search", context: "날씨")
+        ])
+        defaults.set(ToolDisplayMode.detailed.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
+        let detailed = FlightStep.rows(message: reply, preferences: prefs)
+        #expect(detailed.map(\.number) == [1, 2, 3, 4, 5])
+        #expect(detailed.map(\.text) == [
+            "파일 읽기 · notes.md", "스킬 읽기 · alpha · refs/guide.md", "도구 사용 · 자료", "스킬 확인", "웹 검색 중 · 날씨"
+        ])
+        #expect(detailed.map(\.state) == [.done, .done, .failed, .done, .running])
+        #expect(detailed.map(\.trailing) == ["2초", "2초", "실패 · 2초", "2초", ""])
+        defaults.set(ToolDisplayMode.summary.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
+        let summary = FlightStep.rows(message: reply, preferences: prefs)
+        #expect(summary.map(\.text) == ["파일 읽기", "스킬 읽기 · alpha", "도구 사용", "스킬 확인", "웹 검색 중"])
+        defaults.set(ToolDisplayMode.off.rawValue, forKey: ChatPreferences.Keys.toolDisplay)
+        #expect(FlightStep.rows(message: reply, preferences: prefs).isEmpty)
+    }
+}
