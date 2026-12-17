@@ -391,6 +391,10 @@ class ConnectorP:    # connect(..., instruction: str | None = None, file_ids: tu
 - **헤드 안내문 판 번호(사용자 결정, 2026-12-17 구현 뒤).** 처음에는 이미 안내를 받은 헤드 세션이 새 안내를 받지 못하는 한계로 두었다. 사용자가 고치기로 정해, 안내문 판 번호 `HEAD_GUIDE_GEN`(값 2)과 `meta`의 `head_guide_gen`을 두고 시작할 때 다르면 모든 세션의 주입 표시를 지우게 했다(`MemoryStoreP.guide_gen`·`reset_guides`, `Head._refresh_guides`). 계약 9.7절 6번과 3절 상수 표, 10절 `meta` 키에 반영했다. 시험은 `test_changed_guide_generation_reattaches_the_guide_to_running_head_sessions`.
 - **같은 첨부를 다른 글에 다시 쓰면** 저장소에는 한 번만 들어가고, 두 번째 글의 저장소 줄에는 그 파일이 나오지 않는다(헤드는 `files`로 본다).
 
+### 12.5 독립 검증 1회차와 처분 (2026-12-17)
+
+다른 모델의 독립 최종 검증에서 차단 1건(헤드가 쓴 지시문이 채팅 관리 해석기를 지나 사용자 없이 설정을 바꿀 수 있음)과 권고가 나왔다. 지적별 처분, 사용자 승인 기록, 처분 뒤 자체 확인은 [`verdict.md`](verdict.md)가 원본이다. 수정분은 재검증을 받아야 한다.
+
 ### 12.4 남은 일
 
 1. 다른 모델의 독립 최종 검증(고위험).
