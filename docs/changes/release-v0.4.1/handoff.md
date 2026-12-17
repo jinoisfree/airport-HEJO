@@ -28,3 +28,8 @@
 - `git diff 713fc63..b23bd3c -- plugin docs/api-contract.md docs/api-examples` 비어 있음(서버·계약 변경 없음).
 - 시험(기준 b23bd3c + 노트·기록, 코드 변경 없음, 로그는 저장소 밖 임시 폴더, 차례로 실행): T1 `check-private.sh` 0, `--self-test` 0. T2 `check-examples.py` 329개. T3 플러그인 2625 passed·2 skipped. T4 HejoCore 263 통과. T5 HejoApp 1483개 통과(알려진 이슈 표시 2건, 실패 0).
 - `--history`, 빌드·서명(AC4), 릴리스(AC5), 서버 반영(AC6)은 릴리스 커밋 M 뒤에 한다.
+- 푸시: 사용자 승인 뒤 `ls-remote`로 `hejo/v1`·`main` 모두 `76ea35e` 확인(AC3). `--history` 0.
+- 빌드: `dist/HEJO.app`을 지운 뒤 빌드. `서명: 고정 인증서`, 빌드 `202612170011`, `HejoBuildCommit` `76ea35e`, `codesign --verify --strict` 0(압축을 푼 앱도 0), `shasum -a 256 -c` OK(AC4).
+- 릴리스: 질문 창 확인 뒤 `gh release create v0.4.1 --target 76ea35e`(본문은 노트, `{{BUILD}}` → `202612170011`). 자산 2개, Latest, 태그 `v0.4.1` = `76ea35e`(AC5).
+- 서버 반영: `install.sh 76ea35e` 0(의존성 변화 없음) → `service.sh restart` 0(running). 재시작 직후 첫 게시는 `running-mismatch`(종료 6, 플러그인이 아직 새 코드를 올리기 전)로 거부됐고, 10초 뒤 다시 게시해 0. "설치 기록과 지금 도는 플러그인이 모두 이 앱과 같은 커밋" 확인, 이전 압축 파일 1개 정리(AC6). 우회 옵션은 쓰지 않았다.
+- 남는 확인: 펫 숨김·창 버튼·시선 범위는 실제 앱에서 사용자가 눈으로 확인한다(자동 업데이트로 0.4.1을 받은 뒤).
