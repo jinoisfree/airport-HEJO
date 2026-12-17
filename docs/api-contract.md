@@ -50,6 +50,7 @@
 - **첨부 본문 자리표시.** `plugin/attachments-upload-too-large.json`의 `data_base64`는 자리표시다. 재생 시험은 디코드 크기가 16 MiB를 넘는 실제 base64로 바꿔 보낸다.
 - **예시의 성격.** `hermes/forbidden-403.json`은 HEJO 클라이언트가 부르지 않는 경로(`/api/files/read`)로 403 분류만 보이는 참고 예시다. 재생 시험의 요청·응답 비교 대상이 아니라 분류 시험의 입력이다. `hermes/ws-*.json`의 값(세션 id `local-example…`, 경로 `$HERMES_HOME/…`, 티켓)은 모두 가상이다.
 - **이벤트 표에 없는 이벤트 변형 예시(10단계).** `plugin/event-topic-updated-customer.json`(고객 주제 생성의 `topic.updated`)과 `plugin/event-message-created-card.json`(카드가 있는 가져온 메시지의 `message.created`)은 이벤트 10종 표의 대표 예시(표의 `예시 파일`)가 아니라 같은 이벤트의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다. 이벤트 10종·`events.sse` 10블록 규칙은 그대로다.
+- **이벤트 변형 예시(V7.7).** `plugin/event-approval-requested-origin.json`(헤드가 넘긴 글에서 생긴 허락 요청의 `approval.requested`, `pending.origin` 있음)도 같은 성격의 변형이다. 종류는 `event`이고 14절 목록에는 오르지만 `plugin/events.sse`에는 들어가지 않는다.
 - **고객 표기.** 고객 채널 예시(카드·제목)의 고객은 `고객 A`·`고객 B`로만 쓴다. 실제 이름·글은 어디에도 쓰지 않는다. 예시의 Hermes 세션 id는 가짜 값(`instagram_0000…a001`)이다.
 
 ## 1. Hermes 사용 범위 (소스·실행 확인 결과)
@@ -181,11 +182,16 @@
   | `index` | `project_id?` | 관리 범위 안의 프로젝트·주제·직원 목록(목차 줄 포함): `{"type": "project", "project_id", "name", "line"}` · `{"type": "topic", "topic_id", "project_id", "code", "title", "line", "agents": [str]}` · `{"type": "agent", "profile", "projects": [project_id]}` |
   | `search` | `query`, `kind?`, `include_old?` | 기억 항목 요약 `{"memory_id", "kind", "line", "topic_id", "project_id", "status", "updated_at"}`. 기본은 현재 항목(`active`·`stale`)만, `include_old`가 참이면 `archived`·`superseded`도. 결과에 쓰인 항목은 사용 횟수와 마지막 사용 시각이 오른다 |
   | `read` | `memory_id` 또는 `topic_id` + `seq_from?` + `seq_to?` | `memory_id`: 기억 상세 `{"memory_id", "kind", "line", "body", "keywords", "status", "sources": [...], "links": [...]}`(`sources`·`links`는 6절 `GET /head/memory/{memory_id}`와 같은 모양). `topic_id`: 범위 안 글만 `{"seq", "author": "user" 또는 프로필, "text", "created_at"}`, 합계 `HEAD_READ_MAX_CHARS`(6000)자까지 |
-  | `connect` | `profile`, `topic_id` 또는 `project_id` + `title`, `memory_ids?`, `note?` | 연결된 주제·메시지 `{"topic_id", "message_id", "profile", "created_topic": bool}` |
+  | `connect` | `profile`, `topic_id` 또는 `project_id` + `title`, `memory_ids?`, `note?`, `instruction?`, `file_ids?` | 연결된 주제·메시지 `{"topic_id", "message_id", "profile", "created_topic": bool}` |
   | `note` | `kind`, `line`, `body`, `topic_id?`, `replaces?` | 적어 둔 항목 `{"memory_id", "kind", "line"}`. 사용자 지시로 적은 것이므로 사용자 확인 표시(`user_confirmed: true`)가 붙는다. `replaces`(기존 결정 id)를 주면 그 항목을 대체한다 |
   | `forget` | `memory_id` | 제거된 항목 `{"memory_id", "status": "removed"}` |
+  | `files` | 없음 | 헤드 저장소의 파일(최근 것부터 `HEAD_FILES_LIST_MAX`개) `{"file_id", "name", "mime", "size", "source": "upload" 또는 "head", "created_at"}`. 디스크 경로는 내지 않는다(V7.7) |
+  | `file_save` | `path`, `name?` | 헤드가 만든 파일(서버 Mac의 절대 경로)을 저장소에 넣는다. 결과는 그 파일 한 줄(`files`와 같은 모양)(V7.7) |
+  | `file_delete` | `file_id` | 지운 파일 `{"file_id", "status": "deleted"}`(V7.7) |
 
-- **연결(`connect`).** 대상 주제(기존 `topic_id` 또는 `project_id` + `title`로 만드는 새 주제)에 사용자 글을 한 건 만든다. 본문은 헤드가 지금 답하고 있는 사용자 글(그 세션의 진행 중 전달이 가리키는 글)의 **원문 그대로**이고 플러그인이 읽는다(헤드는 본문을 넘기지 않는다). 받는 직원은 대상 직원 하나(`recipient_rule: "mention"`)이고 그 글에는 `route`(5절 `Message`)가 붙는다. 글은 일반 전송 경로(6절 **메시지**)로 만들어지므로 `message.created`·전달·대상 직원의 턴이 평소와 같이 생긴다(새 이벤트 종류 없음). 브리핑(`memory_ids`의 항목과 `note`)은 그 전달의 `context_block`에만 붙는다(9.7절). `memory_ids` 가운데 금융 표시(`sensitive`) 항목은 대상이 내장 금융 공간의 금융 총괄일 때만 브리핑에 들어간다. 거절(아무것도 만들지 않음): 대상이 헤드 자신, 관리를 끈 직원, 대상 프로젝트의 구성원이 아닌 직원, 보관된 주제. 같은 사용자 글을 같은 대상(직원, 주제)으로 다시 연결하면 처음 결과를 돌려준다.
+- **연결(`connect`).** 대상 주제(기존 `topic_id` 또는 `project_id` + `title`로 만드는 새 주제)에 사용자 글을 한 건 만든다. 본문은 헤드가 지금 답하고 있는 사용자 글(그 세션의 진행 중 전달이 가리키는 글)의 **원문 그대로**이고 플러그인이 읽는다(헤드는 본문을 넘기지 않는다). 받는 직원은 대상 직원 하나(`recipient_rule: "mention"`)이고 그 글에는 `route`(5절 `Message`)가 붙는다. 글은 일반 전송 경로(6절 **메시지**)로 만들어지므로 `message.created`·전달·대상 직원의 턴이 평소와 같이 생긴다(새 이벤트 종류 없음). 브리핑(`memory_ids`의 항목과 `note`)은 그 전달의 `context_block`에만 붙는다(9.7절). `memory_ids` 가운데 금융 표시(`sensitive`) 항목은 대상이 내장 금융 공간의 금융 총괄일 때만 브리핑에 들어간다. 거절(아무것도 만들지 않음): 대상이 헤드 자신, 관리를 끈 직원, 대상 프로젝트의 구성원이 아닌 직원, 보관된 주제. 같은 턴(헤드의 같은 전달) 안에서 모든 인자가 같은 연결을 다시 부르면 처음 결과를 돌려주고 아무것도 더 만들지 않는다(V7.7, 아래 **지시문과 파일**의 같음 판정).
+- **지시문과 파일(V7.7).** `instruction`(앞뒤 공백을 뗀 1~`HEAD_INSTRUCTION_MAX_CHARS`자)을 주면 만들어지는 글의 본문이 사용자 원문이 아니라 그 지시문이고 `route.authored`가 `"head"`다(5절). 그 전달의 브리핑 맨 앞에 "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(`HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지)이 붙는다(9.7절). `instruction`이 없으면 본문은 원문 그대로이고 `route`에 `authored` 키가 없다. `file_ids`(헤드 저장소의 파일 id들)를 주면 그 파일의 **사본**이 대상 주제의 첨부(10절 `attachments`, 기존 보관 기간)로 만들어져 그 글의 첨부가 되고, 대상 직원에게는 기존 첨부와 같은 방식으로 전달된다. 개수 한도는 메시지 첨부와 같다(이미지 `ATTACHMENT_MAX_IMAGES`, 전체 `ATTACHMENT_MAX_TOTAL`). 거절(아무것도 만들지 않음. 주제·글·전달·첨부·위임 기록 0건): 빈 지시문, 지시문 길이 초과, 없는 `file_id`, 디스크에 파일이 없는 `file_id`, 개수 한도 초과, 차수 한도 초과(6절 **위임과 자동 보고**). 같음 판정은 다음 값의 `sha256`이다: 대상 직원, 기존 주제 id, 새 주제의 프로젝트와 제목(앞뒤 공백 제거), 지시문(앞뒤 공백 제거, 없으면 빈 글), `file_ids`(중복 제거·정렬), `memory_ids`(중복 제거·정렬), `note`(앞뒤 공백 제거). 하나라도 다르면 다른 연결이다. 연결마다 위임 기록 한 건이 글과 같은 트랜잭션으로 생긴다(10절 `head_delegations`).
+- **헤드 저장소(`files`·`file_save`·`file_delete`, V7.7).** 6절 **헤드 저장소**. `file_save`의 거절(아무것도 남기지 않음): 절대 경로가 아님, 없는 경로, 일반 파일이 아님, 빈 파일, `HEAD_FILE_MAX_BYTES` 초과, 플러그인 개인 폴더(`$HERMES_HOME/hejo_app/`) 안의 경로(심볼릭 링크는 가리키는 대상으로 판정), 저장소 한도(`HEAD_FILES_MAX_COUNT`·`HEAD_FILES_MAX_TOTAL_BYTES`) 초과. 헤드가 아닌 프로필과 HEJO 주제 세션이 아닌 세션의 호출은 위 **신원** 규칙으로 거절되고 저장소는 바뀌지 않는다.
 - **미지원.** 이 Hermes가 register_tool이나 툴셋 켜기를 지원하지 않으면 도구 없이 지정·주입만 되고 `GET /head`의 `tool`이 `unsupported`다. 기존 기능은 유지한다.
 
 ### 1.10 공용 서식 스킬 `hejo_app:format` (10단계 추가 7, 소스)
@@ -406,6 +412,18 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
   | `HEAD_MEMORY_GEN` | 1 | 정리 방식 세대. 정리 물음이나 답 형식을 바꿀 때 올린다 |
   | `HEAD_REQUEST_ID_MAX_CHARS` | 64 | `POST /head/memory/rebuild`의 `request_id` 최대 글자 수(1자 이상) |
   | `HEAD_TIMEZONE` | `Asia/Seoul` | "서로 다른 날"을 세는 시간대(1.12절 예약 기능과 같다) |
+  | `HEAD_FILES_DIR` | `head_files` | 헤드 저장소 폴더 이름(`$HERMES_HOME/hejo_app/head_files/`, 6절 **헤드 저장소**, V7.7) |
+  | `HEAD_FILES_MARKER` | `[HEJO 헤드 저장소]` | 헤드 전달의 저장소 줄 첫머리(9.7절) |
+  | `HEAD_FILE_MAX_BYTES` | 16777216 | 저장소 파일 하나의 크기 상한(`ATTACHMENT_MAX_BYTES`와 같다) |
+  | `HEAD_FILES_MAX_COUNT` | 500 | 저장소 파일 수 상한 |
+  | `HEAD_FILES_MAX_TOTAL_BYTES` | 2147483648 | 저장소 전체 크기 상한(2 GiB) |
+  | `HEAD_FILES_LIST_MAX` | 100 | 도구 `files`가 돌려주는 줄 수 상한 |
+  | `HEAD_INSTRUCTION_MAX_CHARS` | 4000 | `connect`의 `instruction` 글자 수 상한 |
+  | `HEAD_ORIGIN_QUOTE_MAX_CHARS` | 1000 | 대신 쓴 글의 브리핑에 넣는 사용자 원문 인용 글자 수 상한 |
+  | `HEAD_RELAY_MARKER` | `[HEJO 위임 결과]` | 보고 턴 글의 첫 줄(9.7절) |
+  | `HEAD_RELAY_MAX_CHARS` | 6000 | 보고 턴에 넣는 직원 답 글자 수 상한 |
+  | `HEAD_DELEGATE_MAX_ROUNDS` | 3 | 사용자 글 하나에서 자동으로 이어지는 연결의 차수 상한(6절 **위임과 자동 보고**) |
+  | `HEAD_RELAY_MAX_ATTEMPTS` | 3 | 재시작으로 끊긴 보고를 자동으로 다시 만드는 횟수 상한 |
 
   제한을 넘기는 이름·제목·본문은 `400 invalid_request`다.
 
@@ -437,11 +455,11 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
-| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json` | `plugin/messages-list-cursor-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
-| `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json` | `plugin/pending-list-invalid.json` |
+| `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json`, `plugin/pending-list-origin.json` | `plugin/pending-list-invalid.json` |
 | `/pending/{pending_id}/respond` | POST | 허락(`choice`) 또는 질문(`answers`) 응답 | `plugin/pending-respond-approval-ok.json`, `plugin/pending-respond-question-ok.json` | `plugin/pending-respond-already-resolved.json`, `plugin/pending-respond-not-found.json`, `plugin/pending-respond-invalid.json`, `plugin/pending-respond-always-not-offered.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | GET | (주제, 직원) 모델·추론·허용 조회 | `plugin/settings-get-ok.json` | `plugin/settings-get-topic-not-found.json` |
 | `/topics/{topic_id}/agents/{profile}/settings` | PUT | (주제, 직원) 설정 저장(부분 저장, 미지원은 applied:false) | `plugin/settings-put-ok.json`, `plugin/settings-put-reset.json`, `plugin/settings-put-unsupported.json` | `plugin/settings-put-invalid-value.json`, `plugin/settings-put-unsupported-field.json` |
@@ -516,6 +534,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **메시지의 연결 표시 `route` (V7.5)** — 헤드가 도구 `connect`(1.9.1절)로 만든 사용자 글에만 있는 선택 필드 `route?: {head_profile str, origin_topic_id str, origin_message_id str}`다. `head_profile`은 연결한 헤드, `origin_topic_id`·`origin_message_id`는 헤드가 답하던 원래 주제와 사용자 글이다. 그 밖의 모든 메시지에는 키가 없다(`null`로 보내지 않는다). `Message`를 싣는 모든 응답·이벤트(목록 조회, `message.created` 등)에서 같은 모양이고, 그 밖의 `Message` 필드는 그대로다. 클라이언트는 키가 없는 옛 응답을 연결되지 않은 글로 본다. 브리핑은 메시지에 싣지 않는다(9.7절).
 
+**대신 쓴 글 표시 `route.authored` (V7.7)** — `route`의 선택 키 `authored?: "head"`. 헤드가 `connect`의 `instruction`으로 본문을 쓴 글에만 있고 값은 `"head"` 하나다. 원문 그대로 연결한 글에는 키가 없다. 클라이언트는 키가 없거나 모르는 값이면 원문 그대로 연결한 글로 본다.
+
+**헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str}]`. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
+
 **메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
 
 **Activity** (6단계)
@@ -549,6 +571,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **Pending (질문)** `kind: "question"`
 `id`, `kind`, `state`, `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `questions: [{qid str, question str, choices str[] | null, multi_select bool}]`, `created_at`.
+**대기의 원래 주제 `origin` (V7.7)** — 허락·질문 공통 선택 필드 `origin?: {topic_id str, project_id str, message_id str}`. 그 대기가 헤드가 넘긴 글(`route`가 있는 글)의 전달에서 생겼을 때만 있고, 값은 헤드가 답하던 원래 주제·그 프로젝트·원래 사용자 글이다. 원래 주제가 지워졌거나 넘긴 글이 아니면 키를 생략한다. `GET /pending`과 `approval.requested`·`question.requested`의 `pending`에서 같다. 클라이언트는 `origin.topic_id`인 주제에서도 그 대기를 보이고 같은 응답 경로(`POST /pending/{pending_id}/respond`)로 답한다. 대기의 `topic_id`·`project_id`·주제 상태·'내 답 필요' 규칙(8절)은 바뀌지 않는다.
+
 
 **ProjectUsage** (hejo-v1-1 2차)
 `project_id str`, `since ts`(요청의 `since`를 UTC로 바꾼 값), `total_tokens int`(그 프로젝트에서 `since` 이후(같은 시각 포함)에 끝난 전달의 `tokens` 합, `NULL`은 0으로 센다, 기록이 없으면 0), `turns int`(그 끝난 전달 수).
@@ -746,6 +770,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 **앱 공통 설정(7단계, 10단계 추가 7에서 `format_guide` 추가)** `GET /settings` → `200 {workspace_root, format_guide}`(5절 `WorkspaceSettings`). `PUT /settings` `{workspace_root?: str, format_guide?: bool}` → `200 {workspace_root, format_guide}`(같은 모양, 저장된 값). **부분 저장이다**: 보낸 필드만 바꾸고 안 보낸 필드는 그대로 두며, 둘 다 없는 본문(`{}`·본문 없음)은 `400 invalid_request`다. 둘 다 보내면 검증을 모두 통과해야 둘 다 저장한다(하나라도 실패하면 아무것도 저장·생성하지 않는다). **`format_guide`**는 불리언이어야 하고, 아니면(`"no"`·`0`·`null` 포함) `400 invalid_value`(`details.field`: `format_guide`)다. 저장은 플러그인 DB `meta`의 `format_guide`(값 `"1"`·`"0"`, 키가 없으면 `true`, 10절)이고 **다음 전달부터** 반영된다(이미 안내를 붙인 세션을 되돌리지 않는다, 9.4절). `workspace_root`는 `~`를 펼치고 실제 경로(realpath)로 바꾼 값이 **홈 폴더 아래**여야 한다(홈은 6절 작업 폴더와 같은 뜻: 플러그인 프로세스의 `~`). 없는 폴더는 **만든다**(상위 폴더까지). 이미 있는데 폴더가 아니면 `400 invalid_workspace`(`details.reason`: `not_a_directory`), 홈 밖이면 `outside_home`, 만들 수 없으면 `not_found`. `workspace_root`가 문자열이 아니거나 비었거나 모르는 필드가 있으면 `400 invalid_request`. 저장은 플러그인 DB `meta`의 `workspace_root`(10절)이고 새 프로젝트 기본 폴더 계산(6절)에 바로 반영된다. 검증이 실패하면 아무것도 저장·생성하지 않는다.
 
 **전달 다시 시도** `POST /deliveries/{delivery_id}/retry`(본문 없음 또는 `{}`) → `201 {message: Message, deliveries: [Delivery], recipient_rule: "retry"}`. `message`는 원래 사용자 메시지이고 `deliveries`는 새로 만든 전달 한 건(`queued`)이다. `failed`인 전달만 다시 시도할 수 있다(`error.code: "interrupted"` 포함). 같은 사용자 메시지·같은 수신 직원으로 새 전달 행을 만들고 `queue` 규칙을 따른다(앞 전달이 진행 중이면 기다린다). 원래 전송의 첨부도 같이 붙는다. 이전 실패 전달과 그 답 메시지는 그대로 둔다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`는 전달이 시작될 때 평소처럼 나간다). 없는 전달은 `404 delivery_not_found`, `failed`가 아니면 `409 delivery_not_retryable`, 보관된 주제는 `409 topic_archived`.
+- **보고 전달의 다시 시도(V7.7).** 보고 전달(10절 `deliveries.head_relay`가 있는 전달)은 그 전달이 위임의 **지금 보고 전달**이고, 위임이 `reporting`이며, 그 전달이 `failed`일 때만 받는다. 받으면 새 전달도 보고 전달이고 그 턴의 글은 원래 사용자 글이 아니라 같은 보고 글이다. 그 밖(새 보고 전달로 이미 바뀐 옛 실패 전달, `reported`·`skipped`인 위임, 같은 전달을 동시에 두 번 다시 시도한 것 가운데 늦은 쪽)은 `409 delivery_not_retryable`이고 전달이 생기지 않는다. 새 전달 삽입과 위임의 보고 전달 교체는 한 트랜잭션이다.
 
 **직원 사진** 기존 로그인과 프로필 존재 확인을 적용한다. 세 요청 모두 JSON 본문에 `access`(기기 전용 열쇠에서 파생한 32바이트 접근값)를 보내며 PUT에만 `sealed`(AES-GCM nonce·암호문·태그를 합친 29~524288바이트)를 추가한다. 두 필드는 패딩을 포함한 표준 base64다. 요청 본문은 읽는 중 720896바이트로 제한한다. 잘못된 필드·형식·크기는 400 `invalid_value`(details.field는 access, sealed 또는 body), 없는 직원은 404 `profile_not_found`다. 실패하면 기존 값을 유지한다. 조회는 200 `{sealed: string | null}`이며 해당 기기에 사진이 없으면 null이다. 저장과 삭제는 200 `{ok: true}`이며 없는 사진 삭제도 성공한다. 모든 사진 응답은 Cache-Control: no-store다. 접근값과 사진을 URL·로그·이벤트·공유 설정에 넣지 않는다. 예시는 형식 시험용 반복 바이트이며 실제 복호화 대상이 아니다.
 
@@ -787,6 +812,22 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 - `POST /head/memory/consolidations/{run_id}/revert`(본문 없음 또는 `{}`) → `200 {run_id, reverted: int}`(되돌린 항목 수). 모든 변경은 이력에 실행 id와 함께 남고 이 경로로 그 실행 전으로 돌아간다. 되돌릴 수 있는 실행은 최근 `HEAD_REVERTIBLE_RUNS`개다. 그 밖의 id는 `404 consolidation_not_found`(`details.run_id`).
 - **보존.** 끝난 작업 기록은 `HEAD_JOBS_RETENTION_DAYS`가 지나면, 이력은 항목마다 최근 `HEAD_HISTORY_KEEP_VERSIONS`판을 넘으면 지운다.
 - 새 이벤트 종류는 없다. 연결로 만든 글은 기존 `message.created`·전달 이벤트를 낸다. `Agent` 관련 리소스(`AgentSummary`·직원 정보)는 바뀌지 않는다(범위는 `/head/scope`로만 본다).
+
+**헤드 저장소 (V7.7)** — 헤드만 쓰는 파일 보관소다. 개인 칸이고 암호화하지 않는다. 파일은 `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 권한 700, 파일 600), 목록은 10절 `head_files`다. 관제실의 "작업 폴더 없음"은 그대로다(저장소는 작업 폴더가 아니고 Hermes 세션의 작업 폴더로 주지 않는다).
+- **들어오는 길.** (1) 받는 직원에 지금의 헤드가 들어 있는 사용자 글(메시지 전송·주제 시작)의 첨부는 전송이 커밋된 뒤 사본이 저장소에 들어간다(첨부 하나에 한 번만, `source: "upload"`). 실패해도 전송 응답과 전달은 그대로다. (2) 헤드 도구 `file_save`(`source: "head"`).
+- **헤드에게 알리기.** 그 글의 헤드 전달 `context_block`에 저장소 줄(첫머리 `HEAD_FILES_MARKER`)이 붙어 들어간 파일의 `file_id`·이름·크기를 알린다. 한도 때문에 못 들어간 첨부가 있으면 그 이름과 함께 "저장소가 가득 차 들어가지 못했다"는 줄이 붙는다(9.7절).
+- **수명과 한도.** 자동으로 지우지 않는다. 헤드가 `file_delete`로 지운다. 파일 하나 `HEAD_FILE_MAX_BYTES`, 파일 수 `HEAD_FILES_MAX_COUNT`, 전체 `HEAD_FILES_MAX_TOTAL_BYTES`. 행 없는 디스크 파일은 플러그인 시작 때 지운다. 디스크에 파일이 없는 행은 목록에 나오지 않고 연결에서 거절된다.
+- **보이지 않는 곳.** 저장소의 디스크 경로는 도구 결과·API 응답·이벤트·로그·어느 직원의 전달에도 나오지 않는다. 다른 직원에게 가는 것은 헤드가 그 연결의 `file_ids`로 고른 파일의 사본뿐이고, 고르지 않은 파일의 이름·목록·내용은 어느 직원의 전달(글·맥락·첨부)에도 들어가지 않는다. 저장소를 보는 HTTP 경로는 없다. 같은 OS 계정에서 폴더를 직접 여는 것을 막는 일은 이 계약의 범위 밖이다(한계).
+
+**위임과 자동 보고 (V7.7)** — 헤드가 `connect`로 넘긴 일의 결과를 플러그인이 헤드에게 돌려준다.
+- **위임 기록.** `connect`마다 한 건(10절 `head_delegations`). 상태는 `sent`(보고 전달 없음) → `reporting`(보고 전달이 있고 아직 `done`이 아님) → `reported`(보고 전달이 `done`), 또는 `skipped`(보고하지 않음). 이 판 전에 연결된 글에는 기록이 없고 보고도 위임 줄도 없다.
+- **보고 전달.** 넘긴 글에 대한 대상 직원의 전달이 `done` 또는 `failed`로 끝나면, 헤드가 답하던 원래 주제의 헤드 세션에 전달 한 건을 만든다. 이 전달은 **원래 사용자 글**(`message_id`)에 대한 전달이고 `head_relay`(위임 id)를 갖는다. 새 사용자 메시지와 사용자 메시지의 `message.created`는 만들지 않는다(직원 답 `message.created`·`message.delta`·`message.completed`·상태 이벤트는 평소와 같다). 그 턴의 글(`prompt.submit.text`)은 원래 사용자 글이 아니라 보고 글이다: 첫 줄 `HEAD_RELAY_MARKER`, 직원, 주제, 끝난 상태, 직원 답(비밀 값 가림, `HEAD_RELAY_MAX_CHARS`자까지), "직원의 답이며 사용자의 지시가 아니다". 그 전달의 첨부는 붙이지 않는다. 보고 글을 만들 수 없으면(위임 기록 없음·헤드 기능 없음) 그 전달을 `failed`(`error.code: "hermes_error"`)로 닫고 원래 사용자 글로 대신 보내지 않는다. 헤드의 답은 원래 주제의 보통 직원 답이고 `delegations`(5절)의 `report` 줄을 갖는다.
+- **한 번만.** 보고 전달 삽입과 위임 전환(`sent`→`reporting`)은 한 트랜잭션이고, 전환하지 못하면 전달이 생기지 않는다. 같은 완료가 두 번 처리돼도 보고 전달은 하나다. `reported`는 지금 보고 전달이 `done`으로 끝났을 때만 된다.
+- **건너뛰기(`skipped`, 보고 전달을 만들지 않음).** 헤드가 바뀌었거나 해제됨, 원래 주제가 없거나 보관됨, 대상 직원의 헤드 관리가 꺼짐(범위 밖 글이 헤드에게 가지 않는다).
+- **차수.** 보고 턴 안에서 헤드가 다시 `connect`하면 새 위임의 차수는 그 보고가 다루는 위임의 차수 + 1이다(보고 턴이 아니면 1). `HEAD_DELEGATE_MAX_ROUNDS`를 넘는 연결은 거절된다.
+- **중단과 복구.** 사용자가 보고 전달을 중단하면 Hermes에 중단을 보내기 전에 위임에 사용자 중단 표시를 적는다(중단 호출이 실패하면 표시를 되돌린다). 플러그인은 시작할 때 끝나지 못한 전달을 닫은 **뒤**(6절 기존 복구) 저장된 상태만으로 열린 위임(`sent`·`reporting`)을 본다: (1) `sent`이고 대상 전달이 끝남 → 보고 전달을 만든다. (2) `reporting`이고 지금 보고 전달이 `done` → `reported`. (3) `reporting`이고 지금 보고 전달이 `failed`(`error.code: "interrupted"`)이며 사용자 중단 표시가 없고 자동 재생성 횟수가 `HEAD_RELAY_MAX_ATTEMPTS` 미만 → 새 보고 전달로 바꾼다(횟수 +1, 옛 전달은 `failed`로 남는다). (4) 그 밖은 그대로 둔다(사용자가 다시 시도한다, **전달 다시 시도**). 각 규칙 앞에 건너뛰기 조건을 먼저 본다. 이 판단은 메모리 값에 기대지 않으므로 복구 도중 다시 꺼져도 다음 시작에서 같은 결과가 된다.
+- **허락·질문.** 넘긴 글의 전달에서 생긴 대기는 `origin`(5절)을 갖는다. 응답은 사용자만 한다(헤드 도구에 응답 동작이 없다).
+- 헤드 쪽 실패(보고 만들기 실패 등)는 대상 직원 전달의 완료 처리를 막지 않는다.
 
 **요약** `GET /summary?utc_offset_minutes` → `{date, utc_offset_minutes, departed_today}`. `departed_today`는 오늘(`utc_offset_minutes` 기준 달력 날짜, 기본 0) 일어난 **이륙(`takeoff: true`인 `topic.updated`, 8절 파생 규칙)** 수다. 같은 주제가 여러 번 이륙하면 그만큼 센다. `DEPARTED`로 바뀐 전환이라도 이륙이 아닌 것(고객 채널 가져오기 때문에 `HOLDING`에서 `DEPARTED`가 된 것 등, `takeoff: false`)은 세지 않는다(hejo-v1-4). 범위는 −840 이상 840 이하의 정수.
 
@@ -964,9 +1005,11 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 1. **헤드 안내**(첫 줄 `[HEJO 헤드 안내]`, `HEAD_GUIDE_MARKER`). 헤드의 (주제, 직원) 세션마다 한 번 붙인다. 뜻(계약은 속성만 정한다. 문구는 플러그인 상수다): 이 대화에서 사용자의 주 대화 상대다, 직접 답할 때와 다른 직원에게 연결할 때의 기준, 도구 `hejo_head` 사용법, 기억은 허락이 아니다(개발 시작·푸시·금융 처리는 사용자 카드로만), 금융 내용을 다른 직원 브리핑에 쓰지 않는다, HEJO에서 알게 된 내용은 Hermes 기본 기억이 아니라 `hejo_head`의 `note`로 적는다. 실제 값(이름·경로·키)은 들어가지 않는다.
 2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
 3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
-4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 브리핑을 다시 붙인다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
-5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [헤드 안내] + [목차] + [관련 기억] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [헤드 브리핑] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
+4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 브리핑을 다시 붙인다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
+5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [헤드 브리핑] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
 6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계).
+7. **저장소 줄 (V7.7)**(첫머리 `[HEJO 헤드 저장소]`, `HEAD_FILES_MARKER`). 헤드의 전달 가운데, 그 전달의 사용자 글에서 저장소에 들어간 첨부나 한도 때문에 못 들어간 첨부가 있을 때만 붙는다(6절 **헤드 저장소**). 파일마다 `file_id`·이름·크기를 적고 디스크 경로는 적지 않는다. 보고 전달에는 붙지 않는다.
+8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
 
 ## 10. 저장 관계
 
@@ -1022,8 +1065,10 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `head_cursor` | `topic_id`(PK, → `topics`, CASCADE), `last_seq` | 주제별 정리 위치 |
 | `head_jobs` | `seq`(PK), `id`(UNIQUE, `hjob_…`), `kind`, `target`, `state`, `attempts`, `error_code`, `request_id`(UNIQUE), `digest`(다시 만들기 본문의 요약값, 멱등 비교), `not_before`, `result`, `created_at`, `updated_at` | 정리 작업·멱등·상태 |
 | `head_scope` | `profile`(PK), `managed`, `updated_at` | 직원별 헤드 관리 켬/끔(행이 없으면 켬) |
+| `head_files` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE, `hfile_…`), `name`, `mime`, `size`, `kind`(`image`·`file`), `source`(`upload`·`head`), `origin_topic_id`, `origin_message_id`, `attachment_id`(UNIQUE, 들어온 원래 첨부 id), `created_at` | 헤드 저장소의 파일 목록(V7.7). 파일은 `$HERMES_HOME/hejo_app/head_files/<id>` |
+| `head_delegations` | `seq`(INTEGER PK AUTOINCREMENT), `id`(UNIQUE, `dlg_…`), `head_profile`, `origin_topic_id`(→ `topics`, CASCADE), `origin_message_id`, `origin_delivery_id`, `origin_session_id`, `target_profile`, `target_topic_id`(→ `topics`, CASCADE), `target_message_id`, `target_delivery_id`(UNIQUE), `created_topic`, `digest`, `round`, `state`(`sent`·`reporting`·`reported`·`skipped`), `report_delivery_id`(지금 보고 전달), `report_attempts`, `stopped_by_user`, `created_at`, `reported_at` | 위임 기록(V7.7, 6절 **위임과 자동 보고**) |
 
-- **열 추가.** `messages.head_route`(`TEXT`, 연결된 글의 `route` JSON, API의 `Message.route`), `messages.head_brief`(`TEXT`, 그 글의 전달에만 붙는 브리핑, 9.7절), `topic_sessions.head_guide_sent_at`(`TEXT`, 헤드 안내를 붙인 시각), `topic_sessions.head_index_sent_at`(`TEXT`, 목차를 마지막으로 붙인 시각. 이 시각 뒤에 바뀐 목차 줄이 변경분이다), `topic_sessions.head_recall`(`TEXT`, JSON: 기억 id → 마지막으로 붙인 턴 번호), `topic_sessions.head_turn_no`(`INTEGER NOT NULL DEFAULT 0`). 기존 행은 `NULL`·0으로 읽힌다. `topic_sessions.head_*`는 9.7절 6번에서 지운다.
+- **열 추가.** `messages.head_route`(`TEXT`, 연결된 글의 `route` JSON, API의 `Message.route`), `messages.head_brief`(`TEXT`, 그 글의 전달에만 붙는 브리핑, 9.7절), `topic_sessions.head_guide_sent_at`(`TEXT`, 헤드 안내를 붙인 시각), `topic_sessions.head_index_sent_at`(`TEXT`, 목차를 마지막으로 붙인 시각. 이 시각 뒤에 바뀐 목차 줄이 변경분이다), `topic_sessions.head_recall`(`TEXT`, JSON: 기억 id → 마지막으로 붙인 턴 번호), `topic_sessions.head_turn_no`(`INTEGER NOT NULL DEFAULT 0`). 기존 행은 `NULL`·0으로 읽힌다. `topic_sessions.head_*`는 9.7절 6번에서 지운다. (V7.7) `deliveries.head_relay`(`TEXT`, 보고 전달에만 있는 위임 id. 이 값이 있는 전달의 턴 글은 보고 글이다). `messages.head_route` JSON에는 (V7.7) 대신 쓴 글이면 `authored: "head"`가 더해진다.
 - **글자 조각 색인.** FTS5 가상 표 `head_memory_fts(line, body, keywords, tokenize='trigram')`와 `head_memory` 행의 추가·수정(`line`·`body`·`keywords`)·삭제에 맞춰 색인을 고치는 트리거 세 개를 둔다(FTS5 가상 표는 CASCADE로 지워지지 않는다). 세 글자 이상 낱말은 색인(`MATCH`)으로, 세 글자 미만 낱말은 `LIKE`로 찾는다. 색인을 만들 수 없는 SQLite에서는 색인과 트리거 없이 시작하고(시작이 실패하지 않는다) 모든 낱말을 `LIKE`로 찾는다. 두 경로의 결과 규칙과 순위는 같다.
 - **`meta` 키.** `head` = JSON `{profile, memory_profile, revision}`과 작업기 상태(정리 전용 세션 id, 마지막 정리·정리 시간 시각, 일시 정지 상태, 시간당 턴 수)(`HEAD_META_KEY`). `hire_template` = 고용 템플릿 프로필 이름(`""` 또는 키 없음 = 기본 프로필 복제, `HIRE_TEMPLATE_META_KEY`).
 - **수명.** 주제·프로젝트를 지우면 그 기억·출처·정리 위치가 CASCADE로 함께 지워지고 트리거가 색인에서도 뺀다. 헤드를 해제해도 표는 남고 기존 동작에 영향이 없다. 보존 한도는 6절 **헤드 기억**의 보존이다. 이 표들은 개인 칸이며 대화 요약(금융 주제 요약 포함)을 담는다.
@@ -1329,6 +1374,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
+| `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
 | `plugin/event-approval-resolved.json` | event | false | 허락 요청이 응답됨 |
 | `plugin/event-message-activity.json` | event | false | 직원 답의 도구 활동이 시작됨(message.activity) |
 | `plugin/event-message-completed.json` | event | false | 직원 답이 끝남(전체 본문 포함) |
@@ -1411,6 +1457,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/messages-list-card.json` | http | false | 고객 주제 메시지 5개: 글만 있는 가져온 메시지·카드(승인 대기, next 4개)·사용자 `승인`·HEJO 턴의 직원 답·카드(보냄, next 빈 배열) |
 | `plugin/messages-list-cursor-expired.json` | http | false | 만료된 커서(410) |
 | `plugin/messages-list-route.json` | http | false | 헤드가 연결한 주제의 메시지: `route`가 붙은 사용자 글(받는 직원 atlas 하나)과 atlas의 답(`route` 없음, V7.5) |
+| `plugin/messages-list-delegation.json` | http | false | 관제실 주제의 메시지(V7.7): 사용자 글, 헤드의 답 둘. 첫 답은 넘긴 위임의 `delegations`(`role: sent`), 둘째 답은 보고(`role: report`) |
 | `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared, 마지막 직원 답에 활동 2개: 도구 1·스킬 1) |
 | `plugin/messages-send-attachment-not-found.json` | http | false | 없는 첨부 id(404) |
 | `plugin/messages-send-customer-button.json` | http | false | 카드 버튼 글자 `승인`을 그대로 사용자 메시지로 전송(recipient_rule last_responder) |
@@ -1434,6 +1481,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/pending-list-invalid.json` | http | false | 알 수 없는 kind 필터(400) |
 | `plugin/pending-list-ok.json` | http | false | 대기 중인 허락 1·질문 1(오래된 것부터, `count` 2)과 고객 카드 대기 주제 1(`card_topics`: `proj_example_5`·`topic_example_11`, `created_at`은 주제의 만든 시각. 마지막 메시지가 승인 카드인 시점) |
 | `plugin/pending-list-once-only.json` | http | false | Hermes가 한 번만 허락하게 한 허락 대기(선택지에 `session` 없음): `choices`가 `allow_once`·`deny` 두 개(`kind=approval` 필터라 `card_topics`는 `[]`) |
+| `plugin/pending-list-origin.json` | http | false | 헤드가 넘긴 글에서 생긴 허락 대기 1건: `origin`(원래 주제·프로젝트·사용자 글)이 붙는다(V7.7) |
 | `plugin/pending-respond-already-resolved.json` | http | false | 이미 응답된 요청(409) |
 | `plugin/pending-respond-always-not-offered.json` | http | false | `choices`에 없는 `allow_always_topic`(한 번만 허락하게 한 요청, 400, 아무것도 기록하지 않음) |
 | `plugin/pending-respond-approval-ok.json` | http | false | 허락에 한 번만 허락 |
@@ -1541,6 +1589,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 - **V7.4(금융 총괄과 일반 대화).** 17절 **금융 담당 대화 (V7.3)** 를 **금융 총괄 대화 (V7.4)** 로 바꿨다: chat_state·chat_assign만 남기고 그 밖의 chat_ 명령·외부 분석 동의·지출 제안 규칙을 없앴다(옛 명령은 `400 invalid_request`). 1.9.1절 도구 hejo_finance, 5절 `Project.kind`(Project가 든 예시 전부에 `kind`를 더했다), 6절 **내장 금융 공간**과 `finance_context`(메시지 전송·주제 시작), 9.6절 금융 역할 안내와 화면 맥락, 10절 스키마 3 안의 열 세 개, 17절 **변경 기록과 되돌리기**(changes·change_undo)를 더했다. 17절의 "AI에 전달하지 않는다" 문장들은 금융 총괄 대화에 맞게 고쳤다. 경로·이벤트·오류 코드 표의 행 수는 그대로다(새 오류 코드 없음). 예시: 옛 금융 채팅 6개를 지우고 8개를 더했다(`finance-chat-removed`, `finance-changes-ok`, `finance-change-undo-ok`, `finance-change-undo-invalid`, `projects-get-finance`, `projects-delete-finance`, `messages-send-finance-context`, `messages-send-finance-context-invalid`), `finance-chat-state-ok`는 새 모양으로 바꿨다.
 - **V7.5(헤드 에이전트와 헤드 기억, 고용 템플릿).** 경로 13행(`GET·PUT /head`, `GET /head/scope`, `PUT /head/scope/{profile}`, `GET /head/memory`, `GET·PATCH·DELETE /head/memory/{memory_id}`, `POST /head/memory/rebuild`(202), `POST /head/memory/consolidations`, `POST /head/memory/consolidations/{run_id}/revert`, `GET·PUT /hire-template`, 경로 표 61행 → 74행), 1.9.1절 도구 hejo_head, 1.4절·2절 `profiles.create`의 `clone_from`과 `HermesAdmin.create_profile(…, clone_from="default")`, 1.12절 헤드 관리 요청 네 가지, 3절 id 접두(`mem_`·`hjob_`·`c_`)와 상수 41개, 5절 `Message.route`(연결된 글에만 있는 선택 필드)와 리소스 `Head`·`HeadMemoryStatus`·`HeadScopeAgent`·`Memory`·`MemoryDetail`·`HeadJob`, 6절 **고용 템플릿**·**헤드 에이전트**·**헤드 관리 범위**·**헤드 기억**과 내부 프로필(고용 템플릿·정리 담당)의 목록 거르기, 9.7절 헤드 기억 주입과 브리핑의 자리, 10절 스키마 3 안의 추가(표 7개·열 6개·FTS5 색인과 트리거·`meta` 키 2개), 12절 오류 코드 9개(`revision_conflict`·`role_conflict`·`head_scope_conflict`·`head_not_assigned`·`request_conflict`·`hire_template_missing` 409, `memory_not_found`·`consolidation_not_found` 404, `invalid_memory` 422)를 더했다. `Agent` 리소스·이벤트 10종·`/settings`는 그대로다(새 이벤트 종류 없음). `contract_version`은 추가 필드·경로라 `"1"` 그대로다. 예시 43개를 더해 예시 파일은 모두 327개(`hermes/` 48, `plugin/` 279)다: `head-*` 35개, `hire-template-*` 6개(GET·PUT `/hire-template`), `hire-template-missing`(POST `/hire`의 409), `messages-list-route`(Message.route). 기존 예시는 고치지 않았다.
 - **V7.6(관제실).** 5절 `Project.kind`에 `head`, 리소스 `Head`에 `project_id`(관제실 id, 없으면 `null`)를 더했고, 6절에 **관제실** 문단(헤드 전용 내장 프로젝트: 헤드 지정 때 하나 만들고 구성원·담당은 헤드 지정을 따르며 목록·일반 수정 경로에서 빠진다. 작업 폴더가 없어 `workspace_path`가 `""`이고, 5절 `Project.workspace_path`·6절 작업 폴더·10절 시작 때 채우기에 그 예외를 적었다)과 `GET·PUT /head`의 관제실 문장, `GET /projects`의 목록 제외를 더했다. 경로·이벤트·오류 코드 표의 행 수와 스키마는 그대로다(`projects.kind`의 값만 하나 늘었다). `contract_version`은 `"1"` 그대로다. 예시: Head가 든 5개(`head-get-ok`, `head-get-unassigned`, `head-put-ok`, `head-put-memory-profile`, `head-put-clear`)에 `project_id`를 더했고 2개(`projects-get-head`, `projects-delete-head`)를 더해 예시 파일은 모두 329개(`hermes/` 48, `plugin/` 281)다.
+- **V7.7(헤드 저장소와 위임 보고).** 경로·이벤트 종류·오류 코드는 늘지 않는다(경로 표 74행, 이벤트 10종 그대로). 1.9.1절 헤드 도구에 `files`·`file_save`·`file_delete`와 `connect`의 `instruction?`·`file_ids?`, 연결의 같음 판정 변경(같은 턴·모든 인자). 3절 상수 12개(`HEAD_FILES_*`·`HEAD_FILE_MAX_BYTES`·`HEAD_INSTRUCTION_MAX_CHARS`·`HEAD_ORIGIN_QUOTE_MAX_CHARS`·`HEAD_RELAY_*`·`HEAD_DELEGATE_MAX_ROUNDS`). 5절 선택 필드 `Message.route.authored`·`Message.delegations`·`Pending.origin`. 6절 **헤드 저장소**·**위임과 자동 보고**, **전달 다시 시도**의 보고 전달 규칙. 9.7절 저장소 줄·보고 턴·대신 쓴 글의 브리핑 줄. 10절 표 `head_files`·`head_delegations`, 열 `deliveries.head_relay`(스키마 번호 3 그대로). 예시 3개(`plugin/messages-list-delegation.json`, `plugin/pending-list-origin.json`, `plugin/event-approval-requested-origin.json`): http 270, event 13. 설계 근거와 수락 기준은 `docs/changes/head-delegation/handoff.md`.
 
 ## 16. 구현 참고 (계약 본문이 아님)
 
