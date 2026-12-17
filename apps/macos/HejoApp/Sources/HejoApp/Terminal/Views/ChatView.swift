@@ -122,7 +122,9 @@ struct ChatBoardingPass: View {
 
     /// 머리에 보일 직원: 대기 중인 허락·질문의 직원, 없으면 기본 수신자, 없으면 주제의 첫 직원(프로젝트 구성원에 없으면 `nil`).
     static func recipient(topic: Topic, project: Project?, model: TerminalModel) -> Member? {
-        let profile = model.pendingForSelectedTopic.first?.profile ?? topic.defaultRecipient?.profile ?? topic.agents.first
+        // 헤드가 넘긴 일의 대기(`origin`이 이 주제인 다른 주제의 대기, V7.7)는 이 주제의 직원이 아니므로 머리에 쓰지 않는다
+        let pending = model.pendingForSelectedTopic.first { $0.topicID == topic.id }
+        let profile = pending?.profile ?? topic.defaultRecipient?.profile ?? topic.agents.first
         return project?.members.first { $0.profile == profile }
     }
 }

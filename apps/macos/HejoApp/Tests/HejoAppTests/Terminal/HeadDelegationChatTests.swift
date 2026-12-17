@@ -117,6 +117,11 @@ struct HeadDelegationChatTests {
         let name = StaffNames.displayName(of: item.profile, model: model)
         #expect(PendingCard.originText(item, displayName: name) == "Kite · HJ003에서 요청")
         #expect(PendingCard.originButtonTitle == "그 대화 보기")
+        // 머리의 직원은 이 주제의 직원 그대로다(넘긴 일의 대기를 낸 다른 프로젝트 직원을 쓰지 않아 비지 않는다).
+        let topic = try #require(model.selectedTopic)
+        let expected = model.selectedProject?.members.first { $0.profile == (topic.defaultRecipient?.profile ?? topic.agents.first) }
+        #expect(expected != nil)
+        #expect(ChatBoardingPass.recipient(topic: topic, project: model.selectedProject, model: model) == expected)
 
         // 대기의 주제(topic_z)에서: 카드는 보이지만 그 줄은 없다.
         #expect(await model.openTopic(id: "topic_z"))
