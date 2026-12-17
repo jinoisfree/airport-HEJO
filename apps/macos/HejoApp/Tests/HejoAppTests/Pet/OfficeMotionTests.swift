@@ -456,19 +456,27 @@ import Testing
         }
     }
 
-    // 규칙(AC5): 표시 7 → 14, 14 → 7은 한 칸(0.08초)에 넘어간다. 모든 (시작 표시, 원래 목표) 조합에서 회전 중 0.01초 간격의
+    /// 따라보기 회전 시각: `base`에서 `steps`칸(`gazeStep`마다 한 칸) 뒤.
+    private func turned(_ base: TimeInterval, _ steps: Int) -> TimeInterval {
+        base + Double(steps) * OfficePlayback.gazeStep
+    }
+
+    /// 그 시각의 1ms 전.
+    private func justBefore(_ time: TimeInterval) -> TimeInterval { time - 0.001 }
+
+    // 규칙(AC5): 표시 7 → 14, 14 → 7은 한 칸(`gazeStep`)에 넘어간다. 모든 (시작 표시, 원래 목표) 조합에서 회전 중 0.005초 간격의
     // 표시 컷은 8~13에 들어가지 않고, 26칸 원의 이웃 칸으로만 움직여 표시 목표에 닿는다.
     @Test func gazeNeverShowsBackFrames() {
-        // 원래 10(표시 7) → 원래 11(표시 14): 0.08초에 한 칸.
+        // 원래 10(표시 7) → 원래 11(표시 14): 한 칸.
         var across = gazing(toward: 10)
         #expect(step(&across, 1.2, pointer(toward: 10)) == look(7))
         #expect(step(&across, 1.5, pointer(toward: 11)) == look(7))
-        #expect(step(&across, 1.579, pointer(toward: 11)) == look(7))
-        #expect(step(&across, 1.58, pointer(toward: 11)) == look(14))
+        #expect(step(&across, justBefore(turned(1.5, 1)), pointer(toward: 11)) == look(7))
+        #expect(step(&across, turned(1.5, 1), pointer(toward: 11)) == look(14))
         // 원래 9(표시 7)로 돌아오면 14 → 7도 한 칸.
         #expect(step(&across, 2, pointer(toward: 9)) == look(14))
-        #expect(step(&across, 2.079, pointer(toward: 9)) == look(14))
-        #expect(step(&across, 2.08, pointer(toward: 9)) == look(7))
+        #expect(step(&across, justBefore(turned(2, 1)), pointer(toward: 9)) == look(14))
+        #expect(step(&across, turned(2, 1), pointer(toward: 9)) == look(7))
 
         let ring = Array(0...7) + Array(14...31)
         #expect(ring.count == 26)
@@ -478,7 +486,7 @@ import Testing
                 var previous = step(&playback, 1.5, pointer(toward: raw)).index
                 var ok = previous == start
                 for tick in 1...120 {
-                    let frame = step(&playback, 1.5 + Double(tick) * 0.01, pointer(toward: raw))
+                    let frame = step(&playback, 1.5 + Double(tick) * 0.005, pointer(toward: raw))
                     guard frame.gazing, !OfficeLayout.hiddenGazeDirections.contains(frame.index),
                           let from = ring.firstIndex(of: previous), let to = ring.firstIndex(of: frame.index) else {
                         ok = false
@@ -493,66 +501,71 @@ import Testing
         }
     }
 
-    // 규칙(AC6): 목표가 바뀌면 지금 표시 방향에서 0.08초마다 한 칸씩, 등 돌린 컷을 뺀 26칸 원(0…7, 14…31)에서
+    // 규칙(AC6): 목표가 바뀌면 지금 표시 방향에서 `gazeStep`(0.025초)마다 한 칸씩, 등 돌린 컷을 뺀 26칸 원(0…7, 14…31)에서
     // 가까운 쪽으로 돈다(정반대 13칸이면 번호가 커지는 쪽). 띄엄띄엄 갱신해도 같고, 목표가 바뀌면 이어서 돈다.
+    // 반 바퀴(13칸)가 0.4초 안에 끝나 포인터를 늦게 따라오지 않는다.
     @Test func gazeTurnsOneStepAtATime() {
-        #expect(OfficePlayback.gazeStep == 0.08)
+        #expect(OfficePlayback.gazeStep == 0.025)
+        #expect(Double(13) * OfficePlayback.gazeStep < 0.4)
         for direction in [0, 1, 2, 16, 19, 20, 24, 30] {
             #expect(OfficeLayout.gazeFrame(pointer: pointer(toward: direction), box: box) == direction, "\(direction)")
         }
-        // 20 → 24: 시계 방향 4칸, 0.32초. 0.079초는 그대로다.
+        // 20 → 24: 시계 방향 4칸. 한 칸 직전은 그대로다.
         var playback = gazing(toward: 20)
         #expect(step(&playback, 1.2, pointer(toward: 20)) == look(20))
         let toward24 = pointer(toward: 24)
         #expect(step(&playback, 1.5, toward24) == look(20))
-        #expect(step(&playback, 1.579, toward24) == look(20))
-        #expect(step(&playback, 1.58, toward24) == look(21))
-        #expect(step(&playback, 1.66, toward24) == look(22))
-        #expect(step(&playback, 1.74, toward24) == look(23))
-        #expect(step(&playback, 1.82, toward24) == look(24))
+        #expect(step(&playback, justBefore(turned(1.5, 1)), toward24) == look(20))
+        #expect(step(&playback, turned(1.5, 1), toward24) == look(21))
+        #expect(step(&playback, turned(1.5, 2), toward24) == look(22))
+        #expect(step(&playback, turned(1.5, 3), toward24) == look(23))
+        #expect(step(&playback, turned(1.5, 4), toward24) == look(24))
         #expect(step(&playback, 2.2, toward24) == look(24))
         // 띄엄띄엄 갱신해도 같은 방향이다.
         var sparse = gazing(toward: 20)
         _ = step(&sparse, 1.5, toward24)
-        #expect(step(&sparse, 1.74, toward24) == look(23))
+        #expect(step(&sparse, turned(1.5, 3), toward24) == look(23))
         #expect(step(&sparse, 3, toward24) == look(24))
 
-        // 목표 변경: 1.66초에 22까지 돈 뒤 목표가 16으로 바뀌면 22에서 번호가 작아지는 쪽으로 6칸(0.48초) 이어서 돈다.
+        // 목표 변경: 22까지 돈 뒤 목표가 16으로 바뀌면 22에서 번호가 작아지는 쪽으로 6칸 이어서 돈다.
         var change = gazing(toward: 20)
         _ = step(&change, 1.5, toward24)
         let toward16 = pointer(toward: 16)
-        #expect(step(&change, 1.66, toward16) == look(22))
-        #expect(step(&change, 1.74, toward16) == look(21))
-        #expect(step(&change, 1.82, toward16) == look(20))
-        #expect(step(&change, 2.13, toward16) == look(17))
-        #expect(step(&change, 2.14, toward16) == look(16))
+        let at22 = turned(1.5, 2)
+        #expect(step(&change, at22, toward16) == look(22))
+        #expect(step(&change, turned(at22, 1), toward16) == look(21))
+        #expect(step(&change, turned(at22, 2), toward16) == look(20))
+        #expect(step(&change, justBefore(turned(at22, 5)), toward16) == look(18))
+        #expect(step(&change, turned(at22, 5), toward16) == look(17))
+        #expect(step(&change, justBefore(turned(at22, 6)), toward16) == look(17))
+        #expect(step(&change, turned(at22, 6), toward16) == look(16))
 
         // 정반대(26칸 원에서 13칸): 0 → 19는 번호가 커지는 쪽으로 7을 지나 14로 넘어간다.
         var opposite = gazing(toward: 0)
         let toward19 = pointer(toward: 19)
         #expect(step(&opposite, 1.5, toward19) == look(0))
-        #expect(step(&opposite, 1.58, toward19) == look(1))
-        #expect(step(&opposite, 2.06, toward19) == look(7))
-        #expect(step(&opposite, 2.14, toward19) == look(14))
-        #expect(step(&opposite, 2.53, toward19) == look(18))
-        #expect(step(&opposite, 2.54, toward19) == look(19))
+        #expect(step(&opposite, turned(1.5, 1), toward19) == look(1))
+        #expect(step(&opposite, turned(1.5, 7), toward19) == look(7))
+        #expect(step(&opposite, turned(1.5, 8), toward19) == look(14))
+        #expect(step(&opposite, justBefore(turned(1.5, 13)), toward19) == look(18))
+        #expect(step(&opposite, turned(1.5, 13), toward19) == look(19))
         // 20 → 1도 정반대라 번호가 커지는 쪽으로 31·0을 지나 돈다.
         var oppositeWrap = gazing(toward: 20)
         let toward1 = pointer(toward: 1)
         #expect(step(&oppositeWrap, 1.5, toward1) == look(20))
-        #expect(step(&oppositeWrap, 1.58, toward1) == look(21))
-        #expect(step(&oppositeWrap, 2.38, toward1) == look(31))
-        #expect(step(&oppositeWrap, 2.46, toward1) == look(0))
-        #expect(step(&oppositeWrap, 2.54, toward1) == look(1))
+        #expect(step(&oppositeWrap, turned(1.5, 1), toward1) == look(21))
+        #expect(step(&oppositeWrap, turned(1.5, 11), toward1) == look(31))
+        #expect(step(&oppositeWrap, turned(1.5, 12), toward1) == look(0))
+        #expect(step(&oppositeWrap, turned(1.5, 13), toward1) == look(1))
 
         // 0/31 경계를 넘는 가까운 쪽: 2 → 30은 1·0·31을 거쳐 4칸.
         var wrap = gazing(toward: 2)
         let toward30 = pointer(toward: 30)
         #expect(step(&wrap, 1.5, toward30) == look(2))
-        #expect(step(&wrap, 1.58, toward30) == look(1))
-        #expect(step(&wrap, 1.66, toward30) == look(0))
-        #expect(step(&wrap, 1.74, toward30) == look(31))
-        #expect(step(&wrap, 1.82, toward30) == look(30))
+        #expect(step(&wrap, turned(1.5, 1), toward30) == look(1))
+        #expect(step(&wrap, turned(1.5, 2), toward30) == look(0))
+        #expect(step(&wrap, turned(1.5, 3), toward30) == look(31))
+        #expect(step(&wrap, turned(1.5, 4), toward30) == look(30))
 
         // 따라보기가 끝난 뒤 다시 움직이면 바로 그 표시 방향에서 새로 시작한다(1.5초 + 2.5초 = 4초에 끝남).
         #expect(!step(&wrap, 4, toward30).gazing)

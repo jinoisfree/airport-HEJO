@@ -421,7 +421,7 @@ struct OfficeIdle {
 ///   - 따라보기를 시작하면 바로 포인터 쪽 표시 방향 컷을 보인다(중간 컷을 거쳐 돌지 않는다).
 ///   - 따라보는 중 포인터가 움직이면 각도가 원래 목표 방향(`rawTarget`)에서 0.75칸(8.4375도)을 넘게 벗어날 때만
 ///     목표를 바꾼다(방향 경계에서 컷이 떨리지 않게). 기준점 16pt 안의 움직임은 시선을 건드리지 않는다.
-///   - 목표가 바뀌면 지금 표시 방향에서 0.08초마다 한 칸씩 돈다. 등 돌린 컷을 뺀 26칸 원(0…7, 14…31, 7과 14가 이웃)에서
+///   - 목표가 바뀌면 지금 표시 방향에서 0.025초마다 한 칸씩 돈다. 등 돌린 컷을 뺀 26칸 원(0…7, 14…31, 7과 14가 이웃)에서
 ///     가까운 쪽으로 돌고, 정반대(13칸)면 시계 방향(번호가 커지는 쪽)이다. 표시 방향은 8~13이 되지 않는다.
 ///   - 따라보기가 끝나면 평소 모습을 바로 이어 간다(따라보는 동안에도 시간은 흐른다).
 /// - 포인터가 칸 근처 범위(`OfficeLayout.gazeRegion`)를 벗어나면 2.5초를 기다리지 않고 따라보기를 즉시 해제한다.
@@ -430,7 +430,8 @@ struct OfficeIdle {
 struct OfficePlayback {
     static let gazeHold: TimeInterval = 2.5
     /// 따라보기에서 고개를 한 칸 돌리는 간격(초).
-    static let gazeStep: TimeInterval = 0.08
+    /// 포인터를 늦게 따라오지 않게 짧게 둔다(반 바퀴 13칸이 약 0.33초). 화면은 초당 20번 그리므로 한 번에 두 칸쯤 돈다.
+    static let gazeStep: TimeInterval = 0.025
     /// 따라보는 중 목표를 바꾸는 여유(칸 단위). 각도가 원래 목표 방향에서 이만큼을 넘게 벗어나야 목표를 바꾼다.
     static let gazeHysteresis: Double = 0.75
 
@@ -471,7 +472,7 @@ struct OfficePlayback {
             return position < hidden.lowerBound ? position : position + hidden.count
         }
 
-        /// `now`까지 0.08초마다 한 칸씩 26칸 원에서 목표 쪽으로 돈다.
+        /// `now`까지 `gazeStep`(0.025초)마다 한 칸씩 26칸 원에서 목표 쪽으로 돈다.
         mutating func turn(to now: TimeInterval) {
             guard now.isFinite, now > clock else { return }
             let count = Self.ringCount
@@ -484,7 +485,7 @@ struct OfficePlayback {
             // 정반대(13칸)면 시계 방향(번호가 커지는 쪽)이다.
             let forward = clockwise <= count / 2
             let distance = forward ? clockwise : count - clockwise
-            // 0.24초가 2.999…칸으로 읽혀 한 칸 덜 돌지 않게 아주 작은 여유를 둔다.
+            // 0.075초가 2.999…칸으로 읽혀 한 칸 덜 돌지 않게 아주 작은 여유를 둔다.
             let steps = Int(((now - clock) / OfficePlayback.gazeStep + 1e-6).rounded(.down))
             guard steps > 0 else { return }
             if steps >= distance {
