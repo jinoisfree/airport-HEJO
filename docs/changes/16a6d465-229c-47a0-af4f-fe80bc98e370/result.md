@@ -46,3 +46,10 @@
 - 사용자 요청: 노트북 보기(look-08 1초)를 뺀다. phone 1~2바퀴 → 스크롤 50%(음표/하트 반반, 3바퀴) / 졸기 50% → phone. 따라보기 없이는 look 그림이 나오지 않는다(NOLAP 하위 에이전트).
 - 검증: `swift test` 종료 0, 1495개 통과(이미 알려진 문제 2개). 같은 작업 폴더에 다른 작업(head-delegation)의 미커밋 변경이 함께 있는 상태로 돌렸고, 이 커밋에는 OfficeMotion.swift·OfficeMotionTests.swift와 이 문서 폴더만 넣었다.
 - GIF를 노트북 없이 다시 만들었다(`dist/office-idle-test.gif`, git 무시).
+
+## 8차 — 새 그림 200컷, 32방향, 휴대폰 놓치기(plan-8.md)
+
+- 그림: `hejo-full.bundle`(32a0ff1)의 200장을 432×309 HEIC로 바꿔 `Resources/Pet/Office`의 기존 69장을 대신했다(7.0MB, 이 대화).
+- 코드(ART2 하위 에이전트): 모든 컷 시간을 새 timing-ms.json 값으로 바꾸고 `phoneDrop`을 추가했다. 시선은 32방향이다. 쉬기는 phone 1~2바퀴 → 스크롤 50% / 보통 졸기 25% / 놓치기 25%(sleep 01~21 → phone-drop 72 → phone 02부터)다.
+- 검증: `swift test` 종료 0, 1504개 통과(이미 알려진 문제 2개). 같은 폴더에 다른 작업(head-delegation)의 미커밋 변경이 있는 상태였고, 이 커밋에는 이 작업 파일만 넣었다.
+- 남은 것: `OfficeAtlas.swift` 1줄 머리 주석의 '49장(동작 5가지)'가 옛 내용이다(동작 영향 없음).
