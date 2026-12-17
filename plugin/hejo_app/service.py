@@ -291,9 +291,13 @@ class Service:
         return next((t for t in await self._toolsets(profile) if t.name == "web"), None)
 
     async def natural(self, topic, profile, message):
-        """원문만 관리 입력으로 쓴다. 예약 실행은 일반 직원 턴으로 보낸다."""
+        """원문만 관리 입력으로 쓴다. 예약 실행은 일반 직원 턴으로 보낸다.
+        헤드가 대신 쓴 지시(`route.authored: "head"`, 계약 5절)는 로그인 사용자의 원문이 아니므로 관리 입력이 아니다: 언제나 일반
+        직원 턴으로만 보낸다(헤드가 설정 변경·확인 번호를 스스로 넣어 사용자 없이 설정을 바꾸는 길을 막는다)."""
         if (topic["origin"] or topic["archived"] or message["author_kind"] != "user"
                 or message["attachment_ids"] or json.loads(message["recipients"]) != [profile]):
+            return None, ""
+        if message["head_route"] and json.loads(message["head_route"]).get("authored") == "head":
             return None, ""
         text = message["text"].strip()
         key = topic["id"], profile
@@ -1055,13 +1059,10 @@ class Service:
         """보고 전달의 다시 시도(계약 6절 **전달 다시 시도**): 그 전달이 위임의 지금 보고 전달이고 위임이 `reporting`이며 그 전달이
         `failed`일 때만 새 보고 전달로 바꾼다(삽입과 교체는 `HeadDesk.report`의 한 트랜잭션). 아니면 409이고 아무것도 만들지 않는다.
         원래 사용자 글을 보통 전달로 다시 보내는 길은 없다."""
-        from .head.types import RelayRequest
-
         new_id_ = None
         if self.head is not None and self.head_desk is not None:
-            delegation = self.head.mem.delegation(old["head_relay"])
-            if delegation is not None:
-                new_id_ = self.head_desk.report(RelayRequest(delegation, replace=old["id"], auto=False))
+            # 건너뛰기 조건(헤드 변경·원래 주제 보관·대상 직원 관리 꺼짐)이면 위임을 닫고 받지 않는다(범위 밖 글이 헤드에게 가지 않게)
+            new_id_ = self.head.relay.retry(old["head_relay"], old["id"])
         if new_id_ is None:
             raise errors.delivery_not_retryable(old["id"], old["state"])
         return {

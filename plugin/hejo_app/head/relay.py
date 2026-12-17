@@ -107,6 +107,21 @@ class Relay:
             return self._skip_or_post(d, RelayRequest(d, replace=d.report_delivery_id, auto=True))
         return False  # 규칙 4(사용자 중단, 시도 초과, Hermes 오류, 아직 도는 중)
 
+    def retry(self, delegation_id: str, old_delivery_id: str) -> str | None:
+        """사용자의 다시 시도(계약 6절 **전달 다시 시도**): 건너뛰기 조건이면 위임을 skipped로 닫고 None. 아니면 그 옛 보고 전달을
+        새 보고 전달로 바꾼다(`post`, 비교 후 교체). 바꾸지 못했으면 None. 예외를 내지 않는다."""
+        try:
+            d = self.mem.delegation(delegation_id)
+            if d is None:
+                return None
+            if self._should_skip(d):
+                self.mem.delegation_skip(d.id)
+                return None
+            return self.post(RelayRequest(d, replace=old_delivery_id, auto=False))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("head relay: retry failed (%s) delegation=%s", type(exc).__name__, delegation_id)
+            return None
+
     def stopped(self, delivery_id: str, stopped: bool = True) -> None:
         try:
             self.mem.delegation_stop(delivery_id, stopped)
@@ -117,6 +132,10 @@ class Relay:
         try:
             d = self.mem.delegation(delegation_id)
             if d is None:
+                return None
+            if self._should_skip(d):
+                # 보고 전달이 기다리는 동안 헤드가 바뀌었거나 대상 직원의 관리가 꺼졌다: 범위 밖 글을 헤드에게 보내지 않는다
+                self.mem.delegation_skip(d.id)
                 return None
             reply = self.mem.reply_of(d.target_delivery_id)
             if reply is None:

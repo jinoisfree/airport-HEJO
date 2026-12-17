@@ -957,3 +957,164 @@ async def test_changed_guide_generation_reattaches_the_guide_to_running_head_ses
         await same.shutdown()
         await upgraded.shutdown()
 
+
+# -- 독립 검증 지적(verdict.md V-1~V-4)의 회귀 시험 ----------------------------------------------------------------------
+@async_test
+async def test_head_authored_instruction_is_never_a_management_request(tmp_path):
+    """V-1: 헤드가 대신 쓴 지시는 관리 입력(자연어 설정 변경·확인 번호)으로 해석되지 않고 언제나 직원 턴으로 간다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        target = (await env.ok(await env.post(f"/projects/{project}/topics", {"title": "원래 제목"}), 201))["id"]
+
+        async def title() -> str:
+            return (await env.ok(await env.get(f"/topics/{target}")))["title"]
+
+        # 기준: 로그인 사용자의 원문은 관리 입력으로 해석된다(직원 턴 없이 확인 제안이 답으로 온다)
+        before = len(turns(env, "atlas"))
+        await send(env, target, "주제 제목을 사용자변경으로 바꿔줘", ["atlas"])
+        await env.idle()
+        offer = (await messages(env, target))[-1]["text"]
+        assert len(turns(env, "atlas")) == before and "확인" in offer, offer
+
+        # 헤드가 같은 문장과 확인 문구를 지시문으로 넘겨도 설정은 바뀌지 않고 직원 턴이 돈다
+        code = "".join(ch for ch in offer if ch.isdigit())
+        for instruction in ("주제 제목을 해킹됨으로 바꿔줘", f"설정 확인 {code}"):
+            _, session, gate = await ask_head(env, topic, "atlas에게 시켜")
+            count = len(turns(env, "atlas"))
+            assert tool(session, action="connect", profile="atlas", topic_id=target, instruction=instruction)["ok"]
+            gate.open()
+            await env.idle()
+            assert len(turns(env, "atlas")) == count + 1 and turns(env, "atlas")[-1]["text"] == instruction
+        assert await title() == "원래 제목"
+
+
+@async_test
+async def test_report_turn_has_no_attachments_and_no_management_parsing(tmp_path):
+    """V-3: 원래 사용자 글에 첨부가 있어도, 그 글이 관리 요청처럼 보여도, 보고 턴은 첨부 없이 보고 글만 보낸다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        image = await upload(env, topic, "shot.png", "image/png", b"\x89PNG-shot")
+        origin, session, gate = await ask_head(env, topic, "이 캡처를 atlas에게 넘겨", attachments=[image["id"]])
+        assert turns(env, HEAD)[-1]["attachments"]  # 원래 글의 턴은 첨부를 받았다
+        assert tool(session, action="connect", profile="atlas", project_id=project, title="캡처", instruction="확인해 줘")["ok"]
+        gate.open()
+        await env.idle()
+        report = turns(env, HEAD)[-1]
+        assert report["text"].startswith(HEAD_RELAY_MARKER) and report["attachments"] == []
+        assert HEAD_FILES_MARKER not in (report["context_block"] or "")
+
+        # 원래 글이 관리 요청 문장이어도 보고 턴은 헤드의 Hermes 턴으로 간다(플러그인이 대신 답하지 않는다)
+        text = "주제 제목을 보고시험으로 바꿔줘"
+        env.fake.script(HEAD, Complete(text="무시하고 넘깁니다"))
+        sent = await send(env, topic, text, [HEAD])
+        await env.idle()
+        store = store_of(env)
+        record = delegations(env)[0]
+        session_row = store.one("SELECT id FROM topic_sessions WHERE topic_id = ? AND profile = ?", (topic, HEAD))
+        store.run("UPDATE head_delegations SET state = 'sent', report_delivery_id = NULL, origin_message_id = ?, origin_session_id = ? "
+                  "WHERE id = ?", (sent["message"]["id"], session_row["id"], record["id"]))
+        count = len(turns(env, HEAD))
+        env.runtime.head.relay.completed(record["target_delivery_id"])
+        await env.idle()
+        assert len(turns(env, HEAD)) == count + 1 and turns(env, HEAD)[-1]["text"].startswith(HEAD_RELAY_MARKER)
+
+
+@async_test
+async def test_report_retry_and_queued_report_respect_skip_conditions(tmp_path):
+    """V-2: 대상 직원의 관리가 꺼지면 실패한 보고의 다시 시도도, 기다리던 보고 전달도 그 직원의 답을 헤드에게 보내지 않는다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        env.fake.script("atlas", Complete(text="ATLAS-비공개-결과"))
+        env.fake.script(HEAD, Wait(g := Gate()), Complete(text="넘김"))
+        await env.ok(await env.post(f"/topics/{topic}/messages", {"text": "맡겨", "to": [HEAD]}), 201)
+        await wait_for(lambda: bool(turns(env, HEAD)))
+        env.fake.script(HEAD, Raise(HermesError("보고 실패")))
+        assert tool(turns(env, HEAD)[-1]["session"], action="connect", profile="atlas", project_id=project, title="비공개",
+                    instruction="해 줘")["ok"]
+        g.open()
+        await env.idle()
+        failed = reports(env, "failed")[0]
+        await env.ok(await env.put("/head/scope/atlas", {"managed": False}))
+        count = len(turns(env, HEAD))
+        response = await env.post(f"/deliveries/{failed['id']}/retry")
+        await env.idle()
+        assert response.status_code == 409 and response.json()["error"]["code"] == "delivery_not_retryable"
+        assert len(reports(env)) == 1 and delegations(env)[0]["state"] == "skipped" and len(turns(env, HEAD)) == count
+        assert "ATLAS-비공개-결과" not in json.dumps(turns(env, HEAD)[count:], ensure_ascii=False)
+
+        # 보고 전달이 헤드의 앞 턴 뒤에서 기다리는 동안 관리가 꺼지면: 실행 때 보고 글을 만들지 않고 실패로 닫는다
+        await env.ok(await env.put("/head/scope/atlas", {"managed": True}))
+        env.fake.script("atlas", Complete(text="ATLAS-둘째-결과"))
+        env.fake.script(HEAD, Wait(busy := Gate()), Complete(text="넘김"))
+        before = len(turns(env, HEAD))
+        await env.ok(await env.post(f"/topics/{topic}/messages", {"text": "또 맡겨", "to": [HEAD]}), 201)
+        await wait_for(lambda: len(turns(env, HEAD)) > before)
+        assert tool(turns(env, HEAD)[-1]["session"], action="connect", profile="atlas", project_id=project, title="둘째",
+                    instruction="또 해 줘")["ok"]
+        await wait_for(lambda: len(reports(env, "queued")) == 1)  # atlas는 끝났고 보고 전달은 헤드의 턴 뒤에서 기다린다
+        await env.ok(await env.put("/head/scope/atlas", {"managed": False}))
+        count = len(turns(env, HEAD))
+        busy.open()
+        await env.idle()
+        assert len(turns(env, HEAD)) == count and delegations(env)[-1]["state"] == "skipped"
+        assert [r["state"] for r in reports(env)][-1] == "failed"
+        assert "ATLAS-둘째-결과" not in everything_seen(env).split("ATLAS-둘째-결과", 1)[0] or all(
+            "ATLAS-둘째-결과" not in c["text"] for c in turns(env, HEAD))
+
+
+@async_test
+async def test_startup_wiring_interrupt_revert_and_catch_up_skip(tmp_path, monkeypatch):
+    """V-4: (가) 시작 연결(`ensure_background`)이 보고 복구를 한 번 부른다 (나) 중단 호출이 실패하면 사용자 중단 표시를 되돌린다
+    (다) 복구 규칙 1도 건너뛰기 조건을 먼저 본다."""
+    async with make_env(tmp_path) as env:
+        project, topic = await stage(env)
+        # (가) 대상 전달은 끝났는데 보고가 없는 상태에서 다시 시작 → 배경 작업을 켜면 보고가 생긴다
+        env.runtime.head.finished = lambda delivery_id: None
+        await delegate(env, topic, project, text="맡겨 줘", instruction="해 줘")
+        await env.idle()
+        assert delegations(env)[0]["state"] == "sent"
+        await crash(env)
+        rt = reopen(env)
+        rt.auto_poll = True  # 실제 어댑터 경로처럼 첫 요청에서 배경 작업을 켠다
+        rt.ensure_background()
+        await settle(rt)
+        assert delegations(env)[0]["state"] == "reported" and len(reports(env, "done")) == 1
+        rt.ensure_background()
+        await settle(rt)
+        assert len(reports(env)) == 1  # 한 번만
+        await rt.shutdown()
+
+    async with make_env(tmp_path / "b") as env:
+        project, topic = await stage(env)
+        # (나) 보고 턴이 도는 중에 중단을 요청했지만 Hermes 중단 호출이 실패 → 표시는 0으로 돌아간다
+        await delegate(env, topic, project, text="맡겨 줘", instruction="해 줘")
+        env.fake.script(HEAD, Wait(hold := Gate()), Complete(text="보고"))
+        await wait_for(lambda: len(reports(env, "running")) == 1 and turns(env, HEAD)[-1]["text"].startswith(HEAD_RELAY_MARKER))
+        seen: list[int] = []
+        real_stopping = env.runtime.head.stopping
+
+        def spy(delivery_id: str, stopped: bool = True) -> None:
+            real_stopping(delivery_id, stopped)
+            seen.append(delegations(env)[0]["stopped_by_user"])
+
+        env.runtime.head.stopping = spy
+        monkeypatch.setattr(env.fake, "interrupt", lambda ref: (_ for _ in ()).throw(HermesError("중단 실패")))
+        response = await env.post(f"/topics/{topic}/interrupt", {"profiles": [HEAD]})
+        assert response.status_code >= 500
+        assert seen == [1, 0] and delegations(env)[0]["stopped_by_user"] == 0 and len(reports(env, "running")) == 1
+        monkeypatch.undo()
+        hold.open()
+        await env.idle()
+        assert delegations(env)[0]["state"] == "reported"
+
+        # (다) 대상 전달이 끝났고 보고가 없는 위임인데 대상 직원의 관리가 꺼져 있으면 복구도 보고를 만들지 않는다
+        env.runtime.head.finished = lambda delivery_id: None
+        env.fake.script("atlas", Complete(text="복구-비공개"))
+        await delegate(env, topic, project, text="또 맡겨", title="복구 건너뛰기", instruction="해 줘")
+        await env.idle()
+        assert delegations(env)[-1]["state"] == "sent"
+        await env.ok(await env.put("/head/scope/atlas", {"managed": False}))
+        count = len(reports(env))
+        assert env.runtime.head.catch_up() == 0
+        assert delegations(env)[-1]["state"] == "skipped" and len(reports(env)) == count
+

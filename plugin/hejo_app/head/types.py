@@ -702,6 +702,9 @@ class RelayP(Protocol):
     def catch_up(self) -> int:
         """시작 복구(`engine.recover` 뒤). 저장된 상태만 보고 판단한다. 새로 만든 보고 전달 수."""
         ...
+    def retry(self, delegation_id: str, old_delivery_id: str) -> "str | None":
+        """사용자의 다시 시도: 건너뛰기 조건이면 skipped로 닫고 None, 아니면 옛 보고 전달을 새 것으로 바꾼 id(못 바꾸면 None)."""
+        ...
     def stopped(self, delivery_id: str, stopped: bool = True) -> None:
         """사용자가 그 전달을 중단하려 한다(거짓이면 중단 실패로 되돌림). 보고 전달이 아니면 아무것도 하지 않는다."""
         ...
