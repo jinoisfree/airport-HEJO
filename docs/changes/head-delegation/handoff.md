@@ -364,6 +364,7 @@ class ConnectorP:    # connect(..., instruction: str | None = None, file_ids: tu
 | `e5878db` | contract: 예시의 글 순서와 문구 두 곳 바로잡기(아래 12.3) |
 | `ab5a746` | feat(plugin): 공유 기반, 갈래 HSTORE·HFILES·HCONN·HTOOL·HRELAY·VIEWS, 통합, 수락 시험 |
 | `986c750` | feat(app): HejoCore 모델, 이동 통합, 갈래 APPCHAT |
+| `d881886`, `5640329` | contract·feat(plugin): 헤드 안내문 판 번호(12.3절) |
 
 같은 작업 폴더에서 다른 작업(관제실 칸 펫 동작)이 함께 커밋되고 있었다. 위 커밋은 모두 경로를 지정해 만들었고 다른 작업의 파일을 담지 않는다. 처음 만든 계약 커밋에는 다른 작업이 올려 둔 파일 4개가 딸려 들어가, 푸시 전에 계약 파일만으로 다시 만들었다(`ad0c2a7`). 다른 작업의 파일은 그 작업이 올려 둔 상태 그대로 돌려놓았고 그 작업이 자기 커밋(`d68db2c`)으로 넣었다.
 
@@ -371,12 +372,12 @@ class ConnectorP:    # connect(..., instruction: str | None = None, file_ids: tu
 
 | 검사 | 결과 |
 | --- | --- |
-| `uv run --directory plugin --with pytest python -m pytest -q -rs tests` | 2764 통과, 2 건너뜀(실제 Hermes 스킬 조회, 기존과 같다) |
+| `uv run --directory plugin --with pytest python -m pytest -q -rs tests` | 2765 통과, 2 건너뜀(실제 Hermes 스킬 조회, 기존과 같다) |
 | `swift test --package-path apps/macos/HejoCore` | 272 통과 |
 | `swift test --package-path apps/macos/HejoApp` | 1503 통과(알려진 문제 2건, 기존과 같다). 첫 실행에서 `StudioConsentWireTests.pythonPeer`가 한 번 실패했고 단독 실행과 전체 재실행에서 통과했다(개발실 하위 프로세스 시험, 이 작업이 건드리지 않은 곳) |
 | `python3 -I scripts/check-examples.py` | 통과(332개) |
 | `bash scripts/check-private.sh`, `--self-test` | 통과 |
-| 수락 시험 `plugin/tests/head/test_acceptance_delegation.py` | 16개 통과. 8절의 T-DG-01~11·16을 모두 담는다(T-DG-12는 기존 `test_t13_2_schema_version_is_unchanged`와 `check-examples.py`, T-DG-13~15는 앱 `HeadDelegationChatTests`·HejoCore `HeadDelegationModelTests`) |
+| 수락 시험 `plugin/tests/head/test_acceptance_delegation.py` | 17개 통과. 8절의 T-DG-01~11·16을 모두 담는다(T-DG-12는 기존 `test_t13_2_schema_version_is_unchanged`와 `check-examples.py`, T-DG-13~15는 앱 `HeadDelegationChatTests`·HejoCore `HeadDelegationModelTests`) |
 | 거짓 통과 확인 | 세 곳을 일부러 망가뜨려 수락 시험이 실패하는지 본 뒤 되돌렸다: 보고 턴의 글을 원래 글로(4개 실패), 위임 전환 실패를 무시(1개 실패), 사용자 중단 표시를 적지 않음(1개 실패) |
 
 ### 12.3 계획과 다르게 한 것
@@ -387,7 +388,7 @@ class ConnectorP:    # connect(..., instruction: str | None = None, file_ids: tu
 - **`RelayRequest.auto`, `FileStoreP.get`.** 사용자의 다시 시도와 자동 복구를 가르는 값과, 행과 디스크를 함께 확인하는 조회다(4.5절의 `delegation_swap(auto=)`·`path`를 쓰기 위한 것).
 - **건너뛰기 조건을 보는 자리.** 규칙 1·3 앞에서만 본다. 보고가 이미 `done`인 위임(규칙 2)은 건너뛰지 않고 `reported`로 닫는다(끝난 보고의 '자세히 보기' 줄이 사라지지 않게).
 - **담당 파일 밖 변경 둘.** `plugin/hejo_app/ids.py`(새 id 접두 `hfile_`·`dlg_`), `plugin/tests/test_usage_tokens.py`(`deliveries`에 더해진 열 집합의 기대값에 `head_relay` 추가).
-- **헤드 안내문 갱신의 한계.** 안내는 세션마다 한 번만 붙어, 이미 안내를 받은 헤드 세션은 새 Hermes 세션이나 압축 뒤에야 새 안내를 받는다. 다시 붙이는 장치는 만들지 않았다(도구 설명, 저장소 줄, 보고 글이 각각 쓰는 법을 알려 준다).
+- **헤드 안내문 판 번호(사용자 결정, 2026-12-17 구현 뒤).** 처음에는 이미 안내를 받은 헤드 세션이 새 안내를 받지 못하는 한계로 두었다. 사용자가 고치기로 정해, 안내문 판 번호 `HEAD_GUIDE_GEN`(값 2)과 `meta`의 `head_guide_gen`을 두고 시작할 때 다르면 모든 세션의 주입 표시를 지우게 했다(`MemoryStoreP.guide_gen`·`reset_guides`, `Head._refresh_guides`). 계약 9.7절 6번과 3절 상수 표, 10절 `meta` 키에 반영했다. 시험은 `test_changed_guide_generation_reattaches_the_guide_to_running_head_sessions`.
 - **같은 첨부를 다른 글에 다시 쓰면** 저장소에는 한 번만 들어가고, 두 번째 글의 저장소 줄에는 그 파일이 나오지 않는다(헤드는 `files`로 본다).
 
 ### 12.4 남은 일
