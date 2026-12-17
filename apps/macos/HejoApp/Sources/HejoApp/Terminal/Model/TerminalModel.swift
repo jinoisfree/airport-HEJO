@@ -101,6 +101,8 @@ final class TerminalModel {
     @ObservationIgnored private var topicLookups: [String: Task<Void, Never>] = [:]
     private(set) var messages = ListState<Message>()
     private(set) var pending = PendingBoard()
+    // 같은 대기 카드가 헤드와 직원 대화, 펫에 함께 보일 수 있다.
+    @ObservationIgnored private var respondingIDs: Set<String> = []
     private(set) var selectedProjectID: String?
     private(set) var selectedTopicID: String?
     private(set) var topicFilter: TopicFilter = .all
@@ -1010,7 +1012,10 @@ final class TerminalModel {
     }
 
     private func respondRequest(pendingID: String, _ call: (PluginClient) async throws -> Void) async {
-        guard let plugin = clients?.plugin else { return }
+        guard let plugin = clients?.plugin,
+              pending.items.contains(where: { $0.id == pendingID }),
+              respondingIDs.insert(pendingID).inserted else { return }
+        defer { respondingIDs.remove(pendingID) }
         notice = nil
         do {
             try await call(plugin)

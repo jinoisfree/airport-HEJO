@@ -142,6 +142,66 @@ struct HeadDelegationChatTests {
         #expect(model.pending.items(forTopic: "topic_z").isEmpty)
     }
 
+    @Test("헤드에서 메일 발송 방향별로 한 번만 응답하고, 처리 중이거나 닫힌 카드의 중복 선택을 무시한다")
+    func mailDecisionsFromOrigin() async throws {
+        func mail(_ id: String, _ direction: String) -> String {
+            #"{"id":"\#(id)","kind":"approval","state":"pending","project_id":"proj_b","topic_id":"topic_z","flight_code":"HJ003","profile":"kite","delivery_id":"dlv_z","tool_name":"mail","command":"\#(direction)","description":"메일 발송","pattern_key":null,"choices":["allow_once","deny"],"created_at":"\#(Fixture.ts)","origin":\#(DelegationScene.originJSON)}"#
+        }
+        let outgoing = "/pending/pnd_work/respond"
+        let incoming = "/pending/pnd_personal/respond"
+        let harness = await TerminalHarness.make {
+            DelegationScene.install($0, pending: [mail("pnd_work", "회사 → 개인"), mail("pnd_personal", "개인 → 회사")])
+            $0.plugin("POST", outgoing, .ok(#"{"id":"pnd_work","kind":"approval","state":"resolved","choice":"allow_once","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+            $0.plugin("POST", incoming, .ok(#"{"id":"pnd_personal","kind":"approval","state":"resolved","choice":"deny","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        let server = harness.server
+        #expect(await waitUntil { model.pendingForSelectedTopic.map(\.id) == ["pnd_work", "pnd_personal"] })
+        let work = try #require(model.pendingForSelectedTopic.first)
+        let personal = try #require(model.pendingForSelectedTopic.last)
+        #expect(model.selectedTopicID == "topic_a")
+        #expect(model.pending.items(forTopic: "topic_z") == [work, personal])
+        #expect(server.writes.isEmpty)
+
+        let gate = server.gate("POST", outgoing)
+        let first = Task { await model.perform(.respondApproval(work, .allowOnce)) }
+        #expect(await waitUntil { server.sent("POST", outgoing).count == 1 })
+        let duplicate = Task { await model.perform(.respondApproval(work, .deny)) }
+        await model.perform(.respondApproval(personal, .deny))
+        #expect(model.pendingForSelectedTopic == [work])
+        #expect(model.pending.items(forTopic: "topic_z") == [work])
+        await model.perform(.respondApproval(personal, .allowOnce))
+        gate.open()
+        _ = await first.value
+        _ = await duplicate.value
+        #expect(server.sent("POST", outgoing).map(\.json) == [["choice": .string("allow_once")]])
+        #expect(server.sent("POST", incoming).map(\.json) == [["choice": .string("deny")]])
+        #expect(model.pendingForSelectedTopic.isEmpty)
+        #expect(model.pending.items(forTopic: "topic_z").isEmpty)
+    }
+
+    @Test("응답 전송이 실패하면 두 주제의 카드를 유지하고 사용자가 다시 선택할 수 있다")
+    func retryOriginDecisionAfterFailure() async throws {
+        let path = "/pending/pnd_o/respond"
+        let harness = await TerminalHarness.make {
+            DelegationScene.install($0)
+            $0.plugin("POST", path, .failure(.notConnectedToInternet))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        #expect(await waitUntil { model.pendingForSelectedTopic.count == 1 })
+        let item = try #require(model.pendingForSelectedTopic.first)
+        await model.perform(.respondApproval(item, .allowOnce))
+        #expect(model.pendingForSelectedTopic == [item])
+        #expect(model.pending.items(forTopic: "topic_z") == [item])
+        #expect(model.notice != nil)
+        harness.server.plugin("POST", path, .ok(#"{"id":"pnd_o","kind":"approval","state":"resolved","choice":"deny","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        await model.perform(.respondApproval(item, .deny))
+        #expect(harness.server.sent("POST", path).map { $0.json["choice"] } == [.string("allow_once"), .string("deny")])
+        #expect(model.pending.items.isEmpty)
+    }
+
     @Test("T-DG-14 origin이 없는 대기는 그 주제에만 보이고 '에서 요청' 줄이 없다")
     func plainPendingHasNoOriginLine() async throws {
         let harness = await TerminalHarness.make { DelegationScene.install($0, pending: [DelegationScene.approval("pnd_p", origin: false)]) }
