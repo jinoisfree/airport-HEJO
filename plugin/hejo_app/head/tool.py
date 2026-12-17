@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+from itertools import zip_longest
 from typing import Any, Callable, Iterable
 
 from ..constants import (
@@ -26,8 +27,10 @@ from ..constants import (
     HEAD_TOOLSET,
 )
 from ..routing import flight_code
+from .claude_memory import is_claude_id
 from .recall import MAIL_DELEGATION_GUIDE
 from .types import (
+    ClaudeMemoryP,
     CURRENT_STATUSES,
     KIND_DECISION,
     KIND_OPEN_ITEM,
@@ -58,6 +61,7 @@ TOOL_SCHEMA = {
         "index {project_id?}: 프로젝트·주제·직원 목차. "
         "search {query, kind?, include_old?, limit?}: 기억 검색(kind는 topic_summary·project_summary·decision·open_item·"
         "user_fact·conflict, include_old면 보관·대체된 항목도). "
+        "켜 둔 클로드 기억만 찾으려면 kind=claude를 씁니다. 클로드 기억은 읽기 전용입니다. "
         "read {memory_id} 또는 {topic_id, seq_from?, seq_to?}: 기억 상세(출처·연결) 또는 그 주제의 대화 원문 일부. "
         "connect {profile, topic_id 또는 project_id+title, instruction?, file_ids?, memory_ids?, note?}: 지금 답하고 있는 사용자 "
         "글의 일을 그 직원의 기존 주제(topic_id) 또는 새 주제(project_id+title)로 넘깁니다. instruction은 헤드가 쓴 지시문으로, 주면 "
@@ -115,6 +119,7 @@ NOT_ALLOWED = "이 대화에서는 이 도구를 쓸 수 없습니다. 헤드로
 INVALID_ARGS = '인자는 {"command": {"action": ..., 그 밖의 필드}} 하나여야 하고 필드 이름과 형이 맞아야 합니다.'
 UNAVAILABLE = "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요."
 NOT_FOUND = "찾을 수 없습니다."
+CLAUDE_READ_ONLY = "클로드 기억은 읽기 전용입니다. Claude에서 고칩니다."
 REJECTED = "적을 수 없는 내용입니다. 지시문이나 민감한 값을 빼고 다시 적으세요."
 
 NOTE_KINDS = (KIND_DECISION, KIND_OPEN_ITEM, KIND_USER_FACT, KIND_TOPIC_SUMMARY)
@@ -191,9 +196,10 @@ class HeadOps:
 
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, connector: ConnectorP,  # connect.Connector
                  clean: Callable[[str, str, Iterable[str]], tuple[str, str, tuple[str, ...]] | None], *,
-                 files: FileStoreP | None = None):  # files.HeadFiles
+                 files: FileStoreP | None = None, claude: ClaudeMemoryP | None = None):
         self.mem, self.scope, self.search, self.connector, self.clean = mem, scope, search, connector, clean
         self.files = files
+        self.claude = claude
 
     def _flags(self, profile: Any, session: Any) -> SessionFlags | None:
         """호출 프로필이 지금의 헤드이고 그 Hermes 세션이 헤드의 HEJO 주제 세션이면 그 세션 표시."""
@@ -270,13 +276,29 @@ class HeadOps:
     # -- search ----------------------------------------------------------------------------------------------------
     def _search(self, flags: SessionFlags, query: str, kind: str | None = None, include_old: bool = False,
                 limit: int = HEAD_SEARCH_LIMIT_DEFAULT) -> list[dict[str, Any]]:
-        if kind is not None and kind not in KINDS:
+        if kind is not None and kind not in KINDS and kind != "claude":
             raise _BadArgs
         if not 1 <= limit <= HEAD_SEARCH_LIMIT_MAX:
             raise _BadArgs
-        items = self.search.search(query, kind=kind, include_old=include_old, limit=limit)
-        return [{"memory_id": i.id, "kind": i.kind, "line": i.line, "topic_id": i.topic_id, "project_id": i.project_id,
+        labels = {f.id: f.label for f in self.claude.folders() if f.enabled} if self.claude else {}
+        items = [] if kind == "claude" else self.search.search(
+            query, kind=kind, include_old=include_old, limit=limit, touch=not labels)
+        rows = [{"memory_id": i.id, "kind": i.kind, "line": i.line, "topic_id": i.topic_id, "project_id": i.project_id,
                  "status": i.status, "updated_at": i.updated_at} for i in items]
+        if not labels:
+            return rows
+        for row in rows:
+            row["source"] = "hejo"
+        extra = []
+        if kind in (None, "claude"):
+            extra = [{"source": "claude", "memory_id": i.id, "kind": "claude", "type": i.type,
+                      "line": i.description, "folder": labels[i.folder_id]}
+                     for i in self.claude.search(query, limit) if i.folder_id in labels]
+        result = [r for pair in zip_longest(rows, extra) for r in pair if r is not None][:limit]
+        touched = [r["memory_id"] for r in result if r["source"] == "hejo"]
+        if touched:
+            self.mem.touch(touched)
+        return result
 
     # -- read ------------------------------------------------------------------------------------------------------
     def _read(self, flags: SessionFlags, memory_id: str | None = None, topic_id: str | None = None,
@@ -293,6 +315,12 @@ class HeadOps:
         return self._read_topic(topic_id, seq_from, seq_to)
 
     def _read_memory(self, memory_id: str) -> dict[str, Any]:
+        if is_claude_id(memory_id):
+            found = self.claude.get(memory_id) if self.claude else None
+            if not found:
+                raise Refused(NOT_FOUND)
+            return {"source": "claude", "memory_id": found.id, "kind": "claude", "type": found.type,
+                    "line": found.description, "body": found.body[:HEAD_READ_MAX_CHARS]}
         item = self._visible_item(memory_id)
         links = []
         for ln in self.mem.links(item.id):
@@ -352,6 +380,8 @@ class HeadOps:
     # -- note ------------------------------------------------------------------------------------------------------
     def _note(self, flags: SessionFlags, kind: str, line: str, body: str = "", topic_id: str | None = None,
               replaces: str | None = None) -> list[dict[str, Any]]:
+        if replaces and is_claude_id(replaces):
+            raise Refused(CLAUDE_READ_ONLY)
         if kind not in NOTE_KINDS or (kind == KIND_USER_FACT) != (topic_id is None):
             raise _BadArgs
         topic = None
@@ -391,6 +421,8 @@ class HeadOps:
 
     # -- forget ----------------------------------------------------------------------------------------------------
     def _forget(self, flags: SessionFlags, memory_id: str) -> list[dict[str, Any]]:
+        if is_claude_id(memory_id):
+            raise Refused(CLAUDE_READ_ONLY)
         item = self._visible_item(memory_id)
         self.mem.update(item.id, status=STATUS_REMOVED, reason="forget")
         return [{"memory_id": item.id, "status": STATUS_REMOVED}]

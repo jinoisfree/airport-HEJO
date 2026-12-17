@@ -31,7 +31,8 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (agent_photo_request, finance, vault)
+            sensitive = self.endpoint in (agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
+                                          discover_claude_memory, list_claude_items, get_claude_item)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -377,6 +378,31 @@ async def get_head_scope(request: Request) -> Response:
 @router.put("/head/scope/{agent_profile}", include_in_schema=False)
 async def put_head_scope(request: Request) -> Response:
     return _ok(await _desk().put_scope(_p(request, "agent_profile"), await _body(request)))
+
+
+@router.get("/head/claude-memory", include_in_schema=False)
+async def get_claude_memory(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_desk().head.claude_api.get))
+
+
+@router.put("/head/claude-memory", include_in_schema=False)
+async def put_claude_memory(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_desk().head.claude_api.put, await _body(request)))
+
+
+@router.post("/head/claude-memory/discover", include_in_schema=False)
+async def discover_claude_memory(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_desk().head.claude_api.discover, await _body(request)))
+
+
+@router.get("/head/claude-memory/items", include_in_schema=False)
+async def list_claude_items(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_desk().head.claude_api.items, _query(request)))
+
+
+@router.get("/head/claude-memory/items/{id}", include_in_schema=False)
+async def get_claude_item(request: Request) -> Response:
+    return _ok(await asyncio.to_thread(_desk().head.claude_api.item, _p(request, "id")))
 
 
 @router.get("/head/memory", include_in_schema=False)

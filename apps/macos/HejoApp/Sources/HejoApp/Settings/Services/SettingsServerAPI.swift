@@ -207,6 +207,9 @@ protocol SettingsServerAPI: Sendable {
     func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent
     /// `POST /head/memory/rebuild {scope: "all", request_id}`(202). 설정은 전체 다시 만들기만 쓴다.
     func rebuildHeadMemory(requestID: String) async throws -> HeadJob
+    func claudeMemorySettings() async throws -> ClaudeMemorySettings
+    func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate]
+    func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings
     /// `GET /hire-template` → `profile`(빈 값은 미지정: 기본 프로필 복제).
     func hireTemplateProfile() async throws -> String
     /// `PUT /hire-template {profile}` → 서버가 저장한 값(빈 값은 해제).
@@ -225,6 +228,11 @@ extension SettingsServerAPI {
     func headScope() async throws -> [HeadScopeAgent] { throw Self.headUnavailable }
     func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent { throw Self.headUnavailable }
     func rebuildHeadMemory(requestID: String) async throws -> HeadJob { throw Self.headUnavailable }
+    func claudeMemorySettings() async throws -> ClaudeMemorySettings { throw Self.headUnavailable }
+    func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate] { throw Self.headUnavailable }
+    func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings {
+        throw Self.headUnavailable
+    }
     func hireTemplateProfile() async throws -> String { throw Self.headUnavailable }
     func setHireTemplateProfile(_ profile: String) async throws -> String { throw Self.headUnavailable }
 }

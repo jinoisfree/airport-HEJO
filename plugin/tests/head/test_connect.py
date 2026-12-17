@@ -158,6 +158,50 @@ def w() -> World:
     return World()
 
 
+def test_selective_claude_brief_rechecks_retries(w, mem, clock, tmp_path):
+    from hejo_app.head.claude_memory import ClaudeMemoryReader
+
+    root = tmp_path / "memory"
+    root.mkdir()
+    path = root / "selected.md"
+    path.write_text("지침서\n비밀번호: example")
+    other = root / "other.md"
+    other.write_text("무관한 정보")
+    settings = [{"path": str(root), "enabled": True}]
+    mem.save_claude_settings(0, settings)
+
+    def connector():
+        return Connector(w.mem, FakeScope(), w.send, finance_lead=lambda: "nova",
+                         mask=lambda s: s.replace("비밀", "***"), claude=ClaudeMemoryReader(mem, clock, tmp_path / "hermes"))
+
+    mid = ClaudeMemoryReader(mem, clock, tmp_path / "hermes").search("지침서", 1)[0].id
+    w.connector = connector()
+    w.mem.items["k1"] = MemoryItem(id="k1", kind="decision", line="HEJO 결정")
+    w.connect(memory_ids=("k1", mid, mid, "cm_invalid"), instruction="진행해 줘")
+    stored = w.sent[0].brief
+    assert json.loads(stored)["claude_ids"] == [mid]
+    assert all(s not in stored for s in ("지침서", "example", str(path), "무관한 정보"))
+    restarted = connector()
+    old = restarted.delivery_brief(stored)
+    unassigned = FakeScope()
+    unassigned.head = lambda: ""
+    disabled = Connector(w.mem, unassigned, w.send, finance_lead=lambda: "nova",
+                         claude=ClaudeMemoryReader(mem, clock, tmp_path / "hermes"))
+    assert disabled.delivery_brief(stored) == json.loads(stored)["text"]
+    assert old.startswith(BRIEF_HEADER) and "HEJO 결정" in old and "무관한 정보" not in old
+    assert "[클로드 기억] 지침서" in old and "비밀번호: [가림]" in old
+    path.write_text("업데이트\n" + "가" * 3000)
+    new = restarted.delivery_brief(stored)
+    assert "업데이트" in new and len(new) == 2000 and AUTHORED in new and "견적서 정리해 줘 ***" in new
+    path.unlink()
+    plain = json.loads(stored)["text"]
+    assert restarted.delivery_brief(stored) == plain == restarted.delivery_brief(plain)
+    assert restarted.delivery_brief(stored[:-1]) == ""
+    path.write_text("다시 작성")
+    mem.save_claude_settings(1, [])
+    assert restarted.delivery_brief(stored) == plain
+
+
 # -- 본문과 브리핑 -----------------------------------------------------------------------------------------------------
 def test_without_instruction_is_original_text(w):
     w.mem.items["k1"] = MemoryItem(id="k1", kind="decision", line="A안으로 간다")

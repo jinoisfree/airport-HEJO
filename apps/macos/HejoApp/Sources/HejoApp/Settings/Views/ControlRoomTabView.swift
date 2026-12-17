@@ -22,6 +22,7 @@ private struct ControlRoomSettingsPage: View {
             statusCard
             scopeCard
             memoryCard
+            ClaudeMemorySettingsView(model: model)
         }
         .disabled(model.busy)
         .task { await model.load() }

@@ -134,6 +134,18 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { try await $0.rebuildHeadMemory(scope: .all, requestID: requestID) }
     }
 
+    func claudeMemorySettings() async throws -> ClaudeMemorySettings {
+        try await call { try await $0.claudeMemorySettings() }
+    }
+
+    func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate] {
+        try await call { try await $0.discoverClaudeMemory(root: root) }
+    }
+
+    func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings {
+        try await call { try await $0.saveClaudeMemorySettings(revision: revision, folders: folders) }
+    }
+
     func hireTemplateProfile() async throws -> String {
         try await call { try await $0.hireTemplateProfile().profile }
     }

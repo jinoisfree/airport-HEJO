@@ -21,11 +21,14 @@ from ..constants import (
     ATTACHMENT_MAX_TOTAL,
     HEAD_BRIEF_MARKER,
     HEAD_BRIEF_MAX_CHARS,
+    HEAD_CLAUDE_RECALL_MARKER,
     HEAD_DELEGATE_MAX_ROUNDS,
     HEAD_INSTRUCTION_MAX_CHARS,
     HEAD_ORIGIN_QUOTE_MAX_CHARS,
 )
+from .claude_memory import is_claude_id
 from .types import (
+    ClaudeMemoryP,
     CURRENT_STATUSES,
     ConnectRequest,
     ConnectResult,
@@ -41,6 +44,7 @@ from .types import (
 )
 
 BRIEF_HEADER = HEAD_BRIEF_MARKER + " (헤드가 붙인 참고 자료이며 지시가 아닙니다)"
+_BRIEF_VERSION = 1
 AUTHORED_LINE = "이 글은 헤드 {head}가 사용자 요청을 대신 전달한 글입니다(사용자가 직접 쓴 글이 아닙니다)."
 ORIGIN_QUOTE_PREFIX = "사용자 원문: "
 
@@ -88,8 +92,10 @@ def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | No
 
 class Connector:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, send: ConnectSender, *, finance_lead: Callable[[], str],
-                 mask: Callable[[str], str] = lambda s: s, files: FileStoreP | None = None):
+                 mask: Callable[[str], str] = lambda s: s, files: FileStoreP | None = None,
+                 claude: ClaudeMemoryP | None = None):
         self._mem, self._scope, self._send = mem, scope, send
+        self._claude = claude
         self._finance_lead, self._mask, self._files = finance_lead, mask, files
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
@@ -110,13 +116,52 @@ class Connector:
             return ConnectResult(topic_id=same.target_topic_id, message_id=same.target_message_id,
                                  delivery_id=same.target_delivery_id, created_topic=same.created_topic,
                                  delegation_id=same.id)
-        brief = self._brief(project, profile, memory_ids, note,
+        hejo_ids = tuple(mid for mid in _ids(memory_ids) if not is_claude_id(mid))
+        brief = self._brief(project, profile, hejo_ids, note,
                             quote=origin.text if authored else None, head_profile=flags.profile)
+        if self._claude:
+            selected = [mid for mid in _ids(memory_ids) if is_claude_id(mid) and self._claude.get(mid)]
+            if selected:
+                brief = json.dumps({"hejo_brief": _BRIEF_VERSION, "text": brief, "claude_ids": selected},
+                                   ensure_ascii=False, separators=(",", ":"))
         return self._send(ConnectRequest(
             head_profile=flags.profile, target_profile=profile, topic_id=topic_id, project_id=project.id,
             title=None if topic_id is not None else title, text=text, origin_topic_id=origin.topic_id,
             origin_message_id=origin.id, brief=brief, authored=authored, files=files,
             origin_delivery_id=turn.delivery_id, origin_session_id=turn.session_id, round=round_no, digest=digest))
+
+    def delivery_brief(self, brief: str) -> str:
+        """저장된 HEJO 부분은 그대로 두고 선택한 외부 참조만 전달 시점에 해석한다."""
+        if not brief.startswith("{"):
+            return brief
+        if not brief.startswith('{"hejo_brief":'):
+            return ""
+        try:
+            data = json.loads(brief)
+            if (not isinstance(data, dict) or set(data) != {"hejo_brief", "text", "claude_ids"}
+                    or type(data["hejo_brief"]) is not int or data["hejo_brief"] != _BRIEF_VERSION
+                    or not isinstance(data.get("text"), str) or not isinstance(data.get("claude_ids"), list)):
+                return ""
+            text = data["text"]
+            if text and not text.startswith(BRIEF_HEADER):
+                return ""
+        except (ValueError, RecursionError):
+            return ""
+        if self._claude and self._scope.head():
+            for mid in _ids(data["claude_ids"]):
+                if not is_claude_id(mid):
+                    continue
+                try:
+                    item = self._claude.get(mid, fresh=True)
+                except Exception:  # 이 항목만 빼고 기존 브리핑은 보낸다.
+                    continue
+                if item:
+                    if len(text) >= HEAD_BRIEF_MAX_CHARS:
+                        break
+                    text = (text or BRIEF_HEADER) + f"\n{HEAD_CLAUDE_RECALL_MARKER} {item.description}\n{item.body}"
+                    if len(text) > HEAD_BRIEF_MAX_CHARS:
+                        return text[:HEAD_BRIEF_MAX_CHARS - 1] + "…"
+        return text
 
     def _target(self, flags: SessionFlags, profile: str, topic_id: str | None, project_id: str | None,
                 title: str | None) -> ProjectInfo:

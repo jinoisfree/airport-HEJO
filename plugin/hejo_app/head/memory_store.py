@@ -13,7 +13,7 @@ import secrets
 from dataclasses import asdict, fields as dc_fields
 from typing import Any
 
-from .. import constants
+from .. import constants, errors
 from ..ids import new_id
 from ..store import Store
 from .types import (
@@ -118,6 +118,26 @@ class MemoryStore:
                            (constants.HEAD_META_KEY, json.dumps(asdict(state), ensure_ascii=False)))
 
     # -- 관리 켬/끔 ----------------------------------------------------------------------------------------
+    def claude_settings(self) -> dict:
+        raw = self.store.scalar("SELECT value FROM meta WHERE key = ?", (constants.HEAD_CLAUDE_META_KEY,))
+        return json.loads(raw) if raw else {"revision": 0, "folders": []}
+
+    def save_claude_settings(self, revision: int, folders: list[dict]) -> None:
+        with self.txn():
+            old = self.claude_settings()
+            if revision != old["revision"]:
+                raise errors.revision_conflict(old["revision"])
+            value = json.dumps({"revision": revision + 1, "folders": folders}, ensure_ascii=False)
+            self.store.run("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                           (constants.HEAD_CLAUDE_META_KEY, value))
+            self.reset_indexes()
+            if any(f["enabled"] for f in folders) != any(f["enabled"] for f in old["folders"]):
+                self.store.run("UPDATE topic_sessions SET head_guide_sent_at = NULL")
+
+    def reset_indexes(self) -> None:
+        with self.txn():
+            self.store.run("UPDATE topic_sessions SET head_index_sent_at = NULL")
+
     def scope_rows(self) -> dict[str, bool]:
         return {r["profile"]: bool(r["managed"]) for r in self.store.all("SELECT profile, managed FROM head_scope")}
 

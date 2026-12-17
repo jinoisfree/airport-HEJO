@@ -8,6 +8,7 @@ struct HeadMemoryPanel: View {
     let terminal: TerminalModel
     @Environment(\.palette) private var palette
     @Local private var model: HeadMemoryModel?
+    @Local private var showingClaude = false
     @Local private var deleting: Memory?
     @Local private var reverting: HeadConsolidationLog.Run?
 
@@ -27,7 +28,7 @@ struct HeadMemoryPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .roomBox(radius: 16)
-        .overlay { previewOverlay }
+        .overlay { if !showingClaude { previewOverlay } }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GridBackground())
@@ -83,14 +84,22 @@ struct HeadMemoryPanel: View {
         HStack(spacing: 12) {
             FlapTiles(cells: Array("TWR"), ink: TerminalPalette.boardAmber, size: CGSize(width: 14, height: 22), fontSize: 12)
             Text("관제 기록부").font(.system(size: 17, weight: .semibold))
-            Text("헤드가 대화에서 정리한 기억 · 원본은 대화, 언제든 다시 만들 수 있어요")
+            Picker("기억 출처", selection: $showingClaude) {
+                Text("HEJO").tag(false)
+                Text("클로드").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityIdentifier("headMemory.source")
+            Text(showingClaude ? "읽기 전용 · Claude에서 고칠 수 있어요" : "헤드가 대화에서 정리한 기억 · 원본은 대화, 언제든 다시 만들 수 있어요")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.dim)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(-1)
             Spacer(minLength: 8)
-            if let model, !unassigned {
+            if let model, !unassigned, !showingClaude {
                 Button { Task { await model.previewConsolidation() } } label: {
                     HeadMemoryButtonLabel(title: "정리 시간 미리 보기")
                 }
@@ -141,6 +150,9 @@ struct HeadMemoryPanel: View {
             placeholder(
                 icon: "bolt.horizontal.circle", title: "Hermes에 연결한 뒤 볼 수 있어요",
                 detail: "연결되면 헤드가 정리한 기억을 여기서 찾고 고칠 수 있어요.", id: "headMemory.disconnected")
+        } else if showingClaude, let client = terminal.pluginClient {
+            ClaudeMemoryView(service: client) { terminal.navigation.openSettings(.controlRoom) }
+                .id(serverKey)
         } else if unassigned {
             unassignedView
         } else if let model {

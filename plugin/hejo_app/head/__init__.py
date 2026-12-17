@@ -20,6 +20,8 @@ from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET
 from ..ids import new_id
 from . import natural as head_natural, screen
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
+from .claude_memory import ClaudeMemoryReader
+from .claude_api import ClaudeMemoryApi
 from .connect import Connector
 from .consolidate import Consolidator
 from .files import HeadFiles
@@ -51,10 +53,14 @@ class Head:
         self.consolidator = Consolidator(self.mem, self.scope, self.worker.call_model, self.summarizer, clock=clock,
                                          clean=screen.clean_item)
         self.worker.consolidator = self.consolidator
-        self.recall = Recall(self.mem, self.scope, self.search)
-        self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask, files=self.files)
+        self.claude = ClaudeMemoryReader(self.mem, clock, private_root.parent)
+        self.claude_api = ClaudeMemoryApi(self.mem, self.claude)
+        self.recall = Recall(self.mem, self.scope, self.search, self.claude)
+        self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask,
+                                   files=self.files, claude=self.claude)
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
-        self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item, files=self.files)
+        self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
+                           files=self.files, claude=self.claude)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
         self._refresh_guides()
 
@@ -92,7 +98,9 @@ class Head:
             if note:
                 parts.append(note)
         if brief:
-            parts.append(brief)
+            rendered = self.connector.delivery_brief(brief)
+            if rendered:
+                parts.append(rendered)
         return "\n\n".join(parts), plan
 
     def delivered(self, topic_session_id: str, plan: RecallPlan | None) -> None:

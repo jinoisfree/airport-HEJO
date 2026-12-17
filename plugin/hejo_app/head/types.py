@@ -66,6 +66,38 @@ class HeadState:
 
 
 @dataclass(frozen=True)
+class ClaudeFolder:
+    id: str
+    path: str
+    label: str
+    enabled: bool
+    state: str
+    count: int
+
+
+@dataclass(frozen=True)
+class ClaudeMemory:
+    id: str
+    folder_id: str
+    name: str
+    description: str
+    type: str
+    body: str
+    modified_at: str
+
+
+class ClaudeMemoryP(Protocol):
+    def folders(self) -> list[ClaudeFolder]: ...
+    def items(self, folder_id: str | None = None) -> list[ClaudeMemory]: ...
+    def get(self, memory_id: str, *, fresh: bool = False) -> ClaudeMemory | None: ...
+    def search(self, query: str, limit: int) -> list[ClaudeMemory]: ...
+    def changed_after(self, previous: dict[str, int]) -> tuple[list[ClaudeMemory], dict[str, int]]: ...
+    def discover(self, root: str | None = None) -> list[dict]: ...
+    def normalize(self, path: str) -> str | None: ...
+    def clear(self) -> None: ...
+
+
+@dataclass(frozen=True)
 class MemoryItem:
     id: str
     kind: str
@@ -204,6 +236,9 @@ class RecallPlan:
     guide: bool                      # 헤드 안내를 붙였는가
     index_full: bool                 # 목차 전체를 붙였는가(거짓이면 변경분 또는 없음)
     memory_ids: tuple[str, ...]      # 관련 기억으로 붙인 항목
+    claude_ids: tuple[str, ...] = ()
+    claude_revision: int | None = None
+    claude_index: dict[str, int] | None = None  # 수락 전에는 파일 시각을 세션 표시에 반영하지 않는다
 
 
 @dataclass(frozen=True)
@@ -370,6 +405,9 @@ class MemoryStoreP(Protocol):
     # 지정·작업기 상태(`meta` 키 `head`)
     def state(self) -> HeadState: ...
     def save_state(self, state: HeadState) -> None: ...
+    def claude_settings(self) -> dict: ...
+    def save_claude_settings(self, revision: int, folders: list[dict]) -> None: ...
+    def reset_indexes(self) -> None: ...
 
     # 관리 켬/끔(`head_scope`). 행이 없으면 켬이다
     def scope_rows(self) -> dict[str, bool]: ...

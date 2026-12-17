@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -34,7 +35,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 272  # Vault 직접 요청 성공과 티켓 누락 포함
+EXPECTED_HTTP_EXAMPLES = 284  # 기존 272건과 클로드 기억 12건
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -98,7 +99,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 75
+    assert len(table) == 80
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -366,12 +367,32 @@ async def _prepare_head(env: Env, name: str) -> None:
         head.api.revert = lambda run_id: example
 
 
+async def _claude_example(env: Env, name: str, ex: dict) -> dict:
+    """임시 경로로 바뀌는 두 해시와 경로만 치환하고 응답 전체를 비교한다."""
+    root = env.home.parent / name / "config"
+    folder = root / "projects" / "-Users-example-app" / "memory"
+    folder.mkdir(parents=True)
+    file = folder / "style.md"
+    file.write_text("---\nname: 보고 방식\ndescription: 결론부터 쓰기\nmetadata:\n"
+                    "  type: feedback\n  modified: 2026-01-02T09:00:00Z\n---\n요약을 먼저 작성합니다.")
+    if name.endswith(("-get-ok.json", "-items-list-ok.json", "-put-revision-conflict.json")):
+        response = await env.put("/head/claude-memory", {"revision": 0, "folders": [{"path": str(folder), "enabled": True}]})
+        assert response.status_code == 200
+    example_root = "/example/.claude"
+    raw = json.dumps(ex).replace(example_root, str(root))
+    for prefix, path in (("cf_", folder), ("cm_", file)):
+        original = example_root + "/" + str(path.relative_to(root))
+        raw = raw.replace(prefix + hashlib.sha256(original.encode()).hexdigest()[:12],
+                          prefix + hashlib.sha256(str(path).encode()).hexdigest()[:12])
+    return json.loads(raw)
+
+
 async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
     """예시 하나를 새 환경에서 재생해 문제 목록(비면 통과)을 돌려준다."""
     problems: list[str] = []
     proj4 = "hj1000" if name == "topics-create-hj1000.json" else "list"
     if name in ("health-db-unavailable.json", "workspace-settings-get-db-unavailable.json", "head-get-db-unavailable.json",
-                "hire-template-get-db-unavailable.json"):
+                "hire-template-get-db-unavailable.json", "head-claude-memory-get-db-unavailable.json"):
         blocked = tmp_home / f"blocked_home_{name}"
         blocked.mkdir()
         (blocked / "hejo_app").write_text("디렉터리가 있어야 할 자리에 파일이 있어 DB를 만들 수 없다")
@@ -386,7 +407,10 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         return _compare(ex, response)
     async with make_env(tmp_home / f"env_{name}", fake=None) as env:
         contract_world(Seeder(env.runtime), proj4=proj4)
-        await _prepare(env, name)
+        if name.startswith("head-claude-memory-"):
+            ex = await _claude_example(env, name, ex)
+        else:
+            await _prepare(env, name)
         req = ex["request"]
         body = _with_home(req.get("body"))
         if name.startswith("vault-"):
@@ -415,6 +439,9 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
+        if name.startswith("head-claude-memory-"):
+            if response.status_code != ex["status"] or response.json() != ex["response"]:
+                return ["클로드 기억 응답과 예시가 다릅니다."]
         problems += _compare(ex, response)
         if name.startswith("agent-photo-"):
             assert response.headers.get("cache-control") == "no-store", name
@@ -467,8 +494,9 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
 
 
 @async_test
-async def test_every_http_example_replays_through_the_public_router(tmp_path):
+async def test_every_http_example_replays_through_the_public_router(tmp_path, monkeypatch):
     """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "isolated-claude"))
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

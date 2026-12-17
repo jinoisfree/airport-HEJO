@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,76 @@ def head_session(env: Env) -> str:
 def tool(env: Env, session: str, caller: str = HEAD, **command: Any) -> dict[str, Any]:
     """헤드 도구를 `caller` 프로필의 Hermes 세션에서 부른다(`command`의 profile은 연결 대상이다)."""
     return json.loads(rt_mod.dispatch_head(caller, session, {"command": command}))
+
+
+@async_test
+async def test_claude_question_delta_and_selected_brief(tmp_path, hermes_home, monkeypatch):
+    """CLAUDE-MEM-1 AC-06·07·08·10·11·12. HTTP 설정부터 실제 전달 블록까지 확인한다."""
+    root = tmp_path / "example"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root))
+    folder = root / "projects" / "sample" / "memory"
+    folder.mkdir(parents=True)
+    first = folder / "draft.md"
+    other = folder / "reports.md"
+    first.write_text("시안 원칙\n가로 배치 우선", encoding="utf-8")
+    other.write_text("주간보고\n금요일 발송", encoding="utf-8")
+    async with make_env(hermes_home) as env:
+        def stamp(path):
+            now = env.clock.now().timestamp()
+            os.utime(path, (now, now))
+
+        stamp(first)
+        stamp(other)
+        api = "/head/claude-memory"
+        settings = await env.ok(await env.get(api))
+        assert settings["folders"] == [] and settings["candidates"][0]["count"] == 2
+        await env.ok(await env.put(api, {
+            "revision": settings["revision"], "folders": [{"path": str(folder), "enabled": True}],
+        }))
+        await assign(env)
+        project, topic = await new_topic(env, members=(HEAD, "atlas"), lead="atlas")
+        target = (await env.ok(await env.post(f"/projects/{project}/topics", {"title": "작업"}), 201))["id"]
+        await talk(env, topic, "시안 원칙 알려줘", [HEAD])
+        block = turns(env, HEAD)[-1]["context_block"]
+        assert "[클로드 기억 목차]" in block and "주간보고" in block
+        assert "[클로드 기억]" in block and "가로 배치 우선" in block
+        assert "금요일 발송" not in block
+        env.clock.advance(2)
+        first.write_text("시안 원칙 변경\n세로 배치 우선", encoding="utf-8")
+        stamp(first)
+        snapshot = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
+        env.clock.advance(1)
+        await talk(env, topic, "시안 원칙", [HEAD])
+        assert "[클로드 기억" not in (turns(env, HEAD)[-1]["context_block"] or "")
+        env.clock.advance(31)
+        await talk(env, topic, "시안 원칙", [HEAD])
+        delta = turns(env, HEAD)[-1]["context_block"]
+        assert "[클로드 기억 목차]" in delta and "시안 원칙 변경" in delta
+        assert "주간보고" not in delta and "[클로드 기억]" not in delta
+        question = "시안 원칙을 담당자에게 전달해 줘"
+        gate = Gate()
+        env.fake.script(HEAD, Wait(gate), Complete(text="전달했습니다"))
+        await send(env, topic, question, [HEAD])
+        try:
+            await wait_for(lambda: turns(env, HEAD)[-1]["text"] == question)
+            assert "[클로드 기억" not in (turns(env, HEAD)[-1]["context_block"] or "")
+            session = head_session(env)
+            found = tool(env, session, action="search", query="시안", kind="claude")
+            mid = found["rows"][0]["memory_id"]
+            assert mid.startswith("cm_") and found["rows"][0]["source"] == "claude"
+            linked = tool(env, session, action="connect", profile="atlas", topic_id=target, memory_ids=[mid])
+            assert linked["ok"]
+        finally:
+            gate.open()
+        await env.idle()
+        brief = turns(env, "atlas")[-1]["context_block"]
+        assert "[클로드 기억] 시안 원칙 변경" in brief and "세로 배치 우선" in brief
+        assert "금요일 발송" not in brief and "[클로드 기억 목차]" not in brief
+        stored = env.runtime.store.scalar("SELECT head_brief FROM messages WHERE id = ?",
+                                          (linked["rows"][0]["message_id"],))
+        assert mid in stored and "시안 원칙 변경" not in stored and "세로 배치 우선" not in stored
+        assert not any(item["id"].startswith("cm_") for item in await memory(env))
+    assert snapshot == {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in folder.iterdir()}
 
 
 # -- REQ-HEAD-01 헤드 지정 ---------------------------------------------------------------------------------------------

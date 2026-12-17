@@ -15,6 +15,11 @@ protocol HeadMemoryService: Sendable {
         kind: String?, topicID: String?, query: String?, status: String?, limit: Int?, offset: Int?
     ) async throws -> MemoryList
     func headMemory(id: String) async throws -> MemoryDetail
+    func claudeMemorySettings() async throws -> ClaudeMemorySettings
+    func claudeMemoryItems(
+        folderID: String?, query: String?, limit: Int?, cursor: String?
+    ) async throws -> ClaudeMemoryPage
+    func claudeMemoryItem(id: String) async throws -> ClaudeMemoryItem
     func updateHeadMemory(id: String, line: String?, body: String?, keywords: [String]?) async throws -> MemoryDetail
     func deleteHeadMemory(id: String) async throws -> MemoryRemoval
     func rebuildHeadMemory(scope: HeadRebuildScope, requestID: String) async throws -> HeadJob
@@ -22,6 +27,23 @@ protocol HeadMemoryService: Sendable {
     func revertHeadConsolidation(runID: String) async throws -> ConsolidationRevert
     /// 출처 주제의 편명·프로젝트를 알아낼 때 쓴다.
     func topic(id: String) async throws -> Topic
+}
+
+// 클로드 기억을 지원하지 않는 기존 서비스도 HEJO 기억은 계속 제공한다.
+extension HeadMemoryService {
+    func claudeMemorySettings() async throws -> ClaudeMemorySettings {
+        throw URLError(.unsupportedURL)
+    }
+
+    func claudeMemoryItems(
+        folderID: String?, query: String?, limit: Int?, cursor: String?
+    ) async throws -> ClaudeMemoryPage {
+        throw URLError(.unsupportedURL)
+    }
+
+    func claudeMemoryItem(id: String) async throws -> ClaudeMemoryItem {
+        throw URLError(.unsupportedURL)
+    }
 }
 
 extension PluginClient: HeadMemoryService {

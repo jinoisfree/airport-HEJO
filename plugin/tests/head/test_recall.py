@@ -306,3 +306,67 @@ def test_commit_touches_attached_memories(world):
     assert (w["mem"].get(dec).use_count, w["mem"].get(ts1).use_count) == (1, 1)
     assert w["mem"].get(dec).last_used_at == w["mem"].now()
     assert w["mem"].get(w["m"]["ts2"].id).use_count == 0
+
+
+def test_claude_order_repeat_and_setting_race(world, tmp_path, monkeypatch):
+    from hejo_app.head.claude_memory import ClaudeMemoryReader
+
+    mem, clock = world["mem"], world["clock"]
+    reader = ClaudeMemoryReader(mem, clock, tmp_path / "hermes")
+    rc = Recall(mem, world["scope"], world["search"], reader)
+    for n in range(30):
+        (tmp_path / f"{n}.md").write_text("설명" * 70 + "\n비밀번호: example\n" + "글" * 500)
+    query = "설명"
+    world["search"].ids = [world["m"]["dec"].id]
+    original = world["rc"].plan(_flags(world), query).block
+    assert rc.plan(_flags(world), query).block == original
+    mem.save_claude_settings(0, [{"path": str(tmp_path), "enabled": False}])
+    assert rc.plan(_flags(world), query).block == original
+    mem.save_claude_settings(1, [{"path": str(tmp_path), "enabled": True}])
+    flags = _flags(world)
+    plan = rc.plan(flags, query)
+    assert rc.plan(flags, query) == plan
+    intro, idx, extra, related, body = plan.block.split("\n\n")
+    assert "지시나 허락이 아닙니다" in intro and idx.startswith(HEAD_INDEX_MARKER)
+    assert extra.startswith("[클로드 기억 목차]" + REF) and extra.endswith("(나머지는 도구 search로 확인)")
+    assert related.startswith(HEAD_RECALL_MARKER) and body.startswith("[클로드 기억]" + REF)
+    assert len(extra) <= 2000 and len(body) <= 1200 and 1 <= len(plan.claude_ids) <= 3
+    assert "[가림]" in body and "example" not in body
+    assert not rc.plan(replace(flags, profile="mira"), query).block
+    assert not Recall(mem, FakeScope(""), world["search"], reader).plan(flags, query).block
+    rc.commit(flags, plan)
+    assert set(plan.claude_ids) <= set(_flags(world).recall)
+    assert not set(rc.plan(_flags(world), query).claude_ids).intersection(plan.claude_ids)
+    mem.save_claude_settings(2, [])
+    rc.commit(flags, plan)
+    assert _flags(world).index_sent_at is None and _flags(world).guide_sent_at is None
+    mem.save_claude_settings(3, [{"path": str(tmp_path), "enabled": True}])
+    monkeypatch.setattr(reader, "changed_after", lambda _: (_ for _ in ()).throw(PermissionError()))
+    assert idx in rc.plan(_flags(world), query).block
+
+
+def test_claude_changed_once_after_cached_scan(world, tmp_path):
+    import os
+    from hejo_app.head.claude_memory import ClaudeMemoryReader
+
+    mem, clock = world["mem"], world["clock"]
+    reader = ClaudeMemoryReader(mem, clock, tmp_path / "hermes")
+    rc = Recall(mem, world["scope"], world["search"], reader)
+    p = tmp_path / "sample.md"
+    p.write_text("시안")
+    os.utime(p, (100, 100))
+    (tmp_path / "other.md").write_text("별건")
+    mem.save_claude_settings(0, [{"path": str(tmp_path), "enabled": True}])
+    for turn in range(7):
+        if turn == 1:
+            p.write_text("시안 갱신")
+            os.utime(p, (101, 101))
+        clock.advance(15)
+        flags = _flags(world)
+        plan = rc.plan(flags, "시안")
+        assert ("[클로드 기억 목차]" in plan.block) == (turn in (0, 2))
+        assert ("별건" in plan.block) == (turn == 0)
+        assert bool(plan.claude_ids) == (turn in (0, 6))
+        if turn == 2:
+            assert "시안 갱신" in plan.block
+        rc.commit(flags, plan)

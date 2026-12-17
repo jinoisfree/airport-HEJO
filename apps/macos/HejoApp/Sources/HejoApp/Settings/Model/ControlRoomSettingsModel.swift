@@ -145,6 +145,13 @@ final class ControlRoomSettingsModel: ObservableObject {
     @Published private(set) var hireTemplateMessage: String?
     @Published private(set) var busy = false
 
+    @Published private(set) var claudeSettings: ClaudeMemorySettings?
+    @Published private(set) var claudeMessage: String?
+    @Published private(set) var claudeBusy = false
+    @Published private var discovered: [ClaudeMemoryCandidate] = []
+    private var claudeRequest = 0
+    private var savingClaude = false
+
     init(api: any SettingsServerAPI, confirmation: any ConfirmationPrompting) {
         self.api = api
         self.confirmation = confirmation
@@ -187,6 +194,104 @@ final class ControlRoomSettingsModel: ObservableObject {
             hireTemplateMessage = nil
         } catch {
             hireTemplateMessage = Self.text(error)
+        }
+    }
+
+    // MARK: 클로드 기억 (헤드 지정과 독립)
+
+    var claudeCandidates: [ClaudeMemoryCandidate] {
+        guard let settings = claudeSettings else { return [] }
+        var paths = Set(settings.folders.map(\.path))
+        return (discovered + settings.candidates).filter { paths.insert($0.path).inserted }
+    }
+
+    static let claudeFolderLimit = 8
+
+    func clearClaudeMemory() {
+        claudeRequest += 1
+        claudeSettings = nil
+        discovered = []
+        claudeMessage = nil
+        claudeBusy = false
+    }
+
+    func loadClaudeMemory(notice: String? = nil) async {
+        clearClaudeMemory()
+        let request = claudeRequest
+        claudeBusy = true
+        defer { if request == claudeRequest { claudeBusy = false } }
+        do {
+            let result = try await api.claudeMemorySettings()
+            guard request == claudeRequest else { return }
+            claudeSettings = result
+            claudeMessage = notice
+        } catch {
+            guard request == claudeRequest else { return }
+            claudeMessage = Self.text(error)
+        }
+    }
+
+    func discoverClaudeMemory(root: String) async {
+        guard claudeSettings != nil, !claudeBusy, !root.isEmpty else { return }
+        let request = claudeRequest
+        claudeBusy = true
+        discovered = []
+        claudeMessage = nil
+        defer { if request == claudeRequest { claudeBusy = false } }
+        do {
+            let result = try await api.discoverClaudeMemory(root: root)
+            guard request == claudeRequest else { return }
+            discovered = result
+            if result.isEmpty { claudeMessage = "추가할 기억 폴더를 찾지 못했어요." }
+        } catch {
+            guard request == claudeRequest else { return }
+            claudeMessage = Self.text(error)
+        }
+    }
+
+    enum ClaudeChange {
+        case add(ClaudeMemoryCandidate)
+        case toggle(ClaudeMemoryFolder, Bool)
+        case remove(ClaudeMemoryFolder)
+    }
+
+    func changeClaudeMemory(_ change: ClaudeChange) async {
+        guard let settings = claudeSettings, !claudeBusy, !savingClaude else { return }
+        var folders = settings.folders.map { ClaudeMemorySelection(path: $0.path, enabled: $0.enabled) }
+        switch change {
+        case .add(let candidate):
+            guard folders.count < Self.claudeFolderLimit, claudeCandidates.contains(candidate) else { return }
+            folders.append(.init(path: candidate.path, enabled: true))
+        case .toggle(let folder, let enabled):
+            guard let index = settings.folders.firstIndex(of: folder), enabled != folder.enabled else { return }
+            folders[index] = .init(path: folder.path, enabled: enabled)
+        case .remove(let folder):
+            guard let index = settings.folders.firstIndex(of: folder) else { return }
+            folders.remove(at: index)
+        }
+        let request = claudeRequest
+        claudeBusy = true
+        savingClaude = true
+        claudeMessage = nil
+        defer {
+            savingClaude = false
+            if request == claudeRequest { claudeBusy = false }
+        }
+        do {
+            let result = try await api.saveClaudeMemorySettings(revision: settings.revision, folders: folders)
+            NotificationCenter.default.post(name: Notification.Name("hejo.claudeMemorySettingsChanged"), object: nil)
+            guard request == claudeRequest else {
+                // 저장 중 탭을 다시 열었다면 새 연결에서 다시 읽는다.
+                if claudeSettings != nil || claudeBusy { await loadClaudeMemory() }
+                return
+            }
+            claudeSettings = result
+        } catch SettingsAPIError.conflict("revision_conflict", _, _) {
+            guard request == claudeRequest else { return }
+            await loadClaudeMemory(notice: "다른 곳에서 클로드 기억 설정을 바꿨어요. 새 설정을 확인하고 다시 시도해 주세요.")
+        } catch {
+            guard request == claudeRequest else { return }
+            claudeMessage = Self.text(error)
         }
     }
 

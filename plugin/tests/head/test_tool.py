@@ -164,6 +164,35 @@ def w(mem, seed, store) -> World:
     return World(mem, seed, store)
 
 
+def test_claude_search_read_and_refusal(w, tmp_path, clock):
+    from hejo_app.head.claude_memory import ClaudeMemoryReader
+
+    root = tmp_path / "memory"
+    root.mkdir()
+    (root / "a.md").write_text("견적\n비밀번호: example\n" + "글" * 7000)
+    (root / "b.md").write_text("견적서")
+    w.search.result = [w.item(line="견적")]
+    cmd = {"action": "search", "query": "견적"}
+    before = w.call(cmd)
+    w.ops.claude = ClaudeMemoryReader(w.mem, clock, tmp_path / "hermes")
+    w.mem.save_claude_settings(0, [{"path": str(root), "enabled": False}])
+    assert w.call(cmd) == before
+    w.mem.save_claude_settings(1, [{"path": str(root), "enabled": True}])
+    assert [r["source"] for r in w.call(cmd)["rows"]] == ["hejo", "claude", "claude"]
+    w.search.result.extend([w.item(), w.item()])
+    assert [r["source"] for r in w.call(dict(cmd, limit=3))["rows"]] == ["hejo", "claude", "hejo"]
+    assert w.mem.get(w.search.result[-1].id).use_count == 0
+    assert all(r["source"] == "hejo" for r in w.call(dict(cmd, kind="decision"))["rows"])
+    rows = w.call(dict(cmd, kind="claude"))["rows"]
+    assert len(rows) == 2 and all(r["folder"] == "memory" and r["source"] == "claude" for r in rows)
+    mid = next(r["memory_id"] for r in rows if r["line"] == "견적")
+    body = w.call({"action": "read", "memory_id": mid})["rows"][0]["body"]
+    assert len(body) == 6000 and "example" not in body and "[가림]" in body
+    for request in (dict(action="note", kind="user_fact", line="변경", replaces=mid),
+                    dict(action="forget", memory_id=mid)):
+        assert w.call(request) == {"ok": False, "error": "클로드 기억은 읽기 전용입니다. Claude에서 고칩니다."}
+
+
 # -- 도구 모양 ----------------------------------------------------------------------------------------------------------
 def test_schema_is_one_command_object():
     assert TOOL_SCHEMA["name"] == "hejo_head"
