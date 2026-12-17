@@ -83,6 +83,7 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 | 앱 화면 페이지 캐시 (개인, 메모리만) | 앱 프로세스 메모리(HejoCore `PageLoader`, 관제 기록부 `HeadMemoryModel`) | 프로젝트·주제·메시지 페이지, 커서, 관제 기록부의 헤드 기억 목록·상세와 이번 실행의 정리 시간 기록(실행 id·시각·바뀐 수) | 디스크(파일·UserDefaults·SQLite), 로그의 본문, 붙여넣기 판 | 앱(HejoCore, HejoApp 관제 기록부) | 앱 실행 동안. 보관 상한을 넘으면 화면에서 먼 페이지부터 버림. 관제 기록부 목록·상세는 패널을 닫으면 버림 |
 | 펫 설정 (개인, UserDefaults) | 앱 UserDefaults 도메인 | 세 손가락 탭 켬/끔, 펫 위치·크기, 말풍선 표시 같은 화면 설정, 관제실 칸 보이기·누르면 갈 곳(`hejo.controlRoom.*`) | 인증 정보, Hermes 주소 속 계정, 메시지 본문 | 앱(HejoApp/Pet, 관제실 칸 값은 설정 > 펫 탭) | 사용자가 앱 설정을 지울 때까지 |
 | 플러그인 DB (개인, 플러그인 소유) | `$HERMES_HOME/hejo_app/hejo.db` (SQLite, 시작 프로필 기준 고정) | 프로젝트·멤버·담당·주제·편명·메시지·전달·대기·허용 기록·직원별 설정·이벤트 로그·스키마 버전, 헤드 기억과 헤드 설정(위 두 행) | Hermes 세션 본문의 사본(대화 원본이 아님), 인증 정보, 저장소로의 복사 | 플러그인 `hejo_app`만 | 사용자가 지울 때까지. 플러그인 갱신·제거로 지워지지 않음 |
+| 헤드 저장소 (개인, 플러그인 소유, V7.7) | `$HERMES_HOME/hejo_app/head_files/<file_id>`(폴더 700, 파일 600)와 플러그인 DB의 `head_files` 표 | 헤드가 받은 글의 첨부 사본과 헤드가 넣은 파일. 암호화하지 않는다 | 인증 정보, 저장소로의 복사. 디스크 경로는 도구 결과·응답·이벤트·로그·직원의 전달 어디에도 내지 않는다 | 플러그인 `hejo_app`만(쓰기는 `head/files.py`). 다른 직원에게는 헤드가 고른 파일의 사본만 대상 주제의 첨부로 간다 | 헤드가 지울 때까지(자동 삭제 없음). 같은 OS 계정의 직접 접근은 막지 못한다(한계) |
 | Hermes 세션·프로필 (개인, Hermes 소유) | `$HERMES_HOME/profiles/<name>/`, `$HERMES_HOME`의 `state.db` 등 | 직원의 추론 맥락(세션), 프로필 설정·SOUL·기술 | HEJO가 직접 쓰는 파일(표준 API·`HermesRunner`로만 접근) | Hermes | 사용자가 Hermes에서 지울 때까지 |
 | 플러그인 실행 기록 (개인, 서버, 플러그인 소유) | `$HERMES_HOME/hejo_app/running.json` (권한 600, 시작 프로필 기준) | 지금 올라온 플러그인 코드의 커밋(설치 기록 `.installed-commit`의 값 또는 null)·프로세스 번호·시작 시각 | 인증 정보, 경로, 대화 내용, 저장소로의 복사 | 플러그인 `hejo_app`만 쓴다(API를 마운트할 때 한 번). `scripts/package/publish-app.sh`는 읽기만 | 다음 마운트 때 덮어씀. 사용자가 지울 때까지 |
 | 앱 릴리스 폴더 (개인, 서버, 게시 스크립트 소유) | `$HERMES_HOME/hejo_app/app-releases/` (폴더 700, 파일 600) | 게시된 앱 압축 파일 하나와 `latest.json`(버전·빌드·커밋·크기·sha256·파일 이름) | 인증 정보, 이전 릴리스(게시할 때마다 지움), 저장소로의 복사 | `scripts/package/publish-app.sh`만(플러그인은 읽기만, 계약 6절·10절) | 다음 게시까지. 사용자가 지울 때까지 |
@@ -134,16 +135,22 @@ v1 범위에서는 실제 Hermes에 설치하지 않는다(설치 스크립트 �
 | `head/search.py` | 글자 검색, 순위, 사용 횟수 올리기 |
 | `head/recall.py` | 헤드 안내문, 목차, 턴별 관련 기억 블록, 반복 억제, 길이 한도 |
 | `head/tool.py` | 도구 `hejo_head`의 스키마, 신원 대조, 동작 분기 |
-| `head/connect.py` | 연결 대상 검증, 사용자 글 생성 요청, 브리핑 구성(금융 표시 거르기), 중복 방지. 글은 통합 코드가 넘겨준 전송 함수로 만든다 |
+| `head/connect.py` | 연결 대상 검증, 지시문·고른 파일·차수 검증, 같은 연결 판정(`digest`), 브리핑 구성(금융 표시 거르기, 대신 쓴 글의 원문 인용). 글은 통합 코드가 넘겨준 전송 함수로 만든다 |
+| `head/files.py` | 헤드 저장소의 디스크 쪽: 첨부 사본 넣기, 헤드가 만든 파일 넣기(거절·한도), 목록·삭제, 헤드 전달의 저장소 줄, 행 없는 파일 정리. 표는 `memory_store`를 거친다(V7.7) |
+| `head/relay.py` | 자동 보고: 끝난 전달이 위임의 대상인지·보고인지 판정, 건너뛰기, 시작 복구(저장된 상태만 본다), 보고 턴의 글, 헤드 답의 위임 줄. 보고 전달 만들기는 통합 코드(`HeadDesk.report`)에 맡긴다(V7.7) |
 | `head/consolidate.py` | 정리 시간: 규칙 단계, 모델 단계, 원문 대조, 이력·되돌리기, 미리 보기 |
 | `head/api_ops.py` | `/head…` 경로의 입력 검증·멱등·응답 모양 |
 | `head/natural.py` | 헤드용 채팅 자연어 문구 해석 |
 | `hire_template.py`(패키지 밖) | 고용 템플릿 값의 읽기·쓰기와 고용 때 쓸 복제 원본 결정 |
 
-- 의존 방향: `tool`·`api_ops`·`natural`·`recall`·`worker`·`consolidate` → `search`·`summarizer`·`scope`·`screen` → `memory_store` → `store`. 거꾸로 부르지 않는다.
+- 의존 방향: `tool`·`api_ops`·`natural`·`recall`·`worker`·`consolidate` → `connect`·`files`·`relay`·`search`·`summarizer`·`scope`·`screen` → `memory_store` → `store`. 거꾸로 부르지 않는다.
 - 내부 프로필(고용 템플릿·정리 담당)을 직원 목록에서 빼는 일과 지정 겹침 판정(헤드·정리 담당·고용 템플릿·금융 총괄·개발팀장·프로젝트 구성원)은 `service` 한 곳에서 한다. `hire_template.py`와 `head/scope.py`는 자기 값만 읽고 쓰며 서로를 부르지 않는다.
 - 범위 규칙(메시지 단위): 직원 답은 그 답을 쓴 직원이 관리 켬일 때만 범위 안이다. 사용자 글은 받는 직원 가운데 관리 켬인 직원이 하나라도 있을 때만 범위 안이다. 범위 밖 글은 기억·목차·검색·도구 결과·브리핑·정리 물음 어디에도 들어가지 않는다.
 - 정리 턴은 사용자 전달을 막지 않는다. 모델 호출이 도는 동안 DB 트랜잭션을 잡지 않는다.
+
+- 위임과 자동 보고(V7.7, 계약 6절 **위임과 자동 보고**): 헤드가 `connect`로 넘긴 글마다 위임 기록(`head_delegations`)이 한 건 생긴다. 대상 직원의 전달이 끝나면 `engine`이 `Head.finished`를 부르고, `relay`가 판정한 뒤 `HeadDesk.report`가 원래 주제의 헤드 세션에 보고 전달(`deliveries.head_relay`)을 만든다. 보고 전달 삽입과 위임 전환은 한 트랜잭션이고, 보고 전달을 만드는 길은 `HeadDesk.report` 하나다(자동 보고, 시작 복구, 사용자의 다시 시도가 모두 이 길을 지난다). 보고 턴의 글은 `engine`이 `Head.relay_text`로만 만든다. 새 글 종류(`author_kind`)와 새 이벤트 종류는 만들지 않는다.
+- 시작 순서(V7.7): `engine.recover()`(끝나지 못한 전달 닫기, 이벤트 루프 없음) → 이벤트 루프가 생긴 뒤 `Runtime.head_catch_up()`(빠진 보고 만들기, 한 번). 뒤의 것은 저장된 상태만 보므로 그 사이에 다시 꺼져도 다음 시작에서 같은 판단을 한다.
+- 헤드 안내문(V7.7에서 문구가 바뀜)은 세션마다 한 번만 붙는다. 이미 안내를 받은 헤드 세션은 새 Hermes 세션이나 압축 뒤에야 새 안내를 받는다(한계). 그 전에도 도구 설명, 저장소 줄, 보고 글이 각각 쓰는 법을 알려 준다.
 
 ### 7.2 Hermes 경계
 
