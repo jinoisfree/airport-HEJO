@@ -34,3 +34,9 @@
 - 규칙(SCROLL 하위 에이전트): phone 1~2바퀴 → 무작위 <0.5 스크롤(음표/하트 반반, look 8 0.3초 → 3바퀴 4.32초 → look 8 0.3초), 0.5~0.8 노트북 1초, ≥0.8 졸기 → phone. 스크롤 컷의 motion은 .look('쉬는 중', 강조 없음).
 - 미리보기 GIF(같은 순서를 한 번씩 이어 붙임)는 git 무시 폴더 `dist/office-idle-test.gif`에 있다(커밋 안 함).
 - 검증: `swift test` 종료 0, 1496개 통과(이미 알려진 문제 2개). 하위 에이전트의 전체 실행에서 관계없는 `StudioJobRegistryTests.lifecycleMatrix`가 1회 실패했고 단독 재실행에서는 통과했다. 이 대화의 전체 실행에서는 실패 0이었다.
+
+## 6차 — 고개 숙임 제거, 졸기 확률 증가(plan-6.md)
+
+- 사용자 요청: 스크롤 앞뒤 고개 숙임(look 8 0.3초)을 빼고 졸기 확률을 늘린다. 스크롤은 3바퀴(4.32초)만, 확률은 스크롤 40%·노트북 20%·졸기 40%로 했다(TUNE 하위 에이전트).
+- 검증: `swift test` 1·2회차는 각각 관계없는 Studio 시험(`StudioConsentWireTests.pythonPeer(.none)`, `StudioJobRegistryTests.lifecycleMatrix`)이 1건씩 실패했다. 두 시험 모두 이전 릴리스 기록에 있는 시간 민감 간헐 실패이고, 단독 재실행(각 1회, 3회 연속)에서 통과했다. 3회차 전체 실행은 종료 0, 1496개 통과(이미 알려진 문제 2개). Studio 코드는 이번 작업에서 바꾸지 않았다.
+- 미리보기 GIF를 새 순서로 다시 만들었다(`dist/office-idle-test.gif`, 54초, git 무시).

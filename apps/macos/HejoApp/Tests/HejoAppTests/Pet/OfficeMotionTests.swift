@@ -29,7 +29,7 @@ import Testing
         #expect(OfficeMotion.scrollMusic.resourceName(frame: 0) == "scroll-music-01")
         #expect(OfficeMotion.scrollHeart.resourceName(frame: 9) == "scroll-heart-10")
         #expect(OfficeMotion.scrollHeart.resourceName(frame: 10) == "scroll-heart-01")
-        #expect(OfficeIdle.scrollTotalMilliseconds == 4920)
+        #expect(OfficeIdle.scrollTotalMilliseconds == 4320)
         #expect(OfficeMotion.work.frameCount == 6 && OfficeMotion.work.cycleMilliseconds == 820)
         #expect(OfficeMotion.glasses.cycleMilliseconds == 1030)
         #expect(OfficeMotion.phone.cycleMilliseconds == 6600)
@@ -257,7 +257,7 @@ import Testing
         #expect(resting == OfficeFrame(motion: .look, index: 0, picture: .phone))
         #expect(resting.motion.statusText == "쉬는 중")
         #expect(resting.resourceName == "phone-01")
-        // 쉬기 무작위 행동이 휴대폰 컷을 넘기거나 스크롤로 넘어갈 시각(무작위 수 0: 7.6초부터 고개 숙인 컷·음표 스크롤)에도 첫 컷 그대로다.
+        // 쉬기 무작위 행동이 휴대폰 컷을 넘기거나 스크롤로 넘어갈 시각(무작위 수 0: 7.6초부터 음표 스크롤)에도 첫 컷 그대로다.
         for now in stride(from: 1.0, through: 9.9, by: 0.1) {
             #expect(playback.update(now: now, signals: signals(), pointer: nil, box: box, reduceMotion: true)
                     == OfficeFrame(motion: .look, index: 0, picture: .phone))
@@ -329,17 +329,17 @@ import Testing
     // 규칙(J2): 휴대폰 구간 길이는 phone 한 바퀴(6.6초)의 1배 또는 2배다. 무작위 수 0.5 미만이면 1바퀴.
     @Test func idlePhoneLastsOneOrTwoCycles() {
         #expect(OfficeIdle.phoneCycle == 6.6)
-        // 0 → 1바퀴: 6.6초에 노트북(둘째 수 0.6).
-        var one = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        // 0 → 1바퀴: 6.6초에 노트북(둘째 수 0.5).
+        var one = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         #expect(idleFrame(&one, 0) == idlePhone(0))
         #expect(idleFrame(&one, 6.59) == idlePhone(5))
         #expect(idleFrame(&one, 6.61) == OfficeFrame(motion: .look, index: 7))
         // 0.49 → 1바퀴.
-        var almost = OfficePlayback(random: ScriptedRandom([0.49, 0.6]).next)
+        var almost = OfficePlayback(random: ScriptedRandom([0.49, 0.5]).next)
         _ = idleFrame(&almost, 0)
         #expect(idleFrame(&almost, 6.61) == OfficeFrame(motion: .look, index: 7))
         // 0.5 정확히 → 2바퀴: 6.6초는 둘째 바퀴 첫 컷, 13.2초에 노트북.
-        var two = OfficePlayback(random: ScriptedRandom([0.5, 0.6]).next)
+        var two = OfficePlayback(random: ScriptedRandom([0.5, 0.5]).next)
         _ = idleFrame(&two, 0)
         #expect(idleFrame(&two, 6.61) == idlePhone(0))
         #expect(idleFrame(&two, 13.19) == idlePhone(5))
@@ -353,11 +353,11 @@ import Testing
         }
     }
 
-    // 규칙(I2·K4): 휴대폰 구간이 끝나고 무작위 수가 0.5 이상 0.8 미만이면 노트북 컷 7이 정확히 1초 나오고
+    // 규칙(I2·K4): 휴대폰 구간이 끝나고 무작위 수가 0.4 이상 0.6 미만이면 노트북 컷 7이 정확히 1초 나오고
     // 다시 휴대폰 구간(첫 컷)으로 돌아간다.
     @Test func idleLaptopLastsOneSecond() {
-        // 수열 0, 0.6: 휴대폰 1바퀴 0~6.6초, 노트북 6.6~7.6초, 휴대폰 7.6~14.2초.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        // 수열 0, 0.5: 휴대폰 1바퀴 0~6.6초, 노트북 6.6~7.6초, 휴대폰 7.6~14.2초.
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         _ = idleFrame(&playback, 0)
         #expect(idleFrame(&playback, 6.599) == idlePhone(5))
         #expect(idleFrame(&playback, 6.6) == OfficeFrame(motion: .look, index: 7))
@@ -365,24 +365,24 @@ import Testing
         #expect(idleFrame(&playback, 7.599) == OfficeFrame(motion: .look, index: 7))
         #expect(idleFrame(&playback, 7.6) == idlePhone(0))
         #expect(idleFrame(&playback, 9.3) == idlePhone(1))
-        // 0.5 정확히와 0.79도 노트북이다(수열: 1바퀴, 둘째 수가 고르기).
-        for choice in [0.5, 0.79] {
+        // 0.4 정확히와 0.59도 노트북이다(수열: 1바퀴, 둘째 수가 고르기).
+        for choice in [0.4, 0.59] {
             var almost = OfficePlayback(random: ScriptedRandom([0, choice]).next)
             _ = idleFrame(&almost, 0)
             #expect(idleFrame(&almost, 6.7) == OfficeFrame(motion: .look, index: 7), "\(choice)")
             #expect(idleFrame(&almost, 7.7) == idlePhone(0), "\(choice)")
         }
         // 따로 띄엄띄엄 갱신해도(한 번에 건너뛰어도) 같은 결과다.
-        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        var sparse = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         _ = idleFrame(&sparse, 0)
         #expect(idleFrame(&sparse, 7.1) == OfficeFrame(motion: .look, index: 7))
         #expect(idleFrame(&sparse, 7.7) == idlePhone(0))
     }
 
-    // 규칙(I3·K4): 무작위 수가 0.8 이상이면 sleep 한 바퀴(motion .sleep, '조는 중')를 보이고 다시 휴대폰으로 돌아간다.
+    // 규칙(I3·K4): 무작위 수가 0.6 이상이면 sleep 한 바퀴(motion .sleep, '조는 중')를 보이고 다시 휴대폰으로 돌아간다.
     // 재생 상태 motion은 look 그대로다.
     @Test func idleDozeShowsOneSleepCycle() {
-        // 무작위 수 0.9: 휴대폰 2바퀴 13.2초, 구간 끝은 졸기(0.9 ≥ 0.8). 졸기 한 바퀴 5.82초(13.2~19.02초).
+        // 무작위 수 0.9: 휴대폰 2바퀴 13.2초, 구간 끝은 졸기(0.9 ≥ 0.6). 졸기 한 바퀴 5.82초(13.2~19.02초).
         #expect(OfficeMotion.sleep.cycleMilliseconds == 5820)
         var playback = OfficePlayback(random: { 0.9 })
         _ = idleFrame(&playback, 0)
@@ -396,8 +396,8 @@ import Testing
         #expect(idleFrame(&playback, 18.95) == OfficeFrame(motion: .sleep, index: 14))
         #expect(playback.motion == .look)
         #expect(idleFrame(&playback, 19.1) == idlePhone(0))
-        // 0.8 정확히도 졸기다.
-        var edge = OfficePlayback(random: ScriptedRandom([0, 0.8]).next)
+        // 0.6 정확히도 졸기다.
+        var edge = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
         _ = idleFrame(&edge, 0)
         #expect(idleFrame(&edge, 6.7).motion == .sleep)
         // 180초 동안 조용하면 계속 조는 기존 규칙은 그대로다.
@@ -409,9 +409,9 @@ import Testing
 
     // 규칙(J3): 휴대폰 구간 뒤에 노트북 1초(look 7) 또는 sleep 한 바퀴가 나오고, 다시 휴대폰 구간으로 돌아간다.
     @Test func idleCyclesPhoneThenLaptopOrDoze() {
-        // 수열: 1바퀴(0) → 졸기(0.9) → 2바퀴(0.5) → 노트북(0.6) → 1바퀴(0) → 졸기(0.9) …
+        // 수열: 1바퀴(0) → 졸기(0.9) → 2바퀴(0.5) → 노트북(0.5) → 1바퀴(0) → 졸기(0.9) …
         // 휴대폰 0~6.6, 졸기 6.6~12.42, 휴대폰 12.42~25.62, 노트북 25.62~26.62, 휴대폰 26.62~33.22, 졸기 33.22~.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.9, 0.5, 0.6]).next)
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.9, 0.5, 0.5]).next)
         #expect(idleFrame(&playback, 0) == idlePhone(0))
         #expect(idleFrame(&playback, 6.5) == idlePhone(5))
         #expect(idleFrame(&playback, 6.7) == OfficeFrame(motion: .sleep, index: 0))
@@ -427,14 +427,13 @@ import Testing
         #expect(playback.motion == .look)
     }
 
-    // 규칙(I4·J4·K6): 쉬기 중 따라보기 없이는 look 그림은 노트북 컷 7과 고개 숙인 컷 8만 나오고(고개 돌리기 컷 없음),
+    // 규칙(I4·J4·K6): 쉬기 중 따라보기 없이는 look 그림은 노트북 컷 7만 나오고(고개 돌리기·고개 숙인 컷 없음),
     // picture .phone·스크롤인 컷의 motion은 늘 .look이다. 휴대폰·음표·하트 스크롤·노트북·졸기가 모두 나온다.
     @Test func idleNeverTurnsHeadWithoutGaze() {
         for seed: UInt64 in [1, 42, 2026] {
             var playback = OfficePlayback(random: SeededRandom(seed: seed).next)
             var sawPhone = false
             var sawLaptop = false
-            var sawBowed = false
             var sawMusic = false
             var sawHeart = false
             var sawDoze = false
@@ -447,9 +446,9 @@ import Testing
                 #expect(!frame.gazing)
                 switch frame.picture {
                 case .look:
-                    #expect(frame.motion == .look && [OfficeIdle.laptopFrame, OfficeIdle.scrollLookFrame].contains(frame.index),
+                    #expect(frame.motion == .look && frame.index == OfficeIdle.laptopFrame,
                             "seed \(seed), \(now)초: look 컷 \(frame.index)")
-                    if frame.index == OfficeIdle.laptopFrame { sawLaptop = true } else { sawBowed = true }
+                    sawLaptop = true
                 case .phone:
                     #expect(frame.motion == .look, "seed \(seed), \(now)초: 휴대폰 컷의 motion \(frame.motion)")
                     #expect((0..<6).contains(frame.index))
@@ -465,14 +464,14 @@ import Testing
                     Issue.record("seed \(seed), \(now)초: 쉬기에 \(frame.picture) 그림")
                 }
             }
-            #expect(sawPhone && sawLaptop && sawBowed && sawMusic && sawHeart && sawDoze, "seed \(seed)")
+            #expect(sawPhone && sawLaptop && sawMusic && sawHeart && sawDoze, "seed \(seed)")
         }
     }
 
     // 규칙(I5): 따라보기는 무작위 행동보다 우선하고, 끝나면 휴대폰·스크롤·노트북·졸기 중 하나로 돌아간다(따라보는 동안에도 시간은 흐른다).
     @Test func gazeOverridesIdleThenResumes() {
-        // 수열 0, 0.6: 휴대폰 0~6.6초, 노트북 6.6~7.6초, 휴대폰 7.6~14.2초.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        // 수열 0, 0.5: 휴대폰 0~6.6초, 노트북 6.6~7.6초, 휴대폰 7.6~14.2초.
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         let anchor = OfficeLayout.gazeAnchor(inBox: box)
         let start = CGPoint(x: anchor.x, y: anchor.y + 40)
         let right = CGPoint(x: anchor.x + 80, y: anchor.y)
@@ -493,20 +492,20 @@ import Testing
                 == OfficeFrame(motion: .look, index: 4, gazing: true))
         let resumed = dozing.update(now: 17, signals: signals(), pointer: right, box: box, reduceMotion: false)
         #expect(resumed == OfficeFrame(motion: .sleep, index: OfficeMotion.sleep.frame(at: 17 - 13.2)))
-        // 스크롤 중에 따라보면 방향 컷, 끝나면 그 시각의 스크롤 컷(수열 0: 휴대폰 0~6.6, 고개 숙인 컷 6.6~6.9, 음표 6.9~11.22).
+        // 스크롤 중에 따라보면 방향 컷, 끝나면 그 시각의 스크롤 컷(수열 0: 휴대폰 0~6.6, 음표 6.6~10.92).
         var scrolling = OfficePlayback(random: { 0 })
         _ = scrolling.update(now: 0, signals: signals(), pointer: start, box: box, reduceMotion: false)
         #expect(scrolling.update(now: 7, signals: signals(), pointer: right, box: box, reduceMotion: false)
                 == OfficeFrame(motion: .look, index: 4, gazing: true))
         #expect(scrolling.update(now: 9.6, signals: signals(), pointer: right, box: box, reduceMotion: false)
-                == OfficeFrame(motion: .look, index: OfficeMotion.scrollMusic.frame(at: 9.6 - 6.9), picture: .scrollMusic))
+                == OfficeFrame(motion: .look, index: OfficeMotion.scrollMusic.frame(at: 9.6 - 6.6), picture: .scrollMusic))
     }
 
     // 규칙(I7): 작업·답 대기·허락 대기에서 쉬기로 돌아오면 휴대폰 구간부터 다시 시작한다.
     @Test func returningToIdleRestartsPhone() {
         for busy in [signals(working: true), signals(awaiting: true), signals(asked: true)] {
-            // 수열 0, 0.6: 휴대폰 1바퀴 6.6초 → 노트북 1초.
-            var playback = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+            // 수열 0, 0.5: 휴대폰 1바퀴 6.6초 → 노트북 1초.
+            var playback = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
             _ = idleFrame(&playback, 0)
             #expect(idleFrame(&playback, 7) == OfficeFrame(motion: .look, index: 7))
             #expect(playback.update(now: 7.1, signals: busy, pointer: nil, box: box, reduceMotion: false).motion != .look)
@@ -527,13 +526,13 @@ import Testing
 
     // 규칙: 갱신이 60초 넘게 끊겼다가 오면 밀린 행동을 따라 돌리지 않고 휴대폰 구간부터 새로 시작한다.
     @Test func idleRestartsPhoneAfterLongGap() {
-        // 수열 0, 0.6: 휴대폰 0~6.6, 노트북 6.6~7.6. 끝난 지 60초 넘은 70초에 오면 70초부터 휴대폰.
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        // 수열 0, 0.5: 휴대폰 0~6.6, 노트북 6.6~7.6. 끝난 지 60초 넘은 70초에 오면 70초부터 휴대폰.
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         _ = idleFrame(&playback, 0)
         #expect(idleFrame(&playback, 7) == OfficeFrame(motion: .look, index: 7))
         #expect(idleFrame(&playback, 70) == idlePhone(0))
         #expect(idleFrame(&playback, 71.7) == idlePhone(1))
-        // 스크롤 중에 끊겨도 같다(수열 0: 스크롤 6.6~11.52. 끝난 지 60초 넘은 80초에 오면 80초부터 휴대폰).
+        // 스크롤 중에 끊겨도 같다(수열 0: 스크롤 6.6~10.92. 끝난 지 60초 넘은 80초에 오면 80초부터 휴대폰).
         var scrolling = OfficePlayback(random: { 0 })
         _ = idleFrame(&scrolling, 0)
         #expect(idleFrame(&scrolling, 8).picture == .scrollMusic)
@@ -541,25 +540,22 @@ import Testing
         #expect(idleFrame(&scrolling, 81.7) == idlePhone(1))
     }
 
-    // 규칙(K3·K5): 휴대폰 뒤 무작위 수가 0.5 미만이면 고개 숙인 컷(look 8) 0.3초 → 스크롤 3바퀴(4.32초) → look 8 0.3초
-    // → 휴대폰이다. 음표·하트는 다음 무작위 수로 고른다(0.5 미만 음표). 모든 컷의 motion은 .look('쉬는 중', 강조 없음)이다.
-    @Test func idleScrollBetweenBowedFrames() {
-        // 수열: 1바퀴(0) → 스크롤(0.2) → 음표(0.3) → 1바퀴(0) → 스크롤(0.4) → 하트(0.6) → (처음부터) 1바퀴(0) …
-        // 휴대폰 0~6.6, 숙임 6.6~6.9, 음표 6.9~11.22, 숙임 11.22~11.52, 휴대폰 11.52~18.12,
-        // 숙임 18.12~18.42, 하트 18.42~22.74, 숙임 22.74~23.04, 휴대폰 23.04~.
-        let bowed = OfficeFrame(motion: .look, index: OfficeIdle.scrollLookFrame)
-        #expect(OfficeIdle.scrollLookFrame == 8 && bowed.resourceName == "look-09")
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.2, 0.3, 0, 0.4, 0.6]).next)
+    // 규칙(K3·K5): 휴대폰 뒤 무작위 수가 0.4 미만이면 스크롤 3바퀴(4.32초) → 휴대폰이다(앞뒤 고개 숙인 컷 look 8 없음).
+    // 음표·하트는 다음 무작위 수로 고른다(0.5 미만 음표). 모든 컷의 motion은 .look('쉬는 중', 강조 없음)이다.
+    @Test func idleScrollWithoutBowedFrames() {
+        // 수열: 1바퀴(0) → 스크롤(0.2) → 음표(0.3) → 1바퀴(0) → 스크롤(0.39) → 하트(0.6) → (처음부터) 1바퀴(0) …
+        // 휴대폰 0~6.6, 음표 6.6~10.92, 휴대폰 10.92~17.52, 하트 17.52~21.84, 휴대폰 21.84~.
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.2, 0.3, 0, 0.39, 0.6]).next)
         #expect(idleFrame(&playback, 0) == idlePhone(0))
         #expect(idleFrame(&playback, 6.59) == idlePhone(5))
-        #expect(idleFrame(&playback, 6.61) == bowed)
-        #expect(idleFrame(&playback, 6.89) == bowed)
-        // 음표 스크롤 3바퀴(6.9~11.22초) 동안 컷은 scroll-music 타임라인 그대로이고 열 컷이 모두 나온다.
+        // 시작부터 스크롤 컷이다.
+        #expect(idleFrame(&playback, 6.6) == OfficeFrame(motion: .look, index: 0, picture: .scrollMusic))
+        // 음표 스크롤 3바퀴(6.6~10.92초) 동안 컷은 scroll-music 타임라인 그대로이고 열 컷이 모두 나온다.
         var seen = Set<Int>()
         var firstFrames = 0
         var previous = -1
         for step in 0..<432 {
-            let now = 6.9 + Double(step) * 0.01
+            let now = 6.6 + Double(step) * 0.01
             let frame = idleFrame(&playback, now)
             let inScroll = Double(step) * 0.01
             #expect(frame == OfficeFrame(motion: .look, index: OfficeMotion.scrollMusic.frame(at: inScroll), picture: .scrollMusic),
@@ -572,23 +568,20 @@ import Testing
         }
         #expect(seen == Set(0..<10))
         #expect(firstFrames == 3)   // 3바퀴
-        #expect(idleFrame(&playback, 11.215).picture == .scrollMusic)
-        #expect(idleFrame(&playback, 11.23) == bowed)
-        #expect(idleFrame(&playback, 11.51) == bowed)
-        #expect(idleFrame(&playback, 11.53) == idlePhone(0))
-        #expect(idleFrame(&playback, 18.11) == idlePhone(5))
-        // 둘째 스크롤은 하트.
-        #expect(idleFrame(&playback, 18.13) == bowed)
-        let heart = idleFrame(&playback, 18.5)
+        #expect(idleFrame(&playback, 10.915) == OfficeFrame(motion: .look, index: 9, picture: .scrollMusic))
+        // 4.32초 뒤 바로 휴대폰으로 돌아간다(look 8 없음).
+        #expect(idleFrame(&playback, 10.92) == idlePhone(0))
+        #expect(idleFrame(&playback, 17.51) == idlePhone(5))
+        // 둘째 스크롤은 하트(0.39도 스크롤).
+        let heart = idleFrame(&playback, 17.52)
         #expect(heart == OfficeFrame(motion: .look, index: 0, picture: .scrollHeart))
         #expect(heart.resourceName == "scroll-heart-01" && heart.motion.statusText == "쉬는 중")
-        #expect(idleFrame(&playback, 22.7) == OfficeFrame(motion: .look, index: 9, picture: .scrollHeart))
-        #expect(idleFrame(&playback, 22.8) == bowed)
-        #expect(idleFrame(&playback, 23.1) == idlePhone(0))
+        #expect(idleFrame(&playback, 21.8) == OfficeFrame(motion: .look, index: 9, picture: .scrollHeart))
+        #expect(idleFrame(&playback, 21.85) == idlePhone(0))
         #expect(playback.motion == .look)
     }
 
-    // 규칙(K3·K4): 구간 끝 고르기 경계. 0.5 미만 스크롤, 0.5 이상 0.8 미만 노트북, 0.8 이상 졸기.
+    // 규칙(K3·K4): 구간 끝 고르기 경계. 0.4 미만 스크롤, 0.4 이상 0.6 미만 노트북, 0.6 이상 졸기.
     // 스크롤일 때만 다음 수를 꺼내 0.5 미만이면 음표, 아니면 하트다.
     @Test func idleChoiceBoundaries() {
         func picture(_ values: [Double]) -> OfficeMotion {
@@ -597,15 +590,15 @@ import Testing
             return idleFrame(&playback, 7).picture   // 휴대폰 1바퀴(6.6초) 뒤 0.4초
         }
         #expect(picture([0, 0, 0]) == .scrollMusic)
-        #expect(picture([0, 0.49, 0.49]) == .scrollMusic)
-        #expect(picture([0, 0.49, 0.5]) == .scrollHeart)
+        #expect(picture([0, 0.39, 0.49]) == .scrollMusic)
+        #expect(picture([0, 0.39, 0.5]) == .scrollHeart)
         #expect(picture([0, 0.2, 0.99]) == .scrollHeart)
-        #expect(picture([0, 0.5]) == .look)    // 노트북
-        #expect(picture([0, 0.79]) == .look)
-        #expect(picture([0, 0.8]) == .sleep)
+        #expect(picture([0, 0.4]) == .look)    // 노트북
+        #expect(picture([0, 0.59]) == .look)
+        #expect(picture([0, 0.6]) == .sleep)
         #expect(picture([0, 0.99]) == .sleep)
-        // 스크롤이 아니면 음표·하트 수를 꺼내지 않는다: 노트북(0.6) 뒤 다음 수(0.5)는 휴대폰 2바퀴다.
-        var laptop = OfficePlayback(random: ScriptedRandom([0, 0.6, 0.5, 0.9]).next)
+        // 스크롤이 아니면 음표·하트 수를 꺼내지 않는다: 노트북(0.5) 뒤 다음 수(0.5)는 휴대폰 2바퀴다.
+        var laptop = OfficePlayback(random: ScriptedRandom([0, 0.5, 0.5, 0.9]).next)
         _ = idleFrame(&laptop, 0)
         #expect(idleFrame(&laptop, 7) == OfficeFrame(motion: .look, index: 7))
         #expect(idleFrame(&laptop, 7.7) == idlePhone(0))
@@ -634,16 +627,15 @@ import Testing
     @Test func resourceNameUsesPicture() {
         #expect(idlePhone(0).resourceName == "phone-01")
         #expect(idlePhone(5).resourceName == "phone-06")
-        var playback = OfficePlayback(random: ScriptedRandom([0, 0.6]).next)
+        var playback = OfficePlayback(random: ScriptedRandom([0, 0.5]).next)
         #expect(idleFrame(&playback, 0).resourceName == "phone-01")
         #expect(idleFrame(&playback, 1.7).resourceName == "phone-02")
         #expect(idleFrame(&playback, 7).resourceName == "look-08")   // 노트북
-        // 스크롤(수열 0): 고개 숙인 컷 → 음표 스크롤 그림.
+        // 스크롤(수열 0): 휴대폰 바로 뒤 음표 스크롤 그림(고개 숙인 컷 없음).
         var scrolling = OfficePlayback(random: { 0 })
         #expect(idleFrame(&scrolling, 0).resourceName == "phone-01")
-        #expect(idleFrame(&scrolling, 6.7).resourceName == "look-09")
-        #expect(idleFrame(&scrolling, 7).resourceName == "scroll-music-01")
-        #expect(idleFrame(&scrolling, 7.3).resourceName == "scroll-music-02")
+        #expect(idleFrame(&scrolling, 6.7).resourceName == "scroll-music-01")
+        #expect(idleFrame(&scrolling, 7).resourceName == "scroll-music-02")
         // picture 기본값.
         let work = OfficeFrame(motion: .work, index: 1)
         #expect(work.picture == .work && work.resourceName == "work-02")
