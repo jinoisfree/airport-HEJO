@@ -13,9 +13,10 @@ enum OfficeMotion: String, CaseIterable, Sendable {
     case work
     /// 답 기다리기(안경 쓰고 화면 보기).
     case glasses
-    /// 허락·질문 대기(전화 받기).
+    /// 허락·질문 대기(논리 동작). 따로 그림을 쓰지 않고 평소 모습(`OfficeIdle`)·따라보기 그림을 그대로 보이며,
+    /// 글자 '허락 대기'와 강조 테두리로 쉬기와 구분한다. `phone` 그림 20컷은 쉬기의 휴대폰 구간 그림이다.
     case phone
-    /// 졸기(쉬기 상태로 180초 조용하면).
+    /// 졸기(쉬기 무작위 행동의 보통 졸기와 휴대폰 놓치기 앞부분, 글자 '조는 중'). 조용한 시간이 길어도 계속 졸지는 않는다.
     case sleep
     /// 두 손으로 든 휴대폰을 스크롤하고 머리 위로 음표가 뜬다(쉬기 무작위 행동의 그림 전용, 신호로는 나오지 않는다).
     case scrollMusic = "scroll-music"
@@ -82,7 +83,7 @@ enum OfficeMotion: String, CaseIterable, Sendable {
         return frameCount - 1
     }
 
-    /// 신호로 정하는 기본 동작(졸기 전). 바탕화면 펫과 같은 신호·우선순위: 허락 대기 → 답 대기 → 작업 중 → 쉬기.
+    /// 신호로 정하는 기본 동작. 바탕화면 펫과 같은 신호·우선순위: 허락 대기 → 답 대기 → 작업 중 → 쉬기.
     /// 오류(`failed`)는 관제실 그림이 아직 없어 무시한다(그림을 받은 뒤 추가, brainstorm 6번).
     static func base(asked: Bool, awaitingReply: Bool, working: Bool) -> OfficeMotion {
         if asked { return .phone }
@@ -100,6 +101,7 @@ enum OfficeMotion: String, CaseIterable, Sendable {
 /// - `motion`은 논리 동작(상태 글·강조 테두리·접근성), `picture`는 실제로 그릴 그림 동작이다. 보통 둘은 같고,
 ///   쉬기의 휴대폰 구간은 `motion: .look, picture: .phone`, 스크롤 구간은 `motion: .look, picture: .scrollMusic`·`.scrollHeart`,
 ///   휴대폰 놓치기의 떨어뜨리는 컷은 `motion: .look, picture: .phoneDrop`이다(글자 '쉬는 중', 강조 테두리 없음).
+///   허락 대기는 평소 모습·따라보기의 `picture`를 그대로 두고 `motion`만 `.phone`이다(글자 '허락 대기', 강조 테두리).
 struct OfficeFrame: Equatable, Sendable {
     var motion: OfficeMotion
     /// 0부터인 컷 번호(`picture` 그림의 컷).
@@ -182,20 +184,24 @@ enum OfficeLayout {
 /// - 휴대폰 구간(쉬기의 기본): 기대어 휴대폰을 보는 `phone` 그림 20컷(한 바퀴 3.96초)을 1바퀴 또는 2바퀴 돌린다
 ///   (무작위 수 0.5 미만이면 1바퀴). 컷은 `motion: .look, picture: .phone`이라 글자는 '쉬는 중'이고
 ///   허락 대기 강조 테두리는 생기지 않는다.
-/// - 휴대폰 구간이 끝나면 무작위로 하나를 고른다.
-///   - 0.5 미만: 스크롤. 다음 무작위 수가 0.5 미만이면 음표(`scrollMusic`), 아니면 하트(`scrollHeart`)다.
-///     스크롤 그림 3바퀴(4.32초)만 보인다(앞뒤 고개 숙인 컷 없음).
-///     컷은 모두 `motion: .look`이라 글자는 '쉬는 중'이고 강조 테두리가 없다.
-///   - 0.5 이상: 졸기. 다음 무작위 수로 둘 중 하나를 고른다.
-///     - 0.5 미만: 보통 졸기(`sleep` 그림 한 바퀴 6.58초) 뒤 휴대폰 구간.
-///     - 0.5 이상: 휴대폰 놓치기. `sleep` 01~21(5.95초) → `phoneDrop` 01~72(7.52초) → 휴대폰 구간.
-///       이 휴대폰 구간은 phone 02번부터 시작한다(phone 01 시간 0.62초만큼 앞당겨 시작, 바퀴 수 고르기는 같다).
-///       phone-drop의 첫 컷이 sleep 22, 마지막 컷이 phone 01과 같은 자세라 이어 붙인다.
-///     졸기 컷은 `motion: .sleep`('조는 중'), phone-drop 컷은 `motion: .look, picture: .phoneDrop`('쉬는 중')이다.
-///   전체 비율은 스크롤 50%, 보통 졸기 25%, 놓치기 25%다.
+/// - 휴대폰 구간이 끝나면 무작위 수 하나로 스크롤 → 보통 졸기 → 놓치기 순서의 누적 구간에서 하나를 고른다.
+///   비율은 고르는 그 시각의 조용한 시간(포인터 움직임·신호 변화가 없는 시간, `quietSince`부터)으로 정한다.
+///   - 60초 미만: 스크롤 0.65, 보통 졸기 0.20, 놓치기 0.15(경계 0.65·0.85).
+///   - 60초 이상: 스크롤 0.40, 보통 졸기 0.35, 놓치기 0.25(경계 0.40·0.75). 더 오래 조용해도 같다(계속 졸기 없음).
+///   - 스크롤: 음표(`scrollMusic`) 또는 하트(`scrollHeart`) 그림 3바퀴(4.32초)만 보인다(앞뒤 고개 숙인 컷 없음).
+///     첫 스크롤은 다음 무작위 수가 0.5 미만이면 음표, 아니면 하트다. 그 뒤로는 다음 무작위 수가 0.75 미만이면
+///     직전 스크롤과 다른 쪽, 아니면 같은 쪽이다. 컷은 모두 `motion: .look`('쉬는 중', 강조 테두리 없음)이다.
+///   - 보통 졸기: `sleep` 그림 한 바퀴(6.58초) 뒤 휴대폰 구간.
+///   - 휴대폰 놓치기: `sleep` 01~21(5.95초) → `phoneDrop` 01~72(7.52초) → 휴대폰 구간.
+///     이 휴대폰 구간은 phone 02번부터 시작한다(phone 01 시간 0.62초만큼 앞당겨 시작, 바퀴 수 고르기는 같다).
+///     phone-drop의 첫 컷이 sleep 22, 마지막 컷이 phone 01과 같은 자세라 이어 붙인다.
+///     직전 놓치기가 끝난 뒤 120초 안에는 놓치기를 고르지 않고 그 몫을 보통 졸기로 돌린다(무작위 수를 더 꺼내지 않는다).
+///   졸기 컷은 `motion: .sleep`('조는 중'), phone-drop 컷은 `motion: .look, picture: .phoneDrop`('쉬는 중')이다.
 ///   끝나면 다시 휴대폰 구간으로 돌아간다. 따라보기 없이는 look 그림이 나오지 않는다(phone·스크롤·sleep·phone-drop 그림만).
-/// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 바퀴 수 → 구간 끝의 행동 고르기
-///   → (스크롤일 때) 음표·하트 고르기 / (졸기일 때) 보통 졸기·놓치기 고르기 → 다음 휴대폰 바퀴 수 → …
+/// - 무작위 수(0..<1)는 필요할 때마다 `random`에서 하나씩 꺼낸다. 순서: 휴대폰 바퀴 수 → 구간 끝의 행동 고르기(하나)
+///   → (스크롤일 때만) 음표·하트 고르기 → 다음 휴대폰 바퀴 수 → … 졸기·놓치기는 수를 더 꺼내지 않는다.
+///   범위 밖·NaN 수는 0..<1로 맞춘다(NaN은 0).
+/// - 반복 줄이기의 기억(직전 스크롤 종류, 직전 놓치기 끝 시각)은 `restart(at:random:)`로 휴대폰 구간부터 다시 시작해도 남는다.
 struct OfficeIdle {
     enum Activity: Equatable, Sendable {
         case phone
@@ -211,12 +217,27 @@ struct OfficeIdle {
     static var phoneCycle: TimeInterval { TimeInterval(OfficeMotion.phone.cycleMilliseconds) / 1000 }
     /// 이 값 미만이면 휴대폰 1바퀴, 이상이면 2바퀴.
     static let singlePhoneChance = 0.5
-    /// 휴대폰 구간 끝의 행동 고르기: 이 값 미만이면 스크롤, 이상이면 졸기.
-    static let scrollChance = 0.5
-    /// 스크롤일 때 이 값 미만이면 음표, 이상이면 하트.
-    static let musicChance = 0.5
-    /// 졸기일 때 이 값 미만이면 보통 졸기, 이상이면 휴대폰 놓치기.
-    static let normalDozeChance = 0.5
+    /// 조용한 시간이 이 값 이상이면 '오래 조용함' 비율을 쓴다.
+    static let longQuiet: TimeInterval = 60
+    /// 행동 고르기의 누적 경계. 무작위 수가 `scroll` 미만이면 스크롤, `doze` 미만이면 보통 졸기, 나머지는 놓치기.
+    struct ChoiceEdges: Equatable, Sendable {
+        var scroll: Double
+        var doze: Double
+    }
+    /// 조용한 시간 60초 미만: 스크롤 0.65, 보통 졸기 0.20, 놓치기 0.15.
+    static let shortQuietEdges = ChoiceEdges(scroll: 0.65, doze: 0.85)
+    /// 조용한 시간 60초 이상: 스크롤 0.40, 보통 졸기 0.35, 놓치기 0.25.
+    static let longQuietEdges = ChoiceEdges(scroll: 0.40, doze: 0.75)
+    /// 조용한 시간(초) → 누적 경계.
+    static func choiceEdges(quiet: TimeInterval) -> ChoiceEdges {
+        quiet >= longQuiet ? longQuietEdges : shortQuietEdges
+    }
+    /// 직전 놓치기가 끝난 뒤 이 시간 안에는 놓치기 대신 보통 졸기다.
+    static let dropCooldown: TimeInterval = 120
+    /// 첫 스크롤: 이 값 미만이면 음표, 이상이면 하트.
+    static let firstMusicChance = 0.5
+    /// 둘째 스크롤부터: 이 값 미만이면 직전과 다른 쪽, 이상이면 같은 쪽.
+    static let scrollSwitchChance = 0.75
     /// 휴대폰 놓치기에서 보이는 sleep 컷 수(01~21).
     static let dropSleepFrames = 21
     /// 휴대폰 놓치기의 sleep 부분 길이(밀리초, 5950).
@@ -241,6 +262,10 @@ struct OfficeIdle {
     private(set) var activity: Activity = .phone
     private var activityStart: TimeInterval
     private var activityEnd: TimeInterval
+    /// 직전 스크롤 그림(반복 줄이기). 아직 없으면 `nil`.
+    private(set) var lastScroll: OfficeMotion?
+    /// 직전 놓치기가 끝나는 시각(반복 줄이기). 아직 없으면 `nil`.
+    private(set) var lastDropEnd: TimeInterval?
 
     /// `start` 시각부터 휴대폰 구간으로 시작한다.
     init(start: TimeInterval, random: () -> Double) {
@@ -249,10 +274,16 @@ struct OfficeIdle {
         beginPhone(at: start, random: random)
     }
 
+    /// `start` 시각부터 휴대폰 구간으로 다시 시작한다(phone 01부터). 반복 줄이기의 기억은 남긴다.
+    mutating func restart(at start: TimeInterval, random: () -> Double) {
+        beginPhone(at: start, random: random)
+    }
+
     /// `now`까지 행동을 진행하고 그 시각에 그릴 컷을 돌려준다. 휴대폰 구간은 `phone` 그림 컷, 스크롤 구간은 스크롤 그림 컷
     /// (논리 동작 `look`), 졸기는 `sleep` 그림 컷, 놓치기는 `sleep` 컷 뒤 `phoneDrop` 그림 컷(논리 동작 `look`)이다.
-    mutating func frame(at now: TimeInterval, random: () -> Double) -> OfficeFrame {
-        advance(to: now, random: random)
+    /// - Parameter quietSince: 조용함이 시작된 시각. 행동을 고르는 시각과의 차(음수면 0)가 조용한 시간이다.
+    mutating func frame(at now: TimeInterval, quietSince: TimeInterval, random: () -> Double) -> OfficeFrame {
+        advance(to: now, quietSince: quietSince, random: random)
         let elapsed = now - activityStart
         switch activity {
         case .phone:
@@ -271,7 +302,7 @@ struct OfficeIdle {
         }
     }
 
-    private mutating func advance(to now: TimeInterval, random: () -> Double) {
+    private mutating func advance(to now: TimeInterval, quietSince: TimeInterval, random: () -> Double) {
         guard now.isFinite else { return }
         if now - activityEnd > Self.catchUpLimit {
             beginPhone(at: now, random: random)
@@ -282,14 +313,18 @@ struct OfficeIdle {
             let start = activityEnd
             switch activity {
             case .phone:
+                let quiet = quietSince.isFinite ? max(0, start - quietSince) : 0
+                let edges = Self.choiceEdges(quiet: quiet)
                 let choice = Self.unit(random)
-                if choice < Self.scrollChance {
-                    let picture: OfficeMotion = Self.unit(random) < Self.musicChance ? .scrollMusic : .scrollHeart
+                if choice < edges.scroll {
+                    let picture = chooseScroll(random: random)
                     begin(.scroll(picture), at: start, duration: TimeInterval(Self.scrollTotalMilliseconds) / 1000)
-                } else if Self.unit(random) < Self.normalDozeChance {
+                } else if choice < edges.doze || dropCoolingDown(at: start) {
                     begin(.doze, at: start, duration: Self.dozeDuration)
                 } else {
-                    begin(.drop, at: start, duration: TimeInterval(Self.dropTotalMilliseconds) / 1000)
+                    let duration = TimeInterval(Self.dropTotalMilliseconds) / 1000
+                    begin(.drop, at: start, duration: duration)
+                    lastDropEnd = start + duration
                 }
             case .scroll, .doze:
                 beginPhone(at: start, random: random)
@@ -298,6 +333,26 @@ struct OfficeIdle {
                 beginPhone(at: start, random: random, skipFirstFrame: true)
             }
         }
+    }
+
+    /// 스크롤 종류를 고른다(무작위 수 하나). 첫 스크롤은 반반, 그 뒤로는 직전과 다른 쪽 0.75.
+    private mutating func chooseScroll(random: () -> Double) -> OfficeMotion {
+        let draw = Self.unit(random)
+        let picture: OfficeMotion
+        if let last = lastScroll {
+            let other: OfficeMotion = last == .scrollMusic ? .scrollHeart : .scrollMusic
+            picture = draw < Self.scrollSwitchChance ? other : last
+        } else {
+            picture = draw < Self.firstMusicChance ? .scrollMusic : .scrollHeart
+        }
+        lastScroll = picture
+        return picture
+    }
+
+    /// 직전 놓치기가 끝난 뒤 120초가 아직 안 지났으면 참.
+    private func dropCoolingDown(at time: TimeInterval) -> Bool {
+        guard let lastDropEnd else { return false }
+        return time - lastDropEnd < Self.dropCooldown
     }
 
     /// - Parameter skipFirstFrame: 참이면 phone 01 길이만큼 앞당겨 시작해 phone 02부터 보인다(구간 끝 시각도 그만큼 당겨진다).
@@ -322,29 +377,75 @@ struct OfficeIdle {
 }
 
 /// 관제실 펫의 재생 상태. 화면이 그릴 때마다 지금 시각·신호·포인터를 넣으면 그릴 컷을 돌려준다.
-/// - 기본 동작은 `OfficeMotion.base(for:)`, 동작이 바뀌면 타임라인을 처음부터 시작한다.
-/// - 쉬기는 `look` 타임라인(32방향 고개 컷)을 돌리지 않고 `OfficeIdle`의 무작위 행동(휴대폰 그림 20컷 반복이 기본,
-///   그 사이에 음표·하트 스크롤·졸기·휴대폰 놓치기)을 보인다. 쉬기로 들어올 때(처음 포함)마다 휴대폰 구간부터 새로 시작한다.
-///   휴대폰·스크롤·놓치기 컷은 `picture: .phone`·`.scrollMusic`·`.scrollHeart`·`.phoneDrop`이지만 컷 `motion`은 `look`이고,
-///   무작위 졸기(놓치기 앞부분 포함)는 `sleep` 컷이지만 재생 상태 `motion`은 `look` 그대로다.
-/// - 진짜 허락 대기(`asked`)는 컷의 `motion`·`picture` 모두 `.phone`이다(글자 '허락 대기'와 강조 테두리로 쉬기와 구분).
-/// - 쉬기 상태가 180초(`PetDoze.delay`) 조용하면(포인터 움직임·신호 변화 없음) 졸고, 포인터가 움직이거나 신호가 바뀌면 깬다.
-/// - 쉬기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 무작위 행동 대신 포인터 쪽 방향 컷을 쓴다.
-///   따라보기가 끝나면 무작위 행동을 이어 간다(따라보는 동안에도 시간은 흐른다).
+/// - 기본 동작은 `OfficeMotion.base(for:)`(허락 대기 → 답 대기 → 작업 중 → 쉬기)이고 재생 상태 `motion`은 늘 그 값이다
+///   (`look`·`phone`·`glasses`·`work`, `sleep`은 없다).
+/// - 작업 중(`work`)·답 기다림(`glasses`)은 그 그림 타임라인을 처음부터 반복한다.
+/// - 쉬기(`look`)와 허락 대기(`phone`)는 `look` 타임라인(32방향 고개 컷)을 돌리지 않고 `OfficeIdle`의 평소 모습
+///   (휴대폰 그림 20컷 반복이 기본, 그 사이에 음표·하트 스크롤·보통 졸기·휴대폰 놓치기)과 따라보기를 보인다.
+///   - 쉬기 컷은 `OfficeIdle`이 준 그대로다(휴대폰·스크롤·놓치기 컷은 `motion: .look`, 졸기 컷은 `motion: .sleep`).
+///   - 허락 대기 컷은 `picture`·`index`·`gazing`은 같고 `motion`만 `.phone`이다(칸이 글자 '허락 대기'와 강조 테두리를 그린다).
+///   - 쉬기와 허락 대기 사이를 오가면 `OfficeIdle`을 이어 간다. 처음이거나 작업·안경에서 돌아오면 휴대폰 구간(phone 01)부터
+///     다시 시작한다(반복 줄이기 기억은 남는다).
+/// - 조용한 시간: 포인터 움직임(화면 어디든)·신호 변화가 없는 시간(`quietSince`부터). 작업·안경 동안에도 매번 새로 센다.
+///   평소 모습의 행동 비율에만 쓴다(오래 조용해도 계속 졸지 않는다).
+/// - 따라보기: 쉬기·허락 대기에서 포인터가 최근 2.5초 안에 칸 근처 범위 안에서 움직였으면 평소 모습 대신 look 그림의
+///   방향 컷을 쓴다. 따라보기를 시작하면 표시 방향은 16번(아래, 휴대폰 보는 방향)에서 시작해 0.05초마다 목표 쪽으로
+///   한 칸씩, 32방향 원에서 가까운 쪽으로 돈다(정반대 16칸이면 시계 방향). 목표가 바뀌면 지금 표시 방향에서 이어서 돈다.
+///   따라보기가 끝나면 평소 모습을 바로 이어 간다(따라보는 동안에도 시간은 흐른다).
 /// - 포인터가 칸 근처 범위(`OfficeLayout.gazeRegion`)를 벗어나면 2.5초를 기다리지 않고 따라보기를 즉시 해제한다.
-/// - 동작 줄이기면 쉬기는 휴대폰 그림 첫 컷 하나(`motion: .look, picture: .phone`, index 0), 나머지 동작은 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
+/// - 동작 줄이기면 쉬기·허락 대기는 휴대폰 그림 첫 컷 하나(`picture: .phone`, index 0, `motion`은 `.look`·`.phone`),
+///   작업·안경은 첫 컷만 쓴다(방향 컷도 쓰지 않는다).
 struct OfficePlayback {
-    static let dozeDelay: TimeInterval = PetDoze.delay
     static let gazeHold: TimeInterval = 2.5
+    /// 따라보기에서 고개를 한 칸 돌리는 간격(초).
+    static let gazeStep: TimeInterval = 0.05
+    /// 따라보기를 시작할 때의 표시 방향(16번 컷, 아래 — 휴대폰 보는 방향).
+    static let gazeStartDirection = 16
+
+    /// 따라보기 상태. `target`은 포인터 쪽 방향 컷, `shown`은 지금 보이는 방향 컷이다.
+    private struct Gaze {
+        var target: Int
+        /// 마지막으로 범위 안에서 포인터가 움직인 시각(2.5초 유지 기준).
+        var movedAt: TimeInterval
+        var shown: Int
+        /// 다음 한 칸을 세기 시작하는 시각(목표에 닿아 있으면 마지막으로 확인한 시각).
+        var clock: TimeInterval
+
+        /// `now`까지 0.05초마다 한 칸씩 목표 쪽으로 돈다.
+        mutating func turn(to now: TimeInterval) {
+            guard now.isFinite, now > clock else { return }
+            let count = OfficeLayout.gazeDirections
+            let clockwise = ((target - shown) % count + count) % count
+            guard clockwise != 0 else {
+                clock = now
+                return
+            }
+            let forward = clockwise <= count / 2
+            let distance = forward ? clockwise : count - clockwise
+            // 0.2초가 3.999…칸으로 읽혀 한 칸 덜 돌지 않게 아주 작은 여유를 둔다.
+            let steps = Int(((now - clock) / OfficePlayback.gazeStep + 1e-6).rounded(.down))
+            guard steps > 0 else { return }
+            if steps >= distance {
+                shown = target
+                clock = now
+            } else {
+                shown = ((shown + (forward ? steps : -steps)) % count + count) % count
+                clock += TimeInterval(steps) * OfficePlayback.gazeStep
+            }
+        }
+    }
 
     private(set) var motion: OfficeMotion = .look
     private var motionStart: TimeInterval?
     private var quietSince: TimeInterval?
     private var signals: PetSignals?
     private var pointer: CGPoint?
-    private var gaze: (frame: Int, at: TimeInterval)?
+    private var gaze: Gaze?
     private var idle: OfficeIdle?
     private let random: () -> Double
+
+    /// 평소 모습(OfficeIdle)과 따라보기를 보이는 동작인지(쉬기·허락 대기).
+    private static func showsIdle(_ motion: OfficeMotion) -> Bool { motion == .look || motion == .phone }
 
     /// - Parameter random: 쉬기 무작위 행동에 쓰는 0..<1 수. 시험은 정해진 수열을 넣는다.
     init(random: @escaping () -> Double = { Double.random(in: 0..<1) }) {
@@ -364,40 +465,62 @@ struct OfficePlayback {
         if let newPointer {
             pointerMoved = pointer != nil && pointer != newPointer
             pointer = newPointer
-            // 칸 근처 범위 밖이면 시선을 바로 해제한다(깨우기 판정은 화면 전체 기준이라 멀리서 움직이면 깨기만 한다).
-            // 범위 안이라도 기준점 6pt 안의 움직임은 깨우기만 하고 시선은 그대로 둔다(시안과 같다).
+            // 칸 근처 범위 밖이면 시선을 바로 해제한다(조용함 판정은 화면 전체 기준이라 멀리서 움직이면 조용함만 깬다).
+            // 범위 안이라도 기준점 6pt 안의 움직임은 조용함만 깨고 시선은 그대로 둔다(시안과 같다).
             if let box, !OfficeLayout.isInGazeRegion(pointer: newPointer, box: box) {
                 gaze = nil
-            } else if pointerMoved, let box, let frame = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
-                gaze = (frame, now)
+            } else if pointerMoved, let box, let target = OfficeLayout.gazeFrame(pointer: newPointer, box: box) {
+                if var current = gaze, now - current.movedAt < Self.gazeHold {
+                    // 따라보는 중이면 지금 표시 방향까지 돌린 뒤 새 목표로 이어서 돈다.
+                    current.turn(to: now)
+                    current.target = target
+                    current.movedAt = now
+                    gaze = current
+                } else {
+                    gaze = Gaze(target: target, movedAt: now, shown: Self.gazeStartDirection, clock: now)
+                }
             }
         }
 
-        let base = OfficeMotion.base(for: newSignals)
-        if base != .look || signalsChanged || pointerMoved || quietSince == nil { quietSince = now }
-        var next = base
-        if base == .look, let quietSince, now - quietSince >= Self.dozeDelay { next = .sleep }
+        let next = OfficeMotion.base(for: newSignals)
+        let nextShowsIdle = Self.showsIdle(next)
+        if !nextShowsIdle || signalsChanged || pointerMoved || quietSince == nil { quietSince = now }
         if next != motion || motionStart == nil {
+            let wasShowingIdle = motionStart != nil && Self.showsIdle(motion)
             motion = next
-            motionStart = next == .sleep ? (quietSince ?? now) + Self.dozeDelay : now
-            // 쉬기로 들어올 때마다 휴대폰 구간부터 새로 시작한다.
-            idle = next == .look ? OfficeIdle(start: now, random: random) : nil
+            motionStart = now
+            // 처음이거나 작업·안경에서 돌아오면 휴대폰 구간부터 다시 시작한다. 쉬기↔허락 대기는 이어 간다.
+            if nextShowsIdle && !wasShowingIdle {
+                if var routine = idle {
+                    routine.restart(at: now, random: random)
+                    idle = routine
+                } else {
+                    idle = OfficeIdle(start: now, random: random)
+                }
+            }
         }
-        if next != .look { gaze = nil }
+        if !nextShowsIdle { gaze = nil }
 
         if reduceMotion {
-            // 쉬기는 휴대폰 그림 첫 컷(논리 동작은 look), 나머지는 그 동작의 첫 컷.
-            return OfficeFrame(motion: motion, index: 0, picture: motion == .look ? .phone : motion)
+            // 쉬기·허락 대기는 휴대폰 그림 첫 컷(motion은 그대로), 나머지는 그 동작의 첫 컷.
+            return OfficeFrame(motion: motion, index: 0, picture: nextShowsIdle ? .phone : motion)
         }
-        if motion == .look, let gaze, now - gaze.at < Self.gazeHold {
-            return OfficeFrame(motion: .look, index: gaze.frame, gazing: true)
+        guard nextShowsIdle else {
+            return OfficeFrame(motion: motion, index: motion.frame(at: now - (motionStart ?? now)))
         }
-        if motion == .look {
-            var routine = idle ?? OfficeIdle(start: now, random: random)
-            let frame = routine.frame(at: now, random: random)
-            idle = routine
-            return frame
+        if var current = gaze {
+            if now - current.movedAt < Self.gazeHold {
+                current.turn(to: now)
+                gaze = current
+                return OfficeFrame(motion: motion, index: current.shown, gazing: true, picture: .look)
+            }
+            gaze = nil
         }
-        return OfficeFrame(motion: motion, index: motion.frame(at: now - (motionStart ?? now)))
+        var routine = idle ?? OfficeIdle(start: now, random: random)
+        var frame = routine.frame(at: now, quietSince: quietSince ?? now, random: random)
+        idle = routine
+        // 허락 대기는 그림을 그대로 두고 논리 동작만 바꾼다(글자 '허락 대기'·강조 테두리).
+        if motion == .phone { frame.motion = .phone }
+        return frame
     }
 }

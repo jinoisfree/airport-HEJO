@@ -1,4 +1,4 @@
-// 관제실 칸의 펫 그림 49장(동작 5가지, `Resources/Pet/Office/<motion>-NN.heic`, 432×309)을 한 번 읽어 두는 저장소.
+// 관제실 칸의 펫 그림 200장(동작 8가지, `Resources/Pet/Office/<motion>-NN.heic`, 432×309)을 한 번 읽어 두는 저장소.
 // 작업 head-control-room. 읽는 방식은 `SpriteAtlas`와 같다(SwiftPM 리소스 `Bundle.module`의 Pet 폴더, ImageIO).
 import AppKit
 import ImageIO
