@@ -1058,8 +1058,27 @@ async def test_report_retry_and_queued_report_respect_skip_conditions(tmp_path):
         await env.idle()
         assert len(turns(env, HEAD)) == count and delegations(env)[-1]["state"] == "skipped"
         assert [r["state"] for r in reports(env)][-1] == "failed"
-        assert "ATLAS-둘째-결과" not in everything_seen(env).split("ATLAS-둘째-결과", 1)[0] or all(
-            "ATLAS-둘째-결과" not in c["text"] for c in turns(env, HEAD))
+        assert all("ATLAS-둘째-결과" not in c["text"] for c in turns(env, HEAD)[count:])
+
+        # 옛 실패 전달의 다시 시도는 건너뛰기 조건이 참이어도 위임을 건드리지 않는다(409만)
+        await env.ok(await env.put("/head/scope/atlas", {"managed": True}))
+        env.fake.script("atlas", Complete(text="셋째 결과"))
+        env.fake.script(HEAD, Wait(g3 := Gate()), Complete(text="넘김"))
+        before = len(turns(env, HEAD))
+        await env.ok(await env.post(f"/topics/{topic}/messages", {"text": "셋째 맡겨", "to": [HEAD]}), 201)
+        await wait_for(lambda: len(turns(env, HEAD)) > before)
+        env.fake.script(HEAD, Raise(HermesError("보고 실패")))
+        assert tool(turns(env, HEAD)[-1]["session"], action="connect", profile="atlas", project_id=project, title="셋째",
+                    instruction="셋째 해 줘")["ok"]
+        g3.open()
+        await env.idle()
+        old = reports(env, "failed")[-1]
+        assert (await env.post(f"/deliveries/{old['id']}/retry")).status_code == 201  # 지금 보고 전달의 다시 시도 → 새 전달
+        await env.idle()
+        assert delegations(env)[-1]["state"] == "reported"
+        await env.ok(await env.put("/head/scope/atlas", {"managed": False}))
+        assert (await env.post(f"/deliveries/{old['id']}/retry")).status_code == 409
+        assert delegations(env)[-1]["state"] == "reported"  # 끝난 보고가 skipped로 바뀌지 않는다
 
 
 @async_test

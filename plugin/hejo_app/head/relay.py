@@ -114,6 +114,10 @@ class Relay:
             d = self.mem.delegation(delegation_id)
             if d is None:
                 return None
+            # 지금 보고 전달의 다시 시도일 때만 다룬다. 옛 실패 전달의 다시 시도는 위임을 건드리지 않는다(진행 중이거나 끝난
+            # 지금 보고를 skipped로 닫아 버리지 않게)
+            if d.state != DELEGATION_REPORTING or d.report_delivery_id != old_delivery_id:
+                return None
             if self._should_skip(d):
                 self.mem.delegation_skip(d.id)
                 return None
