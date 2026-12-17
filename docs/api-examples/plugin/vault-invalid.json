@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/vault",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "X-Hejo-Vault": "1"
+    },
+    "body": {
+      "action": "sources",
+      "profile": "atlas",
+      "params": {}
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "금고 요청을 확인해 주세요."
+    }
+  }
+}

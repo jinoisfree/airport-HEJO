@@ -1,0 +1,28 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/vault",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "X-Hejo-Vault": "1"
+    },
+    "body": {
+      "action": "sources",
+      "profile": "atlas",
+      "params": {},
+      "ticket": "ticket_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "sources": [
+      {
+        "name": "local",
+        "installed": true,
+        "enabled": true,
+        "unlocked": true
+      }
+    ]
+  }
+}
