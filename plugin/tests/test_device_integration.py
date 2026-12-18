@@ -1,0 +1,54 @@
+"""Delivery ownership and cancellation through the same API the client uses."""
+
+import asyncio
+import json
+import secrets
+
+from fake_hermes import Complete, Gate, Wait
+from harness import async_test, make_env, new_topic, wait_for
+from hejo_app.gateway_frames import FrameTranslator
+
+
+def test_device_context_does_not_enter_activity_events():
+    event = {"method": "event", "params": {"type": "tool.start", "payload": {
+        "name": "hejo_device", "context": "private-context", "args": {"text": "private-content"}}}}
+    result = FrameTranslator().translate(event)
+    assert result[0]["name"] == "hejo_device"
+    assert "private" not in json.dumps(result)
+
+
+@async_test
+async def test_replay_cannot_rebind_and_interrupt_rejects_late_result(hermes_home, finance_tools):
+    async with make_env(hermes_home) as env:
+        handler = finance_tools.context("mira").tools["hejo_device"]["handler"]
+        _, topic = await new_topic(env)
+        gate = Gate()
+        env.fake.script("mira", Wait(gate), Complete(text="완료"))
+        source, other = secrets.token_hex(32), secrets.token_hex(32)
+        route = f"/topics/{topic}/messages"
+        body = {"text": "시각", "to": ["mira"], "client_message_id": "unique", "device_channel": source}
+        poll = {"action": "poll", "profiles": ["mira"], "channel": source, "workspace": "auto"}
+        try:
+            sent = await env.ok(await env.post(route, body), 201)
+            assert await env.ok(await env.post(route, dict(body, device_channel=other)), 201) == sent
+            assert source not in json.dumps(sent)
+            await wait_for(lambda: bool(env.fake.calls_of("run_turn")))
+            sid = env.fake.calls_of("run_turn")[-1]["session"]
+            call = asyncio.create_task(asyncio.to_thread(
+                handler, {"op": "command", "payload": {"name": "date"}}, session_id=sid))
+            async with asyncio.timeout(5):
+                while True:
+                    assert (await env.ok(await env.post("/device", dict(poll, channel=other))))["request"] is None
+                    request = (await env.ok(await env.post("/device", poll)))["request"]
+                    if request:
+                        break
+                    await asyncio.sleep(0.01)
+            await env.ok(await env.post(f"/topics/{topic}/interrupt", {}))
+            assert json.loads(await asyncio.wait_for(call, 2)) == {"ok": False, "error": "cancelled"}
+            result = {"action": "result", "id": request["id"], "ok": True, "output": "late",
+                      "error": "", "channel": source}
+            assert (await env.ok(await env.post("/device", result))) == {"accepted": False}
+        finally:
+            gate.open()
+            await env.post("/device", {"action": "close", "channel": source})
+        await env.idle()

@@ -45,6 +45,9 @@ struct ChatView: View {
                 } else if let accessory = composerSlot.accessory {
                     accessory.padding(.horizontal, 20).padding(.bottom, 6)
                 }
+                if DeviceActivityModel.shared.request?.topicID == topic.id {
+                    DeviceApprovalView()
+                }
                 ComposerView(model: model, topic: topic)
                     .disabled(composerSlot.lock != nil)
             } else {
@@ -396,6 +399,10 @@ struct MessageRow: View {
                        let client = model.pluginClient {
                         BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID)
                             .id(deliveryID)
+                    }
+                    if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
+                       DeviceActivityModel.shared.request?.deliveryID == deliveryID {
+                        DeviceWorkPreview(topicID: message.topicID, deliveryID: deliveryID)
                     }
                     FlightProgressView(message: message, name: name, model: model)
                         .id(message.id)

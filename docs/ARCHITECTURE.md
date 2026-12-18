@@ -45,12 +45,19 @@ Hermes 웹앱 ─ 표준 API(/api/status, /api/profiles …)
 - 플러그인은 Hermes 모듈을 얇은 어댑터에서만 지연 import하고, 나머지는 `HermesRunner` 인터페이스 뒤에서 가짜 Hermes로 시험한다(계약 2절).
 - **Hermes 경계 원칙:** 플러그인은 Hermes를 문서화된 공개 표면 두 종류로만 만난다. (1) 공개 플러그인 API(`hermes_cli/data/plugin_api.json`의 import 이름), (2) 문서화된 CLI·프로토콜(`hermes gateway attach --json`, `/api/ws`의 `hermes-gateway-v1`). 기대는 표면 목록의 원본은 `plugin/hejo_app/hermes_surface.json` 하나이고 경계 시험·실행 중 호환 확인(`/health`의 `hermes`)·업데이트 전 검사기(`scripts/hermes/check-compat.sh`)가 그 파일을 읽는다(계약 1.7절).
 
+### 직원의 기기 작업
+
+일반 작업은 서버에서 실행한다. 직원의 `hejo_device` 도구는 같은 프로세스에서 실행 중인 전달 한 건과 발신 앱의 채널이 일치할 때만 요청을 맡긴다. 앱이 인증된 연결에서 직접 요청을 가져온다. 공유 게이트웨이에 기기를 선언하지 않는다. 직원별 접근은 처음에 꺼져 있고 실제 화면 조작과 파일 덮어쓰기는 매번 확인한다. 경로와 기한은 계약 1.9.1과 6절을 따른다.
+
 ## 4. 칸 표
 
 공용 칸은 저장소에 들어가고, 개인 칸은 저장소에 들어가지 않는다.
 
 | 칸 | 원본 위치 | 둘 것 | 두지 않을 것 | 쓰기 주체 | 수명 |
 | --- | --- | --- | --- | --- | --- |
+| 기기 접근 (개인) | Mac 키체인 | 연결별 직원 설정과 허락 범위 요약값 | 파일 본문·화면·채널 | DeviceAccessPolicy | 철회 또는 비활성화까지 |
+| 기기 작업 (개인) | 앱·플러그인 메모리 | 채널, 요청, 결과, 앱의 작업 표시와 폴더 선택 | 영속 캐시 | DeviceCoordinator 및 DeviceBroker | 요청 종료·만료, 연결 교체 시 초기화 |
+| 기기 쓰기 임시 자료 (개인) | 시스템 임시 폴더의 Hejo-DeviceCleanup | 쓰기 준비 파일과 소유 장부 | 사용자 문서 보관본 | DeviceCleanup | 작업 종료 시 회수, 중단 후 시작 시 소유권 재검사 |
 | 앱 코드 (공용) | `apps/macos/HejoCore/`, `apps/macos/HejoApp/Sources/HejoApp/{Terminal,App,Pet,Settings,Studio}/` | Swift 소스, 패키지 정의, 시험, 가짜 값 픽스처 | 실제 주소·계정·토큰, 개인 경로, 실제 키체인 항목 이름(개인 식별자 포함) | 개발자(커밋) | 저장소와 같음 |
 | 플러그인 코드 (공용) | `plugin/` | Python 소스, `plugin.yaml`·`dashboard/manifest.json`, 역할 템플릿(`templates.yaml`), 시험, `uv.lock` | `$HERMES_HOME` 실제 값, 사용자 프로필 이름·세션 내용, 실제 DB | 개발자(커밋) | 저장소와 같음 |
 | 문서·시안 (공용) | `docs/`, `design-drafts/`, `README.md`, `AGENTS.md` | 구조·계약 문서, 가상 값 예시(`docs/api-examples/`), 확정 시안 | 실제 홈 경로·계정·이메일, 사설/CGNAT IP, 토큰 형태 문자열 | 개발자(커밋) | 저장소와 같음 |

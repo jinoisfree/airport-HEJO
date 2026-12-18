@@ -69,6 +69,8 @@ class _ReplyStream:
 
 class Engine:
     def __init__(self, store: Store, bus: EventBus, views: Views, runner: HermesRunner, announcer: Announcer):
+        from .device import DeviceBroker
+        self.devices = DeviceBroker()
         self.store, self.bus, self.views, self.runner, self.announcer = store, bus, views, runner, announcer
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[str, asyncio.Lock] = {}
@@ -644,6 +646,7 @@ class Engine:
         끼워 넣은(steer) 전달이 이 답에 붙어 있으면 같은 결과로 함께 닫는다. `tokens`는 완료 이벤트가 알려 준 이 턴의 토큰 수이고
         이 전달 행에만 저장한다(끼워 넣은 전달과 완료 이벤트 없이 닫힌 전달은 NULL, 계약 2절 '턴 토큰 측정').
         """
+        self.devices.cancel(delivery_id)
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
@@ -785,6 +788,7 @@ class Engine:
         for primary in targets:
             primary_id = primary["id"]
             self._interrupting.add(primary_id)
+            self.devices.cancel(primary_id)
             # 보고 전달이면 Hermes에 중단을 보내기 **전에** 사용자 중단 표시를 적는다(재시작으로 끊긴 보고와 저장 값만으로 가른다).
             # 중단 호출이 실패해 전달이 계속 돌면 표시를 되돌린다(6절 **위임과 자동 보고**의 중단과 복구).
             relay = bool(primary["head_relay"]) and self.head is not None

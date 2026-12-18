@@ -106,6 +106,12 @@ def test_hermes_is_imported_only_inside_functions():
 
 def test_surface_file_shape():
     surface = _surface()
+    context = surface["plugin_context"]
+    assert context["required"] is False
+    assert context["device_toolset"] == "hejo_device"
+    assert {"register_tool", "profile_name"} <= set(context["members"])
+    assert "session_id" in context["handler_kwargs"]
+    assert not any(method["name"].startswith("device.") for method in surface["gateway"]["methods"])
     assert surface["hermes_min"] == "1.0.2"
     assert surface["gateway"]["protocol"] == "hermes-gateway-v1"
     methods = surface["gateway"]["methods"]

@@ -53,4 +53,31 @@ struct BrowserPreviewTests {
         await request.value
         #expect(preview.frame == nil)
     }
+
+    @Test func collapseDropsScreenAndStopsFetchingUntilReopened() async throws {
+        let preview = BrowserPreview()
+        let image = try jpeg()
+        await preview.refresh { image }
+        preview.paused = true
+        preview.toggleCollapse()
+        #expect(preview.frame == nil)
+        await preview.refresh {
+            Issue.record("접힌 동안 화면 요청이 발생함")
+            return image
+        }
+        preview.toggleCollapse()
+        await preview.refresh { image }
+        #expect(preview.frame?.width == 4)
+    }
+
+    @Test func reopeningRejectsFrameRequestedBeforeCollapse() async throws {
+        let preview = BrowserPreview()
+        let image = try jpeg()
+        await preview.refresh {
+            preview.toggleCollapse()
+            preview.toggleCollapse()
+            return image
+        }
+        #expect(preview.frame == nil)
+    }
 }

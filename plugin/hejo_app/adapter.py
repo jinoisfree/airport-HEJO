@@ -446,11 +446,21 @@ class GatewayRunner:
                 ))
         return options
 
+def device_home_profile() -> str:
+    """The current agent may run in a profile scope inside a shared gateway process."""
+    from hermes_constants import get_hermes_home
+
+    return _profile_at(Path(get_hermes_home()).resolve(strict=True))
+
+
 def studio_home_profile() -> str:
     """프로세스 홈이 표준 프로필 위치와 일치할 때만 이름을 반환한다."""
+    return _profile_at(process_hermes_home().resolve(strict=True))
+
+
+def _profile_at(home: Path) -> str:
     from .hermes_gateway import profile_home
 
-    home = process_hermes_home().resolve(strict=True)
     root = profile_home("default").resolve(strict=True)
     if home == root:
         return "default"

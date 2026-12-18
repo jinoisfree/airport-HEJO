@@ -1,0 +1,120 @@
+from concurrent.futures import ThreadPoolExecutor
+import time
+
+import pytest
+
+from hejo_app import device
+
+
+A = "a" * 64
+B = "b" * 64
+ARGS = {"op": "command", "payload": {"name": "date"}}
+POLL = {"action": "poll", "channel": A, "profiles": ["atlas"], "workspace": "auto"}
+EMPTY = {"request": None, "active_ids": []}
+
+
+@pytest.fixture
+def broker():
+    relay = device.DeviceBroker()
+    relay.bind("one", "topic_one", "atlas", A)
+    relay.bind("two", "topic_two", "atlas", B)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        try:
+            yield relay, pool
+        finally:
+            relay.shutdown()
+
+
+def receive(relay, channel=A):
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        data = relay.exchange(dict(POLL, channel=channel))
+        if data["request"]:
+            assert data["request"]["id"] in data["active_ids"]
+            return data["request"]
+        time.sleep(0.001)
+    pytest.fail("기기 작업 도착 시간 초과")
+
+
+def result(request, channel=A):
+    return {"action": "result", "id": request["id"], "channel": channel,
+            "ok": True, "output": "done", "error": ""}
+
+
+def test_channel_isolation_and_concurrent_replies(broker):
+    relay, pool = broker
+    relay.bind("one", "topic_two", "atlas", B)
+    first = pool.submit(relay.dispatch, "one", ARGS)
+    second = pool.submit(relay.dispatch, "two", ARGS)
+    one, two = receive(relay), receive(relay, B)
+    assert one["topic_id"] == "topic_one" and two["topic_id"] == "topic_two"
+    assert one["id"] != two["id"]
+    assert one["payload"] == {"name": "date"}
+    assert time.time() < one["expires_at"] <= time.time() + 60
+    assert relay.exchange(POLL) == {"request": None, "active_ids": [one["id"]]}
+    assert relay.exchange(result(one, B)) == {"accepted": False}
+    replies = list(pool.map(relay.exchange, [result(one)] * 8))
+    assert replies.count({"accepted": True}) == 1
+    assert first.result(1) == {"ok": True, "output": "done"}
+    assert relay.exchange(POLL) == EMPTY
+    assert relay.exchange(dict(result(two, B), ok=False, error="denied")) == {"accepted": True}
+    assert second.result(1) == {"ok": False, "error": "denied"}
+
+
+@pytest.mark.parametrize("reason", ["interrupt", "close", "revoke", "shutdown"])
+def test_cancel_wakes_waiter_and_invalidates_generation(broker, reason):
+    relay, pool = broker
+    future = pool.submit(relay.dispatch, "one", ARGS)
+    request = receive(relay)
+    if reason == "interrupt":
+        relay.cancel("one")
+    elif reason == "close":
+        assert relay.exchange({"action": "close", "channel": A}) == {"accepted": True}
+    elif reason == "revoke":
+        assert relay.exchange(dict(POLL, profiles=[])) == EMPTY
+    else:
+        relay.shutdown()
+    assert future.result(1) == {"ok": False, "error": "cancelled"}
+    assert relay.exchange(POLL) == EMPTY
+    assert relay.exchange(result(request)) == {"accepted": False}
+    assert relay.dispatch("one", ARGS) == {"ok": False, "error": "unavailable"}
+
+
+def test_expiry_rejects_late_response_without_redelivery(broker, monkeypatch):
+    relay, pool = broker
+    future = pool.submit(relay.dispatch, "one", ARGS)
+    request = receive(relay)
+    monkeypatch.setattr(device.time, "time", lambda: request["expires_at"])
+    assert relay.exchange(result(request)) == {"accepted": False}
+    assert future.result(1) == {"ok": False, "error": "timeout"}
+    assert relay.exchange(POLL) == EMPTY
+
+
+def test_no_poll_times_out_and_unsupported_location_does_not_fall_back(broker, monkeypatch):
+    relay, pool = broker
+    with monkeypatch.context() as patch:
+        patch.setattr(device, "_TIMEOUT", 0.01)
+        assert pool.submit(relay.dispatch, "one", ARGS).result(1) == {"ok": False, "error": "timeout"}
+    assert relay.exchange(POLL) == EMPTY
+    future = pool.submit(relay.dispatch, "two", ARGS)
+    end = time.monotonic() + 2
+    while not future.done() and time.monotonic() < end:
+        assert relay.exchange(dict(POLL, channel=B, workspace="isolated")) == EMPTY
+        time.sleep(0.001)
+    assert future.result(1) == {"ok": False, "error": "unavailable"}
+
+
+@pytest.mark.parametrize("body,field", [
+    ({"action": "close"}, "channel"),
+    (dict(POLL, channel=A.upper()), "channel"),
+    (dict(POLL, profiles="atlas"), "profiles"),
+    (dict(POLL, workspace=[]), "workspace"),
+    (dict(POLL, extra=True), "body"),
+    (dict(result({"id": "x"}), output="x" * 4097), "output"),
+    (dict(result({"id": "x"}), ok=1), "ok"),
+    (dict(result({"id": "x"}), error="failed"), "error"),
+])
+def test_malformed_exchange(broker, body, field):
+    relay, _ = broker
+    with pytest.raises(ValueError, match=f"^{field}$"):
+        relay.exchange(body)

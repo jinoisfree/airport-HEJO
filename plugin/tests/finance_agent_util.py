@@ -100,6 +100,7 @@ class RegisteredTools:
         self.home = self.root
         constants = types.ModuleType("hermes_constants")
         constants.get_process_hermes_home = lambda: str(self.home)
+        constants.get_hermes_home = lambda: str(self.home)
         constants.get_default_hermes_root = lambda: str(self.root)
         constants.PROFILE_ID_RE = re.compile(PROFILE_NAME_PATTERN)
         monkeypatch.setitem(sys.modules, "hermes_constants", constants)

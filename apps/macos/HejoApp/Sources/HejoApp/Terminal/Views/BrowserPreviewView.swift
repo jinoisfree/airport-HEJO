@@ -5,18 +5,27 @@ import SwiftUI
 @MainActor @Observable
 final class BrowserPreview {
     private(set) var frame: CGImage?
+    private(set) var collapsed = false
+    @ObservationIgnored private var generation = 0
     var paused = false
 
+    func toggleCollapse() {
+        collapsed.toggle()
+        clear()
+    }
+
     func clear() {
+        generation += 1
         frame = nil
         paused = false
     }
 
     func refresh(_ fetch: () async throws -> Data?) async {
-        guard !Task.isCancelled else { return }
+        guard !collapsed, !Task.isCancelled else { return }
+        let started = generation
         // 통신 실패도 화면 없음과 같이 처리한다. 마지막 성공 화면을 대신 보여 주지 않는다.
         let data = try? await fetch()
-        guard !Task.isCancelled else { return }
+        guard started == generation, !Task.isCancelled else { return }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
         guard let data, let image = Self.decode(data) else {
             clear()
@@ -43,15 +52,14 @@ struct BrowserPreviewView: View {
     let deliveryID: String
     @Environment(\.palette) private var palette
     @Local private var preview = BrowserPreview()
-    @Local private var collapsed = false
     @Local private var enlarged = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if let frame = preview.frame {
+            if preview.collapsed || preview.frame != nil {
                 VStack(spacing: 0) {
                     toolbar(expanded: false)
-                    if !collapsed {
+                    if let frame = preview.frame {
                         Image(decorative: frame, scale: 1)
                             .resizable().scaledToFit()
                             .frame(maxHeight: 230)
@@ -77,8 +85,8 @@ struct BrowserPreviewView: View {
                 }
             }
         }
-        .task {
-            while !Task.isCancelled {
+        .task(id: preview.collapsed) {
+            while !Task.isCancelled && !preview.collapsed {
                 await preview.refresh {
                     try await client.browserPreview(topicID: topicID, deliveryID: deliveryID)
                 }
@@ -96,20 +104,23 @@ struct BrowserPreviewView: View {
     private func toolbar(expanded: Bool) -> some View {
         HStack(spacing: 6) {
             if !expanded {
-                control(collapsed ? "펼치기" : "접기", collapsed ? "chevron.right" : "chevron.down") {
-                    collapsed.toggle()
+                control(preview.collapsed ? "펼치기" : "접기", preview.collapsed ? "chevron.right" : "chevron.down") {
+                    enlarged = false
+                    preview.toggleCollapse()
                 }
             }
             Text("EGO Lite").font(.mono(12, .semibold))
             Text(preview.paused ? "일시정지" : "읽기 전용").font(.caption)
             Spacer(minLength: 0)
-            control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
-                    preview.paused ? "play.fill" : "pause.fill") {
-                preview.paused.toggle()
-            }
-            control(expanded ? "축소" : "확대", expanded ? "arrow.down.right.and.arrow.up.left"
-                                                     : "arrow.up.left.and.arrow.down.right") {
-                enlarged = !expanded
+            if !preview.collapsed {
+                control(preview.paused ? "미리보기 재개" : "미리보기 일시정지",
+                        preview.paused ? "play.fill" : "pause.fill") {
+                    preview.paused.toggle()
+                }
+                control(expanded ? "축소" : "확대", expanded ? "arrow.down.right.and.arrow.up.left"
+                                                         : "arrow.up.left.and.arrow.down.right") {
+                    enlarged = !expanded
+                }
             }
         }
         .lineLimit(1)

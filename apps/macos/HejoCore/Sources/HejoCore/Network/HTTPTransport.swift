@@ -110,6 +110,10 @@ public struct URLSessionTransport: HTTPTransport {
 
     public func send(_ request: URLRequest) async throws -> HTTPResponse {
         do {
+            if request.httpMethod == "POST", let path = request.url?.lastPathComponent,
+               path == "device" || path == "messages" {
+                return try await sendVault(request)
+            }
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw HejoError.decoding("HTTP 응답이 아니다")

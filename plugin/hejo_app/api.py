@@ -31,7 +31,7 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (browser_preview, agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
+            sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item)
             try:
                 response = await original(request)
@@ -226,7 +226,25 @@ async def list_messages(request: Request) -> Response:
 
 @router.post("/topics/{topic_id}/messages", include_in_schema=False)
 async def send_message(request: Request) -> Response:
-    return _ok(_svc().send_message(_p(request, "topic_id"), await _body(request)), 201)
+    from .device import valid_channel
+    body = await _body(request)
+    channel = None
+    if isinstance(body, dict) and "device_channel" in body:
+        channel = body.pop("device_channel")
+        if not valid_channel(channel):
+            raise errors.invalid_request("기기 요청을 확인하세요.", "device_channel")
+    return _ok(_svc().send_message(_p(request, "topic_id"), body, device_channel=channel), 201)
+
+
+@router.post("/device", include_in_schema=False)
+async def device_exchange(request: Request) -> Response:
+    if request.query_params or request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise errors.invalid_request("기기 요청을 확인하세요.", "request")
+    body = await _body(request)
+    try:
+        return _ok(runtime.get_runtime().engine.devices.exchange(body))
+    except ValueError as exc:
+        raise errors.invalid_request("기기 요청을 확인하세요.", str(exc)) from None
 
 
 @router.post("/deliveries/{delivery_id}/retry", include_in_schema=False)

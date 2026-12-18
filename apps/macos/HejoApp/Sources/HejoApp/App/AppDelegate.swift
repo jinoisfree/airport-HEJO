@@ -7,6 +7,8 @@ import HejoCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminal: TerminalWindowController?
+    private var deviceCoordinator: DeviceCoordinator?
+    private var activityPanel: DeviceActivityPanel?
     private var pet: PetController?
     private var settingsContext: SettingsContext?
     private var updater: AppUpdater?
@@ -35,6 +37,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 설정 창: 시스템 기능은 `SettingsServices.system`, 서버 호출은 지금 연결의 `PluginClient`로 간다.
         let model = terminal.model
+        // 서버 연결이나 직원 활성화 여부와 무관하게 이전 실행의 잔여물을 확인한다.
+        _ = DeviceCleanup.recover()
+        let coordinator = DeviceCoordinator(ui: .shared)
+        coordinator.start { [weak model] in model?.pluginClient }
+        deviceCoordinator = coordinator
+        if let pet = self.pet {
+            activityPanel = DeviceActivityPanel(pet: pet.panel) { [weak pet, weak model] in
+                pet?.openTerminal()
+                if let topic = DeviceActivityModel.shared.request?.topicID {
+                    Task { await model?.openTopic(id: topic) }
+                }
+            }
+        }
         let api = PluginSettingsAPI(
             plugin: { await MainActor.run { model.pluginClient } },
             hermesStatus: { await MainActor.run { model.connectedStatus } })
@@ -97,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        deviceCoordinator?.shutdown()
+        activityPanel?.tearDown()
         pet?.tearDown()
         // 작업 VM 헬퍼를 남기지 않는다. 종료 처리는 정해진 유예 안에서 끝난다.
         let done = DispatchSemaphore(value: 0)

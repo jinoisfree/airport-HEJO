@@ -9,6 +9,7 @@
     {"module": "hermes_cli.chat_launch", "name": "hermes_command", "required": true},
     {"module": "hermes_constants", "name": "get_default_hermes_root", "required": true},
     {"module": "hermes_constants", "name": "get_process_hermes_home", "required": true},
+    {"module": "hermes_constants", "name": "get_hermes_home", "required": false},
     {"module": "hermes_constants", "name": "set_hermes_home_override", "required": true},
     {"module": "hermes_constants", "name": "reset_hermes_home_override", "required": true},
     {"module": "hermes_constants", "name": "PROFILE_ID_RE", "required": true},
@@ -30,7 +31,8 @@
   "plugin_context": {
     "required": false,
     "members": ["register_tool", "profile_name"],
-    "handler_kwargs": ["session_id"]
+    "handler_kwargs": ["session_id"],
+    "device_toolset": "hejo_device"
   },
   "cli": [
     {"name": "gateway attach --json", "argv": ["gateway", "attach", "--json"], "required": true}

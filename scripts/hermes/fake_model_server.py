@@ -153,6 +153,14 @@ def _plan(body: dict) -> tuple[str, dict]:
             return "vision", {"text": VISION_REPLY}
     else:
         text = str(content or "")
+    if "[[hejo_device]]" in text:
+        if messages[-1].get("role") == "tool":
+            try:
+                result = json.loads(messages[-1]["content"])
+            except (TypeError, ValueError):
+                result = {}
+            return "device_result", {"text": result.get("output") or result.get("error") or "invalid_tool_result"}
+        return "device", {"tool": ("hejo_device", {"op": "read", "payload": {"path": "example.txt"}})}
     if _agent_tools and messages:
         plan = _agent_plan(body, text, messages[-1])
         if plan:

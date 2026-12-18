@@ -266,8 +266,10 @@ public struct PluginClient: Sendable {
             let attachments: [String]?
             let mode: SendMode?
             let financeContext: FinanceContext?
+            let deviceChannel: String?
             enum CodingKeys: String, CodingKey {
                 case text, to, attachments, mode
+                case deviceChannel = "device_channel"
                 case clientMessageID = "client_message_id"
                 case financeContext = "finance_context"
             }
@@ -276,7 +278,8 @@ public struct PluginClient: Sendable {
             SendResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/messages",
             body: Body(
                 text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode,
-                financeContext: financeContext))
+                financeContext: financeContext,
+                deviceChannel: deviceServerKey.flatMap { DeviceChannel.current(for: $0) }))
     }
 
     /// 첨부 올리기. 바이트는 base64로 본문에 담아 보낸다(16 MiB 초과는 `.attachmentTooLarge`).

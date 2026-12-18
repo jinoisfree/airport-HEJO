@@ -156,6 +156,7 @@ class FakeGateway:
         self.scripts: dict[str, list[list[Any]]] = {}
         self._tickets: dict[str, str] = {}
         self._conns: set[Any] = set()
+        self._responses: dict[str, asyncio.Future] = {}
         self._seq = itertools.count(1)
         self._loop = asyncio.new_event_loop()
         self._server: Any = None
@@ -168,6 +169,19 @@ class FakeGateway:
         self._thread.start()
         self._ready.wait(10)
         return self
+
+    def server_request(self, method: str) -> dict:
+        async def request():
+            ws, = self._conns
+            rid = uuid.uuid4().hex
+            self._responses[rid] = self._loop.create_future()
+            try:
+                await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": {}}))
+                return await asyncio.wait_for(self._responses[rid], 3)
+            finally:
+                del self._responses[rid]
+
+        return asyncio.run_coroutine_threadsafe(request(), self._loop).result(5)
 
     def stop(self) -> None:
         async def close() -> None:
@@ -246,6 +260,9 @@ class FakeGateway:
             async for raw in ws:
                 frame = json.loads(raw)
                 if "method" not in frame:
+                    response = self._responses.get(frame.get("id"))
+                    if response is not None and not response.done():
+                        response.set_result(frame)
                     continue  # 서버→클라이언트 요청의 응답
                 asyncio.ensure_future(self._dispatch(ws, profile, frame))
         except websockets.ConnectionClosed:

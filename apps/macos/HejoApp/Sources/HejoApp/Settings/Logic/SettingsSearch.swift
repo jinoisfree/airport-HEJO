@@ -44,7 +44,7 @@ enum SettingsSearch {
     private static func synonyms(for anchor: SettingsAnchor) -> [String] {
         switch anchor {
         case .employee: ["직원 고용", "에이전트 추가", "프로필", "기본 설정"]
-        case .approval: ["작업 승인", "허락", "안전", "허용 정도"]
+        case .approval: ["작업 승인", "허락", "안전", "허용 정도", "내 Mac 접근", "기기", "작업 공간", "작업 폴더", "허락 철회", "hejo_device"]
         case .timeout: ["시간 제한", "타임아웃"]
         case .model: ["AI 모델", "LLM"]
         case .reasoning: ["추론 강도", "생각"]

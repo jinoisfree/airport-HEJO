@@ -471,6 +471,10 @@ struct AgentsTabView: View {
             }
             .settingsAnchor(.timeout)
             Text("지금: \(config.approvals.timeout)초").font(.caption).foregroundStyle(.secondary)
+            if let profile = model.profile {
+                Divider()
+                DeviceAccessSettings(profile: profile)
+            }
         }
     }
 

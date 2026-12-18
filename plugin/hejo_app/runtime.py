@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -50,6 +52,7 @@ class Runtime:
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
     head_caught_up: bool = False  # 위임 보고의 시작 복구를 했는가(`head_catch_up`, 한 번만)
+    owner_pid: int = field(default_factory=os.getpid, init=False)
 
     def attach_studio(self, bridge) -> None:
         """시작 중 신원 정책을 가진 로컬 중계를 한 번만 결합한다."""
@@ -100,6 +103,7 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        self.engine.devices.shutdown()
         studio = self.service.studio
         studio.verified = studio.consent = studio.execute = None
         if self.studio_listener is not None:
@@ -335,6 +339,25 @@ def dispatch_devroom(profile: str, session_id: str, args: dict) -> str:
     if jobs is None:
         raise errors.ApiError(503, "studio_unavailable", "개발실 연결을 확인하세요.", {})
     return DevroomOps(jobs).handle(profile, session_id, args)
+
+
+def dispatch_device(profile: str, session_id: str, args: dict) -> str:
+    """Only the active delivery in this process may reach its originating app."""
+    from .device_contract import valid
+    with _lock:
+        current = _current
+    unavailable = '{"ok":false,"error":"unavailable"}'
+    if (not current or current.owner_pid != os.getpid() or not valid(args)
+            or not profile or not session_id or os.getenv("HEJO_DISABLE_DEVICE") == "1"):
+        return unavailable
+    matches = current.store.all(
+        """SELECT d.id FROM deliveries d JOIN topic_sessions s ON s.id=d.topic_session
+           WHERE d.state='running' AND d.steer_of IS NULL AND d.recipient_profile=?
+           AND s.profile=d.recipient_profile AND d.topic_id=s.topic_id AND s.hermes_session_id=? LIMIT 2""",
+        (profile, session_id))
+    if len(matches) != 1:
+        return unavailable
+    return json.dumps(current.engine.devices.dispatch(matches[0]["id"], args), ensure_ascii=False)
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

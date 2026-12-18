@@ -154,7 +154,7 @@ def run_static(src: Path, surface_path: Path, report: Report) -> None:
                 args = {a.arg for a in members[key].args.args + members[key].args.kwonlyargs}
                 ok = {"name", "toolset", "schema", "handler"} <= args
             report.add(ok or not context["required"], "PluginContext." + key,
-                       "" if ok else "선택 표면 미확인. 개발실 실행 차단")
+                       "" if ok else "선택 표면 미확인. 개발실과 기기 도구 미지원", always=True)
     openrpc = json.loads((src / "apps" / "shared" / "src" / "gateway-contract.openrpc.json").read_text(encoding="utf-8"))
     canonical = {m["name"]: m for m in openrpc.get("x-canonical-methods", [])}
     legacy = {m["name"]: m for m in openrpc.get("methods", [])}
@@ -313,6 +313,54 @@ def check_vision(api: Api, report: Report, tid: str, send: Callable, reply_done:
                label, "이미지 확인 응답 불일치" if answer else "완료 응답 없음")
 
 
+def check_device(api: Api, report: Report, pid: str, employee: str, toolsets: list[dict]) -> None:
+    """후보가 등록한 도구의 실제 왕복을 확인한다. 앱 대역은 파일을 읽지 않고 난수만 돌려준다."""
+    if not any(item.get("name") == "hejo_device" for item in toolsets):
+        report.add(True, "기기 도구 선택 표면", "미지원. 툴셋 없음, 호출 미검증", always=True)
+        return
+    status, data = api.call("PUT", f"/agents/{employee}/toolsets/hejo_device", {"enabled": True})
+    if not report.add(status == 200 and (data or {}).get("enabled") is True, "hejo_device 활성화", f"HTTP {status}"):
+        return
+    status, topic = api.call("POST", f"/projects/{pid}/topics", {"title": "기기 도구 검사"})
+    if not report.add(status == 201, "기기 검사 주제", f"HTTP {status}"):
+        return
+    tid = topic["id"]
+    path = f"/topics/{tid}/messages"
+    channel = secrets.token_hex(32)
+    poll = {"action": "poll", "channel": channel, "profiles": [employee], "workspace": "auto"}
+    try:
+        status, sent = api.call("POST", path, {"text": "[[hejo_device]]", "to": [employee], "device_channel": channel})
+        if not report.add(status == 201, "기기 검사 전달", f"HTTP {status}"):
+            return
+        delivery = sent["deliveries"][0]["id"]
+        def progress():
+            request = (api.call("POST", "/device", poll)[1] or {}).get("request")
+            if request:
+                return request
+            reply = completed_reply((api.call("GET", path)[1] or {}).get("items", []), delivery)
+            return {"refusal": reply.get("text")} if reply else None
+
+        request = wait_until(progress, 60)
+        matched = bool(request) and all(request.get(k) == v for k, v in {
+            "profile": employee, "delivery_id": delivery, "topic_id": tid,
+            "op": "read", "payload": {"path": "example.txt"},
+        }.items())
+        reason = (request or {}).get("refusal")
+        if reason not in ("unavailable", "denied", "invalid_tool_result"):
+            reason = "no_request" if not request else "mismatch"
+        if not report.add(matched, "hejo_device 호출(profile_name·session_id·활성 전달)", reason):
+            return
+        output = secrets.token_hex(16)
+        status, result = api.call("POST", "/device", {"action": "result", "channel": channel, "id": request["id"],
+                                                      "ok": True, "output": output, "error": ""})
+        if not report.add(status == 200 and (result or {}).get("accepted") is True, "기기 결과 수신", f"HTTP {status}"):
+            return
+        reply = wait_until(lambda: completed_reply((api.call("GET", path)[1] or {}).get("items", []), delivery), 60)
+        report.add(((reply or {}).get("text") or "").strip() == output, "hejo_device 모델 회신", "대역 결과 불일치")
+    finally:
+        api.call("POST", "/device", {"action": "close", "channel": channel})
+
+
 def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace: Path, employee: str) -> None:
     status, health = api.call("GET", "/health")
     report.add(status == 200 and isinstance(health, dict), "마운트 /health", f"HTTP {status}")
@@ -417,6 +465,7 @@ def run_scenario(api: Api, report: Report, seed_cmd: list[str] | None, workspace
     report.add(status == 200 and (config or {}).get("reasoning") == "low" and (config or {}).get("approvals", {}).get("timeout") == 120,
                "관리: 직원 설정 쓰기(atomic_config_write)", f"HTTP {status}")
     toolsets = (config or {}).get("toolsets") or []
+    check_device(api, report, pid, employee, toolsets)
     if toolsets:
         target = toolsets[0]
         status, flipped = api.call("PUT", f"/agents/{employee}/toolsets/{target['name']}", {"enabled": not target["enabled"]})

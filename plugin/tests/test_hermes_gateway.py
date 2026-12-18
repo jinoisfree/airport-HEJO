@@ -48,6 +48,7 @@ def test_connect_sends_capabilities_then_describe_and_reports_ok(fake_gateway, g
     assert [p.name for p in runner.list_profiles()] == ["default", "mira"]
     methods = [m for _, m, _ in fake_gateway.calls]
     assert methods[:3] == ["client.capabilities", "runtime.describe", "profiles.list"]
+    assert fake_gateway.calls[0][2] == {"server_requests": True}
     assert gateway_pool.compat.report() == {"status": "ok", "version": None, "missing": []}
     assert fake_gateway.violations == []
 
@@ -399,6 +400,8 @@ async def test_reconnect_limit_ends_the_turn_as_one_failure(fake_gateway, gatewa
 
 def test_server_requests_are_refused_and_unknown_sessions_fail(fake_gateway, gateway_pool):
     runner = GatewayRunner(gateway_pool)
+    runner.list_profiles()
+    assert fake_gateway.server_request("device.execute")["error"]["code"] == -32601
     with pytest.raises(HermesError):
         runner.interrupt(SessionRef("mira", "local-unknown"))
 

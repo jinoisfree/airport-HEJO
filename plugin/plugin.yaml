@@ -6,3 +6,4 @@ provides_tools:
   - hejo_devroom
   - hejo_finance
   - hejo_head
+  - hejo_device
