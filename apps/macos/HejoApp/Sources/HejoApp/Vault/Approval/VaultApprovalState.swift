@@ -1,0 +1,103 @@
+import Foundation
+import HejoCore
+import Observation
+
+@MainActor @Observable
+final class VaultApprovalState {
+    enum Decision: String {
+        case approve, deny
+        var title: String { self == .approve ? "승인" : "거절" }
+    }
+
+    private let signer: any VaultSigner
+    private(set) var key: VaultDeviceKey?
+    private(set) var items: [VaultChallenge] = []
+    private(set) var selection: (item: VaultChallenge, decision: Decision)?
+    private(set) var busy = false
+    private(set) var canCreate = false
+    private(set) var status = "기기와 요청을 조회하면 이 Mac의 승인 키를 확인합니다."
+    private(set) var outcome: String?
+
+    init(signer: any VaultSigner = VaultDeviceSigner()) {
+        self.signer = signer
+    }
+
+    func refresh(client: PluginClient, head: String, create: Bool = false) async {
+        guard !busy, !Task.isCancelled, !create || canCreate else { return }
+        busy = true
+        defer { busy = false }
+        selection = nil
+        outcome = nil
+        items = []
+        key = nil
+        canCreate = false
+        do {
+            key = create ? try await signer.createKey() : try await signer.currentKey()
+            try Task.checkCancellation()
+            guard let key else {
+                canCreate = true
+                status = "승인 키가 없습니다. 키를 만들면 이 Mac의 Secure Enclave와 키체인에 보관합니다."
+                return
+            }
+            try await load(client, head, key)
+        } catch {
+            status = key == nil ? "승인 키를 사용할 수 없습니다. Secure Enclave와 키체인을 확인하세요."
+                : "등록 상태와 요청을 확인하지 못했습니다. 연결과 서버 지원 여부를 확인하세요."
+        }
+    }
+
+    private func load(_ client: PluginClient, _ head: String, _ key: VaultDeviceKey) async throws {
+        let pending = try await client.vaultPending(head: head, device: key.fingerprint)
+        try Task.checkCancellation()
+        guard pending.registered else {
+            status = "미등록 또는 폐기된 기기입니다."
+            return
+        }
+        items = pending.items
+        status = items.isEmpty ? "등록된 기기 · 대기 요청 없음" : "등록된 기기 · 대기 \(items.count)건"
+    }
+
+    func select(_ item: VaultChallenge, _ decision: Decision) {
+        guard !busy, items.contains(item) else { return }
+        selection = (item, decision)
+    }
+
+    func cancel() {
+        if !busy { selection = nil }
+    }
+
+    func confirm(client: PluginClient, head: String) async {
+        guard !busy, !Task.isCancelled, let selection, let key else { return }
+        let (item, decision) = selection
+        self.selection = nil
+        guard item.head == head, item.device == key.fingerprint,
+              item.expires > Int(Date().timeIntervalSince1970) else {
+            items = []
+            status = "요청이 만료되었거나 대상이 변경되었습니다. 다시 조회하세요."
+            return
+        }
+        busy = true
+        defer { busy = false }
+        items = []
+        let signature: String
+        do {
+            signature = try await signer.sign(item, decision: decision.rawValue)
+            try Task.checkCancellation()
+        } catch {
+            status = "서명을 완료하지 못해 결정을 보내지 않았습니다. 다시 조회하세요."
+            return
+        }
+        do {
+            try await client.vaultDecide(item, decision: decision.rawValue, signature: signature)
+            outcome = decision == .approve ? "잠금을 완료했습니다." : "요청을 거절했습니다."
+        } catch {
+            outcome = "결과를 확인할 수 없습니다. 금고 창에서 잠금 상태를 확인하세요."
+        }
+        guard !Task.isCancelled else { return }
+        do {
+            try await load(client, head, key)
+        } catch {
+            status = "대기 요청을 다시 조회하지 못했습니다."
+        }
+    }
+}

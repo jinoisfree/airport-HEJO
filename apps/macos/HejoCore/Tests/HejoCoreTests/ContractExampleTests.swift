@@ -1267,7 +1267,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json"]
+    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json", "vault-pending.json"]
 
     @Test("금고 출처 조회와 티켓 누락 거절")
     func vaultExamples() async throws {
@@ -1283,6 +1283,14 @@ struct ContractExampleTests {
             }
             let client = PluginClient(credential: example.credential, transport: server.transport)
             if example.isSuccess {
+                if name == "vault-pending.json" {
+                    let pending = try await client.vaultPending(head: "atlas", device: String(repeating: "a", count: 64))
+                    #expect(!pending.registered && pending.items.isEmpty)
+                    #expect(server.requests.count == 1)
+                    #expect(server.requests.last?.bodyJSON == example.body)
+                    #expect(server.requests.last?.path == example.path)
+                    continue
+                }
                 let sources = try await client.vaultSources(profile: "atlas")
                 #expect(sources == [VaultSource(name: "local", enabled: true, installed: true, unlocked: true)])
                 #expect(server.requests.last?.bodyJSON == example.body)
@@ -1337,12 +1345,12 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 285 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 286 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 299)
+        #expect(onDisk.count == 300)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
         #expect(pluginCases.count == 282)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)

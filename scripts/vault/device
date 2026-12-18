@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""서버 소유자가 HERMES_HOME을 지정하고 로컬 터미널에서만 실행한다."""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+from hejo_app.vault_devices import VaultDevices
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["register", "revoke"])
+    action = parser.parse_args().action
+    home = Path(os.environ.get("HERMES_HOME", ""))
+    if not home.is_absolute() or not home.is_dir():
+        parser.error("서버 프로필의 HERMES_HOME 절대 경로를 지정하세요.")
+    info = home.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        parser.error("서버 프로필 소유자와 쓰기 권한을 확인하세요.")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        parser.error("서버 소유자의 터미널에서 실행하세요.")
+    devices = VaultDevices(home / "hejo_app")
+    try:
+        if action == "register":
+            key = input("등록할 기기의 공개키(Base64)를 입력하세요. ")
+            fingerprint = input("기기 화면에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+            devices.register(key, fingerprint)
+            print("기기를 등록했습니다. 폐기를 위해 지문을 별도로 보관하세요.")
+        else:
+            fingerprint = input("등록 당시 대조한 폐기 대상의 SHA-256 지문 64자를 입력하세요. ")
+            if input("같은 키는 다시 등록할 수 없습니다. 폐기하려면 REVOKE를 입력하세요. ") != "REVOKE":
+                parser.error("폐기를 취소했습니다.")
+            devices.revoke(fingerprint)
+            print("기기를 폐기했습니다.")
+    except (OSError, ValueError, RecursionError, EOFError):
+        parser.error("처리할 수 없습니다. 경로와 권한, 등록·폐기 이력, 키와 지문을 확인하세요.")
+
+
+if __name__ == "__main__":
+    main()

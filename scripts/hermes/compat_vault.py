@@ -300,6 +300,8 @@ def probe_plugin(addr, canary, *, revisions):
         post(profile, action, params, ticket, 400)
         return result
 
+    require(post("alpha", "approval.pending", {"device": "a" * 64}) == {"registered": False, "items": []},
+            "미등록 기기 차단")
     saved = execute("alpha", "add", kind="login", label="sample", origin=ORIGIN,
                     secret=dict(identifier_type="email", identifier="user@example.com", password=canary))
     require(execute("beta", "list")["items"] == [], "다른 직원")

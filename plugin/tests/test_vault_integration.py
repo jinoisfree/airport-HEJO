@@ -13,6 +13,61 @@ from hejo_app import api
 from hejo_app.hermes_gateway import GatewayPool, RpcError, unavailable
 
 
+@async_test
+async def test_head_device_round_trip(isolated_home, monkeypatch, caplog):
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from harness import make_env, new_topic, send
+    from hejo_app import runtime
+    from hejo_app.head.vault_request_tool import make_handler
+    from hejo_app.vault_devices import VaultDevices
+    from hejo_app.vault_types import signing_data
+
+    async with make_env(isolated_home) as env:
+        @env.app.middleware("http")
+        async def authenticate(request, call_next):
+            request.state.session = object()
+            return await call_next(request)
+
+        svc = env.runtime.service
+        svc.head.scope.assign("nova", "")
+        svc.head.scope.set_managed("mira", True)
+        _, topic = await new_topic(env, members=("mira",))
+        await send(env, topic, "test", to=["mira"])
+        await env.idle()
+        session = env.fake.calls_of("run_turn")[-1]["session"]
+        tool = make_handler(SimpleNamespace(profile_name="mira"), lambda: "mira", runtime.dispatch_vault_request)
+        assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        device = hashlib.sha256(raw).hexdigest()
+        VaultDevices(isolated_home / "hejo_app").register(base64.b64encode(raw).decode(), device)
+        pool = Mock()
+        pool.call.return_value = {"locked": True}
+        monkeypatch.setattr(svc.runner, "pool", pool, raising=False)
+        monkeypatch.setattr(svc.runner, "compat_report", lambda: {"version": "1.0.6"}, raising=False)
+
+        async def post(action, **params):
+            return await env.request("POST", "/vault", headers={"Cookie": "sample=test", "X-Hejo-Vault": "1"},
+                                     body=dict(profile="nova", action=action, params=dict(device=device, **params)))
+
+        pending = await post("approval.pending")
+        assert pending.status_code == 200
+        item, = pending.json()["items"]
+        assert item["profile"] == "mira" and item["requester"] != session
+        sig = key.sign(signing_data(item, "approve"), ec.ECDSA(hashes.SHA256()))
+        args = dict(id=item["id"], signature=base64.b64encode(sig).decode())
+        assert (await post("approval.decide", decision="deny", **args)).status_code == 400
+        pool.call.assert_not_called()
+        result = await post("approval.decide", decision="approve", **args)
+        assert result.json() == {"decision": "approve", "locked": True}
+        assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+        pool.call.assert_called_once_with("mira", "vault.lock", {"name": "bitwarden"}, timeout=45)
+        assert args["signature"] not in caplog.text
+
+
 def test_secret_canaries(monkeypatch, caplog):
     marker = secrets.token_hex(24)
     pool = Mock()

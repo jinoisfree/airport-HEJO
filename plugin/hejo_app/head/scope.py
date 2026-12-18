@@ -28,6 +28,12 @@ class Scope:
 
     def __init__(self, mem: MemoryStoreP):
         self._mem = mem
+        self._approval_epoch = 0
+
+    @property
+    def approval_epoch(self) -> int:
+        """범위를 껐다가 다시 켜도 이전 대기 요청은 살아나지 않는다."""
+        return self._approval_epoch
 
     # -- 지정 ----------------------------------------------------------------------------------------------------------
     def head(self) -> str:
@@ -46,6 +52,7 @@ class Scope:
                 if new.pause_reason == PAUSE_MEMORY_PROFILE_MISSING:
                     new = replace(new, paused_until=None, pause_reason=None)
             self._mem.save_state(new)
+            self._approval_epoch += 1
             return new
 
     # -- 관리 켬/끔 ----------------------------------------------------------------------------------------------------
@@ -54,6 +61,7 @@ class Scope:
 
     def set_managed(self, profile: str, managed: bool) -> None:
         self._mem.set_scope(profile, managed)
+        self._approval_epoch += 1
 
     def _managed_fn(self):
         """한 번 읽은 값으로 여러 직원을 판정하는 함수."""

@@ -1,0 +1,103 @@
+import CryptoKit
+import Foundation
+import HejoCore
+import os
+import Testing
+@testable import HejoApp
+
+struct VaultSigningTests {
+    private struct MemoryKeys: VaultSigningStorage {
+        var key: P256.Signing.PrivateKey?
+        var confirm: @Sendable () throws -> Void = {}
+
+        func read() throws -> Data? { key?.publicKey.x963Representation }
+
+        mutating func insertNewKey() throws -> Data {
+            let new = P256.Signing.PrivateKey()
+            key = new
+            return new.publicKey.x963Representation
+        }
+
+        func publicKey(for reference: Data) throws -> P256.Signing.PublicKey {
+            try P256.Signing.PublicKey(x963Representation: reference)
+        }
+
+        func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature {
+            guard let key, key.publicKey.x963Representation == reference else { throw VaultSigningError.unavailable }
+            try confirm()
+            return try key.signature(for: message)
+        }
+    }
+
+    private func request(_ device: String, server: String = "example.com", expires: Int = 160) -> VaultChallenge {
+        VaultChallenge(server: server, device: device, session: "login", head: "atlas",
+                       profile: "worker", requester: "topic", action: "lock", manager: "bitwarden",
+                       id: "request", nonce: "challenge", expires: expires)
+    }
+
+    @Test func explicitCreationPreservesExistingKey() async throws {
+        let signer = VaultDeviceSigner(storage: MemoryKeys(), now: { 100 })
+        #expect(try await signer.currentKey() == nil)
+        await #expect(throws: VaultSigningError.self) {
+            try await signer.sign(request("missing"), decision: "approve")
+        }
+        #expect(try await signer.currentKey() == nil)
+        let key = try await signer.createKey()
+        #expect(try await signer.currentKey() == key)
+        #expect(try await signer.createKey() == key)
+        let bytes = try #require(Data(base64Encoded: key.publicKey))
+        #expect(bytes.count == 65 && bytes.first == 4)
+        #expect(key.fingerprint == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
+    }
+
+    @Test func bindsDeviceServerAndDecision() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
+        let fingerprint = try await signer.createKey().fingerprint
+        let challenge = request(fingerprint)
+        for decision in ["approve", "deny"] {
+            let result = try await signer.sign(challenge, decision: decision)
+            let data = try #require(Data(base64Encoded: result))
+            let signature = try P256.Signing.ECDSASignature(derRepresentation: data)
+            let message = try challenge.signingData(decision: decision)
+            let changed = try request(fingerprint, server: "localhost").signingData(decision: decision)
+            let reversed = try challenge.signingData(decision: decision == "approve" ? "deny" : "approve")
+            let valid = key.publicKey.isValidSignature(signature, for: message)
+            let changedServer = key.publicKey.isValidSignature(signature, for: changed)
+            let changedDecision = key.publicKey.isValidSignature(signature, for: reversed)
+            let changedDevice = P256.Signing.PrivateKey().publicKey.isValidSignature(signature, for: message)
+            #expect(valid)
+            #expect(!changedServer)
+            #expect(!changedDecision)
+            #expect(!changedDevice)
+        }
+    }
+
+    @Test func discardsSignatureIfConfirmationTakesTooLong() async throws {
+        let seconds = OSAllocatedUnfairLock(initialState: 100)
+        let storage = MemoryKeys(confirm: { seconds.withLock { $0 = 160 } })
+        let signer = VaultDeviceSigner(storage: storage, now: { seconds.withLock { $0 } })
+        let key = try await signer.createKey()
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await signer.sign(request(key.fingerprint), decision: "approve")
+        }
+    }
+
+    @Test func validatesBeforeConfirmationAndNeverBypassesCancellation() async throws {
+        let storage = MemoryKeys(confirm: { throw CancellationError() })
+        let signer = VaultDeviceSigner(storage: storage, now: { 100 })
+        let key = try await signer.createKey()
+        for challenge in [request(String(repeating: "0", count: 64)), request(key.fingerprint, expires: 100),
+                          request(key.fingerprint, expires: 161)] {
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.sign(challenge, decision: "approve")
+            }
+        }
+        for decision in ["approve", "deny"] {
+            await #expect(throws: CancellationError.self) {
+                try await signer.sign(request(key.fingerprint), decision: decision)
+            }
+        }
+        #expect(try await signer.currentKey() == key)
+    }
+}

@@ -1,9 +1,40 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import HejoCore
 
 @Suite("직원 금고 요청")
 struct VaultClientTests {
+    @Test func approvalWireFormat() async throws {
+        let device = String(repeating: "0", count: 64)
+        let item = VaultChallenge(server: "server-a", device: device, session: "session-a", head: "head",
+            profile: "직원", requester: "requester-a", action: "lock", manager: "bitwarden",
+            id: "id-a", nonce: "nonce-a", expires: 1900000000)
+        let bytes = try item.signingData(decision: "approve")
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        #expect(digest == "d2774a7a2bb72b2ce411cf52dfec8d829b1098b2468fc6aad0ef856fb6fe4477")
+        let server = MockServer()
+        let api = client(server)
+        let json = String(decoding: try JSONEncoder().encode(item), as: UTF8.self)
+        server.stub { request in
+            if request.bodyJSON?["action"] == .string("approval.pending") {
+                return .json(200, "{\"registered\":true,\"items\":[\(json)]}")
+            }
+            return .failure(.networkConnectionLost)
+        }
+        let pending = try await api.vaultPending(head: "head", device: device)
+        #expect(pending.items == [item])
+        let live = VaultChallenge(server: item.server, device: device, session: item.session, head: item.head,
+            profile: item.profile, requester: item.requester, action: item.action, manager: item.manager,
+            id: item.id, nonce: item.nonce, expires: Int(Date().timeIntervalSince1970) + 60)
+        await #expect(throws: VaultClientError.self) {
+            try await api.vaultDecide(live, decision: "deny", signature: "sample")
+        }
+        #expect(server.requests.count == 2)
+        #expect(server.requests.last?.bodyJSON?["action"] == .string("approval.decide"))
+        #expect(server.requests.last?.bodyJSON?["ticket"] == nil)
+    }
+
     private func client(_ server: MockServer, url: String = "https://example.com") -> PluginClient {
         PluginClient(baseURL: URL(string: url)!, credential: .sessionCookie("hermes_session_at=sample"),
                      transport: server.transport)

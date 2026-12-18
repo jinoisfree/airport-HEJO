@@ -106,3 +106,20 @@ def register(ctx) -> None:
                           schema=HEAD_SCHEMA, handler=make_head_handler(ctx, studio_home_profile, dispatch_head))
     except Exception as exc:
         _log.warning("헤드 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+
+    try:
+        import sys
+        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, make_handler as vault_handler
+
+        def request_lock(profile, session, manager):
+            runtime = sys.modules.get("hejo_app.runtime")
+            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() != expected:
+                return False
+            return runtime.dispatch_vault_request(profile, session, manager)
+
+        ctx.register_tool(name=VAULT_SCHEMA["name"], toolset=VAULT_SCHEMA["name"],
+                          schema=VAULT_SCHEMA, handler=vault_handler(ctx, studio_home_profile, request_lock))
+    except Exception:
+        _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")
