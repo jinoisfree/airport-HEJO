@@ -4,16 +4,62 @@
 import argparse
 import os
 from pathlib import Path
+import secrets
+import select
 import sys
+import termios
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
 from hejo_app.vault_devices import VaultDevices
 
+CHECK_SECONDS = 60
+
+
+def verify_registration(devices: VaultDevices) -> None:
+    # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
+    terminal = os.fstat(sys.stdin.fileno())
+    if terminal.st_uid != os.geteuid() or not os.path.samestat(terminal, os.fstat(sys.stdout.fileno())):
+        raise PermissionError
+    fingerprint = input("Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+    revision = devices.active_revision
+    server = devices.server_id
+    if not server or not revision or devices.status(fingerprint) != "active":
+        raise ValueError
+    nonce = secrets.token_hex(32)
+    deadline = time.monotonic() + CHECK_SECONDS
+    # 절전 중 단조 시계가 멈추는 환경에서도 오래된 응답을 거절한다.
+    expires = time.time() + CHECK_SECONDS
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    hidden = original.copy()
+    hidden[3] &= ~(termios.ECHO | termios.ECHONL)
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, hidden)
+        print(f"이 확인 코드를 Mac에 입력하고 {CHECK_SECONDS}초 안에 서명(Base64)을 붙여 넣으세요.", flush=True)
+        print(nonce, flush=True)
+        if not select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise TimeoutError
+        # P-256 서명의 DER은 최대 72바이트, Base64는 96자다.
+        response = os.read(fd, 98).decode("ascii")
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, original)
+        termios.tcflush(fd, termios.TCIFLUSH)
+    if not response.endswith("\n") or len(response) > 97:
+        raise ValueError
+    message = f"HEJO-Vault-device-check-v1\n{fingerprint}\n{nonce}".encode()
+    with devices.registration(server, fingerprint) as active:
+        if (not active or devices.revision != revision
+                or not devices.verify(fingerprint, message, response[:-1])
+                or time.monotonic() >= deadline or time.time() >= expires):
+            raise ValueError
+        print("기기 등록과 서명을 확인했습니다.")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["register", "revoke", "replace", "status"],
-                        help="status로 교체 전후 지문을 각각 조회할 수 있습니다.")
+    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify"],
+                        help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다.")
     action = parser.parse_args().action
     home = Path(os.environ.get("HERMES_HOME", ""))
     if not home.is_absolute() or not home.is_dir():
@@ -25,7 +71,9 @@ def main() -> None:
         parser.error("서버 소유자의 터미널에서 실행하세요.")
     devices = VaultDevices(home / "hejo_app")
     try:
-        if action == "status":
+        if action == "verify":
+            verify_registration(devices)
+        elif action == "status":
             fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
             print(devices.status(fingerprint))
         elif action in ("register", "replace"):
@@ -47,7 +95,7 @@ def main() -> None:
                 parser.error("폐기를 취소했습니다.")
             devices.revoke(fingerprint)
             print("기기를 폐기했습니다.")
-    except (OSError, ValueError, RecursionError, EOFError):
+    except (OSError, ValueError, RecursionError, EOFError, termios.error):
         parser.error("처리할 수 없습니다. 경로와 권한, 등록·폐기 이력, 키와 지문을 확인하세요.")
 
 

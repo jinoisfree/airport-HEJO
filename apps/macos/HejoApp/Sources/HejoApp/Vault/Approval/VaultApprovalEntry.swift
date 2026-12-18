@@ -120,6 +120,9 @@ private struct VaultApprovalPanel: View {
                                 Text(verbatim: key.fingerprint).textSelection(.enabled)
                                 Text("공개키 (Base64)").bold()
                                 Text(verbatim: key.publicKey).textSelection(.enabled)
+                                if state.registered {
+                                    VaultRegistrationCheck(key: key).id(key.fingerprint)
+                                }
                             }.font(.callout)
                         }
                     }
@@ -189,5 +192,61 @@ private struct VaultApprovalPanel: View {
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// 서버 소유자가 터미널에서 시작한 등록 확인만 처리한다. 승인 카드나 모델에 전달하지 않는다.
+private struct VaultRegistrationCheck: View {
+    let key: VaultDeviceKey
+    @Local private var challenge = ""
+    @Local private var proof: String? = nil
+    @Local private var failed = false
+    @Local private var signing: Task<Void, Never>? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("등록 확인").bold()
+            Text("서버 소유자 터미널에서 python3 -I scripts/vault/device verify를 실행하고 이 Mac의 지문을 대조하세요. 잠금 요청은 승인되지 않습니다.")
+            if let proof {
+                Text("이 응답을 같은 터미널에 입력해 확인하세요. 대화에 붙여넣지 마세요.")
+                Text(verbatim: proof).textSelection(.enabled).privacySensitive()
+                Button("응답 지우기") { reset() }
+            } else {
+                TextField("터미널 확인 코드", text: $challenge)
+                    .disabled(signing != nil).privacySensitive()
+                Button("이 Mac에서 확인 코드 서명") {
+                    let code = challenge
+                    failed = false
+                    signing = Task { @MainActor in
+                        do {
+                            let response = try await VaultDeviceSigner().signRegistration(
+                                nonce: code, fingerprint: key.fingerprint)
+                            guard !Task.isCancelled else { return }
+                            proof = response
+                        } catch {
+                            guard !Task.isCancelled else { return }
+                            failed = true
+                        }
+                        challenge = ""
+                        signing = nil
+                    }
+                }.disabled(challenge.isEmpty || signing != nil)
+                if failed { Text("서명하지 못했습니다. 확인 코드와 기기 키를 확인하세요.") }
+            }
+        }
+        .task(id: proof) {
+            guard proof != nil else { return }
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            reset()
+        }
+        .onDisappear { reset() }
+    }
+
+    private func reset() {
+        signing?.cancel()
+        signing = nil
+        challenge = ""
+        proof = nil
+        failed = false
     }
 }

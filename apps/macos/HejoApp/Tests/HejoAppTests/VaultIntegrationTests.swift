@@ -159,7 +159,9 @@ struct VaultIntegrationTests {
         defer { harness.cleanup() }
         let client = try #require(harness.model.pluginClient)
         let state = VaultApprovalState(signer: TestSigner())
+        #expect(!state.registered)
         await state.refresh(client: client, head: "atlas")
+        #expect(state.registered)
         let item = try #require(state.items.first)
         state.select(item, .approve)
         state.discardExpired(at: expiry - 1)
@@ -168,6 +170,9 @@ struct VaultIntegrationTests {
         #expect(state.selection == nil && state.items.isEmpty)
         await state.confirm(client: client, head: "atlas")
         #expect(harness.server.sent("POST", "/vault").count == 1)
+        harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
+        await state.refresh(client: client, head: "atlas")
+        #expect(!state.registered && state.items.isEmpty)
     }
 
     @Test func lockedManagerInvalidatesEarlierList() async {

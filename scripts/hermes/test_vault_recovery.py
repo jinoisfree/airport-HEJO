@@ -91,6 +91,11 @@ class VaultRecoveryTests(unittest.TestCase):
             root = Path(folder)
             original = Path(home) / "source"
             original.write_bytes(b"synthetic vault marker")
+            registry = Path(home) / "hejo_app" / "vault-devices.json"
+            registry.parent.mkdir()
+            history = json.dumps({"server": "a" * 64, "devices": {"b" * 64: None}}).encode()
+            registry.write_bytes(history)
+            registry.chmod(0o600)
             for candidate in (False, True):
                 if candidate:
                     for name in ("vault.backup", "vault.restore"):
@@ -111,8 +116,9 @@ class VaultRecoveryTests(unittest.TestCase):
                 self.assertIn(f"export={clue}, restore={clue}", out.getvalue())
                 self.assertIn("wrong-key rejection", out.getvalue())
                 self.assertNotIn("synthetic", out.getvalue())
-                self.assertEqual(list(Path(home).iterdir()), [original])
+                self.assertEqual(set(Path(home).rglob("*")), {original, registry.parent, registry})
                 self.assertEqual(original.read_bytes(), b"synthetic vault marker")
+                self.assertEqual(registry.read_bytes(), history)
 
     def test_missing_ledger_entry_is_incomplete(self):
         self.rows = [row for row in self.rows if row["handler"] != "vault.sources"]

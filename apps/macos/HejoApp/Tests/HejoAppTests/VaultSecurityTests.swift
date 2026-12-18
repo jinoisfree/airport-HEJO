@@ -209,6 +209,16 @@ private actor SecurityTransport: HTTPTransport {
         }
     }
 
+    @Test func accountCheckIsSeparateFromEmployeeUnlock() {
+        for manager in VaultManager.allCases {
+            let text = manager.accountGuidance
+            #expect(text.contains("인증 미확인"))
+            #expect(text.contains(manager.title))
+            #expect(text.contains("직접 인증"))
+            #expect(text.contains(manager == .onepassword ? "op whoami" : "bw status"))
+        }
+    }
+
     @Test func testManagerDiagnostics() {
         for manager in [VaultManager.onepassword, .bitwarden] {
             func source(_ installed: Bool, _ enabled: Bool, _ unlocked: Bool) -> VaultSource {

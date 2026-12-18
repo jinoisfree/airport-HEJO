@@ -15,6 +15,7 @@ final class VaultApprovalState {
     private(set) var selection: (item: VaultChallenge, decision: Decision)?
     private(set) var busy = false
     private(set) var canCreate = false
+    private(set) var registered = false
     private(set) var status = "기기와 요청을 조회하면 이 Mac의 승인 키를 확인합니다."
     private(set) var outcome: String?
     private(set) var employees: [HeadScopeAgent] = []
@@ -67,6 +68,7 @@ final class VaultApprovalState {
         items = []
         key = nil
         canCreate = false
+        registered = false
         do {
             key = create ? try await signer.createKey() : try await signer.currentKey()
             try Task.checkCancellation()
@@ -83,12 +85,14 @@ final class VaultApprovalState {
     }
 
     private func load(_ client: PluginClient, _ head: String, _ key: VaultDeviceKey) async throws {
+        registered = false
         let pending = try await client.vaultPending(head: head, device: key.fingerprint)
         try Task.checkCancellation()
         guard pending.registered else {
             status = "미등록 또는 폐기된 기기입니다."
             return
         }
+        registered = true
         items = pending.items
         discardExpired(at: Int(Date().timeIntervalSince1970))
     }

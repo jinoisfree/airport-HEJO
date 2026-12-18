@@ -52,6 +52,20 @@ actor VaultDeviceSigner: VaultSigner {
         return try describe(reference)
     }
 
+    func signRegistration(nonce: String, fingerprint: String) throws -> String {
+        try Task.checkCancellation()
+        guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let reference = try storage.read(), try describe(reference).fingerprint == fingerprint else {
+            throw VaultSigningError.invalidChallenge
+        }
+        let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let signature = try storage.confirmAndSign(
+            message, using: reference, reason: "HEJO 서버에서 이 Mac의 금고 승인 기기 등록 상태를 확인합니다."
+        )
+        try Task.checkCancellation()
+        return signature.derRepresentation.base64EncodedString()
+    }
+
     func sign(_ challenge: VaultChallenge, decision: String) throws -> String {
         try Task.checkCancellation()
         let message = try challenge.signingData(decision: decision)

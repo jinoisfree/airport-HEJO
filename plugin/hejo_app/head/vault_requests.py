@@ -28,7 +28,7 @@ class _Request:
     head: str
     profile: str
     session: str
-    topic_session: str
+    topic_session: tuple[str, str, str]
     epoch: int
     manager: str
     nonce: str
@@ -46,6 +46,16 @@ class VaultRequests:
         self._pending: dict[str, _Request] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
+        # 같은 초의 재가입은 가입 시각과 SQLite rowid까지 재사용할 수 있다.
+        # 일반·내장 공간의 모든 가입을 같은 트랜잭션에서 구별한다. 연결 종료 시
+        # 대기 요청과 함께 사라지며 기존 회원은 최초 교체 전까지 빈 표식을 쓴다.
+        with service.store.txn():
+            service.store.run("CREATE TEMP TABLE IF NOT EXISTS vault_membership "
+                              "(member INTEGER PRIMARY KEY, tag TEXT NOT NULL)")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_join AFTER INSERT ON main.project_members "
+                              "BEGIN INSERT INTO vault_membership VALUES (NEW.rowid, hex(randomblob(16))); END")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_leave AFTER DELETE ON main.project_members "
+                              "BEGIN DELETE FROM vault_membership WHERE member=OLD.rowid; END")
 
     def _identity(self, profile, session):
         if self._service.head is None:
@@ -56,14 +66,17 @@ class VaultRequests:
         if not head or profile == head or not scope.is_managed(profile):
             return None
         rows = self._service.store.all(
-            "SELECT s.id FROM topic_sessions s JOIN topics t ON s.topic_id=t.id "
+            "SELECT s.id, m.joined_at, coalesce(v.tag,'') AS membership "
+            "FROM topic_sessions s JOIN topics t ON s.topic_id=t.id "
             "JOIN project_members m ON m.project_id=t.project_id AND m.profile=s.profile "
+            "LEFT JOIN temp.vault_membership v ON v.member=m.rowid "
             "WHERE s.profile=? AND s.hermes_session_id=? AND t.archived=0 LIMIT 2",
             (profile, session),
         )
         # 한 직원의 세션이 두 주제에 연결되면 요청 주체를 확정할 수 없다.
         if len(rows) == 1 and epoch == scope.approval_epoch:
-            return head, rows[0]["id"], epoch
+            # 프로젝트에서 나갔다가 재가입해도 기존 주제 세션이 남는다.
+            return head, (rows[0]["id"], rows[0]["joined_at"], rows[0]["membership"]), epoch
         return None
 
     def _prune(self, registry):
@@ -71,7 +84,7 @@ class VaultRequests:
                          if req.live() and req.registry == registry}
 
     def create(self, profile: str, session_id: str, manager: str, *,
-               expected_identity: tuple[str, str, int] | None = None,
+               expected_identity: tuple[str, tuple[str, str, str], int] | None = None,
                still_connected: Callable[[], bool] | None = None) -> bool:
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
@@ -110,8 +123,9 @@ class VaultRequests:
         def opaque(kind, value):
             return hmac.digest(self._key, (kind + value).encode(), "sha256").hex()
 
-        # Hermes 세션 식별자의 유일성은 직원 프로필 안에서만 가정한다.
-        requester = opaque(f"staff:{len(req.profile)}:{req.profile}", req.session)
+        # 가입 시점·주제 세션이 바뀌면 같은 직원의 같은 Hermes 세션도 구분한다.
+        context = "".join(f"{len(part)}:{part}" for part in (req.profile, *req.topic_session))
+        requester = opaque("staff:" + context, req.session)
         return dict(server=server, device=device, session=opaque("login:", cookie), head=req.head,
                     profile=req.profile, requester=requester, action="lock",
                     manager=req.manager, id=req.id, nonce=req.nonce, expires=req.expires)

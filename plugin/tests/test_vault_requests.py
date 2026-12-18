@@ -112,6 +112,36 @@ def test_request_cannot_switch_identity_during_handoff(env):
     env.pool.call.assert_not_called()
 
 
+def test_builtin_rejoin_same_timestamp_and_other_member_isolation(env):
+    from hejo_app import builtin_space
+
+    store = env.service.store
+    old = _card(env)
+    store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+              "VALUES ('p','peer','test','')")
+    store.run("DELETE FROM project_members WHERE profile='peer'")
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == [old]
+    assert builtin_space.follow(store, "p", "", None)
+    assert builtin_space.follow(store, "p", "staff", {"display_name": "test", "role": None})
+    store.run("UPDATE project_members SET joined_at=''")
+    _reject(env, _signed(env, old))
+    assert _card(env)["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
+def test_rejoining_project_cannot_restore_an_old_signature_or_receipt(env):
+    original = env.requests._identity("staff", "worker-session")
+    old = _card(env)
+    env.service.store.run("DELETE FROM project_members")
+    env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+                          "VALUES ('p','staff','test','later')")
+    assert not env.requests.create("staff", "worker-session", "onepassword", expected_identity=original)
+    _reject(env, _signed(env, old))
+    fresh = _card(env)
+    assert fresh["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
 def test_ambiguous_topic_cannot_request_or_execute(env):
     body = _signed(env, _card(env))
     env.service.store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) "

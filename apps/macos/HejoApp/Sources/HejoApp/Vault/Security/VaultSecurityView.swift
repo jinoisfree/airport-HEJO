@@ -39,9 +39,14 @@ enum VaultManager: String, CaseIterable {
         case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
-        case .locked: "서버에서 \(title) 로그인을 확인한 뒤 잠금을 해제하세요."
+        case .locked: "이 직원의 \(title) 로그인 상태를 서버에서 확인한 뒤 잠금을 해제하세요."
         case .unlocked: "계정 인증 여부는 서버에서 별도로 확인하세요. 보관함에서 조회에 동의하면 읽기 전용 항목을 요청합니다."
         }
+    }
+
+    var accountGuidance: String {
+        let command = self == .onepassword ? "op whoami" : "bw status"
+        return "계정 인증 미확인 · 서버 소유자는 이 직원의 전용 환경에서 check_manager.py로 \(command) 결과를 확인하세요. 로그인이 필요하면 \(title) 공식 화면에서 직접 인증하세요."
     }
 
     func unlockWarning(profile: String) -> String {
@@ -300,6 +305,9 @@ private struct SecurityPanel: View {
             Text(state.busy ? "확인 중" : manager.diagnostics(in: state.sources))
                 .foregroundStyle(.secondary)
             if !state.busy {
+                if source?.installed == true {
+                    Text(manager.accountGuidance).fixedSize(horizontal: false, vertical: true)
+                }
                 if let summary = state.listSummary(for: manager, model: model, profile: profile) {
                     Text(summary).privacySensitive()
                 }

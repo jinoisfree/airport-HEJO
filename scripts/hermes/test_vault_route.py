@@ -12,7 +12,7 @@ import compat_vault_route as route
 
 
 def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture",
-           status="complete", context=None):
+           status="complete", context=None, replay_session=None):
     def event(kind, **payload):
         return dict(method="event", params=dict(type=kind, session_id=events_session or session,
                                                 payload=payload))
@@ -29,6 +29,14 @@ def stream(session, manager, *, events_session=None, result='{"ok":false}', call
     if context:
         for index, envelope in zip((1, 3), context):
             frames[index]["params"].update(envelope)
+    if replay_session:
+        frames[0]["result"].update(replay_epoch="private-epoch", last_sequence=2)
+        pair = []
+        for seq, index in enumerate((1, 3), 3):
+            params = frames[index]["params"]
+            params.update(seq=seq, replay_epoch="private-epoch")
+            pair.append(dict(params, session_id=replay_session))
+        frames.append(dict(id=10003, result=dict(events=pair)))
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -88,6 +96,22 @@ class VaultRouteTests(unittest.TestCase):
         self.assertIn("generation=False submission=False", report)
         self.assertNotIn("dlv_", report)
         self.assertIn("BLOCKED", report)
+
+    def test_replay_is_compared_with_the_original_call_without_resubmitting(self):
+        sockets = {"alpha": stream("first", "onepassword", replay_session="first"),
+                   "beta": stream("second", "bitwarden", replay_session="first")}
+        self.assertFalse(route.probe_route(sockets, "canary"))
+        for ws, session in zip(sockets.values(), ("first", "second")):
+            create, submit, replay = (json.loads(c.args[0]) for c in ws.send.call_args_list)
+            self.assertEqual([create["method"], submit["method"], replay["method"]],
+                             ["session.create", "prompt.submit", "session.events.since"])
+            self.assertEqual(replay["params"], dict(session_id=session, last_sequence=2,
+                                                    replay_epoch="private-epoch"))
+        report = self.output.getvalue()
+        self.assertEqual(report.count("replay=matched"), 1)
+        self.assertEqual(report.count("replay=unbound"), 1)
+        self.assertEqual(report.count("result=rejected"), 2)
+        self.assertNotIn("private-", report)
 
     def test_cancelled_message_cannot_complete_a_request(self):
         self.sockets["alpha"] = stream("first", "onepassword", status="cancelled", result={"ok": True})

@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compat_vault as probe
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vault/managers"))
+import check_manager
 
 
 class VaultCompatTests(unittest.TestCase):
@@ -20,6 +22,93 @@ class VaultCompatTests(unittest.TestCase):
         env = patch.dict(os.environ, {"HOME": str(self.home), "HERMES_HOME": str(self.home)}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+
+    def manager_environment(self, manager):
+        home = self.home / "profiles/atlas"
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory = home / manager
+        directory.mkdir(mode=0o700)
+        os.environ.update(HERMES_HOME=str(home), BW_SESSION="sample", OP_SESSION="sample",
+                          **{check_manager.COMMANDS[manager][0]: str(directory)})
+        return directory
+
+    @patch("check_manager.subprocess.run")
+    def test_home_alias_resolves_but_config_link_is_rejected(self, run):
+        directory = self.manager_environment("bitwarden")
+        alias = self.home / "alias"
+        alias.symlink_to(directory.parent, target_is_directory=True)
+        os.environ.update(HERMES_HOME=str(alias), BITWARDENCLI_APPDATA_DIR=str(alias / "bitwarden"))
+        run.return_value = subprocess.CompletedProcess([], 0, b'{"status":"unauthenticated"}', b"")
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "unauthenticated")
+        link = self.home / "link"
+        link.symlink_to(directory, target_is_directory=True)
+        os.environ["BITWARDENCLI_APPDATA_DIR"] = str(link)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        run.assert_called_once()
+
+    @patch("check_manager.subprocess.run")
+    def test_only_selected_employee_environment(self, run):
+        directory = self.manager_environment("bitwarden")
+        self.assertEqual(check_manager.check("nova", "bitwarden"), "invalid_selection")
+        self.assertEqual(check_manager.check("atlas", "onepassword"), "invalid_selection")
+        os.environ["BITWARDENCLI_APPDATA_DIR"] = str(self.home)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        os.environ["BITWARDENCLI_APPDATA_DIR"] = str(directory)
+        directory.chmod(0o755)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        directory.rmdir()
+        directory.symlink_to(self.home, target_is_directory=True)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        run.assert_not_called()
+
+    @patch("check_manager.subprocess.run")
+    def test_linked_employee_configuration_is_not_opened(self, run):
+        directory = self.manager_environment("bitwarden")
+        peer = self.home / "peer"
+        peer.write_text("sample")
+        nested = directory / "nested"
+        nested.mkdir()
+        link = nested / "config"
+        link.symlink_to(peer)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        link.unlink()
+        os.link(peer, link)
+        self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        run.assert_not_called()
+
+    @patch("check_manager.subprocess.run")
+    def test_isolated_status_does_not_echo_or_retry(self, run):
+        for manager, args, output, expected in (
+            ("bitwarden", ["status"], b'{"status":"unauthenticated"}', "unauthenticated"),
+            ("onepassword", ["whoami", "--format=json"], b'{"status":"unlocked"}', "unknown"),
+        ):
+            directory = self.manager_environment(manager)
+            run.reset_mock()
+            run.return_value = subprocess.CompletedProcess([], 0, output, b"private")
+            self.assertEqual(check_manager.check("atlas", manager), expected)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][1:], args)
+            self.assertEqual(run.call_args.kwargs["cwd"], directory)
+            self.assertTrue({"OP_SESSION", "BW_SESSION"}.isdisjoint(run.call_args.kwargs["env"]))
+            for failure, status in ((FileNotFoundError(), "missing"),
+                                    (subprocess.TimeoutExpired("private", 10), "unknown")):
+                run.side_effect = failure
+                self.assertEqual(check_manager.check("atlas", manager), status)
+            run.side_effect = None
+            self.assertEqual(run.call_count, 3)
+
+    @patch("check_manager.subprocess.run")
+    def test_ambiguous_identity_is_unknown(self, run):
+        self.manager_environment("bitwarden")
+        for output in (b'{"status":"unlocked"}', b'{"status":"private"}', b"private",
+                       b'{"status":"locked","status":"unlocked","userId":"sample"}'):
+            run.return_value = subprocess.CompletedProcess([], 0, output, b"")
+            self.assertEqual(check_manager.check("atlas", "bitwarden"), "unknown")
+        self.manager_environment("onepassword")
+        run.return_value = subprocess.CompletedProcess([], 1, b"", b"[ERROR] 2026/01/01 00:00:00 no account found for filter ")
+        self.assertEqual(check_manager.check("atlas", "onepassword"), "no_account")
+        run.return_value = subprocess.CompletedProcess([], 1, b"", b"private no account found for filter")
+        self.assertEqual(check_manager.check("atlas", "onepassword"), "unknown")
 
     def test_optional_profiles(self):
         names = ("vault.add", "vault.update", "vault.remove", "vault.sources", "vault.preview.fill")

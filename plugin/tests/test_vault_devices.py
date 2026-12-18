@@ -5,9 +5,13 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
 from pathlib import Path
+import re
 import runpy
+import select
 import stat
+import subprocess
 import sys
+import termios
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -238,6 +242,91 @@ def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, c
     with pytest.raises(ValueError):
         devices.replace(replacement, *_key()[1:])
     assert path.read_bytes() == damaged
+
+
+def test_verify_registration_on_owner_terminal(hermes_home):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    directory = hermes_home / "hejo_app"
+    devices = VaultDevices(directory)
+    old, previous, lost = _key()
+    key, public, fingerprint = _key()
+    devices.register(previous, lost)
+    devices.replace(lost, public, fingerprint)
+    path = directory / "vault-devices.json"
+    before = path.read_bytes()
+    responses = []
+
+    def check(action):
+        master, slave = os.openpty()
+        try:
+            original = termios.tcgetattr(slave)
+            proc = subprocess.Popen([sys.executable, str(script), "verify"],
+                                    stdin=slave, stdout=slave, stderr=subprocess.PIPE)
+            try:
+                os.write(master, ((lost if action == "revoked" else fingerprint) + "\n").encode())
+                if action == "revoked":
+                    assert proc.wait(timeout=5) == 2
+                    return
+                output = b""
+                while not (match := re.search(rb"\n([0-9a-f]{64})\r?\n", output)):
+                    assert select.select([master], [], [], 5)[0]
+                    output += os.read(master, 4096)
+                message = b"HEJO-Vault-device-check-v1\n" + fingerprint.encode() + b"\n" + match[1]
+                private = old if action == "old" else key
+                signature = private.sign(message, ec.ECDSA(hashes.SHA256()))
+                responses.append(base64.b64encode(signature))
+                if action == "change":
+                    devices.register(*_key()[1:])
+                elif action == "revoke":
+                    devices.revoke(fingerprint)
+                snapshot = path.read_bytes()
+                response = responses[0] if action == "replay" else responses[-1]
+                assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
+                os.write(master, response + b"\n")
+                assert proc.wait(timeout=5) == (0 if action == "valid" else 2)
+                assert termios.tcgetattr(slave) == original
+                while select.select([master], [], [], 0)[0]:
+                    output += os.read(master, 4096)
+                assert response not in output
+                assert path.read_bytes() == snapshot
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    for action in ("valid", "replay", "old", "revoked"):
+        check(action)
+        assert path.read_bytes() == before
+    check("change")
+    check("revoke")
+    assert devices.status(lost) == devices.status(fingerprint) == "revoked"
+
+
+def test_verify_rejects_different_terminals_and_timeout(hermes_home, monkeypatch):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    verify = runpy.run_path(str(script))["verify_registration"]
+    devices = VaultDevices(hermes_home / "hejo_app")
+    _, public, fingerprint = _key()
+    devices.register(public, fingerprint)
+    before = devices.revision
+    master, slave = os.openpty()
+    with os.fdopen(master, "w") as output, os.fdopen(slave) as terminal:
+        monkeypatch.setattr(sys, "stdin", terminal)
+        monkeypatch.setattr(sys, "stdout", output)
+        with pytest.raises(PermissionError):
+            verify(devices)
+        with os.fdopen(os.dup(slave), "w") as same:
+            monkeypatch.setattr(sys, "stdout", same)
+            monkeypatch.setattr("builtins.input", lambda prompt: fingerprint)
+            monkeypatch.setattr(select, "select", lambda *args: ([], [], []))
+            original = termios.tcgetattr(slave)
+            with pytest.raises(TimeoutError):
+                verify(devices)
+            assert termios.tcgetattr(slave) == original
+    assert devices.revision == before
 
 
 def test_atomic_update_and_concurrent_owners(hermes_home, monkeypatch):

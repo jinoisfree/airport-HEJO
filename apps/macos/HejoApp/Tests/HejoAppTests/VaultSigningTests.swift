@@ -50,6 +50,38 @@ struct VaultSigningTests {
         #expect(key.fingerprint == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined())
     }
 
+    @Test func registrationOnlySignsTheDeviceCheck() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer = VaultDeviceSigner(storage: MemoryKeys(key: key))
+        let fingerprint = try await signer.createKey().fingerprint
+        let nonce = String(repeating: "ab01", count: 16)
+        let result = try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: result)))
+        let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let approval = try request(fingerprint).signingData(decision: "approve")
+        #expect(key.publicKey.isValidSignature(signature, for: message))
+        #expect(!key.publicKey.isValidSignature(signature, for: approval))
+    }
+
+    @Test func registrationRequiresExistingMatchingKeyAndConfirmation() async throws {
+        let signer = VaultDeviceSigner(storage: MemoryKeys(confirm: { throw CancellationError() }))
+        let nonce = String(repeating: "1", count: 64)
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await signer.signRegistration(nonce: nonce, fingerprint: nonce)
+        }
+        #expect(try await signer.currentKey() == nil)
+        let fingerprint = try await signer.createKey().fingerprint
+        for (code, device) in [(nonce, nonce), ("", fingerprint), (nonce + "a", fingerprint),
+                               (String(nonce.dropLast()) + "\n", fingerprint)] {
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signRegistration(nonce: code, fingerprint: device)
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
+        }
+    }
+
     @Test func bindsDeviceServerAndDecision() async throws {
         let key = P256.Signing.PrivateKey()
         let signer = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })

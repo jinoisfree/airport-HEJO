@@ -51,7 +51,20 @@ def _turn(ws, manager, markers):
     generation_bound = (len(generations) == 2 and all(type(g) is int and g >= 0 for g in generations)
                         and generations[0] == generations[1])
     submission_bound = len(events) == 2 and all(event.get("submission_id") == submission for event in events)
-    return session, events, generation_bound, submission_bound
+    # 같은 호출이 공개 재생 API에도 나타나는지 확인한다. 재생은 별도 요청이 아니다.
+    replay = "unavailable"
+    epoch = snapshot.get("replay_epoch")
+    cursor = snapshot.get("last_sequence")
+    if isinstance(epoch, str) and epoch and type(cursor) is int and cursor >= 0:
+        history = rpc(10003, "session.events.since", session_id=session,
+                      last_sequence=cursor, replay_epoch=epoch)
+        if not history.get("snapshot_required"):
+            pair = [e for e in history.get("events") or [] if e.get("type") in ("tool.start", "tool.complete")]
+            seq = [e.get("seq") for e in events]
+            ordered = (len(seq) == 2 and all(type(n) is int for n in seq) and cursor < seq[0] < seq[1]
+                       and all(e.get("replay_epoch") == epoch for e in events))
+            replay = "matched" if ordered and events == pair else "unbound"
+    return session, events, generation_bound, submission_bound, replay
 
 
 def _evidence(events, manager, seen):
@@ -89,12 +102,12 @@ def probe_route(sockets, canary):
     require(set(sockets) == {"alpha", "beta"} and sockets["alpha"] is not sockets["beta"], "금고 직원 연결")
     seen, sessions = set(), set()
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        session, events, generation, submission = _turn(sockets[profile], manager, secret_markers(canary))
+        session, events, generation, submission, replay = _turn(sockets[profile], manager, secret_markers(canary))
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
         identity, bound, outcome = _evidence(events, manager, seen)
         print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome} "
-              f"generation={generation} submission={submission}",
+              f"generation={generation} submission={submission} replay={replay}",
               flush=True)
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)

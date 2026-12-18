@@ -40,7 +40,7 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         devices.register(base64.b64encode(raw).decode(), device)
         svc.head.scope.assign("nova", "")
         svc.head.scope.set_managed("mira", True)
-        _, topic = await new_topic(env, members=("mira",))
+        project, topic = await new_topic(env, members=("mira",))
         await send(env, topic, "test", to=["mira"])
         await env.idle()
         session = env.fake.calls_of("run_turn")[-1]["session"]
@@ -109,6 +109,18 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         assert json.loads(tool({"manager": "onepassword"}, session_id=session)) == {"ok": True}
         next_item, = (await post("approval.pending")).json()["items"]
         signed = key.sign(signing_data(next_item, "approve"), ec.ECDSA(hashes.SHA256()))
+        if not isolated_worker and not rotate:
+            # 같은 가입 시각까지 복원해도 프로젝트에서 나가기 전의 서명은 살아나지 않는다.
+            member = dict(svc.store.all("SELECT * FROM project_members WHERE project_id=? AND profile=?",
+                                        (project, "mira"))[0])
+            svc.remove_member(project, "mira")
+            svc.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) VALUES (?,?,?,?)",
+                          (project, "mira", member["display_name"], member["joined_at"]))
+            assert (await post("approval.pending")).json()["items"] == []
+            assert (await post("approval.decide", decision="approve", id=next_item["id"],
+                               signature=base64.b64encode(signed).decode())).status_code == 400
+            pool.call.assert_called_once()
+            return
         svc.head.scope.set_managed("mira", False)
         assert (await post("approval.pending")).json()["items"] == []
         denied = await post("approval.decide", decision="approve", id=next_item["id"],
