@@ -71,6 +71,9 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         assert pending.status_code == 200
         item, = pending.json()["items"]
         assert item["profile"] == "mira" and item["requester"] != session
+        assert (await post("approval.decide", decision="approve", id=item["id"])).status_code == 400
+        assert (await post("approval.decide", decision="approve", id=item["id"], signature="")).status_code == 400
+        pool.call.assert_not_called()
         sig = key.sign(signing_data(item, "approve"), ec.ECDSA(hashes.SHA256()))
         args = dict(id=item["id"], signature=base64.b64encode(sig).decode())
         assert (await post("approval.decide", decision="deny", **args)).status_code == 400
@@ -80,6 +83,15 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         assert (await post("approval.decide", decision="approve", **args)).status_code == 400
         pool.call.assert_called_once_with("mira", "vault.lock", {"name": "bitwarden"}, timeout=45)
         assert args["signature"] not in caplog.text
+        assert json.loads(tool({"manager": "onepassword"}, session_id=session)) == {"ok": True}
+        next_item, = (await post("approval.pending")).json()["items"]
+        signed = key.sign(signing_data(next_item, "approve"), ec.ECDSA(hashes.SHA256()))
+        svc.head.scope.set_managed("mira", False)
+        assert (await post("approval.pending")).json()["items"] == []
+        denied = await post("approval.decide", decision="approve", id=next_item["id"],
+                            signature=base64.b64encode(signed).decode())
+        assert denied.status_code == 400
+        pool.call.assert_called_once()
 
 
 def test_secret_canaries(monkeypatch, caplog):

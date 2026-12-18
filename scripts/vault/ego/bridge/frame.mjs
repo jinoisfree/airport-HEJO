@@ -2,7 +2,11 @@
 const limit = 1024;
 
 export function frame(value) {
-  const body = Buffer.from(JSON.stringify(value));
+  // Match Swift's sortedKeys for the fixture's ASCII object keys.
+  const body = Buffer.from(JSON.stringify(value, (_, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+      : item));
   if (body.length > limit) throw new Error("fixture too large");
   const header = Buffer.alloc(4);
   header.writeUInt32LE(body.length);

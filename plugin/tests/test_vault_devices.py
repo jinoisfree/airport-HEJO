@@ -189,6 +189,57 @@ def test_owner_terminal_requires_replace_confirmation(hermes_home, monkeypatch):
     assert devices.registered(replacement) and not devices.registered(lost)
 
 
+def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, capsys):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    monkeypatch.syspath_prepend(str(script.parents[2] / "plugin"))
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setattr(sys, "argv", [str(script), "status"])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    directory = hermes_home / "hejo_app"
+    path = directory / "vault-devices.json"
+    devices = VaultDevices(directory)
+    old, lost = _key()[1:]
+    new, replacement = _key()[1:]
+    unknown = _key()[2]
+
+    def reject(fingerprint):
+        monkeypatch.setattr("builtins.input", lambda prompt: fingerprint)
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+        output = capsys.readouterr()
+        assert not output.out
+        assert all(value not in output.err for value in (old, new, fingerprint))
+
+    reject(lost)
+    assert not directory.exists()
+    devices.register(old, lost)
+    devices.replace(lost, new, replacement)
+    before = path.read_bytes()
+    for fingerprint, status in ((lost, "revoked"), (replacement, "active"), (unknown, "unknown")):
+        monkeypatch.setattr("builtins.input", lambda prompt: fingerprint)
+        main()
+        assert capsys.readouterr() == (status + "\n", "")
+    for invalid in (lost[:-1], "G" + lost[1:], lost + " "):
+        reject(invalid)
+    with monkeypatch.context() as context:
+        context.setattr(sys.stdout, "isatty", lambda: False)
+        reject(replacement)
+    path.chmod(0o644)
+    reject(replacement)
+    path.chmod(0o600)
+    with pytest.raises(ValueError):
+        devices.replace(lost, *_key()[1:])
+    assert path.read_bytes() == before
+    damaged = before.replace(new.encode(), old.encode())
+    path.write_bytes(damaged)
+    reject(lost)
+    with pytest.raises(ValueError):
+        devices.replace(replacement, *_key()[1:])
+    assert path.read_bytes() == damaged
+
+
 def test_atomic_update_and_concurrent_owners(hermes_home, monkeypatch):
     devices = VaultDevices(hermes_home)
     keys = [_key()[1:] for _ in range(4)]

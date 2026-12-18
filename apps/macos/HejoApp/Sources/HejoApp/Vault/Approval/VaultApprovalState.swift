@@ -17,9 +17,45 @@ final class VaultApprovalState {
     private(set) var canCreate = false
     private(set) var status = "기기와 요청을 조회하면 이 Mac의 승인 키를 확인합니다."
     private(set) var outcome: String?
+    private(set) var employees: [HeadScopeAgent] = []
+    private(set) var scopeNotice: String?
 
     init(signer: any VaultSigner = VaultDeviceSigner()) {
         self.signer = signer
+    }
+
+    // 직접 관리는 승인 키를 읽지 않는다. 메뉴와 카드 모두 열기 직전에 관리 범위를 다시 확인한다.
+    func refreshEmployees(client: PluginClient, head: String) async {
+        guard !busy, !Task.isCancelled else { return }
+        busy = true
+        defer { busy = false }
+        employees = []
+        scopeNotice = nil
+        do {
+            let scope = try await client.headScope()
+            guard !Task.isCancelled else { return }
+            guard let managed = VaultCoordinator.managedEmployees(scope, head: head) else {
+                scopeNotice = "헤드와 직원 목록을 다시 확인하세요."
+                return
+            }
+            employees = managed
+            if employees.isEmpty { scopeNotice = "헤드가 관리하는 직원이 없습니다." }
+        } catch {
+            scopeNotice = "직원 목록을 불러오지 못했습니다."
+        }
+    }
+
+    func manage(_ profile: String, client: PluginClient, head: String,
+                open: @MainActor (String) -> Void) async {
+        guard !busy, !Task.isCancelled, employees.contains(where: { $0.profile == profile }) else { return }
+        selection = nil
+        await refreshEmployees(client: client, head: head)
+        guard !Task.isCancelled else { return }
+        guard employees.contains(where: { $0.profile == profile }) else {
+            if scopeNotice == nil { scopeNotice = "선택한 직원의 관리 권한이 변경되었습니다." }
+            return
+        }
+        open(profile)
     }
 
     func refresh(client: PluginClient, head: String, create: Bool = false) async {

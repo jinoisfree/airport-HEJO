@@ -14,6 +14,9 @@ final class VaultCoordinator {
     private(set) var errors: [String: String] = [:]
     private(set) var rosterError: String?
     private(set) var loadingAgents = false
+    private(set) var rosterRevision = 0
+    private var requestedEmployee: String?
+    var openingEmployee: Bool { requestedEmployee != nil }
     var profile: String?
     var security = false
     private(set) var securityRevision = 0
@@ -27,20 +30,58 @@ final class VaultCoordinator {
         self.head = head
     }
 
+    static func managedEmployees(_ scope: [HeadScopeAgent], head: String) -> [HeadScopeAgent]? {
+        let profiles = scope.map(\.profile)
+        guard profiles.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              Set(profiles).count == profiles.count,
+              scope.filter(\.head).map(\.profile) == [head] else { return nil }
+        return scope.filter { $0.managed && !$0.head && $0.profile != head }
+    }
+
+    func requestSecurity(for employee: String) {
+        guard !closed, !employee.isEmpty, employee != head else { return }
+        rosterRevision += 1
+        requestedEmployee = employee
+        profile = nil
+        security = true
+        loadingAgents = false
+        rosterError = nil
+    }
+
     func loadAgents() async {
         guard !closed, !loadingAgents else { return }
+        let revision = rosterRevision
         loadingAgents = true
-        defer { loadingAgents = false }
+        defer {
+            if revision == rosterRevision {
+                loadingAgents = false
+                requestedEmployee = nil
+            }
+        }
         do {
             let list = try await client.agents()
-            guard !closed, !Task.isCancelled else { return }
+            guard !closed, revision == rosterRevision, !Task.isCancelled else { return }
             let active = Set(list.map(\.profile))
             for key in Set(items.keys).union(loading).subtracting(active) { invalidate(key) }
             agents = list
             if let profile, !active.contains(profile) { self.profile = nil }
             rosterError = nil
+            if let requestedEmployee {
+                guard list.filter({ $0.profile == requestedEmployee }).count == 1 else {
+                    rosterError = "선택한 직원을 확인할 수 없습니다. 직원 목록을 다시 확인하세요."
+                    return
+                }
+                let scope = try await client.headScope()
+                guard !closed, revision == rosterRevision, !Task.isCancelled else { return }
+                guard let head, let employees = Self.managedEmployees(scope, head: head),
+                      employees.contains(where: { $0.profile == requestedEmployee }) else {
+                    rosterError = "헤드 또는 직원의 관리 범위가 변경되었습니다. 헤드 대화에서 다시 확인하세요."
+                    return
+                }
+                profile = requestedEmployee
+            }
         } catch {
-            guard !closed, !Task.isCancelled else { return }
+            guard !closed, revision == rosterRevision, !Task.isCancelled else { return }
             if handleAccessDenied(error) { return }
             for key in Set(items.keys).union(loading).union(errors.keys) { invalidate(key) }
             agents = []
@@ -130,6 +171,7 @@ final class VaultCoordinator {
 
     func close() {
         closed = true
+        requestedEmployee = nil
         profile = nil
         for task in requests.values { task.cancel() }
         requests.removeAll()

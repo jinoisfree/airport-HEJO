@@ -6,6 +6,7 @@ import SwiftUI
 final class VaultWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: VaultCoordinator?
+    var hasOpenSheet: Bool { window?.attachedSheet != nil }
 
     override init() {
         super.init()
@@ -20,8 +21,12 @@ final class VaultWindow: NSObject, NSWindowDelegate {
         close()
     }
 
-    func show(client: PluginClient?, head: String?) {
+    func show(client: PluginClient?, head: String?, employee: String? = nil) {
+        if employee != nil, model?.head != head, !hasOpenSheet { close() }
         if let window {
+            if let employee, window.attachedSheet == nil {
+                model?.requestSecurity(for: employee)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -33,6 +38,7 @@ final class VaultWindow: NSObject, NSWindowDelegate {
             return
         }
         let model = VaultCoordinator(client: client, head: head)
+        if let employee { model.requestSecurity(for: employee) }
         model.onAccessDenied = { [weak self, weak model] in
             guard let model, self?.model === model else { return }
             self?.close()
@@ -138,6 +144,8 @@ struct VaultRoot: View {
                     VaultLibrary(model: model).id(model.profile)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.tint(.teal).task { await model.loadAgents() }
+        }.tint(.teal)
+        .disabled(model.openingEmployee)
+        .task(id: model.rosterRevision) { await model.loadAgents() }
     }
 }

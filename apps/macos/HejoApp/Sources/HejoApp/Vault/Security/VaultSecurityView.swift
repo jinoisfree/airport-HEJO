@@ -26,13 +26,21 @@ enum VaultManager: String, CaseIterable {
         return source.unlocked ? .unlocked : .locked
     }
 
+    func diagnostics(in sources: [VaultSource]) -> String {
+        guard let source = source(in: sources) else { return Status.unknown.rawValue }
+        let installation = source.installed ? "CLI 설치됨" : "CLI 미설치"
+        let setting = source.enabled ? "사용 중" : "사용 안 함"
+        let session = source.unlocked ? "잠금 해제됨" : "잠김"
+        return "\(installation) · \(setting) · \(session)"
+    }
+
     func guidance(for status: Status) -> String {
         switch status {
         case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
         case .locked: "서버에서 \(title) 로그인을 확인한 뒤 잠금을 해제하세요."
-        case .unlocked: "보관함에서 조회에 동의하면 읽기 전용 항목을 확인할 수 있습니다."
+        case .unlocked: "계정 인증 여부는 서버에서 별도로 확인하세요. 보관함에서 조회에 동의하면 읽기 전용 항목을 요청합니다."
         }
     }
 
@@ -75,6 +83,19 @@ enum VaultSecurityChange: Identifiable {
         case .lock: return !source.unlocked
         }
     }
+
+    func mismatch(in sources: [VaultSource]) -> String {
+        let action: String
+        switch self {
+        case .lock:
+            action = "잠금이 확인될 때까지 서버에서 해당 직원의 세션을 점검하세요."
+        case .configure:
+            action = "서버에서 해당 직원의 설정 저장 권한을 점검하세요."
+        case .unlock:
+            action = manager.guidance(for: manager.status(in: sources))
+        }
+        return "\(manager.title) ‘\(title)’ 결과가 확인되지 않았습니다. \(action) 출처를 다시 확인하세요."
+    }
 }
 
 @MainActor @Observable
@@ -104,6 +125,7 @@ final class VaultSecurityState {
         guard !busy, model.profile == profile, !Task.isCancelled else { return }
         let priorSources = sourceProfile == profile ? sources : []
         let revision = model.securityRevision
+        let roster = model.rosterRevision
         discard()
         let current = generation
         guard change == nil ? !model.isChangingSecurity(profile) : model.beginSecurityChange(profile) else {
@@ -118,8 +140,10 @@ final class VaultSecurityState {
             if generation == current { busy = false }
         }
         func active() -> Bool {
-            generation == current && model.profile == profile && model.securityRevision == revision && !Task.isCancelled
+            generation == current && model.profile == profile && model.securityRevision == revision &&
+                model.rosterRevision == roster && !Task.isCancelled
         }
+        var changeAcknowledged = false
         do {
             if let change {
                 let name = change.manager.rawValue
@@ -131,12 +155,13 @@ final class VaultSecurityState {
                 case .lock:
                     try await model.client.vaultLock(profile: profile, name: name)
                 }
+                changeAcknowledged = true
             }
             guard active() else { return }
             let result = try await model.client.vaultSources(profile: profile)
             guard active() else { return }
             if let change, !change.confirmed(by: result) {
-                errorMessage = "\(change.manager.title) ‘\(change.title)’ 결과를 확인할 수 없습니다. 출처를 다시 확인하세요."
+                errorMessage = change.mismatch(in: result)
             }
             if change == nil && (VaultManager.allCases.contains(where: { $0.status(in: result) == .unknown }) ||
                 model.items[profile]?.contains(where: { item in
@@ -158,7 +183,9 @@ final class VaultSecurityState {
             } else {
                 model.invalidate(profile)
             }
-            if case .unlock(let manager) = change, error as? VaultClientError == .failed {
+            if let change, changeAcknowledged {
+                errorMessage = "\(change.manager.title) ‘\(change.title)’ 응답 후 상태 조회에 실패했습니다. \(VaultCoordinator.message(error)) 변경을 반복하기 전에 ‘출처 다시 확인’을 선택하세요."
+            } else if case .unlock(let manager) = change, error as? VaultClientError == .failed {
                 let command = manager == .onepassword ? "op" : "bw"
                 errorMessage = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 출처를 다시 확인한 뒤 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
             } else if let change {
@@ -246,7 +273,6 @@ private struct SecurityPanel: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 Text(manager.title).font(.headline).frame(width: 110, alignment: .leading)
-                Text(state.busy ? "확인 중" : status.rawValue).foregroundStyle(.secondary)
                 Spacer()
                 if let source {
                     Button(source.enabled ? "사용 끄기" : "사용 켜기") {
@@ -262,6 +288,8 @@ private struct SecurityPanel: View {
                     }
                 }
             }
+            Text(state.busy ? "확인 중" : manager.diagnostics(in: state.sources))
+                .foregroundStyle(.secondary)
             if !state.busy {
                 if source?.unlocked == true && status != .unlocked {
                     Label("잠금이 해제된 세션이 있습니다. 사용을 마쳤다면 잠그세요.", systemImage: "lock.open")

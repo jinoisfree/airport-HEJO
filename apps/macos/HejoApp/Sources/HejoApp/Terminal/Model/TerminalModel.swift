@@ -90,6 +90,17 @@ final class TerminalModel {
         vaultWindow.show(client: pluginClient, head: head?.profile)
     }
 
+    func openEmployeeVault(_ profile: String) {
+        guard isHeadSelected, !isHeadSpaceReadOnly, let head = head?.profile, !head.isEmpty,
+              !profile.isEmpty, head != profile else { return }
+        if vaultWindow.hasOpenSheet {
+            notice = "금고 창에서 진행 중인 편집이나 확인을 마치고 직원을 다시 선택하세요."
+            openVault()
+            return
+        }
+        vaultWindow.show(client: pluginClient, head: head, employee: profile)
+    }
+
     func headVaultLockChanged(_ profile: String) {
         vaultWindow.headLockChanged(profile)
     }

@@ -12,7 +12,8 @@ from hejo_app.vault_devices import VaultDevices
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["register", "revoke", "replace"])
+    parser.add_argument("action", choices=["register", "revoke", "replace", "status"],
+                        help="status로 교체 전후 지문을 각각 조회할 수 있습니다.")
     action = parser.parse_args().action
     home = Path(os.environ.get("HERMES_HOME", ""))
     if not home.is_absolute() or not home.is_dir():
@@ -24,7 +25,10 @@ def main() -> None:
         parser.error("서버 소유자의 터미널에서 실행하세요.")
     devices = VaultDevices(home / "hejo_app")
     try:
-        if action in ("register", "replace"):
+        if action == "status":
+            fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
+            print(devices.status(fingerprint))
+        elif action in ("register", "replace"):
             if action == "replace":
                 old = input("분실 기기의 등록 당시 대조한 SHA-256 지문 64자를 입력하세요. ")
             key = input("등록할 기기의 공개키(Base64)를 입력하세요. ")

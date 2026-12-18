@@ -112,6 +112,15 @@ class VaultDevices:
     def registered(self, device: str) -> bool:
         return self._lookup(device) is not None
 
+    def status(self, fingerprint: str) -> str:
+        """소유자 조회용. 등록부를 검증할 수 없으면 미등록으로 간주하지 않는다."""
+        if not isinstance(fingerprint, str) or not _ID.fullmatch(fingerprint):
+            raise ValueError("기기 지문을 확인하세요.")
+        _, devices, _ = self._read()
+        if fingerprint not in devices:
+            return "unknown"
+        return "revoked" if devices[fingerprint] is None else "active"
+
     @contextmanager
     def registration(self, server: str, device: str):
         """등록 변경과 승인 소비 순서를 같은 디렉터리 잠금으로 정한다."""

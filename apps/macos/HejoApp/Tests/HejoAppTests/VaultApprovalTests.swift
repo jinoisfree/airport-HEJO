@@ -27,6 +27,50 @@ struct VaultApprovalTests {
         }
     }
 
+    private static let scope = #"{"agents":[{"profile":"atlas","display_name":"Atlas","managed":true,"head":true},{"profile":"worker","display_name":"Worker","managed":true,"head":false},{"profile":"other","display_name":"Other","managed":false,"head":false}]}"#
+
+    @Test func manageWithoutKeyOrCardRechecksScope() async throws {
+        let harness = await TerminalHarness.make { $0.plugin("GET", "/head/scope", .ok(Self.scope)) }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        let state = VaultApprovalState(signer: signer)
+        var opened: [String] = []
+        await state.refreshEmployees(client: client, head: "atlas")
+        #expect(state.employees.map(\.profile) == ["worker"])
+        for profile in ["other", "atlas", "worker"] {
+            await state.manage(profile, client: client, head: "atlas") { opened.append($0) }
+        }
+        #expect(opened == ["worker"])
+        for replacement in [
+            Self.scope.replacingOccurrences(of: "atlas", with: "newhead"),
+            Self.scope.replacingOccurrences(of: "other", with: "worker"),
+            Self.scope.replacingOccurrences(of: "other", with: " "),
+            Self.scope.replacingOccurrences(of: #""managed":true"#, with: #""managed":false"#)
+        ] {
+            harness.server.plugin("GET", "/head/scope", .ok(Self.scope))
+            await state.refreshEmployees(client: client, head: "atlas")
+            harness.server.plugin("GET", "/head/scope", .ok(replacement))
+            await state.manage("worker", client: client, head: "atlas") { opened.append($0) }
+            #expect(state.employees.isEmpty)
+            #expect(state.scopeNotice != nil)
+        }
+        harness.server.plugin("GET", "/head/scope", .ok(Self.scope))
+        await state.refreshEmployees(client: client, head: "atlas")
+        let before = harness.server.sent("GET", "/head/scope").count
+        let gate = harness.server.gate("GET", "/head/scope")
+        let task = Task {
+            await state.manage("worker", client: client, head: "atlas") { opened.append($0) }
+        }
+        #expect(await waitUntil { harness.server.sent("GET", "/head/scope").count > before })
+        task.cancel()
+        gate.open()
+        await task.value
+        #expect(opened == ["worker"])
+        #expect(await signer.calls.isEmpty)
+        #expect(!harness.server.requests.contains { $0.pluginPath == "/vault" || $0.pluginPath.hasSuffix("/respond") })
+    }
+
     @Test(arguments: ["approve", "deny"])
     func onlyExplicitConfirmationSendsSignedDecision(decision: String) async throws {
         let expires = Int(Date().timeIntervalSince1970) + 60
@@ -54,6 +98,14 @@ struct VaultApprovalTests {
         let item = try #require(state.items.first)
         state.select(item, .approve)
         state.cancel()
+        await state.confirm(client: client, head: "atlas")
+        harness.server.plugin("GET", "/head/scope", .ok(Self.scope))
+        await state.refreshEmployees(client: client, head: "atlas")
+        state.select(item, .approve)
+        var opened: [String] = []
+        await state.manage(item.profile, client: client, head: "atlas") { opened.append($0) }
+        #expect(opened == ["worker"])
+        #expect(state.selection == nil)
         await state.confirm(client: client, head: "atlas")
         state.select(item, decision == "approve" ? .approve : .deny)
         #expect(await signer.calls == ["read", "create"])

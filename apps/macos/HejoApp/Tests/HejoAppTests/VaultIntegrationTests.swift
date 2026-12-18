@@ -7,15 +7,29 @@ import Testing
 private actor VaultTransport: HTTPTransport {
     private(set) var actions: [String] = []
     private var unavailable = false
+    private var managed = true
+    func unmanage() { managed = false }
+    private(set) var waitingForRoster = false
     private let delayed: Bool
     nonisolated let release = AsyncStream<Void>.makeStream()
 
     init(delayed: Bool = false) { self.delayed = delayed }
 
     func disconnect() { unavailable = true }
+    func delayRoster() { waitingForRoster = true }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
+        if request.url?.lastPathComponent == "scope" {
+            return HTTPResponse(status: 200, body: Data("""
+                {"agents":[{"profile":"chief","display_name":"Chief","managed":true,"head":true},
+                           {"profile":"atlas","display_name":"Atlas","managed":\(managed),"head":false}]}
+                """.utf8))
+        }
         if request.url?.lastPathComponent == "agents" {
+            if waitingForRoster {
+                waitingForRoster = false
+                for await _ in release.stream {}
+            }
             if unavailable { throw URLError(.notConnectedToInternet) }
             return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas","role":null,"avatar_version":null}]}"#.utf8))
         }
@@ -45,6 +59,48 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func staleRosterCannotReopenPreviousEmployee() async {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: "chief")
+        await server.delayRoster()
+        model.requestSecurity(for: "atlas")
+        let first = Task { await model.loadAgents() }
+        for _ in 0..<200 where await server.waitingForRoster { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await !server.waitingForRoster)
+        model.requestSecurity(for: "removed")
+        server.release.continuation.finish()
+        await first.value
+        #expect(model.openingEmployee && model.profile == nil)
+        await model.loadAgents()
+        #expect(model.profile == nil && model.rosterError != nil && !model.openingEmployee)
+        #expect(await server.actions.isEmpty)
+    }
+
+    @Test func directManagementRequiresCurrentEmployeeAndNoAutomaticAction() async {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: "chief")
+        model.requestSecurity(for: "atlas")
+        #expect(model.profile == nil && model.openingEmployee)
+        await model.loadAgents()
+        #expect(model.profile == "atlas" && model.security && !model.openingEmployee)
+        await server.unmanage()
+        model.requestSecurity(for: "atlas")
+        await model.loadAgents()
+        #expect(model.profile == nil && model.rosterError?.contains("관리 범위") == true)
+        model.requestSecurity(for: "removed")
+        await model.loadAgents()
+        #expect(model.profile == nil && model.rosterError != nil)
+        await server.disconnect()
+        model.requestSecurity(for: "atlas")
+        await model.loadAgents()
+        #expect(model.profile == nil && model.agents.isEmpty)
+        #expect(await server.actions.isEmpty)
+    }
+
     @Test func expiryClearsSelectedRequestWithoutSendingDecision() async throws {
         struct TestSigner: VaultSigner {
             func currentKey() async throws -> VaultDeviceKey? {

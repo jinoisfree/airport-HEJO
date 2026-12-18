@@ -1,9 +1,55 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import {execFileSync, spawnSync} from "node:child_process";
+import {randomUUID} from "node:crypto";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test, {after, before} from "node:test";
+import {fileURLToPath} from "node:url";
 import {browser} from "../extension/browser.mjs";
 import {fixtureDevice} from "../flow/approval.mjs";
-import {fixtureBridge} from "./client.mjs";
+import {fixtureBridge as bridge} from "./client.mjs";
 import {frame, readFrame} from "./frame.mjs";
+
+const directory = mkdtempSync(join(tmpdir(), "hejo-fixture-"));
+const executable = join(directory, "mac");
+after(() => rmSync(directory, {recursive: true, force: true}));
+before(() => {
+  execFileSync("/usr/bin/swiftc", [
+    fileURLToPath(new URL("mac.swift", import.meta.url)), "-o", executable,
+    "-module-cache-path", join(directory, "cache"),
+  ], {env: {PATH: "/usr/bin:/bin", HOME: directory, HERMES_HOME: directory}});
+});
+const fixtureBridge = options => bridge(executable, options);
+
+test("Swift signs exactly 1024 bytes but rejects overflow and duplicate fields before signing", () => {
+  const issuedAt = Date.now();
+  const input = {
+    request: {id: randomUUID(), employee: "employee-a", session: "session-a"},
+    target: {
+      tabId: 1, windowId: 1, frameId: 0, documentId: "document-1",
+      origin: "https://example.com", url: "https://example.com/hejo-document-fixture",
+      nonce: randomUUID(), issuedAt, expiresAt: issuedAt + 30000,
+    },
+  };
+  function run(body, expected) {
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(body.length);
+    const result = spawnSync(executable, [], {
+      input: Buffer.concat([header, body]), env: {}, timeout: 5000,
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
+    assert.equal(result.status, expected);
+    assert.equal(result.stdout.length > 0, expected === 0);
+  }
+  const body = frame(input).subarray(4);
+  run(Buffer.from(body.toString().replace('"tabId":1', '"tabId":1,"tabId":1')), 1);
+  input.target.documentId += "0".repeat(1024 - body.length);
+  const full = frame(input).subarray(4);
+  assert.equal(full.length, 1024);
+  run(full, 0);
+  run(Buffer.from(full.toString().replace("document-1", "document-10")), 1);
+});
 
 test("one child approval writes only once in the selected document", async () => {
   const b = browser({authorize: fixtureBridge()});
@@ -25,6 +71,8 @@ for (const [reason, mutate] of Object.entries({
   "arbitrary field": (_, input) => frame({...input, value: "other"}),
   "script": (_, input) => frame({...input, target: {...input.target, script: "other"}}),
   "different signed tab": (_, input) => frame({...input, target: {...input.target, tabId: 2}}),
+  "different signed document": (_, input) =>
+    frame({...input, target: {...input.target, documentId: "document-99"}}),
 })) {
   test(reason + " cannot write", async () => {
     let sent = false;

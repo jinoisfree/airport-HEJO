@@ -28,14 +28,22 @@ struct VaultApprovalEntry: View {
                 Button {
                     showingLimits.toggle()
                 } label: {
-                    Label("직원 잠금 요청", systemImage: "lock.circle")
+                    Label("직원 금고 · 잠금 요청", systemImage: "lock.circle")
                         .foregroundStyle(palette.cardSubtle)
                 }
                 .accessibilityIdentifier("chat.vault.limits")
-                .accessibilityHint("승인 기기와 직원 잠금 요청을 확인합니다.")
+                .accessibilityHint("직원 금고를 직접 관리하거나 잠금 요청을 확인합니다.")
                 .popover(isPresented: $showingLimits) {
                     if let model, let client = model.pluginClient, let head = model.head?.profile {
-                        VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged).id(head)
+                        let generation = model.avatars.generation
+                        VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged) { profile in
+                            guard model.avatars.generation == generation, model.head?.profile == head,
+                                  model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
+                            showingLimits = false
+                            model.openEmployeeVault(profile)
+                        }
+                        .id(head)
+                        .id(generation)
                     } else {
                         Text("헤드 연결을 확인하세요.").padding()
                     }
@@ -58,12 +66,30 @@ private struct VaultApprovalPanel: View {
     let client: PluginClient
     let head: String
     let lockChanged: @MainActor (String) -> Void
+    let openEmployee: @MainActor (String) -> Void
     @Local private var state = VaultApprovalState()
     @Local private var operation: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                Text("직원 금고 직접 관리").font(.headline)
+                Text("별도 환경에서 보낸 요청은 확인할 수 없습니다. 요청 없이 직원의 보안 화면을 열어도 잠금이나 결제가 승인되지 않습니다.")
+                if !state.employees.isEmpty {
+                    Menu("직원 선택 후 보안 화면 열기") {
+                        ForEach(state.employees) { employee in
+                            Button("\(employee.displayName) · \(employee.profile)") { manage(employee.profile) }
+                        }
+                    }
+                    .accessibilityIdentifier("chat.vault.employee")
+                }
+                if let notice = state.scopeNotice {
+                    Text(notice)
+                    Button("직원 다시 조회") {
+                        operation = Task { await state.refreshEmployees(client: client, head: head) }
+                    }
+                }
+                Divider()
                 Text("직원 잠금 요청 · 헤드 \(head)").font(.headline)
                 HStack {
                     Button("기기와 요청 조회") {
@@ -110,6 +136,7 @@ private struct VaultApprovalPanel: View {
             .padding()
         }
         .frame(width: 340, height: 400)
+        .task { await state.refreshEmployees(client: client, head: head) }
         .task(id: state.items.map(\.expires).min()) {
             guard let deadline = state.items.map(\.expires).min() else { return }
             while !Task.isCancelled {
@@ -125,10 +152,20 @@ private struct VaultApprovalPanel: View {
         .onDisappear { operation?.cancel() }
     }
 
+    private func manage(_ profile: String) {
+        operation = Task {
+            await state.manage(profile, client: client, head: head, open: openEmployee)
+        }
+    }
+
     private func card(_ item: VaultChallenge, decision: VaultApprovalState.Decision?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("직원 \(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) 잠금").bold()
             Text("서버 \(item.server) · 요청 \(item.id)")
+            if state.employees.contains(where: { $0.profile == item.profile }) {
+                Button("이 직원 금고 직접 관리") { manage(item.profile) }
+                    .accessibilityHint("서명하거나 요청을 처리하지 않고 직원의 보안 화면을 엽니다.")
+            }
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let seconds = item.expires - Int(context.date.timeIntervalSince1970)
                 if seconds <= 0 {
