@@ -98,11 +98,79 @@ struct VaultApprovalTests {
         #expect(state.requestStatus.isEmpty)
     }
 
-    @Test(arguments: ["approve", "deny"])
-    func onlyExplicitConfirmationSendsSignedDecision(decision: String) async throws {
+    private static func lockRequest() -> String {
         let expires = Int(Date().timeIntervalSince1970) + 60
         let device = String(repeating: "a", count: 64)
-        let pending = #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
+        return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
+    }
+
+    @Test func pollingWithoutKeyDoesNotCreateOrSend() async throws {
+        let harness = await TerminalHarness.make()
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        let state = VaultApprovalState(signer: signer)
+        let task = Task { await state.pollPending(client: client, head: "atlas") }
+        #expect(await waitUntil { state.canCreate })
+        task.cancel()
+        await task.value
+        #expect(await signer.calls == ["read"])
+        #expect(harness.server.sent("POST", "/vault").isEmpty)
+    }
+
+    @Test func pollingReplacesCardsAndPreservesExplicitChoice() async throws {
+        let harness = await TerminalHarness.make {
+            $0.plugin("POST", "/vault", .ok(Self.lockRequest()))
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        let task = Task { await state.pollPending(client: client, head: "atlas", interval: .milliseconds(10)) }
+        defer { task.cancel() }
+        #expect(await waitUntil { harness.server.sent("POST", "/vault").count >= 2 })
+        #expect(state.items.map(\.id) == ["request"])
+        let item = try #require(state.items.first)
+        state.select(item, .approve)
+        harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
+        task.cancel()
+        await task.value
+        #expect(state.selection?.item == item)
+        state.cancel()
+        let restart = Task { await state.pollPending(client: client, head: "atlas") }
+        #expect(await waitUntil { state.registration == false })
+        restart.cancel()
+        await restart.value
+        #expect(state.items.isEmpty)
+        #expect(await signer.calls == ["create", "read"])
+        #expect(harness.server.sent("POST", "/vault").allSatisfy { $0.json["action"] == .string("approval.pending") })
+    }
+
+    @Test func cancelledPollingIgnoresDelayedReply() async throws {
+        let harness = await TerminalHarness.make {
+            $0.plugin("POST", "/vault", .ok(Self.lockRequest()))
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        let gate = harness.server.gate("POST", "/vault")
+        let task = Task { await state.pollPending(client: client, head: "atlas") }
+        #expect(await waitUntil { !harness.server.sent("POST", "/vault").isEmpty })
+        #expect(!state.busy)
+        task.cancel()
+        gate.open()
+        await task.value
+        #expect(state.registration == nil)
+        #expect(state.items.isEmpty)
+        #expect(harness.server.sent("POST", "/vault").count == 1)
+    }
+
+    @Test(arguments: ["approve", "deny"])
+    func onlyExplicitConfirmationSendsSignedDecision(decision: String) async throws {
+        let pending = Self.lockRequest()
         let harness = await TerminalHarness.make { server in
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {

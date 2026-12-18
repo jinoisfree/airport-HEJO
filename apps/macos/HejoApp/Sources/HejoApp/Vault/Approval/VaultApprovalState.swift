@@ -13,7 +13,11 @@ final class VaultApprovalState {
     private(set) var key: VaultDeviceKey?
     private(set) var items: [VaultChallenge] = []
     private(set) var selection: (item: VaultChallenge, decision: Decision)?
-    private(set) var busy = false
+    private(set) var busy = false {
+        didSet { if busy { backgroundRead?.cancel() } }
+    }
+    @ObservationIgnored private var backgroundRead: Task<Void, Never>?
+    @ObservationIgnored private var pollID: UUID?
     private(set) var canCreate = false
     private(set) var registration: Bool?
     var registered: Bool { registration == true }
@@ -25,6 +29,62 @@ final class VaultApprovalState {
 
     init(signer: any VaultSigner = VaultDeviceSigner()) {
         self.signer = signer
+    }
+
+    // 화면의 .task가 수명을 소유한다. 읽기 중에도 사용자가 즉시 수동 작업을 시작할 수 있다.
+    func pollPending(client: PluginClient, head: String, interval: Duration = .seconds(5)) async {
+        guard !Task.isCancelled else { return }
+        let id = UUID()
+        pollID = id
+        while !Task.isCancelled, pollID == id {
+            if !busy, selection == nil, backgroundRead == nil {
+                let read = Task { await self.readPending(client: client, head: head) }
+                backgroundRead = read
+                await withTaskCancellationHandler {
+                    await read.value
+                } onCancel: {
+                    read.cancel()
+                }
+                backgroundRead = nil
+            }
+            do { try await Task.sleep(for: interval) }
+            catch { return }
+        }
+    }
+
+    private func readPending(client: PluginClient, head: String) async {
+        guard !Task.isCancelled else { return }
+        if key == nil {
+            guard !canCreate else { return }
+            do {
+                let existing = try await signer.currentKey()
+                guard !Task.isCancelled else { return }
+                key = existing
+                guard existing != nil else {
+                    missingKey()
+                    return
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                status = "승인 키를 사용할 수 없습니다. Secure Enclave와 키체인을 확인하세요."
+                return
+            }
+        }
+        guard let key else { return }
+        do {
+            try await load(client, head, key)
+        } catch {
+            guard !Task.isCancelled else { return }
+            items = []
+            requestStatus = [:]
+            registration = nil
+            status = "대기 요청을 다시 조회하지 못했습니다."
+        }
+    }
+
+    private func missingKey() {
+        canCreate = true
+        status = "승인 키가 없습니다. 키를 만들면 이 Mac의 Secure Enclave와 키체인에 보관합니다."
     }
 
     // 직접 관리는 승인 키를 읽지 않는다. 메뉴와 카드 모두 열기 직전에 관리 범위를 다시 확인한다.
@@ -77,8 +137,7 @@ final class VaultApprovalState {
             key = create ? try await signer.createKey() : try await signer.currentKey()
             try Task.checkCancellation()
             guard let key else {
-                canCreate = true
-                status = "승인 키가 없습니다. 키를 만들면 이 Mac의 Secure Enclave와 키체인에 보관합니다."
+                missingKey()
                 return
             }
             try await load(client, head, key)
@@ -89,11 +148,12 @@ final class VaultApprovalState {
     }
 
     private func load(_ client: PluginClient, _ head: String, _ key: VaultDeviceKey) async throws {
-        registration = nil
         let pending = try await client.vaultPending(head: head, device: key.fingerprint)
         try Task.checkCancellation()
         registration = pending.registered
+        requestStatus = [:]
         guard pending.registered else {
+            items = []
             status = "미등록 또는 폐기된 기기입니다."
             return
         }
@@ -117,6 +177,7 @@ final class VaultApprovalState {
 
     func select(_ item: VaultChallenge, _ decision: Decision) {
         guard !busy, items.contains(item) else { return }
+        backgroundRead?.cancel()
         selection = (item, decision)
     }
 
@@ -175,6 +236,7 @@ final class VaultApprovalState {
         }
         if decision == .approve { lockChanged(item.profile, false) }
         guard !Task.isCancelled else { return }
+        registration = nil
         do {
             try await load(client, head, key)
         } catch {

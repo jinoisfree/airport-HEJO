@@ -52,7 +52,8 @@ def install_observer(profiles):
         require(tool.resolve(strict=True) == tool and tool.stat().st_nlink == 1, "임시 도구 사본")
         source = tool.read_text()
         require(source.count(entry) == 1, "도구 등록 지점")
-        if home != profiles.parent:
+        # 한 직원은 요청 전용, 다른 직원은 개발 도구를 포함한 전체 설치본을 사용한다.
+        if home == profiles / "alpha":
             plugin = home / "plugins/hejo_app"
             shutil.rmtree(plugin)
             plugin.mkdir()
@@ -99,6 +100,15 @@ def _binding(snapshot, receipt, timeline, manager):
     return all(checks.values()), " ".join(f"{key}={value}" for key, value in checks.items())
 
 
+def _request_enabled(result):
+    name = "hejo_vault_request"
+    rows = result.get("toolsets") if isinstance(result, dict) else None
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "직원 도구 목록")
+    matches = [row for row in rows if row.get("name") == name]
+    return (len(matches) == 1 and matches[0].get("enabled") is True
+            and matches[0].get("tools") == [name])
+
+
 def _turn(ws, manager, markers, *, profile, directory):
     deadline = time.monotonic() + 90
     events = []
@@ -112,7 +122,7 @@ def _turn(ws, manager, markers, *, profile, directory):
         nonlocal finished
         ws.send(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=rid)))
         reply = None
-        while reply is None or (session and not finished):
+        while reply is None or (method == "prompt.submit" and not finished):
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
             require(not any(marker in encoded for marker in markers), "금고 응답 노출")
@@ -142,6 +152,9 @@ def _turn(ws, manager, markers, *, profile, directory):
                    client={"name": "hejo"})
     session = snapshot["session_id"]
     require(isinstance(session, str) and session.strip(), "금고 요청 세션 생성")
+    if not _request_enabled(rpc(10004, "tools.list", session_id=session)):
+        print(f"BLOCKED Vault route {profile} 요청 도구 미확인, 설정 확인·재시작 후 재검사 필요", flush=True)
+        return None
     if directory:
         digest = hashlib.sha256(session.encode()).hexdigest()
         (directory / "expected").write_text(f"{profile} {digest}")
@@ -233,8 +246,10 @@ def probe_route(sockets, canary, profiles=None):
     intents = set()
     directory = profiles.parent / "route" if profiles else None
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        session, events, generation, submission, replay, (anchored, fields) = _turn(
-            sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory)
+        turn = _turn(sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory)
+        if turn is None:
+            continue
+        session, events, generation, submission, replay, (anchored, fields) = turn
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
         identity, bound, outcome = _evidence(events, manager, seen)
@@ -247,10 +262,11 @@ def probe_route(sockets, canary, profiles=None):
             if independent and outcome == "intent" and anchored and replay == "matched":
                 intents.add(_intent(events[1]["payload"]["result"]))
         print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome} "
-              f"generation={generation} submission={submission} replay={replay} {fields}{context}",
+              f"generation={generation} submission={submission} replay={replay} {fields}{context} "
+              f"staff={profile} tools.list=True restartRequired=False",
               flush=True)
     if len(intents) == 2:
-        print("PASS Vault route 직원별 요청 의사와 현재 턴 일치, 재생은 같은 요청", flush=True)
+        print("PASS Vault route 두 직원 요청 도구 활성화 확인, 직원별 요청 의사와 현재 턴 일치, 재생은 같은 요청", flush=True)
         return True
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)

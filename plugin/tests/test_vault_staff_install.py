@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,3 +157,141 @@ def test_interrupted_removal_restores_plugin(home, monkeypatch):
     with pytest.raises(StaffInstallError):
         uninstall_staff(home)
     assert inspect_staff(home) == "installed"
+
+
+@pytest.fixture
+def studio(home):
+    target = home / "plugins/hejo_app"
+    target.mkdir(parents=True)
+    commit = "c42d76ec09b9c416d2164aeaeae6698808a81cd4"
+    (target / ".installed-commit").write_text(commit + "\n")
+    for name in ("plugin.yaml", "__init__.py"):
+        (target / name).write_bytes(subprocess.check_output(
+            ["git", "show", f"{commit}:plugin/{name}"], cwd=Path(__file__).resolve().parents[2]))
+    (target / "hejo_app").mkdir()
+    (target / "hejo_app/studio.py").write_text("# original")
+    config = home / "config.yaml"
+    data = json.loads(config.read_text())
+    data["plugins"]["enabled"].append("hejo_app")
+    data["toolsets"].extend(["hejo_studio", "hejo_vault_request"])
+    config.write_text(json.dumps(data))
+    return target
+
+
+def _snapshot(home):
+    return {p.relative_to(home): (p.read_bytes(), p.stat().st_mode)
+            for p in home.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+
+
+def test_studio_keeps_registration_and_restores_originals(home, studio, monkeypatch):
+    before = _snapshot(home)
+    assert inspect_staff(home) == "ready"
+    assert not uninstall_staff(home)
+    assert _snapshot(home) == before
+    assert install_staff(home)
+    assert inspect_staff(home) == "installed"
+    assert not install_staff(home)
+    names = []
+    spec = importlib.util.spec_from_file_location("studio_fixture", studio / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    monkeypatch.setitem(sys.modules, "studio_fixture.hejo_app.adapter", SimpleNamespace(studio_home_profile=None))
+    monkeypatch.setitem(sys.modules, "studio_fixture.hejo_app.studio", SimpleNamespace(
+        TOOL_SCHEMA={"name": "hejo_studio"}, make_handler=lambda *args: None))
+    spec.loader.exec_module(module)
+    module.register(SimpleNamespace(profile_name="alpha", register_tool=lambda **kw: names.append(kw["name"]),
+                                    register_skill=lambda *args, **kwargs: None))
+    sys.modules.pop("studio_fixture.vault_request_tool")
+    assert names == ["hejo_studio", "hejo_vault_request"]
+    assert yaml.safe_load((studio / "plugin.yaml").read_text())["provides_tools"] == names
+    assert json.loads((home / "config.yaml").read_text())["platform_toolsets"]["cli"] == ["web", "hejo_vault_request"]
+    assert uninstall_staff(home)
+    assert inspect_staff(home) == "ready"
+    assert _snapshot(home) == before
+
+
+@pytest.mark.parametrize("name", [".installed-commit", "plugin.yaml", "__init__.py", "vault_request_tool.py"])
+@pytest.mark.parametrize("installed", [False, True])
+def test_studio_unknown_or_modified_is_blocked(home, studio, name, installed):
+    if installed:
+        install_staff(home)
+    with (studio / name).open("ab") as stream:
+        stream.write(b"# changed")
+    before = _snapshot(home)
+    for action in (inspect_staff, install_staff, uninstall_staff):
+        with pytest.raises(StaffInstallError):
+            action(home)
+    assert _snapshot(home) == before
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_studio_partial_update_is_rolled_back(home, studio, monkeypatch, remove):
+    import os
+
+    if remove:
+        install_staff(home)
+    before = _snapshot(home)
+    replace = os.replace
+
+    def fail_manifest(src, dest):
+        if dest == studio / "plugin.yaml":
+            raise OSError
+        replace(src, dest)
+
+    monkeypatch.setattr(os, "replace", fail_manifest)
+    with pytest.raises(StaffInstallError):
+        (uninstall_staff if remove else install_staff)(home)
+    assert _snapshot(home) == before
+
+
+@pytest.fixture
+def current(home, monkeypatch):
+    root = home.parent.parent / "plugin"
+    target = home / "plugins/hejo_app"
+    for folder in (root, target):
+        (folder / "hejo_app/head").mkdir(parents=True)
+        (folder / ".installed-commit").write_text("a" * 40 + "\n")
+        for name in ("plugin.yaml", "__init__.py", "hejo_app/head/vault_request_tool.py"):
+            (folder / name).write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+    monkeypatch.setattr("hejo_app.vault_staff_install._SOURCE", root)
+    config = home / "config.yaml"
+    data = json.loads(config.read_text())
+    data["plugins"]["enabled"].append("hejo_app")
+    data["platform_toolsets"]["cli"].extend(["hejo_studio", "hejo_devroom"])
+    config.write_text(json.dumps(data))
+    return target
+
+
+def test_full_install_only_owns_tool_settings(home, current):
+    before = _snapshot(home)
+    assert inspect_staff(home) == "ready"
+    assert install_staff(home)
+    assert inspect_staff(home) == "installed"
+    assert not install_staff(home)
+    assert json.loads((home / "config.yaml").read_text())["platform_toolsets"]["cli"] == [
+        "web", "hejo_studio", "hejo_devroom", "hejo_vault_request"]
+    assert (current / ".vault-staff-v1").read_bytes() == b"cli,toolsets\n"
+    assert uninstall_staff(home)
+    assert not uninstall_staff(home)
+    assert _snapshot(home) == before
+
+
+@pytest.mark.parametrize("name", [".installed-commit", "plugin.yaml", "__init__.py",
+                                  "hejo_app/head/vault_request_tool.py", ".vault-staff-v1"])
+def test_full_install_rejects_modified_files(home, current, name):
+    install_staff(home)
+    (current / name).write_text("b" * 40 + "\n")
+    before = _snapshot(home)
+    for action in (inspect_staff, install_staff, uninstall_staff):
+        with pytest.raises(StaffInstallError):
+            action(home)
+    assert _snapshot(home) == before
+
+
+def test_full_install_rejects_linked_package(home, current):
+    package = current / "hejo_app"
+    package.rename(home / "external")
+    package.symlink_to(home / "external")
+    with pytest.raises(StaffInstallError):
+        install_staff(home)
+    assert not (current / ".vault-staff-v1").exists()

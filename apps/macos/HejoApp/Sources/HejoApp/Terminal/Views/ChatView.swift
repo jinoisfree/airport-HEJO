@@ -19,6 +19,8 @@ struct ChatView: View {
                 ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
                 if model.isHeadSelected, !model.isHeadSpaceReadOnly {
                     VaultApprovalEntry(model: model)
+                        .id(model.head?.profile)
+                        .id(model.avatars.generation)
                 }
                 MessageList(model: model, topic: topic)
                     .environment(\.agentPhotoClient, model.pluginClient)

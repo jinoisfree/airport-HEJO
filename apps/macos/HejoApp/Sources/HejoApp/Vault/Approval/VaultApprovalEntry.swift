@@ -5,6 +5,8 @@ struct VaultApprovalEntry: View {
     private let model: TerminalModel?
     let openVault: @MainActor () -> Void
     @Local private var showingLimits = false
+    @Local private var state = VaultApprovalState()
+    @Local private var registering = false
     @Environment(\.palette) private var palette
 
     init(model: TerminalModel) {
@@ -34,7 +36,10 @@ struct VaultApprovalEntry: View {
                 .accessibilityIdentifier("chat.vault.limits")
                 .accessibilityHint("직원 금고를 직접 관리하거나 잠금 요청을 확인합니다.")
                 // 터미널과 본인 인증 창으로 전환해도 입력과 서명 작업을 유지한다.
-                .sheet(isPresented: $showingLimits) {
+                .sheet(isPresented: $showingLimits, onDismiss: {
+                    registering = false
+                    state.cancel()
+                }) {
                     VStack(spacing: 0) {
                         HStack {
                             Text("직원 금고 · 잠금 요청").font(.headline)
@@ -46,7 +51,8 @@ struct VaultApprovalEntry: View {
                         Divider()
                         if let model, let client = model.pluginClient, let head = model.head?.profile {
                             let generation = model.avatars.generation
-                            VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged) { profile in
+                            VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged,
+                                               state: state, registering: $registering) { profile in
                                 guard model.avatars.generation == generation, model.head?.profile == head,
                                       model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
                                 showingLimits = false
@@ -61,6 +67,24 @@ struct VaultApprovalEntry: View {
                     .frame(width: 500)
                 }
             }
+            if let item = state.items.first, !showingLimits {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let seconds = item.expires - Int(context.date.timeIntervalSince1970)
+                    if seconds > 0 {
+                        HStack {
+                            Label("\(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) 잠금 요청",
+                                  systemImage: "lock.shield").bold()
+                            Text("\(seconds)초").monospacedDigit()
+                            Spacer()
+                            Button("요청 확인 (\(state.items.count))") { showingLimits = true }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("chat.vault.pending")
+                        }
+                        .padding(8)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
             Text("비밀번호와 카드 정보는 채팅에 쓰지 말고 금고 창에서만 입력하세요.")
                 .foregroundStyle(palette.cardSubtle)
         }
@@ -71,6 +95,11 @@ struct VaultApprovalEntry: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.bottom, 6)
+        .task(id: registering) {
+            guard !registering, let model, model.isHeadSelected, !model.isHeadSpaceReadOnly,
+                  let client = model.pluginClient, let head = model.head?.profile else { return }
+            await state.pollPending(client: client, head: head)
+        }
     }
 }
 
@@ -78,13 +107,21 @@ private struct VaultApprovalPanel: View {
     let client: PluginClient
     let head: String
     let lockChanged: @MainActor (String, Bool) -> Void
+    let state: VaultApprovalState
+    @Binding var registering: Bool
     let openEmployee: @MainActor (String) -> Void
-    @Local private var state = VaultApprovalState()
     @Local private var operation: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if !state.busy {
+                    if let selection = state.selection {
+                        card(selection.item, decision: selection.decision)
+                    } else {
+                        ForEach(state.items) { item in card(item, decision: nil) }
+                    }
+                }
                 Text("직원 금고 직접 관리").font(.headline)
                 Text("직접 잠그려면 직원을 선택하고 보안 화면에서 해당 관리자의 ‘잠그기’를 확인하세요. 화면을 열어도 잠금이나 결제가 실행되지 않습니다.")
                     .foregroundStyle(.secondary)
@@ -104,7 +141,7 @@ private struct VaultApprovalPanel: View {
                 }
                 Divider()
                 Text("직원 잠금 요청 · 헤드 \(head)").font(.headline)
-                Text("직원 대화에서 “Bitwarden 잠금을 요청해 줘”처럼 말한 뒤 여기서 요청을 조회하세요. 요청은 최대 60초 동안 유효합니다.")
+                Text("헤드 대화에서 새 잠금 요청을 자동으로 확인합니다. 요청은 최대 60초 동안 유효합니다.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("기기와 요청 조회") {
@@ -121,11 +158,6 @@ private struct VaultApprovalPanel: View {
                 } else {
                     if let outcome = state.outcome { Text(outcome).bold() }
                     Text(state.status)
-                    if let selection = state.selection {
-                        card(selection.item, decision: selection.decision)
-                    } else {
-                        ForEach(state.items) { item in card(item, decision: nil) }
-                    }
                     if !state.requestStatus.isEmpty {
                         DisclosureGroup("직원별 요청 전달 상태") {
                             ForEach(state.employees) { employee in
@@ -136,7 +168,7 @@ private struct VaultApprovalPanel: View {
                         }
                     }
                     if let key = state.key {
-                        DisclosureGroup("기기 등록 정보") {
+                        DisclosureGroup("기기 등록 정보", isExpanded: $registering) {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("서버 소유자가 별도 로컬 절차에서 공개키 지문을 대조한 후 등록하거나 폐기합니다.")
                                 Text("지문을 이 Mac과 분리해 보관하세요. 분실하면 서버 소유자에게 즉시 폐기를 요청하세요. 기기를 교체한 뒤에는 직원이 새 잠금 요청을 보내야 합니다.")

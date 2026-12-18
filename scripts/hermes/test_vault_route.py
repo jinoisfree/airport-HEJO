@@ -18,7 +18,7 @@ import compat_vault_route as route
 
 
 def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture",
-           status="complete", context=None, replay_session=None):
+           status="complete", context=None, replay_session=None, toolsets=None):
     def event(kind, **payload):
         return dict(method="event", params=dict(type=kind, session_id=events_session or session,
                                                 payload=payload))
@@ -43,6 +43,10 @@ def stream(session, manager, *, events_session=None, result='{"ok":false}', call
             params.update(seq=seq, replay_epoch="private-epoch")
             pair.append(dict(params, session_id=replay_session))
         frames.append(dict(id=10003, result=dict(events=pair)))
+    if toolsets is None:
+        toolsets = [dict(name="hejo_vault_request", enabled=True, tools=["hejo_vault_request"],
+                         description="private-description", tool_count=1)]
+    frames.insert(1, dict(id=10004, result=dict(toolsets=toolsets)))
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -52,13 +56,13 @@ def staff_stream(session, manager, request, *, replay=None):
     ws = stream(session, manager, replay_session=replay or session, result=result)
     frames = [json.loads(frame) for frame in ws.recv.side_effect]
     frames[0]["result"].update(stored_session_id=session, execution_generation=0)
-    frames[2]["result"].update(admission_id="private-admission", execution_generation=None)
-    frames.insert(1, dict(method="event", params=dict(type="message.start", session_id=session, payload={})))
-    frames[4]["params"]["payload"]["args"] = dict(manager=manager)
-    for seq, index in enumerate((1, 2, 4, 5), 3):
+    frames[3]["result"].update(admission_id="private-admission", execution_generation=None)
+    frames.insert(2, dict(method="event", params=dict(type="message.start", session_id=session, payload={})))
+    frames[5]["params"]["payload"]["args"] = dict(manager=manager)
+    for seq, index in enumerate((2, 3, 5, 6), 3):
         frames[index]["params"].update(seq=seq, replay_epoch="private-epoch", execution_generation=1,
                                        admission_id="private-admission")
-    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (2, 4)]
+    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (3, 5)]
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -88,6 +92,8 @@ class VaultRouteTests(unittest.TestCase):
 
         def invoke(profile, session, manager):
             tool = profiles / profile / "plugins/hejo_app/vault_request_tool.py"
+            if profile == "beta":
+                tool = profiles / profile / relative
             make = runpy.run_path(str(tool))["make_handler"]
             ctx = SimpleNamespace(profile_name=profile)
             handler = make(ctx, lambda: profile, None)
@@ -149,16 +155,16 @@ class VaultRouteTests(unittest.TestCase):
                     self.assertNotIn("private-", self.output.getvalue())
 
     def test_no_anchor_on_stale_or_missing_public_fields(self):
-        for index, field, value in ((1, "admission_id", "old"), (2, "execution_generation", True),
-                                    (4, "seq", 4), (4, "replay_epoch", "old"),
-                                    (4, "admission_id", None), (5, "execution_generation", 2),
-                                    (4, "payload", {})):
+        for index, field, value in ((2, "admission_id", "old"), (3, "execution_generation", True),
+                                    (5, "seq", 4), (5, "replay_epoch", "old"),
+                                    (5, "admission_id", None), (6, "execution_generation", 2),
+                                    (5, "payload", {})):
             ws = staff_stream("first", "onepassword", "a" * 64)
             frames = [json.loads(frame) for frame in ws.recv.side_effect]
             frames[index]["params"][field] = value
             timeline = [frame["params"] for frame in frames if "params" in frame]
             with self.subTest(index=index, field=field):
-                self.assertFalse(route._binding(frames[0]["result"], frames[3]["result"], timeline, "onepassword")[0])
+                self.assertFalse(route._binding(frames[0]["result"], frames[4]["result"], timeline, "onepassword")[0])
 
     def test_detached_acceptance_fails_compatibility(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -178,11 +184,28 @@ class VaultRouteTests(unittest.TestCase):
         self.assertNotIn("call_route_fixture", report)
         for name, session, marker in (("alpha", "private-first", "[[vault-onepassword]]"),
                                       ("beta", "private-second", "[[vault-bitwarden]]")):
-            create, submit = (json.loads(c.args[0]) for c in self.sockets[name].send.call_args_list)
+            create, listing, submit = (json.loads(c.args[0]) for c in self.sockets[name].send.call_args_list)
             self.assertEqual(create["method"], "session.create")
+            self.assertEqual(listing["method"], "tools.list")
+            self.assertEqual(listing["params"], {"session_id": session})
+            self.assertIn(f"staff={name} tools.list=True restartRequired=False", report)
             self.assertEqual(submit["method"], "prompt.submit")
             self.assertEqual(submit["params"]["session_id"], session)
             self.assertEqual(submit["params"]["text"], marker)
+
+    def test_missing_or_disabled_request_tool_blocks_only_that_staff_prompt(self):
+        row = dict(name="hejo_vault_request", enabled=True, tools=["hejo_vault_request"])
+        for rows in ([], [dict(row, enabled=False)], [dict(row, enabled=1)], [row, row],
+                     [dict(row, tools=["private-other"])], [dict(row, name="private-other")]):
+            with self.subTest(rows=rows):
+                sockets = {"alpha": stream("first", "onepassword", toolsets=rows),
+                           "beta": stream("second", "bitwarden")}
+                self.assertFalse(route.probe_route(sockets, "canary"))
+                self.assertEqual([json.loads(c.args[0])["method"] for c in sockets["alpha"].send.call_args_list],
+                                 ["session.create", "tools.list"])
+                self.assertEqual(sockets["beta"].send.call_count, 3)
+                self.assertIn("alpha 요청 도구 미확인", self.output.getvalue())
+                self.assertNotIn("private-", self.output.getvalue())
 
     def test_replay_self_report_and_duplicate_acceptance(self):
         self.sockets["alpha"] = stream("first", "onepassword", call="duplicate", result={"ok": True})
@@ -219,9 +242,9 @@ class VaultRouteTests(unittest.TestCase):
                    "beta": stream("second", "bitwarden", replay_session="first")}
         self.assertFalse(route.probe_route(sockets, "canary"))
         for ws, session in zip(sockets.values(), ("first", "second")):
-            create, submit, replay = (json.loads(c.args[0]) for c in ws.send.call_args_list)
-            self.assertEqual([create["method"], submit["method"], replay["method"]],
-                             ["session.create", "prompt.submit", "session.events.since"])
+            create, listing, submit, replay = (json.loads(c.args[0]) for c in ws.send.call_args_list)
+            self.assertEqual([create["method"], listing["method"], submit["method"], replay["method"]],
+                             ["session.create", "tools.list", "prompt.submit", "session.events.since"])
             self.assertEqual(replay["params"], dict(session_id=session, last_sequence=2,
                                                     replay_epoch="private-epoch"))
         report = self.output.getvalue()

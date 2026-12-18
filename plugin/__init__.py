@@ -122,6 +122,16 @@ def register(ctx) -> None:
         from .hejo_app.adapter import studio_home_profile
         from .hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, make_handler as vault_handler
 
+        location = Path(__file__).resolve().parent
+        if location.parents[2].name == "profiles" and location.parent.name == "plugins":
+            from .hejo_app.head.vault_request_tool import register_staff
+            from .hejo_app.hermes_gateway import profile_home
+
+            if (ctx.profile_name == location.parents[1].name
+                    and location == profile_home(ctx.profile_name).resolve(strict=True) / "plugins" / "hejo_app"):
+                register_staff(ctx)
+            return
+
         def request_lock(profile, session, manager):
             runtime = sys.modules.get("hejo_app.runtime")
             expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"

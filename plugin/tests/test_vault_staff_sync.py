@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -71,6 +72,45 @@ async def test_off_pilot_and_expansion(team):
         assert expanded.status() == {"nova": "installed"}
         assert (team.homes["mira"] / "plugins/hejo_app").is_dir()
         assert team.writes == ["nova", "mira"]
+
+
+@async_test
+async def test_new_hire_after_full_install_failure_and_revocation(team, monkeypatch):
+    source = team.root / "plugin"
+    target = team.homes["mira"] / "plugins/hejo_app"
+    for folder in (source, target):
+        (folder / "hejo_app/head").mkdir(parents=True)
+        (folder / ".installed-commit").write_text("a" * 40 + "\n")
+        for name in ("plugin.yaml", "__init__.py", "hejo_app/head/vault_request_tool.py"):
+            (folder / name).write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+    monkeypatch.setattr("hejo_app.vault_staff_install._SOURCE", source)
+    config = team.homes["mira"] / "config.yaml"
+    config.write_text('{"plugins":{"enabled":["hejo_app"]},"toolsets":["hejo_studio"]}')
+    async with make_env(team.root, fake=team.fake) as env:
+        service = configure(env)
+        sync = VaultStaffSync(service, all_managed=True)
+        await sync.reconcile()
+        assert sync.allowed("mira") and sync.allowed("nova")
+        assert json.loads(config.read_text())["toolsets"] == ["hejo_studio", "hejo_vault_request"]
+
+        (target / ".installed-commit").write_text("b" * 40 + "\n")
+        assert not sync.allowed("mira")
+        team.fake.add_profile("luna", "luna")
+        home = team.root / "profiles/luna"
+        home.mkdir()
+        (home / "config.yaml").write_text('{"toolsets":["terminal"]}')
+        team.writes.clear()
+        await sync.reconcile()
+        assert sync.status() == {"mira": "blocked", "nova": "installed", "luna": "installed"}
+        assert sync.allowed("luna") and sync.allowed("nova")
+        assert (home / "plugins/hejo_app/vault_request_tool.py").is_file()
+
+        service.head.scope.set_managed("luna", False)
+        assert not sync.allowed("luna")
+        await sync.reconcile()
+        assert sync.status() == {"mira": "blocked", "nova": "installed"}
+        assert not sync.allowed("luna")
+        assert team.writes == ["luna"]
 
 
 @async_test
