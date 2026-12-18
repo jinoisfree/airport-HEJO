@@ -242,6 +242,43 @@ struct AgentConfigTests {
         #expect(request.method == "PUT" && request.path == base + "/agents/atlas/toolsets/image_gen")
         #expect(request.bodyJSON == .object(["enabled": .bool(true)]))
         #expect(toolset == AgentToolset(name: "image_gen", configured: false, enabled: true))
+        #expect(toolset.description == "")
+    }
+
+    @Test("setToolset: 응답의 description(한국어 설명)을 읽는다")
+    func toolsetDescription() async throws {
+        let body = "{\"name\": \"web\", \"enabled\": true, \"configured\": true, \"description\": \"웹 검색과 페이지 읽기\"}"
+        let (plugin, _) = client(.json(200, body))
+        let toolset = try await plugin.setToolset(profile: "atlas", name: "web", enabled: true)
+        #expect(toolset == AgentToolset(name: "web", configured: true, enabled: true, description: "웹 검색과 페이지 읽기"))
+    }
+
+    @Test("툴셋 행 description: 있으면 그대로, 옛 서버처럼 빠지면 \"\", 다시 인코드하면 키가 나온다")
+    func toolsetDescriptionDecoding() throws {
+        let withDescription = """
+        {"profile": "atlas", "model": null, "reasoning": null, "approvals": {"mode": "smart", "timeout": 60},
+         "toolsets": [{"name": "web", "enabled": true, "configured": true, "description": "웹 검색과 페이지 읽기"},
+                      {"name": "spotify", "enabled": false, "configured": false, "description": ""}],
+         "skills": []}
+        """
+        let config = try JSONDecoder().decode(AgentConfig.self, from: Data(withDescription.utf8))
+        #expect(config.toolsets.map(\.description) == ["웹 검색과 페이지 읽기", ""])
+
+        let old = try JSONDecoder().decode(AgentConfig.self, from: Data(configJSON.utf8))
+        #expect(old.toolsets.map(\.description) == ["", ""])
+
+        let info = try JSONDecoder().decode(AgentInfo.self, from: Data("""
+        {"profile":"atlas","display_name":"Atlas","role":null,
+         "toolsets":[{"name":"web","configured":true,"enabled":true,"description":"웹 검색"},
+                     {"name":"github","configured":false,"enabled":false}],
+         "skills":[]}
+        """.utf8))
+        #expect(info.toolsets.map(\.description) == ["웹 검색", ""])
+
+        let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(config.toolsets[0]))
+        #expect(encoded == .object([
+            "name": .string("web"), "enabled": .bool(true), "configured": .bool(true), "description": .string("웹 검색과 페이지 읽기"),
+        ]))
     }
 
     @Test("setSkill: PUT /agents/{profile}/skills/{name} 본문 {enabled}, 응답 {name, enabled}")

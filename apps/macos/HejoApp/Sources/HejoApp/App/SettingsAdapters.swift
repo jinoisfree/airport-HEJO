@@ -211,7 +211,7 @@ struct PluginSettingsAPI: SettingsServerAPI {
             reasoning: config.reasoning,
             approvals: SettingsApprovalValues(
                 mode: SettingsApprovalMode(rawValue: config.approvals.mode.rawValue) ?? .smart, timeout: config.approvals.timeout),
-            toolsets: config.toolsets.map { ToolsetState(name: $0.name, enabled: $0.enabled, configured: $0.configured) },
+            toolsets: config.toolsets.map { ToolsetState(name: $0.name, enabled: $0.enabled, configured: $0.configured, description: $0.description) },
             skills: config.skills.map { SkillState(name: $0.name, enabled: $0.enabled) },
             formatGuide: config.formatGuide, formatGuideSet: config.formatGuideSet)
     }

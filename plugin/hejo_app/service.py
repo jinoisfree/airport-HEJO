@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable
 import logging
 
 from . import attachments as attachments_mod, errors, format_guide, pages, routing, settings as settings_mod, status, topic_title, workspace as workspace_mod
-from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template
+from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template, toolset_guide
 from .finance_store import state_for
 from .announce import Announcer
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
@@ -1347,7 +1347,10 @@ class Service:
         return {
             "profile": profile,
             **self._identity(info),
-            "toolsets": [{"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled)} for t in toolsets],
+            "toolsets": [
+                {"name": t.name, "configured": bool(t.configured), "enabled": bool(t.enabled), "description": toolset_guide.describe(t.name)}
+                for t in toolsets
+            ],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
         }
 
@@ -1403,7 +1406,10 @@ class Service:
             "model": {"provider": config.model.provider, "id": config.model.id} if config.model else None,
             "reasoning": config.reasoning,
             "approvals": {"mode": config.approvals_mode, "timeout": config.approvals_timeout},
-            "toolsets": [{"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured)} for t in toolsets],
+            "toolsets": [
+                {"name": t.name, "enabled": bool(t.enabled), "configured": bool(t.configured), "description": toolset_guide.describe(t.name)}
+                for t in toolsets
+            ],
             "skills": [{"name": s.name, "enabled": bool(s.enabled)} for s in skills],
             "format_guide": format_guide.effective(self.store, profile),
             "format_guide_set": format_guide.get_for_profile(self.store, profile) is not None,
@@ -1515,7 +1521,10 @@ class Service:
         after = next((t for t in await self._hermes(self.admin.list_toolsets, profile) if t.name == name), None)
         if after is None:  # 바꾸는 사이에 사라졌다
             raise errors.hermes_error("바꾼 뒤 툴셋 상태를 읽지 못했습니다.")
-        return {"name": after.name, "enabled": bool(after.enabled), "configured": bool(after.configured)}
+        return {
+            "name": after.name, "enabled": bool(after.enabled), "configured": bool(after.configured),
+            "description": toolset_guide.describe(after.name),
+        }
 
     async def put_agent_skill(self, profile: str, name: str, body: Any) -> dict[str, Any]:
         enabled = self._parse_enabled(body)

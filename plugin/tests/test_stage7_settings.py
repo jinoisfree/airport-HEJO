@@ -90,7 +90,7 @@ async def test_config_get_reads_everything_from_hermes_and_defaults_are_smart_30
         assert data["profile"] == "atlas" and data["reasoning"] is None
         assert data["model"] == {"provider": "example-provider", "id": "model-example-1"}
         assert data["approvals"] == {"mode": "smart", "timeout": 300}
-        assert all(set(t) == {"name", "enabled", "configured"} for t in data["toolsets"]) and data["toolsets"]
+        assert all(set(t) == {"name", "enabled", "configured", "description"} for t in data["toolsets"]) and data["toolsets"]
         assert all(set(s) == {"name", "enabled"} for s in data["skills"]) and data["skills"]
         assert {t["name"]: t["configured"] for t in data["toolsets"]}["code_execution"] is False
         env.fake.profile_config["atlas"] = {"agent": {"reasoning_effort": "high"}, "approvals": {"mode": "off", "timeout": 42}}
@@ -360,7 +360,7 @@ async def test_config_put_errors_for_profile_and_hermes(hermes_home):
 async def test_toolset_toggle_goes_to_hermes_and_returns_the_value_read_back(hermes_home):
     async with make_env(hermes_home) as env:
         on = await env.ok(await env.put("/agents/mira/toolsets/web", {"enabled": True}))
-        assert on == {"name": "web", "enabled": True, "configured": True}
+        assert on == {"name": "web", "enabled": True, "configured": True, "description": "웹 검색과 웹페이지 본문 가져오기"}
         assert env.fake.calls_of("set_toolset") == [{"profile": "mira", "name": "web", "enabled": True}]
         off = await env.ok(await env.put("/agents/mira/toolsets/web", {"enabled": False}))
         assert off["enabled"] is False
@@ -373,7 +373,10 @@ async def test_toolset_toggle_goes_to_hermes_and_returns_the_value_read_back(her
 async def test_unconfigured_toolsets_can_be_enabled_and_report_configured_false(hermes_home):
     async with make_env(hermes_home) as env:
         data = await env.ok(await env.put("/agents/mira/toolsets/code_execution", {"enabled": True}))
-        assert data == {"name": "code_execution", "enabled": True, "configured": False}
+        assert data == {
+            "name": "code_execution", "enabled": True, "configured": False,
+            "description": "코드 조각을 바로 실행해 계산이나 데이터 처리하기",
+        }
 
 
 @async_test
