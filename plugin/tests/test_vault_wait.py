@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hejo_app import errors
 from hejo_app.adapter import GatewayRunner
 from hejo_app.head.vault_relay import VaultRelay
 from hejo_app.head.vault_request_tool import register_staff
@@ -30,8 +31,15 @@ def hermes_home(monkeypatch):
         yield root
 
 
-@pytest.mark.parametrize("unlock,decision", [(False, "approve"), (True, "approve"), (True, "deny")])
-def test_worker_gets_one_result_within_the_original_turn(env, staff, hermes_home, monkeypatch, unlock, decision):
+@pytest.mark.parametrize("unlock,decision,state", [
+    (False, "approve", "succeeded"),
+    (True, "approve", "succeeded"),
+    (True, "approve", "failed"),
+    (True, "approve", "unknown"),
+    (True, "deny", "not_started"),
+])
+def test_worker_gets_one_result_within_the_original_turn(
+        env, staff, hermes_home, monkeypatch, unlock, decision, state):
     home = hermes_home / "profiles" / "staff"
     home.mkdir(parents=True)
     monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(
@@ -45,8 +53,10 @@ def test_worker_gets_one_result_within_the_original_turn(env, staff, hermes_home
     args = {"manager": "bitwarden"}
     if unlock:
         args["action"] = "vault.unlock"
-        env.pool.call.side_effect = [dict(name="bitwarden", unlocked=True),
-                                     dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=True)])]
+        env.pool.call.side_effect = TimeoutError() if state == "unknown" else [
+            dict(name="bitwarden", unlocked=True),
+            dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=state == "succeeded")]),
+        ]
     issued = json.loads(handlers["hejo_vault_request"](args, session_id=session))
     reference = {"request": issued["request"]}
     wait = handlers["hejo_vault_wait"]
@@ -99,17 +109,31 @@ def test_worker_gets_one_result_within_the_original_turn(env, staff, hermes_home
             item, = (await env.requests.handle("login-cookie", pending))["items"]
             signed = (_decide if unlock else _signed)(env, item, decision)
             result = asyncio.create_task(asyncio.to_thread(wait, reference, session_id=session))
-            await env.requests.handle("login-cookie", signed)
+            if state == "unknown":
+                with pytest.raises(errors.ApiError) as failure:
+                    await env.requests.handle("login-cookie", signed)
+                assert failure.value.status == 502
+            else:
+                await env.requests.handle("login-cookie", signed)
             outcome = json.loads(await result)
-            assert outcome == (dict(ok=True, decision="approved", state="succeeded") if decision == "approve"
-                               else dict(ok=False, decision="denied", state="not_started"))
+            assert outcome == dict(ok=state == "succeeded", state=state,
+                                   decision="approved" if decision == "approve" else "denied")
+            with pytest.raises(errors.ApiError) as replay:
+                await env.requests.handle("login-cookie", signed)
+            assert replay.value.status == 400
             assert wait(reference, session_id=session) == '{"ok":false}'
             pool.emit("tool.complete", name="hejo_vault_wait", tool_id="second", args=reference, result=outcome)
             pool.emit("message.complete", status="complete", text="done")
         assert event["type"] == "completed" and pool.submissions == 1
 
     asyncio.run(asyncio.wait_for(run(), timeout=5))
-    assert env.pool.call.call_count == (0 if decision == "deny" else 2 if unlock else 1)
+    if unlock:
+        expected = {"succeeded": ["vault.unlock", "vault.sources"],
+                    "failed": ["vault.unlock", "vault.sources"],
+                    "unknown": ["vault.unlock"], "not_started": []}
+        assert [call.args[1] for call in env.pool.call.call_args_list] == expected[state]
+    else:
+        env.pool.call.assert_called_once()
 
 
 def test_wait_cannot_replace_an_existing_socket(hermes_home):

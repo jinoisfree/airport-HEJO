@@ -38,3 +38,25 @@
 * 기존 도구의 변경 여부와 선언을 함께 검사한다. 갱신에 실패하면 원래 도구와 선언을 복구한다. 설치 형식 세 가지와 도구 갱신의 원복을 test_vault_staff_install.py에서 확인했다. 사용자 설정에 별도 대기 툴셋을 추가하지 않는다.
 * 제품 코드에서 대기 결과는 승인 권한을 주지 않는다. 원 요청의 결정과 실행 성공이 모두 확인된 경우에만 성공을 반환한다. 직원 도구는 같은 서버 소유자 계정과 파일 시스템을 신뢰한다. 로컬 계정 자체의 침해에 대한 보호는 검증하지 않았다.
 * 증거 4 미실시. 가짜 모델은 제공된 번호로 후속 도구를 호출하도록 작성했다. 일반 모델이 지시 없이 매번 후속 호출을 하는지, 사용자 승인 뒤 실제 위임 업무를 마치고 최종 보고를 전달하는지는 미확인이다. 후속 호출이 빠진 경우 임의의 턴을 추가하지 않는다.
+
+## c258db1 후속 조사와 격리 시험
+
+### 01C·02A 후속 호출과 잠김 감지
+
+[Hermes v1.0.7 공개 훅](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/apps/docs/content/en/developer-guide/plugins/index.md)에서 post_tool_call의 반환값은 무시되며 pre_llm_call은 도구 반복 전에 한 번 호출된다. 현재 허용한 register_tool의 설명으로는 호출을 유도할 수 있다. 결과 변환으로 지시를 덧붙이면 vault_relay.py의 엄격한 요청 객체 검증과 충돌한다. 새 사용자 발화 생성, 모델 출력에서 승인 추출, 직원 도구의 자체 승인 모두 허용하지 않는다.
+
+[browser_vault_list](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/browser_vault_tool.py)의 locked 배열에 해당 backend가 노출된다. 필요한 관리자와 일치할 때만 직원이 vault.unlock을 요청하도록 유도할 수 있다. 목록 누락이나 오류 문구는 잠금 근거로 쓰지 않는다. 헤드에서 원 연결의 [vault.sources](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tui_gateway/methods_vault.py)로 설치·활성화·잠김을 다시 확인하는 것이 다음 보완점이다. 현재 제품은 해제한 뒤 관리자 상태를 재조회한다. 범용 자동 감지와 강제 호출은 미검증이다.
+
+### 원 업무와 보고
+
+* plugin/tests/test_vault_wait.py에서 실제 로컬 소켓과 대역 게이트웨이를 사용했다. 거절, 해제 후 잠김 유지, 응답 유실은 각각 denied/not_started, approved/failed, approved/unknown으로 돌아오며 모두 ok=false다. 거절은 해제 호출 0회, 나머지 두 경우는 각 1회다. 서명 재사용과 두 번째 대기는 성공하지 않았다. 원 제출은 한 번이었다.
+* plugin/tests/head/test_vault_report.py에서는 실제 플러그인 위임·서명·저장소와 대역 직원 응답을 사용했다. 결정 직후 원 전달은 running, 위임은 sent였고 보고는 0건이었다. 직원 턴 종료 후 HeadDesk.report 경로로 원 주제와 원 메시지에 한 건만 연결됐다. 완료 통지와 복구를 반복해도 보고나 직원 제출은 추가되지 않았다. 별도 소켓 시험과 이 시험 사이의 직원 판단은 각본이다.
+* 정상 응답으로 거절·실패를 설명하면 전달은 done이며 기존 보고에 ‘상태: 완료’가 붙는 것을 확인했다. 직원 턴 자체가 오류로 끝나야 failed가 된다. 따라서 이 표시는 업무 성공을 입증하지 않는다. 실제 업무 결과와 응답 종료를 구별할 필요가 있다. 거절 이후 모델이 추가 행동을 시도하지 않는다는 보장도 없다.
+
+### 03 결제 원본
+
+[카드 입력 확인 함수](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/browser_vault_tool.py)와 [동의 처리](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/approval/prompt.py)는 vault-payment를 카드 입력에 사용한다. 표시용 별칭과 출처가 포함된다. [공개 OpenRPC](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/apps/shared/src/gateway-contract.openrpc.json)의 ApprovalRespondParams에는 검증된 주문·금액·통화·수취인 및 결제 직전 동일성 검사를 전달할 필드가 없다. 해당 응답을 실제 결제 실행에 사용하지 않는다. 결제 실행에는 거래 원본과 실행 직전 대조, 중복 방지 식별자 및 결과 조회를 함께 제공하는 별도 실행기가 필요하다. 실제 결제 시험은 하지 않았다.
+
+### 04 Ego Lite 입력
+
+설치된 ego-browser 안내 v2.3.1은 TaskSpace와 사용자에게 제어를 넘기는 handOff를 제공한다. 탭 묶음은 기밀 입력용 격리 프로필이나 문서 결속의 증거가 아니다. 공개 OpenRPC의 VaultPreviewFillParams.target은 내장 탭의 렌더러가 발행한다. 외부 탭 식별자로 바꾸지 않는다. [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)은 허용한 확장과 호스트 간 통신 수단이며 [콘텐츠 스크립트](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)는 페이지와 DOM을 공유한다. 현재 시험 확장의 권한은 webNavigation뿐이며 시험용 Mac 브리지는 영속 신원을 갖지 않는다. 실제 비밀 연결 전에는 전용 프로필과 확장·호스트 신원, 문서 교체 중단, 입력 이후 모델 관측과 자동 제출 차단까지 별도로 입증해야 한다. 운영 탭과 개인 프로필은 열지 않았다.
