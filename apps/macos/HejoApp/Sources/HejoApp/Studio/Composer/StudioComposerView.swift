@@ -18,7 +18,7 @@ extension StudioWorkspaceModel {
         let noTopic = selectedJob == nil && selectedDraft == nil
         let placeholder = noTopic ? Self.noTopicNote
             : selectedDraft == nil ? "개발 담당에게 이어서 요청하기" : "만들 도구나 스킬을 설명해 주세요"
-        return ComposerBindings(
+        var bindings = ComposerBindings(
             text: Binding(get: { self.text }, set: { self.text = $0 }),
             placeholder: placeholder,
             running: selectedJob?.busy == true,
@@ -26,13 +26,15 @@ extension StudioWorkspaceModel {
             model: noTopic ? Self.pickTopicChip : selectedModel?.label ?? "모델 없음",
             reasoning: noTopic ? Self.pickTopicReasoning : selectedReasoning?.label ?? "추론 없음",
             permission: Self.permissionLabel,
-            disabledReason: sendBlocker ?? Self.unsupportedNote,
+            disabledReason: sendBlocker ?? photoReason(otherwise: Self.unsupportedNote),
             send: { Task { await self.send() } },
             stop: { Task { await self.stop() } },
             usage: usage,
             chooseModel: model.isEmpty ? nil : { open(.model) },
             chooseReasoning: levels.isEmpty ? nil : { open(.reasoning) },
             compact: compactBlocker == nil ? { Task { await self.compact() } } : nil)
+        photoBindings(&bindings)
+        return bindings
     }
 }
 

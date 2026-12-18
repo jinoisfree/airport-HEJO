@@ -100,6 +100,48 @@ actor FakeStudioSessionClient: StudioSessionClient {
         return try next("tab_stop")
     }
 
+    // MARK: 개발실 사진
+
+    /// 사진을 실은 호출마다 (명령, 사진 mime 목록). 사진이 없던 호출도 빈 목록으로 남는다.
+    private(set) var photoCalls: [(command: String, mimes: [String])] = []
+    /// image 명령이 돌려줄 사진(사진 id → 바이트). 없으면 404다.
+    private var images: [String: Data] = [:]
+    private(set) var imageCalls: [(imageID: String, tab: String?)] = []
+    func scriptImage(_ id: String, _ data: Data) { images[id] = data }
+
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?,
+                images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        photoCalls.append(("create", images.map(\.mime)))
+        return try await create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                title: title, prompt: prompt, model: model, reasoning: reasoning, access: access)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        photoCalls.append(("message", images.map(\.mime)))
+        return try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        photoCalls.append(("message:" + to, images.map(\.mime)))
+        return try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, to: to)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        photoCalls.append(("message#" + tab, images.map(\.mime)))
+        return try await send(requestID: requestID, job: job, text: text, tab: tab)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?,
+                   images: [StudioDevImageUpload]) async throws -> (job: StudioDevJob, tab: String) {
+        photoCalls.append(("tab_create", images.map(\.mime)))
+        return try await createTab(requestID: requestID, job: job, prompt: prompt, model: model, reasoning: reasoning)
+    }
+    func image(job: StudioDevJob, imageID: String, tab: String?) async throws -> StudioDevImage {
+        imageCalls.append((imageID, tab))
+        guard let data = images[imageID] else { throw HejoError.notFound(.topic, ServerMessage()) }
+        return StudioDevImage(id: imageID, name: "image.png", mime: "image/png", size: data.count, data: data)
+    }
+
     // MARK: 개발팀장
 
     private var currentLead: StudioDevLead?

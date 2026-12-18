@@ -652,6 +652,19 @@ let pluginCases: [String: ExampleCase] = [
     "studio-jobs-post-tab-not-found.json": .plugin(.studioNotFound) {
         .model(try await $0.studioJobStatus(jobID: "job_example_1", tab: "ses_example_9"))
     },
+    "studio-jobs-post-message-images.json": .plugin {
+        .model(StudioDevJobBox(job: try await $0.sendStudioJobMessage(requestID: "req_example_10", jobID: "job_example_1",
+            revision: 3, text: "이 화면처럼 버튼을 고쳐 줘", model: nil, reasoning: nil,
+            images: [StudioDevImageUpload(mime: "image/png", data: Data(base64Encoded: tinyPNG)!)])))
+    },
+    "studio-jobs-post-image.json": .plugin {
+        let image = try await $0.studioJobImage(jobID: "job_example_1", imageID: "upload_example_1")
+        #expect(image.data == Data(base64Encoded: tinyPNG)! && image.size == image.data.count, "image: 바이트와 크기")
+        return .model(StudioImageBody(image: image))
+    },
+    "studio-jobs-post-image-not-found.json": .plugin(.studioNotFound) {
+        .model(StudioImageBody(image: try await $0.studioJobImage(jobID: "job_example_1", imageID: "upload_example_9")))
+    },
     "studio-jobs-post-lead.json": .plugin {
         .model(StudioLeadBody(lead: try await $0.studioJobLead()))
     },
@@ -1337,7 +1350,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 288개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 291개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1347,7 +1360,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 288)
+        #expect(checked == 291)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1366,14 +1379,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 292 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 295 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 306)
+        #expect(onDisk.count == 309)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 288)
+        #expect(pluginCases.count == 291)
         #expect(vaultCases.count == 4)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1615,3 +1628,9 @@ private struct StudioCallerBody: Encodable {
     }
     enum CodingKeys: String, CodingKey { case assignment }
 }
+
+/// image 명령의 응답 본문({"image": …}).
+private struct StudioImageBody: Encodable { let image: StudioDevImage }
+
+/// 사진 예시의 1×1 PNG(docs/api-examples/plugin/studio-jobs-post-image.json과 같은 값).
+private let tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="

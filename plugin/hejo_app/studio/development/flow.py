@@ -297,9 +297,12 @@ def timeline_keyed(items, limit: int) -> list[tuple[str, dict]]:
             stripped, found = report(text)
             if found is not None:
                 text, brief = stripped, summary(stripped, limit)
-        result.append((key, dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
-                                 text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at,
-                                 origin=origin(item, kind, actor, text))))
+        shown = dict(seq=seq, kind=kind, actor=actor, summary=brief, call_id=call_id, status=status,
+                     text=text[:TEXT_CHARS] if text is not None else None, card=None, at=at,
+                     origin=origin(item, kind, actor, text))
+        if kind == "user_message" and isinstance(item.get("images"), list) and item["images"]:
+            shown["images"] = [dict(i) for i in item["images"]]   # 사진이 있는 메시지만(계약 **개발실 사진**)
+        result.append((key, shown))
         last = seq
         if found is not None:
             last = seq + 1

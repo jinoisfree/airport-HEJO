@@ -435,6 +435,7 @@ def merge(entries: list[tuple[str, dict]], seqmap: dict, *, prefer: bool = False
         seen.add(seq)
         result.append(dict(item, seq=seq))
     result.sort(key=lambda i: i["seq"])
-    return [dict(seq=i["seq"], kind=i["kind"], actor=i["actor"], summary=i["summary"], call_id=i["call_id"],
-                 status=i["status"], text=i["text"], card=i["card"], at=i["at"], origin=i.get("origin"))
+    return [dict(dict(seq=i["seq"], kind=i["kind"], actor=i["actor"], summary=i["summary"], call_id=i["call_id"],
+                      status=i["status"], text=i["text"], card=i["card"], at=i["at"], origin=i.get("origin")),
+                 **({"images": i["images"]} if i.get("images") else {}))
             for i in result], table, changed

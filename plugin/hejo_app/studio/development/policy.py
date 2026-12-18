@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from dataclasses import dataclass
 
-from ...constants import PROFILE_NAME_PATTERN
+from ...constants import ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_IMAGES, PROFILE_NAME_PATTERN
 from ..consent import BRANCH, IDENTIFIER, OBJECT, PUSH_FIELDS, PUSH_TARGETS
 from ..guard import require
 from ..service import NAME, matches
@@ -14,7 +16,7 @@ TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
             "flow", "flow_options", "question", "lead", "lead_set", "proposal",
-            "archive", "unarchive", "tab_create", "tab_stop")
+            "archive", "unarchive", "tab_create", "tab_stop", "image")
 # 보관(archive)된 작업이 받는 명령. 그 밖의 명령은 모두 409다.
 ARCHIVED_COMMANDS = ("status", "unarchive")
 # 탭(세션) 상태와 한 작업이 싣는 탭 수 한도.
@@ -32,6 +34,9 @@ TEXT_LIMIT = 32768
 TITLE_LIMIT = 200
 APPLY_FILES = 64
 INPUT_BYTES = 32 * 1024
+# 개발실 사진(계약 **개발실 사진**). create·message·tab_create의 선택 images, 읽기 전용 image 명령.
+IMAGE_MIMES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+IMAGE_ID = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}"
 # Paseo 개발 흐름 명령과 플러그인 호출. 이 밖의 플러그인 호출(푸시 실행·조정 답변 등)은 이 명령으로 보낼 수 없다.
 FLOW_ACTIONS = {
     "select_mode": "workflow.select-mode",
@@ -57,11 +62,11 @@ _CONTROL = {"command", "request_id", "job_id", "revision"}
 # 명령별로 받을 수 있는 필드. 그 밖의 필드(경로, 세션, 토큰, 승인 여부 등)는 모두 422다.
 _FIELDS = {
     "create": ({"command", "request_id", "developer", "beneficiary", "target", "title", "prompt"},
-               {"model", "reasoning", "access"}),
+               {"model", "reasoning", "access", "images"}),
     "list": ({"command", "developer"}, set()),
     "status": ({"command", "job_id"}, {"tab"}),
     "recheck": ({"command", "job_id"}, set()),
-    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to", "tab"}),
+    "message": (_CONTROL | {"text"}, {"model", "reasoning", "access", "to", "tab", "images"}),
     **{name: (_CONTROL, set()) for name in
        ("pause", "resume", "cancel", "compact", "complete", "reopen", "prepare_push")},
     "access": (_CONTROL | {"access"}, set()),
@@ -77,7 +82,8 @@ _FIELDS = {
     "proposal": (_CONTROL | {"proposal_id", "action"}, set()),
     "archive": (_CONTROL, set()),
     "unarchive": (_CONTROL, set()),
-    "tab_create": (_CONTROL | {"prompt"}, {"title", "model", "reasoning"}),
+    "tab_create": (_CONTROL | {"prompt"}, {"title", "model", "reasoning", "images"}),
+    "image": ({"command", "job_id", "image_id"}, {"tab"}),
     "tab_stop": (_CONTROL | {"tab"}, set()),
     "push": (set(PUSH_FIELDS), set()),
 }
@@ -112,7 +118,7 @@ _CHAT_BY_STATE = {
     "unknown": ("status", "cancel"),
 }
 # 정책 파일에서 대상이 빠져도 볼 수 있는 읽기 명령.
-_READ_ONLY = {"status", "recheck", "flow_options"}
+_READ_ONLY = {"status", "recheck", "flow_options", "image"}
 
 
 @dataclass(frozen=True)
@@ -185,6 +191,29 @@ def _optional(value, pattern):
     return value is None or matches(value, pattern)
 
 
+def images_of(body: dict) -> list[tuple[str, bytes]]:
+    """본문의 선택 images를 (mime, 바이트) 목록으로 판정해 돌려준다. 없거나 빈 목록이면 빈 목록이다.
+    허용 밖 mime, 빈 사진, base64 디코드 실패, 장수·합계 한도 초과는 422다."""
+    value = body.get("images") if isinstance(body, dict) else None
+    if value is None:
+        return []
+    require(isinstance(value, list) and len(value) <= ATTACHMENT_MAX_IMAGES)
+    found, total = [], 0
+    for item in value:
+        require(isinstance(item, dict) and set(item) == {"mime", "data_base64"})
+        require(item["mime"] in IMAGE_MIMES and isinstance(item["data_base64"], str))
+        # 디코드하기 전에도 확실히 한도를 넘는 길이는 바로 거절한다.
+        require(len(item["data_base64"]) <= (ATTACHMENT_MAX_BYTES // 3 + 2) * 4)
+        try:
+            data = base64.b64decode(item["data_base64"].encode("ascii"), validate=True)
+        except (binascii.Error, ValueError, UnicodeEncodeError):
+            data = b""
+        total += len(data)
+        require(data and total <= ATTACHMENT_MAX_BYTES)
+        found.append((item["mime"], data))
+    return found
+
+
 def _shape(command: str, body: dict) -> None:
     require(isinstance(body, dict))
     required, optional = _FIELDS[command]
@@ -217,6 +246,10 @@ def _shape(command: str, body: dict) -> None:
         require(body["access"] in ACCESS)
     if "to" in body:
         require(body["to"] in MESSAGE_TO)
+    if "images" in body:
+        images_of(body)
+    if "image_id" in body:
+        require(matches(body["image_id"], IMAGE_ID))
     if "tab" in body and (body["tab"] is not None or command == "tab_stop"):
         # 탭 id는 그 작업의 현재 탭 목록과 대조한다(서비스, 없으면 404). 여기서는 모양만 본다. null은 탭 없음(주 세션)이다.
         tab = body["tab"]
@@ -306,6 +339,9 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         require(job is None, 409)
         require(body["developer"] in caller.profiles, 403)
         require(body["target"] in TARGETS, 403)
+        if mode in ("chat", "lead"):
+            # 사진은 Paseo 세션으로 가는 글에만 받는다(대화 모드·팀장에게 가는 첫 요청은 422).
+            require(not body.get("images"))
         if mode == "chat":
             # 대화 모드는 개발 대상 정책을 요구하지 않고, 모델·추론은 직원의 기본 설정을 쓴다.
             require(body.get("model") is None and body.get("reasoning") is None)
@@ -316,8 +352,17 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
     require(job["server_id"] == caller.server_id, 404)
     require(job["developer"] in caller.profiles, 403)
     chat = job.get("mode") == "chat"
+    if command == "image":
+        # 읽기 전용 사진 조회. status를 받는 작업(보관 포함)이면 받고, Paseo 세션이 없으면 사진도 없다(404).
+        require(not chat and job.get("runtime") == "paseo" and job.get("session") is not None, 404)
+        return
     # 보관된 작업은 조회와 보관 해제만 받는다(범위·흐름·푸시 명령 포함, 그 밖은 409).
     require(not job.get("archived") or command in ARCHIVED_COMMANDS, 409)
+    if body.get("images") and command in ("message", "tab_create"):
+        # 사진은 Paseo 세션으로 가는 글에만 받는다. 대화 모드·이전 격리 실행 작업·팀장에게 가는 글은 422다.
+        to_lead = (command == "message" and job.get("mode") == "lead" and body.get("tab") is None
+                   and body.get("to", "lead") == "lead")
+        require(not chat and job.get("runtime") == "paseo" and not to_lead)
     tab = body.get("tab")
     lead_main = job.get("mode") == "lead" and tab is not None and tab == job.get("session")
     if tab is not None and command == "message" and (tab != job.get("session") or lead_main):

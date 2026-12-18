@@ -46,6 +46,20 @@ protocol StudioSessionClient: Sendable {
     func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?) async throws -> (job: StudioDevJob, tab: String)
     /// 주 세션이 아닌 탭의 실행을 멈춘다(계약 tab_stop).
     func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob
+    // 개발실 사진(계약 **개발실 사진**). images가 비면 위의 같은 이름 호출과 같다. 사진은 Paseo 세션으로 가는 글에만 싣는다.
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?,
+                images: [StudioDevImageUpload]) async throws -> StudioDevJob
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?,
+                   images: [StudioDevImageUpload]) async throws -> (job: StudioDevJob, tab: String)
+    /// 세션 기록의 사진 하나(읽기 전용). tab이 nil이면 주 세션이다.
+    func image(job: StudioDevJob, imageID: String, tab: String?) async throws -> StudioDevImage
 }
 
 /// 작업 VM 실행 조정자가 쓰는 서버 경계. 앱만 부르며 모델에는 노출되지 않는다.
@@ -113,6 +127,38 @@ extension StudioSessionClient {
     func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
         throw HejoError.unexpected("탭을 멈출 수 없음")
     }
+    // 사진을 모르는 구현은 사진이 없을 때만 기존 호출로 보낸다.
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?,
+                images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        guard images.isEmpty else { throw HejoError.unexpected(Self.noPhotos) }
+        return try await create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                title: title, prompt: prompt, model: model, reasoning: reasoning, access: access)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        guard images.isEmpty else { throw HejoError.unexpected(Self.noPhotos) }
+        return try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        guard images.isEmpty else { throw HejoError.unexpected(Self.noPhotos) }
+        return try await send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, to: to)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        guard images.isEmpty else { throw HejoError.unexpected(Self.noPhotos) }
+        return try await send(requestID: requestID, job: job, text: text, tab: tab)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?,
+                   images: [StudioDevImageUpload]) async throws -> (job: StudioDevJob, tab: String) {
+        guard images.isEmpty else { throw HejoError.unexpected(Self.noPhotos) }
+        return try await createTab(requestID: requestID, job: job, prompt: prompt, model: model, reasoning: reasoning)
+    }
+    func image(job: StudioDevJob, imageID: String, tab: String?) async throws -> StudioDevImage {
+        throw HejoError.unexpected("사진을 읽을 수 없음")
+    }
+    static var noPhotos: String { "사진을 보낼 수 없음" }
 }
 
 /// archive·unarchive는 주제 보관과 보관 해제(계약 archive, unarchive)다.
@@ -212,6 +258,36 @@ struct ServerStudioSessionClient: StudioSessionClient {
     }
     func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
         try await server.stopStudioJobTab(requestID: requestID, jobID: job.jobID, revision: job.revision, tab: tab)
+    }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?,
+                images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server.createStudioJob(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                         title: title, prompt: prompt, model: model, reasoning: reasoning, access: access,
+                                         images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
+                                              model: model, reasoning: reasoning, images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
+                                              model: model, reasoning: reasoning, to: to, images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server.sendStudioJobMessage(requestID: requestID, jobID: job.jobID, revision: job.revision, text: text,
+                                              tab: tab, images: images)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?,
+                   images: [StudioDevImageUpload]) async throws -> (job: StudioDevJob, tab: String) {
+        try await server.createStudioJobTab(requestID: requestID, jobID: job.jobID, revision: job.revision, prompt: prompt,
+                                            model: model, reasoning: reasoning, images: images)
+    }
+    func image(job: StudioDevJob, imageID: String, tab: String?) async throws -> StudioDevImage {
+        try await server.studioJobImage(jobID: job.jobID, imageID: imageID, tab: tab)
     }
 }
 

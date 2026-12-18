@@ -50,6 +50,8 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
     /// 개발팀장이 hejo_devroom(order·tell)으로 Paseo 세션에 보낸 메시지(origin lead). 팀장이 무엇을 시켰는지 사용자가
     /// 바로 볼 수 있게 접지 않고 "팀장 → Paseo" 이름을 단 말풍선이다(독립 검증 지적: 팀장 지시가 눈에 띄어야 한다).
     case fromLead(seq: Int, text: String)
+    /// 사용자 메시지에 붙은 사진(계약 **개발실 사진**). 그 메시지 바로 뒤에 사용자 쪽으로 붙는다.
+    case photos(seq: Int, images: [StudioDevTimelineImage])
 
     var id: Int {
         switch self {
@@ -57,6 +59,7 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
              .lead(let seq, _, _), .paseo(let seq, _, _), .fromPaseoApp(let seq, _), .instruction(let seq, _),
              .fromLead(let seq, _): seq
         case .relay(let item): item.seq
+        case .photos(let seq, _): -seq - 1                 // 같은 메시지 줄(seq)과 겹치지 않는 자리
         }
     }
 
@@ -70,6 +73,7 @@ enum StudioChatRow: Equatable, Identifiable, Sendable {
         case .relay(let item): "\(item.seq)|\(item.summary.count)"
         case .tools(let seq, let lines): "\(seq)|" + lines.map { $0.id + ($0.status ?? "") }.joined(separator: ",")
         case .card(let seq, let card): "\(seq)|\(card.kind)|\(card.id)"
+        case .photos(let seq, let images): "\(seq)|photos|" + images.map(\.id).joined(separator: ",")
         }
     }
 }
@@ -102,6 +106,8 @@ extension StudioWorkspaceModel {
                 guard !item.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 rows.append(.relay(item))
             case "user_message", "assistant_message", "message":
+                let photos = kind == "user_message" ? (item.images ?? []) : []
+                defer { if !photos.isEmpty { rows.append(.photos(seq: item.seq, images: photos)) } }
                 guard !blank else { continue }
                 let actor = kind == "user_message" ? "user" : item.actor
                 // 출처(origin, U13): Paseo 앱에서 사용자가 직접 한 말은 라벨 단 말풍선, 플러그인 자동 지시는 접힌 줄.
@@ -172,7 +178,7 @@ extension StudioWorkspaceModel {
     func paseoComposerBindings(open: @escaping (StudioPickerKind) -> Void) -> ComposerBindings {
         var bindings = composerBindings(open: open)
         bindings.permission = Self.paseoPermissionLabel
-        bindings.disabledReason = sendBlocker ?? Self.attachmentNote
+        bindings.disabledReason = sendBlocker ?? photoReason(otherwise: Self.attachmentNote)
         bindings.choosePermission = nil
         return bindings
     }
@@ -293,6 +299,7 @@ struct StudioPaseoRows: View {
             case .fromLead(_, let text):
                 StudioPaseoMessage(actor: "lead", text: text,
                                    name: (job.lead?.displayName ?? "개발팀장") + StudioPaseoMessage.leadToPaseoSuffix)
+            case .photos(_, let images): StudioTimelinePhotos(workspace: workspace, job: job, images: images)
             }
         }
     }

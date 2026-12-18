@@ -1,0 +1,154 @@
+import AppKit
+import Foundation
+import HejoCore
+import Testing
+@testable import HejoApp
+
+/// 개발실 사진(계약 **개발실 사진**): Paseo 세션으로 가는 입력창에만 붙이기·붙여넣기·보내기, 기록의 사진 줄과 읽기.
+@MainActor
+struct StudioPhotoTests {
+    typealias F = StudioFixture
+    typealias Item = StudioDevTimelineItem
+
+    private func make(_ jobs: [StudioDevJob], lead: StudioDevLead? = nil) async -> (StudioWorkspaceModel, FakeStudioSessionClient) {
+        let fake = FakeStudioSessionClient()
+        await fake.setJobs(jobs)
+        await fake.setLead(lead)
+        let ids = StudioIDs()
+        let model = StudioWorkspaceModel(client: fake, makeID: { ids.next() })
+        model.agents = F.agents
+        await model.configure(developer: "dev", server: "server-1")
+        return (model, fake)
+    }
+
+    /// 실제로 그릴 수 있는 작은 PNG.
+    private static let png: Data = {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        return rep.representation(using: .png, properties: [:])!
+    }()
+
+    private func file(_ mime: String = "image/png", name: String = "붙여넣은 이미지.png", data: Data = png) -> PendingFile {
+        PendingFile(name: name, mime: mime, data: data)
+    }
+
+    // MARK: 입력창
+
+    @Test func paseoComposerAcceptsPastedPhotosAndSendsThem() async throws {
+        let job = F.paseo("j1")
+        let (model, fake) = await make([job])
+        var bindings = model.paseoComposerBindings { _ in }
+        #expect(bindings.attach != nil && bindings.pasteImage != nil && bindings.pasteURLs != nil)
+        #expect(bindings.disabledReason.isEmpty, "사진을 붙일 수 있으면 '첨부 지원 안 함' 안내가 없다")
+        bindings.pasteImage?(file())
+        bindings = model.paseoComposerBindings { _ in }
+        #expect(bindings.photos.count == 1 && bindings.photos[0].preview != nil)
+
+        model.text = "이 화면처럼 고쳐 줘"
+        await fake.script("message", .success(job))
+        await model.send()
+        let calls = await fake.photoCalls
+        #expect(calls.count == 1 && calls[0].command == "message" && calls[0].mimes == ["image/png"])
+        #expect(model.photos.isEmpty, "보낸 뒤에는 칩을 비운다")
+    }
+
+    @Test func removingAPhotoDropsItBeforeSending() async {
+        let (model, _) = await make([F.paseo("j1")])
+        model.addPhotos([file(), file()])
+        #expect(model.photos.count == 2)
+        model.removePhoto(model.photos[0].id)
+        #expect(model.photos.count == 1)
+    }
+
+    @Test func photoRulesRefuseOtherFormatsAndLimits() async {
+        let (model, _) = await make([F.paseo("j1")])
+        model.addPhotos([file("image/heic", name: "a.heic")])
+        #expect(model.photos.isEmpty && model.error == StudioPhotoRules.formatNote)
+        model.addPhotos(Array(repeating: file(), count: ContractConstants.attachmentMaxImages + 1))
+        #expect(model.photos.count == ContractConstants.attachmentMaxImages && model.error == StudioPhotoRules.countNote)
+        #expect(StudioPhotoRules.check(file(data: Data()), existing: []) == StudioPhotoRules.readNote)
+    }
+
+    @Test func photosStayPerComposerSlot() async {
+        let (model, _) = await make([F.paseo("j1"), F.paseo("j2")])
+        model.addPhotos([file()])
+        await model.select("j2")
+        #expect(model.photos.isEmpty)
+        await model.select("j1")
+        #expect(model.photos.count == 1)
+    }
+
+    @Test func leadRecipientRefusesPhotosUntilPaseoIsChosen() async {
+        let job = F.leadJob("j1", session: "ses-1")
+        let (model, fake) = await make([job], lead: F.leadPerson)
+        var bindings = model.leadComposerBindings(open: { _ in }, chooseRecipient: {})
+        #expect(bindings.attach == nil && bindings.pasteImage == nil)
+        #expect(bindings.disabledReason == StudioWorkspaceModel.photoLeadNote)
+
+        model.chooseRecipient("paseo")
+        bindings = model.leadComposerBindings(open: { _ in }, chooseRecipient: {})
+        #expect(bindings.attach != nil && bindings.disabledReason.isEmpty)
+        model.addPhotos([file()])
+        model.text = "이 화면 봐 줘"
+        #expect(model.canSend)
+
+        // 사진을 붙인 채 받는 쪽을 팀장으로 바꾸면 사진을 뺄 때까지 보내지 않는다.
+        model.chooseRecipient("lead")
+        #expect(!model.canSend)
+        await model.send()
+        #expect(await fake.photoCalls.isEmpty)
+    }
+
+    @Test func chatAndIsolatedJobsKeepTheOldNote() async {
+        let (chat, _) = await make([F.chat("c1")])
+        let chatBindings = chat.chatComposerBindings()
+        #expect(chatBindings.attach == nil && chatBindings.pasteImage == nil)
+        let (isolated, _) = await make([F.job("i1")])
+        let bindings = isolated.composerBindings { _ in }
+        #expect(bindings.attach == nil && bindings.disabledReason == StudioWorkspaceModel.unsupportedNote)
+    }
+
+    @Test func newTabSendsItsPhotosWithTheFirstRequest() async {
+        let job = F.paseo("j1", capabilities: F.paseoCapabilities + ["tab_create"])
+        let (model, fake) = await make([job])
+        model.beginNewTab()
+        #expect(model.composingNewTab)
+        model.addPhotos([file()])
+        model.text = "따로 봐 줘"
+        await fake.script("tab_create", .success(job))
+        await model.send()
+        let calls = await fake.photoCalls
+        #expect(calls.map(\.command) == ["tab_create"] && calls[0].mimes == ["image/png"])
+    }
+
+    // MARK: 기록
+
+    @Test func timelinePhotosFollowTheirMessage() {
+        let photo = StudioDevTimelineImage(id: "upload_1", name: "image.png", mime: "image/png", size: 70)
+        let rows = StudioWorkspaceModel.paseoRows([
+            Item(seq: 1, kind: "user_message", actor: "user", summary: "봐 줘", text: "봐 줘", origin: "hejo", images: [photo]),
+            Item(seq: 2, kind: "user_message", actor: "user", summary: "", text: "", origin: "paseo", images: [photo]),
+            Item(seq: 3, kind: "assistant_message", actor: "parent", summary: "봤어요", text: "봤어요")
+        ])
+        #expect(rows == [
+            .message(seq: 1, actor: "user", text: "봐 줘"),
+            .photos(seq: 1, images: [photo]),
+            .photos(seq: 2, images: [photo]),
+            .message(seq: 3, actor: "parent", text: "봤어요")
+        ])
+        #expect(Set(rows.map(\.id)).count == rows.count, "사진 줄의 id는 메시지 줄과 겹치지 않는다")
+    }
+
+    @Test func timelinePhotoIsReadOnceAndCachedInMemory() async {
+        let job = F.paseo("j1")
+        let (model, fake) = await make([job])
+        await fake.scriptImage("upload_1", Self.png)
+        let photo = StudioDevTimelineImage(id: "upload_1", name: "image.png", mime: "image/png", size: Self.png.count)
+        #expect(await model.photo(photo, job: job) != nil)
+        #expect(await model.photo(photo, job: job) != nil)
+        let calls = await fake.imageCalls
+        #expect(calls.count == 1 && calls[0].imageID == "upload_1" && calls[0].tab == nil)
+        let missing = StudioDevTimelineImage(id: "upload_9", name: "x.png", mime: "image/png", size: 1)
+        #expect(await model.photo(missing, job: job) == nil)
+    }
+}

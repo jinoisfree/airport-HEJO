@@ -80,6 +80,12 @@ _RELOAD_LIMIT = 20
 DISMISS_ACTION = {"id": "dismiss", "label": "닫기", "behavior": "deny"}
 _QUESTION_ANSWER_CHARS = 4000
 # 정책이 실제로 강제되려면 데몬이 이 기능을 알려야 한다.
+# 세션 기록 사진(계약 **개발실 사진**). 이름은 200자까지, 읽는 파일은 ATTACHMENT_MAX_BYTES(16 MiB)까지.
+IMAGE_NAME_CHARS = 200
+IMAGE_READ_LIMIT = 16 * 1024 * 1024
+IMAGES_PER_MESSAGE = 20
+_IMAGE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
+
 REQUIRED_FEATURES = ("creationLifecycle", "toolPolicyEvaluation", "providerOptionControls", "nonAgentMessageQueue")
 
 
@@ -148,6 +154,21 @@ def _native_config(*, cwd: str, title: str, model: str | None, reasoning: str | 
             raise ValueError("reasoning must be a non-empty string")
         config["thinkingOptionId"] = reasoning
     return config
+
+
+def _paseo_images(images: Any) -> list[dict]:
+    """서비스가 판정한 사진 [{mime, data_base64}] → Paseo 메시지의 images [{data, mimeType}]. 모양이 틀리면 ValueError."""
+    if images is None:
+        return []
+    if not isinstance(images, list):
+        raise ValueError("images must be a list")
+    out = []
+    for item in images:
+        if not (isinstance(item, dict) and isinstance(item.get("mime"), str) and item["mime"].startswith("image/")
+                and isinstance(item.get("data_base64"), str) and item["data_base64"]):
+            raise ValueError("image must have mime and data_base64")
+        out.append({"data": item["data_base64"], "mimeType": item["mime"]})
+    return out
 
 
 def _creation_error(error: Any, creation: dict, what: str) -> PaseoUnavailable:
@@ -435,7 +456,8 @@ class PaseoConnector:
         return self._with(run)
 
     def ensure_workspace_session(self, request_id: str, *, cwd: str, title: str, model: str | None,
-                                 reasoning: str | None, prompt: str, message_id: str) -> dict:
+                                 reasoning: str | None, prompt: str, message_id: str,
+                                 images: list[dict] | None = None) -> dict:
         """cwd 폴더를 가리키는 **새** Paseo 작업 공간(제목 title)과 그 안의 주 세션을 만들고 첫 요청을 함께 보낸다.
         세션 설정은 Paseo 앱에서 직접 만든 세션과 같다(_native_config). 같은 request_id는 작업 공간 하나·세션 하나·첫 요청 한 번이다.
         반환 {"workspace": id, "session": id, "created": bool}. 실패 code는 _create_once와 같은 분류
@@ -445,6 +467,8 @@ class PaseoConnector:
                                 message_id=message_id)
         key = workspace_key(request_id)
         agent = {"config": config, "initialPrompt": prompt, "clientMessageId": message_id, "labels": {}}
+        if images:
+            agent["images"] = _paseo_images(images)      # 첫 요청에 함께 싣는 사진(없으면 이전 모양 그대로)
 
         def run(conn: _Connection) -> dict:
             # 1) 같은 키의 생성 기록부터 조회한다.
@@ -485,7 +509,7 @@ class PaseoConnector:
         return self._with(run)
 
     def ensure_tab(self, request_id: str, *, workspace: str, cwd: str, title: str, model: str | None,
-                   reasoning: str | None, prompt: str, message_id: str) -> dict:
+                   reasoning: str | None, prompt: str, message_id: str, images: list[dict] | None = None) -> dict:
         """작업 공간 workspace 안에 새 세션(탭)을 만들고 첫 요청을 함께 보낸다. 세션 설정은 주 세션과 같다.
         같은 request_id는 세션 하나·첫 요청 한 번. 반환 {"session": id, "created": bool}."""
         _check_key("request_id", request_id)
@@ -493,11 +517,12 @@ class PaseoConnector:
         config = _native_config(cwd=cwd, title=title, model=model, reasoning=reasoning, prompt=prompt,
                                 message_id=message_id)
         key = tab_key(request_id)
+        shown = {"images": _paseo_images(images)} if images else {}
 
         def run(conn: _Connection) -> dict:
             return self._create_once(conn, key, lambda: {
                 "workspaceId": workspace, "config": config, "initialPrompt": prompt,
-                "clientMessageId": message_id, "labels": {}})
+                "clientMessageId": message_id, "labels": {}, **shown})
         return self._with(run)
 
     def tabs(self, workspace: str) -> list[dict] | None:
@@ -742,10 +767,14 @@ class PaseoConnector:
                 raise PaseoUnavailable("reasoning change rejected", code="rejected")
 
     @staticmethod
-    def _send_message(conn: _Connection, session: str, text: str, message_id: str) -> None:
+    def _send_message(conn: _Connection, session: str, text: str, message_id: str,
+                      images: list[dict] | None = None) -> None:
         # messageId는 데몬의 중복 방지 키다. 대기열 전달은 진행 중인 턴을 끊지 않는다.
-        p = conn.request({"type": "send_agent_message_request", "agentId": session, "text": text,
-                          "messageId": message_id, "activeTurnBehavior": "queue"}, "send_agent_message_response")
+        message = {"type": "send_agent_message_request", "agentId": session, "text": text,
+                   "messageId": message_id, "activeTurnBehavior": "queue"}
+        if images:
+            message["images"] = images
+        p = conn.request(message, "send_agent_message_response")
         if not p.get("accepted"):
             text_err = str(p.get("error") or "")
             if "outcome_unknown" in text_err:
@@ -755,11 +784,12 @@ class PaseoConnector:
             raise PaseoUnavailable("message rejected", code="rejected")
 
     def send(self, session: str, text: str, *, message_id: str,
-             model: str | None = None, reasoning: str | None = None) -> None:
+             model: str | None = None, reasoning: str | None = None, images: list[dict] | None = None) -> None:
         _check_agent_id(session)
         _check_key("message_id", message_id)
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be non-empty")
+        shown = _paseo_images(images)
 
         def run(conn: _Connection) -> None:
             if model is not None or reasoning is not None:
@@ -767,7 +797,7 @@ class PaseoConnector:
                 if agent is None:
                     raise PaseoUnavailable("session not found", code="not_found")
                 self._apply_model(conn, session, agent, model, reasoning)
-            self._send_message(conn, session, text, message_id)
+            self._send_message(conn, session, text, message_id, shown)
         self._with(run)
 
     def interrupt(self, session: str) -> None:
@@ -842,6 +872,37 @@ class PaseoConnector:
             rows.sort(key=lambda t: (t[0], t[1], t[2]))
             return [t[3] for t in rows[-limit:]]
         return self._with(run)
+
+    def image(self, session: str, image_id: str) -> dict | None:
+        """세션 기록(상위 대화)의 user_message 사진 중 id가 image_id인 것 하나를 읽는다.
+        반환 {"id", "name", "mime", "data"(바이트)} 또는 None(기록에 없음, 업로드 폴더 밖, 링크, 읽기 실패, 한도 초과,
+        image/가 아닌 mime). 파일은 데몬 데이터 폴더(<home>/uploads) 안의 일반 파일만, 마지막 이름의 링크를 따라가지 않고 연다."""
+        _check_agent_id(session)
+        if not isinstance(image_id, str) or not _IMAGE_ID.match(image_id):
+            return None
+        home, _ = self._resolve()
+
+        def run(conn: _Connection) -> dict | None:
+            found = None
+            for e in self._parent_entries(conn, session, 0):
+                item = e.get("item")
+                if isinstance(item, dict) and item.get("type") == "user_message" and isinstance(item.get("images"), list):
+                    for raw in item["images"]:
+                        if isinstance(raw, dict) and raw.get("id") == image_id:
+                            found = raw
+            return found
+        raw = self._with(run)
+        if raw is None:
+            return None
+        shown = _image_of(raw)
+        path = raw.get("path")
+        if shown is None or not shown["mime"].startswith("image/") or not isinstance(path, str) \
+                or not os.path.isabs(path) or "\x00" in path:
+            return None
+        data = _read_upload(Path(home) / "uploads", path)
+        if data is None:
+            return None
+        return {"id": shown["id"], "name": shown["name"], "mime": shown["mime"], "data": data}
 
     def caller_of(self, session: str, tool_use_id: str) -> dict | None:
         _check_agent_id(session)
@@ -1063,6 +1124,48 @@ def display_item(item: dict, seq: int, actor: str) -> dict:
     return {"seq": seq, "kind": kind, "actor": actor, "summary": summary, "call_id": call_id, "status": status}
 
 
+def _image_of(raw: Any) -> dict | None:
+    """Paseo 기록의 사진 항목 → 계약 모양 {id, name, mime, size}. 경로는 싣지 않는다. 모양이 틀리면 None."""
+    if not isinstance(raw, dict):
+        return None
+    image_id, name, mime, size = raw.get("id"), raw.get("fileName"), raw.get("mimeType"), raw.get("size")
+    if not (isinstance(image_id, str) and _IMAGE_ID.match(image_id) and isinstance(mime, str) and mime
+            and type(size) is int and size >= 0):
+        return None
+    name = " ".join(name.split())[:IMAGE_NAME_CHARS] if isinstance(name, str) else ""
+    return {"id": image_id, "name": name or "image", "mime": mime[:100], "size": size}
+
+
+def _read_upload(root: Path, path: str) -> bytes | None:
+    """root(데몬 업로드 폴더) 안의 일반 파일이면 IMAGE_READ_LIMIT까지 읽는다. 폴더 밖·링크·특수 파일·초과는 None."""
+    try:
+        base = os.path.realpath(root)
+        folder = os.path.realpath(os.path.dirname(path))
+        if os.path.commonpath([base, folder]) != base or folder == base:
+            return None
+        fd = os.open(os.path.join(folder, os.path.basename(path)),
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= IMAGE_READ_LIMIT:
+            return None
+        chunks, total = [], 0
+        while total <= IMAGE_READ_LIMIT:
+            chunk = os.read(fd, min(1 << 20, IMAGE_READ_LIMIT + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
+        return data if 0 < len(data) <= IMAGE_READ_LIMIT else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def message_origin(item: Any, actor: str = "user") -> str | None:
     """user_message 기록 항목을 보낸 곳: hejo | lead | workflow | paseo. 다른 항목은 None(사용자 지시 U13).
 
@@ -1096,6 +1199,7 @@ def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
     text: user_message·assistant_message·reasoning의 전문(TEXT_CHARS까지), 그 밖은 None.
     at: Paseo 기록 항목의 timestamp 문자열 그대로(없거나 문자열이 아니면 None). 개발팀장 작업 타임라인 합치기에 쓴다.
     origin: user_message면 message_origin(hejo, workflow, paseo), 그 밖은 None. 메시지 id 자체는 싣지 않는다.
+    images: 사진이 있는 user_message에만 [{id, name, mime, size}](경로 없음). 다른 항목에는 키가 없다.
     플러그인 항목(type plugin): kind "plugin", plugin_id, plugin_kind, plugin_item_id, data(원본 객체).
     다른 항목의 플러그인 필드는 None이다. `<paseo-workflow>` 블록은 여기서 가공하지 않는다."""
     out = display_item(item, seq, actor)
@@ -1104,6 +1208,10 @@ def timeline_item(item: dict, seq: int, actor: str, at: Any = None) -> dict:
     out["text"] = text[:TEXT_CHARS] if isinstance(text, str) else None
     out.update(plugin_id=None, plugin_kind=None, plugin_item_id=None, data=None,
                at=at if isinstance(at, str) and at else None, origin=message_origin(item, actor))
+    if kind == "user_message" and isinstance(item.get("images"), list):
+        shown = [i for i in (_image_of(raw) for raw in item["images"][:IMAGES_PER_MESSAGE]) if i is not None]
+        if shown:
+            out["images"] = shown                         # 사진이 있는 메시지만(계약 **개발실 사진**)
     if kind == "plugin":
         pkind = item.get("kind") if isinstance(item.get("kind"), str) else None
         out.update(

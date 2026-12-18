@@ -9,7 +9,7 @@ extension StudioWorkspaceModel {
                                 chooseAccess: @escaping () -> Void) -> ComposerBindings {
         var bindings = composerBindings(open: open)
         bindings.permission = accessLabel
-        bindings.disabledReason = sendBlocker ?? Self.attachmentNote
+        bindings.disabledReason = sendBlocker ?? photoReason(otherwise: Self.attachmentNote)
         bindings.choosePermission = accessBlocker == nil ? chooseAccess : nil
         return bindings
     }

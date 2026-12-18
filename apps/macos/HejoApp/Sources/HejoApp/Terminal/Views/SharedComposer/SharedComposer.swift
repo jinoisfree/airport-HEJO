@@ -149,18 +149,71 @@ extension ComposerBindings {
                 case .stop where running: stop()
                 default: break
                 }
-            }, onPasteImage: nil, onPasteURLs: nil)
+            }, onPasteImage: pasteImage, onPasteURLs: pasteURLs)
     }
 }
 
-extension SharedComposer where Header == ComposerReason, Attachment == ComposerPlus, Context == ComposerUsage {
+extension SharedComposer where Header == ComposerHeader, Attachment == ComposerPlus, Context == ComposerUsage {
     init(bindings: ComposerBindings) {
         self.init(
             bindings: bindings, editor: bindings.basicEditor,
             contextHelp: "컨텍스트 " + bindings.usageLabel, sendHelp: "보내기 (↩)",
-            header: { ComposerReason(reason: bindings.disabledReason) },
+            header: { ComposerHeader(bindings: bindings) },
             attachment: { ComposerPlus(bindings: bindings) },
             context: { ComposerUsage(bindings: bindings) })
+    }
+}
+
+/// 공통 입력창의 머리: 붙인 사진 칩 줄과 보낼 수 없는 이유.
+struct ComposerHeader: View {
+    let bindings: ComposerBindings
+
+    var body: some View {
+        if !bindings.photos.isEmpty {
+            ComposerPhotoStrip(photos: bindings.photos, remove: bindings.removePhoto)
+        }
+        ComposerReason(reason: bindings.disabledReason)
+    }
+}
+
+/// 붙인 사진 칩. 축소본과 지우기 버튼만 있다.
+struct ComposerPhotoStrip: View {
+    let photos: [ComposerPhoto]
+    let remove: ((String) -> Void)?
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(photos) { photo in
+                    ZStack(alignment: .topTrailing) {
+                        Group {
+                            if let preview = photo.preview {
+                                Image(nsImage: preview).resizable().scaledToFill()
+                            } else {
+                                Image(systemName: "photo").font(.system(size: 20)).foregroundStyle(palette.composerDim)
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.composerBorder, lineWidth: 1))
+                        if let remove {
+                            Button { remove(photo.id) } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 14))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.6))
+                            }
+                            .buttonStyle(.hejo).padding(2)
+                            .help("사진 빼기").accessibilityLabel("사진 빼기 " + photo.name)
+                        }
+                    }
+                    .help(photo.name)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("붙인 사진 " + photo.name)
+                }
+            }
+        }
+        .accessibilityIdentifier("composer.photos")
     }
 }
 
@@ -187,7 +240,7 @@ struct ComposerPlus: View {
         }
         .buttonStyle(.hejo)
         .disabled(bindings.attach == nil)
-        .help(bindings.attach == nil ? bindings.disabledReason : "파일 첨부")
+        .help(bindings.attach == nil ? bindings.disabledReason : (bindings.pasteImage != nil ? "사진 첨부" : "파일 첨부"))
         .accessibilityLabel("파일 첨부").accessibilityIdentifier("composer.attach")
     }
 }
