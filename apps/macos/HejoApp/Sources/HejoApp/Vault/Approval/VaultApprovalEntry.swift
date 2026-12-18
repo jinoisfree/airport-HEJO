@@ -89,6 +89,7 @@ private struct VaultApprovalPanel: View {
                         DisclosureGroup("기기 등록 정보") {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("서버 소유자가 별도 로컬 절차에서 공개키 지문을 대조한 후 등록하거나 폐기합니다.")
+                                Text("지문을 이 Mac과 분리해 보관하세요. 분실하면 서버 소유자에게 즉시 폐기를 요청하세요. 기기를 교체한 뒤에는 직원이 새 잠금 요청을 보내야 합니다.")
                                 Text("SHA-256 지문").bold()
                                 Text(verbatim: key.fingerprint).textSelection(.enabled)
                                 Text("공개키 (Base64)").bold()
@@ -109,6 +110,18 @@ private struct VaultApprovalPanel: View {
             .padding()
         }
         .frame(width: 340, height: 400)
+        .task(id: state.items.map(\.expires).min()) {
+            guard let deadline = state.items.map(\.expires).min() else { return }
+            while !Task.isCancelled {
+                let seconds = Double(deadline) - Date().timeIntervalSince1970
+                if seconds <= 0 {
+                    state.discardExpired(at: Int(Date().timeIntervalSince1970))
+                    return
+                }
+                do { try await Task.sleep(for: .seconds(min(1, seconds))) }
+                catch { return }
+            }
+        }
         .onDisappear { operation?.cancel() }
     }
 

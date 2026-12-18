@@ -1,6 +1,7 @@
 """같은 실행 환경에서만 직원 잠금 요청을 한 번 접수한다."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -39,6 +40,18 @@ def test_only_validated_manager_reaches_relay():
     relay.assert_called_once_with("mira", "session", "onepassword")
 
 
+def _register_test_device(home):
+    import base64
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from hejo_app.vault_devices import VaultDevices
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    VaultDevices(home / "hejo_app").register(base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest())
+
+
 @async_test
 async def test_same_process_concurrent_requests(isolated_home):
     def handler(profile):
@@ -56,9 +69,91 @@ async def test_same_process_concurrent_requests(isolated_home):
         await send(env, topic, "test", to=["mira"])
         await env.idle()
         session = env.fake.calls_of("run_turn")[-1]["session"]
+        assert tool(args, session_id=session) == '{"ok":false}'
+        _register_test_device(isolated_home)
         assert handler("atlas")(args, session_id=session) == '{"ok":false}'
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(lambda _: tool(args, session_id=session), range(8)))
         assert results.count('{"ok":true}') == 1
         assert results.count('{"ok":false}') == 7
         assert tool({"manager": "onepassword"}, session_id=session) == '{"ok":true}'
+
+
+@async_test
+async def test_isolated_employee_receipt(isolated_home, monkeypatch):
+    from hejo_app.head.vault_requests import VaultRequests
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from scripts.vault.relay import worker
+
+    async with make_env(isolated_home) as env:
+        _register_test_device(isolated_home)
+        service = env.runtime.service
+        scope = service.head.scope
+        scope.assign("nova", "")
+        scope.set_managed("mira", True)
+        scope.set_managed("atlas", True)
+        _, topic = await new_topic(env, members=("mira", "atlas"))
+        await send(env, topic, "test", to=["mira"])
+        await env.idle()
+        session = env.fake.calls_of("run_turn")[-1]["session"]
+        args = "mira", session, "bitwarden"
+        requests = service.vault_requests
+        create = Mock(wraps=requests.create)
+        monkeypatch.setattr(requests, "create", create)
+        for wrong in (("atlas", session, "bitwarden"), ("mira", "other", "bitwarden"),
+                      ("mira", session, "onepassword")):
+            with worker.employee(*wrong) as channel:
+                proof = worker.Receipt(requests, channel, *args)
+                assert not proof.accept(requests, channel)
+        with worker.employee(*args) as old, worker.employee(*args) as new:
+            proof = worker.Receipt(requests, old, *args)
+            assert not proof.accept(requests, new)
+            assert not proof.accept(requests, old)
+            proof = worker.Receipt(requests, new, *args)
+            assert not proof.accept(VaultRequests(service), new)
+        with worker.employee(*args) as channel, monkeypatch.context() as patch:
+            # 일회용 난수 한 비트를 전송 중 변조해도 접수하지 않는다.
+            original = worker.socket.socket.send
+
+            def corrupt(sock, data):
+                if sock is channel[1] and len(data) == 32:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+                return original(sock, data)
+
+            patch.setattr(worker.socket.socket, "send", corrupt)
+            proof = worker.Receipt(requests, channel, *args)
+            assert not proof.accept(requests, channel)
+            assert channel[0].wait(timeout=5) == 1
+        with worker.employee(*args) as channel:
+            proof = worker.Receipt(requests, channel, *args)
+            channel[0].terminate()
+            channel[0].wait(timeout=5)
+            assert not proof.accept(requests, channel)
+        with worker.employee(*args) as channel, monkeypatch.context() as patch:
+            clock = Mock(return_value=10)
+            patch.setattr(worker, "monotonic", clock)
+            proof = worker.Receipt(requests, channel, *args)
+            clock.return_value = 15
+            assert not proof.accept(requests, channel)
+        with worker.employee(*args) as channel:
+            proof = worker.Receipt(requests, channel, *args)
+            scope.set_managed("mira", False)
+            assert not proof.accept(requests, channel)
+            scope.set_managed("mira", True)
+        create.assert_not_called()
+        with worker.employee(*args) as channel, monkeypatch.context() as patch:
+            patch.setattr(worker, "monotonic", Mock(side_effect=[10, 11, 15]))
+            proof = worker.Receipt(requests, channel, *args)
+            assert not proof.accept(requests, channel)
+            assert channel[0].wait(timeout=5) == 1
+        create.reset_mock()
+        with worker.employee(*args) as channel:
+            proof = worker.Receipt(requests, channel, *args)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: proof.accept(requests, channel), range(4)))
+            assert results.count(True) == 1
+            create.assert_called_once()
+            assert create.call_args.args == args
+            assert create.call_args.kwargs["expected_identity"] == requests._identity(*args[:2])
+            assert channel[0].wait(timeout=5) == 0

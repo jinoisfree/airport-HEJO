@@ -5,6 +5,7 @@ import hmac
 import re
 import secrets
 from dataclasses import dataclass
+from collections.abc import Callable
 from threading import Lock
 from time import monotonic, time
 
@@ -33,6 +34,7 @@ class _Request:
     nonce: str
     expires: int
     deadline: float
+    registry: str
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
@@ -53,28 +55,37 @@ class VaultRequests:
         head = scope.head()
         if not head or profile == head or not scope.is_managed(profile):
             return None
-        row = self._service.store.one(
+        rows = self._service.store.all(
             "SELECT s.id FROM topic_sessions s JOIN topics t ON s.topic_id=t.id "
             "JOIN project_members m ON m.project_id=t.project_id AND m.profile=s.profile "
-            "WHERE s.profile=? AND s.hermes_session_id=? AND t.archived=0",
+            "WHERE s.profile=? AND s.hermes_session_id=? AND t.archived=0 LIMIT 2",
             (profile, session),
         )
-        if row and epoch == scope.approval_epoch:
-            return head, row["id"], epoch
+        # 한 직원의 세션이 두 주제에 연결되면 요청 주체를 확정할 수 없다.
+        if len(rows) == 1 and epoch == scope.approval_epoch:
+            return head, rows[0]["id"], epoch
         return None
 
-    def _prune(self):
-        self._pending = {key: req for key, req in self._pending.items() if req.live()}
+    def _prune(self, registry):
+        self._pending = {key: req for key, req in self._pending.items()
+                         if req.live() and req.registry == registry}
 
-    def create(self, profile: str, session_id: str, manager: str) -> bool:
+    def create(self, profile: str, session_id: str, manager: str, *,
+               expected_identity: tuple[str, str, int] | None = None,
+               still_connected: Callable[[], bool] | None = None) -> bool:
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
         identity = self._identity(profile, session_id)
-        if not identity:
+        if not identity or (expected_identity is not None and identity != expected_identity):
             return False
         head, topic_session, epoch = identity
+        from ..vault_devices import VaultDevices
+        devices = VaultDevices(self._service.store.path.parent)
         with self._lock:
-            self._prune()
+            registry = devices.active_revision
+            self._prune(registry)
+            if not registry:
+                return False
             # 같은 도구 호출이 반복돼도 원래 카드와 만료 시각을 유지한다.
             if len(self._pending) >= _MAX_PENDING or any(
                 (r.profile, r.session, r.topic_session, r.manager, r.epoch, r.head)
@@ -83,8 +94,12 @@ class VaultRequests:
             ):
                 return False
             key = secrets.token_hex(16)
-            self._pending[key] = _Request(key, head, profile, session_id, topic_session, epoch, manager,
-                                          secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL)
+            req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
+                           secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry)
+            if self._service.head.scope.approval_epoch != epoch or (
+                    still_connected is not None and not still_connected()):
+                return False
+            self._pending[key] = req
             return True
 
     def _current(self, req):
@@ -140,12 +155,18 @@ class VaultRequests:
             if not server:
                 raise _invalid()
             with self._lock:
-                self._prune()
+                registry = devices.revision
+                if not registry:
+                    raise _invalid()
+                self._prune(registry)
                 requests = list(self._pending.values())
-            items = [self._item(req, server, device, cookie) for req in requests
-                     if req.head == head and self._current(req)]
-            if devices.server_id != server or not devices.registered(device):
+            valid = [req for req in requests if req.head == head and self._current(req)]
+            if devices.server_id != server or not devices.registered(device) or devices.revision != registry:
                 return {"registered": False, "items": []}
+            with self._lock:
+                epoch = self._service.head.scope.approval_epoch
+                items = [self._item(req, server, device, cookie) for req in valid
+                         if req.epoch == epoch and self._pending.get(req.id) is req and req.live()]
             return {"registered": True, "items": items}
 
         if (params.keys() != {"device", "id", "decision", "signature"}
@@ -154,9 +175,9 @@ class VaultRequests:
             raise _invalid()
         decision, signature = params["decision"], params["signature"]
         with self._lock:
-            self._prune()
+            self._prune(devices.revision)
             req = self._pending.get(params["id"])
-        if not req or head != req.head or not devices.registered(device):
+        if not req or not req.registry or head != req.head or not devices.registered(device):
             raise _invalid()
         await self._service._known_profile(head)
         await self._service._known_profile(req.profile)
@@ -172,11 +193,13 @@ class VaultRequests:
             if not devices.verify(device, signing_data(item, decision), signature) or not self._current(req):
                 raise _invalid()
             # 주제와 관리 범위를 읽느라 기다린 사이 등록 파일이 교체될 수 있다.
-            with devices.registration(server, device) as active, self._lock:
-                if (not active or cancelled or not req.live()
-                        or self._service.head.scope.approval_epoch != req.epoch
-                        or self._pending.pop(req.id, None) is not req):
+            with devices.registration(server, device) as active:
+                if not active or devices.revision != req.registry or not self._current(req):
                     raise _invalid()
+                with self._lock:
+                    if (cancelled or not req.live() or self._service.head.scope.approval_epoch != req.epoch
+                            or self._pending.pop(req.id, None) is not req):
+                        raise _invalid()
             if decision == "deny":
                 return {"decision": decision, "locked": False}
             result = vault_gateway.execute(self._service.runner.pool, req.profile, "lock", {"name": req.manager})

@@ -83,6 +83,8 @@ def test_corrupt_or_insecure_registry_fails_closed(hermes_home):
     path = hermes_home / "vault-devices.json"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     path.chmod(0o644)
+    assert not devices.revision
+    assert not devices.active_revision
     assert not devices.registered(fingerprint)
     path.chmod(0o600)
     target = path.rename(hermes_home / "other")
@@ -96,10 +98,95 @@ def test_corrupt_or_insecure_registry_fails_closed(hermes_home):
     path.write_text(path.read_text().replace(f'"{fingerprint}"', duplicate))
     assert not devices.registered(fingerprint)
     path.write_bytes(b"{")
+    assert not devices.revision
     assert not devices.registered(fingerprint)
     with pytest.raises(ValueError):
         devices.register(public, fingerprint)
     assert path.read_bytes() == b"{"
+
+
+def test_replace_is_atomic_and_permanently_retires_lost_key(hermes_home, monkeypatch):
+    devices = VaultDevices(hermes_home)
+    old, lost = _key()[1:]
+    new, replacement = _key()[1:]
+    other, retained = _key()[1:]
+    assert not devices.revision
+    with pytest.raises(FileNotFoundError):
+        devices.replace(lost, new, replacement)
+    devices.register(old, lost)
+    devices.register(other, retained)
+    server = devices.server_id
+    before = devices.revision
+    assert before == hashlib.sha256((hermes_home / "vault-devices.json").read_bytes()).hexdigest()
+    for args in ((replacement, new, replacement), (lost, new, retained),
+                 (lost, old, lost), (lost, other, retained)):
+        with pytest.raises(ValueError):
+            devices.replace(*args)
+        assert devices.revision == before
+    with monkeypatch.context() as context:
+        def fail(*args):
+            raise OSError("write failure")
+
+        context.setattr(os, "replace", fail)
+        with pytest.raises(OSError):
+            devices.replace(lost, new, replacement)
+    assert devices.revision == before
+    devices.replace(lost, new, replacement)
+    restarted = VaultDevices(hermes_home)
+    assert restarted.revision and restarted.revision != before
+    assert restarted.server_id == server
+    assert restarted.registered(retained) and restarted.registered(replacement)
+    assert not restarted.registered(lost)
+    with pytest.raises(ValueError):
+        restarted.register(old, lost)
+    with pytest.raises(ValueError):
+        restarted.replace(replacement, old, lost)
+    assert restarted.registered(replacement)
+    assert restarted.active_revision == restarted.revision
+    restarted.revoke(replacement)
+    assert restarted.active_revision == restarted.revision
+    restarted.revoke(retained)
+    assert restarted.revision and not restarted.active_revision
+
+
+def test_only_one_replacement_can_retire_same_device(hermes_home):
+    devices = VaultDevices(hermes_home)
+    old, lost = _key()[1:]
+    devices.register(old, lost)
+    candidates = [_key()[1:] for _ in range(2)]
+
+    def attempt(pair):
+        try:
+            VaultDevices(hermes_home).replace(lost, *pair)
+        except ValueError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(attempt, candidates))
+    assert outcomes.count(True) == 1
+    assert [devices.registered(device) for _, device in candidates] == outcomes
+    assert not devices.registered(lost)
+
+
+def test_owner_terminal_requires_replace_confirmation(hermes_home, monkeypatch):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    monkeypatch.syspath_prepend(str(script.parents[2] / "plugin"))
+    main = runpy.run_path(str(script))["main"]
+    devices = VaultDevices(hermes_home / "hejo_app")
+    old, lost = _key()[1:]
+    new, replacement = _key()[1:]
+    devices.register(old, lost)
+    monkeypatch.setattr(sys, "argv", [str(script), "replace"])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    answers = iter([lost, new, replacement, "", lost, new, replacement, "REPLACE"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    with pytest.raises(SystemExit):
+        main()
+    assert devices.registered(lost) and not devices.registered(replacement)
+    main()
+    assert devices.registered(replacement) and not devices.registered(lost)
 
 
 def test_atomic_update_and_concurrent_owners(hermes_home, monkeypatch):

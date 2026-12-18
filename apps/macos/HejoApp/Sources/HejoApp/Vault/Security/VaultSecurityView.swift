@@ -82,18 +82,28 @@ final class VaultSecurityState {
     private(set) var sources: [VaultSource] = []
     private(set) var busy = false
     private(set) var errorMessage: String?
+    private var sourceProfile: String?
+    private var previous: (manager: VaultManager, status: VaultManager.Status)?
     private var generation = 0
+
+    func previousStatus(for manager: VaultManager) -> VaultManager.Status? {
+        previous?.manager == manager ? previous?.status : nil
+    }
 
     func discard() {
         generation += 1
         busy = false
         sources = []
+        sourceProfile = nil
+        previous = nil
         errorMessage = nil
     }
 
     func run(_ model: VaultCoordinator, profile: String, change: VaultSecurityChange? = nil,
              password: String = "") async {
         guard !busy, model.profile == profile, !Task.isCancelled else { return }
+        let priorSources = sourceProfile == profile ? sources : []
+        let revision = model.securityRevision
         discard()
         let current = generation
         guard change == nil ? !model.isChangingSecurity(profile) : model.beginSecurityChange(profile) else {
@@ -108,7 +118,7 @@ final class VaultSecurityState {
             if generation == current { busy = false }
         }
         func active() -> Bool {
-            generation == current && model.profile == profile && !Task.isCancelled
+            generation == current && model.profile == profile && model.securityRevision == revision && !Task.isCancelled
         }
         do {
             if let change {
@@ -135,13 +145,24 @@ final class VaultSecurityState {
                 model.invalidate(profile)
             }
             sources = result
+            sourceProfile = profile
         } catch {
             if model.handleAccessDenied(error) { return }
             guard active() else { return }
-            if change == nil { model.invalidate(profile) }
+            if let change {
+                // 변경 결과가 불명확할 때 다른 관리자의 이전 값은 설명에만 쓴다.
+                for manager in VaultManager.allCases where manager != change.manager {
+                    let status = manager.status(in: priorSources)
+                    if status != .unknown { previous = (manager, status) }
+                }
+            } else {
+                model.invalidate(profile)
+            }
             if case .unlock(let manager) = change, error as? VaultClientError == .failed {
                 let command = manager == .onepassword ? "op" : "bw"
                 errorMessage = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 출처를 다시 확인한 뒤 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
+            } else if let change {
+                errorMessage = "\(change.manager.title) ‘\(change.title)’ · \(VaultCoordinator.message(error))"
             } else {
                 errorMessage = VaultCoordinator.message(error)
             }
@@ -245,7 +266,12 @@ private struct SecurityPanel: View {
                 if source?.unlocked == true && status != .unlocked {
                     Label("잠금이 해제된 세션이 있습니다. 사용을 마쳤다면 잠그세요.", systemImage: "lock.open")
                 }
-                Text(manager.guidance(for: status)).fixedSize(horizontal: false, vertical: true)
+                if let previous = state.previousStatus(for: manager) {
+                    Text("마지막 확인 당시 상태는 ‘\(previous.rawValue)’입니다. 현재 상태는 ‘출처 다시 확인’으로 조회하세요.")
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(manager.guidance(for: status)).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .disabled(state.busy)

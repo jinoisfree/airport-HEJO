@@ -45,6 +45,37 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func expiryClearsSelectedRequestWithoutSendingDecision() async throws {
+        struct TestSigner: VaultSigner {
+            func currentKey() async throws -> VaultDeviceKey? {
+                VaultDeviceKey(fingerprint: String(repeating: "a", count: 64), publicKey: "sample")
+            }
+            func createKey() async throws -> VaultDeviceKey { throw VaultSigningError.unavailable }
+            func sign(_ challenge: VaultChallenge, decision: String) async throws -> String {
+                Issue.record("만료 후 서명 시도")
+                throw VaultSigningError.invalidChallenge
+            }
+        }
+        let expiry = Int(Date().timeIntervalSince1970) + 60
+        let device = String(repeating: "a", count: 64)
+        let pending = #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expiry)}]}"#
+        let harness = await TerminalHarness.make { server in
+            server.plugin("POST", "/vault", .ok(pending))
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let state = VaultApprovalState(signer: TestSigner())
+        await state.refresh(client: client, head: "atlas")
+        let item = try #require(state.items.first)
+        state.select(item, .approve)
+        state.discardExpired(at: expiry - 1)
+        #expect(state.selection != nil)
+        state.discardExpired(at: expiry)
+        #expect(state.selection == nil && state.items.isEmpty)
+        await state.confirm(client: client, head: "atlas")
+        #expect(harness.server.sent("POST", "/vault").count == 1)
+    }
+
     @Test func lockedManagerInvalidatesEarlierList() async {
         let server = VaultTransport(delayed: true)
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

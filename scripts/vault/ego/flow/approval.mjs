@@ -17,7 +17,11 @@ export function fixtureDevice() {
     return {decision, signature};
   }
 
-  function pending(employee, session, now) {
+  return {decide, publicKey, pending: fixtureVerifier(publicKey)};
+}
+
+export function fixtureVerifier(publicKey) {
+  return function pending(employee, session, now) {
     const request = Object.freeze({id: randomUUID(), employee, session});
     let closed = false;
     // Close before verification so even a cancelled or invalid reply ends this request.
@@ -30,6 +34,5 @@ export function fixtureDevice() {
         verify("sha256", message(request, target, reply.decision), publicKey, reply.signature);
     }
     return {request, consume};
-  }
-  return {decide, pending};
+  };
 }

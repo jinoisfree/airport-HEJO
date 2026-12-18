@@ -13,8 +13,9 @@ from hejo_app import api
 from hejo_app.hermes_gateway import GatewayPool, RpcError, unavailable
 
 
+@pytest.mark.parametrize("isolated_worker", [False, True])
 @async_test
-async def test_head_device_round_trip(isolated_home, monkeypatch, caplog):
+async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolated_worker):
     import hashlib
     import json
     from cryptography.hazmat.primitives import hashes, serialization
@@ -32,6 +33,10 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog):
             return await call_next(request)
 
         svc = env.runtime.service
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        device = hashlib.sha256(raw).hexdigest()
+        VaultDevices(isolated_home / "hejo_app").register(base64.b64encode(raw).decode(), device)
         svc.head.scope.assign("nova", "")
         svc.head.scope.set_managed("mira", True)
         _, topic = await new_topic(env, members=("mira",))
@@ -39,12 +44,20 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog):
         await env.idle()
         session = env.fake.calls_of("run_turn")[-1]["session"]
         tool = make_handler(SimpleNamespace(profile_name="mira"), lambda: "mira", runtime.dispatch_vault_request)
-        assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+        if isolated_worker:
+            from harness import REPO_ROOT
+            monkeypatch.syspath_prepend(str(REPO_ROOT))
+            from scripts.vault.relay.worker import Receipt, employee
+
+            target = ("mira", session, "bitwarden")
+            with employee(*target) as channel:
+                receipt = Receipt(svc.vault_requests, channel, *target)
+                assert receipt.accept(svc.vault_requests, channel)
+                assert channel[0].wait(timeout=5) == 0
+                assert not receipt.accept(svc.vault_requests, channel)
+        else:
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
         assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": False}
-        key = ec.generate_private_key(ec.SECP256R1())
-        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-        device = hashlib.sha256(raw).hexdigest()
-        VaultDevices(isolated_home / "hejo_app").register(base64.b64encode(raw).decode(), device)
         pool = Mock()
         pool.call.return_value = {"locked": True}
         monkeypatch.setattr(svc.runner, "pool", pool, raising=False)

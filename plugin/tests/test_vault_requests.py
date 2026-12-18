@@ -104,6 +104,40 @@ def test_repeated_tool_preserves_first_card(env):
     env.pool.call.assert_not_called()
 
 
+def test_request_cannot_switch_identity_during_handoff(env):
+    original = env.requests._identity("staff", "worker-session")
+    env.scope.approval_epoch += 1
+    assert not env.requests.create("staff", "worker-session", "bitwarden", expected_identity=original)
+    assert not asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    env.pool.call.assert_not_called()
+
+
+def test_ambiguous_topic_cannot_request_or_execute(env):
+    body = _signed(env, _card(env))
+    env.service.store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) "
+                          "VALUES ('t2','p',2,'other','','')")
+    env.service.store.run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+                          "VALUES ('s2','t2','staff','worker-session','')")
+    assert not env.requests.create("staff", "worker-session", "onepassword")
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_pending_drops_consumed_card_during_lookup(env, monkeypatch):
+    _card(env)
+    current = env.requests._current
+
+    def consume(req):
+        valid = current(req)
+        with env.requests._lock:
+            env.requests._pending.pop(req.id)
+        return valid
+
+    monkeypatch.setattr(env.requests, "_current", consume)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+
+
 def test_concurrent_single_use(env):
     body = _signed(env, _card(env))
 
@@ -188,6 +222,47 @@ def test_revoke_while_checking_scope(env, monkeypatch, pending):
     else:
         _reject(env, body)
     env.pool.call.assert_not_called()
+
+
+def test_archive_during_registry_lock_wait_blocks_consumption(env, monkeypatch):
+    from contextlib import contextmanager
+    original = VaultDevices.registration
+    body = _signed(env, _card(env))
+
+    @contextmanager
+    def archive(devices, server, device):
+        env.service.store.run("UPDATE topics SET archived=1")
+        with original(devices, server, device) as active:
+            yield active
+
+    monkeypatch.setattr(VaultDevices, "registration", archive)
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_no_pending_acceptance_after_last_device_revoked(env):
+    env.devices.revoke(env.device)
+    assert not env.requests.create("staff", "worker-session", "bitwarden")
+    env.pool.call.assert_not_called()
+
+
+def test_replacement_invalidates_old_cards_and_requires_new_request(env):
+    original = _card(env)
+    old = _signed(env, original)
+    key = ec.generate_private_key(ec.SECP256R1())
+    raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    device = hashlib.sha256(raw).hexdigest()
+    env.devices.replace(env.device, base64.b64encode(raw).decode(), device)
+    env.key, env.device = key, device
+    env.pending["params"]["device"] = device
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {"registered": True, "items": []}
+    _reject(env, old)
+    _reject(env, _signed(env, dict(original, device=device)))
+    env.pool.call.assert_not_called()
+    fresh = _card(env)
+    assert fresh["id"] != original["id"]
+    assert asyncio.run(env.requests.handle("login-cookie", _signed(env, fresh)))["locked"]
+    env.pool.call.assert_called_once()
 
 
 def test_unknown_result_consumes_once(env):

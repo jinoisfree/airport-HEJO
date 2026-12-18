@@ -7,12 +7,14 @@ private actor SecurityTransport: HTTPTransport {
     private(set) var actions: [String] = []
     private var unlocked = false
     enum Scenario { case recovery, lockRejected, unlockFailed, lockMismatch, missing, staleSetting, queryFailure, delayed }
+    private let failingManager: VaultManager?
     private let scenario: Scenario
     nonisolated let firstRequest = AsyncStream<Void>.makeStream()
     nonisolated let release = AsyncStream<Void>.makeStream()
 
-    init(_ scenario: Scenario = .recovery) {
+    init(_ scenario: Scenario = .recovery, failingManager: VaultManager? = nil) {
         self.scenario = scenario
+        self.failingManager = failingManager
     }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
@@ -27,6 +29,11 @@ private actor SecurityTransport: HTTPTransport {
             json = #"{"ticket":"sample"}"#
         case "sources":
             let firstQuery = actions.filter { $0 == "sources" }.count == 1
+            if let failingManager {
+                let other = failingManager == .onepassword ? "bitwarden" : "onepassword"
+                json = #"{"sources":[{"name":"\#(failingManager.rawValue)","enabled":true,"installed":true,"unlocked":false},{"name":"\#(other)","enabled":true,"installed":true,"unlocked":\#(firstQuery)}]}"#
+                break
+            }
             if scenario == .delayed && firstQuery {
                 firstRequest.continuation.finish()
                 for await _ in release.stream {}
@@ -61,6 +68,31 @@ private actor SecurityTransport: HTTPTransport {
 }
 
 @MainActor struct VaultSecurityTests {
+    @Test func failedChangeKeepsOnlyHistoricalStatusUntilRecheck() async {
+        for manager in VaultManager.allCases {
+            let other: VaultManager = manager == .onepassword ? .bitwarden : .onepassword
+            let server = SecurityTransport(.unlockFailed, failingManager: manager)
+            let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                      credential: .sessionCookie("sample"), transport: server)
+            let model = VaultCoordinator(client: client, head: nil)
+            model.profile = "atlas"
+            let state = VaultSecurityState()
+            await state.run(model, profile: "atlas")
+            #expect(manager.status(in: state.sources) == .locked)
+            #expect(other.status(in: state.sources) == .unlocked)
+            await state.run(model, profile: "atlas", change: .unlock(manager), password: "private-input")
+            #expect(state.sources.isEmpty)
+            #expect(state.previousStatus(for: manager) == nil)
+            #expect(state.previousStatus(for: other) == .unlocked)
+            #expect(state.errorMessage?.contains("private-input") == false)
+            await state.run(model, profile: "atlas")
+            #expect(state.previousStatus(for: other) == nil)
+            #expect(other.status(in: state.sources) == .locked)
+            #expect(state.errorMessage == nil)
+            #expect(await server.actions == ["prepare", "sources", "prepare", "unlock", "prepare", "sources"])
+        }
+    }
+
     @Test func testLateResponseAfterReturningToProfile() async {
         let server = SecurityTransport(.delayed)
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

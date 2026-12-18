@@ -54,6 +54,12 @@ final class VaultApprovalState {
             return
         }
         items = pending.items
+        discardExpired(at: Int(Date().timeIntervalSince1970))
+    }
+
+    func discardExpired(at now: Int) {
+        items.removeAll { $0.expires <= now }
+        if let selection, selection.item.expires <= now { self.selection = nil }
         status = items.isEmpty ? "등록된 기기 · 대기 요청 없음" : "등록된 기기 · 대기 \(items.count)건"
     }
 

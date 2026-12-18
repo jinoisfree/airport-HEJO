@@ -57,12 +57,13 @@ class VaultDevices:
     def __init__(self, directory: Path):
         self._path = directory / "vault-devices.json"
 
-    def _read(self) -> tuple[str, dict[str, str | None]]:
+    def _read(self) -> tuple[str, dict[str, str | None], bytes]:
         _check_owner(self._path.parent.lstat(), directory=True)
         fd = os.open(self._path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
             _check_owner(os.fstat(fd), directory=False)
-            data = json.load(stream, object_pairs_hook=_unique_fields)
+            raw = stream.read()
+            data = json.loads(raw, object_pairs_hook=_unique_fields)
         if not isinstance(data, dict) or data.keys() != {"server", "devices"}:
             raise ValueError("기기 등록 파일 형식 오류")
         server, devices = data["server"], data["devices"]
@@ -73,7 +74,24 @@ class VaultDevices:
                 raise ValueError("기기 식별자 오류")
             if encoded is not None:
                 _public_key(encoded, device)
-        return server, devices
+        return server, devices, raw
+
+    @property
+    def revision(self) -> str:
+        return self._revision(require_active=False)
+
+    @property
+    def active_revision(self) -> str:
+        return self._revision(require_active=True)
+
+    def _revision(self, *, require_active: bool) -> str:
+        try:
+            _, devices, raw = self._read()
+        except (OSError, ValueError, RecursionError):
+            return ""
+        if require_active and not any(devices.values()):
+            return ""
+        return hashlib.sha256(raw).hexdigest()
 
     @property
     def server_id(self) -> str:
@@ -121,9 +139,17 @@ class VaultDevices:
     def revoke(self, fingerprint: str) -> None:
         self._change(fingerprint, None)
 
-    def _change(self, device: str, encoded: str | None) -> None:
+    def replace(self, old_fingerprint: str, public_key: str, fingerprint: str) -> None:
+        if not isinstance(old_fingerprint, str) or not _ID.fullmatch(old_fingerprint):
+            raise ValueError("폐기 대상의 지문을 확인하세요.")
+        _public_key(public_key, fingerprint)
+        self._change(fingerprint, public_key, retire=old_fingerprint)
+
+    def _change(self, device: str, encoded: str | None,
+                *, retire: str | None = None) -> None:
         directory = self._path.parent
-        if encoded is not None:
+        can_create = encoded is not None and retire is None
+        if can_create:
             directory.mkdir(mode=0o700, exist_ok=True)
         # 상태 파일 자체는 교체되므로 고정된 상위 디렉터리에서 쓰기를 직렬화한다.
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -131,18 +157,21 @@ class VaultDevices:
             _check_owner(os.fstat(fd), directory=True)
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                server, devices = self._read()
+                server, devices, _ = self._read()
             except FileNotFoundError:
-                if encoded is None:
+                if not can_create:
                     raise
                 server, devices = secrets.token_hex(32), {}
-            if encoded is None:
-                if not devices.get(device):
+            if encoded is None or retire is not None:
+                target = device if encoded is None else retire
+                if target is None or not devices.get(target):
                     raise ValueError("등록된 기기가 없습니다.")
-            elif device in devices:
-                raise ValueError("이미 등록 또는 폐기한 기기입니다.")
-            # 폐기 지문은 남겨 두고 같은 키를 다시 등록하지 못하게 한다.
-            devices[device] = encoded
+                # 폐기 지문은 남겨 두고 같은 키를 다시 등록하지 못하게 한다.
+                devices[target] = None
+            if encoded is not None:
+                if device in devices:
+                    raise ValueError("이미 등록 또는 폐기한 기기입니다.")
+                devices[device] = encoded
             with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as stream:
                 temporary = Path(stream.name)
                 try:
