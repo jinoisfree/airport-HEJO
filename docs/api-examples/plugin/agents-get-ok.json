@@ -16,17 +16,20 @@
       {
         "name": "web",
         "configured": true,
-        "enabled": true
+        "enabled": true,
+        "description": "웹 검색과 웹페이지 본문 가져오기"
       },
       {
         "name": "browser",
         "configured": true,
-        "enabled": true
+        "enabled": true,
+        "description": "브라우저를 띄워 웹페이지를 열고 클릭·입력하기"
       },
       {
         "name": "github",
         "configured": false,
-        "enabled": false
+        "enabled": false,
+        "description": ""
       }
     ],
     "skills": [
