@@ -33,11 +33,16 @@ enum RecallIntake {
             version = try Version(path)
         }
 
+        func verifyVersion() throws {
+            guard try Version(path) == version else { throw CocoaError(.fileReadNoPermission) }
+        }
+
         func load(revision: Int, sessionID: String? = nil,
                   openFile: @Sendable (String, Int32) -> Int32 = { Darwin.open($0, $1) })
             async throws -> RecallRequest {
             try Task.checkCancellation()
-            guard revision >= 0, try Version(path) == version else { throw CocoaError(.fileReadNoPermission) }
+            guard revision >= 0 else { throw CocoaError(.fileReadNoPermission) }
+            try verifyVersion()
             let fd = openFile(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
             guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
             defer { close(fd) }
@@ -52,8 +57,8 @@ enum RecallIntake {
                     offset += count
                 }
             }
-            guard try Version(path, fd: fd) == version, try Version(path) == version
-            else { throw CocoaError(.fileReadNoPermission) }
+            guard try Version(path, fd: fd) == version else { throw CocoaError(.fileReadNoPermission) }
+            try verifyVersion()
             if format == "jsonl" {
                 try checkSession(data, expected: sessionID)
             }
@@ -89,6 +94,12 @@ enum RecallIntake {
         }
 
         private func checkOrigin(_ row: [String: Any]) throws {
+            // JSONSerialization의 숫자 0·1도 Bool로 변환되므로 실제 불리언만 인정한다.
+            func flag(_ value: Any?) -> Bool? {
+                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+                else { return nil }
+                return number.boolValue
+            }
             let allowed = source.kind == "paseo" ? ["user", "paseo"] : ["user", "direct", "claude_code"]
             if let origin = row["origin"], !allowed.contains(origin as? String ?? "") {
                 throw CocoaError(.fileReadNoPermission)
@@ -96,17 +107,17 @@ enum RecallIntake {
             for key in ["agentId", "agent_id", "isSidechain", "is_sidechain", "isAgent", "automated",
                         "automation", "isAutomation", "isAutomated", "mixed", "partial", "truncated",
                         "isSynthetic", "isMeta", "isCompactSummary", "isApiErrorMessage"] {
-                if let value = row[key], !(value is NSNull), value as? Bool != false {
+                if let value = row[key], !(value is NSNull), flag(value) != false {
                     throw CocoaError(.fileReadNoPermission)
                 }
             }
             for key in ["userParticipated", "complete"] where row[key] != nil {
-                guard row[key] as? Bool == true else { throw CocoaError(.fileReadNoPermission) }
+                guard flag(row[key]) == true else { throw CocoaError(.fileReadNoPermission) }
             }
         }
     }
 
-    private struct Version: Equatable, Sendable {
+    struct Version: Equatable, Sendable {
         let device: dev_t
         let inode: ino_t
         let size: Int

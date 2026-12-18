@@ -128,6 +128,10 @@ struct RecallView: View {
                 .foregroundStyle(.secondary)
             if source.kind == "claude_app" {
                 Text("자료나 링크가 만료되면 Claude에서 로그인 후 새 내보내기를 내려받으세요.").font(.caption)
+                if openSettings == nil && source.state != "blocked" {
+                    RecallInboxView(source: source, revision: revision, call: call, reload: reload)
+                        .id("\(source.id):\(revision)")
+                }
             }
             HStack {
                 Button("지금 갱신") {

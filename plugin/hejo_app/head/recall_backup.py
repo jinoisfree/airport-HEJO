@@ -136,17 +136,19 @@ class RecallBackup:
             automatic = {n: d for n, d in _entries(folder).items() if n.startswith("auto-")}
             if name in os.listdir(folder) and name not in automatic:
                 raise OSError
+            reuse = False
             if automatic:
                 latest = max(automatic)
                 previous = _read(folder, latest)
                 if automatic[latest] > today:
                     raise OSError
-                if previous == payload:
-                    self._advertise(folder, latest, payload)
-                    return latest
+                if previous == payload and today - automatic[latest] < _RETENTION:
+                    name = latest
+                    reuse = True
                 if latest == name and not self._store.verify_snapshot(previous):
                     raise OSError
-            self._publish(folder, name, payload)
+            if not reuse:
+                self._publish(folder, name, payload)
             self._advertise(folder, name, payload)
             for old, day in automatic.items():
                 if today - day >= _RETENTION and self._store.verify_snapshot(_read(folder, old)):

@@ -104,9 +104,6 @@ enum RecallBackupFiles {
 
     static func stage(_ encrypted: Data, password: String, in folder: Int32, now: Date) throws -> String {
         let data = try RecallArchive.recover(encrypted, password: password)
-        guard data.count > 32,
-              let rows = try JSONSerialization.jsonObject(with: data.dropFirst(32)) as? [[Any]],
-              !rows.isEmpty else { throw RecallCloudError.invalid }
         let day = now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         let name = "manual-\(day)-\(id).bin"
@@ -150,16 +147,38 @@ struct RecallICloudDrive: RecallDrive {
         for _ in 0..<60 {
             try await Task.sleep(for: .seconds(1))
             if try status(url) == .current {
-                return try folder.access { try RecallBackupFiles.read(entry.name, in: $0, privateFile: false) }
+                return try folder.access {
+                    let data = try RecallBackupFiles.read(entry.name, in: $0, privateFile: false)
+                    guard try status(url) == .current else { throw RecallCloudError.pending }
+                    return data
+                }
             }
         }
         throw RecallCloudError.pending
     }
 
+    // 삭제 직후 키체인 갱신에 실패했다면 같은 디렉터리에서 사라진 항목만 건너뛴다.
+    static func alreadyRemoved(_ name: String, in fd: Int32) throws -> Bool {
+        var info = stat()
+        if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG else { throw RecallCloudError.storage }
+            return false
+        }
+        guard errno == ENOENT else { throw RecallCloudError.storage }
+        return true
+    }
+
     func remove(_ entry: RecallCloudCycle.Entry) throws {
         try folder.access { fd in
-            guard try status(folder.url.appendingPathComponent(entry.name)) == .current,
+            if try Self.alreadyRemoved(entry.name, in: fd) { return }
+            let url = folder.url.appendingPathComponent(entry.name)
+            if try status(url) == .notDownloaded {
+                try FileManager.default.startDownloadingUbiquitousItem(at: url)
+                throw RecallCloudError.pending
+            }
+            guard try status(url) == .current,
                   Data(SHA256.hash(data: try RecallBackupFiles.read(entry.name, in: fd, privateFile: false))) == entry.digest,
+                  try status(url) == .current,
                   unlinkat(fd, entry.name, 0) == 0 else { throw RecallCloudError.storage }
         }
     }

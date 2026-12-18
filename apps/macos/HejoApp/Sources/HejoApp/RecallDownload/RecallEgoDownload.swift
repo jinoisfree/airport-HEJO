@@ -13,10 +13,13 @@ struct RecallEgoRequest: Sendable {
 actor RecallEgoDownload {
     enum Failure: Error { case unavailable, duplicate, rejected, cleanup }
 
-    /// 운영 환경에서는 서비스 허용 및 Ego 자체 임시 파일의 SSD 배치를 입증할 수 없다.
-    /// Mail 후보나 사용자 설정으로 이 정책을 만들지 않는다.
-    static let shared = RecallEgoDownload()
-    static let available = false
+    /// 운영 배포에서 실행 파일과 서비스 허용, Ego 임시 SSD, 이동 제한의 근거를
+    /// 함께 제공할 수 있을 때만 연결한다. Mail 후보나 사용자 설정으로 만들지 않는다.
+    private static let installation: (policy: Policy, executable: URL)? = nil
+    static let shared = installation.map {
+        RecallEgoDownload(policy: $0.policy, executable: $0.executable)
+    } ?? RecallEgoDownload()
+    static var available: Bool { installation?.policy.permitted == true }
 
     struct Policy: Sendable {
         let serviceAllowed: Bool
@@ -26,6 +29,8 @@ actor RecallEgoDownload {
         let exportPage: String
         let downloadAddress: String
         let button: String
+
+        var permitted: Bool { serviceAllowed && temporarySSDVerified && redirectsBlocked }
     }
 
     /// ego-browser nodejs의 표준 입력 한 라운드. 출력과 진단은 모두 폐기한다.
@@ -41,10 +46,15 @@ actor RecallEgoDownload {
         self.round = round
     }
 
+    init(policy: Policy, executable: URL) {
+        let process = RecallEgoProcess(executable: executable, directory: policy.privateDirectory)
+        self.init(policy: policy, round: process.run)
+    }
+
     func download(_ request: RecallEgoRequest) async throws -> (format: String, data: Data) {
         let lifetime = request.expires.timeIntervalSinceNow
-        guard let policy, let round, policy.serviceAllowed, policy.temporarySSDVerified,
-              policy.redirectsBlocked, request.approved, request.senderVerified,
+        guard let policy, let round, policy.permitted, policy.privateDirectory.isFileURL,
+              request.approved, request.senderVerified,
               lifetime > 0, lifetime <= 86400, !request.space.isEmpty,
               request.tab.wholeMatch(of: /p[1-9][0-9]*/) != nil,
               !Task.isCancelled else { throw Failure.unavailable }
@@ -64,16 +74,20 @@ actor RecallEgoDownload {
         guard fd >= 0 else { throw Failure.unavailable }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        func removeStagingFile() throws {
+            guard unlinkat(directory, name, 0) == 0, fstat(fd, &info) == 0, info.st_nlink == 0
+            else { throw Failure.cleanup }
+        }
         do {
             let script = try downloadScript(request, policy, path: path, fd: fd)
             try Task.checkCancellation()
             try await round(script)
         } catch {
-            guard unlinkat(directory, name, 0) == 0 else { throw Failure.cleanup }
+            try removeStagingFile()
+            try Task.checkCancellation()
             throw Failure.rejected
         }
-        guard unlinkat(directory, name, 0) == 0, fstat(fd, &info) == 0, info.st_nlink == 0
-        else { throw Failure.cleanup }
+        try removeStagingFile()
         do {
             try Task.checkCancellation()
             guard request.expires > Date(), let data = try handle.read(upToCount: Self.limit + 1),
@@ -87,11 +101,14 @@ actor RecallEgoDownload {
             }
             // 성공한 경우에만 별도 라운드로 종료한다. 사용자가 연 탭을 닫지 않는다.
             let space = try JSONEncoder().encode(request.space)
+            try Task.checkCancellation()
+            guard request.expires > Date() else { throw Failure.rejected }
             try await round("const task = await useTaskSpace(\(String(decoding: space, as: UTF8.self))); await task.finish({keep: []});")
             try Task.checkCancellation()
             guard request.expires > Date() else { throw Failure.rejected }
             return (format, data)
         } catch {
+            try Task.checkCancellation()
             throw Failure.rejected
         }
     }
@@ -144,11 +161,20 @@ actor RecallEgoDownload {
           const receipt = await page.click('loc=role:button[name="' + cfg.button + '"]');
           download = await pending;
           check(download && !receipt.dialog && !receipt.popups?.length);
-          check(download.url() === cfg.destination && !(await download.failure()));
+          check(download.url() === cfg.destination && Date.now() < expires);
+          const untilExpiry = async fn => {
+            let timer;
+            try {
+              return await Promise.race([fn(), new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error("expired")), Math.max(0, expires - Date.now()));
+              })]);
+            } finally { clearTimeout(timer); }
+          };
+          check(!(await untilExpiry(() => download.failure())));
           check(await tab() === target && await page.url() === cfg.screen && Date.now() < expires);
           const fs = await import("node:fs/promises");
           const flags = fs.constants;
-          const source = await fs.open(await download.path(), flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
+          const source = await fs.open(await untilExpiry(() => download.path()), flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
           try {
             const stat = await source.stat();
             check(stat.isFile() && String(stat.dev) === cfg.device && stat.nlink === 1 &&
@@ -161,6 +187,7 @@ actor RecallEgoDownload {
               const dest = await output.stat({bigint:true});
               check(dest.isFile() && dest.nlink === 1n && dest.size === 0n &&
                     String(dest.ino) === cfg.inode && String(dest.dev) === cfg.device);
+              check(Date.now() < expires);
               await output.writeFile(buffer);
             } finally { await output.close(); }
           } finally { await source.close(); }

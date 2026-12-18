@@ -45,6 +45,75 @@ struct RecallEgoDownloadTests {
         }
     }
 
+    private func fixture(in directory: URL, body: String) throws -> URL {
+        let url = directory.appendingPathComponent("fixture")
+        try Data(("#!/bin/sh\nset -eu\n" + body).utf8).write(to: url, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url
+    }
+
+    @Test func processReceivesOnlyStandardInput() async throws {
+        try await temporary { root in
+            let executable = try fixture(in: root, body: #"""
+            test "$#" = 1
+            test "$1" = nodejs
+            test "$PWD" = "$TMPDIR"
+            test -z "${NODE_OPTIONS-}"
+            test "$(cat)" = 'const input = "sample";'
+            echo discarded
+            echo discarded >&2
+            """#)
+            defer { try? FileManager.default.removeItem(at: executable) }
+            try await RecallEgoProcess(executable: executable, directory: root).run(#"const input = "sample";"#)
+        }
+    }
+
+    @Test func processFailureRemovesStagingFile() async throws {
+        try await temporary { root in
+            let executable = try fixture(in: root, body: "cat >/dev/null\nexit 7")
+            defer { try? FileManager.default.removeItem(at: executable) }
+            let driver = RecallEgoDownload(policy: policy(root), executable: executable)
+            let item = request()
+            await #expect(throws: RecallEgoDownload.Failure.rejected) { try await driver.download(item) }
+            await #expect(throws: RecallEgoDownload.Failure.duplicate) { try await driver.download(item) }
+        }
+    }
+
+    @Test func processDeadlineEvenWithBlockedInput() async throws {
+        try await temporary { root in
+            let executable = try fixture(in: root, body: "trap '' TERM\nexec /bin/sleep 10")
+            defer { try? FileManager.default.removeItem(at: executable) }
+            let process = RecallEgoProcess(executable: executable, directory: root, timeout: .milliseconds(150))
+            let start = ContinuousClock.now
+            await #expect(throws: RecallEgoDownload.Failure.rejected) {
+                try await process.run(String(repeating: "x", count: 64 << 10))
+            }
+            #expect(ContinuousClock.now - start < .seconds(5))
+        }
+    }
+
+    @Test func cancelInFlightRemovesStagingFile() async throws {
+        try await temporary { root in
+            let executable = try fixture(in: root, body: "cat >/dev/null\ntouch started\nexec /bin/sleep 10")
+            let started = root.appendingPathComponent("started")
+            defer {
+                try? FileManager.default.removeItem(at: executable)
+                try? FileManager.default.removeItem(at: started)
+            }
+            let driver = RecallEgoDownload(policy: policy(root), executable: executable)
+            let item = request()
+            let operation = Task { try await driver.download(item) }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !FileManager.default.fileExists(atPath: started.path), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(FileManager.default.fileExists(atPath: started.path))
+            operation.cancel()
+            await #expect(throws: CancellationError.self) { try await operation.value }
+            await #expect(throws: RecallEgoDownload.Failure.duplicate) { try await driver.download(item) }
+        }
+    }
+
     // Node에서 실제 라운드 스크립트를 실행한다. 브라우저 API는 합성 문서와 파일만 사용한다.
     private func synthetic(_ scenario: String, root: URL) -> RecallEgoDownload {
         RecallEgoDownload(policy: policy(root)) { script in
@@ -58,7 +127,7 @@ struct RecallEgoDownloadTests {
               querySelector: () => mode === "login",
               querySelectorAll: () => mode === "multiple" ? [button, button] : [button]
             };
-            let waiting = false, clicked = false, deleted = false, finished = false;
+            let waiting = false, clicked = false, deleted = false, finished = false, cancelled = false;
             const pageMock = {
               snapshot: async () => "",
               evaluate: async (fn, arg) => fn(arg),
@@ -74,7 +143,7 @@ struct RecallEgoDownloadTests {
                 return {
                   url: () => mode === "redirect" ? "https://example.com/login" : "https://example.com/archive",
                   failure: async () => mode === "failed" ? "failed" : null,
-                  cancel: async () => {},
+                  cancel: async () => { cancelled = true; if (mode === "cancelFailure") throw Error(); },
                   path: async () => "fake",
                   delete: async () => { await files.unlink("fake"); deleted = true; if (mode === "cleanup") throw Error(); }
                 };
@@ -83,6 +152,7 @@ struct RecallEgoDownloadTests {
                 assert.equal(selector,'loc=role:button[name="Download"]');
                 assert(waiting && !clicked);
                 clicked = true;
+                if (mode === "clickFailure" || mode === "cancelFailure") throw Error();
                 if (mode === "navigate") location.href += "/login";
                 return {popups:[]};
               }
@@ -103,6 +173,7 @@ struct RecallEgoDownloadTests {
               const before = ["login","multiple","tab"].includes(mode);
               assert.equal(clicked,!before);
               assert.equal(deleted,!before && mode !== "timeout");
+              if (["clickFailure", "cancelFailure", "redirect", "failed"].includes(mode)) assert(cancelled);
               process.exitCode = 2;
             }
             """#
@@ -136,7 +207,8 @@ struct RecallEgoDownloadTests {
         }
     }
 
-    @Test(arguments: ["login", "multiple", "tab", "timeout", "redirect", "navigate", "failed", "large", "cleanup", "html"])
+    @Test(arguments: ["login", "multiple", "tab", "timeout", "redirect", "navigate", "failed", "large", "cleanup", "html",
+                      "clickFailure", "cancelFailure"])
     func rejectsWithoutRetry(_ scenario: String) async throws {
         try await temporary { root in
             let driver = synthetic(scenario, root: root)

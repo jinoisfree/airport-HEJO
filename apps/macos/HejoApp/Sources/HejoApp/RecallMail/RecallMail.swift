@@ -24,7 +24,7 @@ struct RecallMailCandidate: Sendable {
         var message: String {
             switch self {
             case .start: "내보내기 시작 메일 후보가 있어요. 발신 인증과 요청은 미확인이에요."
-            case .ready: "준비 메일 후보가 있어요. 발신 인증과 요청은 미확인이에요. 직접 확인하고 내려받은 뒤 관제실에서 ‘새 내보내기 선택’을 누르세요."
+            case .ready: "준비 메일 후보가 있어요. 발신 인증과 요청은 미확인이에요. 본인이 요청한 자료인지 직접 확인한 뒤 SSD 수신 폴더에 내려받거나 ‘새 내보내기 선택’을 이용하세요."
             }
         }
     }
@@ -40,10 +40,12 @@ struct RecallMailCandidate: Sendable {
 
     init?(account: String, sender: String, subject: String, messageID: String, sent: Date, received: Date) {
         let parts = sender.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, Self.domains.contains(parts[1].lowercased()),
-              !sender.contains(where: { $0.isWhitespace }), let kind = Kind.subjects[subject],
+        guard parts.count == 2, (1...64).contains(parts[0].utf8.count),
+              parts[0].first != ".", parts[0].last != ".", !parts[0].contains(".."),
+              parts[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "._+-".contains($0)) }),
+              Self.domains.contains(parts[1].lowercased()), let kind = Kind.subjects[subject],
               !messageID.isEmpty, messageID.utf8.count <= 998,
-              !messageID.contains(where: { $0.isWhitespace }) else { return nil }
+              messageID.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
         self.account = account
         self.kind = kind
         self.digest = SHA256.hash(data: Data(messageID.utf8))
@@ -55,7 +57,8 @@ struct RecallMailCandidate: Sendable {
 struct RecallMailWatch {
     let account: String
     let since: Date
-    private var seen = Set<SHA256.Digest>()
+    var deadline: Date { since.addingTimeInterval(RecallMailCandidate.lifetime) }
+    private var seen: [SHA256.Digest: (kind: RecallMailCandidate.Kind, sent: Date)] = [:]
     private(set) var latest: RecallMailCandidate?
 
     init(account: String, since: Date) {
@@ -64,14 +67,29 @@ struct RecallMailWatch {
     }
 
     mutating func update(_ candidates: [RecallMailCandidate], now: Date) -> RecallMailCandidate.Kind? {
-        let cutoff = now.addingTimeInterval(-RecallMailCandidate.lifetime)
-        if let latest, latest.sent <= cutoff { self.latest = nil }
+        guard since <= now, now < deadline else {
+            latest = nil
+            return nil
+        }
+        // 같은 ID로 다른 알림을 보낸 경우 행 순서에 관계없이 둘 다 제외한다.
+        var fresh: [RecallMailCandidate] = []
+        var conflicts = Set<SHA256.Digest>()
+        for item in candidates {
+            guard item.account == account, since <= item.sent, item.sent <= item.received,
+                  item.received <= now else { continue }
+            if let previous = seen[item.digest] {
+                if previous.kind != item.kind || previous.sent != item.sent {
+                    conflicts.insert(item.digest)
+                    if latest?.digest == item.digest { latest = nil }
+                }
+                continue
+            }
+            seen[item.digest] = (item.kind, item.sent)
+            fresh.append(item)
+        }
         var notice: RecallMailCandidate.Kind?
-        for item in candidates.sorted(by: { $0.sent < $1.sent }) {
-            guard item.account == account, item.received >= since, item.received <= now,
-                  item.sent <= item.received, item.sent > cutoff,
-                  latest.map({ item.sent >= $0.sent }) ?? true,
-                  seen.insert(item.digest).inserted else { continue }
+        for item in fresh.sorted(by: { $0.sent < $1.sent }) {
+            guard !conflicts.contains(item.digest), latest.map({ item.sent >= $0.sent }) ?? true else { continue }
             latest = item
             notice = item.kind
         }

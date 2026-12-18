@@ -43,12 +43,33 @@ struct RecallMailTests {
     }
 
     @Test func delayedCandidateCannotReplaceNewerNotice() throws {
-        var watch = RecallMailWatch(account: "allowed", since: now)
+        var watch = RecallMailWatch(account: "allowed", since: now.addingTimeInterval(-20))
         let newer = try #require(candidate("Your Claude data export is ready"))
         let delayed = try #require(candidate("Your Claude data export has started", id: "B", age: 10))
         #expect(watch.update([newer], now: now) == .ready)
         #expect(watch.update([delayed], now: now) == nil)
         #expect(watch.latest?.digestHex == "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd")
+    }
+
+    @Test func watchWindowAndConflictingIDs() throws {
+        let subject = "Your Claude data export is ready"
+        let ready = try #require(candidate(subject))
+        let start = try #require(candidate("Your Claude data export has started"))
+        let delayed = try #require(candidate(subject, id: "B", age: 1))
+        var watch = RecallMailWatch(account: "allowed", since: now)
+        #expect(watch.update([delayed, ready, start], now: now) == nil)
+        #expect(watch.latest == nil)
+        #expect(watch.update([ready], now: now) == nil)
+        var other = RecallMailWatch(account: "allowed", since: now)
+        #expect(other.update([ready], now: now) == .ready)
+        #expect(other.update([start], now: now) == nil)
+        #expect(other.latest == nil)
+        let fresh = try #require(candidate(subject, id: "C"))
+        #expect(other.update([fresh], now: now.addingTimeInterval(86_400)) == nil)
+        #expect(other.latest == nil)
+        #expect(candidate(subject, id: "hidden\u{0}id") == nil)
+        #expect(RecallMailCandidate(account: "allowed", sender: "x,y@" + "anthropic.com",
+            subject: subject, messageID: "M", sent: now, received: now) == nil)
     }
 
     @Test func mailboxSelection() {

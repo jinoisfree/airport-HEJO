@@ -66,6 +66,26 @@ def test_retention_only_after_verified_publish(vault):
         assert (folder / latest).read_bytes() == store.snapshot(1)
 
 
+def test_unchanged_snapshot_ages_out_only_after_replacement(vault):
+    store, backup, folder = vault
+    with patch.object(recall_backup, "date", wraps=date) as clock:
+        clock.today.return_value = date(2026, 1, 1)
+        first = backup.create(1)
+        clock.today.return_value = date(2026, 1, 2)
+        store.ingest(1, "app", "local", [dict(ROW, id="b")], NOW)
+        second = backup.create(1)
+        clock.today.return_value = date(2026, 1, 8)
+        assert backup.create(1) == second
+        assert not (folder / first).exists()
+        clock.today.return_value = date(2026, 1, 9)
+        with patch.object(os, "replace", side_effect=OSError), pytest.raises(OSError):
+            backup.create(1)
+        assert backup.names() == [second]
+        current = backup.create(1)
+        assert current != second and backup.names() == [current]
+        assert (folder / current).read_bytes() == store.snapshot(1)
+
+
 def test_reject_corruption_foreign_key_and_links(vault, tmp_path):
     store, backup, folder = vault
     name = backup.create(1)

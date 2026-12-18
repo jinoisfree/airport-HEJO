@@ -13,7 +13,7 @@ struct RecallSessionApproval: Sendable {
     init?(file: RecallIntake.Selection, revision: Int, sessionID: String,
           creation: String, resumesAndBranches: String, participated: Bool) {
         let id = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard participated, !id.isEmpty, ["claude_code", "paseo"].contains(file.source.kind),
+        guard participated, !id.isEmpty, revision >= 0, ["claude_code", "paseo"].contains(file.source.kind),
               creation == file.source.kind, resumesAndBranches == creation else { return nil }
         self.file = file
         self.revision = revision
@@ -22,10 +22,12 @@ struct RecallSessionApproval: Sendable {
 
     func pending(in state: RecallResponse) throws -> Bool {
         let saved = file.source
+        let matches = state.sources.filter { $0.id == saved.id }
         guard state.storage == "ready", state.revision == revision,
-              let current = state.sources.first(where: { $0.id == saved.id }),
+              matches.count == 1, let current = matches.first,
               current.device == saved.device, current.kind == saved.kind, current.model == saved.model,
               current.backup == saved.backup, current.lastSuccess == saved.lastSuccess,
+              current.count == saved.count, current.first == saved.first, current.last == saved.last,
               ["waiting", "pending", "ready"].contains(current.state)
         else { throw CocoaError(.fileReadNoPermission) }
         return current.state == "pending"
@@ -40,8 +42,10 @@ final class RecallDevice: ObservableObject {
     @Published private(set) var active: String?
     private(set) var operation: Task<Void, Never>?
     private var changes: AnyCancellable?
+    private let pollInterval: Duration
 
-    init(center: NotificationCenter = .default) {
+    init(center: NotificationCenter = .default, pollInterval: Duration = .seconds(60)) {
+        self.pollInterval = pollInterval
         changes = center.publisher(for: .recallSessionChanged)
             .merge(with: center.publisher(for: .recallPermissionChanged))
             .sink { [weak self] _ in
@@ -77,7 +81,36 @@ final class RecallDevice: ObservableObject {
     }
 
     static func eligible(_ source: RecallSource) -> Bool {
-        ["claude_code", "paseo"].contains(source.kind) && source.state != "blocked"
+        ["claude_code", "paseo"].contains(source.kind) && ["waiting", "ready", "pending"].contains(source.state)
+    }
+
+    private static func transient(_ failure: ConnectionFailure) -> Bool {
+        switch failure {
+        case .timeout, .refused: return true
+        case .other(let code):
+            return [NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+                    NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(code)
+        }
+    }
+
+    // 연결이 끊기면 읽은 본문을 버리고 다음 조회에서 승인과 판본을 처음부터 확인한다.
+    private func prepare(_ approval: RecallSessionApproval, using call: RecallCall) async throws -> RecallRequest? {
+        do {
+            let status = try await call(RecallRequest(op: "status"))
+            try Task.checkCancellation()
+            notice = nil
+            guard try approval.pending(in: status) else { return nil }
+            let request = try await approval.file.load(revision: status.revision, sessionID: approval.sessionID)
+            try Task.checkCancellation()
+            let current = try await call(RecallRequest(op: "status"))
+            try Task.checkCancellation()
+            guard try approval.pending(in: current) else { throw CocoaError(.fileReadNoPermission) }
+            return request
+        } catch HejoError.connectionFailed(let failure) where Self.transient(failure) {
+            try Task.checkCancellation()
+            notice = "연결이 끊겼어요. 매분 연결을 확인하고 권한과 파일 판본을 다시 검사해요."
+            return nil
+        }
     }
 
     func authorize(_ approval: RecallSessionApproval, using call: @escaping RecallCall) {
@@ -89,21 +122,16 @@ final class RecallDevice: ObservableObject {
             do {
                 while true {
                     try Task.checkCancellation()
-                    let status = try await call(RecallRequest(op: "status"))
-                    try Task.checkCancellation()
-                    if try approval.pending(in: status) {
-                        let request = try await approval.file.load(revision: status.revision,
-                                                                   sessionID: approval.sessionID)
+                    if let request = try await prepare(approval, using: call) {
                         try Task.checkCancellation()
-                        let current = try await call(RecallRequest(op: "status"))
-                        try Task.checkCancellation()
-                        guard try approval.pending(in: current) else { throw CocoaError(.fileReadNoPermission) }
+                        try approval.file.verifyVersion()
+                        // 서버가 이미 반영했을 수 있는 전송은 자동으로 반복하지 않는다.
                         _ = try await call(request)
                         try Task.checkCancellation()
                         notice = "승인한 세션을 전송했어요. 다음 판본은 다시 확인해 주세요."
                         break
                     }
-                    try await Task.sleep(for: .seconds(60))
+                    try await Task.sleep(for: pollInterval)
                 }
             } catch {
                 guard !Task.isCancelled else { return }

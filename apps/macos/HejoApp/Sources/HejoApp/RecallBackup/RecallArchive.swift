@@ -41,7 +41,13 @@ struct RecallArchive: Codable, Sendable {
         let header = Self.magic + salt
         guard data.count > Self.overhead, data.starts(with: header) else { throw RecallCloudError.invalid }
         let box = try AES.GCM.SealedBox(combined: data.dropFirst(header.count))
-        return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: header)
+        let payload = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: header)
+        // 복구 시 읽지 못할 사본은 업로드와 보존 기간 계산에서도 제외한다.
+        // 앞 32바이트의 서명 및 현재 권한 판정은 서버가 맡는다.
+        guard payload.count > 32,
+              let rows = try JSONSerialization.jsonObject(with: payload.dropFirst(32)) as? [[String]],
+              !rows.isEmpty, rows.allSatisfy({ !$0.isEmpty }) else { throw RecallCloudError.invalid }
+        return payload
     }
 
     static func recover(_ data: Data, password: String) throws -> Data {
@@ -88,7 +94,13 @@ struct RecallCloudCycle: Codable, Sendable {
         for period in Period.allCases {
             guard let date = period.due(now, calendar: calendar) else { throw RecallCloudError.invalid }
             if date < enabledAt { continue }
-            if completed.contains(where: { $0.period == period && $0.date >= date }) { continue }
+            if let latest = completed.first(where: { $0.period == period }), latest.date >= date {
+                // 검증 결과 저장 뒤 정리가 중단됐다면 최신 원격본부터 다시 확인한다.
+                if try !expired(after: latest, calendar: calendar).isEmpty {
+                    try await verify(latest, calendar: calendar, archive: archive, drive: drive, save: save)
+                }
+                continue
+            }
             let bytes = try source()
             let encrypted = try archive.seal(bytes)
             guard try archive.open(encrypted) == bytes else { throw RecallCloudError.invalid }
@@ -108,24 +120,30 @@ struct RecallCloudCycle: Codable, Sendable {
         guard Data(SHA256.hash(data: remote)) == entry.digest else { throw RecallCloudError.invalid }
         _ = try archive.open(remote)
         try Task.checkCancellation()
-        completed.insert(entry, at: 0)
-        pending = nil
-        try save(self)
-        let same = completed.filter { $0.period == entry.period }
-        let expired: [Entry]
-        switch entry.period {
-        case .week:
-            expired = Array(same.dropFirst(2))
-        case .month:
-            guard let cutoff = calendar.date(byAdding: .month, value: -12, to: entry.date)
-            else { throw RecallCloudError.invalid }
-            expired = same.filter { $0.date <= cutoff }
+        if pending?.id == entry.id {
+            var verified = self
+            verified.completed.insert(entry, at: 0)
+            verified.pending = nil
+            try save(verified)
+            self = verified
         }
-        for old in expired {
+        for old in try expired(after: entry, calendar: calendar) {
             try Task.checkCancellation()
             try drive.remove(old)
             completed.removeAll { $0.id == old.id }
             try save(self)
+        }
+    }
+
+    private func expired(after entry: Entry, calendar: Calendar) throws -> [Entry] {
+        let same = completed.filter { $0.period == entry.period }
+        switch entry.period {
+        case .week:
+            return Array(same.dropFirst(2))
+        case .month:
+            guard let cutoff = calendar.date(byAdding: .month, value: -12, to: entry.date)
+            else { throw RecallCloudError.invalid }
+            return same.filter { $0.date <= cutoff }
         }
     }
 }

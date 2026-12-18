@@ -1,7 +1,6 @@
 """Offline checks for the HEJO no-agent job and installer."""
 
 import json
-import os
 from pathlib import Path
 import stat
 import subprocess
@@ -12,22 +11,33 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parent / "recall-cron"
 FAKE = """
-import pathlib, sys
+import os, pathlib, sys
 args = sys.argv[1:]
 job = pathlib.Path("fake-job")
+failure = os.environ.get("FAIL")
 if args == ["cron", "list", "--all"]:
     print(job.read_text() if job.exists() else "No scheduled jobs in profile 'default'.")
 elif args == ["cron", "create", "every 10m", "--no-agent", "--script",
               "hejo-recall.py", "--deliver", "local", "--name", "hejo-recall"]:
     assert not job.exists()
+    if failure == "before-create":
+        sys.exit(1)
     job.write_text('''  aabbcc112233 [active]
     Name:      hejo-recall
     Schedule:  every 10m
     Deliver:   local
     Script:    hejo-recall.py
     Mode:      no-agent (script stdout delivered directly)''')
+    if failure == "after-create":
+        sys.exit(1)
 elif args == ["cron", "remove", "aabbcc112233"]:
+    if failure == "before-remove":
+        sys.exit(1)
     job.unlink()
+    if failure == "after-remove":
+        sys.exit(1)
+    if failure == "replace-script":
+        pathlib.Path("scripts/hejo-recall.py").write_text("different")
 else:
     sys.exit(1)
 """
@@ -84,12 +94,70 @@ class RecallCron(unittest.TestCase):
 
     def test_conflicts_are_preserved(self):
         self.invoke(SOURCE / "manage.py", "install")
-        for contents in ("unrecognized", self.job.read_text().replace("no-agent", "agent")):
+        original = self.job.read_text()
+        for contents in ("unrecognized", original.replace("no-agent", "agent"),
+                         original.replace("no-agent", "no-agent-fallback"),
+                         original + "\n    Mode: no-agent",
+                         original + "\n" + original,
+                         "No scheduled jobs.\n" + original):
             self.job.write_text(contents)
             for action in ("install", "uninstall"):
                 self.invoke(SOURCE / "manage.py", action, ok=False)
                 self.assertEqual(self.job.read_text(), contents)
                 self.assertTrue(self.installed.exists())
+
+    def test_missing_scripts_directory(self):
+        self.invoke(SOURCE / "manage.py", "uninstall")
+        self.assertFalse(self.installed.parent.exists())
+        self.invoke(SOURCE / "manage.py", "install")
+        self.installed.unlink()
+        self.installed.parent.rmdir()
+        self.invoke(SOURCE / "manage.py", "uninstall")
+        self.assertFalse(self.job.exists())
+
+    def test_retry_partial_install_and_uninstall(self):
+        for action, failure, script_exists, job_exists in (
+            ("install", "before-create", False, False),
+            ("install", "after-create", True, True),
+            ("uninstall", "before-remove", True, True),
+            ("uninstall", "after-remove", True, False),
+        ):
+            with self.subTest(failure=failure):
+                self.invoke(SOURCE / "manage.py", "uninstall" if action == "install" else "install")
+                self.env["FAIL"] = failure
+                self.invoke(SOURCE / "manage.py", action, ok=False)
+                self.assertEqual(self.installed.exists(), script_exists)
+                self.assertEqual(self.job.exists(), job_exists)
+                del self.env["FAIL"]
+                self.invoke(SOURCE / "manage.py", action)
+                self.assertEqual(self.installed.exists(), action == "install")
+                self.assertEqual(self.job.exists(), action == "install")
+
+    def test_replaced_script_survives_remove(self):
+        self.invoke(SOURCE / "manage.py", "install")
+        self.env["FAIL"] = "replace-script"
+        self.invoke(SOURCE / "manage.py", "uninstall", ok=False)
+        self.assertEqual(self.installed.read_text(), "different")
+
+    def test_existing_file_survives_create_failure(self):
+        self.invoke(SOURCE / "manage.py", "install")
+        self.job.unlink()
+        self.env["FAIL"] = "before-create"
+        self.invoke(SOURCE / "manage.py", "install", ok=False)
+        self.assertEqual(self.installed.read_bytes(), (SOURCE / self.installed.name).read_bytes())
+
+    def test_no_agent_job_uses_no_network_or_child_process(self):
+        self.invoke(SOURCE / "manage.py", "install")
+        self.prepare()
+        self.invoke("-c", """
+import runpy, sys
+def audit(event, args):
+    if event.startswith(("socket.", "subprocess.", "os.exec", "os.spawn", "os.system")):
+        raise AssertionError(event)
+sys.addaudithook(audit)
+runpy.run_path(sys.argv[1], run_name="__main__")
+""", self.installed)
+        self.assertEqual(json.loads(self.tick.read_text())["nonce"], self.valid["nonce"])
 
     def test_request_validation(self):
         self.prepare()

@@ -33,3 +33,13 @@ def test_unrelated_query(query):
 @pytest.mark.parametrize("state", ["disabled", "ready", "unknown", ""])
 def test_no_notice_for_unavailable_or_raw_event(state):
     assert notice(state, "클로드 메일 왔어?") == ""
+
+
+@pytest.mark.parametrize("query", [
+    "Claude 사용법 알려줘. 다른 서비스 메일 왔어?",
+    "클로드 실행해 줘\n메일 상태는?", "Claude 이메일 작성 완료", "Claude voicemail ready?",
+    "https://example.com/claude 메일 왔어?", "user@claude.example.com export status?",
+    "Claude2 export status?", "클로드 메일 완료 보고서 작성해 줘",
+])
+def test_no_notice_for_incidental_mentions(query):
+    assert notice("awaiting_approval", query) == ""

@@ -1,4 +1,5 @@
 """합성 신호와 실제 서버 저장소·헤드 조립을 연결한다."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -52,11 +53,25 @@ def test_cron_to_head(tmp_path, mem, clock):
     assert nonce not in block and event["digest"] not in block
     assert service.is_private(flags) and not service.is_private(staff)
     assert "미확인" not in recall.plan(staff, query).block
+    assert service.head_search(flags, "사업 방향", 3) == []
+    chat = [dict(uuid="demo", chat_messages=[dict(uuid="one", sender="human", text="사업 방향 결정")])]
+    request = dict(op="ingest", source="chat", device="test", revision=1, confirmed=True,
+                   format="json", data=base64.b64encode(json.dumps(chat).encode()).decode())
+    for _ in range(2):
+        assert service.handle(request)["sources"][0]["count"] == 1
+    assert "반영됐습니다" in service.export_notice(flags, query)
+    assert service.export_notice(staff, query) == ""
+    row, = service.head_search(flags, "사업 방향", 3)
+    assert row["text"] == "사업 방향 결정"
+    assert service.head_search(staff, "사업 방향", 3) == []
+    service.handle(dict(op="refresh", revision=1, source="chat"))
+    assert "반영됐습니다" not in service.export_notice(flags, query)
     path.chmod(0o644)
     assert not service.export_notice(flags, query)
     write(path, dict(event, state="imported"))
     assert not service.export_notice(flags, query)
     write(path, event)
     service.handle(dict(op="disconnect", revision=1, source="chat", confirm=True))
+    assert service.head_search(flags, "사업 방향", 3) == []
     assert not service.export_notice(flags, query)
     assert service.store.status()["sources"] == []

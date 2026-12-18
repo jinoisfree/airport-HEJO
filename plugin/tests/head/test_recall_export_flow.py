@@ -43,6 +43,33 @@ def test_only_later_server_success(snapshot, success, expected):
     assert export_state(*snapshot, 90) == expected
 
 
+def test_replayed_mail_predating_new_lease(snapshot):
+    lease, event, status = snapshot
+    lease.update(nonce="c" * 32, expires=86400 + 61)
+    event["nonce"] = lease["nonce"]
+    assert export_state(*snapshot, 90) == "disabled"
+    event["sent"] = 61
+    assert export_state(*snapshot, 90) == "awaiting_approval"
+
+
+@pytest.mark.parametrize("state", ["pending", "waiting"])
+def test_retained_success_is_not_current(snapshot, state):
+    snapshot[2]["sources"][0].update(state=state, last_success="1970-01-01T00:01:01Z")
+    assert export_state(*snapshot, 90) == "awaiting_approval"
+
+
+def test_duplicate_after_restart_rechecks_authorization(snapshot):
+    lease, event, status = snapshot
+    status["sources"][0].update(state="ready", last_success="1970-01-01T00:01:01Z")
+    saved = json.dumps([lease, event])
+    assert export_state(*snapshot, 90) == "imported"
+    status["sources"][0]["model"] = False
+    assert export_state(*json.loads(saved), status, 91) == "disabled"
+    status["sources"][0]["model"] = True
+    status["revision"] += 1
+    assert export_state(*json.loads(saved), status, 92) == "disabled"
+
+
 @pytest.mark.parametrize("change", [
     dict(state="imported"), dict(state="downloading"), dict(state="verified"),
     dict(state="failed"), dict(digest="A" * 64), dict(digest=None), dict(sent=91),

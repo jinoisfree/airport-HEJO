@@ -98,6 +98,72 @@ struct RecallSourcesTests {
         }
     }
 
+    @Test func reconnectRechecksPendingAndSendsOnlyOnce() async throws {
+        try await temporary { url in
+            for kind in ["claude_code", "paseo"] {
+                let waiting = source(kind, state: "waiting")
+                let file = try RecallIntake.Selection(url: url, source: waiting)
+                let approval = try #require(RecallSessionApproval(file: file, revision: 4, sessionID: "one",
+                    creation: kind, resumesAndBranches: kind, participated: true))
+                let initial = RecallResponse(revision: 4, storage: "ready", sources: [waiting])
+                let pending = RecallResponse(revision: 4, storage: "ready", sources: [source(kind)])
+                let device = RecallDevice(center: NotificationCenter(), pollInterval: .zero)
+                device.load { _ in initial }
+                await device.operation?.value
+                var requests: [String] = []
+                device.authorize(approval) { request in
+                    requests.append(request.op)
+                    switch requests.count {
+                    case 1: return initial
+                    case 2, 4, 5: return pending
+                    case 3: throw HejoError.connectionFailed(.other(code: NSURLErrorNetworkConnectionLost))
+                    case 6: throw HejoError.connectionFailed(.timeout)
+                    default: throw HejoError.forbidden(ServerMessage())
+                    }
+                }
+                await device.operation?.value
+                #expect(requests == ["status", "status", "status", "status", "status", "ingest"])
+                #expect(device.active == nil)
+            }
+        }
+    }
+
+    @Test func reconnectFailsClosedOnChangedAuthorityOrFile() async throws {
+        try await temporary { url in
+            for cause in ["blocked", "auth", "certificate", "changed", "revoked", "duplicate"] {
+                let file = try RecallIntake.Selection(url: url, source: source())
+                let approval = try #require(RecallSessionApproval(file: file, revision: 4, sessionID: "one",
+                    creation: "paseo", resumesAndBranches: "paseo", participated: true))
+                let pending = RecallResponse(revision: 4, storage: "ready", sources: [source()])
+                let center = NotificationCenter()
+                let device = RecallDevice(center: center, pollInterval: .zero)
+                device.load { _ in pending }
+                await device.operation?.value
+                var requests: [String] = []
+                device.authorize(approval) { request in
+                    requests.append(request.op)
+                    if requests.count == 1 { throw HejoError.connectionFailed(.timeout) }
+                    if requests.count == 2 { return pending }
+                    guard requests.count == 3 else { throw CancellationError() }
+                    switch cause {
+                    case "blocked":
+                        return RecallResponse(revision: 4, storage: "ready", sources: [source(state: "blocked")])
+                    case "auth": throw HejoError.unauthorized(ServerMessage())
+                    case "certificate": throw HejoError.connectionFailed(.other(code: NSURLErrorServerCertificateUntrusted))
+                    case "duplicate":
+                        return RecallResponse(revision: 4, storage: "ready", sources: [source(), source()])
+                    case "changed": try sample.write(to: url, options: .atomic)
+                    default: center.post(name: .recallPermissionChanged, object: nil)
+                    }
+                    return pending
+                }
+                await device.operation?.value
+                #expect(requests == ["status", "status", "status"])
+                #expect(device.active == nil && device.state == nil)
+            }
+        }
+    }
+
     @Test func replacementLinksAndResumeNeverOpen() async throws {
         try await temporary { url in
             let manager = FileManager.default
@@ -135,6 +201,9 @@ struct RecallSourcesTests {
     @Test func rejectPartialMixedAndWrongIdentity() async throws {
         try await temporary { url in
             for data in [sample.dropLast(), sample + Data("{\"sessionId\":\"two\"}\n".utf8),
+                         sample + Data("{\"userParticipated\":1}\n".utf8),
+                         sample + Data("{\"userParticipated\":false}\n".utf8),
+                         sample + Data("{\"origin\":\"direct\"}\n".utf8),
                          sample + Data("{\"automated\":true}\n".utf8)] {
                 try data.write(to: url)
                 do {

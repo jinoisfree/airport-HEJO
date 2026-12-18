@@ -14,6 +14,22 @@ struct RecallCloudTests {
         return url
     }
 
+    @Test func cleanupRetryDistinguishesMissingFromInvalid() throws {
+        let url = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let fd = open(url.path, O_DIRECTORY | O_RDONLY)
+        defer { close(fd) }
+        let name = "sample.hejo"
+        let file = url.appendingPathComponent(name)
+        try payload.write(to: file)
+        #expect(try !RecallICloudDrive.alreadyRemoved(name, in: fd))
+        try FileManager.default.removeItem(at: file)
+        #expect(try RecallICloudDrive.alreadyRemoved(name, in: fd))
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: url.appendingPathComponent("missing"))
+        #expect(throws: Error.self) { try RecallICloudDrive.alreadyRemoved(name, in: fd) }
+        #expect(throws: Error.self) { try RecallICloudDrive.alreadyRemoved(name, in: -1) }
+    }
+
     @Test func approvalAndQuarantine() throws {
         let url = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -57,6 +73,7 @@ struct RecallCloudTests {
         let directory: URL
         var uploaded = true
         var damaged = false
+        var blockRemoval = false
 
         func upload(_ entry: RecallCloudCycle.Entry, _ data: Data) throws {
             try data.write(to: directory.appendingPathComponent(entry.name), options: .withoutOverwriting)
@@ -69,6 +86,7 @@ struct RecallCloudTests {
         }
 
         func remove(_ entry: RecallCloudCycle.Entry) throws {
+            guard !blockRemoval else { throw RecallCloudError.storage }
             try FileManager.default.removeItem(at: directory.appendingPathComponent(entry.name))
         }
     }
@@ -114,6 +132,69 @@ struct RecallCloudTests {
         #expect(cycle.completed.count == 2)
         #expect(!FileManager.default.fileExists(atPath: url.appendingPathComponent(old.name).path))
         #expect(try Data(contentsOf: manual) == Data([1]))
+    }
+
+    @Test func malformedSnapshotCannotBeUploadedOrStaged() async throws {
+        let url = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let directory = open(url.path, O_DIRECTORY | O_RDONLY)
+        defer { close(directory) }
+        let archive = try RecallArchive(password: password)
+        let invalid = Data(repeating: 0x22, count: 32) + Data("[[]]".utf8)
+        let encrypted = try archive.seal(invalid)
+        #expect(throws: RecallCloudError.invalid) {
+            try RecallBackupFiles.stage(encrypted, password: password, in: directory, now: Date())
+        }
+        var cycle = RecallCloudCycle(enabledAt: try date(1, 1, 0))
+        do {
+            try await cycle.run(now: date(1, 1, 4), calendar: calendar, archive: archive,
+                                drive: Drive(directory: url), source: { invalid }, save: { _ in })
+            Issue.record("복구 불가능한 자료가 업로드됨")
+        } catch RecallCloudError.invalid {}
+        #expect(try FileManager.default.contentsOfDirectory(atPath: url.path).isEmpty)
+    }
+
+    @Test func interruptedRetentionRechecksRemoteBeforeDeleting() async throws {
+        let url = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let archive = try RecallArchive(password: password)
+        var cycle = RecallCloudCycle(enabledAt: try date(11, 1, 5))
+        var drive = Drive(directory: url)
+        for day in [8, 15] {
+            try await cycle.run(now: date(11, day, 3), calendar: calendar, archive: archive,
+                                drive: drive, source: { payload }, save: { _ in })
+        }
+        let oldest = try #require(cycle.completed.last)
+        let now = try date(11, 22, 3)
+        do {
+            try await cycle.run(now: now, calendar: calendar, archive: archive,
+                                drive: drive, source: { payload }, save: { state in
+                if state.pending == nil { throw RecallCloudError.keychain }
+            })
+            Issue.record("검증 결과 저장 실패를 무시함")
+        } catch RecallCloudError.keychain {}
+        #expect(cycle.pending != nil)
+        #expect(cycle.completed.count == 2)
+        drive.blockRemoval = true
+        do {
+            try await cycle.run(now: now, calendar: calendar, archive: archive, drive: drive,
+                                source: { throw RecallCloudError.unapproved }, save: { _ in })
+            Issue.record("만료본 정리 실패를 무시함")
+        } catch RecallCloudError.storage {}
+        #expect(cycle.completed.count == 3)
+        drive.blockRemoval = false
+        drive.damaged = true
+        do {
+            try await cycle.run(now: now, calendar: calendar, archive: archive, drive: drive,
+                                source: { throw RecallCloudError.unapproved }, save: { _ in })
+            Issue.record("정리 재시도 때 손상된 원격본을 무시함")
+        } catch RecallCloudError.invalid {}
+        #expect(FileManager.default.fileExists(atPath: url.appendingPathComponent(oldest.name).path))
+        drive.damaged = false
+        try await cycle.run(now: now, calendar: calendar, archive: archive, drive: drive,
+                            source: { throw RecallCloudError.unapproved }, save: { _ in })
+        #expect(cycle.completed.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: url.appendingPathComponent(oldest.name).path))
     }
 
     @Test func monthlyAndRevocation() async throws {

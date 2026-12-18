@@ -15,6 +15,7 @@ struct RecallMailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Claude 내보내기 메일").font(.headline)
+            Text("내보내기를 요청하기 전에 감지를 시작하세요. HEJO는 시작 메일과 준비 메일이 같은 요청인지 확인할 수 없습니다.")
             Text(cronPulse == nil
                 ? "동의하면 Mail 계정 이름을 표시합니다. 시작 후 새로 받은 메일을 1분마다 최대 24시간 확인합니다."
                 : "동의하면 Mail 계정 이름을 표시합니다. 시작 후 새로 받은 메일을 예약 시각에만 최대 24시간 확인합니다.")
@@ -132,13 +133,14 @@ final class RecallMailMonitor: ObservableObject {
             guard !Task.isCancelled else { return }
             let authorized = await notifications.requestAuthorization() == .authorized
             var watch = RecallMailWatch(account: account, since: since)
-            let deadline = since.addingTimeInterval(RecallMailCandidate.lifetime)
+            let deadline = watch.deadline
             do {
                 while Date() < deadline {
                     try Task.checkCancellation()
                     let batch: [RecallMailCandidate]
                     if try await cronPulse?() ?? true {
                         try Task.checkCancellation()
+                        guard Date() < deadline else { break }
                         batch = try await reader.candidates(account: account, mailbox: box, since: since)
                     } else {
                         batch = []
@@ -158,7 +160,8 @@ final class RecallMailMonitor: ObservableObject {
                                 topicID: nil, kind: .question))
                         }
                     }
-                    try await Task.sleep(for: .seconds(cronPulse == nil ? 60 : 15))
+                    let interval: TimeInterval = cronPulse == nil ? 60 : 15
+                    try await Task.sleep(for: .seconds(max(0, min(interval, deadline.timeIntervalSinceNow))))
                 }
                 try Task.checkCancellation()
                 stop()

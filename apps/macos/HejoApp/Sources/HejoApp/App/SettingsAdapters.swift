@@ -139,7 +139,9 @@ struct PluginSettingsAPI: SettingsServerAPI {
     }
 
     func recall(_ request: RecallRequest) async throws -> RecallResponse {
-        try await call { try await $0.recall(request) }
+        // 기기 갱신은 일시적인 연결 실패만 재시도한다. 인증 오류와 구분을 유지한다.
+        let client = try await client()
+        return try await client.recall(request)
     }
 
     func claudeMemorySettings() async throws -> ClaudeMemorySettings {

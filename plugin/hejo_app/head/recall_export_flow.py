@@ -16,7 +16,8 @@ def export_state(lease: dict, event: dict, status: dict, now: int) -> str:
             or not isinstance(event["digest"], str) or not re.fullmatch("[a-f0-9]{64}", event["digest"])
             or event["state"] not in ("started", "ready")
             or not all(type(n) is int and n > 0 for n in (sent, expires, now, revision))
-            or sent > now or sent >= expires or expires > now + 86400
+            # 앱은 예약을 시작한 초부터 정확히 24시간 뒤로 만료 시각을 정한다.
+            or not expires - 86400 <= sent <= now or sent >= expires
             or status.get("storage") != "ready" or type(status.get("revision")) is not int
             or revision != status["revision"] or not isinstance(status.get("sources"), list)):
         return "disabled"
@@ -31,12 +32,13 @@ def export_state(lease: dict, event: dict, status: dict, now: int) -> str:
             or not all(isinstance(event[k], str) and event[k] for k in ("source", "device"))
             or source.get("device") != event["device"]):
         return "disabled"
-    if now >= expires or now - sent >= 86400:
+    if now >= expires:
         return "expired"
     if event["state"] == "started":
         return "started"
     success = source.get("last_success")
-    if isinstance(success, str):
+    # 갱신 대기 중에도 이전 가져오기의 성공 시각은 남아 있다.
+    if source["state"] == "ready" and isinstance(success, str):
         try:
             if sent < parse_ts(success).timestamp() <= now:
                 return "imported"
