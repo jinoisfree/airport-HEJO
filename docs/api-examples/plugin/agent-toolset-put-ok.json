@@ -15,6 +15,7 @@
   "response": {
     "name": "browser",
     "enabled": false,
-    "configured": true
+    "configured": true,
+    "description": "브라우저를 띄워 웹페이지를 열고 클릭·입력하기"
   }
 }
