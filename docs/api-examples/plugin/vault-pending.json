@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/vault",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "X-Hejo-Vault": "1"
+    },
+    "body": {
+      "profile": "atlas",
+      "action": "approval.pending",
+      "params": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "registered": false,
+    "items": []
+  }
+}

@@ -170,7 +170,7 @@
 
 ### 1.9.1 개발실 선택 표면
 
-**기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. desktop에서 app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. isolated에서는 app은 서버에 등록한 웹 대상 식별자, element는 그 작업 창의 유일한 HTML 요소 ID다. 모델은 URL·스크립트·위치·승인을 지정할 수 없다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
+**기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. desktop에서 app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. 모델은 URL·스크립트·위치·승인을 지정할 수 없다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
 
 공개 PluginContext.register_tool로 hejo_studio 도구 하나를 등록한다. list, read_skill, invoke는 핸들러의 session_id 문맥과 profile_name, 홈, 활성 전달을 대조한 뒤 현재 부여 버전을 읽는다. 호출 인자에 프로필이나 세션을 받지 않는다. 신원 확인 실패 시 거부하며 미지원 시 기존 기능은 유지한다.
 
@@ -476,7 +476,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
 | `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
-| `/vault` | POST | 직원 금고 직접 조작(6절) | `plugin/vault-ok.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
+| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role, avatar_version}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/avatar` | GET | 직원 사진 원본 바이트(`200 image/png`, `Cache-Control: private, no-store`. 본문이 JSON이 아님). 읽을 수 있는 사진이 없으면 `404 avatar_not_found` | `plugin/agents-avatar-ok.json` | `plugin/agents-avatar-profile-not-found.json`, `plugin/agents-avatar-not-found.json` |
@@ -630,11 +630,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
 
-- poll 응답의 device_version 정수 2는 서버 실행 교환 지원이다. 협상 후 앱은 새 발신에 device_channel과 함께 device_version 2 및 device_workspace(auto, isolated, desktop)를 넣는다. 채널 자체가 연결 세대이며 설정 변경·철회·연결 교체 때 폐기하고 다시 생성한다. 서버는 세 필드를 저장 전에 분리한다. 발신 모드와 poll 모드 불일치 또는 미협상 시 GUI 거절. auto·isolated는 같은 로그인 세션에서 HEJO가 전달별로 만든 전용 웹 창만 허용하고 desktop은 명시적 새 발신과 매회 승인을 요구한다. isolated의 로컬 전용 요청은 거절한다.
-- isolated 실행은 앱 result를 거절한다. 앱은 action=approve 또는 deny, channel, id를 전송한다. 서버만 결과를 확정한다. poll 응답의 sessions는 승인된 전용 창의 최신 요청 객체 배열로 호출 사이에도 전달 종료까지 유지한다. action=stop, channel, id는 해당 창의 전달을 중단한다. 승인·거절·중단·구독 해제 응답은 accepted 불리언이다. 연결 확인이 끊기면 전용 창 작업을 중단한다.
-- action=frame 또는 unsubscribe에 channel, id, subscription(구독마다 새 양의 정수, 같은 채널에서 단조 증가)을 보낸다. frame은 승인된 최신 실행과 구독에서만 한 장을 요청하며 응답은 {"frame":null} 또는 {"frame":{"sequence":양의 정수,"jpeg":"Base64"}}다. JPEG 최대 1048576바이트, 가로 1920·세로 1080 이하. 해당 전용 웹뷰의 내용만 발신 앱으로 전송한다. 사용자 창·전체 화면의 조작과 캡처, 포커스 선점이 필요한 동작은 전용 창 경로에서 거절한다. 앱은 한 번에 하나만 요청하며 구독·실행·순번이 뒤진 응답을 버린다. 마지막 구독 종료 시 새 요청과 캡처를 멈추고 표시본을 비운다. 작업은 유지한다.
-
-- poll은 action, channel, profiles(허용한 직원 문자열 배열), workspace(auto, isolated, desktop)를 보낸다. 빈 목록은 철회다. 응답은 request가 null이거나 {id,profile,topic_id,delivery_id,op,payload,expires_at,location}인 객체다. id는 재사용하지 않는 실행 ID, expires_at은 Unix 초, location은 local, desktop, isolated 중 하나다. 서버 우선이며 기기 전용 대상은 다른 기기에 보내지 않는다. 독립 환경 미지원 시 전환하지 않는다. 실제 화면은 별도 허락이 필요하다.
+- poll 응답의 device_version 정수 2는 발신 모드 결합을 지원한다. 협상 후 앱은 새 발신에 device_channel과 함께 device_version 2 및 device_workspace(auto, desktop)를 넣는다. 채널은 연결 세대이며 설정 변경·철회·연결 교체 때 폐기하고 다시 생성한다. 서버는 세 필드를 저장 전에 분리한다. 모드 불일치 시 실행하지 않는다. GUI 작업은 desktop으로 명시한 새 발신과 일치하는 poll 및 매회 승인이 모두 필요하다. auto나 미협상 상태에서 실제 화면으로 전환하지 않는다.
+- 구버전 isolated는 발신과 poll에서 호환을 위해 인식하되 모든 기기 작업을 거절한다. 전용 웹 창의 approve, deny, stop, frame, unsubscribe 요청은 400 invalid_request로 거절한다. 새 서버는 sessions를 보내지 않는다. 새 앱은 구버전 서버의 전용 창 세션을 사용하지 않으며 isolated 위치의 요청을 실행하지 않는다.
+- poll은 action, channel, profiles(허용한 직원 문자열 배열), workspace(auto, desktop)를 보낸다. 빈 목록은 철회다. 응답은 request가 null이거나 {id,profile,topic_id,delivery_id,op,payload,expires_at,location}인 객체다. id는 재사용하지 않는 실행 ID, expires_at은 Unix 초, location은 local 또는 desktop이다. 서버 우선이며 기기 전용 대상은 다른 기기에 보내지 않는다.
 - result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
 - 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 실제 기기 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
 
@@ -946,16 +944,26 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 ### HEJO Vault (선택 기능)
 
-1.1절과 2절의 GatewayRunner 경계에서 Hermes v1.0.2와 v1.0.6의 공개 OpenRPC 선택 메서드만 사용한다. 메서드 장부의 undecided 항목은 필수 호환 판정에 넣지 않는다. 검증하지 않은 버전, 알 수 없는 프로필, 지원하지 않는 메서드는 해당 작업만 거절한다. 직원별 연결에서 재전송하지 않는다. 비밀을 포함한 프레임과 본문·예외를 기록하지 않는다.
+1.1절과 2절의 GatewayRunner 경계에서 Hermes v1.0.2, v1.0.6, v1.0.7의 공개 OpenRPC 선택 메서드만 사용한다. 메서드 장부의 undecided 항목은 필수 호환 판정에 넣지 않는다. 검증하지 않은 버전, 알 수 없는 프로필, 지원하지 않는 메서드는 해당 작업만 거절한다. 직원별 연결에서 재전송하지 않는다. 비밀을 포함한 프레임과 본문·예외를 기록하지 않는다.
 
-6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 사용자 직접 조작만 지원하며 에이전트와 헤드의 대리 승인·자동 입력은 제공하지 않는다.
+6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 아래 직접 조작과 별도의 기기 승인만 지원한다. 자동 입력은 제공하지 않는다.
 
-- 본문은 `{profile, action, params, ticket?}`이다. 서버가 현재 직원 목록에서 내부 프로필을 제외하고 검증한다. `prepare`는 params에 `{action}`을 받아 세션·직원·작업에 묶인 60초 일회용 `{ticket}`을 반환한다. 아래 모든 작업은 매번 새 ticket을 사용하고 실행 직전 소비한다. 이 티켓은 재인증 수단이 아니다.
+- 본문은 `{profile, action, params, ticket?}`이다. 서버가 현재 직원 목록에서 내부 프로필을 제외하고 검증한다. `prepare`는 params에 `{action}`을 받아 세션·직원·작업에 묶인 60초 일회용 `{ticket}`을 반환한다. 직접 조작 작업은 매번 새 ticket을 사용하고 실행 직전 소비한다. 이 티켓은 재인증 수단이 아니다.
 - `list`는 실제 브라우저 기동과 추가 출처 호출 가능성을 고지하고 직원별 확인 뒤에만 prepare한다. `vault.list {}` → `{items:[{id,backend,kind,label,origin}]}`에서 origin은 문자열(없으면 빈 문자열)이다. 45초 제한. 출처는 local, onepassword, bitwarden으로 제한한다. 목록의 로그인 식별자는 반환하지 않는다.
 - `add` → `vault.add {kind,label,origin?,secret}`, `update` → `vault.update {id,label?,origin?,secret?}`, `remove` → `vault.remove {id}`는 로컬만 허용한다. 반환은 각각 `{id}`, `{id}`, `{removed}`다. kind는 login, payment, address다. secret은 해당 Hermes 항목의 문자열 필드 사전이다. 수정에서 생략한 값은 보존한다.
-- v1.0.6의 로컬 목록에는 `revision`(0 이상의 정수)이 추가된다. 수정할 때 조회한 값을 `params.expected_revision`으로 보내고 변경할 필드를 하나 이상 지정한다. 누락은 400이고 Hermes가 충돌(5195)을 반환하면 409 `vault_revision_conflict`로 알린다. 자동 재시도 없이 다시 조회한다. v1.0.2에서는 두 필드를 쓰지 않는다. 삭제에는 이 보호가 적용되지 않는다.
+- v1.0.6과 v1.0.7의 로컬 목록에는 `revision`(0 이상의 정수)이 추가된다. 수정할 때 조회한 값을 `params.expected_revision`으로 보내고 변경할 필드를 하나 이상 지정한다. 누락은 400이고 Hermes가 충돌(5195)을 반환하면 409 `vault_revision_conflict`로 알린다. 자동 재시도 없이 다시 조회한다. v1.0.2에서는 두 필드를 쓰지 않는다. 삭제에는 이 보호가 적용되지 않는다.
 - `sources` → `vault.sources {}`는 `{sources:[{name,enabled,installed,unlocked}]}`를 반환한다. 관리자 이름은 onepassword 또는 bitwarden이다. `source.set` → `vault.source.set {name,enabled}`는 직원 설정에 저장하고 같은 필드를 반환한다. `unlock` → `vault.unlock {name,password}`는 `{name,unlocked}`, `lock` → `vault.lock {name}`은 `{locked}`를 반환한다. 잠금 해제는 프로필 내 다른 세션에도 영향을 준다.
 - 거절은 기존 오류 형식을 쓴다. 잘못된 요청·만료·재사용은 400 invalid_request, 없는 직원은 404 profile_not_found, 지원 불가·실패는 502 hermes_error, 연결 불가는 503 hermes_unavailable이다. 비밀·티켓·내부 오류 원문은 오류에 포함하지 않는다.
+
+### 헤드 대화의 기기 승인
+
+앱의 직접 작업과 별도로 로그인한 사용자가 관리 직원의 외부 관리자 잠금 요청을 헤드 대화에서 결정한다. 모델은 승인할 수 없다. 사용자 확인을 거친 기기 서명만 허용한다. 등록과 폐기는 서버 소유자가 앱과 별개인 로컬 절차에서 공개키 지문을 대조하고 수행한다. 기기 식별자는 비압축 X9.63 P-256 공개키의 SHA-256 소문자 64자리 hex다. 등록 정보가 없으면 실행하지 않는다.
+
+- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 검증할 수 없으면 거절한다. 모델에는 고정된 접수 또는 거절 결과만 돌려준다.
+- `POST /vault`의 기존 전송·세션 보호를 사용한다. 다음 두 작업은 직접 조작용 ticket을 받지 않는다. profile은 헤드이며 params 이외의 임의 추가 필드는 거절한다.
+- `approval.pending`의 params는 `{device}`이며 응답은 `{registered:bool,items:[{server,device,session,head,profile,requester,action,manager,id,nonce,expires}]}`이다. 미등록 또는 폐기 기기는 빈 목록만 받는다. 등록된 기기에는 현재 헤드의 유효한 요청만 보인다. 각 항목의 profile은 요청 직원이다. session과 requester는 로그인 세션과 직원 요청 세션을 각각 구별하는 불투명 값이다. action은 lock이고 expires는 정수 Unix 초다. 유효기간은 생성 후 최대 60초이며 재조회로 연장하지 않는다.
+- `approval.decide`의 params는 `{device,id,decision,signature}`이다. decision은 approve 또는 deny다. 서명 원문은 순서대로 `HEJO-Vault-v1`, server, device, session, head, profile, requester, action, manager, id, decision, nonce, expires의 10진 표기다. 각 UTF-8 값 앞에 바이트 길이를 4바이트 부호 없는 빅엔디언 정수로 붙인다. 양쪽이 각각 구성하고 ECDSA P-256 SHA-256으로 검증한다. signature는 DER 서명의 표준 Base64다.
+- 결정 시 원래 요청·기기·권한·세션·만료를 재확인하고 한 번만 소비한다. approve는 해당 직원의 `vault.lock` 한 건만 호출한다. deny는 외부 동작이 없다. 응답은 `{decision,locked}`이며 승인 성공은 true, 거절은 false다. 거절 응답은 관리자의 현재 잠금 상태를 나타내지 않는다. 재사용·위조·만료는 400 invalid_request, 지원 불가나 확인할 수 없는 실행 결과는 502 hermes_error 또는 503 hermes_unavailable이다. 실패 원문과 서명은 기록하지 않는다. 대기 요청은 재시작 시 폐기한다.
 
 ## 7. 페이지 계약
 
@@ -1109,7 +1117,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 **외부 대화 사본.** 기존 클로드 기억 폴더의 메모리 전용 정책은 유지한다. 새로 승인된 앱 내보내기·직접 Code·사용자 참여 Paseo 대화만 서버 HEJO가 등록 SSD의 별도 개인 SQLite에 둔다. 검색은 로컬에서 수행한다. 원본·인증값은 변경하지 않는다. 설정·색인·기기·판본·철회 이력과 작업 상태는 개인 칸이다. 볼륨 이탈 시 다른 경로에 생성하지 않는다. 백업은 별도 동의 후 SSD 최근 7일, 암호화 iCloud 주간 2개·월간 12개월을 보관하며 검증한 새 복구본이 있을 때만 만료분을 정리한다. 예전 백업은 만료 전까지 자료를 포함할 수 있다. 복원은 현재 차단 이력을 먼저 적용한다.
 
-기기 서버 실행의 전달 귀속과 승인·구독은 DeviceBroker의 메모리에서만 유지한다. 전용 창 프레임은 서버와 발신 앱의 메모리만 사용하고 DB·로그·SSE·대화·모델에 남기지 않는다. 전달 종료 시 그 전달이 소유한 창·실행기와 비영속 웹 데이터를 정리한다.
+기기 작업의 발신 채널·모드와 전달 귀속은 DeviceBroker의 메모리에서만 유지하고 전달 종료 시 정리한다. 웹 작업 미리보기는 6절의 헤드 브라우저 미리보기 경로만 사용한다.
 
 기기 채널·요청·응답은 기존 전달과 주제 세션 관계를 읽어 검증하며 메모리에만 둔다. DB에 채널·허락·프레임을 기록하지 않는다. 재시작 시 이전 세대는 무효다.
 
@@ -1456,6 +1464,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
+| `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |
 | `plugin/vault-update-conflict.json` | http | false | 금고 수정 버전 충돌 |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
@@ -1484,7 +1493,6 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
 | `plugin/browser-preview-empty.json` | http | false | 브라우저 미리보기 화면 없음 |
 | `plugin/device-poll.json` | http | false | 기기 작업 대기 |
-| `plugin/device-frame.json` | http | false | 전용 작업 창 프레임 없음 |
 | `plugin/device-invalid.json` | http | false | 기기 채널 누락 |
 | `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
