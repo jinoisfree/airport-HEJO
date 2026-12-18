@@ -1,0 +1,131 @@
+"""실제 계정·파일 접근 없이 합성 내보내기 자료를 변환한다."""
+
+import base64
+import io
+import json
+import stat
+import zipfile
+
+import pytest
+
+from hejo_app.head import recall_import
+from hejo_app.head.recall_import import parse_import, export_items
+
+
+def encoded(data):
+    if not isinstance(data, bytes):
+        data = json.dumps(data).encode()
+    return base64.b64encode(data).decode()
+
+
+def chat(identifier="c"):
+    return {"uuid": identifier, "chat_messages": [
+        {"uuid": "a", "sender": "human", "text": "  오늘 일정  ", "content": [],
+         "created_at": "2026-01-01T02:03:04Z", "updated_at": "2026-01-01T12:03:04+09:00"},
+        {"uuid": "b", "sender": "assistant", "text": "제외",
+         "content": [{"type": "thinking", "text": "제외"}, {"type": "text", "text": "답변"}]},
+        {"uuid": "d", "sender": "human", "text": "제외",
+         "content": [{"type": "tool_result", "text": "제외"}]},
+    ]}
+
+
+def archive(*members):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, body in members:
+            zipped.writestr(name, body if isinstance(body, bytes) else json.dumps(body))
+    return encoded(stream.getvalue())
+
+
+def test_app_and_export_only_public_fields():
+    first, second = parse_import("claude_app", "json", encoded([chat()]))
+    assert first == dict(conversation="c", branch="main", id="a", role="user",
+                         at="2026-01-01T02:03:04Z", modified="2026-01-01T12:03:04+09:00",
+                         text="  오늘 일정  ")
+    assert second["text"] == "답변"
+    assert export_items([dict(second, source="app", internal="제외")]) == [
+        dict(id="b", source="app", conversation="c", branch="main",
+             role="assistant", at="", text="답변")]
+
+
+def test_split_and_memory():
+    data = archive(("conversations-2-of-2.json", [chat("two")]),
+                   ("memories.json", [{"account_uuid": "sample", "conversations_memory": "약속"}]),
+                   ("conversations-1-of-2.json", [chat()]), ("projects.json", [{"text": "제외"}]))
+    rows = parse_import("claude_app", "zip", data)
+    assert [(row["conversation"], row["text"]) for row in rows] == [
+        ("c", "  오늘 일정  "), ("c", "답변"), ("two", "  오늘 일정  "), ("two", "답변"),
+        ("memories", "약속")]
+    assert rows[-1]["role"] == "memory"
+
+
+@pytest.mark.parametrize("members", [
+    [("conversations-1-of-2.json", [chat()])],
+    [("conversations-1-of-2.json", [chat()]), ("conversations-2-of-2.json", b"{")],
+    [("conversations-1-of-2.json", [chat()]), ("conversations-2-of-2.json", [chat()])],
+    [("conversations.json", [chat()]), ("../other.json", [])],
+    [("conversations.json", [chat()]), ("conversations-1-of-1.json", [chat("two")])],
+    [("conversations.json", [chat()]), ("memories.json", [{"mixed": True, "text": "제외"}])],
+])
+def test_bad_bundle_rejected_as_a_whole(members):
+    with pytest.raises(ValueError, match="^invalid_request$"):
+        parse_import("claude_app", "zip", archive(*members))
+
+
+def test_link_and_expansion_limit(monkeypatch):
+    link = zipfile.ZipInfo("conversations.json")
+    link.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with pytest.raises(ValueError):
+        parse_import("claude_app", "zip", archive((link, [chat()])))
+    monkeypatch.setattr(recall_import, "_MAX_EXPANDED", 100)
+    with pytest.raises(ValueError):
+        parse_import("claude_app", "zip", archive(("conversations.json", [chat()])))
+
+
+def line(identifier="a", role="user", content="질문", **extra):
+    record = dict(type=role, sessionId="s", uuid=identifier,
+                  message=dict(role=role, content=content), **extra)
+    return json.dumps(record).encode() + b"\n"
+
+
+@pytest.mark.parametrize("kind", ["paseo", "claude_code"])
+def test_session_filters_control_and_tool_blocks(kind):
+    data = (line() + line("b", "assistant", [{"type": "tool_use", "text": "제외"}])
+            + line("c", content=[{"type": "tool_result", "text": "제외"}])
+            + line("d", content="<local-command-stdout>제외")
+            + b'{"type":"progress","text":"ignore"}\n'
+            + line("e", "assistant", [{"type": "thinking", "text": "제외"},
+                                     {"type": "text", "text": "답변"}], branch="alternate"))
+    rows = parse_import(kind, "jsonl", encoded(data))
+    assert [(r["branch"], r["text"]) for r in rows] == [("main", "질문"), ("alternate", "답변")]
+
+
+def test_paseo_does_not_mix_with_direct_source():
+    data = encoded(line(origin="paseo"))
+    assert parse_import("paseo", "jsonl", data)[0]["text"] == "질문"
+    with pytest.raises(ValueError):
+        parse_import("claude_code", "jsonl", data)
+    with pytest.raises(ValueError):
+        parse_import("paseo", "jsonl", encoded(line(userParticipated=False)))
+
+
+@pytest.mark.parametrize("suffix", [
+    line("b")[:-1], b"{\n", line("b", automated=True), line("b", isSidechain=True),
+    line("b", agentId="agent"), line("b", isMeta=True), line("b", timestamp="invalid"),
+    line("b", content=[{"type": "unknown", "text": "제외"}]), line("a"),
+    b'{"type":"user","type":"progress"}\n',
+])
+def test_reject_partial_mixed_and_duplicate_then_retry(suffix):
+    with pytest.raises(ValueError, match="^invalid_request$"):
+        parse_import("claude_code", "jsonl", encoded(line() + suffix))
+    assert len(parse_import("claude_code", "jsonl", encoded(line()))) == 1
+
+
+@pytest.mark.parametrize("kind,fmt,data", [
+    ("unknown", "json", encoded([chat()])), ("claude_app", "json", "abc!"),
+    ("claude_app", "json", encoded({"unexpected": []})), ("claude_app", "zip", encoded(b"bad")),
+    ("claude_code", "jsonl", encoded(line("b", "assistant"))),
+])
+def test_unknown_and_invalid_formats(kind, fmt, data):
+    with pytest.raises(ValueError, match="^invalid_request$"):
+        parse_import(kind, fmt, data)

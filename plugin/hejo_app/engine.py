@@ -242,6 +242,11 @@ class Engine:
 
         # 1) (주제, 직원) Hermes 세션: 저장된 id가 있으면 그것을 쓰고(영구 고정의 근거), 없을 때만 새로 연다.
         hermes_session_id = session["hermes_session_id"]
+        if (self.head is not None and self.head.mem.protected("session." + session["id"])
+                and self.head.scope.head() != profile):
+            self._finish(d["id"], message_state="failed", delivery_state="failed", error_code="hermes_error",
+                         error_message="개인 기억을 참고한 이전 헤드 세션입니다. 새 주제를 열어 주세요.", text=None)
+            return
         if hermes_session_id is None:
             opened = await self._call(
                 self.runner.open_session, profile, idempotency_key=session["id"], title=routing.flight_code(topic["flight_no"]),
@@ -266,6 +271,8 @@ class Engine:
 
         # 2) 맥락 붙이기와 설정 전달(다음 턴이 시작되기 전)
         plan = context_attach.plan_context(self.store, topic_id, profile, session["last_seen_seq"], user_msg["id"])
+        if self.head is not None and self.head.mem.protected("topic." + topic_id):
+            plan.block = None
         wanted = settings_mod.runner_settings(self.store, topic_id, profile)
         if wanted.model is not None or wanted.reasoning is not None or wanted.yolo is not None:
             applied = await self._call(self.runner.apply_settings, ref, wanted)

@@ -496,6 +496,7 @@ final class TerminalModel {
     }
 
     private func stopSession() {
+        NotificationCenter.default.post(name: .recallSessionChanged, object: nil)
         for task in topicLookups.values { task.cancel() }
         topicLookups.removeAll()
         awaitingTopic.removeAll()

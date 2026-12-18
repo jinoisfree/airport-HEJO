@@ -77,6 +77,8 @@ class Runtime:
         if self.head is not None:
             self.service.head_desk.loop = asyncio.get_running_loop()  # 도구 스레드의 연결 전송이 이 루프로 넘어온다
             self.head.worker.start()
+            if self.head.external.sync:
+                self.head.external.sync.start()
             self.head_catch_up()
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
@@ -125,6 +127,9 @@ class Runtime:
             await self.customers.stop()
         if self.head is not None:
             await self.head.worker.stop()
+            if self.head.external.sync:
+                await self.head.external.sync.stop()
+            self.head.external.store.close()
         await self.engine.shutdown()
         self.store.close()
 

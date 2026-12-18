@@ -138,6 +138,10 @@ struct PluginSettingsAPI: SettingsServerAPI {
         try await call { try await $0.rebuildHeadMemory(scope: .all, requestID: requestID) }
     }
 
+    func recall(_ request: RecallRequest) async throws -> RecallResponse {
+        try await call { try await $0.recall(request) }
+    }
+
     func claudeMemorySettings() async throws -> ClaudeMemorySettings {
         try await call { try await $0.claudeMemorySettings() }
     }

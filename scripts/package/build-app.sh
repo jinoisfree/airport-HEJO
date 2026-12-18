@@ -136,6 +136,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>$APP_NAME</string>
   <key>CFBundleDisplayName</key><string>$APP_NAME</string>
+  <key>NSAppleEventsUsageDescription</key><string>사용자가 허용한 Mail 계정에서 Claude 내보내기 시작과 준비 알림을 확인합니다.</string>
   <key>CFBundleExecutable</key><string>$EXEC_NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

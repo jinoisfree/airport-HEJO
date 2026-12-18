@@ -1,6 +1,6 @@
 """헤드에게 가는 전달에 붙일 블록(REQ-HEAD-06, handoff 4.5절): 헤드 안내 → 기억 목차(전체·변경분) → 이번 글 관련 기억.
 
-- `plan`은 읽기만 한다. 붙인 표시는 Hermes가 턴을 받은 뒤 통합 코드가 `commit`으로 적는다.
+- 외부 대화의 개인 세션 표시는 조회 때 먼저 남긴다. 반복 참고 표시는 Hermes가 턴을 받은 뒤 `commit`으로 적는다.
 - 새 Hermes 세션·압축 뒤에는 통합 코드가 표시를 지운다. 이 모듈은 그 경우를 `SessionFlags` 값으로만 안다.
 - 블록은 `context_block`에만 붙고 저장되는 메시지·이벤트에는 나타나지 않는다(통합 코드 책임).
 """
@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import zip_longest
 
+from ..errors import ApiError
 from ..constants import (
     HEAD_CLAUDE_INDEX_MARKER, HEAD_CLAUDE_INDEX_MAX_CHARS, HEAD_CLAUDE_RECALL_MARKER,
     HEAD_CLAUDE_RECALL_MAX_CHARS, HEAD_CLAUDE_RECALL_MAX_ITEMS,
@@ -66,6 +68,7 @@ CLAUDE_TYPES = {"user": "사용자", "feedback": "작업 방식", "project": "�
 INDEX_DIFF_LINE = "변경분: 지난번 목차 뒤 바뀐 줄만 적었습니다."
 INDEX_MORE_LINE = "(나머지는 도구 index로 확인)"
 RECALL_BODY_MAX_CHARS = 400  # 관련 기억 한 건의 본문 글자 수(넘으면 자른다)
+CONVERSATION_PREFIX = "recall:"
 
 KIND_NAMES = {
     KIND_TOPIC_SUMMARY: "주제 요약", KIND_PROJECT_SUMMARY: "프로젝트 요약", KIND_DECISION: "결정",
@@ -104,8 +107,10 @@ def _claude_index(items: list[ClaudeMemory]) -> str:
 
 
 class Recall:
-    def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, claude: ClaudeMemoryP | None = None):
+    def __init__(self, mem: MemoryStoreP, scope: ScopeP, search: SearchP, claude: ClaudeMemoryP | None = None,
+                 external=None):
         self._mem, self._scope, self._search = mem, scope, search
+        self._external = external
         self._claude = claude
         self._indexes: dict[str, tuple[int, dict[str, int]]] = {}
 
@@ -121,7 +126,9 @@ class Recall:
         index = self._index(flags.index_sent_at)
         recall, ids = self._recall(flags, user_text)
         revision, snapshot = None, None
-        enabled, extra_index, extra_recall, extra_ids = False, "", "", ()
+        enabled, extra_index = False, ""
+        folders = []
+        count = min(100, HEAD_CLAUDE_RECALL_MAX_ITEMS + len(flags.recall))
         if self._claude is not None:
             try:
                 settings = self._mem.claude_settings()
@@ -134,31 +141,44 @@ class Recall:
                     changed, scanned = self._claude.changed_after(previous)
                     extra_index = _claude_index(changed)
                     snapshot = scanned
-                    extra_recall, extra_ids = self._claude_recall(flags, user_text)
+                    if user_text.strip():
+                        folders = self._claude.search(user_text, count)
             except Exception:  # 외부 기억 고장으로 기존 블록을 잃거나 개인 내용을 로그에 남기지 않는다.
-                extra_index, extra_recall, extra_ids, snapshot = "", "", (), None
+                extra_index, snapshot = "", None
+        conversations = []
+        if self._external is not None and user_text.strip() and len(user_text) <= 512:
+            try:
+                conversations = self._external.head_search(flags, user_text, count)
+            except (ValueError, OSError, ApiError):
+                # 승인 철회나 저장소 이탈 시 이번 참고에서 제외한다. 이전 결과는 재사용하지 않는다.
+                conversations = []
+        extra_recall, extra_ids = self._claude_recall(flags, folders, conversations)
         intro = GUIDE_TEXT + (CLAUDE_GUIDE if enabled else "") if guide else ""
         parts = (intro, index, extra_index, recall, extra_recall)
         full = bool(index or extra_index) and flags.index_sent_at is None
         return RecallPlan("\n\n".join(filter(None, parts)), guide, full, ids, extra_ids, revision, snapshot)
 
-    def _claude_recall(self, flags: SessionFlags, text: str) -> tuple[str, tuple[str, ...]]:
-        if not text.strip():
-            return "", ()
+    def _claude_recall(self, flags: SessionFlags, folders: list[ClaudeMemory],
+                       conversations: list[dict]) -> tuple[str, tuple[str, ...]]:
         lines = [HEAD_CLAUDE_RECALL_MARKER + REFERENCE_NOTE]
+        if conversations:
+            lines.append("개인 대화 발췌. 직원 전달과 별도 저장 금지. 결정은 사용자 원문과 후속 변경을 확인하세요.")
+        excerpts = [(CONVERSATION_PREFIX + row["id"],
+                     f'· [{row["source"]} {row["at"]} {row["role"]}] (id: {CONVERSATION_PREFIX}{row["id"]})',
+                     row["text"]) for row in conversations]
+        entries = [(item.id, _claude_line(item), item.body) for item in folders]
         ids = []
-        for item in self._claude.search(text, HEAD_CLAUDE_RECALL_MAX_ITEMS + len(flags.recall)):
-            last = flags.recall.get(item.id)
+        for mid, line, body in (entry for pair in zip_longest(excerpts, entries) for entry in pair if entry):
+            last = flags.recall.get(mid)
             if last is not None and flags.turn_no + 1 - last < HEAD_RECALL_REPEAT_TURNS:
                 continue
-            line = _claude_line(item)
             room = HEAD_CLAUDE_RECALL_MAX_CHARS - _size(lines + [line]) - 1
             if room <= 0:
-                break
+                continue
             lines.append(line)
-            if item.body:
-                lines.append(_cut(item.body, min(RECALL_BODY_MAX_CHARS, room)))
-            ids.append(item.id)
+            if body:
+                lines.append(_cut(body, min(RECALL_BODY_MAX_CHARS, room)))
+            ids.append(mid)
             if len(ids) == HEAD_CLAUDE_RECALL_MAX_ITEMS:
                 break
         return ("\n".join(lines) if ids else ""), tuple(ids)

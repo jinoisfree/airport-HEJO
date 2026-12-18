@@ -8,14 +8,26 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import re
 import secrets
+import sqlite3
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import asdict, fields as dc_fields
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from .. import constants, errors
 from ..ids import new_id
 from ..store import Store
+from .screen import mask
 from .types import (
     CURRENT_STATUSES,
     DELEGATION_OPEN,
@@ -198,6 +210,14 @@ class MemoryStore:
             sql += " AND seq <= ?"
             params.append(upto_seq)
         return [self._conv(r) for r in self.store.all(sql + " ORDER BY seq", params)]
+
+    def hejo_candidates(self, query: str, limit: int = 100) -> list[ConvMessage]:
+        """범위 판정 전 후보. 호출자가 Scope로 현재 권한을 확인한다."""
+        if not query.strip() or len(query) > 512 or not 1 <= limit <= 100:
+            raise ValueError
+        sql = (f"SELECT {_MSG_COLS} FROM messages WHERE {_DONE_MSG} "
+               "AND text LIKE ? ESCAPE '\\' ORDER BY created_at DESC, id DESC LIMIT ?")
+        return [self._conv(r) for r in self.store.all(sql, ("%" + _escape_like(query) + "%", limit))]
 
     def message(self, message_id: str) -> ConvMessage | None:
         row = self.store.one(f"SELECT {_MSG_COLS} FROM messages WHERE id = ? AND {_DONE_MSG}", (message_id,))
@@ -571,6 +591,20 @@ class MemoryStore:
 
     _FLAG_COLS = "id, topic_id, profile, head_guide_sent_at, head_index_sent_at, head_recall, head_turn_no"
 
+    def protect_session(self, flags: SessionFlags) -> None:
+        # 외부 저장소가 분리된 뒤에도 과거 답을 다른 직원에게 다시 보내지 않는다.
+        with self.txn():
+            for key in ("recall.session." + flags.topic_session_id, "recall.topic." + flags.topic_id):
+                self.store.run("INSERT OR IGNORE INTO meta(key,value) VALUES(?, '1')", (key,))
+
+    def protected(self, key: str) -> bool:
+        return bool(self.store.scalar("SELECT value FROM meta WHERE key=?", ("recall." + key,)))
+
+    def session_for(self, topic_id: str, profile: str) -> SessionFlags | None:
+        row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE topic_id=? AND profile=?",
+                             (topic_id, profile))
+        return self._flags(row) if row else None
+
     def session_flags(self, topic_session_id: str) -> SessionFlags | None:
         row = self.store.one(f"SELECT {self._FLAG_COLS} FROM topic_sessions WHERE id = ?", (topic_session_id,))
         return self._flags(row) if row else None
@@ -778,3 +812,280 @@ class MemoryStore:
         if row is None or row["state"] not in ("done", "failed"):
             return None
         return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"])
+
+
+# 승인된 대화 사본은 기존 HEJO DB 및 연결 기억과 수명·저장 위치가 다르다.
+_RECALL_SCHEMA = (
+    "CREATE TABLE settings(revision INTEGER NOT NULL, secret BLOB NOT NULL)",
+    """CREATE TABLE sources(
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, device TEXT NOT NULL, state TEXT NOT NULL,
+        last_success TEXT, model INTEGER NOT NULL, backup INTEGER NOT NULL, generation TEXT NOT NULL,
+        owner TEXT NOT NULL)""",
+    """CREATE TABLE items(
+        id TEXT PRIMARY KEY, source TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        conversation TEXT NOT NULL, branch TEXT NOT NULL, role TEXT NOT NULL,
+        at TEXT NOT NULL, text TEXT NOT NULL, modified TEXT NOT NULL)""",
+    "CREATE INDEX source_time ON items(source, at COLLATE recall_time DESC, id)",
+    "CREATE TABLE forgotten(id TEXT PRIMARY KEY)",
+    "CREATE TABLE private_sessions(id TEXT PRIMARY KEY)",
+)
+_RECALL_FIELDS = "id, source, conversation, branch, role, at, text"
+
+
+def _recall_time(value: str) -> str:
+    if not value:
+        return ""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.isoformat()
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _opaque(key: bytes, *parts: str) -> str:
+    return hmac.digest(key, json.dumps(parts).encode(), "sha256").hex()
+
+
+def _compare_time(a: str, b: str) -> int:
+    # 같은 초의 Z가 소수점보다 뒤에 정렬되는 것을 막는다.
+    a, b = a.removesuffix("Z"), b.removesuffix("Z")
+    return (a > b) - (a < b)
+
+
+class RecallStore:
+    """등록한 저장 장치의 전용 폴더만 사용한다. 매 작업마다 연결을 열고 닫는다."""
+
+    def __init__(self, root: Path, guard: Callable[[], bool]):
+        self.root = root
+        self._path = root / "recall.db"
+        self._guard = guard
+        self._lock = RLock()
+        self._closed = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+    def _check(self) -> None:
+        if self._closed or not self._guard() or not self.root.is_absolute() or self.root.is_symlink():
+            raise errors.db_unavailable()
+
+    @contextmanager
+    def _transaction(self, revision: int | None = None, *, create: bool = False,
+                     write: bool = False) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                self._check()
+                if revision is not None and (type(revision) is not int or revision < 0):
+                    raise ValueError
+                if create and not self._path.exists() and revision != 0:
+                    raise errors.revision_conflict(0)
+                if create:
+                    self.root.mkdir(mode=0o700, exist_ok=True)
+                directory = self.root.lstat()
+                if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                        or directory.st_mode & 0o077):
+                    raise errors.db_unavailable()
+                new = create and not self._path.exists()
+                if new:
+                    self._check()
+                    self._path.touch(mode=0o600, exist_ok=False)
+                for suffix in ("", "-journal", "-wal", "-shm"):
+                    file = self._path.with_name(self._path.name + suffix)
+                    if suffix and not file.exists() and not file.is_symlink():
+                        continue
+                    info = file.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or info.st_uid != os.getuid() or info.st_mode & 0o077):
+                        raise errors.db_unavailable()
+                with closing(sqlite3.connect(self._path.as_uri() + "?mode=rw", uri=True)) as db, db:
+                    db.row_factory = sqlite3.Row
+                    db.create_collation("recall_time", _compare_time)
+                    db.execute("PRAGMA foreign_keys=ON")
+                    db.execute("PRAGMA secure_delete=ON")
+                    db.execute("PRAGMA temp_store=MEMORY")
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                    if new:
+                        for statement in _RECALL_SCHEMA:
+                            db.execute(statement)
+                        db.execute("INSERT INTO settings VALUES(0, ?)", (secrets.token_bytes(32),))
+                    settings = db.execute("SELECT revision FROM settings").fetchall()
+                    if len(settings) != 1:
+                        raise errors.db_unavailable()
+                    if revision is not None:
+                        current = settings[0][0]
+                        if revision != current:
+                            raise errors.revision_conflict(current)
+                    yield db
+                    self._check()
+            except (sqlite3.Error, OSError):
+                raise errors.db_unavailable() from None
+
+    def status(self) -> dict:
+        result = dict(revision=0, storage="ready", sources=[], items=[], backups=[])
+        try:
+            self._check()
+            if not self._path.exists() and not self._path.is_symlink():
+                return result
+            with self._transaction() as db:
+                revision = db.execute("SELECT revision FROM settings").fetchone()[0]
+                rows = db.execute("""
+                    SELECT s.id, kind, device, state, last_success, model, backup,
+                           COUNT(i.id) AS count, MIN(NULLIF(at,'') COLLATE recall_time) AS first,
+                           MAX(NULLIF(at,'') COLLATE recall_time) AS last
+                    FROM sources s LEFT JOIN items i ON i.source=s.id GROUP BY s.id ORDER BY s.id""")
+                sources = [dict(r, model=bool(r["model"]), backup=bool(r["backup"])) for r in rows]
+            result.update(revision=revision, sources=sources)
+        except (errors.ApiError, OSError):
+            result["storage"] = "unavailable"
+        return result
+
+    @staticmethod
+    def _source(db: sqlite3.Connection, source: str) -> sqlite3.Row:
+        row = db.execute("SELECT * FROM sources WHERE id=?", (source,)).fetchone()
+        if row is None:
+            raise ValueError
+        return row
+
+    def authorized(self, profile: str) -> list[str]:
+        if not profile:
+            return []
+        with self._transaction() as db:
+            return [r[0] for r in db.execute("SELECT id FROM sources WHERE model=1 AND owner=? ORDER BY id",
+                                             (profile,))]
+
+    def configure(self, revision: int, source: str, kind: str, device: str, model: bool, backup: bool,
+                  owner: str = "") -> None:
+        if (kind not in ("claude_app", "claude_code", "paseo")
+                or not all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", name) for name in (source, device))
+                or type(model) is not bool or type(backup) is not bool):
+            raise ValueError
+        owner = owner if model else ""
+        with self._transaction(revision, create=True, write=True) as db:
+            row = db.execute("SELECT * FROM sources WHERE id=?", (source,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO sources VALUES(?,?,?,'waiting',NULL,?,?,?,?)",
+                           (source, kind, device, model, backup, secrets.token_hex(16), owner))
+            elif row["device"] != device or row["kind"] != kind:
+                raise ValueError
+            else:
+                generation = row["generation"] if row["backup"] == backup else secrets.token_hex(16)
+                db.execute("UPDATE sources SET model=?, backup=?, generation=?, owner=? WHERE id=?",
+                           (model, backup, generation, owner, source))
+            db.execute("UPDATE settings SET revision=revision+1")
+
+    @staticmethod
+    def _put(db: sqlite3.Connection, item: tuple[str, ...]) -> None:
+        if db.execute("SELECT 1 FROM forgotten WHERE id=?", (item[0],)).fetchone():
+            return
+        previous = db.execute("SELECT * FROM items WHERE id=?", (item[0],)).fetchone()
+        if previous is not None:
+            if tuple(previous) == item:
+                return
+            old_time, new_time = previous["modified"], item[-1]
+            if (not old_time or not new_time or old_time.endswith("Z") != new_time.endswith("Z")
+                    or _compare_time(old_time, new_time) >= 0):
+                raise ValueError
+        db.execute("INSERT OR REPLACE INTO items VALUES(?,?,?,?,?,?,?,?)", item)
+
+    def ingest(self, revision: int, source: str, device: str, rows: list[dict], now: str) -> None:
+        if not rows or not now:
+            raise ValueError
+        with self._transaction(revision, write=True) as db:
+            registered = self._source(db, source)
+            if registered["device"] != device:
+                raise ValueError
+            secret = db.execute("SELECT secret FROM settings").fetchone()[0]
+            for row in rows:
+                if not row["id"] or not row["conversation"] or row["role"] not in ("user", "assistant", "memory"):
+                    raise ValueError
+                conversation = _opaque(secret, registered["kind"], source, row["conversation"])
+                branch = _opaque(secret, conversation, row["branch"])
+                item_id = _opaque(secret, branch, row["id"])
+                self._put(db, (item_id, source, conversation, branch, row["role"],
+                               _recall_time(row["at"]), mask(row["text"]), _recall_time(row["modified"])))
+            db.execute("UPDATE sources SET state='ready', last_success=? WHERE id=?", (_recall_time(now), source))
+
+    def refresh(self, revision: int, source: str | None = None) -> None:
+        with self._transaction(revision, write=True) as db:
+            if source is not None:
+                self._source(db, source)
+            db.execute("UPDATE sources SET state='pending' WHERE (? IS NULL OR id=?) AND state!='pending'",
+                       (source, source))
+
+    def search(self, query: str, source: str | None = None, limit: int = 30) -> list[dict]:
+        if len(query) > 512 or not 1 <= limit <= 100:
+            raise ValueError
+        with self._transaction() as db:
+            if source is not None:
+                self._source(db, source)
+            return [dict(r) for r in db.execute(
+                f"SELECT {_RECALL_FIELDS} FROM items WHERE (? IS NULL OR source=?) "
+                "AND text LIKE ? ESCAPE '\\' ORDER BY at COLLATE recall_time DESC, id LIMIT ?",
+                (source, source, "%" + _escape_like(query) + "%", limit))]
+
+    def read(self, id: str) -> dict:
+        with self._transaction() as db:
+            row = db.execute(f"SELECT {_RECALL_FIELDS} FROM items WHERE id=?", (id,)).fetchone()
+            if row is None:
+                raise ValueError
+            return dict(row)
+
+    def export(self, source: str, offset: int = 0, limit: int = 100) -> list[dict]:
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError
+        with self._transaction() as db:
+            self._source(db, source)
+            return [dict(r) for r in db.execute(
+                f"SELECT {_RECALL_FIELDS} FROM items WHERE source=? ORDER BY at COLLATE recall_time, id LIMIT ? OFFSET ?",
+                (source, limit, min(offset, 2**63 - 1)))]
+
+    def disconnect(self, revision: int, source: str) -> None:
+        with self._transaction(revision, write=True) as db:
+            if not db.execute("DELETE FROM sources WHERE id=?", (source,)).rowcount:
+                raise ValueError
+            db.execute("UPDATE settings SET revision=revision+1")
+
+    def forget(self, revision: int, id: str) -> None:
+        with self._transaction(revision, write=True) as db:
+            if not db.execute("DELETE FROM items WHERE id=?", (id,)).rowcount:
+                raise ValueError
+            db.execute("INSERT INTO forgotten VALUES(?)", (id,))
+            db.execute("UPDATE settings SET revision=revision+1")
+
+    def mark_private(self, session: str) -> None:
+        with self._transaction(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO private_sessions VALUES(?)", (session,))
+
+    def is_private(self, session: str) -> bool:
+        self._check()
+        if not self._path.exists() and not self._path.is_symlink():
+            return False
+        with self._transaction() as db:
+            return db.execute("SELECT 1 FROM private_sessions WHERE id=?", (session,)).fetchone() is not None
+
+    def snapshot(self, revision: int) -> bytes:
+        """동일 저장소만 읽을 수 있도록 서명한다. 암호화와 보존은 백업 담당이 맡는다."""
+        with self._transaction(revision) as db:
+            rows = db.execute("SELECT generation, i.* FROM sources s JOIN items i ON i.source=s.id "
+                              "WHERE backup=1 ORDER BY i.id")
+            data = json.dumps([tuple(r) for r in rows], ensure_ascii=False).encode()
+            key = db.execute("SELECT secret FROM settings").fetchone()[0]
+            return hmac.digest(key, b"snapshot-v1" + data, "sha256") + data
+
+    def verify_snapshot(self, payload: bytes) -> bool:
+        with self._transaction() as db:
+            key = db.execute("SELECT secret FROM settings").fetchone()[0]
+            return hmac.compare_digest(payload[:32], hmac.digest(key, b"snapshot-v1" + payload[32:], "sha256"))
+
+    def restore(self, revision: int, payload: bytes) -> None:
+        with self._transaction(revision, write=True) as db:
+            key = db.execute("SELECT secret FROM settings").fetchone()[0]
+            signature, data = payload[:32], payload[32:]
+            if not hmac.compare_digest(signature, hmac.digest(key, b"snapshot-v1" + data, "sha256")):
+                raise ValueError
+            grants = dict(db.execute("SELECT id, generation FROM sources WHERE backup=1"))
+            for generation, *item in json.loads(data):
+                if grants.get(item[1]) == generation:
+                    self._put(db, tuple(item))
+            db.execute("UPDATE settings SET revision=revision+1")

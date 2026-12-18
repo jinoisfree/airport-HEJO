@@ -9,6 +9,7 @@ struct HeadMemoryPanel: View {
     @Environment(\.palette) private var palette
     @Local private var model: HeadMemoryModel?
     @Local private var showingClaude = false
+    @Local private var showingRecall = false
     @Local private var deleting: Memory?
     @Local private var reverting: HeadConsolidationLog.Run?
 
@@ -92,7 +93,7 @@ struct HeadMemoryPanel: View {
             .pickerStyle(.segmented)
             .fixedSize()
             .accessibilityIdentifier("headMemory.source")
-            Text(showingClaude ? "읽기 전용 · Claude에서 고칠 수 있어요" : "헤드가 대화에서 정리한 기억 · 원본은 대화, 언제든 다시 만들 수 있어요")
+            Text(showingClaude ? (showingRecall ? "승인한 대화 · 원본은 유지됩니다" : "읽기 전용 · Claude에서 고칠 수 있어요") : "헤드가 대화에서 정리한 기억 · 원본은 대화, 언제든 다시 만들 수 있어요")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.dim)
                 .lineLimit(1)
@@ -151,8 +152,23 @@ struct HeadMemoryPanel: View {
                 icon: "bolt.horizontal.circle", title: "Hermes에 연결한 뒤 볼 수 있어요",
                 detail: "연결되면 헤드가 정리한 기억을 여기서 찾고 고칠 수 있어요.", id: "headMemory.disconnected")
         } else if showingClaude, let client = terminal.pluginClient {
-            ClaudeMemoryView(service: client) { terminal.navigation.openSettings(.controlRoom) }
+            Picker("클로드 자료", selection: $showingRecall) {
+                Text("기억 폴더").tag(false)
+                Text("승인한 대화 · Paseo 포함").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .padding(.top, 12)
+            if showingRecall {
+                ScrollView {
+                    RecallView(call: client.recall) { terminal.navigation.openSettings(.controlRoom) }
+                        .padding(18)
+                }
                 .id(serverKey)
+            } else {
+                ClaudeMemoryView(service: client) { terminal.navigation.openSettings(.controlRoom) }
+                    .id(serverKey)
+            }
         } else if unassigned {
             unassignedView
         } else if let model {

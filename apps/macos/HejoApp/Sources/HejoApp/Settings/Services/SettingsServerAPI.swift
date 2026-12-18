@@ -208,6 +208,7 @@ protocol SettingsServerAPI: Sendable {
     func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent
     /// `POST /head/memory/rebuild {scope: "all", request_id}`(202). 설정은 전체 다시 만들기만 쓴다.
     func rebuildHeadMemory(requestID: String) async throws -> HeadJob
+    func recall(_ request: RecallRequest) async throws -> RecallResponse
     func claudeMemorySettings() async throws -> ClaudeMemorySettings
     func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate]
     func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings
@@ -229,6 +230,7 @@ extension SettingsServerAPI {
     func headScope() async throws -> [HeadScopeAgent] { throw Self.headUnavailable }
     func setHeadScope(profile: String, managed: Bool) async throws -> HeadScopeAgent { throw Self.headUnavailable }
     func rebuildHeadMemory(requestID: String) async throws -> HeadJob { throw Self.headUnavailable }
+    func recall(_ request: RecallRequest) async throws -> RecallResponse { throw Self.headUnavailable }
     func claudeMemorySettings() async throws -> ClaudeMemorySettings { throw Self.headUnavailable }
     func discoverClaudeMemory(root: String) async throws -> [ClaudeMemoryCandidate] { throw Self.headUnavailable }
     func saveClaudeMemorySettings(revision: Int, folders: [ClaudeMemorySelection]) async throws -> ClaudeMemorySettings {

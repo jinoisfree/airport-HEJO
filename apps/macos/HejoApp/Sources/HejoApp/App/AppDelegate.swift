@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 표준 편집 단축키(⌘C·⌘V 등)를 글 입력 칸에 전달할 주 메뉴. 메뉴 막대에는 보이지 않는다.
         MainMenu.install(on: NSApplication.shared)
+        RecallCloudController.shared.start()
         // 서버 주소는 UserDefaults, 인증 정보는 주소마다 따로 키체인에 둔다(다른 서버로 옮겨도 쿠키가 새 서버로 가지 않는다).
         let credentialStoreFor: @Sendable (ConnectionTarget) -> any CredentialStore = {
             KeychainCredentialStore(account: ConnectorProvider.keychainAccount(for: $0))

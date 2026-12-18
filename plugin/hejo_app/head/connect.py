@@ -49,6 +49,7 @@ AUTHORED_LINE = "이 글은 헤드 {head}가 사용자 요청을 대신 전달�
 ORIGIN_QUOTE_PREFIX = "사용자 원문: "
 
 NO_ORIGIN = "지금 답하고 있는 사용자 글이 없어 연결할 수 없습니다."
+PRIVATE_SESSION = "개인 대화를 참고한 세션에서는 위임하거나 자료를 저장할 수 없습니다."
 BAD_TARGET = "연결 대상은 topic_id 하나, 또는 project_id와 title을 함께 주어야 합니다."
 SELF_TARGET = "헤드 자신에게는 연결할 수 없습니다."
 NOT_MANAGED = "헤드가 관리하지 않는 직원에게는 연결할 수 없습니다."
@@ -93,14 +94,17 @@ def digest_of(*, profile: str, topic_id: str | None = None, project_id: str | No
 class Connector:
     def __init__(self, mem: MemoryStoreP, scope: ScopeP, send: ConnectSender, *, finance_lead: Callable[[], str],
                  mask: Callable[[str], str] = lambda s: s, files: FileStoreP | None = None,
-                 claude: ClaudeMemoryP | None = None):
+                 claude: ClaudeMemoryP | None = None, external=None):
         self._mem, self._scope, self._send = mem, scope, send
+        self._external = external
         self._claude = claude
         self._finance_lead, self._mask, self._files = finance_lead, mask, files
 
     def connect(self, flags: SessionFlags, *, profile: str, topic_id: str | None = None, project_id: str | None = None,
                 title: str | None = None, memory_ids: tuple[str, ...] = (), note: str = "",
                 instruction: str | None = None, file_ids: tuple[str, ...] = ()) -> ConnectResult:
+        if self._external is not None and self._external.is_private(flags):
+            raise Refused(PRIVATE_SESSION)
         turn = self._mem.answering_turn(flags.topic_session_id)
         if turn is None:
             raise Refused(NO_ORIGIN)

@@ -20,7 +20,7 @@ struct ClaudeMemorySettingsView: View {
             if let settings = model.claudeSettings {
                 ForEach(settings.folders) { folder in
                     HStack {
-                        folderInfo(folder.label, path: folder.path, count: folder.count)
+                        folderInfo(folder.label, count: folder.count)
                         Text(Self.stateLabel(folder.state))
                             .font(.caption)
                             .foregroundStyle(folder.state == "ok" ? Color.secondary : Color.orange)
@@ -48,7 +48,7 @@ struct ClaudeMemorySettingsView: View {
                 }
                 ForEach(model.claudeCandidates, id: \.path) { candidate in
                     HStack {
-                        folderInfo(candidate.label, path: candidate.path, count: candidate.count)
+                        folderInfo(candidate.label, count: candidate.count)
                         Button("추가") { Task { await model.changeClaudeMemory(.add(candidate)) } }
                             .disabled(settings.folders.count >= limit)
                     }
@@ -69,14 +69,14 @@ struct ClaudeMemorySettingsView: View {
             root = ""
             model.clearClaudeMemory()
         }
+
+        SettingsCard("승인한 대화 기억") {
+            RecallView(call: model.recall)
+            RecallAutomationView(model: model)
+        }
     }
 
-    private func folderInfo(_ label: String, path: String, count: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(label) · \(count)건")
-            Text(path).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .help(path)
+    private func folderInfo(_ label: String, count: Int) -> some View {
+        Text("\(label) · \(count)건").frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -31,7 +31,7 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
+            sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item)
             try:
                 response = await original(request)
@@ -61,6 +61,13 @@ router = APIRouter(route_class=HejoRoute)
 
 def _svc():
     return runtime.get_runtime().service
+
+
+@router.post("/head/recall", include_in_schema=False)
+async def recall_action(request: Request):
+    from .head.recall_api import dispatch
+
+    return _ok(await dispatch(request, _svc().head.external))
 
 
 @router.post("/vault")

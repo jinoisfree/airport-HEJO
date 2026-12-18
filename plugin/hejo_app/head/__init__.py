@@ -28,6 +28,7 @@ from .consolidate import Consolidator
 from .files import HeadFiles
 from .memory_store import MemoryStore
 from .recall import Recall
+from .recall_service import RecallService
 from .relay import Relay
 from .scope import Scope
 from .search import Search
@@ -49,6 +50,8 @@ class Head:
         private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
         self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
         self.scope = Scope(self.mem)
+        self.external = RecallService(private_root, self.mem, clock)
+        self.scope.external = self.external
         self.search = Search(self.mem, self.scope)
         self.summarizer = Summarizer(self.mem, screen.clean_item)
         self.worker = Worker(self.mem, self.scope, runner, self.summarizer, clock=clock)
@@ -57,12 +60,12 @@ class Head:
         self.worker.consolidator = self.consolidator
         self.claude = ClaudeMemoryReader(self.mem, clock, private_root.parent)
         self.claude_api = ClaudeMemoryApi(self.mem, self.claude)
-        self.recall = Recall(self.mem, self.scope, self.search, self.claude)
+        self.recall = Recall(self.mem, self.scope, self.search, self.claude, external=self.external)
         self.connector = Connector(self.mem, self.scope, send, finance_lead=finance_lead, mask=screen.mask,
-                                   files=self.files, claude=self.claude)
+                                   files=self.files, claude=self.claude, external=self.external)
         self.relay = Relay(self.mem, self.scope, post, screen.mask)
         self.ops = HeadOps(self.mem, self.scope, self.search, self.connector, screen.clean_item,
-                           files=self.files, claude=self.claude)
+                           files=self.files, claude=self.claude, external=self.external)
         self.api = HeadApi(self.mem, self.scope, self.search, self.worker, self.consolidator, screen.clean_item)
         self._refresh_guides()
 

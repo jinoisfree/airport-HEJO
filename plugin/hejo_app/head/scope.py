@@ -26,8 +26,9 @@ _NOT_REMOVED = tuple(s for s in STATUSES if s != STATUS_REMOVED)
 class Scope:
     """헤드 지정과 관리 켬/끔 판정."""
 
-    def __init__(self, mem: MemoryStoreP):
+    def __init__(self, mem: MemoryStoreP, external=None):
         self._mem = mem
+        self.external = external
 
     # -- 지정 ----------------------------------------------------------------------------------------------------------
     def head(self) -> str:
@@ -69,10 +70,16 @@ class Scope:
         return managed
 
     # -- 메시지 범위 ---------------------------------------------------------------------------------------------------
-    @staticmethod
-    def _in_scope(message: ConvMessage, managed) -> bool:
+    def _in_scope(self, message: ConvMessage, managed) -> bool:
         if message.author_kind == "agent":
-            return managed(message.author_profile)
+            if not managed(message.author_profile):
+                return False
+            # 개인 자료를 읽은 세션의 답은 재검색과 정리 모델 입력 양쪽에서 제외한다.
+            if self.external is not None:
+                flags = self._mem.session_for(message.topic_id, message.author_profile)
+                if flags is not None and self.external.is_private(flags):
+                    return False
+            return True
         if message.author_kind == "user":
             return any(managed(p) for p in message.recipients)
         return False

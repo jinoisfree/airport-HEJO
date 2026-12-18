@@ -207,6 +207,12 @@ final class ControlRoomSettingsModel: ObservableObject {
 
     static let claudeFolderLimit = 8
 
+    func recall(_ request: RecallRequest) async throws -> RecallResponse {
+        let response = try await api.recall(request)
+        try Task.checkCancellation()
+        return response
+    }
+
     func clearClaudeMemory() {
         claudeRequest += 1
         claudeSettings = nil
