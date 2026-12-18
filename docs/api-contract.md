@@ -490,6 +490,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/toolsets/{name}` | PUT | 직원의 툴셋 켜기·끄기 `{enabled}` → `{name, enabled, configured}` | `plugin/agent-toolset-put-ok.json` | `plugin/agent-toolset-put-invalid.json` |
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
+| `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
@@ -575,6 +576,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **Delivery**
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
 
+**BrowserPreview**
+`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`).
+
 **Pending (허락)** `kind: "approval"`
 `id`, `kind`, `state`(`pending`), `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `tool_name str | null`, `command str`(Hermes가 가려서 보낸 값), `description str`, `pattern_key str | null`, `choices`(Hermes 허락 요청의 선택지에 `session`이 있으면 `["allow_once","allow_always_topic","deny"]`, 없으면 `["allow_once","deny"]`: Hermes가 한 번만 허락하게 한 요청(검사 미완료·스마트 거부·수동 전용 명령)은 주제 허용으로 넘기지 않는다. 클라이언트는 이 목록에 있는 버튼만 보인다), `created_at`.
 
@@ -614,6 +618,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
 
 ## 6. 경로별 규칙
+
+**헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제에서 헤드가 수행 중인 전달(`running`)에 한해 해당 작업 전용 EGO Lite 탭의 최신 화면을 요청마다 읽는다. 주제·전달·전용 탭이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 헤드가 수행 중인 전달이 아니거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -1132,6 +1138,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 ## 11. 이벤트
 
+브라우저 미리보기는 6절의 조회 요청으로만 제공한다. 화면을 SSE에 싣거나 조회 이벤트를 만들지 않는다.
+
 `GET /events`(SSE)로 받는 이벤트 10종이다. 모든 `data`는 JSON 객체이고, 아래 키는 항상 존재한다.
 
 ### 11.1 SSE 형식과 `id`·`since`
@@ -1421,6 +1429,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/deliveries-retry-not-found.json` | http | false | 없는 전달(404) |
 | `plugin/deliveries-retry-not-retryable.json` | http | false | 실패하지 않은 전달(409) |
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
+| `plugin/browser-preview-empty.json` | http | false | 브라우저 미리보기 화면 없음 |
+| `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
