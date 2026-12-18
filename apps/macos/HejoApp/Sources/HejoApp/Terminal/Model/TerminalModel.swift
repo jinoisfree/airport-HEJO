@@ -2478,14 +2478,13 @@ extension TerminalModel {
         do {
             let state = try await session.file.submit(source: source, revision: revision,
                                                         confirmed: true, call: recallCall(session))
-            guard valid(session), state.storage == "ready",
-                  let updated = state.sources.first(where: { $0.id == source.id && $0.device == source.device &&
-                      $0.kind == source.kind && $0.state == "ready" }) else { throw CancellationError() }
+            guard valid(session) else { throw CancellationError() }
+            let updated = try state.importedSource(matching: source)
             if session.start { topicStart?.edit("") }
             else if let id = session.topicID { mutateDraft(id) { $0.edit("", history: []) } }
-            session.phase = .result(updated)
+            session.phase = .result(updated, summary: state.importSummary)
         } catch {
-            session.phase = .failure("반영을 확인하지 못했어요. 연결 상태와 파일을 확인한 뒤 다시 첨부하세요.")
+            session.phase = .failure(RecallImportNotice.failure)
         }
     }
 

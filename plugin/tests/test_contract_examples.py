@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 295  # 금고 기기 승인 조회 포함
+EXPECTED_HTTP_EXAMPLES = 296  # Claude 앱 가져오기 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -284,6 +284,14 @@ async def _prepare_head(env: Env, name: str) -> None:
 
     store, head = env.runtime.store, env.runtime.head
     env.fake.toolset_configured["hejo_head"] = True
+    if name == "head-recall-ingest.json":
+        from hejo_app.head.recall_service import RecallService
+
+        head.mem.save_state(HeadState(profile="default", revision=1))
+        head.external = RecallService(env.home, head.mem, env.clock, guard=lambda: True)
+        head.external.handle(dict(op="configure", revision=0, source="first", kind="claude_app",
+                                  device="local", consent=True, model=True, backup=True))
+        return
     if name in ("head-put-memory-profile.json",):
         env.fake.add_profile("scribe", "Scribe")
     if name in ("head-put-role-conflict.json", "hire-template-put-ok.json"):
@@ -496,6 +504,8 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
         if got != want:
             problems.append(f"error.code {got!r} != {want!r}")
         return problems
+    if "import_summary" in ex["response"] and body.get("import_summary") != ex["response"]["import_summary"]:
+        return ["import_summary counts differ"]
     return shape_diff(ex["response"], body)
 
 

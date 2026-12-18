@@ -79,9 +79,14 @@ class RecallService:
                 row = registered[source]
                 if row["device"] != body["device"]:
                     raise ValueError
-                items = parse_import(row["kind"], body["format"], body["data"])
+                summary = {} if row["kind"] == "claude_app" else None
+                items = parse_import(row["kind"], body["format"], body["data"], summary=summary)
                 self._invalidate()
                 self.store.ingest(rev, source, row["device"], items, format_ts(self.clock.now()))
+                result = self.status()
+                if summary is not None and result["storage"] == "ready":
+                    result["import_summary"] = summary
+                return result
             elif op == "refresh":
                 self.store.refresh(rev, source)
             elif op == "search":

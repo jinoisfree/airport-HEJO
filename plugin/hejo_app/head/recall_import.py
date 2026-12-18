@@ -83,7 +83,29 @@ def _text(content):
     return "\n".join(parts)
 
 
-def _app(document):
+def _app_text(msg, counts):
+    content = msg.get("content")
+    # 블록이 있으면 평문 사본에 섞인 도구 출력이나 추론을 가져오지 않는다.
+    if content is None or content == []:
+        content = [{"type": "text", "text": msg["text"]}]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    _require(isinstance(content, list) and content)
+    parts = []
+    for block in content:
+        _participation(block)
+        if _string(block["type"]) != "text":
+            counts["unsupported_blocks"] += 1
+            continue
+        value = block["text"]
+        if isinstance(value, str) and not value.strip():
+            counts["blank_blocks"] += 1
+        else:
+            parts.append(_string(value))
+    return "\n".join(parts)
+
+
+def _app(document, counts, seen):
     if isinstance(document, list):
         document = {"conversations": document}
     _participation(document)
@@ -96,20 +118,27 @@ def _app(document):
         conversation = _string(chat["uuid"])
         branch = _string(chat.get("branch", "main"))
         messages = chat["chat_messages"]
-        _require(isinstance(messages, list) and messages)
-        has_user = False
+        _require(isinstance(messages, list))
+        _require((conversation, branch) not in seen)
+        seen.add((conversation, branch))
+        rows = []
         for msg in messages:
             _participation(msg)
             role = {"human": "user", "assistant": "assistant"}[msg["sender"]]
-            # 구조화된 도구 결과나 추론이 있을 때 평문 사본으로 우회하지 않는다.
-            content = msg.get("content")
-            text = _text(msg["text"] if content is None or content == [] else content)
-            if text:
-                has_user |= role == "user"
-                yield dict(conversation=conversation, branch=_string(msg.get("branch", branch)),
-                           id=_string(msg["uuid"]), role=role, at=_date(msg.get("created_at")),
-                           text=text, modified=_date(msg.get("updated_at")))
-        _require(has_user)
+            row = dict(conversation=conversation, branch=_string(msg.get("branch", branch)),
+                       id=_string(msg["uuid"]), role=role, at=_date(msg.get("created_at")),
+                       text=_app_text(msg, counts), modified=_date(msg.get("updated_at")))
+            key = (conversation, row["branch"], row["id"])
+            _require(key not in seen)
+            seen.add(key)
+            if row["text"]:
+                rows.append(row)
+        if not any(row["role"] == "user" for row in rows):
+            counts["skipped_conversations"] += 1
+            continue
+        counts["conversations"] += 1
+        counts["messages"] += len(rows)
+        yield from rows
     for memory in memories:
         _participation(memory)
         if "conversations_memory" in memory:
@@ -118,6 +147,9 @@ def _app(document):
         else:
             identifier = _string(memory["uuid"])
             text = memory["text"]
+        key = ("memories", "main", identifier)
+        _require(key not in seen)
+        seen.add(key)
         yield dict(conversation="memories", branch="main", id=identifier, role="memory",
                    at=_date(memory.get("created_at")), text=_string(text),
                    modified=_date(memory.get("updated_at")))
@@ -154,7 +186,7 @@ def _session(data, kind):
     _require(has_user)
 
 
-def _archive(data):
+def _archive(data, counts, seen):
     """분할 파일은 conversations-1-of-2.json처럼 전체 수를 명시해야 한다."""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
@@ -183,12 +215,12 @@ def _archive(data):
         for number in sorted(parts):
             chats = _json(archive.read(parts[number]))
             _require(isinstance(chats, list) and (chats or total == 1))
-            yield from _app(chats)
+            yield from _app(chats, counts, seen)
         if "memories.json" in names:
-            yield from _app({"memories": _json(archive.read("memories.json"))})
+            yield from _app({"memories": _json(archive.read("memories.json"))}, counts, seen)
 
 
-def parse_import(kind: str, format: str, data: str) -> list[dict]:
+def parse_import(kind: str, format: str, data: str, *, summary: dict | None = None) -> list[dict]:
     """모든 행이 유효해야 반환한다. 입력값과 파서 예외는 외부에 내지 않는다."""
     try:
         if kind == "claude_app":
@@ -200,12 +232,18 @@ def parse_import(kind: str, format: str, data: str) -> list[dict]:
         _require(0 < len(raw) <= _MAX_INPUT and base64.b64encode(raw).decode("ascii") == data)
         if format == "jsonl":
             rows = list(_session(raw, kind))
-        elif format == "zip":
-            rows = list(_archive(raw))
+            keys = {(row["conversation"], row["branch"], row["id"]) for row in rows}
+            _require(rows and len(rows) == len(keys))
+            return rows
+        counts = dict(conversations=0, messages=0, skipped_conversations=0,
+                      blank_blocks=0, unsupported_blocks=0)
+        if format == "zip":
+            rows = list(_archive(raw, counts, set()))
         else:
-            rows = list(_app(_json(raw)))
-        keys = {(row["conversation"], row["branch"], row["id"]) for row in rows}
-        _require(rows and len(rows) == len(keys))
+            rows = list(_app(_json(raw), counts, set()))
+        _require(rows)
+        if summary is not None:
+            summary.update(counts)
         return rows
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError, OSError,
             zipfile.BadZipFile, NotImplementedError, EOFError, struct.error, zlib.error):

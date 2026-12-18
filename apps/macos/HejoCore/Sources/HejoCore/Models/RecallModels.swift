@@ -51,16 +51,62 @@ public struct RecallResponse: Sendable, Codable, Equatable {
     public let sources: [RecallSource]
     public let items: [RecallItem]
     public let backups: [String]
+    public let importSummary: RecallImportSummary?
+
+    enum CodingKeys: String, CodingKey {
+        case revision, storage, sources, items, backups
+        case importSummary = "import_summary"
+    }
 
     public init(
         revision: Int, storage: String, sources: [RecallSource] = [],
-        items: [RecallItem] = [], backups: [String] = []
+        items: [RecallItem] = [], backups: [String] = [], importSummary: RecallImportSummary? = nil
     ) {
         self.revision = revision
         self.storage = storage
         self.sources = sources
         self.items = items
         self.backups = backups
+        self.importSummary = importSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try fields.decode(Int.self, forKey: .revision)
+        storage = try fields.decode(String.self, forKey: .storage)
+        sources = try fields.decode([RecallSource].self, forKey: .sources)
+        items = try fields.decode([RecallItem].self, forKey: .items)
+        backups = try fields.decode([String].self, forKey: .backups)
+        // 이전 서버는 통계 키를 생략한다. 키가 있으면 null도 허용하지 않는다.
+        importSummary = fields.contains(.importSummary)
+            ? try fields.decode(RecallImportSummary.self, forKey: .importSummary) : nil
+    }
+}
+
+/// 이번 파일의 처리량이며 출처의 누적 저장량과 구분한다.
+public struct RecallImportSummary: Sendable, Codable, Equatable {
+    public let conversations: Int
+    public let messages: Int
+    public let skippedConversations: Int
+    public let blankBlocks: Int
+    public let unsupportedBlocks: Int
+
+    enum CodingKeys: String, CodingKey {
+        case conversations, messages
+        case skippedConversations = "skipped_conversations"
+        case blankBlocks = "blank_blocks"
+        case unsupportedBlocks = "unsupported_blocks"
+    }
+
+    public init(
+        conversations: Int, messages: Int, skippedConversations: Int,
+        blankBlocks: Int, unsupportedBlocks: Int
+    ) {
+        self.conversations = conversations
+        self.messages = messages
+        self.skippedConversations = skippedConversations
+        self.blankBlocks = blankBlocks
+        self.unsupportedBlocks = unsupportedBlocks
     }
 }
 

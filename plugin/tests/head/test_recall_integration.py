@@ -76,6 +76,39 @@ def test_http_roundtrip(service):
     assert not call(service, "disconnect", source="first", revision=3, confirm=True)["sources"]
 
 
+def test_summary_is_per_input_and_rejected_files_do_not_change_storage(service):
+    call(service, "configure", revision=0, **REGISTER)
+    chats = [
+        dict(uuid="chat", chat_messages=[
+            dict(uuid="a", sender="human", text="질문"),
+            dict(uuid="b", sender="assistant", text="무시할 사본", content=[
+                dict(type="text", text=" "), dict(type="future", text="숨긴 자료"),
+                dict(type="text", text="답변")])]),
+        dict(uuid="blank", chat_messages=[]),
+        dict(uuid="no-user", chat_messages=[dict(uuid="c", sender="assistant", text="단독 답변")]),
+    ]
+
+    def submit():
+        data = base64.b64encode(json.dumps(chats).encode()).decode()
+        return call(service, "ingest", revision=1, source="first", device="local",
+                    format="json", data=data, confirmed=True)
+
+    for _ in range(2):
+        result = submit()
+        assert result.pop("import_summary") == dict(conversations=1, messages=2,
+                                                   skipped_conversations=2, blank_blocks=1,
+                                                   unsupported_blocks=1)
+        assert result == call(service, "status")
+        assert result["sources"][0]["count"] == 2
+    assert {r["text"] for r in call(service, "export", source="first", confirm=True)["items"]} == {"질문", "답변"}
+    chats[0]["uuid"] = "other"
+    chats[-1]["chat_messages"][0]["automated"] = True
+    with pytest.raises(ApiError) as exc:
+        submit()
+    assert exc.value.status == 400
+    assert call(service, "status") == result
+
+
 def test_preflight_before_decode(service, monkeypatch):
     parser = Mock(side_effect=AssertionError)
     monkeypatch.setattr("hejo_app.head.recall_service.parse_import", parser)

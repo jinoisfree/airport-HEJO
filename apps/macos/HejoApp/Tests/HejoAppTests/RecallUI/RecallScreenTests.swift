@@ -55,6 +55,47 @@ struct RecallScreenTests {
         #expect(model.snapshot == nil && model.detail == nil && !model.busy)
     }
 
+    @Test func importNoticeIsTransientAndDoesNotRevealPrivateData() async throws {
+        let model = RecallScreenModel()
+        let app = RecallSource(id: "sample", kind: "claude_app", device: "test", state: "ready",
+                               count: 19, model: false, backup: false)
+        let state = RecallResponse(revision: 3, storage: "ready", sources: [app])
+        let summary = RecallImportSummary(conversations: 1, messages: 7, skippedConversations: 0,
+                                          blankBlocks: 2, unsupportedBlocks: 3)
+        let result = RecallResponse(revision: 3, storage: "ready", sources: [app], items: [item],
+                                    importSummary: summary)
+        let url = URL(fileURLWithPath: "hidden.zip")
+        let load: @MainActor (URL, RecallSource, Int) async throws -> RecallRequest = { _, _, _ in
+            RecallRequest(op: "ingest")
+        }
+        model.send(RecallRequest(op: "status")) { _ in state }
+        await model.operation?.value
+        model.ingest(url, source: app, revision: 3, confirmed: true, using: {
+            $0.op == "status" ? state : result
+        }, load: load)
+        await model.operation?.value
+        let notice = try #require(model.message)
+        #expect(notice.contains("이번 파일에서 대화 1개 · 메시지 7건"))
+        #expect(notice.contains("제외한 대화 0개"))
+        #expect(notice.contains("출처 전체 19건"))
+        #expect(!notice.contains(item.text))
+        #expect(!notice.contains(url.lastPathComponent))
+        model.send(RecallRequest(op: "status")) { _ in state }
+        await model.operation?.value
+        #expect(model.message == nil)
+        model.ingest(url, source: app, revision: 3, confirmed: true, using: {
+            if $0.op == "status" { return state }
+            throw NSError(domain: "hidden.zip", code: 1, userInfo: [NSLocalizedDescriptionKey: item.text])
+        }, load: load)
+        await model.operation?.value
+        let failure = try #require(model.message)
+        #expect(failure.contains("다시 보내기 전에"))
+        #expect(failure.contains("연결 상태 다시 읽기"))
+        #expect(!failure.contains(item.text))
+        #expect(!failure.contains(url.lastPathComponent))
+        #expect(model.snapshot == nil)
+    }
+
     @Test func noFileReadBeforeApprovalOrAfterRevocation() async {
         let model = RecallScreenModel()
         let state = RecallResponse(revision: 3, storage: "ready", sources: [source])
@@ -84,5 +125,6 @@ struct RecallScreenTests {
         await model.operation?.value
         #expect(reads == 1)
         #expect(requests == ["status", "ingest"])
+        #expect(model.message == "출처 전체 1건 · 마지막 반영 미확인")
     }
 }
