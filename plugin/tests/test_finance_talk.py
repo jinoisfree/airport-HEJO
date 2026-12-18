@@ -15,6 +15,7 @@ import pytest
 from fake_hermes import Approval, Complete, Delta, FakeHermes, Raise
 from finance_agent_util import assign, chat_state
 from harness import async_test, make_env, messages, new_topic, parse_sse, send, wait_for
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import finance_guide, format_guide, topic_title
 from hejo_app.runner import HermesError
 
@@ -62,8 +63,8 @@ async def test_finance_topic_runs_a_normal_delivery_with_the_role_guide_on_the_f
         await env.idle()
 
         first, second = blocks(fake)
-        assert first.count(GUIDE) == 1 and first == f"{format_guide.GUIDE_TEXT}\n\n{GUIDE}"  # 서식 안내 뒤, 맥락 블록 앞
-        assert second is None  # 같은 세션에는 한 번만
+        assert first.count(GUIDE) == 1 and first == f"{format_guide.GUIDE_TEXT}\n\n{COMMON}\n\n{GUIDE}"  # 서식 안내 뒤, 맥락 블록 앞
+        assert second == COMMON  # 같은 세션에는 한 번만
         assert guide_mark(env, tid) is not None
         assert [c["text"] for c in fake.calls_of("run_turn")] == ["현재 재산 상황 분석해 줘", "지난달과 비교하면?"]
 
@@ -83,7 +84,7 @@ async def test_role_guide_sits_between_the_title_guide_and_the_context_block(her
         await env.ok(await env.post(f"/projects/{project_id}/topics/start", {"text": "이번 달 정리", "finance_context": CONTEXT}), 201)
         await env.idle()
         (block,) = blocks(fake)
-        assert block == "\n\n".join([format_guide.GUIDE_TEXT, topic_title.GUIDE_TEXT, GUIDE, LINE])
+        assert block == "\n\n".join([format_guide.GUIDE_TEXT, COMMON, topic_title.GUIDE_TEXT, GUIDE, LINE])
 
 
 @async_test
@@ -94,11 +95,11 @@ async def test_role_guide_does_not_depend_on_the_format_guide_setting_and_never_
         _, tid = await finance_topic(env)
         await send(env, tid, "하나")
         await env.idle()
-        assert blocks(fake) == [GUIDE]
+        assert blocks(fake) == [COMMON + "\n\n" + GUIDE]
         _, general = await new_topic(env, ("nova",), lead="nova")
         await send(env, general, "일반 주제")
         await env.idle()
-        assert blocks(fake)[-1] is None and guide_mark(env, general) is None
+        assert blocks(fake)[-1] == COMMON and guide_mark(env, general) is None
 
 
 @async_test
@@ -116,14 +117,14 @@ async def test_role_guide_returns_after_compression_and_is_not_marked_when_the_t
         await env.idle()
         await send(env, tid, "셋")
         await env.idle()
-        assert blocks(fake) == [GUIDE, None]
+        assert blocks(fake) == [COMMON + "\n\n" + GUIDE, COMMON]
 
         fake.compress_result = {"used": 100, "limit": 200000}
         assert (await env.ok(await env.post(f"/topics/{tid}/agents/nova/compress", {})))["compressed"] is True
         assert guide_mark(env, tid) is None
         await send(env, tid, "넷")
         await env.idle()
-        assert blocks(fake)[-1] == GUIDE
+        assert blocks(fake)[-1] == COMMON + "\n\n" + GUIDE
 
 
 @async_test
@@ -159,7 +160,7 @@ async def test_finance_context_reaches_the_agent_as_one_line_and_never_shows_in_
             sent = await env.ok(await env.post(f"/topics/{tid}/messages", {"text": "이 거래 분류가 맞아?", "finance_context": CONTEXT}), 201)
             await stream.read_until(lambda t: '"takeoff":true' in t)
         assert "finance_context" not in sent["message"] and sent["message"]["text"] == "이 거래 분류가 맞아?"
-        assert blocks(fake) == [f"{GUIDE}\n\n{LINE}"]
+        assert blocks(fake) == [f"{COMMON}\n\n{GUIDE}\n\n{LINE}"]
         assert fake.calls_of("run_turn")[0]["text"] == "이 거래 분류가 맞아?"  # 본문은 바뀌지 않는다
 
         listed = await messages(env, tid)
@@ -172,7 +173,7 @@ async def test_finance_context_reaches_the_agent_as_one_line_and_never_shows_in_
         await env.idle()
         await send(env, tid, "맥락 없는 글")
         await env.idle()
-        assert blocks(fake)[1:] == ["[금융 화면] 달 2026-02 · 탭 금융 홈", None]
+        assert blocks(fake)[1:] == [COMMON + "\n\n[금융 화면] 달 2026-02 · 탭 금융 홈", COMMON]
 
 
 @async_test
@@ -189,7 +190,7 @@ async def test_retried_delivery_carries_the_same_finance_context(hermes_home):
         retried = await env.ok(await env.post(f"/deliveries/{sent['deliveries'][0]['id']}/retry"), 201)
         assert "finance_context" not in retried["message"]
         await env.idle()
-        assert blocks(fake)[1:] == [LINE, LINE]
+        assert blocks(fake)[1:] == [COMMON + "\n\n" + LINE] * 2
 
 
 @async_test

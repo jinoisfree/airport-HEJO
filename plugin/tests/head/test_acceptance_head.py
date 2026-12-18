@@ -14,6 +14,7 @@ from typing import Any
 
 from fake_hermes import Complete, FakeHermes, Gate, Wait
 from harness import Env, async_test, attached, make_env, messages, new_topic, send, wait_for
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import runtime as rt_mod
 from hejo_app.constants import (
     HEAD_BRIEF_MARKER,
@@ -640,7 +641,7 @@ async def test_t06_3_non_head_deliveries_get_the_same_context_block(tmp_path):
     rt_mod.reset()
     headed = await _atlas_blocks(tmp_path / "headed", True)
     assert len(plain) == 2 and headed == plain
-    assert attached(plain[0]) is None  # 첫 전달에는 서식 안내 말고 붙는 것이 없다(이 작업 전과 같다)
+    assert attached(plain[0]) == COMMON  # 서식과 공통 안내만 있다
     for block in plain + headed:
         assert "[HEJO 헤드" not in (block or "") and "[HEJO 기억" not in (block or "")
 

@@ -23,6 +23,7 @@ import home_guard
 import hejo_app.store as store_mod
 from fake_hermes import Complete, Delta, Raise
 from harness import PLUGIN_ROOT, TestClock, async_test, attached, make_env, new_topic, send
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import constants, format_guide
 from hejo_app.runner import HermesError
 from hejo_app.store import Store
@@ -147,8 +148,8 @@ async def test_guide_is_attached_to_the_first_delivery_only_and_marked(hermes_ho
         await send(env, tid, "세 번째", ["mira"])
         await env.idle()
         first, second, third = runs(fake, "mira")
-        assert first == format_guide.GUIDE_TEXT  # 다른 발화가 없으면 안내만
-        assert second is None and third is None  # 같은 세션에는 한 번만
+        assert first == format_guide.GUIDE_TEXT + "\n\n" + COMMON  # 다른 발화가 없으면 안내만
+        assert second == third == COMMON  # 같은 세션에는 한 번만
         assert sent_at(env, tid, "mira") == "2026-01-01T00:00:00Z"
         # 직원마다 (주제, 직원) 세션이 따로라 처음 불린 직원에게는 따로 한 번 붙는다
         await send(env, tid, "아틀라스도", ["atlas"])
@@ -171,7 +172,7 @@ async def test_guide_goes_before_the_attached_context_block(hermes_home):
         (block,) = runs(fake, "mira")
         assert block.startswith(format_guide.GUIDE_TEXT + "\n\n")
         assert block.endswith("atlas: 아틀라스의 구현")
-        assert attached(block) == "사용자: 먼저 해줘\natlas: 아틀라스의 구현"  # 맥락 붙이기 규칙(9.3절)은 그대로
+        assert attached(block) == COMMON + "\n\n사용자: 먼저 해줘\natlas: 아틀라스의 구현"  # 맥락 붙이기 규칙(9.3절)은 그대로
 
 
 @async_test
@@ -183,14 +184,14 @@ async def test_guide_is_attached_again_after_compression_but_not_when_nothing_wa
         await env.idle()
         await send(env, tid, "둘", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT, None]
+        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]
 
         fake.compress_result = None  # Hermes가 압축하지 않았다 → 표시를 지우지 않는다
         assert (await env.ok(await env.post(f"/topics/{tid}/agents/mira/compress", {})))["compressed"] is False
         assert sent_at(env, tid, "mira") is not None
         await send(env, tid, "셋", ["mira"])
         await env.idle()
-        assert runs(fake, "mira")[-1] is None
+        assert runs(fake, "mira")[-1] == COMMON
 
         fake.compress_result = {"used": 100, "limit": 200000}
         assert (await env.ok(await env.post(f"/topics/{tid}/agents/mira/compress", {})))["compressed"] is True
@@ -199,7 +200,7 @@ async def test_guide_is_attached_again_after_compression_but_not_when_nothing_wa
         await env.idle()
         await send(env, tid, "다섯", ["mira"])
         await env.idle()
-        assert runs(fake, "mira")[-2:] == [format_guide.GUIDE_TEXT, None]  # 압축 뒤 첫 전달에만 다시
+        assert runs(fake, "mira")[-2:] == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]  # 압축 뒤 첫 전달에만 다시
         assert sent_at(env, tid, "mira") is not None
 
 
@@ -214,7 +215,7 @@ async def test_guide_is_attached_again_when_the_agent_gets_a_new_hermes_session(
         env.runtime.store.run("UPDATE topic_sessions SET hermes_session_id = NULL WHERE topic_id = ?", (tid,))
         await send(env, tid, "둘", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT, format_guide.GUIDE_TEXT]
+        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT + "\n\n" + COMMON] * 2
 
 
 @async_test
@@ -236,13 +237,13 @@ async def test_guide_off_attaches_nothing_and_turning_it_on_applies_from_the_nex
         _, tid = await new_topic(env, ("mira", "atlas"))
         await send(env, tid, "하나", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [None] and sent_at(env, tid, "mira") is None  # 안 붙였으니 표시도 안 한다
+        assert runs(fake, "mira") == [COMMON] and sent_at(env, tid, "mira") is None  # 안 붙였으니 표시도 안 한다
         await env.ok(await env.put("/settings", {"format_guide": True}))
         await send(env, tid, "둘", ["mira"])
         await env.idle()
         await send(env, tid, "셋", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [None, format_guide.GUIDE_TEXT, None]
+        assert runs(fake, "mira") == [COMMON, format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]
         # 이미 붙인 세션은 나중에 꺼도 되돌리지 않고, 새로 불리는 직원부터 안 붙는다
         await env.ok(await env.put("/settings", {"format_guide": False}))
         await send(env, tid, "아틀라스", ["atlas"])
@@ -259,7 +260,7 @@ async def test_guide_is_marked_once_hermes_took_the_turn_even_if_the_turn_then_f
         fake.script("mira", Raise(HermesError("중간에 실패")))
         await send(env, tid, "실패할 턴", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT] and sent_at(env, tid, "mira") is not None  # 이미 Hermes 세션에 들어갔다
+        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT + "\n\n" + COMMON] and sent_at(env, tid, "mira") is not None  # 이미 Hermes 세션에 들어갔다
 
 
 @async_test
@@ -391,7 +392,7 @@ async def test_migrated_session_gets_the_guide_once_on_its_next_delivery(tmp_pat
         await env.idle()
         await send(env, "topic_v3", "한 번 더", ["mira"])
         await env.idle()
-        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT, None]
+        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON]
 
 
 # -- 실제 Hermes 라이브러리: 임시 HERMES_HOME에 설치하고 skill_view가 찾는지 ---------------------------------------------

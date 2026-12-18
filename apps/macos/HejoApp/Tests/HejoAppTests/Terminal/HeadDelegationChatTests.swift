@@ -116,6 +116,9 @@ struct HeadDelegationChatTests {
         #expect(PendingCard.showsOrigin(item, selectedTopicID: model.selectedTopicID))
         let name = StaffNames.displayName(of: item.profile, model: model)
         #expect(PendingCard.originText(item, displayName: name) == "Kite · HJ003에서 요청")
+        #expect(PendingCard.responseHint(item) == "아래 작업을 여기서 허락하거나 거절할 수 있어요.")
+        #expect(PendingCard.title(.allowAlwaysTopic, item: item, selectedTopicID: model.selectedTopicID) == "HJ003에서 항상")
+        #expect(!PendingCard.showsOrigin(item, selectedTopicID: "topic_other"))
         #expect(PendingCard.originButtonTitle == "그 대화 보기")
         // 머리의 직원은 이 주제의 직원 그대로다(넘긴 일의 대기를 낸 다른 프로젝트 직원을 쓰지 않아 비지 않는다).
         let topic = try #require(model.selectedTopic)
@@ -128,6 +131,7 @@ struct HeadDelegationChatTests {
         #expect(await waitUntil { model.selectedTopicID == "topic_z" })
         #expect(model.pendingForSelectedTopic.map(\.id) == ["pnd_o"])
         #expect(!PendingCard.showsOrigin(item, selectedTopicID: model.selectedTopicID))
+        #expect(PendingCard.title(.allowAlwaysTopic, item: item, selectedTopicID: model.selectedTopicID) == "이 주제에서 항상")
 
         // 원래 주제로 돌아와 기존 응답 경로로 답한다.
         #expect(await model.openTopic(id: "topic_a"))
@@ -200,6 +204,70 @@ struct HeadDelegationChatTests {
         await model.perform(.respondApproval(item, .deny))
         #expect(harness.server.sent("POST", path).map { $0.json["choice"] } == [.string("allow_once"), .string("deny")])
         #expect(model.pending.items.isEmpty)
+    }
+
+    @Test("헤드에서 문서 구조 질문 전송 실패 후 재연결하면 미해결 질문만 다시 답할 수 있다")
+    func retryQuestionFromOrigin() async throws {
+        let question = #"{"id":"pnd_q","kind":"question","state":"pending","project_id":"proj_b","topic_id":"topic_z","flight_code":"HJ003","profile":"kite","delivery_id":"dlv_z","questions":[{"qid":"column","question":"비고 열을 추가할까요?","choices":["추가","유지"],"multi_select":false}],"created_at":"\#(Fixture.ts)","origin":\#(DelegationScene.originJSON)}"#
+        let path = "/pending/pnd_q/respond"
+        let approval = "/pending/pnd_o/respond"
+        let harness = await TerminalHarness.make {
+            DelegationScene.install($0, pending: [question, DelegationScene.approval()])
+            $0.plugin("POST", path, .failure(.notConnectedToInternet))
+            $0.plugin("POST", approval, .ok(#"{"id":"pnd_o","kind":"approval","state":"resolved","choice":"deny","resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        let server = harness.server
+        #expect(await waitUntil { model.pendingForSelectedTopic.count == 2 })
+        let item = try #require(model.pendingForSelectedTopic.first { $0.id == "pnd_q" })
+        let other = try #require(model.pendingForSelectedTopic.first { $0.id == "pnd_o" })
+        #expect(PendingCard.showsOrigin(item, selectedTopicID: model.selectedTopicID))
+        #expect(PendingCard.responseHint(item) == "작업에 필요한 질문에 여기서 답할 수 있어요.")
+        await model.perform(.respondApproval(other, .deny))
+        await model.perform(.respondQuestion(item, answers: ["column": "추가"]))
+        #expect(model.notice != nil)
+        #expect(model.pendingForSelectedTopic == [item])
+        #expect(model.pending.items(forTopic: "topic_z") == [item])
+        let reads = server.sent("GET", "/pending").count
+        server.plugin("GET", "/pending", .ok(Fixture.pendingList([question])))
+        server.plugin("POST", path, .ok(#"{"id":"pnd_q","kind":"question","state":"resolved","answers":{"column":"유지"},"resolved_by":"user","resolved_at":"2026-01-01T00:15:00Z"}"#))
+        await model.perform(.reconnect)
+        #expect(await waitUntil { server.sent("GET", "/pending").count > reads && model.pendingForSelectedTopic == [item] })
+        #expect(model.selectedTopicID == "topic_a")
+        #expect(server.sent("POST", path).count == 1)
+        await model.perform(.respondApproval(other, .allowOnce))
+        await model.perform(.respondQuestion(item, answers: ["column": "유지"]))
+        await model.perform(.respondQuestion(item, answers: ["column": "추가"]))
+        #expect(server.sent("POST", approval).map(\.json) == [["choice": .string("deny")]])
+        #expect(server.sent("POST", path).map { $0.json["answers"] } == [
+            .object(["column": .string("추가")]), .object(["column": .string("유지")]),
+        ])
+        #expect(model.pending.items.isEmpty)
+    }
+
+    @Test("헤드에서 보고 실패를 다시 시도하면 직원 작업을 다시 보내지 않고 보고 전달만 요청한다")
+    func retryReportFromOrigin() async throws {
+        let request = Fixture.message("msg_u1", seq: 1, user: true, text: "중복 행을 정리해 줘")
+        let link = #","delegations":[{"id":"dlg_1","role":"report","profile":"kite","project_id":"proj_b","topic_id":"topic_z","flight_code":"HJ003","title":"월 지출"}]}"#
+        let failed = Fixture.message("msg_f", seq: 2, text: "", state: "failed", delivery: "dlv_report")
+        let harness = await TerminalHarness.make {
+            DelegationScene.install($0, pending: [])
+            $0.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([request, String(failed.dropLast()) + link])))
+            $0.plugin("POST", "/deliveries/dlv_report/retry", .created(Fixture.sendResult(
+                message: request, deliveries: [Fixture.delivery("dlv_next", message: "msg_u1", state: "queued")], rule: "retry")))
+        }
+        defer { harness.cleanup() }
+        let model = harness.model
+        let report = try #require(model.messages.items.first { $0.state == .failed })
+        #expect(report.delegations?.first?.role == "report")
+        let id = try #require(report.deliveryID)
+        #expect(await model.perform(.retryDelivery(deliveryID: id)) == nil)
+        _ = await model.perform(.retryDelivery(deliveryID: id))
+        #expect(harness.server.sent("POST", "/deliveries/dlv_report/retry").count == 1)
+        #expect(harness.server.writes.count == 1)
+        #expect(model.draft.deliveries.map(\.id) == ["dlv_next"])
+        #expect(model.selectedTopicID == "topic_a")
     }
 
     @Test("T-DG-14 origin이 없는 대기는 그 주제에만 보이고 '에서 요청' 줄이 없다")

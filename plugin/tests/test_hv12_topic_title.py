@@ -13,6 +13,7 @@ import pytest
 
 from fake_hermes import Complete, Delta, Gate, Raise, Wait
 from harness import async_test, make_env, wait_for
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import format_guide, topic_title
 from hejo_app.constants import TITLE_MARK_SCAN_MAX_CHARS
 from hejo_app.runner import HermesError
@@ -92,7 +93,7 @@ async def test_t02_01_guide_on_first_message_of_a_started_topic_and_after_format
         data = await start(env, pid)
         await env.idle()
         block = turns_of(env)[0]["context_block"]
-        assert block == f"{format_guide.GUIDE_TEXT}\n\n{GUIDE_TEXT}"  # [서식 안내 + \n\n] + 제목 안내
+        assert block == f"{format_guide.GUIDE_TEXT}\n\n{COMMON}\n\n{GUIDE_TEXT}"  # 서식 → 공통 → 제목
         assert data["message"]["text"] == "메일 확인해 줘" and turns_of(env)[0]["text"] == "메일 확인해 줘"  # 본문에는 없다
         assert MARK_OPEN not in (await env.ok(await env.get(f"/topics/{data['topic']['id']}/messages")))["items"][0]["text"]
         await env.ok(await env.post(f"/topics/{data['topic']['id']}/messages", {"text": "둘째 글"}), 201)
@@ -108,7 +109,7 @@ async def test_t02_01_guide_attached_even_when_format_guide_is_off(hermes_home):
         pid = await make_project(env)
         await start(env, pid)
         await env.idle()
-        assert turns_of(env)[0]["context_block"] == GUIDE_TEXT
+        assert turns_of(env)[0]["context_block"] == COMMON + "\n\n" + GUIDE_TEXT
 
 
 @async_test
@@ -119,7 +120,7 @@ async def test_t02_01_guide_with_context_block_goes_between(hermes_home):
         data = await start(env, pid, to=["mira", "atlas"])
         await env.idle()
         for turn in turns_of(env):
-            assert turn["context_block"].startswith(f"{format_guide.GUIDE_TEXT}\n\n{GUIDE_TEXT}")
+            assert turn["context_block"].startswith(f"{format_guide.GUIDE_TEXT}\n\n{COMMON}\n\n{GUIDE_TEXT}")
         assert data["topic"]["id"]
 
 

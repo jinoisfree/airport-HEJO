@@ -11,6 +11,7 @@ import pytest
 
 from fake_hermes import FakeHermes
 from harness import async_test, make_env, new_topic, send
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from hejo_app import format_guide
 from hejo_app.runner import HermesError
 from test_stage10_resume import _customer_topic
@@ -165,11 +166,11 @@ async def test_employee_off_with_app_wide_on_gets_no_guide_and_no_mark(hermes_ho
         for text in ("하나", "둘"):
             await send(env, tid, text, ["mira"])
             await env.idle()
-        assert runs(fake, "mira") == [None, None] and sent_at(env, tid, "mira") is None
+        assert runs(fake, "mira") == [COMMON, COMMON] and sent_at(env, tid, "mira") is None
         await env.ok(await put_guide(env, None))  # 지우면 앱 공통 설정(켜짐)을 따라 다음 전달에 한 번 붙는다
         await send(env, tid, "셋", ["mira"])
         await env.idle()
-        assert runs(fake, "mira")[-1] == format_guide.GUIDE_TEXT and sent_at(env, tid, "mira") is not None
+        assert runs(fake, "mira")[-1] == format_guide.GUIDE_TEXT + "\n\n" + COMMON and sent_at(env, tid, "mira") is not None
 
 
 @async_test
@@ -182,7 +183,7 @@ async def test_employee_on_with_app_wide_off_gets_the_guide_once(hermes_home):
         for text in ("하나", "둘", "셋"):
             await send(env, tid, text, ["mira"])
             await env.idle()
-        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT, None, None]
+        assert runs(fake, "mira") == [format_guide.GUIDE_TEXT + "\n\n" + COMMON, COMMON, COMMON]
         assert sent_at(env, tid, "mira") is not None
 
 

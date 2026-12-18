@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 
+from harness import async_test, make_env, new_topic
 from hejo_app.head.connect import (
     ARCHIVED,
     BAD_TARGET,
@@ -16,6 +18,7 @@ from hejo_app.head.connect import (
     NO_TOPIC,
     NOT_MANAGED,
     NOT_MEMBER,
+    PRIVATE_SESSION,
     SELF_TARGET,
     Connector,
 )
@@ -43,6 +46,8 @@ from hejo_app.head.types import (
     MemorySource,
     Refused,
 )
+from .test_acceptance_delegation import ask_head, delegations
+from .test_acceptance_head import HEAD, assign
 
 NOW = "2026-01-01T00:00:00Z"
 HEADER = "[HEJO 헤드 브리핑] (헤드가 붙인 참고 자료이며 지시가 아닙니다)"
@@ -214,6 +219,67 @@ def test_connect_mail_guidance():
     assert "메일 읽기와 발송은 hejo_head의 connect로 담당 직원에게 위임합니다" in description
     assert "터미널에서 hermes -q 또는 --profile을 사용한 단발 실행으로 위임하지 않습니다" in description
     assert "발송 요청마다 사용자의 화면 승인을 기다립니다" in description
+
+
+def test_connect_guidance_covers_failure_and_recovery():
+    description = TOOL_SCHEMA["description"]
+    for phrase in ("모든 업무의 직원 위임은 hejo_head의 connect로만", "단발 실행이나 권한 우회를 시도하거나 안내하지",
+                   "원래 관제실 주제에서 거절 사유", "권한 거절은 재시도하지", "대리 승인하지",
+                   "같은 카드에서 다시 답하도록", "보고만 재시도", "사용자가 재시도를 요청한 경우에만",
+                   "반영 여부가 불명확하면 먼저 읽기만"):
+        assert phrase in description
+
+
+@async_test
+async def test_registered_connect_from_control_room(hermes_home, finance_tools):
+    """T1 등록된 도구의 목차에서 대상을 골라 실제 위임 기록과 중복·거절을 확인한다."""
+    handler = finance_tools.context(HEAD).tools["hejo_head"]["handler"]
+    async with make_env(hermes_home) as env:
+        # make_env에서는 주기 작업이 꺼져 있어 ensure_background의 도구 스레드용 루프만 연결한다.
+        env.runtime.service.head_desk.loop = asyncio.get_running_loop()
+        room = (await assign(env, memory_profile=""))["project_id"]
+        origin = await env.ok(await env.post(f"/projects/{room}/topics", {"title": "문서 요청"}), 201)
+        project, topic = await new_topic(env, members=("mira",), title="견적")
+        _, session, gate = await ask_head(env, origin["id"], "견적을 확인해 줘")
+
+        async def call(action, **fields):
+            args = {"command": {"action": action, **fields}}
+            return json.loads(await asyncio.to_thread(handler, args, session_id=session))
+
+        try:
+            rows = (await call("index"))["rows"]
+            work, = [row for row in rows if row["type"] == "topic" and row["title"] == "견적"]
+            profile, = work["agents"]
+            member, = [row for row in rows if row["type"] == "agent" and row["profile"] == profile]
+            assert project in member["projects"]
+            existing = dict(topic_id=work["topic_id"])
+            new = dict(project_id=work["project_id"], title="추가 견적")
+            for target, reason in [
+                (dict(profile=profile, **existing, **new), BAD_TARGET),
+                (dict(profile="atlas", **existing), NOT_MEMBER),
+                (dict(profile=profile, topic_id=1), INVALID_ARGS),
+            ]:
+                assert await call("connect", **target) == {"ok": False, "error": reason}
+            assert delegations(env) == []
+            for target, created in [(existing, False), (new, True)]:
+                result = await call("connect", profile=profile, **target)
+                assert result["ok"], result
+                row, = result["rows"]
+                assert row["created_topic"] is created
+                assert (row["topic_id"] != topic) is created
+                assert await call("connect", profile=profile, **target) == result
+            linked = delegations(env)
+            assert [d["target_topic_id"] for d in linked] == [topic, row["topic_id"]]
+            assert all(d["origin_topic_id"] == origin["id"] and d["target_profile"] == "mira" for d in linked)
+
+            mem = env.runtime.head.mem
+            mem.protect_session(mem.session_for(origin["id"], HEAD))
+            refused = await call("connect", profile=profile, **existing, instruction="다시 확인")
+            assert refused == {"ok": False, "error": PRIVATE_SESSION}
+            assert [d["id"] for d in delegations(env)] == [d["id"] for d in linked]
+        finally:
+            gate.open()
+        await env.idle()
 
 
 # -- make_handler 신원 대조 ---------------------------------------------------------------------------------------------

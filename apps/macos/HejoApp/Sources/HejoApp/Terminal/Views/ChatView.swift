@@ -535,7 +535,8 @@ struct PendingCard: View {
     /// "<직원> · <편명>에서 요청" 줄을 보이는가: 헤드가 넘긴 글에서 생긴 대기(`origin`)를, 그 대기의 주제가 아닌 곳
     /// (곧 원래 주제)에서 볼 때만(REQ-HDG-05 AC-02). 그 대기의 주제 자체에서는 보이지 않는다.
     static func showsOrigin(_ item: Pending, selectedTopicID: String?) -> Bool {
-        item.origin != nil && item.topicID != selectedTopicID
+        guard let origin = item.origin else { return false }
+        return origin.topicID == selectedTopicID && item.topicID != selectedTopicID
     }
 
     /// 원래 주제에서 볼 때 카드 위 줄 문구.
@@ -545,12 +546,21 @@ struct PendingCard: View {
 
     static let originButtonTitle = "그 대화 보기"
 
+    static func responseHint(_ item: Pending) -> String {
+        switch item {
+        case .approval: return "아래 작업을 여기서 허락하거나 거절할 수 있어요."
+        case .question: return "작업에 필요한 질문에 여기서 답할 수 있어요."
+        }
+    }
+
     var body: some View {
         // 다른 프로젝트 직원의 대기도 원래 주제에 보이므로, 모델이 아는 직원 전부에서 찾는다(모르면 프로필 그대로).
         let name = StaffNames.displayName(of: item.profile, among: members + StaffNames.knownMembers(model))
         VStack(alignment: .leading, spacing: 6) {
             if Self.showsOrigin(item, selectedTopicID: model.selectedTopicID) {
                 originLine(name: name)
+                Text(Self.responseHint(item))
+                    .font(.system(size: 12)).foregroundStyle(palette.cardInk)
             }
             switch item {
             case .approval(let approval): approvalBody(approval, name: name)
@@ -595,7 +605,7 @@ struct PendingCard: View {
         HStack(spacing: 6) {
             ForEach(approval.choices, id: \.self) { choice in
                 Button { send(choice) } label: {
-                    Text(title(choice)).font(.system(size: 12, weight: .medium))
+                    Text(Self.title(choice, item: item, selectedTopicID: model.selectedTopicID)).font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 10).frame(height: 28)
                         .foregroundStyle(choice == .allowOnce ? TerminalPalette.amberInk : (choice == .deny ? TerminalPalette.error : palette.cardInk))
                         .background(choice == .allowOnce ? Color(hex: 0xF2A900) : palette.cardBackground, in: RoundedRectangle(cornerRadius: 6))
@@ -607,10 +617,11 @@ struct PendingCard: View {
         }
     }
 
-    private func title(_ choice: ApprovalChoice) -> String {
+    static func title(_ choice: ApprovalChoice, item: Pending, selectedTopicID: String?) -> String {
         switch choice {
         case .allowOnce: return "한 번 허락"
-        case .allowAlwaysTopic: return "이 주제에서 항상"
+        case .allowAlwaysTopic:
+            return showsOrigin(item, selectedTopicID: selectedTopicID) ? "\(item.flightCode)에서 항상" : "이 주제에서 항상"
         case .deny: return "거절"
         }
     }

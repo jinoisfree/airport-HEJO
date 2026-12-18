@@ -7,6 +7,7 @@ from fake_hermes import FakeHermes
 from harness import async_test, make_env, new_topic, wait_for
 from hejo_app.adapter import GatewayRunner
 from hejo_app.attachments import attachment_path
+from hejo_app.document_guide import GUIDE_TEXT as COMMON
 from stage6_util import delivery_state, ok_message, upload
 
 
@@ -60,7 +61,7 @@ async def test_uploads_before_delivery_to_same_session(hermes_home, team, fake_g
             assert params["text"] == "@file:/fake/mira/attachments/note.txt\n@file:/fake/mira/cache/images/upload_1.png\n비교해줘"
         else:
             assert params["submission_id"] == delivery_id
-            assert params["text"] == "@file:/fake/mira/attachments/note.txt\n비교해줘"
+            assert params["text"] == f"@file:/fake/mira/attachments/note.txt\n{COMMON}\n\n비교해줘"
             assert params["attachments"] == [{"path": "/fake/mira/cache/images/upload_1.png", "mime": "image/png"}]
         assert fake_gateway.violations == []
 
@@ -97,7 +98,7 @@ async def test_two_images_submit_together_or_not_at_all(hermes_home, team, fake_
         else:
             assert delivery_state(env, delivery_id) == "done"
             expected.append(("mira", "prompt.submit", {
-                "session_id": sid, "submission_id": delivery_id, "text": "두 사진의 차이는?",
+                "session_id": sid, "submission_id": delivery_id, "text": f"{COMMON}\n\n두 사진의 차이는?",
                 "attachments": [
                     {"path": "/fake/mira/cache/images/upload_1.png", "mime": "image/png"},
                     {"path": "/fake/mira/cache/images/second.jpg", "mime": "image/jpeg"},

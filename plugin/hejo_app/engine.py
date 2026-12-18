@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
+from . import context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -306,6 +306,8 @@ class Engine:
                                                             message=user_msg)
             if extra:
                 block = extra + "\n\n" + block if block else extra
+        if not format_guide._customer_topic(self.store, topic_id):
+            block = document_guide.with_guide(block)
         request = TurnRequest(
             session=ref, delivery_id=d["id"], text=relay_text if relay_id else user_msg["text"],
             context_block=format_guide.with_guide(block) if guide_pending else block,
