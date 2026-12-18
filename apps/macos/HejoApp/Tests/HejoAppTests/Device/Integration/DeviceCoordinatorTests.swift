@@ -6,17 +6,12 @@ import Testing
 private actor DeviceTransport: HTTPTransport {
     var results: [String] = []
     var polls = 0
-    var actions: [String] = []
-    var frames: [String] = []
-    var holdApproval = false
-    func releaseApproval() { holdApproval = false }
-    private var window: DeviceRequest?
-    private var sessions: [DeviceRequest] = []
+    var unexpectedActions: [String] = []
+    private var pending: DeviceRequest?
     private var versioned = false
 
-    func configure(_ item: DeviceRequest, sessions: [DeviceRequest] = [], versioned: Bool = true) {
-        self.window = item
-        self.sessions = sessions
+    func configure(_ item: DeviceRequest, versioned: Bool = true) {
+        pending = item
         self.versioned = versioned
     }
 
@@ -25,28 +20,18 @@ private actor DeviceTransport: HTTPTransport {
         switch data?["action"] as? String {
         case "poll":
             polls += 1
-            let item = window ?? DeviceRequest(id: "only", profile: "staff", topicID: "topic", deliveryID: "delivery",
+            let item = pending ?? DeviceRequest(id: "only", profile: "staff", topicID: "topic", deliveryID: "delivery",
                 op: "command", payload: ["name": "pwd"], expiresAt: Date().timeIntervalSince1970 + 55, location: "local")
             let encoded = try JSONEncoder().encode(item)
-            let active = actions.contains("approve-\(item.id)") ? [] : [item.id]
-            var packet: [String: Any] = ["active_ids": active, "request": try JSONSerialization.jsonObject(with: encoded)]
-            if versioned {
-                packet["device_version"] = 2
-                packet["sessions"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sessions))
-            }
+            let record = try JSONSerialization.jsonObject(with: encoded)
+            var packet: [String: Any] = ["active_ids": [item.id], "request": record]
+            if versioned { packet["device_version"] = 2 }
+            if item.location == "isolated" { packet["sessions"] = [record] }
             return HTTPResponse(status: 200, body: try JSONSerialization.data(withJSONObject: packet))
         case "result":
             results.append(data?["error"] as? String ?? "missing")
-        case "approve", "deny", "stop":
-            actions.append((data?["action"] as? String ?? "") + "-" + (data?["id"] as? String ?? ""))
-            if actions.last == "approve-first" {
-                holdApproval = true
-                while holdApproval { try await Task.sleep(for: .milliseconds(10)) }
-            }
-        case "frame":
-            frames.append(data?["id"] as? String ?? "")
-            return HTTPResponse(status: 200, body: Data(#"{"frame":null}"#.utf8))
-        default: break
+        case "close": break
+        default: unexpectedActions.append(data?["action"] as? String ?? "missing")
         }
         return HTTPResponse(status: 200, body: Data(#"{"accepted":true}"#.utf8))
     }
@@ -61,50 +46,7 @@ private actor DeviceTransport: HTTPTransport {
 }
 
 @MainActor struct DeviceCoordinatorTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["HEJO_TEST_WINDOW_PORT"] != nil))
-    func liveAppWindowRoundTrip() async throws {
-        let env = ProcessInfo.processInfo.environment
-        let port = try #require(UInt16(env["HEJO_TEST_WINDOW_PORT"] ?? ""))
-        let topic = try #require(env["HEJO_TEST_WINDOW_TOPIC"])
-        let cookie = try #require(env["HEJO_TEST_WINDOW_COOKIE"])
-        let url = try #require(URL(string: "http://127.0.0.1:\(port)"))
-        let client = PluginClient(baseURL: url, credential: .sessionCookie(cookie))
-        let key = try #require(client.deviceServerKey)
-        let ui = DeviceActivityModel()
-        let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: PolicyMemory()) }
-        coordinator.start { client }
-        defer { coordinator.shutdown() }
-        try await wait { ui.connected }
-        ui.setEnabled(true, profile: "mira")
-        try await wait { DeviceChannel.current(for: key) != nil }
-        let channel = try #require(DeviceChannel.current(for: key))
-        let poll = try await client.pollDevice(channel: channel, profiles: ["mira"], workspace: "auto")
-        try #require(poll.deviceVersion == 2)
-        _ = try await client.sendMessage(topicID: topic, text: "window test", to: ["mira"])
-        let viewer = UUID()
-        var first: Data?
-        for op in ["observe", "type", "click"] {
-            try await wait { ui.state == .pending }
-            try #require(ui.request?.op == op && ui.request?.location == "isolated")
-            #expect(ui.frameData == nil)
-            ui.decide(.once)
-            ui.setViewing(viewer, visible: true)
-            try await wait { ui.frameData != nil }
-            let data = try #require(ui.frameData)
-            if op == "observe" { first = data }
-            if op == "click" { #expect(data != first) }
-            ui.setViewing(viewer, visible: false)
-            #expect(ui.frameData == nil && ui.state == .running)
-        }
-        ui.stop()
-        try await wait { ui.state == .idle }
-        try await wait {
-            let result = try? await client.pollDevice(channel: channel, profiles: ["mira"], workspace: "auto")
-            return result?.sessions.isEmpty == true
-        }
-    }
-
-    private func request(_ id: String, location: String = "isolated") -> DeviceRequest {
+    private func request(_ id: String, location: String) -> DeviceRequest {
         DeviceRequest(id: id, profile: "staff", topicID: "topic", deliveryID: "delivery",
                       op: "observe", payload: ["app": "sample"],
                       expiresAt: Date().timeIntervalSince1970 + 55, location: location)
@@ -118,40 +60,22 @@ private actor DeviceTransport: HTTPTransport {
         try #require(await ready())
     }
 
-    @Test func previewRequiresApprovalAndFollowUpReplacesSession() async throws {
+    @Test(arguments: ["auto", "desktop"])
+    func legacyWindowIsDeniedWithoutPreviewOrApproval(workspace: String) async throws {
         let ui = DeviceActivityModel()
         let transport = DeviceTransport()
-        let first = request("first")
-        let second = request("second")
-        await transport.configure(first, sessions: [first])
+        await transport.configure(request("legacy", location: "isolated"))
         let client = PluginClient(credential: .sessionCookie(UUID().uuidString), transport: transport)
         let coordinator = DeviceCoordinator(ui: ui) { DeviceAccessPolicy(server: $0, store: PolicyMemory()) }
         coordinator.start { client }
         defer { coordinator.shutdown() }
         try await wait { ui.connected }
+        ui.setWorkspace(workspace)
         ui.setEnabled(true, profile: "staff")
-        try await wait { ui.state == .pending }
-        ui.setViewing(UUID(), visible: true)
-        #expect(ui.preview == nil)
-        #expect(await transport.frames.isEmpty)
-        ui.decide(.once)
-        try await wait { await transport.polls >= 2 }
-        #expect(await transport.frames.isEmpty)
-        await transport.releaseApproval()
-        try await wait { await transport.frames.contains("first") }
-        #expect(ui.preview?.request == first)
-        await transport.configure(second, sessions: [first])
-        try await wait { ui.state == .pending && ui.request == second }
-        #expect(ui.preview == nil)
-        await transport.configure(second, sessions: [second])
-        ui.decide(.once)
-        ui.setViewing(UUID(), visible: true)
-        try await wait { await transport.frames.contains("second") }
-        ui.stop()
-        try await wait { await transport.actions.contains("stop-second") }
-        #expect(await transport.actions == ["approve-first", "approve-second", "stop-second"])
-        #expect(await transport.results.isEmpty)
-        #expect(ui.state == .idle)
+        try await wait { await transport.results == ["denied"] }
+        #expect(await transport.unexpectedActions.isEmpty)
+        #expect(ui.request == nil && ui.preview == nil && ui.state == .idle)
+        #expect(ui.workspace == workspace)
     }
 
     @Test func desktopNeedsNegotiationAndFreshChannel() async throws {
@@ -176,11 +100,9 @@ private actor DeviceTransport: HTTPTransport {
         try await wait { ui.state == .pending }
         #expect(ui.request?.id == "desktop")
         ui.decide(.deny)
-        ui.setWorkspace("isolated")
-        await transport.configure(request("dedicated"))
-        try await wait { ui.state == .pending }
-        ui.decide(.deny)
-        try await wait { await transport.actions == ["deny-dedicated"] }
+        try await wait { await transport.results == ["denied", "denied", "denied"] }
+        #expect(ui.state == .idle)
+        #expect(await transport.unexpectedActions.isEmpty)
     }
 
     @Test func disabledThenDenyAndIgnoreReplay() async throws {

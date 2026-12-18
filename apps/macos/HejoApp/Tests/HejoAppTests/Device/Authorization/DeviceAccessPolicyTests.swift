@@ -136,7 +136,7 @@ import Testing
         for decision in DeviceDecision.allCases {
             let request = item(decision.rawValue, op: op, payload: payload, location: location)
             #expect(!access.allows(request))
-            #expect(access.authorize(request, decision: decision) == (decision == .once))
+            #expect(access.authorize(request, decision: decision) == (location == "desktop" && decision == .once))
         }
     }
 

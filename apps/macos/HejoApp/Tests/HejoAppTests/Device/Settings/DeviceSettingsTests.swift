@@ -26,7 +26,7 @@ import Testing
         ui.setEnabled(true, profile: "staff")
         #expect(ui.profiles == ["staff"])
         ui.setWorkspace("isolated")
-        #expect(ui.workspace == "isolated")
+        #expect(ui.workspace == "auto")
         ui.setWorkspace("desktop")
         #expect(ui.workspace == "desktop")
         #expect(store.writes.count == 1)
@@ -62,11 +62,8 @@ import Testing
         #expect(details.contains(text.debugDescription))
         let screen = request("type", ["app": "example.com", "element": "title", "text": "hello"], location: "desktop")
         #expect(DeviceApprovalView.scopes(screen, replaces: false).isEmpty)
-        let window = request("click", ["app": "sample", "element": "save"], location: "isolated")
-        #expect(DeviceApprovalView.scopes(window, replaces: false).isEmpty)
-        let target = DeviceApprovalView.details(window, folder: nil)
-        #expect(target.contains("서버 전용 창"))
-        #expect(target.contains("save"))
-        #expect(!target.contains("isolated"))
+        let target = DeviceApprovalView.details(screen, folder: nil)
+        #expect(target.contains("내 데스크톱"))
+        #expect(target.contains("title"))
     }
 }

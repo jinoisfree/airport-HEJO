@@ -44,11 +44,6 @@ struct DeviceWorkPreview: View {
                     .fixedSize()
                 }
                 if !collapsed {
-                    if preview.request.location == "isolated" {
-                        Text("서버와 같은 로그인 세션").font(.caption)
-                        DeviceWindowPreview(activity: activity, requestID: preview.request.id)
-                            .id(preview.request.id)
-                    }
                     Text(operation(preview.request.op)).font(.subheadline.bold())
                     if !preview.text.isEmpty {
                         Text(verbatim: preview.text).font(.mono(12))

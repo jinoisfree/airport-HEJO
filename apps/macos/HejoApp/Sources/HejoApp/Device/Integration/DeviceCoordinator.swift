@@ -16,7 +16,6 @@ final class DeviceCoordinator {
     private var executor: (any DeviceExecutor)?
     private var deadline: Task<Void, Never>?
     private var consumed: [String: Double] = [:]
-    private var windows = IsolatedGUIWorkspace()
     private var negotiated = false
     private var busyUntil = Date.distantPast
     private var provider: (() -> PluginClient?)?
@@ -67,7 +66,6 @@ final class DeviceCoordinator {
         binding = nil
         channel = nil
         consumed.removeAll()
-        windows = IsolatedGUIWorkspace()
         negotiated = false
         policy?.endSession()
         cancel()
@@ -119,31 +117,16 @@ final class DeviceCoordinator {
                 return
             }
             negotiated = response.deviceVersion == 2
-            // A short call can finish before its approval response reaches this client.
-            // Keep the pending approval alive, but never subscribe without its acknowledgement.
-            if let item = ui.request, item.location == "isolated", ui.state == .running,
-               !response.activeIDs.contains(item.id), response.sessions.contains(item), let work {
-                await work.value
-                guard self.channel == channel else { return }
-            }
-            let sessions = windows.reconcile(sessions: response.sessions, active: response.activeIDs)
-            if let item = ui.request, !response.activeIDs.contains(item.id), !sessions.contains(item) {
+            if let item = ui.request, !response.activeIDs.contains(item.id) {
                 cancel()
             }
             let now = Date().timeIntervalSince1970
             consumed = consumed.filter { $0.value > now }
             if let item = response.request, response.activeIDs.contains(item.id), consumed[item.id] == nil {
                 consumed[item.id] = now + 65
-                if let current = ui.request, sessions.contains(current), !response.activeIDs.contains(current.id) {
-                    cancel()
-                }
-                if ui.request == nil { receive(item) }
+                if item.location == "isolated" { reply(item, error: "denied") }
+                else if ui.request == nil { receive(item) }
                 else { reply(item, error: "unavailable") }
-            }
-            if ui.request == nil, let session = sessions.first { ui.running(session) }
-            if let item = ui.request, sessions.contains(item) {
-                deadline?.cancel()
-                ui.attachPreview(client: next, channel: channel, id: item.id)
             }
         } catch {
             guard channel == self.channel else { return }
@@ -169,16 +152,7 @@ final class DeviceCoordinator {
                     return
                 }
                 executor = ScreenDeviceExecutor()
-            case ("isolated", "observe"), ("isolated", "type"), ("isolated", "click"):
-                guard negotiated, ["auto", "isolated"].contains(ui.workspace) else {
-                    reply(item, error: "denied")
-                    return
-                }
             case ("local", "read"), ("local", "write"), ("local", "command"):
-                guard ui.workspace != "isolated" else {
-                    reply(item, error: "denied")
-                    return
-                }
                 guard item.op == "command" || ui.folder != nil else {
                     ui.report("기기 설정에서 작업 폴더를 먼저 선택하세요.")
                     reply(item, error: "unavailable")
@@ -214,10 +188,6 @@ final class DeviceCoordinator {
             return
         }
         ui.running(item)
-        if item.location == "isolated" {
-            work = action("approve", item)
-            return
-        }
         guard let executor else { stop(error: "unavailable"); return }
         work = Task { [weak self] in
             guard let self else { return }
@@ -242,39 +212,7 @@ final class DeviceCoordinator {
         }
     }
 
-    @discardableResult
-    private func action(_ action: String, _ item: DeviceRequest) -> Task<Void, Never>? {
-        guard let client, let channel else { return nil }
-        return Task { [weak self] in
-            guard let self, self.channel == channel, !Task.isCancelled else { return }
-            if action == "approve" {
-                guard self.provider?()?.deviceServerKey == client.deviceServerKey,
-                      self.policy?.enabled(item.profile) == true,
-                      item.expiresAt > Date().timeIntervalSince1970 else {
-                    self.stop(error: "denied")
-                    return
-                }
-            }
-            let accepted = try? await client.deviceAction(action, channel: channel, id: item.id)
-            guard self.channel == channel, !Task.isCancelled else { return }
-            guard accepted == true else {
-                if accepted == nil || action == "stop" { self.disconnect() }
-                else if self.ui.request == item { self.cancel() }
-                self.ui.report("전용 창 작업을 확인하지 못했어요. 자동으로 다시 실행하지 않아요.")
-                return
-            }
-            if action == "approve" {
-                self.windows.approve(item)
-                self.work = nil
-            }
-        }
-    }
-
     private func reply(_ request: DeviceRequest, output: String = "", error: String = "") {
-        if request.location == "isolated" {
-            action("deny", request)
-            return
-        }
         guard let client, let channel else { return }
         Task { [weak self] in
             let accepted = try? await client.deviceResult(channel: channel, id: request.id,
@@ -286,14 +224,7 @@ final class DeviceCoordinator {
     }
 
     private func stop(error: String = "cancelled") {
-        if let item = ui.request {
-            if item.location == "isolated" && error == "cancelled" {
-                windows.stop(item)
-                action("stop", item)
-            } else {
-                reply(item, error: error)
-            }
-        }
+        if let item = ui.request { reply(item, error: error) }
         cancel()
     }
 
