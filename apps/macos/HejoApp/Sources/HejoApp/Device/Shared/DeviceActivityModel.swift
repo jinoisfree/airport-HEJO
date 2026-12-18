@@ -10,11 +10,6 @@ final class DeviceActivityModel: PreviewSource {
     private(set) var request: DeviceRequest?
     private(set) var state = DeviceRunState.idle
     private(set) var preview: DevicePreview?
-    private(set) var frameData: Data?
-    @ObservationIgnored private var viewers = Set<UUID>()
-    @ObservationIgnored private var subscription = 0
-    @ObservationIgnored private var stream: Task<Void, Never>?
-    @ObservationIgnored private var source: (PluginClient, String, String)?
     private(set) var connected = false
     private(set) var notice: String?
     private(set) var revision = 0
@@ -45,7 +40,7 @@ final class DeviceActivityModel: PreviewSource {
     }
 
     func setWorkspace(_ value: String) {
-        guard ["auto", "isolated", "desktop"].contains(value) else { return }
+        guard ["auto", "desktop"].contains(value) else { return }
         workspace = value
         reset()
     }
@@ -79,7 +74,6 @@ final class DeviceActivityModel: PreviewSource {
     func report(_ message: String) { notice = message }
 
     func present(_ item: DeviceRequest, replaces: Bool = false) {
-        endPreview()
         preview = nil
         replacesExistingFile = replaces
         request = item
@@ -94,7 +88,6 @@ final class DeviceActivityModel: PreviewSource {
     }
 
     func running(_ item: DeviceRequest) {
-        if request?.id != item.id { endPreview() }
         request = item
         state = .running
         preview = DevicePreview(request: item, text: item.payload["path"] ?? item.payload["name"] ?? item.payload["app"] ?? "")
@@ -102,73 +95,14 @@ final class DeviceActivityModel: PreviewSource {
 
     func stop() {
         guard state != .idle else { return }
-        endPreview()
         state = .stopping
         preview = nil
         onStop?()
     }
 
     func clear() {
-        endPreview()
         request = nil
         preview = nil
         state = .idle
-    }
-
-    // Only the coordinator can attach a session confirmed by an authenticated poll.
-    func attachPreview(client: PluginClient, channel: String, id: String) {
-        guard state == .running, request?.location == "isolated", request?.id == id else { return }
-        if source?.1 != channel || source?.2 != id {
-            stopFrames()
-            source = (client, channel, id)
-        }
-        startFrames()
-    }
-
-    func setViewing(_ viewer: UUID, visible: Bool) {
-        if visible {
-            viewers.insert(viewer)
-            startFrames()
-        } else {
-            viewers.remove(viewer)
-            if viewers.isEmpty { stopFrames() }
-        }
-    }
-
-    private func startFrames() {
-        guard !viewers.isEmpty, stream == nil, let (client, channel, id) = source else { return }
-        subscription += 1
-        let ticket = subscription
-        stream = Task { [weak self] in
-            var last = 0
-            while !Task.isCancelled {
-                let frame = try? await client.deviceFrame(channel: channel, id: id, subscription: ticket)
-                guard !Task.isCancelled, let self, self.subscription == ticket,
-                      self.request?.id == id, self.state == .running else { return }
-                if let frame, frame.sequence > last {
-                    last = frame.sequence
-                    self.frameData = frame.jpeg
-                } else {
-                    self.frameData = nil
-                }
-                try? await Task.sleep(for: .milliseconds(200))
-            }
-        }
-    }
-
-    private func stopFrames() {
-        frameData = nil
-        guard let stream, let (client, channel, id) = source else { return }
-        stream.cancel()
-        self.stream = nil
-        let ticket = subscription
-        subscription += 1
-        Task { _ = try? await client.unsubscribeDevice(channel: channel, id: id, subscription: ticket) }
-    }
-
-    private func endPreview() {
-        stopFrames()
-        viewers.removeAll()
-        source = nil
     }
 }

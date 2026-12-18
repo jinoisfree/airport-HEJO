@@ -35,7 +35,7 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개를 더했다.
-EXPECTED_HTTP_EXAMPLES = 292
+EXPECTED_HTTP_EXAMPLES = 292  # 금고 기기 승인 조회 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 

@@ -139,7 +139,7 @@ private extension DeviceRequest {
               payload.values.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) && $0.unicodeScalars.count <= 4096 })
         else { return false }
         let keys = Set(payload.keys)
-        let screen = location == "desktop" || location == "isolated"
+        let screen = location == "desktop"
         switch op {
         case "command":
             return location == "local" && keys == ["name"] && ["date", "uptime", "pwd"].contains(payload["name"] ?? "")

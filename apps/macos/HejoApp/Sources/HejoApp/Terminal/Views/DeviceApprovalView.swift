@@ -24,9 +24,7 @@ struct DeviceApprovalView: View {
                     Text("기존 내용을 모두 교체합니다. 파일 권한은 소유자 읽기·쓰기로 바뀌며 확장 속성은 유지되지 않아요.").foregroundStyle(TerminalPalette.error).bold()
                 }
                 if request.op == "type" { Text("입력란의 현재 내용을 모두 교체합니다.").bold() }
-                if request.location == "isolated" {
-                    Text("서버의 같은 로그인 세션에서 이 전달 전용 웹 창을 사용해요. 미리보기를 열면 이 창의 웹 화면만 이 Mac으로 보내요.")
-                } else if request.location == "desktop" {
+                if request.location == "desktop" {
                     Text("HEJO에 손쉬운 사용 권한이 필요해요. 승인 후 10초 안에 대상 창으로 전환하고 1초간 마우스와 키보드 입력을 멈춰 주세요.")
                 }
                 Text("작업 결과를 직원에게 보냅니다. 개인정보나 비밀이 포함될 수 있으니 대상을 확인하세요.")

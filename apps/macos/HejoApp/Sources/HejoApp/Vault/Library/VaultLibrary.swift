@@ -28,7 +28,8 @@ struct VaultRow: Identifiable {
     let source: String
 
     // 같은 ID를 쓰는 다른 직원이나 외부 관리자의 항목과 선택·즐겨찾기를 공유하지 않는다.
-    var id: String { "\(profile.utf8.count):\(profile):\(item.backend):\(item.id)" }
+    static func prefix(_ profile: String) -> String { "\(profile.utf8.count):\(profile):" }
+    var id: String { "\(Self.prefix(profile))\(item.backend):\(item.id)" }
     var editable: Bool { item.backend == "local" }
 
     init?(profile: String, item: VaultItem) {
@@ -65,11 +66,37 @@ struct VaultFilter {
     }
 }
 
+/// 보관함과 보안 화면에서 같은 범위의 동의를 받는다.
+struct VaultListConsentButton: View {
+    let model: VaultCoordinator
+    let profile: String
+    var onConfirmed: () -> Void = {}
+    @Local private var consent: VaultCoordinator.ListConsent? = nil
+
+    var body: some View {
+        Button(model.items[profile] == nil && model.errors[profile] == nil ? "목록 조회" : "다시 조회") {
+            consent = model.requestList(for: profile)
+        }
+        .disabled(model.loadingAgents || model.loading.contains(profile) || model.isChangingSecurity(profile))
+        .alert("\(profile) 직원 금고를 조회할까요?", isPresented: Binding(
+            get: { consent != nil && consent == model.pendingConsent },
+            set: { if !$0 { consent = nil } }
+        ), presenting: consent) { ticket in
+            Button("한 번 조회") {
+                if model.confirmList(ticket) { onConfirmed() }
+            }
+            Button("취소", role: .cancel) { model.dismissList(ticket) }
+        } message: { _ in
+            Text("모든 활성 출처를 읽습니다. Chrome·Brave의 실제 프로필이 실행되거나 플러그인이 호출될 수 있습니다. 45초가 지나거나 조회를 취소해도 서버 작업은 계속될 수 있습니다.")
+        }
+        .onDisappear { if let consent { model.dismissList(consent) } }
+    }
+}
+
 struct VaultLibrary: View {
     let model: VaultCoordinator
     @Local private var filter = VaultFilter()
     @Local private var selection: String? = nil
-    @Local private var consent: String? = nil
     @Local private var operation: VaultOperation? = nil
     @Local private var notice: String? = nil
 
@@ -135,19 +162,6 @@ struct VaultLibrary: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .padding(20).tint(accent)
-        .alert("\(consent ?? "") 직원 금고를 조회할까요?", isPresented: Binding(
-            get: { consent != nil }, set: { if !$0 { consent = nil } }
-        ), presenting: consent) { owner in
-            Button("한 번 조회") {
-                guard owner == model.profile else { return }
-                notice = nil
-                selection = nil
-                model.loadConfirmed(owner)
-            }
-            Button("취소", role: .cancel) {}
-        } message: { _ in
-            Text("모든 활성 출처를 읽습니다. Chrome·Brave의 실제 프로필이 실행되거나 플러그인이 호출될 수 있습니다. 45초가 지나거나 조회를 취소해도 서버 작업은 계속될 수 있습니다.")
-        }
         .sheet(item: $operation) { action in
             VaultEditor(model: model, operation: action) { message in
                 selection = nil
@@ -172,8 +186,9 @@ struct VaultLibrary: View {
                         notice = "조회를 취소했습니다. 서버 작업은 계속될 수 있습니다."
                     }
                 } else {
-                    Button(model.items[profile] == nil && model.errors[profile] == nil ? "목록 조회" : "다시 조회") {
-                        consent = profile
+                    VaultListConsentButton(model: model, profile: profile) {
+                        notice = nil
+                        selection = nil
                     }
                     Button("항목 추가", systemImage: "plus") {
                         operation = VaultOperation(profile: profile, action: .add)
@@ -189,8 +204,27 @@ struct VaultLibrary: View {
                 Text("조회 중 · 45초 후 대기를 종료합니다. 취소해도 서버 작업은 계속될 수 있습니다.")
             } else if let error = model.errors[profile] {
                 Label(error, systemImage: "exclamationmark.triangle")
+                HStack {
+                    Text("한 출처의 오류로 전체 조회가 실패할 수 있습니다. 연결을 확인한 후 다시 조회하세요.")
+                    Button("연결 상태 확인") { model.security = true }
+                }.font(.callout)
             } else if let notice {
                 Text(notice)
+            }
+            if model.items[profile] != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("최근 조회 결과").bold()
+                        ForEach(VaultManager.allCases, id: \.self) { manager in
+                            if let count = model.returnedCount(for: manager, profile: profile) {
+                                Text("\(manager.title) \(count)건")
+                            }
+                        }
+                        Button("연결 상태 확인") { model.security = true }
+                    }
+                    Text("검색 전 항목 수입니다. 0건이면 항목이 없거나 출처에서 응답을 받지 못했을 수 있습니다.")
+                        .foregroundStyle(.secondary)
+                }.font(.callout).privacySensitive()
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {

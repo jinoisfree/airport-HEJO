@@ -13,8 +13,9 @@ TOOL_SCHEMA = {
         "HEJO 기기에서 사용자 허락을 받아 작업합니다. op에 따라 payload에 해당 키만 넣으세요. "
         "command(name은 date, uptime, pwd 중 하나), read(path), write(path,text), "
         "observe(app), click(app,element), type(app,element,text). "
-        "path는 작업 폴더 기준 상대 경로입니다. 서버 전용 창의 app은 등록된 웹 대상 이름, element는 HTML ID입니다. "
-        "사용자가 명시한 내 데스크톱에서만 app은 전면 앱 번들 ID, element는 접근성 요소 ID입니다. "
+        "path는 작업 폴더 기준 상대 경로입니다. "
+        "observe, click, type은 사용자가 내 데스크톱을 선택했을 때만 가능합니다. "
+        "app은 전면 앱 번들 ID, element는 접근성 요소 ID입니다. "
         "주소나 스크립트를 보내지 마세요. "
         "실패하면 다른 경로로 대신 실행하지 마세요."
     ),

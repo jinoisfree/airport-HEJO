@@ -10,14 +10,180 @@ from fastapi.testclient import TestClient
 
 from harness import async_test
 from hejo_app import api
-from hejo_app.hermes_gateway import GatewayPool, RpcError, unavailable
+from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
 
 
-def test_secret_canaries(monkeypatch, caplog):
+@pytest.mark.parametrize("isolated_worker,rotate", [(False, False), (True, False), (False, True)])
+@async_test
+async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolated_worker, rotate):
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from harness import make_env, new_topic, send
+    from hejo_app import runtime
+    from hejo_app.head.vault_request_tool import make_handler
+    from hejo_app.vault_devices import VaultDevices
+    from hejo_app.vault_types import signing_data
+
+    async with make_env(isolated_home) as env:
+        @env.app.middleware("http")
+        async def authenticate(request, call_next):
+            request.state.session = object()
+            return await call_next(request)
+
+        svc = env.runtime.service
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        device = hashlib.sha256(raw).hexdigest()
+        devices = VaultDevices(isolated_home / "hejo_app")
+        devices.register(base64.b64encode(raw).decode(), device)
+        svc.head.scope.assign("nova", "")
+        svc.head.scope.set_managed("mira", True)
+        project, topic = await new_topic(env, members=("mira",))
+        await send(env, topic, "test", to=["mira"])
+        await env.idle()
+        session = env.fake.calls_of("run_turn")[-1]["session"]
+        tool = make_handler(SimpleNamespace(profile_name="mira"), lambda: "mira", runtime.dispatch_vault_request)
+        if isolated_worker:
+            from harness import REPO_ROOT
+            monkeypatch.syspath_prepend(str(REPO_ROOT))
+            from scripts.vault.relay.worker import Receipt, employee
+
+            target = ("mira", session, "bitwarden")
+            with employee(*target) as channel:
+                receipt = Receipt(svc.vault_requests, channel, *target)
+                assert receipt.accept(svc.vault_requests, channel)
+                assert channel[0].wait(timeout=5) == 0
+                assert not receipt.accept(svc.vault_requests, channel)
+        else:
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+        assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": False}
+        pool = Mock()
+        pool.call.return_value = {"locked": True}
+        monkeypatch.setattr(svc.runner, "pool", pool, raising=False)
+        monkeypatch.setattr(svc.runner, "compat_report", lambda: {"version": "1.0.6"}, raising=False)
+
+        async def post(action, **params):
+            return await env.request("POST", "/vault", headers={"Cookie": "sample=test", "X-Hejo-Vault": "1"},
+                                     body=dict(profile="nova", action=action, params=dict(device=device, **params)))
+
+        pending = await post("approval.pending")
+        assert pending.status_code == 200
+        item, = pending.json()["items"]
+        assert item["profile"] == "mira" and item["requester"] != session
+        assert (await post("approval.decide", decision="approve", id=item["id"])).status_code == 400
+        assert (await post("approval.decide", decision="approve", id=item["id"], signature="")).status_code == 400
+        pool.call.assert_not_called()
+        sig = key.sign(signing_data(item, "approve"), ec.ECDSA(hashes.SHA256()))
+        args = dict(id=item["id"], signature=base64.b64encode(sig).decode())
+        if rotate:
+            replacement = ec.generate_private_key(ec.SECP256R1())
+            public = replacement.public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+            fingerprint = hashlib.sha256(public).hexdigest()
+            devices.replace(device, base64.b64encode(public).decode(), fingerprint)
+            assert (await post("approval.pending")).json() == {"registered": False, "items": []}
+            assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+            device = fingerprint
+            assert (await post("approval.pending")).json() == {"registered": True, "items": []}
+            assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+            fresh, = (await post("approval.pending")).json()["items"]
+            assert fresh["id"] != item["id"]
+            payload = signing_data(fresh, "approve")
+            stale = key.sign(payload, ec.ECDSA(hashes.SHA256()))
+            assert (await post("approval.decide", decision="approve", id=fresh["id"],
+                               signature=base64.b64encode(stale).decode())).status_code == 400
+            pool.call.assert_not_called()
+            key = replacement
+            sig = key.sign(payload, ec.ECDSA(hashes.SHA256()))
+            args = dict(id=fresh["id"], signature=base64.b64encode(sig).decode())
+        assert (await post("approval.decide", decision="deny", **args)).status_code == 400
+        pool.call.assert_not_called()
+        result = await post("approval.decide", decision="approve", **args)
+        assert result.json() == {"decision": "approve", "locked": True}
+        assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+        pool.call.assert_called_once_with("mira", "vault.lock", {"name": "bitwarden"}, timeout=45)
+        assert args["signature"] not in caplog.text
+        assert json.loads(tool({"manager": "onepassword"}, session_id=session)) == {"ok": True}
+        next_item, = (await post("approval.pending")).json()["items"]
+        signed = key.sign(signing_data(next_item, "approve"), ec.ECDSA(hashes.SHA256()))
+        if not isolated_worker and not rotate:
+            # 같은 가입 시각까지 복원해도 프로젝트에서 나가기 전의 서명은 살아나지 않는다.
+            member = dict(svc.store.all("SELECT * FROM project_members WHERE project_id=? AND profile=?",
+                                        (project, "mira"))[0])
+            svc.remove_member(project, "mira")
+            svc.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) VALUES (?,?,?,?)",
+                          (project, "mira", member["display_name"], member["joined_at"]))
+            assert (await post("approval.pending")).json()["items"] == []
+            assert (await post("approval.decide", decision="approve", id=next_item["id"],
+                               signature=base64.b64encode(signed).decode())).status_code == 400
+            pool.call.assert_called_once()
+            return
+        svc.head.scope.set_managed("mira", False)
+        assert (await post("approval.pending")).json()["items"] == []
+        denied = await post("approval.decide", decision="approve", id=next_item["id"],
+                            signature=base64.b64encode(signed).decode())
+        assert denied.status_code == 400
+        pool.call.assert_called_once()
+        if rotate:
+            svc.head.scope.set_managed("mira", True)
+            devices.revoke(device)
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": False}
+            pool.call.assert_called_once()
+
+
+@pytest.mark.parametrize("version,revision", [
+    ("1.0.2", False), ("v1.0.2", False), ("1.0.6", True), ("v1.0.6", True),
+    ("1.0.7", True), ("v1.0.7", True), ("1.0.70", None), ("1.0.7-rc1", None),
+    ("1.0.8", None), (None, None), (["1.0.7"], None),
+])
+def test_version_controls_revision_before_rpc(monkeypatch, version, revision):
+    item = "vault_0123456789ab"
+    pool = Mock()
+    pool.call.return_value = {"id": item}
+    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": version})
+    svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock())
+    monkeypatch.setattr(api, "_svc", lambda: svc)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        request.state.session = object()
+        return await call_next(request)
+
+    app.include_router(api.router)
+    with TestClient(app, base_url="https://example.com", headers={
+        "Cookie": "hermes_session_at=test", "X-Hejo-Vault": "1",
+    }) as client:
+        for supplied in (False, True):
+            prepare = dict(profile="atlas", action="prepare", params={"action": "update"})
+            receipt = client.post("/vault", json=prepare)
+            if revision is None:
+                assert receipt.status_code == 502
+                pool.call.assert_not_called()
+                svc._known_profile.assert_not_awaited()
+                return
+            params = dict(id=item, label="updated")
+            if supplied:
+                params["expected_revision"] = 0
+            result = client.post("/vault", json=dict(profile="atlas", action="update",
+                                                      params=params, ticket=receipt.json()["ticket"]))
+            if supplied == revision:
+                assert result.status_code == 200
+                pool.call.assert_called_once_with("atlas", "vault.update", params, timeout=45)
+            else:
+                assert result.status_code == 400
+        assert pool.call.call_count == 1
+
+
+@pytest.mark.parametrize("version", ["1.0.2", "1.0.6", "1.0.7", "v1.0.7"])
+def test_secret_canaries(monkeypatch, caplog, version):
     marker = secrets.token_hex(24)
     pool = Mock()
     pool.call.side_effect = RuntimeError(marker)
-    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": "1.0.2"})
+    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": version})
     svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock())
     monkeypatch.setattr(api, "_svc", lambda: svc)
     app = FastAPI()
@@ -59,7 +225,22 @@ async def test_no_gateway_resend(reason):
     failure = (unavailable("failed", reason) if reason == "send_failed"
                else RpcError("vault.add", -1, reason, "restart"))
     conn = Mock(request=AsyncMock(side_effect=failure))
-    pool = SimpleNamespace(connection=AsyncMock(return_value=conn))
+    pool = SimpleNamespace(connection=AsyncMock(return_value=conn), compat=HermesCompat())
+    pool.compat.note_version("v1.0.7")
+    pool.compat.note_version("1.0.7")
     with pytest.raises(type(failure)):
         await GatewayPool.rpc(pool, "atlas", "vault.add", {})
     conn.request.assert_awaited_once()
+
+
+@pytest.mark.parametrize("first,other", [("1.0.2", "1.0.7"), ("1.0.7", "1.0.2")])
+@async_test
+async def test_mixed_versions_stay_blocked(first, other):
+    conn = Mock(request=AsyncMock())
+    pool = SimpleNamespace(connection=AsyncMock(return_value=conn), compat=HermesCompat())
+    pool.compat.note_version(first)
+    for version in (other, first):
+        pool.compat.note_version(version)
+        with pytest.raises(type(unavailable("failed", "hermes_incompatible"))):
+            await GatewayPool.rpc(pool, "atlas", "vault.update", {})
+    conn.request.assert_not_awaited()

@@ -39,7 +39,14 @@ async def dispatch(request: Request, svc) -> dict:
     if not isinstance(body, dict):
         raise errors.invalid_request("금고 요청을 확인해 주세요.")
     version = svc.runner.compat_report().get("version")
-    revisions = version in {"1.0.6", "v1.0.6"}
-    if not revisions and version not in {"1.0.2", "v1.0.2"}:
+    revisions = version in ("1.0.6", "v1.0.6", "1.0.7", "v1.0.7")
+    if not revisions and version not in ("1.0.2", "v1.0.2"):
         raise errors.hermes_error("이 Hermes 버전에서 금고 지원을 확인하지 못했습니다.")
+    if body.get("action") in ("approval.pending", "approval.decide"):
+        try:
+            return await svc.vault_requests.handle(cookie, body)
+        except errors.ApiError:
+            raise
+        except Exception:
+            raise errors.hermes_error("금고 승인 상태를 확인하지 못했습니다.") from None
     return await _vault.handle(svc, cookie, body, revisions=revisions)

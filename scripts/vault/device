@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""서버 소유자가 HERMES_HOME을 지정하고 로컬 터미널에서만 실행한다."""
+
+import argparse
+import os
+from pathlib import Path
+import secrets
+import select
+import stat
+import sys
+import termios
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+from hejo_app.vault_devices import VaultDevices
+
+CHECK_SECONDS = 60
+
+
+def require_owner_terminal() -> None:
+    terminal = os.fstat(sys.stdin.fileno())
+    if terminal.st_uid != os.geteuid() or not os.path.samestat(terminal, os.fstat(sys.stdout.fileno())):
+        raise PermissionError
+
+
+def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
+    # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
+    require_owner_terminal()
+    if replacement:
+        old = input("폐기한 기기의 기존 SHA-256 지문 64자를 입력하세요. ")
+    fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+    server = devices.server_id
+    with devices.registration(server, fingerprint) as active:
+        revision = devices.revision
+        if not server or not revision or not active:
+            raise ValueError
+        if replacement and devices.status(old) != "revoked":
+            raise ValueError
+    nonce = secrets.token_hex(32)
+    deadline = time.monotonic() + CHECK_SECONDS
+    # 절전 중 단조 시계가 멈추는 환경에서도 오래된 응답을 거절한다.
+    expires = time.time() + CHECK_SECONDS
+    fd = sys.stdin.fileno()
+    original = termios.tcgetattr(fd)
+    hidden = original.copy()
+    hidden[3] &= ~(termios.ECHO | termios.ECHONL)
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, hidden)
+        print(f"이 확인 코드를 Mac에 입력하고 {CHECK_SECONDS}초 안에 서명(Base64)을 붙여 넣으세요.", flush=True)
+        print(nonce, flush=True)
+        if not select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise TimeoutError
+        # P-256 서명의 DER은 최대 72바이트, Base64는 96자다.
+        response = os.read(fd, 98).decode("ascii")
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, original)
+        termios.tcflush(fd, termios.TCIFLUSH)
+    if not response.endswith("\n") or len(response) > 97:
+        raise ValueError
+    message = f"HEJO-Vault-device-check-v1\n{fingerprint}\n{nonce}".encode()
+    with devices.registration(server, fingerprint) as active:
+        if (not active or devices.revision != revision
+                or not devices.verify(fingerprint, message, response[:-1])
+                or time.monotonic() >= deadline or time.time() >= expires):
+            raise ValueError
+        if replacement:
+            print("이전 기기의 폐기와 현재 Mac의 등록 및 서명을 확인했습니다.")
+        else:
+            print("기기 등록과 서명을 확인했습니다.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify",
+                                           "verify-replacement", "recovery-check"],
+                        help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
+                             "verify-replacement는 이전 기기의 폐기도 함께 확인합니다. "
+                             "recovery-check는 등록부만 읽어 활성 기기와 폐기 이력 유무를 표시합니다.")
+    args, extra = parser.parse_known_args()
+    if extra:
+        parser.error("명령 이름만 입력하세요.")
+    action = args.action
+    home = Path(os.environ.get("HERMES_HOME", ""))
+    if not home.is_absolute():
+        parser.error("서버 프로필의 HERMES_HOME 절대 경로를 지정하세요.")
+    try:
+        info = home.stat()
+    except OSError:
+        parser.error("서버 프로필 경로와 읽기 권한을 확인하세요.")
+    if not stat.S_ISDIR(info.st_mode):
+        parser.error("서버 프로필 디렉터리를 지정하세요.")
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        parser.error("서버 프로필 소유자와 쓰기 권한을 확인하세요.")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        parser.error("서버 소유자의 터미널에서 실행하세요.")
+    devices = VaultDevices(home / "hejo_app")
+    try:
+        if action == "recovery-check":
+            require_owner_terminal()
+            print("HEJO는 금고 원본 복원을 지원하지 않습니다.")
+            try:
+                active, revoked = devices.registration_summary()
+            except (OSError, ValueError, RecursionError):
+                parser.error("기기 등록부 읽기 실패. 활성 기기와 폐기 이력을 확인할 수 없습니다.")
+            print("활성 기기 있음" if active else "활성 기기 없음")
+            print("폐기 이력 있음" if revoked else "폐기 이력 없음")
+            if not active:
+                raise SystemExit(1)
+            print("사용할 Mac의 서명은 verify로 별도 확인하세요.")
+        elif action in ("verify", "verify-replacement"):
+            verify_registration(devices, replacement=action == "verify-replacement")
+        elif action == "status":
+            fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
+            print(devices.status(fingerprint))
+        elif action in ("register", "replace"):
+            if action == "replace":
+                old = input("분실 기기의 등록 당시 대조한 SHA-256 지문 64자를 입력하세요. ")
+            key = input("등록할 기기의 공개키(Base64)를 입력하세요. ")
+            fingerprint = input("기기 화면에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+            if action == "replace":
+                if input("분실 키를 영구 폐기하고 교체하려면 REPLACE를 입력하세요. ") != "REPLACE":
+                    parser.error("교체를 취소했습니다.")
+                devices.replace(old, key, fingerprint)
+                print("분실 기기를 폐기했습니다.")
+            else:
+                devices.register(key, fingerprint)
+            print("기기를 등록했습니다. 폐기를 위해 지문을 별도로 보관하세요.")
+            check = "verify-replacement" if action == "replace" else "verify"
+            print(f"현재 Mac의 서명 확인 명령은 python3 -I scripts/vault/device {check} 입니다.")
+        else:
+            fingerprint = input("등록 당시 대조한 폐기 대상의 SHA-256 지문 64자를 입력하세요. ")
+            if input("같은 키는 다시 등록할 수 없습니다. 폐기하려면 REVOKE를 입력하세요. ") != "REVOKE":
+                parser.error("폐기를 취소했습니다.")
+            devices.revoke(fingerprint)
+            print("기기 폐기를 확인했습니다. 새 Mac을 register로 등록한 뒤 verify-replacement로 확인하세요.")
+    except (OSError, ValueError, RecursionError, EOFError, termios.error):
+        parser.error("결과를 확인할 수 없습니다. 경로와 권한, 키와 지문을 점검하고 status로 등록·폐기 이력을 확인하세요.")
+
+
+if __name__ == "__main__":
+    main()

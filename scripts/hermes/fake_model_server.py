@@ -167,6 +167,10 @@ def _plan(body: dict) -> tuple[str, dict]:
             return plan
     if messages and messages[-1].get("role") == "tool":
         return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
+    for manager in ("onepassword", "bitwarden"):
+        if f"[[vault-{manager}]]" in text:
+            return "vault_" + manager, {"tool": ("hejo_vault_request", {"manager": manager}),
+                                        "call_id": "call_route_fixture"}
     if "[[approve]]" in text:
         return "approve", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
     if "[[tool]]" in text:
@@ -243,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
         finish = "stop"
         if "tool" in plan:
             tool_name, args = plan["tool"]
-            message["tool_calls"] = [{"id": f"call_{int(time.time() * 1000)}", "type": "function",
+            message["tool_calls"] = [{"id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
                                       "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]
             finish = "tool_calls"
         else:
@@ -271,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             chunk({"role": "assistant", "content": ""})
             if "tool" in plan:
                 tool_name, args = plan["tool"]
-                chunk({"tool_calls": [{"index": 0, "id": f"call_{int(time.time() * 1000)}", "type": "function",
+                chunk({"tool_calls": [{"index": 0, "id": plan.get("call_id", f"call_{int(time.time() * 1000)}"), "type": "function",
                                        "function": {"name": tool_name, "arguments": json.dumps(args, ensure_ascii=False)}}]})
                 chunk({}, "tool_calls", _usage())
             elif plan.get("slow"):

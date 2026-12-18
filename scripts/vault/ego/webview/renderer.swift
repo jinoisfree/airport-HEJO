@@ -1,0 +1,161 @@
+import AppKit
+import WebKit
+
+private let fixture = URL(string: "hejo-test://example.com/hejo-document-fixture")!
+private let away = URL(string: "hejo-test://example.com/away")!
+private let markup = """
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'">
+<button type="button" id="hejo-test">test</button><input type="text" id="hejo-fixture">
+"""
+
+@MainActor
+private final class Page: NSObject, WKNavigationDelegate {
+    let view: WKWebView
+    private var finished: CheckedContinuation<Void, Never>?
+
+    init(script: String) {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(
+            source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let handler = LocalHandler()
+        config.setURLSchemeHandler(handler, forURLScheme: "hejo-test")
+        view = WKWebView(frame: .zero, configuration: config)
+        super.init()
+        view.navigationDelegate = self
+    }
+
+    final class LocalHandler: NSObject, WKURLSchemeHandler {
+        func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+            guard let url = task.request.url, url == fixture || url == away else { exit(2) }
+            let data = Data(markup.utf8)
+            task.didReceive(URLResponse(url: url, mimeType: "text/html",
+                                        expectedContentLength: data.count, textEncodingName: "utf-8"))
+            task.didReceive(data)
+            task.didFinish()
+        }
+
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = action.request.url
+        decisionHandler(url == fixture || url == away ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finished?.resume()
+        finished = nil
+    }
+
+    func navigate(_ action: () -> WKNavigation?) async {
+        await withCheckedContinuation { continuation in
+            finished = continuation
+            if action() == nil { exit(3) }
+        }
+    }
+
+    func check(_ expression: String) async throws {
+        guard try await view.evaluateJavaScript(expression) as? Bool == true else {
+            FileHandle.standardError.write(Data("DOM assertion failed: \(expression)\n".utf8))
+            exit(4)
+        }
+    }
+
+    func request(_ scenario: String) async throws -> Any {
+        try await check("document.querySelector('button').click(); pending.type === 'check-fixture'")
+        guard let message = try await view.evaluateJavaScript("JSON.stringify(pending)") as? String,
+              message.utf8.count <= 128 else { exit(5) }
+        print(scenario, message)
+        fflush(stdout)
+        guard let line = readLine(), line.utf8.count <= 1024 else { exit(5) }
+        return try JSONSerialization.jsonObject(with: Data(line.utf8), options: .fragmentsAllowed)
+    }
+
+    func deliver(_ approval: Any) async throws {
+        _ = try await view.callAsyncJavaScript(
+            "globalThis.resolveFixture?.(approval); await Promise.resolve(); return true",
+            arguments: ["approval": approval], in: nil, contentWorld: .page)
+    }
+}
+
+@main
+private struct Renderer {
+    @MainActor static func main() async throws {
+        _ = NSApplication.shared
+        let content = try String(contentsOfFile: "../extension/fixture.js", encoding: .utf8)
+        // Only the extension environment, synthetic click trust and offscreen
+        // focus are simulated. Keep the native input setter and DOM identity.
+        let script = """
+        if (location.href === '\(fixture.absoluteString)') {
+          globalThis.pending = null;
+          globalThis.writes = 0;
+          const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          Object.defineProperty(HTMLInputElement.prototype, 'value', {
+            ...descriptor, set(value) { writes++; descriptor.set.call(this, value); }
+          });
+          const button = document.querySelector('button');
+          button.addEventListener = (type, callback, options) =>
+            EventTarget.prototype.addEventListener.call(button, type,
+              () => callback({isTrusted: true}), options);
+          Object.defineProperty(document, 'visibilityState', {value: 'visible'});
+          document.hasFocus = () => true;
+          const chrome = {runtime: {sendMessage(message) {
+            pending = message;
+            return new Promise(resolve => { globalThis.resolveFixture = resolve; });
+          }}};
+          ((location) => {
+            \(content)
+          })({get href() { return window.location.href.replace(/^hejo-test:/, 'https:'); }});
+        }
+        """
+        let selected = Page(script: script)
+        let other = Page(script: script)
+        let empty = "writes === 0 && document.querySelector('input').value === ''"
+        await other.navigate { other.view.load(URLRequest(url: fixture)) }
+        for scenario in ["selected", "reload", "back", "replace", "field"] {
+            await selected.navigate { selected.view.load(URLRequest(url: fixture)) }
+            try await selected.check(empty)
+            try await other.check(empty)
+            let reply = try await selected.request(scenario)
+            let view = selected.view
+            switch scenario {
+            case "reload":
+                try await selected.check("globalThis.beforeReload = true; beforeReload")
+                await selected.navigate { view.reload() }
+                try await selected.check("globalThis.beforeReload === undefined")
+            case "back":
+                await selected.navigate { view.load(URLRequest(url: away)) }
+                guard view.url == away else { exit(6) }
+                await selected.navigate { view.goBack() }
+            case "replace":
+                try await selected.check("""
+                    const oldRoot = document.documentElement;
+                    const html = oldRoot.outerHTML;
+                    document.open(); document.write(html); document.close();
+                    oldRoot !== document.documentElement
+                    """)
+            case "field":
+                try await selected.check("""
+                    const field = document.querySelector('input');
+                    field.replaceWith(field.cloneNode()); !field.isConnected
+                    """)
+            default: break
+            }
+            guard view.url == fixture, other.view.url == fixture else { exit(7) }
+            try await selected.deliver(reply)
+            if scenario == "selected" {
+                try await selected.check("document.querySelector('button').click(); writes === 1 && document.querySelector('input').value === 'HEJO-FIXTURE'")
+                try await other.check(empty)
+                // The second worker request is denied. Inject the original
+                // still-live response into the other DOM's pending callback.
+                guard try await other.request("reuse") as? Bool == false else { exit(8) }
+                try await other.deliver(reply)
+            } else {
+                try await selected.check(empty)
+            }
+            try await other.check(empty)
+        }
+    }
+}

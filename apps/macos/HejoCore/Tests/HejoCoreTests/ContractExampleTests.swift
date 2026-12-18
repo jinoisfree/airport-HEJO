@@ -145,17 +145,6 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
 
 /// `plugin/` 안의 HTTP 예시. 이벤트와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
-    "device-frame.json": .plugin {
-        struct Body: Encodable {
-            let action = "frame"
-            let channel = String(repeating: "a", count: 64)
-            let id = "window_run_example"
-            let subscription = 1
-        }
-        let reply = try await $0.core.sendJSON([String: String?].self, method: "POST", path: "/device", body: Body())
-        #expect(reply.keys.contains("frame") && reply["frame"]! == nil)
-        return .verified
-    },
     "device-poll.json": .plugin {
         .model(try await $0.pollDevice(channel: String(repeating: "a", count: 64), profiles: ["atlas"], workspace: "auto"))
     },
@@ -1298,7 +1287,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
-    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json"]
+    private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json", "vault-pending.json"]
 
     @Test("금고 출처 조회와 티켓 누락 거절")
     func vaultExamples() async throws {
@@ -1314,6 +1303,14 @@ struct ContractExampleTests {
             }
             let client = PluginClient(credential: example.credential, transport: server.transport)
             if example.isSuccess {
+                if name == "vault-pending.json" {
+                    let pending = try await client.vaultPending(head: "atlas", device: String(repeating: "a", count: 64))
+                    #expect(!pending.registered && pending.items.isEmpty)
+                    #expect(server.requests.count == 1)
+                    #expect(server.requests.last?.bodyJSON == example.body)
+                    #expect(server.requests.last?.path == example.path)
+                    continue
+                }
                 let sources = try await client.vaultSources(profile: "atlas")
                 #expect(sources == [VaultSource(name: "local", enabled: true, installed: true, unlocked: true)])
                 #expect(server.requests.last?.bodyJSON == example.body)
@@ -1339,7 +1336,8 @@ struct ContractExampleTests {
             #expect(server.requests.last?.path == example.path)
         }
     }
-    @Test("plugin/ HTTP 예시 289개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+
+    @Test("plugin/ HTTP 예시 288개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1349,7 +1347,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 289)
+        #expect(checked == 288)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1375,7 +1373,8 @@ struct ContractExampleTests {
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
         #expect(onDisk.count == 306)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 289)
+        #expect(pluginCases.count == 288)
+        #expect(vaultCases.count == 4)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

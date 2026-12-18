@@ -6,6 +6,9 @@ import SwiftUI
 final class VaultWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: VaultCoordinator?
+    // 잠금 응답 전에 창을 다시 열더라도 진행 중인 직원 조회를 차단한다.
+    private var headLocks: [String: Int] = [:]
+    var hasOpenSheet: Bool { window?.attachedSheet != nil }
 
     override init() {
         super.init()
@@ -20,8 +23,12 @@ final class VaultWindow: NSObject, NSWindowDelegate {
         close()
     }
 
-    func show(client: PluginClient?, head: String?) {
+    func show(client: PluginClient?, head: String?, employee: String? = nil) {
+        if employee != nil, model?.head != head, !hasOpenSheet { close() }
         if let window {
+            if let employee, window.attachedSheet == nil {
+                model?.requestSecurity(for: employee)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -33,6 +40,8 @@ final class VaultWindow: NSObject, NSWindowDelegate {
             return
         }
         let model = VaultCoordinator(client: client, head: head)
+        for profile in headLocks.keys { model.headLockChanged(profile, pending: true) }
+        if let employee { model.requestSecurity(for: employee) }
         model.onAccessDenied = { [weak self, weak model] in
             guard let model, self?.model === model else { return }
             self?.close()
@@ -51,6 +60,12 @@ final class VaultWindow: NSObject, NSWindowDelegate {
         self.window = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func headLockChanged(_ profile: String, pending: Bool) {
+        let count = (headLocks[profile] ?? 0) + (pending ? 1 : -1)
+        headLocks[profile] = count > 0 ? count : nil
+        model?.headLockChanged(profile, pending: count > 0)
     }
 
     func close() {
@@ -78,7 +93,7 @@ struct VaultRoot: View {
                     Text("보관함").tag(false)
                     Text("보안과 복구").tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
-                Button { model.profile = nil; model.security = false } label: {
+                Button { model.security = false; model.profile = nil } label: {
                     Label("전체 보기", systemImage: "tray.2")
                 }.padding(.horizontal, 8)
                 Divider()
@@ -125,7 +140,7 @@ struct VaultRoot: View {
             Group {
                 if model.security {
                     if let profile = model.profile {
-                        VaultSecurityView(model: model, profile: profile).id(profile)
+                        VaultSecurityView(model: model, profile: profile).id(model.securityRevision)
                     } else {
                         ContentUnavailableView("직원을 선택해 주세요", systemImage: "lock.shield",
                             description: Text("직원별 비밀번호 관리자와 복구 방법을 확인합니다."))
@@ -134,6 +149,8 @@ struct VaultRoot: View {
                     VaultLibrary(model: model).id(model.profile)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.tint(.teal).task { await model.loadAgents() }
+        }.tint(.teal)
+        .disabled(model.openingEmployee)
+        .task(id: model.rosterRevision) { await model.loadAgents() }
     }
 }

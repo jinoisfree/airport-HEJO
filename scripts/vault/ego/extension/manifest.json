@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "HEJO document fixture (test only)",
+  "version": "1.0",
+  "minimum_chrome_version": "106",
+  "permissions": ["webNavigation"],
+  "host_permissions": ["https://example.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [{
+    "matches": ["https://example.com/hejo-document-fixture"],
+    "all_frames": false,
+    "js": ["fixture.js"]
+  }]
+}

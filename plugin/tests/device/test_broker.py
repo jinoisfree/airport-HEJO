@@ -1,18 +1,16 @@
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 import time
-from unittest.mock import Mock
 
 import pytest
 
-from hejo_app import device, device_isolation
+from hejo_app import device
 
 
 A = "a" * 64
 B = "b" * 64
 ARGS = {"op": "command", "payload": {"name": "date"}}
 POLL = {"action": "poll", "channel": A, "profiles": ["atlas"], "workspace": "auto"}
-EMPTY = {"request": None, "active_ids": [], "sessions": [], "device_version": 2}
+EMPTY = {"request": None, "active_ids": [], "device_version": 2}
 GUI = {"op": "observe", "payload": {"app": "sample"}}
 
 
@@ -28,10 +26,10 @@ def broker():
             relay.shutdown()
 
 
-def receive(relay, channel=A):
+def receive(relay, channel=A, workspace="auto"):
     end = time.monotonic() + 2
     while time.monotonic() < end:
-        data = relay.exchange(dict(POLL, channel=channel))
+        data = relay.exchange(dict(POLL, channel=channel, workspace=workspace))
         if data["request"]:
             assert data["request"]["id"] in data["active_ids"]
             return data["request"]
@@ -116,10 +114,7 @@ def test_no_poll_times_out_and_unsupported_location_does_not_fall_back(broker, m
     (dict(result({"id": "x"}), output="x" * 4097), "output"),
     (dict(result({"id": "x"}), ok=1), "ok"),
     (dict(result({"id": "x"}), error="failed"), "error"),
-    (dict(action="approve", channel=A, id=""), "id"),
-    (dict(action="frame", channel=A, id="x", subscription=True), "subscription"),
-    (dict(action="unsubscribe", channel=A, id="x", subscription=0), "subscription"),
-    (dict(action="stop", channel=A, id="x", delivery_id="one"), "body"),
+    (dict(result({"id": ""})), "id"),
 ])
 def test_malformed_exchange(broker, body, field):
     relay, _ = broker
@@ -127,145 +122,56 @@ def test_malformed_exchange(broker, body, field):
         relay.exchange(body)
 
 
-@pytest.fixture
-def windows(monkeypatch):
-    manager = Mock(spec=device.WindowManager)
-    manager.execute.return_value = {"ok": True, "output": "sample"}
-    manager.frame.return_value = None
-    monkeypatch.setattr(device, "WindowManager", lambda: manager)
-    monkeypatch.setattr(device_isolation, "available", lambda: True)
-    return manager
-
-
-def action(request, name, **fields):
-    return dict(action=name, id=request["id"], channel=A) | fields
-
-
-def test_approval_is_single_use_and_session_tracks_latest_call(windows, broker):
+@pytest.mark.parametrize("action", ["approve", "deny", "stop", "frame", "unsubscribe"])
+def test_removed_actions_cannot_affect_an_active_run(broker, action):
     relay, pool = broker
-    relay.bind("window", "topic", "atlas", A, "auto")
-    first = pool.submit(relay.dispatch, "window", GUI)
-    one = receive(relay)
-    assert one["location"] == "isolated"
-    assert relay.exchange(result(one)) == {"accepted": False}
-    assert relay.exchange(action(one, "approve", channel=B)) == {"accepted": False}
-    frame = action(one, "frame", subscription=1)
-    assert relay.exchange(frame) == {"frame": None}
-    windows.frame.assert_not_called()
-    windows.execute.assert_not_called()
-    replies = list(pool.map(relay.exchange, [action(one, "approve")] * 8))
-    assert replies.count({"accepted": True}) == 1
-    assert first.result(1) == {"ok": True, "output": "sample"}
-    windows.execute.assert_called_once_with("window", one)
-    assert relay.exchange(POLL) == dict(EMPTY, sessions=[one])
-    assert relay.exchange(dict(POLL, channel=B)) == EMPTY
-    assert relay.exchange(dict(frame, channel=B)) == {"frame": None}
-    relay.exchange(frame)
-    assert relay.exchange(dict(frame, action="unsubscribe")) == {"accepted": True}
-    relay.exchange(frame)
-    windows.frame.assert_called_once_with("window")
-    windows.close.assert_not_called()
-
-    second = pool.submit(relay.dispatch, "window", GUI)
-    two = receive(relay)
-    assert relay.exchange(POLL) == dict(EMPTY, sessions=[one], active_ids=[two["id"]])
-    assert relay.exchange(action(two, "approve")) == {"accepted": True}
-    assert second.result(1)["ok"]
-    assert relay.exchange(POLL) == dict(EMPTY, sessions=[two])
-    assert relay.exchange(dict(frame, subscription=2)) == {"frame": None}
-    assert relay.exchange(action(one, "stop")) == {"accepted": False}
-    assert relay.exchange(action(two, "stop", channel=B)) == {"accepted": False}
-    assert relay.exchange(action(two, "stop")) == {"accepted": True}
-    windows.close.assert_called_once_with("window")
-    windows.frame.assert_called_once_with("window")
-    assert relay.exchange(POLL) == EMPTY
-    assert relay.dispatch("window", GUI)["error"] == "unavailable"
-
-
-@pytest.mark.parametrize("reason,error", [
-    ("deny", "denied"), ("stop", "cancelled"), ("mode", "cancelled"), ("expired", "timeout"),
-])
-def test_unapproved_requests_never_start(windows, broker, monkeypatch, reason, error):
-    relay, pool = broker
-    relay.bind("window", "topic", "atlas", A, "auto")
-    future = pool.submit(relay.dispatch, "window", GUI)
+    future = pool.submit(relay.dispatch, "one", ARGS)
     request = receive(relay)
-    if reason == "expired":
-        monkeypatch.setattr(device.time, "time", lambda: request["expires_at"])
-    elif reason == "mode":
-        assert relay.exchange(dict(POLL, workspace="desktop")) == EMPTY
-    else:
-        assert relay.exchange(action(request, reason)) == {"accepted": True}
-    assert relay.exchange(action(request, "approve")) == {"accepted": False}
-    assert future.result(1) == {"ok": False, "error": error}
-    windows.execute.assert_not_called()
-
-
-@pytest.mark.parametrize("reason", ["stop", "lost", "cancel", "close", "revoke", "timeout"])
-def test_inflight_execution_is_cancelled_without_waiting_for_result(windows, broker, monkeypatch, reason):
-    relay, pool = broker
-    started, release, closed = Event(), Event(), Event()
-
-    def blocked(delivery, request):
-        started.set()
-        assert release.wait(3)
-        return {"ok": True, "output": "late"}
-
-    windows.execute.side_effect = blocked
-    windows.close.side_effect = lambda delivery: closed.set()
-    if reason == "lost":
-        monkeypatch.setattr(device, "_LEASE", 0.25)
-    if reason == "timeout":
-        monkeypatch.setattr(device, "_TIMEOUT", 0.25)
-    relay.bind("window", "topic", "atlas", A, "auto")
-    future = pool.submit(relay.dispatch, "window", GUI)
-    request = receive(relay)
-    try:
-        assert relay.exchange(action(request, "approve")) == {"accepted": True}
-        assert started.wait(1)
-        assert relay.exchange(action(request, "deny")) == {"accepted": False}
-        if reason == "stop":
-            assert relay.exchange(action(request, "stop")) == {"accepted": True}
-        elif reason == "cancel":
-            relay.cancel("window")
-        elif reason == "close":
-            assert relay.exchange(dict(action="close", channel=A)) == {"accepted": True}
-        elif reason == "revoke":
-            assert relay.exchange(dict(POLL, profiles=[])) == EMPTY
-        assert closed.wait(1)
-        assert future.result(1)["error"] == ("timeout" if reason == "timeout" else "cancelled")
-        assert relay.exchange(POLL) == EMPTY
-        assert relay.exchange(action(request, "approve")) == {"accepted": False}
-        assert relay.dispatch("window", GUI)["error"] == "unavailable"
-    finally:
-        release.set()
-    windows.close.assert_called_once_with("window")
-
-
-def test_window_failure_retires_delivery(windows, broker):
-    relay, pool = broker
-    windows.execute.return_value = {"ok": False, "error": "failed"}
-    relay.bind("window", "topic", "atlas", A, "auto")
-    future = pool.submit(relay.dispatch, "window", GUI)
-    assert relay.exchange(action(receive(relay), "approve")) == {"accepted": True}
-    assert future.result(1) == {"ok": False, "error": "failed"}
-    assert relay.exchange(POLL) == EMPTY
-    assert relay.dispatch("window", GUI)["error"] == "unavailable"
-
-
-def test_lost_connection_reaps_idle_session_without_another_poll(windows, broker, monkeypatch):
-    relay, pool = broker
-    closed = Event()
-    windows.close.side_effect = lambda delivery: closed.set()
-    monkeypatch.setattr(device, "_LEASE", 0.25)
-    relay.bind("window", "topic", "atlas", A, "auto")
-    future = pool.submit(relay.dispatch, "window", GUI)
-    request = receive(relay)
-    assert relay.exchange(action(request, "approve")) == {"accepted": True}
+    body = {"action": action, "channel": A, "id": request["id"]}
+    if action in ("frame", "unsubscribe"):
+        body["subscription"] = 1
+    with pytest.raises(ValueError, match="^action$"):
+        relay.exchange(body)
+    assert relay.exchange(POLL) == dict(EMPTY, active_ids=[request["id"]])
+    assert relay.exchange(result(request)) == {"accepted": True}
     assert future.result(1)["ok"]
-    assert relay.exchange(POLL) == dict(EMPTY, sessions=[request])
-    assert closed.wait(1)
-    assert relay.exchange(POLL) == EMPTY
-    assert relay.exchange(action(request, "frame", subscription=1)) == {"frame": None}
-    windows.frame.assert_not_called()
-    windows.close.assert_called_once_with("window")
+
+
+@pytest.mark.parametrize("mode,args", [(None, GUI), ("auto", GUI), ("isolated", GUI), ("isolated", ARGS)])
+def test_replay_cannot_upgrade_a_restricted_sender(broker, mode, args):
+    relay, pool = broker
+    relay.bind("restricted", "topic", "atlas", A, mode)
+    relay.bind("restricted", "topic", "atlas", A, "desktop")
+    future = pool.submit(relay.dispatch, "restricted", args)
+    assert future.result(1) == {"ok": False, "error": "unavailable"}
+    assert relay.exchange(dict(POLL, workspace=mode or "desktop")) == EMPTY
+
+
+@pytest.mark.parametrize("mode", ["auto", "isolated"])
+def test_desktop_requires_matching_poll_and_new_delivery_after_mode_change(broker, mode):
+    relay, pool = broker
+    relay.bind("screen", "topic", "atlas", A, "desktop")
+    first = pool.submit(relay.dispatch, "screen", GUI)
+    request = receive(relay, workspace="desktop")
+    assert request["location"] == "desktop"
+    assert relay.exchange(dict(POLL, workspace=mode)) == EMPTY
+    assert first.result(1) == {"ok": False, "error": "cancelled"}
+    assert relay.exchange(result(request)) == {"accepted": False}
+    assert relay.exchange(dict(POLL, workspace="desktop")) == EMPTY
+    assert relay.dispatch("screen", GUI)["error"] == "unavailable"
+
+    relay.bind("new", "topic", "atlas", A, "desktop")
+    second = pool.submit(relay.dispatch, "new", GUI)
+    new = receive(relay, workspace="desktop")
+    assert new["id"] != request["id"]
+    assert relay.exchange(result(new)) == {"accepted": True}
+    assert second.result(1) == {"ok": True, "output": "done"}
+
+
+def test_legacy_isolated_poll_invalidates_already_sent_local_request(broker):
+    relay, pool = broker
+    future = pool.submit(relay.dispatch, "one", ARGS)
+    request = receive(relay)
+    assert relay.exchange(dict(POLL, workspace="isolated")) == EMPTY
+    assert relay.exchange(result(request)) == {"accepted": False}
+    assert future.result(1) == {"ok": False, "error": "unavailable"}

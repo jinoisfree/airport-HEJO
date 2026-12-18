@@ -172,6 +172,8 @@ def build_runtime(
     )
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
+    from .head.vault_requests import VaultRequests
+    service.vault_requests = VaultRequests(service)
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)
@@ -363,6 +365,15 @@ def dispatch_device(profile: str, session_id: str, args: dict) -> str:
     if len(matches) != 1:
         return unavailable
     return json.dumps(current.engine.devices.dispatch(matches[0]["id"], args), ensure_ascii=False)
+
+
+def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
+    """현재 프로세스의 검증된 HEJO 세션만 요청할 수 있다."""
+    with _lock:
+        current = _current
+    if current is None:
+        return False
+    return current.service.vault_requests.create(profile, session_id, manager)
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

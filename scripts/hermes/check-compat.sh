@@ -217,8 +217,19 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
 if [ "$VAULT" = 1 ]; then
   run_check "Vault auth" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_auth.py" "$SRC" || finish 1
   run_check "Vault recovery" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_recovery.py" "$SRC" || finish 1
+  grep '^PASS ' "$T/items"
   run_check "Vault" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault.py" "$SRC" "$HERMES_BIN" ${VAULT_ARGS[@]+"${VAULT_ARGS[@]}"} || finish 1
   grep '^PASS Vault' "$T/items"
+  if [ "${#VAULT_ARGS[@]}" -eq 0 ]; then
+    for manager in onepassword bitwarden; do
+      grep -q "scenario=vault_${manager} " "$T/model.log" ||
+        { note "FAIL Vault 직원 요청 각본 누락"; finish 1; }
+    done
+    [ "$(grep -c '^OBSERVED Vault route ' "$T/items")" = 2 ] &&
+      grep -q '^BLOCKED Vault route ' "$T/items" ||
+      { note "FAIL Vault 직원별 전달 판단 누락"; finish 1; }
+    grep -E '^(OBSERVED|BLOCKED) Vault route ' "$T/items" | tee -a "$OUT" || finish 1
+  fi
   finish 0
 fi
 

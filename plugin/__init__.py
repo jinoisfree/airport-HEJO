@@ -3,7 +3,8 @@
 백엔드 API는 `dashboard/manifest.json`의 `api` 파일(`dashboard/plugin_api.py`)이 `router`를 내놓아 마운트된다.
 에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
 `ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구(hejo_studio·hejo_devroom)와
-금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 기기 도구(hejo_device)는 공개 문맥이 지원될 때만 등록한다.
+금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 기기 도구(hejo_device), 금고 잠금 요청 도구(hejo_vault_request)는
+공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
 
@@ -115,3 +116,20 @@ def register(ctx) -> None:
                           schema=DEVICE_SCHEMA, handler=make_device_handler(ctx, device_home_profile))
     except Exception as exc:
         _log.warning("기기 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+
+    try:
+        import sys
+        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, make_handler as vault_handler
+
+        def request_lock(profile, session, manager):
+            runtime = sys.modules.get("hejo_app.runtime")
+            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() != expected:
+                return False
+            return runtime.dispatch_vault_request(profile, session, manager)
+
+        ctx.register_tool(name=VAULT_SCHEMA["name"], toolset=VAULT_SCHEMA["name"],
+                          schema=VAULT_SCHEMA, handler=vault_handler(ctx, studio_home_profile, request_lock))
+    except Exception:
+        _log.warning("금고 잠금 요청 도구를 등록하지 못했습니다.")

@@ -1,0 +1,430 @@
+"""임시 기기 서명과 HEJO 주제 세션으로 승인 경계를 확인한다."""
+
+import asyncio
+import base64
+import hashlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from hejo_app import errors
+from hejo_app.clock import SystemClock
+from hejo_app.head import vault_requests
+from hejo_app.head.memory_store import MemoryStore
+from hejo_app.head.scope import Scope
+from hejo_app.head.vault_request_tool import make_handler
+from hejo_app.store import Store
+from hejo_app.vault_devices import VaultDevices
+from hejo_app.vault_types import signing_data
+
+
+@pytest.fixture
+def env(hermes_home):
+    directory = hermes_home / "hejo_app"
+    store = Store(directory / "hejo.db", SystemClock())
+    store.run("INSERT INTO projects(id,name,created_at,updated_at) VALUES ('p','test','','')")
+    store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) VALUES ('p','staff','test','')")
+    store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) VALUES ('t','p',1,'test','','')")
+    store.run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+              "VALUES ('s','t','staff','worker-session','')")
+    key = ec.generate_private_key(ec.SECP256R1())
+    raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    device = hashlib.sha256(raw).hexdigest()
+    devices = VaultDevices(directory)
+    devices.register(base64.b64encode(raw).decode(), device)
+    scope = SimpleNamespace(head=Mock(return_value="chief"), is_managed=Mock(return_value=True), approval_epoch=0)
+    pool = Mock()
+    pool.call.return_value = {"locked": True}
+    service = SimpleNamespace(store=store, head=SimpleNamespace(scope=scope), runner=SimpleNamespace(pool=pool),
+                              _known_profile=AsyncMock())
+    requests = vault_requests.VaultRequests(service)
+    pending = dict(profile="chief", action="approval.pending", params=dict(device=device))
+    yield SimpleNamespace(requests=requests, key=key, device=device, devices=devices, service=service,
+                          pending=pending, scope=scope, pool=pool)
+    store.close()
+
+
+def _card(env):
+    assert env.requests.create("staff", "worker-session", "bitwarden")
+    item, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert "login-cookie" not in str(item) and "worker-session" not in str(item)
+    return item
+
+
+def _signed(env, item, decision="approve"):
+    signature = env.key.sign(signing_data(item, decision), ec.ECDSA(hashes.SHA256()))
+    return dict(profile="chief", action="approval.decide", params=dict(
+        device=env.device, id=item["id"], decision=decision, signature=base64.b64encode(signature).decode()))
+
+
+def _reject(env, body, cookie="login-cookie"):
+    with pytest.raises(errors.ApiError) as failure:
+        asyncio.run(env.requests.handle(cookie, body))
+    assert failure.value.status == 400 and failure.value.code == "invalid_request"
+
+
+def test_tool_identity_and_fixed_response(env):
+    ctx = SimpleNamespace(profile_name="staff")
+    home = Mock(return_value="staff")
+    handler = make_handler(ctx, home, env.requests.create)
+    args = {"manager": "onepassword"}
+    assert handler(args, session_id="other") == '{"ok":false}'
+    assert handler(dict(args, profile="staff"), session_id="worker-session") == '{"ok":false}'
+    assert handler({"manager": "local"}, session_id="worker-session") == '{"ok":false}'
+    ctx.profile_name = "other"
+    assert handler(args, session_id="worker-session") == '{"ok":false}'
+    ctx.profile_name = "staff"
+    home.return_value = "other"
+    assert handler(args, session_id="worker-session") == '{"ok":false}'
+    home.return_value = "staff"
+    assert handler(args, session_id="worker-session") == '{"ok":true}'
+    item, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert item["manager"] == "onepassword"
+    env.pool.call.assert_not_called()
+
+
+def test_repeated_tool_preserves_first_card(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def request(_):
+        return env.requests.create("staff", "worker-session", "bitwarden")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(request, range(8))) == 1
+    first, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert not request(None)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == [first]
+    assert env.requests.create("staff", "worker-session", "onepassword")
+    env.scope.approval_epoch += 1
+    assert request(None)
+    current, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert current["id"] != first["id"]
+    _reject(env, _signed(env, first))
+    env.pool.call.assert_not_called()
+
+
+def test_request_cannot_switch_identity_during_handoff(env):
+    original = env.requests._identity("staff", "worker-session")
+    env.scope.approval_epoch += 1
+    assert not env.requests.create("staff", "worker-session", "bitwarden", expected_identity=original)
+    assert not asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    env.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["management", "head"])
+def test_restored_scope_cannot_restore_an_old_signature(env, change):
+    scope = Scope(MemoryStore(env.service.store), external=Mock())
+    env.service.head.scope = scope
+    scope.assign("chief", "")
+    signed = _signed(env, _card(env))
+    if change == "management":
+        scope.set_managed("staff", False)
+        scope.set_managed("staff", True)
+    else:
+        scope.assign("other", "")
+        scope.assign("chief", "")
+    _reject(env, signed)
+    env.pool.call.assert_not_called()
+    assert env.requests.create("staff", "worker-session", "bitwarden")
+
+
+def test_builtin_rejoin_same_timestamp_and_other_member_isolation(env):
+    from hejo_app import builtin_space
+
+    store = env.service.store
+    old = _card(env)
+    store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+              "VALUES ('p','peer','test','')")
+    store.run("DELETE FROM project_members WHERE profile='peer'")
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == [old]
+    assert builtin_space.follow(store, "p", "", None)
+    assert builtin_space.follow(store, "p", "staff", {"display_name": "test", "role": None})
+    store.run("UPDATE project_members SET joined_at=''")
+    _reject(env, _signed(env, old))
+    assert _card(env)["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
+def test_rejoining_project_cannot_restore_an_old_signature_or_receipt(env):
+    original = env.requests._identity("staff", "worker-session")
+    old = _card(env)
+    env.service.store.run("DELETE FROM project_members")
+    env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+                          "VALUES ('p','staff','test','later')")
+    assert not env.requests.create("staff", "worker-session", "onepassword", expected_identity=original)
+    _reject(env, _signed(env, old))
+    fresh = _card(env)
+    assert fresh["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["archive", "session"])
+def test_restoring_topic_does_not_restore_old_receipt_or_signature(env, change):
+    original = env.requests._identity("staff", "worker-session")
+    old = _card(env)
+    decision = _signed(env, old)
+    store = env.service.store
+    if change == "archive":
+        store.run("UPDATE topics SET archived=1")
+        store.run("UPDATE topics SET archived=0")
+    else:
+        store.run("UPDATE topic_sessions SET hermes_session_id='next'")
+        store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    assert not env.requests.create("staff", "worker-session", "onepassword", expected_identity=original)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+    _reject(env, decision)
+    assert _card(env)["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
+def test_inherited_runtime_cannot_accept_or_consume_in_another_process(env, monkeypatch):
+    import os
+
+    decision = _signed(env, _card(env))
+    monkeypatch.setattr(os, "getpid", Mock(return_value=os.getpid() + 1))
+    assert not env.requests.create("staff", "worker-session", "onepassword")
+    _reject(env, decision)
+    env.pool.call.assert_not_called()
+
+
+def test_ambiguous_topic_cannot_request_or_execute(env):
+    body = _signed(env, _card(env))
+    env.service.store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) "
+                          "VALUES ('t2','p',2,'other','','')")
+    env.service.store.run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+                          "VALUES ('s2','t2','staff','worker-session','')")
+    assert not env.requests.create("staff", "worker-session", "onepassword")
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_topic_replaced_during_receipt_never_creates_a_card(env, monkeypatch):
+    revision = VaultDevices.active_revision.fget
+
+    def replace_session(devices):
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+        return revision(devices)
+
+    monkeypatch.setattr(VaultDevices, "active_revision", property(replace_session))
+    assert not env.requests.create("staff", "worker-session", "bitwarden")
+    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    assert not asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    env.pool.call.assert_not_called()
+
+
+def test_same_session_name_in_two_profiles_does_not_share_requester(env):
+    first = _card(env)
+    env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+                          "VALUES ('p','other','test','')")
+    env.service.store.run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+                          "VALUES ('s2','t','other','worker-session','')")
+    assert env.requests.create("other", "worker-session", "bitwarden")
+    cards = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    second, = [card for card in cards if card["profile"] == "other"]
+    assert first["requester"] != second["requester"]
+    _reject(env, _signed(env, dict(second, requester=first["requester"])))
+    env.pool.call.assert_not_called()
+
+
+def test_pending_drops_consumed_card_during_lookup(env, monkeypatch):
+    _card(env)
+    current = env.requests._current
+
+    def consume(req):
+        valid = current(req)
+        with env.requests._lock:
+            env.requests._pending.pop(req.id)
+        return valid
+
+    monkeypatch.setattr(env.requests, "_current", consume)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+
+
+def test_concurrent_single_use(env):
+    body = _signed(env, _card(env))
+
+    async def race():
+        return await asyncio.gather(*(env.requests.handle("login-cookie", body) for _ in range(8)),
+                                    return_exceptions=True)
+
+    results = asyncio.run(race())
+    assert results.count({"decision": "approve", "locked": True}) == 1
+    assert sum(isinstance(r, errors.ApiError) and r.status == 400 for r in results) == 7
+    env.pool.call.assert_called_once()
+    assert env.pool.call.call_args.args == ("staff", "vault.lock", {"name": "bitwarden"})
+
+
+def test_deny_and_forgery(env):
+    item = _card(env)
+    body = _signed(env, item, "deny")
+    _reject(env, body, "changed-cookie")
+    _reject(env, dict(body, ticket="unrelated"))
+    _reject(env, dict(body, params=dict(body["params"], decision="approve")))
+    _reject(env, _signed(env, dict(item, manager="onepassword")))
+    assert asyncio.run(env.requests.handle("login-cookie", body)) == {"decision": "deny", "locked": False}
+    _reject(env, _signed(env, item))
+    env.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["restart", "head", "managed", "epoch", "archive", "session", "revoke", "expiry"])
+def test_invalidated_request(env, monkeypatch, change):
+    item = _card(env)
+    body = _signed(env, item)
+    if change == "restart":
+        env.requests = vault_requests.VaultRequests(env.service)
+    elif change == "head":
+        env.scope.head.return_value = "other"
+    elif change == "managed":
+        env.scope.is_managed.return_value = False
+    elif change == "epoch":
+        env.scope.approval_epoch += 1
+    elif change == "archive":
+        env.service.store.run("UPDATE topics SET archived=1")
+    elif change == "session":
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='changed'")
+    elif change == "revoke":
+        env.devices.revoke(env.device)
+        assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {"registered": False, "items": []}
+    elif change == "expiry":
+        async def expire_in_queue(fn):
+            monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
+            return fn()
+        monkeypatch.setattr(asyncio, "to_thread", expire_in_queue)
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_cancel_during_final_identity_check_preserves_card(env, monkeypatch):
+    from threading import Event
+    body = _signed(env, _card(env))
+    current = env.requests._current
+    checking, release = Event(), Event()
+
+    def pause(req):
+        valid = current(req)
+        if env.requests._lock.locked():
+            checking.set()
+            release.wait(3)
+        return valid
+
+    async def attempt():
+        task = asyncio.create_task(env.requests.handle("login-cookie", body))
+        try:
+            assert await asyncio.to_thread(checking.wait, 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.requests, "_current", pause)
+        asyncio.run(attempt())
+    env.pool.call.assert_not_called()
+    assert asyncio.run(env.requests.handle("login-cookie", body))["locked"]
+
+
+def test_cancelled_attempt_preserves_card(env, monkeypatch):
+    body = _signed(env, _card(env))
+
+    async def cancel(fn):
+        raise asyncio.CancelledError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "to_thread", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(env.requests.handle("login-cookie", body))
+    env.pool.call.assert_not_called()
+    assert asyncio.run(env.requests.handle("login-cookie", body))["locked"]
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_revoke_while_checking_scope(env, monkeypatch, pending):
+    body = _signed(env, _card(env))
+    current = env.requests._current
+
+    def revoke(req):
+        valid = current(req)
+        env.devices.revoke(env.device)
+        return valid
+
+    monkeypatch.setattr(env.requests, "_current", revoke)
+    if pending:
+        assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {"registered": False, "items": []}
+    else:
+        _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_archive_during_registry_lock_wait_blocks_consumption(env, monkeypatch):
+    from contextlib import contextmanager
+    original = VaultDevices.registration
+    body = _signed(env, _card(env))
+
+    @contextmanager
+    def archive(devices, server, device):
+        env.service.store.run("UPDATE topics SET archived=1")
+        with original(devices, server, device) as active:
+            yield active
+
+    monkeypatch.setattr(VaultDevices, "registration", archive)
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_topic_restored_while_waiting_to_consume_invalidates_signature(env, monkeypatch):
+    from contextlib import nullcontext
+    body = _signed(env, _card(env))
+
+    class QueueLock(nullcontext):
+        acquired = 0
+        def __enter__(self):
+            self.acquired += 1
+            if self.acquired == 2:
+                env.service.store.run("UPDATE topics SET archived=1")
+                env.service.store.run("UPDATE topics SET archived=0")
+
+    guard = QueueLock()
+    monkeypatch.setattr(env.requests, "_lock", guard)
+    _reject(env, body)
+    assert guard.acquired == 2
+    env.pool.call.assert_not_called()
+
+
+def test_no_pending_acceptance_after_last_device_revoked(env):
+    env.devices.revoke(env.device)
+    assert not env.requests.create("staff", "worker-session", "bitwarden")
+    env.pool.call.assert_not_called()
+
+
+def test_replacement_invalidates_old_cards_and_requires_new_request(env):
+    original = _card(env)
+    old = _signed(env, original)
+    key = ec.generate_private_key(ec.SECP256R1())
+    raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    device = hashlib.sha256(raw).hexdigest()
+    env.devices.replace(env.device, base64.b64encode(raw).decode(), device)
+    env.key, env.device = key, device
+    env.pending["params"]["device"] = device
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {"registered": True, "items": []}
+    _reject(env, old)
+    _reject(env, _signed(env, dict(original, device=device)))
+    env.pool.call.assert_not_called()
+    fresh = _card(env)
+    assert fresh["id"] != original["id"]
+    assert asyncio.run(env.requests.handle("login-cookie", _signed(env, fresh)))["locked"]
+    env.pool.call.assert_called_once()
+
+
+def test_unknown_result_consumes_once(env):
+    body = _signed(env, _card(env))
+    env.pool.call.side_effect = TimeoutError("private detail")
+    with pytest.raises(errors.ApiError) as failure:
+        asyncio.run(env.requests.handle("login-cookie", body))
+    assert failure.value.status == 502 and failure.value.__context__ is None
+    _reject(env, body)
+    env.pool.call.assert_called_once()

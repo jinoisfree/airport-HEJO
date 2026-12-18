@@ -1,0 +1,137 @@
+import CryptoKit
+import Foundation
+import HejoCore
+import LocalAuthentication
+import Security
+
+struct VaultDeviceKey: Equatable, Sendable {
+    let fingerprint: String
+    let publicKey: String
+}
+
+protocol VaultSigner: Sendable {
+    func currentKey() async throws -> VaultDeviceKey?
+    func createKey() async throws -> VaultDeviceKey
+    func sign(_ challenge: VaultChallenge, decision: String) async throws -> String
+}
+
+enum VaultSigningError: Error, Equatable {
+    case unavailable, invalidChallenge, confirmationFailed
+}
+
+protocol VaultSigningStorage: Sendable {
+    func read() throws -> Data?
+    mutating func insertNewKey() throws -> Data
+    func publicKey(for reference: Data) throws -> P256.Signing.PublicKey
+    func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature
+}
+
+actor VaultDeviceSigner: VaultSigner {
+    private var storage: any VaultSigningStorage
+    private let now: @Sendable () -> Int
+
+    init(storage: any VaultSigningStorage = VaultEnclaveStorage(),
+         now: @escaping @Sendable () -> Int = { Int(Date().timeIntervalSince1970) }) {
+        self.storage = storage
+        self.now = now
+    }
+
+    private func describe(_ reference: Data) throws -> VaultDeviceKey {
+        let data = try storage.publicKey(for: reference).x963Representation
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return VaultDeviceKey(fingerprint: digest, publicKey: data.base64EncodedString())
+    }
+
+    func currentKey() throws -> VaultDeviceKey? {
+        try storage.read().map(describe)
+    }
+
+    func createKey() throws -> VaultDeviceKey {
+        if let existing = try currentKey() { return existing }
+        let reference = try storage.insertNewKey()
+        return try describe(reference)
+    }
+
+    func signRegistration(nonce: String, fingerprint: String) throws -> String {
+        try Task.checkCancellation()
+        guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let reference = try storage.read(), try describe(reference).fingerprint == fingerprint else {
+            throw VaultSigningError.invalidChallenge
+        }
+        let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let signature = try storage.confirmAndSign(
+            message, using: reference, reason: "HEJO 서버에서 이 Mac의 금고 승인 기기 등록 상태를 확인합니다."
+        )
+        try Task.checkCancellation()
+        return signature.derRepresentation.base64EncodedString()
+    }
+
+    func sign(_ challenge: VaultChallenge, decision: String) throws -> String {
+        try Task.checkCancellation()
+        let message = try challenge.signingData(decision: decision)
+        let start = now()
+        guard challenge.expires > start, challenge.expires <= start + 60,
+              let reference = try storage.read(),
+              try describe(reference).fingerprint == challenge.device else {
+            throw VaultSigningError.invalidChallenge
+        }
+        let action = decision == "approve" ? "승인" : "거절"
+        let reason = "HEJO에서 \(challenge.profile) 직원의 \(challenge.manager) 잠금 요청을 \(action)합니다."
+        let signature = try storage.confirmAndSign(message, using: reference, reason: reason)
+        try Task.checkCancellation()
+        guard now() < challenge.expires else { throw VaultSigningError.invalidChallenge }
+        return signature.derRepresentation.base64EncodedString()
+    }
+}
+
+private struct VaultEnclaveStorage: VaultSigningStorage {
+    private typealias Key = SecureEnclave.P256.Signing.PrivateKey
+
+    private var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "hejo.vault.device",
+         kSecAttrAccount as String: "signing",
+         kSecAttrSynchronizable as String: false]
+    }
+
+    func read() throws -> Data? {
+        guard SecureEnclave.isAvailable else { throw VaultSigningError.unavailable }
+        var item = query
+        item[kSecReturnData as String] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = value as? Data else { throw VaultSigningError.unavailable }
+        return data
+    }
+
+    func insertNewKey() throws -> Data {
+        guard let access = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], nil
+        ), let key = try? Key(accessControl: access) else { throw VaultSigningError.unavailable }
+        // Secure Enclave가 감싼 참조만 저장한다. 동시 생성으로 충돌해도 기존 값을 바꾸지 않는다.
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecValueData as String] = key.dataRepresentation
+        guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw VaultSigningError.unavailable }
+        return key.dataRepresentation
+    }
+
+    func publicKey(for reference: Data) throws -> P256.Signing.PublicKey {
+        guard let key = try? Key(dataRepresentation: reference) else { throw VaultSigningError.unavailable }
+        return key.publicKey
+    }
+
+    func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature {
+        let context = LAContext()
+        defer { context.invalidate() }
+        context.touchIDAuthenticationAllowableReuseDuration = 0
+        context.localizedReason = reason
+        do {
+            let key = try Key(dataRepresentation: reference, authenticationContext: context)
+            return try key.signature(for: message)
+        } catch {
+            throw VaultSigningError.confirmationFailed
+        }
+    }
+}

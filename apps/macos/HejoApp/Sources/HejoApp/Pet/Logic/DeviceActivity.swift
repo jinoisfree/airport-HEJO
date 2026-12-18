@@ -4,11 +4,7 @@ enum DeviceActivity {
     static let size = CGSize(width: 196, height: 36)
 
     static func title(for location: String?) -> String {
-        switch location {
-        case "isolated": "서버 전용 창"
-        case "desktop": "내 데스크톱"
-        default: "내 Mac"
-        }
+        location == "desktop" ? "내 데스크톱" : "내 Mac"
     }
 
     // 말풍선이 나타나도 중단 버튼과 겹치지 않도록 그 자리를 비워 둔다.
