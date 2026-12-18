@@ -228,15 +228,30 @@ public struct AgentContext: Sendable, Equatable, Codable {
 }
 
 /// 직원 정보의 도구 묶음 하나. `configured == false`면 연결(키 설정)이 필요하다.
+/// `description`은 서버가 붙인 한국어 한 줄 설명(1~120자, 모르면 ""). 옛 서버는 키를 빼므로 ""로 읽는다(계약 6절).
 public struct AgentToolset: Sendable, Codable, Equatable {
     public var name: String
     public var configured: Bool
     public var enabled: Bool
+    public var description: String
 
-    public init(name: String, configured: Bool, enabled: Bool) {
+    public init(name: String, configured: Bool, enabled: Bool, description: String = "") {
         self.name = name
         self.configured = configured
         self.enabled = enabled
+        self.description = description
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, configured, enabled, description
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        configured = try c.decode(Bool.self, forKey: .configured)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     }
 }
 
