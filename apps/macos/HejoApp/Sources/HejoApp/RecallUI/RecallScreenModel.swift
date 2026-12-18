@@ -9,6 +9,30 @@ extension Notification.Name {
 
 typealias RecallCall = @MainActor (RecallRequest) async throws -> RecallResponse
 
+enum RecallImportNotice {
+    static let failure = "반영 여부를 확인하지 못했어요. 다시 보내기 전에 관제실에서 ‘연결 상태 다시 읽기’를 눌러 마지막 반영 시각과 건수를 확인하세요."
+
+    static func success(_ source: RecallSource, summary: RecallImportSummary?) -> String {
+        let total = "출처 전체 \(source.count)건 · 마지막 반영 \(source.lastSuccess ?? "미확인")"
+        guard let summary else { return total }
+        return """
+        이번 파일에서 대화 \(summary.conversations)개 · 메시지 \(summary.messages)건 처리 (기존 자료 포함)
+        제외한 대화 \(summary.skippedConversations)개 (사용자 텍스트 없음)
+        전체 대화에서 제외한 공백 텍스트 \(summary.blankBlocks)개 · 비텍스트 블록 \(summary.unsupportedBlocks)개
+        \(total)
+        """
+    }
+}
+
+extension RecallResponse {
+    func importedSource(matching source: RecallSource) throws -> RecallSource {
+        guard storage == "ready", let updated = sources.first(where: {
+            $0.id == source.id && $0.device == source.device && $0.kind == source.kind && $0.state == "ready"
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        return updated
+    }
+}
+
 struct RecallRegistration {
     var source = ""
     var device = ""
@@ -90,7 +114,7 @@ final class RecallScreenModel: ObservableObject {
               (source.kind == "claude_app" ? ["json", "zip"].contains(url.pathExtension.lowercased())
                 : ["claude_code", "paseo"].contains(source.kind) && url.pathExtension.lowercased() == "jsonl")
         else { return }
-        run {
+        run(importing: true) {
             let status = try await call(RecallRequest(op: "status"))
             try Task.checkCancellation()
             guard status.storage == "ready", status.revision == revision,
@@ -99,9 +123,21 @@ final class RecallScreenModel: ObservableObject {
             try Task.checkCancellation()
             let result = try await call(request)
             try Task.checkCancellation()
-            self.snapshot = result
-            self.message = "가져오기를 마쳤어요. 출처별 건수와 검색 기간을 확인하세요."
+            try self.showImport(result, source: source)
         }
+    }
+
+    func acceptImport(_ result: RecallResponse, source: RecallSource) throws {
+        guard !busy, snapshot?.revision == result.revision, snapshot?.sources.contains(source) == true
+        else { throw CocoaError(.fileReadNoPermission) }
+        try showImport(result, source: source)
+    }
+
+    private func showImport(_ result: RecallResponse, source: RecallSource) throws {
+        let updated = try result.importedSource(matching: source)
+        detail = nil
+        snapshot = result
+        message = RecallImportNotice.success(updated, summary: result.importSummary)
     }
 
     func export(_ source: RecallSource, revision: Int, to url: URL, using call: @escaping RecallCall) {
@@ -127,7 +163,7 @@ final class RecallScreenModel: ObservableObject {
         }
     }
 
-    private func run(_ action: @escaping @MainActor () async throws -> Void) {
+    private func run(importing: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
         message = nil
@@ -145,6 +181,8 @@ final class RecallScreenModel: ObservableObject {
                     message = "소유자 인증을 확인할 수 없어요. 다시 로그인한 뒤 상태를 확인하세요."
                 case HejoError.conflict, SettingsAPIError.conflict:
                     message = "승인 범위가 바뀌었어요. 상태를 다시 확인하세요."
+                case _ where importing:
+                    message = RecallImportNotice.failure
                 default:
                     message = "처리 결과를 확인할 수 없어요. 서버 로그인과 SSD, 파일 형식과 새 저장 이름을 확인하고 상태를 다시 읽어 주세요."
                 }

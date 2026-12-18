@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import HejoCore
 import Observation
@@ -77,6 +78,12 @@ final class StudioWorkspaceModel {
     /// 요청이 오가는 주제. 같은 주제에서 겹쳐 보내지 않는다.
     private(set) var inFlight: Set<String> = []
     private var texts: [String: String] = [:]
+    /// 입력창 자리(textKey)마다 붙인 보내지 않은 사진. 메모리에만 있다(계약 **개발실 사진**, StudioPhotos.swift).
+    var photoDrafts: [String: [StudioPhoto]] = [:]
+    /// 기록 사진의 축소본(작업·탭·사진 id). 메모리에만 두고 디스크에 쓰지 않는다.
+    @ObservationIgnored var photoCache: [String: NSImage] = [:]
+    /// "+" 버튼의 파일 고르기. 시험은 고른 파일을 돌려주는 대역을 넣는다.
+    @ObservationIgnored var pickPhotoFiles: @MainActor () -> [URL] = StudioPhotoRules.openPanel
     private var choices: [String: Choice] = [:]
     /// 아직 작업이 없는 새 주제의 권한 모드. 없으면 사용자 승인(approve)이다.
     private var accessChoices: [String: String] = [:]
@@ -307,6 +314,9 @@ final class StudioWorkspaceModel {
 
     func draftText(_ id: String) -> String { texts[id] ?? "" }
 
+    /// 사진을 붙이지 못한 이유를 알림 줄에 보인다(StudioPhotos.swift).
+    func notePhoto(_ reason: String) { error = reason }
+
     func setBeneficiary(_ profile: String) {
         guard let index = drafts.firstIndex(where: { $0.id == selectedID }),
               agents.contains(where: { $0.profile == profile }) else { return }
@@ -392,7 +402,9 @@ final class StudioWorkspaceModel {
     }
 
     var canSend: Bool {
+        // 붙인 사진을 실을 수 없는 자리(예: 받는 쪽을 팀장으로 바꿈)면 사진을 지울 때까지 보내지 않는다.
         sendBlocker == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (photos.isEmpty || photoBlocker == nil)
     }
 
     var stopCommand: StudioJobControl? {
@@ -499,6 +511,10 @@ final class StudioWorkspaceModel {
         guard let topic = selectedID, let developer, sendBlocker == nil else { return }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        let sentPhotos = photos
+        guard sentPhotos.isEmpty || photoBlocker == nil else { return }
+        let uploads = sentPhotos.map(\.upload)
+        let photoSlot = textKey
         if let job = selectedJob, composingNewTab {
             await createTab(job, body: body)
             return
@@ -523,10 +539,11 @@ final class StudioWorkspaceModel {
             do {
                 let job = try await client.create(requestID: requestID, developer: developer, beneficiary: beneficiary,
                                                   target: draft.target, title: Self.title(body), prompt: body,
-                                                  model: model, reasoning: reasoning, access: access)
+                                                  model: model, reasoning: reasoning, access: access, images: uploads)
                 guard token == generation else { return }
                 pendingIDs[key] = nil
                 inFlight.remove(topic)
+                clearPhotos(photoSlot, sent: sentPhotos)
                 if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = nil }
                 adopt(draft: draft.id, job: job)
                 if selectedID == job.jobID { await refreshStatus() }
@@ -542,18 +559,21 @@ final class StudioWorkspaceModel {
         } else if let job = selectedJob {
             // lead 작업은 받는 쪽(팀장·Paseo)을 함께 싣는다. 받는 쪽이 다르면 다른 요청이다.
             let to = job.isLead ? recipient(for: job) : nil
-            let key = "message|\(job.jobID)|\(job.revision)|\(to ?? "")|\(body)"
+            let key = "message|\(job.jobID)|\(job.revision)|\(to ?? "")|\(body)" + Self.photoKey(sentPhotos)
             let requestID = pendingIDs[key] ?? makeID()
             pendingIDs[key] = requestID
             do {
                 let updated = if let to {
-                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning, to: to)
+                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning, to: to,
+                                          images: uploads)
                 } else {
-                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning)
+                    try await client.send(requestID: requestID, job: job, text: body, model: model, reasoning: reasoning,
+                                          images: uploads)
                 }
                 guard token == generation else { return }
                 pendingIDs[key] = nil
                 inFlight.remove(topic)
+                clearPhotos(photoSlot, sent: sentPhotos)
                 if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = "" }
                 replace(updated)
                 if selectedID == updated.jobID { await refreshStatus() }
@@ -629,11 +649,14 @@ final class StudioWorkspaceModel {
     /// 다른 탭에 글만 보낸다(그 세션 설정 그대로).
     private func sendToTab(_ job: StudioDevJob, tab: StudioTabItem, body: String) async {
         let textKey = textKey
-        let key = "tab_message|\(job.jobID)|\(job.revision)|\(tab.id)|\(body)"
+        let sentPhotos = photos
+        let uploads = sentPhotos.map(\.upload)
+        let key = "tab_message|\(job.jobID)|\(job.revision)|\(tab.id)|\(body)" + Self.photoKey(sentPhotos)
         let sent = await perform(key, job: job) { [client] requestID in
-            try await client.send(requestID: requestID, job: job, text: body, tab: tab.id)
+            try await client.send(requestID: requestID, job: job, text: body, tab: tab.id, images: uploads)
         }
         guard sent != nil, let textKey else { return }
+        clearPhotos(textKey, sent: sentPhotos)
         if texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = "" }
     }
 
@@ -654,14 +677,18 @@ final class StudioWorkspaceModel {
         let textKey = textKey
         let model = selectedModel?.id
         let reasoning = selectedReasoning?.id
-        let key = "tab_create|\(job.jobID)|\(job.revision)|\(body)"
+        let sentPhotos = photos
+        let uploads = sentPhotos.map(\.upload)
+        let key = "tab_create|\(job.jobID)|\(job.revision)|\(body)" + Self.photoKey(sentPhotos)
         var created: String?
         let updated = await perform(key, job: job, refresh: false) { [client] requestID in
-            let answer = try await client.createTab(requestID: requestID, job: job, prompt: body, model: model, reasoning: reasoning)
+            let answer = try await client.createTab(requestID: requestID, job: job, prompt: body, model: model, reasoning: reasoning,
+                                                    images: uploads)
             created = answer.tab
             return answer.job
         }
         guard let updated, let created else { return }
+        clearPhotos(textKey, sent: sentPhotos)
         if let textKey, texts[textKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[textKey] = nil }
         if composingTab == job.jobID { composingTab = nil }
         tabChoices[job.jobID] = created

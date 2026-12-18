@@ -60,6 +60,53 @@ struct RecallClientTests {
         ])
     }
 
+    private func ingestResponse(_ summary: String?) -> MockOutcome {
+        let field = summary.map { ",\"import_summary\":\($0)" } ?? ""
+        return .json(200, """
+            {"revision":1,"storage":"ready","sources":[
+              {"id":"s","kind":"claude_app","device":"d","state":"ready","count":19,
+               "last_success":null,"first":null,"last":null,"model":false,"backup":true}],
+             "items":[],"backups":[]\(field)}
+            """)
+    }
+
+    private let summaryJSON = """
+        {"conversations":1,"messages":2,"skipped_conversations":0,"blank_blocks":3,"unsupported_blocks":4}
+        """
+
+    @Test(arguments: ["json", "zip"])
+    func importSummaryIsOptionalAndPerFile(format: String) async throws {
+        let server = MockServer()
+        let request = RecallRequest(op: "ingest", revision: 1, source: "s", device: "d",
+                                    format: format, data: "e30K", confirmed: true)
+        let api = client(server)
+        server.stub { _ in ingestResponse(summaryJSON) }
+        let result = try await api.recall(request)
+        #expect(result.importSummary == RecallImportSummary(
+            conversations: 1, messages: 2, skippedConversations: 0, blankBlocks: 3, unsupportedBlocks: 4))
+        #expect(result.sources.first?.count == 19)
+        server.stub { _ in ingestResponse(nil) }
+        let legacy = try await api.recall(request)
+        #expect(legacy.importSummary == nil)
+    }
+
+    @Test func rejectsMalformedOrUnexpectedImportSummary() async throws {
+        let server = MockServer()
+        let api = client(server)
+        let request = RecallRequest(op: "ingest", source: "s", format: "json")
+        for invalid in ["null", "{}", summaryJSON.replacingOccurrences(of: ":2", with: ":1.5"),
+                        summaryJSON.replacingOccurrences(of: ":0", with: ":-1"),
+                        summaryJSON.replacingOccurrences(of: ":4", with: ":true")] {
+            server.stub { _ in ingestResponse(invalid) }
+            await #expect(throws: HejoError.decoding("RecallResponse")) { try await api.recall(request) }
+        }
+        server.stub { _ in ingestResponse(summaryJSON) }
+        for unexpected in [RecallRequest(op: "status"), .init(op: "ingest", source: "s", format: "jsonl"),
+                           .init(op: "ingest", source: "other", format: "json")] {
+            await #expect(throws: HejoError.decoding("RecallResponse")) { try await api.recall(unexpected) }
+        }
+    }
+
     @Test func rejectsUnsafeTargetAndMissingSessionBeforeSend() async {
         let server = MockServer()
         for url in ["http://example.com", "https://example.com?extra", "https://localhost@example.com"] {

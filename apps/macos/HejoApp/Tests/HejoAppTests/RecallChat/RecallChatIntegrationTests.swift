@@ -14,14 +14,18 @@ struct RecallChatIntegrationTests {
         return url
     }
 
-    private func scene() async throws -> TerminalHarness {
+    private func scene(summary: RecallImportSummary? = nil) async throws -> TerminalHarness {
         let source = RecallSource(id: "demo", kind: "claude_app", device: "test", state: "ready",
                                   count: 4, lastSuccess: Fixture.ts, model: true, backup: false)
         let state = RecallResponse(revision: 3, storage: "ready", sources: [source])
         let json = String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
+        let result = RecallResponse(revision: 3, storage: "ready", sources: [source], importSummary: summary)
+        let resultJSON = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         let harness = await TerminalHarness.make { server in
             ControlRoomScene.install(server)
-            server.plugin("POST", "/head/recall", .ok(json))
+            server.plugin("POST", "/head/recall") { request in
+                .ok(request.json["op"] == .string("ingest") ? resultJSON : json)
+            }
         }
         let model = harness.model
         model.recallIntentInference = { _ in nil }
@@ -32,7 +36,10 @@ struct RecallChatIntegrationTests {
 
     @Test(arguments: ["json", "ZIP"])
     func routesBeforeUpload(_ suffix: String) async throws {
-        let h = try await scene()
+        // 이전 서버의 통계 없는 응답과 새 ZIP 응답을 모두 통과시킨다.
+        let summary = suffix == "ZIP" ? RecallImportSummary(
+            conversations: 1, messages: 2, skippedConversations: 3, blankBlocks: 5, unsupportedBlocks: 6) : nil
+        let h = try await scene(summary: summary)
         defer { h.cleanup() }
         let model = h.model
         let url = try file(suffix)
@@ -49,7 +56,7 @@ struct RecallChatIntegrationTests {
         #expect(h.server.sent("POST", "/head/recall").count == 1)
         await model.approveRecallChat(session, source: source)
         await model.approveRecallChat(session, source: source)
-        #expect(session.phase == .result(source))
+        #expect(session.phase == .result(source, summary: summary))
         #expect(model.draft.text.isEmpty)
         let requests = h.server.sent("POST", "/head/recall")
         let ingest = requests.filter { $0.json["op"] == .string("ingest") }

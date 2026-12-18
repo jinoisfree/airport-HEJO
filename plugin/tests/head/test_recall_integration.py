@@ -3,6 +3,10 @@ import asyncio
 import base64
 import hashlib
 import json
+import plistlib
+import subprocess
+import uuid
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -72,6 +76,39 @@ def test_http_roundtrip(service):
     assert not call(service, "disconnect", source="first", revision=3, confirm=True)["sources"]
 
 
+def test_summary_is_per_input_and_rejected_files_do_not_change_storage(service):
+    call(service, "configure", revision=0, **REGISTER)
+    chats = [
+        dict(uuid="chat", chat_messages=[
+            dict(uuid="a", sender="human", text="질문"),
+            dict(uuid="b", sender="assistant", text="무시할 사본", content=[
+                dict(type="text", text=" "), dict(type="future", text="숨긴 자료"),
+                dict(type="text", text="답변")])]),
+        dict(uuid="blank", chat_messages=[]),
+        dict(uuid="no-user", chat_messages=[dict(uuid="c", sender="assistant", text="단독 답변")]),
+    ]
+
+    def submit():
+        data = base64.b64encode(json.dumps(chats).encode()).decode()
+        return call(service, "ingest", revision=1, source="first", device="local",
+                    format="json", data=data, confirmed=True)
+
+    for _ in range(2):
+        result = submit()
+        assert result.pop("import_summary") == dict(conversations=1, messages=2,
+                                                   skipped_conversations=2, blank_blocks=1,
+                                                   unsupported_blocks=1)
+        assert result == call(service, "status")
+        assert result["sources"][0]["count"] == 2
+    assert {r["text"] for r in call(service, "export", source="first", confirm=True)["items"]} == {"질문", "답변"}
+    chats[0]["uuid"] = "other"
+    chats[-1]["chat_messages"][0]["automated"] = True
+    with pytest.raises(ApiError) as exc:
+        submit()
+    assert exc.value.status == 400
+    assert call(service, "status") == result
+
+
 def test_preflight_before_decode(service, monkeypatch):
     parser = Mock(side_effect=AssertionError)
     monkeypatch.setattr("hejo_app.head.recall_service.parse_import", parser)
@@ -103,10 +140,7 @@ def test_disabled(tmp_path, mem, clock, monkeypatch):
 
 
 def test_volume_gate(tmp_path, monkeypatch):
-    import plistlib
-    import subprocess
-    import uuid
-    from hejo_app.head.recall_service import volume_guard
+    from hejo_app.head.recall_volume import volume_guard
 
     identity = str(uuid.uuid4())
     reply = Mock()
@@ -118,6 +152,63 @@ def test_volume_gate(tmp_path, monkeypatch):
         assert not volume_guard(tmp_path, identity)()
     reply.stdout = plistlib.dumps(valid)
     assert volume_guard(tmp_path, identity)()
+
+
+def test_dedicated_volume_isolates_db_backup_and_revocation(tmp_path, monkeypatch, mem, clock):
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    marker = legacy / "hejo.db"
+    marker.write_bytes(b"unchanged")
+    mount = tmp_path.resolve() / "external"
+    parent = mount / "hejo_app"
+    parent.mkdir(mode=0o700, parents=True)
+    identity = str(uuid.uuid4())
+    meta = dict(VolumeUUID=identity, Internal=False, FileVault=True, SolidState=True,
+                GlobalPermissionsEnabled=True, MountPoint=str(mount))
+    monkeypatch.setenv("HEJO_RECALL_MOUNT", str(mount))
+    monkeypatch.setenv("HEJO_RECALL_VOLUME_UUID", identity)
+    monkeypatch.setattr(Path, "is_mount", lambda p: p == mount)
+
+    def inspect(args, **kwargs):
+        assert args == ["/usr/sbin/diskutil", "info", "-plist", str(mount)]
+        return Mock(stdout=plistlib.dumps(meta))
+
+    monkeypatch.setattr(subprocess, "run", inspect)
+    mem.save_state(HeadState(profile="hera"))
+    service = RecallService(legacy, mem, clock)
+    root = parent / "recall"
+    assert call(service, "status")["storage"] == "ready"
+    assert not root.exists()
+    call(service, "configure", revision=0, **REGISTER)
+    chat = [dict(uuid="one", chat_messages=[dict(uuid="two", sender="human", text="합성 기록")])]
+    call(service, "ingest", revision=1, source="first", device="local", format="json",
+         data=base64.b64encode(json.dumps(chat).encode()).decode(), confirmed=True)
+    assert (root / "recall.db").is_file()
+    name, = call(service, "backup", revision=1, confirm=True)["backups"]
+    assert (root / "backups" / name).is_file()
+    assert len(call(service, "search", query="합성")["items"]) == 1
+    meta["GlobalPermissionsEnabled"] = False
+    assert call(service, "status")["storage"] == "unavailable"
+    with pytest.raises(ApiError):
+        call(service, "search", query="합성")
+    meta["GlobalPermissionsEnabled"] = True
+    assert call(service, "status")["sources"][0]["count"] == 1
+    mount.rename(tmp_path / "offline")
+    parent.mkdir(mode=0o700, parents=True)
+    assert call(service, "status")["storage"] == "unavailable"
+    with pytest.raises(ApiError):
+        call(service, "configure", revision=0, **REGISTER)
+    assert not root.exists()
+    assert list(legacy.iterdir()) == [marker] and marker.read_bytes() == b"unchanged"
+
+
+def test_mount_without_identity_never_enables_storage(tmp_path, monkeypatch, mem, clock):
+    monkeypatch.setenv("HEJO_RECALL_MOUNT", str(tmp_path / "offline"))
+    monkeypatch.delenv("HEJO_RECALL_VOLUME_UUID", raising=False)
+    service = RecallService(tmp_path, mem, clock)
+    assert not service.enabled
+    assert call(service, "status")["storage"] == "unconfigured"
+    assert not (tmp_path / "offline").exists()
 
 
 @async_test

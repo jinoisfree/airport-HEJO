@@ -37,6 +37,14 @@ extension PluginClient {
         let result = try? JSONDecoder().decode(RecallResponse.self, from: response.body)
         try Task.checkCancellation()
         guard let result else { throw HejoError.decoding("RecallResponse") }
+        if let summary = result.importSummary {
+            guard request.op == "ingest", request.format == "json" || request.format == "zip",
+                  result.sources.contains(where: { $0.id == request.source && $0.kind == "claude_app" }),
+                  summary.conversations >= 0, summary.messages >= 0, summary.skippedConversations >= 0,
+                  summary.blankBlocks >= 0, summary.unsupportedBlocks >= 0 else {
+                throw HejoError.decoding("RecallResponse")
+            }
+        }
         return result
     }
 }

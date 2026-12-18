@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import itertools
 import json
@@ -34,7 +35,7 @@ from . import lead as leads
 from . import scope as scopes
 from .chat import notice as chat_notice
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
-                     authorize, capabilities)
+                     authorize, capabilities, images_of)
 
 REMOTE = "origin"
 APPROVAL_SECONDS = 30
@@ -165,6 +166,20 @@ def _canonical(value) -> bytes:
 
 def _sha(value) -> str:
     return hashlib.sha256(_canonical(value)).hexdigest()
+
+
+def _image_marks(body) -> list[list[str]]:
+    """같은 request_id 판정용 사진 지문(순서대로 mime과 바이트 sha256). 사진 바이트는 기록에 남기지 않는다."""
+    return [[mime, hashlib.sha256(data).hexdigest()] for mime, data in images_of(body)]
+
+
+def _image_payload(body) -> dict:
+    """연결부에 넘길 사진 인자. 사진이 없으면 빈 사전이라 이전 연결부 호출 모양 그대로다."""
+    found = images_of(body)
+    if not found:
+        return {}
+    return {"images": [{"mime": mime, "data_base64": base64.b64encode(data).decode("ascii")}
+                       for mime, data in found]}
 
 
 def _iso(seconds: float) -> str:
@@ -700,6 +715,8 @@ class JobService:
                      model=body.get("model"), reasoning=body.get("reasoning"))
         if body.get("access") is not None:
             value["access"] = body["access"]           # 없으면 이전 지문과 같게 둔다(이전 요청 재전송 호환)
+        if body.get("images"):
+            value["images"] = _image_marks(body)       # 사진이 없으면 이전 지문과 같다
         return _sha(value)
 
     def _cmd_create(self, caller, body):
@@ -786,6 +803,8 @@ class JobService:
         if existing is not None:
             require(existing["digest"] == digest, 409)
             require(existing["developer"] in caller.profiles, 403)
+        # 사진은 Paseo 세션으로 가는 첫 요청에만 싣는다(이전 격리 실행 작업은 422).
+        require(not body.get("images") or (existing["runtime"] if existing is not None else self.new_runtime) == "paseo")
         checkout, branch, paths = self._target(targets, body["target"])
         redirect = False
         with self._lock("create", caller.server_id, body["request_id"]):
@@ -827,7 +846,7 @@ class JobService:
         Paseo 세션은 팀장이 hejo_devroom order로 발주할 때 만든다. 끊긴 단계부터만 다시 한다.
         """
         targets = self._targets()
-        authorize(caller, None, "create", body, targets)
+        authorize(caller, None, "create", body, targets, mode="lead")
         digest = self._digest(body)
         if existing is not None:
             require(existing["digest"] == digest, 409)
@@ -914,7 +933,8 @@ class JobService:
         """
         result = self._port("ensure_workspace_session", job["request_id"], cwd=checkout, title=job["title"],
                             model=job["model"], reasoning=job["reasoning"], prompt=body["prompt"],
-                            message_id=self._message_id(job["server_id"], "create", job["request_id"]))
+                            message_id=self._message_id(job["server_id"], "create", job["request_id"]),
+                            **_image_payload(body))
         require(_created(result), 503)
         with self._txn() as db:
             current = self._row(db, job["server_id"], job_id=job["job_id"])
@@ -1307,6 +1327,8 @@ class JobService:
 
     def _cmd_message(self, caller, body):
         extra = dict(text=body.get("text"), model=body.get("model"), reasoning=body.get("reasoning"))
+        if body.get("images"):
+            extra["images"] = _image_marks(body)       # 사진이 없으면 이전 지문과 같다
         if body.get("access") is not None:
             extra["access"] = body["access"]           # 없으면 이전 지문과 같게 둔다
         if body.get("to") is not None:
@@ -1344,7 +1366,7 @@ class JobService:
             self._check_model(models, body.get("model"), body.get("reasoning"))
             _call(self.connector.send, job["session"], body["text"],
                   message_id=self._message_id(job["server_id"], "message", job["job_id"], body["request_id"]),
-                  model=body.get("model"), reasoning=body.get("reasoning"))
+                  model=body.get("model"), reasoning=body.get("reasoning"), **_image_payload(body))
 
         values = {} if to_lead else {k: body[k] for k in ("model", "reasoning") if body.get(k) is not None}
 
@@ -1366,7 +1388,7 @@ class JobService:
         def act(job, _):
             _call(self.connector.send, tab, body["text"],
                   message_id=self._message_id(job["server_id"], "message", job["job_id"], body["request_id"]),
-                  model=None, reasoning=None)
+                  model=None, reasoning=None, **_image_payload(body))
 
         return self._mutate(caller, body, "message", act, extra=extra, check=check)
 
@@ -1499,6 +1521,8 @@ class JobService:
         """소유 작업 공간에 새 세션(탭)을 만들며 prompt를 첫 요청으로 보낸다. 같은 request_id는 세션 하나다."""
         extra = dict(prompt=body.get("prompt"), title=body.get("title"), model=body.get("model"),
                      reasoning=body.get("reasoning"))
+        if body.get("images"):
+            extra["images"] = _image_marks(body)       # 사진이 없으면 이전 지문과 같다
 
         def check(job):
             require(job.get("workspace") is not None, 409)
@@ -1521,12 +1545,27 @@ class JobService:
             result = self._port("ensure_tab", f"{job['job_id']}:{body['request_id']}", workspace=job["workspace"],
                                 cwd=checkout, title=title, model=model, reasoning=reasoning, prompt=body["prompt"],
                                 message_id=self._message_id(job["server_id"], "tab_create", job["job_id"],
-                                                            body["request_id"]))
+                                                            body["request_id"]),
+                                **_image_payload(body))
             require(isinstance(result, dict) and isinstance(result.get("session"), str) and result["session"], 503)
             return result["session"]
 
         out = self._mutate(caller, body, "tab_create", act, extra=extra, check=check, keep=True)
         return {"job": out["job"], "tab": out["result"]}
+
+    def _cmd_image(self, caller, body):
+        """세션 기록의 사진 하나를 읽는다(읽기 전용, revision 불변). tab 규칙은 status + tab과 같다.
+        기록에 없는 id·업로드 폴더 밖·읽을 수 없는 파일은 연결부가 None을 돌려주고 404다."""
+        job = self._load(caller, body["job_id"]) if isinstance(body.get("job_id"), str) else None
+        authorize(caller, self._live(job) if job else None, "image", body, self._targets())
+        session = job["session"]
+        if body.get("tab") is not None:
+            self._require_tab(job, body["tab"])
+            session = body["tab"]
+        found = self._port("image", session, body["image_id"])
+        require(isinstance(found, dict) and isinstance(found.get("data"), bytes), 404)
+        return {"image": {"id": found["id"], "name": found["name"], "mime": found["mime"], "size": len(found["data"]),
+                          "data_base64": base64.b64encode(found["data"]).decode("ascii")}}
 
     def _cmd_tab_stop(self, caller, body):
         """주 세션이 아닌 탭의 실행을 멈춘다. 작업 state는 바꾸지 않는다(주 세션은 판정에서 422, pause를 쓴다)."""

@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "image",
+      "job_id": "job_example_1",
+      "image_id": "upload_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "image": {
+      "id": "upload_example_1",
+      "name": "image.png",
+      "mime": "image/png",
+      "size": 70,
+      "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    }
+  }
+}

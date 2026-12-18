@@ -26,7 +26,8 @@ struct RecallView: View {
                 if screen.busy { ProgressView().controlSize(.small) }
             }
             if let message = screen.message {
-                Text(message).font(.callout).accessibilityIdentifier("recall.notice")
+                Text(verbatim: message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("recall.notice")
             }
             if let state = screen.snapshot {
                 if state.storage == "ready" {
@@ -122,15 +123,17 @@ struct RecallView: View {
     private func sourceRow(_ source: RecallSource, revision: Int) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("\(source.id) · \(source.kind) · \(source.device)").font(.headline)
-            Text("\(Self.label(source.state)) · \(source.count)건 · 헤드 모델 \(source.model ? "허용" : "꺼짐") · 백업 \(source.backup ? "허용" : "꺼짐")")
+            Text("\(Self.label(source.state)) · 출처 전체 \(source.count)건 · 헤드 모델 \(source.model ? "허용" : "꺼짐") · 백업 \(source.backup ? "허용" : "꺼짐")")
             Text("검색 가능 \(source.first ?? "미확인") ~ \(source.last ?? "미확인")")
             Text("마지막 반영 \(source.lastSuccess ?? "없음") · 이후 자료와 기간 내 누락 여부는 미확인")
                 .foregroundStyle(.secondary)
             if source.kind == "claude_app" {
                 Text("자료나 링크가 만료되면 Claude에서 로그인 후 새 내보내기를 내려받으세요.").font(.caption)
                 if openSettings == nil && source.state != "blocked" {
-                    RecallInboxView(source: source, revision: revision, call: call, reload: reload)
-                        .id("\(source.id):\(revision)")
+                    RecallInboxView(source: source, revision: revision, call: call) { result in
+                        try screen.acceptImport(result, source: source)
+                    }
+                    .id("\(source.id):\(revision)")
                 }
             }
             HStack {

@@ -8,7 +8,7 @@ struct RecallInboxView: View {
     let source: RecallSource
     let revision: Int
     let call: RecallCall
-    let reload: () -> Void
+    let onImport: (RecallResponse) throws -> Void
 
     @Local private var work: Task<Void, Never>?
     @Local private var pending: RecallInbox.Candidate?
@@ -77,14 +77,13 @@ struct RecallInboxView: View {
                     if approved, let file = pending {
                         pending = nil
                         message = "승인과 파일 변경 여부를 확인하고 있어요."
-                        _ = try await RecallExportIntake.transfer(source: source, revision: revision,
+                        let result = try await RecallExportIntake.transfer(source: source, revision: revision,
                             expires: deadline, participationConfirmed: approved, call: call) {
                                 try await inbox.read(file)
                             }
                         try Task.checkCancellation()
+                        try onImport(result)
                         stop()
-                        message = "반영을 마쳤어요. 내려받은 원본은 그대로 남아 있어요."
-                        reload()
                         return
                     }
                     try await Task.sleep(for: .seconds(2))
@@ -94,7 +93,7 @@ struct RecallInboxView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 stop()
-                message = "수신을 중단했어요. 연결과 SSD를 확인하고 ‘새 내보내기 선택’으로 다시 시도하세요."
+                message = RecallImportNotice.failure
             }
         }
     }

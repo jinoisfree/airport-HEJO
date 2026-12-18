@@ -2,7 +2,8 @@ import HejoCore
 import SwiftUI
 
 enum RecallChatPhase: Equatable {
-    case pending(String), clarify, analyze, review([RecallSource]), busy, result(RecallSource), failure(String)
+    case pending(String), clarify, analyze, review([RecallSource]), busy, failure(String)
+    case result(RecallSource, summary: RecallImportSummary? = nil)
 
     var uploadWarning: String? {
         switch self {
@@ -15,8 +16,8 @@ enum RecallChatPhase: Equatable {
 
     var notice: String? {
         switch self {
-        case .result(let source):
-            "출처 전체 \(source.count)건 · 마지막 반영 \(source.lastSuccess ?? "미확인")"
+        case .result(let source, let summary):
+            RecallImportNotice.success(source, summary: summary)
         case .failure(let message):
             message
         default:

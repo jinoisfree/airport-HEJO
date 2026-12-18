@@ -457,6 +457,57 @@ public struct StudioDevCatalog: Sendable {
         self.jobs = jobs; self.models = models; self.readiness = readiness; self.lead = lead
     }
 }
+/// 개발실 사진 보내기(계약 **개발실 사진**): create·message·tab_create의 images 항목 하나.
+public struct StudioDevImageUpload: Codable, Sendable, Hashable {
+    public let mime: String
+    public let data: Data
+    enum CodingKeys: String, CodingKey { case mime, data = "data_base64" }
+    public init(mime: String, data: Data) { self.mime = mime; self.data = data }
+    public init(from decoder: Decoder) throws {
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        mime = try v.decode(String.self, forKey: .mime)
+        guard let bytes = Data(base64Encoded: try v.decode(String.self, forKey: .data)) else {
+            throw DecodingError.dataCorruptedError(forKey: .data, in: v, debugDescription: "base64가 아님")
+        }
+        data = bytes
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(mime, forKey: .mime); try v.encode(data.base64EncodedString(), forKey: .data)
+    }
+}
+/// status timeline의 user_message에 붙은 사진(경로 없음). 바이트는 image 명령으로 읽는다.
+public struct StudioDevTimelineImage: Codable, Sendable, Hashable, Identifiable {
+    public let id, name, mime: String
+    public let size: Int
+    public init(id: String, name: String, mime: String, size: Int) {
+        self.id = id; self.name = name; self.mime = mime; self.size = size
+    }
+}
+/// image 명령의 응답 사진. 앱은 메모리에만 둔다.
+public struct StudioDevImage: Codable, Sendable, Hashable {
+    public let id, name, mime: String
+    public let size: Int
+    public let data: Data
+    enum CodingKeys: String, CodingKey { case id, name, mime, size, data = "data_base64" }
+    public init(id: String, name: String, mime: String, size: Int, data: Data) {
+        self.id = id; self.name = name; self.mime = mime; self.size = size; self.data = data
+    }
+    public init(from decoder: Decoder) throws {
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        id = try v.decode(String.self, forKey: .id); name = try v.decode(String.self, forKey: .name)
+        mime = try v.decode(String.self, forKey: .mime); size = try v.decode(Int.self, forKey: .size)
+        guard let bytes = Data(base64Encoded: try v.decode(String.self, forKey: .data)) else {
+            throw DecodingError.dataCorruptedError(forKey: .data, in: v, debugDescription: "base64가 아님")
+        }
+        data = bytes
+    }
+    public func encode(to encoder: Encoder) throws {
+        var v = encoder.container(keyedBy: CodingKeys.self)
+        try v.encode(id, forKey: .id); try v.encode(name, forKey: .name); try v.encode(mime, forKey: .mime)
+        try v.encode(size, forKey: .size); try v.encode(data.base64EncodedString(), forKey: .data)
+    }
+}
 public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public let seq: Int
     public let kind, actor, summary: String
@@ -470,6 +521,8 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     /// user_message의 출처: hejo(HEJO가 보냄), lead(개발팀장이 보냄), workflow(개발 흐름 플러그인 자동 지시), paseo(그 밖, 대개 Paseo 앱에서 직접).
     /// 다른 항목·이전 서버 응답이면 nil. 앱은 모르는 값을 nil처럼 다룬다.
     public let origin: String?
+    /// 사진이 붙은 user_message의 사진 목록. 없으면 nil(사진 없음, 이전 서버 응답 포함).
+    public let images: [StudioDevTimelineImage]?
     public var id: Int { seq }
     /// Paseo 앱에서 사용자가 같은 세션에 직접 보낸 메시지.
     public var isFromPaseoApp: Bool { kind == "user_message" && origin == "paseo" }
@@ -477,12 +530,13 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
     public var isWorkflowInstruction: Bool { kind == "user_message" && origin == "workflow" }
     /// 개발팀장이 hejo_devroom(order·tell)으로 Paseo 세션에 보낸 메시지.
     public var isFromLead: Bool { kind == "user_message" && origin == "lead" }
-    enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card, at, origin }
+    enum CodingKeys: String, CodingKey { case seq, kind, actor, summary, callID = "call_id", status, text, card, at, origin, images }
     public init(seq: Int, kind: String, actor: String, summary: String, callID: String? = nil, status: String? = nil,
-                text: String? = nil, card: StudioDevCard? = nil, at: String? = nil, origin: String? = nil) {
+                text: String? = nil, card: StudioDevCard? = nil, at: String? = nil, origin: String? = nil,
+                images: [StudioDevTimelineImage]? = nil) {
         self.seq = seq; self.kind = kind; self.actor = actor; self.summary = summary
         self.callID = callID; self.status = status; self.text = text; self.card = card; self.at = at
-        self.origin = origin
+        self.origin = origin; self.images = images
     }
     public func encode(to encoder: Encoder) throws {
         var v = encoder.container(keyedBy: CodingKeys.self)
@@ -490,6 +544,7 @@ public struct StudioDevTimelineItem: Codable, Sendable, Hashable, Identifiable {
         try v.encode(summary, forKey: .summary); try v.encode(callID, forKey: .callID); try v.encode(status, forKey: .status)
         try v.encode(text, forKey: .text); try v.encode(card, forKey: .card); try v.encode(at, forKey: .at)
         try v.encode(origin, forKey: .origin)
+        try v.encodeIfPresent(images, forKey: .images)
     }
 }
 public struct StudioDevChanges: Codable, Sendable, Hashable {
@@ -548,11 +603,13 @@ extension PluginClient {
         var answers: [String: String]?
         var to, profile, proposalID: String?
         var tab: String?
+        var images: [StudioDevImageUpload]?
+        var imageID: String?
         enum CodingKeys: String, CodingKey {
             case command, requestID = "request_id", jobID = "job_id", developer, beneficiary, target, title, prompt, text, model, reasoning, revision
             case access, generation, session, toolUseID = "tool_use_id", proposalSHA256 = "proposal_sha256", files
             case action, what, provider, questionID = "question_id", actionID = "action_id", input, answers
-            case to, profile, proposalID = "proposal_id", tab
+            case to, profile, proposalID = "proposal_id", tab, images, imageID = "image_id"
         }
         /// create·message는 모델·추론을 null로라도 싣는다(대화 모드는 null). 다른 명령은 받지 않는 필드라 싣지 않는다.
         func encode(to encoder: Encoder) throws {
@@ -579,6 +636,9 @@ extension PluginClient {
             try v.encodeIfPresent(to, forKey: .to); try v.encodeIfPresent(profile, forKey: .profile)
             try v.encodeIfPresent(proposalID, forKey: .proposalID)
             try v.encodeIfPresent(tab, forKey: .tab)
+            // 사진은 있을 때만 싣는다(빈 목록은 없는 것과 같다).
+            if let images, !images.isEmpty { try v.encode(images, forKey: .images) }
+            try v.encodeIfPresent(imageID, forKey: .imageID)
         }
     }
     private struct LeadBox: Decodable { let lead: StudioDevLead? }
@@ -601,10 +661,11 @@ extension PluginClient {
     }
     /// lead 작업에서 받는 쪽(to: lead 또는 paseo)을 고르는 전송.
     public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
-                                     model: String?, reasoning: String?, to: String) async throws -> StudioDevJob {
+                                     model: String?, reasoning: String?, to: String,
+                                     images: [StudioDevImageUpload] = []) async throws -> StudioDevJob {
         var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
             model: model, reasoning: reasoning, revision: revision)
-        body.to = to
+        body.to = to; body.images = images
         return try await studioJob(JobBox.self, body).job
     }
     /// 개발 흐름 카드 조작. action은 계약의 허용 목록(select_mode, begin_development, select_placement, select_executor,
@@ -641,9 +702,10 @@ extension PluginClient {
         return try await studioJob(StudioDevStatus.self, body)
     }
     /// 주 세션이 아닌 탭에 글만 보낸다(모델·추론·권한은 그 세션 설정 그대로).
-    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String, tab: String) async throws -> StudioDevJob {
+    public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String, tab: String,
+                                     images: [StudioDevImageUpload] = []) async throws -> StudioDevJob {
         var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text, revision: revision)
-        body.tab = tab
+        body.tab = tab; body.images = images
         return try await studioJob(JobBox.self, body).job
     }
     /// 탭 세션의 질문·권한 요청에 답한다.
@@ -655,10 +717,12 @@ extension PluginClient {
     }
     /// 그 주제의 작업 공간에 새 세션을 만들고 prompt를 첫 요청으로 보낸다. 새 탭 id를 함께 돌려준다.
     public func createStudioJobTab(requestID: String, jobID: String, revision: Int, prompt: String, title: String? = nil,
-                                   model: String? = nil, reasoning: String? = nil) async throws -> (job: StudioDevJob, tab: String) {
+                                   model: String? = nil, reasoning: String? = nil,
+                                   images: [StudioDevImageUpload] = []) async throws -> (job: StudioDevJob, tab: String) {
         struct Answer: Decodable { let job: StudioDevJob; let tab: String }
-        let body = JobCommand(command: "tab_create", requestID: requestID, jobID: jobID, title: title, prompt: prompt,
+        var body = JobCommand(command: "tab_create", requestID: requestID, jobID: jobID, title: title, prompt: prompt,
             model: model, reasoning: reasoning, revision: revision)
+        body.images = images
         let a = try await studioJob(Answer.self, body)
         return (a.job, a.tab)
     }
@@ -672,10 +736,11 @@ extension PluginClient {
         try await core.sendJSON(type, method: "POST", path: "/studio/jobs", body: body)
     }
     public func createStudioJob(requestID: String, developer: String, beneficiary: String, target: String, title: String,
-                                prompt: String, model: String?, reasoning: String?, access: String? = nil) async throws -> StudioDevJob {
+                                prompt: String, model: String?, reasoning: String?, access: String? = nil,
+                                images: [StudioDevImageUpload] = []) async throws -> StudioDevJob {
         var body = JobCommand(command: "create", requestID: requestID, developer: developer, beneficiary: beneficiary,
             target: target, title: title, prompt: prompt, model: model, reasoning: reasoning)
-        body.access = access
+        body.access = access; body.images = images
         return try await studioJob(JobBox.self, body).job
     }
     /// 권한 모드(approve, auto)를 바꾼다. 이미 확정된 범위는 그대로다.
@@ -726,9 +791,19 @@ extension PluginClient {
         try await studioJob(StudioDevStatus.self, JobCommand(command: "status", jobID: jobID))
     }
     public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
-                                     model: String?, reasoning: String?) async throws -> StudioDevJob {
-        try await studioJob(JobBox.self, JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
-            model: model, reasoning: reasoning, revision: revision)).job
+                                     model: String?, reasoning: String?,
+                                     images: [StudioDevImageUpload] = []) async throws -> StudioDevJob {
+        var body = JobCommand(command: "message", requestID: requestID, jobID: jobID, text: text,
+            model: model, reasoning: reasoning, revision: revision)
+        body.images = images
+        return try await studioJob(JobBox.self, body).job
+    }
+    /// 세션 기록의 사진 하나(읽기 전용). tab은 그 주제의 job.tabs 중 하나, 없으면 주 세션이다.
+    public func studioJobImage(jobID: String, imageID: String, tab: String? = nil) async throws -> StudioDevImage {
+        struct Answer: Decodable { let image: StudioDevImage }
+        var body = JobCommand(command: "image", jobID: jobID)
+        body.imageID = imageID; body.tab = tab
+        return try await studioJob(Answer.self, body).image
     }
     public func sendStudioJobMessage(requestID: String, jobID: String, revision: Int, text: String,
                                      model: String?, reasoning: String?, access: String?) async throws -> StudioDevJob {

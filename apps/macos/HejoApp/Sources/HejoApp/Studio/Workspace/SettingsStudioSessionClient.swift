@@ -80,4 +80,32 @@ struct SettingsStudioSessionClient: StudioSessionClient {
     func stopTab(requestID: String, job: StudioDevJob, tab: String) async throws -> StudioDevJob {
         try await server().stopTab(requestID: requestID, job: job, tab: tab)
     }
+    func create(requestID: String, developer: String, beneficiary: String, target: String, title: String,
+                prompt: String, model: String?, reasoning: String?, access: String?,
+                images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server().create(requestID: requestID, developer: developer, beneficiary: beneficiary, target: target,
+                                  title: title, prompt: prompt, model: model, reasoning: reasoning, access: access,
+                                  images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, model: String?, reasoning: String?, to: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, model: model, reasoning: reasoning, to: to,
+                                images: images)
+    }
+    func send(requestID: String, job: StudioDevJob, text: String, tab: String,
+              images: [StudioDevImageUpload]) async throws -> StudioDevJob {
+        try await server().send(requestID: requestID, job: job, text: text, tab: tab, images: images)
+    }
+    func createTab(requestID: String, job: StudioDevJob, prompt: String, model: String?, reasoning: String?,
+                   images: [StudioDevImageUpload]) async throws -> (job: StudioDevJob, tab: String) {
+        try await server().createTab(requestID: requestID, job: job, prompt: prompt, model: model, reasoning: reasoning,
+                                     images: images)
+    }
+    func image(job: StudioDevJob, imageID: String, tab: String?) async throws -> StudioDevImage {
+        try await server().image(job: job, imageID: imageID, tab: tab)
+    }
 }

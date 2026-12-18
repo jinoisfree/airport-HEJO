@@ -1,0 +1,48 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/recall",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "op": "ingest",
+      "revision": 1,
+      "source": "first",
+      "device": "local",
+      "format": "json",
+      "data": "W3sidXVpZCI6ImMiLCJjaGF0X21lc3NhZ2VzIjpbeyJ1dWlkIjoibSIsInNlbmRlciI6Imh1bWFuIiwiY29udGVudCI6W3sidHlwZSI6InRleHQiLCJ0ZXh0IjoiZXhhbXBsZSJ9LHsidHlwZSI6InRleHQiLCJ0ZXh0IjoiICJ9LHsidHlwZSI6ImltYWdlIn1dfV19LHsidXVpZCI6ImQiLCJjaGF0X21lc3NhZ2VzIjpbXX1d",
+      "confirmed": true
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 1,
+    "storage": "ready",
+    "sources": [
+      {
+        "id": "first",
+        "kind": "claude_app",
+        "device": "local",
+        "state": "ready",
+        "count": 1,
+        "last_success": "2026-01-01T00:00:00Z",
+        "first": null,
+        "last": null,
+        "model": true,
+        "backup": true
+      }
+    ],
+    "items": [],
+    "backups": [],
+    "import_summary": {
+      "conversations": 1,
+      "messages": 1,
+      "skipped_conversations": 1,
+      "blank_blocks": 1,
+      "unsupported_blocks": 1
+    }
+  }
+}
