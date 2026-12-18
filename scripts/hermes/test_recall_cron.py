@@ -10,6 +10,20 @@ import time
 import unittest
 
 SOURCE = Path(__file__).resolve().parent / "recall-cron"
+VOLUME_UUID = "12345678-1234-5678-9012-123456789abc"
+FAKE_DISK = """
+import json, os, plistlib, runpy, subprocess, sys
+mount = os.environ["HEJO_RECALL_MOUNT"]
+responses = iter(json.loads(sys.argv[2]))
+def diskutil(args, **kwargs):
+    assert args == ["/usr/sbin/diskutil", "info", "-plist", mount]
+    data = next(responses)
+    if data == "timeout":
+        raise subprocess.TimeoutExpired(args, 5)
+    return subprocess.CompletedProcess(args, 0, b"bad" if data == "bad" else plistlib.dumps(data))
+subprocess.run = diskutil
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
 FAKE = """
 import os, pathlib, sys
 args = sys.argv[1:]
@@ -64,11 +78,77 @@ class RecallCron(unittest.TestCase):
                                 env=self.env, capture_output=True, timeout=10)
         self.assertEqual(result.stdout, b"")
         self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+        if FAKE_DISK in args:
+            self.assertEqual(result.stderr, b"")
 
     def prepare(self):
         self.root.mkdir(parents=True, mode=0o700)
         self.request.write_text(json.dumps(self.valid))
         self.request.chmod(0o600)
+
+    def prepare_volume(self):
+        self.prepare()
+        self.mount = self.home.resolve() / "volume"
+        self.mount.mkdir()
+        self.mount.chmod(0o775)
+        self.external = self.mount / "hejo_app" / "recall"
+        self.external.parent.mkdir(mode=0o700)
+        self.external.mkdir(mode=0o700)
+        request = self.external / self.request.name
+        request.write_bytes(self.request.read_bytes())
+        request.chmod(0o600)
+        self.env.update(HEJO_RECALL_MOUNT=str(self.mount), HEJO_RECALL_VOLUME_UUID=VOLUME_UUID)
+        self.volume = dict(MountPoint=str(self.mount), VolumeUUID=VOLUME_UUID.upper(),
+                           FileVault=True, SolidState=True, Internal=False,
+                           GlobalPermissionsEnabled=True)
+
+    def run_volume(self, *responses, ok=False):
+        self.invoke("-c", FAKE_DISK, SOURCE / "hejo-recall.py", json.dumps(responses), ok=ok)
+        self.assertFalse(self.tick.exists())
+        self.assertFalse(list(self.external.glob(".tick-*")))
+        signal = self.external / self.tick.name
+        if ok:
+            self.assertEqual(json.loads(signal.read_text())["nonce"], self.valid["nonce"])
+        else:
+            self.assertFalse(signal.exists())
+
+    def test_dedicated_volume_without_hermes_home(self):
+        self.prepare_volume()
+        del self.env["HERMES_HOME"]
+        self.run_volume(self.volume, self.volume, ok=True)
+
+    def test_dedicated_volume_failure_never_uses_home(self):
+        self.prepare_volume()
+        replaced = dict(self.volume, VolumeUUID="0" * 32)
+        for response in ("timeout", "bad", replaced, dict(self.volume, MountPoint="/"),
+                         dict(self.volume, FileVault=False), dict(self.volume, SolidState=False),
+                         dict(self.volume, Internal=True), dict(self.volume, GlobalPermissionsEnabled=1),
+                         dict(self.volume, Locked=True), dict(self.volume, Writable=False),
+                         dict(self.volume, Encryption=False),
+                         {k: v for k, v in self.volume.items() if k != "Internal"}):
+            with self.subTest(response=response):
+                self.run_volume(response, response)
+        self.run_volume(self.volume, replaced)
+        del self.env["HEJO_RECALL_VOLUME_UUID"]
+        self.run_volume(self.volume, self.volume)
+
+    def test_dedicated_volume_requires_canonical_private_directories(self):
+        self.prepare_volume()
+        for path in (self.external, self.external.parent):
+            path.chmod(0o750)
+            self.run_volume(self.volume, self.volume)
+            path.chmod(0o700)
+        alias = self.mount.with_name("alias")
+        alias.symlink_to(self.mount)
+        for mount in ("", "volume", str(alias), f"{self.mount}/../volume", f"{self.mount}/"):
+            self.env["HEJO_RECALL_MOUNT"] = mount
+            response = dict(self.volume, MountPoint=mount)
+            self.run_volume(response, response)
+        self.mount.rename(self.mount.with_name("detached"))
+        self.env["HEJO_RECALL_MOUNT"] = str(self.mount)
+        self.invoke("-c", FAKE_DISK, SOURCE / "hejo-recall.py", "[]")
+        self.assertFalse(self.mount.exists())
+        self.assertFalse(self.tick.exists())
 
     def test_install_run_and_uninstall_twice(self):
         for _ in range(2):

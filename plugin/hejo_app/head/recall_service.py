@@ -1,9 +1,6 @@
 """HEJO가 소유하는 외부 기억. 앱 관리 요청과 모델에 제공할 범위를 분리한다."""
 import os
-import plistlib
-import subprocess
 from threading import RLock
-from uuid import UUID
 
 from .. import errors
 from ..clock import format_ts
@@ -12,40 +9,8 @@ from .recall_export_flow import export_state
 from .recall_notice import notice
 from .recall_import import export_items, parse_import
 from .recall_models import validate
+from .recall_volume import resolve_volume
 from .search import tokenize
-
-
-def volume_guard(parent, identity):
-    """서버 관리자가 고정한 외장 SSD만 허용한다. 재마운트 때 새로 확인한다."""
-    checked = None
-
-    def guard():
-        nonlocal checked
-        try:
-            info = parent.stat()
-            pinned = (info.st_dev, info.st_ino, parent.resolve(strict=True))
-            if checked == pinned:
-                return True
-            device = subprocess.run(
-                ["/usr/sbin/diskutil", "info", "-plist", str(_mount(parent))],
-                capture_output=True, timeout=3, check=True)
-            meta = plistlib.loads(device.stdout)
-            if (UUID(meta["VolumeUUID"]) != UUID(identity) or meta.get("Internal") is not False
-                    or meta.get("SolidState") is not True or not meta.get("FileVault")
-                    or info.st_dev != os.stat(meta["MountPoint"]).st_dev):
-                return False
-            checked = pinned
-            return True
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError, plistlib.InvalidFileException):
-            return False
-    return guard
-
-
-def _mount(path):
-    path = path.resolve(strict=True)
-    while not path.is_mount():
-        path = path.parent
-    return path
 
 
 class RecallService:
@@ -54,7 +19,9 @@ class RecallService:
         identity = os.environ.get("HEJO_RECALL_VOLUME_UUID")
         self.enabled = guard is not None or bool(identity)
         self.lock = RLock()
-        self.guard = guard or volume_guard(parent, identity)
+        if guard is None:
+            parent, guard = resolve_volume(parent, identity, os.environ.get("HEJO_RECALL_MOUNT"))
+        self.guard = guard
         self.store = RecallStore(parent / "recall", self.guard)
         self.backups = None
         self.sync = None
