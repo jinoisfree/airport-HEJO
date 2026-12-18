@@ -21,15 +21,19 @@ class SyntheticRecoveryTests(unittest.TestCase):
         self.content = b"synthetic vault fixture"
         self.original.write_bytes(self.content)
         self.key = AESGCM.generate_key(bit_length=256)
-        nonce = os.urandom(12)
-        encrypted = AESGCM(self.key).encrypt(nonce, self.original.read_bytes(), None)
-        self.archive = nonce + encrypted
+        self.employee = b"employee-a"
+        self.archive = self.encrypt_copy(self.employee, self.original.read_bytes())
         self.backup.write_bytes(self.archive)
         self.assertNotIn(self.content, self.backup.read_bytes())
 
+    def encrypt_copy(self, employee, content):
+        nonce = os.urandom(12)
+        return nonce + AESGCM(self.key).encrypt(nonce, content, employee)
+
     def restore_copy(self, key):
         archive = self.backup.read_bytes()
-        data = AESGCM(key).decrypt(archive[:12], archive[12:], None)
+        # 복원 대상 직원은 사본이 제공한 값과 무관하게 결정한다.
+        data = AESGCM(key).decrypt(archive[:12], archive[12:], self.employee)
         # 쓰기가 끝난 뒤에만 공개하고 경합 중 생긴 대상도 덮어쓰지 않는다.
         with tempfile.NamedTemporaryFile(dir=self.copy.parent) as output:
             output.write(data)
@@ -53,6 +57,20 @@ class SyntheticRecoveryTests(unittest.TestCase):
         with self.assertRaises(InvalidTag):
             self.restore_copy(AESGCM.generate_key(bit_length=256))
         self.assertFalse(self.copy.exists())
+
+    def test_reject_swapped_employee_archive_even_with_matching_key(self):
+        # 동일한 임시 키를 사용해 직원 결속만 독립적으로 검증한다.
+        self.archive = self.encrypt_copy(b"employee-b", b"other synthetic fixture")
+        self.backup.write_bytes(self.archive)
+        with self.assertRaises(InvalidTag):
+            self.restore_copy(self.key)
+        self.assertFalse(self.copy.exists())
+
+    def test_existing_destination_is_never_replaced(self):
+        self.copy.write_bytes(b"existing synthetic copy")
+        with self.assertRaises(FileExistsError):
+            self.restore_copy(self.key)
+        self.assertEqual(self.copy.read_bytes(), b"existing synthetic copy")
 
     def test_failed_sync_leaves_no_partial_copy(self):
         with patch.object(os, "fsync", side_effect=OSError("sync failed")):

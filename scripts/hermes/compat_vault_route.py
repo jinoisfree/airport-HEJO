@@ -63,7 +63,9 @@ def _turn(ws, manager, markers):
             seq = [e.get("seq") for e in events]
             ordered = (len(seq) == 2 and all(type(n) is int for n in seq) and cursor < seq[0] < seq[1]
                        and all(e.get("replay_epoch") == epoch for e in events))
-            replay = "matched" if ordered and events == pair else "unbound"
+            # Python의 값 비교에서는 JSON의 true와 1, false와 0이 같아진다.
+            same = json.dumps(events, sort_keys=True) == json.dumps(pair, sort_keys=True)
+            replay = "matched" if ordered and same else "unbound"
     return session, events, generation_bound, submission_bound, replay
 
 

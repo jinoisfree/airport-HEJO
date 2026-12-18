@@ -113,6 +113,19 @@ class VaultRouteTests(unittest.TestCase):
         self.assertEqual(report.count("result=rejected"), 2)
         self.assertNotIn("private-", report)
 
+    def test_replayed_numeric_result_is_not_a_boolean_receipt(self):
+        sockets = {"alpha": stream("first", "onepassword", result={"ok": True}, replay_session="first"),
+                   "beta": stream("second", "bitwarden", result={"ok": False}, replay_session="second")}
+        for ws in sockets.values():
+            frames = list(ws.recv.side_effect)
+            replay = json.loads(frames[-1])
+            result = replay["result"]["events"][1]["payload"]["result"]
+            result["ok"] = int(result["ok"])
+            frames[-1] = json.dumps(replay)
+            ws.recv.side_effect = frames
+        self.assertFalse(route.probe_route(sockets, "canary"))
+        self.assertEqual(self.output.getvalue().count("replay=unbound"), 2)
+
     def test_cancelled_message_cannot_complete_a_request(self):
         self.sockets["alpha"] = stream("first", "onepassword", status="cancelled", result={"ok": True})
         with self.assertRaises(ValueError):

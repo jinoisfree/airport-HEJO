@@ -65,7 +65,7 @@ struct VaultApprovalEntry: View {
 private struct VaultApprovalPanel: View {
     let client: PluginClient
     let head: String
-    let lockChanged: @MainActor (String) -> Void
+    let lockChanged: @MainActor (String, Bool) -> Void
     let openEmployee: @MainActor (String) -> Void
     @Local private var state = VaultApprovalState()
     @Local private var operation: Task<Void, Never>?
@@ -198,6 +198,7 @@ private struct VaultApprovalPanel: View {
 /// 서버 소유자가 터미널에서 시작한 등록 확인만 처리한다. 승인 카드나 모델에 전달하지 않는다.
 private struct VaultRegistrationCheck: View {
     let key: VaultDeviceKey
+    @Local private var replacement = false
     @Local private var challenge = ""
     @Local private var proof: String? = nil
     @Local private var failed = false
@@ -206,7 +207,22 @@ private struct VaultRegistrationCheck: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("등록 확인").bold()
-            Text("서버 소유자 터미널에서 python3 -I scripts/vault/device verify를 실행하고 이 Mac의 지문을 대조하세요. 잠금 요청은 승인되지 않습니다.")
+            Picker("확인할 내용", selection: $replacement) {
+                Text("현재 기기").tag(false)
+                Text("교체 후 확인").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(signing != nil)
+            .onChange(of: replacement) { _, _ in reset() }
+            Text("서버 소유자 터미널에서 다음 명령을 실행하세요.")
+            Text(verbatim: replacement ? "python3 -I scripts/vault/device verify-replacement"
+                                      : "python3 -I scripts/vault/device verify")
+                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            Text(replacement
+                 ? "보관한 이전 지문과 이 Mac의 지문을 차례로 대조하세요. 이전 키가 폐기됐는지와 새 서명이 유효한지는 터미널에서 확인합니다."
+                 : "이 Mac의 지문과 터미널에서 확인할 기기가 일치하는지 대조하세요.")
+            Text("확인만 수행합니다. 기기를 변경하거나 잠금을 승인하거나 금고 자료를 복원하지 않습니다.")
+                .foregroundStyle(.secondary)
             if let proof {
                 Text("이 응답을 같은 터미널에 입력해 확인하세요. 대화에 붙여넣지 마세요.")
                 Text(verbatim: proof).textSelection(.enabled).privacySensitive()

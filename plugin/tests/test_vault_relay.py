@@ -64,6 +64,23 @@ def _register_test_device(home):
     return key, device
 
 
+def _detached_calls(home, profile, session):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    employee = home / "profiles" / profile
+    employee.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/relay/detached.py"
+    result = subprocess.run(
+        [sys.executable, "-IB", str(script)], close_fds=True, check=True, timeout=10,
+        env={"HOME": os.environ["HOME"], "HERMES_HOME": str(employee)},
+        input=json.dumps(session), text=True, stdout=subprocess.PIPE,
+    )
+    return json.loads(result.stdout)
+
+
 @async_test
 async def test_two_staff_decisions_are_bound_to_their_own_session(isolated_home, monkeypatch):
     import base64
@@ -91,6 +108,13 @@ async def test_two_staff_decisions_are_bound_to_their_own_session(isolated_home,
             tools[name] = make_handler(SimpleNamespace(profile_name=name), lambda n=name: n,
                                        runtime.dispatch_vault_request)
         args = {"manager": "bitwarden"}
+        # 서버가 현재 세션을 확인해도 별도 프로세스의 호출 권한까지 입증하지 못한다.
+        assert service.vault_requests._identity("mira", sessions["mira"])
+        for profile in ("mira", "atlas", "mira"):
+            assert _detached_calls(isolated_home, profile, sessions["mira"]) == ['{"ok":false}'] * 3
+        assert await service.vault_requests.handle("login", dict(
+            profile="nova", action="approval.pending", params=dict(device=device))) == {"registered": True, "items": []}
+        pool.call.assert_not_called()
         for name, other in (("mira", "atlas"), ("atlas", "mira")):
             assert tools[name](args, session_id=sessions[other]) == '{"ok":false}'
             assert tools[name](args, session_id=sessions[name]) == '{"ok":true}'

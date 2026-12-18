@@ -33,6 +33,7 @@ test("live approval binds the CDP target, loader and loopback origin", async () 
   assert.equal(await fixtureBridge()(target), true);
   for (const change of [
     {loaderId: undefined}, {targetId: ""}, {tabId: 1},
+    {frameId: 1}, {executionContextId: 7}, {worldName: "page"},
     {origin: "https://example.com", url: "https://example.com/hejo-document-fixture"},
   ]) assert.equal(await fixtureBridge()({...target, ...change}), false);
   for (const change of [
@@ -105,6 +106,7 @@ for (const [reason, mutate] of Object.entries({
   "arbitrary field": (_, input) => frame({...input, value: "other"}),
   "script": (_, input) => frame({...input, target: {...input.target, script: "other"}}),
   "different signed tab": (_, input) => frame({...input, target: {...input.target, tabId: 2}}),
+  "subframe": (_, input) => frame({...input, target: {...input.target, frameId: 1}}),
   "different signed document": (_, input) =>
     frame({...input, target: {...input.target, documentId: "document-99"}}),
 })) {

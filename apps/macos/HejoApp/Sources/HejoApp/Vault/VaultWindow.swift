@@ -6,6 +6,8 @@ import SwiftUI
 final class VaultWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: VaultCoordinator?
+    // 잠금 응답 전에 창을 다시 열더라도 진행 중인 직원 조회를 차단한다.
+    private var headLocks: [String: Int] = [:]
     var hasOpenSheet: Bool { window?.attachedSheet != nil }
 
     override init() {
@@ -38,6 +40,7 @@ final class VaultWindow: NSObject, NSWindowDelegate {
             return
         }
         let model = VaultCoordinator(client: client, head: head)
+        for profile in headLocks.keys { model.headLockChanged(profile, pending: true) }
         if let employee { model.requestSecurity(for: employee) }
         model.onAccessDenied = { [weak self, weak model] in
             guard let model, self?.model === model else { return }
@@ -59,8 +62,10 @@ final class VaultWindow: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func headLockChanged(_ profile: String) {
-        model?.headLockChanged(profile)
+    func headLockChanged(_ profile: String, pending: Bool) {
+        let count = (headLocks[profile] ?? 0) + (pending ? 1 : -1)
+        headLocks[profile] = count > 0 ? count : nil
+        model?.headLockChanged(profile, pending: count > 0)
     }
 
     func close() {
@@ -88,7 +93,7 @@ struct VaultRoot: View {
                     Text("보관함").tag(false)
                     Text("보안과 복구").tag(true)
                 }.pickerStyle(.segmented).labelsHidden()
-                Button { model.profile = nil; model.security = false } label: {
+                Button { model.security = false; model.profile = nil } label: {
                     Label("전체 보기", systemImage: "tray.2")
                 }.padding(.horizontal, 8)
                 Divider()

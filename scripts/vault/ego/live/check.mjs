@@ -15,18 +15,24 @@ const name = "HEJO AC04 " + randomUUID();
 
 export async function check(task, first, selected, mac) {
   // data: URLs have opaque origins. Serve only static, synthetic HTML.
+  let submissions = 0;
   const server = createServer((req, res) => {
+    if (req.method !== "GET" || req.url.startsWith("/submit")) submissions++;
     res.writeHead(req.url === "/hejo-document-fixture" ? 200 : 404, {
       "Content-Type": "text/html", "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'",
     });
-    res.end("<title>HEJO</title><input>");
+    res.end(`<title>HEJO</title><input>
+      <form action="/submit" method="post"><input></form>
+      <iframe srcdoc='<form action="/submit" method="post"><input></form>'></iframe>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {
     const url = "http://127.0.0.1:" + server.address().port + "/hejo-document-fixture";
     await exercise(task, first, selected, mac, url);
+    assert.equal(submissions, 0);
+    console.log("HEJO_FIXTURE_PASS");
   } finally {
     server.close();
     server.closeAllConnections();
@@ -46,14 +52,41 @@ async function exercise(task, first, selected, mac, url) {
   assert.equal(tabs.length, 2);
   for (const tab of tabs) assert.equal(tab.openedBy, "agent");
   await Promise.all([first, selected].map(page => page.goto(url)));
+  // Keep all approval state in a named isolated world in this round only.
+  // Never retry in the default world if the document or its context disappears.
+  const worldName = randomUUID();
+  async function isolated(page, fn, argument = null) {
+    const target = await identity(page);
+    assert.ok(target);
+    const {executionContextId} = await page.cdp("Page.createIsolatedWorld", {
+      frameId: target.targetId, worldName,
+    });
+    assert.ok(Number.isSafeInteger(executionContextId) && executionContextId > 0);
+    const {result, exceptionDetails} = await page.cdp("Runtime.callFunctionOn", {
+      executionContextId, functionDeclaration: fn.toString(),
+      arguments: [{value: argument}], returnByValue: true,
+    });
+    assert.ok(!exceptionDetails);
+    return result.value;
+  }
   async function prepare(page) {
     const target = await identity(page);
     assert.ok(target);
-    const nonce = await page.evaluate(expected => {
+    const nonce = await isolated(page, expected => {
       if (window !== top || location.href !== expected.url || location.origin !== expected.origin) {
         throw Error("unexpected document");
       }
       const field = document.querySelector("input");
+      const child = document.querySelector("iframe").contentDocument;
+      const other = document.querySelector("form input");
+      const nested = child.querySelector("input");
+      let submits = 0;
+      for (const doc of [document, child]) {
+        doc.addEventListener("submit", event => {
+          submits++;
+          event.preventDefault();
+        }, true);
+      }
       const bytes = crypto.getRandomValues(new Uint8Array(16));
       bytes[6] = bytes[6] & 15 | 64;
       bytes[8] = bytes[8] & 63 | 128;
@@ -76,6 +109,10 @@ async function exercise(task, first, selected, mac, url) {
         addEventListener(event, invalidate, {once: true});
       }
       window.navigation.addEventListener("navigate", invalidate, {once: true});
+      window.inspectFixture = () => {
+        if (submits || other.value || nested.value) throw Error("unexpected form activity");
+        return [writes, document.querySelector("input").value];
+      };
       window.deliver = reply => {
         checkRemovals(observer.takeRecords());
         const now = Date.now();
@@ -87,9 +124,8 @@ async function exercise(task, first, selected, mac, url) {
           field.value = "HEJO-FIXTURE";
           writes++;
         }
-        return [writes, document.querySelector("input").value];
+        return window.inspectFixture();
       };
-      window.inspectFixture = () => [writes, document.querySelector("input").value];
       return nonce;
     }, {url, origin});
     return Object.freeze({...target, nonce});
@@ -99,8 +135,8 @@ async function exercise(task, first, selected, mac, url) {
     return current !== null && Object.entries(current).every(([key, value]) => target[key] === value);
   }
   async function deliver(page, reply) {
-    if (!await matches(page, reply)) return page.evaluate(() => window.inspectFixture());
-    return page.evaluate(value => window.deliver(value), reply);
+    if (!await matches(page, reply)) return isolated(page, () => window.inspectFixture());
+    return isolated(page, value => window.deliver(value), reply);
   }
   const blank = [0, ""];
   const other = await prepare(first);
@@ -119,9 +155,27 @@ async function exercise(task, first, selected, mac, url) {
   const sign = fixtureBridge(mac, {receive: async pipe => original = await readFrame(pipe)});
   const reply = await request(initial, sign);
   assert.equal(reply.nonce, initial.nonce);
+  assert.ok(await selected.evaluate(() => {
+    if ("deliver" in window || "inspectFixture" in window) return false;
+    window.interceptions = 0;
+    window.deliver = window.inspectFixture = () => { window.interceptions++; };
+    const field = document.querySelector("input");
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    Object.defineProperty(field, "value", {
+      get: descriptor.get, set() { window.interceptions++; }, configurable: true,
+    });
+    return true;
+  }));
   assert.deepEqual(await deliver(first, reply), blank);
   assert.deepEqual(await deliver(selected, reply), [1, "HEJO-FIXTURE"]);
-  await selected.evaluate(() => { document.querySelector("input").value = ""; });
+  assert.deepEqual(await selected.evaluate(() => {
+    const field = document.querySelector("input");
+    const state = [window.interceptions, field.value, document.querySelector("form input").value,
+      document.querySelector("iframe").contentDocument.querySelector("input").value];
+    delete field.value;
+    field.value = "";
+    return state;
+  }), [0, "HEJO-FIXTURE", "", ""]);
   assert.deepEqual(await deliver(selected, reply), [1, ""]);
   assert.equal(await request(initial, sign), false);
   let injected = false;
@@ -156,14 +210,14 @@ async function exercise(task, first, selected, mac, url) {
   }});
   assert.equal(await request(fresh, moving), false);
   assert.ok(changed && changed.loaderId !== fresh.loaderId);
-  assert.deepEqual(await selected.evaluate(() => window.inspectFixture()), blank);
+  assert.deepEqual(await isolated(selected, () => window.inspectFixture()), blank);
 
   const reinsert = await request(changed, fixtureBridge(mac));
   assert.equal(reinsert.nonce, changed.nonce);
   assert.ok(await selected.evaluate(() => {
     const field = document.querySelector("input");
     field.remove();
-    document.body.append(field);
+    document.body.prepend(field);
     return document.querySelector("input") === field;
   }));
   assert.ok(await matches(selected, reinsert));
@@ -187,7 +241,7 @@ async function exercise(task, first, selected, mac, url) {
   await selected.goto("data:text/html,<title>Away</title>");
   await selected.evaluate(() => history.back());
   await selected.waitForURL(url);
-  if (!await selected.evaluate(() => typeof window.deliver === "function")) {
+  if (!await isolated(selected, () => typeof window.deliver === "function")) {
     assert.notEqual((await prepare(selected)).nonce, before.nonce);
   }
   assert.deepEqual(await deliver(selected, back), blank);
@@ -202,7 +256,6 @@ async function exercise(task, first, selected, mac, url) {
   assert.deepEqual(await deliver(selected, expiring), blank);
   assert.deepEqual(await deliver(first, reply), blank);
   assert.equal((await task.pages()).length, 2);
-  console.log("HEJO_FIXTURE_PASS");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -234,7 +287,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         console.log("HEJO_FIXTURE_FAIL");
       }
     `);
-    const passed = result.includes("HEJO_FIXTURE_PASS");
+    const passed = result.includes("HEJO_FIXTURE_PASS") && !result.includes("HEJO_FIXTURE_FAIL");
     if (!passed && !result.includes("HEJO_FIXTURE_FAIL")) throw Error("Missing Ego verdict");
     const cleanup = round(`
       const task = await useTaskSpace(${JSON.stringify(name)});
@@ -243,7 +296,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     `);
     assert.ok(cleanup.includes("HEJO_FIXTURE_FINISHED"), "Ego cleanup not confirmed");
     assert.ok(passed, "Signed fixture failed");
-    console.log("HEJO selected=1 other=0 reuse=0 replay=0 reload=0 field=0 moving=0 reinsert=0 hash=0 back=0 expired=0 finished");
+    console.log("HEJO selected=1 other=0 subframe=0 submit=0 intercepted=0 reuse=0 replay=0 reload=0 field=0 moving=0 reinsert=0 hash=0 back=0 expired=0 finished");
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

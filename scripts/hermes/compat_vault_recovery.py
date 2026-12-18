@@ -13,8 +13,10 @@ from pathlib import Path
 
 EXPORT = re.compile(r"back[._-]?up|export|snapshot", re.I)
 RESTORE = re.compile(r"restore|recover|import|rollback", re.I)
+PRESERVATION = re.compile(r"(?:preserve|keep|overwrite|replace|delete)[._-]?(?:source|original)"
+                          r"|(?:source|original)[._-]?(?:preserved|unchanged)", re.I)
 RECOVERY = re.compile(rf"{EXPORT.pattern}|{RESTORE.pattern}|archive|migrat|keychain|"
-                      r"master[._-]?key|encryption[._-]?key|key[._-]?status", re.I)
+                      rf"master[._-]?key|encryption[._-]?key|key[._-]?status|{PRESERVATION.pattern}", re.I)
 
 
 def review_status(doc, ledger, plugin_api, *, directions=None):
@@ -47,6 +49,7 @@ def review_status(doc, ledger, plugin_api, *, directions=None):
     pending.extend((m, m["name"]) for m in methods
                    if "vault" in m["name"].lower() or RECOVERY.search(m["name"]))
     seen = set()
+    source_policies = set()
     while pending:
         node, origin = pending.pop()
         vault = "vault" in origin.lower()
@@ -66,13 +69,19 @@ def review_status(doc, ledger, plugin_api, *, directions=None):
             fields.extend(node[key] for key in ("name", "$ref", "const") if isinstance(node.get(key), str))
             fields.extend(value for value in node.get("enum", []) if isinstance(value, str))
             for field in fields:
+                if PRESERVATION.search(field):
+                    source_policies.add(origin)
                 if vault and RECOVERY.search(field):
                     record(field)
                 elif not vault and "vault" in field.lower():
                     record(origin)
+                    record(field)
             pending.extend((child, origin) for child in node.values())
     if directions is not None:
-        for direction, pattern in (("export", EXPORT), ("restore", RESTORE)):
+        if source_policies & candidates:
+            directions.add("source_policy")
+        for direction, pattern in (("export", EXPORT), ("restore", RESTORE),
+                                   ("source_policy", PRESERVATION)):
             if any(pattern.search(name) for name in candidates):
                 directions.add(direction)
     return "review" if candidates else "no_candidate"
@@ -101,6 +110,7 @@ def main(src):
 
     print(f"{result} public schema scan: AC06 recovery blocked ({status}), "
           f"export={clue('export')}, restore={clue('restore')}, "
+          f"source_policy={clue('source_policy')}, source_preservation=unverified, "
           "untested: encrypted backup, key and source preservation, wrong-key rejection, "
           "corruption rejection, separate restored copy")
     return 0 if status == "no_candidate" else 1

@@ -62,6 +62,54 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func consentIsSingleUseAndCannotSurviveContextChanges() async throws {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.profile = "atlas"
+        #expect(model.requestList(for: "nova") == nil)
+        let first = try #require(model.requestList(for: "atlas"))
+        model.profile = nil
+        model.profile = "atlas"
+        #expect(!model.confirmList(first))
+        let second = try #require(model.requestList(for: "atlas"))
+        model.security = true
+        #expect(!model.confirmList(second))
+        let third = try #require(model.requestList(for: "atlas"))
+        model.headLockChanged("atlas", pending: true)
+        #expect(!model.confirmList(third))
+        #expect(model.requestList(for: "atlas") == nil)
+        #expect(!model.beginSecurityChange("atlas"))
+        model.headLockChanged("other")
+        #expect(model.requestList(for: "atlas") == nil)
+        model.headLockChanged("atlas", pending: false)
+        let cancelled = try #require(model.requestList(for: "atlas"))
+        model.dismissList(cancelled)
+        #expect(!model.confirmList(cancelled))
+        let beforeLock = try #require(model.requestList(for: "atlas"))
+        #expect(model.confirmList(beforeLock))
+        model.headLockChanged("atlas")
+        await Task.yield()
+        let final = try #require(model.requestList(for: "atlas"))
+        #expect(await server.actions.isEmpty)
+        #expect(model.confirmList(final))
+        #expect(!model.confirmList(final))
+        for _ in 0..<200 where !model.loading.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await server.actions == ["prepare", "list"])
+        #expect(model.items["atlas"] != nil)
+        model.profile = "nova"
+        model.profile = "atlas"
+        #expect(model.items["atlas"] == nil)
+        model.security = false
+        let library = try #require(model.requestList(for: "atlas"))
+        #expect(model.confirmList(library))
+        for _ in 0..<200 where !model.loading.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        model.profile = nil
+        #expect(model.items["atlas"] != nil)
+    }
+
     @Test func failedListClearsPreviousCountsWithoutRetrying() async {
         let server = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

@@ -101,8 +101,8 @@ final class TerminalModel {
         vaultWindow.show(client: pluginClient, head: head, employee: profile)
     }
 
-    func headVaultLockChanged(_ profile: String) {
-        vaultWindow.headLockChanged(profile)
+    func headVaultLockChanged(_ profile: String, pending: Bool) {
+        vaultWindow.headLockChanged(profile, pending: pending)
     }
     // MARK: 화면이 읽는 상태
 

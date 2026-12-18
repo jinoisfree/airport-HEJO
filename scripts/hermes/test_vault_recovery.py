@@ -79,6 +79,16 @@ class VaultRecoveryTests(unittest.TestCase):
         self.schemas["Action"] = {"const": "restore"}
         self.assertEqual(self.status(), "review")
 
+    def test_source_policy_is_only_a_clue_even_for_destructive_options(self):
+        fields = self.schemas["RollbackRestoreParams"]["properties"]
+        fields["overwrite_source"] = {}
+        self.assertEqual(self.status(), "no_candidate")
+        fields["include_vault"] = {}
+        directions = set()
+        self.assertEqual(probe.review_status(self.doc, self.rows, self.plugin,
+                                             directions=directions), "review")
+        self.assertEqual(directions, {"restore", "source_policy"})
+
     def test_general_restore_explicitly_targeting_vault_needs_review(self):
         self.schemas["RollbackRestoreParams"]["properties"]["scope"] = {
             "enum": ["session", "vault"],
@@ -114,6 +124,7 @@ class VaultRecoveryTests(unittest.TestCase):
                 self.assertIn("recovery blocked", out.getvalue())
                 clue = "candidate" if candidate else "no_candidate"
                 self.assertIn(f"export={clue}, restore={clue}", out.getvalue())
+                self.assertIn("source_policy=no_candidate, source_preservation=unverified", out.getvalue())
                 self.assertIn("wrong-key rejection", out.getvalue())
                 self.assertNotIn("synthetic", out.getvalue())
                 self.assertEqual(set(Path(home).rglob("*")), {original, registry.parent, registry})

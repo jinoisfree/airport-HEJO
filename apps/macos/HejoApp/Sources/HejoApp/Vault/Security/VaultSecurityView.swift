@@ -40,7 +40,7 @@ enum VaultManager: String, CaseIterable {
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
         case .locked: "이 직원의 \(title) 로그인 상태를 서버에서 확인한 뒤 잠금을 해제하세요."
-        case .unlocked: "계정 인증 여부는 서버에서 별도로 확인하세요. 보관함에서 조회에 동의하면 읽기 전용 항목을 요청합니다."
+        case .unlocked: "목록 조회에 동의하면 이 관리자의 항목을 읽기 전용으로 요청합니다."
         }
     }
 
@@ -130,10 +130,18 @@ final class VaultSecurityState {
         return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(manager.status(in: sources).rawValue)"
     }
 
+    func employeeListSummary(model: VaultCoordinator, profile: String) -> String? {
+        guard current(model, profile: profile) else { return nil }
+        if model.loading.contains(profile) { return "\(profile) · 목록 조회 중" }
+        if let error = model.errors[profile] { return "\(profile) · 목록 조회 실패 · \(error)" }
+        guard let items = model.items[profile] else { return "\(profile) · 목록 미조회" }
+        return items.isEmpty ? "\(profile) · 빈 목록 응답 (0건)" : "\(profile) · 목록 수신 \(items.count)건"
+    }
+
     func listSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
         guard current(model, profile: profile), manager.status(in: sources) == .unlocked else { return nil }
         if model.errors[profile] != nil {
-            return "최근 목록 조회 실패 · 계정과 세션 만료 여부를 서버에서 확인하세요."
+            return "직원 목록 조회 실패 · 이 관리자의 조회 결과를 확인할 수 없습니다."
         }
         guard let count = model.returnedCount(for: manager, profile: profile) else { return nil }
         if count == 0 {
@@ -270,6 +278,22 @@ private struct SecurityPanel: View {
                 if let message = state.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
+                if let summary = state.employeeListSummary(model: model, profile: profile) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(summary).privacySensitive()
+                            Spacer()
+                            if model.loading.contains(profile) {
+                                ProgressView().controlSize(.small)
+                                Button("조회 취소") { model.cancel(profile) }
+                            } else {
+                                VaultListConsentButton(model: model, profile: profile)
+                            }
+                        }
+                        Text("로컬과 활성 관리자 항목을 함께 조회합니다. 목록 응답만으로는 관리자별 계정 인증을 확인할 수 없습니다.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 GroupBox {
                     VStack(spacing: 14) {
                         managerRow(.onepassword)
@@ -282,7 +306,8 @@ private struct SecurityPanel: View {
                 Label("보안 및 복구", systemImage: "lock.shield").font(.headline)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("서버에서 키체인 잠금과 원래 키를 확인하세요. 키를 찾지 못하면 초기화하지 말고 기존 백업이나 관리자의 복구 절차를 확인하세요.")
-                    Text("‘출처 다시 확인’은 관리자 상태만 조회합니다. 키 유실이나 복원 성공 여부는 확인할 수 없습니다. 항목을 다시 조회하려면 보관함에서 별도로 동의하세요.")
+                    Text("승인 기기 교체는 헤드 대화에서 확인하세요. 기기를 교체해도 금고 자료는 복원되지 않습니다.")
+                    Text("Hermes 금고 전용 복원은 지원하지 않습니다. ‘출처 다시 확인’은 관리자 상태만 조회합니다.")
                         .foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -293,6 +318,7 @@ private struct SecurityPanel: View {
         .task { await state.run(model, profile: profile) }
         .onDisappear {
             request?.cancel()
+            model.cancel(profile)
             confirmation = nil
             state.discard()
         }
