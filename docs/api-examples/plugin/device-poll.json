@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/device",
+  "request": {
+    "headers": {"Accept":"application/json","Cookie":"hermes_session_at=tok_example_1","Content-Type":"application/json"},
+    "body": {"action":"poll","channel":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","profiles":["atlas"],"workspace":"auto"}
+  },
+  "status": 200,
+  "response_headers": {"Cache-Control":"no-store"},
+  "response": {"request":null,"active_ids":[]}
+}

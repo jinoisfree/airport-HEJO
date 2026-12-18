@@ -107,6 +107,8 @@
 
 ### 1.5 세션·턴·스트림·허락·질문 (소스·실행, `hermes-gateway-v1`)
 
+기기 작업 대기는 해당 전달의 중단·종료에 종속된다(6절). 공유 연결에는 device를 선언하지 않는다.
+
 근거: `apps/docs/content/en/developer-guide/programmatic-integration.md`, `apps/docs/content/en/developer-guide/gateway-internals.md` "`hermes gateway attach`", `apps/shared/src/gateway-contract.openrpc.json`, `gateway/session_*.py`, `tui_gateway/contracts/canonical*.py`.
 
 - **연결:** 프로필마다 그 프로필의 `HERMES_HOME`으로 `hermes gateway attach --json`을 실행한다(`--start`·`--recover`는 쓰지 않는다: macOS에서 서비스 관리자를 부를 수 있다). 성공(종료 0)이면 한 줄 JSON `{state, endpoint{profile_id, instance_id, capabilities, code_sha, …}, url: "ws://127.0.0.1:<port>/api/ws", protocol: "hermes-gateway-v1", protocols: ["hermes-gateway-v1", "hermes-gateway-ticket.<티켓>"], ticket}`이다. 실패면 `url`·`ticket`이 없고 `message`가 있으며 종료 코드는 0이 아니다. 클라이언트는 `url`에 `protocols`를 하위 프로토콜로, `Origin` 헤더 없이 붙고 서버가 `hermes-gateway-v1`을 골랐는지 확인한다. 티켓은 30초 1회용이므로 연결·재연결마다 새로 받는다. **티켓·URL·attach 출력은 로그에 남기지 않는다.** 한 게이트웨이(기본 멀티플렉서)가 프로필 전부를 서비스할 수 있고, 티켓은 그 프로필에 묶인다.
@@ -138,6 +140,8 @@
 
 ### 1.7 기준 버전과 호환 확인
 
+기기 도구는 1.9.1의 선택 표면이다. 등록·호출 문맥·동일 런타임 중계 중 하나라도 미지원이면 기기 작업만 거부한다.
+
 - **선언 파일** `plugin/hejo_app/hermes_surface.json`이 플러그인이 기대는 표면의 원본이다: 기준 버전(`hermes_min`), 공개 import 목록, 게이트웨이 프로토콜·필수 기능·메서드(필수·선택), CLI. 소비자는 셋이다: 플러그인 경계 시험(실제 import가 목록 안에 있는지), 실행 중 호환 확인(`runtime.describe`·공개 import와 대조), 업데이트 전 검사기 `scripts/hermes/check-compat.sh`(후보 Hermes의 `plugin_api.json`·OpenRPC 명세·메서드 장부와 대조하고 실제 시험을 돈다).
 - **실행 중 확인:** 플러그인 시작 때(필수 공개 import)와 각 프로필의 첫 연결 때(`runtime.describe`의 필수 기능) 확인한다. 결과는 `GET /health`의 `hermes`(6절)다. 필수 표면이 빠지면 세션 경로는 `HermesUnavailable`(사유 `hermes_incompatible`)로 즉시 실패하고 전달은 `failed`(`hermes_unavailable`)다. 선택 표면의 `-32601`은 호환 실패가 아니라 그 기능만의 "지원 안 함"이다.
 - 이 계약의 HEJO는 Hermes `v1.0.2` 이상에서만 동작한다. Hermes를 올리기 전에는 `bash scripts/hermes/check-compat.sh --hermes-ref <정식 태그>`로 확인한다(절차는 `scripts/hermes/README.md`).
@@ -165,6 +169,8 @@
 - **카드 보드 필드는 team-kit `conduit_chat.customer_card`가 만드는 것을 읽은 부분집합이다(소스).** 5절 `CustomerCard`. `conduit_show` 도구 자체와 Conduit 카드 스키마 전체는 읽기 허용 범위 밖이라 읽지 않았다. 그래서 계약은 모르는 `type`·`kind`·`role`·`tone`·키를 무시하고 그릴 수 없으면 `markdown`으로 대신 보이게 한다.
 
 ### 1.9.1 개발실 선택 표면
+
+**기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
 
 공개 PluginContext.register_tool로 hejo_studio 도구 하나를 등록한다. list, read_skill, invoke는 핸들러의 session_id 문맥과 profile_name, 홈, 활성 전달을 대조한 뒤 현재 부여 버전을 읽는다. 호출 인자에 프로필이나 세션을 받지 않는다. 신원 확인 실패 시 거부하며 미지원 시 기존 기능은 유지한다.
 
@@ -492,6 +498,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
+| `/device` | POST | 기기 작업 교환 | `plugin/device-poll.json` | `plugin/device-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
 | `/settings` | PUT | 앱 공통 설정 부분 저장 `{workspace_root?, format_guide?}`(하나 이상) → 둘 다 든 같은 모양(홈 아래 폴더, 없으면 만듦) | `plugin/workspace-settings-put-ok.json`, `plugin/workspace-settings-put-format-guide.json` | `plugin/workspace-settings-put-invalid.json`, `plugin/workspace-settings-put-format-guide-invalid.json` |
@@ -619,6 +626,12 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `{ "items": [...], "page": {"limit": int, "before": cursor | null, "after": cursor | null, "bytes_capped": bool} }`. 주제 목록은 `counts: {all, active, done}`가 더해진다.
 
 ## 6. 경로별 규칙
+
+**기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
+
+- poll은 action, channel, profiles(허용한 직원 문자열 배열), workspace(auto, isolated, desktop)를 보낸다. 빈 목록은 철회다. 응답은 request가 null이거나 {id,profile,topic_id,delivery_id,op,payload,expires_at,location}인 객체다. id는 재사용하지 않는 실행 ID, expires_at은 Unix 초, location은 local, desktop, isolated 중 하나다. 서버 우선이며 기기 전용 대상은 다른 기기에 보내지 않는다. 독립 환경 미지원 시 전환하지 않는다. 실제 화면은 별도 허락이 필요하다.
+- result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
+- 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
 
 **헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제에서 헤드가 수행 중인 전달(`running`)에 한해 해당 작업 전용 EGO Lite 탭의 최신 화면을 요청마다 읽는다. 주제·전달·전용 탭이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 헤드가 수행 중인 전달이 아니거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
 
@@ -1063,6 +1076,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 ## 10. 저장 관계
 
+기기 채널·요청·응답은 기존 전달과 주제 세션 관계를 읽어 검증하며 메모리에만 둔다. DB에 채널·허락·프레임을 기록하지 않는다. 재시작 시 이전 세대는 무효다.
+
 클로드 기억 설정은 `meta.head_claude_memory`에 JSON `{revision, folders: [{path, enabled}]}`으로 둔다. 새 표 없이 클로드 기억 내용은 메모리에서만 캐시하며 DB와 디스크에 복사하지 않는다.
 
 직원 사진은 시작 시 스키마 3에 `CREATE TABLE IF NOT EXISTS`로 추가하는 `agent_photos` 표에 둔다. `profile`과 접근값의 SHA-256 해시 `access_hash`가 복합 기본 키이고 `sealed`에 암호화된 바이트만 저장한다. 같은 키의 사진만 원자 교체·삭제하며 기기 목록은 제공하지 않는다. 스키마 번호와 기존 행은 유지한다. 열쇠를 잃으면 재등록하며 이전 암호문은 남는다.
@@ -1433,6 +1448,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/deliveries-retry-not-retryable.json` | http | false | 실패하지 않은 전달(409) |
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
 | `plugin/browser-preview-empty.json` | http | false | 브라우저 미리보기 화면 없음 |
+| `plugin/device-poll.json` | http | false | 기기 작업 대기 |
+| `plugin/device-invalid.json` | http | false | 기기 채널 누락 |
 | `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
