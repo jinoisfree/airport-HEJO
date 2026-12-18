@@ -143,6 +143,8 @@ final class TerminalModel {
     @ObservationIgnored var beltUsage: any BeltUsageProviding = NoBeltUsage()
     /// 직원 사진(지금 연결의 서버에서만 읽고 메모리에만 둔다). 화면은 환경으로 받는다.
     @ObservationIgnored let avatars = AgentAvatarStore()
+    /// 말풍선의 보낸 사진(지금 연결의 서버에서만 읽고 줄인 그림을 메모리에만 둔다). 연결이 바뀌면 모두 버린다.
+    @ObservationIgnored let attachmentPhotos = AttachmentPhotoStore()
     private(set) var composer = ComposerState()
     /// 작업(전송·응답·생성) 실패 안내. 다음 작업을 시작하면 지운다.
     private(set) var notice: String?
@@ -498,6 +500,7 @@ final class TerminalModel {
         stopSession()
         self.clients = clients
         avatars.connect(clients.plugin)
+        attachmentPhotos.connect(clients.plugin)
         notice = nil
         let loader = PageLoader.projects(client: clients.plugin)
         projectsLoader = loader
@@ -530,6 +533,7 @@ final class TerminalModel {
         vaultWindow.close()
         clients = nil
         avatars.reset()
+        attachmentPhotos.reset()
         projectsLoader = nil
         topicsLoader = nil
         messagesLoader = nil

@@ -348,7 +348,7 @@ struct MessageRow: View {
                 MessageBodyText(
                     source: message.text, isStreaming: false, scheme: palette.isDark ? nil : .dark, members: members, model: model)
                 if let attachments = message.attachments, !attachments.isEmpty {
-                    MessageAttachmentsView(attachments: attachments)
+                    MessageAttachmentsView(attachments: attachments, topicID: message.topicID, photos: model.attachmentPhotos)
                 }
             }
                 .foregroundStyle(palette.userBubbleInk)

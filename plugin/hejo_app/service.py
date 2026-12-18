@@ -1118,6 +1118,21 @@ class Service:
         attachments_mod.sweep(self.store)
         return attachments_mod.save(self.store, topic_id, name, mime, data, _attachment_kind(mime))
 
+    async def read_attachment_image(self, topic_id: str, attachment_id: str) -> dict[str, Any]:
+        """`GET /topics/{topic_id}/attachments/{attachment_id}`: 같은 주제의 보관 중인 사진 첨부 바이트(읽기 전용, 보관된 주제도).
+        정리(`sweep`)를 부르지 않고 DB·파일·이벤트를 바꾸지 않는다. 바이트·경로·id는 로그에 남기지 않는다."""
+        self._topic_row(topic_id)
+        row = attachments_mod.find_live(self.store, topic_id, attachment_id)
+        if row is None:
+            raise errors.attachment_not_found(attachment_id)
+        if row["kind"] != "image":
+            raise errors.invalid_request("사진이 아닌 첨부는 읽을 수 없습니다.", "attachment_id")
+        data = await asyncio.to_thread(attachments_mod.read_bytes, self.store, row["id"], int(row["size"]))
+        if data is None:
+            raise errors.attachment_not_found(attachment_id)
+        return {"id": row["id"], "name": row["name"], "mime": row["mime"], "size": len(data),
+                "data_base64": base64.b64encode(data).decode("ascii")}
+
     async def interrupt(self, topic_id: str, body: Any) -> dict[str, Any]:
         self._topic_row(topic_id)
         body = {} if body is None else _require_object(body)

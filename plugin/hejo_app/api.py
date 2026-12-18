@@ -32,7 +32,7 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
-                                          discover_claude_memory, list_claude_items, get_claude_item)
+                                          discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
             try:
                 response = await original(request)
             except errors.ApiError as exc:
@@ -280,6 +280,13 @@ async def browser_preview(request: Request) -> Response:
 @router.post("/topics/{topic_id}/attachments", include_in_schema=False)
 async def upload_attachment(request: Request) -> Response:
     return _ok(_svc().upload_attachment(_p(request, "topic_id"), await _body(request)), 201)
+
+
+@router.get("/topics/{topic_id}/attachments/{attachment_id}", include_in_schema=False)
+async def read_attachment_image(request: Request) -> Response:
+    if request.query_params:
+        raise errors.invalid_request("보낸 사진 읽기는 쿼리를 받지 않습니다.", "query")
+    return _ok(await _svc().read_attachment_image(_p(request, "topic_id"), _p(request, "attachment_id")))
 
 
 @router.post("/topics/{topic_id}/interrupt", include_in_schema=False)

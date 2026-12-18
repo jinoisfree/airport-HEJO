@@ -1,0 +1,18 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/attachments/att_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "att_example_1",
+    "name": "screenshot.png",
+    "mime": "image/png",
+    "size": 8,
+    "data_base64": "iVBORw0KGgo="
+  }
+}

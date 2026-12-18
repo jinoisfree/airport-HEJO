@@ -1,24 +1,123 @@
 import HejoCore
 import SwiftUI
 
+/// 사용자 말풍선의 첨부. 사진(`kind: image`)은 축소본 타일로, 파일은 이름 칩으로 그린다.
+/// 사진은 `AttachmentPhotoStore`가 처음 보일 때 한 번 읽어 메모리에만 둔다.
 struct MessageAttachmentsView: View {
     let attachments: [Attachment]
+    let topicID: String
+    let photos: AttachmentPhotoStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(attachments) { attachment in
-                let isImage = attachment.kind == .image
-                HStack(spacing: 6) {
-                    Image(systemName: isImage ? "photo" : "doc")
-                    Text(verbatim: attachment.name).lineLimit(1).truncationMode(.middle)
+                if attachment.kind == .image {
+                    MessagePhotoTile(
+                        attachment: attachment,
+                        key: AttachmentPhotoStore.Key(topicID: topicID, attachmentID: attachment.id),
+                        photos: photos)
+                } else {
+                    MessageFileChip(attachment: attachment)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                .help(attachment.name)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(isImage ? "첨부 이미지" : "첨부 파일") \(attachment.name)")
             }
         }
+    }
+}
+
+/// 파일 첨부 칩(아이콘과 이름).
+struct MessageFileChip: View {
+    let attachment: Attachment
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "doc")
+            Text(verbatim: attachment.name).lineLimit(1).truncationMode(.middle)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+        .help(attachment.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("첨부 파일 \(attachment.name)")
+    }
+}
+
+/// 보낸 사진 축소본 타일. 누르면 저장소의 확대 상태를 그 사진으로 바꾸고, 팝오버가 그 상태에 묶여 크게 보인다.
+struct MessagePhotoTile: View {
+    static let identifier = "chat.attachment.photo"
+    static let failedText = "사진을 불러오지 못했어요"
+    static let tileMaxSize = CGSize(width: 220, height: 160)
+    static let enlargedMaxSide: CGFloat = 640
+
+    let attachment: Attachment
+    let key: AttachmentPhotoStore.Key
+    let photos: AttachmentPhotoStore
+
+    var body: some View {
+        let state = photos.state(for: key)
+        Button { Self.tap(photos, key) } label: {
+            tile(state)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        .help(attachment.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.label(name: attachment.name, failed: state == .failed))
+        .accessibilityIdentifier(Self.identifier)
+        .accessibilityAddTraits(.isButton)
+        .task(id: photos.loadID(for: key)) { await photos.load(key) }
+        .popover(isPresented: Self.presentation(photos, key)) {
+            if let image = photos.image(for: key) {
+                let size = Self.fit(image, max: CGSize(width: Self.enlargedMaxSide, height: Self.enlargedMaxSide))
+                Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                    .frame(width: size.width, height: size.height)
+                    .padding(8)
+                    .accessibilityLabel("보낸 사진 \(attachment.name)")
+            }
+        }
+    }
+
+    @ViewBuilder private func tile(_ state: AttachmentPhotoStore.State) -> some View {
+        switch state {
+        case .loaded(let image):
+            let size = Self.fit(image, max: Self.tileMaxSize)
+            Image(decorative: image, scale: 1).resizable().interpolation(.high)
+                .frame(width: size.width, height: size.height)
+        case .loading, .failed:
+            let failed = state == .failed
+            VStack(spacing: 4) {
+                Image(systemName: failed ? "exclamationmark.triangle" : "photo")
+                Text(verbatim: failed ? Self.failedText : attachment.name)
+                    .font(.caption2).lineLimit(1).truncationMode(.middle)
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 160, height: 100)
+            .background(.primary.opacity(0.1))
+        }
+    }
+
+    /// 타일을 누른 동작: 그림이 있으면 저장소의 확대 상태를 이 사진으로 바꾸고, 잠시 실패한 사진이면 다시 읽게 한다.
+    static func tap(_ photos: AttachmentPhotoStore, _ key: AttachmentPhotoStore.Key) {
+        if photos.image(for: key) != nil { photos.enlarge(key) } else { photos.retry(key) }
+    }
+
+    /// 팝오버 표시 여부. `photos.enlarged == key`에 묶이고, 닫히면 확대 상태를 지운다.
+    static func presentation(_ photos: AttachmentPhotoStore, _ key: AttachmentPhotoStore.Key) -> Binding<Bool> {
+        Binding(
+            get: { photos.enlarged == key },
+            set: { shown in if !shown, photos.enlarged == key { photos.dismiss() } })
+    }
+
+    static func label(name: String, failed: Bool) -> String {
+        failed ? "보낸 사진 \(name), \(failedText)" : "보낸 사진 \(name)"
+    }
+
+    /// 그림 비율을 지키며 `max` 안에 들어가는 크기(작은 그림은 키우지 않는다, 1포인트 = 1화소 기준).
+    static func fit(_ image: CGImage, max: CGSize) -> CGSize {
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        guard width > 0, height > 0 else { return .zero }
+        let scale = min(max.width / width, max.height / height, 1)
+        return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
     }
 }
