@@ -36,6 +36,7 @@ struct RecallMailCandidate: Sendable {
     let digest: SHA256.Digest
     let sent: Date
     let received: Date
+    var digestHex: String { digest.map { String(format: "%02x", $0) }.joined() }
 
     init?(account: String, sender: String, subject: String, messageID: String, sent: Date, received: Date) {
         let parts = sender.split(separator: "@", omittingEmptySubsequences: false)
@@ -66,9 +67,10 @@ struct RecallMailWatch {
         let cutoff = now.addingTimeInterval(-RecallMailCandidate.lifetime)
         if let latest, latest.sent <= cutoff { self.latest = nil }
         var notice: RecallMailCandidate.Kind?
-        for item in candidates.sorted(by: { $0.received < $1.received }) {
+        for item in candidates.sorted(by: { $0.sent < $1.sent }) {
             guard item.account == account, item.received >= since, item.received <= now,
                   item.sent <= item.received, item.sent > cutoff,
+                  latest.map({ item.sent >= $0.sent }) ?? true,
                   seen.insert(item.digest).inserted else { continue }
             latest = item
             notice = item.kind

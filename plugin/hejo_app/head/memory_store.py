@@ -1073,6 +1073,41 @@ class RecallStore:
             key = db.execute("SELECT secret FROM settings").fetchone()[0]
             return hmac.digest(key, b"snapshot-v1" + data, "sha256") + data
 
+    def mail_signal(self) -> tuple[dict, dict] | None:
+        """같은 볼륨의 앱이 남긴 짧은 후보 신호만 읽는다. 메일·링크·명령은 받지 않는다."""
+        def unique(pairs):
+            result = dict(pairs)
+            if len(result) != len(pairs):
+                raise ValueError
+            return result
+
+        def read(directory, name):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 2048):
+                    raise ValueError
+                return json.loads(stream.read(2049).decode(), object_pairs_hook=unique)
+
+        self._check()
+        try:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(directory)
+                if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    return None
+                lease = read(directory, "cron-request.json")
+                event = read(directory, "mail-event.json")
+                if lease != read(directory, "cron-request.json"):
+                    return None
+                self._check()
+                return lease, event
+            finally:
+                os.close(directory)
+        except (OSError, ValueError, RecursionError):
+            return None
+
     def verify_snapshot(self, payload: bytes) -> bool:
         with self._transaction() as db:
             key = db.execute("SELECT secret FROM settings").fetchone()[0]

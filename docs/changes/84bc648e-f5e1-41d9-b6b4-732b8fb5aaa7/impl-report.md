@@ -34,3 +34,18 @@
 | `bash -n scripts/package/build-app.sh` | 0 | 포장 스크립트 문법 검사 |
 
 동시 실행 중 개발실 프로세스 수명 시험과 임시 Git 저장소 파일 추가 시험이 각각 실패했다. 코드 수정 없이 두 묶음을 따로 실행해 통과했다. 실패 원인은 확정하지 않았다. 통합 시험은 합성 자료만 사용했으며 설치나 운영 환경 검증 결과를 의미하지 않는다.
+
+## 2차 내보내기 메일 확인
+
+[예약 확인 계획](automation-plan.md)에 따라 예약 설치·해제 도구, 승인 기간과 중복 확인, Mail 감지 방식 선택, 헤드 전용 상태 조회를 연결했다. 기본값은 꺼짐이다. Hermes Cron은 10분마다 모델 없이 확인 신호만 보낸다. 서버 Mac에서 실행 중인 HEJO가 권한을 다시 확인하고 Mail에서 진행 또는 준비 안내를 찾는다. 헤드에게 상태를 질문하면 답변에 모델을 사용할 수 있다.
+
+Ego Lite 수신 경로는 합성 시험으로 검증했다. 운영 자동 다운로드는 비활성 상태다. 발신 인증과 요청 대응, 자동 접근 허용 범위, SSD 임시 저장과 이동 경로 제한을 확인하기 전에는 사용자가 직접 내려받아 ‘새 내보내기 선택’으로 넘긴다. 예약 설치, 실제 메일·브라우저 접근, 개인 자료 연결은 수행하지 않았다.
+
+| 자체 검사 | 종료 | 결과 |
+|---|---|---|
+| `python3 -I scripts/hermes/test_recall_cron.py` | 0 | 4건 통과 |
+| `swift test --package-path apps/macos/HejoApp --no-parallel` | 0 | 1,640건 통과, 알려진 문제 2건 |
+| `swift test --package-path apps/macos/HejoCore` | 0 | 298건 통과 |
+| 플러그인 `.venv/bin/python -m pytest -q --tb=short` | 0 | 3,094건 통과, 7건 건너뜀, 시험 클라이언트 의존성 경고 1건 |
+| `python3 -I scripts/check-examples.py` | 0 | 354건 확인 |
+| `bash scripts/check-private.sh --self-test` | 0 | 자체 시험 통과 |

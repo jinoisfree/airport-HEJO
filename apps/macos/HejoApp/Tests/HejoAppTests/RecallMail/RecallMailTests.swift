@@ -42,6 +42,15 @@ struct RecallMailTests {
         #expect(later.update([valid], now: now.addingTimeInterval(2)) == nil)
     }
 
+    @Test func delayedCandidateCannotReplaceNewerNotice() throws {
+        var watch = RecallMailWatch(account: "allowed", since: now)
+        let newer = try #require(candidate("Your Claude data export is ready"))
+        let delayed = try #require(candidate("Your Claude data export has started", id: "B", age: 10))
+        #expect(watch.update([newer], now: now) == .ready)
+        #expect(watch.update([delayed], now: now) == nil)
+        #expect(watch.latest?.digestHex == "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd")
+    }
+
     @Test func mailboxSelection() {
         #expect(RecallMailReader.mailboxLiteral("서비스 소식") == "\"서비스 소식\"")
         #expect(RecallMailReader.mailboxLiteral("INBOX\"\nend tell") == nil)
@@ -67,6 +76,38 @@ struct RecallMailTests {
         func requestAuthorization() async -> NotificationAuthorization { .authorized }
         func post(_ notice: SystemNotice) async { messages.append(notice.body) }
         func openSystemSettings() {}
+    }
+
+    @MainActor @Test func scheduledPulseAndModeChange() async throws {
+        for due in [false, true] {
+            let notices = Notices()
+            let monitor = RecallMailMonitor(center: NotificationCenter(), reader: Reader(), notifications: notices)
+            defer { monitor.stop() }
+            monitor.load()
+            await monitor.operation?.value
+            monitor.selected = "A"
+            monitor.mailbox = "서비스 소식"
+            var pulses = 0
+            var events: [String] = []
+            monitor.start(cronPulse: { pulses += 1; return due }) { kind, digest, sent in
+                #expect(digest.count == 64 && digest == digest.lowercased())
+                #expect(sent <= Date())
+                events.append(kind)
+            }
+            monitor.start()
+            let pending = try #require(monitor.operation)
+            for _ in 0..<100 where pulses == 0 || (due && notices.messages.isEmpty) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(pulses == 1)
+            #expect(events == (due ? ["ready"] : []))
+            #expect(notices.messages.count == (due ? 1 : 0))
+            monitor.checkMode(scheduled: true)
+            #expect(!pending.isCancelled)
+            monitor.checkMode(scheduled: false)
+            await pending.value
+            #expect(pending.isCancelled && monitor.operation == nil)
+        }
     }
 
     @MainActor @Test func revokeWhileHidden() async throws {

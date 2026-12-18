@@ -146,15 +146,18 @@ class Recall:
             except Exception:  # 외부 기억 고장으로 기존 블록을 잃거나 개인 내용을 로그에 남기지 않는다.
                 extra_index, snapshot = "", None
         conversations = []
+        export_notice = ""
         if self._external is not None and user_text.strip() and len(user_text) <= 512:
             try:
-                conversations = self._external.head_search(flags, user_text, count)
+                export_notice = self._external.export_notice(flags, user_text)
+                if not export_notice:
+                    conversations = self._external.head_search(flags, user_text, count)
             except (ValueError, OSError, ApiError):
                 # 승인 철회나 저장소 이탈 시 이번 참고에서 제외한다. 이전 결과는 재사용하지 않는다.
                 conversations = []
         extra_recall, extra_ids = self._claude_recall(flags, folders, conversations)
         intro = GUIDE_TEXT + (CLAUDE_GUIDE if enabled else "") if guide else ""
-        parts = (intro, index, extra_index, recall, extra_recall)
+        parts = (intro, index, extra_index, recall, export_notice, extra_recall)
         full = bool(index or extra_index) and flags.index_sent_at is None
         return RecallPlan("\n\n".join(filter(None, parts)), guide, full, ids, extra_ids, revision, snapshot)
 

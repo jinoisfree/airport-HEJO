@@ -8,6 +8,8 @@ from uuid import UUID
 from .. import errors
 from ..clock import format_ts
 from .memory_store import RecallStore
+from .recall_export_flow import export_state
+from .recall_notice import notice
 from .recall_import import export_items, parse_import
 from .recall_models import validate
 from .search import tokenize
@@ -153,6 +155,24 @@ class RecallService:
             return []
         owner = self._owner(flags)
         return self.store.authorized(owner) if owner else []
+
+    def export_notice(self, flags, query):
+        """메일 후보는 상태 질문에만 쓴다. 예약 파일로 도구나 다운로드를 실행하지 않는다."""
+        if not self.enabled or not notice("started", query):
+            return ""
+        with self.lock:
+            owner = self._owner(flags)
+            if not owner:
+                return ""
+            signal = self.store.mail_signal()
+            if signal is None:
+                return ""
+            state = export_state(*signal, self.status(), int(self.clock.now().timestamp()))
+            message = notice(state, query)
+            if message and self._owner(flags) == owner:
+                self.mem.protect_session(flags)
+                return message
+            return ""
 
     def head_search(self, flags, query, limit):
         if not self.enabled or not query.strip() or not 1 <= limit <= 100:
