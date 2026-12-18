@@ -11,6 +11,7 @@ import re
 import secrets
 import stat
 import tempfile
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -136,8 +137,8 @@ class VaultDevices:
         finally:
             os.close(fd)
 
-    def verify(self, device: str, payload: bytes, signature: str) -> bool:
-        key = self._lookup(device)
+    @staticmethod
+    def _verify(key: ec.EllipticCurvePublicKey | None, payload: bytes, signature: str) -> bool:
         if key is None:
             return False
         try:
@@ -145,6 +146,32 @@ class VaultDevices:
         except (ValueError, InvalidSignature):
             return False
         return True
+
+    def verify(self, device: str, payload: bytes, signature: str) -> bool:
+        return self._verify(self._lookup(device), payload, signature)
+
+    def enroll(self, public_key: str, fingerprint: str, respond: Callable[[str], str],
+               *, retire: str | None = None, check_time: Callable[[], None]) -> None:
+        """사용자 응답을 기다리는 동안 쓰기 잠금을 잡지 않는다."""
+        key = _public_key(public_key, fingerprint)
+        try:
+            _, devices, raw = self._read()
+        except FileNotFoundError:
+            devices, raw = {}, b""
+        if fingerprint in devices or (retire is not None and not devices.get(retire)):
+            raise ValueError("등록 또는 폐기 대상을 확인하세요.")
+        nonce = secrets.token_hex(32)
+        message = f"HEJO-Vault-device-enroll-v1\n{fingerprint}\n{nonce}".encode()
+        if not self._verify(key, message, respond(nonce)):
+            raise ValueError("기기 등록 서명을 확인하세요.")
+        check_time()
+
+        def guard(current: bytes) -> None:
+            if current != raw:
+                raise ValueError("기기 등록부가 변경되었습니다.")
+            check_time()
+
+        self._change(fingerprint, public_key, retire=retire, guard=guard)
 
     def register(self, public_key: str, fingerprint: str) -> None:
         _public_key(public_key, fingerprint)
@@ -160,7 +187,7 @@ class VaultDevices:
         self._change(fingerprint, public_key, retire=old_fingerprint)
 
     def _change(self, device: str, encoded: str | None,
-                *, retire: str | None = None) -> None:
+                *, retire: str | None = None, guard: Callable[[bytes], None] | None = None) -> None:
         directory = self._path.parent
         can_create = encoded is not None and retire is None
         if can_create:
@@ -171,11 +198,13 @@ class VaultDevices:
             _check_owner(os.fstat(fd), directory=True)
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                server, devices, _ = self._read()
+                server, devices, raw = self._read()
             except FileNotFoundError:
                 if not can_create:
                     raise
-                server, devices = secrets.token_hex(32), {}
+                server, devices, raw = secrets.token_hex(32), {}, b""
+            if guard is not None:
+                guard(raw)
             if encoded is None or retire is not None:
                 target = device if encoded is None else retire
                 if target is None or not devices.get(target):

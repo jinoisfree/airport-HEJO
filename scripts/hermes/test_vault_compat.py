@@ -15,6 +15,98 @@ import check_manager
 
 
 class VaultCompatTests(unittest.TestCase):
+    @patch("builtins.print")
+    @patch("check_manager.subprocess.run")
+    @patch("check_manager.getpass.getpass")
+    @patch("check_manager.local_terminal", return_value=True)
+    def test_owner_comparison_uses_only_current_cli_user(self, tty, prompt, run, output):
+        user = "b" * 26
+        bw_user = "12345678-1234-1234-1234-123456789abc"
+        op = dict(type="USER", account_uuid="a" * 26, user_uuid=user)
+        self.manager_environment("onepassword")
+        self.manager_environment("bitwarden")
+        for manager, expected, payload, status in (
+            ("onepassword", user, op, "owner_match"),
+            ("onepassword", "a" * 26, op, "owner_mismatch"),
+            ("onepassword", user, dict(op, type="SERVICE_ACCOUNT"), "unknown"),
+            ("onepassword", user, dict(op, error="expired"), "unknown"),
+            ("bitwarden", bw_user, dict(status="locked", userId=bw_user), "owner_match"),
+            ("bitwarden", bw_user, dict(status="unlocked", userId=bw_user), "owner_match"),
+            ("bitwarden", bw_user, dict(status="unlocked", userId=bw_user[:-1]+"d"), "owner_mismatch"),
+            ("bitwarden", bw_user, dict(status="unauthenticated", userId=bw_user), "unauthenticated"),
+            ("bitwarden", bw_user, dict(status="unlocked", userId="invalid"), "unknown"),
+        ):
+            run.reset_mock()
+            output.reset_mock()
+            prompt.return_value = expected
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(payload).encode(), b"")
+            code = check_manager.main(["atlas", manager, "--verify-owner"])
+            self.assertEqual(code, 0 if status == "owner_match" else 1)
+            output.assert_called_once_with(status)
+            run.assert_called_once()
+            self.assertNotIn(expected, str(run.call_args))
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    @patch("builtins.print")
+    @patch("check_manager.subprocess.run")
+    @patch("check_manager.getpass.getpass")
+    @patch("check_manager.local_terminal", return_value=False)
+    def test_owner_comparison_requires_hidden_local_input(self, tty, prompt, run, output):
+        self.manager_environment("onepassword")
+        command = ["atlas", "onepassword", "--verify-owner"]
+        self.assertEqual(check_manager.main(command), 1)
+        output.assert_called_with("tty_required")
+        tty.return_value = True
+        self.assertEqual(check_manager.main(command + ["b" * 26]), 1)
+        self.assertEqual(check_manager.main(["nova", *command[1:]]), 1)
+        prompt.assert_not_called()
+        prompt.side_effect = ["", "b" * 26 + " ", EOFError(), check_manager.getpass.GetPassWarning()]
+        for _ in range(4):
+            self.assertEqual(check_manager.main(command), 1)
+            output.assert_called_with("input_failed")
+        run.assert_not_called()
+
+    @patch("check_manager.subprocess.run")
+    @patch("check_manager.getpass.getpass")
+    @patch("check_manager.local_terminal", return_value=True)
+    def test_owner_rejects_config_replaced_during_input(self, tty, prompt, run):
+        directory = self.manager_environment("onepassword")
+        peer = self.home / "profiles/nova/onepassword"
+        peer.mkdir(mode=0o700, parents=True)
+
+        for replacement in ("directory", "link"):
+            def replace_config(_, kind=replacement):
+                directory.rename(self.home / kind)
+                if kind == "link":
+                    directory.symlink_to(peer, target_is_directory=True)
+                else:
+                    directory.mkdir(mode=0o700)
+                return "b" * 26
+
+            prompt.side_effect = replace_config
+            with self.subTest(replacement=replacement):
+                self.assertEqual(check_manager.check("atlas", "onepassword", verify_owner=True), "invalid_selection")
+                run.assert_not_called()
+
+    @patch("check_manager.os.isatty", return_value=True)
+    @patch("check_manager.os.tcgetpgrp", return_value=os.getpgrp())
+    @patch("check_manager.os.fstat")
+    @patch.dict(os.environ, {}, clear=True)
+    def test_owner_requires_same_foreground_terminal(self, info, group, tty):
+        current = Mock(st_uid=os.getuid(), st_ino=1, st_dev=1)
+        info.return_value = current
+        self.assertTrue(check_manager.local_terminal())
+        with patch.dict(os.environ, SSH_TTY="sample"):
+            self.assertFalse(check_manager.local_terminal())
+        info.side_effect = lambda fd: current if fd != 2 else Mock(st_ino=2, st_dev=1)
+        self.assertFalse(check_manager.local_terminal())
+        info.side_effect = None
+        current.st_uid += 1
+        self.assertFalse(check_manager.local_terminal())
+        current.st_uid -= 1
+        group.return_value += 1
+        self.assertFalse(check_manager.local_terminal())
+
     @patch("check_manager.subprocess.run")
     def test_owner_rechecks_never_reuse_identity_after_lock_or_expiry(self, run):
         self.manager_environment("bitwarden")

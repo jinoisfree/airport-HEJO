@@ -1,4 +1,5 @@
 """임시 키와 고정 가상 자료만 쓰는 복원 시험. Hermes 금고 형식과 무관하다."""
+import multiprocessing
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,78 +11,118 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
+EMPLOYEE = b"employee-a"
+AUTH_FAILED = 20
+
+
+def backup_fixture(key, employee):
+    root = Path(os.environ["HERMES_HOME"])
+    nonce = os.urandom(12)
+    archive = nonce + AESGCM(key).encrypt(nonce, (root / "source").read_bytes(), employee)
+    with tempfile.NamedTemporaryFile(dir=root) as output:
+        output.write(archive)
+        output.flush()
+        os.link(output.name, root / "backup")
+
+
+def restore_copy(key):
+    root = Path(os.environ["HERMES_HOME"])
+    archive = (root / "backup").read_bytes()
+    # 복원 대상 직원은 사본이 제공한 값과 무관하게 결정한다.
+    try:
+        data = AESGCM(key).decrypt(archive[:12], archive[12:], EMPLOYEE)
+    except InvalidTag:
+        raise SystemExit(AUTH_FAILED) from None
+    # 쓰기가 끝난 뒤에만 공개하고 경합 중 생긴 대상도 덮어쓰지 않는다.
+    with tempfile.NamedTemporaryFile(dir=root) as output:
+        output.write(data)
+        output.flush()
+        os.fsync(output.fileno())
+        os.link(output.name, root / "restored")
+
+
 class SyntheticRecoveryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = Path(temporary.name) / "fixture"
+        root.mkdir()
+        environment = patch.dict(os.environ, HOME=temporary.name, HERMES_HOME=str(root))
+        environment.start()
+        self.addCleanup(environment.stop)
         self.original = root / "source"
         self.backup = root / "backup"
         self.copy = root / "restored"
         self.content = b"synthetic vault fixture"
         self.original.write_bytes(self.content)
         self.key = AESGCM.generate_key(bit_length=256)
-        self.employee = b"employee-a"
-        self.archive = self.encrypt_copy(self.employee, self.original.read_bytes())
-        self.backup.write_bytes(self.archive)
-        self.assertNotIn(self.content, self.backup.read_bytes())
+        self.source_stat = self.original.stat()
+        self.run_worker(backup_fixture, self.key, EMPLOYEE)
+        self.archive = self.backup.read_bytes()
+        self.assertEqual(self.backup.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.content, self.archive)
+        self.assertNotIn(self.key, self.archive)
 
-    def encrypt_copy(self, employee, content):
-        nonce = os.urandom(12)
-        return nonce + AESGCM(self.key).encrypt(nonce, content, employee)
-
-    def restore_copy(self, key):
-        archive = self.backup.read_bytes()
-        # 복원 대상 직원은 사본이 제공한 값과 무관하게 결정한다.
-        data = AESGCM(key).decrypt(archive[:12], archive[12:], self.employee)
-        # 쓰기가 끝난 뒤에만 공개하고 경합 중 생긴 대상도 덮어쓰지 않는다.
-        with tempfile.NamedTemporaryFile(dir=self.copy.parent) as output:
-            output.write(data)
-            output.flush()
-            os.fsync(output.fileno())
-            os.link(output.name, self.copy)
+    def run_worker(self, operation, *args, expected=0):
+        # spawn은 이전 프로세스의 메모리를 상속하지 않고 임시 키를 파이프로 받는다.
+        process = multiprocessing.get_context("spawn").Process(target=operation, args=args)
+        process.start()
+        try:
+            process.join(timeout=10)
+            self.assertEqual(process.exitcode, expected)
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join()
+            process.close()
 
     def tearDown(self):
         self.assertEqual(self.original.read_bytes(), self.content)
+        current = self.original.stat()
+        self.assertEqual(current.st_ino, self.source_stat.st_ino)
+        self.assertEqual(current.st_mtime_ns, self.source_stat.st_mtime_ns)
         self.assertEqual(self.backup.read_bytes(), self.archive)
         self.assertFalse(set(self.original.parent.iterdir()) - {self.original, self.backup, self.copy})
 
     def test_restore_to_distinct_copy_only(self):
-        self.restore_copy(self.key)
+        archived_content = self.content
+        self.content = b"newer synthetic fixture"
+        self.original.write_bytes(self.content)
+        self.source_stat = self.original.stat()
+        self.run_worker(restore_copy, self.key)
         self.assertFalse(self.copy.samefile(self.original))
-        self.assertEqual(self.copy.read_bytes(), self.content)
+        self.assertEqual(self.copy.read_bytes(), archived_content)
         with self.assertRaises(FileExistsError):
-            self.restore_copy(self.key)
+            restore_copy(self.key)
 
     def test_reject_wrong_key_before_creating_copy(self):
-        with self.assertRaises(InvalidTag):
-            self.restore_copy(AESGCM.generate_key(bit_length=256))
+        self.run_worker(restore_copy, AESGCM.generate_key(bit_length=256), expected=AUTH_FAILED)
         self.assertFalse(self.copy.exists())
 
     def test_reject_swapped_employee_archive_even_with_matching_key(self):
         # 동일한 임시 키를 사용해 직원 결속만 독립적으로 검증한다.
-        self.archive = self.encrypt_copy(b"employee-b", b"other synthetic fixture")
-        self.backup.write_bytes(self.archive)
-        with self.assertRaises(InvalidTag):
-            self.restore_copy(self.key)
+        self.backup.unlink()
+        self.run_worker(backup_fixture, self.key, b"employee-b")
+        self.archive = self.backup.read_bytes()
+        self.run_worker(restore_copy, self.key, expected=AUTH_FAILED)
         self.assertFalse(self.copy.exists())
 
     def test_existing_destination_is_never_replaced(self):
         self.copy.write_bytes(b"existing synthetic copy")
         with self.assertRaises(FileExistsError):
-            self.restore_copy(self.key)
+            restore_copy(self.key)
         self.assertEqual(self.copy.read_bytes(), b"existing synthetic copy")
 
     def test_failed_sync_leaves_no_partial_copy(self):
         with patch.object(os, "fsync", side_effect=OSError("sync failed")):
             with self.assertRaises(OSError):
-                self.restore_copy(self.key)
+                restore_copy(self.key)
         self.assertFalse(self.copy.exists())
 
     def test_competing_restores_publish_once(self):
         def attempt():
             try:
-                self.restore_copy(self.key)
+                restore_copy(self.key)
             except FileExistsError:
                 return False
             return True
@@ -95,9 +136,10 @@ class SyntheticRecoveryTests(unittest.TestCase):
     def test_destination_link_to_changed_original_is_rejected(self):
         self.content = b"newer synthetic fixture"
         self.original.write_bytes(self.content)
+        self.source_stat = self.original.stat()
         self.copy.symlink_to(self.original)
         with self.assertRaises(FileExistsError):
-            self.restore_copy(self.key)
+            restore_copy(self.key)
         self.assertTrue(self.copy.is_symlink())
 
     def test_reject_damaged_archive_before_creating_copy(self):
@@ -105,8 +147,7 @@ class SyntheticRecoveryTests(unittest.TestCase):
         damaged[12] ^= 1
         self.archive = bytes(damaged)
         self.backup.write_bytes(self.archive)
-        with self.assertRaises(InvalidTag):
-            self.restore_copy(self.key)
+        self.run_worker(restore_copy, self.key, expected=AUTH_FAILED)
         self.assertFalse(self.copy.exists())
 
 

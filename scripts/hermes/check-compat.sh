@@ -215,6 +215,13 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
       http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
 
 if [ "$VAULT" = 1 ]; then
+  # 외부 탭 입력 경로가 추가되거나 내부 요청 형식이 바뀌면 자동 채택하지 않는다.
+  if ! "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/vault/ego/live/check_preview.py" \
+      < "$SRC/apps/shared/src/gateway-contract.openrpc.json" >/dev/null 2>&1; then
+    note "FAIL Vault preview: 공개 미리보기 계약 재검토 필요"
+    finish 1
+  fi
+  note "PASS Vault preview: 내장 탭 전용 계약 확인, Ego Lite 비밀 전송 차단"
   run_check "Vault auth" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_auth.py" "$SRC" || finish 1
   run_check "Vault recovery" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_recovery.py" "$SRC" || finish 1
   grep '^PASS ' "$T/items"

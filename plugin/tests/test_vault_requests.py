@@ -216,6 +216,20 @@ def test_topic_replaced_during_receipt_never_creates_a_card(env, monkeypatch):
     env.pool.call.assert_not_called()
 
 
+def test_revoke_during_final_staff_check_rejects_tool_receipt(env, monkeypatch):
+    current = env.requests._current
+
+    def revoke(req):
+        valid = current(req)
+        env.devices.revoke(env.device)
+        return valid
+
+    monkeypatch.setattr(env.requests, "_current", revoke)
+    handler = make_handler(SimpleNamespace(profile_name="staff"), lambda: "staff", env.requests.create)
+    assert handler({"manager": "bitwarden"}, session_id="worker-session") == '{"ok":false}'
+    env.pool.call.assert_not_called()
+
+
 def test_same_session_name_in_two_profiles_does_not_share_requester(env):
     first = _card(env)
     env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
@@ -242,6 +256,31 @@ def test_pending_drops_consumed_card_during_lookup(env, monkeypatch):
 
     monkeypatch.setattr(env.requests, "_current", consume)
     assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+
+
+@pytest.mark.parametrize("change", ["rebind", "revoke"])
+def test_pending_rechecks_identity_after_waiting_for_queue(env, monkeypatch, change):
+    from contextlib import nullcontext
+    body = _signed(env, _card(env))
+
+    class QueueLock(nullcontext):
+        acquired = 0
+
+        def __enter__(self):
+            self.acquired += 1
+            if self.acquired == 2:
+                if change == "rebind":
+                    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+                    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+                else:
+                    env.devices.revoke(env.device)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.requests, "_lock", QueueLock())
+        assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {
+            "registered": change != "revoke", "items": []}
+    _reject(env, body)
+    env.pool.call.assert_not_called()
 
 
 def test_concurrent_single_use(env):

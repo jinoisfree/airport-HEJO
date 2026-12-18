@@ -310,9 +310,11 @@ private actor SecurityTransport: HTTPTransport {
     @Test func ownerCheckUsesOnlyTheSelectedEmployeeAndManager() {
         let op = VaultManager.onepassword.ownerCheck(profile: "atlas")
         #expect(op?.command == "python3 -I scripts/vault/managers/check_manager.py atlas onepassword")
+        #expect(op?.verify == "python3 -I scripts/vault/managers/check_manager.py atlas onepassword --verify-owner")
         #expect(op?.environment.contains("OP_CONFIG_DIR은 $HERMES_HOME/onepassword") == true)
         let bw = VaultManager.bitwarden.ownerCheck(profile: "nova-2")
         #expect(bw?.command == "python3 -I scripts/vault/managers/check_manager.py nova-2 bitwarden")
+        #expect(bw?.verify == "python3 -I scripts/vault/managers/check_manager.py nova-2 bitwarden --verify-owner")
         #expect(bw?.environment.contains("profiles/nova-2") == true)
         #expect(bw?.environment.contains("BITWARDENCLI_APPDATA_DIR은 $HERMES_HOME/bitwarden") == true)
         for name in ["", "-x", "../atlas", "atlas\n", "atlas nova", "$(id)", "atlas;id",
@@ -327,6 +329,8 @@ private actor SecurityTransport: HTTPTransport {
             #expect(text.contains("인증 미확인"))
             #expect(text.contains(manager.title))
             #expect(text.contains("직접 인증"))
+            #expect(text.contains("로컬 터미널"))
+            #expect(text.contains(manager == .onepassword ? "user_uuid" : "userId"))
             #expect(text.contains(manager == .onepassword ? "op whoami" : "bw status"))
         }
     }

@@ -58,7 +58,14 @@ struct VaultSigningTests {
         let result = try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
         let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: result)))
         let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let enrollment = Data("HEJO-Vault-device-enroll-v1\n\(fingerprint)\n\(nonce)".utf8)
+        let proof = try await signer.signEnrollment(nonce: nonce, fingerprint: fingerprint)
+        let signed = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: proof)))
         let approval = try request(fingerprint).signingData(decision: "approve")
+        #expect(key.publicKey.isValidSignature(signed, for: enrollment))
+        #expect(!key.publicKey.isValidSignature(signed, for: message))
+        #expect(!key.publicKey.isValidSignature(signed, for: approval))
+        #expect(!key.publicKey.isValidSignature(signature, for: enrollment))
         #expect(key.publicKey.isValidSignature(signature, for: message))
         #expect(!key.publicKey.isValidSignature(signature, for: approval))
     }
@@ -105,6 +112,9 @@ struct VaultSigningTests {
         }
         await #expect(throws: CancellationError.self) {
             try await signer.signRegistration(nonce: nonce, fingerprint: fingerprint)
+        }
+        await #expect(throws: CancellationError.self) {
+            try await signer.signEnrollment(nonce: nonce, fingerprint: fingerprint)
         }
     }
 

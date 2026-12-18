@@ -122,8 +122,9 @@ private struct VaultApprovalPanel: View {
                                 Text(verbatim: key.fingerprint).textSelection(.enabled)
                                 Text("공개키 (Base64)").bold()
                                 Text(verbatim: key.publicKey).textSelection(.enabled)
-                                if state.registered {
-                                    VaultRegistrationCheck(key: key).id(key.fingerprint)
+                                if let registered = state.registration {
+                                    VaultRegistrationCheck(key: key, enrolling: !registered)
+                                        .id(key.fingerprint + (registered ? "-check" : "-enroll"))
                                 }
                             }.font(.callout)
                         }
@@ -197,9 +198,10 @@ private struct VaultApprovalPanel: View {
     }
 }
 
-/// 서버 소유자가 터미널에서 시작한 등록 확인만 처리한다. 승인 카드나 모델에 전달하지 않는다.
+/// 서버 소유자가 터미널에서 시작한 등록과 확인만 처리한다.
 private struct VaultRegistrationCheck: View {
     let key: VaultDeviceKey
+    let enrolling: Bool
     @Local private var replacement = false
     @Local private var challenge = ""
     @Local private var proof: String? = nil
@@ -208,23 +210,32 @@ private struct VaultRegistrationCheck: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("등록 확인").bold()
+            Text(enrolling ? "등록 전 기기 소유 확인" : "등록 확인").bold()
             Picker("확인할 내용", selection: $replacement) {
-                Text("현재 기기").tag(false)
-                Text("교체 후 확인").tag(true)
+                Text(enrolling ? "새로 등록" : "현재 기기").tag(false)
+                Text(enrolling ? "분실 기기 교체" : "교체 후 확인").tag(true)
             }
             .pickerStyle(.segmented)
             .disabled(signing != nil)
             .onChange(of: replacement) { _, _ in reset() }
             Text("서버 소유자 터미널에서 다음 명령을 실행하세요.")
-            Text(verbatim: replacement ? "python3 -I scripts/vault/device verify-replacement"
-                                      : "python3 -I scripts/vault/device verify")
+            let command = enrolling ? (replacement ? "replace" : "register")
+                                    : (replacement ? "verify-replacement" : "verify")
+            Text(verbatim: "python3 -I scripts/vault/device \(command)")
                 .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            Text(replacement
-                 ? "보관한 이전 지문과 이 Mac의 지문을 차례로 대조하세요. 이전 키가 폐기됐는지와 새 서명이 유효한지는 터미널에서 확인합니다."
-                 : "이 Mac의 지문과 터미널에서 확인할 기기가 일치하는지 대조하세요.")
-            Text("확인만 수행합니다. 기기를 변경하거나 잠금을 승인하거나 금고 자료를 복원하지 않습니다.")
-                .foregroundStyle(.secondary)
+            if enrolling {
+                Text("서버 소유자가 이 Mac의 공개키와 지문을 직접 대조한 뒤 아래에서 서명하세요. 폐기된 키는 다시 등록할 수 없습니다.")
+                if replacement {
+                    Text("교체하면 이전 기기의 승인이 폐기됩니다. 분실 기기 지문을 먼저 확인하세요.")
+                }
+                Text("터미널에서 성공을 확인한 뒤 기기와 요청을 다시 조회하세요.")
+            } else {
+                Text(replacement
+                     ? "보관한 이전 지문과 이 Mac의 지문을 차례로 대조하세요. 이전 키가 폐기됐는지와 새 서명이 유효한지는 터미널에서 확인합니다."
+                     : "이 Mac의 지문과 터미널에서 확인할 기기가 일치하는지 대조하세요.")
+                Text("확인만 수행합니다. 기기를 변경하거나 잠금을 승인하거나 금고 자료를 복원하지 않습니다.")
+                    .foregroundStyle(.secondary)
+            }
             if let proof {
                 Text("이 응답을 같은 터미널에 입력해 확인하세요. 대화에 붙여넣지 마세요.")
                 Text(verbatim: proof).textSelection(.enabled).privacySensitive()
@@ -237,8 +248,13 @@ private struct VaultRegistrationCheck: View {
                     failed = false
                     signing = Task { @MainActor in
                         do {
-                            let response = try await VaultDeviceSigner().signRegistration(
-                                nonce: code, fingerprint: key.fingerprint)
+                            let signer = VaultDeviceSigner()
+                            let response: String
+                            if enrolling {
+                                response = try await signer.signEnrollment(nonce: code, fingerprint: key.fingerprint)
+                            } else {
+                                response = try await signer.signRegistration(nonce: code, fingerprint: key.fingerprint)
+                            }
                             guard !Task.isCancelled else { return }
                             proof = response
                         } catch {

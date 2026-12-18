@@ -53,15 +53,25 @@ actor VaultDeviceSigner: VaultSigner {
     }
 
     func signRegistration(nonce: String, fingerprint: String) throws -> String {
+        try signDeviceCode(nonce: nonce, fingerprint: fingerprint, enrolling: false)
+    }
+
+    func signEnrollment(nonce: String, fingerprint: String) throws -> String {
+        try signDeviceCode(nonce: nonce, fingerprint: fingerprint, enrolling: true)
+    }
+
+    private func signDeviceCode(nonce: String, fingerprint: String, enrolling: Bool) throws -> String {
         try Task.checkCancellation()
         guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               let reference = try storage.read(), try describe(reference).fingerprint == fingerprint else {
             throw VaultSigningError.invalidChallenge
         }
-        let message = Data("HEJO-Vault-device-check-v1\n\(fingerprint)\n\(nonce)".utf8)
-        let signature = try storage.confirmAndSign(
-            message, using: reference, reason: "HEJO 서버에서 이 Mac의 금고 승인 기기 등록 상태를 확인합니다."
-        )
+        let domain = enrolling ? "HEJO-Vault-device-enroll-v1" : "HEJO-Vault-device-check-v1"
+        let message = Data("\(domain)\n\(fingerprint)\n\(nonce)".utf8)
+        let reason = enrolling
+            ? "HEJO 서버에 이 Mac을 금고 승인 기기로 등록하기 위해 서명합니다."
+            : "HEJO 서버에서 이 Mac의 금고 승인 기기 등록 상태를 확인합니다."
+        let signature = try storage.confirmAndSign(message, using: reference, reason: reason)
         try Task.checkCancellation()
         return signature.derRepresentation.base64EncodedString()
     }

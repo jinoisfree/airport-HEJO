@@ -129,8 +129,9 @@ class VaultRequests:
             key = secrets.token_hex(16)
             req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
                            secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry)
-            # 등록부 조회 중 주제 세션이 교체될 수 있다. 연결 수명은 마지막에 확인한다.
-            if not self._current(req) or (still_connected is not None and not still_connected()):
+            # 주제 세션을 확인하는 동안 기기가 폐기되면 접수를 알리지 않는다.
+            if (not self._current(req) or devices.revision != registry
+                    or (still_connected is not None and not still_connected())):
                 return False
             self._pending[key] = req
             return True
@@ -200,12 +201,13 @@ class VaultRequests:
                 self._prune(registry)
                 requests = list(self._pending.values())
             valid = [req for req in requests if req.head == head and self._current(req)]
-            if devices.server_id != server or not devices.registered(device) or devices.revision != registry:
-                return {"registered": False, "items": []}
-            with self._lock:
-                epoch = self._service.head.scope.approval_epoch
+            # 대기열을 다시 얻기 전 기기가 폐기되거나 주제가 다른 세션에
+            # 연결될 수 있다. 같은 DB 시점에서 남아 있는 카드만 다시 확인한다.
+            with self._lock, self._service.store.txn():
+                if devices.server_id != server or not devices.registered(device) or devices.revision != registry:
+                    return {"registered": False, "items": []}
                 items = [self._item(req, server, device, cookie) for req in valid
-                         if req.epoch == epoch and self._pending.get(req.id) is req and req.live()]
+                         if self._pending.get(req.id) is req and self._current(req)]
             return {"registered": True, "items": items}
 
         if (params.keys() != {"device", "id", "decision", "signature"}
