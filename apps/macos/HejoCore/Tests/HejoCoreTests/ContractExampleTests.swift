@@ -457,6 +457,20 @@ let pluginCases: [String: ExampleCase] = [
             body: try exampleBody("attachments-upload-invalid.json"))
         return .verified
     },
+    // 보낸 사진 읽기: 예시의 data_base64는 8바이트 PNG 머리말이다. 풀었다가 다시 담은 본문이 예시와 같아야 한다.
+    "attachments-get-image-ok.json": .plugin {
+        let image = try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_1")
+        guard image.data == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else {
+            throw HejoError.unexpected("사진 바이트가 예시와 다르다")
+        }
+        return .model(image)
+    },
+    "attachments-get-not-found.json": .plugin(.notFound(.attachment)) {
+        .model(try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_missing"))
+    },
+    "attachments-get-not-image.json": .plugin(.invalidRequest) {
+        .model(try await $0.attachmentImage(topicID: "topic_example_1", attachmentID: "att_example_2"))
+    },
     "interrupt-ok.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1", profiles: ["atlas"])) },
     "interrupt-none.json": .plugin { .model(try await $0.interrupt(topicID: "topic_example_1")) },
     "interrupt-topic-not-found.json": .plugin(.notFound(.topic)) {
@@ -1350,7 +1364,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 291개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 294개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1360,7 +1374,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 291)
+        #expect(checked == 294)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1379,14 +1393,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 295 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 298 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 309)
+        #expect(onDisk.count == 312)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 291)
+        #expect(pluginCases.count == 294)
         #expect(vaultCases.count == 4)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1419,7 +1433,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 83, "경로 표 행 수")
+        #expect(rows.count == 84, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

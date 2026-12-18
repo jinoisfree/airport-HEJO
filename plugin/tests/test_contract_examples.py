@@ -35,8 +35,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
-# 개발실 사진 3개(message-images·image·image-not-found 404)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 295  # 금고 기기 승인 조회 포함
+# 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
+EXPECTED_HTTP_EXAMPLES = 298  # 금고 기기 승인 조회 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -100,7 +100,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 83
+    assert len(table) == 84  # 보낸 사진 읽기 GET 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -452,6 +452,9 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith(("agent-photo-", "browser-preview-", "device-")):
             assert response.headers.get("cache-control") == "no-store", name
             assert response.json() == ex["response"], name
+        if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
+            if response.json() != ex["response"]:
+                problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
         if name in {"messages-send-with-attachments.json", "messages-send-replay.json"} and response.status_code == 201:
             if response.json()["message"].get("attachments") != ex["response"]["message"]["attachments"]:
                 problems.append("첨부 메타데이터의 값 또는 순서가 예시와 다르다")
