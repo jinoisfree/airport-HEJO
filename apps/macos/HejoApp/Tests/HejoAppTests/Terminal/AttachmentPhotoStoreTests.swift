@@ -36,6 +36,7 @@ private final class FakePhotoSource: AttachmentPhotoSource, @unchecked Sendable 
     enum Reply {
         case bytes(Data)
         case failure
+        case error(Error)
     }
 
     private let lock = NSLock()
@@ -64,6 +65,8 @@ private final class FakePhotoSource: AttachmentPhotoSource, @unchecked Sendable 
             return AttachmentImage(id: attachmentID, name: "a.png", mime: "image/png", size: data.count, data: data)
         case .failure:
             throw FakeFailure()
+        case .error(let error):
+            throw error
         }
     }
 }
@@ -220,20 +223,22 @@ struct AttachmentPhotoStoreTests {
         #expect(store.image(for: key("att_2")) == nil && store.count == 0)
     }
 
-    @Test("A3: 16 MiB를 넘거나 풀 수 없는 바이트, 읽기 실패는 실패로 기억하고 다시 묻지 않는다")
+    @Test("A3: 16 MiB를 넘거나 풀 수 없는 바이트, 서버의 없음(404)·사진 아님(400)은 실패로 기억하고 다시 묻지 않는다")
     func a3_failuresAreRemembered() async {
         let source = FakePhotoSource()
         source.set("big", .bytes(Data(count: ContractConstants.attachmentMaxBytes + 1)))
         source.set("junk", .bytes(Data("이건 그림이 아니다".utf8)))
-        source.set("gone", .failure)
+        source.set("gone", .error(HejoError.notFound(.attachment, ServerMessage(code: "attachment_not_found"))))
+        source.set("file", .error(HejoError.invalidRequest(ServerMessage(code: "invalid_request"))))
         let store = AttachmentPhotoStore()
         store.connect(source)
-        for id in ["big", "junk", "gone"] {
+        for id in ["big", "junk", "gone", "file"] {
             await store.load(key(id))
             #expect(store.state(for: key(id)) == .failed, "\(id)")
+            store.retry(key(id))
             await store.load(key(id))
         }
-        #expect(source.calls == ["topic_a/big", "topic_a/junk", "topic_a/gone"])
+        #expect(source.calls == ["topic_a/big", "topic_a/junk", "topic_a/gone", "topic_a/file"])
         // 실패한 사진은 크게 볼 수 없다.
         store.enlarge(key("junk"))
         #expect(store.enlarged == nil)
@@ -249,24 +254,79 @@ struct AttachmentPhotoStoreTests {
         #expect(small?.width == 40 && small?.height == 30)
     }
 
-    @Test("A4: 개수 상한을 넘으면 먼저 들어온 것부터 버린다(크게 보던 사진이면 확대도 닫는다)")
-    func a4_evictsOldest() async {
+    @Test("A4: 개수 상한을 넘으면 가장 오래 안 쓴 것부터 버리고, 버린 사진은 loadID가 바뀌어 다시 읽는다")
+    func a4_evictsLeastRecentlyUsed() async {
         let source = FakePhotoSource()
         let store = AttachmentPhotoStore(capacity: 3)
         store.connect(source)
         for id in ["a", "b", "c"] { await store.load(key(id)) }
-        store.enlarge(key("a"))
-        #expect(store.enlarged == key("a"))
+        // a를 다시 보면(load) 최근에 쓴 것이 된다. 그다음 가장 오래 안 쓴 것은 b다.
+        await store.load(key("a"))
+        let bID = store.loadID(for: key("b"))
         await store.load(key("d"))
         #expect(store.count == 3)
-        #expect(store.image(for: key("a")) == nil && store.state(for: key("a")) == .loading)
-        #expect(["b", "c", "d"].allSatisfy { store.image(for: key($0)) != nil })
-        #expect(store.enlarged == nil)
-        // 버린 사진은 다시 보이면 다시 읽는다.
-        await store.load(key("a"))
-        #expect(source.calls.filter { $0 == "topic_a/a" }.count == 2)
-        #expect(store.image(for: key("b")) == nil)
+        #expect(store.image(for: key("b")) == nil && store.state(for: key("b")) == .loading)
+        #expect(["a", "c", "d"].allSatisfy { store.image(for: key($0)) != nil })
+        // 화면의 .task(id:)가 다시 돌도록 버린 사진의 loadID가 바뀐다.
+        #expect(store.loadID(for: key("b")) != bID)
+        await store.load(key("b"))
+        #expect(source.calls.filter { $0 == "topic_a/b" }.count == 2)
         #expect(AttachmentPhotoStore.defaultCapacity == 64)
+    }
+
+    @Test("A4+: 크게 보던 사진은 최근에 쓴 것이고, 버려지면 확대도 닫는다")
+    func a4_enlargedIsRecentAndClosesOnEviction() async {
+        let store = AttachmentPhotoStore(capacity: 2)
+        store.connect(FakePhotoSource())
+        for id in ["a", "b"] { await store.load(key(id)) }
+        store.enlarge(key("a"))
+        await store.load(key("c"))
+        #expect(store.enlarged == key("a") && store.image(for: key("a")) != nil && store.image(for: key("b")) == nil)
+        await store.load(key("d"))
+        await store.load(key("e"))
+        #expect(store.image(for: key("a")) == nil && store.enlarged == nil)
+    }
+
+    @Test("A4++: 그림 바이트 합 상한을 넘으면 오래 안 쓴 것부터 버리되, 방금 넣은 한 장은 남긴다")
+    func a4_byteBudget() async {
+        let source = FakePhotoSource(.bytes(samplePNG(100, 100)))   // 100×100×4 = 40,000바이트
+        let store = AttachmentPhotoStore(capacity: 64, byteBudget: 100_000)
+        store.connect(source)
+        for id in ["a", "b", "c"] { await store.load(key(id)) }
+        #expect(store.count == 2 && store.totalCost == 80_000)
+        #expect(store.image(for: key("a")) == nil && store.image(for: key("c")) != nil)
+        let tiny = AttachmentPhotoStore(capacity: 64, byteBudget: 1)
+        tiny.connect(source)
+        await tiny.load(key("x"))
+        #expect(tiny.count == 1 && tiny.image(for: key("x")) != nil)
+        #expect(AttachmentPhotoStore.defaultByteBudget == 64 * 1024 * 1024)
+        #expect(AttachmentPhotoStore.maxSourcePixels == 8192)
+    }
+
+    @Test("A10: 시간 초과 같은 잠시 실패는 실패로 보이되, 다시 보이거나 누르면 다시 읽는다")
+    func a10_transientFailureRetries() async {
+        let source = FakePhotoSource()
+        source.set("flaky", .error(HejoError.connectionFailed(.timeout)))
+        let store = AttachmentPhotoStore()
+        store.connect(source)
+        await store.load(key("flaky"))
+        #expect(store.state(for: key("flaky")) == .failed)
+        // 누르기: 확대가 아니라 다시 읽기를 청해 loadID가 바뀐다.
+        let before = store.loadID(for: key("flaky"))
+        MessagePhotoTile.tap(store, key("flaky"))
+        #expect(store.enlarged == nil && store.loadID(for: key("flaky")) != before)
+        source.set("flaky", .bytes(samplePNG()))
+        await store.load(key("flaky"))
+        #expect(store.image(for: key("flaky")) != nil)
+        #expect(source.calls == ["topic_a/flaky", "topic_a/flaky"])
+        // 다시 묻지 않는 실패는 눌러도 loadID가 그대로다.
+        source.set("gone", .error(HejoError.notFound(.attachment, ServerMessage(code: "attachment_not_found"))))
+        await store.load(key("gone"))
+        let goneID = store.loadID(for: key("gone"))
+        MessagePhotoTile.tap(store, key("gone"))
+        #expect(store.loadID(for: key("gone")) == goneID)
+        #expect(AttachmentPhotoStore.isPermanent(HejoError.decoding("x")))
+        #expect(!AttachmentPhotoStore.isPermanent(FakeFailure()))
     }
 }
 

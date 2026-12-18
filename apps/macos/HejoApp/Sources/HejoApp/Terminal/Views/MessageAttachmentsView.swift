@@ -97,8 +97,10 @@ struct MessagePhotoTile: View {
         }
     }
 
-    /// 타일을 누른 동작: 저장소의 확대 상태를 이 사진으로 바꾼다(풀어 둔 그림이 없으면 그대로).
-    static func tap(_ photos: AttachmentPhotoStore, _ key: AttachmentPhotoStore.Key) { photos.enlarge(key) }
+    /// 타일을 누른 동작: 그림이 있으면 저장소의 확대 상태를 이 사진으로 바꾸고, 잠시 실패한 사진이면 다시 읽게 한다.
+    static func tap(_ photos: AttachmentPhotoStore, _ key: AttachmentPhotoStore.Key) {
+        if photos.image(for: key) != nil { photos.enlarge(key) } else { photos.retry(key) }
+    }
 
     /// 팝오버 표시 여부. `photos.enlarged == key`에 묶이고, 닫히면 확대 상태를 지운다.
     static func presentation(_ photos: AttachmentPhotoStore, _ key: AttachmentPhotoStore.Key) -> Binding<Bool> {
