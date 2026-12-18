@@ -13,6 +13,13 @@
       "params": {"device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
     }
   },
+  "staffTools": {
+    "hejo_vault_request": {"ok":false,"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "hejo_vault_wait": {
+      "arguments":{"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+      "results":[{"ok":true,"decision":"approved","state":"succeeded"},{"ok":false,"decision":"denied","state":"not_started"},{"ok":false,"decision":"approved","state":"failed"},{"ok":false,"decision":"approved","state":"unknown"},{"ok":false}]
+    }
+  },
   "status": 200,
   "response": {"registered": true, "items": [], "staff": {"mira": "installed"}}
 }
