@@ -300,6 +300,28 @@ def check_activity(where, a):
 
 AGENT_CONFIG_KEYS = ("profile", "model", "reasoning", "approvals", "toolsets", "skills", "format_guide", "format_guide_set")
 APPROVAL_MODES = ("manual", "smart", "off")
+AGENT_INFO_KEYS = {"profile", "display_name", "role", "toolsets", "skills"}
+TOOLSET_ROW_KEYS = {"name", "enabled", "configured"}
+TOOLSET_DESCRIPTION_MAX = 120
+
+
+def toolset_row_ok(t):
+    """직원 정보·직원 설정·툴셋 켜기 응답의 툴셋 한 줄(계약 6절): {name, enabled, configured, description}.
+    description은 0~120자 문자열(모르는 툴셋은 "")이다. 옛 모양 {name, enabled, configured}도 받는다(하위 호환).
+    그 밖의 키나 틀린 형식은 거부한다."""
+    if not isinstance(t, dict):
+        return False
+    keys = set(t)
+    if keys != TOOLSET_ROW_KEYS and keys != TOOLSET_ROW_KEYS | {"description"}:
+        return False
+    if not (isinstance(t["name"], str) and t["name"]
+            and isinstance(t["enabled"], bool) and isinstance(t["configured"], bool)):
+        return False
+    if "description" in t:
+        dsc = t["description"]
+        if not (isinstance(dsc, str) and len(dsc) <= TOOLSET_DESCRIPTION_MAX):
+            return False
+    return True
 
 
 AGENT_REASONING_PUT = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "none")
@@ -398,20 +420,29 @@ def check_stage7_shapes(where, d):
                 and is_int(ap["timeout"]) and 1 <= ap["timeout"] <= 3600):
             fail(where, "AgentConfig.approvals가 {mode(manual·smart·off), timeout(1~3600 정수)}가 아니다")
         for t in resp["toolsets"] if isinstance(resp["toolsets"], list) else [None]:
-            if not (isinstance(t, dict) and set(t) == {"name", "enabled", "configured"}
-                    and isinstance(t["enabled"], bool) and isinstance(t["configured"], bool)):
-                fail(where, "AgentConfig.toolsets 원소가 {name, enabled, configured}가 아니다")
+            if not toolset_row_ok(t):
+                fail(where, "AgentConfig.toolsets 원소가 {name, enabled, configured, description(0~120자)}가 아니다")
         for k in resp["skills"] if isinstance(resp["skills"], list) else [None]:
             if not (isinstance(k, dict) and set(k) == {"name", "enabled"} and isinstance(k["enabled"], bool)):
                 fail(where, "AgentConfig.skills 원소가 {name, enabled}가 아니다")
         if not (isinstance(resp["format_guide"], bool) and isinstance(resp["format_guide_set"], bool)):
             fail(where, "AgentConfig.format_guide·format_guide_set이 불리언이 아니다")
     elif re.fullmatch(r"/agents/[^/]+/toolsets/[^/]+", base):
-        if set(resp.keys()) != {"name", "enabled", "configured"}:
-            fail(where, "툴셋 켜기 응답 키 집합이 name, enabled, configured가 아니다")
+        if not toolset_row_ok(resp):
+            fail(where, "툴셋 켜기 응답이 {name, enabled, configured, description(0~120자)}가 아니다")
     elif re.fullmatch(r"/agents/[^/]+/skills/[^/]+", base):
         if set(resp.keys()) != {"name", "enabled"}:
             fail(where, "스킬 켜기 응답 키 집합이 name, enabled가 아니다")
+    elif d.get("method") == "GET" and re.fullmatch(r"/agents/[^/]+", base):
+        if set(resp.keys()) != AGENT_INFO_KEYS:
+            fail(where, "직원 정보 키 집합이 %s가 아니다" % ", ".join(sorted(AGENT_INFO_KEYS)))
+            return
+        for t in resp["toolsets"] if isinstance(resp["toolsets"], list) else [None]:
+            if not toolset_row_ok(t):
+                fail(where, "직원 정보 toolsets 원소가 {name, configured, enabled, description(0~120자)}가 아니다")
+        for k in resp["skills"] if isinstance(resp["skills"], list) else [None]:
+            if not (isinstance(k, dict) and set(k) == {"name", "enabled"} and isinstance(k["enabled"], bool)):
+                fail(where, "직원 정보 skills 원소가 {name, enabled}가 아니다")
     elif base == "/settings":
         wr = resp.get("workspace_root")
         if (set(resp.keys()) != SETTINGS_KEYS or not (isinstance(wr, str) and wr.startswith("/"))
