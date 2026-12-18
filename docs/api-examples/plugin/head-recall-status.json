@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/head/recall",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "op": "status"
+    }
+  },
+  "status": 200,
+  "response": {
+    "revision": 0,
+    "storage": "unconfigured",
+    "sources": [],
+    "items": [],
+    "backups": []
+  }
+}

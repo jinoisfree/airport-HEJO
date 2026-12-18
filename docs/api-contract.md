@@ -510,6 +510,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/head` | PUT | 헤드 지정·해제 `{profile, revision, memory_profile?}` → Head(`revision` +1, 툴셋 `hejo_head` 켬·끔) | `plugin/head-put-ok.json`, `plugin/head-put-memory-profile.json`, `plugin/head-put-clear.json` | `plugin/head-put-profile-not-found.json`, `plugin/head-put-revision-conflict.json`, `plugin/head-put-role-conflict.json`, `plugin/head-put-invalid.json` |
 | `/head/scope` | GET | 직원별 헤드 관리 켬/끔 목록 `{agents: [{profile, display_name, managed, head}]}` | `plugin/head-scope-get-ok.json` | `plugin/head-scope-get-hermes-unavailable.json` |
 | `/head/scope/{profile}` | PUT | 직원의 헤드 관리 켬/끔 `{managed}` → `{profile, display_name, managed, head}` | `plugin/head-scope-put-ok.json` | `plugin/head-scope-put-head-conflict.json`, `plugin/head-scope-put-profile-not-found.json` |
+| `/head/recall` | POST | 승인된 대화 기억 관리 | `plugin/head-recall-status.json` | `plugin/head-recall-invalid.json` |
 | `/head/claude-memory` | GET | 연결 상태와 후보 | `plugin/head-claude-memory-get-ok.json`, `plugin/head-claude-memory-get-empty.json` | `plugin/head-claude-memory-get-db-unavailable.json` |
 | `/head/claude-memory` | PUT | 폴더 설정 교체 | `plugin/head-claude-memory-put-ok.json` | `plugin/head-claude-memory-put-invalid.json`, `plugin/head-claude-memory-put-revision-conflict.json` |
 | `/head/claude-memory/discover` | POST | 후보 찾기 | `plugin/head-claude-memory-discover-ok.json` | `plugin/head-claude-memory-discover-invalid.json` |
@@ -836,6 +837,26 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 - **끄면** 그 직원에게서만 나온 기억은 지워지고, 다른 직원과 섞인 주제는 범위 밖 글을 빼고 다시 정리된다. 지우기·다시 정리가 끝나기 전에도 범위 판정은 즉시 끔으로 답한다(검색·주입·도구에서 바로 빠진다). **켜면** 그 직원의 지난 대화가 정리 대상에 다시 들어간다.
 - 범위 밖 글(관리를 끈 직원의 답, 끈 직원에게만 보낸 사용자 글)은 기억 본문·목차·검색 결과·헤드 도구 결과(`read`의 원문 포함)·브리핑·정리 물음·정리 시간 입력 어디에도 나오지 않는다. 그 직원으로의 연결(`connect`)은 거절된다. 이미 헤드의 Hermes 세션에 들어간 내용은 되돌릴 수 없다(한계).
 
+**승인된 대화 기억 (Recall v1)** — POST `/head/recall`. 기존 폴더와 분리한다. Hermes가 인증한 소유자 앱 세션에서만 HTTPS 또는 직접 루프백으로 호출한다. 브라우저 발신·쿼리·추가 키를 거부한다. JSON 본문 최대 48 MiB, 응답은 no-store다. 본문·주소·검색어·예외 원문을 로그나 이벤트에 내지 않는다. 비활성 status는 저장소를 생성하지 않는다.
+
+응답 공통은 `{revision:int, storage:string, sources:[Source], items:[Item], backups:[string]}`이다. storage는 unconfigured, ready, unavailable이다. Source는 `{id,kind,device,state,count:int,last_success:string|null,first:string|null,last:string|null,model:bool,backup:bool}`이다. state는 waiting, pending, ready, blocked다. Item은 `{id,source,conversation,branch,role,at,text}`이다. 명시하지 않은 값은 문자열, 시각은 ISO 8601이며 알 수 없는 발화 시각은 빈 문자열이다. 식별자는 불투명 값으로 취급한다. 자료 본문은 검색·상세 및 명시적 반출만 반환한다.
+
+| op | 추가 요청 키와 동작 |
+|---|---|
+| status | 없음. 등록과 마지막 성공, 검색 기간, 복구본 목록을 확인한다. |
+| configure | revision, source, kind(claude_app·claude_code·paseo), device, consent(true), model·backup(각 bool). 출처와 기기는 영숫자·밑줄·하이픈 1~64자다. 기기와 종류 변경은 해제 후 새로 등록한다. |
+| ingest | revision, source, device, format(json·jsonl·zip), data(표준 base64, 해제 전 최대 32 MiB), confirmed(true). 소유자가 사전 확인한 해당 출처의 사용자 참여 자료만 받는다. 불명·자동 전용·혼합 및 부분 자료는 열지 않는다. 확인되지 않은 필드와 실행 출력은 색인하지 않는다. 동일 판본을 건너뛰며 누락을 삭제로 해석하지 않는다. |
+| refresh | revision, 선택 source. 등록된 범위에 갱신을 요청한다. 일요일 03시와 중복 요청을 병합한다. 요청 자체는 성공 시각을 바꾸지 않는다. |
+| search | query(최대 512자), 선택 source·limit(1~100, 기본 30). 원문과 출처·시각을 반환한다. |
+| read | id. 현재 허용된 메시지 상세를 반환한다. |
+| disconnect | revision, source, confirm(true). 승인 철회, 연결과 해당 사본·파생 자료 삭제. 외부 원본은 유지한다. |
+| forget | revision, id, confirm(true). 삭제와 재수집 차단을 함께 적용한다. |
+| backup | revision, confirm(true). 별도 허용된 자료의 복구 지점을 만든다. |
+| restore | revision, name(목록의 값), confirm(true). 격리 검증 후 현재 승인과 삭제 이력을 우선해 복구한다. |
+| export | source, confirm(true). 승인한 출처의 자료만 반환한다. 선택 offset(0 이상)·limit(1~100, 기본 100)으로 페이지를 읽는다. |
+
+잘못된 요청·권한은 400 invalid_request, 판 충돌은 409 revision_conflict, 저장 실패는 503 db_unavailable이다. 설정·철회·삭제·복원 후 판을 바꿔 오래된 쓰기를 막는다. 출처별 모델 사용 승인을 현재 헤드에 한정하며 자동 참고는 기존 클로드 기억과 합계 최대 3건·1200자다. 참조한 세션의 직원 위임과 개인 자료의 자동 재전달을 차단한다. 헤드 도구는 승인 범위 내 검색·읽기·갱신만 제공한다.
+
 **클로드 기억 연결**
 
 헤드 지정 전에도 설정을 조회·저장할 수 있다. 사용자가 켠 폴더만 기억 조회·검색에 사용한다.
@@ -1079,6 +1100,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
 
 ## 10. 저장 관계
+
+**외부 대화 사본.** 기존 클로드 기억 폴더의 메모리 전용 정책은 유지한다. 새로 승인된 앱 내보내기·직접 Code·사용자 참여 Paseo 대화만 서버 HEJO가 등록 SSD의 별도 개인 SQLite에 둔다. 검색은 로컬에서 수행한다. 원본·인증값은 변경하지 않는다. 설정·색인·기기·판본·철회 이력과 작업 상태는 개인 칸이다. 볼륨 이탈 시 다른 경로에 생성하지 않는다. 백업은 별도 동의 후 SSD 최근 7일, 암호화 iCloud 주간 2개·월간 12개월을 보관하며 검증한 새 복구본이 있을 때만 만료분을 정리한다. 예전 백업은 만료 전까지 자료를 포함할 수 있다. 복원은 현재 차단 이력을 먼저 적용한다.
 
 기기 서버 실행의 전달 귀속과 승인·구독은 DeviceBroker의 메모리에서만 유지한다. 전용 창 프레임은 서버와 발신 앱의 메모리만 사용하고 DB·로그·SSE·대화·모델에 남기지 않는다. 전달 종료 시 그 전달이 소유한 창·실행기와 비영속 웹 데이터를 정리한다.
 
@@ -1486,6 +1509,8 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/head-claude-memory-discover-invalid.json` | http | false | 클로드 기억 discover-invalid |
 | `plugin/head-claude-memory-discover-ok.json` | http | false | 클로드 기억 discover-ok |
 | `plugin/head-claude-memory-get-db-unavailable.json` | http | false | 클로드 기억 get-db-unavailable |
+| `plugin/head-recall-status.json` | http | false | 외부 대화 연결 전 |
+| `plugin/head-recall-invalid.json` | http | false | 잘못된 기억 요청 |
 | `plugin/head-claude-memory-get-empty.json` | http | false | 클로드 기억 get-empty |
 | `plugin/head-claude-memory-get-ok.json` | http | false | 클로드 기억 get-ok |
 | `plugin/head-claude-memory-item-get-not-found.json` | http | false | 클로드 기억 item-get-not-found |
