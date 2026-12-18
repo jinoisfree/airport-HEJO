@@ -1,4 +1,4 @@
-"""Hermes 공개 API가 있는 환경에서 직원 한 명의 잠금 요청 도구를 관리한다."""
+"""직원 금고 요청 도구의 설치 상태를 확인하고 설치·갱신·제거한다."""
 
 import argparse
 import sys
@@ -19,7 +19,13 @@ def main():
         if home.name != args.profile or args.profile == "default":
             raise StaffInstallError("직원 프로필을 지정하세요.")
         if args.action == "inspect":
-            print(inspect_staff(home))
+            state = inspect_staff(home)
+            print(state)
+            if state == "upgrade":
+                print("잠금 전용 도구입니다. install로 갱신하세요.", file=sys.stderr)
+            elif state == "installed":
+                print("설치만 확인했습니다. HEJO에서 요청 전달을 확인하고 미반영 시 직원 게이트웨이를 재시작하세요.",
+                      file=sys.stderr)
         elif args.action == "install":
             print("installed" if install_staff(home) else "unchanged")
         else:

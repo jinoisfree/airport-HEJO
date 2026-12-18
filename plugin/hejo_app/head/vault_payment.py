@@ -1,0 +1,27 @@
+"""일반 허락 경로로 처리할 수 없는 결제 단서를 찾는다."""
+
+import re
+import unicodedata
+
+
+# 공개 승인 프레임에서 일부 필드가 빠질 수 있다. browser_vault만 남아도
+# 카드 입력을 배제할 수 없으므로 일반 허락과 주제 허용을 모두 막는다.
+_PAYMENT_ID = re.compile(r"browser[_ -]vault|vault[_ -]payment|payment(?:[._-](?:use|fill|execute))?")
+_PAYMENT_HINT = re.compile(
+    r"\bfill\s+(?:a\s+)?(?:payment|credit|debit)\s+card\b"
+    r"|\benter\s+your\s+saved\s+card\s+details\s+into\s+this\s+checkout\s+page\b"
+    r"|\b(?:approve|confirm|execute|make|submit)\s+(?:a\s+|the\s+)?payment\b"
+    r"|결제\s*(?:수단|정보|승인|진행|실행|확인)|카드\s*입력",
+)
+
+
+def requires_payment_confirmation(payload: dict) -> bool:
+    """차단 전용 신호다. 일치 여부는 거래 원본이나 실행 권한을 증명하지 않는다."""
+    for field in ("surface", "tool_name", "command", "description", "pattern_key", "action"):
+        value = payload.get(field)
+        if not isinstance(value, str):
+            continue
+        text = unicodedata.normalize("NFKC", value).strip().casefold()
+        if _PAYMENT_ID.fullmatch(text) or _PAYMENT_HINT.search(text):
+            return True
+    return False

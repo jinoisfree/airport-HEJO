@@ -24,6 +24,22 @@ struct TerminalRootView: View {
                     TopBarView(model: model, showingFinance: finance != nil, openFinance: {
                         if !blocked { select(.finance) }
                     })
+                    if model.phase.isConnected, !model.isHeadSelected || hidden,
+                       model.vaultApproval.pendingCount > 0 {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let count = model.vaultApproval.pendingCount
+                            if count > 0 {
+                                Button {
+                                    select(.chat)
+                                    Task { await model.enterHead() }
+                                } label: {
+                                    Label("헤드에서 금고 승인 대기 " + String(count) + "건 확인", systemImage: "lock.shield")
+                                }
+                                .buttonStyle(.bordered).disabled(blocked)
+                                .accessibilityIdentifier("vault.pending.openHead")
+                            }
+                        }
+                    }
                     HStack(alignment: .top, spacing: 0) {
                         TerminalNavigationRail(selection: finance != nil ? .finance : settings ? .settings : .chat, select: select)
                             .disabled(blocked)

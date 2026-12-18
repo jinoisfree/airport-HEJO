@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import sqlite3
 import threading
@@ -433,6 +434,73 @@ class Store:
             "PRIMARY KEY (profile, access_hash))"
         )
         self._ensure_head()
+        self._ensure_vault()
+
+    def _ensure_vault(self) -> None:
+        # 버전 3의 기존 표는 변경하지 않는다. 이름이 같은 다른 구조는 사용하지 않는다.
+        schemas = {
+            "vault_audit": "id TEXT PRIMARY KEY, profile TEXT NOT NULL, action TEXT NOT NULL, "
+                           "decision TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL",
+            "vault_consumption": "digest BLOB PRIMARY KEY, at INTEGER NOT NULL",
+            "vault_backup_policy": "profile TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, "
+                                   "interval_days INTEGER NOT NULL DEFAULT 1, retention_days INTEGER NOT NULL DEFAULT 30, "
+                                   "last_run INTEGER, last_state TEXT",
+        }
+        with self.txn():
+            for table, columns in schemas.items():
+                definition = f"CREATE TABLE {table} ({columns})"
+                existing = self.one("SELECT sql FROM sqlite_master WHERE name=?", (table,))
+                if existing is None:
+                    self.run(definition)
+                elif existing["sql"] != definition:
+                    raise StoreError("금고 저장 구조가 일치하지 않습니다.")
+            self.run("CREATE INDEX IF NOT EXISTS vault_audit_at ON vault_audit(at)")
+            self._expire_vault_history()
+            # 이전 프로세스의 외부 요청은 완료 여부를 단정하거나 재전송할 수 없다.
+            self.run("UPDATE vault_audit SET state='unknown' WHERE state='running'")
+
+    def _expire_vault_history(self) -> None:
+        self.run("DELETE FROM vault_audit WHERE at <= ?", (int(self.clock.now().timestamp()) - 30 * 86400,))
+
+    def vault_claim(self, key: str) -> bool:
+        """외부 동작 전 원본을 한 번만 선점한다. 미확정 키는 자동 해제하지 않는다."""
+        if not key or not isinstance(key, str):
+            raise ValueError
+        digest = hashlib.sha256(key.encode()).digest()
+        with self.txn():
+            return self.run("INSERT OR IGNORE INTO vault_consumption(digest, at) VALUES (?, ?)",
+                            (digest, int(self.clock.now().timestamp()))).rowcount == 1
+
+    def vault_record(self, id: str, profile: str, action: str, decision: str, state: str) -> dict:
+        if action not in ("lock", "vault.unlock", "login.use", "password.fill", "payment.use",
+                          "manager.auth", "identity.verify"):
+            raise ValueError
+        if not ((decision in ("denied", "expired") and state == "not_started")
+                or (decision == "approved" and state in ("not_started", "running", "succeeded", "failed", "unknown"))):
+            raise ValueError
+        at = int(self.clock.now().timestamp())
+        with self.txn():
+            self._expire_vault_history()
+            changed = self.run(
+                "INSERT INTO vault_audit(id,profile,action,decision,state,at) VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET state=excluded.state, at=excluded.at "
+                "WHERE profile=excluded.profile AND action=excluded.action AND decision=excluded.decision "
+                "AND state IN ('running','not_started') AND decision='approved'",
+                (id, profile, action, decision, state, at))
+            if not changed.rowcount:
+                raise ValueError
+        return dict(id=id, profile=profile, action=action, decision=decision, state=state, at=at)
+
+    def vault_results(self, profiles) -> list[dict]:
+        allowed = sorted(set(profiles))
+        if not allowed:
+            return []
+        with self.txn():
+            self._expire_vault_history()
+            marks = ",".join("?" for _ in allowed)
+            rows = self.all(f"SELECT id,profile,action,decision,state,at FROM vault_audit WHERE profile IN ({marks}) "
+                            "ORDER BY at DESC, rowid DESC LIMIT 100", allowed)
+            return [dict(row) for row in rows]
 
     def _ensure_customer_connected_at(self) -> None:
         """10단계 보완 1(계약 10절): 번호를 올리지 않는 열 추가. 시작할 때마다 `projects.customer_connected_at`이 있는지 열 유무로 보고

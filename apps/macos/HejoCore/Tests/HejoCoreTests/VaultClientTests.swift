@@ -202,3 +202,22 @@ struct VaultClientTests {
         #expect(server.requests.last?.bodyJSON?["action"] == .string("add"))
     }
 }
+
+@Test func vaultV2SharedVector() throws {
+    struct Fixture: Decodable {
+        struct Vector: Decodable { let decision, hex, sha256: String }
+        let response: VaultPendingV2
+        let vector: Vector
+    }
+    var base = URL(fileURLWithPath: #filePath)
+    for _ in 0..<6 { base.deleteLastPathComponent() }
+    let data = try Data(contentsOf: base.appendingPathComponent("docs/api-examples/plugin/vault-v2-signing.json"))
+    let example = try JSONDecoder().decode(Fixture.self, from: data)
+    let item = try #require(example.response.items.first)
+    let bytes = try item.signingData(decision: example.vector.decision)
+    #expect(bytes.map { String(format: "%02x", $0) }.joined() == example.vector.hex)
+    #expect(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == example.vector.sha256)
+    #expect(try item.signingData(decision: "deny") != bytes)
+    let bad = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"generation\": 1", with: "\"generation\": -1")
+    #expect(throws: (any Error).self) { try JSONDecoder().decode(Fixture.self, from: Data(bad.utf8)) }
+}

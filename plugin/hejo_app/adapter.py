@@ -91,9 +91,9 @@ class GatewayRunner:
         self.pool = pool or GatewayPool()
         self._lock = threading.Lock()
         self._verbose_warned = False
-        # 열린 허락·질문: prompt_id → (프로필, 저장 세션 id, 실행 세대). 답할 때 실행 세대가 필요하다.
-        self._prompts: dict[str, tuple[str, str, int]] = {}
-        self._answered: set[str] = set()
+        # 열린 허락·질문: (프로필, 저장 세션 id, prompt_id) → 실행 세대. 답할 때 실행 세대가 필요하다.
+        self._prompts: dict[tuple[str, str, str], int] = {}
+        self._answered: set[tuple[str, str, str]] = set()
         # 턴 토큰 측정(계약 2절): 저장 세션 id → 마지막으로 아는 누적 `total`(시작값). 키가 없으면 '모름'. 메모리에만 둔다.
         self._token_starts: dict[str, int] = {}
 
@@ -218,7 +218,7 @@ class GatewayRunner:
             loop.call_soon_threadsafe(queue.put_nowait, params)
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
-        translator = FrameTranslator(answered=self._was_answered)
+        translator = FrameTranslator(answered=lambda prompt_id: self._was_answered(profile, stored, prompt_id))
         submitted = False  # 접수됐을 수 있는 턴이 있다(끝값을 못 받으면 시작값을 '모름'으로 되돌린다)
         measured = False
         token = None
@@ -254,8 +254,15 @@ class GatewayRunner:
                     try:
                         manager = turn.accept(params)
                         if manager:
-                            staff(manager, lambda: not disconnected.is_set() and state.effective_id == stored
-                                  and state.vault_cursor and state.replay_epoch == epoch)
+                            generation = getattr(manager, "generation", None)
+
+                            def live(conn=None, *, expected=generation, state=state):
+                                return (not disconnected.is_set() and state.effective_id == stored
+                                        and (conn is None or conn.sessions.get(stored) is state)
+                                        and state.vault_cursor and state.replay_epoch == epoch
+                                        and (expected is None or (state.subscribed and state.generation == expected)))
+
+                            staff(manager, live)
                     except Exception:
                         turn = None
                 if params.get("type") == "_disconnected":
@@ -278,6 +285,10 @@ class GatewayRunner:
                 self._remember_prompt(profile, stored, params)
                 end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
+                    if event["type"] == "approval" and isinstance(params.get("payload"), dict):
+                        from .head.vault_payment import requires_payment_confirmation
+                        if requires_payment_confirmation(params["payload"]):
+                            event["surface"] = "vault-payment"
                     if event["type"] == "completed":
                         event = {**event, "tokens": self._measure_turn(stored, end)}
                         measured = True
@@ -327,21 +338,24 @@ class GatewayRunner:
         prompt_id, generation = payload.get("prompt_id"), payload.get("execution_generation")
         if isinstance(prompt_id, str) and isinstance(generation, int):
             with self._lock:
-                self._prompts[prompt_id] = (profile, stored, generation)
+                key = (profile, stored, prompt_id)
+                self._prompts[key] = generation if self._prompts.get(key, generation) == generation else -1
 
-    def _was_answered(self, prompt_id: str) -> bool:
+    def _was_answered(self, profile: str, stored: str, prompt_id: str) -> bool:
         with self._lock:
-            return prompt_id in self._answered
+            return (profile, stored, prompt_id) in self._answered
 
     def _prompt(self, session: SessionRef, prompt_id: str) -> tuple[str, int]:
         """(그 연결의 세션 id, 실행 세대). 이 프로세스가 본 적 없는 요청이면 `session.resume` 스냅숏의 `prompts`에서 찾는다."""
         with self._lock:
-            known = self._prompts.get(prompt_id)
+            known = self._prompts.get((session.profile, session.hermes_session_id, prompt_id))
 
         async def find() -> tuple[str, int]:
             _, state, snapshot = await self.pool.ensure_session(session.profile, session.hermes_session_id)
             if known is not None:
-                return state.effective_id, known[2]
+                if known < 0:
+                    raise HermesError("요청 실행 세대를 확인할 수 없습니다.")
+                return state.effective_id, known
             if snapshot is None:
                 snapshot = await self.pool.rpc(session.profile, "session.resume", {"session_id": session.hermes_session_id, "omit_messages": True}) or {}
             for item in snapshot.get("prompts") or []:
@@ -354,7 +368,7 @@ class GatewayRunner:
     def respond_approval(self, session: SessionRef, request_id: str, choice: str) -> None:
         session_id, generation = self._prompt(session, request_id)
         with self._lock:
-            self._answered.add(request_id)
+            self._answered.add((session.profile, session.hermes_session_id, request_id))
         self.pool.call(session.profile, "approval.respond", {"session_id": session_id, "execution_generation": generation,
                                                              "prompt_id": request_id, "choice": choice})
 
@@ -363,7 +377,7 @@ class GatewayRunner:
         session_id, generation = self._prompt(session, request_id)
         answer = next(iter(answers.values()), None) if answers else None
         with self._lock:
-            self._answered.add(request_id)
+            self._answered.add((session.profile, session.hermes_session_id, request_id))
         self.pool.call(session.profile, "clarify.respond", {"session_id": session_id, "execution_generation": generation,
                                                             "prompt_id": request_id, "answer": answer or ""})
 

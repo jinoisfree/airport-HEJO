@@ -35,3 +35,23 @@ def test_single_use_and_revocation(monkeypatch):
     now += 59.99
     with ThreadPoolExecutor(max_workers=8) as workers:
         assert sum(workers.map(lambda _: tickets.consume(ticket, *binding), range(32))) == 1
+
+
+def test_v2_shared_vector():
+    import json
+    import hashlib
+    from pathlib import Path
+    import pytest
+    from hejo_app.vault_types import signing_data_v2
+
+    path = Path(__file__).resolve().parents[2] / "docs/api-examples/plugin/vault-v2-signing.json"
+    example = json.loads(path.read_text())
+    item = example["response"]["items"][0]
+    vector = example["vector"]
+    payload = signing_data_v2(item, vector["decision"])
+    assert payload.hex() == vector["hex"]
+    assert hashlib.sha256(payload).hexdigest() == vector["sha256"]
+    assert signing_data_v2(item, "deny") != payload
+    for change in [vector["reject"], {"action": "lock"}, {"extra": "other"}, {"leaseSeconds": False}]:
+        with pytest.raises(ValueError):
+            signing_data_v2(item | change, "approve")

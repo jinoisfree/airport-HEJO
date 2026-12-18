@@ -61,6 +61,16 @@ export function browser({authorize, now = Date.now} = {}) {
       },
     });
     const location = {href: page};
+    const changes = new Map();
+    class MutationObserver {
+      observe(target, options) { changes.set(target, options); }
+      takeRecords() { return records.splice(0); }
+      disconnect() { changes.clear(); }
+    }
+    const records = [];
+    function mutate(target, type) {
+      if (changes.get(target)?.[type]) records.push({target, type});
+    }
     let reply;
     function sendMessage(message) {
       reply = new Promise(resolve => {
@@ -69,7 +79,7 @@ export function browser({authorize, now = Date.now} = {}) {
       return reply;
     }
     vm.runInNewContext(read(manifest.content_scripts[0].js[0]), {
-      window, document, location, Date: clock, crypto: webcrypto, chrome: {runtime: {sendMessage}},
+      window, document, location, MutationObserver, Date: clock, crypto: webcrypto, chrome: {runtime: {sendMessage}},
     });
     async function click(trusted = true) {
       const event = new Event("click");
@@ -78,7 +88,7 @@ export function browser({authorize, now = Date.now} = {}) {
       await reply;
       await new Promise(resolve => setImmediate(resolve));
     }
-    return {tab, frame, sender, window, document, location, field, writes, click, sendMessage};
+    return {tab, frame, sender, window, document, location, field, writes, click, sendMessage, mutate};
   }
   return {open, tabs, webNavigation};
 }

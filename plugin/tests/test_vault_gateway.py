@@ -132,6 +132,30 @@ def test_sources():
     pool.call.assert_called_once_with("alpha", "vault.sources", {}, timeout=45)
 
 
+@pytest.mark.parametrize("name", ["onepassword", "bitwarden"])
+def test_unlock_preserves_password_and_never_returns_it(name):
+    pool = Mock()
+    params = {"name": name, "password": " sample "}
+    pool.call.return_value = dict(params, unlocked=True, profile="alpha")
+    assert gateway.execute(pool, "alpha", "unlock", params) == {"name": name, "unlocked": True}
+    pool.call.assert_called_once_with("alpha", "vault.unlock", {"name": name, "password": " sample "}, timeout=45)
+
+
+@pytest.mark.parametrize("action,params,result", [
+    ("lock", dict(name="onepassword"), dict(name="bitwarden", locked=True)),
+    ("unlock", dict(name="bitwarden", password="sample"), dict(profile="beta", name="bitwarden", unlocked=True)),
+    ("sources", {}, dict(profile="beta", sources=[])),
+])
+def test_mismatched_manager_or_employee_rejected_without_retry(action, params, result):
+    pool = Mock()
+    pool.call.return_value = dict(result, token="hidden")
+    with pytest.raises(ApiError) as exc:
+        gateway.execute(pool, "alpha", action, params)
+    assert exc.value.status == 502
+    assert "hidden" not in str(exc.value.body())
+    pool.call.assert_called_once()
+
+
 def test_conflicting_manager_states_are_not_reported_as_locked():
     pool = Mock()
     row = dict(name="bitwarden", installed=True, enabled=True, unlocked=False)

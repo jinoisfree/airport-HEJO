@@ -31,6 +31,9 @@ _PROVIDES = f"  - {TOOL}\n# hejo-staff-v1 ".encode()
 _SOURCE = Path(__file__).resolve().parents[1]
 _TOOL_FILE = "hejo_app/head/vault_request_tool.py"
 _RECORD = ".vault-staff-v1"
+# 직원 전용·개발실 설치에는 배포 커밋 대신 도구 원본 자체를 대조한다.
+_LOCK_ONLY_COMMIT = b"4e367bff96e34466061926c7143d6234b8d24227\n"
+_LOCK_ONLY_SHA256 = "57f2a4401ded0d1afe9dabb17a9556e81a6c91dd0b500d0e0fa8cedaf4132e2f"
 
 
 class StaffInstallError(RuntimeError):
@@ -48,6 +51,16 @@ def _request_tool():
     return (_SOURCE / _TOOL_FILE).read_bytes()
 
 
+def _previous_tool(path, *, allow_previous=True):
+    _safe(path)
+    content = path.read_bytes()
+    if content == _request_tool():
+        return None
+    if allow_previous and hashlib.sha256(content).hexdigest() == _LOCK_ONLY_SHA256:
+        return path, content
+    raise StaffInstallError("변경된 요청 도구는 교체하지 않습니다.")
+
+
 def _package(added: set[str]) -> dict[str, bytes]:
     return {
         "__init__.py": b"from .vault_request_tool import register_staff as register\n",
@@ -63,24 +76,25 @@ def _full_install(target):
     _safe(init)
     version = commit.read_bytes()
     if version != _STUDIO_COMMIT:
-        _safe(_SOURCE / ".installed-commit")
-        if (not re.fullmatch(rb"[0-9a-f]{40}\n", version)
-                or version != (_SOURCE / ".installed-commit").read_bytes()):
-            raise StaffInstallError("확인되지 않은 플러그인 버전입니다.")
+        if version != _LOCK_ONLY_COMMIT:
+            _safe(_SOURCE / ".installed-commit")
+            if (not re.fullmatch(rb"[0-9a-f]{40}\n", version)
+                    or version != (_SOURCE / ".installed-commit").read_bytes()):
+                raise StaffInstallError("확인되지 않은 플러그인 버전입니다.")
         for folder in (_SOURCE, target):
             _safe(folder / "hejo_app", directory=True)
             _safe(folder / "hejo_app/head", directory=True)
             _safe(folder / _TOOL_FILE)
-        for name in ("__init__.py", "plugin.yaml", _TOOL_FILE):
-            if name != _TOOL_FILE:
-                _safe(_SOURCE / name)
+        for name in ("__init__.py", "plugin.yaml"):
+            _safe(_SOURCE / name)
             if (target / name).read_bytes() != (_SOURCE / name).read_bytes():
                 raise StaffInstallError("배포 원본과 플러그인이 다릅니다.")
+        previous = _previous_tool(target / _TOOL_FILE, allow_previous=version == _LOCK_ONLY_COMMIT)
         record = target / _RECORD
         if not os.path.lexists(record):
-            return record, None
+            return record, None, previous
         _safe(record)
-        return record, _read_keys(record.read_bytes())
+        return record, _read_keys(record.read_bytes()), previous
 
     entry = init.read_bytes()
     original, marker, keys = (target / "plugin.yaml").read_bytes().partition(_PROVIDES)
@@ -92,11 +106,10 @@ def _full_install(target):
     if not marker:
         if os.path.lexists(tool):
             raise StaffInstallError("기존 도구 파일은 교체하지 않습니다.")
-        return (base, original), None
-    _safe(tool)
-    if entry != base + _REGISTER or tool.read_bytes() != _request_tool():
+        return (base, original), None, None
+    if entry != base + _REGISTER:
         raise StaffInstallError("변경된 개발실 설치본입니다.")
-    return (base, original), _read_keys(keys)
+    return (base, original), _read_keys(keys), _previous_tool(tool)
 
 
 def _keys(added):
@@ -110,8 +123,8 @@ def _read_keys(keys):
     return added
 
 
-def _owned(target: Path) -> tuple[Path | tuple[bytes, bytes] | None, set[str] | None]:
-    """전체 배포본의 기록 경로 또는 개발실 원본 두 파일과, 설치 시 추가된 키를 반환한다."""
+def _owned(target: Path):
+    """배포 형식별 원본 정보, 설치 때 추가한 설정 키, 교체 가능한 이전 도구를 반환한다."""
     _safe(target, directory=True)
     manifest = target / "plugin.yaml"
     _safe(manifest)
@@ -124,6 +137,8 @@ def _owned(target: Path) -> tuple[Path | tuple[bytes, bytes] | None, set[str] | 
         raise StaffInstallError("기존 플러그인의 설치 기록을 확인할 수 없습니다.")
     for name, expected in files.items():
         path = target / name
+        if name == "vault_request_tool.py":
+            continue
         _safe(path)
         if path.read_bytes() != expected:
             raise StaffInstallError("변경된 플러그인은 자동으로 교체하지 않습니다.")
@@ -136,7 +151,7 @@ def _owned(target: Path) -> tuple[Path | tuple[bytes, bytes] | None, set[str] | 
                     raise StaffInstallError("다른 파일이 있습니다.")
         elif item.name not in files:
             raise StaffInstallError("다른 파일이 있습니다.")
-    return None, added
+    return None, added, _previous_tool(target / "vault_request_tool.py")
 
 
 def _list(data, key):
@@ -202,18 +217,18 @@ def _replace(path, before, after):
             stream.close()
             _safe(path)
             if path.read_bytes() != before:
-                raise StaffInstallError("개발실 파일이 변경됐습니다.")
+                raise StaffInstallError("설치 파일이 변경됐습니다.")
             tmp.chmod(stat.S_IMODE(path.lstat().st_mode))
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
 
 
-def _change_full(target, installation, added, rollback, *, remove):
+def _change_full(target, installation, added, rollback, *, remove, previous=None):
     if isinstance(installation, Path):
         # 현재 배포본은 직원 도구가 내장되어 있다. 추가한 설정 이름만 관리한다.
         if remove:
-            if _owned(target) != (installation, added):
+            if _owned(target) != (installation, added, previous):
                 raise StaffInstallError("제거 중 설치 기록이 변경됐습니다.")
             installation.unlink()
             rollback.callback(_restore_file, installation, _keys(added))
@@ -222,15 +237,16 @@ def _change_full(target, installation, added, rollback, *, remove):
                 rollback.callback(installation.unlink)
                 stream.write(_keys(added))
     else:
-        _change_studio(target, installation, added, rollback, remove=remove)
-    if _owned(target) != (installation, None if remove else added):
+        _change_studio(target, installation, added, rollback, remove=remove, previous=previous)
+        previous = None
+    if _owned(target) != (installation, None if remove else added, previous):
         raise StaffInstallError("설치 기록을 확인하지 못했습니다.")
 
 
-def _change_studio(target, studio, added, rollback, *, remove):
+def _change_studio(target, studio, added, rollback, *, remove, previous):
     entry, manifest = studio
     tool = target / "vault_request_tool.py"
-    content = _request_tool()
+    content = previous[1] if previous else _request_tool()
     if not remove:
         with tool.open("xb") as stream:
             rollback.callback(tool.unlink)
@@ -268,7 +284,7 @@ def _run(home, action):
         _safe(config)
         if os.path.lexists(plugins):
             _safe(plugins, directory=True)
-        full, record = _owned(target) if os.path.lexists(target) else (None, None)
+        full, record, previous = _owned(target) if os.path.lexists(target) else (None, None, None)
         installed = record is not None
         if action == "remove" and not installed:
             return False
@@ -281,10 +297,23 @@ def _run(home, action):
         if installed and action != "remove" and data != raw:
             raise StaffInstallError("설치 후 도구 설정이 바뀌었습니다.")
         if action == "inspect":
+            if previous:
+                return "upgrade"
             return "installed" if installed else "ready"
-        if installed and action == "install":
+        if installed and action == "install" and not previous:
             return False
         with ExitStack() as rollback:
+            if previous and action == "install":
+                path, before = previous
+                after = _request_tool()
+                _replace(path, before, after)
+                rollback.callback(_replace, path, after, before)
+                _safe(config)
+                if _owned(target) != (full, record, None) or read_user_config_raw(config) != raw:
+                    raise StaffInstallError("도구 교체 중 설치 상태가 변경됐습니다.")
+            if action == "install" and installed:
+                rollback.pop_all()
+                return True
             if action == "install" and full:
                 _change_full(target, full, added, rollback, remove=False)
             elif action == "install":
@@ -314,16 +343,19 @@ def _run(home, action):
                 if read_user_config_raw(config) != data:
                     raise StaffInstallError("설정 저장을 확인하지 못했습니다.")
             if action == "remove" and full:
-                _change_full(target, full, record, rollback, remove=True)
+                _change_full(target, full, record, rollback, remove=True, previous=previous)
             elif action == "remove":
-                if _owned(target) != (None, record):
+                if _owned(target) != (None, record, previous):
                     raise StaffInstallError("제거 중 설치 기록이 변경됐습니다.")
                 cache = target / "__pycache__"
                 if cache.exists():
                     for file in cache.iterdir():
                         file.unlink()
                     cache.rmdir()
-                for name, content in reversed(_package(record).items()):
+                files = _package(record)
+                if previous:
+                    files[previous[0].name] = previous[1]
+                for name, content in reversed(files.items()):
                     path = target / name
                     path.unlink()
                     rollback.callback(_restore_file, path, content)

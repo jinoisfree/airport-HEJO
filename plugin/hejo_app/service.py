@@ -1180,8 +1180,13 @@ class Service:
                 {"resolved_by": row["resolved_by"], "resolved_at": row["resolved_at"]},
             )
         payload = json.loads(row["payload"])
+        from .head.vault_payment import requires_payment_confirmation
+
+        payment = row["kind"] == "approval" and requires_payment_confirmation(payload)
         if row["kind"] == "approval":
             _only_fields(body, {"choice"})
+            if payment and body.get("choice") in ("allow_once", "allow_always_topic"):
+                raise errors.invalid_request("결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요.")
             choice = body.get("choice")
             if choice not in ("allow_once", "allow_always_topic", "deny"):
                 raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
@@ -1239,6 +1244,9 @@ class Service:
             else:
                 await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
         except errors.ApiError:
+            if payment:
+                # 이미 전달된 거절을 다시 열지 않는다.
+                raise
             # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
             self.store.run(
                 "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",

@@ -1,0 +1,161 @@
+"""원래 호출의 승인과 관리자 실행만 허용하고, 확인하지 못한 업무 재개는 막는다."""
+
+import asyncio
+import base64
+from unittest.mock import ANY, AsyncMock, Mock, call
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from hejo_app import errors
+from hejo_app.head import vault_requests
+from hejo_app.head.vault_relay import VaultRelay
+from hejo_app.vault_types import signing_data_v2
+from test_vault_requests import env, staff, _reject
+
+
+def _accept(env, request="a", session="worker-session"):
+    turn = VaultRelay().begin(session, "epoch", 0, {"admission_id": "receipt"})
+    context = dict(session_id=session, replay_epoch="epoch", admission_id="receipt", execution_generation=3)
+    tool = dict(name="hejo_vault_request", tool_id="original-call",
+                args={"manager": "bitwarden", "action": "vault.unlock"})
+    assert turn.accept(dict(context, type="message.start", seq=1, payload={})) is None
+    assert turn.accept(dict(context, type="tool.start", seq=2, payload=tool)) is None
+    result = dict(ok=False, request=request * 64)
+    evidence = turn.accept(dict(context, type="tool.complete", seq=3,
+                                payload=dict(tool, is_error=False, result=result)))
+    return env.requests.staff_turn("staff", "worker-session", "d")(evidence, lambda: True)
+
+
+def _pending(env):
+    return asyncio.run(env.requests.handle("login-cookie", dict(env.pending, action="approval.pending.v2")))
+
+
+def _decide(env, item, decision="approve"):
+    signature = env.key.sign(signing_data_v2(item, decision), ec.ECDSA(hashes.SHA256()))
+    params = dict(id=item["id"], decision=decision, device=env.device,
+                  signature=base64.b64encode(signature).decode())
+    if decision == "approve":
+        params["password"] = "protected-marker"
+    return dict(profile="chief", action="approval.decide.v2", params=params)
+
+
+@pytest.mark.parametrize("decision,state", [("approve", "succeeded"), ("approve", "failed"), ("deny", "not_started")])
+def test_one_verified_outcome_without_synthetic_turn(env, staff, decision, state):
+    assert not _accept(env, session="another")
+    assert _accept(env)
+    assert not _accept(env, "b")
+    assert not asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    item, = _pending(env)["items"]
+    assert (item["generation"], item["scope"], item["leaseSeconds"]) == (3, "profile", 0)
+    assert "original-call" not in str(item) and "worker-session" not in str(item)
+    _reject(env, _decide(env, dict(item, generation=4)))
+    body = _decide(env, item, decision)
+    _reject(env, body, "another-login")
+    _reject(env, dict(body, action="approval.decide"))
+    bad = dict(body["params"], password="marker")
+    if decision == "approve":
+        del bad["password"]
+    _reject(env, dict(body, params=bad))
+    env.service.runner.run_turn = Mock()
+    env.service.store.run("UPDATE deliveries SET state='done'")
+    env.pool.call.side_effect = [
+        dict(name="bitwarden", unlocked=True),
+        dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=state == "succeeded")]),
+    ]
+
+    async def race():
+        return await asyncio.gather(*(env.requests.handle("login-cookie", body) for _ in range(2)),
+                                    return_exceptions=True)
+
+    outcomes = asyncio.run(race())
+    failure, = [v for v in outcomes if isinstance(v, errors.ApiError)]
+    assert failure.status == 400
+    result, = [v for v in outcomes if isinstance(v, dict)]
+    assert result == dict(id=item["id"], profile="staff", action="vault.unlock",
+                          decision="approved" if decision == "approve" else "denied",
+                          state=state, at=result["at"])
+    assert _pending(env) == {"registered": True, "items": [], "results": [result]}
+    assert env.pool.call.call_args_list == ([] if decision == "deny" else [
+        call("staff", "vault.unlock", {"name": "bitwarden", "password": "protected-marker"}, timeout=45, vault_guard=ANY),
+        call("staff", "vault.sources", {}, timeout=45, vault_guard=ANY),
+    ])
+    env.service.runner.run_turn.assert_not_called()
+    env.scope.is_managed.return_value = False
+    assert _pending(env)["results"] == []
+
+
+@pytest.mark.parametrize("cause", ["expiry", "loss", "restart", "replacement", "revoked", "failed"])
+def test_no_reexecution_or_stale_decision(env, staff, cause, monkeypatch):
+    assert _accept(env)
+    item, = _pending(env)["items"]
+    body = _decide(env, item)
+    if cause == "expiry":
+        monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
+        assert _pending(env)["results"][0]["decision"] == "expired"
+    elif cause == "loss":
+        env.pool.call.side_effect = TimeoutError("protected-marker")
+        with pytest.raises(errors.ApiError) as failure:
+            asyncio.run(env.requests.handle("login-cookie", body))
+        assert failure.value.status == 502 and failure.value.__context__ is None
+        assert _pending(env)["results"][0]["state"] == "unknown"
+    elif cause == "restart":
+        env.requests = vault_requests.VaultRequests(env.service)
+        assert not _accept(env, "b")
+    elif cause == "replacement":
+        env.service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                              "topic_session,state,created_at) VALUES ('d2','m','t','p','staff','s','running','')")
+    elif cause == "revoked":
+        env.devices.revoke(env.device)
+        assert _pending(env) == dict(registered=False, items=[], results=[])
+    else:
+        env.service.store.run("UPDATE deliveries SET state='failed'")
+    _reject(env, body)
+    assert not _pending(env)["items"]
+    assert env.pool.call.call_count == int(cause == "loss")
+    assert "protected-marker" not in str(_pending(env))
+
+
+def test_connection_loss_after_signing_rejects_unlock(env, staff):
+    from hejo_app.head.vault_relay import UnlockCall
+    connected = Mock(return_value=True)
+    accept = env.requests.staff_turn("staff", "worker-session", "d")
+    assert accept(UnlockCall("bitwarden", "worker-session", 3, "call", "a" * 64), connected)
+    body = _decide(env, _pending(env)["items"][0])
+    connected.return_value = False
+    _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_removed_employee_has_no_history(env, staff):
+    assert _accept(env)
+    item, = _pending(env)["items"]
+    asyncio.run(env.requests.handle("login-cookie", _decide(env, item, "deny")))
+    assert _pending(env)["results"]
+    env.service._profiles.return_value = {"chief": None}
+    assert not _pending(env)["results"]
+
+
+@pytest.mark.parametrize("method", ["vault.unlock", "vault.sources"])
+def test_bound_rpc_never_reconnects_or_sends_on_replacement(method):
+    from hejo_app.hermes_gateway import GatewayPool
+    from hejo_app.runner import HermesUnavailable
+
+    pool = Mock(connection=AsyncMock())
+    original = Mock(request=AsyncMock(return_value={}))
+    other = Mock(request=AsyncMock())
+    pool._conns = {}
+    def invoke():
+        return asyncio.run(GatewayPool.rpc(pool, "staff", method, {}, vault_guard=lambda c: c is original))
+
+    with pytest.raises(HermesUnavailable):
+        invoke()
+    pool._conns["staff"] = other
+    with pytest.raises(HermesUnavailable):
+        invoke()
+    other.request.assert_not_called()
+    pool._conns["staff"] = original
+    assert invoke() == {}
+    original.request.assert_awaited_once()
+    pool.connection.assert_not_called()

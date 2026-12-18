@@ -295,3 +295,72 @@ def test_full_install_rejects_linked_package(home, current):
     with pytest.raises(StaffInstallError):
         install_staff(home)
     assert not (current / ".vault-staff-v1").exists()
+
+
+@pytest.fixture(params=["minimal", "studio", "current"])
+def lock_only(home, request):
+    target = home / "plugins/hejo_app"
+    if request.param != "minimal":
+        request.getfixturevalue(request.param)
+    install_staff(home)
+    commit = "4e367bff96e34466061926c7143d6234b8d24227"
+    if request.param == "current":
+        (target / ".installed-commit").write_text(commit + "\n")
+        target = target / "hejo_app/head"
+    tool = target / "vault_request_tool.py"
+    tool.write_bytes(subprocess.check_output(
+        ["git", "show", f"{commit}:plugin/hejo_app/head/vault_request_tool.py"],
+        cwd=Path(__file__).resolve().parents[2]))
+    return tool
+
+
+def test_upgrade_preserves_installation_and_ownership(home, lock_only):
+    before = _snapshot(home)
+    assert inspect_staff(home) == "upgrade"
+    assert _snapshot(home) == before
+    assert install_staff(home)
+    assert inspect_staff(home) == "installed"
+    assert not install_staff(home)
+    current = Path(__file__).resolve().parents[1] / "hejo_app/head/vault_request_tool.py"
+    before[lock_only.relative_to(home)] = current.read_bytes(), before[lock_only.relative_to(home)][1]
+    assert _snapshot(home) == before
+    assert uninstall_staff(home)
+    assert inspect_staff(home) == "ready"
+
+
+def test_upgrade_rejects_edited_original(home, lock_only):
+    lock_only.write_bytes(lock_only.read_bytes() + b"\n")
+    before = _snapshot(home)
+    for action in (inspect_staff, install_staff, uninstall_staff):
+        with pytest.raises(StaffInstallError):
+            action(home)
+    assert _snapshot(home) == before
+
+
+def test_remove_without_upgrade_preserves_bundled_tool(home, lock_only):
+    original = lock_only.read_bytes()
+    assert uninstall_staff(home)
+    assert not uninstall_staff(home)
+    if lock_only.parent.name == "head":
+        assert lock_only.read_bytes() == original
+    else:
+        assert not lock_only.exists()
+    data = json.loads((home / "config.yaml").read_text())
+    assert data["plugins"]["enabled"][0] == "other"
+    assert "hejo_vault_request" not in data["platform_toolsets"]["cli"]
+
+
+def test_upgrade_restores_old_tool_if_verification_fails(home, lock_only, monkeypatch):
+    before = _snapshot(home)
+    api = sys.modules["hermes_cli.config"]
+    read = api.read_user_config_raw
+
+    def interrupted(path):
+        if lock_only.read_bytes() != before[lock_only.relative_to(home)][0]:
+            raise OSError
+        return read(path)
+
+    monkeypatch.setattr(api, "read_user_config_raw", interrupted)
+    with pytest.raises(StaffInstallError):
+        install_staff(home)
+    assert _snapshot(home) == before

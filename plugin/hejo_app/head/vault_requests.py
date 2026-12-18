@@ -1,4 +1,4 @@
-"""관리 직원의 잠금 요청을 메모리에만 보관하고 기기 서명 한 건을 소비한다."""
+"""관리 직원의 금고 요청을 메모리에 보관하고 기기 서명 한 건을 소비한다."""
 
 import asyncio
 import hmac
@@ -9,14 +9,20 @@ from dataclasses import dataclass
 from collections.abc import Callable
 from threading import Lock
 from time import monotonic, time
+from typing import Protocol
 
 from .. import errors, vault_gateway
 from ..runner import HermesUnavailable
-from ..vault_types import signing_data
-from .vault_request_tool import MANAGERS
+from ..vault_types import signing_data, signing_data_v2
+from .vault_relay import UnlockCall
+from .vault_request_tool import MANAGERS, UNLOCK
 
 _TTL = 60
 _MAX_PENDING = 128
+
+
+class _LiveConnection(Protocol):
+    def __call__(self, conn: object | None = None, /) -> bool: ...
 
 
 def _invalid():
@@ -44,6 +50,13 @@ class _Request:
     deadline: float
     registry: str
     staff_scope: object | None
+    unlock: UnlockCall | None
+    delivery: str
+    connected: _LiveConnection | None
+
+    @property
+    def action(self):
+        return UNLOCK if self.unlock else "lock"
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
@@ -109,8 +122,13 @@ class VaultRequests:
         return None
 
     def _prune(self, registry):
-        self._pending = {key: req for key, req in self._pending.items()
-                         if req.live() and req.registry == registry}
+        for key, req in list(self._pending.items()):
+            if not req.live() or req.registry != registry:
+                self._record(req, "expired", "not_started")
+                del self._pending[key]
+
+    def _record(self, req, decision, state):
+        return self._service.store.vault_record(req.id, req.profile, req.action, decision, state)
 
     def _running(self, delivery_id, profile, topic_session):
         return self._service.store.one(
@@ -126,7 +144,7 @@ class VaultRequests:
                 and self._service.head is not None and self._service.head.scope is scope)
 
     def staff_turn(self, profile: str, stored_session_id: str, delivery_id: str
-                   ) -> Callable[[str, Callable[[], bool]], bool] | None:
+                   ) -> Callable[[str | UnlockCall, _LiveConnection], bool] | None:
         """제출 직전 확인한 직원·주제·기기 등록을 이 전달의 접수에만 사용한다."""
         from ..vault_devices import VaultDevices
 
@@ -144,17 +162,24 @@ class VaultRequests:
                 return None
         turn = _StaffTurn(delivery_id, scope, registry)
 
-        def accept(manager: str, still_connected: Callable[[], bool]) -> bool:
+        def accept(manager: str | UnlockCall, still_connected: _LiveConnection) -> bool:
+            unlock = manager if isinstance(manager, UnlockCall) else None
+            if unlock:
+                if unlock.session != stored_session_id or not 0 < unlock.generation < 2**53:
+                    return False
+                manager = unlock.manager
             return callable(still_connected) and self.create(
                 profile, stored_session_id, manager, expected_identity=identity,
-                still_connected=still_connected, staff_turn=turn)
+                still_connected=still_connected, staff_turn=turn, unlock=unlock)
 
         return accept
 
     def create(self, profile: str, session_id: str, manager: str, *,
                expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
-               still_connected: Callable[[], bool] | None = None,
-               staff_turn: _StaffTurn | None = None) -> bool:
+               still_connected: _LiveConnection | None = None,
+               staff_turn: _StaffTurn | None = None, unlock: UnlockCall | None = None) -> bool:
+        if unlock and not staff_turn:
+            return False
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
         identity = self._identity(profile, session_id)
@@ -172,8 +197,10 @@ class VaultRequests:
                                or not self._running(staff_turn.delivery_id, profile, topic_session[0])):
                 return False
             # 같은 도구 호출이 반복돼도 원래 카드와 만료 시각을 유지한다.
-            if len(self._pending) >= _MAX_PENDING or any(
-                (r.profile, r.session, r.topic_session, r.manager, r.epoch, r.head)
+            if len(self._pending) >= _MAX_PENDING:
+                return False
+            if not unlock and any(
+                not r.unlock and (r.profile, r.session, r.topic_session, r.manager, r.epoch, r.head)
                 == (profile, session_id, topic_session, manager, epoch, head)
                 for r in self._pending.values()
             ):
@@ -181,17 +208,38 @@ class VaultRequests:
             key = secrets.token_hex(16)
             req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
                            secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry,
-                           staff_turn.scope if staff_turn else None)
+                           staff_turn.scope if staff_turn else None, unlock,
+                           staff_turn.delivery_id if staff_turn else "", still_connected if unlock else None)
             # 주제 세션을 확인하는 동안 기기가 폐기되면 접수를 알리지 않는다.
             if (not self._current(req) or devices.revision != registry
                     or (still_connected is not None and still_connected() is not True)):
                 return False
+            if unlock:
+                # 새 요청 번호로 같은 원 호출을 재생해도 이전 대기·거절·실행을 되살리지 않는다.
+                original = (devices.server_id, profile, topic_session[0], req.delivery,
+                            session_id, str(unlock.generation), unlock.call, req.action)
+                if not original[0] or devices.revision != registry:
+                    return False
+                identity_key = "".join(f"{len(s.encode())}:{s}" for s in original)
+                if not self._service.store.vault_claim(identity_key):
+                    return False
             self._pending[key] = req
             if staff_turn:
                 self._observed[profile] = staff_turn.scope, epoch
             return True
 
     def _current(self, req):
+        if req.unlock and (req.connected is None or req.connected() is not True):
+            return False
+        if req.unlock and not self._service.store.one(
+            "SELECT 1 FROM deliveries d JOIN topic_sessions s ON d.topic_session=s.id "
+            "WHERE d.id=? AND d.recipient_profile=? AND s.id=? AND d.topic_id=s.topic_id "
+            "AND d.state IN ('running','done') AND d.steer_of IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM deliveries newer WHERE newer.topic_session=s.id "
+            "AND newer.seq>d.seq AND newer.steer_of IS NULL)",
+            (req.delivery, req.profile, req.topic_session[0]),
+        ):
+            return False
         return ((req.staff_scope is None or self._allowed(req.profile, req.staff_scope))
                 and self._identity(req.profile, req.session) == (req.head, req.topic_session, req.epoch)
                 and req.live())
@@ -203,9 +251,14 @@ class VaultRequests:
         # 가입 시점·주제 세션이 바뀌면 같은 직원의 같은 Hermes 세션도 구분한다.
         context = "".join(f"{len(part)}:{part}" for part in (req.profile, *req.topic_session))
         requester = opaque("staff:" + context, req.session)
-        return dict(server=server, device=device, session=opaque("login:", cookie), head=req.head,
-                    profile=req.profile, requester=requester, action="lock",
+        item = dict(server=server, device=device, session=opaque("login:", cookie), head=req.head,
+                    profile=req.profile, requester=requester, action=req.action,
                     manager=req.manager, id=req.id, nonce=req.nonce, expires=req.expires)
+        if req.unlock:
+            item.update(topicRef=opaque("topic:", req.topic_session[0]), deliveryRef=opaque("delivery:", req.delivery),
+                        generation=req.unlock.generation, sourceRef=opaque("call:" + req.unlock.request, req.unlock.call),
+                        scope="profile", leaseSeconds=0)
+        return item
 
     async def handle(self, cookie: str, body: dict) -> dict:
         try:
@@ -234,19 +287,28 @@ class VaultRequests:
             raise _invalid()
         head, action, params = body["profile"], body["action"], body["params"]
         if (not isinstance(head, str) or not head.strip() or not isinstance(params, dict)
-                or action not in ("approval.pending", "approval.decide")
+                or action not in ("approval.pending", "approval.decide", "approval.pending.v2", "approval.decide.v2")
                 or not isinstance(params.get("device"), str) or not re.fullmatch("[0-9a-f]{64}", params["device"])):
             raise _invalid()
         device = params["device"]
         devices = VaultDevices(self._service.store.path.parent)
-        if action == "approval.pending":
+        v2 = action.endswith(".v2")
+        if action in ("approval.pending", "approval.pending.v2"):
+            empty = {"registered": False, "items": []}
+            if v2:
+                empty["results"] = []
             if params.keys() != {"device"}:
                 raise _invalid()
             if not devices.registered(device):
-                return {"registered": False, "items": []}
+                return empty
             if self._service.head is None or head != self._service.head.scope.head():
                 raise _invalid()
-            await self._service._known_profile(head)
+            if v2:
+                active = await self._service._profiles()
+                if head not in active:
+                    raise _invalid()
+            else:
+                await self._service._known_profile(head)
             server = devices.server_id
             if not server:
                 raise _invalid()
@@ -255,21 +317,26 @@ class VaultRequests:
                 if not registry:
                     raise _invalid()
                 self._prune(registry)
-                requests = list(self._pending.values())
-            valid = [req for req in requests if req.head == head and self._current(req)]
+                requests = [req for req in self._pending.values() if bool(req.unlock) == v2]
+            valid = [req for req in requests if req.head == head and (not v2 or req.profile in active) and self._current(req)]
             # 대기열을 다시 얻기 전 기기가 폐기되거나 주제가 다른 세션에
             # 연결될 수 있다. 같은 DB 시점에서 남아 있는 카드만 다시 확인한다.
             with self._lock, self._service.store.txn():
                 if devices.server_id != server or not devices.registered(device) or devices.revision != registry:
-                    return {"registered": False, "items": []}
+                    return empty
                 items = [self._item(req, server, device, cookie) for req in valid
                          if self._pending.get(req.id) is req and self._current(req)]
                 result = {"registered": True, "items": items}
                 staff = getattr(self._service, "vault_staff", None)
-                if staff is not None:
-                    scope = self._service.head.scope
-                    if head != scope.head():
-                        raise _invalid()
+                scope = self._service.head.scope
+                if head != scope.head():
+                    raise _invalid()
+                if v2:
+                    members = self._service.store.all("SELECT DISTINCT profile FROM project_members")
+                    profiles = {row["profile"] for row in members
+                                if row["profile"] in active and row["profile"] != head and scope.is_managed(row["profile"])}
+                    result["results"] = self._service.store.vault_results(profiles)
+                elif staff is not None:
                     states = staff.status().copy()
                     for profile, state in states.items():
                         observed, epoch = self._observed.get(profile, (None, None))
@@ -277,10 +344,15 @@ class VaultRequests:
                             states[profile] = "observed"
                     result["staff"] = states
                 if not devices.registered(device) or devices.revision != registry:
-                    return {"registered": False, "items": []}
+                    return empty
                 return result
 
-        if (params.keys() != {"device", "id", "decision", "signature"}
+        fields = {"device", "id", "decision", "signature"}
+        if v2 and params.get("decision") == "approve":
+            fields.add("password")
+            if not isinstance(params.get("password"), str) or not params["password"].strip():
+                raise _invalid()
+        if (params.keys() != fields
                 or not all(isinstance(v, str) for v in params.values())
                 or params["decision"] not in ("approve", "deny")):
             raise _invalid()
@@ -288,7 +360,7 @@ class VaultRequests:
         with self._lock:
             self._prune(devices.revision)
             req = self._pending.get(params["id"])
-        if not req or not req.registry or head != req.head or not devices.registered(device):
+        if not req or bool(req.unlock) != v2 or not req.registry or head != req.head or not devices.registered(device):
             raise _invalid()
         await self._service._known_profile(head)
         await self._service._known_profile(req.profile)
@@ -302,7 +374,8 @@ class VaultRequests:
             if not server:
                 raise _invalid()
             item = self._item(req, server, device, cookie)
-            if not devices.verify(device, signing_data(item, decision), signature) or not self._current(req):
+            signing = signing_data_v2 if v2 else signing_data
+            if not devices.verify(device, signing(item, decision), signature) or not self._current(req):
                 raise _invalid()
             # 주제와 관리 범위를 읽느라 기다린 사이 등록 파일이 교체될 수 있다.
             with devices.registration(server, device) as active:
@@ -315,12 +388,28 @@ class VaultRequests:
                         raise _invalid()
                     # 이벤트 루프의 취소 처리는 DB 대기를 공유하지 않는다.
                     with consumption:
-                        if cancelled or self._pending.pop(req.id, None) is not req:
+                        if cancelled or self._pending.get(req.id) is not req:
                             raise _invalid()
+                        if decision == "deny":
+                            result = self._record(req, "denied", "not_started")
+                        else:
+                            self._record(req, "approved", "running")
+                        del self._pending[req.id]
             if decision == "deny":
-                return {"decision": decision, "locked": False}
-            result = vault_gateway.execute(self._service.runner.pool, req.profile, "lock", {"name": req.manager})
-            if result["locked"] is not True:
+                return result if v2 else {"decision": decision, "locked": False}
+            try:
+                if v2:
+                    state = self._unlock(req, params["password"])
+                else:
+                    locked = vault_gateway.execute(self._service.runner.pool, req.profile, "lock", {"name": req.manager})
+                    state = "succeeded" if locked["locked"] else "failed"
+            except Exception:
+                self._record(req, "approved", "unknown")
+                raise
+            result = self._record(req, "approved", state)
+            if v2:
+                return result
+            if state != "succeeded":
                 raise errors.hermes_error()
             return {"decision": decision, "locked": True}
 
@@ -330,3 +419,16 @@ class VaultRequests:
             with consumption:
                 cancelled = True
             raise
+
+    def _unlock(self, req, password):
+        # 도구 호출에 응답할 공개 재개 경로가 없어 관리자 상태만 확정한다.
+        pool = self._service.runner.pool
+        outcome = vault_gateway.execute(pool, req.profile, "unlock", {"name": req.manager, "password": password},
+                                        vault_guard=req.connected)
+        if not outcome["unlocked"]:
+            return "failed"
+        sources = vault_gateway.execute(pool, req.profile, "sources", {}, vault_guard=req.connected)
+        for source in sources["sources"]:
+            if source["name"] == req.manager:
+                return "succeeded" if source["unlocked"] else "failed"
+        return "unknown"

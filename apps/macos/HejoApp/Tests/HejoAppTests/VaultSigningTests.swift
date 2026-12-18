@@ -183,3 +183,30 @@ struct VaultSigningTests {
         #expect(try await signer.currentKey() == key)
     }
 }
+
+extension VaultSigningTests {
+    @Test func signedUnlockIsBoundToDeviceAndDecision() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer: any VaultSigner = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        func item(_ fingerprint: String, expires: Int) throws -> VaultChallengeV2 {
+            let request: [String: JSONValue] = [
+                "server": .string("example.com"), "device": .string(fingerprint), "session": .string("sample"),
+                "head": .string("atlas"), "profile": .string("worker"), "requester": .string("worker"),
+                "topicRef": .string("topic"), "deliveryRef": .string("delivery"), "generation": .number(1),
+                "sourceRef": .string("call"), "action": .string("vault.unlock"), "manager": .string("bitwarden"),
+                "id": .string("request"), "scope": .string("profile"), "leaseSeconds": .number(0),
+                "nonce": .string("sample"), "expires": .number(Double(expires))
+            ]
+            return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONEncoder().encode(request))
+        }
+        let challenge = try item(device, expires: 160)
+        let signed = try await signer.signV2(challenge, decision: "approve")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
+        #expect(try key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "approve")))
+        #expect(try !key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "deny")))
+        for bad in try [item("other", expires: 160), item(device, expires: 100), item(device, expires: 161)] {
+            await #expect(throws: VaultSigningError.self) { try await signer.signV2(bad, decision: "approve") }
+        }
+    }
+}

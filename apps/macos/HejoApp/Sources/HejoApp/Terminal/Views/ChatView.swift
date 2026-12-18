@@ -19,7 +19,7 @@ struct ChatView: View {
                 ChatBoardingPass(topic: topic, project: model.selectedProject, model: model)
                 if model.isHeadSelected, !model.isHeadSpaceReadOnly {
                     VaultApprovalEntry(model: model)
-                        .id(model.head?.profile)
+                        .id(ObjectIdentifier(model.vaultApproval))
                         .id(model.avatars.generation)
                 }
                 MessageList(model: model, topic: topic)
@@ -53,6 +53,9 @@ struct ChatView: View {
                 ComposerView(model: model, topic: topic)
                     .disabled(composerSlot.lock != nil)
             } else {
+                if model.isHeadSelected, !model.isHeadSpaceReadOnly {
+                    VaultApprovalEntry(model: model).id(ObjectIdentifier(model.vaultApproval))
+                }
                 emptyState
             }
         }

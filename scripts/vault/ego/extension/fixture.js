@@ -28,14 +28,23 @@
   button.addEventListener("click", async event => {
     if (!event.isTrusted || !ready()) return;
     document.addEventListener("visibilitychange", cancel);
+    // The static fixture never changes its tree or field during approval.
+    // Reattaching the original node must not restore the pending request.
+    const changes = new MutationObserver(cancel);
+    changes.observe(document, {childList: true, subtree: true});
+    changes.observe(field, {attributes: true});
     try {
       const approval = await chrome.runtime.sendMessage({type: "check-fixture", nonce});
+      if (changes.takeRecords().length) cancel();
       const now = Date.now();
       if (approval?.nonce === nonce && now >= approval.issuedAt && now < approval.expiresAt && ready()) {
         field.value = "HEJO-FIXTURE";
       }
     } catch {
       cancel();
+    } finally {
+      changes.disconnect();
+      document.removeEventListener("visibilitychange", cancel);
     }
   }, {once: true});
 })();

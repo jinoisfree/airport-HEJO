@@ -50,6 +50,17 @@ struct VaultFilter {
     var query = ""
     var kind: VaultKind?
     var starred = false
+    var exactDomain = false
+
+    // 검색 결과는 승인 근거로 쓰지 않는다. 입력은 포트·경로가 없는 호스트만 받는다.
+    private func matchesDomain(_ query: String, origin: String) -> Bool {
+        guard !query.isEmpty, query.utf8.allSatisfy({ $0 < 128 }),
+              query.wholeMatch(of: /[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*/) != nil,
+              let url = URLComponents(string: origin.contains("://") ? origin : "https://" + origin),
+              url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              let host = url.percentEncodedHost, !host.contains("%") else { return false }
+        return host.lowercased() == query.lowercased()
+    }
 
     func rows(_ items: [String: [VaultItem]], profile: String?, favorites: Set<String>) -> [VaultRow] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,6 +70,7 @@ struct VaultFilter {
                 guard let row = VaultRow(profile: owner, item: item),
                       kind == nil || row.kind == kind,
                       !starred || favorites.contains(row.id) else { return nil }
+                if exactDomain { return matchesDomain(search, origin: item.origin) ? row : nil }
                 let fields = [owner, item.label, item.origin, row.source, row.kind.title]
                 return search.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(search) } ? row : nil
             }
@@ -108,8 +120,9 @@ struct VaultLibrary: View {
             header
             status
             HStack(spacing: 12) {
-                TextField("직원, 이름, 사이트 검색", text: $filter.query)
+                TextField(filter.exactDomain ? "HTTPS 도메인" : "직원, 이름, 사이트 검색", text: $filter.query)
                     .textFieldStyle(.roundedBorder)
+                Toggle("도메인 일치", isOn: $filter.exactDomain).toggleStyle(.button)
                 Picker("유형", selection: $filter.kind) {
                     Text("전체").tag(nil as VaultKind?)
                     ForEach(VaultKind.allCases, id: \.self) { kind in
@@ -175,6 +188,7 @@ struct VaultLibrary: View {
         HStack {
             Text(model.profile ?? "전체 직원").lineLimit(1).font(.title2.bold())
             Spacer()
+            if model.profile == nil { VaultLockAllButton(model: model) }
             if let profile = model.profile {
                 if model.isChangingSecurity(profile) {
                     ProgressView().controlSize(.small)

@@ -40,6 +40,10 @@ def main():
     tool = handlers["hejo_vault_request"]
     session = json.load(sys.stdin)
     args = {"manager": "bitwarden"}
+    if staff:
+        unlock = json.loads(tool(dict(args, action="vault.unlock"), session_id=session))
+        assert set(unlock) == {"ok", "request"} and unlock["ok"] is False
+        assert re.fullmatch("[0-9a-f]{64}", unlock["request"])
     print(json.dumps([
         tool(args, session_id=session),
         tool(args, session_id=session),

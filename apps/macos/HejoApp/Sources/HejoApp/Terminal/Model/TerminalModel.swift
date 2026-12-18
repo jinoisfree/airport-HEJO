@@ -84,6 +84,17 @@ struct GeneralSelection: Equatable {
 @Observable
 final class TerminalModel {
     let navigation = TerminalNavigation()
+    private(set) var vaultApproval = VaultApprovalState()
+    @ObservationIgnored nonisolated(unsafe) private var vaultPolling: Task<Void, Never>?
+    @ObservationIgnored private var headRefreshID = UUID()
+
+    private func resetVaultApproval() {
+        vaultPolling?.cancel()
+        vaultPolling = nil
+        vaultApproval.cancel()
+        vaultApproval = VaultApprovalState()
+    }
+
     @ObservationIgnored private let vaultWindow = VaultWindow()
 
     func openVault() {
@@ -296,6 +307,7 @@ final class TerminalModel {
     }
 
     deinit {
+        vaultPolling?.cancel()
         if let settingsObserver { settingsCenter.removeObserver(settingsObserver) }
         if let agentConfigObserver { settingsCenter.removeObserver(agentConfigObserver) }
     }
@@ -517,6 +529,8 @@ final class TerminalModel {
     }
 
     private func stopSession() {
+        headRefreshID = UUID()
+        resetVaultApproval()
         NotificationCenter.default.post(name: .recallSessionChanged, object: nil)
         cancelRecallChat()
         for task in topicLookups.values { task.cancel() }
@@ -741,11 +755,26 @@ final class TerminalModel {
     func refreshHead() async {
         guard let plugin = clients?.plugin else { return }
         let generation = avatars.generation
-        guard let fresh = try? await plugin.head(), avatars.generation == generation, clients != nil else { return }
-        if head?.revision != fresh.revision || head?.profile != fresh.profile { cancelRecallChat() }
+        let refresh = UUID()
+        headRefreshID = refresh
+        guard let fresh = try? await plugin.head(), avatars.generation == generation,
+              headRefreshID == refresh, clients != nil else { return }
+        if head?.revision != fresh.revision || head?.profile != fresh.profile {
+            cancelRecallChat()
+            resetVaultApproval()
+            headProject = nil
+        }
+        if vaultPolling == nil, !fresh.profile.isEmpty, fresh.projectID != nil,
+           let signer = dependencies.approvalSigner {
+            let state = VaultApprovalState(signer: signer)
+            vaultApproval = state
+            vaultPolling = Task {
+                await state.pollPending(client: plugin, head: fresh.profile)
+            }
+        }
         head = fresh
         guard let projectID = fresh.projectID else { headProject = nil; return }
-        if let project = try? await plugin.project(id: projectID), avatars.generation == generation, project.kind == .head {
+        if let project = try? await plugin.project(id: projectID), avatars.generation == generation, headRefreshID == refresh, project.kind == .head {
             headProject = project
             if isHeadSelected, let topicsLoader { await topicsLoader.reload() }  // 헤드가 바뀌면 받는 직원도 바뀐다
         }
@@ -2052,6 +2081,8 @@ final class TerminalModel {
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
+                headRefreshID = UUID()
+                resetVaultApproval()
                 vaultWindow.close()
                 eventStream = .stopped
                 switch reason {

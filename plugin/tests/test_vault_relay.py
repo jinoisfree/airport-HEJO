@@ -40,6 +40,8 @@ def test_only_validated_manager_reaches_relay():
     relay = Mock(return_value=True)
     home = Mock(return_value="mira")
     tool = make_handler(SimpleNamespace(profile_name="mira"), home, relay)
+    assert tool(dict(args, action="vault.unlock"), session_id="session") == '{"ok":false}'
+    relay.assert_not_called()
 
     def switch_manager():
         args["manager"] = "bitwarden"

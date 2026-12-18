@@ -25,6 +25,18 @@ private struct LibraryTransport: HTTPTransport {
 }
 
 struct VaultLibraryTests {
+    @Test func exactDomainSearchKeepsDuplicatesAndIsolatesOwner() {
+        let origins = ["https://example.com/path", "example.com", "https://sub.example.com",
+                       "https://example.com.invalid", "https://example.com@localhost", "http://example.com"]
+        let items = origins.enumerated().map { index, origin in
+            VaultItem(id: "op:\(index)", backend: "onepassword", kind: "login", label: "example.com", origin: origin)
+        }
+        let filter = VaultFilter(query: "EXAMPLE.COM", exactDomain: true)
+        let rows = filter.rows(["atlas": items, "nova": items], profile: "atlas", favorites: [])
+        #expect(rows.map(\.profile) == ["atlas", "atlas"])
+        #expect(rows.map(\.item.id) == ["op:0", "op:1"])
+    }
+
     @MainActor @Test func testMixedSourcesAndTimeout() async throws {
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                   credential: .sessionCookie("sample"), transport: LibraryTransport())

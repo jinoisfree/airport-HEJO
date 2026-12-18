@@ -83,3 +83,80 @@ public struct VaultChallenge: Codable, Hashable, Sendable, Identifiable {
         return data
     }
 }
+
+public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
+    private let fields: [String: JSONValue]
+    private static let variants = [
+        "vault.unlock": "scope leaseSeconds",
+        "login.use": "origin itemRef purpose",
+        "password.fill": "origin itemRef targetDigest fieldKind",
+        "payment.use": "origin instrumentRef last4 operation targetDigest pendingRef payee product currency amountMinor",
+        "manager.auth": "accountRef scope",
+        "identity.verify": "challengeRef purpose",
+    ]
+
+    public init(from decoder: Decoder) throws {
+        fields = try [String: JSONValue](from: decoder)
+        _ = try signingData(decision: "deny")
+    }
+
+    public subscript(_ key: String) -> String { fields[key]?.stringValue ?? "" }
+    public var id: String { self["id"] }
+    public var action: String { self["action"] }
+    public var device: String { self["device"] }
+    public var profile: String { self["profile"] }
+    public var head: String { self["head"] }
+    public var manager: String { self["manager"] }
+    public var expires: Int {
+        guard case .number(let n) = fields["expires"] else { return 0 }
+        return Int(exactly: n) ?? 0
+    }
+
+    public func signingData(decision: String) throws -> Data {
+        let invalid = VaultClientError.invalidRequest
+        guard let suffix = Self.variants[action], ["approve","deny"].contains(decision),
+              profile != head, ["local","onepassword","bitwarden"].contains(manager) else { throw invalid }
+        if action == "vault.unlock" {
+            guard manager != "local", self["scope"] == "profile", fields["leaseSeconds"] == .number(0) else { throw invalid }
+        }
+        if action == "payment.use" && !["fill","execute"].contains(self["operation"]) { throw invalid }
+        let blank = self["operation"] == "fill" ? ["pendingRef","payee","product","currency","amountMinor"] : []
+        let base = "server device session head profile requester topicRef deliveryRef generation sourceRef action manager id "
+        let keys = (base + suffix).split(separator: " ").map(String.init)
+        guard Set(fields.keys) == Set(keys + ["nonce","expires"]) else { throw invalid }
+        var bytes = Data()
+        for key in ["prefix"] + keys + ["decision","nonce","expires"] {
+            let value: String
+            switch key {
+            case "prefix": value = "HEJO-Vault-v2"
+            case "decision": value = decision
+            case "generation","expires","leaseSeconds":
+                guard case .number(let n) = fields[key], let i = Int(exactly: n),
+                      i >= (key == "leaseSeconds" ? 0 : 1), i < (1 << 53) else { throw invalid }
+                value = String(i)
+            default:
+                guard case .string(let s) = fields[key] else { throw invalid }
+                value = s
+            }
+            guard value.utf8.count <= 1024, value.isEmpty == blank.contains(key),
+                  value.utf8.elementsEqual(value.precomposedStringWithCanonicalMapping.utf8),
+                  value.unicodeScalars.allSatisfy({ $0 == " " || !CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains($0) })
+            else { throw invalid }
+            var length = UInt32(value.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { bytes.append(contentsOf: $0) }
+            bytes.append(contentsOf: value.utf8)
+        }
+        return bytes
+    }
+}
+
+public struct VaultApprovalResult: Decodable, Hashable, Sendable, Identifiable {
+    public let id, profile, action, decision, state: String
+    public let at: Int
+}
+
+public struct VaultPendingV2: Decodable, Sendable {
+    public let registered: Bool
+    public let items: [VaultChallengeV2]
+    public let results: [VaultApprovalResult]
+}

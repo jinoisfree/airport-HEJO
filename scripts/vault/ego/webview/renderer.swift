@@ -114,7 +114,7 @@ private struct Renderer {
         let other = Page(script: script)
         let empty = "writes === 0 && document.querySelector('input').value === ''"
         await other.navigate { other.view.load(URLRequest(url: fixture)) }
-        for scenario in ["selected", "reload", "back", "replace", "field"] {
+        for scenario in ["selected", "reload", "back", "replace", "field", "reinsert", "attribute", "history"] {
             await selected.navigate { selected.view.load(URLRequest(url: fixture)) }
             try await selected.check(empty)
             try await other.check(empty)
@@ -140,6 +140,29 @@ private struct Renderer {
                 try await selected.check("""
                     const field = document.querySelector('input');
                     field.replaceWith(field.cloneNode()); !field.isConnected
+                    """)
+            case "reinsert":
+                try await selected.check("""
+                    const original = document.querySelector('input');
+                    const clone = original.cloneNode();
+                    original.replaceWith(clone);
+                    clone.replaceWith(original);
+                    document.querySelector('input') === original
+                    """)
+            case "attribute":
+                try await selected.check("""
+                    const original = document.querySelector('input');
+                    original.readOnly = true;
+                    original.readOnly = false;
+                    !original.readOnly
+                    """)
+            case "history":
+                try await selected.check("""
+                    const original = location.href;
+                    history.replaceState(null, '', '#changed');
+                    const changed = location.href !== original;
+                    history.replaceState(null, '', original);
+                    changed && location.href === original
                     """)
             default: break
             }

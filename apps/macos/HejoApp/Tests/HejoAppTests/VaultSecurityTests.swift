@@ -97,7 +97,66 @@ private actor SecurityTransport: HTTPTransport {
     func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
 }
 
+private actor LockAllTransport: HTTPTransport {
+    private(set) var locks: [String] = []
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        if request.url?.lastPathComponent == "agents" {
+            return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas"},{"profile":"nova","display_name":"Nova"}]}"#.utf8))
+        }
+        let data = try #require(request.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let profile = try #require(body["profile"] as? String)
+        let json: String
+        switch body["action"] as? String {
+        case "prepare": json = #"{"ticket":"sample"}"#
+        case "lock":
+            let params = try #require(body["params"] as? [String: String])
+            let manager = try #require(params["name"])
+            locks.append(profile + "/" + manager)
+            if profile == "atlas", manager == "onepassword" { return HTTPResponse(status: 502) }
+            json = #"{"locked":true}"#
+        case "sources":
+            json = #"{"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":false},{"name":"bitwarden","enabled":true,"installed":true,"unlocked":\#(profile == "nova")}]}"#
+        default: throw URLError(.unsupportedURL)
+        }
+        return HTTPResponse(status: 200, body: Data(json.utf8))
+    }
+    func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
+}
+
 @MainActor struct VaultSecurityTests {
+    @Test func lockAllRequiresAcknowledgementAndRecheckPerManager() async {
+        let server = LockAllTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        let batch = VaultLockAll(profiles: model.agents.map(\.profile))
+        await batch.run(model)
+        await batch.run(model)
+        #expect(await server.locks == ["atlas/onepassword", "atlas/bitwarden", "nova/onepassword", "nova/bitwarden"])
+        #expect(batch.results["atlas"] == "1Password · 잠금 확인 실패   Bitwarden · 잠김 확인")
+        #expect(batch.results["nova"] == "1Password · 잠김 확인   Bitwarden · 잠금 확인 실패")
+        #expect(!model.isChangingSecurity("atlas") && !model.isChangingSecurity("nova"))
+        let missing = VaultSource(name: "onepassword", enabled: true, installed: false, unlocked: false)
+        #expect(!VaultSecurityChange.lock(.onepassword).confirmed(by: [missing]))
+    }
+
+    @Test func protectedInputEndsOnCancellationOrConsumption() {
+        var input = VaultUnlockInput()
+        input.password = "  "
+        #expect(input.consume() == nil)
+        input.password = " sample "
+        input.discard()
+        #expect(input.password.isEmpty)
+        #expect(input.consume() == nil)
+        var submitted = VaultUnlockInput()
+        submitted.password = " sample "
+        #expect(submitted.consume() == " sample ")
+        #expect(submitted.password.isEmpty)
+        #expect(submitted.consume() == nil)
+    }
+
     @Test func consentAndCancellationKeepEmptyResponseDistinctFromNoLookup() async throws {
         for scenario in [SecurityTransport.Scenario.emptyList, .delayedList] {
             let server = SecurityTransport(scenario)

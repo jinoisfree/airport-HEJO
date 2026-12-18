@@ -13,7 +13,7 @@ from hejo_app import api
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
 
 
-@pytest.mark.parametrize("scenario", ["live", "disconnect", "replay", "wrong_session", "wrong_receipt",
+@pytest.mark.parametrize("scenario", ["live", "unlock_live", "disconnect", "replay", "wrong_session", "wrong_receipt",
                                       "epoch_change", "generation_change", "missing_cursor"])
 @async_test
 async def test_staff_live_turn_only(scenario):
@@ -26,8 +26,9 @@ async def test_staff_live_turn_only(scenario):
 
         async def subscribe(self, profile, stored, sink):
             self.send = sink
-            return SimpleNamespace(effective_id=stored, replay_epoch="epoch", last_seq=3,
-                                   vault_cursor=scenario != "missing_cursor"), None
+            self.state = SimpleNamespace(effective_id=stored, replay_epoch="epoch", last_seq=3,
+                                         generation=1, subscribed=True, vault_cursor=scenario != "missing_cursor")
+            return self.state, None
 
         async def unsubscribe(self, *args):
             pass
@@ -35,6 +36,8 @@ async def test_staff_live_turn_only(scenario):
         async def rpc(self, profile, method, params):
             assert method == "prompt.submit" and params["submission_id"] == "delivery"
             tool = dict(name="hejo_vault_request", args={"manager": "bitwarden"}, tool_id="call")
+            if scenario == "unlock_live":
+                tool["args"]["action"] = "vault.unlock"
             payloads = [("message.start", {}), ("tool.start", tool),
                         ("tool.complete", dict(tool, is_error=False, result={"ok": False, "request": "a"*64})),
                         ("message.complete", {"status": "complete", "text": "done"})]
@@ -54,7 +57,7 @@ async def test_staff_live_turn_only(scenario):
     runner.vault_relay = VaultRelay()
     accepted = []
     runner.vault_requests = Mock()
-    runner.vault_requests.staff_turn.return_value = lambda name, live: accepted.append((name, live()))
+    runner.vault_requests.staff_turn.return_value = lambda name, live: accepted.append((name, live))
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
                               delivery_id="delivery", attachments=(), context_block="", text="test")
     events = [event async for event in runner.run_turn(request)]
@@ -63,7 +66,16 @@ async def test_staff_live_turn_only(scenario):
         runner.vault_requests.staff_turn.assert_not_called()
     else:
         runner.vault_requests.staff_turn.assert_called_once_with("mira", "worker", "delivery")
-    assert accepted == ([("bitwarden", True)] if scenario == "live" else [])
+    if scenario == "unlock_live":
+        (request, connected), = accepted
+        assert request.generation == 1 and connected()
+        runner.pool.state.generation = 2
+        assert not connected()
+        runner.pool.state.generation = 1
+        runner.pool.state.subscribed = False
+        assert not connected()
+    else:
+        assert [(name, live()) for name, live in accepted] == ([("bitwarden", True)] if scenario == "live" else [])
 
 
 @pytest.mark.parametrize("cursor", [None, True, -1, "0", 0])

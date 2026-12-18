@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 300  # 직원 금고 요청 경로 포함
+EXPECTED_HTTP_EXAMPLES = 301  # 직원 금고 요청 경로 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -431,7 +431,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 return await call_next(request)
 
         if name.startswith("vault-"):
-            if name == "vault-staff.json":
+            if name in ("vault-staff.json", "vault-v2-signing.json"):
                 import hashlib
                 from cryptography.hazmat.primitives import serialization
                 from cryptography.hazmat.primitives.asymmetric import ec
@@ -444,6 +444,12 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 env.runtime.service.head.scope.assign("atlas", "")
                 env.runtime.service.vault_staff = Mock(status=Mock(return_value={"mira": "installed"}))
                 body = {**body, "params": {"device": device}}
+                if name == "vault-v2-signing.json":
+                    from hejo_app.head.vault_relay import UnlockCall
+                    env.runtime.service.vault_staff.allowed.return_value = True
+                    env.runtime.store.run("UPDATE deliveries SET state='running' WHERE id='dlv_example_1'")
+                    request = env.runtime.service.vault_requests.staff_turn("mira", "sess_example_mira", "dlv_example_1")
+                    assert request(UnlockCall("bitwarden", "sess_example_mira", 1, "call", "a" * 64), lambda: True)
             conflict = name == "vault-update-conflict.json"
             env.fake.compat_report = Mock(return_value={"version": "1.0.6" if conflict else "1.0.2"})
             env.fake.pool = Mock()

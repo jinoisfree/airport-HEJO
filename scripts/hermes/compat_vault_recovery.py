@@ -111,6 +111,7 @@ def main(src):
     print(f"{result} public schema scan: AC06 recovery blocked ({status}), "
           f"export={clue('export')}, restore={clue('restore')}, "
           f"source_policy={clue('source_policy')}, source_preservation=unverified, "
+          "general ZIP may include the vault key, independent recovery key unverified, "
           "untested: encrypted backup, key and source preservation, wrong-key rejection, "
           "corruption rejection, separate restored copy")
     return 0 if status == "no_candidate" else 1

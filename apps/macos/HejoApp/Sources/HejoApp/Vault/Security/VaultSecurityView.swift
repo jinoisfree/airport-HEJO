@@ -39,7 +39,7 @@ enum VaultManager: String, CaseIterable {
         case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
-        case .locked: "이 직원의 \(title) 로그인 상태를 서버에서 확인한 뒤 잠금을 해제하세요."
+        case .locked: "이 직원의 \(title) 공식 로그인과 추가 인증을 확인한 뒤 잠금을 해제하세요."
         case .unlocked: "목록 조회에 동의하면 이 관리자의 항목을 읽기 전용으로 요청합니다."
         }
     }
@@ -95,7 +95,7 @@ enum VaultSecurityChange: Identifiable {
         switch self {
         case .configure(_, let enabled): return source.enabled == enabled
         case .unlock: return manager.status(in: sources) == .unlocked
-        case .lock: return !source.unlocked
+        case .lock: return source.installed && !source.unlocked
         }
     }
 
@@ -279,6 +279,7 @@ private struct SecurityPanel: View {
                     Text("출처").font(.title2.bold())
                     Text(profile).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
+                    VaultLockAllButton(model: model) { submit() }.disabled(state.busy)
                     if state.busy {
                         ProgressView().controlSize(.small).accessibilityLabel("출처 확인 중")
                     }
@@ -333,8 +334,15 @@ private struct SecurityPanel: View {
             state.discard()
         }
         .sheet(item: $confirmation) { change in
-            SecurityConfirmation(change: change, profile: profile) { password in
-                submit(change, password: password)
+            if change.needsPassword {
+                VaultUnlockPrompt(profile: profile, manager: change.manager.rawValue) { password in
+                    confirmation = nil
+                    submit(change, password: password)
+                } onCancel: {
+                    confirmation = nil
+                }
+            } else {
+                SecurityConfirmation(change: change, profile: profile) { submit(change) }
             }
         }
     }
@@ -418,36 +426,28 @@ private struct SecurityPanel: View {
 private struct SecurityConfirmation: View {
     let change: VaultSecurityChange
     let profile: String
-    let submit: (String) -> Void
+    let submit: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @Local private var password = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("\(change.manager.title) · \(change.title)").font(.title2.bold())
-            switch change {
-            case .configure:
+            if case .configure = change {
                 Text("\(profile) 직원의 Hermes 설정에 저장됩니다. 변경하거나 삭제할 때까지 유지되며 HEJO를 제거해도 남습니다. 사용을 꺼도 잠금은 별도로 확인하세요.")
-            case .unlock:
-                Text(change.manager.unlockWarning(profile: profile))
-                SecureField("마스터 비밀번호", text: $password)
-                    .textFieldStyle(.roundedBorder).privacySensitive()
-            case .lock:
+            } else if case .lock = change {
                 Text("\(profile) 프로필의 다른 세션에도 잠금이 적용됩니다.")
             }
             HStack {
                 Spacer()
                 Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(change.title) {
-                    submit(password)
-                    password = ""
+                    submit()
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(change.needsPassword && password.isEmpty)
+                .disabled(change.needsPassword)
             }
         }
         .padding(24).frame(width: 420)
-        .onDisappear { password = "" }
     }
 }

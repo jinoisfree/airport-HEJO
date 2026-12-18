@@ -60,7 +60,7 @@ class VaultStaffSync:
                     try:
                         home = profile_home(profile)
                         state = inspect_staff(home)
-                        if state == "ready":
+                        if state in {"ready", "upgrade"}:
                             install_staff(home)
                             state = inspect_staff(home)
                         states[profile] = "installed" if state == "installed" else "blocked"
@@ -72,6 +72,7 @@ class VaultStaffSync:
             self._running.release()
 
     def status(self) -> dict[str, str]:
+        """설치 확인만 제공한다. 실제 전달 관측은 요청을 접수한 VaultRequests가 맡는다."""
         snapshot = self._snapshot
         if snapshot is None:
             return {}
@@ -79,8 +80,9 @@ class VaultStaffSync:
         service = self._service
         if service.head is None or service.head.scope is not scope or epoch != scope.approval_epoch:
             return {}
-        current = {name: value for name, value in states.items() if self._eligible(scope, name)}
-        return current if epoch == scope.approval_epoch else {}
+        current = {name: "installed" if self.allowed(name) else "blocked"
+                   for name in states if self._eligible(scope, name)}
+        return current if epoch == scope.approval_epoch and snapshot is self._snapshot else {}
 
     def allowed(self, profile: str) -> bool:
         snapshot = self._snapshot

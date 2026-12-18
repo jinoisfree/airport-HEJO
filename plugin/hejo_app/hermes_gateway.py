@@ -569,11 +569,19 @@ class GatewayPool:
             raise unavailable("Hermes 게이트웨이가 HEJO가 쓰는 기능을 갖추지 않았습니다.", "hermes_incompatible")
         return conn
 
-    async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
+    async def rpc(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS,
+                  *, vault_guard: Callable[[Connection], bool] | None = None) -> Any:
         # 세션에 묶이지 않은 요청만 새 연결로 다시 보낼 수 있다(세션 요청은 그 연결의 구독이 있어야 하고, 다시 붙기는 호출한 쪽이 한다).
         resendable = "session_id" not in params and not method.startswith(("session.", "vault."))
         for attempt in range(2):
-            conn = await self.connection(profile)
+            if vault_guard is None:
+                conn = await self.connection(profile)
+            else:
+                # 승인한 원 연결만 사용한다. 확인과 송신 사이에 다시 연결하지 않는다.
+                conn = self._conns.get(profile)
+                if (method not in ("vault.unlock", "vault.sources") or conn is None
+                        or not conn.check_alive() or vault_guard(conn) is not True):
+                    raise unavailable("금고 요청 연결이 변경되었습니다.", "gateway_disconnected")
             if method.startswith("vault.") and not self.compat.vault_versions_consistent():
                 raise unavailable("Hermes 버전을 통일하고 웹앱과 게이트웨이를 재시작하세요.", "hermes_incompatible")
             try:
@@ -595,7 +603,10 @@ class GatewayPool:
                 raise
         raise HermesError(f"{method}: 다시 보내도 응답이 없습니다.")  # pragma: no cover - 위 루프가 돌려주거나 올린다
 
-    def call(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS) -> Any:
+    def call(self, profile: str, method: str, params: dict[str, Any], timeout: float = RPC_TIMEOUT_SECONDS,
+             *, vault_guard: Callable[[Connection], bool] | None = None) -> Any:
+        if vault_guard is not None:
+            return self.run(self.rpc(profile, method, params, timeout, vault_guard=vault_guard))
         return self.run(self.rpc(profile, method, params, timeout))
 
     def _required(self, method: str) -> bool:

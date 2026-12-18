@@ -39,7 +39,7 @@ def env(hermes_home):
     pool = Mock()
     pool.call.return_value = {"locked": True}
     service = SimpleNamespace(store=store, head=SimpleNamespace(scope=scope), runner=SimpleNamespace(pool=pool),
-                              _known_profile=AsyncMock())
+                              _known_profile=AsyncMock(), _profiles=AsyncMock(return_value={"chief": None, "staff": None}))
     requests = vault_requests.VaultRequests(service)
     pending = dict(profile="chief", action="approval.pending", params=dict(device=device))
     yield SimpleNamespace(requests=requests, key=key, device=device, devices=devices, service=service,
@@ -542,3 +542,15 @@ def test_unknown_result_consumes_once(env):
     assert failure.value.status == 502 and failure.value.__context__ is None
     _reject(env, body)
     env.pool.call.assert_called_once()
+
+
+def test_lock_only_v1_but_results_visible_to_managing_head(env):
+    v2 = dict(env.pending, action="approval.pending.v2")
+    item = _card(env)
+    assert asyncio.run(env.requests.handle("login-cookie", v2)) == {"registered": True, "items": [], "results": []}
+    body = _signed(env, item, "deny")
+    _reject(env, dict(body, action="approval.decide.v2"))
+    assert asyncio.run(env.requests.handle("login-cookie", body)) == {"decision": "deny", "locked": False}
+    row, = asyncio.run(env.requests.handle("login-cookie", v2))["results"]
+    assert row == dict(id=item["id"], action="lock", profile="staff", decision="denied", state="not_started", at=row["at"])
+    env.pool.call.assert_not_called()

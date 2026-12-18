@@ -10,9 +10,16 @@ struct VaultDeviceKey: Equatable, Sendable {
 }
 
 protocol VaultSigner: Sendable {
+    func signV2(_ challenge: VaultChallengeV2, decision: String) async throws -> String
     func currentKey() async throws -> VaultDeviceKey?
     func createKey() async throws -> VaultDeviceKey
     func sign(_ challenge: VaultChallenge, decision: String) async throws -> String
+}
+
+extension VaultSigner {
+    func signV2(_ challenge: VaultChallengeV2, decision: String) async throws -> String {
+        throw VaultSigningError.invalidChallenge
+    }
 }
 
 enum VaultSigningError: Error, Equatable {
@@ -82,6 +89,23 @@ actor VaultDeviceSigner: VaultSigner, VaultRegistrationSigner {
             : "HEJO 서버에서 이 Mac의 금고 승인 기기 등록 상태를 확인합니다."
         let signature = try storage.confirmAndSign(message, using: reference, reason: reason)
         try Task.checkCancellation()
+        return signature.derRepresentation.base64EncodedString()
+    }
+
+    func signV2(_ challenge: VaultChallengeV2, decision: String) async throws -> String {
+        try Task.checkCancellation()
+        let message = try challenge.signingData(decision: decision)
+        let start = now()
+        guard challenge.expires > start, challenge.expires <= start + 60,
+              challenge.action == "vault.unlock" || decision == "deny",
+              let reference = try storage.read(), try describe(reference).fingerprint == challenge.device else {
+            throw VaultSigningError.invalidChallenge
+        }
+        let verb = decision == "approve" ? "잠금 해제 승인" : "요청 거절"
+        let reason = "HEJO · " + challenge.profile + " · " + challenge.manager + " · " + verb
+        let signature = try storage.confirmAndSign(message, using: reference, reason: reason)
+        try Task.checkCancellation()
+        guard now() < challenge.expires else { throw VaultSigningError.invalidChallenge }
         return signature.derRepresentation.base64EncodedString()
     }
 

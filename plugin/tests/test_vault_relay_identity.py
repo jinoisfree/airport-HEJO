@@ -29,6 +29,13 @@ def _collect(turn, events):
     return [manager for event in events if (manager := turn.accept(event)) is not None]
 
 
+def test_unlock_cannot_replace_lock_in_either_half_of_a_call():
+    for index in (1, 2):
+        events = _events()
+        events[index]["payload"]["args"]["action"] = "vault.unlock"
+        assert not _collect(_turn(VaultRelay()), events)
+
+
 def test_same_model_id_distinct_staff_and_duplicate_result():
     relay = VaultRelay()
     events = _events()

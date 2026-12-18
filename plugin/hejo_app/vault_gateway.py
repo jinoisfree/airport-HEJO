@@ -132,14 +132,20 @@ def _result(action: str, params: dict, result: dict, revisions: bool) -> dict:
     raise ValueError
 
 
-def execute(pool, profile: str, action: str, params: dict, *, revisions=False) -> dict:
+def execute(pool, profile: str, action: str, params: dict, *, revisions=False, vault_guard=None) -> dict:
     if not _valid(action, params, revisions):
         raise errors.invalid_request("금고 요청을 확인해 주세요.")
     deadline = time.monotonic() + _TIMEOUT
     try:
-        result = pool.call(profile, "vault." + action, params, timeout=_TIMEOUT)
+        guard = {} if vault_guard is None else {"vault_guard": vault_guard}
+        result = pool.call(profile, "vault." + action, params, timeout=_TIMEOUT, **guard)
         if time.monotonic() >= deadline:
             raise TimeoutError
+        # 일부 응답에는 대상이 생략된다. 명시된 대상이 다르면 성공 플래그를 신뢰하지 않는다.
+        if not isinstance(result, dict) or result.get("profile", profile) != profile:
+            raise ValueError
+        if "name" in params and result.get("name", params["name"]) != params["name"]:
+            raise ValueError
         return _result(action, params, result, revisions)
     except (HermesUnavailable, ConnectionError):
         failure = errors.hermes_unavailable()

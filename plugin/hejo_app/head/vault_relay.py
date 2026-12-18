@@ -1,9 +1,19 @@
-"""현재 제출의 실시간 공개 이벤트에서 직원 잠금 요청만 한 번 추출한다."""
+"""현재 제출의 실시간 공개 이벤트에서 직원 금고 요청을 한 번 추출한다."""
 
 import re
+from dataclasses import dataclass
 from threading import Lock
 
-from .vault_request_tool import MANAGERS, TOOL_SCHEMA
+from .vault_request_tool import TOOL_SCHEMA, valid_arguments
+
+
+@dataclass(frozen=True)
+class UnlockCall:
+    manager: str
+    session: str
+    generation: int
+    call: str
+    request: str
 
 
 # 오래된 번호를 버리고 재사용을 허용하지 않는다. 한도에 닿으면 해당 실행에서 중계를 닫는다.
@@ -78,7 +88,7 @@ class _Turn:
         self._closed = False
         self._calls = {}
 
-    def accept(self, params) -> str | None:
+    def accept(self, params) -> str | UnlockCall | None:
         if self._closed:
             return None
         # 증거가 불완전한 이벤트 뒤에는 다른 시작·완료를 이어 붙이지 않는다.
@@ -119,21 +129,27 @@ class _Turn:
         if not _identifier(call) or not _identifier(name):
             return None
         manager = None
+        unlock = False
         if name == TOOL_SCHEMA["name"]:
             args = payload.get("args")
-            if not isinstance(args, dict) or args.keys() != {"manager"} or args["manager"] not in MANAGERS:
+            if not valid_arguments(args, staff=True):
                 return None
             manager = args["manager"]
+            unlock = "action" in args
         if kind == "tool.start":
             if call not in self._calls and len(self._calls) < _MAX_CALLS:
-                self._calls[call] = (name, manager)
+                self._calls[call] = (name, manager, unlock)
                 self._closed = False
             return None
-        if self._calls.get(call) != (name, manager):
+        if self._calls.get(call) != (name, manager, unlock):
             return None
         self._calls[call] = None
         self._closed = False
         if manager is None or payload.get("is_error") is not False or payload.get("error") not in (None, ""):
             return None
         request = _request(payload.get("result"))
-        return manager if request and self._relay._consume(request) else None
+        if not request or not self._relay._consume(request):
+            return None
+        if unlock:
+            return UnlockCall(manager, self._session, generation, call, request)
+        return manager

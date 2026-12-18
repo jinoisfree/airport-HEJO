@@ -489,7 +489,8 @@ class Engine:
         st = self._acts.setdefault(d["id"], _ActivityState())
         key, kind, name = str(ev.get("key")), str(ev.get("kind")), str(ev.get("name") or "")
         state = ev.get("state") if ev.get("state") in ("running", "done", "failed") else "running"
-        context = clean_context(ev.get("context"))
+        from .head.vault_payment import requires_payment_confirmation
+        context = None if requires_payment_confirmation({"tool_name": name}) else clean_context(ev.get("context"))
         if kind == "thinking":
             if state == "running" and st.thinking is None:
                 st.thinking = self._create_activity(d, message_id, "thinking", "thinking", None, "running")
@@ -527,7 +528,18 @@ class Engine:
             "pattern_key": ev.get("pattern_key"), "offers": ev.get("offers") or [],
         }
         # 한 번만 허락하게 한 요청(선택지에 `session` 없음)은 기록된 주제 허용이 있어도 사람에게 묻는다(REQ-HV15-09 AC-03).
-        granted = bool(key) and topic_grant_offered(payload) and self.store.one("SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)) is not None
+        from .head.vault_payment import requires_payment_confirmation
+
+        if requires_payment_confirmation(ev):
+            # 결제 표시 문자열은 제한에만 사용한다. 카드 별칭, 거래 원문은 대화·이벤트에 복제하지 않는다.
+            payload = {"tool_name": "browser_vault", "pattern_key": "vault-payment",
+                       "command": "", "description": "결제 정보 사용 요청 · 거래 검증 필요",
+                       "offers": ["once", "deny"]}
+            granted = False
+        else:
+            granted = bool(key) and topic_grant_offered(payload) and self.store.one(
+                "SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)
+            ) is not None
         pending_id = new_id("pending")
         now = self.store.now_ts()
         if granted:

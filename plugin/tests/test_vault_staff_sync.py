@@ -125,11 +125,32 @@ async def test_foreign_and_edited_files_preserved(team):
         edited = team.homes["nova"] / "plugins/hejo_app/__init__.py"
         edited.write_text("# edited")
         assert not sync.allowed("nova")
+        assert sync.status() == {"mira": "blocked", "nova": "blocked"}
         await sync.reconcile()
         assert sync.status() == {"mira": "blocked", "nova": "blocked"}
         assert not sync.allowed("nova")
         assert not list(foreign.iterdir())
         assert edited.read_text() == "# edited"
+        assert team.writes == ["nova"]
+
+
+@async_test
+async def test_upgrade_reports_installation_only(team):
+    import subprocess
+
+    async with make_env(team.root, fake=team.fake) as env:
+        sync = VaultStaffSync(configure(env), pilot="nova")
+        await sync.reconcile()
+        tool = team.homes["nova"] / "plugins/hejo_app/vault_request_tool.py"
+        current = tool.read_bytes()
+        tool.write_bytes(subprocess.check_output(
+            ["git", "show", "4e367bff96e34466061926c7143d6234b8d24227:plugin/hejo_app/head/vault_request_tool.py"],
+            cwd=Path(__file__).resolve().parents[2]))
+        assert not sync.allowed("nova")
+        assert sync.status() == {"nova": "blocked"}
+        await sync.reconcile()
+        assert tool.read_bytes() == current
+        assert sync.status() == {"nova": "installed"}
         assert team.writes == ["nova"]
 
 

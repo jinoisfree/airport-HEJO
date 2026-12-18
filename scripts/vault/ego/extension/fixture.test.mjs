@@ -24,6 +24,7 @@ for (const [name, change] of Object.entries({
   "reload at same URL": t => { t.frame.documentId = "next"; },
   "different path": t => { t.frame.url += "/"; },
   "other origin": t => { t.sender.origin += ":8443"; },
+  "lookalike origin": t => { t.sender.origin = "https://examp1e.example.com"; },
   "subframe sender": t => { t.sender.frameId++; },
   "inactive document": t => { t.frame.documentLifecycle = "cached"; },
   "missing document": t => { delete t.sender.documentId; },
@@ -111,6 +112,14 @@ for (const [name, change] of Object.entries({
   "clock rollback": (_, __, target) => target.issuedAt - 1,
   "tab reopened": b => { b.open(1); },
   "window changed": (_, t) => { t.tab.windowId++; },
+  "queued tree mutation": (_, t) => t.mutate(t.document, "childList"),
+  "queued field mutation": (_, t) => t.mutate(t.field, "attributes"),
+  "fragment changed and restored": (b, t) => {
+    for (const url of [page + "#changed", page]) {
+      t.location.href = t.tab.url = t.frame.url = url;
+      b.webNavigation.onReferenceFragmentUpdated.fire({tabId: 1, frameId: 0, url});
+    }
+  },
   "navigation back to original": b => {
     b.webNavigation.onCommitted.fire({tabId: 1, frameId: 0});
     b.webNavigation.onCommitted.fire({tabId: 1, frameId: 0});

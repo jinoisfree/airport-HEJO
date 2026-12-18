@@ -13,32 +13,37 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 EMPLOYEE = b"employee-a"
 AUTH_FAILED = 20
+NONCE_SIZE = 12
+TAG_SIZE = 16
 
 
 def backup_fixture(key, employee):
     root = Path(os.environ["HERMES_HOME"])
-    nonce = os.urandom(12)
+    nonce = os.urandom(NONCE_SIZE)
     archive = nonce + AESGCM(key).encrypt(nonce, (root / "source").read_bytes(), employee)
-    with tempfile.NamedTemporaryFile(dir=root) as output:
-        output.write(archive)
-        output.flush()
-        os.link(output.name, root / "backup")
+    publish_copy(root / "backup", archive)
 
 
 def restore_copy(key):
     root = Path(os.environ["HERMES_HOME"])
     archive = (root / "backup").read_bytes()
+    if len(archive) < NONCE_SIZE + TAG_SIZE:
+        raise SystemExit(AUTH_FAILED)
     # 복원 대상 직원은 사본이 제공한 값과 무관하게 결정한다.
     try:
-        data = AESGCM(key).decrypt(archive[:12], archive[12:], EMPLOYEE)
+        data = AESGCM(key).decrypt(archive[:NONCE_SIZE], archive[NONCE_SIZE:], EMPLOYEE)
     except InvalidTag:
         raise SystemExit(AUTH_FAILED) from None
+    publish_copy(root / "restored", data)
+
+
+def publish_copy(target, data):
     # 쓰기가 끝난 뒤에만 공개하고 경합 중 생긴 대상도 덮어쓰지 않는다.
-    with tempfile.NamedTemporaryFile(dir=root) as output:
+    with tempfile.NamedTemporaryFile(dir=target.parent) as output:
         output.write(data)
         output.flush()
         os.fsync(output.fileno())
-        os.link(output.name, root / "restored")
+        os.link(output.name, target)
 
 
 class SyntheticRecoveryTests(unittest.TestCase):
@@ -51,6 +56,8 @@ class SyntheticRecoveryTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.original = root / "source"
+        self.registry = root / "revoked-devices"
+        self.registry.write_bytes(b"")
         self.backup = root / "backup"
         self.copy = root / "restored"
         self.content = b"synthetic vault fixture"
@@ -58,6 +65,9 @@ class SyntheticRecoveryTests(unittest.TestCase):
         self.key = AESGCM.generate_key(bit_length=256)
         self.source_stat = self.original.stat()
         self.run_worker(backup_fixture, self.key, EMPLOYEE)
+        # 백업 이후 폐기한 기기의 이력도 복원 전 상태로 남아야 한다.
+        self.registry.write_bytes(b"synthetic revoked device")
+        self.registry_stat = self.registry.stat()
         self.archive = self.backup.read_bytes()
         self.assertEqual(self.backup.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(self.content, self.archive)
@@ -77,12 +87,16 @@ class SyntheticRecoveryTests(unittest.TestCase):
             process.close()
 
     def tearDown(self):
-        self.assertEqual(self.original.read_bytes(), self.content)
-        current = self.original.stat()
-        self.assertEqual(current.st_ino, self.source_stat.st_ino)
-        self.assertEqual(current.st_mtime_ns, self.source_stat.st_mtime_ns)
+        for path, data, before in ((self.original, self.content, self.source_stat),
+                                   (self.registry, b"synthetic revoked device", self.registry_stat)):
+            self.assertEqual(path.read_bytes(), data)
+            current = path.lstat()
+            self.assertEqual(current.st_ino, before.st_ino)
+            self.assertEqual(current.st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(current.st_mode, before.st_mode)
         self.assertEqual(self.backup.read_bytes(), self.archive)
-        self.assertFalse(set(self.original.parent.iterdir()) - {self.original, self.backup, self.copy})
+        self.assertFalse(set(self.original.parent.iterdir()) -
+                         {self.original, self.backup, self.copy, self.registry})
 
     def test_restore_to_distinct_copy_only(self):
         archived_content = self.content
@@ -91,6 +105,7 @@ class SyntheticRecoveryTests(unittest.TestCase):
         self.source_stat = self.original.stat()
         self.run_worker(restore_copy, self.key)
         self.assertFalse(self.copy.samefile(self.original))
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.copy.read_bytes(), archived_content)
         with self.assertRaises(FileExistsError):
             restore_copy(self.key)
@@ -119,6 +134,13 @@ class SyntheticRecoveryTests(unittest.TestCase):
                 restore_copy(self.key)
         self.assertFalse(self.copy.exists())
 
+    def test_failed_backup_sync_keeps_previous_archive(self):
+        with patch.object(os, "fsync", side_effect=OSError("sync failed")):
+            with self.assertRaisesRegex(OSError, "sync failed"):
+                backup_fixture(self.key, EMPLOYEE)
+        self.run_worker(restore_copy, self.key)
+        self.assertEqual(self.copy.read_bytes(), self.content)
+
     def test_competing_restores_publish_once(self):
         def attempt():
             try:
@@ -143,12 +165,20 @@ class SyntheticRecoveryTests(unittest.TestCase):
         self.assertTrue(self.copy.is_symlink())
 
     def test_reject_damaged_archive_before_creating_copy(self):
-        damaged = bytearray(self.backup.read_bytes())
-        damaged[12] ^= 1
-        self.archive = bytes(damaged)
-        self.backup.write_bytes(self.archive)
-        self.run_worker(restore_copy, self.key, expected=AUTH_FAILED)
-        self.assertFalse(self.copy.exists())
+        valid = self.archive
+        cases = {"empty": b"", "short nonce": valid[:7], "nonce only": valid[:12],
+                 "short tag": valid[:-1], "trailing data": valid + b"x"}
+        for name, index in (("nonce", 0), ("ciphertext", 12), ("tag", -1)):
+            damaged = bytearray(valid)
+            damaged[index] ^= 1
+            cases[name] = bytes(damaged)
+        for name, archive in cases.items():
+            with self.subTest(damage=name):
+                self.archive = archive
+                self.backup.write_bytes(archive)
+                self.run_worker(restore_copy, self.key, expected=AUTH_FAILED)
+                self.assertFalse(os.path.lexists(self.copy))
+                self.assertEqual(self.backup.read_bytes(), archive)
 
 
 if __name__ == "__main__":

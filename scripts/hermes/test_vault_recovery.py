@@ -124,6 +124,8 @@ class VaultRecoveryTests(unittest.TestCase):
                 with patch.dict(os.environ, HERMES_HOME=home), redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(probe.main(root), 1 if candidate else 0)
                 self.assertIn("recovery blocked", out.getvalue())
+                self.assertIn("general ZIP may include the vault key", out.getvalue())
+                self.assertIn("independent recovery key unverified", out.getvalue())
                 clue = "candidate" if candidate else "no_candidate"
                 self.assertIn(f"export={clue}, restore={clue}", out.getvalue())
                 self.assertIn("source_policy=no_candidate, source_preservation=unverified", out.getvalue())

@@ -117,8 +117,9 @@ final class VaultCoordinator {
         if self.profile == profile { securityRevision += 1 }
     }
 
-    func beginSecurityChange(_ profile: String) -> Bool {
-        guard !closed, self.profile == profile, !headLocks.contains(profile),
+    func beginSecurityChange(_ profile: String, forLockAll: Bool = false) -> Bool {
+        let eligible = forLockAll ? (!loadingAgents && agents.filter { $0.profile == profile }.count == 1) : self.profile == profile
+        guard !closed, eligible, !headLocks.contains(profile),
               securityChanges.insert(profile).inserted else { return false }
         invalidate(profile)
         return true

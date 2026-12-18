@@ -1,0 +1,140 @@
+"""결제 단서는 기존 허락을 차단하는 데만 쓰며, 거절 전달 결과가 불명이어도 다시 열지 않는다."""
+
+import pytest
+
+from fake_hermes import Approval, Complete, FakeHermes
+from harness import async_test, make_env, new_topic, wait_for
+from hejo_app.head.vault_payment import requires_payment_confirmation
+from hejo_app.runner import HermesError
+from stage6_util import ok_message
+
+
+@pytest.mark.parametrize("payload", [
+    {"surface": "vault-payment"},
+    {"command": "Fill payment card on https://example.com"},
+    {"description": "The agent wants to enter your saved card details into this checkout page. SAMPLE_ALIAS"},
+    {"description": "Fill a credit card"},
+    {"description": "결제 수단을 확인해 주세요"},
+    {"tool_name": "browser_vault"},
+    {"tool_name": "ＢＲＯＷＳＥＲ_VAULT"},
+    {"pattern_key": "vault-payment"},
+    {"action": "payment.use"},
+])
+def test_one_payment_hint_is_enough_to_block_unsigned_approval(payload):
+    assert requires_payment_confirmation(payload)
+
+
+@pytest.mark.parametrize("command", ["git diff payment.py", "git checkout README.md", "git diff browser_vault.py"])
+def test_ordinary_approval_with_related_file_name_is_preserved(command):
+    assert not requires_payment_confirmation({
+        "tool_name": "terminal", "command": command, "description": "결제 문서 편집", "pattern_key": "결제 문서 편집",
+    })
+
+
+@pytest.mark.parametrize("existing_grant", [False, True])
+@async_test
+async def test_payment_refuses_unsigned_choices_and_still_accepts_deny(hermes_home, existing_grant):
+    fake = FakeHermes.with_team()
+    fake.add_profile("atlas", "Atlas", "developer")
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("atlas",), lead="atlas")
+        store = env.runtime.store
+        if existing_grant:
+            store.run("INSERT INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
+                      (tid, "shared", store.now_ts()))
+        fake.script("atlas", Approval(request_id="card", tool_name=None, pattern_key="shared",
+                                      command="Fill payment card SAMPLE_ALIAS", description="SAMPLE_ALIAS"), Complete())
+        await ok_message(env, tid, text="입력 요청", to=["atlas"])
+        await wait_for(lambda: store.scalar("SELECT COUNT(*) FROM pending") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        assert item["choices"] == ["allow_once", "deny"]
+        assert "SAMPLE_ALIAS" not in store.scalar("SELECT payload FROM pending")
+        event = store.scalar("SELECT data FROM events WHERE type='approval.requested'")
+        assert event and "SAMPLE_ALIAS" not in event
+
+        path = f"/pending/{item['id']}/respond"
+        for choice in ("allow_once", "allow_always_topic"):
+            response = await env.post(path, {"choice": choice})
+            assert response.status_code == 400
+            error = response.json()["error"]
+            assert error["code"] == "invalid_request"
+            assert error["message"] == "결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요."
+            assert store.scalar("SELECT state FROM pending") == "pending"
+            assert store.scalar("SELECT COUNT(*) FROM topic_grants") == int(existing_grant)
+            assert fake.calls_of("respond_approval") == []
+
+        await env.ok(await env.post(path, {"choice": "deny"}))
+        await env.idle()
+        repeat = await env.post(path, {"choice": "allow_once"})
+        assert repeat.status_code == 409 and repeat.json()["error"]["code"] == "already_resolved"
+        assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
+
+
+@async_test
+async def test_lost_deny_response_never_reopens_payment(hermes_home, monkeypatch):
+    fake = FakeHermes.with_team()
+    fake.add_profile("atlas", "Atlas", "developer")
+    deliver = fake.respond_approval
+
+    def lose_response(*args):
+        deliver(*args)
+        raise HermesError("응답 손실")
+
+    monkeypatch.setattr(fake, "respond_approval", lose_response)
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("atlas",), lead="atlas")
+        fake.script("atlas", Approval(tool_name="browser_vault"), Complete())
+        await ok_message(env, tid, text="카드 입력 요청", to=["atlas"])
+        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        path = f"/pending/{item['id']}/respond"
+        assert (await env.post(path, {"choice": "deny"})).status_code == 502
+        await env.idle()
+        assert (await env.post(path, {"choice": "deny"})).status_code == 409
+        assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
+
+
+@pytest.mark.parametrize("hint", [{"action": "payment.use"}, {"surface": "ＶＡＵＬＴ-PAYMENT"}])
+@async_test
+async def test_raw_gateway_restriction_survives_translation(fake_gateway, gateway_pool, monkeypatch, hint):
+    import asyncio
+    from fake_gateway import Approve, Complete as End
+    from hejo_app.adapter import GatewayRunner
+    from hejo_app.runner import TurnRequest
+    from test_hermes_gateway import _open, _collect
+
+    original = fake_gateway._emit
+
+    async def emit(session, kind, payload, **options):
+        if kind == "approval.request":
+            payload = payload | hint
+        await original(session, kind, payload, **options)
+
+    monkeypatch.setattr(fake_gateway, "_emit", emit)
+    runner = GatewayRunner(gateway_pool)
+    ref = await asyncio.to_thread(_open, runner)
+    fake_gateway.script("mira", Approve("sample"), End())
+
+    async def reject(event):
+        if event["type"] == "approval":
+            assert requires_payment_confirmation(event)
+            await asyncio.to_thread(runner.respond_approval, ref, event["request_id"], "deny")
+
+    events = await _collect(runner, TurnRequest(ref, "dlv_1", "test"), reject)
+    assert sum(event["type"] == "approval" for event in events) == 1
+    assert [call["choice"] for call in fake_gateway.calls_of("approval.respond")] == ["deny"]
+
+
+@pytest.mark.parametrize("name", ["browser_vault", "ＢＲＯＷＳＥＲ＿ＶＡＵＬＴ", "vault-payment"])
+@async_test
+async def test_browser_vault_context_is_never_persisted(hermes_home, name):
+    from fake_hermes import ToolStart, ToolEnd
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        fake.script("mira", ToolStart("call", name, context="SAMPLE_ALIAS"),
+                    ToolEnd("call", name), Complete())
+        await ok_message(env, tid, text="test", to=["mira"])
+        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM message_activities") > 0)
+        assert not env.runtime.store.scalar("SELECT COUNT(*) FROM message_activities WHERE context IS NOT NULL")
+        assert not env.runtime.store.scalar("SELECT COUNT(*) FROM events WHERE data LIKE '%SAMPLE_ALIAS%'")

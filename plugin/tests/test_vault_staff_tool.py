@@ -81,11 +81,17 @@ def test_staff_rejects_invalid_session_or_manager(staff):
     tool = ctx.register_tool.call_args.kwargs
     assert tool["name"] == tool["toolset"] == "hejo_vault_request"
     params = tool["schema"]["parameters"]
-    assert params["required"] == list(params["properties"]) == ["manager"]
+    assert params["required"] == ["manager"]
+    assert set(params["properties"]) == {"manager", "action"}
+    assert params["properties"]["action"]["enum"] == ["vault.unlock"]
     assert params["additionalProperties"] is False
     handler = tool["handler"]
     args = {"manager": "onepassword"}
     assert json.loads(handler(args, session_id="session"))["request"]
+    unlock = dict(args, action="vault.unlock")
+    assert re.fullmatch("[0-9a-f]{64}", json.loads(handler(unlock, session_id="session"))["request"])
+    for extra in (dict(password="marker"), dict(action="lock"), dict(action="payment.use")):
+        assert handler(dict(unlock, **extra), session_id="session") == '{"ok":false}'
     assert handler(args) == '{"ok":false}'
     for session in (None, 1, "", " ", " session", "s\nession"):
         assert handler(args, session_id=session) == '{"ok":false}'

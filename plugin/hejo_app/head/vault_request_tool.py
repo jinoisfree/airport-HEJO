@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 
 MANAGERS = ("onepassword", "bitwarden")
+UNLOCK = "vault.unlock"
 TOOL_SCHEMA = {
     "name": "hejo_vault_request",
     "description": "자신의 외부 비밀번호 관리자 잠금을 헤드 대화에 요청합니다. 접수는 실행을 뜻하지 않습니다.",
@@ -43,8 +44,11 @@ def register_staff(ctx):
         def home_profile():
             return home.name if _staff_home() == home else None
 
-        schema = dict(TOOL_SCHEMA, description=(
-            "자신의 외부 비밀번호 관리자 잠금을 헤드 대화에 요청합니다. "
+        params = TOOL_SCHEMA["parameters"]
+        properties = dict(params["properties"], action={"type": "string", "enum": [UNLOCK]})
+        schema = dict(TOOL_SCHEMA, parameters=dict(params, properties=properties), description=(
+            "자신의 외부 비밀번호 관리자 잠금을 요청합니다. 잠금 해제는 action에 vault.unlock을 지정하세요. "
+            "비밀번호를 입력하거나 요청하지 마세요. "
             "request가 있으면 접수 확인 대기 중입니다. 헤드 대화에서 접수와 승인 결과를 확인하세요. "
             "request가 없으면 요청이 거절됐습니다."
         ))
@@ -53,6 +57,13 @@ def register_staff(ctx):
     except Exception:
         # 공개 프로필 문맥을 확인할 수 없으면 직원 도구를 제공하지 않는다.
         return
+
+
+def valid_arguments(args, *, staff):
+    return (isinstance(args, dict) and
+            (args.keys() == {"manager"} or
+             (staff and args.keys() == {"manager", "action"} and args["action"] == UNLOCK))
+            and args["manager"] in MANAGERS)
 
 
 def make_handler(ctx, home_profile, relay, *, staff=False):
@@ -66,11 +77,10 @@ def make_handler(ctx, home_profile, relay, *, staff=False):
             if os.getpid() != registered_pid:
                 return '{"ok":false}'
             session = kwargs.get("session_id")
-            if not isinstance(args, dict) or args.keys() != {"manager"}:
+            if not valid_arguments(args, staff=staff):
                 return '{"ok":false}'
             manager = args["manager"]
-            if (isinstance(manager, str) and manager in MANAGERS
-                    and isinstance(session, str) and session and session.isprintable()
+            if (isinstance(session, str) and session and session.isprintable()
                     and session == session.strip()
                     and isinstance(registered, str) and registered.strip()
                     and registered == origin == ctx.profile_name

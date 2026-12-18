@@ -5,6 +5,8 @@ import HejoCore
 /// 터미널 화면이 연결을 얻는 방법. 앱 진입점이 `HejoConnector`로 만들거나(`init(connector:)`),
 /// 이미 연결해 둔 결과를 돌려주는 클로저를 직접 넘길 수 있다(펫과 연결을 나눠 쓸 때).
 struct TerminalDependencies: Sendable {
+    // 직접 주입한 연결은 실기기 키체인을 자동 조회하지 않는다.
+    var approvalSigner: (any VaultSigner)?
     /// 연결을 한 번 시도한다(감지 → 인증 확인 → 플러그인 확인). 실패는 `ConnectionResult.state`에 담긴다.
     var connect: @Sendable () async -> ConnectionResult
     /// 게이트 모드 비밀번호 로그인. 잘못된 자격이면 `HejoError.unauthorized`를 던진다.
@@ -47,5 +49,6 @@ extension TerminalDependencies {
             },
             currentAddress: { connections.currentAddress },
             changeAddress: { address in try await connections.change(to: address).connect() })
+        approvalSigner = VaultDeviceSigner()
     }
 }
