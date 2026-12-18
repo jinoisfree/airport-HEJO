@@ -468,6 +468,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json` | `plugin/messages-list-cursor-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
+| `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
 | `/topics/{topic_id}/interrupt` | POST | 진행 중인 전달 중단 `{profiles?}` → `{interrupted: [delivery_id]}` | `plugin/interrupt-ok.json`, `plugin/interrupt-none.json` | `plugin/interrupt-topic-not-found.json` |
 | `/pending` | GET | 허락·질문 대기 목록과 고객 카드 대기 주제 `card_topics`(필터: project_id, topic_id, kind) | `plugin/pending-list-ok.json`, `plugin/pending-list-once-only.json`, `plugin/pending-list-origin.json` | `plugin/pending-list-invalid.json` |
 | `/pending/{pending_id}/respond` | POST | 허락(`choice`) 또는 질문(`answers`) 응답 | `plugin/pending-respond-approval-ok.json`, `plugin/pending-respond-question-ok.json` | `plugin/pending-respond-already-resolved.json`, `plugin/pending-respond-not-found.json`, `plugin/pending-respond-invalid.json`, `plugin/pending-respond-always-not-offered.json` |
@@ -768,6 +769,12 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 **첨부 올리기** `POST /topics/{topic_id}/attachments` `{name: str(1~255자), mime: str, data_base64: str}` → `201 Attachment`(5절).
 - `size`는 디코드한 바이트 수이고 `ATTACHMENT_MAX_BYTES`(16 MiB)를 넘으면 `413 attachment_too_large`(아무것도 저장하지 않는다). base64가 깨졌거나 필드가 틀리면 `400 invalid_request`. 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`.
 - 파일은 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(개인 칸, 권한 600), 메타는 DB 표 `attachments`(10절). **7일(`ATTACHMENT_RETENTION_DAYS`)이 지난 첨부는 파일·행을 함께 정리한다**(플러그인 시작 때와 업로드 때). 첨부 바이트는 이벤트·로그·메시지에 넣지 않는다.
+
+**보낸 사진 읽기(사용자 결정 2026-12-18)** `GET /topics/{topic_id}/attachments/{attachment_id}` → `200 {id: str, name: str, mime: str, size: int, data_base64: str}`. 같은 주제에 보관 중인 `kind: image` 첨부 하나의 바이트를 표준 base64로 돌려준다. 앱은 말풍선의 사진을 이 응답으로 그리고 메모리에만 둔다(디스크·로그에 쓰지 않는다).
+- **읽기 전용.** DB·첨부 파일·이벤트를 바꾸지 않고 정리(`sweep`)도 하지 않는다. 보관된 주제의 첨부도 읽을 수 있다. 쿼리를 붙이면 `400 invalid_request`.
+- **찾을 수 없음.** 없는 주제는 `404 topic_not_found`. 없는 id, 다른 주제의 첨부, 보관 기간이 지난 첨부(`created_at`이 지금보다 `ATTACHMENT_RETENTION_DAYS`일 넘게 이전, 정리 조건과 같다), 행은 있는데 파일이 없거나 파일 자리가 링크·일반 파일이 아니거나 읽지 못한 첨부는 모두 `404 attachment_not_found`(`details.attachment_id`)다.
+- **사진이 아님.** `kind: file` 첨부는 `400 invalid_request`(`details.field: "attachment_id"`).
+- 첨부 바이트·디스크 경로는 이 응답 밖(로그·이벤트·다른 응답)에 넣지 않는다. 인증은 다른 플러그인 경로와 같다.
 
 **중단** `POST /topics/{topic_id}/interrupt` `{profiles?: [profile]}`(없거나 `null`이면 그 주제의 진행 중 전달 전부) → `200 {interrupted: [delivery_id]}`.
 - 대상은 그 주제의 `running` 전달 중 `profiles` 조건에 맞는 것이다. `queued` 전달은 **중단 대상이 아니다**(앞 전달이 끝나면 그대로 시작한다. 중단한 직원에게 대기 중이던 `queued`도 이어서 시작한다). 각 대상에 `HermesRunner.interrupt(session)`을 부르고 그 전달은 `failed`(`error.code: "interrupted"`), 답 메시지는 `cancelled`(`message.completed`로 끝남, 그때까지의 `text` 유지)가 된다. 대상이 없으면 `{interrupted: []}`(오류 아님). 없는 주제는 `404 topic_not_found`, `profiles`가 배열이 아니면 `400 invalid_request`.
@@ -1283,7 +1290,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 | `project_not_found` / `topic_not_found` / `pending_not_found` / `template_not_found` | 404 | 없는 id | 없음(목록 새로 고침) |
 | `profile_not_found` | 404 | Hermes에 없는 프로필(멤버 추가·`/models`·직원 정보·직원 설정·툴셋·스킬·직원 사진·헤드 지정·헤드 관리 범위·고용 템플릿) | 요청 오류 |
 | `avatar_not_found` | 404 | 그 직원에게 읽을 수 있는 사진이 없음(`assets/avatar.png`가 없음·비었음·`AVATAR_MAX_BYTES` 초과·PNG 아님·`assets` 밖을 가리키는 링크·읽기 실패, `details.profile`). 아무것도 저장 안 함 | 사진 없음(색 이니셜로 그림) |
-| `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함 | 요청 오류(첨부 다시 올리기) |
+| `attachment_not_found` | 404 | 전송의 `attachments`에 없는 id이거나 다른 주제의 첨부(`details.attachment_id`). 아무것도 저장 안 함. 보낸 사진 읽기(`GET /topics/{topic_id}/attachments/{attachment_id}`)에서는 보관 기간이 지났거나 파일이 없거나 읽을 수 없는 첨부도 포함 | 전송: 요청 오류(첨부 다시 올리기). 사진 읽기: 말풍선에 "사진을 불러오지 못했어요" |
 | `attachment_too_large` | 413 | 첨부 디코드 크기가 16 MiB 초과. 아무것도 저장 안 함 | 요청 오류(더 작은 파일) |
 | `too_many_attachments` | 400 | 이미지 10개 초과 또는 첨부 총 20개 초과 | 요청 오류(개수 줄이기) |
 | `topic_archived` | 409 | 보관된 주제에 전송 | 충돌 |
@@ -1483,6 +1490,9 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 | `plugin/app-release-archive-ok.json` | http | false | 압축 파일 내려받기(이진 본문: `response: null`, `response_content_type`·`response_headers`만, 0.3절) |
 | `plugin/app-release-not-found.json` | http | false | 게시된 빌드가 없거나 게시 기록이 올바르지 않음(404 app_release_not_found) |
 | `plugin/app-release-ok.json` | http | false | 게시된 최신 앱 빌드 정보(AppRelease, 파일 이름·경로 없음) |
+| `plugin/attachments-get-image-ok.json` | http | false | 보낸 사진 읽기(200, data_base64) |
+| `plugin/attachments-get-not-found.json` | http | false | 보낸 사진 읽기: 없거나 다른 주제·만료 첨부(404) |
+| `plugin/attachments-get-not-image.json` | http | false | 보낸 사진 읽기: 사진이 아닌 첨부(400) |
 | `plugin/attachments-upload-invalid.json` | http | false | base64가 깨진 첨부(400) |
 | `plugin/attachments-upload-ok.json` | http | false | 이미지 첨부 올리기(Attachment 반환) |
 | `plugin/attachments-upload-too-large.json` | http | false | 디코드 16 MiB 초과(413, data_base64는 자리표시) |
