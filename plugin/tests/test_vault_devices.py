@@ -173,13 +173,23 @@ def test_only_one_replacement_can_retire_same_device(hermes_home):
     assert not devices.registered(lost)
 
 
+def _owner_prompt(main, monkeypatch, key, fingerprint):
+    def sign(nonce, deadline):
+        payload = f"HEJO-Vault-device-enroll-v1\n{fingerprint}\n{nonce}".encode()
+        return base64.b64encode(key.sign(payload, ec.ECDSA(hashes.SHA256()))).decode()
+
+    monkeypatch.setitem(main.__globals__, "require_owner_terminal", lambda: None)
+    monkeypatch.setitem(main.__globals__, "read_signature", sign)
+
+
 def test_owner_terminal_requires_replace_confirmation(hermes_home, monkeypatch):
     script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
     monkeypatch.syspath_prepend(str(script.parents[2] / "plugin"))
     main = runpy.run_path(str(script))["main"]
     devices = VaultDevices(hermes_home / "hejo_app")
     old, lost = _key()[1:]
-    new, replacement = _key()[1:]
+    private, new, replacement = _key()
+    _owner_prompt(main, monkeypatch, private, replacement)
     devices.register(old, lost)
     monkeypatch.setattr(sys, "argv", [str(script), "replace"])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
@@ -333,15 +343,21 @@ def test_verify_registration_on_owner_terminal(hermes_home):
             os.close(master)
             os.close(slave)
 
-    def check(action, device=fingerprint, retired=None):
+    def check(action, device=fingerprint, retired=None, enrolling=None):
         master, slave = os.openpty()
         try:
             original = termios.tcgetattr(slave)
             command = "verify-replacement" if retired is not None else "verify"
+            if enrolling:
+                command = "replace" if retired is not None else "register"
             proc = subprocess.Popen([sys.executable, "-I", str(script), command],
                                     stdin=slave, stdout=slave, stderr=subprocess.PIPE)
             try:
                 answers = [retired, device] if retired is not None else [device]
+                if enrolling:
+                    answers = [enrolling, device]
+                    if retired is not None:
+                        answers = [retired, *answers, "REPLACE"]
                 os.write(master, ("\n".join(answers) + "\n").encode())
                 if action in ("revoked", "unknown", "still-active"):
                     assert proc.wait(timeout=5) == 2
@@ -351,15 +367,18 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                 while not (match := re.search(rb"\(Base64\)[^\n]*\n([0-9a-f]{64})\r?\n", output)):
                     assert select.select([master], [], [], 5)[0]
                     output += os.read(master, 4096)
-                message = b"HEJO-Vault-device-check-v1\n" + device.encode() + b"\n" + match[1]
-                private = old if action == "old" or device == lost else key
+                domain = b"enroll" if enrolling and action != "check-only" else b"check"
+                message = b"HEJO-Vault-device-" + domain + b"-v1\n" + device.encode() + b"\n" + match[1]
+                private = old if device == lost else key
+                if action == "old":
+                    private = key if device == lost else old
                 signature = private.sign(message, ec.ECDSA(hashes.SHA256()))
                 responses.append(base64.b64encode(signature))
                 if action == "change":
                     devices.register(*_key()[1:])
                 elif action == "revoke":
                     devices.revoke(fingerprint)
-                snapshot = path.read_bytes()
+                snapshot = path.read_bytes() if path.exists() else None
                 response = responses[-2] if action == "replay" else responses[-1]
                 assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
                 os.write(master, response + b"\n")
@@ -368,7 +387,14 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                 while select.select([master], [], [], 0)[0]:
                     output += os.read(master, 4096)
                 assert response not in output
-                assert path.read_bytes() == snapshot
+                if enrolling and action == "valid":
+                    assert devices.registered(device)
+                    if retired is not None:
+                        assert devices.status(retired) == "revoked"
+                elif snapshot is None:
+                    assert not directory.exists()
+                else:
+                    assert path.read_bytes() == snapshot
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -377,10 +403,12 @@ def test_verify_registration_on_owner_terminal(hermes_home):
             os.close(master)
             os.close(slave)
 
-    change("register", previous, lost)
+    for action in ("old", "check-only", "replay", "valid"):
+        check(action, lost, enrolling=previous)
     check("valid", lost)
     check("still-active", lost, lost)
-    change("replace", lost, public, fingerprint, "REPLACE")
+    for action in ("old", "check-only", "replay", "change", "valid"):
+        check(action, retired=lost, enrolling=public)
     before = path.read_bytes()
     check("revoked", lost)
     check("unknown", fingerprint, _key()[2])
@@ -392,9 +420,33 @@ def test_verify_registration_on_owner_terminal(hermes_home):
     assert devices.status(lost) == devices.status(fingerprint) == "revoked"
     check("revoked", fingerprint, lost)
     other, retained = _key()[1:]
-    change("register", other, retained)
+    devices.register(other, retained)
     change("revoke", retained, "REVOKE")
     check("revoked", retained)
+
+
+def test_enrollment_expiry_after_waiting_for_write_lock_preserves_registry(hermes_home):
+    devices = VaultDevices(hermes_home)
+    old, lost = _key()[1:]
+    devices.register(old, lost)
+    before = devices.revision
+    key, public, fingerprint = _key()
+
+    def sign(nonce):
+        payload = f"HEJO-Vault-device-enroll-v1\n{fingerprint}\n{nonce}".encode()
+        return base64.b64encode(key.sign(payload, ec.ECDSA(hashes.SHA256()))).decode()
+
+    remaining = iter([True, False])
+
+    def check_time():
+        if not next(remaining):
+            raise TimeoutError
+
+    with pytest.raises(TimeoutError):
+        devices.enroll(public, fingerprint, sign, retire=lost, check_time=check_time)
+    assert devices.revision == before
+    assert devices.registered(lost)
+    assert not devices.registered(fingerprint)
 
 
 def test_verify_rejects_different_terminals_and_timeout(hermes_home, monkeypatch):
@@ -441,7 +493,8 @@ def test_owner_terminal_requires_direct_comparison_and_revocation_confirmation(h
     script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
     monkeypatch.syspath_prepend(str(script.parents[2] / "plugin"))
     main = runpy.run_path(str(script))["main"]
-    _, public, fingerprint = _key()
+    private, public, fingerprint = _key()
+    _owner_prompt(main, monkeypatch, private, fingerprint)
     devices = VaultDevices(hermes_home / "hejo_app")
     monkeypatch.setattr(sys, "argv", [str(script), "register"])
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)

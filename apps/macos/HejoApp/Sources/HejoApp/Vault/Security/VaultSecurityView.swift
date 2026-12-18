@@ -46,15 +46,17 @@ enum VaultManager: String, CaseIterable {
 
     var accountGuidance: String {
         let command = self == .onepassword ? "op whoami" : "bw status"
-        return "계정 인증 미확인 · 진단 도구는 \(command) 상태만 읽습니다. 필요하면 소유자가 \(title) 공식 화면에서 직접 인증한 뒤 같은 명령으로 다시 확인하세요."
+        let field = self == .onepassword ? "user_uuid" : "userId"
+        return "계정 인증 미확인 · 소유자가 \(title) 공식 화면에서 직접 인증한 뒤 아래 대조 명령을 실행하세요. 서버의 로컬 터미널에서만 이 직원의 사용자 ID(\(field))를 숨김 입력하면 \(command) 결과와 대조합니다. 비밀번호나 토큰은 입력하지 마세요."
     }
 
-    func ownerCheck(profile: String) -> (environment: String, command: String)? {
+    func ownerCheck(profile: String) -> (environment: String, command: String, verify: String)? {
         guard profile.utf8.allSatisfy({ $0 < 128 }),
               profile.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]{0,63}/) != nil else { return nil }
         let variable = self == .onepassword ? "OP_CONFIG_DIR" : "BITWARDENCLI_APPDATA_DIR"
+        let command = "python3 -I scripts/vault/managers/check_manager.py \(profile) \(rawValue)"
         return ("HERMES_HOME 끝 경로는 profiles/\(profile), \(variable)은 $HERMES_HOME/\(rawValue)여야 합니다.",
-                "python3 -I scripts/vault/managers/check_manager.py \(profile) \(rawValue)")
+                command, command + " --verify-owner")
     }
 
     func unlockWarning(profile: String) -> String {
@@ -373,6 +375,8 @@ private struct SecurityPanel: View {
                                 Text("HEJO 저장소 최상위 폴더에서 실행하세요. 앱은 이 명령을 실행하지 않습니다.")
                                 Text(verbatim: check.command).font(.body.monospaced()).textSelection(.enabled)
                                 Text(manager.accountGuidance)
+                                Text(verbatim: check.verify).font(.body.monospaced()).textSelection(.enabled)
+                                Text("owner_match는 CLI 사용자 ID가 일치한다는 뜻입니다. 다른 결과가 나오면 목록을 조회하기 전에 직원 설정과 계정을 확인하세요.")
                                 Text("마지막 결과만 확인하세요. 종료 코드 0도 로그인 성공을 보장하지 않습니다. 계정 정보와 진단 출력을 HEJO에 입력하지 마세요.")
                             } else {
                                 Text("직원 이름을 진단 도구에서 사용할 수 없습니다. 서버의 등록 이름을 확인하세요.")

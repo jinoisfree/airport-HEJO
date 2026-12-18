@@ -96,15 +96,26 @@ async function exercise(task, first, selected, mac, url) {
       let writes = 0;
       // The URL and even the original input can be restored before delivery.
       // This static fixture has no legitimate node removals during approval.
-      const observer = new MutationObserver(checkRemovals);
+      const observer = new MutationObserver(checkChanges);
       function invalidate() {
         stale = true;
         observer.disconnect();
       }
-      function checkRemovals(records) {
-        if (records.some(record => record.removedNodes.length)) invalidate();
+      function checkChanges(records) {
+        if (records.some(record => record.removedNodes.length ||
+            (record.type === "attributes" && record.target === field))) invalidate();
       }
+      function writable() {
+        if (document.querySelector("input") !== field || field.form || field.value ||
+            field.type !== "text" || field.readOnly || field.matches(":disabled") ||
+            field.closest("[inert], [hidden]") ||
+            !field.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+        const rect = field.getBoundingClientRect();
+        return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === field;
+      }
+      if (!writable()) throw Error("unexpected fixture field");
       observer.observe(document, {childList: true, subtree: true});
+      observer.observe(field, {attributes: true});
       for (const event of ["pagehide", "hashchange", "popstate"]) {
         addEventListener(event, invalidate, {once: true});
       }
@@ -114,13 +125,13 @@ async function exercise(task, first, selected, mac, url) {
         return [writes, document.querySelector("input").value];
       };
       window.deliver = reply => {
-        checkRemovals(observer.takeRecords());
+        checkChanges(observer.takeRecords());
+        if (stale || reply?.nonce !== nonce) return window.inspectFixture();
+        // Consume this document's approval even when the field is obstructed.
+        invalidate();
         const now = Date.now();
-        if (!stale && location.href === expected.url && location.origin === expected.origin &&
-            reply?.nonce === nonce &&
-            now >= reply.issuedAt && now < reply.expiresAt &&
-            document.querySelector("input") === field && !field.form && !field.value) {
-          invalidate();
+        if (location.href === expected.url && location.origin === expected.origin &&
+            now >= reply.issuedAt && now < reply.expiresAt && writable()) {
           field.value = "HEJO-FIXTURE";
           writes++;
         }
@@ -223,6 +234,33 @@ async function exercise(task, first, selected, mac, url) {
   assert.ok(await matches(selected, reinsert));
   assert.deepEqual(await deliver(selected, reinsert), blank);
 
+  for (const change of ["covered", "hidden", "readonly", "type-restored"]) {
+    await selected.reload();
+    const documentTarget = await prepare(selected);
+    const approved = await request(documentTarget, fixtureBridge(mac));
+    assert.equal(approved.nonce, documentTarget.nonce);
+    await selected.evaluate(change => {
+      const field = document.querySelector("input");
+      if (change === "covered") {
+        const cover = document.createElement("div");
+        cover.style.position = "fixed";
+        cover.style.inset = "0";
+        document.body.append(cover);
+      } else if (change === "hidden") field.hidden = true;
+      else if (change === "readonly") field.readOnly = true;
+      else {
+        field.type = "password";
+        field.removeAttribute("type");
+      }
+    }, change);
+    assert.ok(await matches(selected, approved));
+    assert.deepEqual(await deliver(selected, approved), blank, change);
+    if (change === "covered") {
+      await selected.evaluate(() => { document.querySelector("div").style.display = "none"; });
+      assert.deepEqual(await deliver(selected, approved), blank, "retry after uncovering");
+    }
+  }
+
   await selected.reload();
   const sameDocument = await prepare(selected);
   const fragment = await request(sameDocument, fixtureBridge(mac));
@@ -296,7 +334,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     `);
     assert.ok(cleanup.includes("HEJO_FIXTURE_FINISHED"), "Ego cleanup not confirmed");
     assert.ok(passed, "Signed fixture failed");
-    console.log("HEJO selected=1 other=0 subframe=0 submit=0 intercepted=0 reuse=0 replay=0 reload=0 field=0 moving=0 reinsert=0 hash=0 back=0 expired=0 finished");
+    console.log("HEJO selected=1 other=0 subframe=0 submit=0 intercepted=0 reuse=0 replay=0 reload=0 field=0 moving=0 reinsert=0 covered=0 hidden=0 readonly=0 type-restored=0 hash=0 back=0 expired=0 finished");
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }

@@ -15,7 +15,8 @@ final class VaultApprovalState {
     private(set) var selection: (item: VaultChallenge, decision: Decision)?
     private(set) var busy = false
     private(set) var canCreate = false
-    private(set) var registered = false
+    private(set) var registration: Bool?
+    var registered: Bool { registration == true }
     private(set) var status = "기기와 요청을 조회하면 이 Mac의 승인 키를 확인합니다."
     private(set) var outcome: String?
     private(set) var employees: [HeadScopeAgent] = []
@@ -68,7 +69,7 @@ final class VaultApprovalState {
         items = []
         key = nil
         canCreate = false
-        registered = false
+        registration = nil
         do {
             key = create ? try await signer.createKey() : try await signer.currentKey()
             try Task.checkCancellation()
@@ -85,14 +86,14 @@ final class VaultApprovalState {
     }
 
     private func load(_ client: PluginClient, _ head: String, _ key: VaultDeviceKey) async throws {
-        registered = false
+        registration = nil
         let pending = try await client.vaultPending(head: head, device: key.fingerprint)
         try Task.checkCancellation()
+        registration = pending.registered
         guard pending.registered else {
             status = "미등록 또는 폐기된 기기입니다."
             return
         }
-        registered = true
         items = pending.items
         discardExpired(at: Int(Date().timeIntervalSince1970))
     }
@@ -128,11 +129,11 @@ final class VaultApprovalState {
         items = []
         // 카드 표시 후 기기 폐기, 로그인 교체, 다른 기기의 처리가 있을 수 있다.
         // 사용자 확인을 요청하기 전에 원래 서명 대상 전체를 대조한다.
-        registered = false
+        registration = nil
         do {
             let current = try await client.vaultPending(head: head, device: key.fingerprint)
             try Task.checkCancellation()
-            registered = current.registered
+            registration = current.registered
             guard registered, let refreshed = current.items.first(where: { $0.id == item.id }),
                   try refreshed.signingData(decision: decision.rawValue) == item.signingData(decision: decision.rawValue),
                   item.expires > Int(Date().timeIntervalSince1970) else {

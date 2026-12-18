@@ -37,7 +37,11 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         device = hashlib.sha256(raw).hexdigest()
         devices = VaultDevices(isolated_home / "hejo_app")
-        devices.register(base64.b64encode(raw).decode(), device)
+        def respond(nonce):
+            payload = f"HEJO-Vault-device-enroll-v1\n{device}\n{nonce}".encode()
+            return base64.b64encode(key.sign(payload, ec.ECDSA(hashes.SHA256()))).decode()
+
+        devices.enroll(base64.b64encode(raw).decode(), device, respond, check_time=lambda: None)
         svc.head.scope.assign("nova", "")
         svc.head.scope.set_managed("mira", True)
         project, topic = await new_topic(env, members=("mira",))

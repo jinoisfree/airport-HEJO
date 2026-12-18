@@ -207,7 +207,7 @@ struct VaultIntegrationTests {
         defer { harness.cleanup() }
         let client = try #require(harness.model.pluginClient)
         let state = VaultApprovalState(signer: TestSigner())
-        #expect(!state.registered)
+        #expect(!state.registered && state.registration == nil)
         await state.refresh(client: client, head: "atlas")
         #expect(state.registered)
         let item = try #require(state.items.first)
@@ -229,8 +229,12 @@ struct VaultIntegrationTests {
         state.select(try #require(state.items.first), .deny)
         harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
         await state.confirm(client: client, head: "atlas")
-        #expect(!state.registered && state.items.isEmpty)
+        #expect(state.registration == false && state.items.isEmpty)
         #expect(harness.server.sent("POST", "/vault").count == 5)
+        harness.server.plugin("POST", "/vault", .ok("{}"))
+        await state.refresh(client: client, head: "atlas")
+        #expect(state.registration == nil && state.items.isEmpty)
+        #expect(harness.server.sent("POST", "/vault").count == 6)
     }
 
     @Test func lockedManagerInvalidatesEarlierList() async {

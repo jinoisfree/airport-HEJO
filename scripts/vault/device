@@ -2,6 +2,7 @@
 """서버 소유자가 HERMES_HOME을 지정하고 로컬 터미널에서만 실행한다."""
 
 import argparse
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import secrets
@@ -23,23 +24,21 @@ def require_owner_terminal() -> None:
         raise PermissionError
 
 
-def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
-    # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
-    require_owner_terminal()
-    if replacement:
-        old = input("폐기한 기기의 기존 SHA-256 지문 64자를 입력하세요. ")
-    fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
-    server = devices.server_id
-    with devices.registration(server, fingerprint) as active:
-        revision = devices.revision
-        if not server or not revision or not active:
-            raise ValueError
-        if replacement and devices.status(old) != "revoked":
-            raise ValueError
-    nonce = secrets.token_hex(32)
-    deadline = time.monotonic() + CHECK_SECONDS
+@dataclass(frozen=True)
+class SignaturePrompt:
+    deadline: float = field(default_factory=lambda: time.monotonic() + CHECK_SECONDS)
     # 절전 중 단조 시계가 멈추는 환경에서도 오래된 응답을 거절한다.
-    expires = time.time() + CHECK_SECONDS
+    expires: float = field(default_factory=lambda: time.time() + CHECK_SECONDS)
+
+    def check_time(self) -> None:
+        if time.monotonic() >= self.deadline or time.time() >= self.expires:
+            raise TimeoutError
+
+    def respond(self, nonce: str) -> str:
+        return read_signature(nonce, self.deadline)
+
+
+def read_signature(nonce: str, deadline: float) -> str:
     fd = sys.stdin.fileno()
     original = termios.tcgetattr(fd)
     hidden = original.copy()
@@ -57,12 +56,30 @@ def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> 
         termios.tcflush(fd, termios.TCIFLUSH)
     if not response.endswith("\n") or len(response) > 97:
         raise ValueError
+    return response[:-1]
+
+
+def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
+    require_owner_terminal()
+    if replacement:
+        old = input("폐기한 기기의 기존 SHA-256 지문 64자를 입력하세요. ")
+    fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+    server = devices.server_id
+    with devices.registration(server, fingerprint) as active:
+        revision = devices.revision
+        if not server or not revision or not active:
+            raise ValueError
+        if replacement and devices.status(old) != "revoked":
+            raise ValueError
+    nonce = secrets.token_hex(32)
+    prompt = SignaturePrompt()
+    response = prompt.respond(nonce)
     message = f"HEJO-Vault-device-check-v1\n{fingerprint}\n{nonce}".encode()
     with devices.registration(server, fingerprint) as active:
         if (not active or devices.revision != revision
-                or not devices.verify(fingerprint, message, response[:-1])
-                or time.monotonic() >= deadline or time.time() >= expires):
+                or not devices.verify(fingerprint, message, response)):
             raise ValueError
+        prompt.check_time()
         if replacement:
             print("이전 기기의 폐기와 현재 Mac의 등록 및 서명을 확인했습니다.")
         else:
@@ -73,7 +90,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify",
                                            "verify-replacement", "recovery-check"],
-                        help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
+                        help="register와 replace는 새 Mac의 등록 서명을 확인한 후 저장합니다. "
+                             "status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
                              "verify-replacement는 이전 기기의 폐기도 함께 확인합니다. "
                              "recovery-check는 등록부만 읽어 활성 기기와 폐기 이력 유무를 표시합니다.")
     args, extra = parser.parse_known_args()
@@ -113,6 +131,8 @@ def main() -> None:
             fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
             print(devices.status(fingerprint))
         elif action in ("register", "replace"):
+            require_owner_terminal()
+            old = None
             if action == "replace":
                 old = input("분실 기기의 등록 당시 대조한 SHA-256 지문 64자를 입력하세요. ")
             key = input("등록할 기기의 공개키(Base64)를 입력하세요. ")
@@ -120,10 +140,11 @@ def main() -> None:
             if action == "replace":
                 if input("분실 키를 영구 폐기하고 교체하려면 REPLACE를 입력하세요. ") != "REPLACE":
                     parser.error("교체를 취소했습니다.")
-                devices.replace(old, key, fingerprint)
+            print("새 Mac에서 등록용 서명을 만드세요. 코드와 응답을 대화로 보내지 마세요.")
+            prompt = SignaturePrompt()
+            devices.enroll(key, fingerprint, prompt.respond, retire=old, check_time=prompt.check_time)
+            if old is not None:
                 print("분실 기기를 폐기했습니다.")
-            else:
-                devices.register(key, fingerprint)
             print("기기를 등록했습니다. 폐기를 위해 지문을 별도로 보관하세요.")
             check = "verify-replacement" if action == "replace" else "verify"
             print(f"현재 Mac의 서명 확인 명령은 python3 -I scripts/vault/device {check} 입니다.")
@@ -133,6 +154,8 @@ def main() -> None:
                 parser.error("폐기를 취소했습니다.")
             devices.revoke(fingerprint)
             print("기기 폐기를 확인했습니다. 새 Mac을 register로 등록한 뒤 verify-replacement로 확인하세요.")
+    except TimeoutError:
+        parser.error("서명 확인 시간이 지났습니다. 새 확인 코드로 다시 시도하세요.")
     except (OSError, ValueError, RecursionError, EOFError, termios.error):
         parser.error("결과를 확인할 수 없습니다. 경로와 권한, 키와 지문을 점검하고 status로 등록·폐기 이력을 확인하세요.")
 
