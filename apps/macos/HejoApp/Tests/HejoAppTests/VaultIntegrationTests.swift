@@ -351,6 +351,33 @@ struct VaultIntegrationTests {
         #expect(model.agents.isEmpty && model.items.isEmpty && model.favorites.isEmpty && model.loading.isEmpty)
     }
 
+    @Test func registrationResponseLifetime() async {
+        struct Signer: VaultRegistrationSigner {
+            func signEnrollment(nonce: String, fingerprint: String) async throws -> String { "sample-response" }
+            func signRegistration(nonce: String, fingerprint: String) async throws -> String { "check" }
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let copy = VaultResponseCopy(pasteboard: board)
+        var instant = ContinuousClock.now
+        let state = VaultRegistrationState(signer: Signer(), now: { instant })
+        let key = VaultDeviceKey(fingerprint: "sample", publicKey: "sample")
+        state.code = String(repeating: "a", count: 64)
+        await state.sign(key: key, enrolling: true)
+        state.copyResponse(to: copy)
+        #expect(board.string(forType: .string) == "sample-response")
+        instant = instant.advanced(by: .seconds(60))
+        state.discardExpired()
+        #expect(board.string(forType: .string) == nil)
+        #expect(state.copied == nil)
+        state.copyResponse(to: copy)
+        #expect(board.string(forType: .string) == nil)
+        let panel = NSHostingView(rootView: VaultRegistrationView(key: key, enrolling: true).frame(width: 440))
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.fittingSize.width == 440)
+        #expect(panel.fittingSize.height > 100)
+    }
+
     @Test func validateNewLogin() {
         var draft = VaultDraft()
         draft.label = "Example"

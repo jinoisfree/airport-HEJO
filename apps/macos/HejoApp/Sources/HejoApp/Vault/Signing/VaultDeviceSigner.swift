@@ -26,7 +26,12 @@ protocol VaultSigningStorage: Sendable {
     func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature
 }
 
-actor VaultDeviceSigner: VaultSigner {
+protocol VaultRegistrationSigner: Sendable {
+    func signRegistration(nonce: String, fingerprint: String) async throws -> String
+    func signEnrollment(nonce: String, fingerprint: String) async throws -> String
+}
+
+actor VaultDeviceSigner: VaultSigner, VaultRegistrationSigner {
     private var storage: any VaultSigningStorage
     private let now: @Sendable () -> Int
 
@@ -60,9 +65,13 @@ actor VaultDeviceSigner: VaultSigner {
         try signDeviceCode(nonce: nonce, fingerprint: fingerprint, enrolling: true)
     }
 
+    static func validDeviceCode(_ nonce: String) -> Bool {
+        nonce.utf8.count == 64 && nonce.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     private func signDeviceCode(nonce: String, fingerprint: String, enrolling: Bool) throws -> String {
         try Task.checkCancellation()
-        guard nonce.utf8.count == 64, nonce.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+        guard Self.validDeviceCode(nonce),
               let reference = try storage.read(), try describe(reference).fingerprint == fingerprint else {
             throw VaultSigningError.invalidChallenge
         }
@@ -140,6 +149,10 @@ private struct VaultEnclaveStorage: VaultSigningStorage {
         do {
             let key = try Key(dataRepresentation: reference, authenticationContext: context)
             return try key.signature(for: message)
+        } catch let error as LAError where [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+            throw CancellationError()
+        } catch let error as NSError where error.domain == NSOSStatusErrorDomain && error.code == Int(errSecUserCanceled) {
+            throw CancellationError()
         } catch {
             throw VaultSigningError.confirmationFailed
         }

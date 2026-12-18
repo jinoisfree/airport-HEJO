@@ -118,6 +118,20 @@ struct VaultSigningTests {
         }
     }
 
+    @Test func bothDeviceActionsRejectMalformedCodesBeforeConfirmation() async throws {
+        let signer = VaultDeviceSigner(storage: MemoryKeys(confirm: { throw CancellationError() }))
+        let device = try await signer.createKey().fingerprint
+        for suffix in ["A", "g", " ", "\n", "０", "ab", ""] {
+            let nonce = String(repeating: "f", count: 63) + suffix
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signEnrollment(nonce: nonce, fingerprint: device)
+            }
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signRegistration(nonce: nonce, fingerprint: device)
+            }
+        }
+    }
+
     @Test func bindsDeviceServerAndDecision() async throws {
         let key = P256.Signing.PrivateKey()
         let signer = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })

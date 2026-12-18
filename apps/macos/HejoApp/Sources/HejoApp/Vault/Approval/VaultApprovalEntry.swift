@@ -33,20 +33,32 @@ struct VaultApprovalEntry: View {
                 }
                 .accessibilityIdentifier("chat.vault.limits")
                 .accessibilityHint("직원 금고를 직접 관리하거나 잠금 요청을 확인합니다.")
-                .popover(isPresented: $showingLimits) {
-                    if let model, let client = model.pluginClient, let head = model.head?.profile {
-                        let generation = model.avatars.generation
-                        VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged) { profile in
-                            guard model.avatars.generation == generation, model.head?.profile == head,
-                                  model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
-                            showingLimits = false
-                            model.openEmployeeVault(profile)
+                // 터미널과 본인 인증 창으로 전환해도 입력과 서명 작업을 유지한다.
+                .sheet(isPresented: $showingLimits) {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text("직원 금고 · 잠금 요청").font(.headline)
+                            Spacer()
+                            Button("닫기") { showingLimits = false }
+                                .buttonStyle(.bordered)
+                                .keyboardShortcut(.cancelAction)
+                        }.padding()
+                        Divider()
+                        if let model, let client = model.pluginClient, let head = model.head?.profile {
+                            let generation = model.avatars.generation
+                            VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged) { profile in
+                                guard model.avatars.generation == generation, model.head?.profile == head,
+                                      model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
+                                showingLimits = false
+                                model.openEmployeeVault(profile)
+                            }
+                            .id(head)
+                            .id(generation)
+                        } else {
+                            Text("헤드 연결을 확인하세요.").padding()
                         }
-                        .id(head)
-                        .id(generation)
-                    } else {
-                        Text("헤드 연결을 확인하세요.").padding()
                     }
+                    .frame(width: 500)
                 }
             }
             Text("비밀번호와 카드 정보는 채팅에 쓰지 말고 금고 창에서만 입력하세요.")
@@ -120,7 +132,7 @@ private struct VaultApprovalPanel: View {
                                 Text("지문을 이 Mac과 분리해 보관하세요. 분실하면 서버 소유자에게 즉시 폐기를 요청하세요. 기기를 교체한 뒤에는 직원이 새 잠금 요청을 보내야 합니다.")
                                 VaultRegistrationFields(key: key).id(key.fingerprint)
                                 if let registered = state.registration {
-                                    VaultRegistrationCheck(key: key, enrolling: !registered)
+                                    VaultRegistrationView(key: key, enrolling: !registered)
                                         .id(key.fingerprint + (registered ? "-check" : "-enroll"))
                                 }
                             }.font(.callout)
@@ -138,7 +150,7 @@ private struct VaultApprovalPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
-        .frame(width: 340, height: 400)
+        .frame(height: 480)
         .task { await state.refreshEmployees(client: client, head: head) }
         .task(id: state.items.map(\.expires).min()) {
             guard let deadline = state.items.map(\.expires).min() else { return }
@@ -238,92 +250,5 @@ private struct VaultRegistrationFields: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
-    }
-}
-
-/// 서버 소유자가 터미널에서 시작한 등록과 확인만 처리한다.
-private struct VaultRegistrationCheck: View {
-    let key: VaultDeviceKey
-    let enrolling: Bool
-    @Local private var replacement = false
-    @Local private var challenge = ""
-    @Local private var proof: String? = nil
-    @Local private var failed = false
-    @Local private var signing: Task<Void, Never>? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(enrolling ? "등록 전 기기 소유 확인" : "등록 확인").bold()
-            Picker("확인할 내용", selection: $replacement) {
-                Text(enrolling ? "새로 등록" : "현재 기기").tag(false)
-                Text(enrolling ? "분실 기기 교체" : "교체 후 확인").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .disabled(signing != nil)
-            .onChange(of: replacement) { _, _ in reset() }
-            Text("서버 소유자 터미널에서 다음 명령을 실행하세요.")
-            let command = enrolling ? (replacement ? "replace" : "register")
-                                    : (replacement ? "verify-replacement" : "verify")
-            Text(verbatim: "python3 -I scripts/vault/device \(command)")
-                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            if enrolling {
-                Text("서버 소유자가 이 Mac의 공개키와 지문을 직접 대조한 뒤 아래에서 서명하세요. 폐기된 키는 다시 등록할 수 없습니다.")
-                if replacement {
-                    Text("교체하면 이전 기기의 승인이 폐기됩니다. 분실 기기 지문을 먼저 확인하세요.")
-                }
-                Text("터미널에서 성공을 확인한 뒤 기기와 요청을 다시 조회하세요.")
-            } else {
-                Text(replacement
-                     ? "보관한 이전 지문과 이 Mac의 지문을 차례로 대조하세요. 이전 키가 폐기됐는지와 새 서명이 유효한지는 터미널에서 확인합니다."
-                     : "이 Mac의 지문과 터미널에서 확인할 기기가 일치하는지 대조하세요.")
-                Text("확인만 수행합니다. 기기를 변경하거나 잠금을 승인하거나 금고 자료를 복원하지 않습니다.")
-                    .foregroundStyle(.secondary)
-            }
-            if let proof {
-                Text("이 응답을 같은 터미널에 입력해 확인하세요. 대화에 붙여넣지 마세요.")
-                Text(verbatim: proof).textSelection(.enabled).privacySensitive()
-                Button("응답 지우기") { reset() }
-            } else {
-                TextField("터미널 확인 코드", text: $challenge)
-                    .disabled(signing != nil).privacySensitive()
-                Button("이 Mac에서 확인 코드 서명") {
-                    let code = challenge
-                    failed = false
-                    signing = Task { @MainActor in
-                        do {
-                            let signer = VaultDeviceSigner()
-                            let response: String
-                            if enrolling {
-                                response = try await signer.signEnrollment(nonce: code, fingerprint: key.fingerprint)
-                            } else {
-                                response = try await signer.signRegistration(nonce: code, fingerprint: key.fingerprint)
-                            }
-                            guard !Task.isCancelled else { return }
-                            proof = response
-                        } catch {
-                            guard !Task.isCancelled else { return }
-                            failed = true
-                        }
-                        challenge = ""
-                        signing = nil
-                    }
-                }.disabled(challenge.isEmpty || signing != nil)
-                if failed { Text("서명하지 못했습니다. 확인 코드와 기기 키를 확인하세요.") }
-            }
-        }
-        .task(id: proof) {
-            guard proof != nil else { return }
-            do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            reset()
-        }
-        .onDisappear { reset() }
-    }
-
-    private func reset() {
-        signing?.cancel()
-        signing = nil
-        challenge = ""
-        proof = nil
-        failed = false
     }
 }

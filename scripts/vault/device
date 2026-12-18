@@ -13,15 +13,19 @@ import termios
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
-from hejo_app.vault_devices import VaultDevices
+from hejo_app.vault_devices import DeviceInputError, VaultDevices, check_signature_format
 
 CHECK_SECONDS = 60
+
+
+class TerminalPermissionError(PermissionError):
+    pass
 
 
 def require_owner_terminal() -> None:
     terminal = os.fstat(sys.stdin.fileno())
     if terminal.st_uid != os.geteuid() or not os.path.samestat(terminal, os.fstat(sys.stdout.fileno())):
-        raise PermissionError
+        raise TerminalPermissionError
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,8 @@ class SignaturePrompt:
             raise TimeoutError
 
     def respond(self, nonce: str) -> str:
+        end = time.strftime("%H:%M:%S %Z", time.localtime(self.expires))
+        print(f"서명 제한 시간은 {CHECK_SECONDS}초입니다. 서버 시각 {end}까지 입력하세요.")
         return read_signature(nonce, self.deadline)
 
 
@@ -45,18 +51,24 @@ def read_signature(nonce: str, deadline: float) -> str:
     hidden[3] &= ~(termios.ECHO | termios.ECHONL)
     try:
         termios.tcsetattr(fd, termios.TCSANOW, hidden)
-        print(f"이 확인 코드를 Mac에 입력하고 {CHECK_SECONDS}초 안에 서명(Base64)을 붙여 넣으세요.", flush=True)
+        print("아래 64자만 Mac의 ‘터미널 확인 코드’에 붙여 넣고 서명하세요. 대화로 보내지 마세요.")
+        print("‘서명 응답 복사’를 누르고 응답(Base64)을 여기에 붙여 넣은 뒤 Enter를 누르세요. 입력은 보이지 않습니다.", flush=True)
         print(nonce, flush=True)
         if not select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))[0]:
             raise TimeoutError
         # P-256 서명의 DER은 최대 72바이트, Base64는 96자다.
-        response = os.read(fd, 98).decode("ascii")
+        response = os.read(fd, 98)
     finally:
         termios.tcsetattr(fd, termios.TCSANOW, original)
         termios.tcflush(fd, termios.TCIFLUSH)
-    if not response.endswith("\n") or len(response) > 97:
-        raise ValueError
-    return response[:-1]
+    try:
+        if not response.endswith(b"\n") or len(response) > 97:
+            raise ValueError
+        signature = response[:-1].decode("ascii")
+        check_signature_format(signature)
+    except ValueError:
+        raise DeviceInputError("서명 형식이 잘못됐습니다. 새 확인 코드로 서명하고 응답 한 줄 전체를 복사하세요.") from None
+    return signature
 
 
 def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
@@ -66,19 +78,25 @@ def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> 
     fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
     server = devices.server_id
     with devices.registration(server, fingerprint) as active:
+        status = devices.status(fingerprint)
+        if status == "revoked":
+            raise DeviceInputError("폐기된 기기입니다. 다른 Mac을 등록하세요.")
+        if status == "unknown":
+            raise DeviceInputError("등록되지 않은 지문입니다. Mac의 지문과 서버 프로필을 확인하세요.")
         revision = devices.revision
         if not server or not revision or not active:
-            raise ValueError
+            raise DeviceInputError("기기 등록 상태를 확인할 수 없습니다. recovery-check로 등록부를 점검하세요.")
         if replacement and devices.status(old) != "revoked":
-            raise ValueError
+            raise DeviceInputError("이전 기기의 폐기를 확인하지 못했습니다. 기존 지문을 status로 확인하세요.")
     nonce = secrets.token_hex(32)
     prompt = SignaturePrompt()
     response = prompt.respond(nonce)
     message = f"HEJO-Vault-device-check-v1\n{fingerprint}\n{nonce}".encode()
     with devices.registration(server, fingerprint) as active:
-        if (not active or devices.revision != revision
-                or not devices.verify(fingerprint, message, response)):
-            raise ValueError
+        if not active or devices.revision != revision:
+            raise DeviceInputError("기기 등록부가 변경되었습니다. status로 상태를 확인하고 다시 시도하세요.")
+        if not devices.verify(fingerprint, message, response):
+            raise DeviceInputError("확인 서명이 일치하지 않습니다. 새 확인 코드로 같은 Mac에서 확인용 서명을 만드세요.")
         prompt.check_time()
         if replacement:
             print("이전 기기의 폐기와 현재 Mac의 등록 및 서명을 확인했습니다.")
@@ -88,16 +106,16 @@ def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify",
-                                           "verify-replacement", "recovery-check"],
+    actions = ("register", "revoke", "replace", "status", "verify", "verify-replacement", "recovery-check")
+    parser.add_argument("action", choices=actions,
                         help="register와 replace는 새 Mac의 등록 서명을 확인한 후 저장합니다. "
                              "status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
                              "verify-replacement는 이전 기기의 폐기도 함께 확인합니다. "
                              "recovery-check는 등록부만 읽어 활성 기기와 폐기 이력 유무를 표시합니다.")
-    args, extra = parser.parse_known_args()
-    if extra:
+    # argparse가 잘못 붙여 넣은 첫 인자를 오류 메시지에 인용하지 않도록 먼저 거른다.
+    if len(sys.argv) != 2 or sys.argv[1] not in (*actions, "-h", "--help"):
         parser.error("명령 이름만 입력하세요.")
-    action = args.action
+    action = parser.parse_args().action
     home = Path(os.environ.get("HERMES_HOME", ""))
     if not home.is_absolute():
         parser.error("서버 프로필의 HERMES_HOME 절대 경로를 지정하세요.")
@@ -116,10 +134,7 @@ def main() -> None:
         if action == "recovery-check":
             require_owner_terminal()
             print("HEJO는 금고 원본 복원을 지원하지 않습니다.")
-            try:
-                active, revoked = devices.registration_summary()
-            except (OSError, ValueError, RecursionError):
-                parser.error("기기 등록부 읽기 실패. 활성 기기와 폐기 이력을 확인할 수 없습니다.")
+            active, revoked = devices.registration_summary()
             print("활성 기기 있음" if active else "활성 기기 없음")
             print("폐기 이력 있음" if revoked else "폐기 이력 없음")
             if not active:
@@ -135,19 +150,19 @@ def main() -> None:
             old = None
             if action == "replace":
                 old = input("분실 기기의 등록 당시 대조한 SHA-256 지문 64자를 입력하세요. ")
-            key = input("등록할 기기의 공개키(Base64)를 입력하세요. ")
-            fingerprint = input("기기 화면에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
+            key = input("등록할 Mac에서 ‘공개키 복사’를 누르고 공개키(Base64)를 여기에 붙여 넣으세요. ")
+            fingerprint = input("같은 Mac에서 SHA-256 지문을 직접 대조한 뒤 ‘지문 복사’로 64자를 붙여 넣으세요. ")
             if action == "replace":
                 if input("분실 키를 영구 폐기하고 교체하려면 REPLACE를 입력하세요. ") != "REPLACE":
                     parser.error("교체를 취소했습니다.")
-            print("새 Mac에서 등록용 서명을 만드세요. 코드와 응답을 대화로 보내지 마세요.")
+            print("등록할 Mac에서 등록용 서명을 준비하세요.")
             prompt = SignaturePrompt()
             devices.enroll(key, fingerprint, prompt.respond, retire=old, check_time=prompt.check_time)
             if old is not None:
                 print("분실 기기를 폐기했습니다.")
             print("기기를 등록했습니다. 폐기를 위해 지문을 별도로 보관하세요.")
             check = "verify-replacement" if action == "replace" else "verify"
-            print(f"현재 Mac의 서명 확인 명령은 python3 -I scripts/vault/device {check} 입니다.")
+            print(f"같은 HERMES_HOME에서 확인하세요. plugin/.venv/bin/python -I scripts/vault/device {check}")
         else:
             fingerprint = input("등록 당시 대조한 폐기 대상의 SHA-256 지문 64자를 입력하세요. ")
             if input("같은 키는 다시 등록할 수 없습니다. 폐기하려면 REVOKE를 입력하세요. ") != "REVOKE":
@@ -156,8 +171,22 @@ def main() -> None:
             print("기기 폐기를 확인했습니다. 새 Mac을 register로 등록한 뒤 verify-replacement로 확인하세요.")
     except TimeoutError:
         parser.error("서명 확인 시간이 지났습니다. 새 확인 코드로 다시 시도하세요.")
-    except (OSError, ValueError, RecursionError, EOFError, termios.error):
-        parser.error("결과를 확인할 수 없습니다. 경로와 권한, 키와 지문을 점검하고 status로 등록·폐기 이력을 확인하세요.")
+    except DeviceInputError as error:
+        parser.error(str(error))
+    except TerminalPermissionError:
+        parser.error("서버 소유자의 같은 터미널에서 입력과 출력을 진행하세요.")
+    except FileNotFoundError:
+        parser.error("기기 등록부 읽기 실패. 등록부를 찾지 못했습니다. HERMES_HOME을 확인하세요. 첫 등록은 register로 진행하세요.")
+    except PermissionError:
+        parser.error("기기 등록부 읽기 실패. 소유자와 접근 권한을 확인하세요. 등록 파일은 소유자만 읽고 쓸 수 있어야 합니다.")
+    except (EOFError, termios.error):
+        parser.error("입력을 완료하지 못했습니다. 서버 소유자의 터미널에서 다시 시작하세요.")
+    except (ValueError, RecursionError):
+        parser.error("기기 등록부 읽기 실패. 등록부 형식과 무결성을 확인하세요. 폐기 이력을 보존하세요.")
+    except OSError:
+        if action == "recovery-check":
+            parser.error("기기 등록부 읽기 실패. 등록 경로와 파일 상태를 확인하세요.")
+        parser.error("결과를 확인할 수 없습니다. 경로와 권한을 점검하고 status로 등록·폐기 이력을 확인하세요.")
 
 
 if __name__ == "__main__":

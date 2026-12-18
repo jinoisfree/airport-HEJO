@@ -18,8 +18,18 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 _ID = re.compile("[0-9a-f]{64}")
+
+
+class DeviceInputError(ValueError):
+    """소유자 터미널에 표시할 고정 문구만 사용한다."""
+
+
+def _check_fingerprint(fingerprint: str) -> None:
+    if not isinstance(fingerprint, str) or not _ID.fullmatch(fingerprint):
+        raise DeviceInputError("지문은 숫자와 소문자 a~f로 된 64자입니다. 공백 없이 복사하세요.")
 
 
 def _decode(value: str) -> bytes:
@@ -31,11 +41,23 @@ def _decode(value: str) -> bytes:
     return raw
 
 
+def check_signature_format(signature: str) -> None:
+    """터미널에서 형식 오류와 서명 검증 실패를 구분한다."""
+    decode_dss_signature(_decode(signature))
+
+
 def _public_key(encoded: str, fingerprint: str) -> ec.EllipticCurvePublicKey:
-    raw = _decode(encoded)
-    if len(raw) != 65 or raw[0] != 4 or hashlib.sha256(raw).hexdigest() != fingerprint:
-        raise ValueError("기기 공개키와 지문을 확인하세요.")
-    return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
+    try:
+        raw = _decode(encoded)
+        if len(raw) != 65 or raw[0] != 4:
+            raise ValueError
+        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
+    except ValueError:
+        raise DeviceInputError("공개키 형식이 잘못됐습니다. Mac에서 ‘공개키 복사’로 전체 값을 다시 복사하세요.") from None
+    _check_fingerprint(fingerprint)
+    if hashlib.sha256(raw).hexdigest() != fingerprint:
+        raise DeviceInputError("공개키와 지문이 일치하지 않습니다. 같은 Mac 화면에서 두 값을 직접 대조하세요.")
+    return key
 
 
 def _check_owner(info: os.stat_result, *, directory: bool) -> None:
@@ -74,7 +96,10 @@ class VaultDevices:
             if not _ID.fullmatch(device):
                 raise ValueError("기기 식별자 오류")
             if encoded is not None:
-                _public_key(encoded, device)
+                try:
+                    _public_key(encoded, device)
+                except DeviceInputError:
+                    raise ValueError("기기 등록부 공개키 오류") from None
         return server, devices, raw
 
     @property
@@ -120,8 +145,7 @@ class VaultDevices:
 
     def status(self, fingerprint: str) -> str:
         """소유자 조회용. 등록부를 검증할 수 없으면 미등록으로 간주하지 않는다."""
-        if not isinstance(fingerprint, str) or not _ID.fullmatch(fingerprint):
-            raise ValueError("기기 지문을 확인하세요.")
+        _check_fingerprint(fingerprint)
         _, devices, _ = self._read()
         if fingerprint not in devices:
             return "unknown"
@@ -157,18 +181,26 @@ class VaultDevices:
         try:
             _, devices, raw = self._read()
         except FileNotFoundError:
+            if retire is not None:
+                raise
             devices, raw = {}, b""
-        if fingerprint in devices or (retire is not None and not devices.get(retire)):
-            raise ValueError("등록 또는 폐기 대상을 확인하세요.")
+        if fingerprint in devices:
+            if devices[fingerprint] is None:
+                raise DeviceInputError("이미 폐기한 키입니다. 같은 키는 다시 등록할 수 없습니다.")
+            raise DeviceInputError("이미 등록된 기기입니다. verify로 이 Mac의 서명을 확인하세요.")
+        if retire is not None:
+            _check_fingerprint(retire)
+            if not devices.get(retire):
+                raise DeviceInputError("교체할 기기가 활성 상태가 아닙니다. 기존 지문을 status로 확인하세요.")
         nonce = secrets.token_hex(32)
         message = f"HEJO-Vault-device-enroll-v1\n{fingerprint}\n{nonce}".encode()
         if not self._verify(key, message, respond(nonce)):
-            raise ValueError("기기 등록 서명을 확인하세요.")
+            raise DeviceInputError("등록 서명이 일치하지 않습니다. 새 확인 코드로 같은 Mac에서 등록용 서명을 만드세요.")
         check_time()
 
         def guard(current: bytes) -> None:
             if current != raw:
-                raise ValueError("기기 등록부가 변경되었습니다.")
+                raise DeviceInputError("기기 등록부가 변경되었습니다. status로 상태를 확인하고 다시 시도하세요.")
             check_time()
 
         self._change(fingerprint, public_key, retire=retire, guard=guard)
@@ -178,6 +210,7 @@ class VaultDevices:
         self._change(fingerprint, public_key)
 
     def revoke(self, fingerprint: str) -> None:
+        _check_fingerprint(fingerprint)
         self._change(fingerprint, None)
 
     def replace(self, old_fingerprint: str, public_key: str, fingerprint: str) -> None:
@@ -208,7 +241,7 @@ class VaultDevices:
             if encoded is None or retire is not None:
                 target = device if encoded is None else retire
                 if target is None or not devices.get(target):
-                    raise ValueError("등록된 기기가 없습니다.")
+                    raise DeviceInputError("폐기할 활성 기기가 없습니다. 지문을 status로 확인하세요.")
                 # 폐기 지문은 남겨 두고 같은 키를 다시 등록하지 못하게 한다.
                 devices[target] = None
             if encoded is not None:

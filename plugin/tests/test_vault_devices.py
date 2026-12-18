@@ -254,6 +254,49 @@ def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, c
     assert path.read_bytes() == damaged
 
 
+def test_device_rejects_misplaced_value_without_echo(monkeypatch, capsys):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    main = runpy.run_path(str(script))["main"]
+    for args in (["sample-input"], ["--help=sample-input"], ["register", "sample-input"]):
+        monkeypatch.setattr(sys, "argv", [str(script), *args])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+        output = capsys.readouterr()
+        assert "sample-input" not in output.out + output.err
+
+
+def test_register_explains_rejection_without_repeating_inputs(hermes_home, monkeypatch, capsys):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    main = runpy.run_path(str(script))["main"]
+    monkeypatch.setattr(sys, "argv", [str(script), "register"])
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setitem(main.__globals__, "require_owner_terminal", lambda: None)
+    devices = VaultDevices(hermes_home / "hejo_app")
+    _, public, fingerprint = _key()
+
+    def reject(key, device, reason):
+        before = devices.revision
+        answers = iter([key, device])
+        monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+        output = capsys.readouterr()
+        assert reason in output.err
+        assert all(value not in output.err + output.out for value in (key, device, str(hermes_home)))
+        assert devices.revision == before
+
+    reject(public + " ", fingerprint, "공개키 형식")
+    reject(public, fingerprint[:-1], "64자")
+    reject(public, _key()[2], "일치하지 않습니다")
+    devices.register(public, fingerprint)
+    reject(public, fingerprint, "이미 등록")
+    devices.revoke(fingerprint)
+    reject(public, fingerprint, "이미 폐기")
+
+
 def test_recovery_check_on_owner_terminal_is_read_only(hermes_home):
     script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
     directory = hermes_home / "hejo_app"
@@ -269,7 +312,7 @@ def test_recovery_check_on_owner_terminal_is_read_only(hermes_home):
                        file.read_bytes() if file.is_file() else None)
                 for file in hermes_home.rglob("*")}
 
-    def check(code, *lines, extra=()):
+    def check(code, *lines, extra=(), reason=None):
         before = snapshot()
         master, slave = os.openpty()
         try:
@@ -291,10 +334,11 @@ def test_recovery_check_on_owner_terminal_is_read_only(hermes_home):
         assert output.decode().splitlines() == ["HEJO는 금고 원본 복원을 지원하지 않습니다.", *lines]
         if code == 2:
             assert "기기 등록부 읽기 실패" in result.stderr.decode()
+            assert reason in result.stderr.decode()
         else:
             assert not result.stderr
 
-    check(2)
+    check(2, reason="찾지 못했습니다")
     assert not directory.exists()
     devices.register(old, lost)
     check(2, extra=(lost,))
@@ -305,10 +349,10 @@ def test_recovery_check_on_owner_terminal_is_read_only(hermes_home):
     devices.revoke(replacement)
     check(1, "활성 기기 없음", "폐기 이력 있음")
     path.chmod(0o644)
-    check(2)
+    check(2, reason="권한")
     path.chmod(0o600)
     path.write_text("{" + lost)
-    check(2)
+    check(2, reason="등록부 형식")
 
 
 def test_readback_failure_never_rolls_back_revocation(hermes_home, monkeypatch):
@@ -367,6 +411,8 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                 while not (match := re.search(rb"\(Base64\)[^\n]*\n([0-9a-f]{64})\r?\n", output)):
                     assert select.select([master], [], [], 5)[0]
                     output += os.read(master, 4096)
+                assert "60초" in output.decode() and "서명 응답 복사" in output.decode()
+                assert re.search(r"서버 시각 \d\d:\d\d:\d\d", output.decode())
                 domain = b"enroll" if enrolling and action != "check-only" else b"check"
                 message = b"HEJO-Vault-device-" + domain + b"-v1\n" + device.encode() + b"\n" + match[1]
                 private = old if device == lost else key
@@ -380,6 +426,8 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                     devices.revoke(fingerprint)
                 snapshot = path.read_bytes() if path.exists() else None
                 response = responses[-2] if action == "replay" else responses[-1]
+                if action == "malformed":
+                    response = base64.b64encode(b"invalid signature")
                 assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
                 os.write(master, response + b"\n")
                 assert proc.wait(timeout=5) == (0 if action == "valid" else 2)
@@ -387,6 +435,12 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                 while select.select([master], [], [], 0)[0]:
                     output += os.read(master, 4096)
                 assert response not in output
+                diagnostic = proc.stderr.read()
+                assert all(value not in diagnostic for value in (response, match[1], device.encode()))
+                if action == "malformed":
+                    assert "서명 형식" in diagnostic.decode()
+                if action in ("old", "check-only", "replay"):
+                    assert "서명이 일치하지 않습니다" in diagnostic.decode()
                 if enrolling and action == "valid":
                     assert devices.registered(device)
                     if retired is not None:
@@ -403,7 +457,7 @@ def test_verify_registration_on_owner_terminal(hermes_home):
             os.close(master)
             os.close(slave)
 
-    for action in ("old", "check-only", "replay", "valid"):
+    for action in ("malformed", "old", "check-only", "replay", "valid"):
         check(action, lost, enrolling=previous)
     check("valid", lost)
     check("still-active", lost, lost)
