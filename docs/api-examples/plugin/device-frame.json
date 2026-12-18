@@ -3,7 +3,7 @@
   "path":"/api/plugins/hejo_app/device",
   "request":{
     "headers":{"Accept":"application/json","Cookie":"hermes_session_at=tok_example_1","Content-Type":"application/json"},
-    "body":{"action":"frame","channel":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","id":"run_example","subscription":1}
+    "body":{"action":"frame","channel":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","id":"window_run_example","subscription":1}
   },
   "status":200,
   "response_headers":{"Cache-Control":"no-store"},

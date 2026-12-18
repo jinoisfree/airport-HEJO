@@ -170,7 +170,7 @@
 
 ### 1.9.1 개발실 선택 표면
 
-**기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. GUI 대상은 6절에 따라 서버 게스트 또는 명시적으로 선택한 발신 기기로 제한하며 모델은 위치와 승인을 지정할 수 없다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
+**기기 도구 hejo_device.** 공개 register_tool로 동명의 툴셋에 등록한다. 호출자의 profile_name·홈 프로필과 session_id가 현재 실행 중인 단일 전달에 일치해야 한다. 입력은 op와 payload뿐이다. payload는 문자열 사전으로 command(name), read(path), write(path,text), observe(app), click(app,element), type(app,element,text)의 해당 키만 허용한다. command는 date, uptime, pwd만 지원하고 셸 문자열을 받지 않는다. path는 사용자가 허용한 작업 폴더 기준 상대 경로다. desktop에서 app은 전면 앱 번들 ID, element는 접근성 요소 식별자다. isolated에서는 app은 서버에 등록한 웹 대상 식별자, element는 그 작업 창의 유일한 HTML 요소 ID다. 모델은 URL·스크립트·위치·승인을 지정할 수 없다. 권한이 없거나 지원하지 않는 대상은 실행하지 않는다. 성공은 {"ok":true,"output":"…"}, 실패는 {"ok":false,"error":"unavailable"} 형태의 JSON이다. 실패 값은 unavailable, denied, cancelled, timeout, failed 중 하나다.
 
 공개 PluginContext.register_tool로 hejo_studio 도구 하나를 등록한다. list, read_skill, invoke는 핸들러의 session_id 문맥과 profile_name, 홈, 활성 전달을 대조한 뒤 현재 부여 버전을 읽는다. 호출 인자에 프로필이나 세션을 받지 않는다. 신원 확인 실패 시 거부하며 미지원 시 기존 기능은 유지한다.
 
@@ -629,9 +629,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **기기 작업 교환.** 기본 OFF. 기존 인증 아래 앱은 활성 연결마다 무작위 256비트 소문자 16진 문자열 channel을 새로 생성한다. 기기 작업을 켠 경우에만 메시지 전송 본문에 선택 필드 device_channel로 보내며 플러그인이 메시지 처리 전에 분리해 새 전달에만 결합한다. 재전송으로 귀속을 덮어쓰지 않는다. 앱은 안전한 연결에서만 사용한다. 토큰·본문을 기록하지 않는다. POST /device는 쿼리 없이 JSON으로만 교환한다. 응답은 no-store. 형식 오류는 400 invalid_request.
 
-- poll 응답의 device_version 정수 2는 서버 실행 교환 지원이다. 협상 후 앱은 새 발신에 device_channel과 함께 device_version 2 및 device_workspace(auto, isolated, desktop)를 넣는다. 채널 자체가 연결 세대이며 설정 변경·철회·연결 교체 때 폐기하고 다시 생성한다. 서버는 세 필드를 저장 전에 분리한다. 발신 모드와 poll 모드 불일치 또는 미협상 시 GUI 거절. auto·isolated는 서버 게스트만 허용하고 desktop은 명시적 새 발신과 매회 승인을 요구한다. isolated의 로컬 전용 요청은 거절한다.
-- isolated 실행은 앱 result를 거절한다. 앱은 action=approve 또는 deny, channel, id를 전송한다. 서버만 결과를 확정한다. poll 응답의 sessions는 승인된 게스트의 최신 요청 객체 배열로 호출 사이에도 전달 종료까지 유지한다. action=stop, channel, id는 해당 게스트 전달을 중단한다. 승인·거절·중단·구독 해제 응답은 accepted 불리언이다. 연결 확인이 끊기면 게스트를 중단한다.
-- action=frame 또는 unsubscribe에 channel, id, subscription(구독마다 새 양의 정수, 같은 채널에서 단조 증가)을 보낸다. frame은 승인된 최신 실행과 구독에서만 한 장을 요청하며 응답은 {"frame":null} 또는 {"frame":{"sequence":양의 정수,"jpeg":"Base64"}}다. JPEG 최대 1048576바이트, 가로 1920·세로 1080 이하. 서버 게스트만 발신 앱으로 전송한다. 앱은 한 번에 하나만 요청하며 구독·실행·순번이 뒤진 응답을 버린다. 마지막 구독 종료 시 새 요청과 캡처를 멈추고 표시본을 비운다. 작업은 유지한다.
+- poll 응답의 device_version 정수 2는 서버 실행 교환 지원이다. 협상 후 앱은 새 발신에 device_channel과 함께 device_version 2 및 device_workspace(auto, isolated, desktop)를 넣는다. 채널 자체가 연결 세대이며 설정 변경·철회·연결 교체 때 폐기하고 다시 생성한다. 서버는 세 필드를 저장 전에 분리한다. 발신 모드와 poll 모드 불일치 또는 미협상 시 GUI 거절. auto·isolated는 같은 로그인 세션에서 HEJO가 전달별로 만든 전용 웹 창만 허용하고 desktop은 명시적 새 발신과 매회 승인을 요구한다. isolated의 로컬 전용 요청은 거절한다.
+- isolated 실행은 앱 result를 거절한다. 앱은 action=approve 또는 deny, channel, id를 전송한다. 서버만 결과를 확정한다. poll 응답의 sessions는 승인된 전용 창의 최신 요청 객체 배열로 호출 사이에도 전달 종료까지 유지한다. action=stop, channel, id는 해당 창의 전달을 중단한다. 승인·거절·중단·구독 해제 응답은 accepted 불리언이다. 연결 확인이 끊기면 전용 창 작업을 중단한다.
+- action=frame 또는 unsubscribe에 channel, id, subscription(구독마다 새 양의 정수, 같은 채널에서 단조 증가)을 보낸다. frame은 승인된 최신 실행과 구독에서만 한 장을 요청하며 응답은 {"frame":null} 또는 {"frame":{"sequence":양의 정수,"jpeg":"Base64"}}다. JPEG 최대 1048576바이트, 가로 1920·세로 1080 이하. 해당 전용 웹뷰의 내용만 발신 앱으로 전송한다. 사용자 창·전체 화면의 조작과 캡처, 포커스 선점이 필요한 동작은 전용 창 경로에서 거절한다. 앱은 한 번에 하나만 요청하며 구독·실행·순번이 뒤진 응답을 버린다. 마지막 구독 종료 시 새 요청과 캡처를 멈추고 표시본을 비운다. 작업은 유지한다.
 
 - poll은 action, channel, profiles(허용한 직원 문자열 배열), workspace(auto, isolated, desktop)를 보낸다. 빈 목록은 철회다. 응답은 request가 null이거나 {id,profile,topic_id,delivery_id,op,payload,expires_at,location}인 객체다. id는 재사용하지 않는 실행 ID, expires_at은 Unix 초, location은 local, desktop, isolated 중 하나다. 서버 우선이며 기기 전용 대상은 다른 기기에 보내지 않는다. 독립 환경 미지원 시 전환하지 않는다. 실제 화면은 별도 허락이 필요하다.
 - result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
@@ -1080,7 +1080,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 ## 10. 저장 관계
 
-기기 서버 실행의 전달 귀속과 승인·구독은 DeviceBroker의 메모리에서만 유지한다. 게스트 프레임은 서버와 발신 앱의 메모리만 사용하고 DB·로그·SSE·대화·모델에 남기지 않는다. 개인 이미지 원본은 보존하고 전달별 임시 복제본만 소유 확인 후 회수한다.
+기기 서버 실행의 전달 귀속과 승인·구독은 DeviceBroker의 메모리에서만 유지한다. 전용 창 프레임은 서버와 발신 앱의 메모리만 사용하고 DB·로그·SSE·대화·모델에 남기지 않는다. 전달 종료 시 그 전달이 소유한 창·실행기와 비영속 웹 데이터를 정리한다.
 
 기기 채널·요청·응답은 기존 전달과 주제 세션 관계를 읽어 검증하며 메모리에만 둔다. DB에 채널·허락·프레임을 기록하지 않는다. 재시작 시 이전 세대는 무효다.
 
@@ -1455,7 +1455,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/deliveries-retry-ok.json` | http | false | 실패한 전달 다시 시도(새 전달 queued, recipient_rule retry) |
 | `plugin/browser-preview-empty.json` | http | false | 브라우저 미리보기 화면 없음 |
 | `plugin/device-poll.json` | http | false | 기기 작업 대기 |
-| `plugin/device-frame.json` | http | false | 기기 화면 없음 |
+| `plugin/device-frame.json` | http | false | 전용 작업 창 프레임 없음 |
 | `plugin/device-invalid.json` | http | false | 기기 채널 누락 |
 | `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
