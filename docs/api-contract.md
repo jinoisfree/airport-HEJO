@@ -469,7 +469,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
 | `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
-| `/vault` | POST | 직원 금고 직접 조작(6절) | `plugin/vault-ok.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
+| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role, avatar_version}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/avatar` | GET | 직원 사진 원본 바이트(`200 image/png`, `Cache-Control: private, no-store`. 본문이 JSON이 아님). 읽을 수 있는 사진이 없으면 `404 avatar_not_found` | `plugin/agents-avatar-ok.json` | `plugin/agents-avatar-profile-not-found.json`, `plugin/agents-avatar-not-found.json` |
@@ -901,14 +901,24 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 
 1.1절과 2절의 GatewayRunner 경계에서 Hermes v1.0.2와 v1.0.6의 공개 OpenRPC 선택 메서드만 사용한다. 메서드 장부의 undecided 항목은 필수 호환 판정에 넣지 않는다. 검증하지 않은 버전, 알 수 없는 프로필, 지원하지 않는 메서드는 해당 작업만 거절한다. 직원별 연결에서 재전송하지 않는다. 비밀을 포함한 프레임과 본문·예외를 기록하지 않는다.
 
-6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 사용자 직접 조작만 지원하며 에이전트와 헤드의 대리 승인·자동 입력은 제공하지 않는다.
+6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 아래 직접 조작과 별도의 기기 승인만 지원한다. 자동 입력은 제공하지 않는다.
 
-- 본문은 `{profile, action, params, ticket?}`이다. 서버가 현재 직원 목록에서 내부 프로필을 제외하고 검증한다. `prepare`는 params에 `{action}`을 받아 세션·직원·작업에 묶인 60초 일회용 `{ticket}`을 반환한다. 아래 모든 작업은 매번 새 ticket을 사용하고 실행 직전 소비한다. 이 티켓은 재인증 수단이 아니다.
+- 본문은 `{profile, action, params, ticket?}`이다. 서버가 현재 직원 목록에서 내부 프로필을 제외하고 검증한다. `prepare`는 params에 `{action}`을 받아 세션·직원·작업에 묶인 60초 일회용 `{ticket}`을 반환한다. 직접 조작 작업은 매번 새 ticket을 사용하고 실행 직전 소비한다. 이 티켓은 재인증 수단이 아니다.
 - `list`는 실제 브라우저 기동과 추가 출처 호출 가능성을 고지하고 직원별 확인 뒤에만 prepare한다. `vault.list {}` → `{items:[{id,backend,kind,label,origin}]}`에서 origin은 문자열(없으면 빈 문자열)이다. 45초 제한. 출처는 local, onepassword, bitwarden으로 제한한다. 목록의 로그인 식별자는 반환하지 않는다.
 - `add` → `vault.add {kind,label,origin?,secret}`, `update` → `vault.update {id,label?,origin?,secret?}`, `remove` → `vault.remove {id}`는 로컬만 허용한다. 반환은 각각 `{id}`, `{id}`, `{removed}`다. kind는 login, payment, address다. secret은 해당 Hermes 항목의 문자열 필드 사전이다. 수정에서 생략한 값은 보존한다.
 - v1.0.6의 로컬 목록에는 `revision`(0 이상의 정수)이 추가된다. 수정할 때 조회한 값을 `params.expected_revision`으로 보내고 변경할 필드를 하나 이상 지정한다. 누락은 400이고 Hermes가 충돌(5195)을 반환하면 409 `vault_revision_conflict`로 알린다. 자동 재시도 없이 다시 조회한다. v1.0.2에서는 두 필드를 쓰지 않는다. 삭제에는 이 보호가 적용되지 않는다.
 - `sources` → `vault.sources {}`는 `{sources:[{name,enabled,installed,unlocked}]}`를 반환한다. 관리자 이름은 onepassword 또는 bitwarden이다. `source.set` → `vault.source.set {name,enabled}`는 직원 설정에 저장하고 같은 필드를 반환한다. `unlock` → `vault.unlock {name,password}`는 `{name,unlocked}`, `lock` → `vault.lock {name}`은 `{locked}`를 반환한다. 잠금 해제는 프로필 내 다른 세션에도 영향을 준다.
 - 거절은 기존 오류 형식을 쓴다. 잘못된 요청·만료·재사용은 400 invalid_request, 없는 직원은 404 profile_not_found, 지원 불가·실패는 502 hermes_error, 연결 불가는 503 hermes_unavailable이다. 비밀·티켓·내부 오류 원문은 오류에 포함하지 않는다.
+
+### 헤드 대화의 기기 승인
+
+앱의 직접 작업과 별도로 로그인한 사용자가 관리 직원의 외부 관리자 잠금 요청을 헤드 대화에서 결정한다. 모델은 승인할 수 없다. 사용자 확인을 거친 기기 서명만 허용한다. 등록과 폐기는 서버 소유자가 앱과 별개인 로컬 절차에서 공개키 지문을 대조하고 수행한다. 기기 식별자는 비압축 X9.63 P-256 공개키의 SHA-256 소문자 64자리 hex다. 등록 정보가 없으면 실행하지 않는다.
+
+- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 검증할 수 없으면 거절한다. 모델에는 고정된 접수 또는 거절 결과만 돌려준다.
+- `POST /vault`의 기존 전송·세션 보호를 사용한다. 다음 두 작업은 직접 조작용 ticket을 받지 않는다. profile은 헤드이며 params 이외의 임의 추가 필드는 거절한다.
+- `approval.pending`의 params는 `{device}`이며 응답은 `{registered:bool,items:[{server,device,session,head,profile,requester,action,manager,id,nonce,expires}]}`이다. 미등록 또는 폐기 기기는 빈 목록만 받는다. 등록된 기기에는 현재 헤드의 유효한 요청만 보인다. 각 항목의 profile은 요청 직원이다. session과 requester는 로그인 세션과 직원 요청 세션을 각각 구별하는 불투명 값이다. action은 lock이고 expires는 정수 Unix 초다. 유효기간은 생성 후 최대 60초이며 재조회로 연장하지 않는다.
+- `approval.decide`의 params는 `{device,id,decision,signature}`이다. decision은 approve 또는 deny다. 서명 원문은 순서대로 `HEJO-Vault-v1`, server, device, session, head, profile, requester, action, manager, id, decision, nonce, expires의 10진 표기다. 각 UTF-8 값 앞에 바이트 길이를 4바이트 부호 없는 빅엔디언 정수로 붙인다. 양쪽이 각각 구성하고 ECDSA P-256 SHA-256으로 검증한다. signature는 DER 서명의 표준 Base64다.
+- 결정 시 원래 요청·기기·권한·세션·만료를 재확인하고 한 번만 소비한다. approve는 해당 직원의 `vault.lock` 한 건만 호출한다. deny는 외부 동작이 없다. 응답은 `{decision,locked}`이며 승인 성공은 true, 거절은 false다. 거절 응답은 관리자의 현재 잠금 상태를 나타내지 않는다. 재사용·위조·만료는 400 invalid_request, 지원 불가나 확인할 수 없는 실행 결과는 502 hermes_error 또는 503 hermes_unavailable이다. 실패 원문과 서명은 기록하지 않는다. 대기 요청은 재시작 시 폐기한다.
 
 ## 7. 페이지 계약
 
@@ -1395,6 +1405,7 @@ archive·unarchive(request_id, job_id, revision)는 job을 돌려주고 성공�
 | `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
+| `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |
 | `plugin/vault-update-conflict.json` | http | false | 금고 수정 버전 충돌 |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
