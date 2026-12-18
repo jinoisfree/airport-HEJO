@@ -984,6 +984,19 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - `approval.decide`의 params는 `{device,id,decision,signature}`이다. decision은 approve 또는 deny다. 서명 원문은 순서대로 `HEJO-Vault-v1`, server, device, session, head, profile, requester, action, manager, id, decision, nonce, expires의 10진 표기다. 각 UTF-8 값 앞에 바이트 길이를 4바이트 부호 없는 빅엔디언 정수로 붙인다. 양쪽이 각각 구성하고 ECDSA P-256 SHA-256으로 검증한다. signature는 DER 서명의 표준 Base64다.
 - 결정 시 원래 요청·기기·권한·세션·만료를 재확인하고 한 번만 소비한다. approve는 해당 직원의 `vault.lock` 한 건만 호출한다. deny는 외부 동작이 없다. 응답은 `{decision,locked}`이며 승인 성공은 true, 거절은 false다. 거절 응답은 관리자의 현재 잠금 상태를 나타내지 않는다. 재사용·위조·만료는 400 invalid_request, 지원 불가나 확인할 수 없는 실행 결과는 502 hermes_error 또는 503 hermes_unavailable이다. 실패 원문과 서명은 기록하지 않는다. 대기 요청은 재시작 시 폐기한다.
 
+#### 기기 승인 v2와 공통 결과
+
+기존 잠금은 v1 전용이다. 이 절은 2절 설정과 6절 일반 허락 및 전달 실패 복구보다 우선한다. 기존 POST /vault 보호를 유지한다. 지원 여부를 검증한 동작만 발행하고 미지원 요청, 위조, 권한 상실과 만료는 실행하지 않는다. 모델에게 결정 권한이나 인증값을 전달하지 않는다.
+
+- 직원 요청 도구는 기존 manager 단독 형식 및 action이 vault.unlock인 {manager,action}을 받는다. 원 연결의 호출·직원·세션·세대·제출 일치가 필수다. 다른 유형은 검증한 원본 실행기에서만 접수한다. 보호 입력은 공식 인증 절차 또는 승인 후 해당 관리자 전용 경로에서만 소비한다.
+- 헤드의 approval.pending.v2는 params {device}로 registered, items와 results를 받는다. 등록되지 않았으면 두 목록이 비어 있다. items는 아래 서명 필드 중 접두어와 decision을 뺀 객체다. results는 현재 관리 범위에 한정된 최근 결정 목록으로 {id,profile,action,decision,state,at}를 제공한다. at은 Unix 초, decision은 pending/approved/denied/expired, state는 not_started/running/succeeded/failed/unknown이다. 감사 기록은 비밀과 거래 내용을 제외하고 30일 보관한다.
+- approval.decide.v2는 params {device,id,decision,signature}를 받는다. decision은 approve 또는 deny다. vault.unlock 승인 시에만 전용 보호 입력 password를 추가할 수 있다. 응답은 결과 한 건이다. 미지원은 502 hermes_error, 잘못된 필드·서명·재사용·만료는 400 invalid_request다. 요청 수명은 최대 60초이며 재시작 시 대기 권한을 폐기한다.
+- 서명 순서는 HEJO-Vault-v2, server, device, session, head, profile, requester, topicRef, deliveryRef, generation, sourceRef, action, manager, id, 아래 유형별 필드, decision, nonce, expires다. generation, expires, leaseSeconds는 JSON 정수이며 나머지는 문자열이다. 숫자는 십진수로 직렬화한다. 문자열은 NFC UTF-8로 1~1024바이트이며 제어 문자와 비정규 입력을 거절한다. 각 값의 바이트 길이와 서명 알고리즘은 v1과 같다. 중복·추가·누락 필드를 거절한다.
+- vault.unlock은 scope, leaseSeconds 순이다. profile 범위와 0초는 관리자 자체 만료 정책을 뜻하며 다른 세션의 영향도 표시한다. login.use는 origin, itemRef, purpose 순이고 password.fill은 origin, itemRef, targetDigest, fieldKind 순이다. manager.auth는 accountRef, scope이며 identity.verify는 challengeRef, purpose다.
+- payment.use는 origin, instrumentRef, last4, operation, targetDigest, pendingRef, payee, product, currency, amountMinor 순이다. fill은 pendingRef부터 끝까지 빈 문자열만 허용한다. execute는 전부 필수이며 금액은 최소 통화 단위의 양의 정수 문자열이다. HTTPS origin과 승인 대상의 직원·창·탭·문서·탐색 세대·전체 URL·필드에 결속한 길이 구분 SHA-256 해시를 실행 직전 재검증한다. 로그인 사용·입력·제출·결제는 서로 허락을 대신하지 않는다.
+- 검증된 결제 원본은 pending 한 행으로 결정한다. 일반 /pending/{id}/respond의 서명 없는 두 허락은 400 invalid_request와 “결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요.”를 반환하고 대기를 유지한다. 거절은 허용한다. 결정된 건은 409 already_resolved다. 상시 허락과 off·smart·yolo를 적용하지 않는다. 거래 동일성이나 강제 승인을 보장할 수 없으면 실행하지 않는다. 전달 실패 시 자동 재개방·재실행을 금지한다.
+- 원 호출·세션·세대·직원·주제·전달·동작별 실행 및 재개를 한 번만 선점한다. 살아 있는 승인 프롬프트는 원 응답으로만 이어간다. 그 밖에는 원 턴 종료와 성공을 검증해 동일 세션에서 한 번 재개한다. 확인 불가 시 중지하고 위임 보고는 최종 업무 결과에 한해 HeadDesk.report로만 생성한다.
+
 ## 7. 페이지 계약
 
 대상: `GET /projects`, `GET /projects/{id}/topics`, `GET /topics/{id}/messages`.
@@ -1486,6 +1499,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/agents-get-ok.json` | http | false | 직원 정보: 이름·역할·툴셋(연결 여부·설명)·스킬 |
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
+| `plugin/vault-v2-signing.json` | http | false | 가상 v2 조회와 서명 벡터(vector는 시험 전용) |
 | `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
 | `plugin/vault-staff.json` | http | false | 등록 기기의 직원별 잠금 요청 경로 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |

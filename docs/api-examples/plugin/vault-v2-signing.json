@@ -1,0 +1,52 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/vault",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "X-Hejo-Vault": "1"
+    },
+    "body": {
+      "profile": "atlas",
+      "action": "approval.pending.v2",
+      "params": {
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "status": 200,
+  "response": {
+    "registered": true,
+    "items": [
+      {
+        "server": "s",
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "session": "session",
+        "head": "atlas",
+        "profile": "beta",
+        "requester": "직원",
+        "topicRef": "topic",
+        "deliveryRef": "delivery",
+        "generation": 1,
+        "sourceRef": "call",
+        "action": "vault.unlock",
+        "manager": "bitwarden",
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "scope": "profile",
+        "leaseSeconds": 0,
+        "nonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "expires": 1900000000
+      }
+    ],
+    "results": []
+  },
+  "vector": {
+    "decision": "approve",
+    "hex": "0000000d48454a4f2d5661756c742d7632000000017300000040616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161610000000773657373696f6e0000000561746c6173000000046265746100000006eca781ec9b9000000005746f7069630000000864656c697665727900000001310000000463616c6c0000000c7661756c742e756e6c6f636b0000000962697477617264656e00000040626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262620000000770726f66696c65000000013000000007617070726f766500000040636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363630000000a31393030303030303030",
+    "sha256": "cc37299fe7d3cb3cb116412c25e4bb7c76d4d0405a5ad44c1052f5e9f1dae687",
+    "reject": {
+      "generation": -1
+    }
+  }
+}
