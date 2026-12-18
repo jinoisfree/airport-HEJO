@@ -25,6 +25,9 @@
           ],
           "total_models": 2,
           "authenticated": true,
+          "usage": {
+            "windows": [{"label": "Example", "used_percent": 0, "scope": "account", "resets_at": null}]
+          },
           "capabilities": {
             "model-example-1": {
               "fast": false,

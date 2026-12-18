@@ -23,14 +23,16 @@
         "provider_name": "Example Provider",
         "id": "model-example-1",
         "label": "model-example-1",
-        "context_window": 200000
+        "context_window": 200000,
+        "subscription_route": false
       },
       {
         "provider": "example-provider",
         "provider_name": "Example Provider",
         "id": "model-example-2",
         "label": "model-example-2",
-        "context_window": null
+        "context_window": null,
+        "subscription_route": false
       }
     ]
   }
