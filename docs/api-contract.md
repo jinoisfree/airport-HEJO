@@ -976,7 +976,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 앱의 직접 작업과 별도로 로그인한 사용자가 관리 직원의 외부 관리자 잠금 요청을 헤드 대화에서 결정한다. 모델은 승인할 수 없다. 사용자 확인을 거친 기기 서명만 허용한다. 등록과 폐기는 서버 소유자가 앱과 별개인 로컬 절차에서 공개키 지문을 대조하고 수행한다. 기기 식별자는 비압축 X9.63 P-256 공개키의 SHA-256 소문자 64자리 hex다. 등록 정보가 없으면 실행하지 않는다.
 
-- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 검증할 수 없으면 거절한다. 모델에는 고정된 접수 또는 거절 결과만 돌려준다.
+- 선택 도구 `hejo_vault_request`의 인자는 `{manager}` 하나다. onepassword 또는 bitwarden만 허용한다. 등록 프로필·호출 프로필·홈 프로필·현재 HEJO 주제의 Hermes 세션이 일치하는 관리 직원만 자신의 잠금을 요청한다. 같은 실행 환경에서 직접 접수하면 `{"ok":true}`, 거절하면 `{"ok":false}`다.
+- 독립 직원의 요청 전용 도구는 호출 문맥을 확인한 뒤 `{"ok":false,"request":"<소문자 16진수 64자>"}`를 한 번 생성한다. 번호는 공개 식별자이며 접수 여부는 헤드에서 확인한다. 모델의 설명, 호출 ID, 요청 번호만으로는 접수하거나 실행할 수 없다. HEJO가 해당 직원 연결에서 직접 받은 현재 제출의 접수 식별자, 주제 세션, 실행 세대, 재생 구간, 증가하는 순번, 도구 시작과 완료의 관리자 및 일회 결과를 대조한다. 증거 부족·연결 끊김·재생·중복·관리 권한 변경 시 접수하지 않는다. 원문을 활동 기록에 복사하지 않는다.
+- 등록된 기기로 조회한 `approval.pending`은 선택 필드 `staff`에 현재 관리 직원별 요청 경로 상태를 담을 수 있다. 키는 직원 프로필이고 값은 설치 확인 `installed`, 현재 실행에서 전달 확인 `observed`, 연결 제한 `blocked` 중 하나다. 누락은 미확인이다. 설치만으로 접수 성공을 표시하지 않는다. 잠금 실행은 기존 기기 승인 절차만 사용한다.
 - `POST /vault`의 기존 전송·세션 보호를 사용한다. 다음 두 작업은 직접 조작용 ticket을 받지 않는다. profile은 헤드이며 params 이외의 임의 추가 필드는 거절한다.
 - `approval.pending`의 params는 `{device}`이며 응답은 `{registered:bool,items:[{server,device,session,head,profile,requester,action,manager,id,nonce,expires}]}`이다. 미등록 또는 폐기 기기는 빈 목록만 받는다. 등록된 기기에는 현재 헤드의 유효한 요청만 보인다. 각 항목의 profile은 요청 직원이다. session과 requester는 로그인 세션과 직원 요청 세션을 각각 구별하는 불투명 값이다. action은 lock이고 expires는 정수 Unix 초다. 유효기간은 생성 후 최대 60초이며 재조회로 연장하지 않는다.
 - `approval.decide`의 params는 `{device,id,decision,signature}`이다. decision은 approve 또는 deny다. 서명 원문은 순서대로 `HEJO-Vault-v1`, server, device, session, head, profile, requester, action, manager, id, decision, nonce, expires의 10진 표기다. 각 UTF-8 값 앞에 바이트 길이를 4바이트 부호 없는 빅엔디언 정수로 붙인다. 양쪽이 각각 구성하고 ECDSA P-256 SHA-256으로 검증한다. signature는 DER 서명의 표준 Base64다.
@@ -1485,6 +1487,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/agents-list-hermes-unavailable.json` | http | false | Hermes에 연결할 수 없음(503) |
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
 | `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
+| `plugin/vault-staff.json` | http | false | 등록 기기의 직원별 잠금 요청 경로 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |
 | `plugin/vault-update-conflict.json` | http | false | 금고 수정 버전 충돌 |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
