@@ -42,7 +42,11 @@ struct PluginSettingsAPI: SettingsServerAPI {
             return ModelOptions(
                 current: list.current.map { AgentModelRef(provider: $0.provider, id: $0.id) },
                 models: list.models.map {
-                    ModelOptions.ModelOption(ref: AgentModelRef(provider: $0.provider, id: $0.id), label: $0.label)
+                    ModelOptions.ModelOption(
+                        ref: AgentModelRef(provider: $0.provider, id: $0.id),
+                        label: $0.label,
+                        subscriptionRoute: $0.subscriptionRoute
+                    )
                 })
         }
     }

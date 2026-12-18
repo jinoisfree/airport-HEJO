@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import os
 import threading
 import uuid
@@ -38,6 +39,28 @@ from .runner import (
 VERBOSE_ALL = "all"  # HEJO 세션의 도구 진행 모드(계약 2절 '도구 진행 이벤트 보장'): 앱이 자체 표시 설정(S15)으로 거른다
 
 log = logging.getLogger("hejo_app")
+
+
+def _subscription_route(provider: dict[str, Any]) -> bool:
+    """계약 1.4절. 현재 제공자의 사용량 창만 확인하고 계정 자료는 넘기지 않는다."""
+    if (provider.get("slug") not in ("anthropic", "openai-codex")
+            or provider.get("authenticated") is not True
+            or provider.get("is_user_defined", False) is not False
+            or ("auth_type" in provider and provider["auth_type"] not in ("oauth", "oauth_external"))):
+        return False
+    usage = provider.get("usage")
+    if not isinstance(usage, dict) or usage.get("provider", provider["slug"]) != provider["slug"]:
+        return False
+    if ("accounts" in usage or "last_known" in usage or usage.get("unavailable", False) is not False):
+        return False
+    windows = usage.get("windows")
+    if not isinstance(windows, list) or not windows:
+        return False
+    for window in windows:
+        value = window.get("used_percent") if isinstance(window, dict) else None
+        if type(value) is not int and not (isinstance(value, float) and math.isfinite(value)):
+            return False
+    return True
 
 
 def process_hermes_home() -> Path:
@@ -410,6 +433,7 @@ class GatewayRunner:
             if not isinstance(provider, dict) or not provider.get("slug"):
                 continue
             caps = provider.get("capabilities") if isinstance(provider.get("capabilities"), dict) else {}
+            subscription_route = _subscription_route(provider)
             for model_id in provider.get("models", []):
                 cap = caps.get(model_id) if isinstance(caps.get(model_id), dict) else {}
                 window = cap.get("context_window")
@@ -418,6 +442,7 @@ class GatewayRunner:
                 options.append(ModelOption(
                     provider=provider["slug"], id=model_id, label=model_id, context_window=window,
                     provider_name=provider.get("name") or provider["slug"], current=is_current,
+                    subscription_route=subscription_route,
                 ))
         return options
 

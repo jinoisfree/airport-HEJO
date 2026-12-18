@@ -49,6 +49,12 @@ def example(name: str) -> dict[str, Any]:
     return json.loads((EXAMPLES / name).read_text(encoding="utf-8"))
 
 
+def model_provider(slug: str, **fields: Any) -> dict[str, Any]:
+    """계약 예시의 인증된 제공자와 현재 사용량 창을 바탕으로 model.options 응답을 만든다."""
+    provider = example("hermes/ws-model-options.json")["response"]["result"]["providers"][0]
+    return {**provider, "slug": slug, "is_current": False, **fields}
+
+
 # -- 턴 스크립트 단계 ---------------------------------------------------------------------------------------------
 class Gate:
     """열릴 때까지 한 전달의 스트림을 멈춰 두는 문(두 전달의 도착 순서를 시험이 정한다). 이벤트 루프 안에서 만든다."""
@@ -216,7 +222,7 @@ class FakeHermes:
         }
         options = example("hermes/ws-model-options.json")["response"]["result"]
         provider = options["providers"][0]
-        # 프로필별 모델 목록: (provider, provider_name, id, context_window, current)
+        # 프로필별 모델 목록
         self.models: dict[str, list[ModelOption]] = {}
         self._model_provider = (provider["slug"], provider["name"], list(provider["models"]), options["model"])
         # 툴셋: 이름 → configured. 이름은 예시(`profiles.describe`)에서 오고 연결 여부는 대역이 정한다

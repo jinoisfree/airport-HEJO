@@ -90,6 +90,7 @@ struct ModelOptions: Equatable, Sendable {
     struct ModelOption: Equatable, Sendable, Identifiable {
         var ref: AgentModelRef
         var label: String
+        var subscriptionRoute: Bool = false
         var id: AgentModelRef { ref }
     }
 }

@@ -4,6 +4,7 @@ import HejoCore
 
 /// Hermes가 준 모델 목록을 입력창·설정 창이 보여 줄 모양으로 바꾼 것(순수 계산).
 ///
+/// - 구독 로그인 경로가 확인된 모델만 추천한다. 현재 선택은 그와 무관하게 유지한다.
 /// - 제공자 계열: Hermes 제공자 식별자(slug)만 보고 정한다(`Provider.family(of:)` 한 곳).
 ///   - 직원별 Claude·Codex 제공자도 포함한다. 모델 ID로 제공자를 추정하지 않는다.
 /// - 구역마다 제공자는 하나: 한 계열의 제공자가 여럿이면 그중 하나의 모델만 보인다. 고르면 그 제공자 slug가 모델 ID와 함께 간다.
@@ -37,11 +38,7 @@ struct ModelCatalog: Equatable, Sendable {
     }
 
     static func providerLabel(for slug: String) -> String {
-        switch Provider.family(of: slug) {
-        case .claude: "Claude 구독"
-        case .codex: "ChatGPT 구독"
-        case nil: slug
-        }
+        Provider.family(of: slug)?.title ?? slug
     }
 
     /// 계산의 입력 한 줄(Hermes가 준 순서 그대로 넘긴다).
@@ -51,10 +48,13 @@ struct ModelCatalog: Equatable, Sendable {
         /// 문맥 한도(토큰). 모르면 `nil`.
         var contextWindow: Int?
 
-        init(provider: String, id: String, contextWindow: Int? = nil) {
+        var subscriptionRoute: Bool
+
+        init(provider: String, id: String, contextWindow: Int? = nil, subscriptionRoute: Bool = false) {
             self.provider = provider
             self.id = id
             self.contextWindow = contextWindow
+            self.subscriptionRoute = subscriptionRoute
         }
     }
 
@@ -74,7 +74,7 @@ struct ModelCatalog: Equatable, Sendable {
         var agentRef: AgentModelRef { AgentModelRef(provider: ref.provider, id: ref.id) }
         /// 줄의 이름(규칙 밖 ID는 그대로).
         let displayName: String
-        /// 별칭 여부와 알려진 날짜 꼬리·문맥 한도를 표시한다.
+        /// 날짜 꼬리와 문맥 한도를 표시한다.
         var subtitle: String { ModelCatalog.subtitle(id: ref.id, contextWindow: contextWindow) }
 
         /// 검색어가 표시 이름이나 ID에 대소문자 구분 없이 들어 있으면 참. 빈 검색어(공백만 포함)는 모두 참.
@@ -107,22 +107,22 @@ struct ModelCatalog: Equatable, Sendable {
     /// 직원의 현재 모델(보이지 않는 제공자일 수도 있다). 모르면 `nil`.
     let current: ModelRef?
     let currentTitle: String?
-    /// Hermes가 모델을 하나라도 줬는지(두 제공자 밖 포함). 설정 창의 직접 입력 칸과 `Claude·Codex 모델이 없습니다` 안내를 가른다.
+    /// 추천 필터 적용 전 원본 항목 수.
     let sourceCount: Int
 
     init(sources: [Source], current: ModelRef?) {
         self.current = current
         self.sourceCount = sources.count
-        let refs = sources.map { ModelRef(provider: $0.provider, id: $0.id) }
-        currentTitle = current.map { Self.displayName(for: $0, among: refs) }
+        currentTitle = current.map { Self.displayName(for: $0.id) }
+        let eligible = sources.filter(\.subscriptionRoute)
         sections = Provider.allCases.compactMap { provider in
-            guard let slug = ModelCatalog.chosenSlug(for: provider, sources: sources, current: current) else { return nil }
-            let mine = sources.filter { $0.provider == slug }
+            guard let slug = ModelCatalog.chosenSlug(for: provider, sources: eligible, current: current) else { return nil }
+            let mine = Self.representatives(eligible.filter { $0.provider == slug }, currentID: current?.provider == slug ? current?.id : nil)
             let latest = ModelCatalog.latestIndices(ids: mine.map(\.id))
             let entries = mine.enumerated().map { index, source in
                 let ref = ModelRef(provider: source.provider, id: source.id)
                 return Entry(provider: provider, ref: ref, contextWindow: source.contextWindow,
-                             isLatest: latest.contains(index), displayName: Self.displayName(for: ref, among: refs))
+                             isLatest: latest.contains(index), displayName: Self.displayName(for: ref.id))
             }
             let section = Section(provider: provider, slug: slug, latest: entries.filter(\.isLatest), previous: entries.filter { !$0.isLatest })
             return section.isEmpty ? nil : section
@@ -131,12 +131,13 @@ struct ModelCatalog: Equatable, Sendable {
 
     /// 입력창의 주제 지정 모델이나 직원 기본 모델을 현재 모델로 받는다.
     init(list: ModelList, current: ModelRef?) {
-        self.init(sources: list.models.map { Source(provider: $0.provider, id: $0.id, contextWindow: $0.contextWindow) }, current: current)
+        self.init(sources: list.models.map { Source(provider: $0.provider, id: $0.id, contextWindow: $0.contextWindow,
+                                                      subscriptionRoute: $0.subscriptionRoute) }, current: current)
     }
 
     /// 설정 창 직원 탭: `ModelOptions`(문맥 한도 없음).
     init(options: ModelOptions) {
-        self.init(sources: options.models.map { Source(provider: $0.ref.provider, id: $0.ref.id) },
+        self.init(sources: options.models.map { Source(provider: $0.ref.provider, id: $0.ref.id, subscriptionRoute: $0.subscriptionRoute) },
                   current: options.current.map { ModelRef(provider: $0.provider, id: $0.id) })
     }
 
@@ -209,30 +210,29 @@ struct ModelCatalog: Equatable, Sendable {
 
     // MARK: 규칙
 
-    /// 별칭의 버전은 같은 제공자에서 먼저 찾고, 없으면 구역에 보이지 않는 제공자까지 포함한다.
-    static func displayName(for ref: ModelRef, among sources: [ModelRef]) -> String {
-        let (alias, variant) = splitVariant(ref.id)
-        guard isAlias(alias) else { return displayName(for: ref.id) }
-        var best: (name: String, local: Bool, key: VersionKey)?
-        for source in sources where source.id.hasPrefix("claude-\(alias)-") {
-            let (base, date) = splitDate(Substring(source.id))
-            if let date, !source.id.hasSuffix("-" + date) { continue }
-            guard let name = claudeVersion(base) else { continue }
-            let local = source.provider == ref.provider
-            let key = VersionKey(source.id)
-            if let best {
-                if best.local && !local { continue }
-                if best.local == local && !key.isNewer(than: best.key) { continue }
+    /// 같은 ID의 문맥 변형 중 현재 선택을 우선하고, 현재 선택이 없으면 일반형을 쓴다.
+    private static func representatives(_ sources: [Source], currentID: String?) -> [Source] {
+        var selected: [String: Int] = [:]
+        for (index, source) in sources.enumerated() {
+            let base = visibleID(source.id)
+            if let previous = selected[base] {
+                if sources[previous].id == currentID { continue }
+                if source.id != base && source.id != currentID { continue }
             }
-            best = (name, local, key)
+            selected[base] = index
         }
-        return (best?.name ?? alias.capitalized) + (variant.map { " " + $0 } ?? "")
+        return selected.values.sorted().map { sources[$0] }
     }
 
-    /// 표시 이름. 규칙에 맞지 않으면 ID 그대로(이름을 지어내지 않는다).
+    fileprivate static func visibleID(_ id: String) -> String {
+        guard id.lowercased().hasSuffix("[1m]") else { return id }
+        return String(id.dropLast(4))
+    }
+
     static func displayName(for id: String) -> String {
-        let (base, variant) = splitVariant(id)
-        guard let name = baseDisplayName(for: splitDate(base).base) else { return id }
+        let visible = visibleID(id)
+        let (base, variant) = splitVariant(visible)
+        guard let name = baseDisplayName(for: splitDate(base).base) else { return visible }
         return name + (variant.map { " " + $0 } ?? "")
     }
 
@@ -243,6 +243,9 @@ struct ModelCatalog: Equatable, Sendable {
     }
 
     fileprivate static func splitDate(_ base: Substring) -> (base: Substring, date: String?) {
+        if let match = base.firstMatch(of: /-(\d{4})-(\d{2})-(\d{2})$/) {
+            return (base[..<match.range.lowerBound], String(match.1) + String(match.2) + String(match.3))
+        }
         guard let match = base.firstMatch(of: /[-_.](\d{8})$/) else { return (base, nil) }
         return (base[..<match.range.lowerBound], String(match.1))
     }
@@ -279,11 +282,12 @@ struct ModelCatalog: Equatable, Sendable {
     static func subtitle(id: String, contextWindow: Int?) -> String {
         var parts: [String] = []
         let base = splitVariant(id).base
-        if isAlias(base) { parts.append("자동 최신") }
         if let date = splitDate(base).date {
             parts.append("\(date.prefix(4)).\(date.dropFirst(4).prefix(2)).\(date.suffix(2))")
         }
-        if let contextWindow, contextWindow > 0 { parts.append(TerminalFormat.tokens(contextWindow)) }
+        if visibleID(id) == id, let contextWindow, contextWindow > 0, contextWindow != 1_000_000 {
+            parts.append(TerminalFormat.tokens(contextWindow))
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -302,8 +306,8 @@ struct ModelCatalog: Equatable, Sendable {
 
 /// 모델 ID 하나의 계열·버전·날짜 꼬리.
 ///
-/// - 변형 표시: 끝의 `[...]`(`[1m]` 등)는 떼어 계열 이름에 붙인다. 변형이 다른 ID는 서로 다른 계열이고, 그 안의 숫자는 버전으로 읽지 않는다.
-/// - 날짜 꼬리: 끝의 `-`·`_`·`.` 뒤 8자리 숫자. 계열·버전 계산에서 뺀다.
+/// - 변형 표시: `[1m]`은 무시한다. 그 외 끝의 `[...]`는 떼어 계열 이름에 붙인다. 변형이 다른 ID는 서로 다른 계열이고, 그 안의 숫자는 버전으로 읽지 않는다.
+/// - 날짜 꼬리: 끝의 `-`·`_`·`.` 뒤 8자리 숫자 또는 `-YYYY-MM-DD`. 계열·버전 계산에서 뺀다.
 /// - 버전: 남은 ID의 숫자 부분. `-`·`.`로 이어진 숫자들(`5-5`, `5.6`)은 한 덩어리의 버전 `[5, 5]`·`[5, 6]`이고, 계열은 그 자리를 비운 나머지다.
 /// - 숫자가 없는 ID(날짜 꼬리도 없음)는 그 자체로 한 계열이다.
 struct VersionKey: Equatable {
@@ -312,7 +316,7 @@ struct VersionKey: Equatable {
     let date: String?
 
     init(_ id: String) {
-        let (base, variant) = ModelCatalog.splitVariant(id)
+        let (base, variant) = ModelCatalog.splitVariant(ModelCatalog.visibleID(id))
         let (rest, date) = ModelCatalog.splitDate(base)
         var version: [Int] = []
         var family = ""

@@ -476,7 +476,7 @@ struct AgentsTabView: View {
 
     @ViewBuilder private func defaults(_ config: SettingsAgentConfig) -> some View {
         SettingsCard("기본 모델") {
-            Text(AgentModelChoiceText.currentLine(config.model, options: model.modelOptions))
+            Text(AgentModelChoiceText.currentLine(config.model))
             let choice = AgentModelChoice(options: model.modelOptions, current: config.model)
             VStack(alignment: .leading) {
                 switch model.modelOptionsState {
@@ -523,6 +523,9 @@ struct AgentsTabView: View {
             }
         case .notice(let text):
             Text(text).foregroundStyle(.secondary)
+            Button("모델 목록 다시 불러오기") {
+                activity.run { await model.select(model.profile) }
+            }
         case .directEntry:
             HStack {
                 TextField("제공자", text: $provider)

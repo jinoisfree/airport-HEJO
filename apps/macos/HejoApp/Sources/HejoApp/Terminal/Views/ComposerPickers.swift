@@ -76,10 +76,11 @@ struct ComposerPickerRow: Equatable, Identifiable {
 /// 선택 창 줄 만들기(순수 계산).
 enum ComposerPickerRows {
     static let noMatch = "맞는 모델이 없습니다"
+    static let noSubscription = "구독 로그인을 확인할 수 없어요.\n모델 선택 창을 다시 열면 목록을 갱신해요."
     static let loading = "모델 목록을 읽는 중…"
     static let searchPlaceholder = "모델 검색…"
 
-    /// 모델 선택 창: (두 제공자 밖의 현재 모델 줄) + 구역마다 이름·최신 모델·`이전 모델 (N)`(펼치면 이전 모델).
+    /// 추천 밖의 현재 모델을 먼저 보이고, 구역마다 이름·최신 모델·`이전 모델 (N)`을 보인다.
     /// 검색어가 있으면 이전 모델도 바로 결과에 나오고 접힌 줄은 없다. 결과가 없으면 `맞는 모델이 없습니다`.
     static func model(catalog: ModelCatalog?, query: String, expanded: Set<ModelCatalog.Provider>) -> [ComposerPickerRow] {
         guard let catalog else { return [ComposerPickerRow(id: "notice", kind: .notice(loading))] }
@@ -90,7 +91,8 @@ enum ComposerPickerRows {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let sections = catalog.search(query)
         if sections.isEmpty {
-            rows.append(ComposerPickerRow(id: "notice", kind: .notice(noMatch)))
+            let message = catalog.isEmpty ? noSubscription : noMatch
+            rows.append(ComposerPickerRow(id: "notice", kind: .notice(message)))
             return rows
         }
         for section in sections {
@@ -392,7 +394,8 @@ struct ComposerPickerView: View {
                 .accessibilityLabel(line)
         case .notice(let text):
             Text(text).font(.system(size: 12)).foregroundStyle(palette.composerDim)
-                .padding(.horizontal, 8).frame(height: 28)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.vertical, 6).frame(minHeight: 28)
         case .option(let option):
             Button { session.activate(row) } label: {
                 HStack(spacing: 8) {

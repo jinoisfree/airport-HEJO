@@ -115,13 +115,18 @@ public struct ModelOption: Sendable, Equatable, Codable, Hashable {
     public var id: String
     public var label: String
     public var contextWindow: Int?
+    public var subscriptionRoute: Bool
 
-    public init(provider: String, providerName: String, id: String, label: String, contextWindow: Int? = nil) {
+    public init(
+        provider: String, providerName: String, id: String, label: String,
+        contextWindow: Int? = nil, subscriptionRoute: Bool = false
+    ) {
         self.provider = provider
         self.providerName = providerName
         self.id = id
         self.label = label
         self.contextWindow = contextWindow
+        self.subscriptionRoute = subscriptionRoute
     }
 
     public var ref: ModelRef { ModelRef(provider: provider, id: id) }
@@ -130,6 +135,19 @@ public struct ModelOption: Sendable, Equatable, Codable, Hashable {
         case provider, id, label
         case providerName = "provider_name"
         case contextWindow = "context_window"
+        case subscriptionRoute = "subscription_route"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            provider: try c.decode(String.self, forKey: .provider),
+            providerName: try c.decode(String.self, forKey: .providerName),
+            id: try c.decode(String.self, forKey: .id),
+            label: try c.decode(String.self, forKey: .label),
+            contextWindow: try c.decodeIfPresent(Int.self, forKey: .contextWindow),
+            subscriptionRoute: try c.decodeIfPresent(Bool.self, forKey: .subscriptionRoute) ?? false
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -139,6 +157,7 @@ public struct ModelOption: Sendable, Equatable, Codable, Hashable {
         try c.encode(id, forKey: .id)
         try c.encode(label, forKey: .label)
         try c.encode(contextWindow, forKey: .contextWindow)
+        try c.encode(subscriptionRoute, forKey: .subscriptionRoute)
     }
 }
 

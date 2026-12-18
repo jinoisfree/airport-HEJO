@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 
 from fake_hermes import FakeHermes
 from harness import async_test, make_env, new_topic
-from hejo_app.runner import HermesError, HermesUnavailable
+from hejo_app.runner import HermesError, HermesUnavailable, ModelOption
 from stage6_util import stored_events
 
 PREMIUM = ("example-provider", "model-example-premium")
@@ -61,6 +61,23 @@ async def test_agents_list_reports_hermes_unavailable(hermes_home):
         env.fake.unavailable = True
         response = await env.get("/agents")
         assert response.status_code == 503 and response.json()["error"]["code"] == "hermes_unavailable"
+
+
+@async_test
+async def test_models_preserves_current_and_only_exposes_route_flag(hermes_home):
+    async with make_env(hermes_home) as env:
+        env.fake.models["mira"] = [
+            ModelOption("example-provider", "other", "Other", current=True),
+            ModelOption("anthropic", "example[1m]", "Example", subscription_route=True),
+        ]
+        data = await env.ok(await env.get("/models", agent="mira"))
+        assert data["current"] == {"provider": "example-provider", "id": "other"}
+        assert data["models"] == [
+            {"provider": "example-provider", "provider_name": "example-provider", "id": "other",
+             "label": "Other", "context_window": None, "subscription_route": False},
+            {"provider": "anthropic", "provider_name": "anthropic", "id": "example[1m]",
+             "label": "Example", "context_window": None, "subscription_route": True},
+        ]
 
 
 # -- GET /agents/{profile}/config --------------------------------------------------------------------------------------

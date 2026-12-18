@@ -50,8 +50,8 @@ struct DefaultNameDisplayTests {
         #expect(session.reasoningChip.title == "Extra High (기본)")
     }
 
-    // AC-12: 직원 제공자의 기본 별칭을 입력창과 직원 정보에서 같은 목록으로 해석한다.
-    @Test func inheritedAliasUsesEmployeeModels() async {
+    // 직원의 자동 별칭에 목록에서 추측한 버전을 붙이지 않는다.
+    @Test func inheritedAliasKeepsItsName() async {
         let provider = "claude-example"
         let h = await TerminalHarness.make {
             $0.plugin("GET", topicSettingsPath, .ok(inheritedSettings))
@@ -64,10 +64,10 @@ struct DefaultNameDisplayTests {
         defer { h.cleanup() }
         await h.loadComposer()
         let chip = ComposerPickerSession(model: h.model).modelChip
-        #expect(chip.title == "Sonnet 5.5 (기본)")
+        #expect(chip.title == "Sonnet (기본)")
         #expect(chip.glyph == .provider(.claude))
         await h.model.showAgentInfo(profile: "atlas")
-        #expect(h.model.agentInfoSummary?.model == "Sonnet 5.5 (기본)")
+        #expect(h.model.agentInfoSummary?.model == "Sonnet (기본)")
     }
 
     @Test func missingConfigUsesModelListWithoutFailure() async {

@@ -11,9 +11,9 @@ import Testing
 private let settingsPath = "/topics/topic_a/agents/atlas/settings"
 
 /// `GET /models?agent=atlas` 응답(제공자, ID, 문맥 한도).
-func modelsJSON(current: (String, String), _ models: [(String, String, Int?)]) -> String {
+func modelsJSON(current: (String, String), _ models: [(String, String, Int?)], unconfirmed: Set<String> = []) -> String {
     let items = models.map { provider, id, window in
-        #"{"provider":"\#(provider)","provider_name":"\#(provider)","id":"\#(id)","label":"\#(id)","context_window":\#(window.map(String.init) ?? "null")}"#
+        #"{"provider":"\#(provider)","provider_name":"\#(provider)","id":"\#(id)","label":"\#(id)","context_window":\#(window.map(String.init) ?? "null"),"subscription_route":\#(!unconfirmed.contains(id))}"#
     }
     return #"{"agent":"atlas","current":{"provider":"\#(current.0)","id":"\#(current.1)"},"models":[\#(items.joined(separator: ","))]}"#
 }
@@ -88,9 +88,9 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
 }
 
 @Suite @MainActor struct ComposerPickerTests {
-    // AC-12: 표시 이름이 같아도 별칭과 고정 버전의 선택 값은 다르다.
+    // 별칭에는 버전을 추정해 붙이지 않고, 두 선택 모두 원본 ID를 보낸다.
     @Test func aliasAndVersionSendOriginalIDs() async {
-        let provider = "claude-example"
+        let provider = "anthropic"
         let version = "claude-sonnet-5-5"
         let h = await scene(current: (provider, "sonnet"), models: [
             (provider, "sonnet", 200_000), (provider, version, nil),
@@ -98,9 +98,9 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
         defer { h.cleanup() }
         let session = ComposerPickerSession(model: h.model)
         await openModelPicker(h, session)
-        #expect(session.modelChip.title == "Sonnet 5.5")
-        #expect(describe(session.rows) == ["[Claude]", "Sonnet 5.5 ✓", "Sonnet 5.5"])
-        #expect(session.rows.compactMap(\.option).map(\.subtitle) == ["자동 최신 · 200K", ""])
+        #expect(session.modelChip.title == "Sonnet")
+        #expect(describe(session.rows) == ["[Claude]", "Sonnet ✓", "Sonnet 5.5"])
+        #expect(session.rows.compactMap(\.option).map(\.subtitle) == ["200K", ""])
         session.press(.down)
         session.press(.select)
         let first = await expectPuts(h, 1)
@@ -216,6 +216,55 @@ private func expectPuts(_ h: TerminalHarness, _ count: Int, sourceLocation: Sour
     }
 
     // MARK: 다시 읽기(AC-07)
+
+    @Test func subscriptionRecoversOnReopenKeepingOriginalID() async throws {
+        let id = "claude-sonnet-5-5[1m]"
+        let current = ("anthropic", id)
+        let models: [(String, String, Int?)] = [("anthropic", id, 1_000_000)]
+        let h = await scene(current: current, models: models) {
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: current, models, unconfirmed: [id])))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(describe(session.rows) == ["현재: Sonnet 5.5", "! 구독 로그인을 확인할 수 없어요.\n모델 선택 창을 다시 열면 목록을 갱신해요."])
+        #expect(session.highlightedRowID == nil)
+        #expect(session.modelChip.title == "Sonnet 5.5")
+        #expect(session.catalog?.current?.id == id)
+        session.press(.select)
+        #expect(session.openKind == .model)
+        session.close()
+        await h.model.perform(.cycleModel)
+        h.server.plugin("GET", "/models", .ok(modelsJSON(current: current, models)))
+        await openModelPicker(h, session)
+        #expect(describe(session.rows) == ["[Claude]", "Sonnet 5.5 ✓"])
+        let option = try #require(session.rows.compactMap(\.option).first)
+        #expect(option.accessibilityLabel == "Sonnet 5.5")
+        #expect(option.choice == .model(ModelRef(provider: "anthropic", id: id)))
+        #expect(h.model.composer.settings?.model.value?.id == id)
+        _ = await expectPuts(h, 0)
+    }
+
+    @Test func filteredSearchAndCycle() async {
+        let current = ("anthropic", "claude-opus-5-5")
+        let h = await scene(current: current) {
+            $0.plugin("GET", "/models", .ok(modelsJSON(current: current, standardModels,
+                unconfirmed: ["claude-sonnet-5-5", "claude-opus-5-1"])))
+        }
+        defer { h.cleanup() }
+        let session = ComposerPickerSession(model: h.model)
+        await openModelPicker(h, session)
+        #expect(!describe(session.rows).contains("Sonnet 5.5"))
+        #expect(!session.rows.contains { $0.id == "previous:anthropic" })
+        for query in ["Sonnet", "claude-opus-5-1"] {
+            session.query = query
+            #expect(describe(session.rows) == ["! 맞는 모델이 없습니다"])
+        }
+        session.close()
+        await h.model.perform(.cycleModel)
+        let puts = await expectPuts(h, 1)
+        #expect(puts.first?.json == ["model": .object(["provider": .string("anthropic"), "id": .string("claude-haiku-5-5")])])
+    }
 
     // 열 때마다 다시 읽는다. 읽는 동안은 앞 목록, 새 목록이 오면 최신·이전을 다시 계산하고, 실패하면 앞 목록을 둔 채 한 줄로 알린다.
     @Test func p_openReloadsModelsKeepsPreviousListWhileLoadingAndOnFailure() async {

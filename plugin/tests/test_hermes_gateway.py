@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 
 from fake_gateway import Approve, Clarify, Complete, Delta, Drop, Sleep, Tool
+from fake_hermes import model_provider
 from harness import async_test
 from hejo_app.adapter import GatewayRunner
 from hejo_app.hermes_gateway import GATEWAY_RECONNECT_ATTEMPTS, GatewayPool, HermesCompat
@@ -264,6 +266,55 @@ def test_compress_returns_usage_or_none_for_noop(fake_gateway, gateway_pool):
 def test_list_models_reads_model_options_and_context_window(fake_gateway, gateway_pool):
     models = GatewayRunner(gateway_pool).list_models("mira")
     assert [(m.id, m.context_window, m.current) for m in models] == [("model-example-1", None, True), ("model-example-2", 900000, False)]
+
+
+def test_subscription_route_is_scoped_to_each_provider():
+    pool = Mock(spec=GatewayPool)
+    providers = [
+        model_provider("anthropic", auth_type="oauth", usage={
+            "windows": [{"used_percent": 12.5}], "model_shares": {"model-example-1": 1},
+        }),
+        model_provider("openai-codex", is_user_defined=False, auth_type="oauth_external"),
+        model_provider("example-provider", is_current=True),
+    ]
+    pool.call.return_value = {"providers": providers, "model": "model-example-1", "provider": "example-provider"}
+    models = GatewayRunner(pool).list_models("mira")
+    assert [m.subscription_route for m in models] == [True, True, True, True, False, False]
+    assert [(m.provider, m.id) for m in models if m.current] == [("example-provider", "model-example-1")]
+    pool.call.assert_called_once_with("mira", "model.options", {})
+
+
+@pytest.mark.parametrize("fields", [
+    {"authenticated": False}, {"authenticated": 1}, {"is_user_defined": True}, {"is_user_defined": None},
+    {"auth_type": "api_key"}, {"auth_type": "unknown"}, {"usage": None}, {"usage": "invalid"},
+    {"usage": {"on_demand": True}}, {"usage": {"windows": []}},
+    {"usage": {"windows": [], "last_known": {"windows": [{"used_percent": 1}]}}},
+    *[{"usage": {"windows": [{"used_percent": 0}], **conflict}} for conflict in (
+        {"unavailable": True}, {"last_known": True}, {"accounts": [{}, {}]}, {"provider": "openai-codex"},
+    )],
+    *[{"usage": {"windows": [{"used_percent": value}]}} for value in (
+        True, False, None, "0", float("inf"), float("nan"),
+    )],
+])
+def test_subscription_route_rejects_ambiguous_signals(fields):
+    pool = Mock(spec=GatewayPool)
+    pool.call.return_value = {"providers": [model_provider("anthropic", **fields)]}
+    models = GatewayRunner(pool).list_models("mira")
+    assert [m.subscription_route for m in models] == [False, False]
+
+
+@pytest.mark.parametrize("slug", ["anthropic", "openai-codex"])
+def test_subscription_route_recovers_when_usage_arrives(slug):
+    pool = Mock(spec=GatewayPool)
+    provider = model_provider(slug)
+    usage = provider.pop("usage")
+    pool.call.return_value = {"providers": [provider]}
+    runner = GatewayRunner(pool)
+    assert not runner.list_models("mira")[0].subscription_route
+    provider["usage"] = usage
+    assert runner.list_models("mira")[0].subscription_route
+    del provider["authenticated"]
+    assert not runner.list_models("mira")[0].subscription_route
 
 
 # -- 이어 쓰기·재연결(HV15-02.T2) ---------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ import Testing
 @testable import HejoApp
 
 private func source(_ id: String, _ provider: String = "anthropic", context: Int? = nil) -> ModelCatalog.Source {
-    ModelCatalog.Source(provider: provider, id: id, contextWindow: context)
+    ModelCatalog.Source(provider: provider, id: id, contextWindow: context, subscriptionRoute: true)
 }
 
 private func claude(_ ids: String...) -> [ModelCatalog.Source] { ids.map { source($0) } }
@@ -34,7 +34,7 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
     }
 
     // 문자 비교가 아니라 숫자 비교: 5-10 > 5-9 (어느 순서로 와도).
-    @Test func comparesVersionsNumerically() {
+    @Test func numericVersionOrder() {
         for ids in [["claude-opus-5-9", "claude-opus-5-10"], ["claude-opus-5-10", "claude-opus-5-9"]] {
             let section = ModelCatalog(sources: ids.map { source($0) }, current: nil).sections[0]
             #expect(section.latest.map(\.modelID) == ["claude-opus-5-10"])
@@ -99,9 +99,9 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
             ("claude-opus-5", "Opus 5"), ("claude-haiku-4-5-20251001", "Haiku 4.5"),
             ("claude-opus-4-20250514", "Opus 4"), ("claude-3-5-sonnet", "Sonnet 3.5"),
             ("claude-3-5-sonnet-20241022", "Sonnet 3.5"), ("claude-3-haiku-20240307", "Haiku 3"),
-            ("claude-sonnet-5-5[1m]", "Sonnet 5.5 [1m]"), ("claude-sonnet-5", "Sonnet 5"),
-            ("claude-sonnet-5[1m]", "Sonnet 5 [1m]"), ("sonnet", "Sonnet"), ("opus", "Opus"),
-            ("haiku", "Haiku"), ("fable", "Fable"), ("sonnet[1m]", "Sonnet [1m]"),
+            ("claude-sonnet-5-5[1m]", "Sonnet 5.5"), ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-sonnet-5[1m]", "Sonnet 5"), ("sonnet", "Sonnet"), ("opus", "Opus"),
+            ("haiku", "Haiku"), ("fable", "Fable"), ("sonnet[1m]", "Sonnet"), ("o3[1m]", "o3"),
             ("gpt-5", "GPT-5"), ("gpt-5.6", "GPT-5.6"), ("gpt-5-codex", "GPT-5 Codex"),
             ("gpt-5.6-codex", "GPT-5.6 Codex"), ("gpt-5.1-codex-max", "GPT-5.1 Codex Max"),
             ("gpt-6.1-sol-pro", "GPT-6.1 Sol Pro"), ("gpt-6-astra", "GPT-6 Astra"),
@@ -114,7 +114,7 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         ] {
             #expect(ModelCatalog.displayName(for: id) == expected)
         }
-        for id in ["model-example-1", "o3", "x[", "x]", "[1m]", "", "claude-new-1234", "gpt-1.2345", "o3[fast]"] {
+        for id in ["model-example-1", "o3", "x[", "x]", "", "claude-new-1234", "gpt-1.2345", "o3[fast]"] {
             #expect(ModelCatalog.displayName(for: id) == id)
         }
     }
@@ -205,8 +205,8 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
     // 입력 모양 둘(입력창의 `ModelList`, 설정 창의 `ModelOptions`)이 같은 결과를 낸다.
     @Test func buildsFromModelListAndModelOptions() {
         let list = ModelList(agent: "atlas", current: ref("claude-opus-5-1"), models: [
-            ModelOption(provider: "anthropic", providerName: "Anthropic", id: "claude-opus-5-5", label: "x", contextWindow: 200_000),
-            ModelOption(provider: "anthropic", providerName: "Anthropic", id: "claude-opus-5-1", label: "y"),
+            ModelOption(provider: "anthropic", providerName: "Anthropic", id: "claude-opus-5-5", label: "x", contextWindow: 200_000, subscriptionRoute: true),
+            ModelOption(provider: "anthropic", providerName: "Anthropic", id: "claude-opus-5-1", label: "y", subscriptionRoute: true),
             ModelOption(provider: "example-provider", providerName: "Example", id: "model-example-1", label: "z"),
         ])
         let fromList = ModelCatalog(list: list, current: list.current)
@@ -214,8 +214,8 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(fromList.latestEntries.first?.contextWindow == 200_000)
 
         let options = ModelOptions(current: AgentModelRef(provider: "example-provider", id: "model-example-1"), models: [
-            .init(ref: AgentModelRef(provider: "anthropic", id: "claude-opus-5-5"), label: "x"),
-            .init(ref: AgentModelRef(provider: "anthropic", id: "claude-opus-5-1"), label: "y"),
+            .init(ref: AgentModelRef(provider: "anthropic", id: "claude-opus-5-5"), label: "x", subscriptionRoute: true),
+            .init(ref: AgentModelRef(provider: "anthropic", id: "claude-opus-5-1"), label: "y", subscriptionRoute: true),
             .init(ref: AgentModelRef(provider: "example-provider", id: "model-example-1"), label: "z"),
         ])
         let fromOptions = ModelCatalog(options: options)
@@ -238,10 +238,10 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         let section = try #require(catalog.sections.first { $0.provider == .claude })
         #expect(section.slug == Self.subscription && section.id == Self.subscription)
         #expect(section.entries.allSatisfy { $0.ref.provider == Self.subscription })
-        #expect(section.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-sonnet-5-5[1m]", "claude-opus-5-5", "sonnet", "opus"])
+        #expect(section.entries.map(\.modelID) == ["claude-sonnet-5-5", "claude-opus-5-5", "sonnet", "opus"])
         #expect(catalog.currentEntry?.ref == current && catalog.outsideCurrent == nil)
         #expect(catalog.currentEntry?.provider == .claude)
-        #expect(catalog.currentTitle == "Sonnet 5.5")
+        #expect(catalog.currentTitle == "Sonnet")
         #expect(catalog.entry(for: ref("claude-sonnet-5-5")) == nil)
         #expect(catalog.entry(for: ref("claude-sonnet-5-5", Self.subscription)) != nil)
         var seen: Set<String> = []
@@ -273,17 +273,17 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         #expect(next?.provider == Self.subscription)
     }
 
-    // AC-1 개정: 직원별 제공자도 같은 계열의 구역과 구독 이름을 쓴다.
+    // AC-1 개정: 직원별 제공자도 같은 계열의 구역과 중립 이름을 쓴다.
     @Test func familyRuleUsesSlug() {
         for slug in ["anthropic", "claude", "claude-x", Self.subscription] {
             let catalog = ModelCatalog(sources: [source("sonnet", slug)], current: nil)
             #expect(catalog.sections.map(\.provider) == [.claude])
-            #expect(ModelCatalog.providerLabel(for: slug) == "Claude 구독")
+            #expect(ModelCatalog.providerLabel(for: slug) == "Claude")
         }
         for slug in ["openai-codex", "codex", "codex-x", "codex-example"] {
             let catalog = ModelCatalog(sources: [source("gpt-5", slug)], current: nil)
             #expect(catalog.sections.map(\.provider) == [.codex])
-            #expect(ModelCatalog.providerLabel(for: slug) == "ChatGPT 구독")
+            #expect(ModelCatalog.providerLabel(for: slug) == "Codex")
         }
         for slug in ["openrouter", "openai", "example-provider", "claudex", "my-claude", "anthropic-x"] {
             #expect(ModelCatalog.Provider.family(of: slug) == nil)
@@ -293,48 +293,73 @@ private func ref(_ id: String, _ provider: String = "anthropic") -> ModelRef { M
         }
     }
 
-    // AC-12: 별칭은 표시·검색에 최신 버전을 쓰고 선택에는 원래 ID를 쓴다.
-    @Test func aliasesShowLatestVersion() {
-        let sources = claude("sonnet", "claude-sonnet-5-5", "claude-sonnet-4-6", "opus", "claude-opus-5-5")
+    @Test func aliasWithoutGuessedVersion() {
+        let sources = claude("sonnet", "claude-sonnet-5-5", "opus", "claude-opus-5-5")
+            + [source("claude-sonnet-9-1", Self.subscription)]
         let catalog = ModelCatalog(sources: sources, current: ref("sonnet"))
-        #expect(catalog.currentEntry?.displayName == "Sonnet 5.5")
-        #expect(catalog.currentEntry?.subtitle == "자동 최신")
-        #expect(catalog.entry(for: ref("opus"))?.displayName == "Opus 5.5")
-        for query in ["sonnet", "Sonnet 5.5"] {
-            #expect(catalog.search(query).flatMap(\.entries).contains { $0.ref == ref("sonnet") })
-        }
-        #expect(ModelCatalog.displayName(for: ref("sonnet"), among: []) == "Sonnet")
+        #expect(catalog.currentEntry?.displayName == "Sonnet")
+        #expect(catalog.currentEntry?.subtitle == "")
+        #expect(catalog.entry(for: ref("opus"))?.displayName == "Opus")
+        #expect(catalog.search("Sonnet 5.5").flatMap(\.entries).map(\.modelID) == ["claude-sonnet-5-5"])
+        let outside = ModelCatalog(sources: sources, current: ref("sonnet[1m]", "example-provider"))
+        #expect(outside.outsideCurrentLine == "현재: Sonnet")
     }
 
-    @Test func aliasesPreferLocalVersionsThenUseAllSources() {
-        let current = ref("sonnet[1m]", Self.subscription)
-        let sources = claude("claude-sonnet-5-5", "claude-sonnet-4-6") + [
-            source(current.id, Self.subscription, context: 200_000),
-            source("claude-sonnet-8[1m]", Self.subscription),
-            source("claude-9-sonnet", Self.subscription),
-        ]
-        let catalog = ModelCatalog(sources: sources, current: current)
-        #expect(catalog.currentEntry?.displayName == "Sonnet 5.5 [1m]")
-        #expect(catalog.currentEntry?.ref == current)
-        #expect(catalog.currentEntry?.subtitle == "자동 최신 · 200K")
-        let local = [source("claude-sonnet-4-9", Self.subscription), source("claude-sonnet-4-10-20260101", Self.subscription)]
-        for list in [local + sources, sources + local] {
-            #expect(ModelCatalog(sources: list, current: current).currentTitle == "Sonnet 4.10 [1m]")
+    @Test func variantKeepsCurrentID() {
+        let plain = "claude-sonnet-5-5"
+        let variant = plain + "[1m]"
+        for models in [claude(plain, variant), claude(variant, plain)] {
+            let catalog = ModelCatalog(sources: models, current: ref(variant))
+            #expect(catalog.entries.map(\.modelID) == [variant])
+            #expect(catalog.currentEntry?.agentRef.id == variant)
+            #expect(catalog.currentTitle == "Sonnet 5.5")
+            for current in [nil, ref(plain), ref(variant, "example-provider")] {
+                #expect(ModelCatalog(sources: models, current: current).entries.map(\.modelID) == [plain])
+            }
         }
-        let outside = ModelCatalog(sources: sources, current: ref("sonnet", "example-provider"))
-        #expect(outside.outsideCurrentLine == "현재: Sonnet 5.5")
+        let previous = ModelCatalog(sources: claude("claude-sonnet-5-6", variant, plain), current: ref(variant))
+        #expect(previous.currentEntry?.modelID == variant && previous.expandedProviderForCurrent == .claude)
+        #expect(ModelCatalog.subtitle(id: variant, contextWindow: 1_000_000).isEmpty)
+        #expect(ModelCatalog.subtitle(id: plain, contextWindow: 1_000_000).isEmpty)
+        #expect(ModelCatalog.subtitle(id: "sonnet[1m]", contextWindow: 200_000).isEmpty)
     }
 
-    // AC-1·2: 허용된 제공자에서 별칭·변형의 최신·이전 분류를 확인한다.
-    @Test func aliasesAndVariantsKeepNamingAndOrder() {
-        let ids = ["claude-sonnet-5", "claude-sonnet-5-5[1m]", "claude-sonnet-5-5", "claude-sonnet-5[1m]", "claude-opus-5",
-                   "claude-opus-4-8", "claude-opus-5-5", "claude-haiku-4-5-20251001", "sonnet", "opus", "sonnet[1m]", "claude-opus-5-5[1m]"]
-        let section = ModelCatalog(sources: ids.map { source($0) }, current: nil).sections[0]
-        #expect(section.latest.map(\.modelID) == ["claude-sonnet-5-5[1m]", "claude-sonnet-5-5", "claude-opus-5-5",
-                                                  "claude-haiku-4-5-20251001", "sonnet", "opus", "sonnet[1m]", "claude-opus-5-5[1m]"])
-        #expect(section.previous.map(\.modelID) == ["claude-sonnet-5", "claude-sonnet-5[1m]", "claude-opus-5", "claude-opus-4-8"])
-        // 현재가 변형이면 그 줄 그대로 선택된다.
-        let current = ModelCatalog(sources: ids.map { source($0) }, current: ref("claude-sonnet-5[1m]"))
-        #expect(current.currentEntry?.modelID == "claude-sonnet-5[1m]" && current.expandedProviderForCurrent == .claude)
+    @Test func subscriptionOnly() {
+        let hidden = ModelCatalog.Source(provider: "anthropic", id: "claude-opus-9-9", subscriptionRoute: false)
+        let models = [hidden] + claude("claude-opus-5-10[1m]", "claude-opus-5-9") + codex("gpt-5.6")
+        let catalog = ModelCatalog(sources: models, current: ref(hidden.id))
+        #expect(catalog.latestEntries.map(\.modelID) == ["claude-opus-5-10[1m]", "gpt-5.6"])
+        #expect(catalog.sections.first?.previous.map(\.modelID) == ["claude-opus-5-9"])
+        #expect(catalog.search("9.9").isEmpty)
+        #expect(catalog.nextForCycle() == ref("claude-opus-5-10[1m]"))
+        #expect(catalog.outsideCurrent == ref(hidden.id))
+    }
+
+    @Test func mixedProvidersReordered() {
+        let hidden = ModelCatalog.Source(provider: Self.subscription, id: "opus")
+        let models = [hidden] + claude("opus") + codex("gpt-5.6")
+        for sources in [models, Array(models.reversed())] {
+            let catalog = ModelCatalog(sources: sources, current: ref("opus", Self.subscription))
+            #expect(catalog.entries.map(\.ref) == [ref("opus"), ref("gpt-5.6", "openai-codex")])
+            #expect(catalog.outsideCurrent == ref("opus", Self.subscription))
+        }
+    }
+
+    @Test func noEligibleModels() {
+        let current = ref("opus[1m]")
+        let models = [ModelCatalog.Source(provider: current.provider, id: current.id)]
+        let catalog = ModelCatalog(sources: models, current: current)
+        #expect(catalog.sourceCount == 1 && catalog.isEmpty)
+        #expect(catalog.search("opus").isEmpty && catalog.nextForCycle() == nil)
+        #expect(catalog.outsideCurrent == current && catalog.currentTitle == "Opus")
+        let restored = ModelCatalog(sources: claude(current.id), current: current)
+        #expect(restored.currentEntry?.ref == current)
+    }
+
+    @Test func datedVersionsKeepNumericOrder() {
+        let catalog = ModelCatalog(sources: codex("gpt-5.9-2026-04-01", "gpt-5.10-20260201", "gpt-5.10-2026-03-01"), current: nil)
+        #expect(catalog.latestEntries.map(\.modelID) == ["gpt-5.10-2026-03-01"])
+        #expect(catalog.latestEntries.first?.displayName == "GPT-5.10")
+        #expect(catalog.latestEntries.first?.subtitle == "2026.03.01")
     }
 }

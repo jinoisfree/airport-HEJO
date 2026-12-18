@@ -109,6 +109,7 @@ class ModelOption:
     context_window: int | None = None
     provider_name: str = ""
     current: bool = False
+    subscription_route: bool = False
 
 
 @dataclass(frozen=True)

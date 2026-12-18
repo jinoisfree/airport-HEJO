@@ -114,7 +114,7 @@ private final class SetupAPI: SettingsServerAPI {
         return config
     }
     func modelOptions(profile: String) async throws -> ModelOptions {
-        ModelOptions(current: Self.candidate, models: [.init(ref: Self.candidate, label: "후보")])
+        ModelOptions(current: Self.candidate, models: [.init(ref: Self.candidate, label: "후보", subscriptionRoute: true)])
     }
     func updateAgentConfig(profile: String, update: SettingsAgentConfigUpdate, confirm: Bool) async throws -> SettingsAgentConfig {
         try await server.updateAgentConfig(profile: profile, update: update, confirm: confirm)

@@ -1268,7 +1268,8 @@ class Service:
             "current": current,
             "models": [
                 {"provider": m.provider, "provider_name": m.provider_name or m.provider, "id": m.id,
-                 "label": m.label or m.id, "context_window": m.context_window}
+                 "label": m.label or m.id, "context_window": m.context_window,
+                 "subscription_route": m.subscription_route}
                 for m in options
             ],
         }

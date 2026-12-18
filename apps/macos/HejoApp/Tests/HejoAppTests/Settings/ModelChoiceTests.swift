@@ -35,7 +35,7 @@ private final class ModelListAPI: SettingsServerAPI, @unchecked Sendable {
 @MainActor
 struct ModelChoiceTests {
     private static func option(_ provider: String, _ id: String) -> ModelOptions.ModelOption {
-        ModelOptions.ModelOption(ref: AgentModelRef(provider: provider, id: id), label: id)
+        ModelOptions.ModelOption(ref: AgentModelRef(provider: provider, id: id), label: id, subscriptionRoute: true)
     }
 
     /// Hermes가 준 순서: 다른 제공자가 섞여 있고, Codex가 Claude보다 먼저 나온다.
@@ -128,14 +128,14 @@ struct ModelChoiceTests {
             #expect(choice.selection == nil)
             #expect(choice.outsideLine == nil)
             #expect(choice.reference(for: .model(first)) == first)
-            #expect(AgentModelChoiceText.currentLine(nil, options: options) == "지금: 미지정")
+            #expect(AgentModelChoiceText.currentLine(nil) == "지금: 미지정")
         }
     }
 
     @Test func noTwoProviderModelsShowsNoticeInsteadOfPicker() {
         let options = ModelOptions(current: nil, models: [Self.option("openrouter", "other-model-9"), Self.option("gemini", "gemini-9-pro")])
         let choice = AgentModelChoice(options: options, current: AgentModelRef(provider: "gemini", id: "gemini-9-pro"))
-        #expect(choice.mode == .notice("Claude·Codex 모델이 없습니다"))
+        #expect(choice.mode == .notice("구독 로그인을 확인할 수 있는 모델이 없습니다."))
         #expect(choice.groups.isEmpty)
     }
 
@@ -156,17 +156,17 @@ struct ModelChoiceTests {
     }
 
     @Test func currentLineIncludesModelAndProviderNames() {
-        for (provider, label) in [("anthropic", "Claude 구독"), ("openai-codex", "ChatGPT 구독"), ("example-provider", "example-provider")] {
+        for (provider, label) in [("anthropic", "Claude"), ("openai-codex", "Codex"), ("example-provider", "example-provider")] {
             let model = AgentModelRef(provider: provider, id: "claude-sonnet-5-5")
-            #expect(AgentModelChoiceText.currentLine(model, options: nil) == "지금: Sonnet 5.5 · \(label)")
+            #expect(AgentModelChoiceText.currentLine(model) == "지금: Sonnet 5.5 · \(label)")
         }
     }
 
-    // AC-1 개정·AC-12: 직원의 제공자를 유지하고 같은 이름의 별칭과 버전을 원본 태그로 구분한다.
-    @Test func customClaudeProviderKeepsAliasAndVersionTags() {
-        let sub = "claude-example"
+    @Test func hiddenContextSuffix() {
+        let sub = "anthropic"
+        let api = AgentModelRef(provider: "claude-example", id: "claude-sonnet-5-5")
         let options = ModelOptions(current: nil, models: [
-            Self.option("anthropic", "claude-sonnet-5-5"), Self.option("anthropic", "claude-opus-5-5"),
+            .init(ref: api, label: api.id),
             Self.option(sub, "claude-sonnet-5-5"), Self.option(sub, "claude-sonnet-5-5[1m]"), Self.option(sub, "claude-opus-5-5"),
             Self.option(sub, "sonnet"), Self.option(sub, "opus"), Self.option("openai-codex", "gpt-7.2-codex"),
         ])
@@ -174,15 +174,17 @@ struct ModelChoiceTests {
         let choice = AgentModelChoice(options: options, current: current)
         let shown = choice.groups.flatMap(\.entries).map(\.agentRef)
         #expect(Set(shown.map(\.provider)) == [sub, "openai-codex"])
-        #expect(AgentModelChoiceText.currentLine(current, options: options) == "지금: Sonnet 5.5 · Claude 구독")
-        #expect(AgentModelChoiceText.currentLine(current, options: nil) == "지금: Sonnet · Claude 구독")
+        #expect(AgentModelChoiceText.currentLine(current) == "지금: Sonnet · Claude")
         #expect(choice.selection == .model(current) && choice.outsideLine == nil)
         let version = AgentModelRef(provider: sub, id: "claude-sonnet-5-5")
         let matching = choice.groups.flatMap(\.entries).filter { $0.displayName == "Sonnet 5.5" }
-        #expect(Set(matching.map(\.agentRef)) == [current, version])
+        #expect(matching.map(\.agentRef) == [version])
         #expect(choice.reference(for: .model(version)) == version)
         let pinned = AgentModelChoice(options: options, current: version)
         #expect(pinned.reference(for: .model(current)) == current)
-        #expect(choice.reference(for: .model(AgentModelRef(provider: "anthropic", id: version.id))) == nil)
+        #expect(choice.reference(for: .model(api)) == nil)
+        let outside = AgentModelChoice(options: options, current: api)
+        #expect(outside.selection == .outside(api))
+        #expect(outside.reference(for: .model(api)) == nil)
     }
 }

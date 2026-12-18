@@ -6,13 +6,11 @@ import HejoCore
 enum AgentModelChoiceText {
     static let latestSection = "최신"
     static let previousSection = "이전 모델"
-    /// Hermes가 모델을 줬지만 Claude·Codex 것이 하나도 없을 때 선택 상자 대신 보이는 한 줄.
-    static let noTwoProviders = "Claude·Codex 모델이 없습니다"
+    static let noSubscription = "구독 로그인을 확인할 수 있는 모델이 없습니다."
 
-    static func currentLine(_ model: AgentModelRef?, options: ModelOptions?) -> String {
+    static func currentLine(_ model: AgentModelRef?) -> String {
         guard let model else { return "지금: 미지정" }
-        let sources = options?.models.map { ModelRef(provider: $0.ref.provider, id: $0.ref.id) } ?? []
-        let name = ModelCatalog.displayName(for: ModelRef(provider: model.provider, id: model.id), among: sources)
+        let name = ModelCatalog.displayName(for: model.id)
         return "지금: \(name) · \(ModelCatalog.providerLabel(for: model.provider))"
     }
 }
@@ -28,7 +26,7 @@ struct AgentModelChoice: Equatable {
     enum Mode: Equatable {
         /// Hermes가 모델을 하나도 주지 않았다: 기존 직접 입력 칸(제공자·모델 id·적용)을 그대로 둔다.
         case directEntry
-        /// Hermes가 모델을 줬지만 Claude·Codex 것이 없다: 선택 상자 대신 안내 한 줄.
+        /// 구독 경로를 확인한 모델이 없으면 안내한다.
         case notice(String)
         /// 시스템 선택 상자.
         case picker
@@ -50,7 +48,7 @@ struct AgentModelChoice: Equatable {
 
     var mode: Mode {
         if catalog.sourceCount == 0 { return .directEntry }
-        if catalog.isEmpty { return .notice(AgentModelChoiceText.noTwoProviders) }
+        if catalog.isEmpty { return .notice(AgentModelChoiceText.noSubscription) }
         return .picker
     }
 

@@ -22,7 +22,7 @@ private func uploadRoute(_ server: MockHejoServer) {
 
 /// I6용 모델 목록(`GET /models?agent=atlas`).
 private func i6Models(current: (String, String), _ models: [(String, String)]) -> String {
-    let items = models.map { #"{"provider":"\#($0.0)","provider_name":"\#($0.0)","id":"\#($0.1)","label":"\#($0.1)","context_window":null}"# }
+    let items = models.map { #"{"provider":"\#($0.0)","provider_name":"\#($0.0)","id":"\#($0.1)","label":"\#($0.1)","context_window":null,"subscription_route":true}"# }
     return #"{"agent":"atlas","current":{"provider":"\#(current.0)","id":"\#(current.1)"},"models":[\#(items.joined(separator: ","))]}"#
 }
 
