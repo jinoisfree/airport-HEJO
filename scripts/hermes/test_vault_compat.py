@@ -164,24 +164,104 @@ class VaultCompatTests(unittest.TestCase):
                 with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, reason):
                     probe.probe_manager_lock(profile(None), profile(fault), name, "sample")
 
+    def test_installation_requires_per_profile_and_per_manager_detection(self):
+        homes = [self.home / profile for profile in ("alpha", "beta")]
+        for home in homes:
+            home.mkdir()
+
+        def profile(home, shared=False):
+            def call(method):
+                self.assertEqual(method, "vault.sources")
+                rows = [dict(name="local")]
+                for name, binary in (("onepassword", "op"), ("bitwarden", "bw")):
+                    installed = ((homes[0] if shared else home) / binary).is_file()
+                    rows.append(dict(name=name, installed=installed, unlocked=False))
+                return {"sources": rows}
+            return call
+
+        with self.assertRaisesRegex(ValueError, "설치 격리"):
+            probe.probe_installation(homes, [profile(homes[0]), profile(homes[1], shared=True)], "sample")
+
+    def test_manager_fault_checks_active_employee_session_and_items(self):
+        homes = [self.home / profile for profile in ("alpha", "beta")]
+        for home in homes:
+            home.mkdir()
+
+        def profile(home, fault=None):
+            sessions = {}
+            binaries = {"onepassword": "op", "bitwarden": "bw"}
+
+            def call(method, params=None, *, expected_error=None):
+                if method == "vault.sources":
+                    rows = [dict(name="local")]
+                    for name, binary in binaries.items():
+                        rows.append(dict(name=name, installed=(home / binary).exists(), enabled=True,
+                                         unlocked=name in sessions))
+                    return {"sources": rows}
+                if method == "vault.list":
+                    return {"items": [dict(backend=k, label=label) for k, label in sessions.items()]}
+                name = params["name"]
+                if method == "vault.lock":
+                    del sessions[name]
+                    return {"locked": True}
+                self.assertEqual(method, "vault.unlock")
+                marker = home / (binaries[name] + ".fault")
+                if marker.exists() or params["password"] != "sample":
+                    self.assertEqual(expected_error, 5095)
+                    if marker.exists() and fault != "ignored":
+                        marker.write_text("failed")
+                        if fault == "cross":
+                            peer_sessions.clear()
+                    return
+                self.assertIsNone(expected_error)
+                sessions[name] = home.name if fault != "stale" else homes[0].name
+                return dict(name=name, unlocked=True)
+
+            return call, sessions
+
+        calls = [profile(home)[0] for home in homes]
+        probe.probe_installation(homes, calls, "sample")
+        for name in ("onepassword", "bitwarden"):
+            probe.probe_manager_fault(homes, calls, name, "sample")
+            for fault, reason in (("cross", "직원 간 장애 격리"), ("ignored", "CLI 장애 주입"),
+                                  ("stale", "직원별 목록 구분")):
+                first, peer_sessions = profile(homes[0])
+                second, _ = profile(homes[1], fault)
+                with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, reason):
+                    probe.probe_manager_fault(homes, [first, second], name, "sample")
+
     def test_fake_managers(self):
         probe.install_managers(self.home, "sample")
+        other_home = self.home / "other"
+        other_home.mkdir()
+        probe.install_managers(other_home, "sample")
+        previous_token = None
         for binary, unlock, listing, session in (
             ("op", ["signin", "--raw"], ["item", "list"], "OP_SESSION"),
             ("bw", ["unlock", "--raw"], ["list", "items"], "BW_SESSION"),
         ):
-            def cli(args, password="", token=""):
-                env = {session: token}
+            def cli(args, password="", token="", home=self.home):
+                env = {session: token, "HOME": str(home), "HERMES_HOME": str(home)}
                 if binary == "bw":
                     env["HERMES_BW_MASTER"] = password
-                return subprocess.run([str(self.home / binary), *args], env=env, capture_output=True,
+                return subprocess.run([str(home / binary), *args], env=env, capture_output=True,
                                       input=password if binary == "op" else "", text=True, timeout=5)
 
-            self.assertNotEqual(cli(unlock, "wrong").returncode, 0)
+            self.assertEqual(cli(unlock, "wrong").returncode, 1)
+            fault = self.home / (binary + ".fault")
+            fault.touch()
+            result = cli(unlock, "sample")
+            self.assertEqual(result.returncode, 70)
+            self.assertFalse(result.stdout or result.stderr)
+            self.assertEqual(fault.read_text(), "failed")
+            self.assertEqual(cli(unlock, "sample", home=other_home).returncode, 0)
+            fault.unlink()
             self.assertNotEqual(cli(listing).returncode, 0)
             token = cli(unlock, "sample").stdout.strip()
-            other = "test-bw" if binary == "op" else "test-op"
-            self.assertNotEqual(cli(listing, token=other).returncode, 0)
+            self.assertEqual(cli(listing, token=token, home=other_home).returncode, 1)
+            if previous_token:
+                self.assertEqual(cli(listing, token=previous_token).returncode, 1)
+            previous_token = token
             self.assertEqual(json.loads(cli(listing, token=token).stdout)[0]["id"], "shared")
             self.assertNotEqual(cli(["get", "password"], token=token).returncode, 0)
 

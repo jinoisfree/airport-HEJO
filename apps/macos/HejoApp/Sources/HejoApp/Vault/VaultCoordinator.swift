@@ -16,6 +16,7 @@ final class VaultCoordinator {
     private(set) var loadingAgents = false
     var profile: String?
     var security = false
+    private(set) var securityRevision = 0
     var favorites: Set<String> = []
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var closed = false
@@ -50,6 +51,12 @@ final class VaultCoordinator {
 
     func isChangingSecurity(_ profile: String) -> Bool {
         securityChanges.contains(profile)
+    }
+
+    func headLockChanged(_ profile: String) {
+        guard !closed else { return }
+        invalidate(profile)
+        if self.profile == profile { securityRevision += 1 }
     }
 
     func beginSecurityChange(_ profile: String) -> Bool {
@@ -117,7 +124,8 @@ final class VaultCoordinator {
         cancel(profile)
         items[profile] = nil
         errors[profile] = nil
-        favorites.removeAll()
+        let retained = items.keys.map(VaultRow.prefix)
+        favorites = favorites.filter { id in retained.contains { id.hasPrefix($0) } }
     }
 
     func close() {

@@ -6,7 +6,7 @@ import Testing
 private actor SecurityTransport: HTTPTransport {
     private(set) var actions: [String] = []
     private var unlocked = false
-    enum Scenario { case recovery, lockRejected, lockMismatch, missing, staleSetting, queryFailure, delayed }
+    enum Scenario { case recovery, lockRejected, unlockFailed, lockMismatch, missing, staleSetting, queryFailure, delayed }
     private let scenario: Scenario
     nonisolated let firstRequest = AsyncStream<Void>.makeStream()
     nonisolated let release = AsyncStream<Void>.makeStream()
@@ -42,6 +42,7 @@ private actor SecurityTransport: HTTPTransport {
             }
             json = #"{"sources":[{"name":"bitwarden","enabled":true,"installed":true,"unlocked":\#(unlocked)}]}"#
         case "unlock":
+            if scenario == .unlockFailed { return HTTPResponse(status: 502) }
             unlocked = true
             json = #"{"name":"bitwarden","unlocked":true}"#
         case "lock":
@@ -77,6 +78,23 @@ private actor SecurityTransport: HTTPTransport {
         await old.value
         #expect(state.sources.first?.unlocked == false)
         #expect(state.errorMessage == nil)
+    }
+
+    @Test func uncertainUnlockDoesNotRetryOrBlamePassword() async {
+        for manager in VaultManager.allCases {
+            let server = SecurityTransport(.unlockFailed)
+            let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                      credential: .sessionCookie("sample"), transport: server)
+            let model = VaultCoordinator(client: client, head: nil)
+            model.profile = "atlas"
+            let state = VaultSecurityState()
+            await state.run(model, profile: "atlas", change: .unlock(manager), password: "sample")
+            #expect(await server.actions == ["prepare", "unlock"])
+            #expect(state.errorMessage?.contains(manager.title) == true)
+            #expect(state.errorMessage?.contains("실행 경로") == true)
+            #expect(state.errorMessage?.contains("sample") == false)
+            #expect(state.sources.isEmpty)
+        }
     }
 
     @Test func testManagerDiagnostics() {

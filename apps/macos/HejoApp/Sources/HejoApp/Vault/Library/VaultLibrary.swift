@@ -28,7 +28,8 @@ struct VaultRow: Identifiable {
     let source: String
 
     // 같은 ID를 쓰는 다른 직원이나 외부 관리자의 항목과 선택·즐겨찾기를 공유하지 않는다.
-    var id: String { "\(profile.utf8.count):\(profile):\(item.backend):\(item.id)" }
+    static func prefix(_ profile: String) -> String { "\(profile.utf8.count):\(profile):" }
+    var id: String { "\(Self.prefix(profile))\(item.backend):\(item.id)" }
     var editable: Bool { item.backend == "local" }
 
     init?(profile: String, item: VaultItem) {

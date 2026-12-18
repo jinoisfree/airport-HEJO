@@ -1,10 +1,13 @@
 """금고 복원 후보 탐색 시험. 공개 명세 대역만 사용한다."""
 import io
+import json
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compat_vault_recovery as probe
@@ -50,6 +53,49 @@ class VaultRecoveryTests(unittest.TestCase):
         self.assertEqual(self.status(), "no_candidate")
         fields["key_status"] = {}
         self.assertEqual(self.status(), "review")
+
+    def test_archive_operations_in_server_request_and_shared_schema(self):
+        self.doc["x-server-requests"] = [{
+            "name": "vault.operation",
+            "params": [{"name": "action", "schema": {"$ref": "#/components/schemas/Action"}}],
+        }]
+        self.schemas["Action"] = {"enum": ["list", "encrypted_archive"]}
+        self.assertEqual(self.status(), "review")
+        self.schemas["Action"] = {"const": "restore"}
+        self.assertEqual(self.status(), "review")
+
+    def test_general_restore_explicitly_targeting_vault_needs_review(self):
+        self.schemas["RollbackRestoreParams"]["properties"]["scope"] = {
+            "enum": ["session", "vault"],
+        }
+        self.assertEqual(self.status(), "review")
+
+    def test_scan_never_restores_or_changes_temporary_source(self):
+        # 명세 검사 자체의 보존 시험이다. 실제 복원 후의 보존은 별도 검증해야 한다.
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as home:
+            root = Path(folder)
+            original = Path(home) / "source"
+            original.write_bytes(b"synthetic vault marker")
+            for candidate in (False, True):
+                if candidate:
+                    for name in ("vault.backup", "vault.restore"):
+                        self.doc["methods"].append({"name": name})
+                        self.rows.append({"kind": "rpc", "handler": name})
+                for name, data in (
+                    ("apps/shared/src/gateway-contract.openrpc.json", self.doc),
+                    ("tests/hermes_cli/serve_handler_ledger.json", self.rows),
+                    ("hermes_cli/data/plugin_api.json", self.plugin),
+                ):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps(data), encoding="utf-8")
+                with patch.dict(os.environ, HERMES_HOME=home), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(probe.main(root), 1 if candidate else 0)
+                self.assertIn("recovery blocked", out.getvalue())
+                self.assertIn("wrong-key rejection", out.getvalue())
+                self.assertNotIn("synthetic", out.getvalue())
+                self.assertEqual(list(Path(home).iterdir()), [original])
+                self.assertEqual(original.read_bytes(), b"synthetic vault marker")
 
     def test_missing_ledger_entry_is_incomplete(self):
         self.rows = [row for row in self.rows if row["handler"] != "vault.sources"]

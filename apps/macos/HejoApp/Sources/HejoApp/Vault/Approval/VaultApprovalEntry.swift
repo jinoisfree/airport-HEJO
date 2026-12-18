@@ -35,7 +35,7 @@ struct VaultApprovalEntry: View {
                 .accessibilityHint("승인 기기와 직원 잠금 요청을 확인합니다.")
                 .popover(isPresented: $showingLimits) {
                     if let model, let client = model.pluginClient, let head = model.head?.profile {
-                        VaultApprovalPanel(client: client, head: head).id(head)
+                        VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged).id(head)
                     } else {
                         Text("헤드 연결을 확인하세요.").padding()
                     }
@@ -57,6 +57,7 @@ struct VaultApprovalEntry: View {
 private struct VaultApprovalPanel: View {
     let client: PluginClient
     let head: String
+    let lockChanged: @MainActor (String) -> Void
     @Local private var state = VaultApprovalState()
     @Local private var operation: Task<Void, Never>?
 
@@ -124,7 +125,7 @@ private struct VaultApprovalPanel: View {
                     HStack {
                         Button("취소") { state.cancel() }
                         Button("서명하고 \(decision.title)") {
-                            operation = Task { await state.confirm(client: client, head: head) }
+                            operation = Task { await state.confirm(client: client, head: head, lockChanged: lockChanged) }
                         }
                     }
                 } else {

@@ -1,0 +1,35 @@
+// Node fixture only. A fresh in-memory key belongs to this simulated device.
+import {generateKeyPairSync, randomUUID, sign, verify} from "node:crypto";
+
+function message(request, target, decision) {
+  return Buffer.from(JSON.stringify([
+    "HEJO-FIXTURE-ONLY", request.id, request.employee, request.session, decision,
+    target.tabId, target.windowId, target.frameId, target.documentId, target.origin,
+    target.url, target.nonce, target.issuedAt, target.expiresAt,
+  ]));
+}
+
+export function fixtureDevice() {
+  const {privateKey, publicKey} = generateKeyPairSync("ec", {namedCurve: "prime256v1"});
+
+  function decide(request, target, decision) {
+    const signature = sign("sha256", message(request, target, decision), privateKey);
+    return {decision, signature};
+  }
+
+  function pending(employee, session, now) {
+    const request = Object.freeze({id: randomUUID(), employee, session});
+    let closed = false;
+    // Close before verification so even a cancelled or invalid reply ends this request.
+    function consume(target, reply) {
+      if (closed) return false;
+      closed = true;
+      const time = now();
+      return time >= target.issuedAt && time < target.expiresAt &&
+        reply?.decision === "allow-fixture" && Buffer.isBuffer(reply.signature) &&
+        verify("sha256", message(request, target, reply.decision), publicKey, reply.signature);
+    }
+    return {request, consume};
+  }
+  return {decide, pending};
+}

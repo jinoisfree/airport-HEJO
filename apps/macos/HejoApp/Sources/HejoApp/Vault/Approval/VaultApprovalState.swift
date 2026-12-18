@@ -66,7 +66,8 @@ final class VaultApprovalState {
         if !busy { selection = nil }
     }
 
-    func confirm(client: PluginClient, head: String) async {
+    func confirm(client: PluginClient, head: String,
+                 lockChanged: @MainActor (String) -> Void = { _ in }) async {
         guard !busy, !Task.isCancelled, let selection, let key else { return }
         let (item, decision) = selection
         self.selection = nil
@@ -87,12 +88,15 @@ final class VaultApprovalState {
             status = "서명을 완료하지 못해 결정을 보내지 않았습니다. 다시 조회하세요."
             return
         }
+        // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
+        if decision == .approve { lockChanged(item.profile) }
         do {
             try await client.vaultDecide(item, decision: decision.rawValue, signature: signature)
             outcome = decision == .approve ? "잠금을 완료했습니다." : "요청을 거절했습니다."
         } catch {
             outcome = "결과를 확인할 수 없습니다. 금고 창에서 잠금 상태를 확인하세요."
         }
+        if decision == .approve { lockChanged(item.profile) }
         guard !Task.isCancelled else { return }
         do {
             try await load(client, head, key)

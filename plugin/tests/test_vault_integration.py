@@ -40,6 +40,7 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog):
         session = env.fake.calls_of("run_turn")[-1]["session"]
         tool = make_handler(SimpleNamespace(profile_name="mira"), lambda: "mira", runtime.dispatch_vault_request)
         assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+        assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": False}
         key = ec.generate_private_key(ec.SECP256R1())
         raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         device = hashlib.sha256(raw).hexdigest()

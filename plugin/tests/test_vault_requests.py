@@ -84,6 +84,26 @@ def test_tool_identity_and_fixed_response(env):
     env.pool.call.assert_not_called()
 
 
+def test_repeated_tool_preserves_first_card(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def request(_):
+        return env.requests.create("staff", "worker-session", "bitwarden")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(request, range(8))) == 1
+    first, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert not request(None)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == [first]
+    assert env.requests.create("staff", "worker-session", "onepassword")
+    env.scope.approval_epoch += 1
+    assert request(None)
+    current, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    assert current["id"] != first["id"]
+    _reject(env, _signed(env, first))
+    env.pool.call.assert_not_called()
+
+
 def test_concurrent_single_use(env):
     body = _signed(env, _card(env))
 

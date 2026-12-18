@@ -75,7 +75,12 @@ class VaultRequests:
         head, topic_session, epoch = identity
         with self._lock:
             self._prune()
-            if len(self._pending) >= _MAX_PENDING:
+            # 같은 도구 호출이 반복돼도 원래 카드와 만료 시각을 유지한다.
+            if len(self._pending) >= _MAX_PENDING or any(
+                (r.profile, r.session, r.topic_session, r.manager, r.epoch, r.head)
+                == (profile, session_id, topic_session, manager, epoch, head)
+                for r in self._pending.values()
+            ):
                 return False
             key = secrets.token_hex(16)
             self._pending[key] = _Request(key, head, profile, session_id, topic_session, epoch, manager,

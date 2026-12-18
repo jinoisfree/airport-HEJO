@@ -20,11 +20,16 @@ def make_handler(ctx, home_profile, relay):
     def handler(args, **kwargs):
         try:
             session = kwargs.get("session_id")
-            if (isinstance(args, dict) and args.keys() == {"manager"} and args["manager"] in MANAGERS
+            if not isinstance(args, dict) or args.keys() != {"manager"}:
+                return '{"ok":false}'
+            manager = args["manager"]
+            if (manager in MANAGERS
                     and isinstance(session, str) and session.strip()
                     and isinstance(registered, str) and registered.strip()
-                    and registered == origin == ctx.profile_name == home_profile()
-                    and relay is not None and relay(registered, session, args["manager"]) is True):
+                    and registered == origin == ctx.profile_name
+                    # 홈 조회 중 호출 프로필이 교체되면 접수하지 않는다.
+                    and home_profile() == registered and ctx.profile_name == registered
+                    and relay is not None and relay(registered, session, manager) is True):
                 return '{"ok":true}'
         except Exception:
             # 호출 환경이나 내부 오류를 모델에 노출하지 않는다.

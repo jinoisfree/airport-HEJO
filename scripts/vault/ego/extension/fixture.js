@@ -22,8 +22,11 @@
     if (!event.isTrusted || !ready()) return;
     document.addEventListener("visibilitychange", cancel);
     try {
-      const allowed = await chrome.runtime.sendMessage("check-fixture");
-      if (allowed === true && ready()) field.value = "HEJO-FIXTURE";
+      const approval = await chrome.runtime.sendMessage("check-fixture");
+      const now = Date.now();
+      if (approval && now >= approval.issuedAt && now < approval.expiresAt && ready()) {
+        field.value = "HEJO-FIXTURE";
+      }
     } catch {
       cancel();
     }

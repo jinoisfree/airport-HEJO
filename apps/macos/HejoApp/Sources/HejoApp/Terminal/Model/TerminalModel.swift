@@ -89,6 +89,10 @@ final class TerminalModel {
     func openVault() {
         vaultWindow.show(client: pluginClient, head: head?.profile)
     }
+
+    func headVaultLockChanged(_ profile: String) {
+        vaultWindow.headLockChanged(profile)
+    }
     // MARK: 화면이 읽는 상태
 
     private(set) var phase: TerminalConnectionPhase = .connecting

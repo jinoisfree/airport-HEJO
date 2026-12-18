@@ -53,6 +53,10 @@ final class VaultWindow: NSObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func headLockChanged(_ profile: String) {
+        model?.headLockChanged(profile)
+    }
+
     func close() {
         if let window, let sheet = window.attachedSheet { window.endSheet(sheet) }
         window?.close()
@@ -125,7 +129,7 @@ struct VaultRoot: View {
             Group {
                 if model.security {
                     if let profile = model.profile {
-                        VaultSecurityView(model: model, profile: profile).id(profile)
+                        VaultSecurityView(model: model, profile: profile).id(model.securityRevision)
                     } else {
                         ContentUnavailableView("직원을 선택해 주세요", systemImage: "lock.shield",
                             description: Text("직원별 비밀번호 관리자와 복구 방법을 확인합니다."))

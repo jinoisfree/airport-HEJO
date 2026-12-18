@@ -139,7 +139,12 @@ final class VaultSecurityState {
             if model.handleAccessDenied(error) { return }
             guard active() else { return }
             if change == nil { model.invalidate(profile) }
-            errorMessage = VaultCoordinator.message(error)
+            if case .unlock(let manager) = change, error as? VaultClientError == .failed {
+                let command = manager == .onepassword ? "op" : "bw"
+                errorMessage = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 출처를 다시 확인한 뒤 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
+            } else {
+                errorMessage = VaultCoordinator.message(error)
+            }
         }
     }
 }

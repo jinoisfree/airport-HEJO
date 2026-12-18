@@ -57,8 +57,10 @@ struct VaultApprovalTests {
         await state.confirm(client: client, head: "atlas")
         state.select(item, decision == "approve" ? .approve : .deny)
         #expect(await signer.calls == ["read", "create"])
-        await state.confirm(client: client, head: "atlas")
-        await state.confirm(client: client, head: "atlas")
+        var changes: [String] = []
+        await state.confirm(client: client, head: "atlas") { changes.append($0) }
+        await state.confirm(client: client, head: "atlas") { changes.append($0) }
+        #expect(changes == (decision == "approve" ? ["worker", "worker"] : []))
         #expect(await signer.calls == ["read", "create", "request-\(decision)"])
         #expect(state.outcome == (decision == "approve" ? "잠금을 완료했습니다." : "요청을 거절했습니다."))
         let sent = harness.server.sent("POST", "/vault")

@@ -64,6 +64,25 @@ struct VaultIntegrationTests {
         #expect(model.items.isEmpty)
     }
 
+    @Test func headLockDropsOnlyTargetListing() async {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.profile = "atlas"
+        model.loadConfirmed("atlas")
+        #expect(await waitUntil { model.items["atlas"]?.count == 1 })
+        model.favorites = ["5:atlas:local:item", "5:other:local:item"]
+        model.headLockChanged("other")
+        #expect(model.favorites == ["5:atlas:local:item"])
+        #expect(model.items["atlas"]?.count == 1 && model.securityRevision == 0)
+        model.headLockChanged("atlas")
+        #expect(model.favorites.isEmpty)
+        #expect(model.items.isEmpty && model.securityRevision == 1)
+        #expect(await server.actions == ["prepare", "list"])
+    }
+
     @Test func securityChangeExcludesStaleListAndRequiresNewConsent() async {
         let server = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
