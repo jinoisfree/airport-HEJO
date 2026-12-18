@@ -118,10 +118,7 @@ private struct VaultApprovalPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("서버 소유자가 별도 로컬 절차에서 공개키 지문을 대조한 후 등록하거나 폐기합니다.")
                                 Text("지문을 이 Mac과 분리해 보관하세요. 분실하면 서버 소유자에게 즉시 폐기를 요청하세요. 기기를 교체한 뒤에는 직원이 새 잠금 요청을 보내야 합니다.")
-                                Text("SHA-256 지문").bold()
-                                Text(verbatim: key.fingerprint).textSelection(.enabled)
-                                Text("공개키 (Base64)").bold()
-                                Text(verbatim: key.publicKey).textSelection(.enabled)
+                                VaultRegistrationFields(key: key).id(key.fingerprint)
                                 if let registered = state.registration {
                                     VaultRegistrationCheck(key: key, enrolling: !registered)
                                         .id(key.fingerprint + (registered ? "-check" : "-enroll"))
@@ -195,6 +192,52 @@ private struct VaultApprovalPanel: View {
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct VaultRegistrationFields: View {
+    let key: VaultDeviceKey
+    @Local private var feedback: (field: VaultDeviceCopy, success: Bool, id: UUID)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            field(.publicKey)
+            field(.fingerprint)
+            if feedback?.success == false {
+                Text("복사하지 못했습니다. 값을 선택해 ⌘C를 누르세요.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: feedback?.id) {
+            guard let result = feedback else { return }
+            do { try await Task.sleep(for: .seconds(result.success ? 2 : 5)) }
+            catch { return }
+            if feedback?.id == result.id { feedback = nil }
+        }
+    }
+
+    private func field(_ field: VaultDeviceCopy) -> some View {
+        let isKey = field == .publicKey
+        let title = isKey ? "공개키 복사" : "지문 복사"
+        let copied = feedback?.field == field && feedback?.success == true
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(isKey ? "공개키 (Base64)" : "SHA-256 지문").bold()
+                Spacer()
+                Button {
+                    feedback = (field, field.copy(key), UUID())
+                } label: {
+                    Label(copied ? "복사됨" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("vault.registration.\(field.rawValue).copy")
+                .accessibilityLabel(copied ? "\(title) 완료" : title)
+            }
+            Text(verbatim: isKey ? key.publicKey : key.fingerprint)
+                .font(.system(.caption, design: .monospaced))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
     }
 }
 
