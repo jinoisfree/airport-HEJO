@@ -57,7 +57,7 @@ async def test_staff_live_turn_only(scenario):
     runner.vault_relay = VaultRelay()
     accepted = []
     runner.vault_requests = Mock()
-    runner.vault_requests.staff_turn.return_value = lambda name, live: accepted.append((name, live))
+    runner.vault_requests.staff_turn.return_value = lambda name, live, **kwargs: accepted.append((name, live))
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
                               delivery_id="delivery", attachments=(), context_block="", text="test")
     events = [event async for event in runner.run_turn(request)]

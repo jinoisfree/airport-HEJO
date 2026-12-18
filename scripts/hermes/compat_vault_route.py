@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from compat_vault import require, secret_markers
 
@@ -59,7 +60,7 @@ def install_observer(profiles):
             plugin.mkdir()
             (plugin / "__init__.py").write_text("from .vault_request_tool import register_staff as register\n")
             (plugin / "plugin.yaml").write_text(
-                "name: hejo_app\nversion: 1.0.0\nprovides_tools:\n  - hejo_vault_request\n")
+                "name: hejo_app\nversion: 1.0.0\nprovides_tools:\n  - hejo_vault_request\n  - hejo_vault_wait\n")
             tool = plugin / "vault_request_tool.py"
         tool.write_text(source.replace(entry, entry + observer) + "\n\n" + inspect.getsource(_observe))
 
@@ -75,8 +76,16 @@ def _context(directory):
 
 def _binding(snapshot, receipt, timeline, manager):
     kinds = [e["type"] for e in timeline]
-    if kinds != ["message.start", "tool.start", "tool.complete", "message.complete"]:
+    if kinds != ["message.start", "tool.start", "tool.complete", "tool.start", "tool.complete", "message.complete"]:
         return False, "turn=False"
+    request = _intent(timeline[2]["payload"].get("result"))
+    start, end = (e["payload"] for e in timeline[3:5])
+    result = end.get("result")
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False, "delivered=False"
     admission = receipt.get("admission_id")
     generation = timeline[0].get("execution_generation")
     epoch = snapshot.get("replay_epoch")
@@ -85,7 +94,7 @@ def _binding(snapshot, receipt, timeline, manager):
         "stored": snapshot["session_id"] == snapshot.get("stored_session_id"),
         "admission": isinstance(admission, str) and bool(admission.strip())
                      and timeline[0].get("admission_id") == admission,
-        "toolAdmission": all(e.get("admission_id") == admission for e in timeline[1:3]),
+        "toolAdmission": all(e.get("admission_id") == admission for e in timeline[1:-1]),
         "endAdmission": timeline[-1].get("admission_id") == admission,
         "turnGeneration": type(generation) is int and generation > 0
                           and all(type(e.get("execution_generation")) is int
@@ -96,6 +105,13 @@ def _binding(snapshot, receipt, timeline, manager):
         "epoch": isinstance(epoch, str) and bool(epoch) and all(e.get("replay_epoch") == epoch for e in timeline),
         "sequence": all(type(n) is int and n >= 0 for n in seq) and all(a < b for a, b in zip(seq, seq[1:])),
         "bothArgs": all(e["payload"].get("args") == {"manager": manager} for e in timeline[1:3]),
+        "wait": request is not None and start.get("name") == end.get("name") == "hejo_vault_wait"
+                and start.get("args") == end.get("args") == {"request": request}
+                and bool(start.get("tool_id")) and start["tool_id"] == end.get("tool_id")
+                and start["tool_id"] != timeline[1]["payload"].get("tool_id"),
+        "delivered": end.get("is_error") is False and end.get("error") in (None, "")
+                     and result == {"ok": True, "decision": "approved", "state": "succeeded"}
+                     and result["ok"] is True and timeline[-1]["payload"].get("text") == "HEJO_VAULT_WAIT_OK",
     }
     return all(checks.values()), " ".join(f"{key}={value}" for key, value in checks.items())
 
@@ -106,7 +122,34 @@ def _request_enabled(result):
     require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "직원 도구 목록")
     matches = [row for row in rows if row.get("name") == name]
     return (len(matches) == 1 and matches[0].get("enabled") is True
-            and matches[0].get("tools") == [name])
+            and matches[0].get("tools") in ([name, "hejo_vault_wait"], ["hejo_vault_wait", name]))
+
+
+def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+    try:
+        from hejo_app.head.vault_relay import VaultRelay
+        from hejo_app.head.vault_wait import serve_wait
+    finally:
+        sys.path.pop(0)
+    session = snapshot["session_id"]
+    turn = VaultRelay().begin(session, snapshot["replay_epoch"], snapshot["last_sequence"], receipt)
+    require(turn is not None, "금고 접수 응답")
+    require([result for e in live if (result := turn.accept(e))] == [manager], "금고 실시간 전달")
+    request = turn.wait_request
+    require(request is not None, "금고 대기 시작")
+    # 격리 관리자에 한해 도구가 기다리는 중에도 원 연결이 잠금 RPC를 처리하는지 검증한다.
+    consumed = len(live)
+    locked = rpc(10005, "vault.lock", name=manager)
+    require(isinstance(locked, dict) and locked.get("locked") is True, "대기 중 관리자 잠금 실패")
+    require(all(turn.accept(e) is None for e in live[consumed:]) and turn.waiting(request),
+            "관리자 잠금 도중 원 호출 종료")
+    root = directory.parent / "hejo_app"
+    root.mkdir(mode=0o700, exist_ok=True)
+    future = pool.submit(serve_wait, root, profile, session, request, time.monotonic() + 10,
+                         lambda: ("approved", "succeeded"))
+    return turn, future, len(live)
 
 
 def _turn(ws, manager, markers, *, profile, directory):
@@ -116,13 +159,17 @@ def _turn(ws, manager, markers, *, profile, directory):
     live = []
     session = None
     finished = False
+    waiting = None
     submission = "dlv_" + secrets.token_hex(12)
 
     def rpc(rid, method, **params):
-        nonlocal finished
+        nonlocal finished, waiting
         ws.send(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=rid)))
         reply = None
         while reply is None or (method == "prompt.submit" and not finished):
+            # 접수 응답과 대기 시작 이벤트가 모두 도착해야만 소켓을 연다.
+            if directory and method == "prompt.submit" and reply and len(events) == 3 and waiting is None:
+                waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc)
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
             require(not any(marker in encoded for marker in markers), "금고 응답 노출")
@@ -158,13 +205,19 @@ def _turn(ws, manager, markers, *, profile, directory):
     if directory:
         digest = hashlib.sha256(session.encode()).hexdigest()
         (directory / "expected").write_text(f"{profile} {digest}")
-    receipt = rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
-                  text=f"[[vault-{manager}]]")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        receipt = rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
+                      text=f"[[vault-{manager}]]")
+        if waiting:
+            turn, future, consumed = waiting
+            require(future.result() is True, "금고 대기 응답")
+            require(all(turn.accept(e) is None for e in live[consumed:]), "금고 중복 전달 차단")
+            require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
     generations = [event.get("execution_generation") for event in events]
-    generation_bound = (len(generations) == 2 and all(type(g) is int and g >= 0 for g in generations)
-                        and generations[0] == generations[1])
-    submission_bound = len(events) == 2 and all(event.get("submission_id") == submission for event in events)
+    generation_bound = (len(generations) in (2, 4) and all(type(g) is int and g >= 0 for g in generations)
+                        and len(set(generations)) == 1)
+    submission_bound = len(events) in (2, 4) and all(event.get("submission_id") == submission for event in events)
     # 같은 호출이 공개 재생 API에도 나타나는지 확인한다. 재생은 별도 요청이 아니다.
     replay = "unavailable"
     epoch = snapshot.get("replay_epoch")
@@ -175,23 +228,14 @@ def _turn(ws, manager, markers, *, profile, directory):
         if not history.get("snapshot_required"):
             pair = [e for e in history.get("events") or [] if e.get("type") in ("tool.start", "tool.complete")]
             seq = [e.get("seq") for e in events]
-            ordered = (len(seq) == 2 and all(type(n) is int for n in seq) and cursor < seq[0] < seq[1]
+            ordered = (len(seq) in (2, 4) and all(type(n) is int for n in seq)
+                       and all(a < b for a, b in zip([cursor] + seq, seq))
                        and all(e.get("replay_epoch") == epoch for e in events))
             # Python의 값 비교에서는 JSON의 true와 1, false와 0이 같아진다.
             same = json.dumps(events, sort_keys=True) == json.dumps(pair, sort_keys=True)
             replay = "matched" if ordered and same else "unbound"
-    if directory and len(events) == 2 and _intent(events[1]["payload"].get("result")):
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
-        try:
-            from hejo_app.head.vault_relay import VaultRelay
-        finally:
-            sys.path.pop(0)
-        relay = VaultRelay()
-        turn = relay.begin(session, epoch, snapshot.get("last_sequence"), receipt)
-        require(turn is not None, "금고 접수 응답")
-        require([result for e in live if (result := turn.accept(e))] == [manager], "금고 실시간 전달")
-        require(all(turn.accept(e) is None for e in timeline), "금고 재생 차단")
+    if directory and len(events) > 2:
+        require(waiting is not None, "금고 대기 호출")
     return session, events, generation_bound, submission_bound, replay, _binding(snapshot, receipt, timeline, manager)
 
 
@@ -252,7 +296,7 @@ def probe_route(sockets, canary, profiles=None):
         session, events, generation, submission, replay, (anchored, fields) = turn
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
-        identity, bound, outcome = _evidence(events, manager, seen)
+        identity, bound, outcome = _evidence(events[:2], manager, seen)
         context = ""
         if directory:
             (directory / "expected").unlink()
@@ -266,7 +310,7 @@ def probe_route(sockets, canary, profiles=None):
               f"staff={profile} tools.list=True restartRequired=False",
               flush=True)
     if len(intents) == 2:
-        print("PASS Vault route 두 직원 요청 도구 활성화 확인, 직원별 요청 의사와 현재 턴 일치, 재생은 같은 요청", flush=True)
+        print("PASS Vault route 두 직원의 같은 턴 요청·대기 중 관리자 잠금·결과 수신 확인, 재생 시 중복 전달 없음", flush=True)
         return True
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)

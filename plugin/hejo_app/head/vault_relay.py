@@ -87,8 +87,26 @@ class _Turn:
         self._started = False
         self._closed = False
         self._calls = {}
+        self._issued = set()
+        self._waiting = {}
+        self._event_lock = Lock()
+        self.wait_request = None
+        self.issued_request = None
+
+    def waiting(self, request):
+        with self._event_lock:
+            return not self._closed and request in self._waiting
+
+    @property
+    def generation(self):
+        return self._generation
 
     def accept(self, params) -> str | UnlockCall | None:
+        with self._event_lock:
+            return self._accept(params)
+
+    def _accept(self, params):
+        self.wait_request = self.issued_request = None
         if self._closed:
             return None
         # 증거가 불완전한 이벤트 뒤에는 다른 시작·완료를 이어 붙이지 않는다.
@@ -130,6 +148,22 @@ class _Turn:
             return None
         manager = None
         unlock = False
+        if name == "hejo_vault_wait":
+            args = payload.get("args")
+            if not isinstance(args, dict) or args.keys() != {"request"} or not isinstance(args["request"], str):
+                return None
+            ref = args["request"]
+            if kind == "tool.start":
+                if ref not in self._issued or call in self._calls or len(self._calls) >= _MAX_CALLS:
+                    return None
+                self._issued.remove(ref)
+                self._waiting[ref] = call
+                self._calls[call] = None
+                self.wait_request = ref
+            elif self._waiting.pop(ref, None) != call:
+                return None
+            self._closed = False
+            return None
         if name == TOOL_SCHEMA["name"]:
             args = payload.get("args")
             if not valid_arguments(args, staff=True):
@@ -150,6 +184,8 @@ class _Turn:
         request = _request(payload.get("result"))
         if not request or not self._relay._consume(request):
             return None
+        self._issued.add(request)
+        self.issued_request = request
         if unlock:
             return UnlockCall(manager, self._session, generation, call, request)
         return manager

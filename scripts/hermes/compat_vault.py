@@ -482,7 +482,7 @@ def run(src, binary, *, rpc_only=False):
         if not rpc_only:
             probe_plugin(server[2], canary, revisions=revisions)
             from compat_vault_route import probe_route
-            probe_route(sockets, canary, profiles)
+            require(probe_route(sockets, canary, profiles), "직원 금고 요청과 대기")
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():

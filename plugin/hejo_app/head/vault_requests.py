@@ -5,9 +5,9 @@ import hmac
 import os
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections.abc import Callable
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic, time
 from typing import Protocol
 
@@ -53,6 +53,7 @@ class _Request:
     unlock: UnlockCall | None
     delivery: str
     connected: _LiveConnection | None
+    settled: Event = field(default_factory=Event, compare=False, repr=False)
 
     @property
     def action(self):
@@ -128,7 +129,10 @@ class VaultRequests:
                 del self._pending[key]
 
     def _record(self, req, decision, state):
-        return self._service.store.vault_record(req.id, req.profile, req.action, decision, state)
+        result = self._service.store.vault_record(req.id, req.profile, req.action, decision, state)
+        if state != "running":
+            req.settled.set()
+        return result
 
     def _running(self, delivery_id, profile, topic_session):
         return self._service.store.one(
@@ -162,7 +166,7 @@ class VaultRequests:
                 return None
         turn = _StaffTurn(delivery_id, scope, registry)
 
-        def accept(manager: str | UnlockCall, still_connected: _LiveConnection) -> bool:
+        def accept(manager: str | UnlockCall, still_connected: _LiveConnection, *, capture=None) -> bool:
             unlock = manager if isinstance(manager, UnlockCall) else None
             if unlock:
                 if unlock.session != stored_session_id or not 0 < unlock.generation < 2**53:
@@ -170,14 +174,14 @@ class VaultRequests:
                 manager = unlock.manager
             return callable(still_connected) and self.create(
                 profile, stored_session_id, manager, expected_identity=identity,
-                still_connected=still_connected, staff_turn=turn, unlock=unlock)
+                still_connected=still_connected, staff_turn=turn, unlock=unlock, capture=capture)
 
         return accept
 
     def create(self, profile: str, session_id: str, manager: str, *,
                expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
                still_connected: _LiveConnection | None = None,
-               staff_turn: _StaffTurn | None = None, unlock: UnlockCall | None = None) -> bool:
+               staff_turn: _StaffTurn | None = None, unlock: UnlockCall | None = None, capture=None) -> bool:
         if unlock and not staff_turn:
             return False
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
@@ -226,7 +230,37 @@ class VaultRequests:
             self._pending[key] = req
             if staff_turn:
                 self._observed[profile] = staff_turn.scope, epoch
+                if capture is not None:
+                    capture(req)
             return True
+
+    def wait_for_result(self, req, reference, active):
+        from ..vault_devices import VaultDevices
+        from .vault_wait import start_wait
+
+        store = self._service.store
+        devices = VaultDevices(store.path.parent)
+
+        def read():
+            if not active() or not req.live():
+                return False
+            # 대기 중 직원 설치 파일과 DB를 반복해서 열지 않는다. 결정 원본은 아래에서 대조한다.
+            if not req.settled.is_set():
+                return None
+            if devices.revision != req.registry:
+                return False
+            with store.txn():
+                if not self._running(req.delivery, req.profile, req.topic_session[0]) or not self._current(req):
+                    return False
+                row = store.one("SELECT decision,state FROM vault_audit WHERE id=? AND profile=? AND action=?",
+                                (req.id, req.profile, req.action))
+            if not row or row["state"] == "running":
+                return False
+            if not active() or not req.live() or devices.revision != req.registry:
+                return False
+            return row["decision"], row["state"]
+
+        start_wait(store.path.parent, req.profile, req.session, reference, req.deadline, read)
 
     def _current(self, req):
         if req.unlock and (req.connected is None or req.connected() is not True):
@@ -421,7 +455,7 @@ class VaultRequests:
             raise
 
     def _unlock(self, req, password):
-        # 도구 호출에 응답할 공개 재개 경로가 없어 관리자 상태만 확정한다.
+        # 해제 응답과 재조회 결과가 일치해야 후속 호출에도 성공을 전달한다.
         pool = self._service.runner.pool
         outcome = vault_gateway.execute(pool, req.profile, "unlock", {"name": req.manager, "password": password},
                                         vault_guard=req.connected)

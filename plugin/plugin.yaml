@@ -8,3 +8,4 @@ provides_tools:
   - hejo_head
   - hejo_device
   - hejo_vault_request
+  - hejo_vault_wait

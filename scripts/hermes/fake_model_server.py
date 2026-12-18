@@ -11,7 +11,8 @@
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
 - 그 밖: 짧은 글 한 줄.
 
-도구 결과(`role: tool`) 다음 요청에는 마무리 글로 답한다. 요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
+금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
+요청 본문·키는 기록하지 않고 경로·각본 이름·개수만 `--log`에 쓴다.
 """
 
 from __future__ import annotations
@@ -165,12 +166,28 @@ def _plan(body: dict) -> tuple[str, dict]:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
             return plan
-    if messages and messages[-1].get("role") == "tool":
-        return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
     for manager in ("onepassword", "bitwarden"):
         if f"[[vault-{manager}]]" in text:
+            last = messages[-1]
+            if last.get("role") == "tool":
+                try:
+                    result = json.loads(last.get("content"))
+                except (TypeError, ValueError):
+                    result = None
+                if (last.get("tool_call_id") == "call_route_fixture" and isinstance(result, dict)
+                        and result.keys() == {"ok", "request"} and result["ok"] is False
+                        and isinstance(result["request"], str) and re.fullmatch("[a-f0-9]{64}", result["request"])):
+                    return "vault_wait", {"tool": ("hejo_vault_wait", {"request": result["request"]}),
+                                          "call_id": "call_wait_fixture"}
+                if (last.get("tool_call_id") == "call_wait_fixture" and isinstance(result, dict)
+                        and result.get("ok") is True and result == {"ok": True, "decision": "approved",
+                                                                    "state": "succeeded"}):
+                    return "vault_done", {"text": "HEJO_VAULT_WAIT_OK"}
+                return "vault_failed", {"text": "HEJO_VAULT_WAIT_FAILED"}
             return "vault_" + manager, {"tool": ("hejo_vault_request", {"manager": manager}),
                                         "call_id": "call_route_fixture"}
+    if messages and messages[-1].get("role") == "tool":
+        return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
     if "[[approve]]" in text:
         return "approve", {"tool": ("terminal", {"command": "rm -rf ./hejo-approval-probe"})}
     if "[[tool]]" in text:

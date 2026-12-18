@@ -1,12 +1,34 @@
-"""헤드와 같은 프로세스에서는 직접 접수하고, 직원 프로세스에서는 요청 번호만 만든다."""
+"""헤드에서는 직접 접수하고, 독립 직원은 공개 요청 번호와 일회 대기를 제공한다."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import socket
+import stat
+import sys
+import threading
+import time
 
 MANAGERS = ("onepassword", "bitwarden")
 UNLOCK = "vault.unlock"
+WAIT_SECONDS = 60
+_LIMIT = 128
+_MAX_PENDING = 128
+_FAILED = '{"ok":false}'
+_REFERENCE = "^[0-9a-f]{64}$"
+WAIT_SCHEMA = {
+    "name": "hejo_vault_wait",
+    "description": "같은 턴의 hejo_vault_request가 반환한 request로 최대 60초 동안 한 번 결과를 기다립니다.",
+    "parameters": {
+        "type": "object",
+        "properties": {"request": {"type": "string", "pattern": _REFERENCE}},
+        "required": ["request"],
+        "additionalProperties": False,
+    },
+}
 TOOL_SCHEMA = {
     "name": "hejo_vault_request",
     "description": "자신의 외부 비밀번호 관리자 잠금을 헤드 대화에 요청합니다. 접수는 실행을 뜻하지 않습니다.",
@@ -17,6 +39,122 @@ TOOL_SCHEMA = {
         "additionalProperties": False,
     },
 }
+
+
+def proof_ref(profile, session, seed):
+    scope = json.dumps([profile, session], separators=(",", ":")).encode()
+    return hashlib.sha256(scope + seed).hexdigest()
+
+
+class _Proofs:
+    """한 직원 도구 등록에 묶인 증명. 호출이 더 없어도 기한에 폐기한다."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.running = False
+
+    def issue(self, profile, session):
+        with self.lock:
+            if len(self.pending) >= _MAX_PENDING:
+                return _FAILED
+            deadline = time.monotonic() + WAIT_SECONDS
+            seed = secrets.token_bytes(32)
+            request = proof_ref(profile, session, seed)
+            if not self.running:
+                threading.Thread(target=self._expire, daemon=True).start()
+                self.running = True
+            self.pending[session, request] = deadline, seed
+        return json.dumps({"ok": False, "request": request}, separators=(",", ":"))
+
+    def _expire(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.running = False
+                    return
+                key = next(iter(self.pending))
+                delay = self.pending[key][0] - time.monotonic()
+                if delay <= 0:
+                    del self.pending[key]
+                    continue
+            time.sleep(delay)
+
+    def take(self, session, request):
+        with self.lock:
+            return self.pending.pop((session, request), None)
+
+
+def _remaining(deadline):
+    delay = deadline - time.monotonic()
+    if delay <= 0:
+        raise TimeoutError
+    return delay
+
+
+def _endpoint_ready(path, deadline):
+    for node, kind, mode in ((path.parent.parent, stat.S_ISDIR, None),
+                             (path.parent, stat.S_ISDIR, 0o700),
+                             (path, stat.S_ISSOCK, 0o600)):
+        try:
+            info = node.lstat()
+        except FileNotFoundError:
+            return False
+        if info.st_uid != os.geteuid() or not kind(info.st_mode):
+            raise PermissionError
+        if mode is None:
+            if info.st_mode & 0o022:
+                raise PermissionError
+            continue
+        if node == path and stat.S_IMODE(info.st_mode) != mode:
+            # bind 직후에는 서버가 아직 chmod를 마치지 않았을 수 있다.
+            time.sleep(min(0.05, _remaining(deadline)))
+            after = node.lstat()
+            if not os.path.samestat(info, after) or after.st_uid != os.geteuid() or not kind(after.st_mode):
+                raise PermissionError
+            info = after
+        if stat.S_IMODE(info.st_mode) != mode:
+            raise PermissionError
+    return True
+
+
+def _result(raw):
+    pairs = json.loads(raw.decode("utf-8"), object_pairs_hook=tuple)
+    if not isinstance(pairs, tuple) or len(pairs) != 3:
+        return _FAILED
+    result = dict(pairs)
+    decision, state = result.get("decision"), result.get("state")
+    if (decision, state) not in (("approved", "succeeded"), ("denied", "not_started"),
+                                 ("approved", "failed"), ("approved", "unknown")):
+        return _FAILED
+    ok = state == "succeeded"
+    if result.get("ok") is not ok:
+        return _FAILED
+    return json.dumps({"ok": ok, "decision": decision, "state": state}, separators=(",", ":"))
+
+
+def _wait(root, request, deadline, seed, home_profile):
+    path = root / "hejo_app" / "vw" / request[:16]
+    if len(os.fsencode(path)) >= (104 if sys.platform == "darwin" else 108):
+        return _FAILED
+    while not _endpoint_ready(path, deadline):
+        time.sleep(min(0.05, _remaining(deadline)))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(_remaining(deadline))
+        channel.connect(str(path))
+        if not home_profile():
+            return _FAILED
+        channel.settimeout(_remaining(deadline))
+        channel.sendall(seed)
+        channel.shutdown(socket.SHUT_WR)
+        raw = bytearray()
+        while len(raw) <= _LIMIT:
+            channel.settimeout(_remaining(deadline))
+            part = channel.recv(_LIMIT + 1 - len(raw))
+            if not part:
+                return _result(raw) if raw else _FAILED
+            raw.extend(part)
+    return _FAILED
 
 
 def _staff_home():
@@ -41,19 +179,46 @@ def register_staff(ctx):
         if home is None or ctx.profile_name != home.name:
             return
 
+        pid = os.getpid()
+
         def home_profile():
-            return home.name if _staff_home() == home else None
+            if _staff_home() == home and ctx.profile_name == home.name and os.getpid() == pid:
+                return home.name
+            return None
 
         params = TOOL_SCHEMA["parameters"]
         properties = dict(params["properties"], action={"type": "string", "enum": [UNLOCK]})
         schema = dict(TOOL_SCHEMA, parameters=dict(params, properties=properties), description=(
             "자신의 외부 비밀번호 관리자 잠금을 요청합니다. 잠금 해제는 action에 vault.unlock을 지정하세요. "
             "비밀번호를 입력하거나 요청하지 마세요. "
-            "request가 있으면 접수 확인 대기 중입니다. 헤드 대화에서 접수와 승인 결과를 확인하세요. "
+            "request가 있으면 같은 턴에서 그 번호로 hejo_vault_wait를 한 번 호출하세요. "
+            "ok가 true일 때만 원 업무를 이어가세요. "
             "request가 없으면 요청이 거절됐습니다."
         ))
+        proofs = _Proofs()
+
+        def wait(args, **kwargs):
+            try:
+                if (os.getpid() != pid or not isinstance(args, dict) or args.keys() != {"request"}
+                        or not isinstance(args["request"], str) or not re.fullmatch(_REFERENCE, args["request"])
+                        or not home_profile()):
+                    return _FAILED
+                request = args["request"]
+                session = kwargs.get("session_id")
+                if not isinstance(session, str):
+                    return _FAILED
+                proof = proofs.take(session, request)
+                if proof is None or time.monotonic() >= proof[0]:
+                    return _FAILED
+                result = _wait(home.parent.parent, request, *proof, home_profile)
+                return result if home_profile() and time.monotonic() < proof[0] else _FAILED
+            except Exception:
+                # 경로·통신 오류와 검증 실패는 같은 고정 응답으로 닫는다.
+                return _FAILED
+
+        ctx.register_tool(name=WAIT_SCHEMA["name"], toolset=schema["name"], schema=WAIT_SCHEMA, handler=wait)
         ctx.register_tool(name=schema["name"], toolset=schema["name"], schema=schema,
-                          handler=make_handler(ctx, home_profile, None, staff=True))
+                          handler=make_handler(ctx, home_profile, None, proofs=proofs))
     except Exception:
         # 공개 프로필 문맥을 확인할 수 없으면 직원 도구를 제공하지 않는다.
         return
@@ -66,7 +231,7 @@ def valid_arguments(args, *, staff):
             and args["manager"] in MANAGERS)
 
 
-def make_handler(ctx, home_profile, relay, *, staff=False):
+def make_handler(ctx, home_profile, relay, *, proofs=None):
     registered_pid = os.getpid()
     registered = ctx.profile_name
     origin = home_profile()
@@ -75,10 +240,10 @@ def make_handler(ctx, home_profile, relay, *, staff=False):
         try:
             # 상속된 등록 문맥으로 다른 프로세스의 런타임에 요청하지 않는다.
             if os.getpid() != registered_pid:
-                return '{"ok":false}'
+                return _FAILED
             session = kwargs.get("session_id")
-            if not valid_arguments(args, staff=staff):
-                return '{"ok":false}'
+            if not valid_arguments(args, staff=proofs is not None):
+                return _FAILED
             manager = args["manager"]
             if (isinstance(session, str) and session and session.isprintable()
                     and session == session.strip()
@@ -86,14 +251,14 @@ def make_handler(ctx, home_profile, relay, *, staff=False):
                     and registered == origin == ctx.profile_name
                     # 홈 조회 중 호출 프로필이 교체되면 접수하지 않는다.
                     and home_profile() == registered and ctx.profile_name == registered):
-                if staff:
+                if proofs is not None:
                     # 실제 접수는 HEJO가 현재 세션과 도구 시작·완료를 함께 검증한 뒤 결정한다.
-                    return json.dumps({"ok": False, "request": secrets.token_hex(32)}, separators=(",", ":"))
+                    return proofs.issue(registered, session)
                 if relay is not None and relay(registered, session, manager) is True:
                     return '{"ok":true}'
         except Exception:
             # 호출 환경이나 내부 오류를 모델에 노출하지 않는다.
-            return '{"ok":false}'
-        return '{"ok":false}'
+            return _FAILED
+        return _FAILED
 
     return handler

@@ -22,7 +22,7 @@ def main():
             state = inspect_staff(home)
             print(state)
             if state == "upgrade":
-                print("잠금 전용 도구입니다. install로 갱신하세요.", file=sys.stderr)
+                print("결과 대기 도구가 없습니다. install로 갱신하세요.", file=sys.stderr)
             elif state == "installed":
                 print("설치만 확인했습니다. HEJO에서 요청 전달을 확인하고 미반영 시 직원 게이트웨이를 재시작하세요.",
                       file=sys.stderr)

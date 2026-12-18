@@ -85,7 +85,7 @@ _FALLBACK_PLUGIN_TOOLSETS = ("hejo_studio", "hejo_devroom", "hejo_finance")
 
 
 def plugin_toolsets(manifest: Path | None = None) -> frozenset[str]:
-    """`plugin.yaml`의 `provides_tools` 목록(툴셋 이름 = 도구 이름). PyYAML 없이 목록 줄만 읽는다."""
+    """매니페스트에서 툴셋을 읽는다. 결과 대기는 요청과 같은 툴셋이다."""
     manifest = manifest or Path(__file__).resolve().parent.parent / "plugin.yaml"
     try:
         lines = manifest.read_text(encoding="utf-8").splitlines()
@@ -103,7 +103,7 @@ def plugin_toolsets(manifest: Path | None = None) -> frozenset[str]:
         if inside and item.startswith("- "):
             name = item[2:].strip().strip("\"'")
             if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
-                names.append(name)
+                names.append("hejo_vault_request" if name == "hejo_vault_wait" else name)
     return frozenset(names or _FALLBACK_PLUGIN_TOOLSETS)
 
 

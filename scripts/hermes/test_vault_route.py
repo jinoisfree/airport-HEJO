@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
 import compat_vault_route as route
+import fake_model_server
+
+TOOLS = ["hejo_vault_request", "hejo_vault_wait"]
+SUCCESS = {"ok": True, "decision": "approved", "state": "succeeded"}
 
 
 def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture",
@@ -44,8 +49,8 @@ def stream(session, manager, *, events_session=None, result='{"ok":false}', call
             pair.append(dict(params, session_id=replay_session))
         frames.append(dict(id=10003, result=dict(events=pair)))
     if toolsets is None:
-        toolsets = [dict(name="hejo_vault_request", enabled=True, tools=["hejo_vault_request"],
-                         description="private-description", tool_count=1)]
+        toolsets = [dict(name="hejo_vault_request", enabled=True, tools=TOOLS,
+                         description="private-description", tool_count=2)]
     frames.insert(1, dict(id=10004, result=dict(toolsets=toolsets)))
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
@@ -59,10 +64,15 @@ def staff_stream(session, manager, request, *, replay=None):
     frames[3]["result"].update(admission_id="private-admission", execution_generation=None)
     frames.insert(2, dict(method="event", params=dict(type="message.start", session_id=session, payload={})))
     frames[5]["params"]["payload"]["args"] = dict(manager=manager)
-    for seq, index in enumerate((2, 3, 5, 6), 3):
+    wait = dict(name="hejo_vault_wait", tool_id="call_wait_fixture", args=dict(request=request))
+    frames[6]["params"]["payload"]["text"] = "HEJO_VAULT_WAIT_OK"
+    frames[6:6] = [dict(method="event", params=dict(session_id=session, type=kind, payload=payload))
+                   for kind, payload in (("tool.start", wait), ("tool.complete", dict(wait, is_error=False,
+                                                                                     result=json.dumps(SUCCESS))))]
+    for seq, index in enumerate((2, 3, 5, 6, 7, 8), 3):
         frames[index]["params"].update(seq=seq, replay_epoch="private-epoch", execution_generation=1,
                                        admission_id="private-admission")
-    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (3, 5)]
+    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (3, 5, 6, 7)]
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -131,7 +141,25 @@ class VaultRouteTests(unittest.TestCase):
                     route._context(directory)
         self.assertEqual(self.output.getvalue(), "")
 
-    def test_current_turn_staff_intent_and_replay(self):
+    def test_fake_model_uses_original_request_and_reports_only_a_verified_result(self):
+        messages = [{"role": "user", "content": "[[vault-onepassword]]"}]
+        body = {"messages": messages}
+        request = fake_model_server._plan(body)[1]
+        self.assertEqual(request["tool"], ("hejo_vault_request", {"manager": "onepassword"}))
+        ref = "a" * 64
+        messages.append(dict(role="tool", tool_call_id=request["call_id"],
+                             content=json.dumps({"ok": False, "request": ref})))
+        wait = fake_model_server._plan(body)[1]
+        self.assertEqual(wait["tool"], ("hejo_vault_wait", {"request": ref}))
+        self.assertNotEqual(wait["call_id"], request["call_id"])
+        messages.append(dict(role="tool", tool_call_id=wait["call_id"], content=json.dumps(SUCCESS)))
+        self.assertEqual(fake_model_server._plan(body)[1], {"text": "HEJO_VAULT_WAIT_OK"})
+        for invalid in (dict(SUCCESS, ok=1), dict(SUCCESS, extra=ref), {"ok": False, "request": ref}):
+            messages[-1]["content"] = json.dumps(invalid)
+            self.assertEqual(fake_model_server._plan(body)[1], {"text": "HEJO_VAULT_WAIT_FAILED"})
+
+    @patch("hejo_app.head.vault_wait.serve_wait", return_value=True)
+    def test_current_turn_staff_intent_and_replay(self, serve):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder) / "route"
             directory.mkdir()
@@ -149,8 +177,14 @@ class VaultRouteTests(unittest.TestCase):
 
                 for ws in sockets.values():
                     ws.send.side_effect = observe
+                    frames = list(ws.recv.side_effect)
+                    frames.insert(7, json.dumps(dict(id=10005, result={"locked": True})))
+                    ws.recv.side_effect = frames
                 with self.subTest(token=token[:1], replay=replay, flags=flags):
+                    serve.reset_mock()
                     self.assertEqual(route.probe_route(sockets, "canary", Path(folder) / "profiles"), expected)
+                    self.assertEqual([call.args[1:4] for call in serve.call_args_list],
+                                     [("alpha", "first", "a" * 64), ("beta", "second", token)])
                     self.assertNotIn(token, self.output.getvalue())
                     self.assertNotIn("private-", self.output.getvalue())
 
@@ -158,13 +192,51 @@ class VaultRouteTests(unittest.TestCase):
         for index, field, value in ((2, "admission_id", "old"), (3, "execution_generation", True),
                                     (5, "seq", 4), (5, "replay_epoch", "old"),
                                     (5, "admission_id", None), (6, "execution_generation", 2),
-                                    (5, "payload", {})):
+                                    (5, "payload", {}), (6, "admission_id", "old"), (7, "seq", 6),
+                                    (7, "execution_generation", True), (8, "execution_generation", 2),
+                                    (8, "payload", {"text": "HEJO_VAULT_WAIT_FAILED"})):
             ws = staff_stream("first", "onepassword", "a" * 64)
             frames = [json.loads(frame) for frame in ws.recv.side_effect]
             frames[index]["params"][field] = value
             timeline = [frame["params"] for frame in frames if "params" in frame]
             with self.subTest(index=index, field=field):
                 self.assertFalse(route._binding(frames[0]["result"], frames[4]["result"], timeline, "onepassword")[0])
+
+    def test_wait_must_match_request_and_return_the_exact_success_shape(self):
+        for index, key, value in ((6, "args", {"request": "b" * 64}), (7, "tool_id", "another"),
+                                  (7, "is_error", True), (7, "result", dict(SUCCESS, ok=1)),
+                                  (7, "result", dict(SUCCESS, state="unknown")), (7, "result", "invalid")):
+            ws = staff_stream("first", "onepassword", "a" * 64)
+            frames = [json.loads(frame) for frame in ws.recv.side_effect]
+            frames[index]["params"]["payload"][key] = value
+            timeline = [frame["params"] for frame in frames if "params" in frame]
+            with self.subTest(index=index, key=key):
+                self.assertFalse(route._binding(frames[0]["result"], frames[4]["result"], timeline, "onepassword")[0])
+
+    @patch("hejo_app.head.vault_wait.serve_wait", return_value=False)
+    def test_model_success_cannot_replace_a_failed_socket_delivery(self, serve):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "route"
+            directory.mkdir()
+            ws = staff_stream("first", "onepassword", "a" * 64)
+            frames = list(ws.recv.side_effect)
+            frames.insert(6, frames.pop(4))  # 접수 응답이 대기 시작보다 늦다.
+            frames.insert(7, json.dumps(dict(id=10005, result={"locked": True})))
+            ws.recv.side_effect = frames
+            with self.assertRaisesRegex(ValueError, "금고 대기 응답"):
+                route._turn(ws, "onepassword", (), profile="alpha", directory=directory)
+            serve.assert_called_once()
+
+    @patch("hejo_app.head.vault_wait.serve_wait")
+    def test_failed_manager_never_sends_success(self, serve):
+        with tempfile.TemporaryDirectory() as folder:
+            ws = staff_stream("first", "onepassword", "a" * 64)
+            frames = list(ws.recv.side_effect)
+            frames.insert(7, json.dumps(dict(id=10005, result={"locked": False})))
+            ws.recv.side_effect = frames
+            with self.assertRaisesRegex(ValueError, "관리자 잠금 실패"):
+                route._turn(ws, "onepassword", (), profile="alpha", directory=Path(folder))
+            serve.assert_not_called()
 
     def test_detached_acceptance_fails_compatibility(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -194,9 +266,10 @@ class VaultRouteTests(unittest.TestCase):
             self.assertEqual(submit["params"]["text"], marker)
 
     def test_missing_or_disabled_request_tool_blocks_only_that_staff_prompt(self):
-        row = dict(name="hejo_vault_request", enabled=True, tools=["hejo_vault_request"])
+        row = dict(name="hejo_vault_request", enabled=True, tools=TOOLS)
         for rows in ([], [dict(row, enabled=False)], [dict(row, enabled=1)], [row, row],
-                     [dict(row, tools=["private-other"])], [dict(row, name="private-other")]):
+                     [dict(row, tools=["private-other"])], [dict(row, name="private-other")],
+                     [dict(row, tools=["hejo_vault_request"])]):
             with self.subTest(rows=rows):
                 sockets = {"alpha": stream("first", "onepassword", toolsets=rows),
                            "beta": stream("second", "bitwarden")}

@@ -134,3 +134,25 @@ def test_limits_never_evict_old_evidence(monkeypatch):
     start, call, end = _events()
     other = dict(call, seq=7, payload=dict(tool_id="unrelated", name="other"))
     assert not _collect(_turn(VaultRelay()), [start, other, call, end])
+
+
+@pytest.mark.parametrize("change", ["session_id", "execution_generation", "admission_id",
+                                     "replay_epoch", "request", "tool_id", "repeat", "none"])
+def test_wait_is_bound_to_the_live_request(change):
+    turn = _turn(VaultRelay())
+    assert _collect(turn, _events()) == ["bitwarden"]
+    ref = turn.issued_request
+    event = dict(_events()[1], seq=10, payload=dict(name="hejo_vault_wait", tool_id="second", args={"request": ref}))
+    if change in event:
+        event[change] = 4 if change == "execution_generation" else "other"
+    elif change == "request":
+        event["payload"]["args"]["request"] = "b" * 64
+    elif change == "tool_id":
+        event["payload"]["tool_id"] = "model-choice"
+    assert turn.accept(event) is None
+    if change in ("none", "repeat"):
+        assert turn.wait_request == ref and turn.waiting(ref)
+        assert turn.accept(dict(event, seq=11, type="tool.complete")) is None
+        if change == "repeat":
+            assert turn.accept(dict(event, seq=12, payload=dict(event["payload"], tool_id="third"))) is None
+    assert turn.wait_request is None and not turn.waiting(ref)

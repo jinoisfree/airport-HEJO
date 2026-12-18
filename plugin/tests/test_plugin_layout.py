@@ -46,14 +46,17 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
     from hejo_app.device_tool import TOOL_SCHEMA as DEVICE_SCHEMA
     from hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA
     from hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA
-    from hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA
+    from hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, WAIT_SCHEMA
+    from hejo_app.hire import plugin_toolsets
     from hejo_app.studio import TOOL_SCHEMA
     from hejo_app.studio.devroom import TOOL_SCHEMA as DEVROOM_SCHEMA
 
     assert data["provides_tools"] == [
         TOOL_SCHEMA["name"], DEVROOM_SCHEMA["name"], FINANCE_SCHEMA["name"],
-        HEAD_SCHEMA["name"], DEVICE_SCHEMA["name"], VAULT_SCHEMA["name"],
-    ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_device", "hejo_vault_request"]
+        HEAD_SCHEMA["name"], DEVICE_SCHEMA["name"], VAULT_SCHEMA["name"], WAIT_SCHEMA["name"],
+    ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_device",
+          "hejo_vault_request", "hejo_vault_wait"]
+    assert plugin_toolsets() == set(data["provides_tools"]) - {"hejo_vault_wait"}
     assert "provides_hooks" not in data
 
 
@@ -132,7 +135,9 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
     assert proc.returncode == 0, proc.stderr[-2000:]
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert Path(out["package_from"]).resolve() == installed.resolve()  # 복사본의 패키지를 읽었다
-    assert out["tools"] == yaml.safe_load((installed / "plugin.yaml").read_text(encoding="utf-8"))["provides_tools"]
+    # 기본 홈에서는 독립 직원에게만 필요한 대기 도구를 등록하지 않는다.
+    declared = yaml.safe_load((installed / "plugin.yaml").read_text(encoding="utf-8"))["provides_tools"]
+    assert out["tools"] + ["hejo_vault_wait"] == declared
     assert out["health"] == [200, "hejo_app"]
     assert out["create"] == 201
     assert out["templates"] == [503, "hermes_unavailable"]

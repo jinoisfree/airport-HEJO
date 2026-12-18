@@ -1,17 +1,23 @@
 """직원 프로세스는 공개 문맥에서 요청 번호만 만들고 접수 여부를 판정하지 않는다."""
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
+import tempfile
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from hejo_app.head.vault_request_tool import register_staff
+from hejo_app.head import vault_request_tool
 
 
 @pytest.fixture
@@ -77,7 +83,12 @@ def test_shared_gateway_requires_live_profile_scope(staff, isolated_home):
 def test_staff_rejects_invalid_session_or_manager(staff):
     ctx, _ = staff
     register_staff(ctx)
-    ctx.register_tool.assert_called_once()
+    wait, request = (call.kwargs for call in ctx.register_tool.call_args_list)
+    assert wait["name"] == "hejo_vault_wait"
+    assert wait["toolset"] == "hejo_vault_request"
+    assert wait["schema"]["parameters"]["required"] == ["request"]
+    assert wait["schema"]["parameters"]["additionalProperties"] is False
+    assert "hejo_vault_wait" in request["schema"]["description"]
     tool = ctx.register_tool.call_args.kwargs
     assert tool["name"] == tool["toolset"] == "hejo_vault_request"
     params = tool["schema"]["parameters"]
@@ -117,3 +128,128 @@ def test_staff_rechecks_process_profile_and_home(staff, isolated_home, monkeypat
     constants.get_process_hermes_home.return_value = isolated_home / "profiles" / "mira"
     monkeypatch.setattr(os, "getpid", Mock(return_value=os.getpid() + 1))
     assert handler(args, session_id="session") == '{"ok":false}'
+
+
+@pytest.fixture
+def channel(staff, monkeypatch):
+    ctx, constants = staff
+    # macOS 소켓 경로는 104바이트 미만이어야 한다.
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        home = root / "profiles" / "mira"
+        home.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        constants.get_default_hermes_root.return_value = root
+        constants.get_hermes_home.return_value = constants.get_process_hermes_home.return_value = home
+        register_staff(ctx)
+        wait, issue = (call.kwargs["handler"] for call in ctx.register_tool.call_args_list)
+        reference = json.loads(issue({"manager": "bitwarden"}, session_id="session"))["request"]
+        path = root / "hejo_app" / "vw" / reference[:16]
+        path.parent.mkdir(mode=0o700, parents=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(path))
+            path.chmod(0o600)
+            listener.listen()
+            listener.settimeout(2)
+            yield wait, {"request": reference}, listener, path
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (b'{"ok":true,"decision":"approved","state":"succeeded"}', True),
+    (b'{"ok":false,"decision":"denied","state":"not_started"}', True),
+    (b'{"ok":false,"decision":"approved","state":"unknown"}', True),
+    (b'{"ok":false,"decision":"approved","state":"failed"}', True),
+    (b'{"ok":true,"decision":"approved","state":"failed"}', False),
+    (b'{"ok":1,"decision":"approved","state":"succeeded"}', False),
+    (b'{"ok":true,"decision":"approved","state":"succeeded","extra":1}', False),
+    (b'{"ok":false,"ok":true,"decision":"approved","state":"succeeded"}', False),
+    (b'{"ok":true,"decision":"approved","state":"succeeded"}'.ljust(129), False),
+    (b'', False),
+])
+def test_wait_sends_one_proof_and_limits_the_reply(channel, raw, expected):
+    wait, args, listener, _ = channel
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(wait, args, session_id="session")
+        with listener.accept()[0] as peer:
+            peer.settimeout(2)
+            with peer.makefile("rb") as reader:
+                seed = reader.read(33)
+            assert len(seed) == 32
+            assert hashlib.sha256(b'["mira","session"]' + seed).hexdigest() == args["request"]
+            peer.sendall(raw)
+        assert json.loads(future.result(timeout=2)) == (json.loads(raw) if expected else {"ok": False})
+    assert wait(args, session_id="session") == '{"ok":false}'
+
+
+def test_wait_keeps_proof_for_original_registration_only(channel, staff, monkeypatch):
+    wait, args, listener, path = channel
+    ctx, constants = staff
+    for invalid in (None, {}, {"request": []}, dict(args, extra=1), {"request": "b" * 64}):
+        assert wait(invalid, session_id="session") == '{"ok":false}'
+    assert wait(args, session_id="another") == '{"ok":false}'
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getpid", Mock(return_value=os.getpid() + 1))
+        assert wait(args, session_id="session") == '{"ok":false}'
+    with monkeypatch.context() as patch:
+        patch.setattr(constants.get_hermes_home, "return_value", path.parent)
+        assert wait(args, session_id="session") == '{"ok":false}'
+    ctx.profile_name = "atlas"
+    assert wait(args, session_id="session") == '{"ok":false}'
+    ctx.profile_name = "mira"
+    register_staff(ctx)
+    new_wait = ctx.register_tool.call_args_list[-2].kwargs["handler"]
+    assert new_wait(args, session_id="session") == '{"ok":false}'
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(wait, args, session_id="session")
+        with listener.accept()[0] as peer:
+            assert wait(args, session_id="session") == '{"ok":false}'
+            peer.recv(32)
+            peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
+        assert json.loads(future.result(timeout=2))["ok"] is True
+
+
+@pytest.mark.parametrize("node", ["app", "directory", "socket", "link"])
+def test_wait_rejects_unsafe_socket_before_connect(channel, node):
+    wait, args, listener, path = channel
+    if node == "link":
+        path.symlink_to(path.rename(path.with_name("other")))
+    else:
+        {"app": path.parent.parent, "directory": path.parent, "socket": path}[node].chmod(0o770)
+    assert wait(args, session_id="session") == '{"ok":false}'
+    listener.setblocking(False)
+    with pytest.raises(BlockingIOError):
+        listener.accept()
+
+
+def test_wait_discards_reply_after_profile_change(channel, staff):
+    wait, args, listener, _ = channel
+    ctx, _ = staff
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(wait, args, session_id="session")
+        with listener.accept()[0] as peer:
+            peer.settimeout(2)
+            assert peer.recv(32)
+            ctx.profile_name = "atlas"
+            peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
+        assert future.result(timeout=2) == '{"ok":false}'
+
+
+def test_staff_caps_pending_requests(staff):
+    ctx, _ = staff
+    register_staff(ctx)
+    issue = ctx.register_tool.call_args.kwargs["handler"]
+    for _ in range(128):
+        assert "request" in json.loads(issue({"manager": "bitwarden"}, session_id="session"))
+    assert issue({"manager": "bitwarden"}, session_id="session") == '{"ok":false}'
+
+
+def test_wait_uses_request_deadline(staff, monkeypatch):
+    ctx, _ = staff
+    monkeypatch.setattr(vault_request_tool, "WAIT_SECONDS", 0.02)
+    register_staff(ctx)
+    wait, issue = (call.kwargs["handler"] for call in ctx.register_tool.call_args_list)
+    args = json.loads(issue({"manager": "bitwarden"}, session_id="session"))
+    time.sleep(0.04)
+    monkeypatch.setattr(vault_request_tool, "_wait", Mock())
+    assert wait({"request": args["request"]}, session_id="session") == '{"ok":false}'
+    vault_request_tool._wait.assert_not_called()

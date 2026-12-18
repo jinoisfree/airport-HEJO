@@ -143,13 +143,19 @@ async def test_upgrade_reports_installation_only(team):
         await sync.reconcile()
         tool = team.homes["nova"] / "plugins/hejo_app/vault_request_tool.py"
         current = tool.read_bytes()
+        manifest = tool.with_name("plugin.yaml")
+        declaration = manifest.read_bytes()
         tool.write_bytes(subprocess.check_output(
             ["git", "show", "4e367bff96e34466061926c7143d6234b8d24227:plugin/hejo_app/head/vault_request_tool.py"],
             cwd=Path(__file__).resolve().parents[2]))
         assert not sync.allowed("nova")
         assert sync.status() == {"nova": "blocked"}
         await sync.reconcile()
+        assert sync.status() == {"nova": "blocked"}
+        manifest.write_bytes(declaration.replace(b"  - hejo_vault_wait\n", b""))
+        await sync.reconcile()
         assert tool.read_bytes() == current
+        assert manifest.read_bytes() == declaration
         assert sync.status() == {"nova": "installed"}
         assert team.writes == ["nova"]
 

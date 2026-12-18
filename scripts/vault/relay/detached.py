@@ -29,7 +29,7 @@ def main():
         sys.path.insert(0, str(root / "plugin/hejo_app/head"))
         from vault_request_tool import register_staff
         register_staff(ctx)
-        assert list(handlers) == ["hejo_vault_request"]
+        assert list(handlers) == ["hejo_vault_wait", "hejo_vault_request"]
         assert "hejo_app" not in sys.modules
     else:
         sys.path.insert(0, str(root))

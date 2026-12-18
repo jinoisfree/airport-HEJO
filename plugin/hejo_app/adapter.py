@@ -211,6 +211,8 @@ class GatewayRunner:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         disconnected = threading.Event()
+        finished = threading.Event()
+        receipts = {}
 
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
             if params.get("type") == "_disconnected":
@@ -262,8 +264,21 @@ class GatewayRunner:
                                         and state.vault_cursor and state.replay_epoch == epoch
                                         and (expected is None or (state.subscribed and state.generation == expected)))
 
-                            staff(manager, live)
+                            def capture(req, reference=turn.issued_request):
+                                receipts[reference] = req
+
+                            staff(manager, live, capture=capture)
+                        ref = turn.wait_request
+                        if ref and ref in receipts:
+                            def active(original=turn, reference=ref, source=state):
+                                return (not finished.is_set() and not disconnected.is_set()
+                                        and original.waiting(reference) and source.subscribed
+                                        and source.effective_id == stored and source.replay_epoch == epoch
+                                        and source.vault_cursor and source.generation == original.generation)
+
+                            self.vault_requests.wait_for_result(receipts.pop(ref), ref, active)
                     except Exception:
+                        finished.set()
                         turn = None
                 if params.get("type") == "_disconnected":
                     if token is not None:
@@ -296,6 +311,7 @@ class GatewayRunner:
                     if event["type"] == "completed":
                         return
         finally:
+            finished.set()
             if token is not None:
                 self.studio.unbind(token)
             try:

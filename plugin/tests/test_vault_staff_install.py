@@ -40,15 +40,17 @@ def test_minimal_public_package_round_trip(home, monkeypatch):
     assert not install_staff(home)
     target = home / "plugins/hejo_app"
     assert {p.name for p in target.iterdir()} == {"plugin.yaml", "__init__.py", "vault_request_tool.py"}
-    assert yaml.safe_load((target / "plugin.yaml").read_text())["provides_tools"] == ["hejo_vault_request"]
+    assert yaml.safe_load((target / "plugin.yaml").read_text())["provides_tools"] == [
+        "hejo_vault_request", "hejo_vault_wait"]
     spec = importlib.util.spec_from_file_location("staff_fixture", target / "__init__.py")
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     sys.modules.pop("staff_fixture.vault_request_tool")
     names = []
-    module.register(SimpleNamespace(profile_name="alpha", register_tool=lambda **kw: names.append(kw["name"])))
-    assert names == ["hejo_vault_request"]
+    module.register(SimpleNamespace(profile_name="alpha",
+                                    register_tool=lambda **kw: names.append((kw["name"], kw["toolset"]))))
+    assert sorted(names) == [("hejo_vault_request", "hejo_vault_request"), ("hejo_vault_wait", "hejo_vault_request")]
     data = json.loads(config.read_text())
     assert data == {"plugins": {"enabled": ["other", "hejo_app"]}, "toolsets": ["terminal", "hejo_vault_request"],
                     "platform_toolsets": {"cli": ["web", "hejo_vault_request"], "other": ["tools"]}}
@@ -202,8 +204,8 @@ def test_studio_keeps_registration_and_restores_originals(home, studio, monkeypa
     module.register(SimpleNamespace(profile_name="alpha", register_tool=lambda **kw: names.append(kw["name"]),
                                     register_skill=lambda *args, **kwargs: None))
     sys.modules.pop("studio_fixture.vault_request_tool")
-    assert names == ["hejo_studio", "hejo_vault_request"]
-    assert yaml.safe_load((studio / "plugin.yaml").read_text())["provides_tools"] == names
+    assert sorted(names) == ["hejo_studio", "hejo_vault_request", "hejo_vault_wait"]
+    assert yaml.safe_load((studio / "plugin.yaml").read_text())["provides_tools"] == sorted(names)
     assert json.loads((home / "config.yaml").read_text())["platform_toolsets"]["cli"] == ["web", "hejo_vault_request"]
     assert uninstall_staff(home)
     assert inspect_staff(home) == "ready"
@@ -297,24 +299,30 @@ def test_full_install_rejects_linked_package(home, current):
     assert not (current / ".vault-staff-v1").exists()
 
 
+@pytest.fixture(params=["4e367bff96e34466061926c7143d6234b8d24227", "eaab7362098acd0e6674ea782113bf98bbd69e19"])
+def old_commit(request):
+    return request.param
+
+
 @pytest.fixture(params=["minimal", "studio", "current"])
-def lock_only(home, request):
+def old_install(home, request, old_commit):
     target = home / "plugins/hejo_app"
     if request.param != "minimal":
         request.getfixturevalue(request.param)
     install_staff(home)
-    commit = "4e367bff96e34466061926c7143d6234b8d24227"
+    manifest = target / "plugin.yaml"
+    manifest.write_bytes(manifest.read_bytes().replace(b"  - hejo_vault_wait\n", b""))
     if request.param == "current":
-        (target / ".installed-commit").write_text(commit + "\n")
+        (target / ".installed-commit").write_text(old_commit + "\n")
         target = target / "hejo_app/head"
     tool = target / "vault_request_tool.py"
     tool.write_bytes(subprocess.check_output(
-        ["git", "show", f"{commit}:plugin/hejo_app/head/vault_request_tool.py"],
+        ["git", "show", f"{old_commit}:plugin/hejo_app/head/vault_request_tool.py"],
         cwd=Path(__file__).resolve().parents[2]))
     return tool
 
 
-def test_upgrade_preserves_installation_and_ownership(home, lock_only):
+def test_upgrade_preserves_installation_and_ownership(home, old_install):
     before = _snapshot(home)
     assert inspect_staff(home) == "upgrade"
     assert _snapshot(home) == before
@@ -322,14 +330,18 @@ def test_upgrade_preserves_installation_and_ownership(home, lock_only):
     assert inspect_staff(home) == "installed"
     assert not install_staff(home)
     current = Path(__file__).resolve().parents[1] / "hejo_app/head/vault_request_tool.py"
-    before[lock_only.relative_to(home)] = current.read_bytes(), before[lock_only.relative_to(home)][1]
+    before[old_install.relative_to(home)] = current.read_bytes(), before[old_install.relative_to(home)][1]
+    manifest = Path("plugins/hejo_app/plugin.yaml")
+    content, mode = before[manifest]
+    before[manifest] = content.replace(
+        b"  - hejo_vault_request\n", b"  - hejo_vault_request\n  - hejo_vault_wait\n"), mode
     assert _snapshot(home) == before
     assert uninstall_staff(home)
     assert inspect_staff(home) == "ready"
 
 
-def test_upgrade_rejects_edited_original(home, lock_only):
-    lock_only.write_bytes(lock_only.read_bytes() + b"\n")
+def test_upgrade_rejects_edited_original(home, old_install):
+    old_install.write_bytes(old_install.read_bytes() + b"\n")
     before = _snapshot(home)
     for action in (inspect_staff, install_staff, uninstall_staff):
         with pytest.raises(StaffInstallError):
@@ -337,26 +349,46 @@ def test_upgrade_rejects_edited_original(home, lock_only):
     assert _snapshot(home) == before
 
 
-def test_remove_without_upgrade_preserves_bundled_tool(home, lock_only):
-    original = lock_only.read_bytes()
+def test_upgrade_restores_tool_on_manifest_write_failure(home, old_install, monkeypatch):
+    import os
+
+    before = _snapshot(home)
+    replace = os.replace
+    observed = []
+
+    def fail_manifest(src, dest):
+        if dest == home / "plugins/hejo_app/plugin.yaml":
+            observed.append(old_install.read_bytes())
+            raise OSError
+        replace(src, dest)
+
+    monkeypatch.setattr(os, "replace", fail_manifest)
+    with pytest.raises(StaffInstallError):
+        install_staff(home)
+    assert observed == [(Path(__file__).resolve().parents[1] / "hejo_app/head/vault_request_tool.py").read_bytes()]
+    assert _snapshot(home) == before
+
+
+def test_remove_without_upgrade_preserves_bundled_tool(home, old_install):
+    original = old_install.read_bytes()
     assert uninstall_staff(home)
     assert not uninstall_staff(home)
-    if lock_only.parent.name == "head":
-        assert lock_only.read_bytes() == original
+    if old_install.parent.name == "head":
+        assert old_install.read_bytes() == original
     else:
-        assert not lock_only.exists()
+        assert not old_install.exists()
     data = json.loads((home / "config.yaml").read_text())
     assert data["plugins"]["enabled"][0] == "other"
     assert "hejo_vault_request" not in data["platform_toolsets"]["cli"]
 
 
-def test_upgrade_restores_old_tool_if_verification_fails(home, lock_only, monkeypatch):
+def test_upgrade_restores_old_tool_if_verification_fails(home, old_install, monkeypatch):
     before = _snapshot(home)
     api = sys.modules["hermes_cli.config"]
     read = api.read_user_config_raw
 
     def interrupted(path):
-        if lock_only.read_bytes() != before[lock_only.relative_to(home)][0]:
+        if old_install.read_bytes() != before[old_install.relative_to(home)][0]:
             raise OSError
         return read(path)
 
