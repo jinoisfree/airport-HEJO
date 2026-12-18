@@ -127,14 +127,14 @@ import Testing
         #expect(!restarted.authorize(item("2", delivery: "other", op: "write", payload: payload), decision: .once))
     }
 
-    @Test(arguments: ["observe", "click", "type"])
-    func screenAlwaysNeedsSingleUse(op: String) {
+    @Test(arguments: ["observe", "click", "type"], ["desktop", "isolated"])
+    func screenAlwaysNeedsSingleUse(op: String, location: String) {
         let access = policy()
         var payload = ["app": "com.example"]
         if op != "observe" { payload["element"] = "field" }
         if op == "type" { payload["text"] = "sample" }
         for decision in DeviceDecision.allCases {
-            let request = item(decision.rawValue, op: op, payload: payload, location: "desktop")
+            let request = item(decision.rawValue, op: op, payload: payload, location: location)
             #expect(!access.allows(request))
             #expect(access.authorize(request, decision: decision) == (decision == .once))
         }

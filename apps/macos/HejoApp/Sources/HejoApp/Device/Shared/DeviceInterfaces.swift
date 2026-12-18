@@ -26,10 +26,6 @@ protocol DeviceExecutor: Sendable {
     func execute(_ request: DeviceRequest) async throws -> String
 }
 
-protocol WorkspaceProvider {
-    var available: Bool { get }
-}
-
 protocol ResourceOwner {
     func release(_ handle: ResourceHandle) throws
 }

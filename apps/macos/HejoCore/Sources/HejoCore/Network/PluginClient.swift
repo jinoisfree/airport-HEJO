@@ -267,19 +267,23 @@ public struct PluginClient: Sendable {
             let mode: SendMode?
             let financeContext: FinanceContext?
             let deviceChannel: String?
+            let deviceVersion: Int?
+            let deviceWorkspace: String?
             enum CodingKeys: String, CodingKey {
                 case text, to, attachments, mode
                 case deviceChannel = "device_channel"
+                case deviceVersion = "device_version", deviceWorkspace = "device_workspace"
                 case clientMessageID = "client_message_id"
                 case financeContext = "finance_context"
             }
         }
+        let device = deviceServerKey.flatMap { DeviceChannel.binding(for: $0) }
         return try await core.sendJSON(
             SendResult.self, method: "POST", path: "/topics/\(pathSegment(topicID))/messages",
             body: Body(
                 text: text, to: to, clientMessageID: clientMessageID, attachments: attachments, mode: mode,
                 financeContext: financeContext,
-                deviceChannel: deviceServerKey.flatMap { DeviceChannel.current(for: $0) }))
+                deviceChannel: device?.token, deviceVersion: device?.version, deviceWorkspace: device?.workspace))
     }
 
     /// 첨부 올리기. 바이트는 base64로 본문에 담아 보낸다(16 MiB 초과는 `.attachmentTooLarge`).

@@ -1,5 +1,7 @@
 # 기기 접근 2차 결정 자료
 
+> 사전 조사 당시의 기록이다. 이후 사용자가 VM 방식을 철회했다. 현재 기준은 [전용 창 설계](integration-plan.md)와 [실기기 통합 결과](integration-report.md)다.
+
 현재 [계약](../../api-contract.md)은 그대로다. 다음 내용은 사용자 검토용 제안이다. [후보 비교](gui-candidates.md) · [위치 결정](routing-baseline.md) · [회수 시험](lifecycle-evidence.md) · [합성 측정](measurement.md)
 
 ## 사용자 결정과 후속 설계

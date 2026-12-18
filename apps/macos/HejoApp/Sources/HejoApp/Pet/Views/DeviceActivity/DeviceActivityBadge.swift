@@ -8,6 +8,7 @@ struct DeviceActivityBadge: View {
     @Local private var dim = false
 
     var body: some View {
+        let title = DeviceActivity.title(for: model.request?.location)
         HStack(spacing: 8) {
             Button {
                 switch model.state {
@@ -22,8 +23,9 @@ struct DeviceActivityBadge: View {
                         .onAppear {
                             withAnimation(.easeInOut(duration: 0.8).repeatForever()) { dim = true }
                         }
-                    Text(model.state == .pending ? "내 Mac 승인 대기" :
-                            model.state == .stopping ? "내 Mac 중단 중" : "내 Mac 사용 중")
+                    Text(model.state == .pending ? "\(title) 승인 대기" :
+                            model.state == .stopping ? "\(title) 중단 중" : "\(title) 사용 중")
+                        .lineLimit(1).minimumScaleFactor(0.85)
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -39,7 +41,8 @@ struct DeviceActivityBadge: View {
                     .padding(.horizontal, 8).frame(height: 26)
                     .background(Color(red: 0.78, green: 0.12, blue: 0.16), in: Capsule())
             }
-            .accessibilityLabel("내 Mac 작업 중단")
+            .accessibilityLabel("\(title) 작업 중단")
+            .fixedSize()
         }
         .disabled(model.state == .stopping)
         .buttonStyle(.plain)

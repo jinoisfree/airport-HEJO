@@ -3,14 +3,16 @@
 from .. import device_isolation
 
 
-def choose_location(op: str, workspace: str) -> str | None:
-    """실행 후보만 고른다. 실제 화면 접근은 앱에서 요청마다 허락을 받는다."""
+def choose_location(op: str, workspace: str, *, bound_workspace: str | None = None) -> str | None:
+    """poll 모드를 발신 당시 모드와 대조한다. 미협상 발신은 로컬 작업만 허용한다."""
     if workspace not in ("auto", "desktop", "isolated"):
+        return None
+    if bound_workspace is not None and bound_workspace != workspace:
         return None
     if op in ("command", "read", "write"):
         return None if workspace == "isolated" else "local"
-    if op not in ("observe", "click", "type"):
+    if bound_workspace is None or op not in ("observe", "click", "type"):
         return None
-    if workspace == "isolated":
-        return "isolated" if device_isolation.available() else None
-    return "desktop"
+    if workspace == "desktop":
+        return "desktop"
+    return "isolated" if device_isolation.available() else None

@@ -955,7 +955,8 @@ class Service:
         _check_attachment_counts([r["kind"] for r in rows])
         return rows
 
-    def send_message(self, topic_id: str, body: Any, *, device_channel: str | None = None) -> dict[str, Any]:
+    def send_message(self, topic_id: str, body: Any, *, device_channel: str | None = None,
+                     device_workspace: str | None = None) -> dict[str, Any]:
         topic = self._topic_row(topic_id)
         project = self._project_row(topic["project_id"])
         body = _require_object(body)
@@ -1000,7 +1001,7 @@ class Service:
         if device_channel and mode == "queue":
             for delivery in delivery_ids:
                 profile = self.store.scalar("SELECT recipient_profile FROM deliveries WHERE id = ?", (delivery,))
-                self.engine.devices.bind(delivery, topic_id, profile, device_channel)
+                self.engine.devices.bind(delivery, topic_id, profile, device_channel, device_workspace)
         self.engine.schedule_after_send(message_id, delivery_ids)  # 이벤트와 전달 실행은 응답 직후
         return response
 

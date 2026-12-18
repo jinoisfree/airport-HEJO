@@ -1,0 +1,1 @@
+"""Dedicated window integration fixtures."""

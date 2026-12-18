@@ -18,6 +18,24 @@ def test_device_context_does_not_enter_activity_events():
 
 
 @async_test
+async def test_window_binding_must_be_complete_and_versioned(hermes_home):
+    async with make_env(hermes_home) as env:
+        _, topic = await new_topic(env)
+        channel = secrets.token_hex(32)
+        for fields in [
+            dict(device_workspace="auto", device_version=2),
+            dict(device_channel=channel, device_workspace="desktop"),
+            dict(device_channel=channel, device_version=2),
+            dict(device_channel=channel, device_version=2.0, device_workspace="auto"),
+            dict(device_channel=channel, device_version=2, device_workspace="unsupported"),
+        ]:
+            response = await env.post(f"/topics/{topic}/messages", dict(text="test", to=["mira"], **fields))
+            assert response.status_code == 400
+            assert channel not in response.text
+        assert not env.fake.calls_of("run_turn")
+
+
+@async_test
 async def test_replay_cannot_rebind_and_interrupt_rejects_late_result(hermes_home, finance_tools):
     async with make_env(hermes_home) as env:
         handler = finance_tools.context("mira").tools["hejo_device"]["handler"]

@@ -229,11 +229,19 @@ async def send_message(request: Request) -> Response:
     from .device import valid_channel
     body = await _body(request)
     channel = None
+    workspace = None
+    if isinstance(body, dict) and ("device_version" in body or "device_workspace" in body):
+        version = body.pop("device_version", None)
+        workspace = body.pop("device_workspace", None)
+        if (type(version) is not int or version != 2 or "device_channel" not in body
+                or workspace not in ("auto", "isolated", "desktop")):
+            raise errors.invalid_request("기기 요청을 확인하세요.", "device_workspace")
     if isinstance(body, dict) and "device_channel" in body:
         channel = body.pop("device_channel")
         if not valid_channel(channel):
             raise errors.invalid_request("기기 요청을 확인하세요.", "device_channel")
-    return _ok(_svc().send_message(_p(request, "topic_id"), body, device_channel=channel), 201)
+    return _ok(_svc().send_message(_p(request, "topic_id"), body, device_channel=channel,
+                                   device_workspace=workspace), 201)
 
 
 @router.post("/device", include_in_schema=False)
@@ -242,7 +250,7 @@ async def device_exchange(request: Request) -> Response:
         raise errors.invalid_request("기기 요청을 확인하세요.", "request")
     body = await _body(request)
     try:
-        return _ok(runtime.get_runtime().engine.devices.exchange(body))
+        return _ok(await asyncio.to_thread(runtime.get_runtime().engine.devices.exchange, body))
     except ValueError as exc:
         raise errors.invalid_request("기기 요청을 확인하세요.", str(exc)) from None
 

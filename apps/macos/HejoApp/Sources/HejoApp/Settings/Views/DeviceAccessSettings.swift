@@ -12,7 +12,7 @@ struct DeviceAccessSettings: View {
                 get: { enabled },
                 set: { device.setEnabled($0, profile: profile) }))
                 .toggleStyle(.switch).disabled(!device.connected)
-            Text("이 직원이 내 Mac에서 파일을 읽고 쓰거나 명령과 화면 조작을 요청할 수 있어요. 위 승인 모드와 별도로 허락을 받고, 끄면 이 직원의 허락이 사라져요.")
+            Text("이 직원이 서버 전용 창이나 내 Mac의 파일·명령·화면 조작을 요청할 수 있어요. 위 승인 모드와 별도로 허락을 받고, 끄면 이 직원의 허락이 사라져요.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
@@ -34,9 +34,12 @@ struct DeviceAccessSettings: View {
         }
         Picker("작업 공간", selection: Binding(get: { device.workspace }, set: { device.setWorkspace($0) })) {
             Text("자동").tag("auto")
-            Text("격리 공간 · 미지원").tag("isolated").disabled(true)
+            Text("서버 전용 창만").tag("isolated")
             Text("내 데스크톱").tag("desktop")
         }
+        Text("자동과 전용 창은 서버의 같은 로그인 세션에서 등록된 웹 작업만 열어요. 지원되지 않으면 화면 작업을 거절해요. 실제 화면을 쓰려면 내 데스크톱을 선택한 뒤 새로 보내고 매번 승인하세요.")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         HStack {
             Button("작업 폴더 선택…", action: chooseFolder)
             Text(device.folder?.path ?? "선택 안 함").lineLimit(1).truncationMode(.middle)

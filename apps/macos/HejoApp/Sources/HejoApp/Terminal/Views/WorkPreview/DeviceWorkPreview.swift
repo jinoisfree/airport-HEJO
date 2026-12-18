@@ -33,7 +33,7 @@ struct DeviceWorkPreview: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(collapsed ? "작업 펼치기" : "작업 접기")
-                    Text(preview.request.location == "desktop" ? "실제 화면" : "이 기기")
+                    Text(DeviceActivity.title(for: preview.request.location))
                         .font(.headline)
                     Text(preview.request.profile).lineLimit(1)
                     Spacer(minLength: 0)
@@ -44,6 +44,11 @@ struct DeviceWorkPreview: View {
                     .fixedSize()
                 }
                 if !collapsed {
+                    if preview.request.location == "isolated" {
+                        Text("서버와 같은 로그인 세션").font(.caption)
+                        DeviceWindowPreview(activity: activity, requestID: preview.request.id)
+                            .id(preview.request.id)
+                    }
                     Text(operation(preview.request.op)).font(.subheadline.bold())
                     if !preview.text.isEmpty {
                         Text(verbatim: preview.text).font(.mono(12))

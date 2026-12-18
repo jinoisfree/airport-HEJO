@@ -1,4 +1,4 @@
-"""R1 현행 후보 선택. 독립 환경의 지원 여부만 대역으로 바꾼다."""
+"""발신과 poll 모드가 일치하고 서버가 전용 창을 지원할 때의 실행 후보."""
 
 import pytest
 
@@ -12,15 +12,15 @@ from hejo_app.device_scheduling import choose_location
         ("command", "local", "local", None),
         ("read", "local", "local", None),
         ("write", "local", "local", None),
-        ("observe", "desktop", "desktop", "isolated"),
-        ("click", "desktop", "desktop", "isolated"),
-        ("type", "desktop", "desktop", "isolated"),
+        ("observe", "isolated", "desktop", "isolated"),
+        ("click", "isolated", "desktop", "isolated"),
+        ("type", "isolated", "desktop", "isolated"),
         ("chat", None, None, None),
     ],
 )
 def test_current_routing_when_isolation_available(monkeypatch, op, auto, desktop, isolated):
     monkeypatch.setattr(device_isolation, "available", lambda: True)
-    assert choose_location(op, "auto") == auto
-    assert choose_location(op, "desktop") == desktop
-    assert choose_location(op, "isolated") == isolated
-    assert choose_location(op, "unknown") is None
+    assert choose_location(op, "auto", bound_workspace="auto") == auto
+    assert choose_location(op, "desktop", bound_workspace="desktop") == desktop
+    assert choose_location(op, "isolated", bound_workspace="isolated") == isolated
+    assert choose_location(op, "unknown", bound_workspace="unknown") is None
