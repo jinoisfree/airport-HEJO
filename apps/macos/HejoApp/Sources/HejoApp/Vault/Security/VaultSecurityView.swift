@@ -46,7 +46,15 @@ enum VaultManager: String, CaseIterable {
 
     var accountGuidance: String {
         let command = self == .onepassword ? "op whoami" : "bw status"
-        return "계정 인증 미확인 · 서버 소유자는 이 직원의 전용 환경에서 check_manager.py로 \(command) 결과를 확인하세요. \(title) 공식 화면에서 직접 인증한 뒤 같은 검사를 반복하세요. 아래 버튼은 이전 목록을 지우고 Hermes의 잠금 상태만 확인합니다."
+        return "계정 인증 미확인 · 진단 도구는 \(command) 상태만 읽습니다. 필요하면 소유자가 \(title) 공식 화면에서 직접 인증한 뒤 같은 명령으로 다시 확인하세요."
+    }
+
+    func ownerCheck(profile: String) -> (environment: String, command: String)? {
+        guard profile.utf8.allSatisfy({ $0 < 128 }),
+              profile.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_-]{0,63}/) != nil else { return nil }
+        let variable = self == .onepassword ? "OP_CONFIG_DIR" : "BITWARDENCLI_APPDATA_DIR"
+        return ("HERMES_HOME 끝 경로는 profiles/\(profile), \(variable)은 $HERMES_HOME/\(rawValue)여야 합니다.",
+                "python3 -I scripts/vault/managers/check_manager.py \(profile) \(rawValue)")
     }
 
     func unlockWarning(profile: String) -> String {
@@ -357,8 +365,26 @@ private struct SecurityPanel: View {
             Text(state.busy ? "확인 중" : manager.diagnostics(in: state.sources))
                 .foregroundStyle(.secondary)
             if !state.busy {
+                if model.profile == profile {
+                    DisclosureGroup("서버 소유자 진단 · \(manager.title) · 계정 인증 미확인") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let check = manager.ownerCheck(profile: profile) {
+                                Text("직원 동의를 받은 뒤 서버의 직원 전용 환경에서 설정을 대조하세요. \(check.environment)")
+                                Text("HEJO 저장소 최상위 폴더에서 실행하세요. 앱은 이 명령을 실행하지 않습니다.")
+                                Text(verbatim: check.command).font(.body.monospaced()).textSelection(.enabled)
+                                Text(manager.accountGuidance)
+                                Text("마지막 결과만 확인하세요. 종료 코드 0도 로그인 성공을 보장하지 않습니다. 계정 정보와 진단 출력을 HEJO에 입력하지 마세요.")
+                            } else {
+                                Text("직원 이름을 진단 도구에서 사용할 수 없습니다. 서버의 등록 이름을 확인하세요.")
+                            }
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                    }
+                }
                 if source?.installed == true {
-                    Text(manager.accountGuidance).fixedSize(horizontal: false, vertical: true)
+                    Text("다시 확인하면 이전 목록을 지우고 Hermes 잠금 상태만 읽습니다. 목록은 별도 동의 후 조회하세요.")
+                        .foregroundStyle(.secondary)
                     Button("\(manager.title) 인증 후 잠금 상태 확인") {
                         request = Task { await state.run(model, profile: profile, recheck: manager) }
                     }

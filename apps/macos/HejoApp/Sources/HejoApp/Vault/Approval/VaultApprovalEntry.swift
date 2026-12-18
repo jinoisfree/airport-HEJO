@@ -74,7 +74,9 @@ private struct VaultApprovalPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("직원 금고 직접 관리").font(.headline)
-                Text("별도 환경에서 보낸 요청은 확인할 수 없습니다. 요청 없이 직원의 보안 화면을 열어도 잠금이나 결제가 승인되지 않습니다.")
+                Text("직원 게이트웨이가 HEJO와 별도로 실행되면 잠금 요청이 여기에 도착하지 않습니다.")
+                Text("직접 잠그려면 직원을 선택하고 보안 화면에서 해당 관리자의 ‘잠그기’를 확인하세요. 화면을 열어도 잠금이나 결제가 실행되지 않습니다.")
+                    .foregroundStyle(.secondary)
                 if !state.employees.isEmpty {
                     Menu("직원 선택 후 보안 화면 열기") {
                         ForEach(state.employees) { employee in

@@ -68,6 +68,28 @@ class VaultCompatTests(unittest.TestCase):
         run.assert_called_once()
 
     @patch("check_manager.subprocess.run")
+    def test_named_peer_alias_and_parent_traversal_are_not_employee_paths(self, run):
+        directory = self.manager_environment("bitwarden")
+        peer = directory.parent.parent / "nova"
+        peer.symlink_to(directory.parent, target_is_directory=True)
+        for home, config in ((peer, directory), (directory.parent, peer / "bitwarden"),
+                             (directory.parent, directory / ".." / "bitwarden")):
+            os.environ.update(HERMES_HOME=str(home), BITWARDENCLI_APPDATA_DIR=str(config))
+            self.assertEqual(check_manager.check("atlas", "bitwarden"), "invalid_selection")
+        run.assert_not_called()
+
+    @patch("check_manager.subprocess.run")
+    def test_error_with_previous_identity_is_not_success(self, run):
+        for manager, payload in (
+            ("onepassword", dict(type="USER", account_uuid="a" * 26, user_uuid="b" * 26)),
+            ("bitwarden", dict(status="unlocked", userId="sample")),
+        ):
+            self.manager_environment(manager)
+            payload["error"] = "expired"
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(payload).encode(), b"")
+            self.assertEqual(check_manager.check("atlas", manager), "unknown")
+
+    @patch("check_manager.subprocess.run")
     def test_only_selected_employee_environment(self, run):
         directory = self.manager_environment("bitwarden")
         self.assertEqual(check_manager.check("nova", "bitwarden"), "invalid_selection")

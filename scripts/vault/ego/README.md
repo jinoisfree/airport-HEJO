@@ -1,5 +1,13 @@
 # Ego Lite 격리 조사
 
+## Hermes 미리보기 지원 범위
+
+[v1.0.7 공식 명세](https://raw.githubusercontent.com/NousResearch/hermes-agent/364f6582025d4c9c85690e1030924699f175b02d/apps/shared/src/gateway-contract.openrpc.json)를 표준 입력으로 `python3 -IB scripts/vault/ego/live/check_preview.py`에 전달하면 내장 미리보기의 요청 형식을 검사한다. 종료 0은 검토한 내장 탭용 형식과 일치한다는 뜻이다. 형식이 바뀌면 재검토가 필요하다. 어느 결과에서도 실제 입력은 활성화되지 않는다.
+
+`vault.preview.fill`은 렌더러가 내장 탭에 발급한 대상을 요구한다. Ego Lite의 CDP 대상 ID를 이 값으로 사용할 수 있다는 근거가 없다. `preview.act`의 스크립트 실행 요청은 HEJO에서 중계하지 않는다.
+
+## 기존 브라우저 조사
+
 AC04의 가상 값 시험은 실제 Ego Lite에서도 실행했다. 로컬에서 `ego-browser skill` v2.3.1과
 `ego-browser --help`, `ego-browser help nodejs`를 확인했다. 설치된 서비스에서 전용 시험 탭만 열었다.
 

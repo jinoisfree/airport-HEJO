@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import stat
 import sys
 import termios
 import time
@@ -16,11 +17,15 @@ from hejo_app.vault_devices import VaultDevices
 CHECK_SECONDS = 60
 
 
-def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
-    # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
+def require_owner_terminal() -> None:
     terminal = os.fstat(sys.stdin.fileno())
     if terminal.st_uid != os.geteuid() or not os.path.samestat(terminal, os.fstat(sys.stdout.fileno())):
         raise PermissionError
+
+
+def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
+    # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
+    require_owner_terminal()
     if replacement:
         old = input("폐기한 기기의 기존 SHA-256 지문 64자를 입력하세요. ")
     fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
@@ -66,21 +71,43 @@ def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify", "verify-replacement"],
+    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify",
+                                           "verify-replacement", "recovery-check"],
                         help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
-                             "verify-replacement는 이전 기기의 폐기도 함께 확인합니다.")
-    action = parser.parse_args().action
+                             "verify-replacement는 이전 기기의 폐기도 함께 확인합니다. "
+                             "recovery-check는 등록부만 읽어 활성 기기와 폐기 이력 유무를 표시합니다.")
+    args, extra = parser.parse_known_args()
+    if extra:
+        parser.error("명령 이름만 입력하세요.")
+    action = args.action
     home = Path(os.environ.get("HERMES_HOME", ""))
-    if not home.is_absolute() or not home.is_dir():
+    if not home.is_absolute():
         parser.error("서버 프로필의 HERMES_HOME 절대 경로를 지정하세요.")
-    info = home.stat()
+    try:
+        info = home.stat()
+    except OSError:
+        parser.error("서버 프로필 경로와 읽기 권한을 확인하세요.")
+    if not stat.S_ISDIR(info.st_mode):
+        parser.error("서버 프로필 디렉터리를 지정하세요.")
     if info.st_uid != os.geteuid() or info.st_mode & 0o022:
         parser.error("서버 프로필 소유자와 쓰기 권한을 확인하세요.")
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("서버 소유자의 터미널에서 실행하세요.")
     devices = VaultDevices(home / "hejo_app")
     try:
-        if action in ("verify", "verify-replacement"):
+        if action == "recovery-check":
+            require_owner_terminal()
+            print("HEJO는 금고 원본 복원을 지원하지 않습니다.")
+            try:
+                active, revoked = devices.registration_summary()
+            except (OSError, ValueError, RecursionError):
+                parser.error("기기 등록부 읽기 실패. 활성 기기와 폐기 이력을 확인할 수 없습니다.")
+            print("활성 기기 있음" if active else "활성 기기 없음")
+            print("폐기 이력 있음" if revoked else "폐기 이력 없음")
+            if not active:
+                raise SystemExit(1)
+            print("사용할 Mac의 서명은 verify로 별도 확인하세요.")
+        elif action in ("verify", "verify-replacement"):
             verify_registration(devices, replacement=action == "verify-replacement")
         elif action == "status":
             fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")

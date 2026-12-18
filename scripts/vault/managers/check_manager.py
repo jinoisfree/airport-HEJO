@@ -30,7 +30,7 @@ def classify(manager, result):
             return "no_account"
         return "unknown"
     data = json.loads(result.stdout.decode("utf-8"), object_pairs_hook=unique_fields)
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or "error" in data or "errors" in data:
         return "unknown"
     if manager == "onepassword":
         if (data.get("type") == "USER" and all(
@@ -67,11 +67,16 @@ def check(profile, manager):
         return "invalid_selection"
     variable, command = COMMANDS[manager]
     try:
-        home = Path(os.environ["HERMES_HOME"]).resolve(strict=True)
-        directory = home / manager
+        selected = Path(os.environ["HERMES_HOME"])
         configured = Path(os.environ[variable])
+        # 일반 홈 별칭은 허용하되 다른 직원 이름을 거쳐 같은 폴더로 연결하지 않는다.
+        if (not selected.is_absolute() or ".." in selected.parts or ".." in configured.parts
+                or (selected.parent.name == "profiles" and selected.name != profile)):
+            return "invalid_selection"
+        home = selected.resolve(strict=True)
+        directory = home / manager
         if (home.name != profile or home.parent.name != "profiles"
-                or not configured.is_absolute() or configured.is_symlink()
+                or configured not in (selected / manager, directory) or configured.is_symlink()
                 or configured.resolve(strict=True) != directory
                 or not directory.is_dir() or directory.is_symlink()
                 or any(p.stat().st_uid != os.getuid() or p.stat().st_mode & 0o077

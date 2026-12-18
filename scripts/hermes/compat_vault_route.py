@@ -1,12 +1,69 @@
-"""격리된 check-compat.sh 전용. 공개 이벤트에서 관측한 증거의 종류만 출력한다."""
+"""격리된 check-compat.sh 전용. 실제 도구 문맥과 공개 이벤트를 구분해 판정만 출력한다."""
+import hashlib
+import inspect
 import json
+import os
+from pathlib import Path
+import re
 import secrets
 import time
 
 from compat_vault import require, secret_markers
 
 
-def _turn(ws, manager, markers):
+def _observe(directory, registered, origin, ctx, home_profile, session, registered_pid):
+    # 임시 플러그인 사본 안에서 실행한다. 원래 처리기의 인자·결과·중계는 바꾸지 않는다.
+    import hashlib
+    import os
+    from pathlib import Path
+    import sys
+
+    directory = Path(directory)
+    profile, digest = (directory / "expected").read_text().split()
+    runtime = sys.modules.get("hejo_app.runtime")
+    expected = Path(__file__).resolve().parents[1] / "runtime.py"
+    same = (runtime is not None and Path(runtime.__file__).resolve() == expected
+            and getattr(runtime, "_current", None) is not None)
+    try:
+        home = home_profile()
+    except Exception:
+        home = None
+    checks = (registered == profile, ctx.profile_name == profile, origin == profile,
+              home == profile, isinstance(session, str) and hashlib.sha256(session.encode()).hexdigest() == digest,
+              registered_pid == os.getpid(), same)
+    with (directory / "observed").open("a") as output:
+        output.write("".join("1" if check else "0" for check in checks) + "\n")
+
+
+def install_observer(profiles):
+    """공식 복제본 검사가 만든 HEJO 사본에만 관찰 지점을 추가한다."""
+    root = profiles.parents[2]
+    require(root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name)
+            and profiles == root / "probe/.hermes/profiles"
+            and Path(os.environ["HERMES_HOME"]).resolve() == root / "h/.hermes", "임시 검사 경로")
+    directory = profiles.parent / "route"
+    directory.mkdir(mode=0o700)
+    entry = "    def handler(args, **kwargs):\n"
+    observer = (f"        _observe({str(directory)!r}, registered, origin, ctx, home_profile, "
+                "kwargs.get('session_id'), registered_pid)\n")
+    for home in (profiles.parent, profiles / "alpha", profiles / "beta"):
+        tool = home / "plugins/hejo_app/hejo_app/head/vault_request_tool.py"
+        require(tool.resolve(strict=True) == tool and tool.stat().st_nlink == 1, "임시 도구 사본")
+        source = tool.read_text()
+        require(source.count(entry) == 1, "도구 등록 지점")
+        tool.write_text(source.replace(entry, entry + observer) + "\n\n" + inspect.getsource(_observe))
+
+
+def _context(directory):
+    path = directory / "observed"
+    flags = path.read_text()
+    path.unlink()
+    fields = ("registered", "profile", "origin", "home", "session", "process", "runtime")
+    require(re.fullmatch(r"[01]{7}\n", flags), "직원 도구 관찰 횟수·형식")
+    return " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
+
+
+def _turn(ws, manager, markers, *, profile, directory):
     deadline = time.monotonic() + 90
     events = []
     session = None
@@ -44,6 +101,9 @@ def _turn(ws, manager, markers):
                    client={"name": "hejo"})
     session = snapshot["session_id"]
     require(isinstance(session, str) and session.strip(), "금고 요청 세션 생성")
+    if directory:
+        digest = hashlib.sha256(session.encode()).hexdigest()
+        (directory / "expected").write_text(f"{profile} {digest}")
     rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
         text=f"[[vault-{manager}]]")
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
@@ -99,17 +159,24 @@ def _evidence(events, manager, seen):
     return identity, bound, outcome
 
 
-def probe_route(sockets, canary):
+def probe_route(sockets, canary, profiles=None):
     """호출자가 attach의 profile_id와 프로토콜을 확인한 두 연결만 사용한다."""
     require(set(sockets) == {"alpha", "beta"} and sockets["alpha"] is not sockets["beta"], "금고 직원 연결")
     seen, sessions = set(), set()
+    directory = profiles.parent / "route" if profiles else None
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        session, events, generation, submission, replay = _turn(sockets[profile], manager, secret_markers(canary))
+        session, events, generation, submission, replay = _turn(
+            sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory)
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
         identity, bound, outcome = _evidence(events, manager, seen)
+        context = ""
+        if directory:
+            (directory / "expected").unlink()
+            context = f" handler[{_context(directory)}]"
+            require(bound and outcome == "rejected", "독립 직원 도구의 미인증 요청 거절")
         print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome} "
-              f"generation={generation} submission={submission} replay={replay}",
+              f"generation={generation} submission={submission} replay={replay}{context}",
               flush=True)
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)

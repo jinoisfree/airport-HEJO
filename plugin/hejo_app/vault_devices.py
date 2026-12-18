@@ -112,6 +112,11 @@ class VaultDevices:
     def registered(self, device: str) -> bool:
         return self._lookup(device) is not None
 
+    def registration_summary(self) -> tuple[bool, bool]:
+        """한 번 검증한 등록부에서 활성 기기와 폐기 이력 유무만 반환한다."""
+        _, devices, _ = self._read()
+        return any(devices.values()), None in devices.values()
+
     def status(self, fingerprint: str) -> str:
         """소유자 조회용. 등록부를 검증할 수 없으면 미등록으로 간주하지 않는다."""
         if not isinstance(fingerprint, str) or not _ID.fullmatch(fingerprint):

@@ -106,6 +106,8 @@ class VaultRecoveryTests(unittest.TestCase):
             history = json.dumps({"server": "a" * 64, "devices": {"b" * 64: None}}).encode()
             registry.write_bytes(history)
             registry.chmod(0o600)
+            before = {path: (path.stat().st_ino, path.stat().st_mtime_ns)
+                      for path in (original, registry)}
             for candidate in (False, True):
                 if candidate:
                     for name in ("vault.backup", "vault.restore"):
@@ -130,6 +132,8 @@ class VaultRecoveryTests(unittest.TestCase):
                 self.assertEqual(set(Path(home).rglob("*")), {original, registry.parent, registry})
                 self.assertEqual(original.read_bytes(), b"synthetic vault marker")
                 self.assertEqual(registry.read_bytes(), history)
+                for path, identity in before.items():
+                    self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), identity)
 
     def test_missing_ledger_entry_is_incomplete(self):
         self.rows = [row for row in self.rows if row["handler"] != "vault.sources"]

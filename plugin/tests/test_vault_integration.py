@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from harness import async_test
 from hejo_app import api
-from hejo_app.hermes_gateway import GatewayPool, RpcError, unavailable
+from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
 
 
 @pytest.mark.parametrize("isolated_worker,rotate", [(False, False), (True, False), (False, True)])
@@ -134,11 +134,56 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
             pool.call.assert_called_once()
 
 
-def test_secret_canaries(monkeypatch, caplog):
+@pytest.mark.parametrize("version,revision", [
+    ("1.0.2", False), ("v1.0.2", False), ("1.0.6", True), ("v1.0.6", True),
+    ("1.0.7", True), ("v1.0.7", True), ("1.0.70", None), ("1.0.7-rc1", None),
+    ("1.0.8", None), (None, None), (["1.0.7"], None),
+])
+def test_version_controls_revision_before_rpc(monkeypatch, version, revision):
+    item = "vault_0123456789ab"
+    pool = Mock()
+    pool.call.return_value = {"id": item}
+    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": version})
+    svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock())
+    monkeypatch.setattr(api, "_svc", lambda: svc)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def authenticate(request, call_next):
+        request.state.session = object()
+        return await call_next(request)
+
+    app.include_router(api.router)
+    with TestClient(app, base_url="https://example.com", headers={
+        "Cookie": "hermes_session_at=test", "X-Hejo-Vault": "1",
+    }) as client:
+        for supplied in (False, True):
+            prepare = dict(profile="atlas", action="prepare", params={"action": "update"})
+            receipt = client.post("/vault", json=prepare)
+            if revision is None:
+                assert receipt.status_code == 502
+                pool.call.assert_not_called()
+                svc._known_profile.assert_not_awaited()
+                return
+            params = dict(id=item, label="updated")
+            if supplied:
+                params["expected_revision"] = 0
+            result = client.post("/vault", json=dict(profile="atlas", action="update",
+                                                      params=params, ticket=receipt.json()["ticket"]))
+            if supplied == revision:
+                assert result.status_code == 200
+                pool.call.assert_called_once_with("atlas", "vault.update", params, timeout=45)
+            else:
+                assert result.status_code == 400
+        assert pool.call.call_count == 1
+
+
+@pytest.mark.parametrize("version", ["1.0.2", "1.0.6", "1.0.7", "v1.0.7"])
+def test_secret_canaries(monkeypatch, caplog, version):
     marker = secrets.token_hex(24)
     pool = Mock()
     pool.call.side_effect = RuntimeError(marker)
-    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": "1.0.2"})
+    runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": version})
     svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock())
     monkeypatch.setattr(api, "_svc", lambda: svc)
     app = FastAPI()
@@ -180,7 +225,22 @@ async def test_no_gateway_resend(reason):
     failure = (unavailable("failed", reason) if reason == "send_failed"
                else RpcError("vault.add", -1, reason, "restart"))
     conn = Mock(request=AsyncMock(side_effect=failure))
-    pool = SimpleNamespace(connection=AsyncMock(return_value=conn))
+    pool = SimpleNamespace(connection=AsyncMock(return_value=conn), compat=HermesCompat())
+    pool.compat.note_version("v1.0.7")
+    pool.compat.note_version("1.0.7")
     with pytest.raises(type(failure)):
         await GatewayPool.rpc(pool, "atlas", "vault.add", {})
     conn.request.assert_awaited_once()
+
+
+@pytest.mark.parametrize("first,other", [("1.0.2", "1.0.7"), ("1.0.7", "1.0.2")])
+@async_test
+async def test_mixed_versions_stay_blocked(first, other):
+    conn = Mock(request=AsyncMock())
+    pool = SimpleNamespace(connection=AsyncMock(return_value=conn), compat=HermesCompat())
+    pool.compat.note_version(first)
+    for version in (other, first):
+        pool.compat.note_version(version)
+        with pytest.raises(type(unavailable("failed", "hermes_incompatible"))):
+            await GatewayPool.rpc(pool, "atlas", "vault.update", {})
+    conn.request.assert_not_awaited()

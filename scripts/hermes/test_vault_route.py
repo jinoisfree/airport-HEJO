@@ -1,11 +1,17 @@
 """실제 게이트웨이를 실행하지 않는 직원별 공개 이벤트 검사."""
 import io
 import json
+import os
+import runpy
+import secrets
+import shutil
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compat_vault_route as route
@@ -50,6 +56,68 @@ class VaultRouteTests(unittest.TestCase):
         self.sockets = {"alpha": stream("private-first", "onepassword"),
                         "beta": stream("private-second", "bitwarden")}
 
+    def test_real_handler_context_is_independent_of_matching_events(self):
+        root = Path("/tmp").resolve() / ("hcc." + secrets.token_hex(3))
+        root.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, root)
+        profiles = root / "probe/.hermes/profiles"
+        source = Path(__file__).resolve().parents[2] / "plugin/hejo_app/head/vault_request_tool.py"
+        relative = "plugins/hejo_app/hejo_app/head/vault_request_tool.py"
+        for home in (profiles.parent, profiles / "alpha", profiles / "beta"):
+            tool = home / relative
+            tool.parent.mkdir(parents=True)
+            shutil.copyfile(source, tool)
+        with patch.dict(os.environ, HERMES_HOME=str(root / "h/.hermes")):
+            route.install_observer(profiles)
+
+        def invoke(profile, session, manager):
+            tool = profiles / profile / relative
+            make = runpy.run_path(str(tool))["make_handler"]
+            ctx = SimpleNamespace(profile_name=profile)
+            handler = make(ctx, lambda: profile, None)
+            runtime = SimpleNamespace(__file__=str(tool.parents[1] / "runtime.py"), _current=object())
+            if profile == "beta":
+                ctx.profile_name = "alpha"
+                runtime._current = None
+
+            def send(raw):
+                if json.loads(raw)["method"] == "prompt.submit":
+                    with patch.dict(sys.modules, {"hejo_app.runtime": runtime}):
+                        self.assertEqual(handler({"manager": manager}, session_id=session), '{"ok":false}')
+
+            return send
+
+        self.sockets["alpha"].send.side_effect = invoke("alpha", "private-first", "onepassword")
+        self.sockets["beta"].send.side_effect = invoke("beta", "private-first", "bitwarden")
+        self.assertFalse(route.probe_route(self.sockets, "canary", profiles))
+        report = self.output.getvalue()
+        self.assertIn("registered=True profile=True origin=True home=True session=True process=True runtime=True", report)
+        self.assertIn("registered=True profile=False origin=True home=True session=False process=True runtime=False", report)
+        self.assertNotIn("private-", report)
+        self.assertEqual(list((profiles.parent / "route").iterdir()), [])
+
+    def test_invalid_or_duplicate_observation_is_never_reported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            with self.assertRaises(ValueError):
+                route.install_observer(directory / "probe/.hermes/profiles")
+            with self.assertRaises(FileNotFoundError):
+                route._context(directory)
+            for value in ("1111111\n1111111\n", "private-text", "111111\n"):
+                (directory / "observed").write_text(value)
+                with self.assertRaises(ValueError):
+                    route._context(directory)
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_detached_acceptance_fails_compatibility(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "route"
+            directory.mkdir()
+            (directory / "observed").write_text("1100110\n")
+            self.sockets["alpha"] = stream("first", "onepassword", result={"ok": True})
+            with self.assertRaises(ValueError):
+                route.probe_route(self.sockets, "canary", Path(folder) / "profiles")
+
     def test_model_ids_and_denial_do_not_authorize_relay(self):
         self.assertFalse(route.probe_route(self.sockets, "canary"))
         report = self.output.getvalue()
@@ -83,8 +151,6 @@ class VaultRouteTests(unittest.TestCase):
             self.sockets["alpha"] = stream("private-first", "onepassword")
 
     def test_matching_public_context_alone_cannot_authorize_a_transfer(self):
-        from unittest.mock import patch
-
         current = dict(execution_generation=2, submission_id="dlv_private")
         stale = dict(execution_generation=1, submission_id="dlv_previous")
         sockets = {"alpha": stream("first", "onepassword", context=(current, current)),

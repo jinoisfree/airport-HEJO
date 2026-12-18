@@ -244,6 +244,63 @@ def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, c
     assert path.read_bytes() == damaged
 
 
+def test_recovery_check_on_owner_terminal_is_read_only(hermes_home):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    directory = hermes_home / "hejo_app"
+    path = directory / "vault-devices.json"
+    devices = VaultDevices(directory)
+    original = hermes_home / "source"
+    original.write_bytes(b"synthetic vault marker")
+    old, lost = _key()[1:]
+    new, replacement = _key()[1:]
+
+    def snapshot():
+        return {file: (file.stat().st_ino, file.stat().st_mtime_ns, file.stat().st_mode,
+                       file.read_bytes() if file.is_file() else None)
+                for file in hermes_home.rglob("*")}
+
+    def check(code, *lines, extra=()):
+        before = snapshot()
+        master, slave = os.openpty()
+        try:
+            result = subprocess.run([sys.executable, "-I", str(script), "recovery-check", *extra],
+                                    stdin=slave, stdout=slave, stderr=subprocess.PIPE, timeout=5)
+            output = b""
+            while select.select([master], [], [], 0)[0]:
+                output += os.read(master, 4096)
+        finally:
+            os.close(master)
+            os.close(slave)
+        assert result.returncode == code
+        assert snapshot() == before
+        assert all(value.encode() not in output + result.stderr
+                   for value in (old, lost, new, replacement, str(hermes_home), "synthetic"))
+        if extra:
+            assert not output
+            return
+        assert output.decode().splitlines() == ["HEJO는 금고 원본 복원을 지원하지 않습니다.", *lines]
+        if code == 2:
+            assert "기기 등록부 읽기 실패" in result.stderr.decode()
+        else:
+            assert not result.stderr
+
+    check(2)
+    assert not directory.exists()
+    devices.register(old, lost)
+    check(2, extra=(lost,))
+    verify = "사용할 Mac의 서명은 verify로 별도 확인하세요."
+    check(0, "활성 기기 있음", "폐기 이력 없음", verify)
+    devices.replace(lost, new, replacement)
+    check(0, "활성 기기 있음", "폐기 이력 있음", verify)
+    devices.revoke(replacement)
+    check(1, "활성 기기 없음", "폐기 이력 있음")
+    path.chmod(0o644)
+    check(2)
+    path.chmod(0o600)
+    path.write_text("{" + lost)
+    check(2)
+
+
 def test_readback_failure_never_rolls_back_revocation(hermes_home, monkeypatch):
     devices = VaultDevices(hermes_home)
     public, fingerprint = _key()[1:]

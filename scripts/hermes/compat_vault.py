@@ -448,6 +448,9 @@ def run(src, binary, *, rpc_only=False):
         config["vault"] = {"key_storage": "file", **{
             manager: {"binary_path": str(home / command)} for manager, command in MANAGERS.items()}}
         (home / "config.yaml").write_text(yaml.safe_dump(config))
+    if not rpc_only:
+        from compat_vault_route import install_observer
+        install_observer(profiles)
     with ExitStack() as stack:
         server = stack.enter_context(gateway(profiles.parent, binary, root, canary))
         for name in ("alpha", "beta"):
@@ -479,7 +482,7 @@ def run(src, binary, *, rpc_only=False):
         if not rpc_only:
             probe_plugin(server[2], canary, revisions=revisions)
             from compat_vault_route import probe_route
-            probe_route(sockets, canary)
+            probe_route(sockets, canary, profiles)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():

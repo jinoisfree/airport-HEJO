@@ -307,6 +307,20 @@ private actor SecurityTransport: HTTPTransport {
         }
     }
 
+    @Test func ownerCheckUsesOnlyTheSelectedEmployeeAndManager() {
+        let op = VaultManager.onepassword.ownerCheck(profile: "atlas")
+        #expect(op?.command == "python3 -I scripts/vault/managers/check_manager.py atlas onepassword")
+        #expect(op?.environment.contains("OP_CONFIG_DIR은 $HERMES_HOME/onepassword") == true)
+        let bw = VaultManager.bitwarden.ownerCheck(profile: "nova-2")
+        #expect(bw?.command == "python3 -I scripts/vault/managers/check_manager.py nova-2 bitwarden")
+        #expect(bw?.environment.contains("profiles/nova-2") == true)
+        #expect(bw?.environment.contains("BITWARDENCLI_APPDATA_DIR은 $HERMES_HOME/bitwarden") == true)
+        for name in ["", "-x", "../atlas", "atlas\n", "atlas nova", "$(id)", "atlas;id",
+                     "K", String(repeating: "a", count: 65)] {
+            #expect(VaultManager.bitwarden.ownerCheck(profile: name) == nil)
+        }
+    }
+
     @Test func accountCheckIsSeparateFromEmployeeUnlock() {
         for manager in VaultManager.allCases {
             let text = manager.accountGuidance

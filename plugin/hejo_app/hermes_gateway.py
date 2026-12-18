@@ -147,6 +147,7 @@ class HermesCompat:
         self._profiles: dict[str, list[str]] = {}
         self._reader_reason: str | None = None
         self._version: str | None = None
+        self._mixed_versions = False
 
     @property
     def surface(self) -> dict[str, Any]:
@@ -197,7 +198,15 @@ class HermesCompat:
     def note_version(self, version: Any) -> None:
         if isinstance(version, str) and version.strip():
             with self._lock:
-                self._version = version.strip()
+                current = version.strip()
+                if self._version and self._version.removeprefix("v") != current.removeprefix("v"):
+                    self._mixed_versions = True
+                self._version = current
+
+    def vault_versions_consistent(self) -> bool:
+        # 한 직원의 세션 관측으로 다른 직원의 수정 조건을 바꾸지 않는다.
+        with self._lock:
+            return bool(self._version) and not self._mixed_versions
 
     def note_reader(self, reason: str | None) -> None:
         with self._lock:
@@ -550,6 +559,8 @@ class GatewayPool:
         resendable = "session_id" not in params and not method.startswith(("session.", "vault."))
         for attempt in range(2):
             conn = await self.connection(profile)
+            if method.startswith("vault.") and not self.compat.vault_versions_consistent():
+                raise unavailable("Hermes 버전을 통일하고 웹앱과 게이트웨이를 재시작하세요.", "hermes_incompatible")
             try:
                 return await conn.request(method, params, timeout)
             except RpcError as exc:
