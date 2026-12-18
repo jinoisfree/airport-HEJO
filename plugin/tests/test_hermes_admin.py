@@ -164,6 +164,33 @@ def test_toolsets_read_describe_and_write_configure(fake_gateway, gateway_pool, 
     assert fake_gateway.violations == []
 
 
+def test_toolset_configured_present_true_present_false_and_absent(fake_gateway, gateway_pool, public):
+    # 레지스트리 표에는 이 프로세스에서 import한 툴셋만 있다: 표에 없는 file·memory는 모름 → 연결된 것으로 본다.
+    fake_gateway.toolsets["mira"] = {"terminal": True, "web": False, "file": True, "memory": False}
+    public.available = {"terminal": True, "web": False}
+    admin = HermesAdminAdapter(gateway_pool)
+    assert {t.name: t.configured for t in admin.list_toolsets("mira")} == {"file": True, "memory": True, "terminal": True, "web": False}
+    public.available = {"terminal": True, "web": False, "file": False}  # 표에 있고 available이 True가 아니면 연결 필요
+    assert {t.name: t.configured for t in admin.list_toolsets("mira")} == {"file": False, "memory": True, "terminal": True, "web": False}
+    assert fake_gateway.violations == []
+
+
+@pytest.mark.parametrize("broken", ["raises", "not_a_dict", "missing_module"])
+def test_toolset_configured_is_true_when_registry_is_unreadable(fake_gateway, gateway_pool, public, monkeypatch, broken):
+    if broken == "missing_module":
+        monkeypatch.setitem(sys.modules, "tools.registry", None)  # import 실패
+    else:
+        def table():
+            if broken == "raises":
+                raise RuntimeError("registry boom")
+            return ["terminal", "web"]
+
+        monkeypatch.setattr(sys.modules["tools.registry"].registry, "get_available_toolsets", table)
+    admin = HermesAdminAdapter(gateway_pool)
+    assert [(t.name, t.enabled, t.configured) for t in admin.list_toolsets("mira")] == [("terminal", True, True), ("web", False, True)]
+    assert fake_gateway.violations == []
+
+
 def test_set_model_confirmation_and_failure(fake_gateway, gateway_pool, public):
     admin = HermesAdminAdapter(gateway_pool)
     fake_gateway.expensive.add("model-example-2")
