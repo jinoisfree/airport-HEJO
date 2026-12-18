@@ -29,8 +29,8 @@
         "state": "ready",
         "count": 1,
         "last_success": "2026-01-01T00:00:00Z",
-        "first": "",
-        "last": "",
+        "first": null,
+        "last": null,
         "model": true,
         "backup": true
       }
