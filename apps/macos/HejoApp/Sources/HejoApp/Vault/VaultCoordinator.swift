@@ -10,6 +10,7 @@ final class VaultCoordinator {
     private(set) var agents: [AgentSummary] = []
     private(set) var items: [String: [VaultItem]] = [:]
     private(set) var loading: Set<String> = []
+    private var securityChanges: Set<String> = []
     private(set) var errors: [String: String] = [:]
     private(set) var rosterError: String?
     private(set) var loadingAgents = false
@@ -18,6 +19,7 @@ final class VaultCoordinator {
     var favorites: Set<String> = []
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var closed = false
+    @ObservationIgnored var onAccessDenied: (() -> Void)?
 
     init(client: PluginClient, head: String?) {
         self.client = client
@@ -37,12 +39,32 @@ final class VaultCoordinator {
             if let profile, !active.contains(profile) { self.profile = nil }
             rosterError = nil
         } catch {
+            guard !closed, !Task.isCancelled else { return }
+            if handleAccessDenied(error) { return }
+            for key in Set(items.keys).union(loading).union(errors.keys) { invalidate(key) }
+            agents = []
+            profile = nil
             rosterError = "직원 목록을 가져오지 못했습니다."
         }
     }
 
+    func isChangingSecurity(_ profile: String) -> Bool {
+        securityChanges.contains(profile)
+    }
+
+    func beginSecurityChange(_ profile: String) -> Bool {
+        guard !closed, self.profile == profile, securityChanges.insert(profile).inserted else { return false }
+        invalidate(profile)
+        return true
+    }
+
+    func endSecurityChange(_ profile: String) {
+        guard securityChanges.remove(profile) != nil else { return }
+        invalidate(profile)
+    }
+
     func loadConfirmed(_ profile: String) {
-        guard !closed, agents.contains(where: { $0.profile == profile }) else { return }
+        guard !closed, !isChangingSecurity(profile), agents.contains(where: { $0.profile == profile }) else { return }
         cancel(profile)
         items[profile] = nil
         errors[profile] = nil
@@ -54,10 +76,23 @@ final class VaultCoordinator {
                 self?.items[profile] = list
             } catch {
                 guard !Task.isCancelled else { return }
+                if self?.handleAccessDenied(error) == true { return }
                 self?.errors[profile] = Self.message(error)
             }
             self?.loading.remove(profile)
             self?.requests[profile] = nil
+        }
+    }
+
+    func handleAccessDenied(_ error: Error) -> Bool {
+        switch error {
+        case VaultClientError.unauthorized, HejoError.unauthorized, HejoError.forbidden:
+            guard !closed else { return true }
+            close()
+            onAccessDenied?()
+            return true
+        default:
+            return false
         }
     }
 
@@ -90,6 +125,7 @@ final class VaultCoordinator {
         profile = nil
         for task in requests.values { task.cancel() }
         requests.removeAll()
+        securityChanges = []
         agents = []
         items = [:]
         loading = []

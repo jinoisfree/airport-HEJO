@@ -1996,6 +1996,7 @@ final class TerminalModel {
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
+                vaultWindow.close()
                 eventStream = .stopped
                 switch reason {
                 case .unauthorized: phase = .authRequired(.credentialRejected)

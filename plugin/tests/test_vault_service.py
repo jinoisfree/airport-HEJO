@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from hejo_app import errors, vault_gateway
+from hejo_app.head import vault_approval
 from hejo_app.vault_service import VaultService
 
 
@@ -47,6 +48,67 @@ def test_profile_revoked_after_prepare(svc):
     assert failure.value.status == 404
     assert "private-marker" not in str(failure.value.body())
     svc._known_profile.side_effect = None
+    with pytest.raises(errors.ApiError, match="invalid_request"):
+        request(vault, svc, "list", {}, **ticket)
+    svc.runner.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("fault,expected", [
+    (errors.hermes_unavailable(), errors.ApiError),
+    (asyncio.CancelledError(), asyncio.CancelledError),
+])
+def test_aborted_profile_check_invalidates_ticket(svc, fault, expected):
+    vault = VaultService()
+    ticket = request(vault, svc, "prepare", {"action": "list"})
+    svc.runner.pool.call.return_value = {"items": []}
+    svc._known_profile.side_effect = fault
+    with pytest.raises(expected):
+        request(vault, svc, "list", {}, **ticket)
+    svc._known_profile.side_effect = None
+    with pytest.raises(errors.ApiError, match="invalid_request"):
+        request(vault, svc, "list", {}, **ticket)
+    svc.runner.pool.call.assert_not_called()
+
+
+def test_replay_during_profile_check_cannot_execute(svc):
+    vault = VaultService()
+    ticket = request(vault, svc, "prepare", {"action": "list"})
+    body = dict(profile="atlas", action="list", params={}, **ticket)
+    svc.runner.pool.call.return_value = {"items": []}
+
+    async def race():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def pause_lookup(profile):
+            started.set()
+            await release.wait()
+
+        svc._known_profile.side_effect = pause_lookup
+        first = asyncio.create_task(vault.handle(svc, "session-a", body))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        svc._known_profile.side_effect = None
+        try:
+            with pytest.raises(errors.ApiError, match="invalid_request"):
+                await vault.handle(svc, "session-a", body)
+        finally:
+            release.set()
+            assert await first == {"items": []}
+
+    asyncio.run(race())
+    svc.runner.pool.call.assert_called_once()
+
+
+def test_ticket_expires_while_checking_profile(svc, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(vault_approval, "monotonic", lambda: now)
+    vault = VaultService()
+    ticket = request(vault, svc, "prepare", {"action": "list"})
+
+    async def delayed_lookup(profile):
+        nonlocal now
+        now += 60
+
+    svc._known_profile.side_effect = delayed_lookup
     with pytest.raises(errors.ApiError, match="invalid_request"):
         request(vault, svc, "list", {}, **ticket)
     svc.runner.pool.call.assert_not_called()

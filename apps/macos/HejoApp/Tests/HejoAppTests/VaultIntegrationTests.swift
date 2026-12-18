@@ -6,9 +6,17 @@ import Testing
 
 private actor VaultTransport: HTTPTransport {
     private(set) var actions: [String] = []
+    private var unavailable = false
+    private let delayed: Bool
+    nonisolated let release = AsyncStream<Void>.makeStream()
+
+    init(delayed: Bool = false) { self.delayed = delayed }
+
+    func disconnect() { unavailable = true }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
         if request.url?.lastPathComponent == "agents" {
+            if unavailable { throw URLError(.notConnectedToInternet) }
             return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas","role":null,"avatar_version":null}]}"#.utf8))
         }
         let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
@@ -16,6 +24,18 @@ private actor VaultTransport: HTTPTransport {
         actions.append(action)
         if action == "prepare" {
             return HTTPResponse(status: 200, body: Data(#"{"ticket":"sample"}"#.utf8))
+        }
+        if action == "sources" {
+            return HTTPResponse(status: 200, body: Data("""
+                {"sources":[{"name":"bitwarden","enabled":true,"installed":true,"unlocked":false},
+                            {"name":"onepassword","enabled":true,"installed":true,"unlocked":true}]}
+                """.utf8))
+        }
+        if delayed && action == "list" {
+            for await _ in release.stream {}
+            return HTTPResponse(status: 200, body: Data("""
+                {"items":[{"id":"bw:item","backend":"bitwarden","kind":"login","label":"Example","origin":""}]}
+                """.utf8))
         }
         return HTTPResponse(status: 200, body: Data(#"{"items":[{"id":"vault_000000000001","backend":"local","kind":"login","label":"Example","origin":"https://example.com"}]}"#.utf8))
     }
@@ -25,6 +45,68 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func lockedManagerInvalidatesEarlierList() async {
+        let server = VaultTransport(delayed: true)
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.profile = "atlas"
+        model.loadConfirmed("atlas")
+        for _ in 0..<200 where await server.actions.last != "list" { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await server.actions == ["prepare", "list"])
+        let state = VaultSecurityState()
+        await state.run(model, profile: "atlas")
+        #expect(VaultManager.bitwarden.status(in: state.sources) == .locked)
+        #expect(model.loading.isEmpty)
+        server.release.continuation.finish()
+        await Task.yield()
+        #expect(model.items.isEmpty)
+    }
+
+    @Test func securityChangeExcludesStaleListAndRequiresNewConsent() async {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.profile = "atlas"
+        model.loadConfirmed("atlas")
+        #expect(await waitUntil { model.items["atlas"]?.count == 1 })
+        #expect(model.beginSecurityChange("atlas"))
+        #expect(!model.beginSecurityChange("atlas"))
+        #expect(model.items.isEmpty)
+        model.loadConfirmed("atlas")
+        #expect(model.loading.isEmpty)
+        model.endSecurityChange("atlas")
+        #expect(!model.isChangingSecurity("atlas"))
+        #expect(await server.actions == ["prepare", "list"])
+        model.loadConfirmed("atlas")
+        #expect(await waitUntil { model.items["atlas"]?.count == 1 })
+        model.favorites.insert("test")
+        await server.disconnect()
+        await model.loadAgents()
+        #expect(model.profile == nil && model.agents.isEmpty)
+        #expect(model.favorites.isEmpty && model.items.isEmpty && model.rosterError != nil)
+    }
+
+    @Test func accessDeniedClearsEntireWindow() async {
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: VaultTransport())
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.profile = "atlas"
+        model.loadConfirmed("atlas")
+        #expect(await waitUntil { model.items["atlas"]?.count == 1 })
+        model.favorites.insert("sample")
+        var closes = 0
+        model.onAccessDenied = { closes += 1 }
+        #expect(model.handleAccessDenied(VaultClientError.unauthorized))
+        #expect(model.handleAccessDenied(HejoError.forbidden(ServerMessage())))
+        #expect(closes == 1)
+        #expect(model.agents.isEmpty && model.items.isEmpty && model.favorites.isEmpty && model.profile == nil)
+    }
+
     @Test func conflictGuidance() {
         let message = VaultCoordinator.message(VaultClientError.revisionConflict)
         #expect(message.contains("저장하지 않았습니다"))

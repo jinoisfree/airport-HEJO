@@ -1,10 +1,40 @@
 import SwiftUI
 import HejoCore
 
-enum VaultManager: String {
+enum VaultManager: String, CaseIterable {
     case onepassword, bitwarden
 
     var title: String { self == .onepassword ? "1Password" : "Bitwarden" }
+
+    func source(in sources: [VaultSource]) -> VaultSource? {
+        let matches = sources.filter { $0.name == rawValue }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    enum Status: String {
+        case unknown = "확인 불가"
+        case missing = "미설치"
+        case disabled = "사용 안 함"
+        case locked = "잠김"
+        case unlocked = "잠금 해제됨"
+    }
+
+    func status(in sources: [VaultSource]) -> Status {
+        guard let source = source(in: sources) else { return .unknown }
+        guard source.installed else { return .missing }
+        guard source.enabled else { return .disabled }
+        return source.unlocked ? .unlocked : .locked
+    }
+
+    func guidance(for status: Status) -> String {
+        switch status {
+        case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
+        case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
+        case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
+        case .locked: "서버에서 \(title) 로그인을 확인한 뒤 잠금을 해제하세요."
+        case .unlocked: "보관함에서 조회에 동의하면 읽기 전용 항목을 확인할 수 있습니다."
+        }
+    }
 
     func unlockWarning(profile: String) -> String {
         "\(profile) 프로필의 다른 세션도 \(title)을 이용할 수 있습니다. Hermes의 browser_vault 도구는 HEJO 승인 없이 로그인 목록을 조회하고 입력할 수 있습니다."
@@ -36,6 +66,15 @@ enum VaultSecurityChange: Identifiable {
         if case .unlock = self { return true }
         return false
     }
+
+    func confirmed(by sources: [VaultSource]) -> Bool {
+        guard let source = manager.source(in: sources) else { return false }
+        switch self {
+        case .configure(_, let enabled): return source.enabled == enabled
+        case .unlock: return manager.status(in: sources) == .unlocked
+        case .lock: return !source.unlocked
+        }
+    }
 }
 
 @MainActor @Observable
@@ -43,17 +82,36 @@ final class VaultSecurityState {
     private(set) var sources: [VaultSource] = []
     private(set) var busy = false
     private(set) var errorMessage: String?
+    private var generation = 0
+
+    func discard() {
+        generation += 1
+        busy = false
+        sources = []
+        errorMessage = nil
+    }
 
     func run(_ model: VaultCoordinator, profile: String, change: VaultSecurityChange? = nil,
              password: String = "") async {
         guard !busy, model.profile == profile, !Task.isCancelled else { return }
+        discard()
+        let current = generation
+        guard change == nil ? !model.isChangingSecurity(profile) : model.beginSecurityChange(profile) else {
+            errorMessage = "출처 변경이 끝난 뒤 다시 확인하세요."
+            return
+        }
         busy = true
-        defer { busy = false }
-        errorMessage = nil
+        // 다시 확인하기 전의 목록 응답이 잠금 확인 뒤 표시되지 않게 한다.
+        if change == nil { model.cancel(profile) }
+        defer {
+            if change != nil { model.endSecurityChange(profile) }
+            if generation == current { busy = false }
+        }
+        func active() -> Bool {
+            generation == current && model.profile == profile && !Task.isCancelled
+        }
         do {
             if let change {
-                // 응답을 잃거나 화면에서 이탈해도 이전 목록이 남지 않게 한다.
-                model.invalidate(profile)
                 let name = change.manager.rawValue
                 switch change {
                 case .configure(_, let enabled):
@@ -63,22 +121,24 @@ final class VaultSecurityState {
                 case .lock:
                     try await model.client.vaultLock(profile: profile, name: name)
                 }
-                model.invalidate(profile)
             }
-            guard model.profile == profile, !Task.isCancelled else { return }
+            guard active() else { return }
             let result = try await model.client.vaultSources(profile: profile)
-            guard model.profile == profile, !Task.isCancelled else { return }
-            if model.items[profile]?.contains(where: { item in
-                item.backend != "local" && !result.contains {
-                    $0.name == item.backend && $0.enabled && $0.installed && $0.unlocked
-                }
-            }) == true {
+            guard active() else { return }
+            if let change, !change.confirmed(by: result) {
+                errorMessage = "\(change.manager.title) ‘\(change.title)’ 결과를 확인할 수 없습니다. 출처를 다시 확인하세요."
+            }
+            if change == nil && (VaultManager.allCases.contains(where: { $0.status(in: result) == .unknown }) ||
+                model.items[profile]?.contains(where: { item in
+                    item.backend != "local" && VaultManager(rawValue: item.backend)?.status(in: result) != .unlocked
+                }) == true) {
                 model.invalidate(profile)
             }
             sources = result
         } catch {
-            guard model.profile == profile, !Task.isCancelled else { return }
-            sources = []
+            if model.handleAccessDenied(error) { return }
+            guard active() else { return }
+            if change == nil { model.invalidate(profile) }
             errorMessage = VaultCoordinator.message(error)
         }
     }
@@ -111,8 +171,8 @@ private struct SecurityPanel: View {
                     if state.busy {
                         ProgressView().controlSize(.small).accessibilityLabel("출처 확인 중")
                     }
-                    Button("다시 확인", systemImage: "arrow.clockwise") { submit() }
-                        .disabled(state.busy)
+                    Button("출처 다시 확인", systemImage: "arrow.clockwise") { submit() }
+                        .disabled(state.busy || model.isChangingSecurity(profile))
                 }
                 if let message = state.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
@@ -128,10 +188,8 @@ private struct SecurityPanel: View {
                     .foregroundStyle(.secondary)
                 Label("보안 및 복구", systemImage: "lock.shield").font(.headline)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("1. 서버 연결과 로그인 상태를 확인하세요. 서버가 금고 기능을 지원하는지도 확인하세요.")
-                    Text("2. 서버의 키체인 잠금을 풀고 해당 직원의 비밀번호 관리자 설치와 로그인을 확인하세요.")
-                    Text("3. 원래 키가 없으면 초기화하지 말고 기존 백업이나 관리자의 복구 절차를 확인하세요.")
-                    Text("키체인 잠금과 키 유실 여부는 여기서 확인할 수 없습니다. 조치 후 ‘다시 확인’으로 출처 상태를 조회하세요.")
+                    Text("서버에서 키체인 잠금과 원래 키를 확인하세요. 키를 찾지 못하면 초기화하지 말고 기존 백업이나 관리자의 복구 절차를 확인하세요.")
+                    Text("‘출처 다시 확인’은 관리자 상태만 조회합니다. 키 유실이나 복원 성공 여부는 확인할 수 없습니다. 항목을 다시 조회하려면 보관함에서 별도로 동의하세요.")
                         .foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -140,7 +198,11 @@ private struct SecurityPanel: View {
         }
         .tint(accent)
         .task { await state.run(model, profile: profile) }
-        .onDisappear { request?.cancel(); confirmation = nil }
+        .onDisappear {
+            request?.cancel()
+            confirmation = nil
+            state.discard()
+        }
         .sheet(item: $confirmation) { change in
             SecurityConfirmation(change: change, profile: profile) { password in
                 submit(change, password: password)
@@ -153,26 +215,32 @@ private struct SecurityPanel: View {
     }
 
     private func managerRow(_ manager: VaultManager) -> some View {
-        HStack(spacing: 12) {
-            Text(manager.title).font(.headline).frame(width: 110, alignment: .leading)
-            if let source = state.sources.first(where: { $0.name == manager.rawValue }) {
-                Text(source.installed ? "설치됨" : "미설치").foregroundStyle(.secondary)
-                Text(source.enabled ? "사용 중" : "사용 안 함")
-                Label(source.unlocked ? "해제됨" : "잠김",
-                      systemImage: source.unlocked ? "lock.open" : "lock")
+        let status = manager.status(in: state.sources)
+        let source = manager.source(in: state.sources)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text(manager.title).font(.headline).frame(width: 110, alignment: .leading)
+                Text(state.busy ? "확인 중" : status.rawValue).foregroundStyle(.secondary)
                 Spacer()
-                Button(source.enabled ? "사용 끄기" : "사용 켜기") {
-                    confirmation = .configure(manager, !source.enabled)
+                if let source {
+                    Button(source.enabled ? "사용 끄기" : "사용 켜기") {
+                        confirmation = .configure(manager, !source.enabled)
+                    }
+                    .accessibilityLabel("\(manager.title) \(source.enabled ? "사용 끄기" : "사용 켜기")")
+                    .disabled(!source.enabled && !source.installed)
+                    if source.unlocked || status == .locked {
+                        let action = source.unlocked ? VaultSecurityChange.lock(manager) : .unlock(manager)
+                        Button(action.title) { confirmation = action }
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityLabel("\(manager.title) \(action.title)")
+                    }
                 }
-                .accessibilityLabel("\(manager.title) \(source.enabled ? "사용 끄기" : "사용 켜기")")
-                let action = source.unlocked ? VaultSecurityChange.lock(manager) : .unlock(manager)
-                Button(action.title) { confirmation = action }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityLabel("\(manager.title) \(action.title)")
-                    .disabled(!source.unlocked && (!source.enabled || !source.installed))
-            } else {
-                Text(state.busy ? "확인 중" : "확인 불가").foregroundStyle(.secondary)
-                Spacer()
+            }
+            if !state.busy {
+                if source?.unlocked == true && status != .unlocked {
+                    Label("잠금이 해제된 세션이 있습니다. 사용을 마쳤다면 잠그세요.", systemImage: "lock.open")
+                }
+                Text(manager.guidance(for: status)).fixedSize(horizontal: false, vertical: true)
             }
         }
         .disabled(state.busy)

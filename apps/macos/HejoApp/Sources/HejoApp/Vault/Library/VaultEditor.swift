@@ -190,6 +190,7 @@ struct VaultEditor: View {
                 model.invalidate(profile)
                 if !Task.isCancelled { finish("변경을 마쳤습니다. 목록을 다시 조회해 확인하세요.") }
             } catch {
+                if model.handleAccessDenied(error) { return }
                 // 전송 뒤 응답이 끊겼다면 서버에서 이미 변경했을 수 있다.
                 model.invalidate(profile)
                 if !Task.isCancelled { finish(VaultCoordinator.message(error)) }

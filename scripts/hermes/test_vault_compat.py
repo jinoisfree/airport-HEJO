@@ -126,6 +126,44 @@ class VaultCompatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "교차 해제"):
             probe.probe_manager_lock(call, other, "onepassword", "sample")
 
+    def test_manager_lock_and_failed_unlock_preserve_peer(self):
+        def profile(fault):
+            enabled = {"local": True, "onepassword": True, "bitwarden": True}
+            unlocked = set()
+
+            def call(method, params=None, *, expected_error=None):
+                if method == "vault.sources":
+                    return {"sources": [dict(name=k, enabled=v, installed=True, unlocked=k in unlocked)
+                                        for k, v in enabled.items()]}
+                if method == "vault.list":
+                    return {"items": [dict(backend=k, id=v, origin="https://example.com") for k, v in
+                                      (("onepassword", "op:shared"), ("bitwarden", "bw:shared")) if k in unlocked]}
+                name = params["name"]
+                if method == "vault.source.set":
+                    enabled[name] = params["enabled"]
+                    return params
+                if method == "vault.lock":
+                    unlocked.discard(name)
+                    if fault == "lock":
+                        unlocked.clear()
+                    return {"locked": True}
+                self.assertEqual(method, "vault.unlock")
+                if params["password"] != "sample":
+                    self.assertEqual(expected_error, 5095)
+                    if fault == "failure":
+                        unlocked.clear()
+                    return
+                unlocked.add(name)
+                return {"name": name, "unlocked": True}
+
+            return call
+
+        for name in ("onepassword", "bitwarden"):
+            probe.probe_manager_lock(profile(None), profile(None), name, "sample")
+            for fault, reason in (("lock", "잠금 격리"), ("failure", "해제 실패 격리")):
+                with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, reason):
+                    probe.probe_manager_lock(profile(None), profile(fault), name, "sample")
+
     def test_fake_managers(self):
         probe.install_managers(self.home, "sample")
         for binary, unlock, listing, session in (
@@ -142,6 +180,8 @@ class VaultCompatTests(unittest.TestCase):
             self.assertNotEqual(cli(unlock, "wrong").returncode, 0)
             self.assertNotEqual(cli(listing).returncode, 0)
             token = cli(unlock, "sample").stdout.strip()
+            other = "test-bw" if binary == "op" else "test-op"
+            self.assertNotEqual(cli(listing, token=other).returncode, 0)
             self.assertEqual(json.loads(cli(listing, token=token).stdout)[0]["id"], "shared")
             self.assertNotEqual(cli(["get", "password"], token=token).returncode, 0)
 

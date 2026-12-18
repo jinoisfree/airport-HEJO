@@ -57,3 +57,17 @@
 |06|plugin/tests/test_vault_integration.py의 test_secret_canaries, VaultClientTests.swift의 testNoSecretDiagnostics, VaultSecurityTests.swift의 testRecoveryRecheck|
 
 Swift 시험은 각 패키지의 Tests 아래 동명 시험 타깃에 둔다. 위 시험은 모두 미작성·미실행이다.
+
+## 후속 개발 v3
+
+기준은 7b8401ca97c1d600f25685b288fec3ac9e8ea4e1이다. 위 v2 착수 당시 시험 상태는 [구현 보고서](impl-report.md)의 실행 결과로 갱신한다. 기존 목표·AC·소유권·롤백을 유지한다. 사용자가 푸시 후 남은 기능의 진행을 지시했다. 아래는 신규 시험 계획이며 아직 실행하지 않았다.
+
+|AC|담당 및 시험|관측할 결과|
+|---|---|---|
+|03|PROOF의 scripts/hermes/test_vault_auth.py, AUTH의 plugin/tests/test_vault_approval.py와 test_vault_service.py, CHAT의 VaultApprovalTests.swift|공개 인증 제공자가 현재 요청 이후의 대화형 인증을 해당 사용자·세션·작업에 결속할 수 있는지 검증한다. 세션 만료시각·새 쿠키·로컬 인증 성공만으로 허용하지 않는다. 증명이 확인되면 Scope.head와 is_managed를 발급·소비 때 검사하고 헤드 교체, 관리 제외, 병행 소비, 거부, 만료, 재시작 후 실행 0건을 확인한다. 증명이 없다면 대리 실행은 계속 차단한다.|
+|04|TARGET의 scripts/vault/ego/test_target.py 및 VaultBrowserTests.swift|Ego Lite 공개 경로가 격리 프로필과 현재 최상위 문서에 한정한 일회 입력을 모두 지원하는지 검증한다. 기존 URL 반례는 재사용한다. 비밀이 든 평가 스크립트를 중계하지 않는다. 안전한 경로가 없으면 실제 입력을 수행하지 않는다.|
+|05|MANAGER의 scripts/hermes/test_vault_compat.py, PANEL의 VaultSecurityTests.swift|두 관리자 각각 미설치·비활성·잠김·해제·상태 불명과 후속 조치를 구분한다. 직원 전환·응답 역전·잠금 실패·설정 변경 뒤 목록과 상태에 다른 직원 정보나 과거 성공이 남지 않는다. 설치된 공식 CLI와 격리 시험 계정의 사용 가능성을 별도로 확인한다. 대역 통과를 실제 계정 성공으로 기록하지 않는다.|
+|06|RECOVER의 scripts/hermes/test_vault_recovery.py, PANEL 및 통합 담당의 VaultIntegrationTests.swift|금고 전용 공개 백업·복원 지원과 키 보존 조건을 판별한다. 지원 시 임시 원본과 별개 대상에서 정상 복원·손상 거부·원본 보존을 확인한다. 미지원 시 기존 출처 상태 재검사로 확인되는 사실만 표시하고 키 상태와 복원 성공을 추정하지 않는다. 목록 재조회에는 별도 동의가 필요하다.|
+|01~06|통합 담당 및 독립 검토의 plugin/tests/test_vault_integration.py와 보안 검토 기록|변경 전후 세션 격리, 취소·오류·재시도, 가상 비밀의 대화·로그·응답·저장소 비노출을 검토한다. 전체 플러그인·Swift 순차 시험, 격리 호환 시험, 예시·개인정보·이력 검사를 수행한다.|
+
+통합 기준은 계약 6절의 기존 VaultSource와 VaultClientError다. UI의 진단 결과는 직원마다 메모리에서만 계산하고 화면 종료 시 폐기한다. 변경 후 sources를 새로 읽고 실패나 누락을 성공으로 표시하지 않는다. 공개 지원이 확인된 확장만 통합 담당이 계약·예시 단독 커밋과 공통 타입으로 먼저 고정한다. 새 신뢰 저장소·자체 키 등록, 기존 로그인 정책 변경, 실계정 사용은 현 승인에 포함하지 않는다. 일반 백업이나 rollback.restore를 금고 복원으로 호출하지 않는다. 지원 불가 갈래는 중복 안내만 추가하지 않고 근거와 재개 조건을 남긴다. 고위험 변경은 최종 diff를 별도 검토하고 실제 성공 기준을 충족하지 못한 기능은 미완료로 유지한다.

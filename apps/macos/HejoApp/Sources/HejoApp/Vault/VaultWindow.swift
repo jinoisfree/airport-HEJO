@@ -7,6 +7,19 @@ final class VaultWindow: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: VaultCoordinator?
 
+    override init() {
+        super.init()
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            center.addObserver(self, selector: #selector(hideVault(_:)), name: name, object: nil)
+        }
+    }
+
+    @objc private func hideVault(_ notification: Notification) {
+        close()
+    }
+
     func show(client: PluginClient?, head: String?) {
         if let window {
             window.makeKeyAndOrderFront(nil)
@@ -20,6 +33,10 @@ final class VaultWindow: NSObject, NSWindowDelegate {
             return
         }
         let model = VaultCoordinator(client: client, head: head)
+        model.onAccessDenied = { [weak self, weak model] in
+            guard let model, self?.model === model else { return }
+            self?.close()
+        }
         self.model = model
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -37,6 +54,7 @@ final class VaultWindow: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        if let window, let sheet = window.attachedSheet { window.endSheet(sheet) }
         window?.close()
     }
 

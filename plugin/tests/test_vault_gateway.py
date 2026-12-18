@@ -132,6 +132,15 @@ def test_sources():
     pool.call.assert_called_once_with("alpha", "vault.sources", {}, timeout=45)
 
 
+def test_conflicting_manager_states_are_not_reported_as_locked():
+    pool = Mock()
+    row = dict(name="bitwarden", installed=True, enabled=True, unlocked=False)
+    pool.call.return_value = {"sources": [row, dict(row, unlocked=True)]}
+    with pytest.raises(ApiError, match="hermes_error"):
+        gateway.execute(pool, "alpha", "sources", {})
+    pool.call.assert_called_once()
+
+
 def test_late_list(monkeypatch):
     pool = Mock()
     pool.call.return_value = {"items": [ITEM]}

@@ -162,7 +162,10 @@ struct VaultLibrary: View {
             Text(model.profile ?? "전체 직원").lineLimit(1).font(.title2.bold())
             Spacer()
             if let profile = model.profile {
-                if model.loading.contains(profile) {
+                if model.isChangingSecurity(profile) {
+                    ProgressView().controlSize(.small)
+                    Text("보안 설정 변경 중")
+                } else if model.loading.contains(profile) {
                     ProgressView().controlSize(.small)
                     Button("조회 취소") {
                         model.cancel(profile)

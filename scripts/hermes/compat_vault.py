@@ -126,6 +126,21 @@ def probe_manager_lock(a, b, name, canary):
         require(len(rows) == 1 and rows[0]["backend"] == name and rows[0]["origin"] == ORIGIN
                 and rows[0]["id"] == MANAGERS[name] + ":shared", "관리자 목록")
         require(not other("vault.list")["items"], "교차 조회")
+        peer, = MANAGERS.keys() - {name}
+        require(own("vault.unlock", dict(name=peer, password=canary)) == dict(name=peer, unlocked=True),
+                "두 관리자 동시 해제")
+        both = own("vault.list")["items"]
+        require(len(both) == 2 and {(r["backend"], r["id"]) for r in both} ==
+                {(k, v + ":shared") for k, v in MANAGERS.items()}, "관리자별 항목 구분")
+
+        def check_isolation(stage):
+            require(source(own, name)["unlocked"] is True and source(own, peer)["unlocked"] is False
+                    and own("vault.list")["items"] == rows, stage)
+
+        require(own("vault.lock", dict(name=peer)) == {"locked": True}, "다른 관리자 잠금")
+        check_isolation("잠금 격리")
+        own("vault.unlock", dict(name=peer, password=canary + "-wrong"), expected_error=5095)
+        check_isolation("해제 실패 격리")
         require(own("vault.lock", dict(name=name)) == {"locked": True}, "잠금")
         require(not source(own, name)["unlocked"] and not own("vault.list")["items"], "재잠금")
 
@@ -134,13 +149,14 @@ def probe_manager_lock(a, b, name, canary):
 FAKE = """
 import hashlib, json, os, sys
 op = sys.argv[0].endswith("/op")
+session = "test-op" if op else "test-bw"
 if sys.argv[1] == ("signin" if op else "unlock"):
     password = sys.stdin.readline().strip() if op else os.getenv("HERMES_BW_MASTER", "")
     if hashlib.sha256(password.encode()).hexdigest() != DIGEST:
         sys.exit(1)
-    print("test-session")
+    print(session)
 elif sys.argv[1:3] == (["item", "list"] if op else ["list", "items"]):
-    if os.getenv("OP_SESSION" if op else "BW_SESSION") != "test-session":
+    if os.getenv("OP_SESSION" if op else "BW_SESSION") != session:
         sys.exit(1)
     origin = "https://example.com"
     data = dict(title="sample", urls=[dict(href=origin)]) if op else dict(
@@ -357,7 +373,7 @@ def run(src, binary, *, rpc_only=False):
         print("PASS Vault 로그인·결제·주소 변경 및 프로필 격리", flush=True)
         for manager in MANAGERS:
             probe_manager_lock(*calls, manager, canary)
-            print(f"PASS Vault {manager} 대역 설정·해제·재잠금 및 격리", flush=True)
+            print(f"PASS Vault {manager} 대역 설정·해제·재잠금 및 다른 관리자 잠금·해제 실패 격리", flush=True)
         if not rpc_only:
             probe_plugin(server[2], canary, revisions=revisions)
     markers = secret_markers(canary)

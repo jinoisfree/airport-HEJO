@@ -110,11 +110,14 @@ def _result(action: str, params: dict, result: dict, revisions: bool) -> dict:
     if action == "list" and isinstance(result["items"], list):
         return {"items": _items(result["items"], revisions)}
     if action == "sources" and isinstance(result["sources"], list):
-        return {"sources": [
+        sources = [
             dict(name=row["name"], enabled=_flag(row, "enabled"), installed=_flag(row, "installed"),
                  unlocked=_flag(row, "unlocked"))
             for row in result["sources"] if row["name"] == "local" or row["name"] in _MANAGERS
-        ]}
+        ]
+        if len({row["name"] for row in sources}) != len(sources):
+            raise ValueError
+        return {"sources": sources}
     if action in ("add", "update") and _LOCAL_ID.fullmatch(result["id"]):
         if action == "add" or result["id"] == params["id"]:
             return {"id": result["id"]}

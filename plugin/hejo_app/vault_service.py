@@ -35,6 +35,8 @@ class VaultService:
                 raise _invalid()
         if not isinstance(action, str) or action not in vault_gateway.ACTIONS:
             raise _invalid()
+        if not preparing and not self._tickets.reserve(ticket):
+            raise _invalid()
 
         executing = False
         try:
@@ -51,10 +53,13 @@ class VaultService:
 
             executing = True
             return await asyncio.to_thread(execute_once)
+        except asyncio.CancelledError:
+            # 직원 확인 또는 실행 스레드를 기다리던 요청은 취소 뒤 실행할 수 없다.
+            if not preparing:
+                self._tickets.consume(ticket, session, profile, action)
+            raise
         except errors.ApiError as exc:
             if exc.code == "profile_not_found":
-                if not preparing:
-                    self._tickets.consume(ticket, session, profile, action)
                 failure = errors.ApiError(404, "profile_not_found", "Hermes에 없는 프로필입니다.")
             elif exc.code == "invalid_request":
                 failure = _invalid()
@@ -69,5 +74,7 @@ class VaultService:
             failure = errors.hermes_unavailable()
         except Exception:
             failure = errors.hermes_error()
+        if not preparing and not executing:
+            self._tickets.consume(ticket, session, profile, action)
         # 직원 조회와 게이트웨이의 예외 원문을 예외 체인에도 남기지 않는다.
         raise failure

@@ -46,6 +46,17 @@ class VaultAuthTests(unittest.TestCase):
         self.doc["components"]["schemas"]["ApprovalRespondParams"]["properties"]["proof"] = {}
         self.assertEqual(self.status(), "review")
 
+    def test_pending_approval_reference_must_resolve_and_expose_nested_proof(self):
+        schemas = self.doc["components"]["schemas"]
+        item = {"$ref": "#/components/schemas/PendingApproval"}
+        schemas["ApprovalPendingResult"] = {"properties": {"approvals": {"items": item}}}
+        self.assertEqual(self.status(), "incomplete")
+        fields = {"request_id": {}, "parent": item}
+        schemas["PendingApproval"] = {"properties": fields}
+        self.assertEqual(self.status(), "no_candidate")
+        fields["decision"] = {"anyOf": [{"type": "null"}, {"properties": {"proof": {}}}]}
+        self.assertEqual(self.status(), "review")
+
     def test_missing_checkout_does_not_print_path(self):
         with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as out:
             self.assertEqual(probe.main(Path(folder)), 1)

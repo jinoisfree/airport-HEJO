@@ -42,10 +42,34 @@ def review_status(doc, ledger, plugin_api):
     schemas = doc["components"]["schemas"]
     if not {"ApprovalRespondParams", "VaultUnlockParams"} <= schemas.keys():
         return "incomplete"
-    for name, schema in schemas.items():
-        if name.startswith(("Approval", "CanonicalApproval", "Vault")):
-            if HINT.search(name) or any(HINT.search(key) for key in schema.get("properties", {})):
+    # ApprovalPendingResult의 PendingApproval처럼 접두사가 다른 참조도 추적한다.
+    pending = [name for name in schemas if name.startswith(("Approval", "CanonicalApproval", "Vault", "CanonicalVault"))]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name not in schemas:
+            return "incomplete"
+        if HINT.search(name):
+            return "review"
+        nodes = [schemas[name]]
+        while nodes:
+            schema = nodes.pop()
+            fields = schema.get("properties", {})
+            if any(HINT.search(key) for key in fields):
                 return "review"
+            if "$ref" in schema:
+                prefix = "#/components/schemas/"
+                if not schema["$ref"].startswith(prefix):
+                    return "incomplete"
+                pending.append(schema["$ref"][len(prefix):])
+            nodes.extend(fields.values())
+            if "items" in schema:
+                nodes.append(schema["items"])
+            for key in ("anyOf", "allOf", "oneOf"):
+                nodes.extend(schema.get(key, []))
     return "no_candidate"
 
 

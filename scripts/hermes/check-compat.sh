@@ -216,6 +216,7 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
 
 if [ "$VAULT" = 1 ]; then
   run_check "Vault auth" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_auth.py" "$SRC" || finish 1
+  run_check "Vault recovery" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_recovery.py" "$SRC" || finish 1
   run_check "Vault" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault.py" "$SRC" "$HERMES_BIN" ${VAULT_ARGS[@]+"${VAULT_ARGS[@]}"} || finish 1
   grep '^PASS Vault' "$T/items"
   finish 0
