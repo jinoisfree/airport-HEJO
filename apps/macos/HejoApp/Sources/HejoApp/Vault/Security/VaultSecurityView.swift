@@ -111,6 +111,15 @@ final class VaultSecurityState {
         previous?.manager == manager ? previous?.status : nil
     }
 
+    func listSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
+        guard sourceProfile == profile, model.profile == profile,
+              let count = model.returnedCount(for: manager, profile: profile) else { return nil }
+        if count == 0 && manager.status(in: sources) == .unlocked {
+            return "최근 조회 0건 · 목록이 비었거나 조회에 실패했을 수 있습니다."
+        }
+        return "최근 조회 \(count)건"
+    }
+
     func discard() {
         generation += 1
         busy = false
@@ -291,6 +300,9 @@ private struct SecurityPanel: View {
             Text(state.busy ? "확인 중" : manager.diagnostics(in: state.sources))
                 .foregroundStyle(.secondary)
             if !state.busy {
+                if let summary = state.listSummary(for: manager, model: model, profile: profile) {
+                    Text(summary).privacySensitive()
+                }
                 if source?.unlocked == true && status != .unlocked {
                     Label("잠금이 해제된 세션이 있습니다. 사용을 마쳤다면 잠그세요.", systemImage: "lock.open")
                 }

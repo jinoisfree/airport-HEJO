@@ -11,11 +11,19 @@ import sys
 from pathlib import Path
 
 
-RECOVERY = re.compile(r"back[._-]?up|restore|recover|export|import|snapshot|rollback|archive|"
-                      r"migrat|keychain|master[._-]?key|encryption[._-]?key|key[._-]?status", re.I)
+EXPORT = re.compile(r"back[._-]?up|export|snapshot", re.I)
+RESTORE = re.compile(r"restore|recover|import|rollback", re.I)
+RECOVERY = re.compile(rf"{EXPORT.pattern}|{RESTORE.pattern}|archive|migrat|keychain|"
+                      r"master[._-]?key|encryption[._-]?key|key[._-]?status", re.I)
 
 
-def review_status(doc, ledger, plugin_api):
+def review_status(doc, ledger, plugin_api, *, directions=None):
+    # 이름은 재검토 단서일 뿐 지원이나 성공을 입증하지 않는다.
+    candidates = set()
+
+    def record(name):
+        candidates.add(name)
+
     methods = [m for key in ("methods", "x-canonical-methods") for m in doc.get(key, [])]
     rows = ledger["handlers"] if isinstance(ledger, dict) else ledger
     rpc = {row["handler"] for row in rows if row["kind"] == "rpc"}
@@ -30,52 +38,69 @@ def review_status(doc, ledger, plugin_api):
     methods.extend(doc.get("x-server-requests", []))
     for name in {m["name"] for m in methods} | rpc | http | entries | schemas.keys():
         if "vault" in name.lower() and RECOVERY.search(name):
-            return "review"
+            record(name)
 
     # 일반 rollback.restore 자체는 금고 복원의 근거가 아니다. 금고를 명시하는
     # 인자가 추가되거나 기존 금고 응답에 키 상태가 생기는 경우만 재검토한다.
-    pending = [(schema, "vault" in name.lower()) for name, schema in schemas.items()
+    pending = [(schema, name) for name, schema in schemas.items()
                if "vault" in name.lower() or RECOVERY.search(name)]
-    pending.extend((m, "vault" in m["name"].lower()) for m in methods
+    pending.extend((m, m["name"]) for m in methods
                    if "vault" in m["name"].lower() or RECOVERY.search(m["name"]))
     seen = set()
     while pending:
-        node, vault = pending.pop()
+        node, origin = pending.pop()
+        vault = "vault" in origin.lower()
         if isinstance(node, list):
-            pending.extend((child, vault) for child in node)
+            pending.extend((child, origin) for child in node)
         elif isinstance(node, dict):
-            if (id(node), vault) in seen:
+            if (id(node), origin) in seen:
                 continue
-            seen.add((id(node), vault))
+            seen.add((id(node), origin))
             if "$ref" in node:
                 prefix = "#/components/schemas/"
                 ref = node["$ref"]
                 if not ref.startswith(prefix) or ref[len(prefix):] not in schemas:
                     return "incomplete"
-                pending.append((schemas[ref[len(prefix):]], vault))
+                pending.append((schemas[ref[len(prefix):]], origin))
             fields = list(node.get("properties", {}).keys())
             fields.extend(node[key] for key in ("name", "$ref", "const") if isinstance(node.get(key), str))
             fields.extend(value for value in node.get("enum", []) if isinstance(value, str))
-            if any(RECOVERY.search(field) if vault else "vault" in field.lower() for field in fields):
-                return "review"
-            pending.extend((child, vault) for child in node.values())
-    return "no_candidate"
+            for field in fields:
+                if vault and RECOVERY.search(field):
+                    record(field)
+                elif not vault and "vault" in field.lower():
+                    record(origin)
+            pending.extend((child, origin) for child in node.values())
+    if directions is not None:
+        for direction, pattern in (("export", EXPORT), ("restore", RESTORE)):
+            if any(pattern.search(name) for name in candidates):
+                directions.add(direction)
+    return "review" if candidates else "no_candidate"
 
 
 def main(src):
     def read(path):
         return json.loads((src / path).read_text(encoding="utf-8"))
 
+    directions = set()
     try:
         status = review_status(
             read("apps/shared/src/gateway-contract.openrpc.json"),
             read("tests/hermes_cli/serve_handler_ledger.json"),
             read("hermes_cli/data/plugin_api.json"),
+            directions=directions,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         status = "incomplete"
     result = "PASS" if status == "no_candidate" else "FAIL"
+
+    def clue(direction):
+        if status == "incomplete":
+            return "unknown"
+        return "candidate" if direction in directions else "no_candidate"
+
     print(f"{result} public schema scan: AC06 recovery blocked ({status}), "
+          f"export={clue('export')}, restore={clue('restore')}, "
           "untested: encrypted backup, key and source preservation, wrong-key rejection, "
           "corruption rejection, separate restored copy")
     return 0 if status == "no_candidate" else 1

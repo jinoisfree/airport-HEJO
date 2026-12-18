@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compat_vault_route as route
 
 
-def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture"):
+def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture",
+           status="complete", context=None):
     def event(kind, **payload):
         return dict(method="event", params=dict(type=kind, session_id=events_session or session,
                                                 payload=payload))
@@ -22,9 +23,12 @@ def stream(session, manager, *, events_session=None, result='{"ok":false}', call
         event("tool.start", **tool, args={"manager": manager}),
         dict(id=10002, result={}),
         event("tool.complete", **tool, result=result, is_error=False),
-        event("message.complete", text="private-message"),
+        event("message.complete", text="private-message", status=status),
     ]
     ws = Mock()
+    if context:
+        for index, envelope in zip((1, 3), context):
+            frames[index]["params"].update(envelope)
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -69,6 +73,28 @@ class VaultRouteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 route.probe_route({**self.sockets, "beta": beta}, "canary")
             self.sockets["alpha"] = stream("private-first", "onepassword")
+
+    def test_matching_public_context_alone_cannot_authorize_a_transfer(self):
+        from unittest.mock import patch
+
+        current = dict(execution_generation=2, submission_id="dlv_private")
+        stale = dict(execution_generation=1, submission_id="dlv_previous")
+        sockets = {"alpha": stream("first", "onepassword", context=(current, current)),
+                   "beta": stream("second", "bitwarden", context=(current, stale))}
+        with patch.object(route.secrets, "token_hex", return_value="private"):
+            self.assertFalse(route.probe_route(sockets, "canary"))
+        report = self.output.getvalue()
+        self.assertIn("generation=True submission=True", report)
+        self.assertIn("generation=False submission=False", report)
+        self.assertNotIn("dlv_", report)
+        self.assertIn("BLOCKED", report)
+
+    def test_cancelled_message_cannot_complete_a_request(self):
+        self.sockets["alpha"] = stream("first", "onepassword", status="cancelled", result={"ok": True})
+        with self.assertRaises(ValueError):
+            route.probe_route(self.sockets, "canary")
+        self.sockets["beta"].send.assert_not_called()
+        self.assertNotIn("already-accepted", self.output.getvalue())
 
     def test_no_model_text_missing_or_reordered_tool_pair(self):
         start = dict(type="tool.start", payload=dict(name="hejo_vault_request"))

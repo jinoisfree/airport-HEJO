@@ -7,6 +7,13 @@
   if (window !== window.top || location.href !== page || !window.navigation ||
       !button || !field || button.form || field.form) return;
 
+  // UUID v4 also works in the renderer's local, non-HTTPS test scheme.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const nonce = Array.from(bytes, (byte, i) =>
+    ([4, 6, 8, 10].includes(i) ? "-" : "") + byte.toString(16).padStart(2, "0")).join("");
+
   let stale = false;
   const cancel = () => { stale = true; };
   window.addEventListener("pagehide", cancel);
@@ -22,9 +29,9 @@
     if (!event.isTrusted || !ready()) return;
     document.addEventListener("visibilitychange", cancel);
     try {
-      const approval = await chrome.runtime.sendMessage("check-fixture");
+      const approval = await chrome.runtime.sendMessage({type: "check-fixture", nonce});
       const now = Date.now();
-      if (approval && now >= approval.issuedAt && now < approval.expiresAt && ready()) {
+      if (approval?.nonce === nonce && now >= approval.issuedAt && now < approval.expiresAt && ready()) {
         field.value = "HEJO-FIXTURE";
       }
     } catch {

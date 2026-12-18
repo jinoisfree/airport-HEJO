@@ -49,7 +49,69 @@ def _register_test_device(home):
 
     key = ec.generate_private_key(ec.SECP256R1())
     raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    VaultDevices(home / "hejo_app").register(base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest())
+    device = hashlib.sha256(raw).hexdigest()
+    VaultDevices(home / "hejo_app").register(base64.b64encode(raw).decode(), device)
+    return key, device
+
+
+@async_test
+async def test_two_staff_decisions_are_bound_to_their_own_session(isolated_home, monkeypatch):
+    import base64
+    import pytest
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from hejo_app import errors
+    from hejo_app.vault_types import signing_data
+
+    async with make_env(isolated_home) as env:
+        key, device = _register_test_device(isolated_home)
+        service = env.runtime.service
+        scope = service.head.scope
+        scope.assign("nova", "")
+        pool = Mock()
+        pool.call.return_value = {"locked": True}
+        monkeypatch.setattr(service.runner, "pool", pool, raising=False)
+        _, topic = await new_topic(env, members=("mira", "atlas"))
+        sessions, tools = {}, {}
+        for name in ("mira", "atlas"):
+            scope.set_managed(name, True)
+            await send(env, topic, "test", to=[name])
+            await env.idle()
+            sessions[name] = env.fake.calls_of("run_turn")[-1]["session"]
+            tools[name] = make_handler(SimpleNamespace(profile_name=name), lambda n=name: n,
+                                       runtime.dispatch_vault_request)
+        args = {"manager": "bitwarden"}
+        for name, other in (("mira", "atlas"), ("atlas", "mira")):
+            assert tools[name](args, session_id=sessions[other]) == '{"ok":false}'
+            assert tools[name](args, session_id=sessions[name]) == '{"ok":true}'
+
+        async def approval(action, **params):
+            return await service.vault_requests.handle("login", dict(
+                profile="nova", action="approval." + action, params=dict(device=device, **params)))
+
+        def signed(item, decision):
+            sig = key.sign(signing_data(item, decision), ec.ECDSA(hashes.SHA256()))
+            return dict(id=item["id"], decision=decision, signature=base64.b64encode(sig).decode())
+
+        cards = {item["profile"]: item for item in (await approval("pending"))["items"]}
+        accept = signed(cards["mira"], "approve")
+        with pytest.raises(errors.ApiError):
+            await approval("decide", **dict(accept, id=cards["atlas"]["id"]))
+        assert await approval("decide", **signed(cards["atlas"], "deny")) == {"decision": "deny", "locked": False}
+        with pytest.raises(errors.ApiError):
+            await approval("decide", **signed(cards["atlas"], "approve"))
+        scope.set_managed("mira", False)
+        scope.set_managed("mira", True)
+        with pytest.raises(errors.ApiError):
+            await approval("decide", **accept)
+        pool.call.assert_not_called()
+        assert tools["mira"](args, session_id=sessions["mira"]) == '{"ok":true}'
+        fresh, = (await approval("pending"))["items"]
+        accept = signed(fresh, "approve")
+        assert await approval("decide", **accept) == {"decision": "approve", "locked": True}
+        with pytest.raises(errors.ApiError):
+            await approval("decide", **accept)
+        pool.call.assert_called_once_with("mira", "vault.lock", {"name": "bitwarden"}, timeout=45)
 
 
 @async_test

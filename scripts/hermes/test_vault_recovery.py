@@ -54,6 +54,21 @@ class VaultRecoveryTests(unittest.TestCase):
         fields["key_status"] = {}
         self.assertEqual(self.status(), "review")
 
+    def test_export_and_restore_clues_are_independent_and_never_authorize(self):
+        self.doc["methods"].append({"name": "vault.operation", "params": [
+            {"name": "action", "schema": {"enum": ["list", "export"]}},
+        ]})
+        directions = set()
+        self.assertEqual(probe.review_status(self.doc, self.rows, self.plugin,
+                                             directions=directions), "review")
+        self.assertEqual(directions, {"export"})
+        self.doc["methods"].pop()
+        self.schemas["RollbackRestoreParams"]["properties"]["include_vault"] = {}
+        directions = set()
+        self.assertEqual(probe.review_status(self.doc, self.rows, self.plugin,
+                                             directions=directions), "review")
+        self.assertEqual(directions, {"restore"})
+
     def test_archive_operations_in_server_request_and_shared_schema(self):
         self.doc["x-server-requests"] = [{
             "name": "vault.operation",
@@ -92,6 +107,8 @@ class VaultRecoveryTests(unittest.TestCase):
                 with patch.dict(os.environ, HERMES_HOME=home), redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(probe.main(root), 1 if candidate else 0)
                 self.assertIn("recovery blocked", out.getvalue())
+                clue = "candidate" if candidate else "no_candidate"
+                self.assertIn(f"export={clue}, restore={clue}", out.getvalue())
                 self.assertIn("wrong-key rejection", out.getvalue())
                 self.assertNotIn("synthetic", out.getvalue())
                 self.assertEqual(list(Path(home).iterdir()), [original])
@@ -106,6 +123,7 @@ class VaultRecoveryTests(unittest.TestCase):
             self.assertEqual(probe.main(Path(folder)), 1)
             self.assertEqual(len(out.getvalue().splitlines()), 1)
             self.assertIn("FAIL public schema scan: AC06 recovery blocked (incomplete)", out.getvalue())
+            self.assertIn("export=unknown, restore=unknown", out.getvalue())
             self.assertNotIn(folder, out.getvalue())
 
 

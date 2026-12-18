@@ -8,7 +8,7 @@ private actor SecurityTransport: HTTPTransport {
     private var unlocked = false
     enum Scenario {
         case recovery, lockRejected, unlockFailed, lockMismatch, missing, staleSetting, queryFailure, delayed
-        case delayedUnlock, disabledAfterUnlock
+        case delayedUnlock, disabledAfterUnlock, partialList
     }
     private let failingManager: VaultManager?
     private let scenario: Scenario
@@ -21,6 +21,9 @@ private actor SecurityTransport: HTTPTransport {
     }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
+        if request.url?.lastPathComponent == "agents" {
+            return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas","role":null,"avatar_version":null}]}"#.utf8))
+        }
         let data = try #require(request.httpBody)
         let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let action = try #require(body["action"] as? String)
@@ -30,6 +33,10 @@ private actor SecurityTransport: HTTPTransport {
         switch action {
         case "prepare":
             json = #"{"ticket":"sample"}"#
+        case "list" where scenario == .partialList:
+            json = #"{"items":[{"id":"bw:item","backend":"bitwarden","kind":"login","label":"Example","origin":""}]}"#
+        case "sources" where scenario == .partialList:
+            json = #"{"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":true},{"name":"bitwarden","enabled":true,"installed":true,"unlocked":true}]}"#
         case "sources":
             let firstQuery = actions.filter { $0 == "sources" }.count == 1
             if scenario == .disabledAfterUnlock {
@@ -79,6 +86,27 @@ private actor SecurityTransport: HTTPTransport {
 }
 
 @MainActor struct VaultSecurityTests {
+    @Test func partialListDoesNotConfirmBothManagersOrRetry() async {
+        let server = SecurityTransport(.partialList)
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        let state = VaultSecurityState()
+        await model.loadAgents()
+        model.profile = "atlas"
+        await state.run(model, profile: "atlas")
+        #expect(state.listSummary(for: .bitwarden, model: model, profile: "atlas") == nil)
+        model.loadConfirmed("atlas")
+        for _ in 0..<200 where !model.loading.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        await state.run(model, profile: "atlas")
+        #expect(state.listSummary(for: .onepassword, model: model, profile: "atlas")?.contains("조회에 실패") == true)
+        #expect(state.listSummary(for: .bitwarden, model: model, profile: "atlas") == "최근 조회 1건")
+        model.profile = "nova"
+        #expect(state.listSummary(for: .bitwarden, model: model, profile: "atlas") == nil)
+        #expect(state.listSummary(for: .bitwarden, model: model, profile: "nova") == nil)
+        #expect(await server.actions == ["prepare", "sources", "prepare", "list", "prepare", "sources"])
+    }
+
     @Test func openingAnotherEmployeeDiscardsOutstandingChangeEvenAfterReturn() async {
         let server = SecurityTransport(.delayedUnlock)
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

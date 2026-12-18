@@ -1,5 +1,5 @@
 import {readFileSync} from "node:fs";
-import {randomUUID} from "node:crypto";
+import {webcrypto} from "node:crypto";
 import vm from "node:vm";
 
 const read = file => readFileSync(new URL(file, import.meta.url), "utf8");
@@ -29,7 +29,7 @@ export function browser({authorize, now = Date.now} = {}) {
   };
   vm.runInNewContext(read(manifest.background.service_worker), {
     chrome: {runtime, tabs, webNavigation}, URL, Date: clock,
-    crypto: {randomUUID}, authorizeFixture: authorize,
+    authorizeFixture: authorize,
   });
 
   function open(id, subframe = false) {
@@ -69,7 +69,7 @@ export function browser({authorize, now = Date.now} = {}) {
       return reply;
     }
     vm.runInNewContext(read(manifest.content_scripts[0].js[0]), {
-      window, document, location, Date: clock, chrome: {runtime: {sendMessage}},
+      window, document, location, Date: clock, crypto: webcrypto, chrome: {runtime: {sendMessage}},
     });
     async function click(trusted = true) {
       const event = new Event("click");
@@ -78,7 +78,7 @@ export function browser({authorize, now = Date.now} = {}) {
       await reply;
       await new Promise(resolve => setImmediate(resolve));
     }
-    return {tab, frame, sender, window, document, location, field, writes, click};
+    return {tab, frame, sender, window, document, location, field, writes, click, sendMessage};
   }
   return {open, tabs, webNavigation};
 }

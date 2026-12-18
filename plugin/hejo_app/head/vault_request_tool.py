@@ -23,7 +23,7 @@ def make_handler(ctx, home_profile, relay):
             if not isinstance(args, dict) or args.keys() != {"manager"}:
                 return '{"ok":false}'
             manager = args["manager"]
-            if (manager in MANAGERS
+            if (isinstance(manager, str) and manager in MANAGERS
                     and isinstance(session, str) and session.strip()
                     and isinstance(registered, str) and registered.strip()
                     and registered == origin == ctx.profile_name

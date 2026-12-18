@@ -111,6 +111,11 @@ final class VaultCoordinator {
         invalidate(profile)
     }
 
+    // 사용자 동의로 받은 마지막 목록에 한정한다. 0건은 연결이나 인증 상태를 뜻하지 않는다.
+    func returnedCount(for manager: VaultManager, profile: String) -> Int? {
+        items[profile]?.count { $0.backend == manager.rawValue }
+    }
+
     func loadConfirmed(_ profile: String) {
         guard !closed, !isChangingSecurity(profile), agents.contains(where: { $0.profile == profile }) else { return }
         cancel(profile)

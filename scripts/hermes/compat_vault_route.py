@@ -11,6 +11,7 @@ def _turn(ws, manager, markers):
     events = []
     session = None
     finished = False
+    submission = "dlv_" + secrets.token_hex(12)
 
     def rpc(rid, method, **params):
         nonlocal finished
@@ -43,9 +44,14 @@ def _turn(ws, manager, markers):
                    client={"name": "hejo"})
     session = snapshot["session_id"]
     require(isinstance(session, str) and session.strip(), "금고 요청 세션 생성")
-    rpc(10002, "prompt.submit", session_id=session, submission_id="dlv_" + secrets.token_hex(12),
+    rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
         text=f"[[vault-{manager}]]")
-    return session, events
+    # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
+    generations = [event.get("execution_generation") for event in events]
+    generation_bound = (len(generations) == 2 and all(type(g) is int and g >= 0 for g in generations)
+                        and generations[0] == generations[1])
+    submission_bound = len(events) == 2 and all(event.get("submission_id") == submission for event in events)
+    return session, events, generation_bound, submission_bound
 
 
 def _evidence(events, manager, seen):
@@ -83,11 +89,12 @@ def probe_route(sockets, canary):
     require(set(sockets) == {"alpha", "beta"} and sockets["alpha"] is not sockets["beta"], "금고 직원 연결")
     seen, sessions = set(), set()
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        session, events = _turn(sockets[profile], manager, secret_markers(canary))
+        session, events, generation, submission = _turn(sockets[profile], manager, secret_markers(canary))
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
         identity, bound, outcome = _evidence(events, manager, seen)
-        print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome}",
+        print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome} "
+              f"generation={generation} submission={submission}",
               flush=True)
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)

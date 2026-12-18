@@ -62,7 +62,10 @@ def checked_rpc(ws, doc, specs, canary):
                 break
         require("method" not in frame and frame["id"] == rid, "응답 대응")
         if expected_error is not None:
-            require(frame.get("error", {}).get("code") == expected_error and "result" not in frame, "거절")
+            code = frame.get("error", {}).get("code")
+            if method == "vault.list" and type(code) is int and code != expected_error:
+                print(f"Vault 목록 오류 코드 {code}", flush=True)
+            require(type(code) is int and code == expected_error and "result" not in frame, "거절")
             return
         require("error" not in frame, method)
         result = frame["result"]
@@ -199,6 +202,26 @@ def probe_manager_fault(profiles, calls, name, canary):
                 and not source(other, name)["unlocked"], "다른 직원 재잠금")
 
 
+def probe_list_fault(home, call, canary):
+    for name in MANAGERS:
+        require(call("vault.unlock", dict(name=name, password=canary)) == dict(name=name, unlocked=True),
+                "목록 확인 전 해제")
+    baseline = call("vault.list")["items"]
+    require(len(baseline) == 2 and {row["backend"] for row in baseline} == set(MANAGERS), "전체 목록")
+    for binary in MANAGERS.values():
+        marker = home / (binary + ".list-fault")
+        marker.touch(exist_ok=False)
+        try:
+            require(call("vault.list", expected_error=5095) is None, "목록 오류 중 결과 반환")
+            require(marker.read_text() == "x", "목록 장애 호출 횟수")
+        finally:
+            marker.unlink()
+        recovered = call("vault.list")["items"]
+        require(len(recovered) == 2 and all(row in recovered for row in baseline), "재조회 항목 보존")
+    for name in MANAGERS:
+        require(call("vault.lock", dict(name=name)) == {"locked": True}, "목록 확인 후 잠금")
+
+
 # 두 대역은 같은 항목 ID를 돌려준다. 대역 파일에는 가상 비밀번호의 해시만 쓴다.
 FAKE = """
 import hashlib, json, os, sys
@@ -218,6 +241,11 @@ if sys.argv[1] == ("signin" if op else "unlock"):
 elif sys.argv[1:3] == (["item", "list"] if op else ["list", "items"]):
     if os.getenv("OP_SESSION" if op else "BW_SESSION") != session:
         sys.exit(1)
+    fault = binary.with_suffix(".list-fault")
+    if fault.exists():
+        with fault.open("a") as attempts:
+            attempts.write("x")
+        sys.exit(70)
     origin = "https://example.com"
     label = "sample-" + binary.parent.name
     data = dict(title=label, urls=[dict(href=origin)]) if op else dict(
@@ -445,6 +473,9 @@ def run(src, binary, *, rpc_only=False):
             print(f"PASS Vault {manager} 대역 설정·해제·재잠금 및 다른 관리자 잠금·해제 실패 격리", flush=True)
             probe_manager_fault(homes, calls, manager, canary)
             print(f"PASS Vault {manager} 대역 인증 실패와 실행 장애(모두 5095)·직원별 세션 격리", flush=True)
+        for home, call in zip(homes, calls):
+            probe_list_fault(home, call, canary)
+        print("PASS Vault 두 직원의 관리자별 목록 장애 5095·실패 CLI 재시도 없음·재조회 항목 보존", flush=True)
         if not rpc_only:
             probe_plugin(server[2], canary, revisions=revisions)
             from compat_vault_route import probe_route

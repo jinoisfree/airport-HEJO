@@ -8,6 +8,8 @@ private actor VaultTransport: HTTPTransport {
     private(set) var actions: [String] = []
     private var unavailable = false
     private var managed = true
+    private var listFailed = false
+    func failList() { listFailed = true }
     func unmanage() { managed = false }
     private(set) var waitingForRoster = false
     private let delayed: Bool
@@ -45,6 +47,7 @@ private actor VaultTransport: HTTPTransport {
                             {"name":"onepassword","enabled":true,"installed":true,"unlocked":true}]}
                 """.utf8))
         }
+        if listFailed && action == "list" { return HTTPResponse(status: 502) }
         if delayed && action == "list" {
             for await _ in release.stream {}
             return HTTPResponse(status: 200, body: Data("""
@@ -59,6 +62,41 @@ private actor VaultTransport: HTTPTransport {
 
 @MainActor
 struct VaultIntegrationTests {
+    @Test func failedListClearsPreviousCountsWithoutRetrying() async {
+        let server = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        model.loadConfirmed("atlas")
+        for _ in 0..<200 where !model.loading.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.returnedCount(for: .bitwarden, profile: "atlas") == 0)
+        await server.failList()
+        model.loadConfirmed("atlas")
+        for _ in 0..<200 where !model.loading.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.errors["atlas"] != nil && model.items["atlas"] == nil)
+        #expect(model.returnedCount(for: .bitwarden, profile: "atlas") == nil)
+        #expect(await server.actions == ["prepare", "list", "prepare", "list"])
+    }
+
+    @Test func managerCountsRequireConsentAndRemainScopedToEmployee() async {
+        let server = VaultTransport(delayed: true)
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        #expect(model.returnedCount(for: .bitwarden, profile: "atlas") == nil)
+        model.loadConfirmed("atlas")
+        server.release.continuation.finish()
+        for _ in 0..<200 where !model.loading.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.returnedCount(for: .bitwarden, profile: "atlas") == 1)
+        #expect(model.returnedCount(for: .onepassword, profile: "atlas") == 0)
+        #expect(model.returnedCount(for: .bitwarden, profile: "nova") == nil)
+        model.headLockChanged("atlas")
+        #expect(model.returnedCount(for: .bitwarden, profile: "atlas") == nil)
+        #expect(await server.actions == ["prepare", "list"])
+    }
+
     @Test func staleRosterCannotReopenPreviousEmployee() async {
         let server = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

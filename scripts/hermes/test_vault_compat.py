@@ -230,6 +230,69 @@ class VaultCompatTests(unittest.TestCase):
                 with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, reason):
                     probe.probe_manager_fault(homes, [first, second], name, "sample")
 
+    def test_list_fault_requires_5095_without_partial_result(self):
+        schema = {"type": "object"}
+        spec = {"params": [{"schema": schema}], "result": {"schema": schema}}
+        ws = Mock()
+        rpc = probe.checked_rpc(ws, {}, {"vault.list": spec}, "sample")
+        for rid, frame in enumerate(({"error": {"code": 5195}},
+                                     {"error": {"code": 5095}, "result": {"items": []}},
+                                     {"result": {"items": []}}), 1):
+            ws.recv.return_value = json.dumps(dict(id=rid, **frame))
+            with self.assertRaisesRegex(ValueError, "거절"):
+                rpc("vault.list", expected_error=5095)
+        self.assertEqual(ws.send.call_count, 3)
+
+    def test_list_fault_detects_partial_result_lost_peer_and_retries(self):
+        probe.install_managers(self.home, "sample")
+        for fault in (None, "partial", "lost", "retry"):
+            sessions = {}
+            failed = False
+
+            def call(method, params=None, *, expected_error=None):
+                nonlocal failed
+                if method == "vault.list":
+                    rows = []
+                    for name, token in sessions.items():
+                        binary = probe.MANAGERS[name]
+                        args, key = (["item", "list"], "OP_SESSION") if binary == "op" else (["list", "items"], "BW_SESSION")
+                        command = [str(self.home / binary), *args]
+                        result = subprocess.run(command, env={key: token}, capture_output=True, timeout=5)
+                        if result.returncode == 70:
+                            if fault == "retry":
+                                subprocess.run(command, env={key: token}, capture_output=True, timeout=5)
+                            continue
+                        self.assertEqual(result.returncode, 0)
+                        rows.append(dict(backend=name, id=json.loads(result.stdout)[0]["id"]))
+                    if len(rows) == 1:
+                        self.assertEqual(expected_error, 5095)
+                        failed = True
+                        if fault != "partial":
+                            return None
+                    elif failed and fault == "lost":
+                        rows.pop()
+                    return {"items": rows}
+                name = params["name"]
+                if method == "vault.lock":
+                    del sessions[name]
+                    return {"locked": True}
+                self.assertEqual(method, "vault.unlock")
+                binary = probe.MANAGERS[name]
+                command = [str(self.home / binary), "signin" if binary == "op" else "unlock"]
+                sessions[name] = subprocess.run(command, input="sample", text=True, check=True,
+                                                env={"HERMES_BW_MASTER": "sample"}, capture_output=True,
+                                                timeout=5).stdout.strip()
+                return dict(name=name, unlocked=True)
+
+            with self.subTest(fault=fault):
+                if fault is None:
+                    probe.probe_list_fault(self.home, call, "sample")
+                    self.assertFalse(sessions)
+                else:
+                    reason = {"retry": "호출 횟수", "lost": "항목 보존", "partial": "결과 반환"}[fault]
+                    with self.assertRaisesRegex(ValueError, reason):
+                        probe.probe_list_fault(self.home, call, "sample")
+
     def test_fake_managers(self):
         probe.install_managers(self.home, "sample")
         other_home = self.home / "other"

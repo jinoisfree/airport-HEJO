@@ -190,8 +190,27 @@ struct VaultLibrary: View {
                 Text("조회 중 · 45초 후 대기를 종료합니다. 취소해도 서버 작업은 계속될 수 있습니다.")
             } else if let error = model.errors[profile] {
                 Label(error, systemImage: "exclamationmark.triangle")
+                HStack {
+                    Text("한 출처의 오류로 전체 조회가 실패할 수 있습니다. 연결을 확인한 후 다시 조회하세요.")
+                    Button("연결 상태 확인") { model.security = true }
+                }.font(.callout)
             } else if let notice {
                 Text(notice)
+            }
+            if model.items[profile] != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("최근 조회 결과").bold()
+                        ForEach(VaultManager.allCases, id: \.self) { manager in
+                            if let count = model.returnedCount(for: manager, profile: profile) {
+                                Text("\(manager.title) \(count)건")
+                            }
+                        }
+                        Button("연결 상태 확인") { model.security = true }
+                    }
+                    Text("검색 전 항목 수입니다. 0건이면 항목이 없거나 출처에서 응답을 받지 못했을 수 있습니다.")
+                        .foregroundStyle(.secondary)
+                }.font(.callout).privacySensitive()
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {

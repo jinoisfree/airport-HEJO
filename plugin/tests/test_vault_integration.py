@@ -13,9 +13,9 @@ from hejo_app import api
 from hejo_app.hermes_gateway import GatewayPool, RpcError, unavailable
 
 
-@pytest.mark.parametrize("isolated_worker", [False, True])
+@pytest.mark.parametrize("isolated_worker,rotate", [(False, False), (True, False), (False, True)])
 @async_test
-async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolated_worker):
+async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolated_worker, rotate):
     import hashlib
     import json
     from cryptography.hazmat.primitives import hashes, serialization
@@ -36,7 +36,8 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         key = ec.generate_private_key(ec.SECP256R1())
         raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         device = hashlib.sha256(raw).hexdigest()
-        VaultDevices(isolated_home / "hejo_app").register(base64.b64encode(raw).decode(), device)
+        devices = VaultDevices(isolated_home / "hejo_app")
+        devices.register(base64.b64encode(raw).decode(), device)
         svc.head.scope.assign("nova", "")
         svc.head.scope.set_managed("mira", True)
         _, topic = await new_topic(env, members=("mira",))
@@ -76,6 +77,28 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
         pool.call.assert_not_called()
         sig = key.sign(signing_data(item, "approve"), ec.ECDSA(hashes.SHA256()))
         args = dict(id=item["id"], signature=base64.b64encode(sig).decode())
+        if rotate:
+            replacement = ec.generate_private_key(ec.SECP256R1())
+            public = replacement.public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+            fingerprint = hashlib.sha256(public).hexdigest()
+            devices.replace(device, base64.b64encode(public).decode(), fingerprint)
+            assert (await post("approval.pending")).json() == {"registered": False, "items": []}
+            assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+            device = fingerprint
+            assert (await post("approval.pending")).json() == {"registered": True, "items": []}
+            assert (await post("approval.decide", decision="approve", **args)).status_code == 400
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": True}
+            fresh, = (await post("approval.pending")).json()["items"]
+            assert fresh["id"] != item["id"]
+            payload = signing_data(fresh, "approve")
+            stale = key.sign(payload, ec.ECDSA(hashes.SHA256()))
+            assert (await post("approval.decide", decision="approve", id=fresh["id"],
+                               signature=base64.b64encode(stale).decode())).status_code == 400
+            pool.call.assert_not_called()
+            key = replacement
+            sig = key.sign(payload, ec.ECDSA(hashes.SHA256()))
+            args = dict(id=fresh["id"], signature=base64.b64encode(sig).decode())
         assert (await post("approval.decide", decision="deny", **args)).status_code == 400
         pool.call.assert_not_called()
         result = await post("approval.decide", decision="approve", **args)
@@ -92,6 +115,11 @@ async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolat
                             signature=base64.b64encode(signed).decode())
         assert denied.status_code == 400
         pool.call.assert_called_once()
+        if rotate:
+            svc.head.scope.set_managed("mira", True)
+            devices.revoke(device)
+            assert json.loads(tool({"manager": "bitwarden"}, session_id=session)) == {"ok": False}
+            pool.call.assert_called_once()
 
 
 def test_secret_canaries(monkeypatch, caplog):

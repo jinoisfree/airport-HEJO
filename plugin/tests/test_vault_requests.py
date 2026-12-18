@@ -124,6 +124,34 @@ def test_ambiguous_topic_cannot_request_or_execute(env):
     env.pool.call.assert_not_called()
 
 
+def test_topic_replaced_during_receipt_never_creates_a_card(env, monkeypatch):
+    revision = VaultDevices.active_revision.fget
+
+    def replace_session(devices):
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+        return revision(devices)
+
+    monkeypatch.setattr(VaultDevices, "active_revision", property(replace_session))
+    assert not env.requests.create("staff", "worker-session", "bitwarden")
+    env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    assert not asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    env.pool.call.assert_not_called()
+
+
+def test_same_session_name_in_two_profiles_does_not_share_requester(env):
+    first = _card(env)
+    env.service.store.run("INSERT INTO project_members(project_id,profile,display_name,joined_at) "
+                          "VALUES ('p','other','test','')")
+    env.service.store.run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+                          "VALUES ('s2','t','other','worker-session','')")
+    assert env.requests.create("other", "worker-session", "bitwarden")
+    cards = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    second, = [card for card in cards if card["profile"] == "other"]
+    assert first["requester"] != second["requester"]
+    _reject(env, _signed(env, dict(second, requester=first["requester"])))
+    env.pool.call.assert_not_called()
+
+
 def test_pending_drops_consumed_card_during_lookup(env, monkeypatch):
     _card(env)
     current = env.requests._current

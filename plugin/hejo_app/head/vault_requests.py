@@ -96,8 +96,8 @@ class VaultRequests:
             key = secrets.token_hex(16)
             req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
                            secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry)
-            if self._service.head.scope.approval_epoch != epoch or (
-                    still_connected is not None and not still_connected()):
+            # 등록부 조회 중 주제 세션이 교체될 수 있다. 연결 수명은 마지막에 확인한다.
+            if not self._current(req) or (still_connected is not None and not still_connected()):
                 return False
             self._pending[key] = req
             return True
@@ -110,8 +110,10 @@ class VaultRequests:
         def opaque(kind, value):
             return hmac.digest(self._key, (kind + value).encode(), "sha256").hex()
 
+        # Hermes 세션 식별자의 유일성은 직원 프로필 안에서만 가정한다.
+        requester = opaque(f"staff:{len(req.profile)}:{req.profile}", req.session)
         return dict(server=server, device=device, session=opaque("login:", cookie), head=req.head,
-                    profile=req.profile, requester=opaque("staff:", req.session), action="lock",
+                    profile=req.profile, requester=requester, action="lock",
                     manager=req.manager, id=req.id, nonce=req.nonce, expires=req.expires)
 
     async def handle(self, cookie: str, body: dict) -> dict:

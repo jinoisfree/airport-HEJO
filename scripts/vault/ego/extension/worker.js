@@ -39,7 +39,7 @@ async function current(target) {
     frame.errorOccurred === false && frame.url === target.url;
 }
 
-async function approve(sender) {
+async function approve(sender, nonce) {
   const tabId = sender.tab?.id;
   const windowId = sender.tab?.windowId;
   if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
@@ -54,21 +54,23 @@ async function approve(sender) {
   const issuedAt = Date.now();
   const target = Object.freeze({
     tabId, windowId, frameId: sender.frameId, documentId: sender.documentId,
-    origin: sender.origin, url: sender.url, nonce: crypto.randomUUID(),
+    origin: sender.origin, url: sender.url, nonce,
     issuedAt, expiresAt: issuedAt + lifetimeMs,
   });
   pending.set(tabId, target);
   try {
     if (!await current(target) || await authorizeFixture(target) !== true ||
         !await current(target) || pending.get(tabId) !== target) return false;
-    return {issuedAt, expiresAt: target.expiresAt};
+    return {nonce, issuedAt, expiresAt: target.expiresAt};
   } finally {
     if (pending.get(tabId) === target) revoke(tabId);
   }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (message !== "check-fixture") return false;
-  approve(sender).then(reply, () => reply(false));
+  if (message?.type !== "check-fixture" || Object.keys(message).length !== 2 ||
+      typeof message.nonce !== "string" || message.nonce.length !== 36 ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(message.nonce)) return false;
+  approve(sender, message.nonce).then(reply, () => reply(false));
   return true;
 });
