@@ -13,5 +13,8 @@ struct VaultBrowserTests {
         let reason = VaultBrowser.fillUnavailableReason
         #expect(reason.contains("같은 주소를 여러 탭"))
         #expect(reason.contains("새로 고침"))
+        #expect(reason.contains("입력 시점"))
+        #expect(reason.contains("출처"))
+        #expect(reason.contains("비밀"))
     }
 }

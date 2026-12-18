@@ -15,6 +15,27 @@ import check_manager
 
 
 class VaultCompatTests(unittest.TestCase):
+    @patch("check_manager.subprocess.run")
+    def test_owner_rechecks_never_reuse_identity_after_lock_or_expiry(self, run):
+        self.manager_environment("bitwarden")
+        self.manager_environment("onepassword")
+        identity = json.dumps(dict(type="USER", account_uuid="a" * 26, user_uuid="b" * 26)).encode()
+        for manager, response, expected in (
+            ("bitwarden", b'{"status":"unauthenticated"}', "unauthenticated"),
+            ("bitwarden", b'{"status":"unlocked","userId":"sample"}', "unlocked"),
+            ("onepassword", identity, "cli_identity"),
+            ("bitwarden", b'{"status":"locked","userId":"sample"}', "locked"),
+            ("onepassword", identity, "cli_identity"),
+            ("bitwarden", b'{"status":"unauthenticated"}', "unauthenticated"),
+            ("onepassword", b'{"error":"expired"}', "unknown"),
+        ):
+            run.reset_mock()
+            run.return_value = subprocess.CompletedProcess([], 0, response, b"")
+            self.assertEqual(check_manager.check("atlas", manager), expected)
+            self.assertEqual(check_manager.check("nova", manager), "invalid_selection")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], check_manager.COMMANDS[manager][1])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(folder.cleanup)

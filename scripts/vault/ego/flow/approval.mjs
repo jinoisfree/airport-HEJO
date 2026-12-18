@@ -2,9 +2,12 @@
 import {generateKeyPairSync, randomUUID, sign, verify} from "node:crypto";
 
 function message(request, target, decision) {
+  const identity = target.targetId === undefined
+    ? [target.tabId, target.windowId, target.frameId, target.documentId]
+    : ["ego-loopback", target.targetId, target.loaderId];
   return Buffer.from(JSON.stringify([
     "HEJO-FIXTURE-ONLY", request.id, request.employee, request.session, decision,
-    target.tabId, target.windowId, target.frameId, target.documentId, target.origin,
+    ...identity, target.origin,
     target.url, target.nonce, target.issuedAt, target.expiresAt,
   ]));
 }

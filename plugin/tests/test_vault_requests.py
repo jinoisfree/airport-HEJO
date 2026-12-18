@@ -142,6 +142,35 @@ def test_rejoining_project_cannot_restore_an_old_signature_or_receipt(env):
     env.pool.call.assert_not_called()
 
 
+@pytest.mark.parametrize("change", ["archive", "session"])
+def test_restoring_topic_does_not_restore_old_receipt_or_signature(env, change):
+    original = env.requests._identity("staff", "worker-session")
+    old = _card(env)
+    decision = _signed(env, old)
+    store = env.service.store
+    if change == "archive":
+        store.run("UPDATE topics SET archived=1")
+        store.run("UPDATE topics SET archived=0")
+    else:
+        store.run("UPDATE topic_sessions SET hermes_session_id='next'")
+        store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    assert not env.requests.create("staff", "worker-session", "onepassword", expected_identity=original)
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending))["items"] == []
+    _reject(env, decision)
+    assert _card(env)["requester"] != old["requester"]
+    env.pool.call.assert_not_called()
+
+
+def test_inherited_runtime_cannot_accept_or_consume_in_another_process(env, monkeypatch):
+    import os
+
+    decision = _signed(env, _card(env))
+    monkeypatch.setattr(os, "getpid", Mock(return_value=os.getpid() + 1))
+    assert not env.requests.create("staff", "worker-session", "onepassword")
+    _reject(env, decision)
+    env.pool.call.assert_not_called()
+
+
 def test_ambiguous_topic_cannot_request_or_execute(env):
     body = _signed(env, _card(env))
     env.service.store.run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) "
@@ -250,6 +279,36 @@ def test_invalidated_request(env, monkeypatch, change):
     env.pool.call.assert_not_called()
 
 
+def test_cancel_during_final_identity_check_preserves_card(env, monkeypatch):
+    from threading import Event
+    body = _signed(env, _card(env))
+    current = env.requests._current
+    checking, release = Event(), Event()
+
+    def pause(req):
+        valid = current(req)
+        if env.requests._lock.locked():
+            checking.set()
+            release.wait(3)
+        return valid
+
+    async def attempt():
+        task = asyncio.create_task(env.requests.handle("login-cookie", body))
+        try:
+            assert await asyncio.to_thread(checking.wait, 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.requests, "_current", pause)
+        asyncio.run(attempt())
+    env.pool.call.assert_not_called()
+    assert asyncio.run(env.requests.handle("login-cookie", body))["locked"]
+
+
 def test_cancelled_attempt_preserves_card(env, monkeypatch):
     body = _signed(env, _card(env))
 
@@ -295,6 +354,25 @@ def test_archive_during_registry_lock_wait_blocks_consumption(env, monkeypatch):
 
     monkeypatch.setattr(VaultDevices, "registration", archive)
     _reject(env, body)
+    env.pool.call.assert_not_called()
+
+
+def test_topic_restored_while_waiting_to_consume_invalidates_signature(env, monkeypatch):
+    from contextlib import nullcontext
+    body = _signed(env, _card(env))
+
+    class QueueLock(nullcontext):
+        acquired = 0
+        def __enter__(self):
+            self.acquired += 1
+            if self.acquired == 2:
+                env.service.store.run("UPDATE topics SET archived=1")
+                env.service.store.run("UPDATE topics SET archived=0")
+
+    guard = QueueLock()
+    monkeypatch.setattr(env.requests, "_lock", guard)
+    _reject(env, body)
+    assert guard.acquired == 2
     env.pool.call.assert_not_called()
 
 

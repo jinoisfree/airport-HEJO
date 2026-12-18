@@ -22,6 +22,40 @@ before(() => {
 });
 const fixtureBridge = options => bridge(executable, options);
 
+test("live approval binds the CDP target, loader and loopback origin", async () => {
+  const issuedAt = Date.now();
+  const origin = "http://127.0.0.1:50000";
+  const target = {
+    targetId: "A".repeat(32), loaderId: "B".repeat(32),
+    origin, url: origin + "/hejo-document-fixture",
+    nonce: randomUUID(), issuedAt, expiresAt: issuedAt + 30000,
+  };
+  assert.equal(await fixtureBridge()(target), true);
+  for (const change of [
+    {loaderId: undefined}, {targetId: ""}, {tabId: 1},
+    {origin: "https://example.com", url: "https://example.com/hejo-document-fixture"},
+  ]) assert.equal(await fixtureBridge()({...target, ...change}), false);
+  for (const change of [
+    {targetId: "C".repeat(32)}, {loaderId: "D".repeat(32)},
+    {origin: origin.replace("50000", "50001"), url: origin.replace("50000", "50001") + "/hejo-document-fixture"},
+  ]) {
+    let signed = false;
+    const authorize = fixtureBridge({
+      send(pipe, bytes) {
+        const input = JSON.parse(bytes.subarray(4));
+        pipe.end(frame({...input, target: {...target, ...change}}));
+      },
+      async receive(pipe) {
+        const reply = await readFrame(pipe);
+        signed = true;
+        return reply;
+      },
+    });
+    assert.equal(await authorize(target), false);
+    assert.ok(signed);
+  }
+});
+
 test("Swift signs exactly 1024 bytes but rejects overflow and duplicate fields before signing", () => {
   const issuedAt = Date.now();
   const input = {

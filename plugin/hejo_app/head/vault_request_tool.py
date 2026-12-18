@@ -1,5 +1,7 @@
 """직원 도구에는 잠금 요청 접수 여부만 돌려준다."""
 
+import os
+
 MANAGERS = ("onepassword", "bitwarden")
 TOOL_SCHEMA = {
     "name": "hejo_vault_request",
@@ -14,11 +16,15 @@ TOOL_SCHEMA = {
 
 
 def make_handler(ctx, home_profile, relay):
+    registered_pid = os.getpid()
     registered = ctx.profile_name
     origin = home_profile()
 
     def handler(args, **kwargs):
         try:
+            # 상속된 등록 문맥으로 다른 프로세스의 런타임에 요청하지 않는다.
+            if os.getpid() != registered_pid:
+                return '{"ok":false}'
             session = kwargs.get("session_id")
             if not isinstance(args, dict) or args.keys() != {"manager"}:
                 return '{"ok":false}'

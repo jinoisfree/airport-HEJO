@@ -244,35 +244,58 @@ def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, c
     assert path.read_bytes() == damaged
 
 
+def test_readback_failure_never_rolls_back_revocation(hermes_home, monkeypatch):
+    devices = VaultDevices(hermes_home)
+    public, fingerprint = _key()[1:]
+    devices.register(public, fingerprint)
+    stale = devices._read()
+    with monkeypatch.context() as context:
+        context.setattr(devices, "_read", lambda: (stale[0], stale[1].copy(), stale[2]))
+        with pytest.raises(OSError):
+            devices.revoke(fingerprint)
+    assert devices.status(fingerprint) == "revoked"
+
+
 def test_verify_registration_on_owner_terminal(hermes_home):
     script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
     directory = hermes_home / "hejo_app"
     devices = VaultDevices(directory)
     old, previous, lost = _key()
     key, public, fingerprint = _key()
-    devices.register(previous, lost)
-    devices.replace(lost, public, fingerprint)
     path = directory / "vault-devices.json"
-    before = path.read_bytes()
     responses = []
 
-    def check(action):
+    def change(action, *answers):
+        master, slave = os.openpty()
+        try:
+            os.write(master, ("\n".join(answers) + "\n").encode())
+            result = subprocess.run([sys.executable, "-I", str(script), action],
+                                    stdin=slave, stdout=slave, stderr=subprocess.PIPE, timeout=5)
+            assert result.returncode == 0
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def check(action, device=fingerprint, retired=None):
         master, slave = os.openpty()
         try:
             original = termios.tcgetattr(slave)
-            proc = subprocess.Popen([sys.executable, str(script), "verify"],
+            command = "verify-replacement" if retired is not None else "verify"
+            proc = subprocess.Popen([sys.executable, "-I", str(script), command],
                                     stdin=slave, stdout=slave, stderr=subprocess.PIPE)
             try:
-                os.write(master, ((lost if action == "revoked" else fingerprint) + "\n").encode())
-                if action == "revoked":
+                answers = [retired, device] if retired is not None else [device]
+                os.write(master, ("\n".join(answers) + "\n").encode())
+                if action in ("revoked", "unknown", "still-active"):
                     assert proc.wait(timeout=5) == 2
+                    assert b"(Base64)" not in os.read(master, 4096)
                     return
                 output = b""
-                while not (match := re.search(rb"\n([0-9a-f]{64})\r?\n", output)):
+                while not (match := re.search(rb"\(Base64\)[^\n]*\n([0-9a-f]{64})\r?\n", output)):
                     assert select.select([master], [], [], 5)[0]
                     output += os.read(master, 4096)
-                message = b"HEJO-Vault-device-check-v1\n" + fingerprint.encode() + b"\n" + match[1]
-                private = old if action == "old" else key
+                message = b"HEJO-Vault-device-check-v1\n" + device.encode() + b"\n" + match[1]
+                private = old if action == "old" or device == lost else key
                 signature = private.sign(message, ec.ECDSA(hashes.SHA256()))
                 responses.append(base64.b64encode(signature))
                 if action == "change":
@@ -280,7 +303,7 @@ def test_verify_registration_on_owner_terminal(hermes_home):
                 elif action == "revoke":
                     devices.revoke(fingerprint)
                 snapshot = path.read_bytes()
-                response = responses[0] if action == "replay" else responses[-1]
+                response = responses[-2] if action == "replay" else responses[-1]
                 assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
                 os.write(master, response + b"\n")
                 assert proc.wait(timeout=5) == (0 if action == "valid" else 2)
@@ -297,12 +320,24 @@ def test_verify_registration_on_owner_terminal(hermes_home):
             os.close(master)
             os.close(slave)
 
-    for action in ("valid", "replay", "old", "revoked"):
-        check(action)
+    change("register", previous, lost)
+    check("valid", lost)
+    check("still-active", lost, lost)
+    change("replace", lost, public, fingerprint, "REPLACE")
+    before = path.read_bytes()
+    check("revoked", lost)
+    check("unknown", fingerprint, _key()[2])
+    for action in ("valid", "replay", "old"):
+        check(action, retired=lost)
         assert path.read_bytes() == before
-    check("change")
+    check("change", retired=lost)
     check("revoke")
     assert devices.status(lost) == devices.status(fingerprint) == "revoked"
+    check("revoked", fingerprint, lost)
+    other, retained = _key()[1:]
+    change("register", other, retained)
+    change("revoke", retained, "REVOKE")
+    check("revoked", retained)
 
 
 def test_verify_rejects_different_terminals_and_timeout(hermes_home, monkeypatch):

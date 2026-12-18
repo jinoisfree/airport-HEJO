@@ -12,6 +12,11 @@
     python3 -I scripts/vault/managers/check_manager.py atlas onepassword
     python3 -I scripts/vault/managers/check_manager.py atlas bitwarden
 
+1. 인증 전에 선택한 직원과 관리자에 해당하는 명령을 한 번 실행한다.
+2. 인증이 필요하면 소유자가 공식 화면에서 직접 인증하고 같은 직원 환경에서 같은 명령을 다시 실행한다. 잠금 또는 만료 이후에는 마지막 결과만 사용한다.
+3. HEJO에서 직원명을 대조하고 해당 관리자의 ‘인증 후 잠금 상태 확인’을 누른다. 앱은 계정 정보를 받지 않는다. 직원의 이전 목록을 비우고 두 관리자의 Hermes 상태를 다시 읽는다. CLI 상태와 다르면 직원 설정과 세션부터 점검한다.
+4. 보관함에서 별도 동의 후 목록을 다시 조회한다. 실패하거나 항목이 없으면 계정 연결을 확인할 수 없다.
+
 | 출력 | 의미와 조치 |
 | --- | --- |
 | invalid_selection | 직원·전용 설정 경로·권한 확인 필요. CLI 호출 없음 |

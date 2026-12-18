@@ -126,6 +126,24 @@ final class VaultApprovalState {
         busy = true
         defer { busy = false }
         items = []
+        // 카드 표시 후 기기 폐기, 로그인 교체, 다른 기기의 처리가 있을 수 있다.
+        // 사용자 확인을 요청하기 전에 원래 서명 대상 전체를 대조한다.
+        registered = false
+        do {
+            let current = try await client.vaultPending(head: head, device: key.fingerprint)
+            try Task.checkCancellation()
+            registered = current.registered
+            guard registered, let refreshed = current.items.first(where: { $0.id == item.id }),
+                  try refreshed.signingData(decision: decision.rawValue) == item.signingData(decision: decision.rawValue),
+                  item.expires > Int(Date().timeIntervalSince1970) else {
+                status = registered ? "요청이 변경되었거나 만료되어 서명하지 않았습니다. 다시 조회하세요."
+                    : "미등록 또는 폐기된 기기입니다."
+                return
+            }
+        } catch {
+            status = "기기와 요청을 재확인할 수 없어 서명하지 않았습니다. 다시 조회하세요."
+            return
+        }
         let signature: String
         do {
             signature = try await signer.sign(item, decision: decision.rawValue)

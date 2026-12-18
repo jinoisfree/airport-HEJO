@@ -42,8 +42,9 @@ private struct Input: Codable {
         let id, employee, session: String
     }
     struct Target: Codable {
-        let tabId, windowId, frameId: Int
-        let documentId, origin, url, nonce: String
+        let tabId, windowId, frameId: Int?
+        let documentId, targetId, loaderId: String?
+        let origin, url, nonce: String
         let issuedAt, expiresAt: Int
     }
     let request: Request
@@ -56,18 +57,31 @@ private struct Input: Codable {
         let uuid = #/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/#
         guard request.id.wholeMatch(of: uuid) != nil,
               request.employee == "employee-a", request.session == "session-a",
-              safe.contains(t.tabId), safe.contains(t.windowId), t.frameId == 0,
-              t.documentId.wholeMatch(of: #/document-[1-9][0-9]*/#) != nil,
               t.nonce.wholeMatch(of: uuid) != nil,
-              t.origin == "https://example.com", t.url == t.origin + "/hejo-document-fixture",
+              t.url == t.origin + "/hejo-document-fixture",
               safe.contains(t.issuedAt), t.expiresAt == t.issuedAt + 30_000,
               t.issuedAt <= now, now < t.expiresAt else { throw Invalid.request }
         // Keep the independent verifier's ordered JSON array in flow/approval.mjs.
-        let fields: [Any] = [
+        var fields: [Any] = [
             "HEJO-FIXTURE-ONLY", request.id, request.employee, request.session, decision,
-            t.tabId, t.windowId, t.frameId, t.documentId, t.origin, t.url, t.nonce,
-            t.issuedAt, t.expiresAt,
         ]
+        if let target = t.targetId, let loader = t.loaderId {
+            // Only the top-level frame (its id equals the CDP target) is supported.
+            let hex = #/[A-F0-9]{32}/#
+            guard t.tabId == nil, t.windowId == nil, t.frameId == nil, t.documentId == nil,
+                  target.wholeMatch(of: hex) != nil, loader.wholeMatch(of: hex) != nil,
+                  let port = URL(string: t.origin)?.port, (1024...65535).contains(port),
+                  t.origin == "http://127.0.0.1:\(port)" else { throw Invalid.request }
+            fields += ["ego-loopback", target, loader]
+        } else {
+            guard t.targetId == nil, t.loaderId == nil,
+                  let tab = t.tabId, let window = t.windowId, let document = t.documentId,
+                  safe.contains(tab), safe.contains(window), t.frameId == 0,
+                  document.wholeMatch(of: #/document-[1-9][0-9]*/#) != nil,
+                  t.origin == "https://example.com" else { throw Invalid.request }
+            fields += [tab, window, 0, document]
+        }
+        fields += [t.origin, t.url, t.nonce, t.issuedAt, t.expiresAt]
         return try JSONSerialization.data(withJSONObject: fields, options: [.withoutEscapingSlashes])
     }
 }

@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import os
 import re
 import secrets
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ class _Request:
     head: str
     profile: str
     session: str
-    topic_session: tuple[str, str, str]
+    topic_session: tuple[str, str, str, str]
     epoch: int
     manager: str
     nonce: str
@@ -43,6 +44,7 @@ class _Request:
 class VaultRequests:
     def __init__(self, service):
         self._service = service
+        self._owner_pid = os.getpid()
         self._pending: dict[str, _Request] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
@@ -56,9 +58,25 @@ class VaultRequests:
                               "BEGIN INSERT INTO vault_membership VALUES (NEW.rowid, hex(randomblob(16))); END")
             service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_leave AFTER DELETE ON main.project_members "
                               "BEGIN DELETE FROM vault_membership WHERE member=OLD.rowid; END")
+            # 보관 후 복귀하거나 세션 이름이 원래대로 돌아와도 이전 서명을 되살리지 않는다.
+            service.store.run("CREATE TEMP TABLE IF NOT EXISTS vault_session "
+                              "(session TEXT PRIMARY KEY, tag TEXT NOT NULL)")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_archive AFTER UPDATE OF archived ON main.topics "
+                              "WHEN NEW.archived=1 AND OLD.archived=0 BEGIN "
+                              "INSERT OR REPLACE INTO vault_session SELECT id, hex(randomblob(16)) "
+                              "FROM topic_sessions WHERE topic_id=NEW.id; END")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_rebind AFTER UPDATE OF "
+                              "hermes_session_id, topic_id, profile ON main.topic_sessions "
+                              "WHEN OLD.hermes_session_id IS NOT NEW.hermes_session_id "
+                              "OR OLD.topic_id IS NOT NEW.topic_id OR OLD.profile IS NOT NEW.profile BEGIN "
+                              "INSERT OR REPLACE INTO vault_session VALUES (NEW.id, hex(randomblob(16))); END")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_new_session AFTER INSERT ON main.topic_sessions "
+                              "BEGIN INSERT OR REPLACE INTO vault_session VALUES (NEW.id, hex(randomblob(16))); END")
+            service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_drop_session AFTER DELETE ON main.topic_sessions "
+                              "BEGIN DELETE FROM vault_session WHERE session=OLD.id; END")
 
     def _identity(self, profile, session):
-        if self._service.head is None:
+        if os.getpid() != self._owner_pid or self._service.head is None:
             return None
         scope = self._service.head.scope
         epoch = scope.approval_epoch
@@ -66,17 +84,19 @@ class VaultRequests:
         if not head or profile == head or not scope.is_managed(profile):
             return None
         rows = self._service.store.all(
-            "SELECT s.id, m.joined_at, coalesce(v.tag,'') AS membership "
+            "SELECT s.id, m.joined_at, coalesce(v.tag,'') AS membership, coalesce(b.tag,'') AS binding "
             "FROM topic_sessions s JOIN topics t ON s.topic_id=t.id "
             "JOIN project_members m ON m.project_id=t.project_id AND m.profile=s.profile "
             "LEFT JOIN temp.vault_membership v ON v.member=m.rowid "
+            "LEFT JOIN temp.vault_session b ON b.session=s.id "
             "WHERE s.profile=? AND s.hermes_session_id=? AND t.archived=0 LIMIT 2",
             (profile, session),
         )
         # 한 직원의 세션이 두 주제에 연결되면 요청 주체를 확정할 수 없다.
         if len(rows) == 1 and epoch == scope.approval_epoch:
             # 프로젝트에서 나갔다가 재가입해도 기존 주제 세션이 남는다.
-            return head, (rows[0]["id"], rows[0]["joined_at"], rows[0]["membership"]), epoch
+            row = rows[0]
+            return head, (row["id"], row["joined_at"], row["membership"], row["binding"]), epoch
         return None
 
     def _prune(self, registry):
@@ -84,7 +104,7 @@ class VaultRequests:
                          if req.live() and req.registry == registry}
 
     def create(self, profile: str, session_id: str, manager: str, *,
-               expected_identity: tuple[str, tuple[str, str, str], int] | None = None,
+               expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
                still_connected: Callable[[], bool] | None = None) -> bool:
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
@@ -149,6 +169,9 @@ class VaultRequests:
     async def _handle(self, cookie, body):
         from ..vault_devices import VaultDevices
 
+        # fork로 복사된 대기열과 잠금은 원래 프로세스와 공유되지 않는다.
+        if os.getpid() != self._owner_pid:
+            raise _invalid()
         if (not isinstance(cookie, str) or not cookie or not isinstance(body, dict)
                 or body.keys() != {"profile", "action", "params"}):
             raise _invalid()
@@ -199,6 +222,7 @@ class VaultRequests:
         await self._service._known_profile(req.profile)
 
         cancelled = False
+        consumption = Lock()
 
         def decide():
             # 풀에서 기다리는 동안에도 폐기·세션 교체·만료가 일어날 수 있다.
@@ -210,12 +234,17 @@ class VaultRequests:
                 raise _invalid()
             # 주제와 관리 범위를 읽느라 기다린 사이 등록 파일이 교체될 수 있다.
             with devices.registration(server, device) as active:
-                if not active or devices.revision != req.registry or not self._current(req):
+                if not active or devices.revision != req.registry:
                     raise _invalid()
-                with self._lock:
-                    if (cancelled or not req.live() or self._service.head.scope.approval_epoch != req.epoch
-                            or self._pending.pop(req.id, None) is not req):
+                # 대기열 잠금을 기다리는 동안 바뀐 주제까지 반영한다.
+                # 최종 검사와 소비 사이에는 같은 저장소의 쓰기가 끼어들 수 없다.
+                with self._lock, self._service.store.txn():
+                    if not self._current(req):
                         raise _invalid()
+                    # 이벤트 루프의 취소 처리는 DB 대기를 공유하지 않는다.
+                    with consumption:
+                        if cancelled or self._pending.pop(req.id, None) is not req:
+                            raise _invalid()
             if decision == "deny":
                 return {"decision": decision, "locked": False}
             result = vault_gateway.execute(self._service.runner.pool, req.profile, "lock", {"name": req.manager})
@@ -226,6 +255,6 @@ class VaultRequests:
         try:
             return await asyncio.to_thread(decide)
         except asyncio.CancelledError:
-            with self._lock:
+            with consumption:
                 cancelled = True
             raise

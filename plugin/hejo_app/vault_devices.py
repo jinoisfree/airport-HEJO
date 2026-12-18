@@ -189,6 +189,10 @@ class VaultDevices:
                     os.fsync(stream.fileno())
                     os.replace(temporary, self._path)
                     os.fsync(fd)
+                    # 배타 잠금을 풀기 전에 서버와 폐기 이력을 포함한 전체 상태를 대조한다.
+                    saved_server, saved_devices, _ = self._read()
+                    if (saved_server, saved_devices) != (server, devices):
+                        raise OSError("기기 등록 변경 결과를 확인할 수 없습니다.")
                 finally:
                     temporary.unlink(missing_ok=True)
         finally:

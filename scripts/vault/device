@@ -16,16 +16,21 @@ from hejo_app.vault_devices import VaultDevices
 CHECK_SECONDS = 60
 
 
-def verify_registration(devices: VaultDevices) -> None:
+def verify_registration(devices: VaultDevices, *, replacement: bool = False) -> None:
     # 이 프로세스에서 한 번만 응답을 받고 종료한다. 대기 중에는 폐기·교체를 막지 않는다.
     terminal = os.fstat(sys.stdin.fileno())
     if terminal.st_uid != os.geteuid() or not os.path.samestat(terminal, os.fstat(sys.stdout.fileno())):
         raise PermissionError
-    fingerprint = input("Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
-    revision = devices.active_revision
+    if replacement:
+        old = input("폐기한 기기의 기존 SHA-256 지문 64자를 입력하세요. ")
+    fingerprint = input("현재 Mac에서 직접 확인한 SHA-256 지문 64자를 입력하세요. ")
     server = devices.server_id
-    if not server or not revision or devices.status(fingerprint) != "active":
-        raise ValueError
+    with devices.registration(server, fingerprint) as active:
+        revision = devices.revision
+        if not server or not revision or not active:
+            raise ValueError
+        if replacement and devices.status(old) != "revoked":
+            raise ValueError
     nonce = secrets.token_hex(32)
     deadline = time.monotonic() + CHECK_SECONDS
     # 절전 중 단조 시계가 멈추는 환경에서도 오래된 응답을 거절한다.
@@ -53,13 +58,17 @@ def verify_registration(devices: VaultDevices) -> None:
                 or not devices.verify(fingerprint, message, response[:-1])
                 or time.monotonic() >= deadline or time.time() >= expires):
             raise ValueError
-        print("기기 등록과 서명을 확인했습니다.")
+        if replacement:
+            print("이전 기기의 폐기와 현재 Mac의 등록 및 서명을 확인했습니다.")
+        else:
+            print("기기 등록과 서명을 확인했습니다.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify"],
-                        help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다.")
+    parser.add_argument("action", choices=["register", "revoke", "replace", "status", "verify", "verify-replacement"],
+                        help="status는 지문 상태를 조회하고 verify는 등록된 Mac의 서명을 확인합니다. "
+                             "verify-replacement는 이전 기기의 폐기도 함께 확인합니다.")
     action = parser.parse_args().action
     home = Path(os.environ.get("HERMES_HOME", ""))
     if not home.is_absolute() or not home.is_dir():
@@ -71,8 +80,8 @@ def main() -> None:
         parser.error("서버 소유자의 터미널에서 실행하세요.")
     devices = VaultDevices(home / "hejo_app")
     try:
-        if action == "verify":
-            verify_registration(devices)
+        if action in ("verify", "verify-replacement"):
+            verify_registration(devices, replacement=action == "verify-replacement")
         elif action == "status":
             fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
             print(devices.status(fingerprint))
@@ -89,14 +98,16 @@ def main() -> None:
             else:
                 devices.register(key, fingerprint)
             print("기기를 등록했습니다. 폐기를 위해 지문을 별도로 보관하세요.")
+            check = "verify-replacement" if action == "replace" else "verify"
+            print(f"현재 Mac의 서명 확인 명령은 python3 -I scripts/vault/device {check} 입니다.")
         else:
             fingerprint = input("등록 당시 대조한 폐기 대상의 SHA-256 지문 64자를 입력하세요. ")
             if input("같은 키는 다시 등록할 수 없습니다. 폐기하려면 REVOKE를 입력하세요. ") != "REVOKE":
                 parser.error("폐기를 취소했습니다.")
             devices.revoke(fingerprint)
-            print("기기를 폐기했습니다.")
+            print("기기 폐기를 확인했습니다. 새 Mac을 register로 등록한 뒤 verify-replacement로 확인하세요.")
     except (OSError, ValueError, RecursionError, EOFError, termios.error):
-        parser.error("처리할 수 없습니다. 경로와 권한, 등록·폐기 이력, 키와 지문을 확인하세요.")
+        parser.error("결과를 확인할 수 없습니다. 경로와 권한, 키와 지문을 점검하고 status로 등록·폐기 이력을 확인하세요.")
 
 
 if __name__ == "__main__":

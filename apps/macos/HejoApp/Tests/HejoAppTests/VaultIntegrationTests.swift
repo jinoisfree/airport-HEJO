@@ -146,7 +146,7 @@ struct VaultIntegrationTests {
             }
             func createKey() async throws -> VaultDeviceKey { throw VaultSigningError.unavailable }
             func sign(_ challenge: VaultChallenge, decision: String) async throws -> String {
-                Issue.record("만료 후 서명 시도")
+                Issue.record("유효하지 않은 요청에 서명 시도")
                 throw VaultSigningError.invalidChallenge
             }
         }
@@ -170,9 +170,19 @@ struct VaultIntegrationTests {
         #expect(state.selection == nil && state.items.isEmpty)
         await state.confirm(client: client, head: "atlas")
         #expect(harness.server.sent("POST", "/vault").count == 1)
-        harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
         await state.refresh(client: client, head: "atlas")
+        state.select(item, .approve)
+        let changed = pending.replacingOccurrences(of: "challenge", with: "changed")
+        harness.server.plugin("POST", "/vault", .ok(changed))
+        await state.confirm(client: client, head: "atlas")
+        #expect(state.registered && state.items.isEmpty && state.selection == nil)
+        #expect(harness.server.sent("POST", "/vault").count == 3)
+        await state.refresh(client: client, head: "atlas")
+        state.select(try #require(state.items.first), .deny)
+        harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
+        await state.confirm(client: client, head: "atlas")
         #expect(!state.registered && state.items.isEmpty)
+        #expect(harness.server.sent("POST", "/vault").count == 5)
     }
 
     @Test func lockedManagerInvalidatesEarlierList() async {

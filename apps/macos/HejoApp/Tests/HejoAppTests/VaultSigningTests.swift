@@ -63,6 +63,32 @@ struct VaultSigningTests {
         #expect(!key.publicKey.isValidSignature(signature, for: approval))
     }
 
+    @Test func replacementRequiresCurrentKeyAndFreshRegistrationCode() async throws {
+        let previous = P256.Signing.PrivateKey()
+        let current = P256.Signing.PrivateKey()
+        let oldSigner = VaultDeviceSigner(storage: MemoryKeys(key: previous))
+        let signer = VaultDeviceSigner(storage: MemoryKeys(key: current))
+        let retired = try await oldSigner.createKey().fingerprint
+        let device = try await signer.createKey().fingerprint
+        let oldCode = String(repeating: "a", count: 64)
+        let code = String(repeating: "b", count: 64)
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await oldSigner.signRegistration(nonce: code, fingerprint: device)
+        }
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await signer.signRegistration(nonce: code, fingerprint: retired)
+        }
+        let message = Data("HEJO-Vault-device-check-v1\n\(device)\n\(code)".utf8)
+        for nonce in [oldCode, code] {
+            let response = try await signer.signRegistration(nonce: nonce, fingerprint: device)
+            let bytes = try #require(Data(base64Encoded: response))
+            let signature = try P256.Signing.ECDSASignature(derRepresentation: bytes)
+            let valid = current.publicKey.isValidSignature(signature, for: message)
+            #expect(valid == (nonce == code))
+            #expect(!previous.publicKey.isValidSignature(signature, for: message))
+        }
+    }
+
     @Test func registrationRequiresExistingMatchingKeyAndConfirmation() async throws {
         let signer = VaultDeviceSigner(storage: MemoryKeys(confirm: { throw CancellationError() }))
         let nonce = String(repeating: "1", count: 64)

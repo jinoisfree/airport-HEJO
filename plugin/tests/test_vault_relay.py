@@ -10,6 +10,16 @@ from hejo_app import runtime
 from hejo_app.head.vault_request_tool import make_handler
 
 
+def test_inherited_handler_never_reaches_runtime(monkeypatch):
+    import os
+
+    relay = Mock(return_value=True)
+    handler = make_handler(SimpleNamespace(profile_name="mira"), lambda: "mira", relay)
+    monkeypatch.setattr(os, "getpid", Mock(return_value=os.getpid() + 1))
+    assert handler({"manager": "bitwarden"}, session_id="session") == '{"ok":false}'
+    relay.assert_not_called()
+
+
 def test_profile_changed_during_home_lookup():
     ctx = SimpleNamespace(profile_name="mira")
     relay = Mock(return_value=True)

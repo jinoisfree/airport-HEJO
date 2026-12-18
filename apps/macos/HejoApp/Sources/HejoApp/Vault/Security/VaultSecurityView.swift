@@ -46,7 +46,7 @@ enum VaultManager: String, CaseIterable {
 
     var accountGuidance: String {
         let command = self == .onepassword ? "op whoami" : "bw status"
-        return "계정 인증 미확인 · 서버 소유자는 이 직원의 전용 환경에서 check_manager.py로 \(command) 결과를 확인하세요. 로그인이 필요하면 \(title) 공식 화면에서 직접 인증하세요."
+        return "계정 인증 미확인 · 서버 소유자는 이 직원의 전용 환경에서 check_manager.py로 \(command) 결과를 확인하세요. \(title) 공식 화면에서 직접 인증한 뒤 같은 검사를 반복하세요. 아래 버튼은 이전 목록을 지우고 Hermes의 잠금 상태만 확인합니다."
     }
 
     func unlockWarning(profile: String) -> String {
@@ -109,6 +109,9 @@ final class VaultSecurityState {
     private(set) var busy = false
     private(set) var errorMessage: String?
     private var sourceProfile: String?
+    private var checkedManager: VaultManager?
+    private var checkedRoster: Int?
+    private var checkedSecurity: Int?
     private var previous: (manager: VaultManager, status: VaultManager.Status)?
     private var generation = 0
 
@@ -116,10 +119,24 @@ final class VaultSecurityState {
         previous?.manager == manager ? previous?.status : nil
     }
 
+    private func current(_ model: VaultCoordinator, profile: String) -> Bool {
+        sourceProfile == profile && model.profile == profile &&
+            checkedRoster == model.rosterRevision && checkedSecurity == model.securityRevision
+    }
+
+    func recheckSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
+        guard current(model, profile: profile), checkedManager == manager,
+              model.errors[profile] == nil else { return nil }
+        return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(manager.status(in: sources).rawValue)"
+    }
+
     func listSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
-        guard sourceProfile == profile, model.profile == profile,
-              let count = model.returnedCount(for: manager, profile: profile) else { return nil }
-        if count == 0 && manager.status(in: sources) == .unlocked {
+        guard current(model, profile: profile), manager.status(in: sources) == .unlocked else { return nil }
+        if model.errors[profile] != nil {
+            return "최근 목록 조회 실패 · 계정과 세션 만료 여부를 서버에서 확인하세요."
+        }
+        guard let count = model.returnedCount(for: manager, profile: profile) else { return nil }
+        if count == 0 {
             return "최근 조회 0건 · 목록이 비었거나 조회에 실패했을 수 있습니다."
         }
         return "최근 조회 \(count)건"
@@ -130,14 +147,17 @@ final class VaultSecurityState {
         busy = false
         sources = []
         sourceProfile = nil
+        checkedManager = nil
+        checkedRoster = nil
+        checkedSecurity = nil
         previous = nil
         errorMessage = nil
     }
 
     func run(_ model: VaultCoordinator, profile: String, change: VaultSecurityChange? = nil,
-             password: String = "") async {
+             password: String = "", recheck: VaultManager? = nil) async {
         guard !busy, model.profile == profile, !Task.isCancelled else { return }
-        let priorSources = sourceProfile == profile ? sources : []
+        let priorSources = self.current(model, profile: profile) ? sources : []
         let revision = model.securityRevision
         let roster = model.rosterRevision
         discard()
@@ -148,7 +168,10 @@ final class VaultSecurityState {
         }
         busy = true
         // 다시 확인하기 전의 목록 응답이 잠금 확인 뒤 표시되지 않게 한다.
-        if change == nil { model.cancel(profile) }
+        if recheck != nil {
+            // 외부 인증으로 계정이 바뀌어도 sources 응답에는 계정 식별자가 없다.
+            model.invalidate(profile)
+        } else if change == nil { model.cancel(profile) }
         defer {
             if change != nil { model.endSecurityChange(profile) }
             if generation == current { busy = false }
@@ -185,6 +208,9 @@ final class VaultSecurityState {
             }
             sources = result
             sourceProfile = profile
+            checkedManager = recheck
+            checkedRoster = roster
+            checkedSecurity = revision
         } catch {
             if model.handleAccessDenied(error) { return }
             guard active() else { return }
@@ -307,6 +333,13 @@ private struct SecurityPanel: View {
             if !state.busy {
                 if source?.installed == true {
                     Text(manager.accountGuidance).fixedSize(horizontal: false, vertical: true)
+                    Button("\(manager.title) 인증 후 잠금 상태 확인") {
+                        request = Task { await state.run(model, profile: profile, recheck: manager) }
+                    }
+                    .disabled(model.isChangingSecurity(profile))
+                }
+                if let result = state.recheckSummary(for: manager, model: model, profile: profile) {
+                    Text(result).privacySensitive()
                 }
                 if let summary = state.listSummary(for: manager, model: model, profile: profile) {
                     Text(summary).privacySensitive()
