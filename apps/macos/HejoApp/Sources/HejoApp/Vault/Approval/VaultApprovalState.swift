@@ -21,6 +21,7 @@ final class VaultApprovalState {
     private(set) var outcome: String?
     private(set) var employees: [HeadScopeAgent] = []
     private(set) var scopeNotice: String?
+    private(set) var requestStatus: [String: String] = [:]
 
     init(signer: any VaultSigner = VaultDeviceSigner()) {
         self.signer = signer
@@ -32,6 +33,7 @@ final class VaultApprovalState {
         busy = true
         defer { busy = false }
         employees = []
+        requestStatus = [:]
         scopeNotice = nil
         do {
             let scope = try await client.headScope()
@@ -67,6 +69,7 @@ final class VaultApprovalState {
         selection = nil
         outcome = nil
         items = []
+        requestStatus = [:]
         key = nil
         canCreate = false
         registration = nil
@@ -95,6 +98,14 @@ final class VaultApprovalState {
             return
         }
         items = pending.items
+        for employee in employees {
+            requestStatus[employee.profile] = switch pending.staff?[employee.profile] {
+            case "installed": "요청 도구 설치됨 · 전달 미확인"
+            case "observed": "이번 실행에서 요청 전달 확인"
+            case "blocked": "연결 제한"
+            default: "미확인"
+            }
+        }
         discardExpired(at: Int(Date().timeIntervalSince1970))
     }
 
@@ -118,6 +129,7 @@ final class VaultApprovalState {
         guard !busy, !Task.isCancelled, let selection, let key else { return }
         let (item, decision) = selection
         self.selection = nil
+        requestStatus = [:]
         guard item.head == head, item.device == key.fingerprint,
               item.expires > Int(Date().timeIntervalSince1970) else {
             items = []

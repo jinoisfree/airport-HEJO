@@ -71,6 +71,33 @@ struct VaultApprovalTests {
         #expect(!harness.server.requests.contains { $0.pluginPath == "/vault" || $0.pluginPath.hasSuffix("/respond") })
     }
 
+    @Test func requestStatusOnlyShowsManagedEmployeesOnRegisteredDevice() async throws {
+        let harness = await TerminalHarness.make { $0.plugin("GET", "/head/scope", .ok(Self.scope)) }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        let state = VaultApprovalState(signer: signer)
+        _ = await signer.createKey()
+        await state.refreshEmployees(client: client, head: "atlas")
+        for (code, label) in [
+            ("installed", "요청 도구 설치됨 · 전달 미확인"),
+            ("observed", "이번 실행에서 요청 전달 확인"),
+            ("blocked", "연결 제한")
+        ] {
+            harness.server.plugin("POST", "/vault", .ok(
+                #"{"registered":true,"items":[],"staff":{"worker":"\#(code)","other":"observed"}}"#))
+            await state.refresh(client: client, head: "atlas")
+            #expect(state.requestStatus == ["worker": label])
+            #expect(state.items.isEmpty)
+        }
+        harness.server.plugin("POST", "/vault", .ok(#"{"registered":true,"items":[]}"#))
+        await state.refresh(client: client, head: "atlas")
+        #expect(state.requestStatus == ["worker": "미확인"])
+        harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
+        await state.refresh(client: client, head: "atlas")
+        #expect(state.requestStatus.isEmpty)
+    }
+
     @Test(arguments: ["approve", "deny"])
     func onlyExplicitConfirmationSendsSignedDecision(decision: String) async throws {
         let expires = Int(Date().timeIntervalSince1970) + 60

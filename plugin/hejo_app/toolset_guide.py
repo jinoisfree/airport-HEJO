@@ -39,7 +39,7 @@ TOOLSET_GUIDE: dict[str, str] = {
     "hejo_finance": "금융 담당용: 가계부·자산 장부 조회와 거래·분류 규칙·예산 처리",
     "hejo_studio": "개발실에서 이 직원에게 배정된 스킬을 읽거나 도구를 실행",
     "hejo_device": "HEJO 앱이 연결된 기기의 기능 사용",
-    "hejo_vault_request": "직원 금고 잠금·해제 요청",
+    "hejo_vault_request": "본인 외부 비밀번호 관리자의 잠금을 헤드에 요청",
 }
 
 

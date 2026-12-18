@@ -133,6 +133,8 @@ class GatewayRunner:
             log.warning("Hermes 세션의 도구 진행 모드를 둘 수 없습니다(%s). 활동 이벤트가 오지 않을 수 있습니다.", type(exc).__name__)
 
     studio = None
+    vault_requests = None
+    vault_relay = None
 
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
     def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
@@ -196,20 +198,23 @@ class GatewayRunner:
                 refs.append(ref)
         return refs, images
 
-    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> None:
+    async def _submit(self, profile: str, session_id: str, delivery_id: str, text: str, attachments: tuple[RunnerAttachment, ...]) -> Any:
         refs, images = await self._upload(profile, session_id, attachments) if attachments else ([], [])
         params: dict[str, Any] = {"session_id": session_id, "text": "\n".join([*refs, text]) if refs else text, "submission_id": delivery_id}
         if images:
             params["attachments"] = images
-        await self.pool.rpc(profile, "prompt.submit", params)
+        return await self.pool.rpc(profile, "prompt.submit", params)
 
     # -- 턴 --------------------------------------------------------------------------------------------------------
     async def run_turn(self, request: TurnRequest) -> AsyncIterator[TurnEvent]:
         profile, stored = request.session.profile, request.session.hermes_session_id
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
+        disconnected = threading.Event()
 
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
+            if params.get("type") == "_disconnected":
+                disconnected.set()
             loop.call_soon_threadsafe(queue.put_nowait, params)
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
@@ -225,14 +230,34 @@ class GatewayRunner:
                 await self.pool.wait(self._ensure_verbose_async(profile, state.effective_id))
             if self.studio is not None:
                 token = self.studio.bind(profile, stored, state.effective_id, request.delivery_id)
+            staff = turn = None
+            if (self.vault_requests is not None and self.vault_relay is not None and state.effective_id == stored
+                    and getattr(state, "vault_cursor", False) is True):
+                try:
+                    epoch, seq = state.replay_epoch, state.last_seq
+                    staff = self.vault_requests.staff_turn(profile, stored, request.delivery_id)
+                except Exception:
+                    staff = None  # 금고 확인 실패가 일반 대화를 막지 않게 한다.
             submitted = True
             try:
-                await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
+                receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
             except HermesError:
                 submitted = False
                 raise
+            if staff is not None:
+                turn = self.vault_relay.begin(stored, epoch, seq, receipt)
             while True:
                 params = await queue.get()
+                if disconnected.is_set():
+                    turn = None
+                if turn is not None:
+                    try:
+                        manager = turn.accept(params)
+                        if manager:
+                            staff(manager, lambda: not disconnected.is_set() and state.effective_id == stored
+                                  and state.vault_cursor and state.replay_epoch == epoch)
+                    except Exception:
+                        turn = None
                 if params.get("type") == "_disconnected":
                     if token is not None:
                         self.studio.unbind(token)

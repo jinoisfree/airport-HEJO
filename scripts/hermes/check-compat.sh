@@ -233,9 +233,9 @@ if [ "$VAULT" = 1 ]; then
         { note "FAIL Vault 직원 요청 각본 누락"; finish 1; }
     done
     [ "$(grep -c '^OBSERVED Vault route ' "$T/items")" = 2 ] &&
-      grep -q '^BLOCKED Vault route ' "$T/items" ||
+      grep -q '^PASS Vault route ' "$T/items" ||
       { note "FAIL Vault 직원별 전달 판단 누락"; finish 1; }
-    grep -E '^(OBSERVED|BLOCKED) Vault route ' "$T/items" | tee -a "$OUT" || finish 1
+    grep -E '^(OBSERVED|PASS) Vault route ' "$T/items" | tee -a "$OUT" || finish 1
   fi
   finish 0
 fi

@@ -24,6 +24,13 @@ def _invalid():
 
 
 @dataclass(frozen=True)
+class _StaffTurn:
+    delivery_id: str
+    scope: object
+    registry: str
+
+
+@dataclass(frozen=True)
 class _Request:
     id: str
     head: str
@@ -36,6 +43,7 @@ class _Request:
     expires: int
     deadline: float
     registry: str
+    staff_scope: object | None
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
@@ -46,6 +54,7 @@ class VaultRequests:
         self._service = service
         self._owner_pid = os.getpid()
         self._pending: dict[str, _Request] = {}
+        self._observed: dict[str, tuple[object, int]] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
         # 같은 초의 재가입은 가입 시각과 SQLite rowid까지 재사용할 수 있다.
@@ -103,9 +112,49 @@ class VaultRequests:
         self._pending = {key: req for key, req in self._pending.items()
                          if req.live() and req.registry == registry}
 
+    def _running(self, delivery_id, profile, topic_session):
+        return self._service.store.one(
+            "SELECT 1 FROM deliveries d JOIN topic_sessions s ON s.id=d.topic_session "
+            "JOIN topics t ON t.id=s.topic_id AND t.id=d.topic_id AND t.project_id=d.project_id "
+            "WHERE d.id=? AND d.recipient_profile=? AND s.id=? AND d.state='running' AND d.steer_of IS NULL",
+            (delivery_id, profile, topic_session),
+        ) is not None
+
+    def _allowed(self, profile, scope):
+        staff = getattr(self._service, "vault_staff", None)
+        return (staff is not None and staff.allowed(profile) is True
+                and self._service.head is not None and self._service.head.scope is scope)
+
+    def staff_turn(self, profile: str, stored_session_id: str, delivery_id: str
+                   ) -> Callable[[str, Callable[[], bool]], bool] | None:
+        """제출 직전 확인한 직원·주제·기기 등록을 이 전달의 접수에만 사용한다."""
+        from ..vault_devices import VaultDevices
+
+        if (os.getpid() != self._owner_pid or self._service.head is None
+                or not all(isinstance(s, str) and s.strip() for s in (profile, stored_session_id, delivery_id))):
+            return None
+        scope = self._service.head.scope
+        with self._service.store.txn():
+            identity = self._identity(profile, stored_session_id)
+            if (not identity or not self._running(delivery_id, profile, identity[1][0])
+                    or not self._allowed(profile, scope)):
+                return None
+            registry = VaultDevices(self._service.store.path.parent).active_revision
+            if not registry:
+                return None
+        turn = _StaffTurn(delivery_id, scope, registry)
+
+        def accept(manager: str, still_connected: Callable[[], bool]) -> bool:
+            return callable(still_connected) and self.create(
+                profile, stored_session_id, manager, expected_identity=identity,
+                still_connected=still_connected, staff_turn=turn)
+
+        return accept
+
     def create(self, profile: str, session_id: str, manager: str, *,
                expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
-               still_connected: Callable[[], bool] | None = None) -> bool:
+               still_connected: Callable[[], bool] | None = None,
+               staff_turn: _StaffTurn | None = None) -> bool:
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
         identity = self._identity(profile, session_id)
@@ -114,10 +163,13 @@ class VaultRequests:
         head, topic_session, epoch = identity
         from ..vault_devices import VaultDevices
         devices = VaultDevices(self._service.store.path.parent)
-        with self._lock:
+        with self._lock, self._service.store.txn():
             registry = devices.active_revision
             self._prune(registry)
             if not registry:
+                return False
+            if staff_turn and (registry != staff_turn.registry
+                               or not self._running(staff_turn.delivery_id, profile, topic_session[0])):
                 return False
             # 같은 도구 호출이 반복돼도 원래 카드와 만료 시각을 유지한다.
             if len(self._pending) >= _MAX_PENDING or any(
@@ -128,16 +180,20 @@ class VaultRequests:
                 return False
             key = secrets.token_hex(16)
             req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
-                           secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry)
+                           secrets.token_hex(32), int(time()) + _TTL, monotonic() + _TTL, registry,
+                           staff_turn.scope if staff_turn else None)
             # 주제 세션을 확인하는 동안 기기가 폐기되면 접수를 알리지 않는다.
             if (not self._current(req) or devices.revision != registry
-                    or (still_connected is not None and not still_connected())):
+                    or (still_connected is not None and still_connected() is not True)):
                 return False
             self._pending[key] = req
+            if staff_turn:
+                self._observed[profile] = staff_turn.scope, epoch
             return True
 
     def _current(self, req):
-        return (self._identity(req.profile, req.session) == (req.head, req.topic_session, req.epoch)
+        return ((req.staff_scope is None or self._allowed(req.profile, req.staff_scope))
+                and self._identity(req.profile, req.session) == (req.head, req.topic_session, req.epoch)
                 and req.live())
 
     def _item(self, req, server, device, cookie):
@@ -208,7 +264,21 @@ class VaultRequests:
                     return {"registered": False, "items": []}
                 items = [self._item(req, server, device, cookie) for req in valid
                          if self._pending.get(req.id) is req and self._current(req)]
-            return {"registered": True, "items": items}
+                result = {"registered": True, "items": items}
+                staff = getattr(self._service, "vault_staff", None)
+                if staff is not None:
+                    scope = self._service.head.scope
+                    if head != scope.head():
+                        raise _invalid()
+                    states = staff.status().copy()
+                    for profile, state in states.items():
+                        observed, epoch = self._observed.get(profile, (None, None))
+                        if state == "installed" and observed is scope and epoch == scope.approval_epoch:
+                            states[profile] = "observed"
+                    result["staff"] = states
+                if not devices.registered(device) or devices.revision != registry:
+                    return {"registered": False, "items": []}
+                return result
 
         if (params.keys() != {"device", "id", "decision", "signature"}
                 or not all(isinstance(v, str) for v in params.values())

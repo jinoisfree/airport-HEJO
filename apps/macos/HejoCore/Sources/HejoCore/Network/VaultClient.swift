@@ -39,7 +39,9 @@ private struct VaultProblem: Decodable { let code: String }
 extension PluginClient {
     public func vaultPending(head: String, device: String) async throws -> VaultPending {
         let result: VaultPending = try await vault(head, "approval.pending", .init(device: device))
-        guard result.registered || result.items.isEmpty,
+        guard result.registered || (result.items.isEmpty && result.staff == nil),
+              result.staff?.allSatisfy({ !$0.key.isEmpty && $0.key != head &&
+                  ["installed", "observed", "blocked"].contains($0.value) }) != false,
               Set(result.items.map(\.id)).count == result.items.count else { throw VaultClientError.failed }
         for item in result.items {
             guard item.head == head, item.device == device else { throw VaultClientError.failed }

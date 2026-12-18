@@ -53,6 +53,15 @@ _ws_log = logging.getLogger("hejo_app.gateway_ws")
 _ws_log.setLevel(logging.WARNING)
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("duplicate frame field")
+        fields[key] = value
+    return fields
+
+
 def load_surface() -> dict[str, Any]:
     """선언 파일(계약 1.7절). 플러그인 폴더 안의 파일이라 읽지 못하면 설치 결함이다(예외 그대로)."""
     return json.loads(SURFACE_PATH.read_text(encoding="utf-8"))
@@ -251,6 +260,7 @@ class SessionState:
     effective_id: str
     replay_epoch: str | None = None
     last_seq: int = 0
+    vault_cursor: bool = False
     revision: int | None = None
     generation: int | None = None
     subscribed: bool = False
@@ -347,6 +357,10 @@ class Connection:
                 state.last_seq = 0
             state.replay_epoch = epoch
         seq = _int(snapshot.get("last_sequence"))
+        state.vault_cursor = (snapshot.get("session_id") == stored_id
+                              and snapshot.get("stored_session_id") == stored_id
+                              and isinstance(epoch, str) and bool(epoch)
+                              and type(snapshot.get("last_sequence")) is int and snapshot["last_sequence"] >= 0)
         if seq is not None:
             state.last_seq = max(state.last_seq, seq)
         state.revision = _int(snapshot.get("revision")) if _int(snapshot.get("revision")) is not None else state.revision
@@ -374,6 +388,7 @@ class Connection:
         seq = _int(params.get("seq"))
         epoch = params.get("replay_epoch")
         if isinstance(epoch, str) and epoch != state.replay_epoch:
+            state.vault_cursor = False
             state.replay_epoch, state.last_seq = epoch, 0
         if seq is not None:
             if seq <= state.last_seq:
@@ -394,13 +409,13 @@ class Connection:
         try:
             async for raw in self.ws:
                 try:
-                    frame = json.loads(raw)
+                    frame = json.loads(raw, object_pairs_hook=_unique_fields)
                 except ValueError:
                     continue
                 if not isinstance(frame, dict):
                     continue
                 if "id" in frame and ("result" in frame or "error" in frame) and "method" not in frame:
-                    fut = self._pending.get(frame["id"]) if isinstance(frame["id"], int) else None
+                    fut = self._pending.get(frame["id"]) if type(frame["id"]) is int else None
                     if fut is not None and not fut.done():
                         fut.set_result(frame)
                     continue

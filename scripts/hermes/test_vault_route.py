@@ -47,6 +47,22 @@ def stream(session, manager, *, events_session=None, result='{"ok":false}', call
     return ws
 
 
+def staff_stream(session, manager, request, *, replay=None):
+    result = json.dumps({"ok": False, "request": request}, separators=(",", ":"))
+    ws = stream(session, manager, replay_session=replay or session, result=result)
+    frames = [json.loads(frame) for frame in ws.recv.side_effect]
+    frames[0]["result"].update(stored_session_id=session, execution_generation=0)
+    frames[2]["result"].update(admission_id="private-admission", execution_generation=None)
+    frames.insert(1, dict(method="event", params=dict(type="message.start", session_id=session, payload={})))
+    frames[4]["params"]["payload"]["args"] = dict(manager=manager)
+    for seq, index in enumerate((1, 2, 4, 5), 3):
+        frames[index]["params"].update(seq=seq, replay_epoch="private-epoch", execution_generation=1,
+                                       admission_id="private-admission")
+    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (2, 4)]
+    ws.recv.side_effect = map(json.dumps, frames)
+    return ws
+
+
 class VaultRouteTests(unittest.TestCase):
     def setUp(self):
         self.output = io.StringIO()
@@ -71,7 +87,7 @@ class VaultRouteTests(unittest.TestCase):
             route.install_observer(profiles)
 
         def invoke(profile, session, manager):
-            tool = profiles / profile / relative
+            tool = profiles / profile / "plugins/hejo_app/vault_request_tool.py"
             make = runpy.run_path(str(tool))["make_handler"]
             ctx = SimpleNamespace(profile_name=profile)
             handler = make(ctx, lambda: profile, None)
@@ -108,6 +124,41 @@ class VaultRouteTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     route._context(directory)
         self.assertEqual(self.output.getvalue(), "")
+
+    def test_current_turn_staff_intent_and_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder) / "route"
+            directory.mkdir()
+            for token, replay, flags, expected in (
+                    ("b" * 64, "second", "1111110", True),
+                    ("a" * 64, "second", "1111110", False),
+                    ("b" * 64, "first", "1111110", False),
+                    ("b" * 64, "second", "1111010", False)):
+                sockets = {"alpha": staff_stream("first", "onepassword", "a" * 64),
+                           "beta": staff_stream("second", "bitwarden", token, replay=replay)}
+
+                def observe(raw):
+                    if json.loads(raw)["method"] == "prompt.submit":
+                        (directory / "observed").write_text(flags + "\n")
+
+                for ws in sockets.values():
+                    ws.send.side_effect = observe
+                with self.subTest(token=token[:1], replay=replay, flags=flags):
+                    self.assertEqual(route.probe_route(sockets, "canary", Path(folder) / "profiles"), expected)
+                    self.assertNotIn(token, self.output.getvalue())
+                    self.assertNotIn("private-", self.output.getvalue())
+
+    def test_no_anchor_on_stale_or_missing_public_fields(self):
+        for index, field, value in ((1, "admission_id", "old"), (2, "execution_generation", True),
+                                    (4, "seq", 4), (4, "replay_epoch", "old"),
+                                    (4, "admission_id", None), (5, "execution_generation", 2),
+                                    (4, "payload", {})):
+            ws = staff_stream("first", "onepassword", "a" * 64)
+            frames = [json.loads(frame) for frame in ws.recv.side_effect]
+            frames[index]["params"][field] = value
+            timeline = [frame["params"] for frame in frames if "params" in frame]
+            with self.subTest(index=index, field=field):
+                self.assertFalse(route._binding(frames[0]["result"], frames[3]["result"], timeline, "onepassword")[0])
 
     def test_detached_acceptance_fails_compatibility(self):
         with tempfile.TemporaryDirectory() as folder:

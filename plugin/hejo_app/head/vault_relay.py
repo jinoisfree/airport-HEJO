@@ -1,0 +1,139 @@
+"""현재 제출의 실시간 공개 이벤트에서 직원 잠금 요청만 한 번 추출한다."""
+
+import re
+from threading import Lock
+
+from .vault_request_tool import MANAGERS, TOOL_SCHEMA
+
+
+# 오래된 번호를 버리고 재사용을 허용하지 않는다. 한도에 닿으면 해당 실행에서 중계를 닫는다.
+_MAX_RECEIPTS = 65536
+_MAX_CALLS = 256
+
+
+def _identifier(value):
+    return (isinstance(value, str) and 0 < len(value) <= 256
+            and value.isprintable() and value == value.strip())
+
+
+def _request(result):
+    if isinstance(result, str):
+        # 직원 도구가 만든 원문만 허용한다. 중복 키가 덮어써지지 않게 JSON 변환 전에 검사한다.
+        match = re.fullmatch(r'\{"ok":false,"request":"([0-9a-f]{64})"\}', result)
+        return match[1] if match else None
+    if isinstance(result, dict) and result.keys() == {"ok", "request"} and result["ok"] is False:
+        value = result["request"]
+        if isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value):
+            return value
+    return None
+
+
+class VaultRelay:
+    """실행 환경이 하나를 소유한다. 접수 번호와 요청 번호는 직원 간에도 재사용할 수 없다."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._admissions = set()
+        self._requests = set()
+
+    def begin(self, session_id, replay_epoch, last_seq, receipt):
+        if (not _identifier(session_id) or not _identifier(replay_epoch)
+                or type(last_seq) is not int or last_seq < 0 or not isinstance(receipt, dict)):
+            return None
+        admission = receipt.get("admission_id")
+        generation = receipt.get("execution_generation")
+        if "ref" in receipt:
+            ref = receipt["ref"]
+            if not isinstance(ref, dict) or ref.get("session_id") != session_id:
+                return None
+        if (not _identifier(admission) or receipt.get("session_id", session_id) != session_id
+                or receipt.get("status", "queued") != "queued" or receipt.get("outcome") is not None
+                or (generation is not None and (type(generation) is not int or generation <= 0))):
+            return None
+        with self._lock:
+            if admission in self._admissions or len(self._admissions) >= _MAX_RECEIPTS:
+                return None
+            self._admissions.add(admission)
+        return _Turn(self, session_id, replay_epoch, last_seq, admission, generation)
+
+    def _consume(self, request):
+        with self._lock:
+            if request in self._requests or len(self._requests) >= _MAX_RECEIPTS:
+                return False
+            self._requests.add(request)
+            return True
+
+
+class _Turn:
+    """연결을 소유한 호출자가 한 턴의 실시간 이벤트를 순서대로 전달한다."""
+
+    def __init__(self, relay, session, epoch, seq, admission, generation):
+        self._relay = relay
+        self._session = session
+        self._epoch = epoch
+        self._seq = seq
+        self._admission = admission
+        self._generation = generation
+        self._started = False
+        self._closed = False
+        self._calls = {}
+
+    def accept(self, params) -> str | None:
+        if self._closed:
+            return None
+        # 증거가 불완전한 이벤트 뒤에는 다른 시작·완료를 이어 붙이지 않는다.
+        self._closed = True
+        if not isinstance(params, dict):
+            return None
+        kind = params.get("type")
+        if not _identifier(kind) or kind in ("message.complete", "_disconnected"):
+            return None
+        seq = params.get("seq")
+        if (params.get("session_id") != self._session or params.get("replay_epoch") != self._epoch
+                or type(seq) is not int or seq <= self._seq):
+            return None
+        self._seq = seq
+        if kind not in ("message.start", "tool.start", "tool.complete"):
+            payload = params.get("payload")
+            nested = payload.get("execution_generation") if kind == "session.info" and isinstance(payload, dict) else None
+            for gen in (params.get("execution_generation"), nested):
+                if gen is not None and self._started and (type(gen) is not int or gen != self._generation):
+                    return None
+            self._closed = False
+            return None
+        generation = params.get("execution_generation")
+        if (params.get("admission_id") != self._admission or type(generation) is not int
+                or generation <= 0 or self._generation not in (None, generation)):
+            return None
+        if kind == "message.start":
+            if not self._started:
+                self._started = True
+                self._generation = generation
+                self._closed = False
+            return None
+        payload = params.get("payload")
+        if not self._started or not isinstance(payload, dict):
+            return None
+        # 모델이 정한 호출 ID는 같은 턴에서 두 이벤트를 짝지을 때만 쓴다.
+        call, name = payload.get("tool_id"), payload.get("name")
+        if not _identifier(call) or not _identifier(name):
+            return None
+        manager = None
+        if name == TOOL_SCHEMA["name"]:
+            args = payload.get("args")
+            if not isinstance(args, dict) or args.keys() != {"manager"} or args["manager"] not in MANAGERS:
+                return None
+            manager = args["manager"]
+        if kind == "tool.start":
+            if call not in self._calls and len(self._calls) < _MAX_CALLS:
+                self._calls[call] = (name, manager)
+                self._closed = False
+            return None
+        if self._calls.get(call) != (name, manager):
+            return None
+        self._calls[call] = None
+        self._closed = False
+        if manager is None or payload.get("is_error") is not False or payload.get("error") not in (None, ""):
+            return None
+        request = _request(payload.get("result"))
+        return manager if request and self._relay._consume(request) else None

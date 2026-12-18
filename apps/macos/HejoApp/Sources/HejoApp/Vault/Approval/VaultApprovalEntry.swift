@@ -86,7 +86,6 @@ private struct VaultApprovalPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("직원 금고 직접 관리").font(.headline)
-                Text("직원 게이트웨이가 HEJO와 별도로 실행되면 잠금 요청이 여기에 도착하지 않습니다.")
                 Text("직접 잠그려면 직원을 선택하고 보안 화면에서 해당 관리자의 ‘잠그기’를 확인하세요. 화면을 열어도 잠금이나 결제가 실행되지 않습니다.")
                     .foregroundStyle(.secondary)
                 if !state.employees.isEmpty {
@@ -105,6 +104,8 @@ private struct VaultApprovalPanel: View {
                 }
                 Divider()
                 Text("직원 잠금 요청 · 헤드 \(head)").font(.headline)
+                Text("직원 대화에서 “Bitwarden 잠금을 요청해 줘”처럼 말한 뒤 여기서 요청을 조회하세요. 요청은 최대 60초 동안 유효합니다.")
+                    .foregroundStyle(.secondary)
                 HStack {
                     Button("기기와 요청 조회") {
                         operation = Task { await state.refresh(client: client, head: head) }
@@ -124,6 +125,15 @@ private struct VaultApprovalPanel: View {
                         card(selection.item, decision: selection.decision)
                     } else {
                         ForEach(state.items) { item in card(item, decision: nil) }
+                    }
+                    if !state.requestStatus.isEmpty {
+                        DisclosureGroup("직원별 요청 전달 상태") {
+                            ForEach(state.employees) { employee in
+                                if let status = state.requestStatus[employee.profile] {
+                                    LabeledContent("\(employee.displayName) · \(employee.profile)", value: status)
+                                }
+                            }
+                        }
                     }
                     if let key = state.key {
                         DisclosureGroup("기기 등록 정보") {
@@ -187,6 +197,9 @@ private struct VaultApprovalPanel: View {
                     Text("만료됨 · 다시 조회하세요.")
                 } else if let decision {
                     Text("\(seconds)초 후 만료 · 이 요청 한 건을 \(decision.title)합니다.")
+                    if decision == .deny {
+                        Text("거절해도 금고의 잠금 상태는 바뀌지 않습니다.")
+                    }
                     HStack {
                         Button("취소") { state.cancel() }
                         Button("서명하고 \(decision.title)") {

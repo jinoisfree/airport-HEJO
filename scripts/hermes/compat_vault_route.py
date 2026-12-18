@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import time
 
 from compat_vault import require, secret_markers
@@ -51,6 +52,14 @@ def install_observer(profiles):
         require(tool.resolve(strict=True) == tool and tool.stat().st_nlink == 1, "임시 도구 사본")
         source = tool.read_text()
         require(source.count(entry) == 1, "도구 등록 지점")
+        if home != profiles.parent:
+            plugin = home / "plugins/hejo_app"
+            shutil.rmtree(plugin)
+            plugin.mkdir()
+            (plugin / "__init__.py").write_text("from .vault_request_tool import register_staff as register\n")
+            (plugin / "plugin.yaml").write_text(
+                "name: hejo_app\nversion: 1.0.0\nprovides_tools:\n  - hejo_vault_request\n")
+            tool = plugin / "vault_request_tool.py"
         tool.write_text(source.replace(entry, entry + observer) + "\n\n" + inspect.getsource(_observe))
 
 
@@ -60,12 +69,41 @@ def _context(directory):
     path.unlink()
     fields = ("registered", "profile", "origin", "home", "session", "process", "runtime")
     require(re.fullmatch(r"[01]{7}\n", flags), "직원 도구 관찰 횟수·형식")
-    return " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
+    return flags == "1111110\n", " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
+
+
+def _binding(snapshot, receipt, timeline, manager):
+    kinds = [e["type"] for e in timeline]
+    if kinds != ["message.start", "tool.start", "tool.complete", "message.complete"]:
+        return False, "turn=False"
+    admission = receipt.get("admission_id")
+    generation = timeline[0].get("execution_generation")
+    epoch = snapshot.get("replay_epoch")
+    seq = [snapshot.get("last_sequence")] + [e.get("seq") for e in timeline]
+    checks = {
+        "stored": snapshot["session_id"] == snapshot.get("stored_session_id"),
+        "admission": isinstance(admission, str) and bool(admission.strip())
+                     and timeline[0].get("admission_id") == admission,
+        "toolAdmission": all(e.get("admission_id") == admission for e in timeline[1:3]),
+        "endAdmission": timeline[-1].get("admission_id") == admission,
+        "turnGeneration": type(generation) is int and generation > 0
+                          and all(type(e.get("execution_generation")) is int
+                                  and e["execution_generation"] == generation for e in timeline)
+                          and (receipt.get("execution_generation") is None
+                               or (type(receipt["execution_generation"]) is int
+                                   and receipt["execution_generation"] == generation)),
+        "epoch": isinstance(epoch, str) and bool(epoch) and all(e.get("replay_epoch") == epoch for e in timeline),
+        "sequence": all(type(n) is int and n >= 0 for n in seq) and all(a < b for a, b in zip(seq, seq[1:])),
+        "bothArgs": all(e["payload"].get("args") == {"manager": manager} for e in timeline[1:3]),
+    }
+    return all(checks.values()), " ".join(f"{key}={value}" for key, value in checks.items())
 
 
 def _turn(ws, manager, markers, *, profile, directory):
     deadline = time.monotonic() + 90
     events = []
+    timeline = []
+    live = []
     session = None
     finished = False
     submission = "dlv_" + secrets.token_hex(12)
@@ -88,12 +126,15 @@ def _turn(ws, manager, markers, *, profile, directory):
                 continue
             event = frame["params"]
             kind = event.get("type")
-            if kind in ("tool.start", "tool.complete", "message.complete"):
+            if session and not finished and event.get("session_id") == session:
+                live.append(event)
+            if kind in ("message.start", "tool.start", "tool.complete", "message.complete"):
                 require(session and event.get("session_id") == session and not finished, "금고 요청 세션")
+                timeline.append(event)
                 if kind == "message.complete":
                     require(event["payload"].get("status", "complete") == "complete", "금고 요청 종료")
                     finished = True
-                else:
+                elif kind != "message.start":
                     events.append(event)
         return reply["result"]
 
@@ -104,8 +145,8 @@ def _turn(ws, manager, markers, *, profile, directory):
     if directory:
         digest = hashlib.sha256(session.encode()).hexdigest()
         (directory / "expected").write_text(f"{profile} {digest}")
-    rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
-        text=f"[[vault-{manager}]]")
+    receipt = rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
+                  text=f"[[vault-{manager}]]")
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
     generations = [event.get("execution_generation") for event in events]
     generation_bound = (len(generations) == 2 and all(type(g) is int and g >= 0 for g in generations)
@@ -126,7 +167,31 @@ def _turn(ws, manager, markers, *, profile, directory):
             # Python의 값 비교에서는 JSON의 true와 1, false와 0이 같아진다.
             same = json.dumps(events, sort_keys=True) == json.dumps(pair, sort_keys=True)
             replay = "matched" if ordered and same else "unbound"
-    return session, events, generation_bound, submission_bound, replay
+    if directory and len(events) == 2 and _intent(events[1]["payload"].get("result")):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
+        try:
+            from hejo_app.head.vault_relay import VaultRelay
+        finally:
+            sys.path.pop(0)
+        relay = VaultRelay()
+        turn = relay.begin(session, epoch, snapshot.get("last_sequence"), receipt)
+        require(turn is not None, "금고 접수 응답")
+        require([result for e in live if (result := turn.accept(e))] == [manager], "금고 실시간 전달")
+        require(all(turn.accept(e) is None for e in timeline), "금고 재생 차단")
+    return session, events, generation_bound, submission_bound, replay, _binding(snapshot, receipt, timeline, manager)
+
+
+def _intent(result):
+    if isinstance(result, str):
+        if not re.fullmatch(r'\{"ok":false,"request":"[a-f0-9]{64}"\}', result):
+            return None
+        result = json.loads(result)
+    if isinstance(result, dict) and result.keys() == {"ok", "request"} and result["ok"] is False:
+        value = result["request"]
+        if isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value):
+            return value
+    return None
 
 
 def _evidence(events, manager, seen):
@@ -148,6 +213,8 @@ def _evidence(events, manager, seen):
     result = end.get("result")
     if end.get("is_error") is not False or end.get("error"):
         outcome = "error-or-unknown"
+    elif _intent(result):
+        outcome = "intent"
     elif result == '{"ok":false}' or (isinstance(result, dict) and result.keys() == {"ok"}
                                       and result["ok"] is False):
         outcome = "rejected"
@@ -163,9 +230,10 @@ def probe_route(sockets, canary, profiles=None):
     """호출자가 attach의 profile_id와 프로토콜을 확인한 두 연결만 사용한다."""
     require(set(sockets) == {"alpha", "beta"} and sockets["alpha"] is not sockets["beta"], "금고 직원 연결")
     seen, sessions = set(), set()
+    intents = set()
     directory = profiles.parent / "route" if profiles else None
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        session, events, generation, submission, replay = _turn(
+        session, events, generation, submission, replay, (anchored, fields) = _turn(
             sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory)
         require(session not in sessions, "금고 직원 세션 격리")
         sessions.add(session)
@@ -173,11 +241,17 @@ def probe_route(sockets, canary, profiles=None):
         context = ""
         if directory:
             (directory / "expected").unlink()
-            context = f" handler[{_context(directory)}]"
-            require(bound and outcome == "rejected", "독립 직원 도구의 미인증 요청 거절")
+            independent, observation = _context(directory)
+            context = f" handler[{observation}]"
+            require(bound and outcome in ("rejected", "intent"), "독립 직원 도구의 미인증 요청 거절")
+            if independent and outcome == "intent" and anchored and replay == "matched":
+                intents.add(_intent(events[1]["payload"]["result"]))
         print(f"OBSERVED Vault route session=matched call={identity} manager={bound} result={outcome} "
-              f"generation={generation} submission={submission} replay={replay}{context}",
+              f"generation={generation} submission={submission} replay={replay} {fields}{context}",
               flush=True)
+    if len(intents) == 2:
+        print("PASS Vault route 직원별 요청 의사와 현재 턴 일치, 재생은 같은 요청", flush=True)
+        return True
     # 현 도구 계약의 거절은 중계 허가가 아니며 접수 성공을 다시 전달하면 중복이다.
     print("BLOCKED Vault route 별도 전달 허가 근거 없음", flush=True)
     return False

@@ -66,6 +66,81 @@ def _reject(env, body, cookie="login-cookie"):
     assert failure.value.status == 400 and failure.value.code == "invalid_request"
 
 
+@pytest.fixture
+def staff(env):
+    env.service.store.run("INSERT INTO messages(id,topic_id,seq,author_kind,state,created_at) "
+                          "VALUES ('m','t',1,'user','done','')")
+    env.service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                          "topic_session,state,created_at) VALUES ('d','m','t','p','staff','s','running','')")
+    env.service.vault_staff = SimpleNamespace(
+        allowed=Mock(return_value=True), status=lambda: {"staff": "installed", "other": "blocked"})
+    return env.service.vault_staff
+
+
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_staff_turn_observed_only_after_receipt_and_decided_after_turn(env, staff, decision):
+    def pending():
+        return asyncio.run(env.requests.handle("login-cookie", env.pending))
+
+    assert env.requests.staff_turn("staff", "worker-session", "other") is None
+    accept = env.requests.staff_turn("staff", "worker-session", "d")
+    assert pending()["staff"] == {"staff": "installed", "other": "blocked"}
+    assert accept("bitwarden", lambda: True)
+    env.service.store.run("UPDATE deliveries SET state='done'")
+    response = pending()
+    assert response["staff"] == {"staff": "observed", "other": "blocked"}
+    item, = response["items"]
+    signed = _signed(env, item, decision)
+    assert asyncio.run(env.requests.handle("login-cookie", signed)) == {
+        "decision": decision, "locked": decision == "approve"}
+    _reject(env, signed)
+    assert pending()["staff"]["staff"] == "observed"
+    env.scope.approval_epoch += 1
+    assert pending()["staff"]["staff"] == "installed"
+    env.devices.revoke(env.device)
+    assert pending() == {"registered": False, "items": []}
+    assert env.pool.call.call_count == (1 if decision == "approve" else 0)
+
+
+@pytest.mark.parametrize("change", ["finished", "steer", "scope", "binding", "disabled", "disconnect", "registry"])
+def test_staff_turn_rechecks_submission_before_receipt(env, staff, change):
+    turn = env.requests.staff_turn
+    accept = turn("staff", "worker-session", "d")
+    if change == "finished":
+        env.service.store.run("UPDATE deliveries SET state='done'")
+    elif change == "steer":
+        env.service.store.run("UPDATE deliveries SET steer_of='other'")
+    elif change == "scope":
+        env.scope.approval_epoch += 1
+    elif change == "binding":
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='other'")
+        env.service.store.run("UPDATE topic_sessions SET hermes_session_id='worker-session'")
+    elif change == "disabled":
+        staff.allowed.return_value = False
+    elif change == "registry":
+        key = ec.generate_private_key(ec.SECP256R1())
+        raw = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        env.devices.register(base64.b64encode(raw).decode(), hashlib.sha256(raw).hexdigest())
+    assert not accept("bitwarden", lambda: change != "disconnect")
+    if change in ("finished", "steer", "disabled"):
+        assert turn("staff", "worker-session", "d") is None
+    assert asyncio.run(env.requests.handle("login-cookie", env.pending)) == {
+        "registered": True, "items": [], "staff": staff.status()}
+    env.pool.call.assert_not_called()
+
+
+def test_staff_permission_rechecked_at_decision_only_for_independent_tool(env, staff):
+    accept = env.requests.staff_turn("staff", "worker-session", "d")
+    assert accept("onepassword", lambda: True)
+    item, = asyncio.run(env.requests.handle("login-cookie", env.pending))["items"]
+    staff.allowed.return_value = False
+    _reject(env, _signed(env, item))
+    env.pool.call.assert_not_called()
+    direct = _card(env)
+    assert asyncio.run(env.requests.handle("login-cookie", _signed(env, direct)))["locked"]
+    env.pool.call.assert_called_once()
+
+
 def test_tool_identity_and_fixed_response(env):
     ctx = SimpleNamespace(profile_name="staff")
     home = Mock(return_value="staff")

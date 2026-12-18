@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +50,7 @@ class Runtime:
     auto_poll: bool = False   # 참이면 이벤트 루프 안에서 처음 `get_runtime()`을 부를 때 고객 채널 주기 작업을 시작한다(실제 어댑터 경로)
     finance_task: asyncio.Task | None = None
     studio_task: asyncio.Task | None = None
+    vault_task: asyncio.Task | None = None
     receiver: object | None = None
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
@@ -82,6 +85,8 @@ class Runtime:
             self.head_catch_up()
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
+        if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
+            self.vault_task = asyncio.create_task(_staff_ticks(self.service.vault_staff))
         if self.finance_task is None:
             from . import finance
             self.finance_task = asyncio.create_task(finance.scheduler(self.store, self.runner))
@@ -115,6 +120,10 @@ class Runtime:
             from .finance_ingress import stop
             await asyncio.to_thread(stop, self.receiver)
             self.receiver = None
+        if self.vault_task is not None:
+            self.vault_task.cancel()
+            await asyncio.gather(self.vault_task, return_exceptions=True)
+            self.vault_task = None
         if self.finance_task is not None:
             self.finance_task.cancel()
             await asyncio.gather(self.finance_task, return_exceptions=True)
@@ -291,9 +300,44 @@ def get_runtime() -> Runtime:
             _current = build_runtime(process_hermes_home(), GatewayRunner(pool), HermesAdminAdapter(pool),
                                      customers=PersistenceCustomerSessions(compat), poll=True, hermes_status=compat.report)
             _attach_local_studio(_current)
+            _attach_staff(_current)
         current = _current
     current.ensure_background()  # 처음 요청이 오는 순간(= 플러그인 시작) 고객 채널 발견·가져오기를 한 번 돌리고 주기 작업을 시작한다
     return current
+
+def _attach_staff(runtime):
+    from .head.vault_relay import VaultRelay
+    from .vault_staff_sync import VaultStaffSync
+
+    path = runtime.store.path.parent / "vault-staff-mode"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                return
+            mode = file.read(128).decode("ascii").removesuffix("\n")
+    except (OSError, UnicodeError):
+        return
+    pilot = re.fullmatch(r"pilot:([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})", mode)
+    if not pilot and mode != "managed":
+        return
+    runtime.service.vault_staff = VaultStaffSync(runtime.service, pilot=pilot[1] if pilot else None,
+                                                all_managed=mode == "managed")
+    runtime.runner.vault_requests = runtime.service.vault_requests
+    runtime.runner.vault_relay = VaultRelay()
+
+
+async def _staff_ticks(sync):
+    while True:
+        try:
+            await sync.reconcile()
+        except Exception:
+            # 실패한 회차의 권한은 reconcile에서 폐기한다. 프로필 자료를 로그에 남기지 않는다.
+            pass
+        await asyncio.sleep(60)
+
 
 async def _studio_ticks(service, every: float = 5.0) -> None:
     """개발팀장 진행 알림(relay) 감시. JobService.tick은 일반 채팅 경로를 쓰므로 루프 밖 스레드에서 부른다."""

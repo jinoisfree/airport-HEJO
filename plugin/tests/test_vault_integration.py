@@ -13,6 +13,88 @@ from hejo_app import api
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
 
 
+@pytest.mark.parametrize("scenario", ["live", "disconnect", "replay", "wrong_session", "wrong_receipt",
+                                      "epoch_change", "generation_change", "missing_cursor"])
+@async_test
+async def test_staff_live_turn_only(scenario):
+    from hejo_app.adapter import GatewayRunner
+    from hejo_app.head.vault_relay import VaultRelay
+
+    class Pool:
+        async def wait(self, task):
+            return await task
+
+        async def subscribe(self, profile, stored, sink):
+            self.send = sink
+            return SimpleNamespace(effective_id=stored, replay_epoch="epoch", last_seq=3,
+                                   vault_cursor=scenario != "missing_cursor"), None
+
+        async def unsubscribe(self, *args):
+            pass
+
+        async def rpc(self, profile, method, params):
+            assert method == "prompt.submit" and params["submission_id"] == "delivery"
+            tool = dict(name="hejo_vault_request", args={"manager": "bitwarden"}, tool_id="call")
+            payloads = [("message.start", {}), ("tool.start", tool),
+                        ("tool.complete", dict(tool, is_error=False, result={"ok": False, "request": "a"*64})),
+                        ("message.complete", {"status": "complete", "text": "done"})]
+            if scenario in ("epoch_change", "generation_change"):
+                payloads.insert(2, ("session.info", {"execution_generation": 2 if scenario == "generation_change" else 1}))
+            for seq, (kind, payload) in enumerate(payloads, 1 if scenario == "replay" else 4):
+                epoch = "other" if scenario == "epoch_change" and kind == "session.info" else "epoch"
+                self.send(dict(type=kind, payload=payload, replay_epoch=epoch, seq=seq,
+                               session_id="other" if scenario == "wrong_session" else "worker",
+                               execution_generation=1, admission_id="current"))
+            if scenario == "disconnect":
+                self.send({"type": "_disconnected"})
+            return {"admission_id": "old" if scenario == "wrong_receipt" else "current",
+                    "status": "queued", "ref": {"session_id": "worker"}}
+
+    runner = GatewayRunner(Pool())
+    runner.vault_relay = VaultRelay()
+    accepted = []
+    runner.vault_requests = Mock()
+    runner.vault_requests.staff_turn.return_value = lambda name, live: accepted.append((name, live()))
+    request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
+                              delivery_id="delivery", attachments=(), context_block="", text="test")
+    events = [event async for event in runner.run_turn(request)]
+    assert events[-1]["type"] == "completed"
+    if scenario == "missing_cursor":
+        runner.vault_requests.staff_turn.assert_not_called()
+    else:
+        runner.vault_requests.staff_turn.assert_called_once_with("mira", "worker", "delivery")
+    assert accepted == ([("bitwarden", True)] if scenario == "live" else [])
+
+
+@pytest.mark.parametrize("cursor", [None, True, -1, "0", 0])
+def test_staff_cursor_requires_snapshot_evidence(cursor):
+    from hejo_app.hermes_gateway import Connection
+    snapshot = dict(session_id="s", stored_session_id="s", replay_epoch="epoch")
+    if cursor is not None:
+        snapshot["last_sequence"] = cursor
+    state = Connection("staff", None).bind("s", snapshot)
+    assert state.vault_cursor is (type(cursor) is int and cursor == 0)
+
+
+def test_staff_deployment_requires_private_opt_in(tmp_path):
+    from hejo_app.runtime import _attach_staff
+
+    runtime = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "hejo.db"),
+                              service=SimpleNamespace(vault_requests=object()), runner=SimpleNamespace())
+    path = tmp_path / "vault-staff-mode"
+    _attach_staff(runtime)
+    assert not hasattr(runtime.service, "vault_staff")
+    for mode, permissions in [("managed", 0o644), ("pilot:", 0o600), ("managed extra", 0o600)]:
+        path.write_text(mode)
+        path.chmod(permissions)
+        _attach_staff(runtime)
+        assert not hasattr(runtime.service, "vault_staff")
+    path.write_text("pilot:mira\n")
+    _attach_staff(runtime)
+    assert runtime.service.vault_staff._pilot == "mira"
+    assert runtime.runner.vault_requests is runtime.service.vault_requests
+
+
 @pytest.mark.parametrize("isolated_worker,rotate", [(False, False), (True, False), (False, True)])
 @async_test
 async def test_head_device_round_trip(isolated_home, monkeypatch, caplog, isolated_worker, rotate):

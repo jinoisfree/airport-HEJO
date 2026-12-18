@@ -45,6 +45,7 @@ public enum VaultClientError: Error, Equatable, Sendable {
 public struct VaultPending: Decodable, Sendable {
     public let registered: Bool
     public let items: [VaultChallenge]
+    public let staff: [String: String]?
 }
 
 public struct VaultChallenge: Codable, Hashable, Sendable, Identifiable {
