@@ -145,6 +145,17 @@ private func readPhotoExample(_ client: PluginClient, profile: String) async thr
 
 /// `plugin/` 안의 HTTP 예시 268개. 이벤트 12개와 `events.sse`는 아래 별도 시험이 다룬다.
 let pluginCases: [String: ExampleCase] = [
+    "browser-preview-empty.json": .plugin {
+        let frame = try await $0.browserPreview(topicID: "topic_example_1", deliveryID: "dlv_example_31")
+        #expect(frame == nil)
+        return .verified
+    },
+    "browser-preview-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "GET", path: "/topics/topic_example_1/deliveries/dlv_example_31/browser-preview",
+            query: [("tab", "other")])
+        return .verified
+    },
     "health-ok.json": .plugin {
         let health = try await $0.health()
         #expect(health.hermes == HermesCompatibility(status: .ok, version: "1.0.2", missing: []), "health-ok: Hermes 호환 확인 ok")
@@ -1318,7 +1329,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 282)
+        #expect(checked == 284)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1337,14 +1348,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 285 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 287 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 299)
+        #expect(onDisk.count == 301)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 282)
+        #expect(pluginCases.count == 284)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")
@@ -1362,7 +1373,7 @@ struct ContractExampleTests {
                 "분류되지 않은 예시: \(onDisk.subtracting(tested).subtracting(excludedHermesExamples).sorted())")
     }
 
-    @Test("계약 4절 경로 표(80행)의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
+    @Test("계약 4절 경로 표의 모든 (메서드, 경로)가 시험 표의 예시로 덮인다")
     func everyContractRouteIsExercised() throws {
         // 계약 문서의 경로 표를 직접 읽는다(줄 단위: `| \`/경로\` | 메서드 | ...`).
         let contract = try String(contentsOf: ExampleFiles.repositoryRoot.appendingPathComponent("docs/api-contract.md"), encoding: .utf8)
@@ -1376,7 +1387,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 80, "경로 표 행 수")
+        #expect(rows.count == 81, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

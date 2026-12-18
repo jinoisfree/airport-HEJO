@@ -390,8 +390,16 @@ struct MessageRow: View {
 
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
-                FlightProgressView(message: message, name: name, model: model)
-                    .id(message.id)
+                VStack(alignment: .leading, spacing: 0) {
+                    if message.state == .streaming, !profile.isEmpty, profile == model.head?.profile,
+                       message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
+                       let client = model.pluginClient {
+                        BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID)
+                            .id(deliveryID)
+                    }
+                    FlightProgressView(message: message, name: name, model: model)
+                        .id(message.id)
+                }
                 recoveryButtons
             }
             .bubbleWidth(.bubble)

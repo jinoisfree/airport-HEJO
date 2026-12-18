@@ -614,6 +614,15 @@ class MemoryStore:
                 rows.append(dict(row))
         return rows
 
+    def preview_running(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        return bool(self.store.scalar(
+            "SELECT 1 FROM deliveries d JOIN messages m ON m.id = d.reply_message_id "
+            "WHERE d.topic_id = ? AND d.id = ? AND d.recipient_profile = ? AND d.state = 'running' "
+            "AND d.steer_of IS NULL AND m.topic_id = d.topic_id AND m.delivery_id = d.id "
+            "AND m.author_kind = 'agent' AND m.author_profile = d.recipient_profile AND m.state = 'streaming'",
+            (topic_id, delivery_id, profile),
+        ))
+
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
         row = self.store.one("SELECT id, message_id, topic_session, head_relay FROM deliveries WHERE topic_session = ? "
                              "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))

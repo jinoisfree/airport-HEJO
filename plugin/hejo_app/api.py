@@ -31,7 +31,7 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
+            sensitive = self.endpoint in (browser_preview, agent_photo_request, finance, vault, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item)
             try:
                 response = await original(request)
@@ -232,6 +232,16 @@ async def send_message(request: Request) -> Response:
 @router.post("/deliveries/{delivery_id}/retry", include_in_schema=False)
 async def retry_delivery(request: Request) -> Response:
     return _ok(_svc().retry_delivery(_p(request, "delivery_id"), await _optional_body(request)), 201)
+
+
+@router.get("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview", include_in_schema=False)
+async def browser_preview(request: Request) -> Response:
+    if request.query_params:
+        raise errors.invalid_request("미리보기는 쿼리를 받지 않습니다.", "query")
+    head = _svc().head
+    if head is None:
+        return _ok({"frame": None})
+    return _ok(await head.browser_preview.read(head, _p(request, "topic_id"), _p(request, "delivery_id")))
 
 
 @router.post("/topics/{topic_id}/attachments", include_in_schema=False)

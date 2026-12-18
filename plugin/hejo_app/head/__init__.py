@@ -21,6 +21,7 @@ from ..ids import new_id
 from . import natural as head_natural, screen
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .claude_memory import ClaudeMemoryReader
+from .browser_preview import BrowserPreview
 from .claude_api import ClaudeMemoryApi
 from .connect import Connector
 from .consolidate import Consolidator
@@ -44,6 +45,7 @@ class Head:
     def __init__(self, store, runner, clock, *, send: Callable[[ConnectRequest], ConnectResult], finance_lead: Callable[[], str],
                  post: Callable[[RelayRequest], "str | None"] = lambda request: None):
         self.mem = MemoryStore(store)
+        self.browser_preview = BrowserPreview()
         private_root = store.path.parent  # `$HERMES_HOME/hejo_app`
         self.files = HeadFiles(self.mem, private_root / HEAD_FILES_DIR, private_root)
         self.scope = Scope(self.mem)
@@ -97,6 +99,15 @@ class Head:
             note = self._store_uploads(message)
             if note:
                 parts.append(note)
+            turn = self.mem.answering_turn(topic_session_id)
+            if turn is not None:
+                space = self.browser_preview.register(turn.delivery_id)
+                parts.append(
+                    "웹 브라우저가 필요한 경우 기본으로 EGO Lite(ego-browser skill)를 사용하세요. "
+                    f"이번 작업 전용 createTaskSpace({space!r})의 p1 탭만 사용하세요. "
+                    "같은 작업의 다음 라운드에는 useTaskSpace로 이어가세요. 다른 작업 공간은 열지 마세요. "
+                    "이 탭은 HEJO 채팅에 표시됩니다. 로그인이나 민감한 입력 전에는 사용자에게 제어를 넘기세요."
+                )
         if brief:
             rendered = self.connector.delivery_brief(brief)
             if rendered:
