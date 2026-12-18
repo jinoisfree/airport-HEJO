@@ -1,0 +1,24 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "image",
+      "job_id": "job_example_1",
+      "image_id": "upload_example_9"
+    }
+  },
+  "status": 404,
+  "response": {
+    "error": {
+      "code": "not_found",
+      "message": "개발실 항목을 찾을 수 없습니다.",
+      "details": {}
+    }
+  }
+}
