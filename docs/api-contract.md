@@ -861,6 +861,10 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 
 잘못된 요청·권한은 400 invalid_request, 판 충돌은 409 revision_conflict, 저장 실패는 503 db_unavailable이다. 설정·철회·삭제·복원 후 판을 바꿔 오래된 쓰기를 막는다. 출처별 모델 사용 승인을 현재 헤드에 한정하며 자동 참고는 기존 클로드 기억과 합계 최대 3건·1200자다. 참조한 세션의 직원 위임과 개인 자료의 자동 재전달을 차단한다. 헤드 도구는 승인 범위 내 검색·읽기·갱신만 제공한다.
 
+Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summary` 객체가 붙는다. 다섯 필드는 모두 0 이상의 정수다. 이번 파일에서 일반 텍스트를 채택한 대화 수(`conversations`), 그 대화의 메시지 수(`messages`), 사용자 일반 텍스트가 없어 제외한 대화 수(`skipped_conversations`), 전체 대화에서 제외한 공백 텍스트 수(`blank_blocks`)와 비텍스트 블록 수(`unsupported_blocks`)를 센다. 내용 배열이 비었거나 없으면 일반 text 한 개로 계산한다. 여러 텍스트 블록은 메시지 하나로 센다. 별도 기억 항목은 이 통계에서 뺀다. 재전송해도 같은 입력 통계를 반환하며 신규 저장량이나 출처 누적량과 구분한다. 통계는 저장하거나 후속 조회에 포함하지 않는다.
+
+구조화된 내용에서는 text 형식의 일반 텍스트만 채택한다. 제외된 블록을 평문 사본으로 대체하지 않는다. 빈 대화나 사용자 텍스트가 없는 대화는 건너뛴다. 승인·참여·완전성·구조·중복 판정은 제외할 자료에도 적용한다. 허용된 항목이 전혀 없거나 검증에 실패하면 반영하지 않는다. 기존 JSONL 규칙은 유지한다.
+
 **클로드 기억 연결**
 
 헤드 지정 전에도 설정을 조회·저장할 수 있다. 사용자가 켠 폴더만 기억 조회·검색에 사용한다.
@@ -1533,6 +1537,7 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 | `plugin/head-claude-memory-discover-ok.json` | http | false | 클로드 기억 discover-ok |
 | `plugin/head-claude-memory-get-db-unavailable.json` | http | false | 클로드 기억 get-db-unavailable |
 | `plugin/head-recall-status.json` | http | false | 외부 대화 연결 전 |
+| `plugin/head-recall-ingest.json` | http | false | Claude 앱 파일 처리와 제외 통계 |
 | `plugin/head-recall-invalid.json` | http | false | 잘못된 기억 요청 |
 | `plugin/head-claude-memory-get-empty.json` | http | false | 클로드 기억 get-empty |
 | `plugin/head-claude-memory-get-ok.json` | http | false | 클로드 기억 get-ok |
