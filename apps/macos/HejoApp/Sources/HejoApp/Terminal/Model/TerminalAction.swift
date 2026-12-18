@@ -384,7 +384,18 @@ extension TerminalModel {
 
     /// 기다리지 않고 동작을 실행한다(화면의 버튼·키가 부른다).
     func submit(_ action: TerminalAction) {
-        Task { await perform(action) }
+        let topic = selectedTopicID
+        let project = selectedProjectID
+        let card = topicStart?.clientMessageID
+        Task {
+            switch action {
+            case .attach, .attachURLs, .attachToTopicStart, .attachURLsToTopicStart, .sendDraft:
+                guard topic == selectedTopicID, project == selectedProjectID,
+                      card == topicStart?.clientMessageID else { return }
+            default: break
+            }
+            await perform(action)
+        }
     }
 
     private func failureText(_ succeeded: Bool) -> String? {

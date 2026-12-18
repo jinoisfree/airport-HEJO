@@ -133,6 +133,7 @@ final class TerminalModel {
     private(set) var notice: String?
     var overlay: TerminalOverlay? {
         didSet {
+            if oldValue != overlay { cancelRecallChat() }
             // 질문창(hejo-v1-2)은 열 때마다 새 카드(새 `client_message_id`)이고, 닫으면 글·첨부를 버린다(메모리에만 있었다).
             if overlay == .newTopic {
                 if oldValue != .newTopic { topicStart = TopicStartCard(clientMessageID: makeClientMessageID()) }
@@ -169,6 +170,8 @@ final class TerminalModel {
     private(set) var pinnedProjectIDs: [String] = []
     /// 주제별 입력창 상태(초안·첨부 칩·전달 상태). **메모리에만** 둔다: 디스크·UserDefaults·로그에 쓰지 않는다.
     private(set) var drafts: [String: TopicDraft] = [:]
+    private(set) var recallChat: RecallChatSession?
+    @ObservationIgnored var recallIntentInference: @MainActor (String) async -> String? = RecallChatImport.localPrediction
     /// 보내는 중(응답을 기다리는 중). 중복 전송을 막는다.
     private(set) var isSending = false
     /// 사용자가 중지를 요청한 직원(작업 줄이 '중지를 요청했어요'로 바뀐다). 그 직원의 답이 끝나면 지운다.
@@ -497,6 +500,7 @@ final class TerminalModel {
 
     private func stopSession() {
         NotificationCenter.default.post(name: .recallSessionChanged, object: nil)
+        cancelRecallChat()
         for task in topicLookups.values { task.cancel() }
         topicLookups.removeAll()
         awaitingTopic.removeAll()
@@ -607,6 +611,7 @@ final class TerminalModel {
         guard let clients else { return }
         if selectedProjectID == id, topicID == nil || topicID == selectedTopicID { return }
         let projectChanged = selectedProjectID != id
+        if projectChanged { cancelRecallChat() }
         if projectChanged { crossFinanceBoundary(to: id) }
         selectedProjectID = id
         if projectChanged {
@@ -718,6 +723,7 @@ final class TerminalModel {
         guard let plugin = clients?.plugin else { return }
         let generation = avatars.generation
         guard let fresh = try? await plugin.head(), avatars.generation == generation, clients != nil else { return }
+        if head?.revision != fresh.revision || head?.profile != fresh.profile { cancelRecallChat() }
         head = fresh
         guard let projectID = fresh.projectID else { headProject = nil; return }
         if let project = try? await plugin.project(id: projectID), avatars.generation == generation, project.kind == .head {
@@ -834,6 +840,7 @@ final class TerminalModel {
         guard let clients else { return }
         if markRead && instagram.isUnread(topicID: id) { instagram.markRead(topicID: id) }
         guard selectedTopicID != id else { return }
+        cancelRecallChat()
         selectedTopicID = id
         messages = ListState()
         observers["messages"]?.cancel()
@@ -862,6 +869,7 @@ final class TerminalModel {
     }
 
     private func clearTopicSelection() {
+        cancelRecallChat()
         selectedTopicID = nil
         observers["messages"]?.cancel()
         messagesLoader = nil
@@ -1092,6 +1100,7 @@ final class TerminalModel {
     }
 
     func setTopicStartText(_ text: String) {
+        if text != topicStart?.text { editRecallChat() }
         topicStart?.edit(text)
     }
 
@@ -1107,6 +1116,7 @@ final class TerminalModel {
     /// 읽어 둔 파일을 질문창 첨부로 붙인다(올리지 않고 보낼 때까지 메모리에 든다). 한도를 넘는 것은 받지 않고 이유를 카드에 보인다.
     func attachToTopicStart(_ files: [PendingFile]) {
         guard topicStart?.isEditable == true else { return }
+        if holdRecall(files, start: true) { return }
         topicStart?.notice = nil
         topicStart?.add(files, makeID: { UUID().uuidString })
     }
@@ -1115,9 +1125,13 @@ final class TerminalModel {
     /// 읽기는 화면 밖에서 하고, 읽은 바이트는 디스크에 쓰지 않는다.
     func attachURLsToTopicStart(_ urls: [URL]) async {
         guard topicStart?.isEditable == true else { return }
+        if holdRecall(urls, start: true) { return }
+        let project = selectedProjectID
+        let card = topicStart?.clientMessageID
         let split = ChatDropFiles.split(urls)
         let results = await Task.detached(priority: .userInitiated) { split.files.map { AttachmentRules.read(url: $0) } }.value
-        guard topicStart?.isEditable == true else { return }
+        guard project == selectedProjectID, card == topicStart?.clientMessageID,
+              topicStart?.isEditable == true, recallChat == nil else { return }
         var files: [PendingFile] = []
         var notice = ChatDropFiles.folderNotice(split.folders)
         for result in results {
@@ -1144,6 +1158,10 @@ final class TerminalModel {
             return TopicStartText.noProject
         }
         guard canSendTopicStart else { return card.notice ?? "보낼 수 없어요" }
+        if let session = recallChat {
+            await routeRecallChat(session)
+            return nil
+        }
         let to = topicStartRecipient.explicitRecipients
         guard let request = topicStart?.beginSend(projectID: projectID, to: to, now: now()) else { return "보낼 수 없어요" }
         return await runTopicStart(request, retry: false)
@@ -1337,6 +1355,7 @@ final class TerminalModel {
     /// 입력창 글을 고친다(글자 입력). 지난 메시지 보기에서 벗어나면 그 상태를 끝낸다.
     func setDraftText(_ text: String) {
         guard let topicID = selectedTopicID else { return }
+        if text != draft.text { editRecallChat() }
         let messages = messages.items
         mutateDraft(topicID) { $0.edit(text, history: TopicDraft.history(from: messages)) }
     }
@@ -1354,6 +1373,10 @@ final class TerminalModel {
     @discardableResult
     func sendDraft(mode explicit: SendMode? = nil) async -> Bool {
         guard canSendDraft, let topicID = selectedTopicID else { return false }
+        if let session = recallChat {
+            await routeRecallChat(session)
+            return true
+        }
         let requested = explicit ?? chatPreferences.defaultSendMode   // S14: 방식을 정하지 않으면 설정의 기본(대기·끼워 넣기)
         let snapshot = draft
         let body = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1429,6 +1452,11 @@ final class TerminalModel {
     /// 읽어 둔 파일을 올린다. 한도(개당 16MB·이미지 10개·전체 20개)를 넘는 것은 올리지 않고 `notice`로 알린다.
     /// 칩은 올리는 동안 `uploading`이고 보내기는 막힌다.
     func attach(_ files: [PendingFile]) async {
+        if holdRecall(files, start: false) { return }
+        await uploadOrdinary(files)
+    }
+
+    private func uploadOrdinary(_ files: [PendingFile]) async {
         guard let plugin = clients?.plugin, let topicID = selectedTopicID, selectedTopic?.archived != true else { return }
         notice = nil
         var accepted: [(chip: AttachmentChip, file: PendingFile)] = []
@@ -1463,7 +1491,15 @@ final class TerminalModel {
 
     /// 파일 경로로 첨부한다(＋ 파일 선택·끌어 놓기·Finder에서 복사한 파일 붙여넣기). 읽기는 화면 밖에서 한다.
     func attach(urls: [URL]) async {
+        if holdRecall(urls, start: false) { return }
+        await readOrdinary(urls)
+    }
+
+    private func readOrdinary(_ urls: [URL]) async {
+        let target = selectedTopicID
+        let generation = avatars.generation
         let results = await Task.detached(priority: .userInitiated) { urls.map { AttachmentRules.read(url: $0) } }.value
+        guard generation == avatars.generation, target == selectedTopicID, recallChat == nil else { return }
         var files: [PendingFile] = []
         for result in results {
             switch result {
@@ -1471,7 +1507,7 @@ final class TerminalModel {
             case .failure(let rejection): notice = rejection.text
             }
         }
-        if !files.isEmpty { await attach(files) }
+        if !files.isEmpty { await uploadOrdinary(files) }
     }
 
     func removeAttachment(chipID: String) {
@@ -2249,3 +2285,209 @@ final class TerminalModel {
 
 /// 펫이 연결 클라이언트를 얻는 접점(`TerminalModelPetActions`).
 extension TerminalModel: PetPluginSource {}
+
+// 채팅 파일은 전송 경로를 고를 때까지 URL과 판본만 메모리에 둔다.
+@MainActor @Observable
+final class RecallChatSession {
+    let file: RecallChatImport
+    let start: Bool
+    let topicID: String?
+    let owner: Head
+    var phase: RecallChatPhase
+    var revision: Int?
+    var reviewedText: String?
+    var mayRegister = false
+
+    init(file: RecallChatImport, start: Bool, topicID: String?, owner: Head) {
+        self.file = file
+        self.start = start
+        self.topicID = topicID
+        self.owner = owner
+        phase = .pending(file.url.lastPathComponent)
+    }
+
+    func edited() {
+        guard phase != .busy else { return }
+        if case .result = phase { return }
+        if case .failure = phase { return }
+        phase = .pending(file.url.lastPathComponent)
+        revision = nil
+        mayRegister = false
+    }
+}
+
+extension TerminalModel {
+    private var headChatSpace: Bool {
+        isHeadSelected || selectedProject?.kind == .head || (selectedProjectID != nil && head?.projectID == selectedProjectID)
+    }
+
+    private func holdRecall(_ files: [PendingFile], start: Bool) -> Bool {
+        if case .result = recallChat?.phase { cancelRecallChat() }
+        if case .failure = recallChat?.phase { cancelRecallChat() }
+        guard headChatSpace, files.contains(where: {
+            ["json", "zip"].contains(($0.name as NSString).pathExtension.lowercased())
+                || ["application/json", "application/zip"].contains($0.mime.lowercased())
+        }) else { return recallChat != nil }
+        guard files.count == 1, let url = files.first?.sourceURL,
+              ["json", "zip"].contains(url.pathExtension.lowercased()) else {
+            recallWarning(start)
+            return true
+        }
+        return holdRecall([url], start: start)
+    }
+
+    private func recallWarning(_ start: Bool) {
+        let message = "다른 첨부를 지우고 원본 JSON 또는 ZIP 하나만 선택하세요. 최대 32 MiB입니다."
+        if start { topicStart?.notice = message } else { notice = message }
+    }
+
+    private func holdRecall(_ urls: [URL], start: Bool) -> Bool {
+        if let session = recallChat {
+            switch session.phase {
+            case .result, .failure: cancelRecallChat()
+            default: recallWarning(start); return true
+            }
+        }
+        guard headChatSpace, urls.contains(where: { ["json", "zip"].contains($0.pathExtension.lowercased()) })
+        else { return false }
+        guard let head, head.isAssigned, isHeadSelected, head.projectID == selectedProjectID,
+              start ? topicStart?.attachments.isEmpty == true : selectedTopic?.archived == false && draft.attachments.isEmpty,
+              urls.count == 1, let file = try? RecallChatImport(url: urls[0]) else {
+            recallWarning(start)
+            return true
+        }
+        notice = nil
+        topicStart?.notice = nil
+        recallChat = RecallChatSession(file: file, start: start, topicID: selectedTopicID, owner: head)
+        return true
+    }
+
+    func cancelRecallChat() { recallChat = nil }
+
+    private func editRecallChat() {
+        if case .result = recallChat?.phase { cancelRecallChat() }
+        else { recallChat?.edited() }
+    }
+
+    private func input(_ session: RecallChatSession) -> String {
+        session.start ? (topicStart?.text ?? "") : draft.text
+    }
+
+    private func valid(_ session: RecallChatSession) -> Bool {
+        let recipient = session.start ? topicStartRecipient : composerRecipient
+        guard recallChat === session, isHeadSelected, head?.profile == session.owner.profile,
+              head?.revision == session.owner.revision, selectedProjectID == session.owner.projectID,
+              recipient.primaryProfile == session.owner.profile,
+              recipient.explicitRecipients.map({ $0 == [session.owner.profile] }) ?? true,
+              session.start == (topicStart != nil) else { return false }
+        if session.start { return topicStart?.isEditable == true && topicStart?.attachments.isEmpty == true }
+        return session.topicID == selectedTopicID && selectedTopic?.archived == false
+            && selectedTopic?.projectID == selectedProjectID && draft.attachments.isEmpty
+    }
+
+    private func recentRecallTurns(_ session: RecallChatSession) -> [String] {
+        session.start ? [] : TopicDraft.history(from: messages.items.filter { $0.topicID == session.topicID })
+    }
+
+    private func routeRecallChat(_ session: RecallChatSession) async {
+        guard session.phase != .busy else { return }
+        if case .result = session.phase { cancelRecallChat(); return }
+        if case .failure = session.phase { return }
+        let text = input(session)
+        session.phase = .busy
+        let intent = await RecallChatIntent.interpret(text, recent: recentRecallTurns(session), infer: recallIntentInference)
+        guard valid(session), !Task.isCancelled, input(session) == text else {
+            session.phase = .pending(session.file.url.lastPathComponent)
+            return
+        }
+        session.phase = .clarify
+        switch intent {
+        case .remember: await reviewRecallChat(session)
+        case .analyze: session.phase = .analyze
+        case .clarify: session.phase = .clarify
+        case .reject: session.phase = .failure("저장 요청이 명확하지 않아 파일을 올리지 않았어요.")
+        }
+    }
+
+    private func recallCall(_ session: RecallChatSession) -> RecallCall {
+        { [weak self] request in
+            guard let self, self.valid(session), let plugin = self.pluginClient,
+                  self.input(session) == session.reviewedText else { throw CancellationError() }
+            let owner = try await plugin.head()
+            try Task.checkCancellation()
+            guard self.valid(session), self.input(session) == session.reviewedText,
+                  owner.profile == session.owner.profile, owner.revision == session.owner.revision,
+                  owner.projectID == session.owner.projectID else { throw CancellationError() }
+            let response = try await plugin.recall(request)
+            guard self.valid(session), self.input(session) == session.reviewedText else { throw CancellationError() }
+            return response
+        }
+    }
+
+    func reviewRecallChat(_ session: RecallChatSession, register: Bool = false, allowModel: Bool = false) async {
+        guard valid(session), !register ? session.phase.uploadWarning != nil : session.mayRegister else { return }
+        let intent = RecallChatIntent.classify(input(session), recent: recentRecallTurns(session))
+        guard intent != .reject, intent != .analyze else {
+            session.phase = .failure("기억에 저장하지 않았어요.")
+            return
+        }
+        session.reviewedText = input(session)
+        session.phase = .busy
+        session.mayRegister = false
+        do {
+            let call = recallCall(session)
+            let state: RecallResponse
+            if register, let revision = session.revision {
+                state = try await call(RecallRequest(op: "configure", revision: revision, source: "claude-app",
+                    kind: "claude_app", device: "hejo-chat", consent: true, model: allowModel, backup: false))
+            } else {
+                state = try await call(RecallRequest(op: "status"))
+            }
+            guard state.storage == "ready" else {
+                session.phase = .failure("서버의 기억 저장용 SSD를 먼저 연결하세요.")
+                return
+            }
+            let sources = state.sources.filter { $0.kind == "claude_app" && ["waiting","ready","pending"].contains($0.state) }
+            session.revision = state.revision
+            session.mayRegister = !register && !state.sources.contains { $0.kind == "claude_app" || $0.id == "claude-app" }
+            session.phase = .review(sources)
+        } catch {
+            session.phase = .failure("기억 설정과 연결 상태를 확인한 뒤 다시 첨부하세요.")
+        }
+    }
+
+    func approveRecallChat(_ session: RecallChatSession, source: RecallSource) async {
+        guard valid(session), case .review(let sources) = session.phase, sources.contains(source),
+              let revision = session.revision, session.reviewedText == input(session) else { return }
+        session.phase = .busy
+        do {
+            let state = try await session.file.submit(source: source, revision: revision,
+                                                        confirmed: true, call: recallCall(session))
+            guard valid(session), state.storage == "ready",
+                  let updated = state.sources.first(where: { $0.id == source.id && $0.device == source.device &&
+                      $0.kind == source.kind && $0.state == "ready" }) else { throw CancellationError() }
+            if session.start { topicStart?.edit("") }
+            else if let id = session.topicID { mutateDraft(id) { $0.edit("", history: []) } }
+            session.phase = .result(updated)
+        } catch {
+            session.phase = .failure("반영을 확인하지 못했어요. 연결 상태와 파일을 확인한 뒤 다시 첨부하세요.")
+        }
+    }
+
+    func useOrdinaryAttachment(_ session: RecallChatSession) async {
+        guard valid(session), session.phase.uploadWarning != nil else { return }
+        session.phase = .busy
+        do {
+            try session.file.verifyVersion()
+            let url = session.file.url
+            let file = try await Task.detached { try AttachmentRules.read(url: url).get() }.value
+            try session.file.verifyVersion()
+            guard valid(session) else { throw CancellationError() }
+            cancelRecallChat()
+            if session.start { topicStart?.add([file], makeID: { UUID().uuidString }) }
+            else { await uploadOrdinary([file]) }
+        } catch {
+            session.phase = .failure("일반 첨부는 최대 \(AttachmentRules.limitText)입니다. 파일 상태를 확인하세요.")
+        }
+    }
+}

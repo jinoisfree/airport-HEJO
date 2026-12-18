@@ -32,6 +32,9 @@ struct TopicStartCardView: View {
                     .accessibilityIdentifier("topicstart.recipient")
             }
             if !card.attachments.isEmpty { attachmentRow(card) }
+            if let session = model.recallChat, session.start {
+                RecallChatControls(model: model, session: session)
+            }
             input(card, recipient: recipient, mention: mention)
                 .overlay(alignment: .topLeading) {
                     if let mention { mentionList(mention.members, query: mention.query).alignmentGuide(.top) { $0[.bottom] + 6 } }

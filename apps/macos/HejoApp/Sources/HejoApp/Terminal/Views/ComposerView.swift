@@ -69,9 +69,13 @@ struct ComposerView: View {
             if model.isHeadSpaceReadOnly { readOnlyNotice } else { recipientNotice(recipient) }
             deliveryLines
             attachmentRow
+            if let session = model.recallChat, !session.start {
+                RecallChatControls(model: model, session: session)
+            }
         } attachment: {
             ComposerAttachButton(identifier: "composer.attach") { urls in
-                Task { @MainActor in await model.perform(.attachURLs(urls)) }
+                guard model.selectedTopicID == topic.id else { return }
+                model.submit(.attachURLs(urls))
             }
             .disabled(topic.archived || model.isHeadSpaceReadOnly)
         } context: {
@@ -205,6 +209,7 @@ struct ComposerAttachButton: View {
     /// 파일 선택창. 시트 대신 독립 창으로 띄운다(포커스를 빼앗지 않는 패널에서 시트가 막히는 것을 피한다).
     private func pickFiles() {
         let panel = NSOpenPanel()
+        panel.resolvesAliases = false
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -230,7 +235,7 @@ extension ComposerView {
             onCaretChange: { caret = $0 },
             onKeyAction: handle,
             onPasteImage: { file in Task { @MainActor in await model.perform(.attach([file])) } },
-            onPasteURLs: { urls in Task { @MainActor in await model.perform(.attachURLs(urls)) } })
+            onPasteURLs: { urls in model.submit(.attachURLs(urls)) })
     }
 
     /// 키 규칙(`ComposerKeyPolicy`)이 정한 동작을 실행한다.

@@ -12,7 +12,7 @@ enum RecallIntake {
         let source: RecallSource
         let url: URL
         private let path: String
-        private let version: Version
+        let version: Version
         private let format: String
 
         init(url: URL, source: RecallSource) throws {
