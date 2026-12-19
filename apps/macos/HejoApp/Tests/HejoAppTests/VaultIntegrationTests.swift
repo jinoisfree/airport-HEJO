@@ -164,6 +164,33 @@ struct VaultIntegrationTests {
                                       "nova/lock", "nova/lock", "nova/sources", "atlas/sources"])
     }
 
+    @Test func concurrentLockBatchesCannotRepeatQueuedEmployees() async {
+        let server = BatchTransport(.delayed)
+        let model = await batchModel(server)
+        let first = VaultLockAll(profiles: ["atlas", "nova"])
+        let duplicate = VaultLockAll(profiles: first.profiles)
+        let task = Task {
+            defer { server.waiting.continuation.finish() }
+            await first.run(model)
+        }
+        for await _ in server.waiting.stream {}
+        await duplicate.run(model)
+        #expect(model.lockingAll)
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources"])
+        server.release.continuation.finish()
+        await task.value
+        await duplicate.run(model)
+        #expect(!model.lockingAll)
+        for profile in first.profiles {
+            for manager in VaultManager.allCases {
+                #expect(first.outcomes[profile]?[manager] == .confirmed)
+                #expect(duplicate.outcomes[profile]?[manager] == .skipped("전체 잠금 진행 중"))
+            }
+        }
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources",
+                                       "nova/lock", "nova/lock", "nova/sources"])
+    }
+
     @Test func interruptedLockBatchFinalizesEveryManager() async {
         for cancel in [true, false] {
             let server = BatchTransport(.delayed)
@@ -177,7 +204,7 @@ struct VaultIntegrationTests {
             if cancel { task.cancel() } else { model.headLockChanged("atlas") }
             server.release.continuation.finish()
             await task.value
-            #expect(!batch.running && !model.isChangingSecurity("atlas"))
+            #expect(!batch.running && !model.lockingAll && !model.isChangingSecurity("atlas"))
             for manager in VaultManager.allCases {
                 #expect(batch.outcomes["atlas"]?[manager]?.reason?.contains(cancel ? "취소" : "상태 변경") == true)
                 if cancel {
@@ -218,7 +245,7 @@ struct VaultIntegrationTests {
         model.onAccessDenied = { denied = true }
         await batch.run(model)
         #expect(denied && model.agents.isEmpty)
-        #expect(!batch.running && !batch.canRecheck(model, profile: "atlas"))
+        #expect(!model.lockingAll && !batch.running && !batch.canRecheck(model, profile: "atlas"))
         #expect(batch.results["nova"]?.contains("미실행") == true)
         await batch.recheck(model, profile: "atlas")
         #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources"])

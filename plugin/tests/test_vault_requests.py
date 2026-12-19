@@ -18,7 +18,9 @@ from hejo_app.head.scope import Scope
 from hejo_app.head.vault_request_tool import make_handler
 from hejo_app.store import Store
 from hejo_app.vault_devices import VaultDevices
+from hejo_app.vault_staff_sync import VaultStaffSync
 from hejo_app.vault_types import signing_data
+from test_vault_staff_sync import team
 
 
 @pytest.fixture
@@ -100,6 +102,43 @@ def test_staff_turn_observed_only_after_receipt_and_decided_after_turn(env, staf
     env.devices.revoke(env.device)
     assert pending() == {"registered": False, "items": []}
     assert env.pool.call.call_count == (1 if decision == "approve" else 0)
+
+
+def test_new_staff_needs_fresh_delivery_after_request_service_restart(env, staff, team):
+    service = env.service
+    service._internal_profiles = set
+    profiles = {"chief": SimpleNamespace(name="chief")}
+    service._profiles.return_value = profiles
+    service.vault_staff = VaultStaffSync(service, all_managed=True)
+    asyncio.run(service.vault_staff.reconcile())
+    assert service.vault_staff.status() == {}
+
+    home = team.root / "profiles" / "staff"
+    home.mkdir()
+    (home / "config.yaml").write_text('{"toolsets":["terminal"]}')
+    profiles["staff"] = SimpleNamespace(name="staff")
+    asyncio.run(service.vault_staff.reconcile())
+
+    def pending():
+        return asyncio.run(env.requests.handle("login-cookie", env.pending))
+
+    assert pending()["staff"] == {"staff": "installed"}
+    assert env.requests.staff_turn("staff", "worker-session", "d")("bitwarden", lambda: True)
+    assert pending()["staff"] == {"staff": "observed"}
+    service.store.run("UPDATE deliveries SET state='done' WHERE id='d'")
+
+    # 설치 파일과 등록 기기는 남아도 이전 실행의 전달 사실은 새 실행으로 넘기지 않는다.
+    service.vault_staff = VaultStaffSync(service, all_managed=True)
+    env.requests = vault_requests.VaultRequests(service)
+    asyncio.run(service.vault_staff.reconcile())
+    assert team.writes == ["staff"]
+    assert pending() == {"registered": True, "items": [], "staff": {"staff": "installed"}}
+    assert env.requests.staff_turn("staff", "worker-session", "d") is None
+    service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                      "topic_session,state,created_at) VALUES ('fresh','m','t','p','staff','s','running','')")
+    assert env.requests.staff_turn("staff", "worker-session", "fresh")("bitwarden", lambda: True)
+    assert pending()["staff"] == {"staff": "observed"}
+    env.pool.call.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["finished", "steer", "scope", "binding", "disabled", "disconnect", "registry"])

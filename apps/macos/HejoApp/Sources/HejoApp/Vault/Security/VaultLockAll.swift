@@ -107,6 +107,17 @@ final class VaultLockAll {
             running = false
         }
         guard Set(profiles).count == profiles.count else { return }
+        // 직원별 잠금만으로는 두 번째 작업이 대기 중인 다음 직원을 먼저 잠글 수 있다.
+        guard current(model), !Task.isCancelled else { return }
+        guard model.beginLockAll() else {
+            for profile in profiles {
+                for manager in VaultManager.allCases {
+                    outcomes[profile, default: [:]][manager] = .skipped("전체 잠금 진행 중")
+                }
+            }
+            return
+        }
+        defer { model.endLockAll() }
         for profile in profiles { revisions[profile] = model.headLockRevision(for: profile) }
         for profile in profiles {
             guard current(model), !Task.isCancelled else { return }
@@ -209,7 +220,8 @@ struct VaultLockAllButton: View {
         Button("전체 잠금", systemImage: "lock") {
             action = VaultLockAll(profiles: profiles)
         }
-        .disabled(model.loadingAgents || model.rosterError != nil || profiles.isEmpty || Set(profiles).count != profiles.count)
+        .disabled(model.lockingAll || model.loadingAgents || model.rosterError != nil ||
+                  profiles.isEmpty || Set(profiles).count != profiles.count)
         .sheet(isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } })) {
             if let batch = action {
                 VStack(alignment: .leading, spacing: 14) {
@@ -257,7 +269,7 @@ struct VaultLockAllButton: View {
                             Button("전체 잠그기", role: .destructive) {
                                 request = Task { await batch.run(model) }
                             }
-                            .disabled(profiles != batch.profiles || model.loadingAgents || model.rosterError != nil)
+                            .disabled(model.lockingAll || profiles != batch.profiles || model.loadingAgents || model.rosterError != nil)
                         }
                     }
                 }

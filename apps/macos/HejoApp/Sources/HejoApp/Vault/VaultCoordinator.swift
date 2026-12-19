@@ -107,6 +107,16 @@ final class VaultCoordinator {
         }
     }
 
+    private(set) var lockingAll = false
+
+    func beginLockAll() -> Bool {
+        guard !closed, !lockingAll else { return false }
+        lockingAll = true
+        return true
+    }
+
+    func endLockAll() { lockingAll = false }
+
     func isChangingSecurity(_ profile: String) -> Bool {
         securityChanges.contains(profile) || headLocks.contains(profile)
     }
