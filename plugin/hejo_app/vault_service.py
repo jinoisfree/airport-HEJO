@@ -49,6 +49,9 @@ class VaultService:
                 # 스레드 풀에서 기다리는 동안에도 만료될 수 있다.
                 if not self._tickets.consume(ticket, session, profile, action):
                     raise _invalid()
+                if action in vault_gateway.MANAGER_CHANGES:
+                    return vault_gateway.execute(svc.runner.pool, profile, action, params, revisions=revisions,
+                                                 changes=svc.vault_requests.changes)
                 return vault_gateway.execute(svc.runner.pool, profile, action, params, revisions=revisions)
 
             executing = True

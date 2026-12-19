@@ -11,9 +11,10 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from hejo_app import errors
 from hejo_app.head import vault_requests
 from hejo_app.head.vault_relay import VaultRelay
+from hejo_app.vault_service import VaultService
 from hejo_app.vault_types import signing_data_v2
 from test_vault_devices import _key
-from test_vault_requests import env, staff, _reject
+from test_vault_requests import env, staff, _card, _reject, _signed
 
 
 def _locked(**changes):
@@ -160,6 +161,90 @@ def test_same_manager_unlock_across_two_sessions_runs_once(env, staff, pause_at)
     assert not pending["items"] and len(pending["results"]) == 2
     assert all(result in pending["results"] for result in results)
     assert [c.args[1] for c in env.pool.call.call_args_list] == ["vault.sources", "vault.unlock", "vault.sources"]
+
+
+@pytest.mark.parametrize("action", ["lock", "unlock", "source.set"])
+@pytest.mark.parametrize("direct_first", [True, False])
+@pytest.mark.parametrize("head_action", ["lock", "unlock"])
+def test_direct_change_and_head_approval_share_one_manager(env, staff, action, direct_first, head_action):
+    from threading import Event
+
+    env.service.vault_requests = env.requests
+    vault = VaultService()
+    if head_action == "lock":
+        item = _card(env)
+        body = _signed(env, item)
+    else:
+        assert _accept(env)
+        item, = _pending(env)["items"]
+        body = _decide(env, item)
+    params = {"name": "bitwarden"}
+    if action == "unlock":
+        params["password"] = "direct-marker"
+    if action == "source.set":
+        params["enabled"] = False
+    prepare = dict(profile="staff", action="prepare", params={"action": action})
+    ticket = asyncio.run(vault.handle(env.service, "direct-cookie", prepare))
+    direct = dict(profile="staff", action=action, params=params, **ticket)
+    entered, release = Event(), Event()
+    unlocked = False
+
+    def rpc(profile, method, fields, **kwargs):
+        nonlocal unlocked
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(8)
+        if method == "vault.sources":
+            return dict(sources=[_locked(unlocked=unlocked)])
+        if method == "vault.lock":
+            return {"locked": True}
+        if method == "vault.source.set":
+            return {"name": "bitwarden", "enabled": False}
+        assert method == "vault.unlock"
+        unlocked = True
+        return {"name": "bitwarden", "unlocked": True}
+
+    async def race():
+        def change():
+            return vault.handle(env.service, "direct-cookie", direct)
+
+        def approve():
+            return env.requests.handle("login-cookie", body)
+
+        first = asyncio.create_task(change() if direct_first else approve())
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            if direct_first and head_action == "unlock":
+                result = await asyncio.wait_for(approve(), 3)
+                assert result["state"] == "failed"
+            else:
+                with pytest.raises(errors.ApiError) as failure:
+                    await asyncio.wait_for(approve() if direct_first else change(), 3)
+                assert (failure.value.status, failure.value.code) == (502, "hermes_error")
+            assert env.pool.call.call_count == 1
+        finally:
+            release.set()
+        response = await first
+        if not direct_first:
+            if head_action == "lock":
+                assert response == {"decision": "approve", "locked": True}
+            else:
+                assert response["state"] == "succeeded"
+
+    env.pool.call.side_effect = rpc
+    asyncio.run(race())
+    result, = _pending(env)["results"]
+    assert result["id"] == item["id"] and result["decision"] == "approved"
+    assert result["state"] == ("failed" if direct_first else "succeeded")
+    _reject(env, body)
+    with pytest.raises(errors.ApiError) as reused:
+        asyncio.run(vault.handle(env.service, "direct-cookie", direct))
+    assert (reused.value.status, reused.value.code) == (400, "invalid_request")
+    assert _pending(env) == {"registered": True, "items": [], "results": [result]}
+    expected = ["vault.lock"] if head_action == "lock" else ["vault.sources", "vault.unlock", "vault.sources"]
+    if direct_first:
+        expected = ["vault." + action]
+    assert [c.args[1] for c in env.pool.call.call_args_list] == expected
 
 
 @pytest.mark.parametrize("profile,manager", [("other", "bitwarden"), ("staff", "onepassword")])

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from threading import Lock
 
 from . import errors
 from .hermes_gateway import RpcError
@@ -29,6 +30,27 @@ _PARAMS = {
     "lock": ({"name"}, set()),
 }
 ACTIONS = frozenset(_PARAMS)
+MANAGER_CHANGES = frozenset({"lock", "unlock", "source.set"})
+
+
+class ManagerChanges:
+    """한 서비스에서 같은 직원·관리자의 변경만 배타적으로 실행한다."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._active: set[tuple[str, str]] = set()
+
+    def begin(self, profile: str, manager: str) -> bool:
+        with self._lock:
+            target = (profile, manager)
+            if target in self._active:
+                return False
+            self._active.add(target)
+            return True
+
+    def finish(self, profile: str, manager: str):
+        with self._lock:
+            self._active.remove((profile, manager))
 
 
 def _revision(value) -> bool:
@@ -132,9 +154,22 @@ def _result(action: str, params: dict, result: dict, revisions: bool) -> dict:
     raise ValueError
 
 
-def execute(pool, profile: str, action: str, params: dict, *, revisions=False, vault_guard=None) -> dict:
+def execute(pool, profile: str, action: str, params: dict, *, revisions=False, vault_guard=None,
+            changes: ManagerChanges | None = None) -> dict:
     if not _valid(action, params, revisions):
         raise errors.invalid_request("금고 요청을 확인해 주세요.")
+    if changes is not None and action in MANAGER_CHANGES:
+        manager = params["name"]
+        if not changes.begin(profile, manager):
+            raise errors.hermes_error()
+        try:
+            return _execute(pool, profile, action, params, revisions, vault_guard)
+        finally:
+            changes.finish(profile, manager)
+    return _execute(pool, profile, action, params, revisions, vault_guard)
+
+
+def _execute(pool, profile, action, params, revisions, vault_guard):
     deadline = time.monotonic() + _TIMEOUT
     try:
         guard = {} if vault_guard is None else {"vault_guard": vault_guard}

@@ -13,7 +13,8 @@ from hejo_app.vault_service import VaultService
 
 @pytest.fixture
 def svc():
-    return SimpleNamespace(_known_profile=AsyncMock(), runner=SimpleNamespace(pool=Mock()))
+    return SimpleNamespace(_known_profile=AsyncMock(), runner=SimpleNamespace(pool=Mock()),
+                           vault_requests=SimpleNamespace(changes=vault_gateway.ManagerChanges()))
 
 
 def request(vault, svc, action, params, *, revisions=False, **extra):
@@ -96,6 +97,51 @@ def test_replay_during_profile_check_cannot_execute(svc):
 
     asyncio.run(race())
     svc.runner.pool.call.assert_called_once()
+
+
+def test_cancelled_direct_change_keeps_exclusion_until_worker_finishes(svc):
+    from threading import Event
+
+    vault = VaultService()
+    entered, release = Event(), Event()
+
+    def rpc(profile, method, params, **kwargs):
+        if method == "vault.unlock":
+            entered.set()
+            assert release.wait(8)
+            raise TimeoutError
+        if method == "vault.sources":
+            return {"sources": []}
+        assert method == "vault.lock"
+        return {"locked": True}
+
+    svc.runner.pool.call.side_effect = rpc
+
+    async def race():
+        async def change(action, **params):
+            prepare = dict(profile="atlas", action="prepare", params={"action": action})
+            ticket = await vault.handle(svc, "session-a", prepare)
+            body = dict(profile="atlas", action=action, params=params, **ticket)
+            return await vault.handle(svc, "session-a", body)
+
+        first = asyncio.create_task(change("unlock", name="bitwarden", password="direct-marker"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            with pytest.raises(errors.ApiError, match="hermes_error") as failure:
+                await change("lock", name="bitwarden")
+            assert failure.value.status == 502
+            assert svc.runner.pool.call.call_count == 1
+            assert await change("lock", name="onepassword") == {"locked": True}
+            assert await change("sources") == {"sources": []}
+        finally:
+            release.set()
+
+    asyncio.run(race())
+    ticket = request(vault, svc, "prepare", {"action": "lock"})
+    assert request(vault, svc, "lock", {"name": "bitwarden"}, **ticket) == {"locked": True}
 
 
 def test_ticket_expires_while_checking_profile(svc, monkeypatch):

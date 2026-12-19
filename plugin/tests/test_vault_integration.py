@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from harness import async_test
-from hejo_app import api
+from hejo_app import api, vault_gateway
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError, unavailable
 
 
@@ -384,7 +384,8 @@ def test_secret_canaries(monkeypatch, caplog, version):
     pool = Mock()
     pool.call.side_effect = RuntimeError(marker)
     runner = SimpleNamespace(pool=pool, compat_report=lambda: {"version": version})
-    svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock())
+    svc = SimpleNamespace(runner=runner, _known_profile=AsyncMock(),
+                          vault_requests=SimpleNamespace(changes=vault_gateway.ManagerChanges()))
     monkeypatch.setattr(api, "_svc", lambda: svc)
     app = FastAPI()
 

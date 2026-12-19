@@ -69,7 +69,7 @@ class VaultRequests:
         self._service = service
         self._owner_pid = os.getpid()
         self._pending: dict[str, _Request] = {}
-        self._unlocking: set[tuple[str, str]] = set()
+        self.changes = vault_gateway.ManagerChanges()
         self._observed: dict[str, tuple[object, int]] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
@@ -427,7 +427,6 @@ class VaultRequests:
                 return (not cancelled and req.connected is not None
                         and req.connected(conn) is True and req.live())
 
-        target = (req.profile, req.manager)
         reserved = False
 
         def consume_and_execute():
@@ -455,18 +454,16 @@ class VaultRequests:
                             raise _invalid()
                         if decision == "deny":
                             result = self._record(req, "denied", "not_started")
-                        elif v2 and target in self._unlocking:
-                            # 다른 세션의 해제 성공을 이 요청의 성공으로 넘기거나 뒤늦게 재시도하지 않는다.
-                            result = self._record(req, "approved", "failed")
                         else:
-                            self._record(req, "approved", "running")
-                            if v2:
-                                self._unlocking.add(target)
-                                reserved = True
+                            # 직접 관리와 헤드 승인이 겹치면 기다리거나 다른 실행의 결과를 공유하지 않는다.
+                            reserved = self.changes.begin(req.profile, req.manager)
+                            result = self._record(req, "approved", "running" if reserved else "failed")
                         del self._pending[req.id]
             if decision == "deny":
                 return result if v2 else {"decision": decision, "locked": False}
-            if v2 and not reserved:
+            if not reserved:
+                if not v2:
+                    raise errors.hermes_error()
                 return result
             if v2:
                 # 비밀번호를 보내기 전에 원 연결에서 잠김을 확인한다.
@@ -503,8 +500,7 @@ class VaultRequests:
                 return consume_and_execute()
             finally:
                 if reserved:
-                    with self._lock:
-                        self._unlocking.remove(target)
+                    self.changes.finish(req.profile, req.manager)
 
         try:
             return await asyncio.to_thread(decide)
