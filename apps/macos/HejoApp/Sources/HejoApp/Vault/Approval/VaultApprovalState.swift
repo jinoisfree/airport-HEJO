@@ -284,7 +284,10 @@ final class VaultApprovalState {
 
     func discardExpired(at now: Int) {
         items.removeAll { $0.expires <= now }
-        if let selection, selection.item.expires <= now { cancel() }
+        if let selection, selection.item.expires <= now {
+            cancel()
+            reportUnsent(selection.item, "요청이 만료되었습니다. 필요하면 직원에게 새 요청을 받으세요.")
+        }
         if loadNotice != nil {
             status = "등록된 기기 · 확인 가능한 승인 요청 \(items.count)건"
         } else {
@@ -305,6 +308,17 @@ final class VaultApprovalState {
         signedUnlock = nil
     }
 
+    func cancelSelection() {
+        guard let selection else { return }
+        cancel()
+        reportUnsent(selection.item, "취소했습니다. 대기 중인 요청을 다시 선택하면 Mac에서 새로 인증합니다.")
+    }
+
+    private func reportUnsent(_ item: VaultApprovalRequest, _ message: String) {
+        guard item.action == "vault.unlock", let manager = VaultManager(rawValue: item.manager) else { return }
+        outcome = "\(item.profile) · \(manager.title) · 결정 미전송 · \(message)"
+    }
+
     func confirm(client: PluginClient, head: String, password: String? = nil,
                  lockChanged: @MainActor (String, Bool) -> Void = { _, _ in }) async {
         guard !busy, !Task.isCancelled, let selection, let key else { return }
@@ -317,8 +331,9 @@ final class VaultApprovalState {
         defer { confirmationID = nil }
         requestStatus = [:]
         guard item.expires > Int(Date().timeIntervalSince1970) else {
-            items = []
+            discardExpired(at: Int(Date().timeIntervalSince1970))
             status = "요청이 만료되었거나 대상이 변경되었습니다. 다시 조회하세요."
+            reportUnsent(item, status)
             return
         }
         busy = true
@@ -344,9 +359,10 @@ final class VaultApprovalState {
             try Task.checkCancellation()
             guard confirmationID == id else { return }
             guard registered, matches, item.expires > Int(Date().timeIntervalSince1970) else {
-                if !registered { items = []; results = [] }
+                if !registered { items = []; results = []; outcome = nil }
                 status = registered ? "요청이 변경되었거나 만료되어 결정을 보내지 않았습니다. 다시 조회하세요."
                     : "미등록 또는 폐기된 기기입니다."
+                if registered { reportUnsent(item, "변경 또는 만료된 요청입니다. 새 요청을 확인하세요.") }
                 return
             }
         } catch {
@@ -369,7 +385,11 @@ final class VaultApprovalState {
                     guard confirmationID == id else { return }
                     if decision == .approve {
                         guard challenge.action == "vault.unlock", challenge.expires > Int(Date().timeIntervalSince1970)
-                        else { status = "요청이 만료되었습니다."; return }
+                        else {
+                            status = "요청이 만료되었습니다."
+                            reportUnsent(item, "요청이 만료되었습니다. 새 요청을 확인하세요.")
+                            return
+                        }
                         items.append(item)
                         items.sort { $0.expires < $1.expires }
                         self.selection = selection
@@ -380,11 +400,14 @@ final class VaultApprovalState {
             }
             try Task.checkCancellation()
         } catch {
+            guard confirmationID == id, !Task.isCancelled else { return }
             status = "서명을 완료하지 못해 결정을 보내지 않았습니다. 다시 조회하세요."
+            reportUnsent(item, "Mac 인증을 완료하지 못했습니다. 대기 목록에서 다시 선택하세요.")
             return
         }
         guard confirmationID == id else { return }
         // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
+        var unlockUnconfirmed = true
         if decision == .approve { lockChanged(item.profile, true) }
         do {
             defer { if decision == .approve { lockChanged(item.profile, false) } }
@@ -404,13 +427,30 @@ final class VaultApprovalState {
                                                             signature: signature, password: password)
                 guard confirmationID == id, !Task.isCancelled else { return }
                 outcome = result.summary
-                if result.needsLockCheck, let manager = VaultManager(rawValue: item.manager) {
-                    outcome = result.summary + "\n\(manager.title) · 업무가 끝나면 다른 세션의 사용 여부를 확인하고 직접 잠그세요."
-                }
+                unlockUnconfirmed = !["succeeded", "failed"].contains(result.state)
             }
         } catch {
-            if Task.isCancelled || clearExpiredSession(error) { return }
-            outcome = "\(item.profile) · \(item.title) 결과 미확인. 금고 창에서 잠금 상태를 확인하세요."
+            if confirmationID != id || Task.isCancelled || clearExpiredSession(error) { return }
+            outcome = "\(item.profile) · \(item.title) 결과 미확인. 재시도 전에 처리 이력을 확인하세요."
+        }
+        if decision == .approve, item.action == "vault.unlock",
+           let manager = VaultManager(rawValue: item.manager), let receipt = outcome {
+            do {
+                let sources = try await currentSources(client, head, item.profile)
+                guard confirmationID == id, !Task.isCancelled else { return }
+                let current = manager.status(in: sources)
+                let advice = switch current {
+                case .unlocked: "업무가 끝나면 다른 세션의 사용 여부를 확인하고 직접 잠그세요."
+                case .locked where unlockUnconfirmed: "처리 이력과 공식 로그인 상태를 확인하세요. 결과 확인 전에는 다시 승인하지 마세요."
+                case .locked: "공식 로그인과 추가 인증을 확인하세요. 다시 해제하려면 새 요청을 승인하세요."
+                case .disabled: "이 직원의 금고 설정에서 관리자 사용 여부를 확인하세요."
+                default: manager.guidance(for: current)
+                }
+                outcome = receipt + "\n\(manager.title) · 현재 \(current.rawValue) · \(advice)"
+            } catch {
+                if confirmationID == id { _ = clearExpiredSession(error) }
+                return
+            }
         }
         guard confirmationID == id, !Task.isCancelled else { return }
         registration = nil
@@ -427,18 +467,23 @@ final class VaultApprovalState {
         guard let manager = VaultManager(rawValue: item.manager) else { throw VaultClientError.invalidRequest }
         let prefix = "\(item.profile) · \(manager.title) · 잠금 승인 · "
         let unknown = prefix + "잠금 응답 수신 · 현재 상태 미확인"
+        let sources = try await currentSources(client, item.head, item.profile)
+        guard let source = manager.source(in: sources),
+              source.installed else { return unknown }
+        return prefix + (source.unlocked ? "재조회 시 잠금 해제됨" : "잠김 확인")
+    }
+
+    private func currentSources(_ client: PluginClient, _ head: String, _ profile: String) async throws -> [VaultSource] {
         do {
             let scope = try await client.headScope()
-            guard VaultCoordinator.managedEmployees(scope, head: item.head)?.contains(where: {
-                $0.profile == item.profile
-            }) == true else { return unknown }
-            let sources = try await client.vaultSources(profile: item.profile)
-            guard let source = manager.source(in: sources), source.installed else { return unknown }
-            return prefix + (source.unlocked ? "재조회 시 잠금 해제됨" : "잠김 확인")
+            guard !Task.isCancelled, VaultCoordinator.managedEmployees(scope, head: head)?.contains(where: {
+                $0.profile == profile
+            }) == true else { return [] }
+            return try await client.vaultSources(profile: profile)
         } catch {
             switch error {
             case VaultClientError.unauthorized, HejoError.unauthorized, HejoError.forbidden: throw error
-            default: return unknown
+            default: return []
             }
         }
     }

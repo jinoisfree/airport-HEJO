@@ -469,17 +469,58 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"second","device":"\#(device)","session":"login","requester":"topic","action":"vault.unlock","manager":"bitwarden","id":"unlock","nonce":"challenge","expires":\#(expires),"scope":"profile","leaseSeconds":0,"topicRef":"topic","deliveryRef":"delivery","generation":1,"sourceRef":"source"}],"results":[{"id":"previous","profile":"second","action":"vault.unlock","decision":"approved","state":"failed","at":1}]}"#
     }
 
-    @Test(arguments: ["succeeded", "failed", "unknown", "not_started"])
-    func signedUnlockAndLockShareOneList(execution: String) async throws {
+    @Test func cancelledUnlockNeedsNewSignatureAndExpiryPreservesOtherCards() async throws {
+        let deadline = Int(Date().timeIntervalSince1970) + 20
+        let locks = Self.lockRequest()
+        let unlock = Self.unlockRequest(expires: deadline)
+        let harness = await TerminalHarness.make { server in
+            server.plugin("POST", "/vault") { request in
+                request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlock)
+            }
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        await state.refresh(client: client, head: "atlas")
+        let item = try #require(state.items.first { $0.id == "unlock" })
+        state.select(item, .approve)
+        await state.confirm(client: client, head: "atlas")
+        #expect(state.unlockPrompt != nil)
+        state.cancelSelection()
+        #expect(state.unlockPrompt == nil)
+        #expect(state.outcome?.contains("Bitwarden · 결정 미전송 · 취소") == true)
+        state.select(item, .approve)
+        await state.confirm(client: client, head: "atlas")
+        #expect(state.unlockPrompt != nil)
+        #expect(await signer.calls.suffix(2) == ["unlock-approve", "unlock-approve"])
+        state.discardExpired(at: deadline)
+        #expect(state.unlockPrompt == nil)
+        #expect(state.outcome?.contains("만료") == true)
+        #expect(state.items.map(\.action) == ["lock"])
+        #expect(!harness.server.requests.contains { $0.json["action"] == .string("approval.decide.v2") })
+    }
+
+    @Test(arguments: ["succeeded", "failed", "unknown", "not_started", "lost"], ["bitwarden", "onepassword"])
+    func signedUnlockAndLockShareOneList(execution: String, name: String) async throws {
         let decision = execution == "not_started" ? "deny" : "approve"
         let locks = Self.lockRequest()
-        let unlock = Self.unlockRequest()
+        let unlock = Self.unlockRequest().replacingOccurrences(of: "bitwarden", with: name)
+        let scope = Self.scope.replacingOccurrences(of: "worker", with: "second")
+        let other = name == "bitwarden" ? "onepassword" : "bitwarden"
         let result = decision == "approve" ? "approved" : "denied"
         let harness = await TerminalHarness.make { server in
+            server.plugin("GET", "/head/scope", .ok(scope))
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {
                 case .string("approval.pending"): return .ok(locks)
                 case .string("approval.pending.v2"): return .ok(unlock)
+                case .string("prepare"): return .ok(#"{"ticket":"once"}"#)
+                case .string("sources"):
+                    return .ok(#"{"sources":[{"name":"\#(other)","installed":true,"enabled":true,"unlocked":true},{"name":"\#(name)","installed":true,"enabled":true,"unlocked":\#(execution == "succeeded")}]}"#)
+                case .string("approval.decide.v2") where execution == "lost":
+                    return .error(502, code: "hermes_unavailable")
                 case .string("approval.decide.v2"):
                     return .ok(#"{"id":"unlock","profile":"second","action":"vault.unlock","decision":"\#(result)","state":"\#(execution)","at":1}"#)
                 default: return .error(400, code: "invalid_request")
@@ -512,9 +553,17 @@ struct VaultApprovalTests {
         case "unknown": "승인 · 금고 작업 확인 불가"
         default: "거절 · 금고 작업 미시작"
         }
-        let reminder = execution == "succeeded" || execution == "unknown"
-            ? "\nBitwarden · 업무가 끝나면 다른 세션의 사용 여부를 확인하고 직접 잠그세요." : ""
-        #expect(state.outcome == "second · 잠금 해제 · \(expected)\(reminder)")
+        let receipt = try #require(state.outcome)
+        #expect(receipt.hasPrefix(execution == "lost" ? "second · 잠금 해제 결과 미확인" : "second · 잠금 해제 · \(expected)"))
+        let reads = harness.server.requests.filter { $0.json["action"] == .string("sources") }
+        #expect(reads.count == (decision == "approve" ? 1 : 0))
+        if decision == "approve" {
+            let manager = try #require(VaultManager(rawValue: name))
+            #expect(receipt.contains("\(manager.title) · 현재 " + (execution == "succeeded" ? "잠금 해제됨" : "잠김")))
+            #expect(receipt.contains(execution == "succeeded" ? "직접 잠그세요" : "공식 로그인"))
+            #expect(receipt.contains("다시 승인하지 마세요") == ["unknown", "lost"].contains(execution))
+        }
+        #expect(!receipt.contains(marker))
         #expect(state.results.first?.needsLockCheck == false)
         #expect(!harness.server.requests.contains { $0.json["action"] == .string("lock") })
         #expect(await signer.calls == ["create", "read", "unlock-\(decision)"])

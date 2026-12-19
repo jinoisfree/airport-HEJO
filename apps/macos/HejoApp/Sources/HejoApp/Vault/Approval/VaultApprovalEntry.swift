@@ -232,14 +232,14 @@ private struct VaultApprovalPanel: View {
             }
         }
         .sheet(item: Binding(get: { state.unlockPrompt }, set: {
-            if $0 == nil && state.unlockPrompt != nil { state.cancel() }
+            if $0 == nil && state.unlockPrompt != nil { state.cancelSelection() }
         })) { item in
             VaultUnlockPrompt(profile: item.profile, manager: item.manager) { password in
                 operation = Task {
                     guard state.unlockPrompt == item else { return }
                     await state.confirm(client: client, head: head, password: password, lockChanged: lockChanged)
                 }
-            } onCancel: { state.cancel() }
+            } onCancel: { state.cancelSelection() }
         }
         .onDisappear {
             operation?.cancel()
@@ -280,7 +280,7 @@ private struct VaultApprovalPanel: View {
                         Text("거절해도 금고의 잠금 상태는 바뀌지 않습니다.")
                     }
                     HStack {
-                        Button("취소") { state.cancel() }
+                        Button("취소") { state.cancelSelection() }
                         Button("서명하고 \(decision.title)") {
                             operation = Task { await state.confirm(client: client, head: head, lockChanged: lockChanged) }
                         }

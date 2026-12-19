@@ -288,6 +288,50 @@ def test_independent_unlocks_can_overlap(env, staff, profile, manager):
     assert opened == {("staff", "bitwarden"), (profile, manager)}
 
 
+@pytest.mark.parametrize("manager,other", [("onepassword", "bitwarden"), ("bitwarden", "onepassword")])
+@pytest.mark.parametrize("failure", ["authentication", "expired_after_unlock"])
+def test_manager_recovery_requires_fresh_approval(env, staff, manager, other, failure):
+    from hejo_app.head.vault_relay import UnlockCall
+
+    def issue(delivery, ref):
+        accept = env.requests.staff_turn("staff", "worker-session", delivery)
+        assert accept(UnlockCall(manager, "worker-session", 3, "unlock", ref * 64), lambda conn=None: True)
+        item, = _pending(env)["items"]
+        assert (item["manager"], item["scope"]) == (manager, "profile")
+        return item
+
+    def sources(opened):
+        # 다른 관리자는 계속 열려 있어도 이번 요청을 성공으로 판정할 근거가 아니다.
+        return dict(sources=[_locked(name=other, unlocked=True), _locked(name=manager, unlocked=opened)])
+
+    failed = issue("d", "a")
+    previous = _decide(env, failed)
+    expired = failure == "expired_after_unlock"
+    responses = [sources(False), dict(name=manager, unlocked=expired)]
+    if expired:
+        responses.append(sources(False))
+    env.pool.call.side_effect = responses
+    result = asyncio.run(env.requests.handle("login-cookie", previous))
+    assert (result["decision"], result["state"]) == ("approved", "failed")
+    assert not _pending(env)["items"]
+    assert env.pool.call.call_count == (3 if expired else 2)
+
+    env.service.store.run("UPDATE deliveries SET state='done' WHERE id='d'")
+    env.service.store.run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,"
+                          "topic_session,state,created_at) VALUES ('d2','m','t','p','staff','s','running','')")
+    fresh = issue("d2", "b")
+    assert fresh["id"] != failed["id"]
+    _reject(env, previous)
+    assert _pending(env)["items"] == [fresh]
+    env.pool.call.side_effect = [sources(False), dict(name=manager, unlocked=True), sources(True)]
+    recovered = asyncio.run(env.requests.handle("login-cookie", _decide(env, fresh)))
+    assert recovered["state"] == "succeeded"
+    assert {r["id"]: r["state"] for r in _pending(env)["results"]} == {
+        failed["id"]: "failed", fresh["id"]: "succeeded"}
+    assert [(c.args[0], c.args[2]["name"]) for c in env.pool.call.call_args_list
+            if c.args[1] == "vault.unlock"] == [("staff", manager)] * 2
+
+
 def test_fresh_approval_rechecks_manager_after_lost_response(env, staff):
     first, second = _two_unlocks(env)
     env.pool.call.side_effect = [dict(sources=[_locked()]), TimeoutError(), dict(sources=[_locked(unlocked=True)])]
