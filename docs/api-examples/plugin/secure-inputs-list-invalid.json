@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/secure-inputs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    },
+    "query": {
+      "all": "1"
+    }
+  },
+  "status": 400,
+  "response": {
+    "error": {
+      "code": "invalid_request",
+      "message": "보안 입력 목록은 쿼리를 받지 않습니다.",
+      "details": {
+        "field": "query"
+      }
+    }
+  }
+}

@@ -501,6 +501,9 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad` | POST | 미리보기 페이지의 숫자 키패드 누르기 `{frame_id, digits}` → `{pressed}` | `plugin/browser-preview-keypad.json` | `plugin/browser-preview-keypad-not-found.json` |
+| `/topics/{topic_id}/secure-inputs` | GET | 헤드 주제의 보안 입력 요청 목록 → `{items}` | `plugin/secure-inputs-list.json` | `plugin/secure-inputs-list-invalid.json` |
+| `/secure-inputs/{secure_input_id}` | POST | 보안 입력 값 넣기 `{value}` → `{state: "entered"}` | `plugin/secure-input-submit.json` | `plugin/secure-input-stale.json`, `plugin/secure-input-not-found.json` |
+| `/secure-inputs/{secure_input_id}/cancel` | POST | 보안 입력 취소 → `{state: "cancelled"}` | `plugin/secure-input-cancel.json` | `plugin/secure-input-cancel-not-found.json` |
 | `/device` | POST | 기기 작업 교환 | `plugin/device-poll.json` | `plugin/device-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
@@ -644,6 +647,13 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **미리보기 화면 직접 누르기(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click`, 본문 `{"frame_id": str, "x": number, "y": number}`(x·y는 화면 왼쪽 위 기준 0 이상 1 이하의 비율) → `200 {"clicked": true}`(`Cache-Control: no-store`). 서버는 화면을 내줄 때 `frame_id`와 그 화면을 찍은 CDP 대상 페이지·주인·시각을 (주제, 전달)마다 마지막 한 장만 메모리에 둔다. 그 `frame_id`가 같은 주제·전달에 마지막으로 내준 값이고, 내준 지 30초 이내이며, 같은 주인이 여전히 위 미리보기 규칙의 화면 주인이고, 같은 대상 페이지가 남아 있을 때만 그 페이지에 마우스 왼쪽 단추 누름·뗌 한 번(`Input.dispatchMouseEvent`, 좌표 x·width, y·height)을 보낸다. 조건이 하나라도 맞지 않으면 `409 preview_stale`이고 누르지 않는다. 본문 형식 오류(필드 누락·추가, 범위 밖 수, 쿼리)는 `400 invalid_request`. 같은 `frame_id`로 30초 안에 여러 번 누를 수 있다(무작위 숫자 키패드 입력). 키 입력·스크롤·끌기는 하지 않는다. 누른 위치는 사용자가 화면에서 누른 자리일 뿐 입력값의 의미를 서버·헤드 모델이 알지 못하며, 좌표와 화면은 메모리에서만 다루고 DB·디스크·로그에 쓰지 않는다. 화면을 찍은 뒤 누르기 전 같은 페이지 안에서 내용이 바뀌면 다른 곳이 눌릴 수 있다(한계).
 
 **미리보기 숫자 키패드 입력(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad`, 본문 `{"frame_id": str, "digits": str}`(`^[0-9]{1,12}$`) → `200 {"pressed": int}`(누른 수, `Cache-Control: no-store`). `frame_id`·30초·주인 수행 중·같은 대상 페이지 조건과 `409 preview_stale`, `400 invalid_request`는 화면 직접 누르기와 같다. 서버는 그 대상 페이지(하위 프레임 포함, 같은 출처가 아니어도 CDP로 읽는다)에서 보이는 글자가 정확히 숫자 한 자리인 보이는 누를 수 있는 요소를 숫자마다 찾는다. 입력에 쓰이는 모든 숫자가 각각 정확히 하나일 때만 차례로 그 요소의 가운데를 마우스로 누른다(`Input.dispatchMouseEvent`). 하나라도 없거나 둘 이상이면 아무것도 누르지 않고 `409 keypad_not_found`다(숫자가 그림인 키패드 등. 그때는 화면 직접 누르기를 쓴다). 숫자는 이 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·헤드 모델에 싣지 않는다. 결제 비밀번호를 채팅 메시지로 보내지 않는 것이 이 경로의 목적이다.
+
+**보안 입력 카드(75차, 사용자 결정 2026-12-20)** OTP·인증번호·결제 비밀번호처럼 브라우저에 직접 들어가야 하는 값을 일반 채팅이 아니라 AI가 보지 못하는 카드로 받는다. 사용자가 AI가 조작 중인 웹에 직접 들어가 입력하는 일을 없애는 것이 목적이다.
+- 도구 `hejo_secure_input`(툴셋 `hejo_secure_input`, 플러그인이 register_tool로 등록): 지정된 헤드 프로필의 세션에서만 작용하고 그 밖에서는 `{"status":"failed"}`다. 인자 `mode`(`"text"` 입력 칸에 글자 넣기 · `"keypad"` 화면 숫자 키패드 누르기), `label`(사용자에게 보일 설명, 1~80자). 호출 시 서버는 헤드 브라우저(브라우저 미리보기와 같은 CDP 경로, AI가 붙은 탭 우선)의 대상 탭과 페이지 출처를 기억하고, `text`면 그 순간 초점이 있는 글자 입력 요소(input·textarea·contenteditable)도 기억한다. 초점 입력 요소가 없거나 브라우저를 읽지 못하면 카드를 만들지 않고 바로 `failed`다. 요청을 만들면 사용자의 입력·취소·만료(300초)까지 기다렸다가 `{"status": "entered" | "cancelled" | "expired" | "failed", "length"?: int}`만 돌려준다. 값은 돌려주지 않는다. 같은 헤드 세션의 대기 요청은 한 번에 하나다(새 요청이 옛 요청을 `cancelled`로 닫는다).
+- `GET /topics/{topic_id}/secure-inputs` → `200 {items: [{id, mode, label, origin, expires}]}`(`Cache-Control: no-store`). `origin`은 기억한 페이지 출처, `expires`는 Unix 초다. 헤드 주제(그 요청을 만든 헤드 전달의 주제)에서만 대기 중인 항목이 나오고 그 밖은 빈 목록이다. 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 앱은 헤드 주제를 보는 동안 이 목록을 읽어 카드로 보인다.
+- `POST /secure-inputs/{secure_input_id}` 본문 `{"value": str}`(`text`는 제어 문자 없는 1~64자, `keypad`는 `^[0-9]{1,12}$`) → `200 {"state": "entered"}`. 서버는 같은 탭이 남아 있고 페이지 출처가 같으며 `text`면 기억한 요소가 그대로 문서에 있을 때만 그 요소에 초점을 주고 `Input.insertText`로 넣는다. `keypad`는 숫자 키패드 입력과 같은 방식으로 누른다. 조건이 맞지 않으면 아무것도 넣지 않고 `409 secure_input_stale`, 숫자 버튼을 찾지 못하면 `409 keypad_not_found`, 없는·끝난 요청은 `404 secure_input_not_found`, 형식 오류는 `400 invalid_request`다. 성공·실패 모두 요청을 닫고 도구에 상태를 돌려준다(stale·keypad_not_found는 `failed`).
+- `POST /secure-inputs/{secure_input_id}/cancel` → `200 {"state": "cancelled"}`. 없는·끝난 요청은 `404 secure_input_not_found`.
+- 값은 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·SSE·헤드 모델·대화 기록에 싣지 않는다. 요청 목록도 메모리에만 있고 서버를 다시 시작하면 사라진다(도구는 `failed`).
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -1327,6 +1337,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
 | `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
 | `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
+| `secure_input_not_found` | 404 | 없거나 이미 끝난 보안 입력 요청 | 없음(목록 새로 읽기) |
+| `secure_input_stale` | 409 | 보안 입력 요청 뒤 탭·페이지 출처·입력 요소가 바뀜(아무것도 넣지 않음) | 충돌(AI가 다시 요청) |
 | `keypad_not_found` | 409 | 미리보기 페이지에서 입력할 숫자 버튼을 숫자마다 정확히 하나씩 찾지 못함(아무것도 누르지 않음) | 화면 직접 누르기로 입력 |
 | `preview_stale` | 409 | 미리보기 누르기의 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀜 | 충돌(미리보기 새로 읽기) |
 | `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
@@ -1551,6 +1563,13 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/browser-preview-click-stale.json` | http | false | 지난 화면 누르기 거부(409) |
 | `plugin/browser-preview-keypad.json` | http | false | 미리보기 숫자 키패드 입력 |
 | `plugin/browser-preview-keypad-not-found.json` | http | false | 숫자 버튼을 찾지 못함(409) |
+| `plugin/secure-inputs-list.json` | http | false | 보안 입력 요청 목록 |
+| `plugin/secure-input-submit.json` | http | false | 보안 입력 값 넣기 |
+| `plugin/secure-input-stale.json` | http | false | 바뀐 페이지라 넣지 않음(409) |
+| `plugin/secure-input-not-found.json` | http | false | 없는 보안 입력 요청(404) |
+| `plugin/secure-input-cancel.json` | http | false | 보안 입력 취소 |
+| `plugin/secure-inputs-list-invalid.json` | http | false | 보안 입력 목록 쿼리 거부 |
+| `plugin/secure-input-cancel-not-found.json` | http | false | 없는 보안 입력 취소(404) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |
