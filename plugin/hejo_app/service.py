@@ -1244,7 +1244,9 @@ class Service:
             else:
                 await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
         except errors.ApiError:
-            if payment:
+            if payment or (row["kind"] == "approval" and self.store.scalar(
+                "SELECT payload FROM pending WHERE id = ?", (pending_id,)
+            ) != row["payload"]):
                 # 이미 전달된 거절을 다시 열지 않는다.
                 raise
             # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.

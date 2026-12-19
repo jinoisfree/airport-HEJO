@@ -317,6 +317,8 @@ class Engine:
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
         self._streams[d["id"]] = st
         stream = self.runner.run_turn(request)
+        # 한 제출의 재생 이벤트에만 적용한다. 다른 직원·턴의 같은 prompt_id는 독립적이다.
+        approvals: dict[str, tuple[str, bool]] = {}
         try:
             async for ev in stream:
                 kind = ev.get("type")
@@ -343,7 +345,7 @@ class Engine:
                             continue
                     self._emit_delta(d, st, text)
                 elif kind == "approval":
-                    await self._on_approval(d, ref, ev)
+                    await self._on_approval(d, ref, ev, approvals)
                 elif kind == "question":
                     self._on_question(d, ev)
                 elif kind == "request_cancelled":
@@ -520,7 +522,8 @@ class Engine:
         self._acts.pop(d["id"], None)
 
     # -- 허락·질문 ----------------------------------------------------------------------------------------------
-    async def _on_approval(self, d: Any, ref: SessionRef, ev: dict[str, Any]) -> None:
+    async def _on_approval(self, d: Any, ref: SessionRef, ev: dict[str, Any],
+                           approvals: dict[str, tuple[str, bool]]) -> None:
         topic_id, profile = d["topic_id"], d["recipient_profile"]
         key = ev.get("pattern_key") or ev.get("tool_name")
         payload = {
@@ -530,17 +533,38 @@ class Engine:
         # 한 번만 허락하게 한 요청(선택지에 `session` 없음)은 기록된 주제 허용이 있어도 사람에게 묻는다(REQ-HV15-09 AC-03).
         from .head.vault_payment import requires_payment_confirmation
 
-        if requires_payment_confirmation(ev):
+        request_id = ev.get("request_id")
+        if not isinstance(request_id, str) or not request_id.strip():
+            raise HermesError("허락 요청을 식별할 수 없습니다.")
+        previous = approvals.get(request_id)
+        payment = requires_payment_confirmation(ev)
+        if previous and (previous[1] or not payment):
+            # 결제 단서가 사라지거나 이미 거절한 요청이 재생돼도 일반 허락으로 되돌리지 않는다.
+            return
+        if payment:
             # 결제 표시 문자열은 제한에만 사용한다. 카드 별칭, 거래 원문은 대화·이벤트에 복제하지 않는다.
             payload = {"tool_name": "browser_vault", "pattern_key": "vault-payment",
                        "command": "", "description": "결제 정보 사용 요청 · 거래 검증 필요",
                        "offers": ["once", "deny"]}
             granted = False
+            if previous:
+                # 뒤늦게 확인된 제한은 기존 대기 행에 적용한다. 결정된 행은 다시 열지 않는다.
+                pending_id = previous[0]
+                approvals[request_id] = (pending_id, True)
+                # 응답 전송 중이라도 실패 복구에서 일반 허락을 되살리지 않도록 제한을 남긴다.
+                self.store.run(
+                    "UPDATE pending SET payload = ? WHERE id = ?",
+                    (json.dumps(payload), pending_id),
+                )
+                if self.store.scalar("SELECT state FROM pending WHERE id = ?", (pending_id,)) == "pending":
+                    self.bus.emit("approval.requested", {"pending": self.views.pending_by_id(pending_id)})
+                return
         else:
             granted = bool(key) and topic_grant_offered(payload) and self.store.one(
                 "SELECT 1 FROM topic_grants WHERE topic_id = ? AND pattern_key = ?", (topic_id, key)
             ) is not None
         pending_id = new_id("pending")
+        approvals[request_id] = (pending_id, payment)
         now = self.store.now_ts()
         if granted:
             # 같은 주제에서 같은 종류를 이미 `allow_always_topic`으로 허락함 → 묻지 않고 자동 응답(한 주제 안의 다른 직원에게도 적용).

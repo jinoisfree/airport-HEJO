@@ -58,15 +58,52 @@ def test_v2_shared_vector():
             signing_data_v2(item | change, "approve")
 
 
-def test_payment_signing_requires_origin_and_positive_minor_units():
-    import pytest
-    from hejo_app.vault_types import signing_data_v2
-
-    item = dict(server="s", device="d", session="session", head="head", profile="staff", requester="r",
+def _payment():
+    return dict(server="s", device="d", session="session", head="head", profile="staff", requester="r",
                 topicRef="t", deliveryRef="delivery", generation=1, sourceRef="source", action="payment.use",
                 manager="local", id="id", nonce="n", expires=1, origin="https://example.com:8443",
                 instrumentRef="card", last4="1234", operation="execute", targetDigest="a" * 64,
                 pendingRef="pending", payee="merchant", product="item", currency="KRW", amountMinor="49000")
+
+
+def test_payment_signature_binds_original_request_and_transaction(hermes_home):
+    import base64
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from hejo_app.vault_devices import VaultDevices
+    from hejo_app.vault_types import signing_data_v2
+    from test_vault_devices import _key
+
+    devices = VaultDevices(hermes_home / "hejo_app")
+    key, public, device = _key()
+    devices.register(public, device)
+    item = dict(_payment(), server=devices.server_id, device=device)
+    fill = dict(item, operation="fill", pendingRef="", payee="", product="", currency="", amountMinor="")
+
+    def sign(request):
+        der = key.sign(signing_data_v2(request, "approve"), ec.ECDSA(hashes.SHA256()))
+        return base64.b64encode(der).decode()
+
+    signature = sign(item)
+    assert devices.verify(device, signing_data_v2(item, "approve"), signature)
+    assert not devices.verify(device, signing_data_v2(item, "deny"), signature)
+    changes = dict(session="other", head="chief", profile="other", requester="other", topicRef="t2",
+                   deliveryRef="d2", generation=2, sourceRef="s2", manager="bitwarden", id="id2",
+                   nonce="n2", expires=2, origin="https://example.com", instrumentRef="card2",
+                   last4="5678", targetDigest="b" * 64, pendingRef="pending2", payee="other",
+                   product="other", currency="USD", amountMinor="49001")
+    for field, value in changes.items():
+        changed = signing_data_v2(item | {field: value}, "approve")
+        assert not devices.verify(device, changed, signature), field
+    assert not devices.verify(device, signing_data_v2(fill, "approve"), signature)
+    assert not devices.verify(device, signing_data_v2(item, "approve"), sign(fill))
+
+
+def test_payment_signing_requires_origin_and_positive_minor_units():
+    import pytest
+    from hejo_app.vault_types import signing_data_v2
+
+    item = _payment()
     assert signing_data_v2(item, "approve")
     for amount in ("0", "-1", "1.0", "１", "1e2", " 1", "01", 1):
         with pytest.raises(ValueError):

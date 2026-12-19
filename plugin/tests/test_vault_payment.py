@@ -9,6 +9,57 @@ from hejo_app.runner import HermesError
 from stage6_util import ok_message
 
 
+@pytest.mark.parametrize("ordinary_first", [False, True])
+@async_test
+async def test_replayed_payment_stays_restricted_per_delivery(hermes_home, monkeypatch, ordinary_first):
+    import asyncio
+
+    fake = FakeHermes.with_team()
+    fake.add_profile("atlas", "Atlas", "developer")
+    run_turn = fake.run_turn
+    ready = asyncio.Event()
+
+    async def replay(request):
+        async for event in run_turn(request):
+            if event["type"] == "approval":
+                if ordinary_first:
+                    yield dict(event, tool_name="terminal", pattern_key="new", command="ordinary")
+                    yield dict(event, tool_name="terminal", pattern_key="new", command="ordinary")
+                yield event
+                yield dict(event, command="Fill payment card SAMPLE_CHANGED", amountMinor="50000")
+                yield dict(event, tool_name="terminal", pattern_key="shared", command="ordinary")
+                ready.set()
+            else:
+                if event["type"] == "completed":
+                    yield {"type": "approval", "request_id": "card", "surface": "vault-payment"}
+                yield event
+
+    monkeypatch.setattr(fake, "run_turn", replay)
+    async with make_env(hermes_home, fake=fake) as env:
+        store = env.runtime.store
+        for profile in ("atlas", "mira"):
+            ready.clear()
+            _, tid = await new_topic(env, members=(profile,), lead=profile)
+            store.run("INSERT INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
+                      (tid, "shared", store.now_ts()))
+            fake.script(profile, Approval(request_id="card", tool_name="browser_vault",
+                                          description="sample", command="Fill payment card"), Complete())
+            await ok_message(env, tid, text="test", to=[profile])
+            await asyncio.wait_for(ready.wait(), 3)
+            assert not [c for c in fake.calls_of("respond_approval") if c["profile"] == profile]
+            (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+            path = f"/pending/{item['id']}/respond"
+            assert (await env.post(path, {"choice": "allow_once"})).status_code == 400
+            replies = await asyncio.gather(*(env.post(path, {"choice": "deny"}) for _ in range(2)))
+            assert sorted(r.status_code for r in replies) == [200, 409]
+            await env.idle()
+            assert store.scalar("SELECT COUNT(*) FROM pending WHERE topic_id=?", (tid,)) == 1
+            (call,) = [c for c in fake.calls_of("respond_approval") if c["profile"] == profile]
+            assert (call["request_id"], call["choice"]) == ("card", "deny")
+            assert call["session"] == fake.calls_of("run_turn")[-1]["session"]
+        assert not store.scalar("SELECT COUNT(*) FROM events WHERE data LIKE '%SAMPLE_CHANGED%'")
+
+
 @pytest.mark.parametrize("payload", [
     {"surface": "vault-payment"},
     {"command": "Fill payment card on https://example.com"},
@@ -67,6 +118,45 @@ async def test_payment_refuses_unsigned_choices_and_still_accepts_deny(hermes_ho
         await env.idle()
         repeat = await env.post(path, {"choice": "allow_once"})
         assert repeat.status_code == 409 and repeat.json()["error"]["code"] == "already_resolved"
+        assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
+
+
+@async_test
+async def test_late_payment_hint_during_failed_deny_prevents_reopening(hermes_home, monkeypatch):
+    import asyncio
+    from threading import Event
+
+    fake = FakeHermes.with_team()
+    run_turn, deliver = fake.run_turn, fake.respond_approval
+    sending, restricted = Event(), Event()
+
+    async def replay(request):
+        async for event in run_turn(request):
+            yield event
+            if event["type"] == "approval":
+                assert await asyncio.to_thread(sending.wait, 3)
+                yield dict(event, surface="vault-payment")
+                restricted.set()
+
+    def lose_response(*args):
+        sending.set()
+        assert restricted.wait(5)
+        deliver(*args)
+        raise HermesError("응답 손실")
+
+    monkeypatch.setattr(fake, "run_turn", replay)
+    monkeypatch.setattr(fake, "respond_approval", lose_response)
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        fake.script("mira", Approval(), Complete())
+        await ok_message(env, tid, text="test", to=["mira"])
+        await wait_for(lambda: env.runtime.store.scalar("SELECT COUNT(*) FROM pending") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        path = f"/pending/{item['id']}/respond"
+        assert (await env.post(path, {"choice": "deny"})).status_code == 502
+        assert (await env.post(path, {"choice": "allow_once"})).status_code == 409
+        await env.idle()
+        assert env.runtime.store.scalar("SELECT COUNT(*) FROM pending") == 1
         assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
 
 
