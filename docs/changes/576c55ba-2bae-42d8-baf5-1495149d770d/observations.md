@@ -851,3 +851,38 @@ Hermes v1.0.6 `tools/toolsets.py`의 `_enabled_plugin_toolsets`는 저장된 도
 **시험 도구**
 
 `check-compat.sh`에 진단 전용 옵션 `--vault-payment-head-diag`와 `--vault-payment-head-fix`를 추가했다. 둘 다 임시 설치 사본만 바꾼다.
+
+## 03·04 금고 단순화: Hermes 카드 입력 허용과 CDP 브라우저 미리보기 (70·71차, 작업 6a66e35b)
+
+**경위**
+
+70차 계획(직원 설정·일반 사이트 결제·중개 브라우저·관리자 연결·백업, 7갈래)은 사용자 지시로 중지했다. Ego에 종속되고 너무 복잡하다는 이유다. 중지한 갈래의 미커밋 변경은 버렸다. 계약 `dc6a8aa`와 69차 C1(`0175ba3`)은 `b7921ab`에서 되돌렸다.
+
+**새 구조 (계획: 6a66e35b 작업 폴더의 plan-71.md)**
+
+- 직원별 금고 권한은 Hermes 툴셋 `browser_vault` 켬/끔이다.
+- 로그인과 카드 입력은 Hermes `browser_vault`가 한다. HEJO는 브라우저를 직접 조작하지 않는다.
+- 카드 입력 전 Hermes 확인(`surface` vault-payment, 문구 `Fill payment card '<label>' on <origin>`)을 엔진이 결제 대기 행으로 받는다. 그 순간 직원 브라우저를 CDP로 찍어 헤드 대화창의 `vault.consent` 카드로 올린다. 서명 필드는 origin, label, screenDigest다. 기기 서명 결정은 Hermes에 once/deny로 한 번 돌려준다.
+- 헤드 채팅의 작은 브라우저 화면은 헤드뿐 아니라 보고되지 않은 위임의 직원 전달도 보인다. 화면 원본은 프로필 설정 `browser.cdp_url`(루프백 CDP)이다.
+
+**제거**
+
+`vault_order.py`, `vault_ego.py`, `vault_fill.py`, 직원 요청 도구의 payment.use 인자, Ego 결제 시험 도구(`scripts/vault/ego`), `compat_vault_payment.py`와 check-compat 결제 옵션, Ego 전용 캡처(`browser_capture.py`·`browser_bridge.js`)를 제거했다. 헤드 프롬프트의 Ego 작업 공간 지시도 Hermes 브라우저 도구 안내로 바꿨다.
+
+**Ego CDP 확인 (사용자 승인, 1회)**
+
+설치된 Ego Lite 0.6.5.32를 빈 임시 프로필, `--remote-debugging-port=0`, `--remote-debugging-address=127.0.0.1`로 따로 실행했다. `/json/version`이 Chrome/158, 프로토콜 1.3으로 응답했다. `Page.captureScreenshot`으로 JPEG 8284바이트를 받았다. 창을 종료하고 임시 폴더를 지웠다. 운영 프로필과 이미 실행 중인 Ego는 건드리지 않았다. `ego-browser` CLI에는 표준 CDP 주소 옵션이 없다.
+
+**판정**
+
+- 제품 구현: 완료. 서버(consent 카드, CDP 캡처, 미리보기 확장)와 앱(허용 카드, Touch ID 사유, 직원 화면 표시)이다.
+- 격리 시험: 통과. 가짜 CDP 서버와 가짜 Hermes 응답을 썼다.
+- 임시 서버 종단: 미실행. Hermes `browser_vault`가 CDP 브라우저에 카드를 실제로 입력하려면 CDP 브라우저 실행이 필요하다. 추가 Ego 실행은 별도 승인 대상이다.
+- 실기기 확인: 미실행. 실제 Touch ID, 실결제, 운영 설치가 남아 있다.
+
+**미확인 사항**
+
+- 기본 Ego 프로필에서 원격 디버깅이 허용되는지는 확인하지 않았다. 직원별 전용 프로필 폴더를 권장한다.
+- Hermes의 실행 중 `/browser connect` 주소는 미리보기에 반영되지 않는다. 프로필 설정 다음에 `BROWSER_CDP_URL`을 읽는다.
+- 다시 시도한 직원 전달은 위임 기록이 원래 전달을 가리키므로 미리보기에 보이지 않는다.
+- 헤드 카드가 만료되면 HEJO는 Hermes에 deny를 보내지 않는다. 직원 화면 거절이나 Hermes 제한 시간으로 닫힌다.

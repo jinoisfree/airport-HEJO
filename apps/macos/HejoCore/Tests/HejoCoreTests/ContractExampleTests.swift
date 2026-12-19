@@ -1321,7 +1321,8 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 @Suite("공용 예시 재생(계약 4·5·6·12절)", .serialized)
 struct ContractExampleTests {
     private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
-                              "vault-pending.json", "vault-staff.json", "vault-v2-signing.json"]
+                              "vault-pending.json", "vault-staff.json", "vault-v2-signing.json",
+                              "vault-consent.json"]
 
     @Test("금고 출처 조회와 티켓 누락 거절")
     func vaultExamples() async throws {
@@ -1337,6 +1338,13 @@ struct ContractExampleTests {
             }
             let client = PluginClient(credential: example.credential, transport: server.transport)
             if example.isSuccess {
+                if name == "vault-consent.json" {
+                    let page = try await client.vaultPendingV2(head: "atlas", device: String(repeating: "a", count: 64))
+                    #expect(page.registered && page.items.map { $0.action } == ["vault.consent"])
+                    #expect(page.items.first?.consentScreen == VaultConsentScreen.none)
+                    #expect(server.requests.last?.bodyJSON == example.body)
+                    continue
+                }
                 if name == "vault-v2-signing.json" {
                     let page = try await client.vaultPendingV2(head: "atlas", device: String(repeating: "a", count: 64))
                     #expect(page.registered && page.items.map { $0.action } == ["vault.unlock"])
@@ -1419,10 +1427,10 @@ struct ContractExampleTests {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 315)
+        #expect(onDisk.count == 316)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
         #expect(pluginCases.count == 295)
-        #expect(vaultCases.count == 6)
+        #expect(vaultCases.count == 7)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

@@ -32,7 +32,8 @@ _V2_FIELDS = {
     "password.fill": "origin itemRef targetDigest fieldKind",
     "payment.use": "origin instrumentRef last4 operation targetDigest pendingRef payee product currency amountMinor",
     "manager.auth": "accountRef scope",
-    "identity.verify": "challengeRef purpose"
+    "identity.verify": "challengeRef purpose",
+    "vault.consent": "origin label screenDigest"
 }
 _V2_COMMON = "server device session head profile requester topicRef deliveryRef generation sourceRef action manager id"
 
@@ -63,6 +64,12 @@ def signing_data_v2(item: dict, decision: str) -> bytes:
     if action == "vault.unlock" and (item["manager"] == "local" or item["scope"] != "profile" or item["leaseSeconds"] != 0):
         raise ValueError
     if "origin" in keys and not _https_origin(item["origin"]):
+        raise ValueError
+    if action == "vault.consent" and item["manager"] != "local":
+        # 카드 입력 허용은 Hermes 확인 한 건이며 외부 관리자 동작이 아니다.
+        raise ValueError
+    if action == "vault.consent" and (not isinstance(item["screenDigest"], str)
+                                      or not re.fullmatch("none|[0-9a-f]{64}", item["screenDigest"])):
         raise ValueError
     if action == "payment.use":
         if item["operation"] not in ("fill", "execute"):

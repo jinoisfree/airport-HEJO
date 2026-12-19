@@ -1244,11 +1244,13 @@ class Service:
         self.engine.emit_resolved(pending_id)
         self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])
         self.announcer.topic(row["topic_id"])
-        if row["kind"] == "approval" and isinstance(payload.get("hejo_vault"), dict):
-            # HEJO가 만든 결제 결정 행이다. Hermes 프롬프트가 없으므로 거절만 기록하고 전달하지 않는다.
+        if payment:
+            # 직원 화면에서 카드 입력 확인을 거절했다. 헤드 대화창의 같은 카드를 내린다.
             requests = getattr(self, "vault_requests", None)
             if requests is not None:
                 requests.staff_denied(pending_id)
+        if row["kind"] == "approval" and isinstance(payload.get("hejo_vault"), dict):
+            # 이전 판이 만든 HEJO 결제 결정 행이다. Hermes 프롬프트가 없으므로 거절만 기록하고 전달하지 않는다.
             return {"id": pending_id, "kind": row["kind"], "state": "resolved", **resolution,
                     "resolved_by": "user", "resolved_at": now}
         try:

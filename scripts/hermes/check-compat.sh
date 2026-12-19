@@ -5,7 +5,6 @@
 #   --vault 는 공식 복제본의 격리 금고 시험만 실행한다. --hermes-src, --static-only, --log-dir와 함께 쓸 수 없다.
 #   --vault-rpc-only 는 제품 지원 추가 전에 같은 격리 조건으로 Gateway만 검증한다.
 #   --agent-tools 는 공식 복제본에서 직원 위임·코드 실행·훅을 추가 검사한다.
-#   --vault-payment 는 설치본 Ego Lite(임시 프로필)·루프백 가상 결제 페이지로 헤드 결제 승인 종단만 검사한다.
 #   (--log-dir: 끝날 때 게이트웨이·모델 등 진단 기록의 요약을 남긴다. 저장소 밖 폴더를 준다)
 #
 # 1. 후보 받기: 태그를 임시 폴더에 얕게 복제한다(--hermes-src면 그 폴더를 읽기만 한다).
@@ -25,23 +24,17 @@ REPO_URL="https://github.com/NousResearch/hermes-agent.git"
 REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
 AGENT_TOOLS=0
-VAULT_PAYMENT=0
-PAY_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
     --vault) VAULT=1; shift ;;
     --vault-rpc-only) VAULT=1; VAULT_ARGS=(--rpc-only); shift ;;
     --agent-tools) AGENT_TOOLS=1; shift ;;
-    --vault-payment) VAULT_PAYMENT=1; shift ;;
-    # 진단 전용: 임시 설치 사본에 헤드 도구 거절 조건 표식(-diag) 또는 표식과 수정안(-fix)을 넣는다.
-    --vault-payment-head-diag) VAULT_PAYMENT=1; PAY_ARGS=(--head-diag); shift ;;
-    --vault-payment-head-fix) VAULT_PAYMENT=1; PAY_ARGS=(--head-fix); shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
     --log-dir) LOGDIR="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
   esac
 done
@@ -51,18 +44,11 @@ if [ "$AGENT_TOOLS" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "
   echo "--agent-tools requires an isolated run with --hermes-ref" >&2
   exit 2
 fi
-if [ "$VAULT_PAYMENT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ] || [ "$VAULT" = 1 ] ||
-                                 [ "$AGENT_TOOLS" = 1 ]; }; then
-  echo "--vault-payment requires a fresh clone and isolated runtime without raw log export" >&2
-  exit 2
-fi
 if [ "$VAULT" = 1 ] && { [ -n "$SRC" ] || [ "$STATIC_ONLY" = 1 ] || [ -n "$LOGDIR" ]; }; then
   echo "--vault requires a fresh clone and isolated runtime without raw log export" >&2
   exit 2
 fi
 T="$(mktemp -d /tmp/hcc.XXXXXX)" || exit 1
-# 결제 종단 시험의 직원 도구 설치기는 심볼릭 링크를 거친 프로필 홈을 거절한다(/tmp → /private/tmp). 실제 경로로 쓴다.
-if [ "$VAULT_PAYMENT" = 1 ]; then T="$(cd "$T" && pwd -P)" || exit 1; fi
 PIDS=()
 cleanup() {
   for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
@@ -147,7 +133,7 @@ if ! (cd "$SRC" && env HOME="$H" HERMES_HOME="$HH" "$PY314" -m pm.build_env --so
   note "FAIL 실제 시험 준비: 후보 가상 환경 설치 실패"; finish 1
 fi
 VPY="$T/venv/bin/python"   # 시험 도우미(씨앗·연속성)를 돌리는 후보 Hermes 파이썬
-if [ "$VAULT" = 1 ] || [ "$VAULT_PAYMENT" = 1 ]; then
+if [ "$VAULT" = 1 ]; then
   HOME="$H" HERMES_HOME="$HH" uv pip install --python "$VPY" 'websockets>=14,<17' 'PyYAML>=6,<7' >>"$T/build.log" 2>&1 ||
     { note "FAIL Vault 검사 도구 설치"; finish 1; }
 elif [ "$AGENT_TOOLS" = 1 ]; then
@@ -228,26 +214,7 @@ ENVV=(env -i PATH=/usr/bin:/bin HOME="$H" HERMES_HOME="$HH" HERMES_GATEWAY_LOCK_
       HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost
       http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 no_proxy=127.0.0.1,localhost)
 
-if [ "$VAULT_PAYMENT" = 1 ]; then
-  # 결제 종단 시험은 Ego Lite 자식·가상 제공자·웹앱을 직접 띄우고 정리한다(설치본 앱 실행 파일은 표준 위치만 쓴다).
-  NODE="$(command -v node || true)"
-  [ -n "$NODE" ] || { note "FAIL Vault payment 준비: node 없음(루프백 가상 결제 제공자 필요)"; finish 1; }
-  PAY_RC=0
-  run_check "Vault payment" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_payment.py" \
-    "$SRC" "$HERMES_BIN" "$GP" "$T/pw" "$NODE" ${PAY_ARGS[@]+"${PAY_ARGS[@]}"} || PAY_RC=1
-  grep -E '^PASS ' "$T/items" || true
-  grep -E '^INFO ' "$T/items" | tee -a "$OUT" || true
-  finish "$PAY_RC"
-fi
-
 if [ "$VAULT" = 1 ]; then
-  # 외부 탭 입력 경로가 추가되거나 내부 요청 형식이 바뀌면 자동 채택하지 않는다.
-  if ! "${ENVV[@]}" "$VPY" -I "$ROOT/scripts/vault/ego/live/check_preview.py" \
-      < "$SRC/apps/shared/src/gateway-contract.openrpc.json" >/dev/null 2>&1; then
-    note "FAIL Vault preview: 공개 미리보기 계약 재검토 필요"
-    finish 1
-  fi
-  note "PASS Vault preview: 내장 탭 전용 계약 확인, Ego Lite 비밀 전송 차단"
   run_check "Vault auth" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_auth.py" "$SRC" || finish 1
   run_check "Vault recovery" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_recovery.py" "$SRC" || finish 1
   grep '^PASS ' "$T/items"

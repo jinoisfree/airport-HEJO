@@ -92,11 +92,15 @@ actor VaultDeviceSigner: VaultSigner, VaultRegistrationSigner {
         return signature.derRepresentation.base64EncodedString()
     }
 
-    /// 승인 서명은 잠금 해제와 표시 가능한 결제 실행에만 만든다. 입력(fill) 요청은 이 기기에서 승인하지 않는다.
+    /// 승인 서명은 잠금 해제, 카드 입력 허용, 표시 가능한 결제 실행에만 만든다. 입력(fill) 요청은 이 기기에서 승인하지 않는다.
     static func approvable(_ challenge: VaultChallengeV2) -> Bool {
-        challenge.action == "vault.unlock"
+        challenge.action == "vault.unlock" || challenge.action == "vault.consent"
             || (challenge.action == "payment.use" && challenge["operation"] == "execute"
                 && challenge.paymentSummary != nil)
+    }
+
+    static func consentReason(origin: String, label: String) -> String {
+        "\(origin)에 '\(label)' 카드 입력 허용"
     }
 
     func signV2(_ challenge: VaultChallengeV2, decision: String) async throws -> String {
@@ -109,7 +113,12 @@ actor VaultDeviceSigner: VaultSigner, VaultRegistrationSigner {
             throw VaultSigningError.invalidChallenge
         }
         let reason: String
-        if decision == "approve", challenge.action == "payment.use", let summary = challenge.paymentSummary {
+        if let target = challenge.consentTarget {
+            // 인증 창에 사이트와 카드 이름만 보인다. 카드 번호 등 비밀은 이 요청에 없다.
+            reason = decision == "approve"
+                ? Self.consentReason(origin: target.origin, label: target.label)
+                : "\(target.origin)에 '\(target.label)' 카드 입력 거절"
+        } else if decision == "approve", challenge.action == "payment.use", let summary = challenge.paymentSummary {
             // 인증 창에 사용자가 승인하는 거래 조건을 그대로 보인다.
             reason = "HEJO · " + challenge.profile + " · 결제 승인\n" + summary
         } else {

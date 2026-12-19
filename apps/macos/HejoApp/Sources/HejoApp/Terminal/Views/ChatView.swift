@@ -399,10 +399,13 @@ struct MessageRow: View {
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if message.state == .streaming, !profile.isEmpty, profile == model.head?.profile,
+                    if message.state == .streaming || BrowserPreview.delegationOpen(message, in: model.messages.items),
+                       !profile.isEmpty, profile == model.head?.profile,
                        message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
                        let client = model.pluginClient {
-                        BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID)
+                        // 헤드 답이 끝나도 넘긴 위임이 보고되기 전이면 그 직원의 브라우저를 보인다.
+                        BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
+                                           displayName: { StaffNames.displayName(of: $0, model: model) })
                             .id(deliveryID)
                     }
                     if message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
@@ -793,5 +796,15 @@ struct RouteRibbon: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.accent.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(caption)
+    }
+}
+
+extension BrowserPreview {
+    /// 이 헤드 답에서 넘긴 위임 중 아직 보고가 오지 않은 것이 있으면 참이다.
+    static func delegationOpen(_ message: Message, in items: [Message]) -> Bool {
+        let sent = (message.delegations ?? []).filter { $0.role == "sent" }.map(\.id)
+        guard !sent.isEmpty else { return false }
+        let reported = Set(items.flatMap { ($0.delegations ?? []).filter { $0.role == "report" }.map(\.id) })
+        return sent.contains { !reported.contains($0) }
     }
 }

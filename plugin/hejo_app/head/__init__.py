@@ -102,14 +102,10 @@ class Head:
             note = self._store_uploads(message)
             if note:
                 parts.append(note)
-            turn = self.mem.answering_turn(topic_session_id)
-            if turn is not None:
-                space = self.browser_preview.register(turn.delivery_id)
+            if self.mem.answering_turn(topic_session_id) is not None:
                 parts.append(
-                    "웹 브라우저가 필요한 경우 기본으로 EGO Lite(ego-browser skill)를 사용하세요. "
-                    f"이번 작업 전용 createTaskSpace({space!r})의 p1 탭만 사용하세요. "
-                    "같은 작업의 다음 라운드에는 useTaskSpace로 이어가세요. 다른 작업 공간은 열지 마세요. "
-                    "이 탭은 HEJO 채팅에 표시됩니다. 로그인이나 민감한 입력 전에는 사용자에게 제어를 넘기세요."
+                    "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 현재 탭은 HEJO 채팅에 표시됩니다. "
+                    "저장된 로그인·카드는 browser_vault로만 입력하고, 카드 입력은 사용자가 헤드 대화창에서 허용해야 진행됩니다."
                 )
         if brief:
             rendered = self.connector.delivery_brief(brief)

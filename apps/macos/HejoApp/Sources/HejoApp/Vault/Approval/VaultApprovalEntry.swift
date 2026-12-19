@@ -69,10 +69,23 @@ struct VaultApprovalEntry: View {
                     .frame(width: 500)
                 }
             }
-            if !state.items.isEmpty, !showingLimits {
+            // 카드 입력 허용은 헤드 채팅에 바로 카드로 띄운다. 다른 금고 요청은 아래 줄에서 패널로 연다.
+            if !showingLimits, let model, let client = model.pluginClient, let head = model.head?.profile {
+                ForEach(state.items.filter { $0.consent != nil }) { item in
+                    VaultConsentCard(item: item, client: client, head: head, state: state,
+                                     displayName: { StaffNames.displayName(of: $0, model: model) })
+                        .id(item.id)
+                }
+                if let result = state.consentOutcome {
+                    Label("카드 입력 허용 · \(StaffNames.displayName(of: result.profile, model: model)) · \(result.text)",
+                          systemImage: "creditcard")
+                        .accessibilityIdentifier("chat.vault.consent.result")
+                }
+            }
+            if state.items.contains(where: { $0.consent == nil }), !showingLimits {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let now = Int(context.date.timeIntervalSince1970)
-                    if let item = state.items.first(where: { $0.expires > now }) {
+                    if let item = state.items.first(where: { $0.expires > now && $0.consent == nil }) {
                         HStack {
                             Label("\(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) \(item.title) 요청",
                                   systemImage: "lock.shield").bold()
@@ -122,7 +135,13 @@ private struct VaultApprovalPanel: View {
                     if let selection = state.selection {
                         card(selection.item, decision: selection.decision)
                     } else {
-                        ForEach(state.items) { item in card(item, decision: nil) }
+                        ForEach(state.items) { item in
+                            if item.consent != nil {
+                                VaultConsentCard(item: item, client: client, head: head, state: state).id(item.id)
+                            } else {
+                                card(item, decision: nil)
+                            }
+                        }
                     }
                 }
                 Text("직원 금고 직접 관리").font(.headline)
@@ -207,7 +226,7 @@ private struct VaultApprovalPanel: View {
                     }
                 }
                 Divider()
-                Text("잠금, 잠금 해제, 주문 조건이 모두 표시된 결제 실행을 승인할 수 있습니다. 카드 입력과 로그인 입력 요청은 거절만 할 수 있습니다. 채팅 답변은 승인으로 처리되지 않습니다.")
+                Text("잠금, 잠금 해제, 카드 입력 허용을 승인할 수 있습니다. 로그인 입력 요청은 거절만 할 수 있습니다. 채팅 답변은 승인으로 처리되지 않습니다.")
                 Text("Hermes 브라우저 도구는 별도 확인 없이 로그인 목록을 조회하고 입력할 수 있습니다. 잠금을 풀면 같은 프로필의 다른 세션도 금고를 사용할 수 있습니다.")
             }
             .disabled(state.busy)

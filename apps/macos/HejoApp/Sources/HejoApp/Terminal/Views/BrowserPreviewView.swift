@@ -5,6 +5,8 @@ import SwiftUI
 @MainActor @Observable
 final class BrowserPreview {
     private(set) var frame: CGImage?
+    /// 지금 보이는 화면의 주인 프로필(헤드 또는 위임받은 직원). 서버가 알려 주지 않으면 nil.
+    private(set) var profile: String?
     private(set) var collapsed = false
     @ObservationIgnored private var generation = 0
     var paused = false
@@ -17,21 +19,39 @@ final class BrowserPreview {
     func clear() {
         generation += 1
         frame = nil
+        profile = nil
         paused = false
     }
 
     func refresh(_ fetch: () async throws -> Data?) async {
+        await refreshFrame { try await fetch().map { BrowserPreviewFrame(jpeg: $0) } }
+    }
+
+    func refreshFrame(_ fetch: () async throws -> BrowserPreviewFrame?) async {
         guard !collapsed, !Task.isCancelled else { return }
         let started = generation
         // 통신 실패도 화면 없음과 같이 처리한다. 마지막 성공 화면을 대신 보여 주지 않는다.
-        let data = try? await fetch()
+        let result = try? await fetch()
         guard started == generation, !Task.isCancelled else { return }
         // 일시정지 중에도 전용 탭 종료나 권한 상실을 반영한다.
-        guard let data, let image = Self.decode(data) else {
+        guard let result, let image = Self.decode(result.jpeg) else {
             clear()
             return
         }
-        if !paused { frame = image }
+        // 화면 주인이 바뀌면(헤드 → 직원) 일시정지한 이전 주인의 화면을 계속 보이지 않는다.
+        if paused, result.profile != profile {
+            paused = false
+        }
+        if !paused {
+            frame = image
+            profile = result.profile
+        }
+    }
+
+    /// 작은 화면 위 제목. 주인을 모르면 일반 제목을 쓴다.
+    static func title(profile: String?, name: @MainActor (String) -> String) -> String {
+        guard let profile else { return "브라우저" }
+        return "\(name(profile))의 브라우저"
     }
 
     private static func decode(_ data: Data) -> CGImage? {
@@ -50,6 +70,8 @@ struct BrowserPreviewView: View {
     let client: PluginClient
     let topicID: String
     let deliveryID: String
+    /// 프로필을 표시 이름으로 바꾼다. 호출하는 쪽이 넘기지 않으면 프로필 그대로 보인다.
+    var displayName: @MainActor (String) -> String = { $0 }
     @Environment(\.palette) private var palette
     @Local private var preview = BrowserPreview()
     @Local private var enlarged = false
@@ -87,8 +109,8 @@ struct BrowserPreviewView: View {
         }
         .task(id: preview.collapsed) {
             while !Task.isCancelled && !preview.collapsed {
-                await preview.refresh {
-                    try await client.browserPreview(topicID: topicID, deliveryID: deliveryID)
+                await preview.refreshFrame {
+                    try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)
                 }
                 if preview.frame == nil { enlarged = false }
                 do { try await Task.sleep(for: .milliseconds(1500)) }
@@ -109,7 +131,10 @@ struct BrowserPreviewView: View {
                     preview.toggleCollapse()
                 }
             }
-            Text("EGO Lite").font(.mono(12, .semibold))
+            Text(BrowserPreview.title(profile: preview.profile, name: displayName))
+                .font(.mono(12, .semibold))
+                .truncationMode(.tail)
+                .accessibilityIdentifier("chat.browserPreview.owner")
             Text(preview.paused ? "일시정지" : "읽기 전용").font(.caption)
             Spacer(minLength: 0)
             if !preview.collapsed {

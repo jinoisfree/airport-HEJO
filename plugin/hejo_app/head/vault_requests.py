@@ -1,6 +1,7 @@
 """관리 직원의 금고 요청을 메모리에 보관하고 기기 서명 한 건을 소비한다."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -14,11 +15,10 @@ from time import monotonic, time
 from typing import Protocol
 
 from .. import errors, vault_gateway
-from ..ids import new_id
 from ..runner import HermesUnavailable
 from ..vault_types import signing_data, signing_data_v2
-from .vault_relay import PaymentCall, UnlockCall
-from .vault_request_tool import MANAGERS, PAYMENT, UNLOCK
+from .vault_relay import UnlockCall
+from .vault_request_tool import MANAGERS, UNLOCK
 
 _TTL = 60
 _MAX_PENDING = 128
@@ -56,24 +56,45 @@ class _Request:
     unlock: UnlockCall | None
     delivery: str
     connected: _LiveConnection | None
-    payment: PaymentCall | None = None
-    # 서명할 결제 필드와 거래 키는 메모리에만 둔다. DB에는 해시만 남긴다.
-    fields: dict | None = field(default=None, compare=False, repr=False)
-    order_key: str | None = field(default=None, compare=False, repr=False)
-    pending_id: str | None = None
-    provider: object | None = field(default=None, compare=False, repr=False)
     settled: Event = field(default_factory=Event, compare=False, repr=False)
     wait_started: Event = field(default_factory=Event, compare=False, repr=False)
 
     @property
     def call(self):
-        return self.unlock or self.payment
+        return self.unlock
 
     @property
     def action(self):
-        if self.payment:
-            return PAYMENT
         return UNLOCK if self.unlock else "lock"
+
+    def live(self):
+        return time() < self.expires and monotonic() < self.deadline
+
+
+CONSENT = "vault.consent"
+# Hermes browser_vault._confirm_payment_fill의 확인 문구. 다른 형식은 헤드 카드로 올리지 않는다.
+_CONSENT_COMMAND = re.compile(r"Fill payment card '(?P<label>[^'\n]{1,200})' on (?P<origin>https://[^\s/]+)")
+_SCREEN_MAX = 512 * 1024
+
+
+@dataclass(frozen=True)
+class _Consent:
+    """Hermes 카드 입력 확인 한 건. 결정 원본은 pending 행이고 화면은 메모리에만 둔다."""
+
+    id: str
+    pending_id: str
+    head: str
+    profile: str
+    topic_id: str
+    delivery: str
+    origin: str
+    label: str
+    screen_digest: str
+    nonce: str
+    expires: int
+    deadline: float
+    registry: str
+    screen: bytes | None = field(default=None, compare=False, repr=False)
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
@@ -88,10 +109,7 @@ class VaultRequests:
         self._observed: dict[str, tuple[object, int]] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
-        # 직원 프로필의 주문 제공자를 돌려준다. 구성되지 않으면 결제 요청을 접수하지 않는다.
-        self.payment_provider: Callable[[str], object | None] | None = None
-        from .vault_order import PaymentExecutor
-        self.payments = PaymentExecutor()
+        self._consents: dict[str, _Consent] = {}
         # 같은 초의 재가입은 가입 시각과 SQLite rowid까지 재사용할 수 있다.
         # 일반·내장 공간의 모든 가입을 같은 트랜잭션에서 구별한다. 연결 종료 시
         # 대기 요청과 함께 사라지며 기존 회원은 최초 교체 전까지 빈 표식을 쓴다.
@@ -118,7 +136,7 @@ class VaultRequests:
                               "BEGIN INSERT OR REPLACE INTO vault_session VALUES (NEW.id, hex(randomblob(16))); END")
             service.store.run("CREATE TEMP TRIGGER IF NOT EXISTS vault_drop_session AFTER DELETE ON main.topic_sessions "
                               "BEGIN DELETE FROM vault_session WHERE session=OLD.id; END")
-            # 이전 프로세스의 결제 대기 행은 메모리의 서명 필드가 사라져 결정할 수 없다.
+            # 이전 판이 만든 HEJO 결제 결정 행은 더 쓰지 않는다.
             service.store.run(
                 "UPDATE pending SET state='resolved', resolution=?, resolved_by='auto', resolved_at=? "
                 "WHERE state='pending' AND kind='approval' AND json_extract(payload,'$.hejo_vault.request') IS NOT NULL",
@@ -151,22 +169,17 @@ class VaultRequests:
     def _prune(self, registry):
         for key, req in list(self._pending.items()):
             if not req.live() or req.registry != registry:
-                self._close_pending(req, "deny", "auto")
                 self._record(req, "expired", "not_started")
                 del self._pending[key]
+        for key, consent in list(self._consents.items()):
+            # 만료된 카드는 헤드에서 내린다. Hermes 확인은 직원 화면 거절이나 Hermes 제한 시간으로 닫힌다.
+            if not consent.live() or consent.registry != registry or not self._pending_open(consent.pending_id):
+                del self._consents[key]
+                if consent.registry == registry and self._pending_open(consent.pending_id):
+                    self._service.store.vault_record(consent.id, consent.profile, CONSENT, "expired", "not_started")
 
-    def _close_pending(self, req, choice, by):
-        """결제 결정 원본 행을 대기 상태에서만 한 번 닫는다. 닫았으면 True."""
-        if not req.pending_id:
-            return True
-        store = self._service.store
-        changed = store.run(
-            "UPDATE pending SET state='resolved', resolution=?, resolved_by=?, resolved_at=? "
-            "WHERE id=? AND state='pending'",
-            (json.dumps({"choice": choice}), by, store.now_ts(), req.pending_id)).rowcount == 1
-        if changed:
-            self._emit(req.pending_id, resolved=True)
-        return changed
+    def _pending_open(self, pending_id):
+        return self._service.store.one("SELECT 1 FROM pending WHERE id=? AND state='pending'", (pending_id,)) is not None
 
     def _emit(self, pending_id, *, resolved):
         try:
@@ -178,12 +191,54 @@ class VaultRequests:
             pass  # 알림 실패가 결정 원본을 바꾸지 않는다.
 
     def staff_denied(self, pending_id):
-        """직원 화면에서 같은 행을 거절한 뒤 호출된다. 메모리 요청을 거절로 마감한다."""
+        """직원 화면에서 같은 카드 입력 확인을 거절한 뒤 호출된다. 헤드 카드를 거절로 마감한다."""
         with self._lock:
-            for key, req in list(self._pending.items()):
-                if req.pending_id == pending_id:
-                    del self._pending[key]
-                    self._record(req, "denied", "not_started")
+            for key, consent in list(self._consents.items()):
+                if consent.pending_id == pending_id:
+                    del self._consents[key]
+                    self._service.store.vault_record(consent.id, consent.profile, CONSENT, "denied", "not_started")
+
+    async def consent_from_hermes(self, pending_id: str, profile: str, topic_id: str, delivery_id: str,
+                                  command: str) -> bool:
+        """Hermes 확인 문구에서 출처와 카드 이름을 읽고, 그 순간의 직원 브라우저 화면을 찍어 카드를 만든다."""
+        match = _CONSENT_COMMAND.fullmatch(command.strip()) if isinstance(command, str) else None
+        if match is None:
+            return False
+        from .browser_cdp import capture_profile
+
+        try:
+            screen = await capture_profile(profile)
+        except Exception:
+            screen = None
+        return self.create_consent(pending_id, profile, topic_id, delivery_id, match["origin"], match["label"], screen)
+
+    def create_consent(self, pending_id: str, profile: str, topic_id: str, delivery_id: str,
+                       origin: str, label: str, screen: bytes | None) -> bool:
+        """Hermes 카드 입력 확인을 헤드 카드로 올린다. 서명할 수 없는 확인은 직원 화면 거절만 남긴다."""
+        from ..vault_devices import VaultDevices
+        from ..vault_types import _https_origin
+
+        if os.getpid() != self._owner_pid or self._service.head is None:
+            return False
+        scope = self._service.head.scope
+        head = scope.head()
+        if (not head or profile == head or not scope.is_managed(profile) or not _https_origin(origin)
+                or not isinstance(label, str) or not label.strip() or not label.isprintable() or len(label) > 200):
+            return False
+        if screen is not None and (not isinstance(screen, bytes) or not 0 < len(screen) <= _SCREEN_MAX):
+            screen = None
+        digest = hashlib.sha256(screen).hexdigest() if screen else "none"
+        devices = VaultDevices(self._service.store.path.parent)
+        with self._lock:
+            registry = devices.active_revision
+            if not registry or len(self._consents) >= _MAX_PENDING or not self._pending_open(pending_id):
+                return False
+            self._prune(registry)
+            consent = _Consent(secrets.token_hex(32), pending_id, head, profile, topic_id, delivery_id,
+                               origin, label.strip(), digest, secrets.token_hex(32), int(time()) + _TTL,
+                               monotonic() + _TTL, registry, screen)
+            self._consents[consent.id] = consent
+        return True
 
     def _record(self, req, decision, state):
         result = self._service.store.vault_record(req.id, req.profile, req.action, decision, state)
@@ -223,18 +278,17 @@ class VaultRequests:
                 return None
         turn = _StaffTurn(delivery_id, scope, registry)
 
-        def accept(manager: str | UnlockCall | PaymentCall, still_connected: _LiveConnection, *,
+        def accept(manager: str | UnlockCall, still_connected: _LiveConnection, *,
                    capture=None) -> bool:
             unlock = manager if isinstance(manager, UnlockCall) else None
-            payment = manager if isinstance(manager, PaymentCall) else None
-            call = unlock or payment
+            call = unlock
             if call:
                 if call.session != stored_session_id or not 0 < call.generation < 2**53:
                     return False
                 manager = call.manager
             return callable(still_connected) and self.create(
                 profile, stored_session_id, manager, expected_identity=identity,
-                still_connected=still_connected, staff_turn=turn, unlock=unlock, payment=payment, capture=capture)
+                still_connected=still_connected, staff_turn=turn, unlock=unlock, capture=capture)
 
         return accept
 
@@ -242,10 +296,8 @@ class VaultRequests:
                expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
                still_connected: _LiveConnection | None = None,
                staff_turn: _StaffTurn | None = None, unlock: UnlockCall | None = None,
-               payment: PaymentCall | None = None, capture=None) -> bool:
-        if (unlock or payment) and not staff_turn:
-            return False
-        if unlock and payment:
+               capture=None) -> bool:
+        if unlock and not staff_turn:
             return False
         if manager not in MANAGERS or not all(isinstance(s, str) and s.strip() for s in (profile, session_id)):
             return False
@@ -253,13 +305,7 @@ class VaultRequests:
         if not identity or (expected_identity is not None and identity != expected_identity):
             return False
         head, topic_session, epoch = identity
-        prepared = provider = None
         nonce = secrets.token_hex(32)
-        if payment:
-            # 주문 조회는 외부 입출력이므로 대기열 잠금 밖에서 한다. 안에서 선점 여부를 다시 본다.
-            prepared, provider = self._prepare_payment(profile, payment, nonce)
-            if prepared is None:
-                return False
         from ..vault_devices import VaultDevices
         devices = VaultDevices(self._service.store.path.parent)
         with self._lock, self._service.store.txn():
@@ -273,37 +319,26 @@ class VaultRequests:
             # 같은 도구 호출이 반복돼도 원래 카드와 만료 시각을 유지한다.
             if len(self._pending) >= _MAX_PENDING:
                 return False
-            if not unlock and not payment and any(
+            if not unlock and any(
                 not r.call and (r.profile, r.session, r.topic_session, r.manager, r.epoch, r.head)
                 == (profile, session_id, topic_session, manager, epoch, head)
                 for r in self._pending.values()
             ):
                 return False
             key = secrets.token_hex(16)
-            call = unlock or payment
-            ttl = _TTL
-            if prepared:
-                # 주문 기한을 넘겨 승인할 수 없게 한다.
-                ttl = min(_TTL, int(prepared["expires"]) - int(time()))
-                if ttl <= 0 or self._service.store.vault_claimed(prepared["order_key"]):
-                    return False
+            call = unlock
             req = _Request(key, head, profile, session_id, topic_session, epoch, manager,
-                           nonce, int(time()) + ttl, monotonic() + ttl, registry,
+                           nonce, int(time()) + _TTL, monotonic() + _TTL, registry,
                            staff_turn.scope if staff_turn else None, unlock,
-                           staff_turn.delivery_id if staff_turn else "", still_connected if call else None,
-                           payment=payment, fields=prepared["fields"] if prepared else None,
-                           order_key=prepared["order_key"] if prepared else None,
-                           pending_id=new_id("pending") if payment else None, provider=provider)
+                           staff_turn.delivery_id if staff_turn else "", still_connected if call else None)
             # 주제 세션을 확인하는 동안 기기가 폐기되면 접수를 알리지 않는다.
             if (not self._current(req) or devices.revision != registry
                     or (still_connected is not None and still_connected() is not True)):
                 return False
             if call:
                 # 새 요청 번호로 같은 원 호출을 재생해도 이전 대기·거절·실행을 되살리지 않는다.
-                # 결제는 접수 키에 동작 종류(execute·fill)를 넣는다. 승인 때 다시 선점하지 않는다.
                 original = (devices.server_id, profile, topic_session[0], req.delivery,
-                            session_id, str(call.generation), call.call,
-                            f"{req.action}:{payment.operation}" if payment else req.action)
+                            session_id, str(call.generation), call.call, req.action)
                 if not original[0] or devices.revision != registry:
                     return False
                 identity_key = "".join(f"{len(s.encode())}:{s}" for s in original)
@@ -311,74 +346,16 @@ class VaultRequests:
                     return False
                 # 같은 전달에서 호출 번호만 바꾼 중복 요청도 원 카드를 공유하지 않는다.
                 # 거절 뒤 중복 호출이 재생되지 않도록 위의 원본 선점은 유지한다.
-                if any(r.call and type(r.call) is type(call) and r.delivery == req.delivery and r.profile == profile
+                if any(r.call and r.delivery == req.delivery and r.profile == profile
                        and r.session == session_id and r.topic_session == topic_session
                        and r.manager == manager and r.call.generation == call.generation
                        and r.epoch == epoch and r.head == head for r in self._pending.values()):
                     return False
-            if payment:
-                # 결제 결정 원본은 pending 한 행이다. 거래 내용은 넣지 않고 해시만 둔다.
-                digest = hashlib.sha256(json.dumps(req.fields, sort_keys=True).encode()).hexdigest()
-                vault = {"request": req.id, "operation": payment.operation, "item": digest,
-                         "order": prepared["order_key_hash"]}
-                topic = self._service.store.one("SELECT project_id FROM topics WHERE id=("
-                                                "SELECT topic_id FROM topic_sessions WHERE id=?)", (topic_session[0],))
-                topic_id = self._service.store.scalar("SELECT topic_id FROM topic_sessions WHERE id=?",
-                                                      (topic_session[0],))
-                if not topic or not topic_id:
-                    return False
-                self._service.store.run(
-                    "INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, "
-                    "payload, state, created_at) VALUES (?, 'approval', ?, ?, ?, ?, NULL, ?, 'pending', ?)",
-                    (req.pending_id, topic["project_id"], topic_id, req.delivery, profile,
-                     json.dumps({"tool_name": "browser_vault", "pattern_key": "vault-payment", "command": "",
-                                 "description": "결제 승인 요청 · 헤드 대화에서 결정", "offers": ["once", "deny"],
-                                 "hejo_vault": vault}),
-                     self._service.store.now_ts()))
             self._pending[key] = req
             if staff_turn:
                 self._observed[profile] = staff_turn.scope, epoch
                 if capture is not None:
                     capture(req)
-        if req.pending_id:
-            self._emit(req.pending_id, resolved=False)
-        return True
-
-    def _prepare_payment(self, profile, payment, nonce):
-        """거래 원본은 직원 프로필의 주문 제공자만 정한다. 모델 인자는 쓰지 않는다."""
-        from ..vault_devices import VaultDevices
-
-        # 배타 입력을 보장하는 브라우저가 없으므로 카드 입력(fill)은 접수하지 않는다.
-        if payment.operation != "execute" or self.payment_provider is None:
-            return None, None
-        try:
-            provider = self.payment_provider(profile)
-        except Exception:
-            return None, None
-        if provider is None or not self._settle_unknown(profile, provider):
-            return None, None
-        server = VaultDevices(self._service.store.path.parent).server_id
-        if not server:
-            return None, None
-        prepared = self.payments.prepare_execute({"profile": profile}, provider, store=self._service.store,
-                                                 server_id=server, nonce=nonce)
-        return prepared, provider
-
-    def _settle_unknown(self, profile, provider):
-        """같은 직원의 결과 불명 결제가 남아 있으면 조회만 하고, 풀리지 않으면 새 결제를 받지 않는다."""
-        store = self._service.store
-        rows = store.all("SELECT id FROM vault_audit WHERE profile=? AND action=? AND state='unknown'",
-                         (profile, PAYMENT))
-        for row in rows:
-            pending = store.one("SELECT payload FROM pending WHERE kind='approval' "
-                                "AND json_extract(payload,'$.hejo_vault.request')=?", (row["id"],))
-            vault = json.loads(pending["payload"]).get("hejo_vault") if pending else None
-            key_hash = vault.get("order") if isinstance(vault, dict) else None
-            if not isinstance(key_hash, str):
-                return False
-            state = self.payments.reconcile(key_hash, provider)
-            if state == "unknown" or not store.vault_settle(row["id"], state):
-                return False
         return True
 
     def wait_for_result(self, req, reference, active, generation_lock=None):
@@ -449,9 +426,25 @@ class VaultRequests:
                         generation=req.call.generation, sourceRef=opaque("call:" + req.call.request, req.call.call))
         if req.unlock:
             item.update(scope="profile", leaseSeconds=0)
-        if req.payment:
-            item.update(req.fields)
         return item
+
+    def _consent_item(self, consent, server, device, cookie):
+        """서명 필드만 담는다. 화면은 _consent_view가 따로 붙인다."""
+        def opaque(kind, value):
+            return hmac.digest(self._key, (kind + value).encode(), "sha256").hex()
+
+        return dict(server=server, device=device, session=opaque("login:", cookie), head=consent.head,
+                    profile=consent.profile, requester=opaque("consent-staff:", consent.profile),
+                    topicRef=opaque("topic:", consent.topic_id), deliveryRef=opaque("delivery:", consent.delivery),
+                    generation=1, sourceRef=opaque("consent:", consent.pending_id), action=CONSENT,
+                    manager="local", id=consent.id, origin=consent.origin, label=consent.label,
+                    screenDigest=consent.screen_digest, nonce=consent.nonce, expires=consent.expires)
+
+    def _consent_current(self, consent, active=None):
+        scope = self._service.head.scope if self._service.head is not None else None
+        return (scope is not None and consent.live() and scope.head() == consent.head
+                and scope.is_managed(consent.profile) and (active is None or consent.profile in active)
+                and self._pending_open(consent.pending_id))
 
     async def handle(self, cookie: str, body: dict) -> dict:
         try:
@@ -511,6 +504,7 @@ class VaultRequests:
                     raise _invalid()
                 self._prune(registry)
                 requests = [req for req in self._pending.values() if bool(req.call) == v2]
+                consents = list(self._consents.values()) if v2 else []
             valid = [req for req in requests if req.head == head and (not v2 or req.profile in active) and self._current(req)]
             # 대기열을 다시 얻기 전 기기가 폐기되거나 주제가 다른 세션에
             # 연결될 수 있다. 같은 DB 시점에서 남아 있는 카드만 다시 확인한다.
@@ -519,6 +513,13 @@ class VaultRequests:
                     return empty
                 items = [self._item(req, server, device, cookie) for req in valid
                          if self._pending.get(req.id) is req and self._current(req)]
+                for consent in consents:
+                    if (consent.head == head and self._consents.get(consent.id) is consent
+                            and self._consent_current(consent, active)):
+                        view = self._consent_item(consent, server, device, cookie)
+                        view["screen"] = ({"mime": "image/jpeg", "data": base64.b64encode(consent.screen).decode()}
+                                          if consent.screen else None)
+                        items.append(view)
                 result = {"registered": True, "items": items}
                 staff = getattr(self._service, "vault_staff", None)
                 scope = self._service.head.scope
@@ -543,7 +544,10 @@ class VaultRequests:
         fields = {"device", "id", "decision", "signature"}
         with self._lock:
             target = self._pending.get(params.get("id")) if isinstance(params.get("id"), str) else None
-        if v2 and params.get("decision") == "approve" and not (target and target.payment):
+            consent = self._consents.get(params.get("id")) if v2 and isinstance(params.get("id"), str) else None
+        if consent is not None:
+            return await self._decide_consent(consent, head, params, cookie, devices)
+        if v2 and params.get("decision") == "approve":
             fields.add("password")
             if not isinstance(params.get("password"), str) or not params["password"].strip():
                 raise _invalid()
@@ -597,17 +601,8 @@ class VaultRequests:
                     with consumption:
                         if cancelled or self._pending.get(req.id) is not req:
                             raise _invalid()
-                        if req.payment:
-                            # 결정 원본 행을 대기에서 한 번만 닫는다. 직원 화면 거절이 먼저면 0행이다.
-                            if not self._close_pending(req, "allow_once" if decision == "approve" else "deny", "user"):
-                                raise _invalid()
-                            if decision == "approve" and not self._service.store.vault_claim(req.order_key):
-                                # 같은 거래가 이미 실행 선점됐다. 트랜잭션 전체를 되돌린다.
-                                raise _invalid()
                         if decision == "deny":
                             result = self._record(req, "denied", "not_started")
-                        elif req.payment:
-                            result = self._record(req, "approved", "running")
                         else:
                             # 직접 관리와 헤드 승인이 겹치면 기다리거나 다른 실행의 결과를 공유하지 않는다.
                             reserved = self.changes.begin(req.profile, req.manager)
@@ -615,12 +610,6 @@ class VaultRequests:
                         del self._pending[req.id]
             if decision == "deny":
                 return result if v2 else {"decision": decision, "locked": False}
-            if req.payment:
-                # 승인 커밋 뒤에만 주문을 다시 읽고 결속된 버튼을 한 번 누른다. 재시도하지 않는다.
-                key_hash = hashlib.sha256(req.order_key.encode()).hexdigest()
-                state = self.payments.execute(item, signature, req.provider, devices, source=item,
-                                              now_fn=time, expected_hash=key_hash)
-                return self._record(req, "approved", state)
             if not reserved:
                 if not v2:
                     raise errors.hermes_error()
@@ -668,6 +657,63 @@ class VaultRequests:
             with consumption:
                 cancelled = True
             raise
+
+    async def _decide_consent(self, consent, head, params, cookie, devices):
+        """기기 서명 한 건으로 Hermes 카드 입력 확인에 한 번만 답한다. 화면은 서명 대상이 아니다."""
+        from ..runner import SessionRef
+
+        if (params.keys() != {"device", "id", "decision", "signature"}
+                or not all(isinstance(v, str) for v in params.values())
+                or params["decision"] not in ("approve", "deny") or head != consent.head
+                or not devices.registered(params["device"])):
+            raise _invalid()
+        await self._service._known_profile(head)
+        await self._service._known_profile(consent.profile)
+        decision, device = params["decision"], params["device"]
+        store = self._service.store
+        server = devices.server_id
+        if not server:
+            raise _invalid()
+        item = self._consent_item(consent, server, device, cookie)
+        if (not self._consent_current(consent) or devices.revision != consent.registry
+                or not devices.verify(device, signing_data_v2(item, decision), params["signature"])):
+            raise _invalid()
+        choice = "allow_once" if decision == "approve" else "deny"
+        with devices.registration(server, device) as active:
+            if not active or devices.revision != consent.registry:
+                raise _invalid()
+            with self._lock, store.txn():
+                if self._consents.get(consent.id) is not consent or not consent.live():
+                    raise _invalid()
+                # 결정 원본은 pending 행이다. 직원 화면 거절이 먼저면 0행이므로 실행하지 않는다.
+                claimed = store.run(
+                    "UPDATE pending SET state='resolved', resolution=?, resolved_by='user', resolved_at=? "
+                    "WHERE id=? AND state='pending'",
+                    (json.dumps({"choice": choice}), store.now_ts(), consent.pending_id)).rowcount == 1
+                if not claimed:
+                    raise _invalid()
+                del self._consents[consent.id]
+                if decision == "deny":
+                    result = store.vault_record(consent.id, consent.profile, CONSENT, "denied", "not_started")
+                else:
+                    result = store.vault_record(consent.id, consent.profile, CONSENT, "approved", "running")
+        self._emit(consent.pending_id, resolved=True)
+        row = store.one("SELECT p.hermes_request_id, s.hermes_session_id FROM pending p "
+                        "JOIN deliveries d ON d.id=p.delivery_id JOIN topic_sessions s ON s.id=d.topic_session "
+                        "WHERE p.id=?", (consent.pending_id,))
+        try:
+            if row is None:
+                raise HermesUnavailable("세션을 찾지 못했습니다.")
+            ref = SessionRef(profile=consent.profile, hermes_session_id=row["hermes_session_id"])
+            await self._service._hermes(self._service.runner.respond_approval, ref, row["hermes_request_id"],
+                                        "once" if decision == "approve" else "deny")
+        except Exception:
+            if decision == "deny":
+                return result
+            return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "failed")
+        if decision == "deny":
+            return result
+        return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "succeeded")
 
     def _unlock(self, req, password, vault_guard):
         # 해제 응답과 재조회 결과가 일치해야 후속 호출에도 성공을 전달한다.

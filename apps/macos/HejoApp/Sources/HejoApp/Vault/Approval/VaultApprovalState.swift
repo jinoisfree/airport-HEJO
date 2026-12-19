@@ -29,6 +29,30 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         return item["operation"] == "fill" ? "카드 정보 입력" : "결제 실행"
     }
 
+    /// 카드 입력 허용 요청이면 그 항목. 서버는 이제 결제 요청 대신 이 항목을 낸다.
+    var consent: VaultChallengeV2? {
+        guard case .request(let item) = self, item.action == "vault.consent" else { return nil }
+        return item
+    }
+
+    /// 서명된 해시와 맞는 결제 화면만 돌려준다. 없거나 맞지 않으면 nil이라 화면을 보이지 않는다.
+    var consentScreen: Data? {
+        guard case .valid(let data)? = consent?.consentScreen else { return nil }
+        return data
+    }
+
+    static let consentGuide = "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다."
+    static let consentUnverified = "화면을 확인할 수 없음"
+
+    /// 화면을 보일 수 없을 때의 안내. 화면이 맞으면 nil.
+    var consentScreenNotice: String? {
+        switch consent?.consentScreen {
+        case nil, .valid?: nil
+        case .none?: "결제 화면을 찍지 못했습니다. 사이트와 카드 이름을 확인한 뒤 허용하세요."
+        case .unverifiable?: "\(Self.consentUnverified) · 받은 화면이 요청과 맞지 않아 보이지 않습니다. 허용 전에 직원 브라우저를 직접 확인하세요."
+        }
+    }
+
     static let unsupportedInput = "이 기기에서 지원하지 않는 입력 요청입니다. 승인할 수 없고 거절만 가능합니다."
 
     var paymentNotice: String? {
@@ -53,7 +77,7 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         switch self {
         case .lock: true
         case .request(let item):
-            item.action == "vault.unlock"
+            item.action == "vault.unlock" || item.action == "vault.consent"
                 || (item.action == "payment.use" && item["operation"] == "execute" && item.paymentSummary != nil)
         }
     }
@@ -64,6 +88,7 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         case "login.use": "로그인 사용"
         case "password.fill": "비밀번호 입력"
         case "payment.use": "결제 정보 사용"
+        case "vault.consent": "카드 입력 허용"
         case "manager.auth": "관리자 인증"
         case "identity.verify": "추가 인증"
         default: "알 수 없는 요청"
@@ -96,7 +121,27 @@ extension VaultApprovalResult {
         return "승인됨 · " + execution
     }
 
+    /// 카드 입력 허용의 결과 문구. 허용은 Hermes 확인에 한 번 전달하는 것까지만 뜻한다.
+    var consentStage: String {
+        switch decision {
+        case "denied": return "거절됨"
+        case "expired": return "만료됨"
+        case "pending": return "결정 대기"
+        case "approved": break
+        default: return "확인 불가"
+        }
+        return switch state {
+        case "succeeded": "카드 입력 허용됨"
+        case "failed": "전달 실패"
+        case "not_started", "running": "허용 전달 중"
+        default: "확인 불가"
+        }
+    }
+
     var summary: String {
+        if action == "vault.consent" {
+            return "\(profile) · \(VaultApprovalRequest.title(action)) · \(consentStage)"
+        }
         if action == "payment.use" {
             return "\(profile) · \(VaultApprovalRequest.title(action)) · \(stage)"
         }
@@ -157,7 +202,11 @@ final class VaultApprovalState {
     private(set) var registration: Bool?
     var registered: Bool { registration == true }
     private(set) var status = "기기와 요청을 조회하면 이 Mac의 승인 키를 확인합니다."
-    private(set) var outcome: String?
+    private(set) var outcome: String? {
+        didSet { if outcome == nil { consentOutcome = nil } }
+    }
+    /// 헤드 채팅의 카드 입력 허용 결과(직원 프로필과 결과 문구). 다음 카드 결정이나 세션 정리 때 바뀐다.
+    private(set) var consentOutcome: (profile: String, text: String)?
     private(set) var employees: [HeadScopeAgent] = []
     private(set) var scopeNotice: String?
     private(set) var requestStatus: [String: String] = [:]
@@ -346,6 +395,7 @@ final class VaultApprovalState {
         items = all.filter { !collisions.contains($0.id) && !decided.contains($0.id) }.sorted { $0.expires < $1.expires }
         if let followed, let result = results.first(where: { $0.id == followed }) {
             outcome = result.summary
+            if result.action == "vault.consent" { consentOutcome = (result.profile, result.consentStage) }
             if ["denied", "expired"].contains(result.decision) || ["succeeded", "failed"].contains(result.state) {
                 self.followed = nil
             }
@@ -394,7 +444,21 @@ final class VaultApprovalState {
         reportUnsent(selection.item, "취소했습니다. 대기 중인 요청을 다시 선택하면 Mac에서 새로 인증합니다.")
     }
 
+    /// 카드 입력 허용 카드의 [허용]·[거절]. Mac 인증 창이 곧 확인 단계라 선택과 전송을 한 번에 한다.
+    /// 이미 처리 중이거나 다른 결정을 고르는 중이면 아무것도 보내지 않는다(중복 누름 방지).
+    func decideConsent(_ item: VaultApprovalRequest, _ decision: Decision, client: PluginClient, head: String) async {
+        guard item.consent != nil, !busy, selection == nil else { return }
+        select(item, decision)
+        guard let chosen = selection, chosen.item == item, chosen.decision == decision else { return }
+        await confirm(client: client, head: head)
+    }
+
     private func reportUnsent(_ item: VaultApprovalRequest, _ message: String) {
+        if item.action == "vault.consent" {
+            outcome = "\(item.profile) · \(item.title) · 결정 미전송 · \(message)"
+            consentOutcome = (item.profile, "결정 미전송 · \(message)")
+            return
+        }
         if item.action == "payment.use" {
             outcome = "\(item.profile) · \(item.title) · 결정 미전송 · \(message)"
             return
@@ -470,7 +534,8 @@ final class VaultApprovalState {
                     try Task.checkCancellation()
                     guard confirmationID == id else { return }
                     // 결제 실행은 보호 입력 없이 서명만으로 결정한다. 잠금 해제만 비밀번호 단계를 거친다.
-                    if decision == .approve, challenge.action == "payment.use" {
+                    // 카드 입력 허용도 비밀 없이 서명만으로 결정한다.
+                    if decision == .approve, ["payment.use", "vault.consent"].contains(challenge.action) {
                         guard challenge.expires > Int(Date().timeIntervalSince1970) else {
                             status = "요청이 만료되었습니다."
                             reportUnsent(item, "요청이 만료되었습니다. 새 요청을 확인하세요.")
@@ -501,7 +566,8 @@ final class VaultApprovalState {
         guard confirmationID == id else { return }
         // 보낸 결정은 응답이 없어도 다시 보내지 않는다. 결과는 처리 이력으로만 확인한다.
         decided.insert(item.id)
-        let payment = item.action == "payment.use"
+        // 결제 실행과 카드 입력 허용은 금고 잠금 상태를 바꾸지 않고, 처리 결과를 따라간다.
+        let payment = ["payment.use", "vault.consent"].contains(item.action)
         if payment { followed = item.id }
         // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
         var unlockUnconfirmed = true
@@ -525,15 +591,21 @@ final class VaultApprovalState {
                                                             signature: signature, password: password)
                 guard confirmationID == id, !Task.isCancelled else { return }
                 outcome = result.summary
+                if item.consent != nil {
+                    // 서버가 다른 요청의 결과를 돌려주면 이 카드의 결과로 표시하지 않는다.
+                    consentOutcome = (item.profile, result.id == item.id ? result.consentStage : "확인 불가")
+                }
                 unlockUnconfirmed = !["succeeded", "failed"].contains(result.state)
             }
         } catch VaultClientError.invalidRequest where payment {
             // 이미 결정됨·재사용·만료는 카드를 닫고 서버 이력으로 현재 단계를 다시 확인한다.
             guard confirmationID == id, !Task.isCancelled else { return }
             outcome = "\(item.profile) · \(item.title) · 이미 결정되었거나 만료된 요청입니다. 처리 결과를 다시 조회합니다."
+            if item.consent != nil { consentOutcome = (item.profile, "확인 불가 · 이미 결정되었거나 만료된 요청") }
         } catch {
             if confirmationID != id || Task.isCancelled || clearExpiredSession(error) { return }
             outcome = "\(item.profile) · \(item.title) 결과 미확인. 재시도 전에 처리 이력을 확인하세요."
+            if item.consent != nil { consentOutcome = (item.profile, "확인 불가") }
         }
         if decision == .approve, item.action == "vault.unlock",
            let manager = VaultManager(rawValue: item.manager), let receipt = outcome {

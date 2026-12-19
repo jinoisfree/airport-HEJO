@@ -254,4 +254,60 @@ extension VaultSigningTests {
             _ = try await signer.signV2(bad, decision: "deny")
         }
     }
+
+    @Test func consentIsSignedInContractOrderWithSiteAndCardReason() async throws {
+        let key = P256.Signing.PrivateKey()
+        let reasons = OSAllocatedUnfairLock(initialState: [String]())
+        let messages = OSAllocatedUnfairLock(initialState: [Data]())
+        struct Recording: VaultSigningStorage {
+            var inner: P256.Signing.PrivateKey
+            let reasons: OSAllocatedUnfairLock<[String]>
+            let messages: OSAllocatedUnfairLock<[Data]>
+            func read() throws -> Data? { inner.publicKey.x963Representation }
+            mutating func insertNewKey() throws -> Data { inner.publicKey.x963Representation }
+            func publicKey(for reference: Data) throws -> P256.Signing.PublicKey {
+                try P256.Signing.PublicKey(x963Representation: reference)
+            }
+            func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature {
+                reasons.withLock { $0.append(reason) }
+                messages.withLock { $0.append(message) }
+                return try inner.signature(for: message)
+            }
+        }
+        let signer: any VaultSigner = VaultDeviceSigner(
+            storage: Recording(inner: key, reasons: reasons, messages: messages), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        let digest = String(repeating: "ab", count: 32)
+        let fields: [String: Any] = [
+            "server": "s", "device": device, "session": "session", "head": "atlas", "profile": "beta",
+            "requester": "직원", "topicRef": "topic", "deliveryRef": "delivery", "generation": 1, "sourceRef": "call",
+            "action": "vault.consent", "manager": "local", "id": String(repeating: "b", count: 64),
+            "origin": "https://example.com", "label": "개인 카드", "screenDigest": digest, "screen": NSNull(),
+            "nonce": String(repeating: "c", count: 64), "expires": 160,
+        ]
+        let challenge = try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        #expect(VaultDeviceSigner.approvable(challenge))
+        let signed = try await signer.signV2(challenge, decision: "approve")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
+        let message = try #require(messages.withLock { $0.last })
+        #expect(key.publicKey.isValidSignature(signature, for: message))
+        #expect(try !key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "deny")))
+        #expect(reasons.withLock { $0.last } == "https://example.com에 '개인 카드' 카드 입력 허용")
+        // 계약 순서: 공통 필드, 유형별 origin·label·screenDigest, decision·nonce·expires. 값마다 4바이트 빅엔디언 길이 접두.
+        var expected = Data()
+        for value in ["HEJO-Vault-v2", "s", device, "session", "atlas", "beta", "직원", "topic", "delivery", "1", "call",
+                      "vault.consent", "local", String(repeating: "b", count: 64),
+                      "https://example.com", "개인 카드", digest,
+                      "approve", String(repeating: "c", count: 64), "160"] {
+            var length = UInt32(value.utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { expected.append(contentsOf: $0) }
+            expected.append(contentsOf: value.utf8)
+        }
+        #expect(message == expected)
+        #expect(try challenge.signingData(decision: "approve") == expected)
+        // 거절도 같은 규칙으로 서명한다. 비밀 입력 단계는 없다.
+        _ = try await signer.signV2(challenge, decision: "deny")
+        #expect(reasons.withLock { $0.last }?.contains("거절") == true)
+        #expect(reasons.withLock { $0.allSatisfy { !$0.contains(digest) } })
+    }
 }

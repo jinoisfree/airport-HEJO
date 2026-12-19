@@ -310,3 +310,179 @@ func vaultV2PaymentVector(operation: String, sha256: String, length: Int) throws
     // 승인 화면은 실행 동작이고 조건을 모두 표시할 수 있을 때만 요약을 만든다.
     #expect((challenge.paymentSummary != nil) == execute)
 }
+
+// MARK: - 카드 입력 허용(vault.consent)
+
+private func examplesBase() -> URL {
+    var base = URL(fileURLWithPath: #filePath)
+    for _ in 0..<6 { base.deleteLastPathComponent() }
+    return base.appendingPathComponent("docs/api-examples/plugin")
+}
+
+private func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+
+private func consentFields(digest: String = "none", screen: Any = NSNull()) throws -> [String: Any] {
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-consent.json"))
+    let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let response = try #require(example["response"] as? [String: Any])
+    var item = try #require((response["items"] as? [[String: Any]])?.first)
+    item["screenDigest"] = digest
+    item["screen"] = screen
+    return item
+}
+
+private func consent(_ fields: [String: Any]) throws -> VaultChallengeV2 {
+    try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+}
+
+@Test func vaultConsentExampleDecodesWithoutScreen() throws {
+    struct Fixture: Decodable { let response: VaultPendingV2 }
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-consent.json"))
+    let page = try JSONDecoder().decode(Fixture.self, from: data).response
+    let item = try #require(page.items.first)
+    #expect(item.action == "vault.consent")
+    #expect(item.manager == "local")
+    #expect(item.consentTarget?.origin == "https://example.com")
+    #expect(item.consentTarget?.label == "개인 카드")
+    #expect(item["screenDigest"] == "none")
+    #expect(item.consentScreen == VaultConsentScreen.none)
+    // 기대 해시는 plugin/hejo_app/vault_types.py의 signing_data_v2에 유형별 필드
+    // "origin label screenDigest"를 더해 같은 항목(screen 제외)을 직렬화해 얻은 값이다.
+    let approve = try item.signingData(decision: "approve")
+    #expect(approve.count == 403)
+    #expect(hex(Data(SHA256.hash(data: approve))) == "179367d15fd25ec5ddf313f9a9f852bca1e843299adeaca0f523aefc1b1f3871")
+    let deny = try item.signingData(decision: "deny")
+    #expect(deny.count == 400)
+    #expect(hex(Data(SHA256.hash(data: deny))) == "0047521c48ded3fea4f67ad770462716d14e8a0f32de51f75cc3686f7315dd1c")
+}
+
+@Test func vaultConsentSigningOrderUsesSignedFieldsOnly() throws {
+    let jpeg = Data([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9])
+    let digest = hex(Data(SHA256.hash(data: jpeg)))
+    let fields = try consentFields(digest: digest, screen: ["mime": "image/jpeg", "data": jpeg.base64EncodedString()])
+    let item = try consent(fields)
+    let bytes = try item.signingData(decision: "approve")
+    // 길이 접두(4바이트 빅엔디언) 값을 차례로 읽어 계약 순서와 같은지 본다.
+    var values: [String] = []
+    var index = bytes.startIndex
+    while index < bytes.endIndex {
+        let length = bytes[index..<index + 4].reduce(0) { $0 << 8 | Int($1) }
+        index += 4
+        values.append(String(decoding: bytes[index..<index + length], as: UTF8.self))
+        index += length
+    }
+    #expect(values == ["HEJO-Vault-v2", "s", fields["device"] as? String, "session", "atlas", "beta", "requester",
+                       "topic", "delivery", "1", "consent", "vault.consent", "local", fields["id"] as? String,
+                       "https://example.com", "개인 카드", digest, "approve", fields["nonce"] as? String, "1900000000"])
+    // 화면 자체는 서명에 들어가지 않는다. 같은 해시면 화면 유무와 관계없이 같은 바이트다.
+    let withoutScreen = try consent(consentFields(digest: digest))
+    #expect(try withoutScreen.signingData(decision: "approve") == bytes)
+    #expect(withoutScreen == item)
+}
+
+@Test func vaultConsentSharedVector() throws {
+    // vault-v2-signing.json의 공통 항목을 카드 입력 허용으로 바꿔 플러그인과 같은 바이트인지 확인한다.
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-v2-signing.json"))
+    let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let response = try #require(example["response"] as? [String: Any])
+    var item = try #require((response["items"] as? [[String: Any]])?.first)
+    item["scope"] = nil
+    item["leaseSeconds"] = nil
+    for (digest, length, sha) in [
+        ("none", 397, "52f6d6d32fe5b5eed5a83f5e380110d43aa23efa88627e4b844bab773f47ae2c"),
+        (String(repeating: "ab", count: 32), 457, "930d9afc8ac4e1d7f0ea48d3552ca04229760a4b99996b1918c2b1eda302ed49"),
+    ] {
+        var fields = item
+        fields.merge(["action": "vault.consent", "manager": "local", "origin": "https://example.com",
+                      "label": "개인 카드", "screenDigest": digest, "screen": NSNull()]) { _, new in new }
+        let bytes = try consent(fields).signingData(decision: "approve")
+        #expect(bytes.count == length)
+        #expect(hex(Data(SHA256.hash(data: bytes))) == sha)
+    }
+}
+
+@Test func vaultConsentScreenIsShownOnlyWhenItMatchesTheSignedDigest() throws {
+    let jpeg = Data([0xff, 0xd8, 0xff, 0xe0]) + Data(repeating: 7, count: 100) + Data([0xff, 0xd9])
+    let digest = hex(Data(SHA256.hash(data: jpeg)))
+    let good: [String: Any] = ["mime": "image/jpeg", "data": jpeg.base64EncodedString()]
+    #expect(try consent(consentFields(digest: digest, screen: good)).consentScreen == .valid(jpeg))
+    // 화면 없음 표시는 화면을 함께 보내도 보이지 않는다.
+    #expect(try consent(consentFields(digest: "none", screen: good)).consentScreen == VaultConsentScreen.none)
+    let other = String(repeating: "0", count: 64)
+    let oversized = Data(repeating: 1, count: VaultConsentScreen.maxBytes + 1)
+    let unverifiable: [(String, Any)] = [
+        (other, good),                                                  // 해시 불일치
+        (digest, NSNull()),                                             // 해시는 있는데 화면 없음
+        (digest, ["mime": "image/png", "data": jpeg.base64EncodedString()]),
+        (digest, ["mime": "image/jpeg", "data": "!!!"]),
+        (digest, ["mime": "image/jpeg", "data": jpeg.base64EncodedString(options: .lineLength64Characters) + "\n"]),
+        (digest, ["mime": "image/jpeg"]),
+        (digest, ["mime": "image/jpeg", "data": jpeg.base64EncodedString(), "extra": 1]),
+        (digest, "screen"),
+        (hex(Data(SHA256.hash(data: oversized))), ["mime": "image/jpeg", "data": oversized.base64EncodedString()]),
+    ]
+    for (value, screen) in unverifiable {
+        let item = try consent(consentFields(digest: value, screen: screen))
+        #expect(item.consentScreen == .unverifiable)
+        // 화면이 맞지 않아도 서명할 항목 자체는 유효하다(허용은 경고와 함께 가능).
+        _ = try item.signingData(decision: "approve")
+    }
+    // 한도 정확히 512 KiB는 받는다.
+    let limit = Data(repeating: 2, count: VaultConsentScreen.maxBytes)
+    let atLimit = try consent(consentFields(digest: hex(Data(SHA256.hash(data: limit))),
+                                            screen: ["mime": "image/jpeg", "data": limit.base64EncodedString()]))
+    #expect(atLimit.consentScreen == .valid(limit))
+}
+
+@Test func vaultConsentRejectsInvalidSignedFields() throws {
+    for (key, value) in [("manager", "bitwarden"), ("screenDigest", String(repeating: "A", count: 64)),
+                         ("screenDigest", "None"), ("screenDigest", ""), ("label", ""),
+                         ("label", "카드\n"), ("origin", "http://example.com"), ("origin", "https://example.com/")] as [(String, Any)] {
+        var fields = try consentFields()
+        fields[key] = value
+        #expect(throws: (any Error).self) { try consent(fields) }
+    }
+    var extra = try consentFields()
+    extra["amountMinor"] = "1"
+    #expect(throws: (any Error).self) { try consent(extra) }
+    var missing = try consentFields()
+    missing["label"] = nil
+    #expect(throws: (any Error).self) { try consent(missing) }
+    // screen 키가 없어도 화면 없음(null)과 같이 받는다.
+    var absent = try consentFields()
+    absent["screen"] = nil
+    #expect(try consent(absent).consentScreen == VaultConsentScreen.none)
+    // 다른 유형은 서명 밖 screen 필드를 받지 않는다.
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-v2-signing.json"))
+    let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var unlock = try #require(((example["response"] as? [String: Any])?["items"] as? [[String: Any]])?.first)
+    #expect(try consent(unlock).consentScreen == nil)
+    unlock["screen"] = NSNull()
+    #expect(throws: (any Error).self) { try consent(unlock) }
+}
+
+@Suite("브라우저 미리보기 화면 주인")
+struct BrowserPreviewOwnerTests {
+    private let server = MockServer()
+
+    private func frame(_ json: String) async throws -> BrowserPreviewFrame? {
+        server.stub { _ in .json(200, json) }
+        let api = PluginClient(credential: .sessionCookie("hermes_session_at=sample"), transport: server.transport)
+        return try await api.browserPreviewFrame(topicID: "t1", deliveryID: "d2")
+    }
+
+    @Test func decodesOptionalProfile() async throws {
+        let jpeg = Data([0xff, 0xd8, 0xff, 0xe0, 0, 0xff, 0xd9])
+        let encoded = jpeg.base64EncodedString()
+        let owned = try await frame(#"{"frame":"\#(encoded)","profile":"beta"}"#)
+        #expect(owned == BrowserPreviewFrame(jpeg: jpeg, profile: "beta"))
+        #expect(try await frame(#"{"frame":"\#(encoded)"}"#) == BrowserPreviewFrame(jpeg: jpeg, profile: nil))
+        // 형식이 틀린 주인 표시는 화면을 막지 않고 생략한다.
+        for bad in [#""profile":1"#, #""profile":"""#, #""profile":"  ""#, #""profile":"a\u0007""#] {
+            #expect(try await frame(#"{"frame":"\#(encoded)",\#(bad)}"#)?.profile == nil)
+        }
+        #expect(try await frame(#"{"frame":null,"profile":"beta"}"#) == nil)
+        let path = try #require(server.requests.last?.path)
+        #expect(path == "/api/plugins/hejo_app/topics/t1/deliveries/d2/browser-preview")
+    }
+}

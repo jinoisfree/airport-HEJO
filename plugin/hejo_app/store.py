@@ -492,7 +492,7 @@ class Store:
 
     def vault_record(self, id: str, profile: str, action: str, decision: str, state: str) -> dict:
         if action not in ("lock", "vault.unlock", "login.use", "password.fill", "payment.use",
-                          "manager.auth", "identity.verify"):
+                          "manager.auth", "identity.verify", "vault.consent"):
             raise ValueError
         if not ((decision in ("denied", "expired") and state == "not_started")
                 or (decision == "approved" and state in ("not_started", "running", "succeeded", "failed", "unknown"))):

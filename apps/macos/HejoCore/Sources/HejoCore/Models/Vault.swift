@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 금고에서 읽을 수 있는 표시 정보만 보관한다.
@@ -84,21 +85,61 @@ public struct VaultChallenge: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// 카드 입력 허용(`vault.consent`) 항목의 서명 밖 화면 상태. 화면은 메모리에서만 다룬다.
+public enum VaultConsentScreen: Hashable, Sendable {
+    /// 서버가 화면을 찍지 못했다(`screenDigest == "none"`).
+    case none
+    /// 형식·크기·서명된 해시가 모두 맞는 JPEG.
+    case valid(Data)
+    /// 화면이 없거나 형식·크기·해시가 서명된 값과 다르다. 화면을 보이지 않는다.
+    case unverifiable
+
+    public static let maxBytes = 512 * 1024
+
+    /// mime이 image/jpeg이고 표준 Base64를 디코딩한 크기가 512 KiB 이하이며 SHA-256 소문자 hex가 digest와 같을 때만 유효하다.
+    public static func verify(_ screen: JSONValue?, digest: String) -> VaultConsentScreen {
+        if digest == "none" { return .none }
+        guard case .object(let object)? = screen, object.count == 2,
+              object["mime"] == .string("image/jpeg"), case .string(let encoded)? = object["data"],
+              encoded.utf8.count <= ((maxBytes + 2) / 3) * 4,
+              let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= maxBytes,
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest
+        else { return .unverifiable }
+        return .valid(data)
+    }
+}
+
 public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
     private let fields: [String: JSONValue]
+    /// `vault.consent`에서만 값이 있다. 서명 데이터에는 들어가지 않고 screenDigest로만 결속한다.
+    public let consentScreen: VaultConsentScreen?
     private static let variants = [
         "vault.unlock": "scope leaseSeconds",
         "login.use": "origin itemRef purpose",
         "password.fill": "origin itemRef targetDigest fieldKind",
         "payment.use": "origin instrumentRef last4 operation targetDigest pendingRef payee product currency amountMinor",
+        "vault.consent": "origin label screenDigest",
         "manager.auth": "accountRef scope",
         "identity.verify": "challengeRef purpose",
     ]
 
     public init(from decoder: Decoder) throws {
-        fields = try [String: JSONValue](from: decoder)
+        var raw = try [String: JSONValue](from: decoder)
+        if raw["action"] == .string("vault.consent") {
+            // 서명 밖 필드는 서명 필드 집합 검사 전에 떼어 낸다. 다른 유형에서는 추가 필드로 거절한다.
+            let screen = raw.removeValue(forKey: "screen")
+            fields = raw
+            consentScreen = VaultConsentScreen.verify(screen, digest: raw["screenDigest"]?.stringValue ?? "")
+        } else {
+            fields = raw
+            consentScreen = nil
+        }
         _ = try signingData(decision: "deny")
     }
+
+    // 결정 대조는 서명 대상만 비교한다. 화면은 screenDigest로 이미 결속되어 있다.
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.fields == rhs.fields }
+    public func hash(into hasher: inout Hasher) { hasher.combine(fields) }
 
     public subscript(_ key: String) -> String { fields[key]?.stringValue ?? "" }
     // 브라우저가 직렬화한 DNS 출처만 받는다. 원문을 보정해 서명하지 않는다.
@@ -143,6 +184,10 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
         if scale > 0 { amount += "." + padded.suffix(scale) }
         return "수취인 \(self["payee"])\n상품 \(self["product"])\n금액 \(amount) \(currency)"
     }
+    /// 카드 입력 허용 화면에 보일 출처와 카드 이름. 다른 유형이면 nil.
+    public var consentTarget: (origin: String, label: String)? {
+        action == "vault.consent" ? (self["origin"], self["label"]) : nil
+    }
     public var device: String { self["device"] }
     public var profile: String { self["profile"] }
     public var head: String { self["head"] }
@@ -160,6 +205,12 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
             guard manager != "local", self["scope"] == "profile", fields["leaseSeconds"] == .number(0) else { throw invalid }
         }
         if suffix.hasPrefix("origin ") && !Self.httpsOrigin(self["origin"]) { throw invalid }
+        if action == "vault.consent" {
+            // 카드 입력 허용은 HEJO 자체 확인이다. 화면 해시는 찍은 JPEG의 SHA-256 또는 none만 받는다.
+            // 서버 signing_data_v2와 같은 조건만 둔다. 더 엄격하면 대기 목록 전체를 읽지 못한다.
+            guard manager == "local", self["screenDigest"].wholeMatch(of: /none|[0-9a-f]{64}/) != nil
+            else { throw invalid }
+        }
         if action == "payment.use" {
             guard ["fill","execute"].contains(self["operation"]),
                   self["last4"].wholeMatch(of: /[0-9]{4}/) != nil,
