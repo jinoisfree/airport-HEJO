@@ -1,4 +1,4 @@
-"""가상 주문 실행기만 강제 종료한다. 제공자와 서명용 임시 개인키는 부모에 남는다."""
+"""가상 주문 실행기 단독 및 제공자 동반 강제 종료. 서명용 임시 개인키는 부모에 남는다."""
 
 import multiprocessing
 import os
@@ -55,10 +55,10 @@ def _worker(home, pipe):
 
 
 @contextmanager
-def _spawn(home):
+def _spawn(home, target=_worker):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=_worker, args=(home, child))
+    process = context.Process(target=target, args=(home, child))
     process.start()
     child.close()
     try:
@@ -75,6 +75,12 @@ def _spawn(home):
         process.close()
 
 
+def _kill(process):
+    process.kill()
+    process.join(10)
+    assert process.exitcode == -signal.SIGKILL
+
+
 def _run(worker, provider, action, *args, stop_at=None):
     process, pipe = worker
     pipe.send((action, args))
@@ -84,13 +90,11 @@ def _run(worker, provider, action, *args, stop_at=None):
         if name == "result":
             assert stop_at is None, "지정한 중단 지점을 지나쳤습니다"
             return data
-        # 부모의 제공자에 실제로 전달하기 전 또는 확정 뒤 응답을 돌려주기 전에 멈춘다.
-        if name == stop_at or (name == "submit" and stop_at == "confirmed"):
-            if stop_at == "confirmed":
-                assert provider.submit(*data) == "confirmed"
-            process.kill()
-            process.join(10)
-            assert process.exitcode == -signal.SIGKILL
+        # 제공자 단계에서 중단할 때는 실행기에게 결과를 전달하지 않는다.
+        if name == stop_at or (name == "submit" and stop_at in ("confirmed", "staged")):
+            if stop_at in ("confirmed", "staged"):
+                assert provider.submit(*data) == stop_at
+            _kill(process)
             return
         if name == "before_commit":
             pipe.send(None)
