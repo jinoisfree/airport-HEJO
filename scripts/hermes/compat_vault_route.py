@@ -13,7 +13,42 @@ from concurrent.futures import ThreadPoolExecutor
 from compat_vault import require, secret_markers
 
 
-def _observe(directory, registered, origin, ctx, home_profile, session, registered_pid):
+def _watch_start(ctx):
+    # 시험 사본의 관찰자. 인자와 실제 식별자는 기록하지 않는다.
+    import threading
+    from contextvars import ContextVar
+    execution = ContextVar("fixture_execution", default=None)
+    local = threading.local()
+    observed = threading.Event()
+    matched = threading.Event()
+
+    def started(**fields):
+        if fields.get("tool_name") == "hejo_vault_request":
+            local.seen = True
+            local.match = fields.get("tool_call_id") == "call_route_fixture"
+            observed.set()
+            if local.match:
+                matched.set()
+
+    if callable(getattr(ctx, "register_hook", None)):
+        ctx.register_hook("on_tool_start", started)
+    def wrap(next_call, tool_name, args, **fields):
+        if tool_name != "hejo_vault_request":
+            return next_call(args)
+        token = execution.set((fields.get("session_id"), fields.get("tool_call_id") == "call_route_fixture",
+                               fields.get("turn_id"), bool(fields.get("admission_id")),
+                               bool(fields.get("execution_generation"))))
+        try:
+            return next_call(args)
+        finally:
+            execution.reset(token)
+
+    if callable(getattr(ctx, "register_middleware", None)):
+        ctx.register_middleware("tool_execution", wrap)
+    return local, observed, matched, execution
+
+
+def _observe(directory, registered, origin, ctx, home_profile, kwargs, registered_pid, watch):
     # 임시 플러그인 사본 안에서 실행한다. 원래 처리기의 인자·결과·중계는 바꾸지 않는다.
     import hashlib
     import os
@@ -21,6 +56,9 @@ def _observe(directory, registered, origin, ctx, home_profile, session, register
     import sys
 
     directory = Path(directory)
+    session = kwargs.get("session_id")
+    local, observed, matched, execution = watch
+    frame = execution.get()
     profile, digest = (directory / "expected").read_text().split()
     runtime = sys.modules.get("hejo_app.runtime")
     expected = Path(__file__).resolve().parents[1] / "runtime.py"
@@ -32,7 +70,20 @@ def _observe(directory, registered, origin, ctx, home_profile, session, register
         home = None
     checks = (registered == profile, ctx.profile_name == profile, origin == profile,
               home == profile, isinstance(session, str) and hashlib.sha256(session.encode()).hexdigest() == digest,
-              registered_pid == os.getpid(), same)
+              registered_pid == os.getpid(), same,
+              kwargs.get("tool_call_id") == "call_route_fixture",
+              kwargs.get("tool_id") == "call_route_fixture",
+              bool(kwargs.get("admission_id")), bool(kwargs.get("execution_generation")),
+              bool(kwargs.get("submission_id")), bool(kwargs.get("turn_id")),
+              getattr(local, "seen", False), getattr(local, "match", False),
+              observed.is_set(), matched.is_set())
+    checks += ((bool(session) and frame[0] == session, frame[1], bool(frame[2]), *frame[3:]) if frame else (False,) * 5)
+    if frame and isinstance(frame[2], str) and frame[2]:
+        with (directory / "turn-digest").open("x") as output:
+            output.write(hashlib.sha256(frame[2].encode()).hexdigest())
+    observed.clear()
+    matched.clear()
+    local.seen = local.match = False
     with (directory / "observed").open("a") as output:
         output.write("".join("1" if check else "0" for check in checks) + "\n")
 
@@ -47,7 +98,7 @@ def install_observer(profiles):
     directory.mkdir(mode=0o700)
     entry = "    def handler(args, **kwargs):\n"
     observer = (f"        _observe({str(directory)!r}, registered, origin, ctx, home_profile, "
-                "kwargs.get('session_id'), registered_pid)\n")
+                "kwargs, registered_pid, watch)\n")
     for home in (profiles.parent, profiles / "alpha", profiles / "beta"):
         tool = home / "plugins/hejo_app/hejo_app/head/vault_request_tool.py"
         require(tool.resolve(strict=True) == tool and tool.stat().st_nlink == 1, "임시 도구 사본")
@@ -62,7 +113,8 @@ def install_observer(profiles):
             (plugin / "plugin.yaml").write_text(
                 "name: hejo_app\nversion: 1.0.0\nprovides_tools:\n  - hejo_vault_request\n  - hejo_vault_wait\n")
             tool = plugin / "vault_request_tool.py"
-        tool.write_text(source.replace(entry, entry + observer) + "\n\n" + inspect.getsource(_observe))
+        instrumented = source.replace(entry, "    watch = _watch_start(ctx)\n" + entry + observer)
+        tool.write_text(instrumented + "\n\n" + inspect.getsource(_watch_start) + "\n" + inspect.getsource(_observe))
 
 
 def _context(directory):
@@ -70,8 +122,11 @@ def _context(directory):
     flags = path.read_text()
     path.unlink()
     fields = ("registered", "profile", "origin", "home", "session", "process", "runtime")
-    require(re.fullmatch(r"[01]{7}\n", flags), "직원 도구 관찰 횟수·형식")
-    return flags == "1111110\n", " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
+    fields += ("callMatch", "toolMatch", "admission", "generation", "submission", "turn",
+               "sameThreadHook", "sameThreadMatch", "hookSeen", "hookCallMatch")
+    fields += ("wrapSession", "wrapCall", "wrapTurn", "wrapAdmission", "wrapGeneration")
+    require(re.fullmatch(r"[01]{22}\n", flags), "직원 도구 관찰 횟수·형식")
+    return flags[:7] == "1111110", " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
 
 
 def _binding(snapshot, receipt, timeline, manager, state=None):
@@ -262,6 +317,19 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
                 require(future.result() is True, "금고 대기 응답")
             require(all(turn.accept(e) is None for e in live[consumed:]), "금고 중복 전달 차단")
             require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
+    if directory and (directory / "turn-digest").exists():
+        path = directory / "turn-digest"
+        digest = path.read_text()
+        path.unlink()
+        request_start, = [e for e in events if e["type"] == "tool.start"
+                          and e["payload"].get("name") == "hejo_vault_request"]
+        fields = {"admission": receipt.get("admission_id"), "submission": submission,
+                  "messageTurn": timeline[0]["payload"].get("turn_id"),
+                  "eventTurn": request_start.get("turn_id"), "payloadTurn": request_start["payload"].get("turn_id"),
+                  "session": session, "tool": request_start["payload"].get("tool_id")}
+        matches = [name for name, value in fields.items() if isinstance(value, str) and value
+                   and hashlib.sha256(value.encode()).hexdigest() == digest]
+        print("PASS Vault turn comparison completed", profile, "matches=" + (",".join(matches) or "none"), flush=True)
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
     generations = [event.get("execution_generation") for event in events]
     counts = (6, 8) if probe else (2, 4)

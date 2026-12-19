@@ -1,4 +1,5 @@
 """실제 게이트웨이를 실행하지 않는 직원별 공개 이벤트 검사."""
+import hashlib
 import io
 import json
 import os
@@ -129,6 +130,49 @@ class VaultRouteTests(unittest.TestCase):
         self.assertNotIn("private-", report)
         self.assertEqual(list((profiles.parent / "route").iterdir()), [])
 
+    def test_execution_observation_is_scoped_and_does_not_retry(self):
+        ctx = Mock()
+        local, seen, matched, execution = route._watch_start(ctx)
+        hook = ctx.register_hook.call_args.args[1]
+        wrap = ctx.register_middleware.call_args.args[1]
+        hook(tool_name="other", tool_call_id="call_route_fixture")
+        self.assertFalse(seen.is_set())
+        hook(tool_name="hejo_vault_request", tool_call_id="other")
+        self.assertTrue(local.seen and seen.is_set())
+        self.assertFalse(matched.is_set())
+        args = {"manager": "bitwarden"}
+
+        def handle(payload):
+            self.assertEqual(payload, args)
+            self.assertEqual(execution.get(), ("session", True, "turn", False, False))
+            raise ValueError
+
+        downstream = Mock(side_effect=handle)
+        with self.assertRaises(ValueError):
+            wrap(downstream, "hejo_vault_request", args, session_id="session",
+                 tool_call_id="call_route_fixture", turn_id="turn")
+        downstream.assert_called_once_with(args)
+        self.assertIsNone(execution.get())
+        self.assertEqual(wrap(lambda payload: payload, "other", args), args)
+
+    def test_turn_probe_reports_only_equal_field_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            for turn_id in ("private-turn", "private-other"):
+                path = directory / "turn-digest"
+                path.write_text(hashlib.sha256(turn_id.encode()).hexdigest())
+                ws = stream("first", "onepassword")
+                frames = list(ws.recv.side_effect)
+                frames.insert(2, json.dumps(dict(method="event", params=dict(type="message.start",
+                              session_id="first", payload=dict(turn_id="private-turn")))))
+                ws.recv.side_effect = frames
+                route._turn(ws, "onepassword", (), profile="alpha", directory=directory)
+                self.assertFalse(path.exists())
+            report = self.output.getvalue()
+            self.assertEqual(report.count("matches=messageTurn"), 1)
+            self.assertEqual(report.count("matches=none"), 1)
+            self.assertNotIn("private-", report)
+
     def test_invalid_or_duplicate_observation_is_never_reported(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -136,7 +180,7 @@ class VaultRouteTests(unittest.TestCase):
                 route.install_observer(directory / "probe/.hermes/profiles")
             with self.assertRaises(FileNotFoundError):
                 route._context(directory)
-            for value in ("1111111\n1111111\n", "private-text", "111111\n"):
+            for value in (("1" * 22 + "\n") * 2, "private-text", "111111\n"):
                 (directory / "observed").write_text(value)
                 with self.assertRaises(ValueError):
                     route._context(directory)
@@ -234,7 +278,7 @@ class VaultRouteTests(unittest.TestCase):
 
                 def observe(raw):
                     if json.loads(raw)["method"] == "prompt.submit":
-                        (directory / "observed").write_text(flags + "\n")
+                        (directory / "observed").write_text(flags + "0" * 15 + "\n")
 
                 for ws in sockets.values():
                     ws.send.side_effect = observe
@@ -303,7 +347,7 @@ class VaultRouteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder) / "route"
             directory.mkdir()
-            (directory / "observed").write_text("1100110\n")
+            (directory / "observed").write_text("1100110" + "0" * 15 + "\n")
             self.sockets["alpha"] = stream("first", "onepassword", result={"ok": True})
             with self.assertRaises(ValueError):
                 route.probe_route(self.sockets, "canary", Path(folder) / "profiles")
