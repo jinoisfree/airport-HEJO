@@ -36,8 +36,8 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 314  # 헤드 본인 카드 입력 확인 예시 포함
-EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
+EXPECTED_HTTP_EXAMPLES = 315  # 헤드 검색 사진 재조회 포함
+EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
 
 
 def http_examples() -> dict[str, dict[str, Any]]:
@@ -277,7 +277,8 @@ async def _prepare(env: Env, name: str) -> None:
         store.run("DELETE FROM deliveries WHERE topic_id = 'topic_example_11'")
         store.run("UPDATE topics SET last_message_at = '2026-01-01T00:01:00Z' WHERE id = 'topic_example_11'")
     elif name.startswith("head-") or name.startswith(("hire-template-get-", "hire-template-put-")) or name in (
-            "hire-template-missing.json", "messages-list-route.json", "messages-list-delegation.json", "pending-list-origin.json"):
+            "hire-template-missing.json", "messages-list-route.json", "messages-list-search.json",
+            "messages-list-delegation.json", "pending-list-origin.json"):
         await _prepare_head(env, name)
     elif name == "messages-send-replay.json":
         first = json.loads((PLUGIN_EXAMPLES / "messages-send-with-attachments.json").read_text(encoding="utf-8"))
@@ -326,6 +327,18 @@ async def _prepare_head(env: Env, name: str) -> None:
         hire_template.put(store, "blank")
     if name == "head-scope-get-hermes-unavailable.json":
         env.fake.unavailable = True
+    if name == "messages-list-search.json":
+        seed = Seeder(env.runtime)
+        tid = "topic_example_78"
+        seed.topic(tid, "proj_example_1", 178, "검색")
+        seed.session("tsess_example_78", tid, "default")
+        seed.user_message("msg_example_781", tid, 1, "검색 결과를 보여 줘", ["default"])
+        seed.agent_message("msg_example_782", tid, 2, "default", "dlv_example_78", "검색한 상품과 가격을 확인했어요.")
+        seed.delivery("dlv_example_78", "msg_example_781", tid, "proj_example_1", "default",
+                      "tsess_example_78", "done", "msg_example_782")
+        seed.attachment("att_example_78", tid, "검색 결과.jpg", "image/jpeg", bytes(32768))
+        store.run("UPDATE messages SET attachment_ids=? WHERE id='msg_example_782'", (json.dumps(["att_example_78"]),))
+        return
     if name == "messages-list-route.json":  # 헤드가 연결한 글(id는 다른 예시와 겹치지 않게 따로 둔다. 재생은 모양만 본다)
         seed = Seeder(env.runtime)
         seed.topic("topic_example_21", "proj_example_1", 121, "랜딩 페이지 2단 시안")
@@ -674,6 +687,14 @@ async def test_app_release_archive_example_request(tmp_path):
 
 def _example_event(name: str) -> dict[str, Any]:
     return json.loads((PLUGIN_EXAMPLES / name).read_text(encoding="utf-8"))
+
+
+def test_search_message_matches_completed_event():
+    completed = _example_event("event-message-completed-search.json")["data"]
+    listed = http_examples()["messages-list-search.json"]["response"]["items"][-1]
+    assert completed["message"] == listed
+    assert completed["delivery"]["reply_message_id"] == listed["id"]
+    assert len(listed["attachments"]) == 1
 
 
 @async_test

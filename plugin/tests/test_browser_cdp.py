@@ -73,6 +73,16 @@ class FakeCdp:
 
 
 @async_test
+async def test_optional_refusal_on_navigation_before_reply():
+    cdp = FakeCdp()
+    async with cdp.running():
+        async with browser_cdp._connect(f"ws://127.0.0.1:{cdp.port}/devtools/page/P1") as ws:
+            conn = browser_cdp._Conn(ws, refuse_events=frozenset({"Page.frameNavigated"}))
+            with pytest.raises(browser_cdp._Refused):
+                await conn.call("Page.getFrameTree")
+
+
+@async_test
 async def test_captures_first_http_page_target():
     cdp = FakeCdp()
     async with cdp.running() as url:

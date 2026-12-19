@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any, Callable
 
-from . import routing, status
+from . import attachments as attachments_mod, routing, status
 from .store import Store
 
 if TYPE_CHECKING:
@@ -64,6 +64,12 @@ class Views:
             attachments = self._message_attachments(row["topic_id"], json.loads(row["attachment_ids"]))
             if attachments:
                 message["attachments"] = attachments
+        elif row["author_kind"] == "agent" and row["state"] == "completed" and row["attachment_ids"]:
+            ids = json.loads(row["attachment_ids"])
+            if len(ids) == 1:
+                image = attachments_mod.find_live(self.store, row["topic_id"], ids[0])
+                if image and image["kind"] == "image" and image["mime"] == "image/jpeg":
+                    message["attachments"] = [{k: image[k] for k in ("id", "name", "mime", "size", "kind")}]
         if row["head_route"]:  # 헤드가 연결한 글에만(계약 5절 Message.route). 저장 값의 내부 표시(new_topic)는 내지 않는다
             route = json.loads(row["head_route"])
             message["route"] = {k: route[k] for k in ("head_profile", "origin_topic_id", "origin_message_id")}

@@ -187,10 +187,11 @@ _quiet.propagate = False
 
 
 class _Conn:
-    """CDP 연결 하나의 요청·응답 짝 맞추기. 하위 프레임 붙음 알림만 모아 두고 다른 알림은 버린다."""
+    """요청·응답을 짝짓고, 호출자가 지정한 중단 알림은 내용 기록 없이 거절한다."""
 
-    def __init__(self, ws):
+    def __init__(self, ws, *, refuse_events: frozenset[str] = frozenset()):
         self._ws = ws
+        self._refuse_events = refuse_events
         self._next = 0
         self.attached: list[dict] = []
 
@@ -210,6 +211,8 @@ class _Conn:
                 if "error" in reply or not isinstance(result, dict):
                     raise _Refused("cdp error")
                 return result
+            if self._refuse_events and reply.get("method") in self._refuse_events:
+                raise _Refused("cdp event")
             if reply.get("method") == "Target.attachedToTarget" and len(self.attached) < _MAX_EVENTS:
                 self.attached.append(reply)
 

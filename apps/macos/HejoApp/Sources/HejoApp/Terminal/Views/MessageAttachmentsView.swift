@@ -1,12 +1,13 @@
 import HejoCore
 import SwiftUI
 
-/// 사용자 말풍선의 첨부. 사진(`kind: image`)은 축소본 타일로, 파일은 이름 칩으로 그린다.
+/// 사용자 말풍선과 헤드 답의 첨부. 사진은 축소본 타일로, 파일은 이름 칩으로 그린다.
 /// 사진은 `AttachmentPhotoStore`가 처음 보일 때 한 번 읽어 메모리에만 둔다.
 struct MessageAttachmentsView: View {
     let attachments: [Attachment]
     let topicID: String
     let photos: AttachmentPhotoStore
+    var isSearchResult = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -15,7 +16,8 @@ struct MessageAttachmentsView: View {
                     MessagePhotoTile(
                         attachment: attachment,
                         key: AttachmentPhotoStore.Key(topicID: topicID, attachmentID: attachment.id),
-                        photos: photos)
+                        photos: photos,
+                        label: isSearchResult ? "검색 결과 화면" : "보낸 사진 \(attachment.name)")
                 } else {
                     MessageFileChip(attachment: attachment)
                 }
@@ -42,7 +44,7 @@ struct MessageFileChip: View {
     }
 }
 
-/// 보낸 사진 축소본 타일. 누르면 저장소의 확대 상태를 그 사진으로 바꾸고, 팝오버가 그 상태에 묶여 크게 보인다.
+/// 사진 축소본 타일. 누르면 저장소의 확대 상태를 그 사진으로 바꾸고, 팝오버가 그 상태에 묶여 크게 보인다.
 struct MessagePhotoTile: View {
     static let identifier = "chat.attachment.photo"
     static let failedText = "사진을 불러오지 못했어요"
@@ -52,6 +54,7 @@ struct MessagePhotoTile: View {
     let attachment: Attachment
     let key: AttachmentPhotoStore.Key
     let photos: AttachmentPhotoStore
+    let label: String
 
     var body: some View {
         let state = photos.state(for: key)
@@ -63,7 +66,7 @@ struct MessagePhotoTile: View {
         .buttonStyle(.plain)
         .help(attachment.name)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Self.label(name: attachment.name, failed: state == .failed))
+        .accessibilityLabel(state == .failed ? "\(label), \(Self.failedText)" : label)
         .accessibilityIdentifier(Self.identifier)
         .accessibilityAddTraits(.isButton)
         .task(id: photos.loadID(for: key)) { await photos.load(key) }
@@ -73,7 +76,7 @@ struct MessagePhotoTile: View {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high)
                     .frame(width: size.width, height: size.height)
                     .padding(8)
-                    .accessibilityLabel("보낸 사진 \(attachment.name)")
+                    .accessibilityLabel(label)
             }
         }
     }
@@ -83,7 +86,8 @@ struct MessagePhotoTile: View {
         case .loaded(let image):
             let size = Self.fit(image, max: Self.tileMaxSize)
             Image(decorative: image, scale: 1).resizable().interpolation(.high)
-                .frame(width: size.width, height: size.height)
+                .aspectRatio(CGFloat(image.width) / CGFloat(image.height), contentMode: .fit)
+                .frame(maxWidth: size.width)
         case .loading, .failed:
             let failed = state == .failed
             VStack(spacing: 4) {
@@ -92,7 +96,8 @@ struct MessagePhotoTile: View {
                     .font(.caption2).lineLimit(1).truncationMode(.middle)
             }
             .padding(.horizontal, 8)
-            .frame(width: 160, height: 100)
+            .frame(maxWidth: 160)
+            .frame(height: 100)
             .background(.primary.opacity(0.1))
         }
     }
@@ -107,10 +112,6 @@ struct MessagePhotoTile: View {
         Binding(
             get: { photos.enlarged == key },
             set: { shown in if !shown, photos.enlarged == key { photos.dismiss() } })
-    }
-
-    static func label(name: String, failed: Bool) -> String {
-        failed ? "보낸 사진 \(name), \(failedText)" : "보낸 사진 \(name)"
     }
 
     /// 그림 비율을 지키며 `max` 안에 들어가는 크기(작은 그림은 키우지 않는다, 1포인트 = 1화소 기준).

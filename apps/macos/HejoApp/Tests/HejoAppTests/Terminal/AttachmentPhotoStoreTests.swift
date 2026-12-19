@@ -1,6 +1,6 @@
 // 일반 채팅·관제실 말풍선의 보낸 사진(docs/changes/chat-sent-photos/handoff.md 4.2절 A1~A9).
 // 저장소는 가짜 읽기 원본으로, 말풍선은 실제 `MessageRow`를 창의 `NSHostingView`에 올려 손쉬운 사용 트리로 확인한다.
-// 사진은 코드로 만든 작은 PNG이고, 실제 키체인·`~/.hermes`·서버를 쓰지 않는다.
+// 사진은 코드로 만든 PNG·JPEG이고, 실제 키체인·`~/.hermes`·서버를 쓰지 않는다.
 import AppKit
 import CoreGraphics
 import Foundation
@@ -14,8 +14,8 @@ import UniformTypeIdentifiers
 
 // MARK: 도구
 
-/// `width`×`height` 한 색 PNG.
-private func samplePNG(_ width: Int = 4, _ height: Int = 3) -> Data {
+/// `width`×`height` 한 색 그림.
+private func sampleImage(_ width: Int, _ height: Int, type: UTType) -> Data {
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
     let context = CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -23,10 +23,14 @@ private func samplePNG(_ width: Int = 4, _ height: Int = 3) -> Data {
     context.setFillColor(CGColor(srgbRed: 0.9, green: 0.2, blue: 0.1, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     let data = NSMutableData()
-    let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(destination, context.makeImage()!, nil)
     CGImageDestinationFinalize(destination)
     return data as Data
+}
+
+private func samplePNG(_ width: Int = 4, _ height: Int = 3) -> Data {
+    sampleImage(width, height, type: .png)
 }
 
 private struct FakeFailure: Error {}
@@ -88,8 +92,14 @@ private func userMessageJSON(_ id: String, topic: String, seq: Int, attachments:
 }
 
 /// 사진 응답 JSON(`GET /topics/{id}/attachments/{id}`).
-private func photoReply(_ id: String, _ name: String, _ data: Data = samplePNG()) -> MockReply {
-    .ok(#"{"id":"\#(id)","name":"\#(name)","mime":"image/png","size":\#(data.count),"data_base64":"\#(data.base64EncodedString())"}"#)
+private func photoReply(_ id: String, _ name: String, _ data: Data = samplePNG(), mime: String = "image/png") -> MockReply {
+    .ok(#"{"id":"\#(id)","name":"\#(name)","mime":"\#(mime)","size":\#(data.count),"data_base64":"\#(data.base64EncodedString())"}"#)
+}
+
+private func searchReply(size: Int) -> String {
+    let reply = Fixture.message("msg_run", seq: 2, text: "가격 비교", delivery: "dlv_run")
+    let photo = #"{"id":"att_search","name":"검색 결과.jpg","mime":"image/jpeg","size":\#(size),"kind":"image"}"#
+    return String(reply.dropLast()) + #","attachments":[\#(photo)]}"#
 }
 
 /// 창에 올린 뷰와 그 손쉬운 사용 트리. `AXUIElementCreateApplication(getpid())`에서 이 창의 고유 제목인 창을 찾아 읽는다
@@ -155,9 +165,13 @@ private final class AXScene {
     func photos() -> [Element] { elements().filter { $0.identifier == MessagePhotoTile.identifier } }
 
     func labels() -> [String] { elements().map(\.label) }
+
+    func popoverShown() -> Bool {
+        NSApp.windows.contains { $0.isVisible && $0 !== window && String(describing: type(of: $0)).contains("Popover") }
+    }
 }
 
-/// 실제 화면처럼 `MessageRow`(사용자 말풍선)로 그 메시지를 그린다.
+/// 실제 화면처럼 `MessageRow`로 그 메시지를 그린다.
 @MainActor
 private func row(_ message: Message, _ model: TerminalModel) -> some View {
     MessageRow(message: message, members: [], gate: "G1", model: model)
@@ -334,6 +348,65 @@ struct AttachmentPhotoStoreTests {
 
 @MainActor @Suite("말풍선의 보낸 사진(A5~A9)", .serialized)
 struct ChatSentPhotoViewTests {
+    @Test("검색 결과 JPEG는 늦게 도착해도 같은 답 아래에서 한 번만 읽고 좁은 폭에 맞춰 확대·닫는다")
+    func searchPhoto() async throws {
+        let data = sampleImage(960, 480, type: .jpeg)
+        let path = "/topics/topic_a/attachments/att_search"
+        let message = searchReply(size: data.count)
+        let h = await TerminalHarness.make {
+            runningScene($0)
+            $0.plugin("GET", path, photoReply("att_search", "검색 결과.jpg", data, mime: "image/jpeg"))
+        }
+        defer { h.cleanup() }
+        let gate = h.server.gate("GET", path)
+        defer { gate.open() }
+        let delivery = Fixture.delivery("dlv_run", message: "msg_u1", state: "done", reply: "msg_run")
+        h.server.emit("message.completed", id: "e-1", data: EventJSON.completed(message: message, delivery: delivery))
+        let model = h.model
+        try #require(await waitUntil { model.messages.items.last?.attachments?.first?.id == "att_search" })
+        let completed = try #require(model.messages.items.last)
+        let scene = AXScene(row(completed, model), width: 180)
+        defer { scene.close() }
+        let store = model.attachmentPhotos
+        let k = key("att_search")
+        try #require(await waitUntil { !h.server.sent("GET", path).isEmpty })
+        #expect(store.state(for: k) == .loading)
+        #expect(scene.photos().map(\.label) == ["검색 결과 화면"])
+        gate.open()
+        try #require(await waitUntil { store.image(for: k)?.width == 960 })
+        let tile = MessageAttachmentsView(attachments: try #require(completed.attachments), topicID: "topic_a",
+                                          photos: store, isSearchResult: true)
+        let size = ViewProbe.reportedSize(of: tile, proposedWidth: 180)
+        #expect(size == CGSize(width: 180, height: 90))
+        MessagePhotoTile.tap(store, k)
+        let shown = MessagePhotoTile.presentation(store, k)
+        #expect(shown.wrappedValue)
+        #expect(await waitUntil { scene.popoverShown() })
+        shown.wrappedValue = false
+        #expect(store.enlarged == nil)
+        #expect(await waitUntil { !scene.popoverShown() })
+        #expect(h.server.sent("GET", path).count == 1)
+    }
+
+    @Test("목록에서 열었을 때 만료된 검색 결과는 글을 유지하고 사진만 실패로 표시한다")
+    func expiredSearchPhoto() async throws {
+        let path = "/topics/topic_a/attachments/att_search"
+        let message = searchReply(size: 10)
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([message])))
+            $0.plugin("GET", path, .error(404, code: "attachment_not_found"))
+        }
+        defer { h.cleanup() }
+        let listed = try #require(h.model.messages.items.first)
+        let scene = AXScene(row(listed, h.model))
+        defer { scene.close() }
+        #expect(await waitUntil { scene.photos().map(\.label) == ["검색 결과 화면, 사진을 불러오지 못했어요"] })
+        #expect(h.model.messages.items.first?.text == "가격 비교")
+        MessagePhotoTile.tap(h.model.attachmentPhotos, key("att_search"))
+        #expect(h.model.attachmentPhotos.enlarged == nil)
+        #expect(h.server.sent("GET", path).count == 1)
+    }
+
     private let photoID = "att_photo"
     private let fileID = "att_doc"
 
@@ -440,9 +513,7 @@ struct ChatSentPhotoViewTests {
         #expect(await waitForPhoto(scene, store, k))
         // 타일 버튼의 동작(`Button { Self.tap(photos, key) }`, 아래 소스 검사)을 그대로 부른다. AXPress를 자기 프로세스에 보내면
         // 시험 실행기의 주 실행 루프가 멈춰 프로세스가 끝나므로(ChatWidthHandleAXTests.swift 머리말과 같은 제약) 실제 누르기는 수동 점검 M4에 맡긴다.
-        func popoverShown() -> Bool {
-            NSApp.windows.contains { $0.isVisible && $0 !== scene.window && String(describing: type(of: $0)).contains("Popover") }
-        }
+        let popoverShown = scene.popoverShown
         #expect(!popoverShown())
         MessagePhotoTile.tap(store, k)
         #expect(store.enlarged == k)

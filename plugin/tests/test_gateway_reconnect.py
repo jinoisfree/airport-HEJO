@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 import time
@@ -239,3 +240,41 @@ async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, m
     assert not live() and len(calls) == 1
     assert events[-1]["text"] == "done" and gateway.attach_count == 2
     assert any(item.get("key") == "second" for item in events)
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+@async_test
+async def test_search_evidence_requires_unbroken_live_subscription(gateway, pool, monkeypatch, disconnect):
+    url = "https://search.naver.com/search.naver?query=shoes"
+    tool = dict(name="browser_exec", tool_id="search", args={"code": f"new_tab('{url}')"})
+    result = json.dumps(dict(success=True, exit_code=0, output=""))
+    original = gateway._call
+
+    async def submit(ws, profile, method, params):
+        if method != "prompt.submit":
+            return await original(ws, profile, method, params)
+        session = gateway._session(ws, profile, params["session_id"])
+        session.generation += 1
+        await gateway._emit(session, "message.start", {})
+        await gateway._emit(session, "tool.start", tool)
+        return {"admission_id": "adm", "status": "queued", "ref": {"session_id": session.id}}
+
+    async def finish(session):
+        await gateway._emit(session, "tool.complete", dict(tool, is_error=False, result=result))
+        await gateway._emit(session, "message.complete", {"status": "complete", "text": "done"})
+
+    monkeypatch.setattr(gateway, "_call", submit)
+    stored, _ = await pool.wait(pool.create_session("mira", "request", None))
+    stream = GatewayRunner(pool).run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    async with asyncio.timeout(5):
+        assert (await anext(stream))["type"] == "started"
+        assert (await anext(stream))["state"] == "running"
+        if disconnect:
+            gateway.drop_all()
+        asyncio.run_coroutine_threadsafe(finish(gateway.sessions[stored]), gateway._loop).result(2)
+        activity, done = [item async for item in stream]
+    assert activity["state"] == "done" and done["text"] == "done"
+    if disconnect:
+        assert gateway.attach_count == 2 and "search_url_sha256" not in done
+    else:
+        assert done["search_url_sha256"] == hashlib.sha256(url.encode()).hexdigest()

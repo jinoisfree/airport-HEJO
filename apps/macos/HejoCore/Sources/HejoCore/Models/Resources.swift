@@ -322,7 +322,7 @@ public struct Message: Sendable, Equatable, Codable, Identifiable {
     public var activitiesTruncated: Bool
     /// 고객 채널이 붙인 카드(10단계). 가져온 직원 메시지 중 카드가 있는 것만 채워지고 나머지는 `nil`(카드를 읽지 못해도 `nil`, `text`가 대신 보인다).
     public var card: CustomerCard?
-    /// 사용자 메시지에 연결된 첨부 메타데이터(전송 순서). 표시할 첨부가 없거나 이전 서버 응답이면 nil.
+    /// 사용자 첨부(전송 순서) 또는 완료된 헤드 답의 검색 결과 사진 한 장. 첨부가 없거나 이전 서버 응답이면 nil.
     public var attachments: [Attachment]?
     /// 헤드가 연결한 사용자 글의 연결 표시(V7.5). 그 밖의 메시지와 키가 없는 옛 응답은 `nil`.
     public var route: MessageRoute?

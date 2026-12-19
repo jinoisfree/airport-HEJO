@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from . import context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
+from . import attachments, context_attach, document_guide, finance_guide, finance_space, format_guide, routing, settings as settings_mod, topic_title
 from .announce import Announcer
 from .constants import ACTIVITIES_MAX, ACTIVITY_CONTEXT_MAX_CHARS
 from .events import EventBus
@@ -27,6 +27,7 @@ from .views import Views, topic_grant_offered
 log = logging.getLogger("hejo_app")
 
 THINKING_LABEL = "생각 중"
+SEARCH_PHOTO_TIMEOUT = 3.0
 
 
 def _turn_tokens(value: Any) -> int | None:
@@ -316,6 +317,10 @@ class Engine:
         # 표식 줄을 떼는 기준은 '이 전달을 시작할 때 안내를 붙였는가'다(그 뒤 표시가 지워져도 뗀다, 9.5절 5번 가).
         st = _ReplyStream(topic_id, reply["id"], mark=topic_title.MarkStream() if title_guide else None)
         self._streams[d["id"]] = st
+        assignment = None
+        if (self.head is not None and not relay_id and user_msg["author_kind"] == "user"
+                and not user_msg["head_route"] and not user_msg["card"] and not finance_topic):
+            assignment = self.head.mem.state()
         stream = self.runner.run_turn(request)
         # 한 제출의 재생 이벤트에만 적용한다. 다른 직원·턴의 같은 prompt_id는 독립적이다.
         approvals: dict[str, tuple[str, bool]] = {}
@@ -356,7 +361,16 @@ class Engine:
                     self._on_activity(d, reply["id"], ev)
                 elif kind == "completed":
                     ev = self._release_mark(d, st, ev)
-                    self._on_completed(d, reply, ev, "".join(st.chunks), plan)
+                    accumulated = "".join(st.chunks)
+                    digest = ev.get("search_url_sha256")
+                    photo = None
+                    if (assignment and assignment.profile == profile and digest and ev.get("status") == "complete"
+                            and (ev.get("text") or accumulated).strip() and not any(paid for _, paid in approvals.values())):
+                        photo = await self._search_photo(d, ref, assignment.revision, digest,
+                                                         ev.get("search_target_sha256"))
+                        if not self._is_open(d["id"]):
+                            return
+                    self._on_completed(d, reply, ev, accumulated, plan, photo)
                     return
                 # started 등은 직원 답 메시지가 이미 streaming이라 할 일이 없다.
         finally:
@@ -659,7 +673,37 @@ class Engine:
         )
 
     # -- 끝내기 -------------------------------------------------------------------------------------------------
-    def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan) -> None:
+    async def _search_photo(self, d: Any, ref: SessionRef, revision: int, digest: str,
+                            target_digest: str | None) -> bytes | None:
+        """다른 전달이 끝나거나 중단되는 동안에도 원래 답에만 사진을 붙인다."""
+        from .head import browser_cdp, search_screen
+
+        def current() -> bool:
+            mem = self.head.mem
+            state = mem.state()
+            return (state.profile == ref.profile and state.revision == revision
+                    and d["id"] not in self._interrupting and not self.secure_input_pending(d["topic_id"])
+                    and mem.secure_input_topic(ref.profile, ref.hermes_session_id, d["id"]) == d["topic_id"]
+                    and not mem.delegations_linked(d["id"])
+                    and not self.store.scalar("SELECT 1 FROM deliveries WHERE steer_of=? LIMIT 1", (d["id"],)))
+
+        try:
+            async with asyncio.timeout(SEARCH_PHOTO_TIMEOUT):
+                if not current():
+                    return None
+                endpoint = await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
+                if endpoint and current():
+                    photo = await search_screen.capture_search(endpoint, digest, target_digest)
+                    if (photo and endpoint == await asyncio.to_thread(browser_cdp.cdp_url_for, ref.profile)
+                            and current()):
+                        return photo
+        except Exception:
+            # 설정, 대상 검증 또는 촬영 실패는 답변 실패가 아니다. 주소와 예외 원문은 기록하지 않는다.
+            pass
+        return None
+
+    def _on_completed(self, d: Any, reply: Any, ev: dict[str, Any], accumulated: str, plan: context_attach.ContextPlan,
+                      photo: bytes | None = None) -> None:
         usage = ev.get("usage") or {}
         self._store_usage(d["topic_session"], usage.get("used"), usage.get("limit"))
         status = ev.get("status")
@@ -667,7 +711,7 @@ class Engine:
         tokens = _turn_tokens(ev.get("tokens"))
         if status == "complete":
             self._finish(d["id"], message_state="completed", delivery_state="done", error_code=None, error_message=None, text=text, plan=plan,
-                         tokens=tokens)
+                         tokens=tokens, photo=photo)
             if self.head is not None:  # 완료 처리가 끝난 뒤 헤드 기억 정리를 예약한다(헤드 쪽 실패는 완료에 영향이 없다)
                 self.head.completed(d["topic_id"])
         elif status == "interrupted":
@@ -692,6 +736,7 @@ class Engine:
         close_pending_steers: bool = False,
         tokens: int | None = None,
         notify_head: bool = True,
+        photo: bytes | None = None,
     ) -> None:
         """전달을 끝낸다: 활동을 닫고, 직원 답 메시지와 전달을 닫고 `message.completed` → `agent.status` → `topic.updated`를 낸다.
 
@@ -722,7 +767,7 @@ class Engine:
         self._close_activities(d, reply["id"], failed=message_state != "completed")
         self._plans.pop(delivery_id, None)
         now = self.store.now_ts()
-        with self.store.txn():
+        with attachments.reply_transaction(self.store, d["topic_id"], reply["id"], photo):
             ordinal = self.store.next_ord()
             final_text = reply["text"] if text is None else text
             self.store.run(

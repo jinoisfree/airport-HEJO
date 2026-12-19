@@ -97,6 +97,7 @@ class GatewayRunner:
         # 턴 토큰 측정(계약 2절): 저장 세션 id → 마지막으로 아는 누적 `total`(시작값). 키가 없으면 '모름'. 메모리에만 둔다.
         self._token_starts: dict[str, int] = {}
         self._secure_admissions: set[str] = set()
+        self._search_admissions: set[str] = set()
 
     def compat_report(self) -> dict[str, Any]:
         return self.pool.compat.report()
@@ -255,6 +256,10 @@ class GatewayRunner:
             if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
                 from .head.secure_input_relay import SecureInputTurn
                 secure_turn = SecureInputTurn(profile, stored, request.delivery_id, state)
+            search = None
+            if isinstance(state, SessionState) and not disconnected.is_set():
+                from .head.search_evidence import SearchEvidence
+                search = SearchEvidence(request, state)
             submitted = True
             try:
                 receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
@@ -263,6 +268,9 @@ class GatewayRunner:
                 raise
             from .head.vault_relay import VaultCompletion
             completion = VaultCompletion(stored, epoch, seq, receipt)
+            if search is not None:
+                with self._lock:
+                    search.confirm(completion, receipt, self._search_admissions)
             if secure_turn is not None:
                 with self._lock:
                     secure_turn.confirm(receipt, self._secure_admissions)
@@ -332,6 +340,9 @@ class GatewayRunner:
                 if disconnected.is_set() and completion.other_completion(params):
                     continue
                 verified = completion.observe(params)
+                if disconnected.is_set() or not verified:
+                    search = None
+                fingerprint = search.observe(params) if search is not None else None
                 if disconnected.is_set() and completion.observed and params.get("type") == "message.complete" and not verified:
                     measured = True
                     yield unconfirmed()
@@ -346,6 +357,10 @@ class GatewayRunner:
                             event["surface"] = "vault-payment"
                     if event["type"] == "completed":
                         event = {**event, "tokens": self._measure_turn(stored, end)}
+                        if fingerprint and not disconnected.is_set():
+                            event["search_url_sha256"], target_digest = fingerprint
+                            if target_digest:
+                                event["search_target_sha256"] = target_digest
                         measured = True
                     yield event
                     if event["type"] == "completed":

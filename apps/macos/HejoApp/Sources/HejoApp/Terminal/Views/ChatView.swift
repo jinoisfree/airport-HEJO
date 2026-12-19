@@ -393,6 +393,15 @@ struct MessageRow: View {
             } else if AgentRowRules.showsTextBubble(for: message) {
                 // 답 글이 오기 전(진행 중·빈 글)에는 빈 말풍선을 그리지 않는다(진행 상태는 작업 줄이 보여 준다).
                 textBubble
+                // 검색 사진은 완료 당시 헤드가 남긴 첨부다. 이후 헤드가 바뀌어도 그 답에 그대로 표시한다.
+                if message.state == .completed, message.card == nil,
+                   let attachments = message.attachments, attachments.count == 1,
+                   let photo = attachments.first, photo.kind == .image, photo.mime == "image/jpeg" {
+                    MessageAttachmentsView(
+                        attachments: attachments, topicID: message.topicID, photos: model.attachmentPhotos,
+                        isSearchResult: true)
+                        .bubbleWidth(.bubble)
+                }
             }
 
             // 헤드의 답이면 위임 줄(V7.7 `delegations`): 답 아래 위임마다 한 줄, 누르면 그 주제로 간다.

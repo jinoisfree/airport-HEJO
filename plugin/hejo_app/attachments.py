@@ -8,15 +8,17 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
+from contextlib import contextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 from .clock import format_ts
-from .constants import ATTACHMENT_RETENTION_DAYS
+from .constants import ATTACHMENT_MAX_BYTES, ATTACHMENT_RETENTION_DAYS
 from .ids import new_id
 from .store import Store
 
@@ -73,6 +75,48 @@ def save(store: Store, topic_id: str, name: str, mime: str, data: bytes, kind: s
 def remove_files(store: Store, attachment_ids: list[str]) -> None:
     for attachment_id in attachment_ids:
         attachment_path(store, attachment_id).unlink(missing_ok=True)
+
+
+@contextmanager
+def reply_transaction(store: Store, topic_id: str, reply_id: str, photo: bytes | None):
+    """답 완료와 검색 사진 소유 관계를 같이 커밋한다. 사진만 실패하면 글은 계속 저장한다."""
+    aid = None
+    linked = False
+    try:
+        if photo and len(photo) <= ATTACHMENT_MAX_BYTES:
+            try:
+                aid = write_file(store, photo)
+            except OSError:
+                pass
+        with store.txn():
+            if aid is not None:
+                store.run("SAVEPOINT search_photo")
+                try:
+                    insert_row(store, aid, topic_id, "검색 결과.jpg", "image/jpeg", len(photo), "image")
+                    updated = store.run(
+                        "UPDATE messages SET attachment_ids=? WHERE id=? AND topic_id=? AND author_kind='agent' "
+                        "AND state='streaming' AND attachment_ids IS NULL", (json.dumps([aid]), reply_id, topic_id))
+                    if updated.rowcount != 1:
+                        raise ValueError("사진을 받을 답이 없습니다.")
+                    linked = True
+                except Exception:
+                    store.run("ROLLBACK TO search_photo")
+                finally:
+                    store.run("RELEASE search_photo")
+            yield
+        if linked:
+            aid = None
+    finally:
+        if aid is not None:
+            with suppress(OSError):
+                remove_files(store, [aid])
+
+
+def belongs_to_reply(store: Store, topic_id: str, attachment_id: str) -> bool:
+    """검색 사진은 서버가 만든 단일 원소 목록이다. 파일명이 같은 사용자 사진은 허용한다."""
+    return bool(store.scalar(
+        "SELECT 1 FROM messages WHERE topic_id=? AND author_kind='agent' AND attachment_ids=? LIMIT 1",
+        (topic_id, json.dumps([attachment_id]))))
 
 
 def _cutoff(store: Store) -> str:
