@@ -9,6 +9,54 @@ from hejo_app.runner import HermesError
 from stage6_util import ok_message
 
 
+@pytest.mark.parametrize("mode", ["manual", "smart", "off"])
+@pytest.mark.parametrize("permission", ["Ask", "Bypass"])
+@pytest.mark.parametrize("grant", [False, True])
+@pytest.mark.parametrize("notified", [False, True])
+@async_test
+async def test_payment_event_boundary_across_settings(hermes_home, mode, permission, grant, notified):
+    """설정은 실제 HEJO API로 전달하고, 이벤트 유무는 설정과 독립적으로 주입한다."""
+    from fake_hermes import ToolStart, ToolEnd
+
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        store = env.runtime.store
+        config = await env.ok(await env.put("/agents/mira/config", {"approvals": {"mode": mode}}))
+        assert config["approvals"]["mode"] == mode
+        await env.ok(await env.put(f"/topics/{tid}/agents/mira/settings", {"permission": permission}))
+        if grant:
+            store.run("INSERT INTO topic_grants(topic_id, pattern_key, created_at) VALUES (?, ?, ?)",
+                      (tid, "mcp_elicitation", store.now_ts()))
+
+        steps = [ToolStart("fill", "browser_vault", context="SAMPLE_ALIAS")]
+        if notified:
+            steps.append(Approval(request_id="card", tool_name=None, pattern_key="mcp_elicitation",
+                                  command="Fill payment card SAMPLE_ALIAS", description="sample",
+                                  offers=("once", "deny")))
+        steps.extend([ToolEnd("fill", "browser_vault"), Complete()])
+        fake.script("mira", *steps)
+        await ok_message(env, tid, text="test", to=["mira"])
+        if notified:
+            await wait_for(lambda: store.scalar("SELECT COUNT(*) FROM pending") == 1)
+            (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+            path = f"/pending/{item['id']}/respond"
+            for choice in ("allow_once", "allow_always_topic"):
+                response = await env.post(path, {"choice": choice})
+                assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
+            assert not fake.calls_of("respond_approval")
+            await env.ok(await env.post(path, {"choice": "deny"}))
+        await env.idle()
+        assert fake.calls_of("apply_settings")[-1]["settings"].yolo is (permission == "Bypass")
+        assert len(fake.calls_of("run_turn")) == 1
+        assert store.scalar("SELECT COUNT(*) FROM message_activities") > 0
+        assert store.scalar("SELECT COUNT(*) FROM pending") == int(notified)
+        assert store.scalar("SELECT COUNT(*) FROM events WHERE type='approval.requested'") == int(notified)
+        assert store.scalar("SELECT COUNT(*) FROM topic_grants") == int(grant)
+        assert not store.scalar("SELECT COUNT(*) FROM events WHERE data LIKE '%SAMPLE_ALIAS%'")
+        assert [c["choice"] for c in fake.calls_of("respond_approval")] == (["deny"] if notified else [])
+
+
 @pytest.mark.parametrize("ordinary_first", [False, True])
 @async_test
 async def test_replayed_payment_stays_restricted_per_delivery(hermes_home, monkeypatch, ordinary_first):
