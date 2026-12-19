@@ -14,7 +14,7 @@
     }
   },
   "staffTools": {
-    "hejo_vault_request": {"ok":false,"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "hejo_vault_request": {"arguments":[{"manager":"bitwarden"},{"manager":"bitwarden","action":"vault.unlock"},{"manager":"bitwarden","action":"payment.use","operation":"execute"},{"manager":"bitwarden","action":"payment.use","operation":"fill"}],"ok":false,"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
     "hejo_vault_wait": {
       "arguments":{"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
       "results":[{"ok":true,"decision":"approved","state":"succeeded"},{"ok":false,"decision":"denied","state":"not_started"},{"ok":false,"decision":"approved","state":"failed"},{"ok":false,"decision":"approved","state":"unknown"},{"ok":false}]
