@@ -10,6 +10,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {fixtureBridge} from "../bridge/client.mjs";
 import {readFrame} from "../bridge/frame.mjs";
+import {checkoutFixture} from "./payment.mjs";
 
 async function check(task, first, selected, guard) {
   const dir = mkdtempSync(join(tmpdir(), "hejo-ego-"));
@@ -24,15 +25,20 @@ async function check(task, first, selected, guard) {
   }
 }
 
-async function checkDocument(task, first, selected, mac, guard) {
+async function checkDocument(task, first, selected, mac, guard, payment) {
   // data: URLs have opaque origins. Serve only static, synthetic HTML.
   let submissions = 0;
   const server = createServer((req, res) => {
     if (req.method !== "GET" || req.url.startsWith("/submit")) submissions++;
-    res.writeHead(req.url === "/hejo-document-fixture" ? 200 : 404, {
+    const checkout = req.url === "/hejo-payment-fixture";
+    res.writeHead(checkout || req.url === "/hejo-document-fixture" ? 200 : 404, {
       "Content-Type": "text/html", "Cache-Control": "no-store",
       "Content-Security-Policy": "default-src 'none'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'",
     });
+    if (checkout) {
+      res.end('<button type="button" id="pay">Pay fixture</button>');
+      return;
+    }
     res.end(`<title>HEJO</title><input>
       <form action="/submit" method="post"><input></form>
       <iframe srcdoc='<form action="/submit" method="post"><input></form>'></iframe>`);
@@ -41,11 +47,17 @@ async function checkDocument(task, first, selected, mac, guard) {
   await once(server, "listening");
   try {
     const url = "http://127.0.0.1:" + server.address().port + "/hejo-document-fixture";
+    if (payment) {
+      const checkout = new URL("/hejo-payment-fixture", url).href;
+      await guard.recheck();
+      await selected.goto(checkout);
+      return await checkoutFixture(selected, guard, checkout, payment.headDecision, payment.verifyOrder);
+    }
     await exercise(task, first, selected, mac, url, guard);
-    assert.equal(submissions, 0);
   } finally {
     server.close();
     server.closeAllConnections();
+    assert.equal(submissions, 0);
   }
 }
 
@@ -308,6 +320,14 @@ async function exercise(task, first, selected, mac, url, guard) {
   assert.deepEqual(await deliver(selected, expiring), blank);
   assert.deepEqual(await deliver(first, reply), blank);
   assert.equal((await task.pages()).length, 2);
+}
+
+export async function runPaymentFixture(host, headDecision, verifyOrder) {
+  let result;
+  await runFixture(host, async (task, first, selected, guard) => {
+    result = await checkDocument(task, first, selected, null, guard, {headDecision, verifyOrder});
+  });
+  return result;
 }
 
 // Only an isolated test host may supply the two bound rounds. Never discover a CLI.

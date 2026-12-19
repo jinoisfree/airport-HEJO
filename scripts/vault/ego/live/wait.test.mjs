@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {runFixture} from "./check.mjs";
+import {runFixture, runPaymentFixture} from "./check.mjs";
 
 function fixture() {
   const issuedAt = Date.now();
@@ -40,6 +40,49 @@ function fixture() {
     return "written";
   };
   return {host, info, raw, round, target, calls, write, tabState};
+}
+
+for (const scenario of ["approved", "denied", "price", "reload", "url", "button", "lost", "frame"]) {
+  test("isolated checkout " + scenario, async () => {
+    const f = fixture();
+    let frame, approved, dispatches = 0;
+    const nonce = "a".repeat(32);
+    const create = f.round.createTaskSpace;
+    f.round.createTaskSpace = name => {
+      const space = create(name);
+      return {...space, newPage() {
+        const tab = space.newPage();
+        return {...tab, async goto(url) {
+          assert.equal(new URL(url).hostname, "127.0.0.1");
+          assert.match(await (await fetch(url)).text(), /id="pay"/);
+          frame = {id: tab.targetId, loaderId: "doc", securityOrigin: new URL(url).origin, url};
+        }, async cdp(method, params) {
+          if (method === "Page.getFrameTree") return {frameTree: {frame}};
+          if (method === "Page.createIsolatedWorld") return {executionContextId: 42};
+          assert.equal(method, "Runtime.callFunctionOn");
+          assert.equal(params.executionContextId, 42);
+          if (params.functionDeclaration.includes("globalThis.bindPayment()")) return {result: {value: nonce}};
+          dispatches++;
+          assert.equal(params.arguments[0].value, nonce);
+          if (scenario === "lost") throw Error("lost reply");
+          return {result: {value: scenario !== "button"}};
+        }};
+      }};
+    };
+    const result = await runPaymentFixture(f.host, target => {
+      approved = target;
+      if (scenario === "reload") frame.loaderId = "new";
+      if (scenario === "url") frame.url += "#other";
+      return scenario !== "denied";
+    }, target => {
+      if (scenario === "frame") frame.parentId = "other";
+      return target === approved && scenario !== "price";
+    });
+    assert.equal(approved?.operation, "execute");
+    assert.equal(approved?.field, "button#pay");
+    assert.equal(dispatches, Number(["approved", "button", "lost"].includes(scenario)));
+    assert.equal(result, scenario === "approved" ? "clicked" : scenario === "lost" ? "unknown" : "blocked");
+  });
 }
 
 for (const phase of ["waiting", "approved"]) {
