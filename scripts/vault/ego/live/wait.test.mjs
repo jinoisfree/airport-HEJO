@@ -4,7 +4,11 @@ import {runFixture} from "./check.mjs";
 
 function fixture() {
   const issuedAt = Date.now();
-  const target = Object.freeze({nonce: "fixture", issuedAt, expiresAt: issuedAt + 30000});
+  const target = Object.freeze({nonce: "fixture", targetId: "b", issuedAt, expiresAt: issuedAt + 30000});
+  const tabState = {rows: [{targetId: "a", openedBy: "agent"}, {targetId: "b", openedBy: "agent"}]};
+  let created = false;
+  const tabs = () => created ? tabState.rows.map(row => ({...row})) :
+    [{targetId: "a", label: "p1", openedBy: "agent", page: {targetId: "a"}}];
   const info = {instanceId: "original", profileId: "Profile 2", isDefault: false,
     disposable: true, offline: true, fresh: true};
   const raw = {id: 7, profileId: info.profileId, ownership: "agent"};
@@ -14,9 +18,14 @@ function fixture() {
     native: {listTaskSpaces: () => ({taskSpaces: [{...raw}]})},
     createTaskSpace(name) {
       raw.name = name;
-      return {spaceId: raw.id, name, ownership: "agent", page: () => "p1", newPage: () => "p2"};
+      return {spaceId: raw.id, name, ownership: "agent", tabs,
+        newPage() { created = true; return {targetId: "b"}; }};
     },
-    useTaskSpace: () => ({spaceId: raw.id, name: raw.name, finish: () => calls.push("finish")}),
+    useTaskSpace: () => ({spaceId: raw.id, name: raw.name, tabs, finish: () => calls.push("finish")}),
+  };
+  round.native.helpers = {
+    createTaskSpace: (...args) => round.createTaskSpace(...args),
+    useTaskSpace: (...args) => round.useTaskSpace(...args),
   };
   const host = {
     inspect: service => ({...info, service}),
@@ -30,15 +39,20 @@ function fixture() {
     calls.push("write");
     return "written";
   };
-  return {host, info, raw, round, target, calls, write};
+  return {host, info, raw, round, target, calls, write, tabState};
 }
 
 for (const phase of ["waiting", "approved"]) {
   for (const [source, field, replacement] of [
     ["raw", "ownership", "user"], ["raw", "profileId", "Profile 3"],
     ["info", "instanceId", "replacement"], ["round", "instanceId", "replacement"],
+    ["tabState", "rows", [{targetId: "a", openedBy: "agent"}, {targetId: "c", openedBy: "agent"}]],
+    ["tabState", "rows", [{targetId: "a", openedBy: "user"}, {targetId: "b", openedBy: "agent"}]],
+    ["tabState", "rows", [{targetId: "b", openedBy: "agent"}, {targetId: "b", openedBy: "agent"}]],
+    ["tabState", "rows", [{targetId: "b", openedBy: "agent"}]],
+    ["tabState", "rows", [{targetId: "a", openedBy: "agent"}, {targetId: "b"}]],
   ]) {
-    test(`${source}.${field} changed while ${phase} permanently rejects this approval`, async () => {
+    test(`${source}.${field} changed to ${JSON.stringify(replacement)} while ${phase} permanently rejects this approval`, async () => {
       const f = fixture();
       const original = f[source][field];
       let restored = false;
@@ -68,6 +82,37 @@ for (const phase of ["waiting", "approved"]) {
     });
   }
 }
+
+test("a user tab arriving after cleanup selection prevents finish", async () => {
+  const f = fixture();
+  const select = f.round.useTaskSpace;
+  f.round.useTaskSpace = id => {
+    const owned = select(id);
+    f.tabState.rows.push({targetId: "c", openedBy: "user"});
+    f.calls.push("added");
+    return owned;
+  };
+  await assert.rejects(runFixture(f.host, async () => {}), /isolation unconfirmed/);
+  assert.deepEqual(f.calls, ["open", "open", "added"]);
+});
+
+test("a missing SDK cannot fall back to top-level or native creation", async () => {
+  const f = fixture();
+  delete f.round.native.helpers;
+  f.round.native.createTaskSpace = () => f.calls.push("native");
+  await assert.rejects(runFixture(f.host, async () => {}), /isolation unconfirmed/);
+  assert.deepEqual(f.calls, ["open"]);
+});
+
+test("approval cannot be diverted to the first tab", async () => {
+  const f = fixture();
+  await runFixture(f.host, async (_task, _first, _selected, guard) => {
+    const wrong = Object.freeze({...f.target, targetId: "a"});
+    assert.equal(await guard.approve(wrong, () => f.calls.push("sign")), false);
+    assert.equal(await guard.consume(wrong, f.write), false);
+  });
+  assert.deepEqual(f.calls, ["open", "open", "finish"]);
+});
 
 test("concurrent deliveries consume a single approval exactly once", async () => {
   const {host, target, calls, write} = fixture();

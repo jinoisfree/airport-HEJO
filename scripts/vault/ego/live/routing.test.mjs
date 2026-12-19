@@ -33,9 +33,11 @@ function fixture(changes = {}) {
         assert.deepEqual(options, {profileId});
         raw = {id: 7, name, profileId, ownership: "agent"};
         space = {spaceId: 7, name, profileId, ownership: "agent",
-          page: label => label, newPage() {
+          tabs: () => (calls.includes("newPage") ? ["p1", "p2"] : ["p1"])
+            .map(targetId => ({targetId, label: targetId, page: {targetId}, openedBy: "agent"})),
+          newPage() {
             calls.push("newPage");
-            return "p2";
+            return {targetId: "p2"};
           }, ...changes.create};
         return space;
       },
@@ -49,16 +51,22 @@ function fixture(changes = {}) {
       },
     }),
   };
+  const open = host.openRound;
+  host.openRound = service => {
+    const round = open(service);
+    round.native.helpers = {createTaskSpace: round.createTaskSpace, useTaskSpace: round.useTaskSpace};
+    return round;
+  };
   return {calls, run: () => runFixture(host, (task, first, second) => {
     calls.push("exercise");
     assert.equal(task, space);
-    assert.deepEqual([first, second], ["p1", "p2"]);
+    assert.deepEqual([first.targetId, second.targetId], ["p1", "p2"]);
     if (changes.interrupt) throw Error("user_control");
   })};
 }
 
-const sequence = ["inspect", "open", "create", "verify", "newPage", "beforeExercise",
-  "exercise", "recheck", "cleanup", "beforeUse", "use", "beforeFinish", "finish"];
+const sequence = ["inspect", "open", "create", "verify", "verify", "newPage", "beforeExercise",
+  "exercise", "recheck", "cleanup", "beforeUse", "use", "beforeFinish", "beforeFinish", "recheck", "finish"];
 test("both rounds bind to one fixture and close only its own space", async () => {
   const {calls, run} = fixture();
   await run();
@@ -109,6 +117,18 @@ for (const step of ["verify", "beforeExercise", "beforeUse", "beforeFinish"]) {
     });
   }
 }
+
+test("an unexpected initial tab prevents creating a second tab", async () => {
+  const {calls, run} = fixture({create: {tabs: () => [{label: "p1", targetId: "a", openedBy: "user"}]}});
+  await assert.rejects(run, /isolation unconfirmed/);
+  assert.deepEqual(calls, ["inspect", "open", "create", "verify"]);
+});
+
+test("a tab inventory error does not reveal the native message", async () => {
+  const {calls, run} = fixture({create: {tabs() { throw Error("sample title"); }}});
+  await assert.rejects(run, {message: "Ego fixture isolation unconfirmed"});
+  assert.ok(!calls.includes("newPage"));
+});
 
 test("user takeover stops before reconnect", async () => {
   const {calls, run} = fixture({interrupt: true});

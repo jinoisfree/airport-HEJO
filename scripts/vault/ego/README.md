@@ -75,6 +75,10 @@ macOS의 임시 HOME과 HERMES_HOME에서 `node --test scripts/vault/ego/webview
 
 실제 탭에서 승인 전후와 입력 직전에 같은 문서인지 대조한다. HTTP 루프백에서 가상 문자열만 기록한다. 실제 HTTPS 로그인 사이트, 사용자 승인 키, 확장 설치 및 계정 비밀 전달은 시험 범위에서 제외한다. 이 검사는 제품의 자동 입력을 활성화하지 않는다.
 
+시험 호스트의 각 연결은 전용 런타임의 `ego` 객체를 `native`로 전달한다. [공식 SDK 초기화 코드](https://github.com/citrolabs/ego-lite/blob/9288728c7683fd1aa3046c707bf8affbdbb5920a/package/ego-browser/src/index.ts)에 맞춰 같은 객체의 `helpers`로 공간을 생성·선택한다. SDK가 없으면 기본 서비스나 전역 객체를 사용하지 않고 중단한다.
+
+[공식 탭 목록 구현](https://github.com/citrolabs/ego-lite/blob/9288728c7683fd1aa3046c707bf8affbdbb5920a/package/ego-browser/src/page-model.ts)에 따라 첫 탭은 `task.tabs()`에서 p1의 페이지와 대상 ID를 함께 얻는다. 두 번째 탭만 승인 대상으로 삼고 승인 전후와 입력 직전 두 탭이 모두 시험에서 만든 탭인지 확인한다. 정리 연결에서는 공간 번호로 선택한 뒤 이전 ID와 비교만 한다. 다른 탭이 추가되거나 대상과 소유권을 확인할 수 없으면 공간을 닫지 않는다.
+
 ## 04B 가상 표식의 전달 범위
 
 `node --test scripts/vault/ego/flow/exposure.test.mjs scripts/vault/ego/webview/renderer.test.mjs`로 대조한다. 시험 표식만 사용하고 개인 클립보드와 서비스에 연결하지 않는다.

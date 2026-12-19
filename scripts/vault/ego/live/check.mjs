@@ -58,9 +58,7 @@ async function exercise(task, first, selected, mac, url, guard) {
         frame.securityOrigin !== origin || frame.url !== url || frame.urlFragment) return null;
     return {targetId, loaderId: frame.loaderId, origin: frame.securityOrigin, url: frame.url};
   }
-  const tabs = await task.tabs();
-  assert.equal(tabs.length, 2);
-  for (const tab of tabs) assert.equal(tab.openedBy, "agent");
+  await guard.recheck();
   await Promise.all([first, selected].map(page => page.goto(url)));
   // Keep all approval state in a named isolated world in this round only.
   // Never retry in the default world if the document or its context disappears.
@@ -320,7 +318,11 @@ export async function runFixture(host, exerciseFixture = check) {
     if (!ok) throw Error("Ego fixture isolation unconfirmed");
   };
   // Inspect the disposable host out of band, before any browser connection.
-  const initial = await host.inspect(service);
+  async function checked(call) {
+    try { return await call(); }
+    catch { requireMatch(false); } // Never propagate SDK errors containing titles or URLs.
+  }
+  const initial = await checked(() => host.inspect(service));
   const profileId = initial?.profileId;
   const instanceId = initial?.instanceId;
   requireMatch(typeof instanceId === "string" && instanceId.trim() !== "" && instanceId !== service);
@@ -329,9 +331,17 @@ export async function runFixture(host, exerciseFixture = check) {
     info.instanceId === instanceId &&
     info.isDefault === false && info.disposable === true && info.offline === true;
   requireMatch(matches(initial) && initial.fresh === true);
-  const round = await host.openRound(service);
-  requireMatch(matches(round));
-  const task = await round.createTaskSpace(name, {profileId});
+  async function connect() {
+    const connection = await checked(() => host.openRound(service));
+    requireMatch(matches(connection));
+    const native = connection.native;
+    const helpers = native?.helpers;
+    requireMatch(typeof native?.listTaskSpaces === "function" &&
+      typeof helpers?.createTaskSpace === "function" && typeof helpers.useTaskSpace === "function");
+    return {connection, native, helpers};
+  }
+  const round = await connect();
+  const task = await checked(() => round.helpers.createTaskSpace(name, {profileId}));
   const id = task?.spaceId;
   requireMatch(Number.isSafeInteger(id) && id > 0);
   function checkHandle(handle) {
@@ -339,26 +349,36 @@ export async function runFixture(host, exerciseFixture = check) {
       handle.name === name && (handle.profileId === undefined || handle.profileId === profileId) &&
       (handle.ownership === undefined || handle.ownership === "agent"));
   }
-  async function verify(connection) {
+  async function verify({connection, native, helpers}) {
     // SDK handles may synthesize ownership. Only the native list is evidence.
-    requireMatch(matches(connection));
-    let result;
-    try {
-      result = await connection.native.listTaskSpaces();
-    } catch {
-      // Native errors may contain unrelated titles or service details.
-      requireMatch(false);
-    }
-    requireMatch(matches(connection) && Array.isArray(result?.taskSpaces) && !result.error_code);
+    const bound = () => matches(connection) && connection.native === native && native.helpers === helpers;
+    requireMatch(bound());
+    const result = await checked(() => native.listTaskSpaces());
+    requireMatch(bound() && Array.isArray(result?.taskSpaces) && !result.error_code && !result.error);
     const rows = result.taskSpaces.filter(row => row?.id === id);
     requireMatch(rows.length === 1 && rows[0].name === name &&
       rows[0].profileId === profileId && rows[0].ownership === "agent");
   }
   checkHandle(task);
   await verify(round);
-  const first = task.page("p1");
-  const selected = await task.newPage();
+  // task.page("p1") is lazy. The inventory supplies a resolved page and target.
+  const initialTabs = await checked(() => task.tabs());
+  requireMatch(Array.isArray(initialTabs) && initialTabs.length === 1 &&
+    initialTabs[0]?.label === "p1" && initialTabs[0].openedBy === "agent");
+  const {page: first, targetId: firstId} = initialTabs[0];
+  requireMatch(typeof firstId === "string" && firstId.trim() !== "" && first?.targetId === firstId);
   await verify(round);
+  const selected = await checked(() => task.newPage());
+  const selectedId = selected?.targetId;
+  requireMatch(typeof selectedId === "string" && selectedId.trim() !== "" && selectedId !== firstId);
+  async function verifyTabs(handle) {
+    const rows = await checked(() => handle.tabs());
+    requireMatch(Array.isArray(rows) && rows.length === 2 &&
+      [firstId, selectedId].every(id => rows.some(tab => tab?.targetId === id && tab.openedBy === "agent")));
+    checkHandle(handle);
+  }
+  await verify(round);
+  await verifyTabs(task);
   const pending = new WeakSet();
   const issued = new Set();
   let active = true;
@@ -367,8 +387,11 @@ export async function runFixture(host, exerciseFixture = check) {
       requireMatch(active && matches(await host.inspect(service)));
       checkHandle(task);
       await verify(round);
+      await verifyTabs(task);
+      await verify(round);
       requireMatch(active && matches(await host.inspect(service)));
-      requireMatch(active && matches(round));
+      requireMatch(active && matches(round.connection) && round.connection.native === round.native &&
+        round.native.helpers === round.helpers && first.targetId === firstId && selected.targetId === selectedId);
       checkHandle(task);
     } catch {
       active = false;
@@ -376,8 +399,9 @@ export async function runFixture(host, exerciseFixture = check) {
     }
   }
   const guard = {
+    recheck,
     async approve(target, authorize) {
-      if (!active || !Object.isFrozen(target)) return false;
+      if (!active || target?.targetId !== selectedId || !Object.isFrozen(target)) return false;
       await recheck();
       const allowed = await authorize(target);
       await recheck();
@@ -403,13 +427,19 @@ export async function runFixture(host, exerciseFixture = check) {
   }
 
   // A new round must still point to the original host and the same owned space.
-  requireMatch(matches(await host.inspect(service)));
-  const cleanup = await host.openRound(service);
+  requireMatch(matches(await checked(() => host.inspect(service))));
+  const cleanup = await connect();
   await verify(cleanup);
-  const owned = await cleanup.useTaskSpace(id);
+  const owned = await checked(() => cleanup.helpers.useTaskSpace(id));
   checkHandle(owned);
   await verify(cleanup);
-  await owned.finish({keep: []});
+  await verifyTabs(owned);
+  await verify(cleanup);
+  requireMatch(matches(await checked(() => host.inspect(service))));
+  checkHandle(owned);
+  requireMatch(matches(cleanup.connection) && cleanup.connection.native === cleanup.native &&
+    cleanup.native.helpers === cleanup.helpers);
+  await checked(() => owned.finish({keep: []}));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
