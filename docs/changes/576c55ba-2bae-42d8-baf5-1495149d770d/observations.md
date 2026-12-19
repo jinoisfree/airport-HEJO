@@ -636,3 +636,23 @@ Mac 알림 대역에서 잠금 해제 서명 후 보호 입력 대기 중 시스
 각 경우 원 직원 제출과 최종 보고는 한 건이다. 이전 서명을 다시 사용할 수 없고 목록 호출은 추가 승인이나 해제를 만들지 않았다. 실계정·실제 보호 입력·실제 브라우저는 사용하지 않았다. 모의 모델이 직접 실행한 대역 목록 호출을 실제 Hermes 도구 실행으로 판정하지 않는다.
 
 [계약](../../api-contract.md)의 기기 승인 v2(991~998행)는 같은 턴의 대기를 선택 사항으로 두며 후속 결과 자체에 별도 실행 권한을 부여하지 않는다. 해제는 프로필 범위다. [채택한 공개 표면](../../../plugin/hejo_app/hermes_surface.json)의 직원 도구 인자에는 세션 식별자만 있다. 도구 이벤트는 관측용이며 이미 발행된 허락에 대한 응답이나 세션 중단으로 임의의 후속 도구를 실행 직전에 차단할 수는 없다. 이 변경이 보장하는 범위는 HEJO가 관측한 세대 갱신과 로컬 결과 송신의 순서까지다. 후속 보호 동작은 실행기에서 대상·세대·일회 권한을 다시 검증해야 한다. 01C 부분 구현과 증거 2 판정을 유지한다.
+
+## 01C·02A 후속 보호 작업의 실행 전 통제 (61차)
+
+제품 기준 `34ae68b`. 2026-12-19 조회한 [최신 정식판 v1.0.7](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.7)의 커밋 `364f6582025d`와 [공식 main](https://github.com/NousResearch/hermes-agent/tree/134b65f869c9149b55dafd2e6c09113981acce8c)을 정적 대조했다. 두 판에서 hooks.md, plugins.py, plugins_context.py, plugins_dispatch.py, middleware.py, agent_factory.py, toolsets.py, browser_vault_tool.py는 각각 동일하다. agent/tool_executor.py의 _pre_tool_block 및 tools/calls.py의 _pre_dispatch_guards도 함수 구문 트리가 같다. 이번에는 Hermes를 실행하지 않았다.
+
+**기존 조사 보완.** 60차의 한계는 [HEJO 채택 목록](../../../plugin/hejo_app/hermes_surface.json)의 범위다. Hermes 자체에는 공개 실행 전 거부 훅이 있다. 다만 59~60차 합성 시험에서 확인한 독립 목록 호출을 운영 환경에서 봉쇄했다고 볼 근거는 없다.
+
+|경로|근거와 판정|
+|---|---|
+|실행 전 훅|[pre_tool_call](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/apps/docs/content/en/user-guide/features/hooks.md#L558-L602)의 block은 해당 호출을 중지한다. approve는 [Hermes 일반 허락](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/hermes_cli/plugins.py#L1391-L1419)을 요청한다. HEJO의 기기 서명과 일회 실행을 증명하지 않는다. modify로 인자가 달라질 수 있어 실행 직전 최종 대상도 확인해야 한다.|
+|실패 처리|등록된 정책 콜백의 [시간 초과와 예외](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/hermes_cli/plugins_dispatch.py#L352-L385)는 차단 지시로 바뀐다. 반면 훅 미등록·무효 반환에는 거부가 없고 [상위 호출부 예외](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/agent/tool_executor.py#L668-L681)나 [직접 호출 경로의 예외](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/calls.py#L252-L274)는 진행할 수 있다. [예외 일부가 응답에 포함](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/hermes_cli/plugins_dispatch.py#L110-L125)되므로 인자·비밀·원문 오류 없이 고정된 차단 문구를 써야 한다.|
+|호출 귀속|[훅에 전달하는 값](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/hermes_cli/plugins.py#L1311-L1332)에 원 제출·접수·실행 세대가 함께 없다. 앞선 두 직원 관찰에서 모델 호출 ID가 반복됐다. [실행 미들웨어](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/hermes_cli/middleware.py#L199-L214)는 다음 호출을 생략할 수 있으나 호출 전 예외 시 체인이 계속된다. on_tool_start와 post_tool_call은 관찰용이다. main의 [관리 작업자 실행 기록](https://github.com/NousResearch/hermes-agent/blob/134b65f869c9149b55dafd2e6c09113981acce8c/agent/tool_dispatch_evidence.py#L1-L10)도 선택적 내부 기록이며 HEJO가 소비 가능한 승인 증명으로 확인되지 않았다.|
+|도구 권한|[GUI 작업자 구성](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tui_gateway/agent_factory.py#L412-L485)은 기본적으로 CLI 설정을 사용하나 명시적 환경 설정과 코딩 모드 등을 고려한다. [도구 묶음 선택](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/toolsets.py#L616-L669)은 범위를 줄일 수 있다. [browser_vault](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/browser_vault_tool.py#L1349-L1383)는 browser 묶음에 속하고 목록·해제·입력·저장·코드 입력이 같은 도구다. 묶음 전체를 빼면 잠김 감지와 일반 브라우저 기능도 영향을 받는다.|
+
+### 진행 범위
+
+- **현 계약 안**에서 [계약 1.7절과 6절](../../api-contract.md)의 요청·대기 및 서명 검증을 유지한다. 결과 미확인 시 HEJO 소유 작업은 중단한다. [기존 프로필 설정 경로](../../../plugin/hejo_app/hermes_admin.py#L190-L248)의 선택적 조회·변경·재조회는 대역으로 시험할 수 있다. 설정값만으로 실행 중 세션의 권한이나 개별 동작의 차단을 확인할 수 없다.
+- **다음 격리 검증**은 공식 임시 복제본의 시험 플러그인에 고정 거부만 등록해 합성 목록과 가상 보호 도구의 처리기 진입 횟수를 센다. 정상·명시 거부·미등록·예외·만료와 동일 인자 동시 호출을 구분한다. 실데이터 없이 기존 호환 검사 경로 안에서만 수행한다.
+- **별도 승인 대상**은 제품의 register_hook·register_middleware 채택, 직원 설치와 필수 기능 판정 변경, 새 호출 증명·로컬 소켓 권한·전용 실행기 도입이다. 공개 표면, 호환 검사, 계약과 vault-staff.json 변경안을 먼저 제시한다. 계약과 예시 변경은 승인 후 전용 커밋으로 분리한다. 운영 프로필 권한·서비스 변경은 별도다.
+- **제품 연결 조건**은 훅이 없어도 일회 권한 없는 보호 작업은 실행기에 진입하지 못하고, 다른 경로로 같은 보호 자원을 사용할 수 없음을 입증하는 것이다. 단독 훅, 일반 허락, 프로필 전체 잠금으로 이를 대신하지 않는다. 01C·02A는 부분 구현을 유지한다.
