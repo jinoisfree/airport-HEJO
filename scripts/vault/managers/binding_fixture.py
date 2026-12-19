@@ -151,17 +151,33 @@ class Connections:
     def __init__(self):
         self._lock = Lock()
         self._active = {}
+        self._gates = {}
+
+    def _gate(self, key):
+        # Keep the same gate across disconnects, including identical reconnects.
+        with self._lock:
+            return self._gates.setdefault(key, Lock())
+
+    def commit_fill(self, choice, current, sink):
+        key = (choice["profile"], choice["manager"])
+        with self._gate(key):
+            # Waiting behind another fill can invalidate the target or deadline.
+            if not current():
+                return False
+            sink(choice["item"])
+            return True
 
     def disconnect(self, profile, manager):
-        with self._lock:
-            self._active.pop((profile, manager), None)
+        key = (profile, manager)
+        with self._gate(key), self._lock:
+            self._active.pop(key, None)
 
     def connect(self, row):
         assignment = row["assignment"]
         profile, manager = assignment["profile"], assignment["manager"]
         key = (profile, manager)
         generation = object()
-        with self._lock:
+        with self._gate(key), self._lock:
             # Reauthentication invalidates the previous connection immediately.
             self._active[key] = (generation, None)
         choices = item_choices(profile, row.get("origin"), [row])
@@ -169,7 +185,7 @@ class Connections:
             return None
         if select_item(assignment, row["inspect"]) is None:
             return None
-        with self._lock:
+        with self._gate(key), self._lock:
             if self._active.get(key) != (generation, None):
                 return None
             if item_choices(profile, row.get("origin"), [row]) != choices:

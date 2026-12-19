@@ -48,8 +48,7 @@ def prepare(connections, choice, target, clock, *, device="device", server="serv
             item = resolve()
             if item != selected["item"] or not current():
                 return False
-            sink(item)
-            return True
+            return connections.commit_fill(selected, current, sink)
         except (ValueError, TypeError, OSError):
             return False
 
