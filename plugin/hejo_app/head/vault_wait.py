@@ -58,8 +58,9 @@ def serve_wait(base, profile, session, request, deadline, read):
             bound = address.lstat()
             if not stat.S_ISSOCK(bound.st_mode) or bound.st_uid != os.geteuid():
                 return False
-            address.chmod(0o600)
             listener.listen(2)
+            # 직원은 0600을 연결 준비 신호로 본다. 수신 시작 전에 신호를 보내지 않는다.
+            address.chmod(0o600)
             listener.settimeout(0.2)
             while monotonic() < deadline:
                 if read() is False:

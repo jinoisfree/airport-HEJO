@@ -25,8 +25,12 @@ async def test_vault_guidance_is_scoped_to_the_reply_tool_activity(hermes_home):
         for tool in ("hejo_vault_request", "hejo_vault_wait", "read_file"):
             env.fake.script("atlas", ToolStart("c", tool), ToolEnd("c", tool),
                             Complete(text="hejo_vault_request 사용법"))
-            await delegate(env, topic, project, instruction="도구 확인")
+            before = len(reports(env))
+            origin, _ = await delegate(env, topic, project, instruction="도구 확인")
             await env.idle()
+            assert len(reports(env)) == before + 1
+            assert sum(r["message_id"] == origin["id"] for r in reports(env)) == 1
+            assert len(turns(env, "atlas")) == before + 1
             text = turns(env, HEAD)[-1]["text"]
             assert "hejo_vault_request 사용법" in text
             if tool == "read_file":

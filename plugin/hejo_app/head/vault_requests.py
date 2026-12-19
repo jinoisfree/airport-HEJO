@@ -54,6 +54,7 @@ class _Request:
     delivery: str
     connected: _LiveConnection | None
     settled: Event = field(default_factory=Event, compare=False, repr=False)
+    wait_started: Event = field(default_factory=Event, compare=False, repr=False)
 
     @property
     def action(self):
@@ -227,6 +228,13 @@ class VaultRequests:
                 identity_key = "".join(f"{len(s.encode())}:{s}" for s in original)
                 if not self._service.store.vault_claim(identity_key):
                     return False
+                # 같은 전달에서 호출 번호만 바꾼 중복 요청도 원 카드를 공유하지 않는다.
+                # 거절 뒤 중복 호출이 재생되지 않도록 위의 원본 선점은 유지한다.
+                if any(r.unlock and r.delivery == req.delivery and r.profile == profile
+                       and r.session == session_id and r.topic_session == topic_session
+                       and r.manager == manager and r.unlock.generation == unlock.generation
+                       and r.epoch == epoch and r.head == head for r in self._pending.values()):
+                    return False
             self._pending[key] = req
             if staff_turn:
                 self._observed[profile] = staff_turn.scope, epoch
@@ -237,6 +245,14 @@ class VaultRequests:
     def wait_for_result(self, req, reference, active):
         from ..vault_devices import VaultDevices
         from .vault_wait import start_wait
+
+        if (not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{64}", reference)
+                or (req.unlock and req.unlock.request != reference) or not active()):
+            return
+        with self._lock:
+            if req.wait_started.is_set() or not req.live():
+                return
+            req.wait_started.set()
 
         store = self._service.store
         devices = VaultDevices(store.path.parent)

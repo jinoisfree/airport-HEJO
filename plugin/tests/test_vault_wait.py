@@ -15,7 +15,7 @@ import pytest
 
 from hejo_app import errors
 from hejo_app.adapter import GatewayRunner
-from hejo_app.head.vault_relay import VaultRelay
+from hejo_app.head.vault_relay import UnlockCall, VaultRelay
 from hejo_app.head.vault_request_tool import register_staff
 from hejo_app.head.vault_wait import serve_wait
 from test_vault_requests import env, staff, _signed
@@ -31,6 +31,62 @@ def hermes_home(monkeypatch):
         yield root
 
 
+def test_late_wait_at_original_deadline_cannot_open_socket_or_extend_card(env, staff, monkeypatch):
+    session = "worker-session"
+    captured = []
+    accept = env.requests.staff_turn("staff", session, "d")
+    ref = "a" * 64
+    assert accept(UnlockCall("bitwarden", session, 2, "first", ref), lambda: True, capture=captured.append)
+    req, = captured
+    pending = dict(env.pending, action="approval.pending.v2")
+    item, = asyncio.run(env.requests.handle("login-cookie", pending))["items"]
+    monkeypatch.setattr("hejo_app.head.vault_wait.start_wait", lambda *args: pytest.fail("expired listener"))
+    monkeypatch.setattr("hejo_app.head.vault_requests.monotonic", lambda: req.deadline)
+    env.requests.wait_for_result(req, ref, lambda: True)
+    with pytest.raises(errors.ApiError) as expired:
+        asyncio.run(env.requests.handle("login-cookie", _decide(env, item)))
+    assert expired.value.status == 400
+    snapshot = asyncio.run(env.requests.handle("login-cookie", pending))
+    assert not snapshot["items"]
+    result, = snapshot["results"]
+    assert (result["id"], result["decision"], result["state"]) == (item["id"], "expired", "not_started")
+    env.pool.call.assert_not_called()
+
+
+def test_duplicate_unlock_never_inherits_card_or_wait(env, staff, monkeypatch):
+    session = "worker-session"
+    accept = env.requests.staff_turn("staff", session, "d")
+    captured, listeners = [], []
+    monkeypatch.setattr("hejo_app.head.vault_wait.start_wait", lambda *args: listeners.append(args))
+
+    def send(manager, call, ref):
+        return accept(UnlockCall(manager, session, 2, call, ref * 64), lambda: True, capture=captured.append)
+
+    def cards():
+        return asyncio.run(env.requests.handle("login-cookie", dict(env.pending, action="approval.pending.v2")))["items"]
+
+    assert send("bitwarden", "first", "a")
+    item, = cards()
+    assert not send("bitwarden", "duplicate", "b")
+    assert cards() == [item] and len(captured) == 1
+    assert send("onepassword", "other", "c")
+    assert len(cards()) == 2
+    req = captured[0]
+    env.requests.wait_for_result(req, "b" * 64, lambda: True)
+    assert not listeners
+    for _ in range(2):
+        env.requests.wait_for_result(req, "a" * 64, lambda: True)
+    listener, = listeners
+    assert listener[3:5] == ("a" * 64, req.deadline)
+    asyncio.run(env.requests.handle("login-cookie", _decide(env, item, "deny")))
+    assert listener[-1]() == ("denied", "not_started")
+    assert not send("bitwarden", "duplicate", "d")
+    remaining, = cards()
+    assert remaining["manager"] == "onepassword"
+    env.pool.call.assert_not_called()
+
+
+@pytest.mark.parametrize("timing", ["waiting", "late", "omitted"])
 @pytest.mark.parametrize("unlock,decision,state", [
     (False, "approve", "succeeded"),
     (True, "approve", "succeeded"),
@@ -39,7 +95,7 @@ def hermes_home(monkeypatch):
     (True, "deny", "not_started"),
 ])
 def test_worker_gets_one_result_within_the_original_turn(
-        env, staff, hermes_home, monkeypatch, unlock, decision, state):
+        env, staff, hermes_home, monkeypatch, unlock, decision, state, timing):
     home = hermes_home / "profiles" / "staff"
     home.mkdir(parents=True)
     monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(
@@ -90,7 +146,10 @@ def test_worker_gets_one_result_within_the_original_turn(
             tool = dict(name="hejo_vault_request", tool_id="first", args=args)
             self.emit("tool.start", **tool)
             self.emit("tool.complete", **tool, is_error=False, result=issued)
-            self.emit("tool.start", name="hejo_vault_wait", tool_id="second", args=reference)
+            if timing == "waiting":
+                self.emit("tool.start", name="hejo_vault_wait", tool_id="second", args=reference)
+            elif timing == "omitted":
+                self.emit("message.complete", status="complete", text="stopped")
             return {"admission_id": "original", "ref": {"session_id": session}}
 
     pool = Pool()
@@ -100,32 +159,51 @@ def test_worker_gets_one_result_within_the_original_turn(
     request = SimpleNamespace(session=SimpleNamespace(profile="staff", hermes_session_id=session),
                               delivery_id="d", attachments=(), context_block="", text="test")
 
+    pending = dict(env.pending, action="approval.pending.v2") if unlock else env.pending
+
+    async def decide(item):
+        signed = (_decide if unlock else _signed)(env, item, decision)
+        if state == "unknown":
+            with pytest.raises(errors.ApiError) as failure:
+                await env.requests.handle("login-cookie", signed)
+            assert failure.value.status == 502
+        else:
+            await env.requests.handle("login-cookie", signed)
+        with pytest.raises(errors.ApiError) as replay:
+            await env.requests.handle("login-cookie", signed)
+        assert replay.value.status == 400
+        assert not (await env.requests.handle("login-cookie", pending))["items"]
+
     async def run():
         stream = runner.run_turn(request)
+        item = None
+        delivered = 0
         async for event in stream:
+            if event.get("name") == "hejo_vault_request" and event.get("state") != "running":
+                item, = (await env.requests.handle("login-cookie", pending))["items"]
+                if timing == "late":
+                    await decide(item)
+                    pool.emit("tool.start", name="hejo_vault_wait", tool_id="second", args=reference)
             if event.get("name") != "hejo_vault_wait" or event.get("state") != "running":
                 continue
             assert event.get("context") is None
-            pending = dict(env.pending, action="approval.pending.v2") if unlock else env.pending
-            item, = (await env.requests.handle("login-cookie", pending))["items"]
-            signed = (_decide if unlock else _signed)(env, item, decision)
             result = asyncio.create_task(asyncio.to_thread(wait, reference, session_id=session))
-            if state == "unknown":
-                with pytest.raises(errors.ApiError) as failure:
-                    await env.requests.handle("login-cookie", signed)
-                assert failure.value.status == 502
-            else:
-                await env.requests.handle("login-cookie", signed)
+            if timing == "waiting":
+                await decide(item)
             outcome = json.loads(await result)
+            delivered += 1
             assert outcome == dict(ok=state == "succeeded", state=state,
                                    decision="approved" if decision == "approve" else "denied")
-            with pytest.raises(errors.ApiError) as replay:
-                await env.requests.handle("login-cookie", signed)
-            assert replay.value.status == 400
             assert wait(reference, session_id=session) == '{"ok":false}'
             pool.emit("tool.complete", name="hejo_vault_wait", tool_id="second", args=reference, result=outcome)
             pool.emit("message.complete", status="complete", text="done")
-        assert event["type"] == "completed" and pool.submissions == 1
+        assert event["type"] == "completed" and item is not None
+        if timing == "omitted":
+            env.service.store.run("UPDATE deliveries SET state='done'")
+            assert (await env.requests.handle("login-cookie", pending))["items"] == [item]
+            await decide(item)
+            assert not (hermes_home / "hejo_app/vw").exists()
+        assert pool.submissions == 1 and delivered == int(timing != "omitted")
 
     asyncio.run(asyncio.wait_for(run(), timeout=5))
     if unlock:
@@ -135,6 +213,27 @@ def test_worker_gets_one_result_within_the_original_turn(
         assert [call.args[1] for call in env.pool.call.call_args_list] == expected[state]
     else:
         env.pool.call.assert_called_once()
+
+
+def test_wait_listens_before_publishing_ready_mode(hermes_home, monkeypatch):
+    base = hermes_home / "hejo_app"
+    base.mkdir(mode=0o700)
+    ref = "a" * 64
+    address = base / "vw" / ref[:16]
+    original = Path.chmod
+    connected = []
+
+    def publish(path, mode, **kwargs):
+        original(path, mode, **kwargs)
+        if path == address and mode == 0o600:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(1)
+                client.connect(str(path))
+                connected.append(True)
+
+    monkeypatch.setattr(Path, "chmod", publish)
+    assert not serve_wait(base, "staff", "session", ref, monotonic() + 3, lambda: False)
+    assert connected == [True] and not address.exists()
 
 
 def test_wait_cannot_replace_an_existing_socket(hermes_home):
