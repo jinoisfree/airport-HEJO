@@ -5,6 +5,7 @@ import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from fake_order_provider import FakeOrderProvider
 from harness import TestClock
+from hejo_app.head.vault_payment import PaymentTarget, matches_execution
 from hejo_app.store import Store
 from hejo_app.vault_devices import VaultDevices
 from hejo_app.vault_types import signing_data_v2
@@ -24,6 +26,7 @@ from test_vault_devices import _key
 
 
 TRADE_FIELDS = ("origin", "instrumentRef", "last4", "targetDigest", "payee", "product", "currency", "amountMinor")
+TARGET = PaymentTarget("staff", "window", "tab", "doc", 1, "https://example.com:8443/checkout", "confirm")
 
 
 def order_ref(order, nonce):
@@ -40,6 +43,8 @@ class TrialExecutor:
         self.devices = VaultDevices(home / "hejo_app")
         self.provider = provider
         self.clock = clock
+        self.target = TARGET
+        self.source = _payment()
 
     def open(self):
         return closing(Store(self.path, self.clock))
@@ -96,7 +101,18 @@ class TrialExecutor:
 
         # 이 시점에 실행기가 사라져도 다음 실행기는 조회만 한다.
         try:
-            result = self.provider.submit(key, order, item["expires"])
+            current = self.provider.snapshot()
+            with self.devices.registration(item["server"], item["device"]) as active:
+                now = self.clock.now().timestamp()
+                if now >= item["expires"]:
+                    result = "expired"
+                elif not active or not matches_execution(
+                    item, target=self.target, current=current, source=self.source, devices=self.devices,
+                    signature=signature, pending_ref=order_ref(current, item["nonce"]), now=now,
+                ):
+                    result = "changed"
+                else:
+                    result = self.provider.submit(key, order, item["expires"])
         except TimeoutError:
             return "unknown"
         return self.record(key, result)
@@ -119,6 +135,7 @@ class TrialExecutor:
 @pytest.fixture
 def trial(hermes_home):
     values = _payment()
+    values["targetDigest"] = TARGET.digest(values["origin"])
     order = {k: values[k] for k in TRADE_FIELDS}
     clock = TestClock()
     provider = FakeOrderProvider(dict(order, order_id="order", version=1, expires=int(clock.now().timestamp()) + 90), clock)
@@ -148,6 +165,12 @@ def test_changed_order_requires_new_decision(trial, changes):
     executor, item, sign = trial
     provider = executor.provider
     old = sign(item)
+    if "origin" in changes:
+        executor.target = replace(TARGET, url=changes["origin"] + "/checkout")
+        changes = dict(changes, targetDigest=executor.target.digest(changes["origin"]))
+    if "targetDigest" in changes and "origin" not in changes:
+        executor.target = replace(TARGET, document="new")
+        changes = dict(changes, targetDigest=executor.target.digest(item["origin"]))
     provider.change(**changes)
     assert executor.decide(item["pendingRef"], "approve", old) == "changed"
     assert executor.decide(item["pendingRef"], "approve", old) == "closed"
@@ -156,6 +179,108 @@ def test_changed_order_requires_new_decision(trial, changes):
     assert provider.submissions == provider.confirmations == 0
     assert executor.decide(new["pendingRef"], "approve", sign(new)) == "confirmed"
     assert provider.submissions == provider.confirmations == 1
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("amount", "changed"), ("target", "changed"), ("version", "changed"),
+    ("approval_deadline", "expired"), ("order_deadline", "expired"),
+    ("before_deadline", "confirmed"),
+])
+def test_recheck_after_claim_without_another_approval_event(trial, change, expected):
+    executor, item, sign = trial
+    provider = executor.provider
+    if change == "order_deadline":
+        provider.change(expires=int(executor.clock.now().timestamp()) + 5)
+        item = executor.issue(item["device"])
+    ref, signature = item["pendingRef"], sign(item)
+
+    def after_first_check():
+        if change == "amount":
+            provider.change(amountMinor="49001")
+        elif change == "target":
+            provider.change(targetDigest="b" * 64)
+        elif change == "version":
+            provider.change()
+        else:
+            executor.clock.advance({"approval_deadline": 60, "order_deadline": 5, "before_deadline": 59}[change])
+
+    assert executor.decide(ref, "approve", signature, before_commit=after_first_check) == expected
+    assert executor.decide(ref, "approve", signature) == "closed"
+    assert executor.reconcile(ref) == expected
+    assert provider.submissions == provider.confirmations == int(expected == "confirmed")
+    assert provider.lookups == 0
+
+
+@pytest.mark.parametrize("changes", [
+    {"profile": "other"}, {"window": "w2"}, {"tab": "t2"}, {"document": "d2"},
+    {"navigation": 2}, {"navigation": True}, {"url": TARGET.url + "?changed"},
+    {"url": "https://example.com/checkout"}, {"field": "other"}, {"field": ""},
+])
+def test_live_browser_change_without_order_change(trial, changes):
+    executor, item, sign = trial
+    def change_target():
+        executor.target = replace(TARGET, **changes)
+
+    assert executor.decide(item["pendingRef"], "approve", sign(item), before_commit=change_target) == "changed"
+    assert executor.provider.submissions == 0
+
+
+@pytest.mark.parametrize("field", [
+    "head", "profile", "session", "requester", "topicRef", "deliveryRef", "generation", "sourceRef", "manager",
+])
+def test_source_change_after_claim_stops_submission(trial, field):
+    executor, item, sign = trial
+    def change_source():
+        executor.source[field] = True if field == "generation" else "other"
+
+    assert executor.decide(item["pendingRef"], "approve", sign(item), before_commit=change_source) == "changed"
+    assert executor.provider.submissions == 0
+
+
+def test_no_event_or_topic_grant_can_replace_an_execution_signature(trial):
+    executor, item, sign = trial
+    fill = dict(item, operation="fill", pendingRef="", payee="", product="", currency="", amountMinor="")
+    with executor.open() as db:
+        db.run("INSERT INTO topic_grants VALUES (?, ?, ?)", (item["topicRef"], "vault-payment", db.now_ts()))
+    for signature in (None, "", sign(fill), sign(item, "deny")):
+        assert executor.decide(item["pendingRef"], "approve", signature) == "invalid"
+        assert not matches_execution(item, target=TARGET, current=executor.provider.snapshot(),
+                                     pending_ref=item["pendingRef"], source=executor.source,
+                                     now=executor.clock.now().timestamp(), devices=executor.devices,
+                                     signature=signature)
+    assert executor.provider.submissions == 0
+
+
+def test_final_snapshot_timeout_is_not_retried(trial, monkeypatch):
+    executor, item, sign = trial
+    ref = item["pendingRef"]
+
+    def unavailable():
+        raise TimeoutError
+
+    def after_claim():
+        monkeypatch.setattr(executor.provider, "snapshot", unavailable)
+
+    assert executor.decide(ref, "approve", sign(item), before_commit=after_claim) == "unknown"
+    assert executor.decide(ref, "approve", sign(item)) == "closed"
+    assert executor.reconcile(ref) == "unknown"
+    assert executor.provider.lookups == 1
+    assert executor.provider.submissions == 0
+
+
+def test_device_revoked_on_final_order_read_blocks_submission(trial, monkeypatch):
+    executor, item, sign = trial
+    snapshot = executor.provider.snapshot
+
+    def revoke():
+        executor.devices.revoke(item["device"])
+        return snapshot()
+
+    def after_claim():
+        monkeypatch.setattr(executor.provider, "snapshot", revoke)
+
+    assert executor.decide(item["pendingRef"], "approve", sign(item), before_commit=after_claim) == "changed"
+    assert executor.provider.submissions == 0
 
 
 def test_provider_rechecks_after_last_read(trial, monkeypatch):
