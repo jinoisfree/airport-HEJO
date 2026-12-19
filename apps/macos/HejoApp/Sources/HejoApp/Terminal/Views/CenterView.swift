@@ -219,6 +219,7 @@ private struct BoardColumns<Flight: View, Subject: View, Alert: View, Status: Vi
 /// 검은 출발 안내판: DEPARTURES, ALL·ACTIVE·DONE 필터, 편명 5칸·상태 8칸 글자판, BOARDING 줄 진행선, 스크롤.
 struct DeparturesBoard: View {
     let model: TerminalModel
+    @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -231,6 +232,7 @@ struct DeparturesBoard: View {
         .background(TerminalPalette.boardBackground, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.06), lineWidth: 1))
         .foregroundStyle(TerminalPalette.boardText)
+        .topicDeleteAlert($pendingDeletion)
     }
 
     var header: some View {
@@ -289,6 +291,7 @@ struct DeparturesBoard: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     ForEach(topics) { topic in
+                        let target = model.deletionTarget(for: topic)
                         // F2: `Button`이라 접근성 `AXPress`로 눌린다(좌표 클릭 불필요). 라벨·선택 표시는 DepartureRow가 단다.
                         Button { model.submit(.selectTopic(topic.id)) } label: {
                             DepartureRow(
@@ -298,6 +301,7 @@ struct DeparturesBoard: View {
                             )
                         }
                         .buttonStyle(.hejo(.row))
+                        .contextMenu { TopicDeleteMenuItem(target: target, pending: $pendingDeletion) }
                         .onAppear { model.submit(.topicRowAppeared(topic.id)) }
                     }
                     footer(state)

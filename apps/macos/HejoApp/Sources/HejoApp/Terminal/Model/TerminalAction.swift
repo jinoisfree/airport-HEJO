@@ -59,6 +59,7 @@ enum TerminalAction {
     case renameProject(id: String, name: String)
     case deleteProject(id: String)
     case archiveTopic(id: String)
+    case deleteTopic(id: String)
     case renameTopic(id: String, title: String)
     case showAgentInfo(profile: String)
     case dismissAgentInfo
@@ -108,7 +109,7 @@ enum TerminalAction {
         case showCrewManager, dismissCrewManager, addMember, askRemoveMember, cancelRemoveMember, openAgentSettings, setFilter, selectTopic, topicRowAppeared, retryTopics
         case setTopicStartText, applyTopicStartMention, attachToTopicStart, attachURLsToTopicStart, removeTopicStartAttachment
         case sendTopicStart, retryTopicStart, tapOverlayBackground
-        case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic
+        case assignLead, clearLead, removeMember, renameProject, deleteProject, archiveTopic, deleteTopic
         case renameTopic, showAgentInfo, dismissAgentInfo, copyMessage, copyConversation, retryDelivery, requestUndo, compressContext
         case respondApproval, respondQuestion, messageRowAppeared, retryMessages, toggleActivityList
         case setDraftText, applyMention, sendDraft, stopAll, attach, attachURLs, removeAttachment
@@ -166,6 +167,7 @@ enum TerminalAction {
         case .renameProject: return .renameProject
         case .deleteProject: return .deleteProject
         case .archiveTopic: return .archiveTopic
+        case .deleteTopic: return .deleteTopic
         case .renameTopic: return .renameTopic
         case .showAgentInfo: return .showAgentInfo
         case .dismissAgentInfo: return .dismissAgentInfo
@@ -238,7 +240,7 @@ enum TerminalControlMap {
         ],
         "C5": [.assignLead, .clearLead, .removeMember],
         "C6": [.showOverlay, .renameProject, .deleteProject],
-        "C7": [.archiveTopic, .renameTopic, .showOverlay],
+        "C7": [.archiveTopic, .renameTopic, .deleteTopic, .showOverlay],
         "C8": [.showAgentInfo, .dismissAgentInfo],
         "H1": [.respondApproval],
         "H2": [.respondQuestion],
@@ -342,6 +344,7 @@ extension TerminalModel {
         case .renameProject(let id, let name): return await failureText(renameProject(id: id, name: name))
         case .deleteProject(let id): return await failureText(deleteProject(id: id))
         case .archiveTopic(let id): return await failureText(archiveTopic(id: id))
+        case .deleteTopic(let id): return await failureText(deleteTopic(id: id))
         case .renameTopic(let id, let title): return await failureText(renameTopic(id: id, title: title))
         case .showAgentInfo(let profile): await showAgentInfo(profile: profile)
         case .dismissAgentInfo: dismissAgentInfo()
@@ -384,11 +387,14 @@ extension TerminalModel {
 
     /// 기다리지 않고 동작을 실행한다(화면의 버튼·키가 부른다).
     func submit(_ action: TerminalAction) {
+        let connectionID = pluginClient?.connectionID
         let topic = selectedTopicID
         let project = selectedProjectID
         let card = topicStart?.clientMessageID
         Task {
             switch action {
+            case .deleteTopic:
+                guard connectionID == pluginClient?.connectionID, project == selectedProjectID else { return }
             case .attach, .attachURLs, .attachToTopicStart, .attachURLsToTopicStart, .sendDraft:
                 guard topic == selectedTopicID, project == selectedProjectID,
                       card == topicStart?.clientMessageID else { return }

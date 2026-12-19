@@ -35,8 +35,8 @@ CONTRACT = REPO_ROOT / "docs" / "api-contract.md"
 EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
-# 개발실 사진 3개(message-images·image·image-not-found 404)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 296  # Claude 앱 가져오기 포함
+# 개발실 사진 3개, Claude 앱 가져오기와 주제·개발실 작업 삭제 및 재전송 예시 7개를 포함한다.
+EXPECTED_HTTP_EXAMPLES = 303
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -100,7 +100,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 83
+    assert len(table) == 84
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -155,6 +155,11 @@ async def _prepare(env: Env, name: str) -> None:
             studio.change_connection("atlas", {"service": "reports", "scopes": ["read"], "revision": 0})
     elif name in ("topics-create-ok.json",):
         store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_3'")  # 예시의 default_recipient가 null
+    elif name == "topics-start-deleted.json":
+        example = json.loads((PLUGIN_EXAMPLES / name).read_text())
+        created = await env.ok(await env.post(example["path"], example["request"]["body"]), 201)
+        await env.idle()
+        await env.ok(await env.request("DELETE", "/topics/" + created["topic"]["id"]))
     elif name in ("topics-archive-ok.json", "topics-unarchive-ok.json"):
         store.run("UPDATE projects SET lead_profile = NULL WHERE id = 'proj_example_1'")  # 예시의 default_recipient가 null
     elif name == "messages-send-topic-archived.json":

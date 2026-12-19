@@ -153,10 +153,13 @@ extension StudioWorkspaceModel {
 
     /// 기록 사진의 축소본. 지금 보는 탭(다른 탭이면 그 탭, 아니면 주 세션)에서 읽는다. 실패하면 nil.
     func photo(_ image: StudioDevTimelineImage, job: StudioDevJob) async -> NSImage? {
+        guard jobs.contains(where: { $0.jobID == job.jobID }) else { return nil }
+        let token = generation
         let tab = otherTab?.id
         let key = [job.jobID, tab ?? "", image.id].joined(separator: "|")
         if let cached = photoCache[key] { return cached }
         guard let found = try? await client.image(job: job, imageID: image.id, tab: tab),
+              token == generation, jobs.contains(where: { $0.jobID == job.jobID }),
               let small = StudioPhotoRules.thumbnail(found.data, max: 640) else { return nil }
         photoCache[key] = small
         return small

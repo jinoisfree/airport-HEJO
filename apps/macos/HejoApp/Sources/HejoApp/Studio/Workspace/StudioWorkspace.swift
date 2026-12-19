@@ -43,7 +43,15 @@ struct StudioWorkspace<Content: View>: View {
             filters: StudioWorkspaceModel.topicFilters, shortLabels: true,
             select: { id in Task { await workspace.select(id) } },
             create: { workspace.newProject() },
-            toggleCompletion: { Task { await workspace.toggleCompletion() } })
+            toggleCompletion: { Task { await workspace.toggleCompletion() } },
+            deletionTarget: { id in
+                let assignment = model.studioAssignment.generation
+                return workspace.deletionTarget(for: id) {
+                    assignment == model.studioAssignment.generation &&
+                        model.studioAssignment.profile == workspace.developer &&
+                        model.studioServerGeneration.uuidString == workspace.server
+                }
+            })
     }
 
     private var contextKey: String {

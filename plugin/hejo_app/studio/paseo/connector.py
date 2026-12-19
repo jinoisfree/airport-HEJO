@@ -525,49 +525,76 @@ class PaseoConnector:
                 "clientMessageId": message_id, "labels": {}, **shown})
         return self._with(run)
 
-    def tabs(self, workspace: str) -> list[dict] | None:
-        """작업 공간의 보관되지 않은 세션(하위 에이전트 제외)을 만든 순서로, TABS_READ_LIMIT개까지.
-        항목 {"id", "title", "state", "pending", "created_at"}. 읽기 실패는 None(예외를 던지지 않는다)."""
+    def tabs(self, workspace: str, *, include_archived: bool = False) -> list[dict] | None:
+        """화면에는 보관되지 않은 세션만 제한된 수로 보여 준다.
+
+        삭제 확인 때는 보관된 세션도 필요하다. 목록이 불완전하면 None으로 거절한다.
+        """
         if not isinstance(workspace, str) or not 1 <= len(workspace) <= 512:
             return None
 
-        def run(conn: _Connection) -> list[dict]:
+        def run(conn: _Connection) -> list[dict] | None:
             found: list[dict] = []
             cursor: str | None = None
+            cursors: set[str] = set()
             while len(found) < TABS_READ_LIMIT:
                 req: dict = {"type": "fetch_agents_request",
-                             "filter": {"workspaceId": workspace, "excludeSubagents": True, "includeArchived": False},
+                             "filter": {"workspaceId": workspace, "excludeSubagents": True, "includeArchived": include_archived},
                              "sort": [{"key": "created_at", "direction": "asc"}],
                              "page": {"limit": TABS_READ_LIMIT}}
                 if cursor:
                     req["page"]["cursor"] = cursor
                 p = conn.request(req, "fetch_agents_response")
                 entries = p.get("entries")
-                if not isinstance(entries, list):
+                if p.get("error") or not isinstance(entries, list):
                     raise PaseoUnavailable("agent list is malformed", code="protocol")
                 for e in entries:
                     agent = e.get("agent") if isinstance(e, dict) else None
-                    if not isinstance(agent, dict) or not isinstance(agent.get("id"), str):
+                    if not isinstance(agent, dict) or not isinstance(agent.get("id"), str) or not agent["id"]:
+                        if include_archived:
+                            return None
                         continue
-                    if agent.get("archivedAt"):
+                    if agent.get("archivedAt") and not include_archived:
                         continue
                     if agent.get("workspaceId") not in (None, workspace):
+                        if include_archived:
+                            return None
                         continue
+                    if include_archived and not isinstance(agent.get("pendingPermissions"), list):
+                        return None
                     found.append(agent)
                 info = p.get("pageInfo") if isinstance(p.get("pageInfo"), dict) else {}
                 nxt = info.get("nextCursor")
-                if not info.get("hasMore") or not isinstance(nxt, str) or not nxt or nxt == cursor:
+                if include_archived and (not isinstance(info.get("hasMore"), bool) or len(found) > TABS_READ_LIMIT):
+                    return None
+                if not info.get("hasMore"):
                     break
+                if not entries or not isinstance(nxt, str) or not nxt or nxt in cursors or len(found) >= TABS_READ_LIMIT:
+                    if include_archived:
+                        return None
+                    break
+                cursors.add(nxt)
                 cursor = nxt
+            if include_archived and info.get("totalCount", len(found)) != len(found):
+                return None
             seen: set[str] = set()
             out = []
             for agent in found:
                 if agent["id"] in seen:
+                    if include_archived:
+                        return None
                     continue
                 seen.add(agent["id"])
                 out.append(agent)
             out.sort(key=lambda a: str(a.get("createdAt") or ""))   # 안정 정렬: 같은 시각은 받은 순서
-            return [_tab_of(a) for a in out[:TABS_READ_LIMIT]]
+            tabs = [_tab_of(a) for a in out[:TABS_READ_LIMIT]]
+            if include_archived:
+                for tab, agent in zip(tabs, out):
+                    if agent.get("status") == "closed":
+                        tab["state"] = "closed"
+                    # 형식을 해석할 수 없는 권한 요청도 삭제를 막는다.
+                    tab["pending"] = len(agent["pendingPermissions"])
+            return tabs
         try:
             return self._with(run)
         except PaseoUnavailable:

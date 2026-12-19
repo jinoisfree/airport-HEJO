@@ -31,6 +31,10 @@ struct InstagramActivity {
         entries[topicID]?.unread = false
     }
 
+    mutating func remove(topicID: String) {
+        entries[topicID] = nil
+    }
+
     func isUnread(topicID: String) -> Bool {
         entries[topicID]?.unread == true
     }

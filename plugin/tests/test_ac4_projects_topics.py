@@ -44,7 +44,7 @@ async def test_flight_numbers_are_unique_per_project_and_never_reused_after_arch
         await env.ok(await env.post(f"/topics/{t3}/archive"))  # 가장 큰 번호를 보관해도
         t4 = await env.ok(await env.post(f"/projects/{pid}/topics", {"title": "4"}), 201)
         assert t4["flight_no"] == 4 and t4["flight_code"] == "HJ004"
-        env.runtime.store.run("DELETE FROM topics WHERE id = ?", (t4["id"],))  # 삭제해도(가장 큰 번호의 행이 사라져도)
+        assert await env.ok(await env.delete(f"/topics/{t4['id']}")) == {"id": t4["id"], "deleted": True}
         t5 = await env.ok(await env.post(f"/projects/{pid}/topics", {"title": "5"}), 201)
         assert t5["flight_no"] == 5
         other = await env.ok(await env.post("/projects", {"name": "다른"}), 201)

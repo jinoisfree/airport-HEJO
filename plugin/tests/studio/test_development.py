@@ -362,7 +362,7 @@ def test_push_success_once(env):
     done = env.service.push(DEV, body)
     assert done["push"] == {"state": "pushed", "commit": push["commit"]}
     assert done["job"]["state"] == "completed" and done["job"]["completed"] is True
-    assert done["job"]["capabilities"] == ["status", "reopen", "archive"]
+    assert done["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
     assert done["job"]["revision"] == job["revision"] + 1
     assert len(env.pushes) == 1 and env.pushes[0]["commit"] == push["commit"]
     approve(env, body)
@@ -422,7 +422,7 @@ def test_lost_response_no_reexecution(env, outcome):
     env.push_result = "pushed"
     if outcome == "pushed":
         assert checked["job"]["state"] == "completed"
-        assert checked["job"]["capabilities"] == ["status", "reopen", "archive"]
+        assert checked["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
         denied(409, service.command, DEV, dict(command="recheck", job_id=job["job_id"]))
     elif outcome == "unknown":
         assert checked["job"]["capabilities"] == ["status", "recheck"]
@@ -630,7 +630,7 @@ def test_chat_create_one_topic_one_send_with_notice(chat_env):
     assert set(job) == JOB_KEYS == set(CHAT_JOB)
     assert job["mode"] == "chat" and job["topic_id"] == "topic_1" and job["revision"] == 0
     assert job["state"] == "waiting" and job["busy"] is False
-    assert job["capabilities"] == ["status", "message", "complete", "cancel", "archive"]
+    assert job["capabilities"] == ["status", "message", "complete", "cancel", "archive", "delete"]
     assert job["archived"] is False and job["tabs"] == []
     for key in ("model", "reasoning", "usage", "session", "workflow", "conflict"):
         assert job[key] is None
@@ -710,7 +710,7 @@ def test_chat_commands(chat_env):
     after = env.service.command(DEV, dict(command="status", job_id=job["job_id"]))["job"]
     assert after["state"] == "waiting" and "resume" not in after["capabilities"]
     completed = control(env, after, "complete", "c1")
-    assert completed["state"] == "completed" and completed["capabilities"] == ["status", "reopen", "archive"]
+    assert completed["state"] == "completed" and completed["capabilities"] == ["status", "reopen", "archive", "delete"]
     reopened = control(env, completed, "reopen", "r1")
     assert reopened["state"] == "waiting" and reopened["mode"] == "chat"
     env.chat.is_busy = True

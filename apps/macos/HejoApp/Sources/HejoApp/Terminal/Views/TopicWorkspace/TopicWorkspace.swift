@@ -102,6 +102,7 @@ private struct TopicPanel: View {
     let selection: TopicSelection
     let width: Double
     @Local private var searching = false
+    @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
     @FocusState private var focused: Bool
 
     private var compact: Bool { width <= 270 }
@@ -142,10 +143,12 @@ private struct TopicPanel: View {
                         }
                         ForEach(visible) { row in
                             let selected = selection.selectedID == row.id
+                            let target = selection.deletionTarget?(row.id)
                             Button { selection.select(row.id) } label: {
                                 TopicCard(row: row, selected: selected, compact: compact, narrow: narrow)
                             }
                             .accessibilityAddTraits(selected ? .isSelected : [])
+                            .contextMenu { TopicDeleteMenuItem(target: target, pending: $pendingDeletion) }
                             .anchorPreference(key: TopicAnchor.self, value: .bounds) {
                                 selected ? [.row: $0] : [:]
                             }
@@ -173,6 +176,7 @@ private struct TopicPanel: View {
             .padding(.vertical, compact ? 9 : 13)
         }
         .buttonStyle(.plain)
+        .topicDeleteAlert($pendingDeletion)
         .foregroundStyle(Color(hex: 0xebeff7))
         .padding(.horizontal, compact ? 7 : 14)
         .background {

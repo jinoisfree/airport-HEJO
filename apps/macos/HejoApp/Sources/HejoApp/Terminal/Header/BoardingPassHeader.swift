@@ -61,7 +61,7 @@ enum BoardingPassMetrics {
 
 // MARK: 문맥 메뉴
 
-/// 탑승권 머리의 문맥 메뉴(제목 바꾸기·보관) 값과 콜백. 보관된 주제에서는 두 항목 모두 눌리지 않는다.
+/// 보관된 주제에서는 제목 바꾸기·보관을 막고 삭제는 별도로 확인한다.
 struct BoardingPassMenu {
     static let renameTitle = "제목 바꾸기…"
     static let archiveTitle = "주제 보관"
@@ -72,12 +72,15 @@ struct BoardingPassMenu {
     var canArchive: Bool
     var onRename: () -> Void
     var onArchive: () -> Void
+    let deletionTarget: TopicDeletionTarget?
 
-    init(canRename: Bool = true, canArchive: Bool = true, onRename: @escaping () -> Void, onArchive: @escaping () -> Void) {
+    init(canRename: Bool = true, canArchive: Bool = true, onRename: @escaping () -> Void, onArchive: @escaping () -> Void,
+         deletionTarget: TopicDeletionTarget? = nil) {
         self.canRename = canRename
         self.canArchive = canArchive
         self.onRename = onRename
         self.onArchive = onArchive
+        self.deletionTarget = deletionTarget
     }
 
     /// 메뉴 한 항목.
@@ -87,7 +90,7 @@ struct BoardingPassMenu {
         let action: () -> Void
     }
 
-    /// 화면에 그리는 항목(위에서 아래 순서). `archived`면 모두 눌리지 않는다.
+    /// 제목 변경과 보관 항목. `archived`면 둘 다 눌리지 않는다.
     func items(archived: Bool) -> [Item] {
         [
             Item(title: Self.renameTitle, enabled: canRename && !archived, action: onRename),
@@ -153,6 +156,7 @@ struct BoardingPassHeader: View {
     let originBadge: String?
     let onCopy: () -> Void
     let menu: BoardingPassMenu
+    @Local private var pendingDeletion: TopicDeleteConfirmation? = nil
     /// 대화 복사 진행 중이면 버튼을 막고 모래시계를 보인다.
     let isCopying: Bool
     @Environment(\.palette) private var palette
@@ -194,7 +198,12 @@ struct BoardingPassHeader: View {
             ForEach(Array(menu.items(archived: topic.archived).enumerated()), id: \.offset) { _, item in
                 Button(item.title, action: item.action).disabled(!item.enabled)
             }
+            if let target = menu.deletionTarget {
+                Divider()
+                TopicDeleteMenuItem(target: target, pending: $pendingDeletion)
+            }
         }
+        .topicDeleteAlert($pendingDeletion)
     }
 
     /// 펀치 구멍 중심이 절취선(GATE 칸 왼쪽 경계) 위에 오도록 오른쪽에서 들인 거리.

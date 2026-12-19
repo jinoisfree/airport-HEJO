@@ -225,6 +225,9 @@ final class TerminalModel {
     @ObservationIgnored private var composerTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored private var topicsGeneration = -1
+    // 삭제 전 시작한 페이지·이벤트가 늦게 도착해도 이 연결에서는 되살리지 않는다.
+    @ObservationIgnored private var deletedTopics: Set<String> = []
+    @ObservationIgnored private var changingAddress = false
     @ObservationIgnored private var refreshingProjects: Set<String> = []
     @ObservationIgnored private var refreshAgain: Set<String> = []
     @ObservationIgnored private var composerKey: String?
@@ -266,6 +269,7 @@ final class TerminalModel {
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
+        TopicDeletionNotice.observe(self)
         chatWidthPreference = TerminalLayoutPreferences(defaults: settingsDefaults).chatWidth
         pinnedProjectIDs = ProjectPinsStore(defaults: settingsDefaults).load()
         let controlRoom = ControlRoomPreferences(defaults: settingsDefaults)
@@ -458,6 +462,8 @@ final class TerminalModel {
 
     /// 서버 주소를 바꾸고 그 주소로 다시 연결한다. 규칙에 맞지 않으면 연결하지 않고 이유를 돌려준다(성공은 `nil`).
     func changeAddress(_ address: String) async -> String? {
+        changingAddress = true
+        defer { changingAddress = false }
         do {
             let result = try await dependencies.changeAddress(address)
             phase = .connecting
@@ -519,6 +525,9 @@ final class TerminalModel {
         for task in topicLookups.values { task.cancel() }
         topicLookups.removeAll()
         awaitingTopic.removeAll()
+        deletedTopics.removeAll()
+        refreshingProjects.removeAll()
+        refreshAgain.removeAll()
         arrivalTopics.removeAll()
         instagram = InstagramActivity()
         replyReads = ReplyReadTracker()
@@ -578,15 +587,23 @@ final class TerminalModel {
 
     /// 대기 목록('내 답 필요')과 오늘 이륙 수를 새로 읽는다. 실패하면 안내를 띄우고 이전 값을 지키지 않고 그대로 둔다.
     private func loadPendingAndSummary(plugin: PluginClient) async {
+        guard pluginClient?.connectionID == plugin.connectionID else { return }
+        let generation = avatars.generation
+        let deletionCount = deletedTopics.count
         do {
-            pending = PendingBoard(list: try await plugin.pending())
+            let list = try await plugin.pending()
+            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
+            pending = withoutDeletedTopics(PendingBoard(list: list))
         } catch {
+            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
             notice = "대기 중인 허락·질문을 읽지 못했어요: \(describe(error))"
         }
         do {
             let summary = try await plugin.summary(utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60)
+            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
             takeoff.setSummary(departedToday: summary.departedToday)
         } catch {
+            guard generation == avatars.generation, deletionCount == deletedTopics.count else { return }
             notice = "오늘 이륙 수를 읽지 못했어요: \(describe(error))"
         }
     }
@@ -604,7 +621,12 @@ final class TerminalModel {
     }
 
     private func topicsChanged(_ snapshot: PageLoaderState<Topic>) {
-        let state = ListState(snapshot)
+        let previous = selectedTopic
+        var state = ListState(snapshot)
+        for topic in state.items where deletedTopics.contains(topic.id) {
+            state.counts?.subtract(topic)
+        }
+        state.items.removeAll { deletedTopics.contains($0.id) }
         topics = state
         for topic in state.items where arrivalTopics[topic.id] != nil || awaitingTopic[topic.id] != nil {
             reconcileArrival(topic)
@@ -613,8 +635,21 @@ final class TerminalModel {
             topicsGeneration = state.generation
             takeoff.record(snapshot: state.items)
             runway.snapshot(state.items)
+            // 다른 기기에서의 삭제에는 이벤트가 없다. 필터·페이지 이동과 구별하려고 단건으로 확인한다.
+            if let previous, !previous.archived, !deletedTopics.contains(previous.id),
+               state.hasLoadedInitialPage, !state.items.contains(where: { $0.id == previous.id }),
+               let plugin = pluginClient {
+                checkMissingTopic(previous, plugin: plugin)
+            }
         }
-        if selectedTopicID == nil, let first = state.items.first {
+        selectFirstVisibleTopicIfNeeded()
+    }
+
+    private func selectFirstVisibleTopicIfNeeded() {
+        guard selectedTopicID == nil else { return }
+        if isFinanceSelected, let firstVisible = financeWindow?.firstVisibleTopic {
+            if let id = firstVisible() { selectTopic(id, markRead: false) }
+        } else if let first = displayedTopics.first {
             selectTopic(first.id, markRead: false)
         }
     }
@@ -814,7 +849,7 @@ final class TerminalModel {
         let generation = avatars.generation
         do {
             let target = try await plugin.topic(id: topicID)
-            guard avatars.generation == generation else { return false }
+            guard avatars.generation == generation, !deletedTopics.contains(topicID) else { return false }
             if target.projectID == headProject?.id {
                 await enterHead(topic: target.id)
             } else {
@@ -852,7 +887,7 @@ final class TerminalModel {
     /// 주제를 고른다. 목록(`topics`)에 아직 없으면 `GET /topics/{id}`로 읽어 채팅 머리에 쓴다.
     /// `known`은 방금 목록에 넣어 그 값을 이미 아는 주제(질문창 성공)다: 목록이 갱신되기 전까지 그 값을 쓰고 다시 읽지 않는다.
     func selectTopic(_ id: String, known: Topic? = nil, markRead: Bool = true) {
-        guard let clients else { return }
+        guard let clients, !deletedTopics.contains(id) else { return }
         if markRead && instagram.isUnread(topicID: id) { instagram.markRead(topicID: id) }
         guard selectedTopicID != id else { return }
         cancelRecallChat()
@@ -864,6 +899,10 @@ final class TerminalModel {
         observers["messages"] = Task { @MainActor [weak self] in
             for await state in await loader.states() {
                 if Task.isCancelled { break }
+                if case .notFound(.topic, _)? = state.failure?.error {
+                    self?.recordDeletion(id, projectID: self?.selectedProjectID, connectionID: clients.plugin.connectionID)
+                    break
+                }
                 self?.messages = ListState(state)
             }
         }
@@ -876,7 +915,9 @@ final class TerminalModel {
         } else if arrivalTopics[id] == nil && !topics.items.contains(where: { $0.id == id }) {
             Task { [weak self] in
                 guard let topic = try? await clients.plugin.topic(id: id) else { return }
-                await MainActor.run { if self?.selectedTopicID == id { self?.fallbackTopic = topic } }
+                guard let self, self.selectedTopicID == id,
+                      self.pluginClient?.connectionID == clients.plugin.connectionID else { return }
+                self.fallbackTopic = topic
             }
         }
         composer = ComposerState()
@@ -1219,6 +1260,14 @@ final class TerminalModel {
             await finishTopicStart(result, retry: retry)
             return nil
         case .failure(.rejected(let error)):
+            if case .conflict(.topicDeleted, _) = error {
+                // 이미 지운 주제의 글과 첨부를 새 요청으로 바꾸지 않는다.
+                overlay = nil
+                let message = "이 요청으로 만든 주제가 이미 삭제되어 목록을 다시 불러왔어요."
+                notice = message
+                await topicsLoader?.reload()
+                return message
+            }
             topicStart?.rejected(reason: TerminalErrorText.text(error), newClientMessageID: makeClientMessageID())
             return topicStart?.notice
         case .failure(.unknown):
@@ -1232,13 +1281,17 @@ final class TerminalModel {
     /// `GET /topics/{id}`로 지금 상태를 읽어 넣으며(읽기가 실패하면 응답의 topic), 없고 첫 시도면 응답의 topic을 넣는다.
     private func finishTopicStart(_ result: TopicStartResult, retry: Bool) async {
         overlay = nil
+        guard !deletedTopics.contains(result.topic.id) else {
+            notice = "다른 창에서 이미 삭제한 주제예요."
+            return
+        }
         let topic = result.topic
         if selectedProjectID == topic.projectID, let loader = topicsLoader {
             var inserted: Topic?
             if await !loader.contains(id: topic.id) {
                 var fresh = topic
                 if retry, let plugin = clients?.plugin, let current = try? await plugin.topic(id: topic.id) { fresh = current }
-                if await loader.insertAtStartIfAbsent(fresh) {
+                if await loader.insertAtStartIfAbsent(fresh), !deletedTopics.contains(topic.id) {
                     takeoff.record(snapshot: [fresh])
                     inserted = fresh
                 }
@@ -1566,6 +1619,7 @@ final class TerminalModel {
     // MARK: 입력창 상태 보관(메모리)
 
     private func mutateDraft(_ topicID: String, _ body: (inout TopicDraft) -> Void) {
+        guard !deletedTopics.contains(topicID) else { return }
         var draft = drafts[topicID] ?? TopicDraft()
         body(&draft)
         drafts[topicID] = draft.isEmpty ? nil : draft
@@ -2114,6 +2168,7 @@ final class TerminalModel {
 
     private func reconcileArrival(_ topic: Topic) {
         let id = topic.id
+        guard !deletedTopics.contains(id) else { return }
         guard !topic.archived else { discardArrivalTopic(id); return }
         if let previous = arrivalTopics[id], previous != topic {
             arrivalTopics[id] = topic
@@ -2133,6 +2188,7 @@ final class TerminalModel {
 
     private func handle(_ streamed: StreamedEvent) async {
         let event = streamed.event
+        if let id = event.affectedTopicID, deletedTopics.contains(id) { return }
         pending.apply(event)
         onEvent?(event)
         switch event {
@@ -2198,8 +2254,11 @@ final class TerminalModel {
                     let project = try await plugin.project(id: id)
                     await loader.replace(project)
                     // 내장 금융 공간은 목록에 없으므로 따로 든 값을 바꾼다(구성원 상태 표시).
-                    await MainActor.run { if self?.financeProject?.id == id { self?.financeProject = project } }
+                    guard self?.pluginClient?.connectionID == plugin.connectionID else { return }
+                    if self?.financeProject?.id == id { self?.financeProject = project }
+                    if self?.headProject?.id == id { self?.headProject = project }
                 } catch {
+                    guard self?.pluginClient?.connectionID == plugin.connectionID else { return }
                     await MainActor.run { self?.notice = "프로젝트 상태를 새로 읽지 못했어요: \(self?.describe(error) ?? "")" }
                 }
                 again = await MainActor.run {
@@ -2300,6 +2359,200 @@ final class TerminalModel {
 
 /// 펫이 연결 클라이언트를 얻는 접점(`TerminalModelPetActions`).
 extension TerminalModel: PetPluginSource {}
+
+extension TerminalModel: TopicDeletionObserver {
+    private func deletionCandidate(_ id: String) -> Topic? {
+        guard case .connected = phase, !changingAddress, !deletedTopics.contains(id),
+              let topic = displayedTopics.first(where: { $0.id == id }) ?? (selectedTopicID == id ? selectedTopic : nil),
+              topic.projectID == selectedProjectID else { return nil }
+        return topic
+    }
+
+    func deletionTarget(for topic: Topic) -> TopicDeletionTarget? {
+        guard deletionCandidate(topic.id) == topic, let connectionID = pluginClient?.connectionID,
+              !TopicDeletionNotice(connectionID: connectionID, topicID: topic.id, jobID: nil).isDeleting else { return nil }
+        let generation = avatars.generation
+        let address = currentAddress
+        var confirming = false
+        return TopicDeletionTarget(id: topic.id, title: topic.title, detail: topic.flightCode) { [weak self] in
+            guard !confirming else { return }
+            confirming = true
+            Task { @MainActor [weak self] in
+                defer { confirming = false }
+                guard let self else { return }
+                guard self.avatars.generation == generation, self.pluginClient?.connectionID == connectionID,
+                      self.currentAddress == address, self.deletionCandidate(topic.id) == topic else {
+                    self.notice = "연결이나 주제가 바뀌었어요. 삭제할 주제를 다시 확인하세요."
+                    return
+                }
+                await self.perform(.deleteTopic(id: topic.id))
+            }
+        }
+    }
+
+    func deleteTopic(id: String) async -> Bool {
+        guard let plugin = pluginClient, let topic = deletionCandidate(id) else { return false }
+        let request = TopicDeletionNotice(connectionID: plugin.connectionID, topicID: id, jobID: nil)
+        guard request.begin() else { return false }
+        let generation = avatars.generation
+        defer { request.finish() }
+        notice = nil
+        do {
+            _ = try await plugin.deleteTopic(id: id)
+        } catch {
+            guard avatars.generation == generation else { return false }
+            let failure = hejoError(error)
+            switch failure {
+            case .conflict(.topicBusy, _):
+                notice = "진행 중이거나 응답을 기다리는 주제는 삭제할 수 없어요."
+                return false
+            case .http(status: 405, _), .http(status: 404, _):
+                notice = "이 서버에서는 주제 삭제를 지원하지 않아요. 서버의 HEJO 플러그인을 확인하세요."
+                return false
+            case .connectionFailed, .decoding, .unexpected, .notFound(.topic, _), .internalError, .http(status: 500..., _):
+                // DELETE는 재전송하지 않는다. 목록에 보이지 않는 것만으로 삭제로 판단할 수 없다.
+                do {
+                    _ = try await plugin.topic(id: id)
+                    if avatars.generation == generation { notice = "삭제되지 않았어요. \(describe(failure))" }
+                    return false
+                } catch HejoError.notFound(.topic, _) {
+                    if avatars.generation == generation { notice = "주제가 이미 삭제되어 목록을 갱신했어요." }
+                } catch {
+                    if avatars.generation == generation {
+                        notice = "삭제 결과를 확인하지 못했어요. 연결을 확인하고 다시 불러오세요."
+                    }
+                    return false
+                }
+            default:
+                notice = describe(failure)
+                return false
+            }
+        }
+        recordDeletion(id, projectID: topic.projectID, connectionID: plugin.connectionID)
+        return true
+    }
+
+    private func checkMissingTopic(_ topic: Topic, plugin: PluginClient) {
+        Task { [weak self] in
+            do {
+                let current = try await plugin.topic(id: topic.id)
+                guard let self, self.pluginClient?.connectionID == plugin.connectionID,
+                      current.id == topic.id, self.selectedTopicID == topic.id else { return }
+                self.fallbackTopic = current
+            } catch HejoError.notFound(.topic, _) {
+                self?.recordDeletion(topic.id, projectID: topic.projectID, connectionID: plugin.connectionID)
+            } catch {
+                // 조회 실패만으로 선택이나 작성 중인 글을 없애지 않는다.
+                guard let self, self.pluginClient?.connectionID == plugin.connectionID,
+                      self.selectedTopicID == topic.id, self.selectedTopic == nil else { return }
+                self.fallbackTopic = topic
+            }
+        }
+    }
+
+    private func recordDeletion(_ id: String, projectID: String?, connectionID: UUID) {
+        TopicDeletionNotice(connectionID: connectionID, topicID: id, jobID: nil).post(from: self)
+        if pluginClient?.connectionID == connectionID {
+            applyTopicDeletion(id, projectID: projectID)
+        }
+    }
+
+    func topicWasDeleted(_ notice: TopicDeletionNotice) {
+        guard notice.connectionID == pluginClient?.connectionID, let id = notice.topicID else { return }
+        applyTopicDeletion(id, projectID: nil)
+    }
+
+    private func withoutDeletedTopics(_ board: PendingBoard) -> PendingBoard {
+        guard !deletedTopics.isEmpty else { return board }
+        return PendingBoard(items: board.items.filter { !deletedTopics.contains($0.topicID) },
+                            truncated: board.truncated,
+                            cardTopics: board.cardTopics.filter { !deletedTopics.contains($0.topicID) })
+    }
+
+    private func applyTopicDeletion(_ id: String, projectID: String?) {
+        guard let plugin = pluginClient, deletedTopics.insert(id).inserted else { return }
+        let topic = displayedTopics.first { $0.id == id } ?? arrivalTopics[id] ?? (selectedTopicID == id ? selectedTopic : nil)
+        let project = projectID ?? topic?.projectID ?? takeoff.knownProject[id] ?? pending.projectID(forTopic: id)
+        if generalReturn.topicID == id { generalReturn.topicID = nil }
+        if overlay == .renameTopic(id) { overlay = nil }
+        if conversationCopyStatus?.topicID == id { conversationCopyStatus = nil }
+        if takeoff.currentNotice?.topicID == id {
+            takeoffNoticeTask?.cancel()
+            takeoffNoticeTask = nil
+        }
+        takeoff.remove(topicID: id)
+        advanceTakeoffNotices()
+        runway.topicDeleted(id)
+        discardArrivalTopic(id)
+        instagram.remove(topicID: id)
+        replyReads.remove(topicID: id)
+        pending = withoutDeletedTopics(pending)
+        drafts[id] = nil
+        cardButtonTrackers[id] = nil
+        topics.items.removeAll { $0.id == id }
+        if let topic, topic.projectID == selectedProjectID { topics.counts?.subtract(topic) }
+        if selectedTopicID == id {
+            if isFinanceSelected { financeFocus = nil }
+            expandedCards.subtract(messages.items.map(\.id))
+            expandedActivities.subtract(messages.items.map(\.id))
+            undoRequested.subtract(messages.items.map(\.id))
+            retriedDeliveries.subtract(messages.items.compactMap(\.deliveryID))
+            stopRequested = []
+            settingsChangedWhileRunning = false
+            clearTopicSelection()
+            selectFirstVisibleTopicIfNeeded()
+        } else if let selectedTopic {
+            // 다른 쪽을 보고 있었다면 새 첫 페이지에 없어도 머리와 입력창을 유지한다.
+            fallbackTopic = selectedTopic
+        }
+        if let project {
+            refreshProject(project)
+        } else if let projectsLoader {
+            Task { await projectsLoader.reload() }
+        }
+        let loader = topicsLoader
+        let refreshList = project == nil || project == selectedProjectID
+        if let loader, refreshList {
+            // 여러 쪽을 이미 읽었다면 첫 쪽으로 돌아가 검색 결과와 스크롤 위치를 잃지 않는다.
+            let retainPages = !topics.items.isEmpty && (topics.hasMoreAbove || topics.hasMoreBelow
+                || topics.items.count >= ContractConstants.topicsLimitDefault)
+            Task {
+                if await loader.remove(id: id), let topic {
+                    await loader.updateCounts { $0.subtract(topic) }
+                }
+                if !retainPages { await loader.reload() }
+            }
+        }
+        Task { [weak self] in await self?.loadPendingAndSummary(plugin: plugin) }
+    }
+}
+
+private extension TopicCounts {
+    mutating func subtract(_ topic: Topic) {
+        guard !topic.archived else { return }
+        all = max(0, all - 1)
+        if topic.status.isActive { active = max(0, active - 1) }
+        else { done = max(0, done - 1) }
+    }
+}
+
+private extension HejoEvent {
+    var affectedTopicID: String? {
+        switch self {
+        case .messageCreated(let data): data.topicID
+        case .messageCompleted(let data): data.topicID
+        case .messageDelta(let data): data.topicID
+        case .messageActivity(let data): data.topicID
+        case .topicUpdated(let data): data.topic.id
+        case .approvalRequested(let data): data.pending.topicID
+        case .questionRequested(let data): data.pending.topicID
+        case .approvalResolved(let data): data.topicID
+        case .questionResolved(let data): data.topicID
+        case .agentStatus(let data): data.topicID
+        case .unknown: nil
+        }
+    }
+}
 
 // 채팅 파일은 전송 경로를 고를 때까지 URL과 판본만 메모리에 둔다.
 @MainActor @Observable

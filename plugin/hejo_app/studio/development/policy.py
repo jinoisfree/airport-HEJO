@@ -16,9 +16,9 @@ TARGETS = PUSH_TARGETS
 COMMANDS = ("create", "list", "status", "message", "pause", "resume", "cancel", "compact",
             "complete", "reopen", "prepare_push", "recheck", "access", "approve_scope", "seed", "caller", "apply",
             "flow", "flow_options", "question", "lead", "lead_set", "proposal",
-            "archive", "unarchive", "tab_create", "tab_stop", "image")
+            "archive", "unarchive", "delete", "tab_create", "tab_stop", "image")
 # 보관(archive)된 작업이 받는 명령. 그 밖의 명령은 모두 409다.
-ARCHIVED_COMMANDS = ("status", "unarchive")
+ARCHIVED_COMMANDS = ("status", "unarchive", "delete")
 # 탭(세션) 상태와 한 작업이 싣는 탭 수 한도.
 TAB_STATES = ("queued", "running", "waiting", "failed", "unknown")
 TAB_LIMIT = 20
@@ -82,6 +82,7 @@ _FIELDS = {
     "proposal": (_CONTROL | {"proposal_id", "action"}, set()),
     "archive": (_CONTROL, set()),
     "unarchive": (_CONTROL, set()),
+    "delete": (_CONTROL, set()),
     "tab_create": (_CONTROL | {"prompt"}, {"title", "model", "reasoning", "images"}),
     "image": ({"command", "job_id", "image_id"}, {"tab"}),
     "tab_stop": (_CONTROL | {"tab"}, set()),
@@ -136,12 +137,12 @@ def capabilities(job: dict) -> list[str]:
     개발팀장 작업(mode lead)은 발주 전(세션 없음)에는 팀장 대화 상태로 대화 모드 표를 쓰고, 발주 뒤에는 paseo 작업
     표에 팀장에게 말 걸기(message)를 늘 남긴다. 열린 팀장 제안이 있으면 proposal을 맨 뒤에 더한다.
 
-    보관(archived)된 작업은 status·unarchive뿐이다. 보관되지 않은 작업은 기존 목록 뒤에 archive(푸시 실행·결과 확인
+    보관된 작업은 status·unarchive와 가능한 경우 delete를 받는다. 보관되지 않은 작업은 기존 목록 뒤에 archive(푸시 실행·결과 확인
     중이 아닐 때), tab_create(소유 작업 공간 workspace가 있고 종료·푸시 확인 중이 아닐 때), tab_stop(화면 사전의 tabs가
-    둘 이상일 때)을 이 순서로 붙인다. 기존 이름의 순서는 바꾸지 않는다.
+    둘 이상일 때)을 이 순서로 붙인다. 삭제 가능할 때만 delete를 마지막에 붙인다.
     """
     if job.get("archived"):
-        return list(ARCHIVED_COMMANDS)
+        return [c for c in ARCHIVED_COMMANDS if c != "delete" or job.get("deletable")]
     if job.get("mode") == "chat":
         result = list(_CHAT_BY_STATE.get(job["state"], ("status",)))
     elif job.get("mode") == "lead":
@@ -156,6 +157,8 @@ def capabilities(job: dict) -> list[str]:
         result.append("tab_create")
     if len(job.get("tabs") or ()) >= 2:
         result.append("tab_stop")
+    if job.get("deletable"):
+        result.append("delete")
     return result
 
 
@@ -214,7 +217,7 @@ def images_of(body: dict) -> list[tuple[str, bytes]]:
     return found
 
 
-def _shape(command: str, body: dict) -> None:
+def check_shape(command: str, body: dict) -> None:
     require(isinstance(body, dict))
     required, optional = _FIELDS[command]
     keys = set(body)
@@ -320,14 +323,14 @@ def _flow_input(action, value) -> None:
 
 
 def authorize(caller: Caller, job: dict | None, command: str, body: dict, targets: dict, *,
-              mode: str = "develop") -> None:
+              mode: str = "develop", check_delete=None) -> None:
     """모든 명령은 이 함수를 지나야 한다. job은 저장 행과 현재 상태(state)를 담은 사전이다.
 
     mode는 create에서만 쓴다(만들 작업의 방식). 기존 작업은 저장 행의 mode를 따른다.
     """
     require(isinstance(caller, Caller) and isinstance(caller.server_id, str) and caller.server_id, 403)
     require(command in COMMANDS or command == "push")
-    _shape(command, body)
+    check_shape(command, body)
     if command == "list":
         require(body["developer"] in caller.profiles, 403)
         return
@@ -356,7 +359,7 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
         # 읽기 전용 사진 조회. status를 받는 작업(보관 포함)이면 받고, Paseo 세션이 없으면 사진도 없다(404).
         require(not chat and job.get("runtime") == "paseo" and job.get("session") is not None, 404)
         return
-    # 보관된 작업은 조회와 보관 해제만 받는다(범위·흐름·푸시 명령 포함, 그 밖은 409).
+    # 보관된 작업의 범위·흐름·푸시 명령 등은 409다.
     require(not job.get("archived") or command in ARCHIVED_COMMANDS, 409)
     if body.get("images") and command in ("message", "tab_create"):
         # 사진은 Paseo 세션으로 가는 글에만 받는다. 대화 모드·이전 격리 실행 작업·팀장에게 가는 글은 422다.
@@ -396,6 +399,12 @@ def authorize(caller: Caller, job: dict | None, command: str, body: dict, target
             require(job["state"] != "paused", 409)
     if "revision" in body:
         require(body["revision"] == job["revision"], 409)
+    if command == "delete":
+        # 저장된 요청과의 충돌을 먼저 확인한다. 잠금 안에서 실제 실행 상태를 별도로 읽는다.
+        require(body["request_id"] not in job["commands"] and body["request_id"] not in job["applies"], 409)
+        require(check_delete is not None, 409)
+        check_delete(job)
+        return
     if command == "push":
         # 최종 실행은 준비된 승인이 있고 세션이 유휴이며 결과 불명이 아닐 때만 판정한다.
         require(job.get("push_state") is None and not job.get("pushing"), 409)

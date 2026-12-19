@@ -100,7 +100,7 @@ struct ChatComposerSlot {
 // MARK: 탑승권 머리
 
 /// 채팅 머리: 모델 값을 갈래 B의 `BoardingPassHeader`(바깥 여백 포함 76pt 고정, 한도 `BoardingPassMetrics.maxHeaderHeight` 80)에 잇는다.
-/// 메시지 목록 위에 따로 놓이고(`ChatView`의 `VStack`) 남은 높이는 목록이 쓴다. 문맥 메뉴는 제목 바꾸기·주제 보관, 복사 버튼은 H9.
+/// 메시지 목록 위에 따로 놓이고(`ChatView`의 `VStack`) 남은 높이는 목록이 쓴다. 문맥 메뉴는 제목 바꾸기·주제 보관·삭제, 복사 버튼은 H9.
 struct ChatBoardingPass: View {
     let topic: Topic
     let project: Project?
@@ -117,7 +117,8 @@ struct ChatBoardingPass: View {
             onCopy: { model.submit(.copyConversation) },
             menu: BoardingPassMenu(
                 onRename: { model.submit(.showOverlay(.renameTopic(topic.id))) },
-                onArchive: { model.submit(.archiveTopic(id: topic.id)) }),
+                onArchive: { model.submit(.archiveTopic(id: topic.id)) },
+                deletionTarget: model.deletionTarget(for: topic)),
             isCopying: model.isCopyingConversation)
     }
 

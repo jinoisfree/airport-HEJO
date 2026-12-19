@@ -1,8 +1,17 @@
 import Foundation
 
+extension DeletedResource {
+    func confirmedDeletion(of expectedID: String) throws -> DeletedResource {
+        guard deleted, id == expectedID else { throw HejoError.decoding("삭제 응답이 요청과 일치하지 않습니다.") }
+        return self
+    }
+}
+
 /// `hejo_app` 플러그인 클라이언트. 계약 4절 경로 표의 모든 경로를 메서드로 둔다.
 /// 베이스 URL과 인증 헤더를 주입받고, `?profile=`은 붙이지 않는다(계약 1.3절).
 public struct PluginClient: Sendable {
+    /// 같은 연결을 공유하는 창은 복사된 클라이언트의 식별자를 유지한다. 재연결하면 새로 발급한다.
+    public let connectionID = UUID()
     let core: HTTPCore
 
     public init(
@@ -155,7 +164,7 @@ public struct PluginClient: Sendable {
 
     /// 주제와 첫 글을 한 번에 만든다(`POST /projects/{project_id}/topics/start {text, to?, attachments?, client_message_id?}`, hejo-v1-2).
     /// `nil`·빈 배열인 `to`·`attachments`와 `nil`인 `clientMessageID`는 본문에서 뺀다. `mode`는 보내지 않는다.
-    /// 같은 `(project_id, clientMessageID)`의 재전송은 24시간 동안 처음 응답을 그대로 돌려받는다(멱등).
+    /// 같은 `(project_id, clientMessageID)`의 재전송은 24시간 동안 처음 응답을 돌려받거나 삭제된 주제면 `topic_deleted`로 거절된다.
     /// 실패는 **`TopicStartFailure`로만** 던진다: 4xx + 계약 오류 본문은 `.rejected`, 그 밖(응답 없음·본문 없는 4xx·모든 5xx·
     /// 2xx 해석 실패·취소)은 `.unknown`.
     /// `financeContext`(V7.4)는 내장 금융 공간에서 시작할 때만 싣는다. `nil`이면 키가 없다.
@@ -220,6 +229,11 @@ public struct PluginClient: Sendable {
 
     public func topic(id: String) async throws -> Topic {
         try await core.getJSON(Topic.self, path: "/topics/\(pathSegment(id))")
+    }
+
+    public func deleteTopic(id: String) async throws -> DeletedResource {
+        try await core.sendJSON(DeletedResource.self, method: "DELETE", path: "/topics/\(pathSegment(id))")
+            .confirmedDeletion(of: id)
     }
 
     /// 주제 보관(멱등). 진행 중인 일이 있으면 `HejoError.conflict(.topicBusy, _)`.

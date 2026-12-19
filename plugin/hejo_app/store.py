@@ -417,6 +417,12 @@ class Store:
                 self.conn.execute("ROLLBACK")
                 raise StoreError(f"스키마 이행 실패(버전 {version}): {type(exc).__name__}") from exc
         self._ensure_customer_connected_at()
+        # 원본을 다시 연결해도 개별 삭제한 고객 행은 가져오지 않는다. 프로젝트에 종속되지 않는다.
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS customer_deleted_messages ("
+            "profile TEXT NOT NULL, origin_session_id TEXT NOT NULL, hermes_message_uid TEXT NOT NULL, "
+            "deleted_at TEXT NOT NULL, PRIMARY KEY (profile, origin_session_id, hermes_message_uid))"
+        )
         self._ensure_format_guide_sent_at()
         self._ensure_delivery_tokens()
         self._ensure_finance_columns()

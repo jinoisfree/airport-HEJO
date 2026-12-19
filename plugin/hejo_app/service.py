@@ -26,6 +26,7 @@ from . import attachments as attachments_mod, errors, format_guide, pages, routi
 from . import agent_photo, builtin_space, finance_guide, finance_lead, finance_space, hire_template
 from .finance_store import state_for
 from .announce import Announcer
+from .customer_channel import mark_deleted_messages
 from .app_release import AppRelease, AppReleases, ReleaseInvalid, valid_build
 from .clock import Clock, format_ts, local_date, parse_ts
 from .constants import (
@@ -189,7 +190,8 @@ def _live_start_record(value: str | None, cutoff: str) -> dict[str, Any] | None:
     try:
         record = json.loads(value)
         created = record["created_at"]
-        record["response"]
+        if record.get("deleted") is not True:
+            record["response"]
     except (ValueError, TypeError, KeyError):
         return None
     if not isinstance(created, str) or created <= cutoff:
@@ -853,6 +855,8 @@ class Service:
             saved = self.store.scalar("SELECT value FROM meta WHERE key = ?", (_start_key(project["id"], client_message_id),))
             record = _live_start_record(saved, self._start_record_cutoff())
             if record is not None:
+                if record.get("deleted") is True:
+                    raise errors.ApiError(409, "topic_deleted", "이 요청으로 만든 주제가 삭제되었습니다.")
                 return record["response"]
         recipients, rule = routing.resolve_recipients(self.store, {"id": None}, project, to)  # 새 주제: 멘션 또는 담당
         kinds = [_attachment_kind(mime) for _name, mime, _encoded in fields]
@@ -910,13 +914,51 @@ class Service:
             topic_title.clear_pending(self.store, topic_id)
         return topic_title.emit_renamed(self.bus, self.views, topic_id)
 
+    def _topic_busy(self, topic_id: str) -> bool:
+        return bool(self.store.scalar(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE topic_id = ? AND state IN ('queued','running')) "
+            "OR EXISTS(SELECT 1 FROM pending WHERE topic_id = ? AND state = 'pending')", (topic_id, topic_id)))
+
+    def _forget_topic_start(self, project_id: str, topic_id: str) -> None:
+        prefix = _start_key(project_id, "")
+        for row in self.store.all("SELECT key, value FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix)):
+            record = _live_start_record(row["value"], "")
+            if record and record.get("response", {}).get("topic", {}).get("id") == topic_id:
+                marker = {"deleted": True, "created_at": record["created_at"]}
+                self.store.run("UPDATE meta SET value = ? WHERE key = ?", (json.dumps(marker), row["key"]))
+
+    def delete_topic_in_transaction(self, topic_id: str) -> list[str]:
+        """공통 삭제 트랜잭션 안에서 주제를 지우고 커밋 뒤 제거할 첨부 ID만 돌려준다."""
+        from .head.memory_store import MemoryStore
+
+        row = self._topic_row(topic_id)
+        mem = self.head.mem if self.head is not None else MemoryStore(self.store)
+        if (self._topic_busy(topic_id) or status.card_waits(self.store, topic_id=topic_id)
+                or any(topic_id in (d.origin_topic_id, d.target_topic_id) for d in mem.delegations_open())):
+            raise errors.ApiError(409, "topic_busy", "진행 중인 작업이나 응답 대기가 있어 주제를 삭제할 수 없습니다.")
+        files = [r["id"] for r in self.store.all("SELECT id FROM attachments WHERE topic_id = ?", (topic_id,))]
+        recipients = self.store.all("SELECT DISTINCT recipient_profile FROM deliveries WHERE topic_id = ?", (topic_id,))
+        if row["origin_session_id"] is not None:
+            mark_deleted_messages(self.store, topic_id, row["origin_session_id"])
+        topic_title.clear_pending(self.store, topic_id)
+        self._forget_topic_start(row["project_id"], topic_id)
+        self.bus.forget_topic(topic_id)
+        self.store.run("DELETE FROM topic_departures WHERE topic_id = ?", (topic_id,))
+        self.store.run("DELETE FROM topics WHERE id = ?", (topic_id,))
+        # 마지막 실패·성공이 사라지면 다음 상태 이벤트의 비교 기준도 달라진다.
+        for recipient in recipients:
+            self.announcer.baseline_agent(row["project_id"], recipient["recipient_profile"])
+        return files
+
+    def clear_topic_offers(self, topic_id: str) -> None:
+        """삭제 커밋 후에만 예약과 설정 변경 확인 대기를 비운다."""
+        self.daily_offers = {k: v for k, v in self.daily_offers.items() if k[0] != topic_id}
+        self.control.discard_topic(topic_id)
+
     def archive_topic(self, topic_id: str) -> dict[str, Any]:
         row = self._topic_row(topic_id)
         if not row["archived"]:
-            active = int(self.store.scalar(
-                "SELECT COUNT(*) FROM deliveries WHERE topic_id = ? AND state IN ('queued','running')", (topic_id,), 0))
-            pending = int(self.store.scalar("SELECT COUNT(*) FROM pending WHERE topic_id = ? AND state = 'pending'", (topic_id,), 0))
-            if active or pending:
+            if self._topic_busy(topic_id):
                 raise errors.ApiError(409, "topic_busy", "대기 중이거나 실행 중인 전달·허락·질문이 있어 보관할 수 없습니다.")
             self.store.run("UPDATE topics SET archived = 1 WHERE id = ?", (topic_id,))
             self.announcer.card_author(topic_id)  # 고객 카드 대기 주제면 작성자가 HOLDING에서 빠진다: agent.status가 먼저(11.4절 7항)

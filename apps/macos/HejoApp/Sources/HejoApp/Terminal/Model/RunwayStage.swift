@@ -93,6 +93,10 @@ final class RunwayStage {
         send(director.topicUpdated(topic, takeoff: takeoff, sceneIdle: sceneIdle))
     }
 
+    func topicDeleted(_ id: String) {
+        send(director.topicDeleted(id))
+    }
+
     func projectDeleted(_ projectID: String) {
         send(director.projectDeleted(projectID))
     }

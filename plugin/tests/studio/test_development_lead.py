@@ -88,6 +88,9 @@ class Native:
     def compact(self, session, *, message_id):
         pass
 
+    def tabs(self, workspace, *, include_archived=False):
+        return [dict(id="ses_example_1", state="waiting", pending=len(self.pending))] if include_archived else None
+
     def snapshot(self, session):
         if self.down:
             raise PaseoUnavailable("down", code="timeout")
@@ -304,7 +307,7 @@ def test_lead_create_opens_topic_and_sends_guide_once(env):
     assert set(job) == JOB_KEYS
     assert job["mode"] == "lead" and job["runtime"] == "paseo" and job["session"] is None and job["flow"] is None
     assert job["lead"] == LEAD_EXAMPLE["response"]["lead"] and job["topic_id"] == "topic_1"
-    assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel", "archive"]
+    assert job["state"] == "waiting" and job["capabilities"] == ["status", "message", "complete", "cancel", "archive", "delete"]
     assert job["attention"] is None and job["recommendation"] is None and job["proposals"] == []
     assert job["archived"] is False and job["tabs"] == []                # 발주 전 팀장 대화는 탭이 아니다
     assert env.chat.opened == [(LEAD, CREATE["title"], f"server-a:{job['job_id']}")]
@@ -615,7 +618,7 @@ def test_lead_propose_and_proposal_command(env):
     expected = STATUS_LEAD["job"]["proposals"][0]
     assert dict(trial, id=expected["id"]) == expected and trial["id"].startswith("prop_")
     job = status(env, job)["job"]
-    assert job["capabilities"][-2:] == ["proposal", "archive"]      # 새 이름은 기존 목록 뒤(발주 전: 탭 없음)
+    assert job["capabilities"][-3:] == ["proposal", "archive", "delete"]      # 새 이름은 기존 목록 뒤(발주 전: 탭 없음)
     assert [p["id"] for p in job["proposals"]] == [trial["id"], grant["id"]]
     denied(404, run, env, job, "proposal", "req_p0", proposal_id="prop_missing", action="accept")
     denied(422, run, env, job, "proposal", "req_p0", proposal_id=trial["id"], action="maybe")

@@ -20,6 +20,14 @@ enum TopicListFilter: String, CaseIterable {
     func label(short: Bool) -> String { short && self == .active ? "진행" : rawValue }
 }
 
+/// 메뉴를 연 행과 확인 후 실행할 동작을 함께 보관한다. 현재 선택을 다시 읽어 대상을 고르지 않는다.
+struct TopicDeletionTarget: Identifiable {
+    let id: String
+    let title: String
+    let detail: String
+    let confirm: @MainActor () -> Void
+}
+
 struct TopicSelection {
     var rows: [TopicRowData]
     var selectedID: String?
@@ -33,6 +41,7 @@ struct TopicSelection {
     var toggleCompletion: () -> Void
     /// 목록 아래 만들기 단추 문구(금융 창만 "＋ New Topic"으로 바꾼다).
     var createTitle = "＋ New Project"
+    var deletionTarget: (@MainActor (String) -> TopicDeletionTarget?)? = nil
 }
 
 struct TopicSplit<Content: View, Chat: View>: View {

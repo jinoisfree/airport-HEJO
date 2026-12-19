@@ -5,7 +5,7 @@ import Testing
 
 // hejo-v1-2 T-03-01: 주제와 첫 글 한 번에 만들기(`POST /projects/{project_id}/topics/start`)의 요청 본문과 응답 해석,
 // 그리고 실패를 '확정된 거절'(4xx + 계약 오류 본문)과 '결과 모름'(그 밖 전부)으로 나누는 규칙(REQ-HV12-03 AC-04·05).
-// 예시 4개의 재생은 `ContractExampleTests`의 `topics-start-*.json` 항목이 맡는다.
+// 예시 재생은 `ContractExampleTests`의 `topics-start-*.json` 항목이 맡는다.
 
 private let startPath = "/api/plugins/hejo_app/projects/proj_example_3/topics/start"
 

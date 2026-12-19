@@ -39,6 +39,8 @@ public enum NotFoundResource: Sendable, Equatable {
 /// 409 충돌의 구체적 이유(계약 12절).
 public enum ConflictReason: Sendable, Equatable {
     case topicArchived
+    /// 삭제한 주제의 시작 요청을 같은 키로 재전송했다.
+    case topicDeleted
     /// 이미 응답된 허락·질문. 처음 응답의 `resolved_by`·`resolved_at`은 `ServerMessage.details`에 있다.
     case alreadyResolved
     case memberBusy, projectBusy, topicBusy
@@ -207,6 +209,7 @@ extension HejoError {
         case "too_many_attachments": return .tooManyAttachments(m)
         case "profile_not_found": return .notFound(.profile, m)
         case "topic_archived": return .conflict(.topicArchived, m)
+        case "topic_deleted": return .conflict(.topicDeleted, m)
         case "already_resolved": return .conflict(.alreadyResolved, m)
         case "member_busy": return .conflict(.memberBusy, m)
         case "project_busy": return .conflict(.projectBusy, m)

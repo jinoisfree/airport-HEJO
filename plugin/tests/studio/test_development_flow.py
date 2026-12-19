@@ -122,6 +122,11 @@ class Native:
     def compact(self, session, *, message_id):
         pass
 
+    def tabs(self, workspace, *, include_archived=False):
+        if include_archived:
+            return [dict(id=workspace.removeprefix("ws_"), state="waiting", pending=len(self.pending))]
+        return None
+
     def snapshot(self, session):
         return dict(exists=True, status=self.status, model="model-example", reasoning="medium", usage=self.usage,
                     compacting=False)
@@ -260,7 +265,7 @@ def test_status_matches_example_shape(env):
     for key in ("runtime", "flow", "flow_note", "questions", "workflow", "scope", "usage", "models", "session"):
         assert shown[key] == STATUS_FLOW["job"][key], key
     assert shown["capabilities"] == ["status", "message", "cancel", "compact", "complete", "prepare_push", "flow",
-                                     "flow_options", "archive", "tab_create"]
+                                     "flow_options", "archive", "tab_create", "delete"]
     assert shown["archived"] is False and shown["tabs"] == STATUS_FLOW["job"]["tabs"]
     assert all(set(item) == TIMELINE_KEYS for item in result["timeline"])
     # 예시와 순번만 다르다(원본의 두 배).
@@ -691,7 +696,7 @@ def test_flow_push_executes_plugin_once(env):
     env.connector.replies["workflow.push-execute"] = executed(env)
     done = env.service.push(DEV, body)
     assert done["push"] == {"state": "pushed", "commit": push["commit"]}
-    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == ["status", "reopen", "archive"]
+    assert done["job"]["state"] == "completed" and done["job"]["capabilities"] == ["status", "reopen", "archive", "delete"]
     [call] = env.connector.calls("workflow.push-execute")
     # 플러그인은 requestId로 승인에 묶인 푸시 기록 id만 받는다(0.21.1 실측).
     assert call == {"id": WORKFLOW, "approved": True, "requestId": PUSH_ID}
@@ -812,7 +817,7 @@ def test_external_push_completes_job_once_without_running_push(env):
     assert before["approval"] is not None and before["state"] == "active"
     shown = status(env, job)["job"]
     assert shown["state"] == "completed" and shown["completed"] is True
-    assert shown["capabilities"] == ["status", "reopen", "archive"]
+    assert shown["capabilities"] == ["status", "reopen", "archive", "delete"]
     assert shown["revision"] == before["revision"] + 1
     after = stored(env, job)
     assert after["approval"] is None and after["push_state"] == "pushed" and after["completed"] == 1

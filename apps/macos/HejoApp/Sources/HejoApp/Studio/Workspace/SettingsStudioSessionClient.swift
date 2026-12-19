@@ -1,3 +1,4 @@
+import Foundation
 import HejoCore
 
 /// 설정 화면의 현재 서버 연결을 요청마다 다시 얻어 `ServerStudioSessionClient`로 넘긴다.
@@ -16,6 +17,10 @@ struct SettingsStudioSessionClient: StudioSessionClient {
         return ServerStudioSessionClient(server: client)
     }
 
+    func deletionConnectionID() async -> UUID? { await resolve()?.connectionID }
+    func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
+        try await server().delete(requestID: requestID, job: job, connectionID: connectionID)
+    }
     func jobs(developer: String) async throws -> [StudioDevJob] { try await server().jobs(developer: developer) }
     func catalog(developer: String) async throws -> [StudioDevModel] { try await server().catalog(developer: developer) }
     func overview(developer: String) async throws -> StudioDevCatalog { try await server().overview(developer: developer) }

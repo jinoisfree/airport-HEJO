@@ -18,7 +18,7 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, NamedTuple
+from typing import Any, Iterator, NamedTuple
 
 from . import status
 from .announce import Announcer
@@ -115,6 +115,17 @@ def is_new_customer_row(row: CustomerRow, connected_epoch: float) -> bool:
         return float(row.timestamp) >= connected_epoch
     except (TypeError, ValueError):
         return False
+
+
+def mark_deleted_messages(store: Store, topic_id: str, origin_session_id: str) -> None:
+    """삭제 트랜잭션에서 실제로 가져온 행만 표시한다. 채널이 해제돼도 작성자는 메시지에 남아 있다."""
+    store.run(
+        "INSERT INTO customer_deleted_messages(profile, origin_session_id, hermes_message_uid, deleted_at) "
+        "SELECT author_profile, ?, hermes_message_uid, ? FROM messages "
+        "WHERE topic_id = ? AND hermes_message_uid IS NOT NULL "
+        "ON CONFLICT(profile, origin_session_id, hermes_message_uid) DO NOTHING",
+        (origin_session_id, store.now_ts(), topic_id),
+    )
 
 
 class Channel(NamedTuple):
@@ -291,24 +302,41 @@ class CustomerChannelSync:
                 log.warning("고객 기록 읽기 실패(세션 %s): %s", short_id(session.id), type(exc).__name__)
         return histories
 
+    def _eligible_rows(self, channel: Channel, root_id: str, rows: list[CustomerRow]) -> Iterator[tuple[str, CustomerRow]]:
+        """원본 읽기가 끝난 뒤 발견과 가져오기 각각에서 최신 삭제 표시를 확인한다."""
+        deleted = {r["hermes_message_uid"] for r in self.store.all(
+            "SELECT hermes_message_uid FROM customer_deleted_messages WHERE profile = ? AND origin_session_id = ?",
+            (channel.profile, root_id),
+        )}
+        for row in rows:
+            if is_new_customer_row(row, channel.connected_epoch):
+                uid = row.message_uid or f"id:{row.id}"
+                if uid not in deleted:
+                    yield uid, row
+
     def _discover(self, project_id: str, channel: Channel, candidates: list[CustomerSession],
                   histories: dict[str, list[CustomerRow]], stats: CycleStats) -> None:
         for session in candidates:
             rows = histories.get(session.id)
-            if rows is None or not any(is_new_customer_row(r, channel.connected_epoch) for r in rows):
-                continue  # 연결 뒤의 고객 행이 아직 없다: 만들지 않고 다음 주기에 다시 본다
+            if rows is None:
+                continue
             try:
-                self._create_topic(project_id, channel.profile, session)
+                topic_id = self._create_topic(project_id, channel, session, rows)
             except sqlite3.IntegrityError:
                 continue  # 같은 세션의 주제가 그 사이 생겼다(UNIQUE)
+            if topic_id is None:
+                continue
+            self.announcer.topic(topic_id)
             stats.topics += 1
             log.info("새 고객 주제(프로젝트 %s, 세션 %s, 출처 %s)", project_id, short_id(session.id), session.source)
 
-    def _create_topic(self, project_id: str, profile: str, session: CustomerSession) -> str:
+    def _create_topic(self, project_id: str, channel: Channel, session: CustomerSession, rows: list[CustomerRow]) -> str | None:
         now = self.store.now_ts()
         topic_id = new_id("topic")
         origin = {"kind": "customer", "source": session.source, "hermes_session_id": session.id}
         with self.store.txn():
+            if not any(self._eligible_rows(channel, session.id, rows)):
+                return None
             project = self.store.one("SELECT next_flight_no, workspace_path FROM projects WHERE id = ?", (project_id,))
             flight_no = int(project["next_flight_no"])
             self.store.run("UPDATE projects SET next_flight_no = ?, updated_at = ? WHERE id = ?", (flight_no + 1, now, project_id))
@@ -321,9 +349,8 @@ class CustomerChannelSync:
             # 첫 전달이 `set_cwd`로 고객 세션의 폴더를 건드리지 않게 한다(실경로가 같은 세션만 발견한다).
             self.store.run(
                 "INSERT INTO topic_sessions(id, topic_id, profile, hermes_session_id, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (new_id("topic_session"), topic_id, profile, session.id, project["workspace_path"], now),
+                (new_id("topic_session"), topic_id, channel.profile, session.id, project["workspace_path"], now),
             )
-        self.announcer.topic(topic_id)  # topic.updated(reason: created, origin 채워짐, last_message_at: null)
         return topic_id
 
     # -- 가져오기 -----------------------------------------------------------------------------------------------
@@ -343,10 +370,7 @@ class CustomerChannelSync:
             for r in self.store.all("SELECT hermes_message_uid FROM messages WHERE topic_id = ? AND hermes_message_uid IS NOT NULL", (topic_id,))
         }
         pending: list[tuple[str, CustomerRow, str, dict[str, Any] | None, str | None]] = []
-        for row in rows:
-            if not is_new_customer_row(row, channel.connected_epoch):
-                continue  # HEJO 턴의 답 등은 이미 스트리밍으로 저장되어 있다. 연결 전 행(`timestamp < connected_at`)은 가져오지 않는다
-            uid = row.message_uid or f"id:{row.id}"
+        for uid, row in self._eligible_rows(channel, root_id, rows):
             if uid in existing:
                 continue
             made = row_to_message(row)

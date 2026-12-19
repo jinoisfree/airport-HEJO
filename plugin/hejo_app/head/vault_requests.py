@@ -103,6 +103,12 @@ class VaultRequests:
         self._pending = {key: req for key, req in self._pending.items()
                          if req.live() and req.registry == registry}
 
+    def invalidate_sessions(self, topic_session_ids: set[str]) -> None:
+        """주제 삭제 커밋 뒤에만 호출한다. 소비 시점의 신원 검사는 별도로 유지한다."""
+        with self._lock:
+            self._pending = {key: req for key, req in self._pending.items()
+                             if req.topic_session[0] not in topic_session_ids}
+
     def create(self, profile: str, session_id: str, manager: str, *,
                expected_identity: tuple[str, tuple[str, str, str, str], int] | None = None,
                still_connected: Callable[[], bool] | None = None) -> bool:

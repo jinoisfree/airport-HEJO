@@ -57,6 +57,13 @@ struct TakeoffTracker: Equatable {
     /// 펫 스냅샷이 보이는 알림용 이륙(차례 목록의 맨 앞). 없으면 `nil`.
     var currentNotice: TakeoffNotice? { noticeBacklog.first }
 
+    mutating func remove(topicID: String) {
+        knownStatus[topicID] = nil
+        knownProject[topicID] = nil
+        if lastNotice?.topicID == topicID { lastNotice = nil }
+        noticeBacklog.removeAll { $0.topicID == topicID }
+    }
+
     /// 맨 앞 알림을 다 보였다. `id`가 맨 앞과 다르면(이미 넘긴 것) 아무것도 하지 않는다.
     mutating func noticeShown(id: Int) {
         guard noticeBacklog.first?.id == id else { return }

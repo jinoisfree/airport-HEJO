@@ -66,6 +66,7 @@ struct ErrorMappingTests {
         (404, "pending_not_found", "notFound.pending"), (404, "template_not_found", "notFound.template"),
         (404, "profile_not_found", "notFound.profile"),
         (409, "topic_archived", "conflict.topicArchived"), (409, "already_resolved", "conflict.alreadyResolved"),
+        (409, "topic_deleted", "conflict.topicDeleted"),
         (409, "member_busy", "conflict.memberBusy"), (409, "project_busy", "conflict.projectBusy"),
         (409, "topic_busy", "conflict.topicBusy"), (409, "profile_exists", "conflict.profileExists"),
         (409, "confirmation_required", "conflict.confirmationRequired"),

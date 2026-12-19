@@ -1,4 +1,5 @@
-"""개발 작업의 유일한 진입점. 저장은 studio_jobs 표 하나이고 판정은 policy.authorize만 한다.
+"""개발 작업의 유일한 진입점. 작업은 studio_jobs, 삭제한 작업의 생성 키는 studio_deleted_creates에 둔다.
+명령 권한은 policy.authorize가 판정한다.
 
 대화 원문, 실제 저장소 이름·주소, 인증 정보는 저장하지 않는다. 연결부 결과를 확인하지 못하면
 자동으로 다시 보내지 않고, 소비된 승인은 어떤 경우에도 다시 실행하지 않는다.
@@ -35,7 +36,7 @@ from . import lead as leads
 from . import scope as scopes
 from .chat import notice as chat_notice
 from .policy import (COMMANDS, FLOW_ACTIONS, TAB_LIMIT, TAB_STATES, TARGETS, TEXT_LIMIT, TITLE_LIMIT, Caller,
-                     authorize, capabilities, images_of)
+                     authorize, capabilities, check_shape, images_of)
 
 REMOTE = "origin"
 APPROVAL_SECONDS = 30
@@ -310,6 +311,8 @@ class JobService:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._txn() as db:
             db.execute(_SCHEMA)
+            db.execute("""CREATE TABLE IF NOT EXISTS studio_deleted_creates (
+                server_id TEXT NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY (server_id, request_id))""")
             present = {row["name"] for row in db.execute("PRAGMA table_info(studio_jobs)")}
             for name, kind in _COLUMNS:
                 if name not in present:
@@ -456,6 +459,10 @@ class JobService:
         column, value = ("job_id", job_id) if job_id is not None else ("request_id", request_id)
         row = db.execute(f"SELECT * FROM studio_jobs WHERE server_id=? AND {column}=?", (server_id, value)).fetchone()
         if row is None:
+            if request_id is not None:
+                # 최초 조회와 생성 잠금 안의 재조회 모두에서 삭제된 요청을 차단한다.
+                require(db.execute("SELECT 1 FROM studio_deleted_creates WHERE server_id=? AND request_id=?",
+                                   (server_id, request_id)).fetchone() is None, 409)
             return None
         job = dict(row)
         for key, empty in _JSON:
@@ -483,6 +490,144 @@ class JobService:
         require(job is not None, 404)
         return job
 
+    @staticmethod
+    def _topic_keys(db, topic_id):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_chat_topics'").fetchone():
+            return []
+        return [r[0] for r in db.execute("SELECT key FROM studio_chat_topics WHERE topic_id=?", (topic_id,))]
+
+    @staticmethod
+    def linked_job(db, topic_id: str) -> tuple[str, str] | None:
+        """주제만 먼저 열린 생성 도중이거나 연결 소유자가 불명확하면 일반 삭제로 빠지지 않는다."""
+        keys = JobService._topic_keys(db, topic_id)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_jobs'").fetchone():
+            rows = db.execute("SELECT server_id, job_id FROM studio_jobs WHERE topic_id=?", (topic_id,)).fetchall()
+            if rows:
+                require(len(rows) == 1, 409)
+                server_id, job_id = rows[0]
+                require(keys == [f"{server_id}:{job_id}"], 409)
+                return server_id, job_id
+        # 시험 과제는 팀장 작업과 별개인 일반 주제다.
+        require(not keys or (len(keys) == 1 and re.fullmatch(r".+:job_[^:]+:trial:prop_[^:]+", keys[0])), 409)
+        return None
+
+    @staticmethod
+    def unlink_trial(db, topic_id: str) -> None:
+        keys = JobService._topic_keys(db, topic_id)
+        if keys:
+            require(JobService.linked_job(db, topic_id) is None, 409)
+            db.execute("DELETE FROM studio_chat_topics WHERE topic_id=?", (topic_id,))
+
+    def _check_delete_snapshot(self, session, snapshot=None):
+        snap = snapshot if snapshot is not None else self._port("snapshot", session)
+        require(isinstance(snap, dict) and snap.get("exists") is True
+                and snap.get("status") in ("idle", "error", "closed") and snap.get("compacting") is False, 409)
+
+    def _check_delete(self, job, *, display=False):
+        """삭제 명령은 표시용 대체값이나 보관 여부에 기대지 않고 원본 상태를 다시 읽는다."""
+        require(job["started"] and job["push_state"] in (None, "pushed")
+                and (job["server_id"], job["job_id"]) not in self._pushing, 409)
+        approval = job["approval"]
+        if approval is not None:
+            expires = approval.get("expires") if isinstance(approval, dict) else None
+            require(type(expires) in (float, int) and expires <= self.clock(), 409)
+        require(job["state"] in ("waiting", "paused", "completed", "cancelled", "failed") if display
+                else job["state"] in ("active", "paused", "completed", "cancelled"), 409)
+        require(all(item["status"] == "done" for item in job["commands"].values()), 409)
+        mode, session = job["mode"], job["session"]
+        require(mode in ("chat", "develop", "lead") and bool(job["topic_id"]) == (mode != "develop"), 409)
+        if job["topic_id"] and (not display or job["archived"] or session or job["state"] in _TERMINAL):
+            require(self._chat("busy", job["topic_id"]) is False, 409)
+        if not session:
+            require(mode in ("chat", "lead") and not job["order_digest"] and not job["workspace"], 409)
+            return
+        require(mode != "chat" and job["runtime"] in ("paseo", "isolated"), 409)
+        self._check_delete_snapshot(session, job.get("snapshot") if display else None)
+        if job["workspace"]:
+            # 탭 표시 한도 밖과 보관한 탭도 실행·응답 대기 상태를 확인한다.
+            tabs = self._port("tabs", job["workspace"], include_archived=True)
+            require(isinstance(tabs, list), 503)
+            require(all(isinstance(t, dict) and t.get("id") and t.get("state") in ("waiting", "failed", "closed")
+                        and type(t.get("pending")) is int and t["pending"] == 0 for t in tabs), 409)
+            require(any(t["id"] == session for t in tabs), 409)
+            if not display:
+                # 탭 목록에는 압축 진행 여부가 없다. 삭제할 때만 개별 상태를 확인한다.
+                for tab in tabs:
+                    if tab["id"] != session:
+                        self._check_delete_snapshot(tab["id"])
+        if not display:
+            require(self._port("pending_questions", session) == [], 409)
+            if job["runtime"] == "paseo":
+                state = self._port("flow_state", session)
+                require(isinstance(state, dict) and state.get("plugin") in ("running", "missing"), 503)
+                raw = state.get("workflow")
+                require(raw is None or flows.view(raw) is not None, 409)
+                self._check_flow_delete(raw)
+        elif job["runtime"] == "paseo" and not job["archived"] and job["state"] not in _TERMINAL:
+            require(all(job["read_ok"].values()), 409)
+            self._check_flow_delete(job["flow_raw"])
+
+    @staticmethod
+    def _check_flow_delete(raw):
+        if raw:
+            # 계획 세션이 멈춰 있어도 구현·검토 담당은 따로 실행 중일 수 있다.
+            require(not raw.get("heldApproval") and raw.get("status") in ("active", "paused", "completed", "error"), 409)
+            require(not leads.review_pending(flows.view(raw)), 409)
+            if raw["status"] == "active":
+                require(raw.get("phase") == "plan", 409)
+                review = raw.get("planReview")
+                require(review is None or isinstance(review, dict) and review.get("stage") != "reviewing", 409)
+            require(raw.get("managedPush") is None or flows.push_state(raw) in _RECHECK, 409)
+
+    def _offer_delete(self, view, questions=()):
+        if questions:
+            return False
+        try:
+            self._check_delete(view, display=True)
+        except ApiError:
+            return False
+        return True
+
+    @contextmanager
+    def delete_guard(self, caller, *, job_id, revision, request_id):
+        """일반 삭제도 생성 요청 → 작업 순으로 잠근다. 루프에 넘기기 전에 별도 DB 연결은 닫는다."""
+        require(isinstance(caller, Caller), 403)
+        job = self._load(caller, job_id)
+        with self._lock("create", caller.server_id, job["request_id"]), \
+                self._try_lock("job", caller.server_id, job_id) as acquired:
+            require(acquired, 409)
+            current = self._load(caller, job_id)
+            require(current["request_id"] == job["request_id"], 409)
+            body = dict(command="delete", job_id=job_id, request_id=request_id,
+                        revision=current["revision"] if revision is None else revision)
+            authorize(caller, current, "delete", body, self._targets(), check_delete=self._check_delete)
+            yield current
+            self._absorb_seen.pop((caller.server_id, job_id), None)
+
+    def delete_in_transaction(self, db, guard):
+        """일반 주제와 같은 쓰기 트랜잭션. 외부 호출 없이 잠금 아래 확인했던 실제 행과 다시 대조한다."""
+        server_id, job_id = guard["server_id"], guard["job_id"]
+        current = self._row(db, server_id, job_id=job_id)
+        require(current == guard and (server_id, job_id) not in self._pushing, 409)
+        if current["topic_id"] is not None:
+            require(self.linked_job(db, current["topic_id"]) == (server_id, job_id), 409)
+            db.execute("DELETE FROM studio_chat_topics WHERE key=? AND topic_id=?",
+                       (f"{server_id}:{job_id}", current["topic_id"]))
+        elif db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_chat_topics'").fetchone():
+            # 개발 세션 단독 작업에 중간에 연결이 생겨도 한쪽만 지우지 않는다.
+            require(not db.execute("SELECT 1 FROM studio_chat_topics WHERE key=?",
+                                   (f"{server_id}:{job_id}",)).fetchone(), 409)
+        db.execute("INSERT INTO studio_deleted_creates(server_id, request_id) VALUES (?, ?)",
+                   (server_id, current["request_id"]))
+        db.execute("DELETE FROM studio_jobs WHERE server_id=? AND job_id=?", (server_id, job_id))
+
+    def _cmd_delete(self, caller, body):
+        # 일반 주제 입구 전용인 revision=None을 명령 본문으로 허용하지 않는다.
+        check_shape("delete", body)
+        with self.delete_guard(caller, job_id=body["job_id"], revision=body["revision"],
+                               request_id=body["request_id"]) as guard:
+            return self._chat("commit_delete", guard)
+
     # ---- 표시 ----
 
     def _catalog(self) -> list[dict]:
@@ -495,7 +640,7 @@ class JobService:
         """저장 행에 연결부의 현재 상태를 더한다. 연결부를 읽지 못하면 unknown이다."""
         view = dict(job, pushing=(job["server_id"], job["job_id"]) in self._pushing, snapshot=None)
         if job.get("archived"):
-            # 보관된 작업은 연결부를 읽지 않는다. 완료·취소·일시정지는 그대로, 그 밖에는 waiting이다.
+            # 보관된 작업은 표시 상태만 정한다. 삭제 가능 여부는 _check_delete가 별도로 확인한다.
             view["state"] = job["state"] if job["state"] in (*_TERMINAL, "paused") else "waiting"
             return view
         if job["mode"] == "chat":
@@ -550,14 +695,15 @@ class JobService:
                 developer=view["developer"], beneficiary=view["beneficiary"], target=view["target"],
                 title=view["title"], preview=view["preview"], state=view["state"],
                 busy=view["state"] == "running" and not archived, completed=view["state"] == "completed",
-                capabilities=capabilities(view), model=None, reasoning=None, models=[], usage=None,
+                capabilities=capabilities(dict(view, deletable=self._offer_delete(view))),
+                model=None, reasoning=None, models=[], usage=None,
                 session=None, workflow=None, conflict=None, mode="chat", topic_id=view["topic_id"],
                 access="approve", scope=scopes.view(None), runtime=None, flow=None, flow_note=None, questions=[],
                 lead=None, attention=None, recommendation=None, proposals=[], archived=archived, tabs=[],
                 updated_at=view["updated_at"])
         snap = view.get("snapshot") or {}
         runtime = view.get("runtime") or "isolated"
-        # 보관된 작업은 흐름·대기 요청·탭을 읽지 않는다(_sync_archive가 먼저 맞춘 값).
+        # 보관된 작업은 화면에 흐름·대기 요청·탭을 싣지 않는다. 삭제 검사는 별도다.
         live = bool(view["session"]) and view["state"] not in _TERMINAL and not archived
         workflow, shown, note, questions, raw = None, None, None, [], None
         if runtime == "paseo":
@@ -592,7 +738,8 @@ class JobService:
         model = snap.get("model") if isinstance(snap.get("model"), str) else view["model"]
         reasoning = snap.get("reasoning") if isinstance(snap.get("reasoning"), str) else view["reasoning"]
         tabs = [] if archived else self._tabs(view, len(questions))
-        offered = capabilities(dict(view, runtime=runtime, flow=shown, questions=questions, tabs=tabs))
+        offered = capabilities(dict(view, runtime=runtime, flow=shown, questions=questions, tabs=tabs,
+                                    deletable=self._offer_delete(view, questions)))
         offered = [c for c in offered if c != "compact" or self._compactable()]
         lead = view["mode"] == "lead"
         if archived:
@@ -1024,6 +1171,7 @@ class JobService:
             with self._lock("job", job["server_id"], job["job_id"]):
                 with self._txn() as db:
                     current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current is not None, 404)
                 refreshed = self._refresh(current)
             if refreshed is not None:
                 job, view, shown = refreshed, self._live(refreshed), None
@@ -1117,6 +1265,7 @@ class JobService:
         with self._lock("job", job["server_id"], job["job_id"]):
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current is not None, 404)
                 stored = current["seqmap"] if isinstance(current["seqmap"], dict) else {}
                 table = dict(stored)
                 for key, item in entries:
@@ -1134,6 +1283,7 @@ class JobService:
         with self._lock("job", job["server_id"], job["job_id"]):
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current is not None, 404)
                 maps = current["tabmaps"] if isinstance(current["tabmaps"], dict) else {}
                 stored = maps.get(tab) if isinstance(maps.get(tab), dict) else {}
                 timeline, seqmap, changed = leads.merge(entries, stored, prefer=True)
@@ -2493,9 +2643,12 @@ class JobService:
         read_ok = view.get("read_ok") or {}
         require(read_ok.get("flow") and read_ok.get("questions"), 503)
         require(shown["attention"] not in leads.DECISION_ATTENTIONS, 409)
-        self._port("send", job["session"], text,
-                   message_id=self._lead_message_id(job["server_id"], "tell", job["job_id"], key), model=None,
-                   reasoning=None)
+        with self._lock("job", job["server_id"], job_id):
+            current = self._lead_job(job_id, live=True)
+            require(current["revision"] == job["revision"] and current["session"] == job["session"], 409)
+            self._port("send", job["session"], text,
+                       message_id=self._lead_message_id(job["server_id"], "tell", job["job_id"], key), model=None,
+                       reasoning=None)
         return {"sent": True}
 
     def lead_recommend(self, job_id: str, *, method, build=None, model=None, reason) -> dict:
@@ -2504,7 +2657,9 @@ class JobService:
         chosen = leads.recommendation(method, build, model, reason)
         require(chosen is not None)
         with self._txn() as db:
-            self._update(db, self._row(db, job["server_id"], job_id=job["job_id"]), recommendation=chosen)
+            current = self._row(db, job["server_id"], job_id=job["job_id"])
+            require(current is not None, 404)
+            self._update(db, current, recommendation=chosen)
         return {"recommendation": chosen}
 
     def _job_summary(self, row) -> dict:
@@ -2557,6 +2712,7 @@ class JobService:
         with self._lock("job", job["server_id"], job["job_id"]):
             with self._txn() as db:
                 current = self._row(db, job["server_id"], job_id=job["job_id"])
+                require(current is not None, 404)
                 require(current["state"] != "cancelled", 409)
                 require(len(current["proposals"]) < leads.PROPOSAL_LIMIT, 409)
                 proposal = dict(id="prop_" + secrets.token_hex(12), kind=kind, state="open", title=title, data=checked,
@@ -2642,17 +2798,20 @@ class JobService:
         for key, text in events:
             if self.chat.busy(job["topic_id"]) is not False:
                 break                                  # 팀장이 답하는 중이면 다음 주기에
-            with self._txn() as db:
-                latest = self._row(db, server_id, job_id=job_id)
-            if latest is None or latest["archived"]:
-                break                                  # 그 사이 보관됐다: 보관된 작업에는 알리지 않는다
-            self.chat.send(job["topic_id"], job["lead"], text,
-                           client_message_id=self._message_id(server_id, "relay", job_id, key))
-            with self._txn() as db:
-                current = self._row(db, server_id, job_id=job_id)
-                relays = _capped(dict(current["relays"], **{key: self.clock()}), live, _RELAY_KEEP)
-                db.execute("UPDATE studio_jobs SET relays=? WHERE server_id=? AND job_id=?",
-                           (json.dumps(relays, sort_keys=True), server_id, job_id))
+            with self._try_lock("job", server_id, job_id) as acquired:
+                if not acquired:
+                    break
+                with self._txn() as db:
+                    latest = self._row(db, server_id, job_id=job_id)
+                if latest is None or latest["archived"]:
+                    break                              # 삭제·보관된 작업에는 알리지 않는다
+                self.chat.send(job["topic_id"], job["lead"], text,
+                               client_message_id=self._message_id(server_id, "relay", job_id, key))
+                with self._txn() as db:
+                    current = self._row(db, server_id, job_id=job_id)
+                    relays = _capped(dict(current["relays"], **{key: self.clock()}), live, _RELAY_KEEP)
+                    db.execute("UPDATE studio_jobs SET relays=? WHERE server_id=? AND job_id=?",
+                               (json.dumps(relays, sort_keys=True), server_id, job_id))
             sent += 1
         return sent
 

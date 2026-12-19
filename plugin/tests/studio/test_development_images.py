@@ -70,6 +70,7 @@ def env(tmp_path):
         guest_tool=lambda job: {}, clock=lambda: 1000.0,
         readiness=lambda: {"state": state.ready[0], "message": "", "guide_url": None},
         chat=state.chat, admin=base.Admin())
+    state.chat.jobs = state.service
     return state
 
 

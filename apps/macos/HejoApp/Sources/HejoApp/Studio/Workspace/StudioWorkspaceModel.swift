@@ -41,7 +41,7 @@ enum StudioPickerKind: String, Identifiable, Sendable {
 /// AI 개발실 화면 모델. 서버의 /studio/jobs만 `StudioSessionClient`로 부른다.
 /// 모델·추론·사용률·허용 동작은 모두 서버 응답에서만 오고, 앱이 대신 채우지 않는다.
 @Observable @MainActor
-final class StudioWorkspaceModel {
+final class StudioWorkspaceModel: TopicDeletionObserver {
     static let compactionTimeout: TimeInterval = 180
     static let targets: [(id: String, label: String)] = [("tool", "도구"), ("skill", "스킬")]
 
@@ -58,6 +58,10 @@ final class StudioWorkspaceModel {
     /// 응답을 받지 못한 요청의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
     @ObservationIgnored private var pendingIDs: [String: String] = [:]
     @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private var connectionID: UUID?
+    // 주제와 작업은 어느 쪽의 삭제 알림이 먼저 와도 이전 목록·명령 응답에 다시 나타나지 않는다.
+    @ObservationIgnored private var deletedJobs = Set<String>()
+    @ObservationIgnored private var deletedTopics = Set<String>()
 
     private(set) var developer: String?
     private(set) var server = ""
@@ -140,6 +144,7 @@ final class StudioWorkspaceModel {
         self.makeID = makeID
         self.notifier = notifier ?? StudioSilentAttentionNotifier()
         self.inbox = inbox ?? .shared
+        TopicDeletionNotice.observe(self)
         runner?.refresh = { [weak self] in
             await self?.reload()
             await self?.refreshStatus()
@@ -150,18 +155,29 @@ final class StudioWorkspaceModel {
 
     /// 담당이나 서버가 바뀌면 모든 화면 상태를 비우고 다시 불러온다. 이전 응답은 세대 값으로 무시한다.
     func configure(developer: String?, server: String, client: (any StudioSessionClient)? = nil) async {
+        let id = await (client ?? self.client).deletionConnectionID()
+        guard !Task.isCancelled else { return }
         if let client { self.client = client }
-        guard developer != self.developer || server != self.server else { return }
+        guard developer != self.developer || server != self.server || id != connectionID else { return }
         self.developer = developer
         self.server = server
+        reset(connection: id)
+        await reload()
+    }
+
+    private func reset(connection: UUID?) {
         generation = UUID()
+        connectionID = connection
+        deletedJobs = []
+        deletedTopics = []
+        photoCache = [:]
+        photoDrafts = [:]
         pendingIDs = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
         search = ""; filter = .all; loading = false; reviewing = nil
         lead = nil; leadSetupDismissed = false; leadBusy = false; recipients = [:]; granting = nil; attentions = [:]
         tabChoices = [:]; clearTabTimeline(); composingTab = nil; archiveConfirmation = nil; pinCandidate = nil
-        await reload()
     }
 
     var hasUnsentWork: Bool {
@@ -195,19 +211,42 @@ final class StudioWorkspaceModel {
 
     func reload() async {
         guard let developer else { return }
+        let previous = generation
+        let current = await client.deletionConnectionID()
+        guard previous == generation else { return }
+        if let current, current != connectionID { reset(connection: current) }
         let token = generation
+        let requested = Set(jobs.map(\.jobID))
         loading = true
         do {
             // 목록·모델·준비 상태를 한 번의 list로 받는다.
             let overview = try await client.overview(developer: developer)
+            let latest = await client.deletionConnectionID()
             guard token == generation else { return }
             loading = false
+            guard latest == connectionID else {
+                error = "연결이 바뀌었어요. 목록을 다시 불러오세요."
+                return
+            }
             readiness = overview.readiness
             lead = overview.lead
-            let first = apply(overview.jobs)
+            // 목록은 이 담당의 보관 작업까지 전부 포함한다. 요청 뒤 새로 생긴 작업은 비교에서 뺀다.
+            let returned = Set(overview.jobs.map(\.jobID))
+            let missing = jobs.filter { requested.contains($0.jobID) && !returned.contains($0.jobID) }
+            let lostSelection = missing.contains { $0.jobID == selectedID }
+            for job in missing {
+                discard(job)
+                if let connectionID {
+                    TopicDeletionNotice(connectionID: connectionID, topicID: job.topicID, jobID: job.jobID).post(from: self)
+                }
+            }
+            // 삭제 후 재조회하는 사이 만든 작업은 이 응답보다 새롭다. 선택과 입력 중인 글도 함께 지킨다.
+            let created = jobs.filter { !requested.contains($0.jobID) && !returned.contains($0.jobID) }
+            let first = apply(created + overview.jobs.filter { !wasDeleted($0) })
+            if lostSelection, selectedID == nil { selectedID = TopicResults(rows, search: search).rows(filter).first?.id }
             if catalog.isEmpty, !overview.models.isEmpty { catalog = overview.models }
             syncRunner()
-            if first { await refreshStatus() }
+            if first || (lostSelection && selectedJob != nil) { await refreshStatus() }
         } catch {
             guard token == generation else { return }
             loading = false
@@ -229,8 +268,9 @@ final class StudioWorkspaceModel {
             }
         }
         // 저절로 고르는 첫 주제는 보관되지 않은 것이다(보관된 주제는 보관 탭에서 직접 고른다).
-        if selectedID == nil, drafts.isEmpty, let first = jobs.first(where: { !$0.isArchived }) {
-            selectedID = first.jobID
+        if selectedID == nil, drafts.isEmpty, filter != .archived,
+           let first = TopicResults(rows, search: search).rows(filter).first {
+            selectedID = first.id
             return true
         } else if selectedID != nil, selectedJob == nil, selectedDraft == nil {
             selectedID = nil
@@ -250,6 +290,137 @@ final class StudioWorkspaceModel {
         composingTab = nil
         error = nil
         if selectedJob != nil { await refreshStatus() }
+    }
+
+    // MARK: 주제 삭제
+
+    func deletionTarget(for id: String, isCurrent: @escaping @MainActor () -> Bool = { true }) -> TopicDeletionTarget? {
+        guard let job = jobs.first(where: { $0.jobID == id }) else { return nil }
+        let token = generation
+        let connection = connectionID
+        var confirming = false
+        return TopicDeletionTarget(id: id, title: job.title, detail: "개발 작업 \(id) · \(job.developer)") { [weak self] in
+            guard !confirming else { return }
+            confirming = true
+            Task { @MainActor [weak self] in
+                defer { confirming = false }
+                guard let self else { return }
+                let current = await self.client.deletionConnectionID()
+                guard self.generation == token, isCurrent(), self.connectionID == connection,
+                      let connection, current == connection, self.developer == job.developer,
+                      self.jobs.first(where: { $0.jobID == id }) == job else {
+                    if self.generation == token, isCurrent(), let current, current != self.connectionID {
+                        await self.reload()
+                    }
+                    self.error = "연결이나 작업이 바뀌었어요. 삭제할 주제를 다시 확인하세요."
+                    return
+                }
+                await self.delete(job, connection: connection)
+            }
+        }
+    }
+
+    private func delete(_ job: StudioDevJob, connection: UUID) async {
+        let id = job.jobID
+        guard !inFlight.contains(id), compaction[id]?.pending != true, reviewing?.jobID != id,
+              !job.busy, !["queued", "running", "unknown"].contains(job.state), !job.can("recheck"),
+              job.questions.isEmpty, job.tabs?.contains(where: { $0.isRunning || $0.pending > 0 || $0.state == "unknown" }) != true,
+              selectedID != id || visibleTabQuestions.isEmpty else {
+            error = "진행 중이거나 응답을 기다리는 작업은 삭제할 수 없어요."
+            return
+        }
+        guard job.can("delete") else {
+            error = "이 서버나 현재 작업 상태에서는 주제를 삭제할 수 없어요."
+            return
+        }
+        let notice = TopicDeletionNotice(connectionID: connection, topicID: job.topicID, jobID: id)
+        guard notice.begin() else {
+            error = "다른 창에서 이 주제를 삭제하고 있어요."
+            return
+        }
+        defer { notice.finish() }
+        let token = generation
+        let client = client
+        inFlight.insert(id)
+        defer { if token == generation { inFlight.remove(id) } }
+        error = nil
+        do {
+            try await client.delete(requestID: makeID(), job: job, connectionID: connection)
+        } catch {
+            guard token == generation, !wasDeleted(job) else { return }
+            // 응답을 잃거나 이미 없는 작업이면 삭제를 다시 보내지 않고 같은 연결의 전체 목록을 확인한다.
+            switch error as? HejoError {
+            case nil, .connectionFailed?, .decoding?, .unexpected?, .notFound?, .internalError?, .http(404, _)?, .http(500..., _)?:
+                self.error = "삭제 결과를 확인하지 못했어요. 연결을 확인하고 다시 불러오세요."
+                guard await client.deletionConnectionID() == connection,
+                      let list = try? await client.jobs(developer: job.developer),
+                      await client.deletionConnectionID() == connection, token == generation else { return }
+                if let current = list.first(where: { $0.jobID == id }) {
+                    replace(current)
+                    self.error = "작업이 삭제되지 않았어요. 다시 확인하세요."
+                    return
+                }
+                self.error = "이미 삭제된 작업이라 목록을 갱신했어요."
+            default:
+                self.error = Self.message(error)
+                if Self.isConflict(error) { await reload() }
+                return
+            }
+        }
+        notice.post(from: self)
+        topicWasDeleted(notice)
+    }
+
+    private func wasDeleted(_ job: StudioDevJob) -> Bool {
+        deletedJobs.contains(job.jobID) || job.topicID.map(deletedTopics.contains) == true
+    }
+
+    func topicWasDeleted(_ notice: TopicDeletionNotice) {
+        guard notice.connectionID == connectionID else { return }
+        if let id = notice.jobID { deletedJobs.insert(id) }
+        if let id = notice.topicID { deletedTopics.insert(id) }
+        guard let job = jobs.first(where: { wasDeleted($0) }) else { return }
+        let selected = selectedID == job.jobID
+        discard(job)
+        if selected { selectedID = TopicResults(rows, search: search).rows(filter).first?.id }
+        let token = generation
+        let next = selectedID
+        Task { [weak self] in
+            guard let self, token == self.generation else { return }
+            await self.reload()
+            if selected, token == self.generation, next == self.selectedID { await self.refreshStatus() }
+        }
+    }
+
+    private func discard(_ job: StudioDevJob) {
+        let id = job.jobID
+        deletedJobs.insert(id)
+        if let topicID = job.topicID { deletedTopics.insert(topicID) }
+        jobs.removeAll { $0.jobID == id }
+        texts = texts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
+        photoDrafts = photoDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "|") }
+        photoCache = photoCache.filter { !$0.key.hasPrefix(id + "|") }
+        pendingIDs = pendingIDs.filter {
+            let parts = $0.key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
+            return parts.count != 3 || parts[1] != id
+        }
+        inFlight.remove(id)
+        compaction[id] = nil
+        choices[id] = nil
+        accessChoices[id] = nil
+        tabChoices[id] = nil
+        recipients[id] = nil
+        attentions[id] = nil
+        if archiveConfirmation == id { archiveConfirmation = nil }
+        if reviewing?.jobID == id { reviewing = nil }
+        if selectedID == id {
+            granting = nil
+            composingTab = nil
+            clearTabTimeline()
+            timeline = []
+            changes = nil
+            selectedID = nil
+        }
     }
 
     /// 비어 있는 새 주제가 이미 있으면 그것을 고른다. 서버 호출은 첫 전송 때 한 번만 한다.
@@ -1233,6 +1404,15 @@ final class StudioWorkspaceModel {
     /// Paseo 작업은 흐름이 살아 있거나 답을 기다리는 동안에도 진행 중으로 보아 카드가 따라 바뀌게 한다.
     /// 보관된 주제는 주기 확인 대상이 아니다.
     func tick() async {
+        // 주소와 담당이 그대로여도 재인증으로 연결이 교체될 수 있다.
+        let token = generation
+        let current = await client.deletionConnectionID()
+        guard token == generation, !Task.isCancelled else { return }
+        if let current, current != connectionID {
+            // 목록 재설정으로 현재 선택의 폴링이 취소돼도 다시 연결한 목록은 끝까지 받는다.
+            await Task { await reload() }.value
+            return
+        }
         ticks += 1
         if selectedJob?.isArchived != true { await refreshStatus() }
         if ticks % 4 == 0, jobs.contains(where: Self.needsPolling) { await reload() }
@@ -1287,6 +1467,7 @@ final class StudioWorkspaceModel {
     // MARK: 내부
 
     private func replace(_ job: StudioDevJob) {
+        guard !wasDeleted(job) else { return }
         observeAttention(job)
         pruneTab(job)
         if let index = jobs.firstIndex(where: { $0.jobID == job.jobID }) {
@@ -1298,6 +1479,7 @@ final class StudioWorkspaceModel {
     }
 
     private func adopt(draft id: String, job: StudioDevJob) {
+        guard !wasDeleted(job) else { return }
         drafts.removeAll { $0.id == id }
         replace(job)
         if let rest = texts.removeValue(forKey: id), !rest.isEmpty { texts[job.jobID] = rest }

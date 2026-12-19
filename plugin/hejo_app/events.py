@@ -114,6 +114,14 @@ class EventBus:
             events.append(Event(seq=row["seq"], id=f"{self.store.epoch}-{row['seq']}", type=row["type"], data=json.loads(row["data"])))
         return events
 
+    def forget_topic(self, topic_id: str) -> None:
+        """주제 삭제 트랜잭션에서 해당 주제의 재생 자료만 지운다. 순번과 구독은 유지한다."""
+        for row in self.store.all("SELECT seq, data FROM events"):
+            data = json.loads(row["data"])
+            if topic_id in (data.get("topic_id"), (data.get("topic") or {}).get("id"),
+                            (data.get("pending") or {}).get("topic_id"), (data.get("message") or {}).get("topic_id")):
+                self.store.run("DELETE FROM events WHERE seq = ?", (row["seq"],))
+
     # -- 구독 -------------------------------------------------------------------------------------------------
     def subscribe(self) -> asyncio.Queue[Event]:
         queue: asyncio.Queue[Event] = asyncio.Queue()

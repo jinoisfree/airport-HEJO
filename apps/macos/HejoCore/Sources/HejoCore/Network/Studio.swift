@@ -816,6 +816,10 @@ extension PluginClient {
     public func controlStudioJob(_ command: String, requestID: String, jobID: String, revision: Int) async throws -> StudioDevJob {
         try await studioJob(JobBox.self, JobCommand(command: command, requestID: requestID, jobID: jobID, revision: revision)).job
     }
+    public func deleteStudioJob(requestID: String, jobID: String, revision: Int) async throws -> DeletedResource {
+        let body = JobCommand(command: "delete", requestID: requestID, jobID: jobID, revision: revision)
+        return try await studioJob(DeletedResource.self, body).confirmedDeletion(of: jobID)
+    }
     public func prepareStudioJobPush(requestID: String, jobID: String, revision: Int) async throws -> StudioDevPrepared {
         try await studioJob(StudioDevPrepared.self, JobCommand(command: "prepare_push", requestID: requestID, jobID: jobID, revision: revision))
     }

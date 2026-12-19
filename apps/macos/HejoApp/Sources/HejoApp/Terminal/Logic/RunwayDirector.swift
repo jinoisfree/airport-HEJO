@@ -104,6 +104,11 @@ struct RunwayDirector: Equatable {
         return nil
     }
 
+    mutating func topicDeleted(_ id: String) -> RunwayCommand? {
+        removeExclusion(id)
+        return release(id, rememberEnd: false)
+    }
+
     /// 프로젝트 삭제 요청이 **성공 응답**을 받았다(409 등 거절에서는 부르지 않는다).
     mutating func projectDeleted(_ projectID: String) -> RunwayCommand? {
         for (id, exclusion) in exclusions where exclusion.projectID == projectID { removeExclusion(id) }

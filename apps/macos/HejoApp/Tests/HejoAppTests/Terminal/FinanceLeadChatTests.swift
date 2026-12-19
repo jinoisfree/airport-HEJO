@@ -133,6 +133,51 @@ enum FinanceScene {
 
     // MARK: T7 — 금융 진입·복원, 목록 숨김, 턴 완료 다시 읽기, 안내
 
+    @Test func deletingFinanceTopicRespectsSearchAndCompletionFilter() async throws {
+        let scene = try await open()
+        defer { scene.desk.close(); scene.model.shutdown(); scene.harness.cleanup() }
+        let rows = [
+            FinanceScene.topic("other", title: "수입", no: 12),
+            FinanceScene.topic("busy", title: "점검", no: 13, status: "BOARDING"),
+            FinanceScene.topic("visible", title: "점검 결과", no: 14),
+        ]
+        scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page([FinanceScene.topic()] + rows)))
+        scene.server.plugin("GET", "/topics/visible/messages", .ok(Fixture.page([])))
+        scene.server.plugin("DELETE", "/topics/topic_fin", .ok(#"{"id":"topic_fin","deleted":true}"#))
+        await scene.desk.refreshLead()
+        #expect(await waitUntil { scene.desk.topicRows.count == 4 })
+        let selection = scene.desk.topicSelection(search: .constant("점검"), filter: .constant(.completed))
+        let target = try #require(selection.deletionTarget?("topic_fin"))
+        scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page(rows)))
+        target.confirm()
+        #expect(await waitUntil { scene.desk.selectedTopicID == "visible" })
+        #expect(scene.desk.topicRows.map(\.id) == ["other", "busy", "visible"])
+        scene.server.plugin("DELETE", "/topics/visible", .ok(#"{"id":"visible","deleted":true}"#))
+        scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page(Array(rows.prefix(2)))))
+        #expect(await scene.model.perform(.deleteTopic(id: "visible")) == nil)
+        #expect(await waitUntil { scene.desk.topicRows.count == 2 && scene.desk.selectedTopicID == nil })
+        #expect(scene.model.isFinanceSelected && scene.model.messages.items.isEmpty)
+        #expect(selection.search.wrappedValue == "점검" && selection.filter.wrappedValue == .completed)
+    }
+
+    @Test func financeReloadChecksMissingSelectionBeforeDroppingDraft() async throws {
+        let scene = try await open()
+        defer { scene.desk.close(); scene.model.shutdown(); scene.harness.cleanup() }
+        scene.model.setDraftText("확인 전까지 유지")
+        let path = "/topics/topic_fin"
+        scene.server.plugin("GET", "/projects/proj_fin/topics", .ok(Fixture.page([])))
+        scene.server.plugin("GET", path, .failure(.timedOut))
+        let before = scene.server.sent("GET", path).count
+        await scene.desk.refreshLead()
+        #expect(await waitUntil { scene.server.sent("GET", path).count > before && scene.model.selectedTopic != nil })
+        #expect(scene.model.draft.text == "확인 전까지 유지")
+        scene.server.plugin("GET", path, .error(404, code: "topic_not_found"))
+        await scene.desk.refreshLead()
+        #expect(await waitUntil { scene.model.selectedTopicID == nil })
+        #expect(scene.model.drafts["topic_fin"] == nil && scene.model.messages.items.isEmpty)
+        #expect(scene.server.sent("DELETE", path).isEmpty)
+    }
+
     // AC-3.4: 금융 창에 들어가면 chat_state의 project_id인 금융 공간이 골라지고, 나가면 들어가기 전에 보던 프로젝트·주제로 돌아간다.
     @Test func enteringSelectsTheFinanceSpaceAndLeavingRestoresTheGeneralSelection() async throws {
         let opened = try await open { model in

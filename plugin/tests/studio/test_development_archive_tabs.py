@@ -103,12 +103,12 @@ class Paseo:
             self.keys[key] = self._session(workspace, title)
         return {"session": self.keys[key], "created": created}
 
-    def tabs(self, workspace):
+    def tabs(self, workspace, *, include_archived=False):
         self.calls["tabs"].append(workspace)
         if self.tabs_down:
             return None
         found = [(sid, s) for sid, s in self.sessions.items()
-                 if s["workspace"] == workspace and not s["archived"] and not s["subagent"]]
+                 if s["workspace"] == workspace and (include_archived or not s["archived"]) and not s["subagent"]]
         found.sort(key=lambda kv: kv[1]["created"])
         return [dict(id=sid, title=s["title"], state=s["state"], pending=len(s["pending"]), created_at=s["created"])
                 for sid, s in found]
@@ -171,7 +171,7 @@ class Paseo:
         if found is None:
             return dict(exists=False, archived=None)
         return dict(exists=True, status=_SNAP[found["state"]], model="model-example", reasoning="medium",
-                    usage=None, compacting=False, archived=found["archived"])
+                    usage=None, compacting=found.get("compacting", False), archived=found["archived"])
 
     def timeline(self, session, limit=200):
         self.calls["timeline"].append(session)
@@ -201,7 +201,18 @@ class Chat:
         self.sessions: dict[tuple, str] = {}
 
     def open(self, developer, title, key):
-        return self.topics.setdefault(key, f"topic_{len(self.topics) + 1}")
+        if key not in self.topics:
+            self.topics[key] = f"topic_{len(self.topics) + 1}"
+            with self.jobs._txn() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS studio_chat_topics (key TEXT PRIMARY KEY, topic_id TEXT)")
+                db.execute("INSERT INTO studio_chat_topics VALUES (?, ?)", (key, self.topics[key]))
+        return self.topics[key]
+
+    def commit_delete(self, guard):
+        with self.jobs._txn() as db:
+            self.jobs.delete_in_transaction(db, guard)
+        self.topics.pop(f"{guard['server_id']}:{guard['job_id']}", None)
+        return dict(id=guard["job_id"], deleted=True)
 
     def send(self, topic_id, developer, text, client_message_id):
         self.sent.append((topic_id, developer, text, client_message_id))
@@ -253,6 +264,7 @@ def env(tmp_path):
 
     state.make = make
     state.service = make()
+    state.chat.jobs = state.service
     return state
 
 
@@ -350,6 +362,160 @@ QUESTION = dict(id="perm_example_1", kind="question", title="질문", questions=
     actions=[dict(id="deny", label="거절", behavior="deny")])
 
 
+# ---- 개별 주제 영구 삭제 T6·T7 ----
+
+@pytest.mark.parametrize("make_job", [create, chat_job, lead_job])
+@pytest.mark.parametrize("archived", [False, True])
+def test_delete_removes_only_own_job_and_blocks_recreation(env, make_job, archived):
+    job = make_job(env)
+    other = chat_job(env, "other")
+    if job["mode"] == "lead":
+        order(env, job)
+        job = status(env, job)["job"]
+        env.chat.open("helper", "시험", f"{ME.server_id}:{job['job_id']}:trial:prop_test")
+    if archived:
+        job = run(env, job, "archive", "archive")["job"]
+    assert job["capabilities"][-1] == "delete"
+    external = (repr(env.connector.sessions), repr(env.connector.workspaces), repr(env.chat.interrupts))
+    assert run(env, job, "delete", "remove") == {"id": job["job_id"], "deleted": True}
+    assert external == (repr(env.connector.sessions), repr(env.connector.workspaces), repr(env.chat.interrupts))
+    assert not env.connector.interrupts and not env.connector.sent_unarchive
+    with env.service._txn() as db:
+        keys = dict(db.execute("SELECT key,topic_id FROM studio_chat_topics"))
+        assert keys == env.chat.topics and job["topic_id"] not in keys.values()
+        assert len(keys) == (2 if job["mode"] == "lead" else 1)
+        assert [tuple(r) for r in db.execute("SELECT * FROM studio_deleted_creates")] == [
+            (ME.server_id, job["request_id"])]
+    env.service = env.make()
+    denied(404, run, env, job, "delete", "remove")
+    denied(404, status, env, job)
+    denied(409, create, env, request_id=job["request_id"])
+    assert status(env, other)["job"]["topic_id"] == other["topic_id"]
+    assert create(env, request_id="new")["job_id"] != job["job_id"]
+
+
+def test_delete_validates_shape_authority_request_and_locks(env):
+    job = run(env, create(env), "message", "sent", text="글")["job"]
+    body = dict(command="delete", request_id="remove", job_id=job["job_id"], revision=job["revision"])
+    for bad in [dict(revision=None), dict(revision=True), dict(tab="x"), dict(request_id="")]:
+        denied(422, cmd, env, dict(body, **bad))
+    denied(403, env.service.command, Caller(ME.server_id, frozenset()), body)
+    denied(409, cmd, env, dict(body, revision=0))
+    denied(409, cmd, env, dict(body, request_id="sent"))
+    with env.service._lock("job", ME.server_id, job["job_id"]):
+        denied(409, cmd, env, body)
+    env.targets.clear()
+    denied(403, cmd, env, body)
+    assert row(env, job)["revision"] == job["revision"]
+
+
+@pytest.mark.parametrize("reason", ["running", "pending", "tabs_down", "lost", "push", "flow_push", "held",
+                                    "execute", "review", "compacting", "follow_up"])
+def test_delete_archived_rechecks_hidden_sessions(env, reason):
+    job = create(env)
+    wid = ws_of(env, job)
+    tab = [env.connector._session(wid, "탭") for _ in range(22)][-1]
+    job = run(env, job, "archive", "archive")["job"]
+    assert not job["tabs"] and not job["busy"]
+    if reason == "running":
+        env.connector.sessions[tab]["state"] = "running"
+    elif reason == "compacting":
+        env.connector.sessions[tab]["compacting"] = True
+    elif reason == "follow_up":
+        env.connector.raw = raw_view(job["session"], env.repo, followUp={"waiting": True, "stage": "reviewing"})
+    elif reason == "pending":
+        env.connector.sessions[tab]["pending"] = [QUESTION]
+    elif reason == "tabs_down":
+        env.connector.tabs_down = True
+    elif reason == "lost":
+        del env.connector.sessions[job["session"]]
+    elif reason == "push":
+        sql(env, "UPDATE studio_jobs SET push_state='unknown'")
+    elif reason == "flow_push":
+        env.connector.raw = raw_view(job["session"], env.repo, managedPush={"state": "executing"})
+    elif reason in ("execute", "review"):
+        env.connector.raw = raw_view(job["session"], env.repo, phase=reason)
+    else:
+        env.connector.raw = raw_view(job["session"], env.repo, heldApproval={"id": 1})
+    denied(503 if reason == "tabs_down" else 409, run, env, job, "delete", "remove")
+    assert row(env, job)["archived"] and not env.connector.sent_unarchive
+
+
+def test_push_consent_blocks_deletion_until_expiration(env):
+    job = create(env)
+    sql(env, "UPDATE studio_jobs SET approval=? WHERE job_id=?", json.dumps({"expires": 1001}), job["job_id"])
+    assert "delete" not in status(env, job)["job"]["capabilities"]
+    denied(409, run, env, job, "delete", "remove")
+    env.service.clock = lambda: 1001
+    assert run(env, job, "delete", "remove") == {"id": job["job_id"], "deleted": True}
+
+
+def test_delete_lead_checks_chat_and_rolls_back_together(env):
+    job = lead_job(env)
+    order(env, job)
+    env.chat.busy_topics.add(job["topic_id"])
+    denied(409, run, env, job, "delete", "remove")
+    env.chat.busy_topics.clear()
+    with env.service.delete_guard(ME, job_id=job["job_id"], revision=None, request_id="remove") as guard:
+        with pytest.raises(RuntimeError), env.service._txn() as db:
+            env.service.delete_in_transaction(db, guard)
+            raise RuntimeError("rollback")
+        with env.service._txn() as db:
+            assert JobService.linked_job(db, job["topic_id"]) == (ME.server_id, job["job_id"])
+            assert not db.execute("SELECT * FROM studio_deleted_creates").fetchone()
+        sql(env, "UPDATE studio_jobs SET revision=revision+1")
+        denied(409, env.chat.commit_delete, guard)
+    assert row(env, job)["topic_id"] == job["topic_id"]
+
+
+def test_delete_guard_rejects_unfinished_topic_binding(env):
+    topic = env.chat.open("dev", "생성 중", f"{ME.server_id}:job_new")
+    with env.service._txn() as db:
+        denied(409, JobService.linked_job, db, topic)
+
+
+def test_standalone_job_cannot_lose_a_new_link_before_commit(env):
+    job = create(env)
+    with env.service.delete_guard(ME, job_id=job["job_id"], revision=None, request_id="remove") as guard:
+        link = f"{ME.server_id}:{job['job_id']}"
+        env.chat.open("dev", "새 연결", link)
+        denied(409, env.chat.commit_delete, guard)
+    assert row(env, job)["topic_id"] is None
+    with env.service._txn() as db:
+        assert db.execute("SELECT 1 FROM studio_chat_topics WHERE key=?", (link,)).fetchone()
+        assert not db.execute("SELECT 1 FROM studio_deleted_creates").fetchone()
+
+
+def test_delete_holds_locks_until_commit_and_blocks_create_replay(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    job = create(env)
+    entered, release = threading.Event(), threading.Event()
+    commit = env.chat.commit_delete
+
+    def paused(guard):
+        entered.set()
+        assert release.wait(5)
+        return commit(guard)
+
+    env.chat.commit_delete = paused
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        deleting = executor.submit(run, env, job, "delete", "remove")
+        try:
+            assert entered.wait(5)
+            for name, key in (("create", job["request_id"]), ("job", job["job_id"])):
+                with env.service._try_lock(name, ME.server_id, key) as got:
+                    assert not got
+            replay = executor.submit(create, env)
+            again = executor.submit(run, env, job, "delete", "again")
+        finally:
+            release.set()
+        assert deleting.result()["deleted"]
+        denied(409, replay.result)
+        denied(404, again.result)
+    assert not listed(env) and len(env.connector.calls["ensure_workspace_session"]) == 1
+
+
 # ---- T-P1·T-P2 보관 단위 ----
 
 def test_p1_archive_owned_workspace_once_and_legacy_session_only(env):
@@ -434,7 +600,7 @@ def test_p3_archived_topic_shape_and_refusals(env):
 def test_p4_unarchive_restores_state_and_capabilities(env):
     done = run(env, create(env), "complete", "c1")["job"]
     archived = run(env, done, "archive", "a1")["job"]
-    assert archived["state"] == "completed" and archived["capabilities"] == ["status", "unarchive"]
+    assert archived["state"] == "completed" and archived["capabilities"] == ["status", "unarchive", "delete"]
     back = run(env, archived, "unarchive", "u1")["job"]
     assert back["state"] == "completed" and back["archived"] is False and back["capabilities"] == done["capabilities"]
     assert back["revision"] == archived["revision"] + 1
@@ -606,7 +772,7 @@ def test_p9b_sync_skips_while_job_lock_is_held(env):
         shown = listed(env)[job["job_id"]]
         assert row(env, job)["archived"] == 0                          # 잠금 중에는 저장하지 않는다
         # 이번 응답은 Paseo에서 읽은 값으로 다룬다(보관된 작업에 바깥 푸시 반영·흐름 조회가 먼저 가지 않게).
-        assert shown["archived"] is True and shown["capabilities"] == ["status", "unarchive"]
+        assert shown["archived"] is True and shown["capabilities"] == ["status", "unarchive", "delete"]
     assert listed(env)[job["job_id"]]["archived"] is True and row(env, job)["archived"] == 1
 
 
@@ -755,9 +921,9 @@ def test_p13_push_checking_has_no_archive_or_tab_create(env):
 def test_p14_new_names_follow_existing_order(env):
     job = create(env)
     base = ["status", "message", "cancel", "compact", "complete", "prepare_push"]
-    assert status(env, job)["job"]["capabilities"] == base + ["archive", "tab_create"]
+    assert status(env, job)["job"]["capabilities"] == base + ["archive", "tab_create", "delete"]
     run(env, job, "tab_create", "t1", prompt="두 번째")
-    assert status(env, job)["job"]["capabilities"] == base + ["archive", "tab_create", "tab_stop"]
+    assert status(env, job)["job"]["capabilities"] == base + ["archive", "tab_create", "tab_stop", "delete"]
     env.connector.raw = raw_view(job["session"], env.repo)
     env.connector.sessions[job["session"]]["pending"] = [QUESTION]
     assert status(env, job)["job"]["capabilities"] == base + ["flow", "flow_options", "question", "archive",

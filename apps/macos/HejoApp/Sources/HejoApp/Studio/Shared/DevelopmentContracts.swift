@@ -12,6 +12,8 @@ protocol StudioSessionClient: Sendable {
     /// 유휴 세션에서 한 번만 요청한다. 완료·실패는 status의 timeline과 usage로 확인한다.
     func compact(requestID: String, job: StudioDevJob) async throws -> StudioDevJob
     func control(_ command: StudioJobControl, requestID: String, job: StudioDevJob) async throws -> StudioDevJob
+    func deletionConnectionID() async -> UUID?
+    func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws
     /// 요구 사항으로 선언해야 `any StudioSessionClient`에서도 구현체의 값이 쓰인다(기본 구현은 아래 확장).
     func catalog(developer: String) async throws -> [StudioDevModel]
     func overview(developer: String) async throws -> StudioDevCatalog
@@ -73,6 +75,11 @@ protocol StudioExecutionClient: Sendable {
 }
 
 extension StudioSessionClient {
+    func deletionConnectionID() async -> UUID? { nil }
+    func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
+        throw HejoError.unexpected("이 연결에서는 주제를 삭제할 수 없습니다.")
+    }
+
     /// 작업이 아직 없는 담당도 고를 수 있게 서버가 목록 응답에 함께 싣는 실제 모델 목록. 기본 구현은 모른다고 답한다.
     func catalog(developer: String) async throws -> [StudioDevModel] { [] }
     /// 목록·모델·개발 준비 상태. 기본 구현은 준비 상태를 모른다(nil)고 답한다.
@@ -188,6 +195,11 @@ struct StudioPushConsent: Equatable, Sendable {
 /// PluginClient를 그대로 감싼 기본 구현. 판정과 재시도는 서버가 한다.
 struct ServerStudioSessionClient: StudioSessionClient {
     let server: PluginClient
+    func deletionConnectionID() async -> UUID? { server.connectionID }
+    func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
+        guard server.connectionID == connectionID else { throw HejoError.unexpected("서버 연결이 바뀌었습니다.") }
+        _ = try await server.deleteStudioJob(requestID: requestID, jobID: job.jobID, revision: job.revision)
+    }
     func jobs(developer: String) async throws -> [StudioDevJob] { try await server.studioJobs(developer: developer) }
     func catalog(developer: String) async throws -> [StudioDevModel] { try await server.studioJobCatalog(developer: developer).models }
     func overview(developer: String) async throws -> StudioDevCatalog { try await server.studioJobOverview(developer: developer) }

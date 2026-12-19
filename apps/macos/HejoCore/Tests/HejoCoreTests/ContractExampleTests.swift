@@ -312,6 +312,13 @@ let pluginCases: [String: ExampleCase] = [
             try await client.startTopic(projectID: "proj_example_3", text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘")
         })
     },
+    "topics-start-deleted.json": .plugin(.conflict(.topicDeleted)) { client in
+        .model(try await rejectedAsHejoError {
+            try await client.startTopic(projectID: "proj_example_3",
+                text: "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘",
+                clientMessageID: "start_example_deleted")
+        })
+    },
     "topics-start-attachment.json": .plugin { client in
         .model(try await rejectedAsHejoError {
             try await client.startTopic(
@@ -340,6 +347,9 @@ let pluginCases: [String: ExampleCase] = [
     },
     "topics-get-ok.json": .plugin { .model(try await $0.topic(id: "topic_example_1")) },
     "topics-get-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.topic(id: "topic_missing")) },
+    "topics-delete-ok.json": .plugin { .model(try await $0.deleteTopic(id: "topic_example_2")) },
+    "topics-delete-busy.json": .plugin(.conflict(.topicBusy)) { .model(try await $0.deleteTopic(id: "topic_example_1")) },
+    "topics-delete-not-found.json": .plugin(.notFound(.topic)) { .model(try await $0.deleteTopic(id: "topic_missing")) },
     "topics-rename-ok.json": .plugin {
         .model(try await $0.renameTopic(id: "topic_example_1", title: "  프리뷰 페이지 최종 점검 "))
     },
@@ -570,6 +580,10 @@ let pluginCases: [String: ExampleCase] = [
         .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
             target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
     },
+    "studio-jobs-post-create-deleted.json": .plugin(.conflict(.other)) {
+        .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
+            target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
+    },
     "studio-jobs-post-error.json": .plugin(.studioUnavailable) {
         .model(StudioDevJobBox(job: try await $0.createStudioJob(requestID: "req_example_1", developer: "dev", beneficiary: "helper",
             target: "tool", title: "엑셀 분석 도구", prompt: "엑셀 파일을 분석하는 도구를 만들어 줘", model: "model-example", reasoning: "medium")))
@@ -622,8 +636,14 @@ let pluginCases: [String: ExampleCase] = [
     },
     "studio-jobs-post-archive.json": .plugin {
         let job = try await $0.controlStudioJob("archive", requestID: "req_example_10", jobID: "job_example_1", revision: 4)
-        #expect(job.isArchived && job.capabilities == ["status", "unarchive"] && job.tabs == [], "archive: 보관된 작업")
+        #expect(job.isArchived && job.capabilities == ["status", "unarchive", "delete"] && job.tabs == [], "archive: 보관된 작업")
         return .model(StudioDevJobBox(job: job))
+    },
+    "studio-jobs-post-delete.json": .plugin {
+        .model(try await $0.deleteStudioJob(requestID: "req_example_20", jobID: "job_example_1", revision: 5))
+    },
+    "studio-jobs-post-delete-conflict.json": .plugin(.conflict(.other)) {
+        .model(try await $0.deleteStudioJob(requestID: "req_example_20", jobID: "job_example_1", revision: 4))
     },
     "studio-jobs-post-unarchive.json": .plugin {
         let job = try await $0.controlStudioJob("unarchive", requestID: "req_example_11", jobID: "job_example_1", revision: 5)
@@ -1356,7 +1376,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 292개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 299개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1366,7 +1386,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 292)
+        #expect(checked == 299)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1385,14 +1405,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 296 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 303 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 310)
+        #expect(onDisk.count == 317)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 292)
+        #expect(pluginCases.count == 299)
         #expect(vaultCases.count == 4)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1425,7 +1445,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 83, "경로 표 행 수")
+        #expect(rows.count == 84, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

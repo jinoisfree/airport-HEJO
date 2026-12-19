@@ -215,6 +215,22 @@ actor FakeStudioSessionClient: StudioSessionClient {
     private var listModels: [StudioDevModel] = []
 
     func setJobs(_ jobs: [StudioDevJob], developer: String = "dev") { lists[developer] = jobs }
+
+    private var connection = UUID()
+    func deletionConnectionID() async -> UUID? { connection }
+    func reconnect() { connection = UUID() }
+    private var deleteFailure: (error: any Error, committed: Bool)?
+    func failDeletion(_ error: any Error, committed: Bool = false) { deleteFailure = (error, committed) }
+
+    func delete(requestID: String, job: StudioDevJob, connectionID: UUID?) async throws {
+        calls.append(Call(command: "delete", requestID: requestID, jobID: job.jobID, revision: job.revision))
+        guard connection == connectionID else { throw HejoError.unexpected("연결 변경") }
+        await pass("delete")
+        if deleteFailure?.committed != false {
+            lists[job.developer]?.removeAll { $0.jobID == job.jobID }
+        }
+        if let deleteFailure { throw deleteFailure.error }
+    }
     func setReadiness(_ value: StudioDevReadiness?) { readiness = value }
     func setListModels(_ models: [StudioDevModel]) { listModels = models }
     /// command는 create, message, compact 또는 제어 명령 이름이다. 결과는 차례로 한 번씩 쓴다.
@@ -246,8 +262,9 @@ actor FakeStudioSessionClient: StudioSessionClient {
 
     func jobs(developer: String) async throws -> [StudioDevJob] {
         calls.append(Call(command: "list", developer: developer))
+        let result = lists[developer] ?? []
         await pass("list:" + developer)
-        return lists[developer] ?? []
+        return result
     }
 
     func overview(developer: String) async throws -> StudioDevCatalog {

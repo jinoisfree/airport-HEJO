@@ -626,6 +626,35 @@ enum RepositoryFiles {
         #expect(await waitUntil { m.selectedTopicID == "topic_b" })
     }
 
+    @Test func c7_deleteOnlyAfterConfirmationAndOnlyOnce() async throws {
+        let h = await TerminalHarness.make {
+            $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([
+                Fixture.topic("topic_a", title: "같은 제목", no: 1),
+                Fixture.topic("topic_b", title: "같은 제목", no: 2),
+            ])))
+            $0.plugin("DELETE", "/topics/topic_b", .ok(#"{"id":"topic_b","deleted":true}"#))
+        }
+        defer { h.model.shutdown(); h.cleanup() }
+        let model = h.model
+        model.setDraftText("보존할 글")
+        let b = try #require(model.displayedTopics.last)
+        let target = try #require(model.deletionTarget(for: b))
+        #expect(target.title == "같은 제목" && target.detail.contains("HJ002"))
+        #expect(model.selectedTopicID == "topic_a" && h.server.writes.isEmpty)
+        let gate = h.server.gate("DELETE", "/topics/topic_b")
+        defer { gate.open() }
+        target.confirm()
+        target.confirm()
+        #expect(await waitUntil { !h.server.writes.isEmpty })
+        #expect(model.deletionTarget(for: b) == nil)
+        #expect(model.displayedTopics.count == 2)
+        gate.open()
+        #expect(await waitUntil { model.displayedTopics.map(\.id) == ["topic_a"] })
+        #expect(model.selectedTopicID == "topic_a" && model.draft.text == "보존할 글")
+        #expect(h.server.writes.map(\.pluginPath) == ["/topics/topic_b"])
+        #expect(h.server.writes.first?.method == "DELETE")
+    }
+
     // C8: 직원 카드 클릭 → 정보 팝오버: GET /agents/{profile}와 이 주제의 설정을 읽고, 이름·역할·상태·모델·추론·허용, 켜진 도구·스킬, 연결 필요 도구를 보인다.
     @Test func c8_crewCardClickShowsAgentInfo() async {
         let h = await TerminalHarness.make {

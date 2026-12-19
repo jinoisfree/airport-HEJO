@@ -210,6 +210,15 @@ async def get_topic(request: Request) -> Response:
     return _ok(_svc().get_topic(_p(request, "topic_id")))
 
 
+@router.delete("/topics/{topic_id}", include_in_schema=False)
+async def delete_topic(request: Request) -> Response:
+    from .topic_delete import delete_topic as remove
+
+    if (await request.body()).strip():
+        raise errors.invalid_request("주제 삭제에는 본문을 받지 않습니다.")
+    return _ok(await remove(_svc(), _p(request, "topic_id"), _studio_caller))
+
+
 @router.patch("/topics/{topic_id}", include_in_schema=False)
 async def rename_topic(request: Request) -> Response:
     return _ok(_svc().rename_topic(_p(request, "topic_id"), await _body(request)))

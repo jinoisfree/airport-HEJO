@@ -216,6 +216,9 @@ class NaturalControl:
     def __init__(self) -> None:
         self._pending: dict[tuple[str, str], _Pending] = {}
 
+    def discard_topic(self, topic_id: str) -> None:
+        self._pending = {key: change for key, change in self._pending.items() if key[0] != topic_id}
+
     def _offer(self, key: tuple[str, str], text: str, change: _Change, warning: str = "") -> str:
         # 첫 확인의 재전송이 비용 동의로 해석될 가능성을 없앤다.
         number = f"{secrets.randbelow(500_000) + (500_000 if warning else 0):06d}"

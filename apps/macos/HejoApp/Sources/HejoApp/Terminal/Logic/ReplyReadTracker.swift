@@ -19,4 +19,9 @@ struct ReplyReadTracker: Equatable {
     func hasUnreadReply(_ topicID: String) -> Bool {
         (latestReply[topicID] ?? 0) > (readThrough[topicID] ?? 0)
     }
+
+    mutating func remove(topicID: String) {
+        latestReply[topicID] = nil
+        readThrough[topicID] = nil
+    }
 }

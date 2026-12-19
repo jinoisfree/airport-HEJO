@@ -25,6 +25,7 @@ struct FinanceWindow {
     var screen: @MainActor () -> FinanceScreen?
     /// 금융 주제의 직원 답이 끝났다.
     var turnCompleted: @MainActor () -> Void
+    var firstVisibleTopic: (@MainActor () -> String?)?
 }
 
 enum FinanceDeskText {
@@ -165,7 +166,14 @@ final class FinanceDesk {
 
     /// 가운데 "금융 채팅" 목록이 쓰는 값. 만들기 단추 문구는 금융 창에서만 "＋ New Topic"이다.
     func topicSelection(search: Binding<String>, filter: Binding<TopicListFilter>) -> TopicSelection {
-        TopicSelection(
+        if terminal?.financeWindow?.id == windowID {
+            terminal?.financeWindow?.firstVisibleTopic = { [weak self] in
+                let chosen = filter.wrappedValue
+                return TopicResults(self?.topicRows ?? [], search: search.wrappedValue)
+                    .rows(TopicListFilter.standard.contains(chosen) ? chosen : .all).first?.id
+            }
+        }
+        return TopicSelection(
             rows: topicRows, selectedID: selectedTopicID, search: search, filter: filter,
             select: { [weak self] in self?.selectTopic($0) },
             create: { [weak self] in
@@ -173,7 +181,12 @@ final class FinanceDesk {
                 filter.wrappedValue = .all
                 self?.newTopic()
             },
-            toggleCompletion: {}, createTitle: FinanceDeskText.newTopic)
+            toggleCompletion: {}, createTitle: FinanceDeskText.newTopic,
+            deletionTarget: { [weak self] id in
+                guard let self, self.chatReady, let terminal = self.terminal,
+                      let topic = terminal.displayedTopics.first(where: { $0.id == id }) else { return nil }
+                return terminal.deletionTarget(for: topic)
+            })
     }
 
     func selectTopic(_ id: String) {

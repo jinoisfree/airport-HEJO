@@ -231,7 +231,7 @@ class ServiceChat:
         self.loop = None
         self._lock = threading.Lock()
 
-    def _run(self, fn, *args):
+    def _run(self, fn, *args, timeout=_CHAT_WAIT):
         import asyncio
         import inspect
 
@@ -244,8 +244,15 @@ class ServiceChat:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        require(loop is not None and not loop.is_closed() and running is not loop, 503)
-        return asyncio.run_coroutine_threadsafe(call(), loop).result(_CHAT_WAIT)
+        require(loop is not None and loop.is_running() and running is not loop, 503)
+        return asyncio.run_coroutine_threadsafe(call(), loop).result(timeout)
+
+    def commit_delete(self, guard: dict) -> dict:
+        from ..topic_delete import commit_delete
+
+        # 작업 스레드가 잠금을 먼저 놓은 뒤 삭제가 실행되는 일이 없도록 완료까지 기다린다.
+        return self._run(lambda: commit_delete(self.service, topic_id=guard["topic_id"], job_guard=guard),
+                         timeout=None)
 
     def _schema(self):
         self.service.store.run("CREATE TABLE IF NOT EXISTS studio_chat_topics ("

@@ -9,6 +9,9 @@ from typing import Protocol
 
 
 class ChatPort(Protocol):
+    def commit_delete(self, guard: dict) -> dict:
+        """작업 잠금이 유지되는 동안 주제와 작업 삭제를 같은 트랜잭션에서 끝낸다."""
+
     def open(self, developer: str, title: str, key: str) -> str:
         """서버 관리 프로젝트 "AI 개발실 대화"에 개발 담당과의 주제를 만들고 topic_id를 돌려준다. key마다 하나다."""
 
