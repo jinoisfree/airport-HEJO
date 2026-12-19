@@ -25,15 +25,15 @@ struct TerminalRootView: View {
                         if !blocked { select(.finance) }
                     })
                     if model.phase.isConnected, !model.isHeadSelected || hidden,
-                       model.vaultApproval.pendingCount > 0 {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            let count = model.vaultApproval.pendingCount
-                            if count > 0 {
+                       !model.vaultApproval.items.isEmpty {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if let pending = model.vaultApproval.pendingSummary(at: Int(context.date.timeIntervalSince1970)) {
                                 Button {
                                     select(.chat)
                                     Task { await model.enterHead() }
                                 } label: {
-                                    Label("헤드에서 금고 승인 요청 " + String(count) + "건 확인", systemImage: "lock.shield")
+                                    Label("헤드에서 금고 승인 요청 \(pending.count)건 확인 · 가장 빠른 만료까지 \(pending.seconds)초",
+                                          systemImage: "lock.shield").monospacedDigit()
                                 }
                                 .buttonStyle(.bordered).disabled(blocked)
                                 .accessibilityIdentifier("vault.pending.openHead")

@@ -109,11 +109,15 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
     }
 
-    @Test func screenLockDropsDecisionAndRestartsOnlyReadPolling() async throws {
+    private func pollingScene() async -> (TerminalModel, MockHejoServer, FakeSigner, VaultWindow, () -> Void) {
         let server = MockHejoServer()
         Fixture.installStandard(server)
-        server.plugin("GET", "/head", .ok(ControlRoomScene.head().replacingOccurrences(of: "default", with: "atlas")))
-        server.plugin("POST", "/vault", .ok(Self.lockRequest()))
+        ControlRoomScene.install(server)
+        let locks = Self.lockRequest().replacingOccurrences(of: "atlas", with: "default")
+        let unlocks = Self.unlockRequest().replacingOccurrences(of: "atlas", with: "default")
+        server.plugin("POST", "/vault") { request in
+            request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
+        }
         let connector = HejoConnector(baseURL: URL(string: "https://example.com")!, transport: server,
                                       credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
         let signer = FakeSigner()
@@ -123,9 +127,44 @@ struct VaultApprovalTests {
         let window = VaultWindow()
         let (settings, _, cleanup) = TestDefaults.make("vault-lock")
         let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, vaultWindow: window)
-        defer { model.shutdown(); cleanup() }
         await model.connectAndLoad()
-        #expect(await waitUntil { model.vaultApproval.pendingCount == 1 })
+        return (model, server, signer, window, cleanup)
+    }
+
+    @Test(arguments: ["/head", "/projects/\(ControlRoomScene.projectID)"])
+    func chatSwitchesSharePollingUntilHeadAccessIsDenied(_ path: String) async throws {
+        let (model, server, signer, _, cleanup) = await pollingScene()
+        defer { model.shutdown(); cleanup() }
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 && model.selectedProjectID == "proj_a" })
+        let state = model.vaultApproval
+        for project in ["proj_b", "proj_a", "proj_b"] {
+            #expect(await model.enterHead())
+            #expect(model.isHeadSelected)
+            #expect(model.vaultApproval === state)
+            model.selectProject(project)
+            #expect(!model.isHeadSelected)
+            #expect(model.vaultApproval === state)
+            #expect(model.vaultApproval.pendingCount == 2)
+        }
+        #expect(await signer.calls == ["create", "read"])
+        #expect(server.sent("POST", "/vault").map { $0.json["action"] } == [
+            .string("approval.pending"), .string("approval.pending.v2")
+        ])
+        #expect(await model.enterHead())
+        state.select(try #require(state.items.first), .deny)
+        try #require(state.selection != nil)
+        server.plugin("GET", path, .error(403, code: "forbidden"))
+        await model.refreshHead()
+        #expect(state.selection == nil)
+        #expect(model.vaultApproval.pendingCount == 0)
+        #expect(model.vaultApproval.results.isEmpty)
+        #expect(await signer.calls == ["create", "read"])
+    }
+
+    @Test func screenLockDropsDecisionAndRestartsOnlyReadPolling() async throws {
+        let (model, server, signer, window, cleanup) = await pollingScene()
+        defer { model.shutdown(); cleanup() }
+        #expect(await waitUntil { model.vaultApproval.pendingCount == 2 })
         let old = model.vaultApproval
         old.select(try #require(old.items.first), .approve)
         #expect(old.selection != nil)
@@ -137,7 +176,7 @@ struct VaultApprovalTests {
         #expect(model.vaultApproval === suspended)
         #expect(suspended.pendingCount == 0)
         window.sessionChanged(Notification(name: Notification.Name("com.apple.screenIsUnlocked")))
-        #expect(await waitUntil { model.vaultApproval.pendingCount == 1 })
+        #expect(await waitUntil { model.vaultApproval.pendingCount == 2 })
         #expect(model.vaultApproval.selection == nil)
         #expect(await signer.calls == ["create", "read", "read"])
         #expect(server.sent("POST", "/vault").allSatisfy {
@@ -331,8 +370,31 @@ struct VaultApprovalTests {
         #expect(harness.server.sent("POST", "/vault").count == (denied == "approval.pending" ? 5 : 6))
     }
 
-    private static func unlockRequest() -> String {
-        let expires = Int(Date().timeIntervalSince1970) + 60
+    @Test func bannerCountsDownToNextLiveRequestWithoutReloading() async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        let unlocks = Self.unlockRequest(expires: now + 30)
+        let locks = Self.lockRequest()
+        let harness = await TerminalHarness.make { server in
+            server.plugin("POST", "/vault") { request in
+                request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
+            }
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        await state.refresh(client: client, head: "atlas")
+        let last = try #require(state.items.last).expires
+        #expect(state.pendingSummary(at: now)?.count == 2)
+        #expect(state.pendingSummary(at: now + 29)?.seconds == 1)
+        #expect(state.pendingSummary(at: now + 30)?.count == 1)
+        #expect(state.pendingSummary(at: now + 30)?.seconds == last - now - 30)
+        #expect(state.pendingSummary(at: last) == nil)
+        #expect(harness.server.sent("POST", "/vault").count == 2)
+    }
+
+    private static func unlockRequest(expires: Int = Int(Date().timeIntervalSince1970) + 60) -> String {
         let device = String(repeating: "a", count: 64)
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"second","device":"\#(device)","session":"login","requester":"topic","action":"vault.unlock","manager":"bitwarden","id":"unlock","nonce":"challenge","expires":\#(expires),"scope":"profile","leaseSeconds":0,"topicRef":"topic","deliveryRef":"delivery","generation":1,"sourceRef":"source"}],"results":[{"id":"previous","profile":"second","action":"vault.unlock","decision":"approved","state":"failed","at":1}]}"#
     }
@@ -361,7 +423,6 @@ struct VaultApprovalTests {
         let state = VaultApprovalState(signer: signer)
         await state.refresh(client: client, head: "atlas")
         #expect(state.pendingCount == 2)
-        #expect(state.nextExpiry != nil)
         #expect(state.status == "등록된 기기 · 승인 요청 2건")
         #expect(state.results.first?.summary == "second · 잠금 해제 · 승인 · 금고 작업 실패")
         let item = try #require(state.items.first { $0.id == "unlock" })

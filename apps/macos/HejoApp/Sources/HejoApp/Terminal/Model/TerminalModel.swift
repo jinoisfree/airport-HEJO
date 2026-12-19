@@ -99,7 +99,8 @@ final class TerminalModel {
 
     private func startVaultPolling(_ plugin: PluginClient, _ fresh: Head) {
         guard !vaultWindow.protected, vaultPolling == nil, !fresh.profile.isEmpty,
-              fresh.projectID != nil, let signer = dependencies.approvalSigner else { return }
+              let projectID = fresh.projectID, headProject?.id == projectID,
+              let signer = dependencies.approvalSigner else { return }
         let state = VaultApprovalState(signer: signer)
         vaultApproval = state
         vaultPolling = Task { await state.pollPending(client: plugin, head: fresh.profile) }
@@ -774,19 +775,36 @@ final class TerminalModel {
         let generation = avatars.generation
         let refresh = UUID()
         headRefreshID = refresh
-        guard let fresh = try? await plugin.head(), avatars.generation == generation,
-              headRefreshID == refresh, clients != nil else { return }
-        if head?.revision != fresh.revision || head?.profile != fresh.profile {
-            cancelRecallChat()
-            resetVaultApproval()
-            headProject = nil
-        }
-        startVaultPolling(plugin, fresh)
-        head = fresh
-        guard let projectID = fresh.projectID else { headProject = nil; return }
-        if let project = try? await plugin.project(id: projectID), avatars.generation == generation, headRefreshID == refresh, project.kind == .head {
+        do {
+            let fresh = try await plugin.head()
+            guard avatars.generation == generation, headRefreshID == refresh, clients != nil else { return }
+            if head?.revision != fresh.revision || head?.profile != fresh.profile || head?.projectID != fresh.projectID {
+                cancelRecallChat()
+                resetVaultApproval()
+                headProject = nil
+            }
+            head = fresh
+            guard let projectID = fresh.projectID else { headProject = nil; return }
+            let project = try await plugin.project(id: projectID)
+            guard avatars.generation == generation, headRefreshID == refresh, clients != nil else { return }
+            guard project.kind == .head, project.id == projectID else {
+                resetVaultApproval()
+                headProject = nil
+                return
+            }
             headProject = project
-            if isHeadSelected, let topicsLoader { await topicsLoader.reload() }  // 헤드가 바뀌면 받는 직원도 바뀐다
+            startVaultPolling(plugin, fresh)
+            if isHeadSelected, let topicsLoader { await topicsLoader.reload() }
+        } catch {
+            guard avatars.generation == generation, headRefreshID == refresh, clients != nil else { return }
+            switch error {
+            case HejoError.unauthorized, HejoError.forbidden:
+                resetVaultApproval()
+                cancelRecallChat()
+                headProject = nil
+                head = nil
+            default: break
+            }
         }
     }
 

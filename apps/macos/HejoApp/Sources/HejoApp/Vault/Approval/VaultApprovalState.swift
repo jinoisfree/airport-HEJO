@@ -68,8 +68,13 @@ final class VaultApprovalState {
     private var signedUnlock: (item: VaultChallengeV2, signature: String)?
     @ObservationIgnored private var confirmationID: UUID?
     var unlockPrompt: VaultChallengeV2? { signedUnlock?.item }
-    var nextExpiry: Int? { items.first { $0.expires > Int(Date().timeIntervalSince1970) }?.expires }
-    var pendingCount: Int { items.filter { $0.expires > Int(Date().timeIntervalSince1970) }.count }
+    // 만료순 목록에서 같은 시각을 기준으로 건수와 가장 가까운 만료를 함께 계산한다.
+    func pendingSummary(at now: Int) -> (count: Int, seconds: Int)? {
+        let active = items.drop { $0.expires <= now }
+        guard let first = active.first else { return nil }
+        return (active.count, first.expires - now)
+    }
+    var pendingCount: Int { pendingSummary(at: Int(Date().timeIntervalSince1970))?.count ?? 0 }
     var registering = false {
         didSet { if registering { backgroundRead?.cancel() } }
     }
