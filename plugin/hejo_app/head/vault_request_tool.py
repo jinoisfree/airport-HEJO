@@ -14,6 +14,8 @@ import time
 
 MANAGERS = ("onepassword", "bitwarden")
 UNLOCK = "vault.unlock"
+PAYMENT = "payment.use"
+OPERATIONS = ("execute", "fill")
 WAIT_SECONDS = 60
 # 헤드는 대기 시작 이벤트에서 로컬 소켓을 연다. 사용자 결정 시간과 구분한다.
 _CONNECT_SECONDS = 3
@@ -195,12 +197,17 @@ def register_staff(ctx):
             return None
 
         params = TOOL_SCHEMA["parameters"]
-        properties = dict(params["properties"], action={"type": "string", "enum": [UNLOCK]})
+        properties = dict(params["properties"], action={"type": "string", "enum": [UNLOCK, PAYMENT]},
+                          operation={"type": "string", "enum": list(OPERATIONS)})
         schema = dict(TOOL_SCHEMA, parameters=dict(params, properties=properties), description=(
             "자신의 외부 비밀번호 관리자 잠금은 action을 생략하고 헤드에 요청합니다. "
             "잠금 해제는 먼저 browser_vault(action=list)의 locked[].backend에서 잠김을 확인하고 "
             "현재 업무에 필요한 관리자만 manager에 지정하세요(action=vault.unlock). "
             "목록 누락이나 조회 오류로 잠금을 추정하지 마세요. "
+            "결제는 직원 브라우저에서 결제 버튼 직전까지 준비한 뒤 action=payment.use, operation=execute로 요청하세요. "
+            "금액·상품·수취인은 보내지 마세요. HEJO가 화면에서 직접 확인합니다. "
+            "operation=fill(카드 정보 입력)은 지원 브라우저에서만 승인될 수 있습니다. "
+            "결제 버튼은 직접 누르지 마세요. 승인되면 HEJO가 승인된 버튼만 한 번 누르고 결과를 확인합니다. "
             "비밀번호를 입력하거나 요청하지 마세요. "
             "ok=false여도 request가 있으면 같은 턴에서 그 번호로 hejo_vault_wait를 한 번만 호출하세요. "
             "request가 없으면 중단하고 재시도하지 마세요."
@@ -234,11 +241,25 @@ def register_staff(ctx):
         return
 
 
+def request_kind(args, *, staff):
+    """정확한 키 집합으로만 분류한다. 시작과 완료 프레임에 같은 함수를 적용한다."""
+    if not isinstance(args, dict) or args.get("manager") not in MANAGERS:
+        return None
+    keys = args.keys()
+    if keys == {"manager"}:
+        return "lock"
+    if not staff:
+        return None
+    if keys == {"manager", "action"} and args["action"] == UNLOCK:
+        return UNLOCK
+    if (keys == {"manager", "action", "operation"} and args["action"] == PAYMENT
+            and isinstance(args["operation"], str) and args["operation"] in OPERATIONS):
+        return f"{PAYMENT}:{args['operation']}"
+    return None
+
+
 def valid_arguments(args, *, staff):
-    return (isinstance(args, dict) and
-            (args.keys() == {"manager"} or
-             (staff and args.keys() == {"manager", "action"} and args["action"] == UNLOCK))
-            and args["manager"] in MANAGERS)
+    return request_kind(args, staff=staff) is not None
 
 
 def make_handler(ctx, home_profile, relay, *, proofs=None):

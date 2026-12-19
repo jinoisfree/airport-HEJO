@@ -279,3 +279,34 @@ struct VaultClientTests {
     let bad = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\"generation\": 1", with: "\"generation\": -1")
     #expect(throws: (any Error).self) { try JSONDecoder().decode(Fixture.self, from: Data(bad.utf8)) }
 }
+
+// 공통 벡터 파일의 요청을 결제 요청으로 바꿔 플러그인 signing_data_v2와 같은 바이트인지 확인한다.
+// 기대 해시는 plugin/hejo_app/vault_types.py의 signing_data_v2로 같은 입력을 직렬화해 얻은 값이다.
+@Test(arguments: [
+    ("execute", "9c719588cd4b0389d93692204380d37353f2fd5de86cb2b154e456f14c06b650", 512),
+    ("fill", "c3e9fe7cf1d11a2a35b114e4bc4342687bb3e5473059a442ca7573622ff1205e", 482),
+])
+func vaultV2PaymentVector(operation: String, sha256: String, length: Int) throws {
+    var base = URL(fileURLWithPath: #filePath)
+    for _ in 0..<6 { base.deleteLastPathComponent() }
+    let data = try Data(contentsOf: base.appendingPathComponent("docs/api-examples/plugin/vault-v2-signing.json"))
+    let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let response = try #require(example["response"] as? [String: Any])
+    var item = try #require((response["items"] as? [[String: Any]])?.first)
+    item["scope"] = nil
+    item["leaseSeconds"] = nil
+    let execute = operation == "execute"
+    item.merge([
+        "action": "payment.use", "manager": "local", "origin": "https://example.com", "instrumentRef": "card",
+        "last4": "1234", "operation": operation, "targetDigest": String(repeating: "d", count: 64),
+        "pendingRef": execute ? "pending" : "", "payee": execute ? "merchant" : "",
+        "product": execute ? "item" : "", "currency": execute ? "KRW" : "", "amountMinor": execute ? "49000" : "",
+    ]) { _, new in new }
+    let challenge = try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: item))
+    let bytes = try challenge.signingData(decision: "approve")
+    #expect(bytes.count == length)
+    #expect(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() == sha256)
+    #expect(try challenge.signingData(decision: "deny") != bytes)
+    // 승인 화면은 실행 동작이고 조건을 모두 표시할 수 있을 때만 요약을 만든다.
+    #expect((challenge.paymentSummary != nil) == execute)
+}

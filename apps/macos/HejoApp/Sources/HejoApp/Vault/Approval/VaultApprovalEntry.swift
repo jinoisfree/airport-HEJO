@@ -207,7 +207,7 @@ private struct VaultApprovalPanel: View {
                     }
                 }
                 Divider()
-                Text("잠금과 잠금 해제를 승인할 수 있습니다. 채팅 답변은 승인으로 처리되지 않습니다.")
+                Text("잠금, 잠금 해제, 주문 조건이 모두 표시된 결제 실행을 승인할 수 있습니다. 카드 입력과 로그인 입력 요청은 거절만 할 수 있습니다. 채팅 답변은 승인으로 처리되지 않습니다.")
                 Text("Hermes 브라우저 도구는 별도 확인 없이 로그인 목록을 조회하고 입력할 수 있습니다. 잠금을 풀면 같은 프로필의 다른 세션도 금고를 사용할 수 있습니다.")
             }
             .disabled(state.busy)
@@ -264,6 +264,8 @@ private struct VaultApprovalPanel: View {
                 Text(verbatim: notice)
                     .fixedSize(horizontal: false, vertical: true)
                     .privacySensitive()
+            } else if let notice = item.blockedNotice {
+                Text(notice)
             } else if !item.canApprove {
                 Text("이 버전에서 승인할 수 없는 요청입니다.")
             }
@@ -277,10 +279,12 @@ private struct VaultApprovalPanel: View {
                     Text("승인 요청이 만료되었습니다.")
                 } else if let decision {
                     Text("승인 요청 만료까지 \(seconds)초 · 이 요청 한 건을 \(decision.title)합니다.")
-                    if decision == .approve {
+                    if decision == .approve && item.action == "payment.use" {
+                        Text("직원이 대기를 끝냈어도 승인하면 표시된 조건으로 결제가 한 번 실행될 수 있습니다. 승인은 결제 성공을 뜻하지 않으며 결과는 처리 이력에서 따로 표시합니다.")
+                    } else if decision == .approve {
                         Text("직원이 대기를 끝냈어도 승인하면 금고 \(item.title) 작업이 실행될 수 있습니다.")
                     }
-                    if decision == .deny && item.canApprove {
+                    if decision == .deny && item.canApprove && item.action != "payment.use" {
                         Text("거절해도 금고의 잠금 상태는 바뀌지 않습니다.")
                     }
                     HStack {

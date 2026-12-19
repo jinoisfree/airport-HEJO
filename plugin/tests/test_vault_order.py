@@ -1,7 +1,6 @@
 """03A~C 가상 주문 실험. 제품 API·운영 DB·실제 결제 수단과 연결하지 않는다."""
 
 import base64
-import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -16,6 +15,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from fake_order_provider import FakeOrderProvider
 from harness import TestClock
+from hejo_app.head.vault_order import (
+    TRADE_FIELDS, PaymentExecutor, attempt_key, order_key, order_key_hash, order_ref,
+)
 from hejo_app.head.vault_payment import PaymentTarget, matches_execution
 from hejo_app.store import Store
 from hejo_app.vault_devices import VaultDevices
@@ -25,18 +27,36 @@ from test_vault_approval import _payment
 from test_vault_devices import _key
 
 
-TRADE_FIELDS = ("origin", "instrumentRef", "last4", "targetDigest", "payee", "product", "currency", "amountMinor")
 TARGET = PaymentTarget("staff", "window", "tab", "doc", 1, "https://example.com:8443/checkout", "confirm")
 
 
-def order_ref(order, nonce):
-    # 가상 주문의 ID·버전까지 기존 서명 대상인 불투명 참조에 결속한다.
-    data = json.dumps([nonce, order], sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(data).hexdigest()
+class _TrialProvider:
+    """시험 제공자에 관측 대상을 붙이고, 제품 실행 키를 시험 기록의 시도 키로 바꿔 보낸다.
+
+    제품 실행 키는 거래 키(주문 ID)에서 유도되므로 같은 주문 ID의 새 버전도 같은 키다.
+    기존 시험은 버전이 바뀐 같은 주문 ID를 새 결정으로 다시 보내는 의미를 유지하므로
+    시도마다 새 키를 쓴다. 제품 키 자체는 test_vault_order_product.py가 확인한다.
+    """
+
+    def __init__(self, trial, attempt, product_key):
+        self.trial, self.attempt, self.product_key = trial, attempt, product_key
+
+    def snapshot(self):
+        return self.trial.provider.snapshot()
+
+    def target(self):
+        return self.trial.target
+
+    def submit(self, key, order, deadline):
+        assert key == self.product_key
+        return self.trial.provider.submit(self.attempt, order, deadline)
+
+    def lookup(self, key):
+        return self.trial.provider.lookup(key)
 
 
 class TrialExecutor:
-    """임시 DB에서 결정과 실행 키를 함께 선점하고 별도 제공자에게 한 번만 보낸다."""
+    """임시 DB에서 결정과 실행 키를 함께 선점하고 제품 실행기로 별도 제공자에게 한 번만 보낸다."""
 
     def __init__(self, home, provider, clock):
         self.path = home / "trial.db"
@@ -45,6 +65,7 @@ class TrialExecutor:
         self.clock = clock
         self.target = TARGET
         self.source = _payment()
+        self.executor = PaymentExecutor()
 
     def open(self):
         return closing(Store(self.path, self.clock))
@@ -100,19 +121,12 @@ class TrialExecutor:
                     before_commit()
 
         # 이 시점에 실행기가 사라져도 다음 실행기는 조회만 한다.
+        expected = order_key_hash(order_key(item["server"], item["profile"], item["origin"], order["order_id"]))
         try:
-            current = self.provider.snapshot()
-            with self.devices.registration(item["server"], item["device"]) as active:
-                now = self.clock.now().timestamp()
-                if now >= item["expires"]:
-                    result = "expired"
-                elif not active or not matches_execution(
-                    item, target=self.target, current=current, source=self.source, devices=self.devices,
-                    signature=signature, pending_ref=order_ref(current, item["nonce"]), now=now,
-                ):
-                    result = "changed"
-                else:
-                    result = self.provider.submit(key, order, item["expires"])
+            result = self.executor.attempt(
+                item, signature, _TrialProvider(self, key, attempt_key(expected)), self.devices,
+                source=self.source, now_fn=lambda: self.clock.now().timestamp(), expected_hash=expected,
+            )
         except TimeoutError:
             return "unknown"
         return self.record(key, result)

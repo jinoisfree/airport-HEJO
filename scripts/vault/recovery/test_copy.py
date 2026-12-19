@@ -2,6 +2,7 @@
 import json
 import multiprocessing
 import os
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
@@ -60,17 +61,52 @@ def verify_profile(archive, key, employee, expected):
     # 미리보기 이후 사본이 바뀔 수 있으므로 복원할 바이트 자체를 재검증한다.
     items = read_items(archive, key, employee)
     with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as directory:
-        verify_items(Path(directory), items, expected, publish_copy)
+        verify_items(Path(directory), items, expected)
 
 
-def verify_items(profile, items, expected, publish):
+def verify_items(profile, items, expected, checkpoint=lambda stage: None):
     if any(profile.iterdir()) or profile.stat().st_mode & 0o077:
         raise PermissionError("unsafe profile")
     with patch.dict(os.environ, HERMES_HOME=str(profile)):
-        target = Path(os.environ["HERMES_HOME"]) / "items.json"
-        publish(target, json.dumps(items).encode())
-        if json.loads(target.read_bytes()) != expected:
+        restored = stage_private(Path(os.environ["HERMES_HOME"]), json.dumps(items).encode(), checkpoint)
+        if json.loads(restored) != expected:
             raise ValueError("item mismatch")
+
+
+STAGING_NAME = "items.pending"
+
+
+def stage_private(directory, data, checkpoint=lambda stage: None):
+    """평문은 이름 없는 0600 파일에만 쓰고 같은 설명자로 다시 읽어 돌려준다.
+
+    이름은 비어 있는 동안만 존재한다. 내용을 쓰기 전에 이름을 지우므로 어느 시점에
+    강제 종료돼도 디렉터리에 평문이 든 파일이 남지 않는다. 버릴 임시본이라 fsync하지 않는다.
+    """
+    name = directory / STAGING_NAME
+    fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or info.st_size or info.st_nlink != 1):
+            raise PermissionError("unsafe staging file")
+        checkpoint("created")
+        os.unlink(name)
+        if os.fstat(fd).st_nlink:
+            raise PermissionError("staging file still linked")
+        checkpoint("unlinked")
+        middle = len(data) // 2
+        for part, stage in ((data[:middle], "partial"), (data[middle:], "written")):
+            view = memoryview(part)
+            while view:
+                view = view[os.write(fd, view):]
+            checkpoint(stage)
+        chunks, offset = [], 0
+        while chunk := os.pread(fd, 65536, offset):
+            chunks.append(chunk)
+            offset += len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def publish_copy(target, data):
@@ -146,7 +182,7 @@ class SyntheticRecoveryTests(unittest.TestCase):
                 self.run_worker(verify_profile, archive, self.key, employee, items)
                 with self.assertRaisesRegex(ValueError, "item mismatch"):
                     verify_profile(archive, self.key, employee, [])
-                with patch.object(Path, "read_bytes", side_effect=InterruptedError):
+                with patch.object(os, "pread", side_effect=InterruptedError):
                     with self.assertRaises(InterruptedError):
                         verify_profile(archive, self.key, employee, items)
                 self.assertEqual(os.environ["HERMES_HOME"], root)

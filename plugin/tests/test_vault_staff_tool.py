@@ -110,8 +110,9 @@ def test_staff_rejects_invalid_session_or_manager(staff):
     assert tool["name"] == tool["toolset"] == "hejo_vault_request"
     params = tool["schema"]["parameters"]
     assert params["required"] == ["manager"]
-    assert set(params["properties"]) == {"manager", "action"}
-    assert params["properties"]["action"]["enum"] == ["vault.unlock"]
+    assert set(params["properties"]) == {"manager", "action", "operation"}
+    assert params["properties"]["action"]["enum"] == ["vault.unlock", "payment.use"]
+    assert params["properties"]["operation"]["enum"] == ["execute", "fill"]
     assert params["additionalProperties"] is False
     handler = tool["handler"]
     args = {"manager": "onepassword"}
@@ -120,6 +121,15 @@ def test_staff_rejects_invalid_session_or_manager(staff):
     assert re.fullmatch("[0-9a-f]{64}", json.loads(handler(unlock, session_id="session"))["request"])
     for extra in (dict(password="marker"), dict(action="lock"), dict(action="payment.use")):
         assert handler(dict(unlock, **extra), session_id="session") == '{"ok":false}'
+    # 결제는 정확한 키 집합만 받는다. 거래 값 인자나 잘못된 동작은 번호를 만들지 않는다.
+    for operation in ("execute", "fill"):
+        payment = dict(args, action="payment.use", operation=operation)
+        assert re.fullmatch("[0-9a-f]{64}", json.loads(handler(payment, session_id="session"))["request"])
+        for extra in (dict(amountMinor="1000"), dict(origin="https://example.com")):
+            assert handler(dict(payment, **extra), session_id="session") == '{"ok":false}'
+    for bad in (dict(action="payment.use"), dict(action="payment.use", operation="submit"),
+                dict(action="vault.unlock", operation="execute")):
+        assert handler(dict(args, **bad), session_id="session") == '{"ok":false}'
     assert handler(args) == '{"ok":false}'
     for session in (None, 1, "", " ", " session", "s\nession"):
         assert handler(args, session_id=session) == '{"ok":false}'

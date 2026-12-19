@@ -5,7 +5,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from schedule_fixture import profile_lock, publish_slot
+from schedule_fixture import profile_lock
 from test_copy import read_items, verify_items
 
 
@@ -76,12 +76,9 @@ def restore(root, archive, key, employee, expected, checkpoint=lambda stage: Non
     if type(source) is not str or source != "local":
         raise PermissionError("explicit local recovery required")
     items = read_items(archive, key, local_binding(employee))
-
-    def write(target, data):
-        publish_slot(target, data, checkpoint)
-        checkpoint("written")
-
+    # Plaintext only ever lives in an unnamed staging file (test_copy.stage_private),
+    # so a SIGKILL at any stage leaves at most an empty profile and an empty staging name.
     with workspace(root) as profile:
         checkpoint("empty")
-        verify_items(profile, items, expected, write)
+        verify_items(profile, items, expected, checkpoint)
         checkpoint("verified")

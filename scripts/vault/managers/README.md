@@ -94,3 +94,28 @@
 `Connections`는 직원·관리자 조합별 잠금을 연결 해제 후에도 유지한다. 연결 해제와 재인증 시작·완료가 가상 입력과 같은 잠금을 사용한다. 변경이 먼저 반영되면 이전 승인으로 입력할 수 없다. 입력이 먼저 잠금을 얻으면 대상·만료·선택·연결을 다시 확인하고 동기 입력이 끝난 뒤 변경을 허용한다. 다른 직원 또는 관리자는 별도로 진행한다.
 
 가상 입력 함수와 잠금 안에서 호출하는 대상·시간 확인 함수는 같은 연결의 변경 함수를 다시 호출하지 않아야 한다. 단일 프로세스에서 이 경로를 거치는 변경만 순서를 보장한다. 지연 실행되는 외부 쓰기, 브라우저 자체 탐색, 관리자에서 직접 변경한 권한은 별도 보호가 필요하다.
+
+## 제품 모듈 연결 (plugin/hejo_app/vault_cli.py)
+
+이 폴더의 진단 도구와 합성 시험에서 정한 규칙을 제품 모듈 `vault_cli.py`가 이어받는다. 진단 도구는 그대로 소유자 수동 점검용으로 남긴다.
+
+- `ManagerCLI(manager, profile, *, home, binary, account, expected_user, scope, session, runner, clock, timeout)`: 한 직원·한 관리자 연결이다. 매 호출 전에 직원 홈(`profiles/직원명`)과 전용 설정 폴더(`$HERMES_HOME/onepassword`, `$HERMES_HOME/bitwarden`)가 실행 사용자 전용인지 다시 확인하고, 아니면 CLI를 부르지 않는다. 환경은 `HOME`·`HERMES_HOME`·설정 폴더 변수·최소 `PATH`만 넘긴다. 1Password는 `OP_BIOMETRIC_UNLOCK_ENABLED=false`로 공용 데스크톱 연동을 끈다.
+- `status()`: `op whoami --format=json` 또는 `bw status`를 한 번 부른다. 상태는 connected·locked·signed_out·reauth_required·missing·error다. 계정은 프로세스 소금으로 만든 불투명 해시(`acct_…`)로만 돌려준다. 처음 연결된 계정을 고정하고, 연결 중 계정이 바뀌거나 세션이 만료·해제되면 reauth_required로 바꾸고 이전 참조를 폐기한다. `expected_user`를 주면 배정된 사용자 ID와도 대조한다.
+- `list_items()`, `search(origin)`: 1Password는 `op item list --categories Login --format=json`, Bitwarden은 `bw list items [--search 호스트]`를 쓴다. 정확한 HTTPS 출처(호스트와 포트 완전 일치)만 맞춘다. 하위 도메인·유사 도메인·HTTP는 맞지 않는다. 같은 출처 항목이 여럿이면 모두 돌려주고 고르지 않는다. 결과는 `itemRef`(`op:`·`bw:` 접두사의 불투명 값, 세대마다 새로 발급)·라벨·출처만 담는다. `scope`를 주면 1Password `--vault`, Bitwarden `--collectionid`로 좁히고 응답도 다시 거른다.
+- `disconnect()`: 세대 번호를 올리고 계정 고정과 참조를 지운다. 해제 전에 시작한 호출의 늦은 결과는 버린다.
+- `read_field(manager, profile, item_ref, field)`(모듈 함수, plan 6.1 규약): `register(cli)`로 등록한 같은 직원·관리자 연결에서만 찾는다. 읽기 직전에 계정과 세대를 다시 확인한다. 1Password는 `op item get ID --vault 금고 --fields label=필드 --reveal`(OTP는 `--otp`), Bitwarden은 `bw get 필드 ID`로 표준 출력 파이프에서 단일 필드만 미리 잡은 bytearray에 읽는다. 계정 불일치·잠김·재인증 필요·다른 직원 참조면 None이다. 세션 토큰은 CLI가 문서로 요구하는 환경 변수(`BW_SESSION`, `OP_SESSION_계정`)로만 넘기고 기록하지 않는다. 값·식별자는 로그·예외·repr에 넣지 않는다.
+
+시험: 저장소 루트에서 `cd plugin && uv run --frozen pytest -q tests/test_vault_cli.py`. 시험은 tmp_path에 만든 가짜 `op`·`bw`와 임시 HOME·HERMES_HOME만 쓴다.
+
+알려진 한계: Bitwarden CLI에는 비밀 없는 목록 명령이 없어 `bw list items` 출력에 비밀 필드가 섞인다. 모듈은 출력 버퍼를 파싱 직후 덮어쓰지만 JSON 파싱 중 만든 파이썬 문자열 사본은 지울 수 없다. 세션 토큰을 환경 변수 문자열로 바꿀 때의 사본도 같다.
+
+## 남은 실계정 확인 (사용자 로그인 필요)
+
+아래는 가짜 CLI로 확인할 수 없고, 소유자가 직원 전용 설정 폴더에서 공식 로그인·잠금 해제를 직접 한 뒤에만 확인할 수 있다. 확인 전에는 실사용 판정을 하지 않는다.
+
+1. 설치된 `op`·`bw` 버전의 실제 출력 형식: `op whoami`의 `user_uuid`·`account_uuid`, `op item list`의 `category`·`vault.id`·`urls[].href`, `bw status`의 `status`·`userId`·`serverUrl`, `bw list items`의 `type`·`login.uris[].uri`·`collectionIds`.
+2. 오류 문구 분류: 1Password 세션 만료·미로그인·계정 없음, Bitwarden `Vault is locked.`·`You are not logged in.`가 설치 버전에서 이 모듈의 상태 분류와 맞는지.
+3. 1Password `--reveal` 지원 여부(구버전은 거절)와 `--fields label=password`가 정확히 한 값만 내는지. 같은 라벨 필드가 여럿인 항목의 동작.
+4. 1Password 수동 로그인 세션 변수 이름(`OP_SESSION_계정`)과 `--account` 값의 대응, Bitwarden `BW_SESSION` 전달로 잠금 해제 상태가 유지되는지.
+5. `bw list items --search`가 출처 대소문자와 관계없이 후보를 빠짐없이 돌려주는지. 빠지면 같은 도메인 후보 누락이 생긴다.
+6. 직원 둘을 각각 다른 계정으로 로그인한 상태에서 다른 직원 항목이 0개인지, 연결 중 계정 교체 시 reauth_required로 바뀌는지.

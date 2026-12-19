@@ -102,3 +102,18 @@ macOS의 임시 HOME과 HERMES_HOME에서 `node --test scripts/vault/ego/webview
 실제 사이트 연결 전에는 격리된 저장 공간과 신뢰할 수 있는 최상위 문서 및 출처 식별이 필요하다.
 시험용 난수나 페이지 스크립트만으로 실제 사이트의 신원을 판단하지 않는다.
 실제 입력 재개 조건은 [설계 인계서](../../../docs/changes/b4bd8129-fb6f-479a-b34b-6349ce7462b0/handoff.md)의 AC04를 따른다.
+
+## 제품 주문 제공자와 설치본 격리 실행 (69차)
+
+제품 모듈은 `plugin/hejo_app/head/vault_ego.py`의 `EgoOrderProvider`다.
+
+- **연결 방식**: `hejo-`로 시작하는 전용 서비스 이름만 쓰고 기본 서비스는 찾지 않는다. 명령 인자는 `ego-browser --ego-server-name=<이름> nodejs`뿐이며, 주문과 실행 키는 표준 입력 스크립트로만 보낸다.
+- **동작 직전 재확인**: 매 동작 직전에 작업 공간·인스턴스·창·탭·문서·탐색 세대·전체 URL·버튼을 다시 읽는다. 승인 대상과 정확히 같을 때만 결속된 버튼을 한 번 누른다.
+- **입력 기능 선언**: `exclusive_fill`을 선언하지 않으므로 비밀 입력은 차단된다.
+- **지원 페이지**: 페이지 계약(`script#hejo-order`, `button[data-hejo-pay]`, `output[data-hejo-result]`)을 따르는 페이지에서만 동작한다. 일반 상점 페이지는 지원하지 않는다.
+
+설치본 격리 실행은 `bash scripts/vault/ego/live/run-isolated.sh`로 한다.
+
+- 설치된 앱 바이너리를 임시 사용자 데이터 폴더와 고유 서비스 이름으로 자식 프로세스로 띄운다.
+- 분리 증거 (a) 자식 명령줄, (b) SDK가 보고하는 프로필 경로, (c) 임시 폴더 안의 저장소 표식을 모두 확인한 뒤에만 루프백 가상 결제 페이지를 실행한다.
+- 앱 바이너리의 `--user-data-dir`·`--skip-onboarding`·`--use-mock-keychain` 등은 공식 안내에 없는 스위치다. 버전이 바뀌면 다시 확인한다.

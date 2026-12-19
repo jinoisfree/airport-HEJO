@@ -473,6 +473,23 @@ class Store:
             return self.run("INSERT OR IGNORE INTO vault_consumption(digest, at) VALUES (?, ?)",
                             (digest, int(self.clock.now().timestamp()))).rowcount == 1
 
+    def vault_claimed(self, key: str) -> bool:
+        """선점 여부만 읽는다. 결제 카드를 만들기 전에 이미 실행된 거래를 거른다."""
+        if not key or not isinstance(key, str):
+            raise ValueError
+        digest = hashlib.sha256(key.encode()).digest()
+        return self.one("SELECT 1 FROM vault_consumption WHERE digest=?", (digest,)) is not None
+
+    def vault_settle(self, id: str, state: str) -> bool:
+        """결과 불명인 결제를 제공자 조회 결과로만 확정한다. 다른 상태는 바꾸지 않는다."""
+        if state not in ("succeeded", "failed"):
+            raise ValueError
+        with self.txn():
+            return self.run(
+                "UPDATE vault_audit SET state=?, at=? WHERE id=? AND action='payment.use' "
+                "AND decision='approved' AND state='unknown'",
+                (state, int(self.clock.now().timestamp()), id)).rowcount == 1
+
     def vault_record(self, id: str, profile: str, action: str, decision: str, state: str) -> dict:
         if action not in ("lock", "vault.unlock", "login.use", "password.fill", "payment.use",
                           "manager.auth", "identity.verify"):

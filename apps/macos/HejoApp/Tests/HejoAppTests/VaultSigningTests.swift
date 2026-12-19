@@ -211,4 +211,47 @@ extension VaultSigningTests {
             await #expect(throws: VaultSigningError.self) { try await signer.signV2(bad, decision: "approve") }
         }
     }
+
+    @Test func paymentExecuteIsSignedOnlyWithDisplayableTerms() async throws {
+        let key = P256.Signing.PrivateKey()
+        let reasons = OSAllocatedUnfairLock(initialState: [String]())
+        struct Recording: VaultSigningStorage {
+            var inner: P256.Signing.PrivateKey
+            let reasons: OSAllocatedUnfairLock<[String]>
+            func read() throws -> Data? { inner.publicKey.x963Representation }
+            mutating func insertNewKey() throws -> Data { inner.publicKey.x963Representation }
+            func publicKey(for reference: Data) throws -> P256.Signing.PublicKey {
+                try P256.Signing.PublicKey(x963Representation: reference)
+            }
+            func confirmAndSign(_ message: Data, using reference: Data, reason: String) throws -> P256.Signing.ECDSASignature {
+                reasons.withLock { $0.append(reason) }
+                return try inner.signature(for: message)
+            }
+        }
+        let signer: any VaultSigner = VaultDeviceSigner(storage: Recording(inner: key, reasons: reasons), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        func item(operation: String = "execute", currency: String = "KRW") throws -> VaultChallengeV2 {
+            let execute = operation == "execute"
+            let fields: [String: Any] = [
+                "server": "example.com", "device": device, "session": "session", "head": "atlas", "profile": "worker",
+                "requester": "topic", "topicRef": "t", "deliveryRef": "delivery", "generation": 1, "sourceRef": "source",
+                "action": "payment.use", "manager": "bitwarden", "id": "request", "nonce": "n", "expires": 160,
+                "origin": "https://example.com", "instrumentRef": "opaque-card", "last4": "1234",
+                "operation": operation, "targetDigest": String(repeating: "a", count: 64),
+                "pendingRef": execute ? "pending" : "", "payee": execute ? "merchant" : "",
+                "product": execute ? "item" : "", "currency": execute ? currency : "", "amountMinor": execute ? "49000" : ""
+            ]
+            return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let challenge = try item()
+        let signed = try await signer.signV2(challenge, decision: "approve")
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
+        #expect(try key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "approve")))
+        #expect(reasons.withLock { $0.last?.contains("결제 승인") == true && $0.last?.contains("merchant") == true })
+        // 카드 입력과 표시할 수 없는 거래는 승인 서명을 만들지 않는다. 거절은 가능하다.
+        for bad in try [item(operation: "fill"), item(currency: "XYZ")] {
+            await #expect(throws: VaultSigningError.self) { try await signer.signV2(bad, decision: "approve") }
+            _ = try await signer.signV2(bad, decision: "deny")
+        }
+    }
 }

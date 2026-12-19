@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from threading import Lock
 
-from .vault_request_tool import MANAGERS, TOOL_SCHEMA, valid_arguments
+from .vault_request_tool import MANAGERS, PAYMENT, TOOL_SCHEMA, UNLOCK, request_kind
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,18 @@ class UnlockCall:
     generation: int
     call: str
     request: str
+
+
+@dataclass(frozen=True)
+class PaymentCall:
+    """결제 요청 원 호출. 거래 값은 담지 않으며 실행기가 브라우저에서 관측한다."""
+
+    manager: str
+    session: str
+    generation: int
+    call: str
+    request: str
+    operation: str
 
 
 # 오래된 번호를 버리고 재사용을 허용하지 않는다. 한도에 닿으면 해당 실행에서 중계를 닫는다.
@@ -199,7 +211,7 @@ class _Turn:
     def generation(self):
         return self._generation
 
-    def accept(self, params) -> str | UnlockCall | None:
+    def accept(self, params) -> str | UnlockCall | PaymentCall | None:
         with self._event_lock:
             return self._accept(params)
 
@@ -245,7 +257,7 @@ class _Turn:
         if not _identifier(call) or not _identifier(name):
             return None
         manager = None
-        unlock = False
+        kind_of = None
         if name == "browser_vault":
             args = payload.get("args")
             listing = isinstance(args, dict) and args.get("action") == "list"
@@ -283,19 +295,20 @@ class _Turn:
             return None
         if name == TOOL_SCHEMA["name"]:
             args = payload.get("args")
-            if not valid_arguments(args, staff=True):
+            # 시작과 완료 프레임을 같은 규칙으로 분류해 둘이 다르면 받지 않는다.
+            kind_of = request_kind(args, staff=True)
+            if kind_of is None:
                 return None
             manager = args["manager"]
-            unlock = "action" in args
             # 목록 자체는 승인 요청이 아니다. 관측했다면 같은 턴의 명시적 요청과 대조한다.
-            if unlock and self._locked is not None and manager not in self._locked:
+            if kind_of == UNLOCK and self._locked is not None and manager not in self._locked:
                 return None
         if kind == "tool.start":
             if call not in self._calls and len(self._calls) < _MAX_CALLS:
-                self._calls[call] = (name, manager, unlock)
+                self._calls[call] = (name, manager, kind_of)
                 self._closed = False
             return None
-        if self._calls.get(call) != (name, manager, unlock):
+        if self._calls.get(call) != (name, manager, kind_of):
             return None
         self._calls[call] = None
         self._closed = False
@@ -306,6 +319,8 @@ class _Turn:
             return None
         self._issued.add(request)
         self.issued_request = request
-        if unlock:
+        if kind_of == UNLOCK:
             return UnlockCall(manager, self._session, generation, call, request)
+        if kind_of and kind_of.startswith(PAYMENT + ":"):
+            return PaymentCall(manager, self._session, generation, call, request, kind_of.split(":", 1)[1])
         return manager

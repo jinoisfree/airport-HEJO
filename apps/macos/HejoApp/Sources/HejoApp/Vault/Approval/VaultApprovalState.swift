@@ -29,16 +29,34 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         return item["operation"] == "fill" ? "카드 정보 입력" : "결제 실행"
     }
 
+    static let unsupportedInput = "이 기기에서 지원하지 않는 입력 요청입니다. 승인할 수 없고 거절만 가능합니다."
+
     var paymentNotice: String? {
         guard case .request(let item) = self, action == "payment.use" else { return nil }
         let target = "\(item["origin"]) · 카드 •••• \(item["last4"])"
-        if item["operation"] == "fill" {
-            return "\(target)\n카드 입력 대상과 필드를 다시 확인할 수 없어 입력을 승인할 수 없습니다. 결제는 별도 승인입니다."
+        if item["operation"] != "execute" {
+            return "\(target)\n\(Self.unsupportedInput) 결제는 별도 승인입니다."
         }
-        let details = item.paymentSummary.map { "요청에 표시된 주문 조건\n\($0)" } ?? "주문 조건을 표시할 수 없습니다."
-        return "\(target)\n\(details)\n주문 원본과 최종 결제 조건을 대조할 수 없어 결제를 승인할 수 없습니다."
+        guard let summary = item.paymentSummary else {
+            return "\(target)\n주문 조건을 표시할 수 없습니다. 조건을 확인할 수 없는 결제는 승인할 수 없고 거절만 가능합니다."
+        }
+        return "\(target)\n요청에 표시된 주문 조건\n\(summary)\n승인하면 이 조건으로 결제를 한 번 실행합니다. 실행 직전 주문 원본과 다시 대조하고 다르면 결제하지 않습니다."
     }
-    var canApprove: Bool { action == "lock" || action == "vault.unlock" }
+
+    // 이번 차수에는 보호 입력 경로를 실사용하지 않는다. 표시와 거절만 한다.
+    var blockedNotice: String? {
+        ["login.use", "password.fill"].contains(action) ? Self.unsupportedInput : nil
+    }
+
+    // 결제는 실행 동작이고 화면에 거래 조건 전체를 표시할 수 있을 때만 승인한다.
+    var canApprove: Bool {
+        switch self {
+        case .lock: true
+        case .request(let item):
+            item.action == "vault.unlock"
+                || (item.action == "payment.use" && item["operation"] == "execute" && item.paymentSummary != nil)
+        }
+    }
     static func title(_ action: String) -> String {
         switch action {
         case "lock": "잠금"
@@ -58,7 +76,30 @@ extension VaultApprovalResult {
         action == "vault.unlock" && decision == "approved" && ["succeeded", "unknown"].contains(state)
     }
 
+    // 승인은 결정이고 결제 성공은 실행 결과다. 두 단계를 같은 말로 합치지 않는다.
+    var stage: String {
+        switch decision {
+        case "denied": return "거절됨"
+        case "expired": return "만료됨"
+        case "pending": return "결정 대기"
+        case "approved": break
+        default: return "결정 미확인"
+        }
+        let payment = action == "payment.use"
+        let execution = switch state {
+        case "not_started": "실행 대기"
+        case "running": "실행 중"
+        case "succeeded": payment ? "결제 성공" : "실행 성공"
+        case "failed": payment ? "결제 실패" : "실행 실패"
+        default: "확인 불가"
+        }
+        return "승인됨 · " + execution
+    }
+
     var summary: String {
+        if action == "payment.use" {
+            return "\(profile) · \(VaultApprovalRequest.title(action)) · \(stage)"
+        }
         let choice = switch decision {
         case "approved": "승인"
         case "denied": "거절"
@@ -92,6 +133,10 @@ final class VaultApprovalState {
     private(set) var loadNotice: String?
     private var signedUnlock: (item: VaultChallengeV2, signature: String)?
     @ObservationIgnored private var confirmationID: UUID?
+    // 결정을 보낸 요청은 재조회에 다시 보여도 카드로 열지 않는다. 연타와 결과 불명 뒤 재승인을 막는다.
+    @ObservationIgnored private var decided: Set<String> = []
+    // 결제 결정 뒤 같은 요청의 처리 결과를 따라가 직전 결과를 단계별로 갱신한다.
+    @ObservationIgnored private var followed: String?
     var unlockPrompt: VaultChallengeV2? { signedUnlock?.item }
     // 만료순 목록에서 같은 시각을 기준으로 건수와 가장 가까운 만료를 함께 계산한다.
     func pendingSummary(at now: Int) -> (count: Int, seconds: Int)? {
@@ -188,6 +233,7 @@ final class VaultApprovalState {
             items = []
             results = []
             outcome = nil
+            followed = nil
             loadNotice = nil
             employees = []
             requestStatus = [:]
@@ -295,7 +341,15 @@ final class VaultApprovalState {
         let requests = (extended?.items ?? []).map(VaultApprovalRequest.request)
         let collisions = Set(locks.map(\.id)).intersection(requests.map(\.id))
         if !collisions.isEmpty { loadNotice = "번호가 충돌한 요청은 처리할 수 없습니다." }
-        items = (locks + requests).filter { !collisions.contains($0.id) }.sorted { $0.expires < $1.expires }
+        let all = locks + requests
+        decided.formIntersection(all.map(\.id))
+        items = all.filter { !collisions.contains($0.id) && !decided.contains($0.id) }.sorted { $0.expires < $1.expires }
+        if let followed, let result = results.first(where: { $0.id == followed }) {
+            outcome = result.summary
+            if ["denied", "expired"].contains(result.decision) || ["succeeded", "failed"].contains(result.state) {
+                self.followed = nil
+            }
+        }
         for employee in employees {
             requestStatus[employee.profile] = switch pending?.staff?[employee.profile] {
             case "installed": Self.installed
@@ -321,7 +375,8 @@ final class VaultApprovalState {
     }
 
     func select(_ item: VaultApprovalRequest, _ decision: Decision) {
-        guard !busy, selection == nil, items.contains(item), item.expires > Int(Date().timeIntervalSince1970),
+        guard !busy, selection == nil, items.contains(item), !decided.contains(item.id),
+              item.expires > Int(Date().timeIntervalSince1970),
               decision == .deny || item.canApprove else { return }
         backgroundRead?.cancel()
         selection = (item, decision)
@@ -340,6 +395,10 @@ final class VaultApprovalState {
     }
 
     private func reportUnsent(_ item: VaultApprovalRequest, _ message: String) {
+        if item.action == "payment.use" {
+            outcome = "\(item.profile) · \(item.title) · 결정 미전송 · \(message)"
+            return
+        }
         guard item.action == "vault.unlock", let manager = VaultManager(rawValue: item.manager) else { return }
         outcome = "\(item.profile) · \(manager.title) · 결정 미전송 · \(message)"
     }
@@ -351,10 +410,12 @@ final class VaultApprovalState {
         let prepared = signedUnlock
         guard (prepared == nil) == (password == nil), password?.isEmpty != true else { return }
         cancel()
+        guard !decided.contains(item.id), decision == .deny || item.canApprove else { return }
         let id = UUID()
         confirmationID = id
         defer { confirmationID = nil }
         requestStatus = [:]
+        followed = nil
         guard item.expires > Int(Date().timeIntervalSince1970) else {
             discardExpired(at: Int(Date().timeIntervalSince1970))
             status = "요청이 만료되었거나 대상이 변경되었습니다. 다시 조회하세요."
@@ -408,7 +469,14 @@ final class VaultApprovalState {
                     signature = try await signer.signV2(challenge, decision: decision.rawValue)
                     try Task.checkCancellation()
                     guard confirmationID == id else { return }
-                    if decision == .approve {
+                    // 결제 실행은 보호 입력 없이 서명만으로 결정한다. 잠금 해제만 비밀번호 단계를 거친다.
+                    if decision == .approve, challenge.action == "payment.use" {
+                        guard challenge.expires > Int(Date().timeIntervalSince1970) else {
+                            status = "요청이 만료되었습니다."
+                            reportUnsent(item, "요청이 만료되었습니다. 새 요청을 확인하세요.")
+                            return
+                        }
+                    } else if decision == .approve {
                         guard challenge.action == "vault.unlock", challenge.expires > Int(Date().timeIntervalSince1970)
                         else {
                             status = "요청이 만료되었습니다."
@@ -431,11 +499,16 @@ final class VaultApprovalState {
             return
         }
         guard confirmationID == id else { return }
+        // 보낸 결정은 응답이 없어도 다시 보내지 않는다. 결과는 처리 이력으로만 확인한다.
+        decided.insert(item.id)
+        let payment = item.action == "payment.use"
+        if payment { followed = item.id }
         // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
         var unlockUnconfirmed = true
-        if decision == .approve { lockChanged(item.profile, true) }
+        let touchesLock = decision == .approve && !payment
+        if touchesLock { lockChanged(item.profile, true) }
         do {
-            defer { if decision == .approve { lockChanged(item.profile, false) } }
+            defer { if touchesLock { lockChanged(item.profile, false) } }
             switch item {
             case .lock(let challenge):
                 try await client.vaultDecide(challenge, decision: decision.rawValue, signature: signature)
@@ -454,6 +527,10 @@ final class VaultApprovalState {
                 outcome = result.summary
                 unlockUnconfirmed = !["succeeded", "failed"].contains(result.state)
             }
+        } catch VaultClientError.invalidRequest where payment {
+            // 이미 결정됨·재사용·만료는 카드를 닫고 서버 이력으로 현재 단계를 다시 확인한다.
+            guard confirmationID == id, !Task.isCancelled else { return }
+            outcome = "\(item.profile) · \(item.title) · 이미 결정되었거나 만료된 요청입니다. 처리 결과를 다시 조회합니다."
         } catch {
             if confirmationID != id || Task.isCancelled || clearExpiredSession(error) { return }
             outcome = "\(item.profile) · \(item.title) 결과 미확인. 재시도 전에 처리 이력을 확인하세요."
