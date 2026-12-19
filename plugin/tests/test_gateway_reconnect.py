@@ -15,7 +15,7 @@ import pytest
 import websockets
 
 from fake_gateway import _SERVER_LOG, FakeGateway, Refusal
-from hejo_app.hermes_gateway import GatewayPool, HermesCompat
+from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError
 from hejo_app.runner import HermesUnavailable
 
 LIST = ("profiles.list", {"include_sessions": False})
@@ -46,10 +46,16 @@ class RestartingGateway(FakeGateway):
             self.calls.append((profile, frame.get("method"), frame.get("params") or {}))
             return  # 답하지 않는다
         if id(ws) in self.retired:
+            self.calls.append((profile, frame.get("method"), frame.get("params") or {}))
             reply = {"jsonrpc": "2.0", "id": frame.get("id"), "error": Refusal(4001, "runtime_retired", message="runtime_retired").wire()}
             await ws.send(json.dumps(reply))
             return
         await super()._dispatch(ws, profile, frame)
+
+    async def _call(self, ws, profile, method, params):
+        if method == "vault.sources":
+            return {"sources": [{"name": "bitwarden", "installed": True, "enabled": True, "unlocked": False}]}
+        return await super()._call(ws, profile, method, params)
 
     def go_down(self) -> None:
         """게이트웨이 프로세스가 내려감: 연결을 닫고 듣기도 멈춘다(그 포트로 붙으면 연결 거부)."""
@@ -133,6 +139,29 @@ def test_retired_owner_refusal_reattaches_and_resends_sessionless_request(gatewa
     gateway.retire_current()  # 물러난 주인: Hermes는 "다시 붙어라"(runtime_retired)로 답한다
     assert _list(pool)["profiles"]  # 새 연결로 한 번 다시 보내 성공한다
     assert gateway.attach_count == 2
+
+
+@pytest.mark.parametrize("reason", ["rpc_timeout", "runtime_retired"])
+def test_vault_lock_is_not_replayed_when_fresh_read_reconnects(gateway, pool, reason):
+    pool.compat.note_version("1.0.7")
+    assert _list(pool)["profiles"]
+    if reason == "rpc_timeout":
+        gateway.stall_current()
+    else:
+        gateway.retire_current()
+    with pytest.raises(HermesUnavailable if reason == "rpc_timeout" else RpcError) as caught:
+        pool.call("mira", "vault.lock", {"name": "bitwarden"}, timeout=0.3)
+    assert caught.value.reason == reason
+    assert gateway.attach_count == 1
+
+    result = pool.call("mira", "vault.sources", {}, timeout=5)
+    assert result["sources"][0]["unlocked"] is False
+    assert gateway.attach_count == 2
+    assert [call for call in gateway.calls if call[1].startswith("vault.")] == [
+        ("mira", "vault.lock", {"name": "bitwarden"}),
+        ("mira", "vault.sources", {}),
+    ]
+    assert gateway.violations == []
 
 
 def test_callers_waiting_on_a_failed_open_share_that_failure(gateway, pool):

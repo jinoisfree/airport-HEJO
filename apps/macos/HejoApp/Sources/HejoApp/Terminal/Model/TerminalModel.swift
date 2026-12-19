@@ -98,6 +98,10 @@ final class TerminalModel {
     @ObservationIgnored private let vaultWindow: VaultWindow
 
     private func startVaultPolling(_ plugin: PluginClient, _ fresh: Head) {
+        switch eventStream {
+        case .reconnecting, .stopped: return
+        case .idle, .live: break
+        }
         guard !vaultWindow.protected, vaultPolling == nil, !fresh.profile.isEmpty,
               let projectID = fresh.projectID, headProject?.id == projectID,
               let signer = dependencies.approvalSigner else { return }
@@ -2077,7 +2081,13 @@ final class TerminalModel {
             let openedAt = ContinuousClock.now
             do {
                 let stream = try await plugin.events(since: since)
+                guard !Task.isCancelled else { return }
+                let reconnecting = eventStream != .idle
                 eventStream = .live
+                if reconnecting {
+                    await refreshHead()
+                    guard !Task.isCancelled else { return }
+                }
                 if needsReloadOnOpen {
                     needsReloadOnOpen = false
                     await reloadAll(plugin: plugin)
@@ -2095,6 +2105,10 @@ final class TerminalModel {
                 failure = hejoError(error)
             }
             if Task.isCancelled { return }
+            // 연결이 바뀌면 이전 서명과 선택을 버리고 재구독 후 헤드부터 확인한다.
+            headRefreshID = UUID()
+            resetVaultApproval()
+            if eventStream == .live { vaultWindow.close() }
             if ContinuousClock.now - openedAt > .seconds(20) { attempt = 0 }
             switch EventResubscribePolicy.decide(error: failure, attempt: attempt) {
             case .retry(let delay):
@@ -2109,9 +2123,7 @@ final class TerminalModel {
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
-                headRefreshID = UUID()
-                resetVaultApproval()
-                vaultWindow.close()
+                if eventStream != .live { vaultWindow.close() }
                 eventStream = .stopped
                 switch reason {
                 case .unauthorized: phase = .authRequired(.credentialRejected)

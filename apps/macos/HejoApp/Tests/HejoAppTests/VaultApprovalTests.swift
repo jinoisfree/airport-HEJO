@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import HejoCore
 import Testing
@@ -93,14 +94,17 @@ struct VaultApprovalTests {
                 #"{"registered":true,"items":[],"staff":{"worker":"\#(code)","other":"observed"}}"#))
             await state.refresh(client: client, head: "atlas")
             #expect(state.requestStatus == ["worker": label])
+            #expect((state.deliveryNotice?.contains("서비스 재시작") == true) == (code == "installed"))
             #expect(state.items.isEmpty)
         }
         harness.server.plugin("POST", "/vault", .ok(#"{"registered":true,"items":[]}"#))
         await state.refresh(client: client, head: "atlas")
         #expect(state.requestStatus == ["worker": "미확인"])
+        #expect(state.deliveryNotice == nil)
         harness.server.plugin("POST", "/vault", .ok(#"{"registered":false,"items":[]}"#))
         await state.refresh(client: client, head: "atlas")
         #expect(state.requestStatus.isEmpty)
+        #expect(state.deliveryNotice == nil)
     }
 
     private static func lockRequest() -> String {
@@ -109,8 +113,8 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
     }
 
-    private func pollingScene() async -> (TerminalModel, MockHejoServer, FakeSigner, VaultWindow, () -> Void) {
-        let server = MockHejoServer()
+    private func pollingScene(link: DroppableStreamServer? = nil) async -> (TerminalModel, MockHejoServer, FakeSigner, VaultWindow, () -> Void) {
+        let server = link?.inner ?? MockHejoServer()
         Fixture.installStandard(server)
         ControlRoomScene.install(server)
         let locks = Self.lockRequest().replacingOccurrences(of: "atlas", with: "default")
@@ -118,7 +122,8 @@ struct VaultApprovalTests {
         server.plugin("POST", "/vault") { request in
             request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
         }
-        let connector = HejoConnector(baseURL: URL(string: "https://example.com")!, transport: server,
+        let transport: any HTTPTransport = link ?? server
+        let connector = HejoConnector(baseURL: URL(string: "https://example.com")!, transport: transport,
                                       credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
         let signer = FakeSigner()
         _ = await signer.createKey()
@@ -182,6 +187,71 @@ struct VaultApprovalTests {
         #expect(server.sent("POST", "/vault").allSatisfy {
             $0.json["action"] == .string("approval.pending") || $0.json["action"] == .string("approval.pending.v2")
         })
+    }
+
+    @Test(arguments: [true, false])
+    func overlappingSleepAndLockDiscardSignedUnlock(wakeFirst: Bool) async throws {
+        let (model, server, signer, window, cleanup) = await pollingScene()
+        defer { model.shutdown(); cleanup() }
+        let client = try #require(model.pluginClient)
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 })
+        let old = model.vaultApproval
+        old.select(try #require(old.items.first { $0.id == "unlock" }), .approve)
+        await old.confirm(client: client, head: "default")
+        try #require(old.unlockPrompt != nil)
+        let before = server.sent("POST", "/vault").count
+
+        func notify(_ name: Notification.Name) {
+            window.sessionChanged(Notification(name: name))
+        }
+        notify(NSWorkspace.willSleepNotification)
+        #expect(old.selection == nil && old.unlockPrompt == nil)
+        let suspended = model.vaultApproval
+        #expect(suspended !== old && suspended.pendingCount == 0 && suspended.results.isEmpty)
+        notify(Notification.Name("com.apple.screenIsLocked"))
+        let unlock = Notification.Name("com.apple.screenIsUnlocked")
+        notify(wakeFirst ? NSWorkspace.didWakeNotification : unlock)
+        await model.refreshHead()
+        #expect(window.protected && model.vaultApproval === suspended)
+        #expect(server.sent("POST", "/vault").count == before)
+
+        notify(wakeFirst ? unlock : NSWorkspace.didWakeNotification)
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 })
+        let fresh = model.vaultApproval
+        #expect(fresh !== suspended && fresh !== old)
+        #expect(fresh.selection == nil && fresh.unlockPrompt == nil)
+        for state in [old, fresh] {
+            await state.confirm(client: client, head: "default", password: "sampleUnlockOnly")
+        }
+        #expect(await signer.calls == ["create", "read", "unlock-approve", "read"])
+        #expect(server.sent("POST", "/vault").dropFirst(before).map { $0.json["action"] } == [
+            .string("approval.pending"), .string("approval.pending.v2")
+        ])
+        #expect(!server.requests.contains { $0.bodyText.contains("sampleUnlockOnly") })
+    }
+
+    @Test func streamReconnectDiscardsSignedUnlockAndReloadsOnlyReads() async throws {
+        let link = DroppableStreamServer(inner: MockHejoServer())
+        let (model, server, signer, _, cleanup) = await pollingScene(link: link)
+        defer { model.shutdown(); cleanup() }
+        let client = try #require(model.pluginClient)
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 && model.eventStream == .live })
+        let old = model.vaultApproval
+        old.select(try #require(old.items.first { $0.id == "unlock" }), .approve)
+        await old.confirm(client: client, head: "default")
+        try #require(old.unlockPrompt != nil)
+        let before = server.sent("POST", "/vault").count
+        link.drop()
+        try #require(await waitUntil { model.eventStream == .reconnecting(attempt: 1) })
+        #expect(old.unlockPrompt == nil && old.selection == nil)
+        #expect(model.vaultApproval.pendingCount == 0)
+        try #require(await waitUntil { link.opens == 2 && model.eventStream == .live && model.vaultApproval.pendingCount == 2 })
+        #expect(model.vaultApproval !== old)
+        #expect(model.vaultApproval.unlockPrompt == nil)
+        #expect(await signer.calls == ["create", "read", "unlock-approve", "read"])
+        #expect(server.sent("POST", "/vault").dropFirst(before).map { $0.json["action"] } == [
+            .string("approval.pending"), .string("approval.pending.v2")
+        ])
     }
 
     @Test func pollingWithoutKeyDoesNotCreateOrSend() async throws {

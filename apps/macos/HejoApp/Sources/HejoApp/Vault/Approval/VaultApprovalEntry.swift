@@ -182,6 +182,9 @@ private struct VaultApprovalPanel: View {
                     }
                     if !state.requestStatus.isEmpty {
                         DisclosureGroup("직원별 요청 도구 연결 상태") {
+                            if let notice = state.deliveryNotice {
+                                Text(notice).font(.callout).foregroundStyle(.secondary)
+                            }
                             ForEach(state.employees) { employee in
                                 if let status = state.requestStatus[employee.profile] {
                                     LabeledContent("\(employee.displayName) · \(employee.profile)", value: status)

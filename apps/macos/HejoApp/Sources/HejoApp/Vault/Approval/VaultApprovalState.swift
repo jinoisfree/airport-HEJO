@@ -91,6 +91,11 @@ final class VaultApprovalState {
     private(set) var employees: [HeadScopeAgent] = []
     private(set) var scopeNotice: String?
     private(set) var requestStatus: [String: String] = [:]
+    private static let installed = "요청 도구 설치됨 · 전달 미확인"
+    var deliveryNotice: String? {
+        guard requestStatus.values.contains(Self.installed) else { return nil }
+        return "전달 미확인 직원은 새 요청이 도착하면 상태가 바뀝니다. 새 요청도 도착하지 않으면 관리자에게 게이트웨이 서비스 재시작이 필요한지 확인해 주세요."
+    }
 
     init(signer: any VaultSigner = VaultDeviceSigner()) {
         self.signer = signer
@@ -268,7 +273,7 @@ final class VaultApprovalState {
         items = (locks + requests).filter { !collisions.contains($0.id) }.sorted { $0.expires < $1.expires }
         for employee in employees {
             requestStatus[employee.profile] = switch pending?.staff?[employee.profile] {
-            case "installed": "요청 도구 설치됨 · 전달 미확인"
+            case "installed": Self.installed
             case "observed": "이번 실행에서 요청 전달 확인"
             case "blocked": "연결 제한"
             default: "미확인"
