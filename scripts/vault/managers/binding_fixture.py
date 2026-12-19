@@ -1,6 +1,7 @@
 """05A synthetic metadata only. No real CLI calls, item contents or persistent state."""
 import json
 import re
+from threading import Lock
 from types import SimpleNamespace
 
 from check_manager import classify
@@ -111,7 +112,7 @@ def item_choices(profile, origin, candidates):
     return [choice for choice, _ in _catalog(profile, origin, candidates)]
 
 
-def choose_item(profile, origin, candidates, choice):
+def choose_item(profile, origin, candidates, choice, *, connected=lambda: True):
     """Bind an explicit synthetic selection to one source, independent of list order."""
     if type(choice) is not dict or type(choice.get("revision")) is not int:
         return None
@@ -128,7 +129,7 @@ def choose_item(profile, origin, candidates, choice):
         return None
 
     def current():
-        return (locate() is selected and selected.get("inspect") is inspect
+        return (connected() and locate() is selected and selected.get("inspect") is inspect
                 and selected.get("fetch") is fetch)
 
     def guarded(callback):
@@ -142,3 +143,61 @@ def choose_item(profile, origin, candidates, choice):
     if resolve is None:
         return None
     return lambda: resolve(lambda: guarded(fetch))
+
+
+class Connections:
+    """One synthetic candidate per employee/manager, with process-local generations."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._active = {}
+
+    def disconnect(self, profile, manager):
+        with self._lock:
+            self._active.pop((profile, manager), None)
+
+    def connect(self, row):
+        assignment = row["assignment"]
+        profile, manager = assignment["profile"], assignment["manager"]
+        key = (profile, manager)
+        generation = object()
+        with self._lock:
+            # Reauthentication invalidates the previous connection immediately.
+            self._active[key] = (generation, None)
+        choices = item_choices(profile, row.get("origin"), [row])
+        if not choices or not callable(row.get("inspect")) or not callable(row.get("fetch")):
+            return None
+        if select_item(assignment, row["inspect"]) is None:
+            return None
+        with self._lock:
+            if self._active.get(key) != (generation, None):
+                return None
+            if item_choices(profile, row.get("origin"), [row]) != choices:
+                return None
+            self._active[key] = (generation, row, choices[0])
+            return dict(choices[0], generation=generation)
+
+    def choose(self, profile, origin, choice):
+        if type(choice) is not dict or type(choice.get("manager")) is not str:
+            return None
+        key = (profile, choice["manager"])
+        selection = choice.copy()
+        generation = selection.pop("generation", None)
+        with self._lock:
+            active = self._active.get(key)
+            if not active or active[0] is not generation or active[1] is None or selection != active[2]:
+                return None
+
+        def connected():
+            with self._lock:
+                return self._active.get(key) is active
+
+        resolve = choose_item(profile, origin, [active[1]], selection, connected=connected)
+        if resolve is None:
+            return None
+
+        def release():
+            result = resolve()
+            return result if connected() else None
+
+        return release
