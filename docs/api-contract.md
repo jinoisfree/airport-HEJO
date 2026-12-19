@@ -465,7 +465,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}` | PATCH | 주제 제목 수정 `{title}` → Topic(`topic.updated` `reason: "renamed"`) | `plugin/topics-rename-ok.json` | `plugin/topics-rename-invalid.json`, `plugin/topics-rename-archived.json` |
 | `/topics/{topic_id}/archive` | POST | 주제 보관(멱등, 진행 중이면 409) | `plugin/topics-archive-ok.json` | `plugin/topics-archive-busy.json` |
 | `/topics/{topic_id}/unarchive` | POST | 주제 보관 해제(멱등, `topic.updated` `reason: "unarchived"`) → Topic | `plugin/topics-unarchive-ok.json` | `plugin/topics-unarchive-not-found.json` |
-| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json` | `plugin/messages-list-cursor-expired.json` |
+| `/topics/{topic_id}/messages` | GET | 주제별 메시지 페이지(최신 쪽이 처음, before로 과거. 고객 카드 메시지·헤드가 연결한 글의 `route` 포함) | `plugin/messages-list-ok.json`, `plugin/messages-list-card.json`, `plugin/messages-list-card-unreadable.json`, `plugin/messages-list-route.json`, `plugin/messages-list-delegation.json`, `plugin/messages-list-search.json` | `plugin/messages-list-cursor-expired.json` |
 | `/topics/{topic_id}/messages` | POST | 메시지 전송 `{text, to?, client_message_id?, attachments?, mode?, finance_context?}` → 사용자 메시지 + deliveries[] | `plugin/messages-send-daily.json`, `plugin/messages-send-ok.json`, `plugin/messages-send-last-responder.json`, `plugin/messages-send-with-attachments.json`, `plugin/messages-send-steer.json`, `plugin/messages-send-replay.json`, `plugin/messages-send-customer-button.json`, `plugin/messages-send-finance-context.json` | `plugin/messages-send-no-recipient.json`, `plugin/messages-send-not-a-member.json`, `plugin/messages-send-topic-archived.json`, `plugin/messages-send-invalid.json`, `plugin/messages-send-finance-context-invalid.json`, `plugin/messages-send-invalid-mode.json`, `plugin/messages-send-attachment-not-found.json`, `plugin/messages-send-too-many-attachments.json` |
 | `/topics/{topic_id}/attachments` | POST | 첨부 올리기 `{name, mime, data_base64}` → Attachment | `plugin/attachments-upload-ok.json` | `plugin/attachments-upload-too-large.json`, `plugin/attachments-upload-invalid.json` |
 | `/topics/{topic_id}/attachments/{attachment_id}` | GET | 보낸 사진 읽기(읽기 전용) → `{id, name, mime, size, data_base64}` | `plugin/attachments-get-image-ok.json` | `plugin/attachments-get-not-found.json`, `plugin/attachments-get-not-image.json` |
@@ -564,6 +564,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 **헤드 답의 위임 줄 `delegations` (V7.7)** — 헤드의 직원 답에만 붙는 선택 필드 `delegations?: [{id str, role "sent" | "report", profile str, project_id str, topic_id str, flight_code str, title str, screen_attachment_id? str}]`. `screen_attachment_id`는 `report` 줄에만, 그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면이 있을 때만 붙는다. 사진은 그 답의 주제에서 `GET /topics/{topic_id}/attachments/{attachment_id}`로 읽는다. `sent`는 그 답의 전달 중에 헤드가 `connect`로 넘긴 위임(만든 순서), `report`는 그 답이 보고하는 위임이다(6절 **위임과 자동 보고**). `profile`·`project_id`·`topic_id`·`flight_code`·`title`은 넘겨받은 직원과 그 주제(조회 시점의 편명·제목)다. 줄이 없으면 키를 생략한다(`null`·빈 배열로 보내지 않는다). 대상 주제가 지워진 줄은 빠진다. `Message`를 싣는 모든 응답·이벤트에서 같은 모양이고, 클라이언트는 모르는 `role`을 `sent`처럼 다룬다.
 
 **메시지의 첨부 표시** — 사용자 메시지의 선택 필드 `attachments?: Attachment[]`는 같은 주제에 보관 중인 첨부의 메타데이터(`id`, `name`, `mime`, `size`, `kind`)를 전송 순서대로 담는다. 파일 경로와 바이트는 포함하지 않는다. 전송·주제 시작 응답, 목록 조회, `message.created`에서 같은 형식을 사용한다. 정리된 첨부는 새 조회에서 제외하고 표시할 첨부가 없으면 필드를 생략한다. 이전 버전의 필드 없는 응답도 허용한다. 멱등 재생은 최초 응답을 유지한다. 이 목록은 메시지에 연결된 첨부를 나타내며 직원의 수신 성공 여부는 전달 상태로 확인한다.
+
+**헤드 검색 결과 사진** — 사용자의 글에 직접 답하는 헤드의 완료 메시지는 같은 `attachments`에 검색 결과 JPEG 한 장을 담을 수 있다. `kind`는 `image`, `mime`은 `image/jpeg`, 이름은 `검색 결과.jpg`다. `message.completed`와 메시지 목록은 같은 메타데이터를 제공한다. 기한이 지났거나 사진이 없으면 새 조회에서 필드를 생략한다. 위임 보고의 사진은 기존 `screen_attachment_id`를 유지한다.
 
 **Activity** (6단계)
 `id str`(플러그인이 만든 불투명 문자열, `act_` + 짧은 무작위 16진 문자열), `kind`(`tool`·`skill`·`thinking`), `name str`(도구 이름. `thinking`이면 `"thinking"`. 이름이 `skill`로 시작하면 `kind`는 `skill`), `label str`(화면용 짧은 문구. `tool`·`skill`은 `name`과 같고 `thinking`은 `"생각 중"`), `context str | null`(Hermes `context`를 공백 정리 뒤 최대 120자로 자른 값, 넘으면 119자와 `…`, 없으면 `null`), `state`(`running`·`done`·`failed`), `started_at ts`, `ended_at ts | null`. **도구 `args` 원문은 저장도 전송도 하지 않는다.** `thinking`의 내용은 저장하지 않는다.
@@ -786,6 +788,8 @@ image(job_id, image_id, 선택 tab)는 읽기 전용이며 revision을 바꾸지
 **첨부 올리기** `POST /topics/{topic_id}/attachments` `{name: str(1~255자), mime: str, data_base64: str}` → `201 Attachment`(5절).
 - `size`는 디코드한 바이트 수이고 `ATTACHMENT_MAX_BYTES`(16 MiB)를 넘으면 `413 attachment_too_large`(아무것도 저장하지 않는다). base64가 깨졌거나 필드가 틀리면 `400 invalid_request`. 없는 주제는 `404 topic_not_found`, 보관된 주제는 `409 topic_archived`.
 - 파일은 `$HERMES_HOME/hejo_app/attachments/<attachment_id>`(개인 칸, 권한 600), 메타는 DB 표 `attachments`(10절). **7일(`ATTACHMENT_RETENTION_DAYS`)이 지난 첨부는 파일·행을 함께 정리한다**(플러그인 시작 때와 업로드 때). 첨부 바이트는 이벤트·로그·메시지에 넣지 않는다.
+
+**검색 결과 자동 첨부** — 현재 헤드의 같은 전달에서 성공한 브라우저 탐색과 공개 검색 결과 탭 하나를 대조한다. 대상·문서·결과 영역을 촬영 전후에 확인하고 보이는 결과만 한 번 찍는다. 계정·로그인·인증·주문·결제 화면과 민감한 영역은 제외한다. 불확실하거나 실패하면 사진 없이 답을 완료한다. 촬영 대기는 최대 3초다. 서버는 기존 첨부와 같은 개인 칸에 7일간 보관한다. 사진은 아래 읽기 경로에서만 제공하고 앱에서 답 아래에 표시하며 클릭하면 확대한다. 사용자가 이 사진의 id를 전송에 재사용하면 `404 attachment_not_found`로 거부한다. 사진은 추론 입력이나 헤드 저장소에 복사하지 않는다.
 
 **보낸 사진 읽기(사용자 결정 2026-12-18)** `GET /topics/{topic_id}/attachments/{attachment_id}` → `200 {id: str, name: str, mime: str, size: int, data_base64: str}`. 같은 주제에 보관 중인 `kind: image` 첨부 하나의 바이트를 표준 base64로 돌려준다. 앱은 말풍선의 사진을 이 응답으로 그리고 메모리에만 둔다(디스크·로그에 쓰지 않는다).
 - **읽기 전용.** DB·첨부 파일·이벤트를 바꾸지 않고 정리(`sweep`)도 하지 않는다. 보관된 주제의 첨부도 읽을 수 있다. 쿼리를 붙이면 `400 invalid_request`.
@@ -1578,6 +1582,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/event-approval-resolved.json` | event | false | 허락 요청이 응답됨 |
 | `plugin/event-message-activity.json` | event | false | 직원 답의 도구 활동이 시작됨(message.activity) |
 | `plugin/event-message-completed.json` | event | false | 직원 답이 끝남(전체 본문 포함) |
+| `plugin/event-message-completed-search.json` | event | false | 검색 결과 사진 한 장이 있는 헤드의 완료 답변 |
 | `plugin/event-message-created-card.json` | event | false | 고객 채널에서 가져온 카드 메시지의 message.created(10종 표 밖의 변형 예시: state completed, deliveries 빈 배열, card 있음) |
 | `plugin/event-message-created.json` | event | false | 직원 답 메시지가 시작됨(스트리밍 상태, 본문 비어 있음) |
 | `plugin/event-message-delta.json` | event | false | 답변 조각(재생되지 않는 실시간 전용 이벤트) |
@@ -1674,6 +1679,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/messages-list-route.json` | http | false | 헤드가 연결한 주제의 메시지: `route`가 붙은 사용자 글(받는 직원 atlas 하나)과 atlas의 답(`route` 없음, V7.5) |
 | `plugin/messages-list-delegation.json` | http | false | 관제실 주제의 메시지(V7.7): 사용자 글, 헤드의 답 둘. 첫 답은 넘긴 위임의 `delegations`(`role: sent`), 둘째 답은 보고(`role: report`) |
 | `plugin/messages-list-ok.json` | http | false | 주제 채팅 최신 페이지(오래된 쪽 커서 있음, 사용자 1·직원 답 2·허락받은 일은 cleared, 마지막 직원 답에 활동 2개: 도구 1·스킬 1) |
+| `plugin/messages-list-search.json` | http | false | 헤드의 검색 결과 사진이 있는 주제의 재조회 |
 | `plugin/messages-send-attachment-not-found.json` | http | false | 없는 첨부 id(404) |
 | `plugin/messages-send-customer-button.json` | http | false | 카드 버튼 글자 `승인`을 그대로 사용자 메시지로 전송(recipient_rule last_responder) |
 | `plugin/messages-send-invalid-mode.json` | http | false | mode가 queue·steer가 아님(400) |
