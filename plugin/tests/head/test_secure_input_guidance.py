@@ -1,0 +1,165 @@
+"""헤드 보안 입력 안내와 툴셋 전환. 임시 DB와 가짜 Hermes만 쓴다."""
+
+import asyncio
+
+import pytest
+
+from harness import async_test, make_env, new_topic, send
+from hejo_app import errors
+from hejo_app.constants import HEAD_GUIDE_MARKER, HEAD_RELAY_MARKER
+from hejo_app.head import secure_input_tool
+from hejo_app.runner import HermesError
+
+from .test_acceptance_delegation import HEAD, delegate, stage, turns
+
+
+@async_test
+async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home):
+    async with make_env(hermes_home) as env:
+        project, topic = await stage(env)
+        await send(env, topic, "로그인 준비", [HEAD])
+        await env.idle()
+        await delegate(env, topic, project, instruction="일정을 확인해 줘")
+        await env.idle()
+        first, later, report = turns(env, HEAD)
+        assert HEAD_GUIDE_MARKER in first["context_block"]
+        assert first["session"] == later["session"]
+        assert HEAD_GUIDE_MARKER not in later["context_block"]
+        for turn in (first, later):
+            block = turn["context_block"]
+            assert "browser_vault" in block and "사용자가 헤드 대화창에서 허용" in block
+            assert block.count("hejo_secure_input") == 1
+        for text in (first["context_block"], later["context_block"], secure_input_tool.TOOL_SCHEMA["description"]):
+            assert "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요" in text
+            assert "입력 칸을 눌러 커서를 둔 뒤 mode=text" in text and "화면 숫자판이 보이면 mode=keypad" in text
+            assert "label에는 값 없이" in text and "다시 읽지 마세요" in text
+            assert "entered일 때만 다음 단계로 진행" in text
+            assert "failed·expired·cancelled이면 중지하고 자동으로 재요청하지 마세요" in text
+            assert "사용자가 새로 지시한 경우에만" in text and "한 번 더 요청" not in text
+        assert report["text"].startswith(HEAD_RELAY_MARKER)
+        staff, = turns(env, "atlas")
+        for turn in (staff, report):
+            assert "hejo_secure_input" not in (turn["context_block"] or "")
+            assert "mode=keypad" not in (turn["context_block"] or "")
+
+
+def transitions(env, tool="hejo_secure_input"):
+    return [(c["profile"], c["enabled"]) for c in env.fake.calls_of("set_toolset") if c["name"] == tool]
+
+
+@async_test
+async def test_assignment_same_conflict_and_release(hermes_home):
+    async with make_env(hermes_home) as env:
+        env.fake.toolset_configured.update(hejo_head=True, hejo_secure_input=True)
+        await env.ok(await env.put("/head", {"profile": "atlas", "revision": 0}))
+        await env.ok(await env.put("/head", {"profile": "atlas", "revision": 1}))
+        stale = await env.put("/head", {"profile": "mira", "revision": 1})
+        assert (stale.status_code, stale.json()["error"]["code"]) == (409, "revision_conflict")
+        await env.ok(await env.put("/head", {"profile": "mira", "revision": 2}))
+        released = await env.ok(await env.put("/head", {"profile": "", "revision": 3}))
+        assert released["profile"] == ""
+        assert transitions(env) == [("atlas", True), ("mira", True), ("atlas", False), ("mira", False)]
+        assert all("hejo_secure_input" not in enabled for enabled in env.fake.profile_toolsets.values())
+
+
+@pytest.mark.parametrize("failure", ["disable", "save"])
+@async_test
+async def test_assignment_failure_reverts_without_moving_secure_input(hermes_home, monkeypatch, failure):
+    async with make_env(hermes_home) as env:
+        env.fake.toolset_configured.update(hejo_head=True, hejo_secure_input=True)
+        await env.ok(await env.put("/head", {"profile": "atlas", "revision": 0}))
+        change = env.fake.set_toolset
+
+        def fail_disable(profile, name, enabled):
+            if (profile, name, enabled) == ("atlas", "hejo_head", False):
+                raise HermesError("지정 해제 실패")
+            change(profile, name, enabled)
+
+        def fail_save(profile, memory_profile):
+            raise errors.revision_conflict(2)
+
+        if failure == "disable":
+            monkeypatch.setattr(env.fake, "set_toolset", fail_disable)
+            expected = (502, "hermes_error")
+        else:
+            monkeypatch.setattr(env.runtime.head.scope, "assign", fail_save)
+            expected = (409, "revision_conflict")
+        failed = await env.put("/head", {"profile": "mira", "revision": 1})
+        assert (failed.status_code, failed.json()["error"]["code"]) == expected
+        assert env.runtime.head.scope.head() == "atlas"
+        assert "hejo_head" in env.fake.profile_toolsets["atlas"]
+        assert "hejo_head" not in env.fake.profile_toolsets["mira"]
+        assert transitions(env, "hejo_head").count(("mira", False)) == 1
+        assert transitions(env) == [("atlas", True)]
+
+
+@async_test
+async def test_unregistered_then_failed_secure_switch_keeps_assignment(hermes_home, monkeypatch):
+    async with make_env(hermes_home) as env:
+        env.fake.toolset_configured["hejo_head"] = True
+        first = await env.ok(await env.put("/head", {"profile": "atlas", "revision": 0}))
+        assert first["profile"] == "atlas" and transitions(env) == []
+        _, topic = await new_topic(env, members=("mira", "atlas"), lead="mira")
+        await send(env, topic, "인증 준비", ["atlas"])
+        await env.idle()
+        session = env.fake.calls_of("run_turn")[-1]["session"]
+        assert env.runtime.head.mem.head_session("atlas", session) is not None
+        env.fake.toolset_configured["hejo_secure_input"] = True
+        await env.runtime.service.head_desk.sync_secure_input()
+        change = env.fake.set_toolset
+        attempts = []
+
+        def fail_secure(profile, name, enabled):
+            if name == "hejo_secure_input":
+                attempts.append((profile, enabled))
+                raise HermesError("보안 입력 변경 실패")
+            change(profile, name, enabled)
+
+        monkeypatch.setattr(env.fake, "set_toolset", fail_secure)
+        second = await env.ok(await env.put("/head", {"profile": "mira", "revision": 1}))
+        assert second["profile"] == "mira"
+        assert attempts == [("mira", True), ("atlas", False)]
+        assert "hejo_secure_input" in env.fake.profile_toolsets["atlas"]
+        result = secure_input_tool.handle(env.runtime.service, "atlas", session, {"mode": "text", "label": "인증"},
+                                          cdp_url_for=lambda _: pytest.fail("옛 헤드의 브라우저 조회"))
+        assert result == '{"status":"failed"}'
+
+
+@pytest.mark.parametrize("profile", ["mira", ""])
+@async_test
+async def test_startup_overlap_does_not_reenable_old_head(hermes_home, monkeypatch, profile):
+    monkeypatch.delenv("HEJO_FINANCE_PORT", raising=False)
+    async with make_env(hermes_home) as env:
+        rt = env.runtime
+        rt.head.scope.assign("atlas", "")
+        env.fake.toolset_configured.update(hejo_head=True, hejo_secure_input=True)
+        listed, resume = asyncio.Event(), asyncio.Event()
+        toolsets = rt.service._toolsets
+
+        async def pause_first_listing(target):
+            snapshot = await toolsets(target)
+            if target == "atlas" and not listed.is_set():
+                listed.set()
+                await resume.wait()
+            return snapshot
+
+        monkeypatch.setattr(rt.service, "_toolsets", pause_first_listing)
+        rt.auto_poll = True
+        rt.ensure_background()
+        startup = rt.secure_toolset_task
+        try:
+            await asyncio.wait_for(listed.wait(), 2)
+            pending = asyncio.create_task(env.put("/head", {"profile": profile, "revision": 1}))
+            # 시작 작업이 옛 프로필의 목록을 읽은 채 멈춘 사이에 변경 요청을 실행한다.
+            await asyncio.wait({pending}, timeout=0.1)
+        finally:
+            resume.set()
+        await startup
+        assert (await env.ok(await pending))["profile"] == profile
+        expected = [("atlas", True)]
+        if profile:
+            expected.append(("mira", True))
+        assert transitions(env) == [*expected, ("atlas", False)]
+        assert "hejo_secure_input" not in env.fake.profile_toolsets["atlas"]
+        assert ("hejo_secure_input" in env.fake.profile_toolsets.get("mira", set())) == bool(profile)
+    assert rt.secure_toolset_task is None

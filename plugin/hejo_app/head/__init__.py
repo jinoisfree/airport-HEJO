@@ -18,7 +18,7 @@ from typing import Any, Callable
 from .. import attachments as attachments_mod, errors, head_space, hire_template, routing
 from ..constants import HEAD_FILES_DIR, HEAD_GUIDE_GEN, HEAD_TOOLSET
 from ..ids import new_id
-from . import natural as head_natural, screen
+from . import natural as head_natural, screen, secure_input_tool
 from .api_ops import HeadApi, parse_head_put, parse_hire_template, parse_scope_put
 from .claude_memory import ClaudeMemoryReader
 from .browser_preview import BrowserPreview
@@ -105,7 +105,8 @@ class Head:
             if self.mem.answering_turn(topic_session_id) is not None:
                 parts.append(
                     "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 현재 탭은 HEJO 채팅에 표시됩니다. "
-                    "저장된 로그인·카드는 browser_vault로만 입력하고, 카드 입력은 사용자가 헤드 대화창에서 허용해야 진행됩니다."
+                    "저장된 로그인·카드는 browser_vault로만 입력하고, 카드 입력은 사용자가 헤드 대화창에서 허용해야 진행됩니다. "
+                    f"보안 입력 카드는 {secure_input_tool.TOOLSET}으로 요청하세요. {secure_input_tool.INPUT_GUIDANCE}"
                 )
         if brief:
             rendered = self.connector.delivery_brief(brief)
@@ -181,6 +182,7 @@ class HeadDesk:
 
     def __init__(self, service, head: Head):
         self.service, self.head = service, head
+        self._assignment_lock = asyncio.Lock()
         self.loop: asyncio.AbstractEventLoop | None = None  # 대시보드 이벤트 루프(첫 요청 때 걸린다). 도구 스레드의 연결 전송에 쓴다
 
     # -- 헤드 지정 ---------------------------------------------------------------------------------------------------------
@@ -218,9 +220,21 @@ class HeadDesk:
             log.warning("관제실을 헤드 지정에 맞추지 못했습니다: %s", type(exc).__name__, exc_info=True)
             return head_space.project_id(svc.store)
 
+    async def sync_secure_input(self) -> None:
+        """시작 작업도 지정과 같은 순서로 처리한다. 잠금을 얻은 뒤에 읽어야 옛 헤드를 다시 켜지 않는다."""
+        async with self._assignment_lock:
+            await secure_input_tool.follow_head(self.service, None, self.head.scope.head())
+
     async def put(self, body: Any) -> dict[str, Any]:
-        svc, scope = self.service, self.head.scope
         profile, memory_profile, revision = parse_head_put(body)
+        async with self._assignment_lock:
+            previous = await self._assign(profile, memory_profile, revision)
+            if profile != previous:
+                await secure_input_tool.follow_head(self.service, previous, profile)
+        return await self.get()
+
+    async def _assign(self, profile: str, memory_profile: str | None, revision: int) -> str:
+        svc, scope = self.service, self.head.scope
         state = self.head.mem.state()
         if memory_profile is None:
             memory_profile = state.memory_profile
@@ -261,7 +275,7 @@ class HeadDesk:
             await self._revert(profile if turned_on else "", previous if turned_off else "")
             raise
         await self._sync_space(known)
-        return await self.get()
+        return previous
 
     async def _revert(self, off: str, on: str) -> None:
         """지정을 저장하지 못했을 때 툴셋을 이전 상태로 돌린다(최선 노력)."""

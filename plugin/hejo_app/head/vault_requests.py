@@ -1,4 +1,4 @@
-"""관리 직원의 금고 요청을 메모리에 보관하고 기기 서명 한 건을 소비한다."""
+"""관리 직원의 금고 요청과 헤드의 카드 입력 확인을 메모리에 보관하고 기기 서명 한 건을 소비한다."""
 
 import asyncio
 import base64
@@ -8,14 +8,14 @@ import json
 import os
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from collections.abc import Callable
 from threading import Event, Lock
 from time import monotonic, time
 from typing import Protocol
 
 from .. import errors, vault_gateway
-from ..runner import HermesUnavailable
+from ..runner import HermesUnavailable, SessionRef
 from ..vault_types import signing_data, signing_data_v2
 from .vault_relay import UnlockCall
 from .vault_request_tool import MANAGERS, UNLOCK
@@ -86,7 +86,9 @@ class _Consent:
     id: str
     pending_id: str
     head: str
-    profile: str
+    epoch: int
+    ref: SessionRef
+    request_id: str
     topic_id: str
     delivery: str
     origin: str
@@ -98,6 +100,10 @@ class _Consent:
     registry: str
     screen: bytes | None = field(default=None, compare=False, repr=False)
     captured_at: int = 0
+
+    @property
+    def profile(self):
+        return self.ref.profile
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
@@ -207,45 +213,45 @@ class VaultRequests:
                     del self._consents[key]
                     self._service.store.vault_record(consent.id, consent.profile, CONSENT, "denied", "not_started")
 
-    async def consent_from_hermes(self, pending_id: str, profile: str, topic_id: str, delivery_id: str,
-                                  command: str) -> bool:
-        """Hermes 확인 문구에서 출처와 카드 이름을 읽고, 그 순간의 직원 브라우저 화면을 찍어 카드를 만든다."""
-        match = _CONSENT_COMMAND.fullmatch(command.strip()) if isinstance(command, str) else None
-        if match is None:
-            return False
-        from .browser_cdp import capture_profile
-
-        try:
-            screen = await capture_profile(profile)
-        except Exception:
-            screen = None
-        return self.create_consent(pending_id, profile, topic_id, delivery_id, match["origin"], match["label"], screen)
-
-    def create_consent(self, pending_id: str, profile: str, topic_id: str, delivery_id: str,
-                       origin: str, label: str, screen: bytes | None) -> bool:
-        """Hermes 카드 입력 확인을 헤드 카드로 올린다. 서명할 수 없는 확인은 직원 화면 거절만 남긴다."""
+    async def consent_from_hermes(self, pending_id: str, ref: SessionRef, request_id: str,
+                                  topic_id: str, delivery_id: str, command: str) -> bool:
+        """화면을 기다리는 사이에 헤드나 원래 요청이 바뀌면 카드를 만들지 않는다."""
         from ..vault_devices import VaultDevices
         from ..vault_types import _https_origin
+        from .browser_cdp import capture_profile
 
-        if os.getpid() != self._owner_pid or self._service.head is None:
+        match = _CONSENT_COMMAND.fullmatch(command.strip()) if isinstance(command, str) else None
+        if (match is None or not _https_origin(match["origin"]) or not match["label"].strip()
+                or not match["label"].isprintable() or os.getpid() != self._owner_pid or self._service.head is None):
             return False
         scope = self._service.head.scope
-        head = scope.head()
-        if (not head or profile == head or not scope.is_managed(profile) or not _https_origin(origin)
-                or not isinstance(label, str) or not label.strip() or not label.isprintable() or len(label) > 200):
+        devices = VaultDevices(self._service.store.path.parent)
+        registry = devices.active_revision
+        if not registry:
             return False
+        with self._service.store.txn():
+            consent = _Consent(secrets.token_hex(32), pending_id, scope.head(), scope.approval_epoch, ref,
+                               request_id, topic_id, delivery_id, match["origin"], match["label"].strip(),
+                               "none", secrets.token_hex(32), int(time()) + _CONSENT_TTL,
+                               monotonic() + _CONSENT_TTL, registry)
+        active = await self._service._profiles()
+        if not self._consent_current(consent, active):
+            return False
+        try:
+            screen = await capture_profile(ref.profile)
+        except Exception:
+            screen = None
         if screen is not None and (not isinstance(screen, bytes) or not 0 < len(screen) <= _SCREEN_MAX):
             screen = None
         digest = hashlib.sha256(screen).hexdigest() if screen else "none"
-        devices = VaultDevices(self._service.store.path.parent)
-        with self._lock:
-            registry = devices.active_revision
-            if not registry or len(self._consents) >= _MAX_PENDING or not self._pending_open(pending_id):
+        consent = replace(consent, screen=screen, screen_digest=digest, captured_at=int(time()))
+        active = await self._service._profiles()
+        with self._lock, self._service.store.txn():
+            if devices.revision != registry or not self._consent_current(consent, active):
                 return False
             self._prune(registry)
-            consent = _Consent(secrets.token_hex(32), pending_id, head, profile, topic_id, delivery_id,
-                               origin, label.strip(), digest, secrets.token_hex(32), int(time()) + _CONSENT_TTL,
-                               monotonic() + _CONSENT_TTL, registry, screen, int(time()))
+            if len(self._consents) >= _MAX_PENDING or any(c.pending_id == pending_id for c in self._consents.values()):
+                return False
             self._consents[consent.id] = consent
         return True
 
@@ -449,11 +455,22 @@ class VaultRequests:
                     manager="local", id=consent.id, origin=consent.origin, label=consent.label,
                     screenDigest=consent.screen_digest, nonce=consent.nonce, expires=consent.expires)
 
-    def _consent_current(self, consent, active=None):
+    def _consent_current(self, consent, active):
         scope = self._service.head.scope if self._service.head is not None else None
-        return (scope is not None and consent.live() and scope.head() == consent.head
-                and scope.is_managed(consent.profile) and (active is None or consent.profile in active)
-                and self._pending_open(consent.pending_id))
+        if (scope is None or not consent.head or consent.head not in active or consent.profile not in active
+                or scope.head() != consent.head or scope.approval_epoch != consent.epoch
+                or not scope.is_managed(consent.profile)):
+            return False
+        return self._service.store.one(
+            "SELECT 1 FROM pending p JOIN deliveries d ON d.id=p.delivery_id AND d.project_id=p.project_id "
+            "AND d.topic_id=p.topic_id AND d.recipient_profile=p.profile "
+            "JOIN topic_sessions s ON s.id=d.topic_session AND s.profile=p.profile AND s.topic_id=p.topic_id "
+            "WHERE p.id=? AND p.kind='approval' AND p.state='pending' AND d.state='running' "
+            "AND json_extract(p.payload,'$.pattern_key')='vault-payment' "
+            "AND p.profile=? AND p.topic_id=? AND p.delivery_id=? AND p.hermes_request_id=? AND s.hermes_session_id=?",
+            (consent.pending_id, consent.profile, consent.topic_id, consent.delivery, consent.request_id,
+             consent.ref.hermes_session_id),
+        ) is not None and consent.live()
 
     async def handle(self, cookie: str, body: dict) -> dict:
         try:
@@ -539,7 +556,7 @@ class VaultRequests:
                     members = self._service.store.all("SELECT DISTINCT profile FROM project_members")
                     profiles = {row["profile"] for row in members
                                 if row["profile"] in active and row["profile"] != head and scope.is_managed(row["profile"])}
-                    result["results"] = self._service.store.vault_results(profiles)
+                    result["results"] = self._service.store.vault_results(profiles, head=head)
                 elif staff is not None:
                     states = staff.status().copy()
                     for profile, state in states.items():
@@ -670,22 +687,19 @@ class VaultRequests:
 
     async def _decide_consent(self, consent, head, params, cookie, devices):
         """기기 서명 한 건으로 Hermes 카드 입력 확인에 한 번만 답한다. 화면은 서명 대상이 아니다."""
-        from ..runner import SessionRef
-
         if (params.keys() != {"device", "id", "decision", "signature"}
                 or not all(isinstance(v, str) for v in params.values())
                 or params["decision"] not in ("approve", "deny") or head != consent.head
                 or not devices.registered(params["device"])):
             raise _invalid()
-        await self._service._known_profile(head)
-        await self._service._known_profile(consent.profile)
+        profiles = await self._service._profiles()
         decision, device = params["decision"], params["device"]
         store = self._service.store
         server = devices.server_id
         if not server:
             raise _invalid()
         item = self._consent_item(consent, server, device, cookie)
-        if (not self._consent_current(consent) or devices.revision != consent.registry
+        if (not consent.live() or devices.revision != consent.registry
                 or not devices.verify(device, signing_data_v2(item, decision), params["signature"])):
             raise _invalid()
         choice = "allow_once" if decision == "approve" else "deny"
@@ -693,7 +707,7 @@ class VaultRequests:
             if not active or devices.revision != consent.registry:
                 raise _invalid()
             with self._lock, store.txn():
-                if self._consents.get(consent.id) is not consent or not consent.live():
+                if self._consents.get(consent.id) is not consent or not self._consent_current(consent, profiles):
                     raise _invalid()
                 # 결정 원본은 pending 행이다. 직원 화면 거절이 먼저면 0행이므로 실행하지 않는다.
                 claimed = store.run(
@@ -708,14 +722,8 @@ class VaultRequests:
                 else:
                     result = store.vault_record(consent.id, consent.profile, CONSENT, "approved", "running")
         self._emit(consent.pending_id, resolved=True)
-        row = store.one("SELECT p.hermes_request_id, s.hermes_session_id FROM pending p "
-                        "JOIN deliveries d ON d.id=p.delivery_id JOIN topic_sessions s ON s.id=d.topic_session "
-                        "WHERE p.id=?", (consent.pending_id,))
         try:
-            if row is None:
-                raise HermesUnavailable("세션을 찾지 못했습니다.")
-            ref = SessionRef(profile=consent.profile, hermes_session_id=row["hermes_session_id"])
-            await self._service._hermes(self._service.runner.respond_approval, ref, row["hermes_request_id"],
+            await self._service._hermes(self._service.runner.respond_approval, consent.ref, consent.request_id,
                                         "once" if decision == "approve" else "deny")
         except Exception:
             if decision == "deny":
@@ -724,7 +732,8 @@ class VaultRequests:
         if decision == "deny":
             return result
         # 카드 입력이 이어지는 직원 전달이다. 끝나면 결제 후 화면을 한 번 찍어 보고에 붙인다.
-        self._paid.add(consent.delivery)
+        if consent.profile != consent.head:
+            self._paid.add(consent.delivery)
         return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "succeeded")
 
     def payment_finished(self, delivery_id: str):

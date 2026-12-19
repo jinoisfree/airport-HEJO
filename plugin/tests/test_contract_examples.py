@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 313  # 직원 금고 요청 경로·카드 입력 허용, 73차 미리보기 누르기·키패드 4개, 75차 보안 입력 7개 포함
+EXPECTED_HTTP_EXAMPLES = 314  # 헤드 본인 카드 입력 확인 예시 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -457,7 +457,7 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                 return await call_next(request)
 
         if name.startswith("vault-"):
-            if name in ("vault-staff.json", "vault-v2-signing.json", "vault-consent.json"):
+            if name in ("vault-staff.json", "vault-v2-signing.json", "vault-consent.json", "vault-consent-head.json"):
                 import hashlib
                 from cryptography.hazmat.primitives import serialization
                 from cryptography.hazmat.primitives.asymmetric import ec
@@ -476,14 +476,31 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
                     env.runtime.store.run("UPDATE deliveries SET state='running' WHERE id='dlv_example_1'")
                     request = env.runtime.service.vault_requests.staff_turn("mira", "sess_example_mira", "dlv_example_1")
                     assert request(UnlockCall("bitwarden", "sess_example_mira", 1, "call", "a" * 64), lambda: True)
-                if name == "vault-consent.json":
+                if name in ("vault-consent.json", "vault-consent-head.json"):
+                    from unittest.mock import AsyncMock, patch
+                    from hejo_app.runner import SessionRef
+
                     store = env.runtime.store
-                    row = store.one("SELECT project_id, topic_id FROM deliveries WHERE id='dlv_example_1'")
-                    store.run("INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, "
-                              "payload, state, created_at) VALUES ('pnd_consent', 'approval', ?, ?, 'dlv_example_1', 'mira', "
-                              "'req', '{}', 'pending', ?)", (row["project_id"], row["topic_id"], store.now_ts()))
-                    assert env.runtime.service.vault_requests.create_consent(
-                        "pnd_consent", "mira", row["topic_id"], "dlv_example_1", "https://example.com", "개인 카드", None)
+                    own = name == "vault-consent-head.json"
+                    profile = "atlas" if own else "beta"
+                    delivery = "dlv_example_4" if own else "dlv_beta"
+                    if own:
+                        store.vault_record("e" * 64, profile, "vault.consent", "denied", "not_started")
+                    else:
+                        env.fake.add_profile(profile, "Beta", "developer")
+                        seed = Seeder(env.runtime)
+                        seed.project("proj_beta", "test", members=[(profile, "Beta", "developer")])
+                        seed.topic("topic_beta", "proj_beta", 1, "test")
+                        seed.session("tsess_beta", "topic_beta", profile, hermes_session_id="sess_example_beta")
+                        seed.user_message("msg_beta", "topic_beta", 1, "test", [profile])
+                        seed.delivery(delivery, "msg_beta", "topic_beta", "proj_beta", profile, "tsess_beta", "running")
+                    row = store.one("SELECT * FROM deliveries WHERE id=?", (delivery,))
+                    ref = SessionRef(profile, f"sess_example_{profile}")
+                    with patch("hejo_app.head.browser_cdp.capture_profile", AsyncMock(return_value=None)):
+                        await env.runtime.engine._on_approval(row, ref, {
+                            "request_id": "req", "surface": "vault-payment",
+                            "command": "Fill payment card '개인 카드' on https://example.com",
+                        }, {})
             conflict = name == "vault-update-conflict.json"
             env.fake.compat_report = Mock(return_value={"version": "1.0.6" if conflict else "1.0.2"})
             env.fake.pool = Mock()
@@ -506,6 +523,13 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
             if isinstance(value, str) and value.startswith("cur_example"):
                 query[key] = _expired_cursor(env, ex["path"], ex["response"]["error"]["details"]["reason"])
         response = await env.request(ex["method"], ex["path"], body=body, query=query or None, headers=req.get("headers"))
+        if name in ("vault-consent.json", "vault-consent-head.json"):
+            actual = response.json()
+            item, = actual["items"]
+            for field in ("head", "profile", "action", "manager", "origin", "label", "screenDigest"):
+                assert item[field] == ex["response"]["items"][0][field]
+            results = [dict(row, at=0) for row in actual["results"]]
+            assert results == [dict(row, at=0) for row in ex["response"]["results"]]
         if name.startswith("head-claude-memory-"):
             if response.status_code != ex["status"] or response.json() != ex["response"]:
                 return ["클로드 기억 응답과 예시가 다릅니다."]

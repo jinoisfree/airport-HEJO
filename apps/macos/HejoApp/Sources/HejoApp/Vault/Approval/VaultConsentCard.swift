@@ -2,7 +2,7 @@ import HejoCore
 import ImageIO
 import SwiftUI
 
-/// 헤드 채팅의 "카드 입력 허용" 카드. 직원이 Hermes 금고로 카드를 입력하기 직전에 받은 확인 한 건을 보인다.
+/// 헤드 채팅의 "카드 입력 허용" 카드. 헤드 또는 직원이 Hermes 금고로 카드를 입력하기 직전에 받은 확인 한 건을 보인다.
 /// [허용]·[거절]은 이 Mac의 인증(Touch ID 등)을 거쳐 한 번만 보낸다. 만료되면 카드를 닫는다.
 struct VaultConsentCard: View {
     let item: VaultApprovalRequest
@@ -43,8 +43,10 @@ struct VaultConsentCard: View {
 
     private func content(_ consent: VaultChallengeV2, seconds: Int, now: Int) -> some View {
         let working = state.busy || state.selection != nil
+        let requester = VaultApprovalRequest.consentRequester(profile: item.profile, head: head,
+                                                              displayName: displayName(item.profile))
         return VStack(alignment: .leading, spacing: 6) {
-            Label("카드 입력 허용 · \(displayName(item.profile))", systemImage: "creditcard").bold()
+            Label("카드 입력 허용 · \(requester)", systemImage: "creditcard").bold()
             LabeledContent("사이트") { Text(verbatim: consent["origin"]).textSelection(.enabled) }
             LabeledContent("카드") { Text(verbatim: consent["label"]) }
             if let image = screen {
@@ -70,7 +72,7 @@ struct VaultConsentCard: View {
                     .foregroundStyle(.orange)
                     .accessibilityIdentifier("chat.vault.consent.stale")
             }
-            Text(VaultApprovalRequest.consentGuide)
+            Text(item.consentGuide)
             HStack {
                 Text("만료까지 \(VaultApprovalRequest.remainingText(seconds))")
                     .monospacedDigit().foregroundStyle(palette.cardSubtle)

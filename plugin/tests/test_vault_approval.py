@@ -66,6 +66,30 @@ def _payment():
                 pendingRef="pending", payee="merchant", product="item", currency="KRW", amountMinor="49000")
 
 
+def test_only_local_consent_accepts_head_signature():
+    import hashlib
+    import json
+    from pathlib import Path
+    import pytest
+    from hejo_app.vault_types import signing_data, signing_data_v2
+
+    examples = Path(__file__).resolve().parents[2] / "docs/api-examples/plugin"
+    item, = json.loads((examples / "vault-consent-head.json").read_text())["response"]["items"]
+    signed = {k: v for k, v in item.items() if k not in ("screen", "capturedAt")}
+    assert signed["head"] == signed["profile"]
+    assert hashlib.sha256(signing_data_v2(signed, "approve")).hexdigest() == (
+        "6830119b46f3a87afa440ac14e4c8cf12a7f96b6707b3cc9566c49bdf3c3f558")
+    assert hashlib.sha256(signing_data_v2(signed, "deny")).hexdigest() == (
+        "1262b854a06a944a94d9a3f6c93d816c3b3bb84b522b171e6dc0854a8a0820d5")
+    unlock, = json.loads((examples / "vault-v2-signing.json").read_text())["response"]["items"]
+    for invalid in (dict(signed, manager="bitwarden"), dict(signed, manager="onepassword"),
+                    dict(unlock, profile=unlock["head"]), dict(_payment(), profile="head")):
+        with pytest.raises(ValueError):
+            signing_data_v2(invalid, "approve")
+    with pytest.raises(ValueError):
+        signing_data(dict(signed, action="lock", manager="bitwarden"), "approve")
+
+
 def test_payment_signature_binds_original_request_and_transaction(hermes_home):
     import base64
     from cryptography.hazmat.primitives import hashes

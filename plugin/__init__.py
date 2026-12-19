@@ -118,6 +118,7 @@ def register(ctx) -> None:
     try:
         from .hejo_app.adapter import head_home_profile
         from .hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA, make_handler as make_secure_handler
+        from .hejo_app.head.secure_input_tool import failed as secure_failed
         import sys
 
         def dispatch_secure_input(profile, session, args):
@@ -125,17 +126,19 @@ def register(ctx) -> None:
             from .hejo_app.hermes_gateway import profile_home
 
             runtime = sys.modules.get("hejo_app.runtime")
+            if runtime is None:
+                return secure_failed("runtime_module")
             own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
             root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
-                raise RuntimeError("보안 입력 도구 중계가 연결되지 않았습니다.")
+            if Path(runtime.__file__).resolve() not in (own, root.resolve()):
+                return secure_failed("runtime_install")
             return runtime.dispatch_secure_input(profile, session, args)
 
         # 보안 입력 도구(계약 6절 "보안 입력 카드", 75차). 툴셋은 헤드로 지정된 직원에게만 켠다. 300초까지 기다리는 동기 도구다.
         ctx.register_tool(name=SECURE_SCHEMA["name"], toolset=SECURE_SCHEMA["name"],
                           schema=SECURE_SCHEMA, handler=make_secure_handler(ctx, head_home_profile, dispatch_secure_input))
-    except Exception as exc:
-        _log.warning("보안 입력 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+    except Exception:
+        _log.warning("hejo_secure_input failed: registration")
 
     try:
         from .hejo_app.adapter import device_home_profile

@@ -437,14 +437,12 @@ async def _owner_origin(conn: _Conn, session: str | None, frame_id: str) -> tupl
     return min(quad[0::2]), min(quad[1::2])
 
 
-class _Keypad:
-    """대상 페이지(교차 출처 하위 프레임 포함)의 숫자 버튼 좌표를 찾는다. 같은 프로세스의 프레임은 격리 세계에서, 다른 프로세스의
-    교차 출처 프레임(OOPIF)은 `Target.setAutoAttach`(flatten)로 붙은 세션에서 같은 식을 돌린다."""
+class _FrameSessions:
+    """한 연결에서만 유효한 별도 프로세스 프레임(OOPIF) 세션과 부모 관계."""
 
     def __init__(self, conn: _Conn):
         self._conn = conn
         self._sessions: dict[str, tuple[str | None, str]] = {}   # 하위 세션 → (부모 세션, 그 세션의 최상위 프레임 id)
-        self._worlds: dict[tuple[str | None, str], int] = {}
 
     async def attach(self) -> None:
         pending: list[str | None] = [None]
@@ -464,6 +462,22 @@ class _Keypad:
                 parent = event.get("sessionId") if isinstance(event.get("sessionId"), str) else None
                 self._sessions[child] = (parent, info["targetId"])
                 pending.append(child)
+
+    def child(self, session: str | None, frame_id: str) -> str | None:
+        children = [sid for sid, (_, root) in self._sessions.items() if root == frame_id]
+        if not children:
+            return None
+        if len(children) != 1 or self._sessions[children[0]][0] != session:
+            raise _Refused("ambiguous frame session")
+        return children[0]
+
+
+class _Keypad(_FrameSessions):
+    """대상 페이지(교차 출처 하위 프레임 포함)의 숫자 버튼 좌표를 찾는다."""
+
+    def __init__(self, conn: _Conn):
+        super().__init__(conn)
+        self._worlds: dict[tuple[str | None, str], int] = {}
 
     async def _origin(self, session: str | None) -> tuple[float, float] | None:
         """그 세션 최상위 프레임의 왼쪽 위(대상 페이지 보이는 영역 기준). 중간에 보이지 않는 iframe이 있으면 None."""
@@ -573,54 +587,50 @@ async def press_digits(cdp_url: str, target_id: str, ws_url: str, digits: str, w
 
 
 # -- 보안 입력(75차) ---------------------------------------------------------------------------------------------
-# 초점 요소 찾기와 다시 확인하기. 초점이 같은 출처(스크립트로 들어갈 수 있는) iframe·shadow root 안에 있으면 따라 들어가고, 교차 출처
-# iframe 안이면 들어갈 수 없으므로 초점 입력 요소가 없는 것으로 본다(카드를 만들지 않는다).
-_TEXTUAL_JS = r"""
-  const TYPES = ['text', 'tel', 'number', 'email', 'password', 'search', 'url'];
-  const textual = (el) => {
-    if (!el || !el.tagName) return false;
-    if (el.tagName === 'INPUT') return TYPES.includes(String(el.type || 'text').toLowerCase()) && !el.disabled && !el.readOnly;
-    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
-    return el.isContentEditable === true;
-  };
-  const deep = (doc) => {
-    let el = doc ? doc.activeElement : null;
+# 문서마다 격리 세계에서 초점이 있는 한 요소만 얻는다. iframe 경계는 CDP에서 따라간다.
+_ACTIVE_JS = r"""
+  const active = () => {
+    let el = document.activeElement;
     for (let depth = 0; el && depth < 32; depth++) {
-      if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
-      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
-        let inner = null;
-        try { inner = el.contentDocument; } catch (e) { inner = null; }
-        if (!inner || !inner.activeElement) return null;
-        el = inner.activeElement;
-        continue;
-      }
-      return el;
+      const inner = el.shadowRoot && el.shadowRoot.activeElement;
+      if (!inner) return el;
+      el = inner;
     }
     return null;
   };
 """
-_FOCUS_JS = "(() => {" + _TEXTUAL_JS + "  const el = deep(document);\n  return textual(el) ? el : null;\n})()"
-# 기억한 요소가 아직 지금 문서에 붙어 있는 쓸 수 있는 글자 입력 요소인가(옛 문서의 요소는 defaultView가 없다).
-_USABLE_FN = ("function () {" + _TEXTUAL_JS
-              + "  return this.isConnected === true && !!this.ownerDocument && !!this.ownerDocument.defaultView"
-                " && textual(this);\n}")
-# 초점을 준 뒤 탭 전체의 초점이 정확히 그 요소인가(아니면 글자를 넣지 않는다).
-_FOCUSED_FN = ("function () {" + _TEXTUAL_JS
-               + "  let top = null;\n  try { top = window.top.document; } catch (e) { return false; }\n"
-                 "  return deep(top) === this;\n}")
+_FOCUS_JS = "(() => {" + _ACTIVE_JS + " return active(); })()"
+_USABLE_FN = "function () {" + _ACTIVE_JS + r"""
+  if (!this.isConnected || this.ownerDocument !== document || active() !== this) return false;
+  if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') {
+    const types = ['text', 'tel', 'number', 'email', 'password', 'search', 'url'];
+    return !this.matches(':disabled') && !this.readOnly && (this.tagName === 'TEXTAREA' || types.includes(this.type));
+  }
+  return this.isContentEditable === true;
+}"""
+
 _ORIGIN_JS = "location.origin"
 _MAX_ORIGIN = 2048
 
 
 @dataclass(frozen=True)
+class _Document:
+    frame_id: str
+    loader_id: str
+    origin: str
+
+
+@dataclass(frozen=True)
 class Focus:
-    """보안 입력 요청 때 기억한 대상 페이지·페이지 출처와 (`text`면) 초점 입력 요소(`backendNodeId`). 값은 담지 않는다."""
+    """수신 출처와 초점 경로. 연결마다 달라지는 세션·객체 ID나 입력값을 보관하지 않는다."""
 
     cdp_url: str
     target_id: str
     ws_url: str
     origin: str
     node: int | None = None
+    top_origin: str | None = None
+    documents: tuple[_Document, ...] = ()
 
 
 def _http_origin(value: object) -> str | None:
@@ -646,29 +656,60 @@ async def _page_origin(conn: _Conn) -> str | None:
     return _http_origin(value.get("value"))
 
 
-async def _focused_node(conn: _Conn) -> int | None:
-    """최상위 프레임의 격리 세계에서 초점 글자 입력 요소를 찾아 그 `backendNodeId`. 없으면 None."""
+async def _focus_path(conn: _Conn, sessions: _FrameSessions) -> tuple[tuple[_Document, ...], int, str | None]:
+    """최상위 문서부터 활성 iframe만 따라가며 문서 경로, 입력 노드와 해당 연결의 전송 세션을 구한다."""
+    path: list[_Document] = []
+    session = expected = None
     tree = (await conn.call("Page.getFrameTree")).get("frameTree")
-    frames = _frame_ids(tree)
-    if not frames:
-        return None
-    world = await conn.call("Page.createIsolatedWorld", {"frameId": frames[0], "worldName": "hejo_secure_input"})
-    context = world.get("executionContextId")
-    if isinstance(context, bool) or not isinstance(context, int):
-        return None
-    result = await conn.call("Runtime.evaluate", {"expression": _FOCUS_JS, "contextId": context,
-                                                  "returnByValue": False, "silent": True})
-    value = result.get("result")
-    if "exceptionDetails" in result or not isinstance(value, dict) or value.get("subtype") != "node":
-        return None
-    object_id = value.get("objectId")
-    if not isinstance(object_id, str):
-        return None
-    node = (await conn.call("DOM.describeNode", {"objectId": object_id})).get("node")
-    backend = node.get("backendNodeId") if isinstance(node, dict) else None
-    if isinstance(backend, bool) or not isinstance(backend, int) or backend <= 0:
-        return None
-    return backend
+    while len(path) < _MAX_FRAMES:
+        frame = tree.get("frame") if isinstance(tree, dict) else None
+        if not isinstance(frame, dict):
+            raise _Refused("missing frame")
+        fid, loader = frame.get("id"), frame.get("loaderId")
+        if (not isinstance(fid, str) or not fid or not isinstance(loader, str) or not loader
+                or (expected is not None and fid != expected) or any(doc.frame_id == fid for doc in path)):
+            raise _Refused("invalid frame")
+        world = await conn.call("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hejo_secure_input"}, session)
+        context = world.get("executionContextId")
+        if type(context) is not int or context <= 0:
+            raise _Refused("missing context")
+        # sandbox로 불투명해진 문서는 location.origin이 URL 출처여도 self.origin이 null이다.
+        result = await conn.call("Runtime.evaluate", {"expression": "self.origin", "contextId": context,
+                                                       "returnByValue": True, "silent": True}, session)
+        origin = _http_origin(result.get("result", {}).get("value"))
+        if "exceptionDetails" in result or not origin or origin != frame.get("securityOrigin"):
+            raise _Refused("invalid document origin")
+        path.append(_Document(fid, loader, origin))
+        result = await conn.call("Runtime.evaluate", {"expression": _FOCUS_JS, "contextId": context,
+                                                       "returnByValue": False, "silent": True}, session)
+        value = result.get("result", {})
+        obj = value.get("objectId")
+        if "exceptionDetails" in result or value.get("subtype") != "node" or not isinstance(obj, str) or not obj:
+            raise _Refused("missing focus")
+        node = (await conn.call("DOM.describeNode", {"objectId": obj, "depth": 0}, session)).get("node", {})
+        backend = node.get("backendNodeId")
+        if type(backend) is not int or backend <= 0:
+            raise _Refused("missing node")
+        if node.get("nodeName") not in ("IFRAME", "FRAME"):
+            check = await conn.call("Runtime.callFunctionOn", {"objectId": obj, "functionDeclaration": _USABLE_FN,
+                                                                "returnByValue": True, "silent": True}, session)
+            if "exceptionDetails" in check or check.get("result", {}).get("value") is not True:
+                raise _Refused("not focused or editable")
+            return tuple(path), backend, session
+
+        expected = node.get("frameId")
+        if not isinstance(expected, str) or not expected:
+            raise _Refused("missing child frame")
+        child = sessions.child(session, expected)
+        if child is not None:
+            session = child
+            tree = (await conn.call("Page.getFrameTree", None, session)).get("frameTree")
+        else:
+            matches = [t for t in tree.get("childFrames", []) if t.get("frame", {}).get("id") == expected]
+            if len(matches) != 1:
+                raise _Refused("ambiguous child frame")
+            tree = matches[0]
+    raise _Refused("frame depth")
 
 
 async def _focus_snapshot(cdp_url: str, element: bool) -> Focus | None:
@@ -676,55 +717,45 @@ async def _focus_snapshot(cdp_url: str, element: bool) -> Focus | None:
     if chosen is None or not chosen[1]:
         return None
     target_id, ws_url = chosen[1], chosen[2]
-    async with _connect(ws_url) as ws:
+    async with _connect(ws_url, _quiet) as ws:
         conn = _Conn(ws)
-        origin = await _page_origin(conn)
-        if origin is None:
-            return None
-        node = await _focused_node(conn) if element else None
-        if element and node is None:
-            return None
-    return Focus(cdp_url, target_id, ws_url, origin, node)
+        if not element:
+            origin = await _page_origin(conn)
+            return Focus(cdp_url, target_id, ws_url, origin, top_origin=origin) if origin else None
+        sessions = _FrameSessions(conn)
+        await sessions.attach()
+        path, node, _ = await _focus_path(conn, sessions)
+        return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path)
 
 
 async def focus_snapshot(cdp_url: str, *, element: bool = True, timeout: float = 4.0) -> Focus | None:
-    """AI가 붙은 탭(화면 읽기와 같은 선택 규칙)의 대상 id·디버거 주소·페이지 출처와, `element`면 지금 초점이 있는 글자 입력 요소
-    (input[text·tel·number·email·password·search·url·type 없음]·textarea·contenteditable, 최상위·같은 출처 프레임만)를 기억한다.
-    초점 입력 요소가 없거나 읽지 못하면 None."""
+    """선택한 탭의 초점 글자 입력 요소와 수신 출처를 기억한다. 숫자판은 최상위 출처만 확인한다."""
     return await _guarded(_focus_snapshot(cdp_url, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
 
 
-async def _call_on(conn: _Conn, object_id: str, function: str) -> bool:
-    result = await conn.call("Runtime.callFunctionOn", {"objectId": object_id, "functionDeclaration": function,
-                                                        "returnByValue": True, "silent": True})
-    value = result.get("result")
-    return "exceptionDetails" not in result and isinstance(value, dict) and value.get("value") is True
-
-
 async def _insert_text(focus: Focus, value: str) -> bool:
-    if focus.node is None or not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url):
+    if (not focus.documents or focus.node is None or focus.top_origin != focus.documents[0].origin
+            or focus.origin != focus.documents[-1].origin
+            or not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url)):
         return False
     async with _connect(focus.ws_url, _quiet) as ws:
         conn = _Conn(ws)
-        if await _page_origin(conn) != focus.origin:
+        sessions = _FrameSessions(conn)
+        await sessions.attach()
+        before = await _focus_path(conn, sessions)
+        path, node, session = before
+        if path != focus.documents or node != focus.node:
             return False
-        try:
-            found = (await conn.call("DOM.resolveNode", {"backendNodeId": focus.node})).get("object")
-        except _Refused:
-            return False  # 요소가 사라졌다(새로 읽은 문서 등)
-        object_id = found.get("objectId") if isinstance(found, dict) else None
-        if not isinstance(object_id, str) or not await _call_on(conn, object_id, _USABLE_FN):
+        await conn.call("DOM.focus", {"backendNodeId": node}, session)
+        if await _focus_path(conn, sessions) != before:
             return False
-        await conn.call("DOM.focus", {"backendNodeId": focus.node})
-        if not await _call_on(conn, object_id, _FOCUSED_FN):
-            return False
-        await conn.call("Input.insertText", {"text": value})
+        await conn.call("Input.insertText", {"text": value}, session)
     return True
 
 
 async def insert_text(focus: Focus, value: str, *, timeout: float = 4.0) -> bool:
-    """기억한 대상이 `/json/list`에 남아 있고 페이지 출처가 같으며 기억한 요소가 아직 문서에 붙은 글자 입력 요소일 때만 그 요소에
-    초점을 주고(`DOM.focus`) 탭의 초점이 그 요소임을 확인한 뒤 `Input.insertText`로 넣는다. 아니면 아무것도 넣지 않고 False.
+    """재초점 전후 문서·출처·초점 요소가 일치할 때만 해당 세션으로 한 번 전송한다.
+    응답 유실도 False이므로 미입력으로 단정하거나 다시 보내지 않는다.
     값은 로그·예외 문구에 싣지 않고, 값을 보내는 연결은 프레임 기록을 남기지 않는다."""
     if not isinstance(value, str) or not value:
         return False

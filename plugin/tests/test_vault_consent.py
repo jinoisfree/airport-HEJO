@@ -14,7 +14,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from hejo_app.head import vault_requests
+from hejo_app.runner import SessionRef
+from hejo_app.vault_devices import VaultDevices
 from hejo_app.vault_types import signing_data_v2
+from test_vault_devices import _key
 from test_vault_requests import _reject, env, staff  # noqa: F401  (pytest 고정물)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"screen" * 10
@@ -25,7 +28,7 @@ COMMAND = "Fill payment card '개인 카드' on https://example.com"
 def consent(env, staff):
     env.service.store.run("INSERT INTO pending(id, kind, project_id, topic_id, delivery_id, profile, hermes_request_id, "
                           "payload, state, created_at) VALUES ('pnd', 'approval', 'p', 't', 'd', 'staff', 'req-1', "
-                          "'{}', 'pending', '')")
+                          "?, 'pending', '')", (json.dumps({"pattern_key": "vault-payment"}),))
     env.service.runner.respond_approval = Mock()
     sent = []
 
@@ -45,7 +48,8 @@ def _create(env, command=COMMAND, screen=JPEG, profile="staff"):
         original = browser_cdp.capture_profile
         browser_cdp.capture_profile = AsyncMock(return_value=screen)
         try:
-            return await env.requests.consent_from_hermes("pnd", profile, "t", "d", command)
+            ref = SessionRef(profile, "worker-session")
+            return await env.requests.consent_from_hermes("pnd", ref, "req-1", "t", "d", command)
         finally:
             browser_cdp.capture_profile = original
     return asyncio.run(run())
@@ -146,11 +150,118 @@ def test_unrecognised_prompt_is_not_raised_to_head(consent, command):
     assert _items(consent) == []
 
 
-def test_unmanaged_or_head_profile_is_not_raised(consent):
+def test_unmanaged_or_mismatched_profile_is_not_raised(consent):
     consent.scope.is_managed.return_value = False
     assert not _create(consent)
     consent.scope.is_managed.return_value = True
     assert not _create(consent, profile="chief")
+
+
+@pytest.fixture
+def own(consent):
+    for table, field in (("topic_sessions", "profile"), ("deliveries", "recipient_profile"), ("pending", "profile")):
+        consent.service.store.run(f"UPDATE {table} SET {field}='chief'")
+    return consent
+
+
+@pytest.mark.parametrize("change", ["head", "epoch", "inactive", "revoked", "registry", "expired", "closed", "request",
+                                    "session", "profile", "payload", "delivery"])
+def test_head_card_invalidated_before_decision(own, change, monkeypatch):
+    assert _create(own, profile="chief")
+    item, = _items(own)
+    body = _decide(own, item)
+    if change == "head":
+        own.scope.head.return_value = "staff"
+        assert not _run(own, dict(own.pending, profile="staff", action="approval.pending.v2"))["items"]
+    elif change == "epoch":
+        own.scope.approval_epoch += 1
+    elif change == "inactive":
+        own.service._profiles.return_value = {"staff": None}
+    elif change == "revoked":
+        own.devices.revoke(own.device)
+    elif change == "registry":
+        _, public, other = _key()
+        own.devices.register(public, other)
+    elif change == "expired":
+        monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
+    else:
+        own.service.store.run({
+            "closed": "UPDATE pending SET state='resolved'",
+            "request": "UPDATE pending SET hermes_request_id='other'",
+            "session": "UPDATE topic_sessions SET hermes_session_id='other'",
+            "profile": "UPDATE pending SET profile='staff'",
+            "payload": "UPDATE pending SET payload='{}'",
+            "delivery": "UPDATE deliveries SET state='done'",
+        }[change])
+    _reject(own, body)
+    assert not own.sent
+    if change not in ("head", "inactive"):
+        assert not _items(own)
+
+
+@pytest.mark.parametrize("change", ["reassigned", "inactive"])
+def test_head_changed_while_capturing_is_not_reclassified(own, monkeypatch, change):
+    async def capture(profile):
+        if change == "reassigned":
+            own.scope.head.return_value = "staff"
+        else:
+            own.service._profiles.return_value = {"staff": None}
+        return JPEG
+
+    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile", capture)
+    assert not asyncio.run(own.requests.consent_from_hermes(
+        "pnd", SessionRef("chief", "worker-session"), "req-1", "t", "d", COMMAND))
+
+
+def test_original_request_checked_after_verification(own, monkeypatch):
+    assert _create(own, profile="chief")
+    item, = _items(own)
+    verify = VaultDevices.verify
+
+    def rebind(*args):
+        valid = verify(*args)
+        own.service.store.run("UPDATE pending SET hermes_request_id='changed'")
+        return valid
+
+    monkeypatch.setattr(VaultDevices, "verify", rebind)
+    _reject(own, _decide(own, item))
+    assert _row(own)["state"] == "pending" and not own.sent
+
+
+def test_inactive_or_unmanaged_staff_cannot_approve(consent):
+    consent.service._profiles.return_value = {"chief": None}
+    assert not _create(consent)
+    consent.service._profiles.return_value["staff"] = None
+    assert _create(consent)
+    item, = _items(consent)
+    consent.scope.is_managed.return_value = False
+    assert not _items(consent)
+    _reject(consent, _decide(consent, item))
+    assert not consent.sent
+
+
+def test_results_filter_before_limit_and_preserve_staff(own):
+    store = own.service.store
+    body = dict(own.pending, action="approval.pending.v2")
+    head = store.vault_record("a" * 64, "chief", "vault.consent", "denied", "not_started")
+    assert _run(own, body)["results"] == [head]
+    worker = store.vault_record("b" * 64, "staff", "vault.unlock", "approved", "succeeded")
+    for n in range(101):
+        store.vault_record(f"{n:064x}", "chief", "payment.use", "denied", "not_started")
+    assert _run(own, body)["results"] == [worker, head]
+    own.scope.is_managed.return_value = False
+    assert _run(own, body)["results"] == [head]
+
+
+def test_head_approval_never_schedules_report(own):
+    assert _create(own, profile="chief")
+    item, = _items(own)
+    body = _decide(own, item)
+    _reject(own, body, cookie="other")
+    _reject(own, _decide(own, dict(item, nonce="0" * 64)))
+    assert not own.sent
+    assert _run(own, body)["state"] == "succeeded"
+    assert own.requests.payment_finished("d") is None
 
 
 def test_restart_drops_cards(consent):

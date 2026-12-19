@@ -1398,7 +1398,7 @@ private func replay(_ example: Example, _ testCase: ExampleCase) async -> [Strin
 struct ContractExampleTests {
     private let vaultCases = ["vault-ok.json", "vault-invalid.json", "vault-update-conflict.json",
                               "vault-pending.json", "vault-staff.json", "vault-v2-signing.json",
-                              "vault-consent.json"]
+                              "vault-consent.json", "vault-consent-head.json"]
 
     @Test("금고 출처 조회와 티켓 누락 거절")
     func vaultExamples() async throws {
@@ -1414,9 +1414,13 @@ struct ContractExampleTests {
             }
             let client = PluginClient(credential: example.credential, transport: server.transport)
             if example.isSuccess {
-                if name == "vault-consent.json" {
+                if name == "vault-consent.json" || name == "vault-consent-head.json" {
                     let page = try await client.vaultPendingV2(head: "atlas", device: String(repeating: "a", count: 64))
                     #expect(page.registered && page.items.map { $0.action } == ["vault.consent"])
+                    let own = name == "vault-consent-head.json"
+                    #expect(page.items.first?.profile == (own ? "atlas" : "beta"))
+                    #expect(page.results.map(\.profile) == (own ? ["atlas"] : []))
+                    #expect(page.results.map(\.action) == (own ? ["vault.consent"] : []))
                     #expect(page.items.first?.consentScreen == VaultConsentScreen.none)
                     #expect(server.requests.last?.bodyJSON == example.body)
                     continue
@@ -1498,15 +1502,15 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 313 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 314 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 327)
+        #expect(onDisk.count == 328)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
         #expect(pluginCases.count == 306)
-        #expect(vaultCases.count == 7)
+        #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
         #expect(covered.subtracting(onDisk).isEmpty, "표에만 있고 파일이 없는 예시: \(covered.subtracting(onDisk).sorted())")

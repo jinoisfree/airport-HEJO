@@ -38,7 +38,16 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         return data
     }
 
-    static let consentGuide = "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다."
+    static func consentRequester(profile: String, head: String, displayName: String) -> String {
+        profile == head ? "헤드 본인 (\(profile))" : "직원 \(displayName)"
+    }
+
+    var consentGuide: String {
+        if consent?.head == profile {
+            return "이 사이트에 카드 정보 입력을 한 번만 허용합니다. 결제 실행은 별도입니다. 결과는 헤드가 직접 확인합니다."
+        }
+        return "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다."
+    }
     static let consentUnverified = "화면을 확인할 수 없음"
     static let consentStaleWarning = "화면이 오래되었습니다. 결제 세션이 끝났을 수 있습니다."
     /// 이 시간(초)이 지난 화면은 오래되었다고 알린다.
@@ -71,7 +80,7 @@ enum VaultApprovalRequest: Hashable, Identifiable {
         switch consent?.consentScreen {
         case nil, .valid?: nil
         case .none?: "결제 화면을 찍지 못했습니다. 사이트와 카드 이름을 확인한 뒤 허용하세요."
-        case .unverifiable?: "\(Self.consentUnverified) · 받은 화면이 요청과 맞지 않아 보이지 않습니다. 허용 전에 직원 브라우저를 직접 확인하세요."
+        case .unverifiable?: "\(Self.consentUnverified) · 받은 화면이 요청과 맞지 않아 보이지 않습니다. 허용 전에 요청한 브라우저를 직접 확인하세요."
         }
     }
 
@@ -185,7 +194,7 @@ final class VaultApprovalState {
     // 결정을 보낸 요청은 재조회에 다시 보여도 카드로 열지 않는다. 연타와 결과 불명 뒤 재승인을 막는다.
     @ObservationIgnored private var decided: Set<String> = []
     // 카드 입력 허용 결정 뒤 같은 요청의 처리 결과를 따라가 직전 결과를 단계별로 갱신한다.
-    @ObservationIgnored private var followed: String?
+    @ObservationIgnored private var followed: (id: String, profile: String)?
     var unlockPrompt: VaultChallengeV2? { signedUnlock?.item }
     // 만료순 목록에서 같은 시각을 기준으로 건수와 가장 가까운 만료를 함께 계산한다.
     func pendingSummary(at now: Int) -> (count: Int, seconds: Int)? {
@@ -209,7 +218,7 @@ final class VaultApprovalState {
     private(set) var outcome: String? {
         didSet { if outcome == nil { consentOutcome = nil } }
     }
-    /// 헤드 채팅의 카드 입력 허용 결과(직원 프로필과 결과 문구). 다음 카드 결정이나 세션 정리 때 바뀐다.
+    /// 헤드 채팅의 카드 입력 허용 결과(요청 프로필과 결과 문구). 다음 카드 결정이나 세션 정리 때 바뀐다.
     private(set) var consentOutcome: (profile: String, text: String)?
     private(set) var employees: [HeadScopeAgent] = []
     private(set) var scopeNotice: String?
@@ -397,9 +406,11 @@ final class VaultApprovalState {
         let all = locks + requests
         decided.formIntersection(all.map(\.id))
         items = all.filter { !collisions.contains($0.id) && !decided.contains($0.id) }.sorted { $0.expires < $1.expires }
-        if let followed, let result = results.first(where: { $0.id == followed }) {
+        if let followed, let result = results.first(where: {
+            $0.id == followed.id && $0.profile == followed.profile && $0.action == "vault.consent"
+        }) {
             outcome = result.summary
-            if result.action == "vault.consent" { consentOutcome = (result.profile, result.consentStage) }
+            consentOutcome = (result.profile, result.consentStage)
             if ["denied", "expired"].contains(result.decision) || ["succeeded", "failed"].contains(result.state) {
                 self.followed = nil
             }
@@ -419,7 +430,7 @@ final class VaultApprovalState {
         items.removeAll { $0.expires <= now }
         if let selection, selection.item.expires <= now {
             cancel()
-            reportUnsent(selection.item, "요청이 만료되었습니다. 필요하면 직원에게 새 요청을 받으세요.")
+            reportUnsent(selection.item, "요청이 만료되었습니다. 필요하면 새 요청을 받으세요.")
         }
         if loadNotice != nil {
             status = "등록된 기기 · 확인 가능한 승인 요청 \(items.count)건"
@@ -567,7 +578,7 @@ final class VaultApprovalState {
         decided.insert(item.id)
         // 카드 입력 허용은 금고 잠금 상태를 바꾸지 않고, 처리 결과를 따라간다.
         let consent = item.action == "vault.consent"
-        if consent { followed = item.id }
+        if consent { followed = (item.id, item.profile) }
         // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
         var unlockUnconfirmed = true
         let touchesLock = decision == .approve && !consent

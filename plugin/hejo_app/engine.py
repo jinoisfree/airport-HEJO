@@ -596,7 +596,7 @@ class Engine:
         if payment and consent is not None:
             # 헤드 대화창의 카드 입력 허용 카드. 실패해도 직원 화면의 거절은 그대로 쓸 수 있다.
             try:
-                await consent(pending_id, profile, topic_id, d["id"], str(ev.get("command") or ""))
+                await consent(pending_id, ref, request_id, topic_id, d["id"], ev.get("command"))
             except Exception:  # noqa: BLE001
                 log.warning("카드 입력 허용 카드를 만들지 못했습니다.")
 

@@ -510,15 +510,14 @@ class Store:
                 raise ValueError
         return dict(id=id, profile=profile, action=action, decision=decision, state=state, at=at)
 
-    def vault_results(self, profiles) -> list[dict]:
-        allowed = sorted(set(profiles))
+    def vault_results(self, profiles, *, head: str | None = None) -> list[dict]:
+        allowed = sorted(set(profiles) - {head})
         with self.txn():
             self.expire_vault_history()
-            if not allowed:
-                return []
-            marks = ",".join("?" for _ in allowed)
-            rows = self.all(f"SELECT id,profile,action,decision,state,at FROM vault_audit WHERE profile IN ({marks}) "
-                            "ORDER BY at DESC, rowid DESC LIMIT 100", allowed)
+            marks = ",".join("?" for _ in allowed) or "NULL"
+            rows = self.all("SELECT id,profile,action,decision,state,at FROM vault_audit "
+                            f"WHERE profile IN ({marks}) OR (profile=? AND action='vault.consent') "
+                            "ORDER BY at DESC, rowid DESC LIMIT 100", (*allowed, head))
             return [dict(row) for row in rows]
 
     def _ensure_customer_connected_at(self) -> None:

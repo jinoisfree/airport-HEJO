@@ -184,7 +184,8 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
     public func signingData(decision: String) throws -> Data {
         let invalid = VaultClientError.invalidRequest
         guard let suffix = Self.variants[action], ["approve","deny"].contains(decision),
-              profile != head, ["local","onepassword","bitwarden"].contains(manager) else { throw invalid }
+              profile != head || action == "vault.consent",
+              ["local","onepassword","bitwarden"].contains(manager) else { throw invalid }
         if action == "vault.unlock" {
             guard manager != "local", self["scope"] == "profile", fields["leaseSeconds"] == .number(0) else { throw invalid }
         }

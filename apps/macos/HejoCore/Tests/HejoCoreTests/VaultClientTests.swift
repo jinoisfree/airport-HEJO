@@ -11,6 +11,10 @@ struct VaultClientTests {
             profile: "직원", requester: "requester-a", action: "lock", manager: "bitwarden",
             id: "id-a", nonce: "nonce-a", expires: 1900000000)
         let bytes = try item.signingData(decision: "approve")
+        let own = VaultChallenge(server: item.server, device: device, session: item.session, head: item.head,
+            profile: item.head, requester: item.requester, action: item.action, manager: item.manager,
+            id: item.id, nonce: item.nonce, expires: item.expires)
+        #expect(throws: VaultClientError.invalidRequest) { try own.signingData(decision: "approve") }
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         #expect(digest == "d2774a7a2bb72b2ce411cf52dfec8d829b1098b2468fc6aad0ef856fb6fe4477")
         let server = MockServer()
@@ -38,6 +42,30 @@ struct VaultClientTests {
     private func client(_ server: MockServer, url: String = "https://example.com") -> PluginClient {
         PluginClient(baseURL: URL(string: url)!, credential: .sessionCookie("hermes_session_at=sample"),
                      transport: server.transport)
+    }
+
+    @Test func headHistoryAcceptsOnlyConsentAlongsideStaff() async throws {
+        let device = String(repeating: "a", count: 64)
+        for action in ["vault.consent", "payment.use", "vault.unlock", "login.use"] {
+            let server = MockServer()
+            server.stub { _ in
+                .json(200, """
+                    {"registered":true,"items":[],"results":[
+                      {"id":"a","profile":"atlas","action":"\(action)","decision":"denied","state":"not_started","at":2},
+                      {"id":"b","profile":"beta","action":"vault.unlock","decision":"approved","state":"succeeded","at":1}
+                    ]}
+                    """)
+            }
+            let api = client(server)
+            if action == "vault.consent" {
+                let page = try await api.vaultPendingV2(head: "atlas", device: device)
+                #expect(page.results.map(\.profile) == ["atlas", "beta"])
+            } else {
+                await #expect(throws: VaultClientError.failed) {
+                    try await api.vaultPendingV2(head: "atlas", device: device)
+                }
+            }
+        }
     }
 
     @Test func revisionFromListing() async throws {
@@ -227,6 +255,9 @@ struct VaultClientTests {
     for key in ["pendingRef", "payee", "product", "currency", "amountMinor"] { fill[key] = "" }
     #expect(try sign(fill) != bytes)
     for original in [item, fill] {
+        var own = original
+        own["profile"] = original["head"]
+        #expect(throws: VaultClientError.invalidRequest) { try sign(own) }
         for (key, value) in [("last4", "１２３４"), ("last4", "12345"), ("last4", "123"),
                              ("targetDigest", String(repeating: "F", count: 64)),
                              ("targetDigest", String(repeating: "g", count: 64)),
@@ -321,6 +352,26 @@ private func consentFields(digest: String = "none", screen: Any = NSNull()) thro
 
 private func consent(_ fields: [String: Any]) throws -> VaultChallengeV2 {
     try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+}
+
+@Test func vaultConsentHeadVector() throws {
+    struct Fixture: Decodable { let response: VaultPendingV2 }
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-consent-head.json"))
+    let page = try JSONDecoder().decode(Fixture.self, from: data).response
+    let item = try #require(page.items.first)
+    #expect(item.profile == item.head)
+    let approve = try item.signingData(decision: "approve")
+    #expect(approve.count == 404)
+    #expect(hex(Data(SHA256.hash(data: approve))) == "6830119b46f3a87afa440ac14e4c8cf12a7f96b6707b3cc9566c49bdf3c3f558")
+    let deny = try item.signingData(decision: "deny")
+    #expect(deny.count == 401)
+    #expect(hex(Data(SHA256.hash(data: deny))) == "1262b854a06a944a94d9a3f6c93d816c3b3bb84b522b171e6dc0854a8a0820d5")
+    for manager in ["onepassword", "bitwarden"] {
+        var fields = try consentFields()
+        fields["profile"] = fields["head"]
+        fields["manager"] = manager
+        #expect(throws: VaultClientError.invalidRequest) { try consent(fields) }
+    }
 }
 
 @Test func vaultConsentExampleDecodesWithoutScreen() throws {
@@ -445,6 +496,9 @@ private func consent(_ fields: [String: Any]) throws -> VaultChallengeV2 {
     let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     var unlock = try #require(((example["response"] as? [String: Any])?["items"] as? [[String: Any]])?.first)
     #expect(try consent(unlock).consentScreen == nil)
+    var own = unlock
+    own["profile"] = unlock["head"]
+    #expect(throws: VaultClientError.invalidRequest) { try consent(own) }
     unlock["screen"] = NSNull()
     #expect(throws: (any Error).self) { try consent(unlock) }
 }

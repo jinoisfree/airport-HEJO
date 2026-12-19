@@ -57,7 +57,9 @@ def signing_data_v2(item: dict, decision: str) -> bytes:
     if not isinstance(action, str) or action not in _V2_FIELDS or decision not in ("approve", "deny"):
         raise ValueError
     keys = _V2_COMMON.split() + _V2_FIELDS[action].split()
-    if item.keys() != set(keys + ["nonce", "expires"]) or item["profile"] == item["head"]:
+    if item.keys() != set(keys + ["nonce", "expires"]):
+        raise ValueError
+    if item["profile"] == item["head"] and action != "vault.consent":
         raise ValueError
     if item["manager"] not in ("onepassword", "bitwarden", "local"):
         raise ValueError

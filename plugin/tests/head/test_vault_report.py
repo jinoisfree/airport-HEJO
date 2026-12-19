@@ -1,23 +1,84 @@
 """결정만으로 위임을 닫지 않고 원 전달 종료에서만 보고 한 건을 만든다."""
 
+import asyncio
 import base64
 import hashlib
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from fake_hermes import Complete, Gate, ToolEnd, ToolStart, Wait
-from harness import async_test, make_env, wait_for
+from fake_hermes import Approval, Complete, Gate, ToolEnd, ToolStart, Wait
+from harness import async_test, make_env, send, wait_for
 from hejo_app import errors
 from hejo_app.adapter import GatewayRunner
 from hejo_app.head.vault_relay import UnlockCall
 from hejo_app.hermes_gateway import Connection, GatewayPool
 from hejo_app.vault_devices import VaultDevices
 from hejo_app.vault_types import signing_data_v2
+from test_vault_devices import _key
 from .test_acceptance_delegation import HEAD, delegate, delegations, reports, stage, turns
+
+
+@pytest.mark.parametrize("profile", [HEAD, "atlas"])
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@async_test
+async def test_card_input_only_answers_original_turn_once(hermes_home, monkeypatch, profile, decision):
+    capture = AsyncMock(return_value=b"\xff\xd8\xff\xe0screen")
+    monkeypatch.setattr("hejo_app.head.browser_cdp.capture_profile", capture)
+    async with make_env(hermes_home) as env:
+        project, topic = await stage(env)
+        svc = env.runtime.service
+        key, public, device = _key()
+        VaultDevices(svc.store.path.parent).register(public, device)
+        gate = Gate()
+        env.fake.script(profile, Approval(request_id="card", tool_name="browser_vault",
+                                          command="Fill payment card 'sample' on https://example.com",
+                                          offers=("once", "deny")), Wait(gate), Complete())
+        if profile == HEAD:
+            await send(env, topic, "입력 확인", to=[HEAD])
+        else:
+            await delegate(env, topic, project, instruction="입력 확인")
+        requests = svc.vault_requests
+        pending = dict(profile=HEAD, action="approval.pending.v2", params=dict(device=device))
+        try:
+            # 화면을 찍은 뒤 활성 프로필을 다시 확인하므로 카드 등록이 끝날 때까지 기다린다.
+            await wait_for(lambda: bool(requests._consents))
+            capture.assert_awaited_once_with(profile)
+            item, = (await requests.handle("cookie", pending))["items"]
+            assert (item["profile"], item["head"], item["action"], item["manager"]) == (
+                profile, HEAD, "vault.consent", "local")
+            pid = svc.store.scalar("SELECT id FROM pending WHERE hermes_request_id='card'")
+            for choice in ("allow_once", "allow_always_topic"):
+                assert (await env.post(f"/pending/{pid}/respond", {"choice": choice})).status_code == 400
+            assert not env.fake.calls_of("respond_approval")
+            signed = {k: v for k, v in item.items() if k not in ("screen", "capturedAt")}
+            sig = key.sign(signing_data_v2(signed, decision), ec.ECDSA(hashes.SHA256()))
+            params = dict(device=device, id=item["id"], decision=decision, signature=base64.b64encode(sig).decode())
+            body = dict(profile=HEAD, action="approval.decide.v2", params=params)
+            replies = await asyncio.gather(requests.handle("cookie", body), requests.handle("cookie", body),
+                                           return_exceptions=True)
+            result, = [r for r in replies if isinstance(r, dict)]
+            failure, = [r for r in replies if isinstance(r, errors.ApiError)]
+            assert failure.code == "invalid_request"
+            assert result["state"] == ("succeeded" if decision == "approve" else "not_started")
+            assert await requests.handle("cookie", pending) == {"registered": True, "items": [], "results": [result]}
+            with pytest.raises(errors.ApiError):
+                await requests.handle("cookie", body)
+        finally:
+            gate.open()
+        await env.idle()
+        reply, = env.fake.calls_of("respond_approval")
+        assert (reply["profile"], reply["session"], reply["request_id"], reply["choice"]) == (
+            profile, turns(env, profile)[0]["session"], "card", "once" if decision == "approve" else "deny")
+        photo = profile != HEAD and decision == "approve"
+        assert capture.await_count == (2 if photo else 1)
+        assert all(call.args == (profile,) for call in capture.await_args_list)
+        assert svc.store.scalar("SELECT COUNT(*) FROM attachments WHERE topic_id=? AND name LIKE 'vault-screen-%'",
+                                (topic,)) == int(photo)
+        assert len(reports(env)) == int(profile != HEAD)
 
 
 @pytest.mark.parametrize("completion", ["current", "missing", "foreign"])

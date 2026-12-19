@@ -83,7 +83,9 @@ struct VaultApprovalEntry: View {
                         .id(item.id)
                 }
                 if let result = state.consentOutcome {
-                    Label("카드 입력 허용 · \(StaffNames.displayName(of: result.profile, model: model)) · \(result.text)",
+                    let requester = VaultApprovalRequest.consentRequester(
+                        profile: result.profile, head: head, displayName: StaffNames.displayName(of: result.profile, model: model))
+                    Label("카드 입력 허용 · \(requester) · \(result.text)",
                           systemImage: "creditcard")
                         .accessibilityIdentifier("chat.vault.consent.result")
                 }
@@ -134,7 +136,7 @@ private struct VaultApprovalPanel: View {
                     Text("직전 처리 결과 · \(outcome)").bold()
                 }
                 if !state.busy && (state.outcome != nil || !state.items.isEmpty || !state.results.isEmpty) {
-                    Text("이 화면에서는 직원이 아직 기다리는지, 업무를 재개했는지 확인할 수 없습니다. 업무 결과는 대화에서 확인하세요.")
+                    Text("이 화면에서는 요청자가 아직 기다리는지, 업무를 재개했는지 확인할 수 없습니다. 업무 결과는 대화에서 확인하세요.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if !state.busy {
@@ -168,7 +170,7 @@ private struct VaultApprovalPanel: View {
                     }
                 }
                 Divider()
-                Text("직원 승인 요청 · 헤드 \(head)").font(.headline)
+                Text("금고 승인 요청 · 헤드 \(head)").font(.headline)
                 Text("연결 중에는 새 요청을 자동으로 확인합니다. 요청은 최대 60초(카드 입력 허용은 60분) 동안 유효합니다.")
                     .foregroundStyle(.secondary)
                 HStack {
@@ -194,7 +196,7 @@ private struct VaultApprovalPanel: View {
                             }
                             ForEach(state.results, id: \.self) { result in
                                 VStack(alignment: .leading) {
-                                    Text(result.summary)
+                                    Text(result.profile == head ? "헤드 본인 · \(result.summary)" : result.summary)
                                     Text(Date(timeIntervalSince1970: TimeInterval(result.at)), format: .dateTime)
                                         .font(.caption).foregroundStyle(.secondary)
                                     if result.needsLockCheck && state.employees.contains(where: { $0.profile == result.profile }) {

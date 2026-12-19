@@ -23,17 +23,21 @@ TOOLSET = "hejo_secure_input"
 LABEL_MAX = 80
 CDP_TIMEOUT = 10.0
 
+INPUT_GUIDANCE = (
+    "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
+    "인증번호는 브라우저 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 요청하세요. "
+    "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
+    "entered일 때만 다음 단계로 진행하세요. failed·expired·cancelled이면 중지하고 자동으로 재요청하지 마세요. "
+    "새 요청은 사용자가 새로 지시한 경우에만 하세요."
+)
+
 TOOL_SCHEMA = {
     "name": TOOLSET,
     "description": (
-        "OTP·인증번호·결제 비밀번호처럼 웹 페이지에 직접 넣어야 하는 값을 사용자에게 AI가 볼 수 없는 보안 입력 카드로 받아 HEJO가 "
-        "브라우저에 바로 넣습니다. 그런 값을 채팅으로 묻거나 받지 마세요. "
-        "mode=text: 먼저 브라우저에서 그 입력 칸을 눌러 커서를 둔 뒤 부르세요. 커서가 있는 입력 칸이 없으면 바로 failed입니다. "
-        "mode=keypad: 화면 숫자 키패드(결제 비밀번호 등)가 보일 때 부르세요. "
-        "label은 사용자에게 보일 짧은 설명입니다(예: '네이버 2단계 인증번호'). "
-        "사용자가 입력하거나 취소하거나 300초가 지날 때까지 기다린 뒤 status(entered·cancelled·expired·failed)와 넣은 글자 수 length만 "
-        "돌려줍니다. 값은 돌려주지 않습니다. entered면 다음 단계(확인 단추 등)를 진행하고, failed면 페이지를 확인해 입력 칸을 다시 누른 뒤 "
-        "한 번 더 요청하고, cancelled면 멈추고 사용자에게 다음 행동을 물으세요."
+        "HEJO가 보안 입력 카드로 받은 값을 브라우저에 직접 입력합니다. "
+        "텍스트 입력 칸에 커서가 없으면 text 요청은 즉시 failed입니다. "
+        "사용자가 입력하거나 취소하거나 300초가 지날 때까지 기다린 뒤 status와 입력한 글자 수 length만 돌려줍니다. "
+        f"{INPUT_GUIDANCE}"
     ),
     "parameters": {
         "type": "object",
@@ -48,6 +52,12 @@ TOOL_SCHEMA = {
 
 _FAILED = json.dumps({"status": FAILED}, separators=(",", ":"))
 log = logging.getLogger("hejo_app")
+
+
+def failed(stage: str) -> str:
+    """내부에서 지정한 고정 단계명만 기록하고 호출자에게는 같은 실패 응답을 보낸다."""
+    log.warning("hejo_secure_input failed: %s", stage)
+    return _FAILED
 
 
 def _dumps(body: dict[str, Any]) -> str:
@@ -88,31 +98,42 @@ def _run(factory) -> Any:
 
 def handle(service: Any, profile: Any, session: Any, args: Any, *, cdp_url_for=None) -> str:
     """도구 한 번. 헤드 세션이 아니거나 브라우저·초점 입력 요소를 읽지 못하면 카드를 만들지 않고 바로 failed."""
+    stage = "arguments"
     try:
         parsed = _parse(args)
+        if parsed is None:
+            return failed(stage)
+        stage = "head"
         head = getattr(service, "head", None)
         store: SecureInputs | None = getattr(service, "secure_inputs", None)
-        if (parsed is None or head is None or store is None or not isinstance(profile, str) or not profile
+        if (head is None or store is None or not isinstance(profile, str) or not profile
                 or not isinstance(session, str) or not session.strip() or profile != head.scope.head()):
-            return _FAILED
+            return failed(stage)
+        stage = "session"
         flags = head.mem.head_session(profile, session)
         if flags is None:
-            return _FAILED
+            return failed(stage)
         mode, label = parsed
+        stage = "cdp"
         url = (cdp_url_for or browser_cdp.cdp_url_for)(profile)
         if not url:
-            return _FAILED
+            return failed(stage)
+        stage = "focus"
         focus = _run(lambda: browser_cdp.focus_snapshot(url, element=mode == "text", timeout=CDP_TIMEOUT))
-        if focus is None or profile != head.scope.head():
-            return _FAILED
+        if focus is None:
+            return failed(stage)
+        if profile != head.scope.head():
+            return failed("head")
+        stage = "card"
         request = store.create(profile=profile, session=session, topic_id=flags.topic_id, mode=mode, label=label,
                                focus=focus)
         if request is None:
-            return _FAILED
-        return _dumps(store.wait(request))
-    except Exception as exc:  # noqa: BLE001 - 내부 오류 내용은 모델에게도 로그에도 남기지 않는다
-        log.warning("hejo_secure_input 처리 실패: %s", type(exc).__name__)
-        return _FAILED
+            return failed(stage)
+        stage = "input"
+        result = store.wait(request)
+        return failed(stage) if result["status"] == FAILED else _dumps(result)
+    except Exception:  # noqa: BLE001
+        return failed(stage)
 
 
 def make_handler(ctx, home_profile, relay=None):
@@ -121,18 +142,20 @@ def make_handler(ctx, home_profile, relay=None):
     origin = home_profile()
 
     def handler(args, **kwargs):
+        stage = "identity"
         try:
             session = kwargs.get("session_id")
             if not (isinstance(session, str) and session.strip()):
-                return _FAILED
+                return failed("session_missing")
             if not (registered and registered == origin == ctx.profile_name == home_profile()):
-                return _FAILED
+                return failed(stage)
+            stage = "relay"
             if relay is None:
-                return _FAILED
+                return failed(stage)
             result = relay(registered, session, args)
-            return result if isinstance(result, str) else _FAILED
+            return result if isinstance(result, str) else failed(stage)
         except Exception:  # noqa: BLE001
-            return _FAILED
+            return failed(stage)
 
     return handler
 
@@ -148,5 +171,5 @@ async def follow_head(service: Any, previous: str | None, current: str | None) -
             listed = next((t for t in await service._toolsets(profile) if t.name == TOOLSET), None)
             if listed is not None and bool(listed.enabled) != enabled:
                 await asyncio.to_thread(service.admin.set_toolset, profile, TOOLSET, enabled)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("보안 입력 툴셋을 헤드에 맞추지 못했습니다: %s", type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            log.warning("hejo_secure_input failed: toolset")

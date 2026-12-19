@@ -212,7 +212,8 @@ extension VaultSigningTests {
         }
     }
 
-    @Test func consentIsSignedInContractOrderWithSiteAndCardReason() async throws {
+    @Test(arguments: ["beta", "atlas"])
+    func consentIsSignedInContractOrderWithSiteAndCardReason(profile: String) async throws {
         let key = P256.Signing.PrivateKey()
         let reasons = OSAllocatedUnfairLock(initialState: [String]())
         let messages = OSAllocatedUnfairLock(initialState: [Data]())
@@ -236,7 +237,7 @@ extension VaultSigningTests {
         let device = try await signer.createKey().fingerprint
         let digest = String(repeating: "ab", count: 32)
         let fields: [String: Any] = [
-            "server": "s", "device": device, "session": "session", "head": "atlas", "profile": "beta",
+            "server": "s", "device": device, "session": "session", "head": "atlas", "profile": profile,
             "requester": "직원", "topicRef": "topic", "deliveryRef": "delivery", "generation": 1, "sourceRef": "call",
             "action": "vault.consent", "manager": "local", "id": String(repeating: "b", count: 64),
             "origin": "https://example.com", "label": "개인 카드", "screenDigest": digest, "screen": NSNull(),
@@ -252,7 +253,7 @@ extension VaultSigningTests {
         #expect(reasons.withLock { $0.last } == "https://example.com에 '개인 카드' 카드 입력 허용")
         // 계약 순서: 공통 필드, 유형별 origin·label·screenDigest, decision·nonce·expires. 값마다 4바이트 빅엔디언 길이 접두.
         var expected = Data()
-        for value in ["HEJO-Vault-v2", "s", device, "session", "atlas", "beta", "직원", "topic", "delivery", "1", "call",
+        for value in ["HEJO-Vault-v2", "s", device, "session", "atlas", profile, "직원", "topic", "delivery", "1", "call",
                       "vault.consent", "local", String(repeating: "b", count: 64),
                       "https://example.com", "개인 카드", digest,
                       "approve", String(repeating: "c", count: 64), "160"] {

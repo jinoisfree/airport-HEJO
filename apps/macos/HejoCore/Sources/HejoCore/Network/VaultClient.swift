@@ -42,7 +42,7 @@ extension PluginClient {
         guard page.registered || (page.items.isEmpty && page.results.isEmpty),
               page.items.allSatisfy({ $0.head == head && $0.device == device }),
               Set(page.items.map { $0.id }).count == page.items.count,
-              page.results.allSatisfy({ $0.profile != head && $0.at > 0 &&
+              page.results.allSatisfy({ ($0.profile != head || $0.action == "vault.consent") && $0.at > 0 &&
                   ["pending", "approved", "denied", "expired"].contains($0.decision) &&
                   ["not_started", "running", "succeeded", "failed", "unknown"].contains($0.state)
               }) else { throw VaultClientError.failed }

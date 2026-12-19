@@ -904,13 +904,13 @@ struct VaultApprovalTests {
 extension VaultApprovalTests {
     private static let consentJPEG = Data([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9])
 
-    private static func consentFields(id: String = "consent", digest: String? = nil, screen: Any? = nil,
+    private static func consentFields(id: String = "consent", profile: String = "worker", digest: String? = nil, screen: Any? = nil,
                                       expires: Int = Int(Date().timeIntervalSince1970) + 60) -> [String: Any] {
         let jpeg = consentJPEG
         let hash = SHA256.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
         return [
             "server": "example.com", "device": String(repeating: "a", count: 64), "session": "session",
-            "head": "atlas", "profile": "worker", "requester": "topic", "topicRef": "t", "deliveryRef": "delivery",
+            "head": "atlas", "profile": profile, "requester": "topic", "topicRef": "t", "deliveryRef": "delivery",
             "generation": 1, "sourceRef": "source", "action": "vault.consent", "manager": "local", "id": id,
             "nonce": "n", "expires": expires, "origin": "https://example.com", "label": "개인 카드",
             "screenDigest": digest ?? hash,
@@ -923,8 +923,8 @@ extension VaultApprovalTests {
         return #"{"registered":true,"items":[\#(item)],"results":\#(results)}"#
     }
 
-    private static func consentResult(_ decision: String, _ state: String, id: String = "consent") -> String {
-        #"{"id":"\#(id)","profile":"worker","action":"vault.consent","decision":"\#(decision)","state":"\#(state)","at":1}"#
+    private static func consentResult(_ decision: String, _ state: String, id: String = "consent", profile: String = "worker") -> String {
+        #"{"id":"\#(id)","profile":"\#(profile)","action":"vault.consent","decision":"\#(decision)","state":"\#(state)","at":1}"#
     }
 
     @Test func consentCardShowsOnlyVerifiedScreen() throws {
@@ -935,7 +935,11 @@ extension VaultApprovalTests {
         #expect(valid.consentScreen == Self.consentJPEG)
         #expect(valid.consentScreenNotice == nil)
         #expect(valid.blockedNotice == nil)
-        #expect(VaultApprovalRequest.consentGuide == "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다.")
+        #expect(valid.consentGuide == "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다.")
+        #expect(VaultApprovalRequest.consentRequester(profile: valid.profile, head: "atlas", displayName: "Worker") == "직원 Worker")
+        let own = try Self.challenge(Self.consentFields(profile: "atlas"))
+        #expect(VaultApprovalRequest.consentRequester(profile: own.profile, head: "atlas", displayName: "Atlas") == "헤드 본인 (atlas)")
+        #expect(own.consentGuide == "이 사이트에 카드 정보 입력을 한 번만 허용합니다. 결제 실행은 별도입니다. 결과는 헤드가 직접 확인합니다.")
 
         // 해시 불일치: 화면을 보이지 않고 "화면을 확인할 수 없음"을 알린다. 허용 자체는 가능하다.
         let mismatch = try Self.challenge(Self.consentFields(digest: String(repeating: "0", count: 64)))
@@ -969,11 +973,12 @@ extension VaultApprovalTests {
         #expect(try summary("denied", "not_started").summary == "worker · 카드 입력 허용 · 거절됨")
     }
 
-    @Test(arguments: [("approve", "succeeded", "카드 입력 허용됨"), ("approve", "failed", "전달 실패"),
-                      ("approve", "unknown", "확인 불가"), ("deny", "not_started", "거절됨")])
-    func consentDecisionSignsOnceAndShowsResult(decision: String, execution: String, expected: String) async throws {
-        let pending = try Self.consentPending(Self.consentFields())
-        let result = Self.consentResult(decision == "approve" ? "approved" : "denied", execution)
+    @Test(arguments: [("worker", "approve", "succeeded", "카드 입력 허용됨"), ("worker", "approve", "failed", "전달 실패"),
+                      ("worker", "approve", "unknown", "확인 불가"), ("worker", "deny", "not_started", "거절됨"),
+                      ("atlas", "approve", "succeeded", "카드 입력 허용됨"), ("atlas", "deny", "not_started", "거절됨")])
+    func consentDecisionSignsOnceAndShowsResult(profile: String, decision: String, execution: String, expected: String) async throws {
+        let pending = try Self.consentPending(Self.consentFields(profile: profile))
+        let result = Self.consentResult(decision == "approve" ? "approved" : "denied", execution, profile: profile)
         let harness = await TerminalHarness.make { server in
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {
@@ -1009,9 +1014,9 @@ extension VaultApprovalTests {
         #expect(params["decision"] == .string(decision))
         // 비밀은 보내지 않는다.
         #expect(decisions.first?.bodyText.contains("password") == false)
-        #expect(state.consentOutcome?.profile == "worker")
+        #expect(state.consentOutcome?.profile == profile)
         #expect(state.consentOutcome?.text == expected)
-        #expect(state.outcome == "worker · 카드 입력 허용 · \(expected)")
+        #expect(state.outcome == "\(profile) · 카드 입력 허용 · \(expected)")
         // 결정한 카드는 서버가 다시 보여도 열지 않는다.
         #expect(state.items.isEmpty)
         #expect(state.selection == nil)
@@ -1019,8 +1024,55 @@ extension VaultApprovalTests {
         #expect(!harness.server.requests.contains { $0.json["action"] == .string("sources") })
     }
 
-    @Test func consentNotSentWhenTouchIDIsCancelledOrCardExpired() async throws {
-        let pending = try Self.consentPending(Self.consentFields())
+    @Test func headConsentRechecksRequesterBeforeSigningAndFollowingResults() async throws {
+        let original = try Self.consentPending(Self.consentFields(profile: "atlas"))
+        let changed = try Self.consentPending(Self.consentFields(profile: "worker"))
+        let receipt = Self.consentResult("approved", "running", profile: "atlas")
+        let staff = Self.consentResult("approved", "succeeded")
+        let own = Self.consentResult("approved", "succeeded", profile: "atlas")
+        let page = OSAllocatedUnfairLock(initialState: original)
+        let harness = await TerminalHarness.make { server in
+            server.plugin("POST", "/vault") { request in
+                switch request.json["action"] {
+                case .string("approval.pending"): return .ok(#"{"registered":true,"items":[]}"#)
+                case .string("approval.pending.v2"): return .ok(page.withLock { $0 })
+                case .string("approval.decide.v2"):
+                    page.withLock { $0 = #"{"registered":true,"items":[],"results":[\#(staff)]}"# }
+                    return .ok(receipt)
+                default: return .error(400, code: "invalid_request")
+                }
+            }
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        await state.refresh(client: client, head: "atlas")
+        let first = try #require(state.items.first)
+        page.withLock { $0 = changed }
+        await state.decideConsent(first, .approve, client: client, head: "atlas")
+        #expect(await signer.calls == ["create", "read"])
+        #expect(!harness.server.requests.contains { $0.json["action"] == .string("approval.decide.v2") })
+        #expect(state.consentOutcome?.text.contains("변경") == true)
+
+        page.withLock { $0 = original }
+        await state.refresh(client: client, head: "atlas")
+        let again = try #require(state.items.first)
+        await state.decideConsent(again, .approve, client: client, head: "atlas")
+        // 결정 직후 자동 조회에서 같은 번호의 직원 결과가 와도 헤드의 응답을 유지한다.
+        #expect(state.results.first?.profile == "worker")
+        #expect(state.consentOutcome?.profile == "atlas")
+        #expect(state.consentOutcome?.text == "허용 전달 중")
+        page.withLock { $0 = #"{"registered":true,"items":[],"results":[\#(own)]}"# }
+        await state.refresh(client: client, head: "atlas")
+        #expect(state.consentOutcome?.profile == "atlas")
+        #expect(state.consentOutcome?.text == "카드 입력 허용됨")
+    }
+
+    @Test(arguments: ["worker", "atlas"])
+    func consentNotSentWhenTouchIDIsCancelledOrCardExpired(profile: String) async throws {
+        let pending = try Self.consentPending(Self.consentFields(profile: profile))
         let harness = await TerminalHarness.make { server in
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {
