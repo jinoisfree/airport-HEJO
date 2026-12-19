@@ -60,14 +60,17 @@ def verify_profile(archive, key, employee, expected):
     # 미리보기 이후 사본이 바뀔 수 있으므로 복원할 바이트 자체를 재검증한다.
     items = read_items(archive, key, employee)
     with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as directory:
-        profile = Path(directory)
-        if any(profile.iterdir()) or profile.stat().st_mode & 0o077:
-            raise PermissionError("unsafe profile")
-        with patch.dict(os.environ, HERMES_HOME=directory):
-            target = Path(os.environ["HERMES_HOME"]) / "items.json"
-            publish_copy(target, json.dumps(items).encode())
-            if json.loads(target.read_bytes()) != expected:
-                raise ValueError("item mismatch")
+        verify_items(Path(directory), items, expected, publish_copy)
+
+
+def verify_items(profile, items, expected, publish):
+    if any(profile.iterdir()) or profile.stat().st_mode & 0o077:
+        raise PermissionError("unsafe profile")
+    with patch.dict(os.environ, HERMES_HOME=str(profile)):
+        target = Path(os.environ["HERMES_HOME"]) / "items.json"
+        publish(target, json.dumps(items).encode())
+        if json.loads(target.read_bytes()) != expected:
+            raise ValueError("item mismatch")
 
 
 def publish_copy(target, data):
