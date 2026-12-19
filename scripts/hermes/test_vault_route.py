@@ -74,7 +74,10 @@ def staff_stream(session, manager, request, *, replay=None):
     for seq, index in enumerate((2, 3, 5, 6, 7, 8), 3):
         frames[index]["params"].update(seq=seq, replay_epoch="private-epoch", execution_generation=1,
                                        admission_id="private-admission")
-    frames[-1]["result"]["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (3, 5, 6, 7)]
+    history = frames[-1]["result"]
+    history["events"] = [dict(frames[i]["params"], session_id=replay or session) for i in (2, 3, 5, 6, 7, 8)]
+    history.update(snapshot_required=False, truncated=False, count=6, last_sequence=8, latest_seq=8,
+                   replay_epoch="private-epoch")
     ws.recv.side_effect = map(json.dumps, frames)
     return ws
 
@@ -292,6 +295,38 @@ class VaultRouteTests(unittest.TestCase):
                                      [("alpha", "first", "a" * 64), ("beta", "second", token)])
                     self.assertNotIn(token, self.output.getvalue())
                     self.assertNotIn("private-", self.output.getvalue())
+
+    def test_replay_requires_one_original_completion_after_wait(self):
+        for change in ("missing", "duplicate", "early", "receipt", "session_id", "replay_epoch",
+                       "execution_generation", "admission_id", "seq", "status", "text", "truncated",
+                       "snapshot_required", "count", "last_sequence", "echo_cursor", "wrong_submission", "valid"):
+            with self.subTest(change=change):
+                ws = staff_stream("first", "onepassword", "a" * 64)
+                frames = [json.loads(raw) for raw in ws.recv.side_effect]
+                history = frames[-1]["result"]
+                events = history["events"]
+                timeline = [frame["params"] for frame in frames if "params" in frame]
+                if change == "missing":
+                    events.pop()
+                elif change == "duplicate":
+                    events.append(events[-1])
+                elif change == "early":
+                    events[-2:] = events[-2:][::-1]
+                elif change == "receipt":
+                    frames[4]["result"]["admission_id"] = "other"
+                elif change in ("status", "text"):
+                    events[-1]["payload"][change] = "other"
+                elif change in ("truncated", "snapshot_required", "last_sequence"):
+                    history[change] = True
+                elif change == "echo_cursor":
+                    history["last_sequence"] = frames[0]["result"]["last_sequence"]
+                elif change == "wrong_submission":
+                    events[-1]["submission_id"] = timeline[-1]["submission_id"] = "other"
+                elif change not in ("valid", "count"):
+                    events[-1][change] = True
+                history["count"] = len(events) if change != "count" else 0
+                result = route._replay_check(frames[0]["result"], frames[4]["result"], "original", timeline, history)
+                self.assertEqual(result == "matched", change == "valid")
 
     def test_no_anchor_on_stale_or_missing_public_fields(self):
         for index, field, value in ((2, "admission_id", "old"), (3, "execution_generation", True),

@@ -337,6 +337,23 @@ async def test_resume_of_a_stored_session_from_a_new_process_uses_resume_and_sna
 
 
 @async_test
+async def test_replay_reports_server_sequence_even_when_snapshot_required(fake_gateway, gateway_pool):
+    runner = GatewayRunner(gateway_pool)
+    ref = await asyncio.to_thread(_open, runner)
+    fake_gateway.script("mira", Delta("진행"), Complete(text="끝"))
+    await _collect(runner, TurnRequest(ref, "dlv_1", "확인"))
+    session = fake_gateway.sessions[ref.hermes_session_id]
+    assert session.seq > 1
+    for epoch, needs_snapshot in ((session.epoch, False), ("old", True)):
+        result = await asyncio.to_thread(gateway_pool.call, "mira", "session.events.since",
+                                         dict(session_id=ref.hermes_session_id, last_sequence=1, replay_epoch=epoch))
+        assert result["last_sequence"] == result["latest_seq"] == session.seq
+        assert result["snapshot_required"] is needs_snapshot
+        assert result["events"] == ([] if needs_snapshot else [e for e in session.ring if e["seq"] > 1])
+    assert fake_gateway.violations == []
+
+
+@async_test
 async def test_drop_mid_turn_reconnects_and_finishes_the_same_turn_without_duplicates(fake_gateway, gateway_pool):
     runner = GatewayRunner(gateway_pool)
     ref = await asyncio.to_thread(_open, runner)

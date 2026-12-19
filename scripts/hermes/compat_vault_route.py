@@ -248,6 +248,41 @@ def _discovery_turn(timeline, profile, manager, state):
     return timeline[:1] + timeline[3:7] + timeline[-1:]
 
 
+def _replay_check(snapshot, receipt, submission, timeline, history):
+    """실시간 목록을 줄이기 전에 재생된 턴 전체와 제품의 완료 판정을 대조한다."""
+    from hejo_app.head.vault_relay import VaultCompletion
+
+    epoch, cursor = snapshot["replay_epoch"], snapshot["last_sequence"]
+    frames = history.get("events")
+    if (history.get("snapshot_required") is not False or history.get("truncated") is not False
+            or history.get("replay_epoch") != epoch or not isinstance(frames, list)
+            or type(history.get("count")) is not int or history["count"] != len(frames)
+            or not frames or not all(isinstance(frame, dict) for frame in frames)
+            or type(history.get("latest_seq")) is not int or history["latest_seq"] != frames[-1].get("seq")
+            or type(history.get("last_sequence")) is not int
+            or history["last_sequence"] != history["latest_seq"]):
+        return "metadata"
+    selected = [e for e in frames if e.get("type") in ("message.start", "tool.start", "tool.complete", "message.complete")]
+    if (not selected or selected[0]["type"] != "message.start" or selected[-1]["type"] != "message.complete"
+            or sum(e["type"] == "message.complete" for e in selected) != 1
+            or [e["type"] for e in selected] != [e["type"] for e in timeline]):
+        return "order"
+    # JSON 숫자와 불리언을 구분한다. 원문이나 식별자는 출력하지 않는다.
+    if json.dumps(selected, sort_keys=True) != json.dumps(timeline, sort_keys=True):
+        return "timeline"
+    check = VaultCompletion(snapshot["session_id"], epoch, cursor, receipt)
+    for frame in frames:
+        if frame.get("submission_id") not in (None, submission):
+            return "submission"
+        if not check.observe(frame):
+            return "identity"
+        if frame is selected[-1]:
+            break
+    if not check.observed or selected[-1]["payload"].get("status") != "complete":
+        return "completion"
+    return "matched"
+
+
 def _turn(ws, manager, markers, *, profile, directory, probe=None):
     deadline = time.monotonic() + 90
     events = []
@@ -352,6 +387,12 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
             # Python의 값 비교에서는 JSON의 true와 1, false와 0이 같아진다.
             same = json.dumps(events, sort_keys=True) == json.dumps(pair, sort_keys=True)
             replay = "matched" if ordered and same else "unbound"
+        if waiting:
+            replay = _replay_check(snapshot, receipt, submission, timeline, history)
+            verdict = "PASS" if replay == "matched" else "FAIL"
+            latest = history.get("last_sequence") == history.get("latest_seq")
+            print(f"{verdict} Vault session.events.since {profile} {operation} replay={replay} "
+                  f"timeline={len(timeline)} toolSubmissionMatched={submission_bound} lastIsLatest={latest}", flush=True)
     if directory and len(events) > 2:
         require(waiting is not None, "금고 대기 호출")
     if probe:
