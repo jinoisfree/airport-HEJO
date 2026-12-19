@@ -11,6 +11,9 @@ final class BrowserPreview {
     private(set) var frameID: String?
     private(set) var viewport: CGSize?
     private(set) var collapsed = false
+    /// 이 전달에서 화면을 한 번이라도 받았다(74차). 받은 뒤로는 화면이 없어도 상자를 "화면 없음"으로 남기고,
+    /// 받기 전에는 상자를 숨긴다(브라우저를 쓰지 않는 헤드 답마다 빈 상자가 생기지 않게).
+    private(set) var hasShownFrame = false
     /// 누르기·숫자 입력 요청이 진행 중이다. 그동안 새 요청을 받지 않고 주기 읽기도 쉰다.
     private(set) var busy = false
     /// 누르기·숫자 입력 결과 안내. 숫자 값은 담지 않는다.
@@ -74,6 +77,7 @@ final class BrowserPreview {
         if paused, result.profile != profile {
             paused = false
         }
+        hasShownFrame = true
         if !paused {
             frame = image
             profile = result.profile
@@ -161,12 +165,29 @@ final class BrowserPreview {
     }
 }
 
+/// 사용자가 닫은 미리보기(74차). 주제마다 닫은 헤드 전달 id 하나를 메모리에만 둔다.
+/// 그 주제의 가장 최근 헤드 전달이 바뀌면 id가 달라 다시 보인다.
+@MainActor @Observable
+final class BrowserPreviewDismissals {
+    static let shared = BrowserPreviewDismissals()
+    private var dismissed: [String: String] = [:]
+
+    func isDismissed(topicID: String, deliveryID: String) -> Bool {
+        dismissed[topicID] == deliveryID
+    }
+
+    func dismiss(topicID: String, deliveryID: String) {
+        dismissed[topicID] = deliveryID
+    }
+}
+
 struct BrowserPreviewView: View {
     let client: PluginClient
     let topicID: String
     let deliveryID: String
     /// 프로필을 표시 이름으로 바꾼다. 호출하는 쪽이 넘기지 않으면 프로필 그대로 보인다.
     var displayName: @MainActor (String) -> String = { $0 }
+    var dismissals: BrowserPreviewDismissals = .shared
     @Environment(\.palette) private var palette
     @Local private var preview = BrowserPreview()
     @Local private var enlarged = false
@@ -175,7 +196,7 @@ struct BrowserPreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if preview.collapsed || preview.frame != nil {
+            if !dismissed, preview.collapsed || preview.hasShownFrame {
                 VStack(spacing: 0) {
                     toolbar(expanded: false)
                     if let frame = preview.frame {
@@ -183,6 +204,13 @@ struct BrowserPreviewView: View {
                             .resizable().scaledToFit()
                             .frame(maxHeight: 230)
                             .allowsHitTesting(false)
+                    } else if !preview.collapsed {
+                        // 화면이 잠시 없어도 상자는 남긴다(사용자가 닫을 때까지). 이전 화면으로 대신하지 않는다.
+                        Text("화면 없음")
+                            .font(.caption)
+                            .foregroundStyle(palette.cardSubtle)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .accessibilityIdentifier("chat.browserPreview.empty")
                     }
                 }
                 .frame(maxWidth: 408)
@@ -205,8 +233,9 @@ struct BrowserPreviewView: View {
                 }
             }
         }
-        .task(id: preview.collapsed) {
-            while !Task.isCancelled && !preview.collapsed {
+        .task(id: polling) {
+            // 진행 여부와 관계없이 닫거나 접기 전까지 같은 간격으로 읽는다(74차).
+            while !Task.isCancelled && polling {
                 // 누르기 요청 중에는 화면을 바꾸지 않는다(요청이 끝나면 곧바로 새로 읽는다).
                 if !preview.busy { await reload() }
                 do { try await Task.sleep(for: .milliseconds(1500)) }
@@ -222,7 +251,19 @@ struct BrowserPreviewView: View {
         }
     }
 
+    private var dismissed: Bool { dismissals.isDismissed(topicID: topicID, deliveryID: deliveryID) }
+    /// 접거나 닫으면 화면 요청을 멈춘다.
+    private var polling: Bool { !preview.collapsed && !dismissed }
+
+    /// 닫기: 이 전달의 미리보기를 숨기고 폴링을 멈춘다. 새 헤드 전달이 시작되면 그 답 아래에 다시 보인다.
+    private func close() {
+        enlarged = false
+        preview.clear()
+        dismissals.dismiss(topicID: topicID, deliveryID: deliveryID)
+    }
+
     private func reload() async {
+        guard !dismissed else { return }
         await preview.refreshFrame {
             try await client.browserPreviewFrame(topicID: topicID, deliveryID: deliveryID)
         }
@@ -329,8 +370,13 @@ struct BrowserPreviewView: View {
                     }
                     .buttonStyle(.plain)
                     .help("크게 보기")
+                    .disabled(preview.frame == nil)
                     .accessibilityIdentifier("chat.browserPreview.enlarge")
                 }
+            }
+            if !expanded {
+                control("미리보기 닫기", "xmark", action: close)
+                    .accessibilityIdentifier("chat.browserPreview.close")
             }
         }
         .lineLimit(1)

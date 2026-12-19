@@ -399,11 +399,13 @@ struct MessageRow: View {
             // H4 종료 연출까지 같은 메시지 뷰를 유지한 뒤 H5 사용 목록으로 접는다.
             VStack(alignment: .leading, spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if message.state == .streaming || BrowserPreview.delegationOpen(message, in: model.messages.items),
-                       !profile.isEmpty, profile == model.head?.profile,
+                    if BrowserPreview.showsPreview(
+                           for: message, in: model.messages.items, headProfile: model.head?.profile,
+                           dismissals: BrowserPreviewDismissals.shared),
                        message.topicID == model.selectedTopicID, let deliveryID = message.deliveryID,
                        let client = model.pluginClient {
-                        // 헤드 답이 끝나도 넘긴 위임이 보고되기 전이면 그 직원의 브라우저를 보인다.
+                        // 가장 최근 헤드 답 아래에 사용자가 닫을 때까지 둔다(답을 기다리는 동안에도 누르기·숫자 입력을 쓴다).
+                        // 위임받은 직원이 수행 중이면 서버가 같은 경로로 그 직원의 화면을 준다.
                         BrowserPreviewView(client: client, topicID: message.topicID, deliveryID: deliveryID,
                                            displayName: { StaffNames.displayName(of: $0, model: model) })
                             .id(deliveryID)
@@ -800,11 +802,22 @@ struct RouteRibbon: View {
 }
 
 extension BrowserPreview {
-    /// 이 헤드 답에서 넘긴 위임 중 아직 보고가 오지 않은 것이 있으면 참이다.
-    static func delegationOpen(_ message: Message, in items: [Message]) -> Bool {
-        let sent = (message.delegations ?? []).filter { $0.role == "sent" }.map(\.id)
-        guard !sent.isEmpty else { return false }
-        let reported = Set(items.flatMap { ($0.delegations ?? []).filter { $0.role == "report" }.map(\.id) })
-        return sent.contains { !reported.contains($0) }
+    /// 주제 메시지 중 헤드의 가장 최근 전달(그 전달에 딸린 답 메시지의 전달 id). 대기(`queued`) 전달은 답 메시지가 없어 저절로 빠진다.
+    static func latestHeadDeliveryID(in items: [Message], headProfile: String?) -> String? {
+        guard let headProfile, !headProfile.isEmpty else { return nil }
+        return items
+            .filter { $0.authorKind == .agent && $0.authorProfile == headProfile && $0.deliveryID != nil }
+            .max { $0.seq < $1.seq }?
+            .deliveryID
+    }
+
+    /// 이 답 아래에 미리보기를 둘지(74차). 가장 최근 헤드 답이면 상태(진행·완료·실패·중단)와 관계없이 두고,
+    /// 사용자가 그 전달의 미리보기를 닫았으면 두지 않는다. 위임 직원 화면 우선은 서버가 같은 경로에서 처리한다.
+    static func showsPreview(
+        for message: Message, in items: [Message], headProfile: String?, dismissals: BrowserPreviewDismissals
+    ) -> Bool {
+        guard message.authorKind == .agent, let deliveryID = message.deliveryID,
+              deliveryID == latestHeadDeliveryID(in: items, headProfile: headProfile) else { return false }
+        return !dismissals.isDismissed(topicID: message.topicID, deliveryID: deliveryID)
     }
 }

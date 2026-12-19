@@ -657,6 +657,18 @@ class MemoryStore:
             (topic_id, delivery_id, profile),
         ))
 
+    def preview_latest_head(self, topic_id: str, delivery_id: str, profile: str) -> bool:
+        """이 전달이 그 주제에서 `profile`(헤드)이 받은 가장 최근 전달인가. 상태는 묻지 않되 `queued`와 끼어들기(steer)는 뺀다.
+
+        가장 최근은 생성 순서(`deliveries.seq`)로 정한다. 다시 대기열로 돌아간 전달(`queued`)은 후보에서 빠진다.
+        """
+        latest = self.store.scalar(
+            "SELECT id FROM deliveries WHERE topic_id = ? AND recipient_profile = ? AND steer_of IS NULL "
+            "AND state != 'queued' ORDER BY seq DESC LIMIT 1",
+            (topic_id, profile),
+        )
+        return latest is not None and latest == delivery_id
+
     def answering_turn(self, topic_session_id: str) -> AnsweringTurn | None:
         row = self.store.one("SELECT id, message_id, topic_session, head_relay FROM deliveries WHERE topic_session = ? "
                              "AND state = 'running' AND steer_of IS NULL ORDER BY seq LIMIT 1", (topic_session_id,))

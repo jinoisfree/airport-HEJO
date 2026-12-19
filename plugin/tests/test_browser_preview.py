@@ -34,12 +34,27 @@ class Dlg:
 
 
 class Mem:
+    """`running`은 위임 직원 전달의 수행 중(`preview_running`), `turns`는 헤드 전달 `[주제, 전달, 프로필, 상태]`의 생성 순서다."""
+
     def __init__(self):
         self.running: set[tuple[str, str, str]] = set()
         self.delegations: list[Dlg] = []
+        self.turns: list[list[str]] = []
+
+    def turn(self, topic="topic", delivery="delivery", state="running", profile="chief"):
+        self.turns.append([topic, delivery, profile, state])
+
+    def set_state(self, delivery, state):
+        for t in self.turns:
+            if t[1] == delivery:
+                t[3] = state
 
     def preview_running(self, topic_id, delivery_id, profile):
         return (topic_id, delivery_id, profile) in self.running
+
+    def preview_latest_head(self, topic_id, delivery_id, profile):
+        ids = [t[1] for t in self.turns if t[0] == topic_id and t[2] == profile and t[3] != "queued"]
+        return bool(ids) and ids[-1] == delivery_id
 
     def delegations_linked(self, delivery_id):
         return [("sent", d) for d in self.delegations if d.origin_delivery_id == delivery_id]
@@ -91,39 +106,86 @@ def shown(result, profile):
 
 
 def test_head_running_shows_head_profile(head, shots):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     assert shown(read(BrowserPreview(), head), "chief")
     shots.assert_awaited_once_with("chief")
 
 
+@pytest.mark.parametrize("state", ["done", "failed", "cancelled"])
+def test_latest_head_turn_shown_and_pressable_after_it_ends(head, shots, presses, state):
+    """74차: 헤드가 답을 기다리는 동안(전달이 끝난 뒤)에도 화면·누르기·숫자 입력을 쓴다."""
+    head.mem.turn()
+    preview = BrowserPreview()
+    frame_id = read(preview, head)["frame_id"]
+    head.mem.set_state("delivery", state)
+    assert click(preview, head, frame_id) == {"clicked": True}
+    assert keypad(preview, head, frame_id, "123456") == {"pressed": 6}
+    assert shown(read(preview, head), "chief")
+
+
+def test_newer_head_turn_makes_old_turn_empty_and_stale(head, shots, presses):
+    head.mem.turn()
+    preview = BrowserPreview()
+    frame_id = read(preview, head)["frame_id"]
+    head.mem.set_state("delivery", "done")
+    head.mem.turn(delivery="d_new")
+    with pytest.raises(PreviewStale):
+        click(preview, head, frame_id)
+    with pytest.raises(PreviewStale):
+        keypad(preview, head, frame_id)
+    assert read(preview, head) == EMPTY
+    assert shown(read(preview, head, delivery="d_new"), "chief")
+    presses[0].assert_not_awaited()
+    presses[1].assert_not_awaited()
+    # 다른 주제의 헤드 전달이나 다른 프로필의 전달은 이 주제의 가장 최근을 바꾸지 않는다
+    head.mem.turn(topic="other", delivery="d_other")
+    head.mem.turn(delivery="d_staff", profile="atlas")
+    assert shown(read(preview, head, delivery="d_new"), "chief")
+
+
+def test_queued_turn_is_empty_and_does_not_hide_previous(head, shots):
+    head.mem.turn(state="done")
+    head.mem.turn(delivery="d_queued", state="queued")
+    preview = BrowserPreview()
+    assert read(preview, head, delivery="d_queued") == EMPTY
+    assert shown(read(preview, head), "chief")  # 아직 시작하지 않은 전달은 가장 최근 후보가 아니다
+    head.mem.set_state("d_queued", "running")
+    assert read(preview, head) == EMPTY
+    assert shown(read(preview, head, delivery="d_queued"), "chief")
+
+
 def test_delegated_staff_running_shows_staff_newest_first(head, shots):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas"), Dlg("mira", "t_mira", "d_mira", state="reporting"),
                             Dlg("zed", "t_zed", "d_zed")]
     head.mem.running |= {("t_atlas", "d_atlas", "atlas"), ("t_mira", "d_mira", "mira")}
     assert shown(read(BrowserPreview(), head), "mira")
     shots.assert_awaited_once_with("mira")
-    # 헤드 전달이 끝나도 위임 직원이 수행 중이면 보인다
-    head.mem.running.discard(("topic", "delivery", "chief"))
+    # 헤드 전달이 끝나도(헤드 화면을 줄 수 있어도) 위임 직원이 수행 중이면 직원 화면이 우선한다
+    head.mem.set_state("delivery", "done")
     head.mem.running.discard(("t_mira", "d_mira", "mira"))
     assert shown(read(BrowserPreview(), head), "atlas")
+    # 직원 전달이 모두 끝나면 다시 헤드 화면
+    head.mem.running.clear()
+    assert shown(read(BrowserPreview(), head), "chief")
 
 
-def test_nothing_running_is_empty(head, shots):
+def test_no_head_turn_and_no_staff_running_is_empty(head, shots):
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas")]
     assert read(BrowserPreview(), head) == EMPTY
     shots.assert_not_awaited()
 
 
 def test_other_topic_or_delivery_or_no_head_refused(head, shots):
-    head.mem.running |= {("topic", "delivery", "chief"), ("t_atlas", "d_atlas", "atlas")}
+    head.mem.turn()
+    head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas")]
     preview = BrowserPreview()
     assert read(preview, head, topic="other") == EMPTY
     assert read(preview, head, delivery="d_atlas") == EMPTY  # 직원 전달 id로 직접 묻지 않는다
     assert read(preview, head, topic="t_atlas", delivery="d_atlas") == EMPTY
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas", origin_topic_id="other")]
-    head.mem.running.discard(("topic", "delivery", "chief"))
+    head.mem.turns.clear()
     assert read(preview, head) == EMPTY
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas", head_profile="old_head")]
     assert read(preview, head) == EMPTY
@@ -142,7 +204,7 @@ def test_closed_delegation_is_not_shown(head, shots, state):
 
 
 def test_no_frame_has_no_profile_and_no_cache(head, shots):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     shots.side_effect = [VIEW, None]
     preview = BrowserPreview()
     assert shown(read(preview, head), "chief")
@@ -150,15 +212,15 @@ def test_no_frame_has_no_profile_and_no_cache(head, shots):
     assert shots.await_count == 2
 
 
-@pytest.mark.parametrize("change", ["head", "completed", "delegated"])
+@pytest.mark.parametrize("change", ["head", "superseded", "delegated"])
 def test_discard_if_owner_changes_during_capture(head, shots, change):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
 
     async def change_while_capturing(_profile):
         if change == "head":
             head.scope.head.return_value = "other"
-        elif change == "completed":
-            head.mem.running.clear()
+        elif change == "superseded":
+            head.mem.turn(delivery="d_new")
         else:
             head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas")]
             head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
@@ -170,7 +232,7 @@ def test_discard_if_owner_changes_during_capture(head, shots, change):
 
 
 def test_busy_drops_poll_and_cancellation_releases_capture(head, shots):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
 
     async def scenario():
@@ -204,7 +266,7 @@ def keypad(preview, head, frame_id, digits="000000", topic="topic", delivery="de
 
 
 def test_frame_ids_are_random_and_only_last_is_kept(head, shots):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
     first, second = read(preview, head)["frame_id"], read(preview, head)["frame_id"]
     assert first != second
@@ -212,7 +274,7 @@ def test_frame_ids_are_random_and_only_last_is_kept(head, shots):
 
 
 def test_click_success_scales_ratio_to_viewport(head, shots, presses):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     assert click(preview, head, frame_id) == {"clicked": True}
@@ -222,19 +284,25 @@ def test_click_success_scales_ratio_to_viewport(head, shots, presses):
 
 
 def test_click_on_delegated_staff_screen(head, shots, presses):
+    head.mem.turn(state="done")
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas")]
     head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     assert click(preview, head, frame_id) == {"clicked": True}
-    head.mem.running.clear()  # 직원 전달이 끝나면 더 누르지 않는다
+    head.mem.running.clear()  # 직원 전달이 끝나면 그 직원 화면은 더 누르지 않는다(주인이 헤드로 바뀐다)
     with pytest.raises(PreviewStale):
         click(preview, head, frame_id)
+    with pytest.raises(PreviewStale):
+        keypad(preview, head, frame_id)
     assert presses[0].await_count == 1
+    presses[1].assert_not_awaited()
+    assert shown(read(preview, head), "chief")
 
 
 def test_stale_cases_never_press(head, shots, presses):
-    head.mem.running |= {("topic", "delivery", "chief"), ("other", "delivery", "chief")}
+    head.mem.turn()
+    head.mem.turn(topic="other")
     clock = Clock()
     preview = BrowserPreview(clock=clock)
     old = read(preview, head)["frame_id"]
@@ -255,28 +323,35 @@ def test_stale_cases_never_press(head, shots, presses):
     presses[1].assert_not_awaited()
 
 
-def test_within_ttl_ok_then_owner_finished_or_changed_is_stale(head, shots, presses):
-    head.mem.running.add(("topic", "delivery", "chief"))
+def test_within_ttl_ok_then_owner_changed_or_superseded_is_stale(head, shots, presses):
+    head.mem.turn()
     clock = Clock()
     preview = BrowserPreview(clock=clock)
     frame_id = read(preview, head)["frame_id"]
-    clock.now += FRAME_TTL - 1
+    clock.now += FRAME_TTL - 2
     assert click(preview, head, frame_id) == {"clicked": True}
     # 같은 주제의 화면 주인이 위임 직원으로 바뀌면 그 헤드 화면은 지난 화면이다
     head.mem.delegations = [Dlg("atlas", "t_atlas", "d_atlas")]
     head.mem.running.add(("t_atlas", "d_atlas", "atlas"))
     with pytest.raises(PreviewStale):
         click(preview, head, frame_id)
+    # 위임이 끝나고 헤드 전달도 끝났어도(답을 기다림) 가장 최근 헤드 전달이면 같은 주인이므로 누른다
     head.mem.delegations = []
-    head.mem.running.clear()  # 주인 전달 종료
+    head.mem.running.clear()
+    head.mem.set_state("delivery", "done")
+    assert keypad(preview, head, frame_id) == {"pressed": 6}
+    # 같은 주제에 새 헤드 전달이 시작되면 지난 화면
+    head.mem.turn(delivery="d_new")
     with pytest.raises(PreviewStale):
         keypad(preview, head, frame_id)
+    with pytest.raises(PreviewStale):
+        click(preview, head, frame_id)
     assert presses[0].await_count == 1
-    presses[1].assert_not_awaited()
+    assert presses[1].await_count == 1
 
 
 def test_target_gone_is_stale(head, shots, presses):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     presses[0].return_value = False
@@ -288,7 +363,7 @@ def test_target_gone_is_stale(head, shots, presses):
 
 
 def test_empty_read_forgets_last_frame(head, shots, presses):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     shots.return_value = None
@@ -299,7 +374,7 @@ def test_empty_read_forgets_last_frame(head, shots, presses):
 
 
 def test_keypad_success_and_not_found(head, shots, presses):
-    head.mem.running.add(("topic", "delivery", "chief"))
+    head.mem.turn()
     preview = BrowserPreview()
     frame_id = read(preview, head)["frame_id"]
     assert keypad(preview, head, frame_id, "123456") == {"pressed": 6}
@@ -307,6 +382,58 @@ def test_keypad_success_and_not_found(head, shots, presses):
     presses[1].return_value = browser_cdp.KEYPAD_NOT_FOUND
     with pytest.raises(KeypadNotFound):
         keypad(preview, head, frame_id, "123456")
+
+
+# -- 74차: 실제 DB에서 가장 최근 헤드 전달 판정 ------------------------------------------------------------------------
+def test_memory_store_preview_latest_head(tmp_path):
+    from harness import TestClock
+    from hejo_app.head.memory_store import MemoryStore
+    from hejo_app.store import Store
+
+    store = Store(tmp_path / "hejo_app" / "hejo.db", TestClock())
+    try:
+        mem = MemoryStore(store)
+        t0 = "2026-01-01T00:00:00Z"
+        store.run("INSERT INTO projects(id, name, created_at, updated_at) VALUES ('p', '프로젝트', ?, ?)", (t0, t0))
+        for no, tid in enumerate(("t1", "t2"), 1):
+            store.run("INSERT INTO topics(id, project_id, flight_no, title, created_at, updated_at) VALUES (?, 'p', ?, '주제', ?, ?)",
+                      (tid, no, t0, t0))
+        n = 0
+
+        def delivery(topic, profile, state, steer_of=None):
+            nonlocal n
+            n += 1
+            mid, sid, did = f"m{n}", f"ts_{topic}_{profile}", f"d{n}"
+            store.run("INSERT INTO messages(id, topic_id, seq, author_kind, text, state, created_at) "
+                      "VALUES (?, ?, ?, 'user', '본문', 'completed', ?)", (mid, topic, n, t0))
+            store.run("INSERT OR IGNORE INTO topic_sessions(id, topic_id, profile, created_at) VALUES (?, ?, ?, ?)",
+                      (sid, topic, profile, t0))
+            store.run("INSERT INTO deliveries(id, message_id, topic_id, project_id, recipient_profile, topic_session, state, "
+                      "created_at, steer_of) VALUES (?, ?, ?, 'p', ?, ?, ?, ?, ?)", (did, mid, topic, profile, sid, state, t0, steer_of))
+            return did
+
+        def state(did, value):
+            store.run("UPDATE deliveries SET state = ? WHERE id = ?", (value, did))
+
+        assert not mem.preview_latest_head("t1", "nope", "chief")
+        first = delivery("t1", "chief", "failed")
+        assert mem.preview_latest_head("t1", first, "chief")  # 끝난(실패한) 전달도 가장 최근이면 준다
+        assert not mem.preview_latest_head("t2", first, "chief")
+        assert not mem.preview_latest_head("t1", first, "atlas")
+        queued = delivery("t1", "chief", "queued")
+        assert not mem.preview_latest_head("t1", queued, "chief")
+        assert mem.preview_latest_head("t1", first, "chief")  # 대기 중인 전달은 후보가 아니다
+        delivery("t1", "atlas", "running")  # 다른 프로필의 전달
+        delivery("t2", "chief", "running")  # 다른 주제의 헤드 전달
+        steer = delivery("t1", "chief", "running", steer_of=first)  # 끼어들기는 후보가 아니다
+        assert mem.preview_latest_head("t1", first, "chief")
+        assert not mem.preview_latest_head("t1", steer, "chief")
+        state(queued, "running")
+        assert mem.preview_latest_head("t1", queued, "chief") and not mem.preview_latest_head("t1", first, "chief")
+        state(queued, "done")
+        assert mem.preview_latest_head("t1", queued, "chief")
+    finally:
+        store.close()
 
 
 # -- 공개 경로: 본문 검사와 오류 모양 ------------------------------------------------------------------------------------

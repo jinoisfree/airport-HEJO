@@ -1,8 +1,10 @@
-"""헤드 브라우저 미리보기: 헤드 전달이나 그 전달의 위임을 받은 직원 전달이 수행 중일 때 그 프로필의 화면을 요청마다 읽는다.
+"""헤드 브라우저 미리보기: 그 주제의 가장 최근 헤드 전달이면(상태 무관, `queued` 제외) 헤드의, 그 전달의 위임을 받은
+직원 전달이 수행 중이면(우선) 그 직원의 화면을 요청마다 읽는다.
 
 화면은 그 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소에서 읽고(`browser_cdp`), 메모리에서만 다룬다.
 (주제, 전달)마다 마지막으로 내준 화면 한 장의 `frame_id`와 그 화면을 찍은 대상 페이지를 메모리에 두고, 그 화면을 누르는 요청(73차
-화면 직접 누르기·숫자 키패드)은 그 화면이 30초 안의 마지막 화면이고 주인 전달이 수행 중이며 대상 페이지가 남아 있을 때만 받는다.
+화면 직접 누르기·숫자 키패드)은 그 화면이 30초 안의 마지막 화면이고 같은 주인이 여전히 화면 주인이며 대상 페이지가 남아 있을
+때만 받는다.
 좌표·숫자는 DB·디스크·로그에 쓰지 않는다.
 """
 
@@ -52,7 +54,8 @@ class BrowserPreview:
 
     @staticmethod
     def _owner(head, topic_id: str, delivery_id: str) -> tuple[str, str, str] | None:
-        """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 헤드 전달."""
+        """화면의 주인 `(프로필, 주제, 전달)`. 위임받은 직원 전달이 수행 중이면 가장 최근 위임의 것을, 아니면 그 전달이
+        주제의 가장 최근 헤드 전달(`queued` 제외)일 때 헤드."""
         profile = head.scope.head()
         if not profile:
             return None
@@ -62,7 +65,8 @@ class BrowserPreview:
         for d in reversed(delegations):
             if head.mem.preview_running(d.target_topic_id, d.target_delivery_id, d.target_profile):
                 return d.target_profile, d.target_topic_id, d.target_delivery_id
-        if head.mem.preview_running(topic_id, delivery_id, profile):
+        # 헤드 화면은 그 주제의 가장 최근 헤드 전달이면 상태와 관계없이 준다(74차: 답을 기다리는 동안에도 누른다).
+        if head.mem.preview_latest_head(topic_id, delivery_id, profile):
             return profile, topic_id, delivery_id
         return None
 

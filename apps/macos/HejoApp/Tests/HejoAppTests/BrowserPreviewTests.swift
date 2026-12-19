@@ -199,6 +199,76 @@ struct BrowserPreviewTests {
         #expect(preview.digits.isEmpty)
     }
 
+    // MARK: 74차 끄기 전까지 유지
+
+    private func reply(_ seq: Int, profile: String, delivery: String?, state: MessageState = .completed, topic: String = "top_1") -> Message {
+        Message(id: "msg_\(seq)", topicID: topic, seq: seq, authorKind: .agent, authorProfile: profile,
+                deliveryID: delivery, text: "답", state: state, createdAt: "2026-12-20T00:00:00Z")
+    }
+
+    private func userMessage(_ seq: Int) -> Message {
+        Message(id: "msg_\(seq)", topicID: "top_1", seq: seq, authorKind: .user, text: "질문",
+                state: .completed, createdAt: "2026-12-20T00:00:00Z")
+    }
+
+    @Test("완료·실패·중단된 답이어도 가장 최근 헤드 답이면 미리보기를 둔다")
+    func latestHeadReplyShowsRegardlessOfState() {
+        let dismissals = BrowserPreviewDismissals()
+        for state in [MessageState.completed, .failed, .cancelled, .streaming] {
+            let head = reply(2, profile: "head", delivery: "dlv_2", state: state)
+            let items = [userMessage(1), head, reply(3, profile: "atlas", delivery: "dlv_3")]
+            #expect(BrowserPreview.latestHeadDeliveryID(in: items, headProfile: "head") == "dlv_2")
+            #expect(BrowserPreview.showsPreview(for: head, in: items, headProfile: "head", dismissals: dismissals))
+            // 헤드가 아닌 직원 답, 헤드를 모를 때는 두지 않는다.
+            #expect(!BrowserPreview.showsPreview(for: items[2], in: items, headProfile: "head", dismissals: dismissals))
+            #expect(!BrowserPreview.showsPreview(for: head, in: items, headProfile: nil, dismissals: dismissals))
+        }
+    }
+
+    @Test("더 새 헤드 답이 생기면 옛 답 아래에는 두지 않는다")
+    func newerHeadReplyMovesPreview() {
+        let dismissals = BrowserPreviewDismissals()
+        let old = reply(2, profile: "head", delivery: "dlv_2")
+        let newer = reply(4, profile: "head", delivery: "dlv_4", state: .streaming)
+        let items = [userMessage(1), old, userMessage(3), newer]
+        #expect(!BrowserPreview.showsPreview(for: old, in: items, headProfile: "head", dismissals: dismissals))
+        #expect(BrowserPreview.showsPreview(for: newer, in: items, headProfile: "head", dismissals: dismissals))
+        // 전달 id가 없는 헤드 메시지는 최근 전달로 세지 않는다.
+        let orphan = reply(5, profile: "head", delivery: nil)
+        #expect(BrowserPreview.latestHeadDeliveryID(in: items + [orphan], headProfile: "head") == "dlv_4")
+    }
+
+    @Test("닫으면 그 전달에서는 숨고, 새 헤드 전달에서 다시 보인다(주제별)")
+    func closeHidesUntilNewHeadDelivery() {
+        let dismissals = BrowserPreviewDismissals()
+        let first = reply(2, profile: "head", delivery: "dlv_2")
+        var items = [userMessage(1), first]
+        dismissals.dismiss(topicID: "top_1", deliveryID: "dlv_2")
+        #expect(!BrowserPreview.showsPreview(for: first, in: items, headProfile: "head", dismissals: dismissals))
+        // 다른 주제의 같은 모양 답에는 영향이 없다.
+        let other = reply(2, profile: "head", delivery: "dlv_9", topic: "top_2")
+        #expect(BrowserPreview.showsPreview(for: other, in: [other], headProfile: "head", dismissals: dismissals))
+
+        let second = reply(4, profile: "head", delivery: "dlv_4", state: .streaming)
+        items += [userMessage(3), second]
+        #expect(BrowserPreview.showsPreview(for: second, in: items, headProfile: "head", dismissals: dismissals))
+        #expect(!BrowserPreview.showsPreview(for: first, in: items, headProfile: "head", dismissals: dismissals))
+    }
+
+    @Test("한 번 화면을 받은 뒤에는 화면이 사라져도 상자를 남길 표시가 유지된다")
+    func boxStaysAfterFirstFrame() async throws {
+        let preview = BrowserPreview()
+        await preview.refresh { nil }
+        #expect(!preview.hasShownFrame)
+        await preview.refresh { try jpeg() }
+        #expect(preview.hasShownFrame)
+        await preview.refresh { nil }
+        #expect(preview.frame == nil && preview.hasShownFrame)
+        // 직접 누르기·숫자 입력은 화면이 다시 오면 그대로 쓸 수 있다.
+        await preview.refreshFrame { try interactiveFrame() }
+        #expect(preview.actionsEnabled)
+    }
+
     @Test func reopeningRejectsFrameRequestedBeforeCollapse() async throws {
         let preview = BrowserPreview()
         let image = try jpeg()
