@@ -35,6 +35,7 @@
         "label": "개인 카드",
         "screenDigest": "none",
         "screen": null,
+        "capturedAt": 1899996400,
         "nonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "expires": 1900000000
       }
