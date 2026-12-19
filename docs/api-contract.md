@@ -124,7 +124,7 @@
 - **중단:** `session.interrupt {session_id, execution_generation}`. `message.complete.status`는 `interrupted`가 된다.
 - **끼워 넣기:** `session.steer {session_id, execution_generation, text}` → `{status: "queued"|"redirected"|"rejected", delivered?}`. 진행 중인 턴이 없으면 `stale_generation`.
 - **첨부:** 이미지는 `image.attach_bytes {session_id, content_base64, filename}` → `{path, mime, …}`을 받아 다음 `prompt.submit`의 `attachments: [{path, mime}]`에 싣는다(이미지 형식만, 10개까지). 파일은 `file.attach {session_id, name, data_url}` → `{ref_text: "@file:…"}`이고 `ref_text`를 글 앞에 붙인다.
-- **재연결:** 끊기면 새 티켓으로 다시 붙어 세션마다 `session.events.since {session_id, last_sequence, replay_epoch}`(놓친 이벤트, `snapshot_required`면 비어 있음) 뒤 `session.resume`을 보낸다. 같은 `seq`의 이벤트는 한 번만 쓴다.
+- **재연결:** 끊기면 새 티켓으로 다시 붙어 세션마다 `session.events.since {session_id, last_sequence, replay_epoch}`(놓친 이벤트, `snapshot_required`면 비어 있음) 뒤 `session.resume`을 보낸다. 요청의 `last_sequence`는 클라이언트가 마지막으로 받은 순번이다. 응답의 `last_sequence`와 `latest_seq`는 모두 서버의 최신 순번이다. 같은 `seq`의 이벤트는 한 번만 쓴다.
 
 ### 1.6 HEJO 설정값과 Hermes의 대응 (소스·실행)
 

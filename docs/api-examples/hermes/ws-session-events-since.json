@@ -50,7 +50,7 @@
         }
       ],
       "latest_seq": 9,
-      "last_sequence": 3,
+      "last_sequence": 9,
       "epoch": "rep_example_1",
       "replay_epoch": "rep_example_1",
       "truncated": false,
