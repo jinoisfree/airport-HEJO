@@ -15,7 +15,7 @@
   "response": {
     "error": {
       "code": "secure_input_stale",
-      "message": "페이지가 바뀌어 입력하지 않았습니다. 헤드가 다시 요청하면 입력하세요.",
+      "message": "입력 대상이 바뀌어 보내지 않았습니다.",
       "details": {}
     }
   }

@@ -502,7 +502,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad` | POST | 미리보기 페이지의 숫자 키패드 누르기 `{frame_id, digits}` → `{pressed}` | `plugin/browser-preview-keypad.json` | `plugin/browser-preview-keypad-not-found.json` |
 | `/topics/{topic_id}/secure-inputs` | GET | 헤드 주제의 보안 입력 요청 목록 → `{items}` | `plugin/secure-inputs-list.json` | `plugin/secure-inputs-list-invalid.json` |
-| `/secure-inputs/{secure_input_id}` | POST | 보안 입력 값 넣기 `{value}` → `{state: "entered"}` | `plugin/secure-input-submit.json` | `plugin/secure-input-stale.json`, `plugin/secure-input-not-found.json` |
+| `/secure-inputs/{secure_input_id}` | POST | 보안 입력 값 넣기 `{value}` → `{state: "entered"}` | `plugin/secure-input-submit.json` | `plugin/secure-input-stale.json`, `plugin/secure-input-rejected.json`, `plugin/secure-input-unconfirmed.json`, `plugin/secure-input-not-found.json` |
 | `/secure-inputs/{secure_input_id}/cancel` | POST | 보안 입력 취소 → `{state: "cancelled"}` | `plugin/secure-input-cancel.json` | `plugin/secure-input-cancel-not-found.json` |
 | `/device` | POST | 기기 작업 교환 | `plugin/device-poll.json` | `plugin/device-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
@@ -650,13 +650,25 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 
 **미리보기 숫자 키패드 입력(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad`, 본문 `{"frame_id": str, "digits": str}`(`^[0-9]{1,12}$`) → `200 {"pressed": int}`(누른 수, `Cache-Control: no-store`). `frame_id`·30초·주인 수행 중·같은 대상 페이지 조건과 `409 preview_stale`, `400 invalid_request`는 화면 직접 누르기와 같다. 서버는 그 대상 페이지(하위 프레임 포함, 같은 출처가 아니어도 CDP로 읽는다)에서 보이는 글자가 정확히 숫자 한 자리인 보이는 누를 수 있는 요소를 숫자마다 찾는다. 입력에 쓰이는 모든 숫자가 각각 정확히 하나일 때만 차례로 그 요소의 가운데를 마우스로 누른다(`Input.dispatchMouseEvent`). 하나라도 없거나 둘 이상이면 아무것도 누르지 않고 `409 keypad_not_found`다(숫자가 그림인 키패드 등. 그때는 화면 직접 누르기를 쓴다). 숫자는 이 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·헤드 모델에 싣지 않는다. 결제 비밀번호를 채팅 메시지로 보내지 않는 것이 이 경로의 목적이다.
 
-**보안 입력 카드(75차, 사용자 결정 2026-12-20)** OTP·인증번호·결제 비밀번호처럼 브라우저에 직접 들어가야 하는 값을 일반 채팅이 아니라 AI가 보지 못하는 카드로 받는다. 사용자가 AI가 조작 중인 웹에 직접 들어가 입력하는 일을 없애는 것이 목적이다.
+**보안 입력 카드(사용자 결정 2026-12-20)** OTP·인증번호·결제 비밀번호는 사용자가 HEJO의 보호된 입력 칸에 한 번 입력한다. 카드는 작업 중인 문서에만 값을 넣는다. 입력 확인과 사이트의 인증·주문·결제 완료는 별개다.
 - **공유 게이트웨이 중계(77차)** 도구를 실행하는 게이트웨이와 카드를 보관하는 웹 UI가 달라도 요청은 웹 UI의 기존 메모리에서만 관리한다. 웹 UI는 현재 헤드의 실행 중인 전달 하나와 제출 접수·세션·실행 세대가 일치하는 실시간 `tool.start`의 도구 이름·호출 번호·인자를 검증한다. 등록 프로필·호출 프로필·홈과 세션을 확인한 도구의 로컬 요청을 그 이벤트와 한 번만 연결한다. 사용자 전용 Unix 소켓에서 상대 사용자와 새 연결을 확인하고, 세션·프로필·인자가 일치하지 않거나 중복·재생·불명확한 호출이면 거절한다. 단독 이벤트나 로컬 요청만으로 카드를 생성하지 않는다. 헤드 변경, 전달 종료, 연결 단절로 권한이 사라지면 남은 대기를 닫고 새 입력을 막는다. 입력값은 앱에서 웹 UI로 보내 기존 브라우저 입력 경로에서만 사용한다. 중계는 입력값·쿠키·화면을 받지 않고 도구에 아래 상태와 허용된 길이만 돌려준다. 실패하거나 응답이 끊긴 경우 재전송하지 않는다.
-- 도구 `hejo_secure_input`(툴셋 `hejo_secure_input`, 플러그인이 register_tool로 등록): 지정된 헤드 프로필의 세션에서만 작용하고 그 밖에서는 `{"status":"failed"}`다. 인자 `mode`(`"text"` 입력 칸에 글자 넣기 · `"keypad"` 화면 숫자 키패드 누르기), `label`(사용자에게 보일 설명, 1~80자). 호출 시 서버는 헤드 브라우저(브라우저 미리보기와 같은 CDP 경로, AI가 붙은 탭 우선)의 대상 탭과 최상위 페이지 출처를 기억한다. `text`면 다른 출처의 하위 프레임을 포함해 그 순간 초점이 있는 글자 입력 요소(input·textarea·contenteditable), 입력 문서까지의 프레임 경로와 각 문서·출처도 기억한다. 초점 입력 요소가 없거나 브라우저를 읽지 못하면 카드를 만들지 않고 바로 `failed`다. 요청을 만들면 사용자의 입력·취소·만료(300초)까지 기다렸다가 `{"status": "entered" | "cancelled" | "expired" | "failed", "length"?: int}`만 돌려준다. 값은 돌려주지 않는다. 같은 헤드 세션의 대기 요청은 한 번에 하나다(새 요청이 옛 요청을 `cancelled`로 닫는다).
+- 도구 `hejo_secure_input`은 지정된 헤드 프로필의 세션에서만 작용하고 그 밖에서는 `{"status":"failed"}`다. 인자는 `mode`(`text` 글자 입력, `keypad` 화면 숫자 버튼)와 `label`(값이 없는 설명, 1~80자)뿐이다. 작업 탭을 도구 인자로 지정할 수 없다.
+- **작업 탭 확인.** 헤드가 입력 칸에 커서를 두거나 숫자판을 연 뒤, 같은 브라우저 세션의 `browser_exec`에서 아래 두 줄만 실행한다. 웹 UI가 직전 단독 도구의 실시간 시작과 완료를 같은 전달·프로필·세션·접수·실행 세대·호출 번호와 같은 인자로 대조한다. 오류가 없는 성공 결과에서 정수 종료값 0과 출력 한 줄 `HEJO_TAB <frameId> <loaderId>` 전체를 확인한다. 코드나 출력이 다르거나 잘렸을 때, 다른 도구의 개입·중복·재생·연결 변경·순서 불명 시 근거를 쓰지 않는다. 근거는 다음 보안 입력 한 건에만 사용하고 폐기한다.
+
+  ```python
+  f = cdp("Page.getFrameTree")["frameTree"]["frame"]
+  print("HEJO_TAB", f["id"], f["loaderId"])
+  ```
+
+- 서버는 설정된 CDP 주소에서 위 최상위 프레임과 문서가 일치하는 유일한 탭의 대상과 최상위 출처를 기억한다. 첫 연결 탭·화면 순서·출처만으로 대상을 대체하지 않는다. `text`는 교차 출처 하위 프레임을 포함해 초점이 있는 편집 요소(input·textarea·contenteditable), 프레임 경로와 각 문서·출처를 기억한다. 근거가 없거나 대상을 확인할 수 없으면 카드 없이 `failed`다. 같은 헤드 세션에 대기 요청은 하나다. 새 요청은 이전 대기를 `cancelled`로 닫되 이미 처리 중인 요청이 있으면 새 요청을 받지 않는다.
+- 도구는 사용자의 입력·취소·만료(300초)까지 기다린다. 결과는 `{"status": "entered" | "cancelled" | "expired" | "failed" | "unconfirmed", "length"?: int}`다. `entered`에만 확인한 문자 수 또는 버튼 수를 담는다. 전송했을 수 있지만 결과를 모르면 `unconfirmed`로 끝낸다. 같은 전달에서 결과 불명 이후 새 카드를 발급하지 않는다.
 - `GET /topics/{topic_id}/secure-inputs` → `200 {items: [{id, mode, label, origin, expires}]}`(`Cache-Control: no-store`). `origin`은 `text`일 때 실제 입력 요소가 속한 문서의 출처이고 `keypad`일 때 최상위 페이지 출처다. `expires`는 Unix 초다. 헤드 주제(그 요청을 만든 헤드 전달의 주제)에서만 대기 중인 항목이 나오고 그 밖은 빈 목록이다. 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 앱은 헤드 주제를 보는 동안 이 목록을 읽어 카드로 보인다.
-- `POST /secure-inputs/{secure_input_id}` 본문 `{"value": str}`(`text`는 제어 문자 없는 1~64자, `keypad`는 `^[0-9]{1,12}$`) → `200 {"state": "entered"}`. 서버는 같은 탭이 남아 있고 최상위 페이지 출처가 같으며 `text`면 프레임 경로와 각 문서·출처가 그대로이고 기억한 입력 요소의 초점과 편집 가능 여부를 확인한 경우에만 그 요소에 다시 초점을 주고 전체 초점 경로를 재확인한 뒤 `Input.insertText`로 넣는다. `keypad`는 숫자 키패드 입력과 같은 방식으로 누른다. 조건이 맞지 않으면 아무것도 넣지 않고 `409 secure_input_stale`, 숫자 버튼을 찾지 못하면 `409 keypad_not_found`, 없는·끝난 요청은 `404 secure_input_not_found`, 형식 오류는 `400 invalid_request`다. 성공·실패 모두 요청을 닫고 도구에 상태를 돌려준다(stale·keypad_not_found는 `failed`).
+- `POST /secure-inputs/{secure_input_id}` 본문 `{"value": str}`에서 `text`는 제어 문자 없는 1~64개 유니코드 스칼라, `keypad`는 `^[0-9]{1,12}$`다. 형식 오류는 선점 전 `400 invalid_request`다. 서버가 요청을 한 번 선점하며 처리 중·종료·없는 요청은 `404 secure_input_not_found`다. 전송 직전까지 권한·동일 탭·최상위 문서와 출처를 확인한다. 선점 후에는 성공·실패에 관계없이 닫는다.
+- `text`는 프레임 경로, 각 문서와 출처, 초점과 편집 가능 여부를 재확인한다. 선택 범위와 글자 제한을 고려해 잘릴 것이 확실하면 전송하지 않는다. 같은 요소에 `Input.insertText`를 한 번 보내고 브라우저 안에서 실제 입력 이벤트와 전체 반영을 확인한다. `keypad`는 누르기 전 필요한 각 숫자 버튼을 하나씩만 찾을 수 있어야 하며 문서와 버튼을 확인하면서 순서대로 한 번씩 누른다. 두 방식 모두 명령 수신만으로 성공 처리하지 않는다.
+- 입력 또는 모든 누름을 확인하면 `200 {"state":"entered"}`다. 전송 전에 중지한 경우 대상 변경은 `409 secure_input_stale`, 입력 제한은 `409 secure_input_rejected`, 숫자 버튼을 확정할 수 없으면 `409 keypad_not_found`이며 도구는 `failed`다. 전송을 시작한 뒤 차단·잘림·일부 누름·문서 변경·응답 유실 등으로 전체 결과를 확인하지 못하면 `409 secure_input_unconfirmed`이며 도구는 `unconfirmed`다. 처리 중 기다림이 끝나거나 중계가 실제 요청을 보냈을 수 있는 시점 이후 결과를 확인하지 못해도 도구는 `unconfirmed`다.
+- 앱은 제출 시 입력값을 지우고 제출한 카드를 닫는다. 중복 전송과 늦은 목록으로 같은 카드를 되살리지 않는다. 입력 확인·전송 전 미입력·결과 불명을 구분한다. 제출 뒤 404나 응답 유실·해석 불가로 이전 전송 결과를 알 수 없으면 결과 불명으로 안내한다. 자동 재전송이나 재입력 유도는 하지 않는다. 사용자의 취소 처리는 제출과 구별한다.
 - `POST /secure-inputs/{secure_input_id}/cancel` → `200 {"state": "cancelled"}`. 없는·끝난 요청은 `404 secure_input_not_found`.
-- 값은 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·SSE·헤드 모델·대화 기록에 싣지 않는다. 요청 목록도 메모리에만 있고 서버를 다시 시작하면 사라진다(도구는 `failed`).
+- 값은 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·SSE·헤드 모델·대화 기록에 싣지 않는다. 요청 목록과 작업 탭 근거도 메모리에만 있고 서버를 재시작하면 사라진다. 서버 재시작만으로 전송한 값의 미입력을 단정하지 않는다.
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -1164,7 +1176,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 2. **목차**(첫 줄 `[HEJO 기억 목차]`, `HEAD_INDEX_MARKER`). 세션마다 처음 한 번은 전체를, 그 뒤로는 마지막으로 붙인 때 뒤에 바뀐 줄만(변경분, 바뀐 것이 없으면 붙이지 않는다) 붙인다. 목차는 관리 범위 안의 프로젝트 요약 줄과 주제 줄(보관 항목 제외)이다. `HEAD_INDEX_MAX_CHARS`를 넘으면 프로젝트 요약 줄과 최근 활동 순의 주제 줄부터 넣고 나머지는 도구 `index`로 보라고 적는다.
 3. **관련 기억**(첫 줄 `[HEJO 기억]`, `HEAD_RECALL_MARKER`). 이번 사용자 글로 6절 헤드 기억 검색을 해서 관련 항목 최대 `HEAD_RECALL_MAX_ITEMS`건, 블록 `HEAD_RECALL_MAX_CHARS`자까지 붙인다. 같은 세션에서 `HEAD_RECALL_REPEAT_TURNS` 턴 안에 붙인 항목은 다시 붙이지 않는다.
 4. **헤드 브리핑**(첫 줄 `[HEJO 헤드 브리핑]`, `HEAD_BRIEF_MARKER`). 헤드가 `connect`로 만든 글의 전달에만, 대상 직원의 `context_block`에 붙는다(최대 `HEAD_BRIEF_MAX_CHARS`자). 내용은 (V7.7, 대신 쓴 글일 때만 맨 앞에) "헤드가 사용자 요청을 대신 전달한 글"이라는 줄과 사용자 원문 인용(비밀 값 가림, `HEAD_ORIGIN_QUOTE_MAX_CHARS`자까지. 이 두 줄은 `HEAD_BRIEF_MAX_CHARS` 자르기에서 빠지지 않는다), 그리고 헤드가 고른 기억 항목(금융 표시 항목은 대상이 내장 금융 공간의 금융 총괄일 때만)과 헤드의 메모다. 브리핑은 그 글에 묶여 저장되며(10절 `messages.head_brief`) 전달 재시도는 같은 HEJO 부분을 다시 붙인다. 클로드 부분은 선택한 ID로 최초 전달과 재시도마다 최신 파일을 확인해 `[클로드 기억] description`과 가린 본문을 참고 자료로 덧붙인다. 수정된 내용은 달라질 수 있고 해제·삭제·읽기 실패 때는 해당 부분만 뺀다. 합계는 기존 한도를 지킨다. 헤드가 쓴 메모 문장의 금융 내용은 기계로 걸러지지 않는다(안내문 규칙, 한계).
-5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [공통 작업 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [브라우저 안내] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [공통 작업 안내] + [헤드 브리핑] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 브라우저 안내는 헤드가 사용자 글에 답하는 턴에만 붙인다. OTP·인증번호·결제 비밀번호를 채팅으로 받지 않고 입력 칸에 커서를 둔 뒤 `hejo_secure_input`의 `text`로, 화면 숫자판에는 `keypad`로 요청한다. `entered`일 때만 다음 단계로 진행하고 그 밖에는 중지하며 자동 재요청하거나 값을 다시 읽지 않는다. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
+5. **자리.** 헤드의 전달: `context_block` = [서식 안내] + [공통 작업 안내] + [헤드 안내] + [목차] + [관련 기억] + [저장소 줄] + [브라우저 안내] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 연결된 글의 전달: [서식 안내] + [공통 작업 안내] + [헤드 브리핑] + [자연어 처리 안내] + [제목 안내] + [금융 역할 안내] + [금융 화면 맥락] + [9.3절의 맥락 블록]. 브라우저 안내는 헤드가 사용자 글에 답하는 턴에만 붙인다. OTP·인증번호·결제 비밀번호는 채팅으로 받지 않는다. 입력 칸에 커서를 두거나 숫자판을 열고 6절의 작업 탭 확인 직후 `hejo_secure_input`의 `text` 또는 `keypad`를 요청한다. `entered`일 때만 다음 단계로 진행한다. 나머지는 중지하며 특히 `unconfirmed`를 미입력으로 보고하지 않는다. 입력값을 다시 읽거나 자동으로 다시 요청하지 않는다. 비밀이 보이지 않는 로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인해야만 성공을 보고한다. 사이트 결과가 불분명하면 중지하고 로그인·주문·결제를 반복하지 않는다. 있는 것만 이 순서로 빈 줄 하나(`\n\n`)로 잇는다. 서식 안내가 맨 앞이라는 9.4절 규칙과 제목·금융 안내·맥락 블록 사이의 순서(9.5·9.6절)는 그대로다. `CONTEXT_ATTACH_MAX_CHARS`는 9.3절 맥락 블록 본문에만 적용되고 헤드 블록은 위 각자의 한도를 따른다.
 6. **표시와 지우는 때.** 헤드 안내·목차 전체를 붙인 시각, 기억별 마지막으로 붙인 턴, 세션의 헤드 턴 번호를 그 (주제, 직원) 세션 행에 둔다(10절 `topic_sessions.head_*`). 표시는 9.4절처럼 러너가 턴 시작(`started`)을 알린 뒤 쓴다(그 전에 실패하면 다음 전달에 다시 붙는다). 새 Hermes 세션과 압축 성공(`compressed: true`)에는 금융 안내 표시와 같은 자리에서 지워져 다음 전달에 헤드 안내와 목차 전체가 다시 붙는다. Hermes가 턴 도중 스스로 압축한 것은 알 수 없으므로 지우지 않는다(한계). (V7.7) 헤드 안내문에는 판 번호(`HEAD_GUIDE_GEN`)가 있다. 플러그인은 시작할 때 `meta`의 `head_guide_gen`과 비교해, 다르면 모든 세션의 이 표시를 지우고 판 번호를 적는다(한 트랜잭션). 그래서 안내문이 바뀐 플러그인으로 올리면 이미 대화 중인 헤드 세션도 다음 전달에 새 헤드 안내와 목차 전체를 받는다. 값이 적힌 적 없는 DB(이 판 전)는 다른 것으로 본다.
 7. **저장소 줄 (V7.7)**(첫머리 `[HEJO 헤드 저장소]`, `HEAD_FILES_MARKER`). 헤드의 전달 가운데, 그 전달의 사용자 글에서 저장소에 들어간 첨부나 한도 때문에 못 들어간 첨부가 있을 때만 붙는다(6절 **헤드 저장소**). 파일마다 `file_id`·이름·크기를 적고 디스크 경로는 적지 않는다. 보고 전달에는 붙지 않는다.
 8. **보고 턴 (V7.7).** 보고 전달(6절 **위임과 자동 보고**)의 턴 글은 `context_block`이 아니라 글 본문 자체가 보고 글이다(첫 줄 `[HEJO 위임 결과]`, `HEAD_RELAY_MARKER`). `context_block`은 헤드의 다른 전달과 같은 규칙으로 붙고, 관련 기억 검색은 보고 글이 아니라 원래 사용자 글로 한다.
@@ -1342,9 +1354,11 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
 | `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
 | `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
-| `secure_input_not_found` | 404 | 없거나 이미 끝난 보안 입력 요청 | 없음(목록 새로 읽기) |
-| `secure_input_stale` | 409 | 보안 입력 요청 뒤 탭·페이지 출처·입력 요소가 바뀜(아무것도 넣지 않음) | 충돌(AI가 다시 요청) |
-| `keypad_not_found` | 409 | 미리보기 페이지에서 입력할 숫자 버튼을 숫자마다 정확히 하나씩 찾지 못함(아무것도 누르지 않음) | 화면 직접 누르기로 입력 |
+| `secure_input_not_found` | 404 | 없거나 처리 중이거나 이미 끝난 보안 입력 요청 | 목록 갱신, 제출 결과를 모르면 결과 불명 |
+| `secure_input_stale` | 409 | 작업 탭·문서·입력 요소 등이 바뀌어 보내지 않음 | 미입력, 중지 |
+| `secure_input_rejected` | 409 | 입력 제한으로 보내지 않음 | 미입력, 중지 |
+| `secure_input_unconfirmed` | 409 | 일부 또는 전부 입력됐을 수 있으나 확인 불가 | 결과 불명, 재전송 금지 |
+| `keypad_not_found` | 409 | 필요한 숫자 버튼을 각 하나씩 확인하지 못해 아무것도 누르지 않음 | 보안 입력은 미입력으로 중지, 미리보기는 화면 직접 누르기 |
 | `preview_stale` | 409 | 미리보기 누르기의 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀜 | 충돌(미리보기 새로 읽기) |
 | `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
 | `invalid_workspace` | 400 | 작업 폴더 또는 기본 폴더 위치(`workspace_root`)가 홈 밖·없음·폴더 아님(`details.reason`: `outside_home`·`not_found`·`not_a_directory`) | 요청 오류(폴더 다시 고르기) |
@@ -1572,6 +1586,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/secure-inputs-list.json` | http | false | 보안 입력 요청 목록 |
 | `plugin/secure-input-submit.json` | http | false | 보안 입력 값 넣기 |
 | `plugin/secure-input-stale.json` | http | false | 바뀐 페이지라 넣지 않음(409) |
+| `plugin/secure-input-rejected.json` | http | false | 입력 제한으로 전송하지 않음(409) |
+| `plugin/secure-input-unconfirmed.json` | http | false | 전송 후 전체 입력을 확인할 수 없음(409) |
 | `plugin/secure-input-not-found.json` | http | false | 없는 보안 입력 요청(404) |
 | `plugin/secure-input-cancel.json` | http | false | 보안 입력 취소 |
 | `plugin/secure-inputs-list-invalid.json` | http | false | 보안 입력 목록 쿼리 거부 |
