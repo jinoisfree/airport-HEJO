@@ -72,10 +72,14 @@ final class FakeList: @unchecked Sendable {
         }
         waiters.forEach { $0.resume() }
 
-        let isGated = lock.withLock { gatedOrdinals.contains(ordinal) && !releasedBeforeArrival.contains(ordinal) }
-        if isGated {
+        if lock.withLock({ gatedOrdinals.contains(ordinal) }) {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                lock.withLock { gates[ordinal] = continuation }
+                let released = lock.withLock {
+                    if releasedBeforeArrival.contains(ordinal) { return true }
+                    gates[ordinal] = continuation
+                    return false
+                }
+                if released { continuation.resume() }
             }
         }
         switch lock.withLock({ behaviors[ordinal] }) {
@@ -170,6 +174,56 @@ struct PageLoaderTests {
         await first.value
         #expect(list.requests.count == 2)
         #expect(ids(await loader.state) == Array(1...20))
+    }
+
+    @Test("늦은 페이지는 요청 중 지운 항목을 복구하지 않고 새 요청은 서버 목록을 따른다", arguments: [false, true])
+    func removalDuringFetchSurvivesLateResponse(reload: Bool) async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = PageLoader<TestItem> { request in
+            var page = try await list.fetch(request)
+            page.counts = TopicCounts(all: 8, active: 8, done: 0)
+            return page
+        }
+        await loader.loadInitial()
+        list.gate(onRequest: 1)
+        let task = Task {
+            if reload { await loader.reload() } else { await loader.loadBelow() }
+        }
+        await list.waitForRequestCount(2)
+        let removed = await loader.remove(id: reload ? 2 : 6)
+        await loader.updateCounts { $0 = TopicCounts(all: 7, active: 7, done: 0) }
+        list.release(request: 1)
+        await task.value
+        #expect(removed == reload)
+        #expect(await loader.state.counts?.all == 7)
+        #expect(ids(await loader.state) == (reload ? [1, 3, 4] : [1, 2, 3, 4, 5, 7, 8]))
+
+        await loader.reload()
+        await loader.loadBelow()
+        #expect(ids(await loader.state) == Array(1...8))
+        #expect(await loader.state.counts?.all == 8)
+    }
+
+    @Test("첫 페이지를 기다리며 삭제한 항목은 개수에서도 한 번만 뺀다")
+    func removeBeforeInitialPage() async {
+        let list = FakeList(count: 8, pageSize: 4)
+        let loader = PageLoader<TestItem> { request in
+            var page = try await list.fetch(request)
+            page.items.append(TestItem(id: 2))
+            page.counts = TopicCounts(all: 8, active: 8, done: 0)
+            return page
+        }
+        list.gate(onRequest: 0)
+        let task = Task { await loader.loadInitial() }
+        await list.waitForRequestCount(1)
+        await loader.remove(id: 2) { counts, _ in
+            counts.all -= 1
+            counts.active -= 1
+        }
+        list.release(request: 0)
+        await task.value
+        #expect(ids(await loader.state) == [1, 3, 4])
+        #expect(await loader.state.counts?.all == 7)
     }
 
     @Test("이미 받은 커서는 다시 요청하지 않는다(끝까지 가면 더 요청하지 않는다)")

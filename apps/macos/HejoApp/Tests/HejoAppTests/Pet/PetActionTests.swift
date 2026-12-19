@@ -278,6 +278,8 @@ private func temporarySettings() -> (PetSettings, UserDefaults, () -> Void) {
         #expect(await runner.perform(runner.replyAction(topicID: "topic_example_bubble", text: "다시", to: ["atlas"])) == false)
         let failed = server.posts.compactMap { $0.json?["client_message_id"] as? String }
         #expect(failed == ["cmid_example_1", "cmid_example_1"])
+        #expect(await runner.perform(runner.replyAction(topicID: "topic_example_bubble", text: "다시", to: ["beta"])) == false)
+        #expect(server.posts.last?.json?["client_message_id"] as? String == "cmid_example_2")
         // 서버가 살아나면 같은 키로 성공하고, 그 뒤 새 글은 새 키를 쓴다.
         server.clearOverrides()
         let again = PetActionRunner(actions: TerminalModelPetActions(model: model, plugin: { petPluginClient(server) }),

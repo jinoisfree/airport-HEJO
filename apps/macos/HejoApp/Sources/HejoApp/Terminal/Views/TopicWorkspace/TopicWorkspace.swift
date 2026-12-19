@@ -7,13 +7,16 @@ struct TopicWorkspace<Content: View, Chat: View>: View {
     @Binding var chatWidth: Double
     @ViewBuilder var content: () -> Content
     @ViewBuilder var chat: () -> Chat
+    private var showsContent: Bool { Content.self != EmptyView.self }
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = TopicLayout(width: proxy.size.width, topics: topicWidth, chat: chatWidth)
+            let layout = TopicLayout(width: proxy.size.width, topics: topicWidth, chat: chatWidth, showsContent: showsContent)
             HStack(spacing: 0) {
-                content().frame(width: layout.content).clipped()
-                grip(layout, chatEdge: false)
+                if showsContent {
+                    content().frame(width: layout.content).clipped()
+                    grip(layout, chatEdge: false)
+                }
                 TopicPanel(title: title, selection: selection, width: layout.topics)
                     .frame(width: layout.topics)
                 grip(layout, chatEdge: true)
@@ -39,13 +42,13 @@ struct TopicWorkspace<Content: View, Chat: View>: View {
                 .allowsHitTesting(false)
             }
         }
-        .frame(minWidth: TopicLayout.minimumWidth)
+        .frame(minWidth: showsContent ? TopicLayout.minimumWidth : TopicLayout.twoColumnMinimum)
     }
 
     private func grip(_ layout: TopicLayout, chatEdge: Bool) -> some View {
         TopicGrip(layout: layout, chatEdge: chatEdge) { widths in
             topicWidth = widths?.topics ?? 0
-            chatWidth = widths?.chat ?? 0
+            if showsContent { chatWidth = widths?.chat ?? 0 }
         }
     }
 }

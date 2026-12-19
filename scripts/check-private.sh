@@ -230,20 +230,23 @@ EOF
 # --history: git log --all -p 의 추가된 줄을 같은 패턴으로 검사
 # ---------------------------------------------------------------------------
 run_history() {
-  local hits n k found=0
+  local hits n k found=0 latest
   validate_allow || return 1
   git rev-parse --git-dir >/dev/null 2>&1 || {
     echo "오류: git 저장소가 아니다" >&2
     return 1
   }
-  if [ -z "$(git rev-list --all -n 1 2>/dev/null)" ]; then
+  latest=$(git rev-list --all -n 1 2>/dev/null) || {
+    echo "오류: 커밋 목록을 읽지 못했다" >&2
+    return 1
+  }
+  if [ -z "$latest" ]; then
     echo "ok: 커밋이 없어 검사할 기록이 없다"
     return 0
   fi
   local allow_skip=""
   [ "$ALLOW_ACTIVE" -eq 1 ] && allow_skip=$ALLOW_PATH
-  : > "$TMP/added.txt"
-  : > "$TMP/meta.txt"
+  : > "$TMP/added.txt" && : > "$TMP/meta.txt" || return 1
   git -c core.quotepath=off -c diff.noprefix=false -c diff.mnemonicPrefix=false \
     log --all -p --no-color --no-ext-diff --no-textconv --no-renames \
     --src-prefix=a/ --dst-prefix=b/ --format=$'\001%H' 2>/dev/null |
@@ -274,6 +277,10 @@ run_history() {
         print commit "\t" path > meta
       }
     }'
+  if (( PIPESTATUS[0] != 0 || PIPESTATUS[1] != 0 )); then
+    echo "오류: git 기록을 읽거나 정리하지 못했다" >&2
+    return 1
+  fi
   hits=$(scan_file "$TMP/added.txt")
   if [ -n "$hits" ]; then
     found=1
@@ -508,6 +515,16 @@ run_self_test() {
     st_result ok "(d) 지난 커밋에만 있는 개인 줄: 일반 0, --history 1 (커밋:파일: 종류 형식, 픽스처 제외)"
   else
     st_result FAIL "(d) 일반 $d1, history $d2, 출력형식 $n (기대 0, 1, 1)"
+  fi
+
+  # (e) git log가 패치를 만들지 못하면 빈 검사 결과로 통과시키지 않는다.
+  d="$TMP/repo-a"
+  st_git "$d" config diff.algorithm invalid
+  st_run "$d" --history
+  if [ "$ST_RC" -eq 1 ]; then
+    st_result ok "(e) git 기록 읽기 실패 시 --history 1"
+  else
+    st_result FAIL "(e) git 기록 읽기 실패 시 --history $ST_RC (기대 1)"
   fi
 
   return $ST_FAIL

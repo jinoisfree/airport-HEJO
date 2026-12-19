@@ -52,17 +52,9 @@ final class RecallChatImport {
         let selection = try RecallIntake.Selection(url: url, source: source)
         guard selection.version == version else { throw CocoaError(.fileReadNoPermission) }
 
-        func checkGrant() async throws {
-            try Task.checkCancellation()
-            let current = try await call(RecallRequest(op: "status"))
-            try Task.checkCancellation()
-            guard current.storage == "ready", current.revision == revision, current.sources.contains(source)
-            else { throw CocoaError(.fileReadNoPermission) }
-        }
-
-        try await checkGrant()
+        try await RecallIntake.checkGrant(source: source, revision: revision, using: call)
         let request = try await selection.load(revision: revision)
-        try await checkGrant()
+        try await RecallIntake.checkGrant(source: source, revision: revision, using: call)
         try selection.verifyVersion()
         try Task.checkCancellation()
         return try await call(request)

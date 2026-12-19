@@ -61,8 +61,12 @@ class Scope:
         return self._managed_fn()(profile)
 
     def set_managed(self, profile: str, managed: bool) -> None:
-        self._mem.set_scope(profile, managed)
-        self._approval_epoch += 1
+        with self._mem.txn():
+            self._mem.set_scope(profile, managed)
+            if not managed:
+                # 앞선 정리 턴의 문맥에 관리에서 빠진 직원의 글이 남을 수 있다.
+                self._mem.save_state(replace(self._mem.state(), maint_session_id=""))
+            self._approval_epoch += 1
 
     def _managed_fn(self):
         """한 번 읽은 값으로 여러 직원을 판정하는 함수."""

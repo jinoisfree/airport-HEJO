@@ -209,6 +209,9 @@ async def test_expired_cursors_ttl_and_epoch_and_malformed_ones(hermes_home):
         scope = CursorScope("messages", tid)
         epoch = env.runtime.store.epoch
         for bad in ("not_a_cursor", "", "!!!", encode_cursor(CursorScope("projects", ""), 3, 0, epoch)[:-3],
+                    encode_cursor(scope, 2**63, int(clock.now().timestamp()), epoch),
+                    encode_cursor(scope, 3, True, epoch),
+                    "!!!!" + encode_cursor(scope, 3, int(clock.now().timestamp()), epoch),
                     encode_cursor(CursorScope("projects", ""), 3, int(clock.now().timestamp()), epoch),
                     encode_cursor(CursorScope("messages", "topic_other"), 3, int(clock.now().timestamp()), epoch)):
             resp = await env.get(URL_MESSAGES.format(tid), before=bad)

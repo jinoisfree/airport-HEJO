@@ -273,7 +273,7 @@ private func message(seq: Int, user: Bool = false, card json: String? = nil, id:
         let m = h.model
         #expect(await m.perform(.sendCardButton(messageID: "msg_card", label: "승인")) == nil)
         let posts = h.server.sent("POST", "/topics/topic_a/messages")
-        #expect(posts.count == 1)
+        try #require(posts.count == 1)
         #expect(posts[0].json["text"] == .string("승인"))
         #expect(posts[0].json["to"] == nil && posts[0].json["mode"] == nil && posts[0].json["attachments"] == nil)
         #expect(Set(posts[0].json.keys) == ["text", "client_message_id"])

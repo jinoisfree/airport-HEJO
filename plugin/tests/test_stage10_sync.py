@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import threading
 from typing import Any
 
 import pytest
@@ -54,6 +56,37 @@ async def messages_of(env, tid: str) -> list[dict[str, Any]]:
 
 
 # -- 발견 ----------------------------------------------------------------------------------------------------------
+@async_test
+async def test_source_removed_while_reading_is_not_imported(tmp_path, monkeypatch):
+    async with make_env(tmp_path / "h") as env:
+        pid, workspace = await connect(env)
+        env.customers.add_session("mira", sid(1), cwd=workspace, with_card=True)
+        path = f"/projects/{pid}/customer-channel"
+        read = env.customers.read_history
+        loop = asyncio.get_running_loop()
+        ready, resume = asyncio.Event(), threading.Event()
+
+        def delayed(*args):
+            result = read(*args)
+            loop.call_soon_threadsafe(ready.set)
+            assert resume.wait(10)
+            return result
+
+        monkeypatch.setattr(env.customers, "read_history", delayed)
+        sync = asyncio.create_task(env.runtime.customers.run_once())
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            await env.ok(await env.put(path, {"profile": "mira", "sources": ["naver_talk"]}))
+        finally:
+            resume.set()
+            stats = await sync
+        assert stats.topics == stats.messages == 0
+        assert await topics_of(env, pid) == []
+        await env.ok(await env.put(path, {"profile": "mira", "sources": ["instagram"]}))
+        stats = await env.runtime.customers.run_once()
+        assert stats.topics == stats.messages == 1
+
+
 @async_test
 async def test_discovery_creates_one_customer_topic_per_session_bound_to_the_profile_session(tmp_path):
     async with make_env(tmp_path / "h") as env:

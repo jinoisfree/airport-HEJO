@@ -63,6 +63,7 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
     private(set) var hover = BubbleReplyHover()
     private(set) var eligible = false
     private var problem = "", submitting = false
+    private var targetGeneration = 0
     var onGeometry: (() -> Void)?
     /// 보낸다. 성공하면 `true`, 실패하면 이유 문구를 `problem`으로 보여 준다.
     var onSubmit: ((String, BubbleReplyTarget) async -> Bool)?
@@ -95,7 +96,12 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
 
     func aim(_ next: BubbleReplyTarget?) {
         let wasVisible = visible
-        if target?.topicID != next?.topicID { releaseFocus(); field.stringValue = ""; problem = ""; problemLabel.stringValue = "" }
+        if target?.topicID != next?.topicID || target?.profile != next?.profile {
+            targetGeneration += 1
+            releaseFocus()
+            field.stringValue = ""
+            setProblem("")
+        }
         target = next
         field.placeholderString = next.map(BubbleReply.placeholder)
         isHidden = !visible
@@ -127,16 +133,19 @@ final class BubbleReplyCard: NSView, NSTextFieldDelegate {
         return false
     }
     @objc func submit() {
-        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = field.stringValue
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard eligible, !submitting, let target, !text.isEmpty, let onSubmit else { return }
+        let generation = targetGeneration
         submitting = true; releaseFocus(); updateControls()
         Task { @MainActor [weak self] in
-            let accepted = await onSubmit(text, target)
             guard let self else { return }
-            self.submitting = false
+            defer { self.submitting = false; self.onGeometry?(); self.updateControls() }
+            guard self.targetGeneration == generation else { return }
+            let accepted = await onSubmit(text, target)
+            guard self.targetGeneration == generation, self.field.stringValue == draft else { return }
             if accepted { self.field.stringValue = ""; self.setProblem(""); self.hover.foldSoon(now: self.now()) }
             else { self.setProblem("보내지 못했어요"); self.hover.forceOpen() }
-            self.onGeometry?(); self.updateControls()
         }
     }
     private func setProblem(_ text: String) { problem = text; problemLabel.stringValue = text }

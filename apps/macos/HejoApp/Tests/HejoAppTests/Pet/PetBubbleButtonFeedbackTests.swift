@@ -5,6 +5,35 @@ import Testing
 @testable import HejoApp
 
 @Suite @MainActor struct PetBubbleButtonFeedbackTests {
+    @Test func replyDraftBelongsToRecipient() {
+        let card = BubbleReplyCard()
+        card.aim(BubbleReplyTarget(topicID: "t1", profile: "alpha", speaker: "A"))
+        card.field.stringValue = "기존 초안"
+        card.aim(BubbleReplyTarget(topicID: "t1", profile: "alpha", speaker: "직원 A"))
+        #expect(card.field.stringValue == "기존 초안")
+        card.aim(BubbleReplyTarget(topicID: "t1", profile: "beta", speaker: "B"))
+        #expect(card.field.stringValue.isEmpty && !card.send.isEnabled)
+    }
+
+    @Test(arguments: [true, false])
+    func lateReplyResultLeavesNextDraftAlone(accepted: Bool) async throws {
+        let card = BubbleReplyCard()
+        card.aim(BubbleReplyTarget(topicID: "t1", profile: "alpha", speaker: "A"))
+        card.update(.init(), pointerOver: true)
+        card.field.stringValue = "전송할 글"
+        card.onSubmit = { [weak card] _, _ in
+            card?.aim(BubbleReplyTarget(topicID: "t2", profile: "beta", speaker: "B"))
+            card?.field.stringValue = "새 초안"
+            return accepted
+        }
+        var finished = false
+        card.onGeometry = { finished = true }
+        card.submit()
+        try await petWait("답장 전송 완료") { finished }
+        #expect(card.field.stringValue == "새 초안")
+        #expect(card.problemLabel.stringValue.isEmpty && card.send.isEnabled)
+    }
+
     private func pill() -> BubbleActionButton {
         let button = BubbleActionButton(title: "허락")
         button.frame = CGRect(x: 0, y: 0, width: 100, height: 24)

@@ -94,14 +94,15 @@ class EventBus:
     # -- since ------------------------------------------------------------------------------------------------
     def parse_since(self, since: str) -> int:
         """`since`를 검사해 seq를 돌려준다. 형식 오류·미래 id는 400, epoch 불일치·보관 하한 미만은 410."""
-        match = _ID_PATTERN.match(since)
+        match = _ID_PATTERN.fullmatch(since)
         if not match:
             raise errors.ApiError(400, "invalid_cursor", "since 형식이 올바르지 않습니다.")
-        epoch, seq = match.group(1), int(match.group(2))
-        if epoch != self.store.epoch:
+        if match.group(1) != self.store.epoch:
             raise errors.cursor_expired("epoch", "since가 다른 DB의 이벤트를 가리킵니다. 페이지를 다시 불러온 뒤 구독하세요.")
-        if seq > self._counter:
+        digits = match.group(2).lstrip("0") or "0"
+        if len(digits) > len(str(self._counter)) or int(digits) > self._counter:
             raise errors.ApiError(400, "invalid_cursor", "since가 아직 발행되지 않은 이벤트를 가리킵니다.")
+        seq = int(digits)
         oldest = self.store.scalar("SELECT MIN(seq) FROM events", default=None)
         floor = (int(oldest) - 1) if oldest is not None else 0
         if seq < floor:
@@ -143,23 +144,20 @@ class EventBus:
         retry_ms: int = SSE_RETRY_MS,
     ) -> AsyncIterator[str]:
         """SSE 본문. 첫머리 `retry:`, `since` 뒤의 보관 이벤트, 이어서 실시간 이벤트, 비는 동안 keepalive 주석."""
-        queue = self.subscribe()  # 먼저 구독해야 재생과 실시간 사이에 빈틈이 없다
-        base = since_seq if since_seq is not None else self._counter  # 구독과 같은 순간의 기준(await 없음)
-        replayed: set[int] = set()
+        queue = self.subscribe()
         try:
+            # 첫 yield 전 같은 루프 차례에 재생 범위를 확정한다. 이후 이벤트는 delta까지 큐 순서로 보낸다.
+            replay = self.replay_after(since_seq) if since_seq is not None else []
             yield f"retry: {retry_ms}\n\n"
-            if since_seq is not None:
-                for event in self.replay_after(since_seq):
-                    replayed.add(event.seq)
-                    yield format_sse_event(event.id, event.type, encode_data(event.data))
+            for event in replay:
+                yield format_sse_event(event.id, event.type, encode_data(event.data))
+            del replay
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=keepalive_seconds)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                if event.seq <= base or event.seq in replayed:
-                    continue  # 이미 재생했거나 기준 이전
                 yield format_sse_event(event.id, event.type, encode_data(event.data))
         finally:
             self.unsubscribe(queue)

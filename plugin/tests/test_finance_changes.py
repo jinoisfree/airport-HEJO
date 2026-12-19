@@ -48,7 +48,7 @@ def test_limits_live_in_one_place():
 
 
 # -- T9: 기록과 되돌리기 -------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("case", ["save", "account", "deposit_transfer", "account_delete"])
+@pytest.mark.parametrize("case", ["save", "account", "deposit_transfer", "account_delete", "allocation"])
 @async_test
 async def test_tool_change_is_logged_once_and_undo_restores_the_books(hermes_home, monkeypatch, finance_tools, case):
     async with lead_env(hermes_home, monkeypatch) as (env, session):
@@ -60,6 +60,8 @@ async def test_tool_change_is_logged_once_and_undo_restores_the_books(hermes_hom
                             opened_at="2026-01-01T08:00:00+09:00"),
             "deposit_transfer": dict(action="deposit_transfer", id=key, account_id=source),
             "account_delete": dict(action="account_delete", id=spare),
+            "allocation": dict(action="allocation", month="2026-01", salary="100", allowance="100",
+                               living="0", fixed="0", investment="0"),
         }[case]
         before = books(env)
         await ok(finance_tools, session, **command)
@@ -115,7 +117,8 @@ async def test_undo_is_refused_when_the_same_record_changed_later_and_the_books_
 LATER = "2026-01-02T08:30:00+09:00"
 
 
-@pytest.mark.parametrize("case", ["cancel_of_added_purchase", "movement_on_added_account", "cancel_above_restored_amount"])
+@pytest.mark.parametrize("case", ["cancel_of_added_purchase", "movement_on_added_account",
+                                  "cancel_above_restored_amount", "deleted_movement_account", "deleted_linked_bank"])
 @async_test
 async def test_undo_is_refused_when_later_records_depend_on_the_change(hermes_home, monkeypatch, finance_tools, case):
     """되돌릴 행 자체는 그대로여도, 그 뒤에 생긴 다른 자료가 그 행에 기대면 거절하고 장부는 그대로다."""
@@ -128,6 +131,16 @@ async def test_undo_is_refused_when_later_records_depend_on_the_change(hermes_ho
                      opened_at="2026-01-01T08:00:00+09:00")
             (added,) = [a for a in books(env)["accounts"] if a["name"] == "비상금"]
             await finance(env, "movement", account_id=added["id"], kind="withdraw", amount="500", occurred_at=LATER)
+        elif case == "deleted_linked_bank":
+            bank = await account(env, "bank", "우리은행")
+            card = await account(env, "credit", "가상카드", linked_id=bank)
+            await ok(finance_tools, session, action="account", id=card, linked_id="")
+            await finance(env, "account_delete", id=bank)
+        elif case == "deleted_movement_account":
+            bank = await account(env, "bank", "우리은행")
+            await finance(env, "movement", kind="deposit", account_id=bank, amount="500", occurred_at=LATER)
+            await ok(finance_tools, session, action="movement_delete", id=books(env)["movements"][0]["id"])
+            await finance(env, "account_delete", id=bank)
         else:  # 도구가 금액을 올린 거래를 화면에서 올린 금액만큼 취소했다(이전 금액으로는 취소가 넘친다)
             (saved,) = await finance(env, **SAVE)
             await ok(finance_tools, session, **dict(SAVE, id=saved["id"], amount="9000"))
@@ -139,6 +152,18 @@ async def test_undo_is_refused_when_later_records_depend_on_the_change(hermes_ho
         await rejected(env, "change_undo", id=row["id"])
         assert books(env) == later
         assert (await finance(env, "changes"))[0]["status"] == "undoable"
+
+
+@async_test
+async def test_first_allocation_undo_keeps_other_months(hermes_home, monkeypatch, finance_tools):
+    async with lead_env(hermes_home, monkeypatch) as (env, session):
+        amounts = dict(salary="100", allowance="100", living="0", fixed="0", investment="0")
+        await ok(finance_tools, session, action="allocation", month="2026-01", **amounts)
+        (row,) = await finance(env, "changes")
+        await finance(env, "allocation", month="2026-02", **amounts)
+        february = books(env)["allocations"]["2026-02"]
+        await finance(env, "change_undo", id=row["id"])
+        assert books(env)["allocations"] == {"2026-02": february}
 
 
 @async_test

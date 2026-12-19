@@ -2851,8 +2851,8 @@ class JobService:
         flow = shown["flow"]
         try:
             raw_items = self.connector.timeline(job["session"])
-            keyed = flows.timeline_keyed(raw_items, SUMMARY) if isinstance(raw_items, list) else []
             items_ok = isinstance(raw_items, list)
+            keyed = flows.timeline_keyed(raw_items, SUMMARY, preserve_time=True) if items_ok else []
         except Exception:
             keyed, items_ok = [], False
         items = [i for _, i in keyed]

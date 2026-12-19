@@ -57,6 +57,8 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     @ObservationIgnored private let makeID: @Sendable () -> String
     /// 응답을 받지 못한 요청의 request_id. 서버가 답할 때까지 같은 요청에 다시 쓴다.
     @ObservationIgnored private var pendingIDs: [String: String] = [:]
+    /// 생성 응답 대신 목록에서 작업을 찾아도 처음 보낸 글과 사진만 초안에서 뺀다.
+    @ObservationIgnored private var pendingCreates: [String: (requestID: String, body: String, photoIDs: Set<String>)] = [:]
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var connectionID: UUID?
     // 주제와 작업은 어느 쪽의 삭제 알림이 먼저 와도 이전 목록·명령 응답에 다시 나타나지 않는다.
@@ -173,6 +175,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         photoCache = [:]
         photoDrafts = [:]
         pendingIDs = [:]
+        pendingCreates = [:]
         jobs = []; drafts = []; selectedID = nil; timeline = []; changes = nil; catalog = []; readiness = nil
         error = nil; compaction = [:]; inFlight = []; texts = [:]; choices = [:]; accessChoices = [:]
         search = ""; filter = .all; loading = false; reviewing = nil
@@ -182,6 +185,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
 
     var hasUnsentWork: Bool {
         texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            || photoDrafts.values.contains { !$0.isEmpty }
     }
 
     // MARK: 목록
@@ -262,8 +266,7 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         if let models = list.first(where: { !$0.models.isEmpty })?.models { catalog = models }
         // 응답을 잃은 create가 실제로 만들어졌으면 같은 request_id의 작업으로 바꾼다.
         for draft in drafts {
-            if let id = pendingIDs["create|" + draft.id], let job = list.first(where: { $0.requestID == id }) {
-                pendingIDs["create|" + draft.id] = nil
+            if let pending = pendingCreates[draft.id], let job = list.first(where: { $0.requestID == pending.requestID }) {
                 adopt(draft: draft.id, job: job)
             }
         }
@@ -426,7 +429,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     /// 비어 있는 새 주제가 이미 있으면 그것을 고른다. 서버 호출은 첫 전송 때 한 번만 한다.
     func newProject() {
         guard developer != nil else { return }
-        if let empty = drafts.first(where: { (texts[$0.id] ?? "").isEmpty }) {
+        if let empty = drafts.first(where: {
+            (texts[$0.id] ?? "").isEmpty && photoDrafts[$0.id]?.isEmpty != false && pendingCreates[$0.id] == nil
+        }) {
             selectedID = empty.id
         } else {
             let draft = StudioDraftTopic(id: "draft-" + makeID())
@@ -702,9 +707,9 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
         inFlight.insert(topic)
         error = nil
         if let draft = selectedDraft, let beneficiary = draft.beneficiary {
-            let key = "create|" + draft.id
-            let requestID = pendingIDs[key] ?? makeID()
-            pendingIDs[key] = requestID
+            let requestID = pendingCreates[topic]?.requestID ?? makeID()
+            let sent = (requestID: requestID, body: body, photoIDs: Set(sentPhotos.map(\.id)))
+            if pendingCreates[topic] == nil { pendingCreates[topic] = sent }
             // 대화 모드 생성은 권한 모드를 싣지 않는다(파일 범위가 없다).
             let access = chat ? nil : selectedAccess
             do {
@@ -712,19 +717,19 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
                                                   target: draft.target, title: Self.title(body), prompt: body,
                                                   model: model, reasoning: reasoning, access: access, images: uploads)
                 guard token == generation else { return }
-                pendingIDs[key] = nil
                 inFlight.remove(topic)
-                clearPhotos(photoSlot, sent: sentPhotos)
-                if texts[topic]?.trimmingCharacters(in: .whitespacesAndNewlines) == body { texts[topic] = nil }
+                guard pendingCreates[topic] != nil else { return }
+                pendingCreates[topic] = sent
                 adopt(draft: draft.id, job: job)
                 if selectedID == job.jobID { await refreshStatus() }
             } catch {
                 guard token == generation else { return }
-                inFlight.remove(topic)
+                defer { if token == generation { inFlight.remove(topic) } }
+                guard pendingCreates[topic] != nil else { return }
                 self.error = Self.message(error)
                 if Self.answered(error) {
                     if Self.isConflict(error) || Self.isUnavailable(error) { await reload() }
-                    pendingIDs[key] = nil
+                    if token == generation { pendingCreates[topic] = nil }
                 }
             }
         } else if let job = selectedJob {
@@ -1479,10 +1484,13 @@ final class StudioWorkspaceModel: TopicDeletionObserver {
     }
 
     private func adopt(draft id: String, job: StudioDevJob) {
-        guard !wasDeleted(job) else { return }
+        guard let sent = pendingCreates.removeValue(forKey: id), !wasDeleted(job) else { return }
         drafts.removeAll { $0.id == id }
         replace(job)
-        if let rest = texts.removeValue(forKey: id), !rest.isEmpty { texts[job.jobID] = rest }
+        if let rest = texts.removeValue(forKey: id), !rest.isEmpty,
+           rest.trimmingCharacters(in: .whitespacesAndNewlines) != sent.body { texts[job.jobID] = rest }
+        if let photos = photoDrafts.removeValue(forKey: id)?.filter({ !sent.photoIDs.contains($0.id) }),
+           !photos.isEmpty { photoDrafts[job.jobID] = photos }
         if let choice = choices.removeValue(forKey: id) { choices[job.jobID] = choice }
         accessChoices[id] = nil
         if selectedID == id { selectedID = job.jobID }

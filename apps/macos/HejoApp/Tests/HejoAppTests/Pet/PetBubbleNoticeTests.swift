@@ -18,6 +18,20 @@ import Testing
     }
 
     // 규칙: 새 직원 답은 답장 알림이고, 12초 동안 보이고, 첫 줄만 보여 주며, 12초가 되면 사라진다.
+    @Test func reconnectDoesNotRestorePreviousReply() {
+        var engine = PetNoticeEngine()
+        settled(&engine)
+        engine.update(PetFixtures.snapshot(last: PetFixtures.message("new")), now: 1, paused: false, terminalOpen: false)
+        #expect(engine.notice.topicID == "t1")
+        engine.update(PetFixtures.snapshot(connected: false), now: 2, paused: false, terminalOpen: false)
+        engine.update(PetFixtures.snapshot(), now: 3, paused: false, terminalOpen: false)
+        #expect(engine.notice == .idle)
+        let loaded = PetFixtures.snapshot(last: PetFixtures.message("existing"))
+        let fresh = engine.update(loaded, now: 4, paused: false, terminalOpen: false)
+        #expect(!fresh)
+        #expect(engine.notice == .idle)
+    }
+
     @Test func replyLivesTwelveSeconds() {
         var engine = PetNoticeEngine()
         settled(&engine)

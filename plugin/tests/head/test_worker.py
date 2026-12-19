@@ -24,6 +24,8 @@ from hejo_app.runner import HermesError
 
 # -- 대역 ------------------------------------------------------------------------------------------------------------
 class StubScope:
+    approval_epoch = 0
+
     def __init__(self, head: str = "default", memory_profile: str = "", off: tuple[str, ...] = (),
                  plan: PurgePlan | None = None):
         self._head, self._mp, self.off, self.plan = head, memory_profile, set(off), plan
@@ -250,6 +252,71 @@ async def test_hourly_turn_cap_defers_until_next_hour(mem, seed, clock):
     assert await w.run_once() is True
     s = mem.state()
     assert (s.hour_window, s.hour_turns) == ("2026-01-01T01", 1)
+
+
+@async_test
+async def test_scope_revoked_during_summary_discards_result(mem, seed, clock, monkeypatch):
+    from hejo_app.head.scope import Scope
+
+    scope = Scope(mem)
+    scope.assign("default", "")
+    w, fake, summ = make(mem, clock, scope)
+    tid = conversation(seed)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    original = fake.run_turn
+
+    async def revoke(request):
+        scope.set_managed("mira", False)
+        async for event in original(request):
+            yield event
+
+    monkeypatch.setattr(fake, "run_turn", revoke)
+    fake.script("default", *OK)
+    await w.run_once()
+    assert not summ.applied and mem.cursor(tid) == 0
+    assert mem.job(job.id).state == "queued"
+    assert not mem.state().maint_session_id
+    await w.run_once()
+    assert not summ.applied and mem.cursor(tid) == 2
+    assert len(summ.batches) == 1
+
+
+@async_test
+async def test_deleted_topic_does_not_receive_late_summary(mem, seed, clock, monkeypatch):
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    original = fake.run_turn
+
+    async def delete(request):
+        mem.store.run("DELETE FROM topics WHERE id=?", (tid,))
+        async for event in original(request):
+            yield event
+
+    monkeypatch.setattr(fake, "run_turn", delete)
+    fake.script("default", *OK)
+    await w.run_once()
+    assert not summ.applied and mem.cursor(tid) == 0
+    assert mem.job(job.id).state == "done"
+
+
+@async_test
+async def test_format_retry_respects_hourly_limit(mem, seed, clock):
+    from dataclasses import replace
+
+    w, fake, summ = make(mem, clock)
+    tid = conversation(seed)
+    mem.save_state(replace(mem.state(), hour_window="2026-01-01T00", hour_turns=59))
+    fake.script("default", *BAD)
+    fake.script("default", *OK)
+    job = mem.enqueue(JOB_SUMMARIZE, tid)
+    await w.run_once()
+    assert mem.state().hour_turns == 60
+    assert mem.cursor(tid) == 0 and mem.job(job.id).state == "queued"
+    clock.advance(3600)
+    await w.run_once()
+    assert mem.cursor(tid) == 2 and len(summ.applied) == 1
+    assert mem.state().hour_turns == 1
 
 
 @async_test

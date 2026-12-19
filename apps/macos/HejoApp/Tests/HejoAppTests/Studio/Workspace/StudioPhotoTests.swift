@@ -34,6 +34,50 @@ struct StudioPhotoTests {
 
     // MARK: 입력창
 
+    @Test func photoOnlyDraftStaysSeparateFromNewProjects() async throws {
+        let (model, _) = await make([F.paseo("j1")])
+        model.newProject()
+        let original = try #require(model.selectedID)
+        model.addPhotos([file()])
+        let photo = try #require(model.photos.first)
+        #expect(model.hasUnsentWork)
+
+        model.newProject()
+        let empty = try #require(model.selectedID)
+        #expect(empty != original)
+        #expect(model.photos.isEmpty)
+        #expect(model.hasUnsentWork)
+        model.newProject()
+        #expect(model.selectedID == empty)
+
+        await model.select(original)
+        #expect(model.photos == [photo])
+        model.removePhoto(photo.id)
+        #expect(!model.hasUnsentWork)
+    }
+
+    @Test func creatingProjectKeepsPhotosAddedWhileSending() async throws {
+        let (model, fake) = await make([F.paseo("j1")])
+        model.newProject()
+        model.setBeneficiary("helper")
+        model.text = "첫 요청"
+        model.addPhotos([file()])
+        let gate = StudioGate()
+        await fake.hold("create", gate)
+        await fake.script("create", .success(F.paseo("j2")))
+        let sending = Task { await model.send() }
+        #expect(await waitFor { await fake.count("create") == 1 })
+        model.addPhotos([file(name: "next.png")])
+        await gate.open()
+        await sending.value
+
+        #expect(model.selectedID == "j2")
+        #expect(model.text.isEmpty)
+        #expect(model.photos.map(\.name) == ["next.png"])
+        model.removePhoto(try #require(model.photos.first).id)
+        #expect(!model.hasUnsentWork)
+    }
+
     @Test func paseoComposerAcceptsPastedPhotosAndSendsThem() async throws {
         let job = F.paseo("j1")
         let (model, fake) = await make([job])

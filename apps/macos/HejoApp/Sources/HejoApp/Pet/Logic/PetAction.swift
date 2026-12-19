@@ -93,22 +93,24 @@ enum PetControls {
     static var ids: [String] { actions.keys.sorted() }
 }
 
-/// 말풍선 바로 답하기의 멱등 키 관리. 같은 주제·같은 글을 실패 뒤 다시 보내면 같은 `client_message_id`를 쓴다
+/// 말풍선 바로 답하기의 멱등 키 관리. 같은 주제·수신자·글을 실패 뒤 다시 보내면 같은 `client_message_id`를 쓴다
 /// (첫 요청이 서버에는 닿았을 때 재전송이 중복 메시지를 만들지 않는다). 성공하면 비운다. 메모리에만 있다.
 struct PetReplyAttempt {
     private var topicID: String?
+    private var recipients: [String]?
     private var text: String?
     private var id: String?
     private let make: () -> String
 
     init(make: @escaping () -> String = { UUID().uuidString }) { self.make = make }
 
-    mutating func clientMessageID(topicID: String, text: String) -> String {
-        if let id, self.topicID == topicID, self.text == text { return id }
+    mutating func clientMessageID(topicID: String, text: String, recipients: [String]? = nil) -> String {
+        if let id, self.topicID == topicID, self.text == text, self.recipients == recipients { return id }
         let fresh = make()
+        self.recipients = recipients
         self.topicID = topicID; self.text = text; self.id = fresh
         return fresh
     }
 
-    mutating func succeeded() { topicID = nil; text = nil; id = nil }
+    mutating func succeeded() { topicID = nil; recipients = nil; text = nil; id = nil }
 }

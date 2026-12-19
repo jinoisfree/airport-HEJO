@@ -3,6 +3,16 @@ import Foundation
 import HejoCore
 
 enum RecallIntake {
+    // 파일을 읽는 동안 다른 기기에서 출처를 해제할 수 있어 읽기 전과 전송 직전에 확인한다.
+    @MainActor
+    static func checkGrant(source: RecallSource, revision: Int, using call: RecallCall) async throws {
+        try Task.checkCancellation()
+        let current = try await call(RecallRequest(op: "status"))
+        try Task.checkCancellation()
+        guard current.storage == "ready", current.revision == revision, current.sources.contains(source)
+        else { throw CocoaError(.fileReadNoPermission) }
+    }
+
     static func load(url: URL, source: RecallSource, revision: Int) async throws -> RecallRequest {
         try await Selection(url: url, source: source).load(revision: revision)
     }

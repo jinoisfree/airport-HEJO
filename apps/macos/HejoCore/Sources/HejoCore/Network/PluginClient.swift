@@ -93,6 +93,7 @@ public struct PluginClient: Sendable {
     public func deleteProject(id: String) async throws -> DeletedResource {
         try await core.sendJSON(
             DeletedResource.self, method: "DELETE", path: "/projects/\(pathSegment(id))")
+            .confirmedDeletion(of: id)
     }
 
     public func addMembers(projectID: String, profiles: [String]) async throws -> Project {

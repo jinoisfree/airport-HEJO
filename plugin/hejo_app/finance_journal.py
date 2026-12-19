@@ -167,10 +167,17 @@ def balances(state: dict) -> dict[str, int]:
 
 
 def validate(state: dict) -> None:
+    # 되돌리기로 복원한 행은 저장 당시 참조하던 계좌가 이미 삭제됐을 수 있다.
+    accounts = {a["id"] for a in state["accounts"]}
+    active_banks = {a["id"] for a in state["accounts"] if a["kind"] == "bank" and a.get("archived") != "true"}
+    if any(a.get("linked_id") and a["linked_id"] not in active_banks for a in state["accounts"]):
+        raise ValueError("invalid linked bank")
     purchases = {m["id"]: m for m in state["movements"] if m["kind"] == "purchase"}
     refunded: dict[str, tuple[int, int]] = {}
     inbox_ids = set()
     for row in state["movements"]:
+        if any(row.get(field) and row[field] not in accounts for field, _ in _LEGS):
+            raise ValueError("unknown movement account")
         if row.get("inbox_id"):
             if row["inbox_id"] in inbox_ids:
                 raise ValueError("duplicate inbox movement")

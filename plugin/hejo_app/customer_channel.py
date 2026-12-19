@@ -237,9 +237,8 @@ class CustomerChannelSync:
                        parse_ts(row["customer_connected_at"]).timestamp())
 
     def _still(self, project_id: str, channel: Channel) -> bool:
-        """읽는 동안 연결이 끊기거나(프로필·연결 시각이 바뀌어 새로 연결돼도) 달라졌으면 이번 읽기 결과를 쓰지 않는다."""
-        current = self._channel(project_id)
-        return current is not None and current.profile == channel.profile and current.connected_at == channel.connected_at
+        """연결 시각이 유지돼도 출처나 작업 폴더가 달라지면 이전 조건으로 읽은 결과를 쓰지 않는다."""
+        return self._channel(project_id) == channel
 
     async def _sync_project(self, project_id: str, stats: CycleStats) -> None:
         channel = self._channel(project_id)

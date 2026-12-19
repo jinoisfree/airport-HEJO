@@ -65,14 +65,19 @@ struct PetNoticeEngine {
     /// 답장·이륙 알림이 새로 생겼으면 `true`(펫이 점프한다).
     @discardableResult
     mutating func update(_ snapshot: PetSnapshot, now: TimeInterval, paused: Bool, terminalOpen: Bool) -> Bool {
+        guard snapshot.connected else {
+            self = PetNoticeEngine()
+            notice = Self.pick(snapshot, current: nil, paused: paused)
+            return false
+        }
         var fresh = false
         let names = snapshot.names
         // 터미널이 열려 있으면 바로 보고 있으므로 새 알림을 만들지 않는다.
         let candidate = Self.newestReply(snapshot, baseline: &baseline, initialized: initialized)
         let takeoffIsNew = initialized && snapshot.takeoff != nil && snapshot.takeoff?.id != seenTakeoff
-        if snapshot.connected { initialized = true }
+        initialized = true
         seenTakeoff = snapshot.takeoff?.id ?? seenTakeoff
-        if !terminalOpen && !paused && snapshot.connected {
+        if !terminalOpen && !paused {
             if let message = candidate {
                 current = Self.replyNotice(message, names: names, now: now)
                 fresh = true

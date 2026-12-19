@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from .natural_control import NaturalControl
 from .natural_schedule import parse_daily
 from .hire import capability_guide
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Callable
 
 import logging
@@ -79,7 +79,9 @@ def _parse_since(value: Any) -> datetime:
     if isinstance(value, str) and "T" in value:
         try:
             parsed = datetime.fromisoformat(value.strip())
-        except ValueError:
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             parsed = None
     if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
         raise errors.invalid_request("since는 ISO 8601 시각이어야 합니다.", "since")
@@ -574,13 +576,14 @@ class Service:
         since = _parse_since(query.get("since"))
         self._project_row(project_id)
         # `finished_at`은 초 단위 UTC 문자열이다. `since`에 초 미만이 있으면 다음 초부터가 '같거나 뒤'다.
-        bound = since if since.microsecond == 0 else since.replace(microsecond=0) + timedelta(seconds=1)
+        comparison = ">" if since.microsecond else ">="
+        bound = format_ts(since)
         row = self.store.one(
             "SELECT COALESCE(SUM(d.tokens), 0) AS total, COUNT(*) AS turns FROM deliveries d JOIN topics t ON t.id = d.topic_id "
-            "WHERE t.project_id = ? AND d.finished_at IS NOT NULL AND d.finished_at >= ?",
-            (project_id, format_ts(bound)),
+            f"WHERE t.project_id = ? AND d.finished_at IS NOT NULL AND d.finished_at {comparison} ?",
+            (project_id, bound),
         )
-        return {"project_id": project_id, "since": format_ts(since), "total_tokens": int(row["total"]), "turns": int(row["turns"])}
+        return {"project_id": project_id, "since": bound, "total_tokens": int(row["total"]), "turns": int(row["turns"])}
 
     async def update_project(self, project_id: str, body: Any) -> dict[str, Any]:
         row = self._project_row(project_id)

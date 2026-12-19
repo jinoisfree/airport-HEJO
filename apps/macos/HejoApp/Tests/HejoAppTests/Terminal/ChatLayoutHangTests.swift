@@ -23,7 +23,7 @@ final class LayoutWatchdog: @unchecked Sendable {
     func finish() { lock.withLock { done = true } }
 }
 
-@MainActor @Suite struct ChatLayoutHangTests {
+@MainActor @Suite(.serialized) struct ChatLayoutHangTests {
     static func heldTopicHarness() async -> TerminalHarness {
         await TerminalHarness.make {
             $0.plugin("GET", "/topics/topic_a/messages", .ok(Fixture.page([

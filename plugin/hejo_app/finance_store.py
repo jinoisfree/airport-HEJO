@@ -118,7 +118,7 @@ def _state(store, *, read_only=False, token=None):
                     raise StoreError("finance migration conflict")
 
                 state = dict(ledger_version=0, accounts=[], movements=[], devices=[], inbox=[],
-                             transactions=[], rules={}, budgets={}, receipts={},
+                             transactions=[], rules={}, budgets={}, allocations={}, receipts={},
                              reports=[], settings=dict(profile="", daily="false", weekly="false",
                                                        monthly="false", budget_alert="false"))
                 for key, value in (legacy or old).items():

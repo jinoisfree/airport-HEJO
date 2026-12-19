@@ -224,6 +224,9 @@ def _restore(state: dict, entries: list[dict]) -> None:
                     state[key].pop(field["name"], None)
         elif entry["had"]:
             state[key] = entry["before"]
+        elif key == "allocations":
+            # 첫 배분을 통째로 기록한 기존 변경도 빈 배분표로 저장해야 한다.
+            state[key] = {}
         else:
             state.pop(key, None)
 

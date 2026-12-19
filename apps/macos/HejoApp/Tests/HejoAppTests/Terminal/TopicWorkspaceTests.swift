@@ -4,6 +4,16 @@ import Testing
 @testable import HejoApp
 
 struct TopicWorkspaceTests {
+    @Test(arguments: [564.0, 720.0, 889.0])
+    func compactStudioUsesOnlyTwoColumns(width: Double) {
+        let initial = TopicLayout(width: width, topics: 0, chat: 800, showsContent: false)
+        for delta in [-5000.0, 0, 5000] {
+            let layout = initial.dragging(chatEdge: true, by: delta)
+            #expect(layout.content == 0 && layout.topics >= 174 && layout.chat >= 380)
+            #expect(layout.topics + layout.chat + TopicLayout.divider == width)
+        }
+    }
+
     @Test func activityHasContinuousMotionAndFiveCycles() {
         let times = (0...1200).map { Double($0) / 60 }
         let phases = times.map { TopicActivity.phase(at: $0) }

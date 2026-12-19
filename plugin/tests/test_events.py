@@ -12,6 +12,7 @@ import pytest
 
 from fake_hermes import Complete, Delta, FakeHermes, Gate, Wait
 from harness import TestClock, async_test, make_env, new_topic, parse_sse, send, wait_for
+from hejo_app.errors import ApiError
 from hejo_app.events import EVENT_TYPES, EventBus, encode_data, format_sse_event
 from hejo_app.store import Store
 
@@ -126,6 +127,33 @@ async def test_since_errors_expired_invalid_future_and_retention_boundary(hermes
                 if expected:
                     got = await stream.events(len(expected))
                     assert [e.seq for e in got] == expected
+
+
+@async_test
+async def test_retry_write_does_not_reorder_live_delta_and_completion(hermes_home):
+    async with make_env(hermes_home) as env:
+        bus = env.runtime.bus
+        bus.emit("message.created", {})
+        stream = bus.stream(0)
+        try:
+            assert (await anext(stream)).startswith("retry:")
+            bus.emit("message.delta", {})
+            bus.emit("message.completed", {})
+            blocks = [await anext(stream) for _ in range(3)]
+            assert [e.seq for e in parse_sse("".join(blocks))[0]] == [1, 2, 3]
+        finally:
+            await stream.aclose()
+        assert bus.subscriber_count == 0
+
+
+@pytest.mark.parametrize("suffix", ["0\n", "9" * 5000], ids=["newline", "oversized"])
+@async_test
+async def test_invalid_since_is_rejected_before_streaming(hermes_home, suffix):
+    async with make_env(hermes_home) as env:
+        epoch = env.runtime.store.epoch
+        with pytest.raises(ApiError) as error:
+            env.runtime.bus.parse_since(f"{epoch}-{suffix}")
+        assert (error.value.status, error.value.code) == (400, "invalid_cursor")
 
 
 @async_test

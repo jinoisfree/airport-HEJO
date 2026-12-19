@@ -124,7 +124,25 @@ struct RecallScreenTests {
         }, load: load)
         await model.operation?.value
         #expect(reads == 1)
-        #expect(requests == ["status", "ingest"])
+        #expect(requests == ["status", "status", "ingest"])
         #expect(model.message == "출처 전체 1건 · 마지막 반영 미확인")
+    }
+
+    @Test func revocationDuringReadPreventsUpload() async {
+        let model = RecallScreenModel()
+        var current = RecallResponse(revision: 3, storage: "ready", sources: [source])
+        model.send(RecallRequest(op: "status")) { _ in current }
+        await model.operation?.value
+        var requests: [RecallRequest] = []
+        model.ingest(URL(fileURLWithPath: "sample.jsonl"), source: source, revision: 3, confirmed: true, using: {
+            requests.append($0)
+            return current
+        }, load: { _, _, _ in
+            current = RecallResponse(revision: 4, storage: "ready")
+            return RecallRequest(op: "ingest", revision: 3, data: "e30=")
+        })
+        await model.operation?.value
+        #expect(requests == [RecallRequest(op: "status"), RecallRequest(op: "status")])
+        #expect(model.snapshot == nil && model.detail == nil && !model.busy)
     }
 }

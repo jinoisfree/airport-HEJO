@@ -102,6 +102,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     private var snapshot = PageLoaderState<Item>()
     private var viewport: (first: Item.ID, last: Item.ID)?
     private var requestInFlight = false
+    private var removedDuringRequest: [Item.ID: @Sendable (inout TopicCounts, Item) -> Void] = [:]
     private var observers: [UUID: AsyncStream<PageLoaderState<Item>>.Continuation] = [:]
 
     public init(configuration: PageLoaderConfiguration = PageLoaderConfiguration(), fetch: @escaping Fetch) {
@@ -210,13 +211,33 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     // MARK: 실제 요청
 
+    /// 요청 뒤에 지운 항목을 늦은 응답으로 되살리지 않는다. 다음 요청은 서버 상태를 다시 따른다.
+    private func reconcile(_ page: inout Page<Item>, previousCounts: TopicCounts?) {
+        if !removedDuringRequest.isEmpty {
+            var counts = page.counts
+            var adjusted = Set<Item.ID>()
+            page.items.removeAll { item in
+                guard let adjust = removedDuringRequest[item.id] else { return false }
+                if var current = counts, adjusted.insert(item.id).inserted {
+                    adjust(&current, item)
+                    counts = current
+                }
+                return true
+            }
+            page.counts = snapshot.counts != previousCounts ? snapshot.counts : counts
+        }
+    }
+
     private func load(direction: PageLoadDirection, request: PageRequest) async {
         requestInFlight = true
+        let previousCounts = snapshot.counts
+        defer { removedDuringRequest.removeAll() }
         snapshot.failure = nil
         snapshot.phase = direction == .above ? .loadingAbove : .loadingBelow
         publish()
         do {
-            let page = try await fetch(request)
+            var page = try await fetch(request)
+            reconcile(&page, previousCounts: previousCounts)
             requestInFlight = false
             merge(page, direction: direction)
         } catch is CancellationError {
@@ -225,6 +246,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
             publish()
         } catch HejoError.cursorExpired {
             // 이미 보이는 내용을 지우지 않고 처음(최신)부터 다시 불러와 교체한다.
+            removedDuringRequest.removeAll()
             await performReload()
         } catch {
             requestInFlight = false
@@ -236,11 +258,14 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     private func performReload() async {
         requestInFlight = true
+        let previousCounts = snapshot.counts
+        defer { removedDuringRequest.removeAll() }
         snapshot.failure = nil
         snapshot.phase = snapshot.items.isEmpty ? .loadingInitial : .reloading
         publish()
         do {
-            let page = try await fetch(PageRequest(limit: configuration.pageSize))
+            var page = try await fetch(PageRequest(limit: configuration.pageSize))
+            reconcile(&page, previousCounts: previousCounts)
             requestInFlight = false
             segments = [Segment(items: Self.unique(page.items), before: page.page.before, after: page.page.after)]
             viewport = nil
@@ -353,6 +378,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// (스크롤해서 올라오면 서버에서 받는다). 이미 있으면 그 자리에서 바꾼다.
     @discardableResult
     public func insertAtStart(_ item: Item) -> Bool {
+        removedDuringRequest.removeValue(forKey: item.id)
         if replace(item) { return true }
         guard !snapshot.hasMoreAbove, !segments.isEmpty else {
             if segments.isEmpty && snapshot.hasLoadedInitialPage {
@@ -378,6 +404,7 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
     /// 목록의 맨 끝(표시 순서)에 넣는다. 아래쪽에 아직 안 불러온 항목이 있으면 넣지 않고 `false`.
     @discardableResult
     public func insertAtEnd(_ item: Item) -> Bool {
+        removedDuringRequest.removeValue(forKey: item.id)
         if replace(item) { return true }
         guard !snapshot.hasMoreBelow, !segments.isEmpty else {
             if segments.isEmpty && snapshot.hasLoadedInitialPage {
@@ -407,10 +434,15 @@ public actor PageLoader<Item: Identifiable & Sendable> where Item.ID: Sendable {
 
     /// 불러온 항목을 지운다. 불러온 항목이 아니면 `false`.
     @discardableResult
-    public func remove(id: Item.ID) -> Bool {
+    public func remove(id: Item.ID, adjustCounts: @escaping @Sendable (inout TopicCounts, Item) -> Void = { _, _ in }) -> Bool {
+        if requestInFlight { removedDuringRequest[id] = adjustCounts }
         for s in segments.indices {
             if let i = segments[s].items.firstIndex(where: { $0.id == id }) {
-                segments[s].items.remove(at: i)
+                let item = segments[s].items.remove(at: i)
+                if var counts = snapshot.counts {
+                    adjustCounts(&counts, item)
+                    snapshot.counts = counts
+                }
                 refreshSnapshot()
                 return true
             }

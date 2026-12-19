@@ -24,7 +24,9 @@ func runningScene(_ server: MockHejoServer, secondsAgo: Int = 12) {
     ])))
 }
 
-@Suite @MainActor struct ControlInventoryMessageTests {
+// 각 시험이 메인 액터에서 터미널 전체를 열고 이벤트를 소비한다. 같은 묶음의 창 준비가
+// 활동 51건을 처리하는 시험과 경쟁하지 않게 한다. 이벤트 수와 대기 한도는 그대로 둔다.
+@Suite(.serialized) @MainActor struct ControlInventoryMessageTests {
     // H1: 허락 카드 한 번 허락·이 주제에서 항상·거절 → POST /pending/{id}/respond {choice}, 카드가 닫히고 허락이면 그 답에 CLEARED. 409면 '이미 응답됨'.
     @Test func h1_approvalChoicesPostRespondClosesCardAndStampsCleared() async {
         let h = await TerminalHarness.make {

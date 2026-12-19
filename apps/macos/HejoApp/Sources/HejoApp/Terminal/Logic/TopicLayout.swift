@@ -12,12 +12,20 @@ enum TopicActivity {
 
 struct TopicLayout {
     static let divider = 10.0
-    static let minimumWidth = 280 + 174 + 380 + 2 * divider
+    static let twoColumnMinimum = 174 + 380 + divider
+    static let minimumWidth = 280 + divider + twoColumnMinimum
     let content: Double
     let topics: Double
     let chat: Double
 
-    init(width: Double, topics: Double, chat: Double) {
+    init(width: Double, topics: Double, chat: Double, showsContent: Bool = true) {
+        if !showsContent {
+            let space = max(Self.twoColumnMinimum, width) - Self.divider
+            content = 0
+            self.topics = min(max(topics > 0 ? topics : (space * 0.32).rounded(), 174), space - 380)
+            self.chat = space - self.topics
+            return
+        }
         let space = max(Self.minimumWidth, width) - 2 * Self.divider
         let middle = topics > 0 ? topics : (space * 0.238).rounded()
         self.topics = min(max(middle, 174), space - 660)
@@ -27,6 +35,11 @@ struct TopicLayout {
     }
 
     func dragging(chatEdge: Bool, by translation: Double) -> TopicLayout {
+        if content == 0 {
+            guard chatEdge else { return self }
+            return TopicLayout(width: topics + chat + Self.divider,
+                               topics: max(174, topics + translation), chat: 0, showsContent: false)
+        }
         let delta = chatEdge
             ? min(max(translation, 174 - topics), chat - 380)
             : min(max(translation, 280 - content), topics - 174)

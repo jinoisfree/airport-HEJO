@@ -23,6 +23,9 @@ def test_device_rejects_spoofing_before_dispatch(finance_tools, monkeypatch):
     monkeypatch.setattr(runtime, "dispatch_device", dispatch)
     denied = {"ok": False, "error": "denied"}
     for bad in [dict(READ, profile="mira"), dict(READ, device="x"), dict(READ, session_id="s"),
+                dict(READ, payload={"path": "/absolute.txt"}),
+                dict(READ, payload={"path": "a//b"}),
+                {"op": "write", "payload": {"path": "a/../out", "text": "x"}},
                 dict(READ, payload={"path": "example.txt", "approved": True}),
                 {"op": "command", "payload": {"name": "date && pwd"}},
                 {"op": "type", "payload": {"app": "test", "text": "abc"}}]:

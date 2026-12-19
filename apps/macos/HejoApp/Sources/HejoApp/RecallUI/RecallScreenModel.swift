@@ -115,12 +115,9 @@ final class RecallScreenModel: ObservableObject {
                 : ["claude_code", "paseo"].contains(source.kind) && url.pathExtension.lowercased() == "jsonl")
         else { return }
         run(importing: true) {
-            let status = try await call(RecallRequest(op: "status"))
-            try Task.checkCancellation()
-            guard status.storage == "ready", status.revision == revision,
-                  status.sources.contains(source) else { throw CocoaError(.fileReadNoPermission) }
+            try await RecallIntake.checkGrant(source: source, revision: revision, using: call)
             let request = try await load(url, source, revision)
-            try Task.checkCancellation()
+            try await RecallIntake.checkGrant(source: source, revision: revision, using: call)
             let result = try await call(request)
             try Task.checkCancellation()
             try self.showImport(result, source: source)

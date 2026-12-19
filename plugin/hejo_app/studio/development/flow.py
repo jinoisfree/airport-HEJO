@@ -264,9 +264,10 @@ def source_key(item: dict) -> str:
     return f"p{item['seq']}"
 
 
-def timeline_keyed(items, limit: int) -> list[tuple[str, dict]]:
+def timeline_keyed(items, limit: int, *, preserve_time: bool = False) -> list[tuple[str, dict]]:
     """timeline과 같은 항목에 원본 키를 붙인 (키, 항목) 목록. 같은 원본 키가 겹치면 두 번째부터 "#n"을 붙인다.
-    report 카드의 키는 그 assistant_message 키 + "/report"다."""
+    report 카드의 키는 그 assistant_message 키 + "/report"다.
+    내부 알림 판정에서는 발주 시각과 비교할 수 있게 원본 시각의 소수 초를 유지한다."""
     result: list[tuple[str, dict]] = []
     counts: dict[str, int] = {}
     last = 0
@@ -282,7 +283,7 @@ def timeline_keyed(items, limit: int) -> list[tuple[str, dict]]:
         actor = item.get("actor") if item.get("actor") in ("user", "parent", "child") else "parent"
         call_id = item.get("call_id") if isinstance(item.get("call_id"), str) else None
         status = item.get("status") if isinstance(item.get("status"), str) else None
-        at = stamp(item.get("at"))
+        at = item.get("at") if preserve_time else stamp(item.get("at"))
         if kind == "plugin":
             shown = card(item, seq)
             result.append((key, dict(seq=seq, kind="card", actor=actor, summary=shown["kind"], call_id=None,

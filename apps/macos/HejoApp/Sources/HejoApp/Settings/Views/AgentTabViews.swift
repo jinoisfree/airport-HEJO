@@ -148,59 +148,6 @@ private struct StudioTabs<Item: Equatable>: NSViewRepresentable {
     }
 }
 
-/// 창 기준 좌표로 끌기 시작점과 이동량을 계산한다.
-private struct StudioDividerInput: NSViewRepresentable {
-    let width: CGFloat
-    let resize: (CGFloat) -> Void
-    let reset: () -> Void
-    let step: (Int) -> Void
-
-    final class Input: NSView {
-        var actions: StudioDividerInput?
-        private var start: CGFloat?
-        override var acceptsFirstResponder: Bool { true }
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
-
-        override func mouseDown(with event: NSEvent) {
-            window?.makeFirstResponder(self)
-            if event.clickCount == 2 {
-                start = nil
-                actions?.reset()
-            } else if let actions {
-                start = actions.width - event.locationInWindow.x
-            }
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            if let start { actions?.resize(start + event.locationInWindow.x) }
-        }
-
-        override func mouseUp(with event: NSEvent) { start = nil }
-
-        override func keyDown(with event: NSEvent) {
-            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
-                super.keyDown(with: event)
-                return
-            }
-            switch event.keyCode {
-            case 123: actions?.step(-1)
-            case 124: actions?.step(1)
-            case 36: actions?.reset()
-            default: super.keyDown(with: event)
-            }
-        }
-    }
-
-    func makeNSView(context: Context) -> Input {
-        let view = Input()
-        view.focusRingType = .exterior
-        view.setAccessibilityElement(false)
-        return view
-    }
-
-    func updateNSView(_ view: Input, context: Context) { view.actions = self }
-}
-
 private enum AgentSection: String, CaseIterable {
     case basic = "기본 설정"
     case library = "공유 라이브러리"
@@ -231,7 +178,6 @@ struct AgentsTabView: View {
     @EnvironmentObject private var navigation: SettingsNavigation
     @SettingsLocal private var section = AgentSection.basic
     @SettingsLocal private var showingDevelopment = false
-    @SettingsLocal private var split: CGFloat = 0.47
     @ObservedObject var model: AgentSettingsModel
     @ObservedObject var hire: AgentHireModel
     @ObservedObject var activity: EmployeeSettingsActivity
@@ -255,10 +201,6 @@ struct AgentsTabView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let compact = width < 890
-            let available = width - 24
-            let base = min(available - 440, max(425, available * split))
-            let leftWidth = compact ? width : base
-            let rightWidth = compact ? width : width - leftWidth - 24
             VStack(spacing: 0) {
                 if compact {
                     StudioTabs(name: "작업 화면", identifier: "settings.agents.pane", items: [false, true],
@@ -276,33 +218,18 @@ struct AgentsTabView: View {
                                     runner: StudioDevelopmentHost.runner(for: model), hire: hire) { management }
                         .settingsAnchor(.studioDevelopment)
                 } else {
-                // 창 너비가 바뀌어도 개발 중인 대화와 입력 상태를 유지한다.
-                HStack(spacing: 0) {
-                    management
-                        .frame(width: leftWidth)
-                        .studioPaneHidden(compact && showingDevelopment)
-                    if !compact {
-                        Divider()
-                            .overlay { Capsule().fill(.secondary).frame(width: 4, height: 36) }
-                            .frame(width: 24)
-                            .accessibilityHidden(true)
-                            .overlay(StudioDividerInput(width: leftWidth,
-                                resize: { split = min(available - 440, max(425, $0)) / available },
-                                reset: { split = 0.47 }, step: { adjust($0, available: available) }))
-                            .help("좌우 방향키 또는 드래그로 너비 조절, Return 또는 두 번 클릭으로 초기화")
-                            .background(ResizeCursorArea(cursor: .resizeLeftRight, accessibility:
-                                ChatWidthAccessibility(label: "에이전트 관리 너비", chat: leftWidth,
-                                    range: 425...(available - 440),
-                                    adjust: { adjust($0, available: available) })))
+                    // 탭 전환 중에도 두 화면의 입력 상태는 유지한다.
+                    HStack(spacing: 0) {
+                        management
+                            .frame(width: width)
+                            .studioPaneHidden(showingDevelopment)
+                        StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
+                                        push: SettingsPushReviewClient(model: model),
+                                        runner: StudioDevelopmentHost.runner(for: model), hire: hire) { EmptyView() }
+                            .settingsAnchor(.studioDevelopment)
+                            .frame(width: width)
+                            .studioPaneHidden(!showingDevelopment)
                     }
-                    // 좁은 창에서는 탭으로 나뉘므로 가운데 주제와 채팅만 보인다.
-                    StudioWorkspace(model: model, client: SettingsStudioSessionClient(model: model),
-                                    push: SettingsPushReviewClient(model: model),
-                                    runner: StudioDevelopmentHost.runner(for: model), hire: hire) { EmptyView() }
-                        .settingsAnchor(.studioDevelopment)
-                        .frame(width: rightWidth)
-                        .studioPaneHidden(compact && !showingDevelopment)
-                }
                 }
             }
         }
@@ -351,12 +278,6 @@ struct AgentsTabView: View {
         showingDevelopment = false
         section = .basic
         navigation.select(.agents, target: .model)
-    }
-
-    private func adjust(_ steps: Int, available: CGFloat) {
-        let maximum = available - 440
-        let start = min(maximum, max(425, available * split))
-        split = min(maximum, max(425, start + CGFloat(steps) * TerminalColumnLayout.adjustStep)) / available
     }
 
     private var management: some View {

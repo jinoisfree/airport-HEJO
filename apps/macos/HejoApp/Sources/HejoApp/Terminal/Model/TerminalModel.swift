@@ -1374,12 +1374,13 @@ final class TerminalModel {
         guard let plugin = clients?.plugin, let topicID = selectedTopicID, let profile = composer.profile else { return }
         do {
             let settings = try await plugin.updateSettings(topicID: topicID, profile: profile, update: update)
-            if composer.profile == profile {
+            if composer.profile == profile, selectedTopicID == topicID, pluginClient?.connectionID == plugin.connectionID {
                 composer.settings = settings
                 composer.failure = nil
                 if isRunning { settingsChangedWhileRunning = true }
             }
         } catch {
+            guard composer.profile == profile, selectedTopicID == topicID, pluginClient?.connectionID == plugin.connectionID else { return }
             composer.failure = "설정을 저장하지 못했어요: \(describe(error))"
         }
     }
@@ -2217,8 +2218,10 @@ final class TerminalModel {
         case .messageCompleted(let data):
             if data.topicID == data.message.topicID { replyReads.observe(data.message) }
             if let topicID = selectedTopicID { await messagesLoader?.apply(event, topicID: topicID) }
-            if let profile = data.message.authorProfile { stopRequested.remove(profile) }
-            settingsChangedWhileRunning = false
+            if data.topicID == selectedTopicID {
+                if let profile = data.message.authorProfile { stopRequested.remove(profile) }
+                settingsChangedWhileRunning = false
+            }
             updateDelivery(topicID: data.topicID, data.delivery)
             // 무빙워크 사람 수: 고른 프로젝트의 전달이 끝났으면 오늘 토큰 값을 다시 읽게 한다(읽는 시점·모으기는 저장소가 정한다).
             let completedProject = takeoff.knownProject[data.topicID] ?? topics.items.first { $0.id == data.topicID }?.projectID
@@ -2517,9 +2520,7 @@ extension TerminalModel: TopicDeletionObserver {
             let retainPages = !topics.items.isEmpty && (topics.hasMoreAbove || topics.hasMoreBelow
                 || topics.items.count >= ContractConstants.topicsLimitDefault)
             Task {
-                if await loader.remove(id: id), let topic {
-                    await loader.updateCounts { $0.subtract(topic) }
-                }
+                await loader.remove(id: id) { counts, removed in counts.subtract(removed) }
                 if !retainPages { await loader.reload() }
             }
         }

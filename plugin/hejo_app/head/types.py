@@ -618,6 +618,9 @@ class PurgePlan:
 class ScopeP(Protocol):
     """`scope.Scope(mem)`가 구현한다. 값의 읽기·쓰기와 판정만 한다(Hermes를 부르지 않고 다른 역할과의 겹침을 보지 않는다)."""
 
+    @property
+    def approval_epoch(self) -> int: ...
+
     def head(self) -> str:
         """지금의 헤드 프로필("" = 미지정)."""
         ...

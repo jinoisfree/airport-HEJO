@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import HejoCore
 
-@Suite("주제와 개발실 작업 삭제")
+@Suite("프로젝트·주제·개발실 작업 삭제")
 struct TopicDeletionTests {
     @Test func connectionIdentitySurvivesCopiesOnly() {
         let server = MockServer()
@@ -12,8 +12,10 @@ struct TopicDeletionTests {
         #expect(PluginClient(transport: server.transport).connectionID != client.connectionID)
     }
 
-    @Test(arguments: [false, true])
-    func failedDeletionNeverRetriesOrFallsBack(studio: Bool) async throws {
+    enum Target: CaseIterable, Sendable { case project, topic, studio }
+
+    @Test(arguments: Target.allCases)
+    func failedDeletionNeverRetriesOrFallsBack(target: Target) async throws {
         let cases: [(MockOutcome, (HejoError) -> Bool)] = [
             (.json(200, #"{"id":"other","deleted":true}"#), isDecodingError),
             (.json(200, #"{"id":"target","deleted":false}"#), isDecodingError),
@@ -26,9 +28,12 @@ struct TopicDeletionTests {
             server.stub(response)
             let client = PluginClient(transport: server.transport)
             do {
-                if studio {
+                switch target {
+                case .project:
+                    _ = try await client.deleteProject(id: "target")
+                case .studio:
                     _ = try await client.deleteStudioJob(requestID: "request", jobID: "target", revision: 2)
-                } else {
+                case .topic:
                     _ = try await client.deleteTopic(id: "target")
                 }
                 Issue.record("삭제 실패를 성공으로 처리함")

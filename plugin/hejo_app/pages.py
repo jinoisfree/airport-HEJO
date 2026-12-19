@@ -37,14 +37,14 @@ def decode_cursor(text: str, scope: CursorScope, epoch: str, now: int) -> int:
     """기준 항목의 정렬 키. 해석 불가·다른 목록 → 400 `invalid_cursor`, epoch 불일치·TTL 초과 → 410 `cursor_expired`."""
     try:
         padded = text + "=" * (-len(text) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
+        payload = json.loads(base64.b64decode(padded, altchars=b"-_", validate=True))
         key, issued_at, cur_epoch = payload["key"], payload["iat"], payload["e"]
         ok = (
-            isinstance(key, int) and not isinstance(key, bool)
-            and isinstance(issued_at, int) and isinstance(cur_epoch, str)
+            type(key) is int and -(2**63) <= key < 2**63  # SQLite INTEGER
+            and type(issued_at) is int and isinstance(cur_epoch, str)
             and payload["k"] == scope.kind and payload["p"] == scope.parent and payload["v"] == scope.variant
         )
-    except (ValueError, KeyError, TypeError, binascii.Error, UnicodeDecodeError):
+    except (ValueError, KeyError, TypeError, binascii.Error, RecursionError):
         raise errors.invalid_cursor() from None
     if not ok:
         raise errors.invalid_cursor()

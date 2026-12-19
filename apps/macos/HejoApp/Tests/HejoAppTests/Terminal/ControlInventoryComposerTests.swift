@@ -155,6 +155,59 @@ private final class ModelListPhase: @unchecked Sendable {
         #expect(m.isStopRequested("atlas"))
     }
 
+    @Test func unrelatedCompletionPreservesCurrentTurnNotices() async {
+        let h = await TerminalHarness.make {
+            runningScene($0)
+            $0.plugin("POST", "/topics/topic_a/interrupt", .ok(#"{"interrupted":["dlv_run"]}"#))
+            $0.plugin("PUT", "/topics/topic_a/agents/atlas/settings", .ok(Fixture.settings(reasoning: "Low")))
+        }
+        defer { h.cleanup() }
+        let m = h.model
+        await h.loadComposer()
+        await m.updateSettings(SettingsUpdate(reasoning: .low))
+        await m.stopAll()
+        #expect(m.isStopRequested("atlas") && m.settingsChangedWhileRunning)
+
+        h.server.emit("message.completed", id: "e-1", data: EventJSON.completed(
+            topic: "topic_b", message: Fixture.message("msg_b", topic: "topic_b", seq: 2, text: "다른 답"),
+            delivery: Fixture.delivery("dlv_msg_b", message: "msg_ub", state: "done")))
+        // 같은 스트림의 다음 활동까지 적용되면 앞선 완료 처리가 끝난 것이다.
+        h.server.emit("message.activity", id: "e-2", data: EventJSON.activity(
+            message: "msg_run", Fixture.activity("act_1", name: "web_search", state: "done")))
+        #expect(await waitUntil { m.messages.items.last?.activities.count == 1 })
+        #expect(m.isStopRequested("atlas"))
+        #expect(m.settingsChangedWhileRunning)
+
+        h.server.emit("message.completed", id: "e-3", data: EventJSON.completed(
+            message: Fixture.message("msg_run", seq: 2, text: "여기까지", state: "cancelled", delivery: "dlv_run"),
+            delivery: Fixture.delivery("dlv_run", message: "msg_u1", state: "failed")))
+        #expect(await waitUntil { !m.isStopRequested("atlas") && !m.settingsChangedWhileRunning })
+    }
+
+    @Test(arguments: [true, false])
+    func lateSettingsResponseStaysWithOriginalTopic(success: Bool) async {
+        let path = "/topics/topic_a/agents/atlas/settings"
+        let h = await TerminalHarness.make {
+            let reply: MockReply = success ? .ok(Fixture.settings(reasoning: "Low"))
+                : .error(500, code: "internal_error", message: "저장 실패")
+            $0.plugin("PUT", path, reply)
+        }
+        defer { h.cleanup() }
+        await h.loadComposer()
+        let m = h.model
+        let gate = h.server.gate("PUT", path)
+        defer { gate.open() }
+        let saving = Task { await m.updateSettings(SettingsUpdate(reasoning: .low)) }
+        #expect(await waitUntil { h.server.sent("PUT", path).count == 1 })
+        m.selectTopic("topic_b")
+        await h.loadComposer()
+        gate.open()
+        await saving.value
+        #expect(m.composer.settings?.topicID == "topic_b")
+        #expect(m.composer.settings?.reasoning.value == .high)
+        #expect(m.composer.failure == nil)
+    }
+
     // I4+: 정지 뒤 '중지를 요청했어요'는 중지 이벤트(message.completed cancelled)가 올 때까지 보이고, 오면 사라진다.
     @Test func i4plus_stopRequestedNoticeStaysUntilCancelledEvent() async {
         let h = await TerminalHarness.make {

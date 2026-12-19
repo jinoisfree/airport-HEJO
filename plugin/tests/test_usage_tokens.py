@@ -92,6 +92,17 @@ async def test_usage_sums_finished_deliveries_since_inclusive_with_null_as_zero(
 
 
 @async_test
+async def test_usage_since_at_utc_limits(hermes_home):
+    async with make_env(hermes_home / "h") as env:
+        _seed_world(env)
+        response = await env.get("/projects/proj_u1/usage", since="0001-01-01T00:00:00+09:00")
+        assert response.status_code == 400
+        assert response.json()["error"]["details"] == {"field": "since"}
+        body = await env.ok(await env.get("/projects/proj_u1/usage", since="9999-12-31T23:59:59.5Z"))
+        assert (body["total_tokens"], body["turns"]) == (0, 0)
+
+
+@async_test
 async def test_usage_without_records_is_zero(hermes_home):
     async with make_env(hermes_home / "h") as env:
         _seed_world(env)

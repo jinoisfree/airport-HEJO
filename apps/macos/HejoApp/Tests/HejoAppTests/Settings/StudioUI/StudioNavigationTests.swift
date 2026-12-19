@@ -25,7 +25,7 @@ import Testing
             return studio != nil && frame.maxX <= size.width / 2
         }
 
-        /// 좁은 창에서 개발실 화면이 창 폭 안에 들어오는지. 지금은 주제·채팅 최소 폭 때문에 넘친다.
+        /// 좁은 창에서 개발실 화면이 창 폭 안에 들어오는지 확인한다.
         func studioFits(in size: CGSize) -> Bool {
             guard let frame = rows[.studioDevelopment]?.first else { return false }
             return frame.minX >= 0 && frame.maxX <= size.width
@@ -81,15 +81,11 @@ import Testing
                 try await Task.sleep(for: .milliseconds(15))
             }
             #expect(host.bounds.size == size)
-            #expect(rendered.visible(target, in: size, compact: compact),
-                    "\(target) 강조 \(String(describing: rendered.highlight)), 행 \(rendered.rows)")
-        }
-        if compact {
-            navigation.select(.agents, target: .studioDevelopment)
-            host.layoutSubtreeIfNeeded()
-            withKnownIssue("좁은 창(890 미만)에서 개발실 주제·채팅이 창 폭을 넘는다") {
+            if compact && target == .studioDevelopment {
                 #expect(rendered.studioFits(in: size))
             }
+            #expect(rendered.visible(target, in: size, compact: compact),
+                    "\(target) 강조 \(String(describing: rendered.highlight)), 행 \(rendered.rows)")
         }
         #expect(api.requests.contains("GET /agents"))
         #expect(context.agents.profile == (hasProfile ? "writer" : nil))

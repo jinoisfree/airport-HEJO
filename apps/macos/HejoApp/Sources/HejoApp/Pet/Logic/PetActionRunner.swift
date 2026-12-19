@@ -39,9 +39,10 @@ final class PetActionRunner {
         threeTap?.onTap = { [weak self] in self?.dispatch(.toggleTerminal(.threeFingerTap)) }
     }
 
-    /// 말풍선 입력줄이 넘긴 글에 멱등 키를 붙여 `reply` 동작으로 만든다. 같은 글을 다시 보내면 같은 키다.
+    /// 말풍선 입력줄이 넘긴 글에 멱등 키를 붙인다. 같은 주제·수신자·글의 재시도는 같은 키다.
     func replyAction(topicID: String, text: String, to recipients: [String]?) -> PetAction {
-        .reply(topicID: topicID, text: text, to: recipients, clientMessageID: replyAttempt.clientMessageID(topicID: topicID, text: text))
+        .reply(topicID: topicID, text: text, to: recipients,
+               clientMessageID: replyAttempt.clientMessageID(topicID: topicID, text: text, recipients: recipients))
     }
 
     /// 화면에서 부르는 길: 그 자리에서 끝나는 동작은 바로, 요청은 작업으로 돌린다.

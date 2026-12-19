@@ -120,6 +120,9 @@ class Worker:
         with self.mem.txn():
             s = self.mem.state()
             turns = s.hour_turns + 1 if s.hour_window == key else 1
+            if turns > HEAD_TURNS_PER_HOUR_MAX:
+                # 형식 재질문과 정리 시간의 모델 호출도 같은 상한을 쓴다.
+                raise ModelError("interrupted")
             self.mem.save_state(replace(s, hour_window=key, hour_turns=turns))
 
     def _drop_session(self, session_id: str) -> None:
@@ -247,6 +250,9 @@ class Worker:
         try:
             ops = self.summarizer.parse(reply)
         except FormatError:
+            if mem.topic(topic.id) is None:
+                mem.finish(job.id)
+                return
             asked_in = self._last_session
             retry = self.summarizer.RETRY_PROMPT
             if self.mem.state().maint_session_id != asked_in:  # 세션이 바뀌었으면 앞의 물음을 함께 보낸다
@@ -255,6 +261,9 @@ class Worker:
 
         source = MemorySource(topic.id, batch[0].seq, batch[-1].seq, scope.source_profiles(batch))
         with mem.txn():
+            if mem.topic(topic.id) is None:
+                mem.finish(job.id)
+                return
             self.summarizer.apply(topic, ops, source)
             mem.set_cursor(topic.id, end_seq)
             mem.save_state(replace(mem.state(), last_summary_at=format_ts(self.clock.now())))
@@ -338,12 +347,20 @@ class Worker:
         profile = self.scope.memory_profile()
         if not profile:
             raise ModelError("memory_profile_missing")
+        epoch = self.scope.approval_epoch
+
+        def check_scope() -> None:
+            # 지정이나 관리 범위가 바뀐 뒤에는 이전 물음을 보내거나 그 답을 저장하지 않는다.
+            if self.scope.approval_epoch != epoch:
+                raise ModelError("interrupted")
+
         try:
             names = await self._profile_names()
         except HermesUnavailable:
             raise ModelError("hermes_unavailable") from None
         except HermesError as exc:
             raise ModelError(_error_code(str(exc))) from None
+        check_scope()
         if profile not in names:  # 헤드 프로필로 대신 돌리지 않는다
             raise ModelError("memory_profile_missing")
 
@@ -359,6 +376,7 @@ class Worker:
             except HermesError as exc:
                 raise ModelError(_error_code(str(exc))) from None
             session_id = opened.hermes_session_id
+            check_scope()
             self._update_state(maint_profile=profile, maint_session_id=session_id)
         self._last_session = session_id
         self._count_turn()
@@ -408,6 +426,7 @@ class Worker:
             if rotate:
                 self._drop_session(session_id)
 
+        check_scope()
         if done is None:
             raise ModelError("hermes_error")
         status = done.get("status")

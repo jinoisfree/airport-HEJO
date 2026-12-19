@@ -87,6 +87,7 @@ struct StudioWorkspaceModelTests {
         await model.reload()
         #expect(model.drafts.isEmpty)
         #expect(model.selectedID == "j2")
+        #expect(!model.hasUnsentWork)
         #expect(await fake.count("create") == 1)
     }
 

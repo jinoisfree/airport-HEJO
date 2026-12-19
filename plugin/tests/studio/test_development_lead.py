@@ -868,6 +868,20 @@ def titled(env, title):
     return [r for r in relays(env) if r.startswith(f"{leads.RELAY_PREFIX} {title}")]
 
 
+def test_direct_instruction_in_order_second_uses_precise_time(env):
+    designate(env)
+    env.clock[0] = T0 + 10.5
+    job = create(env)
+    order(env, job)
+    env.connector.items = [
+        dict(said(1, "이전", 10), at="2026-01-01T00:00:10.250Z"),
+        dict(said(2, "이후", 10), at="2026-01-01T00:00:10.750Z"),
+    ]
+    env.service.tick()
+    assert [r.rsplit("\n", 1)[-1] for r in titled(env, "Paseo 앱에서 직접 지시했어요")] == ["이후"]
+    assert env.service.tick() == 0
+
+
 def test_direct_paseo_instructions_relayed_once_recent_only(env):
     job = ordered(env)
     service = env.service
