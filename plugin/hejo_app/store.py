@@ -455,12 +455,14 @@ class Store:
                 elif existing["sql"] != definition:
                     raise StoreError("금고 저장 구조가 일치하지 않습니다.")
             self.run("CREATE INDEX IF NOT EXISTS vault_audit_at ON vault_audit(at)")
-            self._expire_vault_history()
+            self.expire_vault_history()
             # 이전 프로세스의 외부 요청은 완료 여부를 단정하거나 재전송할 수 없다.
             self.run("UPDATE vault_audit SET state='unknown' WHERE state='running'")
 
-    def _expire_vault_history(self) -> None:
-        self.run("DELETE FROM vault_audit WHERE at <= ?", (int(self.clock.now().timestamp()) - 30 * 86400,))
+    def expire_vault_history(self) -> None:
+        # 미확정 실행의 중복 방지 기록은 감사 이력과 수명이 다르다.
+        with self.txn():
+            self.run("DELETE FROM vault_audit WHERE at <= ?", (int(self.clock.now().timestamp()) - 30 * 86400,))
 
     def vault_claim(self, key: str) -> bool:
         """외부 동작 전 원본을 한 번만 선점한다. 미확정 키는 자동 해제하지 않는다."""
@@ -480,7 +482,7 @@ class Store:
             raise ValueError
         at = int(self.clock.now().timestamp())
         with self.txn():
-            self._expire_vault_history()
+            self.expire_vault_history()
             changed = self.run(
                 "INSERT INTO vault_audit(id,profile,action,decision,state,at) VALUES (?,?,?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET state=excluded.state, at=excluded.at "
@@ -493,10 +495,10 @@ class Store:
 
     def vault_results(self, profiles) -> list[dict]:
         allowed = sorted(set(profiles))
-        if not allowed:
-            return []
         with self.txn():
-            self._expire_vault_history()
+            self.expire_vault_history()
+            if not allowed:
+                return []
             marks = ",".join("?" for _ in allowed)
             rows = self.all(f"SELECT id,profile,action,decision,state,at FROM vault_audit WHERE profile IN ({marks}) "
                             "ORDER BY at DESC, rowid DESC LIMIT 100", allowed)

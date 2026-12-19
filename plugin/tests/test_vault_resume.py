@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from contextlib import closing
 from unittest.mock import ANY, AsyncMock, Mock, call
 
 import pytest
@@ -11,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from hejo_app import errors
 from hejo_app.head import vault_requests
 from hejo_app.head.vault_relay import VaultRelay
+from hejo_app.store import Store
 from hejo_app.vault_service import VaultService
 from hejo_app.vault_types import signing_data_v2
 from test_vault_devices import _key
@@ -95,6 +97,20 @@ def test_one_verified_outcome_without_synthetic_turn(env, staff, decision, state
     env.service.runner.run_turn.assert_not_called()
     env.scope.is_managed.return_value = False
     assert _pending(env)["results"] == []
+
+    # 연결과 요청 큐를 모두 교체해 메모리에 남은 응답을 읽지 않는다.
+    original = env.service.store
+    original.close()
+    with closing(Store(original.path, original.clock)) as reopened:
+        env.service.store = reopened
+        env.requests = vault_requests.VaultRequests(env.service)
+        row, = reopened.all("SELECT * FROM vault_audit")
+        assert dict(row) == result
+        assert _pending(env)["results"] == []
+        env.scope.is_managed.return_value = True
+        assert _pending(env) == {"registered": True, "items": [], "results": [result]}
+        _reject(env, body)
+        assert env.pool.call.call_count == (0 if decision == "deny" else 3)
 
 
 def _two_unlocks(env, profile="staff", manager="bitwarden"):

@@ -395,6 +395,8 @@ class Service:
                 message, deliveries = self._insert_user_message(
                     topic_id, topic["project_id"], prompt, [profile], [], "queue", format_ts(now))
             self.engine.schedule_after_send(message, deliveries)
+        # 승인 화면을 열지 않은 동안에도 기존 예약 점검 주기에 정리한다.
+        self.store.expire_vault_history()
 
     # -- 조회 보조 ------------------------------------------------------------------------------------------------
     def _project_row(self, project_id: str) -> Any:

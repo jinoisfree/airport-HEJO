@@ -1,11 +1,71 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
-from harness import TestClock
+from harness import TestClock, async_test, make_env
+from hejo_app.head.vault_requests import VaultRequests
 from hejo_app.store import Store, StoreError
+from test_vault_approval import _payment
+
+
+def test_payment_audit_projects_only_minimal_fields(tmp_path):
+    clock = TestClock()
+    path = tmp_path / "audit.db"
+    # 합성 결제 요청을 기록 경계에만 전달한다. 결제 실행이나 승인 경로는 호출하지 않는다.
+    request = SimpleNamespace(**_payment(), password="protected-marker", signature="signature-marker",
+                              settled=Event())
+    expected = dict(id=request.id, profile=request.profile, action="payment.use",
+                    decision="denied", state="not_started", at=int(clock.now().timestamp()))
+    with closing(Store(path, clock)) as store:
+        requests = VaultRequests(SimpleNamespace(store=store))
+        assert requests._record(request, "denied", "not_started") == expected
+    with closing(Store(path, clock)) as store:
+        assert [dict(row) for row in store.all("SELECT * FROM vault_audit")] == [expected]
+        assert store.vault_results([request.profile]) == [expected]
+
+
+@pytest.mark.parametrize("trigger", ["restart", "empty_scope", "write"])
+def test_retention_removes_only_due_rows(tmp_path, trigger):
+    clock = TestClock()
+    path = tmp_path / "history.db"
+    with closing(Store(path, clock)) as store:
+        assert store.vault_claim("unresolved")
+        store.vault_record("old", "atlas", "lock", "approved", "failed")
+        clock.advance(1)
+        store.vault_record("new", "beta", "vault.unlock", "denied", "not_started")
+        clock.advance(30 * 86400 - 2)
+
+    with closing(Store(path, clock)) as store:
+        assert store.scalar("SELECT COUNT(*) FROM vault_audit") == 2
+        clock.advance(1)
+        if trigger == "empty_scope":
+            assert store.vault_results([]) == []
+        elif trigger == "write":
+            store.vault_record("current", "beta", "lock", "expired", "not_started")
+        if trigger != "restart":
+            assert store.one("SELECT id FROM vault_audit WHERE id='old'") is None
+
+    with closing(Store(path, clock)) as store:
+        assert store.one("SELECT id FROM vault_audit WHERE id='old'") is None
+        assert store.one("SELECT id FROM vault_audit WHERE id='new'") is not None
+        assert not store.vault_claim("unresolved")
+
+
+@async_test
+async def test_retention_without_approval_traffic(hermes_home):
+    async with make_env(hermes_home) as env:
+        service = env.runtime.service
+        service.store.vault_record("old", "atlas", "lock", "approved", "succeeded")
+        env.clock.advance(30 * 86400 - 1)
+        await service.tick_daily()
+        assert service.store.scalar("SELECT COUNT(*) FROM vault_audit") == 1
+        env.clock.advance(1)
+        await service.tick_daily()
+        assert service.store.scalar("SELECT COUNT(*) FROM vault_audit") == 0
 
 
 def test_scope_retention_and_atomic_claim(tmp_path):
