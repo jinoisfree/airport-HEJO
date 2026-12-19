@@ -886,3 +886,22 @@ Hermes v1.0.6 `tools/toolsets.py`의 `_enabled_plugin_toolsets`는 저장된 도
 - Hermes의 실행 중 `/browser connect` 주소는 미리보기에 반영되지 않는다. 프로필 설정 다음에 `BROWSER_CDP_URL`을 읽는다.
 - 다시 시도한 직원 전달은 위임 기록이 원래 전달을 가리키므로 미리보기에 보이지 않는다.
 - 헤드 카드가 만료되면 HEJO는 Hermes에 deny를 보내지 않는다. 직원 화면 거절이나 Hermes 제한 시간으로 닫힌다.
+
+## 이전 작업 정리 (71차 후속, 사용자 결정 2026-12-19)
+
+사용자가 "A+B 모두"를 골랐다. 지금 구조와 무관한 코드와 제품 없는 합성 시험 도구를 지웠다.
+
+- **A. 죽은 코드**
+  - `plugin/hejo_app/vault_cli.py`와 그 시험: 어디에도 연결되지 않았다.
+  - `scripts/vault/proof`: 68차 시험 서명 도구다.
+  - 앱의 payment.use 결제 실행 카드: 서버가 더 이상 이 항목을 내지 않는다. 이제 이 항목은 거절만 할 수 있다.
+- **B. 합성 시험 도구**
+  - `scripts/vault/recovery`와 `plugin/tests/test_vault_restore_approval.py`: 06A·06B·06C 백업 예약·복원.
+  - `scripts/vault/managers`의 05A 항목 결속·입력 합성 시험과 그 픽스처.
+- **수락 기준 조정**: 05A(관리자 항목 결속·입력)와 06A~06C(백업·복원)는 이번 구조에서 범위 제외로 판정한다. 로그인·카드 입력은 Hermes browser_vault가 맡는다. 백업은 사용자가 70차 중지와 함께 뺐다.
+- **남긴 것**
+  - `scripts/vault/managers/check_manager.py`와 README 앞부분: 앱 보안 화면이 안내하는 소유자 점검 도구다.
+  - `scripts/vault/relay`: 시험이 쓴다.
+  - `scripts/vault/device`, `scripts/vault/staff`: 기기 등록과 직원 설치 도구다.
+  - 계약의 payment.use 서명 규칙: 지우려면 계약 변경이 필요하다.
+- **일탈 기록**: 정리 중 `rm -rf`로 커밋된 파일 `scripts/vault/device`·`scripts/vault/staff`를 빈 폴더로 오인해 지웠다. 바로 `git checkout`으로 되살렸고 작업 트리 변경은 없다.

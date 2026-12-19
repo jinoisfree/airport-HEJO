@@ -596,36 +596,6 @@ struct VaultApprovalTests {
         return .request(try JSONDecoder().decode(VaultChallengeV2.self, from: data))
     }
 
-    @Test(arguments: ["fill", "execute"])
-    func paymentCardsOpenApprovalOnlyForDisplayableExecution(operation: String) throws {
-        let execute = operation == "execute"
-        let fields = Self.paymentFields(operation)
-        let item = try Self.challenge(fields)
-        #expect(item.canApprove == execute)
-        #expect(item.title == (execute ? "결제 실행" : "카드 정보 입력"))
-        let notice = try #require(item.paymentNotice)
-        #expect(notice.contains("https://example.com · 카드 •••• 1234"))
-        #expect(!notice.contains("opaque-card"))
-        #expect(notice.contains(execute ? "주문 원본" : "결제는 별도 승인"))
-        #expect(notice.contains("지원하지 않는 입력 요청") == !execute)
-        #expect(notice.contains("수취인 merchant\n상품 item\n금액 49,000 KRW") == execute)
-        #expect(!notice.contains("pending"))
-        if execute {
-            for (key, value) in [("currency", "UNSUPPORTED"), ("payee", "<merchant>"), ("product", "0000 0000 0000 0000"),
-                                 ("amountMinor", String(repeating: "9", count: 19))] {
-                var unsafe = fields
-                unsafe[key] = value
-                let blocked = try Self.challenge(unsafe)
-                let warning = try #require(blocked.paymentNotice)
-                #expect(!blocked.canApprove)
-                #expect(warning.contains("주문 조건을 표시할 수 없습니다."))
-                #expect(warning.contains("거절만 가능"))
-                #expect(!warning.contains("merchant"))
-                #expect(!warning.contains(value))
-            }
-        }
-    }
-
     @Test func inputRequestsAreDenyOnlyWithUnsupportedNotice() throws {
         let base = Self.paymentFields("fill").filter {
             !["instrumentRef", "last4", "operation", "targetDigest",
@@ -637,30 +607,29 @@ struct VaultApprovalTests {
         for fields in [login, fill] {
             let item = try Self.challenge(fields)
             #expect(!item.canApprove)
-            #expect(item.paymentNotice == nil)
-            #expect(item.blockedNotice?.contains("이 기기에서 지원하지 않는 입력 요청") == true)
+            #expect(item.blockedNotice?.contains("이 기기에서 지원하지 않는 요청") == true)
         }
-        #expect(try Self.challenge(Self.paymentFields("fill")).blockedNotice == nil)
     }
 
-    @Test func resultStagesSeparateApprovalFromPaymentOutcome() throws {
-        func stage(_ decision: String, _ state: String, action: String = "payment.use") throws -> String {
-            let raw = #"{"id":"payment","profile":"worker","action":"\#(action)","decision":"\#(decision)","state":"\#(state)","at":1}"#
-            return try JSONDecoder().decode(VaultApprovalResult.self, from: Data(raw.utf8)).summary
+    @Test func resultStagesSeparateApprovalFromExecution() throws {
+        func stage(_ decision: String, _ state: String) throws -> String {
+            let raw = #"{"id":"request","profile":"worker","action":"vault.unlock","decision":"\#(decision)","state":"\#(state)","at":1}"#
+            return try JSONDecoder().decode(VaultApprovalResult.self, from: Data(raw.utf8)).stage
         }
-        let prefix = "worker · 결제 정보 사용 · "
-        #expect(try stage("approved", "not_started") == prefix + "승인됨 · 실행 대기")
-        #expect(try stage("approved", "running") == prefix + "승인됨 · 실행 중")
-        #expect(try stage("approved", "succeeded") == prefix + "승인됨 · 결제 성공")
-        #expect(try stage("approved", "failed") == prefix + "승인됨 · 결제 실패")
-        #expect(try stage("approved", "unknown") == prefix + "승인됨 · 확인 불가")
-        #expect(try stage("denied", "not_started") == prefix + "거절됨")
-        #expect(try stage("expired", "not_started") == prefix + "만료됨")
-        #expect(try stage("pending", "not_started") == prefix + "결정 대기")
+        #expect(try stage("approved", "not_started") == "승인됨 · 실행 대기")
+        #expect(try stage("approved", "running") == "승인됨 · 실행 중")
+        #expect(try stage("approved", "succeeded") == "승인됨 · 실행 성공")
+        #expect(try stage("approved", "failed") == "승인됨 · 실행 실패")
+        #expect(try stage("approved", "unknown") == "승인됨 · 확인 불가")
+        #expect(try stage("denied", "not_started") == "거절됨")
+        #expect(try stage("expired", "not_started") == "만료됨")
+        #expect(try stage("pending", "not_started") == "결정 대기")
         // 승인 자체는 성공으로 표시하지 않는다.
         #expect(try !stage("approved", "running").contains("성공"))
-        // 기존 잠금 해제 이력 표기는 그대로 유지한다.
-        #expect(try stage("approved", "failed", action: "vault.unlock") == "worker · 잠금 해제 · 승인 · 금고 작업 실패")
+        // 잠금 해제 이력 표기는 그대로 유지한다.
+        let raw = #"{"id":"request","profile":"worker","action":"vault.unlock","decision":"approved","state":"failed","at":1}"#
+        #expect(try JSONDecoder().decode(VaultApprovalResult.self, from: Data(raw.utf8)).summary
+            == "worker · 잠금 해제 · 승인 · 금고 작업 실패")
     }
 
     private static func paymentPending(_ operation: String = "execute", results: String = "[]") throws -> (String, Int) {
@@ -674,112 +643,10 @@ struct VaultApprovalTests {
         #"{"id":"payment","profile":"worker","action":"payment.use","decision":"\#(decision)","state":"\#(state)","at":1}"#
     }
 
-    @Test func paymentExecuteApprovalSignsOnceAndFollowsStages() async throws {
-        let (pending, _) = try Self.paymentPending()
-        let running = Self.paymentResult("approved", "running")
-        let harness = await TerminalHarness.make { server in
-            server.plugin("POST", "/vault") { request in
-                switch request.json["action"] {
-                case .string("approval.pending"): return .ok(#"{"registered":true,"items":[]}"#)
-                case .string("approval.pending.v2"): return .ok(pending)
-                case .string("approval.decide.v2"): return .ok(running)
-                default: return .error(400, code: "invalid_request")
-                }
-            }
-        }
-        defer { harness.cleanup() }
-        let client = try #require(harness.model.pluginClient)
-        let signer = FakeSigner()
-        _ = await signer.createKey()
-        let state = VaultApprovalState(signer: signer)
-        await state.refresh(client: client, head: "atlas")
-        let item = try #require(state.items.first)
-        #expect(item.canApprove)
-        state.select(item, .approve)
-        try #require(state.selection != nil)
-        // 연타: 같은 선택으로 확인을 동시에 두 번 눌러도 결정은 한 번만 보낸다.
-        let presses = (0..<2).map { _ in
-            Task { @MainActor in
-                var changes: [String] = []
-                await state.confirm(client: client, head: "atlas") { changes.append($0 + String($1)) }
-                return changes
-            }
-        }
-        for press in presses { #expect(await press.value.isEmpty) }
-        await state.confirm(client: client, head: "atlas")
-        #expect(await signer.calls == ["create", "read", "payment-approve"])
-        let decisions = harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }
-        #expect(decisions.count == 1)
-        #expect(decisions.first?.bodyText.contains("c2FtcGxl") == true)
-        #expect(decisions.first?.bodyText.contains("password") == false)
-        // 서버가 아직 같은 요청을 보여도 결정한 카드는 다시 열지 않는다.
-        #expect(state.items.isEmpty)
-        state.select(item, .approve)
-        #expect(state.selection == nil)
-        #expect(state.outcome == "worker · 결제 정보 사용 · 승인됨 · 실행 중")
-
-        for (result, expected) in [("succeeded", "결제 성공"), ("failed", "결제 실패")] {
-            let done = #"{"registered":true,"items":[],"results":[\#(Self.paymentResult("approved", result))]}"#
-            harness.server.plugin("POST", "/vault") { request in
-                request.json["action"] == .string("approval.pending.v2") ? .ok(done) : .ok(#"{"registered":true,"items":[]}"#)
-            }
-            await state.refresh(client: client, head: "atlas")
-            if result == "succeeded" {
-                #expect(state.outcome == "worker · 결제 정보 사용 · 승인됨 · 결제 성공")
-            } else {
-                // 최종 결과를 확인한 뒤에는 따라가기를 끝낸다.
-                #expect(state.outcome == nil)
-                #expect(state.results.first?.summary.hasSuffix(expected) == true)
-            }
-        }
-        #expect(harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }.count == 1)
-        #expect(!harness.server.requests.contains { $0.json["action"] == .string("sources") })
-    }
-
-    @Test func alreadyDecidedPaymentClosesCardAndReloadsResult() async throws {
-        let (pending, _) = try Self.paymentPending()
-        let (stale, _) = try Self.paymentPending(results: "[\(Self.paymentResult("denied", "not_started"))]")
-        let harness = await TerminalHarness.make { server in
-            server.plugin("POST", "/vault") { request in
-                switch request.json["action"] {
-                case .string("approval.pending"): return .ok(#"{"registered":true,"items":[]}"#)
-                case .string("approval.pending.v2"): return .ok(pending)
-                default: return .error(400, code: "invalid_request")
-                }
-            }
-        }
-        defer { harness.cleanup() }
-        let client = try #require(harness.model.pluginClient)
-        let signer = FakeSigner()
-        _ = await signer.createKey()
-        let state = VaultApprovalState(signer: signer)
-        await state.refresh(client: client, head: "atlas")
-        let item = try #require(state.items.first)
-        state.select(item, .approve)
-        // 결정 직전 재확인까지는 같은 요청이 보이고, 결정 응답 뒤 재조회에서 거절 이력이 보인다.
-        let decided = OSAllocatedUnfairLock(initialState: false)
-        harness.server.plugin("POST", "/vault") { request in
-            switch request.json["action"] {
-            case .string("approval.pending"): return .ok(#"{"registered":true,"items":[]}"#)
-            case .string("approval.pending.v2"): return .ok(decided.withLock { $0 } ? stale : pending)
-            default:
-                decided.withLock { $0 = true }
-                return .error(400, code: "invalid_request")
-            }
-        }
-        await state.confirm(client: client, head: "atlas")
-        #expect(decided.withLock { $0 })
-        #expect(state.selection == nil)
-        #expect(state.items.isEmpty)
-        #expect(state.outcome == "worker · 결제 정보 사용 · 거절됨")
-        state.select(item, .approve)
-        state.select(item, .deny)
-        #expect(state.selection == nil)
-        #expect(harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }.count == 1)
-    }
-
-    @Test func fillRequestCanOnlyBeDenied() async throws {
-        let (pending, _) = try Self.paymentPending("fill")
+    // 서버는 결제 실행 대신 카드 입력 허용을 낸다. 결제 항목이 와도 승인 없이 거절만 할 수 있다.
+    @Test(arguments: ["execute", "fill"])
+    func paymentUseCanOnlyBeDenied(operation: String) async throws {
+        let (pending, _) = try Self.paymentPending(operation)
         let denied = Self.paymentResult("denied", "not_started")
         let harness = await TerminalHarness.make { server in
             server.plugin("POST", "/vault") { request in
@@ -799,6 +666,10 @@ struct VaultApprovalTests {
         await state.refresh(client: client, head: "atlas")
         let item = try #require(state.items.first)
         #expect(!item.canApprove)
+        #expect(item.title == "결제 정보 사용")
+        #expect(item.blockedNotice == VaultApprovalRequest.unsupported)
+        guard case .request(let challenge) = item else { Issue.record("결제 항목이 아님"); return }
+        #expect(!VaultDeviceSigner.approvable(challenge))
         state.select(item, .approve)
         #expect(state.selection == nil)
         state.select(item, .deny)
@@ -807,7 +678,7 @@ struct VaultApprovalTests {
         let decisions = harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }
         #expect(decisions.count == 1)
         #expect(decisions.first?.bodyText.contains("deny") == true)
-        #expect(state.outcome == "worker · 결제 정보 사용 · 거절됨")
+        #expect(state.outcome == "worker · 결제 정보 사용 · 거절 · 금고 작업 미시작")
     }
 
     @Test func changedUnlockAfterSigningCannotConsumeProtectedInput() async throws {
@@ -1007,7 +878,7 @@ extension VaultApprovalTests {
         #expect(valid.title == "카드 입력 허용")
         #expect(valid.consentScreen == Self.consentJPEG)
         #expect(valid.consentScreenNotice == nil)
-        #expect(valid.paymentNotice == nil && valid.blockedNotice == nil)
+        #expect(valid.blockedNotice == nil)
         #expect(VaultApprovalRequest.consentGuide == "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다.")
 
         // 해시 불일치: 화면을 보이지 않고 "화면을 확인할 수 없음"을 알린다. 허용 자체는 가능하다.
