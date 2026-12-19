@@ -75,7 +75,7 @@ final class PetActionRunner {
     func performLocal(_ action: PetAction) -> Bool {
         switch action {
         case .toggleTerminal(let trigger):
-            if trigger == .threeFingerTap, !effects.gestureAllowed() { return false }
+            if trigger == .threeFingerTap, !settings.threeTapEnabled || !effects.gestureAllowed() { return false }
             effects.toggleTerminal()
         case .openTerminal:
             effects.openTerminal()

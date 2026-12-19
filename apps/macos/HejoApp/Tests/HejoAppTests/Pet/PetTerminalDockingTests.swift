@@ -23,12 +23,28 @@ import Testing
     var isWindowCommandResize = false
     var onFrameChanged: ((CGRect) -> Void)?
     var onCloseRequested: (() -> Void)?
+    var settings: PetSettings?
     var frame: CGRect {
         get { stored }
         set { stored = newValue; writes.append(newValue); notifications += 1; onFrameChanged?(newValue) }
     }
     /// 사용자가 창을 끌거나 크기를 바꾼다(펫 쪽이 쓴 것이 아니다).
-    func userSetFrame(_ frame: CGRect) { stored = frame; notifications += 1; onFrameChanged?(frame) }
+    func userSetFrame(_ frame: CGRect) {
+        stored = frame
+        notifications += 1
+        onFrameChanged?(frame)
+        // 실제 창과 같이 창 쪽이 사용자 프레임을 기록한다.
+        if isVisible && !isFullScreen && !isWindowCommandResize {
+            settings?.setTerminalFrame(stored, for: .full)
+        }
+    }
+    func prepare(docking: PetTerminalDocking) {
+        if let target = settings?.terminalFrame(for: .full) {
+            frame = target
+        } else {
+            docking.placeForOpening()
+        }
+    }
     func show(makeKey: Bool) { isVisible = true }
     func hide() { isVisible = false }
     /// 창에 입힌 나타남 모양과 그때의 창 프레임(나타남이 목표 프레임에서 일어나는지 본다).
@@ -62,6 +78,7 @@ import Testing
         self.reduced = reduced
         sprite = CGRect(origin: origin, size: CGSize(width: 192, height: 208))
         host.frame = CGRect(origin: .zero, size: size)
+        host.settings = settings
         host.writes = []; host.notifications = 0
         docking = PetTerminalDocking(host: host, settings: settings)
         flow = PetTerminalFlow(host: host, clock: { [unowned self] in self.now }, reducedMotion: { [unowned self] in self.reduced })
@@ -77,7 +94,8 @@ import Testing
         }
         docking.persistPetPosition = { [unowned self] in self.persisted += 1 }
         docking.isOpen = { [unowned self] in self.flow.isOpenOrOpening }
-        flow.onWillOpen = { [unowned self] in self.docking.placeForOpening() }
+        flow.onWillOpen = { [unowned self] in self.host.prepare(docking: self.docking) }
+        flow.onShown = { [unowned self] in self.docking.attachToWindow() }
         host.onFrameChanged = { [unowned self] in self.docking.hostFrameChanged($0) }
     }
     deinit { TestDefaults.remove(suite) }
@@ -254,6 +272,63 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
 // MARK: 붙어 다니기
 
 @Suite @MainActor struct PetTerminalDockingTests {
+    // 12. 펫을 다른 화면으로 옮겨도 저장된 창만 기준으로 삼는다. 자동 재배치에는 창 쓰기가 없다.
+    @Test func savedFrameOnAnotherDisplayMovesOnlyThePet() {
+        let second = PetDisplay(frame: CGRect(x: -1600, y: 0, width: 1600, height: 1000),
+                                visible: CGRect(x: -1600, y: 0, width: 1600, height: 970))
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650), screens: DockRig.standard + [second])
+        let saved = CGRect(x: -1500, y: 70, width: 1200, height: 700)
+        rig.settings.setTerminalFrame(saved, for: .full)
+        rig.open()
+        #expect(rig.host.frame == saved && rig.host.writes == [saved])
+        #expect(second.visible.contains(rig.body))
+        #expect(close(rig.body.minY + 20, saved.maxY))
+        #expect(close(rig.foot.midX, saved.maxX))
+        rig.host.writes = []
+        rig.docking.refit()
+        #expect(rig.host.writes.isEmpty && rig.settings.terminalFrame(for: .full) == saved)
+    }
+
+    // 12. 실제로 창이 움직인 끌기만 놓는 순간 한 번 통지한다.
+    @Test func petDragCommitsOnlyTheChangedFinalFrame() {
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650))
+        rig.open()
+        var commits: [CGRect] = []
+        rig.docking.commitPetDrag = { [unowned rig] in commits.append(rig.host.frame) }
+        let origin = rig.sprite.origin
+        let frame = rig.host.frame
+        #expect(rig.docking.drag(to: CGPoint(x: origin.x + 30, y: origin.y)))
+        #expect(rig.docking.drag(to: CGPoint(x: origin.x + 80, y: origin.y)))
+        #expect(commits.isEmpty && rig.settings.terminalSize == nil)
+        rig.docking.endDrag()
+        rig.docking.endDrag()
+        #expect(commits == [frame.offsetBy(dx: 80, dy: 0)])
+        #expect(rig.docking.drag(to: rig.sprite.origin))
+        rig.docking.endDrag()
+        #expect(commits.count == 1)
+    }
+
+    // 12·13. 숨은 펫은 창이 이동해도 따라가지 않고, 다시 보이면 그 창에만 붙는다.
+    @Test func hiddenPetIgnoresResizeDragAndRefitThenReattaches() {
+        let rig = DockRig(pet: CGPoint(x: 700, y: 650))
+        rig.open()
+        let start = rig.sprite
+        rig.docking.canDock = { false }
+        rig.host.writes = []
+        rig.placeCalls = []
+        let moved = CGRect(x: 50, y: 100, width: 1200, height: 680)
+        rig.host.frame = moved
+        rig.docking.refit()
+        #expect(!rig.docking.drag(to: CGPoint(x: 100, y: 200)))
+        rig.docking.endDrag()
+        #expect(rig.sprite == start && rig.placeCalls.isEmpty && rig.persisted == 0)
+        #expect(rig.host.writes == [moved] && rig.settings.terminalSize == nil)
+        rig.docking.canDock = { true }
+        rig.docking.attachToWindow()
+        #expect(close(rig.body.minY + 20, moved.maxY))
+        #expect(rig.host.writes == [moved])
+    }
+
     // 규칙(핵심 1): 열면 `PetPlacement(expanded:)` 규칙의 프레임으로 창이 열린다. 나타남과 실제 창 보이기가 같은 목표 프레임에서 일어난다.
     @Test func openingUsesPlacementFrame() {
         let rig = DockRig(pet: CGPoint(x: 700, y: 650))
@@ -669,6 +744,12 @@ private func contentClear(of frame: CGRect, body: CGRect) -> Bool {
         let controller = try PetController(host: host, source: DockSource(), actions: DockActions(), settings: settings,
                                            atlas: sharedPetAtlas, threeTap: ThreeTapController(settings: settings, live: false))
         controller.displays = { screens }
+        host.settings = settings
+        controller.flow.onWillOpen = { [weak controller] in
+            guard let controller else { return }
+            host.prepare(docking: controller.docking)
+        }
+        controller.show()
         controller.placePet(at: CGPoint(x: 700, y: 650))
         return controller
     }

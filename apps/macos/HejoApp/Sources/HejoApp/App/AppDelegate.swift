@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pet = self.pet {
             activityPanel = DeviceActivityPanel(pet: pet.panel) { [weak pet, weak model] in
                 pet?.openTerminal()
+                guard model?.ensureFullMode() == true else { return }
                 if let topic = DeviceActivityModel.shared.request?.topicID {
                     Task { await model?.openTopic(id: topic) }
                 }
@@ -100,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updater.attach(terminal: terminal, pet: pet, settingsVisible: { [weak terminal] in
             guard let terminal else { return false }
-            return terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
+            return terminal.model.presentation.mode == .full && terminal.model.navigation.settingsVisible(terminalVisible: terminal.isVisible)
         })
         // 메뉴 막대 아이콘(보임/숨김), 전역 단축키, 로그인 항목, 테마 등 저장된 설정을 시작할 때 한 번 적용한다.
         context.general.applyAtLaunch()

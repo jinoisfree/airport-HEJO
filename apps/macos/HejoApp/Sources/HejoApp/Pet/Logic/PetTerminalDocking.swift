@@ -2,7 +2,7 @@
 // 변경: 원본은 펫 패널 하나가 대화창을 품어 펫·대화창이 한 창이었다. 새 HEJO의 터미널은 별도 창(`PetTerminalHost`)이라 같은 계산
 // (`PetPlacement(expanded:)`)을 두 창의 프레임으로 나눠 적용한다. 원본에 없던 것: 창을 끌면 펫이 따라오고(창 이동 알림),
 // 창 크기를 바꾸면 펫이 머리 위 같은 가로 비율 자리에 다시 앉으며(원본은 펫 기준으로만 창을 바꿨다), 이동 알림이 서로를 되부르지 않게
-// 막고, 전체 화면 창은 따라가지 않는다. 창 위치는 저장하지 않고 펫 위치만 저장한다(창 크기는 `PetSettings.terminalSize`).
+// 막고, 전체 화면 창은 따라가지 않는다. 창 위치·크기는 창이 저장한다. 붙은 펫을 끌고 놓으면 창에 한 번 알린다.
 // 창은 언제나 펫 발이 있는 화면의 보이는 영역(메뉴 막대·Dock 제외) 안에 있다(`PetDockGeometry.contained` 한 곳). 펫을 끌면 창 자리는
 // `끌기 시작 때의 창 + 펫 이동량`을 그 영역 안으로 밀어 넣은 값이라, 벽에 막힌 방향만 멈추고 나머지는 1:1로 따라오며 오차가 쌓이지 않는다.
 // 끌기를 놓으면 펫이 창 머리(창이 위에 있었으면 창 밑) 가장 가까운 자리로 돌아가 앉는다. 창 이동 알림은 알림에 실린 프레임 대신
@@ -80,8 +80,11 @@ final class PetTerminalDocking {
     /// 터미널이 열려 있거나 열리는 중이다(`PetTerminalFlow.isOpenOrOpening`).
     var isOpen: () -> Bool = { false }
 
-    /// 사용자가 맞춘 창 크기. 화면에 맞추려고 줄어든 크기는 여기에 들어가지 않는다.
-    private(set) var preferredSize: CGSize
+    /// 라이트·관제실 표시·전환 중에는 창과 펫이 서로를 옮기지 않는다.
+    var canDock: () -> Bool = { true }
+    var commitPetDrag: () -> Void = {}
+    private let initialSize: CGSize
+    var preferredSize: CGSize { settings.terminalSize ?? initialSize }
     private var lastFrame: CGRect
     private var applying = false
     private var ratio: CGFloat = 0.5
@@ -92,12 +95,12 @@ final class PetTerminalDocking {
     init(host: PetTerminalHost, settings: PetSettings) {
         self.host = host
         self.settings = settings
-        preferredSize = settings.terminalSize ?? host.frame.size
+        initialSize = host.frame.size
         lastFrame = host.frame
     }
 
     /// 펫과 붙어 다니는 중이다(열려 있거나 열리는 중이고 전체 화면이 아니다).
-    var isDocked: Bool { isOpen() && !host.isFullScreen }
+    var isDocked: Bool { isOpen() && !host.isFullScreen && canDock() }
 
     /// 펫 발이 있는 화면(`PetDisplay.nearest`)의 보이는 영역. 창을 넣는 기준이다.
     func visibleArea(forPet sprite: CGRect) -> CGRect {
@@ -111,29 +114,44 @@ final class PetTerminalDocking {
 
     // MARK: 열 때
 
-    /// 터미널 창을 열기 직전에 불러 목표 프레임을 정한다(`PetPlacement(expanded: true)` 규칙).
-    func placeForOpening() {
-        guard !host.isFullScreen else { return }
-        layOut(below: nil)
-    }
-
-    /// 펫이 움직였거나 화면이 바뀌었을 때(펫 위치 초기화·크기 조절·화면 구성 변경) 붙은 모양을 다시 맞춘다. 창이 펫 아래·위에 있던 쪽을 유지한다.
-    func refit() {
-        guard isDocked, dragStart == nil, let sprite = petSprite() else { return }
-        layOut(below: PetDockGeometry.isBelow(frame: host.frame, sprite: sprite))
-    }
-
-    private func layOut(below: Bool?) {
-        guard let sprite = petSprite() else { return }
+    /// 저장 위치 없는 전체 창의 배치 후보만 계산한다. 실제 적용은 창이 담당한다.
+    func openingFrame(preferred: CGSize, minimum: CGSize, below: Bool? = nil) -> CGRect? {
+        guard !host.isFullScreen, let sprite = petSprite() else { return nil }
         let foot = PetLayout.visibleSprite(in: sprite)
         let display = PetDisplay.nearest(to: CGPoint(x: foot.midX, y: foot.minY), in: displays())
-        let size = CGSize(width: max(preferredSize.width, host.minimumSize.width), height: max(preferredSize.height, host.minimumSize.height))
+        let size = CGSize(width: max(preferred.width, minimum.width), height: max(preferred.height, minimum.height))
         let placement = PetPlacement(spriteOrigin: sprite.origin, scale: scale(), visibleFrame: display.visible, screenFrame: display.frame,
-                                     expanded: true, preferredSize: size, below: below, minimumSize: host.minimumSize)
-        write(PetDockGeometry.contained(placement.globalBubble, minimum: host.minimumSize, in: display.visible))
-        var seated = placement.globalSprite
-        if seated.origin != sprite.origin { seated = placePet(seated.origin) ?? seated }
-        remember(sprite: seated, frame: host.frame, updateRatio: true)
+                                     expanded: true, preferredSize: size, below: below, minimumSize: minimum)
+        return PetDockGeometry.contained(placement.globalBubble, minimum: minimum, in: display.visible)
+    }
+
+    /// 저장된 창이 다른 화면에 있어도 펫만 옮긴다. 숨기거나 전환하면 진행 중이던 끌기도 끊는다.
+    func attachToWindow() {
+        dragStart = nil
+        lastFrame = host.frame
+        guard isDocked, let sprite = petSprite() else { return }
+        let frame = host.frame
+        let screen = PetDisplay.nearest(to: CGPoint(x: frame.midX, y: frame.midY), in: displays())
+        let seat = PetDockGeometry.nearestSeat(sprite: sprite, frame: frame, below: PetDockGeometry.isBelow(frame: frame, sprite: sprite))
+        let target = PetLayout.constrainedSprite(CGRect(origin: seat, size: sprite.size), screen: screen.visible, screenFrame: screen.frame)
+        let seated = target.origin == sprite.origin ? sprite : placePet(target.origin) ?? target
+        remember(sprite: seated, frame: frame, updateRatio: true)
+    }
+
+    /// 위치 초기화·크기 조절·화면 변경 때 사용자 창이 있으면 펫만 붙인다.
+    func refit() {
+        guard isDocked, dragStart == nil, let sprite = petSprite() else { return }
+        placeForOpening(below: PetDockGeometry.isBelow(frame: host.frame, sprite: sprite))
+    }
+
+    /// 펫 기준의 초기 프레임을 직접 요청하거나 표시 중 위치를 다시 맞출 때 사용한다.
+    func placeForOpening(below: Bool? = nil) {
+        guard canDock() else { return }
+        if settings.terminalFrame(for: .full) == nil,
+           let target = openingFrame(preferred: preferredSize, minimum: host.minimumSize, below: below) {
+            write(target)
+        }
+        attachToWindow()
     }
 
     // MARK: 펫을 끌 때
@@ -168,6 +186,7 @@ final class PetTerminalDocking {
             seated = placePet(seat) ?? CGRect(origin: seat, size: sprite.size)
         }
         remember(sprite: seated, frame: frame, updateRatio: true)
+        if frame != start.frame { commitPetDrag() }
     }
 
     // MARK: 창을 끌 때
@@ -181,16 +200,13 @@ final class PetTerminalDocking {
         guard new != lastFrame else { return }
         let old = lastFrame
         lastFrame = new
-        guard host.isVisible, !host.isFullScreen, let sprite = petSprite() else { return }
+        guard host.isVisible, isDocked, let sprite = petSprite() else { return }
         if new.size != old.size {
-            // 창 크기 변경: 펫은 머리 위 같은 가로 비율 자리에 다시 앉는다. 사용자가 맞춘 크기로 저장한다.
-            // 창 단추(최대화·이전 크기)가 바꾼 크기는 사용자가 맞춘 크기가 아니므로 저장하지 않는다(이전 크기로 돌아갈 값을 지킨다).
-            if !host.isWindowCommandResize {
-                preferredSize = new.size
-                settings.terminalSize = new.size
-            }
+            // 창 크기 변경 시 같은 가로 비율로 따라간다. 사용자 프레임 여부는 창만 판정한다.
             let below = PetDockGeometry.isBelow(frame: new, sprite: sprite)
-            let target = contained(new, pet: sprite)
+            let follow = CGRect(origin: PetDockGeometry.seatedOrigin(frame: new, ratio: ratio, scale: scale(), below: below),
+                                size: sprite.size)
+            let target = contained(new, pet: follow)
             if target != new { write(target) }
             let frame = host.frame
             let origin = PetDockGeometry.seatedOrigin(frame: frame, ratio: ratio, scale: scale(), below: below)

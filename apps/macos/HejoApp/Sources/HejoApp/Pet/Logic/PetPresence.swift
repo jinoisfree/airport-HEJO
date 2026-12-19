@@ -9,9 +9,9 @@ enum PetPresence {
     /// 숨김·보임 페이드 시간(초).
     static let fadeDuration: TimeInterval = 0.25
 
-    /// 바깥 펫을 숨길지. 관제실 칸을 설정에서 꺼 두었으면 펫은 지금처럼 창 머리에 걸터앉는다.
-    static func hidden(terminalOpen: Bool, controlRoomVisible: Bool) -> Bool {
-        terminalOpen && controlRoomVisible
+    /// 라이트는 관제실 그림이 항상 있고, 전체에서만 관제실 칸 설정을 따른다.
+    static func hidden(terminalOpen: Bool, controlRoomVisible: Bool, mode: TerminalMode = .full) -> Bool {
+        terminalOpen && (mode == .light || controlRoomVisible)
     }
 
     /// 패널에 입힐 한 번의 바뀜.

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MessageAttachmentsView: View {
     let attachments: [Attachment]
+    @Environment(\.isLightTerminal) private var light
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -18,6 +19,11 @@ struct MessageAttachmentsView: View {
                 .help(attachment.name)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(isImage ? "첨부 이미지" : "첨부 파일") \(attachment.name)")
+            }
+            if light && !attachments.isEmpty {
+                Text("파일 이름만 확인할 수 있어요")
+                    .font(.system(size: 11))
+                    .accessibilityIdentifier("chat.attachment.metadataOnly")
             }
         }
     }

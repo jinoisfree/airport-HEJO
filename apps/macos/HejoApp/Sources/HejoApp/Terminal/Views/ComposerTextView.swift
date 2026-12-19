@@ -22,6 +22,7 @@ struct ComposerTextView: NSViewRepresentable {
     var font: NSFont = .systemFont(ofSize: 14)
     var textColor: NSColor = .labelColor
     var maxLines = 5
+    var expandsFromSingleLine = false
     var onTextChange: (_ text: String, _ caret: Int) -> Void
     var onCaretChange: (_ caret: Int) -> Void
     var onKeyAction: (ComposerKeyAction) -> Void
@@ -102,10 +103,24 @@ struct ComposerTextView: NSViewRepresentable {
         let width = max(proposal.width ?? 300, 60)
         container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
-        let used = layout.usedRect(for: container).height
+        var used = layout.usedRect(for: container).height
         let line = layout.defaultLineHeight(for: font)
+        if expandsFromSingleLine {
+            // 한글 대체 글꼴과 실제 줄 간격 때문에 기본 글꼴의 줄 높이와 실측값이 다를 수 있다.
+            // 마지막 개행 뒤의 빈 줄을 포함하되 여섯 번째 표시 줄 이후는 편집 영역에서 스크롤한다.
+            used = max(used, layout.extraLineFragmentRect.maxY)
+            var count = 0
+            layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { rect, _, _, _, stop in
+                count += 1
+                if count == maxLines {
+                    used = min(used, rect.maxY)
+                    stop.pointee = true
+                }
+            }
+        }
+        let minimum = expandsFromSingleLine ? line + Self.verticalInset * 2 : Self.minimumHeight
         let maxHeight = line * CGFloat(maxLines) + Self.verticalInset * 2
-        let height = min(max(used + Self.verticalInset * 2, Self.minimumHeight), max(maxHeight, Self.minimumHeight))
+        let height = min(max(used + Self.verticalInset * 2, minimum), max(maxHeight, minimum))
         return CGSize(width: width, height: height)
     }
 

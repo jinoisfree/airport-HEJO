@@ -11,6 +11,34 @@ struct TerminalRootView: View {
 
     var body: some View {
         let palette = TerminalPalette.make(isDark: colorScheme == .dark)
+        Group {
+            if model.presentation.mode == .light {
+                LightTerminalView(model: model)
+            } else {
+                fullTerminal
+                    .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width,
+                           minHeight: TerminalWindowPolicy.minimumContentSize().height)
+            }
+        }
+        .alert("Hermes에 연결한 뒤 가계부를 열 수 있어요.", isPresented: $showConnectionNotice) {
+            Button("확인", role: .cancel) {}
+        }
+        .onChange(of: model.phase) { _, _ in finance = nil }
+        // 설정(관제실 탭)에서 헤드를 바꾸고 돌아오면 관제실 칸·관제실 구성원을 다시 읽는다.
+        .onChange(of: model.navigation.showingSettings) { _, showing in if !showing { Task { await model.refreshHead() } } }
+        // 금융 창은 일반 채팅 모델이 내장 금융 공간을 고른 상태로 돈다. 일반 프로젝트로 넘어가면('내 답 필요' 이동 등) 닫고,
+        // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다.
+        .onChange(of: model.selectedProjectID) { _, _ in syncFinance() }
+        .onChange(of: model.isFinanceSelected) { _, _ in syncFinance() }
+        .environment(\.palette, palette)
+        .environment(\.agentAvatars, model.avatars)
+        .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
+        .foregroundStyle(palette.ink)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
+    }
+
+    private var fullTerminal: some View {
         // 10단계 추가 3: 창 너비에서 가운데·채팅 너비를 계산한다(채팅 너비는 사용자가 손잡이로 정한 값, 창이 바뀌면 가운데가 늘고 준다).
         GeometryReader { proxy in
             let windowWidth = proxy.size.width
@@ -58,26 +86,10 @@ struct TerminalRootView: View {
             }
             .onChange(of: windowWidth, initial: true) { _, width in model.resizeTerminal(contentWidth: width) }
         }
-        .alert("Hermes에 연결한 뒤 가계부를 열 수 있어요.", isPresented: $showConnectionNotice) {
-            Button("확인", role: .cancel) {}
-        }
-        .onChange(of: model.phase) { _, _ in finance = nil }
-        // 설정(관제실 탭)에서 헤드를 바꾸고 돌아오면 관제실 칸·관제실 구성원을 다시 읽는다.
-        .onChange(of: model.navigation.showingSettings) { _, showing in if !showing { Task { await model.refreshHead() } } }
-        // 금융 창은 일반 채팅 모델이 내장 금융 공간을 고른 상태로 돈다. 일반 프로젝트로 넘어가면('내 답 필요' 이동 등) 닫고,
-        // 금융 공간이 골라지면('내 답 필요'가 금융 주제일 때) 연다.
-        .onChange(of: model.selectedProjectID) { _, _ in syncFinance() }
-        .onChange(of: model.isFinanceSelected) { _, _ in syncFinance() }
-        .environment(\.palette, palette)
-        .environment(\.agentAvatars, model.avatars)
-        .appliesMotionPolicy(of: model)   // S5: 동작 줄이기 설정을 활주로·회전 빛·반짝임에 전달
-        .foregroundStyle(palette.ink)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
-        .frame(minWidth: TerminalWindowPolicy.minimumContentSize().width, minHeight: TerminalWindowPolicy.minimumContentSize().height)
     }
 
     private func syncFinance() {
+        guard model.presentation.mode == .full else { return }
         if model.isFinanceSelected {
             if finance == nil {
                 model.navigation.showChat()
@@ -204,34 +216,63 @@ struct TopBarView: View {
                 Text(" 터미널").font(.system(size: 15, weight: .bold))
             }
 
-            if showingFinance {
-                Text("금융").foregroundStyle(palette.accent)
-            } else if model.navigation.showingSettings, let context = model.navigation.context {
-                SettingsCrumb(navigation: context.navigation)
+            if model.presentation.mode == .light {
+                Spacer(minLength: 0)
+                Button { model.submit(.toggleLightPin) } label: {
+                    Image(systemName: model.presentation.pinned ? "pin.fill" : "pin")
+                        .foregroundStyle(model.presentation.pinned ? palette.accent : palette.ink)
+                        .frame(width: 28, height: 30)
+                }
+                .buttonStyle(.hejo)
+                .help(model.presentation.pinned ? "고정 해제" : "항상 위에 표시")
+                .accessibilityLabel("항상 위에 표시")
+                .accessibilityValue(model.presentation.pinned ? "켬" : "끔")
+                .accessibilityIdentifier("terminal.light.pin")
             } else {
-                crumb
+                if showingFinance {
+                    Text("금융").foregroundStyle(palette.accent)
+                } else if model.navigation.showingSettings, let context = model.navigation.context {
+                    SettingsCrumb(navigation: context.navigation)
+                } else {
+                    crumb
+                }
+
+                Spacer(minLength: 8)
+
+                if !showingFinance, model.phase.isConnected, let client = model.pluginClient, let openFinance {
+                    FinanceQuestionCount(client: client, open: openFinance)
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                    Text(TerminalFormat.clock(timeline.date))
+                        .font(.mono(15, .medium))
+                        .foregroundStyle(palette.accent)
+                }
+
+                connection
+
+                attention
             }
-
-            Spacer(minLength: 8)
-
-            if !showingFinance, model.phase.isConnected, let client = model.pluginClient, let openFinance {
-                FinanceQuestionCount(client: client, open: openFinance)
-            }
-            TimelineView(.periodic(from: .now, by: 1)) { timeline in
-                Text(TerminalFormat.clock(timeline.date))
-                    .font(.mono(15, .medium))
-                    .foregroundStyle(palette.accent)
-            }
-
-            connection
-
-            attention
+            modeButton
         }
         .padding(.horizontal, 24)
         .frame(height: 56)
         .background(palette.background.opacity(0.88))
         .overlay(alignment: .bottom) { Rectangle().fill(palette.line2).frame(height: 1) }
         .background(WindowDragHandle())
+    }
+
+    private var modeButton: some View {
+        let light = model.presentation.mode == .light
+        let title = light ? "전체 모드로 전환" : "라이트 모드로 전환"
+        return Button { model.submit(.switchTerminalMode) } label: {
+            Image(systemName: light ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
+                .frame(width: 28, height: 30)
+        }
+        .buttonStyle(.hejo)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("terminal.mode")
+        .disabled(model.overlay != nil || model.presentation.switching)
     }
 
     /// 경로 `프로젝트 › 주제`. 아직 고른 것이 없으면 안내.

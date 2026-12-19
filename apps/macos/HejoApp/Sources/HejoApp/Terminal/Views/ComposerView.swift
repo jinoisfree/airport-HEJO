@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 struct ComposerView: View {
     let model: TerminalModel
     let topic: Topic
+    private let connectionID: UUID?
+    @Environment(\.isLightTerminal) private var isLight
     @Environment(\.palette) private var palette
     @Local private var caret = 0
     @Local private var caretRequest = CaretRequest()
@@ -23,11 +25,18 @@ struct ComposerView: View {
     init(model: TerminalModel, topic: Topic) {
         self.model = model
         self.topic = topic
+        connectionID = model.pluginClient?.connectionID
         _pickers = Local(wrappedValue: ComposerPickerSession(model: model))
     }
 
     private var draft: TopicDraft { model.draft }
     private var recipient: RecipientDisplay { model.composerRecipient }
+
+    /// 파일 선택기나 편집기가 열린 뒤 연결·주제가 바뀔 수 있다.
+    private var isCurrent: Bool {
+        model.pluginClient?.connectionID == connectionID && model.selectedTopicID == topic.id &&
+            (model.presentation.mode == .full || model.lightReady)
+    }
 
     /// 지금 열려 있어야 하는 @ 자동완성(조각과 후보).
     private var mention: (query: MentionQuery, members: [Member])? {
@@ -50,23 +59,38 @@ struct ComposerView: View {
         let preferences = model.chatPreferences
         let enabled = model.composer.profile != nil
         let bindings = ComposerBindings(
-            text: Binding(get: { draft.text }, set: { model.setDraftText($0) }),
+            text: Binding(get: { draft.text }, set: { if isCurrent { model.setDraftText($0) } }),
             placeholder: topic.archived ? "보관된 주제예요" : model.isHeadSpaceReadOnly ? Self.readOnlyPlaceholder : recipient.placeholder,
             running: running, canSend: model.canSendDraft,
             model: pickers.modelChip.title, reasoning: pickers.reasoningChip.title,
-            permission: pickers.permissionChip.title, disabledReason: "",
-            send: { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) },
-            stop: { model.submit(.stopAll) },
+            permission: isLight && model.composer.settings == nil ? "미확인" : pickers.permissionChip.title,
+            disabledReason: "",
+            send: { if isCurrent { model.submit(.sendDraft(ComposerSendHints.buttonMode(preferences, running: running))) } },
+            stop: { if isCurrent { model.submit(.stopAll) } },
             usage: summary.percent.map { Double($0) / 100 },
             chooseModel: enabled ? { pickers.toggle(.model) } : nil,
             chooseReasoning: enabled ? { pickers.toggle(.reasoning) } : nil,
-            choosePermission: enabled ? { pickers.toggle(.permission) } : nil)
+            choosePermission: enabled && (!isLight || model.composer.settings != nil) ? { pickers.toggle(.permission) } : nil)
         SharedComposer(
             bindings: bindings, editor: inputField(bindings), allowsQueuedSend: true, pickers: pickers,
             notice: Self.nextTurnNotice(model), contextHelp: summary.helpText,
             sendHelp: ComposerSendHints.help(preferences, running: running)
         ) {
-            if model.isHeadSpaceReadOnly { readOnlyNotice } else { recipientNotice(recipient) }
+            if model.isHeadSpaceReadOnly { readOnlyNotice }
+            else if let warning = model.draftHeadWarning {
+                Text(warning).font(.system(size: 11)).foregroundStyle(TerminalPalette.error)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else { recipientNotice(recipient) }
+            if isLight, let failure = model.composer.failure {
+                HStack(spacing: 6) {
+                    Text(failure).lineLimit(1).help(failure).foregroundStyle(TerminalPalette.error)
+                    Button("다시 읽기") {
+                        if isCurrent { model.retryLightComposerSettings() }
+                    }
+                    .buttonStyle(.hejo).fixedSize().foregroundStyle(palette.accent)
+                }
+                .font(.system(size: 11))
+            }
             deliveryLines
             attachmentRow
             if let session = model.recallChat, !session.start {
@@ -74,13 +98,17 @@ struct ComposerView: View {
             }
         } attachment: {
             ComposerAttachButton(identifier: "composer.attach") { urls in
-                guard model.selectedTopicID == topic.id else { return }
+                guard isCurrent else { return }
                 model.submit(.attachURLs(urls))
             }
             .disabled(topic.archived || model.isHeadSpaceReadOnly)
         } context: {
-            ContextPopover(model: model, summary: summary, flightCode: topic.flightCode, agent: recipient.title)
+            ContextPopover(model: model, summary: summary, flightCode: topic.flightCode, agent: recipient.title) {
+                if isCurrent && recipient.primaryProfile == model.composer.profile { model.submit(.compressContext) }
+            }
         }
+        // 주제 교체 때 이전 조합 문자·실행 취소 기록과 팝오버를 함께 내린다.
+        .id(isLight ? topic.id : nil)
         .overlay(alignment: .topLeading) {
             if let mention {
                 ComposerMentionList(members: mention.members, mentionIndex: mentionIndex) {
@@ -94,7 +122,10 @@ struct ComposerView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Self.recipientAccessibilityLabel(recipient))
         .onAppear { model.composerTargetChanged(profile: recipient.primaryProfile) }
-        .onChange(of: recipient.primaryProfile) { _, profile in model.composerTargetChanged(profile: profile) }
+        .onChange(of: recipient.primaryProfile) { _, profile in
+            pickers.close()
+            model.composerTargetChanged(profile: profile)
+        }
         .onChange(of: topic.id) { _, _ in
             pickers.close()
             caret = (model.draft.text as NSString).length
@@ -166,12 +197,13 @@ struct ComposerView: View {
         if attachments.contains(where: { $0.kind == .file }) {
             let height = AttachmentChipView.rowHeight
             let spacing: CGFloat = 6
+            let natural = min(height * 2.5 + 2 * spacing, (height + spacing) * CGFloat(attachments.count) - spacing)
             ScrollView {
                 VStack(alignment: .leading, spacing: spacing) {
                     attachmentChips
                 }
             }
-            .frame(height: min(height * 2.5 + 2 * spacing, (height + spacing) * CGFloat(attachments.count) - spacing))
+            .frame(minHeight: isLight ? height : natural, idealHeight: natural, maxHeight: natural)
         } else if !attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) { attachmentChips }
@@ -234,12 +266,13 @@ extension ComposerView {
             },
             onCaretChange: { caret = $0 },
             onKeyAction: handle,
-            onPasteImage: { file in Task { @MainActor in await model.perform(.attach([file])) } },
-            onPasteURLs: { urls in model.submit(.attachURLs(urls)) })
+            onPasteImage: { file in if isCurrent { model.submit(.attach([file])) } },
+            onPasteURLs: { urls in if isCurrent { model.submit(.attachURLs(urls)) } })
     }
 
     /// 키 규칙(`ComposerKeyPolicy`)이 정한 동작을 실행한다.
     private func handle(_ action: ComposerKeyAction) {
+        guard isCurrent else { return }
         switch action {
         case .send(let mode): model.submit(.sendDraft(mode))
         case .acceptMention:
@@ -254,7 +287,8 @@ extension ComposerView {
         case .historyNewer: model.submit(.historyNewer)
         case .cycleModel: model.submit(.cycleModel)
         case .cycleReasoning: model.submit(.cycleReasoning)
-        case .cyclePermission: model.submit(.cyclePermission)
+        case .cyclePermission:
+            if !isLight || model.composer.settings != nil { model.submit(.cyclePermission) }
         case .insertNewline, .passThrough, .cancel: break
         }
     }
@@ -364,17 +398,23 @@ private struct ContextPopover: View {
     let summary: ContextSummary
     let flightCode: String
     let agent: String
+    let compress: () -> Void
+    @Environment(\.isLightTerminal) private var isLight
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("컨텍스트").font(.system(size: 11)).foregroundStyle(.secondary)
             ProgressView(value: Double(summary.percent ?? 0), total: 100)
             row("사용", summary.usageText)
+            if isLight, let context = model.composer.context,
+               let used = context.used, used >= 0, let limit = context.limit, limit > 0 {
+                row("남음", "\(TerminalFormat.tokens(max(0, limit - used))) 토큰")
+            }
             row("비율", summary.percentText)
             row("이 주제 세션", "\(flightCode) · \(agent)")
             if summary.estimated { Text("추정값이에요").font(.system(size: 11)).foregroundStyle(.secondary) }
             Divider()
-            Button { model.submit(.compressContext) } label: {
+            Button(action: compress) {
                 HStack(spacing: 6) {
                     if model.isCompressing { ProgressView().controlSize(.mini) }
                     Text(model.isCompressing ? "압축하는 중…" : "대화 압축").font(.system(size: 12, weight: .medium))

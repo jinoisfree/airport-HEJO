@@ -12,6 +12,7 @@ enum TerminalAction {
     /// 창 최대화(T6)·이전 크기로(T7). 창 컨트롤러가 맡는다(요청 없음).
     case maximizeTerminal
     case restoreTerminalSize
+    case switchTerminalMode, toggleLightPin
     case reconnect
     case changeAddress(String)
     case login(provider: String, username: String, password: String)
@@ -102,7 +103,7 @@ enum TerminalAction {
 
     /// 동작의 이름(인자 없음). ID 대응표와 시험이 쓴다.
     enum Name: String, CaseIterable, Sendable {
-        case jumpToNextAttention, closeTerminal, maximizeTerminal, restoreTerminalSize, reconnect, changeAddress, login
+        case jumpToNextAttention, closeTerminal, maximizeTerminal, restoreTerminalSize, switchTerminalMode, toggleLightPin, reconnect, changeAddress, login
         case selectProject, projectRowAppeared, showOverlay, dismissOverlay, createProject, setProjectSearch, retryProjects
         case completeFolder, revealWorkspace, copyWorkspacePath, changeWorkspace, loadProjectAgents
         case pinProject, unpinProject, movePinnedProject, dropPinnedProject
@@ -124,6 +125,8 @@ enum TerminalAction {
         case .closeTerminal: return .closeTerminal
         case .maximizeTerminal: return .maximizeTerminal
         case .restoreTerminalSize: return .restoreTerminalSize
+        case .switchTerminalMode: return .switchTerminalMode
+        case .toggleLightPin: return .toggleLightPin
         case .reconnect: return .reconnect
         case .changeAddress: return .changeAddress
         case .login: return .login
@@ -219,6 +222,8 @@ enum TerminalControlMap {
         // 창 최대화(T6, 초록 점)·이전 크기로(T7, 노란 점). 사용자 저장 크기는 최대화가 바꾸지 않는다.
         "T6": [.maximizeTerminal],
         "T7": [.restoreTerminalSize],
+        "T8": [.switchTerminalMode],
+        "T9": [.toggleLightPin],
         "G2": [.projectRowAppeared],
         "G3": [.showOverlay, .dismissOverlay, .createProject],
         "G3+": [.showOverlay, .createProject, .completeFolder],
@@ -298,6 +303,8 @@ extension TerminalModel {
         case .closeTerminal: closeHandler?()
         case .maximizeTerminal: maximizeHandler?()
         case .restoreTerminalSize: restoreSizeHandler?()
+        case .switchTerminalMode: switchTerminalMode()
+        case .toggleLightPin: toggleLightPin()
         case .reconnect: await connectAndLoad()
         case .changeAddress(let address): return await changeAddress(address)
         case .login(let provider, let username, let password): return await login(provider: provider, username: username, password: password)
@@ -353,8 +360,12 @@ extension TerminalModel {
         case .retryDelivery(let id): return await failureText(retryDelivery(deliveryID: id))
         case .requestUndo(let id): return await failureText(requestUndo(messageID: id))
         case .compressContext: return await failureText(compressContext())
-        case .respondApproval(let item, let choice): await respond(to: item, choice: choice)
-        case .respondQuestion(let item, let answers): await respond(to: item, answers: answers)
+        case .respondApproval(let item, let choice):
+            guard presentation.mode == .full || (lightReady && pendingForSelectedTopic.contains(item)) else { return nil }
+            await respond(to: item, choice: choice)
+        case .respondQuestion(let item, let answers):
+            guard presentation.mode == .full || (lightReady && pendingForSelectedTopic.contains(item)) else { return nil }
+            await respond(to: item, answers: answers)
         case .messageRowAppeared(let id): messageRowAppeared(id)
         case .retryMessages: retryMessages()
         case .toggleActivityList(let id): toggleActivityList(messageID: id)
@@ -391,12 +402,23 @@ extension TerminalModel {
         let topic = selectedTopicID
         let project = selectedProjectID
         let card = topicStart?.clientMessageID
+        let mode = presentation.mode
+        let generation = presentation.generation
         Task {
             switch action {
+            case .switchTerminalMode, .toggleLightPin:
+                // 같은 화면에서 연달아 들어온 전환이나 닫힌 창에서 예약한 동작을 실행하지 않는다.
+                guard generation == presentation.generation, mode == presentation.mode else { return }
             case .deleteTopic:
                 guard connectionID == pluginClient?.connectionID, project == selectedProjectID else { return }
-            case .attach, .attachURLs, .attachToTopicStart, .attachURLsToTopicStart, .sendDraft:
-                guard topic == selectedTopicID, project == selectedProjectID,
+            case .attach, .attachURLs, .attachToTopicStart, .attachURLsToTopicStart, .sendDraft,
+                 .stopAll, .compressContext, .updateSettings, .cycleModel, .cycleReasoning, .cyclePermission,
+                 .sendTopicStart, .retryTopicStart, .respondApproval, .respondQuestion, .applyMention, .removeAttachment,
+                 .setDraftText, .historyOlder, .historyNewer, .setTopicStartText, .applyTopicStartMention,
+                 .removeTopicStartAttachment, .retryDelivery, .requestUndo, .sendCardButton:
+                guard connectionID == pluginClient?.connectionID, mode == presentation.mode,
+                      generation == presentation.generation, mode == .full || lightReady,
+                      topic == selectedTopicID, project == selectedProjectID,
                       card == topicStart?.clientMessageID else { return }
             default: break
             }

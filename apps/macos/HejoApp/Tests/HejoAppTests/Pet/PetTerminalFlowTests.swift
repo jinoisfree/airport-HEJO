@@ -7,12 +7,13 @@ import Testing
 
 @MainActor private final class FakeHost: PetTerminalHost {
     var isVisible = false
+    var canShow = true
     var frame = CGRect(x: 100, y: 100, width: 1280, height: 800)
     var log: [String] = []
     /// 창에 입힌 나타남 모양들(순서대로).
     var appearances: [PetWindowAppearance] = []
     var onCloseRequested: (() -> Void)?
-    func show(makeKey: Bool) { log.append(makeKey ? (isVisible ? "key" : "show+key") : "show"); isVisible = true }
+    func show(makeKey: Bool) { log.append(makeKey ? (isVisible ? "key" : "show+key") : "show"); isVisible = canShow }
     func hide() { isVisible = false; log.append("hide") }
     func applyAppearance(_ appearance: PetWindowAppearance) { appearances.append(appearance); log.append("appear") }
     var opacity: CGFloat { appearances.last?.opacity ?? 1 }
@@ -53,6 +54,32 @@ import Testing
 }
 
 @Suite @MainActor struct PetTerminalFlowTests {
+    @Test func closeCancelsModeSwitchBeforeTheFade() {
+        let rig = Rig()
+        var cancellations = 0
+        rig.flow.onWillClose = { cancellations += 1 }
+        rig.flow.open()
+        rig.flow.toggle()
+        rig.flow.close()
+        #expect(cancellations == 1 && rig.host.isVisible)
+        rig.run(1)
+        #expect(!rig.host.isVisible && !rig.host.log.contains("key"))
+    }
+
+    @Test func failedOrCancelledOpeningNeverReopensOnTheKeyFrame() {
+        for canShow in [false, true] {
+            let rig = Rig()
+            rig.host.canShow = canShow
+            rig.flow.open()
+            if canShow { rig.host.hide() }
+            rig.host.canShow = true
+            rig.run(1)
+            #expect(!rig.host.isVisible && !rig.flow.isOpenOrOpening && !rig.flow.isAnimating)
+            #expect(rig.recorder.settled == [false])
+            #expect(rig.host.appearances.last == .identity)
+        }
+    }
+
     // 규칙: 열기는 입력을 받은 그 자리에서 실제 창을 보인다(그림 찍기 없음). 시작 모양(투명·살짝 작음)을 먼저 입히고 창을 보인 뒤,
     // 한 프레임만큼 진행한 모양을 바로 그린다. 0.16초가 지나면 제 모양으로 돌아간다.
     @Test func openingShowsTheRealWindowImmediately() {

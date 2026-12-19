@@ -52,6 +52,8 @@ final class PetTerminalFlow {
     var onStep: ((PetTransitionStep) -> Void)?
     /// 열기가 새로 시작되기 직전(첫 단계 전). 펫 기준 목표 프레임을 창에 정한다. 도는 중에 되돌려 여는 경우에는 부르지 않는다.
     var onWillOpen: (() -> Void)?
+    /// 닫기 시작과 동시에 표시 전환을 취소한다. 실제 창이 사라지는 시점까지 미루지 않는다.
+    var onWillClose: (() -> Void)?
     /// 실제 창이 막 보였다(펫이 창보다 위에 뜨도록 높이를 다시 정한다).
     var onShown: (() -> Void)?
     /// 여닫기가 끝났다(열림 여부).
@@ -84,6 +86,7 @@ final class PetTerminalFlow {
         if running == nil, host.isVisible == opening { return }
         let continuing = running != nil
         if opening, !continuing { onWillOpen?() }
+        if !opening { onWillClose?() }
         // 사라지는 중에 되돌려 열면 같은 창을 다음 프레임에 다시 키 창으로 만든다.
         pendingKey = opening && continuing && !reducedMotion()
         let from: CGFloat = continuing ? progress : (opening ? 0 : 1)
@@ -105,6 +108,11 @@ final class PetTerminalFlow {
                 return
             }
             perform(step, from: from)
+            if step == .showTerminal, !host.isVisible {
+                // 화면이 사라져 열 수 없었다. 다음 프레임의 키 창 요청이 다시 열지 않게 한다.
+                finishHidden()
+                return
+            }
         }
         onSettled?(opening)
     }
@@ -116,6 +124,7 @@ final class PetTerminalFlow {
             // 움직임이 있으면 이번 프레임에는 창만 보이고, 키 창은 다음 프레임(`tick`)에 만든다.
             let deferKey = !reducedMotion()
             host.show(makeKey: !deferKey)
+            guard host.isVisible else { return }
             pendingKey = deferKey
             onShown?()
         case .hideTerminal: host.hide()
@@ -129,9 +138,20 @@ final class PetTerminalFlow {
         host.applyAppearance(PetWindowMotion.appearance(progress: value, anchor: anchor()))
     }
 
+    private func finishHidden() {
+        if running != nil { onClockNeeded?(false) }
+        running = nil
+        pendingKey = false
+        progress = 0
+        tail = []
+        host.applyAppearance(.identity)
+        onSettled?(false)
+    }
+
     /// 시계가 부른다. 시간으로 진행도를 구해 그리고, 끝나면 남은 단계를 실행한다.
     func tick() {
         guard let current = running else { return }
+        guard host.isVisible else { finishHidden(); return }
         if pendingKey {
             pendingKey = false
             if current.opening { host.show(makeKey: true) }

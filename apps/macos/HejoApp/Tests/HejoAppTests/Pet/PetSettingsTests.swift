@@ -19,6 +19,10 @@ import Testing
         #expect(settings.threeTapEnabled)
         #expect(!settings.paused)
         #expect(settings.position == nil)
+        #expect(settings.lastTerminalMode == .full)
+        #expect(!settings.lightPinned)
+        #expect(settings.terminalFrame(for: .full) == nil)
+        #expect(settings.terminalFrame(for: .light) == nil)
     }
 
     // 규칙: 크기는 25~200%로 자른다. 이상한 값(NaN)은 100%.
@@ -54,8 +58,12 @@ import Testing
         let (settings, defaults, cleanup) = make(); defer { cleanup() }
         settings.name = "a"; settings.scalePercent = 80; settings.bubbleAlwaysShown = true; settings.bubbleReplyEnabled = true
         settings.threeTapEnabled = true; settings.position = CGPoint(x: 1, y: 2); settings.paused = true
+        settings.lastTerminalMode = .light
+        settings.lightPinned = true
+        settings.setTerminalFrame(CGRect(x: 20, y: 10, width: 1200, height: 840), for: .full)
+        settings.setTerminalFrame(CGRect(x: 40, y: 50, width: 420, height: 800), for: .light)
         let keys = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("hejo.") }
-        #expect(keys.count == 8)
+        #expect(keys.count == 14)
         #expect(keys.allSatisfy { $0.hasPrefix("hejo.pet.") })
         let banned = ["token", "password", "secret", "credential", "key", "auth"]
         for key in keys { for word in banned { #expect(!key.lowercased().contains(word), "\(key)") } }

@@ -1,13 +1,5 @@
 // v23 기준, 최종 UI 확정본 (design-drafts/hejo-mockup-v23.html)
-// 10단계 추가 2(갈래 E): 펫에 붙어 다니기 위해 `PetTerminalHost`에 필요한 `onFrameChanged`(창 이동·크기 변경 알림)·`minimumSize`·`windowLevel`·
-// `isFullScreen`을 더했다(창 프레임 설정은 기존 `frame` 설정자를 쓴다). 화면 구성·동작은 그대로다.
-// 10단계 추가 3(갈래 E): 창 크기 조절. 패널을 `.titled`+`.fullSizeContentView`+`.resizable`로 만들되 제목 막대는 투명·제목 숨김·신호등 3개 숨김이라
-// 모양은 그대로다. 최소 크기는 `TerminalWindowPolicy.minimumContentSize()`(D), 최대는 창이 있는 화면의 보이는 영역이다.
-// 사용자가 바꾼 크기는 `PetSettings.terminalSize`에 저장하고(펫 붙이기와 같은 값) 다음에 열 때 쓴다. 화면에 맞추려 줄어든 크기는 저장하지 않는다.
-// 펫 여닫기는 창 그림을 찍지 않고 창 자체의 나타남 모양(`applyAppearance`)으로 한다. 창은 화면의 보이는 영역(메뉴 막대·Dock 제외) 밖으로 나가지 않는다
-// (`constrainFrameRect`와 펫 붙이기가 같은 계산 `PetDockGeometry.contained`를 쓴다).
-// 창 최대화(T6)·이전 크기로(T7): 위쪽 막대의 초록·노란 점이 `maximize()`·`restoreUserSize()`를 부른다. 최대화는 직접 쓰는 프레임이라
-// 사용자 크기(`terminalSize`)로 저장되지 않고, 이전 크기는 저장 크기와 최대화 전 왼쪽 위 모서리로 돌아간다(`TerminalWindowSizing.restoredFrame`).
+// 하나의 패널에 전체와 라이트를 번갈아 표시한다. 사용자가 정한 프레임만 모드별로 저장한다.
 import AppKit
 import HejoCore
 import QuartzCore
@@ -130,11 +122,20 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     var onCloseRequested: (() -> Void)?
     /// 창이 옮겨지거나 크기가 바뀔 때마다 새 프레임으로 부른다(사용자가 끌 때도, `frame`을 설정할 때도). 펫이 따라 움직이는 데 쓴다.
     var onFrameChanged: ((CGRect) -> Void)?
+    /// 펫이 있는 화면의 가용 영역과, 보이는 펫을 기준으로 계산한 전체 창의 첫 위치.
+    var petScreen: (() -> CGRect?)?
+    var fullDockFrame: ((CGSize, CGSize) -> CGRect?)?
 
     /// 창 본체. 시험이 사용자의 끌기·접근성 크기 변경처럼 직접 프레임을 쓸 수 있게 열어 둔다(앱 코드는 `frame`·`setFrame`을 쓴다).
     let panel: TerminalPanel
+    private lazy var root = makeContentView()
     private let sizeSettings: PetSettings
     private var screenObserver: NSObjectProtocol?
+    private var screens: [ScreenGeometry]
+    private var preparedFrame: CGRect?
+    private var applyingLayout = false
+    private var lastFrame: CGRect?
+    private var pendingMove: CGRect?
     /// 우리가 직접 프레임을 쓰거나 크기 한계를 바꾸는 동안(그때 오는 크기 변경 알림은 사용자가 한 일이 아니다).
     private var isProgrammatic = false
     /// 최대화(T6) 직전 프레임. 이전 크기로(T7) 돌아갈 위치에 쓰고, 돌아가면 비운다.
@@ -145,16 +146,27 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     /// - Parameters:
     ///   - dependencies: 연결을 얻는 방법(`TerminalDependencies(connector:)`).
     ///   - frame: 처음 위치·크기. 없으면 저장된 사용자 크기(없으면 기본 크기)로 주 화면 가운데.
-    ///   - sizeSettings: 사용자 창 크기를 저장하는 곳(펫 붙이기와 같은 `PetSettings.terminalSize`). 시험은 임시 `UserDefaults`를 넣는다.
+    ///   - sizeSettings: 모드별 사용자 프레임. 시험은 임시 `UserDefaults`를 넣는다.
     ///   - startsModel: `false`면 연결을 시작하지 않는다(시험용).
     init(dependencies: TerminalDependencies, frame: CGRect? = nil, sizeSettings: PetSettings = PetSettings(), startsModel: Bool = true) {
-        model = TerminalModel(dependencies: dependencies)
+        let model = TerminalModel(dependencies: dependencies)
+        self.model = model
         self.sizeSettings = sizeSettings
-        let initialFrame = frame ?? Self.defaultFrame(saved: sizeSettings.terminalSize)
+        model.installPresentation(settings: sizeSettings)
+        preparedFrame = frame
+        let mode = model.presentation.mode
+        let screens = Self.currentScreens()
+        self.screens = screens
+        let initialFrame = frame ?? LightWindowLayout(
+            mode: mode, saved: sizeSettings.terminalFrame(for: mode), preferredScreen: NSScreen.main?.visibleFrame,
+            screens: screens, fullSize: sizeSettings.terminalSize ?? Self.preferredSize
+        )?.frame ?? CGRect(origin: .zero, size: mode == .full ? Self.preferredSize : LightWindowLayout.preferredSize)
         panel = TerminalPanel(
             contentRect: initialFrame, styleMask: TerminalWindowPolicy.styleMask, backing: .buffered, defer: false)
         super.init()
         configurePanel()
+        model.presentation.onSwitch = { [weak self] mode in self?.switchPanel(to: mode) ?? false }
+        model.presentation.onPin = { [weak self] _ in self?.refreshLevel() }
         // 터미널 닫기(T2): 닫기 요청 동작이 있으면 그것을, 없으면 그냥 숨긴다.
         model.closeHandler = { [weak self] in
             guard let self else { return }
@@ -163,11 +175,11 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         // 창 최대화(T6)·이전 크기로(T7).
         model.maximizeHandler = { [weak self] in self?.maximize() }
         model.restoreSizeHandler = { [weak self] in self?.restoreUserSize() }
-        panel.contentView = makeContentView()
+        panel.contentView = root
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshLevel() }
+            MainActor.assumeIsolated { self?.updateScreens() }
         }
         refreshLevel()
         if startsModel { model.start() }
@@ -197,6 +209,7 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
             open()
             NSApp.activate(ignoringOtherApps: true)
             show(makeKey: true)
+            guard model.ensureFullMode() else { return false }
             // 확인 카드 또는 시트에서 진행 중인 작업을 덮지 않는다.
             return model.overlay == nil && panel.attachedSheet == nil
         }
@@ -223,12 +236,25 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     /// 창을 보인다. 다른 앱의 포커스를 빼앗지 않는다(`makeKey`가 `true`일 때만 키 창으로 만든다).
     func show(makeKey: Bool = false) {
-        updateSizeLimits()
-        refreshLevel()
+        let prepared = preparedFrame
+        let wasProgrammatic = isProgrammatic
+        isProgrammatic = true
+        defer { isProgrammatic = wasProgrammatic }
+        if !panel.isVisible {
+            model.presentation.onWillShow?()
+            let mode = model.presentation.mode
+            guard let layout = openingLayout(for: mode, prepared: preparedFrame) else { return }
+            preparedFrame = nil
+            apply(layout)
+        }
         if makeKey { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
+        lastFrame = panel.frame
+        refreshLevel()
+        if let prepared, prepared != panel.frame { onFrameChanged?(panel.frame) }
     }
 
     func hide() {
+        model.presentation.onHide?()
         panel.orderOut(nil)
     }
 
@@ -243,6 +269,8 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
         panel.setFrame(frame, display: true, animate: animate)
+        if !panel.isVisible { preparedFrame = panel.frame }
+        frameChanged()
         isProgrammatic = wasProgrammatic
         refreshLevel()
     }
@@ -266,7 +294,9 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     func restoreUserSize() {
         guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
         let target = TerminalWindowSizing.restoredFrame(
-            userSize: sizeSettings.terminalSize ?? Self.preferredSize, previous: preMaximizeFrame, current: panel.frame,
+            userSize: sizeSettings.terminalFrame(for: model.presentation.mode)?.size
+                ?? (model.presentation.mode == .light ? LightWindowLayout.preferredSize : sizeSettings.terminalSize ?? Self.preferredSize),
+            previous: preMaximizeFrame, current: panel.frame,
             minimum: panel.sizeLimits.minimum, visibleFrame: visible)
         preMaximizeFrame = nil
         commandSetFrame(target)
@@ -305,27 +335,132 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         panel.allowsKeyInput = allowed
     }
 
-    /// 창이 메뉴 막대 영역에 닿는지에 따라 높이를 다시 정한다.
+    private static func currentScreens() -> [ScreenGeometry] {
+        NSScreen.screens.map { ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
+
+    private var expectedLevel: TerminalWindowLevel {
+        TerminalWindowPolicy.level(windowFrame: panel.frame, screens: Self.currentScreens(),
+                                   mode: model.presentation.mode, pinned: model.presentation.pinned)
+    }
+
+    /// isFloatingPanel 변경으로 AppKit이 높이를 바꿀 수 있으므로 level은 마지막에 쓴다.
     func refreshLevel() {
-        let screens = NSScreen.screens.map { ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
-        panel.level = TerminalWindowPolicy.level(windowFrame: panel.frame, screens: screens).nsLevel
+        let level = expectedLevel
+        let floating = level != .normal
+        if panel.isFloatingPanel != floating { panel.isFloatingPanel = floating }
+        if panel.level != level.nsLevel { panel.level = level.nsLevel }
+    }
+
+    private func openingLayout(for mode: TerminalMode, prepared: CGRect? = nil) -> LightWindowLayout? {
+        screens = Self.currentScreens()
+        let current = (panel.screen ?? NSScreen.main)?.visibleFrame
+        return LightWindowLayout(
+            mode: mode, saved: sizeSettings.terminalFrame(for: mode) ?? prepared,
+            preferredScreen: mode == .light ? petScreen?() ?? current : current,
+            screens: screens, fullSize: sizeSettings.terminalSize ?? Self.preferredSize, dock: fullDockFrame)
+    }
+
+    /// 열기와 전환 중 좌표 변경은 펫 끌기나 사용자 조작이 아니다. 최종 위치에 펫을 앉히는 일은 펫 쪽이 맡는다.
+    private func apply(_ layout: LightWindowLayout) {
+        applyingLayout = true
+        pendingMove = nil
+        preMaximizeFrame = nil
+        panel.sizeLimits = (layout.minimum, TerminalWindowSizing.maximumSize(visibleFrame: layout.visible, minimum: layout.minimum))
+        panel.setFrame(layout.frame, display: false)
+        refreshLevel()
+        lastFrame = panel.frame
+        applyingLayout = false
+    }
+
+    private func switchPanel(to mode: TerminalMode) -> Bool {
+        guard panel.isVisible else { return false }
+        let previous = panel.frame, limits = panel.sizeLimits, beforeMaximize = preMaximizeFrame
+        model.presentation.onRollback = { [weak self] in
+            guard let self else { return }
+            applyingLayout = true
+            if panel.contentView !== root { panel.contentView = root }
+            panel.sizeLimits = limits
+            panel.setFrame(previous, display: false)
+            preMaximizeFrame = beforeMaximize
+            refreshLevel()
+            panel.layoutIfNeeded()
+            lastFrame = panel.frame
+            applyingLayout = false
+        }
+        guard panel.contentView === root, let layout = openingLayout(for: mode) else { return false }
+        apply(layout)
+        root.needsLayout = true
+        panel.layoutIfNeeded()
+        root.layoutSubtreeIfNeeded()
+        let level = expectedLevel
+        let actual = panel.frame
+        // AppKit은 펫의 소수점 위치와 다른 배율의 화면에서 저장한 좌표를 화면 픽셀로 반올림한다.
+        let pixel = 1 / panel.backingScaleFactor
+        return panel.isVisible && panel.contentView === root && root.window === panel && !root.isHidden
+            && root.bounds.size == actual.size && model.presentation.mode == mode
+            && abs(actual.minX - layout.frame.minX) < pixel && abs(actual.minY - layout.frame.minY) < pixel
+            && abs(actual.width - layout.frame.width) < pixel && abs(actual.height - layout.frame.height) < pixel
+            && panel.isFloatingPanel == (level != .normal) && panel.level == level.nsLevel
+    }
+
+    private func updateScreens() {
+        screens = Self.currentScreens()
+        let mode = model.presentation.mode
+        guard panel.isVisible, !model.presentation.switching,
+              let layout = LightWindowLayout(mode: mode, saved: sizeSettings.terminalFrame(for: mode) ?? frame,
+                                             preferredScreen: nil, screens: screens, fullSize: Self.preferredSize) else {
+            refreshLevel()
+            return
+        }
+        let previous = preMaximizeFrame
+        apply(layout)
+        preMaximizeFrame = previous
+        onFrameChanged?(frame)
     }
 
     // MARK: NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) {
+    func windowDidMove(_ notification: Notification) { frameChanged() }
+    func windowDidResize(_ notification: Notification) { frameChanged() }
+
+    private func frameChanged() {
+        guard !applyingLayout, panel.frame != lastFrame else { return }
+        lastFrame = panel.frame
         updateSizeLimits()
         refreshLevel()
         onFrameChanged?(panel.frame)
+        // 프레임을 직접 설정한 뒤 늦게 오는 알림, 화면 구성 변경 직전 AppKit이 옮긴 좌표는 제외한다.
+        guard !isProgrammatic, !panel.inLiveResize, !model.presentation.switching, screens == Self.currentScreens() else { return }
+        if NSEvent.pressedMouseButtons & 1 == 0 {
+            saveUserFrame()
+        } else {
+            // 창 제목줄과 그림을 끄는 동안에는 마지막 위치만 유지하고 추적 루프가 끝났을 때 확정한다.
+            if pendingMove == nil {
+                RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, let pending = self.pendingMove else { return }
+                        self.pendingMove = nil
+                        if self.frame == pending { self.saveUserFrame() }
+                    }
+                }
+            }
+            pendingMove = panel.frame
+        }
     }
 
-    func windowDidResize(_ notification: Notification) {
-        refreshLevel()
-        // 사용자가 끌어서(또는 접근성으로) 바꾼 크기만 저장한다. 펫 붙이기도 같은 값을 쓴다(`PetTerminalDocking`).
-        if TerminalWindowSizing.shouldPersist(isVisible: panel.isVisible, isFullScreen: isFullScreen, isProgrammatic: isProgrammatic) {
-            sizeSettings.terminalSize = panel.frame.size
-        }
-        onFrameChanged?(panel.frame)
+    func windowDidEndLiveResize(_ notification: Notification) { saveUserFrame() }
+
+    /// 붙은 전체 창이 실제로 움직였을 때 펫 쪽에서 한 번만 부른다.
+    func commitPetDrag() {
+        if model.presentation.mode == .full { saveUserFrame() }
+    }
+
+    private func saveUserFrame() {
+        let mode = model.presentation.mode
+        guard TerminalWindowSizing.shouldPersist(isVisible: isVisible, isFullScreen: isFullScreen, isProgrammatic: isProgrammatic),
+              !applyingLayout, !model.presentation.switching, sizeSettings.terminalFrame(for: mode) != panel.frame else { return }
+        sizeSettings.setTerminalFrame(panel.frame, for: mode)
     }
 
     /// 확대(두 번 눌러 키우기)는 하지 않는다. 신호등 단추가 없는 창이고 크기는 끌어서만 바꾼다.
@@ -335,7 +470,6 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
 
     private func configurePanel() {
         panel.collectionBehavior = TerminalWindowPolicy.collectionBehavior
-        panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.worksWhenModal = true
@@ -348,7 +482,6 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         panel.titlebarAppearsTransparent = true
         panel.titleVisibility = .hidden
         hideStandardButtons()
-        panel.sizeLimits.minimum = TerminalWindowPolicy.minimumContentSize()
         updateSizeLimits()
         panel.delegate = self
     }
@@ -362,15 +495,16 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
     /// 최대 크기를 창이 있는 화면의 보이는 영역으로 맞춘다. 이때 AppKit이 창을 줄여도 사용자가 바꾼 크기가 아니므로 저장하지 않는다.
     private func updateSizeLimits() {
         guard let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
-        let maximum = TerminalWindowSizing.maximumSize(visibleFrame: visible, minimum: panel.sizeLimits.minimum)
-        guard maximum != panel.sizeLimits.maximum else { return }
+        let minimum = LightWindowLayout.minimum(for: model.presentation.mode, in: visible)
+        let maximum = TerminalWindowSizing.maximumSize(visibleFrame: visible, minimum: minimum)
+        guard maximum != panel.sizeLimits.maximum || minimum != panel.sizeLimits.minimum else { return }
         let wasProgrammatic = isProgrammatic
         isProgrammatic = true
-        panel.sizeLimits.maximum = maximum
+        panel.sizeLimits = (minimum, maximum)
         isProgrammatic = wasProgrammatic
     }
 
-    private func makeContentView() -> NSView {
+    private func makeContentView() -> NSHostingView<TerminalRootView> {
         let root = TerminalRootView(model: model)
         let hosting = NSHostingView(rootView: root)
         // 나타남·사라짐 배율(`applyAppearance`)을 내용 층에 입힌다.
@@ -379,11 +513,5 @@ final class TerminalWindowController: NSObject, NSWindowDelegate {
         // 제목 막대가 내용 위를 덮는 창이라 SwiftUI가 그만큼 안쪽으로 밀지 않게 한다(기존 레이아웃 그대로).
         hosting.safeAreaRegions = []
         return hosting
-    }
-
-    private static func defaultFrame(saved: CGSize?) -> CGRect {
-        let visible = NSScreen.main?.visibleFrame ?? CGRect(origin: .zero, size: preferredSize)
-        return TerminalWindowSizing.initialFrame(
-            saved: saved, preferred: preferredSize, minimum: TerminalWindowPolicy.minimumContentSize(), visibleFrame: visible)
     }
 }
