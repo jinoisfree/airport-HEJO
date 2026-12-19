@@ -51,6 +51,21 @@ def _host_header(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
+def _complete(raw: bytes) -> bool:
+    """머리와 Content-Length만큼의 본문을 모두 받았는가. 길이가 없으면 연결이 닫힐 때까지 읽는다."""
+    head, sep, body = raw.partition(b"\r\n\r\n")
+    if not sep:
+        return False
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            try:
+                return len(body) >= int(value.strip())
+            except ValueError:
+                return False
+    return False
+
+
 async def _get_json(host: str, port: int, secure: bool, path: str) -> object:
     """루프백 CDP의 HTTP 목록 하나를 읽는다(프록시 환경 변수를 따르지 않는다)."""
     context = ssl.create_default_context() if secure else None
@@ -60,7 +75,8 @@ async def _get_json(host: str, port: int, secure: bool, path: str) -> object:
                       "Connection: close\r\n\r\n").encode("ascii"))
         await writer.drain()
         raw = await reader.read(_MAX_LIST_BYTES + 1)
-        while raw and len(raw) <= _MAX_LIST_BYTES:
+        # Chrome 계열은 `Connection: close`를 받아도 연결을 열어 둔다. Content-Length만큼 받으면 멈춘다.
+        while raw and len(raw) <= _MAX_LIST_BYTES and not _complete(raw):
             more = await reader.read(_MAX_LIST_BYTES + 1 - len(raw))
             if not more:
                 break

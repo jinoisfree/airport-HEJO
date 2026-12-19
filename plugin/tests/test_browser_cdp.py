@@ -87,6 +87,28 @@ async def test_ws_browser_url_uses_same_endpoint():
         assert await browser_cdp.capture(f"ws://127.0.0.1:{cdp.port}/devtools/browser/abc") == JPEG
 
 
+@async_test
+async def test_list_read_stops_at_content_length_when_server_keeps_connection_open():
+    # 실제 Chrome·Ego는 `Connection: close`를 무시하고 연결을 열어 둔다(설치 환경에서 발견).
+    body = json.dumps([{"type": "page", "url": "https://example.com/"}]).encode()
+
+    async def keep_open(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body))
+        await writer.drain()
+        writer.write(body)  # 머리와 본문을 따로 보낸다
+        await writer.drain()
+        await asyncio.sleep(30)
+
+    server = await asyncio.start_server(keep_open, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        listed = await asyncio.wait_for(browser_cdp._get_json("127.0.0.1", port, False, "/json/list"), 2)
+    finally:
+        server.close()
+    assert listed == [{"type": "page", "url": "https://example.com/"}]
+
+
 @pytest.mark.parametrize("url", ["http://example.com:9222", "http://localhost.example.com:9222", "ftp://127.0.0.1:9222",
                                  "http://user:pw@127.0.0.1:9222", "", "not a url", "http://127.0.0.1:bad"])
 def test_non_loopback_or_bad_url_refused_without_network(url, monkeypatch):
