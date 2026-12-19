@@ -39,6 +39,7 @@ class SecureRequest:
     session: str
     focus: Any                      # browser_cdp.Focus(값 없음)
     expires: float                  # Unix 초
+    live: Callable[[], bool] = field(repr=False)
     state: str = WAITING
     length: int | None = None
     done: threading.Event = field(default_factory=threading.Event)
@@ -63,42 +64,42 @@ class SecureInputs:
         self.poll_seconds = poll_seconds
 
     # -- 만들기·읽기 -------------------------------------------------------------------------------------------------
-    def create(self, *, profile: str, session: str, topic_id: str, mode: str, label: str, focus: Any) -> SecureRequest | None:
+    def create(self, *, profile: str, session: str, topic_id: str, mode: str, label: str, focus: Any,
+               live: Callable[[], bool]) -> SecureRequest | None:
         if mode not in MODES:
             return None
         with self._lock:
             self._prune()
-            for old in list(self._items.values()):
-                if old.profile == profile and old.session == session and old.state == WAITING:
-                    self._close(old, CANCELLED)
+            old = next((r for r in self._items.values() if r.profile == profile and r.session == session), None)
+            # 선점 이후에는 이전 입력이 끝날 때까지 같은 세션에 새 카드를 열지 않는다.
+            if (old is not None and old.state == BUSY) or not live():
+                return None
+            if old is not None:
+                self._close(old, CANCELLED)
             if len(self._items) >= MAX_PENDING:
                 return None
             request = SecureRequest("sin_" + secrets.token_urlsafe(18), mode, label, focus.origin, topic_id, profile,
-                                    session, focus, self._clock() + TTL_SECONDS)
+                                    session, focus, self._clock() + TTL_SECONDS, live)
             self._items[request.id] = request
         return request
 
     def list(self, topic_id: str, head_profile: str | None = None) -> list[dict[str, Any]]:
         """그 주제에서 대기 중인 요청(만든 순서). `head_profile`이 주어지면 그 헤드가 만든 것만."""
         with self._lock:
-            self._prune()
-            return [r.item() for r in self._items.values()
-                    if r.state == WAITING and r.topic_id == topic_id and (head_profile is None or r.profile == head_profile)]
+            return [r.item() for r in list(self._items.values())
+                    if r.topic_id == topic_id and self._waiting(r) and (head_profile is None or r.profile == head_profile)]
 
     def get(self, request_id: str) -> SecureRequest | None:
         """대기 중이고 만료 전인 요청."""
         with self._lock:
-            self._prune()
-            request = self._items.get(request_id) if isinstance(request_id, str) else None
-            return request if request is not None and request.state == WAITING else None
+            return self._pending(request_id)
 
     # -- 입력·취소 ---------------------------------------------------------------------------------------------------
     def claim(self, request_id: str) -> SecureRequest | None:
         """입력을 시작한다(한 번만). 대기 중이 아니거나 만료됐으면 None."""
         with self._lock:
-            self._prune()
-            request = self._items.get(request_id) if isinstance(request_id, str) else None
-            if request is None or request.state != WAITING:
+            request = self._pending(request_id)
+            if request is None:
                 return None
             request.state = BUSY
             return request
@@ -113,9 +114,8 @@ class SecureInputs:
 
     def cancel(self, request_id: str) -> bool:
         with self._lock:
-            self._prune()
-            request = self._items.get(request_id) if isinstance(request_id, str) else None
-            if request is None or request.state != WAITING:
+            request = self._pending(request_id)
+            if request is None:
                 return False
             self._close(request, CANCELLED)
             return True
@@ -129,8 +129,8 @@ class SecureInputs:
                 return request.result()
             with self._lock:
                 now = self._clock()
-                if request.state == WAITING and now >= request.expires:
-                    self._close(request, EXPIRED)
+                if request.state == WAITING:
+                    self._waiting(request)
                 elif request.state == BUSY and now >= request.expires:
                     grace_until = grace_until if grace_until is not None else now + FINISH_GRACE_SECONDS
                     if now >= grace_until:
@@ -140,6 +140,24 @@ class SecureInputs:
                 return request.result()
 
     # -- 내부 --------------------------------------------------------------------------------------------------------
+    def _pending(self, request_id: str) -> SecureRequest | None:
+        request = self._items.get(request_id) if isinstance(request_id, str) else None
+        return request if request is not None and self._waiting(request) else None
+
+    def _waiting(self, request: SecureRequest) -> bool:
+        if request.state != WAITING:
+            return False
+        if self._clock() >= request.expires:
+            self._close(request, EXPIRED)
+            return False
+        try:
+            if request.live():
+                return True
+        except Exception:  # noqa: BLE001 - 연결·DB 확인 실패는 값이나 예외 원문 없이 대기를 닫는다
+            pass
+        self._close(request, FAILED)
+        return False
+
     def _close(self, request: SecureRequest, state: str) -> None:
         request.state = state
         request.focus = None

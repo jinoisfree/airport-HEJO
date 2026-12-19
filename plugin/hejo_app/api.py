@@ -389,10 +389,10 @@ async def submit_secure_input(request: Request) -> Response:
     body = await _body(request)
     if not isinstance(body, dict) or set(body) != {"value"}:
         raise errors.invalid_request("요청 본문의 항목을 확인하세요.", "body")
-    store, _head = _secure_store()
+    store, head = _secure_store()
     request_id = _p(request, "secure_input_id")
     pending = store.get(request_id) if store is not None else None
-    if pending is None:
+    if pending is None or head is None or pending.profile != head.scope.head():
         raise _secure_not_found()
     value = body.pop("value")
     if pending.mode == "keypad":

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -51,6 +52,7 @@ class Runtime:
     finance_task: asyncio.Task | None = None
     studio_task: asyncio.Task | None = None
     vault_task: asyncio.Task | None = None
+    secure_listener: _SecureInputListener | None = None
     secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드에 보안 입력 툴셋을 켜는 한 번짜리 작업(75차)
     receiver: object | None = None
     studio_listener: Any = None
@@ -113,6 +115,10 @@ class Runtime:
             return 0
 
     async def shutdown(self) -> None:
+        if self.secure_listener is not None:
+            self.runner.secure_input_listener = None
+            await asyncio.to_thread(self.secure_listener.close)
+            self.secure_listener = None
         self.engine.devices.shutdown()
         studio = self.service.studio
         studio.verified = studio.consent = studio.execute = None
@@ -200,6 +206,9 @@ def build_runtime(
         engine.recover()
     runtime = Runtime(store, bus, views, announcer, engine, service, runner, admin, clock, customers=sync,
                       keepalive_seconds=keepalive_seconds, auto_poll=poll and customers is not None, head=head)
+    if hasattr(runner, "secure_input_listener"):
+        runtime.secure_listener = _SecureInputListener(runtime, Path(home))
+        runner.secure_input_listener = runtime.secure_listener
     if studio_bridge is not None:
         from .errors import ApiError
         try:
@@ -430,17 +439,60 @@ def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
     return current.service.vault_requests.create(profile, session_id, manager)
 
 
-def dispatch_secure_input(profile: str, session_id: str, args: dict) -> str:
-    """헤드 보안 입력 도구 hejo_secure_input. 같은 프로세스의 실행 환경(같은 요청 저장소·헤드 지정)만 쓴다."""
-    from .head.secure_input_tool import failed, handle
+class _SecureInputListener:
+    """공개 호출 이벤트로 시작한 연결만 한 번 받는다. 대기 때문에 턴 처리를 막지 않는다."""
 
-    with _lock:
-        current = _current
-    if current is None or current.head is None:
-        return failed("runtime_missing")
-    if current.owner_pid != os.getpid():
-        return failed("runtime_owner")
-    return handle(current.service, profile, session_id, args)
+    def __init__(self, runtime: Runtime, home: Path):
+        from .head.secure_input import MAX_PENDING
+
+        self.runtime = runtime
+        self.home = home
+        self.stopped = threading.Event()
+        self.slots = threading.BoundedSemaphore(MAX_PENDING)
+        self.workers = ThreadPoolExecutor(max_workers=MAX_PENDING, thread_name_prefix="hejo-secure")
+
+    def close(self):
+        self.stopped.set()
+        self.workers.shutdown(wait=True, cancel_futures=True)
+
+    def __call__(self, profile, session, delivery_id, args, live):
+        from .head import secure_input_ipc, secure_input_tool
+
+        rt = self.runtime
+        if self.stopped.is_set() or rt.owner_pid != os.getpid() or not live():
+            return
+        mem = rt.head.mem
+        state = mem.state()
+        if state.profile != profile:
+            secure_input_tool.failed("head")
+            return
+        if not mem.secure_input_topic(profile, session, delivery_id):
+            secure_input_tool.failed("session")
+            return
+
+        def active():
+            return (not self.stopped.is_set() and live() and rt.owner_pid == os.getpid()
+                    and mem.state().revision == state.revision)
+
+        def perform(connected):
+            return secure_input_tool.handle(rt.service, profile, session, args, delivery_id=delivery_id,
+                                            live=connected)
+
+        def serve():
+            try:
+                secure_input_ipc.serve(self.home, profile, session, args, active, perform)
+            except Exception:
+                secure_input_tool.failed("listener")
+
+        if not self.slots.acquire(blocking=False):
+            secure_input_tool.failed("ipc_busy")
+            return
+        try:
+            work = self.workers.submit(serve)
+        except RuntimeError:
+            self.slots.release()
+            return
+        work.add_done_callback(lambda _: self.slots.release())
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

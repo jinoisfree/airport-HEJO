@@ -18,7 +18,8 @@ from types import SimpleNamespace
 import pytest
 from websockets.asyncio.server import serve
 
-from harness import async_test, make_env
+from fake_hermes import Complete, Gate, Wait
+from harness import async_test, make_env, new_topic, send, wait_for
 from hejo_app.head import browser_cdp, secure_input_tool
 from hejo_app.head.browser_cdp import Focus
 from hejo_app.head.secure_input import CANCELLED, ENTERED, EXPIRED, FAILED, WAITING, SecureInputs
@@ -226,8 +227,8 @@ def _focus(origin="https://example.com", target="P1"):
 def test_store_lists_by_topic_and_head_and_expires():
     clock = Clock()
     store = SecureInputs(clock)
-    a = store.create(profile="head", session="s1", topic_id="t1", mode="text", label="인증번호", focus=_focus())
-    store.create(profile="head", session="s2", topic_id="t2", mode="keypad", label="결제", focus=_focus())
+    a = store.create(profile="head", session="s1", topic_id="t1", mode="text", label="인증번호", focus=_focus(), live=lambda: True)
+    store.create(profile="head", session="s2", topic_id="t2", mode="keypad", label="결제", focus=_focus(), live=lambda: True)
     assert a.id.startswith("sin_")
     assert store.list("t1") == [{"id": a.id, "mode": "text", "label": "인증번호", "origin": "https://example.com",
                                  "expires": int(clock.now + 300)}]
@@ -240,12 +241,15 @@ def test_store_lists_by_topic_and_head_and_expires():
 
 def test_store_new_request_cancels_old_one_of_same_session_and_claims_once():
     store = SecureInputs(Clock())
-    old = store.create(profile="head", session="s1", topic_id="t1", mode="text", label="첫", focus=_focus())
-    other = store.create(profile="head", session="s2", topic_id="t1", mode="text", label="다른 세션", focus=_focus())
-    new = store.create(profile="head", session="s1", topic_id="t1", mode="text", label="둘", focus=_focus())
+    args = dict(profile="head", session="s1", topic_id="t1", mode="text", focus=_focus())
+    old = store.create(**args, label="첫", live=lambda: True)
+    other = store.create(**dict(args, session="s2"), label="다른 세션", live=lambda: True)
+    assert store.create(**args, label="끊김", live=lambda: False) is None and old.state == WAITING
+    new = store.create(**args, label="둘", live=lambda: True)
     assert old.state == CANCELLED and old.done.is_set() and old.result() == {"status": "cancelled"}
     assert other.state == WAITING and [i["id"] for i in store.list("t1")] == [other.id, new.id]
     claimed = store.claim(new.id)
+    assert store.create(**args, label="입력 중", live=lambda: True) is None
     assert claimed is new and store.claim(new.id) is None and store.cancel(new.id) is False
     assert [i["id"] for i in store.list("t1")] == [other.id]
     store.finish(new, ENTERED, 6)
@@ -256,9 +260,10 @@ def test_store_new_request_cancels_old_one_of_same_session_and_claims_once():
 
 
 # -- 도구 --------------------------------------------------------------------------------------------------------
-def _service(clock, *, head="atlas", sessions=("sess",)):
-    mem = SimpleNamespace(head_session=lambda p, s: SimpleNamespace(topic_id="topic_1") if s in sessions else None)
-    return SimpleNamespace(head=SimpleNamespace(scope=SimpleNamespace(head=lambda: head), mem=mem),
+def _service(clock):
+    mem = SimpleNamespace(state=lambda: SimpleNamespace(profile="atlas", revision=1),
+                          secure_input_topic=lambda p, s, d: "topic_1" if (s, d) == ("sess", "delivery") else None)
+    return SimpleNamespace(head=SimpleNamespace(mem=mem),
                            secure_inputs=SecureInputs(clock, poll_seconds=0.01))
 
 
@@ -278,8 +283,9 @@ def snapshots(monkeypatch):
     return state
 
 
-def _call(service, args, *, profile="atlas", session="sess"):
-    return json.loads(secure_input_tool.handle(service, profile, session, args, cdp_url_for=lambda _p: "http://127.0.0.1:9"))
+def _call(service, args, *, profile="atlas", session="sess", delivery_id="delivery", live=lambda: True):
+    return json.loads(secure_input_tool.handle(service, profile, session, args, delivery_id=delivery_id,
+                                              live=live, cdp_url_for=lambda _p: "http://127.0.0.1:9"))
 
 
 def _start(service, args, **kw):
@@ -304,6 +310,8 @@ def test_tool_fails_outside_head_or_without_focus(snapshots):
     service = _service(clock)
     assert _call(service, {"mode": "text", "label": "인증번호"}, profile="mira") == {"status": "failed"}
     assert _call(service, {"mode": "text", "label": "인증번호"}, session="other") == {"status": "failed"}
+    assert _call(service, {"mode": "text", "label": "인증번호"}, delivery_id="other") == {"status": "failed"}
+    assert _call(service, {"mode": "text", "label": "인증번호"}, live=lambda: False) == {"status": "failed"}
     assert _call(service, {"mode": "text", "label": "x" * 81}) == {"status": "failed"}
     assert _call(service, {"mode": "voice", "label": "인증번호"}) == {"status": "failed"}
     assert _call(service, {"mode": "text", "label": "인증번호", "value": "1"}) == {"status": "failed"}
@@ -312,7 +320,7 @@ def test_tool_fails_outside_head_or_without_focus(snapshots):
     assert _call(service, {"mode": "text", "label": "인증번호"}) == {"status": "failed"}
     assert snapshots.calls == [("http://127.0.0.1:9", True)] and service.secure_inputs.list("topic_1") == []
     no_url = json.loads(secure_input_tool.handle(service, "atlas", "sess", {"mode": "keypad", "label": "결제"},
-                                                 cdp_url_for=lambda _p: None))
+                                                 delivery_id="delivery", live=lambda: True, cdp_url_for=lambda _p: None))
     assert no_url == {"status": "failed"}
 
 
@@ -357,11 +365,16 @@ def test_tool_new_request_closes_previous_wait_of_same_session(snapshots):
     second.join(5)
 
 
-def test_tool_handler_identity_matches_head_tool():
+def test_tool_handler_identity_matches_head_tool(monkeypatch):
     ctx = SimpleNamespace(profile_name="atlas")
     seen = []
     handler = secure_input_tool.make_handler(ctx, lambda: "atlas", lambda p, s, a: seen.append((p, s, a)) or '{"status":"entered"}')
     assert handler({"mode": "text", "label": "x"}) == '{"status":"failed"}'  # session_id 없음
+    assert handler({"mode": "text", "label": "x", "tool_id": "extra"}, session_id="s") == '{"status":"failed"}'
+    assert handler({"mode": "text", "label": "x" * 80 + " "}, session_id="s") == '{"status":"failed"}'
+    with monkeypatch.context() as patch:
+        patch.setattr(secure_input_tool.os, "getpid", lambda: -1)
+        assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
     assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"entered"}'
     ctx.profile_name = "mira"
     assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
@@ -406,7 +419,7 @@ def _seed_request(env, mode="text", target="P1", topic="topic_1", profile="atlas
     env.runtime.service.head.scope.assign("atlas", "")
     session = f"sess_{topic}_{profile}_{len(env.runtime.service.secure_inputs._items)}"
     return env.runtime.service.secure_inputs.create(profile=profile, session=session, topic_id=topic, mode=mode,
-                                                    label="인증번호", focus=_focus(target=target))
+                                                    label="인증번호", focus=_focus(target=target), live=lambda: True)
 
 
 @async_test
@@ -456,6 +469,67 @@ async def test_api_submit_body_query_and_not_found(hermes_home):
         assert (await env.post(f"/secure-inputs/{request.id}/cancel", {"x": 1})).status_code == 400
 
 
+@asynccontextmanager
+async def _running_head(env):
+    service = env.runtime.service
+    service.head.scope.assign("atlas", "")
+    _, topic = await new_topic(env, lead="mira")
+    gate = Gate()
+    env.fake.script("atlas", Wait(gate), Complete(text="종료"))
+    count = len(env.fake.calls_of("run_turn"))
+    try:
+        await send(env, topic, "인증 준비", ["atlas"])
+        await wait_for(lambda: len(env.fake.calls_of("run_turn")) > count)
+        turn = env.fake.calls_of("run_turn")[-1]
+        yield topic, turn["session"], turn["delivery_id"], gate
+    finally:
+        gate.open()
+
+
+@pytest.mark.parametrize("change", ["reassign", "complete", "disconnect", "error"])
+@async_test
+async def test_pending_call_loses_authority(hermes_home, monkeypatch, snapshots, change):
+    async def forbidden(*args):
+        pytest.fail("끝난 요청의 브라우저 입력")
+
+    monkeypatch.setattr(browser_cdp, "insert_text", forbidden)
+    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, gate):
+        service = env.runtime.service
+        connected = threading.Event()
+        connected.set()
+
+        def live():
+            if not connected.is_set() and change == "error":
+                raise ConnectionError()
+            return connected.is_set()
+
+        thread, box = _start(service, {"mode": "text", "label": "인증"}, session=session, delivery_id=delivery, live=live)
+        [item] = await asyncio.to_thread(_pending, service, topic)
+        if change == "reassign":
+            service.head.scope.assign("mira", "")
+            service.head.scope.assign("atlas", "")
+            assert (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"] == []
+        elif change == "complete":
+            gate.open()
+            await env.idle()
+        else:
+            connected.clear()
+            await asyncio.to_thread(thread.join, 3)
+            assert not thread.is_alive()  # 목록이나 제출 없이도 대기를 닫는다.
+        assert (await env.post(f"/secure-inputs/{item['id']}", {"value": SECRET_TEXT})).status_code == 404
+        await asyncio.to_thread(thread.join, 3)
+        assert box["result"] == {"status": "failed"}
+
+
+@async_test
+async def test_wrong_topic_delivery_never_reads_browser(hermes_home, snapshots):
+    async with make_env(hermes_home) as env, _running_head(env) as first, _running_head(env) as second:
+        service = env.runtime.service
+        result = _call(service, {"mode": "text", "label": "인증"}, session=first[1], delivery_id=second[2])
+        assert result == {"status": "failed"} and snapshots.calls == []
+        assert service.secure_inputs.list(first[0]) == service.secure_inputs.list(second[0]) == []
+
+
 @async_test
 async def test_api_end_to_end_with_tool_entered_and_value_nowhere(hermes_home, monkeypatch, snapshots, caplog):
     caplog.set_level(logging.DEBUG)
@@ -466,17 +540,12 @@ async def test_api_end_to_end_with_tool_entered_and_value_nowhere(hermes_home, m
         return True
 
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
-    async with make_env(hermes_home) as env:
+    async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
         service = env.runtime.service
-        service.head.scope.assign("atlas", "")
         service.secure_inputs.poll_seconds = 0.01
-        monkeypatch.setattr(service.head.mem, "head_session",
-                            lambda p, s: SimpleNamespace(topic_id="topic_1") if (p, s) == ("atlas", "sess") else None)
-        thread, box = _start(service, {"mode": "text", "label": "인증번호"})
-        deadline = time.monotonic() + 5
-        while not service.secure_inputs.list("topic_1") and time.monotonic() < deadline:
-            await asyncio.sleep(0.005)
-        [item] = (await env.ok(await env.get("/topics/topic_1/secure-inputs")))["items"]
+        thread, box = _start(service, {"mode": "text", "label": "인증번호"}, session=session, delivery_id=delivery)
+        await wait_for(lambda: bool(service.secure_inputs.list(topic)))
+        [item] = (await env.ok(await env.get(f"/topics/{topic}/secure-inputs")))["items"]
         response = await env.post(f"/secure-inputs/{item['id']}", {"value": SECRET_TEXT})
         assert response.status_code == 200 and response.json() == {"state": "entered"}
         assert response.headers["cache-control"] == "no-store"
@@ -485,9 +554,48 @@ async def test_api_end_to_end_with_tool_entered_and_value_nowhere(hermes_home, m
         assert inserted == [("P1", SECRET_TEXT)]
         again = await env.post(f"/secure-inputs/{item['id']}", {"value": SECRET_TEXT})
         assert again.status_code == 404
-        assert (await env.ok(await env.get("/topics/topic_1/secure-inputs"))) == {"items": []}
+        assert (await env.ok(await env.get(f"/topics/{topic}/secure-inputs"))) == {"items": []}
         for text in (response.text, again.text, json.dumps(box["result"]), caplog.text):
             assert SECRET_TEXT not in text
+
+
+@async_test
+async def test_only_one_submit_can_enter_while_cdp_is_busy(hermes_home, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def insert(focus, value):
+        writes.append(value)
+        entered.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(browser_cdp, "insert_text", insert)
+    async with make_env(hermes_home) as env:
+        request = _seed_request(env)
+        path = f"/secure-inputs/{request.id}"
+        first = asyncio.create_task(env.post(path, {"value": SECRET_TEXT}))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert (await env.post(path, {"value": SECRET})).status_code == 404
+            assert (await env.post(path + "/cancel", {})).status_code == 404
+        finally:
+            release.set()
+        assert (await first).status_code == 200
+        assert writes == [SECRET_TEXT]
+
+
+def test_disconnected_between_validation_and_claim_closes_only_that_card():
+    store = SecureInputs()
+    connected = threading.Event()
+    connected.set()
+    args = dict(profile="atlas", topic_id="t", mode="text", label="인증", focus=_focus())
+    first = store.create(**args, session="a", live=connected.is_set)
+    other = store.create(**args, session="b", live=lambda: True)
+    assert store.get(first.id) is first
+    connected.clear()
+    assert store.claim(first.id) is None and first.result() == {"status": "failed"}
+    assert store.list("t") == [other.item()]
 
 
 @async_test
@@ -539,7 +647,7 @@ async def test_api_keypad_entered_and_cancel(hermes_home, monkeypatch):
 def test_expired_request_is_not_found_for_api_and_tool_gets_expired():
     clock = Clock()
     store = SecureInputs(clock, poll_seconds=0.01)
-    request = store.create(profile="atlas", session="s", topic_id="t", mode="text", label="x", focus=_focus())
+    request = store.create(profile="atlas", session="s", topic_id="t", mode="text", label="x", focus=_focus(), live=lambda: True)
     clock.now += 300
     assert store.get(request.id) is None and store.claim(request.id) is None
     assert store.wait(request) == {"status": "expired"}
@@ -548,13 +656,13 @@ def test_expired_request_is_not_found_for_api_and_tool_gets_expired():
 def test_busy_request_waits_past_expiry_for_finish_then_fails():
     clock = Clock()
     store = SecureInputs(clock, poll_seconds=0.01)
-    request = store.create(profile="atlas", session="s", topic_id="t", mode="text", label="x", focus=_focus())
+    request = store.create(profile="atlas", session="s", topic_id="t", mode="text", label="x", focus=_focus(), live=lambda: True)
     assert store.claim(request.id) is request
     clock.now += 301
     timer = threading.Timer(0.05, lambda: store.finish(request, ENTERED, 4))
     timer.start()
     assert store.wait(request) == {"status": "entered", "length": 4}  # 만료 직전 시작한 입력은 결과를 기다린다
-    stuck = store.create(profile="atlas", session="s2", topic_id="t", mode="text", label="x", focus=_focus())
+    stuck = store.create(profile="atlas", session="s2", topic_id="t", mode="text", label="x", focus=_focus(), live=lambda: True)
     store.claim(stuck.id)
     clock.now += 301
     ticker = threading.Timer(0.05, lambda: setattr(clock, "now", clock.now + 30))

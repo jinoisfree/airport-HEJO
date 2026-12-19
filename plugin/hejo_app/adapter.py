@@ -96,6 +96,7 @@ class GatewayRunner:
         self._answered: set[tuple[str, str, str]] = set()
         # 턴 토큰 측정(계약 2절): 저장 세션 id → 마지막으로 아는 누적 `total`(시작값). 키가 없으면 '모름'. 메모리에만 둔다.
         self._token_starts: dict[str, int] = {}
+        self._secure_admissions: set[str] = set()
 
     def compat_report(self) -> dict[str, Any]:
         return self.pool.compat.report()
@@ -135,6 +136,7 @@ class GatewayRunner:
     studio = None
     vault_requests = None
     vault_relay = None
+    secure_input_listener = None
 
     # -- 턴 토큰 측정(계약 2절) ------------------------------------------------------------------------------------
     def _start_from_create(self, stored: str, snapshot: dict[str, Any]) -> None:
@@ -214,6 +216,8 @@ class GatewayRunner:
         finished = threading.Event()
         receipts = {}
         replay_end = object()
+        secure_turn = None
+        listener = self.secure_input_listener
 
         def unconfirmed():
             message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
@@ -223,6 +227,8 @@ class GatewayRunner:
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
             if params.get("type") == "_disconnected":
                 disconnected.set()
+            if secure_turn is not None:
+                secure_turn.observe(params)
             loop.call_soon_threadsafe(queue.put_nowait, params)
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text
@@ -246,6 +252,9 @@ class GatewayRunner:
                     staff = self.vault_requests.staff_turn(profile, stored, request.delivery_id)
                 except Exception:
                     staff = None  # 금고 확인 실패가 일반 대화를 막지 않게 한다.
+            if listener is not None and isinstance(state, SessionState) and not disconnected.is_set():
+                from .head.secure_input_relay import SecureInputTurn
+                secure_turn = SecureInputTurn(profile, stored, request.delivery_id, state)
             submitted = True
             try:
                 receipt = await self.pool.wait(self._submit(profile, state.effective_id, request.delivery_id, text, request.attachments))
@@ -254,6 +263,9 @@ class GatewayRunner:
                 raise
             from .head.vault_relay import VaultCompletion
             completion = VaultCompletion(stored, epoch, seq, receipt)
+            if secure_turn is not None:
+                with self._lock:
+                    secure_turn.confirm(receipt, self._secure_admissions)
             if staff is not None:
                 turn = self.vault_relay.begin(stored, epoch, seq, receipt)
             while True:
@@ -266,6 +278,8 @@ class GatewayRunner:
                     continue
                 if disconnected.is_set():
                     turn = None
+                elif secure_turn is not None and params.get("type") == "tool.start":
+                    secure_turn.dispatch(params, listener)
                 if turn is not None:
                     try:
                         manager = turn.accept(params)
@@ -338,6 +352,8 @@ class GatewayRunner:
                         return
         finally:
             finished.set()
+            if secure_turn is not None:
+                secure_turn.close()
             if token is not None:
                 self.studio.unbind(token)
             try:

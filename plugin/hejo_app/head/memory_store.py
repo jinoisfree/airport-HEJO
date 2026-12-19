@@ -648,6 +648,19 @@ class MemoryStore:
                 rows.append(dict(row))
         return rows
 
+    def secure_input_topic(self, profile: str, session: str, delivery_id: str) -> str | None:
+        """같은 세션이 여러 주제에 묶였거나 실행 중인 원 전달이 여럿이면 선택하지 않는다."""
+        rows = self.store.all(
+            "SELECT s.topic_id, d.id, m.id AS reply FROM topic_sessions s "
+            "LEFT JOIN deliveries d ON d.topic_session=s.id AND d.state='running' AND d.steer_of IS NULL "
+            "LEFT JOIN messages m ON m.id=d.reply_message_id AND m.topic_id=s.topic_id AND m.delivery_id=d.id "
+            "AND m.author_kind='agent' AND m.author_profile=s.profile AND m.state='streaming' "
+            "AND d.topic_id=s.topic_id AND d.recipient_profile=s.profile "
+            "WHERE s.profile=? AND s.hermes_session_id=? LIMIT 2", (profile, session))
+        if len(rows) != 1 or rows[0]["id"] != delivery_id or not rows[0]["reply"]:
+            return None
+        return rows[0]["topic_id"]
+
     def preview_running(self, topic_id: str, delivery_id: str, profile: str) -> bool:
         return bool(self.store.scalar(
             "SELECT 1 FROM deliveries d JOIN messages m ON m.id = d.reply_message_id "

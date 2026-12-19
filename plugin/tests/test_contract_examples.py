@@ -141,7 +141,7 @@ async def _prepare(env: Env, name: str) -> None:
         target = "stale" if name == "secure-input-stale.json" else "page"
         focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
         pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1", mode="text",
-                                label="2단계 인증번호", focus=focus)
+                                label="2단계 인증번호", focus=focus, live=lambda: True)
         secure._items.pop(pending.id)
         pending.id = "sin_example_1"
         secure._items[pending.id] = pending

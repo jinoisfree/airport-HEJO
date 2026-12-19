@@ -15,8 +15,10 @@ import pytest
 import websockets
 
 from fake_gateway import _SERVER_LOG, FakeGateway, Refusal
+from harness import async_test
+from hejo_app.adapter import GatewayRunner
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError
-from hejo_app.runner import HermesUnavailable
+from hejo_app.runner import HermesUnavailable, SessionRef, TurnRequest
 
 LIST = ("profiles.list", {"include_sessions": False})
 
@@ -199,3 +201,41 @@ def test_subscribed_session_is_told_to_reconnect_when_a_silent_connection_is_dro
     with pytest.raises(HermesUnavailable):
         _list(pool, timeout=0.3)
     assert got.wait(2)
+
+
+@async_test
+async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, monkeypatch):
+    original = gateway._call
+    tool = dict(name="hejo_secure_input", tool_id="first", args={"mode": "keypad", "label": "인증"})
+
+    async def submit(ws, profile, method, params):
+        if method != "prompt.submit":
+            return await original(ws, profile, method, params)
+        session = gateway._session(ws, profile, params["session_id"])
+        session.generation += 1
+        await gateway._emit(session, "message.start", {})
+        await gateway._emit(session, "tool.start", tool)
+        return {"admission_id": "adm", "status": "queued", "ref": {"session_id": session.id}}
+
+    async def missed(session):
+        await gateway._emit(session, "tool.complete", tool)
+        await gateway._emit(session, "tool.start", dict(tool, tool_id="second"))
+        await gateway._emit(session, "message.complete", {"status": "complete", "text": "done"})
+
+    monkeypatch.setattr(gateway, "_call", submit)
+    runner = GatewayRunner(pool)
+    calls = []
+    runner.secure_input_listener = lambda *args: calls.append(args[-1])
+    stored, _ = await pool.wait(pool.create_session("mira", "request", None))
+    turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
+    async with asyncio.timeout(5):
+        assert (await anext(turn))["type"] == "started"
+        assert (await anext(turn))["type"] == "activity"
+        (live,) = calls
+        assert live()
+        gateway.drop_all()
+        asyncio.run_coroutine_threadsafe(missed(gateway.sessions[stored]), gateway._loop).result(2)
+        events = [item async for item in turn]
+    assert not live() and len(calls) == 1
+    assert events[-1]["text"] == "done" and gateway.attach_count == 2
+    assert any(item.get("key") == "second" for item in events)

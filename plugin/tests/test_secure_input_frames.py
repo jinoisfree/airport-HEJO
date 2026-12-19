@@ -99,7 +99,7 @@ async def test_recipient_origin_and_fresh_session(hermes_home, separate, same_or
         service = env.runtime.service
         service.head.scope.assign("atlas", "")
         service.secure_inputs.create(profile="atlas", session="session", topic_id="topic_1", mode="text",
-                                     label="code", focus=focus)
+                                     label="code", focus=focus, live=lambda: True)
         item, = (await env.ok(await env.get("/topics/topic_1/secure-inputs")))["items"]
         assert item["origin"] == expected and set(item) == {"id", "mode", "label", "origin", "expires"}
         assert await browser_cdp.insert_text(focus, "synthetic")

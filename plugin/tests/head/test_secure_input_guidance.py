@@ -121,6 +121,7 @@ async def test_unregistered_then_failed_secure_switch_keeps_assignment(hermes_ho
         assert attempts == [("mira", True), ("atlas", False)]
         assert "hejo_secure_input" in env.fake.profile_toolsets["atlas"]
         result = secure_input_tool.handle(env.runtime.service, "atlas", session, {"mode": "text", "label": "인증"},
+                                          delivery_id=env.fake.calls_of("run_turn")[-1]["delivery_id"], live=lambda: True,
                                           cdp_url_for=lambda _: pytest.fail("옛 헤드의 브라우저 조회"))
         assert result == '{"status":"failed"}'
 

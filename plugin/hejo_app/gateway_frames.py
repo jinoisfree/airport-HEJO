@@ -102,7 +102,8 @@ class FrameTranslator:
             name = str(payload.get("name") or "tool")
             key = str(payload.get("tool_id") or f"anon:{name}")
             if kind == "tool.start":
-                state, context = "running", None if name in ("hejo_device", "hejo_vault_request", "hejo_vault_wait") else _context(payload)
+                private = name in ("hejo_device", "hejo_vault_request", "hejo_vault_wait", "hejo_secure_input")
+                state, context = "running", None if private else _context(payload)
                 self._running_tool = name
             else:
                 state, context = ("failed" if _tool_failed(payload) else "done"), None

@@ -13,7 +13,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import threading
+import os
+from collections.abc import Callable
 from typing import Any
 
 from . import browser_cdp
@@ -70,34 +71,14 @@ def _parse(args: Any) -> tuple[str, str] | None:
     mode, label = args["mode"], args["label"]
     if mode not in MODES or not isinstance(label, str):
         return None
-    label = label.strip()
-    if not 0 < len(label) <= LABEL_MAX or not label.isprintable():
+    if not label.strip() or len(label) > LABEL_MAX or not label.isprintable():
         return None
-    return mode, label
+    return mode, label.strip()
 
 
-def _run(factory) -> Any:
-    """코루틴을 이 스레드에 돌고 있는 루프가 없으면 그대로, 있으면 별도 스레드의 새 루프에서 끝까지 돌린다."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(factory())
-    box: dict[str, Any] = {}
-
-    def work() -> None:
-        try:
-            box["value"] = asyncio.run(factory())
-        except Exception as exc:  # noqa: BLE001 - 원인 문구는 남기지 않는다
-            box["error"] = type(exc).__name__
-
-    thread = threading.Thread(target=work, name="hejo-secure-input", daemon=True)
-    thread.start()
-    thread.join(CDP_TIMEOUT + 5)
-    return box.get("value")
-
-
-def handle(service: Any, profile: Any, session: Any, args: Any, *, cdp_url_for=None) -> str:
-    """도구 한 번. 헤드 세션이 아니거나 브라우저·초점 입력 요소를 읽지 못하면 카드를 만들지 않고 바로 failed."""
+def handle(service: Any, profile: str, session: str, args: Any, *, delivery_id: str,
+           live: Callable[[], bool], cdp_url_for=None) -> str:
+    """웹 UI의 중계 작업 스레드에서 실제 호출과 원 전달이 모두 살아 있는 동안에만 대기한다."""
     stage = "arguments"
     try:
         parsed = _parse(args)
@@ -106,12 +87,21 @@ def handle(service: Any, profile: Any, session: Any, args: Any, *, cdp_url_for=N
         stage = "head"
         head = getattr(service, "head", None)
         store: SecureInputs | None = getattr(service, "secure_inputs", None)
-        if (head is None or store is None or not isinstance(profile, str) or not profile
-                or not isinstance(session, str) or not session.strip() or profile != head.scope.head()):
+        if (head is None or store is None or not all(isinstance(s, str) and s.strip()
+                                                     for s in (profile, session, delivery_id))):
+            return failed(stage)
+        assignment = head.mem.state()
+        if assignment.profile != profile:
             return failed(stage)
         stage = "session"
-        flags = head.mem.head_session(profile, session)
-        if flags is None:
+        topic = head.mem.secure_input_topic(profile, session, delivery_id)
+
+        def authorized() -> bool:
+            state = head.mem.state()
+            return (state.profile == profile and state.revision == assignment.revision
+                    and head.mem.secure_input_topic(profile, session, delivery_id) == topic and live())
+
+        if not topic or not live():
             return failed(stage)
         mode, label = parsed
         stage = "cdp"
@@ -119,14 +109,12 @@ def handle(service: Any, profile: Any, session: Any, args: Any, *, cdp_url_for=N
         if not url:
             return failed(stage)
         stage = "focus"
-        focus = _run(lambda: browser_cdp.focus_snapshot(url, element=mode == "text", timeout=CDP_TIMEOUT))
+        focus = asyncio.run(browser_cdp.focus_snapshot(url, element=mode == "text", timeout=CDP_TIMEOUT))
         if focus is None:
             return failed(stage)
-        if profile != head.scope.head():
-            return failed("head")
         stage = "card"
-        request = store.create(profile=profile, session=session, topic_id=flags.topic_id, mode=mode, label=label,
-                               focus=focus)
+        request = store.create(profile=profile, session=session, topic_id=topic, mode=mode, label=label,
+                               focus=focus, live=authorized)
         if request is None:
             return failed(stage)
         stage = "input"
@@ -136,23 +124,28 @@ def handle(service: Any, profile: Any, session: Any, args: Any, *, cdp_url_for=N
         return failed(stage)
 
 
-def make_handler(ctx, home_profile, relay=None):
+def make_handler(ctx, home_profile, relay):
     """hejo_head와 같은 신원 대조: 등록 프로필 == ctx.profile_name == 홈 프로필, session_id 필수."""
     registered = ctx.profile_name
     origin = home_profile()
+    pid = os.getpid()
 
     def handler(args, **kwargs):
         stage = "identity"
         try:
             session = kwargs.get("session_id")
-            if not (isinstance(session, str) and session.strip()):
+            if not (isinstance(session, str) and session.strip() and session.isprintable()):
                 return failed("session_missing")
-            if not (registered and registered == origin == ctx.profile_name == home_profile()):
+            if not (pid == os.getpid() and isinstance(registered, str) and registered.strip()
+                    and registered == origin == ctx.profile_name == home_profile()):
                 return failed(stage)
+            if not isinstance(args, dict):
+                return failed("arguments")
+            payload = dict(args)
+            if _parse(payload) is None:
+                return failed("arguments")
             stage = "relay"
-            if relay is None:
-                return failed(stage)
-            result = relay(registered, session, args)
+            result = relay(registered, session, payload)
             return result if isinstance(result, str) else failed(stage)
         except Exception:  # noqa: BLE001
             return failed(stage)
