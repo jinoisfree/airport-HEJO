@@ -20,10 +20,15 @@ export function fixtureDevice() {
     return {decision, signature};
   }
 
-  return {decide, publicKey, pending: fixtureVerifier(publicKey)};
+  return {decide, publicKey, pending: fixtureVerifier(publicKey),
+    pendingSubmit: verifier(publicKey, "allow-submit")};
 }
 
 export function fixtureVerifier(publicKey) {
+  return verifier(publicKey, "allow-fixture");
+}
+
+function verifier(publicKey, expectedDecision) {
   return function pending(employee, session, now) {
     const request = Object.freeze({id: randomUUID(), employee, session});
     let closed = false;
@@ -33,7 +38,7 @@ export function fixtureVerifier(publicKey) {
       closed = true;
       const time = now();
       return time >= target.issuedAt && time < target.expiresAt &&
-        reply?.decision === "allow-fixture" && Buffer.isBuffer(reply.signature) &&
+        reply?.decision === expectedDecision && Buffer.isBuffer(reply.signature) &&
         verify("sha256", message(request, target, reply.decision), publicKey, reply.signature);
     }
     return {request, consume};
