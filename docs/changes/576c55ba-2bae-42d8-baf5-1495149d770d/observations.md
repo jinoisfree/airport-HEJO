@@ -451,3 +451,9 @@ test_vault_order_restart.py에서 가상 주문 제공자와 실행기를 각각
 - [프로필 API](https://github.com/citrolabs/ego-lite/blob/aa6659cf86bb3e0e16625baa1d5785bbad0e38f5/docs/native-bindings-api.md#profile-aware-task-space-creation)는 기존 프로필 선택을 지원한다. 임시 프로필 생성과 폐기는 확인하지 못했다. 비기본 프로필이 없거나 ID가 유효하지 않으면 시험을 중단한다. [기본값을 보충하는 SDK](https://github.com/citrolabs/ego-lite/blob/9288728c7683fd1aa3046c707bf8affbdbb5920a/package/ego-browser/src/helpers.ts#L201-L225)의 소유권만 믿지 않는다.
 
 조건부 구현 경로는 운영 볼륨·서비스·외부 통신을 차단한 일회용 환경이다. 호스트 관리자가 브라우저 연결 전에 새 저장소와 전용 인스턴스를 확인하고 서비스 미기동 시 연결 실패를 검증해야 한다. 그 안에서만 SDK의 `createTaskSpace(name, {profileId})`로 변환한다. 실행과 정리 직전 원본 공간 목록에서 숫자 ID·프로필·이름·소유권을 대조한다. 필드 누락, 인스턴스 교체, 다른 프로필 선택 시 중단한다. 현재 대역의 `inspect`와 `openRound` 반환값만으로 이 조건을 충족하지 않는다. 운영 조회와 실브라우저 시험은 수행하지 않았다.
+
+### 04A 원본 작업 공간 목록과 인스턴스 대조
+
+시험 실행기는 호스트가 처음 제공한 `instanceId`를 고정하고 실행과 정리 연결에서 대조한다. SDK로 공간을 생성한 뒤 새 탭 생성 전후, 숫자 ID로 정리 대상을 선택하기 전후에 `native.listTaskSpaces()`의 원본 목록을 각각 확인한다. 해당 ID의 유일한 행에 이름과 비기본 프로필 ID, 명시적 `agent` 소유권이 필요하다. 목록 조회 예외는 고정 오류로 바꾼다.
+
+임시 HOME과 HERMES_HOME에서 Python 3건과 Node 182건 통과. 이전 대비 56건이 늘었다. 같은 서비스 이름에서 인스턴스가 교체되거나 원본 소유권이 사라지면 다음 동작을 호출하지 않는지 대역으로 확인했다. 실제 호스트에서 인스턴스 식별값을 얻는 방법과 조회 직후 발생하는 변경에 대한 원자적 보호는 미검증이다. 운영 브라우저와 실제 계정은 사용하지 않았다.

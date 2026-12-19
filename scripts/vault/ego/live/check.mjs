@@ -316,25 +316,52 @@ export async function runFixture(host, exerciseFixture = check) {
   // Inspect the disposable host out of band, before any browser connection.
   const initial = await host.inspect(service);
   const profileId = initial?.profileId;
+  const instanceId = initial?.instanceId;
+  requireMatch(typeof instanceId === "string" && instanceId.trim() !== "" && instanceId !== service);
   requireMatch(typeof profileId === "string" && /^Profile [1-9][0-9]*$/.test(profileId));
   const matches = info => info?.service === service && info.profileId === profileId &&
+    info.instanceId === instanceId &&
     info.isDefault === false && info.disposable === true && info.offline === true;
   requireMatch(matches(initial) && initial.fresh === true);
   const round = await host.openRound(service);
   requireMatch(matches(round));
-  const task = await round.createTaskSpace(name, profileId);
-  const id = task?.id;
-  requireMatch(Number.isSafeInteger(id) && id > 0 && task.profileId === profileId &&
-    task.name === name && task.ownership === "agent");
-  await exerciseFixture(task, task.page("p1"), await task.newPage());
+  const task = await round.createTaskSpace(name, {profileId});
+  const id = task?.spaceId;
+  requireMatch(Number.isSafeInteger(id) && id > 0);
+  function checkHandle(handle) {
+    requireMatch(handle?.spaceId === id && (handle.id === undefined || handle.id === id) &&
+      handle.name === name && (handle.profileId === undefined || handle.profileId === profileId) &&
+      (handle.ownership === undefined || handle.ownership === "agent"));
+  }
+  async function verify(connection) {
+    // SDK handles may synthesize ownership. Only the native list is evidence.
+    requireMatch(matches(connection));
+    let result;
+    try {
+      result = await connection.native.listTaskSpaces();
+    } catch {
+      // Native errors may contain unrelated titles or service details.
+      requireMatch(false);
+    }
+    requireMatch(matches(connection) && Array.isArray(result?.taskSpaces) && !result.error_code);
+    const rows = result.taskSpaces.filter(row => row?.id === id);
+    requireMatch(rows.length === 1 && rows[0].name === name &&
+      rows[0].profileId === profileId && rows[0].ownership === "agent");
+  }
+  checkHandle(task);
+  await verify(round);
+  const first = task.page("p1");
+  const selected = await task.newPage();
+  await verify(round);
+  await exerciseFixture(task, first, selected);
 
   // A new round must still point to the original host and the same owned space.
   requireMatch(matches(await host.inspect(service)));
   const cleanup = await host.openRound(service);
-  requireMatch(matches(cleanup));
+  await verify(cleanup);
   const owned = await cleanup.useTaskSpace(id);
-  requireMatch(owned?.id === id && owned.profileId === profileId &&
-    owned.name === name && owned.ownership === "agent");
+  checkHandle(owned);
+  await verify(cleanup);
   await owned.finish({keep: []});
 }
 
