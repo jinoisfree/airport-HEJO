@@ -36,10 +36,13 @@ _RECORD = ".vault-staff-v1"
 # 직원 전용·개발실 설치에는 배포 커밋 대신 도구 원본 자체를 대조한다.
 _LOCK_ONLY = "57f2a4401ded0d1afe9dabb17a9556e81a6c91dd0b500d0e0fa8cedaf4132e2f"
 _UNLOCK = "88753218562566ba946d3a75ac0be9a3935269deec68ffba0109cabca5d28b3c"
-_BEFORE_WAIT = {
+_FIRST_WAIT = "f292c9f92d2cb25c063839fa57df548d0c69d6cca3d9ac285f8828ed4275e540"
+_PREVIOUS_TOOLS = {
     # 과거 전체 설치본은 배포 커밋을 유지한 채 잠금 해제 도구로 갱신된 경우도 있다.
-    b"4e367bff96e34466061926c7143d6234b8d24227\n": (_LOCK_ONLY, _UNLOCK),
-    b"eaab7362098acd0e6674ea782113bf98bbd69e19\n": (_UNLOCK,),
+    b"4e367bff96e34466061926c7143d6234b8d24227\n": (_LOCK_ONLY, _UNLOCK, _FIRST_WAIT),
+    b"eaab7362098acd0e6674ea782113bf98bbd69e19\n": (_UNLOCK, _FIRST_WAIT),
+    b"c258db1a19ffb542bb158c658142b474c701fd25\n": (_FIRST_WAIT,),
+    b"5dc55bacb9f0dfe206921724f0befd6991788a0c\n": (_FIRST_WAIT,),
 }
 
 
@@ -65,7 +68,7 @@ def _request_tool():
     return (_SOURCE / _TOOL_FILE).read_bytes()
 
 
-def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK)):
+def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK, _FIRST_WAIT)):
     """이전 도구와 당시 선언이 함께 일치해야 두 파일을 일괄 교체할 수 있다."""
     _safe(path)
     content = path.read_bytes()
@@ -74,8 +77,9 @@ def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK)):
         if actual != expected:
             raise StaffInstallError("도구 선언이 배포 원본과 다릅니다.")
         return None
-    if (hashlib.sha256(content).hexdigest() in allowed
-            and actual == expected.replace(_WAIT_LINE, b"")):
+    digest = hashlib.sha256(content).hexdigest()
+    original = expected if digest == _FIRST_WAIT else expected.replace(_WAIT_LINE, b"")
+    if digest in allowed and actual == original:
         return _Previous(path, content, actual, expected)
     raise StaffInstallError("변경된 요청 도구는 교체하지 않습니다.")
 
@@ -95,7 +99,7 @@ def _full_install(target):
     _safe(init)
     version = commit.read_bytes()
     if version != _STUDIO_COMMIT:
-        if version not in _BEFORE_WAIT:
+        if version not in _PREVIOUS_TOOLS:
             _safe(_SOURCE / ".installed-commit")
             if (not re.fullmatch(rb"[0-9a-f]{40}\n", version)
                     or version != (_SOURCE / ".installed-commit").read_bytes()):
@@ -109,7 +113,7 @@ def _full_install(target):
         if init.read_bytes() != (_SOURCE / "__init__.py").read_bytes():
             raise StaffInstallError("배포 원본과 플러그인이 다릅니다.")
         previous = _previous_tool(target / _TOOL_FILE, target / "plugin.yaml",
-                                  (_SOURCE / "plugin.yaml").read_bytes(), allowed=_BEFORE_WAIT.get(version, ()))
+                                  (_SOURCE / "plugin.yaml").read_bytes(), allowed=_PREVIOUS_TOOLS.get(version, ()))
         record = target / _RECORD
         if not os.path.lexists(record):
             return record, None, previous
@@ -328,6 +332,8 @@ def _run(home, action):
                 tool, content, old_manifest, new_manifest = previous
                 for path, before, after in ((tool, content, _request_tool()),
                                             (target / "plugin.yaml", old_manifest, new_manifest)):
+                    if before == after:
+                        continue
                     _replace(path, before, after)
                     rollback.callback(_replace, path, after, before)
                 _safe(config)

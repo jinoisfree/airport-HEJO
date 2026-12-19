@@ -322,6 +322,35 @@ def old_install(home, request, old_commit):
     return tool
 
 
+@pytest.mark.parametrize("variant", ["minimal", "studio", "current"])
+def test_upgrade_wait_guidance_requires_original_manifest(home, request, variant):
+    target = home / "plugins/hejo_app"
+    if variant != "minimal":
+        request.getfixturevalue(variant)
+    install_staff(home)
+    manifest = target / "plugin.yaml"
+    original = manifest.read_bytes()
+    version = "5dc55bacb9f0dfe206921724f0befd6991788a0c"
+    if variant == "current":
+        (target / ".installed-commit").write_text(version + "\n")
+        target = target / "hejo_app/head"
+    tool = target / "vault_request_tool.py"
+    latest = tool.read_bytes()
+    tool.write_bytes(subprocess.check_output(
+        ["git", "show", f"{version}:plugin/hejo_app/head/vault_request_tool.py"],
+        cwd=Path(__file__).resolve().parents[2]))
+    manifest.write_bytes(original.replace(b"  - hejo_vault_wait\n", b""))
+    before = _snapshot(home)
+    with pytest.raises(StaffInstallError):
+        install_staff(home)
+    assert before == _snapshot(home)
+    manifest.write_bytes(original)
+    assert inspect_staff(home) == "upgrade"
+    assert install_staff(home)
+    assert manifest.read_bytes() == original and tool.read_bytes() == latest
+    assert inspect_staff(home) == "installed"
+
+
 def test_upgrade_preserves_installation_and_ownership(home, old_install):
     before = _snapshot(home)
     assert inspect_staff(home) == "upgrade"

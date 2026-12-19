@@ -15,6 +15,10 @@ from hejo_app.vault_types import signing_data_v2
 from test_vault_requests import env, staff, _reject
 
 
+def _locked(**changes):
+    return dict(dict(name="bitwarden", installed=True, enabled=True, unlocked=False), **changes)
+
+
 def _accept(env, request="a", session="worker-session"):
     turn = VaultRelay().begin(session, "epoch", 0, {"admission_id": "receipt"})
     context = dict(session_id=session, replay_epoch="epoch", admission_id="receipt", execution_generation=3)
@@ -61,6 +65,7 @@ def test_one_verified_outcome_without_synthetic_turn(env, staff, decision, state
     env.service.runner.run_turn = Mock()
     env.service.store.run("UPDATE deliveries SET state='done'")
     env.pool.call.side_effect = [
+        dict(sources=[_locked()]),
         dict(name="bitwarden", unlocked=True),
         dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=state == "succeeded")]),
     ]
@@ -78,9 +83,13 @@ def test_one_verified_outcome_without_synthetic_turn(env, staff, decision, state
                           state=state, at=result["at"])
     assert _pending(env) == {"registered": True, "items": [], "results": [result]}
     assert env.pool.call.call_args_list == ([] if decision == "deny" else [
+        call("staff", "vault.sources", {}, timeout=45, vault_guard=ANY),
         call("staff", "vault.unlock", {"name": "bitwarden", "password": "protected-marker"}, timeout=45, vault_guard=ANY),
         call("staff", "vault.sources", {}, timeout=45, vault_guard=ANY),
     ])
+    if decision == "approve":
+        guards = [c.kwargs["vault_guard"] for c in env.pool.call.call_args_list]
+        assert guards[0] is guards[1] is guards[2] and callable(guards[0])
     env.service.runner.run_turn.assert_not_called()
     env.scope.is_managed.return_value = False
     assert _pending(env)["results"] == []
@@ -95,7 +104,7 @@ def test_no_reexecution_or_stale_decision(env, staff, cause, monkeypatch):
         monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
         assert _pending(env)["results"][0]["decision"] == "expired"
     elif cause == "loss":
-        env.pool.call.side_effect = TimeoutError("protected-marker")
+        env.pool.call.side_effect = [dict(sources=[_locked()]), TimeoutError("protected-marker")]
         with pytest.raises(errors.ApiError) as failure:
             asyncio.run(env.requests.handle("login-cookie", body))
         assert failure.value.status == 502 and failure.value.__context__ is None
@@ -113,8 +122,90 @@ def test_no_reexecution_or_stale_decision(env, staff, cause, monkeypatch):
         env.service.store.run("UPDATE deliveries SET state='failed'")
     _reject(env, body)
     assert not _pending(env)["items"]
-    assert env.pool.call.call_count == int(cause == "loss")
+    assert env.pool.call.call_count == 2 * int(cause == "loss")
     assert "protected-marker" not in str(_pending(env))
+
+
+@pytest.mark.parametrize("rows", [[], [_locked(name="onepassword")], [_locked(enabled=False)],
+                                  [_locked(installed=False)], [_locked(unlocked=True)]])
+def test_preflight_requires_locked_active_manager(env, staff, rows):
+    assert _accept(env)
+    body = _decide(env, _pending(env)["items"][0])
+    env.pool.call.return_value = dict(sources=rows)
+    result = asyncio.run(env.requests.handle("login-cookie", body))
+    assert (result["decision"], result["state"]) == ("approved", "failed")
+    _reject(env, body)
+    env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
+
+
+@pytest.mark.parametrize("response", [TimeoutError(), dict(profile="other", sources=[_locked()]),
+                                      dict(sources=[_locked(), _locked()]), dict(sources=[_locked(unlocked=0)])])
+def test_preflight_error_never_sends_password(env, staff, response):
+    assert _accept(env)
+    body = _decide(env, _pending(env)["items"][0])
+    env.pool.call.side_effect = [response]
+    with pytest.raises(errors.ApiError) as failure:
+        asyncio.run(env.requests.handle("login-cookie", body))
+    assert failure.value.status == 502
+    assert _pending(env)["results"][0]["state"] == "failed"
+    _reject(env, body)
+    env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
+
+
+@pytest.mark.parametrize("change", ["expiry", "delivery", "device"])
+def test_preflight_rechecks_authority(env, staff, monkeypatch, change):
+    assert _accept(env)
+    item, = _pending(env)["items"]
+
+    def invalidate(*args, **kwargs):
+        if change == "device":
+            env.devices.revoke(env.device)
+        elif change == "delivery":
+            env.service.store.run("UPDATE deliveries SET state='failed'")
+        else:
+            monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
+        return dict(sources=[_locked()])
+
+    env.pool.call.side_effect = invalidate
+    assert asyncio.run(env.requests.handle("login-cookie", _decide(env, item)))["state"] == "failed"
+    env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
+
+
+def test_cancel_during_preflight_consumes_approval_without_unlock(env, staff):
+    from threading import Event
+    assert _accept(env)
+    body = _decide(env, _pending(env)["items"][0])
+    checking, release = Event(), Event()
+
+    def pause(*args, **kwargs):
+        checking.set()
+        assert release.wait(5)
+        return dict(sources=[_locked()])
+
+    async def attempt():
+        task = asyncio.create_task(env.requests.handle("login-cookie", body))
+        try:
+            assert await asyncio.to_thread(checking.wait, 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+
+    env.pool.call.side_effect = pause
+    asyncio.run(attempt())
+    assert _pending(env)["results"][0]["state"] == "failed"
+    _reject(env, body)
+    env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
+
+
+def test_postflight_lost_manager_is_not_success(env, staff):
+    assert _accept(env)
+    body = _decide(env, _pending(env)["items"][0])
+    env.pool.call.side_effect = [dict(sources=[_locked()]), dict(name="bitwarden", unlocked=True),
+                                 dict(sources=[_locked(enabled=False, unlocked=True)])]
+    assert asyncio.run(env.requests.handle("login-cookie", body))["state"] == "unknown"
+    _reject(env, body)
 
 
 def test_connection_loss_after_signing_rejects_unlock(env, staff):

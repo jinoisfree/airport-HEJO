@@ -21,7 +21,12 @@ _FAILED = '{"ok":false}'
 _REFERENCE = "^[0-9a-f]{64}$"
 WAIT_SCHEMA = {
     "name": "hejo_vault_wait",
-    "description": "같은 턴의 hejo_vault_request가 반환한 request로 최대 60초 동안 한 번 결과를 기다립니다.",
+    "description": (
+        f"같은 턴의 hejo_vault_request가 반환한 request로 요청 생성부터 최대 {WAIT_SECONDS}초까지 한 번 기다립니다. "
+        "decision=approved, state=succeeded, ok=true를 모두 확인하면 해당 업무만 재개하세요. "
+        "잠금 해제 승인은 다른 동작에 적용되지 않습니다. "
+        "그 외에는(거절, 실패, 대기 중단, 결과 불명 등) 업무를 멈추고 요청이나 대기를 재시도하지 마세요."
+    ),
     "parameters": {
         "type": "object",
         "properties": {"request": {"type": "string", "pattern": _REFERENCE}},
@@ -189,11 +194,13 @@ def register_staff(ctx):
         params = TOOL_SCHEMA["parameters"]
         properties = dict(params["properties"], action={"type": "string", "enum": [UNLOCK]})
         schema = dict(TOOL_SCHEMA, parameters=dict(params, properties=properties), description=(
-            "자신의 외부 비밀번호 관리자 잠금을 요청합니다. 잠금 해제는 action에 vault.unlock을 지정하세요. "
+            "자신의 외부 비밀번호 관리자 잠금은 action을 생략하고 헤드에 요청합니다. "
+            "잠금 해제는 먼저 browser_vault(action=list)의 locked[].backend에서 잠김을 확인하고 "
+            "현재 업무에 필요한 관리자만 manager에 지정하세요(action=vault.unlock). "
+            "목록 누락이나 조회 오류로 잠금을 추정하지 마세요. "
             "비밀번호를 입력하거나 요청하지 마세요. "
-            "request가 있으면 같은 턴에서 그 번호로 hejo_vault_wait를 한 번 호출하세요. "
-            "ok가 true일 때만 원 업무를 이어가세요. "
-            "request가 없으면 요청이 거절됐습니다."
+            "ok=false여도 request가 있으면 같은 턴에서 그 번호로 hejo_vault_wait를 한 번만 호출하세요. "
+            "request가 없으면 중단하고 재시도하지 마세요."
         ))
         proofs = _Proofs()
 

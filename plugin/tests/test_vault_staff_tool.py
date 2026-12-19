@@ -80,6 +80,23 @@ def test_shared_gateway_requires_live_profile_scope(staff, isolated_home):
     assert handler({"manager": "bitwarden"}, session_id="active") == '{"ok":false}'
 
 
+def test_staff_guidance_limits_unlock_and_resumption(staff):
+    ctx, _ = staff
+    register_staff(ctx)
+    descriptions = {call.kwargs["name"]: call.kwargs["schema"]["description"]
+                    for call in ctx.register_tool.call_args_list}
+    request = descriptions["hejo_vault_request"]
+    assert "browser_vault" in request and "action=list" in request
+    assert "locked[].backend" in request and "업무에 필요한 관리자만" in request
+    assert "잠금을 추정하지" in request and "비밀번호를 입력하거나 요청하지" in request
+    assert "ok=false여도 request가 있으면 같은 턴" in request
+    assert "hejo_vault_wait를 한 번만" in request
+    wait = descriptions["hejo_vault_wait"]
+    assert "decision=approved" in wait and "state=succeeded" in wait and "ok=true" in wait
+    assert "해당 업무만" in wait and "다른 동작" in wait
+    assert "결과 불명" in wait and "재시도하지" in wait
+
+
 def test_staff_rejects_invalid_session_or_manager(staff):
     ctx, _ = staff
     register_staff(ctx)

@@ -431,6 +431,19 @@ class VaultRequests:
                         del self._pending[req.id]
             if decision == "deny":
                 return result if v2 else {"decision": decision, "locked": False}
+            if v2:
+                # 비밀번호를 보내기 전에 원 연결에서 잠김을 확인한다.
+                # 조회 중 요청이 만료되거나 권한이 바뀌어도 실행하지 않는다.
+                try:
+                    locked = self._unlocked(req) is False
+                    ready = locked and self._current(req) and devices.revision == req.registry
+                except Exception:
+                    self._record(req, "approved", "failed")
+                    raise
+                with consumption:
+                    ready = ready and not cancelled and req.live()
+                if not ready:
+                    return self._record(req, "approved", "failed")
             try:
                 if v2:
                     state = self._unlock(req, params["password"])
@@ -461,8 +474,15 @@ class VaultRequests:
                                         vault_guard=req.connected)
         if not outcome["unlocked"]:
             return "failed"
-        sources = vault_gateway.execute(pool, req.profile, "sources", {}, vault_guard=req.connected)
+        unlocked = self._unlocked(req)
+        if unlocked is None:
+            return "unknown"
+        return "succeeded" if unlocked else "failed"
+
+    def _unlocked(self, req):
+        sources = vault_gateway.execute(self._service.runner.pool, req.profile, "sources", {},
+                                        vault_guard=req.connected)
         for source in sources["sources"]:
-            if source["name"] == req.manager:
-                return "succeeded" if source["unlocked"] else "failed"
-        return "unknown"
+            if source["name"] == req.manager and source["installed"] and source["enabled"]:
+                return source["unlocked"]
+        return None

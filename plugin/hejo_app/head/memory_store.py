@@ -807,11 +807,16 @@ class MemoryStore:
         return (row["state"], row["error_code"]) if row else None
 
     def reply_of(self, delivery_id: str) -> ReplyInfo | None:
-        row = self.store.one("SELECT d.state, d.error_code, m.text FROM deliveries d "
-                             "LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
+        row = self.store.one(
+            "SELECT d.state, d.error_code, m.text, m.activities_truncated, "
+            "EXISTS (SELECT 1 FROM message_activities a WHERE a.message_id = m.id AND a.kind = 'tool' "
+            "AND a.name IN ('hejo_vault_request', 'hejo_vault_wait')) AS has_vault_activity "
+            "FROM deliveries d LEFT JOIN messages m ON m.id = d.reply_message_id WHERE d.id = ?", (delivery_id,))
         if row is None or row["state"] not in ("done", "failed"):
             return None
-        return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"])
+        return ReplyInfo(state=row["state"], text=row["text"] or "", error_code=row["error_code"],
+                         has_vault_activity=bool(row["has_vault_activity"]),
+                         activities_truncated=bool(row["activities_truncated"]))
 
 
 # 승인된 대화 사본은 기존 HEJO DB 및 연결 기억과 수명·저장 위치가 다르다.

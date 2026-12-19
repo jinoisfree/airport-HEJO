@@ -53,8 +53,9 @@ def test_worker_gets_one_result_within_the_original_turn(
     args = {"manager": "bitwarden"}
     if unlock:
         args["action"] = "vault.unlock"
-        env.pool.call.side_effect = TimeoutError() if state == "unknown" else [
-            dict(name="bitwarden", unlocked=True),
+        env.pool.call.side_effect = [
+            dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=False)]),
+            TimeoutError() if state == "unknown" else dict(name="bitwarden", unlocked=True),
             dict(sources=[dict(name="bitwarden", installed=True, enabled=True, unlocked=state == "succeeded")]),
         ]
     issued = json.loads(handlers["hejo_vault_request"](args, session_id=session))
@@ -128,9 +129,9 @@ def test_worker_gets_one_result_within_the_original_turn(
 
     asyncio.run(asyncio.wait_for(run(), timeout=5))
     if unlock:
-        expected = {"succeeded": ["vault.unlock", "vault.sources"],
-                    "failed": ["vault.unlock", "vault.sources"],
-                    "unknown": ["vault.unlock"], "not_started": []}
+        expected = {"succeeded": ["vault.sources", "vault.unlock", "vault.sources"],
+                    "failed": ["vault.sources", "vault.unlock", "vault.sources"],
+                    "unknown": ["vault.sources", "vault.unlock"], "not_started": []}
         assert [call.args[1] for call in env.pool.call.call_args_list] == expected[state]
     else:
         env.pool.call.assert_called_once()
