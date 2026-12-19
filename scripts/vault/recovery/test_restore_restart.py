@@ -13,7 +13,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from restore_fixture import cleanup, restore
+from restore_fixture import cleanup, local_binding, restore
 from test_copy import AUTH_FAILED, EMPLOYEE, encrypt_fixture, preview
 from hejo_app.vault_devices import VaultDevices
 
@@ -32,7 +32,7 @@ def worker(root, key, stop, pipe):
     if stop == "cleanup":
         return
     archive = (root / "fixture" / "backup").read_bytes()
-    restore(root, archive, key, EMPLOYEE, ["alpha", "beta"], checkpoint)
+    restore(root, archive, key, EMPLOYEE, ["alpha", "beta"], checkpoint, source="local")
 
 
 def fingerprint(path):
@@ -55,8 +55,8 @@ class RestoreRestartTests(unittest.TestCase):
         source.write_bytes(json.dumps(["alpha", "beta"]).encode())
         self.key = AESGCM.generate_key(bit_length=256)
         backup = original / "backup"
-        backup.write_bytes(encrypt_fixture(self.key, EMPLOYEE, source.read_bytes()))
-        self.assertEqual(preview(backup.read_bytes(), self.key, EMPLOYEE), 2)
+        backup.write_bytes(encrypt_fixture(self.key, local_binding(EMPLOYEE), source.read_bytes()))
+        self.assertEqual(preview(backup.read_bytes(), self.key, local_binding(EMPLOYEE)), 2)
         # The source and registry have both advanced since the backup.
         source.write_bytes(b'["newer"]')
         _, public, self.active = _key()

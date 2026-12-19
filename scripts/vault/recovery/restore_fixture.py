@@ -67,8 +67,15 @@ def workspace(root):
             remove_profile(profile)
 
 
-def restore(root, archive, key, employee, expected, checkpoint=lambda stage: None):
-    items = read_items(archive, key, employee)
+def local_binding(employee):
+    # Synthetic format only. Authenticate the recovery domain along with the employee.
+    return b"local\0" + employee
+
+
+def restore(root, archive, key, employee, expected, checkpoint=lambda stage: None, *, source=None):
+    if type(source) is not str or source != "local":
+        raise PermissionError("explicit local recovery required")
+    items = read_items(archive, key, local_binding(employee))
 
     def write(target, data):
         publish_slot(target, data, checkpoint)
