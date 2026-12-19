@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 302  # 직원 금고 요청 경로·카드 입력 허용 포함
+EXPECTED_HTTP_EXAMPLES = 306  # 직원 금고 요청 경로·카드 입력 허용, 73차 미리보기 누르기·키패드 4개 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -100,7 +100,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 84  # 보낸 사진 읽기 GET 포함
+    assert len(table) == 86  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -119,7 +119,19 @@ def _expired_cursor(env: Env, example_path: str, reason: str) -> str:
 
 async def _prepare(env: Env, name: str) -> None:
     store = env.runtime.store
-    if name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
+    if name in {"browser-preview-click.json", "browser-preview-keypad.json", "browser-preview-keypad-not-found.json"}:
+        # 73차: 예시의 `frm_example_1`을 (topic_example_1, dlv_example_31)에 마지막으로 내준 화면으로 둔다. 화면 주인 판정은 고정하고,
+        # 브라우저 누르기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다. `click-stale`은 화면이 없는 상태다.
+        from hejo_app.head.browser_preview import _Shot
+
+        preview = env.runtime.service.head.browser_preview
+        owner = ("atlas", "topic_example_1", "dlv_example_31")
+        preview._owner = lambda _head, _topic, _delivery: owner
+        target = "not_found" if name.endswith("-not-found.json") else "page"
+        preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
+            "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
+            preview._clock())
+    elif name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
         put = json.loads((PLUGIN_EXAMPLES / "agent-photo-put-ok.json").read_text())
         await env.ok(await env.put(put["path"], put["request"]["body"]))
     elif name.startswith("studio-"):
@@ -543,6 +555,16 @@ def _compare(ex: dict[str, Any], response: Any) -> list[str]:
 async def test_every_http_example_replays_through_the_public_router(tmp_path, monkeypatch):
     """HTTP 예시마다 요청을 그대로 보내 (1) 상태 코드 (2) 응답의 키 집합·값 종류(재귀, 배열은 원소마다) (3) 오류의 `error.code`가 같다."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "isolated-claude"))
+    from hejo_app.head import browser_cdp
+
+    async def fake_click(_url, target_id, _ws, _x, _y):
+        return target_id == "page"
+
+    async def fake_press(_url, target_id, _ws, digits, _width, _height):
+        return browser_cdp.KEYPAD_NOT_FOUND if target_id == "not_found" else len(digits)
+
+    monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
+    monkeypatch.setattr(browser_cdp, "press_digits", fake_press)
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

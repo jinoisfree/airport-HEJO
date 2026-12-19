@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import re
 import sqlite3
 from typing import Any, Awaitable, Callable
 
@@ -31,7 +33,8 @@ class HejoRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handler(request: Request) -> Response:
-            sensitive = self.endpoint in (device_exchange, send_message, browser_preview, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
+            sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
+                                          browser_preview_keypad, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
             try:
                 response = await original(request)
@@ -275,6 +278,72 @@ async def browser_preview(request: Request) -> Response:
     if head is None:
         return _ok({"frame": None})
     return _ok(await head.browser_preview.read(head, _p(request, "topic_id"), _p(request, "delivery_id")))
+
+
+_FRAME_ID_MAX = 128
+_DIGITS_RE = re.compile(r"[0-9]{1,12}")
+
+
+def _preview_stale() -> errors.ApiError:
+    return errors.ApiError(409, "preview_stale", "화면이 바뀌었습니다. 미리보기를 새로 읽은 뒤 다시 누르세요.", {})
+
+
+async def _preview_input(request: Request, keys: set[str]) -> dict:
+    """미리보기 누르기 본문: 정확히 그 키만, `frame_id`는 비지 않은 문자열. 값은 오류 문구에 싣지 않는다."""
+    if request.query_params:
+        raise errors.invalid_request("미리보기 누르기는 쿼리를 받지 않습니다.", "query")
+    body = await _body(request)
+    if not isinstance(body, dict) or set(body) != keys:
+        raise errors.invalid_request("요청 본문의 항목을 확인하세요.", "body")
+    frame_id = body["frame_id"]
+    if not isinstance(frame_id, str) or not 0 < len(frame_id) <= _FRAME_ID_MAX:
+        raise errors.invalid_request("화면 식별자를 확인하세요.", "frame_id")
+    return body
+
+
+def _ratio(value: Any) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            and 0 <= value <= 1)
+
+
+@router.post("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click", include_in_schema=False)
+async def browser_preview_click(request: Request) -> Response:
+    from .head.browser_preview import PreviewStale
+
+    body = await _preview_input(request, {"frame_id", "x", "y"})
+    for field in ("x", "y"):
+        if not _ratio(body[field]):
+            raise errors.invalid_request("누른 위치는 0 이상 1 이하의 비율이어야 합니다.", field)
+    head = _svc().head
+    if head is None:
+        raise _preview_stale()
+    try:
+        result = await head.browser_preview.click(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+                                                  body["frame_id"], float(body["x"]), float(body["y"]))
+    except PreviewStale:
+        raise _preview_stale() from None
+    return _ok(result)
+
+
+@router.post("/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad", include_in_schema=False)
+async def browser_preview_keypad(request: Request) -> Response:
+    from .head.browser_preview import KeypadNotFound, PreviewStale
+
+    body = await _preview_input(request, {"frame_id", "digits"})
+    digits = body.pop("digits")
+    if not isinstance(digits, str) or _DIGITS_RE.fullmatch(digits) is None:
+        raise errors.invalid_request("숫자는 0~9로 1자리 이상 12자리 이하여야 합니다.", "digits")
+    head = _svc().head
+    if head is None:
+        raise _preview_stale()
+    try:
+        result = await head.browser_preview.keypad(head, _p(request, "topic_id"), _p(request, "delivery_id"),
+                                                   body["frame_id"], digits)
+    except PreviewStale:
+        raise _preview_stale() from None
+    except KeypadNotFound:
+        raise errors.ApiError(409, "keypad_not_found", "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요.", {}) from None
+    return _ok(result)
 
 
 @router.post("/topics/{topic_id}/attachments", include_in_schema=False)

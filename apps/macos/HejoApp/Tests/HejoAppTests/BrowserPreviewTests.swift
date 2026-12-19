@@ -1,4 +1,5 @@
 import AppKit
+import HejoCore
 import Testing
 @testable import HejoApp
 
@@ -68,6 +69,134 @@ struct BrowserPreviewTests {
         preview.toggleCollapse()
         await preview.refresh { image }
         #expect(preview.frame?.width == 4)
+    }
+
+    // MARK: 73차 직접 누르기·숫자 입력
+
+    private func interactiveFrame(id: String = "frm_1") throws -> BrowserPreviewFrame {
+        BrowserPreviewFrame(jpeg: try jpeg(), profile: "atlas", frameID: id, width: 1280, height: 720)
+    }
+
+    @Test("비율 계산: 좌우 여백이 있는 aspect fit")
+    func fractionWithSideMargins() throws {
+        // 850×480 안에 2:1 이미지 → 높이 맞춤 960×480은 넘으므로 폭 맞춤 850×425, 위아래 여백 27.5
+        let container = CGSize(width: 850, height: 480)
+        let image = CGSize(width: 1700, height: 850)
+        let center = try #require(BrowserPreview.fraction(of: CGPoint(x: 425, y: 240), in: container, imageSize: image))
+        #expect(center == CGPoint(x: 0.5, y: 0.5))
+        let corner = try #require(BrowserPreview.fraction(of: CGPoint(x: 850, y: 27.5 + 425), in: container, imageSize: image))
+        #expect(corner == CGPoint(x: 1, y: 1))
+        let quarter = try #require(BrowserPreview.fraction(of: CGPoint(x: 212.5, y: 27.5 + 106.25), in: container, imageSize: image))
+        #expect(abs(quarter.x - 0.25) < 1e-9 && abs(quarter.y - 0.25) < 1e-9)
+        // 위 여백을 누르면 보내지 않는다.
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 425, y: 10), in: container, imageSize: image) == nil)
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 425, y: 470), in: container, imageSize: image) == nil)
+
+        // 세로로 긴 이미지(1:1) → 480×480, 좌우 여백 185
+        let square = CGSize(width: 720, height: 720)
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 100, y: 240), in: container, imageSize: square) == nil)
+        let left = try #require(BrowserPreview.fraction(of: CGPoint(x: 185, y: 0), in: container, imageSize: square))
+        #expect(left == CGPoint(x: 0, y: 0))
+        let mid = try #require(BrowserPreview.fraction(of: CGPoint(x: 185 + 360, y: 120), in: container, imageSize: square))
+        #expect(mid == CGPoint(x: 0.75, y: 0.25))
+    }
+
+    @Test("비율 계산: 경계 바로 밖 소수점 오차는 0·1로 자른다")
+    func fractionClampsEdges() throws {
+        let container = CGSize(width: 400, height: 200)
+        let image = CGSize(width: 400, height: 200)
+        let low = try #require(BrowserPreview.fraction(of: CGPoint(x: -0.3, y: -0.2), in: container, imageSize: image))
+        #expect(low == CGPoint(x: 0, y: 0))
+        let high = try #require(BrowserPreview.fraction(of: CGPoint(x: 400.4, y: 200.3), in: container, imageSize: image))
+        #expect(high == CGPoint(x: 1, y: 1))
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 402, y: 100), in: container, imageSize: image) == nil)
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 10, y: 10), in: .zero, imageSize: image) == nil)
+        #expect(BrowserPreview.fraction(of: CGPoint(x: 10, y: 10), in: container, imageSize: .zero) == nil)
+    }
+
+    @Test("frame_id·width·height가 없는 화면(구 서버)이면 누르기·숫자 입력을 숨긴다")
+    func hidesInteractionWithoutFields() async throws {
+        let preview = BrowserPreview()
+        await preview.refresh { try jpeg() }
+        #expect(preview.frame != nil && !preview.canInteract && !preview.actionsEnabled)
+        let partial = BrowserPreviewFrame(jpeg: try jpeg(), frameID: "frm_1", width: 1280)
+        await preview.refreshFrame { partial }
+        #expect(!preview.canInteract)
+        await preview.refreshFrame { try interactiveFrame() }
+        #expect(preview.canInteract && preview.actionsEnabled)
+        #expect(preview.frameID == "frm_1" && preview.viewport == CGSize(width: 1280, height: 720))
+        await preview.refresh { nil }
+        #expect(!preview.canInteract && preview.frameID == nil && preview.viewport == nil)
+    }
+
+    @Test("누르기는 보이는 화면의 frame_id와 비율을 보내고, 409 preview_stale이면 화면 바뀜 안내")
+    func pressSendsFrameAndReportsStale() async throws {
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame(id: "frm_7") }
+        var sent: [(String, Double, Double)] = []
+        await preview.press(at: CGPoint(x: 0.25, y: 1)) { sent.append(($0, $1, $2)) }
+        #expect(sent.count == 1 && sent[0].0 == "frm_7" && sent[0].1 == 0.25 && sent[0].2 == 1)
+        #expect(preview.notice == nil && !preview.busy)
+
+        await preview.press(at: CGPoint(x: 0.5, y: 0.5)) { _, _, _ in
+            throw HejoError.conflict(.other, ServerMessage(code: "preview_stale", message: "m"))
+        }
+        #expect(preview.notice == BrowserPreview.staleNotice)
+
+        // 일시정지 중에는 보이는 화면이 마지막 화면이 아니므로 보내지 않는다.
+        preview.paused = true
+        await preview.press(at: CGPoint(x: 0.5, y: 0.5)) { _, _, _ in Issue.record("일시정지 중 누르기 요청") }
+    }
+
+    @Test("숫자 입력: 숫자만 12자, 성공·실패 뒤 입력값을 지우고 keypad_not_found면 직접 누르기 안내")
+    func digitsAreClearedAfterSubmit() async throws {
+        #expect(BrowserPreview.sanitizedDigits("0a0 0-0٠0") == "00000")
+        #expect(BrowserPreview.sanitizedDigits(String(repeating: "0", count: 20)).count == 12)
+
+        let preview = BrowserPreview()
+        await preview.refreshFrame { try interactiveFrame() }
+        preview.digits = "000000"
+        var received: [String] = []
+        await preview.enterDigits { frameID, digits in
+            #expect(frameID == "frm_1")
+            #expect(preview.digits.isEmpty, "보내는 동안에도 칸에 남지 않는다")
+            received.append(digits)
+            return 6
+        }
+        #expect(received == ["000000"])
+        #expect(preview.digits.isEmpty && preview.notice == BrowserPreview.pressedNotice)
+
+        preview.digits = "000000"
+        await preview.enterDigits { _, _ in
+            throw HejoError.conflict(.other, ServerMessage(code: "keypad_not_found", message: "m"))
+        }
+        #expect(preview.digits.isEmpty)
+        #expect(preview.notice == BrowserPreview.keypadNotFoundNotice)
+        #expect(preview.directTouch)
+
+        preview.digits = "000000"
+        await preview.enterDigits { _, _ in throw URLError(.timedOut) }
+        #expect(preview.digits.isEmpty && preview.notice == BrowserPreview.failedNotice)
+
+        // 닫거나 화면이 사라지면 입력값·직접 누르기·안내를 지운다.
+        preview.digits = "000"
+        preview.endInteraction()
+        #expect(preview.digits.isEmpty && !preview.directTouch && preview.notice == nil)
+        preview.digits = "000"
+        await preview.refresh { nil }
+        #expect(preview.digits.isEmpty)
+    }
+
+    @Test("구 서버 화면에서는 숫자를 보내지 않고 입력값만 지운다")
+    func digitsNotSentWithoutFrameID() async throws {
+        let preview = BrowserPreview()
+        await preview.refresh { try jpeg() }
+        preview.digits = "000000"
+        await preview.enterDigits { _, _ in
+            Issue.record("frame_id 없이 숫자 입력 요청")
+            return 0
+        }
+        #expect(preview.digits.isEmpty)
     }
 
     @Test func reopeningRejectsFrameRequestedBeforeCollapse() async throws {
