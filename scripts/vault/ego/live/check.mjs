@@ -136,7 +136,8 @@ async function exercise(task, first, selected, mac, url, guard) {
       window.navigation.addEventListener("navigate", invalidate, {once: true});
       window.inspectFixture = () => {
         if (submits || other.value || nested.value) throw Error("unexpected form activity");
-        return [writes, document.querySelector("input").value];
+        const value = document.querySelector("input").value;
+        return [writes, value === "", value === "HEJO-FIXTURE"];
       };
       window.deliver = reply => {
         checkChanges(observer.takeRecords());
@@ -163,7 +164,7 @@ async function exercise(task, first, selected, mac, url, guard) {
     if (!await matches(page, reply)) return isolated(page, () => window.inspectFixture());
     return isolated(page, value => window.deliver(value), reply, reply);
   }
-  const blank = [0, ""];
+  const blank = [0, true, false];
   const other = await prepare(first);
   const initial = await prepare(selected);
   assert.notEqual(other.nonce, initial.nonce);
@@ -192,16 +193,17 @@ async function exercise(task, first, selected, mac, url, guard) {
     return true;
   }));
   assert.deepEqual(await deliver(first, reply), blank);
-  assert.deepEqual(await deliver(selected, reply), [1, "HEJO-FIXTURE"]);
+  assert.deepEqual(await deliver(selected, reply), [1, false, true]);
   assert.deepEqual(await selected.evaluate(() => {
     const field = document.querySelector("input");
-    const state = [window.interceptions, field.value, document.querySelector("form input").value,
-      document.querySelector("iframe").contentDocument.querySelector("input").value];
+    const state = [window.interceptions === 0, field.value === "HEJO-FIXTURE",
+      document.querySelector("form input").value === "",
+      document.querySelector("iframe").contentDocument.querySelector("input").value === ""];
     delete field.value;
     field.value = "";
     return state;
-  }), [0, "HEJO-FIXTURE", "", ""]);
-  assert.deepEqual(await deliver(selected, reply), [1, ""]);
+  }), [true, true, true, true]);
+  assert.deepEqual(await deliver(selected, reply), [1, true, false]);
   assert.equal(await request(initial, sign), false);
   let injected = false;
   const replay = fixtureBridge(mac, {receive: async pipe => {
@@ -211,7 +213,7 @@ async function exercise(task, first, selected, mac, url, guard) {
   }});
   assert.equal(await request(initial, replay), false);
   assert.ok(injected);
-  assert.deepEqual(await deliver(selected, original), [1, ""]);
+  assert.deepEqual(await deliver(selected, original), [1, true, false]);
 
   await selected.reload();
   const fresh = await prepare(selected);

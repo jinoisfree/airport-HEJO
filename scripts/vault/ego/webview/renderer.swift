@@ -57,9 +57,16 @@ private final class Page: NSObject, WKNavigationDelegate {
         }
     }
 
-    func check(_ expression: String) async throws {
-        guard try await view.evaluateJavaScript(expression) as? Bool == true else {
-            FileHandle.standardError.write(Data("DOM assertion failed: \(expression)\n".utf8))
+    func check(_ expression: String, world: WKContentWorld? = nil, line: Int = #line) async throws {
+        let result: Any?
+        if let world {
+            result = try await view.callAsyncJavaScript("return (" + expression + ")", arguments: [:],
+                                                       in: nil, contentWorld: world)
+        } else {
+            result = try await view.evaluateJavaScript(expression)
+        }
+        guard result as? Bool == true else {
+            FileHandle.standardError.write(Data("DOM assertion failed at line \(line)\n".utf8))
             exit(4)
         }
     }
@@ -83,7 +90,16 @@ private final class Page: NSObject, WKNavigationDelegate {
 
 @main
 private struct Renderer {
-    @MainActor static func main() async throws {
+    @MainActor static func main() async {
+        do {
+            try await run()
+        } catch {
+            FileHandle.standardError.write(Data("Renderer fixture failed\n".utf8))
+            exit(9)
+        }
+    }
+
+    @MainActor static func run() async throws {
         _ = NSApplication.shared
         let content = try String(contentsOfFile: "../extension/fixture.js", encoding: .utf8)
         // Only the extension environment, synthetic click trust and offscreen
@@ -116,7 +132,7 @@ private struct Renderer {
         let empty = "writes === 0 && document.querySelector('input').value === ''"
         await other.navigate { other.view.load(URLRequest(url: fixture)) }
         for scenario in ["selected", "reload", "back", "replace", "field", "reinsert", "attribute", "history",
-                         "covered", "refocus"] {
+                         "covered", "refocus", "form"] {
             await selected.navigate { selected.view.load(URLRequest(url: fixture)) }
             try await selected.check(empty)
             try await other.check(empty)
@@ -136,6 +152,20 @@ private struct Renderer {
                     window.dispatchEvent(new Event('blur'));
                     window.dispatchEvent(new Event('focus'));
                     document.hasFocus()
+                    """)
+            case "form":
+                try await selected.check("""
+                    globalThis.submits = 0;
+                    const form = document.createElement('form');
+                    form.id = 'late-form';
+                    form.addEventListener('submit', event => {
+                      event.preventDefault();
+                      globalThis.submits++;
+                    });
+                    document.body.append(form);
+                    const field = document.querySelector('input');
+                    field.setAttribute('form', form.id);
+                    field.form === form
                     """)
             case "reload":
                 try await selected.check("globalThis.beforeReload = true; beforeReload")
@@ -186,6 +216,12 @@ private struct Renderer {
             try await selected.deliver(reply)
             if scenario == "selected" {
                 try await selected.check("document.querySelector('button').click(); writes === 1 && document.querySelector('input').value === 'HEJO-FIXTURE'")
+                // World globals are separate, but the input value is shared.
+                try await selected.check("""
+                    typeof globalThis.pending === 'undefined' &&
+                    typeof globalThis.writes === 'undefined' &&
+                    document.querySelector('input').value === 'HEJO-FIXTURE'
+                    """, world: .defaultClient)
                 try await other.check(empty)
                 // The second worker request is denied. Inject the original
                 // still-live response into the other DOM's pending callback.
@@ -193,6 +229,9 @@ private struct Renderer {
                 try await other.deliver(reply)
             } else {
                 try await selected.check(empty)
+                if scenario == "form" {
+                    try await selected.check("submits === 0 && document.querySelector('input').form !== null")
+                }
                 if scenario == "covered" || scenario == "refocus" {
                     try await selected.check("""
                         document.getElementById('cover').hidden = true;

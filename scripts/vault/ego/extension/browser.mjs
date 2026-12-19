@@ -8,7 +8,15 @@ const page = "https://example.com/hejo-document-fixture";
 
 // FLOW verifies the entire frozen target with its request and returns literal true
 // on success. The callback cannot choose a field or provide any text to write.
-export function browser({authorize, now = Date.now} = {}) {
+export function browser({authorize, now = Date.now, observe = () => {}, exposure} = {}) {
+  // In-memory probes only. Never expose the host clipboard or storage to a fixture.
+  const sink = channel => (...args) => observe(channel, args);
+  const clipboard = {write: sink("clipboard"), writeText: sink("clipboard")};
+  const globals = {
+    navigator: {clipboard},
+    console: Object.fromEntries(["log", "debug", "info", "warn", "error"].map(k => [k, sink("log")])),
+    localStorage: {setItem: sink("storage")}, sessionStorage: {setItem: sink("storage")},
+  };
   const clock = {now};
   const entries = new Map();
   let documentNumber = 0;
@@ -28,7 +36,7 @@ export function browser({authorize, now = Date.now} = {}) {
     },
   };
   vm.runInNewContext(read(manifest.background.service_worker), {
-    chrome: {runtime, tabs, webNavigation}, URL, Date: clock,
+    ...globals, chrome: {runtime, tabs, webNavigation}, URL, Date: clock,
     authorizeFixture: authorize,
   });
 
@@ -53,6 +61,7 @@ export function browser({authorize, now = Date.now} = {}) {
     };
     const button = new EventTarget();
     const window = new EventTarget();
+    Object.assign(window, globals);
     window.top = subframe ? {} : window;
     window.navigation = new EventTarget();
     const document = Object.assign(new EventTarget(), {
@@ -77,13 +86,22 @@ export function browser({authorize, now = Date.now} = {}) {
     }
     let reply;
     function sendMessage(message) {
+      observe("request", message);
       reply = new Promise(resolve => {
         if (!runtime.onMessage.fire(message, sender, resolve)) resolve(false);
+      }).then(value => {
+        observe("reply", value);
+        // Optional 04B simulation. A signed decision alone cannot establish isolation.
+        if (exposure) {
+          const state = exposure();
+          if (state?.domReadBlocked !== true || state?.submissionBlocked !== true) return false;
+        }
+        return value;
       });
       return reply;
     }
     vm.runInNewContext(read(manifest.content_scripts[0].js[0]), {
-      window, document, location, MutationObserver, Date: clock, crypto: webcrypto, chrome: {runtime: {sendMessage}},
+      ...globals, window, document, location, MutationObserver, Date: clock, crypto: webcrypto, chrome: {runtime: {sendMessage}},
     });
     async function click(trusted = true) {
       const event = new Event("click");
