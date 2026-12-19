@@ -453,6 +453,8 @@ def run(src, binary, *, rpc_only=False):
     if not rpc_only:
         from compat_vault_route import install_observer
         install_observer(profiles)
+        from compat_vault_guard import install_guard, probe_guard
+        install_guard(profiles)
     with ExitStack() as stack:
         browser_stub = None
         if not rpc_only:
@@ -490,6 +492,7 @@ def run(src, binary, *, rpc_only=False):
             probe_list_fault(home, call, canary)
         print("PASS Vault 두 직원의 관리자별 목록 장애 5095·실패 CLI 재시도 없음·재조회 항목 보존", flush=True)
         if not rpc_only:
+            probe_guard(lambda name: connection(profiles / name, *server), profiles, doc, specs, canary)
             probe_plugin(server[2], canary, revisions=revisions)
             def fresh(name):
                 return stack.enter_context(connection(profiles / name, *server))
@@ -517,7 +520,8 @@ if __name__ == "__main__":
         # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
         import traceback
 
-        files = {Path(__file__), Path(__file__).with_name("compat_vault_route.py"),
+        files = {Path(__file__), Path(__file__).with_name("compat_vault_guard.py"),
+                 Path(__file__).with_name("compat_vault_route.py"),
                  Path(__file__).with_name("compat_vault_unlock.py"), Path(__file__).with_name("compat_vault_scope.py")}
         lines = [f"{Path(f.filename).stem}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
                  if Path(f.filename) in files]

@@ -83,6 +83,22 @@ def staff_stream(session, manager, request, *, replay=None):
 
 
 class VaultRouteTests(unittest.TestCase):
+    def test_guard_model_separates_calls_with_identical_arguments(self):
+        steps = []
+        for number in (3, 9):
+            messages = [dict(role="user", content=f"[[guard-probe-{number}]]")]
+            step = fake_model_server._plan(dict(messages=messages))[1]
+            self.assertEqual(step["tool"], ("hejo_guard_probe", {"action": "list"}))
+            steps.append(step)
+            for reply in ("GUARD_ENTERED", "GUARD_DENIED", "GUARD_EXCEPTION", "timed out"):
+                result = dict(role="tool", content=reply, tool_call_id=step["call_id"])
+                self.assertEqual(fake_model_server._plan(dict(messages=messages + [result]))[1],
+                                 {"text": reply.replace(" ", "_")})
+                result["tool_call_id"] = "other"
+                self.assertEqual(fake_model_server._plan(dict(messages=messages + [result]))[1],
+                                 {"text": "GUARD_INVALID"})
+        self.assertNotEqual(steps[0]["call_id"], steps[1]["call_id"])
+
     def setUp(self):
         self.output = io.StringIO()
         capture = redirect_stdout(self.output)

@@ -166,6 +166,18 @@ def _plan(body: dict) -> tuple[str, dict]:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
             return plan
+    guard = re.search(r"\[\[guard-probe-([0-9])\]\]", text)
+    if guard:
+        call = "call_guard_" + guard[1]
+        last = messages[-1]
+        if last["role"] == "user":
+            return "guard_probe", {"tool": ("hejo_guard_probe", {"action": "list"}), "call_id": call}
+        if last["role"] == "tool" and last.get("tool_call_id") == call:
+            content = str(last.get("content"))
+            for marker in ("GUARD_ENTERED", "GUARD_DENIED", "GUARD_EXCEPTION", "timed out"):
+                if marker in content:
+                    return "guard_result", {"text": marker.replace(" ", "_")}
+        return "guard_invalid", {"text": "GUARD_INVALID"}
     if "[[scope-" in text:
         scopes = re.findall(r"\[\[scope-([1-6])\]\]", text)
         if len(scopes) == 1 and text.count("[[scope-") == 1:
