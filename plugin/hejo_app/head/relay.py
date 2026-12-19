@@ -164,6 +164,7 @@ class Relay:
             ]
             if reply.has_vault_activity:
                 lines.append("직원 응답 종료와 업무 성공을 구분하세요. 금고 도구 활동만으로 승인이나 실행을 판단하지 마세요. "
+                             "직원이 결과를 받지 못해도 금고 작업이 실행됐을 수 있습니다. 자동으로 다시 실행하지 마세요. "
                              "직원이 확인한 결과와 중단되거나 확인하지 못한 일을 구분해 보고하세요.")
             elif reply.activities_truncated:
                 lines.append("활동 기록 일부가 생략됐습니다. 직원 응답 종료만으로 업무 성공을 판단하지 마세요.")

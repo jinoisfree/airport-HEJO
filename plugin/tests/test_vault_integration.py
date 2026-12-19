@@ -78,6 +78,58 @@ async def test_staff_live_turn_only(scenario):
         assert [(name, live()) for name, live in accepted] == ([("bitwarden", True)] if scenario == "live" else [])
 
 
+@pytest.mark.parametrize("tool,recovery", [
+    ("hejo_vault_request", "snapshot"), ("hejo_vault_wait", "snapshot"),
+    ("hejo_vault_wait", "exhausted"), ("hejo_vault_wait", "replay"), ("read_file", "snapshot"),
+])
+@async_test
+async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch, tool, recovery):
+    from hejo_app.adapter import GatewayRunner
+
+    monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0,))
+
+    class Pool:
+        submissions = 0
+
+        async def wait(self, task):
+            return await task
+
+        async def subscribe(self, profile, stored, sink):
+            self.send = sink
+            return SimpleNamespace(effective_id=stored), None
+
+        async def unsubscribe(self, *args):
+            pass
+
+        async def rpc(self, profile, method, params):
+            assert method == "prompt.submit"
+            self.submissions += 1
+            self.send(dict(type="tool.start", payload=dict(name=tool, tool_id="call")))
+            self.send(dict(type="_disconnected"))
+            return {}
+
+        async def recover(self, profile, stored, state):
+            if recovery == "exhausted":
+                self.send(dict(type="_disconnected"))
+            elif recovery == "replay":
+                self.send(dict(type="message.complete", payload=dict(status="complete", text="current")))
+            else:
+                content = "current" if tool == "read_file" else "previous"
+                return dict(running=False, messages=[dict(role="assistant", content=content)])
+
+    runner = GatewayRunner(Pool())
+    request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
+                              delivery_id="delivery", attachments=(), context_block="", text="test")
+    events = [event async for event in runner.run_turn(request)]
+    end, = [event for event in events if event["type"] == "completed"]
+    assert runner.pool.submissions == 1
+    if recovery == "replay" or tool == "read_file":
+        assert end["status"] == "complete" and end["text"] == "current"
+    else:
+        assert end["status"] == "error" and "업무 결과를 확인할 수 없습니다" in end["text"]
+        assert "previous" not in str(end)
+
+
 @pytest.mark.parametrize("cursor", [None, True, -1, "0", 0])
 def test_staff_cursor_requires_snapshot_evidence(cursor):
     from hejo_app.hermes_gateway import Connection

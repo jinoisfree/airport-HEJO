@@ -213,6 +213,7 @@ class GatewayRunner:
         disconnected = threading.Event()
         finished = threading.Event()
         receipts = {}
+        vault_activity = False
 
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
             if params.get("type") == "_disconnected":
@@ -286,12 +287,17 @@ class GatewayRunner:
                         token = None
                     reconnects += 1
                     if reconnects > GATEWAY_RECONNECT_ATTEMPTS:
-                        yield {"type": "completed", "status": "error", "text": "", "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다.",
-                               "usage": None, "tokens": None}
-                        measured = True
-                        return
-                    done = await self._recover(profile, stored, state, sink, reconnects)
+                        done = {"type": "completed", "status": "error", "text": "", "usage": None,
+                                "error": "Hermes 게이트웨이 연결이 끊겨 턴을 끝까지 받지 못했습니다."}
+                    else:
+                        done = await self._recover(profile, stored, state, sink, reconnects)
                     if done is not None:
+                        # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
+                        # 실제 완료 이벤트를 재생한 경우에는 아래의 일반 이벤트 경로를 따른다.
+                        if vault_activity:
+                            message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
+                            done = {"type": "completed", "status": "error", "text": message,
+                                    "error": message, "usage": None}
                         yield {**done, "tokens": self._measure_turn(stored, None)}
                         measured = True
                         return
@@ -300,6 +306,8 @@ class GatewayRunner:
                 self._remember_prompt(profile, stored, params)
                 end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
+                    if event["type"] == "activity" and event.get("name") in ("hejo_vault_request", "hejo_vault_wait"):
+                        vault_activity = True
                     if event["type"] == "approval" and isinstance(params.get("payload"), dict):
                         from .head.vault_payment import requires_payment_confirmation
                         if requires_payment_confirmation(params["payload"]):

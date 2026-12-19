@@ -86,7 +86,7 @@ def test_duplicate_unlock_never_inherits_card_or_wait(env, staff, monkeypatch):
     env.pool.call.assert_not_called()
 
 
-@pytest.mark.parametrize("timing", ["waiting", "late", "omitted"])
+@pytest.mark.parametrize("timing", ["waiting", "late", "omitted", "broken_pipe"])
 @pytest.mark.parametrize("unlock,decision,state", [
     (False, "approve", "succeeded"),
     (True, "approve", "succeeded"),
@@ -118,6 +118,17 @@ def test_worker_gets_one_result_within_the_original_turn(
     reference = {"request": issued["request"]}
     wait = handlers["hejo_vault_wait"]
     assert wait(reference, session_id="other") == '{"ok":false}'
+    failed_sends = []
+    if timing == "broken_pipe":
+        send = socket.socket.sendall
+
+        def lose_reply(peer, data, *args, **kwargs):
+            if peer.family == socket.AF_UNIX and data.startswith(b'{"ok":'):
+                failed_sends.append(json.loads(data))
+                raise BrokenPipeError()
+            return send(peer, data, *args, **kwargs)
+
+        monkeypatch.setattr(socket.socket, "sendall", lose_reply)
 
     class Pool:
         seq = 0
@@ -146,7 +157,7 @@ def test_worker_gets_one_result_within_the_original_turn(
             tool = dict(name="hejo_vault_request", tool_id="first", args=args)
             self.emit("tool.start", **tool)
             self.emit("tool.complete", **tool, is_error=False, result=issued)
-            if timing == "waiting":
+            if timing in ("waiting", "broken_pipe"):
                 self.emit("tool.start", name="hejo_vault_wait", tool_id="second", args=reference)
             elif timing == "omitted":
                 self.emit("message.complete", status="complete", text="stopped")
@@ -188,12 +199,19 @@ def test_worker_gets_one_result_within_the_original_turn(
                 continue
             assert event.get("context") is None
             result = asyncio.create_task(asyncio.to_thread(wait, reference, session_id=session))
-            if timing == "waiting":
+            if timing in ("waiting", "broken_pipe"):
                 await decide(item)
             outcome = json.loads(await result)
             delivered += 1
-            assert outcome == dict(ok=state == "succeeded", state=state,
-                                   decision="approved" if decision == "approve" else "denied")
+            expected = dict(ok=state == "succeeded", state=state,
+                            decision="approved" if decision == "approve" else "denied")
+            if timing == "broken_pipe":
+                assert outcome == {"ok": False} and failed_sends == [expected]
+                if unlock:
+                    audit, = (await env.requests.handle("login-cookie", pending))["results"]
+                    assert (audit["id"], audit["decision"], audit["state"]) == (item["id"], expected["decision"], state)
+            else:
+                assert outcome == expected
             assert wait(reference, session_id=session) == '{"ok":false}'
             pool.emit("tool.complete", name="hejo_vault_wait", tool_id="second", args=reference, result=outcome)
             pool.emit("message.complete", status="complete", text="done")

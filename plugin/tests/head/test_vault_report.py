@@ -57,7 +57,7 @@ async def test_evicted_vault_activity_does_not_imply_success(hermes_home):
 
 @pytest.mark.parametrize("outcome,turn_status", [
     ("denied", "complete"), ("failed", "complete"), ("unknown", "complete"),
-    ("succeeded", "complete"), ("failed", "error"),
+    ("succeeded", "complete"), ("failed", "error"), ("succeeded", "error"),
 ])
 @async_test
 async def test_vault_result_does_not_post_a_report_or_repeat_work(hermes_home, outcome, turn_status):
@@ -77,6 +77,8 @@ async def test_vault_result_does_not_post_a_report_or_repeat_work(hermes_home, o
         gate = Gate()
         answer = {"denied": "거절되어 중단했습니다.", "failed": "해제에 실패했습니다.",
                   "unknown": "실행 결과를 확인하지 못했습니다.", "succeeded": "다음 작업을 진행했습니다."}[outcome]
+        if turn_status == "error" and outcome == "succeeded":
+            answer = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다."
         env.fake.script("atlas", ToolStart("c", "hejo_vault_request"), ToolEnd("c", "hejo_vault_request"),
                         ToolStart("w", "hejo_vault_wait"), Wait(gate), ToolEnd("w", "hejo_vault_wait"),
                         Complete(text=answer, status=turn_status))
@@ -122,6 +124,8 @@ async def test_vault_result_does_not_post_a_report_or_repeat_work(hermes_home, o
         assert answer in text and "protected-marker" not in text and item["id"] not in text
         assert "금고 도구 활동만으로 승인이나 실행을 판단하지 마세요." in text
         assert "업무 성공" in text
+        assert "자동으로 다시 실행하지 마세요" in text
+        assert (await requests.handle("cookie", pending))["results"] == [audit]
         target_state = svc.store.scalar("SELECT state FROM deliveries WHERE id=?", (target,))
         if turn_status == "error":
             assert target_state == "failed" and "실패(hermes_error)" in text
