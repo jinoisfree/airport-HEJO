@@ -182,6 +182,9 @@ struct VaultApprovalTests {
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {
                 case .string("approval.pending"): return .ok(pending)
+                case .string("prepare"): return .ok(#"{"ticket":"once"}"#)
+                case .string("sources"):
+                    return .ok(#"{"sources":[{"name":"bitwarden","installed":true,"enabled":true,"unlocked":false}]}"#)
                 case .string("approval.decide"):
                     return .ok(#"{"decision":"\#(decision)","locked":\#(decision == "approve")}"#)
                 default: return .error(400, code: "invalid_request")
@@ -216,16 +219,80 @@ struct VaultApprovalTests {
         await state.confirm(client: client, head: "atlas") { changes.append($0 + String($1)) }
         #expect(changes == (decision == "approve" ? ["workertrue", "workerfalse"] : []))
         #expect(await signer.calls == ["read", "create", "request-\(decision)"])
-        #expect(state.outcome == (decision == "approve" ? "잠금을 완료했습니다." : "요청을 거절했습니다."))
+        #expect(state.outcome == (decision == "approve" ? "worker · Bitwarden · 잠금 승인 · 잠김 확인" : "요청을 거절했습니다."))
         let sent = harness.server.sent("POST", "/vault")
-        #expect(sent.map { $0.json["action"] } == [
-            .string("approval.pending"), .string("approval.pending.v2"), .string("approval.pending"),
-            .string("approval.decide"), .string("approval.pending"), .string("approval.pending.v2")
-        ])
+        var expected = ["approval.pending", "approval.pending.v2", "approval.pending", "approval.decide"]
+        if decision == "approve" {
+            expected += ["prepare", "sources"]
+            let read = try #require(sent.first { $0.json["action"] == .string("sources") })
+            #expect(read.json["profile"] == .string("worker"))
+        }
+        expected += ["approval.pending", "approval.pending.v2"]
+        #expect(sent.map { $0.json["action"] } == expected.map { .string($0) })
         let post = try #require(sent.first { $0.json["action"] == .string("approval.decide") })
         #expect(post.bodyText.contains("c2FtcGxl"))
         #expect(post.bodyText.contains(decision))
         #expect(!harness.server.requests.contains { $0.pluginPath.hasSuffix("/respond") })
+    }
+
+    @Test(arguments: ["missing", "stillOpen", "lost", "unmanaged"])
+    func lockAcknowledgementIsNotCurrentState(_ scenario: String) async throws {
+        let pending = Self.lockRequest()
+        let scope = scenario == "unmanaged" ? Self.scope.replacingOccurrences(of: "\"managed\":true", with: "\"managed\":false") : Self.scope
+        let harness = await TerminalHarness.make { server in
+            server.plugin("GET", "/head/scope", .ok(scope))
+            server.plugin("POST", "/vault") { request in
+                switch request.json["action"] {
+                case .string("approval.pending"): return .ok(pending)
+                case .string("approval.decide"): return .ok(#"{"decision":"approve","locked":true}"#)
+                case .string("prepare"): return .ok(#"{"ticket":"once"}"#)
+                case .string("sources") where scenario == "missing": return .ok(#"{"sources":[]}"#)
+                case .string("sources") where scenario == "stillOpen":
+                    return .ok(#"{"sources":[{"name":"bitwarden","installed":true,"enabled":true,"unlocked":true}]}"#)
+                default: return .error(503, code: "hermes_unavailable")
+                }
+            }
+        }
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        await state.refresh(client: client, head: "atlas")
+        let item = try #require(state.items.first)
+        state.select(item, .approve)
+        await state.confirm(client: client, head: "atlas")
+        #expect(state.outcome?.hasSuffix(scenario == "stillOpen" ? "재조회 시 잠금 해제됨" : "현재 상태 미확인") == true)
+        let sent = harness.server.sent("POST", "/vault")
+        #expect(sent.filter { $0.json["action"] == .string("approval.decide") }.count == 1)
+        #expect(sent.filter { $0.json["action"] == .string("prepare") }.count == (scenario == "unmanaged" ? 0 : 1))
+    }
+
+    @Test(arguments: ["approval.pending", "approval.pending.v2"])
+    func deniedSessionClearsBothPagesAndRecovers(_ denied: String) async throws {
+        let locks = Self.lockRequest()
+        let unlocks = Self.unlockRequest()
+        let harness = await TerminalHarness.make()
+        defer { harness.cleanup() }
+        let client = try #require(harness.model.pluginClient)
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        let state = VaultApprovalState(signer: signer)
+        for expired in [false, true, false] {
+            harness.server.plugin("POST", "/vault") { request in
+                if expired && request.json["action"] == .string(denied) { return .error(401, code: "unauthorized") }
+                return request.json["action"] == .string("approval.pending") ? .ok(locks) : .ok(unlocks)
+            }
+            await state.refresh(client: client, head: "atlas")
+            #expect(state.pendingCount == (expired ? 0 : 2))
+            #expect(state.results.count == (expired ? 0 : 1))
+            #expect(state.registered == !expired)
+            if expired {
+                #expect(state.status.contains("로그인"))
+                #expect(state.scopeNotice?.contains("직원 목록") == true)
+            }
+        }
+        #expect(harness.server.sent("POST", "/vault").count == (denied == "approval.pending" ? 5 : 6))
     }
 
     private static func unlockRequest() -> String {

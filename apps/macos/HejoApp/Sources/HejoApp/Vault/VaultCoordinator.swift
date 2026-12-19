@@ -12,6 +12,7 @@ final class VaultCoordinator {
     private(set) var loading: Set<String> = []
     private var securityChanges: Set<String> = []
     private var headLocks: Set<String> = []
+    private var headLockRevisions: [String: Int] = [:]
     private(set) var errors: [String: String] = [:]
     private(set) var rosterError: String?
     private(set) var loadingAgents = false
@@ -110,8 +111,11 @@ final class VaultCoordinator {
         securityChanges.contains(profile) || headLocks.contains(profile)
     }
 
+    func headLockRevision(for profile: String) -> Int { headLockRevisions[profile, default: 0] }
+
     func headLockChanged(_ profile: String, pending: Bool = false) {
         guard !closed else { return }
+        headLockRevisions[profile, default: 0] += 1
         if pending { headLocks.insert(profile) } else { headLocks.remove(profile) }
         invalidate(profile)
         if self.profile == profile { securityRevision += 1 }
@@ -222,6 +226,8 @@ final class VaultCoordinator {
         for task in requests.values { task.cancel() }
         requests.removeAll()
         securityChanges = []
+        headLocks = []
+        headLockRevisions = [:]
         agents = []
         items = [:]
         loading = []

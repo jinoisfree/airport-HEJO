@@ -39,7 +39,7 @@ enum VaultManager: String, CaseIterable {
         case .unknown: "서버 연결과 금고 지원 여부를 확인한 뒤 출처를 다시 확인하세요."
         case .missing: "서버에서 \(title) CLI(\(self == .onepassword ? "op" : "bw")) 설치와 실행 경로를 확인하세요."
         case .disabled: "이 직원의 목록에 포함하려면 ‘사용 켜기’를 선택하세요."
-        case .locked: "이 직원의 \(title) 공식 로그인과 추가 인증을 확인한 뒤 잠금을 해제하세요."
+        case .locked: "이 직원의 \(title) 공식 로그인과 추가 인증을 확인한 뒤 잠금을 해제하세요. 잠김만으로 계정 인증 만료 여부는 알 수 없습니다."
         case .unlocked: "목록 조회에 동의하면 이 관리자의 항목을 읽기 전용으로 요청합니다."
         }
     }
@@ -120,6 +120,7 @@ final class VaultSecurityState {
     private(set) var errorMessage: String?
     private var sourceProfile: String?
     private var checkedManager: VaultManager?
+    private var newlyLocked: Set<VaultManager> = []
     private var checkedRoster: Int?
     private var checkedSecurity: Int?
     private var previous: (manager: VaultManager, status: VaultManager.Status)?
@@ -137,7 +138,8 @@ final class VaultSecurityState {
     func recheckSummary(for manager: VaultManager, model: VaultCoordinator, profile: String) -> String? {
         guard current(model, profile: profile), checkedManager == manager,
               model.errors[profile] == nil else { return nil }
-        return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(manager.status(in: sources).rawValue)"
+        let result = newlyLocked.contains(manager) ? "잠금 해제됨 → 잠김" : manager.status(in: sources).rawValue
+        return "\(profile) · \(manager.title) · Hermes 재확인 결과 \(result) · 계정 인증 미확인"
     }
 
     func employeeListSummary(model: VaultCoordinator, profile: String) -> String? {
@@ -166,6 +168,7 @@ final class VaultSecurityState {
         sources = []
         sourceProfile = nil
         checkedManager = nil
+        newlyLocked = []
         checkedRoster = nil
         checkedSecurity = nil
         previous = nil
@@ -198,9 +201,9 @@ final class VaultSecurityState {
             generation == current && model.profile == profile && model.securityRevision == revision &&
                 model.rosterRevision == roster && !Task.isCancelled
         }
-        var changeAcknowledged = false
-        do {
-            if let change {
+        var changeFailure: String?
+        if let change {
+            do {
                 let name = change.manager.rawValue
                 switch change {
                 case .configure(_, let enabled):
@@ -210,19 +213,41 @@ final class VaultSecurityState {
                 case .lock:
                     try await model.client.vaultLock(profile: profile, name: name)
                 }
-                changeAcknowledged = true
+            } catch {
+                if model.handleAccessDenied(error) { return }
+                guard active() else { return }
+                // 응답이 불확실해도 변경이나 보호 입력을 다시 보내지 않고 출처만 조회한다.
+                let message = "\(change.manager.title) ‘\(change.title)’ · \(VaultCoordinator.message(error))"
+                switch (change, error as? VaultClientError) {
+                case (.unlock(let manager), .failed):
+                    let command = manager == .onepassword ? "op" : "bw"
+                    changeFailure = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
+                case (_, .failed), (_, .unavailable), (_, .timedOut):
+                    changeFailure = message
+                default:
+                    errorMessage = message
+                    return
+                }
             }
+        }
+        do {
             guard active() else { return }
             let result = try await model.client.vaultSources(profile: profile)
             guard active() else { return }
-            if let change, !change.confirmed(by: result) {
+            if let changeFailure {
+                errorMessage = changeFailure
+            } else if let change, !change.confirmed(by: result) {
                 errorMessage = change.mismatch(in: result)
             }
-            if change == nil && (VaultManager.allCases.contains(where: { $0.status(in: result) == .unknown }) ||
-                model.items[profile]?.contains(where: { item in
+            if change == nil {
+                newlyLocked = Set(VaultManager.allCases.filter {
+                    $0.status(in: priorSources) == .unlocked && $0.status(in: result) == .locked
+                })
+                let incomplete = VaultManager.allCases.contains { $0.status(in: result) == .unknown }
+                let staleItems = model.items[profile]?.contains { item in
                     item.backend != "local" && VaultManager(rawValue: item.backend)?.status(in: result) != .unlocked
-                }) == true) {
-                model.invalidate(profile)
+                } == true
+                if incomplete || staleItems || !newlyLocked.isEmpty { model.invalidate(profile) }
             }
             sources = result
             sourceProfile = profile
@@ -238,17 +263,10 @@ final class VaultSecurityState {
                     let status = manager.status(in: priorSources)
                     if status != .unknown { previous = (manager, status) }
                 }
+                let context = changeFailure ?? "\(change.manager.title) ‘\(change.title)’ 응답 후"
+                errorMessage = "\(context) 상태 조회에 실패했습니다. \(VaultCoordinator.message(error)) 변경을 반복하기 전에 ‘출처 다시 확인’을 선택하세요."
             } else {
                 model.invalidate(profile)
-            }
-            if let change, changeAcknowledged {
-                errorMessage = "\(change.manager.title) ‘\(change.title)’ 응답 후 상태 조회에 실패했습니다. \(VaultCoordinator.message(error)) 변경을 반복하기 전에 ‘출처 다시 확인’을 선택하세요."
-            } else if case .unlock(let manager) = change, error as? VaultClientError == .failed {
-                let command = manager == .onepassword ? "op" : "bw"
-                errorMessage = "\(manager.title) 잠금 해제 결과를 확인할 수 없습니다. 출처를 다시 확인한 뒤 서버에서 \(command) 실행 경로와 계정 로그인 상태를 점검하세요."
-            } else if let change {
-                errorMessage = "\(change.manager.title) ‘\(change.title)’ · \(VaultCoordinator.message(error))"
-            } else {
                 errorMessage = VaultCoordinator.message(error)
             }
         }
@@ -395,7 +413,7 @@ private struct SecurityPanel: View {
                     }
                 }
                 if source?.installed == true {
-                    Text("다시 확인하면 이전 목록을 지우고 Hermes 잠금 상태만 읽습니다. 목록은 별도 동의 후 조회하세요.")
+                    Text("계정 인증이 만료됐다면 이 직원의 \(manager.title) 공식 화면에서 다시 인증하세요. 재연결 후 잠금 상태를 확인하면 이전 목록을 지웁니다. 목록은 별도 동의 후 조회하세요.")
                         .foregroundStyle(.secondary)
                     Button("\(manager.title) 인증 후 잠금 상태 확인") {
                         request = Task { await state.run(model, profile: profile, recheck: manager) }

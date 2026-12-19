@@ -130,11 +130,31 @@ final class VaultApprovalState {
             try await load(client, head, key)
         } catch {
             guard !Task.isCancelled else { return }
+            if clearExpiredSession(error) { return }
             items = []
             results = []
             requestStatus = [:]
             registration = nil
             status = "대기 요청을 다시 조회하지 못했습니다."
+        }
+    }
+
+    // 한 API에서 세션이 거부되면 다른 버전의 응답이나 이전 선택을 사용하지 않는다.
+    private func clearExpiredSession(_ error: Error) -> Bool {
+        switch error {
+        case VaultClientError.unauthorized, HejoError.unauthorized, HejoError.forbidden:
+            cancel()
+            registration = nil
+            items = []
+            results = []
+            outcome = nil
+            loadNotice = nil
+            employees = []
+            requestStatus = [:]
+            scopeNotice = "로그인 후 직원 목록을 다시 조회하세요."
+            status = "HEJO 로그인 상태와 접근 권한을 확인한 뒤 다시 로그인하세요."
+            return true
+        default: return false
         }
     }
 
@@ -161,6 +181,7 @@ final class VaultApprovalState {
             employees = managed
             if employees.isEmpty { scopeNotice = "헤드가 관리하는 직원이 없습니다." }
         } catch {
+            if Task.isCancelled || clearExpiredSession(error) { return }
             scopeNotice = "직원 목록을 불러오지 못했습니다."
         }
     }
@@ -200,15 +221,22 @@ final class VaultApprovalState {
             }
             try await load(client, head, key)
         } catch {
+            if Task.isCancelled || clearExpiredSession(error) { return }
             status = key == nil ? "승인 키를 사용할 수 없습니다. Secure Enclave와 키체인을 확인하세요."
                 : "등록 상태와 요청을 확인하지 못했습니다. 연결과 서버 지원 여부를 확인하세요."
         }
     }
 
     private func load(_ client: PluginClient, _ head: String, _ key: VaultDeviceKey) async throws {
-        let pending = try? await client.vaultPending(head: head, device: key.fingerprint)
+        let pending: VaultPending?
+        do { pending = try await client.vaultPending(head: head, device: key.fingerprint) }
+        catch VaultClientError.unauthorized { throw VaultClientError.unauthorized }
+        catch { pending = nil }
         try Task.checkCancellation()
-        let extended = try? await client.vaultPendingV2(head: head, device: key.fingerprint)
+        let extended: VaultPendingV2?
+        do { extended = try await client.vaultPendingV2(head: head, device: key.fingerprint) }
+        catch VaultClientError.unauthorized { throw VaultClientError.unauthorized }
+        catch { extended = nil }
         try Task.checkCancellation()
         guard pending != nil || extended != nil else { throw VaultClientError.failed }
         registration = pending?.registered != false && extended?.registered != false
@@ -303,6 +331,7 @@ final class VaultApprovalState {
                 return
             }
         } catch {
+            if Task.isCancelled || clearExpiredSession(error) { return }
             status = "기기와 요청을 재확인할 수 없어 결정을 보내지 않았습니다. 다시 조회하세요."
             return
         }
@@ -339,25 +368,56 @@ final class VaultApprovalState {
         // 전송 전과 결과가 불명확한 경우에도 해당 직원의 이전 조회를 폐기한다.
         if decision == .approve { lockChanged(item.profile, true) }
         do {
+            defer { if decision == .approve { lockChanged(item.profile, false) } }
             switch item {
             case .lock(let challenge):
                 try await client.vaultDecide(challenge, decision: decision.rawValue, signature: signature)
-                outcome = decision == .approve ? "잠금을 완료했습니다." : "요청을 거절했습니다."
+                guard confirmationID == id, !Task.isCancelled else { return }
+                if decision == .approve {
+                    let message = try await lockReceipt(client, challenge)
+                    guard confirmationID == id, !Task.isCancelled else { return }
+                    outcome = message
+                } else {
+                    outcome = "요청을 거절했습니다."
+                }
             case .request(let challenge):
                 let result = try await client.vaultDecideV2(challenge, decision: decision.rawValue,
                                                             signature: signature, password: password)
+                guard confirmationID == id, !Task.isCancelled else { return }
                 outcome = result.summary
             }
         } catch {
+            if Task.isCancelled || clearExpiredSession(error) { return }
             outcome = "결과를 확인할 수 없습니다. 금고 창에서 잠금 상태를 확인하세요."
         }
-        if decision == .approve { lockChanged(item.profile, false) }
-        guard !Task.isCancelled else { return }
+        guard confirmationID == id, !Task.isCancelled else { return }
         registration = nil
         do {
             try await load(client, head, key)
         } catch {
+            if Task.isCancelled || clearExpiredSession(error) { return }
             status = "대기 요청을 다시 조회하지 못했습니다."
+        }
+    }
+
+    // v1 결정은 한 번만 보낸다. 현재 잠금 상태는 별도 읽기 티켓으로 확인한다.
+    private func lockReceipt(_ client: PluginClient, _ item: VaultChallenge) async throws -> String {
+        guard let manager = VaultManager(rawValue: item.manager) else { throw VaultClientError.invalidRequest }
+        let prefix = "\(item.profile) · \(manager.title) · 잠금 승인 · "
+        let unknown = prefix + "잠금 응답 수신 · 현재 상태 미확인"
+        do {
+            let scope = try await client.headScope()
+            guard VaultCoordinator.managedEmployees(scope, head: item.head)?.contains(where: {
+                $0.profile == item.profile
+            }) == true else { return unknown }
+            let sources = try await client.vaultSources(profile: item.profile)
+            guard let source = manager.source(in: sources), source.installed else { return unknown }
+            return prefix + (source.unlocked ? "재조회 시 잠금 해제됨" : "잠김 확인")
+        } catch {
+            switch error {
+            case VaultClientError.unauthorized, HejoError.unauthorized, HejoError.forbidden: throw error
+            default: return unknown
+            }
         }
     }
 }

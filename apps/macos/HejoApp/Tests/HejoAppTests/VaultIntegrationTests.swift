@@ -60,8 +60,141 @@ private actor VaultTransport: HTTPTransport {
     func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
 }
 
+private actor BatchTransport: HTTPTransport {
+    enum Scenario { case delayed, partial, denied }
+    let scenario: Scenario
+    nonisolated let waiting = AsyncStream<Void>.makeStream()
+    nonisolated let release = AsyncStream<Void>.makeStream()
+    private(set) var calls: [String] = []
+    init(_ scenario: Scenario) { self.scenario = scenario }
+
+    func send(_ request: URLRequest) async throws -> HTTPResponse {
+        if request.url?.lastPathComponent == "agents" {
+            return HTTPResponse(status: 200, body: Data(#"{"items":[{"profile":"atlas","display_name":"Atlas"},{"profile":"nova","display_name":"Nova"}]}"#.utf8))
+        }
+        let data = try #require(request.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let profile = try #require(body["profile"] as? String)
+        let action = try #require(body["action"] as? String)
+        if action == "prepare" { return HTTPResponse(status: 200, body: Data(#"{"ticket":"sample"}"#.utf8)) }
+        calls.append("\(profile)/\(action)")
+        switch action {
+        case "lock":
+            let params = try #require(body["params"] as? [String: String])
+            if scenario == .partial, profile == "atlas", params["name"] == "onepassword" {
+                return HTTPResponse(status: 503)
+            }
+            return HTTPResponse(status: 200, body: Data(#"{"locked":true}"#.utf8))
+        case "sources":
+            if scenario == .denied { return HTTPResponse(status: 403) }
+            if profile == "atlas" {
+                if scenario == .delayed {
+                    waiting.continuation.finish()
+                    for await _ in release.stream {}
+                }
+                if scenario == .partial, calls.count == 3 { throw URLError(.timedOut) }
+            }
+            return HTTPResponse(status: 200, body: Data("""
+                {"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":false},
+                            {"name":"bitwarden","enabled":true,"installed":true,"unlocked":false}]}
+                """.utf8))
+        default: throw URLError(.unsupportedURL)
+        }
+    }
+    func openStream(_ request: URLRequest) async throws -> HTTPStream { throw URLError(.unsupportedURL) }
+}
+
 @MainActor
 struct VaultIntegrationTests {
+    private func batchModel(_ server: BatchTransport) async -> VaultCoordinator {
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: server)
+        let model = VaultCoordinator(client: client, head: nil)
+        await model.loadAgents()
+        return model
+    }
+
+    @Test func explicitRecheckDistinguishesStatusFromExecution() async {
+        let server = BatchTransport(.partial)
+        let model = await batchModel(server)
+        let batch = VaultLockAll(profiles: ["atlas", "nova"])
+        await batch.run(model)
+        let first = batch.outcomes["atlas"]?[.onepassword]
+        #expect(first?.reason?.contains("잠금 응답 미확인") == true)
+        #expect(batch.outcomes["atlas"]?[.bitwarden]?.reason?.contains("응답 시간") == true)
+        #expect(batch.canRecheck(model, profile: "atlas"))
+        #expect(!batch.canRecheck(model, profile: "nova"))
+        await batch.recheck(model, profile: "nova")
+        await batch.recheck(model, profile: "atlas")
+        await batch.recheck(model, profile: "atlas")
+        #expect(batch.outcomes["atlas"]?[.onepassword] == first)
+        #expect(batch.observations["atlas"]?[.onepassword] == "잠김")
+        #expect(batch.outcomes["atlas"]?[.bitwarden] == .confirmed)
+        #expect(!batch.canRecheck(model, profile: "atlas"))
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources",
+                                      "nova/lock", "nova/lock", "nova/sources", "atlas/sources"])
+    }
+
+    @Test func interruptedLockBatchFinalizesEveryManager() async {
+        for cancel in [true, false] {
+            let server = BatchTransport(.delayed)
+            let model = await batchModel(server)
+            let batch = VaultLockAll(profiles: ["atlas", "nova"])
+            let task = Task {
+                defer { server.waiting.continuation.finish() }
+                await batch.run(model)
+            }
+            for await _ in server.waiting.stream {}
+            if cancel { task.cancel() } else { model.headLockChanged("atlas") }
+            server.release.continuation.finish()
+            await task.value
+            #expect(!batch.running && !model.isChangingSecurity("atlas"))
+            for manager in VaultManager.allCases {
+                #expect(batch.outcomes["atlas"]?[manager]?.reason?.contains(cancel ? "취소" : "상태 변경") == true)
+                if cancel {
+                    #expect(batch.outcomes["nova"]?[manager] == .skipped("작업 취소"))
+                } else {
+                    #expect(batch.outcomes["nova"]?[manager] == .confirmed)
+                }
+            }
+            #expect(batch.canRecheck(model, profile: "atlas") == cancel)
+            if cancel { #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources"]) }
+        }
+    }
+
+    @Test func laterHeadDecisionSupersedesQueuedLocksForThatEmployee() async {
+        let server = BatchTransport(.delayed)
+        let model = await batchModel(server)
+        let batch = VaultLockAll(profiles: ["atlas", "nova"])
+        let task = Task {
+            defer { server.waiting.continuation.finish() }
+            await batch.run(model)
+        }
+        for await _ in server.waiting.stream {}
+        model.headLockChanged("nova", pending: true)
+        model.headLockChanged("nova", pending: false)
+        server.release.continuation.finish()
+        await task.value
+        #expect(batch.changed(model, profile: "nova"))
+        #expect(!batch.changed(model, profile: "atlas"))
+        #expect(batch.outcomes["nova"]?[.bitwarden] == .skipped("헤드 잠금 상태 변경"))
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources"])
+    }
+
+    @Test func accessDeniedStopsBatchAndBlocksRecheck() async {
+        let server = BatchTransport(.denied)
+        let model = await batchModel(server)
+        let batch = VaultLockAll(profiles: ["atlas", "nova"])
+        var denied = false
+        model.onAccessDenied = { denied = true }
+        await batch.run(model)
+        #expect(denied && model.agents.isEmpty)
+        #expect(!batch.running && !batch.canRecheck(model, profile: "atlas"))
+        #expect(batch.results["nova"]?.contains("미실행") == true)
+        await batch.recheck(model, profile: "atlas")
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources"])
+    }
+
     @Test func consentIsSingleUseAndCannotSurviveContextChanges() async throws {
         let server = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
