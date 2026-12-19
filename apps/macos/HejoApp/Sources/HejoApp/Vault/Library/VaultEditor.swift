@@ -94,29 +94,37 @@ struct VaultEditor: View {
         item.backend == "local" && model.items[operation.profile]?.contains(item) == true
     }
 
+    /// 시트의 최대 높이(시험에서 고정한다). `nil`이면 지금 화면의 보이는 영역으로 정한다.
+    var maxHeight: CGFloat? = nil
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("\(operation.profile) · 로컬 금고", systemImage: "lock.shield").font(.headline)
+        // 내용이 화면보다 길면 스크롤하고, 저장·취소 버튼은 아래에 고정한다.
+        VaultSheetScaffold(width: 460, maxHeight: maxHeight) {
+            VStack(alignment: .leading, spacing: 16) {
+                Label("\(operation.profile) · 로컬 금고", systemImage: "lock.shield").font(.headline)
+                switch operation.action {
+                case .remove(let item):
+                    Text("‘\(item.label)’ 항목을 삭제할까요?").font(.title2.bold()).lineLimit(3)
+                    LabeledContent("항목 ID", value: item.id)
+                    Text("삭제한 항목은 HEJO Vault에서 복구할 수 없습니다.")
+                case .add:
+                    Picker("항목 추가", selection: $draft.kind) {
+                        ForEach(VaultKind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
+                    }.pickerStyle(.segmented)
+                    editor
+                case .edit(let item):
+                    Text("‘\(item.label)’ 수정").font(.title2.bold()).lineLimit(2)
+                    Text("비워 둔 칸은 기존 값을 유지합니다.")
+                    editor
+                }
+            }
+        } footer: {
             switch operation.action {
-            case .remove(let item):
-                Text("‘\(item.label)’ 항목을 삭제할까요?").font(.title2.bold()).lineLimit(3)
-                LabeledContent("항목 ID", value: item.id)
-                Text("삭제한 항목은 HEJO Vault에서 복구할 수 없습니다.")
-                buttons("삭제", role: .destructive)
-            case .add:
-                Picker("항목 추가", selection: $draft.kind) {
-                    ForEach(VaultKind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
-                }.pickerStyle(.segmented)
-                editor
-                buttons("추가")
-            case .edit(let item):
-                Text("‘\(item.label)’ 수정").font(.title2.bold()).lineLimit(2)
-                Text("비워 둔 칸은 기존 값을 유지합니다.")
-                editor
-                buttons("수정 저장")
+            case .remove: buttons("삭제", role: .destructive)
+            case .add: buttons("추가")
+            case .edit: buttons("수정 저장")
             }
         }
-        .padding(24).frame(width: 460)
         .disabled(request != nil).interactiveDismissDisabled(request != nil)
         .onAppear {
             if case .edit(let item) = operation.action, let kind = VaultKind(rawValue: item.kind) {

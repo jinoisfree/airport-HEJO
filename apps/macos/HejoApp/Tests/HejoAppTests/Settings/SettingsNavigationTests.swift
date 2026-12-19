@@ -26,7 +26,7 @@ func navigationFixture(_ defaults: UserDefaults) -> SettingsContext {
         #expect(context.navigation.selected == .chat)
         #expect(route.settingsVisible(terminalVisible: true))
         #expect(!route.settingsVisible(terminalVisible: false))
-        for tab in [SettingsTab.pet, .agents, .general, .connection] {
+        for tab in [SettingsTab.pet, .agents, .vault, .general, .connection] {
             route.openSettings(tab)
             #expect(context.navigation.selected == tab)
             context.navigation.query = "검색"

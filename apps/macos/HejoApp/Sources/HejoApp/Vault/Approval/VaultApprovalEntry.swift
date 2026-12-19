@@ -5,6 +5,7 @@ struct VaultApprovalEntry: View {
     private let model: TerminalModel?
     let openVault: @MainActor () -> Void
     @Local private var showingLimits = false
+    @Local private var pendingEmployee: String? = nil
     private let state: VaultApprovalState
     @Environment(\.palette) private var palette
 
@@ -24,10 +25,10 @@ struct VaultApprovalEntry: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 Button(action: openVault) {
-                    Label("HEJO Vault 열기", systemImage: "lock.shield")
+                    Label("금고 열기", systemImage: "lock.shield")
                 }
                 .accessibilityIdentifier("chat.vault.open")
-                .accessibilityHint("직접 관리할 금고 창을 엽니다. 직원 요청을 승인하지 않습니다.")
+                .accessibilityHint("설정의 금고 탭을 엽니다. 직원 요청을 승인하지 않습니다.")
                 Button {
                     showingLimits.toggle()
                 } label: {
@@ -40,6 +41,11 @@ struct VaultApprovalEntry: View {
                 .sheet(isPresented: $showingLimits, onDismiss: {
                     state.registering = false
                     state.cancel()
+                    // 설정은 창에 붙은 시트가 없어야 열린다. 패널이 닫힌 뒤 직원 금고로 이동한다.
+                    if let profile = pendingEmployee {
+                        pendingEmployee = nil
+                        model?.openEmployeeVault(profile)
+                    }
                 }) {
                     VStack(spacing: 0) {
                         HStack {
@@ -56,8 +62,8 @@ struct VaultApprovalEntry: View {
                                                state: state) { profile in
                                 guard model.vaultApproval === state, model.avatars.generation == generation, model.head?.profile == head,
                                       model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
+                                pendingEmployee = profile
                                 showingLimits = false
-                                model.openEmployeeVault(profile)
                             }
                             .id(head)
                             .id(generation)

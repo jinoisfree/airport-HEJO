@@ -3,7 +3,7 @@ import Foundation
 extension SettingsTab {
     var menuTitle: String {
         switch self {
-        case .chat, .notifications, .projects, .controlRoom: title
+        case .chat, .notifications, .projects, .controlRoom, .vault: title
         case .pet: "데스크톱 펫"
         case .agents, .safety: "에이전트 관리"
         case .general: "실행 및 화면"
@@ -16,7 +16,8 @@ extension SettingsTab {
 enum SettingsSearch {
     static let groups: [(title: String, tabs: [SettingsTab])] = [
         ("사용 환경", [.chat, .notifications, .pet]),
-        ("업무 관리", [.agents, .controlRoom, .projects]),
+        // 금고는 에이전트 관리(안전 포함) 바로 아래에 둔다.
+        ("업무 관리", [.agents, .vault, .controlRoom, .projects]),
         ("앱 및 연결", [.general, .connection, .about])
     ]
 
@@ -92,6 +93,8 @@ enum SettingsSearch {
         case .hireTemplate: ["템플릿", "고용 원본", "복제", "새 직원"]
         case .agentHeadManaged: ["헤드 관리", "관제탑", "독립 운영"]
         case .controlRoomBox: ["관제실 칸", "관제실 표시", "펫 공간"]
+        case .vault: ["HEJO Vault", "직원 금고", "비밀번호 관리자", "비밀번호", "카드", "주소",
+                      "1Password", "Bitwarden", "보안과 복구", "전체 잠금"]
         }
     }
 }

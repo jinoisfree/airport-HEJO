@@ -513,8 +513,46 @@ struct VaultIntegrationTests {
         #expect(message.contains("다시 조회"))
     }
 
+    @Test func sheetHeightStaysInsideVisibleScreen() {
+        // 아래 80pt는 Dock, 위는 메뉴 막대로 가린 화면.
+        let visible = CGRect(x: 0, y: 80, width: 1440, height: 790)
+        let margin = VaultSheetMetrics.margin
+        #expect(VaultSheetMetrics.maxHeight(visible: visible, sheetTop: 700) == 700 - 80 - margin)
+        #expect(VaultSheetMetrics.maxHeight(visible: visible, sheetTop: nil) == 790 - margin)
+        #expect(VaultSheetMetrics.maxHeight(visible: visible, sheetTop: 2000) == 790 - margin)
+        #expect(VaultSheetMetrics.maxHeight(visible: visible, sheetTop: 120) == VaultSheetMetrics.minimumHeight)
+    }
+
+    @Test func editorScrollsAndKeepsButtonsVisible() async throws {
+        let transport = VaultTransport()
+        let client = PluginClient(baseURL: URL(string: "https://example.com")!,
+                                  credential: .sessionCookie("sample"), transport: transport)
+        let model = VaultCoordinator(client: client, head: "chief")
+        await model.loadAgents()
+        model.profile = "atlas"
+        for limit: CGFloat in [300, 1200] {
+            let editor = VaultEditor(model: model, operation: VaultOperation(profile: "atlas", action: .add),
+                                     finish: { _ in }, maxHeight: limit)
+            let view = NSHostingView(rootView: editor)
+            view.frame = NSRect(x: 0, y: 0, width: 460, height: limit)
+            for _ in 0..<5 {
+                view.layoutSubtreeIfNeeded()
+                await Task.yield()
+            }
+            let size = view.fittingSize
+            // 버튼 줄까지 포함한 시트 높이가 화면 보이는 영역 상한을 넘지 않는다.
+            #expect(size.height <= limit, "\(limit) \(size)")
+            #expect(size.width <= 460)
+            if limit < 400 {
+                #expect(size.height >= limit - 40, "긴 내용은 상한까지 채우고 스크롤한다 \(size)")
+            } else {
+                #expect(size.height < limit, "짧은 내용은 내용 높이만 쓴다 \(size)")
+            }
+        }
+    }
+
     @Test func overlappingLockSleepAndSessionNotifications() {
-        let window = VaultWindow()
+        let window = VaultSession()
         var changes: [Bool] = []
         window.protectionChanged = { changes.append($0) }
         func notify(_ name: Notification.Name) {
@@ -538,7 +576,7 @@ struct VaultIntegrationTests {
         #expect(changes == [true, false, true, false])
     }
 
-    @Test func windowLifecycle() async throws {
+    @Test func settingsTabLifecycle() async throws {
         let transport = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,
                                   credential: .sessionCookie("sample"), transport: transport)
@@ -549,14 +587,18 @@ struct VaultIntegrationTests {
         model.loadConfirmed("atlas")
         #expect(await waitUntil { model.items["atlas"]?.count == 1 })
         #expect(await transport.actions == ["prepare", "list"])
-        let view = NSHostingView(rootView: VaultRoot(model: model))
-        view.frame = NSRect(x: 0, y: 0, width: 960, height: 630)
-        view.layoutSubtreeIfNeeded()
-        #expect(view.fittingSize.width <= 960)
-        #expect(view.fittingSize.height <= 630)
-        let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: image)
-        #expect(image.pixelsWide >= 960)
+        // 설정 탭 폭: 좁으면 위쪽 직원 선택기, 넓으면 좁은 사이드바. 어느 쪽도 탭 밖으로 넘치지 않는다.
+        for size in [NSSize(width: 700, height: 560), NSSize(width: 1000, height: 630)] {
+            let view = NSHostingView(rootView: VaultRoot(model: model))
+            view.frame = NSRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.fittingSize.width <= size.width)
+            #expect(view.fittingSize.height <= size.height)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            #expect(image.pixelsWide >= Int(size.width))
+        }
+        #expect(700 < VaultRoot.compactWidth && VaultRoot.compactWidth < 1000)
         model.favorites.insert("test")
         model.loadConfirmed("atlas")
         model.close()

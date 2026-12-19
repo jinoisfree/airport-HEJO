@@ -115,7 +115,7 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
     }
 
-    private func pollingScene(link: DroppableStreamServer? = nil) async -> (TerminalModel, MockHejoServer, FakeSigner, VaultWindow, () -> Void) {
+    private func pollingScene(link: DroppableStreamServer? = nil) async -> (TerminalModel, MockHejoServer, FakeSigner, VaultSession, () -> Void) {
         let server = link?.inner ?? MockHejoServer()
         Fixture.installStandard(server)
         ControlRoomScene.install(server)
@@ -131,9 +131,9 @@ struct VaultApprovalTests {
         _ = await signer.createKey()
         var dependencies = TerminalDependencies(connector: connector)
         dependencies.approvalSigner = signer
-        let window = VaultWindow()
+        let window = VaultSession()
         let (settings, _, cleanup) = TestDefaults.make("vault-lock")
-        let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, vaultWindow: window)
+        let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, vault: window)
         await model.connectAndLoad()
         return (model, server, signer, window, cleanup)
     }
@@ -166,6 +166,62 @@ struct VaultApprovalTests {
         #expect(model.vaultApproval.pendingCount == 0)
         #expect(model.vaultApproval.results.isEmpty)
         #expect(await signer.calls == ["create", "read"])
+    }
+
+    @Test func vaultOpensSettingsVaultTabInsteadOfWindow() async throws {
+        let (model, _, _, vault, cleanup) = await pollingScene()
+        defer { model.shutdown(); cleanup() }
+        try #require(await waitUntil { model.vaultApproval.pendingCount == 2 && model.head?.profile == "default" })
+        let (defaults, cleanDefaults) = makeDefaults()
+        defer { cleanDefaults() }
+        let context = navigationFixture(defaults)
+        model.navigation.context = context
+        context.vault = model.vault
+        #expect(model.vault === vault)
+        let app = NSApplication.shared
+        let windows = app.windows.count
+
+        // 메뉴 막대·헤드 채팅의 '금고 열기'는 설정을 열고 금고 탭으로 간다.
+        #expect(AppDelegate.vaultMenuTitle == "금고…")
+        model.openVault()
+        #expect(model.navigation.showingSettings && context.navigation.selected == .vault)
+        let opened = try #require(vault.model)
+        #expect(opened.head == "default")
+        #expect(app.windows.count == windows)
+        #expect(!app.windows.contains { $0.title == "HEJO Vault" })
+
+        // 헤드 승인 화면의 직원 금고 열기도 같은 탭에서 그 직원의 보안 화면을 고른다.
+        model.navigation.showChat()
+        #expect(await model.enterHead())
+        model.openEmployeeVault("worker")
+        #expect(model.navigation.showingSettings && context.navigation.selected == .vault)
+        #expect(vault.model === opened && opened.openingEmployee && opened.security)
+
+        // 탭이 사라지면 예전 창 닫기처럼 표시 정보를 버린다.
+        vault.appear()
+        vault.disappear()
+        #expect(vault.model == nil && !vault.visible)
+
+        // 설정을 열 수 없으면(진행 중인 시트) 화면 없는 금고를 남기지 않는다.
+        model.navigation.showChat()
+        model.navigation.prepareSettings = { false }
+        model.openVault()
+        #expect(!model.navigation.showingSettings && vault.model == nil)
+
+        // 탭을 직접 고르면 지금의 연결과 헤드로 연다.
+        vault.appear()
+        #expect(vault.model?.head == "default" && vault.notice == nil)
+        vault.disappear()
+    }
+
+    @Test func vaultTabWithoutLoginShowsGuidance() {
+        let vault = VaultSession()
+        vault.show(client: nil, head: nil)
+        #expect(vault.model == nil && vault.notice == VaultSession.loginRequired)
+        vault.appear()
+        #expect(vault.model == nil && vault.visible)
+        vault.disappear()
+        #expect(vault.notice == nil)
     }
 
     @Test func screenLockDropsDecisionAndRestartsOnlyReadPolling() async throws {
@@ -825,7 +881,7 @@ struct VaultApprovalTests {
         #expect(await waitUntil { model.pendingForSelectedTopic.count == 1 })
         let request = try #require(model.pendingForSelectedTopic.first)
 
-        // 금고 창 자체는 대역으로 바꿔 실제 창이나 관리자에 접근하지 않는다.
+        // 금고 열기 자체는 대역으로 바꿔 실제 설정 화면이나 관리자에 접근하지 않는다.
         var openings = 0
         let entry = VaultApprovalEntry(openVault: { openings += 1 })
         entry.openVault()

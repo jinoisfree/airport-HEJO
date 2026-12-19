@@ -95,14 +95,15 @@ final class TerminalModel {
         vaultApproval = VaultApprovalState()
     }
 
-    @ObservationIgnored private let vaultWindow: VaultWindow
+    /// 설정 > 금고 탭이 보이는 금고 세션(예전 별도 창 'HEJO Vault'). 앱 진입점이 설정 context에 잇는다.
+    @ObservationIgnored let vault: VaultSession
 
     private func startVaultPolling(_ plugin: PluginClient, _ fresh: Head) {
         switch eventStream {
         case .reconnecting, .stopped: return
         case .idle, .live: break
         }
-        guard !vaultWindow.protected, vaultPolling == nil, !fresh.profile.isEmpty,
+        guard !vault.protected, vaultPolling == nil, !fresh.profile.isEmpty,
               let projectID = fresh.projectID, headProject?.id == projectID,
               let signer = dependencies.approvalSigner else { return }
         let state = VaultApprovalState(signer: signer)
@@ -110,23 +111,34 @@ final class TerminalModel {
         vaultPolling = Task { await state.pollPending(client: plugin, head: fresh.profile) }
     }
 
+    /// 금고를 연다: 설정을 열고 '금고' 탭으로 간다.
     func openVault() {
-        vaultWindow.show(client: pluginClient, head: head?.profile)
+        vault.show(client: pluginClient, head: head?.profile)
+        openVaultTab()
     }
 
+    /// 헤드 승인 화면에서 직원 금고를 연다: 설정 '금고' 탭에서 그 직원의 보안 화면을 고른다.
     func openEmployeeVault(_ profile: String) {
         guard isHeadSelected, !isHeadSpaceReadOnly, let head = head?.profile, !head.isEmpty,
               !profile.isEmpty, head != profile else { return }
-        if vaultWindow.hasOpenSheet {
-            notice = "금고 창에서 진행 중인 편집이나 확인을 마치고 직원을 다시 선택하세요."
-            openVault()
+        if vault.hasOpenSheet {
+            notice = "금고에서 진행 중인 편집이나 확인을 마치고 직원을 다시 선택하세요."
+            openVaultTab()
             return
         }
-        vaultWindow.show(client: pluginClient, head: head, employee: profile)
+        vault.show(client: pluginClient, head: head, employee: profile)
+        openVaultTab()
+    }
+
+    private func openVaultTab() {
+        navigation.openSettings(.vault)
+        // 설정을 열지 못했으면(진행 중인 시트·확인 카드) 화면 없이 남은 금고를 버린다.
+        let shown = navigation.showingSettings && navigation.context?.navigation.selected == .vault
+        if !shown && !vault.visible { vault.close() }
     }
 
     func headVaultLockChanged(_ profile: String, pending: Bool) {
-        vaultWindow.headLockChanged(profile, pending: pending)
+        vault.headLockChanged(profile, pending: pending)
     }
     // MARK: 화면이 읽는 상태
 
@@ -287,9 +299,9 @@ final class TerminalModel {
 
     init(
         dependencies: TerminalDependencies, settingsDefaults: UserDefaults = .standard,
-        settingsCenter: NotificationCenter = .default, vaultWindow: VaultWindow = VaultWindow()
+        settingsCenter: NotificationCenter = .default, vault: VaultSession = VaultSession()
     ) {
-        self.vaultWindow = vaultWindow
+        self.vault = vault
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
@@ -318,7 +330,7 @@ final class TerminalModel {
             guard let plugin = await self?.pluginClient else { throw HejoError.unexpected("not connected") }
             return try await plugin.projectUsage(projectID: projectID, since: since).totalTokens
         })
-        vaultWindow.protectionChanged = { [weak self] protected in
+        vault.protectionChanged = { [weak self] protected in
             guard let self else { return }
             if protected {
                 self.resetVaultApproval()
@@ -326,6 +338,9 @@ final class TerminalModel {
                 self.startVaultPolling(plugin, head)
             }
         }
+        // 설정 > 금고 탭을 직접 열 때 지금의 연결과 헤드를 쓴다.
+        vault.currentClient = { [weak self] in self?.pluginClient }
+        vault.currentHead = { [weak self] in self?.head?.profile }
     }
 
     deinit {
@@ -566,7 +581,7 @@ final class TerminalModel {
         composerTask?.cancel()
         for task in observers.values { task.cancel() }
         observers.removeAll()
-        vaultWindow.close()
+        vault.close(reason: VaultSession.connectionChanged)
         clients = nil
         avatars.reset()
         attachmentPhotos.reset()
@@ -2111,7 +2126,7 @@ final class TerminalModel {
             // 연결이 바뀌면 이전 서명과 선택을 버리고 재구독 후 헤드부터 확인한다.
             headRefreshID = UUID()
             resetVaultApproval()
-            if eventStream == .live { vaultWindow.close() }
+            if eventStream == .live { vault.close(reason: VaultSession.connectionChanged) }
             if ContinuousClock.now - openedAt > .seconds(20) { attempt = 0 }
             switch EventResubscribePolicy.decide(error: failure, attempt: attempt) {
             case .retry(let delay):
@@ -2126,7 +2141,7 @@ final class TerminalModel {
                 await reloadAll(plugin: plugin)
                 try? await Task.sleep(for: .seconds(delay))
             case .stop(let reason):
-                if eventStream != .live { vaultWindow.close() }
+                if eventStream != .live { vault.close(reason: VaultSession.connectionChanged) }
                 eventStream = .stopped
                 switch reason {
                 case .unauthorized: phase = .authRequired(.credentialRejected)

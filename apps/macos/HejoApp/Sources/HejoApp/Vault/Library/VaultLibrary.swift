@@ -107,6 +107,8 @@ struct VaultListConsentButton: View {
 
 struct VaultLibrary: View {
     let model: VaultCoordinator
+    /// 설정 탭이 좁을 때 검색 줄을 두 줄로 나누고 목록 열을 줄인다.
+    var compact = false
     @Local private var filter = VaultFilter()
     @Local private var selection: String? = nil
     @Local private var operation: VaultOperation? = nil
@@ -119,21 +121,11 @@ struct VaultLibrary: View {
         VStack(alignment: .leading, spacing: 14) {
             header
             status
-            HStack(spacing: 12) {
-                TextField(filter.exactDomain ? "HTTPS 도메인" : "직원, 이름, 사이트 검색", text: $filter.query)
-                    .textFieldStyle(.roundedBorder)
-                Toggle("도메인 일치", isOn: $filter.exactDomain).toggleStyle(.button)
-                Picker("유형", selection: $filter.kind) {
-                    Text("전체").tag(nil as VaultKind?)
-                    ForEach(VaultKind.allCases, id: \.self) { kind in
-                        Text(kind.title).tag(Optional(kind))
-                    }
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 260)
-                Toggle(isOn: $filter.starred) {
-                    Label("즐겨찾기", systemImage: filter.starred ? "star.fill" : "star")
-                }
-                .toggleStyle(.button)
+            if compact {
+                HStack(spacing: 12) { searchField; domainToggle }
+                HStack(spacing: 12) { kindPicker; starToggle; Spacer(minLength: 0) }
+            } else {
+                HStack(spacing: 12) { searchField; domainToggle; kindPicker; starToggle }
             }
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -160,7 +152,8 @@ struct VaultLibrary: View {
                         .listStyle(.inset)
                     }
                 }
-                .frame(minWidth: 245, idealWidth: 295, maxWidth: 360, maxHeight: .infinity, alignment: .topLeading)
+                .frame(minWidth: compact ? 210 : 245, idealWidth: compact ? 250 : 295, maxWidth: compact ? 300 : 360,
+                       maxHeight: .infinity, alignment: .topLeading)
                 Divider()
                 if let row = rows.first(where: { $0.id == selection }) {
                     detail(row)
@@ -182,6 +175,32 @@ struct VaultLibrary: View {
                 operation = nil
             }
         }
+    }
+
+    private var searchField: some View {
+        TextField(filter.exactDomain ? "HTTPS 도메인" : "직원, 이름, 사이트 검색", text: $filter.query)
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private var domainToggle: some View {
+        Toggle("도메인 일치", isOn: $filter.exactDomain).toggleStyle(.button)
+    }
+
+    private var kindPicker: some View {
+        Picker("유형", selection: $filter.kind) {
+            Text("전체").tag(nil as VaultKind?)
+            ForEach(VaultKind.allCases, id: \.self) { kind in
+                Text(kind.title).tag(Optional(kind))
+            }
+        }
+        .labelsHidden().pickerStyle(.segmented).frame(width: 260)
+    }
+
+    private var starToggle: some View {
+        Toggle(isOn: $filter.starred) {
+            Label("즐겨찾기", systemImage: filter.starred ? "star.fill" : "star")
+        }
+        .toggleStyle(.button)
     }
 
     private var header: some View {
