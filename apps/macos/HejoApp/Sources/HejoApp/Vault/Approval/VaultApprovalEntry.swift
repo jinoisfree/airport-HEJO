@@ -54,7 +54,7 @@ struct VaultApprovalEntry: View {
                             let generation = model.avatars.generation
                             VaultApprovalPanel(client: client, head: head, lockChanged: model.headVaultLockChanged,
                                                state: state) { profile in
-                                guard model.avatars.generation == generation, model.head?.profile == head,
+                                guard model.vaultApproval === state, model.avatars.generation == generation, model.head?.profile == head,
                                       model.isHeadSelected, !model.isHeadSpaceReadOnly else { return }
                                 showingLimits = false
                                 model.openEmployeeVault(profile)

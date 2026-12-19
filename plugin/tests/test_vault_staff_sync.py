@@ -1,6 +1,7 @@
 """임시 직원 홈과 실제 관리 범위로 자동 설치 경계를 확인한다."""
 
 import asyncio
+import importlib.util
 import json
 import re
 import sys
@@ -9,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from fake_hermes import FakeHermes
-from harness import async_test, make_env
+from fake_hermes import Complete, FakeHermes, Gate, Wait
+from harness import async_test, make_env, new_topic, send, wait_for
 from hejo_app import hire_template
+from hejo_app.head.vault_relay import VaultRelay
 from hejo_app.vault_staff_sync import VaultStaffSync
 
 
@@ -111,6 +113,74 @@ async def test_new_hire_after_full_install_failure_and_revocation(team, monkeypa
         assert sync.status() == {"mira": "blocked", "nova": "installed"}
         assert not sync.allowed("luna")
         assert team.writes == ["luna"]
+
+
+@async_test
+async def test_new_hire_observed_only_on_live_delivery(team, monkeypatch):
+    from test_vault_relay import _register_test_device
+
+    async with make_env(team.root, fake=team.fake) as env:
+        service = configure(env)
+        service.vault_staff = sync = VaultStaffSync(service, all_managed=True)
+        await sync.reconcile()
+        team.fake.add_profile("luna", "luna")
+        home = team.root / "profiles/luna"
+        home.mkdir()
+        config = home / "config.yaml"
+        config.write_text('{"platform_toolsets":{"cli":["terminal"]}}')
+        await sync.reconcile()
+        _, device = _register_test_device(team.root)
+        _, topic = await new_topic(env, members=("luna", "mira"))
+        constants = sys.modules["hermes_constants"]
+        constants.get_process_hermes_home = lambda: team.root
+        constants.get_hermes_home = lambda: home
+        spec = importlib.util.spec_from_file_location("luna_fixture", home / "plugins/hejo_app/__init__.py")
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        sys.modules.pop("luna_fixture.vault_request_tool")
+        relay = VaultRelay()
+
+        for admission, connected in (("old", False), ("new", True)):
+            tools = {}
+            enabled = json.loads(config.read_text())["platform_toolsets"]["cli"]
+
+            def register_tool(*, name, toolset, handler, **kwargs):
+                if toolset in enabled:
+                    tools[name] = handler
+
+            module.register(SimpleNamespace(profile_name="luna", register_tool=register_tool))
+            assert set(tools) == {"hejo_vault_request", "hejo_vault_wait"}
+            gate = Gate()
+            team.fake.script("luna", Wait(gate), Complete())
+            try:
+                await send(env, topic, admission, to=["luna"])
+                def submitted():
+                    return [c for c in team.fake.calls_of("run_turn")
+                            if c["profile"] == "luna" and c["text"] == admission]
+
+                await wait_for(lambda: bool(submitted()))
+                call, = submitted()
+                session = call["session"]
+                accept = service.vault_requests.staff_turn("luna", session, call["delivery_id"])
+                turn = relay.begin(session, admission, 0, dict(admission_id=admission))
+                context = dict(session_id=session, replay_epoch=admission, admission_id=admission,
+                               execution_generation=1)
+                tool = dict(name="hejo_vault_request", tool_id="lock", args={"manager": "bitwarden"})
+                turn.accept(dict(context, type="message.start", seq=1, payload={}))
+                turn.accept(dict(context, type="tool.start", seq=2, payload=tool))
+                result = tools["hejo_vault_request"](tool["args"], session_id=session)
+                manager = turn.accept(dict(context, type="tool.complete", seq=3,
+                                           payload=dict(tool, is_error=False, result=result)))
+                assert manager == "bitwarden"
+                assert accept(manager, lambda: connected) is connected
+            finally:
+                gate.open()
+                await env.idle()
+            pending = await service.vault_requests.handle("login", dict(
+                profile="chief", action="approval.pending", params=dict(device=device)))
+            assert pending["staff"]["luna"] == ("observed" if connected else "installed")
+            assert [item["profile"] for item in pending["items"]] == (["luna"] if connected else [])
 
 
 @async_test

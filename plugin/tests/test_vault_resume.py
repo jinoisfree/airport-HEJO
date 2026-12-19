@@ -12,6 +12,7 @@ from hejo_app import errors
 from hejo_app.head import vault_requests
 from hejo_app.head.vault_relay import VaultRelay
 from hejo_app.vault_types import signing_data_v2
+from test_vault_devices import _key
 from test_vault_requests import env, staff, _reject
 
 
@@ -19,7 +20,7 @@ def _locked(**changes):
     return dict(dict(name="bitwarden", installed=True, enabled=True, unlocked=False), **changes)
 
 
-def _accept(env, request="a", session="worker-session"):
+def _accept(env, request="a", session="worker-session", connected=lambda conn=None: True, delivery="d"):
     turn = VaultRelay().begin(session, "epoch", 0, {"admission_id": "receipt"})
     context = dict(session_id=session, replay_epoch="epoch", admission_id="receipt", execution_generation=3)
     tool = dict(name="hejo_vault_request", tool_id="original-call",
@@ -29,7 +30,7 @@ def _accept(env, request="a", session="worker-session"):
     result = dict(ok=False, request=request * 64)
     evidence = turn.accept(dict(context, type="tool.complete", seq=3,
                                 payload=dict(tool, is_error=False, result=result)))
-    return env.requests.staff_turn("staff", "worker-session", "d")(evidence, lambda: True)
+    return env.requests.staff_turn("staff", "worker-session", delivery)(evidence, connected)
 
 
 def _pending(env):
@@ -171,6 +172,75 @@ def test_preflight_rechecks_authority(env, staff, monkeypatch, change):
     env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
 
 
+def test_replacement_never_inherits_pending_unlock(env, staff):
+    assert _accept(env)
+    old, = _pending(env)["items"]
+    signed = _decide(env, old)
+    lost = env.device
+    key, public, replacement = _key()
+    env.devices.replace(lost, public, replacement)
+    assert not _pending(env)["registered"]
+    _reject(env, signed)
+    env.pending["params"]["device"] = env.device = replacement
+    env.key = key
+    assert not _pending(env)["items"]
+    env.pool.call.assert_not_called()
+    # 교체 이후 새 원 호출만 새 기기로 결정할 수 있다.
+    env.service.store.run("UPDATE deliveries SET id='next' WHERE id='d'")
+    assert _accept(env, "b", delivery="next")
+    fresh, = _pending(env)["items"]
+    assert fresh["id"] != old["id"]
+    env.pool.call.side_effect = [
+        dict(sources=[_locked()]), dict(name="bitwarden", unlocked=True),
+        dict(sources=[_locked(unlocked=True)]),
+    ]
+    result = asyncio.run(env.requests.handle("login-cookie", _decide(env, fresh)))
+    assert result["state"] == "succeeded"
+    assert env.devices.status(lost) == "revoked"
+    _reject(env, signed)
+
+
+@pytest.mark.parametrize("change", ["replace", "expiry", "delivery", "scope", "session", "unchanged"])
+def test_unlock_rechecks_authority_after_gateway_queue(env, staff, monkeypatch, change):
+    from hejo_app.hermes_gateway import GatewayPool
+
+    original = Mock(request=AsyncMock(side_effect=[
+        dict(sources=[_locked()]), dict(name="bitwarden", unlocked=True),
+        dict(sources=[_locked(unlocked=True)]),
+    ]))
+    env.pool._conns = {"staff": original}
+    assert _accept(env, connected=lambda conn=None: conn is None or conn is original)
+    item, = _pending(env)["items"]
+    body = _decide(env, item)
+
+    def queued(profile, method, params, **kwargs):
+        # 사전 조회가 끝나고 게이트웨이 루프가 해제 RPC를 처리하기 직전이다.
+        if method == "vault.unlock":
+            if change == "replace":
+                _, public, fingerprint = _key()
+                env.devices.replace(env.device, public, fingerprint)
+            elif change == "expiry":
+                monkeypatch.setattr(vault_requests, "time", lambda: item["expires"])
+            elif change == "delivery":
+                env.service.store.run("UPDATE deliveries SET state='failed'")
+            elif change == "scope":
+                env.scope.approval_epoch += 1
+            elif change == "session":
+                env.service.store.run("UPDATE topic_sessions SET hermes_session_id='new'")
+        return asyncio.run(GatewayPool.rpc(env.pool, profile, method, params, **kwargs))
+
+    env.pool.call.side_effect = queued
+    if change == "unchanged":
+        assert asyncio.run(env.requests.handle("login-cookie", body))["state"] == "succeeded"
+        assert [c.args[0] for c in original.request.await_args_list] == ["vault.sources", "vault.unlock", "vault.sources"]
+    else:
+        with pytest.raises(errors.ApiError) as failure:
+            asyncio.run(env.requests.handle("login-cookie", body))
+        assert failure.value.status == 503
+        original.request.assert_awaited_once_with("vault.sources", {}, 45)
+        _reject(env, body)
+
+
 def test_cancel_during_preflight_consumes_approval_without_unlock(env, staff):
     from threading import Event
     assert _accept(env)
@@ -250,3 +320,23 @@ def test_bound_rpc_never_reconnects_or_sends_on_replacement(method):
     assert invoke() == {}
     original.request.assert_awaited_once()
     pool.connection.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["runtime_draining", "runtime_retired"])
+def test_restart_discards_old_connection_and_allows_fresh_read_only(reason):
+    from hejo_app.hermes_gateway import GatewayPool, RpcError
+
+    old = Mock(request=AsyncMock(side_effect=RpcError("vault.unlock", -1, reason, "")))
+    new = Mock(request=AsyncMock(return_value=dict(sources=[_locked()])))
+    pool = Mock(connection=AsyncMock(return_value=new))
+    pool._conns = {"staff": old}
+    with pytest.raises(RpcError):
+        asyncio.run(GatewayPool.rpc(pool, "staff", "vault.unlock", {}, vault_guard=lambda c: c is old))
+    old.discard.assert_called_once_with()
+    old.request.assert_awaited_once()
+    pool.connection.assert_not_called()
+    new.request.assert_not_awaited()
+    result = asyncio.run(GatewayPool.rpc(pool, "staff", "vault.sources", {}, timeout=45))
+    assert result == dict(sources=[_locked()])
+    pool.connection.assert_awaited_once_with("staff")
+    new.request.assert_awaited_once_with("vault.sources", {}, 45)

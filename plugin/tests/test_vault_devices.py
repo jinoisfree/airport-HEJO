@@ -208,6 +208,7 @@ def test_owner_status_after_replacement_is_read_only(hermes_home, monkeypatch, c
     monkeypatch.syspath_prepend(str(script.parents[2] / "plugin"))
     main = runpy.run_path(str(script))["main"]
     monkeypatch.setattr(sys, "argv", [str(script), "status"])
+    monkeypatch.setitem(main.__globals__, "require_owner_terminal", lambda: None)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     directory = hermes_home / "hejo_app"
@@ -501,6 +502,25 @@ def test_enrollment_expiry_after_waiting_for_write_lock_preserves_registry(herme
     assert devices.revision == before
     assert devices.registered(lost)
     assert not devices.registered(fingerprint)
+
+
+@pytest.mark.parametrize("action", ["status", "revoke"])
+def test_device_requires_same_terminal_before_input(hermes_home, monkeypatch, action):
+    script = Path(__file__).resolve().parents[2] / "scripts/vault/device"
+    main = runpy.run_path(str(script))["main"]
+    devices = VaultDevices(hermes_home / "hejo_app")
+    devices.register(*_key()[1:])
+    before = devices.revision
+    monkeypatch.setattr(sys, "argv", [str(script), action])
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("unexpected prompt"))
+    master, slave = os.openpty()
+    with os.fdopen(master, "w") as output, os.fdopen(slave) as terminal:
+        monkeypatch.setattr(sys, "stdin", terminal)
+        monkeypatch.setattr(sys, "stdout", output)
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+    assert devices.revision == before
 
 
 def test_verify_rejects_different_terminals_and_timeout(hermes_home, monkeypatch):

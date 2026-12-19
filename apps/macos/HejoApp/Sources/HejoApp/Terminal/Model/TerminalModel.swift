@@ -95,7 +95,15 @@ final class TerminalModel {
         vaultApproval = VaultApprovalState()
     }
 
-    @ObservationIgnored private let vaultWindow = VaultWindow()
+    @ObservationIgnored private let vaultWindow: VaultWindow
+
+    private func startVaultPolling(_ plugin: PluginClient, _ fresh: Head) {
+        guard !vaultWindow.protected, vaultPolling == nil, !fresh.profile.isEmpty,
+              fresh.projectID != nil, let signer = dependencies.approvalSigner else { return }
+        let state = VaultApprovalState(signer: signer)
+        vaultApproval = state
+        vaultPolling = Task { await state.pollPending(client: plugin, head: fresh.profile) }
+    }
 
     func openVault() {
         vaultWindow.show(client: pluginClient, head: head?.profile)
@@ -274,8 +282,9 @@ final class TerminalModel {
 
     init(
         dependencies: TerminalDependencies, settingsDefaults: UserDefaults = .standard,
-        settingsCenter: NotificationCenter = .default
+        settingsCenter: NotificationCenter = .default, vaultWindow: VaultWindow = VaultWindow()
     ) {
+        self.vaultWindow = vaultWindow
         self.dependencies = dependencies
         self.settingsDefaults = settingsDefaults
         self.settingsCenter = settingsCenter
@@ -304,6 +313,14 @@ final class TerminalModel {
             guard let plugin = await self?.pluginClient else { throw HejoError.unexpected("not connected") }
             return try await plugin.projectUsage(projectID: projectID, since: since).totalTokens
         })
+        vaultWindow.protectionChanged = { [weak self] protected in
+            guard let self else { return }
+            if protected {
+                self.resetVaultApproval()
+            } else if let plugin = self.pluginClient, let head = self.head {
+                self.startVaultPolling(plugin, head)
+            }
+        }
     }
 
     deinit {
@@ -764,14 +781,7 @@ final class TerminalModel {
             resetVaultApproval()
             headProject = nil
         }
-        if vaultPolling == nil, !fresh.profile.isEmpty, fresh.projectID != nil,
-           let signer = dependencies.approvalSigner {
-            let state = VaultApprovalState(signer: signer)
-            vaultApproval = state
-            vaultPolling = Task {
-                await state.pollPending(client: plugin, head: fresh.profile)
-            }
-        }
+        startVaultPolling(plugin, fresh)
         head = fresh
         guard let projectID = fresh.projectID else { headProject = nil; return }
         if let project = try? await plugin.project(id: projectID), avatars.generation == generation, headRefreshID == refresh, project.kind == .head {

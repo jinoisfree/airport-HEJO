@@ -143,6 +143,7 @@ def main() -> None:
         elif action in ("verify", "verify-replacement"):
             verify_registration(devices, replacement=action == "verify-replacement")
         elif action == "status":
+            require_owner_terminal()
             fingerprint = input("조회할 기기의 SHA-256 지문 64자를 입력하세요. ")
             print(devices.status(fingerprint))
         elif action in ("register", "replace"):
@@ -164,6 +165,7 @@ def main() -> None:
             check = "verify-replacement" if action == "replace" else "verify"
             print(f"같은 HERMES_HOME에서 확인하세요. plugin/.venv/bin/python -I scripts/vault/device {check}")
         else:
+            require_owner_terminal()
             fingerprint = input("등록 당시 대조한 폐기 대상의 SHA-256 지문 64자를 입력하세요. ")
             if input("같은 키는 다시 등록할 수 없습니다. 폐기하려면 REVOKE를 입력하세요. ") != "REVOKE":
                 parser.error("폐기를 취소했습니다.")
@@ -176,7 +178,8 @@ def main() -> None:
     except TerminalPermissionError:
         parser.error("서버 소유자의 같은 터미널에서 입력과 출력을 진행하세요.")
     except FileNotFoundError:
-        parser.error("기기 등록부 읽기 실패. 등록부를 찾지 못했습니다. HERMES_HOME을 확인하세요. 첫 등록은 register로 진행하세요.")
+        parser.error("기기 등록부 읽기 실패. 등록부를 찾지 못했습니다. HERMES_HOME을 확인하세요. "
+                     "기존 기기가 있었다면 재등록을 중단하고 서버 프로필과 폐기 이력을 확인하세요. 첫 등록만 register로 진행하세요.")
     except PermissionError:
         parser.error("기기 등록부 읽기 실패. 소유자와 접근 권한을 확인하세요. 등록 파일은 소유자만 읽고 쓸 수 있어야 합니다.")
     except (EOFError, termios.error):

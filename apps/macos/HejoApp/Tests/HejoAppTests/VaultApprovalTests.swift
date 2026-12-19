@@ -109,6 +109,42 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"worker","device":"\#(device)","session":"login","requester":"topic","action":"lock","manager":"bitwarden","id":"request","nonce":"challenge","expires":\#(expires)}]}"#
     }
 
+    @Test func screenLockDropsDecisionAndRestartsOnlyReadPolling() async throws {
+        let server = MockHejoServer()
+        Fixture.installStandard(server)
+        server.plugin("GET", "/head", .ok(ControlRoomScene.head().replacingOccurrences(of: "default", with: "atlas")))
+        server.plugin("POST", "/vault", .ok(Self.lockRequest()))
+        let connector = HejoConnector(baseURL: URL(string: "https://example.com")!, transport: server,
+                                      credentialStore: InMemoryCredentialStore(.sessionCookie("sample")))
+        let signer = FakeSigner()
+        _ = await signer.createKey()
+        var dependencies = TerminalDependencies(connector: connector)
+        dependencies.approvalSigner = signer
+        let window = VaultWindow()
+        let (settings, _, cleanup) = TestDefaults.make("vault-lock")
+        let model = TerminalModel(dependencies: dependencies, settingsDefaults: settings, vaultWindow: window)
+        defer { model.shutdown(); cleanup() }
+        await model.connectAndLoad()
+        #expect(await waitUntil { model.vaultApproval.pendingCount == 1 })
+        let old = model.vaultApproval
+        old.select(try #require(old.items.first), .approve)
+        #expect(old.selection != nil)
+        window.sessionChanged(Notification(name: Notification.Name("com.apple.screenIsLocked")))
+        #expect(old.selection == nil)
+        #expect(model.vaultApproval !== old)
+        let suspended = model.vaultApproval
+        await model.refreshHead()
+        #expect(model.vaultApproval === suspended)
+        #expect(suspended.pendingCount == 0)
+        window.sessionChanged(Notification(name: Notification.Name("com.apple.screenIsUnlocked")))
+        #expect(await waitUntil { model.vaultApproval.pendingCount == 1 })
+        #expect(model.vaultApproval.selection == nil)
+        #expect(await signer.calls == ["create", "read", "read"])
+        #expect(server.sent("POST", "/vault").allSatisfy {
+            $0.json["action"] == .string("approval.pending") || $0.json["action"] == .string("approval.pending.v2")
+        })
+    }
+
     @Test func pollingWithoutKeyDoesNotCreateOrSend() async throws {
         let harness = await TerminalHarness.make()
         defer { harness.cleanup() }

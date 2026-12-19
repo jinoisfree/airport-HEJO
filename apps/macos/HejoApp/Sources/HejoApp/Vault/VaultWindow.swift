@@ -9,21 +9,50 @@ final class VaultWindow: NSObject, NSWindowDelegate {
     // 잠금 응답 전에 창을 다시 열더라도 진행 중인 직원 조회를 차단한다.
     private var headLocks: [String: Int] = [:]
     var hasOpenSheet: Bool { window?.attachedSheet != nil }
+    var protectionChanged: ((Bool) -> Void)?
+    private var inactive = Set<Notification.Name>()
+    var protected: Bool { !inactive.isEmpty }
+    private static let workspacePairs = [
+        NSWorkspace.screensDidSleepNotification: NSWorkspace.screensDidWakeNotification,
+        NSWorkspace.willSleepNotification: NSWorkspace.didWakeNotification,
+        NSWorkspace.sessionDidResignActiveNotification: NSWorkspace.sessionDidBecomeActiveNotification
+    ]
+    private static let locked = Notification.Name("com.apple.screenIsLocked")
+    private static let unlocked = Notification.Name("com.apple.screenIsUnlocked")
 
     override init() {
         super.init()
         let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification] {
-            center.addObserver(self, selector: #selector(hideVault(_:)), name: name, object: nil)
+        for (off, on) in Self.workspacePairs {
+            for name in [off, on] {
+                center.addObserver(self, selector: #selector(sessionChanged(_:)), name: name, object: nil)
+            }
+        }
+        for name in [Self.locked, Self.unlocked] {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(sessionChanged(_:)), name: name, object: nil,
+                suspensionBehavior: .deliverImmediately)
         }
     }
 
-    @objc private func hideVault(_ notification: Notification) {
-        close()
+    @objc func sessionChanged(_ notification: Notification) {
+        let name = notification.name
+        let wasProtected = protected
+        // 화면이 켜져도 세션 잠금과 시스템 잠자기가 각각 해제될 때까지 기다린다.
+        if name == Self.locked || Self.workspacePairs[name] != nil {
+            inactive.insert(name)
+        } else if name == Self.unlocked {
+            inactive.remove(Self.locked)
+        } else if let pair = Self.workspacePairs.first(where: { $0.value == name }) {
+            inactive.remove(pair.key)
+        }
+        guard protected != wasProtected else { return }
+        if protected { close() }
+        protectionChanged?(protected)
     }
 
     func show(client: PluginClient?, head: String?, employee: String? = nil) {
+        guard !protected else { return }
         if employee != nil, model?.head != head, !hasOpenSheet { close() }
         if let window {
             if let employee, window.attachedSheet == nil {

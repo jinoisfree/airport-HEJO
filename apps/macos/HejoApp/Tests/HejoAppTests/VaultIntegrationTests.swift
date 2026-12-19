@@ -457,6 +457,31 @@ struct VaultIntegrationTests {
         #expect(message.contains("다시 조회"))
     }
 
+    @Test func overlappingLockSleepAndSessionNotifications() {
+        let window = VaultWindow()
+        var changes: [Bool] = []
+        window.protectionChanged = { changes.append($0) }
+        func notify(_ name: Notification.Name) {
+            window.sessionChanged(Notification(name: name))
+        }
+        notify(Notification.Name("com.apple.screenIsLocked"))
+        notify(NSWorkspace.screensDidSleepNotification)
+        notify(NSWorkspace.willSleepNotification)
+        notify(NSWorkspace.sessionDidResignActiveNotification)
+        notify(NSWorkspace.didWakeNotification)
+        notify(NSWorkspace.screensDidWakeNotification)
+        notify(NSWorkspace.sessionDidBecomeActiveNotification)
+        #expect(window.protected)
+        #expect(changes == [true])
+        notify(Notification.Name("com.apple.screenIsUnlocked"))
+        notify(Notification.Name("com.apple.screenIsUnlocked"))
+        #expect(!window.protected)
+        #expect(changes == [true, false])
+        notify(NSWorkspace.willSleepNotification)
+        notify(NSWorkspace.didWakeNotification)
+        #expect(changes == [true, false, true, false])
+    }
+
     @Test func windowLifecycle() async throws {
         let transport = VaultTransport()
         let client = PluginClient(baseURL: URL(string: "https://example.com")!,

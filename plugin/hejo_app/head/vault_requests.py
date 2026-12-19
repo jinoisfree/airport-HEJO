@@ -402,6 +402,14 @@ class VaultRequests:
         cancelled = False
         consumption = Lock()
 
+        def vault_guard(conn):
+            # 송신 대기 중 바뀐 전달·관리 권한과 세션도 검사한다.
+            if not self._current(req) or devices.revision != req.registry:
+                return False
+            with consumption:
+                return (not cancelled and req.connected is not None
+                        and req.connected(conn) is True and req.live())
+
         def decide():
             # 풀에서 기다리는 동안에도 폐기·세션 교체·만료가 일어날 수 있다.
             server = devices.server_id
@@ -435,7 +443,7 @@ class VaultRequests:
                 # 비밀번호를 보내기 전에 원 연결에서 잠김을 확인한다.
                 # 조회 중 요청이 만료되거나 권한이 바뀌어도 실행하지 않는다.
                 try:
-                    locked = self._unlocked(req) is False
+                    locked = self._unlocked(req, vault_guard) is False
                     ready = locked and self._current(req) and devices.revision == req.registry
                 except Exception:
                     self._record(req, "approved", "failed")
@@ -446,7 +454,7 @@ class VaultRequests:
                     return self._record(req, "approved", "failed")
             try:
                 if v2:
-                    state = self._unlock(req, params["password"])
+                    state = self._unlock(req, params["password"], vault_guard)
                 else:
                     locked = vault_gateway.execute(self._service.runner.pool, req.profile, "lock", {"name": req.manager})
                     state = "succeeded" if locked["locked"] else "failed"
@@ -467,21 +475,21 @@ class VaultRequests:
                 cancelled = True
             raise
 
-    def _unlock(self, req, password):
+    def _unlock(self, req, password, vault_guard):
         # 해제 응답과 재조회 결과가 일치해야 후속 호출에도 성공을 전달한다.
         pool = self._service.runner.pool
         outcome = vault_gateway.execute(pool, req.profile, "unlock", {"name": req.manager, "password": password},
-                                        vault_guard=req.connected)
+                                        vault_guard=vault_guard)
         if not outcome["unlocked"]:
             return "failed"
-        unlocked = self._unlocked(req)
+        unlocked = self._unlocked(req, vault_guard)
         if unlocked is None:
             return "unknown"
         return "succeeded" if unlocked else "failed"
 
-    def _unlocked(self, req):
+    def _unlocked(self, req, vault_guard):
         sources = vault_gateway.execute(self._service.runner.pool, req.profile, "sources", {},
-                                        vault_guard=req.connected)
+                                        vault_guard=vault_guard)
         for source in sources["sources"]:
             if source["name"] == req.manager and source["installed"] and source["enabled"]:
                 return source["unlocked"]
