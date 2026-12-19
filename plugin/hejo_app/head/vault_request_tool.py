@@ -15,6 +15,8 @@ import time
 MANAGERS = ("onepassword", "bitwarden")
 UNLOCK = "vault.unlock"
 WAIT_SECONDS = 60
+# 헤드는 대기 시작 이벤트에서 로컬 소켓을 연다. 사용자 결정 시간과 구분한다.
+_CONNECT_SECONDS = 3
 _LIMIT = 128
 _MAX_PENDING = 128
 _FAILED = '{"ok":false}'
@@ -142,14 +144,15 @@ def _wait(root, request, deadline, seed, home_profile):
     path = root / "hejo_app" / "vw" / request[:16]
     if len(os.fsencode(path)) >= (104 if sys.platform == "darwin" else 108):
         return _FAILED
-    while not _endpoint_ready(path, deadline):
-        time.sleep(min(0.05, _remaining(deadline)))
+    ready_by = min(deadline, time.monotonic() + _CONNECT_SECONDS)
+    while not _endpoint_ready(path, ready_by):
+        time.sleep(min(0.05, _remaining(ready_by)))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-        channel.settimeout(_remaining(deadline))
+        channel.settimeout(_remaining(ready_by))
         channel.connect(str(path))
         if not home_profile():
             return _FAILED
-        channel.settimeout(_remaining(deadline))
+        channel.settimeout(_remaining(ready_by))
         channel.sendall(seed)
         channel.shutdown(socket.SHUT_WR)
         raw = bytearray()

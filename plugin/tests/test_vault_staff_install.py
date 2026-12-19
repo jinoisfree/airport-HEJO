@@ -323,14 +323,15 @@ def old_install(home, request, old_commit):
 
 
 @pytest.mark.parametrize("variant", ["minimal", "studio", "current"])
-def test_upgrade_wait_guidance_requires_original_manifest(home, request, variant):
+@pytest.mark.parametrize("version", ["5dc55bacb9f0dfe206921724f0befd6991788a0c",
+                                     "24d1636613a983c66aa3d8f945dc144ab0232053"])
+def test_upgrade_wait_guidance_requires_original_manifest(home, request, variant, version):
     target = home / "plugins/hejo_app"
     if variant != "minimal":
         request.getfixturevalue(variant)
     install_staff(home)
     manifest = target / "plugin.yaml"
     original = manifest.read_bytes()
-    version = "5dc55bacb9f0dfe206921724f0befd6991788a0c"
     if variant == "current":
         (target / ".installed-commit").write_text(version + "\n")
         target = target / "hejo_app/head"

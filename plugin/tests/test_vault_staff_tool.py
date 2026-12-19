@@ -260,6 +260,56 @@ def test_staff_caps_pending_requests(staff):
     assert issue({"manager": "bitwarden"}, session_id="session") == '{"ok":false}'
 
 
+@pytest.mark.parametrize("cause", ["unaccepted", "capacity"])
+def test_missing_listener_consumes_proof_without_waiting_for_decision(channel, monkeypatch, cause):
+    from hejo_app.head import vault_wait
+
+    wait, args, listener, path = channel
+    listener.close()
+    path.unlink()
+    if cause == "capacity":
+        limit = Mock()
+        limit.acquire.return_value = False
+        monkeypatch.setattr(vault_wait, "_LIMIT", limit)
+        read = Mock()
+        vault_wait.start_wait(path.parent.parent, "mira", "session", args["request"],
+                              time.monotonic() + 60, read)
+        limit.acquire.assert_called_once_with(blocking=False)
+        read.assert_not_called()
+        assert not path.exists()
+    start = time.monotonic()
+    now = [start]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda delta: now.__setitem__(0, now[0] + delta))
+    monkeypatch.setattr(vault_request_tool, "time", clock)
+    assert wait(args, session_id="session") == '{"ok":false}'
+    assert now[0] - start == pytest.approx(3)
+    assert wait(args, session_id="session") == '{"ok":false}'
+    assert now[0] - start == pytest.approx(3)
+
+
+def test_connected_worker_can_receive_decision_after_setup_window(channel):
+    wait, args, listener, _ = channel
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(wait, args, session_id="session")
+        with listener.accept()[0] as peer:
+            peer.settimeout(2)
+            with peer.makefile("rb") as reader:
+                assert len(reader.read()) == 32
+            time.sleep(vault_request_tool._CONNECT_SECONDS + 0.2)
+            peer.sendall(b'{"ok":true,"decision":"approved","state":"succeeded"}')
+        assert json.loads(result.result(timeout=2)) == dict(ok=True, decision="approved", state="succeeded")
+
+
+def test_setup_never_extends_original_deadline(monkeypatch):
+    now = [10.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda delta: now.__setitem__(0, now[0] + delta))
+    monkeypatch.setattr(vault_request_tool, "time", clock)
+    monkeypatch.setattr(vault_request_tool, "_endpoint_ready", lambda path, deadline: False)
+    with pytest.raises(TimeoutError):
+        vault_request_tool._wait(Path("/tmp"), "a" * 64, 10.125, bytes(32), lambda: True)
+    assert now[0] == 10.125
+
+
 def test_wait_uses_request_deadline(staff, monkeypatch):
     ctx, _ = staff
     monkeypatch.setattr(vault_request_tool, "WAIT_SECONDS", 0.02)

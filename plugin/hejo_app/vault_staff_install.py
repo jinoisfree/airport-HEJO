@@ -37,12 +37,23 @@ _RECORD = ".vault-staff-v1"
 _LOCK_ONLY = "57f2a4401ded0d1afe9dabb17a9556e81a6c91dd0b500d0e0fa8cedaf4132e2f"
 _UNLOCK = "88753218562566ba946d3a75ac0be9a3935269deec68ffba0109cabca5d28b3c"
 _FIRST_WAIT = "f292c9f92d2cb25c063839fa57df548d0c69d6cca3d9ac285f8828ed4275e540"
+_GUIDED_WAIT = "9226b251b7ef40160219629bcd2ab29e1b9e7ede8f3c9239ec9b24cc941f6988"
+_WAIT_TOOLS = (_FIRST_WAIT, _GUIDED_WAIT)
 _PREVIOUS_TOOLS = {
     # 과거 전체 설치본은 배포 커밋을 유지한 채 잠금 해제 도구로 갱신된 경우도 있다.
-    b"4e367bff96e34466061926c7143d6234b8d24227\n": (_LOCK_ONLY, _UNLOCK, _FIRST_WAIT),
-    b"eaab7362098acd0e6674ea782113bf98bbd69e19\n": (_UNLOCK, _FIRST_WAIT),
-    b"c258db1a19ffb542bb158c658142b474c701fd25\n": (_FIRST_WAIT,),
-    b"5dc55bacb9f0dfe206921724f0befd6991788a0c\n": (_FIRST_WAIT,),
+    b"4e367bff96e34466061926c7143d6234b8d24227\n": (_LOCK_ONLY, _UNLOCK, *_WAIT_TOOLS),
+    b"eaab7362098acd0e6674ea782113bf98bbd69e19\n": (_UNLOCK, *_WAIT_TOOLS),
+    b"c258db1a19ffb542bb158c658142b474c701fd25\n": _WAIT_TOOLS,
+    b"5dc55bacb9f0dfe206921724f0befd6991788a0c\n": _WAIT_TOOLS,
+    b"bfc3ee79e2cc969f59169891b450a6f096cd00dd\n": (_GUIDED_WAIT,),
+    b"43acdab8f6384fbe8728fd711128232b9761fee2\n": (_GUIDED_WAIT,),
+    b"5f8e21d472ac422332f627d984f109df9cfd9b42\n": (_GUIDED_WAIT,),
+    b"8be533f670e1a78ba03dcda088194d9c19f16715\n": (_GUIDED_WAIT,),
+    b"dec8eaae8598ef9741bc94f207a1858d731a4b61\n": (_GUIDED_WAIT,),
+    b"869091004c4bd70645e670d4e4f715c7d71b2641\n": (_GUIDED_WAIT,),
+    b"c01b71ea776dc8c0e83df048f5033ed07c99cd74\n": (_GUIDED_WAIT,),
+    b"9d315f87828d413ab4d0fd921d0c04b80333181b\n": (_GUIDED_WAIT,),
+    b"24d1636613a983c66aa3d8f945dc144ab0232053\n": (_GUIDED_WAIT,),
 }
 
 
@@ -68,7 +79,7 @@ def _request_tool():
     return (_SOURCE / _TOOL_FILE).read_bytes()
 
 
-def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK, _FIRST_WAIT)):
+def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK, *_WAIT_TOOLS)):
     """이전 도구와 당시 선언이 함께 일치해야 두 파일을 일괄 교체할 수 있다."""
     _safe(path)
     content = path.read_bytes()
@@ -78,7 +89,7 @@ def _previous_tool(path, manifest, expected, *, allowed=(_LOCK_ONLY, _UNLOCK, _F
             raise StaffInstallError("도구 선언이 배포 원본과 다릅니다.")
         return None
     digest = hashlib.sha256(content).hexdigest()
-    original = expected if digest == _FIRST_WAIT else expected.replace(_WAIT_LINE, b"")
+    original = expected if digest in _WAIT_TOOLS else expected.replace(_WAIT_LINE, b"")
     if digest in allowed and actual == original:
         return _Previous(path, content, actual, expected)
     raise StaffInstallError("변경된 요청 도구는 교체하지 않습니다.")
