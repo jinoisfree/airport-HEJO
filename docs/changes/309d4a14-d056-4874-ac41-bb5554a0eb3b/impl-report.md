@@ -79,3 +79,51 @@ T09e는 [운영 관측](../576c55ba-2bae-42d8-baf5-1495149d770d/observations.md)
 - [Ego 브라우저 스킬](https://github.com/citrolabs/ego-lite) 설치본 안내에는 작업 공간별 탭 목록과 팝업, 사용자 제어권 전환이 있다. 조작 직전 대상과 소유권을 대조하는 방식에 참고한다. 공간만으로 저장된 로그인 상태나 쿠키가 분리된다고 가정하지 않는다.
 - [Playwright CLI 스킬](https://playwright.dev/agent-cli/skills)은 [기존 CDP 연결](https://playwright.dev/agent-cli/commands/attach)을 지원한다. [탭 목록 자동 출력](https://playwright.dev/agent-cli/commands/tabs) 때문에 개인 브라우저보다 격리된 회귀 시험에 우선 검토한다. [동작 전 대기](https://playwright.dev/python/docs/actionability)는 제출 후 처리 결과 확인과 별개다.
 - [agent-browser](https://github.com/vercel-labs/agent-browser)는 상호작용 가능한 요소를 짧은 목록으로 제시하며 CDP 연결이 가능하다. [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)는 개발 진단에 유용하지만 브라우저 자료가 클라이언트에 노출될 수 있다. 인증 전후에는 범용 도구의 화면·네트워크 수집을 피한다.
+
+# 79차 구현 인계 · 보안 입력 대상과 전송 결과 확인
+
+2026-12-20 · [설계 인계](handoff.md) · [수락 기준과 판정표](plan-79.md) · [계약](../../api-contract.md) · REQ-309D-08. 기준 `524974283c70cd56b940075952f2fe08085516d1`, 고위험, 병렬개발. 호스트의 79차 시작 지시 후 기준 커밋과 작업 파일을 대조했다. 사용자 승인을 받은 4·6·9.7·12·14절과 예시는 `f4a5196637e51d402436b1bdc727c17a0d1b4482`에서 분리했다.
+
+## 제품 변경과 책임
+
+- TURN, CDP, MAC은 하위 에이전트 세 개가 동시에 진행했다(각각 `gpt-6.3-astra`, medium). 통합 담당이 API·요청 저장소·로컬 중계와 통합 시험을 직접 변경하고 세 갈래의 전체 변경과 최종 검사 결과를 대조했다. 계획한 의미 변경이며 승인 범위 변경과 임시 우회는 없다.
+- TURN(AC11a·e). `adapter.py`와 `head/secure_input_relay.py`가 같은 실시간 구독의 직전 `browser_exec`와 현재 보안 도구를 대조한다. 공개 도구의 고정 코드와 성공한 출력 한 줄, 접수·세대·세션·호출·순서가 모두 맞아야 최상위 프레임과 문서 식별자를 한 번 인계한다. 조회 결과와 디버그 문맥은 활동 큐에서 뺀다. 헤드와 도구가 같은 안내문을 쓰며 입력 확인 이외의 결과는 새 지시까지 중지한다. 사이트 처리 완료는 비밀이 보이지 않는 별도 근거로만 보고한다.
+- CDP(AC11b). `head/browser_cdp.py`에서 첫 연결 탭을 쓰는 보안 입력 경로를 제거했다. 대상·최상위 문서·출처와 초점 요소의 프레임 경로를 거듭 대조한다. 전송 직전 권한과 선택 범위·길이 제한을 확인하고 브라우저의 격리된 실행 환경 안에서 입력 이벤트와 반영 결과를 비교한다. 숫자판은 누를 때마다 버튼의 위치·동일성과 실제 누름을 확인한다. 전송 후 일부만 반영되거나 확인을 잃으면 그 자리에서 멈춘다. 일반 미리보기의 탭 선택과 숫자 입력은 그대로다.
+- 통합(AC11c). `api.py`에서 참·거짓과 누른 횟수만으로 성공을 추정하던 경로를 없앴다. `head/secure_input.py`의 한 번 선점한 요청은 먼저 확정된 결과로 닫힌다. 제출 중 대기자 소실이나 유예 시간 초과는 결과 불명이다. `head/secure_input_ipc.py`는 기존 상태 번호를 유지하고 4번에 `unconfirmed`를 추가했다. 상태와 확인된 길이 외의 정보가 있거나 응답이 훼손되면 결과를 그대로 돌려주지 않는다.
+- MAC(AC11d). HejoCore와 HejoApp이 전송 전 거절·확인·결과 불명을 구분한다. 제출한 카드는 즉시 입력값과 함께 화면에서 지우고 만료 시각까지만 닫힌 요청 번호를 메모리에 둔다. 결과 불명 시 재전송 안내와 값을 잘라 보내던 처리를 제거했다. 307·308에 의한 POST 반복은 기존 금고 전송 경로로 막는다. 사이트 화면 자체에 값이 보일 가능성도 안내한다.
+
+## 수락과 격리 검증
+
+임시 HOME·HERMES_HOME과 시험 전용 Chromium을 사용했다. 운영 계정이나 실제 비밀은 사용하지 않았다. 단독 시험과 전체 시험의 건수는 합산하지 않는다.
+
+| 수락 시험 | 변경 전 | 변경 후 관측 |
+|---|---|---|
+| single, focus_moved | 통과 | 정상 입력 한 번, 초점 이동 시 전송 0회 |
+| too_long | 잘린 값을 성공 처리 | 제한을 먼저 확인해 전송 0회, `secure_input_rejected` |
+| blocked, lost_reply | 각각 성공·미입력으로 오판 | 실제 반영은 각각 0회·1회, 둘 다 `secure_input_unconfirmed`, 재전송 0회 |
+| same_origin | 다른 탭에 1회 입력 | 지정한 탭 1회, 다른 탭 0회 |
+| no_proof, wrong_document | 카드가 발급돼 제출 전에 취소 | 카드 발급·입력 0회 |
+
+- [수락 시험](../../../tests/acceptance/secure_input_79.py)은 구현 전에 고정한 내용과 일치한다. `plugin/.venv/bin/python -I -B tests/acceptance/secure_input_79.py`에서 기준은 종료 1(2/8), 변경 후 종료 0(8/8). 가짜 게이트웨이 이벤트와 실제 브라우저·별도 도구 프로세스·플러그인 API를 연결했다.
+- `test_secure_input_relay`, `test_gateway_reconnect`, `test_secure_input_dispatch`, `test_secure_input_guidance`는 인자·결과 변형, 순서·세대·재접속, 연속 호출과 안내 범위를 검사한다. `test_secure_input_frames`, `test_secure_input_outcomes`, `test_secure_input_browser`는 교차 출처 프레임, 잘못된 세션, 유니코드 길이, 입력 제한, 버튼 위치 변경과 부분 누름을 검사한다.
+- `test_secure_input`, `test_secure_input_ipc`, `test_secure_input_processes`, `test_contract_examples`는 중복 선점·대기 종료 경합, 응답 유실과 상태 번호, 합성 표식의 응답·이벤트·로그·저장 파일 비노출, API 예시를 확인한다. Swift의 `SecureInputTests`, `ContractExampleTests`, `SecureInputCardTests`는 응답 해석과 리디렉션, 연타, 늦은 목록·응답, 재진입·주제 변경을 검사한다. 과거의 탭 자동 선택·참거짓 반환·잘라 보내기를 전제한 대역과 기대값은 해당 시험에서 교체했다.
+- 고의로 조건을 바꾼 시험에서 결과 불명 후 재발급, 문서 재확인 누락, 유예 만료의 실패 오판, 중계 번호 교환, 앱 중복 방지 제거를 각각 검출했다(예상 종료 1). 원래 구현으로 관련 시험을 다시 실행했다.
+
+### 최종 변경본의 검사 결과
+
+구현·시험 커밋은 `4f94a99afe2f4745507b49eebc988de33f4256ef`이다. `hejo/vault-576c` 브랜치의 전용 작업 트리에서 커밋 직전 26개 파일의 내용을 검사본과 대조했다. 계약 예시와 시험은 79차 변경본으로 다시 실행했다.
+
+| 검사 | 결과 |
+|---|---|
+| 플러그인에서 `.venv/bin/python -B -m pytest -q -rs tests --tb=short` | 종료 0. 4,125건 통과. 설치된 Hermes 소스에 의존하는 기존 `test_stage10_format.py` 2건 제외. Starlette TestClient의 httpx 사용 중단 예고 1건 |
+| HejoCore, HejoApp에서 각각 `swift test --no-parallel` | 각각 종료 0. 337건, 1,818건 통과. 앱의 좁은 개발실 창 배치 관련 기존 알려진 문제 2건 포함 |
+| `python3 -I scripts/check-examples.py` | 종료 0. 계약 예시 380개 |
+| `bash scripts/check-private.sh --self-test`, `bash scripts/check-private.sh` | 각각 종료 0. 검사기 자체 시험과 파일 1,810개 검사 통과 |
+| 변경된 Python 파일 21개 구문 분석·컴파일, `git diff --check`, `git diff --cached --check` | 종료 0. 프로젝트가 별도로 지정한 정적 분석 명령 없음 |
+
+### 실제 환경과 독립 검증
+
+- 구현자 자체 점검은 격리 범위까지 마쳤다. 공개 이벤트와 앱 통신 대역은 수준 2, 실제 Chromium 및 독립 프로세스에서 관측한 입력·중계는 수준 3이다. 수준 4 운영 검증과 구현에 참여하지 않은 다른 모델의 독립 최종 검증이 남아 전체 판정은 부분 완료다. 외부 조건은 별도 운영 승인과 독립 검증 배정이다.
+- 설치된 Hermes의 실제 도구 출력과 현재 운영 브라우저 조합은 시험하지 않았다. 기본 세션의 정해진 코드, 단일 출력과 Chromium의 32자리 16진수 식별자 형식이 맞지 않으면 카드를 발급하지 않는다. 실제 화면에 값이 드러나면 다른 브라우저 도구가 읽을 수 있다. 후속 확인에서는 입력값과 민감 화면을 읽지 않는다. 로그인·주문·결제 성공 여부는 이 시험의 판정 대상에서 제외했다.
+- 검토 시 도구 호출과 카드의 일회성 연결, 전송 개시와 확인 사이의 단절, 다른 문서나 바뀐 버튼의 거부를 우선 확인한다. 이미 전송한 동작을 되돌릴 수 없으므로 확인을 잃으면 중지한다. 앱의 닫힌 요청 목록은 프로세스 메모리에만 남고 서버가 중복 선점을 거부한다.
+- 기존 의존성 경고와 개발실 화면 배치는 범위 밖이다. 설치·재시작·실계정 시험은 실행하지 않았다. 적용할 때는 앱과 플러그인을 함께 갱신한다. 오입력·노출·재전송 징후가 있으면 사용을 중지하고 사이트의 처리 결과를 먼저 확인한다. 복구 때 개인 자료는 보존한다.
