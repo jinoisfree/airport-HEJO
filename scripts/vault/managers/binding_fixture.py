@@ -177,6 +177,15 @@ class Connections:
             self._active[key] = (generation, row, choices[0])
             return dict(choices[0], generation=generation)
 
+    def is_current(self, choice):
+        with self._lock:
+            active = self._active.get((choice["profile"], choice["manager"]))
+            if not active or active[1] is None or active[0] is not choice.get("generation"):
+                return False
+            _, row, bound = active
+            return (choice == dict(bound, generation=active[0])
+                    and item_choices(choice["profile"], choice["origin"], [row]) == [bound])
+
     def choose(self, profile, origin, choice):
         if type(choice) is not dict or type(choice.get("manager")) is not str:
             return None
