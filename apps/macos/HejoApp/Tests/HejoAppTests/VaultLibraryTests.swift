@@ -66,6 +66,29 @@ struct VaultLibraryTests {
         #expect(filter.rows(items, profile: nil, favorites: [favorite]).isEmpty)
     }
 
+    @Test func longLoginLinkStoresOnlyOrigin() {
+        var draft = VaultDraft()
+        draft.label = "Example"
+        draft.origin = " https://example.com:8443/login?next=" + String(repeating: "a", count: 40_000) + "#section "
+        #expect(draft.loginHint == "아이디 유형을 선택하세요.")
+        draft.values["identifier_type"] = "email"
+        #expect(draft.loginHint == "아이디를 입력하세요.")
+        draft.values["identifier"] = "user@example.com"
+        #expect(draft.loginHint == "비밀번호를 입력하세요.")
+        draft.values["password"] = "sample"
+        #expect(draft.readyToAdd)
+        #expect(draft.loginHint == nil)
+        #expect(draft.newOrigin == "https://example.com:8443")
+        draft.origin = "example.com/로그인?next=home"
+        #expect(draft.newOrigin == "https://example.com")
+        for site in ["", "https://", "ftp://example.com", "https://user@example.com",
+                     "https://example.com:65536", "잘못된 주소", "https://example.com\\@other"] {
+            draft.origin = site
+            #expect(!draft.readyToAdd)
+            #expect(draft.newOrigin == nil)
+        }
+    }
+
     @Test func testBlankFieldsAndKindChange() {
         var draft = VaultDraft()
         draft.label = "   "

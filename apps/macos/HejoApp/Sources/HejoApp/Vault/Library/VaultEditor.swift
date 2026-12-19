@@ -43,18 +43,41 @@ struct VaultDraft {
     }
 
     var newLabel: String? { nonempty(label) }
-    var newOrigin: String? { nonempty(origin) }
+    var newOrigin: String? {
+        guard let text = nonempty(origin) else { return nil }
+        guard kind == .login else { return text }
+        // 로그인 링크의 경로와 추적·인증 매개변수는 공개 메타데이터에 보내지 않는다.
+        let site = String(text.prefix { $0 != "?" && $0 != "#" })
+        let address = site.contains("://") ? site : "https://" + site
+        guard !site.contains("\\"), !site.contains(where: \.isNewline),
+              var parts = URLComponents(string: address),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host, !host.isEmpty, !host.contains(where: \.isWhitespace),
+              parts.user == nil, parts.password == nil,
+              parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        if !site.contains("://") && !host.contains(".") && host != "localhost" { return nil }
+        parts.scheme = scheme
+        parts.path = ""
+        return parts.url?.absoluteString
+    }
+
+    var loginHint: String? {
+        guard kind == .login else { return nil }
+        if newLabel == nil { return "이름을 입력하세요." }
+        if newOrigin == nil {
+            return nonempty(origin) == nil ? "로그인할 사이트의 주소를 입력하세요." : "로그인할 사이트의 주소를 확인하세요."
+        }
+        if nonempty(values["identifier_type"] ?? "") == nil { return "아이디 유형을 선택하세요." }
+        if nonempty(values["identifier"] ?? "") == nil { return "아이디를 입력하세요." }
+        if nonempty(values["password"] ?? "") == nil { return "비밀번호를 입력하세요." }
+        return nil
+    }
 
     var readyToAdd: Bool {
         guard newLabel != nil else { return false }
         let required: [String]
         switch kind {
-        case .login:
-            guard let origin = newOrigin, let url = URL(string: origin),
-                  ["https", "http"].contains(url.scheme?.lowercased()),
-                  url.host != nil, url.user == nil, url.password == nil,
-                  url.query == nil, url.fragment == nil else { return false }
-            required = ["identifier_type", "identifier", "password"]
+        case .login: return loginHint == nil
         case .payment: required = ["card_number", "exp_month", "exp_year", "cvc"]
         case .address: required = ["address_line1", "city", "postal_code", "country"]
         }
@@ -75,10 +98,18 @@ struct VaultEditor: View {
     @Local private var draft = VaultDraft()
     @Local private var request: Task<Void, Never>? = nil
 
-    private var valid: Bool {
+    private var blockedReason: String? {
         guard model.profile == operation.profile,
-              model.agents.contains(where: { $0.profile == operation.profile }),
-              !model.loading.contains(operation.profile) else { return false }
+              model.agents.contains(where: { $0.profile == operation.profile }) else { return "직원을 다시 선택하세요." }
+        if model.loading.contains(operation.profile) { return "금고를 조회하고 있습니다." }
+        if operation.isNew { return draft.loginHint }
+        if draft.kind == .login, !draft.origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           draft.newOrigin == nil { return "로그인할 사이트의 주소를 확인하세요." }
+        return nil
+    }
+
+    private var valid: Bool {
+        guard blockedReason == nil else { return false }
         switch operation.action {
         case .add:
             return draft.readyToAdd
@@ -131,7 +162,10 @@ struct VaultEditor: View {
                 draft.kind = kind
             }
         }
-        .onChange(of: draft.kind) { draft.values.removeAll() }
+        .onChange(of: draft.kind) {
+            draft.values.removeAll()
+            draft.origin = ""
+        }
         .onDisappear {
             draft = VaultDraft()
             request?.cancel()
@@ -143,7 +177,13 @@ struct VaultEditor: View {
             Text("이름과 사이트는 목록에 표시됩니다. 비밀 정보는 아래 보호된 칸에만 입력하세요.")
                 .font(.callout).foregroundStyle(.secondary)
             TextField("이름", text: $draft.label)
-            TextField(draft.kind == .login ? "사이트 (https://example.com)" : "사이트 (선택)", text: $draft.origin)
+            TextField(draft.kind == .login ? "로그인 사이트 주소 또는 전체 링크" : "사이트 (선택)", text: $draft.origin)
+                .privacySensitive()
+            if draft.kind == .login, let site = draft.newOrigin {
+                Text("저장할 사이트  \(site)")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
             Divider()
             ForEach(Array(draft.fields), id: \.key) { field in
                 if field.key == "identifier_type" {
@@ -170,6 +210,10 @@ struct VaultEditor: View {
     private func buttons(_ title: String, role: ButtonRole? = nil) -> some View {
         HStack {
             if request != nil { ProgressView().controlSize(.small) }
+            else if let reason = blockedReason {
+                Text(reason).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer()
             Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
             Button(title, role: role, action: submit).buttonStyle(.borderedProminent).disabled(!valid)
