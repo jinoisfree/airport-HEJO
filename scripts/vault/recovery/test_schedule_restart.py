@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from schedule_fixture import DAY, Trial, run
+from schedule_fixture import DAY, Trial, prune, run
 from test_copy import AUTH_FAILED, read_items
 
 
@@ -129,3 +129,81 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(rejected.exception.code, AUTH_FAILED)
         self.assertEqual(self.policy(), (DAY, "running"))
         self.assertEqual(archive.read_bytes(), foreign.read_bytes())
+
+    def check_interrupted_publication(self, stage):
+        self.restart(DAY)
+        old, = self.trial.archives("atlas")
+        original = old.read_bytes()
+        now = 40 * DAY
+        target = old.parent / f"{now}.enc"
+        pending = target.with_suffix(".pending")
+        unrelated = old.parent / "other.pending"
+        unrelated.write_bytes(b"unrelated")
+        self.restart(now, stop=stage)
+        self.assertEqual(self.policy(), (now, "running"))
+        self.assertEqual(pending.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(prune(self.root, self.key, "atlas", now), 0)
+        self.assertEqual(old.read_bytes(), original)
+        if stage == "linked":
+            self.assertTrue(target.samefile(pending))
+            inode = target.stat().st_ino
+        else:
+            self.assertFalse(target.exists())
+        self.restart(now + 1, "reconciled" if stage == "linked" else "saved")
+        self.assertFalse(pending.exists())
+        self.assertEqual(unrelated.read_bytes(), b"unrelated")
+        if stage == "linked":
+            self.assertEqual(target.stat().st_ino, inode)
+        self.assertEqual(self.trial.archives("atlas"), [target])
+        self.assertEqual(read_items(target.read_bytes(), self.key, f"atlas:{now}".encode()), ["synthetic"])
+        self.restart(now + 2, "skip")
+
+    def test_killed_during_partial_write(self):
+        self.check_interrupted_publication("partial")
+
+    def test_killed_after_file_sync(self):
+        self.check_interrupted_publication("synced")
+
+    def test_killed_between_publication_and_cleanup(self):
+        self.check_interrupted_publication("linked")
+
+    def test_corrupt_linked_copy_cannot_retire_last_verified_archive(self):
+        self.restart(DAY)
+        old, = self.trial.archives("atlas")
+        original = old.read_bytes()
+        now = 40 * DAY
+        self.restart(now, stop="linked")
+        target = old.parent / f"{now}.enc"
+        target.write_bytes(b"damaged")
+        with self.assertRaises(SystemExit) as error:
+            run(self.root, self.key, "atlas", now + 1)
+        self.assertEqual(error.exception.code, AUTH_FAILED)
+        self.assertFalse(target.with_suffix(".pending").exists())
+        self.assertEqual(old.read_bytes(), original)
+        self.assertEqual(self.policy(), (now, "running"))
+
+    def test_staging_symlink_blocks_cleanup_and_preserves_destination(self):
+        self.restart(DAY)
+        old, = self.trial.archives("atlas")
+        original = old.read_bytes()
+        self.restart(2 * DAY, stop="claimed")
+        pending = old.parent / f"{2 * DAY}.pending"
+        pending.symlink_to(old)
+        with self.assertRaises(PermissionError):
+            run(self.root, self.key, "atlas", 2 * DAY + 1)
+        self.assertTrue(pending.is_symlink())
+        self.assertEqual(old.read_bytes(), original)
+
+    def test_disabled_schedule_cleans_only_its_interrupted_write(self):
+        self.restart(DAY, stop="partial")
+        directory = self.root / "vault_backups" / "atlas"
+        pending = directory / f"{DAY}.pending"
+        unrelated = directory / f"{2 * DAY}.pending"
+        unrelated.write_bytes(b"untouched")
+        self.assertTrue(pending.exists())
+        with closing(sqlite3.connect(self.root / "hejo.db", isolation_level=None)) as db:
+            db.execute("UPDATE vault_backup_policy SET enabled=0 WHERE profile='atlas'")
+        self.restart(DAY + 1, "skip")
+        self.assertFalse(pending.exists())
+        self.assertEqual(unrelated.read_bytes(), b"untouched")
+        self.assertEqual(self.trial.archives("atlas"), [])
