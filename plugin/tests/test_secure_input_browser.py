@@ -154,11 +154,13 @@ async def _exercise(conn, endpoint, port):
         while not await _evaluate(conn, main, "document.readyState === 'complete'"):
             await asyncio.sleep(0.05)
     assert await _evaluate(conn, nested, "location.origin") == child
+    frame = (await conn.call("Page.getFrameTree", {}, main))["frameTree"]["frame"]
+    binding = page_id, frame["loaderId"]
 
     for moved in (True, False):
         assert await _evaluate(conn, nested, "recipient.focus(), document.activeElement.id") == "recipient"
         assert await _evaluate(conn, main, "document.activeElement.tagName") == "IFRAME"
-        focus = await browser_cdp.focus_snapshot(endpoint, element=True)
+        focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
         assert focus is not None
         assert focus.target_id == page_id
         assert focus.top_origin == top
@@ -168,7 +170,113 @@ async def _exercise(conn, endpoint, port):
         entered = await browser_cdp.insert_text(focus, "synthetic")
         assert await _evaluate(conn, main, "counts") == {"top": 0}
         assert await _evaluate(conn, nested, "counts") == {"recipient": 0 if moved else 1, "other": 0}
-        assert entered is (not moved)
+        assert entered == ("stale" if moved else "entered")
+
+    assert await _evaluate(conn, nested, """
+        document.body.innerHTML = '<button id=key>7</button>';
+        window.clicks = 0;
+        key.onclick = () => clicks++;
+        window.painted = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => painted = true));
+        true
+    """)
+    # 별도 렌더러가 새 버튼을 그려 상위 화면에 합성한 뒤 숫자판이 열린 상태로 시험한다.
+    async with asyncio.timeout(5):
+        while not await _evaluate(conn, nested, "painted"):
+            await asyncio.sleep(0.01)
+    keypad = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert await browser_cdp.press_keypad(keypad, "7") == "entered"
+    assert await _evaluate(conn, nested, "clicks") == 1
+    assert await _evaluate(conn, main, """
+        window.cover = document.createElement('div');
+        cover.style.cssText = 'position:fixed;inset:0;z-index:10';
+        window.hits = 0;
+        cover.onclick = () => hits++;
+        document.body.appendChild(cover);
+        true
+    """)
+    assert await browser_cdp.press_keypad(keypad, "7") == "keypad_not_found"
+    assert await _evaluate(conn, main, "hits") == 0
+    assert await _evaluate(conn, nested, "clicks") == 1
+    await _exercise_text(conn, main, endpoint, binding)
+    await _exercise_keypad(conn, main, endpoint, binding)
+
+
+async def _exercise_text(conn, session, endpoint, binding):
+    for markup in ("<input type=password>", "<textarea></textarea>", "<div contenteditable></div>"):
+        assert await _evaluate(conn, session, f"""
+            document.body.innerHTML = '{markup}';
+            window.box = document.body.firstChild;
+            box.focus();
+            box === document.activeElement
+        """)
+        focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
+        assert focus is not None
+        assert await browser_cdp.insert_text(focus, "가😀") == "entered"
+        assert await _evaluate(conn, session, "(box.value ?? box.textContent).length === 3")
+    assert await _evaluate(conn, session, """
+        document.body.innerHTML = '<input maxlength=4>';
+        window.box = document.body.firstChild;
+        box.focus();
+        box.value = 'abcd';
+        box.setSelectionRange(1, 3);
+        window.changes = 0;
+        box.oninput = () => changes++;
+        true
+    """)
+    focus = await browser_cdp.focus_snapshot(endpoint, binding=binding)
+    assert await browser_cdp.insert_text(focus, "가😀") == "rejected"
+    assert await _evaluate(conn, session, "changes === 0")
+    assert await browser_cdp.insert_text(focus, "😀") == "entered"
+    assert await _evaluate(conn, session, "changes === 1 && box.value.length === 4")
+    for handler in ("box.oninput = () => box.value = 'xxx'",
+                    "box.oninput = () => box.value = box.value.slice(0,1)",
+                    "box.onbeforeinput = e => {e.preventDefault(); box.dispatchEvent(new InputEvent('input'))}"):
+        assert await _evaluate(conn, session, f"box.value = ''; {handler}; true")
+        assert await browser_cdp.insert_text(focus, "abc") == "unconfirmed"
+
+
+async def _exercise_keypad(conn, session, endpoint, binding):
+    focus = await browser_cdp.focus_snapshot(endpoint, binding=binding, element=False)
+    assert focus is not None
+    for handler, expected, count in [
+        ("", "entered", 3),
+        ("second.style.marginLeft = '20px'", "unconfirmed", 1),
+        ("second.outerHTML = second.outerHTML", "unconfirmed", 1),
+        ("second.remove()", "unconfirmed", 1),
+    ]:
+        assert await _evaluate(conn, session, f"""
+            document.body.innerHTML = '<button id=first>1</button><button id=second>2</button>';
+            window.clicks = 0;
+            first.onclick = () => {{ clicks++; {handler} }};
+            second.onclick = () => clicks++;
+            true
+        """)
+        assert await browser_cdp.press_keypad(focus, "121") == expected
+        assert await _evaluate(conn, session, "clicks") == count
+    assert await browser_cdp.press_keypad(focus, "12") == "keypad_not_found"
+    assert await _evaluate(conn, session, "clicks") == 1
+    assert await _evaluate(conn, session, "first.onclick = () => clicks++; true")
+    permission = iter([True, False])
+    assert await browser_cdp.press_keypad(focus, "11", live=lambda: next(permission)) == "unconfirmed"
+    assert await _evaluate(conn, session, "clicks") == 2
+    assert await _evaluate(conn, session, """
+        document.addEventListener('click', e => e.stopImmediatePropagation(), {capture:true, once:true});
+        true
+    """)
+    assert await browser_cdp.press_keypad(focus, "1") == "unconfirmed"
+    assert await _evaluate(conn, session, "clicks") == 2
+    # 탐색 한도를 넘은 뒤 같은 숫자가 숨어 있다면 첫 버튼도 누르지 않는다.
+    assert await _evaluate(conn, session, """
+        for (let i = 0; i < 256; i++) {
+            const host = document.body.appendChild(document.createElement("div"));
+            const root = host.attachShadow({mode:"open"});
+            if (i === 255) root.innerHTML = "<button>1</button>";
+        }
+        true
+    """)
+    assert await browser_cdp.press_keypad(focus, "1") == "keypad_not_found"
+    assert await _evaluate(conn, session, "clicks") == 2
 
 
 async def _run(proc, profile, port):

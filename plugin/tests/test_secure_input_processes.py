@@ -59,21 +59,29 @@ class _Pool:
                        execution_generation=1, admission_id="current"))
 
 
-@pytest.mark.parametrize("mode, outcome", [("text", "entered"), ("keypad", "cancelled"), ("text", "lost")])
+@pytest.mark.parametrize("mode, outcome", [
+    ("text", "entered"), ("keypad", "cancelled"), ("text", "lost"), ("text", "unconfirmed"),
+    ("keypad", "unconfirmed"), ("text", "rejected"),
+])
 @async_test
 async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog, mode, outcome):
     root = tmp_path / "hermes_root"
     root.mkdir(mode=0o700)
     monkeypatch.setenv("HERMES_HOME", str(root))
-    marker = "synthetic" + secrets.token_hex(8)
+    marker = "synthetic" + secrets.token_hex(8) if mode == "text" else f"{secrets.randbelow(10**12):012d}"
+    binding = (secrets.token_hex(16).upper(), secrets.token_hex(16).upper())
+    probe = dict(name="browser_exec", tool_id="work-tab", args={
+        "code": 'f = cdp("Page.getFrameTree")["frameTree"]["frame"]\nprint("HEJO_TAB", f["id"], f["loaderId"])',
+    })
+    proof = json.dumps(dict(success=True, exit_code=0, output=f"HEJO_TAB {binding[0]} {binding[1]}\n"))
     url = "http://127.0.0.1:9"
     focus = browser_cdp.Focus(url, "page", "ws://127.0.0.1:9/target", "https://example.com",
                               7 if mode == "text" else None)
     capture = AsyncMock(return_value=focus)
-    insert = AsyncMock(return_value=True)
+    insert = AsyncMock(return_value=outcome)
     monkeypatch.setattr(browser_cdp, "cdp_url_for", lambda _: url)
     monkeypatch.setattr(browser_cdp, "focus_snapshot", capture)
-    monkeypatch.setattr(browser_cdp, "insert_text", insert)
+    monkeypatch.setattr(browser_cdp, "insert_text" if mode == "text" else "press_keypad", insert)
     fake = FakeHermes.with_team()
     fake.secure_input_listener = None
     pool = _Pool()
@@ -88,7 +96,9 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
         async with env.stream() as stream:
             await send(env, topic, "시험", [HEAD])
             await wait_for(lambda: pool.session is not None)
-            pool.event(5, "tool.start", dict(tool, context="private-context"))
+            pool.event(5, "tool.start", dict(probe, context="private-probe"))
+            pool.event(6, "tool.complete", dict(probe, result=proof, is_error=False))
+            pool.event(7, "tool.start", dict(tool, context="private-context"))
             ctx = multiprocessing.get_context("spawn")
             rx, tx = ctx.Pipe(duplex=False)
             child = ctx.Process(target=_gateway, args=(tmp_path, pool.session, args, tx))
@@ -100,34 +110,45 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                 [card] = (await env.ok(await env.get(listing)))["items"]
                 assert card["origin"] == focus.origin and card["mode"] == mode
                 assert capture.await_args.kwargs["element"] is (mode == "text")
+                assert capture.await_args.kwargs["binding"] == binding
                 assert (await env.ok(await env.get("/topics/other/secure-inputs")))["items"] == []
                 path = "/secure-inputs/" + card["id"]
-                if outcome == "entered":
-                    result = await env.ok(await env.post(path, {"value": marker}))
-                    insert.assert_awaited_once_with(focus, marker)
+                if outcome in ("entered", "unconfirmed", "rejected"):
+                    response = await env.post(path, {"value": marker})
+                    result = response.json()
+                    if outcome == "entered":
+                        assert response.status_code == 200 and result == {"state": "entered"}
+                    else:
+                        assert response.status_code == 409
+                        assert result["error"]["code"] == "secure_input_" + outcome
+                    assert (await env.post(path, {"value": marker})).status_code == 404
+                    insert.assert_awaited_once()
+                    assert insert.await_args.args == (focus, marker)
                 elif outcome == "cancelled":
                     result = await env.ok(await env.post(path + "/cancel", {}))
+                    insert.assert_not_called()
                 else:
                     pool.state.set_generation(2)
-                    assert (await env.post(path, {"value": marker})).status_code == 404
-                    result = {"state": "failed"}
-                if outcome != "entered":
+                    response = await env.post(path, {"value": marker})
+                    assert response.status_code == 404
+                    result = response.json()
                     insert.assert_not_called()
                 await wait_for(rx.poll, timeout=6)
                 pid, raw = rx.recv()
                 assert pid != os.getpid()
                 reply = json.loads(raw)
-                expected = {"status": result["state"]}
+                # 세대 변경으로 권한을 잃으면 중계는 결과를 보내지 않는다. 도구는 전송 여부를 단정할 수 없다.
+                expected = {"status": {"lost": "unconfirmed", "rejected": "failed"}.get(outcome, outcome)}
                 if outcome == "entered":
                     expected["length"] = len(marker)
                 assert reply == expected
                 assert (await env.ok(await env.get(listing)))["items"] == []
-                pool.event(6, "tool.complete", dict(tool, result=reply, is_error=False))
-                pool.event(7, "message.complete", {"status": "complete", "text": "완료"})
+                pool.event(8, "tool.complete", dict(tool, result=raw, is_error=False))
+                pool.event(9, "message.complete", {"status": "complete", "text": "완료"})
                 await env.idle()
                 await stream.read_until(lambda s: "message.created" in s and ": keepalive" in s)
-                assert marker not in repr((card, result, reply, stream.text, caplog.text))
-                assert "private-context" not in stream.text
+                for private in (marker, *binding, "private-probe", "private-context"):
+                    assert private not in repr((card, result, reply, stream.text, caplog.text))
             finally:
                 rx.close()
                 await asyncio.to_thread(child.join, 2)
@@ -135,5 +156,8 @@ async def test_registered_tool_without_web_runtime(tmp_path, monkeypatch, caplog
                     child.terminate()
                     await asyncio.to_thread(child.join, 3)
             assert child.exitcode == 0
-    assert all(marker.encode() not in file.read_bytes() for file in root.rglob("*") if file.is_file())
+    for file in root.rglob("*"):
+        if file.is_file():
+            data = file.read_bytes()
+            assert all(private.encode() not in data for private in (marker, *binding))
     assert not any(file.is_socket() for file in root.rglob("*"))

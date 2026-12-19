@@ -106,7 +106,7 @@ class Head:
                 parts.append(
                     "웹 브라우저가 필요하면 Hermes 브라우저 도구를 사용하세요. 현재 탭은 HEJO 채팅에 표시됩니다. "
                     "저장된 로그인·카드는 browser_vault로만 입력하고, 카드 입력은 사용자가 헤드 대화창에서 허용해야 진행됩니다. "
-                    f"보안 입력 카드는 {secure_input_tool.TOOLSET}으로 요청하세요. {secure_input_tool.INPUT_GUIDANCE}"
+                    f"{secure_input_tool.INPUT_GUIDANCE}"
                 )
         if brief:
             rendered = self.connector.delivery_brief(brief)

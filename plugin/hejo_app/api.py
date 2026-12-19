@@ -382,7 +382,7 @@ async def list_secure_inputs(request: Request) -> Response:
 @router.post("/secure-inputs/{secure_input_id}", include_in_schema=False)
 async def submit_secure_input(request: Request) -> Response:
     from .head import browser_cdp
-    from .head.secure_input import ENTERED, FAILED
+    from .head.secure_input import ENTERED, FAILED, UNCONFIRMED
 
     if request.query_params:
         raise errors.invalid_request("보안 입력은 쿼리를 받지 않습니다.", "query")
@@ -403,23 +403,34 @@ async def submit_secure_input(request: Request) -> Response:
     claimed = store.claim(request_id)
     if claimed is None:
         raise _secure_not_found()
-    focus, state, length = claimed.focus, FAILED, None
+    # 선점 이후에는 전송 전 거절을 확인한 경우에만 미입력이라고 알린다.
+    # 태스크가 취소돼 HTTP 응답을 보낼 수 없어도 도구 대기는 반드시 닫는다.
+    state, length = UNCONFIRMED, None
+    refusal = None
     try:
-        if claimed.mode == "keypad":
-            pressed = await browser_cdp.press_keypad(focus, value)
-            if pressed == browser_cdp.KEYPAD_NOT_FOUND:
-                raise errors.ApiError(409, "keypad_not_found", "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요.", {})
-            ok = pressed is not None
-        else:
-            ok = await browser_cdp.insert_text(focus, value)
-        if not ok:
-            raise errors.ApiError(409, "secure_input_stale",
-                                  "페이지가 바뀌어 입력하지 않았습니다. 헤드가 다시 요청하면 입력하세요.", {})
-        state, length = ENTERED, len(value)
+        send = browser_cdp.press_keypad if claimed.mode == "keypad" else browser_cdp.insert_text
+        try:
+            outcome = await send(claimed.focus, value, live=lambda: store.can_send(claimed))
+        except Exception:  # 브라우저 예외에는 입력값이 들어 있을 수 있어 원문을 밖으로 내보내지 않는다.
+            outcome = UNCONFIRMED
+        if outcome == ENTERED:
+            state, length = ENTERED, len(value)
+        elif outcome == browser_cdp.STALE:
+            refusal = ("secure_input_stale", "입력 대상이 바뀌어 보내지 않았습니다.")
+        elif outcome == browser_cdp.REJECTED:
+            refusal = ("secure_input_rejected", "입력칸의 제한 때문에 보내지 않았습니다.")
+        elif outcome == browser_cdp.SECURE_KEYPAD_NOT_FOUND and claimed.mode == "keypad":
+            refusal = ("keypad_not_found", "숫자 버튼을 확인할 수 없어 누르지 않았습니다.")
+        if refusal:
+            state = FAILED
     finally:
         value = None  # 값은 이 요청 안에서 한 번만 쓰고 버린다
-        store.finish(claimed, state, length)
-    return _ok({"state": "entered"})
+        result = store.finish(claimed, state, length)
+    if result == ENTERED:
+        return _ok({"state": ENTERED})
+    if result == FAILED and refusal:
+        raise errors.ApiError(409, *refusal, {})
+    raise errors.ApiError(409, "secure_input_unconfirmed", "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요.", {})
 
 
 @router.post("/secure-inputs/{secure_input_id}/cancel", include_in_schema=False)

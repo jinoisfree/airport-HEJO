@@ -17,6 +17,7 @@ from hejo_app.head import secure_input_ipc as ipc
 _CALL = ("sample-profile", "sample-session", {"mode": "text", "label": "sample-label"})
 _FAILED = '{"status":"failed"}'
 _DONE = '{"status":"entered","length":64}'
+_UNKNOWN = '{"status":"unconfirmed"}'
 
 
 def _client(root, ready, output):
@@ -90,11 +91,31 @@ def _exchange(root, perform, caller=_CALL, event=_CALL):
         return reply
 
 
+@pytest.mark.parametrize("raw, wire", [
+    (_FAILED, (0, 0)), ('{"status":"cancelled"}', (1, 0)), ('{"status":"expired"}', (2, 0)),
+    (_DONE, (3, 64)), (_UNKNOWN, (4, 0)),
+])
+def test_result_preserves_existing_wire_numbers_and_length(hermes_home, monkeypatch, raw, wire):
+    sent = []
+    original = socket.socket.sendall
+
+    def record(channel, data, *args):
+        if len(data) == 34:
+            sent.append(data[:2])
+        return original(channel, data, *args)
+
+    monkeypatch.setattr(socket.socket, "sendall", record)
+    assert _exchange(hermes_home, lambda _: raw) == raw
+    assert sent == [bytes(wire)]
+
+
 @pytest.mark.parametrize("raw", [
     '{"status":"entered","length":true}', '{"status":"entered","length":0}',
     '{"status":"entered","length":13}', '{"status":"cancelled","length":2}',
     '{"status":"cancelled","status":"entered","length":2}', '{"status":"entered"}',
     '{"status":"entered","length":2,"value":"sample-private"}', '{"status":"unknown"}',
+    '{"status":"unconfirmed","length":0}', '{"status":"unconfirmed","value":"sample-private"}',
+    '[]', '{}', '{"status":"unconfirmed","status":"unconfirmed"}',
 ])
 def test_invalid_response_is_never_sent(raw, hermes_home, monkeypatch, caplog):
     sent = []
@@ -106,7 +127,7 @@ def test_invalid_response_is_never_sent(raw, hermes_home, monkeypatch, caplog):
 
     monkeypatch.setattr(socket.socket, "sendall", record)
     call = (*_CALL[:2], dict(_CALL[2], mode="keypad"))
-    assert _exchange(hermes_home, lambda _: raw, call, call) == _FAILED
+    assert _exchange(hermes_home, lambda _: raw, call, call) == _UNKNOWN
     assert [len(part) for part in sent] == [32, 64, 32]
     assert b"sample-" not in b"".join(sent) and "sample-" not in caplog.text
     assert all("sample-" not in path.name and path.is_dir() for path in hermes_home.rglob("*"))
@@ -164,7 +185,7 @@ def test_invalidate_wait(fault, hermes_home, monkeypatch):
             checked.append(connected())
         return _DONE
 
-    assert _exchange(hermes_home, perform) == _FAILED
+    assert _exchange(hermes_home, perform) == _UNKNOWN
     assert checked == [True, False]
     if fault == "replacement":
         assert next((hermes_home / "hejo_app" / "si").iterdir()).is_file()
@@ -235,5 +256,29 @@ def test_replay_or_corrupt_channel(part, hermes_home, monkeypatch):
         return original(channel, data, *args)
 
     monkeypatch.setattr(socket.socket, "sendall", corrupt)
-    assert _exchange(hermes_home, perform) == _FAILED
+    # 최종 대조값을 보낸 쪽은 중계가 요청을 실행했는지 단정할 수 없다.
+    assert _exchange(hermes_home, perform) == _UNKNOWN
     assert called == ([True] if part in ("tool", "extra") else [True, True])
+
+
+@pytest.mark.parametrize("break_at, expected", [(1, _FAILED), (2, _FAILED), (3, _UNKNOWN), (4, _UNKNOWN)])
+def test_disconnection_before_or_after_authorization_is_never_retried(hermes_home, monkeypatch, break_at, expected):
+    calls = []
+    writes = []
+    original = socket.socket.sendall
+
+    def drop(channel, data, *args):
+        writes.append(len(data))
+        if len(writes) == break_at:
+            raise ConnectionResetError()
+        return original(channel, data, *args)
+
+    def perform(connected):
+        calls.append(connected())
+        return _DONE
+
+    monkeypatch.setattr(socket.socket, "sendall", drop)
+    assert _exchange(hermes_home, perform) == expected
+    assert writes == [32, 64, 32, 34][:break_at]
+    assert calls == ([True] if break_at == 4 else [])
+    assert not list((hermes_home / "hejo_app" / "si").iterdir())

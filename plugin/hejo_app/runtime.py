@@ -455,7 +455,7 @@ class _SecureInputListener:
         self.stopped.set()
         self.workers.shutdown(wait=True, cancel_futures=True)
 
-    def __call__(self, profile, session, delivery_id, args, live):
+    def __call__(self, profile, session, delivery_id, args, binding, live):
         from .head import secure_input_ipc, secure_input_tool
 
         rt = self.runtime
@@ -476,7 +476,7 @@ class _SecureInputListener:
 
         def perform(connected):
             return secure_input_tool.handle(rt.service, profile, session, args, delivery_id=delivery_id,
-                                            live=connected)
+                                            binding=binding, live=connected)
 
         def serve():
             try:

@@ -34,13 +34,18 @@ async def test_secure_guidance_on_first_and_later_head_answers_only(hermes_home)
             assert "입력 칸을 눌러 커서를 둔 뒤 mode=text" in text and "화면 숫자판이 보이면 mode=keypad" in text
             assert "label에는 값 없이" in text and "다시 읽지 마세요" in text
             assert "entered일 때만 다음 단계로 진행" in text
-            assert "failed·expired·cancelled이면 중지하고 자동으로 재요청하지 마세요" in text
+            assert 'f = cdp("Page.getFrameTree")["frameTree"]["frame"]\nprint("HEJO_TAB", f["id"], f["loaderId"])' in text
+            assert "browser_exec" in text and "성공 직후 다른 도구 없이" in text
+            assert "자동으로 재요청하지 마세요" in text and "unconfirmed" in text and "다시 보내지 마세요" in text
+            assert "로그인 상태나 해당 주문 접수·완료 표시를 별도로 확인" in text
+            assert "로그인·주문·결제를 반복하지 마세요" in text and "결제 승인을 대신하지 않습니다" in text
             assert "사용자가 새로 지시한 경우에만" in text and "한 번 더 요청" not in text
         assert report["text"].startswith(HEAD_RELAY_MARKER)
         staff, = turns(env, "atlas")
         for turn in (staff, report):
             assert "hejo_secure_input" not in (turn["context_block"] or "")
             assert "mode=keypad" not in (turn["context_block"] or "")
+            assert "HEJO_TAB" not in (turn["context_block"] or "")
 
 
 def transitions(env, tool="hejo_secure_input"):
@@ -121,6 +126,7 @@ async def test_unregistered_then_failed_secure_switch_keeps_assignment(hermes_ho
         assert attempts == [("mira", True), ("atlas", False)]
         assert "hejo_secure_input" in env.fake.profile_toolsets["atlas"]
         result = secure_input_tool.handle(env.runtime.service, "atlas", session, {"mode": "text", "label": "인증"},
+                                          binding=("A" * 32, "B" * 32),
                                           delivery_id=env.fake.calls_of("run_turn")[-1]["delivery_id"], live=lambda: True,
                                           cdp_url_for=lambda _: pytest.fail("옛 헤드의 브라우저 조회"))
         assert result == '{"status":"failed"}'

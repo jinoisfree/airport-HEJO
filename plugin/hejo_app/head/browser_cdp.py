@@ -1,7 +1,7 @@
 """프로필의 Hermes 브라우저 설정(`browser.cdp_url`)이 가리키는 CDP 주소에서 현재 페이지 화면만 메모리로 읽고, 미리보기에서 사용자가 누른 자리를 그 페이지에 누른다.
 
 특정 브라우저 제품에 묶이지 않는다(CDP를 여는 브라우저면 된다). 루프백 주소만 쓰고, 화면·좌표·숫자는 DB·디스크·로그에 남기지 않는다.
-대상 페이지는 다른 클라이언트(AI 브라우저 도구)가 붙어 조작 중인 http(s) 페이지를 먼저 고르고, 없으면 `/json/list`의 첫 http(s) 페이지다.
+미리보기는 다른 클라이언트가 붙은 http(s) 페이지를 우선한다. 보안 입력은 지정된 최상위 프레임·문서만 쓴다.
 """
 
 from __future__ import annotations
@@ -13,10 +13,14 @@ import json
 import logging
 import math
 import os
+import secrets
 import ssl
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from .secure_input import ENTERED, UNCONFIRMED
 
 log = logging.getLogger(__name__)
 
@@ -189,9 +193,10 @@ _quiet.propagate = False
 class _Conn:
     """요청·응답을 짝짓고, 호출자가 지정한 중단 알림은 내용 기록 없이 거절한다."""
 
-    def __init__(self, ws, *, refuse_events: frozenset[str] = frozenset()):
+    def __init__(self, ws, *, refuse_events: frozenset[str] = frozenset(), secure_input: bool = False):
         self._ws = ws
         self._refuse_events = refuse_events
+        self.secure_input = secure_input
         self._next = 0
         self.attached: list[dict] = []
 
@@ -207,14 +212,27 @@ class _Conn:
             if not isinstance(reply, dict):
                 continue
             if reply.get("id") == call_id:
+                if self.secure_input and (type(reply["id"]) is not int or reply.get("sessionId") != session):
+                    raise _Refused("wrong response session")
                 result = reply.get("result")
                 if "error" in reply or not isinstance(result, dict):
                     raise _Refused("cdp error")
                 return result
             if self._refuse_events and reply.get("method") in self._refuse_events:
                 raise _Refused("cdp event")
-            if reply.get("method") == "Target.attachedToTarget" and len(self.attached) < _MAX_EVENTS:
-                self.attached.append(reply)
+            if reply.get("method") == "Target.attachedToTarget":
+                if self.secure_input:
+                    info = reply["params"]["targetInfo"]
+                    if info["type"] != "iframe":
+                        continue
+                    if (method != "Target.setAutoAttach" or reply.get("sessionId") != session
+                            or len(self.attached) >= _MAX_EVENTS):
+                        raise _Refused("changed frame sessions")
+                if len(self.attached) < _MAX_EVENTS:
+                    self.attached.append(reply)
+            elif self.secure_input and reply.get("method") == "Target.detachedFromTarget":
+                if any(event["params"]["sessionId"] == reply["params"]["sessionId"] for event in self.attached):
+                    raise _Refused("detached frame")
 
 
 async def _attached_pages(host: str, port: int, secure: bool) -> frozenset[str]:
@@ -366,7 +384,7 @@ async def click(cdp_url: str, target_id: str, ws_url: str, x: float, y: float, *
 
 
 # 숫자 키패드 찾기. 숫자 값은 식에 넣지 않고, 프레임마다 숫자별 가운데 좌표 표만 받아 서버가 고른다.
-_KEYPAD_JS = r"""(() => {
+_KEYPAD_SCAN = r"""(identify => {
   const vw = window.innerWidth, vh = window.innerHeight;
   const pressable = (el, style) => {
     const tag = el.tagName;
@@ -380,6 +398,7 @@ _KEYPAD_JS = r"""(() => {
   for (let i = 0; i < roots.length && i < 256; i++) {
     for (const el of roots[i].querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(el.shadowRoot);
+      if (el.tagName === 'INPUT' && !pressable(el)) continue;
       const raw = el.tagName === 'INPUT' ? (el.value || '') : (el.textContent || '');
       if (!/^\s*[0-9]\s*$/.test(raw)) continue;
       const text = label(el).trim();
@@ -397,29 +416,43 @@ _KEYPAD_JS = r"""(() => {
       hits.add(el);
     }
   }
+  if (identify && roots.length > 256) return null;
   const out = {};
   for (const [el, text, cx, cy] of found) {
     let up = el.parentElement, inner = false;
     while (up) { if (hits.has(up)) { inner = true; break; } up = up.parentElement; }
-    if (!inner) (out[text] = out[text] || []).push([cx, cy]);
+    if (!inner) (out[text] = out[text] || []).push(identify ? [cx, cy, identify(el, text, cx, cy)] : [cx, cy]);
   }
   return out;
-})()"""
+})"""
+_KEYPAD_JS = _KEYPAD_SCAN + "()"
+# 버튼이 같은 자리에 새로 생기거나 문서가 바뀌어도 다른 표지가 붙는다. 노드를 붙잡아 두지 않는다.
+_SECURE_KEYPAD_JS = _KEYPAD_SCAN + r"""((el, text, cx, cy) => {
+  const ids = globalThis.hejoButtons ??= new WeakMap();
+  const old = ids.get(el);
+  if (!old || old.text !== text || old.cx !== cx || old.cy !== cy) {
+    ids.set(el, {id: crypto.getRandomValues(new Uint32Array(4)).join('-'), text, cx, cy});
+  }
+  return ids.get(el).id;
+})"""
 
 
-def _frame_ids(tree: object) -> list[str]:
+def _frame_ids(tree: object, *, strict: bool = False) -> list[str]:
     ids: list[str] = []
     stack = [tree]
     while stack and len(ids) < _MAX_FRAMES:
         node = stack.pop()
-        if not isinstance(node, dict):
-            continue
-        frame = node.get("frame")
-        if isinstance(frame, dict) and isinstance(frame.get("id"), str):
-            ids.append(frame["id"])
-        children = node.get("childFrames")
+        frame = node.get("frame") if isinstance(node, dict) else None
+        fid = frame.get("id") if isinstance(frame, dict) else None
+        children = node.get("childFrames", []) if isinstance(node, dict) else None
+        if strict and (not isinstance(fid, str) or not fid or fid in ids or not isinstance(children, list)):
+            raise _Refused("invalid frame tree")
+        if isinstance(fid, str):
+            ids.append(fid)
         if isinstance(children, list):
             stack.extend(reversed(children))
+    if strict and (stack or not ids):
+        raise _Refused("incomplete frame tree")
     return ids
 
 
@@ -461,7 +494,12 @@ class _FrameSessions:
                 if (not isinstance(info, dict) or info.get("type") != "iframe" or not isinstance(child, str)
                         or not isinstance(info.get("targetId"), str) or child in self._sessions
                         or len(self._sessions) >= _MAX_FRAMES):
+                    if self._conn.secure_input:
+                        raise _Refused("incomplete frame sessions")
                     continue
+                if self._conn.secure_input and (not child or not info["targetId"] or
+                        any(root == info["targetId"] for _, root in self._sessions.values())):
+                    raise _Refused("ambiguous frame sessions")
                 parent = event.get("sessionId") if isinstance(event.get("sessionId"), str) else None
                 self._sessions[child] = (parent, info["targetId"])
                 pending.append(child)
@@ -475,12 +513,23 @@ class _FrameSessions:
         return children[0]
 
 
+@dataclass(frozen=True)
+class _Button:
+    frame: str
+    session: str | None
+    context: int
+    marker: str
+    x: float
+    y: float
+
+
 class _Keypad(_FrameSessions):
     """대상 페이지(교차 출처 하위 프레임 포함)의 숫자 버튼 좌표를 찾는다."""
 
     def __init__(self, conn: _Conn):
         super().__init__(conn)
         self._worlds: dict[tuple[str | None, str], int] = {}
+        self.buttons: dict[str, _Button] | None = {} if conn.secure_input else None
 
     async def _origin(self, session: str | None) -> tuple[float, float] | None:
         """그 세션 최상위 프레임의 왼쪽 위(대상 페이지 보이는 영역 기준). 중간에 보이지 않는 iframe이 있으면 None."""
@@ -506,7 +555,8 @@ class _Keypad(_FrameSessions):
             if isinstance(context, bool) or not isinstance(context, int):
                 raise _Refused("world")
             self._worlds[key] = context
-        result = await self._conn.call("Runtime.evaluate", {"expression": _KEYPAD_JS, "contextId": self._worlds[key],
+        script = _KEYPAD_JS if self.buttons is None else _SECURE_KEYPAD_JS
+        result = await self._conn.call("Runtime.evaluate", {"expression": script, "contextId": self._worlds[key],
                                                             "returnByValue": True, "silent": True}, session)
         value = result.get("result")
         if "exceptionDetails" in result or not isinstance(value, dict) or not isinstance(value.get("value"), dict):
@@ -516,6 +566,8 @@ class _Keypad(_FrameSessions):
     async def scan(self) -> dict[str, list[tuple[float, float]]]:
         """숫자 → 최상위 보이는 영역 기준 가운데 좌표 목록."""
         found: dict[str, list[tuple[float, float]]] = {}
+        if self.buttons is not None:
+            self.buttons.clear()
         oopif_frames = {root for _parent, root in self._sessions.values()}
         frames = 0
         for session in [None, *self._sessions]:
@@ -523,7 +575,7 @@ class _Keypad(_FrameSessions):
             if base is None:
                 continue
             tree = (await self._conn.call("Page.getFrameTree", None, session)).get("frameTree")
-            ids = _frame_ids(tree)
+            ids = _frame_ids(tree, strict=self.buttons is not None)
             for index, frame_id in enumerate(ids):
                 if index and frame_id in oopif_frames:
                     continue  # 다른 프로세스 프레임은 자기 세션에서 읽는다(두 번 세지 않는다)
@@ -538,9 +590,16 @@ class _Keypad(_FrameSessions):
                     if digit not in _DIGITS or not isinstance(points, list):
                         raise _Refused("keypad shape")
                     for point in points:
-                        if not isinstance(point, list) or len(point) != 2 or not _point(*point):
+                        count = 2 if self.buttons is None else 3
+                        if not isinstance(point, list) or len(point) != count or not _point(*point[:2]):
                             raise _Refused("keypad shape")
-                        found.setdefault(digit, []).append((left + point[0], top + point[1]))
+                        x, y = left + point[0], top + point[1]
+                        found.setdefault(digit, []).append((x, y))
+                        if self.buttons is not None:
+                            if not isinstance(point[2], str) or not point[2]:
+                                raise _Refused("button identity")
+                            self.buttons[digit] = _Button(frame_id, session, self._worlds[session, frame_id],
+                                                          point[2], x, y)
         return found
 
 
@@ -589,7 +648,11 @@ async def press_digits(cdp_url: str, target_id: str, ws_url: str, digits: str, w
                           "브라우저 숫자 버튼을 누르지 못했습니다", None)
 
 
-# -- 보안 입력(75차) ---------------------------------------------------------------------------------------------
+# -- 보안 입력 -----------------------------------------------------------------------------------------------------
+STALE = "stale"
+REJECTED = "rejected"
+SECURE_KEYPAD_NOT_FOUND = "keypad_not_found"
+
 # 문서마다 격리 세계에서 초점이 있는 한 요소만 얻는다. iframe 경계는 CDP에서 따라간다.
 _ACTIVE_JS = r"""
   const active = () => {
@@ -603,16 +666,95 @@ _ACTIVE_JS = r"""
   };
 """
 _FOCUS_JS = "(() => {" + _ACTIVE_JS + " return active(); })()"
-_USABLE_FN = "function () {" + _ACTIVE_JS + r"""
-  if (!this.isConnected || this.ownerDocument !== document || active() !== this) return false;
-  if (this.tagName === 'INPUT' || this.tagName === 'TEXTAREA') {
+_USABLE_JS = _ACTIVE_JS + r"""
+  const usable = () => {
+    if (!this.isConnected || this.ownerDocument !== document || active() !== this) return false;
+    if (this.tagName !== 'INPUT' && this.tagName !== 'TEXTAREA') return this.isContentEditable === true;
     const types = ['text', 'tel', 'number', 'email', 'password', 'search', 'url'];
     return !this.matches(':disabled') && !this.readOnly && (this.tagName === 'TEXTAREA' || types.includes(this.type));
+  };
+"""
+_USABLE_FN = "function () {" + _USABLE_JS + "return usable(); }"
+
+# 브라우저 내부에서만 실제 이벤트와 변경 결과를 대조한다. 연결 유실 때도 감시를 해제한다.
+_WATCH_JS = r"""
+  const controller = new AbortController();
+  const options = {capture: true, signal: controller.signal};
+  const timer = setTimeout(() => this[key](false), 5000);
+  this[key] = check => {
+    controller.abort();
+    clearTimeout(timer);
+    delete this[key];
+    return check && confirmed();
+  };
+"""
+_WATCH_TEXT_FN = "function (key, units) {" + _USABLE_JS + r"""
+  if (!usable()) return null;
+  const rich = this.isContentEditable && !this.matches('input,textarea');
+  const read = () => rich ? this.textContent : this.value;
+  const original = read();
+  let start = this.selectionStart, end = this.selectionEnd;
+  if (rich) {
+    const selection = window.getSelection();
+    if (selection.rangeCount !== 1) return null;
+    const range = selection.getRangeAt(0);
+    if (!this.contains(range.commonAncestorContainer)) return null;
+    const prefix = document.createRange();
+    prefix.selectNodeContents(this);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    start = prefix.toString().length;
+    end = start + range.toString().length;
   }
-  return this.isContentEditable === true;
+  const known = Number.isInteger(start) && Number.isInteger(end);
+  if (!rich && this.maxLength >= 0 &&
+      (known ? original.length - (end - start) + units : units) > this.maxLength) return false;
+  let before = 0, after = 0, data, valid = false;
+  const matches = e => e.isTrusted && e.composedPath()[0] === this &&
+                       e.inputType === 'insertText' && typeof e.data === 'string' && e.data.length === units;
+  const confirmed = () => {
+    if (before !== 1 || after !== 1 || !valid || !usable()) return false;
+    const current = read();
+    if (known) return current === original.slice(0, start) + data + original.slice(end);
+    // number·email은 선택 범위를 공개하지 않는다. 한 번의 삽입·선택 교체로 설명되는지 확인한다.
+    const removed = original.length + units - current.length;
+    if (removed < 0 || removed > original.length || current === original) return false;
+    for (let i = current.indexOf(data); i >= 0; i = current.indexOf(data, i+1)) {
+      if (current.slice(0, i) === original.slice(0, i) &&
+          current.slice(i + units) === original.slice(i + removed)) return true;
+    }
+    return false;
+  };
+""" + _WATCH_JS + r"""
+  this.addEventListener('beforeinput', e => {
+    before++;
+    if (matches(e) && read() === original) data = e.data;
+  }, options);
+  this.addEventListener('input', e => {
+    after++;
+    valid = matches(e) && e.data === data;
+  }, options);
+  return true;
 }"""
 
-_ORIGIN_JS = "location.origin"
+_WATCH_CLICK_FN = r"""function (key, marker) {
+  let button = this;
+  const ids = globalThis.hejoButtons;
+  while (button && ids.get(button)?.id !== marker) button = button.parentElement;
+  if (!button || !button.isConnected || button.matches(':disabled')) return false;
+  const {text, cx, cy} = ids.get(button);
+  const r = button.getBoundingClientRect();
+  const label = button.tagName === 'INPUT' ? button.value : button.innerText;
+  if (label.trim() !== text || r.left + r.width/2 !== cx || r.top + r.height/2 !== cy) return false;
+  let clicks = 0;
+  const confirmed = () => clicks === 1;
+""" + _WATCH_JS + r"""
+  button.addEventListener('click', e => {
+    if (e.isTrusted && e.button === 0 && e.composedPath().includes(button)) clicks++;
+  }, options);
+  return true;
+}"""
+_FINISH_FN = "function (key, check) { return typeof this[key] === 'function' && this[key](check); }"
+
 _MAX_ORIGIN = 2048
 
 
@@ -651,38 +793,90 @@ def _http_origin(value: object) -> str | None:
     return value
 
 
-async def _page_origin(conn: _Conn) -> str | None:
-    result = await conn.call("Runtime.evaluate", {"expression": _ORIGIN_JS, "returnByValue": True, "silent": True})
-    value = result.get("result")
-    if "exceptionDetails" in result or not isinstance(value, dict):
-        return None
-    return _http_origin(value.get("value"))
+async def _bound_url(cdp_url: str, frame_id: str) -> str:
+    endpoint = _endpoint(cdp_url)
+    if not endpoint or not isinstance(frame_id, str) or not frame_id:
+        raise _Refused("invalid binding")
+    targets = await _get_json(*endpoint, "/json/list")
+    if not isinstance(targets, list):
+        raise _Refused("invalid targets")
+    matches = [t for t in targets if isinstance(t, dict) and t.get("id") == frame_id]
+    if len(matches) != 1 or not _http_page(matches[0]):
+        raise _Refused("missing or ambiguous page")
+    ws_url = matches[0].get("webSocketDebuggerUrl")
+    if not _ws_ok(ws_url, *endpoint):
+        raise _Refused("invalid debugger")
+    return ws_url
 
 
-async def _focus_path(conn: _Conn, sessions: _FrameSessions) -> tuple[tuple[_Document, ...], int, str | None]:
+async def _bound_tree(conn: _Conn, binding: tuple[str, str]) -> dict:
+    # 대상 ID와 프레임 ID가 대응하는 브라우저만 허용한다. 목록과 다른 소켓도 거절한다.
+    target = (await conn.call("Target.getTargetInfo")).get("targetInfo", {})
+    if target.get("type") != "page" or target.get("targetId") != binding[0]:
+        raise _Refused("wrong target")
+    tree = (await conn.call("Page.getFrameTree"))["frameTree"]
+    frame = tree["frame"]
+    if frame.get("parentId") or (frame.get("id"), frame.get("loaderId")) != binding:
+        raise _Refused("wrong document")
+    return tree
+
+
+async def _document(conn: _Conn, session: str | None, tree: dict) -> tuple[_Document, int]:
+    frame = tree["frame"]
+    fid, loader = frame.get("id"), frame.get("loaderId")
+    if not isinstance(fid, str) or not fid or not isinstance(loader, str) or not loader:
+        raise _Refused("invalid frame")
+    world = await conn.call("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hejo_secure_input"}, session)
+    context = world.get("executionContextId")
+    if type(context) is not int or context <= 0:
+        raise _Refused("missing context")
+    # sandbox로 불투명해진 문서는 location.origin이 URL 출처여도 self.origin이 null이다.
+    result = await conn.call("Runtime.evaluate", {"expression": "self.origin", "contextId": context,
+                                                 "returnByValue": True, "silent": True}, session)
+    origin = _http_origin(result.get("result", {}).get("value"))
+    if "exceptionDetails" in result or not origin or origin != frame.get("securityOrigin"):
+        raise _Refused("invalid document origin")
+    return _Document(fid, loader, origin), context
+
+
+@dataclass(frozen=True)
+class _Element:
+    session: str | None
+    obj: str
+
+    async def call(self, conn: _Conn, function: str, *args):
+        result = await conn.call("Runtime.callFunctionOn", {
+            "objectId": self.obj, "functionDeclaration": function, "returnByValue": True,
+            "silent": True, "arguments": [{"value": v} for v in args],
+        }, self.session)
+        if "exceptionDetails" in result:
+            raise _Refused("element script")
+        return result["result"]["value"]
+
+
+async def _subtree(conn: _Conn, sessions: _FrameSessions, tree: dict, session: str | None,
+                   expected: str) -> tuple[dict, str | None]:
+    child = sessions.child(session, expected)
+    if child is not None:
+        return (await conn.call("Page.getFrameTree", None, child))["frameTree"], child
+    matches = [t for t in tree.get("childFrames", []) if t.get("frame", {}).get("id") == expected]
+    if len(matches) != 1:
+        raise _Refused("ambiguous child frame")
+    return matches[0], session
+
+
+async def _focus_path(conn: _Conn, sessions: _FrameSessions, binding: tuple[str, str]
+                      ) -> tuple[tuple[_Document, ...], int, _Element]:
     """최상위 문서부터 활성 iframe만 따라가며 문서 경로, 입력 노드와 해당 연결의 전송 세션을 구한다."""
     path: list[_Document] = []
     session = expected = None
-    tree = (await conn.call("Page.getFrameTree")).get("frameTree")
+    tree = await _bound_tree(conn, binding)
     while len(path) < _MAX_FRAMES:
-        frame = tree.get("frame") if isinstance(tree, dict) else None
-        if not isinstance(frame, dict):
-            raise _Refused("missing frame")
-        fid, loader = frame.get("id"), frame.get("loaderId")
-        if (not isinstance(fid, str) or not fid or not isinstance(loader, str) or not loader
-                or (expected is not None and fid != expected) or any(doc.frame_id == fid for doc in path)):
-            raise _Refused("invalid frame")
-        world = await conn.call("Page.createIsolatedWorld", {"frameId": fid, "worldName": "hejo_secure_input"}, session)
-        context = world.get("executionContextId")
-        if type(context) is not int or context <= 0:
-            raise _Refused("missing context")
-        # sandbox로 불투명해진 문서는 location.origin이 URL 출처여도 self.origin이 null이다.
-        result = await conn.call("Runtime.evaluate", {"expression": "self.origin", "contextId": context,
-                                                       "returnByValue": True, "silent": True}, session)
-        origin = _http_origin(result.get("result", {}).get("value"))
-        if "exceptionDetails" in result or not origin or origin != frame.get("securityOrigin"):
-            raise _Refused("invalid document origin")
-        path.append(_Document(fid, loader, origin))
+        doc, context = await _document(conn, session, tree)
+        if ((expected is not None and doc.frame_id != expected)
+                or any(ancestor.frame_id == doc.frame_id for ancestor in path)):
+            raise _Refused("unexpected frame")
+        path.append(doc)
         result = await conn.call("Runtime.evaluate", {"expression": _FOCUS_JS, "contextId": context,
                                                        "returnByValue": False, "silent": True}, session)
         value = result.get("result", {})
@@ -694,96 +888,197 @@ async def _focus_path(conn: _Conn, sessions: _FrameSessions) -> tuple[tuple[_Doc
         if type(backend) is not int or backend <= 0:
             raise _Refused("missing node")
         if node.get("nodeName") not in ("IFRAME", "FRAME"):
-            check = await conn.call("Runtime.callFunctionOn", {"objectId": obj, "functionDeclaration": _USABLE_FN,
-                                                                "returnByValue": True, "silent": True}, session)
-            if "exceptionDetails" in check or check.get("result", {}).get("value") is not True:
+            element = _Element(session, obj)
+            if await element.call(conn, _USABLE_FN) is not True:
                 raise _Refused("not focused or editable")
-            return tuple(path), backend, session
+            return tuple(path), backend, element
 
         expected = node.get("frameId")
         if not isinstance(expected, str) or not expected:
             raise _Refused("missing child frame")
-        child = sessions.child(session, expected)
-        if child is not None:
-            session = child
-            tree = (await conn.call("Page.getFrameTree", None, session)).get("frameTree")
-        else:
-            matches = [t for t in tree.get("childFrames", []) if t.get("frame", {}).get("id") == expected]
-            if len(matches) != 1:
-                raise _Refused("ambiguous child frame")
-            tree = matches[0]
+        tree, session = await _subtree(conn, sessions, tree, session, expected)
     raise _Refused("frame depth")
 
 
-async def _focus_snapshot(cdp_url: str, element: bool) -> Focus | None:
-    chosen = await _choose(cdp_url)
-    if chosen is None or not chosen[1]:
-        return None
-    target_id, ws_url = chosen[1], chosen[2]
+async def _focus_snapshot(cdp_url: str, binding: tuple[str, str], element: bool) -> Focus:
+    target_id, _loader = binding
+    ws_url = await _bound_url(cdp_url, target_id)
     async with _connect(ws_url, _quiet) as ws:
-        conn = _Conn(ws)
-        if not element:
-            origin = await _page_origin(conn)
-            return Focus(cdp_url, target_id, ws_url, origin, top_origin=origin) if origin else None
-        sessions = _FrameSessions(conn)
-        await sessions.attach()
-        path, node, _ = await _focus_path(conn, sessions)
+        conn = _Conn(ws, secure_input=True)
+        if element:
+            sessions = _FrameSessions(conn)
+            await sessions.attach()
+            path, node, _ = await _focus_path(conn, sessions, binding)
+        else:
+            top, _ = await _document(conn, None, await _bound_tree(conn, binding))
+            path, node = (top,), None
         return Focus(cdp_url, target_id, ws_url, path[-1].origin, node, path[0].origin, path)
 
 
-async def focus_snapshot(cdp_url: str, *, element: bool = True, timeout: float = 4.0) -> Focus | None:
-    """선택한 탭의 초점 글자 입력 요소와 수신 출처를 기억한다. 숫자판은 최상위 출처만 확인한다."""
-    return await _guarded(_focus_snapshot(cdp_url, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
+async def focus_snapshot(cdp_url: str, *, binding: tuple[str, str], element: bool = True,
+                         timeout: float = 4.0) -> Focus | None:
+    """확인된 작업 문서의 수신 출처와 초점 요소를 기억한다. 숫자판은 최상위 문서만 기억한다."""
+    return await _guarded(_focus_snapshot(cdp_url, binding, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
 
 
-async def _insert_text(focus: Focus, value: str) -> bool:
-    if (not focus.documents or focus.node is None or focus.top_origin != focus.documents[0].origin
-            or focus.origin != focus.documents[-1].origin
-            or not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url)):
-        return False
-    async with _connect(focus.ws_url, _quiet) as ws:
-        conn = _Conn(ws)
-        sessions = _FrameSessions(conn)
-        await sessions.attach()
-        before = await _focus_path(conn, sessions)
-        path, node, session = before
-        if path != focus.documents or node != focus.node:
-            return False
-        await conn.call("DOM.focus", {"backendNodeId": node}, session)
-        if await _focus_path(conn, sessions) != before:
-            return False
-        await conn.call("Input.insertText", {"text": value}, session)
-    return True
+@dataclass
+class _Attempt:
+    live: Callable[[], bool] | None
+    sent: bool = False
+
+    async def deliver(self, conn: _Conn, element: _Element, *, text: str | None = None,
+                      button: _Button | None = None) -> str:
+        key = secrets.token_hex(16)
+        finished = False
+        try:
+            if button is None:
+                units = len(text.encode("utf-16-le")) // 2
+                ready = await element.call(conn, _WATCH_TEXT_FN, key, units)
+                if ready is False:
+                    return REJECTED
+            else:
+                ready = await element.call(conn, _WATCH_CLICK_FN, key, button.marker)
+                if ready is False:
+                    return SECURE_KEYPAD_NOT_FOUND
+            if ready is not True or (self.live is not None and not self.live()):
+                return STALE
+            # 송신 시작부터 응답·이벤트·문서를 모두 확인하기 전까지는 미입력으로 단정하지 않는다.
+            self.sent = True
+            if button is None:
+                await conn.call("Input.insertText", {"text": text}, element.session)
+            else:
+                await _press(conn, button.x, button.y)
+            confirmed = await element.call(conn, _FINISH_FN, key, True)
+            finished = True
+            return ENTERED if confirmed is True else UNCONFIRMED
+        finally:
+            if not finished:
+                # 끊긴 연결에서 이 정리도 실패하면 격리 세계의 타이머가 감시를 해제한다.
+                async with asyncio.timeout(0.25):
+                    await element.call(conn, _FINISH_FN, key, False)
 
 
-async def insert_text(focus: Focus, value: str, *, timeout: float = 4.0) -> bool:
-    """재초점 전후 문서·출처·초점 요소가 일치할 때만 해당 세션으로 한 번 전송한다.
-    응답 유실도 False이므로 미입력으로 단정하거나 다시 보내지 않는다.
-    값은 로그·예외 문구에 싣지 않고, 값을 보내는 연결은 프레임 기록을 남기지 않는다."""
-    if not isinstance(value, str) or not value:
-        return False
-    return await _guarded(_insert_text(focus, value), timeout, "보안 입력을 넣지 못했습니다", False)
+async def _check_top(conn: _Conn, top: _Document) -> dict:
+    tree = await _bound_tree(conn, (top.frame_id, top.loader_id))
+    if tree["frame"].get("securityOrigin") != top.origin:
+        raise _Refused("changed origin")
+    return tree
 
 
-async def _press_keypad(focus: Focus, digits: str) -> int | None:
-    if not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url):
-        return None
-    async with _connect(focus.ws_url) as ws:
-        conn = _Conn(ws)
-        if await _page_origin(conn) != focus.origin:
-            return None
-        size = _viewport(await conn.call("Page.getLayoutMetrics"))
+async def _insert_text(conn: _Conn, focus: Focus, value: str, attempt: _Attempt) -> str:
+    sessions = _FrameSessions(conn)
+    await sessions.attach()
+    top = focus.documents[0]
+    binding = (top.frame_id, top.loader_id)
+    path, node, element = await _focus_path(conn, sessions, binding)
+    if path != focus.documents or node != focus.node:
+        return STALE
+    await conn.call("DOM.focus", {"backendNodeId": node}, element.session)
+    path, node, current = await _focus_path(conn, sessions, binding)
+    if path != focus.documents or node != focus.node or current.session != element.session:
+        return STALE
+    result = await attempt.deliver(conn, current, text=value)
+    if result == ENTERED:
+        # 입력 후 DOM 속성을 다시 가져오지 않는다. 같은 문서의 객체에 설치한 감시에서만 확인한다.
+        tree = await _check_top(conn, top)
+        session = None
+        for doc in path[1:]:
+            tree, session = await _subtree(conn, sessions, tree, session, doc.frame_id)
+            frame = tree["frame"]
+            if (frame["id"], frame["loaderId"], frame["securityOrigin"]) != (doc.frame_id, doc.loader_id, doc.origin):
+                return UNCONFIRMED
+    return result
+
+
+async def _hit_button(conn: _Conn, keypad: _Keypad, button: _Button) -> _Element:
+    # 프로세스 경계에서는 상위 세션이 iframe까지만 판별한다. 부모 화면에서 덮인 프레임도 거절한다.
+    async def hit_in(session):
+        base = await keypad._origin(session)
+        if base is None:
+            raise _Refused("hidden frame")
+        return await conn.call("DOM.getNodeForLocation",
+                               {"x": int(button.x - base[0]), "y": int(button.y - base[1])}, session)
+
+    session = button.session
+    while session is not None:
+        parent, frame = keypad._sessions[session]
+        owner = await conn.call("DOM.getFrameOwner", {"frameId": frame}, parent)
+        if (await hit_in(parent))["backendNodeId"] != owner["backendNodeId"]:
+            raise _Refused("covered frame")
+        session = parent
+    hit = await hit_in(button.session)
+    if hit.get("frameId") != button.frame:
+        raise _Refused("wrong hit frame")
+    resolved = await conn.call("DOM.resolveNode", {"backendNodeId": hit["backendNodeId"],
+                                                  "executionContextId": button.context}, button.session)
+    return _Element(button.session, resolved["object"]["objectId"])
+
+
+async def _press_keypad(conn: _Conn, focus: Focus, digits: str, attempt: _Attempt) -> str:
+    top, = focus.documents
+    keypad = _Keypad(conn)
+    await keypad.attach()
+    await _check_top(conn, top)
+    size = _viewport(await conn.call("Page.getLayoutMetrics"))
     if size is None:
-        return None
-    return await _press_digits(focus.cdp_url, focus.target_id, focus.ws_url, digits, size[0], size[1])
+        return STALE
+    initial = None
+    for digit in digits:
+        try:
+            found = await keypad.scan()
+            if any(_only(found, needed, *size) is None for needed in set(digits)):
+                return SECURE_KEYPAD_NOT_FOUND
+            if initial is None:
+                initial = keypad.buttons.copy()
+            elif initial != keypad.buttons:
+                return SECURE_KEYPAD_NOT_FOUND
+            button = initial[digit]
+            element = await _hit_button(conn, keypad, button)
+        except _Refused:
+            return SECURE_KEYPAD_NOT_FOUND
+        await _check_top(conn, top)
+        result = await attempt.deliver(conn, element, button=button)
+        if result != ENTERED:
+            return result
+        await _check_top(conn, top)
+    return ENTERED
 
 
-async def press_keypad(focus: Focus, digits: str, *, timeout: float = 8.0) -> int | None:
-    """같은 대상·같은 출처일 때만 숫자 키패드 입력(`press_digits`와 같은 방식)으로 누른다. 누른 수, 숫자 버튼을 찾지 못하면
-    아무것도 누르지 않고 `KEYPAD_NOT_FOUND`(0), 대상·출처가 바뀌었거나 실패하면 None."""
+async def _submit(focus: Focus, value: str, operation, live: Callable[[], bool] | None, timeout: float) -> str:
+    attempt = _Attempt(live)
+    try:
+        async with asyncio.timeout(timeout):
+            if (not focus.documents or focus.target_id != focus.documents[0].frame_id
+                    or focus.top_origin != focus.documents[0].origin or focus.origin != focus.documents[-1].origin
+                    or await _bound_url(focus.cdp_url, focus.target_id) != focus.ws_url):
+                return STALE
+            async with _connect(focus.ws_url, _quiet) as ws:
+                result = await operation(_Conn(ws, secure_input=True), focus, value, attempt)
+    except Exception:  # 전송 여부만 사용한다. 주소·응답·예외 문구는 남기지 않는다.
+        return UNCONFIRMED if attempt.sent else STALE
+    if attempt.sent and result != ENTERED:
+        return UNCONFIRMED
+    return result
+
+
+async def insert_text(focus: Focus, value: str, *, live: Callable[[], bool] | None = None,
+                      timeout: float = 4.0) -> str:
+    """같은 편집 요소에 한 번만 전송하고 실제 반영을 확인한다."""
+    if not isinstance(value, str) or not value:
+        return REJECTED
+    if focus.node is None:
+        return STALE
+    return await _submit(focus, value, _insert_text, live, timeout)
+
+
+async def press_keypad(focus: Focus, digits: str, *, live: Callable[[], bool] | None = None,
+                       timeout: float = 8.0) -> str:
+    """보안 입력에서는 각 버튼의 동일성과 실제 누름까지 확인한다. 일부만 눌렀다면 결과 불명이다."""
     if not isinstance(digits, str) or not digits or not set(digits) <= _DIGITS:
-        return None
-    return await _guarded(_press_keypad(focus, digits), timeout, "보안 입력 숫자 버튼을 누르지 못했습니다", None)
+        return REJECTED
+    if focus.node is not None:
+        return STALE
+    return await _submit(focus, digits, _press_keypad, live, timeout)
 
 
 # -- 프로필 -----------------------------------------------------------------------------------------------------

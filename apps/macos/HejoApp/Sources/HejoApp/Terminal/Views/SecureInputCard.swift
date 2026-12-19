@@ -2,7 +2,24 @@
 import HejoCore
 import SwiftUI
 
-/// 헤드 주제의 보안 입력 요청(75차) 상태. 입력값은 메모리에만 두고 보내기 직전에 지운다.
+/// 주제를 다시 열어도 만료 전에는 이미 제출하거나 취소한 카드가 살아나지 않게 한다.
+@MainActor
+final class ClosedSecureInputs {
+    static let shared = ClosedSecureInputs()
+    private var expirations: [String: Date] = [:]
+
+    func close(_ item: SecureInputRequest) {
+        expirations[item.id] = item.expiresAt
+    }
+
+    func contains(_ item: SecureInputRequest) -> Bool { expirations[item.id] != nil }
+
+    func prune(now: Date) {
+        expirations = expirations.filter { $0.value > now }
+    }
+}
+
+/// 헤드 주제의 보안 입력 요청 상태. 입력값은 메모리에만 두고 보내기 직전에 지운다.
 /// 안내 문구에는 입력값을 담지 않는다.
 @MainActor @Observable
 final class SecureInputBoard {
@@ -10,24 +27,31 @@ final class SecureInputBoard {
     private(set) var items: [SecureInputRequest] = []
     /// 마지막 결과 안내. 카드가 사라진 뒤에도 남고, 새 요청이 오거나 주제를 떠나면 지운다.
     private(set) var notice: String?
-    /// 보내기·취소 요청 중인 카드 id.
+    /// 취소 요청 중인 카드 id. 제출한 카드는 즉시 사라진다.
     private(set) var busy: Set<String> = []
     /// 카드마다 입력 중인 값(SecureField). 보낼 때·카드가 사라질 때·주제를 떠날 때 지운다.
     private(set) var values: [String: String] = [:]
-    @ObservationIgnored private var generation = 0
+    private let closed: ClosedSecureInputs
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var noticeGeneration = 0
+
+    init(closed: ClosedSecureInputs = ClosedSecureInputs()) {
+        self.closed = closed
+    }
 
     nonisolated static let pollInterval: Duration = .milliseconds(1500)
-    nonisolated static let keypadMaxLength = 12
-    nonisolated static let textMaxLength = 64
-    static let privacyNote = "입력한 값은 AI와 대화 기록에 남지 않습니다"
-    static let staleNotice = "페이지가 바뀌어 입력하지 않았습니다. 헤드가 다시 요청하면 입력하세요."
-    static let keypadNotFoundNotice = "숫자 버튼을 찾지 못했습니다. 브라우저 미리보기에서 직접 눌러 입력하세요."
-    static let failedNotice = "보내지 못했습니다. 잠시 뒤 다시 시도하세요."
+    static let privacyNote = "HEJO는 입력값을 AI에 전달하거나 대화에 저장하지 않습니다. 사이트 화면에는 값이 보일 수 있습니다."
+    static let staleNotice = "입력 대상이 바뀌어 보내지 않았습니다."
+    static let keypadNotFoundNotice = "숫자 버튼을 확인할 수 없어 누르지 않았습니다."
+    static let rejectedNotice = "입력칸의 제한 때문에 보내지 않았습니다."
+    static let unconfirmedNotice = "입력됐는지 확인할 수 없습니다. 다시 보내지 마세요."
+    static let cancelFailedNotice = "요청이 취소됐는지 확인할 수 없습니다."
     nonisolated static let expiredText = "만료됨"
 
-    /// 주제를 떠나거나 화면이 사라질 때 모든 상태와 입력값을 지운다. 늦게 온 응답은 반영하지 않는다.
+    /// 주제를 떠나거나 화면이 사라질 때 표시 상태와 입력값을 지운다.
     func reset() {
-        generation += 1
+        refreshGeneration += 1
+        noticeGeneration += 1
         items = []
         values = [:]
         busy = []
@@ -36,75 +60,80 @@ final class SecureInputBoard {
 
     func value(for id: String) -> String { values[id] ?? "" }
 
-    /// 입력 칸 값 갱신. 방식에 맞게 걸러 낸다(keypad는 숫자 12자, text는 제어 문자 없는 64자).
+    /// 값의 일부만 보내지 않도록 원문 그대로 검사한다. 사라진 칸의 늦은 변경은 무시한다.
     func setValue(_ text: String, for item: SecureInputRequest) {
-        let clean = Self.sanitized(text, mode: item.mode)
-        values[item.id] = clean.isEmpty ? nil : clean
+        guard items.contains(item), !busy.contains(item.id), !closed.contains(item) else { return }
+        values[item.id] = text.isEmpty ? nil : text
     }
 
     /// 목록을 새로 읽는다. 통신 실패면 보이던 카드를 두되 만료된 것은 뺀다.
     func refresh(now: Date = .now, _ fetch: () async throws -> [SecureInputRequest]) async {
         guard !Task.isCancelled else { return }
-        let started = generation
+        refreshGeneration += 1
+        let started = refreshGeneration
         let result = try? await fetch()
-        guard started == generation, !Task.isCancelled else { return }
+        guard started == refreshGeneration, !Task.isCancelled else { return }
+        closed.prune(now: now)
         let known = Set(items.map(\.id))
-        let next = (result ?? items).filter { !Self.isExpired($0, now: now) }
+        let next = (result ?? items).filter { !Self.isExpired($0, now: now) && !closed.contains($0) }
         // 새 요청이 오면 지난 결과 안내는 지운다.
-        if next.contains(where: { !known.contains($0.id) }) { notice = nil }
+        if next.contains(where: { !known.contains($0.id) }) {
+            noticeGeneration += 1
+            notice = nil
+        }
         apply(next)
     }
 
     /// 카드의 값을 보낸다. 입력값은 보내기 전에 지운다(성공·실패 모두 남지 않는다).
     func submit(_ item: SecureInputRequest, now: Date = .now,
                 _ send: (_ id: String, _ mode: SecureInputMode, _ value: String) async throws -> Void) async {
-        let value = Self.sanitized(values[item.id] ?? "", mode: item.mode)
-        values[item.id] = nil
-        guard !busy.contains(item.id), items.contains(where: { $0.id == item.id }) else { return }
-        guard !Self.isExpired(item, now: now) else {
+        guard !busy.contains(item.id), items.contains(item) else { return }
+        guard !Self.isExpired(item, now: now), !closed.contains(item) else {
             remove(item.id)
             return
         }
-        guard SecureInputRequest.isValidValue(value, mode: item.mode) else { return }
-        let started = generation
-        busy.insert(item.id)
+        guard let value = values[item.id], SecureInputRequest.isValidValue(value, mode: item.mode) else { return }
+        closed.close(item)
+        remove(item.id)
+        noticeGeneration += 1
+        let started = noticeGeneration
         notice = nil
-        defer { if started == generation { busy.remove(item.id) } }
         do {
             try await send(item.id, item.mode, value)
-            guard started == generation else { return }
-            remove(item.id)
+            guard started == noticeGeneration else { return }
+            notice = item.mode == .keypad
+                ? "숫자 버튼 누름을 확인했습니다. 사이트 처리 결과는 별도로 확인합니다."
+                : "입력을 확인했습니다. 사이트 처리 결과는 별도로 확인합니다."
         } catch {
-            guard started == generation else { return }
+            guard started == noticeGeneration else { return }
             switch (error as? HejoError)?.secureInputFailure {
-            case .notFound: remove(item.id)
             case .stale: notice = Self.staleNotice
+            case .rejected: notice = Self.rejectedNotice
             case .keypadNotFound: notice = Self.keypadNotFoundNotice
-            case nil: notice = Self.failedNotice
+            case .unconfirmed, .notFound, nil: notice = Self.unconfirmedNotice
             }
         }
     }
 
     /// 카드를 취소한다. 없는 요청(404)이면 카드만 지운다.
     func cancel(_ item: SecureInputRequest, _ send: (_ id: String) async throws -> Void) async {
+        guard items.contains(item), !busy.contains(item.id), !closed.contains(item) else { return }
         values[item.id] = nil
-        guard !busy.contains(item.id) else { return }
-        let started = generation
+        noticeGeneration += 1
+        let started = noticeGeneration
         busy.insert(item.id)
         notice = nil
-        defer { if started == generation { busy.remove(item.id) } }
+        defer { busy.remove(item.id) }
         do {
             try await send(item.id)
-            guard started == generation else { return }
-            remove(item.id)
         } catch {
-            guard started == generation else { return }
-            if (error as? HejoError)?.secureInputFailure == .notFound {
-                remove(item.id)
-            } else {
-                notice = Self.failedNotice
+            if (error as? HejoError)?.secureInputFailure != .notFound {
+                if started == noticeGeneration { notice = Self.cancelFailedNotice }
+                return
             }
         }
+        closed.close(item)
+        remove(item.id)
     }
 
     private func remove(_ id: String) {
@@ -116,23 +145,10 @@ final class SecureInputBoard {
         items = next
         let ids = Set(next.map(\.id))
         values = values.filter { ids.contains($0.key) }
-        busy = busy.intersection(ids)
     }
 
     nonisolated static func isExpired(_ item: SecureInputRequest, now: Date) -> Bool {
         now >= item.expiresAt
-    }
-
-    /// 방식에 맞게 입력을 걸러 낸다. keypad는 숫자(0~9)만 12자, text는 제어 문자를 빼고 64자.
-    nonisolated static func sanitized(_ text: String, mode: SecureInputMode) -> String {
-        switch mode {
-        case .keypad:
-            return String(String.UnicodeScalarView(
-                text.unicodeScalars.filter { ("0"..."9").contains($0) }.prefix(keypadMaxLength)))
-        case .text:
-            return String(String.UnicodeScalarView(
-                text.unicodeScalars.filter { $0.properties.generalCategory != .control }.prefix(textMaxLength)))
-        }
     }
 
     /// 남은 시간 문구("남은 시간 4:59"). 지났으면 "만료됨".
@@ -149,7 +165,7 @@ struct SecureInputCards: View {
     let client: PluginClient
     let topicID: String
     @Environment(\.palette) private var palette
-    @Local private var board = SecureInputBoard()
+    @Local private var board = SecureInputBoard(closed: .shared)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -204,6 +220,8 @@ struct SecureInputCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let expired = SecureInputBoard.isExpired(item, now: context.date)
             let busy = board.busy.contains(item.id)
+            let value = board.value(for: item.id)
+            let valid = SecureInputRequest.isValidValue(value, mode: item.mode)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.fill").foregroundStyle(palette.accent)
@@ -229,13 +247,17 @@ struct SecureInputCard: View {
                         .onSubmit(submit)
                         .accessibilityIdentifier("chat.secureInput.field")
                     Button("입력", action: submit)
-                        .disabled(expired || busy || !SecureInputRequest.isValidValue(board.value(for: item.id), mode: item.mode))
+                        .disabled(busy || !valid)
                         .accessibilityIdentifier("chat.secureInput.submit")
                     Button("취소", action: cancel)
                         .disabled(busy)
                         .accessibilityIdentifier("chat.secureInput.cancel")
                 }
-                .disabled(expired)
+                .disabled(expired || busy)
+                if !value.isEmpty && !valid {
+                    Text(item.mode == .keypad ? "숫자 0~9만 1~12자리 입력하세요." : "제어 문자 없이 1~64자로 입력하세요.")
+                        .font(.caption).foregroundStyle(palette.cardSubtle)
+                }
                 Text(SecureInputBoard.privacyNote)
                     .font(.caption).foregroundStyle(palette.cardSubtle)
             }

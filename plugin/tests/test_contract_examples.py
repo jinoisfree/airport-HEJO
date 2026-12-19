@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 315  # 헤드 검색 사진 재조회 포함
+EXPECTED_HTTP_EXAMPLES = 317  # 보안 입력 전송 전 제한과 결과 불명 포함
 EXPECTED_EVENT_EXAMPLES = 14  # 10종 표의 대표 10개 + 변형 4개(검색 사진 완료 포함)
 
 
@@ -132,13 +132,13 @@ async def _prepare(env: Env, name: str) -> None:
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock())
     elif name.startswith("secure-input"):
-        # 75차: atlas를 헤드로 두고 topic_example_1에 대기 중인 보안 입력 `sin_example_1`을 만든다(`*-not-found`의 sin_example_0은
-        # 없다). 브라우저 넣기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다(`stale`이면 페이지가 바뀐 것).
+        # atlas의 대기 카드 한 건만 만든다. 오류 사례마다 서로 다른 브라우저 상황을 재현한다.
         from hejo_app.head.browser_cdp import Focus
 
         env.runtime.service.head.scope.assign("atlas", "")
         secure = env.runtime.service.secure_inputs
-        target = "stale" if name == "secure-input-stale.json" else "page"
+        target = {"secure-input-stale.json": "changed", "secure-input-rejected.json": "too-short",
+                  "secure-input-unconfirmed.json": "reply-lost"}.get(name, "page")
         focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
         pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1", mode="text",
                                 label="2단계 인증번호", focus=focus, live=lambda: True)
@@ -622,8 +622,10 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     async def fake_press(_url, target_id, _ws, digits, _width, _height):
         return browser_cdp.KEYPAD_NOT_FOUND if target_id == "not_found" else len(digits)
 
-    async def fake_insert(focus, _value):
-        return focus.target_id == "page"
+    async def fake_insert(focus, _value, *, live):
+        assert live()
+        return {"page": "entered", "changed": "stale", "too-short": "rejected",
+                "reply-lost": "unconfirmed"}[focus.target_id]
 
     monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
     monkeypatch.setattr(browser_cdp, "press_digits", fake_press)

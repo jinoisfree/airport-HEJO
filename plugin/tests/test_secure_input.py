@@ -22,18 +22,20 @@ from fake_hermes import Complete, Gate, Wait
 from harness import async_test, make_env, new_topic, send, wait_for
 from hejo_app.head import browser_cdp, secure_input_tool
 from hejo_app.head.browser_cdp import Focus
-from hejo_app.head.secure_input import CANCELLED, ENTERED, EXPIRED, FAILED, WAITING, SecureInputs
+from hejo_app.head.secure_input import CANCELLED, ENTERED, EXPIRED, FAILED, UNCONFIRMED, WAITING, SecureInputs
 from hejo_app.runner import Toolset
 
 SECRET = "731905"
 SECRET_TEXT = "pw-Secr3t!"
+PAGE = ("P1", "L0")
+TOOL_BINDING = ("A" * 32, "B" * 32)
 _SERVER_LOG = logging.getLogger("test_secure_input.fake_cdp")
 _SERVER_LOG.setLevel(logging.CRITICAL + 1)
 _SERVER_LOG.propagate = False  # 가짜 서버가 받은 프레임을 기록하지 않게(값 검사는 플러그인 쪽 로그만 본다)
 
 
 class FakePage:
-    """`/json/list`(브라우저 연결 없음 → 첫 http(s) 페이지)과 페이지 연결의 출처·초점·요소 확인·초점 주기·글자 넣기를 흉내 낸다."""
+    """작업 탭의 CDP 연결과 해당 문서의 초점·편집·입력 확인을 흉내 낸다."""
 
     def __init__(self):
         self.origin = "https://example.com"
@@ -63,6 +65,8 @@ class FakePage:
         return [m for m, _ in self.calls]
 
     def _answer(self, method, params):
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": {"type": "page", "targetId": "P1"}}
         if method == "Target.setAutoAttach":
             return {}
         if method == "Runtime.evaluate":
@@ -73,10 +77,10 @@ class FakePage:
                 return {"result": {"type": "object", "subtype": "node", "objectId": "obj-focus"}}
             return {"result": {"type": "object", "subtype": "null", "value": None}}
         if method == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"id": "F0", "loaderId": "L0", "securityOrigin": self.origin},
+            return {"frameTree": {"frame": {"id": "P1", "loaderId": "L0", "securityOrigin": self.origin},
                                   "childFrames": [{"frame": {"id": "F1"}}]}}
         if method == "Page.createIsolatedWorld":
-            assert params["frameId"] == "F0"
+            assert params["frameId"] == "P1"
             return {"executionContextId": 9}
         if method == "DOM.describeNode":
             assert params == {"objectId": "obj-focus", "depth": 0}
@@ -118,11 +122,12 @@ class FakePage:
 async def test_focus_snapshot_remembers_target_origin_and_focused_node():
     page = FakePage()
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
+        focus = await browser_cdp.focus_snapshot(url, binding=PAGE)
         origin = "https://example.com"
-        assert focus == Focus(url, "P1", page.ws(), origin, 42, origin, (browser_cdp._Document("F0", "L0", origin),))
-        keypad = await browser_cdp.focus_snapshot(url, element=False)
-        assert keypad == Focus(url, "P1", page.ws(), origin, None, origin)
+        documents = (browser_cdp._Document("P1", "L0", origin),)
+        assert focus == Focus(url, "P1", page.ws(), origin, 42, origin, documents)
+        keypad = await browser_cdp.focus_snapshot(url, binding=PAGE, element=False)
+        assert keypad == Focus(url, "P1", page.ws(), origin, None, origin, documents)
     # keypad는 초점 요소를 찾지 않는다
     assert page.methods().count("DOM.describeNode") == 1
 
@@ -132,13 +137,13 @@ async def test_focus_snapshot_without_text_focus_or_http_origin_is_none():
     page = FakePage()
     page.focused = False
     async with page.running() as url:
-        assert await browser_cdp.focus_snapshot(url) is None
+        assert await browser_cdp.focus_snapshot(url, binding=PAGE) is None
         page.focused, page.origin = True, "null"
-        assert await browser_cdp.focus_snapshot(url) is None
-        assert await browser_cdp.focus_snapshot(url, element=False) is None
+        assert await browser_cdp.focus_snapshot(url, binding=PAGE) is None
+        assert await browser_cdp.focus_snapshot(url, binding=PAGE, element=False) is None
         page.origin = "https://example.com/path"
-        assert await browser_cdp.focus_snapshot(url, element=False) is None
-    assert await browser_cdp.focus_snapshot("http://192.0.2.1:9222") is None  # 루프백이 아니면 연결하지 않는다
+        assert await browser_cdp.focus_snapshot(url, binding=PAGE, element=False) is None
+    assert await browser_cdp.focus_snapshot("http://192.0.2.1:9222", binding=PAGE) is None  # 루프백 이외 연결 거절
 
 
 # -- browser_cdp: 글자 넣기 ---------------------------------------------------------------------------------------
@@ -147,12 +152,13 @@ async def test_insert_text_focuses_same_element_then_inserts(caplog):
     caplog.set_level(logging.DEBUG)
     page = FakePage()
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
-        assert await browser_cdp.insert_text(focus, SECRET_TEXT) is True
+        focus = await browser_cdp.focus_snapshot(url, binding=PAGE)
+        assert await browser_cdp.insert_text(focus, SECRET_TEXT) == "entered"
     assert page.inserted == [SECRET_TEXT]
-    checked = ["Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate", "Runtime.evaluate",
-               "DOM.describeNode", "Runtime.callFunctionOn"]
-    assert page.methods()[-14:] == checked + ["DOM.focus"] + checked + ["Input.insertText"]
+    methods = page.methods()
+    assert methods.count("DOM.focus") == methods.count("Input.insertText") == 1
+    assert "DOM.describeNode" in methods[methods.index("DOM.focus"):methods.index("Input.insertText")]
+    assert "Runtime.callFunctionOn" in methods[methods.index("Input.insertText") + 1:]
     assert ("DOM.focus", {"backendNodeId": 42}) in page.calls
     assert SECRET_TEXT not in caplog.text
 
@@ -163,7 +169,7 @@ async def test_insert_text_refuses_when_page_changed_and_inserts_nothing(change,
     caplog.set_level(logging.DEBUG)
     page = FakePage()
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
+        focus = await browser_cdp.focus_snapshot(url, binding=PAGE)
         if change == "origin":
             page.origin = "https://evil.example.com"
         elif change == "detached":
@@ -174,7 +180,7 @@ async def test_insert_text_refuses_when_page_changed_and_inserts_nothing(change,
             page.focus_lands = False
         else:
             page.pages = ["P2"]
-        assert await browser_cdp.insert_text(focus, SECRET_TEXT) is False
+        assert await browser_cdp.insert_text(focus, SECRET_TEXT) == "stale"
     assert page.inserted == [] and "Input.insertText" not in page.methods()
     if change in ("origin", "detached", "unusable", "target_gone"):
         assert "DOM.focus" not in page.methods()
@@ -185,30 +191,22 @@ async def test_insert_text_refuses_when_page_changed_and_inserts_nothing(change,
 async def test_insert_text_without_remembered_element_or_value_is_refused():
     page = FakePage()
     async with page.running() as url:
-        keypad = await browser_cdp.focus_snapshot(url, element=False)
-        assert await browser_cdp.insert_text(keypad, SECRET_TEXT) is False
-        focus = await browser_cdp.focus_snapshot(url)
-        assert await browser_cdp.insert_text(focus, "") is False
+        keypad = await browser_cdp.focus_snapshot(url, binding=PAGE, element=False)
+        assert await browser_cdp.insert_text(keypad, SECRET_TEXT) == "stale"
+        focus = await browser_cdp.focus_snapshot(url, binding=PAGE)
+        assert await browser_cdp.insert_text(focus, "") == "rejected"
     assert page.inserted == []
 
 
 @async_test
-async def test_press_keypad_checks_target_and_origin_then_reuses_keypad(monkeypatch):
-    seen = []
-
-    async def fake_press(cdp_url, target_id, ws_url, digits, width, height):
-        seen.append((target_id, digits, width, height))
-        return len(digits)
-
-    monkeypatch.setattr(browser_cdp, "_press_digits", fake_press)
+async def test_press_keypad_rejects_changed_origin_and_invalid_digits_without_clicking():
     page = FakePage()
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url, element=False)
-        assert await browser_cdp.press_keypad(focus, SECRET) == len(SECRET)
+        focus = await browser_cdp.focus_snapshot(url, binding=PAGE, element=False)
+        assert await browser_cdp.press_keypad(focus, "12a") == "rejected"
         page.origin = "https://other.example.com"
-        assert await browser_cdp.press_keypad(focus, SECRET) is None
-        assert await browser_cdp.press_keypad(focus, "12a") is None
-    assert seen == [("P1", SECRET, 800, 600)]
+        assert await browser_cdp.press_keypad(focus, SECRET) == "stale"
+    assert "Input.dispatchMouseEvent" not in page.methods()
 
 
 # -- 저장소 ------------------------------------------------------------------------------------------------------
@@ -272,7 +270,8 @@ def snapshots(monkeypatch):
     """`focus_snapshot` 대역: 호출 인자를 적고 `result`를 돌려준다."""
     state = SimpleNamespace(result=_focus(), calls=[])
 
-    async def fake(url, *, element=True, timeout=4.0):
+    async def fake(url, *, binding, element=True, timeout=4.0):
+        assert binding == TOOL_BINDING
         state.calls.append((url, element))
         focus = state.result
         if focus is None or element:
@@ -284,7 +283,7 @@ def snapshots(monkeypatch):
 
 
 def _call(service, args, *, profile="atlas", session="sess", delivery_id="delivery", live=lambda: True):
-    return json.loads(secure_input_tool.handle(service, profile, session, args, delivery_id=delivery_id,
+    return json.loads(secure_input_tool.handle(service, profile, session, args, binding=TOOL_BINDING, delivery_id=delivery_id,
                                               live=live, cdp_url_for=lambda _p: "http://127.0.0.1:9"))
 
 
@@ -320,7 +319,8 @@ def test_tool_fails_outside_head_or_without_focus(snapshots):
     assert _call(service, {"mode": "text", "label": "인증번호"}) == {"status": "failed"}
     assert snapshots.calls == [("http://127.0.0.1:9", True)] and service.secure_inputs.list("topic_1") == []
     no_url = json.loads(secure_input_tool.handle(service, "atlas", "sess", {"mode": "keypad", "label": "결제"},
-                                                 delivery_id="delivery", live=lambda: True, cdp_url_for=lambda _p: None))
+                                                 binding=TOOL_BINDING, delivery_id="delivery", live=lambda: True,
+                                                 cdp_url_for=lambda _p: None))
     assert no_url == {"status": "failed"}
 
 
@@ -368,14 +368,15 @@ def test_tool_new_request_closes_previous_wait_of_same_session(snapshots):
 def test_tool_handler_identity_matches_head_tool(monkeypatch):
     ctx = SimpleNamespace(profile_name="atlas")
     seen = []
-    handler = secure_input_tool.make_handler(ctx, lambda: "atlas", lambda p, s, a: seen.append((p, s, a)) or '{"status":"entered"}')
+    confirmed = '{"status":"entered","length":1}'
+    handler = secure_input_tool.make_handler(ctx, lambda: "atlas", lambda p, s, a: seen.append((p, s, a)) or confirmed)
     assert handler({"mode": "text", "label": "x"}) == '{"status":"failed"}'  # session_id 없음
     assert handler({"mode": "text", "label": "x", "tool_id": "extra"}, session_id="s") == '{"status":"failed"}'
     assert handler({"mode": "text", "label": "x" * 80 + " "}, session_id="s") == '{"status":"failed"}'
     with monkeypatch.context() as patch:
         patch.setattr(secure_input_tool.os, "getpid", lambda: -1)
         assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
-    assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"entered"}'
+    assert handler({"mode": "text", "label": "x"}, session_id="s") == confirmed
     ctx.profile_name = "mira"
     assert handler({"mode": "text", "label": "x"}, session_id="s") == '{"status":"failed"}'
     assert seen == [("atlas", "s", {"mode": "text", "label": "x"})]
@@ -489,7 +490,7 @@ async def _running_head(env):
 @pytest.mark.parametrize("change", ["reassign", "complete", "disconnect", "error"])
 @async_test
 async def test_pending_call_loses_authority(hermes_home, monkeypatch, snapshots, change):
-    async def forbidden(*args):
+    async def forbidden(*args, **kwargs):
         pytest.fail("끝난 요청의 브라우저 입력")
 
     monkeypatch.setattr(browser_cdp, "insert_text", forbidden)
@@ -535,9 +536,10 @@ async def test_api_end_to_end_with_tool_entered_and_value_nowhere(hermes_home, m
     caplog.set_level(logging.DEBUG)
     inserted = []
 
-    async def fake_insert(focus, value):
+    async def fake_insert(focus, value, *, live):
+        assert live()
         inserted.append((focus.target_id, value))
-        return True
+        return "entered"
 
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     async with make_env(hermes_home) as env, _running_head(env) as (topic, session, delivery, _):
@@ -564,11 +566,12 @@ async def test_only_one_submit_can_enter_while_cdp_is_busy(hermes_home, monkeypa
     entered, release = asyncio.Event(), asyncio.Event()
     writes = []
 
-    async def insert(focus, value):
+    async def insert(focus, value, *, live):
+        assert live()
         writes.append(value)
         entered.set()
         await release.wait()
-        return True
+        return "entered"
 
     monkeypatch.setattr(browser_cdp, "insert_text", insert)
     async with make_env(hermes_home) as env:
@@ -583,6 +586,90 @@ async def test_only_one_submit_can_enter_while_cdp_is_busy(hermes_home, monkeypa
             release.set()
         assert (await first).status_code == 200
         assert writes == [SECRET_TEXT]
+
+
+@pytest.mark.parametrize("outcome", ["unconfirmed", "connection_error", True, 1, None, "unexpected"])
+@async_test
+async def test_unverified_result_never_claims_success_or_reopens_card(hermes_home, monkeypatch, caplog, outcome):
+    writes = []
+
+    async def insert(_focus, value, *, live):
+        assert live()
+        writes.append(value)
+        if outcome == "connection_error":
+            raise ConnectionError(value)
+        return outcome
+
+    monkeypatch.setattr(browser_cdp, "insert_text", insert)
+    async with make_env(hermes_home) as env:
+        card = _seed_request(env)
+        path = f"/secure-inputs/{card.id}"
+        response = await env.post(path, {"value": SECRET_TEXT})
+        assert response.status_code == 409 and response.json()["error"]["code"] == "secure_input_unconfirmed"
+        assert response.headers["cache-control"] == "no-store"
+        assert card.done.is_set() and card.result() == {"status": "unconfirmed"}
+        assert card.focus is None and card.length is None
+        assert (await env.post(path, {"value": SECRET_TEXT})).status_code == 404
+        assert writes == [SECRET_TEXT]
+        assert SECRET_TEXT not in response.text + caplog.text
+
+
+@async_test
+async def test_cancelled_http_task_closes_busy_card_as_unconfirmed(hermes_home, monkeypatch):
+    started = asyncio.Event()
+
+    async def pending(_focus, _value, *, live):
+        assert live()
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(browser_cdp, "press_keypad", pending)
+    async with make_env(hermes_home) as env:
+        card = _seed_request(env, mode="keypad")
+        path = f"/secure-inputs/{card.id}"
+        task = asyncio.create_task(env.post(path, {"value": SECRET}))
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert card.done.is_set() and card.result() == {"status": "unconfirmed"}
+        assert (await env.post(path, {"value": SECRET})).status_code == 404
+
+
+@async_test
+async def test_lost_waiter_during_browser_call_wins_over_late_acknowledgement(hermes_home, monkeypatch):
+    checks = []
+    async with make_env(hermes_home) as env:
+        store = env.runtime.service.secure_inputs
+        card = _seed_request(env)
+
+        async def insert(_focus, _value, *, live):
+            checks.append(live())
+            checks.append(store.abandon(card))
+            checks.append(live())
+            return "entered"
+
+        monkeypatch.setattr(browser_cdp, "insert_text", insert)
+        response = await env.post(f"/secure-inputs/{card.id}", {"value": SECRET_TEXT})
+        assert checks == [True, {"status": "unconfirmed"}, False]
+        assert response.status_code == 409 and response.json()["error"]["code"] == "secure_input_unconfirmed"
+        assert card.result() == {"status": "unconfirmed"}
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_revoked_after_claim_is_not_authorized_to_send(error):
+    active = True
+
+    def live():
+        if not active and error:
+            raise ConnectionError
+        return active
+
+    store = SecureInputs()
+    card = store.create(profile="atlas", session="a", topic_id="t", mode="text", label="인증", focus=_focus(), live=live)
+    assert store.claim(card.id) is card and store.can_send(card)
+    active = False
+    assert not store.can_send(card)
 
 
 def test_disconnected_between_validation_and_claim_closes_only_that_card():
@@ -602,11 +689,11 @@ def test_disconnected_between_validation_and_claim_closes_only_that_card():
 async def test_api_stale_and_keypad_not_found_close_request_as_failed(hermes_home, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
 
-    async def fake_insert(focus, value):
-        return False
+    async def fake_insert(focus, value, *, live):
+        return "stale"
 
-    async def fake_keypad(focus, digits):
-        return browser_cdp.KEYPAD_NOT_FOUND
+    async def fake_keypad(focus, digits, *, live):
+        return "keypad_not_found"
 
     monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     monkeypatch.setattr(browser_cdp, "press_keypad", fake_keypad)
@@ -627,9 +714,10 @@ async def test_api_stale_and_keypad_not_found_close_request_as_failed(hermes_hom
 async def test_api_keypad_entered_and_cancel(hermes_home, monkeypatch):
     pressed = []
 
-    async def fake_keypad(focus, digits):
+    async def fake_keypad(focus, digits, *, live):
+        assert live()
         pressed.append(digits)
-        return len(digits)
+        return "entered"
 
     monkeypatch.setattr(browser_cdp, "press_keypad", fake_keypad)
     async with make_env(hermes_home) as env:
@@ -653,7 +741,7 @@ def test_expired_request_is_not_found_for_api_and_tool_gets_expired():
     assert store.wait(request) == {"status": "expired"}
 
 
-def test_busy_request_waits_past_expiry_for_finish_then_fails():
+def test_busy_request_waits_past_expiry_then_rejects_late_success():
     clock = Clock()
     store = SecureInputs(clock, poll_seconds=0.01)
     request = store.create(profile="atlas", session="s", topic_id="t", mode="text", label="x", focus=_focus(), live=lambda: True)
@@ -667,4 +755,7 @@ def test_busy_request_waits_past_expiry_for_finish_then_fails():
     clock.now += 301
     ticker = threading.Timer(0.05, lambda: setattr(clock, "now", clock.now + 30))
     ticker.start()
-    assert store.wait(stuck) == {"status": "failed"}
+    assert store.wait(stuck) == {"status": "unconfirmed"}
+    assert not store.can_send(stuck)
+    assert store.finish(stuck, ENTERED, 4) == UNCONFIRMED
+    assert stuck.result() == {"status": "unconfirmed"} and stuck.length is None

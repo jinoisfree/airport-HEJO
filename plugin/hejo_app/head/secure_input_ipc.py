@@ -20,7 +20,9 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from time import monotonic, sleep
 
-from .secure_input import CANCELLED, ENTERED, EXPIRED, FAILED, FINISH_GRACE_SECONDS, MAX_PENDING, TTL_SECONDS
+from .secure_input import (
+    FINISH_GRACE_SECONDS, MAX_PENDING, RESULT_STATES, TTL_SECONDS, UNCONFIRMED, result_body, validate_result,
+)
 from .secure_input_tool import CDP_TIMEOUT, _parse, failed
 
 _CLIENTS = BoundedSemaphore(MAX_PENDING)
@@ -28,7 +30,6 @@ _JOIN_SECONDS = 3.0
 _RESULT_SECONDS = TTL_SECONDS + FINISH_GRACE_SECONDS + CDP_TIMEOUT + 5
 _POLL = 0.025
 _SIZE = 32  # 난수와 SHA-256 대조값
-_STATES = (FAILED, CANCELLED, EXPIRED, ENTERED)
 
 
 def _require(ok):
@@ -131,27 +132,7 @@ def _tag(context, challenges, role):
 
 
 def _result(status, length, mode):
-    body = {"status": status}
-    if status == ENTERED:
-        _require(type(length) is int and 1 <= length <= (12 if mode == "keypad" else 64))
-        body["length"] = length
-    else:
-        _require(length == 0)
-    return json.dumps(body, separators=(",", ":"))
-
-
-def _encode(raw, mode):
-    # 중복 키·추가 필드·값을 거른 뒤 상태 번호와 길이 두 바이트만 보낸다.
-    _require(isinstance(raw, str) and len(raw) <= 128)
-    pairs = json.loads(raw, object_pairs_hook=tuple)
-    _require(isinstance(pairs, tuple))
-    body = dict(pairs)
-    status = body["status"]
-    keys = {"status", "length"} if status == ENTERED else {"status"}
-    _require(len(pairs) == len(keys) and set(body) == keys)
-    length = body.get("length", 0)
-    _result(status, length, mode)
-    return bytes((_STATES.index(status), length))
+    return json.dumps(result_body(status, length, mode), separators=(",", ":"))
 
 
 def _ready(path, deadline):
@@ -186,15 +167,18 @@ def request(root, profile, session, args):
             channel.sendall(nonce)
             challenges = nonce + _read(channel, _SIZE, deadline)
             _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, b"web")))
-            channel.sendall(_tag(context, challenges, b"tool"))
+            # 마지막 대조값을 보내기 시작하면 상대가 이미 요청을 처리했을 수 있다.
             stage = "ipc_response"
+            channel.sendall(_tag(context, challenges, b"tool"))
             deadline = monotonic() + _RESULT_SECONDS
             payload = _read(channel, 2, deadline)
             _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, payload)))
             channel.settimeout(_remaining(deadline))
             _require(not channel.recv(1))
-            return _result(_STATES[payload[0]], payload[1], args["mode"])
+            return _result(RESULT_STATES[payload[0]], payload[1], args["mode"])
     except Exception:
+        if stage == "ipc_response":
+            return _result(UNCONFIRMED, 0, args["mode"])
         return failed(stage)
     finally:
         _CLIENTS.release()
@@ -224,6 +208,7 @@ def serve(root, profile, session, args, live, perform):
                 stage = "ipc_peer"
                 _require(_peer_uid(channel) == os.geteuid() and _unchanged(path, directories, bound))
                 challenges = _read(channel, _SIZE, deadline) + secrets.token_bytes(_SIZE)
+                _require(live() and not select.select([channel, listener], [], [], 0)[0])
                 channel.sendall(challenges[_SIZE:] + _tag(context, challenges, b"web"))
                 _require(hmac.compare_digest(_read(channel, _SIZE, deadline), _tag(context, challenges, b"tool")))
                 _remaining(deadline)
@@ -238,7 +223,8 @@ def serve(root, profile, session, args, live, perform):
 
                 stage = "ipc_card"
                 _require(connected())
-                payload = _encode(perform(connected), args["mode"])
+                result = validate_result(perform(connected), args["mode"])
+                payload = bytes((RESULT_STATES.index(result["status"]), result.get("length", 0)))
                 stage = "ipc_send"
                 _require(connected())
                 channel.setblocking(False)

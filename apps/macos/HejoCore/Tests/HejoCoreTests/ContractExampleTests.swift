@@ -217,6 +217,14 @@ let pluginCases: [String: ExampleCase] = [
         }
         return .verified
     },
+    "secure-input-rejected.json": .plugin(.code(409, "secure_input_rejected")) {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
+    "secure-input-unconfirmed.json": .plugin(.code(409, "secure_input_unconfirmed")) {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
     "secure-input-not-found.json": .plugin(.code(404, "secure_input_not_found")) {
         do {
             try await $0.submitSecureInput(id: "sin_example_0", mode: .keypad, value: "000000")
@@ -1477,7 +1485,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 307개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 309개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1487,7 +1495,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 307)
+        #expect(checked == 309)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1506,14 +1514,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 315 + 이벤트 14 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 317 + 이벤트 14 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 330)
+        #expect(onDisk.count == 332)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 14)
-        #expect(pluginCases.count == 307)
+        #expect(pluginCases.count == 309)
         #expect(vaultCases.count == 8)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")

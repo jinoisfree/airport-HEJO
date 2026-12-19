@@ -229,7 +229,7 @@ class GatewayRunner:
             if params.get("type") == "_disconnected":
                 disconnected.set()
             if secure_turn is not None:
-                secure_turn.observe(params)
+                params = secure_turn.observe(params)
             loop.call_soon_threadsafe(queue.put_nowait, params)
 
         text = f"{request.context_block}\n\n{request.text}" if request.context_block else request.text

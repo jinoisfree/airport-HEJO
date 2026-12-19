@@ -20,6 +20,7 @@ from harness import async_test
 from hejo_app.adapter import GatewayRunner
 from hejo_app.hermes_gateway import GatewayPool, HermesCompat, RpcError
 from hejo_app.runner import HermesUnavailable, SessionRef, TurnRequest
+from test_secure_input_relay import probe
 
 LIST = ("profiles.list", {"include_sessions": False})
 
@@ -215,11 +216,18 @@ async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, m
         session = gateway._session(ws, profile, params["session_id"])
         session.generation += 1
         await gateway._emit(session, "message.start", {})
+        start, done = probe()
+        await gateway._emit(session, "tool.start", start)
+        await gateway._emit(session, "tool.complete", done)
         await gateway._emit(session, "tool.start", tool)
         return {"admission_id": "adm", "status": "queued", "ref": {"session_id": session.id}}
 
     async def missed(session):
-        await gateway._emit(session, "tool.complete", tool)
+        # 성공과 새 탭 근거가 있어도 끊긴 뒤 재생된 호출에는 권한이 없다.
+        await gateway._emit(session, "tool.complete", dict(tool, is_error=False, result='{"status":"entered","length":1}'))
+        start, done = probe("again")
+        await gateway._emit(session, "tool.start", start)
+        await gateway._emit(session, "tool.complete", done)
         await gateway._emit(session, "tool.start", dict(tool, tool_id="second"))
         await gateway._emit(session, "message.complete", {"status": "complete", "text": "done"})
 
@@ -231,7 +239,8 @@ async def test_replay_after_disconnect_cannot_open_secure_input(gateway, pool, m
     turn = runner.run_turn(TurnRequest(SessionRef("mira", stored), "delivery", "test"))
     async with asyncio.timeout(5):
         assert (await anext(turn))["type"] == "started"
-        assert (await anext(turn))["type"] == "activity"
+        for _ in range(3):
+            assert (await anext(turn))["type"] == "activity"
         (live,) = calls
         assert live()
         gateway.drop_all()

@@ -6,7 +6,7 @@ public enum SecureInputMode: String, Sendable, Equatable, Codable {
     case keypad
 }
 
-/// 헤드가 요청한 보안 입력 한 건(계약 6절 **보안 입력 카드(75차)**). 값은 담지 않는다.
+/// 헤드가 요청한 보안 입력 한 건(계약 6절 **보안 입력 카드**). 값은 담지 않는다.
 public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
     public let id: String
     public let mode: SecureInputMode
@@ -44,24 +44,33 @@ public struct SecureInputRequest: Sendable, Equatable, Identifiable, Codable {
         let scalars = value.unicodeScalars
         switch mode {
         case .text:
-            return (1...64).contains(scalars.count) && !scalars.contains { $0.properties.generalCategory == .control }
+            return (1...64).contains(scalars.count) && isPrintable(value)
         case .keypad:
             return (1...12).contains(scalars.count) && scalars.allSatisfy { ("0"..."9").contains($0) }
         }
     }
 
     static func isPrintable(_ value: String) -> Bool {
-        !value.unicodeScalars.contains { $0.properties.generalCategory == .control }
+        !value.unicodeScalars.contains {
+            switch $0.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: return true
+            default: return false
+            }
+        }
     }
 }
 
 /// 보안 입력 값 넣기·취소의 구별되는 실패(계약 12절).
 public enum SecureInputFailure: Sendable, Equatable {
-    /// 409 `secure_input_stale`: 요청 뒤 탭·출처·입력 요소가 바뀌어 아무것도 넣지 않았다. 헤드가 다시 요청한다.
+    /// 전송 전에 탭·문서·입력 요소가 바뀌었다.
     case stale
-    /// 409 `keypad_not_found`: 숫자 버튼을 찾지 못했다(아무것도 누르지 않음). 미리보기에서 직접 누른다.
+    /// 전송 전에 입력 제한을 확인해 중지했다.
+    case rejected
+    /// 일부 또는 전부 입력됐을 수 있다.
+    case unconfirmed
+    /// 첫 누름 전에 숫자 버튼을 확인하지 못했다.
     case keypadNotFound
-    /// 404 `secure_input_not_found`: 없거나 이미 끝난 요청. 카드를 지운다.
+    /// 없거나 처리 중이거나 이미 끝난 요청. 제출 결과를 단정할 수 없다.
     case notFound
 }
 
@@ -72,6 +81,8 @@ extension HejoError {
         case .conflict(_, let message):
             switch message.code {
             case "secure_input_stale": return .stale
+            case "secure_input_rejected": return .rejected
+            case "secure_input_unconfirmed": return .unconfirmed
             case "keypad_not_found": return .keypadNotFound
             default: return nil
             }
@@ -111,24 +122,42 @@ extension PluginClient {
     /// 값은 요청 본문에만 싣고 오류 설명·로그에 넣지 않는다. 형식이 틀리면 보내지 않는다.
     /// 409·404는 `HejoError.secureInputFailure`로 구별한다.
     public func submitSecureInput(id: String, mode: SecureInputMode, value: String) async throws {
-        struct Body: Encodable { let value: String }
-        struct State: Decodable { let state: String }
         guard SecureInputRequest.isValidValue(value, mode: mode) else {
             throw HejoError.invalidRequest(ServerMessage(message: mode == .keypad
                 ? "숫자 1~12자만 입력할 수 있다" : "제어 문자 없는 1~64자만 입력할 수 있다"))
         }
-        guard !id.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "보안 입력 식별자가 없다")) }
-        let result = try await core.sendJSON(
-            State.self, method: "POST", path: "/secure-inputs/\(pathSegment(id))", body: Body(value: value))
-        guard result.state == "entered" else { throw HejoError.decoding("보안 입력 응답 형식 오류") }
+        try await postSecureInput(id: id, value: value)
     }
 
     /// 보안 입력 요청을 취소한다. 404는 `HejoError.secureInputFailure == .notFound`.
     public func cancelSecureInput(id: String) async throws {
-        struct State: Decodable { let state: String }
+        try await postSecureInput(id: id, value: nil)
+    }
+
+    /// 입력과 취소 모두 307·308을 따라 본문을 다시 보내지 않는다.
+    private func postSecureInput(id: String, value: String?) async throws {
         guard !id.isEmpty else { throw HejoError.invalidRequest(ServerMessage(message: "보안 입력 식별자가 없다")) }
-        let result = try await core.sendJSON(
-            State.self, method: "POST", path: "/secure-inputs/\(pathSegment(id))/cancel", body: [String: String]())
-        guard result.state == "cancelled" else { throw HejoError.decoding("보안 입력 취소 응답 형식 오류") }
+        let path = "/secure-inputs/\(pathSegment(id))" + (value == nil ? "/cancel" : "")
+        let body = try HTTPCore.encodeBody(value.map { ["value": $0] } ?? [:])
+        var request = try core.makeRequest(method: "POST", path: path, body: body)
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        try Task.checkCancellation()
+        let response: HTTPResponse
+        do {
+            if let transport = core.transport as? URLSessionTransport {
+                response = try await transport.sendVault(request)
+            } else {
+                response = try await core.transport.send(request)
+            }
+        } catch {
+            throw HejoError.fromTransport(error)
+        }
+        guard response.status == 200 else {
+            throw HejoError.classify(status: response.status, body: response.body)
+        }
+        let expected = value == nil ? "cancelled" : "entered"
+        guard (try? core.decode([String: String].self, from: response)) == ["state": expected] else {
+            throw HejoError.decoding("보안 입력 응답 형식 오류")
+        }
     }
 }

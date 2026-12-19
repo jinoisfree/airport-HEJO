@@ -15,6 +15,8 @@ class Frames(FakePage):
 
     def __init__(self, separate=True):
         super().__init__()
+        self.pages = ["top"]
+        self.binding = ("top", "loader-top")
         self.separate = separate
         self.connections = 0
         self.origins = {"top": self.origin, "middle": self.origin, "sibling": self.origin, "child": "https://localhost"}
@@ -25,8 +27,10 @@ class Frames(FakePage):
         self.focus_calls = []
         self.intercept = None
         self.lose_reply = False
+        self.reload_after = False
         self.detached = False
         self.ambiguous = False
+        self.session_change = None
 
     def tree(self, name):
         tree = {"frame": {"id": name, "loaderId": self.loaders[name], "securityOrigin": self.origins[name]}}
@@ -44,7 +48,9 @@ class Frames(FakePage):
             msg = json.loads(raw)
             method, params, session = msg["method"], msg["params"], msg.get("sessionId")
             result = {}
-            if method == "Target.setAutoAttach":
+            if method == "Target.getTargetInfo":
+                result = {"targetInfo": {"type": "page", "targetId": "top"}}
+            elif method == "Target.setAutoAttach":
                 if not session and child_session and not self.detached:
                     for sid in [child_session, "duplicate"] if self.ambiguous else [child_session]:
                         await ws.send(json.dumps({"method": "Target.attachedToTarget", "params": {
@@ -77,12 +83,25 @@ class Frames(FakePage):
                     self.intercept()
             elif method == "Input.insertText":
                 self.inserted.append((session, params["text"]))
+                if self.reload_after:
+                    self.loaders["child"] = "replaced"
                 if self.lose_reply:
                     await ws.close()
                     return
             else:
                 raise AssertionError(method)
-            await ws.send(json.dumps({"id": msg["id"], "result": result}))
+            reply = {"id": msg["id"], "result": result}
+            if session:
+                reply["sessionId"] = session
+            if method == "Page.getFrameTree" and session:
+                if self.session_change == "wrong-session":
+                    reply["sessionId"] = "different"
+                elif self.session_change == "detach-event":
+                    await ws.send(json.dumps({"method": "Target.detachedFromTarget", "params": {"sessionId": session}}))
+                elif self.session_change == "late-attach":
+                    await ws.send(json.dumps({"method": "Target.attachedToTarget", "params": {
+                        "sessionId": "late", "targetInfo": {"type": "iframe", "targetId": "new"}}}))
+            await ws.send(json.dumps(reply))
 
 
 @pytest.mark.parametrize("separate, same_origin", [(False, True), (False, False), (True, False)])
@@ -92,7 +111,7 @@ async def test_recipient_origin_and_fresh_session(hermes_home, separate, same_or
     if same_origin:
         page.origins["child"] = "https://example.com"
     async with make_env(hermes_home) as env, page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
+        focus = await browser_cdp.focus_snapshot(url, binding=page.binding)
         assert focus.top_origin == "https://example.com"
         expected = "https://example.com" if same_origin else "https://localhost"
         assert focus.origin == expected
@@ -102,7 +121,7 @@ async def test_recipient_origin_and_fresh_session(hermes_home, separate, same_or
                                      label="code", focus=focus, live=lambda: True)
         item, = (await env.ok(await env.get("/topics/topic_1/secure-inputs")))["items"]
         assert item["origin"] == expected and set(item) == {"id", "mode", "label", "origin", "expires"}
-        assert await browser_cdp.insert_text(focus, "synthetic")
+        assert await browser_cdp.insert_text(focus, "synthetic") == "entered"
     recipient = "session-2" if separate else None
     assert page.focus_calls == [(recipient, 51)]
     assert page.inserted == [(recipient, "synthetic")]
@@ -112,13 +131,14 @@ async def test_recipient_origin_and_fresh_session(hermes_home, separate, same_or
 @pytest.mark.parametrize("change", [
     "top-origin", "middle-origin", "child-origin", "top-loader", "middle-loader", "child-loader",
     "node", "sibling", "detached", "ambiguous", "missing-top", "missing-path",
+    "wrong-session", "detach-event", "late-attach",
     "intercept-parent", "intercept-node", "intercept-document",
 ])
 @async_test
 async def test_stale_path_never_sends(change):
     page = Frames()
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
+        focus = await browser_cdp.focus_snapshot(url, binding=page.binding)
         assert focus is not None
         if change.endswith("-origin"):
             page.origins[change.split("-")[0]] = "https://example.com:8443"
@@ -132,6 +152,8 @@ async def test_stale_path_never_sends(change):
             page.detached = True
         elif change == "ambiguous":
             page.ambiguous = True
+        elif change in ("wrong-session", "detach-event", "late-attach"):
+            page.session_change = change
         elif change == "missing-top":
             focus = replace(focus, top_origin=None)
         elif change == "missing-path":
@@ -142,7 +164,7 @@ async def test_stale_path_never_sends(change):
             page.intercept = lambda: setattr(page, "node", 99)
         elif change == "intercept-document":
             page.intercept = lambda: page.loaders.update(child="reloaded")
-        assert not await browser_cdp.insert_text(focus, "synthetic")
+        assert await browser_cdp.insert_text(focus, "synthetic") == "stale"
     assert page.focus_calls == ([("session-2", 51)] if change.startswith("intercept-") else [])
     assert page.inserted == []
 
@@ -158,16 +180,18 @@ async def test_unidentified_recipient_has_no_snapshot(missing):
     else:
         page.detached = True
     async with page.running() as url:
-        assert await browser_cdp.focus_snapshot(url) is None
+        assert await browser_cdp.focus_snapshot(url, binding=page.binding) is None
     assert page.inserted == []
 
 
+@pytest.mark.parametrize("loss", ["connection", "child-document"])
 @async_test
-async def test_lost_response_does_not_retry():
+async def test_unconfirmed_response_does_not_retry(loss):
     page = Frames()
-    page.lose_reply = True
+    page.lose_reply = loss == "connection"
+    page.reload_after = loss == "child-document"
     async with page.running() as url:
-        focus = await browser_cdp.focus_snapshot(url)
-        assert not await browser_cdp.insert_text(focus, "synthetic")
+        focus = await browser_cdp.focus_snapshot(url, binding=page.binding)
+        assert await browser_cdp.insert_text(focus, "synthetic") == "unconfirmed"
     assert page.inserted == [("session-2", "synthetic")]
     assert page.connections == 2
