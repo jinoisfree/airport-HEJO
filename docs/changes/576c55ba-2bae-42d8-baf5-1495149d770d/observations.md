@@ -441,3 +441,13 @@ test_vault_order_restart.py에서 가상 주문 제공자와 실행기를 각각
 `live/check.mjs`에서 기본 CLI 호출을 제거했다. 직접 실행은 Swift 빌드나 서비스 탐색 전에 종료 코드 2로 멈춘다. 대역 호스트는 브라우저 연결 전 격리 조건을 확인하고, 실행과 정리 때마다 시험 서비스와 비기본 프로필을 대조한다. 정리는 숫자 ID와 공간 이름, 프로필, 소유권이 모두 일치할 때만 허용한다.
 
 임시 HOME과 HERMES_HOME에서 Python 3건과 Node 126건이 통과했다. 추가한 40건은 직접 실행 차단 2건과 대역 시험 38건이다. 독립 호스트의 실제 격리 증명과 Ego 연결은 남아 있다. 운영 서비스와 프로필에는 접근하지 않았다.
+
+### 04A 독립 호스트 구현 가능성 판정
+
+공식 공개 소스의 main `aa6659cf86bb3e0e16625baa1d5785bbad0e38f5`와 v2.3.1-beta.5 `9288728c7683fd1aa3046c707bf8affbdbb5920a`를 읽기 대조했다. 설치 앱과 같은 빌드라는 근거는 없다. 현재 운영 사용자 환경에서 공개 SDK만으로 독립 호스트를 보증할 수 없어 실브라우저 기동은 보류한다.
+
+- [베타의 macOS 서비스 선택](https://github.com/citrolabs/ego-lite/blob/9288728c7683fd1aa3046c707bf8affbdbb5920a/package/ego-browser/src/plugins/background.ts#L222-L240)은 이미 실행 중인 부모 브라우저에서 `--ego-server-name`을 읽어 CLI에 전달한다. 이름이 없으면 옵션 없이 호출한다. 이 코드로 별도 인스턴스 기동, 저장 경로 분리, 지정 서비스 부재 시 기본 연결 차단을 입증할 수 없다. [네이티브 구현](https://github.com/citrolabs/ego-lite/blob/aa6659cf86bb3e0e16625baa1d5785bbad0e38f5/docs/native-bindings-api.md#runtime-model)은 설치 앱이 제공한다.
+- [공식 실브라우저 시험](https://github.com/citrolabs/ego-lite/blob/aa6659cf86bb3e0e16625baa1d5785bbad0e38f5/package/ego-browser/scripts/real-browser-e2e/ego-source.mjs#L64-L81)의 `EGO_BROWSER_STATE_DIR`는 SDK의 페이지 기록을 분리한다. 쿠키와 로그인 저장소 격리 근거로 쓰지 않는다.
+- [프로필 API](https://github.com/citrolabs/ego-lite/blob/aa6659cf86bb3e0e16625baa1d5785bbad0e38f5/docs/native-bindings-api.md#profile-aware-task-space-creation)는 기존 프로필 선택을 지원한다. 임시 프로필 생성과 폐기는 확인하지 못했다. 비기본 프로필이 없거나 ID가 유효하지 않으면 시험을 중단한다. [기본값을 보충하는 SDK](https://github.com/citrolabs/ego-lite/blob/9288728c7683fd1aa3046c707bf8affbdbb5920a/package/ego-browser/src/helpers.ts#L201-L225)의 소유권만 믿지 않는다.
+
+조건부 구현 경로는 운영 볼륨·서비스·외부 통신을 차단한 일회용 환경이다. 호스트 관리자가 브라우저 연결 전에 새 저장소와 전용 인스턴스를 확인하고 서비스 미기동 시 연결 실패를 검증해야 한다. 그 안에서만 SDK의 `createTaskSpace(name, {profileId})`로 변환한다. 실행과 정리 직전 원본 공간 목록에서 숫자 ID·프로필·이름·소유권을 대조한다. 필드 누락, 인스턴스 교체, 다른 프로필 선택 시 중단한다. 현재 대역의 `inspect`와 `openRound` 반환값만으로 이 조건을 충족하지 않는다. 운영 조회와 실브라우저 시험은 수행하지 않았다.
