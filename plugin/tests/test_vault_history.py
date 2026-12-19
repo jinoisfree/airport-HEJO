@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
@@ -30,6 +31,28 @@ def test_scope_retention_and_atomic_claim(tmp_path):
     assert store.vault_results(["atlas"]) == []
     assert not store.vault_claim("call")
     store.close()
+
+
+def test_backup_policy_defaults_and_profile_isolation_after_reopen(hermes_home):
+    # Exercise the policy table only. No scheduler, archive or real Vault source.
+    directory = hermes_home / "hejo_app"
+    directory.mkdir(exist_ok=True)
+    path = directory / "hejo.db"
+    clock = TestClock()
+    with closing(Store(path, clock)) as store:
+        with store.txn():
+            for profile in ("atlas", "beta"):
+                store.run("INSERT INTO vault_backup_policy(profile) VALUES (?)", (profile,))
+            store.run("UPDATE vault_backup_policy SET enabled=1, interval_days=2, retention_days=60, "
+                      "last_run=100, last_state='failed' WHERE profile='atlas'")
+
+    with closing(Store(path, clock)) as store:
+        query = "SELECT * FROM vault_backup_policy WHERE profile=?"
+        assert dict(store.one(query, ("beta",))) == dict(
+            profile="beta", enabled=0, interval_days=1, retention_days=30, last_run=None, last_state=None)
+        assert dict(store.one(query, ("atlas",))) == dict(
+            profile="atlas", enabled=1, interval_days=2, retention_days=60, last_run=100, last_state="failed")
+    assert not (directory / "vault_backups").exists()
 
 
 def test_incompatible_schema_rolls_back_additions(tmp_path):
