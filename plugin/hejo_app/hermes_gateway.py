@@ -265,6 +265,7 @@ class SessionState:
     generation: int | None = None
     subscribed: bool = False
     sinks: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+    replay_idle: bool = False  # 재생 뒤 세션이 끝났으면 소비자는 큐를 비운 뒤 완료 누락을 판정한다.
 
 
 def _int(value: Any) -> int | None:
@@ -662,6 +663,7 @@ class GatewayPool:
 
         구독 콜백을 먼저 붙이고 놓친 이벤트를 차례대로 그 콜백에 넘긴다. resume 중에 서버가 다시 쓰는 따라잡기 프레임은 같은 `seq`면 버리고
         그 사이에 생긴 이벤트만 넘긴다(순서·중복 없음). 놓친 이벤트를 받을 수 없으면(`snapshot_required`) 스냅숏을 돌려준다."""
+        state.replay_idle = False
         conn = await self.connection(profile)
         # 같은 프로필의 다른 세션이 먼저 연결을 교체했어도 이 턴이 구독한 위치부터 재생한다.
         conn.sessions[stored_id] = state
@@ -678,6 +680,7 @@ class GatewayPool:
         snapshot = await self.rpc(profile, "session.resume", {"session_id": stored_id, "omit_messages": not snapshot_needed})
         snapshot = snapshot if isinstance(snapshot, dict) else {}
         conn.bind(stored_id, snapshot)
+        state.replay_idle = not snapshot_needed and snapshot.get("running") is False
         return snapshot if snapshot_needed else None
 
     async def mutate(self, profile: str, stored_id: str, request_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:

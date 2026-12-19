@@ -213,7 +213,12 @@ class GatewayRunner:
         disconnected = threading.Event()
         finished = threading.Event()
         receipts = {}
-        vault_activity = False
+        replay_end = object()
+
+        def unconfirmed():
+            message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
+            return {"type": "completed", "status": "error", "text": message,
+                    "error": message, "usage": None, "tokens": self._measure_turn(stored, None)}
 
         def sink(params: dict[str, Any]) -> None:  # 연결 계층 루프에서 불린다
             if params.get("type") == "_disconnected":
@@ -234,10 +239,10 @@ class GatewayRunner:
             if self.studio is not None:
                 token = self.studio.bind(profile, stored, state.effective_id, request.delivery_id)
             staff = turn = None
+            epoch, seq = getattr(state, "replay_epoch", None), getattr(state, "last_seq", None)
             if (self.vault_requests is not None and self.vault_relay is not None and state.effective_id == stored
                     and getattr(state, "vault_cursor", False) is True):
                 try:
-                    epoch, seq = state.replay_epoch, state.last_seq
                     staff = self.vault_requests.staff_turn(profile, stored, request.delivery_id)
                 except Exception:
                     staff = None  # 금고 확인 실패가 일반 대화를 막지 않게 한다.
@@ -247,10 +252,18 @@ class GatewayRunner:
             except HermesError:
                 submitted = False
                 raise
+            from .head.vault_relay import VaultCompletion
+            completion = VaultCompletion(stored, epoch, seq, receipt)
             if staff is not None:
                 turn = self.vault_relay.begin(stored, epoch, seq, receipt)
             while True:
                 params = await queue.get()
+                if params is replay_end:
+                    if completion.observed:
+                        measured = True
+                        yield unconfirmed()
+                        return
+                    continue
                 if disconnected.is_set():
                     turn = None
                 if turn is not None:
@@ -294,20 +307,24 @@ class GatewayRunner:
                     if done is not None:
                         # 스냅숏의 마지막 답은 이전 턴일 수 있다. 빈 본문도 엔진이 중간 답으로 채운다.
                         # 실제 완료 이벤트를 재생한 경우에는 아래의 일반 이벤트 경로를 따른다.
-                        if vault_activity:
-                            message = "연결이 끊겨 직원의 업무 결과를 확인할 수 없습니다. 금고 처리 결과는 헤드에서 확인하세요."
-                            done = {"type": "completed", "status": "error", "text": message,
-                                    "error": message, "usage": None}
-                        yield {**done, "tokens": self._measure_turn(stored, None)}
+                        yield unconfirmed() if completion.observed else {**done, "tokens": self._measure_turn(stored, None)}
                         measured = True
                         return
+                    if getattr(state, "replay_idle", False):
+                        # sink가 등록한 재생·따라잡기 이벤트보다 뒤에서 확인한다.
+                        loop.call_soon(queue.put_nowait, replay_end)
                     continue
+                if disconnected.is_set() and completion.other_completion(params):
+                    continue
+                verified = completion.observe(params)
+                if disconnected.is_set() and completion.observed and params.get("type") == "message.complete" and not verified:
+                    measured = True
+                    yield unconfirmed()
+                    return
                 frame = {"method": "event", "params": params}
                 self._remember_prompt(profile, stored, params)
                 end = usage_total_from_frame(frame)
                 for event in translator.translate(frame):
-                    if event["type"] == "activity" and event.get("name") in ("hejo_vault_request", "hejo_vault_wait"):
-                        vault_activity = True
                     if event["type"] == "approval" and isinstance(params.get("payload"), dict):
                         from .head.vault_payment import requires_payment_confirmation
                         if requires_payment_confirmation(params["payload"]):

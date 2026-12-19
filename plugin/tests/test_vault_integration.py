@@ -1,4 +1,5 @@
 """실제 플러그인 라우팅·티켓·어댑터를 통과하고 Hermes 전송만 대체한다."""
+import asyncio
 import base64
 import secrets
 from types import SimpleNamespace
@@ -81,12 +82,18 @@ async def test_staff_live_turn_only(scenario):
 @pytest.mark.parametrize("tool,recovery", [
     ("hejo_vault_request", "snapshot"), ("hejo_vault_wait", "snapshot"),
     ("hejo_vault_wait", "exhausted"), ("hejo_vault_wait", "replay"), ("read_file", "snapshot"),
+    *[("hejo_vault_wait", case) for case in (
+        "missing", "session_id", "admission_id", "execution_generation", "replay_epoch", "seq",
+        "nested", "no_start", "bad_receipt", "empty", "status", "late", "delayed_tool",
+        "foreign_then_current", "generation_changed", "contradiction",
+    )],
 ])
 @async_test
 async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch, tool, recovery):
     from hejo_app.adapter import GatewayRunner
 
     monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0,))
+    identity = dict(session_id="worker", admission_id="original", execution_generation=2, replay_epoch="epoch")
 
     class Pool:
         submissions = 0
@@ -96,7 +103,8 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
 
         async def subscribe(self, profile, stored, sink):
             self.send = sink
-            return SimpleNamespace(effective_id=stored), None
+            from hejo_app.hermes_gateway import SessionState
+            return SessionState(stored, replay_epoch="epoch", last_seq=1, vault_cursor=True, sinks=[sink]), None
 
         async def unsubscribe(self, *args):
             pass
@@ -104,26 +112,68 @@ async def test_disconnect_cannot_complete_vault_turn_from_old_reply(monkeypatch,
         async def rpc(self, profile, method, params):
             assert method == "prompt.submit"
             self.submissions += 1
-            self.send(dict(type="tool.start", payload=dict(name=tool, tool_id="call")))
+            if recovery != "no_start":
+                self.send(dict(identity, type="message.start", seq=2, payload={}))
+            if recovery != "delayed_tool":
+                self.send(dict(identity, type="tool.start", seq=3, payload=dict(name=tool, tool_id="call")))
             self.send(dict(type="_disconnected"))
-            return {}
+            return dict(admission_id="original", execution_generation=None, status="queued",
+                        ref=dict(session_id="other" if recovery == "bad_receipt" else "worker"))
 
         async def recover(self, profile, stored, state):
             if recovery == "exhausted":
                 self.send(dict(type="_disconnected"))
-            elif recovery == "replay":
-                self.send(dict(type="message.complete", payload=dict(status="complete", text="current")))
-            else:
+            elif recovery == "snapshot":
                 content = "current" if tool == "read_file" else "previous"
                 return dict(running=False, messages=[dict(role="assistant", content=content)])
+            else:
+                from hejo_app.hermes_gateway import Connection
+                end = dict(identity, type="message.complete", seq=4, payload=dict(status="complete", text="previous"))
+                if recovery == "foreign_then_current":
+                    self.send(dict(end, admission_id="other"))
+                    end.update(seq=5, payload=dict(status="complete", text="current"))
+                elif recovery == "generation_changed":
+                    self.send(dict(identity, type="session.info", seq=4, payload=dict(execution_generation=3)))
+                    end["seq"] = 5
+                elif recovery == "contradiction":
+                    end["payload"]["outcome"] = "failed"
+                elif recovery in ("replay", "late"):
+                    end["payload"]["text"] = "current"
+                elif recovery in ("session_id", "admission_id", "replay_epoch"):
+                    end[recovery] = "other"
+                elif recovery == "execution_generation":
+                    end[recovery] = True
+                elif recovery == "seq":
+                    end["seq"] = 3
+                elif recovery == "nested":
+                    end["payload"]["admission_id"] = "other"
+                elif recovery == "status":
+                    del end["payload"]["status"]
+                elif recovery == "empty":
+                    end["payload"]["text"] = ""
+                elif recovery == "delayed_tool":
+                    self.send(dict(identity, type="tool.start", seq=3, payload=dict(name=tool, tool_id="call")))
+                    end.pop("admission_id")
+                if recovery == "late":
+                    asyncio.get_running_loop().call_soon(self.send, end)
+                    return dict(running=True)
+                gateway = Mock()
+                gateway.connection = AsyncMock(return_value=Connection(profile, None))
+                gateway.rpc = AsyncMock(side_effect=[
+                    dict(snapshot_required=False, events=[] if recovery == "missing" else [end]),
+                    dict(session_id=stored, stored_session_id=stored, replay_epoch="epoch",
+                         last_sequence=4, execution_generation=2, running=False),
+                ])
+                return await GatewayPool.recover(gateway, profile, stored, state)
 
     runner = GatewayRunner(Pool())
     request = SimpleNamespace(session=SimpleNamespace(profile="mira", hermes_session_id="worker"),
                               delivery_id="delivery", attachments=(), context_block="", text="test")
-    events = [event async for event in runner.run_turn(request)]
+    async with asyncio.timeout(2):
+        events = [event async for event in runner.run_turn(request)]
     end, = [event for event in events if event["type"] == "completed"]
     assert runner.pool.submissions == 1
-    if recovery == "replay" or tool == "read_file":
+    if recovery in ("replay", "late", "foreign_then_current") or tool == "read_file":
         assert end["status"] == "complete" and end["text"] == "current"
     else:
         assert end["status"] == "error" and "업무 결과를 확인할 수 없습니다" in end["text"]

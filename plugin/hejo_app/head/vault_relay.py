@@ -76,7 +76,8 @@ class VaultRelay:
         self._admissions = set()
         self._requests = set()
 
-    def begin(self, session_id, replay_epoch, last_seq, receipt):
+    @staticmethod
+    def submission(session_id, replay_epoch, last_seq, receipt):
         if (not _identifier(session_id) or not _identifier(replay_epoch)
                 or type(last_seq) is not int or last_seq < 0 or not isinstance(receipt, dict)):
             return None
@@ -90,6 +91,13 @@ class VaultRelay:
                 or receipt.get("status", "queued") != "queued" or receipt.get("outcome") is not None
                 or (generation is not None and (type(generation) is not int or generation <= 0))):
             return None
+        return admission, generation
+
+    def begin(self, session_id, replay_epoch, last_seq, receipt):
+        submission = self.submission(session_id, replay_epoch, last_seq, receipt)
+        if submission is None:
+            return None
+        admission, generation = submission
         with self._lock:
             if admission in self._admissions or len(self._admissions) >= _MAX_RECEIPTS:
                 return None
@@ -102,6 +110,64 @@ class VaultRelay:
                 return False
             self._requests.add(request)
             return True
+
+
+class VaultCompletion:
+    """재연결 시 결과 귀속만 검사한다. 승인 중계나 후속 대기를 다시 열지 않는다."""
+
+    def __init__(self, session, epoch, seq, receipt):
+        self.session = session
+        self.epoch = epoch
+        self.seq = seq
+        self.submission = VaultRelay.submission(session, epoch, seq, receipt)
+        self.generation = None
+        self.observed = False
+
+    def other_completion(self, params):
+        # 같은 세션에서 앞 제출의 완료가 늦게 올 수 있다. 현재 제출의 끝으로 소비하지 않는다.
+        return (self.observed and self.submission is not None and params.get("type") == "message.complete"
+                and params.get("session_id") == self.session and params.get("replay_epoch") == self.epoch
+                and _identifier(params.get("admission_id")) and params["admission_id"] != self.submission[0])
+
+    def observe(self, params):
+        kind = params.get("type")
+        payload = params.get("payload")
+        vault = (kind in ("tool.start", "tool.complete", "tool.generating") and isinstance(payload, dict)
+                 and payload.get("name") in ("hejo_vault_request", "hejo_vault_wait"))
+        self.observed |= vault
+        if self.submission is None:
+            return False
+        admission, expected = self.submission
+        seq = params.get("seq")
+        generation = params.get("execution_generation")
+        if (params.get("session_id") != self.session or params.get("replay_epoch") != self.epoch
+                or type(seq) is not int or seq <= self.seq):
+            self.submission = None
+            return False
+        self.seq = seq
+        if kind == "session.info" and self.generation is not None:
+            nested = payload.get("execution_generation") if isinstance(payload, dict) else None
+            if any(g is not None and (type(g) is not int or g != self.generation) for g in (generation, nested)):
+                self.submission = None
+                return False
+        if kind == "message.start" or vault or kind == "message.complete":
+            if (not isinstance(payload, dict) or params.get("admission_id") != admission
+                    or payload.get("admission_id", admission) != admission
+                    or type(generation) is not int or generation <= 0
+                    or expected not in (None, generation)):
+                self.submission = None
+                return False
+            if kind == "message.start" and self.generation is None and not self.observed:
+                self.generation = generation
+            elif kind == "message.start" or generation != self.generation:
+                self.submission = None
+                return False
+        if kind == "message.complete":
+            return (payload.get("status") in ("complete", "error", "interrupted")
+                    and (payload["status"] != "complete" or (not payload.get("error")
+                         and payload.get("outcome", "completed") == "completed"))
+                    and isinstance(payload.get("text"), str) and bool(payload["text"].strip()))
+        return True
 
 
 class _Turn:
