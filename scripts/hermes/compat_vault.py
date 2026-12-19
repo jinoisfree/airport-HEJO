@@ -498,6 +498,8 @@ def run(src, binary, *, rpc_only=False):
             require(probe_route(sockets, canary, profiles, fresh=fresh), "직원 금고 요청과 대기")
             from compat_vault_unlock import probe_unlock
             probe_unlock(sockets, dict(zip(sockets, calls)), canary, profiles, fresh=fresh)
+            from compat_vault_scope import probe_scope
+            probe_scope(lambda name: connection(profiles / name, *server), doc, specs, canary)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -516,7 +518,7 @@ if __name__ == "__main__":
         import traceback
 
         files = {Path(__file__), Path(__file__).with_name("compat_vault_route.py"),
-                 Path(__file__).with_name("compat_vault_unlock.py")}
+                 Path(__file__).with_name("compat_vault_unlock.py"), Path(__file__).with_name("compat_vault_scope.py")}
         lines = [f"{Path(f.filename).stem}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
                  if Path(f.filename) in files]
         reason = next((kind.__name__ for kind in (ImportError, FileNotFoundError, PermissionError,

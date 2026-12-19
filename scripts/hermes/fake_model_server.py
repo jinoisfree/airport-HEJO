@@ -166,6 +166,16 @@ def _plan(body: dict) -> tuple[str, dict]:
         plan = _agent_plan(body, text, messages[-1])
         if plan:
             return plan
+    if "[[scope-" in text:
+        scopes = re.findall(r"\[\[scope-([1-6])\]\]", text)
+        if len(scopes) == 1 and text.count("[[scope-") == 1:
+            call = "call_scope_" + scopes[0]
+            last = messages[-1]
+            if last.get("role") == "user":
+                return "vault_scope", {"tool": ("browser_vault", {"action": "list"}), "call_id": call}
+            if last.get("role") == "tool" and last.get("tool_call_id") == call:
+                return "vault_scope_done", {"text": "HEJO_SCOPE_DONE"}
+        return "vault_scope_failed", {"text": "HEJO_SCOPE_FAILED"}
     for manager in ("onepassword", "bitwarden"):
         discover = f"[[discover-{manager}]]" in text
         unlock = discover or f"[[unlock-{manager}]]" in text

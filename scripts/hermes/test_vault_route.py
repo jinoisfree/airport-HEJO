@@ -196,6 +196,22 @@ class VaultRouteTests(unittest.TestCase):
                 with self.subTest(manager=manager, marker=marker):
                     self.check_model_wait(f"[[{marker}-{manager}]]", args)
 
+    def test_scope_reads_once_per_turn_and_never_echoes_tool_data(self):
+        messages = []
+        failed = {"text": "HEJO_SCOPE_FAILED"}
+        for number in range(1, 7):
+            call = f"call_scope_{number}"
+            messages.append(dict(role="user", content=f"[[scope-{number}]]"))
+            self.assertEqual(fake_model_server._plan(dict(messages=messages))[1],
+                             {"tool": ("browser_vault", {"action": "list"}), "call_id": call})
+            reply = dict(role="tool", content="private-marker", tool_call_id=call)
+            wrong = reply | {"tool_call_id": "call_scope_0"}
+            self.assertEqual(fake_model_server._plan(dict(messages=messages + [wrong]))[1], failed)
+            messages.append(reply)
+            self.assertEqual(fake_model_server._plan(dict(messages=messages))[1], {"text": "HEJO_SCOPE_DONE"})
+        for marker in ("[[scope-0]]", "[[scope-7]]", "[[scope-1]][[scope-2]]"):
+            self.assertEqual(fake_model_server._plan(dict(messages=[dict(role="user", content=marker)]))[1], failed)
+
     def test_discovery_requires_matching_lock_and_success_before_resuming(self):
         messages = [{"role": "user", "content": "[[discover-bitwarden]]"}]
 

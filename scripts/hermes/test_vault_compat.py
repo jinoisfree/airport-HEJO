@@ -10,11 +10,31 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compat_vault as probe
+from compat_vault_scope import check_listing
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vault/managers"))
 import check_manager
 
 
 class VaultCompatTests(unittest.TestCase):
+    def test_session_listing_requires_exact_profile_manager_and_lock_state(self):
+        for manager in probe.MANAGERS:
+            peer, = probe.MANAGERS.keys() - {manager}
+            entry = dict(backend=manager, label="sample-alpha", origin=probe.ORIGIN)
+            opened = dict(success=True, items=[entry], locked=[dict(backend=peer)])
+            locked = dict(success=True, items=[], locked=[dict(backend=name) for name in probe.MANAGERS])
+            check_listing(json.dumps(opened), "alpha", manager, True)
+            check_listing(locked, "alpha", manager, False)
+            for result, unlocked in (
+                    (opened, False), (locked, True), (opened | dict(items=[]), True),
+                    (opened | dict(items=[entry, entry]), True),
+                    (opened | dict(items=[dict(entry, label="sample-beta")]), True),
+                    (opened | dict(items=[dict(entry, backend=peer)]), True),
+                    (opened | dict(items=[dict(entry, origin=probe.ORIGIN + "/other")]), True),
+                    (locked | dict(items=[entry]), False), (locked | dict(locked=[]), False),
+                    (locked | dict(errors=["fixture"]), False)):
+                with self.subTest(manager=manager, unlocked=unlocked), self.assertRaises(ValueError):
+                    check_listing(result, "alpha", manager, unlocked)
+
     @patch("builtins.print")
     @patch("check_manager.subprocess.run")
     @patch("check_manager.getpass.getpass")
