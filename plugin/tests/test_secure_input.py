@@ -62,31 +62,28 @@ class FakePage:
         return [m for m, _ in self.calls]
 
     def _answer(self, method, params):
-        if method == "Target.setAutoAttach":
-            return {}
         if method == "Runtime.evaluate":
-            if params["expression"] in ("self.origin", "location.origin"):
+            if params["expression"] == "location.origin":
                 return {"result": {"type": "string", "value": self.origin}}
             assert params["contextId"] == 9 and params["returnByValue"] is False
             if self.focused:
                 return {"result": {"type": "object", "subtype": "node", "objectId": "obj-focus"}}
             return {"result": {"type": "object", "subtype": "null", "value": None}}
         if method == "Page.getFrameTree":
-            return {"frameTree": {"frame": {"id": "F0", "loaderId": "L0", "securityOrigin": self.origin},
-                                  "childFrames": [{"frame": {"id": "F1"}}]}}
+            return {"frameTree": {"frame": {"id": "F0"}, "childFrames": [{"frame": {"id": "F1"}}]}}
         if method == "Page.createIsolatedWorld":
             assert params["frameId"] == "F0"
             return {"executionContextId": 9}
         if method == "DOM.describeNode":
-            assert params == {"objectId": "obj-focus", "depth": 0}
-            if 42 not in self.alive:
-                return None
+            assert params == {"objectId": "obj-focus"}
             return {"node": {"backendNodeId": 42, "nodeName": "INPUT"}}
+        if method == "DOM.resolveNode":
+            return {"object": {"type": "object", "objectId": "obj-42"}} if params["backendNodeId"] in self.alive else None
         if method == "Runtime.callFunctionOn":
-            assert params["objectId"] == "obj-focus" and params["returnByValue"] is True
-            return {"result": {"type": "boolean", "value": self.usable}}
+            assert params["objectId"] == "obj-42" and params["returnByValue"] is True
+            check = self.usable if "isConnected" in params["functionDeclaration"] else self.focus_lands
+            return {"result": {"type": "boolean", "value": check}}
         if method == "DOM.focus":
-            self.focused = self.focus_lands
             return {}
         if method == "Input.insertText":
             self.inserted.append(params["text"])
@@ -118,10 +115,9 @@ async def test_focus_snapshot_remembers_target_origin_and_focused_node():
     page = FakePage()
     async with page.running() as url:
         focus = await browser_cdp.focus_snapshot(url)
-        origin = "https://example.com"
-        assert focus == Focus(url, "P1", page.ws(), origin, 42, origin, (browser_cdp._Document("F0", "L0", origin),))
+        assert focus == Focus(url, "P1", page.ws(), "https://example.com", 42)
         keypad = await browser_cdp.focus_snapshot(url, element=False)
-        assert keypad == Focus(url, "P1", page.ws(), origin, None, origin)
+        assert keypad == Focus(url, "P1", page.ws(), "https://example.com", None)
     # keypad는 초점 요소를 찾지 않는다
     assert page.methods().count("DOM.describeNode") == 1
 
@@ -149,9 +145,9 @@ async def test_insert_text_focuses_same_element_then_inserts(caplog):
         focus = await browser_cdp.focus_snapshot(url)
         assert await browser_cdp.insert_text(focus, SECRET_TEXT) is True
     assert page.inserted == [SECRET_TEXT]
-    checked = ["Page.getFrameTree", "Page.createIsolatedWorld", "Runtime.evaluate", "Runtime.evaluate",
-               "DOM.describeNode", "Runtime.callFunctionOn"]
-    assert page.methods()[-14:] == checked + ["DOM.focus"] + checked + ["Input.insertText"]
+    tail = page.methods()[-6:]
+    assert tail == ["Runtime.evaluate", "DOM.resolveNode", "Runtime.callFunctionOn", "DOM.focus",
+                    "Runtime.callFunctionOn", "Input.insertText"]
     assert ("DOM.focus", {"backendNodeId": 42}) in page.calls
     assert SECRET_TEXT not in caplog.text
 

@@ -85,7 +85,8 @@ class Runtime:
                 self.head.external.sync.start()
             self.head_catch_up()
             # 이 기능 전에 지정된 헤드에도 보안 입력 툴셋을 켠다(75차, 최선 노력).
-            self.secure_toolset_task = asyncio.create_task(self.service.head_desk.sync_secure_input())
+            from .head.secure_input_tool import follow_head
+            self.secure_toolset_task = asyncio.create_task(follow_head(self.service, None, self.head.scope.head()))
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
@@ -137,9 +138,6 @@ class Runtime:
             self.studio_task = None
         if self.customers is not None:
             await self.customers.stop()
-        if self.secure_toolset_task is not None:
-            await asyncio.gather(self.secure_toolset_task, return_exceptions=True)
-            self.secure_toolset_task = None
         if self.head is not None:
             await self.head.worker.stop()
             if self.head.external.sync:
@@ -222,7 +220,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
 
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
                 post=lambda request: service.head_desk.report(request))
-    service.head_desk = HeadDesk(service, head)
+    service.head_desk = desk = HeadDesk(service, head)
+    _follow_head_toolsets(desk, service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     try:
         head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
@@ -230,6 +229,24 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
         import logging
         logging.getLogger("hejo_app").warning("헤드 저장소를 정리하지 못했습니다.")
     return head
+
+
+def _follow_head_toolsets(desk, service: Service, head) -> None:
+    """헤드 지정(`PUT /head`)이 hejo_head를 옮긴 뒤 보안 입력 툴셋(`hejo_secure_input`)도 새 헤드에 켜고 옛 헤드에서 끈다(75차).
+    지정 자체와 hejo_head 툴셋 처리는 HeadDesk 그대로이고, 이 뒤처리의 실패는 기록만 한다."""
+    from .head.secure_input_tool import follow_head
+
+    put = desk.put
+
+    async def put_and_follow(body):
+        previous = head.mem.state().profile
+        result = await put(body)
+        current = head.mem.state().profile
+        if current != previous:
+            await follow_head(service, previous, current)
+        return result
+
+    desk.put = put_and_follow
 
 
 def _unknown_hermes() -> dict[str, Any]:
