@@ -11,20 +11,20 @@ import {fileURLToPath} from "node:url";
 import {fixtureBridge} from "../bridge/client.mjs";
 import {readFrame} from "../bridge/frame.mjs";
 
-async function check(task, first, selected) {
+async function check(task, first, selected, guard) {
   const dir = mkdtempSync(join(tmpdir(), "hejo-ego-"));
   try {
     const mac = join(dir, "mac");
     execFileSync("/usr/bin/swiftc", [fileURLToPath(new URL("../bridge/mac.swift", import.meta.url)),
       "-o", mac, "-module-cache-path", join(dir, "cache")],
       {env: {PATH: "/usr/bin:/bin", HOME: dir, HERMES_HOME: dir}, stdio: "ignore"});
-    await checkDocument(task, first, selected, mac);
+    await checkDocument(task, first, selected, mac, guard);
   } finally {
     rmSync(dir, {recursive: true, force: true});
   }
 }
 
-async function checkDocument(task, first, selected, mac) {
+async function checkDocument(task, first, selected, mac, guard) {
   // data: URLs have opaque origins. Serve only static, synthetic HTML.
   let submissions = 0;
   const server = createServer((req, res) => {
@@ -41,7 +41,7 @@ async function checkDocument(task, first, selected, mac) {
   await once(server, "listening");
   try {
     const url = "http://127.0.0.1:" + server.address().port + "/hejo-document-fixture";
-    await exercise(task, first, selected, mac, url);
+    await exercise(task, first, selected, mac, url, guard);
     assert.equal(submissions, 0);
   } finally {
     server.close();
@@ -49,7 +49,7 @@ async function checkDocument(task, first, selected, mac) {
   }
 }
 
-async function exercise(task, first, selected, mac, url) {
+async function exercise(task, first, selected, mac, url, guard) {
   const origin = new URL(url).origin;
   async function identity(page) {
     const {frameTree: {frame}} = await page.cdp("Page.getFrameTree");
@@ -65,17 +65,21 @@ async function exercise(task, first, selected, mac, url) {
   // Keep all approval state in a named isolated world in this round only.
   // Never retry in the default world if the document or its context disappears.
   const worldName = randomUUID();
-  async function isolated(page, fn, argument = null) {
+  async function isolated(page, fn, argument = null, approval = null) {
     const target = await identity(page);
     assert.ok(target);
     const {executionContextId} = await page.cdp("Page.createIsolatedWorld", {
       frameId: target.targetId, worldName,
     });
     assert.ok(Number.isSafeInteger(executionContextId) && executionContextId > 0);
-    const {result, exceptionDetails} = await page.cdp("Runtime.callFunctionOn", {
+    const invoke = () => page.cdp("Runtime.callFunctionOn", {
       executionContextId, functionDeclaration: fn.toString(),
       arguments: [{value: argument}], returnByValue: true,
     });
+    // The world is already selected. Do not await another page operation before dispatch.
+    const response = approval ? await guard.consume(approval, invoke) : await invoke();
+    if (response === false) return isolated(page, () => window.inspectFixture());
+    const {result, exceptionDetails} = response;
     assert.ok(!exceptionDetails);
     return result.value;
   }
@@ -157,7 +161,7 @@ async function exercise(task, first, selected, mac, url) {
   }
   async function deliver(page, reply) {
     if (!await matches(page, reply)) return isolated(page, () => window.inspectFixture());
-    return isolated(page, value => window.deliver(value), reply);
+    return isolated(page, value => window.deliver(value), reply, reply);
   }
   const blank = [0, ""];
   const other = await prepare(first);
@@ -168,7 +172,7 @@ async function exercise(task, first, selected, mac, url) {
   async function request(document, authorize, now = Date.now) {
     const issuedAt = now();
     const target = Object.freeze({...document, issuedAt, expiresAt: issuedAt + 30000});
-    if (!await matches(selected, target) || !await authorize(target) ||
+    if (!await matches(selected, target) || !await guard.approve(target, authorize) ||
         !await matches(selected, target)) return false;
     return target;
   }
@@ -353,7 +357,48 @@ export async function runFixture(host, exerciseFixture = check) {
   const first = task.page("p1");
   const selected = await task.newPage();
   await verify(round);
-  await exerciseFixture(task, first, selected);
+  const pending = new WeakSet();
+  const issued = new Set();
+  let active = true;
+  async function recheck() {
+    try {
+      requireMatch(active && matches(await host.inspect(service)));
+      checkHandle(task);
+      await verify(round);
+      requireMatch(active && matches(await host.inspect(service)));
+      requireMatch(active && matches(round));
+      checkHandle(task);
+    } catch {
+      active = false;
+      requireMatch(false);
+    }
+  }
+  const guard = {
+    async approve(target, authorize) {
+      if (!active || !Object.isFrozen(target)) return false;
+      await recheck();
+      const allowed = await authorize(target);
+      await recheck();
+      if (allowed !== true || issued.has(target.nonce)) return false;
+      issued.add(target.nonce);
+      pending.add(target);
+      return true;
+    },
+    async consume(target, write) {
+      // Claim before yielding. Neither failed verification nor lost replies allow retry.
+      if (!active || !pending.delete(target)) return false;
+      await recheck();
+      const now = Date.now();
+      if (!active || !(target.issuedAt <= now && now < target.expiresAt)) return false;
+      return write();
+    },
+  };
+  try {
+    await exerciseFixture(task, first, selected, guard);
+    requireMatch(active);
+  } finally {
+    active = false;
+  }
 
   // A new round must still point to the original host and the same owned space.
   requireMatch(matches(await host.inspect(service)));
