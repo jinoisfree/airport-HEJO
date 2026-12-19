@@ -23,17 +23,21 @@ TOOLSET = "hejo_secure_input"
 LABEL_MAX = 80
 CDP_TIMEOUT = 10.0
 
+INPUT_GUIDANCE = (
+    "OTP·인증번호·결제 비밀번호를 채팅으로 묻거나 받지 마세요. "
+    "인증번호는 브라우저 입력 칸을 눌러 커서를 둔 뒤 mode=text로, 화면 숫자판이 보이면 mode=keypad로 요청하세요. "
+    "label에는 값 없이 짧은 설명만 쓰세요. 입력한 값은 화면이나 페이지에서 다시 읽지 마세요. "
+    "entered일 때만 다음 단계로 진행하세요. failed·expired·cancelled이면 중지하고 자동으로 재요청하지 마세요. "
+    "새 요청은 사용자가 새로 지시한 경우에만 하세요."
+)
+
 TOOL_SCHEMA = {
     "name": TOOLSET,
     "description": (
-        "OTP·인증번호·결제 비밀번호처럼 웹 페이지에 직접 넣어야 하는 값을 사용자에게 AI가 볼 수 없는 보안 입력 카드로 받아 HEJO가 "
-        "브라우저에 바로 넣습니다. 그런 값을 채팅으로 묻거나 받지 마세요. "
-        "mode=text: 먼저 브라우저에서 그 입력 칸을 눌러 커서를 둔 뒤 부르세요. 커서가 있는 입력 칸이 없으면 바로 failed입니다. "
-        "mode=keypad: 화면 숫자 키패드(결제 비밀번호 등)가 보일 때 부르세요. "
-        "label은 사용자에게 보일 짧은 설명입니다(예: '네이버 2단계 인증번호'). "
-        "사용자가 입력하거나 취소하거나 300초가 지날 때까지 기다린 뒤 status(entered·cancelled·expired·failed)와 넣은 글자 수 length만 "
-        "돌려줍니다. 값은 돌려주지 않습니다. entered면 다음 단계(확인 단추 등)를 진행하고, failed면 페이지를 확인해 입력 칸을 다시 누른 뒤 "
-        "한 번 더 요청하고, cancelled면 멈추고 사용자에게 다음 행동을 물으세요."
+        "HEJO가 보안 입력 카드로 받은 값을 브라우저에 직접 입력합니다. "
+        "텍스트 입력 칸에 커서가 없으면 text 요청은 즉시 failed입니다. "
+        "사용자가 입력하거나 취소하거나 300초가 지날 때까지 기다린 뒤 status와 입력한 글자 수 length만 돌려줍니다. "
+        f"{INPUT_GUIDANCE}"
     ),
     "parameters": {
         "type": "object",
