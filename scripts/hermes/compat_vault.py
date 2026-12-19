@@ -491,10 +491,13 @@ def run(src, binary, *, rpc_only=False):
         print("PASS Vault 두 직원의 관리자별 목록 장애 5095·실패 CLI 재시도 없음·재조회 항목 보존", flush=True)
         if not rpc_only:
             probe_plugin(server[2], canary, revisions=revisions)
+            def fresh(name):
+                return stack.enter_context(connection(profiles / name, *server))
+
             from compat_vault_route import probe_route
-            require(probe_route(sockets, canary, profiles), "직원 금고 요청과 대기")
+            require(probe_route(sockets, canary, profiles, fresh=fresh), "직원 금고 요청과 대기")
             from compat_vault_unlock import probe_unlock
-            probe_unlock(sockets, dict(zip(sockets, calls)), canary, profiles)
+            probe_unlock(sockets, dict(zip(sockets, calls)), canary, profiles, fresh=fresh)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():

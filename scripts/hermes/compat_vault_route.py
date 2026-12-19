@@ -283,7 +283,65 @@ def _replay_check(snapshot, receipt, submission, timeline, history):
     return "matched"
 
 
-def _turn(ws, manager, markers, *, profile, directory, probe=None):
+class _CatchUp:
+    """원 연결은 대조용으로 유지한다. 새 연결에서는 도구나 제출을 실행하지 않는다."""
+
+    def __init__(self, ws, markers, snapshot):
+        self.ws = ws
+        self.markers = markers
+        self.session = snapshot["session_id"]
+        self.epoch = snapshot["replay_epoch"]
+        self.pushed = []
+        self.prefix = self._read(1, "session.events.since", replay_epoch=self.epoch,
+                                 last_sequence=snapshot["last_sequence"])
+        require(not self.pushed and self.prefix.get("snapshot_required") is False
+                and self.prefix.get("truncated") is False and self.prefix.get("replay_epoch") == self.epoch,
+                "새 연결 재생")
+        before = self.prefix["events"]
+        require(before and self.prefix["count"] == len(before)
+                and before[-1]["seq"] == self.prefix["latest_seq"] == self.prefix["last_sequence"]
+                and any(e["type"] == "tool.start" and e["payload"].get("name") == "hejo_vault_wait" for e in before)
+                and not any(e["type"] == "message.complete" or
+                            (e["type"] == "tool.complete" and e["payload"].get("name") == "hejo_vault_wait")
+                            for e in before), "새 연결 대기 시작 경계")
+
+    def _read(self, rid, method, **params):
+        self.ws.send(json.dumps(dict(jsonrpc="2.0", id=rid, method=method,
+                                     params=dict(session_id=self.session, **params))))
+        deadline = time.monotonic() + 10
+        while True:
+            raw = self.ws.recv(timeout=deadline - time.monotonic())
+            encoded = raw.encode() if isinstance(raw, str) else raw
+            require(not any(marker in encoded for marker in self.markers), "새 연결 응답 노출")
+            frame = json.loads(raw)
+            if frame.get("method") == "event" and "id" not in frame:
+                event = frame["params"]
+                # 세션에 속하지 않는 알림은 턴의 재생 기록에 포함되지 않는다.
+                if not event.get("session_id") and not event.get("type", "").startswith(("tool.", "message.")):
+                    continue
+                require(event.get("session_id") == self.session, "새 연결 세션")
+                self.pushed.append(event)
+                continue
+            require(frame.get("id") == rid and "method" not in frame and "error" not in frame
+                    and isinstance(frame.get("result"), dict), "새 연결 조회 응답")
+            return frame["result"]
+
+    def finish(self, history):
+        resumed = self._read(2, "session.resume", omit_messages=True)
+        require(resumed.get("session_id") == self.session and resumed.get("stored_session_id") == self.session
+                and resumed.get("replay_epoch") == self.epoch and resumed.get("running") is False,
+                "새 연결 이어 쓰기")
+        # 응답 직후에 도착한 프레임도 포함한다. 원본 배열을 정렬하거나 중복을 제거하지 않는다.
+        self._read(3, "tools.list")
+        combined = self.prefix["events"] + self.pushed
+        require(json.dumps(combined, sort_keys=True) == json.dumps(history["events"], sort_keys=True)
+                and resumed.get("last_sequence") == history["latest_seq"], "새 연결 재생과 이어 쓰기 순서")
+        require(sum(e["type"] == "message.complete" for e in self.pushed) == 1
+                and sum(e["type"] == "tool.complete" and e["payload"].get("name") == "hejo_vault_wait"
+                        for e in self.pushed) == 1, "새 연결 대기와 턴 완료 횟수")
+
+
+def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None):
     deadline = time.monotonic() + 90
     events = []
     timeline = []
@@ -291,16 +349,20 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
     session = None
     finished = False
     waiting = None
+    catch_up = None
     submission = "dlv_" + secrets.token_hex(12)
 
     def rpc(rid, method, **params):
-        nonlocal finished, waiting
+        nonlocal finished, waiting, catch_up
         ws.send(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=rid)))
         reply = None
         while reply is None or (method == "prompt.submit" and not finished):
             # 접수 응답과 대기 시작 이벤트가 모두 도착해야만 소켓을 연다.
             if (directory and method == "prompt.submit" and reply and waiting is None and events
                     and events[-1]["type"] == "tool.start" and events[-1]["payload"].get("name") == "hejo_vault_wait"):
+                if observer is not None:
+                    require(observer is not ws, "새 연결 분리")
+                    catch_up = _CatchUp(observer, markers, snapshot)
                 waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc, probe)
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
@@ -389,6 +451,11 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
             replay = "matched" if ordered and same else "unbound"
         if waiting:
             replay = _replay_check(snapshot, receipt, submission, timeline, history)
+            if observer is not None:
+                require(catch_up is not None and replay == "matched", "새 연결 대조 원본")
+                catch_up.finish(history)
+                print(f"PASS Vault catch-up {profile} {operation} before={len(catch_up.prefix['events'])} "
+                      f"after={len(catch_up.pushed)}", flush=True)
             verdict = "PASS" if replay == "matched" else "FAIL"
             latest = history.get("last_sequence") == history.get("latest_seq")
             print(f"{verdict} Vault session.events.since {profile} {operation} replay={replay} "
@@ -450,14 +517,15 @@ def _evidence(events, manager, seen):
     return identity, bound, outcome
 
 
-def probe_route(sockets, canary, profiles=None):
-    """호출자가 attach의 profile_id와 프로토콜을 확인한 두 연결만 사용한다."""
+def probe_route(sockets, canary, profiles=None, *, fresh=None):
+    """원 연결과 관찰 연결 모두 호출자가 attach의 프로필과 프로토콜을 확인한다."""
     require(set(sockets) == {"alpha", "beta"} and sockets["alpha"] is not sockets["beta"], "금고 직원 연결")
     seen, sessions = set(), set()
     intents = set()
     directory = profiles.parent / "route" if profiles else None
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        turn = _turn(sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory)
+        turn = _turn(sockets[profile], manager, secret_markers(canary), profile=profile, directory=directory,
+                     observer=fresh(profile) if fresh else None)
         if turn is None:
             continue
         session, events, generation, submission, replay, (anchored, fields) = turn

@@ -116,7 +116,7 @@ class _Probe:
         require(self.methods == expected, "RPC 순서와 횟수")
 
 
-def probe_unlock(sockets, calls, canary, profiles):
+def probe_unlock(sockets, calls, canary, profiles, *, fresh):
     root = profiles.parents[2]
     require(root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name)
             and profiles == root / "probe/.hermes/profiles"
@@ -136,7 +136,8 @@ def probe_unlock(sockets, calls, canary, profiles):
             try:
                 probe = _Probe(store, profile, manager, state, key, device, canary)
                 session, _, _, _, replay, binding = _turn(sockets[profile], manager, secret_markers(canary),
-                                                          profile=profile, directory=directory, probe=probe)
+                                                          profile=profile, directory=directory, probe=probe,
+                                                          observer=fresh(profile))
                 require(session not in sessions and replay == "matched" and binding[0], "해제 결과와 재생")
                 sessions.add(session)
                 (directory / "expected").unlink()

@@ -328,6 +328,55 @@ class VaultRouteTests(unittest.TestCase):
                 result = route._replay_check(frames[0]["result"], frames[4]["result"], "original", timeline, history)
                 self.assertEqual(result == "matched", change == "valid")
 
+    def test_new_connection_catches_wait_end_and_completion_once(self):
+        for change in ("valid", "missing", "duplicate", "late_duplicate", "reverse", "overlap",
+                       "wrong_session", "no_session", "wrong_epoch", "still_running", "early_end", "secret", "changed"):
+            with self.subTest(change=change):
+                original = staff_stream("first", "onepassword", "a" * 64)
+                frames = [json.loads(raw) for raw in original.recv.side_effect]
+                snapshot, history = frames[0]["result"], frames[-1]["result"]
+                before, after = history["events"][:4], history["events"][4:]
+                resumed = dict(snapshot, last_sequence=8, running=False)
+                if change == "missing":
+                    after.pop(0)
+                elif change == "duplicate":
+                    after.append(after[-1])
+                elif change == "reverse":
+                    after.reverse()
+                elif change == "overlap":
+                    after.insert(0, before[-1])
+                elif change == "wrong_session":
+                    after[0] = dict(after[0], session_id="other")
+                elif change == "no_session":
+                    after.append(dict(after[-1], session_id=None))
+                elif change == "wrong_epoch":
+                    resumed["replay_epoch"] = "other"
+                elif change == "still_running":
+                    resumed["running"] = True
+                elif change == "early_end":
+                    before.append(after.pop(0))
+                elif change in ("changed", "secret"):
+                    after[-1] = dict(after[-1], payload=dict(text=change))
+                prefix = dict(history, events=before, count=len(before), last_sequence=before[-1]["seq"],
+                              latest_seq=before[-1]["seq"])
+                packets = [dict(method="event", params=dict(type="gateway.notice")),
+                           dict(id=1, result=prefix), dict(method="event", params=after[0]),
+                           dict(id=2, result=resumed)]
+                packets.extend(dict(method="event", params=e) for e in after[1:])
+                if change == "late_duplicate":
+                    packets.append(dict(method="event", params=after[-1]))
+                packets.append(dict(id=3, result={}))
+                ws = Mock()
+                ws.recv.side_effect = map(json.dumps, packets)
+                if change == "valid":
+                    route._CatchUp(ws, (b"secret",), snapshot).finish(history)
+                    self.assertEqual([json.loads(c.args[0])["method"] for c in ws.send.call_args_list],
+                                     ["session.events.since", "session.resume", "tools.list"])
+                else:
+                    with self.assertRaises(ValueError) as caught:
+                        route._CatchUp(ws, (b"secret",), snapshot).finish(history)
+                    self.assertNotIn("secret", str(caught.exception))
+
     def test_no_anchor_on_stale_or_missing_public_fields(self):
         for index, field, value in ((2, "admission_id", "old"), (3, "execution_generation", True),
                                     (5, "seq", 4), (5, "replay_epoch", "old"),
