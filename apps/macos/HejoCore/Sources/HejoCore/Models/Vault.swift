@@ -115,6 +115,34 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
     }
     public var id: String { self["id"] }
     public var action: String { self["action"] }
+    /// 표시만 담당한다. 주문 원본 대조와 실행 권한은 별도로 확인한다.
+    public var paymentSummary: String? {
+        guard action == "payment.use", self["operation"] == "execute" else { return nil }
+        for value in [self["payee"], self["product"]] {
+            guard value.wholeMatch(of: /[가-힣A-Za-z0-9 ._()&+-]{1,80}/) != nil,
+                  value == value.trimmingCharacters(in: .whitespaces),
+                  value.filter(\.isNumber).count < 12 else { return nil }
+        }
+        let currency = self["currency"]
+        let scale: Int
+        switch currency {
+        case "KRW", "JPY": scale = 0
+        case "USD", "EUR", "GBP": scale = 2
+        default: return nil
+        }
+        // 최소 단위 정수 문자열 그대로 자릿수를 나눠 반올림을 피한다.
+        let digits = self["amountMinor"]
+        guard digits.count <= 18 else { return nil }
+        let padded = String(repeating: "0", count: max(0, scale + 1 - digits.count)) + digits
+        let whole = padded.dropLast(scale)
+        var amount = ""
+        for (i, digit) in whole.enumerated() {
+            if i > 0 && (whole.count - i).isMultiple(of: 3) { amount.append(",") }
+            amount.append(digit)
+        }
+        if scale > 0 { amount += "." + padded.suffix(scale) }
+        return "수취인 \(self["payee"])\n상품 \(self["product"])\n금액 \(amount) \(currency)"
+    }
     public var device: String { self["device"] }
     public var profile: String { self["profile"] }
     public var head: String { self["head"] }

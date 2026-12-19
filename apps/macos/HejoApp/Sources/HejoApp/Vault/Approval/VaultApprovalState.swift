@@ -32,9 +32,11 @@ enum VaultApprovalRequest: Hashable, Identifiable {
     var paymentNotice: String? {
         guard case .request(let item) = self, action == "payment.use" else { return nil }
         let target = "\(item["origin"]) · 카드 •••• \(item["last4"])"
-        return item["operation"] == "fill"
-            ? "\(target)\n카드 입력 대상과 필드를 다시 확인할 수 없어 입력을 승인할 수 없습니다. 결제는 별도 승인입니다."
-            : "\(target)\n주문 원본과 최종 결제 조건을 대조할 수 없어 결제를 승인할 수 없습니다."
+        if item["operation"] == "fill" {
+            return "\(target)\n카드 입력 대상과 필드를 다시 확인할 수 없어 입력을 승인할 수 없습니다. 결제는 별도 승인입니다."
+        }
+        let details = item.paymentSummary.map { "요청에 표시된 주문 조건\n\($0)" } ?? "주문 조건을 표시할 수 없습니다."
+        return "\(target)\n\(details)\n주문 원본과 최종 결제 조건을 대조할 수 없어 결제를 승인할 수 없습니다."
     }
     var canApprove: Bool { action == "lock" || action == "vault.unlock" }
     static func title(_ action: String) -> String {

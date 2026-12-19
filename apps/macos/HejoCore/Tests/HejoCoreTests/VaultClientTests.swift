@@ -216,6 +216,16 @@ struct VaultClientTests {
         return try JSONDecoder().decode(VaultChallengeV2.self, from: data).signingData(decision: "approve")
     }
     let bytes = try sign(item)
+    func summary(_ changes: [String: String]) throws -> String? {
+        let data = try JSONSerialization.data(withJSONObject: item.merging(changes) { _, new in new })
+        return try JSONDecoder().decode(VaultChallengeV2.self, from: data).paymentSummary
+    }
+    #expect(try summary([:]) == "수취인 merchant\n상품 item\n금액 49,000 KRW")
+    #expect(try summary(["amountMinor": "1", "currency": "USD"])?.hasSuffix("0.01 USD") == true)
+    #expect(try summary(["amountMinor": "9007199254740993", "currency": "EUR"])?.hasSuffix("90,071,992,547,409.93 EUR") == true)
+    #expect(try summary(["currency": "XYZ"]) == nil)
+    #expect(try summary(["product": "0000 0000 0000 0000"]) == nil)
+    #expect(try summary(["payee": " merchant"]) == nil)
     #expect(!bytes.isEmpty)
     for amount in ["0", "-1", "1.0", "１", "1e2", " 1", "01", 1] as [Any] {
         var invalid = item

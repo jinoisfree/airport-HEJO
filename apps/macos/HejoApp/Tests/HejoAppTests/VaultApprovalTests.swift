@@ -595,6 +595,19 @@ struct VaultApprovalTests {
         #expect(notice.contains("https://example.com · 카드 •••• 1234"))
         #expect(!notice.contains("opaque-card"))
         #expect(notice.contains(execute ? "주문 원본" : "결제는 별도 승인"))
+        #expect(notice.contains("수취인 merchant\n상품 item\n금액 49,000 KRW") == execute)
+        #expect(!notice.contains("pending"))
+        if execute {
+            var unsafe = fields
+            unsafe["currency"] = "UNSUPPORTED"
+            let raw = try JSONSerialization.data(withJSONObject: unsafe)
+            let blocked = VaultApprovalRequest.request(try JSONDecoder().decode(VaultChallengeV2.self, from: raw))
+            let warning = try #require(blocked.paymentNotice)
+            #expect(!blocked.canApprove)
+            #expect(warning.contains("주문 조건을 표시할 수 없습니다."))
+            #expect(!warning.contains("merchant"))
+            #expect(!warning.contains("UNSUPPORTED"))
+        }
     }
 
     @Test func changedUnlockAfterSigningCannotConsumeProtectedInput() async throws {

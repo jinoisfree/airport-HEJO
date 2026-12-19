@@ -721,3 +721,9 @@ head/vault_payment.py에 PaymentTarget과 matches_execution을 추가했다. 관
 - scripts/vault/ego/live/payment.mjs는 같은 DOM 스크립트를 전용 실행 환경에 넣는다. runPaymentFixture는 임시 루프백 서버의 합성 페이지에서만 동작한다. SDK 대역으로 탭·문서·출처·주문 변경을 검사하고 클릭 응답 유실 시 결과를 미확인으로 유지한다. 클릭과 주문 확정은 구분한다.
 
 두 시험은 별개다. SDK 대역의 승인·주문 대조 콜백은 시험용이며 실제 헤드 채팅의 Mac 인증, 설치된 Ego Lite, 주문 제공자를 잇는 경로는 아직 없다. 실제 결제와 계약·운영 변경은 없었다.
+
+## 03·04 헤드 결제 조건과 Mac 시험 서명 연결 (68차)
+
+기존 approval.pending.v2의 payment.use 실행 요청과 approval.decide.v2의 결정·결과 형식을 사용한다. 주문 원본을 검증했다는 별도 필드는 없다. 앱은 요청에 적힌 사이트·카드 끝자리와 함께 수취인, 상품, 최소 단위로부터 환산한 금액과 통화를 표시한다. 표시 범위는 KRW·JPY·USD·EUR·GBP이며 해석할 수 없는 통화나 제한을 벗어난 문구는 숨긴다. 카드 입력과 실행을 구분하고 운영 승인은 계속 차단한다.
+
+격리 시험은 일회용 CryptoKit 키와 임시 등록, HejoCore의 실제 요청 디코딩·표시 문자열·서명 직렬화, Python의 원 직원과 주문 재검증, WKWebView 가상 클릭, 가상 제공자 확정, HejoCore 결과 디코딩을 연결한다. 시험 프로세스 사이의 전달과 결정·결과 변환은 대역이다. 실제 화면 클릭, Secure Enclave 본인 인증, 설치된 Ego Lite, 실주문, 운영 API 연결을 검증하지 않는다. 계약과 운영 상태는 변경하지 않는다.
