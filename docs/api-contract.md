@@ -499,6 +499,8 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/agents/{profile}/skills/{name}` | PUT | 직원의 스킬 켜기·끄기 `{enabled}` → `{name, enabled}` | `plugin/agent-skill-put-ok.json` | `plugin/agent-skill-put-not-found.json` |
 | `/deliveries/{delivery_id}/retry` | POST | 실패한 전달 다시 시도(새 전달 한 건, `recipient_rule: "retry"`) | `plugin/deliveries-retry-ok.json` | `plugin/deliveries-retry-not-found.json`, `plugin/deliveries-retry-not-retryable.json` |
 | `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview` | GET | 헤드 브라우저 미리보기 | `plugin/browser-preview-empty.json` | `plugin/browser-preview-invalid.json` |
+| `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click` | POST | 미리보기 화면 직접 누르기 `{frame_id, x, y}` → `{clicked: true}` | `plugin/browser-preview-click.json` | `plugin/browser-preview-click-stale.json` |
+| `/topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad` | POST | 미리보기 페이지의 숫자 키패드 누르기 `{frame_id, digits}` → `{pressed}` | `plugin/browser-preview-keypad.json` | `plugin/browser-preview-keypad-not-found.json` |
 | `/device` | POST | 기기 작업 교환 | `plugin/device-poll.json` | `plugin/device-invalid.json` |
 | `/fs/complete` | GET | 서버 폴더 이름 자동완성(`path` 쿼리, 홈 아래 폴더만) | `plugin/fs-complete-ok.json` | `plugin/fs-complete-invalid.json` |
 | `/settings` | GET | 앱 공통 설정 조회 `{workspace_root, format_guide}`(새 프로젝트 기본 폴더의 부모, 직원 답 서식 안내 켬) | `plugin/workspace-settings-get-ok.json` | `plugin/workspace-settings-get-db-unavailable.json` |
@@ -587,7 +589,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
 
 **BrowserPreview**
-`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`). 선택 필드 `profile str`(화면의 주인 프로필, 헤드 또는 위임받은 직원).
+`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`). 선택 필드 `profile str`(화면의 주인 프로필, 헤드 또는 위임받은 직원). 선택 필드 `frame_id str`(이 화면 한 장의 불투명 식별자, 누르기 요청에 쓴다), `width int`·`height int`(그 페이지의 보이는 영역 크기, CSS 픽셀). 셋은 화면이 있을 때 함께 붙는다.
 
 **Pending (허락)** `kind: "approval"`
 `id`, `kind`, `state`(`pending`), `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `tool_name str | null`, `command str`(Hermes가 가려서 보낸 값), `description str`, `pattern_key str | null`, `choices`(Hermes 허락 요청의 선택지에 `session`이 있으면 `["allow_once","allow_always_topic","deny"]`, 없으면 `["allow_once","deny"]`: Hermes가 한 번만 허락하게 한 요청(검사 미완료·스마트 거부·수동 전용 명령)은 주제 허용으로 넘기지 않는다. 클라이언트는 이 목록에 있는 버튼만 보인다), `created_at`.
@@ -638,6 +640,10 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 실제 기기 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
 
 **헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제의 헤드 전달이 수행 중(`running`)이면 헤드의 브라우저를, 그 전달에서 `connect`로 넘긴 위임(`sent`·`reporting`)의 대상 직원 전달이 수행 중이면 그 직원의 브라우저를 요청마다 읽는다. 둘 다 수행 중이면 가장 최근에 시작한 직원 전달을 보인다. 화면은 해당 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소(`browser.cdp_url`)의 현재 페이지를 `Page.captureScreenshot`(JPEG)으로 읽는다. 특정 브라우저 제품에 묶이지 않으며 브라우저 교체는 그 주소 변경으로 한다. 루프백 CDP 주소만 쓴다. 응답 `BrowserPreview`에는 선택 필드 `profile`(화면의 주인 프로필)이 붙는다. 주제·전달·위임이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 수행 중인 전달이 없거나 CDP 주소가 없거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
+
+**미리보기 화면 직접 누르기(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/click`, 본문 `{"frame_id": str, "x": number, "y": number}`(x·y는 화면 왼쪽 위 기준 0 이상 1 이하의 비율) → `200 {"clicked": true}`(`Cache-Control: no-store`). 서버는 화면을 내줄 때 `frame_id`와 그 화면을 찍은 CDP 대상 페이지·주인·시각을 (주제, 전달)마다 마지막 한 장만 메모리에 둔다. 그 `frame_id`가 같은 주제·전달에 마지막으로 내준 값이고, 내준 지 30초 이내이며, 화면 주인 전달이 아직 수행 중이고, 같은 대상 페이지가 남아 있을 때만 그 페이지에 마우스 왼쪽 단추 누름·뗌 한 번(`Input.dispatchMouseEvent`, 좌표 x·width, y·height)을 보낸다. 조건이 하나라도 맞지 않으면 `409 preview_stale`이고 누르지 않는다. 본문 형식 오류(필드 누락·추가, 범위 밖 수, 쿼리)는 `400 invalid_request`. 같은 `frame_id`로 30초 안에 여러 번 누를 수 있다(무작위 숫자 키패드 입력). 키 입력·스크롤·끌기는 하지 않는다. 누른 위치는 사용자가 화면에서 누른 자리일 뿐 입력값의 의미를 서버·헤드 모델이 알지 못하며, 좌표와 화면은 메모리에서만 다루고 DB·디스크·로그에 쓰지 않는다. 화면을 찍은 뒤 누르기 전 같은 페이지 안에서 내용이 바뀌면 다른 곳이 눌릴 수 있다(한계).
+
+**미리보기 숫자 키패드 입력(73차, 사용자 결정 2026-12-19)** 인증된 `POST /topics/{topic_id}/deliveries/{delivery_id}/browser-preview/keypad`, 본문 `{"frame_id": str, "digits": str}`(`^[0-9]{1,12}$`) → `200 {"pressed": int}`(누른 수, `Cache-Control: no-store`). `frame_id`·30초·주인 수행 중·같은 대상 페이지 조건과 `409 preview_stale`, `400 invalid_request`는 화면 직접 누르기와 같다. 서버는 그 대상 페이지(하위 프레임 포함, 같은 출처가 아니어도 CDP로 읽는다)에서 보이는 글자가 정확히 숫자 한 자리인 보이는 누를 수 있는 요소를 숫자마다 찾는다. 입력에 쓰이는 모든 숫자가 각각 정확히 하나일 때만 차례로 그 요소의 가운데를 마우스로 누른다(`Input.dispatchMouseEvent`). 하나라도 없거나 둘 이상이면 아무것도 누르지 않고 `409 keypad_not_found`다(숫자가 그림인 키패드 등. 그때는 화면 직접 누르기를 쓴다). 숫자는 이 요청을 처리하는 동안 메모리에서만 쓰고 버리며 응답·오류·로그·DB·헤드 모델에 싣지 않는다. 결제 비밀번호를 채팅 메시지로 보내지 않는 것이 이 경로의 목적이다.
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -1321,6 +1327,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `member_busy` / `project_busy` / `topic_busy` | 409 | 진행 중인 일 때문에 해제·삭제·보관·작업 폴더 변경 불가 | 충돌 |
 | `delivery_not_found` | 404 | 없는 전달 id(재시도) | 없음(목록 새로 고침) |
 | `delivery_not_retryable` | 409 | `failed`가 아닌 전달을 다시 시도 | 충돌(상태 새로 읽기) |
+| `keypad_not_found` | 409 | 미리보기 페이지에서 입력할 숫자 버튼을 숫자마다 정확히 하나씩 찾지 못함(아무것도 누르지 않음) | 화면 직접 누르기로 입력 |
+| `preview_stale` | 409 | 미리보기 누르기의 `frame_id`가 마지막 화면이 아니거나 30초가 지났거나 화면 주인·대상 페이지가 바뀜 | 충돌(미리보기 새로 읽기) |
 | `agent_busy` | 409 | 그 (주제, 직원) 세션에 `running` 전달이 있어 압축 불가 | 충돌 |
 | `invalid_workspace` | 400 | 작업 폴더 또는 기본 폴더 위치(`workspace_root`)가 홈 밖·없음·폴더 아님(`details.reason`: `outside_home`·`not_found`·`not_a_directory`) | 요청 오류(폴더 다시 고르기) |
 | `customer_channel_in_use` | 409 | 그 프로필이 이미 다른 프로젝트의 고객 채널에 연결돼 있음(`details.profile`, `details.project_id`=이미 연결된 프로젝트) | 충돌 |
@@ -1539,6 +1547,10 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/device-poll.json` | http | false | 기기 작업 대기 |
 | `plugin/device-invalid.json` | http | false | 기기 채널 누락 |
 | `plugin/browser-preview-invalid.json` | http | false | 브라우저 미리보기 탭 지정 거부 |
+| `plugin/browser-preview-click.json` | http | false | 미리보기 화면 직접 누르기 |
+| `plugin/browser-preview-click-stale.json` | http | false | 지난 화면 누르기 거부(409) |
+| `plugin/browser-preview-keypad.json` | http | false | 미리보기 숫자 키패드 입력 |
+| `plugin/browser-preview-keypad-not-found.json` | http | false | 숫자 버튼을 찾지 못함(409) |
 | `plugin/event-agent-status.json` | event | false | 직원 상태가 바뀜 |
 | `plugin/event-approval-requested.json` | event | false | 허락 요청이 들어옴 |
 | `plugin/event-approval-requested-origin.json` | event | false | 헤드가 넘긴 글에서 생긴 허락 요청의 approval.requested(10종 표 밖의 변형 예시: `pending.origin` 있음, V7.7) |

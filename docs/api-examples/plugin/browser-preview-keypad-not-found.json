@@ -1,0 +1,23 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1/deliveries/dlv_example_31/browser-preview/keypad",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "frame_id": "frm_example_1",
+      "digits": "000000"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "keypad_not_found",
+      "message": "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요.",
+      "details": {}
+    }
+  }
+}
