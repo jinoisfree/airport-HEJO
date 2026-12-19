@@ -477,7 +477,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 | `/models` | GET | 직원이 고를 수 있는 모델 목록(`agent` 쿼리) | `plugin/models-ok.json` | `plugin/models-agent-not-found.json`, `plugin/models-invalid.json` |
 | `/topics/{topic_id}/agents/{profile}/context` | GET | (주제, 직원) 컨텍스트 사용 토큰/한도(모르면 null) | `plugin/context-ok.json`, `plugin/context-unknown.json` | `plugin/context-not-a-member.json` |
 | `/topics/{topic_id}/agents/{profile}/compress` | POST | (주제, 직원) 대화 압축 후 컨텍스트 사용량 갱신 | `plugin/agent-compress-ok.json` | `plugin/agent-compress-busy.json`, `plugin/agent-compress-not-a-member.json` |
-| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json`, `plugin/vault-settings.json`, `plugin/vault-backup.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
+| `/vault` | POST | 직원 금고 직접 조작과 기기 승인(6절) | `plugin/vault-ok.json`, `plugin/vault-pending.json`, `plugin/vault-consent.json` | `plugin/vault-invalid.json`, `plugin/vault-update-conflict.json` |
 | `/agents` | GET | 직원(Hermes 프로필) 목록 `{items: [{profile, display_name, role, avatar_version}]}` | `plugin/agents-list-ok.json` | `plugin/agents-list-hermes-unavailable.json` |
 | `/agents/{profile}` | GET | 직원 정보(이름·역할·툴셋·스킬 켜짐/연결 여부) | `plugin/agents-get-ok.json` | `plugin/agents-get-not-found.json` |
 | `/agents/{profile}/avatar` | GET | 직원 사진 원본 바이트(`200 image/png`, `Cache-Control: private, no-store`. 본문이 JSON이 아님). 읽을 수 있는 사진이 없으면 `404 avatar_not_found` | `plugin/agents-avatar-ok.json` | `plugin/agents-avatar-profile-not-found.json`, `plugin/agents-avatar-not-found.json` |
@@ -587,7 +587,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 `id`, `message_id`(사용자 메시지), `recipient_profile`, `topic_session_id str`((주제,직원) 세션 행의 id. Hermes 세션 id가 아니다), `state`(`queued`·`running`·`done`·`failed`), `reply_message_id str | null`(`running`이 되어 직원 답 메시지가 만들어지면 채워짐), `error {code, message} | null`(`failed`일 때: `hermes_unavailable`·`hermes_error`·`interrupted`).
 
 **BrowserPreview**
-`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`).
+`frame str | null`(JPEG 한 장을 base64로 인코딩한 문자열. 디코딩한 JPEG는 최대 512 KiB다. 표시할 화면이 없으면 `null`). 선택 필드 `profile str`(화면의 주인 프로필, 헤드 또는 위임받은 직원).
 
 **Pending (허락)** `kind: "approval"`
 `id`, `kind`, `state`(`pending`), `project_id`, `topic_id`, `flight_code`, `profile`, `delivery_id`, `tool_name str | null`, `command str`(Hermes가 가려서 보낸 값), `description str`, `pattern_key str | null`, `choices`(Hermes 허락 요청의 선택지에 `session`이 있으면 `["allow_once","allow_always_topic","deny"]`, 없으면 `["allow_once","deny"]`: Hermes가 한 번만 허락하게 한 요청(검사 미완료·스마트 거부·수동 전용 명령)은 주제 허용으로 넘기지 않는다. 클라이언트는 이 목록에 있는 버튼만 보인다), `created_at`.
@@ -637,7 +637,7 @@ class CustomerSessionReader(Protocol):    # 읽기 전용
 - result는 action, channel, id, ok(불리언), output(최대 4096자), error(성공 시 빈 문자열, 실패 시 1.9.1의 값)를 보낸다. close는 action, channel만 보낸다. 응답은 {"accepted":true} 또는 거부 시 {"accepted":false}다. 다른 채널, 만료, 종료 및 중복 결과를 거부한다. poll 응답에 active_ids(해당 채널의 유효 실행 ID 배열)를 포함한다. 이미 전달한 실행을 다시 배포하지 않는다.
 - 승인과 실행을 합쳐 최대 60초다. 기한 도달 시 {"ok":false,"error":"timeout"}, session.interrupt·철회·채널 종료 시 {"ok":false,"error":"cancelled"}로 대기를 해제한다. 앱은 실행 직전 허락·세대·기한을 재검사하고 통신 실패·유효 목록 이탈·철회 시 실행을 중단한다. 실제 기기 화면 원본은 로컬 메모리에서만 미리보며 접기·종료·권한 상실 때 폐기한다. 허락한 작업의 제한된 텍스트 결과만 모델에 반환한다.
 
-**헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제에서 헤드가 수행 중인 전달(`running`)에 한해 해당 작업 전용 EGO Lite 탭의 최신 화면을 요청마다 읽는다. 주제·전달·전용 탭이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 헤드가 수행 중인 전달이 아니거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
+**헤드 브라우저 미리보기** 인증된 `GET /topics/{topic_id}/deliveries/{delivery_id}/browser-preview` → `200 BrowserPreview`(JSON, `Cache-Control: no-store`). 탭 지정 등 쿼리 매개변수는 받지 않는다(`400 invalid_request`). 지정한 주제의 헤드 전달이 수행 중(`running`)이면 헤드의 브라우저를, 그 전달에서 `connect`로 넘긴 위임(`sent`·`reporting`)의 대상 직원 전달이 수행 중이면 그 직원의 브라우저를 요청마다 읽는다. 둘 다 수행 중이면 가장 최근에 시작한 직원 전달을 보인다. 화면은 해당 프로필의 Hermes 브라우저 설정이 가리키는 CDP 주소(`browser.cdp_url`)의 현재 페이지를 `Page.captureScreenshot`(JPEG)으로 읽는다. 특정 브라우저 제품에 묶이지 않으며 브라우저 교체는 그 주소 변경으로 한다. 루프백 CDP 주소만 쓴다. 응답 `BrowserPreview`에는 선택 필드 `profile`(화면의 주인 프로필)이 붙는다. 주제·전달·위임이 없거나 서로 맞지 않으면 `200 {"frame":null}`을 반환한다. 수행 중인 전달이 없거나 CDP 주소가 없거나 화면 읽기 실패·크기 초과 때도 같다. 다른 탭이나 이전 화면으로 대체하지 않는다. 서버와 앱은 화면을 메모리에서만 처리하며 DB·디스크에 저장하지 않는다.
 
 **개발실.** 인증된 앱의 목록은 items 배열이다. packages는 kind(tool 또는 skill), name, version(숫자 세 부분), description, features(문자열 목록), dependencies(정확한 kind:name@version 문자열 목록), service(없으면 빈 문자열), scopes(문자열 목록), sha256(소문자 64자리), commit(소문자 40자리)을 사용한다. POST는 서버의 승인·검증 기록과 전 필드가 일치해야 한다. 동일 버전 불변, 동일 내용 재등록은 멱등이다. 패키지 소스나 자격을 본문에 보내지 않는다.
 
@@ -963,7 +963,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 1.1절과 2절의 GatewayRunner 경계에서 Hermes v1.0.2, v1.0.6, v1.0.7의 공개 OpenRPC 선택 메서드만 사용한다. 메서드 장부의 undecided 항목은 필수 호환 판정에 넣지 않는다. 검증하지 않은 버전, 알 수 없는 프로필, 지원하지 않는 메서드는 해당 작업만 거절한다. 직원별 연결에서 재전송하지 않는다. 비밀을 포함한 프레임과 본문·예외를 기록하지 않는다.
 
-6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 아래 직접 조작과 별도의 기기 승인만 지원한다. 자동 입력은 브라우저 업무 직원의 승인된 로그인 입력·제출(아래 절)만 제공한다.
+6절의 `POST /vault`는 로그인한 앱 전용이다. HTTPS 또는 직접 루프백 연결, 세션 쿠키, `X-Hejo-Vault: 1`, JSON 본문(최대 32 KiB)을 요구한다. 브라우저 Origin 요청, 쿼리, 리다이렉트, 자동 재시도는 금지한다. 응답은 no-store다. 아래 직접 조작과 별도의 기기 승인만 지원한다. 자동 입력은 제공하지 않는다.
 
 - 본문은 `{profile, action, params, ticket?}`이다. 서버가 현재 직원 목록에서 내부 프로필을 제외하고 검증한다. `prepare`는 params에 `{action}`을 받아 세션·직원·작업에 묶인 60초 일회용 `{ticket}`을 반환한다. 직접 조작 작업은 매번 새 ticket을 사용하고 실행 직전 소비한다. 이 티켓은 재인증 수단이 아니다.
 - `list`는 실제 브라우저 기동과 추가 출처 호출 가능성을 고지하고 직원별 확인 뒤에만 prepare한다. `vault.list {}` → `{items:[{id,backend,kind,label,origin}]}`에서 origin은 문자열(없으면 빈 문자열)이다. 45초 제한. 출처는 local, onepassword, bitwarden으로 제한한다. 목록의 로그인 식별자는 반환하지 않는다.
@@ -988,7 +988,7 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 
 기존 잠금은 v1 전용이다. 이 절은 2절 설정과 6절 일반 허락 및 전달 실패 복구보다 우선한다. 기존 POST /vault 보호를 유지한다. 지원 여부를 검증한 동작만 발행하고 미지원 요청, 위조, 권한 상실과 만료는 실행하지 않는다. 모델에게 결정 권한이나 인증값을 전달하지 않는다.
 
-- 직원 요청 도구는 기존 manager 단독 형식, action이 vault.unlock인 {manager,action}, action이 payment.use이고 operation이 execute 또는 fill인 {manager,action,operation}, 그리고 아래 '직원 금고 설정·일반 사이트 결제·브라우저 업무 직원·백업' 절의 page 형식과 login.use 형식만 받는다. 다른 키 조합과 거래 값 인자는 거절한다. 원 연결의 호출·직원·세션·세대·제출 일치가 필수이며 도구 시작과 완료의 인자 분류가 같아야 한다. payment.use의 origin과 거래 필드는 모델 인자가 아니라 HEJO 실행기가 직원 브라우저의 승인 대상에서 관측한 값만 쓴다. execute는 제공자가 보증한 안정 주문 식별자가 없거나 같은 거래가 이미 실행 선점됐으면 접수하지 않는다. 같은 거래는 호출·요청 번호가 달라도 한 번만 실행하며 결과 불명은 조회만 한다. fill은 브라우저가 입력 기간 내내 배타 접근과 무승인 제출 차단을 보장하는 경우에만 승인할 수 있다. 다른 유형은 검증한 원본 실행기에서만 접수한다. 보호 입력은 공식 인증 절차 또는 승인 후 해당 관리자 전용 경로에서만 소비한다.
+- 직원 요청 도구는 기존 manager 단독 형식 및 action이 vault.unlock인 {manager,action}을 받는다. 원 연결의 호출·직원·세션·세대·제출 일치가 필수다. 다른 유형은 검증한 원본 실행기에서만 접수한다. 보호 입력은 공식 인증 절차 또는 승인 후 해당 관리자 전용 경로에서만 소비한다.
 - 독립 직원의 hejo_vault_request가 {ok:false,request}를 반환하면 같은 턴에서 hejo_vault_wait({request})를 한 번 호출할 수 있다. request는 64자리 소문자 16진수 공개 참조다. 두 도구는 hejo_vault_request 툴셋에 속한다. 원 프로세스의 일회 증명과 직원·세션·제출·실행 세대·원 요청 및 후속 호출의 일치를 확인한 경우만 개인 영역의 로컬 소켓으로 결과를 한 번 전달한다. 대기는 요청 생성부터 최대 60초다. 재시작·만료·연결 교체·불일치·결과 불명은 재시도 없이 중단한다.
 - 후속 결과는 {ok,decision,state}로 제한한다. approved와 succeeded 조합에서만 ok가 true이며 원 업무를 이어갈 수 있다. denied/not_started, approved/failed, approved/unknown은 false다. 검증 실패 또는 시간 초과는 {ok:false}다. 후속 호출 자체는 허락이나 실행 권한이 없고 생략되면 별도 턴을 만들지 않는다. 가짜 모델의 후속 호출은 일반 모델의 자동 호출 보장이 아니다. 예시는 vault-staff.json의 staffTools에 있다.
 - 헤드의 approval.pending.v2는 params {device}로 registered, items와 results를 받는다. 등록되지 않았으면 두 목록이 비어 있다. items는 아래 서명 필드 중 접두어와 decision을 뺀 객체다. results는 현재 관리 범위에 한정된 최근 결정 목록으로 {id,profile,action,decision,state,at}를 제공한다. at은 Unix 초, decision은 pending/approved/denied/expired, state는 not_started/running/succeeded/failed/unknown이다. 감사 기록은 비밀과 거래 내용을 제외하고 30일 보관한다.
@@ -997,21 +997,8 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 - vault.unlock은 scope, leaseSeconds 순이다. profile 범위와 0초는 관리자 자체 만료 정책을 뜻하며 다른 세션의 영향도 표시한다. login.use는 origin, itemRef, purpose 순이고 password.fill은 origin, itemRef, targetDigest, fieldKind 순이다. manager.auth는 accountRef, scope이며 identity.verify는 challengeRef, purpose다.
 - payment.use는 origin, instrumentRef, last4, operation, targetDigest, pendingRef, payee, product, currency, amountMinor 순이다. fill은 pendingRef부터 끝까지 빈 문자열만 허용한다. execute는 전부 필수이며 금액은 최소 통화 단위의 양의 정수 문자열이다. HTTPS origin과 승인 대상의 직원·창·탭·문서·탐색 세대·전체 URL·필드에 결속한 길이 구분 SHA-256 해시를 실행 직전 재검증한다. 로그인 사용·입력·제출·결제는 서로 허락을 대신하지 않는다.
 - 검증된 결제 원본은 pending 한 행으로 결정한다. 일반 /pending/{id}/respond의 서명 없는 두 허락은 400 invalid_request와 “결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요.”를 반환하고 대기를 유지한다. 거절은 허용한다. 결정된 건은 409 already_resolved다. 상시 허락과 off·smart·yolo를 적용하지 않는다. 거래 동일성이나 강제 승인을 보장할 수 없으면 실행하지 않는다. 전달 실패 시 자동 재개방·재실행을 금지한다.
+- 카드 입력 허용 `vault.consent`: Hermes `browser_vault`가 카드를 입력하기 전에 보내는 확인(`approval.request`의 surface가 vault-payment)은 위 pending 한 행이 원본이며, 헤드의 approval.pending.v2에 action `vault.consent`, manager `local` 항목으로 나온다. 유형별 서명 필드는 origin, label, screenDigest 순이다. origin과 label은 Hermes 확인 문구의 출처와 카드 이름이다. screenDigest는 확인을 받은 순간 HEJO가 그 직원의 브라우저(브라우저 미리보기와 같은 CDP 경로)에서 직접 찍은 JPEG의 SHA-256 소문자 hex이고, 찍지 못하면 `none`이다. 공통 필드 generation은 1, sourceRef는 Hermes 확인 식별자의 불투명 값이다. 항목은 서명 밖 필드 `screen`(`{mime:"image/jpeg", data}` 표준 Base64, 최대 512 KiB, 없으면 null)을 함께 싣는다. 화면은 메모리에서만 다루고 DB·디스크·로그에 쓰지 않는다. approve는 Hermes 확인에 once로, deny·만료·재시작은 deny로 한 번만 응답한다. 결과 state는 once 전달을 확인하면 succeeded, 전달하지 못하면 failed, 확인할 수 없으면 unknown이다. 카드 입력 뒤 결제 버튼은 원 직원이 누르고 결과는 직원 보고와 브라우저 미리보기로 확인한다. 허용 순간의 화면과 실제 입력 사이의 변경은 막지 못한다(한계). 직원의 금고 사용 권한은 그 직원의 툴셋 `browser_vault` 켬/끔으로 정한다.
 - 원 호출·세션·세대·직원·주제·전달·동작별 실행 및 재개를 한 번만 선점한다. 살아 있는 승인 프롬프트는 원 응답으로만 이어간다. 그 밖에는 원 턴 종료와 성공을 검증해 동일 세션에서 한 번 재개한다. 확인 불가 시 중지하고 위임 보고는 최종 업무 결과에 한해 HeadDesk.report로만 생성한다.
-
-#### 직원 금고 설정·일반 사이트 결제·브라우저 업무 직원·백업
-
-2026-12-19 사용자 결정으로 추가한다. 아래 직접 조작은 앞의 `POST /vault` 직접 조작 규칙(로컬 앱 전용, 일회 ticket, 32 KiB, no-store)을 따르고 profile은 대상 직원이다. 비밀값·복구 암호는 응답·오류·로그에 넣지 않는다.
-
-- `settings.get {}` → `{ego, paymentLimit, browserRestricted}`. ego는 `{server, space, name}` 또는 null, paymentLimit은 `{currency, amountMinor}` 또는 null(null이면 일반 사이트 결제를 접수하지 않는다), browserRestricted는 bool이다. `settings.set`은 세 필드 중 바꿀 것만 받고 같은 형식을 반환한다. server는 `hejo-`로 시작하는 전용 서비스 이름, amountMinor는 양의 정수 문자열, currency는 KRW·JPY·USD·EUR·GBP 중 하나다. browserRestricted를 바꾸면 직원 도구 설정을 다시 쓰고 `restartRequired: true`를 함께 반환한다. 적용은 직원 대화를 다시 시작한 뒤다. 브라우저 컨텍스트 ID는 저장하지 않고 실행 때 서버 이름과 작업 공간으로 다시 찾는다.
-- `ego.spaces {server}` → `{spaces:[{space, name}]}`는 해당 전용 서비스의 작업 공간 목록을 읽기만 한다. 기본 서비스는 찾지 않는다.
-- 일반 사이트 결제: 직원 요청 도구는 `{manager, action:"payment.use", operation:"execute", page:{amount, payee, product, button}}`도 받는다. page의 네 값은 각각 최대 256자의 CSS 선택자이며 읽을 위치만 알린다. 금액·수취인·상품 문자열은 HEJO가 그 위치에서 직접 읽는다. HTTPS 정확한 출처가 아니거나, 직원 설정의 결제 한도를 넘거나, 금액을 해석할 수 없거나, 선택자가 정확히 한 요소를 가리키지 않으면 접수하지 않는다. 한도는 접수와 승인 직전에 각각 검사한다.
-- 일반 사이트의 pendingRef는 order_ref와 같은 규칙으로 만들며 주문 ID는 `page:` 접두어와 출처·URL·문서 ID·금액·수취인·상품의 해시를 이은 값, 버전은 1이다. 클릭 직전 같은 문서·버튼·금액·수취인·상품을 다시 읽어 하나라도 다르면 실행하지 않는다(failed). 클릭 뒤 문서가 바뀌고 같은 버튼이 사라지면 succeeded로 기록하고 그 밖에는 unknown이다. 이 succeeded는 결제 제출됨을 뜻하며 앱은 그렇게 표시한다. 상점의 결제 완료는 직원이 업무 결과로 보고한다. 마지막 확인과 클릭 사이의 짧은 틈은 막지 못한다(한계).
-- approval.pending.v2의 payment.use 항목은 서명 필드 밖의 선택 필드 `source`("verified"는 HEJO 형식 페이지, "page"는 일반 사이트)와 `preview` `{mime:"image/png", data, digest}`를 가질 수 있다. data는 결제 영역 화면 캡처의 표준 Base64(최대 300 KiB), digest는 그 바이트의 SHA-256 소문자 hex다. 캡처는 요청 수명 동안 메모리에만 두고 저장하지 않는다. 서명 필드와 순서는 바뀌지 않는다.
-- 브라우저 업무 직원: settings의 browserRestricted가 true인 직원에게만 중개 브라우저 도구 `hejo_browser`를 설치한다. 그 직원의 도구 설정에서 terminal·code_execution·browser 계열 툴셋을 빼고 `hejo_browser`와 `hejo_vault_request`를 더한다. 원래 목록은 설치 기록에 남겨 해제 때 되돌린다. 제한을 적용하지 못하면 입력을 차단한다. 인자는 `{action}`과 동작별 필드다: open `{url}`, read `{}`(가시 텍스트, password 입력란 값은 항상 가림), click `{selector}`, type `{selector, text}`(password 입력란 거부), screenshot `{}`(password 입력란 가림), close `{}`. 모든 동작은 그 직원의 전용 Ego 인스턴스에서만 실행한다.
-- 로그인 입력·제출: 브라우저 업무 직원의 요청 도구는 `{manager, action:"login.use"}`도 받는다. origin은 HEJO가 현재 탭의 HTTPS 출처를 관측한다. approval.pending.v2의 login.use 항목은 선택 필드 `candidates:[{itemRef, label}]`(그 관리자의 정확한 출처 항목, 라벨만)를 가지며 itemRef는 빈 문자열로 온다. 앱은 사용자가 고른 itemRef를 채워 서명하고 같은 값을 decide.v2 params의 `itemRef`로 보낸다. 후보에 없는 값은 400이다. purpose는 `"fill_submit"`이다. 승인되면 그 직원의 브라우저 잠금을 잡고(잠금 동안 다른 브라우저 동작은 거절), 대상 탭·문서·출처·필드를 재검증한 뒤 관리자 전용 경로로 읽은 사용자명과 비밀번호를 입력하고 같은 폼을 한 번 제출한다. 끝나거나 실패하면 password 입력란을 비우고 잠금을 푼다. 문서가 바뀌고 같은 출처에 password 입력란이 없으면 succeeded, 그대로면 failed, 시간 초과는 unknown이다. 브라우저 업무 직원이 아니면 입력하지 않는다.
-- `vault.sources`의 각 항목은 선택 필드 `state`(ready, locked, signed_out, reauth_required, not_installed, unavailable 중 하나)를 가질 수 있다.
-- 백업: `backup.list {}` → `{backups:[{id, createdAt, size, verified}]}`. `backup.create {passphrase}` → `{id}`는 직원 프로필의 금고 암호문·키 파일과 백업 형식 판을 복구 암호로 감싸 개인 칸 `vault_backups/`에 저장하고 같은 암호로 다시 열어 확인한다. 키 유도는 scrypt(N=2^17, r=8, p=1), 암호는 AES-256-GCM이다. `backup.preview {id, passphrase}` → `{items, kinds:{login, payment, address}}`는 빈 임시 프로필에 풀어 건수만 센다. `backup.restore {id, passphrase}` → `{restored:true, previous}`는 미리보기 검증이 통과한 경우만 현재 원본을 먼저 같은 방식으로 백업하고(previous는 그 id) 원자적으로 교체한다. 실패하면 원본을 유지한다. `backup.delete {id}` → `{removed}`이며 마지막 검증본은 지우지 않는다. `backup.policy.get {}`·`backup.policy.set {enabled?, intervalDays?, retentionDays?}` → `{enabled, intervalDays, retentionDays}`(기본 false, 1, 30)는 기존 vault_backup_policy를 쓴다. 서버는 복구 암호를 저장하지 않으므로 예약 백업은 앱이 키체인에 둔 복구 암호로 실행 때 보내는 경우만 지원한다. 백업의 Hermes 판이 현재와 다르면 미리보기와 복원을 거절한다. 틀린 암호와 손상은 400 invalid_request, 다른 직원의 백업은 404다. passphrase는 8~1024바이트 문자열이다.
 
 ## 7. 페이지 계약
 
@@ -1517,10 +1504,9 @@ Claude 앱의 JSON·ZIP ingest 성공 응답에는 선택적으로 `import_summa
 | `plugin/vault-ok.json` | http | false | 금고 출처 조회 |
 | `plugin/vault-v2-signing.json` | http | false | 가상 v2 조회와 서명 벡터(vector는 시험 전용) |
 | `plugin/vault-pending.json` | http | false | 미등록 기기의 잠금 요청 조회 |
+| `plugin/vault-consent.json` | http | false | 헤드의 카드 입력 허용 대기 조회(vault.consent, 화면 없음) |
 | `plugin/vault-staff.json` | http | false | 등록 기기의 직원별 잠금 요청 경로 조회 |
 | `plugin/vault-invalid.json` | http | false | 금고 일회 티켓 누락 |
-| `plugin/vault-settings.json` | http | false | 직원 금고 설정 변경(결제 한도·브라우저 업무 직원) |
-| `plugin/vault-backup.json` | http | false | 금고 백업 목록 |
 | `plugin/vault-update-conflict.json` | http | false | 금고 수정 버전 충돌 |
 | `plugin/agents-list-ok.json` | http | false | 직원 목록(역할이 없으면 null, 사진이 있는 atlas만 avatar_version 문자열) |
 | `plugin/app-release-archive-changed.json` | http | false | 요청한 `build`가 지금 게시된 빌드와 다름(409 app_release_changed, `details.current_build`) |

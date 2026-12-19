@@ -1,0 +1,44 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/vault",
+  "request": {
+    "headers": {
+      "Content-Type": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "X-Hejo-Vault": "1"
+    },
+    "body": {
+      "profile": "atlas",
+      "action": "approval.pending.v2",
+      "params": {"device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    }
+  },
+  "status": 200,
+  "response": {
+    "registered": true,
+    "items": [
+      {
+        "server": "s",
+        "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "session": "session",
+        "head": "atlas",
+        "profile": "beta",
+        "requester": "requester",
+        "topicRef": "topic",
+        "deliveryRef": "delivery",
+        "generation": 1,
+        "sourceRef": "consent",
+        "action": "vault.consent",
+        "manager": "local",
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "origin": "https://example.com",
+        "label": "개인 카드",
+        "screenDigest": "none",
+        "screen": null,
+        "nonce": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "expires": 1900000000
+      }
+    ],
+    "results": []
+  }
+}

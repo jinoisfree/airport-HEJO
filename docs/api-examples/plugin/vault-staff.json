@@ -14,8 +14,7 @@
     }
   },
   "staffTools": {
-    "hejo_vault_request": {"arguments":[{"manager":"bitwarden"},{"manager":"bitwarden","action":"vault.unlock"},{"manager":"bitwarden","action":"payment.use","operation":"execute"},{"manager":"bitwarden","action":"payment.use","operation":"fill"},{"manager":"bitwarden","action":"payment.use","operation":"execute","page":{"amount":"#total","payee":"#merchant","product":"#item","button":"#pay"}},{"manager":"bitwarden","action":"login.use"}],"ok":false,"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-    "hejo_browser": {"arguments":[{"action":"open","url":"https://example.com/login"},{"action":"read"},{"action":"click","selector":"#next"},{"action":"type","selector":"#search","text":"keyboard"},{"action":"screenshot"},{"action":"close"}]},
+    "hejo_vault_request": {"ok":false,"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
     "hejo_vault_wait": {
       "arguments":{"request":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
       "results":[{"ok":true,"decision":"approved","state":"succeeded"},{"ok":false,"decision":"denied","state":"not_started"},{"ok":false,"decision":"approved","state":"failed"},{"ok":false,"decision":"approved","state":"unknown"},{"ok":false}]
