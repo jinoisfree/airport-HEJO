@@ -1185,10 +1185,11 @@ class Service:
         from .head.vault_payment import requires_payment_confirmation
 
         payment = row["kind"] == "approval" and requires_payment_confirmation(payload)
+        payment_notice = "결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요."
         if row["kind"] == "approval":
             _only_fields(body, {"choice"})
             if payment and body.get("choice") in ("allow_once", "allow_always_topic"):
-                raise errors.invalid_request("결제 승인은 HEJO를 업데이트한 뒤 헤드 대화창에서 진행해 주세요.")
+                raise errors.invalid_request(payment_notice)
             choice = body.get("choice")
             if choice not in ("allow_once", "allow_always_topic", "deny"):
                 raise errors.invalid_request("choice는 allow_once, allow_always_topic, deny 중 하나여야 합니다.", "choice")
@@ -1212,12 +1213,21 @@ class Service:
         ref = SessionRef(profile=row["profile"], hermes_session_id=session["hermes_session_id"])
         now = self.store.now_ts()
         # 먼저 `resolved`로 선점해 같은 요청의 중복 응답을 막고(두 번째는 409), 그다음 Hermes로 전달한다.
+        # 조회 이후 결제 제한이 추가됐다면 이전 일반 허락으로 선점하지 않는다.
         claimed = self.store.run(
-            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? WHERE id = ? AND state = 'pending'",
-            (json.dumps(resolution), now, pending_id),
+            "UPDATE pending SET state = 'resolved', resolution = ?, resolved_by = 'user', resolved_at = ? "
+            "WHERE id = ? AND state = 'pending' AND payload = ?",
+            (json.dumps(resolution), now, pending_id, row["payload"]),
         )
         if claimed.rowcount != 1:
             current = self.store.one("SELECT * FROM pending WHERE id = ?", (pending_id,))
+            if current is None:
+                raise errors.pending_not_found(pending_id)
+            if current["state"] == "pending":
+                if (current["kind"] == "approval" and resolution.get("choice") != "deny"
+                        and requires_payment_confirmation(json.loads(current["payload"]))):
+                    raise errors.invalid_request(payment_notice)
+                raise errors.invalid_request("요청이 변경되었습니다. 다시 확인해 주세요.")
             raise errors.ApiError(409, "already_resolved", "이미 응답된 요청입니다.",
                                   {"resolved_by": current["resolved_by"], "resolved_at": current["resolved_at"]})
         # 먼저 상태·이벤트를 확정한다: Hermes로 보내는 순간 직원의 턴이 이어질 수 있으므로 `resolved` 이벤트가 그 뒤 이벤트보다 앞서야 한다.
@@ -1246,16 +1256,17 @@ class Service:
             else:
                 await self._hermes(self.runner.answer_question, ref, row["hermes_request_id"], resolution["answers"])
         except errors.ApiError:
-            if payment or (row["kind"] == "approval" and self.store.scalar(
-                "SELECT payload FROM pending WHERE id = ?", (pending_id,)
-            ) != row["payload"]):
+            if payment:
                 # 이미 전달된 거절을 다시 열지 않는다.
                 raise
             # Hermes가 응답을 받지 못했다: 대기 항목을 되돌리고 다시 알려(requested 재방출) 사용자가 다시 답하게 한다.
-            self.store.run(
-                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL WHERE id = ?",
-                (pending_id,),
+            restored = self.store.run(
+                "UPDATE pending SET state = 'pending', resolution = NULL, resolved_by = NULL, resolved_at = NULL "
+                "WHERE id = ? AND state = 'resolved' AND payload = ?",
+                (pending_id, row["payload"]),
             )
+            if restored.rowcount != 1:
+                raise
             self.bus.emit("approval.requested" if row["kind"] == "approval" else "question.requested",
                           {"pending": self.views.pending_by_id(pending_id)})
             self.announcer.agent(row["project_id"], row["profile"], row["topic_id"])

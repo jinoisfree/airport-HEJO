@@ -133,9 +133,15 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
         }
         if suffix.hasPrefix("origin ") && !Self.httpsOrigin(self["origin"]) { throw invalid }
         if action == "payment.use" {
-            guard ["fill","execute"].contains(self["operation"]) else { throw invalid }
+            guard ["fill","execute"].contains(self["operation"]),
+                  self["last4"].wholeMatch(of: /[0-9]{4}/) != nil,
+                  self["targetDigest"].wholeMatch(of: /[0-9a-f]{64}/) != nil,
+                  self["instrumentRef"].contains(where: { !$0.isWhitespace }) else { throw invalid }
             if self["operation"] == "execute" {
-                guard self["amountMinor"].wholeMatch(of: /[1-9][0-9]*/) != nil else { throw invalid }
+                guard self["amountMinor"].wholeMatch(of: /[1-9][0-9]*/) != nil,
+                      ["pendingRef", "payee", "product", "currency"].allSatisfy({ key in
+                          self[key].contains(where: { !$0.isWhitespace })
+                      }) else { throw invalid }
             }
         }
         let blank = self["operation"] == "fill" ? ["pendingRef","payee","product","currency","amountMinor"] : []

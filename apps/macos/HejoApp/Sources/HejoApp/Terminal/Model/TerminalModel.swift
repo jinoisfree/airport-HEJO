@@ -1098,6 +1098,9 @@ final class TerminalModel {
     }
 
     func respond(to item: Pending, choice: ApprovalChoice) async {
+        guard case .approval(let approval) = item, approval.availableChoices.contains(choice) else { return }
+        if case .approval(let current) = pending.items.first(where: { $0.id == item.id }),
+           !current.availableChoices.contains(choice) { return }
         await respondRequest(pendingID: item.id) { plugin in
             _ = try await plugin.respond(pendingID: item.id, choice: choice)
         }

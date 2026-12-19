@@ -601,14 +601,18 @@ struct PendingCard: View {
 
     @ViewBuilder private func approvalBody(_ approval: ApprovalPending, name: String) -> some View {
         label("CLEARANCE REQUEST · \(name)")
-        Text(approval.description.isEmpty ? "명령을 실행해도 될까요?" : approval.description).font(.system(size: 13, weight: .bold))
-        Text(approval.command)
-            .font(.mono(12)).textSelection(.enabled)
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.isDark ? Color(hex: 0x1B1D22) : Color(hex: 0xF2F2F3), in: RoundedRectangle(cornerRadius: 6))
+        if let notice = approval.restrictedVaultNotice {
+            Text(notice).font(.system(size: 13, weight: .bold))
+        } else {
+            Text(approval.description.isEmpty ? "명령을 실행해도 될까요?" : approval.description).font(.system(size: 13, weight: .bold))
+            Text(approval.command)
+                .font(.mono(12)).textSelection(.enabled)
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.isDark ? Color(hex: 0x1B1D22) : Color(hex: 0xF2F2F3), in: RoundedRectangle(cornerRadius: 6))
+        }
         HStack(spacing: 6) {
-            ForEach(approval.choices, id: \.self) { choice in
+            ForEach(approval.availableChoices, id: \.self) { choice in
                 Button { send(choice) } label: {
                     Text(Self.title(choice, item: item, selectedTopicID: model.selectedTopicID)).font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 10).frame(height: 28)

@@ -110,6 +110,14 @@ def test_payment_signing_requires_origin_and_positive_minor_units():
             signing_data_v2(dict(item, amountMinor=amount), "approve")
     fill = dict(item, operation="fill", pendingRef="", payee="", product="", currency="", amountMinor="")
     assert signing_data_v2(fill, "approve")
+    for field in ("pendingRef", "payee", "product", "currency"):
+        with pytest.raises(ValueError):
+            signing_data_v2(item | {field: "   "}, "approve")
+    for challenge in (item, fill):
+        for invalid in ({"last4": "１２３４"}, {"last4": "12345"}, {"last4": 1234}, {"instrumentRef": " "},
+                        {"targetDigest": "a" * 63}, {"targetDigest": "A" * 64}, {"targetDigest": "g" * 64}):
+            with pytest.raises(ValueError):
+                signing_data_v2(challenge | invalid, "approve")
     for origin in ("http://example.com", "https://user@example.com", "https://example.com/",
                    "https://example.com?", "https://example.com#x", "https://example.com:65536",
                    "https://example.com:443", "https://example..com", "https://example.com%2f"):

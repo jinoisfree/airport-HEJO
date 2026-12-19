@@ -260,6 +260,8 @@ private struct VaultApprovalPanel: View {
             Text("서버 \(item.server) · 요청 \(item.id)")
             if item.action == "vault.unlock" {
                 Text("이 직원의 다른 세션도 금고를 사용할 수 있습니다. \(VaultManager.unlockDuration)")
+            } else if let notice = item.paymentNotice {
+                Text(verbatim: notice)
             } else if !item.canApprove {
                 Text("이 버전에서 승인할 수 없는 요청입니다.")
             }

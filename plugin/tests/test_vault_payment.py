@@ -169,6 +169,43 @@ async def test_payment_refuses_unsigned_choices_and_still_accepts_deny(hermes_ho
         assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
 
 
+@pytest.mark.parametrize("choice", ["allow_once", "allow_always_topic"])
+@async_test
+async def test_payment_reclassification_before_claim_blocks_stale_choice(hermes_home, monkeypatch, choice):
+    import json
+
+    fake = FakeHermes.with_team()
+    async with make_env(hermes_home, fake=fake) as env:
+        _, tid = await new_topic(env, members=("mira",), lead="mira")
+        fake.script("mira", Approval(), Complete())
+        await ok_message(env, tid, text="test", to=["mira"])
+        store = env.runtime.store
+        await wait_for(lambda: store.scalar("SELECT COUNT(*) FROM pending") == 1)
+        (item,) = (await env.ok(await env.get("/pending", topic_id=tid)))["items"]
+        assert choice in item["choices"]
+        path = f"/pending/{item['id']}/respond"
+        run = store.run
+
+        def restrict_before_claim(sql, params=()):
+            if sql.startswith("UPDATE pending SET state = 'resolved'"):
+                restricted = dict(tool_name="browser_vault", pattern_key="vault-payment",
+                                  command="", description="", offers=["once", "deny"])
+                run("UPDATE pending SET payload=? WHERE id=?", (json.dumps(restricted), item["id"]))
+            return run(sql, params)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "run", restrict_before_claim)
+            response = await env.post(path, {"choice": choice})
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_request"
+        assert store.scalar("SELECT state FROM pending") == "pending"
+        assert not store.scalar("SELECT COUNT(*) FROM topic_grants")
+        assert not fake.calls_of("respond_approval")
+        await env.ok(await env.post(path, {"choice": "deny"}))
+        await env.idle()
+        assert [call["choice"] for call in fake.calls_of("respond_approval")] == ["deny"]
+
+
 @async_test
 async def test_late_payment_hint_during_failed_deny_prevents_reopening(hermes_home, monkeypatch):
     import asyncio

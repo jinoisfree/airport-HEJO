@@ -575,6 +575,28 @@ struct VaultApprovalTests {
         })
     }
 
+    @Test(arguments: ["fill", "execute"])
+    func paymentCardsDistinguishInputAndExecutionWithoutGrantingEither(operation: String) throws {
+        let execute = operation == "execute"
+        let fields: [String: Any] = [
+            "server": "example.com", "device": "d", "session": "session", "head": "atlas", "profile": "worker",
+            "requester": "topic", "topicRef": "t", "deliveryRef": "delivery", "generation": 1, "sourceRef": "source",
+            "action": "payment.use", "manager": "local", "id": "payment", "nonce": "n", "expires": 1,
+            "origin": "https://example.com", "instrumentRef": "opaque-card", "last4": "1234",
+            "operation": operation, "targetDigest": String(repeating: "a", count: 64),
+            "pendingRef": execute ? "pending" : "", "payee": execute ? "merchant" : "",
+            "product": execute ? "item" : "", "currency": execute ? "KRW" : "", "amountMinor": execute ? "49000" : ""
+        ]
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let item = VaultApprovalRequest.request(try JSONDecoder().decode(VaultChallengeV2.self, from: data))
+        #expect(!item.canApprove)
+        #expect(item.title == (execute ? "결제 실행" : "카드 정보 입력"))
+        let notice = try #require(item.paymentNotice)
+        #expect(notice.contains("https://example.com · 카드 •••• 1234"))
+        #expect(!notice.contains("opaque-card"))
+        #expect(notice.contains(execute ? "주문 원본" : "결제는 별도 승인"))
+    }
+
     @Test func changedUnlockAfterSigningCannotConsumeProtectedInput() async throws {
         let pending = Self.unlockRequest()
         let harness = await TerminalHarness.make { $0.plugin("POST", "/vault", .ok(pending)) }
@@ -728,10 +750,10 @@ struct VaultApprovalTests {
         #expect(harness.server.sent("POST", path).isEmpty)
 
         await model.perform(.respondApproval(request, .allowOnce))
+        await model.perform(.respondApproval(request, .allowAlwaysTopic))
         let posts = harness.server.sent("POST", path)
-        #expect(posts.count == 1)
-        #expect(posts.first?.json["choice"] == .string("allow_once"))
-        #expect(model.pendingForSelectedTopic.isEmpty)
+        #expect(posts.isEmpty)
+        #expect(model.pendingForSelectedTopic.map(\.id) == ["pnd_payment"])
         #expect(openings == 1)
         #expect(!harness.server.requests.contains { $0.path.contains("/vault") })
     }

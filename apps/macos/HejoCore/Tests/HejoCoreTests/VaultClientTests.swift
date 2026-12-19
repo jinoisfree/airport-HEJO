@@ -226,6 +226,21 @@ struct VaultClientTests {
     fill["operation"] = "fill"
     for key in ["pendingRef", "payee", "product", "currency", "amountMinor"] { fill[key] = "" }
     #expect(try sign(fill) != bytes)
+    for original in [item, fill] {
+        for (key, value) in [("last4", "１２３４"), ("last4", "12345"), ("last4", "123"),
+                             ("targetDigest", String(repeating: "F", count: 64)),
+                             ("targetDigest", String(repeating: "g", count: 64)),
+                             ("targetDigest", String(repeating: "0", count: 63)), ("instrumentRef", " ")] {
+            var invalid = original
+            invalid[key] = value
+            #expect(throws: VaultClientError.invalidRequest) { _ = try sign(invalid) }
+        }
+    }
+    for key in ["pendingRef", "payee", "product", "currency"] {
+        var invalid = item
+        invalid[key] = "   "
+        #expect(throws: VaultClientError.invalidRequest) { _ = try sign(invalid) }
+    }
     for origin in ["http://example.com", "https://user@example.com", "https://example.com/",
                    "https://example.com?", "https://example.com#x", "https://example.com:65536",
                    "https://example.com:443", "https://example..com", "https://example.com%2f"] {

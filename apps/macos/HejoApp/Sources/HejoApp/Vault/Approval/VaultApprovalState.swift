@@ -2,6 +2,18 @@ import Foundation
 import HejoCore
 import Observation
 
+extension ApprovalPending {
+    // 플러그인이 일반 허락에서 제거한 결제 원문을 다시 표시하지 않는다.
+    var restrictedVaultNotice: String? {
+        guard toolName == "browser_vault" || patternKey == "vault-payment" else { return nil }
+        return "카드 입력 대상이나 거래 내용을 검증할 수 없어 여기서는 거절만 가능합니다."
+    }
+
+    var availableChoices: [ApprovalChoice] {
+        restrictedVaultNotice == nil ? choices : choices.filter { $0 == .deny }
+    }
+}
+
 enum VaultApprovalRequest: Hashable, Identifiable {
     case lock(VaultChallenge)
     case request(VaultChallengeV2)
@@ -12,7 +24,18 @@ enum VaultApprovalRequest: Hashable, Identifiable {
     var manager: String { switch self { case .lock(let c): c.manager; case .request(let c): c.manager } }
     var expires: Int { switch self { case .lock(let c): c.expires; case .request(let c): c.expires } }
     var action: String { switch self { case .lock: "lock"; case .request(let c): c.action } }
-    var title: String { Self.title(action) }
+    var title: String {
+        guard case .request(let item) = self, action == "payment.use" else { return Self.title(action) }
+        return item["operation"] == "fill" ? "카드 정보 입력" : "결제 실행"
+    }
+
+    var paymentNotice: String? {
+        guard case .request(let item) = self, action == "payment.use" else { return nil }
+        let target = "\(item["origin"]) · 카드 •••• \(item["last4"])"
+        return item["operation"] == "fill"
+            ? "\(target)\n카드 입력 대상과 필드를 다시 확인할 수 없어 입력을 승인할 수 없습니다. 결제는 별도 승인입니다."
+            : "\(target)\n주문 원본과 최종 결제 조건을 대조할 수 없어 결제를 승인할 수 없습니다."
+    }
     var canApprove: Bool { action == "lock" || action == "vault.unlock" }
     static func title(_ action: String) -> String {
         switch action {

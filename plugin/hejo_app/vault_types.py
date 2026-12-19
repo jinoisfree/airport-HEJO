@@ -67,10 +67,17 @@ def signing_data_v2(item: dict, decision: str) -> bytes:
     if action == "payment.use":
         if item["operation"] not in ("fill", "execute"):
             raise ValueError
+        if (not isinstance(item["last4"], str) or not re.fullmatch("[0-9]{4}", item["last4"])
+                or not isinstance(item["targetDigest"], str) or not re.fullmatch("[0-9a-f]{64}", item["targetDigest"])):
+            raise ValueError
+        required = ["instrumentRef"]
         if item["operation"] == "execute":
+            required.extend(("pendingRef", "payee", "product", "currency"))
             amount = item["amountMinor"]
             if not isinstance(amount, str) or not re.fullmatch("[1-9][0-9]*", amount):
                 raise ValueError
+        if any(not isinstance(item[field], str) or not item[field].strip() for field in required):
+            raise ValueError
     blank = {"pendingRef", "payee", "product", "currency", "amountMinor"} if item.get("operation") == "fill" else set()
     result = bytearray()
     values = dict(item, prefix="HEJO-Vault-v2", decision=decision)
