@@ -88,3 +88,57 @@ def select_item(expected, inspect):
 def read_item(expected, inspect, fetch):
     resolve = select_item(expected, inspect)
     return resolve(fetch) if resolve else None
+
+
+def _catalog(profile, origin, candidates):
+    # Local synthetic metadata only. Never probe providers to resolve ambiguity.
+    if type(profile) is not str or origin not in ("https://example.com", "https://localhost"):
+        return []
+    unique = {}
+    for row in candidates:
+        if type(row) is not dict or row.get("origin") != origin:
+            continue
+        assignment = _assignment(row.get("assignment"))
+        if not assignment or assignment["profile"] != profile:
+            continue
+        # Two versions of the same item in one source are ambiguous too.
+        key = frozenset((k, v) for k, v in assignment.items() if k != "revision")
+        unique[key] = None if key in unique else (dict(assignment, origin=origin), row)
+    return [entry for entry in unique.values() if entry is not None]
+
+
+def item_choices(profile, origin, candidates):
+    return [choice for choice, _ in _catalog(profile, origin, candidates)]
+
+
+def choose_item(profile, origin, candidates, choice):
+    """Bind an explicit synthetic selection to one source, independent of list order."""
+    if type(choice) is not dict or type(choice.get("revision")) is not int:
+        return None
+    bound = choice.copy()
+
+    def locate():
+        return next((row for key, row in _catalog(profile, origin, candidates) if key == bound), None)
+
+    selected = locate()
+    if selected is None:
+        return None
+    inspect, fetch = selected.get("inspect"), selected.get("fetch")
+    if not callable(inspect) or not callable(fetch):
+        return None
+
+    def current():
+        return (locate() is selected and selected.get("inspect") is inspect
+                and selected.get("fetch") is fetch)
+
+    def guarded(callback):
+        if current():
+            result = callback()
+            if current():
+                return result
+        return None
+
+    resolve = select_item(selected["assignment"], lambda: guarded(inspect))
+    if resolve is None:
+        return None
+    return lambda: resolve(lambda: guarded(fetch))
