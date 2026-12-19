@@ -69,6 +69,7 @@ class VaultRequests:
         self._service = service
         self._owner_pid = os.getpid()
         self._pending: dict[str, _Request] = {}
+        self._unlocking: set[tuple[str, str]] = set()
         self._observed: dict[str, tuple[object, int]] = {}
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
@@ -426,7 +427,11 @@ class VaultRequests:
                 return (not cancelled and req.connected is not None
                         and req.connected(conn) is True and req.live())
 
-        def decide():
+        target = (req.profile, req.manager)
+        reserved = False
+
+        def consume_and_execute():
+            nonlocal reserved
             # 풀에서 기다리는 동안에도 폐기·세션 교체·만료가 일어날 수 있다.
             server = devices.server_id
             if not server:
@@ -450,11 +455,19 @@ class VaultRequests:
                             raise _invalid()
                         if decision == "deny":
                             result = self._record(req, "denied", "not_started")
+                        elif v2 and target in self._unlocking:
+                            # 다른 세션의 해제 성공을 이 요청의 성공으로 넘기거나 뒤늦게 재시도하지 않는다.
+                            result = self._record(req, "approved", "failed")
                         else:
                             self._record(req, "approved", "running")
+                            if v2:
+                                self._unlocking.add(target)
+                                reserved = True
                         del self._pending[req.id]
             if decision == "deny":
                 return result if v2 else {"decision": decision, "locked": False}
+            if v2 and not reserved:
+                return result
             if v2:
                 # 비밀번호를 보내기 전에 원 연결에서 잠김을 확인한다.
                 # 조회 중 요청이 만료되거나 권한이 바뀌어도 실행하지 않는다.
@@ -483,6 +496,15 @@ class VaultRequests:
             if state != "succeeded":
                 raise errors.hermes_error()
             return {"decision": decision, "locked": True}
+
+        def decide():
+            # 호출자가 취소돼도 실행 스레드가 관리자 재조회와 감사 기록을 마칠 때까지 유지한다.
+            try:
+                return consume_and_execute()
+            finally:
+                if reserved:
+                    with self._lock:
+                        self._unlocking.remove(target)
 
         try:
             return await asyncio.to_thread(decide)

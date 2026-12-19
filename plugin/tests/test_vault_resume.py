@@ -96,6 +96,138 @@ def test_one_verified_outcome_without_synthetic_turn(env, staff, decision, state
     assert _pending(env)["results"] == []
 
 
+def _two_unlocks(env, profile="staff", manager="bitwarden"):
+    from hejo_app.head.vault_relay import UnlockCall
+
+    assert _accept(env)
+    first, = _pending(env)["items"]
+    run = env.service.store.run
+    if profile != "staff":
+        env.service._profiles.return_value[profile] = None
+        run("INSERT INTO project_members(project_id,profile,display_name,joined_at) VALUES ('p',?,'other','')",
+            (profile,))
+    run("INSERT INTO topics(id,project_id,flight_no,title,created_at,updated_at) VALUES ('t2','p',2,'test','','')")
+    run("INSERT INTO topic_sessions(id,topic_id,profile,hermes_session_id,created_at) "
+        "VALUES ('s2','t2',?,'second-session','')", (profile,))
+    run("INSERT INTO messages(id,topic_id,seq,author_kind,state,created_at) VALUES ('m2','t2',1,'user','done','')")
+    run("INSERT INTO deliveries(id,message_id,topic_id,project_id,recipient_profile,topic_session,state,created_at) "
+        "VALUES ('d2','m2','t2','p',?,'s2','running','')", (profile,))
+    accept = env.requests.staff_turn(profile, "second-session", "d2")
+    assert accept(UnlockCall(manager, "second-session", 1, "other-call", "b" * 64), lambda conn=None: True)
+    second, = [item for item in _pending(env)["items"] if item["id"] != first["id"]]
+    return first, second
+
+
+@pytest.mark.parametrize("pause_at", ["vault.sources", "vault.unlock", "postflight"])
+def test_same_manager_unlock_across_two_sessions_runs_once(env, staff, pause_at):
+    from threading import Event
+
+    first, second = _two_unlocks(env)
+    bodies = [_decide(env, item) for item in (first, second)]
+    entered, release = Event(), Event()
+    unlocked = False
+
+    def rpc(profile, method, params, **kwargs):
+        nonlocal unlocked
+        # 첫 조회가 본 잠김 상태는 다른 세션이 그 사이 해제해도 변하지 않는다.
+        observed = unlocked
+        stage = "postflight" if observed and method == "vault.sources" else method
+        if stage == pause_at and not entered.is_set():
+            entered.set()
+            assert release.wait(8)
+        if method == "vault.sources":
+            return dict(sources=[_locked(unlocked=observed)])
+        assert method == "vault.unlock" and params["name"] == "bitwarden"
+        unlocked = True
+        return dict(name="bitwarden", unlocked=True)
+
+    async def race():
+        task = asyncio.create_task(env.requests.handle("login-cookie", bodies[0]))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            other = await asyncio.wait_for(env.requests.handle("login-cookie", bodies[1]), 3)
+        finally:
+            release.set()
+        return await task, other
+
+    env.pool.call.side_effect = rpc
+    results = asyncio.run(race())
+    assert [(r["id"], r["decision"], r["state"]) for r in results] == [
+        (first["id"], "approved", "succeeded"), (second["id"], "approved", "failed")]
+    for body in bodies:
+        _reject(env, body)
+    pending = _pending(env)
+    assert not pending["items"] and len(pending["results"]) == 2
+    assert all(result in pending["results"] for result in results)
+    assert [c.args[1] for c in env.pool.call.call_args_list] == ["vault.sources", "vault.unlock", "vault.sources"]
+
+
+@pytest.mark.parametrize("profile,manager", [("other", "bitwarden"), ("staff", "onepassword")])
+def test_independent_unlocks_can_overlap(env, staff, profile, manager):
+    from threading import Barrier
+
+    bodies = [_decide(env, item) for item in _two_unlocks(env, profile, manager)]
+    both = Barrier(2)
+    opened = set()
+
+    def rpc(owner, method, params, **kwargs):
+        if method == "vault.sources":
+            return dict(sources=[_locked(name=m, unlocked=(owner, m) in opened)
+                                 for m in ("bitwarden", "onepassword")])
+        assert method == "vault.unlock"
+        both.wait(timeout=3)
+        opened.add((owner, params["name"]))
+        return dict(name=params["name"], unlocked=True)
+
+    async def race():
+        return await asyncio.gather(*(env.requests.handle("login-cookie", b) for b in bodies))
+
+    env.pool.call.side_effect = rpc
+    assert [r["state"] for r in asyncio.run(race())] == ["succeeded", "succeeded"]
+    assert opened == {("staff", "bitwarden"), (profile, manager)}
+
+
+def test_fresh_approval_rechecks_manager_after_lost_response(env, staff):
+    first, second = _two_unlocks(env)
+    env.pool.call.side_effect = [dict(sources=[_locked()]), TimeoutError(), dict(sources=[_locked(unlocked=True)])]
+    with pytest.raises(errors.ApiError):
+        asyncio.run(env.requests.handle("login-cookie", _decide(env, first)))
+    result = asyncio.run(env.requests.handle("login-cookie", _decide(env, second)))
+    assert result["state"] == "failed"
+    assert [c.args[1] for c in env.pool.call.call_args_list] == ["vault.sources", "vault.unlock", "vault.sources"]
+    assert {r["id"]: r["state"] for r in _pending(env)["results"]} == {
+        first["id"]: "unknown", second["id"]: "failed"}
+
+
+def test_cancelled_caller_cannot_release_running_preflight(env, staff):
+    from threading import Event
+
+    first, second = [_decide(env, item) for item in _two_unlocks(env)]
+    checking, release = Event(), Event()
+
+    def pause(*args, **kwargs):
+        checking.set()
+        assert release.wait(8)
+        return dict(sources=[_locked()])
+
+    async def race():
+        task = asyncio.create_task(env.requests.handle("login-cookie", first))
+        try:
+            assert await asyncio.to_thread(checking.wait, 3)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            result = await asyncio.wait_for(env.requests.handle("login-cookie", second), 3)
+            assert result["state"] == "failed"
+        finally:
+            release.set()
+
+    env.pool.call.side_effect = pause
+    asyncio.run(race())
+    env.pool.call.assert_called_once_with("staff", "vault.sources", {}, timeout=45, vault_guard=ANY)
+    assert [r["state"] for r in _pending(env)["results"]] == ["failed", "failed"]
+
+
 @pytest.mark.parametrize("cause", ["expiry", "loss", "restart", "replacement", "revoked", "failed"])
 def test_no_reexecution_or_stale_decision(env, staff, cause, monkeypatch):
     assert _accept(env)
