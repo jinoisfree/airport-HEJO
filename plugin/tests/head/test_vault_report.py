@@ -12,10 +12,90 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fake_hermes import Complete, Gate, ToolEnd, ToolStart, Wait
 from harness import async_test, make_env, wait_for
 from hejo_app import errors
+from hejo_app.adapter import GatewayRunner
 from hejo_app.head.vault_relay import UnlockCall
+from hejo_app.hermes_gateway import Connection, GatewayPool
 from hejo_app.vault_devices import VaultDevices
 from hejo_app.vault_types import signing_data_v2
 from .test_acceptance_delegation import HEAD, delegate, delegations, reports, stage, turns
+
+
+@pytest.mark.parametrize("completion", ["current", "missing", "foreign"])
+@async_test
+async def test_recovered_worker_turn_reports_once(hermes_home, monkeypatch, completion):
+    """직원 연결 종료부터 재생 판정과 위임 보고까지 연결한다. 게이트웨이 응답만 대체한다."""
+    monkeypatch.setattr("hejo_app.adapter.RECONNECT_BACKOFF_SECONDS", (0,))
+    original, replacement = Connection("atlas", None), Connection("atlas", None)
+    methods = []
+    tool = dict(name="hejo_vault_wait", tool_id="w")
+
+    class Pool:
+        recover = GatewayPool.recover
+
+        async def wait(self, task):
+            return await task
+
+        async def subscribe(self, profile, stored, sink):
+            self.snapshot = dict(session_id=stored, stored_session_id=stored, replay_epoch="epoch", last_sequence=1)
+            self.identity = dict(session_id=stored, replay_epoch="epoch", admission_id="original", execution_generation=2)
+            state = original.bind(stored, self.snapshot)
+            state.sinks.append(sink)
+            return state, None
+
+        async def unsubscribe(self, profile, stored, sink):
+            replacement.state(stored).sinks.remove(sink)
+
+        async def connection(self, profile):
+            assert not original.alive
+            return replacement
+
+        async def rpc(self, profile, method, params):
+            methods.append(method)
+            if method == "prompt.submit":
+                self.delivery = params["submission_id"]
+                original.accept_event(dict(self.identity, type="message.start", seq=2, payload={}))
+                original.accept_event(dict(self.identity, type="tool.start", seq=3, payload=tool))
+                original.close_now()
+                return dict(admission_id="original", status="queued", ref=dict(session_id=params["session_id"]))
+            if method == "session.events.since":
+                assert params["last_sequence"] == 3
+                events = [dict(self.identity, type="tool.complete", seq=4, payload=tool)]
+                if completion != "missing":
+                    events.append(dict(self.identity, type="message.complete", seq=5,
+                                       admission_id="other" if completion == "foreign" else "original",
+                                       payload=dict(status="complete", text="재생된 답변")))
+                return dict(snapshot_required=False, events=events)
+            assert method == "session.resume"
+            return dict(self.snapshot, running=False, last_sequence=4 if completion == "missing" else 5)
+
+    async with make_env(hermes_home) as env:
+        project, topic = await stage(env)
+        pool = Pool()
+        worker = GatewayRunner(pool)
+        fake_turn = env.fake.run_turn
+
+        def run_turn(request):
+            return worker.run_turn(request) if request.session.profile == "atlas" else fake_turn(request)
+
+        monkeypatch.setattr(env.fake, "run_turn", run_turn)
+        origin, _ = await delegate(env, topic, project, instruction="금고 확인")
+        await env.idle()
+        env.runtime.head.relay.completed(pool.delivery)
+        env.runtime.head.relay.catch_up()
+        await env.idle()
+        assert methods == ["prompt.submit", "session.events.since", "session.resume"]
+        report, = reports(env)
+        assert report["message_id"] == origin["id"] and report["state"] == "done"
+        assert delegations(env)[0]["state"] == "reported"
+        assert len(turns(env, HEAD)) == 2
+        text = turns(env, HEAD)[-1]["text"]
+        assert "자동으로 다시 실행하지 마세요" in text
+        state = env.runtime.service.store.scalar("SELECT state FROM deliveries WHERE id=?", (pool.delivery,))
+        if completion == "current":
+            assert state == "done" and "상태: 직원 응답 종료" in text and "재생된 답변" in text
+        else:
+            assert state == "failed" and "업무 결과를 확인할 수 없습니다" in text
+            assert "재생된 답변" not in text
 
 
 @async_test

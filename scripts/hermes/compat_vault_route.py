@@ -130,12 +130,14 @@ def _context(directory):
 
 
 def _binding(snapshot, receipt, timeline, manager, state=None):
-    if state not in (None, "succeeded", "unknown"):
+    if state not in (None, "succeeded", "unknown", "disconnected"):
         return False, "state=False"
     args = {"manager": manager}
     if state:
         args["action"] = "vault.unlock"
-    ok = state != "unknown"
+    ok = state not in ("unknown", "disconnected")
+    expected = {"ok": False} if state == "disconnected" else {
+        "ok": ok, "decision": "approved", "state": state or "succeeded"}
     final = "HEJO_VAULT_WAIT_OK" if ok else "HEJO_VAULT_WAIT_FAILED"
     kinds = [e["type"] for e in timeline]
     if kinds != ["message.start", "tool.start", "tool.complete", "tool.start", "tool.complete", "message.complete"]:
@@ -171,8 +173,8 @@ def _binding(snapshot, receipt, timeline, manager, state=None):
                 and start.get("args") == end.get("args") == {"request": request}
                 and bool(start.get("tool_id")) and start["tool_id"] == end.get("tool_id")
                 and start["tool_id"] != timeline[1]["payload"].get("tool_id"),
-        "delivered": end.get("is_error") is False and end.get("error") in (None, "")
-                     and result == {"ok": ok, "decision": "approved", "state": state or "succeeded"}
+        "waitResult": end.get("is_error") is False and end.get("error") in (None, "")
+                     and result == expected
                      and result["ok"] is ok and timeline[-1]["payload"].get("text") == final,
     }
     return all(checks.values()), " ".join(f"{key}={value}" for key, value in checks.items())
@@ -341,7 +343,7 @@ class _CatchUp:
                         for e in self.pushed) == 1, "새 연결 대기와 턴 완료 횟수")
 
 
-def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None):
+def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None, reconnect=None):
     deadline = time.monotonic() + 90
     events = []
     timeline = []
@@ -352,8 +354,22 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None
     catch_up = None
     submission = "dlv_" + secrets.token_hex(12)
 
+    def record(event):
+        nonlocal finished
+        kind = event.get("type")
+        if session and not finished and event.get("session_id") == session:
+            live.append(event)
+        if kind in ("message.start", "tool.start", "tool.complete", "message.complete"):
+            require(session and event.get("session_id") == session and not finished, "금고 요청 세션")
+            timeline.append(event)
+            if kind == "message.complete":
+                require(event["payload"].get("status", "complete") == "complete", "금고 요청 종료")
+                finished = True
+            elif kind != "message.start":
+                events.append(event)
+
     def rpc(rid, method, **params):
-        nonlocal finished, waiting, catch_up
+        nonlocal waiting, catch_up, ws
         ws.send(json.dumps(dict(jsonrpc="2.0", method=method, params=params, id=rid)))
         reply = None
         while reply is None or (method == "prompt.submit" and not finished):
@@ -364,6 +380,26 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None
                     require(observer is not ws, "새 연결 분리")
                     catch_up = _CatchUp(observer, markers, snapshot)
                 waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc, probe)
+                if reconnect is not None:
+                    require(ws.close_code == 1000 and not finished, "직원 연결 종료 시점")
+                    cursor = live[-1]["seq"]
+                    original = ws
+                    ws = reconnect(profile)
+                    require(ws is not original, "새 티켓 연결")
+                    history = rpc(10006, "session.events.since", session_id=session,
+                                  last_sequence=cursor, replay_epoch=snapshot["replay_epoch"])
+                    require(history.get("snapshot_required") is False and history.get("truncated") is False
+                            and history["count"] == len(history["events"])
+                            and history["replay_epoch"] == snapshot["replay_epoch"], "종료 후 재생")
+                    for event in history["events"]:
+                        require(event["session_id"] == session and event["seq"] == cursor + 1, "재생 연속성")
+                        cursor = event["seq"]
+                        record(event)
+                    require(cursor == history["last_sequence"] == history["latest_seq"], "재생 순번")
+                    resumed = rpc(10007, "session.resume", session_id=session, omit_messages=True)
+                    require(resumed["session_id"] == resumed["stored_session_id"] == session
+                            and resumed["replay_epoch"] == snapshot["replay_epoch"], "종료 후 구독")
+                    continue
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
             require(not any(marker in encoded for marker in markers), "금고 응답 노출")
@@ -378,18 +414,7 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None
                 continue
             if frame.get("method") != "event":
                 continue
-            event = frame["params"]
-            kind = event.get("type")
-            if session and not finished and event.get("session_id") == session:
-                live.append(event)
-            if kind in ("message.start", "tool.start", "tool.complete", "message.complete"):
-                require(session and event.get("session_id") == session and not finished, "금고 요청 세션")
-                timeline.append(event)
-                if kind == "message.complete":
-                    require(event["payload"].get("status", "complete") == "complete", "금고 요청 종료")
-                    finished = True
-                elif kind != "message.start":
-                    events.append(event)
+            record(frame["params"])
         return reply["result"]
 
     snapshot = rpc(10001, "session.create", source="gui", request_id="tsess_" + secrets.token_hex(12),
@@ -412,8 +437,9 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None
             turn, future, consumed = waiting
             if future is not None:
                 require(future.result() is True, "금고 대기 응답")
-            require(all(turn.accept(e) is None for e in live[consumed:]), "금고 중복 전달 차단")
-            require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
+            if reconnect is None:
+                require(all(turn.accept(e) is None for e in live[consumed:]), "금고 중복 전달 차단")
+                require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
     if directory and (directory / "turn-digest").exists():
         path = directory / "turn-digest"
         digest = path.read_text()
@@ -462,14 +488,15 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None, observer=None
                   f"timeline={len(timeline)} toolSubmissionMatched={submission_bound} lastIsLatest={latest}", flush=True)
     if directory and len(events) > 2:
         require(waiting is not None, "금고 대기 호출")
+    outcome = "disconnected" if reconnect else (probe.state if probe else None)
     if probe:
         if not generation_bound:
             print(f"FAIL Vault 목록 포함 도구 이벤트 {len(events)}건, 같은 세대의 6건 또는 8건 필요", flush=True)
         require(generation_bound, "목록 세대 결속")
-        timeline = _discovery_turn(timeline, profile, manager, probe.state)
-        print("PASS Vault 잠김 감지 후 " + ("원 직원 항목 재조회" if probe.state == "succeeded" else "재조회 차단"),
+        timeline = _discovery_turn(timeline, profile, manager, outcome)
+        print("PASS Vault 잠김 감지 후 " + ("원 직원 항목 재조회" if outcome == "succeeded" else "재조회 차단"),
               flush=True)
-    binding = _binding(snapshot, receipt, timeline, manager, probe.state if probe else None)
+    binding = _binding(snapshot, receipt, timeline, manager, outcome)
     return session, events, generation_bound, submission_bound, replay, binding
 
 

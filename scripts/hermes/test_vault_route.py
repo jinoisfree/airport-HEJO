@@ -248,6 +248,13 @@ class VaultRouteTests(unittest.TestCase):
         for event in timeline[1:3]:
             event["payload"]["args"]["action"] = "vault.unlock"
         self.assertFalse(route._binding(*binding)[0])
+        with patch.dict(timeline[5]["payload"], text="HEJO_VAULT_WAIT_FAILED"):
+            for result in ({"ok": False}, {"ok": 0}, SUCCESS, UNKNOWN, {"ok": False, "decision": "approved"}):
+                with patch.dict(timeline[4]["payload"], result=json.dumps(result)):
+                    self.assertEqual(route._binding(*binding, "disconnected")[0],
+                                     result.keys() == {"ok"} and result["ok"] is False)
+        with patch.dict(timeline[4]["payload"], result='{"ok":false}'):
+            self.assertFalse(route._binding(*binding, "disconnected")[0])
         for result, message, other in ((SUCCESS, "HEJO_VAULT_WAIT_OK", "HEJO_VAULT_WAIT_FAILED"),
                                        (UNKNOWN, "HEJO_VAULT_WAIT_FAILED", "HEJO_VAULT_WAIT_OK")):
             state = result["state"]

@@ -7,6 +7,7 @@ import re
 import secrets
 import sys
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -31,7 +32,8 @@ finally:
 
 
 class _Probe:
-    def __init__(self, store, profile, manager, state, key, device, canary):
+    def __init__(self, store, profile, manager, state, key, device, canary, *, disconnect=False):
+        self.disconnect = disconnect
         self.profile, self.manager, self.state = profile, manager, state
         self.store, self.key, self.device = store, key, device
         self.password = canary if state == "succeeded" else canary + "-wrong"
@@ -78,10 +80,23 @@ class _Probe:
         captured = []
 
         def active(conn=None):
-            return (conn is None or conn is self.ws) and turn.waiting(reference)
+            return self.ws.close_code is None and (conn is None or conn is self.ws) and turn.waiting(reference)
 
         require(self.accept(evidence, active, capture=captured.append), "헤드 접수")
-        self.requests.wait_for_result(captured[0], reference, active)
+        ready, released, stopped = Event(), Event(), Event()
+
+        def wait_active():
+            # 결과 확정 뒤 직원에게 보내기 전의 연결 확인에서만 멈춘다.
+            if self.disconnect and captured[0].settled.is_set():
+                ready.set()
+                if not released.wait(15):
+                    return False
+                if not active():
+                    stopped.set()
+                    return False
+            return active()
+
+        self.requests.wait_for_result(captured[0], reference, wait_active)
         cookie = secrets.token_hex(16)
 
         def handle(action, **fields):
@@ -114,6 +129,14 @@ class _Probe:
         if self.state == "succeeded":
             expected.append("vault.sources")
         require(self.methods == expected, "RPC 순서와 횟수")
+        if self.disconnect:
+            try:
+                require(ready.wait(5) and active(), "결과 전달 전 대기")
+                self.ws.close()
+                require(self.ws.close_code == 1000 and not active(), "원 연결 종료")
+            finally:
+                released.set()
+            require(stopped.wait(5) and handle("approval.pending.v2")["results"] == [row], "종료 후 감사 보존")
 
 
 def probe_unlock(sockets, calls, canary, profiles, *, fresh):
@@ -129,15 +152,17 @@ def probe_unlock(sockets, calls, canary, profiles, *, fresh):
     VaultDevices(base).register(base64.b64encode(raw).decode(), device)
     sessions = set()
     for profile, manager in (("alpha", "onepassword"), ("beta", "bitwarden")):
-        for state in ("unknown", "succeeded"):
+        for state, disconnect in (("unknown", False), ("succeeded", False), ("succeeded", True)):
             before = {p: call("vault.sources") for p, call in calls.items()}
             require(source(calls[profile], manager)["unlocked"] is False, "잠금 초기 상태")
-            store = Store(base / f"{profile}-{state}.db", SystemClock())
+            store = Store(base / f"{profile}-{state}-{disconnect}.db", SystemClock())
             try:
-                probe = _Probe(store, profile, manager, state, key, device, canary)
-                session, _, _, _, replay, binding = _turn(sockets[profile], manager, secret_markers(canary),
+                probe = _Probe(store, profile, manager, state, key, device, canary, disconnect=disconnect)
+                original = fresh(profile) if disconnect else sockets[profile]
+                session, _, _, _, replay, binding = _turn(original, manager, secret_markers(canary),
                                                           profile=profile, directory=directory, probe=probe,
-                                                          observer=fresh(profile))
+                                                          observer=None if disconnect else fresh(profile),
+                                                          reconnect=fresh if disconnect else None)
                 require(session not in sessions and replay == "matched" and binding[0], "해제 결과와 재생")
                 sessions.add(session)
                 (directory / "expected").unlink()
@@ -146,6 +171,9 @@ def probe_unlock(sockets, calls, canary, profiles, *, fresh):
                 if state == "succeeded":
                     require(calls[profile]("vault.lock", {"name": manager}) == {"locked": True}, "재잠금")
                 require(all(call("vault.sources") == before[p] for p, call in calls.items()), "직원·관리자 격리")
-                print(f"PASS Vault v2 {profile} {manager} approved/{state} 같은 턴 대기·중복 차단", flush=True)
+                if disconnect:
+                    print(f"PASS Vault disconnect {profile} approved/{state} 직원 미수신·재조회 차단·완료 재생", flush=True)
+                else:
+                    print(f"PASS Vault v2 {profile} {manager} approved/{state} 같은 턴 대기·중복 차단", flush=True)
             finally:
                 store.close()
