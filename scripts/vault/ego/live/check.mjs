@@ -1,6 +1,6 @@
-// Run explicitly with node scripts/vault/ego/live/check.mjs on the Ego Lite host.
+// Synthetic input only. Direct execution must never connect to a browser.
 import assert from "node:assert/strict";
-import {execFileSync, spawnSync} from "node:child_process";
+import {execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {mkdtempSync, rmSync} from "node:fs";
 import {createServer} from "node:http";
@@ -11,9 +11,20 @@ import {fileURLToPath} from "node:url";
 import {fixtureBridge} from "../bridge/client.mjs";
 import {readFrame} from "../bridge/frame.mjs";
 
-const name = "HEJO AC04 " + randomUUID();
+async function check(task, first, selected) {
+  const dir = mkdtempSync(join(tmpdir(), "hejo-ego-"));
+  try {
+    const mac = join(dir, "mac");
+    execFileSync("/usr/bin/swiftc", [fileURLToPath(new URL("../bridge/mac.swift", import.meta.url)),
+      "-o", mac, "-module-cache-path", join(dir, "cache")],
+      {env: {PATH: "/usr/bin:/bin", HOME: dir, HERMES_HOME: dir}, stdio: "ignore"});
+    await checkDocument(task, first, selected, mac);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}
 
-export async function check(task, first, selected, mac) {
+async function checkDocument(task, first, selected, mac) {
   // data: URLs have opaque origins. Serve only static, synthetic HTML.
   let submissions = 0;
   const server = createServer((req, res) => {
@@ -32,7 +43,6 @@ export async function check(task, first, selected, mac) {
     const url = "http://127.0.0.1:" + server.address().port + "/hejo-document-fixture";
     await exercise(task, first, selected, mac, url);
     assert.equal(submissions, 0);
-    console.log("HEJO_FIXTURE_PASS");
   } finally {
     server.close();
     server.closeAllConnections();
@@ -296,46 +306,39 @@ async function exercise(task, first, selected, mac, url) {
   assert.equal((await task.pages()).length, 2);
 }
 
+// Only an isolated test host may supply the two bound rounds. Never discover a CLI.
+export async function runFixture(host, exerciseFixture = check) {
+  const service = "hejo-fixture-" + randomUUID();
+  const name = "HEJO AC04 " + randomUUID();
+  const requireMatch = ok => {
+    if (!ok) throw Error("Ego fixture isolation unconfirmed");
+  };
+  // Inspect the disposable host out of band, before any browser connection.
+  const initial = await host.inspect(service);
+  const profileId = initial?.profileId;
+  requireMatch(typeof profileId === "string" && /^Profile [1-9][0-9]*$/.test(profileId));
+  const matches = info => info?.service === service && info.profileId === profileId &&
+    info.isDefault === false && info.disposable === true && info.offline === true;
+  requireMatch(matches(initial) && initial.fresh === true);
+  const round = await host.openRound(service);
+  requireMatch(matches(round));
+  const task = await round.createTaskSpace(name, profileId);
+  const id = task?.id;
+  requireMatch(Number.isSafeInteger(id) && id > 0 && task.profileId === profileId &&
+    task.name === name && task.ownership === "agent");
+  await exerciseFixture(task, task.page("p1"), await task.newPage());
+
+  // A new round must still point to the original host and the same owned space.
+  requireMatch(matches(await host.inspect(service)));
+  const cleanup = await host.openRound(service);
+  requireMatch(matches(cleanup));
+  const owned = await cleanup.useTaskSpace(id);
+  requireMatch(owned?.id === id && owned.profileId === profileId &&
+    owned.name === name && owned.ownership === "agent");
+  await owned.finish({keep: []});
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const dir = mkdtempSync(join(tmpdir(), "hejo-ego-"));
-  try {
-    const mac = join(dir, "mac");
-    execFileSync("/usr/bin/swiftc", [fileURLToPath(new URL("../bridge/mac.swift", import.meta.url)),
-      "-o", mac, "-module-cache-path", join(dir, "cache")],
-      {env: {PATH: "/usr/bin:/bin", HOME: dir, HERMES_HOME: dir}});
-    const round = input => {
-      const result = spawnSync("ego-browser", ["nodejs"], {
-        input, encoding: "utf8", env: {...process.env, HERMES_HOME: dir},
-      });
-      // Do not echo tab titles or try to resume a failed or handed-off space.
-      // The installed CLI forwards console.log on stderr. Never print either stream.
-      const lines = [result.stdout, result.stderr].join("\n").split(/\r?\n/);
-      if (result.status !== 0 || lines.some(line => line.includes("user_control"))) {
-        throw Error("Ego round interrupted. Check the signed fixture task.");
-      }
-      return lines;
-    };
-    const result = round(`
-      const {check} = await import(${JSON.stringify(import.meta.url)});
-      const task = await createTaskSpace(${JSON.stringify(name)});
-      try {
-        await check(task, task.page("p1"), await task.newPage(), ${JSON.stringify(mac)});
-      } catch (error) {
-        if (error.code !== "ERR_ASSERTION") throw error;
-        console.log("HEJO_FIXTURE_FAIL");
-      }
-    `);
-    const passed = result.includes("HEJO_FIXTURE_PASS") && !result.includes("HEJO_FIXTURE_FAIL");
-    if (!passed && !result.includes("HEJO_FIXTURE_FAIL")) throw Error("Missing Ego verdict");
-    const cleanup = round(`
-      const task = await useTaskSpace(${JSON.stringify(name)});
-      await task.finish({keep: []});
-      console.log("HEJO_FIXTURE_FINISHED");
-    `);
-    assert.ok(cleanup.includes("HEJO_FIXTURE_FINISHED"), "Ego cleanup not confirmed");
-    assert.ok(passed, "Signed fixture failed");
-    console.log("HEJO selected=1 other=0 subframe=0 submit=0 intercepted=0 reuse=0 replay=0 reload=0 field=0 moving=0 reinsert=0 covered=0 hidden=0 readonly=0 type-restored=0 hash=0 back=0 expired=0 finished");
-  } finally {
-    rmSync(dir, {recursive: true, force: true});
-  }
+  console.error("Isolated Ego harness required");
+  process.exitCode = 2;
 }
