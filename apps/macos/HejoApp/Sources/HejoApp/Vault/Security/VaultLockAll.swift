@@ -31,7 +31,19 @@ final class VaultLockAll {
     }
 
     private(set) var outcomes: [String: [VaultManager: Outcome]] = [:]
-    private(set) var observations: [String: [VaultManager: String]] = [:]
+    enum LockObservation: Equatable {
+        case locked, unlocked, failed(String)
+
+        var summary: String {
+            switch self {
+            case .locked: "조회 당시 잠김 · 실행 여부 미확인"
+            case .unlocked: "조회 당시 잠금 해제됨 · 실행 여부 미확인"
+            case let .failed(reason): "상태 조회 실패 · \(reason)"
+            }
+        }
+    }
+
+    private(set) var observations: [String: [VaultManager: LockObservation]] = [:]
     private(set) var started = false
     private(set) var running = false
     private var revisions: [String: Int] = [:]
@@ -69,7 +81,7 @@ final class VaultLockAll {
         VaultManager.allCases.filter {
             switch outcomes[profile]?[$0] {
             case .pending, .unconfirmed: true
-            case .requestFailed: observations[profile]?[$0] == nil
+            case .requestFailed: observations[profile]?[$0] != .locked
             default: false
             }
         }
@@ -147,8 +159,15 @@ final class VaultLockAll {
             if case .requestFailed = outcomes[profile]?[manager] { return false }
             return true
         }
+        func failedCheck(_ manager: VaultManager, _ reason: String) {
+            if acknowledged.contains(manager) {
+                outcomes[profile]?[manager] = .unconfirmed(reason)
+            } else {
+                observations[profile, default: [:]][manager] = .failed(reason)
+            }
+        }
         func fail(_ reason: String) {
-            for manager in acknowledged { outcomes[profile]?[manager] = .unconfirmed(reason) }
+            for manager in targets { failedCheck(manager, reason) }
         }
         guard !Task.isCancelled else { return fail("확인 취소") }
         guard valid() else { return fail("직원 목록 또는 보안 상태 변경") }
@@ -158,16 +177,18 @@ final class VaultLockAll {
             guard !Task.isCancelled else { return fail("확인 취소") }
             guard valid() else { return fail("직원 목록 또는 보안 상태 변경") }
             for manager in targets {
-                if !acknowledged.contains(manager) {
-                    if let source = manager.source(in: sources), source.installed {
-                        observations[profile, default: [:]][manager] = source.unlocked ? "잠금 해제됨" : "잠김"
-                    }
+                guard let source = manager.source(in: sources) else {
+                    failedCheck(manager, "출처 누락 또는 중복")
+                    continue
+                }
+                if !source.installed {
+                    failedCheck(manager, "CLI 미설치")
+                } else if !acknowledged.contains(manager) {
+                    observations[profile, default: [:]][manager] = source.unlocked ? .unlocked : .locked
                 } else if VaultSecurityChange.lock(manager).confirmed(by: sources) {
                     outcomes[profile]?[manager] = .confirmed
-                } else if let source = manager.source(in: sources) {
-                    outcomes[profile]?[manager] = .unconfirmed(source.installed ? "잠금 해제됨" : "CLI 미설치")
                 } else {
-                    outcomes[profile]?[manager] = .unconfirmed("출처 누락 또는 중복")
+                    outcomes[profile]?[manager] = .unconfirmed("잠금 해제됨")
                 }
             }
         } catch {
@@ -209,7 +230,7 @@ struct VaultLockAllButton: View {
                                         Text("\(manager.title) · \(reason)").font(.callout).foregroundStyle(.secondary)
                                     }
                                     if let observed = batch.observations[profile]?[manager] {
-                                        Text("\(manager.title) · 조회 당시 \(observed) · 실행 여부 미확인").font(.callout)
+                                        Text("\(manager.title) · \(observed.summary)").font(.callout)
                                     }
                                 }
                                 if batch.canRecheck(model, profile: profile) {

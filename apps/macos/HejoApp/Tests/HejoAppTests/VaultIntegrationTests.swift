@@ -61,7 +61,7 @@ private actor VaultTransport: HTTPTransport {
 }
 
 private actor BatchTransport: HTTPTransport {
-    enum Scenario { case delayed, partial, denied }
+    enum Scenario { case delayed, partial, denied, busy }
     let scenario: Scenario
     nonisolated let waiting = AsyncStream<Void>.makeStream()
     nonisolated let release = AsyncStream<Void>.makeStream()
@@ -81,8 +81,9 @@ private actor BatchTransport: HTTPTransport {
         switch action {
         case "lock":
             let params = try #require(body["params"] as? [String: String])
-            if scenario == .partial, profile == "atlas", params["name"] == "onepassword" {
-                return HTTPResponse(status: 503)
+            if profile == "atlas", params["name"] == "onepassword" {
+                if scenario == .partial { return HTTPResponse(status: 503) }
+                if scenario == .busy { return HTTPResponse(status: 502) }
             }
             return HTTPResponse(status: 200, body: Data(#"{"locked":true}"#.utf8))
         case "sources":
@@ -94,8 +95,9 @@ private actor BatchTransport: HTTPTransport {
                 }
                 if scenario == .partial, calls.count == 3 { throw URLError(.timedOut) }
             }
+            let unlocked = scenario == .busy && profile == "atlas" && calls.count == 3
             return HTTPResponse(status: 200, body: Data("""
-                {"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":false},
+                {"sources":[{"name":"onepassword","enabled":true,"installed":true,"unlocked":\(unlocked)},
                             {"name":"bitwarden","enabled":true,"installed":true,"unlocked":false}]}
                 """.utf8))
         default: throw URLError(.unsupportedURL)
@@ -122,15 +124,42 @@ struct VaultIntegrationTests {
         let first = batch.outcomes["atlas"]?[.onepassword]
         #expect(first?.reason?.contains("잠금 응답 미확인") == true)
         #expect(batch.outcomes["atlas"]?[.bitwarden]?.reason?.contains("응답 시간") == true)
+        if case let .failed(reason) = batch.observations["atlas"]?[.onepassword] {
+            #expect(reason.contains("응답 시간"))
+        } else {
+            Issue.record("잠금 요청 실패와 별도로 조회 시간 초과를 표시해야 합니다.")
+        }
         #expect(batch.canRecheck(model, profile: "atlas"))
         #expect(!batch.canRecheck(model, profile: "nova"))
         await batch.recheck(model, profile: "nova")
         await batch.recheck(model, profile: "atlas")
         await batch.recheck(model, profile: "atlas")
         #expect(batch.outcomes["atlas"]?[.onepassword] == first)
-        #expect(batch.observations["atlas"]?[.onepassword] == "잠김")
+        #expect(batch.observations["atlas"]?[.onepassword] == .locked)
         #expect(batch.outcomes["atlas"]?[.bitwarden] == .confirmed)
         #expect(!batch.canRecheck(model, profile: "atlas"))
+        #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources",
+                                      "nova/lock", "nova/lock", "nova/sources", "atlas/sources"])
+    }
+
+    @Test func busyManagerRecheckUpdatesOnlyObservedState() async {
+        let server = BatchTransport(.busy)
+        let model = await batchModel(server)
+        let batch = VaultLockAll(profiles: ["atlas", "nova"])
+        await batch.run(model)
+        let first = batch.outcomes["atlas"]?[.onepassword]
+        #expect(first?.reason?.contains("잠금 응답 미확인") == true)
+        #expect(batch.observations["atlas"]?[.onepassword] == .unlocked)
+        #expect(batch.canRecheck(model, profile: "atlas"))
+        #expect(!batch.canRecheck(model, profile: "nova"))
+        await batch.recheck(model, profile: "atlas")
+        #expect(batch.outcomes["atlas"]?[.onepassword] == first)
+        #expect(batch.observations["atlas"]?[.onepassword] == .locked)
+        #expect(!batch.canRecheck(model, profile: "atlas"))
+        #expect(batch.outcomes["atlas"]?[.bitwarden] == .confirmed)
+        for manager in VaultManager.allCases {
+            #expect(batch.outcomes["nova"]?[manager] == .confirmed)
+        }
         #expect(await server.calls == ["atlas/lock", "atlas/lock", "atlas/sources",
                                       "nova/lock", "nova/lock", "nova/sources", "atlas/sources"])
     }
