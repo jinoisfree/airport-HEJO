@@ -100,7 +100,8 @@ def staff_tools(root, monkeypatch):
     return tools
 
 
-@pytest.mark.parametrize("case", ["success", "denied", "unknown", "lost", "replaced", "late_change"])
+@pytest.mark.parametrize("case", ["success", "denied", "unknown", "lost", "replaced", "late_change",
+                                 "send_change", "send_revert", "send_first", "omitted", "retry_denied", "retry_lost"])
 @async_test
 async def test_delegated_unlock(hermes_home, monkeypatch, case):
     plan = runpy.run_path(str(Path(__file__).resolve().parents[3] / "scripts/hermes/fake_model_server.py"))["_plan"]
@@ -145,12 +146,15 @@ async def test_delegated_unlock(hermes_home, monkeypatch, case):
         request = start("hejo_vault_request")
         issued = json.loads(tools[request["name"]](request["args"], session_id=pool.session))
         finish(request, issued)
-        waiting = start("hejo_vault_wait")
-        assert waiting["args"] == {"request": issued["request"]}
         path = svc.store.path.parent / "vw" / issued["request"][:16]
-        await wait_for(path.exists)
+        if case == "omitted":
+            await wait_for(lambda: bool(svc.vault_requests._pending))
+        else:
+            waiting = start("hejo_vault_wait")
+            assert waiting["args"] == {"request": issued["request"]}
+            await wait_for(path.exists)
         item, = (await svc.vault_requests.handle("cookie", pending))["items"]
-        choice = "deny" if case == "denied" else "approve"
+        choice = "deny" if case in ("denied", "retry_denied") else "approve"
         sig = key.sign(signing_data_v2(item, choice), ec.ECDSA(hashes.SHA256()))
         params = dict(device=device, id=item["id"], decision=choice, signature=base64.b64encode(sig).decode())
         if choice == "approve":
@@ -163,11 +167,30 @@ async def test_delegated_unlock(hermes_home, monkeypatch, case):
         loop = asyncio.get_running_loop()
         original_send = socket.socket.sendall
         dropped = []
+        encoded = asyncio.Event()
+        writes = []
+
+        def encode_reply(*args, **kwargs):
+            wire = json.dumps(*args, **kwargs)
+            loop.call_soon_threadsafe(encoded.set)
+            if not release.wait(3):
+                raise TimeoutError()
+            return wire
+
+        if case in ("send_change", "send_revert"):
+            # 마지막 DB 조회 뒤 실제 송신 직전까지 옛 성공 응답을 보류한다.
+            monkeypatch.setattr("hejo_app.head.vault_wait.json", SimpleNamespace(dumps=encode_reply))
 
         def send(peer, data, *args, **kwargs):
-            if peer.family == socket.AF_UNIX and case == "lost" and data.startswith(b'{"ok":'):
-                dropped.append(json.loads(data))
-                raise BrokenPipeError()
+            if peer.family == socket.AF_UNIX and data.startswith(b'{"ok":'):
+                writes.append((pool.state.generation, pool.state.generation_lock.locked(), peer.getblocking()))
+                if case in ("lost", "retry_lost"):
+                    dropped.append(json.loads(data))
+                    raise BrokenPipeError()
+                if case == "send_first":
+                    loop.call_soon_threadsafe(encoded.set)
+                    if not release.wait(3):
+                        raise TimeoutError()
             original_send(peer, data, *args, **kwargs)
             if peer.family == socket.AF_UNIX and peer.getpeername() == str(path) and len(data) == 32:
                 loop.call_soon_threadsafe(sent.set)
@@ -178,9 +201,10 @@ async def test_delegated_unlock(hermes_home, monkeypatch, case):
                         resumed.append(monotonic() - started)
 
         monkeypatch.setattr(socket.socket, "sendall", send)
-        wait = tools[waiting["name"]]
-        result = asyncio.create_task(asyncio.to_thread(wait, waiting["args"], session_id=pool.session))
-        await asyncio.wait_for(sent.wait(), 4)
+        if case != "omitted":
+            wait = tools[waiting["name"]]
+            result = asyncio.create_task(asyncio.to_thread(wait, waiting["args"], session_id=pool.session))
+            await asyncio.wait_for(sent.wait(), 4)
         if case == "replaced":
             pool.emit("session.info", execution_generation=3)
             assert pool.state.generation == 3
@@ -190,37 +214,71 @@ async def test_delegated_unlock(hermes_home, monkeypatch, case):
             assert unknown.value.status == 502
         else:
             await svc.vault_requests.handle("cookie", body)
-            if case == "late_change":
-                pool.emit("session.info", execution_generation=3)
+            if case in ("late_change", "send_change", "send_revert"):
+                if case != "late_change":
+                    await asyncio.wait_for(encoded.wait(), 4)
+                if case == "send_revert":
+                    for generation in (3, 2):
+                        pool.conn.note_fence(pool.session, dict(execution_generation=generation))
+                        assert pool.state.generation == generation
+                else:
+                    pool.emit("session.info", execution_generation=3)
+                    assert pool.state.generation == 3
                 release.set()
+            if case == "send_first":
+                await asyncio.wait_for(encoded.wait(), 4)
+                # 송신이 먼저 잠금을 잡았다. 세대 갱신은 송신이 끝난 뒤 반영된다.
+                assert pool.state.generation_lock.locked()
+                release.set()
+                pool.conn.note_fence(pool.session, dict(execution_generation=3))
+                assert pool.state.generation == 3
         with pytest.raises(errors.ApiError) as refused:
             await svc.vault_requests.handle("cookie", body)
         assert refused.value.status == 400
-        outcome = json.loads(await asyncio.wait_for(result, 4))
+        if case == "omitted":
+            assert not path.exists()
+        else:
+            outcome = json.loads(await asyncio.wait_for(result, 4))
+            assert wait(waiting["args"], session_id=pool.session) == '{"ok":false}'
+            finish(waiting, outcome)
         if case == "late_change":
             # 증명 수신 제한(1초)으로 실패한 실행을 통과시키지 않는다.
             assert len(resumed) == 1 and resumed[0] < 0.9
-        assert wait(waiting["args"], session_id=pool.session) == '{"ok":false}'
         success = dict(ok=True, decision="approved", state="succeeded")
-        assert dropped == ([success] if case == "lost" else [])
+        no_reply = case in ("omitted", "replaced", "late_change", "send_change", "send_revert")
+        assert writes == ([] if no_reply else [(2, True, False)])
+        assert dropped == ([success] if case in ("lost", "retry_lost") else [])
         expected = dict(ok=False, decision="denied", state="not_started")
-        outcomes = {"success": success, "denied": expected,
+        outcomes = {"success": success, "send_first": success, "denied": expected, "retry_denied": expected,
                     "unknown": dict(ok=False, decision="approved", state="unknown")}
-        assert outcome == outcomes.get(case, {"ok": False})
+        if case != "omitted":
+            assert outcome == outcomes.get(case, {"ok": False})
         snapshot = await svc.vault_requests.handle("cookie", pending)
         assert not snapshot["items"]
         if case != "replaced":
             audit, = snapshot["results"]
             assert audit["id"] == item["id"]
-            assert audit["state"] == {"denied": "not_started", "unknown": "unknown"}.get(case, "succeeded")
+            assert audit["state"] == ("not_started" if choice == "deny" else
+                                      "unknown" if case == "unknown" else "succeeded")
         assert not reports(env) and delegations(env)[0]["state"] == "sent"
         report.assert_not_called()
-        finish(waiting, outcome)
         _, step = plan(dict(messages=pool.messages))
-        if "tool" in step:
-            finish(start("browser_vault", step), pool.listing())
-            _, step = plan(dict(messages=pool.messages))
-        assert step["text"] == ("HEJO_VAULT_WAIT_OK" if case == "success" else "HEJO_VAULT_WAIT_FAILED")
+        ignores_wait = case in ("omitted", "retry_denied", "retry_lost")
+        if ignores_wait:
+            # 지시를 어기는 모의 모델이 독립적으로 목록 도구를 실행한다.
+            # HEJO는 그 시작과 종료를 관측한다. 새 승인이나 해제는 없어야 한다.
+            retry = dict(tool=("browser_vault", {"action": "list"}), call_id="independent")
+            event = start("browser_vault", retry)
+            listing = pool.listing()
+            finish(event, listing)
+            assert bool(listing["items"]) == (choice == "approve")
+            step = dict(text="독립 조회 시도")
+        else:
+            if "tool" in step:
+                finish(start("browser_vault", step), pool.listing())
+                _, step = plan(dict(messages=pool.messages))
+            assert step["text"] == ("HEJO_VAULT_WAIT_OK" if case in ("success", "send_first")
+                                    else "HEJO_VAULT_WAIT_FAILED")
         pool.emit("message.complete", status="complete", text=step["text"])
         await env.idle()
         env.runtime.head.relay.completed(delivery)
@@ -234,8 +292,10 @@ async def test_delegated_unlock(hermes_home, monkeypatch, case):
         assert step["text"] in text and "protected-marker" not in text and issued["request"] not in text
         assert pool.submits == [delivery]
         execution = []
-        if case not in ("denied", "replaced"):
+        if choice == "approve" and case != "replaced":
             execution = ["vault.sources", "vault.unlock"]
             if case != "unknown":
                 execution.append("vault.sources")
-        assert pool.calls == ["list", *execution] + (["list"] if case == "success" else [])
+        listed_again = case in ("success", "send_first") or ignores_wait
+        assert pool.calls == ["list", *execution] + (["list"] if listed_again else [])
+        assert await svc.vault_requests.handle("cookie", pending) == snapshot

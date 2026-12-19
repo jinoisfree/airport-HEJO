@@ -284,13 +284,14 @@ class GatewayRunner:
                             staff(manager, live, capture=capture)
                         ref = turn.wait_request
                         if ref and ref in receipts:
-                            def active(original=turn, reference=ref, source=state):
+                            def active(original=turn, reference=ref, source=state, changes=state.generation_changes):
                                 return (not finished.is_set() and not disconnected.is_set()
                                         and original.waiting(reference) and source.subscribed
                                         and source.effective_id == stored and source.replay_epoch == epoch
-                                        and source.vault_cursor and source.generation == original.generation)
+                                        and source.vault_cursor and source.generation == original.generation
+                                        and source.generation_changes == changes)
 
-                            self.vault_requests.wait_for_result(receipts.pop(ref), ref, active)
+                            self.vault_requests.wait_for_result(receipts.pop(ref), ref, active, state.generation_lock)
                     except Exception:
                         finished.set()
                         turn = None

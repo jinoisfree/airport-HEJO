@@ -15,6 +15,7 @@ import pytest
 
 from hejo_app import errors
 from hejo_app.adapter import GatewayRunner
+from hejo_app.hermes_gateway import SessionState
 from hejo_app.head.vault_relay import UnlockCall, VaultRelay
 from hejo_app.head.vault_request_tool import register_staff
 from hejo_app.head.vault_wait import serve_wait
@@ -79,7 +80,7 @@ def test_duplicate_unlock_never_inherits_card_or_wait(env, staff, monkeypatch):
     listener, = listeners
     assert listener[3:5] == ("a" * 64, req.deadline)
     asyncio.run(env.requests.handle("login-cookie", _decide(env, item, "deny")))
-    assert listener[-1]() == ("denied", "not_started")
+    assert listener[5]() == ("denied", "not_started")
     assert not send("bitwarden", "duplicate", "d")
     remaining, = cards()
     assert remaining["manager"] == "onepassword"
@@ -139,8 +140,8 @@ def test_worker_gets_one_result_within_the_original_turn(
 
         async def subscribe(self, profile, stored, sink):
             self.sink = sink
-            return SimpleNamespace(effective_id=stored, replay_epoch="e", last_seq=0, generation=2,
-                                   subscribed=True, vault_cursor=True), None
+            return SessionState(stored, replay_epoch="e", last_seq=0, generation=2,
+                                subscribed=True, vault_cursor=True), None
 
         async def unsubscribe(self, *args):
             pass
@@ -273,7 +274,7 @@ def test_settled_result_is_not_released_after_original_context_changes(env, staf
     request, = captured
     active = True
     callbacks = []
-    monkeypatch.setattr("hejo_app.head.vault_wait.start_wait", lambda *args: callbacks.append(args[-1]))
+    monkeypatch.setattr("hejo_app.head.vault_wait.start_wait", lambda *args: callbacks.append(args[5]))
     env.requests.wait_for_result(request, "a" * 64, lambda: active)
     read, = callbacks
     assert read() is None

@@ -243,7 +243,7 @@ class VaultRequests:
                     capture(req)
             return True
 
-    def wait_for_result(self, req, reference, active):
+    def wait_for_result(self, req, reference, active, generation_lock=None):
         from ..vault_devices import VaultDevices
         from .vault_wait import start_wait
 
@@ -277,7 +277,8 @@ class VaultRequests:
                 return False
             return row["decision"], row["state"]
 
-        start_wait(store.path.parent, req.profile, req.session, reference, req.deadline, read)
+        start_wait(store.path.parent, req.profile, req.session, reference, req.deadline, read,
+                   active, generation_lock)
 
     def _current(self, req):
         if req.unlock and (req.connected is None or req.connected() is not True):

@@ -266,6 +266,16 @@ class SessionState:
     subscribed: bool = False
     sinks: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
     replay_idle: bool = False  # 재생 뒤 세션이 끝났으면 소비자는 큐를 비운 뒤 완료 누락을 판정한다.
+    generation_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+    generation_changes: int = field(default=0, init=False, compare=False)
+
+    def set_generation(self, generation: int) -> None:
+        # 직원 결과의 마지막 세대 확인·로컬 송신과 순서를 정한다.
+        with self.generation_lock:
+            if self.generation != generation:
+                # 지연 응답으로 이전 번호가 돌아와도 기존 대기를 되살리지 않는다.
+                self.generation_changes += 1
+                self.generation = generation
 
 
 def _int(value: Any) -> int | None:
@@ -367,7 +377,7 @@ class Connection:
         state.revision = _int(snapshot.get("revision")) if _int(snapshot.get("revision")) is not None else state.revision
         gen = _int(snapshot.get("execution_generation"))
         if gen is not None:
-            state.generation = gen
+            state.set_generation(gen)
         self._by_effective[effective] = state
         return state
 
@@ -379,7 +389,7 @@ class Connection:
         if _int(result.get("revision")) is not None:
             state.revision = result["revision"]
         if _int(result.get("execution_generation")) is not None:
-            state.generation = result["execution_generation"]
+            state.set_generation(result["execution_generation"])
 
     def accept_event(self, params: dict[str, Any]) -> None:
         """실시간·재생 이벤트를 같은 순번 기준으로 한 번만 반영하고 구독자에게 전달한다."""
@@ -400,7 +410,7 @@ class Connection:
         if gen is None and params.get("type") == "session.info":
             gen = _int(payload.get("execution_generation"))
         if gen is not None:
-            state.generation = gen
+            state.set_generation(gen)
         if params.get("type") == "session.info" and _int(payload.get("revision")) is not None:
             state.revision = payload["revision"]
         for sink in list(state.sinks):

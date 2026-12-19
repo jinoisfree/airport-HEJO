@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import stat
+from contextlib import nullcontext
 from threading import BoundedSemaphore, Thread
 from time import monotonic, sleep
 
@@ -41,7 +42,7 @@ def _directory(path, mask):
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & mask
 
 
-def serve_wait(base, profile, session, request, deadline, read):
+def serve_wait(base, profile, session, request, deadline, read, active=None, generation_lock=None):
     if not re.fullmatch("[a-f0-9]{64}", request) or monotonic() >= deadline:
         return False
     folder = base / "vw"
@@ -90,7 +91,14 @@ def serve_wait(base, profile, session, request, deadline, read):
                             return False
                         decision, state = result
                         reply = dict(ok=state == "succeeded", decision=decision, state=state)
-                        client.sendall(json.dumps(reply, separators=(",", ":")).encode())
+                        wire = json.dumps(reply, separators=(",", ":")).encode()
+                        # 게이트웨이 루프가 DB나 소켓 쓰기를 기다리지 않도록 한다.
+                        # 전송 불가·부분 전송은 재시도 없이 직원 쪽에서 실패로 닫힌다.
+                        client.setblocking(False)
+                        with generation_lock if generation_lock is not None else nullcontext():
+                            if (active is not None and not active()) or monotonic() >= deadline:
+                                return False
+                            client.sendall(wire)
                         return True
     except OSError:
         return False
