@@ -34,7 +34,8 @@ extension VaultApprovalResult {
         case "approved": "승인"
         case "denied": "거절"
         case "expired": "만료"
-        default: "대기"
+        case "pending": "결정 대기"
+        default: "결정 미확인"
         }
         let execution = switch state {
         case "not_started": "미시작"
@@ -43,7 +44,7 @@ extension VaultApprovalResult {
         case "failed": "실패"
         default: "확인 불가"
         }
-        return "\(profile) · \(VaultApprovalRequest.title(action)) · \(choice) · 실행 \(execution)"
+        return "\(profile) · \(VaultApprovalRequest.title(action)) · \(choice) · 금고 작업 \(execution)"
     }
 }
 
@@ -270,7 +271,11 @@ final class VaultApprovalState {
     func discardExpired(at now: Int) {
         items.removeAll { $0.expires <= now }
         if let selection, selection.item.expires <= now { cancel() }
-        status = items.isEmpty ? "등록된 기기 · 대기 요청 없음" : "등록된 기기 · 대기 \(items.count)건"
+        if loadNotice != nil {
+            status = "등록된 기기 · 확인 가능한 승인 요청 \(items.count)건"
+        } else {
+            status = items.isEmpty ? "등록된 기기 · 승인 요청 없음" : "등록된 기기 · 승인 요청 \(items.count)건"
+        }
     }
 
     func select(_ item: VaultApprovalRequest, _ decision: Decision) {
@@ -378,7 +383,7 @@ final class VaultApprovalState {
                     guard confirmationID == id, !Task.isCancelled else { return }
                     outcome = message
                 } else {
-                    outcome = "요청을 거절했습니다."
+                    outcome = "\(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) · 잠금 거절 · 금고 작업 미시작"
                 }
             case .request(let challenge):
                 let result = try await client.vaultDecideV2(challenge, decision: decision.rawValue,
@@ -388,7 +393,7 @@ final class VaultApprovalState {
             }
         } catch {
             if Task.isCancelled || clearExpiredSession(error) { return }
-            outcome = "결과를 확인할 수 없습니다. 금고 창에서 잠금 상태를 확인하세요."
+            outcome = "\(item.profile) · \(item.title) 결과 미확인. 금고 창에서 잠금 상태를 확인하세요."
         }
         guard confirmationID == id, !Task.isCancelled else { return }
         registration = nil

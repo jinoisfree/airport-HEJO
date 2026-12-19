@@ -33,7 +33,7 @@ struct TerminalRootView: View {
                                     select(.chat)
                                     Task { await model.enterHead() }
                                 } label: {
-                                    Label("헤드에서 금고 승인 대기 " + String(count) + "건 확인", systemImage: "lock.shield")
+                                    Label("헤드에서 금고 승인 요청 " + String(count) + "건 확인", systemImage: "lock.shield")
                                 }
                                 .buttonStyle(.bordered).disabled(blocked)
                                 .accessibilityIdentifier("vault.pending.openHead")

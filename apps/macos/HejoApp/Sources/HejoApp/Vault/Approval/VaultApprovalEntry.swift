@@ -76,7 +76,7 @@ struct VaultApprovalEntry: View {
                         HStack {
                             Label("\(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) \(item.title) 요청",
                                   systemImage: "lock.shield").bold()
-                            Text("\(item.expires - now)초").monospacedDigit()
+                            Text("요청 만료까지 \(item.expires - now)초").monospacedDigit()
                             Spacer()
                             Button("요청 확인 (\(state.pendingCount))") { showingLimits = true }
                                 .buttonStyle(.borderedProminent)
@@ -87,7 +87,7 @@ struct VaultApprovalEntry: View {
                     }
                 }
             }
-            Text("비밀번호와 카드 정보는 채팅에 쓰지 말고 금고 창에서만 입력하세요.")
+            Text("비밀번호와 카드 정보는 채팅에 쓰지 말고 금고의 보호된 입력란에만 입력하세요.")
                 .foregroundStyle(palette.cardSubtle)
         }
         .buttonStyle(.plain)
@@ -111,6 +111,13 @@ private struct VaultApprovalPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if let outcome = state.outcome, !state.busy, state.selection == nil {
+                    Text("직전 처리 결과 · \(outcome)").bold()
+                }
+                if !state.busy && (state.outcome != nil || !state.items.isEmpty || !state.results.isEmpty) {
+                    Text("이 화면에서는 직원이 아직 기다리는지, 업무를 재개했는지 확인할 수 없습니다. 업무 결과는 대화에서 확인하세요.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if !state.busy {
                     if let selection = state.selection {
                         card(selection.item, decision: selection.decision)
@@ -152,11 +159,10 @@ private struct VaultApprovalPanel: View {
                 if state.busy {
                     ProgressView("처리 중").controlSize(.small)
                 } else {
-                    if let outcome = state.outcome { Text(outcome).bold() }
                     Text(state.status)
                     if let notice = state.loadNotice { Text(notice).foregroundStyle(.secondary) }
                     if !state.results.isEmpty {
-                        DisclosureGroup("최근 결정과 실행 결과") {
+                        DisclosureGroup("최근 금고 요청과 처리 결과") {
                             ForEach(state.results, id: \.self) { result in
                                 VStack(alignment: .leading) {
                                     Text(result.summary)
@@ -167,7 +173,7 @@ private struct VaultApprovalPanel: View {
                         }
                     }
                     if !state.requestStatus.isEmpty {
-                        DisclosureGroup("직원별 요청 전달 상태") {
+                        DisclosureGroup("직원별 요청 도구 연결 상태") {
                             ForEach(state.employees) { employee in
                                 if let status = state.requestStatus[employee.profile] {
                                     LabeledContent("\(employee.displayName) · \(employee.profile)", value: status)
@@ -253,9 +259,12 @@ private struct VaultApprovalPanel: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let seconds = item.expires - Int(context.date.timeIntervalSince1970)
                 if seconds <= 0 {
-                    Text("만료됨 · 다시 조회하세요.")
+                    Text("승인 요청이 만료되었습니다.")
                 } else if let decision {
-                    Text("\(seconds)초 후 만료 · 이 요청 한 건을 \(decision.title)합니다.")
+                    Text("승인 요청 만료까지 \(seconds)초 · 이 요청 한 건을 \(decision.title)합니다.")
+                    if decision == .approve {
+                        Text("직원이 대기를 끝냈어도 승인하면 금고 \(item.title) 작업이 실행될 수 있습니다.")
+                    }
                     if decision == .deny && item.canApprove {
                         Text("거절해도 금고의 잠금 상태는 바뀌지 않습니다.")
                     }
@@ -266,7 +275,7 @@ private struct VaultApprovalPanel: View {
                         }
                     }
                 } else {
-                    Text("\(seconds)초 후 만료")
+                    Text("승인 요청 만료까지 \(seconds)초")
                     HStack {
                         Button("거절") { state.select(item, .deny) }
                         if item.canApprove {

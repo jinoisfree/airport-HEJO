@@ -255,7 +255,7 @@ struct VaultApprovalTests {
         await state.confirm(client: client, head: "atlas") { changes.append($0 + String($1)) }
         #expect(changes == (decision == "approve" ? ["workertrue", "workerfalse"] : []))
         #expect(await signer.calls == ["read", "create", "request-\(decision)"])
-        #expect(state.outcome == (decision == "approve" ? "worker · Bitwarden · 잠금 승인 · 잠김 확인" : "요청을 거절했습니다."))
+        #expect(state.outcome == (decision == "approve" ? "worker · Bitwarden · 잠금 승인 · 잠김 확인" : "worker · Bitwarden · 잠금 거절 · 금고 작업 미시작"))
         let sent = harness.server.sent("POST", "/vault")
         var expected = ["approval.pending", "approval.pending.v2", "approval.pending", "approval.decide"]
         if decision == "approve" {
@@ -337,12 +337,12 @@ struct VaultApprovalTests {
         return #"{"registered":true,"items":[{"server":"example.com","head":"atlas","profile":"second","device":"\#(device)","session":"login","requester":"topic","action":"vault.unlock","manager":"bitwarden","id":"unlock","nonce":"challenge","expires":\#(expires),"scope":"profile","leaseSeconds":0,"topicRef":"topic","deliveryRef":"delivery","generation":1,"sourceRef":"source"}],"results":[{"id":"previous","profile":"second","action":"vault.unlock","decision":"approved","state":"failed","at":1}]}"#
     }
 
-    @Test(arguments: ["approve", "deny"])
-    func signedUnlockAndLockShareOneList(decision: String) async throws {
+    @Test(arguments: ["succeeded", "failed", "unknown", "not_started"])
+    func signedUnlockAndLockShareOneList(execution: String) async throws {
+        let decision = execution == "not_started" ? "deny" : "approve"
         let locks = Self.lockRequest()
         let unlock = Self.unlockRequest()
         let result = decision == "approve" ? "approved" : "denied"
-        let execution = decision == "approve" ? "failed" : "not_started"
         let harness = await TerminalHarness.make { server in
             server.plugin("POST", "/vault") { request in
                 switch request.json["action"] {
@@ -362,7 +362,8 @@ struct VaultApprovalTests {
         await state.refresh(client: client, head: "atlas")
         #expect(state.pendingCount == 2)
         #expect(state.nextExpiry != nil)
-        #expect(state.results.first?.summary == "second · 잠금 해제 · 승인 · 실행 실패")
+        #expect(state.status == "등록된 기기 · 승인 요청 2건")
+        #expect(state.results.first?.summary == "second · 잠금 해제 · 승인 · 금고 작업 실패")
         let item = try #require(state.items.first { $0.id == "unlock" })
         state.select(item, decision == "approve" ? .approve : .deny)
         await state.confirm(client: client, head: "atlas")
@@ -374,7 +375,13 @@ struct VaultApprovalTests {
         }
         await state.confirm(client: client, head: "atlas", password: marker)
         #expect(state.unlockPrompt == nil)
-        #expect(state.outcome == (decision == "approve" ? "second · 잠금 해제 · 승인 · 실행 실패" : "second · 잠금 해제 · 거절 · 실행 미시작"))
+        let expected = switch execution {
+        case "succeeded": "승인 · 금고 작업 성공"
+        case "failed": "승인 · 금고 작업 실패"
+        case "unknown": "승인 · 금고 작업 확인 불가"
+        default: "거절 · 금고 작업 미시작"
+        }
+        #expect(state.outcome == "second · 잠금 해제 · \(expected)")
         #expect(await signer.calls == ["create", "read", "unlock-\(decision)"])
         let decisions = harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }
         #expect(decisions.count == 1)
@@ -420,6 +427,7 @@ struct VaultApprovalTests {
         let state = VaultApprovalState(signer: signer)
         await state.refresh(client: client, head: "atlas")
         #expect(state.loadNotice?.contains("충돌") == true)
+        #expect(state.status == "등록된 기기 · 확인 가능한 승인 요청 0건")
         #expect(state.pendingCount == 0)
         #expect(state.results.count == 1)
         harness.server.plugin("POST", "/vault") { request in
