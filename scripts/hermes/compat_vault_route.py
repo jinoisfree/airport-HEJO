@@ -74,7 +74,14 @@ def _context(directory):
     return flags == "1111110\n", " ".join(f"{key}={flag == '1'}" for key, flag in zip(fields, flags))
 
 
-def _binding(snapshot, receipt, timeline, manager):
+def _binding(snapshot, receipt, timeline, manager, state=None):
+    if state not in (None, "succeeded", "unknown"):
+        return False, "state=False"
+    args = {"manager": manager}
+    if state:
+        args["action"] = "vault.unlock"
+    ok = state != "unknown"
+    final = "HEJO_VAULT_WAIT_OK" if ok else "HEJO_VAULT_WAIT_FAILED"
     kinds = [e["type"] for e in timeline]
     if kinds != ["message.start", "tool.start", "tool.complete", "tool.start", "tool.complete", "message.complete"]:
         return False, "turn=False"
@@ -104,14 +111,14 @@ def _binding(snapshot, receipt, timeline, manager):
                                    and receipt["execution_generation"] == generation)),
         "epoch": isinstance(epoch, str) and bool(epoch) and all(e.get("replay_epoch") == epoch for e in timeline),
         "sequence": all(type(n) is int and n >= 0 for n in seq) and all(a < b for a, b in zip(seq, seq[1:])),
-        "bothArgs": all(e["payload"].get("args") == {"manager": manager} for e in timeline[1:3]),
+        "bothArgs": all(e["payload"].get("args") == args for e in timeline[1:3]),
         "wait": request is not None and start.get("name") == end.get("name") == "hejo_vault_wait"
                 and start.get("args") == end.get("args") == {"request": request}
                 and bool(start.get("tool_id")) and start["tool_id"] == end.get("tool_id")
                 and start["tool_id"] != timeline[1]["payload"].get("tool_id"),
         "delivered": end.get("is_error") is False and end.get("error") in (None, "")
-                     and result == {"ok": True, "decision": "approved", "state": "succeeded"}
-                     and result["ok"] is True and timeline[-1]["payload"].get("text") == "HEJO_VAULT_WAIT_OK",
+                     and result == {"ok": ok, "decision": "approved", "state": state or "succeeded"}
+                     and result["ok"] is ok and timeline[-1]["payload"].get("text") == final,
     }
     return all(checks.values()), " ".join(f"{key}={value}" for key, value in checks.items())
 
@@ -125,7 +132,7 @@ def _request_enabled(result):
             and matches[0].get("tools") in ([name, "hejo_vault_wait"], ["hejo_vault_wait", name]))
 
 
-def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc):
+def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc, probe=None):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugin"))
     try:
@@ -136,9 +143,15 @@ def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc)
     session = snapshot["session_id"]
     turn = VaultRelay().begin(session, snapshot["replay_epoch"], snapshot["last_sequence"], receipt)
     require(turn is not None, "금고 접수 응답")
-    require([result for e in live if (result := turn.accept(e))] == [manager], "금고 실시간 전달")
+    evidence = [result for e in live if (result := turn.accept(e))]
     request = turn.wait_request
     require(request is not None, "금고 대기 시작")
+    if probe:
+        require(len(evidence) == 1, "해제 요청 개수")
+        consumed = len(live)
+        probe.decide(turn, evidence[0], request, rpc)
+        return turn, None, consumed
+    require(evidence == [manager], "금고 실시간 전달")
     # 격리 관리자에 한해 도구가 기다리는 중에도 원 연결이 잠금 RPC를 처리하는지 검증한다.
     consumed = len(live)
     locked = rpc(10005, "vault.lock", name=manager)
@@ -152,7 +165,7 @@ def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc)
     return turn, future, len(live)
 
 
-def _turn(ws, manager, markers, *, profile, directory):
+def _turn(ws, manager, markers, *, profile, directory, probe=None):
     deadline = time.monotonic() + 90
     events = []
     timeline = []
@@ -169,12 +182,15 @@ def _turn(ws, manager, markers, *, profile, directory):
         while reply is None or (method == "prompt.submit" and not finished):
             # 접수 응답과 대기 시작 이벤트가 모두 도착해야만 소켓을 연다.
             if directory and method == "prompt.submit" and reply and len(events) == 3 and waiting is None:
-                waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc)
+                waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc, probe)
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
             require(not any(marker in encoded for marker in markers), "금고 응답 노출")
             frame = json.loads(raw)
             if "id" in frame:
+                if (probe and method == "vault.unlock" and frame["id"] == rid and "result" not in frame
+                        and "method" not in frame and frame.get("error", {}).get("code") == 5095):
+                    probe.reject()
                 require(reply is None and frame["id"] == rid and "method" not in frame
                         and "error" not in frame and "result" in frame, "금고 요청 응답")
                 reply = frame
@@ -205,12 +221,16 @@ def _turn(ws, manager, markers, *, profile, directory):
     if directory:
         digest = hashlib.sha256(session.encode()).hexdigest()
         (directory / "expected").write_text(f"{profile} {digest}")
+    if probe:
+        probe.begin(snapshot, ws)
+    operation = "unlock" if probe else "vault"
     with ThreadPoolExecutor(max_workers=1) as pool:
         receipt = rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
-                      text=f"[[vault-{manager}]]")
+                      text=f"[[{operation}-{manager}]]")
         if waiting:
             turn, future, consumed = waiting
-            require(future.result() is True, "금고 대기 응답")
+            if future is not None:
+                require(future.result() is True, "금고 대기 응답")
             require(all(turn.accept(e) is None for e in live[consumed:]), "금고 중복 전달 차단")
             require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
@@ -236,7 +256,8 @@ def _turn(ws, manager, markers, *, profile, directory):
             replay = "matched" if ordered and same else "unbound"
     if directory and len(events) > 2:
         require(waiting is not None, "금고 대기 호출")
-    return session, events, generation_bound, submission_bound, replay, _binding(snapshot, receipt, timeline, manager)
+    binding = _binding(snapshot, receipt, timeline, manager, probe.state if probe else None)
+    return session, events, generation_bound, submission_bound, replay, binding
 
 
 def _intent(result):

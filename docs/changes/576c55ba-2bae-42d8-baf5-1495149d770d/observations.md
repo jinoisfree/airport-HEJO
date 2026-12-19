@@ -63,10 +63,25 @@
 
 격리 시험에서 도구와 위임 보고, 선조회 실패, 등록 변경, 취소, 재사용, 사후 확인을 포함한 관련 시험 449건이 통과했다. 관리자와 직원 모델을 대역으로 사용했고 실제 로그인과 업무 자동 재개는 검증하지 않았다. 계약 6절의 보고 형식과 기존 결정·실행 상태를 그대로 사용한다.
 
+### 01C·02A 잠금 해제와 같은 턴의 결과 대기 · 증거 3
+
+공식 Hermes v1.0.7 격리 복제본에서 `bash scripts/hermes/check-compat.sh --hermes-ref v1.0.7 --vault`로 확인했다. scripts/hermes/compat_vault_unlock.py는 임시 기기와 DB, 직원 범위 대역, 게이트웨이 연결 어댑터를 사용한다. 실제 직원 도구 이벤트를 VaultRelay에 넣고 VaultRequests가 발행한 v2 카드를 시험 키로 서명했다. 결정은 HEJO 처리기에 직접 전달하고 직원이 대기하는 동안 같은 웹소켓에서 관리자 상태와 해제 결과를 확인했다. 승인 결과를 상수로 돌려주지 않는다. 직원은 로컬 소켓을 통해 감사 기록과 일치하는 상태를 받았다.
+
+|격리 직원과 대역|틀린 시험 입력|정상 시험 입력|
+|---|---|---|
+|alpha · 1Password|5095, approved/unknown, 잠금 유지|approved/succeeded, 해제 확인|
+|beta · Bitwarden|5095, approved/unknown, 잠금 유지|approved/succeeded, 해제 확인|
+
+두 실패 모두 대기 결과가 거짓이었고 가짜 모델은 성공 응답을 내지 않았다. 5095는 관리자 실행 장애 때도 발생하므로 오류 원인을 단정하지 않는다. 성공 시 시험에서 명시적으로 재잠갔다. 재승인 시도는 400으로 거절됐고 해제 RPC는 각 건당 한 번이었다. 실시간 이벤트와 재생, 두 프로필의 최종 관리자 상태, 가상 비밀의 응답·파일 노출 여부를 확인했다. 운영 기기, 실제 계정, Mac 앱에서 시작한 결정, 일반 모델의 자발적 대기 호출과 업무 완료는 이 시험에 포함하지 않았다.
+
 ### 03 결제 원본
+
+Python과 Swift에서 v2 금액은 최소 단위 양의 십진 정수 문자열로 검사한다. 카드 입력의 거래 필드는 계속 비워 둔다. 출처가 있는 서명은 소문자 DNS 이름을 사용한 HTTPS 출처와 기본 포트 외의 유효한 포트만 받는다. 경로, 사용자 정보, 쿼리, 프래그먼트, IP 리터럴과 명시적 기본 포트 등은 정규화해 대신 서명하지 않는다. 이 검사는 입력 형식만 판정한다. 거래 원본과 주문 실행기는 여전히 확인되지 않았다.
 
 [카드 입력 확인 함수](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/browser_vault_tool.py)와 [동의 처리](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/approval/prompt.py)는 vault-payment를 카드 입력에 사용한다. 표시용 별칭과 출처가 포함된다. [공개 OpenRPC](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/apps/shared/src/gateway-contract.openrpc.json)의 ApprovalRespondParams에는 검증된 주문·금액·통화·수취인 및 결제 직전 동일성 검사를 전달할 필드가 없다. 해당 응답을 실제 결제 실행에 사용하지 않는다. 결제 실행에는 거래 원본과 실행 직전 대조, 중복 방지 식별자 및 결과 조회를 함께 제공하는 별도 실행기가 필요하다. 실제 결제 시험은 하지 않았다.
 
 ### 04 Ego Lite 입력
+
+격리 시험 확장에서 승인 요청 직전과 기록 직전 입력란의 표시 상태와 중앙 가림을 확인한다. 승인 대기 중 창이 포커스를 잃으면 복귀해도 해당 요청을 폐기한다. 비영구 WKWebView에서 실제 DOM 요소를 겹쳐 검증했고 포커스 이탈은 합성 이벤트로 검증했다. 가상 값만 사용했으며 실제 Ego Lite의 입력 경로를 열지 않았다.
 
 설치된 ego-browser 안내 v2.3.1은 TaskSpace와 사용자에게 제어를 넘기는 handOff를 제공한다. 탭 묶음은 기밀 입력용 격리 프로필이나 문서 결속의 증거가 아니다. 공개 OpenRPC의 VaultPreviewFillParams.target은 내장 탭의 렌더러가 발행한다. 외부 탭 식별자로 바꾸지 않는다. [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)은 허용한 확장과 호스트 간 통신 수단이며 [콘텐츠 스크립트](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)는 페이지와 DOM을 공유한다. 현재 시험 확장의 권한은 webNavigation뿐이며 시험용 Mac 브리지는 영속 신원을 갖지 않는다. 실제 비밀 연결 전에는 전용 프로필과 확장·호스트 신원, 문서 교체 중단, 입력 이후 모델 관측과 자동 제출 차단까지 별도로 입증해야 한다. 운영 탭과 개인 프로필은 열지 않았다.

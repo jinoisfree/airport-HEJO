@@ -203,6 +203,39 @@ struct VaultClientTests {
     }
 }
 
+@Test func vaultPaymentSigningBoundaries() throws {
+    let item: [String: Any] = [
+        "server":"s", "device":"d", "session":"session", "head":"head", "profile":"staff", "requester":"r",
+        "topicRef":"t", "deliveryRef":"delivery", "generation":1, "sourceRef":"source", "action":"payment.use",
+        "manager":"local", "id":"id", "nonce":"n", "expires":1, "origin":"https://example.com:8443",
+        "instrumentRef":"card", "last4":"1234", "operation":"execute", "targetDigest":String(repeating:"a", count:64),
+        "pendingRef":"pending", "payee":"merchant", "product":"item", "currency":"KRW", "amountMinor":"49000"
+    ]
+    func sign(_ input: [String: Any]) throws -> Data {
+        let data = try JSONSerialization.data(withJSONObject: input)
+        return try JSONDecoder().decode(VaultChallengeV2.self, from: data).signingData(decision: "approve")
+    }
+    let bytes = try sign(item)
+    #expect(!bytes.isEmpty)
+    for amount in ["0", "-1", "1.0", "１", "1e2", " 1", "01", 1] as [Any] {
+        var invalid = item
+        invalid["amountMinor"] = amount
+        #expect(throws: VaultClientError.invalidRequest) { _ = try sign(invalid) }
+    }
+    var fill = item
+    fill["operation"] = "fill"
+    for key in ["pendingRef", "payee", "product", "currency", "amountMinor"] { fill[key] = "" }
+    #expect(try sign(fill) != bytes)
+    for origin in ["http://example.com", "https://user@example.com", "https://example.com/",
+                   "https://example.com?", "https://example.com#x", "https://example.com:65536",
+                   "https://example.com:443", "https://example..com", "https://example.com%2f"] {
+        for var invalid in [item, fill] {
+            invalid["origin"] = origin
+            #expect(throws: VaultClientError.invalidRequest) { _ = try sign(invalid) }
+        }
+    }
+}
+
 @Test func vaultV2SharedVector() throws {
     struct Fixture: Decodable {
         struct Vector: Decodable { let decision, hex, sha256: String }

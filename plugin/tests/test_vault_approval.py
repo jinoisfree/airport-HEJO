@@ -55,3 +55,26 @@ def test_v2_shared_vector():
     for change in [vector["reject"], {"action": "lock"}, {"extra": "other"}, {"leaseSeconds": False}]:
         with pytest.raises(ValueError):
             signing_data_v2(item | change, "approve")
+
+
+def test_payment_signing_requires_origin_and_positive_minor_units():
+    import pytest
+    from hejo_app.vault_types import signing_data_v2
+
+    item = dict(server="s", device="d", session="session", head="head", profile="staff", requester="r",
+                topicRef="t", deliveryRef="delivery", generation=1, sourceRef="source", action="payment.use",
+                manager="local", id="id", nonce="n", expires=1, origin="https://example.com:8443",
+                instrumentRef="card", last4="1234", operation="execute", targetDigest="a" * 64,
+                pendingRef="pending", payee="merchant", product="item", currency="KRW", amountMinor="49000")
+    assert signing_data_v2(item, "approve")
+    for amount in ("0", "-1", "1.0", "１", "1e2", " 1", "01", 1):
+        with pytest.raises(ValueError):
+            signing_data_v2(dict(item, amountMinor=amount), "approve")
+    fill = dict(item, operation="fill", pendingRef="", payee="", product="", currency="", amountMinor="")
+    assert signing_data_v2(fill, "approve")
+    for origin in ("http://example.com", "https://user@example.com", "https://example.com/",
+                   "https://example.com?", "https://example.com#x", "https://example.com:65536",
+                   "https://example.com:443", "https://example..com", "https://example.com%2f"):
+        for challenge in (item, fill):
+            with pytest.raises(ValueError):
+                signing_data_v2(dict(challenge, origin=origin), "approve")

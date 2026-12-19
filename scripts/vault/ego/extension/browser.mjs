@@ -45,6 +45,9 @@ export function browser({authorize, now = Date.now} = {}) {
     };
     const writes = [];
     const field = {
+      closest: () => null,
+      checkVisibility: () => true,
+      getBoundingClientRect: () => ({x: 10, y: 20, width: 120, height: 24}),
       get value() { return writes.at(-1) ?? ""; },
       set value(value) { writes.push(value); },
     };
@@ -54,6 +57,7 @@ export function browser({authorize, now = Date.now} = {}) {
     window.navigation = new EventTarget();
     const document = Object.assign(new EventTarget(), {
       visibilityState: "visible", hasFocus: () => true,
+      elementFromPoint: (x, y) => x === 70 && y === 32 ? field : null,
       querySelector(selector) {
         if (selector === "button#hejo-test[type=button]") return button;
         if (selector === "input#hejo-fixture[type=text]") return field;

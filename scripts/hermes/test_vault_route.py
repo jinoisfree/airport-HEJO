@@ -20,6 +20,7 @@ import fake_model_server
 
 TOOLS = ["hejo_vault_request", "hejo_vault_wait"]
 SUCCESS = {"ok": True, "decision": "approved", "state": "succeeded"}
+UNKNOWN = {"ok": False, "decision": "approved", "state": "unknown"}
 
 
 def stream(session, manager, *, events_session=None, result='{"ok":false}', call="call_route_fixture",
@@ -142,10 +143,17 @@ class VaultRouteTests(unittest.TestCase):
         self.assertEqual(self.output.getvalue(), "")
 
     def test_fake_model_uses_original_request_and_reports_only_a_verified_result(self):
-        messages = [{"role": "user", "content": "[[vault-onepassword]]"}]
+        for manager in ("onepassword", "bitwarden"):
+            for marker, args in (("vault", {"manager": manager}),
+                                 ("unlock", {"manager": manager, "action": "vault.unlock"})):
+                with self.subTest(manager=manager, marker=marker):
+                    self.check_model_wait(f"[[{marker}-{manager}]]", args)
+
+    def check_model_wait(self, marker, args):
+        messages = [{"role": "user", "content": marker}]
         body = {"messages": messages}
         request = fake_model_server._plan(body)[1]
-        self.assertEqual(request["tool"], ("hejo_vault_request", {"manager": "onepassword"}))
+        self.assertEqual(request["tool"], ("hejo_vault_request", args))
         ref = "a" * 64
         messages.append(dict(role="tool", tool_call_id=request["call_id"],
                              content=json.dumps({"ok": False, "request": ref})))
@@ -154,9 +162,36 @@ class VaultRouteTests(unittest.TestCase):
         self.assertNotEqual(wait["call_id"], request["call_id"])
         messages.append(dict(role="tool", tool_call_id=wait["call_id"], content=json.dumps(SUCCESS)))
         self.assertEqual(fake_model_server._plan(body)[1], {"text": "HEJO_VAULT_WAIT_OK"})
-        for invalid in (dict(SUCCESS, ok=1), dict(SUCCESS, extra=ref), {"ok": False, "request": ref}):
+        for invalid in (UNKNOWN, dict(SUCCESS, ok=1), dict(SUCCESS, extra=ref), {"ok": False, "request": ref}):
             messages[-1]["content"] = json.dumps(invalid)
             self.assertEqual(fake_model_server._plan(body)[1], {"text": "HEJO_VAULT_WAIT_FAILED"})
+
+    def test_unlock_requires_matching_action_approved_outcome_and_model_text(self):
+        manager = "bitwarden"
+        ws = staff_stream("second", manager, "b" * 64)
+        frames = [json.loads(frame) for frame in ws.recv.side_effect]
+        timeline = [frame["params"] for frame in frames if "params" in frame]
+        binding = (frames[0]["result"], frames[4]["result"], timeline, manager)
+        for event in timeline[1:3]:
+            event["payload"]["args"]["action"] = "vault.unlock"
+        self.assertFalse(route._binding(*binding)[0])
+        for result, message, other in ((SUCCESS, "HEJO_VAULT_WAIT_OK", "HEJO_VAULT_WAIT_FAILED"),
+                                       (UNKNOWN, "HEJO_VAULT_WAIT_FAILED", "HEJO_VAULT_WAIT_OK")):
+            state = result["state"]
+            timeline[4]["payload"]["result"] = json.dumps(result)
+            timeline[5]["payload"]["text"] = message
+            with self.subTest(state=state):
+                self.assertTrue(route._binding(*binding, state)[0])
+                for index in (1, 2):
+                    with patch.dict(timeline[index]["payload"], args={"manager": manager}):
+                        self.assertFalse(route._binding(*binding, state)[0])
+                with patch.dict(timeline[5]["payload"], text=other):
+                    self.assertFalse(route._binding(*binding, state)[0])
+                for invalid in (dict(result, decision="denied"), dict(result, ok=int(result["ok"])),
+                                dict(result, ok=not result["ok"]), dict(result, state="failed"),
+                                dict(result, extra=True)):
+                    with patch.dict(timeline[4]["payload"], result=json.dumps(invalid)):
+                        self.assertFalse(route._binding(*binding, state)[0])
 
     @patch("hejo_app.head.vault_wait.serve_wait", return_value=True)
     def test_current_turn_staff_intent_and_replay(self, serve):

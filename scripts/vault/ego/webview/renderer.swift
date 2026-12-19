@@ -6,6 +6,7 @@ private let away = URL(string: "hejo-test://example.com/away")!
 private let markup = """
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'">
 <button type="button" id="hejo-test">test</button><input type="text" id="hejo-fixture">
+<div id="cover"></div>
 """
 
 @MainActor
@@ -20,7 +21,7 @@ private final class Page: NSObject, WKNavigationDelegate {
             source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let handler = LocalHandler()
         config.setURLSchemeHandler(handler, forURLScheme: "hejo-test")
-        view = WKWebView(frame: .zero, configuration: config)
+        view = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: config)
         super.init()
         view.navigationDelegate = self
     }
@@ -114,13 +115,28 @@ private struct Renderer {
         let other = Page(script: script)
         let empty = "writes === 0 && document.querySelector('input').value === ''"
         await other.navigate { other.view.load(URLRequest(url: fixture)) }
-        for scenario in ["selected", "reload", "back", "replace", "field", "reinsert", "attribute", "history"] {
+        for scenario in ["selected", "reload", "back", "replace", "field", "reinsert", "attribute", "history",
+                         "covered", "refocus"] {
             await selected.navigate { selected.view.load(URLRequest(url: fixture)) }
             try await selected.check(empty)
             try await other.check(empty)
             let reply = try await selected.request(scenario)
             let view = selected.view
             switch scenario {
+            case "covered":
+                try await selected.check("""
+                    const overlay = document.getElementById('cover');
+                    overlay.style.position = 'fixed';
+                    overlay.style.inset = '0';
+                    const rect = document.querySelector('input').getBoundingClientRect();
+                    document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === overlay
+                    """)
+            case "refocus":
+                try await selected.check("""
+                    window.dispatchEvent(new Event('blur'));
+                    window.dispatchEvent(new Event('focus'));
+                    document.hasFocus()
+                    """)
             case "reload":
                 try await selected.check("globalThis.beforeReload = true; beforeReload")
                 await selected.navigate { view.reload() }
@@ -177,6 +193,15 @@ private struct Renderer {
                 try await other.deliver(reply)
             } else {
                 try await selected.check(empty)
+                if scenario == "covered" || scenario == "refocus" {
+                    try await selected.check("""
+                        document.getElementById('cover').hidden = true;
+                        document.querySelector('button').click();
+                        document.hasFocus()
+                        """)
+                    try await selected.deliver(reply)
+                    try await selected.check(empty)
+                }
             }
             try await other.check(empty)
         }

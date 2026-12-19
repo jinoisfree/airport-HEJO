@@ -39,6 +39,15 @@ for (const [name, change] of Object.entries({
   });
 }
 
+test("a covered field never requests approval", async () => {
+  let calls = 0;
+  const t = simulate({authorize() { calls++; return true; }}).open(1);
+  t.document.elementFromPoint = () => ({});
+  await t.click();
+  assert.equal(calls, 0);
+  assert.deepEqual(t.writes, []);
+});
+
 test("subframe and scripted clicks cannot trigger input", async () => {
   const {open} = browser();
   const child = open(1, true);
@@ -114,6 +123,13 @@ for (const [name, change] of Object.entries({
   "window changed": (_, t) => { t.tab.windowId++; },
   "queued tree mutation": (_, t) => t.mutate(t.document, "childList"),
   "queued field mutation": (_, t) => t.mutate(t.field, "attributes"),
+  "covered field": (_, t) => { t.document.elementFromPoint = () => ({}); },
+  "invisible field": (_, t) => { t.field.checkVisibility = () => false; },
+  "inert ancestor": (_, t) => { t.field.closest = () => ({}); },
+  "window loses and regains focus": (_, t) => {
+    t.window.dispatchEvent(new Event("blur"));
+    t.window.dispatchEvent(new Event("focus"));
+  },
   "fragment changed and restored": (b, t) => {
     for (const url of [page + "#changed", page]) {
       t.location.href = t.tab.url = t.frame.url = url;

@@ -20,14 +20,20 @@
   window.navigation.addEventListener("navigate", cancel);
 
   function ready() {
-    return !stale && location.href === page && document.visibilityState === "visible" &&
-      document.hasFocus() && document.querySelector(selector) === field &&
-      !field.form && !field.disabled && !field.readOnly && field.value === "";
+    if (stale || location.href !== page || document.visibilityState !== "visible" ||
+        !document.hasFocus() || document.querySelector(selector) !== field ||
+        field.form || field.disabled || field.readOnly || field.value !== "" ||
+        field.closest("[inert], [hidden]") ||
+        !field.checkVisibility?.({opacityProperty: true, visibilityProperty: true})) return false;
+    const {x, y, width, height} = field.getBoundingClientRect();
+    return width > 0 && height > 0 &&
+      document.elementFromPoint(x + width / 2, y + height / 2) === field;
   }
 
   button.addEventListener("click", async event => {
     if (!event.isTrusted || !ready()) return;
     document.addEventListener("visibilitychange", cancel);
+    window.addEventListener("blur", cancel);
     // The static fixture never changes its tree or field during approval.
     // Reattaching the original node must not restore the pending request.
     const changes = new MutationObserver(cancel);
@@ -45,6 +51,7 @@
     } finally {
       changes.disconnect();
       document.removeEventListener("visibilitychange", cancel);
+      window.removeEventListener("blur", cancel);
     }
   }, {once: true});
 })();

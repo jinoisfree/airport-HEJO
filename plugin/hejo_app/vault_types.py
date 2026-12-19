@@ -1,5 +1,7 @@
 """승인 카드와 Mac 서명에서 공통으로 사용하는 바이트 순서."""
 
+import re
+
 FIELDS = ("server", "device", "session", "head", "profile", "requester",
           "action", "manager", "id", "decision", "nonce", "expires")
 
@@ -35,6 +37,18 @@ _V2_FIELDS = {
 _V2_COMMON = "server device session head profile requester topicRef deliveryRef generation sourceRef action manager id"
 
 
+def _https_origin(value):
+    # 브라우저가 직렬화한 DNS 출처만 받는다. 원문을 보정해 서명하지 않는다.
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return False
+    host, sep, port = value[8:].partition(":")
+    if sep and (not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535 or port == "443"):
+        return False
+    labels = host.split(".")
+    return (len(host) <= 253 and not re.fullmatch("[0-9]+|0x[0-9a-f]*", labels[-1])
+            and all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels))
+
+
 def signing_data_v2(item: dict, decision: str) -> bytes:
     import unicodedata
 
@@ -48,8 +62,15 @@ def signing_data_v2(item: dict, decision: str) -> bytes:
         raise ValueError
     if action == "vault.unlock" and (item["manager"] == "local" or item["scope"] != "profile" or item["leaseSeconds"] != 0):
         raise ValueError
-    if action == "payment.use" and item["operation"] not in ("fill", "execute"):
+    if "origin" in keys and not _https_origin(item["origin"]):
         raise ValueError
+    if action == "payment.use":
+        if item["operation"] not in ("fill", "execute"):
+            raise ValueError
+        if item["operation"] == "execute":
+            amount = item["amountMinor"]
+            if not isinstance(amount, str) or not re.fullmatch("[1-9][0-9]*", amount):
+                raise ValueError
     blank = {"pendingRef", "payee", "product", "currency", "amountMinor"} if item.get("operation") == "fill" else set()
     result = bytearray()
     values = dict(item, prefix="HEJO-Vault-v2", decision=decision)

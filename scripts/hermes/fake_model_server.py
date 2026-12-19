@@ -167,7 +167,8 @@ def _plan(body: dict) -> tuple[str, dict]:
         if plan:
             return plan
     for manager in ("onepassword", "bitwarden"):
-        if f"[[vault-{manager}]]" in text:
+        unlock = f"[[unlock-{manager}]]" in text
+        if unlock or f"[[vault-{manager}]]" in text:
             last = messages[-1]
             if last.get("role") == "tool":
                 try:
@@ -184,7 +185,10 @@ def _plan(body: dict) -> tuple[str, dict]:
                                                                     "state": "succeeded"}):
                     return "vault_done", {"text": "HEJO_VAULT_WAIT_OK"}
                 return "vault_failed", {"text": "HEJO_VAULT_WAIT_FAILED"}
-            return "vault_" + manager, {"tool": ("hejo_vault_request", {"manager": manager}),
+            args = {"manager": manager}
+            if unlock:
+                args["action"] = "vault.unlock"
+            return "vault_" + manager, {"tool": ("hejo_vault_request", args),
                                         "call_id": "call_route_fixture"}
     if messages and messages[-1].get("role") == "tool":
         return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}

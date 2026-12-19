@@ -483,6 +483,8 @@ def run(src, binary, *, rpc_only=False):
             probe_plugin(server[2], canary, revisions=revisions)
             from compat_vault_route import probe_route
             require(probe_route(sockets, canary, profiles), "직원 금고 요청과 대기")
+            from compat_vault_unlock import probe_unlock
+            probe_unlock(sockets, dict(zip(sockets, calls)), canary, profiles)
     markers = secret_markers(canary)
     for path in profiles.parent.rglob("*"):
         if path.is_file() and not path.is_symlink():
@@ -500,7 +502,8 @@ if __name__ == "__main__":
         # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
         import traceback
 
-        files = {Path(__file__), Path(__file__).with_name("compat_vault_route.py")}
+        files = {Path(__file__), Path(__file__).with_name("compat_vault_route.py"),
+                 Path(__file__).with_name("compat_vault_unlock.py")}
         lines = [f"{Path(f.filename).stem}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)
                  if Path(f.filename) in files]
         reason = next((kind.__name__ for kind in (ImportError, FileNotFoundError, PermissionError,

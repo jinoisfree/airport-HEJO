@@ -56,5 +56,5 @@ test("WKWebView consumes a Swift fixture approval only in the original DOM", asy
   }
   assert.deepEqual(await closed, [0, null]);
   assert.deepEqual(seen, ["selected", "reuse", "reload", "back", "replace", "field",
-    "reinsert", "attribute", "history"]);
+    "reinsert", "attribute", "history", "covered", "refocus"]);
 });

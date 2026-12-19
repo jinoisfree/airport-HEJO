@@ -101,6 +101,18 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
     }
 
     public subscript(_ key: String) -> String { fields[key]?.stringValue ?? "" }
+    // 브라우저가 직렬화한 DNS 출처만 받는다. 원문을 보정해 서명하지 않는다.
+    private static func httpsOrigin(_ value: String) -> Bool {
+        guard value.hasPrefix("https://"), value.utf8.count <= 1024 else { return false }
+        let parts = value.dropFirst(8).split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count <= 2, let host = parts.first, host.utf8.count <= 253 else { return false }
+        if parts.count == 2 {
+            guard let port = UInt16(parts[1]), port > 0, port != 443, String(port) == parts[1] else { return false }
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard let last = labels.last, last.wholeMatch(of: /[0-9]+|0x[0-9a-f]*/) == nil else { return false }
+        return labels.allSatisfy { $0.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/) != nil }
+    }
     public var id: String { self["id"] }
     public var action: String { self["action"] }
     public var device: String { self["device"] }
@@ -119,7 +131,13 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
         if action == "vault.unlock" {
             guard manager != "local", self["scope"] == "profile", fields["leaseSeconds"] == .number(0) else { throw invalid }
         }
-        if action == "payment.use" && !["fill","execute"].contains(self["operation"]) { throw invalid }
+        if suffix.hasPrefix("origin ") && !Self.httpsOrigin(self["origin"]) { throw invalid }
+        if action == "payment.use" {
+            guard ["fill","execute"].contains(self["operation"]) else { throw invalid }
+            if self["operation"] == "execute" {
+                guard self["amountMinor"].wholeMatch(of: /[1-9][0-9]*/) != nil else { throw invalid }
+            }
+        }
         let blank = self["operation"] == "fill" ? ["pendingRef","payee","product","currency","amountMinor"] : []
         let base = "server device session head profile requester topicRef deliveryRef generation sourceRef action manager id "
         let keys = (base + suffix).split(separator: " ").map(String.init)
