@@ -1,4 +1,5 @@
 """임시 키와 고정 가상 자료만 쓰는 복원 시험. Hermes 금고 형식과 무관하다."""
+import json
 import multiprocessing
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -17,24 +18,56 @@ NONCE_SIZE = 12
 TAG_SIZE = 16
 
 
+def encrypt_fixture(key, employee, data):
+    nonce = os.urandom(NONCE_SIZE)
+    return nonce + AESGCM(key).encrypt(nonce, data, employee)
+
+
 def backup_fixture(key, employee):
     root = Path(os.environ["HERMES_HOME"])
-    nonce = os.urandom(NONCE_SIZE)
-    archive = nonce + AESGCM(key).encrypt(nonce, (root / "source").read_bytes(), employee)
+    archive = encrypt_fixture(key, employee, (root / "source").read_bytes())
     publish_copy(root / "backup", archive)
 
 
-def restore_copy(key):
-    root = Path(os.environ["HERMES_HOME"])
-    archive = (root / "backup").read_bytes()
+def authenticate(archive, key, employee):
     if len(archive) < NONCE_SIZE + TAG_SIZE:
         raise SystemExit(AUTH_FAILED)
     # 복원 대상 직원은 사본이 제공한 값과 무관하게 결정한다.
     try:
-        data = AESGCM(key).decrypt(archive[:NONCE_SIZE], archive[NONCE_SIZE:], EMPLOYEE)
+        return AESGCM(key).decrypt(archive[:NONCE_SIZE], archive[NONCE_SIZE:], employee)
     except InvalidTag:
         raise SystemExit(AUTH_FAILED) from None
-    publish_copy(root / "restored", data)
+
+
+def restore_copy(key):
+    root = Path(os.environ["HERMES_HOME"])
+    publish_copy(root / "restored", authenticate((root / "backup").read_bytes(), key, EMPLOYEE))
+
+
+def read_items(archive, key, employee):
+    items = json.loads(authenticate(archive, key, employee))
+    if type(items) is not list or not all(type(item) is str and item for item in items):
+        raise ValueError("invalid fixture")
+    return items
+
+
+def preview(archive, key, employee):
+    # 시험 형식만 읽는다. 미리보기에는 항목 내용과 키를 반환하지 않는다.
+    return len(read_items(archive, key, employee))
+
+
+def verify_profile(archive, key, employee, expected):
+    # 미리보기 이후 사본이 바뀔 수 있으므로 복원할 바이트 자체를 재검증한다.
+    items = read_items(archive, key, employee)
+    with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as directory:
+        profile = Path(directory)
+        if any(profile.iterdir()) or profile.stat().st_mode & 0o077:
+            raise PermissionError("unsafe profile")
+        with patch.dict(os.environ, HERMES_HOME=directory):
+            target = Path(os.environ["HERMES_HOME"]) / "items.json"
+            publish_copy(target, json.dumps(items).encode())
+            if json.loads(target.read_bytes()) != expected:
+                raise ValueError("item mismatch")
 
 
 def publish_copy(target, data):
@@ -97,6 +130,43 @@ class SyntheticRecoveryTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), self.archive)
         self.assertFalse(set(self.original.parent.iterdir()) -
                          {self.original, self.backup, self.copy, self.registry})
+
+    def test_preview_and_verify_isolated_profiles(self):
+        home = Path(os.environ["HOME"])
+        root = os.environ["HERMES_HOME"]
+        before = set(home.iterdir())
+        for employee, items in ((EMPLOYEE, ["alpha"]), (b"employee-b", ["beta", "gamma"])):
+            with self.subTest(employee=employee):
+                archive = encrypt_fixture(self.key, employee, json.dumps(items).encode())
+                self.assertEqual(preview(archive, self.key, employee), len(items))
+                self.assertEqual(set(home.iterdir()), before)
+                self.run_worker(verify_profile, archive, self.key, employee, items)
+                with self.assertRaisesRegex(ValueError, "item mismatch"):
+                    verify_profile(archive, self.key, employee, [])
+                with patch.object(Path, "read_bytes", side_effect=InterruptedError):
+                    with self.assertRaises(InterruptedError):
+                        verify_profile(archive, self.key, employee, items)
+                self.assertEqual(os.environ["HERMES_HOME"], root)
+                self.assertEqual(set(home.iterdir()), before)
+                for blob, key, owner in ((archive[:-1], self.key, employee),
+                                         (archive, AESGCM.generate_key(bit_length=256), employee),
+                                         (archive, self.key, b"other")):
+                    with patch.object(tempfile, "TemporaryDirectory") as create:
+                        for action, args in ((preview, ()), (verify_profile, (items,))):
+                            with self.assertRaises(SystemExit) as error:
+                                action(blob, key, owner, *args)
+                            self.assertEqual(error.exception.code, AUTH_FAILED)
+                        create.assert_not_called()
+
+    def test_authenticated_but_invalid_items_never_reach_profile(self):
+        for data in (b"{}", b"[null]", b'[""]', b"invalid"):
+            archive = encrypt_fixture(self.key, EMPLOYEE, data)
+            with patch.object(tempfile, "TemporaryDirectory") as create:
+                with self.assertRaises(ValueError):
+                    preview(archive, self.key, EMPLOYEE)
+                with self.assertRaises(ValueError):
+                    verify_profile(archive, self.key, EMPLOYEE, [])
+                create.assert_not_called()
 
     def test_restore_to_distinct_copy_only(self):
         archived_content = self.content
