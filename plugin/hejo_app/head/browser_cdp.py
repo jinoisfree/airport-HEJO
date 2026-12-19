@@ -172,12 +172,18 @@ def _jpeg(data: object) -> bytes | None:
     return frame
 
 
-def _connect(ws_url: str):
+def _connect(ws_url: str, logger: logging.Logger | None = None):
     from websockets.asyncio.client import connect  # 플러그인 의존성(plugin/pyproject.toml)
 
     # Origin을 보내지 않고 프록시 환경 변수를 따르지 않는다(루프백 직접 연결).
     return connect(ws_url, proxy=None, compression=None, max_size=_MAX_MESSAGE_BYTES, open_timeout=None,
-                   ping_interval=None, close_timeout=1, logger=log)
+                   ping_interval=None, close_timeout=1, logger=logger or log)
+
+
+# 보안 입력 값을 싣는 연결의 로거. websockets는 로거가 DEBUG를 받으면 보낸 프레임 앞부분을 기록하므로, 이 로거는 늘 꺼 둔다.
+_quiet = logging.getLogger(__name__ + ".secure")
+_quiet.setLevel(logging.CRITICAL + 1)
+_quiet.propagate = False
 
 
 class _Conn:
@@ -564,6 +570,186 @@ async def press_digits(cdp_url: str, target_id: str, ws_url: str, digits: str, w
         return None
     return await _guarded(_press_digits(cdp_url, target_id, ws_url, digits, width, height), timeout,
                           "브라우저 숫자 버튼을 누르지 못했습니다", None)
+
+
+# -- 보안 입력(75차) ---------------------------------------------------------------------------------------------
+# 초점 요소 찾기와 다시 확인하기. 초점이 같은 출처(스크립트로 들어갈 수 있는) iframe·shadow root 안에 있으면 따라 들어가고, 교차 출처
+# iframe 안이면 들어갈 수 없으므로 초점 입력 요소가 없는 것으로 본다(카드를 만들지 않는다).
+_TEXTUAL_JS = r"""
+  const TYPES = ['text', 'tel', 'number', 'email', 'password', 'search', 'url'];
+  const textual = (el) => {
+    if (!el || !el.tagName) return false;
+    if (el.tagName === 'INPUT') return TYPES.includes(String(el.type || 'text').toLowerCase()) && !el.disabled && !el.readOnly;
+    if (el.tagName === 'TEXTAREA') return !el.disabled && !el.readOnly;
+    return el.isContentEditable === true;
+  };
+  const deep = (doc) => {
+    let el = doc ? doc.activeElement : null;
+    for (let depth = 0; el && depth < 32; depth++) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch (e) { inner = null; }
+        if (!inner || !inner.activeElement) return null;
+        el = inner.activeElement;
+        continue;
+      }
+      return el;
+    }
+    return null;
+  };
+"""
+_FOCUS_JS = "(() => {" + _TEXTUAL_JS + "  const el = deep(document);\n  return textual(el) ? el : null;\n})()"
+# 기억한 요소가 아직 지금 문서에 붙어 있는 쓸 수 있는 글자 입력 요소인가(옛 문서의 요소는 defaultView가 없다).
+_USABLE_FN = ("function () {" + _TEXTUAL_JS
+              + "  return this.isConnected === true && !!this.ownerDocument && !!this.ownerDocument.defaultView"
+                " && textual(this);\n}")
+# 초점을 준 뒤 탭 전체의 초점이 정확히 그 요소인가(아니면 글자를 넣지 않는다).
+_FOCUSED_FN = ("function () {" + _TEXTUAL_JS
+               + "  let top = null;\n  try { top = window.top.document; } catch (e) { return false; }\n"
+                 "  return deep(top) === this;\n}")
+_ORIGIN_JS = "location.origin"
+_MAX_ORIGIN = 2048
+
+
+@dataclass(frozen=True)
+class Focus:
+    """보안 입력 요청 때 기억한 대상 페이지·페이지 출처와 (`text`면) 초점 입력 요소(`backendNodeId`). 값은 담지 않는다."""
+
+    cdp_url: str
+    target_id: str
+    ws_url: str
+    origin: str
+    node: int | None = None
+
+
+def _http_origin(value: object) -> str | None:
+    """`location.origin`이 http(s) 출처(`scheme://host[:port]`)일 때만 그 값."""
+    if not isinstance(value, str) or not value or len(value) > _MAX_ORIGIN or not value.isprintable():
+        return None
+    try:
+        parts = urlsplit(value)
+        parts.port
+    except ValueError:
+        return None
+    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.path or parts.query or parts.fragment
+            or parts.username or parts.password or f"{parts.scheme}://{parts.netloc}" != value):
+        return None
+    return value
+
+
+async def _page_origin(conn: _Conn) -> str | None:
+    result = await conn.call("Runtime.evaluate", {"expression": _ORIGIN_JS, "returnByValue": True, "silent": True})
+    value = result.get("result")
+    if "exceptionDetails" in result or not isinstance(value, dict):
+        return None
+    return _http_origin(value.get("value"))
+
+
+async def _focused_node(conn: _Conn) -> int | None:
+    """최상위 프레임의 격리 세계에서 초점 글자 입력 요소를 찾아 그 `backendNodeId`. 없으면 None."""
+    tree = (await conn.call("Page.getFrameTree")).get("frameTree")
+    frames = _frame_ids(tree)
+    if not frames:
+        return None
+    world = await conn.call("Page.createIsolatedWorld", {"frameId": frames[0], "worldName": "hejo_secure_input"})
+    context = world.get("executionContextId")
+    if isinstance(context, bool) or not isinstance(context, int):
+        return None
+    result = await conn.call("Runtime.evaluate", {"expression": _FOCUS_JS, "contextId": context,
+                                                  "returnByValue": False, "silent": True})
+    value = result.get("result")
+    if "exceptionDetails" in result or not isinstance(value, dict) or value.get("subtype") != "node":
+        return None
+    object_id = value.get("objectId")
+    if not isinstance(object_id, str):
+        return None
+    node = (await conn.call("DOM.describeNode", {"objectId": object_id})).get("node")
+    backend = node.get("backendNodeId") if isinstance(node, dict) else None
+    if isinstance(backend, bool) or not isinstance(backend, int) or backend <= 0:
+        return None
+    return backend
+
+
+async def _focus_snapshot(cdp_url: str, element: bool) -> Focus | None:
+    chosen = await _choose(cdp_url)
+    if chosen is None or not chosen[1]:
+        return None
+    target_id, ws_url = chosen[1], chosen[2]
+    async with _connect(ws_url) as ws:
+        conn = _Conn(ws)
+        origin = await _page_origin(conn)
+        if origin is None:
+            return None
+        node = await _focused_node(conn) if element else None
+        if element and node is None:
+            return None
+    return Focus(cdp_url, target_id, ws_url, origin, node)
+
+
+async def focus_snapshot(cdp_url: str, *, element: bool = True, timeout: float = 4.0) -> Focus | None:
+    """AI가 붙은 탭(화면 읽기와 같은 선택 규칙)의 대상 id·디버거 주소·페이지 출처와, `element`면 지금 초점이 있는 글자 입력 요소
+    (input[text·tel·number·email·password·search·url·type 없음]·textarea·contenteditable, 최상위·같은 출처 프레임만)를 기억한다.
+    초점 입력 요소가 없거나 읽지 못하면 None."""
+    return await _guarded(_focus_snapshot(cdp_url, element), timeout, "보안 입력 대상을 읽지 못했습니다", None)
+
+
+async def _call_on(conn: _Conn, object_id: str, function: str) -> bool:
+    result = await conn.call("Runtime.callFunctionOn", {"objectId": object_id, "functionDeclaration": function,
+                                                        "returnByValue": True, "silent": True})
+    value = result.get("result")
+    return "exceptionDetails" not in result and isinstance(value, dict) and value.get("value") is True
+
+
+async def _insert_text(focus: Focus, value: str) -> bool:
+    if focus.node is None or not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url):
+        return False
+    async with _connect(focus.ws_url, _quiet) as ws:
+        conn = _Conn(ws)
+        if await _page_origin(conn) != focus.origin:
+            return False
+        try:
+            found = (await conn.call("DOM.resolveNode", {"backendNodeId": focus.node})).get("object")
+        except _Refused:
+            return False  # 요소가 사라졌다(새로 읽은 문서 등)
+        object_id = found.get("objectId") if isinstance(found, dict) else None
+        if not isinstance(object_id, str) or not await _call_on(conn, object_id, _USABLE_FN):
+            return False
+        await conn.call("DOM.focus", {"backendNodeId": focus.node})
+        if not await _call_on(conn, object_id, _FOCUSED_FN):
+            return False
+        await conn.call("Input.insertText", {"text": value})
+    return True
+
+
+async def insert_text(focus: Focus, value: str, *, timeout: float = 4.0) -> bool:
+    """기억한 대상이 `/json/list`에 남아 있고 페이지 출처가 같으며 기억한 요소가 아직 문서에 붙은 글자 입력 요소일 때만 그 요소에
+    초점을 주고(`DOM.focus`) 탭의 초점이 그 요소임을 확인한 뒤 `Input.insertText`로 넣는다. 아니면 아무것도 넣지 않고 False.
+    값은 로그·예외 문구에 싣지 않고, 값을 보내는 연결은 프레임 기록을 남기지 않는다."""
+    if not isinstance(value, str) or not value:
+        return False
+    return await _guarded(_insert_text(focus, value), timeout, "보안 입력을 넣지 못했습니다", False)
+
+
+async def _press_keypad(focus: Focus, digits: str) -> int | None:
+    if not await _same_target(focus.cdp_url, focus.target_id, focus.ws_url):
+        return None
+    async with _connect(focus.ws_url) as ws:
+        conn = _Conn(ws)
+        if await _page_origin(conn) != focus.origin:
+            return None
+        size = _viewport(await conn.call("Page.getLayoutMetrics"))
+    if size is None:
+        return None
+    return await _press_digits(focus.cdp_url, focus.target_id, focus.ws_url, digits, size[0], size[1])
+
+
+async def press_keypad(focus: Focus, digits: str, *, timeout: float = 8.0) -> int | None:
+    """같은 대상·같은 출처일 때만 숫자 키패드 입력(`press_digits`와 같은 방식)으로 누른다. 누른 수, 숫자 버튼을 찾지 못하면
+    아무것도 누르지 않고 `KEYPAD_NOT_FOUND`(0), 대상·출처가 바뀌었거나 실패하면 None."""
+    if not isinstance(digits, str) or not digits or not set(digits) <= _DIGITS:
+        return None
+    return await _guarded(_press_keypad(focus, digits), timeout, "보안 입력 숫자 버튼을 누르지 못했습니다", None)
 
 
 # -- 프로필 -----------------------------------------------------------------------------------------------------

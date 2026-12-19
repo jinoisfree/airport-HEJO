@@ -195,6 +195,50 @@ let pluginCases: [String: ExampleCase] = [
         }
         return .verified
     },
+    // 75차 보안 입력 카드. 409·404는 `secureInputFailure`로 구별한다.
+    "secure-inputs-list.json": .plugin {
+        .model(["items": try await $0.secureInputs(topicID: "topic_example_1")])
+    },
+    "secure-inputs-list-invalid.json": .plugin(.invalidRequest) {
+        _ = try await $0.core.execute(
+            method: "GET", path: "/topics/topic_example_1/secure-inputs", query: [("all", "1")])
+        return .verified
+    },
+    "secure-input-submit.json": .plugin {
+        try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        return .verified
+    },
+    "secure-input-stale.json": .plugin(.code(409, "secure_input_stale")) {
+        do {
+            try await $0.submitSecureInput(id: "sin_example_1", mode: .text, value: "000000")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .stale)
+            throw error
+        }
+        return .verified
+    },
+    "secure-input-not-found.json": .plugin(.code(404, "secure_input_not_found")) {
+        do {
+            try await $0.submitSecureInput(id: "sin_example_0", mode: .keypad, value: "000000")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .notFound)
+            throw error
+        }
+        return .verified
+    },
+    "secure-input-cancel.json": .plugin {
+        try await $0.cancelSecureInput(id: "sin_example_1")
+        return .verified
+    },
+    "secure-input-cancel-not-found.json": .plugin(.code(404, "secure_input_not_found")) {
+        do {
+            try await $0.cancelSecureInput(id: "sin_example_0")
+        } catch let error as HejoError {
+            #expect(error.secureInputFailure == .notFound)
+            throw error
+        }
+        return .verified
+    },
     "health-ok.json": .plugin {
         let health = try await $0.health()
         #expect(health.hermes == HermesCompatibility(status: .ok, version: "1.0.2", missing: []), "health-ok: Hermes 호환 확인 ok")
@@ -1425,7 +1469,7 @@ struct ContractExampleTests {
         }
     }
 
-    @Test("plugin/ HTTP 예시 299개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
+    @Test("plugin/ HTTP 예시 306개로 PluginClient 요청·응답 재인코드와 오류 타입 확인")
     func pluginHTTPExamples() async throws {
         var problems: [String] = []
         var checked = 0
@@ -1435,7 +1479,7 @@ struct ContractExampleTests {
             checked += 1
         }
         #expect(problems.isEmpty, Comment(rawValue: problems.joined(separator: "\n")))
-        #expect(checked == 299)
+        #expect(checked == 306)
     }
 
     @Test("hermes/ 예시 13개를 HermesClient·PluginClient로 재생")
@@ -1454,14 +1498,14 @@ struct ContractExampleTests {
         #expect(checked == 13)
     }
 
-    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 306 + 이벤트 13 + events.sse 1)")
+    @Test("확인한 예시 수 = 폴더의 예시 파일 수(HTTP 313 + 이벤트 13 + events.sse 1)")
     func pluginFolderIsFullyCovered() throws {
         let onDisk = Set(try ExampleFiles.fileNames(in: "plugin"))
         let events = Set(eventExampleFiles.map(\.file)).union(eventVariantExampleFiles.map(\.file))
         let covered = Set(pluginCases.keys).union(vaultCases).union(events).union(["events.sse"])
-        #expect(onDisk.count == 320)
+        #expect(onDisk.count == 327)
         #expect(onDisk.filter { $0.hasPrefix("event-") }.count == 13)
-        #expect(pluginCases.count == 299)
+        #expect(pluginCases.count == 306)
         #expect(vaultCases.count == 7)
         #expect(pluginCases.count + vaultCases.count + events.count + 1 == onDisk.count)
         #expect(onDisk.subtracting(covered).isEmpty, "시험이 다루지 않는 예시 파일: \(onDisk.subtracting(covered).sorted())")
@@ -1494,7 +1538,7 @@ struct ContractExampleTests {
             guard cells.count >= 2, cells[0].hasPrefix("`/") else { continue }
             rows.append((cells[1], String(cells[0].dropFirst().dropLast())))
         }
-        #expect(rows.count == 86, "경로 표 행 수")
+        #expect(rows.count == 89, "경로 표 행 수")
 
         var examples: [(method: String, path: String)] = []
         for name in Array(pluginCases.keys) + vaultCases {

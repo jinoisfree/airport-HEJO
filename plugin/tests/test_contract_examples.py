@@ -36,7 +36,7 @@ EXCLUDED_HTTP = {"events-subscribe.json", "app-release-archive-ok.json"}
 # plugin/ 폴더의 HTTP 예시 수(event-*.json과 events.sse 제외). 개발실 보관·탭 예시 7개(archive·unarchive·tab-create·
 # tab-stop·status-tab·archived-message 409·tab-not-found 404)와 금융 총괄 대화 V7.4의 순증 2개, 헤드·고용 템플릿 V7.5의 43개,
 # 개발실 사진 3개(message-images·image·image-not-found 404), 보낸 사진 읽기 3개(attachments-get-image-ok·not-found 404·not-image 400)를 더했다.
-EXPECTED_HTTP_EXAMPLES = 306  # 직원 금고 요청 경로·카드 입력 허용, 73차 미리보기 누르기·키패드 4개 포함
+EXPECTED_HTTP_EXAMPLES = 313  # 직원 금고 요청 경로·카드 입력 허용, 73차 미리보기 누르기·키패드 4개, 75차 보안 입력 7개 포함
 EXPECTED_EVENT_EXAMPLES = 13  # 10종 표의 대표 10개 + 변형 3개(event-topic-updated-customer·event-message-created-card·event-approval-requested-origin)
 
 
@@ -100,7 +100,7 @@ def test_registered_routes_equal_contract_route_table():
     """라우터가 실제로 등록한 (메서드, 경로)와 계약 4절 경로 표가 양방향으로 같다(1단계 C7이 못 잡는 행 삭제 보완)."""
     table = contract_route_table()
     registered = registered_routes()
-    assert len(table) == 86  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST 포함
+    assert len(table) == 89  # 보낸 사진 읽기 GET, 73차 미리보기 누르기·키패드 POST, 75차 보안 입력 3경로 포함
     assert registered - table == set(), f"계약 표에 없는 경로가 등록됨: {sorted(registered - table)}"
     assert table - registered == set(), f"등록되지 않은 계약 경로: {sorted(table - registered)}"
 
@@ -131,6 +131,20 @@ async def _prepare(env: Env, name: str) -> None:
         preview._shots[("topic_example_1", "dlv_example_31")] = _Shot(
             "frm_example_1", owner, "http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", 800, 600,
             preview._clock())
+    elif name.startswith("secure-input"):
+        # 75차: atlas를 헤드로 두고 topic_example_1에 대기 중인 보안 입력 `sin_example_1`을 만든다(`*-not-found`의 sin_example_0은
+        # 없다). 브라우저 넣기는 시험 함수가 바꿔 끼운 대역이 대상 id로 결과를 고른다(`stale`이면 페이지가 바뀐 것).
+        from hejo_app.head.browser_cdp import Focus
+
+        env.runtime.service.head.scope.assign("atlas", "")
+        secure = env.runtime.service.secure_inputs
+        target = "stale" if name == "secure-input-stale.json" else "page"
+        focus = Focus("http://127.0.0.1:9", target, "ws://127.0.0.1:9/devtools/page/x", "https://example.com", 7)
+        pending = secure.create(profile="atlas", session="sess_example", topic_id="topic_example_1", mode="text",
+                                label="2단계 인증번호", focus=focus)
+        secure._items.pop(pending.id)
+        pending.id = "sin_example_1"
+        secure._items[pending.id] = pending
     elif name in {"agent-photo-read-ok.json", "agent-photo-delete-ok.json"}:
         put = json.loads((PLUGIN_EXAMPLES / "agent-photo-put-ok.json").read_text())
         await env.ok(await env.put(put["path"], put["request"]["body"]))
@@ -499,6 +513,14 @@ async def replay(name: str, ex: dict[str, Any], tmp_home: Path) -> list[str]:
         if name.startswith(("agent-photo-", "browser-preview-", "device-")):
             assert response.headers.get("cache-control") == "no-store", name
             assert response.json() == ex["response"], name
+        if name.startswith("secure-input"):
+            assert response.headers.get("cache-control") == "no-store", name
+            if name == "secure-inputs-list.json":
+                items = response.json()["items"]
+                assert [{k: v for k, v in i.items() if k != "expires"} for i in items] == [
+                    {k: v for k, v in i.items() if k != "expires"} for i in ex["response"]["items"]], name
+            else:
+                assert response.json() == ex["response"], name
         if name.startswith("attachments-get-"):  # 고정 자료: contract_world의 att_example_1(screenshot.png, 8바이트 PNG 머리)·att_example_2(파일)
             if response.json() != ex["response"]:
                 problems.append("보낸 사진 읽기 응답이 예시 값과 다르다")
@@ -563,8 +585,12 @@ async def test_every_http_example_replays_through_the_public_router(tmp_path, mo
     async def fake_press(_url, target_id, _ws, digits, _width, _height):
         return browser_cdp.KEYPAD_NOT_FOUND if target_id == "not_found" else len(digits)
 
+    async def fake_insert(focus, _value):
+        return focus.target_id == "page"
+
     monkeypatch.setattr(browser_cdp, "click", fake_click)  # 실제 브라우저는 부르지 않는다
     monkeypatch.setattr(browser_cdp, "press_digits", fake_press)
+    monkeypatch.setattr(browser_cdp, "insert_text", fake_insert)
     examples = http_examples()
     assert len(examples) == EXPECTED_HTTP_EXAMPLES, f"plugin/ http 예시 수가 달라졌다: {len(examples)}"
     assert EXCLUDED_HTTP <= set(examples) and len(EXCLUDED_HTTP) == 2

@@ -45,6 +45,7 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
     # 계약에 정의된 도구만 등록하며 별도 훅은 제공하지 않는다.
     from hejo_app.device_tool import TOOL_SCHEMA as DEVICE_SCHEMA
     from hejo_app.finance_tool import TOOL_SCHEMA as FINANCE_SCHEMA
+    from hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA
     from hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA
     from hejo_app.head.vault_request_tool import TOOL_SCHEMA as VAULT_SCHEMA, WAIT_SCHEMA
     from hejo_app.hire import plugin_toolsets
@@ -53,8 +54,8 @@ def test_plugin_yaml_is_valid_and_named_hejo_app():
 
     assert data["provides_tools"] == [
         TOOL_SCHEMA["name"], DEVROOM_SCHEMA["name"], FINANCE_SCHEMA["name"],
-        HEAD_SCHEMA["name"], DEVICE_SCHEMA["name"], VAULT_SCHEMA["name"], WAIT_SCHEMA["name"],
-    ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_device",
+        HEAD_SCHEMA["name"], SECURE_SCHEMA["name"], DEVICE_SCHEMA["name"], VAULT_SCHEMA["name"], WAIT_SCHEMA["name"],
+    ] == ["hejo_studio", "hejo_devroom", "hejo_finance", "hejo_head", "hejo_secure_input", "hejo_device",
           "hejo_vault_request", "hejo_vault_wait"]
     assert plugin_toolsets() == set(data["provides_tools"]) - {"hejo_vault_wait"}
     assert "provides_hooks" not in data

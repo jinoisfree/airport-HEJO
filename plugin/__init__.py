@@ -3,7 +3,8 @@
 백엔드 API는 `dashboard/manifest.json`의 `api` 파일(`dashboard/plugin_api.py`)이 `router`를 내놓아 마운트된다.
 에이전트 쪽(Hermes 플러그인 로더가 이 파일의 `register(ctx)`를 부를 때)에는 공용 서식 스킬을 등록한다(10단계 추가 7):
 `ctx.register_skill("format", …)` → 직원은 `skill_view('hejo_app:format')`으로 읽는다. 개발실 도구(hejo_studio·hejo_devroom)와
-금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 기기 도구(hejo_device), 금고 잠금 요청 도구(hejo_vault_request)는
+금융 총괄 도구(hejo_finance), 헤드 도구(hejo_head), 헤드 보안 입력 도구(hejo_secure_input), 기기 도구(hejo_device),
+금고 잠금 요청 도구(hejo_vault_request)는
 공개 문맥이 지원될 때만 등록한다.
 스킬은 플러그인 폴더 안에 그대로 두고 `~/.hermes/skills`로 복사하지 않는다.
 """
@@ -113,6 +114,28 @@ def register(ctx) -> None:
                           schema=HEAD_SCHEMA, handler=make_head_handler(ctx, head_home_profile, dispatch_head))
     except Exception as exc:
         _log.warning("헤드 도구를 등록하지 못했습니다: %s", type(exc).__name__)
+
+    try:
+        from .hejo_app.adapter import head_home_profile
+        from .hejo_app.head.secure_input_tool import TOOL_SCHEMA as SECURE_SCHEMA, make_handler as make_secure_handler
+        import sys
+
+        def dispatch_secure_input(profile, session, args):
+            # hejo_head와 같은 중계 대상 확인(공유 게이트웨이에서 헤드 프로필 사본의 도구가 루트 런타임과 같은 프로세스에서 돈다).
+            from .hejo_app.hermes_gateway import profile_home
+
+            runtime = sys.modules.get("hejo_app.runtime")
+            own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
+                raise RuntimeError("보안 입력 도구 중계가 연결되지 않았습니다.")
+            return runtime.dispatch_secure_input(profile, session, args)
+
+        # 보안 입력 도구(계약 6절 "보안 입력 카드", 75차). 툴셋은 헤드로 지정된 직원에게만 켠다. 300초까지 기다리는 동기 도구다.
+        ctx.register_tool(name=SECURE_SCHEMA["name"], toolset=SECURE_SCHEMA["name"],
+                          schema=SECURE_SCHEMA, handler=make_secure_handler(ctx, head_home_profile, dispatch_secure_input))
+    except Exception as exc:
+        _log.warning("보안 입력 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
     try:
         from .hejo_app.adapter import device_home_profile

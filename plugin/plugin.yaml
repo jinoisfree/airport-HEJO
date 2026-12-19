@@ -6,6 +6,7 @@ provides_tools:
   - hejo_devroom
   - hejo_finance
   - hejo_head
+  - hejo_secure_input
   - hejo_device
   - hejo_vault_request
   - hejo_vault_wait

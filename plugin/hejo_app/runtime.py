@@ -51,6 +51,7 @@ class Runtime:
     finance_task: asyncio.Task | None = None
     studio_task: asyncio.Task | None = None
     vault_task: asyncio.Task | None = None
+    secure_toolset_task: asyncio.Task | None = None  # 시작 때 헤드에 보안 입력 툴셋을 켜는 한 번짜리 작업(75차)
     receiver: object | None = None
     studio_listener: Any = None
     head: Any = None  # `head.Head`: 헤드 기억과 도구(작업기는 `ensure_background`에서 시작한다)
@@ -83,6 +84,9 @@ class Runtime:
             if self.head.external.sync:
                 self.head.external.sync.start()
             self.head_catch_up()
+            # 이 기능 전에 지정된 헤드에도 보안 입력 툴셋을 켠다(75차, 최선 노력).
+            from .head.secure_input_tool import follow_head
+            self.secure_toolset_task = asyncio.create_task(follow_head(self.service, None, self.head.scope.head()))
         if self.studio_task is None and getattr(self.service, "studio_jobs", None) is not None:
             self.studio_task = asyncio.create_task(_studio_ticks(self.service))
         if self.vault_task is None and getattr(self.service, "vault_staff", None) is not None:
@@ -181,6 +185,8 @@ def build_runtime(
     )
     head = _build_head(store, runner, clock, service)
     engine.head = service.head = head
+    from .head.secure_input import SecureInputs
+    service.secure_inputs = SecureInputs()  # 75차 보안 입력 요청(메모리만)
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
     engine.vault_consent = service.vault_requests.consent_from_hermes
@@ -214,7 +220,8 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
 
     head = Head(store, runner, clock, send=lambda request: service.head_desk.send(request), finance_lead=finance_lead,
                 post=lambda request: service.head_desk.report(request))
-    service.head_desk = HeadDesk(service, head)
+    service.head_desk = desk = HeadDesk(service, head)
+    _follow_head_toolsets(desk, service, head)
     service.views.head_links = head.relay.links  # 헤드 답의 위임 줄(계약 5절 `Message.delegations`)
     try:
         head.files.sweep()  # 헤드 저장소의 행 없는 파일(쓰다 만 것) 정리(시작 때)
@@ -222,6 +229,24 @@ def _build_head(store: Store, runner: HermesRunner, clock: Clock, service: Servi
         import logging
         logging.getLogger("hejo_app").warning("헤드 저장소를 정리하지 못했습니다.")
     return head
+
+
+def _follow_head_toolsets(desk, service: Service, head) -> None:
+    """헤드 지정(`PUT /head`)이 hejo_head를 옮긴 뒤 보안 입력 툴셋(`hejo_secure_input`)도 새 헤드에 켜고 옛 헤드에서 끈다(75차).
+    지정 자체와 hejo_head 툴셋 처리는 HeadDesk 그대로이고, 이 뒤처리의 실패는 기록만 한다."""
+    from .head.secure_input_tool import follow_head
+
+    put = desk.put
+
+    async def put_and_follow(body):
+        previous = head.mem.state().profile
+        result = await put(body)
+        current = head.mem.state().profile
+        if current != previous:
+            await follow_head(service, previous, current)
+        return result
+
+    desk.put = put_and_follow
 
 
 def _unknown_hermes() -> dict[str, Any]:
@@ -420,6 +445,17 @@ def dispatch_vault_request(profile: str, session_id: str, manager: str) -> bool:
     if current is None:
         return False
     return current.service.vault_requests.create(profile, session_id, manager)
+
+
+def dispatch_secure_input(profile: str, session_id: str, args: dict) -> str:
+    """헤드 보안 입력 도구 hejo_secure_input. 같은 프로세스의 실행 환경(같은 요청 저장소·헤드 지정)만 쓴다."""
+    from .head.secure_input_tool import _FAILED, handle
+
+    with _lock:
+        current = _current
+    if current is None or current.head is None or current.owner_pid != os.getpid():
+        return _FAILED
+    return handle(current.service, profile, session_id, args)
 
 
 def dispatch_head(profile: str, session_id: str, args: dict) -> str:

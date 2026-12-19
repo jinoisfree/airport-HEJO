@@ -34,7 +34,8 @@ class HejoRoute(APIRoute):
 
         async def handler(request: Request) -> Response:
             sensitive = self.endpoint in (device_exchange, send_message, browser_preview, browser_preview_click,
-                                          browser_preview_keypad, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
+                                          browser_preview_keypad, list_secure_inputs, submit_secure_input,
+                                          cancel_secure_input, agent_photo_request, finance, vault, recall_action, get_claude_memory, put_claude_memory,
                                           discover_claude_memory, list_claude_items, get_claude_item, read_attachment_image)
             try:
                 response = await original(request)
@@ -344,6 +345,93 @@ async def browser_preview_keypad(request: Request) -> Response:
     except KeypadNotFound:
         raise errors.ApiError(409, "keypad_not_found", "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요.", {}) from None
     return _ok(result)
+
+
+# -- 보안 입력 카드(75차, 계약 6절) ----------------------------------------------------------------------------------
+_SECURE_TEXT_MAX = 64
+
+
+def _secure_not_found() -> errors.ApiError:
+    return errors.ApiError(404, "secure_input_not_found", "보안 입력 요청이 없거나 이미 끝났습니다.", {})
+
+
+def _secure_store():
+    svc = _svc()
+    return getattr(svc, "secure_inputs", None), svc.head
+
+
+def _secure_text(value: str) -> bool:
+    """제어 문자(줄바꿈·탭 포함) 없는 1~64자."""
+    import unicodedata
+
+    return 0 < len(value) <= _SECURE_TEXT_MAX and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp")
+                                                           for c in value)
+
+
+@router.get("/topics/{topic_id}/secure-inputs", include_in_schema=False)
+async def list_secure_inputs(request: Request) -> Response:
+    if request.query_params:
+        raise errors.invalid_request("보안 입력 목록은 쿼리를 받지 않습니다.", "query")
+    store, head = _secure_store()
+    profile = head.scope.head() if head is not None else None
+    if store is None or not profile:
+        return _ok({"items": []})
+    return _ok({"items": store.list(_p(request, "topic_id"), profile)})
+
+
+@router.post("/secure-inputs/{secure_input_id}", include_in_schema=False)
+async def submit_secure_input(request: Request) -> Response:
+    from .head import browser_cdp
+    from .head.secure_input import ENTERED, FAILED
+
+    if request.query_params:
+        raise errors.invalid_request("보안 입력은 쿼리를 받지 않습니다.", "query")
+    body = await _body(request)
+    if not isinstance(body, dict) or set(body) != {"value"}:
+        raise errors.invalid_request("요청 본문의 항목을 확인하세요.", "body")
+    store, _head = _secure_store()
+    request_id = _p(request, "secure_input_id")
+    pending = store.get(request_id) if store is not None else None
+    if pending is None:
+        raise _secure_not_found()
+    value = body.pop("value")
+    if pending.mode == "keypad":
+        if not isinstance(value, str) or _DIGITS_RE.fullmatch(value) is None:
+            raise errors.invalid_request("숫자는 0~9로 1자리 이상 12자리 이하여야 합니다.", "value")
+    elif not isinstance(value, str) or not _secure_text(value):
+        raise errors.invalid_request("값은 줄바꿈 없이 1자 이상 64자 이하여야 합니다.", "value")
+    claimed = store.claim(request_id)
+    if claimed is None:
+        raise _secure_not_found()
+    focus, state, length = claimed.focus, FAILED, None
+    try:
+        if claimed.mode == "keypad":
+            pressed = await browser_cdp.press_keypad(focus, value)
+            if pressed == browser_cdp.KEYPAD_NOT_FOUND:
+                raise errors.ApiError(409, "keypad_not_found", "숫자 버튼을 찾지 못했습니다. 화면을 직접 눌러 입력하세요.", {})
+            ok = pressed is not None
+        else:
+            ok = await browser_cdp.insert_text(focus, value)
+        if not ok:
+            raise errors.ApiError(409, "secure_input_stale",
+                                  "페이지가 바뀌어 입력하지 않았습니다. 헤드가 다시 요청하면 입력하세요.", {})
+        state, length = ENTERED, len(value)
+    finally:
+        value = None  # 값은 이 요청 안에서 한 번만 쓰고 버린다
+        store.finish(claimed, state, length)
+    return _ok({"state": "entered"})
+
+
+@router.post("/secure-inputs/{secure_input_id}/cancel", include_in_schema=False)
+async def cancel_secure_input(request: Request) -> Response:
+    if request.query_params:
+        raise errors.invalid_request("보안 입력 취소는 쿼리를 받지 않습니다.", "query")
+    if await _optional_body(request) not in (None, {}):
+        raise errors.invalid_request("보안 입력 취소는 본문 항목을 받지 않습니다.", "body")
+    store, _head = _secure_store()
+    if store is None or not store.cancel(_p(request, "secure_input_id")):
+        raise _secure_not_found()
+    return _ok({"state": "cancelled"})
 
 
 @router.post("/topics/{topic_id}/attachments", include_in_schema=False)
