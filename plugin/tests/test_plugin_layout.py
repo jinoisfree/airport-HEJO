@@ -113,7 +113,7 @@ def test_installed_copy_loads_in_a_clean_interpreter_without_hermes(tmp_path, he
         ctx = Mock(profile_name="default")
         with patch.object(adapter, "studio_home_profile", return_value="default"), patch.object(
             adapter, "device_home_profile", return_value="default"
-        ):
+        ), patch.object(adapter, "head_home_profile", return_value="default"):
             plugin.register(ctx)
         out["tools"] = [call.kwargs["name"] for call in ctx.register_tool.call_args_list]
         with TestClient(app) as client:

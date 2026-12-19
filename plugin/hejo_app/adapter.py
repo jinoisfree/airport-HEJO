@@ -534,6 +534,24 @@ def device_home_profile() -> str:
     return _profile_at(Path(get_hermes_home()).resolve(strict=True))
 
 
+def head_home_profile() -> str:
+    """요청 범위 홈의 프로필. 프로세스 홈이 루트이거나 그 프로필 홈일 때만 인정한다(공유 게이트웨이 대응)."""
+    from hermes_constants import get_hermes_home
+
+    scoped = Path(get_hermes_home()).resolve(strict=True)
+    name = _profile_at(scoped)
+    process = process_hermes_home().resolve(strict=True)
+    if process not in (scoped, _profile_root()):
+        raise HermesUnavailable("헤드 프로필 문맥을 확인하지 못했습니다.")
+    return name
+
+
+def _profile_root() -> Path:
+    from .hermes_gateway import profile_home
+
+    return profile_home("default").resolve(strict=True)
+
+
 def studio_home_profile() -> str:
     """프로세스 홈이 표준 프로필 위치와 일치할 때만 이름을 반환한다."""
     return _profile_at(process_hermes_home().resolve(strict=True))

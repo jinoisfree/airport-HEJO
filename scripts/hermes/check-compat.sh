@@ -26,6 +26,7 @@ REF="" SRC="" STATIC_ONLY=0 REPORT="" LOGDIR="" VAULT=0
 VAULT_ARGS=()
 AGENT_TOOLS=0
 VAULT_PAYMENT=0
+PAY_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --hermes-ref) REF="${2:-}"; shift 2 ;;
@@ -33,6 +34,9 @@ while [ $# -gt 0 ]; do
     --vault-rpc-only) VAULT=1; VAULT_ARGS=(--rpc-only); shift ;;
     --agent-tools) AGENT_TOOLS=1; shift ;;
     --vault-payment) VAULT_PAYMENT=1; shift ;;
+    # 진단 전용: 임시 설치 사본에 헤드 도구 거절 조건 표식(-diag) 또는 표식과 수정안(-fix)을 넣는다.
+    --vault-payment-head-diag) VAULT_PAYMENT=1; PAY_ARGS=(--head-diag); shift ;;
+    --vault-payment-head-fix) VAULT_PAYMENT=1; PAY_ARGS=(--head-fix); shift ;;
     --hermes-src) SRC="${2:-}"; shift 2 ;;
     --static-only) STATIC_ONLY=1; shift ;;
     --report) REPORT="${2:-}"; shift 2 ;;
@@ -230,7 +234,7 @@ if [ "$VAULT_PAYMENT" = 1 ]; then
   [ -n "$NODE" ] || { note "FAIL Vault payment 준비: node 없음(루프백 가상 결제 제공자 필요)"; finish 1; }
   PAY_RC=0
   run_check "Vault payment" "${ENVV[@]}" "$VPY" "$ROOT/scripts/hermes/compat_vault_payment.py" \
-    "$SRC" "$HERMES_BIN" "$GP" "$T/pw" "$NODE" || PAY_RC=1
+    "$SRC" "$HERMES_BIN" "$GP" "$T/pw" "$NODE" ${PAY_ARGS[@]+"${PAY_ARGS[@]}"} || PAY_RC=1
   grep -E '^PASS ' "$T/items" || true
   grep -E '^INFO ' "$T/items" | tee -a "$OUT" || true
   finish "$PAY_RC"

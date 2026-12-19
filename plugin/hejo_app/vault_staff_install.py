@@ -206,7 +206,13 @@ def _settings(raw, remove=None):
         if PLUGIN in _list(plugins, "disabled") or TOOL in _list(raw, "disabled_toolsets"):
             raise StaffInstallError("비활성화 설정이 있습니다.")
         if "cli" not in platforms and "toolsets" not in raw:
-            raise StaffInstallError("기본 도구 목록을 확인할 수 없습니다.")
+            # 저장된 목록이 없으면 Hermes는 플러그인 도구를 기본으로 켠다(tools/toolsets.py의
+            # _enabled_plugin_toolsets). 사용자가 한 번 끈 기록(known_plugin_toolsets)이 있으면 켜지지 않으므로 거절한다.
+            known = raw.get("known_plugin_toolsets", {})
+            if not isinstance(known, dict):
+                raise StaffInstallError("기본 도구 목록을 확인할 수 없습니다.")
+            if TOOL in _list(known, "cli"):
+                raise StaffInstallError("직원 설정에서 요청 도구가 꺼져 있습니다.")
     added = set()
     data = dict(raw)
 

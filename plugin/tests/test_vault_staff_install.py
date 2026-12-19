@@ -73,7 +73,8 @@ def test_only_own_settings_removed(home, raw):
     assert json.loads(config.read_text()) == raw
 
 
-@pytest.mark.parametrize("raw", [{"other": "unknown"}, {"toolsets": "web"},
+@pytest.mark.parametrize("raw", [{"known_plugin_toolsets": {"cli": ["hejo_vault_request"]}},
+                                 {"known_plugin_toolsets": ["hejo_vault_request"]}, {"toolsets": "web"},
                                  {"plugins": {"disabled": ["hejo_app"]}, "toolsets": ["x"]},
                                  {"disabled_toolsets": ["hejo_vault_request"], "toolsets": ["x"]}])
 def test_keep_implicit_or_disabled(home, raw):
@@ -83,6 +84,19 @@ def test_keep_implicit_or_disabled(home, raw):
         install_staff(home)
     assert json.loads(config.read_text()) == raw
     assert not (home / "plugins").exists()
+
+
+def test_implicit_default_list_enables_plugin_only(home):
+    """저장된 도구 목록이 없으면 Hermes가 플러그인 도구를 기본으로 켠다. 목록을 새로 만들지 않는다."""
+    config = home / "config.yaml"
+    raw = {"other": "unknown"}
+    config.write_text(json.dumps(raw))
+    assert install_staff(home)
+    data = json.loads(config.read_text())
+    assert data == {"other": "unknown", "plugins": {"enabled": ["hejo_app"]}}
+    assert "platform_toolsets" not in data and "toolsets" not in data
+    assert uninstall_staff(home)
+    assert json.loads(config.read_text()) == raw
 
 
 @pytest.mark.parametrize("part", ["plugins", "plugins/hejo_app", "config.yaml"])

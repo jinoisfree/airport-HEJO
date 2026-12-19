@@ -816,3 +816,38 @@ head/vault_payment.py에 PaymentTarget과 matches_execution을 추가했다. 관
 **제품 변경**
 - `vault_ego.providers_from_config`를 추가했다.
 - `runtime.py`는 `HEJO_VAULT_EGO_CONFIG`가 지정된 경우에만 결제 제공자를 연결한다. 기본값은 미연결이다.
+
+### 미확정 발견 해결 (69차 추가 2)
+
+**헤드 위임 거절**
+
+원인은 두 겹이다. 임시 설치 사본에 진단 표식을 넣어 확정했다.
+
+1. `plugin/__init__.py`의 헤드 도구가 `studio_home_profile`(프로세스 홈)로 프로필을 대조했다. Hermes 공유 게이트웨이에서는 프로세스 홈이 항상 루트라서, 헤드가 `default`가 아니면 등록 프로필과 맞지 않아 거절됐다.
+2. 헤드 프로필에 복제된 플러그인 사본의 `dispatch_head`가 자기 폴더의 런타임만 받았다. 실제로 로드된 것은 루트 설치본의 런타임이라 중계가 거절됐다.
+
+세션 ID 불일치는 원인이 아니었다. Hermes가 넘긴 session_id와 HEJO DB 값은 일치했다.
+
+수정:
+- `adapter.head_home_profile`을 추가했다. 요청 범위 홈으로 프로필을 대조하고, 프로세스 홈이 루트이거나 같은 프로필 홈일 때만 인정한다.
+- `dispatch_head`는 자기 사본이나 루트 설치본의 런타임만 중계 대상으로 받는다.
+- 그 뒤에도 `HeadOps._flags`가 헤드 지정과 헤드 주제 세션 결속을 DB로 다시 확인한다.
+
+결과: 제품 코드 그대로(진단 패치 없음) `check-compat.sh --hermes-ref v1.0.7 --vault-payment`가 종료 0, 실패 0으로 통과했다. 다음을 모두 확인했다.
+- 헤드 주제에서 hejo_head connect 위임 1회
+- 위임으로 만든 직원 주제 1개
+- 헤드 카드 거래 조건 일치, 승인, 확정
+- 원 직원 업무 재개
+- 위임 보고가 헤드 주제로 돌아와 헤드가 답함
+
+운영 영향: 공식 Hermes 소스(`hermes_cli/gateway_multiplex_mode.py`)에 따르면 공유 게이트웨이가 기본이다. 그래서 헤드를 `default`가 아닌 프로필로 지정한 운영 서버에서도 헤드 위임이 거절됐을 가능성이 높다. 운영 호스트는 조회하지 않았다. 같은 `studio_home_profile` 방식을 쓰는 `hejo_studio`·`hejo_devroom`·`hejo_finance`도 같은 영향을 받을 수 있으며, 아직 시험하지 않았다.
+
+**직원 도구 설치 차단**
+
+Hermes v1.0.6 `tools/toolsets.py`의 `_enabled_plugin_toolsets`는 저장된 도구 목록이 없을 때 플러그인 도구를 기본으로 켠다.
+
+수정: `vault_staff_install._settings`는 목록이 없으면 플러그인만 켜고 목록은 새로 만들지 않는다. 목록을 새로 만들면 Hermes 기본 도구가 꺼질 수 있어서다. 사용자가 끈 기록(`known_plugin_toolsets.cli`)이 있으면 그 선택을 지켜 거절한다.
+
+**시험 도구**
+
+`check-compat.sh`에 진단 전용 옵션 `--vault-payment-head-diag`와 `--vault-payment-head-fix`를 추가했다. 둘 다 임시 설치 사본만 바꾼다.

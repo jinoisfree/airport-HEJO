@@ -159,6 +159,127 @@ class NetWatch(threading.Thread):
             self.stop.wait(2)
 
 
+# -- 헤드 도구 진단(임시 설치 사본에만) ---------------------------------------------------------------------------------
+# 값은 남기지 않고 조건별 일치 여부만 diag 파일에 한 줄씩 쓴다. 저장소의 제품 코드는 바꾸지 않는다.
+_DIAG_HELPERS = '''
+
+def _hejo_diag(stage, **flags):
+    try:
+        import json as _json, os as _os, sys as _sys
+        from pathlib import Path as _Path
+        here = _Path(__file__).resolve()
+        plugin = here.parents[2]
+        runtime = _sys.modules.get("hejo_app.runtime")
+        flags["copy_root"] = plugin.parents[2].name != "profiles"
+        flags["runtime_loaded"] = (runtime is not None
+                                   and _Path(runtime.__file__).resolve() == here.parents[1] / "runtime.py"
+                                   and getattr(runtime, "_current", None) is not None)
+        try:
+            from hermes_constants import get_default_hermes_root, get_hermes_home, get_process_hermes_home
+            root = _Path(get_default_hermes_root()).resolve()
+            flags["runtime_present"] = runtime is not None
+            flags["runtime_is_root_install"] = runtime is not None and _Path(runtime.__file__).resolve() == (
+                root / "plugins" / "hejo_app" / "hejo_app" / "runtime.py")
+            for name, value in (("process_home", get_process_hermes_home()), ("request_home", get_hermes_home())):
+                home = _Path(value).resolve()
+                flags[name] = "root" if home == root else "profile" if home.parent == root / "profiles" else "other"
+        except Exception as exc:
+            flags["home_error"] = type(exc).__name__
+        flags["pid"] = _os.getpid()
+        with open(DIAG_PATH, "a") as stream:
+            stream.write(_json.dumps({"stage": stage, **flags}) + "\\n")
+    except Exception:
+        pass
+'''
+
+
+def patch_head_tool(plugin, diag_path, *, fix):
+    """임시 설치 사본의 head/tool.py에 거절 조건 표식을 넣는다. fix면 __init__.py의 헤드 도구 홈 판정을 수정안으로 바꾼다."""
+    tool = plugin / "hejo_app/head/tool.py"
+    source = tool.read_text()
+    edits = (
+        ("    registered = ctx.profile_name\n    origin = home_profile()\n",
+         "    registered = ctx.profile_name\n    origin = home_profile()\n"
+         "    _hejo_diag('register', registered_eq_origin=registered == origin,"
+         " registered_is_default=registered == 'default', origin_is_default=origin == 'default')\n"),
+        ("            if not (isinstance(session, str) and session.strip()):\n                return refuse(NOT_ALLOWED)\n"
+         "            if not (registered and registered == origin == ctx.profile_name == home_profile()):\n"
+         "                return refuse(NOT_ALLOWED)\n",
+         "            if not (isinstance(session, str) and session.strip()):\n"
+         "                _hejo_diag('handler_session_empty')\n                return refuse(NOT_ALLOWED)\n"
+         "            try:\n                _now = home_profile()\n            except Exception:\n                _now = None\n"
+         "            if not (registered and registered == origin == ctx.profile_name == _now):\n"
+         "                _hejo_diag('handler_identity_mismatch', registered_eq_origin=registered == origin,"
+         " registered_eq_ctx=registered == ctx.profile_name, registered_eq_home_now=registered == _now,"
+         " origin_eq_ctx=origin == ctx.profile_name, origin_eq_home_now=origin == _now,"
+         " ctx_eq_home_now=ctx.profile_name == _now, home_now_error=_now is None,"
+         " registered_is_default=registered == 'default', origin_is_default=origin == 'default',"
+         " ctx_is_default=ctx.profile_name == 'default', home_now_is_default=_now == 'default')\n"
+         "                return refuse(NOT_ALLOWED)\n"
+         "            _hejo_diag('handler_identity_ok')\n"),
+        ("        if profile != self.scope.head():\n            return None\n"
+         "        return self.mem.head_session(profile, session)\n",
+         "        if profile != self.scope.head():\n            _hejo_diag('flags_not_head')\n            return None\n"
+         "        found = self.mem.head_session(profile, session)\n"
+         "        try:\n"
+         "            rows = self.mem.store.all('SELECT hermes_session_id FROM topic_sessions WHERE profile = ?', (profile,))\n"
+         "        except Exception:\n            rows = []\n"
+         "        _hejo_diag('flags_ok' if found else 'flags_session_missing', head_rows=len(rows) > 0,"
+         " session_in_db=any(r['hermes_session_id'] == session for r in rows))\n"
+         "        return found\n"),
+    )
+    for old, new in edits:
+        require_once = source.count(old) == 1
+        if not require_once:
+            raise Stop("진단 표식 위치")
+        source = source.replace(old, new)
+    tool.write_text(source + f"\nDIAG_PATH = {str(diag_path)!r}\n" + _DIAG_HELPERS)
+    if fix:
+        init = plugin / "__init__.py"
+        text = init.read_text()
+        anchors = (
+            ("        from .hejo_app.adapter import studio_home_profile\n"
+             "        from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA",
+             "        from .hejo_app.adapter import device_home_profile, studio_home_profile\n"
+             "        from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA"),
+            ("make_head_handler(ctx, studio_home_profile, dispatch_head)",
+             "make_head_handler(ctx, device_home_profile, dispatch_head)"),
+            # 고용 때 복제된 프로필 사본의 도구도 같은 프로세스의 루트 설치 런타임으로만 중계한다.
+            ("        def dispatch_head(profile, session, args):\n"
+             "            runtime = sys.modules.get(\"hejo_app.runtime\")\n"
+             "            expected = Path(__file__).resolve().parent / \"hejo_app\" / \"runtime.py\"\n",
+             "        def dispatch_head(profile, session, args):\n"
+             "            runtime = sys.modules.get(\"hejo_app.runtime\")\n"
+             "            from hermes_constants import get_default_hermes_root\n"
+             "            expected = (Path(get_default_hermes_root()).resolve() / \"plugins\" / \"hejo_app\""
+             " / \"hejo_app\" / \"runtime.py\")\n"),
+        )
+        for old, new in anchors:
+            if text.count(old) != 1:
+                raise Stop("수정안 위치")
+            text = text.replace(old, new)
+        init.write_text(text)
+
+
+def read_diag(path, gateway_pid):
+    """진단 줄을 단계별로 묶어 INFO로 낸다(pid는 웹앱 프로세스와의 일치 여부로만 바꾼다)."""
+    if not path.exists():
+        info("진단 헤드 도구 표식 없음")
+        return []
+    rows = []
+    for line in path.read_text().splitlines():
+        row = json.loads(line)
+        row["webapp_process"] = row.pop("pid", None) == gateway_pid
+        rows.append(row)
+    seen = {}
+    for row in rows:
+        key = json.dumps(row, sort_keys=True, ensure_ascii=False)
+        seen[key] = seen.get(key, 0) + 1
+    for key, count in seen.items():
+        info(f"진단 헤드 도구 ×{count} {key}")
+    return rows
+
+
 # -- 시나리오 도우미 -------------------------------------------------------------------------------------------------
 def card_matches(item):
     checks = {key: item.get(key) == value for key, value in EXPECTED.items()}
@@ -169,7 +290,7 @@ def card_matches(item):
     return all(checks.values()), ",".join(k for k, v in checks.items() if not v)
 
 
-def run(src, binary, port, password_file, node):
+def run(src, binary, port, password_file, node, mode=None):
     root = src.parent
     hh = Path(os.environ["HERMES_HOME"]).resolve()
     if not (root.parent == Path("/tmp").resolve() and re.fullmatch(r"hcc\.[a-zA-Z0-9]{6}", root.name)
@@ -194,6 +315,14 @@ def run(src, binary, port, password_file, node):
     with marker.open("x") as stream:
         stream.write(commit)
     info("대역: 운영 설치 상태 재현(루트 설정 platform_toolsets.cli=[hermes-cli], 플러그인 .installed-commit=저장소 HEAD)")
+    diag_path = None
+    if mode:
+        diag_dir = root / "diag"
+        diag_dir.mkdir(mode=0o700)
+        diag_path = diag_dir / "head.jsonl"
+        patch_head_tool(hh / "plugins/hejo_app", diag_path, fix=mode == "--head-fix")
+        info("대역: 임시 설치 사본 head/tool.py에 거절 조건 표식(값 없음)"
+             + (", __init__.py 헤드 도구 수정안 적용(홈 판정 device_home_profile, 중계 대상은 루트 설치 런타임)" if mode == "--head-fix" else ""))
 
     ego_dir = root / "e"
     app = fixture = gateway = watch = None
@@ -498,6 +627,8 @@ console.log("SETUP " + JSON.stringify({ok}));
         # Ego 설정 실행 헬퍼의 고정 문구 중단(경로·값은 출력하지 않는다)
         report(False, "Ego 설정 실행 중단")
     finally:
+        if diag_path is not None and gateway is not None:
+            read_diag(diag_path, gateway.pid)
         if FAILED and (root / "model.log").exists():
             # 진단: 결제 각본 요청의 도구 목록 크기와 두 도구 포함 여부 조합별 횟수만 쓴다.
             lines = [line.split(" ", 2)[-1] for line in (root / "model.log").read_text().splitlines()
@@ -529,9 +660,10 @@ if __name__ == "__main__":
     try:
         src, binary = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
         port, password_file, node = int(sys.argv[3]), Path(sys.argv[4]), sys.argv[5]
-        if len(sys.argv) != 6 or not os.access(node, os.X_OK):
+        mode = sys.argv[6] if len(sys.argv) == 7 else None
+        if len(sys.argv) not in (6, 7) or mode not in (None, "--head-diag", "--head-fix") or not os.access(node, os.X_OK):
             raise Stop("인수")
-        run(src, binary.parent.resolve() / binary.name, port, password_file, node)
+        run(src, binary.parent.resolve() / binary.name, port, password_file, node, mode)
     except Exception as exc:
         # 외부 예외에는 요청·응답·주소가 포함될 수 있다. 실패 위치만 보고한다.
         import traceback

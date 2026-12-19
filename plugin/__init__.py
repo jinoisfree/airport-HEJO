@@ -91,20 +91,26 @@ def register(ctx) -> None:
         _log.warning("금융 총괄 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
     try:
-        from .hejo_app.adapter import studio_home_profile
+        from .hejo_app.adapter import head_home_profile
         from .hejo_app.head.tool import TOOL_SCHEMA as HEAD_SCHEMA, make_handler as make_head_handler
         import sys
 
         def dispatch_head(profile, session, args):
+            # Hermes 공유 게이트웨이는 헤드 프로필에 복제된 이 사본의 도구를 루트 설치본의 런타임과 같은
+            # 프로세스에서 실행한다. 이 사본 또는 루트 설치본의 런타임만 중계 대상으로 받는다.
+            from .hejo_app.hermes_gateway import profile_home
+
             runtime = sys.modules.get("hejo_app.runtime")
-            expected = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
-            if runtime is None or Path(runtime.__file__).resolve() != expected:
+            own = Path(__file__).resolve().parent / "hejo_app" / "runtime.py"
+            root = profile_home("default").resolve(strict=True) / "plugins" / "hejo_app" / "hejo_app" / "runtime.py"
+            if runtime is None or Path(runtime.__file__).resolve() not in (own, root.resolve()):
                 raise RuntimeError("헤드 도구 중계가 연결되지 않았습니다.")
             return runtime.dispatch_head(profile, session, args)
 
         # 헤드 도구(계약 1.9.1 "헤드 도구 hejo_head"). 툴셋은 헤드로 지정된 직원에게만 켠다.
+        # 공유 게이트웨이에서는 프로세스 홈이 루트이므로 요청 범위 홈으로 프로필을 대조한다.
         ctx.register_tool(name=HEAD_SCHEMA["name"], toolset=HEAD_SCHEMA["name"],
-                          schema=HEAD_SCHEMA, handler=make_head_handler(ctx, studio_home_profile, dispatch_head))
+                          schema=HEAD_SCHEMA, handler=make_head_handler(ctx, head_home_profile, dispatch_head))
     except Exception as exc:
         _log.warning("헤드 도구를 등록하지 못했습니다: %s", type(exc).__name__)
 
