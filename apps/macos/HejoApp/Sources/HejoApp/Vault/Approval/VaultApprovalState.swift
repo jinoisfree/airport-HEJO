@@ -29,6 +29,10 @@ enum VaultApprovalRequest: Hashable, Identifiable {
 }
 
 extension VaultApprovalResult {
+    var needsLockCheck: Bool {
+        action == "vault.unlock" && decision == "approved" && ["succeeded", "unknown"].contains(state)
+    }
+
     var summary: String {
         let choice = switch decision {
         case "approved": "승인"
@@ -390,6 +394,9 @@ final class VaultApprovalState {
                                                             signature: signature, password: password)
                 guard confirmationID == id, !Task.isCancelled else { return }
                 outcome = result.summary
+                if result.needsLockCheck, let manager = VaultManager(rawValue: item.manager) {
+                    outcome = result.summary + "\n\(manager.title) · 업무가 끝나면 다른 세션의 사용 여부를 확인하고 직접 잠그세요."
+                }
             }
         } catch {
             if Task.isCancelled || clearExpiredSession(error) { return }

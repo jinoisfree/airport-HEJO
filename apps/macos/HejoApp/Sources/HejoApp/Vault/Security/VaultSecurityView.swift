@@ -59,8 +59,10 @@ enum VaultManager: String, CaseIterable {
                 command, command + " --verify-owner")
     }
 
+    static let unlockDuration = "해제 기간은 관리자의 만료 정책을 따릅니다. 업무가 끝나거나 연결이 끊겨도 HEJO가 자동으로 다시 잠그지 않습니다."
+
     func unlockWarning(profile: String) -> String {
-        "\(profile) 프로필의 다른 세션도 \(title)을 이용할 수 있습니다. Hermes의 browser_vault 도구는 HEJO 승인 없이 로그인 목록을 조회하고 입력할 수 있습니다."
+        "\(profile) 프로필의 다른 세션도 \(title)을 이용할 수 있습니다. Hermes의 browser_vault 도구는 HEJO 승인 없이 로그인 목록을 조회하고 입력할 수 있습니다. \(Self.unlockDuration)"
     }
 }
 

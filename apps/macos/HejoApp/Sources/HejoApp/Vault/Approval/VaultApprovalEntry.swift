@@ -163,11 +163,19 @@ private struct VaultApprovalPanel: View {
                     if let notice = state.loadNotice { Text(notice).foregroundStyle(.secondary) }
                     if !state.results.isEmpty {
                         DisclosureGroup("최근 금고 요청과 처리 결과") {
+                            if state.results.contains(where: \.needsLockCheck) {
+                                Text("해제 이력은 현재 잠금 상태를 보여 주지 않습니다. \(VaultManager.unlockDuration)")
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
                             ForEach(state.results, id: \.self) { result in
                                 VStack(alignment: .leading) {
                                     Text(result.summary)
                                     Text(Date(timeIntervalSince1970: TimeInterval(result.at)), format: .dateTime)
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if result.needsLockCheck && state.employees.contains(where: { $0.profile == result.profile }) {
+                                        Button("\(result.profile) 잠금 상태 확인") { manage(result.profile) }
+                                            .accessibilityHint("직원의 보안 화면을 엽니다. 잠그려면 관리자를 직접 선택하세요.")
+                                    }
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
@@ -248,7 +256,7 @@ private struct VaultApprovalPanel: View {
             Text("직원 \(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) \(item.title)").bold()
             Text("서버 \(item.server) · 요청 \(item.id)")
             if item.action == "vault.unlock" {
-                Text("이 직원의 다른 세션도 금고를 사용할 수 있습니다. 해제 기간은 관리자의 만료 정책을 따릅니다.")
+                Text("이 직원의 다른 세션도 금고를 사용할 수 있습니다. \(VaultManager.unlockDuration)")
             } else if !item.canApprove {
                 Text("이 버전에서 승인할 수 없는 요청입니다.")
             }

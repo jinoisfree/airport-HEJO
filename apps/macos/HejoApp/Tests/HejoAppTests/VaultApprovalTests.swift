@@ -381,7 +381,11 @@ struct VaultApprovalTests {
         case "unknown": "승인 · 금고 작업 확인 불가"
         default: "거절 · 금고 작업 미시작"
         }
-        #expect(state.outcome == "second · 잠금 해제 · \(expected)")
+        let reminder = execution == "succeeded" || execution == "unknown"
+            ? "\nBitwarden · 업무가 끝나면 다른 세션의 사용 여부를 확인하고 직접 잠그세요." : ""
+        #expect(state.outcome == "second · 잠금 해제 · \(expected)\(reminder)")
+        #expect(state.results.first?.needsLockCheck == false)
+        #expect(!harness.server.requests.contains { $0.json["action"] == .string("lock") })
         #expect(await signer.calls == ["create", "read", "unlock-\(decision)"])
         let decisions = harness.server.requests.filter { $0.json["action"] == .string("approval.decide.v2") }
         #expect(decisions.count == 1)

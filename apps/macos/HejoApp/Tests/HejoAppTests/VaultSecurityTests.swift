@@ -511,6 +511,9 @@ private actor LockAllTransport: HTTPTransport {
             #expect(warning.contains("다른 세션"))
             #expect(warning.contains("browser_vault"))
             #expect(warning.contains("HEJO 승인 없이"))
+            #expect(warning.contains("업무가 끝나거나 연결이 끊겨도"))
+            #expect(warning.contains("자동으로 다시 잠그지 않습니다"))
+            #expect(warning.contains("관리자의 만료 정책"))
             #expect(VaultSecurityChange.unlock(manager).needsPassword)
         }
     }

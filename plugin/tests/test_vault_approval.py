@@ -52,7 +52,8 @@ def test_v2_shared_vector():
     assert payload.hex() == vector["hex"]
     assert hashlib.sha256(payload).hexdigest() == vector["sha256"]
     assert signing_data_v2(item, "deny") != payload
-    for change in [vector["reject"], {"action": "lock"}, {"extra": "other"}, {"leaseSeconds": False}]:
+    for change in [vector["reject"], {"action": "lock"}, {"extra": "other"}, {"leaseSeconds": False},
+                   {"leaseSeconds": 60}, {"scope": "session"}]:
         with pytest.raises(ValueError):
             signing_data_v2(item | change, "approve")
 

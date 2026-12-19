@@ -189,18 +189,20 @@ extension VaultSigningTests {
         let key = P256.Signing.PrivateKey()
         let signer: any VaultSigner = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
         let device = try await signer.createKey().fingerprint
-        func item(_ fingerprint: String, expires: Int) throws -> VaultChallengeV2 {
+        func item(_ fingerprint: String, expires: Int, scope: String = "profile", lease: Double = 0) throws -> VaultChallengeV2 {
             let request: [String: JSONValue] = [
                 "server": .string("example.com"), "device": .string(fingerprint), "session": .string("sample"),
                 "head": .string("atlas"), "profile": .string("worker"), "requester": .string("worker"),
                 "topicRef": .string("topic"), "deliveryRef": .string("delivery"), "generation": .number(1),
                 "sourceRef": .string("call"), "action": .string("vault.unlock"), "manager": .string("bitwarden"),
-                "id": .string("request"), "scope": .string("profile"), "leaseSeconds": .number(0),
+                "id": .string("request"), "scope": .string(scope), "leaseSeconds": .number(lease),
                 "nonce": .string("sample"), "expires": .number(Double(expires))
             ]
             return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONEncoder().encode(request))
         }
         let challenge = try item(device, expires: 160)
+        #expect(throws: (any Error).self) { try item(device, expires: 160, scope: "session") }
+        #expect(throws: (any Error).self) { try item(device, expires: 160, lease: 60) }
         let signed = try await signer.signV2(challenge, decision: "approve")
         let signature = try P256.Signing.ECDSASignature(derRepresentation: #require(Data(base64Encoded: signed)))
         #expect(try key.publicKey.isValidSignature(signature, for: challenge.signingData(decision: "approve")))
