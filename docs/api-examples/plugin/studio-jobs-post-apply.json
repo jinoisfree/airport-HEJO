@@ -41,7 +41,8 @@
         "cancel",
         "complete",
         "prepare_push",
-        "archive"
+        "archive",
+        "delete"
       ],
       "model": "model-example",
       "reasoning": "medium",

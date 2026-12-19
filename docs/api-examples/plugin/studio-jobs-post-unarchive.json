@@ -39,7 +39,8 @@
         "flow_options",
         "archive",
         "tab_create",
-        "tab_stop"
+        "tab_stop",
+        "delete"
       ],
       "model": "model-example",
       "reasoning": "medium",

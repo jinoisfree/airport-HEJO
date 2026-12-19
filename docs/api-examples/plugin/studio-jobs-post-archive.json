@@ -30,7 +30,8 @@
       "completed": false,
       "capabilities": [
         "status",
-        "unarchive"
+        "unarchive",
+        "delete"
       ],
       "model": "model-example",
       "reasoning": "medium",

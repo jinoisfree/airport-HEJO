@@ -1,0 +1,17 @@
+{
+  "method": "DELETE",
+  "path": "/api/plugins/hejo_app/topics/topic_example_1",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_busy",
+      "message": "진행 중인 작업이나 응답 대기가 있어 주제를 삭제할 수 없습니다."
+    }
+  }
+}

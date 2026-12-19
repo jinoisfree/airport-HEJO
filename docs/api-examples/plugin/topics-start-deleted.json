@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/projects/proj_example_3/topics/start",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "text": "다음 주 블로그 연재에 쓸 글감 다섯 개를 골라서 각각 한 줄 요약과 참고 자료까지 정리해줘",
+      "client_message_id": "start_example_deleted"
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "topic_deleted",
+      "message": "이 요청으로 만든 주제가 삭제되었습니다."
+    }
+  }
+}

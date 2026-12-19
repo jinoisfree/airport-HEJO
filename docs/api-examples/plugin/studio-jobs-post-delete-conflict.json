@@ -1,0 +1,25 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "delete",
+      "request_id": "req_example_20",
+      "job_id": "job_example_1",
+      "revision": 4
+    }
+  },
+  "status": 409,
+  "response": {
+    "error": {
+      "code": "conflict",
+      "message": "개발실 목록을 다시 확인하세요.",
+      "details": {}
+    }
+  }
+}

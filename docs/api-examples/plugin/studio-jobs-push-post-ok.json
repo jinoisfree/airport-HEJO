@@ -37,7 +37,8 @@
       "capabilities": [
         "status",
         "reopen",
-        "archive"
+        "archive",
+        "delete"
       ],
       "model": "model-example",
       "reasoning": "medium",

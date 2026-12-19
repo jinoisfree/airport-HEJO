@@ -1,0 +1,22 @@
+{
+  "method": "POST",
+  "path": "/api/plugins/hejo_app/studio/jobs",
+  "request": {
+    "headers": {
+      "Accept": "application/json",
+      "Cookie": "hermes_session_at=tok_example_1",
+      "Content-Type": "application/json"
+    },
+    "body": {
+      "command": "delete",
+      "request_id": "req_example_20",
+      "job_id": "job_example_1",
+      "revision": 5
+    }
+  },
+  "status": 200,
+  "response": {
+    "id": "job_example_1",
+    "deleted": true
+  }
+}

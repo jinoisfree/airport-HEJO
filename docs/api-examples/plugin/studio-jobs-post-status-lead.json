@@ -37,7 +37,8 @@
         "flow_options",
         "proposal",
         "archive",
-        "tab_create"
+        "tab_create",
+        "delete"
       ],
       "model": "model-example",
       "reasoning": "medium",

@@ -32,7 +32,8 @@
           "message",
           "complete",
           "cancel",
-          "archive"
+          "archive",
+          "delete"
         ],
         "model": null,
         "reasoning": null,
