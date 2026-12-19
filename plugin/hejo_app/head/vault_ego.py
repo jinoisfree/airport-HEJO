@@ -434,3 +434,42 @@ try {
   emit(dispatched ? {ok: false, dispatched: true} : {ok: false, dispatched: false, reason: String(error && error.hejo || "error")});
 }
 """
+
+
+CONFIG_ENV = "HEJO_VAULT_EGO_CONFIG"
+
+
+def providers_from_config(path) -> Callable[[str], "EgoOrderProvider | None"] | None:
+    """명시적으로 지정한 설정 파일에서 직원별 Ego 인스턴스를 읽는다.
+
+    운영 기본값은 설정 없음이며, 그때는 결제 요청을 접수하지 않는다. 파일은 실행 사용자 소유의
+    0600이어야 한다. 형식: {"profiles": {"<직원>": {"server", "context", "space", "name", "cli"?, "loopback"?}}}
+    loopback은 시험 구성 전용이다. 잘못된 항목이 하나라도 있으면 전체를 쓰지 않는다.
+    """
+    try:
+        info = os.stat(path)
+        if not os.path.isfile(path) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return None
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        entries = data["profiles"]
+        if not isinstance(entries, dict) or not entries:
+            return None
+        built = {}
+        for profile, entry in entries.items():
+            if not isinstance(entry, dict) or not set(entry) <= {"server", "context", "space", "name", "cli", "loopback"}:
+                return None
+            instance = EgoInstance(entry["server"], entry["context"], entry["space"], entry["name"],
+                                   entry.get("cli", "ego-browser"))
+            loopback = entry.get("loopback")
+            # 생성 시 출처·별칭 형식을 검사한다. 동작은 매번 새 객체로 한다.
+            EgoOrderProvider(profile, instance, loopback=loopback)
+            built[profile] = (instance, loopback)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    def provider(profile):
+        found = built.get(profile)
+        return EgoOrderProvider(profile, found[0], loopback=found[1]) if found else None
+
+    return provider

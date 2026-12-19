@@ -136,6 +136,7 @@ export {RESULTS};
 
 // `node provider.mjs` serves one synthetic order and prints only its loopback origin.
 // The live runner reads counters from stdin commands: "stats" prints JSON, EOF closes.
+// "order <json>" (test setup only) replaces listed order fields for the next document request and bumps the version.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const expires = Math.floor(Date.now() / 1000) + 600;
   const provider = await startProvider({order_id: "fixture-order-1", version: 1, expires, payee: "fixture merchant",
@@ -150,6 +151,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const line = buffered.slice(0, index);
       buffered = buffered.slice(index + 1);
       if (line === "stats") console.log("stats " + JSON.stringify(provider.stats()));
+      else if (line.startsWith("order ")) {
+        let fields = null;
+        try { fields = JSON.parse(line.slice(6)); } catch {}
+        const known = fields && typeof fields === "object" && !Array.isArray(fields) &&
+          Object.keys(fields).every(name => ORDER_FIELDS.includes(name) && name !== "version" &&
+            typeof fields[name] === typeof provider.state.order[name]);
+        if (known) provider.change(fields);
+        console.log("order " + JSON.stringify({ok: Boolean(known), version: provider.state.order.version}));
+      }
     }
   }
   await provider.close();

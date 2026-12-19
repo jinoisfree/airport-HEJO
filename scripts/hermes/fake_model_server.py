@@ -9,6 +9,7 @@
 - `[[slow]]`: 글을 천천히 흘린다(끼워 넣기·중단 확인).
 - 전용 질문과 빨강·파랑 PNG가 함께 도착한 경우에만 이미지 확인 응답을 준다.
 - `--agent-tools`에서만 HEJO_DELEGATE_10, HEJO_DELEGATE_11, HEJO_CODE_PAIR를 처리한다.
+- `[[pay-delegate:…]]`·`[[pay-execute]]`·`[[pay-fill]]`: 결제 종단 시험(`--vault-payment`)의 헤드 위임과 직원 결제 요청·대기.
 - 그 밖: 짧은 글 한 줄.
 
 금고는 요청 번호로 같은 턴에 한 번 대기하고, 그 밖의 도구 결과에는 마무리 글로 답한다.
@@ -144,6 +145,80 @@ def _agent_plan(body: dict, text: str, last: dict) -> tuple[str, dict] | None:
     return name, {"text": f"HEJO_{name.upper()}"}
 
 
+# 보고 턴 글의 첫 문장(헤드 안내문에도 표지 단어가 나오므로 문장 전체로 구분한다)
+HEAD_REPORT_MARKER = "[HEJO 위임 결과] 넘긴 일의 결과가 돌아왔습니다."
+PAY_OK = {"ok": True, "decision": "approved", "state": "succeeded"}
+
+
+def _tool_json(message: dict):
+    try:
+        return json.loads(message.get("content"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _payment_plan(text: str, messages: list, tools: set) -> tuple[str, dict] | None:
+    """`check-compat.sh --vault-payment` 각본. 금액·수취인 같은 거래 값은 도구 인자로 보내지 않는다.
+
+    - 헤드: `[[pay-delegate:<프로젝트>:<직원>]]` → hejo_head connect로 직원에게 `[[pay-execute]]` 지시를 위임하고,
+      `[HEJO 위임 결과]` 보고 턴에는 글로 답한다.
+    - 직원: `[[pay-execute]]`·`[[pay-fill]]` → hejo_vault_request(payment.use) → 같은 턴 hejo_vault_wait 한 번 →
+      approved/succeeded일 때만 terminal 한 번으로 업무를 이어 간 뒤 끝낸다. 그 밖에는 멈춘다.
+    도구 목록이 빈 요청(기억 정리 같은 보조 호출)은 각본으로 처리하지 않는다.
+    """
+    last = messages[-1] if messages else {}
+    if "[[pay-" in text or HEAD_REPORT_MARKER in text:
+        _log(f"pay_tools count={len(tools)} vault={'hejo_vault_request' in tools} head={'hejo_head' in tools}")
+    if not tools:
+        return None
+    if HEAD_REPORT_MARKER in text:
+        return "pay_head_report", {"text": "HEJO_HEAD_REPORT_OK"}
+    operation = next((op for op in ("execute", "fill") if f"[[pay-{op}]]" in text), None)
+    if operation:
+        if last.get("role") != "tool":
+            return f"pay_{operation}", {"tool": ("hejo_vault_request", {
+                "manager": "onepassword", "action": "payment.use", "operation": operation}),
+                "call_id": "call_pay_request"}
+        result = _tool_json(last)
+        call = last.get("tool_call_id")
+        if call == "call_pay_request":
+            if (isinstance(result, dict) and result.keys() == {"ok", "request"} and result["ok"] is False
+                    and isinstance(result["request"], str) and re.fullmatch("[a-f0-9]{64}", result["request"])):
+                return "pay_wait", {"tool": ("hejo_vault_wait", {"request": result["request"]}),
+                                    "call_id": "call_pay_wait"}
+            return "pay_request_failed", {"text": "HEJO_PAY_REQUEST_FAILED"}
+        if call == "call_pay_wait":
+            if result == PAY_OK:
+                return "pay_resume", {"tool": ("terminal", {"command": "echo hejo-pay-resumed"}),
+                                      "call_id": "call_pay_resume"}
+            outcome = "none"
+            if isinstance(result, dict) and result.get("ok") is False:
+                outcome = {("denied", "not_started"): "denied", ("approved", "failed"): "failed",
+                           ("approved", "unknown"): "unknown"}.get((result.get("decision"), result.get("state")),
+                                                                   "closed" if result == {"ok": False} else "none")
+            return "pay_wait_" + outcome, {"text": "HEJO_PAY_WAIT_FAILED"}
+        if call == "call_pay_resume":
+            return "pay_resumed", {"text": "HEJO_PAY_RESUMED"}
+        return "pay_invalid", {"text": "HEJO_PAY_INVALID"}
+    head = re.search(r"\[\[pay-delegate:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64})\]\]", text)
+    if head:
+        if last.get("role") != "tool":
+            return "pay_delegate", {"tool": ("hejo_head", {"command": {
+                "action": "connect", "profile": head.group(2), "project_id": head.group(1),
+                "title": "가상 결제 위임",
+                "instruction": "[[pay-execute]] 결제 버튼 직전까지 준비된 가상 결제를 헤드 승인으로 진행해 주세요."}}),
+                "call_id": "call_pay_delegate"}
+        content = str(last.get("content") or "")
+        connected = last.get("tool_call_id") == "call_pay_delegate" and re.search(r'"ok":\s*true', content)
+        if not connected:
+            # 헤드 도구의 고정 거절 문구만 남긴다(경로·식별자 모양은 지운다).
+            reason = re.sub(r"[A-Za-z0-9_./:-]{12,}", "<값>", content)[:160].replace("\n", " ")
+            _log(f"pay_delegate_result call={last.get('tool_call_id') == 'call_pay_delegate'} reason={reason}")
+        return ("pay_delegated", {"text": "HEJO_HEAD_CONNECTED"}) if connected else (
+            "pay_delegate_failed", {"text": "HEJO_HEAD_CONNECT_FAILED"})
+    return None
+
+
 def _plan(body: dict) -> tuple[str, dict]:
     """(각본 이름, 응답 계획). 계획은 `{"text": str}` 또는 `{"tool": (이름, 인자)}`."""
     messages = body.get("messages") or []
@@ -238,6 +313,10 @@ def _plan(body: dict) -> tuple[str, dict]:
                 args["action"] = "vault.unlock"
             return "vault_" + manager, {"tool": ("hejo_vault_request", args),
                                         "call_id": "call_route_fixture"}
+    payment = _payment_plan(text, messages, {(item.get("function") or {}).get("name")
+                                             for item in body.get("tools") or [] if isinstance(item, dict)})
+    if payment:
+        return payment
     if messages and messages[-1].get("role") == "tool":
         return "after_tool", {"text": "도구 결과를 받았습니다. 끝났습니다."}
     if "[[approve]]" in text:

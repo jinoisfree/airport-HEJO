@@ -183,6 +183,11 @@ def build_runtime(
     engine.head = service.head = head
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
+    ego_config = os.environ.get("HEJO_VAULT_EGO_CONFIG")
+    if ego_config:
+        # 직원별 Ego 작업 공간은 명시한 설정 파일에서만 연결한다. 없거나 잘못되면 결제를 받지 않는다.
+        from .head.vault_ego import providers_from_config
+        service.vault_requests.payment_provider = providers_from_config(ego_config)
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)

@@ -396,3 +396,23 @@ def test_exclusive_fill_not_declared():
     p = EgoOrderProvider("staff", INSTANCE, runner=lambda *a: (0, ""))
     assert "exclusive_fill" not in p.capabilities
     assert not hasattr(p, "fill")
+
+
+def test_providers_from_config_requires_private_valid_file(tmp_path):
+    import json as _json
+    import os as _os
+    from hejo_app.head.vault_ego import EgoOrderProvider as _Provider, providers_from_config
+
+    path = tmp_path / "ego.json"
+    entry = {"server": "hejo-test", "context": "a" * 32, "space": 1, "name": "staff space",
+             "loopback": {"http://127.0.0.1:8443": "https://shop.example.com"}}
+    path.write_text(_json.dumps({"profiles": {"staff": entry}}))
+    _os.chmod(path, 0o644)
+    assert providers_from_config(path) is None  # 다른 사용자가 읽을 수 있는 파일은 쓰지 않는다
+    _os.chmod(path, 0o600)
+    factory = providers_from_config(path)
+    assert isinstance(factory("staff"), _Provider) and factory("other") is None
+    for bad in ({"server": "default"}, {"loopback": {"http://example.com:1": "https://x.example.com"}}, {"extra": 1}):
+        path.write_text(_json.dumps({"profiles": {"staff": dict(entry, **bad)}}))
+        assert providers_from_config(path) is None
+    assert providers_from_config(tmp_path / "missing.json") is None
