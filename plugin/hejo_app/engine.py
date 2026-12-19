@@ -702,6 +702,12 @@ class Engine:
         d = self.store.one("SELECT * FROM deliveries WHERE id = ?", (delivery_id,))
         if d is None or d["state"] in ("done", "failed"):
             return
+        paid = getattr(self, "vault_payment_finished", None)
+        if paid is not None and not d["steer_of"]:
+            # 카드 입력을 허용한 직원 전달이 끝났다: 결제 후 화면을 한 번 찍어 위임 보고에 붙인다.
+            job = paid(delivery_id)
+            if job is not None:
+                self._spawn(job)
         if d["steer_of"]:  # 끼워 넣은 전달은 자기 답 메시지가 없다: 전달만 닫는다
             self._close_steered(d, delivery_state, error_code, error_message, emit=True)
             return

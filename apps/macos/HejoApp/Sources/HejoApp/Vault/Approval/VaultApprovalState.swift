@@ -40,6 +40,31 @@ enum VaultApprovalRequest: Hashable, Identifiable {
 
     static let consentGuide = "허용하면 이 사이트에 카드 정보가 한 번 입력됩니다. 결제 버튼은 직원이 누릅니다."
     static let consentUnverified = "화면을 확인할 수 없음"
+    static let consentStaleWarning = "화면이 오래되었습니다. 결제 세션이 끝났을 수 있습니다."
+    /// 이 시간(초)이 지난 화면은 오래되었다고 알린다.
+    static let consentStaleAfter = 600
+
+    /// "화면 찍은 시각: 방금"(1분 미만) 또는 "화면 찍은 시각: N분 전". 찍은 시각이 없으면 nil.
+    static func consentCapturedText(capturedAt: Int?, now: Int) -> String? {
+        guard let capturedAt else { return nil }
+        let minutes = max(0, now - capturedAt) / 60
+        return "화면 찍은 시각: " + (minutes == 0 ? "방금" : "\(minutes)분 전")
+    }
+
+    /// 찍은 지 10분이 지났으면 경고 문구. 찍은 시각이 없거나 10분 전이면 nil.
+    static func consentStaleText(capturedAt: Int?, now: Int) -> String? {
+        guard let capturedAt, now - capturedAt >= consentStaleAfter else { return nil }
+        return consentStaleWarning
+    }
+
+    /// 남은 시간 문구. 1분 미만은 "N초", 10분 미만은 "N분 S초"(S가 0이면 "N분"), 그 이상은 올림한 "N분".
+    static func remainingText(_ seconds: Int) -> String {
+        let seconds = max(0, seconds)
+        if seconds < 60 { return "\(seconds)초" }
+        if seconds >= 600 { return "\((seconds + 59) / 60)분" }
+        let rest = seconds % 60
+        return rest == 0 ? "\(seconds / 60)분" : "\(seconds / 60)분 \(rest)초"
+    }
 
     /// 화면을 보일 수 없을 때의 안내. 화면이 맞으면 nil.
     var consentScreenNotice: String? {

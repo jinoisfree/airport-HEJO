@@ -70,12 +70,12 @@ class Views:
             if route.get("authored") == "head":  # 헤드가 대신 쓴 지시(V7.7). 원문 그대로 넘긴 글에는 키가 없다
                 message["route"]["authored"] = "head"
         if row["author_kind"] == "agent" and row["delivery_id"] and self.head_links is not None:
-            delegations = self._delegations(row["delivery_id"])
+            delegations = self._delegations(row["delivery_id"], row["topic_id"])
             if delegations:
                 message["delegations"] = delegations
         return message
 
-    def _delegations(self, delivery_id: str) -> list[dict[str, Any]]:
+    def _delegations(self, delivery_id: str, topic_id: str | None = None) -> list[dict[str, Any]]:
         """헤드 답 하나의 위임 줄(계약 5절 `Message.delegations`). 주제가 지워진 줄은 뺀다. 읽기 실패는 줄 없음으로 본다."""
         try:
             links = list(self.head_links(delivery_id) or [])
@@ -86,11 +86,25 @@ class Views:
             topic = self.store.one("SELECT flight_no, title FROM topics WHERE id = ?", (link.topic_id,))
             if topic is None:
                 continue
-            out.append({
+            entry = {
                 "id": link.id, "role": link.role, "profile": link.profile, "project_id": link.project_id,
                 "topic_id": link.topic_id, "flight_code": topic_flight_code(topic), "title": topic["title"],
-            })
+            }
+            if link.role == "report" and topic_id:
+                screen = self._payment_screen(topic_id, link.id)
+                if screen:
+                    entry["screen_attachment_id"] = screen
+            out.append(entry)
         return out
+
+    def _payment_screen(self, topic_id: str, delegation_id: str) -> str | None:
+        """그 위임에서 카드 입력을 허용한 뒤 찍은 결제 후 화면(보관 기간 안의 첨부)."""
+        from . import attachments
+        from .head.vault_requests import payment_screen_name
+
+        row = self.store.one("SELECT id FROM attachments WHERE topic_id = ? AND name = ? ORDER BY created_at DESC LIMIT 1",
+                             (topic_id, payment_screen_name(delegation_id)))
+        return row["id"] if row and attachments.find_live(self.store, topic_id, row["id"]) is not None else None
 
     def _message_attachments(self, topic_id: str, ids: list[str]) -> list[dict[str, Any]]:
         """같은 주제에 남은 메타데이터만 한 번에 읽고 전송 순서로 돌려준다."""

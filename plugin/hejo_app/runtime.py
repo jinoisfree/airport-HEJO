@@ -184,6 +184,7 @@ def build_runtime(
     from .head.vault_requests import VaultRequests
     service.vault_requests = VaultRequests(service)
     engine.vault_consent = service.vault_requests.consent_from_hermes
+    engine.vault_payment_finished = service.vault_requests.payment_finished
     workspace_mod.ensure_all(store)  # 작업 폴더가 없는 프로젝트(스키마 이행 직후 등)에 기본 폴더를 만든다
     service.reconcile_workspace_registrations()  # 6단계 이전 프로젝트도 Hermes 프로젝트로 등록(실패는 경고만, 시작을 막지 않는다)
     attachments_mod.sweep(store)  # 7일 지난 첨부 정리(시작 때)

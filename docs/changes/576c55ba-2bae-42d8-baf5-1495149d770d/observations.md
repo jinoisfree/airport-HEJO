@@ -905,3 +905,16 @@ Hermes v1.0.6 `tools/toolsets.py`의 `_enabled_plugin_toolsets`는 저장된 도
   - `scripts/vault/device`, `scripts/vault/staff`: 기기 등록과 직원 설치 도구다.
   - 계약의 payment.use 서명 규칙: 지우려면 계약 변경이 필요하다.
 - **일탈 기록**: 정리 중 `rm -rf`로 커밋된 파일 `scripts/vault/device`·`scripts/vault/staff`를 빈 폴더로 오인해 지웠다. 바로 `git checkout`으로 되살렸고 작업 트리 변경은 없다.
+
+## 결제 후 화면 보고와 카드 입력 허용 1시간 (72차, 작업 6a66e35b)
+
+- **계약**: `143e087`, `eab4648`. `vault.consent` 수명은 최대 3600초다. 카드에 `capturedAt`(서명 밖)을 싣는다. 위임 줄 `report`에는 `screen_attachment_id`를 붙인다.
+- **서버**
+  - `VaultRequests`는 허용을 Hermes에 전달한 직원 전달을 메모리에 기억한다.
+  - 엔진 `_finish`가 그 전달의 끝에서 CDP 화면을 한 번 찍는다.
+  - 찍은 화면은 위임의 원래 헤드 주제에 첨부 `vault-screen-<위임 id>.jpg`로 저장한다.
+  - `Views`가 보관 기간 안의 그 첨부를 보고 줄에 연결한다. 헤드 모델에는 보내지 않는다.
+- **Hermes 대기 시간**: 기본 300초다. 1시간을 쓰려면 운영 설정에서 직원 `approvals.timeout`을 3600으로 맞춰야 한다. 설치 프로그램으로 자동 설정하지 않은 이유는 plan-72.md 5절에 있다.
+- **한계**
+  - 재시작하면 "허용 뒤 끝날 전달" 기억이 사라져 사진을 찍지 않는다.
+  - 사진은 작업이 끝난 순간의 화면이며 결제 완료를 보증하지 않는다.

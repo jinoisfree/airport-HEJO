@@ -113,6 +113,11 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
     private let fields: [String: JSONValue]
     /// `vault.consent`에서만 값이 있다. 서명 데이터에는 들어가지 않고 screenDigest로만 결속한다.
     public let consentScreen: VaultConsentScreen?
+    /// `vault.consent`의 서명 밖 필드: 화면을 찍은 Unix 초(정수). 없거나 정수가 아니면 nil. 서명 데이터에는 넣지 않는다.
+    public let capturedAt: Int?
+    /// 항목 수명 상한(초). 카드 입력 허용은 3600초(사용자 결정 2026-12-19), 그 밖은 60초.
+    public static func maxLifetime(action: String) -> Int { action == "vault.consent" ? 3600 : 60 }
+    public var maxLifetime: Int { Self.maxLifetime(action: action) }
     private static let variants = [
         "vault.unlock": "scope leaseSeconds",
         "login.use": "origin itemRef purpose",
@@ -128,11 +133,18 @@ public struct VaultChallengeV2: Decodable, Hashable, Sendable, Identifiable {
         if raw["action"] == .string("vault.consent") {
             // 서명 밖 필드는 서명 필드 집합 검사 전에 떼어 낸다. 다른 유형에서는 추가 필드로 거절한다.
             let screen = raw.removeValue(forKey: "screen")
+            let captured = raw.removeValue(forKey: "capturedAt")
             fields = raw
             consentScreen = VaultConsentScreen.verify(screen, digest: raw["screenDigest"]?.stringValue ?? "")
+            if case .number(let n)? = captured, let seconds = Int(exactly: n), seconds > 0, seconds < (1 << 53) {
+                capturedAt = seconds
+            } else {
+                capturedAt = nil
+            }
         } else {
             fields = raw
             consentScreen = nil
+            capturedAt = nil
         }
         _ = try signingData(decision: "deny")
     }

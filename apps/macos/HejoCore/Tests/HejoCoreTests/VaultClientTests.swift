@@ -449,6 +449,62 @@ private func consent(_ fields: [String: Any]) throws -> VaultChallengeV2 {
     #expect(throws: (any Error).self) { try consent(unlock) }
 }
 
+@Test func vaultConsentCapturedAtIsDecodedOutsideTheSignature() throws {
+    // 예제의 capturedAt은 서명 밖 정수 Unix 초다. 서명 바이트에는 들어가지 않는다.
+    let fields = try consentFields()
+    #expect(fields["capturedAt"] as? Int == 1899996400)
+    let item = try consent(fields)
+    #expect(item.capturedAt == 1899996400)
+    var absent = fields
+    absent["capturedAt"] = nil
+    let withoutCapture = try consent(absent)
+    #expect(withoutCapture.capturedAt == nil)
+    #expect(try withoutCapture.signingData(decision: "approve") == item.signingData(decision: "approve"))
+    #expect(withoutCapture == item)
+    var other = fields
+    other["capturedAt"] = 1899999999
+    #expect(try consent(other).signingData(decision: "approve") == item.signingData(decision: "approve"))
+    // 형식이 틀리면 찍은 시각만 모르는 것으로 다룬다(서명할 항목은 유효).
+    for bad in ["1899996400", 1.5, NSNull(), -1] as [Any] {
+        var fields = fields
+        fields["capturedAt"] = bad
+        #expect(try consent(fields).capturedAt == nil)
+    }
+    // 다른 유형은 서명 밖 capturedAt 필드를 받지 않는다.
+    let data = try Data(contentsOf: examplesBase().appendingPathComponent("vault-v2-signing.json"))
+    let example = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var unlock = try #require(((example["response"] as? [String: Any])?["items"] as? [[String: Any]])?.first)
+    #expect(try consent(unlock).capturedAt == nil)
+    unlock["capturedAt"] = 1899996400
+    #expect(throws: (any Error).self) { try consent(unlock) }
+}
+
+@Test func vaultLifetimeIsPerAction() {
+    #expect(VaultChallengeV2.maxLifetime(action: "vault.consent") == 3600)
+    for action in ["vault.unlock", "login.use", "password.fill", "payment.use", "manager.auth", "identity.verify"] {
+        #expect(VaultChallengeV2.maxLifetime(action: action) == 60)
+    }
+}
+
+@Test func delegationLinkScreenAttachmentIsOptional() throws {
+    let report = #"{"id":"dlg_1","role":"report","profile":"kite","project_id":"proj_b","topic_id":"topic_z","flight_code":"HJ003","title":"결제","screen_attachment_id":"att_example_1"}"#
+    let link = try JSONDecoder().decode(DelegationLink.self, from: Data(report.utf8))
+    #expect(link.screenAttachmentID == "att_example_1")
+    #expect(link.isReport)
+    let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(link)) as? [String: Any])
+    #expect(encoded["screen_attachment_id"] as? String == "att_example_1")
+    #expect(try JSONDecoder().decode(DelegationLink.self, from: JSONEncoder().encode(link)) == link)
+    // 없으면 nil이고, 인코딩에도 키를 넣지 않는다(기존 모양 그대로).
+    let sent = #"{"id":"dlg_2","role":"sent","profile":"kite","project_id":"proj_b","topic_id":"topic_z","flight_code":"HJ003","title":""}"#
+    let plain = try JSONDecoder().decode(DelegationLink.self, from: Data(sent.utf8))
+    #expect(plain.screenAttachmentID == nil)
+    #expect(plain == DelegationLink(id: "dlg_2", role: "sent", profile: "kite", projectID: "proj_b",
+                                    topicID: "topic_z", flightCode: "HJ003", title: ""))
+    let plainEncoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(plain)) as? [String: Any])
+    #expect(plainEncoded["screen_attachment_id"] == nil)
+    #expect(Set(plainEncoded.keys) == ["id", "role", "profile", "project_id", "topic_id", "flight_code", "title"])
+}
+
 @Suite("브라우저 미리보기 화면 주인")
 struct BrowserPreviewOwnerTests {
     private let server = MockServer()

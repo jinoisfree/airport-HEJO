@@ -462,10 +462,13 @@ public struct DelegationLink: Sendable, Equatable, Codable, Identifiable {
     public var topicID: String
     public var flightCode: String
     public var title: String
+    /// 결제 후 화면 첨부 id(`report` 줄에만, 카드 입력을 허용한 위임에서 찍은 화면이 있을 때만). 사진은 그 답의 주제에서 읽는다.
+    public var screenAttachmentID: String?
 
     public var isReport: Bool { role == "report" }
 
-    public init(id: String, role: String, profile: String, projectID: String, topicID: String, flightCode: String, title: String) {
+    public init(id: String, role: String, profile: String, projectID: String, topicID: String, flightCode: String, title: String,
+                screenAttachmentID: String? = nil) {
         self.id = id
         self.role = role
         self.profile = profile
@@ -473,6 +476,7 @@ public struct DelegationLink: Sendable, Equatable, Codable, Identifiable {
         self.topicID = topicID
         self.flightCode = flightCode
         self.title = title
+        self.screenAttachmentID = screenAttachmentID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -480,6 +484,7 @@ public struct DelegationLink: Sendable, Equatable, Codable, Identifiable {
         case projectID = "project_id"
         case topicID = "topic_id"
         case flightCode = "flight_code"
+        case screenAttachmentID = "screen_attachment_id"
     }
 }
 

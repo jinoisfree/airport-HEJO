@@ -57,7 +57,7 @@ def _items(env):
 
 
 def _decide(env, item, decision="approve"):
-    signed = {k: v for k, v in item.items() if k != "screen"}
+    signed = {k: v for k, v in item.items() if k not in ("screen", "capturedAt")}
     signature = env.key.sign(signing_data_v2(signed, decision), ec.ECDSA(hashes.SHA256()))
     params = dict(id=item["id"], decision=decision, device=env.device, signature=base64.b64encode(signature).decode())
     return dict(profile="chief", action="approval.decide.v2", params=params)
@@ -157,3 +157,73 @@ def test_restart_drops_cards(consent):
     assert _create(consent)
     consent.requests = vault_requests.VaultRequests(consent.service)
     assert _items(consent) == []
+
+
+def test_card_lasts_one_hour_and_shows_capture_time(consent):
+    import time as _time
+
+    before = int(_time.time())
+    assert _create(consent)
+    item, = _items(consent)
+    assert before + 3600 - 5 <= item["expires"] <= before + 3600 + 5
+    assert before - 5 <= item["capturedAt"] <= before + 5
+    # 수명 3600초 안의 서명은 받는다.
+    assert _run(consent, _decide(consent, item))["state"] == "succeeded"
+
+
+def test_expired_card_is_rejected(consent, monkeypatch):
+    assert _create(consent)
+    item, = _items(consent)
+    consent_entry, = consent.requests._consents.values()
+    expired = vault_requests._Consent(**{**consent_entry.__dict__, "expires": 0, "deadline": 0.0})
+    consent.requests._consents[consent_entry.id] = expired
+    _reject(consent, _decide(consent, item))
+    assert consent.sent == []
+
+
+def _after(env, screen=JPEG, delegation=True):
+    from types import SimpleNamespace
+
+    link = SimpleNamespace(id="dlg_1", target_profile="staff", origin_topic_id="t")
+    env.service.head.mem = SimpleNamespace(delegation_by_target=lambda delivery: link if delegation else None)
+
+    async def run():
+        from hejo_app.head import browser_cdp
+        original = browser_cdp.capture_profile
+        browser_cdp.capture_profile = AsyncMock(return_value=screen)
+        try:
+            job = env.requests.payment_finished("d")
+            return None if job is None else await job
+        finally:
+            browser_cdp.capture_profile = original
+    return asyncio.run(run())
+
+
+def test_payment_screen_saved_once_after_approved_card(consent):
+    assert _create(consent)
+    item, = _items(consent)
+    assert _run(consent, _decide(consent, item))["state"] == "succeeded"
+    attachment = _after(consent)
+    row = consent.service.store.one("SELECT topic_id, name, mime, kind FROM attachments WHERE id=?", (attachment,))
+    assert dict(row) == {"topic_id": "t", "name": "vault-screen-dlg_1.jpg", "mime": "image/jpeg", "kind": "image"}
+    # 같은 전달이 다시 끝나도 두 번 찍지 않는다.
+    assert consent.requests.payment_finished("d") is None
+
+
+@pytest.mark.parametrize("decision", ["deny", None])
+def test_no_payment_screen_without_approval(consent, decision):
+    assert _create(consent)
+    if decision:
+        item, = _items(consent)
+        _run(consent, _decide(consent, item, decision))
+    assert consent.requests.payment_finished("d") is None
+
+
+def test_payment_screen_skipped_without_capture_or_delegation(consent):
+    assert _create(consent)
+    item, = _items(consent)
+    _run(consent, _decide(consent, item))
+    assert _after(consent, screen=None) is None
+    consent.requests._paid.add("d")
+    assert _after(consent, delegation=False) is None
+    assert consent.service.store.one("SELECT 1 FROM attachments") is None

@@ -105,7 +105,8 @@ actor VaultDeviceSigner: VaultSigner, VaultRegistrationSigner {
         try Task.checkCancellation()
         let message = try challenge.signingData(decision: decision)
         let start = now()
-        guard challenge.expires > start, challenge.expires <= start + 60,
+        // 수명 상한은 동작별이다. 카드 입력 허용은 3600초, 그 밖은 60초(계약 approval.decide.v2).
+        guard challenge.expires > start, challenge.expires <= start + challenge.maxLifetime,
               Self.approvable(challenge) || decision == "deny",
               let reference = try storage.read(), try describe(reference).fingerprint == challenge.device else {
             throw VaultSigningError.invalidChallenge

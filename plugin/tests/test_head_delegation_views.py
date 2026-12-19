@@ -226,3 +226,22 @@ def test_pending_origin_absent_when_origin_topic_deleted(store, rows, kind):
     got = views.pending_by_id(pd)
     assert "origin" not in got
     assert got["topic_id"] == target and got["flight_code"] == "HJ003"
+
+
+def test_report_line_carries_payment_screen_of_its_own_topic(store, rows):
+    """카드 입력을 허용한 위임의 결제 후 화면은 그 답 주제의 첨부로만 보고 줄에 붙는다(sent 줄·다른 위임에는 없다)."""
+    from hejo_app import attachments
+    from hejo_app.head.vault_requests import payment_screen_name
+
+    views = Views(store)
+    pid, other, _, _, did, answer, t_sent, t_report = _head_answer(rows)
+    head_topic = store.scalar("SELECT topic_id FROM messages WHERE id = ?", (answer,))
+    views.head_links = lambda d: [DelegationLink("dg_1", "sent", "atlas", other, t_sent),
+                                  DelegationLink("dg_2", "report", "mira", pid, t_report)]
+    assert all("screen_attachment_id" not in d for d in _message(views, store, answer)["delegations"])
+    # 다른 주제에 같은 이름이 있어도 붙지 않는다.
+    attachments.save(store, t_sent, payment_screen_name("dg_2"), "image/jpeg", b"\xff\xd8\xffother", "image")
+    assert all("screen_attachment_id" not in d for d in _message(views, store, answer)["delegations"])
+    saved = attachments.save(store, head_topic, payment_screen_name("dg_2"), "image/jpeg", b"\xff\xd8\xffscreen", "image")
+    sent, report = _message(views, store, answer)["delegations"]
+    assert "screen_attachment_id" not in sent and report["screen_attachment_id"] == saved["id"]

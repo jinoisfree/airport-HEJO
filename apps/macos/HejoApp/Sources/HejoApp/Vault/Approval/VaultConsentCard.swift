@@ -18,9 +18,10 @@ struct VaultConsentCard: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let seconds = item.expires - Int(context.date.timeIntervalSince1970)
+            let now = Int(context.date.timeIntervalSince1970)
+            let seconds = item.expires - now
             if seconds > 0, let consent = item.consent {
-                content(consent, seconds: seconds)
+                content(consent, seconds: seconds, now: now)
             }
         }
         .task(id: item.id) {
@@ -40,7 +41,7 @@ struct VaultConsentCard: View {
         }
     }
 
-    private func content(_ consent: VaultChallengeV2, seconds: Int) -> some View {
+    private func content(_ consent: VaultChallengeV2, seconds: Int, now: Int) -> some View {
         let working = state.busy || state.selection != nil
         return VStack(alignment: .leading, spacing: 6) {
             Label("카드 입력 허용 · \(displayName(item.profile))", systemImage: "creditcard").bold()
@@ -60,9 +61,19 @@ struct VaultConsentCard: View {
                     .foregroundStyle(palette.cardSubtle)
                     .accessibilityIdentifier("chat.vault.consent.noScreen")
             }
+            if let captured = VaultApprovalRequest.consentCapturedText(capturedAt: consent.capturedAt, now: now) {
+                Text(captured).foregroundStyle(palette.cardSubtle)
+                    .accessibilityIdentifier("chat.vault.consent.capturedAt")
+            }
+            if let stale = VaultApprovalRequest.consentStaleText(capturedAt: consent.capturedAt, now: now) {
+                Label(stale, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("chat.vault.consent.stale")
+            }
             Text(VaultApprovalRequest.consentGuide)
             HStack {
-                Text("만료까지 \(seconds)초").monospacedDigit().foregroundStyle(palette.cardSubtle)
+                Text("만료까지 \(VaultApprovalRequest.remainingText(seconds))")
+                    .monospacedDigit().foregroundStyle(palette.cardSubtle)
                 Spacer()
                 if working {
                     ProgressView().controlSize(.small)

@@ -1002,3 +1002,64 @@ extension VaultApprovalTests {
         func signV2(_ challenge: VaultChallengeV2, decision: String) throws -> String { throw CancellationError() }
     }
 }
+
+@Suite("카드 입력 허용 찍은 시각과 남은 시간 문구")
+struct VaultConsentTimeTextTests {
+    @Test func capturedTextIsJustNowThenMinutesAgo() {
+        let at = 1_900_000_000
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: nil, now: at) == nil)
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at, now: at) == "화면 찍은 시각: 방금")
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at, now: at + 59) == "화면 찍은 시각: 방금")
+        // 시계가 어긋나 미래 시각이어도 방금으로 본다.
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at + 30, now: at) == "화면 찍은 시각: 방금")
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at, now: at + 60) == "화면 찍은 시각: 1분 전")
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at, now: at + 599) == "화면 찍은 시각: 9분 전")
+        #expect(VaultApprovalRequest.consentCapturedText(capturedAt: at, now: at + 3600) == "화면 찍은 시각: 60분 전")
+    }
+
+    @Test func staleWarningAfterTenMinutes() {
+        let at = 1_900_000_000
+        let warning = "화면이 오래되었습니다. 결제 세션이 끝났을 수 있습니다."
+        #expect(VaultApprovalRequest.consentStaleText(capturedAt: nil, now: at + 9999) == nil)
+        #expect(VaultApprovalRequest.consentStaleText(capturedAt: at, now: at + 599) == nil)
+        #expect(VaultApprovalRequest.consentStaleText(capturedAt: at, now: at + 600) == warning)
+        #expect(VaultApprovalRequest.consentStaleText(capturedAt: at, now: at + 3000) == warning)
+    }
+
+    @Test func remainingTextUsesMinutes() {
+        #expect(VaultApprovalRequest.remainingText(0) == "0초")
+        #expect(VaultApprovalRequest.remainingText(59) == "59초")
+        #expect(VaultApprovalRequest.remainingText(60) == "1분")
+        #expect(VaultApprovalRequest.remainingText(125) == "2분 5초")
+        #expect(VaultApprovalRequest.remainingText(599) == "9분 59초")
+        #expect(VaultApprovalRequest.remainingText(600) == "10분")
+        #expect(VaultApprovalRequest.remainingText(601) == "11분")
+        #expect(VaultApprovalRequest.remainingText(3600) == "60분")
+    }
+}
+
+@MainActor
+@Suite("위임 보고 줄의 결제 후 화면")
+struct VaultDelegationScreenTests {
+    private func link(role: String, screen: String?) -> DelegationLink {
+        DelegationLink(id: "dlg_1", role: role, profile: "kite", projectID: "proj_b", topicID: "topic_z",
+                       flightCode: "HJ003", title: "결제", screenAttachmentID: screen)
+    }
+
+    @Test func screenIsReadFromTheAnswerTopicOnlyForReports() {
+        // 사진은 위임 대상 주제가 아니라 그 답의 주제(헤드 주제)에서 읽는다.
+        #expect(DelegationLinksView.screenKey(for: link(role: "report", screen: "att_1"), topicID: "topic_head")
+                == AttachmentPhotoStore.Key(topicID: "topic_head", attachmentID: "att_1"))
+        #expect(DelegationLinksView.screenKey(for: link(role: "sent", screen: "att_1"), topicID: "topic_head") == nil)
+        #expect(DelegationLinksView.screenKey(for: link(role: "report", screen: nil), topicID: "topic_head") == nil)
+        #expect(DelegationLinksView.screenKey(for: link(role: "report", screen: ""), topicID: "topic_head") == nil)
+        #expect(DelegationLinksView.screenKey(for: link(role: "report", screen: "att_1"), topicID: nil) == nil)
+    }
+
+    @Test func tileWording() {
+        #expect(DelegationScreenTile.title == "결제 후 화면")
+        #expect(DelegationScreenTile.failedText == "화면을 불러오지 못했습니다")
+        #expect(DelegationScreenTile.label(failed: true) == "결제 후 화면, 화면을 불러오지 못했습니다")
+        #expect(DelegationScreenTile.label(failed: false) == "결제 후 화면")
+    }
+}

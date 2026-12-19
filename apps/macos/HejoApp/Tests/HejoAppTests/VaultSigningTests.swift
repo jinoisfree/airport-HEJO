@@ -267,4 +267,43 @@ extension VaultSigningTests {
         #expect(reasons.withLock { $0.last }?.contains("거절") == true)
         #expect(reasons.withLock { $0.allSatisfy { !$0.contains(digest) } })
     }
+
+    @Test func consentAllowsAnHourButOtherActionsKeepSixtySeconds() async throws {
+        let key = P256.Signing.PrivateKey()
+        let signer: any VaultSigner = VaultDeviceSigner(storage: MemoryKeys(key: key), now: { 100 })
+        let device = try await signer.createKey().fingerprint
+        func item(_ action: String, expires: Int) throws -> VaultChallengeV2 {
+            var fields: [String: Any] = [
+                "server": "s", "device": device, "session": "session", "head": "atlas", "profile": "beta",
+                "requester": "worker", "topicRef": "topic", "deliveryRef": "delivery", "generation": 1, "sourceRef": "call",
+                "action": action, "id": String(repeating: "b", count: 64),
+                "nonce": String(repeating: "c", count: 64), "expires": expires,
+            ]
+            if action == "vault.consent" {
+                fields.merge(["manager": "local", "origin": "https://example.com", "label": "개인 카드",
+                              "screenDigest": "none", "screen": NSNull(), "capturedAt": 90]) { _, new in new }
+            } else {
+                fields.merge(["manager": "bitwarden", "scope": "profile", "leaseSeconds": 0]) { _, new in new }
+            }
+            return try JSONDecoder().decode(VaultChallengeV2.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        // 카드 입력 허용: 생성 후 3600초까지 받고 3601초는 서명 전에 거절한다.
+        for decision in ["approve", "deny"] {
+            _ = try await signer.signV2(item("vault.consent", expires: 100 + 3600), decision: decision)
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signV2(item("vault.consent", expires: 100 + 3601), decision: decision)
+            }
+        }
+        // 잠금 해제 등 다른 동작은 60초 그대로: 60초는 받고 61초는 거절한다.
+        _ = try await signer.signV2(item("vault.unlock", expires: 160), decision: "approve")
+        for expires in [161, 100 + 3600] {
+            await #expect(throws: VaultSigningError.invalidChallenge) {
+                try await signer.signV2(item("vault.unlock", expires: expires), decision: "approve")
+            }
+        }
+        // v1 잠금 요청도 60초 그대로.
+        await #expect(throws: VaultSigningError.invalidChallenge) {
+            try await signer.sign(request(device, expires: 161), decision: "approve")
+        }
+    }
 }

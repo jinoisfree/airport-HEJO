@@ -89,7 +89,7 @@ struct VaultApprovalEntry: View {
                         HStack {
                             Label("\(item.profile) · \(VaultManager(rawValue: item.manager)?.title ?? item.manager) \(item.title) 요청",
                                   systemImage: "lock.shield").bold()
-                            Text("요청 만료까지 \(item.expires - now)초").monospacedDigit()
+                            Text("요청 만료까지 \(VaultApprovalRequest.remainingText(item.expires - now))").monospacedDigit()
                             Spacer()
                             Button("요청 확인 (\(state.pendingCount))") { showingLimits = true }
                                 .buttonStyle(.borderedProminent)
@@ -163,7 +163,7 @@ private struct VaultApprovalPanel: View {
                 }
                 Divider()
                 Text("직원 승인 요청 · 헤드 \(head)").font(.headline)
-                Text("연결 중에는 새 요청을 자동으로 확인합니다. 요청은 최대 60초 동안 유효합니다.")
+                Text("연결 중에는 새 요청을 자동으로 확인합니다. 요청은 최대 60초(카드 입력 허용은 60분) 동안 유효합니다.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("기기와 요청 조회") {
@@ -293,7 +293,7 @@ private struct VaultApprovalPanel: View {
                 if seconds <= 0 {
                     Text("승인 요청이 만료되었습니다.")
                 } else if let decision {
-                    Text("승인 요청 만료까지 \(seconds)초 · 이 요청 한 건을 \(decision.title)합니다.")
+                    Text("승인 요청 만료까지 \(VaultApprovalRequest.remainingText(seconds)) · 이 요청 한 건을 \(decision.title)합니다.")
                     if decision == .approve {
                         Text("직원이 대기를 끝냈어도 승인하면 금고 \(item.title) 작업이 실행될 수 있습니다.")
                     }
@@ -307,7 +307,7 @@ private struct VaultApprovalPanel: View {
                         }
                     }
                 } else {
-                    Text("승인 요청 만료까지 \(seconds)초")
+                    Text("승인 요청 만료까지 \(VaultApprovalRequest.remainingText(seconds))")
                     HStack {
                         Button("거절") { state.select(item, .deny) }
                         if item.canApprove {

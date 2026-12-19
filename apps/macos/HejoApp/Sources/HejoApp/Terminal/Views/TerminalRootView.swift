@@ -32,7 +32,7 @@ struct TerminalRootView: View {
                                     select(.chat)
                                     Task { await model.enterHead() }
                                 } label: {
-                                    Label("헤드에서 금고 승인 요청 \(pending.count)건 확인 · 가장 빠른 만료까지 \(pending.seconds)초",
+                                    Label("헤드에서 금고 승인 요청 \(pending.count)건 확인 · 가장 빠른 만료까지 \(VaultApprovalRequest.remainingText(pending.seconds))",
                                           systemImage: "lock.shield").monospacedDigit()
                                 }
                                 .buttonStyle(.bordered).disabled(blocked)

@@ -75,6 +75,8 @@ CONSENT = "vault.consent"
 # Hermes browser_vault._confirm_payment_fill의 확인 문구. 다른 형식은 헤드 카드로 올리지 않는다.
 _CONSENT_COMMAND = re.compile(r"Fill payment card '(?P<label>[^'\n]{1,200})' on (?P<origin>https://[^\s/]+)")
 _SCREEN_MAX = 512 * 1024
+# 사용자 결정(2026-12-19): 카드 입력 허용 카드는 1시간 동안 결정할 수 있다.
+_CONSENT_TTL = 3600
 
 
 @dataclass(frozen=True)
@@ -95,9 +97,15 @@ class _Consent:
     deadline: float
     registry: str
     screen: bytes | None = field(default=None, compare=False, repr=False)
+    captured_at: int = 0
 
     def live(self):
         return time() < self.expires and monotonic() < self.deadline
+
+
+def payment_screen_name(delegation_id: str) -> str:
+    """결제 후 화면 첨부의 이름. 위임 줄이 이 이름으로 사진을 찾는다."""
+    return f"vault-screen-{delegation_id}.jpg"
 
 
 class VaultRequests:
@@ -110,6 +118,7 @@ class VaultRequests:
         self._lock = Lock()
         self._key = secrets.token_bytes(32)
         self._consents: dict[str, _Consent] = {}
+        self._paid: set[str] = set()
         # 같은 초의 재가입은 가입 시각과 SQLite rowid까지 재사용할 수 있다.
         # 일반·내장 공간의 모든 가입을 같은 트랜잭션에서 구별한다. 연결 종료 시
         # 대기 요청과 함께 사라지며 기존 회원은 최초 교체 전까지 빈 표식을 쓴다.
@@ -235,8 +244,8 @@ class VaultRequests:
                 return False
             self._prune(registry)
             consent = _Consent(secrets.token_hex(32), pending_id, head, profile, topic_id, delivery_id,
-                               origin, label.strip(), digest, secrets.token_hex(32), int(time()) + _TTL,
-                               monotonic() + _TTL, registry, screen)
+                               origin, label.strip(), digest, secrets.token_hex(32), int(time()) + _CONSENT_TTL,
+                               monotonic() + _CONSENT_TTL, registry, screen, int(time()))
             self._consents[consent.id] = consent
         return True
 
@@ -519,6 +528,7 @@ class VaultRequests:
                         view = self._consent_item(consent, server, device, cookie)
                         view["screen"] = ({"mime": "image/jpeg", "data": base64.b64encode(consent.screen).decode()}
                                           if consent.screen else None)
+                        view["capturedAt"] = consent.captured_at
                         items.append(view)
                 result = {"registered": True, "items": items}
                 staff = getattr(self._service, "vault_staff", None)
@@ -713,7 +723,35 @@ class VaultRequests:
             return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "failed")
         if decision == "deny":
             return result
+        # 카드 입력이 이어지는 직원 전달이다. 끝나면 결제 후 화면을 한 번 찍어 보고에 붙인다.
+        self._paid.add(consent.delivery)
         return store.vault_record(consent.id, consent.profile, CONSENT, "approved", "succeeded")
+
+    def payment_finished(self, delivery_id: str):
+        """카드 입력을 허용한 직원 전달이 끝났으면 결제 후 화면 저장 작업(코루틴)을, 아니면 None을 돌려준다."""
+        if delivery_id not in self._paid:
+            return None
+        self._paid.discard(delivery_id)
+        return self._save_payment_screen(delivery_id)
+
+    async def _save_payment_screen(self, delivery_id: str) -> str | None:
+        """위임의 원래 헤드 주제에 화면을 첨부로 둔다. 이름으로 위임과 잇고 헤드 모델에는 보내지 않는다."""
+        from .. import attachments
+        from .browser_cdp import capture_profile
+
+        head = self._service.head
+        delegation = head.mem.delegation_by_target(delivery_id) if head is not None else None
+        if delegation is None:
+            return None
+        try:
+            screen = await capture_profile(delegation.target_profile)
+        except Exception:
+            screen = None
+        if not screen or len(screen) > _SCREEN_MAX:
+            return None
+        saved = await asyncio.to_thread(attachments.save, self._service.store, delegation.origin_topic_id,
+                                        payment_screen_name(delegation.id), "image/jpeg", screen, "image")
+        return saved["id"]
 
     def _unlock(self, req, password, vault_guard):
         # 해제 응답과 재조회 결과가 일치해야 후속 호출에도 성공을 전달한다.
