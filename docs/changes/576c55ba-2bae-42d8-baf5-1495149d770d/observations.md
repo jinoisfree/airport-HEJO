@@ -168,3 +168,22 @@ Python과 Swift에서 v2 금액은 최소 단위 양의 십진 정수 문자열�
 격리 시험 확장에서 승인 요청 직전과 기록 직전 입력란의 표시 상태와 중앙 가림을 확인한다. 승인 대기 중 창이 포커스를 잃으면 복귀해도 해당 요청을 폐기한다. 비영구 WKWebView에서 실제 DOM 요소를 겹쳐 검증했고 포커스 이탈은 합성 이벤트로 검증했다. 가상 값만 사용했으며 실제 Ego Lite의 입력 경로를 열지 않았다.
 
 설치된 ego-browser 안내 v2.3.1은 TaskSpace와 사용자에게 제어를 넘기는 handOff를 제공한다. 탭 묶음은 기밀 입력용 격리 프로필이나 문서 결속의 증거가 아니다. 공개 OpenRPC의 VaultPreviewFillParams.target은 내장 탭의 렌더러가 발행한다. 외부 탭 식별자로 바꾸지 않는다. [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)은 허용한 확장과 호스트 간 통신 수단이며 [콘텐츠 스크립트](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)는 페이지와 DOM을 공유한다. 현재 시험 확장의 권한은 webNavigation뿐이며 시험용 Mac 브리지는 영속 신원을 갖지 않는다. 실제 비밀 연결 전에는 전용 프로필과 확장·호스트 신원, 문서 교체 중단, 입력 이후 모델 관측과 자동 제출 차단까지 별도로 입증해야 한다. 운영 탭과 개인 프로필은 열지 않았다.
+
+## 01C·02A — 목록 감지와 같은 턴의 업무 재개
+
+[공식 목록 도구](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/tools/browser_vault_tool.py#L479-L518)는 잠긴 관리자, 읽을 수 있는 항목, 조회 오류를 구분한다. 현재 HEJO는 공개 게이트웨이의 같은 제출에서 목록 호출 쌍을 관측하면 관리자별 잠김 여부만 중계 판정에 남긴다. 목록만으로 카드를 만들지 않는다. 목록이 없는 기존 명시적 요청은 유지한다. 서명 뒤 원 연결의 vault.sources 재확인은 양쪽 모두 필수다.
+
+### 추가 계약 후보와 선행 시험 (미승인)
+
+[공개 훅](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/apps/docs/content/en/developer-guide/plugins/index.md)의 post_tool_call 반환으로 후속 도구를 강제할 수 없다. 일반 모델이 대기를 누락하는 경우를 줄이려면 계약 6절 직원 도구와 docs/api-examples/plugin/vault-staff.json에 hejo_vault_ensure_unlocked({manager})를 별도 제안한다. 이 도구도 최초 호출까지 보장하지 않는다. 현재 요청은 완료 이벤트 뒤 접수하므로 기존 처리기 안에서 바로 기다리면 교착된다.
+
+* 제안은 독립 직원 도구가 완료 전에 제한 소켓으로 일회 증명을 제시하고, 헤드가 실시간 시작 이벤트와 대조하는 방식이다. 공개 API에서 직원·세션·제출·세대·호출을 신뢰할 수 있게 연결할 수 있는지 먼저 확인한다. 모델 인자로 신원을 받지 않는다. 세션만 일치하거나 같은 관리자 동시 호출을 구분하지 못하면 접수하지 않는다. 공개 표면 추가 시 hermes_surface.json 및 구조 승인도 필요하다.
+* 격리 복제본 두 직원에서 동일 관리자 동시 요청, 잘못된 증명, 연결 종료·재생·기기 폐기·60초 만료 시 해제 0회, 서명 승인 후 성공 시 해제 1회와 원 호출 결과 1회, 결과 유실 시 재실행 0회를 확인한다. 거절·실패·불명은 업무 중단, 성공은 원 턴의 가상 항목 재조회로 구분한다. 결과는 기존 세 필드로 제한한다. 새 턴 생성과 자동 결제·입력은 허용하지 않는다. 위임 보고는 원 전달 종료 후 HeadDesk.report 한 건만 허용한다. 이 조건을 입증하기 전에는 기존 두 도구를 유지한다.
+
+### 격리 검증과 한계
+
+첫 시도에서는 목록 이벤트 두 건에서 멈췄다. 원 이벤트에는 대상 잠금이 있었지만 [Hermes의 외부 데이터 구분](https://github.com/NousResearch/hermes-agent/blob/v1.0.7/agent/tool_dispatch_helpers.py#L564-L580) 때문에 모델 입력이 순수 JSON이 아니었다. 시험 모델만 browser_vault 출처의 구분 문구를 처리하도록 했다. 제품은 모델의 진술을 근거로 삼지 않는다.
+
+공식 v1.0.7 격리 시험에서 임시 직원 두 명에 각각 1Password와 Bitwarden 대역을 연결했다. 가짜 모델이 목록에서 업무 대상 잠김을 찾고 요청과 대기를 호출했다. 임시 기기 서명 후 approved/unknown이면 도구 이벤트 6건으로 종료했다. approved/succeeded이면 같은 턴에서 목록을 다시 읽고 직원별 가상 항목과 출처가 일치하는지 검사했다(8건). 재생으로 추가 요청이 생기지 않았고 다른 직원·관리자의 상태도 유지됐다. 실제 브라우저에 연결하지 않았고 모델에 가상 항목의 메타데이터만 제공했다.
+
+증거 3은 이 각본에 한정한다. 일반 모델의 자발적 최초 조회·후속 호출 및 실제 위임 업무 완료는 미검증이다. 승인된 API와 예시, 실제 등록 기기에는 변경이 없다.

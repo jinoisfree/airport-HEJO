@@ -291,7 +291,7 @@ def sandbox(root):
 
 
 @contextmanager
-def gateway(profile, binary, root, canary):
+def gateway(profile, binary, root, canary, *, browser_stub=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -301,6 +301,8 @@ def gateway(profile, binary, root, canary):
                PATH="/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin",
                HERMES_RUNTIME_DIR=str(root / "h/.hermes/tools"),
                HERMES_GATEWAY_LOCK_DIR=str(profile / "locks"), PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    if browser_stub:
+        env["BROWSER_CDP_URL"] = browser_stub
     (profile / "locks").mkdir()
     command = sandbox(root) + [str(binary), "gateway"]
     with tempfile.TemporaryFile(dir=root) as startup, subprocess.Popen(
@@ -431,7 +433,7 @@ def run(src, binary, *, rpc_only=False):
     profiles.parent.chmod(0o700)
     import shutil
     if not rpc_only:
-        config["toolsets"] = ["hejo_vault_request"]
+        config["toolsets"] = ["hejo_vault_request", "browser"]
         shutil.copytree(root / "h/.hermes/plugins/hejo_app", profiles.parent / "plugins/hejo_app")
     # 공개 런처가 프로필 루트에서 찾는 이 시험의 설치 기록만 연결한다.
     (profiles.parent / "installs").symlink_to(root / "h/.hermes/installs", target_is_directory=True)
@@ -452,7 +454,15 @@ def run(src, binary, *, rpc_only=False):
         from compat_vault_route import install_observer
         install_observer(profiles)
     with ExitStack() as stack:
-        server = stack.enter_context(gateway(profiles.parent, binary, root, canary))
+        browser_stub = None
+        if not rpc_only:
+            # 브라우저 도구 중 목록만 호출한다. 수신하지 않는 임시 포트를 점유한다.
+            stub = stack.enter_context(socket.socket())
+            stub.bind(("127.0.0.1", 0))
+            port = stub.getsockname()[1]
+            require(port != 9119, "브라우저 대역 포트")
+            browser_stub = f"ws://127.0.0.1:{port}"
+        server = stack.enter_context(gateway(profiles.parent, binary, root, canary, browser_stub=browser_stub))
         for name in ("alpha", "beta"):
             home = profiles / name
             ws = stack.enter_context(connection(home, *server))

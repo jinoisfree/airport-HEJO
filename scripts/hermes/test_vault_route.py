@@ -149,6 +149,32 @@ class VaultRouteTests(unittest.TestCase):
                 with self.subTest(manager=manager, marker=marker):
                     self.check_model_wait(f"[[{marker}-{manager}]]", args)
 
+    def test_discovery_requires_matching_lock_and_success_before_resuming(self):
+        messages = [{"role": "user", "content": "[[discover-bitwarden]]"}]
+
+        def step(call, result):
+            return fake_model_server._plan({"messages": messages + [
+                dict(role="tool", tool_call_id=call, content=json.dumps(result))]})[1]
+
+        listing = ("browser_vault", {"action": "list"})
+        self.assertEqual(fake_model_server._plan({"messages": messages})[1]["tool"], listing)
+        locked = dict(success=True, items=[], locked=[dict(backend="bitwarden")])
+        wrapped = '<untrusted_tool_result source="browser_vault">\nDATA\n\n' + json.dumps(locked) + '\n</untrusted_tool_result>'
+        entry = dict(role="tool", tool_call_id="call_detect", content=wrapped)
+        self.assertEqual(fake_model_server._plan({"messages": messages + [entry]})[1], step("call_detect", locked))
+        entry["content"] = wrapped.replace("browser_vault", "other")
+        self.assertNotIn("tool", fake_model_server._plan({"messages": messages + [entry]})[1])
+        self.assertEqual(step("call_detect", locked)["tool"],
+                         ("hejo_vault_request", dict(manager="bitwarden", action="vault.unlock")))
+        for change in (dict(locked=[]), dict(locked=[dict(backend="onepassword")]),
+                       dict(errors=[dict(backend="bitwarden")]), dict(success=False)):
+            self.assertNotIn("tool", step("call_detect", locked | change))
+        self.assertNotIn("tool", step("call_wait_fixture", UNKNOWN))
+        self.assertEqual(step("call_wait_fixture", SUCCESS)["tool"], listing)
+        self.assertNotIn("tool", step("call_resume", locked))
+        item = dict(backend="bitwarden", origin="https://example.com")
+        self.assertEqual(step("call_resume", dict(success=True, items=[item]))["text"], "HEJO_VAULT_WAIT_OK")
+
     def check_model_wait(self, marker, args):
         messages = [{"role": "user", "content": marker}]
         body = {"messages": messages}

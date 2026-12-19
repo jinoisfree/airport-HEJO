@@ -1,6 +1,7 @@
 """직원 도구의 실시간 요청과 현재 제출을 결속하는 계약."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 
 import pytest
 
@@ -27,6 +28,45 @@ def _events(admission="first", session="alpha", manager="bitwarden", request="a"
 
 def _collect(turn, events):
     return [manager for event in events if (manager := turn.accept(event)) is not None]
+
+
+def _listed(result, *, manager="bitwarden", error=False):
+    start, request, completed = _events(manager=manager)
+    for event in (request, completed):
+        event["seq"] += 2
+        event["payload"]["args"]["action"] = "vault.unlock"
+    tool = dict(name="browser_vault", tool_id="lookup", args={"action": "list"})
+    return [start, dict(start, type="tool.start", seq=7, payload=tool),
+            dict(start, type="tool.complete", seq=8, payload=dict(tool, result=result, is_error=error)),
+            request, completed]
+
+
+def test_list_only_confirms_explicit_matching_unlock_and_does_not_retain_items():
+    result = dict(success=True, locked=[dict(backend="bitwarden")],
+                  items=[dict(backend="local", label="fixture-label")], errors=[dict(backend="onepassword")])
+    for raw in (result, json.dumps(result)):
+        turn = _turn(VaultRelay())
+        events = _listed(raw)
+        assert not _collect(turn, events[:3])
+        assert "fixture-label" not in repr(vars(turn))
+        evidence, = _collect(turn, events[3:])
+        assert evidence.manager == "bitwarden"
+        assert not _collect(_turn(VaultRelay()), _listed(raw, manager="onepassword"))
+        assert not _collect(_turn(VaultRelay()), _listed(raw, error=True))
+        events[2]["payload"]["args"] = {"action": "fill"}
+        assert not _collect(_turn(VaultRelay()), events)
+
+
+@pytest.mark.parametrize("change", [
+    dict(locked=[]), dict(locked=None), dict(locked=[{"backend": "onepassword"}]),
+    dict(locked=[{"backend": "bitwarden"}] * 2), dict(success=1),
+    dict(errors=[{"backend": "bitwarden"}]), dict(items=[{"backend": "bitwarden"}]),
+    dict(errors="locked"), dict(items=[{}]),
+])
+def test_unconfirmed_list_never_triggers_unlock(change):
+    result = dict(success=True, locked=[dict(backend="bitwarden")], items=[])
+    assert not _collect(_turn(VaultRelay()), _listed(result | change))
+    assert not _collect(_turn(VaultRelay()), _listed('{"success":false,' + json.dumps(result)[1:]))
 
 
 def test_unlock_cannot_replace_lock_in_either_half_of_a_call():

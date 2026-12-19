@@ -1,10 +1,11 @@
 """현재 제출의 실시간 공개 이벤트에서 직원 금고 요청을 한 번 추출한다."""
 
+import json
 import re
 from dataclasses import dataclass
 from threading import Lock
 
-from .vault_request_tool import TOOL_SCHEMA, valid_arguments
+from .vault_request_tool import MANAGERS, TOOL_SCHEMA, valid_arguments
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,35 @@ _MAX_CALLS = 256
 def _identifier(value):
     return (isinstance(value, str) and 0 < len(value) <= 256
             and value.isprintable() and value == value.strip())
+
+
+def _locked_managers(payload):
+    """목록 내용은 보관하지 않고 모순 없는 잠김 표시만 남긴다."""
+    def unique(pairs):
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError
+        return row
+
+    if payload.get("is_error") is not False or payload.get("error") not in (None, ""):
+        return set()
+    result = payload.get("result")
+    if isinstance(result, str):
+        try:
+            result = json.loads(result, object_pairs_hook=unique)
+        except (ValueError, RecursionError):
+            return set()
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return set()
+    groups = (result.get("locked"), result.get("items"), result.get("errors", []))
+    for group in groups:
+        if not isinstance(group, list) or not all(
+                isinstance(row, dict) and isinstance(row.get("backend"), str) for row in group):
+            return set()
+    locked, items, errors = groups
+    names = [row["backend"] for row in locked]
+    excluded = {row["backend"] for group in (items, errors) for row in group}
+    return {name for name in MANAGERS if names.count(name) == 1 and name not in excluded}
 
 
 def _request(result):
@@ -87,6 +117,8 @@ class _Turn:
         self._started = False
         self._closed = False
         self._calls = {}
+        self._listing = None
+        self._locked = None
         self._issued = set()
         self._waiting = {}
         self._event_lock = Lock()
@@ -148,6 +180,25 @@ class _Turn:
             return None
         manager = None
         unlock = False
+        if name == "browser_vault":
+            args = payload.get("args")
+            listing = isinstance(args, dict) and args.get("action") == "list"
+            if listing or call == self._listing:
+                if not listing:
+                    return None
+                if kind == "tool.start":
+                    if self._listing or call in self._calls or len(self._calls) >= _MAX_CALLS:
+                        return None
+                    self._listing = call
+                    self._calls[call] = None
+                    self._locked = set()
+                elif self._listing == call:
+                    self._listing = None
+                    self._locked = _locked_managers(payload)
+                else:
+                    return None
+                self._closed = False
+                return None
         if name == "hejo_vault_wait":
             args = payload.get("args")
             if not isinstance(args, dict) or args.keys() != {"request"} or not isinstance(args["request"], str):
@@ -170,6 +221,9 @@ class _Turn:
                 return None
             manager = args["manager"]
             unlock = "action" in args
+            # 목록 자체는 승인 요청이 아니다. 관측했다면 같은 턴의 명시적 요청과 대조한다.
+            if unlock and self._locked is not None and manager not in self._locked:
+                return None
         if kind == "tool.start":
             if call not in self._calls and len(self._calls) < _MAX_CALLS:
                 self._calls[call] = (name, manager, unlock)

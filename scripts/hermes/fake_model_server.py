@@ -167,14 +167,38 @@ def _plan(body: dict) -> tuple[str, dict]:
         if plan:
             return plan
     for manager in ("onepassword", "bitwarden"):
-        unlock = f"[[unlock-{manager}]]" in text
+        discover = f"[[discover-{manager}]]" in text
+        unlock = discover or f"[[unlock-{manager}]]" in text
         if unlock or f"[[vault-{manager}]]" in text:
             last = messages[-1]
+            if discover and last.get("role") != "tool":
+                return "vault_detect", {"tool": ("browser_vault", {"action": "list"}), "call_id": "call_detect"}
             if last.get("role") == "tool":
                 try:
                     result = json.loads(last.get("content"))
                 except (TypeError, ValueError):
                     result = None
+                if discover and last.get("tool_call_id") in ("call_detect", "call_resume"):
+                    # 가짜 모델 전용. 목록 앞뒤에 붙는 안내 문구는 이벤트 원본 대조에 쓰지 않는다.
+                    content = last.get("content")
+                    if (isinstance(content, str) and content.startswith('<untrusted_tool_result source="browser_vault">\n')
+                            and content.endswith("\n</untrusted_tool_result>")):
+                        try:
+                            result = json.loads(content.partition("\n\n")[2].rsplit("\n", 1)[0])
+                        except ValueError:
+                            pass
+                    if (not isinstance(result, dict) or result.get("success") is not True or result.get("errors")
+                            or not isinstance(result.get("items"), list) or not isinstance(result.get("locked", []), list)):
+                        return "vault_invalid", {"text": "HEJO_VAULT_WAIT_FAILED"}
+                    locked = [v.get("backend") for v in result.get("locked", []) if isinstance(v, dict)]
+                    items = [v for v in result["items"] if isinstance(v, dict) and v.get("backend") == manager]
+                    if last["tool_call_id"] == "call_detect" and locked.count(manager) == 1 and not items:
+                        return "vault_" + manager, {"tool": ("hejo_vault_request", dict(manager=manager, action="vault.unlock")),
+                                                  "call_id": "call_route_fixture"}
+                    if (last["tool_call_id"] == "call_resume" and manager not in locked and len(items) == 1
+                            and items[0].get("origin") == "https://example.com"):
+                        return "vault_resumed", {"text": "HEJO_VAULT_WAIT_OK"}
+                    return "vault_invalid", {"text": "HEJO_VAULT_WAIT_FAILED"}
                 if (last.get("tool_call_id") == "call_route_fixture" and isinstance(result, dict)
                         and result.keys() == {"ok", "request"} and result["ok"] is False
                         and isinstance(result["request"], str) and re.fullmatch("[a-f0-9]{64}", result["request"])):
@@ -183,6 +207,8 @@ def _plan(body: dict) -> tuple[str, dict]:
                 if (last.get("tool_call_id") == "call_wait_fixture" and isinstance(result, dict)
                         and result.get("ok") is True and result == {"ok": True, "decision": "approved",
                                                                     "state": "succeeded"}):
+                    if discover:
+                        return "vault_resume", {"tool": ("browser_vault", {"action": "list"}), "call_id": "call_resume"}
                     return "vault_done", {"text": "HEJO_VAULT_WAIT_OK"}
                 return "vault_failed", {"text": "HEJO_VAULT_WAIT_FAILED"}
             args = {"manager": manager}

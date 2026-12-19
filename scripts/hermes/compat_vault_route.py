@@ -165,6 +165,34 @@ def _serve_wait(pool, directory, profile, snapshot, receipt, live, manager, rpc,
     return turn, future, len(live)
 
 
+def _discovery_turn(timeline, profile, manager, state):
+    # 전체 이벤트는 원래 순서로 중계·재생 검증하고, 목록 두 쌍만 별도로 대조한다.
+    success = state == "succeeded"
+    require(len(timeline) == (10 if success else 8), "목록·요청·대기 횟수")
+    for index in ([1, 7] if success else [1]):
+        start, end = timeline[index:index + 2]
+        require((start["type"], end["type"]) == ("tool.start", "tool.complete"), "목록 순서")
+        for event in (start, end):
+            payload = event["payload"]
+            require(payload.get("name") == "browser_vault" and payload.get("args") == {"action": "list"}
+                    and payload.get("tool_id") == ("call_detect" if index == 1 else "call_resume")
+                    and event.get("admission_id") == timeline[0].get("admission_id")
+                    and event.get("execution_generation") == timeline[0].get("execution_generation"), "목록 결속")
+        result = end["payload"].get("result")
+        if isinstance(result, str):
+            result = json.loads(result)
+        require(end["payload"].get("is_error") is False and result.get("success") is True
+                and not result.get("errors"), "목록 성공")
+        locked = [row["backend"] for row in result.get("locked", [])]
+        items = [row for row in result["items"] if row["backend"] == manager]
+        if index == 1:
+            require(locked.count(manager) == 1 and not items, "업무 관리자 잠김")
+        else:
+            require(manager not in locked and len(items) == 1 and items[0]["origin"] == "https://example.com"
+                    and items[0]["label"] == "sample-" + profile, "원 직원 업무 항목 대조")
+    return timeline[:1] + timeline[3:7] + timeline[-1:]
+
+
 def _turn(ws, manager, markers, *, profile, directory, probe=None):
     deadline = time.monotonic() + 90
     events = []
@@ -181,7 +209,8 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
         reply = None
         while reply is None or (method == "prompt.submit" and not finished):
             # 접수 응답과 대기 시작 이벤트가 모두 도착해야만 소켓을 연다.
-            if directory and method == "prompt.submit" and reply and len(events) == 3 and waiting is None:
+            if (directory and method == "prompt.submit" and reply and waiting is None and events
+                    and events[-1]["type"] == "tool.start" and events[-1]["payload"].get("name") == "hejo_vault_wait"):
                 waiting = _serve_wait(pool, directory, profile, snapshot, reply["result"], live, manager, rpc, probe)
             raw = ws.recv(timeout=deadline - time.monotonic())
             encoded = raw.encode() if isinstance(raw, str) else raw
@@ -223,7 +252,7 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
         (directory / "expected").write_text(f"{profile} {digest}")
     if probe:
         probe.begin(snapshot, ws)
-    operation = "unlock" if probe else "vault"
+    operation = "discover" if probe else "vault"
     with ThreadPoolExecutor(max_workers=1) as pool:
         receipt = rpc(10002, "prompt.submit", session_id=session, submission_id=submission,
                       text=f"[[{operation}-{manager}]]")
@@ -235,9 +264,10 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
             require(all(turn.accept(e) is None and turn.wait_request is None for e in timeline), "금고 재생 차단")
     # 시작·완료 이벤트 봉투의 공개 문맥만 비교한다. 도구 인자와 결과 본문은 제외한다.
     generations = [event.get("execution_generation") for event in events]
-    generation_bound = (len(generations) in (2, 4) and all(type(g) is int and g >= 0 for g in generations)
+    counts = (6, 8) if probe else (2, 4)
+    generation_bound = (len(generations) in counts and all(type(g) is int and g >= 0 for g in generations)
                         and len(set(generations)) == 1)
-    submission_bound = len(events) in (2, 4) and all(event.get("submission_id") == submission for event in events)
+    submission_bound = len(events) in counts and all(event.get("submission_id") == submission for event in events)
     # 같은 호출이 공개 재생 API에도 나타나는지 확인한다. 재생은 별도 요청이 아니다.
     replay = "unavailable"
     epoch = snapshot.get("replay_epoch")
@@ -248,7 +278,7 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
         if not history.get("snapshot_required"):
             pair = [e for e in history.get("events") or [] if e.get("type") in ("tool.start", "tool.complete")]
             seq = [e.get("seq") for e in events]
-            ordered = (len(seq) in (2, 4) and all(type(n) is int for n in seq)
+            ordered = (len(seq) in counts and all(type(n) is int for n in seq)
                        and all(a < b for a, b in zip([cursor] + seq, seq))
                        and all(e.get("replay_epoch") == epoch for e in events))
             # Python의 값 비교에서는 JSON의 true와 1, false와 0이 같아진다.
@@ -256,6 +286,13 @@ def _turn(ws, manager, markers, *, profile, directory, probe=None):
             replay = "matched" if ordered and same else "unbound"
     if directory and len(events) > 2:
         require(waiting is not None, "금고 대기 호출")
+    if probe:
+        if not generation_bound:
+            print(f"FAIL Vault 목록 포함 도구 이벤트 {len(events)}건, 같은 세대의 6건 또는 8건 필요", flush=True)
+        require(generation_bound, "목록 세대 결속")
+        timeline = _discovery_turn(timeline, profile, manager, probe.state)
+        print("PASS Vault 잠김 감지 후 " + ("원 직원 항목 재조회" if probe.state == "succeeded" else "재조회 차단"),
+              flush=True)
     binding = _binding(snapshot, receipt, timeline, manager, probe.state if probe else None)
     return session, events, generation_bound, submission_bound, replay, binding
 
