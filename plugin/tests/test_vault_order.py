@@ -60,7 +60,7 @@ class TrialExecutor:
                     json.dumps(dict(item=item, order=order)), db.now_ts()))
         return item
 
-    def decide(self, ref, decision, signature):
+    def decide(self, ref, decision, signature, *, before_commit=None):
         with self.open() as db, db.txn():
             row = db.one("SELECT * FROM pending WHERE id=? AND state='pending' AND kind='approval'", (ref,))
             if not row:
@@ -91,6 +91,8 @@ class TrialExecutor:
                 if not db.run("""INSERT INTO trial_attempts VALUES (?, ?, ?, 'unknown')
                                  ON CONFLICT DO NOTHING""", (ref, order["order_id"], key)).rowcount:
                     return "blocked"
+                if before_commit is not None:
+                    before_commit()
 
         # 이 시점에 실행기가 사라져도 다음 실행기는 조회만 한다.
         try:
