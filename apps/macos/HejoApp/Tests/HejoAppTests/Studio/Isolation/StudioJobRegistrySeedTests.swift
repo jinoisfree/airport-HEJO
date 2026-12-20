@@ -26,7 +26,7 @@ struct StudioJobRegistrySeedTests {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.environment = [:]
         process.arguments = ["-IB", "-c", #"""
-        import hashlib, json, signal, socket, struct, sys
+        import hashlib, json, os, signal, socket, struct, sys, tempfile
         signal.alarm(20)
         sock = socket.socket(fileno=0)
         def readn(n):
@@ -55,8 +55,15 @@ struct StudioJobRegistrySeedTests {
         while len(answers) < 2:
             message = recv()
             answers[message['seq']] = message.get('assignment')
-        with open(sys.argv[1], 'w') as handle:
-            json.dump({'start': start, 'answers': answers}, handle)
+        report = sys.argv[1]
+        handle = tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(report), delete=False)
+        try:
+            with handle:
+                json.dump({'start': start, 'answers': answers}, handle)
+            os.replace(handle.name, report)
+        except BaseException:
+            os.unlink(handle.name)
+            raise
         message = recv()
         assert message['kind'] == 'stop', message
         send({'kind': 'ended', 'reason': 'stopped'})
@@ -66,12 +73,28 @@ struct StudioJobRegistrySeedTests {
 
     @Test func startCarriesSeedResolvesOnlyWorkAndFiltersExports() async throws {
         let registry = StudioJobRegistry(grace: .seconds(2))
-        let report = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: report) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let report = directory.appendingPathComponent("report.json")
         let events = Box<[StudioJobEvent]>([])
         try await registry.start(launch, process: helper(report: report), resolve: { caller in
             caller.toolUse == "t1" ? "work" : "a1"
         }, events: { event in events.update { $0.append(event) } })
+        do {
+            try await checkReport(report, events: events)
+        } catch {
+            await registry.stopAll()
+            throw error
+        }
+        await registry.stop(job: "job-1")
+        // 범위 밖 경로가 섞인 반출은 버리고, 범위 안 반출만 사건으로 낸다.
+        #expect(events.value.filter { if case .exported = $0 { true } else { false } }
+                == [.exported(files: [Self.file("src/a.py", "print('b')\n"), Self.file("src/new.py", "n\n")])])
+        #expect(events.value.last == .ended("stopped"))
+    }
+
+    private func checkReport(_ report: URL, events: Box<[StudioJobEvent]>) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while (try? Data(contentsOf: report)) == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
@@ -90,11 +113,6 @@ struct StudioJobRegistrySeedTests {
         while !events.value.contains(where: { if case .exported = $0 { true } else { false } }) && ContinuousClock.now < settled {
             try await Task.sleep(for: .milliseconds(20))
         }
-        await registry.stop(job: "job-1")
-        // 범위 밖 경로가 섞인 반출은 버리고, 범위 안 반출만 사건으로 낸다.
-        #expect(events.value.filter { if case .exported = $0 { true } else { false } }
-                == [.exported(files: [Self.file("src/a.py", "print('b')\n"), Self.file("src/new.py", "n\n")])])
-        #expect(events.value.last == .ended("stopped"))
     }
 
     @Test func invalidScopeOrSeedNeverStartsAProcess() async {

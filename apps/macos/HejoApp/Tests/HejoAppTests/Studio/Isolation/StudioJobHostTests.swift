@@ -304,19 +304,38 @@ final class AppEnd: @unchecked Sendable {
 
     private static let seedCommands = ["configure", "write", "write", "write", "list"]
 
+    private func launchReady(_ job: String, stale: Duration = .milliseconds(1500), exportExtra: Bool = false)
+        async throws -> (Task<String, Never>, AppEnd, FakeBackend, URL) {
+        let (host, app, backend, sockets, _) = try launch(stale: stale)
+        do {
+            backend.guest.exportExtra = exportExtra
+            try app.send(start(job))
+            let message = try await app.next()
+            let kind = message.kind
+            let reason = message.reason ?? "none"
+            try #require(kind == .ready, "kind=\(kind.rawValue) reason=\(reason)")
+            return (host, app, backend, sockets)
+        } catch {
+            app.close()
+            _ = await host.value
+            try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent())
+            throw error
+        }
+    }
+
     @Test func jobVMLifecycleSeedsThenResolvesCallerBeforeExecuting() async throws {
-        let (host, app, backend, sockets, _) = try launch()
+        let (host, app, backend, sockets) = try await launchReady("job-1")
         defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
-        try app.send(start("job-1"))
-        #expect(try await app.next().kind == .ready)
         let path = try StudioJobSocket.path(job: "job-1", in: sockets)
         #expect(FileManager.default.fileExists(atPath: path))
         // ready 전에 configure → 범위 파일마다 write → list 대조가 끝났다.
-        #expect(backend.guest.commands == Self.seedCommands)
-        let configure = backend.guest.requests[0]["assignments"] as? [String: [String: Any]]
+        try #require(backend.guest.commands == Self.seedCommands)
+        let requests = backend.guest.requests
+        let first = try #require(requests.first)
+        let configure = first["assignments"] as? [String: [String: Any]]
         #expect(configure?.keys.sorted() == ["work"])
         #expect(configure?["work"]?["step"] as? String == "implement" && configure?["work"]?["files"] as? [String] == files)
-        for request in backend.guest.requests.dropFirst() {
+        for request in requests.dropFirst() {
             #expect(request["assignment"] as? String == "work" && request["step"] as? String == "implement")
         }
         #expect(backend.guest.content("src/child.py") == "print(0)\n" && backend.guest.content("src/new.py") == "")
@@ -383,11 +402,8 @@ final class AppEnd: @unchecked Sendable {
 
     /// 반출에 범위 밖 경로가 섞이면 앱에 보내지 않고 모델에는 guest_unavailable만 간다.
     @Test func exportOutsideScopeIsDropped() async throws {
-        let (host, app, backend, sockets, _) = try launch()
+        let (host, app, _, sockets) = try await launchReady("job-6", exportExtra: true)
         defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
-        backend.guest.exportExtra = true
-        try app.send(start("job-6"))
-        #expect(try await app.next().kind == .ready)
         let bridge = StudioToolBridge(job: "job-6", session: "agent-parent", directory: sockets, peer: Trusting())
         let pending = Task { await bridge.respond(to: toolCall(["op": "export"])) }
         let resolve = try await app.next()
@@ -400,10 +416,8 @@ final class AppEnd: @unchecked Sendable {
     }
 
     @Test func observerSilenceRefusesBeforeReachingGuest() async throws {
-        let (host, app, backend, sockets, _) = try launch(stale: .milliseconds(300))
+        let (host, app, backend, sockets) = try await launchReady("job-2", stale: .milliseconds(300))
         defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
-        try app.send(start("job-2"))
-        #expect(try await app.next().kind == .ready)
         backend.guest.pauseObserver()
         try await Task.sleep(for: .milliseconds(500))
         let bridge = StudioToolBridge(job: "job-2", session: "agent-parent", directory: sockets, peer: Trusting())
@@ -418,10 +432,8 @@ final class AppEnd: @unchecked Sendable {
 
     @Test(arguments: ["violation", "app_gone"])
     func jobEndsAndCleansUp(_ trigger: String) async throws {
-        let (host, app, backend, sockets, _) = try launch()
-        defer { try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
-        try app.send(start("job-3"))
-        #expect(try await app.next().kind == .ready)
+        let (host, app, backend, sockets) = try await launchReady("job-3")
+        defer { app.close(); try? FileManager.default.removeItem(at: sockets.deletingLastPathComponent()) }
         let path = try StudioJobSocket.path(job: "job-3", in: sockets)
         if trigger == "violation" {
             backend.guest.injectViolation()

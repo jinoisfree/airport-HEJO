@@ -9,8 +9,11 @@ import StudioIPC
 @testable import HejoApp
 
 @Suite(.serialized) @MainActor struct StudioConsentWireTests {
-    enum Fault: CaseIterable { case none, clientCode, clientInstance, serverCode, serverInstance }
-    private enum Failure: Error { case identity, timeout, child }
+    enum Fault: CaseIterable, Codable, Sendable { case none, clientCode, clientInstance, serverCode, serverInstance }
+    private enum Failure: Error {
+        case identity, startupTimeout, exitTimeout
+        case child(signalled: Bool, status: Int32, longestMainActorWait: Duration)
+    }
 
     private func ownIdentity() throws -> (Data, String) {
         var words = [integer_t](repeating: 0, count: 8)
@@ -30,19 +33,28 @@ import StudioIPC
 
     @Test(arguments: Fault.allCases)
     func pythonPeer(_ fault: Fault) async throws {
-        try await exercise(fault, tool: false)
+        try await isolatedExchange(fault, tool: false)
     }
 
     @Test(arguments: Fault.allCases)
     func toolPeer(_ fault: Fault) async throws {
-        try await exercise(fault, tool: true)
+        try await isolatedExchange(fault, tool: true)
     }
 
     @Test func revokedDuringToolExecution() async throws {
-        try await exercise(.none, tool: true, revoke: true)
+        try await isolatedExchange(.none, tool: true, revoke: true)
     }
 
-    private func exercise(_ fault: Fault, tool: Bool, revoke: Bool = false) async throws {
+    // 양쪽 모두 3초 안에 응답해야 한다. 다른 UI 시험이 메인 액터를 점유해도
+    // 실제 소켓과 신원 검사를 같은 시한으로 실행하도록 사례마다 전용 프로세스를 쓴다.
+    private func isolatedExchange(_ fault: Fault, tool: Bool, revoke: Bool = false) async throws {
+        try await #require(processExitsWith: .success) {
+            [fault = fault as StudioConsentWireTests.Fault, tool = tool as Bool, revoke = revoke as Bool] in
+            try await StudioConsentWireTests().exercise(fault, tool: tool, revoke: revoke)
+        }
+    }
+
+    private func exercise(_ fault: Fault, tool: Bool, revoke: Bool) async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<8 { root.deleteLastPathComponent() }
         let plugin = root.appendingPathComponent("plugin")
@@ -61,7 +73,7 @@ import StudioIPC
         child.standardInput = input
         child.standardOutput = output
         // 자식이 먼저 끝났을 때(자체 alarm·시간 제한) 파이프 쓰기가 SIGPIPE로 시험 프로세스 전체를 죽이지 않고 오류가 되게 한다.
-        #expect(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
+        try #require(fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0)
         try child.run()
         defer { if child.isRunning { child.terminate() } }
         // 시험에서만 부모가 직접 시작한 자식의 전용 파이프로 양쪽 기준을 전달한다.
@@ -70,15 +82,15 @@ import StudioIPC
         let stdout = output.fileHandleForReading
         var event = pollfd(fd: stdout.fileDescriptor, events: Int16(POLLIN), revents: 0)
         while poll(&event, 1, 0) == 0 {
-            guard ContinuousClock.now < deadline else { throw Failure.timeout }
+            guard ContinuousClock.now < deadline else { throw Failure.startupTimeout }
             try await Task.sleep(for: .milliseconds(10))
         }
         let hello = try JSONDecoder().decode([String: String].self, from: stdout.availableData)
-        let hex = try #require(hello["token"])
-        guard hex.count == 64 else { throw Failure.identity }
+        guard let hex = hello["token"], hex.count == 64 else { throw Failure.identity }
         var token = Data()
         for offset in stride(from: 0, to: 64, by: 2) {
-            token.append(try #require(UInt8(hex.dropFirst(offset).prefix(2), radix: 16)))
+            guard let byte = UInt8(hex.dropFirst(offset).prefix(2), radix: 16) else { throw Failure.identity }
+            token.append(byte)
         }
         let wrong = String(repeating: "0", count: 40)
         if fault == .clientInstance { token[31] ^= 1 }
@@ -92,6 +104,19 @@ import StudioIPC
             body: .init(revision: 2, service: "calendar", scopes: ["read"]))
         let response = try JSONEncoder().encode(["token": own.map { String(format: "%02x", $0) }.joined(),
             "cdhash": hash, "mode": fault == .none && !revoke ? "valid" : "reject"])
+        @MainActor func checkExit() async throws {
+            var longestWait = Duration.zero
+            while child.isRunning {
+                let start = ContinuousClock.now
+                guard start < deadline else { throw Failure.exitTimeout }
+                try await Task.sleep(for: .milliseconds(10))
+                longestWait = max(longestWait, start.duration(to: .now))
+            }
+            guard child.terminationReason == .exit, child.terminationStatus == 0 else {
+                throw Failure.child(signalled: child.terminationReason == .uncaughtSignal,
+                                    status: child.terminationStatus, longestMainActorWait: longestWait)
+            }
+        }
         if tool {
             let active = OSAllocatedUnfairLock(initialState: true)
             let relay = StudioToolRelay(directory: base, peer: pin, stillTrusted: { active.withLock { $0 } })
@@ -104,7 +129,7 @@ import StudioIPC
                     try verify()
                     calls += 1
                     let job = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-                    #expect(job["input"] as? String == "시험/😀")
+                    try #require(job["input"] as? String == "시험/😀")
                     if revoke { active.withLock { $0 = false } }
                     let output = "완료/😀"
                     let digest = SHA256.hash(data: Data(output.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -116,37 +141,33 @@ import StudioIPC
                     return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys, .withoutEscapingSlashes])
                 })
                 accepted = true
+            } catch let error as ExpectationFailedError {
+                throw error
+            } catch IsolationError.timeout {
+                throw IsolationError.timeout
             } catch {
                 if fault == .none && !revoke { throw error }
             }
-            #expect(accepted == (fault == .none && !revoke))
-            #expect(calls == (fault == .none ? 1 : 0))
-            #expect(!fileManager.fileExists(atPath: ipc.appendingPathComponent("tool.sock").path))
-            while child.isRunning {
-                guard ContinuousClock.now < deadline else { throw Failure.timeout }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(child.terminationStatus == 0)
+            try #require(accepted == (fault == .none && !revoke))
+            try #require(calls == (fault == .none ? 1 : 0))
+            try #require(!fileManager.fileExists(atPath: ipc.appendingPathComponent("tool.sock").path))
+            try await checkExit()
             return
         }
         let path = ipc.appendingPathComponent("consent.sock").path
         do {
             try await session.perform(request, serverID: "fixture", current: { true }) {
                 let attributes = try fileManager.attributesOfItem(atPath: path)
-                #expect(attributes[.posixPermissions] as? Int == 0o600)
+                try #require(attributes[.posixPermissions] as? Int == 0o600)
                 try input.fileHandleForWriting.write(contentsOf: response + Data([10]))
-                while child.isRunning {
-                    guard ContinuousClock.now < deadline else { throw Failure.timeout }
-                    try await Task.sleep(for: .milliseconds(10))
-                }
-                guard child.terminationStatus == 0 else { throw Failure.child }
+                try await checkExit()
             }
-            #expect(fault == .none)
+            try #require(fault == .none)
         } catch StudioConsentError.changed {
-            #expect(fault != .none)
+            try #require(fault != .none)
         }
-        #expect(!fileManager.fileExists(atPath: path))
-        #expect(try !session.consume(serverID: "fixture", digest: request.digest()))
+        try #require(!fileManager.fileExists(atPath: path))
+        try #require(!session.consume(serverID: "fixture", digest: request.digest()))
     }
 
     @Test func unsafeDirectoryAndExistingFileAreRejected() throws {

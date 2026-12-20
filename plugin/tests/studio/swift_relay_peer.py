@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import signal
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from swift_consent_peer import self_identity
+from swift_consent_peer import PeerReply, self_identity
 from hejo_app.errors import ApiError
 from hejo_app.studio.bridge import _canonical, _digest
 from hejo_app.studio.tool_relay import tool_packages
@@ -28,11 +29,19 @@ def main():
     files = {"manifest.json": _canonical(manifest), "src/a10.py": b"# A", "src/a2.py": b"# B"}
     digest = _digest(_canonical({k: base64.b64encode(v).decode() for k, v in files.items()}))
     record = dict(manifest, sha256=digest, commit="a" * 40)
+    started = time.monotonic()
+    reply = PeerReply()
     try:
-        result = packages.run_verified(
-            record, files, dict(action="invoke", input="시험/😀"), lambda: record)
+        with reply.observe(mode):
+            result = packages.run_verified(
+                record, files, dict(action="invoke", input="시험/😀"), lambda: record)
     except ApiError as error:
-        return mode == "reject" and error.status in (403, 503)
+        elapsed = time.monotonic() - started
+        if mode == "reject" and reply.rejected(error):
+            return True
+        print(f"relay {mode} status={error.status} cause={type(error.__context__).__name__} "
+              f"elapsed={elapsed:.3f}s", file=sys.stderr)
+        return False
     return mode == "valid" and result == {"version": "1.0.0", "output": "완료/😀"}
 
 

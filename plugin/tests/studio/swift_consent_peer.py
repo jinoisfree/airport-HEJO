@@ -5,9 +5,13 @@ import json
 import os
 import platform
 import re
+import socket
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -38,6 +42,42 @@ def self_identity():
     return {"token": bytes(token).hex(), "cdhash": match[1].decode("ascii")}
 
 
+class PeerReply:
+    received = False
+    eof = False
+
+    @contextmanager
+    def observe(self, mode):
+        if mode != "reject":
+            yield
+            return
+        # 전용 시험 프로세스에서 실제 입출력을 그대로 통과시킨다. 도구 중계는
+        # 준비 응답 뒤 요청을 보내므로 각 송신 뒤의 수신 여부를 따로 본다.
+        reply = self
+
+        class ObservedSocket(socket.socket):
+            def sendall(self, *args, **kwargs):
+                result = super().sendall(*args, **kwargs)
+                reply.received = reply.eof = False
+                return result
+
+            def recv(self, size, *args, **kwargs):
+                chunk = super().recv(size, *args, **kwargs)
+                if chunk:
+                    reply.received = True
+                elif size > 0:
+                    reply.eof = True
+                return chunk
+
+        with patch.object(socket, "socket", ObservedSocket):
+            yield
+
+    def rejected(self, error):
+        closed = self.eof or isinstance(
+            error.__context__, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError))
+        return error.status == 403 or (error.status == 503 and not self.received and closed)
+
+
 def main():
     base = Path(sys.argv[1])
     print(json.dumps(self_identity()), flush=True)
@@ -46,17 +86,32 @@ def main():
     bridge = StudioBridge(base, lambda _: False, lambda _: None, consent_pin=pin)
     request = ("atlas", "connections", dict(service="calendar", scopes=["read"], revision=2))
     mode = helper["mode"]
-    if mode == "valid":
-        if bridge.consent(*request) is not True:
-            return False
-    elif mode != "reject":
+    if mode not in ("valid", "reject"):
         return False
+    stage = "consume" if mode == "valid" else "reject"
+    reply = PeerReply()
+    started = time.monotonic()
     try:
-        bridge.consent(*request)
+        if mode == "valid":
+            if bridge.consent(*request) is not True:
+                print("consent consume mismatch", file=sys.stderr)
+                return False
+            stage = "replay"
+            started = time.monotonic()
+        with reply.observe(mode):
+            bridge.consent(*request)
     except ApiError as error:
-        return error.status == 403 or (mode == "reject" and error.status == 503)
+        elapsed = time.monotonic() - started
+        if (stage == "replay" and error.status == 403) or (stage == "reject" and reply.rejected(error)):
+            return True
+        print(f"consent {stage} status={error.status} cause={type(error.__context__).__name__} "
+              f"elapsed={elapsed:.3f}s", file=sys.stderr)
+        return False
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-        return mode == "reject"
+        if mode == "reject" and not reply.received:
+            return True
+        raise
+    print(f"consent {stage} unexpectedly accepted", file=sys.stderr)
     return False
 
 

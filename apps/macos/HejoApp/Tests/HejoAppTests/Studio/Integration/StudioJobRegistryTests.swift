@@ -58,8 +58,11 @@ struct StudioJobRegistryTests {
             while len(answers) < 3:
                 message = recv()
                 answers[message['seq']] = message.get('assignment')
-            with open(report, 'w') as handle:
+            import os
+            pending = report + '.tmp'
+            with open(pending, 'x') as handle:
                 json.dump(answers, handle)
+            os.replace(pending, report)
         message = recv()
         assert message['kind'] == 'stop', message
         if mode == 'stubborn':
@@ -77,7 +80,10 @@ struct StudioJobRegistryTests {
     @Test func resolvesOnlyCurrentGenerationAndAssignedIDs() async throws {
         let registry = StudioJobRegistry(grace: .seconds(2))
         let report = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: report) }
+        defer {
+            try? FileManager.default.removeItem(at: report.appendingPathExtension("tmp"))
+            try? FileManager.default.removeItem(at: report)
+        }
         let asked = Box<[StudioToolCaller]>([])
         let events = Box<[StudioJobEvent]>([])
         let process = helper("resolve", report: report)
@@ -86,11 +92,17 @@ struct StudioJobRegistryTests {
             return caller.toolUse == "t1" ? "work" : "z9"
         }, events: { event in events.update { $0.append(event) } })
         #expect(await registry.generation(of: "job-1") == "g1")
-        let deadline = ContinuousClock.now + .seconds(10)
-        while (try? Data(contentsOf: report)) == nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let answers: [String: Any]?
+        do {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while (try? Data(contentsOf: report)) == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            answers = try JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any]
+        } catch {
+            await registry.stopAll()
+            throw error
         }
-        let answers = try JSONSerialization.jsonObject(with: Data(contentsOf: report)) as? [String: Any]
         // t1: 판별기가 배정 work를 줌. t2: 옛 세대라 판별기에 묻지도 않음. t3: 배정에 없는 ID라 거절.
         #expect(answers?["1"] as? String == "work")
         #expect(answers?["2"] is NSNull && answers?["3"] is NSNull)
