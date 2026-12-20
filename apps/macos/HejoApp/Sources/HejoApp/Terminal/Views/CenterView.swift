@@ -246,7 +246,6 @@ struct DeparturesBoard: View {
                 filterChip("ALL", counts?.all, .all)
                 filterChip("ACTIVE", counts?.active, .active)
                 filterChip("DONE", counts?.done, .done)
-                if model.topicBulk == nil { selectChip }
             }
         }
         .padding(.horizontal, 4).padding(.bottom, 10)
@@ -267,18 +266,20 @@ struct DeparturesBoard: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// 선택 모드를 켜는 칩(C7). 켜면 줄을 눌러 여러 주제를 고른다.
-    private var selectChip: some View {
-        Button { model.submit(.startTopicBulk(checking: nil)) } label: {
-            Text(TopicBulkText.startTitle)
+    /// 선택 모드를 켜는 단추(C7). FLIGHT 열 이름 앞의 작은 체크 동그라미라 머리줄 폭을 늘리지 않는다.
+    /// 선택 모드에서는 줄 앞 체크 칸과 같은 자리라 '모두 고르기'와 짝이 맞는다.
+    private var selectButton: some View {
+        Button { model.submit(model.topicBulk == nil ? .startTopicBulk(checking: nil) : .endTopicBulk) } label: {
+            Image(systemName: model.topicBulk == nil ? "checklist" : "xmark.circle")
                 .font(.system(size: 11, weight: .medium))
-                .lineLimit(1).fixedSize()
-                .foregroundStyle(Color(hex: 0x8A8F98))
-                .padding(.horizontal, 8).frame(height: 22)
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                .foregroundStyle(model.topicBulk == nil ? TerminalPalette.boardAmber : TerminalPalette.boardDim)
+                .frame(width: 14, height: 14)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.hejo)
-        .disabled(model.displayedTopics.isEmpty)
+        .disabled(model.displayedTopics.isEmpty && model.topicBulk == nil)
+        .help(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
+        .accessibilityLabel(model.topicBulk == nil ? TopicBulkText.startMenuTitle : TopicBulkText.cancelTitle)
     }
 
     /// 선택 모드의 아래 막대(C7): 고른 개수 · 전체 선택 · 보관 · 삭제 · 취소. 삭제는 확인 카드를 거친다.
@@ -329,7 +330,10 @@ struct DeparturesBoard: View {
 
     var columns: some View {
         BoardColumns {
-            Self.columnLabel("FLIGHT")
+            HStack(spacing: 3) {
+                selectButton
+                Self.columnLabel("FLIGHT")
+            }
         } subject: {
             Self.columnLabel("주제")
         } alert: {

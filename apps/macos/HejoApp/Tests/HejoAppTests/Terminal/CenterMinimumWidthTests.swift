@@ -90,10 +90,16 @@ import Testing
                 $0.plugin("GET", "/projects/proj_a/topics", .ok(Fixture.page([Fixture.topic("topic_a", title: String(repeating: "긴 제목 ", count: 20), no: 1, status: "BOARDING")], counts: counts)))
             }),
         ]
-        for (name, customize) in scenes {
+        for (name, customize) in scenes + [("선택 모드(아래 막대)", { _ in })] {
             let h = await TerminalHarness.make(customize)
             defer { h.cleanup() }
             #expect(h.model.selectedProject != nil, "\(name): 프로젝트가 없다")
+            if name.hasPrefix("선택 모드") {
+                #expect(await waitUntil { !h.model.displayedTopics.isEmpty })
+                await h.model.perform(.startTopicBulk(checking: nil))
+                await h.model.perform(.toggleAllTopicsChecked)
+                #expect(h.model.topicBulk?.checked.isEmpty == false)
+            }
             let atMinimum = ViewProbe.reportedSize(of: CenterView(model: h.model), proposedWidth: Self.minimum)
             #expect(atMinimum.width <= Self.minimum, "\(name): 최소 너비 \(Self.minimum)에서 \(atMinimum.width)로 넘친다")
             let below = ViewProbe.reportedSize(of: CenterView(model: h.model), proposedWidth: Self.minimum - 24)

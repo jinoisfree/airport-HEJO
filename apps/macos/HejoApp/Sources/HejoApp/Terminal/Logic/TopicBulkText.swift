@@ -2,7 +2,6 @@ import Foundation
 
 /// DEPARTURES 선택 모드(C7)의 글자: 아래 막대와 일괄 처리 결과 안내.
 enum TopicBulkText {
-    static let startTitle = "선택"
     static let startMenuTitle = "여러 개 선택…"
     static let archiveTitle = "보관"
     static let cancelTitle = "취소"
